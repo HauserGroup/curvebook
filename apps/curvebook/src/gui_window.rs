@@ -26,12 +26,23 @@ pub use crate::desktop_host::{
     NativeFileDialogRequest, execute_native_import_at_path, menu_action_triggers_native_file_dialog, native_import_replaces_project_file_path,
 };
 
+mod background_task;
+#[cfg(any(target_os = "linux", test))]
+mod compositor_gpu;
 mod file_dialog_adapter;
 mod gpu_startup;
 mod intent_dispatch;
 mod scale_and_app;
+pub mod screen_density;
+mod window_switcher;
+#[cfg(any(target_os = "windows", test))]
+mod windows_display_gpu;
 
 pub use file_dialog_adapter::RfdNativeFileDialogAdapter;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+pub use gpu_startup::maybe_reexec_for_software_gl_before_guards;
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+pub use gpu_startup::should_reexec_software_gl_at_path;
 #[cfg(test)]
 use gpu_startup::{
     CURRENT_GPU_STARTUP_STATE_VERSION, GPU_STARTUP_STATE_FILE, GpuFallbackRung, GpuStartupLoadOutcome, GpuStartupSentinel, GpuStartupState,
@@ -39,7 +50,6 @@ use gpu_startup::{
 };
 #[cfg(test)]
 pub(crate) use scale_and_app::configure_native_viewport_builder;
-use scale_and_app::show_native_graphics_error_dialog;
 #[cfg(test)]
 use scale_and_app::{
     AdapterCandidate, app_icon, build_wgpu_configuration, classify_wgpu_surface_status, format_graphics_init_diagnostic_for_platform,
@@ -49,6 +59,7 @@ use scale_and_app::{
 };
 pub use scale_and_app::{
     NativeDesktopLaunchError, build_egui_font_definitions, install_desktop_font_definitions, run_native_desktop, run_native_desktop_with_control,
+    run_native_desktop_with_control_and_presentation,
 };
 
 type CleanupHook = Box<dyn FnOnce(&mut DesktopHostRuntime) -> Result<(), String>>;
@@ -82,6 +93,7 @@ pub(crate) struct NativeFrameState {
     pub(super) logic_ran_for_pass: bool,
     pub(super) last_non_toast_focus_id: Option<egui::Id>,
     pub(super) interactive_accesskit_gating: bool,
+    pub(super) bg_inline_edit_snapshot: Option<background_task::BackgroundInlineEditSnapshot>,
 }
 
 /// Window close/quit confirmation, exit cleanup, and OS open-file queue state.
@@ -92,6 +104,7 @@ pub(crate) struct NativeLifecycleState {
     pub(crate) close_confirmed: bool,
     pub(super) on_exit_cleanup: Option<CleanupHook>,
     pub(super) pending_os_open_files: crate::os_open_file::OsOpenFileQueue,
+    pub(super) hang_watchdog: Option<crate::hang_watch::HangWatchdog>,
 }
 
 /// Live-control RPC channel, synthetic input batches, and deferred intent state.
@@ -114,14 +127,19 @@ pub(crate) struct NativeLiveControlState {
 pub(crate) struct NativeGraphicsState {
     pub(super) graphics_device_notice: Option<StatusNotice>,
     pub(super) pending_device_lost: Option<Arc<curvebook_platform::sync::Mutex<Option<String>>>>,
+    pub(super) pending_uncaptured_gpu_error: Option<Arc<curvebook_platform::sync::Mutex<Option<String>>>>,
     gpu_startup_sentinel: Option<Arc<gpu_startup::GpuStartupSentinel>>,
+    pub(super) first_frame_seq: Option<Arc<std::sync::atomic::AtomicU64>>,
+    pub(super) window_hidden: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pub(super) screen_density: screen_density::ScreenDensityTracker,
     pub(super) interactive_graphics_dialogs: bool,
+    pub(super) device_lost_recovered: bool,
 }
 
 #[cfg(target_os = "macos")]
-pub(super) struct NativeMacMenuState {
-    pub(super) mac_menu_host: crate::mac_menu::MacNativeMenuHost,
-    pub(super) last_mac_menu_fingerprint: Option<MacMenuFingerprint>,
+struct NativeMacMenuState {
+    mac_menu_host: crate::mac_menu::MacNativeMenuHost,
+    last_mac_menu_fingerprint: Option<MacMenuFingerprint>,
 }
 
 pub struct CurveBookNativeApp {
@@ -131,6 +149,7 @@ pub struct CurveBookNativeApp {
     pub(crate) lifecycle: NativeLifecycleState,
     pub(crate) live: NativeLiveControlState,
     pub(crate) graphics: NativeGraphicsState,
+    pub(crate) background: background_task::NativeBackgroundTaskState,
     #[cfg(target_os = "macos")]
     mac_menu: NativeMacMenuState,
 }
@@ -150,11 +169,18 @@ struct MacMenuFingerprint {
     is_dirty: bool,
     has_active_grid_cell: bool,
     has_pending_studio_edit: bool,
+    layout_panel_reorder_enabled: bool,
+    text_edit_focused: bool,
+    has_blocking_modal: bool,
 }
 
 #[cfg(any(target_os = "macos", test))]
 impl MacMenuFingerprint {
-    fn capture(win: &crate::desktop_host::DesktopWindowSession) -> Self {
+    fn layout_panel_reorder_enabled(app: &curvebook_ui_egui::UiApp) -> bool {
+        curvebook_ui_egui::egui_shell::top_chrome::TopChromeLiveViews::from_app_and_views(app, &app.egui_views).layout_panel_reorder_enabled
+    }
+
+    fn capture(win: &crate::desktop_host::DesktopWindowSession, gating: crate::mac_menu::MacMenuGating) -> Self {
         let app = win.app();
         Self {
             window_id: win.id(),
@@ -168,11 +194,14 @@ impl MacMenuFingerprint {
             redo_depth: app.session().redo_depth(),
             is_dirty: app.session().is_dirty(),
             has_active_grid_cell: app.grid.tool.active.is_some(),
-            has_pending_studio_edit: app.egui_views.trailing_studio.has_effective_pending_edit(app.document()),
+            has_pending_studio_edit: app.egui_views.has_pending_edit(app.document()),
+            layout_panel_reorder_enabled: Self::layout_panel_reorder_enabled(app),
+            text_edit_focused: gating.text_edit_focused,
+            has_blocking_modal: gating.has_blocking_modal,
         }
     }
 
-    fn matches_window(&self, win: &crate::desktop_host::DesktopWindowSession) -> bool {
+    fn matches_window(&self, win: &crate::desktop_host::DesktopWindowSession, gating: crate::mac_menu::MacMenuGating) -> bool {
         let app = win.app();
         self.window_id == win.id()
             && self.mutation_seq == app.mutation_seq()
@@ -185,7 +214,10 @@ impl MacMenuFingerprint {
             && self.redo_depth == app.session().redo_depth()
             && self.is_dirty == app.session().is_dirty()
             && self.has_active_grid_cell == app.grid.tool.active.is_some()
-            && self.has_pending_studio_edit == app.egui_views.trailing_studio.has_effective_pending_edit(app.document())
+            && self.has_pending_studio_edit == app.egui_views.has_pending_edit(app.document())
+            && self.layout_panel_reorder_enabled == Self::layout_panel_reorder_enabled(app)
+            && self.text_edit_focused == gating.text_edit_focused
+            && self.has_blocking_modal == gating.has_blocking_modal
     }
 }
 
@@ -211,9 +243,11 @@ impl CurveBookNativeApp {
                 close_confirmed: false,
                 on_exit_cleanup,
                 pending_os_open_files: crate::os_open_file::OsOpenFileQueue::new(),
+                hang_watchdog: None,
             },
             live: NativeLiveControlState::default(),
             graphics: NativeGraphicsState::default(),
+            background: background_task::NativeBackgroundTaskState::default(),
             #[cfg(target_os = "macos")]
             mac_menu: NativeMacMenuState { mac_menu_host: crate::mac_menu::MacNativeMenuHost::new(), last_mac_menu_fingerprint: None },
         }
@@ -226,14 +260,43 @@ impl CurveBookNativeApp {
         &self.mac_menu.mac_menu_host
     }
 
+    /// Compute live focus and modal gating context for native macOS menu synchronization.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn mac_menu_gating(&self, ctx: &egui::Context, window_id: DesktopWindowId) -> crate::mac_menu::MacMenuGating {
+        crate::mac_menu::MacMenuGating { text_edit_focused: ctx.text_edit_focused(), has_blocking_modal: self.window_has_blocking_modal(window_id) }
+    }
+
     /// Synchronize macOS `muda` menu descriptors (and live `NSMenu` only if attached on main thread).
     #[cfg(target_os = "macos")]
     pub fn sync_macos_menu_for_window(&mut self, window_id: DesktopWindowId) {
+        self.sync_macos_menu_for_window_with_gating(window_id, crate::mac_menu::MacMenuGating::default());
+    }
+
+    /// Synchronize macOS `muda` menu descriptors with explicit modal/text-edit gating.
+    #[cfg(target_os = "macos")]
+    pub fn sync_macos_menu_for_window_with_gating(&mut self, window_id: DesktopWindowId, gating: crate::mac_menu::MacMenuGating) {
         if let Ok(win) = self.runtime.window(window_id) {
             let chrome = win.chrome_state();
-            if let Err(err) = self.mac_menu.mac_menu_host.sync_from_chrome(&chrome) {
+            if let Err(err) = self.mac_menu.mac_menu_host.sync_from_chrome_with_gating(&chrome, gating) {
                 self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("macos.menu_sync"))));
             }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn sync_macos_menu_if_needed(&mut self, ctx: &egui::Context, window_id: DesktopWindowId) {
+        if !self.mac_menu.mac_menu_host.is_installed_for_nsapp() {
+            return;
+        }
+        let gating = self.mac_menu_gating(ctx, window_id);
+        let needs_sync = self
+            .runtime
+            .window(window_id)
+            .ok()
+            .is_some_and(|win| !self.mac_menu.last_mac_menu_fingerprint.as_ref().is_some_and(|fp| fp.matches_window(win, gating)));
+        if needs_sync {
+            self.sync_macos_menu_for_window_with_gating(window_id, gating);
+            self.mac_menu.last_mac_menu_fingerprint = self.runtime.window(window_id).ok().map(|win| MacMenuFingerprint::capture(win, gating));
         }
     }
 
@@ -265,10 +328,25 @@ impl CurveBookNativeApp {
         self
     }
 
-    fn with_device_lost_slot(mut self, slot: Arc<curvebook_platform::sync::Mutex<Option<String>>>, interactive_dialogs: bool) -> Self {
+    /// Attach the fatal GPU device-lost diagnostic slot (and native dialog toggle).
+    #[must_use]
+    pub fn with_device_lost_slot(mut self, slot: Arc<curvebook_platform::sync::Mutex<Option<String>>>, interactive_dialogs: bool) -> Self {
         self.graphics.pending_device_lost = Some(slot);
         self.graphics.interactive_graphics_dialogs = interactive_dialogs;
         self
+    }
+
+    /// Attach the non-fatal uncaptured GPU error slot (`CB-1256`).
+    #[must_use]
+    pub fn with_uncaptured_gpu_error_slot(mut self, slot: Arc<curvebook_platform::sync::Mutex<Option<String>>>) -> Self {
+        self.graphics.pending_uncaptured_gpu_error = Some(slot);
+        self
+    }
+
+    /// Whether a fatal GPU device-loss event flushed recovery checkpoints cleanly.
+    #[must_use]
+    pub const fn is_device_lost_recovered(&self) -> bool {
+        self.graphics.device_lost_recovered
     }
 
     fn with_gpu_startup_sentinel(mut self, sentinel: Arc<gpu_startup::GpuStartupSentinel>) -> Self {
@@ -280,14 +358,30 @@ impl CurveBookNativeApp {
         self
     }
 
-    fn poll_pending_device_lost(&mut self) {
-        let diagnostic = self.graphics.pending_device_lost.as_ref().and_then(|slot| slot.lock().ok().and_then(|mut guard| guard.take()));
-        if let Some(msg) = diagnostic {
-            self.graphics.graphics_device_notice =
-                Some(StatusNotice::new(NoticeSeverity::Error, msg.clone(), None, Some(NoticeKey::Operation(String::from("graphics.device_lost")))));
-            if self.graphics.interactive_graphics_dialogs {
-                show_native_graphics_error_dialog("CurveBook Graphics Device Lost", &msg);
-            }
+    pub(super) fn with_first_frame_trackers(
+        mut self,
+        first_frame_seq: Arc<std::sync::atomic::AtomicU64>,
+        window_hidden: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        self.graphics.first_frame_seq = Some(first_frame_seq);
+        self.graphics.window_hidden = Some(window_hidden);
+        self
+    }
+
+    pub(super) fn with_hang_watchdog(mut self, watchdog: Option<crate::hang_watch::HangWatchdog>, prior_hang_notice: Option<String>) -> Self {
+        self.lifecycle.hang_watchdog = watchdog;
+        if let Some(msg) = prior_hang_notice {
+            let win_id = self.primary_window_id;
+            self.set_window_notice(win_id, NoticeSeverity::Warning, msg, None, Some(NoticeKey::Operation(String::from("hang_watch.prior_hang"))));
+        }
+        self
+    }
+
+    /// Surface any unread crash log from a prior session as a quiet window notice and advance the
+    /// persisted cursor.
+    pub(crate) fn queue_unread_crash_notice(&mut self, data_dir: &std::path::Path) {
+        if let Some(notice) = crate::crash_notice::check_and_consume_unread_notice(data_dir) {
+            self.set_window_notice(self.primary_window_id, notice.severity, notice.message, notice.remediation, notice.key);
         }
     }
 
@@ -316,11 +410,20 @@ impl CurveBookNativeApp {
         let mut target_window_id = self.active_window_id();
         let mut opened_project_in_batch = false;
         let mut open_errors: Vec<String> = Vec::new();
-        for path in paths {
-            if let Err(err) = self.flush_pending_studio_edit(target_window_id) {
-                open_errors.push(err);
+        let mut processed_any = false;
+        let mut iter = paths.into_iter();
+        while let Some(path) = iter.next() {
+            if self.flush_open_edits(ctx, target_window_id).is_err() {
+                // Keep the unconsumed paths in order so they open once the invalid side-panel edit
+                // is corrected or discarded (`CB-1971`). `flush_pending_studio_edit` already surfaced
+                // the studio edit error notice.
+                let mut remaining = Vec::with_capacity(iter.len().saturating_add(1));
+                remaining.push(path);
+                remaining.extend(iter);
+                self.lifecycle.pending_os_open_files.prepend_paths(remaining);
                 break;
             }
+            processed_any = true;
             let force_new_window = self.lifecycle.close_dialog_open || opened_project_in_batch;
             match self.runtime.handle_os_open_file(target_window_id, path, force_new_window) {
                 Ok(outcome) => {
@@ -346,10 +449,10 @@ impl CurveBookNativeApp {
         if !open_errors.is_empty() {
             self.set_window_status_banner(target_window_id, open_errors.join("; "));
         }
-        if let Some(ctx_ref) = ctx {
+        if processed_any && let Some(ctx_ref) = ctx {
             ctx_ref.request_repaint();
         }
-        true
+        processed_any
     }
 
     /// Borrow the underlying [`DesktopHostRuntime`].
@@ -461,24 +564,19 @@ impl CurveBookNativeApp {
     /// persistence). Called by [`eframe::App::logic`] before `ui()` (and even when minimized).
     pub fn step_logic(&mut self, ctx: &egui::Context) {
         self.frame.frame_seq = self.frame.frame_seq.wrapping_add(1);
-        self.poll_pending_device_lost();
+        self.poll_pending_graphics_errors();
+        self.poll_background_task(ctx);
         let _ = self.poll_live_control(ctx);
         let initial_window_id = self.active_window_id();
         self.handle_close_request(ctx, initial_window_id);
         #[cfg(target_os = "macos")]
         if self.mac_menu.mac_menu_host.is_installed_for_nsapp() {
             let bar_window_id = self.active_window_id();
-            let needs_sync = self
-                .runtime
-                .window(bar_window_id)
-                .ok()
-                .is_some_and(|win| !self.mac_menu.last_mac_menu_fingerprint.as_ref().is_some_and(|fp| fp.matches_window(win)));
-            if needs_sync {
-                self.sync_macos_menu_for_window(bar_window_id);
-                self.mac_menu.last_mac_menu_fingerprint = self.runtime.window(bar_window_id).ok().map(MacMenuFingerprint::capture);
-            }
+            self.sync_macos_menu_if_needed(ctx, bar_window_id);
             while let Some(cmd_id) = self.mac_menu.mac_menu_host.poll_triggered_command_id() {
-                self.execute_menu_command(Some(ctx), bar_window_id, &cmd_id);
+                if !self.dispatch_queued_mac_menu_command(Some(ctx), &cmd_id) {
+                    break;
+                }
             }
         }
         let _ = self.drain_os_open_files(Some(ctx));
@@ -506,6 +604,7 @@ impl CurveBookNativeApp {
         let initial_window_id = self.active_window_id();
 
         if let Ok(win) = self.runtime.window(initial_window_id) {
+            let _ = curvebook_ui_egui::egui_shell::fonts::follow_locale(&ctx, &win.app().locale);
             let tokens = Tokens::from_theme_spec(&win.app().theme, &win.app().locale);
             tokens.apply_to_ctx_and_ui(&ctx, ui);
         }
@@ -526,7 +625,16 @@ impl CurveBookNativeApp {
         }
 
         let input_window_id = self.active_window_id();
-        let ppp = ctx.pixels_per_point().max(1.0);
+        let ppp = ctx.pixels_per_point().clamp_or_lo(0.5, 8.0);
+        let ui_scale = ctx.zoom_factor().clamp_or_lo(0.5, 4.0);
+        let native_ppp = ctx.native_pixels_per_point().unwrap_or(ppp / ui_scale).clamp_or_lo(0.5, 8.0);
+        let ppi_override = self.runtime.window(input_window_id).ok().and_then(|w| w.app().display_ppi_override());
+        self.graphics.screen_density.maybe_refresh_for_ui_scale(native_ppp, ui_scale, ppi_override);
+        let screen_ppi = self.graphics.screen_density.effective_ppi();
+        if let Ok(win) = self.runtime.window_mut(input_window_id) {
+            win.app_mut().egui_views.canvas_view.screen_ppi = screen_ppi;
+            win.app_mut().egui_views.center_stage.secondary_canvas_view.screen_ppi = screen_ppi;
+        }
         let available_rect = ui.available_rect_before_wrap();
         let active_sheet_id = self.runtime.window(input_window_id).map(|w| w.app().document().active_sheet_id.clone()).unwrap_or(None);
 
@@ -547,7 +655,17 @@ impl CurveBookNativeApp {
             || self.live.live_control.is_some()
             || self.live.pending_live_action.is_some()
             || !self.live.deferred_live_requests.is_empty();
+        self.frame.inspect_meta.set_recording(needs_inspect);
         ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("cb.interactive_accesskit_gated"), !needs_inspect));
+        ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("cb.desktop_host_owns_status_live_region"), true));
+        // A repeated layout pass keeps the snapshot of the discarded one, whose commits are still queued.
+        let carried_snapshot = self.frame.bg_inline_edit_snapshot.take().filter(|_| self.live.discarded_carry_passes > 0);
+        self.frame.bg_inline_edit_snapshot = if self.has_active_background_task_on(input_window_id) {
+            carried_snapshot
+                .or_else(|| self.runtime.window(input_window_id).ok().and_then(|win| background_task::capture_inline_edit_snapshot(win.app())))
+        } else {
+            None
+        };
         let report = if let Ok(win) = self.runtime.window_mut(input_window_id) {
             let mut views = std::mem::take(&mut win.app_mut().egui_views);
             let rep = inspect_bridge::render_egui_shell_frame_with_host(
@@ -583,6 +701,7 @@ impl CurveBookNativeApp {
         }
         self.render_dnd_hover_overlay(ui);
         self.render_status_banner_toast(&ctx, input_window_id);
+        self.render_busy_card(&ctx, input_window_id);
 
         let post_window_id = self.active_window_id();
         let will_discard = ctx.will_discard();
@@ -628,6 +747,8 @@ impl CurveBookNativeApp {
         // actions so title/dirty-marker updates take effect on the same frame (`AUD-06-06`).
         let final_window_id = self.active_window_id();
         self.sync_window_title(&ctx, final_window_id);
+        #[cfg(target_os = "macos")]
+        self.sync_macos_menu_if_needed(&ctx, final_window_id);
         if !self.live.pending_synthetic_egui_batches.is_empty() || self.live.pending_live_action.is_some() {
             ctx.request_repaint();
         }
@@ -635,6 +756,7 @@ impl CurveBookNativeApp {
 
     /// Run shutdown cleanup, signal any attached live-control server to stop, and close all windows.
     pub fn finish_exit(&mut self) {
+        self.cancel_active_background_task();
         crate::os_open_file::clear_os_open_file_repaint_ctx();
         #[cfg(target_os = "macos")]
         crate::mac_menu::clear_egui_repaint_event_handler();
@@ -644,7 +766,11 @@ impl CurveBookNativeApp {
         {
             eprintln!("curvebook shutdown cleanup warning: {err}");
         }
-        let _ = self.runtime.close_all_force();
+        if self.graphics.device_lost_recovered {
+            let _ = self.runtime.close_clean_windows_force();
+        } else {
+            let _ = self.runtime.close_all_force();
+        }
     }
 
     pub(crate) fn active_window_id(&self) -> DesktopWindowId {
@@ -675,102 +801,6 @@ impl CurveBookNativeApp {
         {
             self.mac_menu.last_mac_menu_fingerprint = None;
         }
-    }
-
-    /// Returns `true` when the multi-window switcher strip is currently displayed (`window_count() > 1`).
-    #[must_use]
-    pub fn is_window_switcher_visible(&self) -> bool {
-        self.runtime.window_count() > 1
-    }
-
-    /// Returns `(switch_button_rect, close_button_rect)` in logical points for `window_id` from the last rendered frame.
-    #[must_use]
-    pub fn window_switcher_button_rects(&self, window_id: DesktopWindowId) -> Option<(egui::Rect, egui::Rect)> {
-        self.frame.window_switcher_rects.get(&window_id).copied()
-    }
-
-    fn window_switcher_labels(win: &crate::desktop_host::DesktopWindowSession, win_id: DesktopWindowId) -> (String, String) {
-        let base_name = win
-            .app()
-            .session()
-            .file_path()
-            .and_then(|p| p.file_name())
-            .and_then(|n| n.to_str())
-            .map_or_else(|| format!("Untitled {}", win_id.0), ToOwned::to_owned);
-        let dirty_mark = if win.has_unsaved_changes() { " *" } else { "" };
-        let recovered_mark = if win.recovered_from_crash() { " [Recovered]" } else { "" };
-        (format!("{base_name}{dirty_mark}{recovered_mark}"), base_name)
-    }
-
-    fn apply_window_switcher_action(&mut self, ctx: &egui::Context, switch_target: Option<DesktopWindowId>, close_target: Option<DesktopWindowId>) {
-        if let Some(target_id) = switch_target {
-            if let Some(prev_id) = self.runtime.focused_window_id()
-                && prev_id != target_id
-                && self.flush_pending_studio_edit(prev_id).is_err()
-            {
-                ctx.request_repaint();
-                return;
-            }
-            if let Ok(changed) = self.runtime.focus_window(target_id)
-                && changed
-            {
-                self.lifecycle.close_dialog_open = false;
-                self.lifecycle.quit_in_progress = false;
-                self.on_active_window_switched();
-            }
-            ctx.request_repaint();
-        }
-        if let Some(target_id) = close_target {
-            self.lifecycle.quit_in_progress = false;
-            if self.flush_pending_studio_edit(target_id).is_err() {
-                ctx.request_repaint();
-                return;
-            }
-            match self.runtime.dispatch(DesktopHostEvent::WindowCloseRequested { window_id: target_id, force: false }) {
-                Ok(outcome) => self.apply_close_outcome(Some(ctx), &outcome),
-                Err(err) => {
-                    self.set_window_notice(target_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("window.close"))))
-                }
-            }
-            ctx.request_repaint();
-        }
-    }
-
-    fn render_window_switcher_strip(&mut self, ui: &mut egui::Ui) {
-        self.frame.window_switcher_rects.clear();
-        if self.runtime.window_count() <= 1 {
-            return;
-        }
-        let ids = self.runtime.window_ids();
-        let focused_id = self.runtime.focused_window_id();
-        let mut switch_target: Option<DesktopWindowId> = None;
-        let mut close_target: Option<DesktopWindowId> = None;
-
-        egui::Panel::top("desktop.window_switcher").exact_size(26.0).show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.label(egui::RichText::new(format!("Windows ({}):", ids.len())).small().strong());
-                for win_id in ids {
-                    let Ok(win) = self.runtime.window(win_id) else {
-                        continue;
-                    };
-                    let (label, base_name) = Self::window_switcher_labels(win, win_id);
-                    let is_focused = focused_id == Some(win_id);
-
-                    let switch_btn = egui::Button::new(egui::RichText::new(&label).small()).selected(is_focused);
-                    let switch_resp = ui.add(switch_btn);
-                    if switch_resp.clicked() {
-                        switch_target = Some(win_id);
-                    }
-                    let close_resp = ui.small_button("×").on_hover_text(format!("Close {base_name}"));
-                    if close_resp.clicked() {
-                        close_target = Some(win_id);
-                    }
-                    self.frame.window_switcher_rects.insert(win_id, (switch_resp.rect, close_resp.rect));
-                }
-            });
-        });
-
-        self.apply_window_switcher_action(ui.ctx(), switch_target, close_target);
     }
 
     fn focus_and_prompt_unsaved(&mut self, ctx: Option<&egui::Context>, window_id: DesktopWindowId) {
@@ -826,8 +856,32 @@ impl CurveBookNativeApp {
         if !ctx.input(|i| i.viewport().close_requested()) || self.lifecycle.close_confirmed {
             return;
         }
+        if self.graphics.device_lost_recovered {
+            // Confirming close closes the root viewport holding EVERY logical window, so flush
+            // and verify recovery across all windows before bypassing unsaved prompts (`CB-1368`).
+            let all_window_ids = self.runtime.window_ids();
+            for id in &all_window_ids {
+                if self.flush_open_edits(Some(ctx), *id).is_err() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    return;
+                }
+            }
+            let all_recovered = !all_window_ids.is_empty()
+                && all_window_ids.iter().all(|id| {
+                    self.runtime.window_mut(*id).is_ok_and(|win| {
+                        !win.has_unsaved_changes() || win.is_journal_checkpoint_current() || matches!(win.checkpoint_recovery_journal(), Ok(true))
+                    })
+                });
+            if all_recovered {
+                self.lifecycle.close_dialog_open = false;
+                self.lifecycle.quit_in_progress = false;
+                self.lifecycle.close_confirmed = true;
+                return;
+            }
+            self.graphics.device_lost_recovered = false;
+        }
         self.lifecycle.quit_in_progress = false;
-        if self.flush_pending_studio_edit(window_id).is_err() {
+        if self.flush_open_edits(Some(ctx), window_id).is_err() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             return;
         }
@@ -843,8 +897,18 @@ impl CurveBookNativeApp {
         }
     }
 
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn dispatch_queued_mac_menu_command(&mut self, ctx: Option<&egui::Context>, cmd_id: &str) -> bool {
+        if self.lifecycle.close_confirmed || self.runtime.window_count() == 0 {
+            return false;
+        }
+        let target_window_id = self.active_window_id();
+        self.execute_menu_command(ctx, target_window_id, cmd_id);
+        !self.lifecycle.close_confirmed && self.runtime.window_count() > 0
+    }
+
     fn sync_canvas_viewport(&mut self, window_id: DesktopWindowId, canvas_rect: egui::Rect, ppp: f32) {
-        let clamped_ppp = ppp.max(1.0);
+        let clamped_ppp = ppp.clamp_or_lo(0.5, 8.0);
         if (clamped_ppp - self.frame.last_scale_factor).abs() > 0.001 {
             self.frame.last_scale_factor = clamped_ppp;
             let _ = self.runtime.dispatch(DesktopHostEvent::ScaleFactorChanged { window_id, scale_factor: clamped_ppp });
@@ -916,10 +980,20 @@ impl CurveBookNativeApp {
         let mut dismiss_btn_id = None;
         let mut toast_visible = false;
 
-        let (fill_color, stroke_color, message_color, remediation_color) = match notice.severity {
-            NoticeSeverity::Error => (tokens.error_bg, tokens.error, tokens.text_primary, tokens.error),
-            NoticeSeverity::Warning => (tokens.warning_bg, tokens.warning, tokens.text_primary, tokens.warning),
-            NoticeSeverity::Info => (tokens.surface_card, tokens.accent, tokens.text_primary, tokens.text_muted),
+        let (fill_color, stroke_color, message_color, remediation_color, status_icon) = match notice.severity {
+            NoticeSeverity::Error => {
+                (tokens.error_bg, tokens.error, tokens.text_primary, tokens.error, curvebook_ui_egui::egui_shell::icons::IconId::XCircle)
+            }
+            NoticeSeverity::Warning => (
+                tokens.warning_bg,
+                tokens.warning,
+                tokens.text_primary,
+                tokens.warning,
+                curvebook_ui_egui::egui_shell::icons::IconId::WarningTriangle,
+            ),
+            NoticeSeverity::Info => {
+                (tokens.surface_card, tokens.accent, tokens.text_primary, tokens.text_muted, curvebook_ui_egui::egui_shell::icons::IconId::InfoCircle)
+            }
         };
         let copy_lbl = if notice.copied { i18n::tr(&locale, "status.toast.copied") } else { i18n::tr(&locale, "status.toast.copy") };
         let copy_tip = i18n::tr(&locale, "status.toast.copy_tooltip");
@@ -931,7 +1005,8 @@ impl CurveBookNativeApp {
         // and dismissible (`R10.58`).
         egui::Area::new(egui::Id::unique("desktop.status_banner"))
             .order(egui::Order::Tooltip)
-            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -14.0))
+            .fade_in(false)
+            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -tokens.metrics.space_lg))
             .show(ctx, |ui| {
                 toast_visible = ui.is_visible();
                 ui.style_mut().interaction.selectable_labels = true;
@@ -942,21 +1017,27 @@ impl CurveBookNativeApp {
                     .stroke(egui::Stroke::new(1.0, stroke_color))
                     .inner_margin(egui::Margin::symmetric(12, 8))
                     .show(ui, |row| {
-                        let max_toast_w = (rect.width() - 48.0).max(220.0);
-                        row.set_max_width(max_toast_w);
-                        // One vertically centred row: message (and optional remediation) at body size,
-                        // then bordered `ui_kit` buttons at the same text size, so the controls never
-                        // render as bare, oversized text (`docs/pitfalls.md` #16).
                         let m = &tokens.metrics;
+                        let max_toast_w = (rect.width() - 48.0).clamp_or_lo(220.0, ui_kit::PROSE_MAX_WIDTH_PT + 180.0);
+                        row.set_max_width(max_toast_w);
                         let body_font = egui::FontId::proportional(m.font_ui_body_pt);
-                        let btn_h = 24.0_f32;
+                        let btn_h = m.min_hit_target_pt;
                         row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |h| {
-                            h.spacing_mut().item_spacing.x = m.space_sm;
-                            let text_max_w = (max_toast_w - 140.0).max(120.0);
+                            h.spacing_mut().item_spacing.x = m.space_md;
+                            let icon_sz = curvebook_ui_egui::egui_shell::icons::ICON_INLINE_PT;
+                            let (icon_rect, _) = h.allocate_exact_size(egui::vec2(icon_sz, icon_sz), egui::Sense::hover());
+                            curvebook_ui_egui::egui_shell::icons::paint_icon(
+                                h.painter(),
+                                icon_rect,
+                                status_icon,
+                                curvebook_ui_egui::egui_shell::icons::IconWeight::Regular,
+                                stroke_color,
+                            );
+                            let text_max_w = (max_toast_w - 168.0).clamp_or_lo(120.0, ui_kit::PROSE_MAX_WIDTH_PT);
                             h.scope(|text_ui| {
                                 text_ui.set_max_width(text_max_w);
                                 text_ui.vertical(|col| {
-                                    col.spacing_mut().item_spacing.y = 2.0;
+                                    col.spacing_mut().item_spacing.y = m.space_xxs;
                                     col.add(
                                         egui::Label::new(egui::RichText::new(&notice.message).font(body_font.clone()).color(message_color))
                                             .wrap()
@@ -982,7 +1063,7 @@ impl CurveBookNativeApp {
                             copy_spec.font_size = m.font_ui_body_pt;
                             copy_spec.tooltip = Some(copy_tip);
                             copy_spec.z_layer = ZLayer::Tooltip;
-                            let (copy_resp, copy_hit) = ui_kit::secondary_button(h, &tokens, None, copy_spec);
+                            let (copy_resp, copy_hit) = ui_kit::ghost_button(h, &tokens, None, copy_spec);
                             if let Some(resp) = copy_resp.as_ref() {
                                 copy_btn_id = Some(resp.id);
                                 ctx.accesskit_node_builder(resp.id, |node| {
@@ -1094,30 +1175,3 @@ impl CurveBookNativeApp {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod mac_menu_fingerprint_tests {
-    use curvebook_ui_egui::interaction::ViewportMetrics;
-
-    use super::MacMenuFingerprint;
-    use crate::desktop_host::{DesktopHostConfig, DesktopHostRuntime};
-
-    #[test]
-    fn mac_menu_fingerprint_matches_by_borrow_and_detects_shortcut_and_locale_changes() -> Result<(), Box<dyn std::error::Error>> {
-        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
-        let wid = rt.open_window(None, ViewportMetrics::new(1024.0, 720.0, 1.0))?;
-        let fp = MacMenuFingerprint::capture(rt.window(wid)?);
-        assert!(fp.matches_window(rt.window(wid)?));
-
-        // Shortcut mutation advances ShortcutRegistry::revision without cloning the registry.
-        rt.window_mut(wid)?.app_mut().shortcuts.set_shortcut("ui.gallery.toggle", "Ctrl+Shift+G")?;
-        assert!(!fp.matches_window(rt.window(wid)?));
-        let fp2 = MacMenuFingerprint::capture(rt.window(wid)?);
-        assert!(fp2.matches_window(rt.window(wid)?));
-
-        // Locale mutation invalidates the fingerprint by borrowed comparison.
-        let _ = rt.window_mut(wid)?.app_mut().set_locale("de");
-        assert!(!fp2.matches_window(rt.window(wid)?));
-        Ok(())
-    }
-}

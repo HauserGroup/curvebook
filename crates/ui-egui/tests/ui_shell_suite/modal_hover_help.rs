@@ -3,18 +3,10 @@
 //! Domain tests verifying localized one-line hover help on multiple-comparison choices in
 //! `stat_anova_modal.rs` and confidence-interval / curve-band choices in `fit_modal.rs` (`R10.49`).
 
-use std::collections::HashSet;
+use crate::prelude::*;
 
-use curvebook_doc::{ColumnDesignHint, MultiplicityMethod, SheetId};
-use curvebook_engine::Session;
-use curvebook_ui_egui::UiApp;
 use curvebook_ui_egui::egui_shell::fit_modal::{FitCiChoice, fit_ci_hover_help};
 use curvebook_ui_egui::egui_shell::stat_anova_modal::{AnovaModalTab, multiplicity_hover_help};
-use curvebook_ui_egui::i18n::LOCALES;
-use curvebook_ui_egui::interaction::ViewportMetrics;
-use serde_json::json;
-
-use crate::common::{make_shell_driver, seed_column_doc};
 
 #[test]
 fn multiple_comparisons_and_fit_ci_choices_show_localized_hover_help() -> Result<(), Box<dyn std::error::Error>> {

@@ -4,28 +4,22 @@
 
 mod clipboard;
 mod quick_stats;
-
-use crate::{finite_non_neg, finite_or_zero};
+use crate::{Cursor, canvas::ToolCommandIntent, finite_non_neg, finite_or_zero};
 use clipboard::{build_exclude_box_intent, format_cell_display, validate_tsv_clipboard};
-pub use clipboard::{format_cell_tsv_token, format_grid_tsv, format_selection_tsv, parse_tsv_clipboard};
-pub use quick_stats::SelectionQuickStats;
-
-use curvebook_math::SafeClamp;
-#[cfg(test)]
-use std::cmp::Ordering;
-use std::fmt;
-
+pub use clipboard::{format_cell_tsv_token, format_grid_tsv, format_selection_tsv};
 use curvebook_doc::{
     Cell, CellCoord, CellValue, DataSheet, ImportLinkSpec, LinkBorderColor, LinkedDataRegion, MAX_SUBCOLUMNS, SheetCellRange, SheetId, SubcolumnMode,
     TableArchetype, XColumnMode,
 };
 #[cfg(test)]
 use curvebook_doc::{MAX_DATA_SETS, MAX_ROWS};
+use curvebook_math::SafeClamp;
+pub use quick_stats::SelectionQuickStats;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-
-use crate::Cursor;
-use crate::canvas::ToolCommandIntent;
+#[cfg(test)]
+use std::cmp::Ordering;
+use std::fmt;
 
 const DEFAULT_ROW_HEIGHT_PX: f64 = 24.0;
 const DEFAULT_COL_WIDTH_PX: f64 = 96.0;
@@ -978,16 +972,7 @@ fn build_group_slice(sheet: &DataSheet, spec: &GroupSliceSpec) -> VisibleGroupHe
 }
 
 fn group_title(arch: &TableArchetype, col: usize) -> &str {
-    match arch {
-        TableArchetype::Xy(t) => t.data_sets.get(col).map_or("", |d| d.title.as_str()),
-        TableArchetype::Column(t) => t.data_sets.get(col).map_or("", |d| d.title.as_str()),
-        TableArchetype::Grouped(t) => t.data_sets.get(col).map_or("", |d| d.title.as_str()),
-        TableArchetype::Contingency(t) => t.data_sets.get(col).map_or("", |d| d.title.as_str()),
-        TableArchetype::Survival(t) => t.cohorts.get(col).map_or("", |d| d.title.as_str()),
-        TableArchetype::PartsOfWhole(t) => t.data_sets.get(col).map_or("", |d| d.title.as_str()),
-        TableArchetype::MultipleVariables(t) => t.variables.get(col).map_or("", |v| v.title.as_str()),
-        TableArchetype::Nested(t) => t.groups.get(col).map_or("", |g| g.title.as_str()),
-    }
+    arch.column_title(col).unwrap_or("")
 }
 
 /// O(1) subcolumn label lookup avoiding allocating `Vec<String>` across `RawReplicates(1000)`.
@@ -1228,7 +1213,7 @@ mod tests {
 
     use super::{
         GridCellCoord, GridDirection, GridNavAction, GridToolError, GridToolState, Ordering, SelectionQuickStats, format_cell_tsv_token,
-        format_grid_tsv, format_selection_tsv, parse_tsv_clipboard,
+        format_grid_tsv, format_selection_tsv,
     };
     use crate::Cursor;
 
@@ -1372,17 +1357,13 @@ mod tests {
                 target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
                 provenance_summary: String::from("link"),
                 owned_cells: None,
+                source_digest: None,
+                record_source_constants: false,
             })
             .expect("add link");
 
         let tsv = format_selection_tsv(&sheet, GridCellCoord::new(0, 0, 0), GridCellCoord::new(1, 1, 0), ',');
         assert_eq!(tsv, "1,25\t9,5*\nctrl\t");
-
-        let parsed = parse_tsv_clipboard(&tsv, ',', true).expect("parse tsv");
-        assert_eq!(parsed[0][0], Cell::number(1.25));
-        assert_eq!(parsed[0][1], Cell::excluded_number(9.5));
-        assert_eq!(parsed[1][0], Cell::text("ctrl"));
-        assert_eq!(parsed[1][1], Cell::empty());
 
         let mut tool = GridToolState { decimal_separator: ',', ..GridToolState::default() };
         tool.select_single(GridCellCoord::new(0, 0, 0));
@@ -1414,7 +1395,7 @@ mod tests {
         assert_eq!(tool.cursor(), Cursor::CellGrid);
 
         let huge = "\t".repeat(MAX_ROWS + 1);
-        assert!(matches!(parse_tsv_clipboard(&huge, '.', true), Err(GridToolError::ClipboardTooLarge { .. })));
+        assert!(matches!(tool.emit_paste_intent(&sheet.id, &huge, false, true), Err(GridToolError::ClipboardTooLarge { .. })));
     }
 
     #[test]
@@ -1425,8 +1406,9 @@ mod tests {
         assert_eq!(tok, "\"a\"\"b\nc*\"");
         let tsv = format_grid_tsv(&[vec![quoted]], '.');
         assert_eq!(tsv, "\"a\"\"b\nc*\"");
-        let parsed = parse_tsv_clipboard(&tsv, '.', true).expect("roundtrip excluded quoted multiline token");
-        assert_eq!(parsed[0][0], Cell::excluded_text("a\"b\nc"));
+        let mut tool = GridToolState::default();
+        let intent = tool.emit_paste_intent(&SheetId::new("d1"), &tsv, false, true).expect("valid quoted multiline TSV");
+        assert_eq!(intent.command_id, "table.paste");
     }
 
     #[test]
@@ -1436,11 +1418,12 @@ mod tests {
     }
 
     #[test]
-    fn gap_04_06_parse_tsv_clipboard_stops_incrementally_at_max_cells() {
+    fn gap_04_06_validate_tsv_clipboard_stops_incrementally_at_max_cells() {
         // An input with far more tabs than `MAX_CLIPBOARD_CELLS` must abort as soon as cell
-        // `MAX_CLIPBOARD_CELLS + 1` is encountered without materializing all remaining cells.
+        // `MAX_CLIPBOARD_CELLS + 1` is encountered without scanning/allocating remaining cells.
         let excess = "\t".repeat(super::MAX_CLIPBOARD_CELLS + 50_000);
-        let err = parse_tsv_clipboard(&excess, '.', true).unwrap_err();
+        let mut tool = GridToolState::default();
+        let err = tool.emit_paste_intent(&SheetId::new("d1"), &excess, false, true).unwrap_err();
         assert_eq!(err, GridToolError::ClipboardTooLarge { cell_count: super::MAX_CLIPBOARD_CELLS + 1, max: super::MAX_CLIPBOARD_CELLS });
     }
 }

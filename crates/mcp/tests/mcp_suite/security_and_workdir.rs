@@ -16,7 +16,8 @@ use curvebook_doc::{
 };
 use curvebook_engine::{EngineError, ExternalPathPolicy, Session};
 use curvebook_format::{
-    FormatRegistry, MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, MAX_XML_OPAQUE_BYTES, save_project_bytes, save_project_unpacked_dir,
+    FormatRegistry, MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, MAX_EXTERNAL_ARCHIVE_FILE_BYTES, MAX_XML_OPAQUE_BYTES, save_project_bytes,
+    save_project_unpacked_dir,
 };
 use curvebook_mcp::{GuiSessionHost, McpServerState, ToolCallError, call_tool, dispatch_json_value, list_gui_tools, list_tools_for_state};
 use serde_json::{Value, json};
@@ -93,7 +94,7 @@ fn r1_x1_03_mcp_open_file_rejects_oversized_inputs_before_allocation() -> BoxRes
         ("huge.pzfx", MAX_XML_OPAQUE_BYTES),
         ("huge.curvebook", MAX_ARCHIVE_FILE_BYTES),
         ("huge.cbtemplate", MAX_ARCHIVE_FILE_BYTES),
-        ("huge.prism", MAX_ARCHIVE_FILE_BYTES),
+        ("huge.prism", MAX_EXTERNAL_ARCHIVE_FILE_BYTES),
     ] {
         let p = dir.child(name);
         create_sparse_file(&p, (cap as u64).saturating_add(1))?;
@@ -479,6 +480,7 @@ fn build_poisoned_archive_b64(secret_csv_path: &std::path::Path) -> Result<Strin
                 path: secret_csv_path.to_string_lossy().into_owned(),
                 delimiter: ',',
                 decimal_separator: '.',
+                relative_path: None,
             },
             filter: ImportFilterSpec::default(),
             placement: ImportPlacementSpec::default(),
@@ -486,6 +488,8 @@ fn build_poisoned_archive_b64(secret_csv_path: &std::path::Path) -> Result<Strin
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
         provenance_summary: String::from("external"),
         owned_cells: None,
+        source_digest: None,
+        record_source_constants: false,
     });
     let bytes = save_project_bytes(&doc).map_err(|err| format!("save poisoned archive: {err}"))?;
     Ok(encode_base64(&bytes))
@@ -828,6 +832,60 @@ fn mcp_workdir_cap_std_containment_for_open_save_export_and_ttf_font() -> BoxRes
         assert!(!outside_dir.join("escaped.csv").exists());
         assert!(!nested.join("out.pdf").exists());
     }
+
+    Ok(())
+}
+
+#[test]
+fn split_roots_allow_relative_and_absolute_writes_while_rejecting_cross_root_access() -> BoxResult {
+    let dir = TempDir::new("mcp_split_roots_directional")?;
+    let read_dir = dir.path().join("raw");
+    let write_dir = dir.path().join("out");
+    fs::create_dir_all(&read_dir)?;
+    fs::create_dir_all(&write_dir)?;
+
+    let mut state = McpServerState::with_split_roots(std::slice::from_ref(&read_dir), std::slice::from_ref(&write_dir))?;
+    let mut doc = curvebook_doc::ProjectDocument::new("Split Roots")?;
+    doc.add_data_sheet(curvebook_doc::DataSheet::new(
+        "d1",
+        "Data",
+        curvebook_doc::TableArchetype::Column(curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 1, 2)?),
+    )?)?;
+    let seed_proj = read_dir.join("seed.curvebook");
+    curvebook_format::save_project_file(&seed_proj, &doc)?;
+
+    // 1. Open from read root using relative path.
+    let open_res = call_tool(&mut state, "open_file", json!({ "path": "seed.curvebook" })).map_err(|err| format!("{err:?}"))?;
+    assert!(!open_res.is_error, "open relative from read root failed: {open_res:?}");
+
+    // 2. Save to write root using absolute path without explicit format (CB-1302).
+    let abs_out_proj = write_dir.join("saved.curvebook");
+    let save_abs_res = call_tool(&mut state, "save_file", json!({ "path": abs_out_proj.to_string_lossy() })).map_err(|err| format!("{err:?}"))?;
+    assert!(!save_abs_res.is_error, "save_file to write root without format failed: {save_abs_res:?}");
+    assert!(abs_out_proj.is_file());
+
+    // 3. Relative project.save and table.exportCsv via command_run must resolve into write root, not read root (CB-1252).
+    let save_cmd = call_tool(&mut state, "command_run", json!({ "command_id": "project.save", "params": { "path": "rel_study.curvebook" } }))
+        .map_err(|err| format!("{err:?}"))?;
+    assert!(!save_cmd.is_error, "command_run project.save with relative path failed: {save_cmd:?}");
+    assert!(write_dir.join("rel_study.curvebook").is_file());
+    assert!(!read_dir.join("rel_study.curvebook").exists());
+
+    let export_cmd =
+        call_tool(&mut state, "command_run", json!({ "command_id": "table.exportCsv", "params": { "sheet_id": "d1", "path": "rel_data.csv" } }))
+            .map_err(|err| format!("{err:?}"))?;
+    assert!(!export_cmd.is_error, "command_run table.exportCsv with relative path failed: {export_cmd:?}");
+    assert!(write_dir.join("rel_data.csv").is_file());
+    assert!(!read_dir.join("rel_data.csv").exists());
+
+    // 4. Attempting to write to read root via command_run must fail with path_escape.
+    let bad_save = call_tool(
+        &mut state,
+        "command_run",
+        json!({ "command_id": "project.save", "params": { "path": read_dir.join("escape.curvebook").to_string_lossy() } }),
+    )
+    .map_err(|err| format!("{err:?}"))?;
+    assert_mcp_error(&bad_save, "path_escape", "project.save into read root")?;
 
     Ok(())
 }

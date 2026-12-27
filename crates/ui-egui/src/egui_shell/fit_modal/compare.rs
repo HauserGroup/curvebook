@@ -1,25 +1,33 @@
 //! `[Compare]` tab for the `Nonlinear Curve Fitting` modal.
 
-use curvebook_doc::{ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, NonlinearFitSpec};
+use curvebook_doc::{
+    CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec, ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec,
+    NonlinearFitSpec, ProjectDocument, TableArchetype,
+};
 use curvebook_fit::{builtin_nesting_relation, nested_builtin_partners};
-use egui::Ui;
+use egui::{Id, Ui, Vec2};
 
-use crate::i18n::tr;
-use crate::modal_predicates::ControlEnablement;
+use crate::i18n::{LocalePreset, tr};
+use crate::modal_predicates::{ControlEnablement, r_fit_contrast_control_picker, r_fit_parameter_contrasts};
 
-use super::super::form_ctx::{FormCtx, RadioItem};
+use super::super::form_ctx::{FormCtx, RadioItem, SegmentItem};
+use super::super::stats_modals::fit_compare_definition;
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
-use super::builtin_catalog;
-use super::helpers::{edit_fit_draft, uses_predicted_y_irls};
+use super::helpers::{edit_fit_draft, format_fit_number, parse_fit_number, resolve_fit_source_sheet, uses_predicted_y_irls};
+use super::{FitModalEguiState, builtin_catalog};
 
 fn is_nested_alternative(nl: &NonlinearFitSpec, alt_id: &str) -> bool {
     nl.custom_dsl.is_none() && builtin_nesting_relation(&nl.equation_id, alt_id).is_some()
 }
 
+fn is_same_primary_builtin(nl: &NonlinearFitSpec, candidate_id: &str) -> bool {
+    nl.custom_dsl.is_none() && candidate_id == nl.equation_id
+}
+
 fn default_alt_equation_id(nl: &NonlinearFitSpec, method: ModelComparisonMethod, current_alt: &str) -> String {
     let requires_nesting = matches!(method, ModelComparisonMethod::ExtraSumOfSquaresF | ModelComparisonMethod::LikelihoodRatioTest);
     if requires_nesting {
-        if current_alt != nl.equation_id && is_nested_alternative(nl, current_alt) {
+        if !is_same_primary_builtin(nl, current_alt) && is_nested_alternative(nl, current_alt) {
             return current_alt.to_owned();
         }
         if nl.custom_dsl.is_none()
@@ -28,29 +36,66 @@ fn default_alt_equation_id(nl: &NonlinearFitSpec, method: ModelComparisonMethod,
             return partner.to_owned();
         }
     }
-    if current_alt != nl.equation_id {
+    if !is_same_primary_builtin(nl, current_alt) {
         return current_alt.to_owned();
     }
-    // `CB-616`: Avoid self-comparison (e.g. `straight_line` vs. `straight_line`) by picking the
-    // first distinct builtin catalog equation.
-    builtin_catalog().iter().find(|entry| entry.id != nl.equation_id).map_or_else(|| current_alt.to_owned(), |entry| entry.id.to_owned())
+    // `CB-616` / `CB-1922`: Avoid self-comparison on built-in models, while allowing custom DSL
+    // equations to compare against any built-in model including the one they were cloned from.
+    builtin_catalog().iter().find(|entry| !is_same_primary_builtin(nl, &entry.id)).map_or_else(|| current_alt.to_owned(), |entry| entry.id.clone())
 }
 
 pub(super) struct FitCompareTabCtx<'a> {
+    pub(super) doc: Option<&'a ProjectDocument>,
     pub(super) spec: &'a curvebook_doc::AnalysisSpec,
     pub(super) nl: &'a NonlinearFitSpec,
     pub(super) param_names: &'a [String],
     pub(super) locale: &'a str,
+    pub(super) locale_preset: &'a LocalePreset,
+}
+
+fn fit_dataset_entries_for_contrasts(doc: Option<&ProjectDocument>, spec: &curvebook_doc::AnalysisSpec) -> Vec<(usize, String)> {
+    let Some(doc) = doc else {
+        return Vec::new();
+    };
+    let Some(sheet) = resolve_fit_source_sheet(doc, spec) else {
+        return Vec::new();
+    };
+    let all_titles: Vec<String> = match &sheet.archetype {
+        TableArchetype::Xy(xy) => xy.data_sets.iter().map(|ds| ds.title.clone()).collect(),
+        TableArchetype::Grouped(gr) => gr.data_sets.iter().map(|ds| ds.title.clone()).collect(),
+        TableArchetype::Column(col) => col.data_sets.iter().map(|ds| ds.title.clone()).collect(),
+        _ => Vec::new(),
+    };
+    if spec.selected_data_sets.is_empty() {
+        all_titles.into_iter().enumerate().collect()
+    } else {
+        spec.selected_data_sets.iter().filter_map(|&idx| all_titles.get(idx).map(|title| (idx, title.clone()))).collect()
+    }
+}
+
+fn resolve_contrast_control_column(family: CurveContrastFamily, entries: &[(usize, String)]) -> usize {
+    let default_col = entries.first().map_or(0, |(col_idx, _)| *col_idx);
+    match family {
+        CurveContrastFamily::VsControl { control_dataset_index } => {
+            if entries.is_empty() || entries.iter().any(|(col_idx, _)| *col_idx == control_dataset_index) {
+                control_dataset_index
+            } else {
+                default_col
+            }
+        }
+        CurveContrastFamily::AllPairs => default_col,
+    }
 }
 
 pub(super) fn render_fit_compare_tab(
     ui: &mut Ui,
     tab_ctx: &FitCompareTabCtx<'_>,
+    state: &mut FitModalEguiState,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let FitCompareTabCtx { spec, nl, param_names, locale } = *tab_ctx;
+    let FitCompareTabCtx { doc: _, spec, nl, param_names, locale, locale_preset } = *tab_ctx;
     let mut form = FormCtx::modal(ui, tokens, meta);
     form.section_title_with_tooltip(
         "Compare Two Models",
@@ -88,15 +133,18 @@ pub(super) fn render_fit_compare_tab(
         [
             RadioItem::new("fit.cmp.none", "Fit one model only (no comparison)", None),
             RadioItem::new("fit.cmp.extra_f", "Extra sum-of-squares F test (nested models)", Some(ModelComparisonMethod::ExtraSumOfSquaresF))
-                .with_enablement(cmp_en.clone()),
+                .with_enablement(cmp_en.clone())
+                .with_definition(fit_compare_definition(locale, ModelComparisonMethod::ExtraSumOfSquaresF)),
             RadioItem::new("fit.cmp.aicc", "Compare AICc evidence ratio (nested or non-nested)", Some(ModelComparisonMethod::Aicc))
-                .with_enablement(cmp_en.clone()),
+                .with_enablement(cmp_en.clone())
+                .with_definition(fit_compare_definition(locale, ModelComparisonMethod::Aicc)),
             RadioItem::new(
                 "fit.cmp.lrt",
                 "Likelihood Ratio Test (nested models / Poisson Deviance)",
                 Some(ModelComparisonMethod::LikelihoodRatioTest),
             )
-            .with_enablement(cmp_en.clone()),
+            .with_enablement(cmp_en.clone())
+            .with_definition(fit_compare_definition(locale, ModelComparisonMethod::LikelihoodRatioTest)),
         ],
         |&m| eff_method == m,
     ) {
@@ -159,7 +207,10 @@ pub(super) fn render_fit_compare_tab(
                 0 => ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: next_alt },
                 1 => ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params: vec![first_param.clone()] },
                 2 => ModelComparisonQuestion::SingleGlobalCurveVsSeparate,
-                _ => ModelComparisonQuestion::ParameterEqualsTheoretical { param: first_param.clone(), theoretical_value: 1.0 },
+                _ => {
+                    state.compare_theoretical_draft = format_fit_number(1.0, locale_preset);
+                    ModelComparisonQuestion::ParameterEqualsTheoretical { param: first_param.clone(), theoretical_value: 1.0 }
+                }
             };
             edit_fit_draft(spec, intents, |fit| {
                 fit.comparison_question = Some(next_q);
@@ -171,55 +222,407 @@ pub(super) fn render_fit_compare_tab(
         }
     }
 
-    if let Some((active_method, _)) = eff_cmp
-        && matches!(nl.comparison_question, None | Some(ModelComparisonQuestion::AlternativeEquation { .. }))
-    {
-        let requires_nesting = matches!(active_method, ModelComparisonMethod::ExtraSumOfSquaresF | ModelComparisonMethod::LikelihoodRatioTest);
-        form.ui.add_space(6.0);
-        form.section_title_with_tooltip(
-            "Select Null / Alternative Comparison Equation",
-            "Choose the competing equation to compare against the primary model selected on the Model tab.",
-        );
-        if requires_nesting && !predicted_y_irls {
-            let note = if nl.custom_dsl.is_some() {
-                "F-test and LRT require nested equations. Use AICc to compare a custom equation against another equation, or choose a parameter-constraint question above."
-            } else if !is_nested_alternative(nl, &alt_id) {
-                "F-test and LRT require mathematically nested equations. Only verified nested partners are selectable below; switch to AICc to compare non-nested equations."
-            } else {
-                "Only equations with a verified nesting relationship to the primary model are enabled for F-test / LRT; use AICc for non-nested models."
-            };
-            form.ui.label(egui::RichText::new(note).small().color(tokens.text_muted));
-        }
-        let non_nested_dis = ControlEnablement::disabled("Not nested with the primary equation; switch to AICc to compare non-nested models.");
-        for entry in builtin_catalog() {
-            if entry.id == nl.equation_id {
-                continue;
+    if let Some((active_method, active_question)) = eff_cmp {
+        match active_question {
+            ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params } => {
+                render_param_invariance_section(&mut form, spec, param_names, &shared_params, &cmp_en, intents);
             }
-            let entry_en = if predicted_y_irls {
-                &cmp_en
-            } else if requires_nesting && !is_nested_alternative(nl, &entry.id) {
-                &non_nested_dis
+            ModelComparisonQuestion::ParameterEqualsTheoretical { param, theoretical_value } => {
+                render_param_theoretical_section(&mut form, tab_ctx, &param, theoretical_value, &cmp_en, state, intents);
+            }
+            ModelComparisonQuestion::SingleGlobalCurveVsSeparate => {}
+            ModelComparisonQuestion::AlternativeEquation { .. } => {
+                render_alternative_equation_picker(
+                    &mut form,
+                    AltEqPickerCtx { tab_ctx, active_method, alt_id: &alt_id, predicted_y_irls, cmp_en: &cmp_en },
+                    state,
+                    intents,
+                );
+            }
+        }
+    }
+
+    render_parameter_contrasts_section(&mut form, tab_ctx, intents);
+}
+
+fn render_parameter_contrasts_section(form: &mut FormCtx<'_>, tab_ctx: &FitCompareTabCtx<'_>, intents: &mut PendingUiIntents) {
+    let FitCompareTabCtx { doc, spec, nl, locale, .. } = *tab_ctx;
+    form.ui.add_space(form.tokens.metrics.space_md);
+    crate::egui_shell::ui_kit::settings_row_divider(form.ui, form.tokens);
+    form.ui.add_space(form.tokens.metrics.space_xs);
+    form.section_title_with_tooltip(tr(locale, "fit.cmp.contrast.heading"), tr(locale, "fit.cmp.contrast.heading_tooltip"));
+
+    let dataset_entries = fit_dataset_entries_for_contrasts(doc, spec);
+    let dataset_count = dataset_entries.len();
+    let base_gate = if doc.is_some() { r_fit_parameter_contrasts(dataset_count) } else { ControlEnablement::enabled() };
+    let enabled_gate = if !base_gate.enabled { ControlEnablement::disabled(tr(locale, "fit.cmp.contrast.need_two_datasets")) } else { base_gate };
+    let is_active = nl.parameter_contrasts.is_some();
+
+    if form.modal_checkbox("fit.cmp.contrast.enable", tr(locale, "fit.cmp.contrast.enable"), is_active && enabled_gate.enabled, &enabled_gate) {
+        edit_fit_draft(spec, intents, |fit| {
+            if fit.parameter_contrasts.is_some() {
+                fit.parameter_contrasts = None;
             } else {
-                &en
+                fit.parameter_contrasts =
+                    Some(CurveParameterContrastSpec { prefer_profile_ci: fit.profile_likelihood_ci, ..CurveParameterContrastSpec::default() });
+            }
+        });
+    }
+
+    let Some(ref pc) = nl.parameter_contrasts else {
+        return;
+    };
+    if !enabled_gate.enabled {
+        return;
+    }
+
+    let is_vs_control = matches!(pc.family, CurveContrastFamily::VsControl { .. });
+    let cur_control_col = resolve_contrast_control_column(pc.family, &dataset_entries);
+
+    form.ui.add_space(form.tokens.metrics.space_xs);
+    form.ui.label(egui::RichText::new(tr(locale, "fit.cmp.contrast.family_label")).small().color(form.tokens.text_muted));
+    if let Some(pick_vs_control) = form.segmented_row([
+        SegmentItem::new("fit.cmp.contrast.family.all_pairs", tr(locale, "fit.cmp.contrast.all_pairs"), false, !is_vs_control),
+        SegmentItem::new("fit.cmp.contrast.family.vs_control", tr(locale, "fit.cmp.contrast.vs_control"), true, is_vs_control),
+    ]) {
+        edit_fit_draft(spec, intents, |fit| {
+            let entry = fit.parameter_contrasts.get_or_insert_with(CurveParameterContrastSpec::default);
+            entry.family = if pick_vs_control {
+                CurveContrastFamily::VsControl { control_dataset_index: cur_control_col }
+            } else {
+                CurveContrastFamily::AllPairs
             };
-            if form.modal_radio(&format!("fit.cmp.alt.{}", entry.id), &entry.name, alt_id == entry.id, entry_en) {
-                let updated = match active_method {
-                    ModelComparisonMethod::ExtraSumOfSquaresF => {
-                        ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: entry.id.clone() }
-                    }
-                    ModelComparisonMethod::Aicc => ModelComparisonSpec::Aicc { alternative_equation_id: entry.id.clone() },
-                    ModelComparisonMethod::LikelihoodRatioTest => {
-                        ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: entry.id.clone() }
-                    }
-                };
+        });
+    }
+
+    let ctrl_en = {
+        let gate = r_fit_contrast_control_picker(true, is_vs_control);
+        if gate.enabled { gate } else { ControlEnablement::disabled(tr(locale, "fit.cmp.contrast.control_disabled")) }
+    };
+    form.ui.add_space(form.tokens.metrics.space_xs);
+    form.horizontal_wrapped(|row| {
+        row.ui.label(tr(locale, "fit.cmp.contrast.control_label"));
+        let cur_label = dataset_entries
+            .iter()
+            .find(|(col_idx, _)| *col_idx == cur_control_col)
+            .map_or_else(|| format!("Dataset {}", cur_control_col + 1), |(_, lbl)| lbl.clone());
+        let mut picked_idx: Option<usize> = None;
+        let drop_resp = row
+            .ui
+            .add_enabled_ui(ctrl_en.enabled, |ui| {
+                crate::egui_shell::widgets::dropdown("fit.cmp.contrast.control_dataset", cur_label.clone())
+                    .width(200.0)
+                    .emphasized_border(true)
+                    .show_ui(ui, |ui| {
+                        if dataset_entries.is_empty() {
+                            for col_idx in 0..2 {
+                                let lbl = format!("Dataset {}", col_idx + 1);
+                                let selected = is_vs_control && cur_control_col == col_idx;
+                                if ui
+                                    .add(crate::egui_shell::ui_kit::egui_button(ui, &lbl, crate::egui_shell::ui_kit::ButtonRole::Toggle, selected))
+                                    .clicked()
+                                {
+                                    picked_idx = Some(col_idx);
+                                }
+                            }
+                        } else {
+                            for &(col_idx, ref lbl) in &dataset_entries {
+                                let selected = is_vs_control && cur_control_col == col_idx;
+                                if ui
+                                    .add(crate::egui_shell::ui_kit::egui_button(ui, lbl, crate::egui_shell::ui_kit::ButtonRole::Toggle, selected))
+                                    .clicked()
+                                {
+                                    picked_idx = Some(col_idx);
+                                }
+                            }
+                        }
+                    })
+            })
+            .inner;
+        let resp = if let Some(reason) = ctrl_en.disabled_reason.as_deref() {
+            crate::egui_shell::ui_kit::show_tooltip(
+                &drop_resp.response,
+                row.tokens,
+                crate::egui_shell::ui_kit::TooltipSpec::new(tr(locale, "fit.cmp.contrast.control_label")).with_disabled_reason(reason),
+            )
+        } else {
+            drop_resp.response
+        };
+        row.record_response(
+            &resp,
+            crate::egui_shell::FrameInspectEntryInput::new("fit.cmp.contrast.control_dataset", "combobox", &cur_label)
+                .enabled(ctrl_en.enabled)
+                .disabled_reason(ctrl_en.disabled_reason.as_deref())
+                .value(Some(serde_json::json!(cur_control_col))),
+        );
+        if let Some(next_idx) = picked_idx {
+            edit_fit_draft(spec, intents, |fit| {
+                let entry = fit.parameter_contrasts.get_or_insert_with(CurveParameterContrastSpec::default);
+                entry.family = CurveContrastFamily::VsControl { control_dataset_index: next_idx };
+            });
+        }
+    });
+
+    form.ui.add_space(form.tokens.metrics.space_xs);
+    form.ui.label(egui::RichText::new(tr(locale, "fit.cmp.contrast.adj_label")).small().color(form.tokens.text_muted));
+    if let Some(adj) = form.segmented_row([
+        SegmentItem::new(
+            "fit.cmp.contrast.adj.holm",
+            tr(locale, "fit.cmp.contrast.adj_holm"),
+            CurveContrastAdjustment::Holm,
+            pc.adjustment == CurveContrastAdjustment::Holm,
+        ),
+        SegmentItem::new(
+            "fit.cmp.contrast.adj.unadjusted",
+            tr(locale, "fit.cmp.contrast.adj_unadjusted"),
+            CurveContrastAdjustment::Unadjusted,
+            pc.adjustment == CurveContrastAdjustment::Unadjusted,
+        ),
+        SegmentItem::new(
+            "fit.cmp.contrast.adj.bh_fdr",
+            tr(locale, "fit.cmp.contrast.adj_bh_fdr"),
+            CurveContrastAdjustment::BenjaminiHochbergFdr,
+            pc.adjustment == CurveContrastAdjustment::BenjaminiHochbergFdr,
+        ),
+    ]) {
+        edit_fit_draft(spec, intents, |fit| {
+            let entry = fit.parameter_contrasts.get_or_insert_with(CurveParameterContrastSpec::default);
+            entry.adjustment = adj;
+        });
+    }
+
+    form.ui.add_space(form.tokens.metrics.space_xs);
+    let prof_en = ControlEnablement::enabled();
+    if form.modal_checkbox("fit.cmp.contrast.prefer_profile", tr(locale, "fit.cmp.contrast.prefer_profile"), pc.prefer_profile_ci, &prof_en) {
+        edit_fit_draft(spec, intents, |fit| {
+            let entry = fit.parameter_contrasts.get_or_insert_with(CurveParameterContrastSpec::default);
+            entry.prefer_profile_ci = !pc.prefer_profile_ci;
+        });
+    }
+}
+
+fn render_param_invariance_section(
+    form: &mut FormCtx<'_>,
+    spec: &curvebook_doc::AnalysisSpec,
+    param_names: &[String],
+    shared_params: &[String],
+    cmp_en: &ControlEnablement,
+    intents: &mut PendingUiIntents,
+) {
+    form.ui.add_space(form.tokens.metrics.space_md);
+    form.section_title_with_tooltip(
+        "Shared Parameters Tested Across Datasets",
+        "Choose which model parameters are constrained to be equal across all datasets in the null model.",
+    );
+    if param_names.is_empty() {
+        form.ui.label(egui::RichText::new("No model parameters available.").small().color(form.tokens.text_muted));
+        return;
+    }
+    for p in param_names {
+        let is_shared = shared_params.iter().any(|s| s == p);
+        let only_one = is_shared && shared_params.len() <= 1;
+        let p_en = if !cmp_en.enabled {
+            cmp_en.clone()
+        } else if only_one {
+            ControlEnablement::disabled("At least one parameter must remain selected to test invariance across datasets.")
+        } else {
+            ControlEnablement::enabled()
+        };
+        if form.modal_checkbox(&format!("fit.cmp.shared.{p}"), p, is_shared, &p_en) {
+            let mut next_shared = shared_params.to_vec();
+            if is_shared {
+                next_shared.retain(|s| s != p);
+            } else {
+                next_shared.push(p.clone());
+            }
+            if !next_shared.is_empty() {
                 edit_fit_draft(spec, intents, |fit| {
-                    fit.comparison = Some(updated);
-                    fit.comparison_method = Some(active_method);
-                    if matches!(fit.comparison_question, Some(ModelComparisonQuestion::AlternativeEquation { .. })) {
-                        fit.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: entry.id.clone() });
-                    }
+                    fit.comparison_question = Some(ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params: next_shared });
                 });
             }
+        }
+    }
+}
+
+fn render_param_theoretical_section(
+    form: &mut FormCtx<'_>,
+    tab_ctx: &FitCompareTabCtx<'_>,
+    param: &str,
+    theoretical_value: f64,
+    cmp_en: &ControlEnablement,
+    state: &mut FitModalEguiState,
+    intents: &mut PendingUiIntents,
+) {
+    let FitCompareTabCtx { spec, param_names, locale_preset, .. } = *tab_ctx;
+    form.ui.add_space(form.tokens.metrics.space_md);
+    form.section_title_with_tooltip(
+        "Parameter & Theoretical Value",
+        "Select which parameter is constrained in the null model and enter the theoretical value to test against.",
+    );
+    if !param_names.is_empty()
+        && let Some(picked_param) = form.radio_grid(
+            param_names.iter().map(|p| RadioItem::new(format!("fit.cmp.theo.param.{p}"), p.as_str(), p.clone()).with_enablement(cmp_en.clone())),
+            |p| p == param,
+        )
+    {
+        edit_fit_draft(spec, intents, |fit| {
+            fit.comparison_question = Some(ModelComparisonQuestion::ParameterEqualsTheoretical { param: picked_param, theoretical_value });
+        });
+    }
+    let theo_id = Id::unique("fit.cmp.theo.value");
+    if state.open_session_sheet_id.is_none() && !form.ui.ctx().memory(|m| m.has_focus(theo_id)) && state.compare_theoretical_draft.is_empty() {
+        state.compare_theoretical_draft = format_fit_number(theoretical_value, locale_preset);
+    }
+    let mut theo_invalid = false;
+    form.horizontal(|row| {
+        row.ui.label("Theoretical Value:");
+        let resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
+            ui.add_enabled_ui(cmp_en.enabled, |ui| {
+                ui.add_sized(
+                    Vec2::new(110.0, row.tokens.metrics.min_hit_target_pt),
+                    crate::egui_shell::ui_kit::singleline_text_edit(&mut state.compare_theoretical_draft).id(theo_id),
+                )
+            })
+            .inner
+        });
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, cmp_en.enabled, String::from("Theoretical Value")));
+        row.record_response(
+            &resp,
+            crate::egui_shell::FrameInspectEntryInput::new("fit.cmp.theo.value", "textbox", "Theoretical Value")
+                .enabled(cmp_en.enabled)
+                .disabled_reason(cmp_en.disabled_reason.as_deref())
+                .value(Some(serde_json::json!(state.compare_theoretical_draft))),
+        );
+        let trimmed = state.compare_theoretical_draft.trim();
+        if resp.changed() {
+            if let Some(parsed) = parse_fit_number(trimmed, locale_preset) {
+                let param_clone = param.to_owned();
+                edit_fit_draft(spec, intents, |fit| {
+                    fit.comparison_question =
+                        Some(ModelComparisonQuestion::ParameterEqualsTheoretical { param: param_clone, theoretical_value: parsed });
+                });
+            } else {
+                theo_invalid = true;
+            }
+        } else if trimmed.is_empty() || parse_fit_number(trimmed, locale_preset).is_none() {
+            theo_invalid = true;
+        }
+    });
+    if theo_invalid {
+        let msg = "Enter a finite numeric theoretical value.";
+        let err_resp = form.ui.add(egui::Label::new(egui::RichText::new(msg).small().color(form.tokens.error)).wrap().selectable(true));
+        form.record_visible(&err_resp, crate::egui_shell::FrameInspectEntryInput::new("fit.cmp.theo.value.error", "alert", msg));
+    }
+}
+
+struct AltEqPickerCtx<'a> {
+    tab_ctx: &'a FitCompareTabCtx<'a>,
+    active_method: ModelComparisonMethod,
+    alt_id: &'a str,
+    predicted_y_irls: bool,
+    cmp_en: &'a ControlEnablement,
+}
+
+fn render_alternative_equation_picker(
+    form: &mut FormCtx<'_>,
+    ctx: AltEqPickerCtx<'_>,
+    state: &mut FitModalEguiState,
+    intents: &mut PendingUiIntents,
+) {
+    let AltEqPickerCtx { tab_ctx, active_method, alt_id, predicted_y_irls, cmp_en } = ctx;
+    let FitCompareTabCtx { spec, nl, .. } = *tab_ctx;
+    let tokens = form.tokens;
+    let en = ControlEnablement::enabled();
+    let requires_nesting = matches!(active_method, ModelComparisonMethod::ExtraSumOfSquaresF | ModelComparisonMethod::LikelihoodRatioTest);
+    form.ui.add_space(tokens.metrics.space_md);
+    form.section_title_with_tooltip(
+        "Select Null / Alternative Comparison Equation",
+        "Choose the competing equation to compare against the primary model selected on the Model tab.",
+    );
+    if requires_nesting && !predicted_y_irls {
+        let note = if nl.custom_dsl.is_some() {
+            "F-test and LRT require nested equations. Use AICc to compare a custom equation against another equation, or choose a parameter-constraint question above."
+        } else if !is_nested_alternative(nl, alt_id) {
+            "F-test and LRT require mathematically nested equations. Compatible nested partners are listed first below; switch to AICc to compare non-nested equations."
+        } else {
+            "Compatible nested partners are listed first below for F-test / LRT; switch to AICc to compare non-nested equations."
+        };
+        form.ui.add(egui::Label::new(egui::RichText::new(note).small().color(tokens.text_muted)).wrap());
+    }
+    form.horizontal(|row| {
+        let search_w = (row.ui.available_width() - 68.0).max(120.0);
+        let s_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
+            ui.add_sized(
+                Vec2::new(search_w, row.tokens.metrics.min_hit_target_pt),
+                crate::egui_shell::ui_kit::singleline_text_edit(&mut state.compare_search)
+                    .id(Id::unique("fit.cmp.search"))
+                    .hint_text("Filter comparison equations..."),
+            )
+        });
+        s_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, String::from("Filter comparison equations")));
+        row.record_response(
+            &s_resp,
+            crate::egui_shell::FrameInspectEntryInput::new("fit.cmp.search", "textbox", "Filter comparison equations")
+                .value(Some(serde_json::json!(state.compare_search))),
+        );
+        let clear_en = if state.compare_search.trim().is_empty() {
+            ControlEnablement::disabled("Enter text to filter comparison equations.")
+        } else {
+            ControlEnablement::enabled()
+        };
+        if row.modal_seg_btn("fit.cmp.search.clear", "Clear", false, &clear_en) {
+            state.compare_search.clear();
+        }
+    });
+    let needle = state.compare_search.trim().to_ascii_lowercase();
+    let non_nested_dis = ControlEnablement::disabled("Not nested with the primary equation; switch to AICc to compare non-nested models.");
+    let mut candidates: Vec<&curvebook_fit::EquationCatalogEntry> = builtin_catalog()
+        .iter()
+        .filter(|entry| {
+            !is_same_primary_builtin(nl, &entry.id)
+                && (needle.is_empty() || entry.name.to_ascii_lowercase().contains(&needle) || entry.id.to_ascii_lowercase().contains(&needle))
+        })
+        .collect();
+    if requires_nesting {
+        candidates.sort_by_key(|entry| !is_nested_alternative(nl, &entry.id));
+    }
+    if candidates.is_empty() {
+        form.ui.label(egui::RichText::new("No comparison equations match the current filter.").small().color(tokens.text_muted));
+        return;
+    }
+    let mut emitted_non_nested_hdr = false;
+    let mut emitted_nested_hdr = false;
+    for entry in candidates {
+        let nested = is_nested_alternative(nl, &entry.id);
+        if requires_nesting && nested && !emitted_nested_hdr {
+            emitted_nested_hdr = true;
+            form.ui.add_space(tokens.metrics.space_xs);
+            form.ui.label(egui::RichText::new("Compatible Nested Equations").small().strong().color(tokens.text_strong));
+        } else if requires_nesting && !nested && !emitted_non_nested_hdr {
+            emitted_non_nested_hdr = true;
+            form.ui.add_space(tokens.metrics.space_xs);
+            form.ui.label(egui::RichText::new("Other Equations (Requires AICc)").small().color(tokens.text_muted));
+        }
+        let entry_en = if predicted_y_irls {
+            cmp_en
+        } else if requires_nesting && !nested {
+            &non_nested_dis
+        } else {
+            &en
+        };
+        if form.modal_radio(&format!("fit.cmp.alt.{}", entry.id), &entry.name, alt_id == entry.id, entry_en) {
+            let updated = match active_method {
+                ModelComparisonMethod::ExtraSumOfSquaresF => ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: entry.id.clone() },
+                ModelComparisonMethod::Aicc => ModelComparisonSpec::Aicc { alternative_equation_id: entry.id.clone() },
+                ModelComparisonMethod::LikelihoodRatioTest => ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: entry.id.clone() },
+            };
+            edit_fit_draft(spec, intents, |fit| {
+                fit.comparison = Some(updated);
+                fit.comparison_method = Some(active_method);
+                if matches!(fit.comparison_question, Some(ModelComparisonQuestion::AlternativeEquation { .. })) {
+                    fit.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: entry.id.clone() });
+                }
+            });
         }
     }
 }
@@ -243,5 +646,176 @@ mod tests {
         let preset = crate::i18n::LocalePreset::for_locale("en");
         let (_alerts, blocking) = compute_fit_alerts(&nl, &[], &state, &preset);
         assert!(blocking.is_some(), "self-comparison must produce a blocking alert");
+    }
+
+    #[test]
+    fn compare_tab_exposes_parameter_invariance_and_theoretical_value_controls() {
+        use super::{FitCompareTabCtx, render_fit_compare_tab};
+        use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
+        use curvebook_doc::{AnalysisKind, AnalysisSpec, ModelComparisonQuestion, SheetId};
+
+        let mut nl = NonlinearFitSpec::new("michaelis_menten");
+        nl.comparison = Some(ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: String::from("straight_line") });
+        nl.comparison_method = Some(ModelComparisonMethod::ExtraSumOfSquaresF);
+        nl.comparison_question = Some(ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params: vec![String::from("Vmax")] });
+        let spec = AnalysisSpec::new(SheetId::new("res-fit"), SheetId::new("xy-1"), AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
+        let params = vec![String::from("Vmax"), String::from("Km")];
+        let preset = crate::i18n::LocalePreset::for_locale("en");
+        let ctx = egui::Context::default();
+        let tokens = Tokens::default();
+        let mut state = crate::egui_shell::fit_modal::FitModalEguiState::default();
+        let raw =
+            || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() };
+
+        let mut meta_inv = FrameInspectMeta::default();
+        let mut out1 = ctx.run_ui(raw(), |ui| {
+            render_fit_compare_tab(
+                ui,
+                &FitCompareTabCtx { doc: None, spec: &spec, nl: &nl, param_names: &params, locale: "en", locale_preset: &preset },
+                &mut state,
+                &tokens,
+                &mut meta_inv,
+                &mut PendingUiIntents::default(),
+            );
+        });
+        out1.textures_delta.clear();
+        assert!(meta_inv.find_by_widget_id("fit.cmp.shared.Vmax").is_some(), "must render shared-parameter checkbox for Vmax");
+        assert!(meta_inv.find_by_widget_id("fit.cmp.shared.Km").is_some(), "must render shared-parameter checkbox for Km");
+
+        nl.comparison_question = Some(ModelComparisonQuestion::ParameterEqualsTheoretical { param: String::from("Km"), theoretical_value: 2.5 });
+        let mut meta_theo = FrameInspectMeta::default();
+        let mut out2 = ctx.run_ui(raw(), |ui| {
+            render_fit_compare_tab(
+                ui,
+                &FitCompareTabCtx { doc: None, spec: &spec, nl: &nl, param_names: &params, locale: "en", locale_preset: &preset },
+                &mut state,
+                &tokens,
+                &mut meta_theo,
+                &mut PendingUiIntents::default(),
+            );
+        });
+        out2.textures_delta.clear();
+        assert!(meta_theo.find_by_widget_id("fit.cmp.theo.param.Km").is_some(), "must render theoretical parameter radio");
+        assert!(meta_theo.find_by_widget_id("fit.cmp.theo.value").is_some(), "must render theoretical value textbox");
+
+        // Invalid or cleared theoretical value must produce a blocking alert in compute_fit_alerts.
+        state.open_session_sheet_id = Some(String::from("res-fit"));
+        state.compare_theoretical_draft = String::from("abc");
+        let (_alerts_bad, blocking_bad) = compute_fit_alerts(&nl, &params, &state, &preset);
+        assert!(blocking_bad.is_some(), "non-numeric compare_theoretical_draft must block OK/Apply");
+        state.compare_theoretical_draft.clear();
+        let (_alerts_empty, blocking_empty) = compute_fit_alerts(&nl, &params, &state, &preset);
+        assert!(blocking_empty.is_some(), "blank compare_theoretical_draft during active session must block OK/Apply");
+        state.compare_theoretical_draft = String::from("2.5");
+        let (_alerts_ok, blocking_ok) = compute_fit_alerts(&nl, &params, &state, &preset);
+        assert!(blocking_ok.is_none(), "valid compare_theoretical_draft must clear blocking alert");
+    }
+
+    #[test]
+    fn cb_1515_contrast_control_picker_uses_source_column_indices_for_subset() {
+        use super::{FitCompareTabCtx, fit_dataset_entries_for_contrasts, render_fit_compare_tab, resolve_contrast_control_column};
+        use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+        use curvebook_doc::{
+            AnalysisKind, AnalysisSpec, CurveContrastFamily, CurveParameterContrastSpec, DataSheet, ProjectDocument, SheetId, SubcolumnMode,
+            TableArchetype, XyTable,
+        };
+
+        let mut doc = ProjectDocument::new("Subset Contrasts").unwrap();
+        let mut xy = XyTable::new(SubcolumnMode::Single, 4, 3).unwrap();
+        xy.data_sets[0].title = String::from("Excluded0");
+        xy.data_sets[1].title = String::from("Ctrl1");
+        xy.data_sets[2].title = String::from("Drug2");
+        xy.data_sets[3].title = String::from("Drug3");
+        doc.data_sheets.push(DataSheet::new("xy-1", "Assay", TableArchetype::Xy(xy)).unwrap());
+
+        let mut nl = NonlinearFitSpec::new("michaelis_menten");
+        nl.parameter_contrasts = Some(CurveParameterContrastSpec { family: CurveContrastFamily::AllPairs, ..CurveParameterContrastSpec::default() });
+        let mut spec =
+            AnalysisSpec::new(SheetId::new("res-fit"), SheetId::new("xy-1"), AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
+        spec.selected_data_sets = vec![1, 2, 3];
+
+        let entries = fit_dataset_entries_for_contrasts(Some(&doc), &spec);
+        assert_eq!(entries, vec![(1, String::from("Ctrl1")), (2, String::from("Drug2")), (3, String::from("Drug3"))]);
+        assert_eq!(resolve_contrast_control_column(CurveContrastFamily::AllPairs, &entries), 1);
+        assert_eq!(resolve_contrast_control_column(CurveContrastFamily::VsControl { control_dataset_index: 0 }, &entries), 1);
+        assert_eq!(resolve_contrast_control_column(CurveContrastFamily::VsControl { control_dataset_index: 2 }, &entries), 2);
+
+        // Verify the rendered control combobox reports source column index 2 and label "Drug2".
+        nl.parameter_contrasts = Some(CurveParameterContrastSpec {
+            family: CurveContrastFamily::VsControl { control_dataset_index: 2 },
+            ..CurveParameterContrastSpec::default()
+        });
+        spec.kind = AnalysisKind::NonlinearRegression(Box::new(nl.clone()));
+        let params = vec![String::from("Vmax"), String::from("Km")];
+        let preset = crate::i18n::LocalePreset::for_locale("en");
+        let ctx = egui::Context::default();
+        let tokens = Tokens::default();
+        let mut state = crate::egui_shell::fit_modal::FitModalEguiState::default();
+        let raw =
+            || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() };
+        let mut meta = FrameInspectMeta::default();
+        let mut intents = PendingUiIntents::default();
+        let mut out = ctx.run_ui(raw(), |ui| {
+            render_fit_compare_tab(
+                ui,
+                &FitCompareTabCtx { doc: Some(&doc), spec: &spec, nl: &nl, param_names: &params, locale: "en", locale_preset: &preset },
+                &mut state,
+                &tokens,
+                &mut meta,
+                &mut intents,
+            );
+        });
+        out.textures_delta.clear();
+        let combo = meta.find_by_widget_id("fit.cmp.contrast.control_dataset").expect("control combobox");
+        assert_eq!(combo.label, "Drug2");
+        assert_eq!(combo.value, Some(serde_json::json!(2)));
+
+        // Switching from AllPairs to VsControl must default to column 1 (first selected column), not 0.
+        nl.parameter_contrasts = Some(CurveParameterContrastSpec { family: CurveContrastFamily::AllPairs, ..CurveParameterContrastSpec::default() });
+        spec.kind = AnalysisKind::NonlinearRegression(Box::new(nl.clone()));
+        let mut meta_all = FrameInspectMeta::default();
+        let mut out2 = ctx.run_ui(raw(), |ui| {
+            render_fit_compare_tab(
+                ui,
+                &FitCompareTabCtx { doc: Some(&doc), spec: &spec, nl: &nl, param_names: &params, locale: "en", locale_preset: &preset },
+                &mut state,
+                &tokens,
+                &mut meta_all,
+                &mut PendingUiIntents::default(),
+            );
+        });
+        out2.textures_delta.clear();
+        let vs_btn = meta_all.find_by_widget_id("fit.cmp.contrast.family.vs_control").expect("vs_control segment");
+        let click_pos = vs_btn.clipped_rect.center();
+        let mut click_intents = PendingUiIntents::default();
+        for pressed in [true, false] {
+            let mut raw_click = raw();
+            raw_click.events.push(egui::Event::PointerMoved(click_pos));
+            raw_click.events.push(egui::Event::PointerButton {
+                pos: click_pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let mut out_c = ctx.run_ui(raw_click, |ui| {
+                render_fit_compare_tab(
+                    ui,
+                    &FitCompareTabCtx { doc: Some(&doc), spec: &spec, nl: &nl, param_names: &params, locale: "en", locale_preset: &preset },
+                    &mut state,
+                    &tokens,
+                    &mut FrameInspectMeta::default(),
+                    &mut click_intents,
+                );
+            });
+            out_c.textures_delta.clear();
+        }
+        let updated_family = click_intents.intents().iter().find_map(|intent| match intent {
+            UiIntent::SetEditParamsDraft { spec } => match &spec.kind {
+                AnalysisKind::NonlinearRegression(fit) => fit.parameter_contrasts.as_ref().map(|c| c.family),
+                _ => None,
+            },
+            _ => None,
+        });
+        assert_eq!(updated_family, Some(CurveContrastFamily::VsControl { control_dataset_index: 1 }));
     }
 }

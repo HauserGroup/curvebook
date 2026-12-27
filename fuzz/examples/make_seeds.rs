@@ -16,13 +16,15 @@ use curvebook_doc::{SubcolumnMode, TableKind};
 use curvebook_fit::dsl::CompiledDslModel;
 use curvebook_format::{
     CsvOptions, ExportOptions, ExportSource, FormatKind, FormatRegistry, ImportOptions, ZipArchive, ZipWriter, decode_delimited_text_bytes,
-    export_datasheet_to_csv, export_pzfx_bytes, import_csv_to_datasheet, import_pzfx_bytes, import_xlsx_bytes, open_archive_bytes, open_project_bytes,
-    parse_delimited_records, parse_xml_bytes, save_project_bytes,
+    export_datasheet_to_csv, export_pzfx_bytes, import_csv_to_datasheet, import_pzfx_bytes, import_xlsx_bytes, open_archive_bytes,
+    open_project_bytes, parse_delimited_records, parse_xml_bytes, save_project_bytes,
 };
+use curvebook_transform_formula::parse_formula;
 
 type BoxError = Box<dyn std::error::Error>;
 
-const ALL_TARGETS: &[&str] = &["open_archive", "import_pzfx", "import_foreign_archive", "import_xlsx", "import_csv", "parse_xml", "fit_dsl"];
+const ALL_TARGETS: &[&str] =
+    &["open_archive", "import_pzfx", "import_foreign_archive", "import_xlsx", "import_csv", "parse_xml", "fit_dsl", "transform_formula"];
 const XML_TARGETS: &[&str] = &["parse_xml", "import_pzfx"];
 
 const CSV_EDGE_CASES: &[&str] = &[
@@ -61,6 +63,15 @@ const DSL_SEEDS: &[&str] = &[
     "Y = PI * E + 1e308 * 1e-308 - INF + NAN",
 ];
 
+const FORMULA_SEEDS: &[&str] = &[
+    "log10(X) + sqrt(abs(Y))",
+    "IF(X > 0, Y / X, 0)",
+    "mean(X) + stdev(Y) - median(A)",
+    "round(exp(A * 0.5), 3) + clamp(X, 0, 10)",
+    "coalesce(B, X, 1.0) + pow(2, 3)",
+    "sum(Y) OVER (ORDER BY X ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+];
+
 fn main() -> Result<(), BoxError> {
     let mut args = std::env::args_os().skip(1);
     let out = PathBuf::from(args.next().ok_or("usage: make_seeds <out-dir> <project.curvebook>...")?);
@@ -85,6 +96,9 @@ fn main() -> Result<(), BoxError> {
     for (i, text) in DSL_SEEDS.iter().enumerate() {
         seeds.put("fit_dsl", &format!("eq{i:02}.txt"), text.as_bytes())?;
     }
+    for (i, text) in FORMULA_SEEDS.iter().enumerate() {
+        seeds.put("transform_formula", &format!("fm{i:02}.txt"), text.as_bytes())?;
+    }
     seeds.write_xml_dicts()?;
     seeds.report()
 }
@@ -100,9 +114,11 @@ fn accepted(target: &str, bytes: &[u8], registry: &FormatRegistry) -> bool {
         "import_csv" => decode_delimited_text_bytes(bytes, "csv")
             .is_ok_and(|text| import_csv_to_datasheet("seed", "Seed", &text, TableKind::Xy, SubcolumnMode::Single, &CsvOptions::default()).is_ok()),
         "fit_dsl" => std::str::from_utf8(bytes).is_ok_and(|src| CompiledDslModel::compile("seed", src).is_ok()),
+        "transform_formula" => std::str::from_utf8(bytes).is_ok_and(|src| parse_formula(src).is_ok()),
         "import_foreign_archive" => registry.supported_import_formats().iter().any(|desc| {
             desc.kind == FormatKind::ForeignProject
                 && desc.id != "pzfx"
+                && desc.id != "xlsx"
                 && registry.importer_by_format(desc.id).is_some_and(|imp| imp.import_bytes(bytes, &ImportOptions::default()).is_ok())
         }),
         _ => false,
@@ -145,7 +161,6 @@ fn seed_from_project(seeds: &mut Seeds, path: &Path, tag: &str) -> Result<(), Bo
             let xlsx = xlsx_from_rows(&sheet.title, &rows, shared)?;
             let name = format!("{tag}-s{i:02}-{variant}.xlsx");
             seeds.put("import_xlsx", &name, &xlsx)?;
-            seeds.put("import_foreign_archive", &name, &xlsx)?;
             if i == 0 {
                 seeds.put_xml_entries(&format!("{tag}-xlsx-{variant}"), &xlsx)?;
             }

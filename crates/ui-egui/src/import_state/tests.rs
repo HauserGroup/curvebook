@@ -8,25 +8,45 @@ use crate::i18n::LocalePreset;
 
 #[test]
 fn delta_ui_1_2_7_import_preview_plate_window_and_raw_filter() {
-    let mut csv = String::from("Label,C1,C2\n");
+    // Non-plate shape (110x2) must be refused by `extract_plate_values_for_editor` (`CB-1820`).
+    let mut non_plate_csv = String::from("Label,C1,C2\n");
     for i in 0..110 {
-        csv.push_str(&format!("Row{i},{i},{}\n", i * 2));
+        non_plate_csv.push_str(&format!("Row{i},{i},{}\n", i * 2));
     }
     let mut st = ImportState {
         file_kind: SpreadsheetFileKind::Csv,
         delimiter: ',',
-        raw_text: csv,
+        raw_text: non_plate_csv,
         header_rows: 1,
         has_row_titles: false,
         ..ImportState::default()
     };
-    let (vals, is_384) = st.extract_plate_values_for_editor().expect("plate extraction should succeed");
+    assert!(st.extract_plate_values_for_editor().is_none(), "110x2 non-plate shape must be refused");
+
+    // Genuine 16x24 (384-well) plate extracts all 24 columns without MAX_PREVIEW_COLS truncation.
+    let mut plate384_csv = String::from("Row,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24\n");
+    for r in 0..16 {
+        let row_lbl = (b'A' + (r as u8)) as char;
+        plate384_csv.push(row_lbl);
+        for c in 0..24 {
+            plate384_csv.push_str(&format!(",{}", r * 100 + c));
+        }
+        plate384_csv.push('\n');
+    }
+    let plate_st = ImportState {
+        file_kind: SpreadsheetFileKind::Csv,
+        delimiter: ',',
+        raw_text: plate384_csv,
+        header_rows: 1,
+        has_row_titles: false,
+        ..ImportState::default()
+    };
+    let (vals, is_384) = plate_st.extract_plate_values_for_editor().expect("384-well plate extraction should succeed");
     assert!(is_384);
     assert_eq!(vals.len(), 384);
     assert_eq!(vals[0], Some(0.0));
-    assert_eq!(vals[210], Some(105.0));
-    assert_eq!(vals[211], Some(210.0));
-    assert_eq!(vals[383], None);
+    assert_eq!(vals[23], Some(23.0));
+    assert_eq!(vals[15 * 24 + 23], Some(1523.0));
 
     st.skip_rows = 2;
     st.row_filter.row_end = Some(5);
@@ -247,4 +267,393 @@ fn issue_cb886_close_wizard_releases_raw_buffers() {
     assert!(!st.open);
     assert!(st.raw_text.is_empty());
     assert!(st.raw_bytes_cache.is_empty());
+}
+
+#[test]
+fn build_csv_import_params_forwards_skip_rows_row_match_archetype_and_row_titles() {
+    let mut st = ImportState {
+        file_path: String::from("/tmp/sample.csv"),
+        skip_rows: 3,
+        has_row_titles: true,
+        target_kind: Some(curvebook_doc::TableKind::Column),
+        ..ImportState::default()
+    };
+    st.filter.row_match = Some(curvebook_doc::ColumnEqualsFilter { column: 1, equals: String::from("Treated"), drop_column: false });
+    let params = st.build_csv_import_params("/tmp/sample.csv").expect("csv import params");
+    assert_eq!(params["has_row_titles"], serde_json::json!(true));
+    assert_eq!(params["archetype"], serde_json::json!("Column"));
+    assert_eq!(params["filter"]["row_window"], serde_json::json!([3, usize::MAX / 2]));
+    assert_eq!(params["filter"]["row_match"]["column"], serde_json::json!(1));
+    assert_eq!(params["filter"]["row_match"]["equals"], serde_json::json!("Treated"));
+}
+
+#[test]
+fn reshape_clears_colliding_thousands_sep_and_rejects_non_finite_plate_values() {
+    use super::{ImportReshapeMode, ImportReshapeState};
+    let mut rs = ImportReshapeState {
+        mode: ImportReshapeMode::Plate96,
+        decimal_separator: ',',
+        plate_roles: vec![serde_json::json!("blank"); 96],
+        plate_values: vec![Some(1.0); 96],
+        ..ImportReshapeState::default()
+    };
+    rs.plate_values[5] = Some(f64::NAN);
+    assert!(rs.build_import_intent().is_err(), "non-finite plate value must fail closed");
+
+    rs.plate_values[5] = Some(2.5);
+    let intent = rs.build_import_intent().expect("finite plate values should build intent");
+    assert_eq!(intent.command_id, "table.importPlateMap");
+
+    // Comma decimal separator with colliding thousands_separator parses "1,25" as 1.25.
+    let mut preset = LocalePreset::period_comma("en");
+    preset.decimal_separator = ',';
+    assert_eq!(rs.parse_plate_values_text("1,25;2,50", &preset).expect("comma parse"), vec![Some(1.25), Some(2.5)]);
+}
+
+#[test]
+fn non_reshape_paste_uses_import_state_delimiters_and_ignores_stale_tidy_csv() {
+    let mut app = UiApp::new();
+    // Stale Reshape state from a previous Tidy Long Pivot session.
+    app.grid.import_reshape.tidy_csv = String::from("Group,Value\nStale,999\n");
+    app.grid.import_reshape.tidy_delimiter = ',';
+    app.grid.import_reshape.decimal_separator = '.';
+    app.grid.import_reshape.target_kind = TableKind::Column;
+
+    // Subsequent Clipboard import with semicolon delimiter & comma decimal separator.
+    app.grid.import = ImportState {
+        origin_kind: ImportOriginKind::Clipboard,
+        delimiter: ';',
+        decimal_separator: ',',
+        header_rows: 1,
+        raw_text: String::from("Ctrl;Treated\n1,25;2,50\n"),
+        target_existing_sheet: false,
+        ..ImportState::default()
+    };
+
+    let payload = commit_import_paste_dialog(&mut app).expect("clipboard semicolon import");
+    let sid = payload["sheet_id"].as_str().expect("sheet_id");
+    let ds = app.document().data_sheet(&curvebook_doc::SheetId::new(sid)).expect("imported sheet");
+    assert_eq!(ds.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.value.finite_f64()), Some(1.25));
+    assert_eq!(ds.cell(CellCoord::new(0, 1, 0)).and_then(|c| c.value.finite_f64()), Some(2.5));
+
+    // ExternalDelimitedFile with empty raw_text must not fall back to stale tidy_csv.
+    app.grid.import = ImportState {
+        origin_kind: ImportOriginKind::ExternalDelimitedFile,
+        raw_text: String::new(),
+        file_path: String::new(),
+        ..ImportState::default()
+    };
+    let err = commit_import_paste_dialog(&mut app).expect_err("empty external CSV must not import stale tidy_csv");
+    assert!(err.contains("requires a file path"), "unexpected error: {err}");
+}
+
+#[test]
+fn load_xlsx_bytes_lists_sheets_without_full_worksheet_parse() {
+    let wb = r#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="Visible" sheetId="1" r:id="rId1"/>
+    <sheet name="Secret" sheetId="2" state="hidden" r:id="rId2"/>
+  </sheets>
+</workbook>"#;
+    let rels = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+</Relationships>"#;
+    let mut zw = curvebook_format::ZipWriter::new();
+    zw.add_file("xl/workbook.xml", wb.as_bytes().to_vec()).expect("add workbook");
+    zw.add_file("xl/_rels/workbook.xml.rels", rels.as_bytes().to_vec()).expect("add rels");
+    let bytes = zw.finish().expect("finish zip");
+
+    let mut st = ImportState::default();
+    let count = st.load_xlsx_bytes(&bytes).expect("manifest-only sheet enumeration must succeed");
+    assert_eq!(count, 2);
+    assert_eq!(st.xlsx_sheets.len(), 2);
+    assert_eq!(
+        (st.xlsx_sheets[0].name.as_str(), st.xlsx_sheets[0].rows, st.xlsx_sheets[0].cols, st.xlsx_sheets[0].selected),
+        ("Visible", 0, 0, true)
+    );
+    assert_eq!((st.xlsx_sheets[1].name.as_str(), st.xlsx_sheets[1].hidden, st.xlsx_sheets[1].selected), ("Secret", true, false));
+}
+
+#[test]
+fn plate_extract_maps_by_row_col_strips_labels_and_refuses_non_plates_cb1820() {
+    // 8x10 plate: B1 (row 1, col 0) must land at index 12, leaving A11/A12 (indices 10, 11) empty.
+    let mut csv8x10 = String::new();
+    for r in 0..8 {
+        let row: Vec<String> = (0..10).map(|c| format!("{}", r * 100 + c + 1)).collect();
+        csv8x10.push_str(&row.join(","));
+        csv8x10.push('\n');
+    }
+    let st8x10 = ImportState { file_kind: SpreadsheetFileKind::Csv, delimiter: ',', raw_text: csv8x10, header_rows: 0, ..ImportState::default() };
+    let (vals, is_384) = st8x10.extract_plate_values_for_editor().expect("8x10 plate");
+    assert!(!is_384 && vals.len() == 96);
+    assert_eq!(vals[0], Some(1.0));
+    assert_eq!(vals[9], Some(10.0));
+    assert_eq!(vals[10], None, "A11 must stay empty");
+    assert_eq!(vals[11], None, "A12 must stay empty");
+    assert_eq!(vals[12], Some(101.0), "B1 must land at index 12, not A11");
+
+    // 96-well plate with explicit 1..12 column header row and A..H row labels (header_rows=0).
+    let mut labeled = String::from(",1,2,3,4,5,6,7,8,9,10,11,12\n");
+    for r in 0..8 {
+        labeled.push((b'A' + (r as u8)) as char);
+        for c in 0..12 {
+            labeled.push_str(&format!(",{}", (r + 1) * 10 + c + 1));
+        }
+        labeled.push('\n');
+    }
+    let st_lbl = ImportState { file_kind: SpreadsheetFileKind::Csv, delimiter: ',', raw_text: labeled, header_rows: 0, ..ImportState::default() };
+    let (vals_lbl, is_384_lbl) = st_lbl.extract_plate_values_for_editor().expect("labeled 96-well");
+    assert!(!is_384_lbl && vals_lbl.len() == 96, "labeled 8x12 plate must stay 96-well");
+    assert_eq!(vals_lbl[0], Some(11.0), "A1 must be first data value, not column header `1`");
+    assert_eq!(vals_lbl[12], Some(21.0));
+
+    // 10x12 matrix exceeds 8 rows -> selects 384-well and maps row 1 to index 24.
+    let mut csv10x12 = String::new();
+    for r in 0..10 {
+        let row: Vec<String> = (0..12).map(|c| format!("{}", r * 100 + c)).collect();
+        csv10x12.push_str(&row.join(","));
+        csv10x12.push('\n');
+    }
+    let st10x12 = ImportState { file_kind: SpreadsheetFileKind::Csv, delimiter: ',', raw_text: csv10x12, header_rows: 0, ..ImportState::default() };
+    let (vals10, is_384_10) = st10x12.extract_plate_values_for_editor().expect("10x12 -> 384-well");
+    assert!(is_384_10 && vals10.len() == 384);
+    assert_eq!(vals10[24], Some(100.0), "row B col 1 must land at index 24 in 384-well layout");
+}
+
+#[test]
+fn row_wrap_block_drops_blank_lines_and_keeps_interior_empty_cells_cb1675() {
+    let st = ImportState {
+        file_kind: SpreadsheetFileKind::Csv,
+        delimiter: ',',
+        raw_text: String::from("1,,3,4\n\n5,6\n"),
+        header_rows: 0,
+        reshape: SpreadsheetReshapeOptions { kind: SpreadsheetReshapeKind::RowWrapBlock, values_per_row: 2, ..Default::default() },
+        ..ImportState::default()
+    };
+    let prep = st.prepare_delimited_for_import().expect("prepare");
+    let lines: Vec<&str> = prep.csv_text.lines().collect();
+    assert_eq!(lines, vec!["1,", "3,4", "5,6"], "interior missing cell must stay empty without shifting `3`");
+}
+
+#[test]
+fn plate_defaults_have_no_blanks_and_parse_empty_corners_and_rows_cb1834_cb1835() {
+    let st = ImportReshapeState::default();
+    assert!(!st.subtract_blank_mean, "blank subtraction must default to off (CB-1834)");
+
+    // Full 8x12 tab-delimited plate with empty A1 corner and empty row C (interior all-tab row).
+    let mut rows: Vec<String> = Vec::new();
+    for r in 0..8 {
+        if r == 2 {
+            rows.push(String::new());
+            continue;
+        }
+        let mut cells: Vec<String> = (0..12).map(|c| format!("{}", r * 12 + c + 1)).collect();
+        if r == 0 {
+            cells[0].clear();
+        }
+        if r == 7 {
+            cells[11].clear();
+        }
+        rows.push(cells.join("\t"));
+    }
+    let raw = format!("{}\n", rows.join("\n"));
+    let parsed = reshape::parse_plate_values_text_with_locale(&raw, &LocalePreset::for_locale("en")).expect("parse plate");
+    assert_eq!(parsed.len(), 96, "empty A1, H12, and interior empty row must still yield all 96 wells");
+    assert_eq!(parsed[0], None, "A1 must stay None");
+    assert_eq!(parsed[1], Some(2.0), "A2 must stay at index 1");
+    assert!(parsed[24..36].iter().all(Option::is_none), "row C must be 12 empty wells");
+    assert_eq!(parsed[95], None, "H12 must stay None");
+}
+
+#[test]
+fn failed_wizard_commit_restores_settings_and_open_wizard_resets_state_cb1822_cb1823() {
+    let mut app = UiApp::new();
+    app.execute_command("sheet.createData", serde_json::json!({ "sheet_id": "ds-frz", "kind": "column", "cols": 2, "rows": 2, "auto_graph": false }))
+        .expect("ds");
+    app.execute_command("sheet.select", serde_json::json!({ "sheet_id": "ds-frz" })).expect("sel");
+    app.execute_command("sheet.freeze", serde_json::json!({ "sheet_id": "ds-frz" })).expect("freeze");
+
+    // Configure wizard with transpose + raw_text, then stage a pre-serialized commit_state (CB-1822).
+    app.grid.import.open_wizard(ImportOriginKind::Clipboard, false, Some(curvebook_doc::SheetId::new("ds-frz")), Default::default());
+    app.grid.import.raw_text = String::from("1\t2\n3\t4");
+    app.grid.import.placement.transpose = true;
+    let mut stripped = app.grid.import.clone();
+    stripped.raw_text = String::from("1\t3\n2\t4");
+    stripped.placement.transpose = false;
+    app.egui_views.import_wizard.wizard.pending_commit = Some(crate::egui_shell::import_wizard::PendingImportWizardCommit {
+        extracted_kv_json: Vec::new(),
+        info_note_text: None,
+        commit_state: Some(Box::new(stripped)),
+    });
+    let err = commit_import(&mut app, ImportCommitMode::Wizard);
+    assert!(err.is_err(), "commit onto frozen table must fail");
+    assert!(app.grid.import.open, "wizard must remain open after failure");
+    assert!(app.grid.import.placement.transpose, "failed commit must restore user's transpose setting");
+    assert_eq!(app.grid.import.raw_text, "1\t2\n3\t4", "failed commit must restore original raw_text");
+
+    // Re-opening wizard via `UiIntent::OpenImportWizard` resets stale settings AND seeds
+    // `placement.anchor` from the selected cell B5 (`row=4, col=1`, `CB-1823`).
+    app.grid.select_single_for_sheet(&curvebook_doc::SheetId::new("ds-frz"), curvebook_tools::GridCellCoord::new(4, 1, 0));
+    let mut open_intents = crate::egui_shell::PendingUiIntents::new();
+    open_intents.push(crate::egui_shell::UiIntent::OpenImportWizard {
+        origin: ImportOriginKind::Clipboard,
+        is_live_link: false,
+        target_sheet_id: Some(curvebook_doc::SheetId::new("ds-frz")),
+    });
+    let _ = open_intents.commit_all_if_settled(&mut app, false);
+    assert!(!app.grid.import.placement.transpose, "open_wizard must reset prior transpose");
+    assert!(app.grid.import.raw_text.is_empty(), "open_wizard must clear prior raw_text");
+    assert_eq!(app.grid.import.placement.anchor, CellCoord::new(4, 1, 0), "OpenImportWizard must seed placement.anchor from selected cell B5");
+}
+
+#[test]
+fn switching_xlsx_worksheet_updates_auto_header_rows_cb1832() {
+    let wb = r#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="WithHeader" sheetId="1" r:id="rId1"/>
+    <sheet name="PureNumeric" sheetId="2" r:id="rId2"/>
+  </sheets>
+</workbook>"#;
+    let rels = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+</Relationships>"#;
+    let sheet1 = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+  <row r="1"><c r="A1" t="inlineStr"><is><t>Dose</t></is></c><c r="B1" t="inlineStr"><is><t>Resp</t></is></c></row>
+  <row r="2"><c r="A2"><v>1</v></c><c r="B2"><v>10</v></c></row>
+</sheetData></worksheet>"#;
+    let sheet2 = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+  <row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c></row>
+  <row r="2"><c r="A2"><v>3</v></c><c r="B2"><v>4</v></c></row>
+</sheetData></worksheet>"#;
+    let mut zw = curvebook_format::ZipWriter::new();
+    zw.add_file("xl/workbook.xml", wb.as_bytes().to_vec()).expect("wb");
+    zw.add_file("xl/_rels/workbook.xml.rels", rels.as_bytes().to_vec()).expect("rels");
+    zw.add_file("xl/worksheets/sheet1.xml", sheet1.as_bytes().to_vec()).expect("s1");
+    zw.add_file("xl/worksheets/sheet2.xml", sheet2.as_bytes().to_vec()).expect("s2");
+    let bytes = zw.finish().expect("zip");
+
+    let mut st = ImportState::default();
+    st.load_xlsx_bytes(&bytes).expect("load");
+    assert_eq!((st.detected_header_rows, st.header_rows), (1, 1));
+    st.select_single_worksheet(1);
+    assert_eq!((st.detected_header_rows, st.header_rows), (0, 0), "switching to headerless sheet must update header_rows to 0");
+    // Manual override is preserved when switching back.
+    st.header_rows = 2;
+    st.select_single_worksheet(0);
+    assert_eq!((st.detected_header_rows, st.header_rows), (1, 2), "explicit user header_rows override must be preserved");
+}
+
+fn plate_csv(rows: usize, cols: usize, lead: impl Fn(usize) -> Option<String>, well: impl Fn(usize, usize) -> String) -> String {
+    let mut out = String::new();
+    for r in 0..rows {
+        let cells: Vec<String> = lead(r).into_iter().chain((0..cols).map(|c| well(r, c))).collect();
+        out.push_str(&cells.join(","));
+        out.push('\n');
+    }
+    out
+}
+
+fn editor_plate(raw_text: String, header_rows: usize) -> (Vec<Option<f64>>, bool) {
+    let st = ImportState { file_kind: SpreadsheetFileKind::Csv, delimiter: ',', raw_text, header_rows, ..ImportState::default() };
+    st.extract_plate_values_for_editor().expect("plate")
+}
+
+#[test]
+fn plate_editor_keeps_wells_in_place_when_plate_column_one_is_blank() {
+    let value = |r: usize, c: usize| ((r + 1) * 100 + c + 1).to_string();
+    let blank_first = |r: usize, c: usize| if c == 0 { String::new() } else { value(r, c) };
+    let letter = |r: usize| Some(char::from(b'A' + u8::try_from(r).unwrap()).to_string());
+    let blank = |_: usize| Some(String::new());
+    let expected: Vec<Option<f64>> = (0..96).map(|i| (i % 12 != 0).then(|| ((i / 12 + 1) * 100 + i % 12 + 1) as f64)).collect();
+
+    assert_eq!(editor_plate(plate_csv(8, 12, |_| None, blank_first), 0), (expected.clone(), false), "unlabelled plate");
+    assert_eq!(editor_plate(plate_csv(8, 12, letter, blank_first), 0), (expected.clone(), false), "row letters");
+    let numbered = (1..=12).map(|c| c.to_string()).collect::<Vec<_>>().join(",");
+    let body = plate_csv(8, 12, |_| None, blank_first);
+    assert_eq!(editor_plate(format!("{numbered}\n{body}"), 1), (expected.clone(), false), "column numbers as titles");
+    assert_eq!(editor_plate(format!("{numbered}\n{body}"), 0), (expected.clone(), false), "column numbers as data");
+    // The same reader message in every well of column 1 is not a set of row titles.
+    let overflow = |r: usize, c: usize| if c == 0 { String::from("OVRFLW") } else { value(r, c) };
+    assert_eq!(editor_plate(plate_csv(8, 12, |_| None, overflow), 0), (expected.clone(), false), "text wells");
+    // A blank label column makes the block one column wider than the plate.
+    assert_eq!(editor_plate(plate_csv(8, 12, blank, blank_first), 0), (expected.clone(), false), "blank label column");
+    let narrow = format!(",1,2,3\n{}", plate_csv(8, 3, blank, value));
+    let (vals, _) = editor_plate(narrow.clone(), 0);
+    assert_eq!((vals[0], vals[2], vals[3], vals[12]), (Some(101.0), Some(103.0), None, Some(201.0)), "blank corner, numbers as data");
+    let (vals, _) = editor_plate(narrow, 1);
+    assert_eq!((vals[0], vals[2], vals[3], vals[12]), (Some(101.0), Some(103.0), None, Some(201.0)), "blank corner, numbers as titles");
+
+    let (vals, is_384) = editor_plate(plate_csv(16, 24, |_| None, blank_first), 0);
+    assert!(is_384);
+    assert_eq!((vals[0], vals[1], vals[24], vals[25]), (None, Some(102.0), None, Some(202.0)), "384-well plate");
+
+    let comma_decimals = plate_csv(8, 12, |_| None, |r, c| if c == 0 { String::new() } else { format!("{}.5", value(r, c)) });
+    let mut st = ImportState { raw_text: comma_decimals.replace(',', ";").replace('.', ","), ..ImportState::default() };
+    st.redetect_pasted_or_typed_format();
+    assert_eq!((st.delimiter, st.decimal_separator, st.header_rows), (';', ',', 0));
+    let (vals, _) = st.extract_plate_values_for_editor().expect("plate");
+    assert_eq!((vals[0], vals[1], vals[12], vals[13]), (None, Some(102.5), None, Some(202.5)), "decimal commas");
+}
+
+/// First preview column as text, and the column count.
+fn preview_first_column(st: &ImportState) -> (Vec<String>, usize) {
+    let table = st.compute_preview().table.expect("preview table");
+    (table.rows.iter().map(|r| r[0].clone()).collect(), table.total_cols)
+}
+
+#[test]
+fn choosing_a_decimal_comma_frees_the_comma_from_the_detected_delimiter() {
+    let single = (vec![String::from("1.5"), String::from("2.5"), String::from("3.5")], 1);
+    let mut st = ImportState { raw_text: String::from("1,5\n2,5\n3,5"), ..ImportState::default() };
+    st.redetect_pasted_or_typed_format();
+    assert_eq!((st.delimiter, st.decimal_separator), (',', '.'));
+    st.choose_decimal_separator(',');
+    assert_eq!((st.delimiter, st.decimal_separator, st.header_rows), ('\t', ',', 0));
+    assert_eq!(preview_first_column(&st), single);
+    // Back to a decimal point: the comma separates columns again.
+    st.choose_decimal_separator('.');
+    assert_eq!((st.delimiter, st.decimal_separator), (',', '.'));
+
+    // Choosing before the text arrives gives the same result, typed or pasted with the button.
+    let mut typed = ImportState::default();
+    typed.choose_decimal_separator(',');
+    let mut pasted = typed.clone();
+    typed.raw_text = String::from("1,5\n2,5\n3,5");
+    typed.redetect_pasted_or_typed_format();
+    pasted.apply_pasted_clipboard_text(String::from("1,5\n2,5\n3,5"));
+    assert_eq!(preview_first_column(&typed), single);
+    assert_eq!(preview_first_column(&pasted), single);
+
+    // Choosing the tab delimiter alone shows that the comma is the decimal mark.
+    let mut tab = ImportState { raw_text: String::from("1,5\n2,5\n3,5"), ..ImportState::default() };
+    tab.redetect_pasted_or_typed_format();
+    tab.choose_delimiter('\t');
+    assert_eq!((tab.delimiter, tab.decimal_separator), ('\t', ','));
+    assert_eq!(preview_first_column(&tab), single);
+
+    // A detected decimal comma does not outlive the text it was detected in.
+    let mut next = ImportState::default();
+    next.apply_pasted_clipboard_text(String::from("1,5;2,5\n3,5;4,5"));
+    assert_eq!((next.delimiter, next.decimal_separator), (';', ','));
+    next.apply_pasted_clipboard_text(String::from("1.5\n2.5"));
+    assert_eq!(next.decimal_separator, '.');
+    assert_eq!(preview_first_column(&next).0, ["1.5", "2.5"]);
+}
+
+#[test]
+fn chosen_separators_survive_the_paste_button() {
+    let mut st = ImportState::default();
+    st.choose_delimiter(';');
+    st.choose_decimal_separator(',');
+    st.choose_header_rows(0);
+    st.apply_pasted_clipboard_text(String::from("a,b\n1.5,2.5"));
+    assert_eq!((st.delimiter, st.decimal_separator, st.header_rows), (';', ',', 0));
 }

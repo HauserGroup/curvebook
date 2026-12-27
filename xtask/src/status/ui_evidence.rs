@@ -140,11 +140,15 @@ fn human_path_requires_evidence(cell: &str) -> bool {
 fn parse_workflow_fractions(text: &str) -> Vec<(usize, usize, Option<&str>)> {
     let (bytes, mut out) = (text.as_bytes(), Vec::new());
     for (slash, _) in bytes.iter().enumerate().filter(|&(_, &b)| b == b'/') {
-        let le = bytes[..slash].iter().rposition(|b| !b.is_ascii_whitespace()).map_or(0, |p| p + 1);
-        let ls = bytes[..le].iter().rposition(|b| !b.is_ascii_digit()).map_or(0, |p| p + 1);
-        let rs = bytes[slash + 1..].iter().position(|b| !b.is_ascii_whitespace()).map_or(bytes.len(), |p| slash + 1 + p);
-        let re = bytes[rs..].iter().position(|b| !b.is_ascii_digit()).map_or(bytes.len(), |p| rs + p);
-        if ls == le || rs == re || (ls > 0 && bytes[ls - 1].is_ascii_alphanumeric()) || bytes.get(re).is_some_and(u8::is_ascii_alphanumeric) {
+        let le = bytes.get(..slash).and_then(|s| s.iter().rposition(|b| !b.is_ascii_whitespace())).map_or(0, |p| p + 1);
+        let ls = bytes.get(..le).and_then(|s| s.iter().rposition(|b| !b.is_ascii_digit())).map_or(0, |p| p + 1);
+        let rs = bytes.get(slash + 1..).and_then(|s| s.iter().position(|b| !b.is_ascii_whitespace())).map_or(bytes.len(), |p| slash + 1 + p);
+        let re = bytes.get(rs..).and_then(|s| s.iter().position(|b| !b.is_ascii_digit())).map_or(bytes.len(), |p| rs + p);
+        if ls == le
+            || rs == re
+            || ls.checked_sub(1).and_then(|k| bytes.get(k)).is_some_and(u8::is_ascii_alphanumeric)
+            || bytes.get(re).is_some_and(u8::is_ascii_alphanumeric)
+        {
             continue;
         }
         if let (Some(num), Some(den)) = (text.get(ls..le).and_then(|s| s.parse().ok()), text.get(rs..re).and_then(|s| s.parse().ok())) {
@@ -387,12 +391,10 @@ fn parse_shard_wf_range(shard_cell: &str) -> Option<(u8, u8)> {
             lower.get(i + 3..)?.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u8>().ok().filter(|v| (1..=TOTAL_WORKFLOWS_U8).contains(v))
         })
         .collect();
-    if nums.len() >= 2 && nums[0] <= nums[1] {
-        Some((nums[0], nums[1]))
-    } else if nums.len() == 1 {
-        Some((nums[0], nums[0]))
-    } else {
-        SHARDS.iter().find_map(|&(pat, s, e)| lower.contains(pat).then_some((s, e)))
+    match nums.as_slice() {
+        [a, b, ..] if a <= b => Some((*a, *b)),
+        [a] => Some((*a, *a)),
+        _ => SHARDS.iter().find_map(|&(pat, s, e)| lower.contains(pat).then_some((s, e))),
     }
 }
 
@@ -400,7 +402,7 @@ fn parse_labeled_fraction(text: &str, label: &str) -> Vec<(usize, usize)> {
     let (lower, mut out) = (text.to_ascii_lowercase(), Vec::new());
     let bytes = lower.as_bytes();
     for (pos, _) in lower.match_indices(label) {
-        if pos > 0 && bytes[pos - 1].is_ascii_alphanumeric() {
+        if pos.checked_sub(1).and_then(|k| bytes.get(k)).is_some_and(u8::is_ascii_alphanumeric) {
             continue;
         }
         let rest =
@@ -478,4 +480,66 @@ pub fn check_ui_parity_five_stage_claims(path: &str, ui_md: &str, complete_wfs: 
         }
     }
     violations
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::{human_path_requires_evidence, is_checked_markdown_item, parse_labeled_fraction, validate_section62_completion_counts};
+
+    #[test]
+    fn is_checked_markdown_item_handles_lists_numbered_items_and_tables() {
+        for checked in ["- [x] done", "* [X] done", "+ [x] done", "1. [x] done", "12) [X] done", "| row | [x] |", "| row | [X] ok |"] {
+            assert!(is_checked_markdown_item(checked), "expected checked: `{checked}`");
+        }
+        for unchecked in ["- [ ] todo", "- [x]nospace", "plain text", "| row | [ ] |", "1. plain"] {
+            assert!(!is_checked_markdown_item(unchecked), "expected unchecked: `{unchecked}`");
+        }
+    }
+
+    #[test]
+    fn human_path_requires_evidence_skips_placeholders_and_zero_fractions() {
+        for exempt in ["", "—", "-", "N/A", "none", "todo", "pending", "[ ]", "0%", "`0/6 egui`"] {
+            assert!(!human_path_requires_evidence(exempt), "expected exempt: `{exempt}`");
+        }
+        for required in ["1/6 egui", "complete `1 / 6`", "7/6 egui", "0/0 egui", "verified"] {
+            assert!(human_path_requires_evidence(required), "expected evidence required: `{required}`");
+        }
+    }
+
+    #[test]
+    fn parse_labeled_fraction_and_section62_completion_counts() {
+        assert_eq!(parse_labeled_fraction("complete `1 / 6`", "complete"), vec![(1, 6)]);
+        assert_eq!(parse_labeled_fraction("five-stage: 12/15 (ok)", "five-stage"), vec![(12, 15)]);
+        assert_eq!(parse_labeled_fraction("incomplete 1/6", "complete"), Vec::<(usize, usize)>::new());
+        assert_eq!(parse_labeled_fraction("complete soon", "complete"), Vec::<(usize, usize)>::new());
+
+        let complete_wfs = BTreeSet::from([1u8, 2u8]);
+        let mut ok_v = Vec::new();
+        validate_section62_completion_counts(
+            "wf.md",
+            10,
+            "Shard 1 (`WF-01`–`WF-06`)",
+            "complete `2 / 6`, five-stage `2 / 6`",
+            &complete_wfs,
+            &mut ok_v,
+        );
+        assert!(ok_v.is_empty(), "{ok_v:?}");
+
+        let mut bad_num = Vec::new();
+        validate_section62_completion_counts("wf.md", 11, "Shard 1 (`WF-01`–`WF-06`)", "complete `3 / 6`", &complete_wfs, &mut bad_num);
+        assert_eq!(bad_num.len(), 1);
+        assert!(bad_num[0].reason.contains("2 / 6"), "{bad_num:?}");
+
+        let mut bad_den = Vec::new();
+        validate_section62_completion_counts("wf.md", 12, "Shard 1 (`WF-01`–`WF-06`)", "five-stage `2 / 5`", &complete_wfs, &mut bad_den);
+        assert_eq!(bad_den.len(), 1);
+        assert!(bad_den[0].reason.contains("2 / 6"), "{bad_den:?}");
+
+        let mut bad_shard = Vec::new();
+        validate_section62_completion_counts("wf.md", 13, "Unknown", "complete `1 / 1`", &complete_wfs, &mut bad_shard);
+        assert_eq!(bad_shard.len(), 1);
+        assert!(bad_shard[0].reason.contains("cannot resolve"), "{bad_shard:?}");
+    }
 }

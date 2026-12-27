@@ -58,14 +58,33 @@ pub struct AccessKitRoleBounds {
     pub rect: Rect,
 }
 
+fn collect_accesskit_subtree(
+    node_map: &std::collections::HashMap<AccessKitNodeId, &AccessKitNode>,
+    seed_ids: Vec<AccessKitNodeId>,
+) -> std::collections::HashSet<AccessKitNodeId> {
+    let mut set: std::collections::HashSet<AccessKitNodeId> = seed_ids.iter().copied().collect();
+    let mut queue = seed_ids;
+    while let Some(cur) = queue.pop() {
+        if let Some(node) = node_map.get(&cur) {
+            for &child in node.children() {
+                if set.insert(child) {
+                    queue.push(child);
+                }
+            }
+        }
+    }
+    set
+}
+
 /// Assert zero [`AccessKitRole::ScrollBar`] intersections with interactive controls, rows, or labels,
-/// isolating foreground modal (`ZLayer::ModalDialog`+) and dropdown/context popup (`ZLayer::DropdownMenu`+)
-/// layers from occluded workspace layers behind them.
+/// isolating foreground modal (`ZLayer::ModalDialog`+), dropdown/context popup (`ZLayer::DropdownMenu`+),
+/// and floating tooltip (`AccessKitRole::Tooltip` / `ZLayer::Tooltip`) layers from occluded workspace layers behind them.
 #[must_use]
 pub fn check_accesskit_scrollbar_non_overlap_with_meta(nodes: &[(AccessKitNodeId, AccessKitNode)], meta: &FrameInspectMeta) -> Vec<ParityViolation> {
     let has_modal = meta.entries.iter().any(|e| matches!(e.z_layer, ZLayer::ModalBackdrop | ZLayer::ModalDialog | ZLayer::ModalDropdown));
     let has_popup = meta.entries.iter().any(|e| matches!(e.z_layer, ZLayer::DropdownMenu | ZLayer::ContextMenu));
-    if !has_modal && !has_popup {
+    let has_tooltip_meta = meta.entries.iter().any(|e| e.z_layer == ZLayer::Tooltip);
+    if !has_modal && !has_popup && !has_tooltip_meta {
         return check_accesskit_scrollbar_non_overlap(nodes);
     }
 
@@ -87,46 +106,63 @@ pub fn check_accesskit_scrollbar_non_overlap_with_meta(nodes: &[(AccessKitNodeId
         .collect();
 
     let node_map: std::collections::HashMap<AccessKitNodeId, &AccessKitNode> = nodes.iter().map(|(id, n)| (*id, n)).collect();
-    let collect_subtree = |seed_ids: Vec<AccessKitNodeId>| -> std::collections::HashSet<AccessKitNodeId> {
-        let mut set: std::collections::HashSet<AccessKitNodeId> = seed_ids.iter().copied().collect();
-        let mut queue = seed_ids;
-        while let Some(cur) = queue.pop() {
-            if let Some(node) = node_map.get(&cur) {
-                for &child in node.children() {
-                    if set.insert(child) {
-                        queue.push(child);
-                    }
-                }
-            }
+    let mut parent_of: std::collections::HashMap<AccessKitNodeId, AccessKitNodeId> = std::collections::HashMap::with_capacity(nodes.len());
+    for (pid, node) in nodes {
+        for &cid in node.children() {
+            parent_of.insert(cid, *pid);
         }
-        set
+    }
+    let area_container_of = |mut cur: AccessKitNodeId| -> Option<AccessKitNodeId> {
+        let mut hops = 0usize;
+        while let Some(&parent) = parent_of.get(&cur) {
+            hops += 1;
+            if hops > nodes.len() {
+                return None;
+            }
+            if node_map.get(&parent).is_some_and(|n| n.role() == AccessKitRole::Window) || !parent_of.contains_key(&parent) {
+                return Some(cur);
+            }
+            cur = parent;
+        }
+        None
     };
-
     let mut modal_seeds: Vec<AccessKitNodeId> = meta
         .entries
         .iter()
         .filter(|e| matches!(e.z_layer, ZLayer::ModalBackdrop | ZLayer::ModalDialog | ZLayer::ModalDropdown))
         .map(|e| e.accesskit_id)
         .collect();
+    let mut tooltip_seeds: Vec<AccessKitNodeId> = meta.entries.iter().filter(|e| e.z_layer == ZLayer::Tooltip).map(|e| e.accesskit_id).collect();
     for (id, node) in nodes {
-        if node.role() == AccessKitRole::Dialog {
-            modal_seeds.push(*id);
+        match node.role() {
+            AccessKitRole::Dialog => modal_seeds.push(*id),
+            AccessKitRole::Tooltip => tooltip_seeds.push(*id),
+            _ => {}
         }
     }
-    let modal_subtree_ids = collect_subtree(modal_seeds);
+    let modal_subtree_ids = collect_accesskit_subtree(&node_map, modal_seeds);
+    let tooltip_subtree_ids = collect_accesskit_subtree(&node_map, tooltip_seeds);
 
     let popup_seeds: Vec<AccessKitNodeId> =
         meta.entries.iter().filter(|e| matches!(e.z_layer, ZLayer::DropdownMenu | ZLayer::ContextMenu)).map(|e| e.accesskit_id).collect();
-    let popup_subtree_ids = collect_subtree(popup_seeds);
+    let popup_containers: std::collections::HashSet<AccessKitNodeId> = popup_seeds.iter().filter_map(|&id| area_container_of(id)).collect();
+    let workspace_containers: std::collections::HashSet<AccessKitNodeId> =
+        meta.entries.iter().filter(|e| e.z_layer == ZLayer::Workspace).filter_map(|e| area_container_of(e.accesskit_id)).collect();
+    let popup_subtree_ids = collect_accesskit_subtree(&node_map, popup_seeds);
 
+    let is_rtl = meta.locale.as_deref().is_some_and(crate::i18n::is_rtl_locale);
     let is_popup_edge_scrollbar = |popup: Rect, sb: Rect| -> bool {
+        if !popup.expand(0.5).contains_rect(sb) {
+            return false;
+        }
         if sb.height() >= sb.width() {
-            (popup.right() - sb.right()).abs() <= 20.0 || (sb.left() - popup.left()).abs() <= 20.0
+            if is_rtl { (sb.left() - popup.left()).abs() <= 16.0 } else { (popup.right() - sb.right()).abs() <= 16.0 }
         } else {
-            (popup.bottom() - sb.bottom()).abs() <= 20.0
+            (popup.bottom() - sb.bottom()).abs() <= 16.0
         }
     };
 
+    let mut tooltip_items = Vec::new();
     let mut modal_items = Vec::new();
     let mut popup_items = Vec::new();
     let mut background_items = Vec::new();
@@ -143,10 +179,19 @@ pub fn check_accesskit_scrollbar_non_overlap_with_meta(nodes: &[(AccessKitNodeId
         let rect = accesskit_rect_to_egui(bounds);
         let item = AccessKitRoleBounds { id: *id, role: node.role(), label: accesskit_accessible_name(node).unwrap_or("<unnamed>").to_owned(), rect };
         let meta_entry = meta.find_by_accesskit_id(*id);
+        if tooltip_subtree_ids.contains(id) || meta_entry.is_some_and(|e| e.z_layer == ZLayer::Tooltip) {
+            tooltip_items.push(item);
+            continue;
+        }
+        let sb_container = (item.role == AccessKitRole::ScrollBar).then(|| area_container_of(*id)).flatten();
+        let workspace_only_sb = sb_container.is_some_and(|c| workspace_containers.contains(&c) && !popup_containers.contains(&c));
+        let popup_owned_sb = sb_container.is_some_and(|c| popup_containers.contains(&c) && !workspace_containers.contains(&c));
 
         let in_popup = popup_subtree_ids.contains(id)
             || meta_entry.is_some_and(|e| matches!(e.z_layer, ZLayer::DropdownMenu | ZLayer::ContextMenu))
+            || popup_owned_sb
             || (meta_entry.is_none()
+                && !workspace_only_sb
                 && item.role != AccessKitRole::Label
                 && !node.is_disabled()
                 && popup_rects
@@ -157,6 +202,7 @@ pub fn check_accesskit_scrollbar_non_overlap_with_meta(nodes: &[(AccessKitNodeId
             && (modal_subtree_ids.contains(id)
                 || meta_entry.is_some_and(|e| matches!(e.z_layer, ZLayer::ModalBackdrop | ZLayer::ModalDialog | ZLayer::ModalDropdown))
                 || (meta_entry.is_none()
+                    && !workspace_only_sb
                     && item.role != AccessKitRole::Label
                     && !node.is_disabled()
                     && dialog_rects
@@ -172,32 +218,48 @@ pub fn check_accesskit_scrollbar_non_overlap_with_meta(nodes: &[(AccessKitNodeId
         }
     }
 
-    let mut violations = check_role_bounds_scrollbar_non_overlap(&modal_items);
+    let mut violations = check_role_bounds_scrollbar_non_overlap(&tooltip_items);
+    violations.extend(check_role_bounds_scrollbar_non_overlap(&modal_items));
     violations.extend(check_role_bounds_scrollbar_non_overlap(&popup_items));
     violations.extend(check_role_bounds_scrollbar_non_overlap(&background_items));
     violations
 }
 
-/// Assert zero [`AccessKitRole::ScrollBar`] intersections with interactive controls, rows, or labels.
+/// Assert zero [`AccessKitRole::ScrollBar`] intersections with interactive controls, rows, or labels,
+/// isolating floating [`AccessKitRole::Tooltip`] subtrees from underlying scrollbars.
 #[must_use]
 pub fn check_accesskit_scrollbar_non_overlap(nodes: &[(AccessKitNodeId, AccessKitNode)]) -> Vec<ParityViolation> {
-    let items: Vec<AccessKitRoleBounds> = nodes
-        .iter()
-        .filter(|(_, node)| !node.is_hidden())
-        .filter_map(|(id, node)| {
-            let bounds = node.bounds()?;
-            if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
-                return None;
-            }
-            Some(AccessKitRoleBounds {
-                id: *id,
-                role: node.role(),
-                label: accesskit_accessible_name(node).unwrap_or("<unnamed>").to_owned(),
-                rect: accesskit_rect_to_egui(bounds),
-            })
-        })
-        .collect();
-    check_role_bounds_scrollbar_non_overlap(&items)
+    let node_map: std::collections::HashMap<AccessKitNodeId, &AccessKitNode> = nodes.iter().map(|(id, n)| (*id, n)).collect();
+    let tooltip_seeds: Vec<AccessKitNodeId> = nodes.iter().filter(|(_, node)| node.role() == AccessKitRole::Tooltip).map(|(id, _)| *id).collect();
+    let tooltip_subtree_ids = collect_accesskit_subtree(&node_map, tooltip_seeds);
+
+    let mut tooltip_items = Vec::new();
+    let mut workspace_items = Vec::new();
+    for (id, node) in nodes {
+        if node.is_hidden() {
+            continue;
+        }
+        let Some(bounds) = node.bounds() else {
+            continue;
+        };
+        if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+            continue;
+        }
+        let item = AccessKitRoleBounds {
+            id: *id,
+            role: node.role(),
+            label: accesskit_accessible_name(node).unwrap_or("<unnamed>").to_owned(),
+            rect: accesskit_rect_to_egui(bounds),
+        };
+        if tooltip_subtree_ids.contains(id) {
+            tooltip_items.push(item);
+        } else {
+            workspace_items.push(item);
+        }
+    }
+    let mut violations = check_role_bounds_scrollbar_non_overlap(&tooltip_items);
+    violations.extend(check_role_bounds_scrollbar_non_overlap(&workspace_items));
+    violations
 }
 
 /// Shared [`AccessKitRole::ScrollBar`] non-overlap check operating on extracted logical-point bounds.
@@ -255,7 +317,23 @@ fn is_target_size_exempt_entry(entry: &FrameInspectNodeMeta) -> bool {
     if matches!(entry.role.to_ascii_lowercase().as_str(), "gridcell" | "splitter") {
         return true;
     }
-    is_canvas_manipulation_handle(entry.widget_id.as_str())
+    if is_canvas_manipulation_handle(entry.widget_id.as_str()) {
+        return true;
+    }
+    is_compact_toolbar_split_chevron(entry)
+}
+
+/// Narrow WCAG 2.2 SC 2.5.8 **Equivalent** exception strictly for compact `16 × 36 pt` Mode 2
+/// paired split-button chevrons inside the Tier-2 Uniform 2×N Swiss Grid toolbar (`V7.6`, `R36.3`).
+///
+/// The same dropdown menu is reachable via right-click on the adjacent `28 × 36 pt` primary half,
+/// `Alt+Down` keyboard activation, the Tier-1 menu bar, and the `Ctrl+K` command palette. Any
+/// split chevron narrower than `15.5 pt` or shorter than `27.5 pt` still fails the gate.
+fn is_compact_toolbar_split_chevron(entry: &FrameInspectNodeMeta) -> bool {
+    let id = entry.widget_id.as_str();
+    let is_split_trigger =
+        id.starts_with("toolbar.") && (id.ends_with(".options") || matches!(id, "toolbar.paste_special" | "toolbar.graph_options"));
+    is_split_trigger && entry.unclipped_rect.width() >= 15.5 && entry.unclipped_rect.height() >= 27.5
 }
 
 fn is_canvas_manipulation_handle(id: &str) -> bool {
@@ -587,6 +665,9 @@ fn duplicate_control_option_key(entry: &FrameInspectNodeMeta, command_id: &str) 
     if command_id == "ui.analyze.quick" {
         return entry.label.trim().to_ascii_lowercase();
     }
+    if matches!(command_id, "transform.run" | "graph.addAnnotation") && entry.widget_id.starts_with("toolbar.") {
+        return entry.widget_id.clone();
+    }
     String::new()
 }
 
@@ -780,5 +861,42 @@ pub(super) fn check_accesskit_interactive_nodes(
                 detail: format!("interactive {:?} node at {rect:?} has empty accessible name", node.role()),
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::accesskit::Rect as AccessKitRect;
+
+    use super::*;
+
+    fn node_with_bounds(role: AccessKitRole, label: &str, rect: (f64, f64, f64, f64)) -> AccessKitNode {
+        let mut node = AccessKitNode::new(role);
+        node.set_label(label);
+        node.set_bounds(AccessKitRect { x0: rect.0, y0: rect.1, x1: rect.2, y1: rect.3 });
+        node
+    }
+
+    #[test]
+    fn scrollbar_non_overlap_isolates_tooltip_subtree_labels() {
+        let sb_id = AccessKitNodeId(1);
+        let ws_label_id = AccessKitNodeId(2);
+        let tip_id = AccessKitNodeId(3);
+        let tip_label_id = AccessKitNodeId(4);
+
+        let sb = node_with_bounds(AccessKitRole::ScrollBar, "Family scroll", (228.0, 321.0, 237.0, 575.0));
+        let ws_label = node_with_bounds(AccessKitRole::Label, "Workspace label", (15.0, 330.0, 240.0, 348.0));
+        let mut tip = node_with_bounds(AccessKitRole::Tooltip, "Summary", (15.0, 296.0, 275.0, 344.0));
+        tip.set_children(vec![tip_label_id]);
+        let tip_label = node_with_bounds(AccessKitRole::Label, "Page Layout (3 panels)", (15.0, 296.0, 275.0, 344.0));
+
+        let overlapping_ws = vec![(sb_id, sb.clone()), (ws_label_id, ws_label)];
+        let ws_violations = check_accesskit_scrollbar_non_overlap(&overlapping_ws);
+        assert_eq!(ws_violations.len(), 1);
+        assert_eq!(ws_violations.first().map(|v| v.check.as_str()), Some("scrollbar_overlap"));
+
+        let overlapping_tip = vec![(sb_id, sb), (tip_id, tip), (tip_label_id, tip_label)];
+        assert!(check_accesskit_scrollbar_non_overlap(&overlapping_tip).is_empty());
+        assert!(check_accesskit_scrollbar_non_overlap_with_meta(&overlapping_tip, &FrameInspectMeta::default()).is_empty());
     }
 }

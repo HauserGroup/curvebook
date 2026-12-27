@@ -25,20 +25,21 @@ pub(crate) use crate::i18n::{format_localized_draft_f64, localize_decimal_str};
 pub use formatting::biological_unit_label;
 pub use formatting::{
     CellVisualStyle, FormattedGridCell, GridVisibleFrame, LeadingRowData, Tier1GroupHeader, Tier2SubcolumnHeader, VisibleGridRow,
-    effective_x_or_time_cell, format_cell_display, grid_tr, parse_localized_number_input, provenance_border_rgba, subcolumn_header_labels,
+    effective_x_or_time_cell, format_cell_display, grid_tr, parse_grid_scalar_value, parse_localized_number_input, provenance_border_rgba,
+    subcolumn_header_labels,
 };
-pub(crate) use formatting::{build_grid_paste_params, parse_grid_cell_widget_id, parse_grid_scalar_value, parse_x_cell_widget_id};
+pub(crate) use formatting::{build_grid_paste_params, parse_grid_cell_widget_id, parse_grid_scalar_value_with_mode, parse_x_cell_widget_id};
 #[cfg(test)]
 use formula_bar::FORMULA_BUILTINS;
 pub use formula_bar::{FormulaAutocompleteItem, FormulaAutocompleteKind, FormulaBarState};
 pub(crate) use formula_bar::{cancel_formula_bar, commit_formula_bar};
 pub use navigation::{
-    GridClipboardSelectionPlan, GridClipboardTarget, MoveDirection, handle_grid_key_down, handle_grid_text_input, linked_region_for_cell,
-    linked_region_for_cell_subcol, total_flat_data_subcolumns,
+    GridClipboardSelectionPlan, GridClipboardTarget, MoveDirection, XPastePlan, handle_grid_key_down, handle_grid_text_input, linked_region_for_cell,
+    linked_region_for_cell_subcol, plan_x_column_paste, total_flat_data_subcolumns,
 };
 pub(crate) use navigation::{
-    data_set_subcolumn_count, flat_index_for_coord, paste_text_into_active_x_cell, range_overlaps_linked_region, resolve_flat_coord,
-    selection_cell_count,
+    data_set_subcolumn_count, flat_index_for_coord, jump_boundary_step, paste_text_into_active_x_cell, range_overlaps_linked_region,
+    resolve_flat_coord, selection_cell_count,
 };
 pub use variables_dialog::{VariableRoleHeader, VariablesDialogState};
 
@@ -72,6 +73,10 @@ pub struct GridViewState {
     pub(super) selected_rows: Vec<usize>,
     #[serde(default)]
     pub(super) selected_coords: Vec<GridCellCoord>,
+    /// Uncapped disjoint column-aligned selection blocks retained when `Cmd/Ctrl+Click` modifies
+    /// a selection larger than `MAX_MATERIALIZED_SELECTION_COORDS` (`CB-1829`).
+    #[serde(default)]
+    pub(super) selected_ranges: Vec<curvebook_doc::SheetCellRange>,
     /// Sorted, deduplicated `(col, subcol)` pairs present in `selected_coords` (`CB-1182`).
     #[serde(default)]
     pub(super) selected_col_subcols: Vec<(usize, usize)>,

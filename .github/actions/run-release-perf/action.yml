@@ -10,9 +10,11 @@ runs:
         set +e
         cargo nextest run --release --locked --profile release-perf \
           -p curvebook-fit --test perf_96_and_fit_parity \
+          -p curvebook-stats --test stats_perf \
           -p curvebook-tools --test spike_s1_grid_perf \
           -p curvebook-cli --test pdf17_and_perf_gate \
-          -p curvebook-ui-egui --lib --test r10_perf_suite \
+          -p curvebook --test desktop_perf_suite \
+          -p curvebook-ui-egui --lib --test anova_and_1m_perf --test r10_perf_suite \
           2>&1 | tee "$RUNNER_TEMP/release-perf.log"
         status=$?
         set -e

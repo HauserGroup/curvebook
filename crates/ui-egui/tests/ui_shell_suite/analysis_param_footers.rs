@@ -6,16 +6,7 @@
 //! two-mode label contract (**Run Analysis** on create; **Apply** + **OK** on edit),
 //! compact/wide layout parity, and zero overlap violations.
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ColumnDesignHint, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, SheetId, TransformAnalysisSpec, TwoGroupSpec,
-};
-use curvebook_engine::Session;
-use curvebook_ui_egui::UiApp;
-use curvebook_ui_egui::egui_shell::transform_modals::TransformModalKind;
-use curvebook_ui_egui::interaction::ViewportMetrics;
-use serde_json::json;
-
-use crate::common::{assert_clean_parity, make_shell_driver, seed_column_doc, seed_xy_doc};
+use crate::prelude::*;
 
 type DynRes = Result<(), Box<dyn std::error::Error>>;
 
@@ -222,7 +213,7 @@ fn unified_analysis_param_footers_enforce_labels_order_and_compact_wide_parity()
     tr_standalone.sync_views();
     verify_footer_contract(
         tr_standalone,
-        FooterExpectation { dialog_name: "transform_modals_standalone", is_create_mode: true, has_save_default: false, has_method_ref: false },
+        FooterExpectation { dialog_name: "transform_modals_standalone", is_create_mode: true, has_save_default: false, has_method_ref: true },
     )?;
 
     let (mut tr_create, xy_id) = seed_xy_app()?;
@@ -236,7 +227,7 @@ fn unified_analysis_param_footers_enforce_labels_order_and_compact_wide_parity()
     tr_create.sync_views();
     verify_footer_contract(
         tr_create,
-        FooterExpectation { dialog_name: "transform_modals", is_create_mode: true, has_save_default: false, has_method_ref: false },
+        FooterExpectation { dialog_name: "transform_modals", is_create_mode: true, has_save_default: false, has_method_ref: true },
     )?;
 
     let (mut tr_edit, xy_id) = seed_xy_app()?;
@@ -248,7 +239,7 @@ fn unified_analysis_param_footers_enforce_labels_order_and_compact_wide_parity()
     tr_edit.sync_views();
     verify_footer_contract(
         tr_edit,
-        FooterExpectation { dialog_name: "transform_modals", is_create_mode: false, has_save_default: false, has_method_ref: false },
+        FooterExpectation { dialog_name: "transform_modals", is_create_mode: false, has_save_default: false, has_method_ref: true },
     )?;
 
     Ok(())
@@ -261,7 +252,7 @@ fn cancel_after_apply_keeps_applied_change_and_leaves_it_undoable() -> DynRes {
     let (mut app, col_id) = seed_column_app()?;
     let _ = app.execute_command(
         "analysis.run",
-        json!({ "sheet_id": "res-anova-apply-cancel", "source_sheet_id": col_id.as_str(), "kind": "one_way_anova", "multiplicity": "tukey" }),
+        json!({ "sheet_id": "res-anova-apply-cancel", "source_sheet_id": col_id.as_str(), "kind": "ordinary_one_way_anova", "multiplicity": "tukey" }),
     )?;
     let rs_id = SheetId::try_new("res-anova-apply-cancel")?;
 
@@ -285,7 +276,7 @@ fn cancel_after_apply_keeps_applied_change_and_leaves_it_undoable() -> DynRes {
     driver.click_widget_id("edit.anova.welch")?;
     driver.click_widget_id("modal.apply")?;
     assert!(driver.frame_meta().find_by_widget_id("modal.ok").is_some(), "Apply must keep the dialog open");
-    assert_eq!(read_anova_method(&driver.state().app)?, OneWayMethod::BrownForsytheAndWelch, "Apply must commit Welch method to the document");
+    assert_eq!(read_anova_method(&driver.state().app)?, OneWayMethod::WelchAnova, "Apply must commit Welch method to the document");
 
     // 2. Make a post-Apply edit (Kruskal-Wallis) and click Cancel: discards post-Apply edit, keeps Applied Welch.
     driver.click_widget_id("edit.anova.kruskal")?;
@@ -293,7 +284,7 @@ fn cancel_after_apply_keeps_applied_change_and_leaves_it_undoable() -> DynRes {
     assert!(driver.frame_meta().find_by_widget_id("modal.ok").is_none(), "Cancel must close the dialog");
     assert_eq!(
         read_anova_method(&driver.state().app)?,
-        OneWayMethod::BrownForsytheAndWelch,
+        OneWayMethod::WelchAnova,
         "Cancel after Apply must keep the applied Welch change and discard the unapplied Kruskal-Wallis edit"
     );
 

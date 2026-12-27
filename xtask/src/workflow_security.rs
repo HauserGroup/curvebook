@@ -3,6 +3,7 @@
 //! Enforces least-privilege `permissions: contents: read`, environment/ref guards on write/secret
 //! jobs, SHA-pinned third-party actions, script-injection bans, and download-to-shell bans.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::rust_lex::is_ident_byte;
@@ -11,17 +12,45 @@ use crate::telemetry::{TelemetryViolation, contains_telemetry_term, push_v};
 
 // ---------- Check 4: GitHub Actions workflows & composite actions ----------
 
+/// Map of `<owner/repo[/subpath]>` (lowercased) -> `<40-hex-sha>` (lowercased) -> `[(file, line)]`.
+type ActionPinMap = BTreeMap<String, BTreeMap<String, Vec<(String, usize)>>>;
+
 pub(crate) fn check_workflow_security(root: &Path, violations: &mut Vec<TelemetryViolation>) -> Result<usize, String> {
     let workflows = collect_workflow_and_action_files(root)?;
     if workflows.is_empty() {
         push_v(violations, 4, ".github/workflows", 1, "no GitHub Actions workflow files found");
         return Ok(0);
     }
+    let mut action_pins = ActionPinMap::new();
     for rel in &workflows {
         let text = std::fs::read_to_string(root.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
-        audit_workflow_yaml(rel, &text, !rel.starts_with(".github/actions/"), violations);
+        audit_workflow_yaml(rel, &text, !rel.starts_with(".github/actions/"), &mut action_pins, violations);
     }
+    check_action_pin_consistency(&action_pins, violations);
     Ok(workflows.len())
+}
+
+fn check_action_pin_consistency(action_pins: &ActionPinMap, violations: &mut Vec<TelemetryViolation>) {
+    for (action, shas) in action_pins {
+        if shas.len() <= 1 {
+            continue;
+        }
+        let mut entries: Vec<(&str, &str, usize)> =
+            shas.iter().filter_map(|(sha, locs)| locs.first().map(|(file, line)| (sha.as_str(), file.as_str(), *line))).collect();
+        entries.sort_by(|a, b| a.1.cmp(b.1).then_with(|| a.2.cmp(&b.2)).then_with(|| a.0.cmp(b.0)));
+        let Some(&(ref_sha, ref_file, ref_line)) = entries.first() else {
+            continue;
+        };
+        for &(other_sha, other_file, other_line) in entries.iter().skip(1) {
+            push_v(
+                violations,
+                4,
+                other_file,
+                other_line,
+                format!("GitHub Action `{action}` is pinned to inconsistent SHA `{other_sha}` (conflicts with `{ref_sha}` in {ref_file}:{ref_line})"),
+            );
+        }
+    }
 }
 
 #[derive(Default)]
@@ -45,10 +74,13 @@ struct WorkflowState {
     job_perm_indent: Option<usize>,
     perm_flow_is_top: Option<bool>,
     job_env_indent: Option<usize>,
-    job_if_block: Option<(usize, String)>,
+    job_if_block: Option<(usize, usize, String)>,
+    step_if_block: Option<(usize, usize, String)>,
+    open_gha_expr: Option<(usize, String)>,
     saw_top_permissions: bool,
     top_has_contents_read: bool,
     run_block: Option<(usize, Vec<(usize, String)>)>,
+    workflow_secret_refs: Vec<(usize, String)>,
     jobs: Vec<(String, JobSecurity)>,
 }
 
@@ -58,52 +90,190 @@ fn current_job_mut(st: &mut WorkflowState) -> Option<&mut JobSecurity> {
 }
 
 fn flush_job_if_block(st: &mut WorkflowState) {
-    if let Some((_, expr)) = st.job_if_block.take()
-        && let Some(job) = current_job_mut(st)
-    {
-        job.if_expr = Some(expr);
+    if let Some((_, line_no, expr)) = st.job_if_block.take() {
+        record_expr_secret_refs(line_no, &expr, st);
+        if let Some(job) = current_job_mut(st) {
+            job.if_expr = Some(expr);
+        }
+    }
+}
+
+fn flush_step_if_block(st: &mut WorkflowState) {
+    if let Some((_, line_no, expr)) = st.step_if_block.take() {
+        record_expr_secret_refs(line_no, &expr, st);
+    }
+}
+
+fn flush_open_gha_expr(st: &mut WorkflowState) {
+    if let Some((line_no, expr)) = st.open_gha_expr.take() {
+        record_expr_secret_refs(line_no, &expr, st);
+    }
+}
+
+fn extract_secret_refs_from_expr(expr: &str, out: &mut Vec<String>) {
+    let bytes = expr.as_bytes();
+    let (mut i, mut in_single_quote) = (0usize, false);
+    while let Some(&b) = bytes.get(i) {
+        if b == b'\'' {
+            if in_single_quote && bytes.get(i + 1) == Some(&b'\'') {
+                i += 2;
+                continue;
+            }
+            in_single_quote = !in_single_quote;
+            i += 1;
+            continue;
+        }
+        if !in_single_quote
+            && bytes.get(i..i + 7).is_some_and(|w| w.eq_ignore_ascii_case(b"secrets"))
+            && i.checked_sub(1).and_then(|k| bytes.get(k)).is_none_or(|&prev| !is_ident_byte(prev) && prev != b'.')
+            && bytes.get(i + 7).is_none_or(|&next| !is_ident_byte(next))
+        {
+            let mut j = i + 7;
+            while bytes.get(j).is_some_and(u8::is_ascii_whitespace) {
+                j += 1;
+            }
+            if bytes.get(j) == Some(&b'.') {
+                j += 1;
+                while bytes.get(j).is_some_and(u8::is_ascii_whitespace) {
+                    j += 1;
+                }
+                let name_start = j;
+                while bytes.get(j).is_some_and(|b| is_ident_byte(*b)) {
+                    j += 1;
+                }
+                if j > name_start {
+                    let name = expr.get(name_start..j).unwrap_or("");
+                    if !name.eq_ignore_ascii_case("GITHUB_TOKEN") {
+                        out.push(name.to_owned());
+                    }
+                    i = j;
+                    continue;
+                }
+                out.push(String::from("<dynamic>"));
+                i = j;
+                continue;
+            } else if bytes.get(j) == Some(&b'[') {
+                j += 1;
+                while bytes.get(j).is_some_and(u8::is_ascii_whitespace) {
+                    j += 1;
+                }
+                if let Some(&q) = bytes.get(j).filter(|&&b| b == b'\'' || b == b'"') {
+                    j += 1;
+                    let (mut key, mut closed_quote) = (String::new(), false);
+                    while let Some(&jb) = bytes.get(j) {
+                        if jb == q {
+                            if q == b'\'' && bytes.get(j + 1) == Some(&b'\'') {
+                                key.push('\'');
+                                j += 2;
+                                continue;
+                            }
+                            j += 1;
+                            closed_quote = true;
+                            break;
+                        }
+                        if q == b'"'
+                            && jb == b'\\'
+                            && let Some(&esc) = bytes.get(j + 1)
+                        {
+                            key.push(char::from(esc));
+                            j += 2;
+                            continue;
+                        }
+                        let ch = expr.get(j..).and_then(|s| s.chars().next()).unwrap_or(' ');
+                        key.push(ch);
+                        j += ch.len_utf8();
+                    }
+                    while bytes.get(j).is_some_and(u8::is_ascii_whitespace) {
+                        j += 1;
+                    }
+                    if closed_quote && bytes.get(j) == Some(&b']') {
+                        j += 1;
+                        if !key.eq_ignore_ascii_case("GITHUB_TOKEN") {
+                            out.push(if key.is_empty() { String::from("<dynamic>") } else { key });
+                        }
+                    } else {
+                        out.push(String::from("<dynamic>"));
+                    }
+                    i = j;
+                    continue;
+                }
+                out.push(String::from("<dynamic>"));
+                i = j;
+                continue;
+            }
+            // Bare `secrets` context reference (e.g. `toJSON(secrets)`): exposes all secrets.
+            out.push(String::from("<dynamic>"));
+            i += 7;
+            continue;
+        }
+        i += 1;
+    }
+}
+
+fn record_expr_secret_refs(line_no: usize, expr: &str, st: &mut WorkflowState) {
+    let mut found = Vec::new();
+    extract_secret_refs_from_expr(expr, &mut found);
+    if !found.is_empty() {
+        if let Some(job) = current_job_mut(st) {
+            job.secret_refs.extend(found.into_iter().map(|name| (line_no, name)));
+        } else {
+            st.workflow_secret_refs.extend(found.into_iter().map(|name| (line_no, name)));
+        }
     }
 }
 
 fn collect_job_secret_refs(line_no: usize, line: &str, st: &mut WorkflowState) {
-    if st.current_job.is_none() || !line.contains("secrets.") {
-        return;
-    }
-    let mut found = Vec::new();
     let mut pos = 0usize;
+    if let Some((start_line, mut acc)) = st.open_gha_expr.take() {
+        if let Some(close) = line.find("}}") {
+            acc.push(' ');
+            acc.push_str(line.get(..close).unwrap_or(line));
+            record_expr_secret_refs(start_line, &acc, st);
+            pos = close + 2;
+        } else {
+            acc.push(' ');
+            acc.push_str(line);
+            st.open_gha_expr = Some((start_line, acc));
+            return;
+        }
+    }
     while let Some(rel_off) = line.get(pos..).and_then(|s| s.find("${{")) {
         let expr_start = pos + rel_off + 3;
         let rest = line.get(expr_start..).unwrap_or("");
-        let (expr, next_pos) = rest.find("}}").map_or((rest, line.len()), |e| (rest.get(..e).unwrap_or(rest), expr_start + e + 2));
-        let bytes = expr.as_bytes();
-        let mut p = 0usize;
-        while let Some(r) = expr.get(p..).and_then(|s| s.find("secrets.")) {
-            let hit = p + r;
-            if hit == 0 || !is_ident_byte(bytes[hit - 1]) {
-                let name_start = hit + "secrets.".len();
-                let mut name_end = name_start;
-                while bytes.get(name_end).is_some_and(|b| is_ident_byte(*b)) {
-                    name_end += 1;
-                }
-                if name_end > name_start {
-                    let name = expr.get(name_start..name_end).unwrap_or("");
-                    if !name.eq_ignore_ascii_case("GITHUB_TOKEN") {
-                        found.push((line_no, name.to_owned()));
-                    }
-                }
-            }
-            p = hit + 1;
+        if let Some(close) = rest.find("}}") {
+            let expr = rest.get(..close).unwrap_or(rest);
+            record_expr_secret_refs(line_no, expr, st);
+            pos = expr_start + close + 2;
+        } else {
+            st.open_gha_expr = Some((line_no, rest.to_owned()));
+            return;
         }
-        pos = next_pos;
-    }
-    if !found.is_empty()
-        && let Some(job) = current_job_mut(st)
-    {
-        job.secret_refs.extend(found);
     }
 }
 
-fn handle_job_security_metadata(indent: usize, trimmed: &str, st: &mut WorkflowState) {
+fn handle_step_if_secret_refs(line_no: usize, indent: usize, code: &str, st: &mut WorkflowState) {
+    if st.current_job.is_none() || !st.steps_indent.is_some_and(|s| indent >= s) {
+        return;
+    }
+    let after_indent = code.trim_start_matches(' ');
+    let (key_col, after_dash) = if let Some(rest) = after_indent.strip_prefix('-') {
+        if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+            return;
+        }
+        (indent + 1 + rest.len() - rest.trim_start_matches(' ').len(), rest.trim_start_matches(' '))
+    } else {
+        (indent, after_indent)
+    };
+    let Some(("if", rhs)) = split_yaml_key(after_dash) else { return };
+    let trimmed_rhs = rhs.trim();
+    if trimmed_rhs.is_empty() || trimmed_rhs.strip_prefix(['|', '>']).is_some_and(|r| r.chars().all(|c| matches!(c, '-' | '+' | '0'..='9'))) {
+        st.step_if_block = Some((key_col, line_no, String::new()));
+    } else {
+        record_expr_secret_refs(line_no, unquote_scalar(trimmed_rhs), st);
+    }
+}
+
+fn handle_job_security_metadata(line_no: usize, indent: usize, trimmed: &str, st: &mut WorkflowState) {
     if st.current_job.is_none() || st.steps_indent.is_some() || st.job_perm_indent.is_some() {
         return;
     }
@@ -138,10 +308,19 @@ fn handle_job_security_metadata(indent: usize, trimmed: &str, st: &mut WorkflowS
     } else if key == "if" {
         let trimmed_rhs = rhs.trim();
         if trimmed_rhs.is_empty() || trimmed_rhs.strip_prefix(['|', '>']).is_some_and(|r| r.chars().all(|c| matches!(c, '-' | '+' | '0'..='9'))) {
-            st.job_if_block = Some((indent, String::new()));
-        } else if let Some(job) = current_job_mut(st) {
-            job.if_expr = Some(unquote_scalar(trimmed_rhs).to_owned());
+            st.job_if_block = Some((indent, line_no, String::new()));
+        } else {
+            let val = unquote_scalar(trimmed_rhs);
+            record_expr_secret_refs(line_no, val, st);
+            if let Some(job) = current_job_mut(st) {
+                job.if_expr = Some(val.to_owned());
+            }
         }
+    } else if key == "secrets"
+        && unquote_scalar(rhs).eq_ignore_ascii_case("inherit")
+        && let Some(job) = current_job_mut(st)
+    {
+        job.secret_refs.push((line_no, String::from("<inherit>")));
     }
 }
 
@@ -158,8 +337,14 @@ const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
 
 fn check_secret_job_authority(rel: &str, st: &WorkflowState, violations: &mut Vec<TelemetryViolation>) {
     let kind = if rel == RELEASE_WORKFLOW { "release workflow" } else { "workflow" };
+    if st.jobs.is_empty()
+        && let Some(&(line, _)) = st.workflow_secret_refs.first()
+    {
+        push_v(violations, 4, rel, line, format!("{kind} references secrets at workflow level without a protected job environment"));
+    }
     for (job_name, job) in &st.jobs {
-        if !job.has_write_permission && job.secret_refs.is_empty() {
+        let uses_secrets = !job.secret_refs.is_empty() || !st.workflow_secret_refs.is_empty();
+        if !job.has_write_permission && !uses_secrets {
             continue;
         }
         let required = PROTECTED_JOB_ENVIRONMENTS.iter().find(|(w, j, _)| *w == rel && j.is_none_or(|j| j == job_name)).map(|e| e.2);
@@ -174,7 +359,7 @@ fn check_secret_job_authority(rel: &str, st: &WorkflowState, violations: &mut Ve
                     "{kind} job `{job_name}` uses secrets or write permissions but has no protected environment in `PROTECTED_JOB_ENVIRONMENTS` (xtask/src/workflow_security.rs)"
                 ),
             ),
-            Some(None) if !job.secret_refs.is_empty() => push_v(
+            Some(None) if uses_secrets => push_v(
                 violations,
                 4,
                 rel,
@@ -204,22 +389,40 @@ fn check_secret_job_authority(rel: &str, st: &WorkflowState, violations: &mut Ve
     }
 }
 
-/// True when a top-level `&&` conjunct of `expr` is a positive approved-ref comparison; substring
-/// matches let `!=`, `!` and `||`-wrapped guards pass (CB-1149).
+/// True when a top-level `&&` conjunct of `expr` is a positive approved-ref comparison and no
+/// top-level `||` can bypass it (CB-1149).
 fn has_approved_ref_guard(expr: &str) -> bool {
     let expr = expr.trim().strip_prefix("${{").and_then(|e| e.strip_suffix("}}")).unwrap_or(expr);
-    let (mut depth, mut quoted, mut start, mut terms) = (0usize, false, 0usize, Vec::new());
-    for (i, c) in expr.char_indices() {
-        match c {
-            '\'' => quoted = !quoted,
-            '(' if !quoted => depth += 1,
-            ')' if !quoted => depth = depth.saturating_sub(1),
-            '&' if !quoted && depth == 0 && expr.get(i..).is_some_and(|r| r.starts_with("&&")) => {
-                terms.push(expr.get(start..i).unwrap_or(""));
-                start = i + 2;
+    let bytes = expr.as_bytes();
+    let (mut depth, mut quoted, mut start, mut i, mut terms) = (0usize, false, 0usize, 0usize, Vec::new());
+    while let Some(&b) = bytes.get(i) {
+        match b {
+            b'\'' => {
+                quoted = !quoted;
+                i += 1;
             }
-            _ => {}
+            b'(' if !quoted => {
+                depth += 1;
+                i += 1;
+            }
+            b')' if !quoted => {
+                let Some(next) = depth.checked_sub(1) else {
+                    return false;
+                };
+                depth = next;
+                i += 1;
+            }
+            b'|' if !quoted && depth == 0 && bytes.get(i + 1) == Some(&b'|') => return false,
+            b'&' if !quoted && depth == 0 && bytes.get(i + 1) == Some(&b'&') => {
+                terms.push(expr.get(start..i).unwrap_or(""));
+                i += 2;
+                start = i;
+            }
+            _ => i += 1,
         }
+    }
+    if quoted || depth != 0 {
+        return false;
     }
     terms.push(expr.get(start..).unwrap_or(""));
     terms.into_iter().any(|t| {
@@ -237,8 +440,7 @@ fn has_approved_ref_guard(expr: &str) -> bool {
 
 fn split_yaml_key(trimmed: &str) -> Option<(&str, &str)> {
     let (bytes, mut quote, mut i) = (trimmed.as_bytes(), 0u8, 0usize);
-    while i < bytes.len() {
-        let b = bytes[i];
+    while let Some(&b) = bytes.get(i) {
         if quote != 0 {
             if b == b'\\' && quote == b'"' {
                 i += 2;
@@ -262,20 +464,32 @@ fn split_yaml_key(trimmed: &str) -> Option<(&str, &str)> {
     None
 }
 
-fn check_workflow_uses_sha(rel: &str, line_no: usize, code: &str, violations: &mut Vec<TelemetryViolation>) {
+fn check_workflow_uses_sha(rel: &str, line_no: usize, code: &str, action_pins: &mut ActionPinMap, violations: &mut Vec<TelemetryViolation>) {
     let t = code.trim_start();
     if let Some(("uses", rhs)) = split_yaml_key(t.strip_prefix('-').map_or(t, str::trim_start)) {
         let spec = unquote_scalar(rhs.trim_end_matches([',', '}']).trim());
-        if !spec.starts_with("./")
-            && !spec.starts_with("../")
-            && !spec.split_once('@').is_some_and(|(_, sha)| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+        if spec.starts_with("./") || spec.starts_with("../") {
+            return;
+        }
+        if let Some((action, sha)) = spec.split_once('@')
+            && sha.len() == 40
+            && sha.bytes().all(|b| b.is_ascii_hexdigit())
         {
+            action_pins.entry(action.to_ascii_lowercase()).or_default().entry(sha.to_ascii_lowercase()).or_default().push((rel.to_owned(), line_no));
+        } else {
             push_v(violations, 4, rel, line_no, format!("GitHub Action `{spec}` must be pinned to a full 40-character commit SHA"));
         }
     }
 }
 
-fn handle_flow_steps_line(rel: &str, line_no: usize, trimmed: &str, st: &mut WorkflowState, violations: &mut Vec<TelemetryViolation>) -> bool {
+fn handle_flow_steps_line(
+    rel: &str,
+    line_no: usize,
+    trimmed: &str,
+    st: &mut WorkflowState,
+    action_pins: &mut ActionPinMap,
+    violations: &mut Vec<TelemetryViolation>,
+) -> bool {
     let flow_slice = if st.flow_step_brace_depth > 0 || st.flow_steps_bracket_depth > 0 {
         Some(trimmed)
     } else if let Some(("steps", rhs)) = split_yaml_key(trimmed)
@@ -296,15 +510,21 @@ fn handle_flow_steps_line(rel: &str, line_no: usize, trimmed: &str, st: &mut Wor
     let Some(slice) = flow_slice else {
         return false;
     };
-    audit_flow_step_chunk(rel, line_no, slice, st, violations);
+    audit_flow_step_chunk(rel, line_no, slice, st, action_pins, violations);
     true
 }
 
-fn audit_flow_step_chunk(rel: &str, line_no: usize, chunk: &str, st: &mut WorkflowState, violations: &mut Vec<TelemetryViolation>) {
+fn audit_flow_step_chunk(
+    rel: &str,
+    line_no: usize,
+    chunk: &str,
+    st: &mut WorkflowState,
+    action_pins: &mut ActionPinMap,
+    violations: &mut Vec<TelemetryViolation>,
+) {
     let bytes = chunk.as_bytes();
     let (mut quote, mut seg_start, mut i) = (0u8, (st.flow_step_brace_depth > 0).then_some(0usize), 0usize);
-    while i < bytes.len() {
-        let b = bytes[i];
+    while let Some(&b) = bytes.get(i) {
         if quote != 0 {
             if b == b'\\' && quote == b'"' {
                 i += 2;
@@ -335,7 +555,7 @@ fn audit_flow_step_chunk(rel: &str, line_no: usize, chunk: &str, st: &mut Workfl
                 if st.flow_step_brace_depth == 0
                     && let Some(start) = seg_start.take()
                 {
-                    audit_flow_step_entries(rel, line_no, chunk.get(start..i).unwrap_or(""), violations);
+                    audit_flow_step_entries(rel, line_no, chunk.get(start..i).unwrap_or(""), st, action_pins, violations);
                 }
             }
             _ => {}
@@ -343,18 +563,30 @@ fn audit_flow_step_chunk(rel: &str, line_no: usize, chunk: &str, st: &mut Workfl
         i += 1;
     }
     if let Some(start) = seg_start {
-        audit_flow_step_entries(rel, line_no, chunk.get(start..).unwrap_or(""), violations);
+        audit_flow_step_entries(rel, line_no, chunk.get(start..).unwrap_or(""), st, action_pins, violations);
     }
 }
 
-fn audit_flow_step_entries(rel: &str, line_no: usize, inner: &str, violations: &mut Vec<TelemetryViolation>) {
+fn audit_flow_step_entries(
+    rel: &str,
+    line_no: usize,
+    inner: &str,
+    st: &mut WorkflowState,
+    action_pins: &mut ActionPinMap,
+    violations: &mut Vec<TelemetryViolation>,
+) {
     for entry in split_yaml_flow_entries(inner) {
-        check_workflow_uses_sha(rel, line_no, entry, violations);
+        check_workflow_uses_sha(rel, line_no, entry, action_pins, violations);
         if let Some((key, rhs)) = split_yaml_key(entry.trim()) {
             if key == "with"
                 && let Some(nested) = rhs.trim().strip_prefix('{').and_then(|s| s.strip_suffix('}'))
             {
-                audit_flow_step_entries(rel, line_no, nested, violations);
+                audit_flow_step_entries(rel, line_no, nested, st, action_pins, violations);
+            } else if key == "if" {
+                let val = unquote_scalar(rhs.trim_end_matches([']', '}', ',']).trim());
+                if !val.is_empty() {
+                    record_expr_secret_refs(line_no, val, st);
+                }
             } else if matches!(key, "run" | "script" | "prepare") {
                 let val = unquote_scalar(rhs.trim_end_matches([']', '}', ',']).trim());
                 if !val.is_empty() {
@@ -369,8 +601,7 @@ fn audit_flow_step_entries(rel: &str, line_no: usize, inner: &str, violations: &
 fn split_yaml_flow_entries(inner: &str) -> Vec<&str> {
     let bytes = inner.as_bytes();
     let (mut out, mut start, mut quote, mut brace_depth, mut i) = (Vec::new(), 0usize, 0u8, 0usize, 0usize);
-    while i < bytes.len() {
-        let b = bytes[i];
+    while let Some(&b) = bytes.get(i) {
         if quote != 0 {
             if b == b'\\' && quote == b'"' {
                 i += 2;
@@ -407,7 +638,7 @@ fn split_yaml_flow_entries(inner: &str) -> Vec<&str> {
     out
 }
 
-fn audit_workflow_yaml(rel: &str, yaml: &str, require_permissions: bool, violations: &mut Vec<TelemetryViolation>) {
+fn audit_workflow_yaml(rel: &str, yaml: &str, require_permissions: bool, action_pins: &mut ActionPinMap, violations: &mut Vec<TelemetryViolation>) {
     let mut st = WorkflowState::default();
     for (idx, raw) in yaml.lines().enumerate() {
         let line_no = idx + 1;
@@ -419,7 +650,7 @@ fn audit_workflow_yaml(rel: &str, yaml: &str, require_permissions: bool, violati
             }
             flush_run_block(rel, &mut st, violations);
         }
-        if let Some((if_col, ref mut expr)) = st.job_if_block {
+        if let Some((if_col, _, ref mut expr)) = st.job_if_block {
             if raw.trim().is_empty() || leading_spaces(raw) > if_col {
                 let part = strip_hash_comment(raw, true).trim();
                 if !part.is_empty() {
@@ -431,6 +662,19 @@ fn audit_workflow_yaml(rel: &str, yaml: &str, require_permissions: bool, violati
                 continue;
             }
             flush_job_if_block(&mut st);
+        }
+        if let Some((if_col, _, ref mut expr)) = st.step_if_block {
+            if raw.trim().is_empty() || leading_spaces(raw) > if_col {
+                let part = strip_hash_comment(raw, true).trim();
+                if !part.is_empty() {
+                    if !expr.is_empty() {
+                        expr.push(' ');
+                    }
+                    expr.push_str(part);
+                }
+                continue;
+            }
+            flush_step_if_block(&mut st);
         }
         let code = strip_hash_comment(raw, true);
         let trimmed = code.trim();
@@ -455,6 +699,7 @@ fn audit_workflow_yaml(rel: &str, yaml: &str, require_permissions: bool, violati
         if indent == 0 {
             st.in_jobs = split_yaml_key(trimmed).is_some_and(|(k, rhs)| k == "jobs" && rhs.is_empty());
             if !st.in_jobs {
+                flush_open_gha_expr(&mut st);
                 (st.job_indent, st.current_job) = (None, None);
             }
         } else if st.in_jobs && !trimmed.starts_with('-') {
@@ -464,6 +709,7 @@ fn audit_workflow_yaml(rel: &str, yaml: &str, require_permissions: bool, violati
                 && rhs.is_empty()
                 && !k.contains(char::is_whitespace)
             {
+                flush_open_gha_expr(&mut st);
                 (st.current_job, st.steps_indent, st.job_env_indent) = (Some(k.to_owned()), None, None);
                 st.jobs.push((k.to_owned(), JobSecurity { line: line_no, ..JobSecurity::default() }));
             }
@@ -471,19 +717,22 @@ fn audit_workflow_yaml(rel: &str, yaml: &str, require_permissions: bool, violati
         if !trimmed.starts_with('-') && split_yaml_key(trimmed).is_some_and(|(k, _)| k == "steps") {
             st.steps_indent = Some(indent);
         }
-        handle_job_security_metadata(indent, trimmed, &mut st);
+        handle_job_security_metadata(line_no, indent, trimmed, &mut st);
+        handle_step_if_secret_refs(line_no, indent, code, &mut st);
         collect_job_secret_refs(line_no, code, &mut st);
         if handle_permissions_line(rel, line_no, indent, trimmed, &mut st, violations) {
             continue;
         }
-        if handle_flow_steps_line(rel, line_no, trimmed, &mut st, violations) {
+        if handle_flow_steps_line(rel, line_no, trimmed, &mut st, action_pins, violations) {
             continue;
         }
-        check_workflow_uses_sha(rel, line_no, code, violations);
+        check_workflow_uses_sha(rel, line_no, code, action_pins, violations);
         check_run_directive(rel, line_no, indent, code, &mut st, violations);
     }
     flush_run_block(rel, &mut st, violations);
     flush_job_if_block(&mut st);
+    flush_step_if_block(&mut st);
+    flush_open_gha_expr(&mut st);
     check_secret_job_authority(rel, &st, violations);
     if require_permissions && (!st.saw_top_permissions || !st.top_has_contents_read) {
         push_v(violations, 4, rel, 1, "workflow must declare top-level `permissions:` containing `contents: read`");
@@ -616,7 +865,8 @@ fn flush_run_block(rel: &str, st: &mut WorkflowState, violations: &mut Vec<Telem
         offset_lines.extend(std::iter::repeat_n(*ln, txt.len()));
     }
     flag_untrusted_event_expr_spans(rel, &combined, &offset_lines, violations);
-    let (mut logical_ln, mut logical_cmd) = (lines[0].0, String::new());
+    let Some(&(first_ln, _)) = lines.first() else { return };
+    let (mut logical_ln, mut logical_cmd) = (first_ln, String::new());
     for (ln, raw) in &lines {
         if logical_cmd.is_empty() {
             logical_ln = *ln;
@@ -652,8 +902,8 @@ fn flag_untrusted_event_expr_spans(rel: &str, text: &str, offset_lines: &[usize]
             let (bytes, mut p) = (compact.as_bytes(), 0usize);
             while let Some(r) = compact.get(p..).and_then(|s| s.find(needle)) {
                 let (h, e) = (p + r, p + r + needle.len());
-                if (h == 0 || (!is_ident_byte(bytes[h - 1]) && (!forbid_dot_left || bytes[h - 1] != b'.')))
-                    && (e == bytes.len() || !is_ident_byte(bytes[e]))
+                if h.checked_sub(1).and_then(|k| bytes.get(k)).is_none_or(|&b| !is_ident_byte(b) && (!forbid_dot_left || b != b'.'))
+                    && bytes.get(e).is_none_or(|&b| !is_ident_byte(b))
                 {
                     push_v(
                         violations,
@@ -714,4 +964,196 @@ pub(crate) fn collect_workflow_and_action_files(root: &Path) -> Result<Vec<Strin
 
 fn leading_spaces(s: &str) -> usize {
     s.bytes().take_while(|&b| b == b' ').count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_workflow_security;
+    use crate::scan_util::test_support::TestDir;
+
+    const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const SHA_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    #[test]
+    fn consistent_action_sha_pins_across_workflows_and_actions_pass() {
+        let dir = TestDir::new("wf-sha-consistent");
+        dir.write(
+            ".github/workflows/ci.yml",
+            &format!(
+                "name: CI\non: [push]\npermissions:\n  contents: read\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@{SHA_A}\n      - uses: actions/cache/restore@{SHA_B}\n      - uses: ./.github/actions/setup\n"
+            ),
+        );
+        dir.write(
+            ".github/workflows/release.yml",
+            &format!(
+                "name: Release\non: [push]\npermissions:\n  contents: read\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: Actions/Checkout@{}\n      - uses: actions/cache/save@{SHA_A}\n",
+                SHA_A.to_ascii_uppercase()
+            ),
+        );
+        dir.write(
+            ".github/actions/setup/action.yml",
+            &format!("name: Setup\nruns:\n  using: composite\n  steps:\n    - uses: actions/checkout@{SHA_A}\n"),
+        );
+
+        let mut violations = Vec::new();
+        let count = check_workflow_security(dir.path(), &mut violations).expect("workflow security scan should succeed");
+        assert_eq!(count, 3);
+        assert!(violations.is_empty(), "consistent SHA pins should pass: {violations:?}");
+    }
+
+    #[test]
+    fn drifted_action_sha_pins_across_workflows_and_composite_actions_are_flagged() {
+        let dir = TestDir::new("wf-sha-drifted");
+        dir.write(
+            ".github/workflows/a.yml",
+            &format!(
+                "name: A\non: [push]\npermissions:\n  contents: read\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@{SHA_A}\n      - uses: actions/cache/restore@{SHA_A}\n"
+            ),
+        );
+        dir.write(
+            ".github/workflows/b.yml",
+            &format!(
+                "name: B\non: [push]\npermissions:\n  contents: read\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@{SHA_B}\n"
+            ),
+        );
+        dir.write(
+            ".github/actions/setup/action.yml",
+            &format!("name: Setup\nruns:\n  using: composite\n  steps:\n    - uses: actions/cache/restore@{SHA_B}\n"),
+        );
+
+        let mut violations = Vec::new();
+        let count = check_workflow_security(dir.path(), &mut violations).expect("workflow security scan should succeed");
+        assert_eq!(count, 3);
+        assert!(
+            violations.iter().any(|v| v.check == 4
+                && v.path == ".github/workflows/b.yml"
+                && v.detail.contains("actions/checkout")
+                && v.detail.contains("inconsistent SHA")),
+            "expected checkout SHA drift violation: {violations:?}"
+        );
+        assert!(
+            violations.iter().any(|v| {
+                v.check == 4
+                    && v.path == ".github/workflows/a.yml"
+                    && v.detail.contains("actions/cache/restore")
+                    && v.detail.contains("inconsistent SHA")
+            }),
+            "expected cache/restore SHA drift violation: {violations:?}"
+        );
+    }
+
+    #[test]
+    fn flush_job_if_block_commits_multiline_if_expression_to_current_job() {
+        use super::{JobSecurity, WorkflowState, flush_job_if_block};
+
+        let mut st = WorkflowState {
+            current_job: Some(String::from("publish")),
+            job_if_block: Some((4, 10, String::from("needs.git-sources.outputs.allow_publish == 'true'"))),
+            jobs: vec![(String::from("publish"), JobSecurity { line: 10, ..JobSecurity::default() })],
+            ..WorkflowState::default()
+        };
+        flush_job_if_block(&mut st);
+        assert!(st.job_if_block.is_none());
+        assert_eq!(st.jobs[0].1.if_expr.as_deref(), Some("needs.git-sources.outputs.allow_publish == 'true'"));
+
+        // Also verify end-to-end via check_workflow_security when `if: >-` ends at EOF.
+        let dir = TestDir::new("wf-multiline-if-eof");
+        dir.write(
+            ".github/workflows/release.yml",
+            concat!(
+                "name: Release\npermissions:\n  contents: read\njobs:\n",
+                "  publish:\n",
+                "    environment: release\n",
+                "    permissions:\n",
+                "      contents: write\n",
+                "    runs-on: ubuntu-latest\n",
+                "    steps:\n",
+                "      - run: echo publish\n",
+                "    if: >-\n",
+                "      needs.git-sources.outputs.allow_publish == 'true'\n",
+            ),
+        );
+        let mut violations = Vec::new();
+        check_workflow_security(dir.path(), &mut violations).unwrap();
+        assert!(violations.is_empty(), "EOF multiline `if:` block should satisfy approved-ref guard: {violations:?}");
+    }
+
+    #[test]
+    fn ref_guard_rejects_top_level_or_and_catches_all_secret_forms() {
+        use super::has_approved_ref_guard;
+
+        // top-level `||` must invalidate an otherwise-valid `&&` ref conjunct.
+        for bad_guard in [
+            "true || foo && github.ref == 'refs/heads/main'",
+            "github.ref == 'refs/heads/main' && foo || true",
+            "always() || needs.git-sources.outputs.allow_publish == 'true' && true",
+            "(github.ref == 'refs/heads/main')) || true",
+        ] {
+            assert!(!has_approved_ref_guard(bad_guard), "top-level `||` must be rejected: `{bad_guard}`");
+        }
+        // Parenthesized `||` inside a conjunct remains valid when paired with an approved ref conjunct.
+        assert!(has_approved_ref_guard(
+            "needs.git-sources.outputs.allow_signing == 'true' && (github.ref_type == 'tag' || github.ref == 'refs/heads/main')"
+        ));
+        assert!(has_approved_ref_guard("github.ref == 'refs/heads/main' && env.NOTE == 'a||b'"));
+
+        // bracket notation, multi-line `${{ }}`, bare `if: secrets.*`, step `if:`, and `secrets: inherit`.
+        for (label, body) in [
+            (
+                "bracket-single",
+                "name: W\npermissions:\n  contents: read\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          T: ${{ secrets['DEPLOY_TOKEN'] }}\n        run: echo x\n",
+            ),
+            (
+                "bracket-upper-dynamic",
+                "name: W\npermissions:\n  contents: read\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          T: ${{ SECRETS[matrix.key] }}\n        run: echo x\n",
+            ),
+            (
+                "bracket-compound-github-token",
+                "name: W\npermissions:\n  contents: read\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          T: ${{ secrets['GITHUB_TOKEN' && 'DEPLOY_TOKEN'] }}\n        run: echo x\n",
+            ),
+            (
+                "multiline-expr",
+                "name: W\npermissions:\n  contents: read\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          echo \"${{\n            secrets.DEPLOY_TOKEN\n          }}\"\n",
+            ),
+            (
+                "bare-job-if",
+                "name: W\npermissions:\n  contents: read\njobs:\n  deploy:\n    if: secrets.DEPLOY_TOKEN != ''\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo x\n",
+            ),
+            (
+                "bare-step-if-bracket",
+                "name: W\npermissions:\n  contents: read\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    steps:\n      - if: secrets['DEPLOY_TOKEN'] != ''\n        run: echo x\n",
+            ),
+            (
+                "secrets-inherit",
+                "name: W\npermissions:\n  contents: read\njobs:\n  deploy:\n    uses: ./.github/workflows/sub.yml\n    secrets: inherit\n",
+            ),
+            (
+                "bare-tojson-secrets",
+                "name: W\npermissions:\n  contents: read\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          T: ${{ toJSON(secrets) }}\n        run: echo x\n",
+            ),
+            (
+                "workflow-level-env",
+                "name: W\npermissions:\n  contents: read\nenv:\n  T: ${{ secrets.DEPLOY }}\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo x\n",
+            ),
+        ] {
+            let dir = TestDir::new(&format!("wf-sec-{label}"));
+            dir.write(".github/workflows/ci.yml", body);
+            let mut violations = Vec::new();
+            check_workflow_security(dir.path(), &mut violations).unwrap();
+            assert!(
+                violations.iter().any(|v| v.check == 4 && v.detail.contains("PROTECTED_JOB_ENVIRONMENTS")),
+                "{label}: expected secret authority violation, got {violations:?}"
+            );
+        }
+
+        // Bracket-indexed GITHUB_TOKEN remains allowed without protected environment.
+        let ok = TestDir::new("wf-sec-gh-token-ok");
+        ok.write(
+            ".github/workflows/ci.yml",
+            "name: W\npermissions:\n  contents: read\njobs:\n  build:\n    if: secrets['GITHUB_TOKEN'] != ''\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          T: ${{ secrets['GITHUB_TOKEN'] }}\n        run: echo ok\n",
+        );
+        let mut violations = Vec::new();
+        check_workflow_security(ok.path(), &mut violations).unwrap();
+        assert!(violations.is_empty(), "GITHUB_TOKEN bracket ref should be allowed: {violations:?}");
+    }
 }

@@ -82,10 +82,23 @@ pub(super) fn ln_gamma_sign(x: f64) -> Result<(f64, f64), MathError> {
         return Ok((ln_gamma(x)?, 1.0));
     }
     let n = x.floor();
-    let f = x - n;
     let sign = if (n * 0.5).fract() == 0.0 { 1.0 } else { -1.0 };
-    let sin_abs = (std::f64::consts::PI * f.min(1.0 - f)).sin();
-    let lg = std::f64::consts::PI.ln() - sin_abs.ln() - ln_gamma(1.0 - x)?;
+    let dist = (x - x.round()).abs();
+    if dist == 0.0 {
+        return Err(MathError::InvalidParameter { name: "x", value: x });
+    }
+    let ln_pi_over_sin = if dist < 1e-9 {
+        // For `dist < 1e-9`, `sin(pi * dist) / (pi * dist) = 1 - O(1e-18)`, so `ln(pi / sin(pi * dist)) = -ln(dist)`
+        // to full binary64 precision without subnormal `pi * dist` rounding loss.
+        -dist.ln()
+    } else {
+        let sin_abs = (std::f64::consts::PI * dist).sin();
+        if !sin_abs.is_finite() || sin_abs <= 0.0 {
+            return Err(MathError::InvalidParameter { name: "x", value: x });
+        }
+        std::f64::consts::PI.ln() - sin_abs.ln()
+    };
+    let lg = ln_pi_over_sin - ln_gamma(1.0 - x)?;
     Ok((lg, sign))
 }
 
@@ -183,6 +196,7 @@ where
     }
     let mut prev_ln = if max_p.is_finite() && total > 0.0 { max_p + (step * total).ln() } else { f64::NEG_INFINITY };
 
+    let mut last_diff = f64::INFINITY;
     for _ in 0..7 {
         n_steps *= 2;
         step = span / (n_steps as f64);
@@ -191,12 +205,13 @@ where
             accum_log_point(phi(s_lo + (k as f64) * step), &mut max_p, &mut total);
         }
         let curr_ln = if max_p.is_finite() && total > 0.0 { max_p + (step * total).ln() } else { f64::NEG_INFINITY };
-        if curr_ln.is_finite() && prev_ln.is_finite() && (curr_ln - prev_ln).abs() <= 1e-13 {
+        last_diff = if curr_ln.is_finite() && prev_ln.is_finite() { (curr_ln - prev_ln).abs() } else { f64::INFINITY };
+        if last_diff <= 1e-13 {
             return Ok(curr_ln);
         }
         prev_ln = curr_ln;
     }
-    if !prev_ln.is_finite() {
+    if !prev_ln.is_finite() || !last_diff.is_finite() || last_diff > 1e-8 {
         return Err(MathError::NotConverged { algorithm: cfg.algorithm, iterations: n_steps });
     }
     Ok(prev_ln)
@@ -204,7 +219,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{confluent_u, hyp1f1, hyp2f1};
+    use super::{LN_SCALE, confluent_u, hyp1f1, hyp2f1, rescale_pair};
 
     #[test]
     fn hyp1f1_matches_exact_analytical_identities() {
@@ -339,9 +354,12 @@ mod tests {
             matches!(hyp1f1(1e-321, 1000.0, 3000.0), Err(crate::error::MathError::NotConverged { .. })),
             "hyp1f1(1e-321, 1000, 3000) must reject premature subnormal underflow"
         );
+        // Factored ratios avoid premature intermediate `a * b` underflow on `2F1(1e-170, 1e-170; 1e-300; 0.5)`
+        // (exact value `1 + 1e-40 * ln(2)`), while genuine pre-peak term underflow still returns `Err`.
+        assert_eq!(hyp2f1(1e-170, 1e-170, 1e-300, 0.5).unwrap(), 1.0);
         assert!(
-            matches!(hyp2f1(1e-170, 1e-170, 1e-300, 0.5), Err(crate::error::MathError::NotConverged { .. })),
-            "hyp2f1(1e-170, 1e-170, 1e-300, 0.5) must reject premature subnormal underflow"
+            matches!(hyp2f1(1e-323, 1e-3, -10.5, 0.5), Err(crate::error::MathError::NotConverged { algorithm: "hyp2f1_series_underflow", .. })),
+            "hyp2f1(1e-323, 1e-3, -10.5, 0.5) must reject premature subnormal underflow"
         );
         // Subnormal underflow strictly past growth peak (future_bound < 0.9 / 1.0) legitimately converges to 1.0.
         assert_eq!(hyp1f1(1e-322, 10.0, 1.0).unwrap(), 1.0);
@@ -362,5 +380,115 @@ mod tests {
         let expected_lag = 1.367_161_731_532_384_6e-16;
         let got_lag = hyp1f1(-2.0, 1.0, x_root).unwrap();
         assert!((got_lag - expected_lag).abs() <= 1e-13 * expected_lag, "hyp1f1(-2, 1, 2-sqrt(2)): got {got_lag:e} vs {expected_lag:e}");
+    }
+
+    #[test]
+    fn rescale_pair_preserves_log_value_across_overflow_and_underflow() {
+        let (orig_a, orig_b) = (4.0e200_f64, -1.5e199_f64);
+        let (mut a, mut b, mut ln_scale) = (orig_a, orig_b, 0.0_f64);
+        rescale_pair(&mut a, &mut b, &mut ln_scale);
+        assert!((ln_scale - LN_SCALE).abs() < 1e-14);
+        assert!(a.abs() < 1e150 && a.abs() > 1.0);
+        assert!((a.ln() + ln_scale - orig_a.ln()).abs() < 1e-13);
+        assert!(((-b).ln() + ln_scale - (-orig_b).ln()).abs() < 1e-13);
+
+        let (small_a, small_b) = (2.5e-200_f64, 7.5e-202_f64);
+        let (mut a, mut b, mut ln_scale) = (small_a, small_b, 0.0_f64);
+        rescale_pair(&mut a, &mut b, &mut ln_scale);
+        assert!((ln_scale + LN_SCALE).abs() < 1e-14);
+        assert!(a.abs() > 1e-150 && a.abs() < 1.0);
+        assert!((a.ln() + ln_scale - small_a.ln()).abs() < 1e-13);
+        assert!((b.ln() + ln_scale - small_b.ln()).abs() < 1e-13);
+    }
+
+    #[test]
+    fn hyp2f1_rejects_unconverged_extreme_parameter_integrals() {
+        // Large-parameter limit: 2F1(1, b; k*b; x) -> 1 / (1 - x / k) as b -> inf (DLMF §15.12).
+        // Moderate large parameter b = 1e8 still converges accurately.
+        let ok_val = hyp2f1(1.0, 1e8, 2e8, 0.9).unwrap();
+        let limit_2 = 1.0 / (1.0 - 0.9 / 2.0);
+        assert!((ok_val - limit_2).abs() <= 1e-7 * limit_2, "hyp2f1(1, 1e8, 2e8, 0.9)={ok_val}, limit={limit_2}");
+
+        // Extreme parameters where the fixed-depth trapezoidal rule does not settle must return
+        // NotConverged rather than silently returning an inaccurate estimate.
+        for &(b, c) in &[(1e12_f64, 2e12_f64), (1e13_f64, 3e13_f64)] {
+            let res = hyp2f1(1.0, b, c, 0.9);
+            assert!(
+                matches!(res, Err(crate::error::MathError::NotConverged { .. })),
+                "expected NotConverged for hyp2f1(1, {b:e}, {c:e}, 0.9), got {res:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ln_gamma_sign_and_hypergeom_preserve_precision_for_tiny_negative_arguments() {
+        // oracle: analytical DLMF §5.5.3 (Gamma(x) ~ 1/x as x -> 0-) and DLMF §15.2.3
+        // (lim_{c -> 0} c * 2F1(a, b; c; z) = a * b * z * 2F1(a + 1, b + 1; 2; z)).
+        for &eps in &[1e-10_f64, 1e-15, 1e-20, 1e-100, f64::from_bits(1)] {
+            let (lg, sg) = super::ln_gamma_sign(-eps).unwrap();
+            assert_eq!(sg, -1.0, "sign(-{eps:e}) must be -1");
+            let expected_lg = -eps.ln() + std::f64::consts::EULER_GAMMA * eps;
+            assert!(lg.is_finite() && (lg - expected_lg).abs() <= 1e-13 * expected_lg.abs().max(1.0), "eps={eps:e}: lg={lg} vs {expected_lg}");
+        }
+
+        // Negative arguments near -1 preserve sign (+1 for (-2, -1), -1 for (-1, 0)) and accuracy.
+        let d = 2.0_f64.powi(-40);
+        let (lg_m1p, sg_m1p) = super::ln_gamma_sign(-1.0 + d).unwrap();
+        let (lg_m1m, sg_m1m) = super::ln_gamma_sign(-1.0 - d).unwrap();
+        assert_eq!(sg_m1p, -1.0);
+        assert_eq!(sg_m1m, 1.0);
+        assert!((lg_m1p - (-d.ln())).abs() < 1e-10);
+        assert!((lg_m1m - (-d.ln())).abs() < 1e-10);
+
+        // End-to-end hyp2f1 with c in (-2^-53, 0): DLMF §15.2.3 exact pole-residue identity.
+        let c = -1e-20_f64;
+        let got = hyp2f1(0.25, 0.5, c, 0.75).unwrap();
+        let expected = (0.25 * 0.5 * 0.75 / c) * hyp2f1(1.25, 1.5, 2.0, 0.75).unwrap();
+        assert!(got.is_finite() && (got - expected).abs() <= 1e-12 * expected.abs(), "hyp2f1(0.25, 0.5, -1e-20, 0.75): got={got:e} vs {expected:e}");
+
+        // End-to-end hyp2f1 with a = -1e-10 and confluent_u with b = 1 + 1e-20 (hits 1 - b = -1e-20).
+        let got_a = hyp2f1(-1e-10, 0.25, 0.5, 0.75).unwrap();
+        // Direct power series for tiny |a| = 1e-10 converges rapidly at z = 0.75 with zero cancellation.
+        let mut term = 1.0_f64;
+        let mut series = 1.0_f64;
+        for k in 0..200_u32 {
+            let kf = f64::from(k);
+            term *= (-1e-10 + kf) * (0.25 + kf) / ((0.5 + kf) * (kf + 1.0)) * 0.75;
+            series += term;
+        }
+        assert!(got_a.is_finite() && (got_a - series).abs() <= 1e-13, "hyp2f1(-1e-10, 0.25, 0.5, 0.75): got={got_a:.16} vs {series:.16}");
+
+        let u_near_1 = confluent_u(0.5, 1.0 + 1e-20, 1.0).unwrap();
+        let u_at_1 = confluent_u(0.5, 1.0, 1.0).unwrap();
+        assert!(u_near_1.is_finite() && (u_near_1 - u_at_1).abs() <= 1e-12 * u_at_1.abs(), "u_near_1={u_near_1} vs u_at_1={u_at_1}");
+    }
+
+    #[test]
+    fn hypergeom_factored_series_avoids_large_parameter_product_overflow() {
+        // oracle: analytical DLMF §13.2.2 / §15.2.1 asymptotic limits:
+        // lim_{b -> inf} 1F1(r * b; b; x) = exp(r * x) and
+        // lim_{c -> inf} 2F1(p * c, q * c; c; u / c) = exp(p * q * u).
+        let got_1f1 = hyp1f1(1.1e308, 1.0e308, 0.5).unwrap();
+        let exp_1f1 = 0.55_f64.exp();
+        assert!(
+            got_1f1.is_finite() && (got_1f1 - exp_1f1).abs() <= 1e-12 * exp_1f1,
+            "hyp1f1(1.1e308, 1.0e308, 0.5): got={got_1f1:.15} vs exp(0.55)={exp_1f1:.15}"
+        );
+
+        let got_2f1 = hyp2f1(1e200, 1.5e200, 2e200, 1e-200).unwrap();
+        let exp_2f1 = 0.75_f64.exp();
+        assert!(
+            got_2f1.is_finite() && (got_2f1 - exp_2f1).abs() <= 1e-12 * exp_2f1,
+            "hyp2f1(1e200, 1.5e200, 2e200, 1e-200): got={got_2f1:.15} vs exp(0.75)={exp_2f1:.15}"
+        );
+
+        // Terminating polynomials with huge denominator parameter b / c ~ 1e308 must not overflow (b + k) * (k + 1).
+        let poly_1f1 = hyp1f1(-2.0, 1e308, 0.5e308).unwrap();
+        // 1F1(-2; b; x) = 1 - 2 (x/b) + (x/b)^2 * b / (b + 1) -> (1 - 0.5)^2 = 0.25.
+        assert!((poly_1f1 - 0.25).abs() < 1e-12, "poly_1f1={poly_1f1}");
+
+        let poly_2f1 = hyp2f1(-2.0, 0.75e308, 1.5e308, 0.5).unwrap();
+        // 2F1(-2, b; c; x) = 1 - 2 (b/c) x + (b/c) * ((b+1)/(c+1)) x^2 -> 1 - 0.5 + 0.0625 = 0.5625.
+        assert!((poly_2f1 - 0.5625).abs() < 1e-12, "poly_2f1={poly_2f1}");
     }
 }

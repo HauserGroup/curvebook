@@ -298,7 +298,9 @@ pub fn lilliefors_p_value(d_stat: f64, n: usize) -> Result<f64, MathError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LILLIEFORS_W_TABLE, lilliefors_d_from_sorted, lilliefors_p_value};
+    use super::{
+        LILLIEFORS_W_TABLE, NUM_P_NODES, eval_pchip, lilliefors_d_from_sorted, lilliefors_p_value, ln_p_grid, pchip_endpoint_slope, pchip_slopes,
+    };
 
     #[test]
     fn table_rows_are_strictly_increasing_and_reject_invalid_inputs() {
@@ -350,5 +352,39 @@ mod tests {
         let d_unit = lilliefors_d_from_sorted(&unit).unwrap();
         let d_ext = lilliefors_d_from_sorted(&extreme).unwrap();
         assert!((d_ext - d_unit).abs() <= 1e-12, "d_ext={d_ext} vs d_unit={d_unit}");
+    }
+
+    #[test]
+    fn pchip_slopes_reproduce_linear_data_and_enforce_endpoint_clamps() {
+        // Exact Fritsch-Carlson linear reproduction: on y = m * x + b (m < 0), every slope equals m.
+        let mut x = [0.0_f64; NUM_P_NODES];
+        let mut y = [0.0_f64; NUM_P_NODES];
+        let true_slope = -2.5_f64;
+        for i in 0..NUM_P_NODES {
+            let xi = (i as f64) * 0.15 + 0.01 * ((i * i) as f64);
+            x[i] = xi;
+            y[i] = true_slope * xi + 3.0;
+        }
+        let slopes = pchip_slopes(&x, &y);
+        for (i, &s) in slopes.iter().enumerate() {
+            assert!((s - true_slope).abs() <= 1e-12, "linear PCHIP slope[{i}]={s} != {true_slope}");
+        }
+        // Mid-interval evaluation must reproduce y(x) exactly.
+        let xm = 0.5 * (x[3] + x[4]);
+        let ym = eval_pchip(&x, &y, &slopes, xm);
+        assert!((ym - (true_slope * xm + 3.0)).abs() <= 1e-12);
+
+        // Non-monotone sign reversal at endpoint clamps to 0.0.
+        assert_eq!(pchip_endpoint_slope(1.0, 1.0, -0.1, -1.0), 0.0);
+        // Steep non-centered three-point derivative clamps to 3 * d_near.
+        assert!((pchip_endpoint_slope(1.0, 1.0, -1.0, 5.0) - (-3.0)).abs() <= 1e-15);
+        // Unclamped interior case matches ((2*h_near + h_far)*d_near - h_near*d_far) / (h_near + h_far).
+        let expected = ((2.0 * 0.5 + 1.5) * (-2.0) - 0.5 * (-3.0)) / (0.5 + 1.5);
+        assert!((pchip_endpoint_slope(0.5, 1.5, -2.0, -3.0) - expected).abs() <= 1e-15);
+
+        // Actual Lilliefors table row: all slopes strictly negative and C1-consistent at both tails.
+        let row = LILLIEFORS_W_TABLE[0];
+        let table_slopes = pchip_slopes(&row, ln_p_grid());
+        assert!(table_slopes.iter().all(|&s| s.is_finite() && s < 0.0), "expected strictly negative slopes: {table_slopes:?}");
     }
 }

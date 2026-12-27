@@ -20,7 +20,7 @@ const EXTRA_ZIP_ARCHIVE_EXTS: &[&str] = &["docx", "odt", "jar", "whl"];
 const VISUAL_ASSET_EXT: &str = "png jpg jpeg gif webp bmp tif tiff ico icns svg svgz avif pdf eps cur ani";
 const ORIGINAL_PROVENANCE_PREFIXES: &str =
     "assets/app-icon/ assets/ui/ assets/icons/ assets/diagrams/ assets/schematics/ assets/thumbnails/ assets/screenshots/ docs/images/";
-const THIRD_PARTY_BASE_ICON_PREFIXES: &[&str] = &["assets/ui/icons/base/", "assets/ui/icons/material/"];
+const THIRD_PARTY_BASE_ICON_PREFIXES: &[&str] = &["assets/ui/icons/base/", "assets/ui/icons/brand/", "assets/ui/icons/material/"];
 const THIRD_PARTY_BASE_ICON_LICENCES: &str = "MIT Apache-2.0 BSD-2-Clause BSD-3-Clause ISC Zlib CC0-1.0 CC-BY-4.0";
 const ORIGINAL_PROVENANCE_KEYWORDS: &str = "icon logo schematic diagram thumb screenshot archetype baseline cursor toolbar badge splash";
 const FORBIDDEN_PROVENANCE_PHRASES: &str = "reference frame|reference video|video frame|reference screenshot|reference app|reference application|copied from|scraped from|extracted from|traced from|captured from|derived from vendor|derived from reference|stock icon|proprietary software|competitor screenshot|vendor screenshot|vendor sample|vendor guide|plan/prism";
@@ -55,7 +55,10 @@ pub fn has_font_magic(bytes: &[u8]) -> bool {
     if bytes.len() < 12 || ![&[0x00, 0x01, 0x00, 0x00][..], b"true", b"typ1"].iter().any(|m| bytes.starts_with(m)) {
         return false;
     }
-    let num_tables = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
+    let Some([b4, b5]) = bytes.get(4..6).and_then(|s| <[u8; 2]>::try_from(s).ok()) else {
+        return false;
+    };
+    let num_tables = usize::from(u16::from_be_bytes([b4, b5]));
     let Some(records) = bytes.get(12..12 + num_tables * 16).filter(|_| (1..=256).contains(&num_tables)) else {
         return false;
     };
@@ -432,8 +435,21 @@ pub fn verify_repo_provenance(root: &Path, files: &[String], assets_md: &str, at
     );
     for path in files {
         let full = root.join(path);
-        if !is_regular_file(&full) {
-            continue;
+        match std::fs::symlink_metadata(&full) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                errors.push(format!("{path}: tracked symlink is forbidden by asset provenance policy"));
+                continue;
+            }
+            Ok(meta) if meta.is_dir() => continue,
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => {
+                errors.push(format!("{path}: unsupported non-regular tracked file (cannot verify zero-font/archive policy)"));
+                continue;
+            }
+            Err(err) => {
+                errors.push(format!("{path}: cannot stat tracked file ({err}); cannot verify zero-font/archive policy"));
+                continue;
+            }
         }
         let ext = lower_ext(path);
         let is_meta_ext =
@@ -842,5 +858,20 @@ mod tests {
         let (_, dist_errs) = scan_dist_artefacts(&cat, dist.path()).unwrap();
         assert!(dist_errs.iter().any(|e| e.contains("poly.bin") && e.contains("originpro")), "{dist_errs:?}");
         assert!(!dist_errs.iter().any(|e| e.contains("ok.png")), "clean attributed PNG must pass dist scan: {dist_errs:?}");
+    }
+
+    #[test]
+    fn verify_repo_provenance_rejects_missing_and_symlinked_tracked_files() {
+        let root = TestDir::new("assets-provenance");
+        let err_missing = verify_repo_provenance(root.path(), &[String::from("src/ghost.rs")], "", "", "CurveBook").unwrap_err();
+        assert!(err_missing.contains("src/ghost.rs") && err_missing.contains("cannot stat tracked file"), "{err_missing}");
+
+        #[cfg(unix)]
+        {
+            root.write_bytes("target_font.bin", b"wOF2font");
+            std::os::unix::fs::symlink(root.join("target_font.bin"), root.join("linked.bin")).unwrap();
+            let err_sym = verify_repo_provenance(root.path(), &[String::from("linked.bin")], "", "", "CurveBook").unwrap_err();
+            assert!(err_sym.contains("linked.bin") && err_sym.contains("tracked symlink is forbidden"), "{err_sym}");
+        }
     }
 }

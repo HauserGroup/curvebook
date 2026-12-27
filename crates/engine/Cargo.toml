@@ -21,6 +21,8 @@ curvebook-doc = { workspace = true }
 curvebook-fit = { workspace = true }
 curvebook-format = { workspace = true }
 curvebook-math = { workspace = true }
+curvebook-methods-report = { workspace = true }
+curvebook-monte-carlo = { workspace = true }
 curvebook-palette = { workspace = true }
 curvebook-pdf = { workspace = true }
 curvebook-platform = { workspace = true }
@@ -34,6 +36,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+curvebook-platform = { workspace = true, features = ["test-support"] }
 curvebook-testkit = { workspace = true }
 flate2 = { workspace = true }
 image = { workspace = true }

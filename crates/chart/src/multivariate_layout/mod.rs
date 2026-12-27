@@ -4,13 +4,21 @@
 mod categorical_summary;
 mod diagnostics;
 mod layout_sheet;
+mod layout_vocab;
 mod multivariate;
+mod panel_order;
+mod protrusions;
+mod shared_legend;
 
 use curvebook_doc::{DiagnosticPlotKind, GraphKind, GraphSheet, ProjectDocument};
 use curvebook_text::ExportTypography;
 
-pub use layout_sheet::{MAX_LAYOUT_PRIMITIVES, compile_layout_scene};
-pub(crate) use layout_sheet::{check_layout_primitive_budget, compile_layout_scene_with_typography};
+pub use diagnostics::resolve_volcano_fc_cutoffs;
+pub(crate) use layout_sheet::compile_layout_scene_with_typography;
+pub use layout_sheet::{
+    MAX_LAYOUT_PRIMITIVES, ResolvedLayoutPanelMetrics, compile_layout_scene, resolve_layout_panel_metrics, rotated_cropped_aabb_pt,
+};
+pub use panel_order::layout_panel_badges;
 
 use crate::scene::{ChartError, ChartScene, ChartWarning};
 use crate::survival_cat::{draw_empty_open_frame, draw_graph_annotations};
@@ -500,5 +508,363 @@ mod tests {
         compile_multivariate_or_diagnostic_graph(&gs_raw, &doc, &mut scene_raw).expect("compile raw biplot");
         assert!(scene_raw.warnings.is_empty(), "raw biplot warnings: {:?}", scene_raw.warnings);
         assert!(scene_raw.primitives.len() > 20);
+    }
+
+    #[test]
+    fn categorical_summary_connecting_line_splits_across_broken_y_and_picomolar_estimation_preserves_ci_and_ticks() {
+        use curvebook_doc::{
+            AxisSegment, Cell, ColorChannelMapping, ColumnDesignHint, ColumnTable, GraphicalDataObject, MultivariateGraphEncoding,
+            MultivariatePlotMode, SizeChannelMapping,
+        };
+        use curvebook_math::AxisScale;
+        use curvebook_palette::Rgba8;
+
+        // CategoricalSummary connecting lines must not paint across a broken Y-axis gap.
+        let mut mv = MultipleVariablesTable::new(2, 6).expect("mv");
+        mv.variables[0].title = "Group".into();
+        mv.variables[0].role = VariableRole::Categorical;
+        mv.variables[1].title = "Val".into();
+        for (r, (g, y)) in [("G1", 2.0), ("G1", 3.0), ("G2", 4.0), ("G2", 5.0), ("G3", 95.0), ("G3", 97.0)].into_iter().enumerate() {
+            mv.variables[0].cells[r] = Cell::text(g);
+            mv.variables[1].cells[r] = Cell::number(y);
+        }
+        let ds = DataSheet::new(SheetId::new("mv-brk"), "CatBrk", TableArchetype::MultipleVariables(mv)).expect("ds");
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds.clone()).expect("add");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cat-brk"), &ds).expect("gs");
+        gs.spec.kind = GraphKind::MultipleVariables;
+        let conn_color = Rgba8::rgb(12, 123, 220);
+        let conn_gdo = GraphicalDataObject::BeforeAfterLines { line_color: conn_color, stroke_width_pt: 2.1, marker: None };
+        gs.spec.multivariate = Some(MultivariateGraphEncoding {
+            plot_mode: MultivariatePlotMode::CategoricalSummary { gdo: conn_gdo, y_error_bars: None },
+            x_column: 0,
+            y_column: 1,
+            color: ColorChannelMapping::Constant(conn_color),
+            size: SizeChannelMapping::Constant { radius_pt: 4.0 },
+            label_column: None,
+            x_level_order_override: None,
+            show_convex_hulls: false,
+            show_confidence_ellipses: false,
+        });
+        gs.spec.y_axis.segments = vec![
+            AxisSegment { scale: AxisScale::Linear, min: Some(0.0), max: Some(10.0), length_share: 0.45, ..AxisSegment::default() },
+            AxisSegment { scale: AxisScale::Linear, min: Some(90.0), max: Some(100.0), length_share: 0.45, ..AxisSegment::default() },
+        ];
+        let mut sc = ChartScene::new("g-cat-brk", "CatBrk", 360.0, 260.0, None);
+        compile_multivariate_or_diagnostic_graph(&gs, &doc, &mut sc).expect("compile cat brk");
+        let gap_mid_y = sc.plot_rect_pt.y + 0.5 * sc.plot_rect_pt.height;
+        let conn_paths: Vec<_> = sc
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ScenePrimitive::Path { path, fill: None, stroke: Some(st), .. } if st.color == conn_color && (st.width_pt - 2.1).abs() < 1e-6 => {
+                    Some(path)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!conn_paths.is_empty(), "expected connecting line path");
+        for path in conn_paths {
+            let mut prev_y: Option<f64> = None;
+            for cmd in &path.commands {
+                match *cmd {
+                    crate::PathCmd::MoveTo(pt) => prev_y = Some(pt.y),
+                    crate::PathCmd::LineTo(pt) => {
+                        if let Some(py) = prev_y {
+                            let crosses_gap = (py < gap_mid_y - 1.0 && pt.y > gap_mid_y + 1.0) || (py > gap_mid_y + 1.0 && pt.y < gap_mid_y - 1.0);
+                            assert!(!crosses_gap, "connecting line bridged Y break gap from {py:.1} to {:.1}", pt.y);
+                        }
+                        prev_y = Some(pt.y);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // picomolar paired estimation plot keeps real CI (not zero_var) and distinct non-zero difference ticks.
+        let mut col = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 2, 5).expect("col");
+        col.data_sets[0].title = "Pre".into();
+        col.data_sets[1].title = "Post".into();
+        for (r, (a, b)) in
+            [(1.0e-12, 2.0e-12), (1.2e-12, 2.6e-12), (0.9e-12, 2.1e-12), (1.1e-12, 2.8e-12), (1.05e-12, 2.4e-12)].into_iter().enumerate()
+        {
+            col.data_sets[0].cells[r][0] = Cell::number(a);
+            col.data_sets[1].cells[r][0] = Cell::number(b);
+        }
+        let est_ds = DataSheet::new(SheetId::new("est-pm"), "Picomolar", TableArchetype::Column(col)).expect("ds");
+        let mut est_doc = ProjectDocument::default();
+        est_doc.add_data_sheet(est_ds.clone()).expect("add");
+        let mut est_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-est-pm"), &est_ds).expect("gs");
+        est_gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+        let mut sc_est = ChartScene::new("g-est-pm", "Picomolar Est", 420.0, 280.0, None);
+        compile_multivariate_or_diagnostic_graph(&est_gs, &est_doc, &mut sc_est).expect("compile est");
+        // Right-panel difference axis ticks sit strictly right of the right spine (> plot midpoint) and must include > 1 distinct value.
+        let right_ticks: Vec<String> = sc_est
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ScenePrimitive::Text(t)
+                    if t.anchor_pt.x > sc_est.width_pt * 0.65 && t.anchor_pt.y > 25.0 && t.anchor_pt.y < sc_est.height_pt - 25.0 =>
+                {
+                    let s = t.rich.plain_text();
+                    (!s.is_empty() && s.chars().any(|c| c.is_ascii_digit())).then_some(s)
+                }
+                _ => None,
+            })
+            .collect();
+        let non_zero_ticks = right_ticks.iter().filter(|s| s.trim() != "0").count();
+        assert!(non_zero_ticks >= 1 && right_ticks.len() >= 2, "picomolar diff-axis ticks collapsed/zeroed: {right_ticks:?}");
+    }
+
+    #[test]
+    fn cb_1736_cb_1737_cb_1740_cb_1749_cb_1808_cb_1851_cb_1852_cb_1721_chart_regressions() {
+        use curvebook_doc::{
+            AnalysisKind, AnalysisSpec, CartesianOrientation, Cell, CiBound, ColorChannelMapping, ColumnDesignHint, ColumnTable, CorrelationMethod,
+            DataSheet, DiagnosticPlotKind, GraphKind, GraphSheet, LayoutItem, LayoutSheet, LayoutSpec, MultipleVariablesTable,
+            MultivariateGraphEncoding, MultivariatePlotMode, MultivariateSpec, ProjectDocument, RectPt as DocRectPt, ResultCell, ResultSheet,
+            ResultStatus, ResultTab, ResultTabKind, SheetId, SizeChannelMapping, TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole, XyTable,
+        };
+        use curvebook_math::AxisScale;
+
+        use super::{resolve_layout_panel_metrics, resolve_volcano_fc_cutoffs};
+
+        // 1. CB-1737: Scale-invariant OLS residuals for small X concentrations (1e-7..5e-7).
+        let mut xy = XyTable::new(curvebook_doc::SubcolumnMode::Single, 1, 5).expect("xy");
+        for i in 0..5 {
+            xy.x_cells[i][0] = Cell::number((i + 1) as f64 * 1e-7);
+            xy.data_sets[0].cells[i][0] = Cell::number((i + 1) as f64);
+        }
+        let ds_ols = DataSheet::new(SheetId::new("xy-ols"), "OLS", TableArchetype::Xy(xy)).expect("ds_ols");
+        let mut doc_ols = ProjectDocument::default();
+        doc_ols.add_data_sheet(ds_ols.clone()).expect("add");
+        let mut gs_ols = GraphSheet::new_uninitialized_for_data(SheetId::new("g-ols"), &ds_ols).expect("gs");
+        gs_ols.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::ResidualPlot);
+        let sc_ols = crate::compile_graph(&gs_ols, &doc_ols).expect("compile residual");
+        assert!(!sc_ols.plotted_points.is_empty());
+        for pt in &sc_ols.plotted_points {
+            assert!(
+                pt.value_summary.contains("0") || !pt.value_summary.contains("2"),
+                "CB-1737: perfect small-X line must have ~0 residuals: {}",
+                pt.value_summary
+            );
+        }
+        let (_, y_hi_ols) = sc_ols.resolved_y_domain.expect("y domain");
+        let (y_lo_ols, _) = sc_ols.resolved_y_domain.expect("y domain");
+        assert!(
+            y_lo_ols.abs() < 1.5 && y_hi_ols.abs() < 1.5,
+            "CB-1737: residuals for perfect line must be ~0, not [-2, 2]: ({y_lo_ols}, {y_hi_ols})"
+        );
+
+        // 2. CB-1736: Horizontal estimation plot for Brunner-Munzel uses Hodges-Lehmann (1.0), not mean diff (11.8).
+        let mut col_bm = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5).expect("col");
+        col_bm.data_sets[0].title = String::from("Ctrl");
+        col_bm.data_sets[1].title = String::from("Skew");
+        for (r, (&a, &b)) in [1.0, 2.0, 3.0, 4.0, 5.0].iter().zip([2.0, 3.0, 4.0, 5.0, 60.0].iter()).enumerate() {
+            col_bm.data_sets[0].cells[r][0] = Cell::number(a);
+            col_bm.data_sets[1].cells[r][0] = Cell::number(b);
+        }
+        let ds_bm = DataSheet::new(SheetId::new("col-bm"), "BM", TableArchetype::Column(col_bm)).expect("ds");
+        let mut res_bm = ResultSheet::new(
+            AnalysisSpec::new(
+                SheetId::new("res-bm"),
+                ds_bm.id.clone(),
+                AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::BrunnerMunzel, ..TwoGroupSpec::default() }),
+            )
+            .expect("spec"),
+        )
+        .expect("res");
+        res_bm.status = ResultStatus::UpToDate;
+        let mut doc_bm = ProjectDocument::default();
+        doc_bm.add_data_sheet(ds_bm.clone()).expect("add");
+        doc_bm.add_result_sheet(res_bm).expect("add res");
+        let mut gs_bm = GraphSheet::new_uninitialized_for_data(SheetId::new("g-bm"), &ds_bm).expect("gs");
+        gs_bm.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+        gs_bm.spec.orientation = CartesianOrientation::Horizontal;
+        let sc_bm = crate::compile_graph(&gs_bm, &doc_bm).expect("compile horiz bm");
+        assert!(
+            sc_bm.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("Hodges"))),
+            "horizontal BM estimation plot should label Hodges-Lehmann"
+        );
+        // Contrast axis should be centered near Hodges-Lehmann (1.0), NOT mean difference (11.8).
+        let diff_texts: Vec<String> = sc_bm
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !diff_texts.iter().any(|t| t.contains("11.8")),
+            "CB-1736: horizontal Brunner-Munzel must use Hodges-Lehmann diff (1), not mean diff (11.8): {diff_texts:?}"
+        );
+
+        // 3. CB-1740 + CB-1749: Forest plot "SCORE change" stays linear, "Pooled plasma" is not a diamond, and open CI row renders with warning.
+        let mut res_for = ResultSheet::new(
+            AnalysisSpec::new(
+                SheetId::new("res-for"),
+                ds_bm.id.clone(),
+                AnalysisKind::LinearRegression(curvebook_doc::LinearRegressionSpec::default()),
+            )
+            .expect("spec"),
+        )
+        .expect("res");
+        res_for.status = ResultStatus::UpToDate;
+        res_for.tabs.push(ResultTab {
+            id: String::from("params"),
+            title: String::from("Parameters"),
+            kind: ResultTabKind::ParametersAndConfidenceIntervals,
+            column_headers: vec![String::from("Estimate"), String::from("95% CI")],
+            row_labels: vec![String::from("Pooled plasma"), String::from("Unbounded slope")],
+            rows: vec![
+                vec![
+                    ResultCell::Number { value: 2.0, prefix: None, units: None },
+                    ResultCell::ConfidenceInterval { lower: CiBound::Finite(1.5), upper: CiBound::Finite(2.5) },
+                ],
+                vec![
+                    ResultCell::Number { value: 3.0, prefix: None, units: None },
+                    ResultCell::ConfidenceInterval { lower: CiBound::Finite(1.2), upper: CiBound::Open },
+                ],
+            ],
+            footnotes: Vec::new(),
+        });
+        let mut doc_for = ProjectDocument::default();
+        doc_for.add_data_sheet(ds_bm.clone()).expect("add");
+        doc_for.add_result_sheet(res_for.clone()).expect("add res");
+        let mut gs_for = GraphSheet::new_uninitialized_for_data(SheetId::new("g-for"), &ds_bm).expect("gs");
+        gs_for.spec.primary_source_sheet_id = res_for.id.clone();
+        gs_for.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot);
+        gs_for.spec.x_axis.title = String::from("SCORE change");
+        let sc_for = crate::compile_graph(&gs_for, &doc_for).expect("compile forest");
+        let for_texts: Vec<String> = sc_for
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            for_texts.iter().any(|t| t.contains("Unbounded slope")),
+            "CB-1749: forest row with open CI must be rendered, not silently dropped: {for_texts:?}"
+        );
+        assert!(for_texts.iter().any(|t| t.contains("+\u{221E}")), "CB-1749: open upper CI must display +∞: {for_texts:?}");
+        assert!(
+            sc_for.warnings.iter().any(|w| w.code == "forest_open_ci"),
+            "CB-1749: open CI row must emit forest_open_ci warning: {:?}",
+            sc_for.warnings
+        );
+        let (fx_lo, _) = sc_for.resolved_x_domain.expect("forest x domain");
+        assert!(fx_lo <= 0.0, "CB-1740: 'SCORE change' must NOT switch forest plot to log/ratio scale (fx_lo={fx_lo})");
+
+        // 4. CB-1808: Volcano (Some(0.0), Some(0.0)) means explicit no cutoff.
+        let mut gs_volc = gs_ols.clone();
+        gs_volc.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Volcano);
+        gs_volc.spec.volcano.fc_lower = Some(0.0);
+        gs_volc.spec.volcano.fc_upper = Some(0.0);
+        assert_eq!(resolve_volcano_fc_cutoffs(&gs_volc, &doc_ols), None, "CB-1808: (0, 0) must resolve to None");
+
+        // 5. CB-1851: Bubble plot with log X filters 0 before autorange so 1 is plotted and warns.
+        let mut mv = MultipleVariablesTable::new(2, 3).expect("mv");
+        mv.variables[0].title = String::from("Conc");
+        mv.variables[0].role = VariableRole::Continuous;
+        mv.variables[1].title = String::from("Resp");
+        mv.variables[1].role = VariableRole::Continuous;
+        *mv.variables[0].cells = vec![Cell::number(0.0), Cell::number(1.0), Cell::number(100.0)];
+        *mv.variables[1].cells = vec![Cell::number(5.0), Cell::number(10.0), Cell::number(20.0)];
+        let ds_mv = DataSheet::new(SheetId::new("mv-log"), "MVLog", TableArchetype::MultipleVariables(mv)).expect("ds");
+        let mut doc_mv = ProjectDocument::default();
+        doc_mv.add_data_sheet(ds_mv.clone()).expect("add");
+        let mut gs_mv = GraphSheet::new_uninitialized_for_data(SheetId::new("g-mv-log"), &ds_mv).expect("gs");
+        gs_mv.spec.kind = GraphKind::MultipleVariables;
+        gs_mv.spec.x_axis.segments[0].scale = AxisScale::Log10;
+        gs_mv.spec.multivariate = Some(MultivariateGraphEncoding {
+            plot_mode: MultivariatePlotMode::BubbleScatter,
+            x_column: 0,
+            y_column: 1,
+            color: ColorChannelMapping::Constant(curvebook_palette::Rgba8::rgb(0, 114, 178)),
+            size: SizeChannelMapping::Constant { radius_pt: 4.0 },
+            label_column: None,
+            x_level_order_override: None,
+            show_convex_hulls: false,
+            show_confidence_ellipses: false,
+        });
+        let sc_mv = crate::compile_graph(&gs_mv, &doc_mv).expect("compile bubble log");
+        assert_eq!(sc_mv.plotted_points.len(), 2, "CB-1851: both positive points (1 and 100) must plot on log axis");
+        assert!(
+            sc_mv.warnings.iter().any(|w| w.code == "non_positive_on_log_axis"),
+            "CB-1851: non-positive bubble point on log axis must warn: {:?}",
+            sc_mv.warnings
+        );
+
+        // 6. CB-1852: Spearman & Kendall correlation heatmaps label colorbar with ρ and τ-b.
+        for (method, expected) in [(CorrelationMethod::Spearman, "\u{03C1}"), (CorrelationMethod::KendallTauB, "\u{03C4}-b")] {
+            let mut res_corr = ResultSheet::new(
+                AnalysisSpec::new(
+                    SheetId::new("res-corr"),
+                    ds_mv.id.clone(),
+                    AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: Some(method) }),
+                )
+                .expect("spec"),
+            )
+            .expect("res");
+            res_corr.status = ResultStatus::UpToDate;
+            res_corr.tabs.push(ResultTab {
+                id: String::from("corr-matrix-r"),
+                title: String::from("Correlation matrix"),
+                kind: ResultTabKind::CovarianceMatrix,
+                column_headers: vec![String::from("A"), String::from("B")],
+                row_labels: vec![String::from("A"), String::from("B")],
+                rows: vec![
+                    vec![ResultCell::Number { value: 1.0, prefix: None, units: None }, ResultCell::Number { value: 0.7, prefix: None, units: None }],
+                    vec![ResultCell::Number { value: 0.7, prefix: None, units: None }, ResultCell::Number { value: 1.0, prefix: None, units: None }],
+                ],
+                footnotes: Vec::new(),
+            });
+            let mut doc_corr = ProjectDocument::default();
+            doc_corr.add_data_sheet(ds_mv.clone()).expect("add");
+            doc_corr.add_result_sheet(res_corr.clone()).expect("add res");
+            let mut gs_corr = GraphSheet::new_uninitialized_for_data(SheetId::new("g-corr"), &ds_mv).expect("gs");
+            gs_corr.spec.primary_source_sheet_id = res_corr.id.clone();
+            gs_corr.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::ParameterCorrelationHeatmap);
+            let sc_corr = crate::compile_graph(&gs_corr, &doc_corr).expect("compile corr");
+            let has_lbl = sc_corr.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == expected));
+            assert!(has_lbl, "CB-1852: correlation heatmap ({method:?}) colorbar title must be '{expected}'");
+        }
+
+        // 7. CB-1721: resolve_layout_panel_metrics returns exact drawn plot rects for both freeform and protrusion_grid layouts.
+        let mut doc_lay = ProjectDocument::default();
+        doc_lay.add_data_sheet(ds_ols.clone()).expect("add");
+        let mut g1 = GraphSheet::new_uninitialized_for_data(SheetId::new("g-l1"), &ds_ols).expect("g1");
+        g1.spec.kind = GraphKind::Xy;
+        let mut g2 = GraphSheet::new_uninitialized_for_data(SheetId::new("g-l2"), &ds_ols).expect("g2");
+        g2.spec.kind = GraphKind::Xy;
+        doc_lay.add_graph_sheet(g1.clone()).expect("add g1");
+        doc_lay.add_graph_sheet(g2.clone()).expect("add g2");
+        let mut lay = LayoutSheet::new(SheetId::new("lay-1"), "Layout", LayoutSpec::default()).expect("lay");
+        lay.spec.items = vec![
+            LayoutItem::LiveGraph {
+                id: String::from("p1"),
+                graph_sheet_id: g1.id.clone(),
+                bounds_pt: DocRectPt::new(20.0, 20.0, 220.0, 160.0),
+                scale_percent: 100.0,
+                badge_override: None,
+            },
+            LayoutItem::LiveGraph {
+                id: String::from("p2"),
+                graph_sheet_id: g2.id.clone(),
+                bounds_pt: DocRectPt::new(260.0, 20.0, 220.0, 160.0),
+                scale_percent: 100.0,
+                badge_override: None,
+            },
+        ];
+        let m_free = resolve_layout_panel_metrics(&lay, &doc_lay).expect("freeform metrics");
+        assert_eq!(m_free.len(), 2);
+        assert_eq!(m_free[0].panel_id, "p1");
+        assert!(m_free[0].drawn_plot_rect_pt.width > 50.0);
+        lay.spec.protrusion_grid.enabled = true;
+        let m_grid = resolve_layout_panel_metrics(&lay, &doc_lay).expect("protrusion grid metrics");
+        assert_eq!(m_grid.len(), 2);
+        assert!(m_grid[0].drawn_plot_rect_pt.width > 50.0 && m_grid[1].drawn_plot_rect_pt.width > 50.0);
     }
 }

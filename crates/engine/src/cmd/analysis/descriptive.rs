@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 
 use super::super::Ctx;
 use super::super::export::de_opt_usize;
-use super::super::helpers::{bad_input, parse_serde_enum, parse_sheet_id, require_result_sheet};
+use super::super::helpers::{bad_input, bad_input_ptr, check_mcp_inline_return_budget, parse_serde_enum, parse_sheet_id, require_result_sheet};
 use super::super::params::deserialize_strict;
 use super::regression_fit::AnalysisFitExtrasSchema;
 use super::{
@@ -50,6 +50,12 @@ pub(crate) struct AnalysisBaseSchema {
     p_value_format: Option<Value>,
     /// Opt-in significance stars (`*`/`ns`) on P-value cells and methods-report alpha/star legend (default `false`).
     show_significance_stars: Option<bool>,
+    /// Optional scientist-supplied experimental unit label (e.g. `"mouse"`, `"dish"`).
+    experimental_unit: Option<String>,
+    /// Optional scientist-supplied target estimand label (e.g. `"mean difference vs. control"`).
+    target_estimand: Option<String>,
+    /// Optional scientist-declared study intent (`pre_specified` or `exploratory`; unset by default).
+    study_intent: Option<String>,
     /// When true, commit the ResultSheet in ResultStatus::Failed instead of rolling back on solver/compute failure and surface the failure notice as a non-blocking warning.
     allow_failed: Option<bool>,
 }
@@ -85,6 +91,10 @@ pub(crate) struct AnalysisStatsExtrasSchema {
     significant_digits: Option<u8>,
     /// Mark Descriptive Statistics configuration to be persisted as the user default.
     save_as_default: Option<bool>,
+    /// Include the independent X column alongside selected Y columns in XY Descriptive Statistics (default `false`).
+    include_x_column: Option<bool>,
+    /// Confidence-interval method for 2x2 diagnostic accuracy proportions (`wilson` default or `clopper_pearson`).
+    diagnostic_ci_method: Option<String>,
     /// RM ANOVA sphericity adjustment (`none`, `greenhouse_geisser`, `huynh_feldt`).
     sphericity_correction: Option<String>,
     /// REML zero-variance handling (`bound_at_zero`, `drop_zero_random_term`, `unbounded`, `legacy_fallback`).
@@ -171,6 +181,9 @@ pub struct StatsPvalueStackParams {
     /// Opt-in significance stars (`*`/`ns`) on P-value cells and methods-report alpha/star legend (default `false`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_significance_stars: Option<bool>,
+    /// Allow saving a failed result sheet rather than returning an error (default `false`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_failed: Option<bool>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -205,6 +218,9 @@ pub struct ExportResultJsonParams {
     #[schemars(length(min = 1))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// Include JSON text inline in the response payload (defaults to true when `path` is omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_bytes: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -235,6 +251,9 @@ pub struct ExportResultCsvParams {
     /// Prefix formula-like text (`=`, `+`, `-`, `@`, `\t`, `\r`) with `'` for spreadsheet safety (default `true`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub neutralize_formulas: Option<bool>,
+    /// Include CSV text inline in the response payload (defaults to true when `path` is omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_bytes: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -255,10 +274,19 @@ pub struct GenerateReportParams {
     #[schemars(length(min = 1))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// Include report text inline in the response payload (defaults to true when `path` is omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_bytes: Option<bool>,
 }
 
 pub(crate) fn exec_stats_pvalue_stack(ctx: &mut Ctx<'_>, parsed: StatsPvalueStackParams) -> Result<CommandOutcome, EngineError> {
     let mut extra = parsed.extra;
+    if extra.contains_key("kind") {
+        return Err(bad_input_ptr("/kind", "`stats.pvalueStack` does not accept a custom `kind` override"));
+    }
+    if extra.contains_key("spec") {
+        return Err(bad_input_ptr("/spec", "`stats.pvalueStack` does not accept a raw `spec` override"));
+    }
     if let Some(m) = parsed.method {
         extra.insert(String::from("method"), Value::String(m));
     }
@@ -268,21 +296,23 @@ pub(crate) fn exec_stats_pvalue_stack(ctx: &mut Ctx<'_>, parsed: StatsPvalueStac
     if let Some(c) = parsed.column {
         extra.insert(String::from("column"), json!(c));
     }
-    let kind = extra.remove("kind").or_else(|| Some(json!("pvalue_stack")));
     let run_params = RunAnalysisParams {
         sheet_id: parsed.sheet_id,
         source_sheet_id: Some(parsed.source_sheet_id),
-        spec: extra.remove("spec"),
-        kind,
+        spec: None,
+        kind: Some(json!("pvalue_stack")),
         overwrite: parsed.overwrite,
         title: parsed.title,
         confidence_percent: None,
         selected_data_sets: parsed.selected_data_sets,
         p_value_format: parsed.p_value_format,
         show_significance_stars: parsed.show_significance_stars,
+        experimental_unit: None,
+        target_estimand: None,
+        study_intent: None,
         create_graph: None,
         graph_sheet_id: None,
-        allow_failed: extra.remove("allow_failed").and_then(|v| v.as_bool()),
+        allow_failed: parsed.allow_failed,
         extra,
     };
     exec_analysis_with_domain(ctx, "stats.pvalueStack", run_params, AnalysisDomain::StatsOnly)
@@ -353,34 +383,53 @@ fn sync_histogram_graphs_for_result(
     }
 }
 
-fn write_export_outcome(
-    session: &crate::Session,
-    command_id: &str,
+struct TextExportSpec<'a> {
+    command_id: &'static str,
     format_id: &'static str,
+    inline_key: &'static str,
     message: String,
-    path: Option<&str>,
-    text: &str,
-    payload: Value,
-) -> Result<CommandOutcome, EngineError> {
-    if let Some(p) = path {
-        let _ = session.write_guarded_export(p, text.as_bytes(), format_id)?;
+    path: Option<&'a str>,
+    return_bytes: bool,
+    text: &'a str,
+    warnings: Vec<String>,
+}
+
+fn write_export_outcome(ctx: &Ctx<'_>, spec: TextExportSpec<'_>, mut payload: Value) -> Result<CommandOutcome, EngineError> {
+    check_mcp_inline_return_budget(ctx.caller, spec.return_bytes, spec.command_id, spec.text.len())?;
+    if let Some(p) = spec.path {
+        let _ = ctx.session.write_guarded_export(p, spec.text.as_bytes(), spec.format_id)?;
     }
-    Ok(CommandOutcome::read_only(command_id, message, payload))
+    if spec.return_bytes
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert(String::from(spec.inline_key), json!(spec.text));
+    }
+    Ok(CommandOutcome::read_only(spec.command_id, spec.message, payload).with_warnings(spec.warnings))
 }
 
 pub(crate) fn exec_analysis_export_json(ctx: &mut Ctx<'_>, params: ExportResultJsonParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let res = require_result_sheet(ctx.session.document(), &id)?;
     let pretty = params.pretty.unwrap_or(true);
+    let return_bytes = params.return_bytes.unwrap_or(params.path.is_none());
     let json_text = export_result_sheet_json(res, pretty)?;
-    let payload = json!({ "sheet_id": id.as_str(), "byte_len": json_text.len(), "path": params.path, "json": json_text });
+    let mut warnings = Vec::new();
+    if let Some(w) = crate::services::pending_result_sheet_warning(res) {
+        warnings.push(format!("{}: {}", w.code, w.message));
+    }
+    let payload = json!({ "sheet_id": id.as_str(), "byte_len": json_text.len(), "path": params.path });
     write_export_outcome(
-        ctx.session,
-        "analysis.exportJson",
-        "json",
-        format!("exported analysis `{id}` to JSON"),
-        params.path.as_deref(),
-        &json_text,
+        ctx,
+        TextExportSpec {
+            command_id: "analysis.exportJson",
+            format_id: "json",
+            inline_key: "json",
+            message: format!("exported analysis `{id}` to JSON"),
+            path: params.path.as_deref(),
+            return_bytes,
+            text: &json_text,
+            warnings,
+        },
         payload,
     )
 }
@@ -388,6 +437,10 @@ pub(crate) fn exec_analysis_export_json(ctx: &mut Ctx<'_>, params: ExportResultJ
 pub(crate) fn exec_analysis_export_csv(ctx: &mut Ctx<'_>, params: ExportResultCsvParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let res = require_result_sheet(ctx.session.document(), &id)?;
+
+    if params.tab_id.is_some() && params.tab_index.is_some() {
+        return Err(bad_input("`analysis.exportCsv` cannot combine both `tab_id` and `tab_index`; supply at most one tab selector"));
+    }
 
     let mut opts = CsvOptions::csv();
     if let Some(ref delim) = params.delimiter {
@@ -398,25 +451,42 @@ pub(crate) fn exec_analysis_export_csv(ctx: &mut Ctx<'_>, params: ExportResultCs
     }
 
     let neutralize_formulas = params.neutralize_formulas.unwrap_or(true);
-    let csv = if let Some(ref tab_id) = params.tab_id {
+    let return_bytes = params.return_bytes.unwrap_or(params.path.is_none());
+    let (csv, mut warnings) = if let Some(ref tab_id) = params.tab_id {
         let tab = res
             .tabs
             .iter()
             .find(|t| t.id == *tab_id)
             .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("result tab `{tab_id}` not found")))?;
-        try_export_result_tab_csv_with_warnings_and_neutralization(res, tab, &opts, neutralize_formulas)?.0
+        try_export_result_tab_csv_with_warnings_and_neutralization(res, tab, &opts, neutralize_formulas)?
     } else if let Some(tab_index) = params.tab_index {
         let tab = res
             .tabs
             .get(tab_index)
             .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("result tab index {tab_index} out of bounds")))?;
-        try_export_result_tab_csv_with_warnings_and_neutralization(res, tab, &opts, neutralize_formulas)?.0
+        try_export_result_tab_csv_with_warnings_and_neutralization(res, tab, &opts, neutralize_formulas)?
     } else {
-        try_export_result_sheet_tidy_csv_with_warnings_and_neutralization(res, &opts, neutralize_formulas)?.0
+        try_export_result_sheet_tidy_csv_with_warnings_and_neutralization(res, &opts, neutralize_formulas)?
     };
+    if let Some(w) = crate::services::pending_result_sheet_warning(res) {
+        warnings.push(format!("{}: {}", w.code, w.message));
+    }
 
-    let payload = json!({ "sheet_id": id.as_str(), "byte_len": csv.len(), "path": params.path, "csv": csv });
-    write_export_outcome(ctx.session, "analysis.exportCsv", "csv", format!("exported analysis `{id}` to CSV"), params.path.as_deref(), &csv, payload)
+    let payload = json!({ "sheet_id": id.as_str(), "byte_len": csv.len(), "path": params.path });
+    write_export_outcome(
+        ctx,
+        TextExportSpec {
+            command_id: "analysis.exportCsv",
+            format_id: "csv",
+            inline_key: "csv",
+            message: format!("exported analysis `{id}` to CSV"),
+            path: params.path.as_deref(),
+            return_bytes,
+            text: &csv,
+            warnings,
+        },
+        payload,
+    )
 }
 
 pub(crate) fn exec_result_generate_report(ctx: &mut Ctx<'_>, params: GenerateReportParams) -> Result<CommandOutcome, EngineError> {
@@ -437,21 +507,27 @@ pub(crate) fn exec_result_generate_report(ctx: &mut Ctx<'_>, params: GenerateRep
                 .with_details(json!({ "pointer": "/scope", "scope": raw_scope }))
         })?,
     };
+    let return_bytes = params.return_bytes.unwrap_or(params.path.is_none());
     let report = generate_methods_report_with_scope(ctx.session.document(), &id, format, scope)?;
     let payload = json!({
         "sheet_id": id.as_str(),
         "format": format.as_str(),
         "scope": scope.as_str(),
+        "byte_len": report.len(),
         "path": params.path,
-        "report": report,
     });
     write_export_outcome(
-        ctx.session,
-        "result.generateReport",
-        "report",
-        format!("generated {} methods report for `{id}`", format.as_str()),
-        params.path.as_deref(),
-        &report,
+        ctx,
+        TextExportSpec {
+            command_id: "result.generateReport",
+            format_id: "report",
+            inline_key: "report",
+            message: format!("generated {} methods report for `{id}`", format.as_str()),
+            path: params.path.as_deref(),
+            return_bytes,
+            text: &report,
+            warnings: Vec::new(),
+        },
         payload,
     )
 }

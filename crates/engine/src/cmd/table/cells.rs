@@ -1,7 +1,7 @@
 //! Data-table cell mutation, X-cell mutation, paste/transpose, and CSV export commands.
 
 use curvebook_doc::{
-    Cell, CellCoord, CellValue, DataSheet, DocError, GraphKind, GraphSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, MAX_PROJECT_CELLS,
+    Cell, CellCoord, CellParseMode, CellValue, DataSheet, DocError, ImportLinkSpec, ImportPlacementSpec, LinkSource, MAX_PROJECT_CELLS,
     MAX_SHEET_CELLS, PlacementMode, ProjectDocument, SheetCellRange, SheetId, TableArchetype, TableKind, VariableSource, XColumnMode,
     validate_project_cells,
 };
@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use super::schema::{
     CellPayloadFields, CellValueSchema, CoordInput, FlexibleCoordInput, ImportFilterSchema, ensure_coord_outside_linked_regions,
     ensure_coords_outside_linked_regions, ensure_insert_rows_does_not_split_linked_regions, ensure_range_outside_linked_regions,
-    parse_cell_from_grid_value, parse_cell_value_with_options, parse_delimiter_char, parse_explicit_decimal_opt, parse_import_filter_val,
-    parse_placement_mode, resolve_decimal_char, resolve_delimiter,
+    parse_cell_from_grid_value, parse_cell_from_grid_value_with_mode, parse_cell_value_with_mode, parse_delimiter_char, parse_explicit_decimal_opt,
+    parse_import_filter_val, parse_placement_mode, resolve_decimal_char, resolve_delimiter,
 };
 use super::structure::{remap_after_insert_rows, validate_outbound_live_links_on_insert_rows};
 use crate::cmd::Ctx;
@@ -23,7 +23,7 @@ use crate::cmd::helpers::{
     bad_input, check_mcp_inline_return_budget, column_subcolumn_count, ensure_sheet_not_frozen, parse_sheet_id, prune_shortened_series_overrides,
     require_unfrozen_data_sheet_mut, snapshot_active_series_lengths, x_subcolumn_count,
 };
-use crate::cmd::project::{RecalcSummary, recalculate_dirty_with_links_and_warnings};
+use crate::cmd::project::RecalcSummary;
 use crate::{CommandOutcome, EngineError, ErrorCode};
 
 pub(super) fn validate_cell_range_bounds(ds: &DataSheet, range: SheetCellRange, target_x: bool) -> Result<(), EngineError> {
@@ -156,19 +156,22 @@ fn cell_text_bytes(cell: &Cell) -> usize {
 /// (in-place cell delta followed by dirty-closure recalc seeded with `sheet_id`).
 ///
 /// Returns `Ok(None)` whenever the mutation must use the full general path (row auto-expansion,
-/// linked regions, calculated variables, active graph point overrides on this sheet, or
+/// linked regions, calculated variables, graph brackets on table cells, active graph point overrides on this sheet, or
 /// non-finite values whose structured error format expects full validation).
 pub(crate) fn prepare_fast_set_cell_typed(doc: &ProjectDocument, p: &SetCellParams) -> Result<Option<FastSetCellPrep>, EngineError> {
     let sheet_id = parse_sheet_id(&p.sheet_id)?;
-    if crate::cmd::helpers::doc_has_point_overrides_for_sheet(doc, &sheet_id) {
+    // A recalculation can renumber the groups of brackets, which the cell delta does not record.
+    let has_cell_brackets = doc.graph_sheets.iter().any(|gs| gs.spec.comparisons.iter().any(|b| b.cells.is_some()));
+    if has_cell_brackets || crate::cmd::helpers::doc_has_point_overrides_for_sheet(doc, &sheet_id) {
         return Ok(None);
     }
     let coord = p.coord.resolve()?;
-    let cell = p.cell.clone().into_cell()?;
+    let ds = doc.data_sheet(&sheet_id).ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("data sheet `{sheet_id}` not found")))?;
+    let parse_mode = ds.column_parse_mode(coord.col);
+    let cell = p.cell.clone().into_cell_with_mode(parse_mode)?;
     if matches!(cell.value, CellValue::Number(v) if !v.is_finite()) {
         return Ok(None);
     }
-    let ds = doc.data_sheet(&sheet_id).ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("data sheet `{sheet_id}` not found")))?;
     ensure_sheet_not_frozen(ds)?;
     ensure_mv_columns_editable(ds, std::iter::once(coord.col))?;
     ensure_coord_outside_linked_regions(ds, coord, "edit")?;
@@ -188,6 +191,26 @@ pub(crate) fn prepare_fast_set_cell_typed(doc: &ProjectDocument, p: &SetCellPara
         .result_sheets
         .iter()
         .any(|res| matches!(res.status, curvebook_doc::ResultStatus::Dirty) || doc.upstream_dependencies(&res.id).contains(&sheet_id));
+    // Recalculation can prune `point_overrides` on any downstream graph (e.g. a filtered transform
+    // whose row count shrinks), and `SingleCellDelta` does not snapshot/restore graph sheets (`CB-1645`).
+    if has_dependents && doc.graph_sheets.iter().any(|gs| !gs.spec.point_overrides.is_empty()) {
+        return Ok(None);
+    }
+    // Pivot `SelectAndTransform` recalculations can mutate `doc.graph_sheets` via
+    // `remap_pivot_dataset_order`, which `SingleCellDelta` does not snapshot/restore.
+    if has_dependents
+        && doc.result_sheets.iter().any(|res| {
+            matches!(
+                &res.analysis.kind,
+                curvebook_doc::AnalysisKind::Transform(curvebook_doc::TransformAnalysisSpec::SelectAndTransform {
+                    roles: Some(roles),
+                    ..
+                }) if !roles.is_empty()
+            )
+        })
+    {
+        return Ok(None);
+    }
     let old_text_bytes = cell_text_bytes(existing_cell);
     let new_text_bytes = cell_text_bytes(&cell);
     Ok(Some(FastSetCellPrep { sheet_id, coord, cell, old_text_bytes, new_text_bytes, has_dependents }))
@@ -306,19 +329,28 @@ fn mutate_doc_data_sheet_and_recalc_inner<T>(
     f: impl FnOnce(&mut ProjectDocument, &SheetId) -> Result<T, EngineError>,
 ) -> Result<(SheetId, T, TableRecalcOutcome), EngineError> {
     let id = parse_sheet_id(raw_id)?;
-    let doc = &mut ctx.session.doc;
+    let (doc, fingerprints) = (&mut ctx.session.doc, &mut ctx.session.recalc_fingerprints);
     let before_active = prune_overrides.then(|| snapshot_active_series_lengths(doc, &id));
     let _ = require_unfrozen_data_sheet_mut(doc, &id)?;
+    let preselected = super::convert::PreselectedCells::capture(doc, &id);
     let out = f(doc, &id)?;
-    let (recalc, link_warnings) = if formulas_already_evaluated {
-        let (report, refreshed_links) =
-            crate::dag::recalculate_dirty_with_links_report_evaluated_seed(doc, std::slice::from_ref(&id), &id, None, Some(ctx.cancelled), true)?;
-        let warnings = report.warning_messages();
-        let failed = crate::dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
-        (RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets: failed }, warnings)
+    super::convert::PreselectedCells::follow_size_change(preselected, doc, &id);
+    let (report, refreshed_links) = if formulas_already_evaluated {
+        crate::dag::recalculate_dirty_with_links_report_evaluated_seed_cached(
+            doc,
+            std::slice::from_ref(&id),
+            &id,
+            None,
+            Some(ctx.cancelled),
+            true,
+            fingerprints,
+        )?
     } else {
-        recalculate_dirty_with_links_and_warnings(doc, std::slice::from_ref(&id), None, Some(ctx.cancelled))?
+        crate::dag::recalculate_dirty_with_links_report_cached(doc, std::slice::from_ref(&id), None, Some(ctx.cancelled), true, fingerprints)?
     };
+    let link_warnings = report.warning_messages();
+    let failed = crate::dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
+    let recalc = RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets: failed };
     if let Some(before) = before_active.as_ref() {
         prune_shortened_series_overrides(doc, &id, before);
     }
@@ -339,8 +371,9 @@ pub(super) fn mutate_data_sheet_and_recalc<T>(
 
 pub(crate) fn exec_set_cell(ctx: &mut Ctx<'_>, p: SetCellParams) -> Result<CommandOutcome, EngineError> {
     let coord = p.coord.resolve()?;
-    let cell = p.cell.into_cell()?;
+    let cell_fields = p.cell;
     let (id, (), recalc) = mutate_data_sheet_and_recalc(ctx, &p.sheet_id, true, |ds| {
+        let cell = cell_fields.into_cell_with_mode(ds.column_parse_mode(coord.col))?;
         ensure_mv_columns_editable(ds, std::iter::once(coord.col))?;
         ensure_coord_outside_linked_regions(ds, coord, "edit")?;
         ds.set_cell(coord, cell)?;
@@ -394,11 +427,13 @@ pub struct SetCellsParams {
     pub start_subcol: Option<usize>,
 }
 
-fn collect_set_cells_edits(p: SetCellsParams) -> Result<Vec<(CellCoord, Cell)>, EngineError> {
+fn collect_set_cells_edits(ds: &DataSheet, p: SetCellsParams) -> Result<Vec<(CellCoord, Cell)>, EngineError> {
     if let Some(items) = p.edits {
         let mut out = Vec::with_capacity(items.len());
         for item in items {
-            out.push((item.coord.resolve()?, item.cell.into_cell()?));
+            let coord = item.coord.resolve()?;
+            let cell = item.cell.into_cell_with_mode(ds.column_parse_mode(coord.col))?;
+            out.push((coord, cell));
         }
         return Ok(out);
     }
@@ -411,7 +446,8 @@ fn collect_set_cells_edits(p: SetCellsParams) -> Result<Vec<(CellCoord, Cell)>, 
             let row = start_row.checked_add(r_off).ok_or_else(|| bad_input("row index overflow"))?;
             for (c_off, cell_val) in row_cells.iter().enumerate() {
                 let col = start_col.checked_add(c_off).ok_or_else(|| bad_input("column index overflow"))?;
-                out.push((CellCoord::new(row, col, start_subcol), parse_cell_from_grid_value(cell_val)?));
+                let mode = ds.column_parse_mode(col);
+                out.push((CellCoord::new(row, col, start_subcol), parse_cell_from_grid_value_with_mode(cell_val, mode)?));
             }
         }
         return Ok(out);
@@ -421,8 +457,8 @@ fn collect_set_cells_edits(p: SetCellsParams) -> Result<Vec<(CellCoord, Cell)>, 
 
 pub(crate) fn exec_set_cells(ctx: &mut Ctx<'_>, p: SetCellsParams) -> Result<CommandOutcome, EngineError> {
     let raw_id = p.sheet_id.clone();
-    let edits = collect_set_cells_edits(p)?;
     let (id, edited_count, recalc) = mutate_data_sheet_and_recalc(ctx, &raw_id, true, |ds| {
+        let edits = collect_set_cells_edits(ds, p)?;
         ensure_mv_columns_editable(ds, edits.iter().map(|(c, _)| c.col))?;
         ensure_coords_outside_linked_regions(ds, edits.iter().map(|(c, _)| *c), "edit")?;
         Ok(ds.set_cells_batch(edits)?)
@@ -685,12 +721,35 @@ pub struct PasteParams {
     pub placement: PlacementFields,
 }
 
-fn parse_2d_rows_as_grid(rows_arr: &[Vec<Value>], decimal_separator: char, parse_asterisk_exclusions: bool) -> Result<Vec<Vec<Cell>>, EngineError> {
+fn parse_2d_rows_as_grid_for_target(
+    ds: &DataSheet,
+    spec: &ImportLinkSpec,
+    rows_arr: &[Vec<Value>],
+    decimal_separator: char,
+    parse_asterisk_exclusions: bool,
+) -> Result<Vec<Vec<Cell>>, EngineError> {
+    let resolve_direct_mv_cols = matches!(ds.archetype, TableArchetype::MultipleVariables(_))
+        && spec.placement.mode != PlacementMode::AppendColumns
+        && spec.placement.reshape.is_none()
+        && spec.filter.unstack_group_column.is_none()
+        && spec.filter.row_match.as_ref().is_none_or(|rm| !rm.drop_column);
+    let col_win_start = spec.filter.col_window.map_or(0, |(c0, _)| c0);
+    let row_win_start = spec.filter.row_window.map_or(0, |(r0, _)| r0);
     let mut grid = Vec::with_capacity(rows_arr.len());
-    for row_cells in rows_arr {
+    for (r_idx, row_cells) in rows_arr.iter().enumerate() {
         let mut row = Vec::with_capacity(row_cells.len());
-        for cell_val in row_cells {
-            row.push(parse_cell_value_with_options(cell_val, decimal_separator, parse_asterisk_exclusions)?);
+        for (c_idx, cell_val) in row_cells.iter().enumerate() {
+            let mode = if resolve_direct_mv_cols {
+                let dst_col_opt = if spec.placement.transpose {
+                    r_idx.checked_sub(row_win_start).map(|off| spec.placement.anchor.col.saturating_add(off))
+                } else {
+                    c_idx.checked_sub(col_win_start).map(|off| spec.placement.anchor.col.saturating_add(off))
+                };
+                dst_col_opt.map_or(CellParseMode::Numeric, |col| ds.column_parse_mode(col))
+            } else {
+                CellParseMode::Numeric
+            };
+            row.push(parse_cell_value_with_mode(cell_val, decimal_separator, parse_asterisk_exclusions, mode)?);
         }
         grid.push(row);
     }
@@ -712,13 +771,13 @@ fn apply_paste_payload(
     if !has_calc_mv && ds.linked_regions.is_empty() && !needs_budget_stage {
         let report = apply_import_link_pipeline(ds, spec, payload, opts, None)?;
         ds.prune_stale_exclusion_notes();
-        ds.prune_stale_plate_well_origins();
+        ds.prune_stale_cell_metadata();
         return Ok(report);
     }
     let mut staged = ds.clone();
     let report = apply_import_link_pipeline(&mut staged, spec, payload, opts, None)?;
     staged.prune_stale_exclusion_notes();
-    staged.prune_stale_plate_well_origins();
+    staged.prune_stale_cell_metadata();
     validate_project_cells(other_project_cells, staged.archetype.allocated_cell_slots())?;
     if has_calc_mv {
         ensure_mv_edit_preserves_calculated(ds, &staged, report.cols_placed, report.target_range)?;
@@ -811,7 +870,7 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
     let spec = ImportLinkSpec { source: LinkSource::Clipboard, filter, placement };
     let raw_id = p.sheet_id.clone();
 
-    let (id, report, recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, true, |doc, id| {
+    let (id, (report, remap_warnings), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, true, |doc, id| {
         let existing_rows_before = doc.data_sheet(id).map_or(0, |d| d.archetype.row_count());
         let other_project_cells = doc.total_allocated_cells()?.saturating_sub(doc.data_sheet(id).map_or(0, |d| d.archetype.allocated_cell_slots()));
         let outbound_insert_check = if spec.placement.mode == PlacementMode::InsertRows && spec.placement.anchor.row < existing_rows_before {
@@ -826,13 +885,13 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
         let opts = ImportPipelineOptions::default();
 
         let report = if let Some(text) = p.text.as_deref() {
-            let delimiter = resolve_delimiter(p.delimiter.as_deref(), text)?;
+            let delimiter = resolve_delimiter(p.delimiter.as_deref(), p.decimal_separator.as_deref(), text)?;
             let decimal_separator = resolve_decimal_char(p.decimal_separator.as_deref(), p.normalize_decimal.unwrap_or(false), text, delimiter)?;
             let payload = ImportSourcePayload::DelimitedText { text, delimiter, decimal_separator };
             apply_paste_payload(ds, &spec, payload, &opts, other_project_cells)?
         } else if let Some(rows_arr) = p.rows.as_ref() {
             let dec = parse_explicit_decimal_opt(p.decimal_separator.as_deref())?.unwrap_or('.');
-            let grid = parse_2d_rows_as_grid(rows_arr, dec, spec.filter.parse_asterisk_exclusions)?;
+            let grid = parse_2d_rows_as_grid_for_target(ds, &spec, rows_arr, dec, spec.filter.parse_asterisk_exclusions)?;
             let payload = ImportSourcePayload::TypedGrid(&grid);
             apply_paste_payload(ds, &spec, payload, &opts, other_project_cells)?
         } else {
@@ -852,24 +911,16 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
 
         ds.linked_regions.truncate(existing_links);
         let new_cols = ds.archetype.column_count();
-        let new_series_to_append: Option<Vec<_>> = (spec.placement.mode == PlacementMode::AppendColumns && new_cols > old_cols)
-            .then(|| GraphSpec::default_for_data_sheet(ds).series.get(old_cols..new_cols).map(<[_]>::to_vec))
-            .flatten();
-        if let Some(new_series) = new_series_to_append {
-            for g in &mut doc.graph_sheets {
-                if g.spec.primary_source_sheet_id == *id
-                    && matches!(g.spec.kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped | GraphKind::Survival)
-                    && g.spec.series.len() == old_cols
-                    && g.spec.series.iter().enumerate().all(|(i, s)| s.data_set_index == i)
-                {
-                    g.spec.series.extend(new_series.iter().cloned());
-                }
-            }
+        if spec.placement.mode == PlacementMode::AppendColumns && new_cols > old_cols {
+            super::structure::extend_matching_graph_series(doc, id, old_cols, new_cols, None);
         }
-        if spec.placement.mode == PlacementMode::InsertRows && spec.placement.anchor.row < existing_rows_before && report.rows_placed > 0 {
-            remap_after_insert_rows(doc, id, spec.placement.anchor.row, report.rows_placed);
-        }
-        Ok(report)
+        let remap_warnings =
+            if spec.placement.mode == PlacementMode::InsertRows && spec.placement.anchor.row < existing_rows_before && report.rows_placed > 0 {
+                remap_after_insert_rows(doc, id, spec.placement.anchor.row, report.rows_placed, existing_rows_before)?
+            } else {
+                Vec::new()
+            };
+        Ok((report, remap_warnings))
     })?;
     let payload = if force_transposed {
         json!({
@@ -888,7 +939,9 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
         })
     };
     let message = if force_transposed { "pasted transposed table data" } else { "pasted table data" };
-    Ok(recalc.outcome(command_id, message, payload))
+    let mut warnings = report.warnings;
+    warnings.extend(remap_warnings);
+    Ok(recalc.outcome_with_warnings(command_id, message, payload, warnings))
 }
 
 pub(crate) fn exec_paste(ctx: &mut Ctx<'_>, p: PasteParams) -> Result<CommandOutcome, EngineError> {
@@ -949,7 +1002,11 @@ pub(crate) fn exec_export_csv(ctx: &mut Ctx<'_>, p: ExportCsvParams) -> Result<C
     let (csv_text, warnings) = if let Some(ds) = doc.data_sheet(&id) {
         (export_datasheet_to_csv_with_neutralization(ds, &csv_opts, neutralize_formulas)?, Vec::new())
     } else if let Some(res) = doc.result_sheet(&id) {
-        try_export_result_sheet_tidy_csv_with_warnings_and_neutralization(res, &csv_opts, neutralize_formulas)?
+        let (text, mut warns) = try_export_result_sheet_tidy_csv_with_warnings_and_neutralization(res, &csv_opts, neutralize_formulas)?;
+        if let Some(w) = crate::services::pending_result_sheet_warning(res) {
+            warns.push(format!("{}: {}", w.code, w.message));
+        }
+        (text, warns)
     } else {
         return Err(EngineError::with_code(ErrorCode::NotFound, format!("data or result sheet `{id}` not found"))
             .with_remediation("Provide an existing data or result sheet ID."));

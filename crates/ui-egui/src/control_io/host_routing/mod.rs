@@ -14,6 +14,7 @@ pub use classify::{
     is_read_only_control_method, is_read_only_ui_command, next_locale_code, next_preview_filter_name, next_supported_locale_code,
     next_theme_mode_name, normalize_control_request_params, split_variant_command,
 };
+pub(crate) use command_routes::build_table_context_params;
 pub use command_routes::{HostCommandRoute, HostDialogOpener, match_routed_host_shortcut, open_host_dialog, resolve_host_command_route};
 pub(crate) use context_params::{
     build_brush_point_params, build_brush_point_params_for_doc, build_canvas_preset_params, build_shared_sheet_engine_params,
@@ -25,7 +26,7 @@ pub(crate) use sheet_targets::resolve_sheet_target;
 pub use sheet_targets::{
     active_data_sheet_id, first_data_sheet_id, is_renderable_sheet, resolve_any_sheet_id, resolve_data_sheet_id, resolve_graph_sheet_id,
     resolve_info_sheet_id, resolve_layout_sheet_id, resolve_mv_sheet_id, resolve_renderable_sheet_id, resolve_result_sheet_id,
-    resolve_uninit_or_graph_sheet_id, resolve_xy_or_data_sheet_id, sheet_id_obj_or_empty,
+    resolve_uninit_or_graph_sheet_id, sheet_id_obj_or_empty,
 };
 
 #[cfg(test)]
@@ -40,6 +41,57 @@ mod tests {
     fn issue_cb869_update_figure_style_is_not_read_only() {
         assert!(!is_read_only_ui_command("ui.graph.updateFigureStyle"));
         assert!(is_read_only_ui_command("ui.theme.set"));
+    }
+
+    #[test]
+    fn commands_listed_as_read_only_leave_the_document_alone() -> Result<(), String> {
+        let build = || -> Result<UiApp, String> {
+            let mut app = UiApp::new();
+            app.set_clipboard_adapter(std::sync::Arc::new(crate::StubPlatformClipboardAdapter::new()));
+            for (id, params) in [
+                ("sheet.createData", json!({ "sheet_id": "d", "kind": "column", "cols": 3, "rows": 3, "auto_graph": false })),
+                ("table.setCells", json!({ "sheet_id": "d", "rows": [[1.0, 2.0, 3.0], [2.0, 4.0, 3.5], [3.0, 5.0, 1.0]] })),
+                (
+                    "stats.run",
+                    json!({ "sheet_id": "r", "source_sheet_id": "d", "kind": "one_way_anova", "confidence_percent": 95.0, "multiplicity": "tukey", "alpha": 0.05, "report_confidence_intervals": false }),
+                ),
+                ("graph.create", json!({ "sheet_id": "donor", "data_sheet_id": "d" })),
+                ("graph.setSpec", json!({ "sheet_id": "donor", "spec": { "palette": "PaulTolMuted" } })),
+                ("graph.create", json!({ "sheet_id": "g", "data_sheet_id": "d" })),
+                ("layout.create", json!({ "sheet_id": "l", "width": 500.0, "height": 300.0, "unit": "pt" })),
+                ("layout.addPanel", json!({ "sheet_id": "l", "graph_sheet_id": "g", "bounds_pt": [10.0, 20.0, 60.0, 50.0] })),
+                ("layout.addPanel", json!({ "sheet_id": "l", "graph_sheet_id": "g", "bounds_pt": [80.0, 20.0, 60.0, 50.0] })),
+                ("layout.addPanel", json!({ "sheet_id": "l", "graph_sheet_id": "g", "bounds_pt": [250.0, 20.0, 60.0, 50.0] })),
+            ] {
+                app.execute_command(id, params).map_err(|e| format!("{id}: {e}"))?;
+            }
+            let copied = crate::control_io::dispatch_ui_command(&mut app, "edit.copyGraphStyle", &json!({ "sheet_id": "donor" }))?;
+            assert!(copied.is_some());
+            Ok(app)
+        };
+        // Going to another sheet is navigation, not an edit.
+        let content = |app: &UiApp| {
+            let mut doc = app.document().clone();
+            doc.active_sheet_id = None;
+            doc.family_anchor_sheet_id = None;
+            serde_json::to_string(&doc).map_err(|e| e.to_string())
+        };
+        let mut changed = Vec::new();
+        for spec in crate::menus::UI_COMMANDS.iter().filter(|spec| is_read_only_ui_command(spec.id)) {
+            for sheet in ["d", "r", "g", "l"] {
+                let mut app = build()?;
+                app.execute_command("sheet.select", json!({ "sheet_id": sheet })).map_err(|e| e.to_string())?;
+                let before = content(&app)?;
+                let params = contextual_command_params(&app, spec.id);
+                // A command that does not apply to this sheet may refuse; it must still change nothing.
+                let _ = crate::control_io::dispatch_ui_command(&mut app, spec.id, &params);
+                if content(&app)? != before {
+                    changed.push(format!("{} on `{sheet}`", spec.id));
+                }
+            }
+        }
+        assert!(changed.is_empty(), "listed as read-only but changed the document: {changed:?}");
+        Ok(())
     }
 
     #[test]
@@ -83,6 +135,31 @@ mod tests {
                     && params["preset"] == json!("SingleColumn88mm")
                     && params["resize_mode"] == json!("KeepTypographyPt")
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn clear_and_exclude_params_cover_every_block_of_a_large_ctrl_click_selection() -> Result<(), String> {
+        use curvebook_tools::GridCellCoord;
+
+        let mut app = UiApp::new();
+        app.execute_command("sheet.createData", json!({ "sheet_id": "ds-1", "kind": "column", "cols": 3, "rows": 5000, "auto_graph": false }))
+            .map_err(|e| e.to_string())?;
+        let sid = curvebook_doc::SheetId::new("ds-1");
+        let ds = app.document().data_sheet(&sid).cloned().ok_or("missing sheet")?;
+        app.grid.select_single_for_sheet(&sid, GridCellCoord::new(0, 0, 0));
+        app.grid.extend_shift_range(&ds, GridCellCoord::new(4999, 0, 0));
+        app.grid.toggle_cmd_selection(&ds, GridCellCoord::new(2500, 0, 0));
+        app.grid.toggle_cmd_selection(&ds, GridCellCoord::new(7, 2, 0));
+
+        let count = |params: &serde_json::Value| params["cells"].as_array().map_or(0, Vec::len);
+        for cmd in ["table.clearCells", "table.excludeCells"] {
+            assert_eq!(count(&contextual_command_params(&app, cmd)), 5000, "contextual `{cmd}`");
+            let HostCommandRoute::EngineCommand { params, .. } = resolve_host_command_route(&app, None, cmd)? else {
+                return Err(format!("`{cmd}` must route to the engine"));
+            };
+            assert_eq!(count(&params), 5000, "host route `{cmd}`");
+        }
         Ok(())
     }
 }

@@ -10,8 +10,8 @@
 use curvebook_doc::{
     AnalysisKind, ContingencyMethod, ContingencySpec, ErrorBarSpec, FactorialAnovaSpec, GraphicalDataObject, LinearRegressionSpec,
     MixedModelDfMethod, MultiplicityMethod, MultiplicitySpec, MultivariatePlotMode, NestedAnalysisSpec, NonlinearFitSpec, OneWayAnovaSpec,
-    OneWayMethod, ReplicateOverlayStyle, ResidualCovariance, RocCiMethod, RocSpec, SubcolumnMode, SummaryMeasure, SurvivalAnalysisSpec, TableKind,
-    TwoGroupMethod, TwoGroupSpec, XColumnMode,
+    OneWayMethod, ReplicateOverlayStyle, ResidualCovariance, RocSpec, SubcolumnMode, SummaryMeasure, SurvivalAnalysisSpec, TableKind, TwoGroupMethod,
+    TwoGroupSpec, XColumnMode,
 };
 use curvebook_palette::Rgba8;
 use serde_json::{Value, json};
@@ -1008,8 +1008,8 @@ fn complete_linear_regression_equation(session: &mut Session) -> Result<(), Engi
             "result_sheet_id": result_sheet_id,
             "data_set_index": 0,
             "mode": "substituted",
-            "bounds_pt": [56.0, 38.0, 130.0, 24.0],
-            "font_size_pt": 7.5,
+            "bounds_pt": [52.0, 28.0, 108.0, 24.0],
+            "font_size_pt": 7.0,
             "bordered": true,
         }),
     )?;
@@ -1097,11 +1097,10 @@ fn complete_contingency_and_roc(session: &mut Session) -> Result<(), EngineError
         compute_odds_and_risk_ratios: true,
         compute_sensitivity_specificity: true,
         compute_phi_and_cramers_v: true,
-        expected_proportions: None,
-        null_proportion: None,
         nnt_treatment_row: Some(0),
         nnt_outcome_column: Some(0),
         nnt_outcome_is_adverse: Some(false),
+        ..ContingencySpec::default()
     });
     session.execute(
         "analysis.run",
@@ -1112,7 +1111,7 @@ fn complete_contingency_and_roc(session: &mut Session) -> Result<(), EngineError
         }),
     )?;
 
-    let roc_kind = AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong });
+    let roc_kind = AnalysisKind::RocCurve(RocSpec::default());
     session.execute(
         "analysis.run",
         json!({
@@ -1246,7 +1245,7 @@ fn seed_publication_figure_layout(session: &mut Session) -> Result<(), EngineErr
         }),
     )?;
     session.execute("table.setTitles", json!({ "sheet_id": "data-2", "titles": ["Vehicle", "Compound A", "Compound B"] }))?;
-    let eff: [[f64; 6]; 3] = [[99.2, 101.5, 97.8, 100.4, 98.6, 102.1], [18.4, 21.2, 19.6, 17.9, 20.5, 19.1], [48.2, 51.6, 46.9, 50.1, 49.4, 47.8]];
+    let eff: [[f64; 6]; 3] = [[99.2, 101.5, 97.8, 100.4, 98.6, 102.1], [8.7, 10.4, 9.1, 8.9, 10.1, 9.2], [46.9, 50.4, 48.5, 47.6, 49.8, 48.4]];
     let mut edits = Vec::with_capacity(18);
     for (col, vals) in eff.iter().enumerate() {
         for (row, &val) in vals.iter().enumerate() {

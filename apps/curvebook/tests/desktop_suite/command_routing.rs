@@ -15,7 +15,10 @@ use curvebook::gui_window::{
     menu_action_triggers_native_file_dialog, native_import_replaces_project_file_path,
 };
 use curvebook_chart::{PointPt, compile_graph};
-use curvebook_doc::{BracketLabelMode, CellCoord, FigureCanvasPreset, ProjectDocument, SheetId};
+use curvebook_doc::{
+    BracketLabelMode, CellCoord, FigureCanvasPreset, GraphAnnotation, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource,
+    LinkedDataRegion, ProjectDocument, SheetCellRange, SheetId,
+};
 use curvebook_engine::{Session, cmd};
 use curvebook_format::{FormatRegistry, save_project_file};
 use curvebook_render::{RasterImage, png::encode_png};
@@ -77,10 +80,30 @@ fn build_populated_routing_app() -> Result<UiApp, Box<dyn std::error::Error>> {
         ("edit.pasteResultTable", json!({ "source_sheet_id": result_id, "target_sheet_id": "graph-xy" })),
         ("graph.insertImage", json!({ "sheet_id": "graph-xy", "bytes_base64": tiny_png_b64.clone() })),
         ("layout.insertImage", json!({ "sheet_id": "layout-1", "bytes_base64": tiny_png_b64 })),
+        (
+            "sheet.createData",
+            json!({ "sheet_id": "data-linked", "title": "Linked Data", "kind": "column", "cols": 2, "rows": 2, "auto_info": false, "auto_graph": false }),
+        ),
         ("sheet.select", json!({ "sheet_id": "data-xy" })),
     ] {
         let _ = app.execute_command(cmd_id, params)?;
     }
+    let mut doc = app.document().clone();
+    let ext_csv_path = std::env::temp_dir().join("curvebook_routing_sample.csv").to_string_lossy().into_owned();
+    if let Some(ds) = doc.data_sheets.iter_mut().find(|ds| ds.id.as_str() == "data-linked") {
+        ds.linked_regions.push(LinkedDataRegion::new(
+            "ext-link-1",
+            ImportLinkSpec {
+                source: LinkSource::ExternalDelimitedFile { path: ext_csv_path, relative_path: None, delimiter: ',', decimal_separator: '.' },
+                filter: ImportFilterSpec::default(),
+                placement: ImportPlacementSpec::default(),
+            },
+            SheetCellRange { start: CellCoord::new(0, 0, 0), end: CellCoord::new(1, 0, 0) },
+            "curvebook_routing_sample.csv",
+            None,
+        ));
+    }
+    let mut app = UiApp::from_session(Session::from_document(doc));
     app.grid.select_single_for_sheet(&SheetId::new("data-xy"), CellCoord::new(0, 0, 0).into());
     app.sync_views();
     Ok(app)
@@ -330,8 +353,7 @@ fn keyboard_shortcuts_route_context_and_dialogs_correctly() -> Result<(), Box<dy
 
     let rs_id = h.ui_app(wid)?.document().result_sheets.first().ok_or("missing result")?.id.clone();
     let _ = h.ui_app_mut(wid)?.execute_command("sheet.select", json!({ "sheet_id": rs_id.as_str() }))?;
-    let cmd_alt_mods = egui::Modifiers { alt: true, ..cmd_mods };
-    let _ = h.key_down(egui::Key::P, cmd_alt_mods);
+    let _ = h.key_down(egui::Key::R, cmd_shift_mods);
     assert!(matches!(h.ui_app(wid)?.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
     h.ui_app_mut(wid)?.canvas_dialogs.close_dialog();
 
@@ -450,7 +472,7 @@ fn native_file_dialog_routing_and_open_filters_match_format_registry() -> Result
     }
     assert!(!menu_action_triggers_native_file_dialog("edit.undo") && !menu_action_triggers_native_file_dialog("ui.analyze.open"));
 
-    for desc in FormatRegistry::default_registry().supported_import_formats().into_iter().filter(|d| d.id != "curvebook.d") {
+    for desc in FormatRegistry::default_registry().supported_import_formats().into_iter().filter(|d| d.id != "curvebook.d" && d.id != "cbplate") {
         for ext in desc.extensions {
             assert!(NATIVE_OPEN_FILE_EXTENSIONS.contains(ext), "missing registry ext `{ext}`");
         }
@@ -613,5 +635,47 @@ fn shortcuts_routing_fkeys_alt_cmd_x_and_cmd_zero_collision() -> Result<(), Box<
     assert!((h.ui_app(wid)?.ui_scale() - 1.1).abs() < 1e-4);
     let _ = h.step_events(vec![key_ev(egui::Key::Num0, cmd_mods)]);
     assert!((h.ui_app(wid)?.ui_scale() - 1.0).abs() < 1e-4);
+    Ok(())
+}
+
+#[test]
+fn menu_paste_on_a_graph_places_the_copied_result_table_there() -> Result<(), Box<dyn std::error::Error>> {
+    let doc = build_populated_routing_app()?.document().clone();
+    let result_id = doc.result_sheets.first().map(|r| r.id.clone()).ok_or("missing result sheet")?;
+    let graph_id = SheetId::new("graph-xy");
+    let tables_on_graph = |d: &ProjectDocument| {
+        d.graph_sheet(&graph_id).map(|g| {
+            let is_table = |a: &&GraphAnnotation| matches!(a, GraphAnnotation::EmbeddedResultTable { .. });
+            g.spec.annotations.iter().filter(is_table).count()
+        })
+    };
+    let (mut rt, wid) = spawn_routing_window(Session::from_document(doc))?;
+    let paste = |rt: &mut DesktopHostRuntime| rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("edit.paste") });
+
+    let app = rt.window_mut(wid)?.app_mut();
+    app.execute_command("sheet.select", json!({ "sheet_id": graph_id.as_str() }))?;
+    let tables_before = app.document().data_sheets.clone();
+    let on_graph_before = tables_on_graph(app.document()).ok_or("missing graph")?;
+    app.interaction.last_copied_result_table = Some(curvebook_ui_egui::interaction::ResultTableClipboard {
+        source_sheet_id: result_id,
+        tab_id: None,
+        selected_rows: None,
+        selected_cols: None,
+        has_unselected_cells: false,
+        copied_tsv: String::new(),
+    });
+
+    let outcome = paste(&mut rt)?;
+    assert!(outcome.handled);
+    assert_eq!(outcome.action, "clipboard.pasted_figure_object");
+    let app = rt.window(wid)?.app();
+    assert_eq!(tables_on_graph(app.document()), Some(on_graph_before + 1));
+    assert_eq!(app.document().data_sheets, tables_before, "a paste on a graph must not write into a data table");
+
+    // Nothing to place: report it instead of pasting somewhere else.
+    rt.window_mut(wid)?.app_mut().interaction.last_copied_result_table = None;
+    let outcome = paste(&mut rt)?;
+    assert!(!outcome.handled);
+    assert_eq!(rt.window(wid)?.app().document().data_sheets, tables_before);
     Ok(())
 }

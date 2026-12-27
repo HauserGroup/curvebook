@@ -7,12 +7,12 @@ use std::collections::HashMap;
 
 use curvebook_doc::result_builder::{KvTabBuilder, TabBuilder, count_cell, num_cell, opt_num_cell, p_cell_opt_stars, text_cell};
 use curvebook_doc::{
-    Cell, ChecklistItem, ChecklistStatus, CiBound, ColumnDesignHint, ColumnTable, CurveContrastFamily, DataSheet, IdentifiabilityMode,
-    NonlinearFitSpec, OutlierHandling, ResultCell, ResultCellDetail, ResultScalarEntry, ResultSheet, ResultTabKind, SourceCellId, SubcolumnMode,
-    TableArchetype, XColumnMode, XyTable, format_significant_digits,
+    Cell, ChecklistItem, ChecklistStatus, CiBound, ColumnDesignHint, ColumnTable, CurveContrastFamily, DataSheet, FloatingNote, IdentifiabilityMode,
+    NonlinearFitSpec, OutlierHandling, RectPt, ResultCell, ResultCellDetail, ResultScalarEntry, ResultSheet, ResultTabKind, SourceCellId,
+    SubcolumnMode, TableArchetype, XColumnMode, XyTable, format_significant_digits,
 };
-use curvebook_math::PValueFormat;
 use curvebook_math::dist::norm_ppf;
+use curvebook_math::{PValueFormat, format_adaptive_scalar};
 
 use super::tabs::{
     dataset_ci_unavailable, dataset_display_names, dataset_failure_cell_text, dataset_failure_detail, derived_scalar_ci_cell,
@@ -21,9 +21,9 @@ use super::tabs::{
 use super::{bounded_suffixed_str, ci_bounds_cell, format_percent_label};
 use crate::solver::{
     ContrastCiMethod, CurveParameterContrastReport, FittedDatasetResult, InterpolatedUnknown, ModelComparisonOutcome, ModelComparisonQuestionResult,
-    NonlinearFitResult, ordered_nested_roles,
+    NonlinearFitResult, dataset_title_values, ordered_nested_roles,
 };
-use crate::types::DatasetSeries;
+use curvebook_fit_models::types::DatasetSeries;
 
 pub(super) fn append_parameter_contrasts_tab(result: &mut ResultSheet, report: &CurveParameterContrastReport, p_fmt: PValueFormat) {
     if report.contrasts.is_empty() {
@@ -388,7 +388,7 @@ struct ParamSummaryRow {
 
 fn collect_parameter_summary_rows(
     fit: &NonlinearFitResult,
-    datasets: &[DatasetSeries],
+    title_xs: &HashMap<usize, f64>,
     target_param: &str,
     nl_spec: &NonlinearFitSpec,
 ) -> Vec<ParamSummaryRow> {
@@ -396,15 +396,39 @@ fn collect_parameter_summary_rows(
     let ident_mode = nl_spec.effective_identifiability_mode();
     let unstable_as_text = !matches!(ident_mode, Some(IdentifiabilityMode::IdentifyAmbiguousFits | IdentifiabilityMode::ReportAll));
     let mut rows_data: Vec<ParamSummaryRow> = Vec::new();
+    let find_param_entry = |ds_index: usize, allow_shared: bool| {
+        let matches_ds = |p: &crate::solver::FittedParameterSummary| p.dataset_index == Some(ds_index) || (allow_shared && p.dataset_index.is_none());
+        if let Some(exact) = fit.parameters.iter().find(|p| p.name == target_param && matches_ds(p)) {
+            return Some(exact);
+        }
+        let mut ci_match = None;
+        for p in fit.parameters.iter().filter(|p| p.name.eq_ignore_ascii_case(target_param) && matches_ds(p)) {
+            if ci_match.is_some() {
+                return None;
+            }
+            ci_match = Some(p);
+        }
+        ci_match
+    };
+    let find_derived_entry = |ds_pos: usize| {
+        let list = fit.derived_scalars.get(ds_pos)?;
+        if let Some(exact) = list.iter().find(|d| d.name == target_param) {
+            return Some(exact);
+        }
+        let mut ci_match = None;
+        for d in list.iter().filter(|d| d.name.eq_ignore_ascii_case(target_param)) {
+            if ci_match.is_some() {
+                return None;
+            }
+            ci_match = Some(d);
+        }
+        ci_match
+    };
     for (idx, ds_res) in fit.datasets.iter().enumerate() {
         let label = ds_names.get(&ds_res.data_set_index).cloned().unwrap_or_else(|| ds_res.label.clone());
-        let title_x = datasets.iter().find(|d| d.data_set_index == ds_res.data_set_index).and_then(|d| d.column_title_value);
+        let title_x = title_xs.get(&ds_res.data_set_index).copied();
         if !ds_res.is_converged_or_ambiguous() {
-            let raw_est = fit
-                .parameters
-                .iter()
-                .find(|p| p.name.eq_ignore_ascii_case(target_param) && p.dataset_index == Some(ds_res.data_set_index))
-                .map_or(f64::NAN, |p| p.estimate);
+            let raw_est = find_param_entry(ds_res.data_set_index, false).map_or(f64::NAN, |p| p.estimate);
             rows_data.push(ParamSummaryRow {
                 label,
                 title_x,
@@ -418,11 +442,7 @@ fn collect_parameter_summary_rows(
             });
             continue;
         }
-        if let Some(p) = fit
-            .parameters
-            .iter()
-            .find(|p| p.name.eq_ignore_ascii_case(target_param) && (p.dataset_index == Some(ds_res.data_set_index) || p.dataset_index.is_none()))
-        {
+        if let Some(p) = find_param_entry(ds_res.data_set_index, true) {
             let is_unstable = unstable_as_text && should_mask_parameter_as_unstable(p, fit, ident_mode);
             let prefix = (!is_unstable && is_ambiguous_param_estimate(p, fit, ident_mode)).then(|| "~".to_owned());
             let ci_cell = if p.estimate.is_finite() {
@@ -441,7 +461,7 @@ fn collect_parameter_summary_rows(
                 not_converged_label: None,
                 failure_detail: None,
             });
-        } else if let Some(d) = fit.derived_scalars.get(idx).and_then(|list| list.iter().find(|d| d.name.eq_ignore_ascii_case(target_param))) {
+        } else if let Some(d) = find_derived_entry(idx) {
             let is_robust = fit.is_robust_cauchy() || nl_spec.method == curvebook_doc::FitMethod::RobustCauchy;
             let ci_unavail = is_robust || dataset_ci_unavailable(fit, Some(ds_res.data_set_index));
             let se = if ci_unavail { f64::NAN } else { d.se.filter(|v| v.is_finite()).unwrap_or(f64::NAN) };
@@ -457,7 +477,7 @@ fn collect_parameter_summary_rows(
                 not_converged_label: None,
                 failure_detail: None,
             });
-        } else if let Some(pos) = ds_res.param_names.iter().position(|n| n.eq_ignore_ascii_case(target_param))
+        } else if let Some(pos) = crate::solver::find_param_index(&ds_res.param_names, target_param)
             && let Some(&val) = ds_res.params.get(pos)
         {
             rows_data.push(ParamSummaryRow {
@@ -477,7 +497,7 @@ fn collect_parameter_summary_rows(
 }
 
 /// Emit an analyzable parameter summary `ResultTab` and companion `analyzable_data` (`XyTable`
-/// when all dataset column titles parse to finite numeric values, `ColumnTable` otherwise; §2.5.3).
+/// when all dataset column titles hold numbers on one unit scale, `ColumnTable` otherwise; §2.5.3).
 pub(super) fn append_parameter_summary_tab_and_data(
     result: &mut ResultSheet,
     fit: &NonlinearFitResult,
@@ -486,26 +506,31 @@ pub(super) fn append_parameter_summary_tab_and_data(
     show_se: bool,
     nl_spec: &NonlinearFitSpec,
 ) {
-    let rows_data = collect_parameter_summary_rows(fit, datasets, target_param, nl_spec);
+    let fitted: Vec<&DatasetSeries> =
+        fit.datasets.iter().filter_map(|res| datasets.iter().find(|d| d.data_set_index == res.data_set_index)).collect();
+    let (title_xs, x_unit, unit_note) = match dataset_title_values(&fitted) {
+        Ok(Some((values, unit))) => (fitted.iter().map(|d| d.data_set_index).zip(values).collect(), unit, None),
+        Ok(None) => (HashMap::new(), None, None),
+        Err(err) => (HashMap::new(), None, Some(format!("The column titles give no common X scale, so the columns are shown by name: {err}"))),
+    };
+    let rows_data = collect_parameter_summary_rows(fit, &title_xs, target_param, nl_spec);
     if rows_data.is_empty() {
         return;
     }
 
     let has_numeric_x = rows_data.iter().all(|row| row.title_x.is_some_and(f64::is_finite));
-    let mut tab =
-        if has_numeric_x && show_se {
-            TabBuilder::new("nonlinear_parameter_summary", format!("Parameter Summary ({target_param})"), ResultTabKind::DescriptiveSummary)
-                .headers(["X (Column Title)", target_param, "Std. Error", "Confidence Interval"])
-        } else if has_numeric_x {
-            TabBuilder::new("nonlinear_parameter_summary", format!("Parameter Summary ({target_param})"), ResultTabKind::DescriptiveSummary)
-                .headers(["X (Column Title)", target_param, "Confidence Interval"])
-        } else if show_se {
-            TabBuilder::new("nonlinear_parameter_summary", format!("Parameter Summary ({target_param})"), ResultTabKind::DescriptiveSummary)
-                .headers([target_param, "Std. Error", "Confidence Interval"])
-        } else {
-            TabBuilder::new("nonlinear_parameter_summary", format!("Parameter Summary ({target_param})"), ResultTabKind::DescriptiveSummary)
-                .headers([target_param, "Confidence Interval"])
-        };
+    let mut headers = Vec::with_capacity(4);
+    if has_numeric_x {
+        headers.push(x_unit.as_ref().map_or_else(|| "X (Column Title)".to_owned(), |unit| format!("X (Column Title, {unit})")));
+    }
+    headers.push(target_param.to_owned());
+    if show_se {
+        headers.push("Std. Error".to_owned());
+    }
+    headers.push("Confidence Interval".to_owned());
+    let mut tab = TabBuilder::new("nonlinear_parameter_summary", format!("Parameter Summary ({target_param})"), ResultTabKind::DescriptiveSummary)
+        .headers(headers)
+        .footnotes(unit_note);
 
     for (r_idx, row) in rows_data.iter().enumerate() {
         let (val_cell, se_cell, ci_cell) = if let Some(nc_lbl) = row.not_converged_label {
@@ -559,7 +584,7 @@ pub(super) fn append_parameter_summary_tab_and_data(
     let sheet_title = bounded_suffixed_str(&format!("Parameter Summary ({target_param})"), "", curvebook_doc::MAX_TITLE_BYTES);
     if has_numeric_x {
         if let Ok(mut xy) = XyTable::new(SubcolumnMode::Single, 1, rows_data.len()) {
-            xy.x_title = "Column Title X".to_owned();
+            xy.x_title = x_unit.as_ref().map_or_else(|| "Column Title X".to_owned(), |unit| format!("Column Title X ({unit})"));
             if let Some(ds) = xy.data_sets.first_mut() {
                 ds.title = target_param.to_owned();
             }
@@ -611,21 +636,36 @@ pub(super) fn append_nonlinear_residuals_tab(result: &mut ResultSheet, fit: &Non
         return;
     }
 
-    let mut raw_list = Vec::with_capacity(total_pts);
+    let use_weighted = !fit.is_robust_cauchy();
+    let mut finite_order: Vec<(usize, f64)> = Vec::with_capacity(total_pts);
+    let mut scan_idx = 0_usize;
     for ds in &active_datasets {
-        for &r in &ds.residuals {
-            raw_list.push(r);
+        for i in 0..ds.y_hat.len() {
+            let val = if use_weighted {
+                ds.weighted_residuals.get(i).copied().or_else(|| ds.residuals.get(i).copied()).unwrap_or(f64::NAN)
+            } else {
+                ds.residuals.get(i).copied().unwrap_or(f64::NAN)
+            };
+            if val.is_finite() {
+                finite_order.push((scan_idx, val));
+            }
+            scan_idx += 1;
         }
     }
-    let mut order: Vec<usize> = (0..total_pts).collect();
-    order.sort_by(|&a, &b| raw_list[a].total_cmp(&raw_list[b]));
-    let mut qq_quantiles = vec![0.0_f64; total_pts];
-    let denom = (total_pts as f64) + 0.25;
-    for (rank, &orig_idx) in order.iter().enumerate() {
-        let prob = ((rank as f64) + 0.625) / denom;
-        qq_quantiles[orig_idx] = norm_ppf(prob).unwrap_or(0.0);
+    finite_order.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    let mut qq_quantiles = vec![f64::NAN; total_pts];
+    let n_finite = finite_order.len();
+    if n_finite > 0 {
+        let denom = (n_finite as f64) + 0.25;
+        for (rank, &(orig_idx, _)) in finite_order.iter().enumerate() {
+            let prob = ((rank as f64) + 0.625) / denom;
+            if let Some(slot) = qq_quantiles.get_mut(orig_idx) {
+                *slot = norm_ppf(prob).unwrap_or(f64::NAN);
+            }
+        }
     }
 
+    let ds_names = dataset_display_names(fit);
     let multi_ds = fit.datasets.len() > 1;
     let mut tab = TabBuilder::new("nonlinear_residuals", "Residuals", ResultTabKind::Residuals).headers([
         "Predicted Y",
@@ -637,10 +677,9 @@ pub(super) fn append_nonlinear_residuals_tab(result: &mut ResultSheet, fit: &Non
     ]);
     let mut flat_idx = 0_usize;
     for ds in &active_datasets {
-        let ds_label = if ds.label.trim().is_empty() { format!("DS{}", ds.data_set_index + 1) } else { ds.label.clone() };
-        for i in 0..ds.y_hat.len() {
-            let lbl = if multi_ds { format!("{} #{}", ds.label, i + 1) } else { format!("Pt {}", i + 1) };
-            let yh = ds.y_hat[i];
+        let ds_label = ds_names.get(&ds.data_set_index).cloned().unwrap_or_else(|| format!("DS{}", ds.data_set_index + 1));
+        for (i, &yh) in ds.y_hat.iter().enumerate() {
+            let lbl = if multi_ds { format!("{ds_label} #{}", i + 1) } else { format!("Pt {}", i + 1) };
             let res = ds.residuals.get(i).copied().unwrap_or(f64::NAN);
             let w_res = ds.weighted_residuals.get(i).copied().unwrap_or(f64::NAN);
             let stud_cell = if fit.is_robust_cauchy() {
@@ -648,18 +687,17 @@ pub(super) fn append_nonlinear_residuals_tab(result: &mut ResultSheet, fit: &Non
             } else {
                 num_cell(ds.studentized_residuals.get(i).copied().unwrap_or(f64::NAN))
             };
-            let qq = qq_quantiles[flat_idx];
+            let qq = qq_quantiles.get(flat_idx).copied().unwrap_or(f64::NAN);
             tab.push_row(lbl, [num_cell(yh), num_cell(res), num_cell(w_res), stud_cell, num_cell(qq), text_cell(ds_label.clone())]);
             flat_idx += 1;
         }
     }
     if partial {
-        let ds_names = dataset_display_names(fit);
         let omitted: Vec<String> = fit
             .datasets
             .iter()
             .filter(|ds| !ds.is_converged_or_ambiguous())
-            .map(|ds| ds_names.get(&ds.data_set_index).cloned().unwrap_or_else(|| ds.label.clone()))
+            .map(|ds| ds_names.get(&ds.data_set_index).cloned().unwrap_or_else(|| format!("DS{}", ds.data_set_index + 1)))
             .collect();
         if !omitted.is_empty() {
             tab.push_footnote(format!("Unconverged dataset(s) omitted from residuals and Q-Q quantiles: {}.", omitted.join(", ")));
@@ -674,7 +712,7 @@ pub(super) fn append_nonlinear_covariance_tab(result: &mut ResultSheet, fit: &No
     }
     let ds_names = dataset_display_names(fit);
     let partial = fit.has_partial_independent_convergence();
-    let keep_indices: Vec<usize> = fit
+    let (keep_indices, labels): (Vec<usize>, Vec<String>) = fit
         .parameters
         .iter()
         .enumerate()
@@ -684,18 +722,11 @@ pub(super) fn append_nonlinear_covariance_tab(result: &mut ResultSheet, fit: &No
                     .and_then(|idx| fit.datasets.iter().find(|d| d.data_set_index == idx))
                     .is_none_or(FittedDatasetResult::is_converged_or_ambiguous)
         })
-        .map(|(idx, _)| idx)
-        .collect();
+        .map(|(idx, p)| (idx, parameter_display_label(fit, &ds_names, &p.name, p.dataset_index)))
+        .unzip();
     if keep_indices.is_empty() {
         return;
     }
-    let labels: Vec<String> = keep_indices
-        .iter()
-        .map(|&idx| {
-            let p = &fit.parameters[idx];
-            parameter_display_label(fit, &ds_names, &p.name, p.dataset_index)
-        })
-        .collect();
     let mut tab = TabBuilder::new("nonlinear_covariance", "Covariance Matrix", ResultTabKind::CovarianceMatrix)
         .headers(labels.iter().map(String::as_str))
         .footnote(format!("Numerical rank: {}/{}", fit.covariance.numerical_rank, keep_indices.len()));
@@ -717,7 +748,7 @@ pub(super) fn append_nonlinear_outliers_tab(result: &mut ResultSheet, fit: &Nonl
     let q_label = format_percent_label(rout.q_threshold_percent);
     let mut tab = TabBuilder::new("nonlinear_outliers", "Outliers", ResultTabKind::Diagnostics)
         .headers(["Dataset", "Row", "X", "Y", "Weighted Residual", "Status"])
-        .footnote(format!("ROUT outlier detection (Q = {q_label}%, RSDR = {:.4}, df = {}).", rout.rsdr, rout.df));
+        .footnote(format!("ROUT outlier detection (Q = {q_label}%, RSDR = {}, df = {}).", format_adaptive_scalar(rout.rsdr, 6), rout.df));
 
     let mut per_ds_counts: HashMap<usize, usize> = HashMap::new();
     let mut count = 0_usize;
@@ -801,7 +832,7 @@ pub(super) fn append_cleaned_data_tab_and_analyzable_sheet(result: &mut ResultSh
                     }
                 }
             }
-            let n_rows = xy.x_cells.len();
+            let n_rows = xy.row_count();
             for r in 0..n_rows {
                 let mut row_cells = Vec::with_capacity(headers.len());
                 let x_cell = xy.x_summary_at(r).ok().flatten().map_or(ResultCell::Empty, num_cell);
@@ -826,7 +857,7 @@ pub(super) fn append_cleaned_data_tab_and_analyzable_sheet(result: &mut ResultSh
                     }
                 }
             }
-            let n_rows = g.row_titles.len();
+            let n_rows = g.row_count();
             for r in 0..n_rows {
                 let mut row_cells = Vec::with_capacity(headers.len());
                 for ds in &g.data_sets {
@@ -864,7 +895,7 @@ pub(super) fn append_cleaned_data_tab_and_analyzable_sheet(result: &mut ResultSh
         _ => {}
     }
 
-    let mut tab = TabBuilder::new("cleaned_data", "Cleaned data", ResultTabKind::MainSummary)
+    let mut tab = TabBuilder::new("cleaned_data", "Cleaned Data", ResultTabKind::MainSummary)
         .headers(headers.iter().map(String::as_str))
         .footnote(format!("{} ROUT outlier cell(s) excluded from cleaned data table.", outlier_cells.len()));
     for (lbl, row_cells) in rows {
@@ -882,7 +913,7 @@ pub(super) fn append_nonlinear_interpolated_tab(result: &mut ResultSheet, fit: &
         result,
         fit,
         "nonlinear_interpolated",
-        "Interpolated unknowns",
+        "Interpolated Unknowns",
         inverse()
             .filter(|(item, _)| item.replicate_subcolumn.is_none() && item.replicate_mean_count.is_none())
             .chain(fit.interpolated_y.iter().map(|item| (item, "Y from X"))),
@@ -930,12 +961,9 @@ pub(super) fn append_nonlinear_interpolated_tab(result: &mut ResultSheet, fit: &
             if let Some(ds) = xy.data_sets.first_mut() {
                 ds.title = "Input Y".to_owned();
             }
+            let ds_names = dataset_display_names(fit);
             for (r, item) in dual_rows.iter().enumerate() {
-                let lbl = fit
-                    .datasets
-                    .iter()
-                    .find(|d| d.data_set_index == item.data_set_index)
-                    .map_or_else(|| format!("DS{}", item.data_set_index + 1), |d| d.label.clone());
+                let lbl = ds_names.get(&item.data_set_index).cloned().unwrap_or_else(|| format!("DS{}", item.data_set_index + 1));
                 let source = if let Some(subcol) = item.replicate_subcolumn {
                     format!("row {}, replicate {}", item.row + 1, subcol + 1)
                 } else if let Some(count) = item.replicate_mean_count {
@@ -975,7 +1003,12 @@ pub(super) fn append_nonlinear_interpolated_tab(result: &mut ResultSheet, fit: &
                 }
             }
             let sheet_id = bounded_suffixed_str(result.id.as_str(), "_interpolated", curvebook_doc::error::MAX_SHEET_ID_BYTES);
-            if let Ok(ds_sheet) = DataSheet::new(sheet_id, "Interpolated Unknowns", TableArchetype::Xy(xy)) {
+            if let Ok(mut ds_sheet) = DataSheet::new(sheet_id, "Interpolated Unknowns", TableArchetype::Xy(xy)) {
+                ds_sheet.floating_notes.push(FloatingNote::new(
+                    "interp-interval-note",
+                    RectPt::new(12.0, 12.0, 280.0, 72.0),
+                    "X upper/lower limits carry the mean-response inverse confidence interval (curve uncertainty only). See the 'Calibration / Prediction Interval' column on the Interpolated Mean X / Replicates tabs for intervals that include unknown-observation scatter.",
+                ));
                 result.analyzable_data = Some(ds_sheet);
             }
         }
@@ -1000,19 +1033,16 @@ pub(super) fn append_interpolated_tab<'a>(
     let mut has_rows = false;
     let mut has_robust_ci_suppression = false;
 
+    let ds_names = dataset_display_names(fit);
     for (item, direction) in rows {
         has_rows = true;
-        let lbl = fit
-            .datasets
-            .iter()
-            .find(|d| d.data_set_index == item.data_set_index)
-            .map_or_else(|| format!("DS{}", item.data_set_index + 1), |d| d.label.clone());
+        let lbl = ds_names.get(&item.data_set_index).cloned().unwrap_or_else(|| format!("DS{}", item.data_set_index + 1));
         let source = if let Some(subcol) = item.replicate_subcolumn {
             format!("row {}, replicate {}", item.row + 1, subcol + 1)
         } else if let Some(count) = item.replicate_mean_count {
             format!("row {}, mean of {count}", item.row + 1)
         } else {
-            format!("{direction}={:.4}", item.input_value)
+            format!("{direction}={}", format_adaptive_scalar(item.input_value, 6))
         };
         let ds_entry = fit.datasets.iter().find(|d| d.data_set_index == item.data_set_index);
         let ds_converged = ds_entry.map_or(fit.status.is_converged_or_ambiguous(), FittedDatasetResult::is_converged_or_ambiguous);

@@ -1,0 +1,1505 @@
+//! Deterministic data-only `.pzfx` XML exporter, shared preflight summary, tracked §6.3
+//! corpus feature-coverage table, and data-layer fidelity comparison helper (§4.2, §4.3, §6.3).
+//!
+//! Scope:
+//! - Always exports data tables, info sheets, notes, sheet order & active selection, exclusions,
+//!   display decimals, subcolumn titles, and table/note colour tags.
+//! - Never silently drops non-tabular content: [`preflight_pzfx_export`] computes a pure grouped
+//!   summary shared verbatim with [`export_pzfx_bytes`].
+//! - Byte-identical output via [`XmlWriter`] with `PrismXMLVersion="5.00"`, fixed `<Created>`
+//!   derived solely from CurveBook's crate version (no timestamps, user/host paths, or external
+//!   creator notices), and unanimous corpus element ordering:
+//!   `Created -> InfoSequence -> Info* -> TableSequence -> (Table | HugeTable | Table1024)+`.
+//! - Every emitted feature checked against [`PZFX_FEATURE_CORPUS_COVERAGE`] (`k >= 3` corpus files
+//!   across `>= 2` distinct sources); any `InsufficientCoverage` feature emits a runtime
+//!   [`PzfxExportWarningKind::InsufficientCorpusCoverage`] warning in [`PzfxExportReport::warnings`].
+
+#[cfg(test)]
+use std::collections::BTreeMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
+
+use curvebook_doc::{
+    Cell, CellValue, ConstantValue, DataSetColumn, DataSheet, FloatingNote, InfoSheet, MAX_DISPLAY_DECIMALS, ProjectDocument, SheetId, SubcolumnMode,
+    TableArchetype, TableFormatMetadata, VariableRole, XColumnMode, XTimeDisplayFormat,
+};
+
+use super::richtext::{
+    color_to_pzfx_floating_note_name, color_to_pzfx_highlighted, write_pzfx_floating_note_body, write_pzfx_markup_element,
+    write_pzfx_markup_element_with_breaks,
+};
+use curvebook_format_core::{archive::validate_project_document, error::FormatError, export_preflight as preflight_core, xml::XmlWriter};
+
+pub use super::export_preflight::preflight_pzfx_export;
+
+/// Bare `.pzfx` root XML element name observed in the corpus (`AGENTS.md` §1, decided 2026-11-26).
+///
+/// Stored without a leading `<` and passed directly to [`XmlWriter::start_element`]. Importer and
+/// tests reference this constant rather than re-spelling it.
+pub const PZFX_ROOT_ELEMENT: &str = "GraphPadPrismFile";
+
+/// Target `.pzfx` XML dialect version observed across all corpus XML files.
+const PZFX_XML_VERSION: &str = "5.00";
+
+/// Deterministic `<Created>` body derived solely from the CurveBook crate version, plus the marker that
+/// tells the importer this file does not use the subcolumn layout of releases up to 0.3.0.
+const CURVEBOOK_CREATED_LABEL: &str = concat!("CurveBook ", env!("CARGO_PKG_VERSION"), " (layout 2)");
+
+/// Whether a `<Created>` body was written by a CurveBook release that stored `upper-lower-limits` as
+/// `[Center, Lower, Upper]` and flattened `<SubColumnTitles OwnSet="1">` to one title per `<Subcolumn>`.
+pub(crate) fn is_legacy_curvebook_created_label(label: &str) -> bool {
+    is_curvebook_created_label(label) && !label.contains("(layout ")
+}
+
+/// Whether a `<Created>` body was written by any CurveBook release.
+pub(crate) fn is_curvebook_created_label(label: &str) -> bool {
+    label.trim().starts_with("CurveBook ")
+}
+
+/// Default column width attribute emitted on `<XColumn>`, `<YColumn>`, and `<RowTitlesColumn>`.
+const DEFAULT_COLUMN_WIDTH: &str = "81";
+
+/// Maximum Y column count written as `<Table>` before promoting to `<HugeTable>`.
+const REGULAR_TABLE_MAX_Y_COLS: usize = 104;
+
+/// Maximum subcolumn count per Y column written as `<Table>` before promoting to `<HugeTable>`.
+const REGULAR_TABLE_MAX_SUBCOLS: usize = 52;
+
+/// Maximum Y column count written as `<HugeTable>` before promoting to `<Table1024>`.
+const HUGE_TABLE_MAX_Y_COLS: usize = 256;
+
+// ---------------------------------------------------------------------------
+// §6.3 Tracked Static Corpus Feature-Coverage Table
+// ---------------------------------------------------------------------------
+
+/// Corpus coverage status for a single `.pzfx` structural feature against the §6.3 gate
+/// (`k >= 3` corpus files across `>= 2` distinct sources).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PzfxFeatureCoverageStatus {
+    /// Observed in at least 3 distinct corpus files across at least 2 distinct source records.
+    Conformant,
+    /// Observed in fewer than 3 corpus files or fewer than 2 sources; still emitted when needed
+    /// for lossless values, accompanied by a runtime [`PzfxExportWarningKind::InsufficientCorpusCoverage`] warning.
+    InsufficientCoverage,
+}
+
+/// Single row of [`PZFX_FEATURE_CORPUS_COVERAGE`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PzfxFeatureCoverageRow {
+    /// Structural feature key matching `pzfx-dialect-profile.json` (`elem:...`, `attr:...`, `table_type:...`, `y_format:...`, `x_format:...`).
+    pub feature: &'static str,
+    /// Declared §6.3 conformance coverage status.
+    pub status: PzfxFeatureCoverageStatus,
+    /// Observed corpus file count when seeded (structural count only).
+    pub corpus_files: usize,
+    /// Observed corpus distinct source count when seeded (structural count only).
+    pub corpus_sources: usize,
+}
+
+/// Tracked, neutral static feature-coverage table seeded from the `.pzfx` corpus dialect profile
+/// (`2,178` direct XML files across `433` sources; §6.3 threshold `k >= 3` files across `>= 2` sources).
+pub const PZFX_FEATURE_CORPUS_COVERAGE: &[PzfxFeatureCoverageRow] = &[
+    // Root & sequences
+    PzfxFeatureCoverageRow {
+        feature: "attr:<Root>@PrismXMLVersion",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 2178,
+        corpus_sources: 433,
+    },
+    PzfxFeatureCoverageRow { feature: "elem:<Root>/Created", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 2178, corpus_sources: 433 },
+    PzfxFeatureCoverageRow {
+        feature: "elem:<Root>/InfoSequence",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 2178,
+        corpus_sources: 433,
+    },
+    PzfxFeatureCoverageRow { feature: "elem:<Root>/Info", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 2004, corpus_sources: 412 },
+    PzfxFeatureCoverageRow {
+        feature: "elem:<Root>/TableSequence",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 2178,
+        corpus_sources: 433,
+    },
+    PzfxFeatureCoverageRow { feature: "elem:<Root>/Table", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 2170, corpus_sources: 433 },
+    PzfxFeatureCoverageRow { feature: "elem:<Root>/HugeTable", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 28, corpus_sources: 15 },
+    PzfxFeatureCoverageRow { feature: "elem:<Root>/Table1024", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 8, corpus_sources: 6 },
+    PzfxFeatureCoverageRow {
+        feature: "elem:InfoSequence/Ref",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 2010,
+        corpus_sources: 414,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "elem:TableSequence/Ref",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 2178,
+        corpus_sources: 433,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "attr:InfoSequence@Selected",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 30,
+        corpus_sources: 9,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "attr:TableSequence@Selected",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 478,
+        corpus_sources: 182,
+    },
+    PzfxFeatureCoverageRow { feature: "attr:Ref@ID", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 2178, corpus_sources: 433 },
+    PzfxFeatureCoverageRow { feature: "attr:Ref@Selected", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 2178, corpus_sources: 433 },
+    // Table archetypes
+    PzfxFeatureCoverageRow { feature: "table_type:XY", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 823, corpus_sources: 260 },
+    PzfxFeatureCoverageRow { feature: "table_type:OneWay", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 992, corpus_sources: 280 },
+    PzfxFeatureCoverageRow { feature: "table_type:TwoWay", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 756, corpus_sources: 234 },
+    PzfxFeatureCoverageRow { feature: "table_type:Contingency", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 20, corpus_sources: 13 },
+    PzfxFeatureCoverageRow { feature: "table_type:Survival", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 33, corpus_sources: 18 },
+    PzfxFeatureCoverageRow {
+        feature: "table_type:PartsOfWhole",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 26,
+        corpus_sources: 12,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "table_type:TwoWay|Ext=Nested",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 17,
+        corpus_sources: 8,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "table_type:OneWay|Ext=MultipleVariables",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 4,
+        corpus_sources: 3,
+    },
+    // Y formats
+    PzfxFeatureCoverageRow {
+        feature: "y_format:<missing>|Subcolumns=<missing>|Replicates=<missing>",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 1022,
+        corpus_sources: 289,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "y_format:replicates|Subcolumns=<missing>|Replicates=1",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 437,
+        corpus_sources: 173,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "y_format:replicates|Subcolumns=<missing>|Replicates=2",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 104,
+        corpus_sources: 52,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "y_format:replicates|Subcolumns=<missing>|Replicates=3",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 383,
+        corpus_sources: 131,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "y_format:replicates|Subcolumns=<missing>|Replicates=4",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 119,
+        corpus_sources: 72,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "y_format:replicates|Subcolumns=<missing>|Replicates=5",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 109,
+        corpus_sources: 65,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "y_format:replicates|Subcolumns=<missing>|Replicates=6",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 133,
+        corpus_sources: 75,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "y_format:SD|Subcolumns=<missing>|Replicates=<missing>",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 43,
+        corpus_sources: 17,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "y_format:SE|Subcolumns=<missing>|Replicates=<missing>",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 36,
+        corpus_sources: 15,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "y_format:SDN|Subcolumns=<missing>|Replicates=<missing>",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 80,
+        corpus_sources: 46,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "y_format:SEN|Subcolumns=<missing>|Replicates=<missing>",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 16,
+        corpus_sources: 12,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "y_format:upper-lower-limits|Subcolumns=<missing>|Replicates=<missing>",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 12,
+        corpus_sources: 7,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "y_format:low-high|Subcolumns=<missing>|Replicates=<missing>",
+        status: PzfxFeatureCoverageStatus::InsufficientCoverage,
+        corpus_files: 2,
+        corpus_sources: 2,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "y_format:CV|Subcolumns=<missing>|Replicates=<missing>",
+        status: PzfxFeatureCoverageStatus::InsufficientCoverage,
+        corpus_files: 2,
+        corpus_sources: 2,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "y_format:CVN|Subcolumns=<missing>|Replicates=<missing>",
+        status: PzfxFeatureCoverageStatus::InsufficientCoverage,
+        corpus_files: 0,
+        corpus_sources: 0,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "y_format:median-iqr|Subcolumns=<missing>|Replicates=<missing>",
+        status: PzfxFeatureCoverageStatus::InsufficientCoverage,
+        corpus_files: 0,
+        corpus_sources: 0,
+    },
+    // Table attributes & children
+    PzfxFeatureCoverageRow { feature: "attr:Table@EVFormat", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 2166, corpus_sources: 430 },
+    PzfxFeatureCoverageRow {
+        feature: "attr:Table@ExtTableType",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 21,
+        corpus_sources: 11,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "attr:Table@Highlighted",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 100,
+        corpus_sources: 30,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "attr:HugeTable@Highlighted",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 4,
+        corpus_sources: 2,
+    },
+    PzfxFeatureCoverageRow { feature: "elem:Table/Info", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 12, corpus_sources: 10 },
+    PzfxFeatureCoverageRow {
+        feature: "elem:Table/FloatingNote",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 156,
+        corpus_sources: 86,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "elem:HugeTable/FloatingNote",
+        status: PzfxFeatureCoverageStatus::InsufficientCoverage,
+        corpus_files: 2,
+        corpus_sources: 2,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "elem:Table1024/FloatingNote",
+        status: PzfxFeatureCoverageStatus::InsufficientCoverage,
+        corpus_files: 2,
+        corpus_sources: 2,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "elem:Table/RowTitlesColumn",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 1181,
+        corpus_sources: 316,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "elem:HugeTable/RowTitlesColumn",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 14,
+        corpus_sources: 8,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "elem:Table1024/RowTitlesColumn",
+        status: PzfxFeatureCoverageStatus::InsufficientCoverage,
+        corpus_files: 1,
+        corpus_sources: 1,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "elem:Table/SubColumnTitles",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 97,
+        corpus_sources: 55,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "elem:HugeTable/SubColumnTitles",
+        status: PzfxFeatureCoverageStatus::InsufficientCoverage,
+        corpus_files: 1,
+        corpus_sources: 1,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "elem:Table1024/SubColumnTitles",
+        status: PzfxFeatureCoverageStatus::InsufficientCoverage,
+        corpus_files: 2,
+        corpus_sources: 2,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "attr:SubColumnTitles@OwnSet",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 98,
+        corpus_sources: 56,
+    },
+    PzfxFeatureCoverageRow { feature: "elem:Table/XColumn", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 842, corpus_sources: 267 },
+    PzfxFeatureCoverageRow { feature: "elem:HugeTable/XColumn", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 18, corpus_sources: 10 },
+    PzfxFeatureCoverageRow { feature: "elem:Table1024/XColumn", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 6, corpus_sources: 4 },
+    PzfxFeatureCoverageRow {
+        feature: "attr:XColumn@Decimals",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 849,
+        corpus_sources: 268,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "attr:XColumn@Subcolumns",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 849,
+        corpus_sources: 268,
+    },
+    PzfxFeatureCoverageRow { feature: "attr:XColumn@Width", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 849, corpus_sources: 268 },
+    PzfxFeatureCoverageRow {
+        feature: "attr:YColumn@Decimals",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 2178,
+        corpus_sources: 433,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "attr:YColumn@Subcolumns",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 2178,
+        corpus_sources: 433,
+    },
+    PzfxFeatureCoverageRow { feature: "attr:YColumn@Width", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 2178, corpus_sources: 433 },
+    PzfxFeatureCoverageRow {
+        feature: "attr:YColumn@MVType",
+        status: PzfxFeatureCoverageStatus::InsufficientCoverage,
+        corpus_files: 1,
+        corpus_sources: 1,
+    },
+    PzfxFeatureCoverageRow {
+        feature: "attr:Table@XEVFormat",
+        status: PzfxFeatureCoverageStatus::InsufficientCoverage,
+        corpus_files: 0,
+        corpus_sources: 0,
+    },
+    PzfxFeatureCoverageRow { feature: "attr:d@Excluded", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 240, corpus_sources: 118 },
+    // Rich text & floating-note formatting
+    PzfxFeatureCoverageRow { feature: "elem:Title/B", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 87, corpus_sources: 37 },
+    PzfxFeatureCoverageRow { feature: "elem:Title/I", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 129, corpus_sources: 28 },
+    PzfxFeatureCoverageRow { feature: "elem:Title/SUP", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 88, corpus_sources: 28 },
+    PzfxFeatureCoverageRow { feature: "elem:Title/SUB", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 44, corpus_sources: 29 },
+    PzfxFeatureCoverageRow { feature: "elem:d/B", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 8, corpus_sources: 8 },
+    PzfxFeatureCoverageRow { feature: "elem:d/I", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 25, corpus_sources: 16 },
+    PzfxFeatureCoverageRow { feature: "elem:d/SUP", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 16, corpus_sources: 11 },
+    PzfxFeatureCoverageRow { feature: "elem:d/SUB", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 7, corpus_sources: 6 },
+    PzfxFeatureCoverageRow {
+        feature: "elem:FloatingNote/Font",
+        status: PzfxFeatureCoverageStatus::Conformant,
+        corpus_files: 157,
+        corpus_sources: 86,
+    },
+    PzfxFeatureCoverageRow { feature: "elem:FloatingNote/B", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 96, corpus_sources: 63 },
+    PzfxFeatureCoverageRow { feature: "elem:FloatingNote/I", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 4, corpus_sources: 4 },
+    PzfxFeatureCoverageRow { feature: "elem:Font/BR", status: PzfxFeatureCoverageStatus::Conformant, corpus_files: 153, corpus_sources: 87 },
+];
+
+/// Look up a feature key in [`PZFX_FEATURE_CORPUS_COVERAGE`].
+#[must_use]
+pub fn lookup_pzfx_feature_coverage(feature: &str) -> Option<&'static PzfxFeatureCoverageRow> {
+    PZFX_FEATURE_CORPUS_COVERAGE.iter().find(|row| row.feature == feature)
+}
+
+// ---------------------------------------------------------------------------
+// §4.2 Shared Preflight & Export Report Types
+// ---------------------------------------------------------------------------
+
+/// Compatibility alias for [`preflight_core::ExportDroppedKind`].
+pub type PzfxDroppedKind = preflight_core::ExportDroppedKind;
+
+/// Compatibility alias for [`preflight_core::ExportDroppedGroup`].
+pub type PzfxDroppedGroup = preflight_core::ExportDroppedGroup;
+
+/// Compatibility alias for [`preflight_core::ExportPreflight`].
+pub type PzfxExportPreflight = preflight_core::ExportPreflight;
+
+/// Classification of a warning emitted by [`export_pzfx_bytes`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PzfxExportWarningKind {
+    /// Non-tabular project content or unrepresentable feature dropped or flattened (mirrors preflight).
+    DroppedContent,
+    /// Emitted `.pzfx` construct lacks sufficient corpus coverage (`< 3` files or `< 2` sources; §6.3).
+    InsufficientCorpusCoverage,
+}
+
+/// Structured non-fatal warning returned in [`PzfxExportReport::warnings`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PzfxExportWarning {
+    pub kind: PzfxExportWarningKind,
+    pub source: String,
+    pub message: String,
+}
+
+impl PzfxExportWarning {
+    #[must_use]
+    pub fn new(kind: PzfxExportWarningKind, source: impl Into<String>, message: impl Into<String>) -> Self {
+        Self { kind, source: source.into(), message: message.into() }
+    }
+}
+
+/// Complete output of [`export_pzfx_bytes`] (and [`export_pzfx_file`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PzfxExportReport {
+    /// Deterministic UTF-8 `.pzfx` XML payload.
+    pub bytes: Vec<u8>,
+    /// Shared preflight summary of dropped non-tabular content and unrepresentable features.
+    pub preflight: PzfxExportPreflight,
+    /// Structured warnings covering every dropped group and any emitted `InsufficientCoverage` feature.
+    pub warnings: Vec<PzfxExportWarning>,
+}
+
+// ---------------------------------------------------------------------------
+// §4.2 Deterministic Data-Only `.pzfx` Writer
+// ---------------------------------------------------------------------------
+
+/// Export `doc` to deterministic UTF-8 `.pzfx` XML bytes alongside its [`PzfxExportPreflight`]
+/// and structured [`PzfxExportWarning`] list.
+pub fn export_pzfx_bytes(doc: &ProjectDocument) -> Result<PzfxExportReport, FormatError> {
+    validate_project_document(doc)?;
+
+    let preflight = preflight_pzfx_export(doc);
+    let mut warnings: Vec<PzfxExportWarning> = preflight
+        .dropped
+        .iter()
+        .map(|group| PzfxExportWarning::new(PzfxExportWarningKind::DroppedContent, group.kind.label(), group.summary.clone()))
+        .collect();
+    let mut emitted_coverage_warnings: BTreeSet<(String, String)> = BTreeSet::new();
+
+    let (embedded_info_by_table, embedded_info_ids) = plan_per_table_embedded_infos(doc);
+    let (active_info_id, active_table_id, info_seq_selected, table_seq_selected) = resolve_export_selection(doc);
+
+    let mut w = XmlWriter::with_indent("  ")?;
+    w.write_xml_declaration()?;
+    w.start_element(PZFX_ROOT_ELEMENT, &[("PrismXMLVersion", PZFX_XML_VERSION)])?;
+
+    // 1. <Created> (fixed CurveBook version only; zero timestamps/user paths/external notices)
+    w.text_element("Created", &[], CURVEBOOK_CREATED_LABEL)?;
+
+    // 2. <InfoSequence>
+    let info_seq_attrs: &[(&str, &str)] = if info_seq_selected { &[("Selected", "1")] } else { &[] };
+    if doc.info_sheets.is_empty() {
+        w.empty_element("InfoSequence", info_seq_attrs)?;
+    } else {
+        w.start_element("InfoSequence", info_seq_attrs)?;
+        for info in &doc.info_sheets {
+            let is_sel = active_info_id.as_ref() == Some(&info.id);
+            if is_sel {
+                w.empty_element("Ref", &[("ID", info.id.as_str()), ("Selected", "1")])?;
+            } else {
+                w.empty_element("Ref", &[("ID", info.id.as_str())])?;
+            }
+        }
+        w.end_element_named("InfoSequence")?;
+    }
+
+    // 3. Top-level <Info>*
+    for info in &doc.info_sheets {
+        if !embedded_info_ids.contains(&info.id) {
+            write_info_element(&mut w, info)?;
+        }
+    }
+
+    // 4. <TableSequence>
+    let table_seq_attrs: &[(&str, &str)] = if table_seq_selected { &[("Selected", "1")] } else { &[] };
+    if doc.data_sheets.is_empty() {
+        w.empty_element("TableSequence", table_seq_attrs)?;
+    } else {
+        w.start_element("TableSequence", table_seq_attrs)?;
+        for ds in &doc.data_sheets {
+            let is_sel = active_table_id.as_ref() == Some(&ds.id);
+            if is_sel {
+                w.empty_element("Ref", &[("ID", ds.id.as_str()), ("Selected", "1")])?;
+            } else {
+                w.empty_element("Ref", &[("ID", ds.id.as_str())])?;
+            }
+        }
+        w.end_element_named("TableSequence")?;
+    }
+
+    // 5. (<Table> | <HugeTable> | <Table1024>)+
+    for ds in &doc.data_sheets {
+        let embedded_info = embedded_info_by_table.get(&ds.id).and_then(|info_id| doc.info_sheet(info_id));
+        write_table_element(&mut w, ds, embedded_info, &mut warnings, &mut emitted_coverage_warnings)?;
+    }
+
+    w.end_element_named(PZFX_ROOT_ELEMENT)?;
+    let bytes = w.finish_bytes()?;
+    Ok(PzfxExportReport { bytes, preflight, warnings })
+}
+
+/// Export `doc` to a `.pzfx` file at `path` via atomic write (`curvebook_platform::fs::write_atomic`).
+pub fn export_pzfx_file(path: &Path, doc: &ProjectDocument) -> Result<PzfxExportReport, FormatError> {
+    let report = export_pzfx_bytes(doc)?;
+    curvebook_format_core::archive::write_atomic_creating_parents(path, &report.bytes)?;
+    Ok(report)
+}
+
+pub(crate) fn plan_per_table_embedded_infos(doc: &ProjectDocument) -> (HashMap<SheetId, SheetId>, HashSet<SheetId>) {
+    let mut embedded_by_table = HashMap::new();
+    let mut embedded_infos = HashSet::new();
+    if doc.info_sheets.len() <= 1 {
+        return (embedded_by_table, embedded_infos);
+    }
+
+    let primary_id = doc.info_sheets.first().map(|s| &s.id);
+    let mut table_refs_per_info: HashMap<&SheetId, Vec<&DataSheet>> = HashMap::new();
+    for ds in &doc.data_sheets {
+        if let Some(info_id) = &ds.info_sheet_id {
+            table_refs_per_info.entry(info_id).or_default().push(ds);
+        }
+    }
+
+    for info in &doc.info_sheets {
+        if primary_id == Some(&info.id) {
+            continue;
+        }
+        if let Some(owners) = table_refs_per_info.get(&info.id)
+            && owners.len() == 1
+            && let Some(owner_ds) = owners.first()
+        {
+            let (_, _, tag_name) = table_element_dimensions(&owner_ds.archetype);
+            if tag_name == "Table" && !embedded_by_table.contains_key(&owner_ds.id) {
+                embedded_by_table.insert(owner_ds.id.clone(), info.id.clone());
+                embedded_infos.insert(info.id.clone());
+            }
+        }
+    }
+    (embedded_by_table, embedded_infos)
+}
+
+fn resolve_export_selection(doc: &ProjectDocument) -> (Option<SheetId>, Option<SheetId>, bool, bool) {
+    let active_is_info = doc.active_sheet_id.as_ref().is_some_and(|id| doc.info_sheet(id).is_some());
+    let active_is_data = doc.active_sheet_id.as_ref().is_some_and(|id| doc.data_sheet(id).is_some());
+
+    let selected_info = if active_is_info { doc.active_sheet_id.clone() } else { doc.info_sheets.first().map(|s| s.id.clone()) };
+    let selected_table = if active_is_data { doc.active_sheet_id.clone() } else { doc.data_sheets.first().map(|s| s.id.clone()) };
+    let info_seq_selected = active_is_info;
+    let table_seq_selected = active_is_data || (!active_is_info && !doc.data_sheets.is_empty());
+    (selected_info, selected_table, info_seq_selected, table_seq_selected)
+}
+
+fn write_info_element(w: &mut XmlWriter, info: &InfoSheet) -> Result<(), FormatError> {
+    w.start_element("Info", &[("ID", info.id.as_str())])?;
+    write_pzfx_markup_element(w, "Title", &[], &info.title)?;
+    if info.notes_markdown.is_empty() {
+        w.empty_element("Notes", &[])?;
+    } else {
+        write_pzfx_markup_element_with_breaks(w, "Notes", &[], &info.notes_markdown)?;
+    }
+    for constant in &info.constants {
+        w.start_element("Constant", &[])?;
+        w.text_element("Name", &[], &constant.name)?;
+        match &constant.value {
+            ConstantValue::Empty => w.empty_element("Value", &[])?,
+            ConstantValue::Number(v) => w.text_element("Value", &[], &format_pzfx_f64(*v))?,
+            ConstantValue::Date(s) => w.text_element("Value", &[], s)?,
+            ConstantValue::Text(s) => write_pzfx_markup_element(w, "Value", &[], s)?,
+        }
+        w.end_element_named("Constant")?;
+    }
+    w.end_element_named("Info")
+}
+
+pub(crate) fn table_element_dimensions(arch: &TableArchetype) -> (usize, usize, &'static str) {
+    let (y_cols, max_subs) = match arch {
+        TableArchetype::Xy(t) => (t.data_sets.len(), t.y_subcolumn_mode.subcolumn_count()),
+        TableArchetype::Column(t) => (t.data_sets.len(), t.subcolumn_mode.subcolumn_count()),
+        TableArchetype::Grouped(t) => (t.data_sets.len(), t.subcolumn_mode.subcolumn_count()),
+        TableArchetype::Contingency(t) => (t.data_sets.len(), 1),
+        TableArchetype::Survival(t) => (t.cohorts.len(), 1),
+        TableArchetype::PartsOfWhole(t) => (t.data_sets.len(), 1),
+        TableArchetype::MultipleVariables(t) => (t.variables.len(), 1),
+        TableArchetype::Nested(t) => {
+            (t.groups.len(), t.groups.iter().map(curvebook_doc::NestedGroupColumn::biological_unit_count).max().unwrap_or(1))
+        }
+    };
+    let tag = if y_cols > HUGE_TABLE_MAX_Y_COLS {
+        "Table1024"
+    } else if y_cols > REGULAR_TABLE_MAX_Y_COLS || max_subs > REGULAR_TABLE_MAX_SUBCOLS {
+        "HugeTable"
+    } else {
+        "Table"
+    };
+    (y_cols, max_subs, tag)
+}
+
+fn record_feature_coverage(table_id: &str, feature: &str, warnings: &mut Vec<PzfxExportWarning>, emitted: &mut BTreeSet<(String, String)>) {
+    let needs_warn = match lookup_pzfx_feature_coverage(feature) {
+        Some(row) => row.status == PzfxFeatureCoverageStatus::InsufficientCoverage,
+        None => true,
+    };
+    if needs_warn && emitted.insert((table_id.to_owned(), feature.to_owned())) {
+        let detail = match lookup_pzfx_feature_coverage(feature) {
+            Some(row) => format!(
+                "feature `{feature}` has insufficient corpus coverage ({} file(s) across {} source(s); §6.3 requires >= 3 files across >= 2 sources)",
+                row.corpus_files, row.corpus_sources
+            ),
+            None => format!("feature `{feature}` was not observed with sufficient corpus coverage (>= 3 files across >= 2 sources)"),
+        };
+        warnings.push(PzfxExportWarning::new(PzfxExportWarningKind::InsufficientCorpusCoverage, table_id, detail));
+    }
+}
+
+struct TableHeaderAttrs {
+    table_type: &'static str,
+    ext_table_type: Option<&'static str>,
+    x_format: &'static str,
+    x_ev_format: Option<&'static str>,
+    y_format: Option<&'static str>,
+    replicates: Option<String>,
+}
+
+fn resolve_table_header_attrs(
+    arch: &TableArchetype,
+    format_metadata: Option<&curvebook_doc::TableFormatMetadata>,
+    table_id: &str,
+    warnings: &mut Vec<PzfxExportWarning>,
+    emitted: &mut BTreeSet<(String, String)>,
+) -> TableHeaderAttrs {
+    match arch {
+        TableArchetype::Xy(xy) => {
+            let (x_format, x_ev_format) = resolve_xy_x_format_attrs(&xy.x_mode, format_metadata, table_id, warnings, emitted);
+            let (y_format, replicates) = resolve_y_format_attrs(xy.y_subcolumn_mode, table_id, warnings, emitted);
+            TableHeaderAttrs { table_type: "XY", ext_table_type: None, x_format, x_ev_format, y_format, replicates }
+        }
+        TableArchetype::Column(col) => {
+            let (y_format, replicates) = resolve_y_format_attrs(col.subcolumn_mode, table_id, warnings, emitted);
+            TableHeaderAttrs { table_type: "OneWay", ext_table_type: None, x_format: "none", x_ev_format: None, y_format, replicates }
+        }
+        TableArchetype::Grouped(grp) => {
+            let (y_format, replicates) = resolve_y_format_attrs(grp.subcolumn_mode, table_id, warnings, emitted);
+            TableHeaderAttrs { table_type: "TwoWay", ext_table_type: None, x_format: "none", x_ev_format: None, y_format, replicates }
+        }
+        TableArchetype::Contingency(_) => TableHeaderAttrs {
+            table_type: "Contingency",
+            ext_table_type: None,
+            x_format: "none",
+            x_ev_format: None,
+            y_format: None,
+            replicates: None,
+        },
+        TableArchetype::Survival(_) => TableHeaderAttrs {
+            table_type: "Survival",
+            ext_table_type: None,
+            x_format: "numbers",
+            x_ev_format: None,
+            y_format: None,
+            replicates: None,
+        },
+        TableArchetype::PartsOfWhole(_) => TableHeaderAttrs {
+            table_type: "PartsOfWhole",
+            ext_table_type: None,
+            x_format: "none",
+            x_ev_format: None,
+            y_format: None,
+            replicates: None,
+        },
+        TableArchetype::MultipleVariables(_) => TableHeaderAttrs {
+            table_type: "OneWay",
+            ext_table_type: Some("MultipleVariables"),
+            x_format: "none",
+            x_ev_format: None,
+            y_format: None,
+            replicates: None,
+        },
+        TableArchetype::Nested(nested) => {
+            let max_units = nested.groups.iter().map(curvebook_doc::NestedGroupColumn::biological_unit_count).max().unwrap_or(1);
+            TableHeaderAttrs {
+                table_type: "TwoWay",
+                ext_table_type: Some("Nested"),
+                x_format: "none",
+                x_ev_format: None,
+                y_format: Some("replicates"),
+                replicates: Some(max_units.to_string()),
+            }
+        }
+    }
+}
+
+fn resolve_xy_x_format_attrs(
+    x_mode: &XColumnMode,
+    format_metadata: Option<&curvebook_doc::TableFormatMetadata>,
+    table_id: &str,
+    warnings: &mut Vec<PzfxExportWarning>,
+    emitted: &mut BTreeSet<(String, String)>,
+) -> (&'static str, Option<&'static str>) {
+    match x_mode {
+        XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single } | XColumnMode::GeneratedSequence { .. } => ("numbers", None),
+        XColumnMode::DateOrElapsedTime { .. } => {
+            let hint = format_metadata.and_then(|fm| fm.x_time_display.as_ref()).and_then(|td| td.format_hint.as_deref()).map(str::trim);
+            let has_second_col = format_metadata.is_some_and(|fm| fm.x_error_cells.iter().any(|c| !c.is_empty()));
+            if has_second_col || hint.is_some_and(|h| h.eq_ignore_ascii_case("startenddate") || h.eq_ignore_ascii_case("start-end-date")) {
+                record_feature_coverage(table_id, "x_format:startenddate", warnings, emitted);
+                ("startenddate", None)
+            } else if hint.is_some_and(|h| h.eq_ignore_ascii_case("date") || h.eq_ignore_ascii_case("dates")) {
+                record_feature_coverage(table_id, "x_format:date", warnings, emitted);
+                ("date", None)
+            } else {
+                record_feature_coverage(table_id, "x_format:time", warnings, emitted);
+                ("time", None)
+            }
+        }
+        XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSd } => {
+            record_feature_coverage(table_id, "x_format:error", warnings, emitted);
+            ("error", None)
+        }
+        XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::RawReplicates(_) } => {
+            record_feature_coverage(table_id, "x_format:replicates", warnings, emitted);
+            ("replicates", None)
+        }
+        XColumnMode::Numbers { subcolumn_mode } => {
+            let ev = summary_mode_wire_name(*subcolumn_mode);
+            record_feature_coverage(table_id, "attr:Table@XEVFormat", warnings, emitted);
+            ("error", Some(ev))
+        }
+    }
+}
+
+fn summary_mode_wire_name(mode: SubcolumnMode) -> &'static str {
+    match mode {
+        SubcolumnMode::MeanSd => "SD",
+        SubcolumnMode::MeanSem => "SE",
+        SubcolumnMode::MeanSdN => "SDN",
+        SubcolumnMode::MeanSemN => "SEN",
+        SubcolumnMode::MeanCvN => "CVN",
+        SubcolumnMode::MeanLowHigh => "low-high",
+        SubcolumnMode::UpperLowerLimits => "upper-lower-limits",
+        SubcolumnMode::MedianIqr => "median-iqr",
+        SubcolumnMode::Single | SubcolumnMode::RawReplicates(_) => "replicates",
+    }
+}
+
+fn resolve_y_format_attrs(
+    mode: SubcolumnMode,
+    table_id: &str,
+    warnings: &mut Vec<PzfxExportWarning>,
+    emitted: &mut BTreeSet<(String, String)>,
+) -> (Option<&'static str>, Option<String>) {
+    match mode {
+        SubcolumnMode::Single => (None, None),
+        SubcolumnMode::RawReplicates(n) => {
+            let feat = format!("y_format:replicates|Subcolumns=<missing>|Replicates={n}");
+            record_feature_coverage(table_id, &feat, warnings, emitted);
+            (Some("replicates"), Some(n.to_string()))
+        }
+        SubcolumnMode::MeanSd => {
+            record_feature_coverage(table_id, "y_format:SD|Subcolumns=<missing>|Replicates=<missing>", warnings, emitted);
+            (Some("SD"), None)
+        }
+        SubcolumnMode::MeanSem => {
+            record_feature_coverage(table_id, "y_format:SE|Subcolumns=<missing>|Replicates=<missing>", warnings, emitted);
+            (Some("SE"), None)
+        }
+        SubcolumnMode::MeanSdN => {
+            record_feature_coverage(table_id, "y_format:SDN|Subcolumns=<missing>|Replicates=<missing>", warnings, emitted);
+            (Some("SDN"), None)
+        }
+        SubcolumnMode::MeanSemN => {
+            record_feature_coverage(table_id, "y_format:SEN|Subcolumns=<missing>|Replicates=<missing>", warnings, emitted);
+            (Some("SEN"), None)
+        }
+        SubcolumnMode::MeanCvN => {
+            record_feature_coverage(table_id, "y_format:CVN|Subcolumns=<missing>|Replicates=<missing>", warnings, emitted);
+            (Some("CVN"), None)
+        }
+        SubcolumnMode::MeanLowHigh => {
+            record_feature_coverage(table_id, "y_format:low-high|Subcolumns=<missing>|Replicates=<missing>", warnings, emitted);
+            (Some("low-high"), None)
+        }
+        SubcolumnMode::UpperLowerLimits => {
+            record_feature_coverage(table_id, "y_format:upper-lower-limits|Subcolumns=<missing>|Replicates=<missing>", warnings, emitted);
+            (Some("upper-lower-limits"), None)
+        }
+        SubcolumnMode::MedianIqr => {
+            record_feature_coverage(table_id, "y_format:median-iqr|Subcolumns=<missing>|Replicates=<missing>", warnings, emitted);
+            (Some("median-iqr"), None)
+        }
+    }
+}
+
+fn write_table_element(
+    w: &mut XmlWriter,
+    ds: &DataSheet,
+    embedded_info: Option<&InfoSheet>,
+    warnings: &mut Vec<PzfxExportWarning>,
+    emitted: &mut BTreeSet<(String, String)>,
+) -> Result<(), FormatError> {
+    let (_, _, tag_name) = table_element_dimensions(&ds.archetype);
+    let header = resolve_table_header_attrs(&ds.archetype, ds.format_metadata.as_ref(), ds.id.as_str(), warnings, emitted);
+
+    let mut attrs: Vec<(&str, &str)> = Vec::with_capacity(8);
+    attrs.push(("ID", ds.id.as_str()));
+    attrs.push(("XFormat", header.x_format));
+    if let Some(x_ev) = header.x_ev_format {
+        attrs.push(("XEVFormat", x_ev));
+    }
+    if let Some(y_fmt) = header.y_format {
+        attrs.push(("YFormat", y_fmt));
+    }
+    if let Some(ref reps) = header.replicates {
+        attrs.push(("Replicates", reps.as_str()));
+    }
+    attrs.push(("TableType", header.table_type));
+    if let Some(ext) = header.ext_table_type {
+        attrs.push(("ExtTableType", ext));
+    }
+    let ev_format = if table_has_active_asterisk_text(ds) { "WorkingWithExcluded" } else { "AsteriskAfterNumber" };
+    attrs.push(("EVFormat", ev_format));
+    if let Some(color) = ds.color_tag
+        && tag_name != "Table1024"
+    {
+        let (hl_idx, _) = color_to_pzfx_highlighted(color);
+        attrs.push(("Highlighted", hl_idx));
+    }
+
+    w.start_element(tag_name, &attrs)?;
+
+    // Unanimous corpus child order inside <Table>/<HugeTable>/<Table1024>:
+    // Title -> Info? -> FloatingNote* -> RowTitlesColumn? -> SubColumnTitles? -> XColumn? -> YColumn+
+    write_pzfx_markup_element(w, "Title", &[], &ds.title)?;
+
+    if let Some(info) = embedded_info {
+        write_info_element(w, info)?;
+    }
+
+    if !ds.floating_notes.is_empty() {
+        let feat = format!("elem:{tag_name}/FloatingNote");
+        record_feature_coverage(ds.id.as_str(), &feat, warnings, emitted);
+        for note in &ds.floating_notes {
+            write_floating_note_element(w, note)?;
+        }
+    }
+
+    write_row_titles_if_present(w, ds, tag_name, warnings, emitted)?;
+    write_subcolumn_titles_if_present(w, ds, tag_name, warnings, emitted)?;
+    write_x_column_if_present(w, &ds.archetype, ds.format_metadata.as_ref())?;
+    write_y_columns(w, ds, warnings, emitted)?;
+
+    w.end_element_named(tag_name)
+}
+
+fn write_floating_note_element(w: &mut XmlWriter, note: &FloatingNote) -> Result<(), FormatError> {
+    let color_name = color_to_pzfx_floating_note_name(note.fill_color);
+    let left = format!("{}", note.bounds_pt.x.round() as i64);
+    let top = format!("{}", note.bounds_pt.y.round() as i64);
+    let width = format!("{}", note.bounds_pt.width.round().max(0.0) as i64);
+    let height = format!("{}", note.bounds_pt.height.round().max(0.0) as i64);
+    w.start_element(
+        "FloatingNote",
+        &[("ID", note.id.as_str()), ("Color", color_name), ("Left", &left), ("Top", &top), ("Width", &width), ("Height", &height)],
+    )?;
+    write_pzfx_floating_note_body(w, &note.body_markdown)?;
+    w.end_element_named("FloatingNote")
+}
+
+fn write_row_titles_if_present(
+    w: &mut XmlWriter,
+    ds: &DataSheet,
+    tag_name: &str,
+    warnings: &mut Vec<PzfxExportWarning>,
+    emitted: &mut BTreeSet<(String, String)>,
+) -> Result<(), FormatError> {
+    let titles: &[String] = match &ds.archetype {
+        TableArchetype::Xy(t) => &t.row_titles,
+        TableArchetype::Column(t) => &t.row_titles,
+        TableArchetype::Grouped(t) => &t.row_titles,
+        TableArchetype::Contingency(t) => &t.row_titles,
+        TableArchetype::Survival(t) => &t.row_titles,
+        TableArchetype::PartsOfWhole(t) => &t.slice_labels,
+        TableArchetype::MultipleVariables(t) => &t.row_titles,
+        TableArchetype::Nested(t) => &t.row_titles,
+    };
+    let last_non_empty = titles.iter().rposition(|s| !s.is_empty()).map_or(0, |idx| idx + 1);
+    if last_non_empty == 0 {
+        return Ok(());
+    }
+    let feat = format!("elem:{tag_name}/RowTitlesColumn");
+    record_feature_coverage(ds.id.as_str(), &feat, warnings, emitted);
+
+    w.start_element("RowTitlesColumn", &[("Width", DEFAULT_COLUMN_WIDTH)])?;
+    write_compact_subcolumn(w, |w| {
+        for label in titles.get(..last_non_empty).unwrap_or_default() {
+            if label.is_empty() {
+                w.empty_element("d", &[])?;
+            } else {
+                write_pzfx_markup_element(w, "d", &[], label)?;
+            }
+        }
+        Ok(())
+    })?;
+    w.end_element_named("RowTitlesColumn")
+}
+
+fn write_subcolumn_titles_if_present(
+    w: &mut XmlWriter,
+    ds: &DataSheet,
+    tag_name: &str,
+    warnings: &mut Vec<PzfxExportWarning>,
+    emitted: &mut BTreeSet<(String, String)>,
+) -> Result<(), FormatError> {
+    let (own_set, by_subcol): (bool, Vec<Vec<String>>) = match &ds.archetype {
+        TableArchetype::Xy(t) => collect_dataset_subcolumn_titles(&t.data_sets, t.y_subcolumn_mode),
+        TableArchetype::Column(t) => collect_dataset_subcolumn_titles(&t.data_sets, t.subcolumn_mode),
+        TableArchetype::Grouped(t) => collect_dataset_subcolumn_titles(&t.data_sets, t.subcolumn_mode),
+        TableArchetype::Contingency(t) => collect_dataset_subcolumn_titles(&t.data_sets, SubcolumnMode::Single),
+        TableArchetype::Survival(t) => collect_dataset_subcolumn_titles(&t.cohorts, SubcolumnMode::Single),
+        TableArchetype::PartsOfWhole(t) => collect_dataset_subcolumn_titles(&t.data_sets, SubcolumnMode::Single),
+        TableArchetype::MultipleVariables(_) => return Ok(()),
+        TableArchetype::Nested(nested) => collect_nested_subcolumn_titles(nested),
+    };
+    if by_subcol.is_empty() {
+        return Ok(());
+    }
+    let feat = format!("elem:{tag_name}/SubColumnTitles");
+    record_feature_coverage(ds.id.as_str(), &feat, warnings, emitted);
+
+    w.start_element("SubColumnTitles", &[("OwnSet", if own_set { "1" } else { "0" })])?;
+    for sub_row in &by_subcol {
+        let last_non_empty = sub_row.iter().rposition(|s| !s.is_empty()).map_or(0, |idx| idx + 1);
+        if last_non_empty == 0 {
+            w.empty_element("Subcolumn", &[])?;
+        } else {
+            write_compact_subcolumn(w, |w| {
+                for title in sub_row.get(..last_non_empty).unwrap_or_default() {
+                    if title.is_empty() {
+                        w.empty_element("d", &[])?;
+                    } else {
+                        write_pzfx_markup_element(w, "d", &[], title)?;
+                    }
+                }
+                Ok(())
+            })?;
+        }
+    }
+    w.end_element_named("SubColumnTitles")
+}
+
+fn collect_dataset_subcolumn_titles(cols: &[DataSetColumn], mode: SubcolumnMode) -> (bool, Vec<Vec<String>>) {
+    let subcol_count = mode.subcolumn_count();
+    if cols.is_empty() || subcol_count == 0 {
+        return (false, Vec::new());
+    }
+    let any_custom = cols.iter().any(|c| c.subcolumn_titles.iter().take(subcol_count).any(|t| !t.is_empty()));
+    if !any_custom {
+        return (false, Vec::new());
+    }
+    let swap_limits = mode == SubcolumnMode::UpperLowerLimits && subcol_count >= 3;
+    let normalized: Vec<Vec<String>> = cols
+        .iter()
+        .map(|c| {
+            let mut row: Vec<String> = c.subcolumn_titles.iter().take(subcol_count).cloned().collect();
+            row.resize(subcol_count, String::new());
+            if swap_limits {
+                row.swap(1, 2);
+            }
+            row
+        })
+        .collect();
+    if let Some(first) = normalized.first()
+        && normalized.iter().all(|row| row == first)
+    {
+        return (false, first.iter().map(|t| vec![t.clone()]).collect());
+    }
+    let by_subcol = (0..subcol_count).map(|s| normalized.iter().map(|col_titles| col_titles.get(s).cloned().unwrap_or_default()).collect()).collect();
+    (true, by_subcol)
+}
+
+fn collect_nested_subcolumn_titles(nested: &curvebook_doc::NestedTable) -> (bool, Vec<Vec<String>>) {
+    let any_custom = nested.groups.iter().any(|grp| {
+        grp.subcolumn_titles.iter().enumerate().any(|(idx, title)| {
+            let default_label = format!("{}:{}", grp.title, idx + 1);
+            title != &default_label
+        })
+    });
+    if !any_custom {
+        return (false, Vec::new());
+    }
+    if let Some(first) = nested.groups.first()
+        && nested.groups.iter().all(|g| g.subcolumn_titles == first.subcolumn_titles)
+    {
+        return (false, first.subcolumn_titles.iter().map(|t| vec![t.clone()]).collect());
+    }
+    let max_units = nested.groups.iter().map(|g| g.subcolumn_titles.len()).max().unwrap_or(0);
+    let by_subcol = (0..max_units).map(|s| nested.groups.iter().map(|g| g.subcolumn_titles.get(s).cloned().unwrap_or_default()).collect()).collect();
+    (true, by_subcol)
+}
+
+fn pzfx_wire_subcol_index(mode: SubcolumnMode, wire_s: usize) -> usize {
+    if mode == SubcolumnMode::UpperLowerLimits {
+        match wire_s {
+            1 => 2,
+            2 => 1,
+            other => other,
+        }
+    } else {
+        wire_s
+    }
+}
+
+fn write_x_column_if_present(
+    w: &mut XmlWriter,
+    arch: &TableArchetype,
+    format_metadata: Option<&curvebook_doc::TableFormatMetadata>,
+) -> Result<(), FormatError> {
+    match arch {
+        TableArchetype::Xy(xy) => {
+            let row_count = xy.row_count();
+            let x_sub_mode = match xy.x_mode {
+                XColumnMode::Numbers { subcolumn_mode } => subcolumn_mode,
+                _ => SubcolumnMode::Single,
+            };
+            let subcols = match &xy.x_mode {
+                XColumnMode::GeneratedSequence { .. } => 1,
+                other => other.subcolumn_count().max(1),
+            };
+            let subcols_str = subcols.to_string();
+            if let Some(dec) = xy.x_display_decimals {
+                let decimals_str = clamp_decimals_str(dec);
+                w.start_element("XColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Decimals", &decimals_str), ("Subcolumns", &subcols_str)])?;
+            } else {
+                w.start_element("XColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Subcolumns", &subcols_str)])?;
+            }
+            write_pzfx_markup_element(w, "Title", &[], &xy.x_title)?;
+            match &xy.x_mode {
+                XColumnMode::GeneratedSequence { .. } => {
+                    let populated = (0..row_count).rev().find(|&r| !is_unexcluded_empty_cell(&xy.materialized_x_cell_at(r))).map_or(0, |r| r + 1);
+                    if populated == 0 {
+                        w.empty_element("Subcolumn", &[])?;
+                    } else {
+                        write_compact_subcolumn(w, |w| {
+                            for r in 0..populated {
+                                let cell = xy.materialized_x_cell_at(r);
+                                write_d_cell(w, &cell)?;
+                            }
+                            Ok(())
+                        })?;
+                    }
+                }
+                _ => {
+                    for wire_s in 0..subcols {
+                        let s = pzfx_wire_subcol_index(x_sub_mode, wire_s);
+                        let populated = (0..row_count)
+                            .rev()
+                            .find(|&r| xy.x_cells.get(r).and_then(|row| row.get(s)).is_some_and(|c| !is_unexcluded_empty_cell(c)))
+                            .map_or(0, |r| r + 1);
+                        if populated == 0 {
+                            w.empty_element("Subcolumn", &[])?;
+                        } else {
+                            write_compact_subcolumn(w, |w| {
+                                for r in 0..populated {
+                                    let cell = xy.x_cells.get(r).and_then(|row| row.get(s)).cloned().unwrap_or_else(Cell::empty);
+                                    write_d_cell(w, &cell)?;
+                                }
+                                Ok(())
+                            })?;
+                        }
+                    }
+                }
+            }
+            w.end_element_named("XColumn")?;
+            if matches!(xy.x_mode, XColumnMode::DateOrElapsedTime { .. })
+                && let Some(fm) = format_metadata
+            {
+                write_x_advanced_column_if_present(w, xy, fm)?;
+            }
+            Ok(())
+        }
+        TableArchetype::Survival(surv) => {
+            w.start_element("XColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Subcolumns", "1")])?;
+            write_pzfx_markup_element(w, "Title", &[], &surv.time_title)?;
+            let populated = trimmed_cell_slice_len(&surv.times);
+            if populated == 0 {
+                w.empty_element("Subcolumn", &[])?;
+            } else {
+                write_compact_subcolumn(w, |w| {
+                    for cell in surv.times.get(..populated).unwrap_or_default() {
+                        write_d_cell(w, cell)?;
+                    }
+                    Ok(())
+                })?;
+            }
+            w.end_element_named("XColumn")
+        }
+        _ => Ok(()),
+    }
+}
+
+fn write_y_columns(
+    w: &mut XmlWriter,
+    ds: &DataSheet,
+    warnings: &mut Vec<PzfxExportWarning>,
+    emitted: &mut BTreeSet<(String, String)>,
+) -> Result<(), FormatError> {
+    match &ds.archetype {
+        TableArchetype::Xy(t) => {
+            let need_tail_anchor = t.row_count() > 0 && !xy_reaches_row_count(t);
+            write_dataset_y_columns(w, &t.data_sets, t.y_subcolumn_mode, need_tail_anchor)
+        }
+        TableArchetype::Column(t) => {
+            let need_tail_anchor = t.row_count() > 0 && !dataset_table_reaches_row_count(&t.row_titles, &t.data_sets, t.row_count());
+            write_dataset_y_columns(w, &t.data_sets, t.subcolumn_mode, need_tail_anchor)
+        }
+        TableArchetype::Grouped(t) => {
+            let need_tail_anchor = t.row_count() > 0 && !dataset_table_reaches_row_count(&t.row_titles, &t.data_sets, t.row_count());
+            write_dataset_y_columns(w, &t.data_sets, t.subcolumn_mode, need_tail_anchor)
+        }
+        TableArchetype::Contingency(t) => {
+            let need_tail_anchor = t.row_count() > 0 && !dataset_table_reaches_row_count(&t.row_titles, &t.data_sets, t.row_count());
+            write_dataset_y_columns(w, &t.data_sets, SubcolumnMode::Single, need_tail_anchor)
+        }
+        TableArchetype::Survival(t) => {
+            let rows = t.times.len().max(t.cohorts.iter().map(DataSetColumn::row_count).max().unwrap_or(0)).max(t.row_titles.len());
+            let x_reaches = trimmed_cell_slice_len(&t.times) >= rows;
+            let need_tail_anchor = rows > 0 && !x_reaches && !dataset_table_reaches_row_count(&t.row_titles, &t.cohorts, rows);
+            write_dataset_y_columns(w, &t.cohorts, SubcolumnMode::Single, need_tail_anchor)
+        }
+        TableArchetype::PartsOfWhole(t) => {
+            let need_tail_anchor = t.row_count() > 0 && !dataset_table_reaches_row_count(&t.slice_labels, &t.data_sets, t.row_count());
+            write_dataset_y_columns(w, &t.data_sets, SubcolumnMode::Single, need_tail_anchor)
+        }
+        TableArchetype::MultipleVariables(mv) => {
+            let rows = mv.row_count();
+            let rt_reaches = mv.row_titles.iter().rposition(|s| !s.is_empty()).map_or(0, |i| i + 1) >= rows;
+            let any_var_reaches = mv.variables.iter().any(|v| trimmed_cell_slice_len(&v.cells) >= rows);
+            let need_tail_anchor = rows > 0 && !rt_reaches && !any_var_reaches;
+            for (v_idx, var) in mv.variables.iter().enumerate() {
+                let decimals_str = var.display_decimals.map(clamp_decimals_str);
+                let mv_type = if !var.role_inferred {
+                    match var.role {
+                        VariableRole::Categorical => Some("Categorical"),
+                        VariableRole::Continuous => Some("Continues"),
+                        VariableRole::Label | VariableRole::Calculated => None,
+                    }
+                } else {
+                    None
+                };
+                match (decimals_str.as_deref(), mv_type) {
+                    (Some(dec), Some(mv_attr)) => {
+                        record_feature_coverage(ds.id.as_str(), "attr:YColumn@MVType", warnings, emitted);
+                        w.start_element("YColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Decimals", dec), ("Subcolumns", "1"), ("MVType", mv_attr)])?;
+                    }
+                    (None, Some(mv_attr)) => {
+                        record_feature_coverage(ds.id.as_str(), "attr:YColumn@MVType", warnings, emitted);
+                        w.start_element("YColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Subcolumns", "1"), ("MVType", mv_attr)])?;
+                    }
+                    (Some(dec), None) => {
+                        w.start_element("YColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Decimals", dec), ("Subcolumns", "1")])?;
+                    }
+                    (None, None) => {
+                        w.start_element("YColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Subcolumns", "1")])?;
+                    }
+                }
+                write_pzfx_markup_element(w, "Title", &[], &var.title)?;
+                let populated = if need_tail_anchor && v_idx == 0 { var.cells.len() } else { trimmed_cell_slice_len(&var.cells) };
+                if populated == 0 {
+                    w.empty_element("Subcolumn", &[])?;
+                } else {
+                    write_compact_subcolumn(w, |w| {
+                        for cell in var.cells.get(..populated).unwrap_or_default() {
+                            write_d_cell(w, cell)?;
+                        }
+                        Ok(())
+                    })?;
+                }
+                w.end_element_named("YColumn")?;
+            }
+            Ok(())
+        }
+        TableArchetype::Nested(nested) => {
+            let rows = nested.row_count();
+            let rt_reaches = nested.row_titles.iter().rposition(|s| !s.is_empty()).map_or(0, |i| i + 1) >= rows;
+            let any_grp_reaches = nested.groups.iter().any(|g| {
+                (0..g.biological_unit_count()).any(|s| {
+                    (0..g.cells.len())
+                        .rev()
+                        .find(|&r| g.cells.get(r).and_then(|row| row.get(s)).is_some_and(|c| !is_unexcluded_empty_cell(c)))
+                        .map_or(0, |r| r + 1)
+                        >= rows
+                })
+            });
+            let need_tail_anchor = rows > 0 && !rt_reaches && !any_grp_reaches;
+            for (g_idx, grp) in nested.groups.iter().enumerate() {
+                let units = grp.biological_unit_count().max(1);
+                let units_str = units.to_string();
+                w.start_element("YColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Subcolumns", &units_str)])?;
+                write_pzfx_markup_element(w, "Title", &[], &grp.title)?;
+                let row_count = grp.cells.len();
+                for s in 0..units {
+                    let populated = if need_tail_anchor && g_idx == 0 && s == 0 {
+                        row_count
+                    } else {
+                        (0..row_count)
+                            .rev()
+                            .find(|&r| grp.cells.get(r).and_then(|row| row.get(s)).is_some_and(|c| !is_unexcluded_empty_cell(c)))
+                            .map_or(0, |r| r + 1)
+                    };
+                    if populated == 0 {
+                        w.empty_element("Subcolumn", &[])?;
+                    } else {
+                        write_compact_subcolumn(w, |w| {
+                            for r in 0..populated {
+                                let cell = grp.cells.get(r).and_then(|row| row.get(s)).cloned().unwrap_or_else(Cell::empty);
+                                write_d_cell(w, &cell)?;
+                            }
+                            Ok(())
+                        })?;
+                    }
+                }
+                w.end_element_named("YColumn")?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn xy_reaches_row_count(xy: &curvebook_doc::XyTable) -> bool {
+    let rows = xy.row_count();
+    if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }) {
+        if rows > 0 && !is_unexcluded_empty_cell(&xy.materialized_x_cell_at(rows - 1)) {
+            return true;
+        }
+    } else if xy.x_cells.get(rows.saturating_sub(1)).is_some_and(|row| row.iter().any(|c| !is_unexcluded_empty_cell(c))) {
+        return true;
+    }
+    dataset_table_reaches_row_count(&xy.row_titles, &xy.data_sets, rows)
+}
+
+fn dataset_table_reaches_row_count(row_titles: &[String], cols: &[DataSetColumn], rows: usize) -> bool {
+    if rows == 0 {
+        return true;
+    }
+    if row_titles.get(rows - 1).is_some_and(|s| !s.is_empty()) {
+        return true;
+    }
+    cols.iter().any(|col| (0..col.subcolumn_count()).any(|s| col.cell(rows - 1, s).is_some_and(|c| !is_unexcluded_empty_cell(c))))
+}
+
+fn write_x_advanced_column_if_present(w: &mut XmlWriter, xy: &curvebook_doc::XyTable, fm: &TableFormatMetadata) -> Result<(), FormatError> {
+    let has_second = fm.x_error_cells.iter().any(|c| !c.is_empty());
+    let td = fm.x_time_display.as_ref().filter(|t| !t.is_empty());
+    if td.is_none() && !has_second {
+        return Ok(());
+    }
+    let subcols_str = if has_second { "2" } else { "1" };
+    let dec_str = td.and_then(|t| t.display_decimals).map(clamp_decimals_str);
+    let mut attrs: Vec<(&str, &str)> = vec![("Width", DEFAULT_COLUMN_WIDTH)];
+    if let Some(ref d) = dec_str {
+        attrs.push(("Decimals", d.as_str()));
+    }
+    attrs.push(("Subcolumns", subcols_str));
+    attrs.push(("Version", "1"));
+    if let Some(ref zd) = fm.x_zero_date {
+        attrs.push(("ZeroDate", zd.as_str()));
+    }
+    w.start_element("XAdvancedColumn", &attrs)?;
+    let title = td.and_then(|t| t.title.as_deref()).unwrap_or(xy.x_title.as_str());
+    write_pzfx_markup_element(w, "Title", &[], title)?;
+    if let Some(labels) = td.map(|t| t.formatted_labels.as_slice()).filter(|l| l.iter().any(|s| !s.is_empty())) {
+        let populated = labels.iter().rposition(|s| !s.is_empty()).map_or(0, |i| i + 1);
+        write_compact_subcolumn(w, |w| {
+            for label in labels.get(..populated).unwrap_or_default() {
+                if label.is_empty() {
+                    w.empty_element("d", &[])?;
+                } else {
+                    write_pzfx_markup_element(w, "d", &[], label)?;
+                }
+            }
+            Ok(())
+        })?;
+    } else {
+        // Elapsed numbers are not dates, so a date column whose labels were all replaced stays blank.
+        let numbers_only = !xy.x_cells.iter().filter_map(|row| row.first()).any(|c| matches!(c.value, CellValue::Text(_)));
+        let populated = (0..xy.row_count())
+            .rev()
+            .find(|&r| xy.x_cells.get(r).and_then(|row| row.first()).is_some_and(|c| !is_unexcluded_empty_cell(c)))
+            .map_or(0, |r| r + 1);
+        if populated == 0 || (numbers_only && td.is_some_and(XTimeDisplayFormat::is_calendar_date)) {
+            w.empty_element("Subcolumn", &[])?;
+        } else {
+            write_compact_subcolumn(w, |w| {
+                for r in 0..populated {
+                    let cell = xy.x_cells.get(r).and_then(|row| row.first()).cloned().unwrap_or_else(Cell::empty);
+                    write_d_cell(w, &cell)?;
+                }
+                Ok(())
+            })?;
+        }
+    }
+    if has_second {
+        let populated = trimmed_cell_slice_len(&fm.x_error_cells);
+        write_compact_subcolumn(w, |w| {
+            for cell in fm.x_error_cells.get(..populated).unwrap_or_default() {
+                write_d_cell(w, cell)?;
+            }
+            Ok(())
+        })?;
+    }
+    w.end_element_named("XAdvancedColumn")
+}
+
+fn write_dataset_y_columns(w: &mut XmlWriter, cols: &[DataSetColumn], mode: SubcolumnMode, preserve_tail_rows: bool) -> Result<(), FormatError> {
+    let subcol_count = mode.subcolumn_count();
+    let subs_str = subcol_count.to_string();
+    for (c_idx, col) in cols.iter().enumerate() {
+        if let Some(dec) = col.display_decimals {
+            let dec_str = clamp_decimals_str(dec);
+            w.start_element("YColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Decimals", &dec_str), ("Subcolumns", &subs_str)])?;
+        } else {
+            w.start_element("YColumn", &[("Width", DEFAULT_COLUMN_WIDTH), ("Subcolumns", &subs_str)])?;
+        }
+        write_pzfx_markup_element(w, "Title", &[], &col.title)?;
+        let row_count = col.row_count();
+        for wire_s in 0..subcol_count {
+            let s = pzfx_wire_subcol_index(mode, wire_s);
+            let populated = if preserve_tail_rows && c_idx == 0 && wire_s == 0 {
+                row_count
+            } else {
+                (0..row_count).rev().find(|&r| col.cell(r, s).is_some_and(|c| !is_unexcluded_empty_cell(c))).map_or(0, |r| r + 1)
+            };
+            if populated == 0 {
+                w.empty_element("Subcolumn", &[])?;
+            } else {
+                write_compact_subcolumn(w, |w| {
+                    for r in 0..populated {
+                        let cell = col.cell(r, s).cloned().unwrap_or_else(Cell::empty);
+                        write_d_cell(w, &cell)?;
+                    }
+                    Ok(())
+                })?;
+            }
+        }
+        w.end_element_named("YColumn")?;
+    }
+    Ok(())
+}
+
+/// Emit `<Subcolumn>` indented on its own line while keeping child `<d>` elements compact
+/// (zero per-cell indentation bloat on huge tables, deterministic, and §6.3 conformant).
+fn write_compact_subcolumn<F>(w: &mut XmlWriter, write_cells: F) -> Result<(), FormatError>
+where
+    F: FnOnce(&mut XmlWriter) -> Result<(), FormatError>,
+{
+    w.start_element("Subcolumn", &[])?;
+    w.text("")?;
+    write_cells(w)?;
+    w.end_element_named("Subcolumn")
+}
+
+fn is_ev_ambiguous_asterisk_text(s: &str) -> bool {
+    let t = s.trim();
+    let Some(core) = t.strip_suffix('*').or_else(|| t.strip_prefix('*')) else {
+        return false;
+    };
+    let c = core.trim();
+    super::import::classify_pzfx_numeric_token(c) != super::import::PzfxTokenClass::PlainText
+}
+
+fn slice_has_active_asterisk_text(cells: &[Cell]) -> bool {
+    cells.iter().any(|c| matches!(&c.value, CellValue::Text(s) if is_ev_ambiguous_asterisk_text(s)))
+}
+
+fn cols_have_active_asterisk_text(cols: &[DataSetColumn]) -> bool {
+    cols.iter().any(|col| col.cells.iter().any(|row| slice_has_active_asterisk_text(row)))
+}
+
+fn table_has_active_asterisk_text(ds: &DataSheet) -> bool {
+    match &ds.archetype {
+        TableArchetype::Xy(xy) => xy.x_cells.iter().any(|row| slice_has_active_asterisk_text(row)) || cols_have_active_asterisk_text(&xy.data_sets),
+        TableArchetype::Column(c) => cols_have_active_asterisk_text(&c.data_sets),
+        TableArchetype::Grouped(g) => cols_have_active_asterisk_text(&g.data_sets),
+        TableArchetype::Contingency(c) => cols_have_active_asterisk_text(&c.data_sets),
+        TableArchetype::PartsOfWhole(p) => cols_have_active_asterisk_text(&p.data_sets),
+        TableArchetype::Survival(s) => slice_has_active_asterisk_text(&s.times) || cols_have_active_asterisk_text(&s.cohorts),
+        TableArchetype::MultipleVariables(mv) => mv.variables.iter().any(|v| slice_has_active_asterisk_text(&v.cells)),
+        TableArchetype::Nested(n) => n.groups.iter().any(|g| g.cells.iter().any(|row| slice_has_active_asterisk_text(row))),
+    }
+}
+
+pub(crate) const fn is_unexcluded_empty_cell(cell: &Cell) -> bool {
+    !cell.excluded && matches!(cell.value, CellValue::Empty)
+}
+
+pub(crate) fn trimmed_cell_slice_len(cells: &[Cell]) -> usize {
+    cells.iter().rposition(|c| !is_unexcluded_empty_cell(c)).map_or(0, |idx| idx + 1)
+}
+
+fn write_d_cell(w: &mut XmlWriter, cell: &Cell) -> Result<(), FormatError> {
+    let attrs: &[(&str, &str)] = if cell.excluded { &[("Excluded", "1")] } else { &[] };
+    match &cell.value {
+        CellValue::Empty => w.empty_element("d", attrs),
+        CellValue::Number(v) => {
+            if !v.is_finite() {
+                return Err(FormatError::NonFiniteFloat { location: String::from("pzfx.d") });
+            }
+            w.text_element("d", attrs, &format_pzfx_f64(*v))
+        }
+        CellValue::Text(s) => {
+            if s.is_empty() {
+                w.empty_element("d", attrs)
+            } else {
+                write_pzfx_markup_element(w, "d", attrs, s)
+            }
+        }
+    }
+}
+
+fn clamp_decimals_str(decimals: u8) -> String {
+    decimals.min(MAX_DISPLAY_DECIMALS).to_string()
+}
+
+fn format_pzfx_f64(value: f64) -> String {
+    let normalized = if value == 0.0 { 0.0 } else { value };
+    normalized.to_string()
+}
+
+#[cfg(test)]
+use crate::export_diff::floats_close;
+pub use crate::export_diff::{PzfxDataLayerDiff, PzfxDataLayerDifference, compare_pzfx_data_layer};
+
+/// Inspect the structural features emitted by a `.pzfx` XML payload for conformance auditing
+/// (useful for synthetic verification tests).
+#[cfg(test)]
+pub(crate) fn collect_emitted_pzfx_features(xml: &str) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    let Ok(root) = curvebook_format_core::xml::parse_xml(xml) else {
+        return counts;
+    };
+    walk_feature_counts(&root, true, &mut counts);
+    counts
+}
+
+#[cfg(test)]
+fn walk_feature_counts(el: &curvebook_format_core::xml::XmlElement, is_root: bool, counts: &mut BTreeMap<String, usize>) {
+    let elem_name = if is_root { "<Root>" } else { el.local_name() };
+    for (k, _) in &el.attrs {
+        let local_k = k.rsplit_once(':').map_or(k.as_str(), |(_, l)| l);
+        *counts.entry(format!("attr:{elem_name}@{local_k}")).or_insert(0) += 1;
+    }
+    for child in el.child_elements() {
+        *counts.entry(format!("elem:{elem_name}/{}", child.local_name())).or_insert(0) += 1;
+        walk_feature_counts(child, false, counts);
+    }
+}
+
+#[cfg(test)]
+#[path = "export_tests.rs"]
+mod tests;

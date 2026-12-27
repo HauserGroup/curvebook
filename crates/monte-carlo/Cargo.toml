@@ -1,0 +1,18 @@
+[package]
+name = "curvebook-monte-carlo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "CurveBook deterministic Monte Carlo simulation and bootstrap resampling engine"
+
+[lints]
+workspace = true
+
+[dependencies]
+curvebook-doc = { workspace = true }
+curvebook-math = { workspace = true }
+curvebook-transform = { workspace = true }
+serde = { workspace = true }

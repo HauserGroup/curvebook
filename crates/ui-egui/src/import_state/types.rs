@@ -29,6 +29,18 @@ pub enum ImportOriginKind {
     Reshape,
 }
 
+/// Selection mode for targeting tabular data inside an `.xlsx` workbook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum XlsxTargetMode {
+    /// Whole worksheet(s) or an optional A1 cell rectangle.
+    #[default]
+    WorksheetRange,
+    /// OOXML structured Excel Table (`xl/tables/table*.xml`).
+    Table,
+    /// Workbook single-area `<definedName>`.
+    DefinedName,
+}
+
 /// Worksheet metadata and selection state for one worksheet inside an `.xlsx` workbook.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct XlsxSheetInfo {
@@ -257,6 +269,9 @@ pub struct SpreadsheetPreviewSnapshot {
     pub warnings: Vec<String>,
     pub skipped_notices: Vec<String>,
     pub error: Option<String>,
+    pub cached_formula_cells: usize,
+    pub uncached_formula_cells: usize,
+    pub uncached_formula_examples: Vec<String>,
 }
 
 /// Prepared delimited import specification shared between preview evaluation and engine commit.

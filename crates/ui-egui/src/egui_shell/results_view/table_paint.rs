@@ -19,7 +19,7 @@ use crate::tr;
 
 use super::formatting::{
     FormattedCellDisplay, diagnostic_metric_summary, format_full_precision_scalar, format_result_cell_accessible_label,
-    format_result_cell_semantic_localized, full_precision_detail_for_cell, hougaard_band_note, is_fdr_or_bky_result_cell, pvalue_s_value_note,
+    format_result_cell_semantic_with_se, full_precision_detail_for_cell, hougaard_band_note, is_fdr_or_bky_result_cell, pvalue_s_value_note,
 };
 use super::keyboard_nav::{ResultKeyboardNavCtx, handle_result_table_keyboard_nav};
 use super::state::{CachedResultVisibleRows, ResultTabTarget, ResultVisibleRows, ResultsViewEguiState, collapsed_sections_fingerprint};
@@ -100,6 +100,7 @@ fn render_result_table_header(
         if enabled && stub_handle_rect.width() >= 2.0 && stub_handle_rect.height() >= 4.0 {
             let stub_resize_resp =
                 ui.interact(stub_handle_rect, egui::Id::unique(("res_stub_resize", rs_id.as_str(), active_tab_idx)), Sense::click_and_drag());
+            stub_resize_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Splitter, true, "Resize Row Stub Column"));
             if stub_resize_resp.hovered() || stub_resize_resp.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 hdr_painter.line_segment(
@@ -153,6 +154,8 @@ fn render_result_table_header(
         if enabled && resize_rect.width() >= 2.0 && resize_rect.height() >= 4.0 {
             let resize_resp =
                 ui.interact(resize_rect, egui::Id::unique(("res_col_resize", rs_id.as_str(), active_tab_idx, c_idx)), Sense::click_and_drag());
+            let resize_label = format!("Resize {display_h} Column");
+            resize_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Splitter, true, resize_label.clone()));
             if resize_resp.hovered() || resize_resp.dragged() {
                 resize_active = true;
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -389,6 +392,7 @@ struct ResultDataRowInput<'a> {
     is_survival_summary: bool,
     ptr: ResultPointerInput,
     layout: ResultTableLayout<'a>,
+    se_ctx: &'a curvebook_doc::ResultTabSeContext,
 }
 
 fn render_result_data_row(
@@ -400,8 +404,9 @@ fn render_result_data_row(
 ) {
     let ResultTabTarget { rs, tab, enabled, .. } = target;
     let tokens = rcx.tokens;
+    let locale_preset = &rcx.app.locale_preset;
     let meta = &mut *rcx.meta;
-    let ResultDataRowInput { active_tab_idx, vis_row_idx, r_idx, row_lbl, row, visible_rows, is_survival_summary, ptr, layout } = input;
+    let ResultDataRowInput { active_tab_idx, vis_row_idx, r_idx, row_lbl, row, visible_rows, is_survival_summary, ptr, layout, se_ctx } = input;
     let row_rect = ui.allocate_space(vec2(layout.total_w, layout.row_h)).1;
     let row_vis = row_rect.intersect(layout.visible_clip);
     if row_vis.width() < 4.0 || row_vis.height() < 4.0 {
@@ -476,7 +481,14 @@ fn render_result_data_row(
         row_painter.line_segment([cell_rect.left_top(), cell_rect.left_bottom()], Stroke::new(1.0, tokens.divider));
         let cell = row.get(c_idx).unwrap_or(&ResultCell::Empty);
         let sig_figs = rs.analysis.kind.output_significant_digits();
-        let fmt = format_result_cell_semantic_localized(cell, rs.analysis.p_value_format, is_survival_summary, sig_figs, locale);
+        let fmt = format_result_cell_semantic_with_se(
+            cell,
+            rs.analysis.p_value_format,
+            is_survival_summary,
+            sig_figs,
+            se_ctx.decimals_for_cell(r_idx, c_idx),
+            locale,
+        );
 
         let mut cell_resp = ui.interact(
             cell_vis,
@@ -510,7 +522,8 @@ fn render_result_data_row(
             (selected, is_focused_cell, find_match, find_active),
         );
 
-        let cell_ctx = ResultCellPaintCtx { rs, tab, cell, tokens, fmt: &fmt, cell_rect, visible_clip: layout.visible_clip, r_idx, c_idx };
+        let cell_ctx =
+            ResultCellPaintCtx { rs, tab, cell, tokens, locale_preset, fmt: &fmt, cell_rect, visible_clip: layout.visible_clip, r_idx, c_idx };
         let (elided, measured_num_w) = paint_result_cell_text_and_tooltip(ui, &cell_ctx, &mut cell_resp);
         if let Some(needed_w) = measured_num_w
             && needed_w > col_w + 0.5
@@ -581,6 +594,7 @@ struct ResultCellPaintCtx<'a> {
     tab: &'a ResultTab,
     cell: &'a ResultCell,
     tokens: &'a Tokens,
+    locale_preset: &'a crate::i18n::LocalePreset,
     fmt: &'a FormattedCellDisplay,
     cell_rect: Rect,
     visible_clip: Rect,
@@ -589,12 +603,12 @@ struct ResultCellPaintCtx<'a> {
 }
 
 fn paint_result_cell_text_and_tooltip(ui: &mut egui::Ui, ctx: &ResultCellPaintCtx<'_>, cell_resp: &mut egui::Response) -> (bool, Option<f32>) {
-    let ResultCellPaintCtx { rs, tab, cell, tokens, fmt, cell_rect, visible_clip, r_idx, c_idx } = *ctx;
+    let ResultCellPaintCtx { rs, tab, cell, tokens, locale_preset, fmt, cell_rect, visible_clip, r_idx, c_idx } = *ctx;
     if fmt.text.is_empty() {
         return (false, None);
     }
     let col = if fmt.is_ambiguous {
-        tokens.role_cat
+        tokens.warning
     } else if fmt.is_muted {
         tokens.text_muted
     } else if fmt.is_significant {
@@ -617,7 +631,7 @@ fn paint_result_cell_text_and_tooltip(ui: &mut egui::Ui, ctx: &ResultCellPaintCt
     let col_hdr = tab.column_headers.get(c_idx).map_or("", String::as_str);
     let row_lbl = tab.row_labels.get(r_idx).map_or("", String::as_str);
     let cell_detail = rs.cell_detail(&tab.id, r_idx, c_idx);
-    let full_prec = full_precision_detail_for_cell(cell, &fmt.text, tokens.locale);
+    let full_prec = full_precision_detail_for_cell(cell, &fmt.text, tokens.locale, locale_preset);
     let is_hougaard_col = col_hdr.eq_ignore_ascii_case("Hougaard |g1|") || col_hdr.to_ascii_lowercase().contains("hougaard");
     let g1_band = if is_hougaard_col { hougaard_band_note(cell) } else { None };
     let is_fdr_or_bky_cell = is_fdr_or_bky_result_cell(rs, col_hdr, row_lbl, r_idx);
@@ -809,6 +823,7 @@ pub(super) fn render_result_tab_table(
     let col_start = col_x_offsets[1..=num_cols].partition_point(|&right| right <= vis_x_min);
     let col_end = col_x_offsets[..num_cols].partition_point(|&left| left < vis_x_max).min(num_cols).max(col_start);
     let viewport_screen_rect = Rect::from_min_size(table_origin + viewport.min.to_vec2(), viewport.size());
+    let vp_clip = if rcx.meta.viewport_rect.is_positive() { ui.clip_rect().intersect(rcx.meta.viewport_rect) } else { ui.clip_rect() };
     let layout = ResultTableLayout {
         col_start,
         col_end,
@@ -817,7 +832,7 @@ pub(super) fn render_result_tab_table(
         col_x_offsets: &col_x_offsets,
         row_h,
         total_w,
-        visible_clip: ui.clip_rect().intersect(rcx.meta.viewport_rect).intersect(viewport_screen_rect),
+        visible_clip: vp_clip.intersect(viewport_screen_rect),
         pane_focused,
         high_contrast,
     };
@@ -842,51 +857,85 @@ pub(super) fn render_result_tab_table(
         );
     }
 
-    render_result_table_header(ui, rcx, target, &visible_rows, ptr, layout, state);
-
-    let body_top = (viewport.min.y - row_stride).max(0.0);
-    let body_bot = (viewport.max.y - row_stride).max(0.0);
     let total_vis = visible_rows.len();
-    let start_d = ((body_top / row_stride).floor().max(0.0) as usize).saturating_sub(1).min(total_vis);
-    let end_d = (((body_bot / row_stride).ceil().max(0.0) as usize) + 1).min(total_vis).max(start_d);
-    if start_d > 0 {
-        #[allow(clippy::cast_precision_loss)]
-        let spacer_h = ((start_d as f32) * row_stride - spacing_y).max(0.0);
-        ui.allocate_space(vec2(layout.total_w, spacer_h));
-    }
-    for (offset, vr) in visible_rows.rows()[start_d..end_d].iter().enumerate() {
-        let vis_row_idx = start_d + offset;
-        let r_idx = vr.raw_row;
-        let row_lbl = tab.row_labels.get(r_idx).map_or("", String::as_str);
-        if vr.is_section {
-            let _ = render_result_section_row(ui, rcx, target, (vis_row_idx, r_idx, row_lbl), state, layout);
-        } else {
-            let row = &tab.rows[r_idx];
-            render_result_data_row(
-                ui,
-                rcx,
-                target,
-                ResultDataRowInput {
-                    active_tab_idx,
-                    vis_row_idx,
-                    r_idx,
-                    row_lbl,
-                    row,
-                    visible_rows: &visible_rows,
-                    is_survival_summary,
-                    ptr,
-                    layout,
+    let grid_label = format!("{} — {}", rs.title(), tab.title);
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .id_salt(("results_grid", rs.id.as_str(), active_tab_idx))
+            .accessibility_role(egui::accesskit::Role::Grid)
+            .accessibility_label(grid_label),
+        |grid_ui| {
+            let grid_id = grid_ui.unique_id();
+            grid_ui.ctx().accesskit_node_builder(grid_id, |node| {
+                node.set_row_count(total_vis + 1);
+                node.set_column_count(num_cols + 1);
+            });
+            grid_ui.scope_builder(
+                egui::UiBuilder::new()
+                    .id_salt(("results_row_hdr", active_tab_idx))
+                    .accessibility_role(egui::accesskit::Role::Row)
+                    .accessibility_parent(grid_id),
+                |row_ui| {
+                    row_ui.ctx().accesskit_node_builder(row_ui.unique_id(), |node| node.set_row_index(0));
+                    render_result_table_header(row_ui, rcx, target, &visible_rows, ptr, layout, state);
                 },
-                state,
             );
-        }
-    }
-    let tail = total_vis.saturating_sub(end_d);
-    if tail > 0 {
-        #[allow(clippy::cast_precision_loss)]
-        let spacer_h = ((tail as f32) * row_stride - spacing_y).max(0.0);
-        ui.allocate_space(vec2(layout.total_w, spacer_h));
-    }
+
+            let body_top = (viewport.min.y - row_stride).max(0.0);
+            let body_bot = (viewport.max.y - row_stride).max(0.0);
+            let start_d = ((body_top / row_stride).floor().max(0.0) as usize).saturating_sub(1).min(total_vis);
+            let end_d = (((body_bot / row_stride).ceil().max(0.0) as usize) + 1).min(total_vis).max(start_d);
+            if start_d > 0 {
+                #[allow(clippy::cast_precision_loss)]
+                let spacer_h = ((start_d as f32) * row_stride - spacing_y).max(0.0);
+                grid_ui.allocate_space(vec2(layout.total_w, spacer_h));
+            }
+            let se_ctx = super::table_layout::cached_result_se_context(grid_ui.ctx(), &rs.id, active_tab_idx, app.mutation_seq(), tab);
+            for (offset, vr) in visible_rows.rows()[start_d..end_d].iter().enumerate() {
+                let vis_row_idx = start_d + offset;
+                let r_idx = vr.raw_row;
+                let row_lbl = tab.row_labels.get(r_idx).map_or("", String::as_str);
+                grid_ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .id_salt(("results_row", active_tab_idx, vis_row_idx))
+                        .accessibility_role(egui::accesskit::Role::Row)
+                        .accessibility_parent(grid_id),
+                    |row_ui| {
+                        row_ui.ctx().accesskit_node_builder(row_ui.unique_id(), |node| node.set_row_index(vis_row_idx + 1));
+                        if vr.is_section {
+                            let _ = render_result_section_row(row_ui, rcx, target, (vis_row_idx, r_idx, row_lbl), state, layout);
+                        } else {
+                            let row = &tab.rows[r_idx];
+                            render_result_data_row(
+                                row_ui,
+                                rcx,
+                                target,
+                                ResultDataRowInput {
+                                    active_tab_idx,
+                                    vis_row_idx,
+                                    r_idx,
+                                    row_lbl,
+                                    row,
+                                    visible_rows: &visible_rows,
+                                    is_survival_summary,
+                                    ptr,
+                                    layout,
+                                    se_ctx: &se_ctx,
+                                },
+                                state,
+                            );
+                        }
+                    },
+                );
+            }
+            let tail = total_vis.saturating_sub(end_d);
+            if tail > 0 {
+                #[allow(clippy::cast_precision_loss)]
+                let spacer_h = ((tail as f32) * row_stride - spacing_y).max(0.0);
+                grid_ui.allocate_space(vec2(layout.total_w, spacer_h));
+            }
+        },
+    );
 
     if ptr_released || !ptr_down {
         state.dragging_selection = false;
@@ -1014,7 +1063,15 @@ pub(super) fn render_focused_cell_full_value_readout(
         return;
     };
     let sig_figs = rs.analysis.kind.output_significant_digits();
-    let fmt = format_result_cell_semantic_localized(cell, rs.analysis.p_value_format, is_survival_summary, sig_figs, tokens.locale);
+    let se_ctx = super::table_layout::cached_result_se_context(ui.ctx(), &rs.id, active_tab_idx, rcx.app.mutation_seq(), tab);
+    let fmt = format_result_cell_semantic_with_se(
+        cell,
+        rs.analysis.p_value_format,
+        is_survival_summary,
+        sig_figs,
+        se_ctx.decimals_for_cell(*r_idx, *c_idx),
+        tokens.locale,
+    );
     if fmt.text.is_empty() {
         return;
     }
@@ -1105,7 +1162,7 @@ fn paint_table_cell_text(
     elided
 }
 
-fn cached_result_visible_rows(
+pub(super) fn cached_result_visible_rows(
     ctx: &egui::Context,
     scope_id: Id,
     sheet_id: &SheetId,
@@ -1115,6 +1172,7 @@ fn cached_result_visible_rows(
     state: &ResultsViewEguiState,
 ) -> Arc<ResultVisibleRows> {
     let cache_id = scope_id.with(("cb_results_visible_rows", sheet_id.as_str(), tab_idx));
+    crate::egui_shell::keep_alive_temp::<Arc<CachedResultVisibleRows>>(ctx, cache_id);
     let collapsed_hash = collapsed_sections_fingerprint(&state.collapsed_sections);
     if let Some(entry) = ctx.data(|d| d.get_temp::<Arc<CachedResultVisibleRows>>(cache_id))
         && entry.matches(sheet_id, tab_idx, mutation_seq, tab, state, collapsed_hash)
@@ -1133,64 +1191,6 @@ fn cached_result_visible_rows(
         collapsed_hash,
         visible_rows: Arc::clone(&visible_rows),
     });
-    ctx.data_mut(|d| d.insert_temp(cache_id, entry));
+    crate::egui_shell::insert_temp_gc(ctx, cache_id, entry);
     visible_rows
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use curvebook_doc::{ResultCell, ResultTab, ResultTabKind, SheetId};
-    use egui::Id;
-
-    use super::{ResultVisibleRows, ResultsViewEguiState, cached_result_visible_rows};
-
-    fn sample_tab_with_section() -> ResultTab {
-        ResultTab {
-            id: String::from("main"),
-            title: String::from("Summary"),
-            kind: ResultTabKind::MainSummary,
-            column_headers: vec![String::from("Value")],
-            row_labels: vec![String::from("Section A"), String::from("Row 1"), String::from("Row 2")],
-            rows: vec![
-                vec![ResultCell::Empty],
-                vec![ResultCell::Number { value: 1.0, units: None, prefix: None }],
-                vec![ResultCell::Number { value: 2.0, units: None, prefix: None }],
-            ],
-            footnotes: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn result_visible_rows_cache_reuses_arc_and_invalidates_on_collapse_or_mutation() {
-        let ctx = egui::Context::default();
-        let scope = Id::unique("pane_primary");
-        let sid = SheetId::new("res-1");
-        let tab = sample_tab_with_section();
-        let mut state = ResultsViewEguiState::default();
-
-        let first = cached_result_visible_rows(&ctx, scope, &sid, 0, 10, &tab, &state);
-        let second = cached_result_visible_rows(&ctx, scope, &sid, 0, 10, &tab, &state);
-        assert!(Arc::ptr_eq(&first, &second), "steady frames must reuse cached Arc<ResultVisibleRows>");
-        assert_eq!(first.len(), 3);
-
-        // Collapsing via UI toggle (rev bump + set insert) invalidates cache immediately.
-        let sec_key = ResultVisibleRows::section_key(&sid, &tab, 0);
-        state.collapsed_sections.insert(sec_key.clone());
-        state.collapsed_sections_rev = state.collapsed_sections_rev.wrapping_add(1);
-        let collapsed = cached_result_visible_rows(&ctx, scope, &sid, 0, 10, &tab, &state);
-        assert!(!Arc::ptr_eq(&second, &collapsed));
-        assert_eq!(collapsed.len(), 1);
-
-        // Direct set mutation without rev bump (e.g. expand_for_raw_row) also invalidates cache.
-        state.collapsed_sections.remove(&sec_key);
-        let expanded = cached_result_visible_rows(&ctx, scope, &sid, 0, 10, &tab, &state);
-        assert!(!Arc::ptr_eq(&collapsed, &expanded));
-        assert_eq!(expanded.len(), 3);
-
-        // Mutation sequence bump invalidates cache even when collapsed state is unchanged.
-        let mutated = cached_result_visible_rows(&ctx, scope, &sid, 0, 11, &tab, &state);
-        assert!(!Arc::ptr_eq(&expanded, &mutated));
-    }
 }

@@ -63,6 +63,7 @@
         <div class="hero home-hero">
           <section class="intro" aria-labelledby="intro-title" itemscope itemtype="https://schema.org/SoftwareApplication">
             <meta itemprop="name" content="CurveBook">
+            <meta itemprop="softwareVersion" content="0.4.0">
             <meta itemprop="description" content="Free, open-source biostatistics, nonlinear regression, and scientific graphing application for macOS, Windows, and Linux. Runs offline with zero telemetry and opens .pzfx and .prism files.">
             <meta itemprop="applicationCategory" content="ScientificApplication">
             <meta itemprop="operatingSystem" content="macOS, Windows, Linux, FreeBSD">
@@ -90,11 +91,6 @@
             <span itemprop="author" itemscope itemtype="https://schema.org/ResearchOrganization">
               <meta itemprop="name" content="Hauser Group">
               <meta itemprop="url" content="https://hausergroup.org/">
-              <meta itemprop="sameAs" content="https://drug.ku.dk/research-sections/pharmaceutical-informatics/pharmacoinformatics/">
-              <span itemprop="parentOrganization" itemscope itemtype="https://schema.org/CollegeOrUniversity">
-                <meta itemprop="name" content="University of Copenhagen">
-                <meta itemprop="url" content="https://www.ku.dk/">
-              </span>
             </span>
             <span itemprop="offers" itemscope itemtype="https://schema.org/Offer">
               <meta itemprop="price" content="0">
@@ -103,11 +99,11 @@
             <h1 id="intro-title">Open-source biostatistics and scientific figures.</h1>
             <p class="lead">Free, offline desktop software for lab data, curve fitting, and publication graphs on macOS, Windows, and Linux.</p>
             <div class="action-row">
-              <a class="button primary" href="#downloads">Download</a>
+              <a class="button primary" href="#downloads">Download <span class="button-version">v0.4.0</span></a>
               <a class="button secondary" href="compare.html">Compare</a>
             </div>
             <p class="hero-meta">
-              Developed in the <a href="https://hausergroup.org">Hauser Group</a>, University of Copenhagen ·
+              Developed in the <a href="https://hausergroup.org">Hauser Group</a> ·
               <a href="manual/latest/get-started.html">Get started</a> ·
               <button type="button" class="cite-trigger" popovertarget="cite-popover" aria-haspopup="dialog" aria-controls="cite-popover">Cite CurveBook</button>
             </p>
@@ -167,41 +163,41 @@
                 </tr>
                 <tr>
                   <th scope="row">Files</th>
-                  <td>Opens and writes <code>.prism</code> and <code>.pzfx</code> files offline with tables, replicates, and excluded outliers. Fully open <code>.curvebook</code> format</td>
+                  <td>Opens <code>.prism</code> and <code>.pzfx</code> files offline (tables, replicates, exclusions) and exports data-only copies. Open <code>.curvebook</code> format</td>
                   <td>Proprietary formats tied to licensed desktop installations</td>
                 </tr>
                 <tr>
                   <th scope="row">Verified statistics</th>
-                  <td>Open-source biostatistics and curve fitting validated against NIST StRD benchmarks and independent R reference oracles</td>
+                  <td>Open-source biostatistics and curve fitting validated against NIST StRD benchmarks and independent R and Python reference runs</td>
                   <td>Closed-source statistical routines that cannot be audited directly</td>
                 </tr>
                 <tr>
-                  <th scope="row">AI agents (MCP)</th>
-                  <td>Built-in local MCP server for Claude and ChatGPT, plus a CLI for repeatable batch analyses</td>
-                  <td>No native MCP agent integration; limited local automation</td>
+                  <th scope="row">AI assistants &amp; scripts</th>
+                  <td>Connect Claude or ChatGPT directly to your local files, or run repeatable batch scripts from the command line</td>
+                  <td>No built-in AI assistant integration; limited local automation</td>
                 </tr>
               </tbody>
             </table>
           </div>
           <div class="download-actions">
-            <a class="button primary" href="compare.html">Read the full comparison</a>
+            <a class="button secondary" href="compare.html">Read the full comparison</a>
             <div class="download-links">
               <a href="open-pzfx-files.html">Opening .pzfx &amp; .prism files</a>
               <a href="statistical-methods.html">Statistical methods</a>
-              <a href="manual/latest/mcp-for-beginners.html">MCP setup guide</a>
+              <a href="manual/latest/mcp-for-beginners.html">AI assistant setup guide</a>
             </div>
           </div>
         </section>
 
         <section id="downloads" class="home-section downloads" aria-labelledby="downloads-title" tabindex="-1">
           <div class="section-head">
-            <h2 id="downloads-title">Get CurveBook <span class="badge-beta">Beta</span></h2>
+            <h2 id="downloads-title">Get CurveBook <span class="badge-beta">v0.4.0</span></h2>
           </div>
-          <p class="beta-note"><strong>We know it’s Beta.</strong> Turns out it’s easier to get nonlinear curve fitting to match R to six decimal places than to make a tooltip display properly. The math works but the interface is still catching up. Spot something wonky? <a href="https://github.com/HauserGroup/curvebook/issues/new/choose">Report it on GitHub</a>.</p>
+          <p class="beta-note"><strong>Pre-1.0 release.</strong> Turns out it’s easier to get nonlinear curve fitting to match R to six decimal places than to make a tooltip display properly. The math works and the interface is catching up fast. Spot something wonky? <a href="https://github.com/HauserGroup/curvebook/issues/new/choose">Report it on GitHub</a>.</p>
           <div class="platform-grid is-instrument" role="region" aria-label="Downloads by operating system">
             <article class="platform-card">
               <h3>macOS</h3>
-              <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/download/v0.1.0-beta.5/curvebook-0.1.0-beta.5-macos-universal.dmg">Download for Mac</a>
+              <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/download/v0.4.0/curvebook-0.4.0-macos-universal.dmg">Download for Mac</a>
               <p class="platform-meta">Apple Silicon and Intel</p>
               <p class="platform-alt">Or <button type="button" class="link-button homebrew-trigger" popovertarget="homebrew-popover" aria-haspopup="dialog" aria-controls="homebrew-popover">install with Homebrew</button></p>
             </article>
@@ -209,13 +205,13 @@
               <h3>Windows</h3>
               <a class="button primary" href="https://apps.microsoft.com/detail/9PJ2H7W5LDWJ">Download for Windows</a>
               <p class="platform-meta">Microsoft Store · Windows 10 and 11</p>
-              <p class="platform-alt">Or the .msi installer: <a href="https://github.com/HauserGroup/curvebook/releases/download/v0.1.0-beta.5/curvebook-0.1.0-beta.5-windows-x64.msi">x64</a> · <a href="https://github.com/HauserGroup/curvebook/releases/download/v0.1.0-beta.5/curvebook-0.1.0-beta.5-windows-arm64.msi">Arm64</a></p>
+              <p class="platform-alt">Or the .msi installer: <a href="https://github.com/HauserGroup/curvebook/releases/download/v0.4.0/curvebook-0.4.0-windows-x64.msi">x64</a> · <a href="https://github.com/HauserGroup/curvebook/releases/download/v0.4.0/curvebook-0.4.0-windows-arm64.msi">ARM64</a></p>
             </article>
             <article class="platform-card">
               <h3>Linux</h3>
-              <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/download/v0.1.0-beta.5/curvebook-0.1.0-beta.5-linux-x86_64.tar.gz">Download for Linux</a>
+              <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/download/v0.4.0/curvebook-0.4.0-linux-x86_64.tar.gz">Download for Linux</a>
               <p class="platform-meta">x86_64 archive</p>
-              <p class="platform-alt">Or <a href="https://github.com/HauserGroup/curvebook/releases/download/v0.1.0-beta.5/curvebook-0.1.0-beta.5-linux-aarch64.tar.gz">Arm64</a> · <a href="linux.html">Linux guide</a></p>
+              <p class="platform-alt">Or <a href="https://github.com/HauserGroup/curvebook/releases/download/v0.4.0/curvebook-0.4.0-linux-aarch64.tar.gz">ARM64</a> · <a href="linux.html">Linux guide</a></p>
             </article>
           </div>
           <div id="homebrew-popover" class="cite-popover homebrew-popover" popover role="dialog" aria-labelledby="homebrew-popover-title" aria-describedby="homebrew-popover-hint">
@@ -232,37 +228,90 @@
               </p>
             </div>
           </div>
-          <p class="download-footnote">Every download includes the CLI and MCP server. <a href="releases.html">Release notes</a> · <a href="manual/latest/get-started.html">Install guide</a> · <a href="manual/latest/troubleshooting.html#known-issues">Known issues</a> · <a href="https://github.com/HauserGroup/curvebook/releases">FreeBSD, checksums and older releases <span aria-hidden="true">↗</span></a></p>
+          <p class="download-footnote">Every download includes the command-line tool and local AI assistant server. <a href="manual/latest/get-started.html">Install guide</a> · <a href="manual/latest/troubleshooting.html#known-issues">Known issues</a> · <a href="https://github.com/HauserGroup/curvebook/releases">FreeBSD, checksums and older releases <span aria-hidden="true">↗</span></a></p>
+        </section>
+
+        <section id="release" class="home-section release-section" aria-labelledby="release-title" tabindex="-1">
+          <div class="release-card">
+            <div class="release-card-head">
+              <div>
+                <p class="release-kicker">Latest release · 2026-12-27</p>
+                <h2 id="release-title">What’s new in CurveBook v0.4.0</h2>
+              </div>
+              <a class="button secondary" href="releases.html">Full release notes <span aria-hidden="true">→</span></a>
+            </div>
+            <p class="release-summary">CurveBook v0.4.0 adds live Excel links, reusable custom equations, faster figure layout, and a broad round of statistical, import, and recovery fixes across macOS, Windows, and Linux.</p>
+            <ul class="release-highlights">
+              <li><strong>Live Excel links &amp; richer imports:</strong> link tables to Excel ranges and preserve more formatting, alerts, and values from <code>.pzfx</code> and <code>.prism</code> files.</li>
+              <li><strong>Reusable equations &amp; three-way ANOVA:</strong> save custom nonlinear equations, constrain parameters relative to each other, and configure repeated-measures ANOVA in dialogs.</li>
+              <li><strong>Faster figure layout &amp; shortcuts:</strong> arrow-key nudging, Alt-drag duplication, style copy/paste, even panel spacing, and searchable keyboard shortcuts.</li>
+              <li><strong>More reliable statistics &amp; recovery:</strong> corrected defaults and edge cases across regression, ANOVA, survival, and transforms, plus recovery after forced exits.</li>
+            </ul>
+          </div>
         </section>
 
         <section id="features" class="home-section features-section" aria-labelledby="features-title" tabindex="-1">
           <div class="section-head">
             <h2 id="features-title">What CurveBook includes</h2>
           </div>
-          <ul class="capability-list">
-            <li><a href="manual/latest/analyses.html">Biostatistics:</a> <em>t</em>-tests, ANOVA, nested models, survival, contingency, and ROC curves.</li>
-            <li><a href="manual/latest/fitting.html">Curve fitting:</a> dose-response, enzyme kinetics, binding, or custom equations.</li>
-            <li><a href="manual/latest/graphs.html#graph-families">Publication figures:</a> vector PDF/SVG, significance brackets, and multi-panel layouts.</li>
-            <li><a href="open-pzfx-files.html">File compatibility:</a> import and export <code>.pzfx</code>, <code>.prism</code>, and CSV offline.</li>
-            <li><a href="manual/latest/mcp-for-beginners.html">AI assistants (MCP):</a> connect Claude or ChatGPT to your local workspace.</li>
-            <li><a href="manual/latest/automation/cli.html">CLI automation:</a> re-run saved analyses and batch workflows from scripts.</li>
+          <ul class="feature-instrument-grid">
+            <li class="feature-tile">
+              <div class="feature-tile-head">
+                <img class="feature-icon" src="images/feature-statistics.svg" width="36" height="36" alt="">
+                <h3><a href="manual/latest/analyses.html">Biostatistics</a></h3>
+              </div>
+              <p>Welch-first <em>t</em>-tests, ANOVA, nested models, survival, contingency, and ROC curves, validated against NIST StRD, R, and Python.</p>
+            </li>
+            <li class="feature-tile">
+              <div class="feature-tile-head">
+                <img class="feature-icon" src="images/feature-fitting.svg" width="36" height="36" alt="">
+                <h3><a href="manual/latest/fitting.html">Curve fitting</a></h3>
+              </div>
+              <p>Dose-response, enzyme kinetics, binding, and custom equations with confidence bands, residual checks, and outlier marking.</p>
+            </li>
+            <li class="feature-tile">
+              <div class="feature-tile-head">
+                <img class="feature-icon" src="images/feature-figures.svg" width="36" height="36" alt="">
+                <h3><a href="manual/latest/graphs.html#graph-families">Publication figures</a></h3>
+              </div>
+              <p>Dot plots, raincloud and estimation plots, significance brackets, multi-panel layouts, and vector PDF, SVG, Word, or PowerPoint export.</p>
+            </li>
+            <li class="feature-tile">
+              <div class="feature-tile-head">
+                <img class="feature-icon" src="images/feature-import.svg" width="36" height="36" alt="">
+                <h3><a href="open-pzfx-files.html">File compatibility</a></h3>
+              </div>
+              <p>Open <code>.prism</code>, <code>.pzfx</code>, Excel, and CSV files offline, save open <code>.curvebook</code> projects, and freeze result snapshots.</p>
+            </li>
+            <li class="feature-tile">
+              <div class="feature-tile-head">
+                <img class="feature-icon" src="images/feature-assistant.svg" width="36" height="36" alt="">
+                <h3><a href="manual/latest/mcp-for-beginners.html">AI assistants</a></h3>
+              </div>
+              <p>Connect Claude or ChatGPT directly to your local workspace with separate read and write folder permissions.</p>
+            </li>
+            <li class="feature-tile">
+              <div class="feature-tile-head">
+                <img class="feature-icon" src="images/feature-automation.svg" width="36" height="36" alt="">
+                <h3><a href="manual/latest/automation/cli.html">Command-line automation</a></h3>
+              </div>
+              <p>Run repeatable analyses, curve fits, and figure exports from scripts or batch recipes without opening the desktop app.</p>
+            </li>
           </ul>
         </section>
       </div>
     </main>
 
     <footer class="site-footer">
-      <p>Developed in the <a href="https://hausergroup.org">Hauser Group</a> at the University of Copenhagen.</p>
-      <p><strong>Licence:</strong> <a href="https://github.com/HauserGroup/curvebook/blob/main/LICENSE-MIT">MIT</a> OR <a href="https://github.com/HauserGroup/curvebook/blob/main/LICENSE-APACHE">Apache-2.0</a>. CurveBook is a clean-room implementation built from published scientific references, without commercial software or copied proprietary assets. It runs locally and sends no telemetry. This site is hosted on GitHub Pages, which logs visitor IP addresses for security.</p>
+      <!-- shared-footer:start -->
+      <p>Developed in the <a href="https://hausergroup.org">Hauser Group</a>.</p>
+      <p><strong>Licence:</strong> <a href="https://github.com/HauserGroup/curvebook/blob/main/LICENSE-MIT">MIT</a> OR <a href="https://github.com/HauserGroup/curvebook/blob/main/LICENSE-APACHE">Apache-2.0</a>. CurveBook is an independently implemented clean-room project built from published scientific references and empirical file-format observations, without inspecting proprietary binaries or copying proprietary code or assets. It runs locally and sends no telemetry. This site is hosted on GitHub Pages, which logs visitor IP addresses for security.</p>
+      <!-- shared-footer:end -->
       <p id="trademark-disclaimer" class="footer-disclaimer" tabindex="-1">CurveBook is an independent open-source project and is not affiliated with GraphPad Prism, GraphPad Software, or Dotmatics. All trademarks are the property of their respective owners.</p>
       <p class="footer-links">
         <a href="./" aria-current="page">CurveBook home</a>
-        <a href="compare.html">Compare</a>
-        <a href="statistical-methods.html">Statistical methods</a>
         <a href="verification.html">Verification</a>
         <a href="faq.html">FAQ</a>
-        <a href="agents.md">Agent setup</a>
-        <a href="llms.txt">llms.txt</a>
         <a href="privacy.html">Privacy Policy</a>
         <a href="https://github.com/HauserGroup/curvebook">Source code and credits <span aria-hidden="true">↗</span></a>
       </p>

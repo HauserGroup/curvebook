@@ -432,7 +432,6 @@ D6\tPeak\t110.0";
     let anova_id = run.run_analyze_entry("One-Way", "analyze.entry.stats.one_way_anova")?;
     run.select_sheet(&anova_id)?;
     run.open_cmd_t()?;
-    run.click("edit.paired_or_matched")?;
     run.click("edit.assume_gaussian")?;
     run.click("edit.tab.multiple_comparisons")?;
     run.click("edit.post_hoc.dunn")?;

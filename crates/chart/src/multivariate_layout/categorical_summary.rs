@@ -7,15 +7,15 @@ use curvebook_doc::{
     SummaryMeasure,
 };
 use curvebook_math::AxisScale;
-use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
+use curvebook_palette::{FillPattern, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
 
 use crate::column_grouped::{
-    BoxWhiskerRenderCfg, FloatingBarRenderCfg, RawObs, ReplicateDotCtx, ViolinRenderCfg, emit_replicate_dots_oriented, render_box_whisker_obs,
-    render_floating_bar_bounds, render_violin_obs,
+    BoxWhiskerRenderCfg, FloatingBarRenderCfg, RaincloudRenderCfg, RawObs, ReplicateDotCtx, ViolinRenderCfg, emit_replicate_dots_oriented,
+    render_box_whisker_obs, render_floating_bar_bounds, render_raincloud_obs, render_violin_obs,
 };
 use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PointPt, RectPt, ScenePrimitive, SourceCellId};
 use crate::survival_cat::{
-    PlotMarginConfig, SegmentedFrameSpec, alpha_fill, draw_empty_open_frame, layout_and_render_segmented_chrome, path_line, path_move, solid_stroke,
+    PlotMarginConfig, SegmentedFrameSpec, draw_empty_open_frame, layout_and_render_segmented_chrome, path_line, path_move, solid_stroke,
 };
 use crate::xy::{AxisErrorTarget, SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, emit_directional_error_bar, is_log_like};
 
@@ -37,11 +37,12 @@ struct CatSlotDraw<'a> {
     gdo: &'a GraphicalDataObject,
     y_error_bars: Option<curvebook_doc::ErrorBarSpec>,
     color: Rgba8,
+    fill_pattern: FillPattern,
     cx: f64,
     box_w: f64,
-    y_zero: f64,
     y_axis: &'a SegmentedAxis,
     legacy_v1: bool,
+    style: &'a crate::ResolvedFigureStyle,
 }
 
 fn resolve_categorical_cld_overlay(
@@ -82,6 +83,7 @@ fn gdo_summary_measure(gdo: &GraphicalDataObject) -> Option<SummaryMeasure> {
         GraphicalDataObject::ScatterAndLine { .. } | GraphicalDataObject::BeforeAfterLines { .. } => Some(SummaryMeasure::Mean),
         GraphicalDataObject::BoxAndWhisker { .. }
         | GraphicalDataObject::Violin { .. }
+        | GraphicalDataObject::Raincloud { .. }
         | GraphicalDataObject::KaplanMeierStep { .. }
         | GraphicalDataObject::PartsOfWhole { .. } => None,
     }
@@ -129,16 +131,30 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
 
     match draw.gdo {
         GraphicalDataObject::BarWithReplicates { border_color, border_width_pt, replicate_overlay, .. } => {
-            if let Some(center_y) = slot.center_opt
-                && let Some((_, y_top)) = y_axis.map_value(center_y)
-            {
-                let rect = RectPt::new(cx - box_w * 0.5, y_top.min(draw.y_zero), box_w, (draw.y_zero - y_top).abs().max(0.5));
-                scene.primitives.push(ScenePrimitive::Path {
-                    path: Path2D::rect(rect),
-                    fill: Some(alpha_fill(color, 185)),
-                    stroke: Some(solid_stroke(*border_color, *border_width_pt, LineDashStyle::Solid)),
-                    clip: Some(r),
-                });
+            if let Some(center_y) = slot.center_opt {
+                let base_data = crate::xy::resolve_bar_baseline(y_axis);
+                let first_dom_min = y_axis.segments.first().map(|seg| (crate::xy::is_log_like(seg.scale), seg.domain_min.min(seg.domain_max)));
+                if first_dom_min.is_some_and(|(is_log, dom_min)| (is_log || base_data > 0.0) && center_y < dom_min) {
+                    scene.warnings.push(ChartWarning::new(
+                        "bar_below_axis_min",
+                        format!("bar for '{}' ({center_y:.4}) is below the Y-axis minimum ({base_data:.4}) and was omitted", draw.level_label),
+                    ));
+                } else {
+                    let stroke = solid_stroke(*border_color, *border_width_pt, LineDashStyle::Solid);
+                    for span in y_axis.map_interval(base_data, center_y) {
+                        let seg_clip = y_axis.segment_clip_rect(r, span.segment_index);
+                        let rect = RectPt::new(cx - box_w * 0.5, span.start_pt.min(span.end_pt), box_w, (span.end_pt - span.start_pt).abs().max(0.5));
+                        crate::hatching::emit_patterned_rect(
+                            &mut scene.primitives,
+                            rect,
+                            color.with_alpha(185),
+                            draw.fill_pattern,
+                            Some(stroke),
+                            Some(seg_clip),
+                            crate::hatching::HatchMetrics::PLOT,
+                        );
+                    }
+                }
             }
             if let Some(overlay_style) = *replicate_overlay {
                 let (bar_stroke_color, bar_stroke_width) = if draw.legacy_v1 { (Rgba8::WHITE, 0.5) } else { (Rgba8::BLACK, 0.5) };
@@ -166,6 +182,7 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
                     whiskers: *whiskers,
                     fill_color: color.with_alpha(175),
                     stroke_color: *stroke_color,
+                    fill_pattern: draw.fill_pattern,
                     show_outliers: *show_outliers,
                     show_all_points: *show_all_points,
                     val_axis: y_axis,
@@ -188,9 +205,45 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
                     half_max_w: box_w * 0.45,
                     fill_color: color.with_alpha(175),
                     stroke_color: *stroke_color,
+                    fill_pattern: draw.fill_pattern,
                     clip_to_observed_range: *clip_to_observed_range,
                     show_median_and_quartiles: *show_median_and_quartiles,
                     half_violin_with_points: *half_violin_with_points,
+                    val_axis: y_axis,
+                    series_label: draw.level_label,
+                    is_horizontal: false,
+                    legacy_v1: draw.legacy_v1,
+                    cached_unclipped_kde: slot.cached_unclipped_kde.as_deref(),
+                },
+            );
+            if let Some(max_v) = max_obs_val {
+                top_data_val = max_v;
+            }
+        }
+        GraphicalDataObject::Raincloud { fill_color: gdo_fill, stroke_color, whiskers, clip_to_observed_range, point_style, marker } => {
+            let slot_marker = marker.map(|m| {
+                let same_rgb = |a: Rgba8, b: Rgba8| a.r == b.r && a.g == b.g && a.b == b.b;
+                MarkerStyle {
+                    fill_color: if same_rgb(m.fill_color, *gdo_fill) { color.with_alpha(m.fill_color.a) } else { m.fill_color },
+                    stroke_color: if same_rgb(m.stroke_color, *gdo_fill) { color.with_alpha(m.stroke_color.a) } else { m.stroke_color },
+                    ..m
+                }
+            });
+            let _ = render_raincloud_obs(
+                scene,
+                &slot.sorted_obs,
+                &RaincloudRenderCfg {
+                    override_idx: draw.override_idx,
+                    override_series_index: draw.override_series_index,
+                    cx,
+                    half_max_w: box_w * 0.48,
+                    fill_color: color.with_alpha(175),
+                    stroke_color: *stroke_color,
+                    fill_pattern: draw.fill_pattern,
+                    whiskers: *whiskers,
+                    clip_to_observed_range: *clip_to_observed_range,
+                    point_style: *point_style,
+                    marker: slot_marker,
                     val_axis: y_axis,
                     series_label: draw.level_label,
                     is_horizontal: false,
@@ -215,6 +268,7 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
                         slot_w_pt: box_w,
                         fill_color: color.with_alpha(180),
                         border_color: *border_color,
+                        fill_pattern: draw.fill_pattern,
                         border_width_pt: *border_width_pt,
                         val_axis: y_axis,
                         is_horizontal: false,
@@ -264,14 +318,16 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
     }
 
     if let (Some(eb), Some(center_y), Some((err_lo, err_hi))) = (draw.y_error_bars, slot.center_opt, slot.err_bounds) {
-        emit_directional_error_bar(
-            scene,
-            cx,
-            center_y,
-            err_lo,
-            err_hi,
-            AxisErrorTarget { axis: draw.y_axis, is_vertical: true, spec: &eb, default_color: Rgba8::BLACK, clip: r },
-        );
+        scene.with_group("error-bars", |scene| {
+            emit_directional_error_bar(
+                scene,
+                cx,
+                center_y,
+                err_lo,
+                err_hi,
+                AxisErrorTarget { axis: draw.y_axis, is_vertical: true, spec: &eb, default_color: Rgba8::BLACK, clip: r, style: draw.style },
+            );
+        });
         if !matches!(eb.direction, ErrorBarDirection::LowerOnly) {
             top_data_val = top_data_val.max(err_hi);
         }
@@ -327,7 +383,12 @@ fn build_categorical_slots(
     (slots, data_lo, data_hi)
 }
 
-fn emit_categorical_connecting_line(scene: &mut ChartScene, gdo: &GraphicalDataObject, line_centers: &[(f64, f64)], clip_rect: RectPt) {
+fn emit_categorical_connecting_line(
+    scene: &mut ChartScene,
+    gdo: &GraphicalDataObject,
+    line_centers: &[Option<(usize, f64, f64)>],
+    clip_rect: RectPt,
+) {
     let line_stroke_opt = match gdo {
         GraphicalDataObject::ScatterAndLine { line: Some(ls), .. } if ls.stroke_width_pt.is_finite() && ls.stroke_width_pt > 0.0 => {
             Some(solid_stroke(ls.color, ls.stroke_width_pt, ls.dash_style))
@@ -338,15 +399,32 @@ fn emit_categorical_connecting_line(scene: &mut ChartScene, gdo: &GraphicalDataO
         _ => None,
     };
     if let Some(stroke) = line_stroke_opt
-        && let Some(&(x0, y0)) = line_centers.first()
         && line_centers.len() >= 2
     {
         let mut p = Path2D::new();
-        path_move(&mut p, PointPt::new(x0, y0));
-        for &(x, y) in line_centers.iter().skip(1) {
-            path_line(&mut p, PointPt::new(x, y));
+        let mut run_start = 0usize;
+        while run_start < line_centers.len() {
+            let Some(Some((seg, x0, y0))) = line_centers.get(run_start).copied() else {
+                run_start += 1;
+                continue;
+            };
+            let mut run_end = run_start + 1;
+            while matches!(line_centers.get(run_end), Some(Some((s, _, _))) if *s == seg) {
+                run_end += 1;
+            }
+            if run_end - run_start >= 2 {
+                path_move(&mut p, PointPt::new(x0, y0));
+                for entry in line_centers.get(run_start + 1..run_end).unwrap_or_default() {
+                    if let Some((_, x, y)) = *entry {
+                        path_line(&mut p, PointPt::new(x, y));
+                    }
+                }
+            }
+            run_start = run_end;
         }
-        scene.primitives.push(ScenePrimitive::Path { path: p, fill: None, stroke: Some(stroke), clip: Some(clip_rect) });
+        if !p.is_empty() {
+            scene.primitives.push(ScenePrimitive::Path { path: p, fill: None, stroke: Some(stroke), clip: Some(clip_rect) });
+        }
     }
 }
 
@@ -404,7 +482,13 @@ pub(super) fn compile_categorical_summary(
     let is_log_y = is_log_like(y_scale);
     let summary_for_center = gdo_summary_measure(gdo).or_else(|| y_error_bars.map(|_| SummaryMeasure::Mean));
     let (mut slots, mut data_lo, mut data_hi) = build_categorical_slots(groups, summary_for_center, y_error_bars, is_log_y, &mut scene.warnings);
-    if matches!(gdo, GraphicalDataObject::Violin { clip_to_observed_range: false, .. }) {
+    if draw_excluded {
+        extend_bounds_with_excluded(&excluded_by_group, is_log_y, &mut data_lo, &mut data_hi);
+    }
+    if matches!(
+        gdo,
+        GraphicalDataObject::Violin { clip_to_observed_range: false, .. } | GraphicalDataObject::Raincloud { clip_to_observed_range: false, .. }
+    ) {
         for slot in &mut slots {
             let raw_vals: Vec<f64> = slot.sorted_obs.iter().map(|o| o.value).collect();
             if let Some(curve) = curvebook_stats::bootstrap::gaussian_kde_profile_sorted(&raw_vals, crate::column_grouped::KDE_SAMPLES, false, None) {
@@ -460,21 +544,28 @@ pub(super) fn compile_categorical_summary(
     );
 
     let r = scene.plot_rect_pt;
-    let y_zero = y_axis.map_value(0.0).map_or(r.bottom(), |(_, py)| crate::clamp_f64_safe(py, r.y, r.bottom()));
     let override_idx = crate::PointOverrideIndex::new(&graph.spec);
-    let mut line_centers = Vec::new();
+    let mut line_centers: Vec<Option<(usize, f64, f64)>> = Vec::with_capacity(slots.len());
     let mut slot_bounds = Vec::with_capacity(slots.len());
     for (idx, slot) in slots.iter().enumerate() {
         if slot.sorted_obs.is_empty() {
+            line_centers.push(None);
             continue;
         }
         let Some((_, cx)) = x_axis.map_value((idx as f64) + 0.5) else {
+            line_centers.push(None);
             continue;
         };
         let slot_lo = x_axis.map_value(idx as f64).map_or(r.x, |(_, pt)| pt);
         let slot_hi = x_axis.map_value((idx + 1) as f64).map_or(r.right(), |(_, pt)| pt);
         let slot_w = (slot_hi - slot_lo).abs().max(8.0);
         let color = graph.spec.palette.color_at(idx);
+        let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+        let explicit_pat = override_series_index
+            .and_then(|si| graph.spec.series.get(si))
+            .or_else(|| graph.spec.series.first())
+            .map_or(FillPattern::Solid, |s| s.fill_pattern);
+        let fill_pattern = crate::hatching::resolve_fill_pattern(explicit_pat, graph.spec.palette, idx, levels.len(), legacy_v1);
         let box_w = if matches!(gdo, GraphicalDataObject::BarWithReplicates { .. } | GraphicalDataObject::FloatingBar { .. }) {
             override_series_index
                 .and_then(|si| graph.spec.series.get(si))
@@ -485,7 +576,11 @@ pub(super) fn compile_categorical_summary(
         } else {
             (slot_w * 0.56).min(38.0)
         };
-        let Some(level_label) = levels.get(idx) else { continue };
+        let Some(level_label) = levels.get(idx) else {
+            line_centers.push(None);
+            continue;
+        };
+        let style = crate::resolve_figure_style(doc, &graph.spec);
         let top_data_val = draw_categorical_summary_slot(
             scene,
             slot,
@@ -496,15 +591,17 @@ pub(super) fn compile_categorical_summary(
                 gdo,
                 y_error_bars,
                 color,
+                fill_pattern,
                 cx,
                 box_w,
-                y_zero,
                 y_axis: &y_axis,
                 legacy_v1: matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1),
+                style: &style,
             },
         );
         let top_y_pt = y_axis.map_value(top_data_val).map_or(r.y, |(_, py)| crate::clamp_f64_safe(py, r.y, r.bottom()));
         slot_bounds.push(crate::column_grouped::RenderedSlotBound {
+            cell: None,
             group_key: idx,
             label: level_label.clone(),
             alt_label: level_label.clone(),
@@ -513,11 +610,8 @@ pub(super) fn compile_categorical_summary(
             cat_pt: cx,
             val_ext_pt: top_y_pt,
         });
-        if let Some(center_y) = slot.center_opt
-            && let Some((_, yc)) = y_axis.map_value(center_y)
-        {
-            line_centers.push((cx, yc));
-        }
+        let mapped_center = slot.center_opt.and_then(|center_y| y_axis.map_value(center_y)).map(|(y_seg, yc)| (y_seg, cx, yc));
+        line_centers.push(mapped_center);
     }
 
     if let Some(cld) = &resolved_cld {
@@ -533,4 +627,13 @@ pub(super) fn compile_categorical_summary(
     }
 
     Ok(())
+}
+
+fn extend_bounds_with_excluded(excluded_by_group: &[Vec<f64>], is_log_y: bool, data_lo: &mut f64, data_hi: &mut f64) {
+    for &ev in excluded_by_group.iter().flatten() {
+        if ev.is_finite() && (!is_log_y || ev > 0.0) {
+            *data_lo = (*data_lo).min(ev);
+            *data_hi = (*data_hi).max(ev);
+        }
+    }
 }

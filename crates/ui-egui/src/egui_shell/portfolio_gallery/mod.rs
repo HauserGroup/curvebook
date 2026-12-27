@@ -176,7 +176,14 @@ fn gallery_action_button(ui: &mut egui::Ui, tokens: &Tokens, spec: GalleryBtnSpe
     resp
 }
 
-fn trigger_gallery_delete(app: &UiApp, targets: &[SheetId], views: &mut EguiShellViewState, _intents: &mut PendingUiIntents, ctx: &egui::Context) {
+fn trigger_gallery_delete(
+    app: &UiApp,
+    targets: &[SheetId],
+    force_confirm: bool,
+    views: &mut EguiShellViewState,
+    intents: &mut PendingUiIntents,
+    ctx: &egui::Context,
+) {
     if targets.is_empty() {
         return;
     }
@@ -185,8 +192,14 @@ fn trigger_gallery_delete(app: &UiApp, targets: &[SheetId], views: &mut EguiShel
     let Some((_, confirm)) = super::leading_dock::build_delete_confirm_state(doc, targets, app.mutation_seq(), locale) else {
         return;
     };
-    views.leading_dock.delete_confirm = Some(confirm);
-    ctx.request_repaint();
+    if force_confirm || !confirm.dependents.is_empty() || !confirm.affected_surviving.is_empty() {
+        views.leading_dock.delete_confirm = Some(confirm);
+        ctx.request_repaint();
+    } else if confirm.selected_targets.len() == 1 {
+        intents.push(UiIntent::RequestDeleteSheet { sheet_id: confirm.sheet_id });
+    } else {
+        intents.push(UiIntent::RequestDeleteSheets { sheet_ids: confirm.selected_targets });
+    }
 }
 
 fn handle_gallery_keyboard(
@@ -310,22 +323,19 @@ fn render_gallery_card_grid_chunked(grid_ui: &mut egui::Ui, app: &UiApp, spec: G
     }
 }
 
-fn render_gallery_context_menu(
-    ctx: &egui::Context,
-    app: &UiApp,
-    doc: &ProjectDocument,
-    tokens: &Tokens,
-    views: &mut EguiShellViewState,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
+fn render_gallery_context_menu(ctx: &egui::Context, app: &UiApp, doc: &ProjectDocument, tokens: &Tokens, enabled: bool, io: &mut GalleryFrameIo<'_>) {
+    let GalleryFrameIo { views, meta, intents } = io;
+    if !enabled {
+        views.center_stage.gallery_context_menu = None;
+        return;
+    }
     let Some(menu) = views.center_stage.gallery_context_menu.clone() else {
         return;
     };
     let locale = app.locale.as_str();
     let sid = menu.sheet_id.as_str();
     let title = doc_sheet_title(doc, &menu.sheet_id).unwrap_or(sid).to_owned();
-    let is_data = matches!(menu.folder, SheetFolderKind::Data);
+    let is_freezable = matches!(menu.folder, SheetFolderKind::Data | SheetFolderKind::Results);
     let is_renderable = matches!(menu.folder, SheetFolderKind::Graphs | SheetFolderKind::Layouts);
     let is_csv_eligible = matches!(menu.folder, SheetFolderKind::Data | SheetFolderKind::Results);
     let freeze_cmd = if menu.is_frozen { "sheet.unfreeze" } else { "sheet.freeze" };
@@ -361,8 +371,8 @@ fn render_gallery_context_menu(
         ActionMenuEntry::Item(
             ActionMenuItem::menu_item("gallery.ctx.freeze", freeze_lbl)
                 .command_id(Some(freeze_cmd))
-                .enabled(is_data)
-                .disabled_reason((!is_data).then(|| tr_or_fallback(locale, "gallery.batch.need_data", "Applies only to Data tables"))),
+                .enabled(is_freezable)
+                .disabled_reason((!is_freezable).then(|| tr_or_fallback(locale, "gallery.batch.need_data", "Applies only to Data or Result sheets"))),
         ),
         ActionMenuEntry::Separator,
     ];
@@ -439,7 +449,7 @@ fn render_gallery_context_menu(
             }
             GalCtxAction::Print => intents.push(UiIntent::OpenPrintForSheets { sheet_ids: vec![menu.sheet_id.clone()] }),
             GalCtxAction::Delete => {
-                trigger_gallery_delete(app, &[menu.sheet_id], views, intents, ctx);
+                trigger_gallery_delete(app, &[menu.sheet_id], false, views, intents, ctx);
             }
         }
         views.center_stage.gallery_context_menu = None;
@@ -478,16 +488,17 @@ pub(super) fn render_portfolio_gallery(
         current_family_only: app.nav.gallery.current_family_only,
         active_sheet_id: doc.active_sheet_id.clone(),
     };
-    let cards: Vec<PortfolioCard> = if let Some((cached_key, cached_cards)) = io.views.center_stage.gallery_cards_cache.as_mut()
+    if !enabled {
+        io.views.center_stage.gallery_context_menu = None;
+        io.views.center_stage.gallery_renaming = None;
+    }
+    let cards: std::sync::Arc<Vec<PortfolioCard>> = if let Some((cached_key, cached_cards)) = io.views.center_stage.gallery_cards_cache.as_ref()
         && *cached_key == cache_key
     {
-        for card in cached_cards.iter_mut() {
-            card.selected = selected_ids_snapshot.contains(&card.sheet_id);
-        }
-        cached_cards.clone()
+        std::sync::Arc::clone(cached_cards)
     } else {
-        let built = app.nav.build_gallery_cards_with(doc, &effective_search, sort_order, app.nav.gallery.current_family_only);
-        io.views.center_stage.gallery_cards_cache = Some((cache_key, built.clone()));
+        let built = std::sync::Arc::new(app.nav.build_gallery_cards_with(doc, &effective_search, sort_order, app.nav.gallery.current_family_only));
+        io.views.center_stage.gallery_cards_cache = Some((cache_key, std::sync::Arc::clone(&built)));
         built
     };
     let counts = GalleryFolderCounts::from_document(doc);
@@ -503,7 +514,7 @@ pub(super) fn render_portfolio_gallery(
     };
     let mut selected_seen: HashSet<&SheetId> = HashSet::with_capacity(selected_ids_snapshot.len());
     let mut selected_ordered: Vec<SheetId> = Vec::with_capacity(selected_ids_snapshot.len());
-    for card in &cards {
+    for card in cards.iter() {
         if selected_ids_snapshot.contains(&card.sheet_id) && selected_seen.insert(&card.sheet_id) {
             selected_ordered.push(card.sheet_id.clone());
         }
@@ -513,6 +524,9 @@ pub(super) fn render_portfolio_gallery(
             selected_ordered.push(id.clone());
         }
     }
+
+    let visible_set: HashSet<&SheetId> = visible_ids.iter().collect();
+    let hidden_selected_count = selected_ordered.iter().filter(|id| !visible_set.contains(id)).count();
 
     let inner_rect = rect.shrink(tokens.metrics.space_sm);
     let mut gal_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner_rect).layout(egui::Layout::top_down(egui::Align::Min)));
@@ -528,6 +542,7 @@ pub(super) fn render_portfolio_gallery(
             enabled,
             visible_ids: &visible_ids,
             selected_count: selected_ids_snapshot.len(),
+            hidden_selected_count,
             counts,
         },
         io,
@@ -536,7 +551,15 @@ pub(super) fn render_portfolio_gallery(
         render_gallery_batch_toolbar(
             &mut gal_ui,
             app,
-            GalleryBatchToolbarSpec { doc, inner_w: inner_rect.width(), tokens, enabled, selected_ordered: &selected_ordered },
+            GalleryBatchToolbarSpec {
+                doc,
+                inner_w: inner_rect.width(),
+                tokens,
+                enabled,
+                selected_ordered: &selected_ordered,
+                visible_ids: &visible_ids,
+                hidden_selected_count,
+            },
             io,
         );
     }
@@ -545,7 +568,7 @@ pub(super) fn render_portfolio_gallery(
 
     if cards.is_empty() {
         gal_ui.label(RichText::new(tr_or_fallback(locale, "w5.gallery.empty", "No matching sheets in this view.")).color(tokens.text_muted));
-        render_gallery_context_menu(ui.ctx(), app, doc, tokens, io.views, io.meta, io.intents);
+        render_gallery_context_menu(ui.ctx(), app, doc, tokens, enabled, io);
         return None;
     }
 
@@ -657,12 +680,40 @@ pub(super) fn render_portfolio_gallery(
     });
 
     let scrollbar_rect_pt = (scroll.content_size.y > scroll.inner_rect.height() + 0.5).then(|| {
-        let bar_w = gal_ui.spacing().scroll.bar_width.max(10.0);
+        let bar_w = gal_ui.spacing().scroll.bar_width.max(tokens.metrics.scroll_bar_hover_thickness);
         Rect::from_min_max(
             pos2((scroll.inner_rect.right() + 2.0).min(inner_rect.right()), scroll.inner_rect.top()),
             pos2((scroll.inner_rect.right() + 2.0 + bar_w).min(inner_rect.right()), scroll.inner_rect.bottom()),
         )
     });
-    render_gallery_context_menu(ui.ctx(), app, doc, tokens, io.views, io.meta, io.intents);
+    render_gallery_context_menu(ui.ctx(), app, doc, tokens, enabled, io);
     scrollbar_rect_pt
+}
+
+#[cfg(test)]
+mod cb1872_tests {
+    use super::*;
+
+    #[test]
+    fn cb_1872_hidden_selected_sheets_require_delete_confirmation_without_dependents() {
+        let mut app = UiApp::new();
+        app.execute_command(
+            "sheet.createData",
+            json!({ "sheet_id": "ds-1", "title": "Data", "kind": "column", "rows": 2, "cols": 1, "auto_graph": false }),
+        )
+        .expect("ds");
+        for (id, title) in [("g-a", "Alpha"), ("g-b", "Beta"), ("g-c", "Gamma")] {
+            app.execute_command("graph.create", json!({ "sheet_id": id, "data_sheet_id": "ds-1", "title": title })).expect("graph");
+        }
+        let targets = vec![SheetId::new("g-a"), SheetId::new("g-b"), SheetId::new("g-c")];
+        let mut views = EguiShellViewState::default();
+        let mut intents = PendingUiIntents::default();
+        let ctx = egui::Context::default();
+
+        // With hidden selected sheets (`force_confirm = true`), deletion must open the confirmation
+        // modal even though none of the graphs have dependents.
+        trigger_gallery_delete(&app, &targets, true, &mut views, &mut intents, &ctx);
+        assert!(views.leading_dock.delete_confirm.is_some(), "CB-1872: hidden selected sheets must prompt confirmation before deleting");
+        assert!(intents.is_empty(), "CB-1872: must not delete immediately when hidden sheets are selected");
+    }
 }

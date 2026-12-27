@@ -2,17 +2,10 @@
 //! merge renumbering tests for schema v9 (§3.2, §3.4, §10.2).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, CURRENT_SCHEMA_VERSION, Cell, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, ErrorCode, FloatingNote,
-    GraphSheet, GraphSpec, HookSource, InfoSheet, NormalizeAnchor, NoteId, ProjectDocument, RectPt, ResultCell, ResultScalarEntry, ResultSheet,
-    ResultStatus, ResultTab, ResultTabKind, SheetId, SubcolumnMode, TableArchetype, TransformAnalysisSpec, XyTable,
-};
-use curvebook_engine::Session;
-use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
+use crate::prelude::*;
 use curvebook_engine::services::{load_project_from_bytes, load_project_from_path};
 use curvebook_format::{save_project_bytes, save_project_unpacked_dir};
 use curvebook_palette::Rgba8;
-use serde_json::json;
 
 fn ieee_crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFF_u32;
@@ -354,4 +347,109 @@ fn v9_xy_mean_sd_to_column_conversion_keeps_downstream_graph_column_indices_alig
         (0, 1),
         "downstream graph series indices must not shift off-by-one"
     );
+}
+
+#[test]
+fn frozen_result_guards_clone_freeze_and_archetype_conversion() {
+    let mut doc = ProjectDocument::new("Frozen Result Guards").unwrap();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap();
+    for r in 0..4 {
+        col.data_sets[0].cells[r][0] = Cell::number(r as f64 + 1.0);
+        col.data_sets[1].cells[r][0] = Cell::number(r as f64 + 5.0);
+    }
+    doc.add_data_sheet(DataSheet::new("ds-frz", "Groups", TableArchetype::Column(col)).unwrap()).unwrap();
+    let mut session = Session::from_document(doc);
+
+    let created = session.execute("analysis.run", json!({ "source_sheet_id": "ds-frz", "kind": "unpaired_t", "sheet_id": "res-frz" })).unwrap();
+    assert_eq!(created.command_id, "analysis.run");
+
+    // Refuse freezing a Dirty/Failed computed result.
+    let mut failed_doc = session.document().clone();
+    if let Some(rs) = failed_doc.result_sheet_mut(&SheetId::new("res-frz")) {
+        rs.status = ResultStatus::Failed { code: ErrorCode::Conflict, message: String::from("boom") };
+    }
+    let mut failed_session = Session::from_document(failed_doc);
+    let fail_err = failed_session.execute("sheet.freeze", json!({ "sheet_id": "res-frz" })).unwrap_err();
+    assert_eq!(fail_err.code, ErrorCode::Conflict, "must refuse freezing Failed result");
+
+    // Restore UpToDate via recalc and freeze cleanly.
+    session.execute("project.recalculate", json!({})).unwrap();
+    session.execute("sheet.freeze", json!({ "sheet_id": "res-frz" })).unwrap();
+    assert!(session.document().result_sheet(&SheetId::new("res-frz")).unwrap().frozen);
+
+    // Duplicate family must clear frozen on cloned result sheets.
+    let clone_out = session.execute("sheet.duplicateFamily", json!({ "sheet_id": "ds-frz" })).unwrap();
+    let cloned_res_ids = clone_out.payload["result_sheet_ids"].as_array().cloned().unwrap_or_default();
+    assert!(!cloned_res_ids.is_empty(), "expected cloned result sheet in duplicateFamily payload");
+    for id_val in cloned_res_ids {
+        if let Some(id_str) = id_val.as_str() {
+            let rs = session.document().result_sheet(&SheetId::new(id_str)).expect("cloned result sheet");
+            assert!(!rs.frozen, "cloned result sheet `{id_str}` must not inherit frozen flag");
+        }
+    }
+
+    // Lossy archetype conversion that would break a frozen result must return FrozenSheet.
+    let conv_err =
+        session.execute("table.convertArchetype", json!({ "sheet_id": "ds-frz", "target_kind": "Contingency", "allow_lossy": true })).unwrap_err();
+    assert_eq!(conv_err.code, ErrorCode::FrozenSheet, "must refuse breaking frozen result: {conv_err:?}");
+    let preserved = session.document().result_sheet(&SheetId::new("res-frz")).unwrap();
+    assert!(preserved.frozen && !preserved.tabs.is_empty(), "frozen snapshot must remain untouched");
+}
+
+#[test]
+fn frozen_result_refreeze_on_frozen_stale_is_idempotent_and_archetype_conversion_remaps_columns() {
+    let mut doc = ProjectDocument::new("Frozen Stale Refreeze And Remap").unwrap();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).unwrap();
+    col.data_sets[0].title = String::from("Dose");
+    col.data_sets[1].title = String::from("Ctrl");
+    col.data_sets[2].title = String::from("Treated");
+    for r in 0..4 {
+        col.data_sets[0].cells[r][0] = Cell::number(r as f64 + 1.0);
+        col.data_sets[1].cells[r][0] = Cell::number(r as f64 + 10.0);
+        col.data_sets[2].cells[r][0] = Cell::number(r as f64 + 100.0);
+    }
+    doc.add_data_sheet(DataSheet::new("ds-col", "Groups", TableArchetype::Column(col)).unwrap()).unwrap();
+    let mut session = Session::from_document(doc);
+
+    session
+        .execute(
+            "analysis.run",
+            json!({ "source_sheet_id": "ds-col", "kind": "descriptive_stats", "sheet_id": "res-desc", "selected_data_sets": [1] }),
+        )
+        .unwrap();
+    let initial_mean = session.document().result_sheet(&SheetId::new("res-desc")).unwrap().lookup_scalar("Mean", Some(1)).unwrap();
+    assert!((initial_mean - 11.5).abs() < 1e-9);
+
+    // Record an eliminated outlier on column 1 before freezing so remapping covers both spec and outliers.
+    let mut doc_with_outlier = session.document().clone();
+    if let Some(rs) = doc_with_outlier.result_sheet_mut(&SheetId::new("res-desc")) {
+        rs.eliminated_outliers.push(curvebook_doc::SourceCellId { sheet_id: SheetId::new("ds-col"), row: 0, col: 1, subcol: 0 });
+    }
+    let mut session = Session::from_document(doc_with_outlier);
+    session.execute("sheet.freeze", json!({ "sheet_id": "res-desc" })).unwrap();
+
+    // Edit upstream data -> frozen result becomes FrozenStale. Re-freezing must be an idempotent no-op.
+    session.execute("table.setCell", json!({ "sheet_id": "ds-col", "row": 0, "col": 1, "subcol": 0, "value": 14.0 })).unwrap();
+    let stale_rs = session.document().result_sheet(&SheetId::new("res-desc")).unwrap();
+    assert_eq!(stale_rs.status, ResultStatus::FrozenStale);
+    let refreeze = session.execute("sheet.freeze", json!({ "sheet_id": "res-desc" })).unwrap();
+    assert!(!refreeze.mutated, "re-freezing an already frozen FrozenStale result sheet must be a no-op");
+    let after_refreeze = session.document().result_sheet(&SheetId::new("res-desc")).unwrap();
+    assert!(after_refreeze.frozen && after_refreeze.status == ResultStatus::FrozenStale);
+
+    // Convert Column -> XY (moves col 0 to X and shifts old col 1 (Ctrl) -> 0, col 2 (Treated) -> 1).
+    // Frozen outputs stay untouched, while analysis spec and eliminated_outliers remap to col 0.
+    session.execute("table.convertArchetype", json!({ "sheet_id": "ds-col", "target_kind": "Xy" })).unwrap();
+    let after_conv = session.document().result_sheet(&SheetId::new("res-desc")).unwrap();
+    assert!(after_conv.frozen && after_conv.status == ResultStatus::FrozenStale);
+    assert!((after_conv.lookup_scalar("Mean", Some(1)).unwrap() - 11.5).abs() < 1e-9, "frozen snapshot must remain untouched");
+    assert_eq!(after_conv.analysis.selected_data_sets, vec![0], "frozen result selected_data_sets must remap across archetype conversion");
+    assert_eq!(after_conv.eliminated_outliers[0].col, 0, "frozen result eliminated_outliers column must remap across archetype conversion");
+
+    // Unfreezing now recalculates against the remapped Ctrl column (14, 11, 12, 13 -> mean 12.5),
+    // not the un-remapped index 1 which now holds Treated (100..103 -> mean 101.5).
+    session.execute("sheet.unfreeze", json!({ "sheet_id": "res-desc" })).unwrap();
+    let unfrozen = session.document().result_sheet(&SheetId::new("res-desc")).unwrap();
+    assert_eq!(unfrozen.status, ResultStatus::UpToDate);
+    assert!((unfrozen.lookup_scalar("Mean", Some(0)).unwrap() - 12.5).abs() < 1e-9);
 }

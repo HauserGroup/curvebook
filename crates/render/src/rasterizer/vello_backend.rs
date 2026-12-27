@@ -8,121 +8,85 @@ use curvebook_chart::{
     TextAnchor,
 };
 use curvebook_math::SafeClamp;
-use curvebook_palette::{CanvasPreviewFilter, Rgba8};
+use curvebook_palette::Rgba8;
 use curvebook_text::metrics::split_rich_text_lines;
-use curvebook_text::{ExportFallbackEvent, ExportTypography, GlyphOutlineCmd, RICH_TEXT_LINE_HEIGHT_MULT, outline_rich_text_rotated_with_typography};
+use curvebook_text::{
+    ExportFallbackEvent, ExportTypography, GlyphOutlineCmd, RICH_TEXT_LINE_HEIGHT_MULT, TextLayoutContext,
+    outline_rich_text_rotated_with_typography_and_ctx,
+};
 use vello_cpu::color::{AlphaColor, PremulRgba8, Srgb};
 use vello_cpu::kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Stroke};
 use vello_cpu::peniko::{Extend, Fill, ImageAlphaType, ImageQuality, ImageSampler};
-use vello_cpu::{
-    Image, ImageSource, Level, PixelFormat, PixelMetadata, Pixmap, RasterizerSettings, RenderContext, RenderMode, RenderSettings, Resources,
-    TargetInit,
-};
+use vello_cpu::{Image, ImageSource, PixelFormat, PixelMetadata, Pixmap, RasterizerSettings, RenderContext, RenderMode, TargetInit};
 
-use crate::RenderTargetSpec;
-
-use super::{ClipRectPx, RasterImage, RenderError, RenderOptions, apply_canvas_preview_filter, initial_background_fill, validate_raster_target_dims};
+use super::mipmap;
+use super::ortho_snap::{snap_ortho_stroke_width_px, try_snap_orthogonal_bezpath_into};
+use super::session::{PreparedSession, SceneRenderer};
+use super::{ClipRectPx, RasterImage, RenderError, RenderOptions, initial_background_fill, validate_raster_target_dims};
 
 const MITER_LIMIT: f64 = 4.0;
 const MAX_GLYPH_COORD_PX: f64 = 1.0e6;
-const MAX_CURVE_COORD_PX: f64 = 1.0e6;
+pub(super) const MAX_CURVE_COORD_PX: f64 = 1.0e6;
+pub(super) const MAX_SNAP_TEXT_PX: f64 = 24.0;
 
 #[derive(Debug, Clone, Copy)]
-struct PointPx {
+pub(super) struct PointPx {
     x: f64,
     y: f64,
 }
 
 impl PointPx {
     #[inline]
-    fn new(x: f64, y: f64) -> Self {
+    pub(super) fn new(x: f64, y: f64) -> Self {
         Self { x, y }
     }
 
     #[inline]
-    fn is_finite(self) -> bool {
+    pub(super) fn is_finite(self) -> bool {
         self.x.is_finite() && self.y.is_finite()
     }
 }
 
-/// Rasterize `scene` using the deterministic single-threaded `vello_cpu` `u8_pipeline` backend.
-///
-/// Enforces [`super::MAX_RASTER_DIM_PX`] and [`super::MAX_RASTER_PIXELS`] budgets and
-/// unpremultiplies the output into straight-alpha RGBA8 [`RasterImage`].
-///
-/// # Errors
-/// Returns [`RenderError::InvalidTarget`] when `target` or scene bounds are invalid or exceed
-/// resource budgets.
-pub(super) fn render_scene_vello(
+pub(super) struct AffineRenderSpec<'a> {
+    pub(super) width_px: u32,
+    pub(super) height_px: u32,
+    pub(super) dpi: u16,
+    pub(super) view_affine: [f64; 6],
+    pub(super) options: RenderOptions,
+    pub(super) aliasing_threshold: Option<u8>,
+    /// Raster pixels per output pixel along each axis (`2` while supersampling, else `1`).
+    pub(super) output_px: u32,
+    pub(super) typography: &'a ExportTypography,
+}
+
+pub(super) fn render_scene_with_affine(
+    renderer: &mut SceneRenderer,
     scene: &ChartScene,
-    target: RenderTargetSpec,
-    options: RenderOptions,
-    typography: &ExportTypography,
+    spec: AffineRenderSpec<'_>,
     fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
 ) -> Result<RasterImage, RenderError> {
-    if !scene.width_pt.is_finite() || !scene.height_pt.is_finite() || scene.width_pt <= 0.0 || scene.height_pt <= 0.0 {
-        return Err(RenderError::InvalidTarget { message: String::from("scene dimensions must be finite and positive") });
-    }
-    let sx = f64::from(target.width_px) / scene.width_pt;
-    let sy = f64::from(target.height_px) / scene.height_pt;
-    if !sx.is_finite() || !sy.is_finite() || sx <= 0.0 || sy <= 0.0 {
-        return Err(RenderError::InvalidTarget { message: String::from("scene scale factors must be finite and positive") });
-    }
-    render_scene_with_affine(scene, target.width_px, target.height_px, target.dpi, [sx, 0.0, 0.0, sy, 0.0, 0.0], options, typography, fallbacks)
-}
-
-/// Rasterize only the visible viewport `(width_px x height_px)` of `scene` mapped through
-/// `view_affine` (`[a, b, c, d, tx, ty]`, document points -> viewport pixels), applying `filter`.
-///
-/// Enforces [`super::MAX_RASTER_DIM_PX`] and [`super::MAX_RASTER_PIXELS`] on the viewport target
-/// so high-zoom views (400%–3200%) rasterize only visible pixels within bounded memory.
-///
-/// # Errors
-/// Returns [`RenderError::InvalidTarget`] when scene dimensions, `view_affine`, or viewport pixel
-/// dimensions are invalid or exceed resource budgets.
-pub fn render_scene_viewport(
-    scene: &ChartScene,
-    width_px: u32,
-    height_px: u32,
-    view_affine: [f64; 6],
-    filter: CanvasPreviewFilter,
-) -> Result<RasterImage, RenderError> {
-    if !scene.width_pt.is_finite() || !scene.height_pt.is_finite() || scene.width_pt <= 0.0 || scene.height_pt <= 0.0 {
-        return Err(RenderError::InvalidTarget { message: String::from("scene dimensions must be finite and positive") });
-    }
-    if view_affine.iter().any(|c| !c.is_finite()) {
-        return Err(RenderError::InvalidTarget { message: String::from("viewport affine transform must contain only finite coefficients") });
-    }
-    let det = (view_affine[0] * view_affine[3] - view_affine[1] * view_affine[2]).abs();
-    if !det.is_finite() || det <= 0.0 {
-        return Err(RenderError::InvalidTarget { message: String::from("viewport affine transform must be invertible") });
-    }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let dpi = (det.sqrt() * 72.0).round().clamp_or_lo(1.0, f64::from(u16::MAX)) as u16;
-    let mut img =
-        render_scene_with_affine(scene, width_px, height_px, dpi, view_affine, RenderOptions::default(), ExportTypography::global_default(), None)?;
-    if filter != CanvasPreviewFilter::Normal {
-        apply_canvas_preview_filter(&mut img, filter);
-    }
-    Ok(img)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_scene_with_affine(
-    scene: &ChartScene,
-    width_px: u32,
-    height_px: u32,
-    dpi: u16,
-    view_affine: [f64; 6],
-    options: RenderOptions,
-    typography: &ExportTypography,
-    mut fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
-) -> Result<RasterImage, RenderError> {
-    let total_pixels = validate_raster_target_dims(width_px, height_px, dpi, "raster")?;
+    let total_pixels = validate_raster_target_dims(spec.width_px, spec.height_px, spec.dpi, "raster")?;
     let pixel_count = usize::try_from(total_pixels)
         .map_err(|_| RenderError::InvalidTarget { message: String::from("raster dimensions overflow addressable pixel count") })?;
     let byte_len =
         pixel_count.checked_mul(4).ok_or_else(|| RenderError::InvalidTarget { message: String::from("raster byte buffer size overflow") })?;
+    let (width_px, height_px, dpi) = (spec.width_px, spec.height_px, spec.dpi);
+    let pixmap = render_scene_pixmap_with_affine(renderer, scene, AffineRenderSpec { aliasing_threshold: None, ..spec }, fallbacks)?;
+    let mut rgba = vec![0u8; byte_len];
+    for (dst, &px) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(pixmap.data()) {
+        *dst = unpremultiply_pixel(px);
+    }
+    Ok(RasterImage { width_px, height_px, dpi, rgba })
+}
+
+pub(super) fn render_scene_pixmap_with_affine<'r>(
+    renderer: &'r mut SceneRenderer,
+    scene: &ChartScene,
+    spec: AffineRenderSpec<'_>,
+    mut fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+) -> Result<&'r Pixmap, RenderError> {
+    let AffineRenderSpec { width_px, height_px, dpi, view_affine, options, aliasing_threshold, output_px, typography } = spec;
+    let _ = validate_raster_target_dims(width_px, height_px, dpi, "raster")?;
     let width_u16 =
         u16::try_from(width_px).map_err(|_| RenderError::InvalidTarget { message: format!("raster width {width_px} exceeds backend u16 limit") })?;
     let height_u16 = u16::try_from(height_px)
@@ -140,19 +104,19 @@ fn render_scene_with_affine(
         });
     }
 
-    let (initial_bg, skip_first_bg) = if options.transparent_bg {
-        let skip = scene.background.is_some_and(|bg| scene.has_matching_full_bg_rect(bg));
+    let (initial_bg, skip_bg_count) = if options.transparent_bg {
+        let skip = scene.background.map_or(0, |bg| scene.leading_full_bg_primitive_count(bg));
         (Rgba8::TRANSPARENT, skip)
     } else {
         let bg = initial_background_fill(scene);
-        let skip = bg.a == u8::MAX && scene.has_matching_full_bg_rect(bg);
+        let skip = if bg.a == u8::MAX { scene.leading_full_bg_primitive_count(bg) } else { 0 };
         (bg, skip)
     };
 
-    // Deterministic single-threaded u8_pipeline context.
-    let render_settings = RenderSettings { level: Level::try_detect().unwrap_or(Level::baseline()), num_threads: 0 };
-    let mut ctx = RenderContext::new_with(width_u16, height_u16, render_settings);
-    let mut resources = Resources::new();
+    let PreparedSession { ctx, resources, pixmap, scratch_bez, scratch_flat_bez, text_ctx } = renderer.prepare(width_u16, height_u16);
+    // Hard edges close seams between abutting filled areas and images. Strokes, markers and text stay
+    // anti-aliased so lines thinner than a sample cannot vanish (`CB-2026`).
+    ctx.set_aliasing_threshold(None);
 
     if initial_bg.a > 0 {
         ctx.set_transform(view);
@@ -165,11 +129,9 @@ fn render_scene_with_affine(
     let canvas_clip = ClipRectPx::from_canvas(width_px, height_px);
     let mut clip_stack = vec![canvas_clip];
     let mut active_vello_clip: Option<ClipRectPx> = None;
-    let mut scratch_bez = BezPath::new();
     let mut circle_batch = OpaqueCircleBatch::default();
 
-    let start_idx = usize::from(skip_first_bg);
-    for prim in scene.primitives.iter().skip(start_idx) {
+    for prim in scene.primitives.iter().skip(skip_bg_count) {
         let active_clip = clip_stack.last().copied().unwrap_or(canvas_clip);
         match prim {
             ScenePrimitive::Path { path, fill, stroke, clip } => {
@@ -182,30 +144,47 @@ fn render_scene_with_affine(
                         let circle_bounds = ClipRectPx { min_x: center.x - pad, min_y: center.y - pad, max_x: center.x + pad, max_y: center.y + pad };
                         if circle_bounds.intersects(effective_clip) {
                             if !circle_batch.can_append(fp_col, sp_col, effective_clip) {
-                                circle_batch.flush(&mut ctx, &mut active_vello_clip, canvas_clip);
+                                circle_batch.flush(ctx, &mut active_vello_clip, canvas_clip);
                             }
                             circle_batch.push(fp_col, sp_col, effective_clip, center, r_px, width_px);
                         }
                     } else if let Some(bounds_px) = visible_path_bounds_px(path, *fill, *stroke, view, stroke_scale, effective_clip) {
-                        circle_batch.flush(&mut ctx, &mut active_vello_clip, canvas_clip);
-                        sync_vello_clip(&mut ctx, &mut active_vello_clip, effective_clip, canvas_clip);
-                        draw_path(&mut ctx, path, *fill, *stroke, view, stroke_scale, effective_clip, bounds_px, &mut scratch_bez);
+                        circle_batch.flush(ctx, &mut active_vello_clip, canvas_clip);
+                        sync_vello_clip(ctx, &mut active_vello_clip, effective_clip, canvas_clip);
+                        draw_path(
+                            ctx,
+                            path,
+                            *fill,
+                            *stroke,
+                            DrawPathCtx {
+                                view,
+                                stroke_scale,
+                                snap_grid_px: f64::from(output_px),
+                                aliasing_threshold,
+                                clip: effective_clip,
+                                raw_bounds_px: bounds_px,
+                                scratch_bez,
+                                scratch_flat_bez,
+                            },
+                        );
                     }
                 }
             }
             ScenePrimitive::Text(text) => {
                 if !active_clip.is_empty() && text_intersects_clip(text, view, active_clip) {
-                    circle_batch.flush(&mut ctx, &mut active_vello_clip, canvas_clip);
-                    sync_vello_clip(&mut ctx, &mut active_vello_clip, active_clip, canvas_clip);
-                    draw_text(&mut ctx, text, view, typography, fallbacks.as_deref_mut());
+                    circle_batch.flush(ctx, &mut active_vello_clip, canvas_clip);
+                    sync_vello_clip(ctx, &mut active_vello_clip, active_clip, canvas_clip);
+                    draw_text(ctx, text, view, options.snap_small_text, typography, fallbacks.as_deref_mut(), text_ctx);
                 }
             }
             ScenePrimitive::RasterImage(raster) => {
                 let effective_clip = resolve_effective_clip(active_clip, raster.clip, view);
                 if !effective_clip.is_empty() && raster_image_intersects_clip(raster, view, effective_clip) {
-                    circle_batch.flush(&mut ctx, &mut active_vello_clip, canvas_clip);
-                    sync_vello_clip(&mut ctx, &mut active_vello_clip, effective_clip, canvas_clip);
-                    draw_raster_image(&mut ctx, raster, view);
+                    circle_batch.flush(ctx, &mut active_vello_clip, canvas_clip);
+                    sync_vello_clip(ctx, &mut active_vello_clip, effective_clip, canvas_clip);
+                    ctx.set_aliasing_threshold(aliasing_threshold);
+                    draw_raster_image(ctx, raster, view, options.image_mips);
+                    ctx.set_aliasing_threshold(None);
                 }
             }
             ScenePrimitive::PushClip { rect } => {
@@ -223,31 +202,23 @@ fn render_scene_with_affine(
                     let _ = clip_stack.pop();
                 }
             }
+            ScenePrimitive::PushGroup { .. } | ScenePrimitive::PopGroup => {}
         }
     }
 
-    circle_batch.flush(&mut ctx, &mut active_vello_clip, canvas_clip);
+    circle_batch.flush(ctx, &mut active_vello_clip, canvas_clip);
     if active_vello_clip.is_some() {
         ctx.pop_clip();
     }
 
     ctx.flush();
 
-    let mut pixmap = Pixmap::new(width_u16, height_u16);
-    let raster_settings = RasterizerSettings {
-        render_mode: RenderMode::OptimizeSpeed,
-        target_init: TargetInit::Clear(AlphaColor::TRANSPARENT),
-        pixel_format: PixelFormat::Rgba8,
-        offset: (0, 0),
-    };
-    ctx.render_with(&mut pixmap, &mut resources, raster_settings);
+    let render_mode = if options.precise { RenderMode::OptimizeQuality } else { RenderMode::OptimizeSpeed };
+    let raster_settings =
+        RasterizerSettings { render_mode, target_init: TargetInit::Clear(AlphaColor::TRANSPARENT), pixel_format: PixelFormat::Rgba8, offset: (0, 0) };
+    ctx.render_with(&mut *pixmap, resources, raster_settings);
 
-    let mut rgba = vec![0u8; byte_len];
-    for (dst, &px) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(pixmap.data()) {
-        *dst = unpremultiply_pixel(px);
-    }
-
-    Ok(RasterImage { width_px, height_px, dpi, rgba })
+    Ok(pixmap)
 }
 
 #[inline]
@@ -257,7 +228,7 @@ fn rgba8_to_vello_color(c: Rgba8) -> AlphaColor<Srgb> {
 
 #[inline]
 #[allow(clippy::cast_possible_truncation)]
-fn unpremultiply_pixel(px: PremulRgba8) -> [u8; 4] {
+pub(super) fn unpremultiply_pixel(px: PremulRgba8) -> [u8; 4] {
     match px.a {
         0 => [0, 0, 0, 0],
         255 => [px.r, px.g, px.b, 255],
@@ -273,7 +244,7 @@ fn unpremultiply_pixel(px: PremulRgba8) -> [u8; 4] {
 }
 
 #[inline]
-fn map_pt_affine(view: Affine, x_pt: f64, y_pt: f64) -> Option<Point> {
+pub(super) fn map_pt_affine(view: Affine, x_pt: f64, y_pt: f64) -> Option<Point> {
     if !x_pt.is_finite() || !y_pt.is_finite() {
         return None;
     }
@@ -600,7 +571,7 @@ pub(super) fn fill_clipped_polyline_px_into(path: &Path2D, view: Affine, clip: C
 }
 
 #[inline]
-fn point_within_curve_bound(pt: Point) -> bool {
+pub(super) fn point_within_curve_bound(pt: Point) -> bool {
     pt.x.abs() <= MAX_CURVE_COORD_PX && pt.y.abs() <= MAX_CURVE_COORD_PX
 }
 
@@ -679,145 +650,6 @@ fn fill_bezpath_px_into(path: &Path2D, view: Affine, bez: &mut BezPath) {
             }
         }
     }
-}
-
-#[inline]
-fn snap_ortho_stroke_width_px(raw_width_px: f64) -> f64 {
-    raw_width_px.round().max(1.0)
-}
-
-#[inline]
-fn snap_ortho_center_px(c: f64, w_px: f64) -> f64 {
-    if !c.is_finite() {
-        return c;
-    }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let w_int = w_px.round().max(1.0) as u32;
-    if w_int % 2 == 1 { c.floor() + 0.5 } else { c.round() }
-}
-
-fn snap_orthogonal_points(pts: &mut [Point], closed: bool, snapped_w: f64, cap: LineCap) {
-    let n = pts.len();
-    if n < 2 {
-        return;
-    }
-    let seg_count = if closed { n } else { n - 1 };
-    let mut touches_h = vec![false; n];
-    let mut touches_v = vec![false; n];
-    for i in 0..seg_count {
-        let j = (i + 1) % n;
-        let (Some(&a), Some(&b)) = (pts.get(i), pts.get(j)) else { continue };
-        let dx = (b.x - a.x).abs();
-        let dy = (b.y - a.y).abs();
-        if dx <= 1e-9 && dy > 1e-9 {
-            for idx in [i, j] {
-                if let Some(f) = touches_v.get_mut(idx) {
-                    *f = true;
-                }
-            }
-        } else if dy <= 1e-9 && dx > 1e-9 {
-            for idx in [i, j] {
-                if let Some(f) = touches_h.get_mut(idx) {
-                    *f = true;
-                }
-            }
-        }
-    }
-    for i in 0..n {
-        let h = touches_h.get(i).copied().unwrap_or(false);
-        let v = touches_v.get(i).copied().unwrap_or(false);
-        let Some(p) = pts.get_mut(i) else { continue };
-        if v {
-            p.x = snap_ortho_center_px(p.x, snapped_w);
-        } else if h {
-            p.x = match cap {
-                LineCap::Butt => p.x.round(),
-                LineCap::Square => snap_ortho_center_px(p.x, snapped_w),
-                LineCap::Round => p.x,
-            };
-        }
-        if h {
-            p.y = snap_ortho_center_px(p.y, snapped_w);
-        } else if v {
-            p.y = match cap {
-                LineCap::Butt => p.y.round(),
-                LineCap::Square => snap_ortho_center_px(p.y, snapped_w),
-                LineCap::Round => p.y,
-            };
-        }
-    }
-}
-
-/// If `path` consists solely of horizontal and vertical straight segments in pixel space,
-/// populate `out` with a pixel-snapped `BezPath` using `snapped_w` and `cap` (`F2.10`).
-fn try_snap_orthogonal_bezpath_into(path: &Path2D, view: Affine, snapped_w: f64, cap: LineCap, out: &mut BezPath) -> bool {
-    let mut subpaths: Vec<(Vec<Point>, bool)> = Vec::new();
-    let mut cur: Vec<Point> = Vec::new();
-    let mut saw_any_segment = false;
-    for cmd in &path.commands {
-        match *cmd {
-            PathCmd::MoveTo(p) => {
-                if !cur.is_empty() {
-                    subpaths.push((std::mem::take(&mut cur), false));
-                }
-                let Some(pt) = map_pt_affine(view, p.x, p.y) else { return false };
-                cur.push(pt);
-            }
-            PathCmd::LineTo(p) => {
-                let Some(pt) = map_pt_affine(view, p.x, p.y) else { return false };
-                if let Some(&prev) = cur.last() {
-                    let dx = (pt.x - prev.x).abs();
-                    let dy = (pt.y - prev.y).abs();
-                    if dx > 1e-9 && dy > 1e-9 {
-                        return false;
-                    }
-                    if dx > 1e-9 || dy > 1e-9 {
-                        saw_any_segment = true;
-                    }
-                }
-                cur.push(pt);
-            }
-            PathCmd::Close => {
-                if !cur.is_empty() {
-                    if let (Some(&first), Some(&last)) = (cur.first(), cur.last())
-                        && cur.len() >= 2
-                    {
-                        let dx = (first.x - last.x).abs();
-                        let dy = (first.y - last.y).abs();
-                        if dx > 1e-9 && dy > 1e-9 {
-                            return false;
-                        }
-                        if dx > 1e-9 || dy > 1e-9 {
-                            saw_any_segment = true;
-                        }
-                    }
-                    subpaths.push((std::mem::take(&mut cur), true));
-                }
-            }
-            PathCmd::QuadTo { .. } | PathCmd::CubicTo { .. } => return false,
-        }
-    }
-    if !cur.is_empty() {
-        subpaths.push((cur, false));
-    }
-    if subpaths.is_empty() || !saw_any_segment {
-        return false;
-    }
-
-    out.truncate(0);
-    for (mut pts, closed) in subpaths {
-        snap_orthogonal_points(&mut pts, closed, snapped_w, cap);
-        if let Some((first, rest)) = pts.split_first() {
-            out.move_to(*first);
-            for &p in rest {
-                out.line_to(p);
-            }
-            if closed {
-                out.close_path();
-            }
-        }
-    }
-    true
 }
 
 fn path_has_curves(path: &Path2D) -> bool {
@@ -976,7 +808,8 @@ struct OpaqueCircleBatch {
     circles: Vec<BatchedCircle>,
     outer: BezPath,
     inner: BezPath,
-    seen_half_px: std::collections::HashSet<(i32, i32)>,
+    seen_half_px: std::collections::HashSet<(i32, i32, u32, u32)>,
+    last_quantized_size: Option<(u32, u32)>,
 }
 
 impl OpaqueCircleBatch {
@@ -994,9 +827,20 @@ impl OpaqueCircleBatch {
             let qx = (center.x * 2.0).round().clamp_or_lo(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
             #[allow(clippy::cast_possible_truncation)]
             let qy = (center.y * 2.0).round().clamp_or_lo(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
-            if !self.seen_half_px.insert((qx, qy)) {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let rq = (r_px * 16.0).round().clamp_or_lo(0.0, f64::from(u32::MAX)) as u32;
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let wq = (width_px * 16.0).round().clamp_or_lo(0.0, f64::from(u32::MAX)) as u32;
+            if self.last_quantized_size != Some((rq, wq)) {
+                self.seen_half_px.clear();
+                self.last_quantized_size = Some((rq, wq));
+            }
+            if !self.seen_half_px.insert((qx, qy, rq, wq)) {
                 return;
             }
+        } else {
+            self.seen_half_px.clear();
+            self.last_quantized_size = None;
         }
         self.circles.push(BatchedCircle { center, r_px, width_px });
     }
@@ -1006,6 +850,7 @@ impl OpaqueCircleBatch {
             return;
         };
         self.seen_half_px.clear();
+        self.last_quantized_size = None;
         if self.circles.is_empty() {
             return;
         }
@@ -1014,30 +859,42 @@ impl OpaqueCircleBatch {
             self.circles.clear();
             return;
         }
-        self.outer.truncate(0);
-        self.inner.truncate(0);
+        ctx.set_transform(Affine::IDENTITY);
+        ctx.set_fill_rule(Fill::NonZero);
+        if fill_color == stroke_color {
+            self.outer.truncate(0);
+            for c in &self.circles {
+                append_circle_to(c.center, c.r_px + 0.5 * c.width_px, &mut self.outer);
+            }
+            self.circles.clear();
+            if !self.outer.is_empty() {
+                ctx.set_paint(rgba8_to_vello_color(stroke_color));
+                ctx.fill_path(&self.outer);
+                self.outer.truncate(0);
+            }
+            return;
+        }
+        let stroke_paint = rgba8_to_vello_color(stroke_color);
+        let fill_paint = rgba8_to_vello_color(fill_color);
         for c in &self.circles {
             let half_w = 0.5 * c.width_px;
+            self.outer.truncate(0);
             append_circle_to(c.center, c.r_px + half_w, &mut self.outer);
-            if fill_color != stroke_color {
-                let inner_r = c.r_px - half_w;
-                if inner_r > 0.05 {
-                    append_circle_to(c.center, inner_r, &mut self.inner);
+            if !self.outer.is_empty() {
+                ctx.set_paint(stroke_paint);
+                ctx.fill_path(&self.outer);
+            }
+            let inner_r = c.r_px - half_w;
+            if inner_r > 0.05 {
+                self.inner.truncate(0);
+                append_circle_to(c.center, inner_r, &mut self.inner);
+                if !self.inner.is_empty() {
+                    ctx.set_paint(fill_paint);
+                    ctx.fill_path(&self.inner);
                 }
             }
         }
         self.circles.clear();
-        if self.outer.is_empty() {
-            return;
-        }
-        ctx.set_transform(Affine::IDENTITY);
-        ctx.set_fill_rule(Fill::NonZero);
-        ctx.set_paint(rgba8_to_vello_color(stroke_color));
-        ctx.fill_path(&self.outer);
-        if !self.inner.is_empty() {
-            ctx.set_paint(rgba8_to_vello_color(fill_color));
-            ctx.fill_path(&self.inner);
-        }
         self.outer.truncate(0);
         self.inner.truncate(0);
     }
@@ -1202,18 +1059,21 @@ fn blend_premul_over(src: PremulRgba8, dst: PremulRgba8) -> PremulRgba8 {
     PremulRgba8 { r: mix(src.r, dst.r), g: mix(src.g, dst.g), b: mix(src.b, dst.b), a: mix(src.a, dst.a) }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_path(
-    ctx: &mut RenderContext,
-    path: &Path2D,
-    fill: Option<FillPaint>,
-    stroke: Option<StrokePaint>,
+struct DrawPathCtx<'a> {
     view: Affine,
     stroke_scale: f64,
+    /// Output-pixel size in raster pixels (`2.0` while supersampling) used to snap straight lines.
+    snap_grid_px: f64,
+    /// Hard-edge threshold for filled areas; strokes are always anti-aliased.
+    aliasing_threshold: Option<u8>,
     clip: ClipRectPx,
     raw_bounds_px: Option<ClipRectPx>,
-    scratch_bez: &mut BezPath,
-) {
+    scratch_bez: &'a mut BezPath,
+    scratch_flat_bez: &'a mut BezPath,
+}
+
+fn draw_path(ctx: &mut RenderContext, path: &Path2D, fill: Option<FillPaint>, stroke: Option<StrokePaint>, draw: DrawPathCtx<'_>) {
+    let DrawPathCtx { view, stroke_scale, snap_grid_px, aliasing_threshold, clip, raw_bounds_px, scratch_bez, scratch_flat_bez } = draw;
     let needs_fill = fill.is_some_and(|f| f.color.a > 0);
     let needs_stroke = stroke.is_some_and(|s| s.color.a > 0 && s.width_pt.is_finite() && s.width_pt > 0.0);
     if !needs_fill && !needs_stroke {
@@ -1256,8 +1116,8 @@ fn draw_path(
             if sp.color.a == 0 || !sp.width_pt.is_finite() || sp.width_pt <= 0.0 || !sp.dash.dash_multipliers().is_empty() {
                 return None;
             }
-            let snapped_w = snap_ortho_stroke_width_px((sp.width_pt * stroke_scale).max(0.5));
-            try_snap_orthogonal_bezpath_into(path, view, snapped_w, sp.cap, scratch_bez).then_some(snapped_w)
+            let snapped_w = snap_ortho_stroke_width_px((sp.width_pt * stroke_scale).max(0.5), snap_grid_px);
+            try_snap_orthogonal_bezpath_into(path, view, snapped_w, sp.cap, snap_grid_px, scratch_bez).then_some(snapped_w)
         })
     };
 
@@ -1279,7 +1139,9 @@ fn draw_path(
             FillRule::EvenOdd => Fill::EvenOdd,
         });
         ctx.set_paint(rgba8_to_vello_color(fill_paint.color));
+        ctx.set_aliasing_threshold(aliasing_threshold);
         ctx.fill_path(scratch_bez);
+        ctx.set_aliasing_threshold(None);
     }
 
     if let Some(sp) = stroke
@@ -1295,7 +1157,12 @@ fn draw_path(
         if mults.is_empty() {
             if has_bez {
                 ctx.set_stroke(base_stroke);
-                ctx.stroke_path(scratch_bez);
+                if width_px <= super::thin_stroke::THIN_CURVE_WIDTH_THRESHOLD_PX && path_has_curves(path) && !path_has_close(path) {
+                    super::thin_stroke::flatten_thin_curved_path(scratch_bez, width_px, scratch_flat_bez);
+                    ctx.stroke_path(scratch_flat_bez);
+                } else {
+                    ctx.stroke_path(scratch_bez);
+                }
             }
         } else if !path_has_curves(path) {
             // Clip straight dashed polylines analytically against the expanded clip rectangle so
@@ -1313,12 +1180,37 @@ fn draw_path(
     }
 }
 
+pub(super) fn small_text_snap_delta_px(tx_pt: f64, ty_pt: f64, font_size_pt: f64, angle_deg: f64, view: Affine) -> (f64, f64) {
+    let [a, b, c, d, _, _] = view.as_coeffs();
+    if angle_deg.abs() > 1e-3
+        || b.abs() > 1e-6
+        || c.abs() > 1e-6
+        || !tx_pt.is_finite()
+        || !ty_pt.is_finite()
+        || !font_size_pt.is_finite()
+        || font_size_pt <= 0.0
+    {
+        return (0.0, 0.0);
+    }
+    let font_px = font_size_pt * a.abs().max(d.abs());
+    if !font_px.is_finite() || font_px > MAX_SNAP_TEXT_PX {
+        return (0.0, 0.0);
+    }
+    let Some(origin_px) = map_pt_affine(view, tx_pt, ty_pt) else {
+        return (0.0, 0.0);
+    };
+    // `floor(v + 0.5)` shifts by whole pixels on both sides of zero, unlike `round()` (`CB-2025`).
+    ((origin_px.x + 0.5).floor() - origin_px.x, (origin_px.y + 0.5).floor() - origin_px.y)
+}
+
 fn draw_text(
     ctx: &mut RenderContext,
     text: &PositionedText,
     view: Affine,
+    snap_small_text: bool,
     typography: &ExportTypography,
     mut fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+    text_ctx: &mut TextLayoutContext,
 ) {
     if !text.font_size_pt.is_finite() || text.font_size_pt <= 0.0 || !text.anchor_pt.x.is_finite() || !text.anchor_pt.y.is_finite() {
         return;
@@ -1340,7 +1232,15 @@ fn draw_text(
     for (line_idx, line) in lines.iter().enumerate() {
         #[allow(clippy::cast_precision_loss)]
         let y_line = (line_idx as f64) * line_step;
-        let outlines = outline_rich_text_rotated_with_typography(line, 0.0, 0.0, text.font_size_pt, angle_deg, typography, fallbacks.as_deref_mut());
+        let outlines = outline_rich_text_rotated_with_typography_and_ctx(
+            line,
+            (0.0, 0.0),
+            text.font_size_pt,
+            angle_deg,
+            typography,
+            fallbacks.as_deref_mut(),
+            text_ctx,
+        );
         if outlines.is_empty() {
             continue;
         }
@@ -1349,6 +1249,7 @@ fn draw_text(
         let anchor_dx = text.anchor.horizontal_offset_pt(total_advance);
         let tx_pt = text.anchor_pt.x + anchor_dx * cos_a - y_line * sin_a;
         let ty_pt = text.anchor_pt.y + anchor_dx * sin_a + y_line * cos_a;
+        let snap_px = if snap_small_text { small_text_snap_delta_px(tx_pt, ty_pt, text.font_size_pt, angle_deg, view) } else { (0.0, 0.0) };
 
         for glyph in &outlines {
             if glyph.commands.is_empty() {
@@ -1359,7 +1260,7 @@ fn draw_text(
                 continue;
             }
             glyph_path.truncate(0);
-            if build_glyph_bezpath(&glyph.commands, tx_pt, ty_pt, view, &mut glyph_path) && !glyph_path.is_empty() {
+            if build_glyph_bezpath(&glyph.commands, tx_pt, ty_pt, view, snap_px, &mut glyph_path) && !glyph_path.is_empty() {
                 ctx.set_paint(rgba8_to_vello_color(color));
                 ctx.fill_path(&glyph_path);
             }
@@ -1367,10 +1268,11 @@ fn draw_text(
     }
 }
 
-fn build_glyph_bezpath(cmds: &[GlyphOutlineCmd], tx_pt: f64, ty_pt: f64, view: Affine, out: &mut BezPath) -> bool {
+fn build_glyph_bezpath(cmds: &[GlyphOutlineCmd], tx_pt: f64, ty_pt: f64, view: Affine, snap_px: (f64, f64), out: &mut BezPath) -> bool {
     let map = |x_pt: f64, y_pt: f64| -> Option<Point> {
         let pt = map_pt_affine(view, x_pt + tx_pt, y_pt + ty_pt)?;
-        (pt.x.abs() <= MAX_GLYPH_COORD_PX && pt.y.abs() <= MAX_GLYPH_COORD_PX).then_some(pt)
+        let snapped = Point::new(pt.x + snap_px.0, pt.y + snap_px.1);
+        (snapped.x.abs() <= MAX_GLYPH_COORD_PX && snapped.y.abs() <= MAX_GLYPH_COORD_PX).then_some(snapped)
     };
 
     let mut has_current = false;
@@ -1425,7 +1327,7 @@ fn build_glyph_bezpath(cmds: &[GlyphOutlineCmd], tx_pt: f64, ty_pt: f64, view: A
     true
 }
 
-fn draw_raster_image(ctx: &mut RenderContext, prim: &SceneRasterImage, view: Affine) {
+fn draw_raster_image(ctx: &mut RenderContext, prim: &SceneRasterImage, view: Affine, image_mips: bool) {
     let (src_w, src_h) = prim.pixel_size;
     let Some(expected_len) = (src_w as usize).checked_mul(src_h as usize).and_then(|p| p.checked_mul(4)) else {
         return;
@@ -1453,17 +1355,27 @@ fn draw_raster_image(ctx: &mut RenderContext, prim: &SceneRasterImage, view: Aff
         return;
     }
 
-    let pixmap = Pixmap::from_parts(prim.rgba.clone(), w_u16, h_u16, PixelMetadata::new(ImageAlphaType::Alpha, true));
-
     let world_from_doc = view * Affine::translate((cx, cy)) * Affine::rotate(prim.rotation_deg.to_radians()) * Affine::translate((-cx, -cy));
-    let doc_from_src_px =
+    let base_doc_from_src_px =
         Affine::translate((bounds.x, bounds.y)) * Affine::scale_non_uniform(bounds.width / f64::from(src_w), bounds.height / f64::from(src_h));
+    let (pixmap, doc_from_src_px) = if image_mips {
+        let level = mipmap::mip_level_for_transform(world_from_doc * base_doc_from_src_px, src_w, src_h);
+        let Some(mip) = mipmap::resolve_cached_mip(prim, level) else {
+            return;
+        };
+        let scaled = Affine::translate((bounds.x, bounds.y))
+            * Affine::scale_non_uniform(bounds.width / f64::from(mip.width()), bounds.height / f64::from(mip.height()));
+        (mip, scaled)
+    } else {
+        let raw = Pixmap::from_parts(prim.rgba.to_vec(), w_u16, h_u16, PixelMetadata::new(ImageAlphaType::Alpha, true));
+        (Arc::new(raw), base_doc_from_src_px)
+    };
 
     ctx.set_transform(world_from_doc);
     ctx.set_paint_transform(doc_from_src_px);
     ctx.set_fill_rule(Fill::NonZero);
     ctx.set_paint(Image {
-        image: ImageSource::Pixmap(Arc::new(pixmap)),
+        image: ImageSource::Pixmap(pixmap),
         sampler: ImageSampler { x_extend: Extend::Pad, y_extend: Extend::Pad, quality: ImageQuality::Medium, alpha: 1.0 },
     });
     ctx.fill_rect(&Rect::new(vis.x, vis.y, vis.right(), vis.bottom()));

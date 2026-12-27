@@ -121,7 +121,7 @@ pub(super) fn summarize_paired_estimation(
             let (ma, loa, hia) = group_mean_ci(&vals_a, confidence)?;
             let (mb, lob, hib) = group_mean_ci(&vals_b, confidence)?;
             let (d, dlo, dhi) = group_mean_ci(&diffs, confidence)?;
-            let zero_var = (dhi - dlo).abs() <= 1e-12 * d.abs().max(1.0);
+            let zero_var = (dhi - dlo).abs() <= 1e-12 * d.abs();
             Some((ma, loa, hia, mb, lob, hib, d, (!zero_var).then_some((dlo, dhi))))
         }
     }

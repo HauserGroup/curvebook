@@ -107,6 +107,7 @@ pub fn raw_sheet(id: &str, archetype: TableArchetype) -> DataSheet {
         exclusion_notes: Vec::new(),
         plate_well_origins: Vec::new(),
         origin: None,
+        format_metadata: None,
     }
 }
 

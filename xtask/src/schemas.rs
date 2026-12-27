@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use crate::scan_util::sync_generated_file;
+use crate::scan_util::{read_dir_paths_sorted, sync_generated_file};
 
 const USAGE: &str = "usage: cargo xtask schemas [--check]";
 
@@ -60,10 +60,8 @@ fn schema_file_name(name: &str) -> String {
 }
 
 fn check_no_unexpected_schema_files(dir: &Path, expected_names: &BTreeSet<String>) -> Result<(), String> {
-    let entries = fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("dir entry in {}: {e}", dir.display()))?;
-        let name = entry.file_name().to_string_lossy().into_owned();
+    for path in read_dir_paths_sorted(dir)? {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         if name.ends_with(".schema.json") && !expected_names.contains(&name) {
             return Err(format!("schemas: unexpected extra schema file `{}` in {}; remove it or register it", name, dir.display()));
         }

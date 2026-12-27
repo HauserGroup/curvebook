@@ -10,7 +10,7 @@ use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::AppModalsEguiState;
-use super::helpers::{AppBtn, app_button, modal_bounds};
+use super::helpers::{AppBtn, AppBtnRole, app_button, modal_bounds};
 
 pub(super) fn render_checkpoints_modal(
     ctx: &Context,
@@ -32,6 +32,7 @@ pub(super) fn render_checkpoints_modal(
     let mut name_draft = app.canvas_dialogs.checkpoints.name_draft.clone();
     let mut note_draft = app.canvas_dialogs.checkpoints.note_draft.clone();
     let doc = app.document();
+    let wants_kb_before = ctx.egui_wants_keyboard_input();
 
     let capture = show_scrolled_modal(
         ctx,
@@ -51,7 +52,8 @@ pub(super) fn render_checkpoints_modal(
         &mut (&mut *state, &mut *intents),
         |_, _, _| {},
         |ui, meta, (state, intents)| {
-            ui.label(egui::RichText::new("Create Checkpoint").strong());
+            FormCtx::modal(ui, tokens, meta)
+                .section_title_with_tooltip(tr(locale, "cmd.project.createCheckpoint"), tr(locale, "tooltip.app.checkpoints.create"));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(tr(locale, "modal.label.name"));
@@ -76,18 +78,21 @@ pub(super) fn render_checkpoints_modal(
             });
             ui.add_space(6.0);
             let can_create = !name_draft.trim().is_empty();
-            let create_resp = app_button(
+            let create_role = if state.checkpoint_pending_restore_id.is_some() { AppBtnRole::Ghost } else { AppBtnRole::Primary };
+            let create_resp = super::helpers::app_button_with_tooltip(
                 ui,
                 meta,
                 AppBtn {
                     widget_id: "checkpoints.create",
                     label: tr(locale, "cmd.project.createCheckpoint"),
                     command_id: Some("project.createCheckpoint"),
-                    selected: can_create,
+                    selected: can_create && create_role == AppBtnRole::Primary,
                     enabled: can_create,
-                    disabled_reason: (!can_create).then_some("Enter a checkpoint name"),
+                    disabled_reason: (!can_create).then_some(tr(locale, "checkpoints.disabled.enter_name")),
+                    role: create_role,
                 },
                 tokens,
+                tr(locale, "tooltip.app.checkpoints.create"),
             );
             if create_resp.clicked() && can_create {
                 intents.push(UiIntent::SetCheckpointsDraft { name: Some(name_draft.clone()), note: Some(note_draft.clone()) });
@@ -97,11 +102,12 @@ pub(super) fn render_checkpoints_modal(
             ui.add_space(10.0);
             ui.separator();
             ui.add_space(6.0);
-            ui.label(egui::RichText::new("Saved Checkpoints").strong());
+            FormCtx::modal(ui, tokens, meta)
+                .section_title_with_tooltip(tr(locale, "checkpoints.saved_section"), tr(locale, "tooltip.app.checkpoints.saved"));
             ui.add_space(4.0);
 
             if doc.checkpoints.is_empty() {
-                ui.add(egui::Label::new(egui::RichText::new("No checkpoints saved yet.").color(tokens.text_muted)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(tr(locale, "checkpoints.empty")).color(tokens.text_muted)).wrap());
             } else {
                 for (idx, cp) in doc.checkpoints.iter().enumerate() {
                     egui::Frame::NONE
@@ -138,6 +144,7 @@ pub(super) fn render_checkpoints_modal(
                                             selected: true,
                                             enabled: true,
                                             disabled_reason: None,
+                                            role: AppBtnRole::Primary,
                                         },
                                         tokens,
                                     )
@@ -158,6 +165,7 @@ pub(super) fn render_checkpoints_modal(
                                             selected: false,
                                             enabled: true,
                                             disabled_reason: None,
+                                            role: AppBtnRole::Ghost,
                                         },
                                         tokens,
                                     )
@@ -165,12 +173,8 @@ pub(super) fn render_checkpoints_modal(
                                     {
                                         state.checkpoint_pending_restore_id = None;
                                     }
-                                    ui.label(
-                                        egui::RichText::new("Replaces current unsaved edits (undoable via Edit > Undo).")
-                                            .small()
-                                            .color(tokens.text_muted),
-                                    );
-                                } else if app_button(
+                                    ui.label(egui::RichText::new(tr(locale, "checkpoints.restore_hint")).small().color(tokens.text_muted));
+                                } else if super::helpers::app_button_with_tooltip(
                                     ui,
                                     meta,
                                     AppBtn {
@@ -180,14 +184,16 @@ pub(super) fn render_checkpoints_modal(
                                         selected: false,
                                         enabled: true,
                                         disabled_reason: None,
+                                        role: AppBtnRole::Ghost,
                                     },
                                     tokens,
+                                    tr(locale, "tooltip.app.checkpoints.restore"),
                                 )
                                 .clicked()
                                 {
                                     state.checkpoint_pending_restore_id = Some(cp.id.clone());
                                 }
-                                if app_button(
+                                if super::helpers::app_button_with_tooltip(
                                     ui,
                                     meta,
                                     AppBtn {
@@ -197,8 +203,10 @@ pub(super) fn render_checkpoints_modal(
                                         selected: false,
                                         enabled: true,
                                         disabled_reason: None,
+                                        role: AppBtnRole::Ghost,
                                     },
                                     tokens,
+                                    tr(locale, "tooltip.app.checkpoints.delete"),
                                 )
                                 .clicked()
                                 {
@@ -221,7 +229,15 @@ pub(super) fn render_checkpoints_modal(
                 if app_button(
                     ui,
                     meta,
-                    AppBtn { widget_id: "modal.cancel", label: close_lbl, command_id: None, selected: false, enabled: true, disabled_reason: None },
+                    AppBtn {
+                        widget_id: "modal.cancel",
+                        label: close_lbl,
+                        command_id: None,
+                        selected: false,
+                        enabled: true,
+                        disabled_reason: None,
+                        role: AppBtnRole::FooterSecondary,
+                    },
                     tokens,
                 )
                 .clicked()
@@ -234,6 +250,7 @@ pub(super) fn render_checkpoints_modal(
     );
 
     if !app.canvas_dialogs.checkpoints.name_draft.trim().is_empty()
+        && !wants_kb_before
         && !ctx.egui_wants_keyboard_input()
         && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
     {
@@ -242,4 +259,57 @@ pub(super) fn render_checkpoints_modal(
     }
 
     capture
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enter_in_checkpoints_name_textbox_does_not_submit_modal() {
+        let mut app = UiApp::new();
+        app.canvas_dialogs.checkpoints.name_draft = String::from("Baseline");
+        let ctx = Context::default();
+        let tokens = Tokens::default();
+        let mut state = AppModalsEguiState::default();
+        let raw_plain =
+            || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))), ..Default::default() };
+
+        let mut meta0 = FrameInspectMeta::default();
+        let mut out0 = ctx.run_ui(raw_plain(), |ui| {
+            let _ = render_checkpoints_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta0, &mut PendingUiIntents::default());
+        });
+        out0.textures_delta.clear();
+
+        let name_id = meta0.entries.iter().find(|e| e.widget_id == "checkpoints.name").expect("name input").egui_id;
+        ctx.memory_mut(|m| m.request_focus(name_id));
+        let mut out1 = ctx.run_ui(raw_plain(), |ui| {
+            let _ = render_checkpoints_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+        });
+        out1.textures_delta.clear();
+
+        let mut intents = PendingUiIntents::default();
+        let mut out2 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))),
+                events: vec![egui::Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                let _ = render_checkpoints_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut intents);
+            },
+        );
+        out2.textures_delta.clear();
+
+        assert!(
+            !intents.intents().iter().any(|i| matches!(i, UiIntent::DialogButtonAction { action } if action == "ok")),
+            "pressing Enter inside checkpoints.name must not prematurely submit Checkpoints modal"
+        );
+    }
 }

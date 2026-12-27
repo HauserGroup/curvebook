@@ -36,4 +36,7 @@ jobs:
           install-deny: 'true'
       - name: Check advisories, bans, licenses and sources
         timeout-minutes: 5
-        run: cargo deny check advisories bans licenses sources
+        run: |
+          set -euo pipefail
+          cargo deny check advisories bans licenses sources
+          cargo deny --manifest-path site/search-worker/loader/Cargo.toml --config site/search-worker/deny.toml check advisories bans licenses sources

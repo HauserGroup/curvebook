@@ -89,3 +89,62 @@ proptest! {
         }
     }
 }
+
+/// Multi-scale equivariance sweep across 24 orders of magnitude (`1e-12` .. `1e12`):
+/// verifies `initial_guess` + LM solver recover Y-scaled parameters proportionally and keep
+/// dimensionless parameters (`LogEC50`, `HillSlope`, `K`, `R²`) invariant across biochemical scales.
+#[test]
+fn multi_scale_equivariance_across_24_orders_of_magnitude() {
+    let scales = [1e-12_f64, 1e-6, 1.0, 1e6, 1e12];
+    let cfg = SolverConfig::default();
+
+    // 1. 4PL log-dose-response (Y-scale equivariance).
+    let m_4pl = get_builtin_model("log_agonist_vs_response_4pl").unwrap();
+    let xs_4pl: Vec<f64> = (-10..=-2).map(|v| v as f64).collect();
+    let base_4pl = [5.0, 105.0, -6.2, 1.35];
+    for &c in &scales {
+        let ys: Vec<f64> = xs_4pl.iter().map(|&x| c * m_4pl.eval(&[x], &base_4pl, 0).unwrap()).collect();
+        let fit = fit_with(m_4pl.as_ref(), &[series_from_pts(0, "A", xy_pts(&xs_4pl, &ys))], &cfg);
+        assert_eq!(fit.status, FitStatus::Converged, "4PL failed at Y scale {c:e}: {:?}", fit.status);
+        let rel = |got: f64, exp: f64, label: &str| {
+            assert!((got - exp).abs() <= 1e-4 * exp.abs().max(1e-30), "4PL {label} @ scale {c:e}: got={got:e} vs exp={exp:e}");
+        };
+        rel(param_val(&fit, "Bottom"), base_4pl[0] * c, "Bottom");
+        rel(param_val(&fit, "Top"), base_4pl[1] * c, "Top");
+        rel(param_val(&fit, "LogEC50"), base_4pl[2], "LogEC50");
+        rel(param_val(&fit, "HillSlope"), base_4pl[3], "HillSlope");
+        assert!(fit.datasets[0].r_squared > 0.999_999, "4PL R^2 @ {c:e} = {}", fit.datasets[0].r_squared);
+    }
+
+    // 2. Michaelis-Menten: both Y-scale (Vmax scales by cy) and X-scale (Km scales by cx).
+    let m_mm = get_builtin_model("michaelis_menten").unwrap();
+    let xs_mm = [0.5_f64, 1.5, 4.0, 10.0, 25.0, 60.0, 120.0];
+    let base_mm = [80.0, 12.0];
+    for &c in &scales {
+        let ys_y: Vec<f64> = xs_mm.iter().map(|&x| c * m_mm.eval(&[x], &base_mm, 0).unwrap()).collect();
+        let fit_y = fit_with(m_mm.as_ref(), &[series_from_pts(0, "A", xy_pts(&xs_mm, &ys_y))], &cfg);
+        assert_eq!(fit_y.status, FitStatus::Converged, "MM Y-scale {c:e} failed: {:?}", fit_y.status);
+        assert!((param_val(&fit_y, "Vmax") - base_mm[0] * c).abs() <= 1e-4 * (base_mm[0] * c));
+        assert!((param_val(&fit_y, "Km") - base_mm[1]).abs() <= 1e-4 * base_mm[1]);
+
+        let xs_x: Vec<f64> = xs_mm.iter().map(|&x| x * c).collect();
+        let ys_x: Vec<f64> = xs_mm.iter().map(|&x| m_mm.eval(&[x], &base_mm, 0).unwrap()).collect();
+        let fit_x = fit_with(m_mm.as_ref(), &[series_from_pts(0, "A", xy_pts(&xs_x, &ys_x))], &cfg);
+        assert_eq!(fit_x.status, FitStatus::Converged, "MM X-scale {c:e} failed: {:?}", fit_x.status);
+        assert!((param_val(&fit_x, "Vmax") - base_mm[0]).abs() <= 1e-4 * base_mm[0]);
+        assert!((param_val(&fit_x, "Km") - base_mm[1] * c).abs() <= 1e-4 * (base_mm[1] * c));
+    }
+
+    // 3. One-phase exponential decay (Y-scale equivariance).
+    let m_dec = get_builtin_model("one_phase_decay").unwrap();
+    let xs_dec = [0.0_f64, 0.5, 1.0, 2.0, 4.0, 8.0, 12.0];
+    let base_dec = [120.0, 15.0, 0.45];
+    for &c in &scales {
+        let ys: Vec<f64> = xs_dec.iter().map(|&x| c * m_dec.eval(&[x], &base_dec, 0).unwrap()).collect();
+        let fit = fit_with(m_dec.as_ref(), &[series_from_pts(0, "A", xy_pts(&xs_dec, &ys))], &cfg);
+        assert_eq!(fit.status, FitStatus::Converged, "OnePhaseDecay Y-scale {c:e} failed: {:?}", fit.status);
+        assert!((param_val(&fit, "Y0") - base_dec[0] * c).abs() <= 1e-4 * (base_dec[0] * c));
+        assert!((param_val(&fit, "Plateau") - base_dec[1] * c).abs() <= 1e-4 * (base_dec[1] * c));
+        assert!((param_val(&fit, "K") - base_dec[2]).abs() <= 1e-4 * base_dec[2]);
+    }
+}

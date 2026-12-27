@@ -139,7 +139,7 @@ where
 fn interp_numerator_denominator(x_a: f64, x_b: f64, x_c: f64, f_a: f64, f_b: f64, f_c: f64) -> (f64, f64) {
     let s = f_b / f_a;
     let half_cb = 0.5 * x_c - 0.5 * x_b;
-    let (mut p, mut q) = if (x_a - x_c).abs() <= f64::EPSILON * x_c.abs().max(1.0) {
+    let (mut p, mut q) = if (x_a - x_c).abs() <= f64::EPSILON * x_a.abs().max(x_c.abs()) {
         // Linear / secant interpolation.
         (2.0 * half_cb * s, 1.0 - s)
     } else {
@@ -367,5 +367,35 @@ mod tests {
         let err_cap = brent_root(|x| if x < 1.0 { -1.0 } else { 1.0 }, 0.0, 2.0, RootOptions { rel_tol: 0.0, abs_tol: 0.0, max_iters: usize::MAX })
             .unwrap_err();
         assert!(matches!(err_cap, crate::error::MathError::NotConverged { iterations: super::MAX_BRENT_ITERS, .. }));
+    }
+
+    #[test]
+    fn brent_iqi_stays_active_for_sub_epsilon_roots() {
+        // oracle: analytical root x* = 1e-20 of f(x) = x^3 - (1e-20)^3.
+        // Without `.max(1.0)` in `interp_numerator_denominator`, Brent uses inverse quadratic
+        // interpolation for |x| << 1e-16 and converges to rel_tol = 1e-14 in far fewer iterations
+        // than pure bisection (which would require ~47 evaluations).
+        let target = 1e-20_f64;
+        let t3 = target * target * target;
+        let mut evals = 0_usize;
+        let root = brent_root(
+            |x| {
+                evals += 1;
+                x * x * x - t3
+            },
+            0.5e-20,
+            2.0e-20,
+            RootOptions { rel_tol: 1e-14, abs_tol: 0.0, max_iters: 64 },
+        )
+        .unwrap();
+        assert!((root - target).abs() <= 1e-13 * target, "root={root:e} vs target={target:e}");
+        assert!(evals <= 15, "expected superlinear IQI convergence on sub-epsilon root, got {evals} evals");
+
+        // Direct check that IQI differs from linear secant at 1e-20 when x_a != x_c.
+        let (x_a, x_b, x_c) = (0.5e-20, 1.1e-20, 2.0e-20);
+        let f = |x: f64| x * x * x - t3;
+        let (p_iqi, q_iqi) = super::interp_numerator_denominator(x_a, x_b, x_c, f(x_a), f(x_b), f(x_c));
+        let (p_sec, q_sec) = super::interp_numerator_denominator(x_c, x_b, x_c, f(x_c), f(x_b), f(x_c));
+        assert!((p_iqi / q_iqi - p_sec / q_sec).abs() > 1e-22, "IQI step collapsed to secant at 1e-20");
     }
 }

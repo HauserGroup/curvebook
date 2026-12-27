@@ -207,6 +207,13 @@ const EXPORT_CONVERT_FLAGS: &[CliFlagSpec] = &[
         default_value: "none",
         description: "Optional TrueType `.ttf` font file embedded as `/FontFile2` in `pdf` exports.",
     },
+    CliFlagSpec {
+        long: "--strict",
+        short: None,
+        value_placeholder: None,
+        default_value: "false",
+        description: "Refuse the export, and write nothing, if content would be missing, stale or drawn with a substitute.",
+    },
     FLAG_JSON,
 ];
 
@@ -307,7 +314,7 @@ pub const CLI_COMMANDS: &[CliCommandSpec] = &[
     },
     CliCommandSpec {
         id: "convert",
-        usage_line: "convert <in> <out> [--format <fmt>] [--sheet <id>] [--dpi <u16>] [--pdf-version <1.4|1.7>] [--ttf-font <path>] [--json]",
+        usage_line: "convert <in> <out> [--format <fmt>] [--sheet <id>] [--dpi <u16>] [--pdf-version <1.4|1.7>] [--ttf-font <path>] [--strict] [--json]",
         summary: "convert archives/unpacked `.curvebook.d` dirs or export tables and figures (curvebook, curvebook.d, svg, pdf, emf, png, tiff, csv, tsv, json, pptx, docx)",
         positionals: &[
             CliPositionalSpec { syntax: "<in>", required: true, description: "Input project archive, `.curvebook.d/`, template, or data file." },
@@ -317,13 +324,29 @@ pub const CLI_COMMANDS: &[CliCommandSpec] = &[
     },
     CliCommandSpec {
         id: "export",
-        usage_line: "export <in> (<out> | --out <out>) [--format <fmt>] [--sheet <id>] [--dpi <u16>] [--pdf-version <1.4|1.7>] [--ttf-font <path>] [--json]",
+        usage_line: "export <in> (<out> | --out <out>) [--format <fmt>] [--sheet <id>] [--dpi <u16>] [--pdf-version <1.4|1.7>] [--ttf-font <path>] [--strict] [--json]",
         summary: "export a table, graph, layout, or project to svg, pdf, emf, png, tiff, csv, tsv, json, pptx, docx, or .curvebook/.curvebook.d",
         positionals: &[
             CliPositionalSpec { syntax: "<in>", required: true, description: "Input project archive, `.curvebook.d/`, template, or data file." },
             CliPositionalSpec { syntax: "<out>", required: false, description: "Output path (or supply `--out <out>` / `-o <out>`)." },
         ],
         flags: EXPORT_CONVERT_FLAGS,
+    },
+    CliCommandSpec {
+        id: "thumbnail",
+        usage_line: "thumbnail [--size <16..=1024>] <input> <output>",
+        summary: "extract or render a bounded PNG thumbnail for a CurveBook or external project file",
+        positionals: &[
+            CliPositionalSpec { syntax: "<input>", required: true, description: "Input `.curvebook`, `.cbtemplate`, `.prism`, or `.pzfx` file." },
+            CliPositionalSpec { syntax: "<output>", required: true, description: "Destination PNG thumbnail file path (written atomically)." },
+        ],
+        flags: &[CliFlagSpec {
+            long: "--size",
+            short: None,
+            value_placeholder: Some("<px>"),
+            default_value: "256",
+            description: "Maximum thumbnail edge length in pixels (clamped to `16..=1024`).",
+        }],
     },
     CliCommandSpec {
         id: "bench",
@@ -366,7 +389,21 @@ pub const CLI_COMMANDS: &[CliCommandSpec] = &[
                 short: None,
                 value_placeholder: Some("<dir>"),
                 default_value: "unconfined",
-                description: "Confine all MCP file/command paths strictly within directory `<dir>` (mutually exclusive with `--control-port`, which attaches to an external desktop host).",
+                description: "Confine all MCP file/command paths strictly within directory `<dir>` (mutually exclusive with `--control-port` and `--automation-*-root`).",
+            },
+            CliFlagSpec {
+                long: "--automation-read-root",
+                short: None,
+                value_placeholder: Some("<dir>"),
+                default_value: "none",
+                description: "Allow headless MCP file reads inside `<dir>` (repeatable; mutually exclusive with `--workdir` and `--control-port`).",
+            },
+            CliFlagSpec {
+                long: "--automation-write-root",
+                short: None,
+                value_placeholder: Some("<dir>"),
+                default_value: "none",
+                description: "Allow headless MCP file writes and exports inside `<dir>` (repeatable; mutually exclusive with `--workdir` and `--control-port`).",
             },
             CliFlagSpec {
                 long: "--control-token-file",

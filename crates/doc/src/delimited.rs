@@ -422,21 +422,6 @@ where
     })
 }
 
-/// Format a [`Cell`] as a single tab-separated pasted-grid token for linked-paste freezing and
-/// import-preview serialization.
-///
-/// Embedded tabs and line breaks in text cells are replaced with ASCII spaces, and non-empty
-/// excluded cells receive a trailing `*` marker.
-#[must_use]
-pub fn format_linked_paste_tsv_cell(cell: &Cell) -> String {
-    let base = match &cell.value {
-        CellValue::Empty => String::new(),
-        CellValue::Number(v) => v.to_string(),
-        CellValue::Text(s) => s.replace(['\t', '\n', '\r'], " "),
-    };
-    if cell.excluded && !base.is_empty() { format!("{base}*") } else { base }
-}
-
 const QUOTED_EXCLUDED_TAG: &str = "[excluded]";
 
 /// Default case-insensitive/punctuation missing-value tokens recognized in unquoted delimited
@@ -482,16 +467,14 @@ fn push_escaped_envelope(tag: &str, backslashes: usize, rest: &str) -> String {
 }
 
 fn looks_like_asterisk_excluded_number(safe: &str) -> bool {
-    let trimmed = safe.trim();
-    let Some(core) = trimmed.strip_suffix('*').or_else(|| trimmed.strip_prefix('*')) else {
+    let (core, starred) = crate::cell::strip_asterisk_exclusion(safe);
+    if !starred || core.is_empty() {
         return false;
-    };
-    let core = core.trim();
-    !core.is_empty()
-        && (parse_import_number(core, '.', Some(',')).is_some()
-            || parse_import_number(core, ',', Some('.')).is_some()
-            || parse_import_number(core, '.', None).is_some()
-            || parse_import_number(core, ',', None).is_some())
+    }
+    parse_import_number(core, '.', Some(',')).is_some()
+        || parse_import_number(core, ',', Some('.')).is_some()
+        || parse_import_number(core, '.', None).is_some()
+        || parse_import_number(core, ',', None).is_some()
 }
 
 /// Encode excluded text inside a quoted CSV field without colliding with literal `"label*"` text.
@@ -550,6 +533,33 @@ pub fn decode_quoted_excluded_or_escaped_text(text: &str) -> Option<Cell> {
     None
 }
 
+/// Parse an unquoted delimited cell token into a typed [`Cell`], honoring column [`crate::CellParseMode`] (`R36.8`).
+///
+/// Under [`crate::CellParseMode::LiteralText`], non-empty strings stay verbatim [`CellValue::Text`]
+/// with `excluded = false` (no missing-sentinel, numeric, date, or `*` exclusion coercion).
+#[must_use]
+pub fn parse_delimited_token_with_mode(
+    raw: &str,
+    decimal_separator: char,
+    thousands_separator: Option<char>,
+    parse_asterisk_exclusions: bool,
+    missing_sentinels: &[String],
+    mode: crate::cell::CellParseMode,
+) -> Cell {
+    match mode {
+        crate::cell::CellParseMode::Numeric => {
+            parse_delimited_token(raw, decimal_separator, thousands_separator, parse_asterisk_exclusions, missing_sentinels)
+        }
+        crate::cell::CellParseMode::LiteralText => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() { Cell::empty() } else { Cell::text(trimmed.to_owned()) }
+        }
+        crate::cell::CellParseMode::InferredText => {
+            Cell::parse_import_token_with_mode(raw, decimal_separator, thousands_separator, parse_asterisk_exclusions, mode)
+        }
+    }
+}
+
 /// Parse an unquoted delimited cell token into a typed [`Cell`], honoring missing sentinels,
 /// regional decimal/thousands separators, and inline `*` exclusions.
 #[must_use]
@@ -571,17 +581,7 @@ pub fn parse_delimited_token(
         return Cell::empty();
     }
 
-    let (core, excluded) = if parse_asterisk_exclusions {
-        if let Some(rest) = trimmed.strip_suffix('*') {
-            (rest.trim(), true)
-        } else if let Some(rest) = trimmed.strip_prefix('*') {
-            (rest.trim(), true)
-        } else {
-            (trimmed, false)
-        }
-    } else {
-        (trimmed, false)
-    };
+    let (core, excluded) = if parse_asterisk_exclusions { crate::cell::strip_asterisk_exclusion(trimmed) } else { (trimmed, false) };
 
     if core.is_empty() || is_delimited_missing_sentinel(core, missing_sentinels) {
         return Cell { value: CellValue::Empty, excluded };
@@ -592,6 +592,45 @@ pub fn parse_delimited_token(
     }
 
     Cell { value: CellValue::Text(core.to_owned()), excluded }
+}
+
+/// Parse a scanned delimited field into a typed [`Cell`], honoring column [`crate::CellParseMode`] (`R36.8`).
+///
+/// Under [`crate::CellParseMode::LiteralText`]:
+/// - Explicit CurveBook round-trip envelopes (`[excluded]:...` / `[text]:...`) inside quoted
+///   fields still decode when `parse_asterisk_exclusions` is enabled so exported excluded text
+///   round-trips losslessly.
+/// - Every other non-empty quoted or unquoted field stays verbatim [`CellValue::Text`] with
+///   `excluded = false` (never coerced to `Empty`, `Number`, date, or excluded cell).
+#[must_use]
+pub fn parse_delimited_field_cell_with_mode(
+    text: &str,
+    quoted: bool,
+    decimal_separator: char,
+    thousands_separator: Option<char>,
+    parse_asterisk_exclusions: bool,
+    missing_sentinels: &[String],
+    mode: crate::cell::CellParseMode,
+) -> Cell {
+    match mode {
+        crate::cell::CellParseMode::Numeric => {
+            parse_delimited_field_cell(text, quoted, decimal_separator, thousands_separator, parse_asterisk_exclusions, missing_sentinels)
+        }
+        crate::cell::CellParseMode::InferredText if crate::cell::parse_import_number(text, decimal_separator, thousands_separator).is_some() => {
+            Cell::parse_import_token_with_mode(text, decimal_separator, thousands_separator, parse_asterisk_exclusions, mode)
+        }
+        crate::cell::CellParseMode::LiteralText | crate::cell::CellParseMode::InferredText => {
+            if quoted {
+                if parse_asterisk_exclusions && let Some(cell) = decode_quoted_excluded_or_escaped_text(text) {
+                    return cell;
+                }
+                if text.trim().is_empty() { Cell::empty() } else { Cell::text(text.to_owned()) }
+            } else {
+                let trimmed = text.trim();
+                if trimmed.is_empty() { Cell::empty() } else { Cell::text(trimmed.to_owned()) }
+            }
+        }
+    }
 }
 
 /// Parse a scanned delimited field into a typed [`Cell`].
@@ -619,10 +658,8 @@ pub fn parse_delimited_field_cell(
             return Cell::number(num);
         }
         if parse_asterisk_exclusions {
-            let trimmed = text.trim();
-            if let Some(core) = trimmed.strip_suffix('*').or_else(|| trimmed.strip_prefix('*'))
-                && let Some(num) = parse_import_number(core.trim(), decimal_separator, thousands_separator)
-            {
+            let (core, starred) = crate::cell::strip_asterisk_exclusion(text);
+            if starred && let Some(num) = parse_import_number(core, decimal_separator, thousands_separator) {
                 return Cell::excluded_number(num);
             }
         }
@@ -636,7 +673,7 @@ pub fn parse_delimited_field_cell(
 mod tests {
     use crate::cell::Cell;
 
-    use super::{DelimitedField, DelimitedScanError, DelimitedScanOptions, DelimitedVisitorError, format_linked_paste_tsv_cell, scan_delimited};
+    use super::{DelimitedField, DelimitedScanError, DelimitedScanOptions, DelimitedVisitorError, scan_delimited};
 
     fn collect_fields(input: &str, opts: DelimitedScanOptions) -> Result<Vec<DelimitedField>, DelimitedScanError> {
         let mut out = Vec::new();
@@ -695,16 +732,6 @@ mod tests {
     }
 
     #[test]
-    fn formats_linked_paste_tsv_cells_with_whitespace_sanitization_and_exclusion_marker() {
-        assert_eq!(format_linked_paste_tsv_cell(&Cell::empty()), "");
-        assert_eq!(format_linked_paste_tsv_cell(&Cell { value: crate::cell::CellValue::Empty, excluded: true }), "");
-        assert_eq!(format_linked_paste_tsv_cell(&Cell::number(12.5)), "12.5");
-        assert_eq!(format_linked_paste_tsv_cell(&Cell { value: crate::cell::CellValue::Number(12.5), excluded: true }), "12.5*");
-        assert_eq!(format_linked_paste_tsv_cell(&Cell::text("a\tb\nc\rd")), "a b c d");
-        assert_eq!(format_linked_paste_tsv_cell(&Cell { value: crate::cell::CellValue::Text(String::from("ctrl\t1")), excluded: true }), "ctrl 1*");
-    }
-
-    #[test]
     fn quoted_active_asterisk_text_round_trips_without_colliding_with_excluded_numbers() {
         let escaped = super::escape_quoted_active_text("123*").expect("123* must escape");
         assert_eq!(escaped, "[text]:123*");
@@ -720,6 +747,29 @@ mod tests {
 
         // Unescaped quoted excluded number from `quote_all=true` CSVs still parses as excluded number.
         assert_eq!(super::parse_delimited_field_cell("99.95*", true, '.', None, true, &[]), Cell::excluded_number(99.95));
+        assert_eq!(super::parse_delimited_field_cell("*45.6*", true, '.', None, true, &[]), Cell::excluded_number(45.6));
+
+        // Symmetric `*45.6*` active text also escapes and round-trips losslessly.
+        let escaped_both = super::escape_quoted_active_text("*45.6*").expect("*45.6* must escape");
+        assert_eq!(super::parse_delimited_field_cell(&escaped_both, true, '.', None, true, &[]), Cell::text("*45.6*"));
+
+        // Asterisk-exclusion parity across cell.rs and delimited.rs for "NA*", "NaN*", and "*45.6*".
+        let sentinels = super::default_missing_sentinels();
+        for tok in ["NA*", "*NA", "*NA*", "NaN*", "*NaN*"] {
+            assert_eq!(
+                Cell::parse_import_token_with_thousands(tok, '.', None, true),
+                Cell { value: crate::cell::CellValue::Empty, excluded: true },
+                "parse_import_token_with_thousands({tok})"
+            );
+            assert_eq!(
+                super::parse_delimited_token(tok, '.', None, true, &sentinels),
+                Cell { value: crate::cell::CellValue::Empty, excluded: true },
+                "parse_delimited_token({tok})"
+            );
+        }
+        assert_eq!(Cell::parse_import_token_with_thousands("*45.6*", '.', None, true), Cell::excluded_number(45.6));
+        assert_eq!(super::parse_delimited_token("*45.6*", '.', None, true, &sentinels), Cell::excluded_number(45.6));
+        assert_eq!(crate::cell::parse_numeric_text_cell("*45.6*", '.', None), Some((45.6, true)));
     }
 
     #[test]

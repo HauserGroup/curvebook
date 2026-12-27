@@ -427,8 +427,12 @@ impl DirectoryJournalBackend {
             if !fd_meta.file_type().is_file() {
                 return Err(FormatError::Io(format!("journal path `{}` must be a regular non-symlink file", journal_path.display())));
             }
+            let created = pre_meta.is_none();
             if let Some(ref pre) = pre_meta {
                 verify_same_file_identity(&journal_path, pre, &fd_meta)?;
+            }
+            if created {
+                curvebook_platform::fs::sync_dir(&self.dir)?;
             }
             let pre_len = fd_meta.len();
             let ends_with_newline = if pre_len > 0 {
@@ -717,6 +721,20 @@ impl JournalBackend for DirectoryJournalBackend {
             Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
             Err(err) => Err(FormatError::from(err)),
         }
+    }
+
+    fn restore_evicted_lease(&mut self, owner_id: &str, stale: &JournalLockLease) -> Result<(), FormatError> {
+        stale.validate_version()?;
+        let _guard = self.acquire_eviction_guard_with_retry(owner_id, "concurrent journal lock contention during lease restore")?;
+        let Some(existing) = self.read_lease()? else {
+            return Ok(());
+        };
+        if existing.owner_id != owner_id {
+            return Err(FormatError::Io(format!("cannot restore evicted journal lock owned by `{}` from `{owner_id}`", existing.owner_id)));
+        }
+        let bytes = serde_json::to_vec(stale)?;
+        write_non_symlink_atomic(&self.lock_path(), &bytes)?;
+        Ok(())
     }
 
     fn read_lease(&self) -> Result<Option<JournalLockLease>, FormatError> {

@@ -483,3 +483,85 @@ fn cb_741_zoomed_histogram_skips_offscreen_bins_and_overlay_points() {
         }
     }
 }
+
+#[test]
+fn cb_1687_1712_1713_1716_histogram_title_clipping_excluded_scope_and_cumulative_edges() {
+    let mut doc = ProjectDocument::new("HistWave2").unwrap();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 12).unwrap();
+    col.data_sets[0].title = String::from("ColA");
+    col.data_sets[1].title = String::from("ColB");
+    for r in 0..10 {
+        col.data_sets[0].cells[r][0] = Cell::number(if r < 8 { 0.5 } else { 1.5 });
+        col.data_sets[1].cells[r][0] = Cell::number(5.0);
+    }
+    // Excluded value ONLY in unplotted ColB (x = 1.25).
+    col.data_sets[1].cells[10][0] = Cell::excluded_number(1.25);
+    let ds = DataSheet::new(SheetId::new("col-hist-w2"), "HistW2", TableArchetype::Column(col)).unwrap();
+    doc.add_data_sheet(ds.clone()).unwrap();
+
+    // 1. CB-1687 + CB-1716: Cumulative XyCurve plots at bin upper edges (1.0 and 2.0) and matches Y title.
+    let mut gs_cum = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cum"), &ds).unwrap();
+    gs_cum.initialized = true;
+    gs_cum.spec.kind = GraphKind::Histogram;
+    gs_cum.spec.series.truncate(1); // Plot ONLY ColA (index 0)
+    gs_cum.spec.y_axis.title = String::from("Number of values"); // stale non-cumulative default title
+    gs_cum.spec.histogram.cumulative = true;
+    gs_cum.spec.histogram.output_mode = FrequencyOutputMode::Counts;
+    gs_cum.spec.histogram.display_style = HistogramDisplayStyle::XyCurve;
+    gs_cum.spec.histogram.binning_rule = FrequencyBinningRule::ExplicitWidth { width: 1.0 };
+    let sc_cum = compile_graph(&gs_cum, &doc).expect("compile cumulative xy curve");
+    let texts: Vec<String> = sc_cum
+        .primitives
+        .iter()
+        .filter_map(|p| if let curvebook_chart::ScenePrimitive::Text(t) = p { Some(t.rich.plain_text()) } else { None })
+        .collect();
+    assert!(texts.iter().any(|t| t == "Cumulative count"), "CB-1687: stale auto Y title should match cumulative bars: {texts:?}");
+    assert!(
+        sc_cum.plotted_points.iter().any(|p| p.value_summary.contains("bin 1 = 8"))
+            && sc_cum.plotted_points.iter().any(|p| p.value_summary.contains("bin 2 = 10")),
+        "CB-1716: cumulative XY curve must plot at upper bin edges (1 and 2): {:?}",
+        sc_cum.plotted_points.iter().map(|p| &p.value_summary).collect::<Vec<_>>()
+    );
+
+    // 2. CB-1712: Bin count 8 exceeds manual Y max 5 -> clipped (no marker at y_max) with warning.
+    let mut gs_clip = gs_cum.clone();
+    gs_clip.spec.histogram.cumulative = false;
+    gs_clip.spec.y_axis.segments[0].max = Some(5.0);
+    let sc_clip = compile_graph(&gs_clip, &doc).expect("compile clipped histogram xy curve");
+    assert!(
+        sc_clip.warnings.iter().any(|w| w.code == "histogram_values_outside_axis"),
+        "CB-1712: clipped histogram curve must emit warning: {:?}",
+        sc_clip.warnings
+    );
+    assert_eq!(sc_clip.plotted_points.len(), 1, "CB-1712: bin exceeding Y max must not emit a clamped marker at y_max");
+
+    // 3. CB-1713: Excluded point in unplotted ColB must NOT be drawn on ColA's histogram.
+    let mut gs_excl = gs_cum;
+    gs_excl.spec.hide_excluded_points = false;
+    let sc_excl = compile_graph(&gs_excl, &doc).expect("compile histogram with unplotted exclusion");
+    let mut gs_no_excl = gs_excl.clone();
+    gs_no_excl.spec.hide_excluded_points = true;
+    let sc_no_excl = compile_graph(&gs_no_excl, &doc).expect("compile without excluded");
+    assert_eq!(
+        sc_excl.primitives.len(),
+        sc_no_excl.primitives.len(),
+        "CB-1713: excluded value in unplotted ColB must not emit a mark on ColA's histogram"
+    );
+}
+
+#[test]
+fn histogram_keeps_a_cleared_y_title_empty() {
+    let ds = make_two_group_column_sheet();
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone()).unwrap();
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-hist-untitled"), &ds).unwrap();
+    gs.initialized = true;
+    gs.spec.kind = GraphKind::Histogram;
+    gs.spec.histogram.output_mode = FrequencyOutputMode::Counts;
+    let has_counts =
+        |gs: &GraphSheet| super::common::scene_texts(&compile_graph(gs, &doc).unwrap()).iter().any(|t| t == FrequencyOutputMode::Counts.label());
+    gs.spec.y_axis.title = FrequencyOutputMode::Percentages.label().to_owned();
+    assert!(has_counts(&gs), "an automatic title still follows the plotted frequency scale");
+    gs.spec.y_axis.title.clear();
+    assert!(!has_counts(&gs), "a cleared Y title must stay cleared");
+}

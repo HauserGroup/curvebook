@@ -24,7 +24,7 @@ The argument is the roadmap ID `R<m>.<n>`. If none was given, inspect `origin/ma
 4. **Claim the item.** Mark the claim in `docs/ROADMAP.md` before writing code (or release it if stopping early). Keep the PR scoped to this single `R<m>.<n>` item.
 5. **Read task-specific guides.** Read `docs/pitfalls.md`, the relevant topic section of `docs/pitfalls-engineering.md`, and any task guide listed in `AGENTS.md` › "Before You Start — Read by Task" (e.g. `docs/extending.md`, `docs/clean-room.md`, `docs/development.md`).
 6. **Implement and regenerate derived files.**
-   - Route document/analysis/graph mutations through `curvebook-engine` (`Session::execute`), keep shipped code panic-free and `unsafe`-free, and cite `D1` references/oracles for `crates/{math,stats,fit,transform}`.
+   - Route document/analysis/graph mutations through `curvebook-engine` (`Session::execute`), keep shipped code panic-free and `unsafe`-free, and cite `D1` references/oracles for `crates/{math,stats*,fit*,monte-carlo,transform*}`.
    - Check every applicable row of the [all-entry-points fan-out checklist](#all-entry-points-fan-out-checklist) below so changes do not leave sibling entry points behind.
    - Whenever a registry or schema changes, regenerate derived files (`cargo xtask commands`, `cargo xtask ui-commands`, `cargo xtask schemas`) in the same commit.
    - Add earned tests in the owning crate's single general integration suite (`tests/<crate>_suite/main.rs` or `tests/core_suite/main.rs`), never wave- or audit-named test files.

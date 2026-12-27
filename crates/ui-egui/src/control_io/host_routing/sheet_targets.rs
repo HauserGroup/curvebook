@@ -50,22 +50,6 @@ pub fn resolve_data_sheet_id(doc: &ProjectDocument) -> Option<SheetId> {
     doc.data_sheets.first().map(|s| s.id.clone())
 }
 
-/// Resolve an XY/Survival `DataSheet` ID, falling back to any `DataSheet`.
-#[must_use]
-pub fn resolve_xy_or_data_sheet_id(doc: &ProjectDocument) -> Option<SheetId> {
-    if let Some(active) = doc.active_sheet_id.as_ref()
-        && let Some(ds) = doc.data_sheet(active)
-        && matches!(ds.archetype, TableArchetype::Xy(_) | TableArchetype::Survival(_))
-    {
-        return Some(ds.id.clone());
-    }
-    doc.data_sheets
-        .iter()
-        .find(|ds| matches!(ds.archetype, TableArchetype::Xy(_) | TableArchetype::Survival(_)))
-        .map(|ds| ds.id.clone())
-        .or_else(|| resolve_data_sheet_id(doc))
-}
-
 /// Resolve the active or first `MultipleVariables` `DataSheet` ID.
 #[must_use]
 pub fn resolve_mv_sheet_id(doc: &ProjectDocument) -> Option<SheetId> {
@@ -156,6 +140,8 @@ pub fn sheet_id_obj_or_empty(sheet_id: Option<SheetId>) -> Value {
 pub(crate) enum SheetTargetKind {
     Any,
     Data,
+    /// Only a data table that is on screen as the active sheet, with no fallback.
+    ActiveData,
     MvOrData,
     Graph,
     UninitOrGraph,
@@ -172,6 +158,7 @@ pub(crate) fn resolve_sheet_target(doc: &ProjectDocument, kind: SheetTargetKind)
     match kind {
         SheetTargetKind::Any => resolve_any_sheet_id(doc),
         SheetTargetKind::Data => resolve_data_sheet_id(doc),
+        SheetTargetKind::ActiveData => active_data_sheet_id(doc),
         SheetTargetKind::MvOrData => resolve_mv_sheet_id(doc).or_else(|| resolve_data_sheet_id(doc)),
         SheetTargetKind::Graph => resolve_graph_sheet_id(doc),
         SheetTargetKind::UninitOrGraph => resolve_uninit_or_graph_sheet_id(doc),

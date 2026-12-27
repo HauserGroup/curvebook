@@ -131,30 +131,14 @@ pub(crate) fn resolve_source_data_sheet_slices<'a>(
     result_sheets: &'a [curvebook_doc::ResultSheet],
     source_id: &curvebook_doc::SheetId,
 ) -> Option<&'a curvebook_doc::DataSheet> {
-    let mut cursor = source_id;
-    let mut visited = std::collections::HashSet::new();
-    while visited.insert(cursor) {
-        if let Some(ds) = data_sheets.iter().find(|d| &d.id == cursor) {
-            return Some(ds);
-        }
-        let res = result_sheets.iter().find(|r| &r.id == cursor)?;
-        if matches!(res.status, curvebook_doc::ResultStatus::Failed { .. }) {
-            return None;
-        }
-        if let Some(ref analyzable) = res.analyzable_data {
-            return Some(analyzable);
-        }
-        let next_src = res.analysis.source_sheet_id.as_ref()?;
-        cursor = next_src;
-    }
-    None
+    ProjectDocument::resolve_source_data_sheet_slices(data_sheets, result_sheets, source_id)
 }
 
 /// Resolve a graph or analysis source sheet ID (`DataSheet` or `ResultSheet`) to its backing
 /// [`curvebook_doc::DataSheet`], checking a non-failed result sheet's `analyzable_data` before
 /// walking upstream sources and stopping with `None` on [`curvebook_doc::ResultStatus::Failed`].
 pub(crate) fn resolve_source_data_sheet<'a>(doc: &'a ProjectDocument, source_id: &curvebook_doc::SheetId) -> Option<&'a curvebook_doc::DataSheet> {
-    resolve_source_data_sheet_slices(&doc.data_sheets, &doc.result_sheets, source_id)
+    doc.resolve_source_data_sheet(source_id)
 }
 
 pub(crate) fn resolve_graph_create_source_sheet<'a>(
@@ -216,18 +200,7 @@ pub(crate) fn resolve_graph_create_source_sheet<'a>(
 }
 
 pub(super) fn dataset_display_title(ds: &curvebook_doc::DataSheet, idx: usize) -> Option<&str> {
-    match &ds.archetype {
-        curvebook_doc::TableArchetype::Xy(t) => t.data_sets.get(idx).map(|c| c.title.as_str()),
-        curvebook_doc::TableArchetype::Column(t) => t.data_sets.get(idx).map(|c| c.title.as_str()),
-        curvebook_doc::TableArchetype::Grouped(t) => t.data_sets.get(idx).map(|c| c.title.as_str()),
-        curvebook_doc::TableArchetype::Contingency(t) => t.data_sets.get(idx).map(|c| c.title.as_str()),
-        curvebook_doc::TableArchetype::Survival(t) => t.cohorts.get(idx).map(|c| c.title.as_str()),
-        curvebook_doc::TableArchetype::PartsOfWhole(t) => t.data_sets.get(idx).map(|c| c.title.as_str()),
-        curvebook_doc::TableArchetype::MultipleVariables(t) => t.variables.get(idx).map(|v| v.title.as_str()),
-        curvebook_doc::TableArchetype::Nested(t) => t.groups.get(idx).map(|g| g.title.as_str()),
-    }
-    .map(str::trim)
-    .filter(|s| !s.is_empty())
+    ds.archetype.column_title(idx).map(str::trim).filter(|s| !s.is_empty())
 }
 
 fn validate_source_sheet_ref(
@@ -393,9 +366,13 @@ fn resize_marker_style(marker: &mut MarkerStyle, mode: CanvasResizeMode, scale_1
 }
 
 fn resize_error_bar_spec(eb: &mut ErrorBarSpec, mode: CanvasResizeMode, scale_1d: f64) -> Result<(), EngineError> {
-    scale_stroke_or_clamp(&mut eb.stroke_width_pt, mode, scale_1d, "error_bar.stroke_width_pt")?;
-    if mode == CanvasResizeMode::ProportionalScale {
-        eb.cap_width_pt = scale_finite(eb.cap_width_pt, scale_1d, "error_bar.cap_width_pt")?;
+    if let Some(sw) = &mut eb.stroke_width_pt {
+        scale_stroke_or_clamp(sw, mode, scale_1d, "error_bar.stroke_width_pt")?;
+    }
+    if mode == CanvasResizeMode::ProportionalScale
+        && let Some(cw) = &mut eb.cap_width_pt
+    {
+        *cw = scale_finite(*cw, scale_1d, "error_bar.cap_width_pt")?;
     }
     Ok(())
 }
@@ -434,15 +411,74 @@ fn resize_gdo(gdo: &mut GraphicalDataObject, mode: CanvasResizeMode, scale_1d: f
         GraphicalDataObject::KaplanMeierStep { stroke_width_pt, .. } => {
             scale_stroke_or_clamp(stroke_width_pt, mode, scale_1d, "km.stroke_width_pt")?;
         }
+        GraphicalDataObject::Raincloud { marker, .. } => {
+            if let Some(m) = marker {
+                resize_marker_style(m, mode, scale_1d)?;
+            }
+        }
         GraphicalDataObject::BoxAndWhisker { .. } | GraphicalDataObject::Violin { .. } | GraphicalDataObject::PartsOfWhole { .. } => {}
     }
     Ok(())
 }
 
+pub(crate) fn scale_locked_rect_pt(rect: RectPt, sx: f64, sy: f64) -> Result<(RectPt, f64), EngineError> {
+    let u = sx.min(sy);
+    let slot_x = scale_finite(rect.x, sx, "rect.x")?;
+    let slot_y = scale_finite(rect.y, sy, "rect.y")?;
+    let slot_w = scale_finite(rect.width, sx, "rect.width")?;
+    let slot_h = scale_finite(rect.height, sy, "rect.height")?;
+    let new_w = scale_finite(rect.width, u, "rect.width")?;
+    let new_h = scale_finite(rect.height, u, "rect.height")?;
+    let centered_x = slot_x + (slot_w - new_w) * 0.5;
+    let centered_y = slot_y + (slot_h - new_h) * 0.5;
+    Ok((RectPt::new(centered_x, centered_y, new_w, new_h), u))
+}
+
+fn scale_opt_positive(slot: &mut Option<f64>, scale: f64, field: &str) -> Result<(), EngineError> {
+    if let Some(v) = slot.as_mut() {
+        *v = scale_finite(*v, scale, field)?;
+    }
+    Ok(())
+}
+
+fn resize_figure_style_proportional(style: &mut curvebook_doc::FigureStyle, scale_1d: f64) -> Result<(), EngineError> {
+    scale_opt_positive(&mut style.type_roles.title_pt, scale_1d, "figure_style.type_roles.title_pt")?;
+    scale_opt_positive(&mut style.type_roles.axis_title_pt, scale_1d, "figure_style.type_roles.axis_title_pt")?;
+    scale_opt_positive(&mut style.type_roles.tick_pt, scale_1d, "figure_style.type_roles.tick_pt")?;
+    scale_opt_positive(&mut style.type_roles.legend_pt, scale_1d, "figure_style.type_roles.legend_pt")?;
+    scale_opt_positive(&mut style.type_roles.annotation_pt, scale_1d, "figure_style.type_roles.annotation_pt")?;
+    scale_opt_positive(&mut style.type_roles.dense_pt, scale_1d, "figure_style.type_roles.dense_pt")?;
+    scale_opt_positive(&mut style.type_roles.badge_pt, scale_1d, "figure_style.type_roles.badge_pt")?;
+    scale_opt_positive(&mut style.stroke_roles.axis_pt, scale_1d, "figure_style.stroke_roles.axis_pt")?;
+    scale_opt_positive(&mut style.stroke_roles.tick_length_pt, scale_1d, "figure_style.stroke_roles.tick_length_pt")?;
+    scale_opt_positive(&mut style.stroke_roles.error_bar_pt, scale_1d, "figure_style.stroke_roles.error_bar_pt")?;
+    scale_opt_positive(&mut style.stroke_roles.error_cap_width_pt, scale_1d, "figure_style.stroke_roles.error_cap_width_pt")?;
+    scale_opt_positive(&mut style.stroke_roles.data_line_pt, scale_1d, "figure_style.stroke_roles.data_line_pt")?;
+    scale_opt_positive(&mut style.stroke_roles.fit_curve_pt, scale_1d, "figure_style.stroke_roles.fit_curve_pt")?;
+    scale_opt_positive(&mut style.stroke_roles.reference_pt, scale_1d, "figure_style.stroke_roles.reference_pt")?;
+    scale_opt_positive(&mut style.stroke_roles.grid_pt, scale_1d, "figure_style.stroke_roles.grid_pt")?;
+    scale_opt_positive(&mut style.stroke_roles.arrow_pt, scale_1d, "figure_style.stroke_roles.arrow_pt")?;
+    scale_opt_positive(&mut style.stroke_roles.leader_pt, scale_1d, "figure_style.stroke_roles.leader_pt")?;
+    scale_opt_positive(&mut style.marker_role.diameter_pt, scale_1d, "figure_style.marker_role.diameter_pt")?;
+    scale_opt_positive(&mut style.marker_role.outline_pt, scale_1d, "figure_style.marker_role.outline_pt")?;
+    scale_opt_positive(&mut style.spacing.xs_pt, scale_1d, "figure_style.spacing.xs_pt")?;
+    scale_opt_positive(&mut style.spacing.sm_pt, scale_1d, "figure_style.spacing.sm_pt")?;
+    scale_opt_positive(&mut style.spacing.md_pt, scale_1d, "figure_style.spacing.md_pt")?;
+    scale_opt_positive(&mut style.spacing.lg_pt, scale_1d, "figure_style.spacing.lg_pt")?;
+    scale_opt_positive(&mut style.spacing.xl_pt, scale_1d, "figure_style.spacing.xl_pt")?;
+    Ok(())
+}
+
 fn resize_graph_annotation(ann: &mut GraphAnnotation, mode: CanvasResizeMode, sx: f64, sy: f64, scale_1d: f64) -> Result<(), EngineError> {
     match ann {
-        GraphAnnotation::TextBox { bounds_pt, .. } | GraphAnnotation::EmbeddedResultTable { bounds_pt, .. } => {
+        GraphAnnotation::TextBox { bounds_pt, .. } => {
             *bounds_pt = scale_rect_pt(*bounds_pt, sx, sy)?;
+        }
+        GraphAnnotation::EmbeddedResultTable { bounds_pt, style, .. } => {
+            *bounds_pt = scale_rect_pt(*bounds_pt, sx, sy)?;
+            if mode == CanvasResizeMode::ProportionalScale {
+                style.font_size_pt = scale_finite(style.font_size_pt, scale_1d, "annotations.table.font_size_pt")?;
+            }
         }
         GraphAnnotation::ModelEquation { bounds_pt, font_size_pt, .. } => {
             *bounds_pt = scale_rect_pt(*bounds_pt, sx, sy)?;
@@ -450,22 +486,32 @@ fn resize_graph_annotation(ann: &mut GraphAnnotation, mode: CanvasResizeMode, sx
                 *font_size_pt = scale_finite(*font_size_pt, scale_1d, "annotations.model_equation.font_size_pt")?;
             }
         }
-        GraphAnnotation::LineOrArrow { start_pt, end_pt, .. } => {
+        GraphAnnotation::LineOrArrow { start_pt, end_pt, width_pt, .. } => {
             start_pt.0 = scale_finite(start_pt.0, sx, "annotations.line.start_x")?;
             start_pt.1 = scale_finite(start_pt.1, sy, "annotations.line.start_y")?;
             end_pt.0 = scale_finite(end_pt.0, sx, "annotations.line.end_x")?;
             end_pt.1 = scale_finite(end_pt.1, sy, "annotations.line.end_y")?;
+            if let Some(w) = width_pt.as_mut() {
+                scale_stroke_or_clamp(w, mode, scale_1d, "annotations.line.width_pt")?;
+            }
         }
         GraphAnnotation::Shape { bounds_pt, stroke_width_pt, .. } => {
             *bounds_pt = scale_rect_pt(*bounds_pt, sx, sy)?;
             scale_stroke_or_clamp(stroke_width_pt, mode, scale_1d, "annotations.shape.stroke_width_pt")?;
         }
-        GraphAnnotation::EmbeddedImage { bounds_pt, crop, border, .. } => {
-            *bounds_pt = scale_rect_pt(*bounds_pt, sx, sy)?;
-            crop.left_pt = scale_finite(crop.left_pt, sx, "annotations.image.crop.left_pt")?;
-            crop.right_pt = scale_finite(crop.right_pt, sx, "annotations.image.crop.right_pt")?;
-            crop.top_pt = scale_finite(crop.top_pt, sy, "annotations.image.crop.top_pt")?;
-            crop.bottom_pt = scale_finite(crop.bottom_pt, sy, "annotations.image.crop.bottom_pt")?;
+        GraphAnnotation::EmbeddedImage { bounds_pt, lock_aspect_ratio, crop, border, .. } => {
+            let (cx, cy) = if *lock_aspect_ratio {
+                let (scaled, u) = scale_locked_rect_pt(*bounds_pt, sx, sy)?;
+                *bounds_pt = scaled;
+                (u, u)
+            } else {
+                *bounds_pt = scale_rect_pt(*bounds_pt, sx, sy)?;
+                (sx, sy)
+            };
+            crop.left_pt = scale_finite(crop.left_pt, cx, "annotations.image.crop.left_pt")?;
+            crop.right_pt = scale_finite(crop.right_pt, cx, "annotations.image.crop.right_pt")?;
+            crop.top_pt = scale_finite(crop.top_pt, cy, "annotations.image.crop.top_pt")?;
+            crop.bottom_pt = scale_finite(crop.bottom_pt, cy, "annotations.image.crop.bottom_pt")?;
             if let Some(b) = border {
                 scale_stroke_or_clamp(&mut b.width_pt, mode, scale_1d, "annotations.image.border.width_pt")?;
             }
@@ -524,14 +570,18 @@ pub(super) fn resize_graph_spec(spec: &mut GraphSpec, new_size: SizePt, mode: Ca
         scale_stroke_or_clamp(&mut bracket.stroke_width_pt, mode, scale_1d, "comparisons.stroke_width_pt")?;
         if mode == CanvasResizeMode::ProportionalScale {
             bracket.font_size_pt = scale_finite(bracket.font_size_pt, scale_1d, "comparisons.font_size_pt")?;
-            bracket.bracket_step_pt = scale_finite(bracket.bracket_step_pt, scale_1d, "comparisons.bracket_step_pt")?;
+            if let Some(step) = &mut bracket.bracket_step_pt {
+                *step = scale_finite(*step, scale_1d, "comparisons.bracket_step_pt")?;
+            }
         }
     }
     if let Some(cld) = &mut spec.compact_letter_display
         && mode == CanvasResizeMode::ProportionalScale
     {
         cld.font_size_pt = scale_finite(cld.font_size_pt, scale_1d, "compact_letter_display.font_size_pt")?;
-        cld.offset_pt = scale_finite(cld.offset_pt, scale_1d, "compact_letter_display.offset_pt")?;
+        if let Some(off) = &mut cld.offset_pt {
+            *off = scale_finite(*off, scale_1d, "compact_letter_display.offset_pt")?;
+        }
     }
 
     for ann in &mut spec.annotations {
@@ -552,6 +602,9 @@ pub(super) fn resize_graph_spec(spec: &mut GraphSpec, new_size: SizePt, mode: Ca
     if let Some((lx, ly)) = &mut spec.legend.position_pt {
         *lx = scale_finite(*lx, sx, "legend.position_pt.x")?;
         *ly = scale_finite(*ly, sy, "legend.position_pt.y")?;
+    }
+    if mode == CanvasResizeMode::ProportionalScale {
+        resize_figure_style_proportional(&mut spec.figure_style, scale_1d)?;
     }
     Ok(())
 }

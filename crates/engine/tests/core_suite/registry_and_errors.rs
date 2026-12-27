@@ -2,13 +2,13 @@
 //! RFC-6901 parameter validation errors, exhaustive `EngineError` mappings, and deterministic replay.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::prelude::*;
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 
 use curvebook_chart::ChartError;
-use curvebook_doc::{DocError, SheetFolderKind, SheetId, SubcolumnMode, SummaryPointError, TableKind};
 use curvebook_engine::cmd::{CommandGroup, Effects};
-use curvebook_engine::{Caller, EngineError, ErrorCode, Session, cmd};
+use curvebook_engine::{ErrorCode, cmd};
 use curvebook_fit::FitError;
 use curvebook_format::{FormatError, MemoryJournalBackend};
 use curvebook_math::MathError;
@@ -18,9 +18,6 @@ use curvebook_render::RenderError;
 use curvebook_stats::StatsError;
 use curvebook_svg::SvgError;
 use curvebook_transform::TransformError;
-use serde_json::{Value, json};
-
-use super::common::{assert_bad_pointer, run_cmds};
 
 fn is_valid_command_id_format(id: &str) -> bool {
     const AREAS: &[&str] = &[
@@ -55,13 +52,13 @@ fn is_valid_command_id_format(id: &str) -> bool {
 fn registry_matches_command_id_category_effect_and_schema_spec() {
     let built = cmd::build_registry().expect("registry build must succeed with zero duplicates");
     let reg = cmd::registry();
-    assert_eq!(built.len(), 137, "expected 137 registered commands");
-    assert_eq!(reg.len(), 137);
+    assert_eq!(built.len(), 142, "expected 142 registered commands");
+    assert_eq!(reg.len(), 142);
 
     let built_ids: BTreeSet<&str> = built.specs().map(|s| s.id).collect();
     let reg_ids: BTreeSet<&str> = reg.specs().map(|s| s.id).collect();
     assert_eq!(built_ids, reg_ids, "cmd::build_registry() IDs must match cmd::registry() 1:1");
-    assert_eq!(reg_ids.len(), 137, "command IDs must be unique across all 137 commands");
+    assert_eq!(reg_ids.len(), 142, "command IDs must be unique across all 142 commands");
 
     let mut group_total = 0usize;
     for &group in CommandGroup::all() {
@@ -70,13 +67,18 @@ fn registry_matches_command_id_category_effect_and_schema_spec() {
         assert!(!group_specs.is_empty(), "group `{}` has zero commands", group.as_str());
         group_total += group_specs.len();
     }
-    assert_eq!(group_total, 137, "CommandGroup::all() partition must sum to 137");
+    assert_eq!(group_total, 142, "CommandGroup::all() partition must sum to 142");
 
     let markdown = cmd::render_commands_markdown();
     assert!(markdown.starts_with("# CurveBook Command Reference\n"));
 
     for spec in reg.specs() {
-        assert!(!spec.label.trim().is_empty() && !spec.menu_path.trim().is_empty() && !spec.summary.trim().is_empty(), "{}", spec.id);
+        assert!(!spec.label.trim().is_empty() && !spec.summary.trim().is_empty(), "{}", spec.id);
+        if spec.id == "project.inspect" {
+            assert!(spec.menu_path.is_empty(), "headless-only `project.inspect` must not advertise a non-existent menu path");
+        } else {
+            assert!(!spec.menu_path.trim().is_empty(), "{}", spec.id);
+        }
         assert!(is_valid_command_id_format(spec.id), "command `{}` violates docs/command-ids.md canonical syntax", spec.id);
         assert_eq!(spec.effects.bits(), Effects::from_bits_truncate(spec.effects.bits()).bits(), "{}", spec.id);
         assert_eq!(spec.effects.flag_names().len() as u32, spec.effects.bits().count_ones(), "{}", spec.id);
@@ -246,6 +248,7 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
         FormatError::NonFiniteFloat { location: String::from("y[0]") },
         FormatError::CsvParse { line: 3, reason: String::from("quote") },
         FormatError::XmlParse { offset: 12, reason: String::from("eof") },
+        FormatError::XmlLimitExceeded { offset: 12, reason: String::from("DOM heap budget exceeded") },
         FormatError::XmlDepthExceeded { depth: 200, max: 128 },
         FormatError::UnsupportedFormat { reason: String::from("unknown") },
         FormatError::InvalidPipeline { reason: String::from("bad") },
@@ -257,6 +260,8 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
             cell: String::from("A1048576"),
             detail: String::from("exceeds limit"),
         },
+        FormatError::ReadOnlyTarget { path: String::from("locked.curvebook.d") },
+        FormatError::ModifiedExternally { path: String::from("shared.curvebook.d") },
     ] {
         let code = match &err {
             FormatError::Io(_) => ErrorCode::IoError,
@@ -268,13 +273,14 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
             | FormatError::CsvParse { .. }
             | FormatError::XmlParse { .. } => ErrorCode::CorruptData,
             FormatError::Doc(inner) => expected_doc_code(inner),
-            FormatError::LeaseContention { .. } => ErrorCode::Conflict,
+            FormatError::LeaseContention { .. } | FormatError::ReadOnlyTarget { .. } | FormatError::ModifiedExternally { .. } => ErrorCode::Conflict,
             FormatError::UnsupportedZip64 { .. }
             | FormatError::UnsupportedCompression { .. }
             | FormatError::InvalidArchiveKind { .. }
             | FormatError::UnsupportedFormat { .. } => ErrorCode::UnsupportedFormat,
             FormatError::ZipBomb { .. }
             | FormatError::FileTooLarge { .. }
+            | FormatError::XmlLimitExceeded { .. }
             | FormatError::XmlDepthExceeded { .. }
             | FormatError::JournalLimitExceeded { .. }
             | FormatError::WorksheetRangeExceeded { .. } => ErrorCode::ResourceLimit,
@@ -348,13 +354,17 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
         StatsError::IncompatibleAnalysisSpec { expected: "t_test" },
         StatsError::ZeroVariance { context: "col" },
         StatsError::MissingColumn { index: 5 },
+        StatsError::ReferenceLevelWithoutData { level: String::from("Vehicle") },
         StatsError::NotConverged { algorithm: "reml" },
         StatsError::SummaryPoint(SummaryPointError::MissingSampleSize),
         StatsError::Math(MathError::DomainError { name: "x", value: -1.0 }),
         StatsError::Doc(DocError::SheetNotFound { sheet_id: SheetId::new("d1") }),
     ] {
         let code = match &err {
-            StatsError::EmptyInput | StatsError::InsufficientSampleSize { .. } | StatsError::ZeroVariance { .. } => ErrorCode::InsufficientData,
+            StatsError::EmptyInput
+            | StatsError::InsufficientSampleSize { .. }
+            | StatsError::ZeroVariance { .. }
+            | StatsError::ReferenceLevelWithoutData { .. } => ErrorCode::InsufficientData,
             StatsError::InvalidParameter { .. }
             | StatsError::DimensionMismatch { .. }
             | StatsError::RequiresRawReplicates
@@ -373,11 +383,12 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
     for err in [
         FitError::EmptyInput,
         FitError::InsufficientData { required: 4, actual: 2 },
+        FitError::InsufficientNumericColumns { required: 2, actual: 1 },
         FitError::UnknownEquation { id: String::from("bad_eq") },
         FitError::InvalidParameter { name: "top", reason: String::from("nan") },
         FitError::IncompatibleTable { kind: TableKind::Column },
         FitError::ImpossibleWeights { reason: String::from("y=0") },
-        FitError::RequiresRawReplicates,
+        FitError::RequiresRawReplicates { analysis: "Deming regression" },
         FitError::UnsupportedSubcolumnMode {
             analysis: "Nonlinear regression",
             table_kind: TableKind::Xy,
@@ -396,12 +407,12 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
         FitError::Doc(DocError::SheetFrozen { sheet_id: SheetId::new("d1") }),
     ] {
         let code = match &err {
-            FitError::EmptyInput | FitError::InsufficientData { .. } => ErrorCode::InsufficientData,
+            FitError::EmptyInput | FitError::InsufficientData { .. } | FitError::InsufficientNumericColumns { .. } => ErrorCode::InsufficientData,
             FitError::UnknownEquation { .. } | FitError::HookResolutionError { .. } => ErrorCode::NotFound,
             FitError::InvalidParameter { .. }
             | FitError::IncompatibleTable { .. }
             | FitError::ImpossibleWeights { .. }
-            | FitError::RequiresRawReplicates
+            | FitError::RequiresRawReplicates { .. }
             | FitError::UnsupportedSubcolumnMode { .. }
             | FitError::BadInitialValues { .. }
             | FitError::DslCompileError { .. } => ErrorCode::BadInput,
@@ -654,10 +665,7 @@ fn supports_preview_only_commands_declare_schema_and_leave_document_byte_identic
 
 mod closed_command_schemas {
 
-    use curvebook_doc::{ErrorCode, InfoSheet, ProjectDocument};
-    use curvebook_engine::Session;
-
-    use serde_json::{Value, json};
+    use crate::prelude::*;
 
     fn pointer_of(err: &curvebook_engine::EngineError) -> Option<&str> {
         err.details.as_ref()?.get("pointer")?.as_str()
@@ -718,10 +726,7 @@ mod closed_command_schemas {
 
 mod retired_alias_rejection {
 
-    use curvebook_doc::{AnalysisKind, Cell, DataSheet, FitMethod, OneWayMethod, TwoGroupMethod, VariableRole};
-
-    use crate::common::{assert_bad_input, assert_bad_inputs, col_sheet, err_cmd, mv_sheet, ok_cmd, rs, run_cmds, session_with, xy_sheet};
-    use serde_json::json;
+    use crate::prelude::*;
 
     fn make_da02_col(id: &str, cols: usize, rows: usize) -> DataSheet {
         let data: Vec<(String, Vec<f64>)> =
@@ -879,21 +884,19 @@ mod retired_alias_rejection {
 }
 
 mod sheet_schemas_closed {
+    use crate::prelude::*;
     use std::error::Error;
 
     use curvebook_engine::cmd;
 
-    use curvebook_engine::Session;
-
     use crate::common::{assert_bad_pointer, ds, try_cmd as ok_cmd};
-    use serde_json::json;
 
     type TestResult = Result<(), Box<dyn Error>>;
 
     #[test]
     fn fa_sec11_08_all_sheet_schemas_publish_additional_properties_false_and_reject_unknown_keys() -> TestResult {
         let sheet_specs: Vec<_> = cmd::registry().specs().filter(|s| s.id.starts_with("sheet.")).collect();
-        assert_eq!(sheet_specs.len(), 16);
+        assert_eq!(sheet_specs.len(), 17);
         for spec in &sheet_specs {
             assert_eq!((spec.input_schema)().get("additionalProperties"), Some(&json!(false)), "`{}`", spec.id);
         }
@@ -919,6 +922,7 @@ mod sheet_schemas_closed {
             ("sheet.applyPipeline", json!({ "donor_sheet_id": "s1", "sheet_id": "s2", "bogus": 1 })),
             ("sheet.freeze", json!({ "sheet_id": "s1", "bogus": 1 })),
             ("sheet.unfreeze", json!({ "sheet_id": "s1", "bogus": 1 })),
+            ("sheet.setColorTag", json!({ "sheet_id": "s1", "color": "#FF4D4F", "bogus": 1 })),
             ("sheet.reorder", json!({ "sheet_id": "s1", "index": 0, "bogus": 1 })),
             ("sheet.select", json!({ "sheet_id": "s1", "bogus": 1 })),
             ("sheet.extractResultTab", json!({ "result_sheet_id": "r1", "bogus": 1 })),
@@ -940,34 +944,19 @@ mod sheet_schemas_closed {
 }
 
 mod table_schemas_closed {
-    use curvebook_doc::{Cell, DataSheet, ErrorCode, NestedTable, SubcolumnMode, TableArchetype, XColumnMode, XyTable};
+    use crate::prelude::*;
     use curvebook_engine::cmd::table;
     use std::collections::BTreeSet;
     use std::error::Error;
 
     use crate::common::{assert_bad_inputs, col_sheet, mv_sheet, session_with, try_err_cmd as err_cmd};
-    use serde_json::{Value, json};
 
     type TestResult = Result<(), Box<dyn Error>>;
-
-    fn seed_xy_sheet(id: &str, title: &str, data_sets: usize, y_sub: SubcolumnMode, rows: usize) -> Result<DataSheet, Box<dyn Error>> {
-        let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, y_sub, data_sets, rows)?;
-        let subs = y_sub.subcolumn_count();
-        for r in 0..rows {
-            xy.x_cells[r][0] = Cell::number((r + 1) as f64);
-            for c in 0..data_sets {
-                for s in 0..subs {
-                    xy.data_sets[c].cells[r][s] = Cell::number(((c + 1) * 10 + r) as f64 + s as f64 * 0.1);
-                }
-            }
-        }
-        Ok(DataSheet::new(id, title, TableArchetype::Xy(xy))?)
-    }
 
     #[test]
     fn fa_sec12_07_all_30_table_schemas_closed_and_flatten_commands_reject_unknown_keys() -> TestResult {
         let specs = table::specs();
-        assert_eq!(specs.len(), 37);
+        assert_eq!(specs.len(), 38);
         let ids: BTreeSet<&str> = specs
             .iter()
             .map(|s| {
@@ -975,7 +964,7 @@ mod table_schemas_closed {
                 s.id
             })
             .collect();
-        assert_eq!(ids.len(), 37);
+        assert_eq!(ids.len(), 38);
 
         let mut session = session_with(
             "SEC12-07",
@@ -1011,6 +1000,7 @@ mod table_schemas_closed {
             ("table.pasteTranspose", json!({ "sheet_id": "col1", "text": "1\n2\n", "bogus": 1 })),
             ("table.sortRows", json!({ "sheet_id": "col1", "bogus": 1 })),
             ("table.pasteLink", json!({ "target_sheet_id": "col1", "source_sheet_id": "xy1", "bogus": 1 })),
+            ("table.relinkSource", json!({ "sheet_id": "col1", "region_id": "r1", "bogus": 1 })),
             ("table.importCsv", json!({ "csv": "1,2\n3,4\n", "bogus": 1 })),
             ("table.exportCsv", json!({ "sheet_id": "col1", "bogus": 1 })),
             ("table.importPrism", json!({ "bytes_base64": "QQ==", "bogus": 1 })),
@@ -1069,9 +1059,7 @@ mod table_schemas_closed {
 
 mod sheet_id_validation {
     use crate::common::{ok_payload as ok_cmd, try_err_cmd as err_cmd};
-    use curvebook_doc::{ErrorCode, SheetId};
-    use curvebook_engine::Session;
-    use serde_json::json;
+    use crate::prelude::*;
     use std::error::Error;
 
     type TestResult = Result<(), Box<dyn Error>>;

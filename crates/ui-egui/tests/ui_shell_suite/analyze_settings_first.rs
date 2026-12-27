@@ -2,11 +2,7 @@
 
 //! Settings-first `Analyze` dialog staging, cancel, duplicate-create, and atomic undo tests.
 
-use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
-use curvebook_ui_egui::interaction::ViewportMetrics;
-use serde_json::json;
-
-use crate::common::ShellFixture;
+use crate::prelude::*;
 
 use super::stats_and_fit_modals::seed_rich_project_app;
 

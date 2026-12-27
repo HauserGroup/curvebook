@@ -140,6 +140,39 @@ cf <- oracle_load_case_file(case_path)
   cf <- oracle_set_expected(cf, cid, sqrt(ms_within))
 }
 
+# 5. linear_replicate_mode_individual & linear_replicate_mode_row_means (R34.15)
+{
+  record_lm <- function(cf, cid, fit) {
+    s <- summary(fit)
+    co <- s$coefficients
+    ci <- unname(stats::confint(fit, level = 0.95)[2L, ])
+    f_val <- unname(s$fstatistic["value"])
+    df_res <- stats::df.residual(fit)
+    p_val <- stats::pf(f_val, 1, df_res, lower.tail = FALSE)
+    cf <- oracle_set_expected(cf, cid, unname(co[2L, 1L]), "slope")
+    cf <- oracle_set_expected(cf, cid, unname(co[1L, 1L]), "intercept")
+    cf <- oracle_set_expected(cf, cid, unname(co[2L, 2L]), "se_slope")
+    cf <- oracle_set_expected(cf, cid, unname(co[1L, 2L]), "se_intercept")
+    cf <- oracle_set_expected(cf, cid, ci[1L], "ci_slope_lo")
+    cf <- oracle_set_expected(cf, cid, ci[2L], "ci_slope_hi")
+    cf <- oracle_set_expected(cf, cid, s$sigma, "sy_x")
+    cf <- oracle_set_expected(cf, cid, s$r.squared, "r_squared")
+    cf <- oracle_set_expected(cf, cid, f_val, "f_stat")
+    cf <- oracle_set_expected(cf, cid, p_val, "p_value")
+    cf
+  }
+
+  inp <- oracle_get_inputs(cf, "linear_replicate_mode_individual")
+  row_id <- oracle_as_num_vec(inp$row)
+  x_rep <- oracle_as_num_vec(inp$x)
+  y_rep <- oracle_as_num_vec(inp$y)
+
+  cf <- record_lm(cf, "linear_replicate_mode_individual", stats::lm(y_rep ~ x_rep))
+
+  agg <- stats::aggregate(cbind(x = x_rep, y = y_rep) ~ row_id, FUN = mean)
+  cf <- record_lm(cf, "linear_replicate_mode_row_means", stats::lm(y ~ x, data = agg))
+}
+
 cf$generator <- "crates/fit/tests/reference/linear_deming.R"
 cf$notes <- "Fixed-point linear, Standard Addition Fieller, Dahlberg repeatability (stats::aov within-subject MS), and ANCOVA line-comparison oracles regenerated under pinned R 4.6.1."
 cf <- oracle_record_versions(cf)

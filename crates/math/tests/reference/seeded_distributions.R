@@ -27,12 +27,13 @@ set.seed(280901L, kind = "Mersenne-Twister", normal.kind = "Inversion", sample.k
 round_sig <- function(x, digits = 6L) signif(x, digits)
 log_unif <- function(n, lo, hi) round_sig(exp(stats::runif(n, log(lo), log(hi))))
 
-mk_assertion <- function(name, expected, abs_tol, rel_tol, notes = NULL) {
+mk_assertion <- function(name, expected, abs_tol, rel_tol, notes = NULL, allow_zero_compatible_tol = FALSE) {
   a <- list(
     name = name,
     expected = oracle_encode_value(expected),
     comparator = list(kind = "approx", abs_tol = abs_tol, rel_tol = rel_tol)
   )
+  if (isTRUE(allow_zero_compatible_tol)) a$allow_zero_compatible_tol <- TRUE
   if (!is.null(notes)) a$notes <- notes
   a
 }
@@ -71,7 +72,7 @@ cases <- list()
       mk_assertion("ln_pdf", stats::dnorm(z, log = TRUE), 1e-13, 1e-12),
       mk_assertion("cdf", stats::pnorm(z, lower.tail = TRUE), 0.0, 1e-11),
       mk_assertion("sf", stats::pnorm(z, lower.tail = FALSE), 0.0, 1e-11),
-      mk_assertion("ln_sf", stats::pnorm(z, lower.tail = FALSE, log.p = TRUE), 1e-12, 1e-11),
+      mk_assertion("ln_sf", stats::pnorm(z, lower.tail = FALSE, log.p = TRUE), 0.0, 1e-11),
       mk_assertion("two_sided_p", 2 * stats::pnorm(-abs(z)), 0.0, 1e-11),
       mk_assertion("ln_two_sided_p", log(2) + stats::pnorm(-abs(z), log.p = TRUE), 1e-12, 1e-11)
     ),
@@ -161,11 +162,11 @@ cases <- list()
     "chi2_seeded_sweep", "chi2_seeded_sweep",
     list(x = x, df = df),
     list(
-      mk_assertion("pdf", stats::dchisq(x, df), 1e-14, 1e-10),
+      mk_assertion("pdf", stats::dchisq(x, df), 0.0, 1e-10),
       mk_assertion("ln_pdf", stats::dchisq(x, df, log = TRUE), 1e-11, 1e-10),
-      mk_assertion("cdf", stats::pchisq(x, df, lower.tail = TRUE), 1e-14, 1e-10),
-      mk_assertion("sf", stats::pchisq(x, df, lower.tail = FALSE), 1e-14, 1e-10),
-      mk_assertion("ln_sf", stats::pchisq(x, df, lower.tail = FALSE, log.p = TRUE), 1e-11, 1e-10)
+      mk_assertion("cdf", stats::pchisq(x, df, lower.tail = TRUE), 0.0, 1e-10),
+      mk_assertion("sf", stats::pchisq(x, df, lower.tail = FALSE), 0.0, 1e-10),
+      mk_assertion("ln_sf", stats::pchisq(x, df, lower.tail = FALSE, log.p = TRUE), 0.0, 1e-10)
     )
   )
 }
@@ -180,8 +181,8 @@ cases <- list()
     "chi2_quantiles_seeded", "chi2_quantiles_seeded",
     list(p = p, df = df),
     list(
-      mk_assertion("ppf", stats::qchisq(p, df, lower.tail = TRUE), 1e-10, 1e-8),
-      mk_assertion("isf", stats::qchisq(p, df, lower.tail = FALSE), 1e-10, 1e-8)
+      mk_assertion("ppf", stats::qchisq(p, df, lower.tail = TRUE), 0.0, 1e-8),
+      mk_assertion("isf", stats::qchisq(p, df, lower.tail = FALSE), 0.0, 1e-8)
     )
   )
 }
@@ -218,8 +219,8 @@ cases <- list()
     "f_quantiles_seeded", "f_quantiles_seeded",
     list(p = p, df1 = df1, df2 = df2),
     list(
-      mk_assertion("ppf", stats::qf(p, df1, df2, lower.tail = TRUE), 1e-10, 1e-8),
-      mk_assertion("isf", stats::qf(p, df1, df2, lower.tail = FALSE), 1e-10, 1e-8)
+      mk_assertion("ppf", stats::qf(p, df1, df2, lower.tail = TRUE), 1e-12, 1e-8),
+      mk_assertion("isf", stats::qf(p, df1, df2, lower.tail = FALSE), 0.0, 1e-8)
     )
   )
 }
@@ -238,10 +239,10 @@ cases <- list()
     "beta_seeded_sweep", "beta_seeded_sweep",
     list(x = x, a = a, b = b),
     list(
-      mk_assertion("cdf", stats::pbeta(x, a, b, lower.tail = TRUE), 1e-14, 1e-10),
-      mk_assertion("sf", stats::pbeta(x, a, b, lower.tail = FALSE), 1e-14, 1e-10),
-      mk_assertion("ln_cdf", stats::pbeta(x, a, b, lower.tail = TRUE, log.p = TRUE), 1e-11, 1e-10),
-      mk_assertion("ln_sf", stats::pbeta(x, a, b, lower.tail = FALSE, log.p = TRUE), 1e-11, 1e-10)
+      mk_assertion("cdf", stats::pbeta(x, a, b, lower.tail = TRUE), 0.0, 1e-10),
+      mk_assertion("sf", stats::pbeta(x, a, b, lower.tail = FALSE), 0.0, 1e-10),
+      mk_assertion("ln_cdf", stats::pbeta(x, a, b, lower.tail = TRUE, log.p = TRUE), 0.0, 1e-10),
+      mk_assertion("ln_sf", stats::pbeta(x, a, b, lower.tail = FALSE, log.p = TRUE), 0.0, 1e-10)
     )
   )
 }
@@ -257,8 +258,8 @@ cases <- list()
     "beta_quantiles_seeded", "beta_quantiles_seeded",
     list(p = p, a = a, b = b),
     list(
-      mk_assertion("ppf", stats::qbeta(p, a, b, lower.tail = TRUE), 1e-11, 1e-8),
-      mk_assertion("isf", stats::qbeta(p, a, b, lower.tail = FALSE), 1e-11, 1e-8)
+      mk_assertion("ppf", stats::qbeta(p, a, b, lower.tail = TRUE), 0.0, 1e-8),
+      mk_assertion("isf", stats::qbeta(p, a, b, lower.tail = FALSE), 0.0, 1e-8)
     )
   )
 }
@@ -273,10 +274,10 @@ cases <- list()
     "gamma_seeded_sweep", "gamma_seeded_sweep",
     list(x = x, a = a),
     list(
-      mk_assertion("cdf", stats::pgamma(x, shape = a, lower.tail = TRUE), 1e-14, 1e-10),
-      mk_assertion("sf", stats::pgamma(x, shape = a, lower.tail = FALSE), 1e-14, 1e-10),
-      mk_assertion("ln_cdf", stats::pgamma(x, shape = a, lower.tail = TRUE, log.p = TRUE), 1e-11, 1e-10),
-      mk_assertion("ln_sf", stats::pgamma(x, shape = a, lower.tail = FALSE, log.p = TRUE), 1e-11, 1e-10)
+      mk_assertion("cdf", stats::pgamma(x, shape = a, lower.tail = TRUE), 0.0, 1e-10),
+      mk_assertion("sf", stats::pgamma(x, shape = a, lower.tail = FALSE), 0.0, 1e-10),
+      mk_assertion("ln_cdf", stats::pgamma(x, shape = a, lower.tail = TRUE, log.p = TRUE), 0.0, 1e-10),
+      mk_assertion("ln_sf", stats::pgamma(x, shape = a, lower.tail = FALSE, log.p = TRUE), 0.0, 1e-10)
     )
   )
 }
@@ -291,8 +292,8 @@ cases <- list()
     "gamma_quantiles_seeded", "gamma_quantiles_seeded",
     list(p = p, a = a),
     list(
-      mk_assertion("ppf", stats::qgamma(p, shape = a, lower.tail = TRUE), 1e-10, 1e-8),
-      mk_assertion("isf", stats::qgamma(p, shape = a, lower.tail = FALSE), 1e-10, 1e-8)
+      mk_assertion("ppf", stats::qgamma(p, shape = a, lower.tail = TRUE), 0.0, 1e-8),
+      mk_assertion("isf", stats::qgamma(p, shape = a, lower.tail = FALSE), 0.0, 1e-8)
     )
   )
 }

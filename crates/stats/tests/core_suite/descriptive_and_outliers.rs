@@ -3,17 +3,17 @@
 
 use crate::common::{
     assert_close, assert_close as assert_approx, cell_ci_finite, cell_num, col_sheet, grouped_sheet, mv_cells_sheet, presum_col_sheet, row_cell,
-    run_kind, scalar_ds, scalar_opt, spec_for, tab_by_id, tab_by_kind, xy_sheet,
+    run_kind, run_kind_sel, scalar_ds, scalar_opt, spec_for, tab_by_id, tab_by_kind, xy_rep_sheet, xy_sheet,
 };
+use crate::prelude::*;
 use curvebook_doc::{
-    AnalysisKind, Cell, ChecklistStatus, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, MultipleVariablesTable, OutlierSpec, ResultCell,
-    ResultTabKind, SheetId, SubcolumnAggregation, SubcolumnMode, SummarizedPoint, TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableColumn,
-    VariableRole, XyTable,
+    AnalysisKind, Cell, ChecklistStatus, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, GroupedTable, LeveneCenter, LeveneTestSpec,
+    MultipleVariablesTable, OutlierSpec, ResultCell, ResultTabKind, SheetId, SubcolumnAggregation, SubcolumnMode, SummarizedPoint, TableArchetype,
+    TableKind, TwoGroupMethod, TwoGroupSpec, VariableColumn, VariableRole, XyTable,
 };
+use curvebook_math::DeterministicRng;
 use curvebook_math::dist::{lilliefors_d_from_sorted, lilliefors_p_value, norm_cdf};
 use curvebook_math::sum::SummaryMoments;
-use curvebook_math::{ConfidenceLevel, DeterministicRng};
-use curvebook_stats::StatsError;
 use curvebook_stats::column::{
     anderson_darling, lilliefors_ks, normality_battery, one_sample_ks_normal, one_sample_ks_normal_at_alpha, one_sample_wilcoxon, rout_outliers,
     run_descriptive_analysis, run_outlier_analysis, shapiro_wilk, summarize_column, summarize_pre_summarized_points,
@@ -23,6 +23,7 @@ use curvebook_stats::multiplicity::MultiplicityProcedure;
 use curvebook_stats::two_group::{
     levene_variance_test, mann_whitney_u, multiple_row_t_tests, unpaired_t_test, welch_t_test, welch_t_test_from_summary,
 };
+use curvebook_stats::variance_homogeneity::levene_test_groups;
 
 #[test]
 fn audit_67_68_69_93_100_descriptive_normality_outliers_and_empty_guards() {
@@ -426,9 +427,7 @@ fn r017_lilliefors_edge_cases_invariance_and_math_primitive_parity() {
 }
 #[test]
 fn r017_lilliefors_dallal_wilkinson_1986_and_lilliefors_1967_table1_oracles() {
-    let oracles =
-        curvebook_testkit::oracle::CaseFile::from_json_str("descriptive_and_outliers.json", include_str!("../oracles/descriptive_and_outliers.json"))
-            .unwrap();
+    let oracles = load_oracle("descriptive_and_outliers.json", include_str!("../oracles/descriptive_and_outliers.json"));
     let dw_case = oracles.case("lilliefors_dw_1986_table1_alpha05").unwrap();
     let dw_ns = dw_case.input_usize_vec(&oracles.file, "n").unwrap();
     let dw_ds = dw_case.input_f64_vec(&oracles.file, "d_crit").unwrap();
@@ -527,9 +526,7 @@ fn r017_lilliefors_independent_seeded_mc_calibration_including_large_n() {
 }
 #[test]
 fn pillar2_column_sd_confidence_interval() {
-    let oracles =
-        curvebook_testkit::oracle::CaseFile::from_json_str("descriptive_and_outliers.json", include_str!("../oracles/descriptive_and_outliers.json"))
-            .unwrap();
+    let oracles = load_oracle("descriptive_and_outliers.json", include_str!("../oracles/descriptive_and_outliers.json"));
     let vals = oracles.case("column_sd_ci_qchisq_df4").unwrap().input_f64_vec(&oracles.file, "values").unwrap();
     let s = summarize_column("Sample", &vals, 0, ConfidenceLevel::DEFAULT_95, None).unwrap();
     let (lo, hi) = s.sd_ci.unwrap();
@@ -619,16 +616,13 @@ fn wf29_row_descriptive_stats_across_archetypes() {
 
 #[test]
 fn cb016_bca_median_interval_is_translation_invariant_under_large_offset() {
-    use curvebook_doc::{BootstrapCiMethod, BootstrapCiSpec};
     use curvebook_stats::bootstrap::{bca_jackknife_acceleration, bootstrap_one_sample_median};
 
     let base = [0.0, 1.0, 2.0, 4.0, 20.0];
     let offset = 1.0e15;
     let shifted: Vec<f64> = base.iter().map(|&v| v + offset).collect();
 
-    let oracles =
-        curvebook_testkit::oracle::CaseFile::from_json_str("descriptive_and_outliers.json", include_str!("../oracles/descriptive_and_outliers.json"))
-            .unwrap();
+    let oracles = load_oracle("descriptive_and_outliers.json", include_str!("../oracles/descriptive_and_outliers.json"));
     // Direct jackknife acceleration is invariant under additive offset and zero on constant inputs.
     let jack_base = oracles.case("bca_jackknife_acceleration_efron_1987").unwrap().input_f64_vec(&oracles.file, "jack").unwrap();
     let jack_shifted: Vec<f64> = jack_base.iter().map(|&v| v + offset).collect();
@@ -664,4 +658,199 @@ fn cb016_bca_median_interval_is_translation_invariant_under_large_offset() {
         1e-9,
         "CB-016 descriptive BootstrapMedianUpper",
     );
+}
+
+fn levene_groups<'a>(gs: &'a [&'a [f64]]) -> Vec<(usize, &'a str, &'a [f64])> {
+    gs.iter().enumerate().map(|(i, g)| (i, "g", *g)).collect()
+}
+
+#[test]
+fn levene_slice_api_rejects_degenerate_inputs_with_typed_errors() {
+    for center in LeveneCenter::ALL {
+        assert!(matches!(
+            levene_test_groups(&levene_groups(&[&[1.0, 2.0, 3.0]]), center),
+            Err(StatsError::InsufficientSampleSize { context: "Levene test", required: 2, actual: 1 })
+        ));
+        assert!(matches!(levene_test_groups(&[], center), Err(StatsError::InsufficientSampleSize { actual: 0, .. })));
+        assert!(matches!(
+            levene_test_groups(&levene_groups(&[&[1.0, 2.0, 3.0], &[4.0]]), center),
+            Err(StatsError::InsufficientSampleSize { context: "Levene group", required: 2, actual: 1 })
+        ));
+        assert!(matches!(levene_test_groups(&levene_groups(&[&[1.0, 2.0, 3.0], &[]]), center), Err(StatsError::EmptyInput)));
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(matches!(levene_test_groups(&levene_groups(&[&[1.0, 2.0, 3.0], &[4.0, bad, 6.0]]), center), Err(StatsError::Math(_))));
+        }
+        for zero_spread in
+            [&[&[5.0, 5.0, 5.0][..], &[7.0, 7.0]][..], &[&[1.0, 3.0], &[2.0, 8.0], &[4.0, 4.5]], &[&[0.1, 0.3], &[1e6 + 0.1, 1e6 + 0.3]]]
+        {
+            assert!(matches!(levene_test_groups(&levene_groups(zero_spread), center), Err(StatsError::ZeroVariance { .. })));
+        }
+    }
+}
+
+#[test]
+fn levene_slice_api_matches_legacy_routine_on_regular_data() {
+    let a = [23.1, 25.4, 21.8, 24.0, 26.2, 22.7];
+    let b = [18.5, 20.1, 17.9, 21.3, 19.2, 18.8, 20.6];
+    for (center, use_median) in [(LeveneCenter::Median, true), (LeveneCenter::Mean, false)] {
+        let new = levene_test_groups(&levene_groups(&[&a, &b]), center).unwrap();
+        let old = levene_variance_test(&[&a, &b], use_median).unwrap();
+        assert_eq!((new.test, new.groups.len(), new.groups[1].n), (old, 2, 7));
+    }
+    let legacy = levene_variance_test(&[&[5.0, 5.0, 5.0], &[7.0, 7.0]], true).unwrap();
+    assert_eq!((legacy.f_statistic, legacy.p_value), (0.0, 1.0));
+}
+
+#[test]
+fn levene_sheet_api_rejects_incompatible_and_invalid_inputs() {
+    let kind = AnalysisKind::LeveneTest(LeveneTestSpec::default());
+    let het = col_sheet("src", &[("A", &[1.0, 2.0, 4.0]), ("B", &[2.0, 5.0, 9.0, 1.0]), ("C", &[3.0, 3.5, 2.5])]);
+    assert!(run_kind_sel(&het, kind.clone(), Vec::new()).is_ok());
+    assert!(matches!(run_kind_sel(&het, kind.clone(), vec![1]), Err(StatsError::InsufficientSampleSize { actual: 1, .. })));
+    assert!(matches!(run_kind_sel(&het, kind.clone(), vec![0, 7]), Err(StatsError::MissingColumn { index: 7 })));
+    assert!(matches!(run_kind_sel(&het, kind.clone(), vec![0, 0]), Err(StatsError::InvalidParameter { name: "selected_data_sets", .. })));
+
+    let grouped = DataSheet::new("src", "src", TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 2).unwrap())).unwrap();
+    assert!(matches!(run_kind_sel(&grouped, kind.clone(), Vec::new()), Err(StatsError::IncompatibleTable { actual: TableKind::Grouped, .. })));
+
+    let summary_sheet =
+        DataSheet::new("src", "src", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::PrecomputedError, 2, 2).unwrap())).unwrap();
+    assert!(matches!(run_kind_sel(&summary_sheet, kind, Vec::new()), Err(StatsError::RequiresRawReplicates)));
+}
+
+#[test]
+fn wf43_xy_trapezoidal_auc_raw_and_presummarized() {
+    let desc = AnalysisKind::DescriptiveStats(DescriptiveSpec::default());
+    // 1. Unsorted XY table with 2 datasets: ds0 has 2 replicates, ds1 has 1 excluded cell.
+    let mut sheet = xy_rep_sheet(
+        "xy-auc",
+        SubcolumnMode::RawReplicates(2),
+        &[2.0, 0.0, 6.0, 4.0],
+        &[("DS0", &[&[3.0, 5.0], &[-1.0, 1.0], &[-2.0, 2.0], &[2.0, 6.0]]), ("DS1", &[&[4.0], &[2.0], &[8.0], &[999.0]])],
+    );
+    if let TableArchetype::Xy(xy) = &mut sheet.archetype {
+        xy.data_sets[1].cells[3][0].excluded = true;
+    }
+    let res = run_kind(&sheet, desc.clone()).unwrap();
+    assert_approx(scalar_ds(&res, "Trapezoidal AUC", Some(0)), 16.0, 1e-12, "XY AUC ds0 replicate mean");
+    assert_approx(scalar_ds(&res, "Trapezoidal AUC", Some(1)), 30.0, 1e-12, "XY AUC ds1 skipping excluded");
+
+    // 2. Pre-summarized MeanSdN XY table also emits Trapezoidal AUC.
+    let pre_sheet =
+        xy_rep_sheet("xy-pre", SubcolumnMode::MeanSdN, &[0.0, 2.0, 5.0], &[("Y", &[&[1.0, 0.5, 4.0], &[3.0, 0.5, 4.0], &[9.0, 0.5, 4.0]])]);
+    let pre_res = run_kind(&pre_sheet, desc.clone()).unwrap();
+    assert_approx(scalar_ds(&pre_res, "Trapezoidal AUC", Some(0)), 22.0, 1e-12, "Pre-summarized XY AUC");
+
+    // 3. Fewer than 2 XY points does NOT emit Trapezoidal AUC.
+    let mut xy_one = XyTable::new(SubcolumnMode::Single, 1, 2).unwrap();
+    xy_one.x_cells[0][0] = Cell::number(1.0);
+    xy_one.data_sets[0].cells[0][0] = Cell::number(5.0);
+    let one_sheet = DataSheet::new(SheetId::new("xy-1"), "XY 1pt", TableArchetype::Xy(xy_one)).unwrap();
+    assert!(!run_kind(&one_sheet, desc).unwrap().scalars.iter().any(|s| s.key == "Trapezoidal AUC"));
+}
+
+#[test]
+fn descriptive_moments_finite_guards_grubbs_stringent_alpha_and_levene_checklist_format() {
+    use curvebook_stats::column::grubbs_outliers;
+
+    // cv_percent / skewness / excess_kurtosis must never emit Some(+Inf) or Some(NaN) on finite inputs.
+    let tiny_mean = [1.0, -1.0, 1e-308, -1e-308, 1e-307];
+    let desc_tiny = summarize_column("TinyMean", &tiny_mean, 0, ConfidenceLevel::DEFAULT_95, None).expect("finite summary");
+    if let Some(cv) = desc_tiny.cv_percent {
+        assert!(cv.is_finite(), "cv_percent must be finite, got {cv}");
+    }
+    let extreme_cv = [1e307, -1e307 + 1e-300, 1e-308, 0.0];
+    let desc_ext = summarize_column("ExtremeCv", &extreme_cv, 0, ConfidenceLevel::DEFAULT_95, None).expect("finite summary");
+    assert!(desc_ext.cv_percent.is_none_or(f64::is_finite));
+    assert!(desc_ext.skewness.is_none_or(f64::is_finite));
+    assert!(desc_ext.excess_kurtosis.is_none_or(f64::is_finite));
+
+    // Grubbs outlier test with n = 3 and stringent alpha <= 1e-155 stays finite and succeeds.
+    let g_res = grubbs_outliers(&[0.0, 0.0, 1e6], 1e-160, false).expect("grubbs stringent alpha");
+    assert_eq!(g_res.n, 3);
+
+    // Levene and descriptive normality checklists never collapse tiny P-values to 0.0000.
+    let lev_sh = col_sheet(
+        "lev-tiny-p",
+        &[
+            ("A", &[1.0, 1.001, 0.999, 1.002, 0.998, 1.001, 0.999, 1.0, 1.001, 0.999]),
+            ("B", &[0.0, 100.0, -100.0, 200.0, -200.0, 300.0, -300.0, 400.0, -400.0, 500.0]),
+        ],
+    );
+    let lev_res = run_kind(&lev_sh, AnalysisKind::LeveneTest(LeveneTestSpec { center: LeveneCenter::Mean })).expect("levene sheet");
+    let lev_chk = lev_res.checklist.iter().find(|c| c.assumption == "Homogeneity of variances").expect("levene checklist");
+    let lev_metric = lev_chk.diagnostic_metric.as_deref().expect("levene metric");
+    assert!(!lev_metric.contains("0.0000"), "Levene checklist must not collapse small P to 0.0000: {lev_metric}");
+    assert!(lev_metric.contains("< 0.0001"), "Levene checklist should show < 0.0001: {lev_metric}");
+
+    let non_norm_sh = col_sheet("non-norm", &[("Skew", &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 100.0, 10_000.0])]);
+    let desc_res = run_kind(&non_norm_sh, AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("desc sheet");
+    let norm_chk = desc_res.checklist.iter().find(|c| c.assumption.starts_with("Normality")).expect("normality checklist");
+    let norm_metric = norm_chk.diagnostic_metric.as_deref().expect("normality metric");
+    assert!(!norm_metric.contains("0.0000"), "Normality checklist must not collapse small p to 0.0000: {norm_metric}");
+    assert!(norm_metric.contains("< 0.0001"), "Normality checklist should show < 0.0001: {norm_metric}");
+}
+
+#[test]
+fn xy_descriptive_stats_include_x_column_toggle_and_non_xy_invariance() {
+    use curvebook_doc::{SequenceProgression, SubcolumnMode, XColumnMode, XyTable};
+
+    // 1. Standard XY table: include_x_column defaults to false (Y-only), true prepends X with exact stats.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 5).unwrap();
+    xy.x_title = String::from("Dose");
+    xy.data_sets[0].title = String::from("RespA");
+    xy.data_sets[1].title = String::from("RespB");
+    let xs = [1.0, 2.0, 3.0, 4.0, 10.0];
+    let ya = [10.0, 20.0, 30.0, 40.0, 50.0];
+    let yb = [5.0, 6.0, 7.0, 8.0, 9.0];
+    for r in 0..5 {
+        xy.x_cells[r][0] = Cell::number(xs[r]);
+        xy.data_sets[0].cells[r][0] = Cell::number(ya[r]);
+        xy.data_sets[1].cells[r][0] = Cell::number(yb[r]);
+    }
+    xy.x_cells[4][0].excluded = true; // Exclude X=10.0 so active X = [1, 2, 3, 4], mean = 2.5, excluded = 1.
+    let ds = DataSheet::new("xy-desc-x", "XY Desc", TableArchetype::Xy(xy)).unwrap();
+
+    let rs_default = run_kind(&ds, AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
+    let tab_def = tab_by_id(&rs_default, "desc-summary");
+    assert_eq!(tab_def.column_headers, vec!["RespA", "RespB"]);
+    assert_eq!(rs_default.observation_accounting.as_ref().unwrap().excluded_cells, 0);
+
+    let rs_with_x = run_kind(&ds, AnalysisKind::DescriptiveStats(DescriptiveSpec { include_x_column: true, ..DescriptiveSpec::default() })).unwrap();
+    let tab_x = tab_by_id(&rs_with_x, "desc-summary");
+    assert_eq!(tab_x.column_headers, vec!["Dose", "RespA", "RespB"]);
+    // oracle: exact analytical mean([1,2,3,4]) = 2.5, mean([10,20,30,40,50]) = 30.0
+    let x_mean_sc = rs_with_x.scalars.iter().find(|s| s.key == "Mean" && s.data_set_index.is_none()).expect("X Mean scalar");
+    let y0_mean_sc = rs_with_x.scalars.iter().find(|s| s.key == "Mean" && s.data_set_index == Some(0)).expect("Y0 Mean scalar");
+    assert!((x_mean_sc.value - 2.5).abs() < 1e-12);
+    assert!((y0_mean_sc.value - 30.0).abs() < 1e-12);
+    assert_eq!(rs_with_x.observation_accounting.as_ref().unwrap().excluded_cells, 1);
+
+    // 2. XY table with GeneratedSequence X includes generated sequence values when include_x_column is true.
+    let mut xy_seq = XyTable::new_with_x_mode(
+        XColumnMode::GeneratedSequence { start: 0.0, step: 2.0, progression: SequenceProgression::Arithmetic },
+        SubcolumnMode::Single,
+        1,
+        4,
+    )
+    .unwrap();
+    xy_seq.x_title = String::from("Time");
+    for (r, y) in [1.0, 3.0, 5.0, 7.0].into_iter().enumerate() {
+        xy_seq.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let ds_seq = DataSheet::new("xy-seq", "XY Seq", TableArchetype::Xy(xy_seq)).unwrap();
+    let rs_seq = run_kind(&ds_seq, AnalysisKind::DescriptiveStats(DescriptiveSpec { include_x_column: true, ..DescriptiveSpec::default() })).unwrap();
+    let tab_seq = tab_by_id(&rs_seq, "desc-summary");
+    assert_eq!(tab_seq.column_headers, vec!["Time", "A"]);
+    // oracle: exact analytical mean([0, 2, 4, 6]) = 3.0
+    let seq_x_mean = rs_seq.scalars.iter().find(|s| s.key == "Mean" && s.data_set_index.is_none()).unwrap().value;
+    assert!((seq_x_mean - 3.0).abs() < 1e-12);
+
+    // 3. Non-XY table (ColumnTable): include_x_column: true is a no-op identical to false.
+    let col_sh = col_sheet("col-desc-x", &[("Ctrl", &[2.0, 4.0, 6.0, 8.0]), ("Trt", &[3.0, 5.0, 7.0, 9.0])]);
+    let rs_col_f = run_kind(&col_sh, AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
+    let rs_col_t =
+        run_kind(&col_sh, AnalysisKind::DescriptiveStats(DescriptiveSpec { include_x_column: true, ..DescriptiveSpec::default() })).unwrap();
+    assert_eq!(tab_by_id(&rs_col_f, "desc-summary").column_headers, tab_by_id(&rs_col_t, "desc-summary").column_headers);
+    assert_eq!(rs_col_f.scalars, rs_col_t.scalars);
 }

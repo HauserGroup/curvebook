@@ -2,20 +2,24 @@
 //! specialized scales, categorical tick source, broken/multi-segment axes,
 //! tick formatting/direction/minor-ticks, spine width, tick label angle, and thresholds.
 
-use curvebook_doc::{AxisSegment, AxisSpec, BreakOrnament, CategoricalTickSource, GraphAxisScale, LogitDomain, TickDirection, TickLabelFormat};
+use curvebook_doc::{
+    AspectMode, AxisSegment, AxisSpec, BreakOrnament, CategoricalTickSource, GraphAxisScale, LogitDomain, TickDirection, TickLabelFormat,
+};
 use curvebook_math::SafeClamp;
 use egui::Id;
 use serde_json::{Value, json};
 
-use crate::egui_shell::widgets;
+use crate::egui_shell::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
+use crate::egui_shell::{ui_kit, widgets};
 use crate::grid_view::parse_localized_number_input;
 use crate::i18n::tr;
+use crate::inspect::ZLayer;
 
 use super::super::super::helpers::{
     StudioAxisTarget, StudioButtonSpec, StudioChipSpec, StudioCtx, StudioDropdownOption, StudioEditCtx, StudioMenuPatchSpec, StudioSegmentedOption,
-    StudioSpinnerKind, StudioSpinnerRowSpec, StudioSwitchPatchSpec, StudioTextInputSpec, record_studio_error_label, studio_axis_spinner_row,
-    studio_chip, studio_full_button, studio_menu_patch_row, studio_segmented_patch_row, studio_spec_spinner_row, studio_switch_patch_row,
-    studio_text_input,
+    StudioSpinnerKind, StudioSpinnerRowSpec, StudioSwitchPatchSpec, StudioTextInputSpec, effective_disabled_reason, record_studio_error_label,
+    studio_axis_spinner_row, studio_chip, studio_dim_label_with_tooltip, studio_full_button, studio_menu_patch_row, studio_segmented_patch_row,
+    studio_spec_spinner_row, studio_subheader_with_tooltip, studio_switch_patch_row, studio_text_input,
 };
 use super::super::super::{PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState};
 use super::super::{GraphInspectorPopup, overlay_pending_figure_style};
@@ -39,6 +43,8 @@ pub(super) fn render_axes_advanced_section(
     render_ticks_and_spine_controls(ui, rcx, axis_target, raw_target_axis, axis_batch, (minor_id, enter_pressed), (state, ctx_in));
     ui.add_space(ctx_in.tokens.metrics.space_sm);
     render_additional_ticks_and_thresholds(ui, rcx.app, axis_target, axis_batch, state, ctx_in, &mut *rcx.meta);
+    ui.add_space(ctx_in.tokens.metrics.space_sm);
+    super::link_axes::render_linked_axes_controls(ui, rcx, axis_target, state, ctx_in);
 }
 
 fn render_specialized_scales_and_categorical(
@@ -79,7 +85,7 @@ fn render_specialized_scales_and_categorical(
         ui.add_space(gap);
     }
 
-    // Specialized Scales (`Logit`, `Probit`, `Reciprocal`)
+    // Specialized Scales (`Logit`, `Probit`, `Reciprocal`, `Symlog10`, `Asinh`)
     let logit_prop_lbl = format!("{} (0..1)", tr(locale, "inspector.axes.scale.logit"));
     let spec_scale_tip = tr(tokens.locale, "studio.tip.axis_scale_specialized");
     let cur_spec_lbl = match cur_scale {
@@ -87,6 +93,8 @@ fn render_specialized_scales_and_categorical(
         GraphAxisScale::Logit(LogitDomain::Proportion) => logit_prop_lbl.as_str(),
         GraphAxisScale::Probit => tr(locale, "inspector.axes.scale.probit"),
         GraphAxisScale::Reciprocal => tr(locale, "inspector.axes.scale.reciprocal"),
+        GraphAxisScale::Symlog10 { .. } => tr(locale, "inspector.axes.scale.symlog10"),
+        GraphAxisScale::Asinh { .. } => tr(locale, "inspector.axes.scale.asinh"),
         _ => "—",
     };
     let spec_scale_opts = [
@@ -114,6 +122,24 @@ fn render_specialized_scales_and_categorical(
             cur_scale == GraphAxisScale::Reciprocal,
             GraphAxisScale::Reciprocal,
         ),
+        StudioDropdownOption::new(
+            "inspector.graph.scale.Symlog10",
+            tr(locale, "inspector.axes.scale.symlog10"),
+            matches!(cur_scale, GraphAxisScale::Symlog10 { .. }),
+            match cur_scale {
+                GraphAxisScale::Symlog10 { linthresh } => GraphAxisScale::Symlog10 { linthresh },
+                _ => GraphAxisScale::Symlog10 { linthresh: 1.0 },
+            },
+        ),
+        StudioDropdownOption::new(
+            "inspector.graph.scale.Asinh",
+            tr(locale, "inspector.axes.scale.asinh"),
+            matches!(cur_scale, GraphAxisScale::Asinh { .. }),
+            match cur_scale {
+                GraphAxisScale::Asinh { scale } => GraphAxisScale::Asinh { scale },
+                _ => GraphAxisScale::Asinh { scale: 1.0 },
+            },
+        ),
     ];
     let mut picked_spec_scale = None;
     studio_menu_patch_row(
@@ -135,11 +161,95 @@ fn render_specialized_scales_and_categorical(
             popup_title: tr(locale, "inspector.axes.specialized_scales"),
         },
         &spec_scale_opts,
+        None,
         |sc| picked_spec_scale = Some(sc),
     );
     if let Some(sc) = picked_spec_scale {
         apply_scale_with_guard(target, seg_idx, axis_batch, sc, state);
     }
+
+    match cur_scale {
+        GraphAxisScale::Symlog10 { linthresh } => {
+            ui.add_space(gap);
+            let symlog_lbl = tr(locale, "inspector.axes.symlog_linthresh");
+            let cfg = ScrubUnitFieldConfig {
+                command_id: Some("graph.setAxes"),
+                step_per_pt: 0.5,
+                decimals: 3,
+                enabled: ctx_in.enabled,
+                disabled_reason: effective_disabled_reason(ctx_in.enabled, None, locale),
+                allow_unit_switch: false,
+                z_layer: ZLayer::Workspace,
+                ..ScrubUnitFieldConfig::new("inspector.graph.scale.symlog_linthresh", symlog_lbl, 0.001, 1e6)
+            };
+            let out = render_scrub_unit_field(ui, linthresh, &mut state.graph_inspector.axis_symlog_linthresh_spinner, cfg, tokens, meta);
+            if ctx_in.enabled {
+                let _ = ui_kit::show_domain_tooltip(
+                    &out.response,
+                    tokens,
+                    symlog_lbl,
+                    false,
+                    ui_kit::TooltipSpec::new(symlog_lbl).with_summary(tr(locale, "tooltip.studio.axes.symlog_linthresh")),
+                );
+            }
+            if let Some(next_val) = out.committed_value.filter(|v| v.is_finite() && *v > 0.0 && (*v - linthresh).abs() > 1e-12) {
+                axis_batch.update_validated(|next_axis| {
+                    if let Some(seg) = next_axis.segments.get_mut(seg_idx) {
+                        seg.scale = GraphAxisScale::Symlog10 { linthresh: next_val };
+                    }
+                });
+            }
+        }
+        GraphAxisScale::Asinh { scale } => {
+            ui.add_space(gap);
+            let asinh_lbl = tr(locale, "inspector.axes.asinh_scale");
+            let cfg = ScrubUnitFieldConfig {
+                command_id: Some("graph.setAxes"),
+                step_per_pt: 0.5,
+                decimals: 3,
+                enabled: ctx_in.enabled,
+                disabled_reason: effective_disabled_reason(ctx_in.enabled, None, locale),
+                allow_unit_switch: false,
+                z_layer: ZLayer::Workspace,
+                ..ScrubUnitFieldConfig::new("inspector.graph.scale.asinh_scale", asinh_lbl, 0.001, 1e6)
+            };
+            let out = render_scrub_unit_field(ui, scale, &mut state.graph_inspector.axis_asinh_scale_spinner, cfg, tokens, meta);
+            if ctx_in.enabled {
+                let _ = ui_kit::show_domain_tooltip(
+                    &out.response,
+                    tokens,
+                    asinh_lbl,
+                    false,
+                    ui_kit::TooltipSpec::new(asinh_lbl).with_summary(tr(locale, "tooltip.studio.axes.asinh_scale")),
+                );
+            }
+            if let Some(next_val) = out.committed_value.filter(|v| v.is_finite() && *v > 0.0 && (*v - scale).abs() > 1e-12) {
+                axis_batch.update_validated(|next_axis| {
+                    if let Some(seg) = next_axis.segments.get_mut(seg_idx) {
+                        seg.scale = GraphAxisScale::Asinh { scale: next_val };
+                    }
+                });
+            }
+        }
+        _ => {}
+    }
+
+    ui.add_space(gap);
+    let axes_unbroken = gs.spec.x_axis.segments.len() == 1 && gs.spec.y_axis.segments.len() == 1;
+    let can_lock_aspect = ctx_in.enabled && axes_unbroken;
+    let aspect_locked = gs.spec.aspect_mode == AspectMode::DataAspect;
+    studio_switch_patch_row(
+        ui,
+        tokens,
+        meta,
+        &StudioSwitchPatchSpec::new("inspector.graph.aspect_lock", tr(locale, "inspector.axes.aspect_lock"), aspect_locked, can_lock_aspect)
+            .with_tooltip(tr(locale, "studio.tip.axis_aspect_lock"))
+            .with_disabled_reason((ctx_in.enabled && !axes_unbroken).then_some(tr(locale, "tooltip.studio.axes.disabled.aspect_broken"))),
+        |next| {
+            let mode = if next { "DataAspect" } else { "Auto" };
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "aspect_mode": mode } }));
+        },
+    );
 
     // Categorical Tick Source (when categorical)
     if is_categorical {
@@ -193,6 +303,7 @@ fn render_specialized_scales_and_categorical(
                 popup_title: tr(locale, "axes.categorical.heading"),
             },
             &cat_opts,
+            None,
             |src| {
                 let mut next_axis = axis_batch.axis.clone();
                 next_axis.tick_format = TickLabelFormat::Categorical(src);
@@ -241,7 +352,12 @@ fn render_broken_axis_segments(
 
     // Discontinuous / Broken Axis Segments (1..=3)
     ui.add_space(gap);
-    widgets::subheader_name(ui, &format!("{} ({})", tr(locale, "inspector.axes.broken_segments"), axis_batch.axis.segments.len()));
+    studio_subheader_with_tooltip(
+        ui,
+        tokens,
+        &format!("{} ({})", tr(locale, "inspector.axes.broken_segments"), axis_batch.axis.segments.len()),
+        tr(locale, "tooltip.studio.axes.broken_segments"),
+    );
     if axis_batch.axis.segments.len() >= 2 {
         let seg_labels: Vec<(String, String)> = (0..axis_batch.axis.segments.len())
             .map(|idx| (format!("inspector.graph.axes.segment.select.{idx}"), format!("{} {}", tr(locale, "inspector.axes.seg_short"), idx + 1)))
@@ -253,7 +369,7 @@ fn render_broken_axis_segments(
             &mut StudioCtx::new(tokens, meta),
             &seg_opts,
             Some(seg_idx),
-            Some(tr(tokens.locale, "studio.tip.axis_segment_select")),
+            (Some(tr(tokens.locale, "studio.tip.axis_segment_select")), None),
             ctx_in.enabled,
             |chosen| *pending_seg_switch = Some(chosen),
         );
@@ -314,7 +430,7 @@ fn render_broken_axis_segments(
     if axis_batch.axis.segments.len() >= 2 {
         // Segment Length Share
         ui.add_space(gap);
-        widgets::dim_name(ui, tr(locale, "inspector.axes.segment_length_share"));
+        studio_dim_label_with_tooltip(ui, tokens, tr(locale, "inspector.axes.segment_length_share"), tr(locale, "tooltip.studio.axes.length_share"));
         let cur_share = axis_batch.axis.segments.get(seg_idx).map_or(1.0, |s| s.length_share);
         let share_resp = studio_text_input(
             ui,
@@ -329,6 +445,7 @@ fn render_broken_axis_segments(
                 width: 84.0,
                 enabled: ctx_in.enabled,
             },
+            None,
         );
         let share_changed = share_resp.changed();
         let share_commit = share_resp.lost_focus() || (enter_pressed && share_resp.has_focus());
@@ -373,7 +490,7 @@ fn render_broken_axis_segments(
             &mut StudioCtx::new(tokens, meta),
             &break_modes,
             Some(axis_batch.axis.break_ornament),
-            Some(tr(tokens.locale, "studio.tip.axis_break_ornament")),
+            (Some(tr(tokens.locale, "studio.tip.axis_break_ornament")), None),
             ctx_in.enabled,
             |orn| axis_batch.update(|next_axis| next_axis.break_ornament = orn),
         );
@@ -496,6 +613,7 @@ fn render_ticks_and_spine_controls(
             popup_title: tr(locale, "axes.ticks.heading"),
         },
         &tick_fmt_opts,
+        None,
         |fmt| picked_tick_fmt = Some(fmt),
     );
     if let Some(fmt) = picked_tick_fmt {
@@ -524,7 +642,7 @@ fn render_ticks_and_spine_controls(
         &mut StudioCtx::new(tokens, meta),
         &tick_dirs,
         Some(axis_batch.axis.tick_direction),
-        Some(tr(tokens.locale, "studio.tip.axis_tick_direction")),
+        (Some(tr(tokens.locale, "studio.tip.axis_tick_direction")), None),
         ctx_in.enabled,
         |dir| axis_batch.update(|next_axis| next_axis.tick_direction = dir),
     );
@@ -539,13 +657,14 @@ fn render_ticks_and_spine_controls(
             tr(locale, "r13.axes.show_tick_labels"),
             axis_batch.axis.show_tick_labels,
             ctx_in.enabled,
-        ),
+        )
+        .with_tooltip(tr(locale, "tooltip.studio.axes.show_tick_labels")),
         |next| axis_batch.update(|next_axis| next_axis.show_tick_labels = next),
     );
 
     // Minor Ticks per Interval
     ui.add_space(gap);
-    widgets::dim_name(ui, tr(locale, "inspector.axes.minor_ticks_per_interval"));
+    studio_dim_label_with_tooltip(ui, tokens, tr(locale, "inspector.axes.minor_ticks_per_interval"), tr(locale, "tooltip.studio.axes.minor_ticks"));
     let raw_minor_ticks = raw_target_axis.segments.get(seg_idx).map_or(0, |s| {
         if s.scale == GraphAxisScale::Log10 && s.minor_ticks_per_interval == 0 && s.auto_log_minor_ticks {
             8
@@ -602,6 +721,7 @@ fn render_ticks_and_spine_controls(
                 width: 44.0,
                 enabled: ctx_in.enabled,
             },
+            None,
         );
         let m_commit = m_resp.lost_focus() || (enter_pressed && m_resp.has_focus());
         if m_resp.changed() || m_commit {
@@ -714,15 +834,20 @@ fn render_ticks_and_spine_controls(
         &mut StudioCtx::new(tokens, meta),
         &tick_angles,
         active_angle,
-        Some(tr(tokens.locale, "studio.tip.axis_rotate_ticks")),
+        (Some(tr(tokens.locale, "studio.tip.axis_rotate_ticks")), None),
         ctx_in.enabled,
         |deg| axis_batch.update(|next_axis| next_axis.tick_angle_deg = deg),
     );
 
     // Axis Tick Label & Title Font Sizes (graph-level FigureStyle type roles)
-    let mut staged_spec = gs.spec.clone();
-    staged_spec.figure_style = overlay_pending_figure_style(&gs.id, &gs.spec.figure_style, state.buffered.pending_edit.as_ref());
-    let resolved_style = curvebook_chart::resolve_figure_style(app.document(), &staged_spec);
+    let pending_fs = overlay_pending_figure_style(&gs.id, &gs.spec.figure_style, state.buffered.pending_edit.as_ref());
+    let resolved_style = if pending_fs == gs.spec.figure_style {
+        curvebook_chart::resolve_figure_style(app.document(), &gs.spec)
+    } else {
+        let mut staged_spec = gs.spec.clone();
+        staged_spec.figure_style = pending_fs;
+        curvebook_chart::resolve_figure_style(app.document(), &staged_spec)
+    };
 
     ui.add_space(gap);
     studio_spec_spinner_row(
@@ -744,7 +869,7 @@ fn render_ticks_and_spine_controls(
         |st| &mut st.graph_inspector.axis_tick_font_spinner,
         |v| v.clamp_or_lo(4.0, 36.0),
         |_, next_pt, intents_out| {
-            let mut next_style = gs.spec.figure_style;
+            let mut next_style = gs.spec.figure_style.clone();
             next_style.type_roles.tick_pt = Some(next_pt);
             intents_out.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "figure_style": next_style } }));
         },
@@ -770,7 +895,7 @@ fn render_ticks_and_spine_controls(
         |st| &mut st.graph_inspector.axis_title_font_spinner,
         |v| v.clamp_or_lo(5.0, 48.0),
         |_, next_pt, intents_out| {
-            let mut next_style = gs.spec.figure_style;
+            let mut next_style = gs.spec.figure_style.clone();
             next_style.type_roles.axis_title_pt = Some(next_pt);
             intents_out.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "figure_style": next_style } }));
         },

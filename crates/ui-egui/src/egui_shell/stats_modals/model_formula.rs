@@ -1,6 +1,9 @@
 //! GLM, Cox, Survival, Multiple-Imputation, and MV model-and-formula controls.
 
-use curvebook_doc::{AnalysisKind, AnalysisSpec, CoxTieMethod, GlmFamily, MultivariateSpec, ProjectDocument, SurvivalAnalysisSpec, TableArchetype};
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, CoxTieMethod, FormulaTerm, GlmFamily, ModelFormulaSpec, MultivariateSpec, ProjectDocument, SurvivalAnalysisSpec,
+    SurvivalOtherValuePolicy, TableArchetype,
+};
 use curvebook_math::SafeClamp;
 use egui::Ui;
 
@@ -43,6 +46,22 @@ fn collect_term_combinations(
         collect_term_combinations(n, k, i + 1, cur, out, max_terms, truncated);
         cur.pop();
     }
+}
+
+fn format_formula_term(term: FormulaTerm, name: &impl Fn(usize) -> String) -> String {
+    match term {
+        FormulaTerm::Main(c) => name(c),
+        FormulaTerm::Interaction2(a, b) => format!("{}:{}", name(a), name(b)),
+        FormulaTerm::Interaction3(a, b, c) => format!("{}:{}:{}", name(a), name(b), name(c)),
+        FormulaTerm::Power { column, degree } => format!("{}^{degree}", name(column)),
+        FormulaTerm::Sqrt(c) => format!("sqrt({})", name(c)),
+        FormulaTerm::Ln(c) => format!("ln({})", name(c)),
+        FormulaTerm::Log10(c) => format!("log10({})", name(c)),
+    }
+}
+
+fn format_model_formula_terms(formula: &ModelFormulaSpec, name: &impl Fn(usize) -> String) -> String {
+    formula.terms.iter().enumerate().map(|(i, &t)| format!("β{}·{}", i + 1, format_formula_term(t, name))).collect::<Vec<_>>().join(" + ")
 }
 
 pub(super) fn build_live_symbolic_formula(spec: &AnalysisSpec, doc: &ProjectDocument) -> Option<String> {
@@ -94,15 +113,22 @@ pub(super) fn build_live_symbolic_formula(spec: &AnalysisSpec, doc: &ProjectDocu
                 GlmFamily::Logistic => format!("logit(P({y}=1))"),
                 GlmFamily::Poisson | GlmFamily::NegativeBinomial => format!("log(E[{y}])"),
             };
-            let preds = if glm.predictor_columns.is_empty() {
-                String::from("1")
+            if let Some(formula) = glm.formula.as_ref().filter(|f| !f.terms.is_empty()) {
+                let rhs = format_model_formula_terms(formula, &name);
+                if formula.include_intercept { Some(format!("{lhs} ~ β₀ + {rhs}")) } else { Some(format!("{lhs} ~ {rhs}  [no intercept]")) }
             } else {
-                glm.predictor_columns.iter().enumerate().map(|(i, &c)| format!("β{}·{}", i + 1, name(c))).collect::<Vec<_>>().join(" + ")
-            };
-            Some(format!("{lhs} ~ β₀ + {preds}"))
+                let preds = if glm.predictor_columns.is_empty() {
+                    String::from("1")
+                } else {
+                    glm.predictor_columns.iter().enumerate().map(|(i, &c)| format!("β{}·{}", i + 1, name(c))).collect::<Vec<_>>().join(" + ")
+                };
+                Some(format!("{lhs} ~ β₀ + {preds}"))
+            }
         }
-        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { predictor_columns, .. }) => {
-            let preds = if predictor_columns.is_empty() {
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { predictor_columns, formula, .. }) => {
+            let preds = if let Some(f) = formula.as_ref().filter(|f| !f.terms.is_empty()) {
+                format_model_formula_terms(f, &name)
+            } else if predictor_columns.is_empty() {
                 String::from("0")
             } else {
                 predictor_columns.iter().enumerate().map(|(i, &c)| format!("β{}·{}", i + 1, name(c))).collect::<Vec<_>>().join(" + ")
@@ -155,7 +181,7 @@ pub(super) fn render_stat_mv_data_tab(
                     } else {
                         ControlEnablement::enabled()
                     };
-                    if let Some(role) = row.segmented_row([
+                    if let Some(role) = row.toggle_row([
                         SegmentItem::new(format!("edit.ancova.resp.{idx}"), "Response (Y)", AncovaRole::Resp, anc.response_column == idx),
                         SegmentItem::new(format!("edit.ancova.group.{idx}"), "Group", AncovaRole::Group, anc.group_column == idx),
                         SegmentItem::new(format!("edit.ancova.cov.{idx}"), "Covariate", AncovaRole::Cov, anc.covariate_columns.contains(&idx))
@@ -186,6 +212,10 @@ pub(super) fn render_stat_mv_data_tab(
                                         let _ = toggle_sorted_col(&mut a.covariate_columns, idx);
                                     }
                                 }
+                                if a.group_column != anc.group_column {
+                                    // The control and pairs were levels of the previous group column.
+                                    super::reset_level_numbers(&mut a.multiplicity);
+                                }
                             }
                         });
                     }
@@ -202,6 +232,7 @@ pub(super) fn render_stat_mv_data_tab(
                             if let AnalysisKind::GeneralizedLinearModel(g) = kind {
                                 g.response_column = idx;
                                 g.predictor_columns.retain(|&c| c != idx);
+                                g.formula = None;
                             }
                         });
                     }
@@ -212,6 +243,13 @@ pub(super) fn render_stat_mv_data_tab(
                 "Predictor Covariates (X)",
                 "Select one or more independent explanatory columns included on the right-hand side of the model.",
             );
+            if glm.formula.as_ref().is_some_and(|f| !f.terms.is_empty()) {
+                form.ui.label(
+                    egui::RichText::new("Custom formula active; changing predictors below resets the formula to additive main effects.")
+                        .small()
+                        .color(form.tokens.text_muted),
+                );
+            }
             for (idx, var) in mv.variables.iter().enumerate() {
                 let en = if glm.response_column == idx {
                     ControlEnablement::disabled("Outcome variable cannot also be a predictor.")
@@ -222,16 +260,24 @@ pub(super) fn render_stat_mv_data_tab(
                     edit_analysis_draft(spec, intents, |kind| {
                         if let AnalysisKind::GeneralizedLinearModel(g) = kind {
                             toggle_sorted_col(&mut g.predictor_columns, idx);
+                            g.formula = None;
                         }
                     });
                 }
             }
         }
-        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { time_column, status_column, predictor_columns, .. }) => {
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { time_column, status_column, predictor_columns, formula, .. }) => {
             form.section_title_with_tooltip(
                 "Time-to-Event & Status Indicator",
                 "Assign the elapsed time column and binary event indicator (1 = event, 0 = censored) for survival modeling.",
             );
+            if formula.as_ref().is_some_and(|f| !f.terms.is_empty()) {
+                form.ui.label(
+                    egui::RichText::new("Custom formula active; changing covariates below resets the formula to additive main effects.")
+                        .small()
+                        .color(form.tokens.text_muted),
+                );
+            }
             enum CoxRole {
                 Time,
                 Status,
@@ -246,7 +292,7 @@ pub(super) fn render_stat_mv_data_tab(
                     } else {
                         ControlEnablement::enabled()
                     };
-                    if let Some(role) = row.segmented_row([
+                    if let Some(role) = row.toggle_row([
                         SegmentItem::new(format!("edit.cox.time.{idx}"), "Time", CoxRole::Time, *time_column == idx),
                         SegmentItem::new(format!("edit.cox.status.{idx}"), "Event (0/1)", CoxRole::Status, *status_column == idx),
                         SegmentItem::new(format!("edit.cox.pred.{idx}"), "Covariate", CoxRole::Pred, predictor_columns.contains(&idx))
@@ -257,9 +303,11 @@ pub(super) fn render_stat_mv_data_tab(
                                 time_column: tc,
                                 status_column: sc,
                                 predictor_columns: pc,
+                                formula: fm,
                                 ..
                             }) = kind
                             {
+                                *fm = None;
                                 match role {
                                     CoxRole::Time => {
                                         let prev_tc = *tc;
@@ -303,7 +351,7 @@ pub(super) fn render_stat_mv_data_tab(
                     } else {
                         ControlEnablement::enabled()
                     };
-                    if let Some(is_resp) = row.segmented_row([
+                    if let Some(is_resp) = row.toggle_row([
                         SegmentItem::new(format!("edit.fac.resp.{idx}"), "Response (Y)", true, f.response_column == Some(idx)),
                         SegmentItem::new(format!("edit.fac.col.{idx}"), "Factor", false, f.multifactor_columns.contains(&idx))
                             .with_enablement(fac_en),
@@ -336,7 +384,7 @@ pub(super) fn render_stat_mv_data_tab(
                 form.horizontal_wrapped(|row| {
                     render_mv_role_badge(row.ui, row.tokens, var.role, var.role_inferred);
                     row.ui.label(&var.title);
-                    if let Some(role) = row.segmented_row([
+                    if let Some(role) = row.toggle_row([
                         SegmentItem::new(format!("edit.km.time.{idx}"), "Time", KmRole::Time, *mv_time_column == Some(idx)),
                         SegmentItem::new(format!("edit.km.status.{idx}"), "Status", KmRole::Status, *mv_status_column == Some(idx)),
                         SegmentItem::new(format!("edit.km.group.{idx}"), "Cohort", KmRole::Group, *mv_group_column == Some(idx)),
@@ -395,7 +443,7 @@ pub(super) fn render_stat_mv_data_tab(
                 form.horizontal_wrapped(|row| {
                     render_mv_role_badge(row.ui, row.tokens, var.role, var.role_inferred);
                     row.ui.label(&var.title);
-                    if let Some(is_outcome) = row.segmented_row([
+                    if let Some(is_outcome) = row.toggle_row([
                         SegmentItem::new(format!("edit.mi.resp.{idx}"), "Outcome", true, *response_column == Some(idx)),
                         SegmentItem::new(format!("edit.mi.pred.{idx}"), "Predictor", false, predictor_columns.contains(&idx)),
                     ]) {
@@ -442,7 +490,7 @@ pub(super) fn render_survival_design(
     let doc = app.document();
     let mut form = FormCtx::modal(ui, tokens, meta);
     match surv {
-        SurvivalAnalysisSpec::CoxProportionalHazards { tie_method, .. } => {
+        SurvivalAnalysisSpec::CoxProportionalHazards { tie_method, event_code, censored_code, treat_other_as, .. } => {
             form.section_title_with_tooltip(
                 "Tied Failure Likelihood Handling",
                 "Approximation used in Cox partial likelihood when multiple subjects experience events at the exact same time (Efron is more accurate than Breslow).",
@@ -461,6 +509,19 @@ pub(super) fn render_survival_design(
                     }
                 });
             }
+            form.ui.add_space(6.0);
+            render_survival_status_coding(
+                &mut form,
+                state,
+                &SurvivalStatusCoding {
+                    locale_preset: &app.locale_preset,
+                    spec,
+                    event_code: *event_code,
+                    censored_code: *censored_code,
+                    treat_other_as: *treat_other_as,
+                },
+                intents,
+            );
         }
         SurvivalAnalysisSpec::KaplanMeier {
             log_rank_mantel_cox,
@@ -468,6 +529,10 @@ pub(super) fn render_survival_design(
             trend_test,
             asymmetrical_greenwood_ci,
             mv_group_column,
+            event_code,
+            censored_code,
+            treat_other_as,
+            ratio_median_ci,
             compute_rmst,
             rmst_horizon,
             ..
@@ -485,7 +550,8 @@ pub(super) fn render_survival_design(
                     CheckItem::new("edit.km.gehan", "Gehan-Breslow-Wilcoxon test", *gehan_breslow_wilcoxon, 1),
                     CheckItem::new("edit.km.trend", "Log-rank test for trend (>= 3 cohorts)", *trend_test, 2).with_enablement(trend_en),
                     CheckItem::new("edit.km.asym_ci", "Asymmetrical ln(-ln S(t)) Greenwood CI bounds", *asymmetrical_greenwood_ci, 3),
-                    CheckItem::new("edit.km.rmst", tr(locale, "stat_params.km.compute_rmst"), *compute_rmst, 4),
+                    CheckItem::new("edit.km.ratio_median_ci", tr(locale, "stat_params.km.ratio_median_ci"), *ratio_median_ci, 4),
+                    CheckItem::new("edit.km.rmst", tr(locale, "stat_params.km.compute_rmst"), *compute_rmst, 5),
                 ],
                 |idx| {
                     edit_analysis_draft(spec, intents, |kind| {
@@ -494,6 +560,7 @@ pub(super) fn render_survival_design(
                             gehan_breslow_wilcoxon: gb,
                             trend_test: tt,
                             asymmetrical_greenwood_ci: ac,
+                            ratio_median_ci: rmc,
                             compute_rmst: rm,
                             ..
                         }) = kind
@@ -503,6 +570,7 @@ pub(super) fn render_survival_design(
                                 1 => *gb = !*gb,
                                 2 => *tt = !*tt,
                                 3 => *ac = !*ac,
+                                4 => *rmc = !*rmc,
                                 _ => *rm = !*rm,
                             }
                         }
@@ -511,6 +579,13 @@ pub(super) fn render_survival_design(
             );
             if *compute_rmst {
                 form.ui.add_space(4.0);
+                let saved_had_default_rmst = doc.result_sheet(&spec.id).is_some_and(|existing| {
+                    matches!(
+                        &existing.analysis.kind,
+                        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { compute_rmst: true, rmst_horizon: None, .. })
+                    )
+                });
+                let hint_key = if saved_had_default_rmst { "stat_params.km.rmst_horizon_hint" } else { "stat_params.km.rmst_horizon_required_hint" };
                 let mut updated_tau: Option<Option<f64>> = None;
                 form.ui.horizontal(|ui| {
                     let mut row_form = FormCtx::modal(ui, form.tokens, form.meta);
@@ -522,7 +597,7 @@ pub(super) fn render_survival_design(
                             salt: ("km_rmst_tau", spec.id.as_str()),
                             widget_id: "edit.km.rmst_horizon",
                             label: tr(locale, "stat_params.km.rmst_horizon"),
-                            hint: tr(locale, "stat_params.km.rmst_horizon_hint"),
+                            hint: tr(locale, hint_key),
                             current: *rmst_horizon,
                         },
                     );
@@ -539,7 +614,122 @@ pub(super) fn render_survival_design(
                 state.numeric_field_errors.remove("edit.km.rmst_horizon");
             }
             form.ui.add_space(6.0);
+            render_survival_status_coding(
+                &mut form,
+                state,
+                &SurvivalStatusCoding {
+                    locale_preset: &app.locale_preset,
+                    spec,
+                    event_code: *event_code,
+                    censored_code: *censored_code,
+                    treat_other_as: *treat_other_as,
+                },
+                intents,
+            );
+            form.ui.add_space(6.0);
             render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
         }
+    }
+}
+
+struct SurvivalStatusCoding<'a> {
+    locale_preset: &'a crate::i18n::LocalePreset,
+    spec: &'a AnalysisSpec,
+    event_code: Option<f64>,
+    censored_code: Option<f64>,
+    treat_other_as: SurvivalOtherValuePolicy,
+}
+
+fn render_survival_status_coding(
+    form: &mut FormCtx<'_>,
+    state: &mut super::StatsModalsEguiState,
+    coding: &SurvivalStatusCoding<'_>,
+    intents: &mut PendingUiIntents,
+) {
+    let SurvivalStatusCoding { locale_preset, spec, event_code, censored_code, treat_other_as } = *coding;
+    let locale = form.tokens.locale;
+    form.section_title_with_tooltip(tr(locale, "stat_params.surv.status_coding_title"), tr(locale, "stat_params.surv.status_coding_tooltip"));
+    let mut next_event: Option<Option<f64>> = None;
+    let mut next_censored: Option<Option<f64>> = None;
+    form.horizontal_wrapped(|row| {
+        next_event = super::linear_regression::render_optional_numeric_input(
+            row,
+            state,
+            locale_preset,
+            super::linear_regression::OptionalNumericInputSpec {
+                salt: ("surv_event_code", spec.id.as_str()),
+                widget_id: "edit.surv.event_code",
+                label: tr(locale, "stat_params.surv.event_code"),
+                hint: "1",
+                current: event_code,
+            },
+        );
+        next_censored = super::linear_regression::render_optional_numeric_input(
+            row,
+            state,
+            locale_preset,
+            super::linear_regression::OptionalNumericInputSpec {
+                salt: ("surv_censored_code", spec.id.as_str()),
+                widget_id: "edit.surv.censored_code",
+                label: tr(locale, "stat_params.surv.censored_code"),
+                hint: "0",
+                current: censored_code,
+            },
+        );
+    });
+    let eff_ev = next_event.unwrap_or(event_code).unwrap_or(1.0);
+    let eff_cen = next_censored.unwrap_or(censored_code).unwrap_or(0.0);
+    if (eff_ev - eff_cen).abs() <= f64::EPSILON {
+        state.numeric_field_errors.insert(String::from("edit.surv.code_conflict"), String::from(tr(locale, "stat_params.surv.codes_must_differ")));
+    } else {
+        state.numeric_field_errors.remove("edit.surv.code_conflict");
+    }
+    super::linear_regression::render_numeric_field_errors(
+        form,
+        state,
+        &["edit.surv.event_code", "edit.surv.censored_code", "edit.surv.code_conflict"],
+    );
+    if let Some(ev) = next_event {
+        edit_analysis_draft(spec, intents, |kind| match kind {
+            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { event_code: dst, .. })
+            | AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { event_code: dst, .. }) => *dst = ev,
+            _ => {}
+        });
+    }
+    if let Some(cen) = next_censored {
+        edit_analysis_draft(spec, intents, |kind| match kind {
+            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { censored_code: dst, .. })
+            | AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { censored_code: dst, .. }) => *dst = cen,
+            _ => {}
+        });
+    }
+
+    form.ui.add_space(4.0);
+    form.ui.label(egui::RichText::new(tr(locale, "stat_params.surv.other_policy")).color(form.tokens.text_primary));
+    if let Some(policy) = form.segmented_row([
+        SegmentItem::new(
+            "edit.surv.other.exclude",
+            tr(locale, "stat_params.surv.other.exclude"),
+            SurvivalOtherValuePolicy::Exclude,
+            treat_other_as == SurvivalOtherValuePolicy::Exclude,
+        ),
+        SegmentItem::new(
+            "edit.surv.other.censor",
+            tr(locale, "stat_params.surv.other.censor"),
+            SurvivalOtherValuePolicy::Censor,
+            treat_other_as == SurvivalOtherValuePolicy::Censor,
+        ),
+        SegmentItem::new(
+            "edit.surv.other.event",
+            tr(locale, "stat_params.surv.other.event"),
+            SurvivalOtherValuePolicy::Event,
+            treat_other_as == SurvivalOtherValuePolicy::Event,
+        ),
+    ]) {
+        edit_analysis_draft(spec, intents, |kind| match kind {
+            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { treat_other_as: dst, .. })
+            | AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { treat_other_as: dst, .. }) => *dst = policy,
+            _ => {}
+        });
     }
 }

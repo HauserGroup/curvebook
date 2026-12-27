@@ -9,6 +9,7 @@ mod apply_style;
 mod bubble_plot;
 mod canvas_modals;
 mod change_graph_type;
+pub(crate) mod donor_picker;
 mod helpers;
 mod insert_equation;
 mod page_layout;
@@ -24,7 +25,7 @@ use crate::i18n::{normalize_locale, tr};
 use crate::inspect::ZLayer;
 
 use super::inspect_bridge::ModalCaptureReport;
-use super::ui_kit::{ModalScrollMode, ModalShellSpec, show_modal_shell};
+use super::ui_kit::{ModalFrameCtx, ModalScrollMode, ModalShellSpec, show_modal_shell};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 use apply_pipeline::render_apply_pipeline_body;
@@ -32,7 +33,7 @@ use apply_style::render_apply_style_body;
 use bubble_plot::render_bubble_plot_body;
 use canvas_modals::{render_create_graph_body, render_equalize_scaling_body, render_format_embedded_table_body, render_format_image_body};
 use change_graph_type::render_change_graph_type_body;
-use helpers::{ButtonEntry, GraphModalCtx, record_button, reset_all_graph_modal_transient_state};
+use helpers::{ButtonEntry, GraphModalCtx, record_footer_button, reset_all_graph_modal_transient_state};
 use insert_equation::render_insert_equation_body;
 use page_layout::render_page_layout_body;
 use pairwise::render_pairwise_body;
@@ -92,6 +93,7 @@ fn handle_post_modal_keys(
 ) {
     if !spinner_editing_before && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Escape) {
         reset_graph_modal_on_close(state);
+        let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         gctx.intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         return;
     }
@@ -101,6 +103,7 @@ fn handle_post_modal_keys(
         && evaluate_graph_modal_button(gctx.app, state, "ok").0
         && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Enter)
     {
+        let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         gctx.intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
 }
@@ -149,12 +152,11 @@ pub fn render_graph_modal(
     spec.max_size = Vec2::new(inner_w, max_h);
     spec.scroll_mode = ModalScrollMode::Vertical { drag_scroll: true, gutter_pt: (inner_w - body_w).max(0.0), always_visible: false };
     spec.scroll_max_height = Some(body_h);
+    spec.constrain_to_screen = true;
 
     let mut shared = (state, intents);
     let out = show_modal_shell(
-        ctx,
-        tokens,
-        meta,
+        ModalFrameCtx { ctx, tokens, meta },
         spec,
         &mut shared,
         |_, _, _| {},
@@ -163,9 +165,9 @@ pub fn render_graph_modal(
             render_dialog_scroll_body(ui, state, &mut gctx);
         },
         |ui, meta, (state, intents)| {
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(4.0);
+            ui.add_space(tokens.metrics.space_xs);
+            super::widgets::divider(ui);
+            ui.add_space(tokens.metrics.space_xs);
             let mut gctx = GraphModalCtx { app, tokens, locale, meta, intents, body_w };
             render_dialog_footer(ui, state, &mut gctx);
         },
@@ -174,6 +176,7 @@ pub fn render_graph_modal(
     let (state, intents) = shared;
     if state.page_callout_draft.is_empty() && super::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, intents) {
         reset_graph_modal_on_close(state);
+        let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
     }
     let mut gctx = GraphModalCtx { app, tokens, locale, meta, intents, body_w };
     handle_post_modal_keys(ctx, &mut gctx, state, spinner_editing_before, wants_kb_before);
@@ -229,13 +232,14 @@ fn render_dialog_footer(ui: &mut Ui, state: &mut GraphModalEguiState, gctx: &mut
             );
             let _ = ok_resp;
             if ok_clicked && ok_enabled {
+                let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(ui.ctx());
                 gctx.intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
             }
 
             if supports_apply {
                 let apply_lbl = tr(gctx.locale, "btn.apply");
                 let (apply_enabled, apply_reason) = evaluate_graph_modal_button(gctx.app, state, "apply");
-                if record_button(
+                if record_footer_button(
                     ui,
                     gctx.meta,
                     ButtonEntry {
@@ -255,7 +259,7 @@ fn render_dialog_footer(ui: &mut Ui, state: &mut GraphModalEguiState, gctx: &mut
                 }
             }
 
-            if record_button(
+            if record_footer_button(
                 ui,
                 gctx.meta,
                 ButtonEntry { widget_id: "modal.cancel", label: cancel_lbl, command_id: None, selected: false, enabled: true, disabled_reason: None },
@@ -264,6 +268,7 @@ fn render_dialog_footer(ui: &mut Ui, state: &mut GraphModalEguiState, gctx: &mut
             .clicked()
             {
                 reset_graph_modal_on_close(state);
+                let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(ui.ctx());
                 gctx.intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
             }
         },

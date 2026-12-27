@@ -141,6 +141,8 @@ impl ShortcutRegistry {
             ("app.preferences", "Settings", "Cmd+,"),
             ("window.close", "Close Window", "Cmd+W"),
             ("app.quit", "Quit", "Cmd+Q"),
+            ("edit.cut", "Cut", "Cmd+X"),
+            ("edit.copy", "Copy", "Cmd+C"),
             ("edit.paste", "Paste", "Cmd+V"),
             ("table.selectRow", "Select Row", "Shift+Space"),
             ("table.selectCol", "Select Column", select_col_default),
@@ -460,9 +462,9 @@ pub fn normalize_shortcut_combo(raw: &str) -> Result<String, String> {
     for token in split_shortcut_tokens(trimmed)? {
         match token.to_ascii_lowercase().as_str() {
             "cmd" | "command" | "meta" | "super" => has_cmd = true,
-            "ctrl" | "control" => has_ctrl = true,
+            "ctrl" | "control" | "strg" => has_ctrl = true,
             "alt" | "option" | "opt" => has_alt = true,
-            "shift" => has_shift = true,
+            "shift" | "umschalt" => has_shift = true,
             _ => {
                 if primary_key.is_some() {
                     return Err(format!("invalid shortcut `{raw}`: multiple primary keys"));
@@ -544,82 +546,9 @@ fn with_shift_modifier(canonical_combo: &str) -> Option<String> {
     normalize_shortcut_combo(&format!("Shift+{canonical_combo}")).ok()
 }
 
-/// Format a canonical shortcut string (e.g. `"Cmd+Shift+K"`) for display on a target OS.
-#[must_use]
-pub fn format_shortcut_for_os(combo: &str, is_macos: bool) -> String {
-    let mut rest = combo.trim();
-    if rest.is_empty() {
-        return String::new();
-    }
-    let mut ctrl = false;
-    let mut alt = false;
-    let mut shift = false;
-    let mut cmd = false;
-    while let Some((mod_tok, tail)) = rest.split_once('+') {
-        if mod_tok.eq_ignore_ascii_case("cmd") || mod_tok.eq_ignore_ascii_case("meta") || mod_tok.eq_ignore_ascii_case("super") {
-            cmd = true;
-        } else if mod_tok.eq_ignore_ascii_case("ctrl") || mod_tok.eq_ignore_ascii_case("control") {
-            ctrl = true;
-        } else if mod_tok.eq_ignore_ascii_case("shift") {
-            shift = true;
-        } else if mod_tok.eq_ignore_ascii_case("alt") || mod_tok.eq_ignore_ascii_case("opt") || mod_tok.eq_ignore_ascii_case("option") {
-            alt = true;
-        } else {
-            break;
-        }
-        rest = tail;
-    }
-    if is_macos {
-        let mut out = String::new();
-        if ctrl {
-            out.push('⌃');
-        }
-        if alt {
-            out.push('⌥');
-        }
-        if shift {
-            out.push('⇧');
-        }
-        if cmd {
-            out.push('⌘');
-        }
-        out.push_str(rest);
-        out
-    } else {
-        let mut parts: Vec<&str> = Vec::new();
-        if ctrl || cmd {
-            parts.push("Ctrl");
-        }
-        if alt {
-            parts.push("Alt");
-        }
-        if shift {
-            parts.push("Shift");
-        }
-        parts.push(rest);
-        parts.join("+")
-    }
-}
-
-/// Format a canonical shortcut string for display on the current host platform.
-#[must_use]
-pub fn format_shortcut_for_platform(combo: &str) -> String {
-    format_shortcut_for_os(combo, cfg!(target_os = "macos"))
-}
-
-/// Format a canonical shortcut string for display on a target OS and UI locale
-/// (e.g., `"Strg+K"` in German on Windows/Linux, `"⌘K"` on macOS).
-#[must_use]
-pub fn format_shortcut_for_os_locale(combo: &str, is_macos: bool, locale: &str) -> String {
-    let formatted = format_shortcut_for_os(combo, is_macos);
-    if !is_macos && crate::i18n::normalize_locale(locale) == "de" { formatted.replace("Ctrl+", "Strg+") } else { formatted }
-}
-
-/// Format a canonical shortcut string for display on the current host platform and UI locale.
-#[must_use]
-pub fn format_shortcut_for_platform_locale(combo: &str, locale: &str) -> String {
-    format_shortcut_for_os_locale(combo, cfg!(target_os = "macos"), locale)
-}
+pub use curvebook_ui_state::{
+    format_shortcut_for_os, format_shortcut_for_os_locale, format_shortcut_for_platform, format_shortcut_for_platform_locale,
+};
 
 #[cfg(test)]
 mod tests {
@@ -728,15 +657,19 @@ mod tests {
     fn r20_22_four_layer_shortcut_stack_bindings_have_zero_conflicts() {
         let reg = ShortcutRegistry::new();
         for (cmd_id, expected) in [
+            ("file.save_as", "Cmd+Shift+S"),
             ("app.preferences", "Cmd+,"),
             ("window.close", "Cmd+W"),
             ("app.quit", "Cmd+Q"),
+            ("edit.cut", "Cmd+X"),
+            ("edit.copy", "Cmd+C"),
+            ("edit.paste", "Cmd+V"),
             ("ui.navigator.toggle", "Cmd+B"),
             ("ui.family.toggle", "Cmd+Shift+L"),
             ("sheet.createData", "Cmd+Shift+T"),
-            ("ui.editParams.open", "Cmd+Alt+P"),
-            ("ui.changeGraphType.open", "Cmd+Alt+G"),
-            ("ui.import.data.open", "Cmd+Alt+I"),
+            ("ui.editParams.open", "Cmd+Shift+R"),
+            ("ui.changeGraphType.open", "Cmd+Shift+C"),
+            ("ui.import.data.open", "Cmd+Shift+D"),
             ("table.paste", "Cmd+Shift+V"),
             ("ui.zoom.in", "Cmd+="),
             ("ui.zoom.out", "Cmd+-"),
@@ -748,14 +681,22 @@ mod tests {
             assert_eq!(reg.active_combo(cmd_id), Some(expected), "unexpected shortcut for `{cmd_id}`");
             assert_eq!(reg.find_conflict(expected, Some(cmd_id)), None, "conflict on `{cmd_id}` = `{expected}`");
         }
+        // I2.1 / R36.4: Default Windows/Linux shortcuts must never format as Ctrl+Alt+<letter> (AltGr clash).
+        for binding in reg.bindings() {
+            let win_lin = format_shortcut_for_os(&binding.default_combo, false);
+            if let Some(after) = win_lin.strip_prefix("Ctrl+Alt+") {
+                let is_letter = after.len() == 1 && after.bytes().all(|b| b.is_ascii_alphabetic());
+                assert!(!is_letter, "I2.1 AltGr collision on `{}` default `{}` -> `{win_lin}`", binding.command_id, binding.default_combo);
+            }
+        }
         // I2.2: System-reserved shortcuts must not be taken by default bindings.
         for reserved in ["Cmd+Shift+P", "Cmd+Shift+G", "Cmd+I", "Cmd+T", "Cmd+Alt+Space"] {
             assert_eq!(reg.handle_key_combo(reserved), None, "I2.2 reserved shortcut `{reserved}` must not be bound by default");
         }
         assert_eq!(format_shortcut_for_os("Cmd+,", true), "⌘,");
         assert_eq!(format_shortcut_for_os("Cmd+,", false), "Ctrl+,");
-        assert_eq!(format_shortcut_for_os("Cmd+Alt+P", true), "⌥⌘P");
-        assert_eq!(format_shortcut_for_os("Cmd+Alt+P", false), "Ctrl+Alt+P");
+        assert_eq!(format_shortcut_for_os("Cmd+Shift+R", true), "⇧⌘R");
+        assert_eq!(format_shortcut_for_os("Cmd+Shift+R", false), "Ctrl+Shift+R");
         // I2.5 / CB-162: Column selection avoids both macOS Ctrl+Space and Opt+Cmd+Space (Finder search).
         assert!(!crate::egui_shell::data_grid::shortcuts::is_column_select_space_for_os(true, true, false, false, false));
         assert!(!crate::egui_shell::data_grid::shortcuts::is_column_select_space_for_os(true, false, true, true, false));

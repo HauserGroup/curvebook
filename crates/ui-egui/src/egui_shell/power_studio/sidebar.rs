@@ -1,17 +1,19 @@
 //! Persistent 35% live sensitivity sidebar for `Power & Sample Size Studio`.
 
-use curvebook_math::SafeClamp;
 use curvebook_stats::power::{PowerAnalysisResult, PowerSolveTarget, PowerTestFamily};
 use egui::Ui;
 
+use crate::grid_view::format_localized_draft_f64;
 use crate::i18n::tr;
 use crate::inspect::ZLayer;
-use crate::power_wizard::PowerWizardState;
+use crate::power_wizard::{PowerField, PowerWizardStage, PowerWizardState, step_within, without_rounding_dust};
 
 use super::super::form_ctx::{FormCtx, StepperRowSpec};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
-use super::{PowerStudioEguiState, edit_power_state};
+use super::inputs::localized_prompt;
+use super::retrodesign::render_sidebar_retrodesign_readout;
+use super::{PowerStudioEguiState, edit_power_state, render_calm_next_step_card};
 
 pub(super) fn localized_planned_power_label(locale: &str, res: &PowerAnalysisResult) -> String {
     if let Some(n2) = res.n_group2
@@ -34,6 +36,7 @@ pub(super) fn localized_planned_power_label(locale: &str, res: &PowerAnalysisRes
 pub(super) fn render_live_sidebar(
     ui: &mut Ui,
     pw: &PowerWizardState,
+    preset: &crate::i18n::LocalePreset,
     state: &mut PowerStudioEguiState,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
@@ -61,20 +64,21 @@ pub(super) fn render_live_sidebar(
             disabled_reason: None,
             allow_unit_switch: false,
             buffer_keyboard_steps: false,
+            preset_stops: &[],
             z_layer: ZLayer::ModalDialog,
         },
         tokens,
         form.meta,
     );
     if let Some(next_alpha) = alpha_out.committed_value {
-        edit_power_state(pw, intents, |next| next.alpha = next_alpha.clamp_or_lo(0.001, 0.25));
+        edit_power_state(pw, intents, |next| next.alpha = without_rounding_dust(next_alpha));
     }
 
     form.ui.add_space(4.0);
     let pwr_enabled = pw.solve_target != PowerSolveTarget::Power;
     let pwr_out = render_scrub_unit_field(
         form.ui,
-        pw.target_power * 100.0,
+        without_rounding_dust(pw.target_power * 100.0),
         &mut state.power_spinner,
         ScrubUnitFieldConfig {
             widget_id: "power.sidebar.power",
@@ -88,35 +92,49 @@ pub(super) fn render_live_sidebar(
             disabled_reason: (!pwr_enabled).then_some("Target power is solved automatically when solving for Power."),
             allow_unit_switch: false,
             buffer_keyboard_steps: false,
+            preset_stops: &[],
             z_layer: ZLayer::ModalDialog,
         },
         tokens,
         form.meta,
     );
     if let Some(next_pct) = pwr_out.committed_value {
-        edit_power_state(pw, intents, |next| next.target_power = (next_pct / 100.0).clamp_or_lo(0.50, 0.995));
+        edit_power_state(pw, intents, |next| next.target_power = without_rounding_dust(next_pct / 100.0));
     }
 
     if pw.solve_target != PowerSolveTarget::SampleSize {
         form.ui.add_space(4.0);
-        let step_n = form.stepper_row(StepperRowSpec::new("power.sidebar.n", tr(locale, "pw.sidebar.fixed_n"), &format!("{:.0}", pw.sample_size)));
-        if step_n != 0 {
-            edit_power_state(pw, intents, |next| {
-                next.sample_size = (next.sample_size + f64::from(step_n) * 2.0).clamp_or_lo(4.0, 10_000.0);
-            });
+        // A log-rank plan fixes either its number of events or its number of subjects.
+        let planned_events = pw.target_events.filter(|_| pw.family == PowerTestFamily::LogRankSurvival);
+        if let Some(events) = planned_events {
+            let shown = format_localized_draft_f64(events, preset);
+            let step = form.stepper_row(StepperRowSpec::new("power.sidebar.events", tr(locale, "pw.pilot.events"), &shown));
+            if step != 0 {
+                edit_power_state(pw, intents, |next| next.step_field(PowerField::TargetEvents, i32::from(step)));
+            }
+        } else {
+            let shown = format_localized_draft_f64(pw.sample_size, preset);
+            let step = form.stepper_row(StepperRowSpec::new("power.sidebar.n", tr(locale, "pw.sidebar.fixed_n"), &shown));
+            if step != 0 {
+                edit_power_state(pw, intents, |next| {
+                    next.sample_size = step_within(Some(next.sample_size), 0.0, f64::from(step) * 2.0, 4.0, 10_000.0);
+                });
+            }
         }
     }
 
     form.ui.add_space(8.0);
     form.section_title_with_tooltip(tr(locale, "pw.readout.heading"), tr(locale, "pw.readout.tooltip"));
-    if let Some(res) = &pw.result {
+    // A refused entry leaves its field blank, so a result would not describe what the box shows.
+    let refused = state.effect_input_errors.values().next().map(String::as_str);
+    if let Some(res) = pw.result.as_ref().filter(|_| refused.is_none()) {
         let planned_power_lbl = localized_planned_power_label(locale, res);
         for (lbl, val) in [
             (tr(locale, "pw.readout.required_n_group"), res.n_per_group.to_string()),
             (tr(locale, "pw.readout.total_n"), res.total_n.to_string()),
-            (planned_power_lbl.as_str(), format!("{:.1}%", res.achieved_power * 100.0)),
-            (tr(locale, "pw.readout.std_effect"), format!("{:.3}", res.effect_size)),
-            (tr(locale, "pw.readout.critical_threshold"), format!("{:.3}", res.critical_value)),
+            (planned_power_lbl.as_str(), crate::grid_view::localize_decimal_str(format!("{:.1}%", res.achieved_power * 100.0), preset)),
+            (tr(locale, "pw.readout.std_effect"), crate::grid_view::localize_decimal_str(format!("{:.3}", res.effect_size), preset)),
+            (tr(locale, "pw.readout.critical_threshold"), crate::grid_view::localize_decimal_str(format!("{:.3}", res.critical_value), preset)),
         ] {
             form.ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(lbl).small().color(tokens.text_muted));
@@ -125,9 +143,23 @@ pub(super) fn render_live_sidebar(
                 });
             });
         }
-        form.ui.add_space(6.0);
-        let planning_note = tr(locale, "pw.note.planning_only");
-        let note_resp = form.ui.add(egui::Label::new(egui::RichText::new(planning_note).small().color(tokens.text_muted)).wrap());
-        form.record_visible(&note_resp, crate::egui_shell::FrameInspectEntryInput::new("power.sidebar.planning_note", "label", planning_note));
+        render_sidebar_retrodesign_readout(&mut form, res, preset);
+    } else if let Some(prompt) = pw.awaiting_effect_prompt().filter(|_| refused.is_none()) {
+        let hint = match pw.stage {
+            PowerWizardStage::ExperimentDesign => Some("Click Next to enter an expected effect size in Step 2."),
+            PowerWizardStage::EffectSize => Some("Enter a standardized effect, pilot data, or a Cohen benchmark on the left."),
+            _ => Some("Return to Step 2 (Effect Size) to supply an expected effect size."),
+        };
+        render_calm_next_step_card(&mut form, "power.sidebar.empty_prompt", localized_prompt(locale, prompt), hint);
+    } else if let Some(err) = refused.or(pw.validation_error.as_deref()) {
+        let err_resp = form.ui.add(egui::Label::new(egui::RichText::new(err).small().color(tokens.error)).wrap());
+        form.record_if_visible(
+            &err_resp,
+            crate::egui_shell::FrameInspectEntryInput::new("power.sidebar.validation_error", "alert", err).value(Some(serde_json::json!(err))),
+        );
     }
+    form.ui.add_space(6.0);
+    let planning_note = tr(locale, "pw.note.planning_only");
+    let note_resp = form.ui.add(egui::Label::new(egui::RichText::new(planning_note).small().color(tokens.text_muted)).wrap());
+    form.record_visible(&note_resp, crate::egui_shell::FrameInspectEntryInput::new("power.sidebar.planning_note", "label", planning_note));
 }

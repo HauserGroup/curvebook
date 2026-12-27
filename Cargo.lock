@@ -758,6 +758,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-deque"
+version = "0.8.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a"
+dependencies = [
+ "crossbeam-epoch",
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-epoch"
+version = "0.9.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-utils"
 version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -777,7 +796,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "curvebook"
-version = "0.1.0-beta.5"
+version = "0.4.0"
 dependencies = [
  "curvebook-chart",
  "curvebook-doc",
@@ -795,12 +814,34 @@ dependencies = [
  "serde",
  "serde_json",
  "unicode-normalization",
+ "wayland-client",
+ "wayland-protocols",
  "winresource",
+ "winsafe",
 ]
 
 [[package]]
 name = "curvebook-chart"
-version = "0.1.0-beta.5"
+version = "0.4.0"
+dependencies = [
+ "curvebook-chart-core",
+ "curvebook-doc",
+ "curvebook-fit",
+ "curvebook-math",
+ "curvebook-palette",
+ "curvebook-stats",
+ "curvebook-testkit",
+ "curvebook-text",
+ "image",
+ "kurbo",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "curvebook-chart-core"
+version = "0.4.0"
 dependencies = [
  "curvebook-doc",
  "curvebook-fit",
@@ -810,6 +851,7 @@ dependencies = [
  "curvebook-testkit",
  "curvebook-text",
  "image",
+ "kurbo",
  "proptest",
  "serde",
  "serde_json",
@@ -817,7 +859,7 @@ dependencies = [
 
 [[package]]
 name = "curvebook-cli"
-version = "0.1.0-beta.5"
+version = "0.4.0"
 dependencies = [
  "curvebook-chart",
  "curvebook-doc",
@@ -838,7 +880,7 @@ dependencies = [
 
 [[package]]
 name = "curvebook-doc"
-version = "0.1.0-beta.5"
+version = "0.4.0"
 dependencies = [
  "curvebook-math",
  "curvebook-palette",
@@ -850,13 +892,15 @@ dependencies = [
 
 [[package]]
 name = "curvebook-engine"
-version = "0.1.0-beta.5"
+version = "0.4.0"
 dependencies = [
  "curvebook-chart",
  "curvebook-doc",
  "curvebook-fit",
  "curvebook-format",
  "curvebook-math",
+ "curvebook-methods-report",
+ "curvebook-monte-carlo",
  "curvebook-palette",
  "curvebook-pdf",
  "curvebook-platform",
@@ -877,7 +921,19 @@ dependencies = [
 
 [[package]]
 name = "curvebook-fit"
-version = "0.1.0-beta.5"
+version = "0.4.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-fit-models",
+ "curvebook-math",
+ "curvebook-testkit",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "curvebook-fit-models"
+version = "0.4.0"
 dependencies = [
  "curvebook-doc",
  "curvebook-math",
@@ -888,18 +944,51 @@ dependencies = [
 
 [[package]]
 name = "curvebook-format"
-version = "0.1.0-beta.5"
+version = "0.4.0"
 dependencies = [
  "crc32fast",
  "curvebook-chart",
  "curvebook-doc",
- "curvebook-math",
+ "curvebook-format-archive",
+ "curvebook-format-core",
+ "curvebook-format-pzfx",
+ "curvebook-format-xlsx",
  "curvebook-palette",
  "curvebook-platform",
  "curvebook-testkit",
  "flate2",
  "image",
  "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "curvebook-format-archive"
+version = "0.4.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-format-archive",
+ "curvebook-format-core",
+ "curvebook-format-pzfx",
+ "curvebook-math",
+ "curvebook-palette",
+ "curvebook-testkit",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "curvebook-format-core"
+version = "0.4.0"
+dependencies = [
+ "crc32fast",
+ "curvebook-doc",
+ "curvebook-math",
+ "curvebook-palette",
+ "curvebook-platform",
+ "flate2",
+ "image",
  "quick-xml 0.42.0",
  "rawzip",
  "serde",
@@ -907,8 +996,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "curvebook-format-pzfx"
+version = "0.4.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-format-core",
+ "curvebook-format-pzfx",
+ "curvebook-palette",
+ "curvebook-testkit",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "curvebook-format-xlsx"
+version = "0.4.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-format-core",
+ "curvebook-testkit",
+ "proptest",
+ "quick-xml 0.42.0",
+ "serde",
+]
+
+[[package]]
+name = "curvebook-i18n"
+version = "0.4.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-format",
+ "curvebook-math",
+ "curvebook-text",
+ "flate2",
+ "serde",
+]
+
+[[package]]
 name = "curvebook-interop-corpus"
-version = "0.1.0-beta.5"
+version = "0.4.0"
 dependencies = [
  "curvebook-doc",
  "curvebook-engine",
@@ -922,7 +1048,7 @@ dependencies = [
 
 [[package]]
 name = "curvebook-math"
-version = "0.1.0-beta.5"
+version = "0.4.0"
 dependencies = [
  "curvebook-testkit",
  "serde",
@@ -930,7 +1056,7 @@ dependencies = [
 
 [[package]]
 name = "curvebook-mcp"
-version = "0.1.0-beta.5"
+version = "0.4.0"
 dependencies = [
  "curvebook-doc",
  "curvebook-engine",
@@ -948,8 +1074,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "curvebook-methods-report"
+version = "0.4.0"
+dependencies = [
+ "curvebook-chart",
+ "curvebook-doc",
+ "curvebook-fit",
+ "curvebook-math",
+ "curvebook-palette",
+ "curvebook-stats",
+ "curvebook-testkit",
+]
+
+[[package]]
+name = "curvebook-monte-carlo"
+version = "0.4.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-math",
+ "curvebook-transform",
+ "serde",
+]
+
+[[package]]
 name = "curvebook-palette"
-version = "0.1.0-beta.5"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -957,15 +1106,17 @@ dependencies = [
 
 [[package]]
 name = "curvebook-pdf"
-version = "0.1.0-beta.5"
+version = "0.4.0"
 dependencies = [
  "curvebook-chart",
  "curvebook-doc",
  "curvebook-math",
  "curvebook-palette",
+ "curvebook-render",
  "curvebook-testkit",
  "curvebook-text",
  "flate2",
+ "harfrust 0.16.2",
  "serde",
  "subsetter",
  "unicode-normalization",
@@ -973,10 +1124,11 @@ dependencies = [
 
 [[package]]
 name = "curvebook-platform"
-version = "0.1.0-beta.5"
+version = "0.4.0"
 dependencies = [
  "cap-std",
  "getrandom 0.4.4",
+ "rustix 1.1.6",
  "serde_json",
  "subtle",
  "windows-permissions",
@@ -984,8 +1136,9 @@ dependencies = [
 
 [[package]]
 name = "curvebook-render"
-version = "0.1.0-beta.5"
+version = "0.4.0"
 dependencies = [
+ "bytemuck",
  "crc32fast",
  "curvebook-chart",
  "curvebook-doc",
@@ -997,13 +1150,55 @@ dependencies = [
  "image",
  "png",
  "serde",
- "vello_cpu",
+ "vello_cpu 0.5.0",
  "weezl 0.2.1",
 ]
 
 [[package]]
 name = "curvebook-stats"
-version = "0.1.0-beta.5"
+version = "0.4.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-math",
+ "curvebook-stats-anova",
+ "curvebook-stats-categorical",
+ "curvebook-stats-core",
+ "curvebook-stats-multivariate",
+ "curvebook-stats-power",
+ "curvebook-stats-regression",
+ "curvebook-stats-survival",
+ "curvebook-testkit",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "curvebook-stats-anova"
+version = "0.4.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-math",
+ "curvebook-stats-core",
+ "curvebook-testkit",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "curvebook-stats-categorical"
+version = "0.4.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-math",
+ "curvebook-stats-core",
+ "curvebook-testkit",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "curvebook-stats-core"
+version = "0.4.0"
 dependencies = [
  "curvebook-doc",
  "curvebook-math",
@@ -1013,14 +1208,65 @@ dependencies = [
 ]
 
 [[package]]
+name = "curvebook-stats-multivariate"
+version = "0.4.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-math",
+ "curvebook-stats-core",
+ "curvebook-stats-regression",
+ "curvebook-testkit",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "curvebook-stats-power"
+version = "0.4.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-math",
+ "curvebook-stats-core",
+ "curvebook-testkit",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "curvebook-stats-regression"
+version = "0.4.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-math",
+ "curvebook-stats-categorical",
+ "curvebook-stats-core",
+ "curvebook-testkit",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "curvebook-stats-survival"
+version = "0.4.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-math",
+ "curvebook-stats-core",
+ "curvebook-testkit",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "curvebook-svg"
-version = "0.1.0-beta.5"
+version = "0.4.0"
 dependencies = [
  "crc32fast",
  "curvebook-chart",
  "curvebook-doc",
  "curvebook-palette",
  "curvebook-platform",
+ "curvebook-render",
  "curvebook-testkit",
  "curvebook-text",
  "png",
@@ -1030,7 +1276,7 @@ dependencies = [
 
 [[package]]
 name = "curvebook-testkit"
-version = "0.1.0-beta.5"
+version = "0.4.0"
 dependencies = [
  "curvebook-doc",
  "curvebook-math",
@@ -1041,27 +1287,30 @@ dependencies = [
 
 [[package]]
 name = "curvebook-text"
-version = "0.1.0-beta.5"
+version = "0.4.0"
 dependencies = [
  "curvebook-math",
  "curvebook-palette",
  "curvebook-testkit",
+ "harfrust 0.16.2",
  "proptest",
  "read-fonts 0.47.0",
  "serde",
  "skrifa 0.50.0",
+ "subsetter",
  "unicode-bidi",
 ]
 
 [[package]]
 name = "curvebook-tools"
-version = "0.1.0-beta.5"
+version = "0.4.0"
 dependencies = [
  "curvebook-chart",
  "curvebook-doc",
  "curvebook-math",
  "curvebook-palette",
  "curvebook-text",
+ "kurbo",
  "proptest",
  "serde",
  "serde_json",
@@ -1069,25 +1318,63 @@ dependencies = [
 
 [[package]]
 name = "curvebook-transform"
-version = "0.1.0-beta.5"
+version = "0.4.0"
 dependencies = [
  "curvebook-doc",
  "curvebook-math",
  "curvebook-testkit",
+ "curvebook-transform-core",
+ "curvebook-transform-curve",
+ "curvebook-transform-formula",
  "proptest",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "curvebook-ui-egui"
-version = "0.1.0-beta.5"
+name = "curvebook-transform-core"
+version = "0.4.0"
 dependencies = [
+ "curvebook-doc",
+ "curvebook-math",
+ "curvebook-testkit",
+ "proptest",
+]
+
+[[package]]
+name = "curvebook-transform-curve"
+version = "0.4.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-math",
+ "curvebook-testkit",
+ "curvebook-transform-core",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "curvebook-transform-formula"
+version = "0.4.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-math",
+ "curvebook-testkit",
+ "curvebook-transform-core",
+ "proptest",
+]
+
+[[package]]
+name = "curvebook-ui-egui"
+version = "0.4.0"
+dependencies = [
+ "bytemuck",
  "curvebook-chart",
  "curvebook-doc",
  "curvebook-engine",
  "curvebook-fit",
  "curvebook-format",
+ "curvebook-i18n",
  "curvebook-math",
  "curvebook-palette",
  "curvebook-pdf",
@@ -1100,17 +1387,97 @@ dependencies = [
  "curvebook-tools",
  "curvebook-transform",
  "curvebook-ui-egui",
+ "curvebook-ui-kit",
+ "curvebook-ui-nav",
+ "curvebook-ui-os",
+ "curvebook-ui-state",
  "egui",
  "egui_kittest",
  "fontdb",
- "frizbee",
  "png",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "curvebook-ui-kit"
+version = "0.4.0"
+dependencies = [
+ "curvebook-chart",
+ "curvebook-doc",
+ "curvebook-i18n",
+ "curvebook-math",
+ "curvebook-palette",
+ "curvebook-platform",
+ "curvebook-render",
+ "curvebook-text",
+ "egui",
  "proptest",
  "quick-xml 0.42.0",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "curvebook-ui-nav"
+version = "0.4.0"
+dependencies = [
+ "curvebook-doc",
+ "curvebook-palette",
+ "curvebook-tools",
+ "frizbee",
+ "proptest",
+ "serde",
+ "serde_json",
  "unicode-normalization",
+]
+
+[[package]]
+name = "curvebook-ui-os"
+version = "0.4.0"
+dependencies = [
+ "curvebook-chart",
+ "curvebook-doc",
+ "curvebook-engine",
+ "curvebook-format",
+ "curvebook-math",
+ "curvebook-palette",
+ "curvebook-pdf",
+ "curvebook-platform",
+ "curvebook-render",
+ "curvebook-svg",
+ "curvebook-ui-os",
+ "serde",
+ "serde_json",
  "zbus",
+]
+
+[[package]]
+name = "curvebook-ui-state"
+version = "0.4.0"
+dependencies = [
+ "curvebook-chart",
+ "curvebook-doc",
+ "curvebook-engine",
+ "curvebook-fit",
+ "curvebook-format",
+ "curvebook-i18n",
+ "curvebook-math",
+ "curvebook-palette",
+ "curvebook-pdf",
+ "curvebook-platform",
+ "curvebook-render",
+ "curvebook-stats",
+ "curvebook-testkit",
+ "curvebook-text",
+ "curvebook-tools",
+ "curvebook-ui-kit",
+ "curvebook-ui-nav",
+ "curvebook-ui-os",
+ "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1190,6 +1557,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "egui_glow",
+ "glow",
  "glutin",
  "glutin-winit",
  "image",
@@ -1356,7 +1724,7 @@ dependencies = [
  "ecolor",
  "emath",
  "font-types",
- "harfrust",
+ "harfrust 0.15.0",
  "log",
  "nohash-hasher",
  "parking_lot",
@@ -1367,7 +1735,7 @@ dependencies = [
  "unicode-general-category",
  "unicode-properties",
  "unicode-segmentation",
- "vello_cpu",
+ "vello_cpu 0.4.0",
 ]
 
 [[package]]
@@ -1391,6 +1759,15 @@ name = "error-code"
 version = "3.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b5343afd4a8365a643ac588dab4cf234a190c7f6c88c9f6dd6ffe00837661b7"
+
+[[package]]
+name = "etagere"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "482e9b9608874cd691324c61fcc7cc796cf3f7d309b4a6ba4291e240e158fc6f"
+dependencies = [
+ "euclid",
+]
 
 [[package]]
 name = "euclid"
@@ -1680,7 +2057,23 @@ dependencies = [
  "peniko",
  "skrifa 0.49.0",
  "smallvec",
- "vello_common",
+ "vello_common 0.4.0",
+]
+
+[[package]]
+name = "glifo"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f12d45bbb0eaf85805a439703c636124b4e70d7a5b5ca97affac0171189c603"
+dependencies = [
+ "bytemuck",
+ "foldhash 0.2.0",
+ "hashbrown 0.17.1",
+ "log",
+ "peniko",
+ "skrifa 0.50.0",
+ "smallvec",
+ "vello_common 0.5.0",
 ]
 
 [[package]]
@@ -1805,6 +2198,19 @@ dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
  "read-fonts 0.46.0",
+ "smallvec",
+ "yoke",
+]
+
+[[package]]
+name = "harfrust"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d29463af2039b1bd7ccf60cb9f11fafbfe14b18ab6fb1790dab57aba456e155f"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytemuck",
+ "read-fonts 0.47.0",
  "smallvec",
  "yoke",
 ]
@@ -2655,6 +3061,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ordered-channel"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95be4d57809897b5a7539fc15a7dfe0e84141bc3dfaa2e9b1b27caa90acf61ab"
+dependencies = [
+ "crossbeam-channel",
+]
+
+[[package]]
 name = "ordered-float"
 version = "5.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3065,6 +3480,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebe3170012078772481d436f07d89252ed3334a1173de1ea99247459a2931313"
 
 [[package]]
+name = "rayon"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d"
+dependencies = [
+ "either",
+ "rayon-core",
+]
+
+[[package]]
+name = "rayon-core"
+version = "1.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
+dependencies = [
+ "crossbeam-deque",
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "read-fonts"
 version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3320,9 +3755,9 @@ checksum = "cd0b0ec5f1c1ca621c432a25813d8d60c88abe6d3e08a3eb9cf37d97a0fe3d73"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -3330,18 +3765,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3649,6 +4084,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "thread_local"
+version = "1.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
 name = "tiff"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3875,6 +4319,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "vello_common"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "174bb29766b3db7ed643b6355331752d1efc22c196f809120a963dd9d4ec0764"
+dependencies = [
+ "bytemuck",
+ "etagere",
+ "fearless_simd",
+ "fearless_simd_macros",
+ "guillotiere",
+ "log",
+ "peniko",
+ "smallvec",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "vello_cpu"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3883,9 +4344,27 @@ dependencies = [
  "bytemuck",
  "fearless_simd",
  "fearless_simd_macros",
- "glifo",
+ "glifo 0.5.0",
  "hashbrown 0.17.1",
- "vello_common",
+ "vello_common 0.4.0",
+]
+
+[[package]]
+name = "vello_cpu"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ae9fbd409e3130cedb84ba0ffbd473e41d2031698520faa053bcafd2bfe4fe5"
+dependencies = [
+ "bytemuck",
+ "crossbeam-channel",
+ "fearless_simd",
+ "fearless_simd_macros",
+ "glifo 0.6.0",
+ "hashbrown 0.17.1",
+ "ordered-channel",
+ "rayon",
+ "thread_local",
+ "vello_common 0.5.0",
 ]
 
 [[package]]
@@ -4614,6 +5093,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "winsafe"
+version = "0.0.29"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ef0ffc427f045c0cc9ebffd6f4f91153dcd2a1547b5c3c29ee3f541e16e95c6"
+
+[[package]]
 name = "winx"
 version = "0.36.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4712,7 +5197,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.1.0-beta.5"
+version = "0.4.0"
 dependencies = [
  "crc32fast",
  "curvebook-doc",

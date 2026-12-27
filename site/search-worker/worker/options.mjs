@@ -14,6 +14,9 @@ export function foldTerm (term) {
   return term.normalize('NFKD').replace(DIACRITICS, '').toLowerCase()
 }
 
+/** Maximum number of query terms processed per search request. */
+export const MAX_QUERY_TERMS = 8
+
 /** Maximum stored body preview length (full `body` is still indexed via `bodyFull`). */
 export const MAX_STORED_BODY_CHARS = 600
 
@@ -50,6 +53,8 @@ export const INDEX_OPTIONS = {
 /** Search options for the strict pass; `combineWith` is switched to 'OR' when it finds nothing. */
 export const SEARCH_OPTIONS = {
   boost: { title: 4, heading: 3, category: 1, bodyFull: 1 },
+  // Cap tokenized query terms (after splitting on punctuation/symbols too) to stay within Cloudflare's 10 ms CPU budget.
+  tokenize: (text) => text.split(SEPARATORS).filter(Boolean).slice(0, MAX_QUERY_TERMS),
   // Prefix matching only for the word still being typed, and never for one-letter words.
   prefix: (term, i, terms) => i === terms.length - 1 && term.length >= 2,
   // Typo tolerance bounded to short-to-medium words and edit distance <= 2 to stay within Cloudflare's 10 ms CPU budget.

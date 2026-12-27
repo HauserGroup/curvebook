@@ -4,20 +4,10 @@
 //! Drives every analysis through `Session::execute` and asserts typed `ResultSheet::lookup_scalar`
 //! and `ResultCell` relations rather than display-string matching.
 
+use crate::prelude::*;
 use std::collections::HashSet;
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisKindId, AnalysisSpec, AncovaSpec, AreaUnderCurveSpec, BlandAltmanSpec, Cell, CmhSpec, ColumnDesignHint, CompetingRisksSpec,
-    ContingencyMethod, ContingencySpec, CorrelationMethod, CurveCalculusOp, CurveCalculusSpec, DataSheet, DescriptiveSpec, ErrorCode,
-    ErrorPropagationMode, FactorialAnovaSpec, FitMethod, FractionOfTotalSpec, FrequencyDistributionSpec, GlmFamily, GlmSpec, GroupedTable,
-    ImportedSnapshotSpec, LeveneCenter, LeveneTestSpec, LinearRegressionSpec, ManovaSpec, MathTransformPreset, MonteCarloSpec, MultipleRowTestsSpec,
-    MultipleVariablesTable, MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, NestedTable, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod,
-    OutlierSpec, PValueStackSpec, PartsOfWholeTable, PassingBablokSpec, PcaRetentionRule, PowerAnalysisSpec, PowerEffectSpec, RepeatedMeasuresDesign,
-    ResidualCovariance, ResultCell, ResultSheet, RocSpec, RowStatisticsSpec, SheetId, SimpleLogisticSpec, SplineLowessSpec, SubcolumnMode,
-    SurvivalAnalysisSpec, TableArchetype, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, WeightingScheme, XyTable,
-};
-use curvebook_engine::Session;
-use curvebook_engine::methods_report::{ReportFormat, ReportScope, generate_methods_report_with_scope};
+use curvebook_engine::methods_report::{ReportScope, generate_methods_report_with_scope};
 use curvebook_testkit::metamorphic::{
     ALL_CONTINGENCY_METHODS, ALL_CORRELATION_METHODS, ALL_ONE_WAY_METHODS, ALL_TWO_GROUP_METHODS, KEY_NONLINEAR_EQUATIONS, RelationKind,
     STRESS_SHIFT_X, STRESS_SHIFT_Y, ScalarCheck, ScalarExpectation, TAME_SCALE_Y, TAME_SHIFT_X, TAME_SHIFT_Y, XfailEntry, XfailLedger, XfailOutcome,
@@ -27,9 +17,6 @@ use curvebook_testkit::metamorphic::{
     transform_permute_rows, transform_scale_y, transform_shift_x, transform_shift_y, transform_swap_groups, two_group_sub_method_key,
     verify_applicability_table_exhaustiveness,
 };
-use serde_json::json;
-
-use crate::common::{contingency_sheet, ok_cmd, rs, session_with};
 
 /// Strict `xfail` ledger for open findings discovered by `R28.17`.
 ///
@@ -37,44 +24,14 @@ use crate::common::{contingency_sheet, ok_cmd, rs, session_with};
 /// ledger entry is removed as soon as the tracked bug is fixed.
 static XFAIL_ENTRIES: &[XfailEntry] = &[
     XfailEntry {
-        id: "CB-R28-17-01",
-        case_key: "two_group/unpaired_t/scale_y/stress/8e270",
-        reason: "unpaired_t squares deviations without max-abs pre-scaling, overflowing at 2^900",
-    },
-    XfailEntry {
-        id: "CB-R28-17-01",
-        case_key: "two_group/unpaired_t/scale_y/stress/1e-200",
-        reason: "unpaired_t squares deviations without max-abs pre-scaling, underflowing variance to 0 at 1e-200",
-    },
-    XfailEntry {
-        id: "CB-R28-17-02",
-        case_key: "two_group/welch_t/scale_y/stress/8e270",
-        reason: "welch_t squares deviations without max-abs pre-scaling, overflowing df to NaN at 2^900",
-    },
-    XfailEntry {
-        id: "CB-R28-17-03",
+        id: "CB-1956",
         case_key: "one_way/ordinary_anova/scale_y/stress/8e270",
         reason: "ordinary_anova SS overflows to Inf/NaN at 2^900 without max-abs pre-scaling",
     },
     XfailEntry {
-        id: "CB-R28-17-03",
-        case_key: "one_way/ordinary_anova/scale_y/stress/1e-200",
-        reason: "ordinary_anova SS underflows to 0/0 (P=1) at 1e-200 without max-abs pre-scaling",
-    },
-    XfailEntry {
-        id: "CB-R28-17-04",
-        case_key: "one_way/brown_forsythe_and_welch/scale_y/stress/8e270",
-        reason: "brown_forsythe_and_welch variance overflows at 2^900 without max-abs pre-scaling",
-    },
-    XfailEntry {
-        id: "CB-R28-17-05",
+        id: "CB-1956",
         case_key: "one_way/repeated_measures/scale_y/stress/8e270",
         reason: "repeated_measures covariance matrix overflows at 2^900 without max-abs pre-scaling",
-    },
-    XfailEntry {
-        id: "CB-R28-17-05",
-        case_key: "one_way/repeated_measures/scale_y/stress/1e-200",
-        reason: "repeated_measures SS underflows to 0/0 (P=1) at 1e-200 without max-abs pre-scaling",
     },
 ];
 
@@ -165,7 +122,7 @@ fn metamorphic_applicability_table_exhaustively_covers_all_kinds_and_core_enums(
     assert_eq!(verify_applicability_table_exhaustiveness(), Ok(()));
     assert_eq!(AnalysisKindId::ALL.len(), 33);
     assert_eq!(ALL_TWO_GROUP_METHODS.len(), 17);
-    assert_eq!(ALL_ONE_WAY_METHODS.len(), 9);
+    assert_eq!(ALL_ONE_WAY_METHODS.len(), 11);
     assert_eq!(ALL_CONTINGENCY_METHODS.len(), 9);
     assert_eq!(ALL_CORRELATION_METHODS.len(), 3);
     assert!(KEY_NONLINEAR_EQUATIONS.contains(&"polynomial_2"));
@@ -349,7 +306,7 @@ fn metamorphic_one_way_all_8_methods_and_ar1_interior_gap_split() {
         let row = lookup_applicability(AnalysisKindId::OneWayAnova, sub).unwrap();
         let p_key = primary_one_way_p_key(method);
 
-        let base_kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec { method, ..OneWayAnovaSpec::default() });
+        let base_kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(method));
         let base_res = run_spec_on_sheet(base_sheet.clone(), base_kind.clone()).unwrap();
         assert_result_sheet_coherent(&base_res, &format!("one_way/{sub}/base"));
 
@@ -432,10 +389,9 @@ fn metamorphic_one_way_all_8_methods_and_ar1_interior_gap_split() {
     )
     .unwrap();
     let ar1_kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
         mixed_effects_reml: true,
         residual_covariance: ResidualCovariance::Ar1,
-        ..OneWayAnovaSpec::default()
+        ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
     });
     let ar1_base = run_spec_on_sheet(ar1_sheet.clone(), ar1_kind.clone()).unwrap();
     assert_result_sheet_coherent(&ar1_base, "one_way/ar1/base");

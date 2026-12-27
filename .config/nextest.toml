@@ -29,10 +29,17 @@ threads-required = "num-test-threads"
 filter = 'package(=curvebook) & binary(=desktop_host_loop)'
 threads-required = "num-test-threads"
 
-# Backgrounded `sh` pasteboard drain (< 2s wall-clock) lives in the `curvebook-ui-egui`
+# Backgrounded `sh` pasteboard drain (< 2s wall-clock) lives in the `curvebook-ui-os`
 # unit-test binary; reserve slots so parallel fork/exec storms never trip it.
 [[profile.ci.overrides]]
-filter = 'package(=curvebook-ui-egui) & test(=os_integration::tests::r1_s11_08_write_os_pasteboard_with_does_not_wait_on_backgrounded_child_stdio)'
+filter = 'package(=curvebook-ui-os) & test(=os_integration::tests::r1_s11_08_write_os_pasteboard_with_does_not_wait_on_backgrounded_child_stdio)'
+threads-required = "num-test-threads"
+
+# Tight sub-second wall-clock bounds (50ms–500ms) for adversarial linear-time scaling, budget
+# rejection, and control-socket deadline wakeups: run without concurrent CPU contention on shared
+# CI runners while keeping every assertion threshold intact.
+[[profile.ci.overrides]]
+filter = '(package(=curvebook-text) & (test(/^markup::tests::(parse_markup_unmatched_asterisks_scale_linearly|parse_markup_unclosed_angles_and_underscore_runs_are_linear_time|parse_markup_adversarial_unclosed_delimiters_complete_in_linear_time|textbox_directives_and_style_patch_cap_nesting_and_sanitize_font_family)$/) | test(/(^|::)r1_s09_10_(exponential_64_pow_8_compound_tree_stops_within_budget|self_referential_and_cyclic_compound_glyphs_return_none)$/))) | (package(=curvebook-render) & test(=rasterizer::tests::off_canvas_dashed_lines_render_fast_and_preserve_phase)) | (package(=curvebook-fit) & test(/(^|::)aud_03_01_02_dsl_branch_and_special_fn_budgets$/)) | (package(=curvebook-format) & test(/(^|::)csv_quoted_asterisks_and_detect_bounds$/)) | (package(=curvebook-ui-egui) & test(/^control_io::transport::tests::/))'
 threads-required = "num-test-threads"
 
 # Max-project-cell (26M–50M cell) and near-archive-limit budget guard tests each allocate hundreds
@@ -47,4 +54,4 @@ threads-required = "num-test-threads"
 [profile.release-perf]
 inherits = "ci"
 test-threads = 1
-default-filter = '(package(=curvebook-fit) & binary(=perf_96_and_fit_parity)) | (package(=curvebook-tools) & binary(=spike_s1_grid_perf)) | (package(=curvebook-cli) & binary(=pdf17_and_perf_gate) & test(=perf_gate_passes_100k_mv_and_96_curve_budgets)) | (package(=curvebook-ui-egui) & kind(=lib) & test(/one_million_row_/)) | (package(=curvebook-ui-egui) & binary(=r10_perf_suite) & (test(/^grid_perf_s1::spike_s1/) | test(=perf_gates::r10_22_b1_cold_startup_under_3s_budget) | test(=perf_gates::r10_22_b2_mv_categorical_summary_10k_rows_20plus_levels_latency) | test(=perf_gates::r10_22_one_million_cell_virtualized_grid_frame_budget) | test(=perf_gates::quick_stats_50k_cells_perf_budget)))'
+default-filter = '(package(=curvebook-fit) & binary(=perf_96_and_fit_parity)) | (package(=curvebook-stats) & binary(=stats_perf)) | (package(=curvebook-tools) & binary(=spike_s1_grid_perf)) | (package(=curvebook-cli) & binary(=pdf17_and_perf_gate) & test(=perf_gate_passes_100k_mv_and_96_curve_budgets)) | (package(=curvebook) & binary(=desktop_perf_suite)) | (package(=curvebook-ui-egui) & kind(=lib) & test(/one_million_row_/)) | (package(=curvebook-ui-egui) & binary(=anova_and_1m_perf) & test(=r15_2_egui_1m_column_ci_smoke)) | (package(=curvebook-ui-egui) & binary(=r10_perf_suite) & (test(/^grid_perf_s1::spike_s1/) | test(=perf_gates::r10_22_b1_cold_startup_under_3s_budget) | test(=perf_gates::r10_22_b2_mv_categorical_summary_10k_rows_20plus_levels_latency) | test(=perf_gates::r10_22_one_million_cell_virtualized_grid_frame_budget) | test(=perf_gates::quick_stats_50k_cells_perf_budget)))'

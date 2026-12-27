@@ -1,13 +1,19 @@
-use super::vello_backend::{advance_dash_state, fill_clipped_polyline_px_into, text_intersects_clip, visible_path_bounds_px};
+use super::mipmap::{MAX_MIP_CACHE_BYTES, MAX_MIP_CACHE_ENTRIES, MipCache, MipKey, halve_premul_pixmap, hash_raster_image, mip_level_for_transform};
+use super::vello_backend::{
+    advance_dash_state, fill_clipped_polyline_px_into, small_text_snap_delta_px, text_intersects_clip, visible_path_bounds_px,
+};
 use super::{
-    ChartScene, ClipRectPx, MAX_CAPPED_RASTER_DIM_PX, MAX_RASTER_DIM_PX, MAX_RASTER_PIXELS, RenderError, RenderTargetSpec, render_scene,
-    render_scene_viewport,
+    ChartScene, ClipRectPx, MAX_CAPPED_RASTER_DIM_PX, MAX_RASTER_DIM_PX, MAX_RASTER_PIXELS, RenderError, RenderOptions, RenderTargetSpec,
+    render_scene, render_scene_with_options, render_viewport_words,
 };
 use curvebook_chart::{
-    FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor,
+    FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, StrokePaint,
+    TextAnchor,
 };
+use curvebook_doc::{CropInsetsPt, ImageMimeKind};
 use curvebook_palette::{CanvasPreviewFilter, LineDashStyle, Rgba8};
 use curvebook_text::RichText;
+use vello_cpu::kurbo::Affine;
 
 const CIRCLE_KAPPA: f64 = 0.552_284_749_830_793_6;
 
@@ -470,16 +476,17 @@ fn viewport_render_matches_cropped_full_scene_render() {
     // Viewport render of the [120..280, 80..200] sub-region at identical 4 px/pt scale.
     let (ox, oy, vw, vh) = (120u32, 80u32, 160u32, 120u32);
     let view_affine = [4.0, 0.0, 0.0, 4.0, -f64::from(ox), -f64::from(oy)];
-    let vp = render_scene_viewport(&scene, vw, vh, view_affine, CanvasPreviewFilter::Normal).expect("viewport render");
+    let vp = render_viewport_words(&scene, vw, vh, view_affine, CanvasPreviewFilter::Normal).expect("viewport render");
 
     let mut max_channel_diff = 0u8;
     let mut off_by_one_pixels = 0usize;
+    let vp_bytes = vp.as_rgba_bytes();
     for y in 0..vh {
         let full_row_start = (((oy + y) as usize) * 400 + (ox as usize)) * 4;
         let vp_row_start = ((y as usize) * (vw as usize)) * 4;
         let row_bytes = (vw as usize) * 4;
         let full_row = full.rgba.get(full_row_start..full_row_start + row_bytes).expect("full row");
-        let vp_row = vp.rgba.get(vp_row_start..vp_row_start + row_bytes).expect("vp row");
+        let vp_row = vp_bytes.get(vp_row_start..vp_row_start + row_bytes).expect("vp row");
         for (a, b) in full_row.as_chunks::<4>().0.iter().zip(vp_row.as_chunks::<4>().0.iter()) {
             if a != b {
                 off_by_one_pixels += 1;
@@ -507,17 +514,17 @@ fn viewport_render_at_1600_percent_zoom_stays_within_memory_budget() {
         clip: None,
     });
     let view_affine = [16.0, 0.0, 0.0, 16.0, -1_500.0, -1_200.0];
-    let img_a = render_scene_viewport(&scene, 800, 600, view_affine, CanvasPreviewFilter::Normal).expect("1600% viewport a");
-    let img_b = render_scene_viewport(&scene, 800, 600, view_affine, CanvasPreviewFilter::Normal).expect("1600% viewport b");
-    assert_eq!(img_a.rgba.len(), 800 * 600 * 4);
-    assert_eq!(img_a.rgba, img_b.rgba, "1600% viewport render must be deterministic");
-    let blue_pixels = img_a.rgba.as_chunks::<4>().0.iter().filter(|px| px[2] > 180 && px[0] < 60).count();
+    let img_a = render_viewport_words(&scene, 800, 600, view_affine, CanvasPreviewFilter::Normal).expect("1600% viewport a");
+    let img_b = render_viewport_words(&scene, 800, 600, view_affine, CanvasPreviewFilter::Normal).expect("1600% viewport b");
+    assert_eq!(img_a.as_rgba_bytes().len(), 800 * 600 * 4);
+    assert_eq!(img_a.pixels, img_b.pixels, "1600% viewport render must be deterministic");
+    let blue_pixels = img_a.as_rgba_bytes().as_chunks::<4>().0.iter().filter(|px| px[2] > 180 && px[0] < 60).count();
     assert!(blue_pixels > 10_000, "expected zoomed-in rect ink inside 1600% viewport, got {blue_pixels}");
 
     // Oversized viewport targets must still be rejected cleanly without OOM.
-    let err_dim = render_scene_viewport(&scene, MAX_RASTER_DIM_PX + 1, 64, view_affine, CanvasPreviewFilter::Normal);
+    let err_dim = render_viewport_words(&scene, MAX_RASTER_DIM_PX + 1, 64, view_affine, CanvasPreviewFilter::Normal);
     assert!(matches!(err_dim, Err(RenderError::InvalidTarget { .. })));
-    let err_budget = render_scene_viewport(&scene, 10_000, 10_000, view_affine, CanvasPreviewFilter::Normal);
+    let err_budget = render_viewport_words(&scene, 10_000, 10_000, view_affine, CanvasPreviewFilter::Normal);
     assert!(matches!(err_budget, Err(RenderError::InvalidTarget { .. })));
 }
 
@@ -734,9 +741,9 @@ fn off_clip_primitives_are_culled_and_long_polylines_clip_before_vello() {
 
     // Viewport focused on doc [150..220, 95..155] at 400% zoom (4 px/pt -> 280 x 240 px).
     let view_affine = [4.0, 0.0, 0.0, 4.0, -600.0, -380.0];
-    let img_vis = render_scene_viewport(&visible_only, 280, 240, view_affine, CanvasPreviewFilter::Normal).expect("visible-only render");
-    let img_all = render_scene_viewport(&with_offclip, 280, 240, view_affine, CanvasPreviewFilter::Normal).expect("with-offclip render");
-    assert_eq!(img_vis.rgba, img_all.rgba, "culled off-clip primitives must not alter viewport pixels");
+    let img_vis = render_viewport_words(&visible_only, 280, 240, view_affine, CanvasPreviewFilter::Normal).expect("visible-only render");
+    let img_all = render_viewport_words(&with_offclip, 280, 240, view_affine, CanvasPreviewFilter::Normal).expect("with-offclip render");
+    assert_eq!(img_vis.pixels, img_all.pixels, "culled off-clip primitives must not alter viewport pixels");
 
     // 5. Long polyline rendered through zoomed viewport matches the cropped full-scene render.
     let mut poly_scene = ChartScene::new("poly-vp", "PolyVP", 200.0, 100.0, Some(Rgba8::WHITE));
@@ -754,14 +761,15 @@ fn off_clip_primitives_are_culled_and_long_polylines_clip_before_vello() {
     });
     let full_poly = render_scene(&poly_scene, RenderTargetSpec { width_px: 400, height_px: 200, dpi: 144 }).expect("full poly");
     // Crop [140..260, 40..160] at 2 px/pt.
-    let vp_poly = render_scene_viewport(&poly_scene, 120, 120, [2.0, 0.0, 0.0, 2.0, -140.0, -40.0], CanvasPreviewFilter::Normal).expect("vp poly");
+    let vp_poly = render_viewport_words(&poly_scene, 120, 120, [2.0, 0.0, 0.0, 2.0, -140.0, -40.0], CanvasPreviewFilter::Normal).expect("vp poly");
+    let vp_poly_bytes = vp_poly.as_rgba_bytes();
     let mut max_diff = 0u8;
     for y in 0..120u32 {
         for x in 0..120u32 {
             let fi = (((40 + y) * 400 + (140 + x)) * 4) as usize;
             let vi = ((y * 120 + x) * 4) as usize;
             for c in 0..4 {
-                max_diff = max_diff.max(full_poly.rgba[fi + c].abs_diff(vp_poly.rgba[vi + c]));
+                max_diff = max_diff.max(full_poly.rgba[fi + c].abs_diff(vp_poly_bytes[vi + c]));
             }
         }
     }
@@ -832,7 +840,7 @@ fn draw_raster_image_ignores_non_finite_origin_and_respects_fractional_clip() {
     use curvebook_chart::SceneRasterImage;
     use curvebook_doc::{CropInsetsPt, ImageMimeKind};
 
-    let solid_red = [220, 30, 30, 255].repeat(16);
+    let solid_red = curvebook_doc::SharedVec::from_vec([220, 30, 30, 255].repeat(16));
     let mut scene = ChartScene::new("img-nan", "Img NaN", 40.0, 40.0, Some(Rgba8::WHITE));
     for (x, y) in [(f64::NAN, 5.0), (5.0, f64::INFINITY), (f64::NEG_INFINITY, 5.0)] {
         scene.primitives.push(ScenePrimitive::RasterImage(SceneRasterImage {
@@ -844,6 +852,7 @@ fn draw_raster_image_ignores_non_finite_origin_and_respects_fractional_clip() {
             crop: CropInsetsPt::default(),
             rotation_deg: 0.0,
             clip: None,
+            content_hash: Default::default(),
         }));
     }
     let img = render_scene(&scene, RenderTargetSpec { width_px: 40, height_px: 40, dpi: 72 }).expect("non-finite image render");
@@ -860,6 +869,7 @@ fn draw_raster_image_ignores_non_finite_origin_and_respects_fractional_clip() {
         crop: CropInsetsPt::default(),
         rotation_deg: 0.0,
         clip: None,
+        content_hash: Default::default(),
     };
     let frac_clip = super::ClipRectPx { min_x: 10.8, min_y: 10.8, max_x: 20.2, max_y: 20.2 };
     super::image::render_raster_image_with_bounds(&mut dst, &prim, prim.bounds_pt, 1.0, 1.0, frac_clip);
@@ -871,4 +881,528 @@ fn draw_raster_image_ignores_non_finite_origin_and_respects_fractional_clip() {
     assert_eq!(px_at(15, 20), Some(&[255, 255, 255, 255][..]));
     // Interior pixel (15, 15) at center (15.5, 15.5) must be blended red.
     assert_eq!(px_at(15, 15), Some(&[220, 30, 30, 255][..]));
+}
+
+fn make_raster_prim(asset_id: &str, width: u32, height: u32, rgba: Vec<u8>, bounds_pt: RectPt) -> SceneRasterImage {
+    SceneRasterImage {
+        asset_id: asset_id.to_owned(),
+        media_type: ImageMimeKind::Png,
+        pixel_size: (width, height),
+        rgba: curvebook_doc::SharedVec::from_vec(rgba),
+        bounds_pt,
+        crop: CropInsetsPt::default(),
+        rotation_deg: 0.0,
+        clip: None,
+        content_hash: Default::default(),
+    }
+}
+
+#[test]
+fn mip_cache_uses_precomputed_content_hash_without_rehashing_rgba_on_hits() {
+    use curvebook_chart::RasterContentHash;
+
+    let mut cache = MipCache::new();
+    // Pre-populate content_hash with a distinct value; if MipCache::resolve ever re-scanned
+    // `rgba` instead of reading the cached `u64`, `cache.contains_key` under `seeded_hash`
+    // would miss.
+    let seeded_hash = 0xDEAD_BEEF_CAFE_BABEu64;
+    let prim = SceneRasterImage {
+        content_hash: RasterContentHash::with_value(seeded_hash),
+        ..make_raster_prim("cached-mip", 4, 4, vec![42u8; 4 * 4 * 4], RectPt::new(0.0, 0.0, 4.0, 4.0))
+    };
+    let mip1 = cache.resolve(&prim, 1).expect("resolve mip 1");
+    assert_eq!((mip1.width(), mip1.height()), (2, 2));
+    assert!(
+        cache.contains_key(&MipKey { asset_hash: seeded_hash, width: 4, height: 4, level: 1 }),
+        "MipCache must key by SceneRasterImage::content_hash() without re-hashing RGBA"
+    );
+
+    // Also verify lazy initialization populates `content_hash` on first resolve and hits in O(1).
+    let lazy_prim = make_raster_prim("lazy-mip", 4, 4, vec![99u8; 4 * 4 * 4], RectPt::new(0.0, 0.0, 4.0, 4.0));
+    assert_eq!(lazy_prim.content_hash.get(), None);
+    let _ = cache.resolve(&lazy_prim, 1).expect("first resolve");
+    let computed = lazy_prim.content_hash.get().expect("first resolve populates content_hash");
+    assert_eq!(computed, hash_raster_image(&lazy_prim));
+    assert!(cache.contains_key(&MipKey { asset_hash: computed, width: 4, height: 4, level: 1 }));
+}
+
+#[test]
+fn mipmap_checkerboard_downscales_to_uniform_mid_gray() {
+    // 64x64 1x1 black/white checkerboard downscaled 8x to 8x8.
+    let (w, h) = (64u32, 64u32);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let v = if (x + y) % 2 == 0 { 0u8 } else { 255u8 };
+            rgba.extend_from_slice(&[v, v, v, 255]);
+        }
+    }
+    assert_eq!(mip_level_for_transform(Affine::scale(0.125), w, h), 3);
+    assert_eq!(mip_level_for_transform(Affine::scale(0.5), w, h), 1);
+    assert_eq!(mip_level_for_transform(Affine::scale(0.51), w, h), 0);
+    assert_eq!(mip_level_for_transform(Affine::scale(f64::NAN), w, h), 0);
+    assert_eq!(mip_level_for_transform(Affine::scale(0.0), w, h), 0);
+    assert_eq!(mip_level_for_transform(Affine::scale(0.125), 1, 64), 0);
+    assert_eq!(mip_level_for_transform(Affine::scale(1e-6), 8192, 8192), 12);
+
+    let mut scene = ChartScene::new("mip-checker", "Checker", 8.0, 8.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::RasterImage(make_raster_prim("checker-64", w, h, rgba, RectPt::new(0.0, 0.0, 8.0, 8.0))));
+
+    let target = RenderTargetSpec { width_px: 8, height_px: 8, dpi: 72 };
+    let img = render_scene_with_options(&scene, target, RenderOptions { image_mips: true, ..RenderOptions::default() }).expect("mip render");
+    for &[r, g, b, a] in img.rgba.as_chunks::<4>().0 {
+        assert_eq!(a, 255);
+        assert!(r.abs_diff(128) <= 2 && g.abs_diff(128) <= 2 && b.abs_diff(128) <= 2, "expected uniform mid-gray (~128), got ({r}, {g}, {b}, {a})");
+    }
+}
+
+#[test]
+fn mipmap_odd_dimensions_and_transparency_halving_are_halo_free() {
+    // Odd 3x5 opaque red image halves to 2x3 -> 1x2 -> 1x1 cleanly.
+    let mut cache = MipCache::new();
+    let mut rgba_3x5 = Vec::with_capacity(3 * 5 * 4);
+    for _ in 0..(3 * 5) {
+        rgba_3x5.extend_from_slice(&[200, 40, 20, 255]);
+    }
+    let prim_3x5 = make_raster_prim("odd-3x5", 3, 5, rgba_3x5, RectPt::new(0.0, 0.0, 3.0, 5.0));
+    let mip1 = cache.resolve(&prim_3x5, 1).expect("3x5 level 1");
+    assert_eq!((mip1.width(), mip1.height()), (2, 3));
+    let mip2 = cache.resolve(&prim_3x5, 2).expect("3x5 level 2");
+    assert_eq!((mip2.width(), mip2.height()), (1, 2));
+    let mip3 = cache.resolve(&prim_3x5, 3).expect("3x5 level 3");
+    assert_eq!((mip3.width(), mip3.height()), (1, 1));
+    assert_eq!(mip3.data().first().map(|p| (p.r, p.g, p.b, p.a)), Some((200, 40, 20, 255)));
+
+    // 1x1 image stays 1x1 on halve_premul_pixmap without panicking.
+    let prim_1x1 = make_raster_prim("one-1x1", 1, 1, vec![10, 20, 30, 255], RectPt::new(0.0, 0.0, 1.0, 1.0));
+    let mip0_1x1 = cache.resolve(&prim_1x1, 0).expect("1x1 level 0");
+    let halved_1x1 = halve_premul_pixmap(&mip0_1x1).expect("1x1 halve");
+    assert_eq!((halved_1x1.width(), halved_1x1.height()), (1, 1));
+    assert_eq!(halved_1x1.data().first().map(|p| (p.r, p.g, p.b, p.a)), Some((10, 20, 30, 255)));
+
+    // 2x2: left column opaque pure red (255, 0, 0, 255), right column transparent white (255, 255, 255, 0).
+    // Premultiplying at level 0 zeroes transparent white RGB, so halving produces (128, 0, 0, 128) —
+    // pure red at 50% alpha with zero white/green/blue halo!
+    let rgba_halo = vec![
+        255, 0, 0, 255, 255, 255, 255, 0, // row 0
+        255, 0, 0, 255, 255, 255, 255, 0, // row 1
+    ];
+    let prim_halo = make_raster_prim("halo-2x2", 2, 2, rgba_halo, RectPt::new(0.0, 0.0, 2.0, 2.0));
+    let mip_halo = cache.resolve(&prim_halo, 1).expect("halo level 1");
+    assert_eq!((mip_halo.width(), mip_halo.height()), (1, 1));
+    let px = mip_halo.data().first().copied().expect("single pixel");
+    assert_eq!(px.g, 0, "transparent white must not bleed green halo");
+    assert_eq!(px.b, 0, "transparent white must not bleed blue halo");
+    assert_eq!(px.r, px.a, "unpremultiplied red must remain 100% pure red");
+    assert_eq!(px.a, 128);
+}
+
+#[test]
+fn mip_cache_lru_eviction_and_hit_miss_pixel_identity() {
+    let mut cache = MipCache::new();
+    let rgba_a = [12u8, 34, 56, 255].repeat(16);
+    let prim_a = make_raster_prim("a", 4, 4, rgba_a, RectPt::new(0.0, 0.0, 4.0, 4.0));
+
+    // Miss then hit produce identical pixels.
+    let miss_pix = cache.resolve(&prim_a, 1).expect("miss resolve");
+    let hit_pix = cache.resolve(&prim_a, 1).expect("hit resolve");
+    assert_eq!(miss_pix.data(), hit_pix.data());
+
+    let key_a0 = MipKey { asset_hash: hash_raster_image(&prim_a), width: 4, height: 4, level: 0 };
+    assert!(cache.contains_key(&key_a0));
+
+    // Insert more than MAX_MIP_CACHE_ENTRIES distinct 2x2 images to trigger LRU eviction.
+    for i in 0..(MAX_MIP_CACHE_ENTRIES + 16) {
+        let b = (i & 0xFF) as u8;
+        let prim =
+            make_raster_prim(&format!("tiny-{i}"), 2, 2, [b, b.wrapping_add(1), b.wrapping_add(2), 255].repeat(4), RectPt::new(0.0, 0.0, 2.0, 2.0));
+        let _ = cache.resolve(&prim, 0).expect("tiny resolve");
+    }
+    assert!(cache.entry_count() <= MAX_MIP_CACHE_ENTRIES);
+    assert!(cache.total_bytes() <= MAX_MIP_CACHE_BYTES);
+    assert!(!cache.contains_key(&key_a0), "oldest LRU entry should have been evicted");
+
+    // Re-resolving evicted image after miss produces identical pixels to the original.
+    let re_miss = cache.resolve(&prim_a, 1).expect("re-resolve after eviction");
+    assert_eq!(miss_pix.data(), re_miss.data());
+}
+
+#[test]
+fn small_text_snapping_aligns_subpixel_y_preserves_pan_and_skips_rotated_or_large() {
+    // Unit checks on small_text_snap_delta_px.
+    let id = Affine::IDENTITY;
+    assert_eq!(small_text_snap_delta_px(10.3, 20.2, 8.0, 45.0, id), (0.0, 0.0), "rotated text must not snap");
+    assert_eq!(small_text_snap_delta_px(10.3, 20.2, 36.0, 0.0, id), (0.0, 0.0), "large 36pt text must not snap");
+    assert_eq!(small_text_snap_delta_px(10.3, 20.2, 8.0, 0.0, Affine::new([1.0, 0.1, 0.0, 1.0, 0.0, 0.0])), (0.0, 0.0), "sheared view must not snap");
+    assert_eq!(small_text_snap_delta_px(f64::NAN, 20.2, 8.0, 0.0, id), (0.0, 0.0), "non-finite coord must not snap");
+
+    // 8 pt horizontal label at y = 20.0 vs y = 20.2 produces identical pixels with snap_small_text: true.
+    let make_label_scene = |x_pt: f64, y_pt: f64| -> ChartScene {
+        let mut scene = ChartScene::new("snap-text", "SnapText", 120.0, 40.0, Some(Rgba8::WHITE));
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: RichText::plain("Dose 10 uM"),
+            anchor_pt: PointPt::new(x_pt, y_pt),
+            anchor: TextAnchor::Start,
+            font_size_pt: 8.0,
+            rotation_deg: 0.0,
+            color: Rgba8::BLACK,
+        }));
+        scene
+    };
+    let target = RenderTargetSpec { width_px: 120, height_px: 40, dpi: 72 };
+    let snap_opts = RenderOptions { snap_small_text: true, ..RenderOptions::default() };
+
+    let img_y0 = render_scene_with_options(&make_label_scene(10.0, 20.0), target, snap_opts).expect("snap y=20.0");
+    let img_y2 = render_scene_with_options(&make_label_scene(10.0, 20.2), target, snap_opts).expect("snap y=20.2");
+    assert_eq!(img_y0.rgba, img_y2.rgba, "8pt label at y=20.0 and y=20.2 must rasterize identically with snap_small_text");
+    assert!(img_y0.rgba.as_chunks::<4>().0.iter().any(|px| px[0] < 128), "label must actually draw ink");
+
+    // Whole-pixel pan invariance: viewport tx=0.0 vs tx=17.0 shifts pixels by exactly 17 px.
+    let pan_scene = make_label_scene(10.3, 20.2);
+    let vp_0 = render_viewport_words(&pan_scene, 140, 40, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], CanvasPreviewFilter::Normal).expect("vp tx=0");
+    let vp_17 = render_viewport_words(&pan_scene, 140, 40, [1.0, 0.0, 0.0, 1.0, 17.0, 0.0], CanvasPreviewFilter::Normal).expect("vp tx=17");
+    for y in 0..40usize {
+        for x in 0..(140 - 17) {
+            let idx0 = (y * 140 + x) * 4;
+            let idx17 = (y * 140 + (x + 17)) * 4;
+            assert_eq!(
+                vp_0.as_rgba_bytes().get(idx0..idx0 + 4),
+                vp_17.as_rgba_bytes().get(idx17..idx17 + 4),
+                "whole-pixel pan mismatch at ({x}, {y})"
+            );
+        }
+    }
+}
+
+#[test]
+fn precise_f32_pipeline_preserves_full_opacity_over_opaque_background() {
+    use super::{RenderOptions, render_scene_with_options};
+
+    let mut scene = ChartScene::new("precise-alpha", "PreciseAlpha", 64.0, 64.0, Some(Rgba8::WHITE));
+    // Translucent diagonal polygon over an opaque white canvas: every anti-aliased edge pixel
+    // must composite to exact alpha == 255 under `precise: true` (`f32_pipeline`).
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::polygon(&[PointPt::new(8.3, 10.7), PointPt::new(55.4, 18.2), PointPt::new(47.9, 54.6), PointPt::new(12.1, 46.3)]),
+        fill: Some(FillPaint::solid(Rgba8::rgba(25, 110, 210, 128))),
+        stroke: None,
+        clip: None,
+    });
+    let target = RenderTargetSpec { width_px: 64, height_px: 64, dpi: 72 };
+    let img = render_scene_with_options(&scene, target, RenderOptions { precise: true, ..RenderOptions::default() }).expect("precise render");
+    for (idx, px) in img.rgba.as_chunks::<4>().0.iter().enumerate() {
+        assert_eq!(px[3], 255, "pixel {idx} lost opacity under f32_pipeline: {px:?}");
+    }
+}
+
+#[test]
+fn supersample_eliminates_adjacent_shape_seam() {
+    use super::{RenderOptions, render_scene_with_options};
+
+    // Two adjacent opaque blue rectangles sharing a fractional edge at x = 20.3 over bright red.
+    // Under 2x hard-edged supersampling, the shared boundary must not bleed red background pixels.
+    let mut scene = ChartScene::new("ss-seam", "SupersampleSeam", 40.0, 20.0, Some(Rgba8::rgb(255, 0, 0)));
+    let blue = Some(FillPaint::solid(Rgba8::rgb(0, 0, 255)));
+    scene.primitives.push(ScenePrimitive::Path { path: Path2D::rect(RectPt::new(0.0, 0.0, 20.3, 20.0)), fill: blue, stroke: None, clip: None });
+    scene.primitives.push(ScenePrimitive::Path { path: Path2D::rect(RectPt::new(20.3, 0.0, 19.7, 20.0)), fill: blue, stroke: None, clip: None });
+
+    let target = RenderTargetSpec { width_px: 40, height_px: 20, dpi: 72 };
+    let ss = render_scene_with_options(&scene, target, RenderOptions { precise: true, supersample: true, ..RenderOptions::default() })
+        .expect("supersampled render");
+    for y in 2..18u32 {
+        let idx = ((y * 40 + 20) * 4) as usize;
+        let px = &ss.rgba[idx..idx + 4];
+        assert_eq!(px, &[0, 0, 255, 255], "row {y} bled red background across shared seam: {px:?}");
+    }
+}
+
+/// Darkness summed over one pixel column (`horizontal = false`) or row, as whole-pixel ink per line.
+fn supersampled_ink_profile(width_pt: f64, at_pt: f64, dpi: u16, horizontal: bool) -> Vec<f64> {
+    let mut scene = ChartScene::new("ss-line", "SupersampleLine", 40.0, 40.0, Some(Rgba8::WHITE));
+    let (a, b) =
+        if horizontal { (PointPt::new(0.0, at_pt), PointPt::new(40.0, at_pt)) } else { (PointPt::new(at_pt, 0.0), PointPt::new(at_pt, 40.0)) };
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(a, b),
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, width_pt)),
+        clip: None,
+    });
+    let px = 40 * u32::from(dpi) / 72;
+    let target = RenderTargetSpec { width_px: px, height_px: px, dpi };
+    let img = render_scene_with_options(&scene, target, RenderOptions { precise: true, supersample: true, ..RenderOptions::default() })
+        .expect("supersampled line");
+    let mid = px / 2;
+    (0..px)
+        .map(|i| {
+            let (x, y) = if horizontal { (mid, i) } else { (i, mid) };
+            1.0 - f64::from(img.rgba[((y * px + x) * 4) as usize]) / 255.0
+        })
+        .collect()
+}
+
+#[test]
+fn supersampled_straight_lines_cover_whole_output_pixels() {
+    // CB-2024: snapping to the doubled grid left axis lines half covering two output pixels.
+    for horizontal in [false, true] {
+        for at_pt in [10.0, 10.25, 10.5, 10.75, 20.1] {
+            for (width_pt, dpi, expected_px) in [(1.0, 72, 1.0), (0.75, 144, 2.0), (1.0, 216, 3.0)] {
+                let ink = supersampled_ink_profile(width_pt, at_pt, dpi, horizontal);
+                assert!(ink.iter().all(|&v| v < 0.01 || v > 0.99), "blurred {width_pt} pt line at {at_pt} pt, {dpi} dpi: {ink:?}");
+                assert!((ink.iter().sum::<f64>() - expected_px).abs() < 0.05, "line width at {at_pt} pt, {dpi} dpi: {ink:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn supersampled_thin_diagonal_lines_never_break_up() {
+    // CB-2026: the hard coverage threshold erased samples of strokes thinner than one sample.
+    let mut scene = ChartScene::new("ss-hair", "Hairline", 60.0, 60.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(0.0, 5.3), PointPt::new(60.0, 48.9)),
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 0.2)),
+        clip: None,
+    });
+    let target = RenderTargetSpec { width_px: 60, height_px: 60, dpi: 72 };
+    let img = render_scene_with_options(&scene, target, RenderOptions { precise: true, supersample: true, ..RenderOptions::default() })
+        .expect("hairline render");
+    for x in 1..59usize {
+        let ink: f64 = (0..60usize).map(|y| 1.0 - f64::from(img.rgba[(y * 60 + x) * 4]) / 255.0).sum();
+        assert!((0.15..0.6).contains(&ink), "hairline column {x} has uneven ink {ink}");
+    }
+}
+
+#[test]
+fn small_text_snaps_by_whole_pixels_across_zero() {
+    // CB-2025: `round()` sends 0.5 up but -0.5 down, so panning across zero moved text by two pixels.
+    let snapped_x = |tx: f64| tx + small_text_snap_delta_px(tx, 20.0, 8.0, 0.0, Affine::IDENTITY).0;
+    let snapped_y = |ty: f64| ty + small_text_snap_delta_px(10.0, ty, 8.0, 0.0, Affine::IDENTITY).1;
+    for start in [-3.5, -3.25, -2.75] {
+        for step in 0..6 {
+            let at = start + f64::from(step);
+            assert_eq!(snapped_x(at + 1.0) - snapped_x(at), 1.0, "x pan step from {at}");
+            assert_eq!(snapped_y(at + 1.0) - snapped_y(at), 1.0, "y pan step from {at}");
+        }
+    }
+}
+
+#[test]
+fn scene_renderer_reuses_buffers_and_matches_stateless_and_multithreaded() {
+    use curvebook_text::ExportTypography;
+
+    use super::{RenderOptions, SceneRenderer};
+
+    let mut scene = ChartScene::new("reuse", "Reuse", 120.0, 80.0, Some(Rgba8::WHITE));
+    for i in 0..40u32 {
+        let x = 6.0 + f64::from(i) * 2.6;
+        let y = 10.0 + ((f64::from(i) * 0.35).sin() * 25.0 + 30.0);
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::rect(RectPt::new(x, y, 5.5, 5.5)),
+            fill: Some(FillPaint::solid(Rgba8::rgba(20, 90, 200, 180))),
+            stroke: Some(StrokePaint::solid(Rgba8::BLACK, 0.75)),
+            clip: None,
+        });
+    }
+
+    let mut st = SceneRenderer::new();
+    let mut mt = SceneRenderer::with_threads(4);
+    let t1 = RenderTargetSpec { width_px: 120, height_px: 80, dpi: 72 };
+    let t2 = RenderTargetSpec { width_px: 240, height_px: 160, dpi: 144 };
+    let opts = RenderOptions::default();
+
+    let ref1 = render_scene(&scene, t1).expect("ref1");
+    let st1 = st.render_scene(&scene, t1, opts, ExportTypography::global_default(), None).expect("st1");
+    let mt1 = mt.render_scene(&scene, t1, opts, ExportTypography::global_default(), None).expect("mt1");
+    assert_eq!(st1.rgba, ref1.rgba, "single-threaded SceneRenderer must match stateless render");
+    assert_eq!(mt1.rgba, ref1.rgba, "multi-threaded SceneRenderer must be pixel-identical to single-threaded");
+
+    // Resize reuse check.
+    let ref2 = render_scene(&scene, t2).expect("ref2");
+    let st2 = st.render_scene(&scene, t2, opts, ExportTypography::global_default(), None).expect("st2");
+    let mt2 = mt.render_scene(&scene, t2, opts, ExportTypography::global_default(), None).expect("mt2");
+    assert_eq!(st2.rgba, ref2.rgba, "resized SceneRenderer must match stateless render");
+    assert_eq!(mt2.rgba, ref2.rgba, "resized multi-threaded SceneRenderer must match stateless render");
+
+    // Viewport reuse check.
+    let vp_ref = render_viewport_words(&scene, 100, 70, [2.0, 0.0, 0.0, 2.0, -20.0, -10.0], CanvasPreviewFilter::Normal).expect("vp_ref");
+    let vp_st = st.render_viewport_words(&scene, 100, 70, [2.0, 0.0, 0.0, 2.0, -20.0, -10.0], CanvasPreviewFilter::Normal).expect("vp_st");
+    assert_eq!(vp_st.pixels, vp_ref.pixels);
+}
+
+#[test]
+fn recommended_render_threads_caps_and_avoids_single_core_spin() {
+    use super::recommended_render_threads;
+
+    assert_eq!(recommended_render_threads(0), 0);
+    assert_eq!(recommended_render_threads(1), 0);
+    assert_eq!(recommended_render_threads(2), 1);
+    assert_eq!(recommended_render_threads(4), 3);
+    assert_eq!(recommended_render_threads(9), 8);
+    assert_eq!(recommended_render_threads(24), 8);
+}
+
+#[test]
+fn vello_point_finite_and_curve_bound_guards() {
+    use super::vello_backend::{MAX_CURVE_COORD_PX, PointPx, point_within_curve_bound};
+    use vello_cpu::kurbo::Point;
+
+    assert!(PointPx::new(0.0, -42.5).is_finite());
+    assert!(!PointPx::new(f64::NAN, 1.0).is_finite());
+    assert!(!PointPx::new(1.0, f64::INFINITY).is_finite());
+    assert!(!PointPx::new(f64::NEG_INFINITY, 0.0).is_finite());
+
+    assert!(point_within_curve_bound(Point::new(0.0, 0.0)));
+    assert!(point_within_curve_bound(Point::new(MAX_CURVE_COORD_PX, -MAX_CURVE_COORD_PX)));
+    assert!(!point_within_curve_bound(Point::new(MAX_CURVE_COORD_PX + 1.0, 0.0)));
+    assert!(!point_within_curve_bound(Point::new(0.0, -(MAX_CURVE_COORD_PX + 1.0))));
+    assert!(!point_within_curve_bound(Point::new(f64::NAN, 0.0)));
+}
+
+#[test]
+fn thin_sigmoidal_cubic_stroke_has_zero_column_dropouts() {
+    let mut scene = ChartScene::new("thin-sigmoid", "Thin Sigmoid", 200.0, 100.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D {
+            commands: vec![
+                PathCmd::MoveTo(PointPt::new(10.0, 85.0)),
+                PathCmd::CubicTo { c1: PointPt::new(85.0, 85.0), c2: PointPt::new(115.0, 15.0), to: PointPt::new(190.0, 15.0) },
+            ],
+        },
+        fill: None,
+        stroke: Some(StrokePaint { color: Rgba8::BLACK, width_pt: 0.5, dash: LineDashStyle::Solid, cap: LineCap::Round, join: LineJoin::Round }),
+        clip: None,
+    });
+    let target = RenderTargetSpec { width_px: 200, height_px: 100, dpi: 72 };
+    let img = render_scene(&scene, target).expect("thin sigmoid render");
+
+    let mut missing_cols = Vec::new();
+    for x in 12..188u32 {
+        let has_ink = (0..100u32).any(|y| {
+            let idx = ((y * img.width_px + x) * 4) as usize;
+            img.rgba.get(idx).copied().unwrap_or(255) < 255
+        });
+        if !has_ink {
+            missing_cols.push(x);
+        }
+    }
+    assert!(missing_cols.is_empty(), "0.5 px curved sigmoidal stroke had dropout gaps at x-columns: {missing_cols:?}");
+}
+
+#[test]
+fn render_raster_image_with_bounds_rejects_extreme_and_subnormal_bounds_without_painting() {
+    use curvebook_chart::SceneRasterImage;
+    use curvebook_doc::{CropInsetsPt, ImageMimeKind};
+
+    let solid_red = [220u8, 20, 20, 255].repeat(4);
+    let clip = super::ClipRectPx { min_x: 0.0, min_y: 0.0, max_x: 20.0, max_y: 20.0 };
+    let bad_bounds = [
+        RectPt { x: 1e308, y: 1e308, width: 1e308, height: 1e308 },
+        RectPt { x: 5.0, y: 5.0, width: 1e-320, height: 10.0 },
+        RectPt { x: 5.0, y: 5.0, width: 10.0, height: 1e-320 },
+        RectPt { x: f64::NAN, y: 0.0, width: 10.0, height: 10.0 },
+    ];
+    for bounds in bad_bounds {
+        let mut dst = super::RasterImage { width_px: 20, height_px: 20, dpi: 72, rgba: vec![255; 20 * 20 * 4] };
+        let prim = SceneRasterImage {
+            asset_id: String::from("bad-bounds"),
+            media_type: ImageMimeKind::Png,
+            pixel_size: (2, 2),
+            rgba: solid_red.clone().into(),
+            bounds_pt: bounds,
+            crop: CropInsetsPt::default(),
+            rotation_deg: 15.0,
+            clip: None,
+            content_hash: Default::default(),
+        };
+        super::image::render_raster_image_with_bounds(&mut dst, &prim, bounds, 1.0, 1.0, clip);
+        assert!(dst.rgba.as_chunks::<4>().0.iter().all(|px| *px == [255, 255, 255, 255]), "degenerate bounds {bounds:?} must not paint pixels");
+    }
+}
+
+#[test]
+fn opaque_circle_batch_preserves_z_order_borders_and_larger_colocated_circles() {
+    let fill = Some(FillPaint::solid(Rgba8::rgb(220, 30, 30)));
+    let stroke = Some(StrokePaint::solid(Rgba8::BLACK, 2.0));
+
+    // 1. Overlapping circles (r = 12 px > stamped limit): circle 2's black border inside
+    //    circle 1's red interior must remain visible rather than erased by a 2-pass union.
+    let mut overlap = ChartScene::new("overlap-circles", "Overlap Circles", 80.0, 60.0, Some(Rgba8::WHITE));
+    overlap.primitives.push(ScenePrimitive::Path { path: cubic_circle_path(30.0, 30.0, 12.0, true), fill, stroke, clip: None });
+    overlap.primitives.push(ScenePrimitive::Path { path: cubic_circle_path(40.0, 30.0, 12.0, true), fill, stroke, clip: None });
+    let img = render_scene(&overlap, RenderTargetSpec { width_px: 80, height_px: 60, dpi: 72 }).expect("overlap render");
+    // Pixel (28, 30) is on circle 2's left stroke (distance 12 from x=40) inside circle 1's interior (distance 2 from x=30).
+    let border_idx = (30 * 80 + 28) * 4;
+    let border_px = &img.rgba[border_idx..border_idx + 4];
+    assert!(
+        border_px[0] < 80 && border_px[1] < 80 && border_px[2] < 80,
+        "overlapping second circle's black border must not be erased by first circle's fill; got {border_px:?}"
+    );
+
+    // 2. Co-located small (r = 2 px) then larger (r = 4.5 px) circles at the same center:
+    //    quantized dedup must include radius/width so the larger circle is not dropped.
+    let mut coloc = ChartScene::new("coloc-circles", "Colocated Circles", 40.0, 40.0, Some(Rgba8::WHITE));
+    coloc.primitives.push(ScenePrimitive::Path { path: cubic_circle_path(20.0, 20.0, 2.0, true), fill, stroke, clip: None });
+    coloc.primitives.push(ScenePrimitive::Path { path: cubic_circle_path(20.0, 20.0, 4.5, true), fill, stroke, clip: None });
+    let coloc_img = render_scene(&coloc, RenderTargetSpec { width_px: 40, height_px: 40, dpi: 72 }).expect("coloc render");
+    // Pixel (24, 20) is at distance 4 from center: outside r=2+1=3, inside r=4.5+1=5.5.
+    let ring_idx = (20 * 40 + 24) * 4;
+    let ring_px = &coloc_img.rgba[ring_idx..ring_idx + 4];
+    assert_ne!(ring_px, &[255, 255, 255, 255], "larger co-located circle must not be dropped by dedup");
+}
+
+#[test]
+fn render_viewport_words_and_scene_words_match_raster_image_pixels() {
+    let mut scene = ChartScene::new("words-parity", "WordsParity", 120.0, 90.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(15.0, 12.0, 70.0, 50.0)),
+        fill: Some(FillPaint::solid(Rgba8::rgb(35, 115, 200))),
+        stroke: Some(StrokePaint::solid(Rgba8::rgb(200, 40, 60), 2.0)),
+        clip: None,
+    });
+    let target = RenderTargetSpec { width_px: 120, height_px: 90, dpi: 96 };
+    let full_img = render_scene(&scene, target).expect("scene image");
+    let full_words = super::render_scene_words(&scene, target, CanvasPreviewFilter::Normal).expect("scene words");
+    assert_eq!(full_words.as_rgba_bytes(), full_img.rgba.as_slice(), "render_scene_words must match render_scene");
+    let affine = [f64::from(target.width_px) / scene.width_pt, 0.0, 0.0, f64::from(target.height_px) / scene.height_pt, 0.0, 0.0];
+    for filter in [CanvasPreviewFilter::Normal, CanvasPreviewFilter::GrayscalePrint, CanvasPreviewFilter::Deuteranopia] {
+        let mut expected = full_img.clone();
+        if filter != CanvasPreviewFilter::Normal {
+            super::apply_canvas_preview_filter(&mut expected, filter);
+        }
+        let vp_words = render_viewport_words(&scene, target.width_px, target.height_px, affine, filter).expect("viewport words");
+        assert_eq!(vp_words.width_px, expected.width_px);
+        assert_eq!(vp_words.height_px, expected.height_px);
+        assert_eq!(vp_words.as_rgba_bytes(), expected.rgba.as_slice(), "filter {filter:?} viewport words must match filtered RasterImage");
+    }
+}
+
+#[test]
+fn default_export_render_uses_mipmaps_and_from_scene_strict_computes_effective_dpi() {
+    // CB-1784: Default render_scene (export path) must enable mipmaps so a 64x64 checkerboard
+    // shrunk to 8x8 averages smoothly to mid-gray instead of aliasing to pure black or white.
+    assert!(RenderOptions::default().image_mips);
+    let (w, h) = (64u32, 64u32);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let v = if (x + y) % 2 == 0 { 0u8 } else { 255u8 };
+            rgba.extend_from_slice(&[v, v, v, 255]);
+        }
+    }
+    let mut scene = ChartScene::new("export-mip", "ExportMip", 8.0, 8.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::RasterImage(make_raster_prim("checker", w, h, rgba, RectPt::new(0.0, 0.0, 8.0, 8.0))));
+    let img = render_scene(&scene, RenderTargetSpec { width_px: 8, height_px: 8, dpi: 72 }).expect("default export render");
+    for &[r, g, b, a] in img.rgba.as_chunks::<4>().0 {
+        assert_eq!(a, 255);
+        assert!(r.abs_diff(128) <= 2 && g.abs_diff(128) <= 2 && b.abs_diff(128) <= 2, "expected smooth mip gray (~128), got ({r},{g},{b},{a})");
+    }
+
+    // CB-1788 / CB-1779: 3.5-inch (252 pt) figure exported with width_px=2400 and dpi=None
+    // must report effective physical DPI = round(2400 / 3.5) = 686 (not 300).
+    let fig = ChartScene::new("fig-dpi", "FigDpi", 252.0, 180.0, None);
+    let spec = RenderTargetSpec::from_scene_strict(&fig, Some(2400), None, None, 300).expect("strict target");
+    assert_eq!(spec.width_px, 2400);
+    assert_eq!(spec.dpi, 686);
+    let explicit = RenderTargetSpec::from_scene_strict(&fig, Some(2400), None, Some(300), 300).expect("explicit dpi");
+    assert_eq!(explicit.dpi, 300);
 }

@@ -329,18 +329,27 @@ fn headless_pre_auth_slot_cap_rejects_inline_token_mutation_and_quit_before_disp
 
 #[test]
 fn headless_authenticated_send_respects_deadline_when_queue_saturated() -> Result<(), Box<dyn std::error::Error>> {
+    use super::auth_protocol::ControlConnAuthState;
     use super::server::{HeadlessClientRequest, send_headless_request_authenticated_with_deadline};
 
     let (req_tx, req_rx) = mpsc::sync_channel::<HeadlessClientRequest>(1);
     let shutdown = AtomicBool::new(false);
     let (tx0, _rx0) = mpsc::channel();
-    req_tx.try_send(HeadlessClientRequest { line: String::from("{}"), conn_authenticated: true, reply_tx: tx0 })?;
+    req_tx.try_send(HeadlessClientRequest {
+        line: String::from("{}"),
+        auth_state: ControlConnAuthState { authenticated: true, pending_challenge: None },
+        reply_tx: tx0,
+    })?;
 
     let (tx1, _rx1) = mpsc::channel();
     let start = Instant::now();
     let sent = send_headless_request_authenticated_with_deadline(
         &req_tx,
-        HeadlessClientRequest { line: String::from("{\"id\":1}"), conn_authenticated: true, reply_tx: tx1 },
+        HeadlessClientRequest {
+            line: String::from("{\"id\":1}"),
+            auth_state: ControlConnAuthState { authenticated: true, pending_challenge: None },
+            reply_tx: tx1,
+        },
         &shutdown,
         Duration::from_millis(60),
     );
@@ -357,12 +366,156 @@ fn headless_authenticated_send_respects_deadline_when_queue_saturated() -> Resul
     let (tx2, _rx2) = mpsc::channel();
     let delivered = send_headless_request_authenticated_with_deadline(
         &req_tx,
-        HeadlessClientRequest { line: String::from("{\"id\":2}"), conn_authenticated: true, reply_tx: tx2 },
+        HeadlessClientRequest {
+            line: String::from("{\"id\":2}"),
+            auth_state: ControlConnAuthState { authenticated: true, pending_challenge: None },
+            reply_tx: tx2,
+        },
         &shutdown,
         Duration::from_millis(300),
     );
     assert!(delivered, "draining one queue slot before send deadline must allow delivery");
     let received = drainer.join().map_err(|_| "drainer panicked")?;
     assert_eq!(received.as_deref(), Some("{\"id\":2}"));
+    Ok(())
+}
+
+#[test]
+fn headless_control_mutual_challenge_response_and_single_use_replay_rejection() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_platform::{decode_hex_32, encode_hex_32};
+
+    let listener = match bind_control_tcp_listener(SocketAddr::from(([127, 0, 0, 1], 0))) {
+        Err(err) if err.kind() == ErrorKind::PermissionDenied => return Ok(()),
+        other => other?,
+    };
+    let addr = listener.local_addr()?;
+    match TcpStream::connect_timeout(&addr, Duration::from_millis(250)) {
+        Ok(probe) => {
+            drop(probe);
+            let _ = listener.accept();
+        }
+        Err(err) if matches!(err.kind(), ErrorKind::PermissionDenied | ErrorKind::TimedOut) => return Ok(()),
+        Err(err) => return Err(Box::new(err)),
+    }
+
+    let auth = ControlAuth::from_token("headless-mutual-challenge-secret")?;
+    let server_auth = auth.clone();
+    let server = std::thread::spawn(move || -> io::Result<()> {
+        let mut app = UiApp::new();
+        serve_control_listener_with_handler(&mut app, &listener, &server_auth, |_app, req| {
+            let action = if req.method == "app.quit" { ControlLoopAction::Quit } else { ControlLoopAction::Continue };
+            (ControlResponse::ok(req.id, json!({ "method": req.method })), action)
+        })
+    });
+
+    // 1. Failed auth_response clears the single-use challenge so retrying with the real proof is still rejected.
+    let (mut r_fail, mut w_fail) = connect_headless_rw(addr)?;
+    let cnonce1 = ControlAuth::generate_nonce()?;
+    let ch1 = send_headless_json(
+        &mut w_fail,
+        &mut r_fail,
+        &json!({
+            "id": "c-1",
+            "method": "auth_challenge",
+            "params": { "client_nonce": encode_hex_32(&cnonce1) }
+        }),
+    )?;
+    assert_eq!(ch1["ok"], json!(true));
+    let snonce1 = decode_hex_32(ch1["result"]["server_nonce"].as_str().ok_or("missing server_nonce")?).ok_or("bad snonce")?;
+    let sproof1 = decode_hex_32(ch1["result"]["server_proof"].as_str().ok_or("missing server_proof")?).ok_or("bad sproof")?;
+    assert!(auth.verify_server_proof(&cnonce1, &snonce1, &sproof1));
+
+    let bad_resp = send_headless_json(
+        &mut w_fail,
+        &mut r_fail,
+        &json!({
+            "id": "c-2",
+            "method": "auth_response",
+            "params": { "client_proof": encode_hex_32(&[0x11_u8; 32]) }
+        }),
+    )?;
+    assert_eq!(bad_resp["ok"], json!(false));
+    assert_eq!(bad_resp.pointer("/error_detail/code"), Some(&json!("unauthorized")));
+
+    // Now send the REAL client_proof for ch1: must be rejected because ch1 was cleared on failure!
+    let real_proof1 = encode_hex_32(&auth.client_proof(&cnonce1, &snonce1));
+    let replay_after_fail = send_headless_json(
+        &mut w_fail,
+        &mut r_fail,
+        &json!({
+            "id": "c-3",
+            "method": "auth_response",
+            "params": { "client_proof": real_proof1 }
+        }),
+    )?;
+    assert_eq!(replay_after_fail["ok"], json!(false));
+    assert!(replay_after_fail["error"].as_str().is_some_and(|e| e.contains("missing or already-used auth_challenge")));
+    drop((r_fail, w_fail));
+
+    // 2. Valid mutual handshake succeeds, authenticates subsequent commands, and rejects replay of auth_response.
+    let (mut r_ok, mut w_ok) = connect_headless_rw(addr)?;
+    let cnonce2 = ControlAuth::generate_nonce()?;
+    let ch2 = send_headless_json(
+        &mut w_ok,
+        &mut r_ok,
+        &json!({
+            "id": "mcp-auth-1",
+            "method": "auth_challenge",
+            "params": { "client_nonce": encode_hex_32(&cnonce2) }
+        }),
+    )?;
+    assert_eq!(ch2["ok"], json!(true));
+    let snonce2 = decode_hex_32(ch2["result"]["server_nonce"].as_str().ok_or("missing server_nonce")?).ok_or("bad snonce")?;
+    let sproof2 = decode_hex_32(ch2["result"]["server_proof"].as_str().ok_or("missing server_proof")?).ok_or("bad sproof")?;
+    assert!(auth.verify_server_proof(&cnonce2, &snonce2, &sproof2));
+
+    let cproof2 = encode_hex_32(&auth.client_proof(&cnonce2, &snonce2));
+    let authed = send_headless_json(
+        &mut w_ok,
+        &mut r_ok,
+        &json!({
+            "id": "mcp-auth-2",
+            "method": "auth_response",
+            "params": { "client_proof": cproof2 }
+        }),
+    )?;
+    assert_eq!(authed["ok"], json!(true));
+    assert_eq!(authed["result"]["authenticated"], json!(true));
+
+    let ping = send_headless_json(&mut w_ok, &mut r_ok, &json!({ "id": "p-1", "method": "ping" }))?;
+    assert_eq!(ping["ok"], json!(true));
+    assert_eq!(ping["result"]["method"], json!("ping"));
+
+    // Replay of auth_response after success must be rejected (and clears connection auth).
+    let replay_after_ok = send_headless_json(
+        &mut w_ok,
+        &mut r_ok,
+        &json!({
+            "id": "replay-1",
+            "method": "auth_response",
+            "params": { "client_proof": cproof2 }
+        }),
+    )?;
+    assert_eq!(replay_after_ok["ok"], json!(false));
+    assert!(replay_after_ok["error"].as_str().is_some_and(|e| e.contains("missing or already-used auth_challenge")));
+    drop((r_ok, w_ok));
+
+    // 3. Legacy raw `auth` remains accepted for backward compatibility and can shut down server.
+    let (mut r_leg, mut w_leg) = connect_headless_rw(addr)?;
+    let leg = send_headless_json(
+        &mut w_leg,
+        &mut r_leg,
+        &json!({
+            "id": "leg-1",
+            "method": "auth",
+            "params": { "token": auth.as_str() }
+        }),
+    )?;
+    assert_eq!(leg["ok"], json!(true));
+    let quit = send_headless_json(&mut w_leg, &mut r_leg, &json!({ "id": "q-1", "method": "app.quit" }))?;
+    assert_eq!(quit["ok"], json!(true));
+    drop((r_leg, w_leg));
+
+    server.join().map_err(|_| "headless server panicked")??;
     Ok(())
 }

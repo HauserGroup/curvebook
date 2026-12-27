@@ -4,9 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use curvebook_doc::{
-    AnalysisKind, CropInsetsPt, DataSheet, GraphSheet, GraphSpec, ImageMimeKind, LognormalRowTestMode, MAX_VOLCANO_AUTO_LABELS,
-    MAX_VOLCANO_PINNED_LABELS, ProjectDocument, ResultCell, ResultSheet, ResultTab, ResultTabKind, TableArchetype, VolcanoLabelMode,
-    VolcanoLabelRank, VolcanoNsRenderMode,
+    AnalysisKind, CropInsetsPt, DataSheet, GraphSheet, ImageMimeKind, LognormalRowTestMode, MAX_VOLCANO_AUTO_LABELS, MAX_VOLCANO_PINNED_LABELS,
+    ProjectDocument, ResultCell, ResultSheet, ResultTab, ResultTabKind, TableArchetype, VolcanoLabelMode, VolcanoLabelRank, VolcanoNsRenderMode,
 };
 use curvebook_math::dist::norm_two_sided_isf;
 use curvebook_math::sum::sample_sd;
@@ -18,7 +17,7 @@ use curvebook_text::RichText;
 use super::super::multivariate::cell_token;
 use super::scatter_common::{
     DiagScatterStyle, apply_default_axis_titles, diag_circle_marker, diag_points_xy_extents, emit_diag_scatter_points, emit_empty_diagnostic,
-    emit_horizontal_ref_line, emit_vertical_ref_line, layout_diag_xy_frame,
+    emit_horizontal_ref_line, emit_vertical_ref_line, format_diag_compact_value, layout_diag_xy_frame, proportional_axis_pad,
 };
 use super::{
     DiagPoint, active_xy_pairs_with_sources, find_header_col, find_matching_result_checked, find_matching_result_where,
@@ -216,7 +215,12 @@ fn emit_volcano_legend_or_counts(
             &entries,
             doc,
             info_id,
-            LegendPlacement { outside_right: true, marker_sizing: MarkerSizingMode::from_profile(style.profile), ..Default::default() },
+            LegendPlacement {
+                outside_right: true,
+                marker_sizing: MarkerSizingMode::from_profile(style.profile),
+                style: Some(style),
+                ..Default::default()
+            },
             scene,
             typography,
         );
@@ -257,7 +261,7 @@ pub(in crate::multivariate_layout) fn compile_volcano(
     let volc = &graph.spec.volcano;
     let has_user_x_thresholds = !graph.spec.x_axis.thresholds.is_empty();
     let has_user_y_thresholds = !graph.spec.y_axis.thresholds.is_empty();
-    let (fc_cuts_opt, default_p_thresh) = volcano_thresholds(&graph.spec, is_difference_units);
+    let (fc_cuts_opt, default_p_thresh) = super::volcano_thresholds(&graph.spec, is_difference_units);
     let p_thresh = if let Some(p) = volc.p_threshold.filter(|p| p.is_finite() && *p > 0.0 && *p < 1.0) {
         -p.log10()
     } else if has_user_y_thresholds {
@@ -271,15 +275,13 @@ pub(in crate::multivariate_layout) fn compile_volcano(
     let (x_min, x_max) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.diag.x), b.max(p.diag.x)));
     let (y_min, y_max) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.diag.y), b.max(p.diag.y)));
     let raw_x_abs = x_min.abs().max(x_max.abs());
-    let x_abs = match fc_cuts_opt {
-        Some((fc_neg, fc_pos)) => raw_x_abs.max(fc_neg.abs()).max(fc_pos.abs()).max(1.0) * 1.1,
-        None => {
-            if raw_x_abs > 1e-12 {
-                raw_x_abs * 1.1
-            } else {
-                1.0
-            }
-        }
+    let x_abs = if let Some((fc_neg, fc_pos)) = fc_cuts_opt {
+        let base = raw_x_abs.max(fc_neg.abs()).max(fc_pos.abs());
+        if base > 0.0 { base * 1.1 } else { 1.1 }
+    } else if raw_x_abs > 0.0 {
+        raw_x_abs * 1.1
+    } else {
+        1.0
     };
 
     let default_x_title = if is_difference_units { "Difference (A - B)" } else { "log2 Fold Change" };
@@ -364,14 +366,14 @@ pub(in crate::multivariate_layout) fn compile_volcano(
     let crosshair_stroke = solid_stroke(Rgba8::rgb(110, 118, 128), 1.0, LineDashStyle::Dashed);
     if let Some((fc_neg, fc_pos)) = fc_cuts_opt {
         for xv in [fc_neg, fc_pos] {
-            emit_vertical_ref_line(scene, &x_axis, xv, crosshair_stroke);
+            emit_vertical_ref_line(scene, &x_axis, &y_axis, xv, crosshair_stroke);
         }
     } else if !has_user_x_thresholds {
-        emit_vertical_ref_line(scene, &x_axis, 0.0, crosshair_stroke);
+        emit_vertical_ref_line(scene, &x_axis, &y_axis, 0.0, crosshair_stroke);
     }
-    emit_horizontal_ref_line(scene, &y_axis, p_thresh, crosshair_stroke);
+    emit_horizontal_ref_line(scene, &x_axis, &y_axis, p_thresh, crosshair_stroke);
     if let Some(ceil_y) = y_ceil {
-        emit_horizontal_ref_line(scene, &y_axis, ceil_y, solid_stroke(Rgba8::rgba(120, 128, 140, 165), 0.75, LineDashStyle::Dotted));
+        emit_horizontal_ref_line(scene, &x_axis, &y_axis, ceil_y, solid_stroke(Rgba8::rgba(120, 128, 140, 165), 0.75, LineDashStyle::Dotted));
     }
 
     for &idx in &vector_indices {
@@ -489,11 +491,12 @@ fn rasterize_volcano_ns_cloud(coords: &[(f64, f64)], plot_rect: RectPt, color: R
         asset_id: String::from("volcano-ns-cloud"),
         media_type: ImageMimeKind::Png,
         pixel_size: (px_w, px_h),
-        rgba,
+        rgba: curvebook_doc::SharedVec::from_vec(rgba),
         bounds_pt: plot_rect,
         crop: CropInsetsPt::default(),
         rotation_deg: 0.0,
         clip: Some(plot_rect),
+        content_hash: Default::default(),
     }))
 }
 
@@ -639,7 +642,8 @@ fn emit_volcano_labels(
         labels.push(lbl.clone());
     }
 
-    let placements = place_repelled_labels(plot_rect, &repel_inputs, &obstacles, LabelRepelConfig::default());
+    let repel_cfg = LabelRepelConfig { padding_pt: style.spacing_xs_pt, leader_min_dist_pt: style.spacing_md_pt, ..LabelRepelConfig::default() };
+    let placements = place_repelled_labels(plot_rect, &repel_inputs, &obstacles, repel_cfg);
     let leader_stroke = solid_stroke(Rgba8::rgba(95, 104, 118, 175), style.leader_pt, LineDashStyle::Solid);
     for ((inp, pl), lbl) in repel_inputs.iter().zip(placements.iter()).zip(labels) {
         if let Some(end_pt) = pl.leader_end_pt {
@@ -667,24 +671,18 @@ fn is_log2_fold_change_header(header: &str) -> bool {
     l.contains("log2") || l.contains("logfc") || l.contains("log fc") || (l.contains("log") && l.contains("fold"))
 }
 
-fn volcano_thresholds(spec: &GraphSpec, is_difference_units: bool) -> (Option<(f64, f64)>, f64) {
-    let volc = &spec.volcano;
-    let cuts = match (volc.fc_lower, volc.fc_upper) {
-        (Some(lo), Some(hi)) => Some((lo, hi)),
-        (Some(lo), None) => Some((-lo.abs(), lo.abs())),
-        (None, Some(hi)) => Some((-hi.abs(), hi.abs())),
-        (None, None) => {
-            let mut fc_cuts: Vec<f64> = spec.x_axis.thresholds.iter().map(|t| t.value).filter(|v| v.is_finite()).collect();
-            fc_cuts.sort_by(f64::total_cmp);
-            match fc_cuts.as_slice() {
-                [neg, pos, ..] => Some((*neg, *pos)),
-                [one] => Some((-one.abs(), one.abs())),
-                [] => (!is_difference_units).then_some((-1.0, 1.0)),
-            }
-        }
-    };
-    let p_cut = spec.y_axis.thresholds.first().map_or_else(|| -(0.05_f64.log10()), |t| t.value);
-    (cuts, p_cut)
+pub(super) fn volcano_is_difference_units(graph: &GraphSheet, doc: &ProjectDocument) -> bool {
+    let extracted = extract_volcano_points(graph, doc, &mut Vec::new());
+    if !extracted.points.is_empty() {
+        return extracted.is_difference_units;
+    }
+    if let Some(res) = doc.result_sheet(&graph.spec.primary_source_sheet_id)
+        && let AnalysisKind::MultipleRowTTests(mr) = &res.analysis.kind
+    {
+        return mr.lognormal_mode == LognormalRowTestMode::None;
+    }
+    let low = graph.spec.x_axis.title.to_ascii_lowercase();
+    low.contains("difference") && !low.contains("log2")
 }
 
 fn build_row_title_map(ds_opt: Option<&DataSheet>) -> HashMap<&str, usize> {
@@ -1011,8 +1009,8 @@ pub(in crate::multivariate_layout) fn compile_bland_altman(
     let y_min = raw_y_min.min(loa_lo);
     let y_max = raw_y_max.max(loa_hi);
 
-    let x_pad = (x_max - x_min).max(1.0) * 0.1;
-    let y_pad = (y_max - y_min).max(1.0) * 0.14;
+    let x_pad = proportional_axis_pad(&graph.spec, x_min, x_max, 0.1);
+    let y_pad = proportional_axis_pad(&graph.spec, y_min, y_max, 0.14);
     let frame_graph = apply_default_axis_titles(
         graph,
         "Average of Methods",
@@ -1045,12 +1043,12 @@ pub(in crate::multivariate_layout) fn compile_bland_altman(
 
     let style = crate::resolve_figure_style(doc, &graph.spec);
     let ref_specs = [
-        (bias, solid_stroke(Rgba8::rgb(0, 114, 178), 1.4, LineDashStyle::Solid), format!("Bias: {bias:.2}")),
+        (bias, solid_stroke(Rgba8::rgb(0, 114, 178), 1.4, LineDashStyle::Solid), format!("Bias: {}", format_diag_compact_value(bias))),
         (loa_hi, solid_stroke(Rgba8::rgb(213, 94, 0), 1.2, LineDashStyle::Dashed), loa_hi_label),
         (loa_lo, solid_stroke(Rgba8::rgb(213, 94, 0), 1.2, LineDashStyle::Dashed), loa_lo_label),
     ];
     for (val, stroke, label) in ref_specs {
-        if let Some(yp) = emit_horizontal_ref_line(scene, &y_axis, val, stroke) {
+        if let Some(yp) = emit_horizontal_ref_line(scene, &x_axis, &y_axis, val, stroke) {
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: RichText::plain(label),
                 anchor_pt: PointPt::new(r.right() - 4.0, (yp - 3.5).max(r.y + 8.0)),
@@ -1106,23 +1104,22 @@ fn format_bland_altman_loa_labels(
     z_expected: f64,
     force_nonparametric: bool,
 ) -> (String, String) {
+    let (hi_s, lo_s) = (format_diag_compact_value(loa_hi), format_diag_compact_value(loa_lo));
     if !force_nonparametric {
-        if let Some(sd) = sd_bias_opt.filter(|s| s.is_finite() && *s > 1e-12) {
-            let k_hi = (loa_hi - bias) / sd;
-            let k_lo = (bias - loa_lo) / sd;
+        if let Some(sd) = sd_bias_opt.filter(|s| s.is_finite() && *s > 0.0) {
+            let (k_hi, k_lo) = ((loa_hi - bias) / sd, (bias - loa_lo) / sd);
             if k_hi.is_finite() && k_lo.is_finite() && k_hi > 0.0 && k_lo > 0.0 && (k_hi - k_lo).abs() <= 1e-2 {
                 let k = 0.5 * (k_hi + k_lo);
-                return (format!("+{k:.2} SD: {loa_hi:.2}"), format!("-{k:.2} SD: {loa_lo:.2}"));
+                return (format!("+{k:.2} SD: {hi_s}"), format!("-{k:.2} SD: {lo_s}"));
             }
         } else {
-            let d_hi = loa_hi - bias;
-            let d_lo = bias - loa_lo;
-            if d_hi.is_finite() && d_lo.is_finite() && d_hi > 0.0 && d_lo > 0.0 && (d_hi - d_lo).abs() <= 1e-6 * bias.abs().max(d_hi).max(1.0) {
-                return (format!("+{z_expected:.2} SD: {loa_hi:.2}"), format!("-{z_expected:.2} SD: {loa_lo:.2}"));
+            let (d_hi, d_lo) = (loa_hi - bias, bias - loa_lo);
+            if d_hi.is_finite() && d_lo.is_finite() && d_hi > 0.0 && d_lo > 0.0 && (d_hi - d_lo).abs() <= 1e-6 * bias.abs().max(d_hi) {
+                return (format!("+{z_expected:.2} SD: {hi_s}"), format!("-{z_expected:.2} SD: {lo_s}"));
             }
         }
     }
-    (format!("Upper LoA: {loa_hi:.2}"), format!("Lower LoA: {loa_lo:.2}"))
+    (format!("Upper LoA: {hi_s}"), format!("Lower LoA: {lo_s}"))
 }
 
 fn is_nonparametric_bland_altman(res: &ResultSheet) -> bool {

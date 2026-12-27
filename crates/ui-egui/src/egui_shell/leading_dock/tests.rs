@@ -183,8 +183,8 @@ fn r20_21_navigator_family_multi_source_tooltips_and_actionable_disabled_reasons
     let _ = run_pass(&mut state, Vec::new(), 2.50, true, false);
     let (fam_tips, _, _, _) = run_pass(&mut state, Vec::new(), 2.55, true, false);
     assert!(
-        fam_tips.iter().any(|t| t.contains("Dose Curve A") && t.contains("Dose Curve B")),
-        "Family multi-source badge tooltip missing upstream tables: {fam_tips:?}"
+        fam_tips.iter().any(|t| t.contains("2 upstream sources") && t.contains("Dose Curve A") && t.contains("Dose Curve B")),
+        "Family multi-source badge tooltip missing upstream phrase/tables: {fam_tips:?}"
     );
 }
 
@@ -256,4 +256,449 @@ fn r29_7_navigator_group_headers_render_as_section_larger_than_small() {
         tokens.metrics.font_ui_body_pt,
         tokens.metrics.font_ui_small_pt
     );
+}
+
+fn collect_data_sheet_children<'a>(
+    doc: &ProjectDocument,
+    data_id: &SheetId,
+    entry_map: &std::collections::BTreeMap<SheetId, (usize, &'a crate::workspace_nav::NavigatorEntry)>,
+) -> Vec<(&'a crate::workspace_nav::NavigatorEntry, usize)> {
+    let mut out = Vec::new();
+    let mut owned_results = BTreeSet::new();
+    let mut owned_graphs = BTreeSet::new();
+
+    for info in &doc.info_sheets {
+        if info.linked_data_sheets.contains(data_id)
+            && let Some((_, e)) = entry_map.get(&info.id)
+        {
+            out.push((*e, 1));
+        }
+    }
+    for res in &doc.result_sheets {
+        if let Some(src) = res.analysis.source_sheet_id.as_ref()
+            && (src == data_id || owned_results.contains(src))
+        {
+            owned_results.insert(res.id.clone());
+            if let Some((_, e)) = entry_map.get(&res.id) {
+                out.push((*e, 1));
+            }
+        }
+    }
+    for graph in &doc.graph_sheets {
+        let linked = graph.spec.series.iter().any(|s| &s.source_sheet_id == data_id || owned_results.contains(&s.source_sheet_id));
+        if linked {
+            owned_graphs.insert(graph.id.clone());
+            if let Some((_, e)) = entry_map.get(&graph.id) {
+                out.push((*e, 1));
+            }
+        }
+    }
+    for layout in &doc.layout_sheets {
+        let linked = layout.spec.items.iter().any(|item| match item {
+            curvebook_doc::LayoutItem::LiveGraph { graph_sheet_id, .. } => owned_graphs.contains(graph_sheet_id),
+            curvebook_doc::LayoutItem::LiveTable { source_sheet_id, .. } => source_sheet_id == data_id || owned_results.contains(source_sheet_id),
+            curvebook_doc::LayoutItem::TextCallout { .. } | curvebook_doc::LayoutItem::EmbeddedImage { .. } => false,
+        });
+        if linked && let Some((_, e)) = entry_map.get(&layout.id) {
+            out.push((*e, 2));
+        }
+    }
+    out
+}
+
+fn created_sheet_id(outcome: &curvebook_engine::CommandOutcome) -> Result<SheetId, Box<dyn std::error::Error>> {
+    let id = outcome.payload.get("sheet_id").and_then(serde_json::Value::as_str).ok_or("missing sheet_id")?;
+    Ok(SheetId::new(id))
+}
+
+#[test]
+fn nested_nav_adjacency_matches_reference_and_reuses_cache_until_mutation() -> Result<(), Box<dyn std::error::Error>> {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    let mut app = UiApp::new();
+    let d1 = created_sheet_id(&app.execute_command("sheet.createData", json!({ "title": "Data A", "kind": "xy", "auto_graph": false }))?)?;
+    let d2 = created_sheet_id(&app.execute_command("sheet.createData", json!({ "title": "Data B", "kind": "xy", "auto_graph": false }))?)?;
+    let g1 = created_sheet_id(&app.execute_command("graph.create", json!({ "data_sheet_id": d1.as_str(), "title": "Graph A" }))?)?;
+    let g2 = created_sheet_id(&app.execute_command("graph.create", json!({ "data_sheet_id": d2.as_str(), "title": "Graph B" }))?)?;
+    let l1 = created_sheet_id(&app.execute_command("layout.create", json!({ "title": "Layout Shared" }))?)?;
+    app.execute_command("layout.addPanel", json!({ "sheet_id": l1.as_str(), "graph_sheet_id": g1.as_str() }))?;
+    app.execute_command("layout.addPanel", json!({ "sheet_id": l1.as_str(), "kind": "table", "source_sheet_id": d2.as_str() }))?;
+    app.sync_views();
+
+    let ctx = egui::Context::default();
+    let first = tree_rows::cached_nested_nav_adjacency(&ctx, &app);
+    let second = tree_rows::cached_nested_nav_adjacency(&ctx, &app);
+    assert!(Arc::ptr_eq(&first, &second), "steady frames must reuse the cached Arc adjacency");
+
+    let doc = app.document();
+    let entry_map: BTreeMap<_, (usize, &crate::workspace_nav::NavigatorEntry)> =
+        app.nav.folders.iter().flat_map(|f| f.entries.iter().enumerate()).map(|(i, e)| (e.sheet_id.clone(), (i, e))).collect();
+    for (data_idx, ds) in doc.data_sheets.iter().enumerate() {
+        let expected: Vec<(_, usize)> =
+            collect_data_sheet_children(doc, &ds.id, &entry_map).into_iter().map(|(e, depth)| (e.sheet_id.clone(), depth)).collect();
+        let actual: Vec<(_, usize)> = first.children_by_data[data_idx]
+            .iter()
+            .map(|&(f_idx, e_idx, depth)| (app.nav.folders[f_idx].entries[e_idx].sheet_id.clone(), depth))
+            .collect();
+        assert_eq!(actual, expected, "cached adjacency must match reference for {}", ds.id);
+    }
+    assert!(first.children_by_data.iter().any(|children| children.iter().any(|&(f, e, d)| app.nav.folders[f].entries[e].sheet_id == g1 && d == 1)));
+    assert!(first.children_by_data.iter().any(|children| children.iter().any(|&(f, e, d)| app.nav.folders[f].entries[e].sheet_id == g2 && d == 1)));
+
+    // Mutating the document bumps mutation_seq and invalidates the cached Arc.
+    let _g3 = app.execute_command("graph.create", json!({ "data_sheet_id": d1.as_str(), "title": "Graph A2" }))?;
+    app.sync_views();
+    let third = tree_rows::cached_nested_nav_adjacency(&ctx, &app);
+    assert!(!Arc::ptr_eq(&second, &third), "mutation_seq change must rebuild cached adjacency");
+
+    // CB-630: Changing search_query with equal match count must invalidate the cached Arc.
+    app.nav.search_query = String::from("Alpha");
+    app.sync_views();
+    let q1 = tree_rows::cached_nested_nav_adjacency(&ctx, &app);
+    app.nav.search_query = String::from("Beta");
+    app.sync_views();
+    let q2 = tree_rows::cached_nested_nav_adjacency(&ctx, &app);
+    assert!(!Arc::ptr_eq(&q1, &q2), "search_query change must invalidate cached adjacency even when entry counts match");
+
+    // CB-630: resolve_result_data_owner handles out-of-order chains and cycles safely.
+    let id_d = SheetId::new("d0");
+    let id_r1 = SheetId::new("r1");
+    let id_r2 = SheetId::new("r2");
+    let id_cyc_a = SheetId::new("ca");
+    let id_cyc_b = SheetId::new("cb");
+    let data_idx = std::collections::HashMap::from([(&id_d, 0usize)]);
+    let sources =
+        std::collections::HashMap::from([(&id_r2, Some(&id_r1)), (&id_r1, Some(&id_d)), (&id_cyc_a, Some(&id_cyc_b)), (&id_cyc_b, Some(&id_cyc_a))]);
+    let mut memo = std::collections::HashMap::new();
+    let mut visiting = std::collections::HashSet::new();
+    assert_eq!(tree_rows::resolve_result_data_owner(&id_r2, &data_idx, &sources, &mut memo, &mut visiting), Some(0));
+    assert_eq!(tree_rows::resolve_result_data_owner(&id_cyc_a, &data_idx, &sources, &mut memo, &mut visiting), None);
+    Ok(())
+}
+
+#[test]
+fn localize_nav_subtitle_translates_german_graph_kinds_and_preserves_english() {
+    assert_eq!(tree_rows::localize_nav_subtitle("de", "Bar + One-Way ANOVA"), "Balken + One-Way ANOVA");
+    assert_eq!(
+        tree_rows::localize_nav_subtitle("de", "Cytokine Dose Screen \u{00B7} Bar + One-Way ANOVA"),
+        "Cytokine Dose Screen \u{00B7} Balken + One-Way ANOVA"
+    );
+    assert_eq!(tree_rows::localize_nav_subtitle("de", "Bar"), "Balken");
+    assert_eq!(tree_rows::localize_nav_subtitle("en", "Bar + One-Way ANOVA"), "Bar + One-Way ANOVA");
+    assert_eq!(tree_rows::localize_nav_subtitle("de", "From Cohort A"), "Aus Cohort A");
+}
+
+#[test]
+fn solve_family_pane_height_handles_standalone_auto_overflow_pinned_and_focus_modes() {
+    let mut state = LeadingDockEguiState::default();
+    let inner_h = 732.0;
+    let splitter_h = 4.0;
+
+    // 1. Standalone single-sheet stays comfortable (~72 pt) without cramping the bottom edge.
+    let solo = state::solve_family_pane_height(inner_h, splitter_h, 240.0, 72.0, 1, &state);
+    assert!((solo - 72.0).abs() <= 0.5, "solo={solo}");
+
+    // 2. Both panes fit -> Family gets exact natural height (8-sheet example: 260 pt).
+    let fit8 = state::solve_family_pane_height(inner_h, splitter_h, 468.0, 260.0, 8, &state);
+    assert!((fit8 - 260.0).abs() <= 0.5, "fit8={fit8}");
+
+    // 3. Large Navigator + small 2-sheet Family -> Family stays compact without dead whitespace.
+    let small_on_big = state::solve_family_pane_height(inner_h, splitter_h, 1000.0, 104.0, 2, &state);
+    assert!((small_on_big - 104.0).abs() <= 0.5, "small_on_big={small_on_big}");
+
+    // 4. Both panes overflow -> balanced ~55 / 45 split (42%..=48% for Family).
+    let both_full = state::solve_family_pane_height(inner_h, splitter_h, 900.0, 500.0, 15, &state);
+    assert!(both_full >= inner_h * 0.42 && both_full <= inner_h * 0.48 + 0.5, "both_full={both_full}");
+
+    // 5. User-pinned splitter ratio honored.
+    state.family_split_user_pinned = true;
+    state.nav_split_fraction = 0.40;
+    let pinned = state::solve_family_pane_height(inner_h, splitter_h, 468.0, 260.0, 8, &state);
+    assert!((pinned - inner_h * 0.60).abs() <= 0.5, "pinned={pinned}");
+
+    // 6. Focus-expanded mode allocates ~70% height.
+    state.family_focused_expanded = true;
+    let focused = state::solve_family_pane_height(inner_h, splitter_h, 468.0, 260.0, 8, &state);
+    assert!((focused - inner_h * 0.70).abs() <= 0.5, "focused={focused}");
+}
+
+#[test]
+fn cb_1294_nested_height_reads_is_two_line_from_visible_nodes_without_scanning_all_entries() {
+    let mut app = crate::UiApp::new();
+    app.nav.nesting_mode = crate::workspace_nav::NavigatorNestingMode::NestedResultsUnderData;
+    app.nav.all_entries.clear();
+    let state = LeadingDockEguiState::default();
+    let tokens = Tokens::default();
+
+    let single_nodes = vec![VisibleNavNode {
+        node: NavigatorTreeNode::Sheet(curvebook_doc::SheetId::new("orphan-sheet")),
+        parent: None,
+        can_collapse: false,
+        collapsed: false,
+        first_child: None,
+        is_two_line: false,
+    }];
+    let two_line_nodes = vec![VisibleNavNode {
+        node: NavigatorTreeNode::Sheet(curvebook_doc::SheetId::new("orphan-sheet")),
+        parent: None,
+        can_collapse: false,
+        collapsed: false,
+        first_child: None,
+        is_two_line: true,
+    }];
+
+    let h_single = state::estimate_navigator_needed_height(&app, &state, &single_nodes, &tokens);
+    let h_two = state::estimate_navigator_needed_height(&app, &state, &two_line_nodes, &tokens);
+    assert!(
+        (h_two - h_single - tokens.metrics.space_lg).abs() <= 1.0,
+        "two-line VisibleNavNode must add space_lg without consulting app.nav.all_entries: single={h_single}, two={h_two}"
+    );
+}
+
+#[test]
+fn cb_1327_family_row_skips_tooltip_popup_when_unhovered_and_builds_hover_summary() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{DataSheet, GraphSheet, SubcolumnMode, TableArchetype, XyTable};
+
+    let mut doc = ProjectDocument::new("FamilyPerf")?;
+    let (t1, t2) = (XyTable::new(SubcolumnMode::Single, 1, 4)?, XyTable::new(SubcolumnMode::Single, 1, 4)?);
+    let (ds1, ds2) = (
+        DataSheet::new(SheetId::new("ds-1"), "Alpha", TableArchetype::Xy(t1))?,
+        DataSheet::new(SheetId::new("ds-2"), "Beta", TableArchetype::Xy(t2))?,
+    );
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-multi"), &ds1)?;
+    gs.title = String::from("Combined Graph");
+    let mut extra = gs.spec.series[0].clone();
+    extra.source_sheet_id = ds2.id.clone();
+    gs.spec.series.push(extra);
+    doc.data_sheets.push(ds1);
+    doc.data_sheets.push(ds2);
+    doc.graph_sheets.push(gs.clone());
+    doc.active_sheet_id = Some(gs.id.clone());
+
+    let summary = family_pane::build_sheet_hover_summary(&doc, &gs.id, None, "en");
+    assert!(summary.contains("Sources (2): Alpha, Beta"), "expected graph hover summary: {summary}");
+
+    let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    let _ = app.execute_command("sheet.select", json!({ "sheet_id": "g-multi" }));
+    app.family_open = true;
+    app.sync_views();
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    ctx.all_styles_mut(|s| tokens.configure_style(s));
+    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+
+    let mut state = LeadingDockEguiState::default();
+    let mut meta = FrameInspectMeta::new();
+    let mut intents = PendingUiIntents::new();
+    let mut out =
+        ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))), ..Default::default() }, |ui| {
+            meta.begin_pass(ui.ctx());
+            let layout = tokens.metrics.solve_shell_layout(crate::egui_shell::layout::ShellLayoutInput {
+                viewport_w_pt: 1280.0,
+                viewport_h_pt: 720.0,
+                empty_workspace: false,
+                navigator_open: true,
+                inspector_open: true,
+                family_open: true,
+                leading_user_collapsed: false,
+                trailing_user_collapsed: false,
+                leading_width_override_pt: None,
+                trailing_width_override_pt: None,
+                host_draws_menu_bar: false,
+                is_rtl: false,
+            });
+            let _ = render_leading_dock(
+                ui,
+                &app,
+                &mut state,
+                LeadingDockContext { tokens: &tokens, layout, enabled: true, focused: true },
+                &mut meta,
+                &mut intents,
+            );
+        });
+    out.textures_delta.clear();
+    let fam = meta.find_by_widget_id("family.node.g-multi");
+    assert!(
+        fam.is_some_and(|e| e.label.contains("Combined Graph (current, 2 upstream sources)")),
+        "expected full family AccessKit label when unhovered"
+    );
+    Ok(())
+}
+
+#[test]
+fn data_sheet_table_kind_icon_matches_gallery_and_preserves_icon_free_folder_rows() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{
+        ColumnDesignHint, ColumnTable, ContingencyTable, DataSheet, GroupedTable, MultipleVariablesTable, NestedTable, PartsOfWholeTable,
+        SubcolumnMode, SurvivalTable, TableArchetype, TableKind, XyTable,
+    };
+
+    assert_eq!(tree_rows::data_sheet_table_kind_icon(TableKind::Xy), IconId::ScatterCurve);
+    assert_eq!(tree_rows::data_sheet_table_kind_icon(TableKind::Column), IconId::BarChart);
+    assert_eq!(tree_rows::data_sheet_table_kind_icon(TableKind::Grouped), IconId::BarChart);
+    assert_eq!(tree_rows::data_sheet_table_kind_icon(TableKind::Survival), IconId::SurvivalSteps);
+    assert_eq!(tree_rows::data_sheet_table_kind_icon(TableKind::PartsOfWhole), IconId::ChartDonut);
+    assert_eq!(tree_rows::data_sheet_table_kind_icon(TableKind::Contingency), IconId::Table);
+    assert_eq!(tree_rows::data_sheet_table_kind_icon(TableKind::MultipleVariables), IconId::Table);
+    assert_eq!(tree_rows::data_sheet_table_kind_icon(TableKind::Nested), IconId::Table);
+
+    // #2.5: Single-type Data Tables folder stays icon-free, while mixed views (Family / Search / Nested) paint per-TableKind icons.
+    assert!(!tree_rows::should_show_nav_row_icon(SheetSection::Data, false));
+    assert!(tree_rows::should_show_nav_row_icon(SheetSection::Data, true));
+
+    let mut doc = ProjectDocument::new("TableKinds")?;
+    doc.data_sheets.push(DataSheet::new(SheetId::new("ds-xy"), "XY", TableArchetype::Xy(XyTable::new(SubcolumnMode::RawReplicates(3), 7, 20)?))?);
+    doc.data_sheets.push(DataSheet::new(
+        SheetId::new("ds-col"),
+        "Col",
+        TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 4, 10)?),
+    )?);
+    doc.data_sheets.push(DataSheet::new(
+        SheetId::new("ds-grp"),
+        "Grp",
+        TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(2), 3, 5)?),
+    )?);
+    doc.data_sheets.push(DataSheet::new(SheetId::new("ds-surv"), "Surv", TableArchetype::Survival(SurvivalTable::new(2, 8)?))?);
+    doc.data_sheets.push(DataSheet::new(SheetId::new("ds-pow"), "PoW", TableArchetype::PartsOfWhole(PartsOfWholeTable::new(1, 4)?))?);
+    doc.data_sheets.push(DataSheet::new(SheetId::new("ds-cont"), "Cont", TableArchetype::Contingency(ContingencyTable::new(2, 2)?))?);
+    doc.data_sheets.push(DataSheet::new(SheetId::new("ds-mv"), "MV", TableArchetype::MultipleVariables(MultipleVariablesTable::new(3, 5)?))?);
+    doc.data_sheets.push(DataSheet::new(SheetId::new("ds-nest"), "Nest", TableArchetype::Nested(NestedTable::new(2, 3, 5)?))?);
+
+    assert_eq!(tree_rows::nav_sheet_icon_id(&doc, SheetSection::Data, &SheetId::new("ds-xy")), IconId::ScatterCurve);
+    assert_eq!(tree_rows::nav_sheet_icon_id(&doc, SheetSection::Data, &SheetId::new("ds-col")), IconId::BarChart);
+    assert_eq!(tree_rows::nav_sheet_icon_id(&doc, SheetSection::Data, &SheetId::new("ds-grp")), IconId::BarChart);
+    assert_eq!(tree_rows::nav_sheet_icon_id(&doc, SheetSection::Data, &SheetId::new("ds-surv")), IconId::SurvivalSteps);
+    assert_eq!(tree_rows::nav_sheet_icon_id(&doc, SheetSection::Data, &SheetId::new("ds-pow")), IconId::ChartDonut);
+    assert_eq!(tree_rows::nav_sheet_icon_id(&doc, SheetSection::Data, &SheetId::new("ds-cont")), IconId::Table);
+    assert_eq!(tree_rows::nav_sheet_icon_id(&doc, SheetSection::Data, &SheetId::new("ds-mv")), IconId::Table);
+    assert_eq!(tree_rows::nav_sheet_icon_id(&doc, SheetSection::Data, &SheetId::new("ds-nest")), IconId::Table);
+
+    // Hover summaries use the shared spelled-out table structure helper (no `×` or `•`).
+    assert_eq!(
+        family_pane::build_sheet_hover_summary(&doc, &SheetId::new("ds-xy"), None, "en"),
+        "XY table \u{00b7} 20 rows, 7 data sets, 3 replicates"
+    );
+    assert_eq!(family_pane::build_sheet_hover_summary(&doc, &SheetId::new("ds-col"), None, "en"), "Column table \u{00b7} 10 rows, 4 columns");
+    assert_eq!(family_pane::build_sheet_hover_summary(&doc, &SheetId::new("ds-surv"), None, "en"), "Survival table \u{00b7} 8 rows, 2 cohorts");
+    Ok(())
+}
+
+#[test]
+fn cb_1889_navigator_keyboard_ignores_hover_without_focus() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, TableArchetype};
+
+    let mut doc = ProjectDocument::new("CB1889")?;
+    for (id, title) in [("d1", "First"), ("d2", "Second")] {
+        doc.data_sheets.push(DataSheet::new(
+            SheetId::new(id),
+            title,
+            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2)?),
+        )?);
+    }
+    doc.active_sheet_id = Some(SheetId::new("d1"));
+    let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    app.nav.active_pane = crate::workspace_nav::ActiveWorkspacePane::MainCanvasOrGrid;
+    let mut state = LeadingDockEguiState { nav_pointer_hovered: true, ..Default::default() };
+    let nodes = state::collect_visible_nav_nodes(None, &app, &state);
+    let tokens = Tokens::default();
+    let layout = tokens.metrics.solve_shell_layout(crate::egui_shell::ShellLayoutInput {
+        viewport_w_pt: 1280.0,
+        viewport_h_pt: 800.0,
+        empty_workspace: false,
+        navigator_open: true,
+        inspector_open: false,
+        family_open: false,
+        leading_user_collapsed: false,
+        trailing_user_collapsed: false,
+        leading_width_override_pt: None,
+        trailing_width_override_pt: None,
+        host_draws_menu_bar: false,
+        is_rtl: false,
+    });
+    let dock_ctx = LeadingDockContext { tokens: &tokens, layout, enabled: true, focused: false };
+    let mut intents = PendingUiIntents::default();
+    let ctx = egui::Context::default();
+    let mut raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))), ..Default::default() };
+    raw.events.push(egui::Event::Key { key: Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    let mut out = ctx.run_ui(raw, |ui| {
+        state::handle_navigator_keyboard(ui, &app, &mut state, &dock_ctx, &nodes, &mut intents);
+    });
+    out.textures_delta.clear();
+    assert!(intents.is_empty(), "CB-1889: ArrowDown while hovered (unfocused) must not steal keyboard navigation from data grid");
+    Ok(())
+}
+
+#[test]
+fn cb_1890_drag_drop_adjusts_downward_and_maps_filtered_target_to_full_section() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, TableArchetype};
+
+    let mut doc = ProjectDocument::new("CB1890")?;
+    for (id, title) in [("a", "Alpha"), ("b", "Beta"), ("c", "Gamma"), ("d", "Delta")] {
+        doc.data_sheets.push(DataSheet::new(
+            SheetId::new(id),
+            title,
+            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2)?),
+        )?);
+    }
+    let mut nav = crate::workspace_nav::WorkspaceNavState::default();
+    nav.sync_from_document(&doc);
+    let target_d = nav.folders.iter().flat_map(|f| f.entries.iter()).find(|e| e.sheet_id.as_str() == "d").expect("entry d").clone();
+    // Dragging A (full index 0) onto D (full index 3) must send final index 2 -> [B, C, A, D].
+    let outcome = drag_drop::evaluate_drag_drop_outcome(&doc, Some(&SheetId::new("a")), &target_d, 3, state::DropEdge::Above);
+    assert_eq!(outcome, state::DragDropOutcome::ReorderCandidate { section: SheetSection::Data, target_index: 2, edge: state::DropEdge::Above });
+
+    // Even when a search filter puts D at display_index 1, full section index still maps to 2.
+    let filtered_outcome = drag_drop::evaluate_drag_drop_outcome(&doc, Some(&SheetId::new("a")), &target_d, 1, state::DropEdge::Above);
+    assert_eq!(
+        filtered_outcome,
+        state::DragDropOutcome::ReorderCandidate { section: SheetSection::Data, target_index: 2, edge: state::DropEdge::Above }
+    );
+
+    // Verify engine produces [b, c, a, d].
+    let mut sess = curvebook_engine::Session::from_document(doc);
+    sess.execute("sheet.reorder", json!({ "sheet_id": "a", "index": 2 }))?;
+    let ids: Vec<&str> = sess.document().data_sheets.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, vec!["b", "c", "a", "d"]);
+    Ok(())
+}
+
+#[test]
+fn every_other_row_is_a_reorder_target_and_the_last_row_reaches_the_end_of_the_section() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, TableArchetype};
+    use state::DropEdge::{Above, Below};
+
+    let ids = ["a", "b", "c", "d"];
+    let mut doc = ProjectDocument::new("Reorder")?;
+    for id in ids {
+        doc.data_sheets.push(DataSheet::new(
+            SheetId::new(id),
+            id,
+            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2)?),
+        )?);
+    }
+    let mut nav = crate::workspace_nav::WorkspaceNavState::default();
+    nav.sync_from_document(&doc);
+    // (dragged, hovered, pointed edge) -> (drawn edge, order after the drop)
+    for (drag, target, pointed, drawn, expected) in [
+        ("a", "d", Below, Below, "bcda"),
+        ("a", "d", Above, Above, "bcad"),
+        ("a", "c", Below, Below, "bcad"),
+        ("a", "b", Above, Below, "bacd"),
+        ("a", "b", Below, Below, "bacd"),
+        ("d", "a", Above, Above, "dabc"),
+        ("d", "a", Below, Below, "adbc"),
+        ("d", "c", Below, Above, "abdc"),
+    ] {
+        let entry = nav.folders.iter().flat_map(|f| f.entries.iter()).find(|e| e.sheet_id.as_str() == target).ok_or("entry")?;
+        let outcome = drag_drop::evaluate_drag_drop_outcome(&doc, Some(&SheetId::new(drag)), entry, 0, pointed);
+        let state::DragDropOutcome::ReorderCandidate { target_index, edge, .. } = outcome else {
+            return Err(format!("{drag} onto {target} ({pointed:?}) is not a drop target").into());
+        };
+        assert_eq!(edge, drawn, "{drag} onto {target} ({pointed:?})");
+        let mut sess = curvebook_engine::Session::from_document(doc.clone());
+        sess.execute("sheet.reorder", json!({ "sheet_id": drag, "index": target_index }))?;
+        let order: String = sess.document().data_sheets.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(order, expected, "{drag} onto {target} ({pointed:?})");
+    }
+    Ok(())
 }

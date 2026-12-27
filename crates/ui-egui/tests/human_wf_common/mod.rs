@@ -36,6 +36,7 @@ pub fn default_viewport() -> ViewportMetrics {
     ViewportMetrics::new(1280.0, 800.0, 1.0)
 }
 
+pub mod failure_dump;
 pub mod workflow_run;
 
 /// Live `egui` shell test state tracked by [`EguiHumanPathDriver`] across multi-pass frames.
@@ -447,14 +448,14 @@ impl EguiWfHarness {
         Ok(sid)
     }
 
-    /// Open `EditAnalysisParameters` via `Cmd+Alt+P` (no-op if already open, e.g. auto-opened after Nonlinear Fit creation).
+    /// Open `EditAnalysisParameters` via `Cmd+Shift+R` (no-op if already open, e.g. auto-opened after Nonlinear Fit creation).
     pub fn open_cmd_t(&mut self) -> TestRes {
         if matches!(self.app().canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }) {
             return Ok(());
         }
-        self.driver.press_key("P", KeyModifiers { meta: true, alt: true, ..Default::default() })?;
+        self.driver.press_key("R", KeyModifiers { meta: true, shift: true, ..Default::default() })?;
         if !matches!(self.app().canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }) {
-            return Err(format!("Cmd+Alt+P failed to open EditAnalysisParameters: {:?}", self.app().canvas_dialogs.active_dialog));
+            return Err(format!("Cmd+Shift+R failed to open EditAnalysisParameters: {:?}", self.app().canvas_dialogs.active_dialog));
         }
         Ok(())
     }
@@ -614,6 +615,7 @@ fn is_intercepted_host_file_command(command_id: &str, params: &Value) -> bool {
         | "file.save"
         | "project.saveAs"
         | "file.save_as"
+        | "file.saveAs"
         | "project.exportPzfx"
         | "project.exportPrism"
         | "table.exportCsv"
@@ -881,8 +883,8 @@ fn execute_intercepted_host_file_command(
             let out = commit_single_engine_command(app, "project.open", json!({ "path": path.to_string_lossy() }))?;
             Ok(vec![out])
         }
-        "project.save" | "file.save" | "project.saveAs" | "file.save_as" => {
-            let force_dialog = matches!(command_id, "project.saveAs" | "file.save_as");
+        "project.save" | "file.save" | "project.saveAs" | "file.save_as" | "file.saveAs" => {
+            let force_dialog = matches!(command_id, "project.saveAs" | "file.save_as" | "file.saveAs");
             let target_path = if !force_dialog && let Some(existing) = app.session().file_path() {
                 existing.to_path_buf()
             } else {

@@ -4,6 +4,7 @@
 #[path = "../common/mod.rs"]
 pub(crate) mod common;
 
+mod builtin_grad_and_derived;
 mod comparison_and_ci;
 mod curve_contrasts;
 mod d1_core_gap_oracles;
@@ -26,7 +27,7 @@ mod equations_and_dsl_blocks;
 mod library_and_equations;
 mod linear_and_deming;
 mod oracles;
-mod pharma_binding_and_dsl;
+mod pharma_binding_fit;
 mod prop_fit;
 mod solver;
 mod summary_mode_matrix_oracles;

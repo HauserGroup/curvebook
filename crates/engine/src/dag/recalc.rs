@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::analysis::{AnalysisRecomputeStrategy, descriptor_for_kind};
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, CellValue, CiBound, DataSetColumn, DataSheet, ErrorCode, HookSource, LinkSource, MAX_PROJECT_CELL_TEXT_BYTES,
+    AnalysisKind, AnalysisSpec, Cell, CellValue, CiBound, DataSetColumn, DataSheet, ErrorCode, HookSource, MAX_PROJECT_CELL_TEXT_BYTES,
     ProjectDocument, ResultCell, ResultSheet, ResultStatus, SheetId, TableArchetype, XColumnMode,
 };
 use curvebook_fit::HookContext;
@@ -14,6 +14,7 @@ use curvebook_transform::{
     execute_analysis_transform_cancellable,
 };
 
+use super::fingerprint::{RecalcFingerprintCache, compute_result_input_fingerprint};
 use super::links::{data_sheet_has_stale_cached_links, refresh_data_sheet_links};
 use super::topo::{DependentsMap, topological_order_with_dependents};
 use super::{ExternalLinkRefreshContext, RecalcReport, check_recalc_cancelled, data_sheet_has_calculated_variables};
@@ -26,10 +27,11 @@ pub(crate) fn affected_result_sheet_indices(doc: &ProjectDocument, seeds: &[Shee
     Ok(doc.result_sheets.iter().enumerate().filter(|(_, rs)| dirty.contains(&rs.id)).map(|(idx, _)| idx).collect())
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Default)]
 pub(super) struct RecalcSeedHints<'a> {
     pub(super) already_evaluated_formula_seed: Option<&'a SheetId>,
     pub(super) force_refresh_links_seed: Option<&'a SheetId>,
+    pub(super) fingerprint_cache: Option<&'a mut RecalcFingerprintCache>,
 }
 
 pub(super) fn recalculate_project_scoped(
@@ -54,18 +56,21 @@ pub(super) fn recalculate_project_scoped_with_hints(
     let (order, dependents) = topological_order_with_dependents(doc)?;
     let dirty_closure = dirty_seeds.map(|seeds| compute_dirty_closure(doc, &order, &dependents, seeds, external_links));
     let in_scope = |sheet_id: &SheetId| dirty_closure.as_ref().is_none_or(|dirty| dirty.contains(sheet_id));
-    let imported_direct_sources: HashSet<SheetId> = doc
+    let snapshot_result_ids: HashSet<SheetId> = doc
         .result_sheets
         .iter()
         .filter(|rs| {
             in_scope(&rs.id)
-                && rs.status != ResultStatus::ImportedStale
-                && (rs.is_imported() || descriptor_for_kind(&rs.analysis.kind).recompute_strategy == AnalysisRecomputeStrategy::PreserveSnapshot)
+                && (rs.frozen
+                    || (rs.status != ResultStatus::ImportedStale
+                        && (rs.is_imported()
+                            || descriptor_for_kind(&rs.analysis.kind).recompute_strategy == AnalysisRecomputeStrategy::PreserveSnapshot)))
         })
-        .filter_map(|rs| rs.analysis.source_sheet_id.clone())
+        .map(|rs| rs.id.clone())
         .collect();
+    let imported_direct_sources: HashSet<SheetId> = snapshot_result_ids.iter().flat_map(|id| doc.upstream_dependencies(id)).collect();
     let upstream_edit_closure =
-        (!imported_direct_sources.is_empty()).then(|| dirty_seeds.map(|seeds| compute_seed_closure(doc, &dependents, seeds))).flatten();
+        (!snapshot_result_ids.is_empty()).then(|| dirty_seeds.map(|seeds| compute_seed_closure(doc, &dependents, seeds))).flatten();
 
     // Only dirty unfrozen data sheets with links or calculated variables can mutate data or fail.
     // Also stage a lightweight working clone when cancellation could abort mid-pass across multiple
@@ -74,7 +79,14 @@ pub(super) fn recalculate_project_scoped_with_hints(
         doc.data_sheets.iter().any(|ds| in_scope(&ds.id) && !ds.frozen && (!ds.linked_regions.is_empty() || data_sheet_has_calculated_variables(ds)));
     let multi_result_cancellable = cancelled.is_some() && doc.result_sheets.iter().filter(|rs| in_scope(&rs.id)).take(2).count() > 1;
 
-    let run_pass = |working: &mut ProjectDocument, allow_fallible_ds: bool| -> Result<(RecalcReport, usize), EngineError> {
+    let already_evaluated_formula_seed = hints.already_evaluated_formula_seed;
+    let force_refresh_links_seed = hints.force_refresh_links_seed;
+    let fingerprint_cache = hints.fingerprint_cache;
+
+    let run_pass = |working: &mut ProjectDocument,
+                    allow_fallible_ds: bool,
+                    mut pass_cache: Option<&mut RecalcFingerprintCache>|
+     -> Result<(RecalcReport, usize), EngineError> {
         let mut report = RecalcReport { evaluated_order: order.clone(), ..RecalcReport::default() };
         let mut refreshed_links = 0usize;
         let mut mutated_upstream: HashSet<SheetId> = HashSet::new();
@@ -97,9 +109,8 @@ pub(super) fn recalculate_project_scoped_with_hints(
                 if allow_fallible_ds {
                     let before_archetype =
                         imported_direct_sources.contains(sheet_id).then(|| working.data_sheets.get(ds_idx).map(|ds| ds.archetype.clone())).flatten();
-                    let skip_formulas = hints.already_evaluated_formula_seed.is_some_and(|s| s == sheet_id);
-                    let node_dirty_closure =
-                        if hints.force_refresh_links_seed.is_some_and(|s| s == sheet_id) { None } else { dirty_closure.as_ref() };
+                    let skip_formulas = already_evaluated_formula_seed.is_some_and(|s| s == sheet_id);
+                    let node_dirty_closure = if force_refresh_links_seed.is_some_and(|s| s == sheet_id) { None } else { dirty_closure.as_ref() };
                     let mut eval_ctx = EvalDataSheetCtx {
                         report: &mut report,
                         dirty_closure: node_dirty_closure,
@@ -120,7 +131,14 @@ pub(super) fn recalculate_project_scoped_with_hints(
                 }
             } else if let Some(res_idx) = working.result_sheets.iter().position(|s| s.id == *sheet_id) {
                 let before_rs = imported_direct_sources.contains(sheet_id).then(|| working.result_sheets.get(res_idx).cloned()).flatten();
-                match recompute_result_sheet(working, res_idx, upstream_edit_closure.as_ref(), &mutated_upstream, &stale_upstream, cancelled)? {
+                let mut recompute_ctx = RecomputeCtx {
+                    upstream_edit_closure: upstream_edit_closure.as_ref(),
+                    mutated_upstream: &mutated_upstream,
+                    stale_upstream: &stale_upstream,
+                    cancelled,
+                    fingerprint_cache: pass_cache.as_deref_mut(),
+                };
+                match recompute_result_sheet(working, res_idx, &mut recompute_ctx)? {
                     RecomputeOutcome::Updated => {
                         let changed = before_rs.as_ref().is_some_and(|prev| working.result_sheets.get(res_idx) != Some(prev));
                         if changed {
@@ -129,6 +147,9 @@ pub(super) fn recalculate_project_scoped_with_hints(
                         report.updated_result_sheets.push(sheet_id.clone());
                     }
                     RecomputeOutcome::Unchanged => {}
+                    RecomputeOutcome::SkippedFrozen => {
+                        report.skipped_frozen_sheets.push(sheet_id.clone());
+                    }
                     RecomputeOutcome::Stale => {
                         stale_upstream.insert(sheet_id.clone());
                     }
@@ -153,11 +174,11 @@ pub(super) fn recalculate_project_scoped_with_hints(
     };
 
     if !has_fallible_dirty_ds && (caller_handles_rollback || !multi_result_cancellable) {
-        return run_pass(doc, false);
+        return run_pass(doc, false, fingerprint_cache);
     }
 
     if caller_handles_rollback {
-        return run_pass(doc, true);
+        return run_pass(doc, true, fingerprint_cache);
     }
 
     let saved_checkpoints = std::mem::take(&mut doc.checkpoints);
@@ -165,10 +186,14 @@ pub(super) fn recalculate_project_scoped_with_hints(
     let mut working = doc.clone();
     doc.checkpoints = saved_checkpoints;
     doc.image_assets = saved_assets;
-    let (report, refreshed_links) = run_pass(&mut working, true)?;
+    let mut staged_cache = fingerprint_cache.as_deref().cloned();
+    let (report, refreshed_links) = run_pass(&mut working, true, staged_cache.as_mut())?;
     working.checkpoints = std::mem::take(&mut doc.checkpoints);
     working.image_assets = std::mem::take(&mut doc.image_assets);
     *doc = working;
+    if let (Some(dest), Some(committed)) = (fingerprint_cache, staged_cache) {
+        *dest = committed;
+    }
     Ok((report, refreshed_links))
 }
 
@@ -176,6 +201,7 @@ pub(super) fn recalculate_project_scoped_with_hints(
 enum RecomputeOutcome {
     Updated,
     Unchanged,
+    SkippedFrozen,
     Stale,
     Failed,
 }
@@ -192,7 +218,7 @@ fn compute_seed_closure(doc: &ProjectDocument, dependents: &DependentsMap, seeds
         }
     }
     while let Some(curr) = queue.pop_front() {
-        if doc.data_sheet(&curr).is_some_and(|ds| ds.frozen) {
+        if doc.data_sheet(&curr).is_some_and(|ds| ds.frozen) || doc.result_sheet(&curr).is_some_and(|rs| rs.frozen) {
             continue;
         }
         if let Some(children) = dependents.get(&curr) {
@@ -233,24 +259,29 @@ pub(super) fn compute_dirty_closure(
         }
     }
     for rs in &doc.result_sheets {
-        if matches!(rs.status, ResultStatus::Dirty)
-            || (matches!(rs.status, ResultStatus::Imported) && rs.analysis.source_sheet_id.as_ref().is_some_and(|src| !known.contains(src)))
+        if (matches!(rs.status, ResultStatus::Dirty) && !rs.frozen)
+            || (matches!(rs.status, ResultStatus::Imported) && doc.upstream_dependencies(&rs.id).iter().any(|src| !known.contains(src)))
+            || (rs.frozen
+                && !rs.is_imported()
+                && rs.status != ResultStatus::FrozenStale
+                && doc.upstream_dependencies(&rs.id).iter().any(|src| !known.contains(src)))
         {
             enqueue(&rs.id);
         }
     }
     if external_links.is_some() {
         for ds in &doc.data_sheets {
-            if !ds.frozen && ds.linked_regions.iter().any(|r| matches!(r.spec.source, LinkSource::ExternalDelimitedFile { .. })) {
+            if !ds.frozen && ds.linked_regions.iter().any(|r| r.spec.source.is_external()) {
                 enqueue(&ds.id);
             }
         }
     }
 
     while let Some(curr) = queue.pop_front() {
-        // Frozen DataSheets are skipped by evaluation so their stored values remain unchanged;
-        // do not propagate stale invalidation past a frozen table (direct upstream edges still reach dependents).
-        if doc.data_sheet(&curr).is_some_and(|ds| ds.frozen) {
+        // Frozen DataSheets and ResultSheets are skipped by evaluation so their stored values remain
+        // unchanged; do not propagate stale invalidation past a frozen sheet (direct upstream edges
+        // still reach dependents).
+        if doc.data_sheet(&curr).is_some_and(|ds| ds.frozen) || doc.result_sheet(&curr).is_some_and(|rs| rs.frozen) {
             continue;
         }
         if let Some(children) = dependents.get(&curr) {
@@ -294,8 +325,10 @@ fn evaluate_data_sheet_node(working: &mut ProjectDocument, ds_idx: usize, ctx: &
 
     let before_active = crate::cmd::helpers::snapshot_active_series_lengths(working, &sheet_id);
     let info_sheet_id = ds.info_sheet_id.clone();
+    let preselected = crate::cmd::table::convert::PreselectedCells::capture(working, &sheet_id);
     let (refreshed, retained_stale) =
         refresh_data_sheet_links(working, ds_idx, ctx.report, ctx.dirty_closure, ctx.stale_upstream, ctx.external_links, ctx.cancelled)?;
+    crate::cmd::table::convert::PreselectedCells::follow_size_change(preselected, working, &sheet_id);
     if retained_stale {
         ctx.stale_upstream.insert(sheet_id.clone());
     }
@@ -341,7 +374,7 @@ pub(crate) fn check_upstream_result_status(res: &ResultSheet, context_id: &Sheet
         ));
     }
     match &res.status {
-        ResultStatus::UpToDate => Ok(()),
+        ResultStatus::UpToDate | ResultStatus::FrozenStale => Ok(()),
         ResultStatus::Failed { message, .. } => Err((ErrorCode::BadInput, format!("upstream result sheet `{context_id}` failed: {message}"))),
         ResultStatus::Dirty => Err((ErrorCode::BadInput, format!("upstream result sheet `{context_id}` is not up to date"))),
         ResultStatus::Imported | ResultStatus::ImportedStale => Err((
@@ -360,6 +393,75 @@ pub(crate) fn resolve_source_table<'a>(doc: &'a ProjectDocument, source_id: &She
     };
     check_upstream_result_status(res, source_id)?;
     res.analyzable_data.as_ref().ok_or_else(|| (ErrorCode::NotFound, format!("upstream result sheet `{source_id}` has no analyzable table")))
+}
+
+pub(super) fn source_traces_to_control_normalisation(doc: &ProjectDocument, source_id: &SheetId) -> bool {
+    use curvebook_doc::{BaselineKind, BaselineOperation, NormalizeAnchor, TransformAnalysisSpec};
+
+    let mut visited: HashSet<&SheetId> = HashSet::new();
+    let mut cursor = Some(source_id);
+    while let Some(sid) = cursor {
+        if !visited.insert(sid) {
+            break;
+        }
+        let Some(up) = doc.result_sheet(sid) else {
+            break;
+        };
+        match &up.analysis.kind {
+            AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, .. })
+                if matches!(zero_anchor, NormalizeAnchor::ControlColumnMean { .. })
+                    || matches!(hundred_anchor, NormalizeAnchor::ControlColumnMean { .. }) =>
+            {
+                return true;
+            }
+            AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
+                baseline_columns,
+                operation: BaselineOperation::Ratio | BaselineOperation::PercentChange | BaselineOperation::FractionalChange,
+                baseline_kind,
+                ..
+            }) => {
+                let uses_control_col = match baseline_kind {
+                    None => !baseline_columns.is_empty(),
+                    Some(BaselineKind::ColumnsRowWise(_) | BaselineKind::ColumnsMean(_) | BaselineKind::PairedEveryOtherColumn) => true,
+                    Some(
+                        BaselineKind::Constant(_)
+                        | BaselineKind::RowRangeMean { .. }
+                        | BaselineKind::FirstAndLastLinear { .. }
+                        | BaselineKind::OlsLinearWithX { .. },
+                    ) => false,
+                };
+                if uses_control_col {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        cursor = up.analysis.source_sheet_id.as_ref();
+    }
+    false
+}
+
+fn maybe_append_control_normalised_one_sample_note(doc: &ProjectDocument, source_id: &SheetId, spec: &AnalysisSpec, rs: &mut ResultSheet) {
+    use curvebook_doc::{ChecklistItem, ChecklistStatus, TwoGroupMethod};
+
+    let is_one_sample = matches!(
+        &spec.kind,
+        AnalysisKind::TwoGroupComparison(s)
+            if matches!(s.method, TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::OneSampleRatioT { .. })
+    );
+    if !is_one_sample || !source_traces_to_control_normalisation(doc, source_id) {
+        return;
+    }
+    if rs.checklist.iter().any(|c| c.diagnostic_metric.as_deref() == Some("ControlNormalisedOneSample")) {
+        return;
+    }
+    rs.checklist.push(ChecklistItem {
+        assumption: String::from("Control-normalised one-sample test"),
+        status: ChecklistStatus::Info,
+        explanation: String::from("The control's own variation isn't in this test. Comparing with the control directly would include it."),
+        diagnostic_metric: Some(String::from("ControlNormalisedOneSample")),
+        remediation: None,
+    });
 }
 
 pub(super) fn walk_origin_info_sheet_id<'a>(doc: &'a ProjectDocument, start_id: &SheetId) -> Option<&'a SheetId> {
@@ -432,7 +534,8 @@ pub(crate) fn recompute_result_sheet_by_id(doc: &mut ProjectDocument, id: &Sheet
         return Ok(false);
     };
     let empty = HashSet::new();
-    recompute_result_sheet(doc, res_idx, None, &empty, &empty, cancelled).map(|outcome| matches!(outcome, RecomputeOutcome::Updated))
+    let mut ctx = RecomputeCtx { upstream_edit_closure: None, mutated_upstream: &empty, stale_upstream: &empty, cancelled, fingerprint_cache: None };
+    recompute_result_sheet(doc, res_idx, &mut ctx).map(|outcome| matches!(outcome, RecomputeOutcome::Updated))
 }
 
 fn analysis_uses_stale_upstream(analysis: &AnalysisSpec, stale_upstream: &HashSet<SheetId>) -> bool {
@@ -445,40 +548,46 @@ fn analysis_uses_stale_upstream(analysis: &AnalysisSpec, stale_upstream: &HashSe
     analysis.kind.hooked_sources().into_iter().any(|hook| match hook {
         HookSource::ResultScalar { result_sheet_id, .. } => stale_upstream.contains(&result_sheet_id),
         HookSource::InfoConstant { info_sheet_id: Some(iid), .. } => stale_upstream.contains(&iid),
-        HookSource::InfoConstant { info_sheet_id: None, .. } | HookSource::ColumnTitleValue { .. } => false,
+        HookSource::InfoConstant { info_sheet_id: None, .. } | HookSource::ColumnTitleValue { .. } | HookSource::FileConstant(_) => false,
     })
 }
 
-fn recompute_result_sheet(
-    doc: &mut ProjectDocument,
-    res_idx: usize,
-    upstream_edit_closure: Option<&HashSet<SheetId>>,
-    mutated_upstream: &HashSet<SheetId>,
-    stale_upstream: &HashSet<SheetId>,
-    cancelled: Option<&AtomicBool>,
-) -> Result<RecomputeOutcome, EngineError> {
+struct RecomputeCtx<'a> {
+    upstream_edit_closure: Option<&'a HashSet<SheetId>>,
+    mutated_upstream: &'a HashSet<SheetId>,
+    stale_upstream: &'a HashSet<SheetId>,
+    cancelled: Option<&'a AtomicBool>,
+    fingerprint_cache: Option<&'a mut RecalcFingerprintCache>,
+}
+
+impl RecomputeCtx<'_> {
+    fn invalidate_fingerprint(&mut self, id: &SheetId) {
+        if let Some(cache) = self.fingerprint_cache.as_deref_mut() {
+            cache.remove(id);
+        }
+    }
+}
+
+fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut RecomputeCtx<'_>) -> Result<RecomputeOutcome, EngineError> {
+    let cancelled = ctx.cancelled;
     check_recalc_cancelled(cancelled)?;
     let Some(existing) = doc.result_sheets.get(res_idx) else {
         return Ok(RecomputeOutcome::Failed);
     };
+    let existing_id = existing.id.clone();
 
     // Handle preserved imported snapshots BEFORE resolving any upstream source table so deleted or
     // edited sources transition cleanly to `ImportedStale` without wiping tabs or becoming `Failed`.
     let desc = descriptor_for_kind(&existing.analysis.kind);
     if desc.recompute_strategy == AnalysisRecomputeStrategy::PreserveSnapshot || existing.is_imported() {
-        let should_mark_stale = match existing.analysis.source_sheet_id.as_ref() {
-            None => false,
-            Some(src_id) => {
-                let source_exists = doc.data_sheet(src_id).is_some() || doc.result_sheet(src_id).is_some();
-                if !source_exists || stale_upstream.contains(src_id) {
-                    true
-                } else {
-                    let edited_by_seed = upstream_edit_closure.is_some_and(|closure| closure.contains(src_id));
-                    let mutated_in_pass = mutated_upstream.contains(src_id);
-                    edited_by_seed || mutated_in_pass
-                }
-            }
-        };
+        let upstream_deps = doc.upstream_dependencies(&existing_id);
+        let should_mark_stale = upstream_deps.iter().any(|up_id| {
+            let exists = doc.sheet_section(up_id).is_some();
+            !exists
+                || ctx.stale_upstream.contains(up_id)
+                || ctx.upstream_edit_closure.is_some_and(|closure| closure.contains(up_id))
+                || ctx.mutated_upstream.contains(up_id)
+        });
         let needs_status_update = should_mark_stale && existing.status != ResultStatus::ImportedStale;
         if needs_status_update {
             if let Some(target) = doc.result_sheets.get_mut(res_idx) {
@@ -486,17 +595,46 @@ fn recompute_result_sheet(
             }
             return Ok(RecomputeOutcome::Updated);
         }
-        return Ok(RecomputeOutcome::Unchanged);
+        return Ok(if existing.frozen { RecomputeOutcome::SkippedFrozen } else { RecomputeOutcome::Unchanged });
     }
 
-    if analysis_uses_stale_upstream(&existing.analysis, stale_upstream) {
+    // Frozen computed ResultSheets preserve their cached snapshot outputs untouched and transition
+    // to `ResultStatus::FrozenStale` whenever an upstream dependency was edited, mutated, deleted,
+    // or marked stale (`R34.14`).
+    if existing.frozen {
+        let upstream_deps = doc.upstream_dependencies(&existing_id);
+        let should_mark_stale = upstream_deps.iter().any(|up_id| {
+            let exists = doc.sheet_section(up_id).is_some();
+            !exists
+                || ctx.stale_upstream.contains(up_id)
+                || ctx.mutated_upstream.contains(up_id)
+                || ctx.upstream_edit_closure.is_some_and(|closure| closure.contains(up_id))
+        });
+        if should_mark_stale && existing.status == ResultStatus::UpToDate {
+            ctx.invalidate_fingerprint(&existing_id);
+            if let Some(target) = doc.result_sheets.get_mut(res_idx) {
+                target.status = ResultStatus::FrozenStale;
+            }
+        }
+        return Ok(RecomputeOutcome::SkippedFrozen);
+    }
+
+    if analysis_uses_stale_upstream(&existing.analysis, ctx.stale_upstream) {
+        ctx.invalidate_fingerprint(&existing_id);
         if let Some(target) = doc.result_sheets.get_mut(res_idx) {
             target.status = ResultStatus::Dirty;
         }
         return Ok(RecomputeOutcome::Stale);
     }
 
+    // Move stored group numbers to the groups they were chosen for before anything reads them.
+    crate::group_refs::settle_result(doc, res_idx);
+    let Some(existing) = doc.result_sheets.get(res_idx) else {
+        return Ok(RecomputeOutcome::Failed);
+    };
+
     let Some(source_id) = existing.analysis.source_sheet_id.as_ref() else {
+        ctx.invalidate_fingerprint(&existing_id);
         if let Some(target) = doc.result_sheets.get_mut(res_idx) {
             clear_failed_result_sheet(target, ErrorCode::BadInput, String::from("analysis is missing required source_sheet_id"));
         }
@@ -505,6 +643,7 @@ fn recompute_result_sheet(
     let source_ds = match resolve_source_table(doc, source_id) {
         Ok(ds) => ds,
         Err((code, message)) => {
+            ctx.invalidate_fingerprint(&existing_id);
             if let Some(target) = doc.result_sheets.get_mut(res_idx) {
                 clear_failed_result_sheet(target, code, message);
             }
@@ -516,11 +655,21 @@ fn recompute_result_sheet(
             && let Some(res) = doc.result_sheet(&result_sheet_id)
             && let Err((code, message)) = check_upstream_result_status(res, &result_sheet_id)
         {
+            ctx.invalidate_fingerprint(&existing_id);
             if let Some(target) = doc.result_sheets.get_mut(res_idx) {
                 clear_failed_result_sheet(target, code, message);
             }
             return Ok(RecomputeOutcome::Failed);
         }
+    }
+
+    let input_fp =
+        ctx.fingerprint_cache.as_ref().and_then(|_| compute_result_input_fingerprint(doc, source_id, source_ds, existing, desc.recompute_strategy));
+    if existing.status == ResultStatus::UpToDate
+        && let (Some(cache), Some(fp)) = (ctx.fingerprint_cache.as_deref(), input_fp)
+        && cache.get(&existing_id) == Some(fp)
+    {
+        return Ok(RecomputeOutcome::Unchanged);
     }
 
     check_recalc_cancelled(cancelled)?;
@@ -599,7 +748,10 @@ fn recompute_result_sheet(
                 ))
             } else {
                 match curvebook_stats::run_analysis_cancellable(source_ds, &existing.analysis, cancelled) {
-                    Ok(rs) => Ok(rs),
+                    Ok(mut rs) => {
+                        maybe_append_control_normalised_one_sample_note(doc, source_id, &existing.analysis, &mut rs);
+                        Ok(rs)
+                    }
                     Err(curvebook_stats::CancellableStatsError::Cancelled) => {
                         return Err(EngineError::with_code(ErrorCode::Cancelled, "statistical analysis cancelled by caller").with_retryable(true));
                     }
@@ -612,8 +764,11 @@ fn recompute_result_sheet(
         }
         AnalysisRecomputeStrategy::MonteCarloEngine => match crate::monte_carlo::execute_monte_carlo_analysis(doc, existing, source_ds, cancelled) {
             Ok(rs) => Ok(rs),
-            Err(crate::monte_carlo::MonteCarloExecError::Cancelled(err)) => return Err(err),
-            Err(crate::monte_carlo::MonteCarloExecError::Domain(msg)) => Err((ErrorCode::SolverFailed, msg)),
+            Err(err @ crate::monte_carlo::MonteCarloExecError::Cancelled(_)) => return Err(EngineError::from(err)),
+            Err(err @ crate::monte_carlo::MonteCarloExecError::Domain(_)) => {
+                let mapped = EngineError::from(err);
+                Err((mapped.code, mapped.message))
+            }
         },
     };
 
@@ -626,6 +781,7 @@ fn recompute_result_sheet(
                 let message = augment_xy_non_numeric_x_error(source_ds, code, message);
                 computed.scalars.clear();
                 computed.pairwise_comparisons.clear();
+                computed.comparison_cells.clear();
                 computed.fitted_curves.clear();
                 computed.bootstrap_distributions.clear();
                 computed.analyzable_data = None;
@@ -642,9 +798,11 @@ fn recompute_result_sheet(
                 } else {
                     clear_failed_result_sheet(target, code, message);
                 }
+                ctx.invalidate_fingerprint(&existing_id);
                 return Ok(RecomputeOutcome::Failed);
             }
             if let Err(reason) = validate_result_sheet_finite(&computed, &existing.id) {
+                ctx.invalidate_fingerprint(&existing_id);
                 if let Some(target) = doc.result_sheets.get_mut(res_idx) {
                     clear_failed_result_sheet(target, ErrorCode::SolverFailed, reason);
                 }
@@ -686,9 +844,17 @@ fn recompute_result_sheet(
             computed.sort_cell_details();
             computed.status = ResultStatus::UpToDate;
             *target = computed;
+            if let Some(cache) = ctx.fingerprint_cache.as_deref_mut() {
+                if let Some(fp) = input_fp {
+                    cache.insert(existing_id, fp);
+                } else {
+                    cache.remove(&existing_id);
+                }
+            }
             Ok(RecomputeOutcome::Updated)
         }
         Err((code, message)) => {
+            ctx.invalidate_fingerprint(&existing_id);
             let message = augment_xy_non_numeric_x_error(source_ds, code, message);
             if let Some(target) = doc.result_sheets.get_mut(res_idx) {
                 clear_failed_result_sheet(target, code, message);
@@ -705,6 +871,12 @@ fn preserve_result_sheet_metadata(computed: &mut ResultSheet, target: &mut Resul
     std::mem::swap(&mut computed.origin, &mut target.origin);
     std::mem::swap(&mut computed.floating_notes, &mut target.floating_notes);
     std::mem::swap(&mut computed.color_tag, &mut target.color_tag);
+    if let (Some(comp_az), Some(tgt_az)) = (&mut computed.analyzable_data, &mut target.analyzable_data) {
+        std::mem::swap(&mut comp_az.floating_notes, &mut tgt_az.floating_notes);
+        if comp_az.info_sheet_id.is_none() {
+            comp_az.info_sheet_id = tgt_az.info_sheet_id.take();
+        }
+    }
     if !computed.analysis.show_significance_stars && !matches!(computed.analysis.kind, AnalysisKind::ImportedSnapshot(_)) && !computed.is_imported() {
         clear_pvalue_stars(computed);
     }
@@ -1018,66 +1190,4 @@ fn first_non_finite_1d(cells: &[Cell], prefix: &str) -> Option<String> {
         }
     }
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use curvebook_doc::{Cell, DataSheet, ErrorCode, MultipleVariablesTable, ProjectDocument, TableArchetype};
-
-    use crate::dag::recalculate_project_with_report;
-
-    #[test]
-    fn multi_sheet_recalc_shares_calculated_text_and_work_budgets_with_atomic_rollback() {
-        // 1. Shared 128 MiB calculated-text budget across multiple DataSheets:
-        //    3 sheets * (12,800 rows * 4,096 bytes = 50 MiB) = 150 MiB > 128 MiB (each sheet <= 64 MiB alone).
-        let rows_text = 12_800_usize;
-        let lit_4k = format!("=\"{}\"", "t".repeat(4_096));
-        let mut text_doc = ProjectDocument::new("MultiSheetTextBudget").unwrap();
-        for idx in 0..3 {
-            let mut mv = MultipleVariablesTable::new(2, rows_text).unwrap();
-            mv.variables[0].title = String::from("Seed");
-            mv.variables[1].title = String::from("CalcText");
-            mv.variables[1].cells[0] = Cell::text(format!("sentinel-sheet-{idx}"));
-            mv.variables[1].set_calculated_formula(&lit_4k);
-            text_doc
-                .add_data_sheet(DataSheet::new(format!("mv-t-{idx}"), format!("MV {idx}"), TableArchetype::MultipleVariables(mv)).unwrap())
-                .unwrap();
-        }
-        let before_text_doc = text_doc.clone();
-        let text_err =
-            recalculate_project_with_report(&mut text_doc).expect_err("150 MiB calculated text across 3 sheets must exceed 128 MiB budget");
-        assert_eq!(text_err.code, ErrorCode::BadInput);
-        assert_eq!(text_doc, before_text_doc, "failed multi-sheet recalculation must roll back all sheets");
-        drop(text_doc);
-        drop(before_text_doc);
-
-        // 2. Shared 100M row-operation budget across multiple DataSheets:
-        //    Each sheet has 300 `(-A)` terms over 40,000 rows (~35.96M static ops < 50M single-sheet cap;
-        //    24M dynamic ops charged per sheet), so 1 sheet succeeds alone while 4 sheets exceed 100M ops.
-        let rows_ops = 40_000_usize;
-        let terms: Vec<&str> = vec!["(-A)"; 300];
-        let flat_ops_formula = format!("={}", terms.join(" + "));
-        let mut ops_doc = ProjectDocument::new("MultiSheetOpsBudget").unwrap();
-        for idx in 0..4 {
-            let mut mv = MultipleVariablesTable::new(2, rows_ops).unwrap();
-            mv.variables[0].title = String::from("A");
-            for r in 0..rows_ops {
-                mv.variables[0].cells[r] = Cell::number(1.0);
-            }
-            mv.variables[1].title = String::from("CalcOps");
-            mv.variables[1].cells[0] = Cell::number(42.0);
-            mv.variables[1].set_calculated_formula(&flat_ops_formula);
-            ops_doc
-                .add_data_sheet(DataSheet::new(format!("mv-o-{idx}"), format!("Ops {idx}"), TableArchetype::MultipleVariables(mv)).unwrap())
-                .unwrap();
-        }
-        let mut single_sheet = ops_doc.data_sheets[0].clone();
-        assert_eq!(curvebook_transform::evaluate_data_sheet_calculated_variables(&mut single_sheet, None).unwrap(), vec![1]);
-        drop(single_sheet);
-
-        let before_ops_doc = ops_doc.clone();
-        let ops_err = recalculate_project_with_report(&mut ops_doc).expect_err("4 sheets * ~24M-36M ops must exceed 100M multi-sheet budget");
-        assert_eq!(ops_err.code, ErrorCode::ResourceLimit);
-        assert_eq!(ops_doc, before_ops_doc, "failed multi-sheet work limit must roll back earlier sheets");
-    }
 }

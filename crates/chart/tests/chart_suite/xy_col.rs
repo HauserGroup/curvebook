@@ -94,11 +94,11 @@ fn slice_0_xy_dose_response_replicates_and_4pl_overlay() {
     spec.y_axis.title = String::from("Activity ({{info:Compound}}, %)");
     spec.series[0].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::ConfidenceInterval95,
-        direction: ErrorBarDirection::Both,
-        dash_style: LineDashStyle::Solid,
-        stroke_width_pt: 1.0,
-        cap_width_pt: 5.0,
-        color: None,
+        dash_style: Some(LineDashStyle::Solid),
+        stroke_width_pt: Some(1.0),
+        cap_width_pt: Some(5.0),
+        small_n: Default::default(),
+        ..ErrorBarSpec::default()
     });
     spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
         result_sheet_id: SheetId::new("fit-1"),
@@ -115,17 +115,20 @@ fn slice_0_xy_dose_response_replicates_and_4pl_overlay() {
     let scene = compile_graph(&graph, &doc).unwrap();
     assert!(all_points_finite(&scene));
 
-    // Verify adaptive curve resampling emitted ~384 polyline points (within 256..=512)
-    let curve_segments: usize = scene
+    // Verify modern regression curve fitting emits compact native CubicTo segments
+    let curve_path = scene
         .primitives
         .iter()
-        .filter_map(|p| match p {
-            ScenePrimitive::Path { path, fill: None, stroke: Some(s), .. } if s.width_pt >= 1.7 => Some(path.commands.len()),
+        .find_map(|p| match p {
+            ScenePrimitive::Path { path, fill: None, stroke: Some(s), .. } if s.width_pt >= 1.7 => Some(path),
             _ => None,
         })
-        .max()
-        .unwrap_or(0);
-    assert!((256..=512).contains(&curve_segments), "expected adaptive 256..=512 curve points, got {curve_segments}");
+        .expect("expected fitted 4PL curve path");
+    assert!(
+        curve_path.commands.iter().any(|c| matches!(c, PathCmd::CubicTo { .. })) && (2..=128).contains(&curve_path.commands.len()),
+        "expected compact cubic-fitted 4PL curve, got {}",
+        curve_path.commands.len()
+    );
 
     // Verify shaded CI and prediction ribbons emitted closed filled paths
     let shaded_bands = scene
@@ -173,35 +176,34 @@ fn xy_summary_error_bars_student_t_explicit_horizontal_and_directions() {
     graph.spec.y_axis.segments[0].max = Some(50.0);
     graph.spec.series[0].x_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::Sem,
-        direction: ErrorBarDirection::Both,
-        dash_style: LineDashStyle::Solid,
-        stroke_width_pt: 1.0,
-        cap_width_pt: 4.0,
-        color: None,
+        dash_style: Some(LineDashStyle::Solid),
+        stroke_width_pt: Some(1.0),
+        cap_width_pt: Some(4.0),
+        ..ErrorBarSpec::default()
     });
     graph.spec.series[0].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::ConfidenceInterval95,
-        direction: ErrorBarDirection::Both,
-        dash_style: LineDashStyle::Solid,
-        stroke_width_pt: 1.1,
-        cap_width_pt: 6.0,
-        color: None,
+        dash_style: Some(LineDashStyle::Solid),
+        stroke_width_pt: Some(1.1),
+        cap_width_pt: Some(6.0),
+        small_n: Default::default(),
+        ..ErrorBarSpec::default()
     });
     graph.spec.series[1].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::Sd,
         direction: ErrorBarDirection::UpperOnly,
-        dash_style: LineDashStyle::Dashed,
-        stroke_width_pt: 1.1,
-        cap_width_pt: 5.0,
-        color: None,
+        dash_style: Some(LineDashStyle::Dashed),
+        stroke_width_pt: Some(1.1),
+        cap_width_pt: Some(5.0),
+        ..ErrorBarSpec::default()
     });
     graph.spec.series[2].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::InterquartileRange,
         direction: ErrorBarDirection::LowerOnly,
-        dash_style: LineDashStyle::Dotted,
-        stroke_width_pt: 1.1,
-        cap_width_pt: 4.0,
-        color: None,
+        dash_style: Some(LineDashStyle::Dotted),
+        stroke_width_pt: Some(1.1),
+        cap_width_pt: Some(4.0),
+        ..ErrorBarSpec::default()
     });
 
     let scene = compile_graph(&graph, &doc).unwrap();
@@ -390,6 +392,7 @@ fn xy_broken_axes_split_curves_and_emit_log_warnings() {
         area_fill: None,
         replicate_lines: curvebook_doc::ReplicateLineMode::default(),
     };
+    graph.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
     graph.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
         result_sheet_id: SheetId::new("fit-brk"),
         sample_segments: 280,
@@ -577,53 +580,26 @@ fn live_pairwise_brackets_auto_stacked_and_formatted_from_anova_results() {
 
     let mut graph = GraphSheet::new_uninitialized_for_data("g-anova", doc.data_sheet(&SheetId::new("d-anova")).unwrap()).unwrap();
     graph.spec.frame_preset = FramePreset::OpenL;
+    let bracket = |group_a, group_b, style, label_mode| PairwiseBracketSpec {
+        result_sheet_id: SheetId::new("res-anova"),
+        group_a,
+        group_b,
+        style,
+        label_mode,
+        hide_if_non_significant: true,
+        stroke_width_pt: 1.0,
+        font_size_pt: 8.5,
+        bracket_step_pt: Some(14.0),
+        cells: None,
+    };
+    let overall = bracket(0, 3, BracketStyle::CurlyBrace, BracketLabelMode::Custom(String::from("Overall **")));
     graph.spec.comparisons = vec![
         // ns pair with hide_if_non_significant = true (should be omitted!)
-        PairwiseBracketSpec {
-            result_sheet_id: SheetId::new("res-anova"),
-            group_a: 0,
-            group_b: 1,
-            style: BracketStyle::FlatLine,
-            label_mode: BracketLabelMode::SummaryStars,
-            hide_if_non_significant: true,
-            stroke_width_pt: 1.0,
-            font_size_pt: 8.5,
-            bracket_step_pt: 14.0,
-        },
+        bracket(0, 1, BracketStyle::FlatLine, BracketLabelMode::SummaryStars),
         // Significant overlapping comparisons spanning [0..2], [2..3], and outer [0..3]
-        PairwiseBracketSpec {
-            result_sheet_id: SheetId::new("res-anova"),
-            group_a: 0,
-            group_b: 2,
-            style: BracketStyle::Square,
-            label_mode: BracketLabelMode::NumericPOrQ,
-            hide_if_non_significant: true,
-            stroke_width_pt: 1.0,
-            font_size_pt: 8.5,
-            bracket_step_pt: 14.0,
-        },
-        PairwiseBracketSpec {
-            result_sheet_id: SheetId::new("res-anova"),
-            group_a: 2,
-            group_b: 3,
-            style: BracketStyle::HalfTick,
-            label_mode: BracketLabelMode::SummaryStars,
-            hide_if_non_significant: true,
-            stroke_width_pt: 1.0,
-            font_size_pt: 8.5,
-            bracket_step_pt: 14.0,
-        },
-        PairwiseBracketSpec {
-            result_sheet_id: SheetId::new("res-anova"),
-            group_a: 0,
-            group_b: 3,
-            style: BracketStyle::CurlyBrace,
-            label_mode: BracketLabelMode::Custom(String::from("Overall **")),
-            hide_if_non_significant: false,
-            stroke_width_pt: 1.1,
-            font_size_pt: 8.5,
-            bracket_step_pt: 14.0,
-        },
+        bracket(0, 2, BracketStyle::Square, BracketLabelMode::NumericPOrQ),
+        bracket(2, 3, BracketStyle::HalfTick, BracketLabelMode::SummaryStars),
+        PairwiseBracketSpec { hide_if_non_significant: false, stroke_width_pt: 1.1, ..overall },
     ];
     graph.spec.annotations.push(GraphAnnotation::TextBox {
         bounds_pt: curvebook_doc::RectPt::new(60.0, 38.0, 90.0, 20.0),
@@ -1073,7 +1049,8 @@ fn fa_sec09_07_horizontal_column_and_grouped_before_after() -> TestResult {
             hide_if_non_significant: false,
             stroke_width_pt: 1.0,
             font_size_pt: 9.0,
-            bracket_step_pt: 14.0,
+            bracket_step_pt: Some(14.0),
+            cells: None,
         }];
         for (idx, s) in gs.spec.series.iter_mut().enumerate() {
             s.gdo = gdo.clone();
@@ -1401,7 +1378,8 @@ fn build_three_group_bracket_doc(status: ResultStatus) -> TestRes<(ProjectDocume
         hide_if_non_significant: true,
         stroke_width_pt: 1.0,
         font_size_pt: 8.0,
-        bracket_step_pt: 14.0,
+        bracket_step_pt: Some(14.0),
+        cells: None,
     });
 
     let mut doc = make_doc("Brackets")?;
@@ -1702,7 +1680,7 @@ fn default_model_ii_deming_overlay_renders_cleanly() {
                 matches!(
                     p,
                     ScenePrimitive::Path { path, fill: None, stroke: Some(st), clip: Some(_) }
-                        if (st.width_pt - 1.75).abs() < 1e-6 && path.commands.len() >= 16
+                        if (st.width_pt - 1.75).abs() < 1e-6 && path.commands.len() >= 2
                 )
             })
             .count();
@@ -1813,6 +1791,16 @@ fn horizontal_population_pyramid_stacked_abs_ticks_and_labels() {
     let ds = DataSheet::new(SheetId::new("pyr-1"), "Age Distribution", TableArchetype::Grouped(g)).expect("ds");
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-pyr"), &ds).expect("gs");
     gs.initialized = true;
+    let (left_color, right_color) = (gs.spec.palette.color_at(0).with_alpha(210), gs.spec.palette.color_at(1).with_alpha(210));
+    for (s, fill_color) in gs.spec.series.iter_mut().zip([left_color, right_color]) {
+        s.gdo = GraphicalDataObject::BarWithReplicates {
+            summary: SummaryMeasure::Mean,
+            fill_color,
+            border_color: Rgba8::BLACK,
+            border_width_pt: 1.0,
+            replicate_overlay: Some(ReplicateOverlayStyle::DeterministicBeeswarm),
+        };
+    }
     gs.spec.orientation = CartesianOrientation::Horizontal;
     gs.spec.grouped_arrangement = GroupedArrangement::Stacked;
     gs.spec.x_axis.tick_format = TickLabelFormat::AbsoluteDecimal;
@@ -1825,16 +1813,6 @@ fn horizontal_population_pyramid_stacked_abs_ticks_and_labels() {
     assert!(all_points_finite(&scene));
 
     // Filled bar rects should exist on both sides of X = 0.0
-    let left_color = match gs.spec.series[0].gdo {
-        GraphicalDataObject::BarWithReplicates { fill_color, .. } => Some(fill_color),
-        _ => None,
-    }
-    .expect("left bar series");
-    let right_color = match gs.spec.series[1].gdo {
-        GraphicalDataObject::BarWithReplicates { fill_color, .. } => Some(fill_color),
-        _ => None,
-    }
-    .expect("right bar series");
     let left_bars = scene.primitives.iter().filter(|p| matches!(p, ScenePrimitive::Path { fill: Some(f), .. } if f.color == left_color)).count();
     let right_bars = scene.primitives.iter().filter(|p| matches!(p, ScenePrimitive::Path { fill: Some(f), .. } if f.color == right_color)).count();
     assert_eq!(left_bars, bands.len() + 1, "18 left bars + 1 legend swatch expected");
@@ -1982,11 +1960,8 @@ fn xy_offsets_bars_hide_raw_and_spaghetti_trajectories() {
     });
     let scene_fit_only = compile_graph(&gs_fit_only, &doc).expect("compile fit-only");
     assert!(scene_fit_only.plotted_points.is_empty(), "raw points must be hidden when show_raw_data=false");
-    let has_fit_polyline = scene_fit_only
-        .primitives
-        .iter()
-        .any(|p| matches!(p, ScenePrimitive::Path { path, stroke: Some(_), clip: Some(_), .. } if path.commands.len() >= 10));
-    assert!(has_fit_polyline, "regression overlay must remain visible when show_raw_data=false");
+    let has_fit_curve = |p: &ScenePrimitive| matches!(p, ScenePrimitive::Path { path, stroke: Some(st), clip: Some(_), .. } if (st.width_pt - 1.75).abs() < 1e-6 && path.commands.len() >= 2);
+    assert!(scene_fit_only.primitives.iter().any(has_fit_curve), "regression overlay must remain visible when show_raw_data=false");
 
     // 2. Spaghetti IndividualReplicateTrajectories with marker: None and blank middle subcell break
     let mut sp2 = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 5).expect("sp2");
@@ -2126,11 +2101,12 @@ fn sec09_02_categorical_summary_student_t_ci_and_insufficient_n_warning() -> Tes
             },
             y_error_bars: Some(ErrorBarSpec {
                 metric: ErrorBarMetric::ConfidenceInterval95,
-                direction: ErrorBarDirection::Both,
-                dash_style: LineDashStyle::Solid,
-                stroke_width_pt: 1.4,
-                cap_width_pt: 8.0,
+                dash_style: Some(LineDashStyle::Solid),
+                stroke_width_pt: Some(1.4),
+                cap_width_pt: Some(8.0),
                 color: Some(eb_color),
+                small_n: Default::default(),
+                ..ErrorBarSpec::default()
             }),
         },
         0,
@@ -2238,11 +2214,11 @@ fn sec09_02_categorical_summary_geom_mean_capless_log_clamp_before_after_and_ove
         },
         Some(ErrorBarSpec {
             metric: ErrorBarMetric::Sd,
-            direction: ErrorBarDirection::Both,
-            dash_style: LineDashStyle::Solid,
-            stroke_width_pt: 1.5,
-            cap_width_pt: 0.0,
+            dash_style: Some(LineDashStyle::Solid),
+            stroke_width_pt: Some(1.5),
+            cap_width_pt: Some(0.0),
             color: Some(log_eb_color),
+            ..ErrorBarSpec::default()
         }),
     )?;
     gs_log.spec.y_axis = log10_axis("Conc");
@@ -2386,11 +2362,11 @@ fn xy_hidden_point_override_omits_marker_error_bars_and_line_vertex() -> TestRes
     };
     gs.spec.series[0].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::Sd,
-        direction: ErrorBarDirection::Both,
-        dash_style: LineDashStyle::Solid,
-        stroke_width_pt: 1.2,
-        cap_width_pt: 8.0,
+        dash_style: Some(LineDashStyle::Solid),
+        stroke_width_pt: Some(1.2),
+        cap_width_pt: Some(8.0),
         color: Some(eb_color),
+        ..ErrorBarSpec::default()
     });
 
     let mut doc = ProjectDocument::default();
@@ -2586,11 +2562,11 @@ fn cb_108_geometric_mean_sd_and_median_ci_error_bars() -> TestResult {
     };
     gs_geo.spec.series[0].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::Sd,
-        direction: ErrorBarDirection::Both,
-        dash_style: LineDashStyle::Solid,
-        stroke_width_pt: 1.5,
-        cap_width_pt: 6.0,
+        dash_style: Some(LineDashStyle::Solid),
+        stroke_width_pt: Some(1.5),
+        cap_width_pt: Some(6.0),
         color: Some(Rgba8::rgb(20, 20, 20)),
+        ..ErrorBarSpec::default()
     });
     let mut doc_geo = ProjectDocument::default();
     doc_geo.add_data_sheet(ds_geo)?;
@@ -2659,11 +2635,11 @@ fn cb_108_geometric_mean_sd_and_median_ci_error_bars() -> TestResult {
     };
     gs_ci.spec.series[0].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::ConfidenceInterval95,
-        direction: ErrorBarDirection::Both,
-        dash_style: LineDashStyle::Solid,
-        stroke_width_pt: 1.5,
-        cap_width_pt: 6.0,
+        dash_style: Some(LineDashStyle::Solid),
+        stroke_width_pt: Some(1.5),
+        cap_width_pt: Some(6.0),
         color: Some(Rgba8::rgb(25, 25, 25)),
+        ..ErrorBarSpec::default()
     });
     let mut doc_med = ProjectDocument::default();
     doc_med.add_data_sheet(ds_med)?;
@@ -2678,11 +2654,11 @@ fn cb_108_geometric_mean_sd_and_median_ci_error_bars() -> TestResult {
 
     gs_ci.spec.series[0].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::Sd,
-        direction: ErrorBarDirection::Both,
-        dash_style: LineDashStyle::Solid,
-        stroke_width_pt: 1.5,
-        cap_width_pt: 6.0,
+        dash_style: Some(LineDashStyle::Solid),
+        stroke_width_pt: Some(1.5),
+        cap_width_pt: Some(6.0),
         color: Some(Rgba8::rgb(25, 25, 25)),
+        ..ErrorBarSpec::default()
     });
     let sc_incompat = compile_graph(&gs_ci, &doc_med)?;
     assert!(sc_incompat.warnings.iter().any(|w| w.code == "incompatible_summary_error_bar"));
@@ -2726,7 +2702,8 @@ fn cb_160_significance_stars_respect_analysis_confidence_level() -> TestResult {
         hide_if_non_significant: false,
         stroke_width_pt: 1.0,
         font_size_pt: 8.5,
-        bracket_step_pt: 14.0,
+        bracket_step_pt: Some(14.0),
+        cells: None,
     }];
 
     // At 95% confidence (alpha = 0.05), p = 0.03 -> "*".
@@ -2766,11 +2743,11 @@ fn cb_109_presummarized_parametric_iqr_range_and_summary_warnings() -> TestResul
     };
     gs.spec.series[0].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::InterquartileRange,
-        direction: ErrorBarDirection::Both,
-        dash_style: LineDashStyle::Solid,
-        stroke_width_pt: 1.5,
-        cap_width_pt: 6.0,
+        dash_style: Some(LineDashStyle::Solid),
+        stroke_width_pt: Some(1.5),
+        cap_width_pt: Some(6.0),
         color: Some(Rgba8::rgb(22, 22, 22)),
+        ..ErrorBarSpec::default()
     });
     let mut doc = ProjectDocument::default();
     doc.add_data_sheet(ds)?;
@@ -3427,8 +3404,8 @@ fn nested_bar_suppresses_inferential_error_bars_for_single_unit() -> TestResult 
             s.y_error_bars = Some(ErrorBarSpec {
                 metric,
                 direction: ErrorBarDirection::Both,
-                cap_width_pt: 6.0,
-                stroke_width_pt: 1.25,
+                cap_width_pt: Some(6.0),
+                stroke_width_pt: Some(1.25),
                 color: Some(err_color),
                 ..ErrorBarSpec::default()
             });
@@ -3480,6 +3457,7 @@ fn nested_bar_suppresses_inferential_error_bars_for_single_unit() -> TestResult 
 
 #[test]
 fn nested_box_and_violin_keep_unit_level_without_mixing_technical_replicates() -> TestResult {
+    use curvebook_chart::ChartWarningSeverity::{Error, Notice};
     let mixed = build_nested_table_with_unit_counts(&[
         ("OneUnit", &[&[10.0, 30.0, 50.0, 70.0]]),
         ("TwoUnits", &[&[28.0, 30.0, 32.0, 30.0], &[48.0, 50.0, 52.0, 50.0]]),
@@ -3575,7 +3553,7 @@ fn nested_box_and_violin_keep_unit_level_without_mixing_technical_replicates() -
         assert!(all_points_finite(&scene2), "{label}: n=2 scene finite");
         assert_eq!(scene2.plotted_points.len(), 4, "{label}: 2 groups x 2 experimental units = 4 raw unit-mean points");
         assert!(
-            scene2.warnings.iter().any(|w| w.code == "nested_summary_level" && w.message.contains("SuperPlot")),
+            scene2.warnings.iter().any(|w| w.severity == Error && w.code == "nested_summary_level" && w.message.contains("SuperPlot")),
             "{label}: expected SuperPlot hint in nested_summary_level warning, got {:?}",
             scene2.warnings
         );
@@ -3592,7 +3570,7 @@ fn nested_box_and_violin_keep_unit_level_without_mixing_technical_replicates() -
         let scene5 = compile_graph(&gs5, &doc5)?;
         assert!(all_points_finite(&scene5), "{label}: n=5 scene finite");
         assert!(
-            scene5.warnings.iter().any(|w| w.code == "nested_summary_level" && !w.message.contains("raw unit-mean points")),
+            scene5.warnings.iter().any(|w| w.severity == Notice && w.code == "nested_summary_level" && !w.message.contains("raw unit-mean points")),
             "{label}: n=5 should draw full unit-level distribution without raw-point fallback, got {:?}",
             scene5.warnings
         );

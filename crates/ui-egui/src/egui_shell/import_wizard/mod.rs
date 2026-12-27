@@ -19,8 +19,8 @@ use crate::import_state::{ImportState, canonical_encoding_id, encoding_display_l
 
 use super::form_ctx::FormCtx;
 use super::inspect_bridge::ModalCaptureReport;
-use super::ui_kit::{ModalShellSpec, show_modal_shell};
-use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+use super::ui_kit::{ModalFrameCtx, ModalShellSpec, TooltipMode, TooltipSpec, show_modal_shell, show_tooltip_with_mode};
+use super::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 pub(crate) use plate_reshape::default_plate_roles;
 
@@ -164,6 +164,9 @@ pub struct ImportWizardSavedPreset {
 pub struct PendingImportWizardCommit {
     pub extracted_kv_json: Vec<(String, String)>,
     pub info_note_text: Option<String>,
+    /// Pre-serialized commit payload applied transiently during commit so a failed import never
+    /// overwrites the user's interactive wizard settings (`CB-1822`).
+    pub commit_state: Option<Box<ImportState>>,
 }
 
 /// Transient UI drafts for the 5-stage `Import & Paste Special` wizard.
@@ -192,6 +195,7 @@ pub struct ImportWizardPipelineDraft {
     pub saved_preset: Option<ImportWizardSavedPreset>,
     pub preset_saved_feedback: bool,
     pub initialized_for_open: bool,
+    pub initialized_open_seq: Option<u64>,
     pub unstack_value_column: Option<usize>,
     pub unstack_error: Option<String>,
     pub parse_error: Option<String>,
@@ -264,6 +268,7 @@ pub struct ImportWizardEguiState {
     pub wizard: ImportWizardPipelineDraft,
     pub plate: PlateReshapeDraft,
     pub tidy: TidyReshapeDraft,
+    pub reshape_initialized_for_open: bool,
 }
 
 pub(super) struct ImportModalCtx<'a, 'm> {
@@ -297,13 +302,21 @@ pub fn render_import_or_convert_modal(
     let is_convert = matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ConvertArchetype { .. });
     if !is_wizard {
         wizard_stages::clear_wizard_preview_cache(ctx);
-    }
-    if !is_wizard && !is_reshape && !is_convert {
         state.wizard.initialized_for_open = false;
+        state.wizard.initialized_open_seq = None;
         state.wizard.unstack_error = None;
         state.wizard.parse_error = None;
         state.wizard.pending_commit = None;
+    }
+    if !is_reshape {
+        state.reshape_initialized_for_open = false;
+    }
+    if !is_wizard && !is_reshape && !is_convert {
         return ModalCaptureReport::default();
+    }
+    if is_reshape && !state.reshape_initialized_for_open {
+        sync_reshape_drafts_from_app(app, state);
+        state.reshape_initialized_for_open = true;
     }
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         if is_wizard {
@@ -313,11 +326,17 @@ pub fn render_import_or_convert_modal(
         }
     }
 
+    let needs_open_sync = !state.wizard.initialized_for_open || state.wizard.initialized_open_seq != Some(app.grid.import.open_seq);
     let (wiz, wiz_dirty) = if !is_wizard {
         (Cow::Borrowed(&app.grid.import), false)
-    } else if !state.wizard.initialized_for_open {
+    } else if needs_open_sync {
         let (w, d) = sync_drafts_from_app(app, state);
-        state.wizard.initialized_for_open = true;
+        // Only lock initialization on a settled (non-discarded) pass so `UpdateImportWizard`
+        // (saved preset + `CB-1823` anchor) is not lost to egui's initial sizing pass.
+        if !ctx.will_discard() {
+            state.wizard.initialized_for_open = true;
+            state.wizard.initialized_open_seq = Some(app.grid.import.open_seq);
+        }
         (Cow::Owned(w), d)
     } else {
         (Cow::Borrowed(&app.grid.import), false)
@@ -350,9 +369,7 @@ pub fn render_import_or_convert_modal(
 
     let mut shared = (state, Some(wiz), wiz_dirty, intents);
     let out = show_modal_shell(
-        ctx,
-        tokens,
-        meta,
+        ModalFrameCtx { ctx, tokens, meta },
         spec,
         &mut shared,
         |_, _, _| {},
@@ -415,6 +432,17 @@ pub(super) const LARGE_SOURCE_EDIT_THRESHOLD_BYTES: usize = 64 * 1024;
 fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (ImportState, bool) {
     let mut wiz = app.grid.import.clone();
     let mut wiz_dirty = false;
+    // Seed placement anchor from the active grid selection when opening fresh (`CB-1823`).
+    if wiz.placement.anchor == curvebook_doc::CellCoord::new(0, 0, 0)
+        && let Some(target_sid) = wiz.target_sheet_id.as_ref().or(app.document().active_sheet_id.as_ref())
+        && let Some(sel_anchor) = app.grid.paste_anchor_for_sheet(target_sid)
+    {
+        let doc_anchor: curvebook_doc::CellCoord = sel_anchor.into();
+        if doc_anchor != wiz.placement.anchor {
+            wiz.placement.anchor = doc_anchor;
+            wiz_dirty = true;
+        }
+    }
     let w = &mut state.wizard;
     w.active_step = ImportWizardStep::from_backend_stage(wiz.stage);
     w.preset_saved_feedback = false;
@@ -446,9 +474,10 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
         w.split_filter_col_draft = preset.split_filter_col_draft;
         w.row_match_equals_draft = preset.row_match_equals_draft;
         w.row_match_drop_column = preset.row_match_drop_column;
-        wiz.delimiter = preset.delimiter;
-        wiz.decimal_separator = preset.decimal_separator;
-        wiz.placement.propagate_title_header = preset.propagate_title_header;
+        wiz.choose_delimiter(preset.delimiter);
+        wiz.choose_decimal_separator(preset.decimal_separator);
+        wiz.choose_header_rows(usize::from(preset.propagate_title_header));
+        wiz.filter.missing_sentinels = wizard_stages::parse_missing_sentinels(&w.missing_tokens_draft);
         wiz.filter.parse_asterisk_exclusions = preset.parse_asterisk_exclusions;
         wiz.placement.mode = preset.placement_mode;
         wiz.placement.transpose = preset.transpose;
@@ -460,7 +489,13 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
         wizard_stages::sync_column_split_from_drafts(&mut wiz, w);
         wiz_dirty = true;
     } else {
-        w.missing_tokens_draft = String::from("NA, NaN, .");
+        if wiz.filter.missing_sentinels.is_empty() {
+            w.missing_tokens_draft = String::from("NA, NaN, .");
+            wiz.filter.missing_sentinels = wizard_stages::parse_missing_sentinels(&w.missing_tokens_draft);
+            wiz_dirty = true;
+        } else {
+            w.missing_tokens_draft = wiz.filter.missing_sentinels.join(", ");
+        }
         wiz.encoding = canonical_encoding_id(&wiz.encoding).to_owned();
         w.encoding_name = encoding_display_label(&wiz.encoding).to_owned();
         w.plate_values_per_row_draft = String::from("12");
@@ -488,6 +523,11 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
         }
     }
 
+    sync_reshape_drafts_from_app(app, state);
+    (wiz, wiz_dirty)
+}
+
+fn sync_reshape_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) {
     let ir = &app.grid.import_reshape;
     let t = &mut state.tidy;
     t.title_draft = ir.title.clone();
@@ -500,7 +540,7 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
     t.tidy_csv_draft = ir.tidy_csv.clone();
 
     let p = &mut state.plate;
-    p.values_draft = ir.plate_values.iter().map(|v| v.map_or_else(|| String::from("NA"), |n| format!("{n}"))).collect::<Vec<_>>().join(", ");
+    p.values_draft = ir.format_plate_values_text(&app.locale_preset);
     p.subtab = PlateSubTab::Values;
     p.sel_anchor = Some((0, 0));
     p.sel_focus = Some((0, 0));
@@ -522,12 +562,11 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
     p.pos_ctrl_labels_draft = ir.plate_positive_control_labels.join(", ");
     p.cbplate_path_draft = ir.plate_template_path.clone();
     p.source_row_draft = ir.plate_source_row_index.to_string();
-    p.source_xmin_draft = ir.plate_source_x_min.map_or_else(String::new, |v| format!("{v}"));
-    p.source_xmax_draft = ir.plate_source_x_max.map_or_else(String::new, |v| format!("{v}"));
+    p.source_xmin_draft = ir.plate_source_x_min.map_or_else(String::new, |v| crate::grid_view::format_localized_draft_f64(v, &app.locale_preset));
+    p.source_xmax_draft = ir.plate_source_x_max.map_or_else(String::new, |v| crate::grid_view::format_localized_draft_f64(v, &app.locale_preset));
     p.source_val_col_draft = ir.plate_source_value_column.clone();
     p.layout_sheet_draft = ir.plate_layout_sheet_id.clone();
     p.x_grid_sheet_draft = ir.plate_x_grid_sheet_id.clone();
-    (wiz, wiz_dirty)
 }
 
 fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, is_wizard: bool, is_reshape: bool) {
@@ -540,6 +579,7 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, is_wizard:
         footer.with_layout(Layout::right_to_left(Align::Center), |rhs| {
             let finish_lbl = if is_wizard { tr(tokens.locale, "btn.import") } else { tr(tokens.locale, "btn.ok") };
             let can_finish = !is_wizard || (cx.state.wizard.unstack_error.is_none() && cx.state.wizard.parse_error.is_none());
+            let finish_disabled_reason = (!can_finish).then(|| tr(tokens.locale, "tooltip.import.disabled.fix_parse_errors"));
             let (ok_resp, ok_clicked) = crate::egui_shell::ui_kit::primary_button(
                 rhs,
                 tokens,
@@ -547,7 +587,16 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, is_wizard:
                 crate::egui_shell::ui_kit::ButtonSpec::new(finish_lbl).with_enabled(can_finish),
             );
             if let Some(r) = ok_resp.as_ref() {
-                FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal(r, "modal.ok", "button", finish_lbl, None, can_finish);
+                if let Some(reason) = finish_disabled_reason {
+                    attach_modal_disabled_tooltip(r, tokens, finish_lbl, reason);
+                }
+                FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal_entry(
+                    r,
+                    FrameInspectEntryInput {
+                        disabled_reason: finish_disabled_reason,
+                        ..FrameInspectEntryInput::modal("modal.ok", "button", finish_lbl, None, can_finish)
+                    },
+                );
             }
             if ok_clicked && can_finish {
                 if is_wizard {
@@ -561,11 +610,21 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, is_wizard:
                 let idx = ImportWizardStep::ALL.iter().position(|s| *s == cx.state.wizard.active_step).unwrap_or(0);
                 let has_next = idx + 1 < ImportWizardStep::ALL.len();
                 let next_lbl = tr(tokens.locale, "import.btn.next");
+                let next_disabled_reason = (!has_next).then(|| tr(tokens.locale, "tooltip.import.disabled.last_step"));
                 let next_r = rhs.add_enabled(
                     has_next,
                     crate::egui_shell::ui_kit::egui_button(rhs, next_lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
                 );
-                FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal(&next_r, "modal.next", "button", next_lbl, None, has_next);
+                if let Some(reason) = next_disabled_reason {
+                    attach_modal_disabled_tooltip(&next_r, tokens, next_lbl, reason);
+                }
+                FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal_entry(
+                    &next_r,
+                    FrameInspectEntryInput {
+                        disabled_reason: next_disabled_reason,
+                        ..FrameInspectEntryInput::modal("modal.next", "button", next_lbl, None, has_next)
+                    },
+                );
                 if next_r.clicked() && has_next {
                     cx.state.wizard.active_step = ImportWizardStep::ALL[idx + 1];
                     cx.wiz.to_mut().stage = cx.state.wizard.active_step.sync_backend_stage();
@@ -574,11 +633,21 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, is_wizard:
 
                 let has_back = idx > 0;
                 let back_lbl = tr(tokens.locale, "import.btn.back");
+                let back_disabled_reason = (!has_back).then(|| tr(tokens.locale, "tooltip.import.disabled.first_step"));
                 let back_r = rhs.add_enabled(
                     has_back,
                     crate::egui_shell::ui_kit::egui_button(rhs, back_lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
                 );
-                FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal(&back_r, "modal.back", "button", back_lbl, None, has_back);
+                if let Some(reason) = back_disabled_reason {
+                    attach_modal_disabled_tooltip(&back_r, tokens, back_lbl, reason);
+                }
+                FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal_entry(
+                    &back_r,
+                    FrameInspectEntryInput {
+                        disabled_reason: back_disabled_reason,
+                        ..FrameInspectEntryInput::modal("modal.back", "button", back_lbl, None, has_back)
+                    },
+                );
                 if back_r.clicked() && has_back {
                     cx.state.wizard.active_step = ImportWizardStep::ALL[idx - 1];
                     cx.wiz.to_mut().stage = cx.state.wizard.active_step.sync_backend_stage();
@@ -615,4 +684,65 @@ pub(super) fn render_paste_clipboard_button(ui: &mut Ui, meta: &mut FrameInspect
     }
 }
 
+pub(super) fn attach_modal_tooltip(resp: &egui::Response, tokens: &Tokens, label: &str, tooltip_key: &str) {
+    let _ = show_tooltip_with_mode(resp, tokens, TooltipSpec::new(label).with_summary(tr(tokens.locale, tooltip_key)), TooltipMode::ModalAlwaysOpen);
+}
+
+pub(super) fn attach_modal_disabled_tooltip(resp: &egui::Response, tokens: &Tokens, label: &str, reason: &str) {
+    show_tooltip_with_mode(resp, tokens, TooltipSpec::new(label).with_disabled_reason(reason), TooltipMode::ModalAlwaysOpen);
+}
+
 pub(super) use super::ui_kit::choice_pill;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_import_reshape_open_syncs_and_resets_drafts() {
+        let mut app = UiApp::new();
+        app.grid.import.open = false;
+        app.canvas_dialogs.active_dialog = ActiveDialog::ImportReshape;
+        app.grid.import_reshape.mode = ImportReshapeMode::TidyLongPivot;
+        app.grid.import_reshape.title = String::from("First Tidy");
+        app.grid.import_reshape.group_col = String::from("Treatment");
+        app.grid.import_reshape.value_col = String::from("Response");
+        app.grid.import_reshape.tidy_csv = String::from("Treatment,Response\nCtrl,1.0\n");
+        app.grid.import_reshape.plate_values = vec![Some(1.5), None, Some(3.0)];
+
+        let ctx = Context::default();
+        let tokens = Tokens::default();
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 680.0));
+        let mut state = ImportWizardEguiState::default();
+        let mut meta = FrameInspectMeta { viewport_rect: viewport, ..Default::default() };
+        let mut intents = PendingUiIntents::default();
+
+        let mut out1 = ctx.run_ui(egui::RawInput { screen_rect: Some(viewport), ..Default::default() }, |ui| {
+            let _ = render_import_or_convert_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta, &mut intents);
+        });
+        out1.textures_delta.clear();
+        assert!(state.reshape_initialized_for_open);
+        assert_eq!(state.tidy.group_col_draft, "Treatment");
+        assert_eq!(state.tidy.value_col_draft, "Response");
+        assert_eq!(state.tidy.tidy_csv_draft, "Treatment,Response\nCtrl,1.0\n");
+        assert_eq!(state.plate.values_draft, "1.5, NA, 3");
+
+        // Close modal, mutate backing state, and reopen: drafts must refresh cleanly.
+        app.canvas_dialogs.active_dialog = ActiveDialog::None;
+        let mut out2 = ctx.run_ui(egui::RawInput { screen_rect: Some(viewport), ..Default::default() }, |ui| {
+            let _ = render_import_or_convert_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta, &mut intents);
+        });
+        out2.textures_delta.clear();
+        assert!(!state.reshape_initialized_for_open);
+
+        app.grid.import_reshape.group_col = String::from("Arm");
+        app.grid.import_reshape.tidy_csv = String::from("Arm,Response\nDrug,4.2\n");
+        app.canvas_dialogs.active_dialog = ActiveDialog::ImportReshape;
+        let mut out3 = ctx.run_ui(egui::RawInput { screen_rect: Some(viewport), ..Default::default() }, |ui| {
+            let _ = render_import_or_convert_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta, &mut intents);
+        });
+        out3.textures_delta.clear();
+        assert_eq!(state.tidy.group_col_draft, "Arm");
+        assert_eq!(state.tidy.tidy_csv_draft, "Arm,Response\nDrug,4.2\n");
+    }
+}

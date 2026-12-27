@@ -6,14 +6,19 @@ use super::SvgError;
 #[cfg(test)]
 use super::{DEFAULT_FONT_FAMILY, face_allows_svg_embedding};
 
-pub(super) fn write_pt(dst: &mut String, pt: PointPt, prec: usize) -> Result<(), SvgError> {
-    write_scalar(dst, pt.x, prec)?;
-    dst.push(' ');
-    write_scalar(dst, pt.y, prec)
-}
-
 pub(super) fn write_opacity(dst: &mut String, alpha: u8, prec: usize) -> Result<(), SvgError> {
     write_scalar(dst, f64::from(alpha) / 255.0, prec)
+}
+
+/// Format a finite `f64` with up to `prec` fractional digits, trimming redundant trailing zeros
+/// and normalizing `-0` to `0`.
+///
+/// # Errors
+/// Returns [`SvgError::InvalidScene`] when `value` is non-finite (`NaN` or `±Inf`).
+pub fn fmt_compact_f64(value: f64, prec: usize) -> Result<String, SvgError> {
+    let mut s = String::with_capacity(16);
+    write_scalar(&mut s, value, prec)?;
+    Ok(s)
 }
 
 pub(super) fn write_scalar(dst: &mut String, value: f64, prec: usize) -> Result<(), SvgError> {
@@ -23,31 +28,22 @@ pub(super) fn write_scalar(dst: &mut String, value: f64, prec: usize) -> Result<
     let clean = if value == 0.0 { 0.0 } else { value };
     let start = dst.len();
     let _ = write!(dst, "{clean:.prec$}");
-    if let Some(slice) = dst.get(start..)
-        && let Some(rest) = slice.strip_prefix('-')
-        && rest.bytes().all(|b| b == b'0' || b == b'.')
-    {
-        dst.remove(start);
-    }
-    Ok(())
-}
-
-pub(super) fn write_style_scalar(dst: &mut String, value: f64, prec: usize, style_prec: usize) -> Result<(), SvgError> {
-    if prec >= style_prec {
-        return write_scalar(dst, value, prec);
-    }
-    let start = dst.len();
-    write_scalar(dst, value, style_prec)?;
-    if let Some(rel_dot) = dst.get(start..).and_then(|s| s.find('.')) {
-        let min_len = start + rel_dot + 1 + prec;
-        while dst.len() > min_len && dst.ends_with('0') {
+    if prec > 0 && dst.get(start..).is_some_and(|s| s.contains('.')) {
+        while dst.ends_with('0') {
             dst.pop();
         }
         if dst.ends_with('.') {
             dst.pop();
         }
     }
+    if dst.get(start..) == Some("-0") {
+        dst.remove(start);
+    }
     Ok(())
+}
+
+pub(super) fn write_style_scalar(dst: &mut String, value: f64, prec: usize, style_prec: usize) -> Result<(), SvgError> {
+    write_scalar(dst, value, prec.max(style_prec))
 }
 
 pub(super) fn format_pt(pt: PointPt, prec: usize) -> Result<(String, String), SvgError> {
@@ -82,6 +78,18 @@ pub(super) fn is_formatted_zero(s: &str) -> bool {
 
 pub(super) const fn is_valid_xml_char(ch: char) -> bool {
     matches!(ch as u32, 0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10_FFFF)
+}
+
+pub(super) fn escaped_xml_len(raw: &str) -> usize {
+    raw.chars().filter(|&ch| is_valid_xml_char(ch)).fold(0_usize, |acc, ch| {
+        let add = match ch {
+            '&' => 5,
+            '<' | '>' => 4,
+            '"' | '\'' => 6,
+            _ => ch.len_utf8(),
+        };
+        acc.saturating_add(add)
+    })
 }
 
 pub(super) fn escape_xml(raw: &str) -> String {

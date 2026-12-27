@@ -134,9 +134,9 @@ fn svg11_root_metadata_and_path_geometry() {
     assert!(svg.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"));
     assert!(svg.contains(&format!("xmlns=\"{SVG_XMLNS}\"")));
     assert!(svg.contains("version=\"1.1\""));
-    assert!(svg.contains("width=\"200.00pt\" height=\"150.00pt\" viewBox=\"0 0 200.00 150.00\""));
+    assert!(svg.contains("width=\"200pt\" height=\"150pt\" viewBox=\"0 0 200 150\""));
     assert!(svg.contains("<title>Cubic &amp; Quad Curves</title>"));
-    assert!(svg.contains("d=\"M10.00 20.00 C40.00 10.00 80.00 90.00 120.00 50.00 Q150.00 20.00 180.00 80.00 Z\""));
+    assert!(svg.contains("d=\"M10 20 C40 10 80 90 120 50 Q150 20 180 80 Z\""));
     assert!(svg.contains("stroke-linecap=\"square\" stroke-linejoin=\"bevel\""));
     assert!(!svg.contains("stroke-dasharray="), "solid stroke must omit dasharray");
 
@@ -170,16 +170,16 @@ fn editable_text_supports_rich_tspans_greek_anchors_and_rotation() {
 
     assert!(svg.contains("<text "));
     assert!(svg.contains("text-anchor=\"end\""));
-    assert!(svg.contains("transform=\"rotate(45.000, 150.000, 100.000)\""));
+    assert!(svg.contains("transform=\"rotate(45, 150, 100)\""));
     assert!(svg.contains("font-weight=\"bold\""));
     assert!(svg.contains("font-style=\"italic\""));
     assert!(svg.contains("fill=\"#0072B2\""));
     assert!(svg.contains("µM α/β/γ/Δ/χ"));
-    assert!(svg.contains("font-size=\"8.400\""), "sub/sup scale 0.7 * 12 = 8.400");
-    assert!(svg.contains("dy=\"2.400\""), "subscript shifts down by 0.20 * 12 = 2.400");
-    assert!(svg.contains("dy=\"-2.400\""), "baseline span after subscript restores baseline with dy=-2.400");
-    assert!(svg.contains("dy=\"-4.200\""), "superscript shifts up by -0.35 * 12 = -4.200");
-    assert!(svg.contains("dy=\"4.200\""), "baseline span after superscript restores baseline with dy=+4.200");
+    assert!(svg.contains("font-size=\"8.4\""), "sub/sup scale 0.7 * 12 = 8.4");
+    assert!(svg.contains("dy=\"2.4\""), "subscript shifts down by 0.20 * 12 = 2.4");
+    assert!(svg.contains("dy=\"-2.4\""), "baseline span after subscript restores baseline with dy=-2.4");
+    assert!(svg.contains("dy=\"-4.2\""), "superscript shifts up by -0.35 * 12 = -4.2");
+    assert!(svg.contains("dy=\"4.2\""), "baseline span after superscript restores baseline with dy=+4.2");
     assert!(!svg.contains("</tspan>\n"), "must not inject whitespace between <tspan> elements");
     assert!(!svg.contains("</tspan> <tspan"), "must not inject spaces between <tspan> elements");
 }
@@ -208,11 +208,26 @@ fn outlined_glyph_mode_emits_paths_without_text_elements_and_honors_anchor_and_r
         validate_svg_structure(svg).expect("valid outlined SVG");
         assert!(!svg.contains("<text"), "outlined mode must not emit <text>");
         assert!(!svg.contains("<tspan"), "outlined mode must not emit <tspan>");
-        assert!(svg.contains("<path d=\""), "outlined mode must emit <path> glyph outlines");
+        assert!(svg.contains("xmlns:xlink=\"http://www.w3.org/1999/xlink\""), "outlined SVG with <use> defs must declare xmlns:xlink");
+        let (_, after_id) = svg.split_once("<path id=\"").unwrap_or(("", ""));
+        let (glyph_id, _) = after_id.split_once('"').unwrap_or(("", ""));
+        assert!(
+            glyph_id.starts_with("cb-") && glyph_id.ends_with("-g0") && glyph_id.len() == "cb-".len() + 12 + "-g0".len(),
+            "unexpected glyph id {glyph_id:?}"
+        );
+        assert!(svg.contains("<defs>") && svg.contains(&format!("<path id=\"{glyph_id}\" d=\"")));
+        assert!(
+            svg.contains(&format!("<use xlink:href=\"#{glyph_id}\" href=\"#{glyph_id}\"")),
+            "outlined mode must emit <use> glyph instances with xlink:href and href"
+        );
         assert!(svg.contains("fill=\"#0A141E\" fill-opacity=\"0.784\" fill-rule=\"nonzero\" stroke=\"none\""));
     }
+    assert!(
+        svg_rot.contains("<g transform=\"rotate(90, 120, 90)\" role=\"img\" aria-label=\""),
+        "rotated outlined text must wrap glyph <use>s in <g transform=\"rotate(...)\" role=\"img\" aria-label=\"...\">"
+    );
     assert_ne!(svg_start, svg_end, "TextAnchor::End must shift glyph positions relative to Start");
-    assert_ne!(svg_start, svg_rot, "90 deg rotation must transform glyph path coordinates");
+    assert_ne!(svg_start, svg_rot, "90 deg rotation must transform glyph group");
 }
 
 #[test]
@@ -469,7 +484,8 @@ fn cld_sample_document() -> (ProjectDocument, GraphSheet) {
         hide_if_non_significant: false,
         stroke_width_pt: 1.0,
         font_size_pt: 8.5,
-        bracket_step_pt: 14.0,
+        bracket_step_pt: Some(14.0),
+        cells: None,
     }];
 
     let mut doc = ProjectDocument::default();
@@ -586,11 +602,12 @@ fn svg_interop_emits_xlink_and_suppresses_degenerate_strokes_and_alpha() {
         asset_id: String::from("img-1"),
         media_type: ImageMimeKind::Png,
         pixel_size: (2, 2),
-        rgba: vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255],
+        rgba: curvebook_doc::SharedVec::from_vec(vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255]),
         bounds_pt: RectPt::new(20.0, 30.0, 60.0, 60.0),
         crop: CropInsetsPt::default(),
         rotation_deg: 0.0,
         clip: None,
+        content_hash: Default::default(),
     }));
 
     for outline_text in [false, true] {
@@ -635,7 +652,7 @@ fn svg_editable_tspan_overrides_parent_opacity_and_skips_orphan_clip_paths() {
     let svg = render_svg(&scene, &SvgExportOptions { outline_text: false, ..SvgExportOptions::default() }).expect("render editable svg");
     validate_svg_structure(&svg).expect("valid svg");
     assert!(
-        svg.contains("fill=\"#FF0000\" fill-opacity=\"1.000\">VisibleSpan</tspan>"),
+        svg.contains("fill=\"#FF0000\" fill-opacity=\"1\">VisibleSpan</tspan>"),
         "opaque tspan inside 0-alpha text must reset fill-opacity:\n{svg}"
     );
     assert!(!svg.contains("<clipPath"), "skipped invisible path must not leave an orphan <clipPath>:\n{svg}");
@@ -646,11 +663,12 @@ fn raster_prim(asset_id: &str, pixel_size: (u32, u32), rgba: Vec<u8>, bounds_pt:
         asset_id: String::from(asset_id),
         media_type: ImageMimeKind::Png,
         pixel_size,
-        rgba,
+        rgba: curvebook_doc::SharedVec::from_vec(rgba),
         bounds_pt,
         crop: CropInsetsPt::default(),
         rotation_deg: 0.0,
         clip: None,
+        content_hash: Default::default(),
     })
 }
 
@@ -727,6 +745,17 @@ fn svg_resource_caps_stamp_dedup_and_crc32_collision_guard() {
     assert!(crc_svg.contains(&format!("xlink:href=\"#{crc_prefix}-img-0\"")) && crc_svg.contains(&format!("xlink:href=\"#{crc_prefix}-img-1\"")));
 }
 
+fn group_ids(svg: &str) -> Vec<&str> {
+    svg.split("<g id=\"").skip(1).filter_map(|chunk| chunk.split('"').next()).collect()
+}
+
+/// `true` when `svg` holds a semantic group `name` scoped as `cb-<12 hex>-<name>`.
+fn has_scoped_group(svg: &str, name: &str) -> bool {
+    group_ids(svg).iter().filter_map(|id| id.strip_prefix("cb-")).any(|rest| {
+        rest.split_at_checked(12).is_some_and(|(hex, tail)| hex.bytes().all(|b| b.is_ascii_hexdigit()) && tail.strip_prefix('-') == Some(name))
+    })
+}
+
 #[test]
 fn cb_082_svg_ids_are_per_document_unique_and_self_contained() {
     use std::collections::BTreeSet;
@@ -758,6 +787,7 @@ fn cb_082_svg_ids_are_per_document_unique_and_self_contained() {
 
     let make_scene = |sheet_id: &str, title: &str, color: Rgba8, clip: RectPt| {
         let mut s = ChartScene::new(sheet_id, title, 220.0, 140.0, Some(Rgba8::WHITE));
+        s.push_group("axes");
         s.primitives.push(ScenePrimitive::PushClip { rect: clip });
         s.primitives.push(ScenePrimitive::Path {
             path: Path2D::rect(RectPt::new(15.0, 15.0, 80.0, 50.0)),
@@ -768,6 +798,7 @@ fn cb_082_svg_ids_are_per_document_unique_and_self_contained() {
         s.primitives.push(ScenePrimitive::PopClip);
         let rgba = vec![color.r, color.g, color.b, 255, 255, 255, 255, 255, 0, 0, 0, 255, color.r, 0, color.b, 255];
         s.primitives.push(raster_prim("a1", (2, 2), rgba, RectPt::new(110.0, 20.0, 40.0, 40.0)));
+        s.pop_group();
         s
     };
 
@@ -781,7 +812,9 @@ fn cb_082_svg_ids_are_per_document_unique_and_self_contained() {
 
     let ids1 = extract_ids(&svg1);
     let ids2 = extract_ids(&svg2);
-    assert!(ids1.len() >= 3 && ids2.len() >= 3, "expected clip + image IDs in both documents");
+    assert!(ids1.len() >= 4 && ids2.len() >= 4, "expected clip, image and group IDs in both documents");
+    // CB-2027: every ID, including semantic groups, must differ between figures on one page.
+    assert!(has_scoped_group(&svg1, "axes") && has_scoped_group(&svg2, "axes"));
     assert!(ids1.is_disjoint(&ids2), "SVG element IDs must be disjoint across scenes: {ids1:?} vs {ids2:?}");
     for (label, svg, ids) in [("svg1", &svg1, &ids1), ("svg2", &svg2, &ids2)] {
         for r in extract_refs(svg) {
@@ -866,4 +899,217 @@ fn issue_cb955_outlined_text_skips_transparent_and_enforces_budgets() {
     let huge = "B".repeat(400_000);
     let err = render_svg(&make_scene(&huge, Rgba8::BLACK), &opts).expect_err("oversized outlined text must hit a budget mid-primitive");
     assert!(matches!(err, SvgError::ResourceLimit { .. }), "{err:?}");
+}
+
+#[test]
+fn xy_graph_with_fit_legend_and_error_bars_exports_semantic_svg_groups_and_unique_ids() {
+    use std::collections::HashSet;
+
+    use curvebook_chart::{compile_graph, compile_layout};
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, CurveSamplePoint, DataSheet, ErrorBarMetric, ErrorBarSpec, FittedCurveOverlay, GraphSheet,
+        JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, LinearRegressionSpec, ProjectDocument, RegressionOverlaySpec, ResultSheet,
+        ResultStatus, SheetId, SubcolumnMode, TableArchetype, XyTable,
+    };
+
+    let mut doc = ProjectDocument::new("Semantic SVG XY").expect("doc");
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 4).expect("xy");
+    xy.data_sets[0].title = String::from("Treated");
+    let rows: [(f64, [f64; 2]); 4] = [(0.0, [1.0, 1.4]), (2.0, [2.8, 3.4]), (5.0, [5.1, 5.9]), (10.0, [8.6, 9.4])];
+    for (r, (x, ys)) in rows.iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(*x)).expect("set x");
+        xy.data_sets[0].cells[r][0] = Cell::number(ys[0]);
+        xy.data_sets[0].cells[r][1] = Cell::number(ys[1]);
+    }
+    let ds = DataSheet::new("xy-1", "Dose Response", TableArchetype::Xy(xy)).expect("ds");
+    let data_id = ds.id.clone();
+    doc.add_data_sheet(ds).expect("add xy");
+
+    let analysis_spec = AnalysisSpec::new("fit-1", data_id.as_str(), AnalysisKind::LinearRegression(LinearRegressionSpec::default())).expect("spec");
+    let mut res = ResultSheet::new(analysis_spec).expect("res");
+    res.fitted_curves = vec![FittedCurveOverlay {
+        data_set_index: 0,
+        equation_id: String::from("linear"),
+        converged: true,
+        ambiguous: false,
+        points: vec![
+            CurveSamplePoint { x: 0.0, y: 1.2, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+            CurveSamplePoint { x: 5.0, y: 5.4, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+            CurveSamplePoint { x: 10.0, y: 9.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+        ],
+    }]
+    .into();
+    res.status = ResultStatus::UpToDate;
+    let res_id = res.id.clone();
+    doc.add_result_sheet(res).expect("add result");
+
+    let mut graph = GraphSheet::new_uninitialized_for_data("g-xy", &doc.data_sheets[0]).expect("graph");
+    graph.initialized = true;
+    graph.spec.title = String::from("Dose Response");
+    graph.spec.legend.visible = true;
+    graph.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
+    graph.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+        result_sheet_id: res_id,
+        sample_segments: 64,
+        show_confidence_band: false,
+        show_prediction_band: false,
+        shaded_ribbon: false,
+    });
+    let graph_id = graph.id.clone();
+    doc.add_graph_sheet(graph).expect("add graph");
+
+    let scene = compile_graph(&doc.graph_sheets[0], &doc).expect("compile xy graph");
+    let svg = render_svg(&scene, &SvgExportOptions::default()).expect("render xy svg");
+    validate_svg_structure(&svg).expect("valid xy svg");
+
+    // Verify all `id="..."` attributes in the SVG are strictly unique.
+    let mut seen_ids = HashSet::new();
+    for chunk in svg.split(" id=\"").skip(1) {
+        let id = chunk.split('"').next().expect("closing quote");
+        assert!(seen_ids.insert(id.to_owned()), "duplicate SVG id `{id}` in:\n{svg}");
+    }
+    assert!(has_scoped_group(&svg, "background"), "missing background group:\n{svg}");
+    assert!(has_scoped_group(&svg, "axes"), "missing axes group:\n{svg}");
+    assert!(has_scoped_group(&svg, "ticks"), "missing ticks group:\n{svg}");
+    assert!(has_scoped_group(&svg, "titles"), "missing titles group:\n{svg}");
+    assert!(group_ids(&svg).iter().any(|id| id.contains("-series-1")), "missing series group:\n{svg}");
+    assert!(has_scoped_group(&svg, "error-bars"), "missing error-bars group:\n{svg}");
+    assert!(has_scoped_group(&svg, "legend"), "missing legend group:\n{svg}");
+
+    // Multi-panel layout must emit panel-1 / panel-2 groups and deduplicate repeated inner IDs.
+    let mut layout_spec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
+    layout_spec.items = vec![
+        LayoutItem::LiveGraph {
+            id: String::from("p1"),
+            graph_sheet_id: SheetId::new(graph_id.as_str()),
+            bounds_pt: curvebook_doc::RectPt::new(10.0, 10.0, 220.0, 160.0),
+            scale_percent: 100.0,
+            badge_override: None,
+        },
+        LayoutItem::LiveGraph {
+            id: String::from("p2"),
+            graph_sheet_id: SheetId::new(graph_id.as_str()),
+            bounds_pt: curvebook_doc::RectPt::new(240.0, 10.0, 220.0, 160.0),
+            scale_percent: 100.0,
+            badge_override: None,
+        },
+    ];
+    let layout = LayoutSheet::new(SheetId::new("lay-1"), "Two Panels", layout_spec).expect("layout");
+    let layout_scene = compile_layout(&layout, &doc).expect("compile layout");
+    let layout_svg = render_svg(&layout_scene, &SvgExportOptions::default()).expect("render layout svg");
+    validate_svg_structure(&layout_svg).expect("valid layout svg");
+
+    let mut layout_ids = HashSet::new();
+    for chunk in layout_svg.split(" id=\"").skip(1) {
+        let id = chunk.split('"').next().expect("closing quote");
+        assert!(layout_ids.insert(id.to_owned()), "duplicate layout SVG id `{id}`");
+    }
+    assert!(has_scoped_group(&layout_svg, "panel-1"), "missing panel-1 group");
+    assert!(has_scoped_group(&layout_svg, "panel-2"), "missing panel-2 group");
+    assert!(has_scoped_group(&layout_svg, "axes") && has_scoped_group(&layout_svg, "axes-2"), "expected deduplicated axes IDs across panels");
+}
+
+#[test]
+fn selective_raster_layer_embeds_png_image_while_keeping_axes_text_and_curves_vector() {
+    use curvebook_chart::{ChartScene, RasterLayer};
+    use curvebook_doc::CurveSamplePoint;
+
+    let mut scene = ChartScene::new("svg-sel", "Selective SVG", 252.0, 180.0, Some(Rgba8::WHITE));
+    // Vector axis & fitted curve outside the raster layer.
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(36.0, 148.0), PointPt::new(236.0, 148.0)),
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+        clip: None,
+    });
+    let curve_pts: Vec<PointPt> = (0..10).map(|i| PointPt::new(40.0 + (i as f64) * 20.0, 140.0 - (i as f64) * 10.0)).collect();
+    let mut curve_cmds = vec![curvebook_chart::PathCmd::MoveTo(curve_pts[0])];
+    for &p in &curve_pts[1..] {
+        curve_cmds.push(curvebook_chart::PathCmd::LineTo(p));
+    }
+    let _ = CurveSamplePoint { x: 0.0, y: 0.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None };
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D { commands: curve_cmds },
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::rgb(0, 114, 178), 1.5)),
+        clip: Some(RectPt::new(36.0, 20.0, 200.0, 128.0)),
+    });
+    // Dense scatter markers marked as a RasterLayer.
+    let layer_start = scene.primitives.len();
+    for i in 0..80_usize {
+        let x = 42.0 + ((i % 20) as f64) * 9.0;
+        let y = 30.0 + ((i / 20) as f64) * 25.0;
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::rect(RectPt::new(x - 1.5, y - 1.5, 3.0, 3.0)),
+            fill: Some(FillPaint::solid(Rgba8::rgb(213, 94, 0))),
+            stroke: None,
+            clip: Some(RectPt::new(36.0, 20.0, 200.0, 128.0)),
+        });
+    }
+    let layer_end = scene.primitives.len();
+    scene.raster_layers.push(RasterLayer::new(
+        "xy-scatter-0",
+        layer_start,
+        layer_end,
+        RectPt::new(36.0, 20.0, 200.0, 128.0),
+        Some(RectPt::new(36.0, 20.0, 200.0, 128.0)),
+        300,
+    ));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("Concentration (uM)"),
+        anchor_pt: PointPt::new(136.0, 170.0),
+        anchor: TextAnchor::Middle,
+        font_size_pt: 10.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let svg_raster = render_svg(&scene, &SvgExportOptions::default()).expect("selective raster SVG");
+    validate_svg_structure(&svg_raster).expect("valid selective raster SVG");
+    assert!(svg_raster.contains("<image "), "expected embedded <image> PNG in SVG");
+    assert!(svg_raster.contains("data:image/png;base64,"), "expected base64 PNG data URI");
+    assert!(svg_raster.contains("<use "), "expected <use> referencing raster layer");
+    assert!(svg_raster.contains("Concentration (uM)"), "expected vector axis label text");
+    // Background + axis + fitted curve = 3 <path> elements (80 markers collapsed into 1 PNG image).
+    assert_eq!(svg_raster.matches("<path ").count(), 3, "only bg, axis, and fitted curve should be vector <path>:\n{svg_raster}");
+
+    // Disabling rasterize_layers emits pure vector paths and zero <image> elements.
+    let svg_vec = render_svg(&scene, &SvgExportOptions { rasterize_layers: false, ..SvgExportOptions::default() }).expect("pure vector SVG");
+    validate_svg_structure(&svg_vec).expect("valid pure vector SVG");
+    assert!(!svg_vec.contains("<image "), "rasterize_layers=false must not emit <image>");
+    assert_eq!(svg_vec.matches("<path ").count(), 83);
+
+    // Higher DPI produces a larger embedded PNG payload than lower DPI.
+    let svg_150 = render_svg(&scene, &SvgExportOptions { raster_layer_dpi: Some(150), ..SvgExportOptions::default() }).expect("150 dpi SVG");
+    let svg_300 = render_svg(&scene, &SvgExportOptions { raster_layer_dpi: Some(300), ..SvgExportOptions::default() }).expect("300 dpi SVG");
+    assert!(svg_300.len() > svg_150.len(), "300 DPI PNG layer should be larger than 150 DPI");
+
+    let err = render_svg(&scene, &SvgExportOptions { raster_layer_dpi: Some(0), ..SvgExportOptions::default() }).expect_err("zero DPI must error");
+    assert!(matches!(err, SvgError::InvalidScene { .. }));
+}
+
+#[test]
+fn svg_transparent_bg_does_not_stall_layer_cursor_when_layer_starts_before_start_idx() {
+    use curvebook_chart::RasterLayer;
+
+    let mut scene = ChartScene::new("cb1262", "TransparentBgLayer", 120.0, 100.0, Some(Rgba8::WHITE));
+    // Layer 0 covers only the background rect (0..1), which `transparent_bg` skips (`start_idx = 1`).
+    scene.raster_layers.push(RasterLayer::new("bg-layer", 0, 1, RectPt::new(0.0, 0.0, 120.0, 100.0), None, 72));
+    // Layer 1 covers 3 scatter markers (1..4).
+    let s1 = scene.primitives.len();
+    for x in [20.0, 40.0, 60.0] {
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::rect(RectPt::new(x, 40.0, 4.0, 4.0)),
+            fill: Some(FillPaint::solid(Rgba8::rgb(200, 30, 30))),
+            stroke: None,
+            clip: None,
+        });
+    }
+    let e1 = scene.primitives.len();
+    scene.raster_layers.push(RasterLayer::new("scatter-layer", s1, e1, RectPt::new(10.0, 10.0, 100.0, 80.0), None, 144));
+
+    let svg = render_svg(&scene, &SvgExportOptions { transparent_bg: true, ..SvgExportOptions::default() }).expect("transparent_bg SVG");
+    validate_svg_structure(&svg).expect("valid SVG");
+    assert!(svg.contains("<image "), "subsequent raster layer must still be rasterized: {svg}");
+    assert_eq!(svg.matches("<path ").count(), 0, "skipped bg + rasterized markers must emit 0 vector <path>s: {svg}");
 }

@@ -6,15 +6,12 @@
 //! - Atomic `UserEquationLibrary` (`list`/`get`/`save`/`delete`/`cloneBuiltinEquation`, `[Constraints]`/`[Transforms]`, `--workdir` confinement, `fit.run` resolution)
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::prelude::*;
 use std::sync::atomic::AtomicBool;
 
-use curvebook_doc::{Cell, CellCoord, ErrorCode, InfoSheet, ResultStatus, SheetId, TableArchetype, VariableRole, VariableSource};
-use curvebook_engine::{Caller, ExternalPathPolicy, Session};
-use serde_json::{Value, json};
-
 use super::common::{
-    TempDir, approx_eq, assert_err_code, cell_num, col_sheet, decode_base64, grouped_rep_sheet, mv_sheet, ok_cmd, rs, scalar, session_with,
-    survival_sheet, xy_rep_sheet, xy_sheet,
+    TempDir, approx_eq, assert_err_code, cell_num, col_sheet, decode_base64, grouped_rep_sheet, mv_sheet, ok_cmd, rs, run_wire_as_typed, scalar,
+    session_with, survival_sheet, xy_rep_sheet, xy_sheet,
 };
 
 #[test]
@@ -740,6 +737,18 @@ fn r23_atomic_user_equation_library_save_list_get_delete_clone_and_fit_run() {
         "fit.saveUserEquation",
         json!({ "id": "custom_two_exp", "name": "Updated Two-Phase", "dsl_source": "Y = A * exp(-K * X)", "overwrite": true }),
     );
+    // Fields the overwrite did not mention stay; an empty description clears it.
+    let kept = ok_cmd(&mut session, "fit.getUserEquation", json!({ "id": "custom_two_exp" }));
+    assert_eq!(kept.payload["equation"]["name"], json!("Updated Two-Phase"));
+    assert_eq!(kept.payload["equation"]["category"], json!("Exponential"));
+    assert_eq!(kept.payload["equation"]["description"], json!("Ordered two-phase exponential with derived half-lives"));
+    let cleared = ok_cmd(
+        &mut session,
+        "fit.saveUserEquation",
+        json!({ "id": "custom_two_exp", "name": "Updated Two-Phase", "description": "", "dsl_source": "Y = A * exp(-K * X)", "overwrite": true }),
+    );
+    assert_eq!(cleared.payload["equation"]["description"], json!(""));
+    assert_eq!(cleared.payload["equation"]["category"], json!("Exponential"));
 
     // Invalid DSL & built-in ID collision rejected.
     assert_err_code(&mut session, "fit.saveUserEquation", json!({ "id": "bad_eq", "name": "Broken", "dsl_source": "Y = ((" }), ErrorCode::BadInput);
@@ -1351,4 +1360,35 @@ fn cb078_monte_carlo_bootstrap_preserves_experimental_units() {
     );
     assert_eq!(scalar(&session, "mc-pow", "FailedIterations"), 0.0);
     assert_eq!(scalar(&session, "mc-pow", "RetainedIterations"), 30.0);
+}
+
+#[test]
+fn monte_carlo_bootstrap_keeps_rows_together_through_baseline_removal() {
+    let a = [31.0, 72.0, 48.0, 15.0, 66.0, 54.0, 23.0, 81.0, 39.0, 60.0, 44.0, 57.0];
+    let noise = [0.05, -0.08, 0.11, -0.03, 0.02, -0.12, 0.09, 0.0, -0.06, 0.13, -0.1, 0.04];
+    let c: Vec<f64> = a.iter().zip(noise).map(|(v, e)| v + 5.0 + e).collect();
+    let mut session = session_with("Baseline bootstrap", vec![col_sheet("d", "Data", &[("A", &a), ("C", &c)])]);
+    run_wire_as_typed(
+        &mut session,
+        &[
+            (
+                "transform.run",
+                json!({ "sheet_id": "base", "source_sheet_id": "d", "kind": "remove_baseline", "baseline_columns": [0], "operation": "difference" }),
+            ),
+            (
+                "transform.run",
+                json!({ "sheet_id": "scaled", "source_sheet_id": "base", "kind": "math", "y_transform": { "LinearScale": { "slope": 1.0, "intercept": 0.0 } } }),
+            ),
+            ("stats.run", json!({ "sheet_id": "desc", "source_sheet_id": "scaled", "kind": "descriptive" })),
+            (
+                "stats.run",
+                json!({ "sheet_id": "mc", "source_sheet_id": "d", "kind": "monte_carlo", "seed": 1, "iterations": 200, "downstream_result_sheet_id": "desc", "tracked_scalars": [{ "label": "SD", "parameter_key": "SD", "data_set_index": 0 }] }),
+            ),
+        ],
+    );
+    // C - A lies in [4.88, 5.13] in every row. With rows intact, no resample of 12 rows can have a larger SD than
+    // six values at each end of that range: (0.25 / 2) * sqrt(12 / 11) (Popoviciu 1935).
+    let bound = 0.125 * (12.0_f64 / 11.0).sqrt();
+    let mean_sd = scalar(&session, "mc", "SD (All Mean)");
+    assert!(mean_sd > 0.0 && mean_sd <= bound, "bootstrap mean SD {mean_sd} exceeds the largest possible SD {bound}");
 }

@@ -1,8 +1,6 @@
 //! Spline / LOWESS, Area Under Curve (AUC), and Curve Calculus design controls.
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AucBaseline, CurveCalculusOp, LowessPreset, ProjectDocument, SheetId, SplineLowessMethod, SplineLowessSpec,
-};
+use curvebook_doc::{AnalysisKind, AnalysisSpec, AucBaseline, CurveCalculusOp, LowessPreset, SheetId, SplineLowessMethod, SplineLowessSpec};
 use curvebook_math::SafeClamp;
 use egui::Ui;
 
@@ -10,7 +8,7 @@ use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
 
 use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, StepperRowSpec, edit_analysis_draft};
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
+use crate::egui_shell::{StatParamsIntent, UiIntent};
 
 use super::StatsModalsEguiState;
 use super::helpers::render_dataset_checklist;
@@ -196,16 +194,10 @@ pub(super) fn render_curve_calculus_design(
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
 }
 
-pub(super) fn render_spline_lowess_design(
-    ui: &mut Ui,
-    doc: &ProjectDocument,
-    spec: &AnalysisSpec,
-    sp: &SplineLowessSpec,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
-    let mut form = FormCtx::modal(ui, tokens, meta);
+pub(super) fn render_spline_lowess_design(ui: &mut Ui, rcx: &mut crate::egui_shell::ShellRenderCtx<'_>, spec: &AnalysisSpec, sp: &SplineLowessSpec) {
+    let doc = rcx.app.document();
+    let locale_preset = &rcx.app.locale_preset;
+    let (mut form, intents) = rcx.split_form(ui);
     form.section_title_with_tooltip(
         "Model-Free Curve Method",
         "Smooth or interpolate X-Y curves without assuming a parametric equation (Cubic Spline, Akima, or LOWESS).",
@@ -240,7 +232,11 @@ pub(super) fn render_spline_lowess_design(
         form.ui.add_space(4.0);
         let using_df = sp.smoothing_df.is_some();
         let knots_val = sp.smoothing_df.map(|df| df.round().clamp_or_lo(2.0, 50.0) as usize).or(sp.smoothing_knots).unwrap_or(5);
-        let value_text = if let Some(df) = sp.smoothing_df { format!("{df:.1}") } else { format!("{knots_val}") };
+        let value_text = if let Some(df) = sp.smoothing_df {
+            crate::grid_view::localize_decimal_str(format!("{df:.1}"), locale_preset)
+        } else {
+            format!("{knots_val}")
+        };
         let knot_lbl = if using_df { "Smoothing df" } else { "Smoothing knots" };
         let knot_step = form.stepper_row(StepperRowSpec::new("edit.spline.knots", knot_lbl, &value_text));
         if knot_step != 0 {

@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use curvebook_doc::ErrorCode;
+use curvebook_engine::services::with_file_hook_path;
 use curvebook_engine::services::{BoundedVecWriter, serialized_json_len_bounded};
 use curvebook_engine::{EngineError, Session};
 use curvebook_format::BATCH_SCHEMA_V1;
@@ -19,7 +20,7 @@ use curvebook_pdf::PdfVersion;
 use curvebook_platform::PlatformError;
 use serde_json::{Value, json};
 
-use crate::cmd_convert::ExportFormat;
+use crate::cmd_convert::{AdvancedExportOptions, ExportFormat};
 use crate::error::CliError;
 use crate::sandbox::{PathResolver, WorkdirGuard};
 
@@ -61,6 +62,7 @@ pub(super) struct BatchInputSpec {
     pub(super) sheet: Option<String>,
     pub(super) kind: Option<String>,
     pub(super) subcolumn_mode: Option<String>,
+    pub(super) replicates: Option<usize>,
     pub(super) delimiter: Option<String>,
     pub(super) decimal_separator: Option<String>,
 }
@@ -75,6 +77,7 @@ pub(super) struct BatchExportSpec {
     pub(super) tab_index: Option<usize>,
     pub(super) pdf_version: PdfVersion,
     pub(super) ttf_font_path: Option<PathBuf>,
+    pub(super) advanced: AdvancedExportOptions,
 }
 
 pub(super) struct ParsedManifest {
@@ -115,7 +118,7 @@ impl RunBudget {
     }
 
     #[cfg(test)]
-    fn with_parts(deadline: Instant, cancelled: Arc<AtomicBool>, max_result_bytes: usize) -> Self {
+    pub(crate) fn with_parts(deadline: Instant, cancelled: Arc<AtomicBool>, max_result_bytes: usize) -> Self {
         Self { deadline, cancelled, max_result_bytes }
     }
 
@@ -135,7 +138,7 @@ impl RunBudget {
         DeadlineWatchdog { _stop: stop_tx, _thread: spawned.ok() }
     }
 
-    pub(super) fn check(&self) -> Result<(), CliError> {
+    pub(crate) fn check(&self) -> Result<(), CliError> {
         if self.cancelled.load(Ordering::Relaxed) {
             return Err(CliError::Engine(EngineError::with_code(ErrorCode::Cancelled, "CLI run/batch execution was cancelled").with_retryable(true)));
         }
@@ -281,7 +284,9 @@ pub fn run_batch(args: &[String]) -> Result<(), CliError> {
             eprintln!("warning: {w}");
             all_warnings.push_unique(w);
         }
-        let executed = execute_commands_with_budget(&mut session, manifest.commands, parsed.json, &budget)?;
+        let project_file = manifest.project_path.clone();
+        let executed =
+            with_file_hook_path(project_file.as_deref(), || execute_commands_with_budget(&mut session, manifest.commands, parsed.json, &budget))?;
         for w in executed.warnings {
             all_warnings.push_unique(w);
         }
@@ -298,8 +303,9 @@ pub fn run_batch(args: &[String]) -> Result<(), CliError> {
         budget.check()?;
         ensure_no_failed_result_sheets(&doc)?;
 
-        let exported =
-            execute_batch_exports(&doc, &path_policy, &manifest.exports, parsed.json, &budget, executed.retained_bytes, &mut all_warnings)?;
+        let exported = with_file_hook_path(project_file.as_deref(), || {
+            execute_batch_exports(&doc, &path_policy, &manifest.exports, parsed.json, &budget, executed.retained_bytes, &mut all_warnings)
+        })?;
         let warning_list = all_warnings.into_vec();
 
         if parsed.json {
@@ -373,31 +379,35 @@ fn parse_runner_args(args: &[String], usage: &str) -> Result<RunnerArgs, CliErro
     let mut source_path = None;
     let mut workdir = None;
     let mut json = false;
+    let mut after_double_dash = false;
     let mut idx = 0;
 
     while idx < args.len() {
         let Some(arg) = args.get(idx) else {
             break;
         };
-        if arg == "--json" {
+        if !after_double_dash && arg == "--" {
+            after_double_dash = true;
+            idx += 1;
+        } else if !after_double_dash && arg == "--json" {
             json = true;
             idx += 1;
-        } else if arg == "--workdir" {
+        } else if !after_double_dash && arg == "--workdir" {
             idx += 1;
             let dir = args.get(idx).ok_or_else(|| CliError::Usage(String::from("--workdir requires a directory path")))?;
             workdir = Some(dir.clone());
             idx += 1;
-        } else if let Some(dir) = arg.strip_prefix("--workdir=") {
+        } else if !after_double_dash && let Some(dir) = arg.strip_prefix("--workdir=") {
             workdir = Some(dir.to_owned());
             idx += 1;
-        } else if arg == "-" {
+        } else if !after_double_dash && arg == "-" {
             if source_path.is_none() {
                 source_path = Some(arg.clone());
                 idx += 1;
             } else {
                 return Err(CliError::Usage(String::from(usage)));
             }
-        } else if arg.starts_with('-') {
+        } else if !after_double_dash && arg.starts_with('-') {
             return Err(CliError::Usage(format!("unknown flag `{arg}`\n\n{usage}")));
         } else if source_path.is_none() {
             source_path = Some(arg.clone());

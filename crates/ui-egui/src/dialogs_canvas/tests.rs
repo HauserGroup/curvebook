@@ -4,7 +4,7 @@ use curvebook_doc::{
     ResultSheet, ResultStatus, TableArchetype, TwoGroupSpec, XyTable,
 };
 
-use super::analyze_dialog::collect_variable_candidates;
+use super::collect_variable_candidates;
 use super::{
     ActiveDialog, AssumptionDiagnosticBanner, CanvasDialogState, CommandPaletteState, ConstantHookPickerState, HookTargetKind, ResultSheetViewState,
 };
@@ -187,7 +187,7 @@ fn assumption_banner_is_diagnostics_only_without_remediation_or_prescriptions() 
 #[test]
 fn command_palette_surfaces_summary_beginner_and_session_enabled() {
     let palette = CommandPaletteState { query: String::from("analyze.run"), ..CommandPaletteState::default() };
-    let session = super::Session::new();
+    let session = curvebook_engine::Session::new();
     let rows = palette.preview_rows(Some(&session), 5);
     assert!(rows.len() >= 3);
     let hits = palette.matches_for_session(&session);
@@ -285,7 +285,7 @@ mod aud09_remediation_tests {
     };
     use serde_json::json;
 
-    use crate::dialogs_canvas::analysis_catalog::default_analysis_kind_for_id;
+    use crate::dialogs_canvas::default_analysis_kind_for_id;
     use crate::dialogs_canvas::edit_params::sync_fit_parameter_inputs;
     use crate::dialogs_canvas::{
         ActiveDialog, AnalyzeDialogState, BubblePlotInspectorState, CanvasDialogState, ChangeDataAnalyzedState, ChangeGraphTypeState,
@@ -318,7 +318,7 @@ mod aud09_remediation_tests {
         let mut az = AnalyzeDialogState::default();
         az.open_for_data_sheet(&col_ds);
         az.selected_entry_id = Some(String::from("stats.two_group"));
-        assert!(matches!(az.build_analysis_kind(), Some(AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, .. }))));
+        assert!(matches!(az.build_analysis_kind(), Some(AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, .. }))));
 
         // AUD-09-11: GLM honors `is_response` column (last numeric column).
         let mv_ds = mv_3x3();
@@ -415,23 +415,9 @@ mod aud09_remediation_tests {
             (&json!(true), &json!(false), &json!(true))
         );
 
-        // AUD-09-12: Unsupported contingency CI methods refuse silent commit across all 4 slots.
+        // Contingency commits directly because 2x2 CI estimators are read-only engine defaults.
         ep.open_for_result(&mk_rs("res-ct", "col-mw", AnalysisKind::Contingency(curvebook_doc::ContingencySpec::default())));
-        assert!(ep.unsupported_contingency_ci_error().is_none() && ep.commit_intent().is_some());
-        for (slot, bad, ok) in
-            [(0usize, "Woolf", "Baptista-Pike"), (1, "Katz", "Koopman"), (2, "Wald", "Newcombe-Wilson"), (3, "Clopper-Pearson", "Wilson-Brown")]
-        {
-            let set_slot = |s: &mut EditAnalysisParametersState, v: &str| match slot {
-                0 => s.contingency_or_ci_method = v.to_owned(),
-                1 => s.contingency_rr_ci_method = v.to_owned(),
-                2 => s.contingency_arr_ci_method = v.to_owned(),
-                _ => s.contingency_diag_ci_method = v.to_owned(),
-            };
-            set_slot(&mut ep, bad);
-            assert!(ep.unsupported_contingency_ci_error().is_some() && ep.commit_intent().is_none() && ep.commit_intents(None).is_empty());
-            set_slot(&mut ep, ok);
-            assert!(ep.unsupported_contingency_ci_error().is_none() && ep.commit_intent().is_some());
-        }
+        assert!(ep.commit_intent().is_some() && !ep.commit_intents(None).is_empty());
     }
 
     #[test]
@@ -630,7 +616,7 @@ mod aud09_remediation_tests {
     fn r20_6_and_r20_10_xy_wire_name_ambiguity_only_banner_and_tsv_explicit_ci() {
         use crate::AssumptionDiagnosticBanner;
         use crate::dialogs_canvas::ResultSheetViewState;
-        use crate::dialogs_canvas::workspace_dialogs::convert_target_wire_name;
+        use crate::dialogs_canvas::convert_target_wire_name;
         use curvebook_doc::{ChecklistItem, ChecklistStatus, CiBound, PValueFormat, ResultStatus, ResultTab, ResultTabKind};
 
         assert_eq!(convert_target_wire_name(curvebook_doc::TableKind::Xy), "XY");
@@ -737,7 +723,7 @@ mod aud09_remediation_tests {
 
     #[test]
     fn lognormal_one_way_edit_params_round_trip() {
-        use crate::dialogs_canvas::edit_params::draft_forces_reml_mode;
+        use crate::dialogs_canvas::draft_forces_reml_mode;
         use curvebook_doc::{OneWayAnovaSpec, OneWayMethod};
 
         let mut ep_ow = EditAnalysisParametersState::default();
@@ -818,7 +804,7 @@ mod aud09_remediation_tests {
 
         use curvebook_doc::{TableKind, descriptor_by_ui_catalog_id};
 
-        use crate::dialogs_canvas::{ANALYSIS_CATALOG, curated_entry_ids_for_table_kind};
+        use crate::dialogs_canvas::{ANALYSIS_CATALOG, curated_entry_ids_for_table_kind, default_analysis_kind_for_table};
 
         // 1. Every catalog entry builds on ALL_ANALYSIS_DESCRIPTORS for identity, category, and coarse compatibility.
         for item in ANALYSIS_CATALOG {
@@ -829,7 +815,14 @@ mod aud09_remediation_tests {
             let default_kind = default_analysis_kind_for_id(item.id).expect("default kind for catalog entry");
             assert_eq!(default_kind.id(), item.kind_id, "kind_id mismatch for `{}`", item.id);
             for tk in TableKind::ALL {
-                assert_eq!(item.is_compatible_with(tk), default_kind.is_compatible_with(tk), "compatibility mismatch for `{}` on {tk:?}", item.id);
+                let table_kind_default = default_analysis_kind_for_table(item.id, Some(tk), false).expect("table default for catalog entry");
+                assert_eq!(table_kind_default.id(), item.kind_id, "table default kind_id mismatch for `{}` on {tk:?}", item.id);
+                assert_eq!(
+                    item.is_compatible_with(tk),
+                    table_kind_default.is_compatible_with(tk),
+                    "compatibility mismatch for `{}` on {tk:?}",
+                    item.id
+                );
             }
         }
 
@@ -857,8 +850,13 @@ mod aud09_remediation_tests {
             assert_eq!(label_for(id), Some(expected), "label mismatch for `{id}`");
         }
 
-        assert_eq!(curated_entry_ids_for_table_kind(TableKind::Xy), &["fit.linear", "fit.nonlinear", "transform.auc"]);
-        assert_eq!(curated_entry_ids_for_table_kind(TableKind::Column), &["stats.descriptive", "stats.two_group", "stats.one_way_anova"]);
+        for (tk, expected) in [
+            (TableKind::Xy, &["fit.linear", "fit.nonlinear", "transform.auc", "stats.corr_matrix"][..]),
+            (TableKind::Column, &["stats.descriptive", "stats.two_group", "stats.one_way_anova", "stats.normality"][..]),
+            (TableKind::Grouped, &["stats.factorial_anova", "stats.multiple_row_t_tests", "stats.descriptive", "transform.row_statistics"][..]),
+        ] {
+            assert_eq!(curated_entry_ids_for_table_kind(tk), expected);
+        }
 
         for tk in TableKind::ALL {
             let mut az = AnalyzeDialogState { source_table_kind: Some(tk), ..Default::default() };
@@ -1246,7 +1244,7 @@ mod aud09_remediation_tests {
             pending_entry_id: String::from("stats.one_way_anova"),
         };
 
-        let out = crate::control_io::host_routing::commit_active_modal_dialog(&mut app, |_, _| Err(String::from("palette callback unused"))).unwrap();
+        let out = crate::control_io::host_routing::commit_active_modal_dialog(&mut app).unwrap();
         assert_eq!(out.action, "dialog.duplicate_modified_existing");
         assert!(matches!(app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
         let draft = app.canvas_dialogs.edit_params.draft.as_ref().expect("opened edit draft");
@@ -1258,8 +1256,7 @@ mod aud09_remediation_tests {
                     && (a.multiplicity.threshold - 0.01).abs() < 1e-12
         ));
 
-        let commit =
-            crate::control_io::host_routing::commit_active_modal_dialog(&mut app, |_, _| Err(String::from("palette callback unused"))).unwrap();
+        let commit = crate::control_io::host_routing::commit_active_modal_dialog(&mut app).unwrap();
         assert_eq!(commit.action, "dialog.edit_params_committed");
         assert_eq!(app.document().result_sheets.len(), 1);
         let rs = app.document().result_sheet(&rs_id).unwrap();
@@ -1439,7 +1436,8 @@ mod aud09_remediation_tests {
 
             let intents = cgt.commit_intents(sess.document());
             assert_eq!(intents.len(), 1, "{option_id} must emit exactly one intent (no setSpec/setSeries follow-ups)");
-            assert_eq!(intents[0].command_id, "graph.setKind");
+            let same_type = cgt.initial_option_id.as_deref() == Some(option_id);
+            assert_eq!(intents[0].command_id, if same_type { "graph.setSeries" } else { "graph.setKind" }, "{option_id}");
             sess.execute(&intents[0].command_id, intents[0].params.clone()).unwrap();
             assert_eq!(sess.document().graph_sheet(&sid).unwrap().spec, preview_spec, "preview vs engine mismatch for {option_id}");
         }
@@ -1460,7 +1458,7 @@ mod aud09_remediation_tests {
         ep.update_draft_kind(|k| {
             if let AnalysisKind::TwoGroupComparison(t) = k {
                 t.method = TwoGroupMethod::UnpairedT;
-                t.equivalence = Some(EquivalenceSpec::default());
+                t.equivalence = Some(EquivalenceSpec::new(-0.5, 0.5, curvebook_doc::EquivalenceBoundsUnit::Raw));
                 return true;
             }
             false

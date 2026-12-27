@@ -21,6 +21,8 @@ use crate::egui_shell::{PendingUiIntents, UiIntent};
 
 use super::StatsModalsEguiState;
 use super::helpers::{render_dataset_checklist, render_mv_role_badge, resolve_source_data_sheet};
+use super::two_group_robust::{TWO_GROUP_TRIM_ERR_KEY, render_yuen_and_shift_controls};
+use super::{TwoGroupOptionTerm, two_group_method_definition, two_group_option_definition};
 
 const TWO_GROUP_HYP_ERR_KEY: &str = "edit.two_group.hypothetical";
 const TWO_GROUP_BM_COUNT_ERR_KEY: &str = "edit.tg.bm_permutation_count";
@@ -57,6 +59,8 @@ const fn uses_explicit_alternative_selector(method: TwoGroupMethod) -> bool {
             | TwoGroupMethod::UnpairedT
             | TwoGroupMethod::WelchT
             | TwoGroupMethod::PairedT
+            | TwoGroupMethod::YuenT
+            | TwoGroupMethod::PairedYuenT
             | TwoGroupMethod::RatioPairedT
             | TwoGroupMethod::LognormalUnpairedT
             | TwoGroupMethod::LognormalWelchT
@@ -68,15 +72,25 @@ const fn uses_explicit_alternative_selector(method: TwoGroupMethod) -> bool {
 
 fn alternative_selector_labels(method: TwoGroupMethod) -> (&'static str, &'static str, &'static str, &'static str, &'static str, &'static str) {
     match method {
-        TwoGroupMethod::BrunnerMunzel => {
-            ("edit.tg.bm_alt.two_sided", "Two-sided (p != 0.5)", "edit.tg.bm_alt.greater", "Greater (B > A)", "edit.tg.bm_alt.less", "Less (B < A)")
-        }
-        TwoGroupMethod::OneSampleRatioT { .. } => {
-            ("edit.tg.alt.two_sided", "Two-sided (GM != hyp.)", "edit.tg.alt.greater", "Greater (GM > hyp.)", "edit.tg.alt.less", "Less (GM < hyp.)")
-        }
+        TwoGroupMethod::BrunnerMunzel => (
+            "edit.tg.bm_alt.two_sided",
+            "Two-sided (p \u{2260} 0.5)",
+            "edit.tg.bm_alt.greater",
+            "Greater (B > A)",
+            "edit.tg.bm_alt.less",
+            "Less (B < A)",
+        ),
+        TwoGroupMethod::OneSampleRatioT { .. } => (
+            "edit.tg.alt.two_sided",
+            "Two-sided (GM \u{2260} hyp.)",
+            "edit.tg.alt.greater",
+            "Greater (GM > hyp.)",
+            "edit.tg.alt.less",
+            "Less (GM < hyp.)",
+        ),
         TwoGroupMethod::OneSampleT { .. } => (
             "edit.tg.alt.two_sided",
-            "Two-sided (mean != hyp.)",
+            "Two-sided (mean \u{2260} hyp.)",
             "edit.tg.alt.greater",
             "Greater (mean > hyp.)",
             "edit.tg.alt.less",
@@ -84,61 +98,81 @@ fn alternative_selector_labels(method: TwoGroupMethod) -> (&'static str, &'stati
         ),
         TwoGroupMethod::OneSampleWilcoxon { .. } => (
             "edit.tg.alt.two_sided",
-            "Two-sided (median != hyp.)",
+            "Two-sided (median \u{2260} hyp.)",
             "edit.tg.alt.greater",
             "Greater (median > hyp.)",
             "edit.tg.alt.less",
             "Less (median < hyp.)",
         ),
-        _ => ("edit.tg.alt.two_sided", "Two-sided (A != B)", "edit.tg.alt.greater", "Greater (A > B)", "edit.tg.alt.less", "Less (A < B)"),
+        _ => ("edit.tg.alt.two_sided", "Two-sided (A \u{2260} B)", "edit.tg.alt.greater", "Greater (A > B)", "edit.tg.alt.less", "Less (A < B)"),
     }
 }
 
-pub(super) fn render_two_group_design(
+/// Return `true` when `method` is staged inside the collapsed "More methods" disclosure (`I5.6`).
+#[must_use]
+pub(super) const fn is_specialist_two_group_method(method: TwoGroupMethod) -> bool {
+    !matches!(
+        method,
+        TwoGroupMethod::WelchT
+            | TwoGroupMethod::UnpairedT
+            | TwoGroupMethod::PairedT
+            | TwoGroupMethod::MannWhitneyU
+            | TwoGroupMethod::WilcoxonSignedRank
+            | TwoGroupMethod::OneSampleT { .. }
+    )
+}
+
+/// Count how many specialist inference controls inside `two_group`'s `Advanced` disclosure differ
+/// from their default off state (`I5.6`).
+#[must_use]
+pub(super) const fn count_two_group_advanced_modifications(t: &TwoGroupSpec) -> usize {
+    (t.equivalence.is_some() as usize) + (t.bayes_factor.is_some() as usize) + (t.bootstrap_ci.is_some() as usize)
+}
+
+fn apply_two_group_method_selection(state: &mut StatsModalsEguiState, spec: &AnalysisSpec, method: TwoGroupMethod, intents: &mut PendingUiIntents) {
+    state.numeric_field_errors.remove(TWO_GROUP_HYP_ERR_KEY);
+    if !curvebook_stats::two_group::two_group_method_supports_tost(method) {
+        clear_tost_errors(state);
+    }
+    if !curvebook_stats::two_group::two_group_method_supports_jzs_bayes_factor(method) {
+        state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
+    }
+    if !curvebook_stats::two_group::two_group_method_supports_bootstrap_ci(method) {
+        clear_bootstrap_ci_errors(state, "edit.tg");
+    }
+    if !matches!(method, TwoGroupMethod::YuenT | TwoGroupMethod::PairedYuenT) {
+        state.numeric_field_errors.remove(TWO_GROUP_TRIM_ERR_KEY);
+    }
+    edit_two_group(spec, intents, |tg| {
+        let was_bm = tg.method == TwoGroupMethod::BrunnerMunzel;
+        tg.method = method;
+        crate::modal_predicates::sanitize_two_group_method_options(tg);
+        if !uses_explicit_alternative_selector(tg.method) || (was_bm != (tg.method == TwoGroupMethod::BrunnerMunzel)) {
+            tg.alternative = None;
+        }
+    });
+}
+
+fn render_two_group_design_and_methods_card(
     ui: &mut Ui,
     rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     state: &mut StatsModalsEguiState,
     ep: &EditAnalysisParametersState,
     spec: &AnalysisSpec,
+    t: &TwoGroupSpec,
+    locale: &str,
 ) {
     let app = rcx.app;
     let tokens = rcx.tokens;
     let meta = &mut *rcx.meta;
     let intents = &mut *rcx.intents;
-    let AnalysisKind::TwoGroupComparison(t) = &spec.kind else {
-        state.numeric_field_errors.remove(TWO_GROUP_HYP_ERR_KEY);
-        state.numeric_field_errors.remove(TWO_GROUP_BM_COUNT_ERR_KEY);
-        state.numeric_field_errors.remove(TWO_GROUP_BM_SEED_ERR_KEY);
-        clear_tost_errors(state);
-        clear_bootstrap_ci_errors(state, "edit.tg");
-        state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
-        return;
-    };
     let doc = app.document();
-    let locale = normalize_locale(&app.locale);
+    let m = tokens.metrics;
     let assume_en = r2_assume_gaussian_allowed(doc, spec.source_sheet_id.as_ref());
-    let paired_en = state.predicate_cache.paired_or_matched_allowed(app.mutation_seq(), doc, spec.source_sheet_id.as_ref());
-    let mut form = FormCtx::modal(ui, tokens, meta);
-
-    form.check_list(
-        [
-            CheckItem::new("edit.assume_gaussian", "Assume Gaussian distribution", ep.assume_gaussian, "edit.assume_gaussian")
-                .with_enablement(assume_en.clone()),
-            CheckItem::new("edit.paired_or_matched", "Paired / Matched design", ep.paired_or_matched, "edit.paired_or_matched")
-                .with_enablement(paired_en.clone()),
-        ],
-        |wid| intents.push(UiIntent::DialogWidgetClick { widget_id: String::from(wid) }),
-    );
-    form.ui.add_space(4.0);
-    form.section_title_with_tooltip(
-        "Test Method",
-        "Choose a parametric (t-test / Welch) or nonparametric (Mann-Whitney / Wilcoxon / Kolmogorov-Smirnov) comparison.",
-    );
-
-    let welch_en = r4_two_group_welch_correction(t.method);
+    let paired_en = state.predicate_cache.paired_or_matched_allowed(app.mutation_seq(), doc, spec.source_sheet_id.as_ref(), &spec.selected_data_sets);
     let lognormal_en = r2_two_group_lognormal_allowed(doc, spec.source_sheet_id.as_ref());
     let unpaired_nonparam_en = assume_en.clone();
-    let paired_nonparam_en = if !assume_en.enabled { assume_en } else { paired_en.clone() };
+    let paired_nonparam_en = if !assume_en.enabled { assume_en.clone() } else { paired_en.clone() };
     let cur_hyp = match t.method {
         TwoGroupMethod::OneSampleT { hypothetical }
         | TwoGroupMethod::OneSampleWilcoxon { hypothetical }
@@ -154,57 +188,180 @@ pub(super) fn render_two_group_design(
         }
         _ => 1.0,
     };
+
+    let mut form = FormCtx::modal(ui, tokens, meta);
+    form.check_list(
+        [
+            CheckItem::new("edit.assume_gaussian", "Assume Gaussian distribution", ep.assume_gaussian, "edit.assume_gaussian")
+                .with_enablement(assume_en),
+            CheckItem::new("edit.paired_or_matched", "Paired / Matched design", ep.paired_or_matched, "edit.paired_or_matched")
+                .with_enablement(paired_en.clone()),
+        ],
+        |wid| intents.push(UiIntent::DialogWidgetClick { widget_id: String::from(wid) }),
+    );
+    form.ui.add_space(m.space_xs);
+    form.section_title_with_tooltip(
+        "Test Method",
+        "Recommended Welch's t-test and common parametric or rank-based two-group comparisons; specialist lognormal, ratio, and distribution tests live under More methods.",
+    );
+
     if let Some(method) = form.radio_grid(
         [
-            RadioItem::new("edit.tg.unpaired_t", "Unpaired Student t", TwoGroupMethod::UnpairedT),
-            RadioItem::new("edit.tg.welch_t", "Welch's t", TwoGroupMethod::WelchT),
-            RadioItem::new("edit.tg.paired_t", "Paired Student t", TwoGroupMethod::PairedT).with_enablement(paired_en.clone()),
-            RadioItem::new("edit.tg.ratio_paired", "Ratio paired t", TwoGroupMethod::RatioPairedT).with_enablement(paired_en),
-            RadioItem::new("edit.tg.lognormal", "Lognormal t", TwoGroupMethod::LognormalUnpairedT).with_enablement(lognormal_en.clone()),
-            RadioItem::new("edit.tg.lognormal_welch", tr(locale, "two_group.method.lognormal_welch"), TwoGroupMethod::LognormalWelchT)
-                .with_enablement(lognormal_en.clone()),
-            RadioItem::new("edit.tg.mann_whitney", "Mann-Whitney U", TwoGroupMethod::MannWhitneyU).with_enablement(unpaired_nonparam_en.clone()),
-            RadioItem::new("edit.tg.brunner_munzel", tr(locale, "two_group.method.brunner_munzel"), TwoGroupMethod::BrunnerMunzel)
-                .with_enablement(unpaired_nonparam_en.clone()),
+            RadioItem::new("edit.tg.welch_t", "Welch's t", TwoGroupMethod::WelchT)
+                .with_definition(two_group_method_definition(locale, TwoGroupMethod::WelchT)),
+            RadioItem::new("edit.tg.unpaired_t", tr(locale, "two_group.method.unpaired_student_equal_var"), TwoGroupMethod::UnpairedT)
+                .with_definition(two_group_method_definition(locale, TwoGroupMethod::UnpairedT)),
+            RadioItem::new("edit.tg.paired_t", "Paired Student t", TwoGroupMethod::PairedT)
+                .with_enablement(paired_en.clone())
+                .with_definition(two_group_method_definition(locale, TwoGroupMethod::PairedT)),
+            RadioItem::new("edit.tg.mann_whitney", "Mann\u{2013}Whitney U", TwoGroupMethod::MannWhitneyU)
+                .with_enablement(unpaired_nonparam_en.clone())
+                .with_definition(two_group_method_definition(locale, TwoGroupMethod::MannWhitneyU)),
             RadioItem::new("edit.tg.wilcoxon", "Wilcoxon signed-rank", TwoGroupMethod::WilcoxonSignedRank)
-                .with_enablement(paired_nonparam_en.clone()),
-            RadioItem::new("edit.tg.ks", "Kolmogorov-Smirnov", TwoGroupMethod::KolmogorovSmirnov).with_enablement(unpaired_nonparam_en.clone()),
-            RadioItem::new("edit.tg.sign", "Paired binomial sign", TwoGroupMethod::PairedSignTest).with_enablement(paired_nonparam_en),
-            RadioItem::new("edit.tg.one_sample_t", "One-sample t", TwoGroupMethod::OneSampleT { hypothetical: cur_hyp }),
-            RadioItem::new(
-                "edit.tg.one_sample_ratio_t",
-                tr(locale, "two_group.method.one_sample_ratio_t"),
-                TwoGroupMethod::OneSampleRatioT { hypothetical: cur_ratio_hyp },
-            )
-            .with_enablement(lognormal_en),
-            RadioItem::new("edit.tg.one_sample_wilcoxon", "One-sample Wilcoxon", TwoGroupMethod::OneSampleWilcoxon { hypothetical: cur_hyp })
-                .with_enablement(unpaired_nonparam_en),
+                .with_enablement(paired_nonparam_en.clone())
+                .with_definition(two_group_method_definition(locale, TwoGroupMethod::WilcoxonSignedRank)),
+            RadioItem::new("edit.tg.one_sample_t", "One-sample t", TwoGroupMethod::OneSampleT { hypothetical: cur_hyp })
+                .with_definition(two_group_method_definition(locale, TwoGroupMethod::OneSampleT { hypothetical: cur_hyp })),
         ],
-        |m| std::mem::discriminant(&t.method) == std::mem::discriminant(m),
+        |cand| std::mem::discriminant(&t.method) == std::mem::discriminant(cand),
     ) {
-        state.numeric_field_errors.remove(TWO_GROUP_HYP_ERR_KEY);
-        if !curvebook_stats::two_group::two_group_method_supports_tost(method) {
-            clear_tost_errors(state);
-        }
-        if !curvebook_stats::two_group::two_group_method_supports_jzs_bayes_factor(method) {
-            state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
-        }
-        if !curvebook_stats::two_group::two_group_method_supports_bootstrap_ci(method) {
-            clear_bootstrap_ci_errors(state, "edit.tg");
-        }
-        edit_two_group(spec, intents, |tg| {
-            let was_bm = tg.method == TwoGroupMethod::BrunnerMunzel;
-            tg.method = method;
-            crate::modal_predicates::sanitize_two_group_method_options(tg);
-            if !uses_explicit_alternative_selector(tg.method) || (was_bm != (tg.method == TwoGroupMethod::BrunnerMunzel)) {
-                tg.alternative = None;
+        apply_two_group_method_selection(state, spec, method, intents);
+    }
+
+    let specialist_modified = usize::from(is_specialist_two_group_method(t.method));
+    if form.modal_disclosure_with_tooltip(
+        "edit.tg.more_methods_toggle",
+        tr(locale, "stat_params.post_hoc.more_methods"),
+        state.two_group_more_methods_open,
+        specialist_modified,
+        "Show lognormal/ratio t-tests and specialist nonparametric rank or distribution comparisons.",
+    ) {
+        state.two_group_more_methods_open = !state.two_group_more_methods_open;
+    }
+    if state.two_group_more_methods_open {
+        let card_tokens = form.tokens;
+        let card_meta = &mut *form.meta;
+        crate::egui_shell::ui_kit::settings_card(form.ui, card_tokens, None, |ui| {
+            let mut sub = FormCtx::modal(ui, card_tokens, card_meta);
+            sub.disclosure_subgroup_title(
+                "Lognormal & Ratio Tests",
+                Some("Analyze strictly positive fold-change or geometric-mean data on the logarithmic scale."),
+                true,
+            );
+            if let Some(method) = sub.radio_grid(
+                [
+                    RadioItem::new("edit.tg.lognormal_welch", tr(locale, "two_group.method.lognormal_welch"), TwoGroupMethod::LognormalWelchT)
+                        .with_enablement(lognormal_en.clone())
+                        .with_definition(two_group_method_definition(locale, TwoGroupMethod::LognormalWelchT)),
+                    RadioItem::new("edit.tg.lognormal", "Lognormal t", TwoGroupMethod::LognormalUnpairedT)
+                        .with_enablement(lognormal_en.clone())
+                        .with_definition(two_group_method_definition(locale, TwoGroupMethod::LognormalUnpairedT)),
+                    RadioItem::new("edit.tg.ratio_paired", "Ratio paired t", TwoGroupMethod::RatioPairedT)
+                        .with_enablement(paired_en)
+                        .with_definition(two_group_method_definition(locale, TwoGroupMethod::RatioPairedT)),
+                    RadioItem::new(
+                        "edit.tg.one_sample_ratio_t",
+                        tr(locale, "two_group.method.one_sample_ratio_t"),
+                        TwoGroupMethod::OneSampleRatioT { hypothetical: cur_ratio_hyp },
+                    )
+                    .with_enablement(lognormal_en)
+                    .with_definition(two_group_method_definition(locale, TwoGroupMethod::OneSampleRatioT { hypothetical: cur_ratio_hyp })),
+                ],
+                |cand| std::mem::discriminant(&t.method) == std::mem::discriminant(cand),
+            ) {
+                apply_two_group_method_selection(state, spec, method, intents);
+            }
+
+            sub.disclosure_subgroup_title(
+                "Robust, Nonparametric & Distribution Tests",
+                Some("Trimmed-mean, rank, stochastic-dominance, sign, and quantile-shift comparisons for specialized designs."),
+                false,
+            );
+            if let Some(method) = sub.radio_grid(
+                [
+                    RadioItem::new("edit.tg.yuen_t", "Yuen's trimmed t", TwoGroupMethod::YuenT)
+                        .with_enablement(unpaired_nonparam_en.clone())
+                        .with_definition(two_group_method_definition(locale, TwoGroupMethod::YuenT)),
+                    RadioItem::new("edit.tg.paired_yuen_t", "Paired Yuen trimmed t", TwoGroupMethod::PairedYuenT)
+                        .with_enablement(paired_nonparam_en.clone())
+                        .with_definition(two_group_method_definition(locale, TwoGroupMethod::PairedYuenT)),
+                    RadioItem::new("edit.tg.shift_function", "Doksum shift function (deciles)", TwoGroupMethod::ShiftFunction)
+                        .with_enablement(unpaired_nonparam_en.clone())
+                        .with_definition(two_group_method_definition(locale, TwoGroupMethod::ShiftFunction)),
+                    RadioItem::new("edit.tg.brunner_munzel", tr(locale, "two_group.method.brunner_munzel"), TwoGroupMethod::BrunnerMunzel)
+                        .with_enablement(unpaired_nonparam_en.clone())
+                        .with_definition(two_group_method_definition(locale, TwoGroupMethod::BrunnerMunzel)),
+                    RadioItem::new("edit.tg.one_sample_wilcoxon", "One-sample Wilcoxon", TwoGroupMethod::OneSampleWilcoxon { hypothetical: cur_hyp })
+                        .with_enablement(unpaired_nonparam_en.clone())
+                        .with_definition(two_group_method_definition(locale, TwoGroupMethod::OneSampleWilcoxon { hypothetical: cur_hyp })),
+                    RadioItem::new("edit.tg.ks", "Kolmogorov\u{2013}Smirnov", TwoGroupMethod::KolmogorovSmirnov)
+                        .with_enablement(unpaired_nonparam_en)
+                        .with_definition(two_group_method_definition(locale, TwoGroupMethod::KolmogorovSmirnov)),
+                    RadioItem::new("edit.tg.sign", "Paired binomial sign", TwoGroupMethod::PairedSignTest)
+                        .with_enablement(paired_nonparam_en)
+                        .with_definition(two_group_method_definition(locale, TwoGroupMethod::PairedSignTest)),
+                ],
+                |cand| std::mem::discriminant(&t.method) == std::mem::discriminant(cand),
+            ) {
+                apply_two_group_method_selection(state, spec, method, intents);
             }
         });
     }
 
     render_two_group_hypothetical_row(&mut form, app, state, spec, t.method, locale, intents);
+    render_yuen_and_shift_controls(&mut form, app, state, spec, t, locale, intents);
     render_brunner_munzel_permutation_controls(&mut form, state, spec, t, locale, intents);
-    form.ui.add_space(4.0);
+    if form.modal_info_disclosure_with_tooltip(
+        "edit.tg.why_welch_toggle",
+        tr(locale, "welch_default.why_title"),
+        state.two_group_why_welch_open,
+        "Explains why Welch's t-test is the default unpaired comparison instead of assuming equal variances.",
+    ) {
+        state.two_group_why_welch_open = !state.two_group_why_welch_open;
+    }
+    if state.two_group_why_welch_open {
+        let m = form.tokens.metrics;
+        form.ui.add_space(m.space_xs);
+        form.ui.add(
+            egui::Label::new(egui::RichText::new(tr(locale, "welch_default.why_body")).size(m.font_ui_small_pt).color(form.tokens.text_muted)).wrap(),
+        );
+        form.ui.add_space(m.space_xxs);
+        form.ui.add(
+            egui::Label::new(
+                egui::RichText::new(tr(locale, "welch_default.fold_change_hint")).size(m.font_ui_small_pt).color(form.tokens.text_muted),
+            )
+            .wrap(),
+        );
+    }
+}
+
+pub(super) fn render_two_group_design(
+    ui: &mut Ui,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
+    state: &mut StatsModalsEguiState,
+    ep: &EditAnalysisParametersState,
+    spec: &AnalysisSpec,
+) {
+    let AnalysisKind::TwoGroupComparison(t) = &spec.kind else {
+        state.numeric_field_errors.remove(TWO_GROUP_HYP_ERR_KEY);
+        state.numeric_field_errors.remove(TWO_GROUP_BM_COUNT_ERR_KEY);
+        state.numeric_field_errors.remove(TWO_GROUP_BM_SEED_ERR_KEY);
+        clear_tost_errors(state);
+        clear_bootstrap_ci_errors(state, "edit.tg");
+        state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
+        state.numeric_field_errors.remove(TWO_GROUP_TRIM_ERR_KEY);
+        return;
+    };
+    let locale = normalize_locale(&rcx.app.locale);
+
+    render_two_group_design_and_methods_card(ui, rcx, state, ep, spec, t, locale);
+
+    let app = rcx.app;
+    let tokens = rcx.tokens;
+    let meta = &mut *rcx.meta;
+    let intents = &mut *rcx.intents;
+    let doc = app.document();
+    let m = tokens.metrics;
 
     let is_pre_summarized = spec
         .source_sheet_id
@@ -213,134 +370,191 @@ pub(super) fn render_two_group_design(
         .is_some_and(|ds| ds.archetype.primary_subcolumn_mode().is_some_and(curvebook_doc::SubcolumnMode::is_pre_summarized));
     let supports_tost = curvebook_stats::two_group::two_group_method_supports_tost(t.method);
     let supports_boot = curvebook_stats::two_group::two_group_method_supports_bootstrap_ci(t.method) && !is_pre_summarized;
+    let welch_en = r4_two_group_welch_correction(t.method);
     let diff_en = r4_two_group_graph_differences(t.method);
     let np_en = r4_two_group_nonparametric_options(t.method);
     let bf_en = r4_two_group_bayes_factor(t.method);
     let welch_checked = ep.welch_correction || matches!(t.method, TwoGroupMethod::WelchT | TwoGroupMethod::LognormalWelchT);
-    enum TwoGroupOption {
+
+    enum CoreOption {
         TwoTailed,
         EffectSizes,
-        BayesFactor,
-        TostEquivalence,
-        BootstrapCi,
         DialogClick(&'static str),
     }
-    let mut check_items = Vec::new();
-    if uses_explicit_alternative_selector(t.method) {
-        let cur_alt = t.effective_alternative();
-        let (ts_id, ts_lbl, gr_id, gr_lbl, le_id, le_lbl) = alternative_selector_labels(t.method);
-        let en = ControlEnablement::enabled();
-        let mut picked = None;
-        form.horizontal_wrapped(|row| {
-            row.ui.label(egui::RichText::new("Alternative:").strong().color(row.tokens.text_strong));
-            for (wid, lbl, val) in [
-                (ts_id, ts_lbl, AlternativeHypothesis::TwoSided),
-                (gr_id, gr_lbl, AlternativeHypothesis::Greater),
-                (le_id, le_lbl, AlternativeHypothesis::Less),
-            ] {
-                if row.modal_radio(wid, lbl, val == cur_alt, &en) {
-                    picked = Some(val);
+
+    crate::egui_shell::ui_kit::settings_row_divider(ui, tokens);
+    {
+        let mut form = FormCtx::modal(ui, tokens, meta);
+        let mut core_items = Vec::new();
+        if uses_explicit_alternative_selector(t.method) {
+            let cur_alt = t.effective_alternative();
+            let (ts_id, ts_lbl, gr_id, gr_lbl, le_id, le_lbl) = alternative_selector_labels(t.method);
+            if let Some(alt) = form.radio_grid(
+                [
+                    RadioItem::new(ts_id, ts_lbl, AlternativeHypothesis::TwoSided)
+                        .with_tooltip("Two-sided alternative hypothesis (recommended default)."),
+                    RadioItem::new(gr_id, gr_lbl, AlternativeHypothesis::Greater)
+                        .with_tooltip("Pre-specified directional one-sided alternative (greater)."),
+                    RadioItem::new(le_id, le_lbl, AlternativeHypothesis::Less)
+                        .with_tooltip("Pre-specified directional one-sided alternative (less)."),
+                ],
+                |&val| val == cur_alt,
+            ) {
+                edit_two_group(spec, intents, |tg| {
+                    tg.alternative = Some(alt);
+                    tg.two_tailed = matches!(alt, AlternativeHypothesis::TwoSided);
+                });
+            }
+        } else if !matches!(t.method, TwoGroupMethod::KolmogorovSmirnov | TwoGroupMethod::ShiftFunction) {
+            core_items.push(CheckItem::new("edit.tg.two_tailed", "Two-tailed P value", t.two_tailed, CoreOption::TwoTailed));
+        }
+
+        core_items.extend([
+            CheckItem::new("edit.compute_effect_sizes", "Effect sizes (Cohen's d)", t.compute_effect_sizes, CoreOption::EffectSizes),
+            CheckItem::new("edit.two_group.welch", "Welch's correction", welch_checked, CoreOption::DialogClick("edit.two_group.welch"))
+                .with_enablement(welch_en),
+            CheckItem::new(
+                "edit.two_group.graph_differences",
+                "Graph differences",
+                ep.graph_differences,
+                CoreOption::DialogClick("edit.two_group.graph_differences"),
+            )
+            .with_enablement(diff_en),
+            CheckItem::new("edit.two_group.graph_ranks", "Graph ranks", ep.graph_ranks, CoreOption::DialogClick("edit.two_group.graph_ranks"))
+                .with_enablement(np_en),
+        ]);
+        form.check_list(core_items, |opt| match opt {
+            CoreOption::TwoTailed => edit_two_group(spec, intents, |tg| {
+                tg.two_tailed = !t.two_tailed;
+                tg.alternative = None;
+            }),
+            CoreOption::EffectSizes => edit_two_group(spec, intents, |tg| tg.compute_effect_sizes = !t.compute_effect_sizes),
+            CoreOption::DialogClick(wid) => intents.push(UiIntent::DialogWidgetClick { widget_id: String::from(wid) }),
+        });
+    }
+
+    let adv_modified = count_two_group_advanced_modifications(t);
+    {
+        let mut form = FormCtx::modal(ui, tokens, meta);
+        if form.modal_disclosure_with_tooltip(
+            "edit.tg.advanced_options_toggle",
+            tr(locale, "inspector.advanced"),
+            state.two_group_advanced_open,
+            adv_modified,
+            "Configure TOST equivalence testing, JZS Bayes factors, and bootstrap confidence intervals.",
+        ) {
+            state.two_group_advanced_open = !state.two_group_advanced_open;
+        }
+    }
+    if state.two_group_advanced_open {
+        ui.add_space(m.space_xs);
+        crate::egui_shell::ui_kit::settings_card(ui, tokens, None, |ui| {
+            let mut form = FormCtx::modal(ui, tokens, meta);
+            let tost_en = if supports_tost {
+                ControlEnablement::enabled()
+            } else {
+                ControlEnablement::disabled(
+                    "TOST equivalence testing applies to parametric two-group and one-sample t-tests (switch to a t-test method to enable).",
+                )
+            };
+            form.disclosure_subgroup_title(
+                "Equivalence Testing (TOST)",
+                Some("Test whether the observed difference lies strictly inside pre-specified lower and upper equivalence bounds."),
+                true,
+            );
+            if form.modal_checkbox_with_definition(
+                "edit.tg.tost_enable",
+                tr(locale, "two_group.tost.enable"),
+                supports_tost && t.equivalence.is_some(),
+                &tost_en,
+                two_group_option_definition(locale, TwoGroupOptionTerm::Tost),
+            ) {
+                if t.equivalence.is_some() {
+                    clear_tost_errors(state);
+                    edit_two_group(spec, intents, |tg| tg.equivalence = None);
+                } else {
+                    edit_two_group(spec, intents, |tg| tg.equivalence = Some(EquivalenceSpec::unset()));
                 }
             }
-        });
-        if let Some(alt) = picked {
-            edit_two_group(spec, intents, |tg| {
-                tg.alternative = Some(alt);
-                tg.two_tailed = matches!(alt, AlternativeHypothesis::TwoSided);
-            });
-        }
-    } else if !matches!(t.method, TwoGroupMethod::KolmogorovSmirnov) {
-        check_items.push(CheckItem::new("edit.tg.two_tailed", "Two-tailed P value", t.two_tailed, TwoGroupOption::TwoTailed));
-    }
-    check_items.extend([
-        CheckItem::new("edit.compute_effect_sizes", "Effect sizes (Cohen's d)", t.compute_effect_sizes, TwoGroupOption::EffectSizes),
-        CheckItem::new("edit.two_group.welch", "Welch's correction", welch_checked, TwoGroupOption::DialogClick("edit.two_group.welch"))
-            .with_enablement(welch_en),
-        CheckItem::new(
-            "edit.two_group.bayes_factor",
-            tr(locale, "two_group.bayes_factor"),
-            t.bayes_factor.is_some() && bf_en.enabled,
-            TwoGroupOption::BayesFactor,
-        )
-        .with_enablement(bf_en.clone())
-        .with_tooltip(
-            "Yes, it's Bayesian — computes the default JZS Bayes factor (BF₁₀) quantifying evidence for the alternative vs. null hypothesis.",
-        ),
-        CheckItem::new(
-            "edit.two_group.graph_differences",
-            "Graph differences",
-            ep.graph_differences,
-            TwoGroupOption::DialogClick("edit.two_group.graph_differences"),
-        )
-        .with_enablement(diff_en),
-        CheckItem::new("edit.two_group.graph_ranks", "Graph ranks", ep.graph_ranks, TwoGroupOption::DialogClick("edit.two_group.graph_ranks"))
-            .with_enablement(np_en),
-    ]);
-    if supports_tost {
-        check_items.push(CheckItem::new(
-            "edit.tg.tost_enable",
-            tr(locale, "two_group.tost.enable"),
-            t.equivalence.is_some(),
-            TwoGroupOption::TostEquivalence,
-        ));
-    }
-    if supports_boot {
-        check_items.push(CheckItem::new(
-            "edit.tg.bootstrap_ci",
-            tr(locale, "bootstrap.enable"),
-            t.bootstrap_ci.is_some(),
-            TwoGroupOption::BootstrapCi,
-        ));
-    }
-    form.check_list(check_items, |opt| match opt {
-        TwoGroupOption::TwoTailed => edit_two_group(spec, intents, |tg| {
-            tg.two_tailed = !t.two_tailed;
-            tg.alternative = None;
-        }),
-        TwoGroupOption::EffectSizes => edit_two_group(spec, intents, |tg| tg.compute_effect_sizes = !t.compute_effect_sizes),
-        TwoGroupOption::BayesFactor => {
-            if t.bayes_factor.is_some() {
-                state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
-                edit_two_group(spec, intents, |tg| tg.bayes_factor = None);
-            } else {
-                edit_two_group(spec, intents, |tg| tg.bayes_factor = Some(BayesFactorSpec::default()));
-            }
-        }
-        TwoGroupOption::TostEquivalence => {
-            if t.equivalence.is_some() {
-                clear_tost_errors(state);
-                edit_two_group(spec, intents, |tg| tg.equivalence = None);
-            } else {
-                edit_two_group(spec, intents, |tg| tg.equivalence = Some(EquivalenceSpec::default()));
-            }
-        }
-        TwoGroupOption::BootstrapCi => {
-            if t.bootstrap_ci.is_some() {
-                clear_bootstrap_ci_errors(state, "edit.tg");
-                edit_two_group(spec, intents, |tg| tg.bootstrap_ci = None);
-            } else {
-                edit_two_group(spec, intents, |tg| tg.bootstrap_ci = Some(BootstrapCiSpec::default()));
-            }
-        }
-        TwoGroupOption::DialogClick(wid) => intents.push(UiIntent::DialogWidgetClick { widget_id: String::from(wid) }),
-    });
-    render_tost_equivalence_fields(&mut form, app, state, spec, t, locale, intents);
-    render_bayes_factor_controls(&mut form, app, state, spec, t, &bf_en, intents);
-    render_bootstrap_ci_fields(&mut form, state, spec, supports_boot.then_some(t.bootstrap_ci).flatten(), "edit.tg", locale, |updated| {
-        edit_two_group(spec, intents, |tg| tg.bootstrap_ci = updated);
-    });
+            render_tost_equivalence_fields(&mut form, app, state, spec, t, locale, intents);
 
+            form.disclosure_subgroup_title(
+                "Bayesian Evidence (JZS Bayes Factor)",
+                Some("Quantify evidence for the alternative vs. null hypothesis using the default JZS Cauchy prior."),
+                false,
+            );
+            if form.modal_checkbox_with_definition(
+                "edit.two_group.bayes_factor",
+                tr(locale, "two_group.bayes_factor"),
+                t.bayes_factor.is_some() && bf_en.enabled,
+                &bf_en,
+                two_group_option_definition(locale, TwoGroupOptionTerm::BayesFactor),
+            ) {
+                if t.bayes_factor.is_some() {
+                    state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
+                    edit_two_group(spec, intents, |tg| tg.bayes_factor = None);
+                } else {
+                    edit_two_group(spec, intents, |tg| tg.bayes_factor = Some(BayesFactorSpec::default()));
+                }
+            }
+            render_bayes_factor_controls(&mut form, app, state, spec, t, &bf_en, intents);
+
+            let boot_en = if supports_boot {
+                ControlEnablement::enabled()
+            } else if is_pre_summarized {
+                ControlEnablement::disabled("Bootstrap resampling requires individual raw observations rather than pre-summarized Mean/SD/N columns.")
+            } else {
+                ControlEnablement::disabled(
+                    "Bootstrap confidence intervals apply to parametric and rank-location comparisons (not Kolmogorov\u{2013}Smirnov or sign tests).",
+                )
+            };
+            form.disclosure_subgroup_title(
+                "Resampling (Bootstrap CI)",
+                Some("Estimate nonparametric BCa or percentile confidence intervals by deterministic bootstrap resampling."),
+                false,
+            );
+            if form.modal_checkbox_with_definition(
+                "edit.tg.bootstrap_ci",
+                tr(locale, "bootstrap.enable"),
+                supports_boot && t.bootstrap_ci.is_some(),
+                &boot_en,
+                two_group_option_definition(locale, TwoGroupOptionTerm::BootstrapCi),
+            ) {
+                if t.bootstrap_ci.is_some() {
+                    clear_bootstrap_ci_errors(state, "edit.tg");
+                    edit_two_group(spec, intents, |tg| tg.bootstrap_ci = None);
+                } else {
+                    edit_two_group(spec, intents, |tg| tg.bootstrap_ci = Some(BootstrapCiSpec::default()));
+                }
+            }
+            render_bootstrap_ci_fields(&mut form, state, spec, supports_boot.then_some(t.bootstrap_ci).flatten(), "edit.tg", locale, |updated| {
+                edit_two_group(spec, intents, |tg| tg.bootstrap_ci = updated);
+            });
+        });
+    } else {
+        if !supports_tost || t.equivalence.is_none() {
+            clear_tost_errors(state);
+        }
+        if !bf_en.enabled || t.bayes_factor.is_none() {
+            state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
+        }
+        if !supports_boot || t.bootstrap_ci.is_none() {
+            clear_bootstrap_ci_errors(state, "edit.tg");
+        }
+    }
+
+    let mut form = FormCtx::modal(ui, tokens, meta);
     if let Some(ds) = spec.source_sheet_id.as_ref().and_then(|src| resolve_source_data_sheet(doc, src))
         && let TableArchetype::MultipleVariables(mv) = &ds.archetype
     {
-        form.ui.add_space(4.0);
+        form.ui.add_space(m.space_xs);
         form.section_title_with_tooltip(
             "Multiple Variables Grouping & Outcome Roles",
             "Assign the categorical grouping column and numeric outcome column from your Multiple Variables table.",
         );
         let tokens = form.tokens;
         let meta = &mut *form.meta;
-        egui::Grid::new("edit_tg_mv_grid").num_columns(3).spacing([8.0, 4.0]).show(form.ui, |grid_ui| {
+        egui::Grid::new("edit_tg_mv_grid").num_columns(3).spacing([8.0, 2.0]).show(form.ui, |grid_ui| {
             let mut grid_form = FormCtx::modal(grid_ui, tokens, meta);
             for (idx, var) in mv.variables.iter().enumerate() {
                 grid_form.horizontal(|row| {
@@ -372,7 +586,7 @@ pub(super) fn render_two_group_design(
             }
         });
     }
-    form.ui.add_space(4.0);
+    form.ui.add_space(m.space_xs);
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
 }
 
@@ -395,7 +609,7 @@ fn render_two_group_hypothetical_row(
     };
     form.ui.add_space(4.0);
     let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
-    let hyp_key = Id::unique(("edit_tg_hyp_draft", is_ratio, sid));
+    let hyp_key = Id::unique(("edit_tg_hyp_draft", is_ratio, spec.id.as_str(), sid, state.open_generation));
     let label = if is_ratio { tr(locale, "two_group.hypothetical_ratio") } else { tr(locale, "two_group.hypothetical") };
     let bounds = if is_ratio { NumericBounds::StrictlyPositive } else { NumericBounds::AnyFinite };
     let invalid_message = if is_ratio {
@@ -467,8 +681,8 @@ fn render_brunner_munzel_permutation_controls(
         return;
     }
     let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
-    let count_key = Id::unique(("edit_tg_bm_perm_count", sid));
-    let seed_key = Id::unique(("edit_tg_bm_perm_seed", sid));
+    let count_key = Id::unique(("edit_tg_bm_perm_count", spec.id.as_str(), sid, state.open_generation));
+    let seed_key = Id::unique(("edit_tg_bm_perm_seed", spec.id.as_str(), sid, state.open_generation));
     let cur_count = t.permutation_count.unwrap_or(BM_DEFAULT_PERMS);
     let count_label = tr(locale, "two_group.bm.permutation_count");
     let seed_label = tr(locale, "two_group.bm.permutation_seed");
@@ -528,8 +742,8 @@ fn render_tost_equivalence_fields(
     intents: &mut PendingUiIntents,
 ) {
     let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
-    let lo_key = Id::unique(("edit_tg_tost_lower", spec.id.as_str(), sid));
-    let hi_key = Id::unique(("edit_tg_tost_upper", spec.id.as_str(), sid));
+    let lo_key = Id::unique(("edit_tg_tost_lower", spec.id.as_str(), sid, state.open_generation));
+    let hi_key = Id::unique(("edit_tg_tost_upper", spec.id.as_str(), sid, state.open_generation));
     if !curvebook_stats::two_group::two_group_method_supports_tost(t.method) {
         clear_tost_errors(state);
         form.ui.ctx().data_mut(|d| {
@@ -538,7 +752,7 @@ fn render_tost_equivalence_fields(
         });
         return;
     }
-    let Some(eq) = t.equivalence else {
+    let Some(ref eq) = t.equivalence else {
         clear_tost_errors(state);
         form.ui.ctx().data_mut(|d| {
             d.remove::<String>(lo_key);
@@ -633,10 +847,54 @@ fn render_tost_equivalence_fields(
                 });
             } else {
                 state.numeric_field_errors.insert(String::from(TWO_GROUP_TOST_ORDER_ERR_KEY), tr(locale, "two_group.tost.order_err").to_owned());
+                edit_two_group(spec, intents, |tg| {
+                    if let Some(ref mut e) = tg.equivalence {
+                        e.lower = lo;
+                        e.upper = hi;
+                    }
+                });
             }
         } else {
             state.numeric_field_errors.remove(TWO_GROUP_TOST_ORDER_ERR_KEY);
+            edit_two_group(spec, intents, |tg| {
+                if let Some(ref mut e) = tg.equivalence {
+                    e.lower = parsed_lo.unwrap_or(f64::NAN);
+                    e.upper = parsed_hi.unwrap_or(f64::NAN);
+                }
+            });
         }
+    }
+
+    form.ui.add_space(4.0);
+    let reason_label = tr(locale, "two_group.tost.reason");
+    let reason_hint = tr(locale, "two_group.tost.reason_hint");
+    let mut reason_draft = eq.reason.clone().unwrap_or_default();
+    let mut reason_changed = false;
+    form.horizontal(|row| {
+        row.ui.label(reason_label);
+        let resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
+            ui.add(
+                crate::egui_shell::ui_kit::singleline_text_edit(&mut reason_draft)
+                    .id(Id::unique(("edit_tg_tost_reason", spec.id.as_str(), sid, state.open_generation)))
+                    .hint_text(reason_hint)
+                    .desired_width(240.0),
+            )
+        });
+        row.record_visible(
+            &resp,
+            crate::egui_shell::FrameInspectEntryInput::new("edit.tg.tost_reason", "textbox", reason_label)
+                .value(Some(serde_json::json!(reason_draft))),
+        );
+        reason_changed = resp.changed();
+    });
+    if reason_changed {
+        // Preserve in-progress spaces while typing (`CB-1905`); commit trims leading/trailing whitespace.
+        let next_reason = (!reason_draft.trim().is_empty()).then_some(reason_draft);
+        edit_two_group(spec, intents, |tg| {
+            if let Some(ref mut e) = tg.equivalence {
+                e.reason = next_reason;
+            }
+        });
     }
 
     for (err_key, wid) in [
@@ -651,9 +909,12 @@ fn render_tost_equivalence_fields(
     }
 }
 
-fn bootstrap_ci_draft_keys(spec: &AnalysisSpec, prefix: &str) -> (Id, Id) {
+fn bootstrap_ci_draft_keys(spec: &AnalysisSpec, open_generation: u64, prefix: &str) -> (Id, Id) {
     let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
-    (Id::unique((prefix, "bootstrap_resamples", spec.id.as_str(), sid)), Id::unique((prefix, "bootstrap_seed", spec.id.as_str(), sid)))
+    (
+        Id::unique((prefix, "bootstrap_resamples", spec.id.as_str(), sid, open_generation)),
+        Id::unique((prefix, "bootstrap_seed", spec.id.as_str(), sid, open_generation)),
+    )
 }
 
 pub(super) fn clear_bootstrap_ci_errors(state: &mut StatsModalsEguiState, prefix: &str) {
@@ -663,7 +924,7 @@ pub(super) fn clear_bootstrap_ci_errors(state: &mut StatsModalsEguiState, prefix
 
 pub(super) fn clear_bootstrap_ci_state(ctx: &egui::Context, state: &mut StatsModalsEguiState, spec: &AnalysisSpec, prefix: &str) {
     clear_bootstrap_ci_errors(state, prefix);
-    let (resamples_key, seed_key) = bootstrap_ci_draft_keys(spec, prefix);
+    let (resamples_key, seed_key) = bootstrap_ci_draft_keys(spec, state.open_generation, prefix);
     ctx.data_mut(|d| {
         d.remove::<String>(resamples_key);
         d.remove::<String>(seed_key);
@@ -705,7 +966,7 @@ fn render_bootstrap_ci_fields(
 ) {
     let resamples_err_key = format!("{prefix}.bootstrap_resamples");
     let seed_err_key = format!("{prefix}.bootstrap_seed");
-    let (resamples_key, seed_key) = bootstrap_ci_draft_keys(spec, prefix);
+    let (resamples_key, seed_key) = bootstrap_ci_draft_keys(spec, state.open_generation, prefix);
     let Some(boot) = current else {
         clear_bootstrap_ci_state(form.ui.ctx(), state, spec, prefix);
         return;
@@ -724,6 +985,8 @@ fn render_bootstrap_ci_fields(
         on_change(Some(BootstrapCiSpec { method, ..boot }));
     }
 
+    crate::egui_shell::keep_alive_temp::<String>(form.ui.ctx(), resamples_key);
+    crate::egui_shell::keep_alive_temp::<String>(form.ui.ctx(), seed_key);
     let mut resamples_draft: String = form.ui.ctx().data(|d| d.get_temp(resamples_key)).unwrap_or_else(|| format!("{}", boot.resamples));
     let mut seed_draft: String = form.ui.ctx().data(|d| d.get_temp(seed_key)).unwrap_or_else(|| format!("{}", boot.seed));
     let resamples_label = tr(locale, "bootstrap.resamples");
@@ -732,13 +995,12 @@ fn render_bootstrap_ci_fields(
     form.horizontal_wrapped(|row| {
         row.ui.label(resamples_label);
         let resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-            ui.add_sized(Vec2::new(76.0, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut resamples_draft).id(resamples_key))
+            ui.add_sized(
+                Vec2::new(76.0, row.tokens.metrics.min_hit_target_pt),
+                crate::egui_shell::ui_kit::singleline_text_edit(&mut resamples_draft).id(resamples_key),
+            )
         });
-        row.record_visible(
-            &resp,
-            crate::egui_shell::FrameInspectEntryInput::new(&resamples_err_key, "textbox", resamples_label)
-                .value(Some(serde_json::json!(resamples_draft))),
-        );
+        row.record_input(&resp, &resamples_err_key, resamples_label, &resamples_draft, true);
         if resp.changed() {
             row.ui.ctx().data_mut(|d| d.insert_temp(resamples_key, resamples_draft.clone()));
             let trimmed = resamples_draft.trim();
@@ -760,12 +1022,12 @@ fn render_bootstrap_ci_fields(
         row.ui.add_space(8.0);
         row.ui.label(seed_label);
         let s_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-            ui.add_sized(Vec2::new(88.0, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut seed_draft).id(seed_key))
+            ui.add_sized(
+                Vec2::new(88.0, row.tokens.metrics.min_hit_target_pt),
+                crate::egui_shell::ui_kit::singleline_text_edit(&mut seed_draft).id(seed_key),
+            )
         });
-        row.record_visible(
-            &s_resp,
-            crate::egui_shell::FrameInspectEntryInput::new(&seed_err_key, "textbox", seed_label).value(Some(serde_json::json!(seed_draft))),
-        );
+        row.record_input(&s_resp, &seed_err_key, seed_label, &seed_draft, true);
         if s_resp.changed() {
             row.ui.ctx().data_mut(|d| d.insert_temp(seed_key, seed_draft.clone()));
             let trimmed = seed_draft.trim();
@@ -827,7 +1089,7 @@ fn render_bayes_factor_controls(
 ) {
     let locale = form.tokens.locale;
     let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
-    let r_key = Id::unique(("edit_tg_bf_prior_scale", spec.id.as_str(), sid));
+    let r_key = Id::unique(("edit_tg_bf_prior_scale", spec.id.as_str(), sid, state.open_generation));
     let Some(bf) = t.bayes_factor else {
         state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
         form.ui.ctx().data_mut(|d| d.remove::<String>(r_key));
@@ -903,5 +1165,26 @@ mod tests {
         assert_eq!(format_prior_scale_r(1.125, &de), "1,125");
         assert_eq!(format_prior_scale_r(std::f64::consts::SQRT_2, &de), "1,4142");
         assert!((crate::grid_view::parse_localized_number_input(&format_prior_scale_r(1.125, &de), &de).unwrap() - 1.125).abs() < 1e-12);
+    }
+
+    #[test]
+    fn bootstrap_ci_draft_keys_isolate_spec_id_and_open_generation() {
+        let src = curvebook_doc::SheetId::try_new("data-1").unwrap();
+        let spec_a = curvebook_doc::AnalysisSpec::new(
+            "res-a",
+            src.clone(),
+            curvebook_doc::AnalysisKind::TwoGroupComparison(curvebook_doc::TwoGroupSpec::default()),
+        )
+        .unwrap();
+        let spec_b =
+            curvebook_doc::AnalysisSpec::new("res-b", src, curvebook_doc::AnalysisKind::TwoGroupComparison(curvebook_doc::TwoGroupSpec::default()))
+                .unwrap();
+        let k_a0 = super::bootstrap_ci_draft_keys(&spec_a, 0, "edit.tg");
+        let k_a1 = super::bootstrap_ci_draft_keys(&spec_a, 1, "edit.tg");
+        let k_b0 = super::bootstrap_ci_draft_keys(&spec_b, 0, "edit.tg");
+        assert_ne!(k_a0.0, k_a1.0);
+        assert_ne!(k_a0.1, k_a1.1);
+        assert_ne!(k_a0.0, k_b0.0);
+        assert_ne!(k_a0.1, k_b0.1);
     }
 }

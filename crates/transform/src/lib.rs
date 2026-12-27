@@ -20,21 +20,21 @@
 //! assert!((auc.peaks[0].area - 15.0).abs() < 1e-12);
 //! ```
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 #![deny(clippy::indexing_slicing)]
 #![deny(missing_docs)]
 
 pub mod archetype_convert;
-pub mod curve;
-pub mod error;
-pub mod formula;
+pub use curvebook_transform_core::error;
+pub use curvebook_transform_curve::{curve, spline};
+pub use curvebook_transform_formula as formula;
 pub mod import;
 pub mod mv_pivot;
 pub mod ops;
 pub mod plate;
 pub mod randomize;
-pub(crate) mod sheet_helpers;
+pub(crate) use curvebook_transform_core::sheet_helpers;
 pub mod simulate;
-pub mod spline;
 pub mod tidy;
 
 pub use archetype_convert::{ConversionPreview, TargetArchetypeKind, convert_datasheet_archetype, preview_datasheet_conversion};
@@ -53,7 +53,10 @@ pub use formula::{
     evaluate_data_sheet_calculated_variables_cancellable, evaluate_data_sheet_calculated_variables_with_budget, evaluate_formula_for_sheet,
     extract_dependencies, parse_formula, unlink_calculated_variable, validate_no_formula_cycle,
 };
-pub use import::{ImportPipelineOptions, ImportPipelineReport, ImportSourcePayload, apply_import_link_pipeline, detect_link_cycles};
+pub use import::{
+    ImportPipelineOptions, ImportPipelineReport, ImportSourcePayload, apply_import_link_pipeline, detect_link_cycles,
+    wrap_grid_rows_preserving_interior_blanks,
+};
 pub use mv_pivot::{
     GroupedSubcolAlign, MvPivotOptions, MvPivotOutput, MvPivotPlan, MvPivotShapePreview, execute_mv_pivot, mv_pivot_plan_bound_cols,
     preview_mv_extract_shape, resolve_mv_pivot_plan,
@@ -63,7 +66,8 @@ pub use ops::{
     clopper_pearson_ci, enforce_summary_mode_matrix, execute_analysis_transform, execute_analysis_transform_cancellable, execute_fraction_of_total,
     execute_math_op, execute_math_transform, execute_math_transform_with_options, execute_normalize, execute_prune, execute_remove_baseline,
     execute_remove_baseline_kind, execute_remove_baseline_with_options, execute_row_statistics, execute_select, execute_select_and_rearrange,
-    execute_select_with_derived, execute_transform, execute_transpose, preview_select_and_rearrange, quantile_type6_sorted, wilson_score_ci,
+    execute_select_with_derived, execute_transform, execute_transpose, math_preset_value, preview_select_and_rearrange, quantile_type6_sorted,
+    wilson_score_ci,
 };
 pub use plate::{
     ExtractedPlateValues, PlateGeometry, PlateGridBuildOptions, PlateKineticReducer, PlateMapOutput, PlateMapTemplate, PlateSourceExtraction,

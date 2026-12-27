@@ -27,6 +27,7 @@ impl ImportState {
             }
             ImportOriginKind::ExternalDelimitedFile => LinkSource::ExternalDelimitedFile {
                 path: self.file_path.clone(),
+                relative_path: None,
                 delimiter: self.delimiter,
                 decimal_separator: self.decimal_separator,
             },
@@ -36,7 +37,9 @@ impl ImportState {
     /// Assemble the full [`ImportLinkSpec`] across Stages 1–3.
     #[must_use]
     pub fn to_link_spec(&self, doc: Option<&ProjectDocument>) -> ImportLinkSpec {
-        ImportLinkSpec { source: self.build_link_source(doc), filter: self.filter.clone(), placement: self.placement.clone() }
+        let mut placement = self.placement.clone();
+        placement.propagate_title_header = self.has_header_row();
+        ImportLinkSpec { source: self.build_link_source(doc), filter: self.filter.clone(), placement }
     }
 
     /// Determine the provenance border badge color that will surround the placed region.
@@ -60,6 +63,12 @@ impl ImportState {
         self.filter.row_match.clone().or_else(|| self.row_filter.row_match())
     }
 
+    /// Select `info` (name and worksheet scope together), or clear the selection.
+    pub(crate) fn select_xlsx_defined_name(&mut self, info: Option<&curvebook_format::XlsxDefinedNameInfo>) {
+        self.selected_xlsx_defined_name = info.map(|d| d.name.clone());
+        self.selected_xlsx_defined_name_scope = info.and_then(|d| d.scope_sheet.clone());
+    }
+
     /// Build exact JSON parameters for `table.importXlsx`.
     #[must_use]
     pub fn build_xlsx_import_params(&self) -> Option<Value> {
@@ -76,29 +85,49 @@ impl ImportState {
         }
 
         let selected = self.selected_xlsx_sheet_names();
-        if self.open {
-            if !self.xlsx_sheets.is_empty() {
-                obj.insert(String::from("sheets"), json!(selected));
+        match self.xlsx_target_mode {
+            super::XlsxTargetMode::Table => {
+                if let Some(ref table_name) = self.selected_xlsx_table {
+                    obj.insert(String::from("table_name"), json!(table_name));
+                    if self.include_totals_row {
+                        obj.insert(String::from("include_totals_row"), json!(true));
+                    }
+                }
             }
-        } else {
-            let use_explicit_sheets = !self.xlsx_sheets.is_empty() && !self.all_eligible_xlsx_sheets_selected();
-            if use_explicit_sheets && !selected.is_empty() {
-                obj.insert(String::from("sheets"), json!(selected));
+            super::XlsxTargetMode::DefinedName => {
+                if let Some(ref name) = self.selected_xlsx_defined_name {
+                    obj.insert(String::from("defined_name"), json!(name));
+                    if let Some(ref scope) = self.selected_xlsx_defined_name_scope {
+                        obj.insert(String::from("defined_name_scope"), json!(scope));
+                    }
+                }
+            }
+            super::XlsxTargetMode::WorksheetRange => {
+                if self.open {
+                    if !self.xlsx_sheets.is_empty() {
+                        obj.insert(String::from("sheets"), json!(selected));
+                    }
+                } else {
+                    let use_explicit_sheets = !self.xlsx_sheets.is_empty() && !self.all_eligible_xlsx_sheets_selected();
+                    if use_explicit_sheets && !selected.is_empty() {
+                        obj.insert(String::from("sheets"), json!(selected));
+                    }
+                }
+                let range_trim = self.cell_range.trim();
+                if !range_trim.is_empty() && (self.open || selected.len() <= 1) {
+                    obj.insert(String::from("cell_range"), json!(range_trim));
+                }
             }
         }
 
         let merge = self.destination == SpreadsheetImportDestination::AddToCurrentProject;
         obj.insert(String::from("merge"), json!(merge));
-        obj.insert(String::from("has_header"), json!(self.header_rows > 0 || self.placement.propagate_title_header));
+        obj.insert(String::from("has_header"), json!(self.has_header_row()));
         obj.insert(String::from("header_rows"), json!(self.header_rows));
         obj.insert(String::from("has_row_titles"), json!(self.has_row_titles));
         obj.insert(String::from("include_hidden"), json!(if self.open { true } else { self.include_hidden_sheets }));
         if let Some(kind) = self.target_kind {
             obj.insert(String::from("archetype"), json!(kind.as_wire_name()));
-        }
-        let range_trim = self.cell_range.trim();
-        if !range_trim.is_empty() && (self.open || selected.len() <= 1) {
-            obj.insert(String::from("cell_range"), json!(range_trim));
         }
         if self.skip_rows > 0 {
             obj.insert(String::from("skip_rows"), json!(self.skip_rows));
@@ -113,6 +142,13 @@ impl ImportState {
         }
         if self.extract_preamble_info {
             obj.insert(String::from("extract_preamble_info"), json!(true));
+        }
+        let use_live_link = self.is_live_link && self.supports_live_link();
+        if use_live_link {
+            obj.insert(String::from("link"), json!(true));
+        }
+        if use_live_link || self.record_source_constants {
+            obj.insert(String::from("record_source_constants"), json!(self.record_source_constants));
         }
         Some(Value::Object(obj))
     }
@@ -133,13 +169,35 @@ impl ImportState {
         let delim = if self.delimiter == '\0' { String::from("\t") } else { self.delimiter.to_string() };
         let dec = if self.decimal_separator == ',' { "," } else { "." };
         let header_rows = self.header_rows;
+        let split_col = self.effective_split_by_column();
+        let mut filter = self.filter.clone();
+        if split_col.is_none()
+            && let Some(rm) = self.effective_row_match()
+        {
+            filter.row_match = Some(rm);
+        }
+        if self.skip_rows > 0 {
+            filter.row_window = Some(match filter.row_window {
+                Some((r0, r1)) => (r0.max(self.skip_rows), r1.max(self.skip_rows)),
+                None => (self.skip_rows, usize::MAX / 2),
+            });
+        }
         map.insert(String::from("title"), json!(default_title));
         map.insert(String::from("delimiter"), json!(delim));
         map.insert(String::from("decimal_separator"), json!(dec));
-        map.insert(String::from("has_header"), json!(header_rows > 0 || self.placement.propagate_title_header));
+        map.insert(String::from("has_header"), json!(self.has_header_row()));
         map.insert(String::from("header_rows"), json!(header_rows));
-        map.insert(String::from("filter"), json!(self.filter));
-        if let Some(col) = self.effective_split_by_column() {
+        map.insert(String::from("has_row_titles"), json!(self.has_row_titles));
+        if let Some(kind) = self.target_kind {
+            map.insert(String::from("archetype"), json!(kind.as_wire_name()));
+        }
+        // `table.importCsv`'s engine wire schema (`ImportFilterSchema`) rejects `missing_sentinels`
+        // and `filter_pattern`; strip them here (the wizard already applies them during preview/prep,
+        // while live links pass the full `ImportFilterSpec` via `table.pasteLink`).
+        filter.missing_sentinels.clear();
+        filter.filter_pattern = None;
+        map.insert(String::from("filter"), json!(filter));
+        if let Some(col) = split_col {
             map.insert(String::from("split_by_column"), json!(col));
         }
         if self.extract_preamble_info {
@@ -168,6 +226,9 @@ impl ImportState {
 
         let delimiter = if self.delimiter == '\0' { String::from("\t") } else { self.delimiter.to_string() };
         let decimal_separator = if self.decimal_separator == ',' { "," } else { "." };
+        let mut paste_filter = self.filter.clone();
+        paste_filter.missing_sentinels.clear();
+        paste_filter.filter_pattern = None;
         ToolCommandIntent {
             command_id: String::from("table.paste"),
             params: json!({
@@ -178,9 +239,9 @@ impl ImportState {
                 "anchor": self.placement.anchor,
                 "mode": self.placement.mode,
                 "transpose": self.placement.transpose,
-                "propagate_title_header": self.placement.propagate_title_header,
+                "propagate_title_header": self.has_header_row(),
                 "skip_contiguous_blanks": self.placement.skip_contiguous_blanks,
-                "filter": self.filter,
+                "filter": paste_filter,
             }),
         }
     }

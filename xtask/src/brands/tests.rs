@@ -44,6 +44,7 @@ fn upstream_provenance_and_rust_packaging_rules() {
             &[(2, "prism")],
         ),
         ("crates/ui-egui/src/i18n.rs", "it: \"statistica\",\nde: \"Statistica\",\n", &[(2, "statistica")]),
+        ("crates/i18n/src/lib.rs", "it: \"statistica\",\nde: \"Statistica\",\n", &[(2, "statistica")]),
         ("crates/fit/src/dsl.rs", "struct C { jmp_end: usize }\nconst BAD: &str = \"jmp\";\n", &[(2, "jmp")]),
     ];
     for &(p, src, exp) in rust_cases {
@@ -57,6 +58,16 @@ fn upstream_provenance_and_rust_packaging_rules() {
             "[Desktop Entry]\nMimeType=application/x-prism-project;application/x-prism-xml;\nKeywords=GraphPad;prism;\n"
         ),
         vec![hit("packaging/linux/cb.desktop", 3, "graphpad"), hit("packaging/linux/cb.desktop", 3, "prism")]
+    );
+    assert_eq!(
+        scan(
+            "packaging/linux/org.curvebook.CurveBook.metainfo.xml.in",
+            "<provides>\n  <mediatype>application/x-prism-project</mediatype>\n  <mediatype>application/x-prism-xml</mediatype>\n  <keyword>prism</keyword>\n  <summary>GraphPad</summary>\n</provides>\n"
+        ),
+        vec![
+            hit("packaging/linux/org.curvebook.CurveBook.metainfo.xml.in", 4, "prism"),
+            hit("packaging/linux/org.curvebook.CurveBook.metainfo.xml.in", 5, "graphpad"),
+        ]
     );
     let th = scan(
         "crates/demo/Cargo.toml",
@@ -175,14 +186,14 @@ fn pzfx_export_bare_root_element_allowlist_stays_strict_everywhere_else() {
     let copy = ["Copy", "right (", "c)"].concat();
 
     let ok_src = format!("pub(crate) const PZFX_ROOT_ELEMENT: &str = \"{root}\";\n");
-    assert!(scan("crates/format/src/pzfx/export.rs", &ok_src).is_empty());
+    assert!(scan("crates/format-pzfx/src/export.rs", &ok_src).is_empty());
 
     let doc_md = format!("Root element: `{root}`\n");
     let fixture_xml = format!("<{root} PrismXMLVersion=\"5.00\"/>\n");
     for (other_path, body) in [
-        ("crates/format/src/pzfx/import.rs", ok_src.as_str()),
-        ("crates/format/src/pzfx/mod.rs", ok_src.as_str()),
-        ("crates/format/tests/format_suite/pzfx.rs", ok_src.as_str()),
+        ("crates/format-pzfx/src/import.rs", ok_src.as_str()),
+        ("crates/format-pzfx/src/lib.rs", ok_src.as_str()),
+        ("crates/format-pzfx/tests/format_suite/pzfx.rs", ok_src.as_str()),
         ("docs/file-formats.md", doc_md.as_str()),
         ("fixtures/sample.pzfx", fixture_xml.as_str()),
     ] {
@@ -198,9 +209,9 @@ fn pzfx_export_bare_root_element_allowlist_stays_strict_everywhere_else() {
          const GRAPHPAD_ROOT: &str = \"ok\";\n\
          // {root} comment\n"
     );
-    let export_hits = scan("crates/format/src/pzfx/export.rs", &bad_export_src);
+    let export_hits = scan("crates/format-pzfx/src/export.rs", &bad_export_src);
     for line in 1..=6 {
-        assert!(export_hits.iter().any(|h| h.line == line), "expected rejection on line {line} in pzfx/export.rs, got {export_hits:?}");
+        assert!(export_hits.iter().any(|h| h.line == line), "expected rejection on line {line} in format-pzfx/src/export.rs, got {export_hits:?}");
     }
 
     let dist = TestDir::new("brands-pzfx-root-dist");
@@ -222,18 +233,19 @@ fn pzfx_export_bare_root_element_allowlist_stays_strict_everywhere_else() {
 fn prism_module_split_export_prism_allowlists_and_wxs_scanner() {
     for ok_path in [
         "crates/format/src/prism.rs",
-        "crates/format/src/prism/mod.rs",
-        "crates/format/src/prism/import.rs",
-        "crates/format/src/prism/export.rs",
-        "crates/format/src/prism/schema.rs",
+        "crates/format-archive/src/lib.rs",
+        "crates/format-archive/src/import.rs",
+        "crates/format-archive/src/export.rs",
+        "crates/format-archive/src/schema.rs",
     ] {
         let mut hits = Vec::new();
         super::scan_tracked_path_name(ok_path, &mut hits);
         assert!(hits.is_empty(), "expected clean module path {ok_path}, got {hits:?}");
     }
     for bad_path in [
-        "crates/format/src/prism/prism_style.rs",
-        "crates/format/src/prism/graphpad.rs",
+        "crates/format-archive/src/prism_style.rs",
+        "crates/format-archive/src/graphpad.rs",
+        "crates/format-archive/src/sub/prism.rs",
         "crates/format/src/prism/sub/mod.rs",
         "crates/ui-egui/src/prism/mod.rs",
     ] {
@@ -250,10 +262,10 @@ fn prism_module_split_export_prism_allowlists_and_wxs_scanner() {
         pub fn export_prism_bytes() -> &'static str { exporter_by_format(\"prism\") }\n\
         pub const CMD_KEY: &str = \"cmd.project.exportPrism\";\n\
         pub const TEST_OP: &str = \"export_prism_bytes failed\";\n";
-    assert!(scan("crates/format/src/prism/export/mod.rs", export_rust).is_empty(), "canonical exportPrism Rust code must pass");
+    assert!(scan("crates/format-archive/src/export/mod.rs", export_rust).is_empty(), "canonical exportPrism Rust code must pass");
     assert!(
-        !scan("crates/format/src/prism/import.rs", "const K: &str = \"minPrismVersion\";\n").is_empty(),
-        "minPrismVersion wire key must be restricted to prism/export.rs"
+        !scan("crates/format-archive/src/import.rs", "const K: &str = \"minPrismVersion\";\n").is_empty(),
+        "minPrismVersion wire key must be restricted to export/mod.rs"
     );
 
     let bad_export_rust = "\
@@ -261,27 +273,27 @@ fn prism_module_split_export_prism_allowlists_and_wxs_scanner() {
         pub const BAD_CMD: &str = \"bad.exportPrism\";\n\
         pub const BAD_PROSE: &str = \"Export to Prism format\";\n\
         pub fn export_prism_style() {}\n";
-    let bad_rust_hits = scan("crates/format/src/prism/export.rs", bad_export_rust);
+    let bad_rust_hits = scan("crates/format-archive/src/export.rs", bad_export_rust);
     assert_eq!(bad_rust_hits.len(), 4, "non-canonical prism tokens in prism/export.rs must fail: {bad_rust_hits:?}");
     assert!(!scan("crates/render/src/lib.rs", "pub fn export_prism() {}\n").is_empty(), "export_prism outside allowed crates must fail");
     assert!(!scan("docs/index.html", "<!doctype html><html><body><p>Coming from GraphPad Prism? Coming from GraphPad Prism?</p><script>Coming from GraphPad Prism</script></body></html>\n").is_empty());
     assert!(!scan("docs/index.html", "<!doctype html><html><body><p>artcraft</p></body></html>\n").is_empty());
 
     let tsv = "key\ten\tde\ncmd.project.exportPrism\tExport .prism file\t.prism-Datei exportieren\ncmd.bad\tExport Prism file\tPrism Datei\n";
-    let tsv_hits = scan("crates/ui-egui/locales/catalog.tsv", tsv);
-    assert_eq!(tsv_hits, vec![hit("crates/ui-egui/locales/catalog.tsv", 3, "prism")]);
+    let tsv_hits = scan("crates/i18n/locales/catalog.tsv", tsv);
+    assert_eq!(tsv_hits, vec![hit("crates/i18n/locales/catalog.tsv", 3, "prism")]);
 
     assert!(
-        scan("docs/commands.md", "### `project.exportPrism`\nImplemented in `crates/format/src/prism/export.rs` via `export_prism_bytes`.\n")
+        scan("docs/commands.md", "### `project.exportPrism`\nImplemented in `crates/format-archive/src/export.rs` via `export_prism_bytes`.\n")
             .is_empty()
     );
     assert!(
-        !scan("docs/commands.md", "Implemented in `crates/format/src/prism/prism_style.rs`.\n").is_empty(),
-        "markdown must still reject contaminated leaf inside crates/format/src/prism/"
+        !scan("docs/commands.md", "Implemented in `crates/format-archive/src/prism_style.rs`.\n").is_empty(),
+        "markdown must still reject contaminated leaf inside crates/format-archive/src/"
     );
-    let ok_html = "<!doctype html><html><body><p><a href=\"#cmd-project-exportprism\">project.exportPrism</a> <a href=\"#mcp-tool-project_export_prism\">project_export_prism</a> in <a href=\"https://github.com/HauserGroup/curvebook/blob/main/crates/format/src/prism/export.rs\">export</a> via <code>export_prism_bytes</code>.</p></body></html>\n";
+    let ok_html = "<!doctype html><html><body><p><a href=\"#cmd-project-exportprism\">project.exportPrism</a> <a href=\"#mcp-tool-project_export_prism\">project_export_prism</a> in <a href=\"https://github.com/HauserGroup/curvebook/blob/main/crates/format-archive/src/export.rs\">export</a> via <code>export_prism_bytes</code>.</p></body></html>\n";
     assert!(scan("docs-site/commands.html", ok_html).is_empty());
-    assert!(!scan("docs-site/commands.html", "<p>Export Prism file from crates/format/src/prism/prism_style.rs</p>\n").is_empty());
+    assert!(!scan("docs-site/commands.html", "<p>Export Prism file from crates/format-archive/src/prism_style.rs</p>\n").is_empty());
 
     let mcp_ok_list: serde_json::Value = serde_json::json!({
         "result": {
@@ -519,43 +531,59 @@ fn gif_and_jpeg_walkers_fail_closed_and_scan_past_sos_and_trailer() {
     }
 }
 
+fn build_test_ico(payload: &[u8]) -> Vec<u8> {
+    let mut ico = vec![0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0, 32, 0];
+    ico.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
+    ico.extend_from_slice(&22u32.to_le_bytes());
+    ico.extend_from_slice(payload);
+    ico
+}
+
+fn build_test_icns(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+    let body: Vec<u8> = chunks.iter().flat_map(|(cc, b)| icns_chunk(cc, b)).collect();
+    [b"icns".as_slice(), &u32::try_from(8 + body.len()).unwrap().to_be_bytes(), &body].concat()
+}
+
+fn build_test_jpeg_com(com: &[u8]) -> Vec<u8> {
+    [&[0xFF, 0xD8, 0xFF, 0xFE][..], &u16::try_from(2 + com.len()).unwrap().to_be_bytes(), com, &[0xFF, 0xD9]].concat()
+}
+
+fn build_test_avif_meta(iinf_payload: Option<&[u8]>, iloc_body: &[u8], idat_payload: Option<&[u8]>) -> Vec<u8> {
+    let ftyp = isobmff_box(b"ftyp", b"avif\x00\x00\x00\x00avif");
+    let mut meta_inner = vec![0, 0, 0, 0];
+    if let Some(infe_body) = iinf_payload {
+        let infe = isobmff_box(b"infe", infe_body);
+        meta_inner.extend_from_slice(&isobmff_box(b"iinf", &[vec![0, 0, 0, 0, 0, 1], infe].concat()));
+    }
+    meta_inner.extend_from_slice(&isobmff_box(b"iloc", iloc_body));
+    if let Some(idat) = idat_payload {
+        meta_inner.extend_from_slice(&isobmff_box(b"idat", idat));
+    }
+    [ftyp, isobmff_box(b"meta", &meta_inner)].concat()
+}
+
 #[test]
 fn t2e1_raster_icon_and_data_uri_metadata_scanners() {
     // 1. PNG tEXt / zTXt / iTXt negative + near-miss + fail-closed corrupt zTXt.
     let ok_png = build_test_png_with_chunk(b"tEXt", b"Software\x00CurveBook\x00sample.prism");
-    assert!(super::check_png_metadata_checked("ok.png", &ok_png).unwrap().is_empty());
-    let strict_png_phrase = build_test_png_with_chunk(b"tEXt", b"Software\x00optical prism");
-    assert!(super::check_png_metadata_checked("strict.png", &strict_png_phrase).unwrap().iter().any(|h| h.brand == "prism"));
     let bad_png_text = build_test_png_with_chunk(b"tEXt", b"Software\x00GraphPad");
-    assert!(super::check_png_metadata_checked("t.png", &bad_png_text).unwrap().iter().any(|h| h.brand == "graphpad"));
-
-    let mut ztxt = b"Comment\x00\x00".to_vec();
-    ztxt.extend_from_slice(&zlib_compress_test(b"OriginPro"));
-    assert!(super::check_png_metadata_checked("z.png", &build_test_png_with_chunk(b"zTXt", &ztxt)).unwrap().iter().any(|h| h.brand == "originpro"));
-
-    let mut itxt = b"XML:com.adobe.xmp\x00\x01\x00en\x00title\x00".to_vec();
-    itxt.extend_from_slice(&zlib_compress_test(b"Minitab"));
-    assert!(super::check_png_metadata_checked("i.png", &build_test_png_with_chunk(b"iTXt", &itxt)).unwrap().iter().any(|h| h.brand == "minitab"));
+    let ztxt = [b"Comment\x00\x00".as_slice(), &zlib_compress_test(b"OriginPro")].concat();
+    let itxt = [b"XML:com.adobe.xmp\x00\x01\x00en\x00title\x00".as_slice(), &zlib_compress_test(b"Minitab")].concat();
+    assert!(super::check_png_metadata_checked("ok.png", &ok_png).unwrap().is_empty());
+    for (name, bytes, brand) in [
+        ("strict.png", build_test_png_with_chunk(b"tEXt", b"Software\x00optical prism"), "prism"),
+        ("t.png", bad_png_text.clone(), "graphpad"),
+        ("z.png", build_test_png_with_chunk(b"zTXt", &ztxt), "originpro"),
+        ("i.png", build_test_png_with_chunk(b"iTXt", &itxt), "minitab"),
+    ] {
+        assert!(super::check_png_metadata_checked(name, &bytes).unwrap().iter().any(|h| h.brand == brand), "{name}");
+    }
     assert!(super::check_png_metadata_checked("corrupt.png", &build_test_png_with_chunk(b"zTXt", b"k\x00\x00\x78\x9cBAD")).is_err());
 
     // 2. ICO/ICNS embedded PNG + ICNS `info`/`name` + fail-closed corrupt ICO.
-    let mut ico = vec![0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0, 32, 0];
-    ico.extend_from_slice(&u32::try_from(bad_png_text.len()).unwrap().to_le_bytes());
-    ico.extend_from_slice(&22u32.to_le_bytes());
-    ico.extend_from_slice(&bad_png_text);
-    assert!(super::check_icon_container_metadata_checked("bad.ico", &ico).unwrap().iter().any(|h| h.brand == "graphpad"));
-    assert!(
-        super::check_icon_container_metadata_checked("ok.ico", &[0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0, 32, 0, 4, 0, 0, 0, 22, 0, 0, 0, 1, 2, 3, 4])
-            .unwrap()
-            .is_empty()
-    );
-
-    let mut icns_chunk_bytes = Vec::new();
-    icns_chunk_bytes.extend_from_slice(&icns_chunk(b"info", b"OriginPro"));
-    icns_chunk_bytes.extend_from_slice(&icns_chunk(b"ic08", &ok_png));
-    let mut icns = b"icns".to_vec();
-    icns.extend_from_slice(&u32::try_from(8 + icns_chunk_bytes.len()).unwrap().to_be_bytes());
-    icns.extend_from_slice(&icns_chunk_bytes);
+    assert!(super::check_icon_container_metadata_checked("bad.ico", &build_test_ico(&bad_png_text)).unwrap().iter().any(|h| h.brand == "graphpad"));
+    assert!(super::check_icon_container_metadata_checked("ok.ico", &build_test_ico(&[1, 2, 3, 4])).unwrap().is_empty());
+    let icns = build_test_icns(&[(b"info", b"OriginPro"), (b"ic08", &ok_png)]);
     assert!(super::check_icon_container_metadata_checked("bad.icns", &icns).unwrap().iter().any(|h| h.brand == "originpro"));
 
     // 3. GIF Comment / Application Extension.
@@ -565,48 +593,39 @@ fn t2e1_raster_icon_and_data_uri_metadata_scanners() {
     assert!(super::check_gif_metadata_checked("ok.gif", &gif).unwrap().is_empty());
 
     // 4. JPEG COM / APP1, TIFF IFD, WebP EXIF/XMP, and AVIF ISOBMFF `meta`/`iinf`/`iloc`.
-    let com = b"JMP Plot";
-    let mut jpg = vec![0xFF, 0xD8, 0xFF, 0xFE];
-    jpg.extend_from_slice(&u16::try_from(2 + com.len()).unwrap().to_be_bytes());
-    jpg.extend_from_slice(com);
-    jpg.extend_from_slice(&[0xFF, 0xD9]);
-    assert!(super::check_raster_metadata_checked("bad.jpg", "jpg", &jpg).unwrap().iter().any(|h| h.brand == "jmp"));
+    let jpg = build_test_jpeg_com(b"JMP Plot");
     assert!(super::check_raster_metadata_checked("trunc.jpg", "jpg", &[0xFF, 0xD8, 0xFF, 0xE1, 0x00]).is_err());
 
     let tiff_str = b"GraphPad\x00";
-    let mut tiff = Vec::new();
-    tiff.extend_from_slice(b"II\x2A\x00");
-    tiff.extend_from_slice(&8u32.to_le_bytes());
-    tiff.extend_from_slice(&1u16.to_le_bytes());
-    tiff.extend_from_slice(&305u16.to_le_bytes()); // Software
-    tiff.extend_from_slice(&2u16.to_le_bytes()); // ASCII
-    tiff.extend_from_slice(&u32::try_from(tiff_str.len()).unwrap().to_le_bytes());
-    tiff.extend_from_slice(&26u32.to_le_bytes());
-    tiff.extend_from_slice(&0u32.to_le_bytes());
-    tiff.extend_from_slice(tiff_str);
-    assert!(super::check_raster_metadata_checked("bad.tif", "tif", &tiff).unwrap().iter().any(|h| h.brand == "graphpad"));
+    let tiff = [
+        b"II\x2A\x00".as_slice(),
+        &8u32.to_le_bytes(),
+        &1u16.to_le_bytes(),
+        &305u16.to_le_bytes(), // Software
+        &2u16.to_le_bytes(),   // ASCII
+        &u32::try_from(tiff_str.len()).unwrap().to_le_bytes(),
+        &26u32.to_le_bytes(),
+        &0u32.to_le_bytes(),
+        tiff_str,
+    ]
+    .concat();
 
     let xmp = b"<?xpacket?><x:xmpmeta>OriginPro</x:xmpmeta>";
-    let mut webp = b"RIFF".to_vec();
     let xmp_chunk = [b"XMP ".as_slice(), &u32::try_from(xmp.len()).unwrap().to_le_bytes(), xmp, &[0; 1][..xmp.len() & 1]].concat();
-    webp.extend_from_slice(&u32::try_from(4 + xmp_chunk.len()).unwrap().to_le_bytes());
-    webp.extend_from_slice(b"WEBP");
-    webp.extend_from_slice(&xmp_chunk);
-    assert!(super::check_raster_metadata_checked("bad.webp", "webp", &webp).unwrap().iter().any(|h| h.brand == "originpro"));
+    let webp = [b"RIFF".as_slice(), &u32::try_from(4 + xmp_chunk.len()).unwrap().to_le_bytes(), b"WEBP", &xmp_chunk].concat();
 
-    let ftyp = isobmff_box(b"ftyp", b"avif\x00\x00\x00\x00avif");
-    let infe = isobmff_box(b"infe", b"\x02\x00\x00\x00\x00\x01\x00\x00mimeapplication/rdf+xml\x00");
-    let mut iinf_body = vec![0, 0, 0, 0, 0, 1];
-    iinf_body.extend_from_slice(&infe);
-    let iinf = isobmff_box(b"iinf", &iinf_body);
     let avif_xmp = b"<x:xmpmeta>Minitab</x:xmpmeta>";
-    let idat_header_and_body = isobmff_box(b"idat", avif_xmp);
-    let mut iloc_body = vec![0, 0, 0, 0, 0x44, 0x00, 0, 1, 0, 1, 0, 0, 0, 1];
-    iloc_body.extend_from_slice(&0u32.to_be_bytes());
-    iloc_body.extend_from_slice(&u32::try_from(avif_xmp.len()).unwrap().to_be_bytes());
-    let iloc = isobmff_box(b"iloc", &iloc_body);
-    let avif = [ftyp, isobmff_box(b"meta", &[vec![0, 0, 0, 0], iinf, iloc, idat_header_and_body].concat())].concat();
-    assert!(super::check_raster_metadata_checked("bad.avif", "avif", &avif).unwrap().iter().any(|h| h.brand == "minitab"));
+    let iloc_body =
+        [&[0, 0, 0, 0, 0x44, 0x00, 0, 1, 0, 1, 0, 0, 0, 1][..], &0u32.to_be_bytes(), &u32::try_from(avif_xmp.len()).unwrap().to_be_bytes()].concat();
+    let avif = build_test_avif_meta(Some(b"\x02\x00\x00\x00\x00\x01\x00\x00mimeapplication/rdf+xml\x00"), &iloc_body, Some(avif_xmp));
+    for (path, ext, bytes, brand) in [
+        ("bad.jpg", "jpg", jpg.as_slice(), "jmp"),
+        ("bad.tif", "tif", tiff.as_slice(), "graphpad"),
+        ("bad.webp", "webp", webp.as_slice(), "originpro"),
+        ("bad.avif", "avif", avif.as_slice(), "minitab"),
+    ] {
+        assert!(super::check_raster_metadata_checked(path, ext, bytes).unwrap().iter().any(|h| h.brand == brand), "{path}");
+    }
 
     // 5. Polyglot / renamed image binary detected by magic in dist scan.
     let mut dist_poly = Vec::new();
@@ -620,12 +639,19 @@ fn t2e1_raster_icon_and_data_uri_metadata_scanners() {
     assert!(check_html_metadata("page.html", &format!(r#"<img src="data:image/png;base64,{dirty_png_b64}">"#)).iter().any(|h| h.brand == "graphpad"));
     assert!(!check_html_metadata("page.html", r#"<img src="data:image/png;base64,!!!not-b64!!!">"#).is_empty());
 
-    let svg_b64_dirty = "<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"data&#58;image/svg+xml;base64,PHN2Zz48dGl0bGU+T3JpZ2luUHJvPC90aXRsZT48L3N2Zz4=\"/></svg>";
-    assert!(super::check_svg_metadata_checked("e.svg", svg_b64_dirty).unwrap().iter().any(|h| h.brand == "originpro"));
-    let svg_escaped_xml = "<svg><image href=\"data:image/svg+xml,&lt;svg&gt;&lt;title&gt;OriginPro&lt;/title&gt;&lt;/svg&gt;\"/></svg>";
-    assert!(super::check_svg_metadata_checked("esc.svg", svg_escaped_xml).unwrap().iter().any(|h| h.brand == "originpro"));
-    let svg_style_css = "<svg><!-- it's --><style>/* it's */ .a { background: url('data&#58;image/svg+xml;base64,PHN2Zz48dGl0bGU+T3JpZ2luUHJvPC90aXRsZT48L3N2Zz4='); }</style></svg>";
-    assert!(super::check_svg_metadata_checked("css.svg", svg_style_css).unwrap().iter().any(|h| h.brand == "originpro"));
+    for (name, svg) in [
+        (
+            "e.svg",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"data&#58;image/svg+xml;base64,PHN2Zz48dGl0bGU+T3JpZ2luUHJvPC90aXRsZT48L3N2Zz4=\"/></svg>",
+        ),
+        ("esc.svg", "<svg><image href=\"data:image/svg+xml,&lt;svg&gt;&lt;title&gt;OriginPro&lt;/title&gt;&lt;/svg&gt;\"/></svg>"),
+        (
+            "css.svg",
+            "<svg><!-- it's --><style>/* it's */ .a { background: url('data&#58;image/svg+xml;base64,PHN2Zz48dGl0bGU+T3JpZ2luUHJvPC90aXRsZT48L3N2Zz4='); }</style></svg>",
+        ),
+    ] {
+        assert!(super::check_svg_metadata_checked(name, svg).unwrap().iter().any(|h| h.brand == "originpro"), "{name}");
+    }
     assert!(super::check_svg_metadata_checked("bad.svg", "<svg><image href=\"data:image/png;base64,!!!\"/></svg>").is_err());
 
     // 7. MCP inline PNG base64 response.
@@ -640,11 +666,11 @@ fn md_allows_crates_format_src_prism_path_and_rejects_bare_prism() {
     let mut ok_hits = Vec::new();
     super::scan_file_checked(
         "docs/audit/2026-12-03-ledger.md",
-        "See [importer](https://github.com/HauserGroup/curvebook/blob/main/crates/format/src/prism/import.rs#L1).\n",
+        "See [importer](https://github.com/HauserGroup/curvebook/blob/main/crates/format-archive/src/import.rs#L1).\n",
         &mut ok_hits,
     )
     .unwrap();
-    assert!(ok_hits.is_empty(), "expected repo path crates/format/src/prism/ to be allowed, got {ok_hits:?}");
+    assert!(ok_hits.is_empty(), "expected repo path crates/format-archive/src/ to be allowed, got {ok_hits:?}");
 
     let mut bad_hits = Vec::new();
     super::scan_file_checked("docs/audit/2026-12-03-ledger.md", "Do not mention bare prism here.\n", &mut bad_hits).unwrap();
@@ -692,5 +718,301 @@ fn hardcoded_allowlist_paths_exist_in_repo() {
     }
     for rel in [INTEROP_CORPUS_ALLOWLIST_FILE, PZFX_EXPORT_ALLOWLIST_FILE, HOMEPAGE_HTML_PATH, COMPARISON_HTML_PATH, PRISM_EXPORT_ALLOWLIST_FILE] {
         assert!(repo_root.join(rel).is_file(), "hardcoded brands allowlist path missing on disk: {rel}");
+    }
+}
+
+fn gzip_compress_test(data: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    enc.write_all(data).unwrap();
+    enc.finish().unwrap()
+}
+
+#[test]
+fn binary_isobmff_8byte_iloc_nested_boxes_and_doc_dispatch() {
+    let (minitab_a, minitab_b) = ("Mini", "tab");
+    let origin = ["Origin", "Pro"].concat();
+    let gp = ["Graph", "Pad"].concat();
+    let systat = ["Sys", "tat"].concat();
+
+    // 1. AVIF `iloc` with 8-byte and 4-byte base_offset/extent_offset/extent_length across two extents.
+    let ftyp = isobmff_box(b"ftyp", b"avif\x00\x00\x00\x00avif");
+    let infe = b"\x02\x00\x00\x00\x00\x01\x00\x00mimeapplication/rdf+xml\x00";
+    let idat_payload = format!("XX{minitab_a}YY{minitab_b}");
+    let iloc8 = [
+        &[1, 0, 0, 0, 0x88, 0x80, 0, 1, 0, 1, 0, 1, 0, 0][..],
+        &1u64.to_be_bytes(),
+        &2u16.to_be_bytes(),
+        &1u64.to_be_bytes(),
+        &4u64.to_be_bytes(),
+        &7u64.to_be_bytes(),
+        &3u64.to_be_bytes(),
+    ]
+    .concat();
+    let avif8 = build_test_avif_meta(Some(infe), &iloc8, Some(idat_payload.as_bytes()));
+    let iloc4 = [
+        &[1, 0, 0, 0, 0x44, 0x40, 0, 1, 0, 1, 0, 1, 0, 0][..],
+        &1u32.to_be_bytes(),
+        &2u16.to_be_bytes(),
+        &1u32.to_be_bytes(),
+        &4u32.to_be_bytes(),
+        &7u32.to_be_bytes(),
+        &3u32.to_be_bytes(),
+    ]
+    .concat();
+    let avif4 = build_test_avif_meta(Some(infe), &iloc4, Some(idat_payload.as_bytes()));
+    for (name, bytes) in [("u64.avif", &avif8), ("u32.avif", &avif4)] {
+        let hits = super::check_raster_metadata_checked(name, "avif", bytes).unwrap();
+        assert!(hits.iter().any(|h| h.brand == "minitab"), "{name} iloc must reassemble extents: {hits:?}");
+    }
+
+    // Empty `iinf` with corrupt `iloc` must skip `scan_iloc_metadata_items`.
+    let empty_iinf_avif = build_test_avif_meta(None, b"\x00", None);
+    assert!(super::check_raster_metadata_checked("empty-iinf.avif", "avif", &empty_iinf_avif).unwrap().is_empty());
+
+    // 2. `scan_isobmff_boxes`: nested container boxes (`udta` -> `ilst` -> `iprp` -> `ipco`),
+    //    `box_idx = idx + 1`, and depth limit (`depth >= 4` stops recursion).
+    let data_box = isobmff_box(b"data", origin.as_bytes());
+    let dummy_box = isobmff_box(b"free", b"ok");
+    let nested_ok =
+        [ftyp.clone(), isobmff_box(b"udta", &isobmff_box(b"ilst", &isobmff_box(b"iprp", &[dummy_box, data_box.clone()].concat())))].concat();
+    let nested_hits = super::check_raster_metadata_checked("nested.avif", "avif", &nested_ok).unwrap();
+    assert!(nested_hits.iter().any(|h| h.brand == "originpro" && h.line == 2), "nested udta/ilst/iprp box_idx=2: {nested_hits:?}");
+
+    for (name, bytes) in [
+        ("deep.avif", [ftyp.clone(), isobmff_box(b"udta", &isobmff_box(b"ilst", &isobmff_box(b"iprp", &isobmff_box(b"ipco", &data_box))))].concat()),
+        (
+            "meta-deep.avif",
+            [ftyp, isobmff_box(b"meta", &[vec![0, 0, 0, 0], isobmff_box(b"udta", &isobmff_box(b"ilst", &isobmff_box(b"ipco", &data_box)))].concat())]
+                .concat(),
+        ),
+    ] {
+        assert!(super::check_raster_metadata_checked(name, "avif", &bytes).unwrap().is_empty(), "{name}");
+    }
+
+    // 3. `try_scan_doc_binary_metadata`: dispatch for every supported extension + fail-closed + guards.
+    let bad_png = build_test_png_with_chunk(b"tEXt", format!("Software\x00{gp}").as_bytes());
+    let bad_ico = build_test_ico(&bad_png);
+    let bad_icns = build_test_icns(&[(b"info", origin.as_bytes())]);
+    let bad_gif = [b"GIF89a\x01\x00\x01\x00\x00\x00\x00\x21\xFE\x06".as_slice(), systat.as_bytes(), b"\x00\x3B"].concat();
+    let bad_jpg = build_test_jpeg_com(["JM", "P Plot"].concat().as_bytes());
+    let bad_pdf = format!("%PDF-1.4\n<< /Creator ({gp}) >>\n").into_bytes();
+    let bad_svgz = gzip_compress_test(format!("<svg><title>{origin}</title></svg>").as_bytes());
+
+    for (path, ext, bytes, expected_brand) in [
+        ("a.png", "png", bad_png.as_slice(), "graphpad"),
+        ("a.ico", "ico", bad_ico.as_slice(), "graphpad"),
+        ("a.icns", "icns", bad_icns.as_slice(), "originpro"),
+        ("a.gif", "gif", bad_gif.as_slice(), "systat"),
+        ("a.jpg", "jpg", bad_jpg.as_slice(), "jmp"),
+        ("a.avif", "avif", avif8.as_slice(), "minitab"),
+        ("a.pdf", "pdf", bad_pdf.as_slice(), "graphpad"),
+        ("a.svgz", "svgz", bad_svgz.as_slice(), "originpro"),
+    ] {
+        let mut hits = Vec::new();
+        let handled = try_scan_doc_binary_metadata(path, ext, bytes, true, &mut hits).unwrap();
+        assert!(handled, "{path} must be handled");
+        assert!(hits.iter().any(|h| h.brand == expected_brand), "{path} expected {expected_brand}, got {hits:?}");
+    }
+
+    // Corrupt known-ext payload with no matching magic must still match line 618 and fail closed.
+    let mut hits = Vec::new();
+    assert!(try_scan_doc_binary_metadata("corrupt.ico", "ico", b"not-an-ico", true, &mut hits).is_err());
+
+    // Non-binary unknown ext returns Ok(false) (kills ds_store guard -> true and svgz && -> ||).
+    let mut hits = Vec::new();
+    assert!(!try_scan_doc_binary_metadata("plain.txt", "txt", b"hello world", true, &mut hits).unwrap());
+    assert!(!try_scan_doc_binary_metadata("plain.txt", "txt", &bad_svgz, true, &mut hits).unwrap());
+    assert!(!try_scan_doc_binary_metadata("plain.bmp", "bmp", b"BM\x00\x00", true, &mut hits).unwrap());
+    assert!(try_scan_doc_binary_metadata("poly.bmp", "bmp", &bad_svgz, true, &mut hits).unwrap());
+    assert!(hits.iter().any(|h| h.brand == "originpro"));
+}
+
+#[test]
+fn manifest_json_visits_arrays_objects_and_indices() {
+    let origin = ["Origin", "Pro"].concat();
+    let gp = ["Graph", "Pad"].concat();
+    let minitab = ["Mini", "tab"].concat();
+
+    // Array element at index 1 must be scanned with 1-based line = 2.
+    let arr_json = format!(r#"{{"items":["clean","{origin}"]}}"#);
+    assert_eq!(check_manifest_metadata("m.json", &arr_json), vec![hit("m.json", 2, "originpro")]);
+
+    // Object keys and values at indices 1 and 2 must use 1-based lines 2 and 3.
+    let obj_json = format!(r#"{{"a_ok":"clean","b_{gp}":"clean","c_ok":"{minitab}"}}"#);
+    assert_eq!(check_manifest_metadata("m.json", &obj_json), vec![hit("m.json", 2, "graphpad"), hit("m.json", 3, "minitab")]);
+}
+
+#[test]
+fn is_import_export_prism_literal_allowlist_and_rejection_guards() {
+    let p = ["pri", "sm"].concat();
+    let p_cap = ["Pri", "sm"].concat();
+    let src_path = "crates/format/src/util.rs";
+
+    // Allowed bare lowercase format-id contexts.
+    for (path, code) in [
+        (src_path, format!("let _ = match x {{ Some(\"{p}\") => 1, _ => 0 }};\n")),
+        (src_path, format!("let _ = match x {{ \"other\" | \"{p}\" => 1, _ => 0 }};\n")),
+        (src_path, format!("let _ = match x {{ \"{p}\" | \"other\" => 1, _ => 0 }};\n")),
+        (src_path, format!("let _ = matches!(e, \"other\" | \"{p}\");\n")),
+        (src_path, format!("let _ = (\"pzfx\" | \"{p}\");\n")),
+        (src_path, format!("let _ = (\"{p}\" | \"pzfx\");\n")),
+        (src_path, format!("let _ = ext == \"{p}\";\n")),
+        (src_path, format!("let _ = ext != \"{p}\";\n")),
+        (src_path, format!("let _ = obj[\"format\"] == \"{p}\";\n")),
+        (src_path, format!("let _ = obj[\"id\"] == \"{p}\";\n")),
+        (src_path, format!("let _ = [\"pzfx\", \"{p}\"];\n")),
+        (src_path, format!("let _ = [\"{p}\", \"pzfx\"];\n")),
+        (src_path, format!("let extensions = [\"{p}\"];\n")),
+        (src_path, format!("let _ = importer_by_format(\"{p}\");\n")),
+        (src_path, format!("let _ = v[\"format\"].eq(Some(\"{p}\"));\n")),
+        (src_path, format!("let _ = v[\"format\"] && y == \"{p}\";\n")),
+        ("crates/format/src/registry.rs", format!("const _: &str = \"FormatDescriptor\";\nconst X: S = S {{ id: \"{p}\" }};\n")),
+        ("tests/format_check.rs", format!("assert_eq!(x.id, \"{p}\");\n")),
+        ("crates/format/tests/check.rs", format!("assert_eq!(x.id, \"{p}\");\n")),
+        ("tests/format_check.rs", format!("let _ = unique_temp_path(\"{p}\");\n")),
+        ("tests/format_check.rs", format!("let _ = TempDir::new(\"{p}\");\n")),
+        ("tests/format_check.rs", format!("let _ = helper(\"{p}\", \"a.{p}\");\n")),
+        ("tests/format_check.rs", format!("assert_eq!(v[\"format\"], \"{p}\");\n")),
+    ] {
+        let hits = scan(path, &code);
+        assert!(hits.is_empty(), "expected allowed prism literal in {path} `{code}`, got {hits:?}");
+    }
+
+    // Disallowed contexts: each flips a single guard condition.
+    for (path, code) in [
+        (src_path, format!("let _ = importer_by_format(\"{p_cap}\");\n")),
+        (src_path, format!("let _ = ([\"pzfx\"], \"{p}\", [\"csv\"]);\n")),
+        (src_path, format!("let _ = ([\"pzfx\"], \"{p}\"]);\n")),
+        (src_path, format!("let _ = [\"{p}\", [\"csv\"]];\n")),
+        (src_path, format!("let _ = [\"other\", \"{p}\"];\n")),
+        (src_path, format!("let _ = importer_by_format(label(\"{p}\"));\n")),
+        (src_path, format!("let _ = importer_by_format_label: \"{p}\";\n")),
+        (src_path, format!("let _ = Some(\"{p}\");\n")),
+        (src_path, format!("let _ = match x {{ Foo(\"{p}\") => 1, _ => 0 }};\n")),
+        (src_path, format!("let _ = \"a\" | \"{p}\";\n")),
+        (src_path, format!("let _ = match x {{ \"{p}\" => 1, _ => 0 }};\n")),
+        (src_path, format!("let _ = brand == \"{p}\";\n")),
+        (src_path, format!("let _ = ext + \"{p}\";\n")),
+        (src_path, format!("let _ = v[\"format\"].eq(\"{p}\");\n")),
+        ("crates/format/src/other.rs", format!("const _: &str = \"FormatDescriptor\";\nconst X: S = S {{ id: \"{p}\" }};\n")),
+        ("crates/format/src/registry.rs", format!("const _: &str = \"FormatDescriptor\";\nconst X: S = S {{ name: \"{p}\" }};\n")),
+        ("crates/format/src/registry.rs", format!("const X: S = S {{ id: \"{p}\" }};\n")),
+        (src_path, format!("assert_eq!(x.id, \"{p}\");\n")),
+        ("tests/format_check.rs", format!("let _ = \"{p}\";\n")),
+        ("tests/format_check.rs", format!("let _ = helper(\"{p}\");\n")),
+        ("tests/format_check.rs", format!("let _ = \"{p}\" + \"a.{p}\";\n")),
+        ("tests/format_check.rs", format!("assert_eq!(v, \"{p}\");\n")),
+        ("tests/format_check.rs", format!("let _ = v[\"format\"].push(\"{p}\");\n")),
+    ] {
+        let hits = scan(path, &code);
+        assert!(hits.iter().any(|h| h.brand == "prism"), "expected rejection in {path} `{code}`, got {hits:?}");
+    }
+}
+
+#[test]
+fn mcp_leaf_string_guards_allow_canonical_and_reject_spoofed_contexts() {
+    let p = ["pri", "sm"].concat();
+    let origin = ["Origin", "Pro"].concat();
+    let import_tool = format!("table_import_{p}");
+    let export_tool = format!("project_export_{p}");
+    let import_cmd = format!("table.import{}", ["Pri", "sm"].concat());
+    let export_cmd = format!("project.export{}", ["Pri", "sm"].concat());
+
+    let run_leaf = |method: &str, called_tool: Option<&str>, entry_tool: Option<&str>, ptr: &str, val: &serde_json::Value| {
+        let mut hits = Vec::new();
+        super::scan_mcp_json_value(McpScanCtx { source: "mcp", method, called_tool, entry_tool }, ptr, val, &mut hits);
+        hits
+    };
+
+    // 1. Nested JSON and SVG inside `/text` for `tools/call` and `resources/read`.
+    let nested_cmd_json = serde_json::json!(format!(r#"{{"command_id":"{import_cmd}"}}"#));
+    assert!(run_leaf("tools/call", Some("command_list"), None, "/result/content/0/text", &nested_cmd_json).is_empty());
+    assert!(!run_leaf("tools/call", Some("command_list"), None, "/result/content/0/other", &nested_cmd_json).is_empty());
+
+    let json_string_scalar = serde_json::json!(format!(r#""{origin}""#));
+    let scalar_hits = run_leaf("tools/call", Some("command_list"), None, "/result/content/0/text", &json_string_scalar);
+    assert_eq!(scalar_hits, vec![hit("mcp:/result/content/0/text", 1, "originpro")]);
+
+    let optical_svg = serde_json::json!(format!("<svg><title>optical {p}</title></svg>"));
+    assert!(run_leaf("tools/call", Some("export"), None, "/result/content/0/text", &optical_svg).is_empty());
+    assert!(!run_leaf("tools/list", Some("export"), None, "/result/text", &optical_svg).is_empty());
+    assert!(!run_leaf("tools/call", Some("other"), None, "/result/content/0/text", &optical_svg).is_empty());
+    assert!(!run_leaf("tools/call", Some("export"), None, "/result/content/0/other", &optical_svg).is_empty());
+    assert!(!run_leaf("tools/call", Some("export"), None, "/result/content/0/text", &serde_json::json!(format!("plain optical {p}"))).is_empty());
+
+    // 2. Tool name allowlist (`table_import_prism` | `project_export_prism`) & `top_field` validation.
+    let imp_val = serde_json::json!(import_tool);
+    let exp_val = serde_json::json!(export_tool);
+    assert!(run_leaf("tools/list", None, Some(&import_tool), "/result/tools/0/name", &imp_val).is_empty());
+    assert!(run_leaf("tools/call", Some("list_toolsets"), None, "/result/0/name", &imp_val).is_empty());
+    assert!(run_leaf("tools/call", Some("command_list"), None, "/result/0/mcp_tool", &exp_val).is_empty());
+
+    for (method, called, entry, ptr, val) in [
+        ("tools/list", None, Some(import_tool.as_str()), "/result/tools//name", &imp_val),
+        ("tools/list", None, Some(import_tool.as_str()), "/result/tools/abc/name", &imp_val),
+        ("tools/list", None, Some(import_tool.as_str()), "/result/tools/0/title", &imp_val),
+        ("tools/list", None, Some("other"), "/result/tools/0/name", &imp_val),
+        ("resources/read", None, Some(import_tool.as_str()), "/result/tools/0/name", &imp_val),
+        ("tools/list", None, Some("other"), "/result/tools/0/name", &serde_json::json!(p)),
+        ("tools/call", Some("export"), None, "/result/0/name", &imp_val),
+        ("tools/call", Some("list_toolsets"), None, "/result/0/other", &imp_val),
+        ("resources/read", Some("list_toolsets"), None, "/result/0/name", &imp_val),
+    ] {
+        let hits = run_leaf(method, called, entry, ptr, val);
+        assert!(hits.iter().any(|h| h.brand == "prism"), "expected rejection for {method} {ptr}: {hits:?}");
+    }
+
+    // 3. `AllowExactBarePrism` format enum allowlist.
+    let bare_p = serde_json::json!(p);
+    let enum_ptr = "/result/tools/0/inputSchema/properties/format/enum/0";
+    assert!(run_leaf("tools/list", None, Some("open_file"), enum_ptr, &bare_p).is_empty());
+    for (method, entry, ptr, val) in [
+        ("tools/call", Some("open_file"), enum_ptr, &bare_p),
+        ("tools/list", Some("other"), enum_ptr, &bare_p),
+        ("tools/list", Some("open_file"), "/result/tools/0/description", &bare_p),
+        ("tools/list", Some("open_file"), enum_ptr, &serde_json::json!(format!("my {p}"))),
+    ] {
+        let hits = run_leaf(method, None, entry, ptr, val);
+        assert!(hits.iter().any(|h| h.brand == "prism"), "expected enum rejection for {method} {ptr}: {hits:?}");
+    }
+
+    // 4. `UiTextRun { cmd_id: true }` for tool descriptions and command/widget IDs.
+    let imp_cmd_val = serde_json::json!(import_cmd);
+    let prefixed_imp = serde_json::json!(format!("cmd.{import_cmd}"));
+    let prefixed_exp = serde_json::json!(format!("btn.{export_cmd}"));
+    assert!(run_leaf("tools/list", None, Some(&import_tool), "/result/tools/0/description", &imp_cmd_val).is_empty());
+    assert!(run_leaf("tools/call", Some("list_toolsets"), None, "/result/0/command_id", &imp_cmd_val).is_empty());
+    assert!(run_leaf("tools/call", Some("command_list"), None, "/result/0/id", &prefixed_imp).is_empty());
+    assert!(run_leaf("tools/call", Some("ui_inspect"), None, "/result/0/widget_id", &prefixed_exp).is_empty());
+
+    let bad_cmd = serde_json::json!(format!("x.import{}", ["Pri", "sm"].concat()));
+    for (method, called, entry, ptr, val) in [
+        ("resources/read", None, Some(import_tool.as_str()), "/result/tools/0/description", &imp_cmd_val),
+        ("tools/list", None, Some("open_file"), "/result/tools/0/description", &imp_cmd_val),
+        ("tools/list", None, Some(import_tool.as_str()), "/result/tools/0/title", &imp_cmd_val),
+        ("resources/read", Some("command_list"), None, "/result/0/command_id", &imp_cmd_val),
+        ("tools/call", Some("export"), None, "/result/0/command_id", &imp_cmd_val),
+        ("tools/call", Some("command_list"), None, "/result/0/other", &imp_cmd_val),
+        ("tools/call", Some("command_list"), None, "/result/0/command_id", &bad_cmd),
+    ] {
+        let hits = run_leaf(method, called, entry, ptr, val);
+        assert!(hits.iter().any(|h| h.brand == "prism"), "expected cmd_id rejection for {method} {ptr}: {hits:?}");
+    }
+}
+
+#[test]
+fn check_tiff_metadata_fails_closed_on_bigtiff_truncated_and_oversized_ifd() {
+    let over_entries = [b"II\x2A\x00".as_slice(), &8u32.to_le_bytes(), &257u16.to_le_bytes()].concat();
+    let trunc_ifd = [b"II\x2A\x00".as_slice(), &8u32.to_le_bytes(), &1u16.to_le_bytes(), &[0u8; 4]].concat();
+    for (name, bytes, needle) in [
+        ("big.tif", &b"II\x2B\x00\x08\x00\x00\x00\x10\x00\x00\x00\x00\x00\x00\x00"[..], "BigTIFF"),
+        ("short.tif", &b"II\x2A\x00\x08\x00"[..], "truncated TIFF header"),
+        ("many.tif", &over_entries, "exceeds cap 256"),
+        ("trunc_ifd.tif", &trunc_ifd, "truncated TIFF IFD"),
+    ] {
+        let mut hits = Vec::new();
+        let err = super::scan_brand_bytes_checked(name, bytes, false, &mut hits).unwrap_err();
+        assert!(err.contains(needle), "{name}: expected `{needle}` in `{err}`");
     }
 }

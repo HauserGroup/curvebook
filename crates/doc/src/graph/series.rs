@@ -1,6 +1,6 @@
 //! Series specifications, graphical data objects (GDOs), error bars, point overrides, and multivariate encodings.
 
-use curvebook_palette::{ColorRamp, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
+use curvebook_palette::{ColorRamp, ColormapKind, FillPattern, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
 
 use super::spec::SurvivalDisplayMetric;
 use crate::archetypes::{ColumnDesignHint, LevelOrderSpec, TableArchetype};
@@ -189,6 +189,27 @@ pub enum GraphicalDataObject {
         /// When `true`, renders a raincloud-style one-sided half-violin paired with individual points on the opposite half.
         half_violin_with_points: bool,
     },
+    /// Raincloud plot composing a half-violin density cloud, compact quartile box/median, and
+    /// deterministic non-overlapping raw replicate points (`F4.1`).
+    Raincloud {
+        /// Half-violin and compact box interior fill color.
+        fill_color: Rgba8,
+        /// Density contour, box, whisker, median, and point stroke color.
+        stroke_color: Rgba8,
+        /// Rule determining lower and upper whisker endpoints on the compact box.
+        #[serde(default)]
+        whiskers: WhiskerMethod,
+        /// When `true` (default), truncates kernel density tails strictly at observed `[min, max]`.
+        #[serde(default = "default_true")]
+        clip_to_observed_range: bool,
+        /// Raw replicate point placement rule (`DeterministicBeeswarm` or `AlignedColumn`).
+        #[serde(default)]
+        point_style: ReplicateOverlayStyle,
+        /// Optional marker shape, fill mode, size, and colours for raw replicate points; `None`
+        /// defaults to filled circles using the series `fill_color`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        marker: Option<MarkerStyle>,
+    },
     /// Min-to-max floating range bar spanning `[min(y), max(y)]` with optional summary line.
     FloatingBar {
         /// Optional central tendency line drawn inside the `[min, max]` bar; `None` omits the internal line.
@@ -279,6 +300,32 @@ pub enum ErrorBarDirection {
     LowerOnly,
 }
 
+/// Largest group size at which an error bar the app chose by itself is left out (`F4.1`).
+pub const SMALL_N_ERROR_BAR_LIMIT: usize = 3;
+
+/// What a 95% CI error bar does in a group of [`SMALL_N_ERROR_BAR_LIMIT`] or fewer values (`F4.1`).
+///
+/// Records who chose the interval, so that asking for the default interval is not mistaken for
+/// leaving it alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum SmallNErrorBars {
+    /// Specs that do not state a choice, which is every spec written before schema v16. An error bar
+    /// with all-default settings is left out, and a bar that loses it is drawn as points and a mean
+    /// line without its fill, as those versions drew it.
+    #[default]
+    BeforeSchema16,
+    /// The app chose the interval: leave it out and keep everything else, a bar's fill included.
+    Omit,
+    /// The user chose the interval: always draw it.
+    Show,
+}
+
+impl SmallNErrorBars {
+    const fn is_before_schema_16(&self) -> bool {
+        matches!(self, Self::BeforeSchema16)
+    }
+}
+
 /// Vertical or horizontal error-bar styling (supporting solid, dashed, and dotted strokes).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ErrorBarSpec {
@@ -286,25 +333,48 @@ pub struct ErrorBarSpec {
     pub metric: ErrorBarMetric,
     /// Upper, lower, or two-sided whisker visibility.
     pub direction: ErrorBarDirection,
-    /// Solid, dashed, or dotted whisker stem pattern.
-    pub dash_style: LineDashStyle,
-    /// Whisker stem and cap stroke width in typographic points (`>= 0.0`, finite).
-    pub stroke_width_pt: f64,
-    /// End-cap crossbar length in typographic points (`0.0` draws capless T-free whiskers).
-    pub cap_width_pt: f64,
+    /// Optional whisker stem dash pattern override; `None` inherits the graph figure style role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dash_style: Option<LineDashStyle>,
+    /// Optional whisker stem and cap stroke width override in typographic points (`>= 0.0`, finite);
+    /// `None` inherits the graph figure style role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_width_pt: Option<f64>,
+    /// Optional end-cap crossbar length override in typographic points (`0.0` draws capless T-free whiskers);
+    /// `None` inherits the graph figure style role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap_width_pt: Option<f64>,
     /// Explicit error-bar color override; `None` defaults to black.
     pub color: Option<Rgba8>,
+    /// Whether a 95% CI is drawn in very small groups. Absent in files older than schema v16.
+    #[serde(default, skip_serializing_if = "SmallNErrorBars::is_before_schema_16")]
+    pub small_n: SmallNErrorBars,
+}
+
+impl ErrorBarSpec {
+    /// Whether this error bar is left out of a group of `n` raw values (`F4.1`).
+    #[must_use]
+    pub fn is_omitted_at(&self, n: usize) -> bool {
+        n <= SMALL_N_ERROR_BAR_LIMIT
+            && match self.small_n {
+                SmallNErrorBars::BeforeSchema16 => *self == Self { small_n: SmallNErrorBars::BeforeSchema16, ..Self::default() },
+                SmallNErrorBars::Omit => self.metric == ErrorBarMetric::ConfidenceInterval95,
+                SmallNErrorBars::Show => false,
+            }
+    }
 }
 
 impl Default for ErrorBarSpec {
+    /// The error bar the app gives a new graph.
     fn default() -> Self {
         Self {
-            metric: ErrorBarMetric::Sd,
+            metric: ErrorBarMetric::ConfidenceInterval95,
             direction: ErrorBarDirection::Both,
-            dash_style: LineDashStyle::Solid,
-            stroke_width_pt: 1.0,
-            cap_width_pt: 4.0,
+            dash_style: None,
+            stroke_width_pt: None,
+            cap_width_pt: None,
             color: None,
+            small_n: SmallNErrorBars::Omit,
         }
     }
 }
@@ -322,6 +392,32 @@ pub struct RegressionOverlaySpec {
     pub show_prediction_band: bool,
     /// When `true`, fills confidence/prediction bands as translucent ribbons; when `false`, draws dashed boundary curves.
     pub shaded_ribbon: bool,
+}
+
+/// Flags recording which series-level marker or connecting-line fields were explicitly overridden
+/// by the user (distinguishing an explicit value equal to a built-in default from "inherit role").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct SeriesStyleOverrideFlags {
+    /// Marker shape was explicitly set and must not be replaced by a custom graph-level shape cycle.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub marker_shape: bool,
+    /// Marker diameter (`size_pt`) was explicitly set and must beat graph-level `marker_role.diameter_pt`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub marker_size_pt: bool,
+    /// Marker outline width (`stroke_width_pt`) was explicitly set and must beat graph-level `marker_role.outline_pt`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub marker_stroke_width_pt: bool,
+    /// Connecting-line width (`stroke_width_pt`) was explicitly set and must beat graph-level `stroke_roles.data_line_pt`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub line_stroke_width_pt: bool,
+}
+
+impl SeriesStyleOverrideFlags {
+    /// Returns `true` when no explicit series-level style override flags are set.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        !self.marker_shape && !self.marker_size_pt && !self.marker_stroke_width_pt && !self.line_stroke_width_pt
+    }
 }
 
 /// Single plotted data series inside a [`super::GraphSpec`].
@@ -355,6 +451,18 @@ pub struct SeriesSpec {
     /// User-dragged `(dx_pt, dy_pt)` offset for a direct line-end series label relative to its automatic anchor (`F5.8`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct_label_offset_pt: Option<(f64, f64)>,
+    /// Optional zero-based semantic palette slot binding this series's primary colour to
+    /// `graph.palette.color_at(slot)` so manually matched series stay theme-relative (`F2.7`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palette_slot: Option<usize>,
+    /// Interior vector hatching pattern for bars, boxes, and slices supporting Monochrome Print / CVD
+    /// distinguishability (`F4.7`).
+    #[serde(default, skip_serializing_if = "crate::is_default")]
+    pub fill_pattern: FillPattern,
+    /// Explicit series-level override flags preventing graph-level figure-style roles from
+    /// overwriting values that happen to equal built-in defaults.
+    #[serde(default, skip_serializing_if = "SeriesStyleOverrideFlags::is_empty")]
+    pub style_overrides: SeriesStyleOverrideFlags,
 }
 
 /// Horizontal cluster arrangement for `Grouped` and `Contingency` graphs (`docs/implementation/graphing-and-layouts.md` §2.2).
@@ -404,6 +512,72 @@ pub struct PointStyleOverride {
     pub hidden: bool,
 }
 
+/// Nonlinear data-to-ramp scaling applied to quantitative values before sampling a continuous
+/// [`ColorRamp`], decoupled from the perceptual ramp (`F4.10`).
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub enum ColorScale {
+    /// Linear mapping over `[lo, hi]` (default).
+    #[default]
+    #[serde(alias = "linear")]
+    Linear,
+    /// Common (base-10) logarithmic mapping `log10(v)` over strictly positive `v > 0`.
+    #[serde(alias = "log10", alias = "log")]
+    Log10,
+    /// Smooth bi-symmetric base-10 logarithmic mapping `sgn(v) * log10(1 + |v| / linthresh)`
+    /// (`linthresh > 0`, finite; Webber 2012), shared with [`crate::AxisScale::Symlog10`] so
+    /// colour bars and axes with the same threshold place ticks at identical normalized positions.
+    #[serde(alias = "symlog10", alias = "symlog")]
+    Symlog10 {
+        /// Positive finite linear-threshold half-width around zero.
+        linthresh: f64,
+    },
+}
+
+impl ColorScale {
+    /// Guarded forward coordinate transform `g(v)` returning `None` when `v` is non-finite,
+    /// `<= 0` on [`Self::Log10`], or when [`Self::Symlog10`] has an invalid (`<= 0` / non-finite)
+    /// `linthresh`.
+    #[must_use]
+    pub fn transform(self, v: f64) -> Option<f64> {
+        if !v.is_finite() {
+            return None;
+        }
+        let out = match self {
+            Self::Linear => v,
+            Self::Log10 => {
+                if v <= 0.0 {
+                    return None;
+                }
+                v.log10()
+            }
+            Self::Symlog10 { linthresh } => return curvebook_math::symlog10_transform(v, linthresh),
+        };
+        out.is_finite().then_some(out)
+    }
+
+    /// Guarded inverse transform `g^{-1}(t)` mapping transformed coordinate `t` back to data space.
+    #[must_use]
+    pub fn inverse(self, t: f64) -> Option<f64> {
+        if !t.is_finite() {
+            return None;
+        }
+        let out = match self {
+            Self::Linear => t,
+            Self::Log10 => 10.0_f64.powf(t),
+            Self::Symlog10 { linthresh } => return curvebook_math::symlog10_inverse(t, linthresh),
+        };
+        let in_domain = match self {
+            Self::Linear | Self::Symlog10 { .. } => out.is_finite(),
+            Self::Log10 => out.is_finite() && out > 0.0,
+        };
+        in_domain.then_some(out)
+    }
+}
+
+const fn is_default_color_scale(scale: &ColorScale) -> bool {
+    matches!(scale, ColorScale::Linear)
+}
+
 /// Fill-colour visual channel in a five-channel `MultipleVariables` plot (`docs/implementation/graphing-and-layouts.md` §2.5).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ColorChannelMapping {
@@ -426,7 +600,52 @@ pub enum ColorChannelMapping {
         ramp: ColorRamp,
         /// Optional explicit `(min, max)` clamping interval in data units; `None` auto-scales to observed `[min, max]`.
         domain_clamp: Option<(f64, f64)>,
+        /// Nonlinear scaling function decoupled from the perceptual ramp (`Linear`, `Log10`, `Symlog10`).
+        #[serde(default, skip_serializing_if = "is_default_color_scale")]
+        scale: ColorScale,
+        /// Optional discrete bin count (`N >= 2`) quantizing the perceptual ramp into `N` crisp bands.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color_bins: Option<u8>,
+        /// Optional colour for finite values strictly below the lower domain bound (`v < lo`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lowclip: Option<Rgba8>,
+        /// Optional colour for finite values strictly above the upper domain bound (`v > hi`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        highclip: Option<Rgba8>,
+        /// Optional colour for missing, `NaN`, or out-of-scale-domain (e.g. `<= 0` on `Log10`) values.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nan_color: Option<Rgba8>,
+        /// Optional reference value placed at the neutral midpoint (`0.5`) of diverging colour ramps
+        /// (`F4.13`, `FD19`). Defaults to `Some(0.0)` for newly constructed diverging ramps; `None`
+        /// preserves legacy `[min, max]` mapping (`F2.11`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center: Option<f64>,
     },
+}
+
+impl ColorChannelMapping {
+    /// Construct a default linear, unbinned continuous mapping with no clip or NaN colour overrides.
+    ///
+    /// Diverging named ramps default `center` to `Some(0.0)` per `F4.13`; sequential and custom
+    /// ramps default `center` to `None`.
+    #[must_use]
+    pub const fn continuous(column: usize, ramp: ColorRamp, domain_clamp: Option<(f64, f64)>) -> Self {
+        let center = match &ramp {
+            ColorRamp::Named { id, .. } if matches!(id.kind(), ColormapKind::Diverging) => Some(0.0),
+            _ => None,
+        };
+        Self::Continuous {
+            column,
+            ramp,
+            domain_clamp,
+            scale: ColorScale::Linear,
+            color_bins: None,
+            lowclip: None,
+            highclip: None,
+            nan_color: None,
+            center,
+        }
+    }
 }
 
 /// Symbol-area / radius channel in a five-channel `MultipleVariables` bubble plot.
@@ -506,15 +725,16 @@ pub(super) fn default_gdo_for_archetype(archetype: &TableArchetype, color: Rgba8
         TableArchetype::Column(col) if col.design_hint == ColumnDesignHint::PairedRepeatedMeasures => {
             GraphicalDataObject::BeforeAfterLines { marker: Some(marker), line_color: color, stroke_width_pt: 1.2 }
         }
-        TableArchetype::Column(_) | TableArchetype::Grouped(_) | TableArchetype::Contingency(_) | TableArchetype::Nested(_) => {
-            GraphicalDataObject::BarWithReplicates {
-                summary: SummaryMeasure::Mean,
-                fill_color: color.with_alpha(210),
-                border_color: Rgba8::BLACK,
-                border_width_pt: 1.0,
-                replicate_overlay: Some(ReplicateOverlayStyle::DeterministicBeeswarm),
-            }
+        TableArchetype::Column(_) | TableArchetype::Grouped(_) | TableArchetype::Nested(_) => {
+            GraphicalDataObject::AlignedDotPlot { summary: SummaryMeasure::Mean, marker, show_crossbar: true }
         }
+        TableArchetype::Contingency(_) => GraphicalDataObject::BarWithReplicates {
+            summary: SummaryMeasure::Mean,
+            fill_color: color.with_alpha(210),
+            border_color: Rgba8::BLACK,
+            border_width_pt: 1.0,
+            replicate_overlay: Some(ReplicateOverlayStyle::DeterministicBeeswarm),
+        },
         TableArchetype::Survival(_) => GraphicalDataObject::KaplanMeierStep {
             line_color: color,
             stroke_width_pt: 1.5,
@@ -531,34 +751,44 @@ pub(super) fn default_gdo_for_archetype(archetype: &TableArchetype, color: Rgba8
 
 pub(super) fn recolor_gdo(gdo: &mut GraphicalDataObject, swatch: Rgba8) {
     match gdo {
-        GraphicalDataObject::ScatterAndLine { marker, line, .. } => {
+        GraphicalDataObject::ScatterAndLine { marker, line, area_fill, .. } => {
             if let Some(m) = marker {
-                m.fill_color = swatch;
-                m.stroke_color = swatch;
+                m.fill_color = swatch.with_alpha(m.fill_color.a);
+                m.stroke_color = swatch.with_alpha(m.stroke_color.a);
             }
             if let Some(l) = line {
-                l.color = swatch;
+                l.color = swatch.with_alpha(l.color.a);
+            }
+            if let Some(af) = area_fill {
+                af.fill_color = swatch.with_alpha(af.fill_color.a);
             }
         }
         GraphicalDataObject::BarWithReplicates { fill_color, .. } | GraphicalDataObject::FloatingBar { fill_color, .. } => {
             *fill_color = swatch.with_alpha(fill_color.a);
         }
         GraphicalDataObject::AlignedDotPlot { marker, .. } => {
-            marker.fill_color = swatch;
-            marker.stroke_color = swatch;
+            marker.fill_color = swatch.with_alpha(marker.fill_color.a);
+            marker.stroke_color = swatch.with_alpha(marker.stroke_color.a);
         }
         GraphicalDataObject::BoxAndWhisker { fill_color, .. } | GraphicalDataObject::Violin { fill_color, .. } => {
             *fill_color = swatch.with_alpha(fill_color.a);
         }
-        GraphicalDataObject::BeforeAfterLines { marker, line_color, .. } => {
-            *line_color = swatch;
+        GraphicalDataObject::Raincloud { fill_color, marker, .. } => {
+            *fill_color = swatch.with_alpha(fill_color.a);
             if let Some(m) = marker {
-                m.fill_color = swatch;
-                m.stroke_color = swatch;
+                m.fill_color = swatch.with_alpha(m.fill_color.a);
+                m.stroke_color = swatch.with_alpha(m.stroke_color.a);
+            }
+        }
+        GraphicalDataObject::BeforeAfterLines { marker, line_color, .. } => {
+            *line_color = swatch.with_alpha(line_color.a);
+            if let Some(m) = marker {
+                m.fill_color = swatch.with_alpha(m.fill_color.a);
+                m.stroke_color = swatch.with_alpha(m.stroke_color.a);
             }
         }
         GraphicalDataObject::KaplanMeierStep { line_color, .. } => {
-            *line_color = swatch;
+            *line_color = swatch.with_alpha(line_color.a);
         }
         GraphicalDataObject::PartsOfWhole { .. } => {}
     }

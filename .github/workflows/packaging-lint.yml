@@ -1,15 +1,12 @@
-# Quick static checks for the release pipeline (seconds, no Rust build): workflow syntax,
+# Quick static checks for the release pipeline (seconds, no Rust build):
 # packaging shell/PowerShell scripts, and the Linux desktop and AppStream metadata.
 name: Packaging lint
 
 on:
-  push:
-    branches: [main]
-    paths: [".github/workflows/packaging-lint.yml", "packaging/**", "assets/app-icon/**"]
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
-    paths: [".github/workflows/packaging-lint.yml", "packaging/**", "assets/app-icon/**"]
+    paths: [".github/workflows/packaging-lint.yml", "packaging/**", "scripts/**", "assets/app-icon/**"]
   workflow_dispatch:
 
 permissions:
@@ -33,17 +30,19 @@ jobs:
         uses: ./.github/actions/apt-install
         with:
           packages: shellcheck desktop-file-utils appstream
-      - name: ShellCheck packaging scripts
+      - name: ShellCheck packaging and utility scripts
         run: |
           set -euo pipefail
           shopt -s globstar nullglob
-          shellcheck -x packaging/**/*.sh
+          shellcheck -x packaging/**/*.sh scripts/*.sh
+      - name: Run macOS signing contract tests
+        run: python3 -I packaging/macos/sign_contract_tests.py -v
       - name: Validate Linux desktop and AppStream metadata
         run: |
           set -euo pipefail
           desktop-file-validate packaging/linux/org.curvebook.CurveBook.desktop
           work="$(mktemp -d)"
-          sed -e 's/@VERSION@/0.1.0/g' -e 's/@DATE@/2026-11-13/g' \
+          sed -e 's/@VERSION@/0.2.0/g' -e 's/@DATE@/2026-12-16/g' \
             packaging/linux/org.curvebook.CurveBook.metainfo.xml.in \
             >"$work/org.curvebook.CurveBook.metainfo.xml"
           appstreamcli validate --no-net "$work/org.curvebook.CurveBook.metainfo.xml"
@@ -59,6 +58,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check Windows packaging and signing script contracts
+        shell: pwsh
+        run: ./packaging/windows/test-packaging-script.ps1
       - name: Install the pinned packaging toolchain
         timeout-minutes: 5
         uses: ./.github/actions/setup-wix

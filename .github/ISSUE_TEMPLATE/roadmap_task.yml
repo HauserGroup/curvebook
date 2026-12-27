@@ -13,7 +13,7 @@ body:
     attributes:
       label: Task id
       description: The `R<m>.<n>` item id from `docs/ROADMAP.md`. Squash-merged pull request titles use plain English ending in `(R<m>.<n>)`.
-      placeholder: R0.8
+      placeholder: R10.24
     validations:
       required: true
   - type: dropdown
@@ -22,10 +22,8 @@ body:
       label: Gate
       description: The gate this work counts toward.
       options:
-        - Alpha
-        - Core workflows
-        - Beta
         - "1.0"
+        - Post-1.0
         - Not tied to a gate
     validations:
       required: true

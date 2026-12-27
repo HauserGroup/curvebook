@@ -9,3 +9,4 @@ mod prop_serde;
 mod qol_doc_types;
 mod sheet_and_table_invariants;
 mod summary_mode_matrix;
+mod table_format_metadata;

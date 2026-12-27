@@ -18,15 +18,14 @@
 use crate::common::{
     cell_ci_finite, cell_num, col_sheet, col_sheet_cells, grouped_sheet, mv_num_sheet, run_kind, run_kind_sel, scalar, survival_sheet, tab_by_id,
 };
+use crate::prelude::*;
 use curvebook_doc::{
-    AnalysisKind, Cell, ColumnDesignHint, ConfidenceLevel, ContingencyMethod, ContingencySpec, CoxTieMethod, DataSheet, DescriptiveSpec,
-    FactorialAnovaSpec, FactorialComparisonFamilyMode, GlmFamily, GlmSpec, LinearRegressionSpec, MultipleVariablesTable, MultiplicityMethod,
-    MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, NestedTable, OneWayAnovaSpec, OneWayMethod, RepeatedMeasuresDesign, ResultCell,
-    ResultTabKind, RocCiMethod, RocSpec, SubcolumnMode, SumOfSquaresType, SummarizedPoint, SurvivalAnalysisSpec, SurvivalObservation, SurvivalStatus,
-    TableArchetype, TwoGroupSpec,
+    AnalysisKind, Cell, ColumnDesignHint, ContingencyMethod, ContingencySpec, CoxTieMethod, DataSheet, DescriptiveSpec, FactorialAnovaSpec,
+    FactorialComparisonFamilyMode, GlmFamily, GlmSpec, LinearRegressionSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec,
+    MultivariateSpec, NestedAnalysisSpec, NestedTable, OneWayAnovaSpec, OneWayMethod, RepeatedMeasuresDesign, ResultCell, ResultTabKind, RocCiMethod,
+    RocSpec, SubcolumnMode, SumOfSquaresType, SummarizedPoint, SurvivalAnalysisSpec, SurvivalObservation, SurvivalStatus, TableArchetype,
+    TwoGroupMethod, TwoGroupSpec,
 };
-use curvebook_math::DenseMatrix;
-use curvebook_stats::StatsError;
 use curvebook_stats::anova::{
     FactorialObservations, KruskalWallisPMethod, compute_anova_effect_sizes, fit_factorial_anova, fit_random_intercept_reml, fit_rm_two_way_anova,
     friedman_test, kruskal_wallis_test, kruskal_wallis_test_with_method, nested_one_way_anova, ordinary_one_way_anova, ordinary_one_way_from_summary,
@@ -44,9 +43,6 @@ use curvebook_stats::multiplicity::{
     GroupComparisonInput, MultiplicityProcedure, adjust_benjamini_hochberg, adjust_benjamini_yekutieli, adjust_bonferroni, adjust_holm_bonferroni,
     adjust_holm_sidak, adjust_sidak, adjust_two_stage_bky, compare_dunn_ranks, compare_groups_with_procedure, linear_trend_test,
 };
-use curvebook_stats::multivariate::{
-    LinkageMethod, correlation_matrix, hierarchical_clustering, kendall_tau_b, kmeans_pp, pca_analysis, pearson_correlation, spearman_correlation,
-};
 use curvebook_stats::regression::{
     multiple_linear_regression, multiple_logistic_regression, multiple_negbin_regression, multiple_poisson_regression,
 };
@@ -62,66 +58,20 @@ use curvebook_testkit::nist_strd::{
     all_offline_anova_benchmarks, all_offline_linear_regression_benchmarks, all_offline_univariate_benchmarks, load_corpus_anova_all,
     load_corpus_linear_all, load_corpus_univariate_all, require_or_resolve_nist_strd_dir,
 };
-use curvebook_testkit::oracle::CaseFile;
-use curvebook_testkit::{assert_approx_eq, assert_lre_at_least, oracle_univariate_f64};
+use curvebook_testkit::{assert_lre_at_least, oracle_univariate_f64};
 
-fn ref_desc_oracles() -> &'static CaseFile {
-    static ORACLES: std::sync::LazyLock<CaseFile> = std::sync::LazyLock::new(|| {
-        CaseFile::from_json_str("reference_descriptive_two_group.json", include_str!("../oracles/reference_descriptive_two_group.json"))
-            .expect("valid reference_descriptive_two_group.json")
-    });
-    &ORACLES
-}
-
-fn ref_anova_oracles() -> &'static CaseFile {
-    static ORACLES: std::sync::LazyLock<CaseFile> = std::sync::LazyLock::new(|| {
-        CaseFile::from_json_str("reference_anova_posthoc.json", include_str!("../oracles/reference_anova_posthoc.json"))
-            .expect("valid reference_anova_posthoc.json")
-    });
-    &ORACLES
-}
-
-fn ref_cat_surv_glm_oracles() -> &'static CaseFile {
-    static ORACLES: std::sync::LazyLock<CaseFile> = std::sync::LazyLock::new(|| {
-        CaseFile::from_json_str("reference_categorical_survival_glm.json", include_str!("../oracles/reference_categorical_survival_glm.json"))
-            .expect("valid reference_categorical_survival_glm.json")
-    });
-    &ORACLES
-}
-
-fn ref_tost_boot_oracles() -> &'static CaseFile {
-    static ORACLES: std::sync::LazyLock<CaseFile> = std::sync::LazyLock::new(|| {
-        CaseFile::from_json_str("reference_tost_bootstrap.json", include_str!("../oracles/reference_tost_bootstrap.json"))
-            .expect("valid reference_tost_bootstrap.json")
-    });
-    &ORACLES
-}
-
-fn ref_nb2_dfbetas_oracles() -> &'static CaseFile {
-    static ORACLES: std::sync::LazyLock<CaseFile> = std::sync::LazyLock::new(|| {
-        CaseFile::from_json_str("reference_nb2_dfbetas_r461.json", include_str!("../oracles/reference_nb2_dfbetas_r461.json"))
-            .expect("valid reference_nb2_dfbetas_r461.json")
-    });
-    &ORACLES
-}
-
-fn ref_python_exact_oracles() -> &'static CaseFile {
-    static ORACLES: std::sync::LazyLock<CaseFile> = std::sync::LazyLock::new(|| {
-        CaseFile::from_json_str("reference_python_and_exact_oracles.json", include_str!("../oracles/reference_python_and_exact_oracles.json"))
-            .expect("valid reference_python_and_exact_oracles.json")
-    });
-    &ORACLES
-}
+ref_lazy!(ref_desc_oracles, "reference_descriptive_two_group.json", include_str!("../oracles/reference_descriptive_two_group.json"));
+ref_lazy!(ref_anova_oracles, "reference_anova_posthoc.json", include_str!("../oracles/reference_anova_posthoc.json"));
+ref_lazy!(ref_cat_surv_glm_oracles, "reference_categorical_survival_glm.json", include_str!("../oracles/reference_categorical_survival_glm.json"));
+ref_lazy!(ref_tost_boot_oracles, "reference_tost_bootstrap.json", include_str!("../oracles/reference_tost_bootstrap.json"));
+ref_lazy!(ref_nb2_dfbetas_oracles, "reference_nb2_dfbetas_r461.json", include_str!("../oracles/reference_nb2_dfbetas_r461.json"));
+ref_lazy!(ref_python_exact_oracles, "reference_python_and_exact_oracles.json", include_str!("../oracles/reference_python_and_exact_oracles.json"));
 
 /// The cached NIST StRD corpus (`corpus/nist-strd`, gitignored, `cargo xtask corpus --fetch`), or
 /// `None` when it is absent so offline runs still exercise the embedded benchmarks.
 /// Fails closed on incomplete directories or when `CURVEBOOK_REQUIRE_CORPUS` is enabled.
 fn require_corpus_dir() -> Option<std::path::PathBuf> {
     require_or_resolve_nist_strd_dir("curvebook-stats::d1_reference_oracles")
-}
-
-fn conf_95() -> ConfidenceLevel {
-    ConfidenceLevel::DEFAULT_95
 }
 
 fn mult_spec(method: MultiplicityMethod, ci: bool, ctrl: Option<usize>, pairs: Option<Vec<(usize, usize)>>) -> MultiplicitySpec {
@@ -1439,27 +1389,22 @@ fn oracle_contingency_fisher_chi2_mcnemar_kappa_and_ratios() {
     let c_no_yates = analyze_contingency(&m2, false, conf_95()).unwrap();
     assert_approx_eq(c_no_yates.fisher_exact_p.unwrap(), f_2x2, 1e-12, 1e-12, "Fisher via contingency");
     let c_yates = analyze_contingency(&m2, true, conf_95()).unwrap();
-
-    let m3_mod = vec![vec![8, 3, 2], vec![3, 9, 3], vec![2, 2, 9]];
-    let p_mc_mod = fisher_exact_rxc(&m3_mod).unwrap();
-    let m3x3 = vec![vec![10, 4, 2], vec![3, 12, 5], vec![1, 3, 14]];
-    assert!(fisher_exact_rxc(&m3x3).unwrap() < 0.0005);
-
+    let p_mc_mod = fisher_exact_rxc(&[vec![8, 3, 2], vec![3, 9, 3], vec![2, 2, 9]]).unwrap();
+    // CB-1982: exact R 4.6.1 fisher.test moderate-P 3x3 cross-check (p = 0.26118460876784444).
+    let p_mc_bal = fisher_exact_rxc(&[vec![6, 3, 2], vec![3, 6, 3], vec![2, 3, 6]]).unwrap();
+    assert_approx_eq(p_mc_bal, 0.261_184_608_767_844_44, 0.015, 0.0, "Fisher 3x3 moderate-P");
+    assert!(fisher_exact_rxc(&[vec![10, 4, 2], vec![3, 12, 5], vec![1, 3, 14]]).unwrap() < 0.0005);
     let ca_counts = vec![vec![12, 18, 28, 35], vec![38, 32, 22, 15]];
     let (ca_z, ca_p) = cochran_armitage_trend(&ca_counts).unwrap();
-
     let (mc_chi2, mc_p) = mcnemar_test(18, 5).unwrap();
     let wil = wilson_score_ci(18, 25, conf_95());
     let cp = clopper_pearson_ci(18, 25, conf_95()).unwrap();
-
     let ratios = analyze_2x2_ratios(14, 6, 5, 15, conf_95()).unwrap();
     let rd_ci = ratios.rd_newcombe_ci.unwrap();
     let bp_ci = baptista_pike_or_ci(14, 6, 5, 15, conf_95()).unwrap();
-
     let k_mat = vec![vec![20, 3, 1], vec![2, 18, 2], vec![0, 3, 16]];
     let ku = cohens_kappa(&k_mat, KappaWeighting::Unweighted, conf_95()).unwrap();
     let kq = cohens_kappa(&k_mat, KappaWeighting::Quadratic, conf_95()).unwrap();
-
     let f_mat = vec![vec![4, 0, 0], vec![3, 1, 0], vec![0, 4, 0], vec![0, 1, 3], vec![0, 0, 4], vec![2, 2, 0]];
     let fk = fleiss_kappa(&f_mat, conf_95()).unwrap();
     let rr_ci = koopman_rr_ci(14, 6, 5, 15, conf_95()).unwrap();
@@ -1817,91 +1762,14 @@ fn oracle_nist_strd_linear_and_logistic_poisson_glms() {
 }
 
 // ============================================================================
-// 12. Multivariate: Correlations, PCA (Cov & Cor), Clustering
-// ============================================================================
-
-#[test]
-fn oracle_multivariate_correlations_pca_and_clustering() {
-    let oracles = ref_cat_surv_glm_oracles();
-    let v1 = [2.5, 0.5, 2.2, 1.9, 3.1, 2.3, 2.0, 1.0, 1.5, 1.1];
-    let v2 = [2.4, 0.7, 2.9, 2.2, 3.0, 2.7, 1.6, 1.1, 1.6, 0.9];
-    let v3 = [1.1, 0.2, 1.5, 1.0, 1.8, 1.3, 0.9, 0.5, 0.8, 0.4];
-
-    let cp = pearson_correlation(&v1, &v2, conf_95()).unwrap();
-    let pci = cp.ci.unwrap();
-    let cs = spearman_correlation(&v1, &v2).unwrap();
-    let ck = kendall_tau_b(&v1, &v2).unwrap();
-
-    let o1: Vec<Option<f64>> = v1.iter().copied().map(Some).collect();
-    let o2: Vec<Option<f64>> = v2.iter().copied().map(Some).collect();
-    let o3: Vec<Option<f64>> = v3.iter().copied().map(Some).collect();
-    let cmat = correlation_matrix(&[("V1", &o1), ("V2", &o2), ("V3", &o3)], false).unwrap();
-    assert_approx_eq(cmat.r_matrix[0][1], cp.r, 1e-12, 0.0, "cmat[0][1]");
-    assert!(cmat.fdr_q_matrix[0][1] < 0.001);
-
-    let pca_flat: Vec<f64> = (0..10).flat_map(|i| [v1[i], v2[i], v3[i]]).collect();
-    let pca_mat = DenseMatrix::from_row_major(10, 3, pca_flat).unwrap();
-    let labels = vec![String::from("v1"), String::from("v2"), String::from("v3")];
-
-    let pca_cov = pca_analysis(&pca_mat, &labels, false, None).unwrap();
-    let pca_cor = pca_analysis(&pca_mat, &labels, true, Some(42)).unwrap();
-    assert_approx_eq(pca_cor.eigenvalues.iter().sum(), 3.0, 1e-11, 0.0, "PCA trace == p");
-    assert_eq!(pca_cor.kaiser_components, 1);
-    assert_eq!(pca_cor.parallel_analysis_components, Some(1));
-
-    let pts = vec![vec![0.0, 0.0], vec![0.0, 1.0], vec![3.0, 0.0], vec![5.0, 4.0], vec![5.0, 5.0]];
-    let hc_s: Vec<f64> = hierarchical_clustering(&pts, LinkageMethod::Single).unwrap().iter().map(|m| m.distance).collect();
-    let hc_c: Vec<f64> = hierarchical_clustering(&pts, LinkageMethod::Complete).unwrap().iter().map(|m| m.distance).collect();
-    let hc_a: Vec<f64> = hierarchical_clustering(&pts, LinkageMethod::Average).unwrap().iter().map(|m| m.distance).collect();
-    let hc_w: Vec<f64> = hierarchical_clustering(&pts, LinkageMethod::WardD2).unwrap().iter().map(|m| m.distance).collect();
-
-    oracles.assert_case(
-        "multivariate_correlations_pca_clustering",
-        &[
-            ("pearson_r", cp.r.into()),
-            ("pearson_t", cp.statistic.into()),
-            ("pearson_p", cp.p_value.into()),
-            ("pearson_ci_lo", pci.0.into()),
-            ("pearson_ci_hi", pci.1.into()),
-            ("spearman_r", cs.r.into()),
-            ("spearman_p", cs.p_value.into()),
-            ("kendall_r", ck.r.into()),
-            ("kendall_p", ck.p_value.into()),
-            ("pca_cov_eig", pca_cov.eigenvalues.clone().into()),
-            ("pca_cov_load", vec![pca_cov.loadings[0][0].abs(), pca_cov.loadings[1][0].abs(), pca_cov.loadings[2][0].abs()].into()),
-            ("pca_cor_eig", pca_cor.eigenvalues.clone().into()),
-            ("hc_single", hc_s.into()),
-            ("hc_complete", hc_c.into()),
-            ("hc_average", hc_a.into()),
-            ("hc_ward", hc_w.into()),
-        ],
-    );
-
-    // Well-separated k-means++
-    let km_pts = vec![
-        vec![0.0, 0.0],
-        vec![0.2, -0.1],
-        vec![-0.2, 0.1],
-        vec![10.0, 0.0],
-        vec![10.1, 0.2],
-        vec![9.9, -0.2],
-        vec![0.0, 10.0],
-        vec![0.1, 10.2],
-        vec![-0.1, 9.8],
-    ];
-    let km = kmeans_pp(&km_pts, 3, 7).unwrap();
-    assert!(km.mean_silhouette > 0.9);
-}
-
-// ============================================================================
-// 13. End-to-End `run_analysis` Verification (Tables, Pairwise, Number-at-Risk, GLM/ROC/3-Way/Nested)
+// 12. End-to-End `run_analysis` Verification (Tables, Pairwise, Number-at-Risk, GLM/ROC/3-Way/Nested)
 // ============================================================================
 
 #[test]
 fn oracle_end_to_end_run_analysis_sheets() {
     // 1. Two-group unpaired t-test sheet + documented IncompatibleTable for curve fitting
     let s_col = col_sheet("col-1", &[("Group A", &[23.1, 25.4, 21.8, 24.0, 26.2, 22.7]), ("Group B", &[18.5, 20.1, 17.9, 21.3, 19.2, 18.8, 20.6])]);
-    let res_t = run_kind(&s_col, AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
+    let res_t = run_kind(&s_col, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, ..Default::default() })).unwrap();
     assert_approx_eq(scalar(&res_t, "t"), 5.447_846_144_605_422, 1e-10, 1e-10, "sheet Student t");
     assert_approx_eq(scalar(&res_t, "PValue"), 0.000_201_493_168_147, 1e-10, 1e-10, "sheet Student p");
     assert!(matches!(run_kind(&s_col, AnalysisKind::LinearRegression(LinearRegressionSpec::default())), Err(StatsError::IncompatibleTable { .. })));
@@ -1951,7 +1819,7 @@ fn oracle_end_to_end_run_analysis_sheets() {
     // 4. Column sheet -> ROC curve
     let s_roc =
         col_sheet("roc-1", &[("Control", &[1.2, 1.8, 2.1, 2.5, 2.9, 3.3, 3.6, 4.1]), ("Case", &[2.7, 3.4, 3.9, 4.4, 4.8, 5.2, 5.9, 6.3, 6.8, 7.4])]);
-    let res_roc = run_kind(&s_roc, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong })).unwrap();
+    let res_roc = run_kind(&s_roc, AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None })).unwrap();
     assert_approx_eq(scalar(&res_roc, "Area under ROC curve (AUC)"), 0.9125, 1e-11, 0.0, "sheet ROC AUC");
 }
 
@@ -2703,7 +2571,7 @@ fn sum_contrast_one_way_design(timepoints: &[usize], n_levels: usize) -> DenseMa
 fn d1_reml_ar1_and_aic_bic_oracles_balanced_and_unbalanced() {
     use curvebook_doc::{MixedModelDfMethod, ResidualCovariance};
     use curvebook_stats::anova::{
-        fit_ar1_rm_reml_with_df_method, fit_ar1_rm_reml_with_options, fit_random_intercept_reml_with_df_method,
+        Ar1RemlSpec, fit_ar1_rm_reml_with_df_method, fit_ar1_rm_reml_with_options, fit_random_intercept_reml_with_df_method,
         fit_unstructured_rm_reml_with_df_method,
     };
 
@@ -2787,10 +2655,9 @@ fn d1_reml_ar1_and_aic_bic_oracles_balanced_and_unbalanced() {
         let rs = run_kind(
             &sheet,
             AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
                 mixed_effects_reml: true,
                 residual_covariance: cov,
-                ..OneWayAnovaSpec::default()
+                ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
             }),
         )
         .unwrap();
@@ -2807,8 +2674,9 @@ fn d1_reml_ar1_and_aic_bic_oracles_balanced_and_unbalanced() {
 
     // Degenerate case 1: Unequal timepoint spacing refused with typed error (explicit positions & numeric labels).
     let bad_pos = [0.0, 1.0, 3.0, 7.0];
+    let base_ar1 = Ar1RemlSpec::new(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, &terms);
     assert!(matches!(
-        fit_ar1_rm_reml_with_options(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, Some(&bad_pos), &terms, MixedModelDfMethod::KenwardRoger, 80),
+        fit_ar1_rm_reml_with_options(&base_ar1.with_timepoint_positions(Some(&bad_pos))),
         Err(StatsError::InvalidParameter { name: "ar1_timepoint_spacing", .. })
     ));
     let unequal_labels = vec![String::from("0"), String::from("1"), String::from("3"), String::from("7")];
@@ -2818,10 +2686,7 @@ fn d1_reml_ar1_and_aic_bic_oracles_balanced_and_unbalanced() {
     ));
 
     // Degenerate case 2: Non-convergence returns typed StatsError::NotConverged.
-    assert!(matches!(
-        fit_ar1_rm_reml_with_options(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, None, &terms, MixedModelDfMethod::KenwardRoger, 1),
-        Err(StatsError::NotConverged { algorithm: "ar1_reml" })
-    ));
+    assert!(matches!(fit_ar1_rm_reml_with_options(&base_ar1.with_max_iters(1)), Err(StatsError::NotConverged { algorithm: "ar1_reml" })));
 
     // Degenerate case 3: Two timepoints -> AR(1) matches CompoundSymmetry and flags two_timepoint_cs_equivalent.
     let y_2tp = vec![10.1, 12.2, 8.3, 10.5, 12.0, 14.1, 9.4, 11.7, 11.2, 13.1, 7.9, 10.2];
@@ -3036,25 +2901,25 @@ fn d1_oracle_tost_equivalence_r_4_5_2() {
     let oracles = ref_tost_boot_oracles();
     let a = [10.1, 10.4, 9.9, 10.2, 10.0, 10.3, 9.8, 10.1];
     let b = [9.2, 11.1, 10.4, 9.5, 10.8, 10.0, 11.4, 9.6, 10.2, 10.7];
-    let eq_raw_08 = EquivalenceSpec { lower: -0.8, upper: 0.8, unit: EquivalenceBoundsUnit::Raw };
+    let eq_raw_08 = EquivalenceSpec::new(-0.8, 0.8, EquivalenceBoundsUnit::Raw);
 
-    let w = tost_welch(&a, &b, eq_raw_08, conf_95()).unwrap();
+    let w = tost_welch(&a, &b, eq_raw_08.clone(), conf_95()).unwrap();
     assert_eq!(w.decision, TostDecision::Equivalent);
 
     let s = tost_unpaired_student(&a, &b, eq_raw_08, conf_95()).unwrap();
     assert_eq!(s.decision, TostDecision::Equivalent);
 
-    let eq_std_05 = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Standardized };
+    let eq_std_05 = EquivalenceSpec::new(-0.5, 0.5, EquivalenceBoundsUnit::Standardized);
     let sd_res = tost_unpaired_student(&a, &b, eq_std_05, conf_95()).unwrap();
     assert_eq!(sd_res.standardizing_sd_label, Some("Pooled SD"));
     assert_eq!(sd_res.decision, TostDecision::Inconclusive);
 
     let p2 = [10.3, 10.2, 10.1, 10.0, 10.2, 10.1, 9.9, 10.3];
-    let eq_raw_04 = EquivalenceSpec { lower: -0.4, upper: 0.4, unit: EquivalenceBoundsUnit::Raw };
+    let eq_raw_04 = EquivalenceSpec::new(-0.4, 0.4, EquivalenceBoundsUnit::Raw);
     let p = tost_paired(&a, &p2, eq_raw_04, conf_95()).unwrap();
     assert_eq!(p.decision, TostDecision::Equivalent);
 
-    let eq_raw_05 = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw };
+    let eq_raw_05 = EquivalenceSpec::new(-0.5, 0.5, EquivalenceBoundsUnit::Raw);
     let o = tost_one_sample(&a, 10.0, eq_raw_05, conf_95()).unwrap();
     assert_eq!(o.decision, TostDecision::Equivalent);
 

@@ -94,6 +94,25 @@ pub fn open_regular_file_bounded(path: &Path, max_bytes: usize) -> Result<(File,
     Ok((file, fd_meta.len()))
 }
 
+/// Open an existing regular file for reading while enforcing a hard `max_bytes` cap and rejecting
+/// symbolic links / reparse points (`CB-1269`).
+///
+/// Inspects `symlink_metadata` before opening, opens with `O_NONBLOCK | O_NOFOLLOW` on Unix
+/// (`ELOOP` maps to [`PlatformError::PathEscape`]) and `FILE_FLAG_OPEN_REPARSE_POINT` on Windows,
+/// re-validates the open descriptor's metadata (`fstat`), and returns `(file, byte_len)`.
+///
+/// # Errors
+/// Returns [`PlatformError::PathEscape`] when `path` is a symbolic link or reparse point,
+/// [`PlatformError::InvalidPath`] when `path` is empty or does not refer to a regular file,
+/// [`PlatformError::FileTooLarge`] when the file size exceeds `max_bytes`, or
+/// [`PlatformError::Io`] on OS inspection or open failure.
+pub fn open_regular_file_bounded_no_follow(path: &Path, max_bytes: usize) -> Result<(File, u64), PlatformError> {
+    let Some((file, fd_meta)) = open_no_follow_regular_file(path, max_bytes, false)? else {
+        return Err(PlatformError::Io { context: format!("inspect file `{}`", path.display()), message: String::from("file not found") });
+    };
+    Ok((file, fd_meta.len()))
+}
+
 /// Read all bytes from `path` if it exists, enforcing regular-file and `max_bytes` checks.
 ///
 /// Returns `Ok(None)` when `path` does not exist. Non-regular files (directories, FIFOs,
@@ -122,6 +141,19 @@ pub fn read_regular_file_bytes_if_exists(path: &Path, max_bytes: usize) -> Resul
 /// [`PlatformError::FileTooLarge`] when size exceeds `max_bytes`, or [`PlatformError::Io`] on
 /// non-`NotFound` OS failures.
 pub fn read_regular_file_bytes_no_symlink_if_exists(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, PlatformError> {
+    let Some((file, fd_meta)) = open_no_follow_regular_file(path, max_bytes, true)? else {
+        return Ok(None);
+    };
+    let bytes = read_bounded_to_end(file, path, Some(fd_meta.len()), max_bytes, "file")?;
+    Ok(Some(bytes))
+}
+
+#[cfg(test)]
+pub(super) const fn should_open_windows_reparse_point_raw(file_attributes: u32, is_symlink: bool) -> bool {
+    !crate::private_fs::is_windows_non_surrogate_reparse_attrs(file_attributes, is_symlink)
+}
+
+fn open_no_follow_regular_file(path: &Path, max_bytes: usize, allow_missing: bool) -> Result<Option<(File, Metadata)>, PlatformError> {
     if path.as_os_str().is_empty() {
         return Err(PlatformError::InvalidPath { reason: String::from("file path must not be empty") });
     }
@@ -131,34 +163,91 @@ pub fn read_regular_file_bytes_no_symlink_if_exists(path: &Path, max_bytes: usiz
     };
     let pre_meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) if allow_missing && err.kind() == ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(io_err(&format!("inspect file `{}`", path.display()), &err)),
     };
-    if pre_meta.file_type().is_symlink() {
+    if crate::private_fs::is_unsafe_symlink_or_reparse(&pre_meta) {
         return Err(symlink_err());
     }
     validate_regular_file_meta(path, &pre_meta, max_bytes)?;
 
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
+    #[cfg(windows)]
+    let open_reparse_raw = !crate::private_fs::is_non_surrogate_reparse_point(&pre_meta);
+
+    let open_once = |#[cfg(windows)] raw_reparse: bool| -> Result<Option<File>, PlatformError> {
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            let flags = unix_o_nonblock().unwrap_or(0) | unix_o_nofollow().unwrap_or(0);
+            if flags != 0 {
+                opts.custom_flags(flags);
+            }
+        }
+        #[cfg(windows)]
+        if raw_reparse {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        }
+        match opts.open(path) {
+            Ok(file) => Ok(Some(file)),
+            Err(err) if allow_missing && err.kind() == ErrorKind::NotFound => Ok(None),
+            Err(err) if is_unix_eloop(&err) => Err(symlink_err()),
+            Err(err) => Err(io_err(&format!("open file `{}`", path.display()), &err)),
+        }
+    };
+
+    #[cfg(windows)]
+    let mut file = match open_once(open_reparse_raw)? {
+        Some(file) => file,
+        None => return Ok(None),
+    };
+    #[cfg(not(windows))]
+    let file = match open_once()? {
+        Some(file) => file,
+        None => return Ok(None),
+    };
+
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut fd_meta = file.metadata().map_err(|err| io_err(&format!("inspect open file `{}`", path.display()), &err))?;
+    if crate::private_fs::is_unsafe_symlink_or_reparse(&fd_meta) {
+        return Err(symlink_err());
+    }
+    #[cfg(windows)]
     {
-        let flags = unix_o_nonblock().unwrap_or(0) | unix_o_nofollow().unwrap_or(0);
-        if flags != 0 {
-            opts.custom_flags(flags);
+        // If a normal file turned into a non-surrogate reparse point (e.g. cloud placeholder)
+        // between `symlink_metadata` and `open`, reopen once without `FILE_FLAG_OPEN_REPARSE_POINT`
+        // so the cloud/dedup filter driver serves hydrated contents instead of raw reparse metadata.
+        // Residual window note: because `curvebook-platform` enforces `#![forbid(unsafe_code)]`,
+        // stable safe Rust cannot call `GetFileInformationByHandle` to verify
+        // `(VolumeSerialNumber, FileIndex)` identity across the reopen; the pre-open and post-open
+        // `symlink_metadata` + `fd_meta` checks below are the tightest defense possible without
+        // breaking cloud-placeholder hydration or introducing `unsafe`.
+        if open_reparse_raw && crate::private_fs::is_non_surrogate_reparse_point(&fd_meta) {
+            drop(file);
+            let Some(hydrated) = open_once(false)? else {
+                return Ok(None);
+            };
+            file = hydrated;
+            fd_meta = file.metadata().map_err(|err| io_err(&format!("inspect open file `{}`", path.display()), &err))?;
+            if crate::private_fs::is_unsafe_symlink_or_reparse(&fd_meta) {
+                return Err(symlink_err());
+            }
+            if let Ok(post_lmeta) = std::fs::symlink_metadata(path)
+                && crate::private_fs::is_unsafe_symlink_or_reparse(&post_lmeta)
+            {
+                return Err(symlink_err());
+            }
+        } else if !open_reparse_raw
+            && let Ok(post_lmeta) = std::fs::symlink_metadata(path)
+            && crate::private_fs::is_unsafe_symlink_or_reparse(&post_lmeta)
+        {
+            return Err(symlink_err());
         }
     }
-    let file = match opts.open(path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(err) if is_unix_eloop(&err) => return Err(symlink_err()),
-        Err(err) => return Err(io_err(&format!("open file `{}`", path.display()), &err)),
-    };
-    let fd_meta = file.metadata().map_err(|err| io_err(&format!("inspect open file `{}`", path.display()), &err))?;
     validate_regular_file_meta(path, &fd_meta, max_bytes)?;
-
-    let bytes = read_bounded_to_end(file, path, Some(fd_meta.len()), max_bytes, "file")?;
-    Ok(Some(bytes))
+    Ok(Some((file, fd_meta)))
 }
 
 /// Read valid UTF-8 text from an existing regular file at `path`, bounded by `max_bytes`.

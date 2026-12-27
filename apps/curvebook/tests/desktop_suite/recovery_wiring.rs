@@ -460,7 +460,7 @@ fn menu_commands_roll_back_state_and_bookkeeping_when_journal_write_fails() -> R
     {
         let win = rt.window_mut(wid)?;
         win.attach_recovery_journal(journal);
-        win.checkpoint_recovery_journal()?;
+        let _ = win.checkpoint_recovery_journal()?;
     }
 
     // Fail journal writes: wire `execute_and_journal`, typed `execute_typed_and_journal`, and
@@ -544,7 +544,7 @@ fn control_requests_roll_back_ui_and_journal_when_journal_write_fails() -> Resul
         win.attach_recovery_journal(journal);
         win.execute_and_journal("sheet.createData", json!({ "sheet_id": "d-ctrl", "kind": "column", "cols": 1, "rows": 3 }))?;
         win.execute_and_journal("table.setCell", json!({ "sheet_id": "d-ctrl", "row": 0, "col": 0, "value": 10.0 }))?;
-        win.checkpoint_recovery_journal()?;
+        let _ = win.checkpoint_recovery_journal()?;
     }
 
     let baseline_wal_len = handle.snapshot_backend()?.read_journal_bytes()?.len();
@@ -705,7 +705,7 @@ fn desktop_post_publication_clear_journal_failure_preserves_edit_and_matches_rec
         win.execute_and_journal("table.setCell", json!({ "sheet_id": "s1", "row": 0, "col": 0, "value": 20.0 }))?;
         // Compact the WAL into a snapshot so the subsequent `edit.undo` crosses a checkpoint
         // boundary and must publish a new snapshot (rather than WAL-replaying the undo).
-        win.checkpoint_recovery_journal()?;
+        let _ = win.checkpoint_recovery_journal()?;
     }
 
     // 1. Pre-publication failure must roll back in-memory state (recovery won't recognize it).
@@ -1182,7 +1182,7 @@ fn desktop_ui_incremental_wal_skips_checkpoints_recovers_rolls_back_and_compacts
             json!({ "sheet_id": "s-inc", "title": "Incremental", "kind": "column", "cols": 1, "rows": 6, "auto_graph": false }),
         )?;
         win.attach_recovery_journal(journal);
-        win.checkpoint_recovery_journal()?;
+        let _ = win.checkpoint_recovery_journal()?;
     }
     assert_eq!(counts.snapshots.load(Ordering::Acquire), 1);
     counts.renews.store(0, Ordering::Release);

@@ -157,16 +157,38 @@ impl Cholesky {
     pub fn inverse(&self) -> Result<DenseMatrix, MathError> {
         let n = self.l.nrows();
         let mut inv = DenseMatrix::zeros(n, n)?;
-        let mut e = vec![0.0_f64; n];
+        let mut y = vec![0.0_f64; n];
+        let mut x = vec![0.0_f64; n];
         for col in 0..n {
-            if let Some(slot) = e.get_mut(col) {
-                *slot = 1.0;
+            // Forward substitution `L y = e_col` has `y[0..col] == 0.0`, so start at `i = col`.
+            if let Some(prefix) = y.get_mut(..col) {
+                prefix.fill(0.0);
             }
-            let sol = self.solve(&e)?;
-            if let Some(slot) = e.get_mut(col) {
-                *slot = 0.0;
+            if let Some(yc) = y.get_mut(col) {
+                *yc = 1.0 / self.l.entry(col, col);
             }
-            for (row, &val) in sol.iter().enumerate() {
+            for i in (col + 1)..n {
+                let mut acc = NeumaierSum::new();
+                for (k, &yk) in y.iter().enumerate().take(i).skip(col) {
+                    acc.add(-self.l.entry(i, k) * yk);
+                }
+                if let Some(yi) = y.get_mut(i) {
+                    *yi = acc.total() / self.l.entry(i, i);
+                }
+            }
+            for i in (0..n).rev() {
+                let mut acc = NeumaierSum::new();
+                if let Some(&yi) = y.get(i) {
+                    acc.add(yi);
+                }
+                for (k, &xk) in x.iter().enumerate().take(n).skip(i + 1) {
+                    acc.add(-self.l.entry(k, i) * xk);
+                }
+                if let Some(xi) = x.get_mut(i) {
+                    *xi = acc.total() / self.l.entry(i, i);
+                }
+            }
+            for (row, &val) in x.iter().enumerate() {
                 inv.set_in_bounds(row, col, val);
             }
         }

@@ -1,6 +1,6 @@
 //! `Analyze Data...`, `DuplicateAnalysisPrompt`, and `Change Data Analyzed...` modals (§8.7).
 
-use curvebook_doc::{PValueStackMethod, ProjectDocument, SheetId, TableArchetype, VariableRole};
+use curvebook_doc::{DataSheet, PValueStackMethod, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, TableKind, VariableRole};
 use curvebook_math::SafeClamp;
 use egui::{Context, Id, Key, Modifiers, Ui, Vec2};
 use serde_json::json;
@@ -8,11 +8,12 @@ use serde_json::json;
 use crate::UiApp;
 use crate::dialogs_canvas::{
     ActiveDialog, AnalysisCatalogItem, AnalyzeDialogState, DoseResponseXScale, DuplicateChoice, VariableRoleFilter, catalog_item_by_id,
+    subcolumn_mode_label,
 };
 use crate::egui_shell::AnalyzePickerIntent;
-use crate::i18n::{normalize_locale, table_kind_label, tr};
+use crate::i18n::{analysis_summary, analysis_title, normalize_locale, table_kind_label, tr};
 use crate::inspect::ZLayer;
-use crate::modal_predicates::{ControlEnablement, evaluate_dialog_button, r7_correlation_heatmap_toggle, r10_pcr_outcome_column, source_table_shape};
+use crate::modal_predicates::{ControlEnablement, evaluate_dialog_button, r7_correlation_heatmap_toggle, r10_pcr_outcome_column};
 
 use crate::egui_shell::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpec};
 use crate::egui_shell::inspect_bridge::ModalCaptureReport;
@@ -21,8 +22,8 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 use super::StatsModalsEguiState;
 use super::helpers::{
-    AnalysisModalHost, ModalActionButtonSpec, render_modal_action_button, render_x_scale_warning_banner, resolve_source_data_sheet,
-    show_analysis_modal,
+    AnalysisModalHost, ModalActionButtonSpec, XScaleWarningBannerSpec, render_modal_action_button, render_x_scale_warning_banner,
+    resolve_source_data_sheet, show_analysis_modal,
 };
 use crate::egui_shell::ui_kit::ModalShellSpec;
 
@@ -46,16 +47,17 @@ pub fn render_analyze_sheet_modal(
     let az = &app.canvas_dialogs.analyze;
     let doc = app.document();
     let locale = normalize_locale(&app.locale);
-    let total_compatible = az.curated_entries().len() + az.additional_compatible_entries().len();
+    let total_compatible = az.compatible_entry_count();
     let src_name = az
         .source_sheet_id
         .as_ref()
         .and_then(|id| doc.data_sheet(id).map(|ds| ds.title.as_str()).or_else(|| doc.result_sheet(id).map(|rs| rs.title())))
-        .unwrap_or("Active Sheet");
+        .unwrap_or_else(|| tr(locale, "analyze.active_sheet"));
+    let count_text = tr(locale, "analyze.compatible_count").replace("{n}", &total_compatible.to_string());
     let subtitle = if let Some(kind) = az.source_table_kind {
-        format!("{src_name} ({})  |  {total_compatible} compatible analyses", table_kind_label(locale, kind))
+        format!("{src_name} ({})  |  {count_text}", table_kind_label(locale, kind))
     } else {
-        format!("{src_name}  |  {total_compatible} compatible analyses")
+        format!("{src_name}  |  {count_text}")
     };
 
     let focus_key = Id::unique("analyze_modal.init_focus");
@@ -68,15 +70,17 @@ pub fn render_analyze_sheet_modal(
     }
 
     let ok_en = evaluate_dialog_button(&app.canvas_dialogs, doc, "ok").unwrap_or_else(ControlEnablement::enabled);
-    let banner_text = az.validation_error().unwrap_or(subtitle);
+    let validation_error = az.validation_error();
+    let wants_kb_before = ctx.egui_wants_keyboard_input();
 
     let capture = show_analysis_modal(
         AnalysisModalHost { ctx, tokens, meta, intents, state },
         ModalShellSpec::analysis_dialog(ctx, "dialog.analyze_sheet", tr(locale, "w6.view.modal.analyze_data"), 780.0, 640.0)
-            .with_banner(Some(&banner_text), "analyze.status_banner")
+            .with_banner(validation_error.as_deref(), "analyze.status_banner")
             .with_footer_reserve(40.0),
         |ui, state, meta, intents| {
             let mut form = FormCtx::modal(ui, tokens, meta);
+            render_wrapped_note(&mut form, "analyze.subtitle", &subtitle);
             form.ui.add_space(tokens.metrics.space_xs);
 
             let mut source_choices: Vec<(SheetId, String)> = doc
@@ -122,7 +126,8 @@ pub fn render_analyze_sheet_modal(
                         intents.push_ui("ui.analyze.open", json!({ "sheet_id": next_id.as_str() }));
                     }
                 }
-                let clear_w = 74.0;
+                let clear_lbl = tr(locale, "gallery.clear_selection");
+                let clear_w = 88.0;
                 let edit_w = (row.ui.available_width() - clear_w - tokens.metrics.space_md).max(120.0);
                 let search_id = Id::unique("analyze.search.input");
                 let search_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
@@ -148,16 +153,21 @@ pub fn render_analyze_sheet_modal(
                         .value(Some(json!(state.analyze_query_draft))),
                 );
 
+                let clear_en = if state.analyze_query_draft.trim().is_empty() {
+                    ControlEnablement::disabled(tr(locale, "analyze.search.clear_disabled"))
+                } else {
+                    ControlEnablement::enabled()
+                };
                 if render_modal_action_button(
                     row.ui,
                     tokens,
                     row.meta,
                     ModalActionButtonSpec {
                         widget_id: "analyze.search.clear",
-                        label: "Clear",
+                        label: clear_lbl,
                         primary: false,
                         selected: false,
-                        enablement: &ControlEnablement::enabled(),
+                        enablement: &clear_en,
                     },
                 ) {
                     state.analyze_query_draft.clear();
@@ -192,46 +202,57 @@ pub fn render_analyze_sheet_modal(
         },
         |ui, _state, meta, intents| {
             ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if render_modal_action_button(
-                        ui,
-                        tokens,
-                        meta,
-                        ModalActionButtonSpec {
-                            widget_id: "modal.ok",
-                            label: tr(locale, "btn.ok"),
-                            primary: true,
-                            selected: false,
-                            enablement: &ok_en,
-                        },
-                    ) {
-                        intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-                    }
-                    if render_modal_action_button(
-                        ui,
-                        tokens,
-                        meta,
-                        ModalActionButtonSpec {
-                            widget_id: "modal.cancel",
-                            label: tr(locale, "btn.cancel"),
-                            primary: false,
-                            selected: false,
-                            enablement: &ControlEnablement::enabled(),
-                        },
-                    ) {
-                        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                    }
-                });
+                render_ok_cancel_footer(ui, tokens, meta, locale, &ok_en, intents);
             });
         },
     );
 
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
+        let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-    } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter) && ok_en.enabled {
+    } else if !wants_kb_before
+        && !ctx.egui_wants_keyboard_input()
+        && ok_en.enabled
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
+    {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
     capture
+}
+
+fn render_ok_cancel_footer(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    locale: &str,
+    ok_en: &ControlEnablement,
+    intents: &mut PendingUiIntents,
+) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if render_modal_action_button(
+            ui,
+            tokens,
+            meta,
+            ModalActionButtonSpec { widget_id: "modal.ok", label: tr(locale, "btn.ok"), primary: true, selected: false, enablement: ok_en },
+        ) {
+            intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+        }
+        if render_modal_action_button(
+            ui,
+            tokens,
+            meta,
+            ModalActionButtonSpec {
+                widget_id: "modal.cancel",
+                label: tr(locale, "btn.cancel"),
+                primary: false,
+                selected: false,
+                enablement: &ControlEnablement::enabled(),
+            },
+        ) {
+            let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ui.ctx());
+            intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+        }
+    });
 }
 
 fn render_wrapped_note(form: &mut FormCtx<'_>, widget_id: &str, text: &str) {
@@ -241,9 +262,12 @@ fn render_wrapped_note(form: &mut FormCtx<'_>, widget_id: &str, text: &str) {
 }
 
 fn render_analyze_entry_radio(form: &mut FormCtx<'_>, app: &UiApp, item: &'static AnalysisCatalogItem, intents: &mut PendingUiIntents) {
+    let locale = normalize_locale(&app.locale);
     let selected = app.canvas_dialogs.analyze.selected_entry_id.as_deref() == Some(item.id);
     let en = crate::modal_predicates::evaluate_dialog_widget(&app.canvas_dialogs, app.document(), &format!("analyze.entry.{}", item.id));
-    if form.modal_radio_with_tooltip(&format!("analyze.entry.{}", item.id), item.label, selected, &en, item.summary) {
+    let label = analysis_title(locale, item.id, item.label);
+    let summary = analysis_summary(locale, item.id, item.summary);
+    if form.modal_radio_with_tooltip(&format!("analyze.entry.{}", item.id), label, selected, &en, summary) {
         intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SelectCatalogEntry { entry_id: item.id.to_owned() }));
     }
 }
@@ -252,33 +276,21 @@ fn analyze_category_rank(id: &str) -> (usize, &'static str) {
     if id.starts_with("transform.") {
         (3, "Transform & Clean")
     } else if id.starts_with("fit.")
-        || matches!(
-            id,
-            "stats.linear_regression"
-                | "stats.multiple_linear_regression"
-                | "stats.logistic_regression"
-                | "stats.poisson_regression"
-                | "stats.deming"
-                | "stats.passing_bablok"
-                | "stats.correlation"
-                | "stats.correlation_matrix"
-                | "stats.interpolate"
-        )
+        || matches!(id, "stats.simple_logistic" | "stats.glm" | "stats.passing_bablok" | "stats.corr_matrix" | "stats.ancova")
     {
         (0, "Curve Fitting & Regression")
     } else if matches!(
         id,
         "stats.descriptive"
             | "stats.normality"
-            | "stats.frequency"
+            | "stats.frequency_distribution"
             | "stats.outliers"
             | "stats.levene"
             | "stats.pca"
             | "stats.pcr"
             | "stats.clustering"
             | "stats.multiple_imputation"
-            | "stats.p_value_stack"
-            | "stats.area_under_curve"
+            | "stats.pvalue_stack"
     ) {
         (2, "Descriptive & QC")
     } else {
@@ -286,22 +298,19 @@ fn analyze_category_rank(id: &str) -> (usize, &'static str) {
     }
 }
 
-fn search_alias_entry_ids(query_lc: &str) -> &'static [&'static str] {
-    if query_lc.contains("dose")
-        || query_lc.contains("ic50")
-        || query_lc.contains("ec50")
-        || query_lc.contains("4pl")
-        || query_lc.contains("sigmoid")
-        || query_lc.contains("hill")
-    {
-        &["fit.nonlinear"]
-    } else if query_lc.contains("kaplan") || query_lc.contains("log-rank") || query_lc.contains("logrank") {
-        &["stats.survival"]
-    } else if query_lc.contains("t-test") || query_lc.contains("ttest") || query_lc.contains("mann-whitney") {
-        &["stats.t_test"]
-    } else {
-        &[]
+pub(super) const SEARCH_ALIAS_RULES: &[(&[&str], &[&str])] = &[
+    (&["dose", "ic50", "ec50", "4pl", "sigmoid", "hill"], &["fit.nonlinear"]),
+    (&["kaplan", "log-rank", "logrank"], &["stats.survival_km", "stats.survival_cox"]),
+    (&["t-test", "ttest", "mann-whitney"], &["stats.two_group"]),
+];
+
+pub(super) fn search_alias_entry_ids(query_lc: &str) -> &'static [&'static str] {
+    for &(triggers, ids) in SEARCH_ALIAS_RULES {
+        if triggers.iter().any(|t| query_lc.contains(t)) {
+            return ids;
+        }
     }
+    &[]
 }
 
 fn render_analyze_entries_pane(
@@ -391,8 +400,11 @@ fn render_analyze_entries_pane(
 
         if !extra.is_empty() {
             form.ui.add_space(tokens.metrics.space_xs);
-            let toggle_label =
-                if expanded { tr(locale, "analyze.show_fewer").to_owned() } else { format!("{} ({})", tr(locale, "analyze.show_all"), extra.len()) };
+            let toggle_label = if expanded {
+                tr(locale, "analyze.show_fewer").to_owned()
+            } else {
+                format!("{} ({})", tr(locale, "analyze.show_all"), az.compatible_entry_count())
+            };
             let toggle_resp = crate::egui_shell::ui_kit::link_button(
                 form.ui,
                 tokens,
@@ -437,8 +449,14 @@ fn render_analyze_entries_pane(
     }
 
     if let Some(sel_item) = az.selected_entry_id.as_deref().and_then(catalog_item_by_id) {
+        let locale = normalize_locale(&app.locale);
+        let sel_title = analysis_title(locale, sel_item.id, sel_item.label);
+        let sel_summary = analysis_summary(locale, sel_item.id, sel_item.summary);
         form.ui.add_space(tokens.metrics.space_sm);
-        render_wrapped_note(&mut form, "analyze.selected_summary", sel_item.summary);
+        form.ui.separator();
+        form.ui.add_space(tokens.metrics.space_xxs);
+        form.ui.label(egui::RichText::new(sel_title).size(tokens.metrics.font_ui_small_pt).strong().color(tokens.text_primary));
+        render_wrapped_note(&mut form, "analyze.selected_summary", sel_summary);
     }
 
     // Matching existing duplicate notice if present
@@ -478,40 +496,36 @@ fn summarize_source_column_roles(doc: &ProjectDocument, az: &AnalyzeDialogState)
     let count_selected = |total: usize| if az.selected_data_sets.is_empty() { total } else { az.selected_data_sets.len().min(total) };
     match &ds.archetype {
         TableArchetype::Xy(xy) => {
-            let x_title = if xy.x_title.trim().is_empty() { "X" } else { xy.x_title.trim() };
-            let total = xy.data_sets.len();
-            Some(format!("X: {x_title}  |  Y data sets: {}/{total}", count_selected(total)))
+            let x = if xy.x_title.trim().is_empty() { "X" } else { xy.x_title.trim() };
+            Some(format!("X: {x}  |  Y data sets: {}/{}", count_selected(xy.data_sets.len()), xy.data_sets.len()))
         }
         TableArchetype::Survival(s) => {
-            let t_title = if s.time_title.trim().is_empty() { "Time" } else { s.time_title.trim() };
-            let total = s.cohorts.len();
-            Some(format!("Time: {t_title}  |  Cohorts: {}/{total}", count_selected(total)))
+            let t = if s.time_title.trim().is_empty() { "Time" } else { s.time_title.trim() };
+            Some(format!("Time: {t}  |  Cohorts: {}/{}", count_selected(s.cohorts.len()), s.cohorts.len()))
         }
-        TableArchetype::Column(c) => {
-            let total = c.data_sets.len();
-            Some(format!("Groups: {}/{total} included", count_selected(total)))
-        }
-        TableArchetype::Grouped(g) => {
-            let total = g.data_sets.len();
-            Some(format!("Column groups: {}/{total} included", count_selected(total)))
-        }
-        TableArchetype::Contingency(c) => {
-            let total = c.data_sets.len();
-            Some(format!("Contingency columns: {}/{total} included", count_selected(total)))
-        }
-        TableArchetype::Nested(n) => {
-            let total = n.groups.len();
-            Some(format!("Nested groups: {}/{total} included", count_selected(total)))
-        }
-        TableArchetype::PartsOfWhole(p) => {
-            let total = p.data_sets.len();
-            Some(format!("Data sets: {}/{total} included", count_selected(total)))
-        }
-        TableArchetype::MultipleVariables(mv) => {
-            let total = mv.variables.len();
-            Some(format!("Variables: {}/{total} included", count_selected(total)))
-        }
+        TableArchetype::Column(c) => Some(format!("Groups: {}/{} included", count_selected(c.data_sets.len()), c.data_sets.len())),
+        TableArchetype::Grouped(g) => Some(format!("Column groups: {}/{} included", count_selected(g.data_sets.len()), g.data_sets.len())),
+        TableArchetype::Contingency(c) => Some(format!("Contingency columns: {}/{} included", count_selected(c.data_sets.len()), c.data_sets.len())),
+        TableArchetype::Nested(n) => Some(format!("Nested groups: {}/{} included", count_selected(n.groups.len()), n.groups.len())),
+        TableArchetype::PartsOfWhole(p) => Some(format!("Data sets: {}/{} included", count_selected(p.data_sets.len()), p.data_sets.len())),
+        TableArchetype::MultipleVariables(mv) => Some(format!("Variables: {}/{} included", count_selected(mv.variables.len()), mv.variables.len())),
     }
+}
+
+fn render_column_roles_summary(form: &mut FormCtx<'_>, summary: Option<&str>) {
+    let Some(text) = summary else { return };
+    let spec = ClippedTextSpec {
+        widget_id: "analyze.column_roles_summary",
+        role: "status",
+        text,
+        font_size: form.tokens.metrics.font_ui_small_pt,
+        color: form.tokens.text_muted,
+        z_layer: ZLayer::ModalDialog,
+        tooltip: Some(text),
+        record_meta: true,
+    };
+    render_clipped_text(form.ui, form.meta, spec);
+    form.ui.add_space(form.tokens.metrics.space_xs);
 }
 
 fn render_analyze_datasets_pane(
@@ -533,23 +547,7 @@ fn render_analyze_datasets_pane(
     }
     synced_pca_preds.sort_unstable();
 
-    if let Some(role_summary) = summarize_source_column_roles(app.document(), az) {
-        render_clipped_text(
-            form.ui,
-            form.meta,
-            ClippedTextSpec {
-                widget_id: "analyze.column_roles_summary",
-                role: "status",
-                text: &role_summary,
-                font_size: tokens.metrics.font_ui_small_pt,
-                color: tokens.text_muted,
-                z_layer: ZLayer::ModalDialog,
-                tooltip: Some(&role_summary),
-                record_meta: true,
-            },
-        );
-        form.ui.add_space(tokens.metrics.space_xs);
-    }
+    let role_summary = summarize_source_column_roles(app.document(), az);
 
     if is_pca_or_pcr && !az.variable_candidates.is_empty() {
         form.section_title_with_tooltip(
@@ -589,6 +587,7 @@ fn render_analyze_datasets_pane(
             "Columns to analyze",
             "Choose which variables to include in this analysis. Unchecked columns remain untouched in the source table.",
         );
+        render_column_roles_summary(form, role_summary.as_deref());
         if has_mixed_mv_roles {
             if let Some(target) = form.segmented_row([
                 SegmentItem::new("analyze.mv.filter.all", "All", VariableRoleFilter::All, az.role_filter == VariableRoleFilter::All)
@@ -660,6 +659,7 @@ fn render_analyze_datasets_pane(
             "Columns to analyze",
             "Choose which data columns (groups) to include in this analysis. Unchecked columns remain untouched in the source table.",
         );
+        render_column_roles_summary(form, role_summary.as_deref());
         let titles = column_titles_for_draft(app.document(), Some(src_id));
         let all_selected = az.selected_data_sets.is_empty();
         if form.modal_checkbox_with_tooltip(
@@ -767,21 +767,26 @@ fn render_analyze_log_x_scale_warning(
     ) else {
         return;
     };
-    if let Some(alt_id) = render_x_scale_warning_banner(
-        form,
-        eq_id,
-        &warn.reason,
-        warn.suggested_equation_id.as_deref(),
-        "analyze.warning.log_x_scale",
-        "analyze.warning.switch_non_log",
-        "analyze.warning.switch_log",
-        false,
-    ) {
+    let banner = XScaleWarningBannerSpec {
+        equation_id: eq_id,
+        reason: &warn.reason,
+        suggested_equation_id: warn.suggested_equation_id.as_deref(),
+        status_widget_id: "analyze.warning.log_x_scale",
+        switch_non_log_widget_id: "analyze.warning.switch_non_log",
+        switch_log_widget_id: "analyze.warning.switch_log",
+        use_segmented_switch: false,
+    };
+    if let Some(alt_id) = render_x_scale_warning_banner(form, banner) {
         intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetEquationId { equation_id: alt_id }));
     }
 }
 
-fn render_analyze_outlier_options(form: &mut FormCtx<'_>, az: &AnalyzeDialogState, intents: &mut PendingUiIntents) {
+fn render_analyze_outlier_options(
+    form: &mut FormCtx<'_>,
+    az: &AnalyzeDialogState,
+    locale_preset: &crate::i18n::LocalePreset,
+    intents: &mut PendingUiIntents,
+) {
     form.ui.add_space(6.0);
     form.section_title("Outlier Identification Mode");
     let is_grubbs = az.outlier_method == "grubbs";
@@ -794,7 +799,8 @@ fn render_analyze_outlier_options(form: &mut FormCtx<'_>, az: &AnalyzeDialogStat
     ) {
         intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetOutlierMethod { method: String::from(method) }));
     }
-    let val_text = if is_grubbs { format!("{:.3}", az.outlier_alpha) } else { format!("{:.1}%", az.outlier_fdr_q_percent) };
+    let raw_val = if is_grubbs { format!("{:.3}", az.outlier_alpha) } else { format!("{:.1}%", az.outlier_fdr_q_percent) };
+    let val_text = crate::grid_view::localize_decimal_str(raw_val, locale_preset);
     let step = form.stepper_row(StepperRowSpec::new(
         "analyze.outlier.param",
         if is_grubbs { "Significance Alpha" } else { "Max Desired FDR Q (%)" },
@@ -845,7 +851,7 @@ fn render_analyze_corr_options(form: &mut FormCtx<'_>, az: &AnalyzeDialogState, 
     }
     if !az.mv_corr.correlation_all_pairs {
         form.ui.label(
-            egui::RichText::new("Engine computes all selected column pairs; unchecking disables heatmap graph creation.")
+            egui::RichText::new("All selected column pairs are computed; unchecking disables heatmap graph creation.")
                 .small()
                 .color(form.tokens.text_muted),
         );
@@ -867,7 +873,7 @@ fn render_analyze_entry_specific_options(
     let en = ControlEnablement::enabled();
     render_analyze_dose_response_scale_section(form, app, state, az, locale, intents);
     if matches!(az.selected_entry_id.as_deref(), Some("stats.outliers" | "outliers")) {
-        render_analyze_outlier_options(form, az, intents);
+        render_analyze_outlier_options(form, az, &app.locale_preset, intents);
     }
     if matches!(az.selected_entry_id.as_deref(), Some("stats.corr_matrix" | "correlation" | "correlation_matrix")) {
         render_analyze_corr_options(form, az, intents);
@@ -928,10 +934,11 @@ fn render_analyze_entry_specific_options(
                 .value(Some(json!(cur_method_lbl))),
         );
 
+        let thresh_txt = crate::grid_view::localize_decimal_str(format!("{:.3}", az.pvalue_stack_threshold), &app.locale_preset);
         let thresh_step = form.stepper_row(StepperRowSpec::new(
             "analyze.pvalue_stack.threshold",
             if az.pvalue_stack_method.is_fdr() { "Desired FDR Q" } else { "FWER Alpha" },
-            &format!("{:.3}", az.pvalue_stack_threshold),
+            &thresh_txt,
         ));
         if thresh_step != 0 {
             let next_t = (az.pvalue_stack_threshold + if thresh_step > 0 { 0.01 } else { -0.01 }).clamp_or_lo(0.001, 0.50);
@@ -958,17 +965,7 @@ fn render_analyze_entry_specific_options(
         }
     }
     if matches!(az.selected_entry_id.as_deref(), Some("stats.factorial_anova" | "two_way_anova")) {
-        form.ui.add_space(6.0);
-        form.section_title("REML Residual Covariance Structure");
-        let cov_en = crate::modal_predicates::evaluate_dialog_widget(&app.canvas_dialogs, app.document(), "analyze.factorial.residual_covariance");
-        let cov_lbl = match az.factorial_residual_covariance {
-            curvebook_doc::ResidualCovariance::CompoundSymmetry => "Compound Symmetry",
-            curvebook_doc::ResidualCovariance::Unstructured => "Unstructured",
-            curvebook_doc::ResidualCovariance::Ar1 => "AR(1)",
-        };
-        if form.modal_seg_btn("analyze.factorial.residual_covariance", cov_lbl, false, &cov_en) {
-            intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("analyze.factorial.residual_covariance") });
-        }
+        super::factorial_three_way::render_analyze_factorial_options(form, app, az, intents);
     }
 }
 
@@ -999,7 +996,7 @@ pub fn render_duplicate_analysis_modal(
             let is_create = az.duplicate_choice == DuplicateChoice::CreateNew;
             if let Some(choice) = form.radio_grid(
                 [
-                    RadioItem::new("analyze_picker.dup.create_new", "Create a new ResultSheet", DuplicateChoice::CreateNew),
+                    RadioItem::new("analyze_picker.dup.create_new", "Create a new result sheet", DuplicateChoice::CreateNew),
                     RadioItem::new(
                         "analyze_picker.dup.modify_existing",
                         "Modify existing analysis parameters & results",
@@ -1025,40 +1022,12 @@ pub fn render_duplicate_analysis_modal(
             }
         },
         |ui, _state, meta, intents| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if render_modal_action_button(
-                    ui,
-                    tokens,
-                    meta,
-                    ModalActionButtonSpec {
-                        widget_id: "modal.ok",
-                        label: tr(locale, "btn.ok"),
-                        primary: true,
-                        selected: false,
-                        enablement: &ControlEnablement::enabled(),
-                    },
-                ) {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-                }
-                if render_modal_action_button(
-                    ui,
-                    tokens,
-                    meta,
-                    ModalActionButtonSpec {
-                        widget_id: "modal.cancel",
-                        label: tr(locale, "btn.cancel"),
-                        primary: false,
-                        selected: false,
-                        enablement: &ControlEnablement::enabled(),
-                    },
-                ) {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                }
-            });
+            render_ok_cancel_footer(ui, tokens, meta, locale, &ControlEnablement::enabled(), intents);
         },
     );
 
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
+        let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     } else if !ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
@@ -1086,7 +1055,7 @@ pub fn render_change_data_analyzed_modal(
         .selected_target_id
         .as_ref()
         .map(|_| ControlEnablement::enabled())
-        .unwrap_or_else(|| ControlEnablement::disabled("Select a compatible source DataSheet."));
+        .unwrap_or_else(|| ControlEnablement::disabled("Select a compatible source data table."));
     let locale = normalize_locale(&app.locale);
 
     let capture = show_analysis_modal(
@@ -1098,7 +1067,7 @@ pub fn render_change_data_analyzed_modal(
         |ui, _state, _w, _h, meta, intents| {
             let mut form = FormCtx::modal(ui, tokens, meta);
             form.section_title_with_tooltip(
-                "Compatible Source DataSheets",
+                "Compatible Source Data Tables",
                 "Choose a compatible data table to feed this analysis. Incompatible table types are shown grayed out with the reason.",
             );
             if cd.candidates.is_empty() {
@@ -1108,8 +1077,8 @@ pub fn render_change_data_analyzed_modal(
                     ClippedTextSpec {
                         widget_id: "change_data.empty",
                         role: "status",
-                        text: "No DataSheets available in document.",
-                        font_size: 11.5,
+                        text: "No data tables available in document.",
+                        font_size: tokens.metrics.font_ui_small_pt,
                         color: tokens.text_muted,
                         z_layer: ZLayer::ModalDialog,
                         tooltip: None,
@@ -1122,10 +1091,9 @@ pub fn render_change_data_analyzed_modal(
                     let en = if cand.compatible {
                         ControlEnablement::enabled()
                     } else {
-                        ControlEnablement::disabled(cand.incompatible_reason.as_deref().unwrap_or("Incompatible table archetype"))
+                        ControlEnablement::disabled(cand.incompatible_reason.as_deref().unwrap_or("Incompatible table format"))
                     };
-                    let (rows, cols, _) = source_table_shape(doc, Some(&cand.sheet_id));
-                    let lbl = format!("{} [{} — {}×{}]", cand.title, cand.table_kind.label(), rows, cols);
+                    let lbl = format_retarget_candidate_label(doc, &cand.sheet_id, &cand.title, cand.table_kind, locale);
                     if form.modal_radio(&format!("change_data.candidate.{idx}"), &lbl, selected, &en) {
                         intents.push(UiIntent::SelectRetargetSource { target_data_sheet_id: cand.sheet_id.clone() });
                     }
@@ -1173,34 +1141,12 @@ pub fn render_change_data_analyzed_modal(
             }
         },
         |ui, _state, meta, intents| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if render_modal_action_button(
-                    ui,
-                    tokens,
-                    meta,
-                    ModalActionButtonSpec { widget_id: "modal.ok", label: tr(locale, "btn.ok"), primary: true, selected: false, enablement: &ok_en },
-                ) {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-                }
-                if render_modal_action_button(
-                    ui,
-                    tokens,
-                    meta,
-                    ModalActionButtonSpec {
-                        widget_id: "modal.cancel",
-                        label: tr(locale, "btn.cancel"),
-                        primary: false,
-                        selected: false,
-                        enablement: &ControlEnablement::enabled(),
-                    },
-                ) {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                }
-            });
+            render_ok_cancel_footer(ui, tokens, meta, locale, &ok_en, intents);
         },
     );
 
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
+        let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     } else if !ctx.egui_wants_keyboard_input()
         && ok_en.enabled
@@ -1209,4 +1155,35 @@ pub fn render_change_data_analyzed_modal(
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
     capture
+}
+
+/// Format a spelled-out, localized table structure summary (`"XY table · 20 rows, 7 data sets, 3 replicates"`).
+pub(super) fn format_table_structure_summary(ds: &DataSheet, locale: &str) -> String {
+    let (rows, cols) = (ds.archetype.row_count(), ds.archetype.column_count());
+    let (k, t_word, r_word) = (table_kind_label(locale, ds.kind()), tr(locale, "table.dim.table"), tr(locale, "import_preview.unit.rows"));
+    let col_unit = match &ds.archetype {
+        TableArchetype::Xy(_) | TableArchetype::Grouped(_) | TableArchetype::PartsOfWhole(_) => tr(locale, "table.dim.data_sets"),
+        TableArchetype::Column(_) | TableArchetype::Contingency(_) => tr(locale, "import_preview.unit.columns"),
+        TableArchetype::Survival(_) => tr(locale, "table.dim.cohorts"),
+        TableArchetype::MultipleVariables(_) => tr(locale, "table.dim.variables"),
+        TableArchetype::Nested(_) => tr(locale, "table.dim.groups"),
+    };
+    let tail = match (&ds.archetype, ds.archetype.primary_subcolumn_mode()) {
+        (_, Some(SubcolumnMode::RawReplicates(n))) if n > 1 => format!(", {n} {}", tr(locale, "table.dim.replicates")),
+        (_, Some(SubcolumnMode::Single | SubcolumnMode::RawReplicates(_))) => String::new(),
+        (_, Some(summary)) => format!(" ({})", subcolumn_mode_label(locale, summary)),
+        (TableArchetype::Nested(nt), None) => {
+            let n = nt.groups.iter().map(|g| g.subcolumn_titles.len()).max().unwrap_or(0);
+            if n > 1 { format!(", {n} {}", tr(locale, "table.dim.subcolumns")) } else { String::new() }
+        }
+        (_, None) => String::new(),
+    };
+    format!("{k} {t_word} \u{00b7} {rows} {r_word}, {cols} {col_unit}{tail}")
+}
+
+pub(super) fn format_retarget_candidate_label(doc: &ProjectDocument, sheet_id: &SheetId, title: &str, kind: TableKind, locale: &str) -> String {
+    match doc.data_sheet(sheet_id) {
+        Some(ds) => format!("{title} \u{2014} {}", format_table_structure_summary(ds, locale)),
+        None => format!("{title} \u{2014} {} {}", table_kind_label(locale, kind), tr(locale, "table.dim.table")),
+    }
 }

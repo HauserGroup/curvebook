@@ -4,10 +4,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_chart::scene::preflight_check_scene_with_typography;
 use curvebook_chart::{
-    ChartScene, ChartWarning, CompileOptions, compile_graph_for_export, compile_graph_with_typography, compile_layout_for_export,
+    ChartScene, ChartWarning, CompileOptions, ScenePrimitive, compile_graph_for_export, compile_graph_with_typography, compile_layout_for_export,
     compile_layout_with_typography,
 };
-use curvebook_doc::{ErrorCode, ProjectDocument, SheetId};
+use curvebook_doc::{ErrorCode, ProjectDocument, ResultSheet, ResultStatus, SheetId};
 use curvebook_render::{MAX_RASTER_DIM_PX, MAX_RASTER_PIXELS, RenderTargetSpec};
 use curvebook_text::{ExportFallbackEvent, ExportTypography, FontFallbackSource};
 
@@ -88,7 +88,9 @@ pub fn resolve_json_target_by_name_or_id(doc: &ProjectDocument, sheet: Option<&s
     if let Some(needle) = sheet {
         let found = find_sheet_id_by_name(&doc.result_sheets, needle, |r| &r.id, |r| r.title())
             .or_else(|| find_sheet_id_by_name(&doc.data_sheets, needle, |d| &d.id, |d| &d.title))
-            .or_else(|| find_sheet_id_by_name(&doc.info_sheets, needle, |s| &s.id, |s| &s.title));
+            .or_else(|| find_sheet_id_by_name(&doc.info_sheets, needle, |s| &s.id, |s| &s.title))
+            .or_else(|| find_sheet_id_by_name(&doc.graph_sheets, needle, |g| &g.id, |g| &g.title))
+            .or_else(|| find_sheet_id_by_name(&doc.layout_sheets, needle, |l| &l.id, |l| &l.title));
         let id = found.ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("sheet `{needle}` not found for JSON export")))?;
         let label = id.as_str().to_owned();
         return Ok((ExportTarget::Explicit(id), Some(label)));
@@ -276,6 +278,40 @@ pub(super) fn append_fallback_warnings(warnings: &mut Vec<ChartWarning>, fallbac
     }
 }
 
+pub(super) fn append_strict_preflight_warnings(warnings: &mut Vec<ChartWarning>, scene: &ChartScene, typography: &ExportTypography) {
+    for issue in preflight_check_scene_with_typography(scene, typography) {
+        if issue.severity == "info" {
+            continue;
+        }
+        if !warnings.iter().any(|w| w.code == issue.code) {
+            warnings.push(ChartWarning::new(issue.code, issue.message));
+        }
+    }
+}
+
+/// Return a `pending_result_sheet` warning when `rs` is awaiting recalculation (`CB-1694`).
+pub(crate) fn pending_result_sheet_warning(rs: &ResultSheet) -> Option<ChartWarning> {
+    matches!(rs.status, ResultStatus::Dirty)
+        .then(|| ChartWarning::new("pending_result_sheet", format!("result sheet `{}` is pending recalculation; exported table may be stale", rs.id)))
+}
+
+/// Shared transparency detector for EMF exports across standalone EMF and OOXML figures (`CB-1703`, `CB-1781`).
+pub(super) fn append_emf_transparency_warning(warnings: &mut Vec<ChartWarning>, scene: &ChartScene) {
+    let has_translucent = scene.primitives.iter().any(|p| match p {
+        ScenePrimitive::Path { fill, stroke, .. } => {
+            fill.as_ref().is_some_and(|f| f.color.a > 0 && f.color.a < 255) || stroke.as_ref().is_some_and(|s| s.color.a > 0 && s.color.a < 255)
+        }
+        ScenePrimitive::Text(t) => t.color.a > 0 && t.color.a < 255,
+        _ => false,
+    });
+    if has_translucent && !warnings.iter().any(|w| w.code == "emf_translucent_fill_flattened") {
+        warnings.push(ChartWarning::new(
+            "emf_translucent_fill_flattened",
+            "EMF vector export flattens translucent fills, strokes, and text against underlying colors; export SVG, PDF, or PNG to preserve alpha transparency",
+        ));
+    }
+}
+
 /// Compile a specific graph or layout sheet into a [`ChartScene`] using the global default [`ExportTypography`].
 ///
 /// # Errors
@@ -457,5 +493,10 @@ pub fn resolve_strict_raster_target(
         .with_remediation("Reduce `width_px`, `height_px`, or `dpi`.")
         .with_details(json!({ "total_pixels": total_pixels, "max_pixels": MAX_RASTER_PIXELS, "width_px": w, "height_px": h, "dpi": dpi_val })));
     }
-    Ok(RenderTargetSpec { width_px: w, height_px: h, dpi: dpi_val })
+    let resolved_dpi = match (dpi, width_px, height_px) {
+        (Some(explicit), _, _) => explicit,
+        (None, Some(_), None) | (None, None, Some(_)) | (None, Some(_), Some(_)) => RenderTargetSpec::effective_dpi_for_pixels(scene, w, h, dpi_val),
+        (None, None, None) => dpi_val,
+    };
+    Ok(RenderTargetSpec { width_px: w, height_px: h, dpi: resolved_dpi })
 }

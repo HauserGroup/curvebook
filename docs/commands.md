@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 137
+Registered commands: 142
 
 ## Project & Files (`project`)
 
@@ -11,7 +11,7 @@ Registered commands: 137
 - **Shortcut:** `Cmd+N`
 - **Summary:** Create a fresh empty CurveBook project.
 - **Beginner note:** Replaces the active workspace with an empty project document (preserving undo history in this session).
-- **Parameters:** `title` (string|null)
+- **Parameters:** `discard_unsaved` (boolean|null), `title` (string|null)
 
 ### `project.createCheckpoint` — Create Checkpoint
 
@@ -48,7 +48,6 @@ Registered commands: 137
 ### `project.inspect` — Inspect Project
 
 - **Effects:** `IDEMPOTENT`
-- **Menu:** `View/Inspect Project`
 - **Summary:** Inspect sheet structure, metadata, and upstream dependency edges.
 - **Beginner note:** Returns a structured read-only summary of all sheets, constants, checkpoints, and optional single-sheet dependencies.
 - **Parameters:** `sheet_id` (string|null)
@@ -83,7 +82,7 @@ Registered commands: 137
 - **Menu:** `File/New Project`
 - **Summary:** Create a fresh empty CurveBook project.
 - **Beginner note:** Creates a clean empty project document with an optional title; alias for `file.new`.
-- **Parameters:** `title` (string|null)
+- **Parameters:** `discard_unsaved` (boolean|null), `title` (string|null)
 
 ### `project.open` — Open Project
 
@@ -93,6 +92,14 @@ Registered commands: 137
 - **Summary:** Load a `.curvebook` archive or unpacked `.curvebook.d/` directory.
 - **Beginner note:** Opens a project from a filesystem path or base64 archive payload and replaces the current session document.
 - **Parameters:** `bytes_base64` (string|null), `path` (string|null), `unpacked` (boolean|null)
+
+### `project.openExample` — Open Example
+
+- **Effects:** `MUTATES_DOCUMENT | MAY_DISCARD_DATA | MODIFIES_CHECKPOINTS | MODIFIES_IMAGE_ASSETS`
+- **Menu:** `File/Open Example`
+- **Summary:** Load one of the built-in scientific example projects into the active session.
+- **Beginner note:** Replaces the active workspace with a built-in example project (either the finished analysis and figure or its starter data table).
+- **Parameters:** `example_id` (string|null), `mode` (string|null)
 
 ### `project.recalculate` — Recalculate All
 
@@ -175,11 +182,11 @@ Registered commands: 137
 
 ### `sheet.applyPipeline` — Apply Pipeline From
 
-- **Effects:** `MUTATES_DOCUMENT`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
 - **Menu:** `Analyze/Apply Pipeline From`
 - **Summary:** Apply a donor table's live analyses, graphs, and optional layouts onto one or more already-populated data tables.
 - **Beginner note:** Repeats an existing table's analyses and styled graphs onto one or more populated data tables of the same type.
-- **Parameters:** `apply_analyses` (boolean|null), `apply_graphs` (boolean|null), `apply_layouts` (boolean|null), `donor_sheet_id*` (string), `prefix` (string|null), `replace_uninitialized_graphs` (boolean|null), `reset_manual_axis_limits` (boolean|null), `sheet_id` (string|null), `target_sheet_ids` (array|null)
+- **Parameters:** `apply_analyses` (boolean|null), `apply_graphs` (boolean|null), `apply_layouts` (boolean|null), `donor_path` (string|null), `donor_sheet_id*` (string), `prefix` (string|null), `replace_uninitialized_graphs` (boolean|null), `reset_manual_axis_limits` (boolean|null), `sheet_id` (string|null), `target_sheet_ids` (array|null)
 
 ### `sheet.clearOrigin` — Clear Origin Badge
 
@@ -191,11 +198,11 @@ Registered commands: 137
 
 ### `sheet.clonePipeline` — Clone Pipeline
 
-- **Effects:** `MUTATES_DOCUMENT`
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
 - **Menu:** `Insert/Clone Pipeline`
 - **Summary:** Clone a table structure and downstream analysis/graph/layout pipeline for a new experimental run.
 - **Beginner note:** Creates a new table preserving X coordinates, analyses, graphs, and layouts while clearing Y replicates for new measurements.
-- **Parameters:** `clear_column_titles` (boolean|null), `clear_data` (boolean|null), `clear_results` (boolean|null), `clear_row_titles` (boolean|null), `clear_y_values` (boolean|null), `clone_analyses` (boolean|null), `clone_graphs` (boolean|null), `clone_layouts` (boolean|null), `keep_x_values` (boolean|null), `new_sheet_id` (string|null), `override_replicates` (integer|null), `prefix` (string|null), `sheet_id*` (string), `title` (string|null)
+- **Parameters:** `clear_column_titles` (boolean|null), `clear_data` (boolean|null), `clear_results` (boolean|null), `clear_row_titles` (boolean|null), `clear_y_values` (boolean|null), `clone_analyses` (boolean|null), `clone_graphs` (boolean|null), `clone_layouts` (boolean|null), `donor_path` (string|null), `keep_x_values` (boolean|null), `new_sheet_id` (string|null), `override_replicates` (integer|null), `override_subcolumn_mode` (any), `prefix` (string|null), `sheet_id*` (string), `title` (string|null)
 
 ### `sheet.createData` — New Data Table
 
@@ -250,8 +257,8 @@ Registered commands: 137
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
 - **Menu:** `Edit/Freeze Sheet`
-- **Summary:** Lock a DataSheet against accidental cell, link, or structural edits.
-- **Beginner note:** Prevents mutations, link refreshes, renaming, and deletion on a DataSheet while allowing downstream reads and graphs.
+- **Summary:** Lock a DataSheet or ResultSheet snapshot against edits and automatic recalculation.
+- **Beginner note:** Freezes a DataSheet against edits or freezes a ResultSheet snapshot so upstream changes pause recalculation until unfrozen.
 - **Parameters:** `sheet_id*` (string)
 
 ### `sheet.rename` — Rename Sheet
@@ -278,12 +285,20 @@ Registered commands: 137
 - **Beginner note:** Focuses a sheet in the navigator (`mode: "navigator"`) or sub-sheet family view (`mode: "family"`).
 - **Parameters:** `mode` (string|null), `sheet_id*` (string)
 
+### `sheet.setColorTag` — Highlight Sheet
+
+- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Menu:** `Edit/Highlight Sheet`
+- **Summary:** Assign or clear a navigator color tag swatch on any sheet.
+- **Beginner note:** Highlights a sheet with a preset or custom color swatch in the Navigator and Sheet Gallery, or clears the tag when `color` is null.
+- **Parameters:** `color` (any), `sheet_id*` (string)
+
 ### `sheet.unfreeze` — Unfreeze Sheet
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
 - **Menu:** `Edit/Unfreeze Sheet`
-- **Summary:** Unlock a frozen DataSheet and recalculate linked dependents.
-- **Beginner note:** Restores mutability to a frozen DataSheet and triggers immediate link/DAG recalculation.
+- **Summary:** Unlock a frozen DataSheet or ResultSheet and recalculate linked dependents.
+- **Beginner note:** Restores mutability or live recalculation to a frozen DataSheet or ResultSheet and triggers immediate DAG recalculation.
 - **Parameters:** `sheet_id*` (string)
 
 ### `sheet.updateFloatingNote` — Update Floating Note
@@ -359,7 +374,7 @@ Registered commands: 137
 - **Menu:** `File/Import/CSV or TSV`
 - **Summary:** Import CSV or TSV data from a file path or inline text into a new or existing data table.
 - **Beginner note:** Create a new data table or populate an existing one from a CSV or TSV file.
-- **Parameters:** `anchor` (any), `archetype` (string|null), `convert_x_time_unit` (any), `csv` (string|null), `decimal_separator` (string|null), `delimiter` (string|null), `extract_preamble_info` (boolean|null), `filter` (any), `has_header` (boolean|null), `has_row_titles` (boolean|null), `header_rows` (integer|null), `link` (boolean|null), `mode` (string|null), `normalize_decimal` (boolean|null), `path` (string|null), `propagate_title_header` (boolean|null), `replace` (boolean|null), `replicates` (integer|null), `sheet_id` (string|null), `skip_contiguous_blanks` (boolean|null), `split_by_column` (integer|null), `start_col` (integer|null), `start_row` (integer|null), `start_subcol` (integer|null), `subcolumn_mode` (any), `title` (string|null), `transpose` (boolean|null)
+- **Parameters:** `anchor` (any), `archetype` (string|null), `convert_x_time_unit` (any), `csv` (string|null), `decimal_separator` (string|null), `delimiter` (string|null), `extract_preamble_info` (boolean|null), `filter` (any), `has_header` (boolean|null), `has_row_titles` (boolean|null), `header_rows` (integer|null), `link` (boolean|null), `mode` (string|null), `normalize_decimal` (boolean|null), `path` (string|null), `propagate_title_header` (boolean|null), `record_source_constants` (boolean|null), `replace` (boolean|null), `replicates` (integer|null), `sheet_id` (string|null), `skip_contiguous_blanks` (boolean|null), `split_by_column` (integer|null), `start_col` (integer|null), `start_row` (integer|null), `start_subcol` (integer|null), `subcolumn_mode` (any), `title` (string|null), `transpose` (boolean|null)
 
 ### `table.importPlateMap` — Import Plate Map
 
@@ -399,7 +414,7 @@ Registered commands: 137
 - **Menu:** `File/Import/XLSX Workbook`
 - **Summary:** Import one or more worksheets (or list available sheets) from an .xlsx workbook file, base64, or byte array.
 - **Beginner note:** Open or merge worksheets from a spreadsheet workbook (.xlsx) into the project.
-- **Parameters:** `archetype` (string|null), `bytes` (array|null), `bytes_base64` (string|null), `cell_range` (string|null), `extract_preamble_info` (boolean|null), `fill_merged_cells` (boolean|null), `has_header` (boolean|null), `has_row_titles` (boolean|null), `header_rows` (integer|null), `include_hidden` (boolean|null), `list_sheets` (boolean|null), `merge` (boolean|null), `merged_at` (string|null), `path` (string|null), `row_match` (any), `sheet_indices` (array|null), `sheets` (array|null), `skip_rows` (integer|null), `split_by_column` (integer|null), `subcolumn_mode` (any), `title` (string|null)
+- **Parameters:** `archetype` (string|null), `bytes` (array|null), `bytes_base64` (string|null), `cell_range` (string|null), `defined_name` (string|null), `defined_name_scope` (string|null), `extract_preamble_info` (boolean|null), `fill_merged_cells` (boolean|null), `has_header` (boolean|null), `has_row_titles` (boolean|null), `header_rows` (integer|null), `include_hidden` (boolean|null), `include_totals_row` (boolean|null), `link` (boolean|null), `list_sheets` (boolean|null), `list_targets` (boolean|null), `merge` (boolean|null), `merged_at` (string|null), `path` (string|null), `record_source_constants` (boolean|null), `row_match` (any), `sheet_indices` (array|null), `sheets` (array|null), `skip_rows` (integer|null), `split_by_column` (integer|null), `subcolumn_mode` (any), `table_name` (string|null), `title` (string|null)
 
 ### `table.insertColumn` — Insert Column
 
@@ -430,9 +445,9 @@ Registered commands: 137
 
 - **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
 - **Menu:** `Edit/Paste Special/Paste Link`
-- **Summary:** Attach a live linked region from an internal sheet or external delimited file and sync immediately.
-- **Beginner note:** Link a range from another sheet or CSV/TSV file so updates flow through automatically.
-- **Parameters:** `anchor` (any), `baseline` (any), `decimal_separator` (string|null), `delimiter` (string|null), `exclude_row_predicate` (string|null), `filter` (any), `link_id` (string|null), `link_spec` (object|null), `mode` (string|null), `normalize_decimal` (boolean|null), `propagate_title_header` (boolean|null), `provenance` (string|null), `skip_contiguous_blanks` (boolean|null), `source_kind` (string|null), `source_path` (string|null), `source_range` (any), `source_sheet_id` (string|null), `start_col` (integer|null), `start_row` (integer|null), `start_subcol` (integer|null), `tab_id` (string|null), `target_sheet_id*` (string), `transpose` (boolean|null)
+- **Summary:** Attach a live linked region from an internal sheet or external delimited/.xlsx file and sync immediately.
+- **Beginner note:** Link a range from another sheet or CSV/TSV/.xlsx file so updates flow through automatically.
+- **Parameters:** `anchor` (any), `baseline` (any), `decimal_separator` (string|null), `delimiter` (string|null), `exclude_row_predicate` (string|null), `filter` (any), `link_id` (string|null), `link_spec` (object|null), `mode` (string|null), `normalize_decimal` (boolean|null), `propagate_title_header` (boolean|null), `provenance` (string|null), `record_source_constants` (boolean|null), `skip_contiguous_blanks` (boolean|null), `source_kind` (string|null), `source_path` (string|null), `source_range` (any), `source_sheet_id` (string|null), `start_col` (integer|null), `start_row` (integer|null), `start_subcol` (integer|null), `tab_id` (string|null), `target_sheet_id*` (string), `transpose` (boolean|null), `xlsx_cell_range` (string|null), `xlsx_defined_name` (string|null), `xlsx_defined_name_scope` (string|null), `xlsx_fill_merged_cells` (boolean|null), `xlsx_has_row_titles` (boolean|null), `xlsx_header_rows` (integer|null), `xlsx_include_totals_row` (boolean|null), `xlsx_sheet` (string|null), `xlsx_skip_rows` (integer|null), `xlsx_table_name` (string|null)
 
 ### `table.pasteTranspose` — Paste Transpose
 
@@ -446,16 +461,16 @@ Registered commands: 137
 
 - **Effects:** `MUTATES_DOCUMENT`
 - **Menu:** `Change/Random Sample Rows`
-- **Summary:** Draw a reproducible Fisher-Yates random sample of rows (optional stratification) into a new data sheet.
-- **Beginner note:** Creates a new table containing a seeded simple or stratified random subset of rows from a source sheet.
+- **Summary:** Draw a Fisher-Yates random sample of rows (unpredictable by default, reproducible from the recorded seed, with optional stratification) into a new data sheet.
+- **Beginner note:** Creates a new table containing a simple or stratified random subset of rows from a source sheet, drawing a fresh unpredictable seed by default and recording it for reproducibility.
 - **Parameters:** `info_sheet_id` (string|null), `proportional_allocation` (boolean|null), `sample_size*` (integer), `seed` (integer|null), `sheet_id` (string|null), `source_sheet_id*` (string), `stratify_column` (integer|null), `title` (string|null)
 
 ### `table.randomizeGroups` — Randomize Subjects to Groups
 
 - **Effects:** `MUTATES_DOCUMENT`
 - **Menu:** `Change/Randomize Groups`
-- **Summary:** Deterministically allocate subjects across treatment groups (complete-balanced or permuted-block) and upsert ARRIVE constants on an InfoSheet.
-- **Beginner note:** Randomizes subjects into balanced or blocked treatment arms and stores reproducibility metadata on an Info sheet.
+- **Summary:** Allocate subjects unpredictably by default, reproducibly from the recorded seed, across treatment groups (complete-balanced or permuted-block) and upsert ARRIVE constants on an InfoSheet.
+- **Beginner note:** Randomizes subjects into balanced or blocked treatment arms with a fresh unpredictable seed by default and records reproducibility metadata on an Info sheet.
 - **Parameters:** `block_sizes` (any), `groups*` (array), `info_sheet_id` (string|null), `scheme` (any), `seed` (integer|null), `sheet_id` (string|null), `subject_count` (integer|null), `subject_ids` (any), `title` (string|null)
 
 ### `table.recodeLevels` — Recode Categorical Levels
@@ -465,6 +480,14 @@ Registered commands: 137
 - **Summary:** Map and rewrite categorical values in a MultipleVariables column.
 - **Beginner note:** Rename or merge category labels within a MultipleVariables column.
 - **Parameters:** `col` (any), `mappings*` (any), `sheet_id*` (string), `title` (string|null)
+
+### `table.relinkSource` — Relink External Source
+
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
+- **Menu:** `Edit/Linked Data/Relink External Source`
+- **Summary:** Point an existing external CSV/TSV or .xlsx linked region at a new file path or workbook target and refresh atomically.
+- **Beginner note:** Reconnect a moved or renamed external data file or choose a different Excel table or cell range.
+- **Parameters:** `decimal_separator` (string|null), `delimiter` (string|null), `path` (string|null), `record_source_constants` (boolean|null), `region_id*` (string), `sheet_id*` (string), `xlsx_cell_range` (string|null), `xlsx_defined_name` (string|null), `xlsx_defined_name_scope` (string|null), `xlsx_include_totals_row` (boolean|null), `xlsx_sheet` (string|null), `xlsx_table_name` (string|null), `xlsx_target` (any)
 
 ### `table.setCalculatedVariable` — Add / Update Calculated Variable
 
@@ -552,7 +575,7 @@ Registered commands: 137
 - **Menu:** `Change/Variable Properties`
 - **Summary:** Lock or re-infer the analytical role of a column in a MultipleVariables table.
 - **Beginner note:** Mark a variable column as continuous, categorical, label, calculated, or auto-inferred.
-- **Parameters:** `col` (any), `role*` (string), `sheet_id*` (string), `title` (string|null)
+- **Parameters:** `col` (any), `decimal_separator` (string|null), `role*` (string), `sheet_id*` (string), `title` (string|null)
 
 ### `table.setXCells` — Set X / Time Column
 
@@ -628,7 +651,7 @@ Registered commands: 137
 - **Menu:** `Analyze/Add Analysis`
 - **Summary:** Attach and compute a new analysis of any domain (transform, stats, or regression) for a data sheet.
 - **Beginner note:** Adds a new live analysis sheet linked to an input table and computes its initial results.
-- **Parameters:** `allow_failed` (boolean|null), `cluster_direction` (string|null), `comparison` (any), `comparison_method` (any), `comparison_question` (any), `confidence_percent` (number|null), `consensus_optimal_k` (boolean|null), `covariate_columns` (array|null), `create_summary_graph` (boolean|null), `custom_dsl` (string|null), `deming_error` (any), `df_method` (string|null), `downstream_result_sheet_id` (string|null), `emit_extra_gof` (boolean|null), `emit_qq_tabs` (boolean|null), `equation_id` (string|null), `exclude_flagged_fits` (boolean|null), `extend_line_to_x_intercept` (boolean|null), `fit_flag_rules` (any), `fixed_point` (any), `flag_r_squared_below` (number|null), `group_column` (integer|null), `hit_rules` (array|null), `identifiability_mode` (any), `identify_unstable_parameters` (boolean|null), `iterations` (integer|null), `kind` (any), `kmeans_algorithm` (string|null), `lognormal_mode` (string|null), `method` (any), `multiplicity` (string|null), `normality_only` (boolean|null), `output_significant_digits` (integer|null), `overwrite` (boolean|null), `p_value_format` (any), `paired_trimmed_estimand` (string|null), `parameter_contrasts` (any), `parameter_rules` (array|null), `plot_distribution` (any), `plot_segments` (integer|null), `plot_x_max` (number|null), `plot_x_min` (number|null), `prefer_well_defined_fit` (boolean|null), `quantile_estimator` (string|null), `relational_constraints` (array|null), `reml_zero_variance_policy` (string|null), `repeated_measures` (string|null), `residual_covariance` (string|null), `retention_rule` (any), `save_as_default` (boolean|null), `seed` (integer|null), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `show_standard_errors` (boolean|null), `significant_digits` (integer|null), `source_sheet_id` (string|null), `spec` (object|null), `sphericity_correction` (string|null), `standard_addition` (boolean|null), `summary_parameter` (string|null), `survival_method` (string|null), `test_homogeneity_of_slopes` (boolean|null), `title` (string|null), `tracked_scalars` (array|null), `trim_proportion` (number|null), `visible_metrics` (any), `weighting` (string|null), `x_range_filter` (any), `y_range_filter` (any)
+- **Parameters:** `allow_failed` (boolean|null), `cluster_direction` (string|null), `comparison` (any), `comparison_method` (any), `comparison_question` (any), `confidence_percent` (number|null), `consensus_optimal_k` (boolean|null), `covariate_columns` (array|null), `create_summary_graph` (boolean|null), `custom_dsl` (string|null), `deming_error` (any), `deming_error_from_duplicates` (boolean|null), `df_method` (string|null), `diagnostic_ci_method` (string|null), `downstream_result_sheet_id` (string|null), `emit_extra_gof` (boolean|null), `emit_qq_tabs` (boolean|null), `equation_id` (string|null), `exclude_flagged_fits` (boolean|null), `experimental_unit` (string|null), `extend_line_to_x_intercept` (boolean|null), `fit_flag_rules` (any), `fixed_point` (any), `flag_r_squared_below` (number|null), `group_column` (integer|null), `hit_rules` (array|null), `identifiability_mode` (any), `identify_unstable_parameters` (boolean|null), `include_x_column` (boolean|null), `iterations` (integer|null), `kind` (any), `kmeans_algorithm` (string|null), `lognormal_mode` (string|null), `method` (any), `multiplicity` (string|null), `normality_only` (boolean|null), `output_significant_digits` (integer|null), `overwrite` (boolean|null), `p_value_format` (any), `paired_trimmed_estimand` (string|null), `parameter_contrasts` (any), `parameter_rules` (array|null), `plot_distribution` (any), `plot_segments` (integer|null), `plot_x_max` (number|null), `plot_x_min` (number|null), `prefer_well_defined_fit` (boolean|null), `quantile_estimator` (string|null), `relational_constraints` (array|null), `reml_zero_variance_policy` (string|null), `repeated_measures` (string|null), `residual_covariance` (string|null), `retention_rule` (any), `save_as_default` (boolean|null), `seed` (integer|null), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `show_standard_errors` (boolean|null), `significant_digits` (integer|null), `source_sheet_id` (string|null), `spec` (object|null), `sphericity_correction` (string|null), `standard_addition` (boolean|null), `study_intent` (string|null), `summary_parameter` (string|null), `survival_method` (string|null), `target_estimand` (string|null), `test_homogeneity_of_slopes` (boolean|null), `title` (string|null), `tracked_scalars` (array|null), `trim_proportion` (number|null), `visible_metrics` (any), `weighting` (string|null), `working_hotelling_bands` (boolean|null), `x_range_filter` (any), `y_range_filter` (any)
 
 ### `analysis.exportCsv` — Export Results (CSV)
 
@@ -636,7 +659,7 @@ Registered commands: 137
 - **Menu:** `File/Export/Results (CSV)`
 - **Summary:** Export a specific tab or tidy combined CSV representation of a result sheet and optionally save it atomically.
 - **Beginner note:** Exports result tables to CSV/TSV text with configurable delimiter and decimal separator.
-- **Parameters:** `decimal_separator` (string|null), `delimiter` (string|null), `neutralize_formulas` (boolean|null), `path` (string|null), `sheet_id*` (string), `tab_id` (string|null), `tab_index` (integer|null)
+- **Parameters:** `decimal_separator` (string|null), `delimiter` (string|null), `neutralize_formulas` (boolean|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string), `tab_id` (string|null), `tab_index` (integer|null)
 
 ### `analysis.exportJson` — Export Results (JSON)
 
@@ -644,7 +667,7 @@ Registered commands: 137
 - **Menu:** `File/Export/Results (JSON)`
 - **Summary:** Serialize a result sheet (tables, scalars, parameters, checklist) to JSON and optionally save it atomically.
 - **Beginner note:** Exports an analysis result sheet as structured JSON text or saves it to a `.json` file.
-- **Parameters:** `path` (string|null), `pretty` (boolean|null), `sheet_id*` (string)
+- **Parameters:** `path` (string|null), `pretty` (boolean|null), `return_bytes` (boolean|null), `sheet_id*` (string)
 
 ### `analysis.retargetData` — Change Data Analyzed
 
@@ -660,7 +683,7 @@ Registered commands: 137
 - **Menu:** `Analyze/Analyze Data`
 - **Summary:** Create and run a new analysis sheet, recalculate an existing result sheet by ID, or recalculate the project when empty.
 - **Beginner note:** Runs a new analysis when source and kind are provided, or refreshes an existing analysis sheet.
-- **Parameters:** `allow_failed` (boolean|null), `cluster_direction` (string|null), `comparison` (any), `comparison_method` (any), `comparison_question` (any), `confidence_percent` (number|null), `consensus_optimal_k` (boolean|null), `covariate_columns` (array|null), `create_summary_graph` (boolean|null), `custom_dsl` (string|null), `deming_error` (any), `df_method` (string|null), `downstream_result_sheet_id` (string|null), `emit_extra_gof` (boolean|null), `emit_qq_tabs` (boolean|null), `equation_id` (string|null), `exclude_flagged_fits` (boolean|null), `extend_line_to_x_intercept` (boolean|null), `fit_flag_rules` (any), `fixed_point` (any), `flag_r_squared_below` (number|null), `group_column` (integer|null), `hit_rules` (array|null), `identifiability_mode` (any), `identify_unstable_parameters` (boolean|null), `iterations` (integer|null), `kind` (any), `kmeans_algorithm` (string|null), `lognormal_mode` (string|null), `method` (any), `multiplicity` (string|null), `normality_only` (boolean|null), `output_significant_digits` (integer|null), `overwrite` (boolean|null), `p_value_format` (any), `paired_trimmed_estimand` (string|null), `parameter_contrasts` (any), `parameter_rules` (array|null), `plot_distribution` (any), `plot_segments` (integer|null), `plot_x_max` (number|null), `plot_x_min` (number|null), `prefer_well_defined_fit` (boolean|null), `quantile_estimator` (string|null), `relational_constraints` (array|null), `reml_zero_variance_policy` (string|null), `repeated_measures` (string|null), `residual_covariance` (string|null), `retention_rule` (any), `save_as_default` (boolean|null), `seed` (integer|null), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `show_standard_errors` (boolean|null), `significant_digits` (integer|null), `source_sheet_id` (string|null), `spec` (object|null), `sphericity_correction` (string|null), `standard_addition` (boolean|null), `summary_parameter` (string|null), `survival_method` (string|null), `test_homogeneity_of_slopes` (boolean|null), `title` (string|null), `tracked_scalars` (array|null), `trim_proportion` (number|null), `visible_metrics` (any), `weighting` (string|null), `x_range_filter` (any), `y_range_filter` (any)
+- **Parameters:** `allow_failed` (boolean|null), `cluster_direction` (string|null), `comparison` (any), `comparison_method` (any), `comparison_question` (any), `confidence_percent` (number|null), `consensus_optimal_k` (boolean|null), `covariate_columns` (array|null), `create_summary_graph` (boolean|null), `custom_dsl` (string|null), `deming_error` (any), `deming_error_from_duplicates` (boolean|null), `df_method` (string|null), `diagnostic_ci_method` (string|null), `downstream_result_sheet_id` (string|null), `emit_extra_gof` (boolean|null), `emit_qq_tabs` (boolean|null), `equation_id` (string|null), `exclude_flagged_fits` (boolean|null), `experimental_unit` (string|null), `extend_line_to_x_intercept` (boolean|null), `fit_flag_rules` (any), `fixed_point` (any), `flag_r_squared_below` (number|null), `group_column` (integer|null), `hit_rules` (array|null), `identifiability_mode` (any), `identify_unstable_parameters` (boolean|null), `include_x_column` (boolean|null), `iterations` (integer|null), `kind` (any), `kmeans_algorithm` (string|null), `lognormal_mode` (string|null), `method` (any), `multiplicity` (string|null), `normality_only` (boolean|null), `output_significant_digits` (integer|null), `overwrite` (boolean|null), `p_value_format` (any), `paired_trimmed_estimand` (string|null), `parameter_contrasts` (any), `parameter_rules` (array|null), `plot_distribution` (any), `plot_segments` (integer|null), `plot_x_max` (number|null), `plot_x_min` (number|null), `prefer_well_defined_fit` (boolean|null), `quantile_estimator` (string|null), `relational_constraints` (array|null), `reml_zero_variance_policy` (string|null), `repeated_measures` (string|null), `residual_covariance` (string|null), `retention_rule` (any), `save_as_default` (boolean|null), `seed` (integer|null), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `show_standard_errors` (boolean|null), `significant_digits` (integer|null), `source_sheet_id` (string|null), `spec` (object|null), `sphericity_correction` (string|null), `standard_addition` (boolean|null), `study_intent` (string|null), `summary_parameter` (string|null), `survival_method` (string|null), `target_estimand` (string|null), `test_homogeneity_of_slopes` (boolean|null), `title` (string|null), `tracked_scalars` (array|null), `trim_proportion` (number|null), `visible_metrics` (any), `weighting` (string|null), `working_hotelling_bands` (boolean|null), `x_range_filter` (any), `y_range_filter` (any)
 
 ### `analysis.updateParams` — Change Analysis Parameters
 
@@ -668,7 +691,7 @@ Registered commands: 137
 - **Menu:** `Change/Analysis Parameters`
 - **Summary:** Update analysis kind, confidence level, dataset selection, P-value formatting, or parameter rules and recalculate.
 - **Beginner note:** Modifies settings on an existing result sheet without recreating it and refreshes downstream sheets.
-- **Parameters:** `allow_failed` (boolean|null), `confidence_percent` (number|null), `kind` (any), `p_value_format` (any), `params` (object|null), `selected_data_sets` (array|null), `sheet_id*` (string), `show_significance_stars` (boolean|null), `title` (string|null)
+- **Parameters:** `allow_failed` (boolean|null), `confidence_percent` (number|null), `experimental_unit` (string|null), `kind` (any), `p_value_format` (any), `params` (object|null), `selected_data_sets` (array|null), `sheet_id*` (string), `show_significance_stars` (boolean|null), `study_intent` (string|null), `target_estimand` (string|null), `title` (string|null)
 
 ### `analyze.run` — Run Analyses
 
@@ -717,7 +740,7 @@ Registered commands: 137
 - **Menu:** `Analyze/Fit Curve`
 - **Summary:** Create and execute linear, Deming, built-in nonlinear, global shared-parameter, or custom DSL regression.
 - **Beginner note:** Fits a linear or nonlinear dose-response/kinetic curve with confidence bands and model comparisons.
-- **Parameters:** `allow_failed` (boolean|null), `cluster_direction` (string|null), `comparison` (any), `comparison_method` (any), `comparison_question` (any), `confidence_percent` (number|null), `consensus_optimal_k` (boolean|null), `covariate_columns` (array|null), `create_summary_graph` (boolean|null), `custom_dsl` (string|null), `deming_error` (any), `df_method` (string|null), `downstream_result_sheet_id` (string|null), `emit_extra_gof` (boolean|null), `emit_qq_tabs` (boolean|null), `equation_id` (string|null), `exclude_flagged_fits` (boolean|null), `extend_line_to_x_intercept` (boolean|null), `fit_flag_rules` (any), `fixed_point` (any), `flag_r_squared_below` (number|null), `group_column` (integer|null), `hit_rules` (array|null), `identifiability_mode` (any), `identify_unstable_parameters` (boolean|null), `iterations` (integer|null), `kind` (any), `kmeans_algorithm` (string|null), `lognormal_mode` (string|null), `method` (any), `multiplicity` (string|null), `normality_only` (boolean|null), `output_significant_digits` (integer|null), `overwrite` (boolean|null), `p_value_format` (any), `paired_trimmed_estimand` (string|null), `parameter_contrasts` (any), `parameter_rules` (array|null), `plot_distribution` (any), `plot_segments` (integer|null), `plot_x_max` (number|null), `plot_x_min` (number|null), `prefer_well_defined_fit` (boolean|null), `quantile_estimator` (string|null), `relational_constraints` (array|null), `reml_zero_variance_policy` (string|null), `repeated_measures` (string|null), `residual_covariance` (string|null), `retention_rule` (any), `save_as_default` (boolean|null), `seed` (integer|null), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `show_standard_errors` (boolean|null), `significant_digits` (integer|null), `source_sheet_id` (string|null), `spec` (object|null), `sphericity_correction` (string|null), `standard_addition` (boolean|null), `summary_parameter` (string|null), `survival_method` (string|null), `test_homogeneity_of_slopes` (boolean|null), `title` (string|null), `tracked_scalars` (array|null), `trim_proportion` (number|null), `visible_metrics` (any), `weighting` (string|null), `x_range_filter` (any), `y_range_filter` (any)
+- **Parameters:** `allow_failed` (boolean|null), `cluster_direction` (string|null), `comparison` (any), `comparison_method` (any), `comparison_question` (any), `confidence_percent` (number|null), `consensus_optimal_k` (boolean|null), `covariate_columns` (array|null), `create_summary_graph` (boolean|null), `custom_dsl` (string|null), `deming_error` (any), `deming_error_from_duplicates` (boolean|null), `df_method` (string|null), `diagnostic_ci_method` (string|null), `downstream_result_sheet_id` (string|null), `emit_extra_gof` (boolean|null), `emit_qq_tabs` (boolean|null), `equation_id` (string|null), `exclude_flagged_fits` (boolean|null), `experimental_unit` (string|null), `extend_line_to_x_intercept` (boolean|null), `fit_flag_rules` (any), `fixed_point` (any), `flag_r_squared_below` (number|null), `group_column` (integer|null), `hit_rules` (array|null), `identifiability_mode` (any), `identify_unstable_parameters` (boolean|null), `include_x_column` (boolean|null), `iterations` (integer|null), `kind` (any), `kmeans_algorithm` (string|null), `lognormal_mode` (string|null), `method` (any), `multiplicity` (string|null), `normality_only` (boolean|null), `output_significant_digits` (integer|null), `overwrite` (boolean|null), `p_value_format` (any), `paired_trimmed_estimand` (string|null), `parameter_contrasts` (any), `parameter_rules` (array|null), `plot_distribution` (any), `plot_segments` (integer|null), `plot_x_max` (number|null), `plot_x_min` (number|null), `prefer_well_defined_fit` (boolean|null), `quantile_estimator` (string|null), `relational_constraints` (array|null), `reml_zero_variance_policy` (string|null), `repeated_measures` (string|null), `residual_covariance` (string|null), `retention_rule` (any), `save_as_default` (boolean|null), `seed` (integer|null), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `show_standard_errors` (boolean|null), `significant_digits` (integer|null), `source_sheet_id` (string|null), `spec` (object|null), `sphericity_correction` (string|null), `standard_addition` (boolean|null), `study_intent` (string|null), `summary_parameter` (string|null), `survival_method` (string|null), `target_estimand` (string|null), `test_homogeneity_of_slopes` (boolean|null), `title` (string|null), `tracked_scalars` (array|null), `trim_proportion` (number|null), `visible_metrics` (any), `weighting` (string|null), `working_hotelling_bands` (boolean|null), `x_range_filter` (any), `y_range_filter` (any)
 
 ### `fit.saveUserEquation` — Save User Equation
 
@@ -733,7 +756,7 @@ Registered commands: 137
 - **Menu:** `File/Export/Methods Report`
 - **Summary:** Generate a publication-ready statistical methods prose report in `plain`, `markdown`, or `latex`, optionally saving to disk.
 - **Beginner note:** Creates a narrative methods paragraph describing the statistical test, sample sizes, and options used.
-- **Parameters:** `format` (string|null), `path` (string|null), `result_sheet_id*` (string), `scope` (string|null)
+- **Parameters:** `format` (string|null), `path` (string|null), `result_sheet_id*` (string), `return_bytes` (boolean|null), `scope` (string|null)
 
 ### `stats.pvalueStack` — Multiple Testing p-Value Adjustment
 
@@ -741,7 +764,7 @@ Registered commands: 137
 - **Menu:** `Analyze/Multiple Testing p-Value Adjustment`
 - **Summary:** Adjust a column stack of raw P values across 9 FWER/FDR multiplicity procedures and report discoveries.
 - **Beginner note:** Adjusts a column of P values using Bonferroni, Holm, Hochberg, Hommel, Šídák, Holm-Šídák, Benjamini-Hochberg, BKY two-stage, or Benjamini-Yekutieli (short aliases: `bonferroni`, `holm`, `hochberg`, `hommel`, `BH`, `fdr`, `BY`).
-- **Parameters:** `column` (integer|null), `method` (string|null), `overwrite` (boolean|null), `p_value_format` (any), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `source_sheet_id*` (string), `threshold` (number|null), `title` (string|null)
+- **Parameters:** `allow_failed` (boolean|null), `column` (integer|null), `method` (string|null), `overwrite` (boolean|null), `p_value_format` (any), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `source_sheet_id*` (string), `threshold` (number|null), `title` (string|null)
 
 ### `stats.run` — Run Statistical Test
 
@@ -749,7 +772,7 @@ Registered commands: 137
 - **Menu:** `Analyze/Statistical Test`
 - **Summary:** Create and execute a hypothesis test, ANOVA, contingency, survival, ROC, GLM, or multivariate analysis.
 - **Beginner note:** Runs a statistical test on a compatible data sheet and stores tables, P values, and assumption checks.
-- **Parameters:** `allow_failed` (boolean|null), `cluster_direction` (string|null), `confidence_percent` (number|null), `consensus_optimal_k` (boolean|null), `covariate_columns` (array|null), `df_method` (string|null), `downstream_result_sheet_id` (string|null), `emit_qq_tabs` (boolean|null), `exclude_flagged_fits` (boolean|null), `group_column` (integer|null), `hit_rules` (array|null), `iterations` (integer|null), `kind` (any), `kmeans_algorithm` (string|null), `lognormal_mode` (string|null), `multiplicity` (string|null), `normality_only` (boolean|null), `overwrite` (boolean|null), `p_value_format` (any), `paired_trimmed_estimand` (string|null), `quantile_estimator` (string|null), `reml_zero_variance_policy` (string|null), `repeated_measures` (string|null), `residual_covariance` (string|null), `retention_rule` (any), `save_as_default` (boolean|null), `seed` (integer|null), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `significant_digits` (integer|null), `source_sheet_id` (string|null), `spec` (object|null), `sphericity_correction` (string|null), `survival_method` (string|null), `test_homogeneity_of_slopes` (boolean|null), `title` (string|null), `tracked_scalars` (array|null), `trim_proportion` (number|null), `visible_metrics` (any)
+- **Parameters:** `allow_failed` (boolean|null), `cluster_direction` (string|null), `confidence_percent` (number|null), `consensus_optimal_k` (boolean|null), `covariate_columns` (array|null), `df_method` (string|null), `diagnostic_ci_method` (string|null), `downstream_result_sheet_id` (string|null), `emit_qq_tabs` (boolean|null), `exclude_flagged_fits` (boolean|null), `experimental_unit` (string|null), `group_column` (integer|null), `hit_rules` (array|null), `include_x_column` (boolean|null), `iterations` (integer|null), `kind` (any), `kmeans_algorithm` (string|null), `lognormal_mode` (string|null), `multiplicity` (string|null), `normality_only` (boolean|null), `overwrite` (boolean|null), `p_value_format` (any), `paired_trimmed_estimand` (string|null), `quantile_estimator` (string|null), `reml_zero_variance_policy` (string|null), `repeated_measures` (string|null), `residual_covariance` (string|null), `retention_rule` (any), `save_as_default` (boolean|null), `seed` (integer|null), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `significant_digits` (integer|null), `source_sheet_id` (string|null), `spec` (object|null), `sphericity_correction` (string|null), `study_intent` (string|null), `survival_method` (string|null), `target_estimand` (string|null), `test_homogeneity_of_slopes` (boolean|null), `title` (string|null), `tracked_scalars` (array|null), `trim_proportion` (number|null), `visible_metrics` (any)
 
 ### `transform.run` — Run Transformation
 
@@ -757,7 +780,7 @@ Registered commands: 137
 - **Menu:** `Analyze/Transform`
 - **Summary:** Create and execute a mathematical, normalization, baseline, transpose, prune, select, or simulation transformation sheet.
 - **Beginner note:** Runs a reproducible data transformation pipeline on a data sheet and writes the output to a linked result sheet.
-- **Parameters:** `allow_failed` (boolean|null), `ci_method` (string|null), `confidence_percent` (number|null), `create_graph` (boolean|null), `denominator` (string|null), `graph_sheet_id` (string|null), `kind` (any), `operation` (any), `output_percent` (boolean|null), `overwrite` (boolean|null), `p_value_format` (any), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `simulation_mode` (any), `source_sheet_id` (string|null), `spec` (object|null), `summary` (string|null), `title` (string|null), `upper_percentile` (number|null)
+- **Parameters:** `allow_failed` (boolean|null), `ci_method` (string|null), `confidence_percent` (number|null), `create_graph` (boolean|null), `denominator` (string|null), `experimental_unit` (string|null), `graph_sheet_id` (string|null), `kind` (any), `operation` (any), `output_percent` (boolean|null), `overwrite` (boolean|null), `p_value_format` (any), `prespecified_cutpoint` (number|null), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `simulation_mode` (any), `source_sheet_id` (string|null), `spec` (object|null), `study_intent` (string|null), `summary` (string|null), `target_estimand` (string|null), `title` (string|null), `upper_percentile` (number|null)
 
 ## Graphs & Styling (`graph`)
 
@@ -785,13 +808,21 @@ Registered commands: 137
 - **Beginner note:** Resizes a graph to standard journal figure widths and runs a publication preflight check.
 - **Parameters:** `preset*` (string), `resize_mode` (string|null), `sheet_id*` (string)
 
-### `graph.applyStyleFrom` — Apply Graph Style From
+### `graph.applyStyle` — Apply Graph Style Snapshot
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Menu:** `Edit/Paste Graph Style`
+- **Summary:** Apply a serializable visual GraphStyleSnapshot (palette, background, frame/axes, typography, legend, default line/marker sizing) without altering data bindings, titles, axis ranges, or regression overlays.
+- **Beginner note:** Applies copied visual formatting to a graph sheet while leaving its data, axis titles, ranges, and curve fits untouched.
+- **Parameters:** `sheet_id*` (string), `style*` (object)
+
+### `graph.applyStyleFrom` — Apply Graph Style From
+
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM | IDEMPOTENT`
 - **Menu:** `Change/Apply Style From`
 - **Summary:** Copy visual styling (palette, frame, axis styling, legend, and series appearances) from a donor graph.
 - **Beginner note:** Copies the visual style of another graph sheet onto this graph without changing its data.
-- **Parameters:** `clone_error_bars_and_legend` (boolean|null), `clone_frame_and_axes` (boolean|null), `clone_marks_and_annotations` (boolean|null), `clone_palette` (boolean|null), `donor_sheet_id*` (string), `sheet_id` (string|null), `target_sheet_ids` (array|null)
+- **Parameters:** `clone_error_bars_and_legend` (boolean|null), `clone_frame_and_axes` (boolean|null), `clone_marks_and_annotations` (boolean|null), `clone_palette` (boolean|null), `donor_path` (string|null), `donor_sheet_id*` (string), `reset_target_overrides` (boolean|null), `sheet_id` (string|null), `target_sheet_ids` (array|null)
 
 ### `graph.create` — New Graph
 
@@ -933,8 +964,8 @@ Registered commands: 137
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
 - **Menu:** `Change/Update to Current Figure Style`
-- **Summary:** Upgrade one or all LegacyV1 graph sheets to UnifiedV1 figure style while preserving explicit per-element overrides.
-- **Beginner note:** Updates legacy figures to the current unified publication style without discarding your custom overrides.
+- **Summary:** Upgrade one or all LegacyV1 graph and layout sheets to UnifiedV1 figure style while preserving explicit per-element overrides.
+- **Beginner note:** Updates legacy figures and layouts to the current unified publication style without discarding your custom overrides.
 - **Parameters:** `all_graphs` (boolean|null), `sheet_id` (string|null)
 
 ### `graph.updateImage` — Format Embedded Graph Image
@@ -953,7 +984,7 @@ Registered commands: 137
 - **Menu:** `Insert/Layout Panel`
 - **Summary:** Place a live graph panel, live table panel, or markdown text callout onto a layout sheet.
 - **Beginner note:** Adds a graph, data or result table, or label callout to an explicit rectangle or grid slot on a layout.
-- **Parameters:** `badge_override` (string|null), `bounds_pt` (any), `col` (integer|null), `font_size_pt` (number|null), `graph_sheet_id` (string|null), `gutter_pt` (number|null), `keep_own_axis_labels` (boolean|null), `kind` (string|null), `margin_pt` (number|null), `markdown` (string|null), `panel_id` (string|null), `row` (integer|null), `scale_percent` (number|null), `sheet_id*` (string), `source_sheet_id` (string|null), `tab_id` (string|null)
+- **Parameters:** `badge_override` (string|null), `bounds_pt` (any), `col` (integer|null), `col_gutter_pt` (number|null), `font_size_pt` (number|null), `graph_sheet_id` (string|null), `gutter_pt` (number|null), `keep_own_axis_labels` (boolean|null), `kind` (string|null), `margin_pt` (number|null), `markdown` (string|null), `panel_id` (string|null), `row` (integer|null), `row_gutter_pt` (number|null), `scale_percent` (number|null), `sheet_id*` (string), `source_sheet_id` (string|null), `tab_id` (string|null)
 
 ### `layout.alignOrigins` — Align Plot Origins
 
@@ -977,7 +1008,15 @@ Registered commands: 137
 - **Menu:** `Insert/New Layout`
 - **Summary:** Create a new publication layout sheet with a journal width preset, page orientation, and grid template.
 - **Beginner note:** Creates a multi-panel figure page where you can arrange graphs, tables, and text callouts.
-- **Parameters:** `align_plot_origins` (boolean|null), `background_fill` (any), `col_labels` (array|null), `grid_template` (array|null), `height` (number|null), `keep_own_axis_label_panel_ids` (array|null), `orientation` (any), `panel_badges` (any), `preset` (any), `row_labels` (array|null), `share_linked_grid_labels` (boolean|null), `sheet_id` (string|null), `title` (string|null), `unit` (any), `width` (number|null)
+- **Parameters:** `align_plot_origins` (boolean|null), `background_fill` (any), `col_gutter_pt` (number|null), `col_labels` (array|null), `grid_template` (array|null), `height` (number|null), `keep_own_axis_label_panel_ids` (array|null), `orientation` (any), `panel_badges` (any), `preset` (any), `row_gutter_pt` (number|null), `row_labels` (array|null), `share_linked_grid_labels` (boolean|null), `sheet_id` (string|null), `title` (string|null), `unit` (any), `width` (number|null)
+
+### `layout.distribute` — Distribute Panels
+
+- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Menu:** `Arrange/Equalize Gaps`
+- **Summary:** Distribute layout panels horizontally or vertically across their outer span or with a fixed inter-panel gap.
+- **Beginner note:** Equalizes horizontal or vertical spacing between layout panels across their span or sets a uniform gap.
+- **Parameters:** `axis*` (string), `gap_pt` (number|null), `mode` (any), `panel_indices` (array|null), `sheet_id*` (string)
 
 ### `layout.equalizeScaling` — Equalize Scaling
 
@@ -1017,7 +1056,7 @@ Registered commands: 137
 - **Menu:** `Arrange/Page Layout Composer`
 - **Summary:** Update a layout sheet's page dimensions, journal preset, grid template, origin alignment, badge style, or background.
 - **Beginner note:** Changes the page setup, grid arrangement, or panel lettering of an existing figure layout.
-- **Parameters:** `align_plot_origins` (boolean|null), `background_fill` (any), `col_labels` (array|null), `grid_template` (array|null), `height` (number|null), `keep_own_axis_label_panel_ids` (array|null), `orientation` (any), `panel_badges` (any), `preset` (any), `row_labels` (array|null), `share_linked_grid_labels` (boolean|null), `sheet_id*` (string), `spec` (object|null), `title` (string|null), `unit` (any), `width` (number|null)
+- **Parameters:** `align_plot_origins` (boolean|null), `background_fill` (any), `col_gutter_pt` (number|null), `col_labels` (array|null), `grid_template` (array|null), `height` (number|null), `keep_own_axis_label_panel_ids` (array|null), `orientation` (any), `panel_badges` (any), `preset` (any), `row_gutter_pt` (number|null), `row_labels` (array|null), `share_linked_grid_labels` (boolean|null), `sheet_id*` (string), `spec` (object|null), `title` (string|null), `unit` (any), `width` (number|null)
 
 ### `layout.updateImage` — Format Embedded Layout Image
 
@@ -1035,7 +1074,7 @@ Registered commands: 137
 - **Menu:** `File/Export/Word (.docx)...`
 - **Summary:** Export selected figures, native result tables, and/or a statistical methods report to a Word (`.docx`) document.
 - **Beginner note:** Creates a Word document containing selected graphs, layouts, formatted result tables, and an optional methods section.
-- **Parameters:** `dpi` (integer|null), `figure_sheet_ids` (array), `include_methods` (boolean|null), `methods_scope` (string|null), `outline_text` (boolean|null), `path` (string|null), `result_sheet_ids` (array), `return_bytes` (boolean|null), `title` (string|null), `vector_format` (string|null)
+- **Parameters:** `dpi` (integer|null), `figure_sheet_ids` (array), `include_methods` (boolean|null), `methods_scope` (string|null), `outline_text` (boolean|null), `path` (string|null), `result_sheet_ids` (array), `return_bytes` (boolean|null), `strict` (boolean|null), `title` (string|null), `vector_format` (string|null)
 
 ### `export.jpg` — Export JPG
 
@@ -1043,7 +1082,7 @@ Registered commands: 137
 - **Menu:** `File/Export/JPG`
 - **Summary:** Rasterize a graph or layout sheet to a JPEG image at the requested pixel dimensions, DPI, quality, and color space.
 - **Beginner note:** Renders a graph or layout to a JPEG image, returning base64 bytes and optionally saving to disk.
-- **Parameters:** `dpi` (integer|null), `grayscale` (boolean|null), `height_px` (integer|null), `path` (string|null), `quality` (integer|null), `return_bytes` (boolean|null), `sheet_id*` (string), `width_px` (integer|null)
+- **Parameters:** `dpi` (integer|null), `grayscale` (boolean|null), `height_px` (integer|null), `path` (string|null), `quality` (integer|null), `return_bytes` (boolean|null), `sheet_id*` (string), `strict` (boolean|null), `width_px` (integer|null)
 
 ### `export.pdf` — Export PDF
 
@@ -1051,7 +1090,7 @@ Registered commands: 137
 - **Menu:** `File/Export/PDF`
 - **Summary:** Render one or more graph or layout sheets to publication PDF (sRGB, print CMYK, or grayscale) and optionally write it atomically to disk.
 - **Beginner note:** Creates a single-page or multi-page vector PDF from one or more graphs and layouts.
-- **Parameters:** `color_space` (string|null), `compress_streams` (boolean|null), `outline_text` (boolean|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id` (string|null), `sheet_ids` (array|null), `title` (string|null)
+- **Parameters:** `color_space` (string|null), `compress_streams` (boolean|null), `outline_text` (boolean|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id` (string|null), `sheet_ids` (array|null), `strict` (boolean|null), `title` (string|null)
 
 ### `export.png` — Export PNG
 
@@ -1059,7 +1098,7 @@ Registered commands: 137
 - **Menu:** `File/Export/PNG`
 - **Summary:** Rasterize a graph or layout sheet to a PNG image at the requested pixel dimensions or DPI.
 - **Beginner note:** Renders a graph or layout to a high-DPI PNG image, returning base64 bytes and optionally saving to disk.
-- **Parameters:** `dpi` (integer|null), `grayscale` (boolean|null), `height_px` (integer|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string), `transparent_bg` (boolean|null), `width_px` (integer|null)
+- **Parameters:** `dpi` (integer|null), `grayscale` (boolean|null), `height_px` (integer|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string), `strict` (boolean|null), `transparent_bg` (boolean|null), `width_px` (integer|null)
 
 ### `export.pptx` — Export PowerPoint (.pptx)
 
@@ -1067,7 +1106,7 @@ Registered commands: 137
 - **Menu:** `File/Export/PowerPoint (.pptx)...`
 - **Summary:** Export one or more graph or layout sheets to a PowerPoint (`.pptx`) presentation with high-resolution vector and PNG fallback graphics.
 - **Beginner note:** Creates a PowerPoint slide deck with one slide per selected graph or layout sheet.
-- **Parameters:** `dpi` (integer|null), `include_titles` (boolean|null), `outline_text` (boolean|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_ids*` (array), `slide_size` (string|null), `vector_format` (string|null)
+- **Parameters:** `dpi` (integer|null), `include_titles` (boolean|null), `outline_text` (boolean|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_ids*` (array), `slide_size` (string|null), `strict` (boolean|null), `vector_format` (string|null)
 
 ### `export.svg` — Export SVG
 
@@ -1075,7 +1114,7 @@ Registered commands: 137
 - **Menu:** `File/Export/SVG`
 - **Summary:** Render a graph or layout sheet to scalable vector graphics (SVG) and optionally write it atomically to disk.
 - **Beginner note:** Exports the selected graph or layout as crisp SVG text, optionally saving it to a file path.
-- **Parameters:** `embed_fonts` (boolean|null), `include_metadata` (boolean|null), `include_xml_declaration` (boolean|null), `outline_text` (boolean|null), `path` (string|null), `precision` (integer|null), `pretty` (boolean|null), `return_bytes` (boolean|null), `sheet_id*` (string), `transparent_bg` (boolean|null)
+- **Parameters:** `embed_fonts` (boolean|null), `include_metadata` (boolean|null), `include_xml_declaration` (boolean|null), `outline_text` (boolean|null), `path` (string|null), `precision` (integer|null), `pretty` (boolean|null), `return_bytes` (boolean|null), `sheet_id*` (string), `strict` (boolean|null), `transparent_bg` (boolean|null)
 
 ### `export.tiff` — Export TIFF
 
@@ -1083,7 +1122,7 @@ Registered commands: 137
 - **Menu:** `File/Export/TIFF`
 - **Summary:** Rasterize a graph or layout sheet to a TIFF image with selectable compression (`none`, `lzw`, `deflate`).
 - **Beginner note:** Renders a publication TIFF image at custom DPI or resolution with lossless compression.
-- **Parameters:** `compression` (string|null), `dpi` (integer|null), `grayscale` (boolean|null), `height_px` (integer|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string), `transparent_bg` (boolean|null), `width_px` (integer|null)
+- **Parameters:** `compression` (string|null), `dpi` (integer|null), `grayscale` (boolean|null), `height_px` (integer|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string), `strict` (boolean|null), `transparent_bg` (boolean|null), `width_px` (integer|null)
 
 ### `graph.exportEmf` — Export Graph EMF
 
@@ -1091,7 +1130,7 @@ Registered commands: 137
 - **Menu:** `File/Export/Graph EMF`
 - **Summary:** Export a graph sheet as a Windows Enhanced Metafile (EMF) vector graphic.
 - **Beginner note:** Exports a graph sheet to EMF for insertion into Office documents.
-- **Parameters:** `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string)
+- **Parameters:** `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string), `strict` (boolean|null)
 
 ### `graph.exportPdf` — Export Graph PDF
 
@@ -1099,7 +1138,7 @@ Registered commands: 137
 - **Menu:** `File/Export/PDF`
 - **Summary:** Export a graph sheet (or sheet list) to vector PDF.
 - **Beginner note:** Exports the active graph to publication PDF format.
-- **Parameters:** `color_space` (string|null), `compress_streams` (boolean|null), `outline_text` (boolean|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id` (string|null), `sheet_ids` (array|null), `title` (string|null)
+- **Parameters:** `color_space` (string|null), `compress_streams` (boolean|null), `outline_text` (boolean|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id` (string|null), `sheet_ids` (array|null), `strict` (boolean|null), `title` (string|null)
 
 ### `graph.exportPng` — Export Graph PNG
 
@@ -1107,7 +1146,7 @@ Registered commands: 137
 - **Menu:** `File/Export/PNG`
 - **Summary:** Export a graph sheet to a raster PNG image.
 - **Beginner note:** Exports the active graph to a PNG bitmap at configurable DPI and size.
-- **Parameters:** `dpi` (integer|null), `grayscale` (boolean|null), `height_px` (integer|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string), `transparent_bg` (boolean|null), `width_px` (integer|null)
+- **Parameters:** `dpi` (integer|null), `grayscale` (boolean|null), `height_px` (integer|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string), `strict` (boolean|null), `transparent_bg` (boolean|null), `width_px` (integer|null)
 
 ### `graph.exportSvg` — Export Graph SVG
 
@@ -1115,7 +1154,7 @@ Registered commands: 137
 - **Menu:** `File/Export/SVG`
 - **Summary:** Export a graph sheet to SVG using the unified SVG renderer.
 - **Beginner note:** Exports the active graph to vector SVG format.
-- **Parameters:** `embed_fonts` (boolean|null), `include_metadata` (boolean|null), `include_xml_declaration` (boolean|null), `outline_text` (boolean|null), `path` (string|null), `precision` (integer|null), `pretty` (boolean|null), `return_bytes` (boolean|null), `sheet_id*` (string), `transparent_bg` (boolean|null)
+- **Parameters:** `embed_fonts` (boolean|null), `include_metadata` (boolean|null), `include_xml_declaration` (boolean|null), `outline_text` (boolean|null), `path` (string|null), `precision` (integer|null), `pretty` (boolean|null), `return_bytes` (boolean|null), `sheet_id*` (string), `strict` (boolean|null), `transparent_bg` (boolean|null)
 
 ### `layout.exportEmf` — Export Layout EMF
 
@@ -1123,5 +1162,5 @@ Registered commands: 137
 - **Menu:** `File/Export/Layout EMF`
 - **Summary:** Export a multi-panel layout sheet as a Windows Enhanced Metafile (EMF) vector graphic.
 - **Beginner note:** Exports a multi-panel layout sheet to EMF for insertion into Office documents.
-- **Parameters:** `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string)
+- **Parameters:** `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string), `strict` (boolean|null)
 

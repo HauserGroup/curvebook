@@ -59,12 +59,20 @@ pub fn opt_num_cell(value: Option<f64>) -> ResultCell {
     }
 }
 
-/// Build a [`ResultCell::ConfidenceInterval`], mapping non-finite bounds to [`CiBound::Open`].
+/// Build a [`ResultCell::ConfidenceInterval`], mapping infinite bounds to [`CiBound::Open`]
+/// and `NaN` bounds to [`CiBound::Unavailable`].
 #[must_use]
 pub fn ci_cell(lower: f64, upper: f64) -> ResultCell {
-    let lo = if lower.is_finite() { CiBound::Finite(lower) } else { CiBound::Open };
-    let hi = if upper.is_finite() { CiBound::Finite(upper) } else { CiBound::Open };
-    ResultCell::ConfidenceInterval { lower: lo, upper: hi }
+    let map_bound = |v: f64| {
+        if v.is_finite() {
+            CiBound::Finite(v)
+        } else if v.is_infinite() {
+            CiBound::Open
+        } else {
+            CiBound::Unavailable
+        }
+    };
+    ResultCell::ConfidenceInterval { lower: map_bound(lower), upper: map_bound(upper) }
 }
 
 /// Build a [`ResultCell::ConfidenceInterval`] when neither bound is `NaN`, or [`ResultCell::Empty`]
@@ -603,6 +611,13 @@ mod tests {
 
         assert_eq!(ci_cell(1.0, 2.0), ResultCell::ConfidenceInterval { lower: CiBound::Finite(1.0), upper: CiBound::Finite(2.0) });
         assert_eq!(ci_cell(f64::NEG_INFINITY, 2.0), ResultCell::ConfidenceInterval { lower: CiBound::Open, upper: CiBound::Finite(2.0) });
+        assert_eq!(ci_cell(1.0, f64::INFINITY), ResultCell::ConfidenceInterval { lower: CiBound::Finite(1.0), upper: CiBound::Open });
+        assert_eq!(ci_cell(f64::NAN, 2.0), ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Finite(2.0) });
+        assert_eq!(ci_cell(f64::NAN, f64::INFINITY), ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Open });
+        assert_eq!(
+            opt_ci_cell(Some((f64::NEG_INFINITY, f64::NAN))),
+            ResultCell::ConfidenceInterval { lower: CiBound::Open, upper: CiBound::Unavailable }
+        );
         assert_eq!(finite_ci_cell(f64::NAN, 2.0), ResultCell::Empty);
         assert_eq!(finite_ci_cell(f64::NEG_INFINITY, 2.0), ci_cell(f64::NEG_INFINITY, 2.0));
         assert_eq!(opt_ci_cell(None), ResultCell::Empty);

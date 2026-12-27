@@ -27,6 +27,7 @@ pub use delimited::{
     UnstackGroupOrder, UnstackedCellGrid, canonical_encoding_id, encoding_display_label, normalize_text_for_encoding,
     parse_delimited_records_bounded, resolve_unstack_value_col, slice_delimited_preview_prefix, unstack_cell_grid,
 };
+pub(crate) use preview_infer::detect_delimited_header_rows;
 pub use preview_infer::{datasheet_to_preview_table, table_kind_param_name};
 pub use reshape::{
     ImportReshapeMode, ImportReshapeState, PlateLayoutSourceMode, PlateMatchWellsKind, PlateSourceReducerKind, PlateStatusKind,
@@ -37,7 +38,7 @@ pub(crate) use text_sync::sync_text_buffers_into_state;
 pub use types::{
     ImportOriginKind, ImportWizardStage, PreparedDelimitedImport, SpreadsheetFileKind, SpreadsheetImportDestination, SpreadsheetImportRequest,
     SpreadsheetImportTrigger, SpreadsheetPreviewSnapshot, SpreadsheetPreviewTable, SpreadsheetReshapeKind, SpreadsheetReshapeOptions,
-    SpreadsheetRowFilterMode, SpreadsheetRowFilterOptions, SpreadsheetSourceLinkOptions, XlsxSheetInfo,
+    SpreadsheetRowFilterMode, SpreadsheetRowFilterOptions, SpreadsheetSourceLinkOptions, XlsxSheetInfo, XlsxTargetMode,
 };
 
 fn default_header_rows() -> usize {
@@ -73,6 +74,8 @@ pub struct ImportState {
     pub open: bool,
     pub stage: ImportWizardStage,
     pub revision: u64,
+    #[serde(skip)]
+    pub open_seq: u64,
 
     // --- Source & File Payloads ---
     pub origin_kind: ImportOriginKind,
@@ -98,16 +101,34 @@ pub struct ImportState {
     // --- Delimited & Header Parsing ---
     #[serde(default = "default_delimiter")]
     pub delimiter: char,
+    /// Whether the user explicitly picked `delimiter`, so later text edits leave it alone.
+    #[serde(skip)]
+    pub delimiter_chosen: bool,
     #[serde(default = "default_decimal_separator")]
     pub decimal_separator: char,
+    /// Whether the user explicitly picked `decimal_separator`, so later text edits leave it alone.
+    #[serde(skip)]
+    pub decimal_separator_chosen: bool,
     #[serde(default = "default_header_rows")]
     pub header_rows: usize,
     #[serde(default = "default_header_rows")]
     pub detected_header_rows: usize,
+    /// Whether the user (or a saved preset) picked `header_rows`, so later detection leaves it alone.
+    #[serde(skip)]
+    pub header_rows_chosen: bool,
     pub has_row_titles: bool,
 
     // --- XLSX Workbook Options ---
     pub xlsx_sheets: Vec<XlsxSheetInfo>,
+    pub xlsx_tables: Vec<curvebook_format::XlsxTableInfo>,
+    pub xlsx_defined_names: Vec<curvebook_format::XlsxDefinedNameInfo>,
+    pub xlsx_target_mode: XlsxTargetMode,
+    pub selected_xlsx_table: Option<String>,
+    pub selected_xlsx_defined_name: Option<String>,
+    /// Worksheet that scopes [`Self::selected_xlsx_defined_name`]; `None` for a workbook-wide name.
+    #[serde(default)]
+    pub selected_xlsx_defined_name_scope: Option<String>,
+    pub include_totals_row: bool,
     pub active_preview_sheet_index: usize,
     pub multi_select_sheets: bool,
     pub include_hidden_sheets: bool,
@@ -138,6 +159,7 @@ pub struct ImportState {
     pub provenance_note: String,
     #[serde(default = "default_true")]
     pub record_in_info_sheet: bool,
+    pub record_source_constants: bool,
     pub extract_preamble_info: bool,
 
     // --- Disclosure UI ---
@@ -150,6 +172,7 @@ impl Default for ImportState {
             open: false,
             stage: ImportWizardStage::Source,
             revision: 0,
+            open_seq: 0,
             origin_kind: ImportOriginKind::Clipboard,
             file_kind: SpreadsheetFileKind::Csv,
             file_path: String::new(),
@@ -164,11 +187,21 @@ impl Default for ImportState {
             source_tab_id: None,
             source_range: SheetCellRange::default(),
             delimiter: default_delimiter(),
+            delimiter_chosen: false,
             decimal_separator: default_decimal_separator(),
+            decimal_separator_chosen: false,
             header_rows: default_header_rows(),
             detected_header_rows: default_header_rows(),
+            header_rows_chosen: false,
             has_row_titles: false,
             xlsx_sheets: Vec::new(),
+            xlsx_tables: Vec::new(),
+            xlsx_defined_names: Vec::new(),
+            xlsx_target_mode: XlsxTargetMode::WorksheetRange,
+            selected_xlsx_table: None,
+            selected_xlsx_defined_name: None,
+            selected_xlsx_defined_name_scope: None,
+            include_totals_row: false,
             active_preview_sheet_index: 0,
             multi_select_sheets: false,
             include_hidden_sheets: false,
@@ -186,13 +219,35 @@ impl Default for ImportState {
             target_existing_sheet: false,
             destination: SpreadsheetImportDestination::AddToCurrentProject,
             project_has_content: false,
-            placement: ImportPlacementSpec::default(),
+            placement: ImportPlacementSpec { propagate_title_header: default_header_rows() > 0, ..ImportPlacementSpec::default() },
             is_live_link: false,
             link_id: default_link_id(),
             provenance_note: String::new(),
             record_in_info_sheet: true,
+            record_source_constants: false,
             extract_preamble_info: false,
             more_options_expanded: false,
         }
+    }
+}
+
+impl ImportState {
+    /// Canonical header flag derived from [`Self::header_rows`] so header-row controls and
+    /// `table.paste` / `table.importCsv` / live-link parameters never disagree (`CB-1924`).
+    #[must_use]
+    pub const fn has_header_row(&self) -> bool {
+        self.header_rows > 0
+    }
+
+    /// Update [`Self::header_rows`] and keep [`ImportPlacementSpec::propagate_title_header`] in sync (`CB-1924`).
+    pub fn set_header_rows(&mut self, rows: usize) {
+        self.header_rows = rows;
+        self.placement.propagate_title_header = rows > 0;
+    }
+
+    /// Set a header row count picked by the user, which later detection must not replace.
+    pub fn choose_header_rows(&mut self, rows: usize) {
+        self.set_header_rows(rows);
+        self.header_rows_chosen = true;
     }
 }

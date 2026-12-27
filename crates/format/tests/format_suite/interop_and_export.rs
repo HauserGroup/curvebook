@@ -1,4 +1,7 @@
-use crate::common::{build_zip_entries, col_sheet, make_result_sheet, pzfx_doc, pzfx_tables, result_sheet_with_kind, rnum, xlsx_single_sheet_zip};
+use crate::common::{
+    ExternalArchiveZipBuilder, build_zip_entries, col_sheet, make_result_sheet, pzfx_doc, pzfx_tables, result_sheet_with_kind, rnum,
+    xlsx_single_sheet_zip,
+};
 use curvebook_doc::{
     AnalysisKind, Cell, CellCoord, CellValue, ChecklistItem, ChecklistStatus, CiBound, CurveSamplePoint, FittedCurveOverlay, OneWayAnovaSpec,
     PairwiseComparisonRecord, ResultCell, ResultProvenance, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId,
@@ -9,7 +12,7 @@ use curvebook_format::{
     CsvOptions, FormatError, ImportWarningKind, XmlLimits, ZipLimits, export_result_sheet_json, export_result_sheet_tidy_csv,
     export_result_sheet_tidy_csv_with_neutralization, export_result_tab_csv, export_result_tab_csv_with_neutralization, import_prism_bytes,
     import_prism_bytes_with_limits, import_pzfx_str, import_xlsx_bytes, parse_delimited_records, parse_xml, parse_xml_with_limits,
-    write_delimited_records,
+    try_export_result_sheet_tidy_csv, write_delimited_records,
 };
 use serde_json::json;
 
@@ -781,4 +784,47 @@ fn result_csv_and_tidy_csv_streaming_match_rfc4180_whitespace_and_neutralization
             }
         }
     }
+}
+
+#[test]
+fn external_archive_analyses_3hop_preferred_result_snapshot() {
+    // Unpromoted design (`MANN_WHITNEY`) stays an imported read-only 3-hop snapshot.
+    let zip = ExternalArchiveZipBuilder::new("Analysis Project")
+        .sheet_title("d-src", "Groups")
+        .sheet_attr("an-1", json!({ "title": "Mann-Whitney test of Groups", "highlightColor": "#228844" }))
+        .column_sheet("d-src", "t-src", "y_single", &["ds-a", "ds-b"], "10,20\n12,22\n11,21\n")
+        .real_datasets(&[("ds-a", "Ctrl"), ("ds-b", "Treated")])
+        .analysis(
+            "an-1",
+            json!({
+                "uid": "an-1", "title": "Mann-Whitney test of Groups", "analysisClass": "T_TESTS_AND_NONPARAMETRIC",
+                "preferredResultSheet": "rs-main", "inputSheets": [{ "uid": "d-src", "title": "Groups" }],
+                "resultSheets": [{ "uid": "rs-main", "title": "Tabular results" }]
+            }),
+            Some(json!({"content": {"experimentalDesign": "MANN_WHITNEY", "options": {"pValueTailType": "P_VALUE_ONE_TAILED"}}})),
+            Some(json!({"content": {"status": {"error": "", "warning": []}, "tStatistic": 12.2474, "pValue": 0.00025}})),
+        )
+        .analysis_result_sheet("an-1", "rs-main", json!({"uid": "rs-main", "name": "Tabular results", "dataSheet": "view-1"}))
+        .analysis_view("view-1", "t-view-1", Some(("ds-vrt", "Metric")), ("ds-vcol", "Value"), "P value,0.00025\nt statistic,12.2474\n")
+        .build();
+    let report = import_prism_bytes(&zip).unwrap();
+    assert_eq!(report.document.data_sheets.len(), 1);
+    assert_eq!(report.document.result_sheets.len(), 1);
+    assert!(report.promoted_analyses.is_empty());
+    let rs = &report.document.result_sheets[0];
+    assert_eq!(rs.status, ResultStatus::Imported);
+    let expected_fmt = ".prism".trim_start_matches('.');
+    assert!(matches!(rs.provenance, ResultProvenance::Imported { ref source_format, .. } if source_format == expected_fmt));
+    let tidy = try_export_result_sheet_tidy_csv(rs, &curvebook_format::CsvOptions::csv()).unwrap();
+    assert!(tidy.contains(&format!("imported:{expected_fmt}")), "tidy CSV should emit canonical imported:<format> without leading dot");
+    assert!(matches!(rs.analysis.kind, AnalysisKind::ImportedSnapshot(_)) && rs.analyzable_data.is_none());
+    assert_eq!(rs.analysis.source_sheet_id, Some(SheetId::new("d-src")));
+    assert_eq!(rs.color_tag, Some(curvebook_palette::Rgba8::rgb(0x22, 0x88, 0x44)));
+    assert_eq!(
+        (rs.tabs.len(), rs.tabs[0].title.as_str(), &rs.tabs[0].row_labels),
+        (1, "Tabular results", &vec!["P value".into(), "t statistic".into()])
+    );
+    assert_eq!(rs.tabs[0].rows[0][0], ResultCell::Number { value: 0.00025, prefix: None, units: None });
+    assert!(rs.scalars.iter().any(|s| s.key == "tStatistic" && (s.value - 12.2474).abs() < 1e-9));
+    assert!(report.warnings.iter().any(|w| w.kind == ImportWarningKind::UnsupportedAnalysis && w.source == "analyses/an-1"));
 }

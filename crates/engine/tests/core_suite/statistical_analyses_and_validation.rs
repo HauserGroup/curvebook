@@ -1,24 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! End-to-end statistical analysis execution, parameter validation, Levene/Brown-Forsythe, Cox, power, and Bland-Altman tests.
 
+use crate::prelude::*;
 use curvebook_chart::{ChartScene, PathCmd, ScenePrimitive, compile_graph};
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, BlandAltmanSpec, Cell, ClusterDistance, ClusterLinkage, ColumnDesignHint, ColumnTable, ContingencyMethod,
-    ContingencySpec, CoxTieMethod, DataSheet, DemingErrorSpec, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec, ErrorCode, GraphSheet,
-    GraphicalDataObject, GroupedTable, InfoSheet, KappaWeighting, LeveneCenter, LeveneTestSpec, LinearRegressionSpec, MultiplicityMethod,
-    MultiplicitySpec, MultivariateSpec, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, OutlierSpec, PValueStackSpec, PowerAnalysisSpec,
-    PowerEffectSpec, PowerSolveTarget, PowerTailMode, PowerTestFamily, ProjectDocument, ResultCell, ResultStatus, ResultTabKind, SheetId,
-    SimulationNoise, SubcolumnMode, SummaryMeasure, SummaryPointError, SurvivalAnalysisSpec, TableArchetype, TransformAnalysisSpec, TwoGroupMethod,
-    TwoGroupSpec, VariableRole,
-};
-use curvebook_engine::Session;
 use curvebook_engine::dag::recalculate_project_with_report;
-use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
 use curvebook_math::ConfidenceLevel;
 use curvebook_stats::column::summarize_pre_summarized_points;
 use curvebook_stats::run_analysis as execute_stats_analysis;
 use curvebook_testkit::assert_approx_eq;
-use serde_json::{Value, json};
 
 use crate::common::{
     TempDir, approx_eq, assert_bad_input, assert_bad_inputs, assert_err_cases, col_sheet, col_sheet_hint, contingency_sheet, err_cmd,
@@ -52,10 +41,6 @@ fn make_single_xy(id: &str) -> DataSheet {
 
 fn make_two_xy(id: &str) -> DataSheet {
     xy_sheet(id, "Two XY", "X", &[1.0, 2.0, 3.0, 4.0, 5.0], &[("Y0", &[4.0, 5.0, 6.0, 7.0, 8.0]), ("Y1", &[201.0, 202.0, 203.0, 204.0, 205.0])])
-}
-
-fn seed_two_group_col(id: &str) -> DataSheet {
-    col_sheet(id, "TwoGroup", &[("Ctrl", &[10.0, 11.2, 9.8, 10.5, 11.0]), ("Drug", &[15.2, 16.0, 14.8, 17.1, 15.9])])
 }
 
 fn assert_reports_contain(doc: &ProjectDocument, checks: &[(&str, &[&str])]) {
@@ -893,19 +878,10 @@ fn fa_x2_05_column_presummarized_pooling_and_validation_parity_across_doc_stats_
     approx_eq(p0.sd.unwrap(), 8.0_f64.sqrt(), 1e-12, "sd");
     approx_eq(p0.sem.unwrap(), 2.0, 1e-12, "sem");
 
-    let ow_ord =
-        execute_stats_analysis(&ds_pre, &AnalysisSpec::new("ow-ord", "col-pre", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap())
-            .unwrap();
-    let ow_welch = execute_stats_analysis(
-        &ds_pre,
-        &AnalysisSpec::new(
-            "ow-welch",
-            "col-pre",
-            AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::BrownForsytheAndWelch, ..Default::default() }),
-        )
-        .unwrap(),
-    )
-    .unwrap();
+    let ord_spec = OneWayAnovaSpec { method: OneWayMethod::OrdinaryAnova, ..Default::default() };
+    let ow_ord = execute_stats_analysis(&ds_pre, &AnalysisSpec::new("ow-ord", "col-pre", AnalysisKind::OneWayAnova(ord_spec)).unwrap()).unwrap();
+    let w_spec = OneWayAnovaSpec { method: OneWayMethod::BrownForsytheAndWelch, ..Default::default() };
+    let ow_welch = execute_stats_analysis(&ds_pre, &AnalysisSpec::new("ow-welch", "col-pre", AnalysisKind::OneWayAnova(w_spec)).unwrap()).unwrap();
     assert_eq!((&ow_ord.status, &ow_welch.status), (&ResultStatus::UpToDate, &ResultStatus::UpToDate));
     let ms_w =
         ((p0.total_n - 1.0) * p0.sd.unwrap().powi(2) + (p1.total_n - 1.0) * p1.sd.unwrap().powi(2) + (p2.total_n - 1.0) * p2.sd.unwrap().powi(2))
@@ -954,11 +930,11 @@ fn fa_x2_05_column_presummarized_pooling_and_validation_parity_across_doc_stats_
         };
         g.spec.series[0].y_error_bars = Some(ErrorBarSpec {
             metric: ErrorBarMetric::ConfidenceInterval95,
-            direction: ErrorBarDirection::Both,
-            dash_style: curvebook_palette::LineDashStyle::Solid,
-            stroke_width_pt: 1.0,
-            cap_width_pt: 4.0,
-            color: None,
+            dash_style: Some(curvebook_palette::LineDashStyle::Solid),
+            stroke_width_pt: Some(1.0),
+            cap_width_pt: Some(4.0),
+            small_n: Default::default(),
+            ..ErrorBarSpec::default()
         });
         compile_graph(&g, &doc).unwrap()
     };
@@ -1163,7 +1139,7 @@ fn raw_spec_validates_tost_bayes_factor_and_bootstrap_constraints() {
             "d-raw",
             AnalysisKind::TwoGroupComparison(TwoGroupSpec {
                 method: TwoGroupMethod::UnpairedT,
-                equivalence: Some(curvebook_doc::EquivalenceSpec { lower: 2.0, upper: -2.0, unit: curvebook_doc::EquivalenceBoundsUnit::Raw }),
+                equivalence: Some(curvebook_doc::EquivalenceSpec::new(2.0, -2.0, curvebook_doc::EquivalenceBoundsUnit::Raw)),
                 ..Default::default()
             })
         )
@@ -1252,7 +1228,7 @@ fn analysis_update_params_clears_nullable_tost_bootstrap_and_bayes_factor_option
     // 1. TwoGroupComparison: enable TOST, Bootstrap CI, and Bayes Factor, then clear each via null / false.
     let tg_kind = serde_json::to_value(AnalysisKind::TwoGroupComparison(TwoGroupSpec {
         method: TwoGroupMethod::UnpairedT,
-        equivalence: Some(curvebook_doc::EquivalenceSpec { lower: -2.0, upper: 2.0, unit: curvebook_doc::EquivalenceBoundsUnit::Raw }),
+        equivalence: Some(curvebook_doc::EquivalenceSpec::new(-2.0, 2.0, curvebook_doc::EquivalenceBoundsUnit::Raw)),
         bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec::default()),
         bayes_factor: Some(curvebook_doc::BayesFactorSpec::default()),
         ..Default::default()

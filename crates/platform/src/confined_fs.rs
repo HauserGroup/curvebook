@@ -19,8 +19,9 @@ use cap_std::fs::{MetadataExt as CapMetadataExt, OpenOptionsExt as CapOpenOption
 use crate::PlatformError;
 use crate::fs::{
     AtomicWriteGuard, DEFAULT_STALE_TEMP_MAX_AGE, FileFingerprint, FileIdentity, MAX_AUTO_SWEEP_DIR_ENTRIES, acquire_path_write_lock,
-    check_dir_sync_result, create_unique_sibling_temp_with, fingerprint_open_file, is_pid_alive, read_bounded_to_end, sanitize_sibling_stem,
-    sanitize_temp_tag, should_remove_stale_temp, should_run_auto_sweep, stale_temp_candidate_pid, validate_regular_file_meta,
+    check_dir_sync_result, create_unique_sibling_temp_with, fingerprint_open_file, is_pid_alive, keep_permissions_result, read_bounded_to_end,
+    retry_windows_sharing, sanitize_sibling_stem, sanitize_temp_tag, should_remove_stale_temp, should_run_auto_sweep, stale_temp_candidate_pid,
+    sync_file_best_effort, validate_regular_file_meta,
 };
 #[cfg(unix)]
 use crate::fs::{unix_o_nofollow, unix_o_nonblock};
@@ -570,7 +571,7 @@ impl ConfinedDir {
                     context: format!("write temp file `{}`", display_staged.display()),
                     message: err.to_string(),
                 })?;
-                f.set_permissions(perms.0).map_err(|err| PlatformError::Io {
+                preserve_confined_permissions_best_effort(&f, perms.0).map_err(|err| PlatformError::Io {
                     context: format!("set permissions on temp file `{}`", display_staged.display()),
                     message: err.to_string(),
                 })?;
@@ -584,8 +585,7 @@ impl ConfinedDir {
                 f
             }
         };
-        std_file
-            .sync_all()
+        sync_file_best_effort(&std_file)
             .map_err(|err| PlatformError::Io { context: format!("sync temp file `{}`", display_staged.display()), message: err.to_string() })?;
         drop(std_file);
         Ok(staged)
@@ -598,7 +598,23 @@ impl ConfinedDir {
     /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`],
     /// [`PlatformError::ReadOnlyTarget`], [`PlatformError::ModifiedExternally`], or [`PlatformError::Io`].
     pub fn write_atomic_guarded(&self, rel: &Path, bytes: &[u8], guard: &AtomicWriteGuard) -> Result<FileFingerprint, PlatformError> {
-        self.write_atomic_guarded_with_hook(rel, bytes, guard, |_| Ok(()))
+        self.write_atomic_guarded_outcome(rel, bytes, guard).map(|outcome| outcome.fingerprint)
+    }
+
+    /// Atomically write `bytes` to `rel` strictly beneath this handle while enforcing `guard`,
+    /// returning both the post-write [`FileFingerprint`] and any post-rename durability warning
+    /// (`CB-1661`).
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`],
+    /// [`PlatformError::ReadOnlyTarget`], [`PlatformError::ModifiedExternally`], or [`PlatformError::Io`].
+    pub fn write_atomic_guarded_outcome(
+        &self,
+        rel: &Path,
+        bytes: &[u8],
+        guard: &AtomicWriteGuard,
+    ) -> Result<crate::fs::AtomicWriteOutcome, PlatformError> {
+        self.write_atomic_guarded_with_hook_outcome(rel, bytes, guard, |_| Ok(()))
     }
 
     /// Atomically write `bytes` to `rel` strictly beneath this handle, invoking `before_rename`
@@ -617,10 +633,32 @@ impl ConfinedDir {
     where
         F: FnOnce(&Path) -> Result<(), std::io::Error>,
     {
+        self.write_atomic_guarded_with_hook_outcome(rel, bytes, guard, before_rename).map(|outcome| outcome.fingerprint)
+    }
+
+    /// Atomically write `bytes` to `rel` strictly beneath this handle, invoking `before_rename`
+    /// after staging/`sync_all` and before the anchored rename, returning [`crate::fs::AtomicWriteOutcome`]
+    /// with any post-rename durability warning (`CB-1661`) and preserving macOS OS metadata when
+    /// requested (`CB-1668`).
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`],
+    /// [`PlatformError::ReadOnlyTarget`], [`PlatformError::ModifiedExternally`], or [`PlatformError::Io`].
+    pub fn write_atomic_guarded_with_hook_outcome<F>(
+        &self,
+        rel: &Path,
+        bytes: &[u8],
+        guard: &AtomicWriteGuard,
+        before_rename: F,
+    ) -> Result<crate::fs::AtomicWriteOutcome, PlatformError>
+    where
+        F: FnOnce(&Path) -> Result<(), std::io::Error>,
+    {
         let clean = validate_relative_subpath(rel, &self.display_root, false)?;
         let (parent_dir, target_name, existing_perms, existing_len) = self.resolve_anchored_write_parent(&clean, guard.refuse_readonly)?;
         let target_name_path = Path::new(&target_name);
         let display_target = parent_dir.display_root.join(target_name_path);
+        let had_existing = existing_perms.is_some();
 
         // Fast-fail on length mismatch before staging a sibling temp file; the single authoritative
         // content digest check runs under `_write_lock` immediately before rename.
@@ -633,6 +671,9 @@ impl ConfinedDir {
 
         let staged = parent_dir.write_staged_sibling(&target_name, "tmp", bytes, existing_perms)?;
         let staged_display = staged.display_path();
+        if had_existing && guard.preserve_os_metadata {
+            crate::fs::preserve_macos_metadata_best_effort(&display_target, &staged_display);
+        }
 
         before_rename(&staged_display)
             .map_err(|err| PlatformError::Io { context: format!("pre-rename hook for `{}`", display_target.display()), message: err.to_string() })?;
@@ -661,17 +702,16 @@ impl ConfinedDir {
         }
 
         staged.persist_to(&target_name)?;
-        parent_dir.sync_all()?;
-
-        let post_meta =
-            parent_dir.dir.symlink_metadata(target_name_path).map_err(|err| parent_dir.map_err(&err, "inspect saved file", target_name_path))?;
+        let dir_sync_result = parent_dir.sync_all();
+        let post_meta_result =
+            parent_dir.dir.symlink_metadata(target_name_path).map_err(|err| parent_dir.map_err(&err, "inspect saved file", target_name_path));
         drop(_write_lock);
 
         if should_run_auto_sweep(&parent_dir.display_root) {
             let stem = sanitize_sibling_stem(target_name_path);
             let _ = parent_dir.sweep_stale_temp_files_inner(Some(&stem), DEFAULT_STALE_TEMP_MAX_AGE, MAX_AUTO_SWEEP_DIR_ENTRIES);
         }
-        Ok(fingerprint_from_cap_meta_and_bytes(&post_meta, bytes))
+        Ok(crate::fs::finalize_after_rename_outcome(&display_target, bytes, dir_sync_result, post_meta_result, fingerprint_from_cap_meta_and_bytes))
     }
 
     /// Create a hard link at `dst` pointing to `src` strictly within this directory handle.
@@ -693,8 +733,7 @@ impl ConfinedDir {
     pub fn rename_entry(&self, from: &Path, to: &Path) -> Result<(), PlatformError> {
         let clean_from = validate_relative_subpath(from, &self.display_root, false)?;
         let clean_to = validate_relative_subpath(to, &self.display_root, false)?;
-        self.dir
-            .rename(&clean_from, &self.dir, &clean_to)
+        retry_windows_sharing(|| self.dir.rename(&clean_from, &self.dir, &clean_to))
             .map_err(|err| self.map_err(&err, &format!("rename `{}` to `{}`", clean_from.display(), clean_to.display()), &clean_to))
     }
 
@@ -781,7 +820,8 @@ impl ConfinedDir {
         let mut file = self.dir.open_with(&clean, &opts).map_err(|err| self.map_err(&err, "create file", &clean))?.into_std();
         file.write_all(bytes)
             .map_err(|err| PlatformError::Io { context: format!("write file `{}`", display_path.display()), message: err.to_string() })?;
-        file.sync_all().map_err(|err| PlatformError::Io { context: format!("sync file `{}`", display_path.display()), message: err.to_string() })?;
+        sync_file_best_effort(&file)
+            .map_err(|err| PlatformError::Io { context: format!("sync file `{}`", display_path.display()), message: err.to_string() })?;
         Ok(())
     }
 
@@ -1035,7 +1075,14 @@ pub(crate) fn validate_relative_subpath(rel: &Path, display_root: &Path, allow_e
     let mut normalized = PathBuf::new();
     for comp in rel.components() {
         match comp {
-            Component::Normal(seg) => normalized.push(seg),
+            Component::Normal(seg) => {
+                if seg.to_string_lossy().contains(':') {
+                    return Err(PlatformError::InvalidPath {
+                        reason: format!("path `{}` must not contain `:` (NTFS alternate data streams are not permitted)", rel.display()),
+                    });
+                }
+                normalized.push(seg);
+            }
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                 return Err(PlatformError::PathEscape { path: rel.display().to_string(), workdir: display_root.display().to_string() });
@@ -1081,6 +1128,18 @@ fn cap_file_identity_from_meta(meta: &CapMetadata) -> Option<FileIdentity> {
 #[cfg(not(unix))]
 const fn cap_file_identity_from_meta(_meta: &CapMetadata) -> Option<FileIdentity> {
     None
+}
+
+fn preserve_confined_permissions_best_effort(file: &cap_std::fs::File, perms: CapPermissions) -> std::io::Result<()> {
+    let target_is_readonly = perms.readonly();
+    #[cfg(unix)]
+    {
+        use cap_std::fs::PermissionsExt as _;
+        if file.metadata().is_ok_and(|meta| (meta.permissions().mode() & 0o7777) == (perms.mode() & 0o7777)) {
+            return Ok(());
+        }
+    }
+    keep_permissions_result(cfg!(windows), target_is_readonly, file.set_permissions(perms))
 }
 
 fn fingerprint_from_cap_meta_and_bytes(meta: &CapMetadata, bytes: &[u8]) -> FileFingerprint {

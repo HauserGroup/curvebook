@@ -60,6 +60,9 @@ for (spec in list(
   cf <- oracle_set_expected(cf, spec$id, full[["intercept"]] - t95_8 * se_i, "ci_intercept_lo")
   cf <- oracle_set_expected(cf, spec$id, full[["intercept"]] + t95_8 * se_i, "ci_intercept_hi")
 }
+# High-lambda Deming limit (lambda = 1e12, x-error dominated)
+dem_high <- deming_fit(dx, dy, 1e12)
+cf <- oracle_set_expected(cf, "deming_50_digit_high_lambda_sy_x", dem_high[["sy_x"]], "sy_x")
 
 # 3. Fieller (1940) inverse calibration & mean-response intervals
 fieller_bounds <- function(x, y, y0, level = 0.95, m = 1L, origin = FALSE) {
@@ -128,6 +131,47 @@ for (nm in c("est", "ci_lo", "ci_hi", "pi_lo", "pi_hi")) {
 forig <- fieller_bounds(cal_x, cal_y, 10.0, 0.95, 4L, origin = TRUE)
 for (nm in c("ci_lo", "ci_hi", "pi_lo", "pi_hi")) {
   cf <- oracle_set_expected(cf, "fieller_cal_origin_y10_m4", forig[[nm]], nm)
+}
+
+# 4. Fieller (1940) g > 1 exclusive TwoRays regime on weak-slope dataset
+fieller_two_rays <- function(x, y, y0, level = 0.95, m = 1L) {
+  n <- length(x)
+  fit <- stats::lm(y ~ x)
+  df <- stats::df.residual(fit)
+  syx <- summary(fit)$sigma
+  tval <- stats::qt(0.5 + level / 2, df)
+  b1 <- unname(stats::coef(fit)[2L])
+  mx <- mean(x); my <- mean(y)
+  sxx <- sum((x - mx)^2)
+  g <- (tval * syx / b1)^2 / sxx
+  stopifnot(g > 1)
+  dy0 <- y0 - my
+  center <- mx + dy0 / (b1 * (1 - g))
+  scale <- tval * syx / (abs(b1) * abs(1 - g))
+  rad_m <- scale * sqrt((1 - g) / n + dy0^2 / (b1^2 * sxx))
+  rad_c_arg <- (1 - g) * (1 / m + 1 / n) + dy0^2 / (b1^2 * sxx)
+  rad_c <- if (rad_c_arg > 0) scale * sqrt(rad_c_arg) else NA_real_
+  c(
+    mean_left_upper = center - rad_m,
+    mean_right_lower = center + rad_m,
+    cal_left_upper = center - rad_c,
+    cal_right_lower = center + rad_c
+  )
+}
+
+weak_x <- c(1, 2, 3, 4, 5)
+weak_y <- c(2.0, 0.0, 4.0, 1.0, 3.5)
+fw8 <- fieller_two_rays(weak_x, weak_y, 8.0, 0.95, 1L)
+cf <- oracle_set_expected(cf, "fieller_weak_y8_two_rays", fw8[["mean_left_upper"]], "left_upper")
+cf <- oracle_set_expected(cf, "fieller_weak_y8_two_rays", fw8[["mean_right_lower"]], "right_lower")
+for (spec in list(
+  list(id = "fieller_weak_y15_two_rays", y0 = 15.0),
+  list(id = "fieller_weak_y_neg10_two_rays", y0 = -10.0)
+)) {
+  fw <- fieller_two_rays(weak_x, weak_y, spec$y0, 0.95, 1L)
+  for (nm in c("mean_left_upper", "mean_right_lower", "cal_left_upper", "cal_right_lower")) {
+    cf <- oracle_set_expected(cf, spec$id, fw[[nm]], nm)
+  }
 }
 
 cf <- oracle_record_versions(cf)

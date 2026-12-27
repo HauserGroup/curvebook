@@ -7,6 +7,7 @@ use crate::common::{
     mv_num_sheet, nested_sheet, parts_sheet, presum_col_sheet, row_cell, run_kind, run_kind_conf, run_kind_conf_stars, run_kind_sel, run_kind_stars,
     scalar, scalar_ds, survival_sheet, tab_by_id, xy_multi_sheet,
 };
+use crate::prelude::*;
 use curvebook_doc::{
     AnalysisKind, BlandAltmanSpec, Cell, ChecklistStatus, ClusterDistance, ClusterLinkage, ColumnDesignHint, ColumnTable, ContingencyMethod,
     ContingencySpec, CoxTieMethod, DataSheet, DescriptiveSpec, FactorialAnovaSpec, GlmFamily, GlmSpec, KappaWeighting, LeveneTestSpec,
@@ -14,8 +15,6 @@ use curvebook_doc::{
     PValueFormat, PValueStackMethod, PValueStackSpec, PassingBablokSpec, ResultCell, RocCiMethod, RocSpec, SubcolumnMode, SurvivalAnalysisSpec,
     TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole,
 };
-use curvebook_math::ConfidenceLevel;
-use curvebook_stats::StatsError;
 use curvebook_stats::common::{p_cell_at_alpha, try_resolve_selected_indices};
 use curvebook_stats::multiplicity::{
     MultiplicityProcedure, build_multiplicity_tab, build_multiplicity_tab_with_options, compare_groups_with_procedure,
@@ -497,7 +496,7 @@ fn audit_82_alpha_aware_pvalue_stars_across_all_families() {
     assert_p_stars_ns(&tab_by_id(&r_pow, "parts-gof").rows[0][2], "PoW 99%");
     let r_roc = run_kind_conf(
         &col_sheet("roc82", &[("C", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("D", &[3.0, 4.0, 5.0, 6.0, 7.5])]),
-        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong }),
+        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None }),
         99.0,
     )
     .unwrap();
@@ -538,7 +537,7 @@ fn audit_82_alpha_aware_pvalue_stars_across_all_families() {
 
     let r_ow = run_kind_conf(
         &col_sheet("ow99", &[("G0", &[1.0, 1.2, 1.5, 1.8, 2.0, 2.1]), ("G1", &[1.7, 1.9, 2.2, 2.5, 2.7, 2.8])]),
-        AnalysisKind::OneWayAnova(OneWayAnovaSpec::default()),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::OrdinaryAnova, ..Default::default() }),
         99.0,
     )
     .unwrap();
@@ -617,8 +616,8 @@ fn audit_ignored_text_listwise_finite_and_diagnostics_only_contracts() {
         AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, ..Default::default() }),
         AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::PairedT, ..Default::default() }),
         AnalysisKind::BlandAltman(BlandAltmanSpec::default()),
-        AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::OrdinaryAnova, ..Default::default() }),
-        AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false }, ..Default::default() }),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova)),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })),
     ] {
         assert!(has_ignored_text_warn(&run_kind(&dirty, kind.clone()).unwrap()), "missing warn for {kind:?}");
     }
@@ -675,13 +674,10 @@ fn audit_ignored_text_listwise_finite_and_diagnostics_only_contracts() {
         (Cell::number(20.0), Cell::excluded_number(22.0), Cell::number(25.0));
     (rm_tab.data_sets[0].cells[4][0], rm_tab.data_sets[1].cells[4][0]) = (Cell::number(30.0), Cell::number(31.0));
     let rm_sh = DataSheet::new("rmlw", "RMLW", TableArchetype::Column(rm_tab)).unwrap();
-    let rm_r = run_kind(
-        &rm_sh,
-        AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false }, ..Default::default() }),
-    )
-    .unwrap();
+    let rm_r = run_kind(&rm_sh, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })))
+        .unwrap();
     assert!(!has_listwise_info(&rm_r) && rm_r.checklist.iter().any(|c| c.assumption == "Mixed-effects REML (repeated measures)"));
-    let fr_r = run_kind(&rm_sh, AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::Friedman, ..Default::default() })).unwrap();
+    let fr_r = run_kind(&rm_sh, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::Friedman))).unwrap();
     assert!(has_listwise_info(&fr_r) && fr_r.checklist.iter().any(|c| c.diagnostic_metric.as_deref() == Some("2 row(s) omitted; 3 retained")));
 
     let mv_s = mv_cells_sheet(
@@ -792,13 +788,9 @@ fn audit_ignored_text_listwise_finite_and_diagnostics_only_contracts() {
         ("SmallT", &small, AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())),
         ("Descriptive", &skewed, AnalysisKind::DescriptiveStats(DescriptiveSpec::default())),
         ("Outliers", &skewed, AnalysisKind::OutlierDetection(OutlierSpec::Rout { fdr_q_percent: 1.0 })),
-        ("OneWay", &aov, AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::OrdinaryAnova, ..Default::default() })),
-        ("WelchAOV", &aov, AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::BrownForsytheAndWelch, ..Default::default() })),
-        (
-            "RMAOV",
-            &aov,
-            AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false }, ..Default::default() }),
-        ),
+        ("OneWay", &aov, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova))),
+        ("WelchAOV", &aov, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::BrownForsytheAndWelch))),
+        ("RMAOV", &aov, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false }))),
         ("Contingency", &ct_sp, AnalysisKind::Contingency(ContingencySpec::default())),
         (
             "Logistic",
@@ -932,12 +924,12 @@ fn opt_in_significance_gating_and_non_dichotomous_checklist_prose() {
     let km_def = run_kind(&sh_km, km_kind.clone()).unwrap();
     let km_pw_def = tab_by_id(&km_def, "survival-pairwise");
     assert!(!km_pw_def.column_headers.iter().any(|h| h == "Significant"));
-    assert_eq!(km_pw_def.column_headers.len(), 5);
+    assert_eq!(km_pw_def.column_headers.len(), 9);
     assert_eq!(cell_p_stars(&km_pw_def.rows[0][1]).1, "");
     let km_st = run_kind_stars(&sh_km, km_kind).unwrap();
     let km_pw_st = tab_by_id(&km_st, "survival-pairwise");
     assert_eq!(km_pw_st.column_headers.last().map(String::as_str), Some("Significant"));
-    assert_eq!(km_pw_st.column_headers.len(), 6);
+    assert_eq!(km_pw_st.column_headers.len(), 10);
 
     // 4. Threshold-screening analyses (PValueStack and MultipleRowTTests) keep their discovery/Significant columns by default.
     let ps_def = run_kind(
@@ -1068,7 +1060,7 @@ fn cb_877_cmh_count_rejects_two_pow_64() {
             ("exp", Some(VariableRole::Categorical), &[t("a"), t("b")]),
             ("out", Some(VariableRole::Categorical), &[t("y"), t("n")]),
             ("str", Some(VariableRole::Categorical), &[t("s"), t("s")]),
-            ("n", None, &[Cell::number(18_446_744_073_709_551_616.0), Cell::number(1.0)]),
+            ("n", None, &[Cell::number((1_u128 << 64) as f64), Cell::number(1.0)]),
         ],
     );
     let spec = CmhSpec { exposure_column: Some(0), outcome_column: Some(1), stratum_column: Some(2), count_column: Some(3), ..CmhSpec::default() };

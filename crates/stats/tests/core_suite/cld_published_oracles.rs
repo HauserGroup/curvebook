@@ -5,21 +5,12 @@
 //!   All-Pairwise Comparisons." *Journal of Computational and Graphical Statistics*,
 //!   13(2), 456–466. <https://doi.org/10.1198/1061860043515>
 
+use crate::multiplicity::assert_cld_invariants;
+use crate::prelude::*;
 use curvebook_stats::cld::{
     CldGroupInput, CldOptions, CldOrdering, CldPairwiseInput, column_letter_token, compute_cld, compute_cld_from_details, compute_cld_from_matrix,
 };
 use curvebook_stats::multiplicity::{GroupComparisonInput, PairwiseComparisonDetail};
-use curvebook_testkit::oracle::CaseFile;
-
-use crate::multiplicity::assert_cld_invariants;
-
-fn load_published_posthoc_oracles() -> CaseFile {
-    CaseFile::from_json_str(
-        "crates/stats/tests/oracles/posthoc_multiplicity_published.json",
-        include_str!("../oracles/posthoc_multiplicity_published.json"),
-    )
-    .expect("valid published post-hoc/multiplicity oracle case file")
-}
 
 #[test]
 fn piepho_2004_table1_verbatim_twenty_variety_wheat_cld() {
@@ -27,7 +18,8 @@ fn piepho_2004_table1_verbatim_twenty_variety_wheat_cld() {
     // 20 CIMMYT wheat varieties evaluated across 34 locations (Edwards-Berry alpha = 0.05).
     // 18 significant pairs out of 190 unordered pairs; insert-and-absorb produces 4 maximal
     // letter columns totaling 56 assignments (sizes 17, 17, 14, 8).
-    let oracles = load_published_posthoc_oracles();
+    let oracles =
+        load_oracle("crates/stats/tests/oracles/posthoc_multiplicity_published.json", include_str!("../oracles/posthoc_multiplicity_published.json"));
     let case_id = "piepho_2004_table1_wheat_20_varieties";
     let case = oracles.case(case_id).expect("case");
     let adjusted_means = case.input_f64_vec(&oracles.file, "adjusted_means").expect("adjusted_means");
@@ -125,4 +117,72 @@ fn piepho_2004_table1_verbatim_twenty_variety_wheat_cld() {
         let expected_token: String = asg.letter_columns.iter().map(|&c| column_letter_token(c, false)).collect();
         assert_eq!(asg.letters, expected_token);
     }
+}
+
+#[test]
+fn cld_source_caption_matches_executed_trimmed_means_dunnett_t3_fallback() {
+    use curvebook_doc::{AnalysisKind, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod};
+    use curvebook_stats::cld::describe_cld_source;
+
+    use crate::common::{col_sheet, run_kind};
+
+    let sheet = col_sheet(
+        "trimmed-cld",
+        &[
+            ("A", &[1.0, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0]),
+            ("B", &[5.0, 6.0, 6.5, 7.0, 7.5, 8.0, 9.0]),
+            ("C", &[10.0, 11.0, 11.5, 12.0, 12.5, 13.0, 14.0]),
+        ],
+    );
+    for requested in [
+        MultiplicityMethod::TukeyHsd,
+        MultiplicityMethod::GamesHowell,
+        MultiplicityMethod::Dunnett { control_column: 0 },
+        MultiplicityMethod::NewmanKeuls,
+        MultiplicityMethod::Duncan,
+    ] {
+        let rs = run_kind(
+            &sheet,
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                method: OneWayMethod::TrimmedMeansAnova,
+                multiplicity: MultiplicitySpec { method: requested, threshold: 0.05, ..MultiplicitySpec::default() },
+                ..Default::default()
+            }),
+        )
+        .expect("trimmed-means ANOVA with SMM fallback");
+        let meta = describe_cld_source(&rs, None);
+        assert!(
+            meta.test_name.contains("Dunnett") && meta.test_name.contains("T3"),
+            "requested {requested:?} on TrimmedMeansAnova must credit Dunnett's T3 in CLD caption, got {:?}",
+            meta.test_name
+        );
+    }
+}
+
+#[test]
+fn survival_letter_caption_names_pairwise_log_rank_and_the_executed_adjustment() {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, MultiplicityMethod, MultiplicitySpec, ResultSheet, SurvivalAnalysisSpec};
+
+    let kind = AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+        log_rank_mantel_cox: false,
+        gehan_breslow_wilcoxon: true,
+        trend_test: false,
+        asymmetrical_greenwood_ci: true,
+        multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..Default::default() },
+        mv_time_column: None,
+        mv_status_column: None,
+        mv_group_column: None,
+        event_code: None,
+        censored_code: None,
+        treat_other_as: Default::default(),
+        ratio_median_ci: false,
+        mv_status_columns: Vec::new(),
+        mv_group_columns: Vec::new(),
+        compute_rmst: false,
+        rmst_horizon: None,
+    });
+    let res = ResultSheet::new(AnalysisSpec::new("r", "d", kind).expect("spec")).expect("result sheet");
+    let caption = format!("{:?}", curvebook_stats::cld::describe_cld_source(&res, None));
+    assert!(caption.contains("pairwise log-rank") && caption.contains("Bonferroni"), "{caption}");
+    assert!(!caption.contains("Gehan") && !caption.contains("Tukey"), "{caption}");
 }

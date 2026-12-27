@@ -11,10 +11,18 @@ use serde_json::{Value, json};
 
 use crate::{CommandOutcome, EngineError, ErrorCode, Session};
 
+#[macro_use]
+mod command_macro;
+#[macro_use]
+mod command_groups_core;
+#[macro_use]
+mod command_groups_analysis_graph;
 pub mod command;
+mod command_access;
 pub mod effects;
 pub mod helpers;
 pub mod params;
+pub mod suggest;
 
 pub mod analysis;
 pub mod edit;
@@ -228,6 +236,16 @@ pub fn registry() -> &'static Registry {
         Ok(reg) => reg,
         Err(_) => Registry::empty(),
     })
+}
+
+/// Build a standard [`ErrorCode::NotFound`] error for an unknown engine command ID,
+/// appending a `"did you mean?"` suggestion when a close registered ID exists.
+#[must_use]
+pub fn unknown_command_error(command_id: &str) -> EngineError {
+    let msg = suggest::format_unknown("engine command", command_id, registry().specs().map(|s| s.id));
+    EngineError::with_code(ErrorCode::NotFound, msg)
+        .with_remediation("Inspect the command registry to discover valid command IDs.")
+        .with_details(json!({ "command_id": command_id }))
 }
 
 /// Render human- and LLM-readable Markdown documentation for all commands in [`registry()`].

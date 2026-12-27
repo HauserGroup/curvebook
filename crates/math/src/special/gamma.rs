@@ -106,12 +106,16 @@ pub fn stirling_err(z: f64) -> f64 {
 /// when `x` is close to `np`.
 #[must_use]
 pub fn deviance_bd0(x: f64, np: f64) -> f64 {
+    if x.is_nan() || np.is_nan() {
+        return f64::NAN;
+    }
     if x == 0.0 {
         return np;
     }
     let m = x.max(np);
     if !m.is_finite() {
-        return (x * (x / np).ln() + np - x).max(0.0);
+        let val = x * ((x.ln() - np.ln()) - 1.0) + np;
+        return if val.is_nan() { f64::NAN } else { val.max(0.0) };
     }
     let diff_s = (x - np) / m;
     let x_s = x / m;
@@ -132,7 +136,10 @@ pub fn deviance_bd0(x: f64, np: f64) -> f64 {
         }
         return (m * s).max(0.0);
     }
-    (x * (x / np).ln() + np - x).max(0.0)
+    let ratio = x / np;
+    let ln_ratio = if ratio.is_finite() && ratio >= f64::MIN_POSITIVE { ratio.ln() } else { x.ln() - np.ln() };
+    let val = x * (ln_ratio - 1.0) + np;
+    if val.is_nan() { f64::NAN } else { val.max(0.0) }
 }
 
 /// Evaluates `a * ln(1 + b / a) - b` without cancellation when `|b / a|` is small.
@@ -373,7 +380,7 @@ pub fn ln_choose(n: u64, k: u64) -> Result<f64, MathError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{beta, digamma, gamma, ln_beta, ln_choose, ln_factorial, ln_gamma};
+    use super::{beta, deviance_bd0, digamma, gamma, ln_beta, ln_choose, ln_factorial, ln_gamma};
 
     #[test]
     fn ln_gamma_exact_at_half_and_integers_and_near_zeros() {
@@ -411,5 +418,30 @@ mod tests {
         assert!((digamma(0.5).unwrap() - (-std::f64::consts::EULER_GAMMA - 2.0 * 2.0_f64.ln())).abs() < 1e-15);
         assert!((ln_choose(10, 3).unwrap().exp() - 120.0).abs() < 1e-12);
         assert!((ln_factorial(20).exp() - 2_432_902_008_176_640_000.0).abs() / 2.43e18 < 1e-15);
+    }
+
+    #[test]
+    fn deviance_bd0_avoids_ratio_underflow_overflow_and_propagates_nan() {
+        // oracle: analytical Loader (2000) definition bd0(x, np) = x * (ln(x) - ln(np) - 1) + np.
+        // Extreme ratio underflow (x / np -> 0.0 in f64): bd0(1e-200, 1e200) == 1e200.
+        let under = deviance_bd0(1e-200, 1e200);
+        assert!((under - 1e200).abs() <= 1e-15 * 1e200, "under={under:e}");
+
+        // Extreme ratio overflow (x / np -> +Inf in f64): bd0(1e200, 1e-200) == 1e200 * (400 ln 10 - 1).
+        let over = deviance_bd0(1e200, 1e-200);
+        let expected_over = 1e200_f64 * (400.0 * std::f64::consts::LN_10 - 1.0);
+        assert!(over.is_finite() && (over - expected_over).abs() <= 2e-15 * expected_over, "over={over:e} vs {expected_over:e}");
+
+        // Subnormal x with huge np, and near-MAX x with x / np = 10.
+        let sub = deviance_bd0(f64::from_bits(1), 1e200);
+        assert!((sub - 1e200).abs() <= 1e-15 * 1e200, "sub={sub:e}");
+        let big = deviance_bd0(1e308, 1e307);
+        let expected_big = 1e308_f64 * (std::f64::consts::LN_10 - 0.9);
+        assert!(big.is_finite() && (big - expected_big).abs() <= 2e-15 * expected_big, "big={big:e} vs {expected_big:e}");
+
+        // Exact zero and NaN propagation.
+        assert_eq!(deviance_bd0(0.0, 1e200), 1e200);
+        assert!(deviance_bd0(f64::NAN, 1.0).is_nan());
+        assert!(deviance_bd0(1.0, f64::NAN).is_nan());
     }
 }

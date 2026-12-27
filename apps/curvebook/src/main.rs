@@ -16,10 +16,10 @@ use std::process::ExitCode;
 
 use curvebook::desktop_host::{
     DesktopHostConfig, DesktopHostEvent, DesktopHostRuntime, DesktopWindowId, StartupImportWarnings, allocate_fresh_isolated_journal_dir,
-    current_epoch_ms, dir_has_active_lease, dir_has_unrecovered_crash, format_recovery_failure_warning, open_document_from_files_with_warnings,
-    open_fresh_journal_for_seeded_session, open_or_isolate_recovery_dir,
+    current_epoch_ms, dir_has_active_lease, dir_has_unrecovered_crash, ensure_private_recovery_root, format_recovery_failure_warning,
+    open_document_from_files_with_warnings, open_fresh_journal_for_seeded_session, open_or_isolate_recovery_dir,
 };
-use curvebook::gui_window::{NativeDesktopLaunchError, run_native_desktop_with_control};
+use curvebook::gui_window::{NativeDesktopLaunchError, run_native_desktop_with_control_and_presentation};
 use curvebook_engine::{ExternalPathPolicy, Session};
 use curvebook_format::recovery::{CrashRecoveryJournal, DirectoryJournalBackend, RecoveryReport};
 #[cfg(test)]
@@ -32,8 +32,8 @@ use curvebook_ui_egui::theme::install_fonts;
 use curvebook_ui_egui::{UiApp, UiThemeMode};
 
 use cli::{
-    CliAction, LaunchConfig, USAGE, is_no_prefs_enabled, parse_args_with_env_and_backend, should_launch_window, validate_launch_config,
-    warn_or_reject_non_utf8_control_env,
+    CliAction, LaunchConfig, USAGE, is_no_prefs_enabled, parse_args_with_all_env, parse_args_with_env_and_backend, should_launch_window,
+    validate_launch_config, warn_or_reject_non_utf8_control_env,
 };
 #[cfg(test)]
 use cli::{parse_args, parse_args_with_env, parse_port};
@@ -180,7 +180,16 @@ fn run_with_process_env(
         Some(raw) => Some(raw.into_string().map_err(|_| String::from("non-UTF-8 CURVEBOOK_UI_BACKEND environment variable"))?),
         None => None,
     };
-    let action = parse_args_with_env_and_backend(args, env_port, env_token, env_backend.as_deref())?;
+    let env_present_mode = match env_get(curvebook::presentation::ENV_PRESENT_MODE) {
+        Some(raw) => Some(raw.into_string().map_err(|_| String::from("non-UTF-8 CURVEBOOK_PRESENT_MODE environment variable"))?),
+        None => None,
+    };
+    let env_frame_latency = match env_get(curvebook::presentation::ENV_FRAME_LATENCY) {
+        Some(raw) => Some(raw.into_string().map_err(|_| String::from("non-UTF-8 CURVEBOOK_FRAME_LATENCY environment variable"))?),
+        None => None,
+    };
+    let action =
+        parse_args_with_all_env(args, env_port, env_token, env_backend.as_deref(), env_present_mode.as_deref(), env_frame_latency.as_deref())?;
     match action {
         CliAction::PrintVersion => {
             println!("CurveBook {}", env!("CARGO_PKG_VERSION"));
@@ -198,10 +207,7 @@ fn run_with_process_env(
 }
 
 fn can_create_recovery_root(path: &Path) -> Result<bool, String> {
-    if path.exists() {
-        return Ok(true);
-    }
-    match std::fs::create_dir_all(path) {
+    match ensure_private_recovery_root(path) {
         Ok(()) => Ok(true),
         Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => Ok(false),
         Err(err) => Err(format!("failed to create recovery directory `{}`: {err}", path.display())),
@@ -272,21 +278,56 @@ fn merge_startup_files(cli_files: &[PathBuf], queued_os_files: Vec<PathBuf>) -> 
 }
 
 fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Option<OsString>) -> Result<(), StartupError> {
+    launch_application_with_env_and_reexec(cfg, &env_get, default_software_gl_reexec)
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn default_software_gl_reexec(data_dir: Option<&Path>, env_get: &dyn Fn(&str) -> Option<OsString>) -> Result<(), NativeDesktopLaunchError> {
+    curvebook::gui_window::maybe_reexec_for_software_gl_before_guards(data_dir, &env_get)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+fn default_software_gl_reexec(_data_dir: Option<&Path>, _env_get: &dyn Fn(&str) -> Option<OsString>) -> Result<(), NativeDesktopLaunchError> {
+    Ok(())
+}
+
+fn launch_application_with_env_and_reexec(
+    cfg: &LaunchConfig,
+    env_get: &impl Fn(&str) -> Option<OsString>,
+    reexec_before_guards: impl FnOnce(Option<&Path>, &dyn Fn(&str) -> Option<OsString>) -> Result<(), NativeDesktopLaunchError>,
+) -> Result<(), StartupError> {
     validate_launch_config(cfg)?;
     let _loaded_fonts = install_fonts();
     let _ = curvebook_ui_egui::bundled_fonts_enabled();
     let _ = curvebook_format::EXTENSION;
 
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
-    let no_prefs = is_no_prefs_enabled(&env_get);
-    let app_paths = resolve_app_paths_with_env(exe_dir.as_deref(), cfg.portable_dir.as_deref(), &env_get)?;
+    let no_prefs = is_no_prefs_enabled(env_get);
+    let app_paths = resolve_app_paths_with_env(exe_dir.as_deref(), cfg.portable_dir.as_deref(), env_get)?;
     if !no_prefs && !cfg.headless_once {
         curvebook::startup_log::init_startup_log(app_paths.data_dir.join("startup.log"));
     }
-    let control_token_dir = if cfg.control_port.is_some() { Some(resolve_control_token_dir_with_env(&env_get)?) } else { None };
+    let control_token_dir = if cfg.control_port.is_some() { Some(resolve_control_token_dir_with_env(env_get)?) } else { None };
     let validated_font = cfg.ttf_font.as_deref().map(load_validated_ttf_font).transpose()?;
 
     let launch_window = should_launch_window(cfg);
+    let single_instance_enabled = !cfg!(test)
+        && curvebook::single_instance::should_enable_single_instance(
+            cfg.new_instance,
+            cfg.control_port.is_some(),
+            no_prefs,
+            launch_window,
+            std::env::consts::OS,
+        );
+    if single_instance_enabled && !cfg.files.is_empty() && curvebook::single_instance::try_handoff_to_primary(&app_paths.data_dir, &cfg.files) {
+        curvebook::startup_log::log_line("single_instance", "handed off startup files to existing primary instance");
+        return Ok(());
+    }
+    if launch_window {
+        let state_dir = (!no_prefs).then_some(app_paths.data_dir.as_path());
+        reexec_before_guards(state_dir, env_get).map_err(StartupError::from)?;
+        curvebook_ui_egui::egui_shell::fonts::start_host_font_warmup();
+    }
     let enable_recovery = !no_prefs && (app_paths.portable || !cfg.headless_once);
     let initial_viewport = if launch_window { ViewportMetrics::new(1280.0, 800.0, 2.0) } else { ViewportMetrics::new(400.0, 260.0, 2.0) };
     let recovery_root =
@@ -373,6 +414,7 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
             let warn_payload = StartupImportWarnings { path: app_paths.recovery_dir.clone(), command_id: Some("recovery.scan"), warnings };
             runtime_guard.get_mut()?.record_startup_import_warnings(initial_win_id, &warn_payload);
         }
+        let _ = runtime_guard.get_mut()?.scan_and_offer_kept_recovery_work(initial_win_id, current_epoch_ms());
         if !startup_files.is_empty() {
             let _ = runtime_guard.get_mut()?.focus_window(initial_win_id);
         }
@@ -399,8 +441,24 @@ fn launch_application_with_env(cfg: &LaunchConfig, env_get: impl Fn(&str) -> Opt
             }
             _ => (None, None),
         };
+        let single_instance_guard = if single_instance_enabled {
+            match curvebook::single_instance::PrimaryInstanceGuard::start(&app_paths.data_dir) {
+                Ok(guard) => {
+                    curvebook::startup_log::log_line("single_instance", &format!("listening on 127.0.0.1:{}", guard.port()));
+                    Some(guard)
+                }
+                Err(err) => {
+                    curvebook::startup_log::log_line("single_instance", &format!("disabled due to startup error: {err}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let runtime = runtime_guard.take()?;
-        let res = run_native_desktop_with_control(runtime, extra_ttf_bytes, cleanup, live_control).map_err(StartupError::from);
+        let res = run_native_desktop_with_control_and_presentation(runtime, extra_ttf_bytes, cleanup, live_control, cfg.presentation)
+            .map_err(StartupError::from);
+        drop(single_instance_guard);
         drop(live_guards);
         return res;
     }
@@ -455,14 +513,10 @@ fn recovery_owner_id() -> String {
 }
 
 fn ensure_primary_recovery_dir(app_paths: &AppPaths) -> Result<bool, String> {
-    if app_paths.portable || app_paths.recovery_dir.exists() {
+    if app_paths.portable {
         return Ok(true);
     }
-    match std::fs::create_dir_all(&app_paths.recovery_dir) {
-        Ok(()) => Ok(true),
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => Ok(false),
-        Err(err) => Err(format!("failed to create recovery directory `{}`: {err}", app_paths.recovery_dir.display())),
-    }
+    can_create_recovery_root(&app_paths.recovery_dir)
 }
 
 fn open_startup_session_with_recovery(

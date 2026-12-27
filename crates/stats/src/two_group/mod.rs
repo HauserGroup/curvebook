@@ -127,7 +127,6 @@ pub use nonparametric::{
     brunner_munzel_with_options, ks_two_sample, mann_whitney_u, mann_whitney_u_with_alternative, mann_whitney_u_with_method, paired_sign_test,
     paired_sign_test_with_alternative, wilcoxon_matched_pairs, wilcoxon_matched_pairs_with_alternative,
 };
-pub(crate) use parametric::ratio_paired_t_test_with_arm_means;
 pub use parametric::{
     PairedTResult, TostDecision, TostResult, TwoGroupEffectSizes, UnpairedTResult, lognormal_unpaired_t_test,
     lognormal_unpaired_t_test_with_alternative, one_sample_t_test_from_summary, one_sample_t_test_from_summary_with_alternative, paired_t_test,
@@ -143,3 +142,26 @@ pub(crate) use variance::levene_variance_core;
 pub use variance::{LeveneTestResult, VarianceFTestResult, f_test_variances, levene_variance_test};
 pub use yuen::{PairedYuenResult, UnpairedYuenResult, yuen_paired_test, yuen_unpaired_test};
 pub(crate) use yuen::{yuen_paired_estimate_and_se, yuen_unpaired_diff_and_se};
+
+pub(super) fn sample_median_unsorted(values: &[f64]) -> f64 {
+    if values.is_empty() {
+        return f64::NAN;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_unstable_by(f64::total_cmp);
+    let m = sorted.len();
+    if m % 2 == 1 {
+        sorted[m / 2]
+    } else {
+        let lo = sorted[m / 2 - 1];
+        let hi = sorted[m / 2];
+        let diff = hi - lo;
+        if diff.is_finite() { lo + 0.5 * diff } else { 0.5 * lo + 0.5 * hi }
+    }
+}
+
+pub(super) use curvebook_stats_core::is_cancelled;
+
+pub(super) const fn legacy_two_tailed_to_alternative(two_tailed: bool) -> curvebook_doc::analysis::AlternativeHypothesis {
+    if two_tailed { curvebook_doc::analysis::AlternativeHypothesis::TwoSided } else { curvebook_doc::analysis::AlternativeHypothesis::Greater }
+}

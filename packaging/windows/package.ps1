@@ -163,13 +163,22 @@ try {
 
   $Docs = Join-Path $Stage 'docs'
   New-Item -ItemType Directory -Force -Path $Docs | Out-Null
-  foreach ($f in 'README.md', 'LICENSE', 'LICENSE-MIT', 'LICENSE-APACHE', 'COPYRIGHT', 'NOTICE', 'ATTRIBUTION.md', 'ASSETS.md') {
+  foreach ($f in 'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE', 'ATTRIBUTION.md', 'ASSETS.md') {
     $p = Join-Path $Root $f
-    if (Test-Path $p) { Copy-Item $p $Docs }
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {
+      throw "missing required legal/attribution document: $p"
+    }
+    Copy-Item -LiteralPath $p -Destination $Docs
   }
-  if (Test-Path (Join-Path $Root 'licenses')) {
-    Copy-Item -Recurse (Join-Path $Root 'licenses') $Docs
+  foreach ($f in 'README.md', 'LICENSE', 'COPYRIGHT') {
+    $p = Join-Path $Root $f
+    if (Test-Path -LiteralPath $p -PathType Leaf) { Copy-Item -LiteralPath $p -Destination $Docs }
   }
+  $licensesHtml = Join-Path $Root 'licenses\THIRD-PARTY-LICENSES.html'
+  if (-not (Test-Path -LiteralPath $licensesHtml -PathType Leaf) -or (Get-Item -LiteralPath $licensesHtml).Length -le 0) {
+    throw "missing required $licensesHtml (run 'cargo xtask licenses --html' first)"
+  }
+  Copy-Item -Recurse (Join-Path $Root 'licenses') $Docs
   Stage-ExportFonts
   $fontsRoot = Join-Path $env:CURVEBOOK_FONTS_DIR 'fonts'
   if (Test-Path -LiteralPath $fontsRoot) {

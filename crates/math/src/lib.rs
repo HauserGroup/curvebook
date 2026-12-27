@@ -27,6 +27,7 @@
 //! assert_eq!(logit.inverse(0.0), Some(0.5));
 //! ```
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 #![deny(clippy::indexing_slicing)]
 #![deny(missing_docs)]
 
@@ -34,6 +35,7 @@ pub mod clamp;
 pub mod dist;
 pub mod error;
 pub mod format;
+pub mod invariant;
 pub mod linalg;
 pub mod normality;
 pub mod pvalue;
@@ -48,7 +50,11 @@ pub mod sum;
 pub use clamp::SafeClamp;
 pub use dist::noncentral::{noncentral_chi2_ci, noncentral_f_ci, noncentral_t_ci};
 pub use error::MathError;
-pub use format::{format_exact_float, format_sig_figs_tex, format_sig_figs_trimmed, format_significant_digits, trim_decimal_trailing_zeros};
+pub use format::{
+    format_adaptive_scalar, format_checklist_p_clause, format_checklist_p_value, format_estimate_with_se, format_exact_float,
+    format_p_clause_from_str, format_sig_figs_tex, format_sig_figs_trimmed, format_significant_digits, format_with_decimal_places, se_decimal_places,
+    trim_decimal_trailing_zeros,
+};
 pub use linalg::{
     Cholesky, DenseMatrix, LeastSquaresSolution, PivotedQr, PivotedQrWorkspace, Svd, SymEigen, cholesky, parameter_dependencies, qr, qr_col_pivoted,
     qr_col_pivoted_into, solve_linear_least_squares, svd, sym_eigen,
@@ -61,6 +67,7 @@ pub use quantile::{
 pub use rng::DeterministicRng;
 pub use rout::{RoutCoreResult, compute_rsdr, rout_detect_outliers_core};
 pub use special::with_math_work_budget;
+pub use sum::{scaled_norm2, scaled_pooled_sd, scaled_sum_squares, varies_only_by_rounding};
 
 /// Canonicalize IEEE 754 negative zero (`-0.0`) to positive zero (`+0.0`), preserving `+0.0`,
 /// all non-zero finite and infinite values, and `NaN` bit-for-bit without epsilon snapping.
@@ -153,6 +160,56 @@ pub(crate) fn scale_pow2(mut v: f64, mut exp: i32) -> f64 {
     }
     v * f64::from_bits(((1023 + exp) as u64) << 52)
 }
+/// Smooth bi-symmetric base-10 log forward transform
+/// `g(u) = sgn(u) * log10(1 + |u| / linthresh)` over all finite `u` for finite `linthresh > 0`
+/// (Webber, 2012, *Meas. Sci. Technol.* 24(2), 027001).
+///
+/// Shared by [`AxisScale::Symlog10`] and continuous colour-bar symlog scaling so axes and colour
+/// bars with the same `linthresh` place ticks at identical normalized positions.
+/// Returns `None` when `u` or `linthresh` is non-finite or `linthresh <= 0.0`.
+#[must_use]
+pub fn symlog10_transform(u: f64, linthresh: f64) -> Option<f64> {
+    if !u.is_finite() || !linthresh.is_finite() || linthresh <= 0.0 {
+        return None;
+    }
+    if u == 0.0 {
+        return Some(0.0);
+    }
+    let abs_u = u.abs();
+    let ratio = abs_u / linthresh;
+    let mag = if ratio.is_finite() && ratio <= 1e15 { ratio.ln_1p() / std::f64::consts::LN_10 } else { abs_u.log10() - linthresh.log10() };
+    let out = u.signum() * mag;
+    out.is_finite().then_some(normalize_zero(out))
+}
+
+/// Guarded inverse of [`symlog10_transform`]:
+/// `g^{-1}(t) = sgn(t) * linthresh * (10^{|t|} - 1)` (Webber, 2012).
+///
+/// Returns `None` when `t` or `linthresh` is non-finite, `linthresh <= 0.0`, or the inverse
+/// overflows `f64`.
+#[must_use]
+pub fn symlog10_inverse(t: f64, linthresh: f64) -> Option<f64> {
+    if !t.is_finite() || !linthresh.is_finite() || linthresh <= 0.0 {
+        return None;
+    }
+    if t == 0.0 {
+        return Some(0.0);
+    }
+    let abs_t = t.abs();
+    // For `|t| <= 20`, `exp_m1(|t| * ln 10)` is cancellation-free near zero and safely finite.
+    // For `|t| > 20`, `10^{|t|} >> 1` (the `- 1` term is below binary64 ULP), so
+    // `10^{|t| + log10(linthresh)}` avoids intermediate overflow when `linthresh < 1` and
+    // preserves full precision up to `f64::MAX` (`~1.8e308`).
+    let mag = if abs_t <= 20.0 {
+        let ex = (abs_t * std::f64::consts::LN_10).exp_m1();
+        if ex.is_finite() { linthresh * ex } else { return None }
+    } else {
+        10.0_f64.powf(abs_t + linthresh.log10())
+    };
+    let out = t.signum() * mag;
+    out.is_finite().then_some(normalize_zero(out))
+}
+
 /// Percentage vs unit-proportion domain for [`AxisScale::Logit`] (`docs/implementation/graphing-and-layouts.md` §3.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum LogitDomain {
@@ -167,7 +224,13 @@ pub enum LogitDomain {
 ///
 /// Every scale defines a guarded forward map [`Self::transform`] (`g(u)`) and inverse [`Self::inverse`]
 /// (`g^{-1}(t)`); out-of-domain or non-finite inputs yield `None` rather than `NaN` or `±Inf`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+///
+/// References:
+/// - Webber, J. B. W. (2012). A bi-symmetric log transformation for wide-range data.
+///   *Measurement Science and Technology*, 24(2), 027001. `doi:10.1088/0957-0233/24/2/027001`.
+/// - Burbidge, J. B., Magee, L., & Robb, A. L. (1988). Alternative transformations to handle
+///   extreme values of data. *Journal of the American Statistical Association*, 83(401), 123–127.
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub enum AxisScale {
     /// Identity scale `g(u) = u` over finite `u in (-inf, +inf)`.
     #[default]
@@ -187,6 +250,18 @@ pub enum AxisScale {
     /// Reciprocal scale `g(u) = 1 / u` over finite non-zero `u != 0` (useful for Lineweaver–Burk and
     /// Arrhenius-type reciprocal axes).
     Reciprocal,
+    /// Smooth bi-symmetric base-10 log transform `g(u) = sgn(u) * log10(1 + |u| / linthresh)`
+    /// over all finite `u in (-inf, +inf)` for finite `linthresh > 0` (Webber 2012).
+    Symlog10 {
+        /// Positive transition threshold separating linear behavior near zero from base-10 log tails.
+        linthresh: f64,
+    },
+    /// Inverse hyperbolic sine transform `g(u) = asinh(u / scale)` over all finite `u in (-inf, +inf)`
+    /// for finite `scale > 0` (Johnson 1949; Burbidge, Magee & Robb 1988).
+    Asinh {
+        /// Positive linear-core scale factor around zero.
+        scale: f64,
+    },
 }
 
 impl AxisScale {
@@ -209,7 +284,9 @@ impl AxisScale {
     /// - `Logit(LogitDomain::Percent)`: percentage `u in (0, 100)` (`ln(u / (100 - u))`),
     /// - `Logit(LogitDomain::Proportion)`: proportion `u in (0, 1)` (`ln(u / (1 - u))`),
     /// - `Probit`: percentage `u in (0, 100)` (`Phi^{-1}(u / 100)`),
-    /// - `Reciprocal`: non-zero `u != 0`.
+    /// - `Reciprocal`: non-zero `u != 0`,
+    /// - `Symlog10 { linthresh }`: `u` finite and `linthresh > 0` finite (`sgn(u) * log10(1 + |u| / linthresh)`),
+    /// - `Asinh { scale }`: `u` finite and `scale > 0` finite (`asinh(u / scale)`).
     #[must_use]
     pub fn transform(self, u: f64) -> Option<f64> {
         if !u.is_finite() {
@@ -259,8 +336,22 @@ impl AxisScale {
                 }
                 1.0 / u
             }
+            Self::Symlog10 { linthresh } => return symlog10_transform(u, linthresh),
+            Self::Asinh { scale } => {
+                if !scale.is_finite() || scale <= 0.0 {
+                    return None;
+                }
+                if u == 0.0 {
+                    0.0
+                } else {
+                    let abs_u = u.abs();
+                    let ratio = abs_u / scale;
+                    let mag = if ratio.is_finite() && ratio <= 1e150 { ratio.asinh() } else { std::f64::consts::LN_2 + abs_u.ln() - scale.ln() };
+                    normalize_zero(u.signum() * mag)
+                }
+            }
         };
-        out.is_finite().then_some(out)
+        out.is_finite().then_some(normalize_zero(out))
     }
 
     /// Guarded inverse transform `g^{-1}(t)` mapping axis-space `t` back to data-space `u`.
@@ -297,15 +388,31 @@ impl AxisScale {
                 }
                 1.0 / t
             }
+            Self::Symlog10 { linthresh } => return symlog10_inverse(t, linthresh),
+            Self::Asinh { scale } => {
+                if !scale.is_finite() || scale <= 0.0 {
+                    return None;
+                }
+                if t == 0.0 {
+                    0.0
+                } else {
+                    let abs_t = t.abs();
+                    // For `|t| > 700`, `sinh(|t|) = exp(|t|) / 2` to full binary64 precision;
+                    // folding `ln(scale) - ln(2)` into the exponent avoids intermediate overflow
+                    // when `scale < 1` and `u` is near `1e308`.
+                    let mag = if abs_t <= 700.0 { scale * abs_t.sinh() } else { (abs_t - std::f64::consts::LN_2 + scale.ln()).exp() };
+                    normalize_zero(t.signum() * mag)
+                }
+            }
         };
         let in_domain = match self {
-            Self::Linear => out.is_finite(),
+            Self::Linear | Self::Symlog10 { .. } | Self::Asinh { .. } => out.is_finite(),
             Self::Log10 | Self::Log2 | Self::Ln => out.is_finite() && out > 0.0,
             Self::Logit(LogitDomain::Percent) | Self::Probit => out.is_finite() && out > 0.0 && out < 100.0,
             Self::Logit(LogitDomain::Proportion) => out.is_finite() && out > 0.0 && out < 1.0,
             Self::Reciprocal => out.is_finite() && out != 0.0,
         };
-        in_domain.then_some(out)
+        in_domain.then_some(normalize_zero(out))
     }
 
     /// Map domain coordinate `u` into normalized segment coordinate `[0, 1]` over `[min, max]`.
@@ -408,7 +515,7 @@ mod tests {
 
     #[test]
     fn axis_scale_transforms_and_inverses_roundtrip_without_nans() {
-        let scales = [
+        let preexisting_scales = [
             (AxisScale::Linear, -12.5),
             (AxisScale::Log10, 1e-6),
             (AxisScale::Log2, 8.0),
@@ -418,7 +525,7 @@ mod tests {
             (AxisScale::Logit(LogitDomain::Proportion), 0.25),
             (AxisScale::Probit, 97.5),
         ];
-        for (scale, u) in scales {
+        for (scale, u) in preexisting_scales {
             let t = scale.transform(u).unwrap();
             let u_back = scale.inverse(t).unwrap();
             assert!((u_back - u).abs() < 1e-12, "{scale:?}: {u} -> {t} -> {u_back}");
@@ -434,5 +541,104 @@ mod tests {
         assert!(AxisScale::Probit.transform(100.0).is_none());
         assert!((AxisScale::Probit.normalize_in_domain(50.0, 5.0, 95.0).unwrap() - 0.5).abs() < 1e-14);
         assert!((AxisScale::Logit(LogitDomain::Proportion).normalize_in_domain(0.5, 0.1, 0.9).unwrap() - 0.5).abs() < 1e-14);
+    }
+
+    #[test]
+    fn symlog10_and_asinh_roundtrip_and_edge_cases() {
+        // Documented relative tolerance for Symlog10 / Asinh round-trips across ~600 orders of
+        // magnitude (`5e-324` to `1e308`): `1e-13 * |u|` (allowing ~1e-13 relative error from
+        // exponent-scaling `ln(10)` / `ln(2)` near `1e308`), with explicit non-invertible
+        // underflow assertions where `|u| / (linthresh * ln(10))` underflows below `0.5 * 2^-1074`.
+        let cases = [
+            // Standard positive, negative, linear core (`|u| << linthresh`), and wide range.
+            (AxisScale::Symlog10 { linthresh: 1.0 }, -250.0),
+            (AxisScale::Symlog10 { linthresh: 1.0 }, 250.0),
+            (AxisScale::Symlog10 { linthresh: 1.0 }, 0.25),
+            (AxisScale::Symlog10 { linthresh: 1.0 }, -0.25),
+            (AxisScale::Symlog10 { linthresh: 1.0 }, 1e-12),
+            (AxisScale::Symlog10 { linthresh: 1.0 }, -1e-9),
+            (AxisScale::Symlog10 { linthresh: 0.01 }, 100.0),
+            (AxisScale::Symlog10 { linthresh: 0.01 }, -1e-12),
+            // Subnormals and near-`1e308`.
+            (AxisScale::Symlog10 { linthresh: 5e-324 }, 5e-324),
+            (AxisScale::Symlog10 { linthresh: 5e-324 }, -5e-324),
+            (AxisScale::Symlog10 { linthresh: 1.0 }, f64::MIN_POSITIVE),
+            (AxisScale::Symlog10 { linthresh: 1.0 }, 1e308),
+            (AxisScale::Symlog10 { linthresh: 1.0 }, -1e308),
+            (AxisScale::Symlog10 { linthresh: 0.01 }, 1e308),
+            (AxisScale::Symlog10 { linthresh: 0.01 }, -1e308),
+            (AxisScale::Symlog10 { linthresh: 1e-200 }, 1e200),
+            (AxisScale::Symlog10 { linthresh: 1e-200 }, -1e200),
+            (AxisScale::Symlog10 { linthresh: 1e200 }, 1e300),
+            (AxisScale::Symlog10 { linthresh: 1e200 }, -1e300),
+            // Asinh: standard, linear core (`|u| << scale`), subnormals, and near-`1e308`.
+            (AxisScale::Asinh { scale: 2.0 }, -150.0),
+            (AxisScale::Asinh { scale: 2.0 }, 150.0),
+            (AxisScale::Asinh { scale: 2.0 }, 0.5),
+            (AxisScale::Asinh { scale: 2.0 }, -0.5),
+            (AxisScale::Asinh { scale: 2.0 }, 1e-12),
+            (AxisScale::Asinh { scale: 2.0 }, -1e-9),
+            (AxisScale::Asinh { scale: 1.0 }, 5e-324),
+            (AxisScale::Asinh { scale: 1.0 }, -5e-324),
+            (AxisScale::Asinh { scale: 5e-324 }, 5e-324),
+            (AxisScale::Asinh { scale: 5e-324 }, -5e-324),
+            (AxisScale::Asinh { scale: 1.0 }, f64::MIN_POSITIVE),
+            (AxisScale::Asinh { scale: 1.0 }, 1e308),
+            (AxisScale::Asinh { scale: 1.0 }, -1e308),
+            (AxisScale::Asinh { scale: 0.01 }, 1e308),
+            (AxisScale::Asinh { scale: 0.01 }, -1e308),
+            (AxisScale::Asinh { scale: 1e-200 }, 1e200),
+            (AxisScale::Asinh { scale: 1e-200 }, -1e200),
+            (AxisScale::Asinh { scale: 1e200 }, 1e300),
+            (AxisScale::Asinh { scale: 1e200 }, -1e300),
+        ];
+        for (scale, u) in cases {
+            let t = scale.transform(u).unwrap();
+            assert!(t.is_finite(), "{scale:?}: transform({u:e}) must be finite");
+            let u_back = scale.inverse(t).unwrap();
+            let tol = 1e-13 * u.abs();
+            assert!((u_back - u).abs() <= tol, "{scale:?}: {u:e} -> {t:e} -> {u_back:e} (err={:e}, tol={tol:e})", (u_back - u).abs());
+            // Odd symmetry: g(-u) == -g(u).
+            let t_neg = scale.transform(-u).unwrap();
+            assert_eq!(t_neg, normalize_zero(-t), "{scale:?}: odd symmetry failed at u={u:e}");
+        }
+
+        // Explicit subnormal underflow cases: `5e-324 / ln(10) < 0.5 * f64::from_bits(1)` rounds
+        // to exact `0.0` in binary64, so `Symlog10 { linthresh: 1.0 }` is non-invertible there.
+        for u in [5e-324_f64, -5e-324_f64] {
+            let scale = AxisScale::Symlog10 { linthresh: 1.0 };
+            let t = scale.transform(u).unwrap();
+            assert_eq!(t, 0.0, "Symlog10(linthresh=1.0) at {u:e} must underflow to 0.0");
+            assert!(!t.is_sign_negative());
+            assert_eq!(scale.inverse(t), Some(0.0));
+        }
+
+        // Exact +0.0 / -0.0 canonicalization.
+        for scale in [AxisScale::Symlog10 { linthresh: 1.0 }, AxisScale::Asinh { scale: 2.0 }] {
+            for z in [0.0_f64, -0.0_f64] {
+                let t = scale.transform(z).unwrap();
+                assert_eq!(t, 0.0);
+                assert!(!t.is_sign_negative(), "{scale:?}: transform({z:?}) must canonicalize to +0.0");
+                let u_back = scale.inverse(z).unwrap();
+                assert_eq!(u_back, 0.0);
+                assert!(!u_back.is_sign_negative(), "{scale:?}: inverse({z:?}) must canonicalize to +0.0");
+            }
+        }
+
+        // Invalid parameters, non-finite inputs, and inverse overflow reject cleanly with None.
+        assert!(AxisScale::Symlog10 { linthresh: 0.0 }.transform(1.0).is_none());
+        assert!(AxisScale::Symlog10 { linthresh: -1.0 }.transform(1.0).is_none());
+        assert!(AxisScale::Symlog10 { linthresh: f64::NAN }.transform(1.0).is_none());
+        assert!(AxisScale::Symlog10 { linthresh: f64::INFINITY }.transform(1.0).is_none());
+        assert!(AxisScale::Symlog10 { linthresh: 1.0 }.transform(f64::NAN).is_none());
+        assert!(AxisScale::Symlog10 { linthresh: 1.0 }.transform(f64::INFINITY).is_none());
+        assert!(AxisScale::Symlog10 { linthresh: 1.0 }.inverse(1000.0).is_none());
+        assert!(AxisScale::Asinh { scale: 0.0 }.transform(1.0).is_none());
+        assert!(AxisScale::Asinh { scale: -2.0 }.transform(1.0).is_none());
+        assert!(AxisScale::Asinh { scale: f64::NAN }.transform(1.0).is_none());
+        assert!(AxisScale::Asinh { scale: f64::INFINITY }.transform(1.0).is_none());
+        assert!(AxisScale::Asinh { scale: 1.0 }.transform(f64::NAN).is_none());
+        assert!(AxisScale::Asinh { scale: 1.0 }.transform(f64::NEG_INFINITY).is_none());
+        assert!(AxisScale::Asinh { scale: 1.0 }.inverse(1000.0).is_none());
     }
 }

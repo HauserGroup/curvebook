@@ -6,11 +6,12 @@ use egui::Ui;
 use serde_json::{Value, json};
 
 use crate::egui_shell::form_ctx::FormCtx;
-use crate::egui_shell::{PendingUiIntents, UiIntent};
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, UiIntent};
 use crate::grid_view::{ImportReshapeMode, ImportReshapeState};
+use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
 
-use super::{ImportModalCtx, choice_pill, render_paste_clipboard_button};
+use super::{ImportModalCtx, attach_modal_tooltip, choice_pill, render_paste_clipboard_button};
 
 fn update_import_reshape(ir: &ImportReshapeState, intents: &mut PendingUiIntents, mutate: impl FnOnce(&mut ImportReshapeState)) {
     let mut next = ir.clone();
@@ -30,12 +31,14 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
         |body| {
             body.set_max_width((avail_w - 18.0).max(200.0));
             body.horizontal_wrapped(|row| {
-                for (mode, wid, lbl) in [
-                    (ImportReshapeMode::Plate96, "import_paste.source.plate96", "96-Well Plate"),
-                    (ImportReshapeMode::Plate384, "import_paste.source.plate384", "384-Well Plate"),
-                    (ImportReshapeMode::TidyLongPivot, "import_paste.source.tidy", "Tidy Long Pivot"),
+                for (mode, wid, lbl_key) in [
+                    (ImportReshapeMode::Plate96, "import_paste.source.plate96", "import.reshape.mode.plate96"),
+                    (ImportReshapeMode::Plate384, "import_paste.source.plate384", "import.reshape.mode.plate384"),
+                    (ImportReshapeMode::TidyLongPivot, "import_paste.source.tidy", "import.reshape.mode.tidy"),
                 ] {
+                    let lbl = tr(tokens.locale, lbl_key);
                     let r = choice_pill(row, tokens, lbl, ir.mode == mode, true);
+                    attach_modal_tooltip(&r, tokens, lbl, "tooltip.import.reshape.mode");
                     FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", lbl, Some((ir.mode == mode).to_string()), true);
                     if r.clicked() {
                         update_import_reshape(ir, intents, |n| n.mode = mode);
@@ -45,7 +48,8 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
 
             body.add_space(4.0);
             body.horizontal_wrapped(|row| {
-                row.label("Target Kind:");
+                FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
+                    .label_with_tooltip(tr(tokens.locale, "import.reshape.target_kind"), tr(tokens.locale, "tooltip.import.reshape.target_kind"));
                 for (kind, wid, lbl) in [
                     (TableKind::Xy, "import_paste.target.xy", "XY"),
                     (TableKind::Column, "import_paste.target.column", "Column"),
@@ -76,6 +80,7 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                             .desired_width(140.0),
                     )
                 });
+                tr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Sheet Title"));
                 FormCtx::modal(row, tokens, meta).record_modal(
                     &tr,
                     "import_paste.input.title",
@@ -100,6 +105,7 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                             .desired_width(110.0),
                     )
                 });
+                xr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "X Title"));
                 FormCtx::modal(row, tokens, meta).record_modal(
                     &xr,
                     "import_paste.input.x_title",
@@ -116,21 +122,31 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
 
             body.add_space(6.0);
             let sub_blank = ir.subtract_blank_mean;
-            if FormCtx::modal(body, tokens, meta).modal_checkbox(
+            if FormCtx::modal(body, tokens, meta).modal_checkbox_with_tooltip(
                 "import.subtract_blank_mean",
                 "Subtract blank well mean automatically",
                 sub_blank,
                 &ControlEnablement::enabled(),
+                tr(tokens.locale, "tooltip.import.reshape.subtract_blank"),
             ) {
                 let next_sub_blank = !sub_blank;
                 let is_384 = ir.mode == ImportReshapeMode::Plate384;
                 let expected = if is_384 { 384 } else { 96 };
-                let ensure_blank_roles =
-                    next_sub_blank && (ir.plate_roles.len() != expected || !ir.plate_roles.iter().any(|r| r.as_str() == Some("Blank")));
                 update_import_reshape(ir, intents, |n| {
                     n.subtract_blank_mean = next_sub_blank;
-                    if ensure_blank_roles {
-                        n.plate_roles = default_plate_roles(is_384, true);
+                    if n.plate_roles.len() != expected {
+                        n.plate_roles = default_plate_roles(is_384, false);
+                    }
+                    // Keep hand-assigned plate roles intact; warn when blank subtraction is enabled
+                    // without any Blank wells marked (`CB-1833`).
+                    let has_blank = n.plate_roles.iter().any(|r| r.as_str() == Some("Blank"));
+                    if next_sub_blank && !has_blank {
+                        n.plate_status_message = Some((
+                            crate::import_state::PlateStatusKind::Error,
+                            String::from("No Blank wells are assigned — mark blank wells on the Layout tab before importing."),
+                        ));
+                    } else if !next_sub_blank {
+                        n.plate_status_message = None;
                     }
                 });
             }
@@ -138,7 +154,8 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
             if ir.mode == ImportReshapeMode::TidyLongPivot {
                 body.add_space(4.0);
                 body.horizontal_wrapped(|row| {
-                    row.label("Delimiter:");
+                    FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
+                        .label_with_tooltip(tr(tokens.locale, "import.reshape.delimiter"), tr(tokens.locale, "tooltip.import.reshape.delimiter"));
                     for (delim, wid, lbl) in [
                         (',', "import_paste.delim.comma", "Comma"),
                         ('\t', "import_paste.delim.tab", "Tab"),
@@ -168,6 +185,8 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                                 crate::egui_shell::ui_kit::singleline_text_edit(draft).id(egui::Id::unique(wid)).hint_text(hint).desired_width(82.0),
                             )
                         });
+                        let ak_lbl = lbl.to_owned();
+                        ed.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak_lbl.clone()));
                         FormCtx::modal(row, tokens, meta).record_modal(&ed, wid, "textbox", lbl, Some(draft.clone()), true);
                         if ed.changed() {
                             let val = draft.clone();
@@ -194,6 +213,7 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                             .desired_width((avail_w - 28.0).clamp_or_lo(180.0, 560.0)),
                     )
                 });
+                csv_ed.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Delimited Tidy-Long CSV"));
                 FormCtx::modal(body, tokens, meta).record_modal(
                     &csv_ed,
                     "import_paste.input.csv",

@@ -2,19 +2,19 @@
 
 use std::path::Path;
 
-use curvebook_chart::{ChartScene, Path2D, PathCmd, PointPt, RectPt, ScenePrimitive, StrokePaint};
 use curvebook_doc::{ErrorCode, ProjectDocument, SheetId, SheetSection};
 use curvebook_engine::services::{
-    DEFAULT_PREVIEW_DPI, DocumentExportFormat, ExportArtifactFormat, ExportArtifactRequest, ExportOptionsSpec, ExportTarget, RasterSizingPolicy,
-    compile_visual_scene_for_sheet, export_document_artifact, load_validated_ttf_font, parse_csv_delimiter_opt, parse_dpi, parse_pdf_color_space,
-    parse_pdf_version, parse_tiff_compression, resolve_tidy_flag,
+    DEFAULT_PREVIEW_DPI, DocumentExportFormat, ExportArtifactFormat, ExportArtifactRequest, ExportOptionsSpec, ExportTarget,
+    compile_visual_scene_for_sheet_with_typography, export_document_artifact, load_validated_ttf_font, parse_csv_delimiter_opt, parse_dpi,
+    parse_pdf_color_space, parse_pdf_version, parse_tiff_compression, resolve_tidy_flag,
 };
 use curvebook_engine::{EngineError, Session, WriteTargetKind};
-use curvebook_palette::Rgba8;
-use curvebook_pdf::{PdfColorSpace, PdfExportOptions, PdfVersion, render_pdf_pages};
-use curvebook_render::{MAX_CAPPED_RASTER_DIM_PX, TiffCompression};
+use curvebook_pdf::{PdfColorSpace, PdfExportOptions, PdfVersion};
+use curvebook_render::{
+    MAX_CAPPED_RASTER_DIM_PX, RenderOptions, RenderTargetSpec, TiffCompression, encode_png, render_scene_with_options_and_typography,
+};
 use curvebook_svg::SvgExportOptions;
-use serde::{Deserialize, Serialize};
+use curvebook_text::ExportTypography;
 use serde_json::{Value, json};
 
 use crate::UiApp;
@@ -26,95 +26,9 @@ use super::params::{
 use super::transport::MAX_CONTROL_LINE_BYTES;
 use super::{ControlCallError, engine_error_detail};
 
-const CROP_MARGIN_PT: f64 = 18.0;
+pub use curvebook_ui_os::PrintSpoolOutput;
 
-/// Physical-size print spool specification (`docs/implementation/graphing-and-layouts.md`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PrintJobSpec {
-    pub sheet_ids: Vec<SheetId>,
-    pub scale_percent: f64,
-    pub crop_marks: bool,
-    pub bleed_pt: f64,
-    pub color_space: PdfColorSpace,
-    pub title: Option<String>,
-}
-
-impl Default for PrintJobSpec {
-    fn default() -> Self {
-        Self { sheet_ids: Vec::new(), scale_percent: 100.0, crop_marks: false, bleed_pt: 0.0, color_space: PdfColorSpace::Srgb, title: None }
-    }
-}
-
-/// Generated print spool artifact returned by [`PrintJobSpec::spool_pdf`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PrintSpoolOutput {
-    pub pdf_bytes: Vec<u8>,
-    pub page_count: usize,
-    pub page_sizes_pt: Vec<(f64, f64)>,
-    pub scale_percent: f64,
-}
-
-impl PrintJobSpec {
-    /// Exact `100%` physical-size publication print preset.
-    #[must_use]
-    pub fn publication_100_percent() -> Self {
-        Self::default()
-    }
-
-    /// Enable corner crop marks and symmetric bleed border (in PostScript points) around each printed page.
-    #[must_use]
-    pub fn with_crop_and_bleed(mut self, bleed_pt: f64) -> Self {
-        self.crop_marks = true;
-        self.bleed_pt = bleed_pt.max(0.0);
-        self
-    }
-
-    /// Generate a physical-scale multi-page PDF spool payload from `session`.
-    ///
-    /// # Errors
-    /// Returns an error if `scale_percent`/`bleed_pt` are invalid, no printable graph/layout sheets exist,
-    /// or PDF encoding fails.
-    pub fn spool_pdf(&self, session: &Session) -> Result<PrintSpoolOutput, String> {
-        if !self.scale_percent.is_finite() || !(1.0..=1000.0).contains(&self.scale_percent) {
-            return Err(format!("print scale_percent {} out of valid range 1.0..=1000.0", self.scale_percent));
-        }
-        if !self.bleed_pt.is_finite() || self.bleed_pt < 0.0 || self.bleed_pt > 144.0 {
-            return Err(format!("print bleed_pt {} out of valid range 0.0..=144.0", self.bleed_pt));
-        }
-
-        let target_ids = resolve_print_sheet_ids(&self.sheet_ids, session.document())?;
-        let scale_factor = self.scale_percent / 100.0;
-        let outer_margin = if self.crop_marks { CROP_MARGIN_PT.max(self.bleed_pt + 4.0) } else { self.bleed_pt };
-
-        let mut pages = Vec::with_capacity(target_ids.len());
-        let mut trim_sizes = Vec::with_capacity(target_ids.len());
-        for sheet_id in &target_ids {
-            let compiled = session.render_sheet_scene(sheet_id).map_err(|err| err.to_string())?;
-            let scaled = scale_scene_for_print(&compiled, scale_factor);
-            trim_sizes.push((scaled.width_pt, scaled.height_pt));
-            let decorated =
-                if self.crop_marks || self.bleed_pt > 0.0 { decorate_scene_for_print(&scaled, outer_margin, self.crop_marks) } else { scaled };
-            pages.push(decorated);
-        }
-
-        let page_sizes_pt: Vec<(f64, f64)> = pages.iter().map(|p| (p.width_pt, p.height_pt)).collect();
-        let (trim_pt, bleed_pt) = compute_uniform_pdf_boxes(&trim_sizes, outer_margin, self.bleed_pt, self.crop_marks);
-        let title = self.title.clone().or_else(|| Some(session.document().title.clone()));
-        let pdf_opts = PdfExportOptions {
-            color_space: self.color_space,
-            compress_streams: true,
-            title,
-            creator: String::from("CurveBook Print Spooler"),
-            outline_text: false,
-            trim_pt,
-            bleed_pt,
-            ..PdfExportOptions::default()
-        };
-        let pdf_bytes = render_pdf_pages(&pages, &pdf_opts).map_err(|err| format!("print PDF spool failed: {err}"))?;
-
-        Ok(PrintSpoolOutput { pdf_bytes, page_count: pages.len(), page_sizes_pt, scale_percent: self.scale_percent })
-    }
-}
+pub use curvebook_ui_state::{PrintJobSpec, collect_all_renderable_ids};
 
 fn visual_sheet_title(doc: &ProjectDocument, sheet_id: &SheetId) -> String {
     if let Some(graph) = doc.graph_sheet(sheet_id) {
@@ -134,7 +48,7 @@ pub(super) fn handle_render_svg(app: &UiApp, params: &Value) -> Result<Value, Co
     };
     let artifact = export_document_artifact(
         app.document(),
-        &ExportArtifactRequest { target: ExportTarget::Explicit(sheet_id.clone()), format: ExportArtifactFormat::Svg { options } },
+        &ExportArtifactRequest { target: ExportTarget::Explicit(sheet_id.clone()), format: ExportArtifactFormat::Svg { options }, strict: false },
         None,
         "render.svg",
     )?;
@@ -157,6 +71,7 @@ fn guard_export_destination(session: &Session, raw_dest: &str, format_str: &'sta
     let dest = Path::new(raw_dest);
     let ext = dest.extension().and_then(std::ffi::OsStr::to_str).map(str::to_ascii_lowercase);
     let ext_matches = match (format_str, ext.as_deref()) {
+        ("jpg", Some("jpg" | "jpeg")) => true,
         ("tiff", Some("tiff" | "tif")) => true,
         ("csv", Some("csv" | "txt")) => true,
         ("tsv", Some("tsv" | "txt")) => true,
@@ -194,6 +109,7 @@ pub(super) fn handle_render_pdf(app: &UiApp, params: &Value) -> Result<Value, Co
     let request = ExportArtifactRequest {
         target,
         format: ExportArtifactFormat::Pdf { options, all_graphs: false, sheet_ids: (sheet_ids.len() > 1).then(|| sheet_ids.clone()) },
+        strict: false,
     };
     let artifact = export_document_artifact(doc, &request, None, "render.pdf")?;
     let id_strings: Vec<&str> = sheet_ids.iter().map(SheetId::as_str).collect();
@@ -242,25 +158,19 @@ pub(super) fn handle_render_preview(app: &UiApp, params: &Value) -> Result<Value
     let height_px = opt_u32_bounded_param(params, "height_px", 1, MAX_CAPPED_RASTER_DIM_PX)?;
 
     let sheet_kind = if doc.graph_sheet(&sheet_id).is_some() { "graph" } else { "layout" };
-    let scene = compile_visual_scene_for_sheet(doc, &sheet_id)?;
-    let artifact = export_document_artifact(
-        doc,
-        &ExportArtifactRequest {
-            target: ExportTarget::Explicit(sheet_id.clone()),
-            format: ExportArtifactFormat::Png {
-                width_px,
-                height_px,
-                dpi: Some(dpi),
-                sizing: RasterSizingPolicy::CapToLimits { default_dpi: DEFAULT_PREVIEW_DPI },
-                transparent_bg: false,
-                grayscale: false,
-            },
-        },
+    let typography = ExportTypography::global_default();
+    let scene = compile_visual_scene_for_sheet_with_typography(doc, &sheet_id, typography)?;
+    let spec = RenderTargetSpec::from_scene_capped(&scene, width_px, height_px, dpi);
+    let raster = render_scene_with_options_and_typography(
+        &scene,
+        spec,
+        RenderOptions { transparent_bg: false, precise: true, supersample: true, ..RenderOptions::default() },
+        typography,
         None,
-        "render.preview",
-    )?;
-    enforce_control_payload_budget(artifact.bytes.len())?;
-    let raster = artifact.raster.ok_or_else(|| ControlCallError::from("missing raster metadata for preview"))?;
+    )
+    .map_err(EngineError::from)?;
+    let png_bytes = encode_png(&raster).map_err(EngineError::from)?;
+    enforce_control_payload_budget(png_bytes.len())?;
 
     Ok(json!({
         "sheet_id": sheet_id.as_str(),
@@ -268,14 +178,14 @@ pub(super) fn handle_render_preview(app: &UiApp, params: &Value) -> Result<Value
         "title": scene.title,
         "width_px": raster.width_px,
         "height_px": raster.height_px,
-        "dpi": raster.dpi,
+        "dpi": spec.dpi,
         "width_pt": scene.width_pt,
         "height_pt": scene.height_pt,
-        "png_bytes": artifact.bytes.len(),
+        "png_bytes": png_bytes.len(),
         "primitives_count": scene.primitives.len(),
         "warnings": scene.warnings,
         "encoding": "base64",
-        "data_base64": curvebook_platform::base64::encode(&artifact.bytes),
+        "data_base64": curvebook_platform::base64::encode(&png_bytes),
     }))
 }
 
@@ -294,10 +204,14 @@ pub(super) fn handle_doc_export(app: &UiApp, params: &Value) -> Result<Value, Co
         .transpose()?;
 
     let opt_ttf_font = opt_non_empty_str_param(params, &["ttf_font"])?;
-    if let Some(raw) = opt_ttf_font
-        && format != DocumentExportFormat::Pdf
-    {
-        let _ = app.session().validate_host_write_path(raw)?;
+    if opt_ttf_font.is_some() && format != DocumentExportFormat::Pdf {
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            format!("`ttf_font` is not supported for `{}` exports; only `pdf` exports support embedded TrueType fonts", format.as_str()),
+        )
+        .with_details(json!({ "pointer": "/ttf_font", "format": format.as_str() }))
+        .with_remediation("Omit `ttf_font` or export as `pdf`.")
+        .into());
     }
 
     let tab_id = opt_non_empty_str_param(params, &["tab_id", "tabId"])?;
@@ -441,201 +355,6 @@ fn figure_warnings_json(warnings: &[curvebook_chart::ChartWarning]) -> Value {
     Value::Array(warnings.iter().map(|w| json!({ "code": w.code, "message": w.message })).collect())
 }
 
-fn collect_all_renderable_ids(doc: &ProjectDocument) -> Result<Vec<SheetId>, String> {
-    let mut ids: Vec<SheetId> = doc.graph_sheets.iter().map(|g| g.id.clone()).collect();
-    ids.extend(doc.layout_sheets.iter().map(|l| l.id.clone()));
-    if ids.is_empty() {
-        return Err(String::from("no graph or layout sheets exist in project to render"));
-    }
-    Ok(ids)
-}
-
-fn resolve_print_sheet_ids(requested: &[SheetId], doc: &ProjectDocument) -> Result<Vec<SheetId>, String> {
-    if !requested.is_empty() {
-        return Ok(requested.to_vec());
-    }
-    collect_all_renderable_ids(doc)
-}
-
-fn map_scene_geometry(
-    scene: &ChartScene,
-    width_pt: f64,
-    height_pt: f64,
-    scalar: f64,
-    map_pt: impl Fn(PointPt) -> PointPt,
-    map_rect: impl Fn(RectPt) -> RectPt,
-) -> ChartScene {
-    let primitives = scene.primitives.iter().map(|prim| transform_primitive(prim, scalar, &map_pt, &map_rect)).collect();
-    let plotted_points = scene
-        .plotted_points
-        .iter()
-        .map(|p| {
-            let mut next = p.clone();
-            next.center_pt = map_pt(p.center_pt);
-            next.radius_pt *= scalar;
-            next
-        })
-        .collect();
-    let text_hit_targets = scene
-        .text_hit_targets
-        .iter()
-        .map(|t| {
-            let mut next = t.clone();
-            next.bounds_pt = map_rect(t.bounds_pt);
-            next.font_size_pt *= scalar;
-            next
-        })
-        .collect();
-    ChartScene {
-        sheet_id: scene.sheet_id.clone(),
-        title: scene.title.clone(),
-        width_pt,
-        height_pt,
-        background: scene.background,
-        plot_rect_pt: map_rect(scene.plot_rect_pt),
-        primitives,
-        warnings: scene.warnings.clone(),
-        plotted_points,
-        text_hit_targets,
-        resolved_x_domain: scene.resolved_x_domain,
-        resolved_y_domain: scene.resolved_y_domain,
-        custom_bracket_labels: scene.custom_bracket_labels.clone(),
-        direct_labels: scene
-            .direct_labels
-            .iter()
-            .map(|dl| {
-                let mut next = dl.clone();
-                next.default_anchor_pt = map_pt(dl.default_anchor_pt);
-                next.anchor_pt = map_pt(dl.anchor_pt);
-                next.bounds_pt = map_rect(dl.bounds_pt);
-                next
-            })
-            .collect(),
-        annotation_spans: scene.annotation_spans.clone(),
-    }
-}
-
-fn scale_scene_for_print(scene: &ChartScene, factor: f64) -> ChartScene {
-    if (factor - 1.0).abs() <= f64::EPSILON {
-        return scene.clone();
-    }
-    map_scene_geometry(
-        scene,
-        (scene.width_pt * factor).max(1.0),
-        (scene.height_pt * factor).max(1.0),
-        factor,
-        |pt| PointPt::new(pt.x * factor, pt.y * factor),
-        |r| RectPt::new(r.x * factor, r.y * factor, r.width * factor, r.height * factor),
-    )
-}
-
-fn decorate_scene_for_print(scene: &ChartScene, margin_pt: f64, crop_marks: bool) -> ChartScene {
-    let mut out = map_scene_geometry(
-        scene,
-        scene.width_pt + 2.0 * margin_pt,
-        scene.height_pt + 2.0 * margin_pt,
-        1.0,
-        |pt| PointPt::new(pt.x + margin_pt, pt.y + margin_pt),
-        |r| RectPt::new(r.x + margin_pt, r.y + margin_pt, r.width, r.height),
-    );
-    if crop_marks {
-        push_corner_crop_marks(&mut out.primitives, margin_pt, scene.width_pt, scene.height_pt);
-    }
-    out
-}
-
-fn transform_primitive<FP, FR>(prim: &ScenePrimitive, scalar: f64, map_pt: &FP, map_rect: &FR) -> ScenePrimitive
-where
-    FP: Fn(PointPt) -> PointPt,
-    FR: Fn(RectPt) -> RectPt,
-{
-    match prim {
-        ScenePrimitive::Path { path, fill, stroke, clip } => {
-            let commands = path
-                .commands
-                .iter()
-                .map(|cmd| match *cmd {
-                    PathCmd::MoveTo(pt) => PathCmd::MoveTo(map_pt(pt)),
-                    PathCmd::LineTo(pt) => PathCmd::LineTo(map_pt(pt)),
-                    PathCmd::QuadTo { control, to } => PathCmd::QuadTo { control: map_pt(control), to: map_pt(to) },
-                    PathCmd::CubicTo { c1, c2, to } => PathCmd::CubicTo { c1: map_pt(c1), c2: map_pt(c2), to: map_pt(to) },
-                    PathCmd::Close => PathCmd::Close,
-                })
-                .collect();
-            let scaled_stroke = stroke.map(|mut s| {
-                s.width_pt *= scalar;
-                s
-            });
-            ScenePrimitive::Path { path: Path2D { commands }, fill: *fill, stroke: scaled_stroke, clip: clip.map(map_rect) }
-        }
-        ScenePrimitive::Text(text) => {
-            let mut next = text.clone();
-            next.anchor_pt = map_pt(text.anchor_pt);
-            next.font_size_pt *= scalar;
-            ScenePrimitive::Text(next)
-        }
-        ScenePrimitive::RasterImage(img) => {
-            let mut next = img.clone();
-            next.bounds_pt = map_rect(img.bounds_pt);
-            next.crop = curvebook_doc::CropInsetsPt {
-                left_pt: img.crop.left_pt * scalar,
-                right_pt: img.crop.right_pt * scalar,
-                top_pt: img.crop.top_pt * scalar,
-                bottom_pt: img.crop.bottom_pt * scalar,
-            };
-            next.clip = img.clip.map(map_rect);
-            ScenePrimitive::RasterImage(next)
-        }
-        ScenePrimitive::PushClip { rect } => ScenePrimitive::PushClip { rect: map_rect(*rect) },
-        ScenePrimitive::PopClip => ScenePrimitive::PopClip,
-    }
-}
-
-fn push_corner_crop_marks(primitives: &mut Vec<ScenePrimitive>, margin_pt: f64, trim_w: f64, trim_h: f64) {
-    let x0 = margin_pt;
-    let y0 = margin_pt;
-    let x1 = margin_pt + trim_w;
-    let y1 = margin_pt + trim_h;
-    let gap = 3.0;
-    let len = (margin_pt - gap - 2.0).max(6.0);
-    let mark_stroke = Some(StrokePaint::solid(Rgba8::BLACK, 0.5));
-
-    let segments = [
-        (PointPt::new(x0 - gap - len, y0), PointPt::new(x0 - gap, y0)),
-        (PointPt::new(x0, y0 - gap - len), PointPt::new(x0, y0 - gap)),
-        (PointPt::new(x1 + gap, y0), PointPt::new(x1 + gap + len, y0)),
-        (PointPt::new(x1, y0 - gap - len), PointPt::new(x1, y0 - gap)),
-        (PointPt::new(x0 - gap - len, y1), PointPt::new(x0 - gap, y1)),
-        (PointPt::new(x0, y1 + gap), PointPt::new(x0, y1 + gap + len)),
-        (PointPt::new(x1 + gap, y1), PointPt::new(x1 + gap + len, y1)),
-        (PointPt::new(x1, y1 + gap), PointPt::new(x1, y1 + gap + len)),
-    ];
-    for (from, to) in segments {
-        primitives.push(ScenePrimitive::Path { path: Path2D::line(from, to), fill: None, stroke: mark_stroke, clip: None });
-    }
-}
-
-fn compute_uniform_pdf_boxes(trim_sizes: &[(f64, f64)], outer_margin: f64, bleed_pt: f64, crop_marks: bool) -> (Option<RectPt>, Option<RectPt>) {
-    if !crop_marks && bleed_pt <= 0.0 {
-        return (None, None);
-    }
-    let Some(&(first_w, first_h)) = trim_sizes.first() else {
-        return (None, None);
-    };
-    let all_same = trim_sizes.iter().all(|&(w, h)| (w - first_w).abs() < 1e-6 && (h - first_h).abs() < 1e-6);
-    if !all_same {
-        return (None, None);
-    }
-    let trim_box = RectPt::new(outer_margin, outer_margin, first_w, first_h);
-    let bleed_box = if bleed_pt > 0.0 {
-        let inset = (outer_margin - bleed_pt).max(0.0);
-        RectPt::new(inset, inset, first_w + 2.0 * bleed_pt, first_h + 2.0 * bleed_pt)
-    } else {
-        trim_box
-    };
-    (Some(trim_box), Some(bleed_box))
-}
-
 fn match_export_require_section(req_sec: &str, sec: SheetSection) -> Result<bool, ControlCallError> {
     match req_sec.to_ascii_lowercase().as_str() {
         "results" | "analyses" => Ok(sec == SheetSection::Analyses),
@@ -703,5 +422,25 @@ mod tests {
         assert!(handle_doc_export(&app, &json!({ "format": "svg", "sheet_id": "l1", "require_section": "visual" })).is_ok());
         assert!(handle_doc_export(&app, &json!({ "format": "svg", "sheet_id": "l1", "require_section": "graphs" })).is_err());
         assert!(handle_doc_export(&app, &json!({ "format": "svg", "sheet_id": "g1", "require_section": "layouts" })).is_err());
+    }
+
+    #[test]
+    fn guard_export_destination_allows_jpeg_extension_for_jpg_format() {
+        let session = curvebook_engine::Session::new();
+        assert!(super::guard_export_destination(&session, "figure.jpg", "jpg").is_ok());
+        assert!(super::guard_export_destination(&session, "figure.jpeg", "jpg").is_ok());
+        assert!(super::guard_export_destination(&session, "figure.JPEG", "jpg").is_ok());
+        assert!(super::guard_export_destination(&session, "figure.png", "jpg").is_err());
+    }
+
+    #[test]
+    fn doc_export_rejects_ttf_font_on_non_pdf_formats() {
+        let mut app = UiApp::new();
+        app.execute_command("sheet.createData", json!({ "sheet_id": "d1", "title": "D1", "kind": "xy", "rows": 2, "cols": 1 })).expect("create data");
+        app.execute_command("graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "d1", "title": "G1" })).expect("create graph");
+        let err = handle_doc_export(&app, &json!({ "format": "svg", "sheet_id": "g1", "ttf_font": "/tmp/custom.ttf" }))
+            .expect_err("ttf_font on svg must fail with BadInput");
+        assert_eq!(err.detail.as_ref().and_then(|d| d.get("code")), Some(&json!(ErrorCode::BadInput)));
+        assert_eq!(err.detail.as_ref().and_then(|d| d.get("details")).and_then(|d| d.get("pointer")), Some(&json!("/ttf_font")));
     }
 }

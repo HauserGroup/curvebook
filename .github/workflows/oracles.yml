@@ -42,7 +42,7 @@ jobs:
           PY
 
       - name: Set up pinned R
-        uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        uses: r-lib/actions/setup-r@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2.14.1
         with:
           r-version: ${{ steps.r-version.outputs.version }}
           use-public-rspm: true
@@ -63,7 +63,7 @@ jobs:
 
       - name: Set up Rust toolchain for NIST StRD corpus fetch
         if: steps.corpus-cache.outputs.cache-hit != 'true'
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        uses: ./.github/actions/rust-toolchain
 
       - name: Download and verify the full NIST StRD corpus
         if: steps.corpus-cache.outputs.cache-hit != 'true'
@@ -77,6 +77,11 @@ jobs:
         with:
           path: corpus/nist-strd
           key: nist-strd-${{ hashFiles('crates/testkit/src/nist_strd/corpus.rs') }}
+
+      - name: Run oracle drift checker unit tests
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s crates/testkit/reference -p "test_*.py" -v
 
       - name: Regenerate oracles and check numerical drift
         run: |

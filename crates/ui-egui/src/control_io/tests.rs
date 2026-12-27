@@ -76,17 +76,17 @@ fn wave3_shortcuts_gallery_rulers_and_pane_cycle() -> Result<(), Box<dyn std::er
     assert_eq!(rulers_reply["result"]["rulers_visible"], json!(true));
     assert_eq!(rulers_reply["result"]["unit"], json!("mm"));
 
-    // Family starts collapsed (R10.41), so reverse pane cycle skips FamilyStrip and lands on Navigator.
+    // Family starts open by default (R31.9), so reverse pane cycle from MainCanvasOrGrid lands on FamilyStrip.
     let pane_reply = dispatch_json(&mut app, &json!({"id": 6, "method": "ui.pane.cycle", "params": {"reverse": true}}))?;
     assert_eq!(pane_reply["ok"], json!(true));
-    assert_eq!(pane_reply["result"]["active_pane"], json!("Navigator"));
+    assert_eq!(pane_reply["result"]["active_pane"], json!("FamilyStrip"));
 
     let state = dispatch_json(&mut app, &json!({"id": 7, "method": "ui.state"}))?;
     assert_eq!(state["result"]["gallery_open"], json!(true));
     assert_eq!(state["result"]["rulers_visible"], json!(true));
     assert_eq!(state["result"]["ruler_unit"], json!("mm"));
-    assert_eq!(state["result"]["active_pane"], json!("Navigator"));
-    assert_eq!(state["result"]["family_open"], json!(false));
+    assert_eq!(state["result"]["active_pane"], json!("FamilyStrip"));
+    assert_eq!(state["result"]["family_open"], json!(true));
 
     Ok(())
 }
@@ -99,14 +99,14 @@ fn r10_41_family_toggle_and_workspace_reset_control_dispatch() -> Result<(), Box
 
     let mut app = UiApp::new();
     let fam_reply = dispatch_json(&mut app, &json!({"id": 1, "method": "ui.family.toggle"}))?;
-    assert_eq!(fam_reply["result"]["family_open"], json!(true));
-    let fam_cycle = dispatch_json(&mut app, &json!({"id": 2, "method": "ui.pane.cycle", "params": {"reverse": true}}))?;
-    assert_eq!(fam_cycle["result"]["active_pane"], json!("FamilyStrip"));
+    assert_eq!(fam_reply["result"]["family_open"], json!(false));
+    let nav_cycle = dispatch_json(&mut app, &json!({"id": 2, "method": "ui.pane.cycle", "params": {"reverse": true}}))?;
+    assert_eq!(nav_cycle["result"]["active_pane"], json!("Navigator"));
     let reset_ws = dispatch_json(&mut app, &json!({"id": 3, "method": "ui.workspace.reset"}))?;
     assert_eq!(reset_ws["ok"], json!(true));
     assert_eq!(
         (&reset_ws["result"]["navigator_open"], &reset_ws["result"]["family_open"], &reset_ws["result"]["inspector_open"]),
-        (&json!(true), &json!(false), &json!(true))
+        (&json!(true), &json!(true), &json!(true))
     );
     Ok(())
 }
@@ -1046,12 +1046,16 @@ fn live_control_screenshots_result_chaining_cluster_append_and_r9_7_policy() -> 
     };
     dispatch_gui_action(&mut app, "ui.invoke_menu", json!({ "path": "Analyze/Analyze" }))?;
     dispatch_gui_action(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "analyze.entry.stats.one_way_anova" }))?;
-    commit_pending_analyze(&mut app)?;
+    dispatch_gui_action(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "modal.ok" }))?;
+    assert!(app.canvas_dialogs.edit_params.pending_create);
+    // Opt into Ordinary one-way ANOVA (equal variances assumed) to exercise the variance-violation banner.
+    dispatch_gui_action(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "edit.anova.ordinary" }))?;
+    dispatch_gui_action(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "modal.ok" }))?;
     let res_id = app.document().result_sheets.last().ok_or("missing anova result sheet")?.id.as_str().to_owned();
 
-    // 3. Open EditAnalysisParameters via Cmd+Alt+P; verify R1 disabled tab, invalid confidence guard,
+    // 3. Open EditAnalysisParameters via Cmd+Shift+R; verify R1 disabled tab, invalid confidence guard,
     //    all 5 ui.screenshot targets, wheel alias, and Escape close.
-    let press_edit = dispatch_gui_action(&mut app, "ui.press_key", json!({ "key": "p", "modifiers": { "meta": true, "alt": true } }))?;
+    let press_edit = dispatch_gui_action(&mut app, "ui.press_key", json!({ "key": "r", "modifiers": { "meta": true, "shift": true } }))?;
     assert_eq!(press_edit.get("result_sheet_id").and_then(Value::as_str), Some(res_id.as_str()));
     assert!(matches!(app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
     assert_eq!(

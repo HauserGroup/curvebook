@@ -141,6 +141,9 @@ pub struct InfoSheet {
     /// Optional external import/merge origin metadata; `None` for natively authored sheets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<crate::ids::SheetOrigin>,
+    /// Optional alert banner text imported from external `.prism` info sheets (`alertText`); `None` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alert_text: Option<String>,
 }
 
 impl InfoSheet {
@@ -161,7 +164,19 @@ impl InfoSheet {
             floating_notes: Vec::new(),
             color_tag: None,
             origin: None,
+            alert_text: None,
         })
+    }
+
+    /// Return the optional navigator color tag assigned to this info sheet.
+    #[must_use]
+    pub const fn color_tag(&self) -> Option<Rgba8> {
+        self.color_tag
+    }
+
+    /// Assign or clear the navigator color tag for this info sheet.
+    pub fn set_color_tag(&mut self, color: Option<Rgba8>) {
+        self.color_tag = color;
     }
 
     /// Validate structural invariants (identifier bounds, title bounds, finite constants, origin metadata, and valid floating notes).
@@ -187,6 +202,11 @@ impl InfoSheet {
         if let Some(origin) = &self.origin {
             origin.validate()?;
         }
+        if let Some(alert) = &self.alert_text
+            && alert.len() > crate::ids::MAX_FLOATING_NOTE_BODY_BYTES
+        {
+            return Err(DocError::TitleTooLong { byte_len: alert.len(), max: crate::ids::MAX_FLOATING_NOTE_BODY_BYTES });
+        }
         Ok(())
     }
 
@@ -197,6 +217,13 @@ impl InfoSheet {
             crate::ids::validate_floating_notes_with_mode(&mut self.floating_notes, true, mode, warnings)?;
             if let Some(origin) = &mut self.origin {
                 origin.validate_with_mode(mode, warnings)?;
+            }
+            if let Some(alert) = &mut self.alert_text
+                && alert.len() > crate::ids::MAX_FLOATING_NOTE_BODY_BYTES
+            {
+                let len = crate::error::truncate_utf8_to_bytes(alert, crate::ids::MAX_FLOATING_NOTE_BODY_BYTES).len();
+                alert.truncate(len);
+                warnings.push(format!("truncated info sheet alert_text to {} UTF-8 bytes", crate::ids::MAX_FLOATING_NOTE_BODY_BYTES));
             }
         }
         self.validate()
@@ -258,6 +285,8 @@ pub(crate) struct RawInfoSheet {
     color_tag: Option<Rgba8>,
     #[serde(default)]
     origin: Option<crate::ids::SheetOrigin>,
+    #[serde(default)]
+    alert_text: Option<String>,
 }
 
 impl InfoSheet {
@@ -271,6 +300,7 @@ impl InfoSheet {
             floating_notes: raw.floating_notes,
             color_tag: raw.color_tag,
             origin: raw.origin,
+            alert_text: raw.alert_text,
         }
     }
 }

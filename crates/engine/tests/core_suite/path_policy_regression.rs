@@ -2,20 +2,14 @@
 
 //! Regression tests for engine-level [`ExternalPathPolicy`] confinement (`R1-S12-01` / `R1-S07-02`).
 
+use crate::prelude::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use curvebook_doc::{
-    CellCoord, CellValue, ErrorCode, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, LinkedDataRegion, ProjectDocument,
-    SheetCellRange, SheetId,
-};
-use curvebook_engine::{Caller, ExternalPathPolicy, PATH_PARAM_KEYS, Session};
+use curvebook_engine::PATH_PARAM_KEYS;
 use curvebook_format::zip::ZipWriter;
 use curvebook_transform::{PlateGeometry, PlateMapTemplate, PlateWellRole};
-use serde_json::json;
-
-use super::common::{TempWorkspace, col_sheet, ok_cmd, session_with};
 
 fn build_doc_with_external_link(external_path: &str) -> ProjectDocument {
     let mut builder = Session::from_document(ProjectDocument::new("Stored Link Doc").expect("doc"));
@@ -23,17 +17,17 @@ fn build_doc_with_external_link(external_path: &str) -> ProjectDocument {
     builder.execute("table.setCells", json!({ "sheet_id": "col-1", "edits": [{ "row": 0, "col": 0, "value": 42.0 }] })).expect("seed cell");
     let mut doc = builder.document().clone();
     let ds = doc.data_sheet_mut(&SheetId::new("col-1")).expect("col-1");
-    ds.linked_regions.push(LinkedDataRegion {
-        id: String::from("ext-link-1"),
-        spec: ImportLinkSpec {
-            source: LinkSource::ExternalDelimitedFile { path: external_path.to_owned(), delimiter: ',', decimal_separator: '.' },
+    ds.linked_regions.push(LinkedDataRegion::new(
+        String::from("ext-link-1"),
+        ImportLinkSpec {
+            source: LinkSource::ExternalDelimitedFile { path: external_path.to_owned(), delimiter: ',', decimal_separator: '.', relative_path: None },
             filter: ImportFilterSpec::default(),
             placement: ImportPlacementSpec::default(),
         },
-        target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
-        provenance_summary: String::from("stored external link"),
-        owned_cells: None,
-    });
+        SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
+        String::from("stored external link"),
+        None,
+    ));
     doc
 }
 
@@ -270,57 +264,38 @@ fn workdir_policy_blocks_symlinked_user_equation_library_reads_and_writes() {
     let outside_existing = ws.outside.join("outside_eqs.json");
     let secret_store = json!({
         "schema_version": 1,
-        "equations": [{
-            "id": "leaked_outside_eq",
-            "name": "Leaked Outside",
-            "category": "User Equations",
-            "description": "",
-            "dsl_source": "Y = A * X + B",
-            "param_names": ["A", "B"]
-        }]
+        "equations": [{ "id": "leaked_outside_eq", "name": "Leaked Outside", "category": "User Equations", "description": "", "dsl_source": "Y = A * X + B", "param_names": ["A", "B"] }]
     })
     .to_string();
     fs::write(&outside_existing, &secret_store).expect("write outside store");
 
-    // 1. Existing outside symlink at <workdir>/user_equations.json.
-    let root_link = ws.workdir.join("user_equations.json");
-    symlink(&outside_existing, &root_link).expect("symlink root store");
-
     let policy = ExternalPathPolicy::workdir(&ws.workdir).expect("workdir policy");
     let mut session = Session::from_document(ProjectDocument::new("EqLib Sym").expect("doc")).with_path_policy(policy);
-    session.execute("sheet.createData", json!({ "sheet_id": "xy-1", "kind": "xy", "cols": 1, "rows": 3 })).expect("xy sheet");
-    session
-        .execute(
-            "table.setCells",
-            json!({ "sheet_id": "xy-1", "edits": [{ "row": 0, "col": 0, "value": 1.0 }, { "row": 1, "col": 0, "value": 2.0 }, { "row": 2, "col": 0, "value": 3.0 }] }),
-        )
-        .expect("seed xy");
+    let x_seq = json!({ "GeneratedSequence": { "start": 1.0, "step": 1.0, "progression": "Arithmetic" } });
+    session.execute("sheet.createData", json!({ "sheet_id": "xy-1", "kind": "xy", "cols": 1, "rows": 3, "x_mode": x_seq })).expect("xy sheet");
+    let y_edits = json!([{ "row": 0, "col": 0, "value": 2.0 }, { "row": 1, "col": 0, "value": 4.0 }, { "row": 2, "col": 0, "value": 6.0 }]);
+    session.execute("table.setCells", json!({ "sheet_id": "xy-1", "edits": y_edits })).expect("seed xy");
 
-    assert_eq!(session.execute("fit.listUserEquations", json!({})).expect_err("list must reject symlink").code, ErrorCode::PathEscape);
-    assert_eq!(
-        session.execute("fit.getUserEquation", json!({ "id": "leaked_outside_eq" })).expect_err("get must reject symlink").code,
-        ErrorCode::PathEscape
-    );
-    assert_eq!(
-        session
-            .execute("fit.saveUserEquation", json!({ "id": "pwn_eq", "name": "Pwn", "dsl_source": "Y = A * X + B", "overwrite": true }),)
-            .expect_err("save must reject symlink")
-            .code,
-        ErrorCode::PathEscape
-    );
-    assert_eq!(
-        session.execute("fit.deleteUserEquation", json!({ "id": "leaked_outside_eq" })).expect_err("delete must reject symlink").code,
-        ErrorCode::PathEscape
-    );
-    assert_eq!(
-        session
-            .execute("fit.cloneBuiltinEquation", json!({ "builtin_id": "straight_line", "new_id": "cl_esc", "save": true }))
-            .expect_err("cloneBuiltinEquation must reject symlink")
-            .code,
-        ErrorCode::PathEscape
-    );
-    // `fit.run` must not resolve or leak an equation from the outside symlinked store.
-    assert!(session.execute("fit.run", json!({ "source_sheet_id": "xy-1", "kind": "leaked_outside_eq" })).is_err());
+    // Control check (`CB-1955`): prove `fit.run` succeeds when the store is a regular file inside `workdir`.
+    let root_link = ws.workdir.join("user_equations.json");
+    fs::write(&root_link, &secret_store).expect("write valid inside store");
+    session.execute("fit.run", json!({ "sheet_id": "fit-inside-ok", "source_sheet_id": "xy-1", "kind": "leaked_outside_eq" })).expect("inside eq");
+    fs::remove_file(&root_link).expect("remove inside store");
+
+    // 1. Existing outside symlink at <workdir>/user_equations.json.
+    symlink(&outside_existing, &root_link).expect("symlink root store");
+    for (cmd_id, params) in [
+        ("fit.listUserEquations", json!({})),
+        ("fit.getUserEquation", json!({ "id": "leaked_outside_eq" })),
+        ("fit.saveUserEquation", json!({ "id": "pwn_eq", "name": "Pwn", "dsl_source": "Y = A * X + B", "overwrite": true })),
+        ("fit.deleteUserEquation", json!({ "id": "leaked_outside_eq" })),
+        ("fit.cloneBuiltinEquation", json!({ "builtin_id": "straight_line", "new_id": "cl_esc", "save": true })),
+    ] {
+        assert_eq!(session.execute(cmd_id, params).expect_err(cmd_id).code, ErrorCode::PathEscape, "{cmd_id} must reject symlink");
+    }
+    let fit_err = session.execute("fit.run", json!({ "source_sheet_id": "xy-1", "kind": "leaked_outside_eq" })).expect_err("fit.run symlink");
+    assert_eq!(fit_err.code, ErrorCode::BadInput, "unexpected error: {fit_err:?}");
+    assert!(fit_err.message().contains("unknown analysis kind or equation"), "unexpected message: {fit_err:?}");
     assert_eq!(fs::read_to_string(&outside_existing).expect("read outside"), secret_store, "outside file must remain untouched");
 
     // 2. Dangling outside symlink inside an explicit `dir` subdirectory inside workdir.
@@ -328,17 +303,8 @@ fn workdir_policy_blocks_symlinked_user_equation_library_reads_and_writes() {
     fs::create_dir_all(&sub).expect("mkdir sub");
     let outside_dangling = ws.outside.join("created_outside.json");
     symlink(&outside_dangling, sub.join("user_equations.json")).expect("symlink dangling");
-
-    assert_eq!(
-        session
-            .execute(
-                "fit.saveUserEquation",
-                json!({ "id": "pwn_dangling", "name": "Pwn Dangling", "dsl_source": "Y = A * X + B", "dir": "custom_dir" }),
-            )
-            .expect_err("save via dir override must reject dangling symlink")
-            .code,
-        ErrorCode::PathEscape
-    );
+    let dang_params = json!({ "id": "pwn_dangling", "name": "Pwn Dangling", "dsl_source": "Y = A * X + B", "dir": "custom_dir" });
+    assert_eq!(session.execute("fit.saveUserEquation", dang_params).expect_err("dangling symlink").code, ErrorCode::PathEscape);
     assert!(!outside_dangling.exists(), "dangling symlink target outside workdir must never be created");
 }
 
@@ -407,14 +373,8 @@ fn fit_and_analysis_params_do_not_collide_with_path_keys_under_workdir_or_reject
 }
 
 mod fifo_and_oversized_file_guards {
-    use crate::common::TempDir;
-    use curvebook_doc::{
-        CellCoord, ErrorCode, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, LinkedDataRegion, ProjectDocument, SheetCellRange,
-        SheetId,
-    };
-    use curvebook_engine::{ExternalPathPolicy, Session};
+    use crate::prelude::*;
     use curvebook_format::{MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, MAX_XML_OPAQUE_BYTES};
-    use serde_json::json;
     use std::fs::{self, File};
     use std::path::Path;
     use std::process::Command;
@@ -509,17 +469,17 @@ mod fifo_and_oversized_file_guards {
         linked_session.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "D1", "kind": "Column", "rows": 2, "cols": 1 }))?;
         let mut doc = linked_session.document().clone();
         if let Some(ds) = doc.data_sheet_mut(&SheetId::new("d1")) {
-            ds.linked_regions.push(LinkedDataRegion {
-                id: String::from("fifo-link"),
-                spec: ImportLinkSpec {
-                    source: LinkSource::ExternalDelimitedFile { path: fifo_str.clone(), delimiter: ',', decimal_separator: '.' },
+            ds.linked_regions.push(LinkedDataRegion::new(
+                String::from("fifo-link"),
+                ImportLinkSpec {
+                    source: LinkSource::ExternalDelimitedFile { path: fifo_str.clone(), delimiter: ',', decimal_separator: '.', relative_path: None },
                     filter: ImportFilterSpec::default(),
                     placement: ImportPlacementSpec::default(),
                 },
-                target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
-                provenance_summary: String::from("fifo link"),
-                owned_cells: None,
-            });
+                SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
+                String::from("fifo link"),
+                None,
+            ));
         }
         let fifo_auth = fifo_str.clone();
         let res = run_with_timeout(timeout, move || {
@@ -576,6 +536,8 @@ mod fifo_and_oversized_file_guards {
         let big_archive = dir.child("oversized.curvebook");
         create_sparse_file(&big_archive, (MAX_ARCHIVE_FILE_BYTES as u64).saturating_add(1))?;
         let big_archive_str = big_archive.display().to_string();
+        let big_external = dir.child("oversized.prism");
+        create_sparse_file(&big_external, (curvebook_format::MAX_EXTERNAL_ARCHIVE_FILE_BYTES as u64).saturating_add(1))?;
 
         let mut base = Session::from_document(ProjectDocument::new("Oversized Matrix")?);
         base.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "D1", "kind": "Column", "rows": 2, "cols": 1 }))?;
@@ -585,7 +547,7 @@ mod fifo_and_oversized_file_guards {
             ("table.importTidyLong", json!({ "path": big_csv_str })),
             ("table.pasteLink", json!({ "target_sheet_id": "d1", "source_path": big_csv_str })),
             ("table.importPzfx", json!({ "path": big_pzfx_str })),
-            ("table.importPrism", json!({ "path": big_archive_str })),
+            ("table.importPrism", json!({ "path": big_external.display().to_string() })),
             ("project.open", json!({ "path": big_archive_str })),
             ("project.instantiateTemplate", json!({ "path": big_archive_str })),
         ] {
@@ -600,17 +562,17 @@ mod fifo_and_oversized_file_guards {
         // Stored ExternalDelimitedFile link pointing to an oversized CSV must reject during recalculate.
         let mut doc = base.document().clone();
         if let Some(ds) = doc.data_sheet_mut(&SheetId::new("d1")) {
-            ds.linked_regions.push(LinkedDataRegion {
-                id: String::from("big-link"),
-                spec: ImportLinkSpec {
-                    source: LinkSource::ExternalDelimitedFile { path: big_csv_str, delimiter: ',', decimal_separator: '.' },
+            ds.linked_regions.push(LinkedDataRegion::new(
+                String::from("big-link"),
+                ImportLinkSpec {
+                    source: LinkSource::ExternalDelimitedFile { path: big_csv_str, delimiter: ',', decimal_separator: '.', relative_path: None },
                     filter: ImportFilterSpec::default(),
                     placement: ImportPlacementSpec::default(),
                 },
-                target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
-                provenance_summary: String::from("oversized link"),
-                owned_cells: None,
-            });
+                SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
+                String::from("oversized link"),
+                None,
+            ));
         }
         let mut s = Session::from_document(doc).with_path_policy(ExternalPathPolicy::Unconstrained);
         s.authorize_external_link_path(&big_csv)?;
@@ -625,16 +587,13 @@ mod fifo_and_oversized_file_guards {
 }
 
 mod output_file_atomic_policy {
+    use crate::prelude::*;
     use std::error::Error;
     use std::fs;
 
-    use curvebook_doc::ErrorCode;
-
     use curvebook_engine::cmd::helpers::write_output_file;
-    use curvebook_engine::{ExternalPathPolicy, Session};
 
     use crate::common::{TempDir, try_cmd as ok_cmd, try_err_cmd as err_cmd};
-    use serde_json::json;
 
     type TestResult = Result<(), Box<dyn Error>>;
 
@@ -845,12 +804,8 @@ mod output_file_atomic_policy {
 }
 
 mod arbitrary_dir_path_policy {
+    use crate::prelude::*;
     use std::fs;
-
-    use curvebook_engine::Session;
-
-    use crate::common::{TempDir, assert_bad_input, assert_bad_inputs, ok_cmd};
-    use serde_json::json;
 
     #[test]
     fn r2_s12_02_path_policy_rejects_arbitrary_directories_without_curvebook_d() {
@@ -879,9 +834,7 @@ mod arbitrary_dir_path_policy {
 
     #[test]
     fn unconstrained_relative_external_link_requires_explicit_resolution_on_reopen() {
-        use curvebook_doc::{
-            CellCoord, ErrorCode, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, LinkedDataRegion, SheetCellRange, SheetId,
-        };
+        use curvebook_doc::{CellCoord, ErrorCode, ImportLinkSpec, LinkSource, LinkedDataRegion, SheetCellRange, SheetId};
         use curvebook_engine::ExternalPathPolicy;
 
         let dir = TempDir::new("rel-link-reopen");
@@ -893,17 +846,16 @@ mod arbitrary_dir_path_policy {
             json!({ "sheet_id": "col-1", "edits": [{ "row": 0, "col": 0, "value": 10.0 }, { "row": 1, "col": 0, "value": 20.0 }, { "row": 2, "col": 0, "value": 30.0 }] }),
         );
         let mut doc = s.document().clone();
-        doc.data_sheet_mut(&SheetId::new("col-1")).unwrap().linked_regions.push(LinkedDataRegion {
-            id: String::from("legacy-rel"),
-            spec: ImportLinkSpec {
-                source: LinkSource::ExternalDelimitedFile { path: String::from("readings.csv"), delimiter: ',', decimal_separator: '.' },
-                filter: ImportFilterSpec::default(),
-                placement: ImportPlacementSpec::default(),
-            },
-            target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 0, 0)),
-            provenance_summary: String::from("legacy relative link"),
-            owned_cells: None,
-        });
+        let source = LinkSource::ExternalDelimitedFile { path: "readings.csv".into(), delimiter: ',', decimal_separator: '.', relative_path: None };
+        let spec = ImportLinkSpec { source, filter: Default::default(), placement: Default::default() };
+        let range = SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 0, 0));
+        doc.data_sheet_mut(&SheetId::new("col-1")).unwrap().linked_regions.push(LinkedDataRegion::new(
+            "legacy-rel",
+            spec,
+            range,
+            "legacy relative link",
+            None,
+        ));
         let archive = dir.child("legacy_rel.curvebook");
         let mut builder = Session::from_document(doc);
         ok_cmd(&mut builder, "project.save", json!({ "path": archive.to_string_lossy() }));
@@ -1086,14 +1038,11 @@ mod arbitrary_dir_path_policy {
 }
 
 mod workdir_ancestor_symlink_swap_containment {
+    use crate::prelude::*;
     use std::fs;
     use std::path::Path;
 
-    use crate::common::TempDir;
-    use curvebook_doc::{ErrorCode, ProjectDocument};
-    use curvebook_engine::{ExternalPathPolicy, Session};
     use curvebook_format::{save_project_file, save_project_unpacked_dir};
-    use serde_json::json;
 
     #[cfg(unix)]
     fn plant_dir_symlink(target: &Path, link: &Path) -> std::io::Result<bool> {
@@ -1224,17 +1173,10 @@ mod workdir_ancestor_symlink_swap_containment {
 }
 
 mod persisted_external_link_authorization {
+    use crate::prelude::*;
     use std::fs;
 
-    use curvebook_doc::{
-        CellCoord, CellValue, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, LinkedDataRegion, ProjectDocument, SheetCellRange,
-        SheetId,
-    };
-    use curvebook_engine::Session;
     use curvebook_format::save_project_file;
-    use serde_json::json;
-
-    use crate::common::{TempDir, ok_cmd};
 
     fn make_linked_project(links: &[(&str, &str, &str, f64)]) -> ProjectDocument {
         let mut builder = Session::from_document(ProjectDocument::new("Linked Project").expect("doc"));
@@ -1245,17 +1187,17 @@ mod persisted_external_link_authorization {
         let mut doc = builder.document().clone();
         for &(sheet_id, region_id, path, _cached_val) in links {
             let ds = doc.data_sheet_mut(&SheetId::new(sheet_id)).expect("sheet");
-            ds.linked_regions.push(LinkedDataRegion {
-                id: region_id.to_owned(),
-                spec: ImportLinkSpec {
-                    source: LinkSource::ExternalDelimitedFile { path: path.to_owned(), delimiter: ',', decimal_separator: '.' },
+            ds.linked_regions.push(LinkedDataRegion::new(
+                region_id.to_owned(),
+                ImportLinkSpec {
+                    source: LinkSource::ExternalDelimitedFile { path: path.to_owned(), delimiter: ',', decimal_separator: '.', relative_path: None },
                     filter: ImportFilterSpec::default(),
                     placement: ImportPlacementSpec::default(),
                 },
-                target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
-                provenance_summary: format!("external link to {path}"),
-                owned_cells: None,
-            });
+                SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
+                format!("external link to {path}"),
+                None,
+            ));
         }
         doc
     }
@@ -1459,17 +1401,13 @@ mod persisted_external_link_authorization {
 }
 
 mod unpacked_dir_size_accounting_bounds {
+    use crate::prelude::*;
     use std::fs::{self, File};
     use std::path::PathBuf;
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use curvebook_doc::ErrorCode;
-    use curvebook_engine::Session;
     use curvebook_engine::services::{MAX_DIR_SIZE_DEPTH, MAX_DIR_SIZE_ENTRIES, dir_size_bytes, load_project_from_path};
-    use serde_json::json;
-
-    use crate::common::{TempDir, ok_cmd};
 
     fn create_valid_unpacked_project(dir: &TempDir, name: &str) -> (PathBuf, usize) {
         let unpacked = dir.child(name);

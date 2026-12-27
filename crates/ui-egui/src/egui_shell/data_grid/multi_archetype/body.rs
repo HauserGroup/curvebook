@@ -18,11 +18,11 @@ use super::super::GridInlineEditTarget;
 use super::super::inline_edit::begin_inline_edit;
 use super::super::linked_regions::open_link_popover;
 use super::super::shared::{
-    AuxInlineTarget, CellTextStyle, ContextCellTarget, ContextMenuState, GridContextMenuKind, GridDragOutcome, LinkedEdgePaint, MultiGridCtx,
-    MultiGridFrameState, MultiGridGeom, SelectionFastLookup, alt_row_fill, compute_visible_range, effective_column_display_decimals,
-    format_calc_cell_auto_into, format_cell_into_with_decimals, initial_edit_text_for_cell, is_linked_region_broken, is_multi_click_edit,
-    link_border_color32, multi_text_style, paint_exclusion_corner_marker, paint_find_highlight, paint_linked_perimeter_edges,
-    paint_selection_perimeter_overlay, render_ellipsized_text, set_grid_focus_active, table_display_decimals,
+    CellTextStyle, ContextCellTarget, ContextMenuState, GridContextMenuKind, GridDragOutcome, LinkedEdgePaint, MultiGridCtx, MultiGridFrameState,
+    MultiGridGeom, SelectionFastLookup, alt_row_fill, compute_visible_range, effective_column_display_decimals, format_calc_cell_auto_into,
+    format_cell_into_with_decimals, initial_edit_text_for_cell, is_linked_region_broken, is_multi_click_edit, link_border_color32, multi_text_style,
+    paint_exclusion_corner_marker, paint_find_highlight, paint_linked_perimeter_edges, paint_selection_perimeter_overlay, render_ellipsized_text,
+    render_ellipsized_text_in_layout, set_grid_focus_active, table_display_decimals,
 };
 
 pub(super) struct MultiBodyOut {
@@ -33,6 +33,7 @@ pub(super) struct MultiBodyOut {
     pub(super) used_scroll_offset: Vec2,
     pub(super) new_scroll_offset: Vec2,
     pub(super) cell_clicked_or_edited: bool,
+    pub(super) row_a11y_ids: Vec<(usize, egui::Id)>,
 }
 
 pub(super) struct MultiBodyDrawBuffers<'a> {
@@ -89,6 +90,7 @@ pub(super) fn render_multi_body(
             used_scroll_offset: scroll_offset,
             new_scroll_offset: scroll_offset,
             cell_clicked_or_edited: false,
+            row_a11y_ids: Vec::new(),
         };
     }
     let mut out = MultiBodyOut {
@@ -99,22 +101,16 @@ pub(super) fn render_multi_body(
         used_scroll_offset: scroll_offset,
         new_scroll_offset: scroll_offset,
         cell_clicked_or_edited: drag_outcome.press_selected_data || drag_outcome.press_selected_x,
+        row_a11y_ids: Vec::new(),
     };
 
     let scroll_out =
         ui.scope_builder(UiBuilder::new().id_salt(("r15_4_multi_grid_body", mctx.pane_salt, ds.id.as_str())).max_rect(b_rect), |body_parent| {
-            let style = body_parent.style_mut();
-            style.spacing.scroll.bar_width = 6.0;
-            style.spacing.scroll.bar_inner_margin = 2.0;
-            style.spacing.scroll.bar_outer_margin = 2.0;
-            style.spacing.scroll.foreground_color = false;
-            style.visuals.widgets.inactive.bg_fill = tokens.border;
-            style.visuals.widgets.hovered.bg_fill = tokens.text_muted;
-            style.visuals.widgets.active.bg_fill = tokens.text_primary;
+            let saved_scroll = crate::egui_shell::ui_kit::apply_muted_scroll_visuals(body_parent, tokens);
             if blocked {
                 body_parent.disable();
             }
-            egui::ScrollArea::new([geom.need_h, geom.need_v])
+            let sa_out = egui::ScrollArea::new([geom.need_h, geom.need_v])
                 .id_salt(("r15_4_multi_grid_scroll", mctx.pane_salt, ds.id.as_str()))
                 .scroll_offset(scroll_offset)
                 .animated(false)
@@ -126,6 +122,7 @@ pub(super) fn render_multi_body(
                 })
                 .auto_shrink([false, false])
                 .show_viewport(body_parent, |body_ui, viewport| {
+                    saved_scroll.restore(body_ui);
                     let origin = body_ui.min_rect().min;
                     body_ui.allocate_space(vec2(geom.content_w.max(geom.body_inner_clip.width()), geom.content_h.max(geom.body_inner_clip.height())));
                     out.used_scroll_offset = viewport.min.to_vec2();
@@ -173,41 +170,61 @@ pub(super) fn render_multi_body(
                             blocked,
                         };
 
-                        for flat in vis_all_flat.clone() {
-                            #[allow(clippy::cast_precision_loss)]
-                            let x0 = origin.x + (flat as f32) * geom.subcol_w;
-                            let raw_cell_r = Rect::from_min_max(pos2(x0, y0), pos2(x0 + geom.subcol_w, y1));
-                            let clipped = raw_cell_r.intersect(geom.body_inner_clip);
-                            if clipped.width() < 1.0 || clipped.height() < 1.0 {
-                                continue;
-                            }
-                            if flat < geom.x_subcols {
-                                if render_single_multi_x_cell(
-                                    body_ui,
-                                    mctx,
-                                    fstate,
-                                    MultiXCellDraw { row, subcol: flat, clipped },
-                                    &mut dbuf,
-                                    drag_outcome,
-                                ) {
-                                    out.cell_clicked_or_edited = true;
-                                }
-                                out.rendered_cells += 1;
-                            } else if let Some((col, subcol)) = geom.flat_data_to_coord(flat - geom.x_subcols) {
-                                let coord = GridCellCoord::new(row, col, subcol);
-                                if render_single_multi_data_cell(
-                                    body_ui,
-                                    mctx,
-                                    fstate,
-                                    MultiDataCellDraw { coord, flat_data_col: flat - geom.x_subcols, raw_cell_r, clipped },
-                                    &mut dbuf,
-                                    drag_outcome,
-                                ) {
-                                    out.cell_clicked_or_edited = true;
-                                }
-                                out.rendered_cells += 1;
-                            }
-                        }
+                        let row_clip = Rect::from_min_max(pos2(geom.body_inner_clip.min.x, y0), pos2(geom.body_inner_clip.max.x, y1))
+                            .intersect(geom.body_inner_clip);
+                        let row_a11y_idx = mctx.a11y.header_row_count + row;
+                        let row_id = body_ui
+                            .scope_builder(
+                                UiBuilder::new()
+                                    .id_salt(("grid_body_row_a11y", mctx.pane_salt, ds.id.as_str(), row))
+                                    .max_rect(row_clip)
+                                    .accessibility_role(egui::accesskit::Role::Row)
+                                    .accessibility_parent(mctx.a11y.grid_id),
+                                |row_ui| {
+                                    row_ui.set_clip_rect(geom.body_inner_clip);
+                                    row_ui.ctx().accesskit_node_builder(row_ui.unique_id(), |node| {
+                                        node.set_row_index(row_a11y_idx);
+                                    });
+                                    for flat in vis_all_flat.clone() {
+                                        #[allow(clippy::cast_precision_loss)]
+                                        let x0 = origin.x + (flat as f32) * geom.subcol_w;
+                                        let raw_cell_r = Rect::from_min_max(pos2(x0, y0), pos2(x0 + geom.subcol_w, y1));
+                                        let clipped = raw_cell_r.intersect(geom.body_inner_clip);
+                                        if clipped.width() < 1.0 || clipped.height() < 1.0 {
+                                            continue;
+                                        }
+                                        if flat < geom.x_subcols {
+                                            if render_single_multi_x_cell(
+                                                row_ui,
+                                                mctx,
+                                                fstate,
+                                                MultiXCellDraw { row, subcol: flat, clipped },
+                                                &mut dbuf,
+                                                drag_outcome,
+                                            ) {
+                                                out.cell_clicked_or_edited = true;
+                                            }
+                                            out.rendered_cells += 1;
+                                        } else if let Some((col, subcol)) = geom.flat_data_to_coord(flat - geom.x_subcols) {
+                                            let coord = GridCellCoord::new(row, col, subcol);
+                                            if render_single_multi_data_cell(
+                                                row_ui,
+                                                mctx,
+                                                fstate,
+                                                MultiDataCellDraw { coord, flat_data_col: flat - geom.x_subcols, raw_cell_r, clipped },
+                                                &mut dbuf,
+                                                drag_outcome,
+                                            ) {
+                                                out.cell_clicked_or_edited = true;
+                                            }
+                                            out.rendered_cells += 1;
+                                        }
+                                    }
+                                    row_ui.unique_id()
+                                },
+                            )
+                            .inner;
+                        out.row_a11y_ids.push((row, row_id));
 
                         body_ui.painter().line_segment(
                             [pos2(geom.body_inner_clip.min.x, y1), pos2(geom.body_inner_clip.max.x, y1)],
@@ -217,11 +234,82 @@ pub(super) fn render_multi_body(
 
                     paint_multi_vertical_hairlines(body_ui, origin.x, geom, &vis_all_flat, tokens);
                     paint_selection_perimeter_overlay(body_ui, mctx, origin, &vis_rows, &vis_all_flat, sel, fstate.aux);
-                })
+                });
+            saved_scroll.restore(body_parent);
+            crate::egui_shell::ui_kit::paint_scroll_overflow_cue(
+                body_parent,
+                tokens,
+                sa_out.inner_rect,
+                sa_out.content_size,
+                sa_out.state.clamped_offset(),
+            );
+            sa_out
         });
     out.inner_rect = scroll_out.inner.inner_rect;
     out.new_scroll_offset = scroll_out.inner.state.clamped_offset();
     out
+}
+
+struct MultiXCellPaint {
+    clipped: Rect,
+    x_find_coord: GridCellCoord,
+    excluded: bool,
+    mixed_type_text: bool,
+    is_active: bool,
+    is_selected: bool,
+}
+
+fn paint_multi_x_cell(
+    body_ui: &Ui,
+    mctx: &MultiGridCtx<'_>,
+    fstate: &MultiGridFrameState<'_>,
+    p: MultiXCellPaint,
+    dbuf: &MultiBodyDrawBuffers<'_>,
+) -> bool {
+    let tokens = mctx.tokens;
+    let geom = mctx.geom;
+    let base_fill = if dbuf.x_seq_readonly {
+        tokens.panel_bg
+    } else if p.mixed_type_text {
+        tokens.warning_bg
+    } else {
+        dbuf.base_row_bg
+    };
+    body_ui.painter().rect_filled(p.clipped, 0.0, base_fill);
+    if p.is_active {
+        let fill = if mctx.pane_focused { tokens.active_bg } else { tokens.selection_unemphasized_bg };
+        body_ui.painter().rect_filled(p.clipped, 0.0, fill);
+    } else if p.is_selected {
+        let fill = if mctx.pane_focused { tokens.active_bg.linear_multiply(0.72) } else { tokens.selection_unemphasized_bg };
+        body_ui.painter().rect_filled(p.clipped, 0.0, fill);
+    }
+    if p.mixed_type_text {
+        paint_mixed_type_cell_indicator(body_ui, p.clipped, p.clipped, tokens);
+    }
+    let x_find_active = fstate.state.active_find_matches.as_ref().is_some_and(|h| h.active_cell == Some(p.x_find_coord));
+    let x_find_match = x_find_active || fstate.state.active_find_matches.as_ref().is_some_and(|h| h.matching_cells.contains(&p.x_find_coord));
+    if x_find_match {
+        paint_find_highlight(body_ui, p.clipped, tokens, x_find_active);
+    }
+    if dbuf.text_buf.is_empty() {
+        return false;
+    }
+    let text_col = if p.excluded {
+        tokens.excluded_cell_text
+    } else if dbuf.x_seq_readonly {
+        tokens.text_muted
+    } else if p.mixed_type_text && !p.is_active && !p.is_selected {
+        tokens.warning
+    } else {
+        tokens.text_primary
+    };
+    let (was_elided, _) = render_ellipsized_text(
+        body_ui,
+        p.clipped.shrink2(vec2(5.0, 1.0)),
+        dbuf.text_buf,
+        multi_text_style(geom.font_num_pt, true, text_col, Align::RIGHT, p.excluded || dbuf.x_seq_readonly, p.excluded),
+    );
+    was_elided
 }
 
 fn render_single_multi_x_cell(
@@ -234,10 +322,9 @@ fn render_single_multi_x_cell(
 ) -> bool {
     let app = mctx.app;
     let ds = mctx.ds;
-    let geom = mctx.geom;
     let tokens = mctx.tokens;
     let MultiXCellDraw { row, subcol, clipped } = cell;
-    let editing_this = fstate.aux.aux_edit.as_ref().is_some_and(|(t, _, _)| *t == AuxInlineTarget::XCell { row, subcol });
+    let editing_this = fstate.state.inline_edit.as_ref().is_some_and(|e| e.target == GridInlineEditTarget::XCell { row, subcol });
     if editing_this {
         return true;
     }
@@ -248,43 +335,14 @@ fn render_single_multi_x_cell(
         format_cell_into_with_decimals(c, &app.locale_preset, eff_decimals, dbuf.text_buf);
     }
     let excluded = cell_opt.as_deref().is_some_and(|c| c.excluded);
+    let mixed_type_text =
+        !excluded && !dbuf.x_seq_readonly && cell_opt.as_deref().is_some_and(|c| matches!(&c.value, CellValue::Text(s) if !s.trim().is_empty()));
     let editable = !dbuf.blocked && !ds.frozen && !dbuf.x_seq_readonly;
     let is_active = fstate.aux.selected_x_cell == Some((row, subcol));
     let is_selected = is_active || fstate.aux.x_contains(row, subcol);
-
-    let base_fill = if dbuf.x_seq_readonly { tokens.panel_bg } else { dbuf.base_row_bg };
-    body_ui.painter().rect_filled(clipped, 0.0, base_fill);
-    if is_active {
-        let fill = if mctx.pane_focused { tokens.active_bg } else { tokens.selection_unemphasized_bg };
-        body_ui.painter().rect_filled(clipped, 0.0, fill);
-    } else if is_selected {
-        let fill = if mctx.pane_focused { tokens.active_bg.linear_multiply(0.72) } else { tokens.selection_unemphasized_bg };
-        body_ui.painter().rect_filled(clipped, 0.0, fill);
-    }
     let x_find_coord = GridCellCoord::new(row, crate::egui_shell::sheet_find_bar::X_OR_TIME_COL_SENTINEL, subcol);
-    let x_find_active = fstate.state.active_find_matches.as_ref().is_some_and(|h| h.active_cell == Some(x_find_coord));
-    let x_find_match = x_find_active || fstate.state.active_find_matches.as_ref().is_some_and(|h| h.matching_cells.contains(&x_find_coord));
-    if x_find_match {
-        paint_find_highlight(body_ui, clipped, tokens, x_find_active);
-    }
-
-    let mut x_elided = false;
-    if !dbuf.text_buf.is_empty() {
-        let text_col = if excluded {
-            tokens.excluded_cell_text
-        } else if dbuf.x_seq_readonly {
-            tokens.text_muted
-        } else {
-            tokens.text_primary
-        };
-        let (was_elided, _) = render_ellipsized_text(
-            body_ui,
-            clipped.shrink2(vec2(5.0, 1.0)),
-            dbuf.text_buf,
-            multi_text_style(geom.font_num_pt, true, text_col, Align::RIGHT, excluded || dbuf.x_seq_readonly, excluded),
-        );
-        x_elided = was_elided;
-    }
+    let x_elided =
+        paint_multi_x_cell(body_ui, mctx, fstate, MultiXCellPaint { clipped, x_find_coord, excluded, mixed_type_text, is_active, is_selected }, dbuf);
 
     dbuf.id_buf.clear();
     let _ = write!(dbuf.id_buf, "grid.xcell.{row}.{subcol}");
@@ -298,6 +356,10 @@ fn render_single_multi_x_cell(
     }
     let acc_owned = dbuf.acc_buf.clone();
     resp.widget_info(move || WidgetInfo::labeled(egui::Role::Cell, editable, acc_owned.clone()));
+    body_ui.ctx().accesskit_node_builder(resp.id, |node| {
+        node.set_row_index(mctx.a11y.header_row_count + row);
+        node.set_column_index(mctx.a11y.data_col_offset + subcol);
+    });
 
     if dbuf.record_meta {
         fstate.meta.record_response(
@@ -360,9 +422,13 @@ fn render_single_multi_x_cell(
         set_grid_focus_active(body_ui, true);
         body_ui.ctx().request_repaint();
         if is_multi_click_edit(&resp) && editable {
-            fstate.state.inline_edit = None;
-            fstate.aux.aux_edit =
-                Some((AuxInlineTarget::XCell { row, subcol }, initial_edit_text_for_cell(cell_opt.as_deref(), &app.locale_preset), true));
+            begin_inline_edit(
+                body_ui,
+                mctx,
+                fstate,
+                GridInlineEditTarget::XCell { row, subcol },
+                initial_edit_text_for_cell(cell_opt.as_deref(), &app.locale_preset),
+            );
         }
     }
     if !dbuf.blocked
@@ -389,6 +455,7 @@ fn render_single_multi_x_cell(
 struct MultiCellFlags<'a> {
     cell_opt: Option<&'a Cell>,
     excluded: bool,
+    mixed_type_text: bool,
     elided: bool,
     mv_is_cat_or_lbl: bool,
     mv_is_calc: bool,
@@ -399,6 +466,17 @@ struct MultiCellFlags<'a> {
     contingency_invalid: bool,
     find_match: bool,
     find_active: bool,
+}
+
+fn paint_mixed_type_cell_indicator(ui: &Ui, cell_rect: Rect, clipped: Rect, tokens: &Tokens) {
+    if clipped.width() < 8.0 || clipped.height() < 6.0 {
+        return;
+    }
+    let bar = Rect::from_min_max(
+        pos2(cell_rect.left(), cell_rect.top() + 1.0),
+        pos2(cell_rect.left() + 2.5, (cell_rect.bottom() - 1.0).max(cell_rect.top() + 2.0)),
+    );
+    ui.painter().with_clip_rect(clipped).rect_filled(bar, 0.0, tokens.warning);
 }
 
 fn render_single_multi_data_cell(
@@ -435,9 +513,12 @@ fn render_single_multi_data_cell(
     let is_selected = is_active || (fstate.aux.selected_x_cell.is_none() && dbuf.sel.contains(coord, cell.flat_data_col));
     let find_active = fstate.state.active_find_matches.as_ref().is_some_and(|h| h.active_cell == Some(coord));
     let find_match = find_active || fstate.state.active_find_matches.as_ref().is_some_and(|h| h.matching_cells.contains(&coord));
+    let excluded = cell_opt.is_some_and(|c| c.excluded);
+    let mixed_type_text = !mv_is_cat_or_lbl && !excluded && cell_opt.is_some_and(|c| matches!(&c.value, CellValue::Text(s) if !s.trim().is_empty()));
     let mut flags = MultiCellFlags {
         cell_opt,
-        excluded: cell_opt.is_some_and(|c| c.excluded),
+        excluded,
+        mixed_type_text,
         elided: false,
         mv_is_cat_or_lbl,
         mv_is_calc,
@@ -468,6 +549,10 @@ fn render_single_multi_data_cell(
     let acc_owned = if flags.elided && !dbuf.text_buf.is_empty() { dbuf.text_buf.clone() } else { dbuf.acc_buf.clone() };
     let acc_enabled = flags.editable || flags.mv_is_calc;
     resp.widget_info(move || WidgetInfo::labeled(egui::Role::Cell, acc_enabled, acc_owned.clone()));
+    body_ui.ctx().accesskit_node_builder(resp.id, |node| {
+        node.set_row_index(mctx.a11y.header_row_count + coord.row);
+        node.set_column_index(mctx.a11y.data_col_offset + mctx.geom.x_subcols + cell.flat_data_col);
+    });
 
     handle_multi_data_cell_interactions(body_ui, mctx, fstate, MultiCellHit { coord, resp: &resp }, dbuf, &flags, drag_outcome)
 }
@@ -487,6 +572,8 @@ fn paint_single_multi_data_cell(
         tokens.role_fx.linear_multiply(0.06)
     } else if flags.contingency_invalid {
         tokens.link_red.linear_multiply(0.12)
+    } else if flags.mixed_type_text {
+        tokens.warning_bg
     } else {
         dbuf.base_row_bg
     };
@@ -497,6 +584,9 @@ fn paint_single_multi_data_cell(
     } else if flags.is_selected {
         let fill = if mctx.pane_focused { tokens.active_bg.linear_multiply(0.72) } else { tokens.selection_unemphasized_bg };
         body_ui.painter().rect_filled(clipped, 0.0, fill);
+    }
+    if flags.mixed_type_text && !flags.contingency_invalid {
+        paint_mixed_type_cell_indicator(body_ui, raw_cell_r, clipped, tokens);
     }
     if flags.find_match {
         paint_find_highlight(body_ui, clipped, tokens, flags.find_active);
@@ -522,13 +612,16 @@ fn paint_single_multi_data_cell(
             tokens.link_red
         } else if flags.mv_is_calc {
             tokens.role_fx
+        } else if flags.mixed_type_text && !flags.is_active && !flags.is_selected {
+            tokens.warning
         } else if dbuf.is_surv && cell_is_survival_event(ds, flags.cell_opt) {
             tokens.text_strong
         } else {
             tokens.text_primary
         };
-        let (was_elided, _) = render_ellipsized_text(
+        let (was_elided, _) = render_ellipsized_text_in_layout(
             body_ui,
+            raw_cell_r.shrink2(vec2(5.0, 1.0)),
             clipped.shrink2(vec2(5.0, 1.0)),
             dbuf.text_buf,
             multi_text_style(
@@ -602,6 +695,11 @@ fn handle_multi_data_cell_interactions(
         if let (Some(well), Some(obj)) = (source_well, cell_val.as_object_mut()) {
             obj.insert(String::from("source_well"), json!(well));
         }
+        if flags.mixed_type_text
+            && let Some(obj) = cell_val.as_object_mut()
+        {
+            obj.insert(String::from("mixed_type"), json!(true));
+        }
         fstate.meta.record_response(
             body_ui,
             resp,
@@ -658,10 +756,10 @@ fn handle_multi_data_cell_interactions(
                 open_link_popover(fstate.state, reg, mctx.locale);
                 body_ui.ctx().request_repaint();
             } else if !ds.frozen {
-                fstate.aux.aux_edit = None;
                 begin_inline_edit(
                     body_ui,
-                    fstate.state,
+                    mctx,
+                    fstate,
                     GridInlineEditTarget::Cell(coord),
                     initial_edit_text_for_cell(flags.cell_opt, &app.locale_preset),
                 );

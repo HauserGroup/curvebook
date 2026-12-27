@@ -12,6 +12,7 @@ description = "CurveBook deterministic CPU graph and multi-panel publication lay
 workspace = true
 
 [dependencies]
+bytemuck = { workspace = true }
 flate2 = { workspace = true }
 image = { workspace = true }
 png = { workspace = true }

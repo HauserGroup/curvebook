@@ -10,11 +10,54 @@ use super::super::form_ctx::FormCtx;
 use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, AppBtnRole, TrailingModalFooterSpec, app_button, modal_bounds, render_trailing_modal_footer};
 
 // ============================================================================
 // 8. Import Warnings Modal (R10.29)
 // ============================================================================
+
+fn build_visual_import_summary(locale: &str, warnings: &[crate::ImportWarningItem]) -> Option<String> {
+    let mut skipped_graphs = 0_usize;
+    let mut skipped_layouts = 0_usize;
+    let mut rebuilt_graphs = 0_usize;
+    let mut rebuilt_layouts = 0_usize;
+
+    for item in warnings {
+        if !item.kind.eq_ignore_ascii_case("UnsupportedGraphOrLayout") {
+            continue;
+        }
+        if item.message.contains(curvebook_format::REBUILT_GRAPH_WARNING_LABEL) {
+            rebuilt_graphs = rebuilt_graphs.saturating_add(1);
+            continue;
+        }
+        let src = item.source.trim();
+        let is_layout = src.starts_with("layouts/") || src.eq_ignore_ascii_case("layout") || src.eq_ignore_ascii_case("layouts");
+        if is_layout {
+            if item.message.contains("rebuilt multi-panel layout") || item.message.contains("imported as a preview image") {
+                rebuilt_layouts = rebuilt_layouts.saturating_add(1);
+            } else {
+                skipped_layouts = skipped_layouts.saturating_add(1);
+            }
+        } else {
+            skipped_graphs = skipped_graphs.saturating_add(1);
+        }
+    }
+
+    let mut parts = Vec::new();
+    if skipped_graphs > 0 {
+        parts.push(tr(locale, "import.warnings.graphs_skipped_summary").replace("{n}", &skipped_graphs.to_string()));
+    }
+    if skipped_layouts > 0 {
+        parts.push(tr(locale, "import.warnings.layouts_skipped_summary").replace("{n}", &skipped_layouts.to_string()));
+    }
+    if rebuilt_graphs > 0 {
+        parts.push(tr(locale, "import.warnings.graphs_rebuilt_summary").replace("{n}", &rebuilt_graphs.to_string()));
+    }
+    if rebuilt_layouts > 0 {
+        parts.push(tr(locale, "import.warnings.layouts_rebuilt_summary").replace("{n}", &rebuilt_layouts.to_string()));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
 
 pub(super) fn render_import_warnings_modal(
     ctx: &Context,
@@ -73,6 +116,11 @@ pub(super) fn render_import_warnings_modal(
             };
             let sum_resp = ui.add(egui::Label::new(egui::RichText::new(&summary).strong().color(tokens.text_primary)).wrap());
             FormCtx::modal(ui, tokens, meta).record_text(&sum_resp, "import_warnings.summary", &summary);
+            if let Some(visual_summary) = build_visual_import_summary(locale, &state.warnings) {
+                ui.add_space(4.0);
+                let vis_resp = ui.add(egui::Label::new(egui::RichText::new(&visual_summary).color(tokens.text_primary)).wrap().selectable(true));
+                FormCtx::modal(ui, tokens, meta).record_text(&vis_resp, "import_warnings.visual_summary", &visual_summary);
+            }
             ui.add_space(6.0);
 
             for (idx, item) in state.warnings.iter().enumerate() {
@@ -98,13 +146,10 @@ pub(super) fn render_import_warnings_modal(
             render_trailing_modal_footer(
                 ui,
                 meta,
-                body_w,
-                &[copy_lbl],
-                &[close_lbl],
-                tokens,
+                TrailingModalFooterSpec { body_w, leading_labels: &[copy_lbl], trailing_labels: &[close_lbl], tokens },
                 intents,
                 |ui, meta, intents| {
-                    if app_button(
+                    if super::helpers::app_button_with_tooltip(
                         ui,
                         meta,
                         AppBtn {
@@ -114,8 +159,10 @@ pub(super) fn render_import_warnings_modal(
                             selected: false,
                             enabled: count > 0,
                             disabled_reason: (count == 0).then_some("No warnings to copy"),
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
+                        tr(locale, "tooltip.app.import.warnings_copy"),
                     )
                     .clicked()
                     {
@@ -133,6 +180,7 @@ pub(super) fn render_import_warnings_modal(
                             selected: true,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::Primary,
                         },
                         tokens,
                     )
@@ -150,17 +198,21 @@ pub(super) fn render_import_warnings_modal(
 // 9. Replace-or-Merge Import Project Mode Modal (R10.29)
 // ============================================================================
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct ImportProjectModeSpec<'a> {
+    pub(super) command_id: &'a str,
+    pub(super) path: &'a str,
+    pub(super) has_unsaved_changes: bool,
+}
+
 pub(super) fn render_import_project_mode_modal(
     ctx: &Context,
     app: &UiApp,
-    command_id: &str,
-    path: &str,
-    has_unsaved_changes: bool,
+    spec: ImportProjectModeSpec<'_>,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> ModalCaptureReport {
+    let ImportProjectModeSpec { command_id, path, has_unsaved_changes } = spec;
     let locale = normalize_locale(&app.locale);
     let title = match command_id {
         "table.importPzfx" => tr(locale, "cmd.table.importPzfx"),
@@ -222,13 +274,10 @@ pub(super) fn render_import_project_mode_modal(
             render_trailing_modal_footer(
                 ui,
                 meta,
-                body_w,
-                &[new_window_lbl, open_new_lbl],
-                &[cancel_lbl, add_lbl],
-                tokens,
+                TrailingModalFooterSpec { body_w, leading_labels: &[new_window_lbl, open_new_lbl], trailing_labels: &[cancel_lbl, add_lbl], tokens },
                 intents,
                 |ui, meta, intents| {
-                    if app_button(
+                    if super::helpers::app_button_with_tooltip(
                         ui,
                         meta,
                         AppBtn {
@@ -238,15 +287,17 @@ pub(super) fn render_import_project_mode_modal(
                             selected: false,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
+                        tr(locale, "tooltip.app.import.new_window"),
                     )
                     .clicked()
                     {
                         intents.push_ui(cmd_owned.clone(), json!({ "path": path_owned, "new_window": true }));
                         intents.push(UiIntent::CloseAllModals);
                     }
-                    if app_button(
+                    if super::helpers::app_button_with_tooltip(
                         ui,
                         meta,
                         AppBtn {
@@ -256,8 +307,10 @@ pub(super) fn render_import_project_mode_modal(
                             selected: false,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
+                        tr(locale, "tooltip.app.import.replace"),
                     )
                     .clicked()
                     {
@@ -275,6 +328,7 @@ pub(super) fn render_import_project_mode_modal(
                             selected: false,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
                     )
@@ -282,7 +336,7 @@ pub(super) fn render_import_project_mode_modal(
                     {
                         intents.push(UiIntent::CloseAllModals);
                     }
-                    if app_button(
+                    if super::helpers::app_button_with_tooltip(
                         ui,
                         meta,
                         AppBtn {
@@ -292,8 +346,10 @@ pub(super) fn render_import_project_mode_modal(
                             selected: true,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::Primary,
                         },
                         tokens,
+                        tr(locale, "tooltip.app.import.merge"),
                     )
                     .clicked()
                     {

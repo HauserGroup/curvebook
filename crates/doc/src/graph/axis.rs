@@ -116,6 +116,23 @@ pub enum CartesianOrientation {
     Horizontal,
 }
 
+/// Plot-box aspect ratio constraint (`Auto`, 1:1 `DataAspect`, or `Fixed(width_pt / height_pt)`).
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub enum AspectMode {
+    /// Fill the margin-bounded plot area freely (default).
+    #[default]
+    #[serde(alias = "auto")]
+    Auto,
+    /// Lock 1:1 data-unit scaling (`plot_width_pt / x_span == plot_height_pt / y_span`) by shrinking
+    /// the plot box cleanly inside the margin-bounded rect.
+    #[serde(alias = "data_aspect", alias = "equal", alias = "1:1")]
+    DataAspect,
+    /// Lock a specific plot-box aspect ratio (`plot_width_pt / plot_height_pt == ratio`) by
+    /// shrinking the plot box cleanly inside the margin-bounded rect.
+    #[serde(alias = "fixed")]
+    Fixed(f64),
+}
+
 /// Reference threshold rule or shaded band drawn across a plot area (e.g. Volcano alpha/fold-change cutoffs).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AxisThreshold {
@@ -211,6 +228,10 @@ pub struct AxisSpec {
     /// When `true`, renders numeric or categorical tick labels alongside tick marks (default `true`).
     #[serde(default = "default_true")]
     pub show_tick_labels: bool,
+    /// Optional asymmetric autorange margin `(lower_frac, upper_frac)` added as fractions of the
+    /// data span when segment bounds are automatic (`None` uses the graph family's default policy).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autolimit_margin: Option<(f64, f64)>,
 }
 
 impl AxisSpec {
@@ -229,6 +250,7 @@ impl AxisSpec {
             additional_ticks: Vec::new(),
             tick_direction: TickDirection::Outside,
             show_tick_labels: true,
+            autolimit_margin: None,
         }
     }
 
@@ -275,7 +297,20 @@ impl AxisSpec {
         if !self.stroke_width_pt.is_finite() {
             return Some("axis.stroke_width_pt");
         }
+        if self.autolimit_margin.is_some_and(|(lo, hi)| !lo.is_finite() || !hi.is_finite()) {
+            return Some("axis.autolimit_margin");
+        }
         for seg in &self.segments {
+            if let AxisScale::Symlog10 { linthresh } = seg.scale
+                && !linthresh.is_finite()
+            {
+                return Some("axis.segments.scale.linthresh");
+            }
+            if let AxisScale::Asinh { scale } = seg.scale
+                && !scale.is_finite()
+            {
+                return Some("axis.segments.scale.scale");
+            }
             if seg.min.is_some_and(|v| !v.is_finite()) {
                 return Some("axis.segments.min");
             }
@@ -320,9 +355,39 @@ impl AxisSpec {
         if self.stroke_width_pt < 0.0 {
             return Err(DocError::InvalidGraphSpec { field: "axis.stroke_width_pt", reason: "axis.stroke_width_pt must be >= 0" });
         }
+        if self.gap_width_pt < 0.0 {
+            return Err(DocError::InvalidGraphSpec { field: "axis.gap_width_pt", reason: "axis.gap_width_pt must be >= 0" });
+        }
+        if let Some((lo_m, hi_m)) = self.autolimit_margin
+            && (lo_m < 0.0 || hi_m < 0.0)
+        {
+            return Err(DocError::InvalidGraphSpec { field: "axis.autolimit_margin", reason: "axis.autolimit_margin fractions must be >= 0" });
+        }
         for seg in &self.segments {
+            if let AxisScale::Symlog10 { linthresh } = seg.scale
+                && linthresh <= 0.0
+            {
+                return Err(DocError::InvalidGraphSpec {
+                    field: "axis.segments.scale.linthresh",
+                    reason: "axis.segments.scale.linthresh must be finite and > 0",
+                });
+            }
+            if let AxisScale::Asinh { scale } = seg.scale
+                && scale <= 0.0
+            {
+                return Err(DocError::InvalidGraphSpec {
+                    field: "axis.segments.scale.scale",
+                    reason: "axis.segments.scale.scale must be finite and > 0",
+                });
+            }
             if seg.length_share <= 0.0 {
                 return Err(DocError::InvalidGraphSpec { field: "axis.segments.length_share", reason: "axis.segments.length_share must be > 0" });
+            }
+            if seg.major_tick_interval.is_some_and(|v| v <= 0.0) {
+                return Err(DocError::InvalidGraphSpec {
+                    field: "axis.segments.major_tick_interval",
+                    reason: "axis.segments.major_tick_interval must be > 0",
+                });
             }
             if let (Some(lo), Some(hi)) = (seg.min, seg.max)
                 && lo >= hi
@@ -368,6 +433,25 @@ impl AxisSpec {
             }
         }
         Ok(())
+    }
+
+    /// Normalize legacy 0.2.0-compatible axis settings (negative `gap_width_pt` and non-positive
+    /// `major_tick_interval`) into valid geometry with human-readable load warnings (`CB-1553`).
+    pub(crate) fn normalize_legacy_geometry(&mut self, axis_label: &str, warnings: &mut Vec<String>) {
+        if self.gap_width_pt.is_finite() && self.gap_width_pt < 0.0 {
+            let old = self.gap_width_pt;
+            self.gap_width_pt = 8.0;
+            warnings.push(format!("reset negative {axis_label} axis gap_width_pt ({old}) to default 8.0 pt"));
+        }
+        for (idx, seg) in self.segments.iter_mut().enumerate() {
+            if let Some(iv) = seg.major_tick_interval
+                && iv.is_finite()
+                && iv <= 0.0
+            {
+                seg.major_tick_interval = None;
+                warnings.push(format!("cleared non-positive {axis_label} axis segment {idx} major_tick_interval ({iv})"));
+            }
+        }
     }
 
     /// Enforce that discontinuous axes carry `1`, `2`, or `3` segments (`docs/implementation/graphing-and-layouts.md` §3.2)

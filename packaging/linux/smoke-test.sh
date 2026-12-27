@@ -123,9 +123,13 @@ if [[ "$CHECK_GLIBC" -eq 1 ]]; then
       fi
       return 0
     fi
-    local max_found
+    local dynsyms max_found
+    if ! dynsyms="$(objdump -T "$bin")"; then
+      echo "error: objdump -T failed on $bin" >&2
+      exit 1
+    fi
     max_found="$(
-      objdump -T "$bin" \
+      printf '%s\n' "$dynsyms" \
         | awk '$2 != "w"' \
         | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' \
         | sed 's/^GLIBC_//' \

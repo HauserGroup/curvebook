@@ -31,6 +31,10 @@ pub const MAX_SHEETS_PER_PROJECT: usize = 500;
 /// Hard ceiling on total allocated [`crate::Cell`] slots within a single data table sheet.
 pub const MAX_SHEET_CELLS: usize = 30_000_000;
 
+/// Hard ceiling on total cells imported from a single external tabular source (delimited text,
+/// spreadsheet, clipboard paste, or structured import) prior to table construction.
+pub const MAX_IMPORT_CELLS: usize = 10_000_000;
+
 /// Hard ceiling on total allocated [`crate::Cell`] slots within a single [`crate::ResultTab`].
 ///
 /// Set well below the 20M streamed JSON sequence budget in `curvebook-format` so one pathological
@@ -70,7 +74,7 @@ pub fn truncate_utf8_to_bytes(raw: &str, max_bytes: usize) -> &str {
 pub const MAX_DISPLAY_DECIMALS: u8 = 15;
 
 /// Current `.curvebook` document schema version.
-pub const CURRENT_SCHEMA_VERSION: u32 = 12;
+pub const CURRENT_SCHEMA_VERSION: u32 = 16;
 
 /// Validate a title string against [`MAX_TITLE_BYTES`].
 pub fn validate_title(title: &str) -> Result<(), DocError> {
@@ -166,7 +170,7 @@ pub enum SummaryPointError {
     MissingSpread,
     /// Mean value was entered, but sample size `N` is missing or non-numeric.
     MissingSampleSize,
-    /// Sample size `N` is `< 1.0`, non-finite, or non-integer.
+    /// Sample size `N` is `< 1.0`, `> u32::MAX`, non-finite, or non-integer.
     SampleSizeBelowOne {
         /// Invalid sample size `N` read from the third subcolumn.
         n: f64,
@@ -186,7 +190,9 @@ impl fmt::Display for SummaryPointError {
             }
             Self::MissingSpread => f.write_str("pre-summarized point is missing its SD/SEM/%CV spread value"),
             Self::MissingSampleSize => f.write_str("pre-summarized point is missing sample size N"),
-            Self::SampleSizeBelowOne { n } => write!(f, "pre-summarized sample size N must be an integer >= 1, got {n}"),
+            Self::SampleSizeBelowOne { n } => {
+                write!(f, "pre-summarized sample size N must be an integer >= 1 and <= {}, got {n}", u32::MAX)
+            }
             Self::NegativeSpread { spread } => write!(f, "pre-summarized spread must be >= 0, got {spread}"),
         }
     }
@@ -466,5 +472,50 @@ impl std::error::Error for DocError {}
 impl From<LayoutItemLimitError> for DocError {
     fn from(err: LayoutItemLimitError) -> Self {
         Self::TooManyLayoutItems { count: err.count, max: err.max }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_title_with_mode_enforces_strict_and_normalizes_oversized() {
+        let mut warnings = Vec::new();
+        let mut exact = "a".repeat(MAX_TITLE_BYTES);
+        assert!(validate_title_with_mode(&mut exact, "sheet title", ValidationMode::Strict, &mut warnings).is_ok());
+        assert!(warnings.is_empty());
+
+        let mut too_long = "a".repeat(MAX_TITLE_BYTES + 1);
+        assert_eq!(
+            validate_title_with_mode(&mut too_long, "sheet title", ValidationMode::Strict, &mut warnings),
+            Err(DocError::TitleTooLong { byte_len: MAX_TITLE_BYTES + 1, max: MAX_TITLE_BYTES })
+        );
+        assert_eq!(too_long.len(), MAX_TITLE_BYTES + 1);
+        assert!(warnings.is_empty());
+
+        let mut multibyte = "é".repeat(MAX_TITLE_BYTES);
+        assert!(validate_title_with_mode(&mut multibyte, "axis title", ValidationMode::Normalize, &mut warnings).is_ok());
+        assert!(multibyte.len() <= MAX_TITLE_BYTES);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("axis title"));
+    }
+
+    #[test]
+    fn validate_data_sets_and_sheet_cells_enforce_upper_bounds() {
+        assert!(validate_data_sets(0).is_ok());
+        assert!(validate_data_sets(MAX_DATA_SETS).is_ok());
+        assert_eq!(validate_data_sets(MAX_DATA_SETS + 1), Err(DocError::TooManyDataSets { count: MAX_DATA_SETS + 1, max: MAX_DATA_SETS }));
+
+        assert!(validate_sheet_cells(0).is_ok());
+        assert!(validate_sheet_cells(MAX_SHEET_CELLS).is_ok());
+        assert_eq!(validate_sheet_cells(MAX_SHEET_CELLS + 1), Err(DocError::TooManyCells { count: MAX_SHEET_CELLS + 1, max: MAX_SHEET_CELLS }));
+    }
+
+    #[test]
+    fn validate_cell_grid_computes_total_and_rejects_budget_or_overflow() {
+        assert_eq!(validate_cell_grid(10, 4, 3, 2), Ok(140));
+        assert_eq!(validate_cell_grid(MAX_ROWS, 31, 1, 0), Err(DocError::TooManyCells { count: 31_000_000, max: MAX_SHEET_CELLS }));
+        assert_eq!(validate_cell_grid(usize::MAX, 2, 2, 0), Err(DocError::TooManyCells { count: usize::MAX, max: MAX_SHEET_CELLS }));
     }
 }

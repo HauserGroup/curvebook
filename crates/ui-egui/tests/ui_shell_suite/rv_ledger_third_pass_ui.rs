@@ -1,18 +1,10 @@
 //! Wave 8 third-pass review ledger tests (`RV-75..RV-81` UI/UX items and Section 11 `R8` notes).
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, CellValue, ContingencySpec, MixedModelDfMethod, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod,
-    OutlierSpec, ResidualCovariance, ResultSheet, SheetId, TableArchetype, TwoGroupMethod, TwoGroupSpec,
-};
-use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
-use curvebook_ui_egui::i18n::{CATALOG, LOCALES, catalog_len};
-use curvebook_ui_egui::menus::{ShortcutRegistry, ShortcutScope, UI_COMMANDS, normalize_shortcut_combo};
+use crate::prelude::*;
+use curvebook_doc::{MixedModelDfMethod, MultiplicitySpec, OutlierSpec, ResidualCovariance};
+use curvebook_ui_egui::i18n::{all_keys, try_tr};
+use curvebook_ui_egui::menus::{ShortcutRegistry, ShortcutScope, normalize_shortcut_combo};
 use curvebook_ui_egui::modal_predicates::apply_r2_gaussian_toggle;
-use curvebook_ui_egui::{KeyModifiers, UiApp, ViewportMetrics, inspect_ui_tree};
-use serde_json::json;
-
-use crate::common::{TestRes, key_down};
-use crate::helpers::{exec, gui, ui_cmd};
 
 fn build_column_app(cols: usize, rows: usize) -> Result<(UiApp, SheetId), String> {
     let mut app = UiApp::new();
@@ -30,22 +22,21 @@ fn build_column_app(cols: usize, rows: usize) -> Result<(UiApp, SheetId), String
 #[test]
 fn rv75_context_scoped_cmd_t_shortcuts_rebind_and_conflicts() -> TestRes {
     assert!(!UI_COMMANDS.is_empty() && catalog_len() > 0);
-    assert!(UI_COMMANDS.iter().any(|c| c.id == "ui.editParams.open" && c.shortcut == "Cmd+Alt+P"));
-    let ep_i18n = CATALOG.iter().find(|e| e.key == "cmd.ui.editParams.open").ok_or("missing cmd.ui.editParams.open")?;
-    assert_eq!(ep_i18n.translations.len(), LOCALES.len());
-    assert!(ep_i18n.translations.iter().all(|s| !s.trim().is_empty()));
+    assert!(UI_COMMANDS.iter().any(|c| c.id == "ui.editParams.open" && c.shortcut == "Cmd+Shift+R"));
+    assert!(all_keys().any(|k| k == "cmd.ui.editParams.open"), "missing cmd.ui.editParams.open");
+    assert!(LOCALES.iter().all(|loc| try_tr(loc, "cmd.ui.editParams.open").is_some()));
 
     let reg = ShortcutRegistry::new();
     let (edit_b, create_b) = (reg.get("ui.editParams.open").ok_or("edit_b")?, reg.get("sheet.createData").ok_or("create_b")?);
     assert_eq!(
         (edit_b.scope, create_b.scope, edit_b.active_combo.as_str(), create_b.active_combo.as_str()),
-        (ShortcutScope::Global, ShortcutScope::Global, "Cmd+Alt+P", "Cmd+Shift+T")
+        (ShortcutScope::Global, ShortcutScope::Global, "Cmd+Shift+R", "Cmd+Shift+T")
     );
     assert_eq!(
-        (reg.find_conflict("Cmd+Alt+P", Some("ui.editParams.open")), reg.find_conflict("Cmd+Shift+T", Some("sheet.createData"))),
+        (reg.find_conflict("Cmd+Shift+R", Some("ui.editParams.open")), reg.find_conflict("Cmd+Shift+T", Some("sheet.createData"))),
         (None, None)
     );
-    assert!(reg.find_conflict("Cmd+Alt+P", Some("ui.gallery.toggle")).is_some());
+    assert!(reg.find_conflict("Cmd+Shift+R", Some("ui.gallery.toggle")).is_some());
     assert!(reg.find_conflict("Cmd+Shift+T", Some("ui.gallery.toggle")).is_some());
 
     // RV-75 / R8 ShortcutScope contract: ResultSheet and NonResultSheet never conflict with each
@@ -59,9 +50,9 @@ fn rv75_context_scoped_cmd_t_shortcuts_rebind_and_conflicts() -> TestRes {
     assert!(ShortcutScope::Global.matches_result_sheet(true) && ShortcutScope::Global.matches_result_sheet(false));
     assert!(ShortcutScope::ResultSheet.matches_result_sheet(true) && !ShortcutScope::ResultSheet.matches_result_sheet(false));
     assert!(!ShortcutScope::NonResultSheet.matches_result_sheet(true) && ShortcutScope::NonResultSheet.matches_result_sheet(false));
-    assert_eq!(reg.find_conflict_with_scope("Cmd+Alt+P", ShortcutScope::ResultSheet, None), Some("ui.editParams.open"));
-    assert_eq!(reg.find_conflict_with_scope("Cmd+Alt+P", ShortcutScope::NonResultSheet, None), Some("ui.editParams.open"));
-    assert_eq!(reg.find_conflict_with_scope("Cmd+Alt+P", ShortcutScope::ResultSheet, Some("ui.editParams.open")), None);
+    assert_eq!(reg.find_conflict_with_scope("Cmd+Shift+R", ShortcutScope::ResultSheet, None), Some("ui.editParams.open"));
+    assert_eq!(reg.find_conflict_with_scope("Cmd+Shift+R", ShortcutScope::NonResultSheet, None), Some("ui.editParams.open"));
+    assert_eq!(reg.find_conflict_with_scope("Cmd+Shift+R", ShortcutScope::ResultSheet, Some("ui.editParams.open")), None);
 
     let (mut app, ds_id) = build_column_app(3, 6)?;
     let res = exec(&mut app, "analysis.run", json!({ "source_sheet_id": ds_id.as_str(), "kind": "one_way_anova" }))?;
@@ -76,9 +67,9 @@ fn rv75_context_scoped_cmd_t_shortcuts_rebind_and_conflicts() -> TestRes {
         (Some("sheet.createData"), ds_before + 1, &ActiveDialog::None)
     );
 
-    // ResultSheet: Ctrl/Cmd+Alt+P -> ui.editParams.open, then rebind to Cmd+Alt+Shift+P.
+    // ResultSheet: Ctrl/Cmd+Shift+R -> ui.editParams.open, then rebind to Cmd+Alt+Shift+P.
     exec(&mut app, "sheet.select", json!({ "sheet_id": res_id.as_str() }))?;
-    let out_res = key_down(&mut app, "p", KeyModifiers { ctrl: true, alt: true, ..Default::default() })?;
+    let out_res = key_down(&mut app, "r", KeyModifiers { ctrl: true, shift: true, ..Default::default() })?;
     assert!(
         out_res.command_id.as_deref() == Some("ui.editParams.open")
             && matches!(app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. })
@@ -86,7 +77,7 @@ fn rv75_context_scoped_cmd_t_shortcuts_rebind_and_conflicts() -> TestRes {
     app.canvas_dialogs.close_dialog();
 
     ui_cmd(&mut app, "ui.shortcut.set", json!({ "command_id": "ui.editParams.open", "combo": "Cmd+Alt+Shift+P" }))?;
-    assert!(!key_down(&mut app, "p", KeyModifiers { meta: true, alt: true, ..Default::default() })?.handled);
+    assert!(!key_down(&mut app, "r", KeyModifiers { meta: true, shift: true, ..Default::default() })?.handled);
     let out_rebound = key_down(&mut app, "p", KeyModifiers { meta: true, alt: true, shift: true, ..Default::default() })?;
     assert!(
         out_rebound.command_id.as_deref() == Some("ui.editParams.open")
@@ -290,33 +281,30 @@ fn rv79_edit_params_open_resets_stale_fields_across_reopens() -> TestRes {
     let ep = &mut app.canvas_dialogs.edit_params;
     ep.open_for_result(&rs1);
     assert!(ep.compare_against_control && ep.control_column == 2);
-    ep.contingency_or_ci_method = "Woolf".into();
+    ep.contingency_odds_ratio_checked = true;
     ep.welch_correction = true;
 
     ep.open_for_result(&rs2);
-    assert_eq!(
-        (ep.compare_against_control, ep.control_column, ep.contingency_or_ci_method.as_str(), ep.welch_correction),
-        (false, 0, "Baptista-Pike", false)
-    );
+    assert_eq!((ep.compare_against_control, ep.control_column, ep.contingency_odds_ratio_checked, ep.welch_correction), (false, 0, false, false));
     Ok(())
 }
 
 #[test]
 fn r8_shortcuts_plus_shift_f6_ctrl_cmd_and_multiline_x_paste() -> TestRes {
     for (raw, expected) in [("+", "+"), ("Cmd++", "Cmd++"), ("Ctrl + Shift + +", "Ctrl+Shift++")] {
-        assert_eq!(normalize_shortcut_combo(raw).map_err(|e| e.to_string())?, expected);
+        assert_eq!(normalize_shortcut_combo(raw)?, expected);
     }
     assert!(normalize_shortcut_combo("Cmd+").is_err() && normalize_shortcut_combo("++").is_err());
 
     let mut reg = ShortcutRegistry::new();
-    reg.set_shortcut("ui.gallery.toggle", "Cmd++").map_err(|e| e.to_string())?;
+    reg.set_shortcut("ui.gallery.toggle", "Cmd++")?;
     assert_eq!(reg.handle_key_combo("Cmd++").map(|m| m.command_id).as_deref(), Some("ui.gallery.toggle"));
     assert_eq!(reg.find_conflict("Shift+F6", Some("ui.gallery.toggle")), Some("ui.pane.cycle"));
     assert!(reg.set_shortcut("ui.gallery.toggle", "Shift+F6").is_err());
 
     let mut app = UiApp::new();
     exec(&mut app, "sheet.createData", json!({ "sheet_id": "xy-paste", "kind": "xy", "cols": 2, "rows": 4 }))?;
-    app.shortcuts.set_shortcut("ui.gallery.toggle", "Ctrl+Cmd+B").map_err(|e| e.to_string())?;
+    app.shortcuts.set_shortcut("ui.gallery.toggle", "Ctrl+Cmd+B")?;
     let dual = KeyModifiers { ctrl: true, meta: true, ..Default::default() };
     assert_eq!(key_down(&mut app, "b", dual)?.command_id.as_deref(), Some("ui.gallery.toggle"));
     assert!(app.nav.gallery.open);

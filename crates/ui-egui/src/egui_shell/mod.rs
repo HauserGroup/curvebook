@@ -9,6 +9,7 @@ pub mod app_modals;
 pub mod brand;
 pub mod canvas_view;
 pub mod center_stage;
+pub mod column_profile;
 pub mod command_palette;
 pub mod control_bridge;
 pub mod data_grid;
@@ -17,7 +18,7 @@ pub mod driver;
 pub mod fit_modal;
 pub mod fonts;
 pub(crate) mod form_ctx;
-pub mod frame_meta;
+pub use curvebook_ui_kit::frame_meta;
 pub mod graph_modals;
 pub mod icons;
 pub mod import_preview;
@@ -25,9 +26,10 @@ pub mod import_wizard;
 pub mod info_view;
 pub mod inspect_bridge;
 pub mod intents;
-pub mod layout;
+pub use curvebook_ui_kit::layout;
 pub mod leading_dock;
 pub mod manage_vars_modal;
+pub use curvebook_ui_kit::memory_gc;
 pub mod plate_editor;
 pub mod portfolio_gallery;
 pub mod power_studio;
@@ -39,6 +41,7 @@ pub mod specimen;
 pub mod stat_anova_modal;
 pub mod stats_modals;
 pub mod status_footer;
+pub mod tex_cache;
 pub mod tokens;
 pub mod top_bar_fit;
 pub mod top_chrome;
@@ -49,12 +52,14 @@ pub mod unit_spinners;
 pub mod welcome_hub;
 pub mod widgets;
 
+pub use column_profile::ColumnProfileCache;
 pub use frame_meta::{FrameInspectEntryInput, FrameInspectMeta, FrameInspectNodeMeta, GeometryStamp, MODAL_INSPECT_MIN_CLIP_EXTENT_PT};
 pub use intents::{
-    AnalyzePickerIntent, BatchErrorSummary, ContingencyCiTarget, DiagToggleFlag, PendingUiIntents, StatParamsIntent, UiIntent, UiIntentBatchResult,
-    UiIntentOutcome,
+    AnalyzePickerIntent, BatchErrorSummary, DonorPickerTarget, FitUserEquationIntent, PendingUiIntents, StatParamsIntent, UiIntent,
+    UiIntentBatchResult, UiIntentOutcome,
 };
 pub use layout::{LayoutMetrics, ResponsiveShellLayout, ShellLayoutInput, SplitOrientation, ViewportTier};
+pub use memory_gc::{EguiMemoryGc, insert_temp_gc, keep_alive_in_ctx, keep_alive_temp};
 pub(in crate::egui_shell) use render_ctx::ShellRenderCtx;
 pub use tokens::{BLUE_WHITE_VERMILION_STOPS, OKABE_ITO_SERIES_PALETTE, ScientificPaletteTokens, Tokens, color32_to_rgba8, rgba8_to_color32};
 
@@ -125,6 +130,7 @@ pub struct EguiShellViewState {
     pub kind_mru_sheets: [Option<SheetId>; 5],
     pub quick_stats_cache: status_footer::QuickStatsCache,
     pub excluded_cell_counts: ExcludedCellCountCache,
+    pub column_profiles: ColumnProfileCache,
     pub progress_modal: Option<center_stage::ProgressModalState>,
     pub last_shell_layout: Option<ResponsiveShellLayout>,
     pub active_easter_egg: Option<crate::search_engine::SearchEasterEgg>,
@@ -168,6 +174,7 @@ impl Default for EguiShellViewState {
             kind_mru_sheets: Default::default(),
             quick_stats_cache: Default::default(),
             excluded_cell_counts: Default::default(),
+            column_profiles: Default::default(),
             progress_modal: None,
             last_shell_layout: None,
             active_easter_egg: None,
@@ -200,6 +207,14 @@ pub fn doc_sheet_title<'a>(doc: &'a curvebook_doc::ProjectDocument, id: &SheetId
 }
 
 impl EguiShellViewState {
+    /// Whether an inspector edit or a canvas nudge is still waiting to be committed. Undo takes it back first.
+    #[must_use]
+    pub fn has_pending_edit(&self, doc: &curvebook_doc::ProjectDocument) -> bool {
+        self.trailing_studio.has_effective_pending_edit(doc)
+            || self.canvas_view.has_pending_nudge()
+            || self.center_stage.secondary_canvas_view.has_pending_nudge()
+    }
+
     /// Record an active sheet visit onto `< >` navigation history unless already at the cursor.
     pub fn record_active_sheet_visit(&mut self, sheet_id: &SheetId) {
         if let Some(current) = self.active_sheet_history.get(self.history_cursor)

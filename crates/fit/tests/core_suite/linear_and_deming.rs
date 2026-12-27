@@ -4,6 +4,7 @@
 
 use crate::common::exec_lin;
 use crate::common::exec_lin_res;
+use crate::common::exec_nl;
 use crate::common::find_tab;
 use crate::common::nl_fast;
 use crate::common::xy_pts;
@@ -12,9 +13,11 @@ use crate::common::xy_sheet_single;
 use curvebook_doc::AnalysisKind;
 use curvebook_doc::AnalysisSpec;
 use curvebook_doc::Cell;
+use curvebook_doc::ChecklistStatus;
 use curvebook_doc::CiBound;
 use curvebook_doc::DataSheet;
 use curvebook_doc::LinearRegressionSpec;
+use curvebook_doc::NonlinearFitSpec;
 use curvebook_doc::ResultCell;
 use curvebook_doc::SheetId;
 use curvebook_doc::SubcolumnMode;
@@ -53,7 +56,9 @@ fn linear_fieller_oracles() -> CaseFile {
 fn fa_sec07_08_deming_rejects_pre_summarized_and_survives_degenerate_loo() {
     let pts_sd: Vec<DataPoint> =
         [(1.0, 2.0), (2.0, 4.0), (3.0, 6.0)].into_iter().map(|(x, y)| DataPoint { sd: Some(0.2), n: Some(3.0), ..DataPoint::xy(x, y) }).collect();
-    assert_eq!(deming_regression(&pts_sd, &DemingOptions::default()).unwrap_err(), FitError::RequiresRawReplicates);
+    let err_pts = deming_regression(&pts_sd, &DemingOptions::default()).unwrap_err();
+    assert_eq!(err_pts, FitError::RequiresRawReplicates { analysis: "Deming (Model II) linear regression" });
+    assert!(err_pts.to_string().contains("Deming") && !err_pts.to_string().contains("robust/outlier/normality"));
 
     let mut xy_mlh = XyTable::new(SubcolumnMode::MeanLowHigh, 1, 3).unwrap();
     for (r, (x, y)) in [(1.0, 2.0), (2.0, 4.0), (3.0, 6.0)].into_iter().enumerate() {
@@ -62,7 +67,21 @@ fn fa_sec07_08_deming_rejects_pre_summarized_and_survives_degenerate_loo() {
     }
     let sheet_mlh = DataSheet::new(SheetId::new("xy-mlh"), "MLH", TableArchetype::Xy(xy_mlh)).unwrap();
     let dem_lin = LinearRegressionSpec { deming_model_ii: true, ..LinearRegressionSpec::default() };
-    assert_eq!(exec_lin_res(&sheet_mlh, dem_lin).unwrap_err(), FitError::RequiresRawReplicates);
+    let err_mlh = exec_lin_res(&sheet_mlh, dem_lin).unwrap_err();
+    assert_eq!(err_mlh, FitError::RequiresRawReplicates { analysis: "Deming (Model II) linear regression" });
+    assert!(err_mlh.to_string().contains("Deming") && !err_mlh.to_string().contains("robust/outlier/normality"));
+
+    let mut mv_one_num = curvebook_doc::MultipleVariablesTable::new(2, 3).unwrap();
+    mv_one_num.variables[0].lock_role(curvebook_doc::VariableRole::Categorical);
+    mv_one_num.variables[1].lock_role(curvebook_doc::VariableRole::Continuous);
+    for r in 0..3 {
+        mv_one_num.variables[0].cells[r] = Cell::text("A");
+        mv_one_num.variables[1].cells[r] = Cell::number((r + 1) as f64);
+    }
+    let sheet_mv = DataSheet::new(SheetId::new("mv-1num-lin"), "MV1", TableArchetype::MultipleVariables(mv_one_num)).unwrap();
+    let err_mv = exec_lin_res(&sheet_mv, LinearRegressionSpec::default()).unwrap_err();
+    assert_eq!(err_mv, FitError::InsufficientNumericColumns { required: 2, actual: 1 });
+    assert!(err_mv.to_string().contains("numeric variables") && !err_mv.to_string().contains("insufficient observations"));
 
     let dem = deming_regression(&xy_pts(&[1.0, 1.0, 3.0], &[2.0, 2.0, 6.0]), &DemingOptions::default()).unwrap();
     assert_approx_eq(dem.slope, 2.0, 1e-12, 1e-12, "n=3 replicate Deming slope");
@@ -72,7 +91,10 @@ fn fa_sec07_08_deming_rejects_pre_summarized_and_survives_degenerate_loo() {
     let sheet_rep = xy_sheet_single("xy-dem3", "Dem3", "M", &[1.0, 1.0, 3.0], &[2.0, 2.0, 6.0]);
     let rs = exec_lin(&sheet_rep, dem_lin);
     assert!(rs.validate().is_ok());
-    assert_eq!(find_tab(&rs, "deming_summary").rows[4][0], ResultCell::ConfidenceInterval { lower: CiBound::Open, upper: CiBound::Open });
+    assert_eq!(
+        find_tab(&rs, "deming_summary").rows[4][0],
+        ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable }
+    );
 }
 
 #[test]
@@ -657,4 +679,253 @@ fn diagnostics_and_nonlinear_pvalues_respect_alpha_and_show_significance_stars()
         }
     }
     assert!(saw_nonempty_stars, "expected populated stars in nonlinear_gof when show_significance_stars is true");
+}
+
+#[test]
+fn working_hotelling_simultaneous_bands_match_r_4_6_1_oracle_and_edge_cases() {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, Cell, DataSheet, LinearRegressionSpec, SubcolumnMode, TableArchetype, XyTable};
+    use curvebook_fit::linear::{SimpleLinearOptions, simple_linear_regression, working_hotelling_multiplier};
+    use curvebook_fit::{DataPoint, FitError, execute_linear_analysis};
+    use curvebook_math::ConfidenceLevel;
+    use curvebook_testkit::oracle::{ActualValue, CaseFile};
+
+    let oracles = CaseFile::from_json_str("crates/fit/tests/oracles/linear_wh_deming.json", include_str!("../oracles/linear_wh_deming.json"))
+        .expect("valid linear_wh_deming.json");
+
+    for case_id in ["working_hotelling_95", "working_hotelling_99", "working_hotelling_fixed_point_95"] {
+        let case = oracles.case(case_id).unwrap();
+        let xs = case.input_f64_vec(&oracles.file, "x").unwrap();
+        let ys = case.input_f64_vec(&oracles.file, "y").unwrap();
+        let x_eval = case.input_f64_vec(&oracles.file, "x_eval").unwrap();
+        let conf_pct = case.input_f64(&oracles.file, "confidence_percent").unwrap();
+        let conf = ConfidenceLevel::from_percent(conf_pct).unwrap();
+        let fixed_pt = if case_id.contains("fixed_point") {
+            Some((case.input_f64(&oracles.file, "fixed_x0").unwrap(), case.input_f64(&oracles.file, "fixed_y0").unwrap()))
+        } else {
+            None
+        };
+        let pts: Vec<DataPoint> = xs.iter().zip(&ys).map(|(&x, &y)| DataPoint::xy(x, y)).collect();
+
+        let wh_res = simple_linear_regression(
+            &pts,
+            &SimpleLinearOptions {
+                fixed_point: fixed_pt,
+                confidence_level: conf,
+                compute_bands: true,
+                working_hotelling_bands: true,
+                band_grid_points: x_eval.len(),
+                plot_x_range: Some((Some(x_eval[0]), Some(*x_eval.last().unwrap()))),
+                ..SimpleLinearOptions::default()
+            },
+        )
+        .unwrap();
+        let pt_res = simple_linear_regression(
+            &pts,
+            &SimpleLinearOptions {
+                fixed_point: fixed_pt,
+                confidence_level: conf,
+                compute_bands: true,
+                working_hotelling_bands: false,
+                band_grid_points: x_eval.len(),
+                plot_x_range: Some((Some(x_eval[0]), Some(*x_eval.last().unwrap()))),
+                ..SimpleLinearOptions::default()
+            },
+        )
+        .unwrap();
+
+        assert!(wh_res.working_hotelling_bands);
+        assert!(!pt_res.working_hotelling_bands);
+        let w_mult = wh_res.band_critical_multiplier.unwrap();
+        let y_hat: Vec<f64> = wh_res.bands.iter().map(|p| p.y).collect();
+        let wh_lo: Vec<f64> = wh_res.bands.iter().map(|p| p.ci_lower.unwrap()).collect();
+        let wh_hi: Vec<f64> = wh_res.bands.iter().map(|p| p.ci_upper.unwrap()).collect();
+        let pt_lo: Vec<f64> = pt_res.bands.iter().map(|p| p.ci_lower.unwrap()).collect();
+        let pt_hi: Vec<f64> = pt_res.bands.iter().map(|p| p.ci_upper.unwrap()).collect();
+        let pi_lo: Vec<f64> = wh_res.bands.iter().map(|p| p.pred_lower.unwrap()).collect();
+        let pi_hi: Vec<f64> = wh_res.bands.iter().map(|p| p.pred_upper.unwrap()).collect();
+
+        oracles.assert_case(
+            case_id,
+            &[
+                ("w_mult", ActualValue::from(w_mult)),
+                ("y_hat", ActualValue::from(y_hat)),
+                ("wh_lo", ActualValue::from(wh_lo.clone())),
+                ("wh_hi", ActualValue::from(wh_hi.clone())),
+                ("pt_lo", ActualValue::from(pt_lo.clone())),
+                ("pt_hi", ActualValue::from(pt_hi.clone())),
+                ("pi_lo", ActualValue::from(pi_lo)),
+                ("pi_hi", ActualValue::from(pi_hi)),
+            ],
+        );
+        // Simultaneous band is strictly wider than pointwise when unconstrained (p = 2).
+        if fixed_pt.is_none() {
+            for i in 0..wh_lo.len() {
+                assert!(wh_lo[i] < pt_lo[i] && wh_hi[i] > pt_hi[i], "WH band must strictly enclose pointwise band at idx {i}");
+            }
+        }
+    }
+
+    // End-to-end ResultSheet emits WorkingHotellingMultiplier scalar and footnote.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 5).unwrap();
+    for (r, (x, y)) in [(1.0, 2.2), (2.0, 4.1), (3.0, 6.3), (4.0, 8.0), (5.0, 10.4)].into_iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let ds = DataSheet::new("xy-wh", "WH", TableArchetype::Xy(xy)).unwrap();
+    let lin_spec = LinearRegressionSpec { confidence_bands: true, working_hotelling_bands: true, ..LinearRegressionSpec::default() };
+    let spec = AnalysisSpec::new("res-wh", ds.id.clone(), AnalysisKind::LinearRegression(lin_spec)).unwrap();
+    let rs = execute_linear_analysis(&spec, &lin_spec, &ds).unwrap();
+    let mult_scalar = rs.scalars.iter().find(|s| s.key == "WorkingHotellingMultiplier").expect("WorkingHotellingMultiplier scalar");
+    let expected_mult = working_hotelling_multiplier(ConfidenceLevel::DEFAULT_95, 3, false).unwrap();
+    assert!((mult_scalar.value - expected_mult).abs() < 1e-12);
+    let summary = find_tab(&rs, "linear_summary");
+    assert!(summary.footnotes.iter().any(|f| f.contains("Working-Hotelling")));
+
+    // Degenerate edge cases: df = 0, n <= 2, zero variance in X, NaN, ±Inf.
+    assert!(matches!(
+        working_hotelling_multiplier(ConfidenceLevel::DEFAULT_95, 0, false),
+        Err(FitError::InsufficientData { required: 1, actual: 0 })
+    ));
+    let opts_wh = SimpleLinearOptions { working_hotelling_bands: true, ..SimpleLinearOptions::default() };
+    assert!(matches!(
+        simple_linear_regression(&[DataPoint::xy(1.0, 2.0), DataPoint::xy(2.0, 4.0)], &opts_wh),
+        Err(FitError::InsufficientData { .. })
+    ));
+    assert!(matches!(
+        simple_linear_regression(&[DataPoint::xy(2.0, 1.0), DataPoint::xy(2.0, 2.0), DataPoint::xy(2.0, 3.0)], &opts_wh),
+        Err(FitError::InvalidParameter { name: "x", .. })
+    ));
+    assert!(matches!(
+        simple_linear_regression(&[DataPoint::xy(1.0, f64::NAN), DataPoint::xy(2.0, 2.0), DataPoint::xy(3.0, 3.0)], &opts_wh),
+        Err(FitError::InvalidParameter { name: "xy", .. })
+    ));
+    assert!(matches!(
+        simple_linear_regression(&[DataPoint::xy(1.0, f64::INFINITY), DataPoint::xy(2.0, 2.0), DataPoint::xy(3.0, 3.0)], &opts_wh),
+        Err(FitError::InvalidParameter { name: "xy", .. })
+    ));
+}
+
+#[test]
+fn deming_duplicate_pair_repeatability_matches_r_4_6_1_oracle_and_edge_cases() {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, Cell, DataSheet, LinearRegressionSpec, SubcolumnMode, TableArchetype, XColumnMode, XyTable};
+    use curvebook_fit::linear::{deming_regression_from_duplicate_pairs, deming_repeatability_from_duplicate_pairs};
+    use curvebook_fit::{FitError, execute_linear_analysis};
+    use curvebook_math::ConfidenceLevel;
+    use curvebook_testkit::oracle::{ActualValue, CaseFile};
+
+    let oracles = CaseFile::from_json_str("crates/fit/tests/oracles/linear_wh_deming.json", include_str!("../oracles/linear_wh_deming.json"))
+        .expect("valid linear_wh_deming.json");
+
+    for case_id in ["deming_duplicate_pairs_95", "deming_duplicate_pairs_99"] {
+        let case = oracles.case(case_id).unwrap();
+        let x1 = case.input_f64_vec(&oracles.file, "x1").unwrap();
+        let x2 = case.input_f64_vec(&oracles.file, "x2").unwrap();
+        let y1 = case.input_f64_vec(&oracles.file, "y1").unwrap();
+        let y2 = case.input_f64_vec(&oracles.file, "y2").unwrap();
+        let conf_pct = case.input_f64(&oracles.file, "confidence_percent").unwrap();
+        let conf = ConfidenceLevel::from_percent(conf_pct).unwrap();
+        let x_pairs: Vec<(f64, f64)> = x1.iter().copied().zip(x2.iter().copied()).collect();
+        let y_pairs: Vec<(f64, f64)> = y1.iter().copied().zip(y2.iter().copied()).collect();
+
+        let res = deming_regression_from_duplicate_pairs(&x_pairs, &y_pairs, conf).unwrap();
+        oracles.assert_case(
+            case_id,
+            &[
+                ("sd_x", ActualValue::from(res.repeatability.sd_x)),
+                ("sd_y", ActualValue::from(res.repeatability.sd_y)),
+                ("lambda", ActualValue::from(res.repeatability.lambda)),
+                ("slope", ActualValue::from(res.deming.slope)),
+                ("intercept", ActualValue::from(res.deming.intercept)),
+                ("se_slope", ActualValue::from(res.deming.se_slope)),
+                ("se_intercept", ActualValue::from(res.deming.se_intercept)),
+                ("ci_slope_lo", ActualValue::from(res.deming.ci_slope.0)),
+                ("ci_slope_hi", ActualValue::from(res.deming.ci_slope.1)),
+                ("ci_intercept_lo", ActualValue::from(res.deming.ci_intercept.0)),
+                ("ci_intercept_hi", ActualValue::from(res.deming.ci_intercept.1)),
+                ("sy_x", ActualValue::from(res.deming.sy_x)),
+            ],
+        );
+
+        // End-to-end execute_linear_analysis on an XyTable with RawReplicates(2) on X and Y.
+        let mut xy = XyTable::new_with_x_mode(
+            XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::RawReplicates(2) },
+            SubcolumnMode::RawReplicates(2),
+            1,
+            x_pairs.len(),
+        )
+        .unwrap();
+        for (r, (&(a, b), &(c, d))) in x_pairs.iter().zip(&y_pairs).enumerate() {
+            xy.x_cells[r][0] = Cell::number(a);
+            xy.x_cells[r][1] = Cell::number(b);
+            xy.data_sets[0].cells[r][0] = Cell::number(c);
+            xy.data_sets[0].cells[r][1] = Cell::number(d);
+        }
+        let ds = DataSheet::new("xy-dem-dup", "Deming Dups", TableArchetype::Xy(xy)).unwrap();
+        let lin_spec = LinearRegressionSpec { deming_model_ii: true, deming_error_from_duplicates: true, ..LinearRegressionSpec::default() };
+        let mut spec = AnalysisSpec::new("res-dem-dup", ds.id.clone(), AnalysisKind::LinearRegression(lin_spec)).unwrap();
+        spec.confidence_level = conf;
+        let rs = execute_linear_analysis(&spec, &lin_spec, &ds).unwrap();
+        let sc = |k: &str| rs.scalars.iter().find(|s| s.key == k).unwrap_or_else(|| panic!("missing scalar {k}")).value;
+        assert!((sc("DemingRepeatabilitySdX") - res.repeatability.sd_x).abs() < 1e-14);
+        assert!((sc("DemingRepeatabilitySdY") - res.repeatability.sd_y).abs() < 1e-14);
+        assert!((sc("DemingLambda") - res.repeatability.lambda).abs() < 1e-14);
+        assert!((sc("Slope") - res.deming.slope).abs() < 1e-14);
+        assert!((sc("YIntercept") - res.deming.intercept).abs() < 1e-14);
+        assert!((sc("DemingDuplicatePairs") - (x_pairs.len() as f64)).abs() < 1e-14);
+        let tab = find_tab(&rs, "deming_summary");
+        assert!(tab.row_labels.iter().any(|l| l.contains("Repeatability SD (X")));
+        assert!(tab.row_labels.iter().any(|l| l.contains("Repeatability SD (Y")));
+        assert!(tab.footnotes.iter().any(|f| f.contains("Dahlberg")));
+    }
+
+    // Edge cases: empty, insufficient pairs, mismatched counts, zero variance, non-finite, non-duplicate table.
+    assert!(matches!(deming_repeatability_from_duplicate_pairs(&[], &[(1.0, 2.0)]), Err(FitError::EmptyInput)));
+    assert!(matches!(
+        deming_repeatability_from_duplicate_pairs(&[(1.0, 1.0), (2.0, 2.0)], &[(1.0, 2.0), (2.0, 3.0)]),
+        Err(FitError::InvalidParameter { name: "x_pairs", .. })
+    ));
+    assert!(matches!(
+        deming_repeatability_from_duplicate_pairs(&[(1.0, 2.0), (2.0, 3.0)], &[(5.0, 5.0), (6.0, 6.0)]),
+        Err(FitError::InvalidParameter { name: "y_pairs", .. })
+    ));
+    assert!(matches!(
+        deming_regression_from_duplicate_pairs(&[(1.0, 1.2), (2.0, 2.3)], &[(1.0, 1.1), (2.0, 2.1)], ConfidenceLevel::DEFAULT_95),
+        Err(FitError::InsufficientData { required: 3, actual: 2 })
+    ));
+    assert!(matches!(
+        deming_regression_from_duplicate_pairs(&[(1.0, 1.2), (2.0, 2.3), (3.0, 3.1)], &[(1.0, 1.1), (2.0, 2.1)], ConfidenceLevel::DEFAULT_95),
+        Err(FitError::InvalidParameter { name: "pairs", .. })
+    ));
+    let mut single_xy = XyTable::new(SubcolumnMode::Single, 1, 4).unwrap();
+    for r in 0..4 {
+        single_xy.x_cells[r][0] = Cell::number((r + 1) as f64);
+        single_xy.data_sets[0].cells[r][0] = Cell::number((2 * r + 1) as f64);
+    }
+    let ds_single = DataSheet::new("xy-single", "Single", TableArchetype::Xy(single_xy)).unwrap();
+    let bad_spec = LinearRegressionSpec { deming_model_ii: true, deming_error_from_duplicates: true, ..LinearRegressionSpec::default() };
+    let spec = AnalysisSpec::new("res-bad-dup", ds_single.id.clone(), AnalysisKind::LinearRegression(bad_spec)).unwrap();
+    assert!(matches!(
+        execute_linear_analysis(&spec, &bad_spec, &ds_single),
+        Err(FitError::InvalidParameter { name: "deming_error_from_duplicates", .. })
+    ));
+}
+
+#[test]
+fn new_fits_never_report_an_assumption_as_passed() {
+    let xs: Vec<f64> = (0..12).map(f64::from).collect();
+    let noise = [0.3, -0.2, 0.1, -0.4, 0.2, 0.35, -0.3, 0.05, -0.1, 0.25, -0.25, 0.15];
+    let line: Vec<f64> = xs.iter().zip(noise).map(|(x, e)| 2.0 + 1.5 * x + e).collect();
+    let decay: Vec<f64> = xs.iter().zip(noise).map(|(x, e)| 10.0 + 90.0 * (-0.35 * x).exp() + e).collect();
+
+    let line_sheet = xy_sheet_single("xy-line", "Line", "Obs", &xs, &line);
+    let spec = AnalysisSpec::new("res-line", "xy-line", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).expect("spec");
+    let linear = execute_analysis(&spec, &line_sheet, &HookContext::default()).expect("linear fit");
+    let nonlinear = exec_nl(
+        &xy_sheet_single("xy-decay", "Decay", "Obs", &xs, &decay),
+        NonlinearFitSpec { identify_unstable_parameters: true, ..nl_fast("one_phase_decay") },
+    );
+    for res in [&linear, &nonlinear] {
+        assert!(res.checklist.iter().any(|c| c.status == ChecklistStatus::Info), "{:?}", res.checklist);
+        assert!(res.checklist.iter().all(|c| c.status != ChecklistStatus::Pass), "{:?}", res.checklist);
+    }
 }

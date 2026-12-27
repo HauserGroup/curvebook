@@ -28,7 +28,7 @@ The manual exists so a scientist can get a correct result and trust it. Every ru
 | **Tutorial** | "Teach me; I'm new." | Learning by doing | `reference/desktop-gui.md` |
 | **How-to** | "Help me do this task" or "Help me fix this." | A goal | `reference/workflows/*.md`, `reference/get-started.md`, `mcp-for-beginners.md`, `reference/troubleshooting.md` |
 | **Reference** | "What exactly does this do?" | Information | `reference/using-the-app.md`, `tables.md`, `analyses.md`, `analyses/*`, `fitting.md`, `graphs.md`, `files.md`, `settings.md`, `glossary.md`, `automation/*` |
-| **Explanation** | "Help me understand why." | Understanding | `reference/concepts.md`, `reference/privacy-security.md` |
+| **Explanation** | "Help me understand why." | Understanding | `reference/concepts.md`, `reference/privacy-security.md`, `reference/interpreting-results.md` |
 
 - **P1 One banner per page.** Every published page MUST open with `<!-- Audience: Tier 1 Scientist Guide (<type>) — … -->` or `<!-- Audience: Tier 2 Technical Reference (<type>) — … -->`, where `<type>` is `tutorial`, `how-to`, `reference`, or `explanation`. *Check: gate `cargo xtask docs-site --check` (tier prefix); review (type).*
 - **P2 One type per page.** A page MUST NOT mix types. When it needs material of another type, it links to that page. A tour that lists every menu is reference material wearing a tutorial's title. *Check: review.*

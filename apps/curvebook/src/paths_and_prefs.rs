@@ -12,12 +12,12 @@ use curvebook_format::versioned::{
 };
 use curvebook_text::{TrueTypeFontInfo, parse_truetype_font_info};
 use curvebook_ui_egui::{
-    DEFAULT_UI_SCALE, UiApp, UiThemeMode, WorkspaceLayoutPreferences, extract_compact_toolbar_from_preferences_extra,
-    extract_descriptive_default_from_preferences_extra, extract_export_figure_default_from_preferences_extra,
+    BOOL_PREF_SPECS, DEFAULT_UI_SCALE, UiApp, UiThemeMode, WorkspaceLayoutPreferences, extract_descriptive_default_from_preferences_extra,
+    extract_display_ppi_override_from_preferences_extra, extract_export_figure_default_from_preferences_extra,
     extract_recent_items_from_preferences_extra, extract_ui_scale_from_preferences_extra, extract_workspace_layout_from_preferences_extra,
-    normalize_beta_gui_locale, normalize_locale, write_compact_toolbar_to_preferences_extra, write_descriptive_default_to_preferences_extra,
-    write_export_figure_default_to_preferences_extra, write_recent_items_to_preferences_extra, write_ui_scale_to_preferences_extra,
-    write_workspace_layout_to_preferences_extra,
+    load_bool_pref_specs, normalize_beta_gui_locale, normalize_locale, write_changed_bool_pref_specs, write_descriptive_default_to_preferences_extra,
+    write_display_ppi_override_to_preferences_extra, write_export_figure_default_to_preferences_extra, write_recent_items_to_preferences_extra,
+    write_ui_scale_to_preferences_extra, write_workspace_layout_to_preferences_extra,
 };
 
 use crate::cli::LaunchConfig;
@@ -54,6 +54,7 @@ fn configure_window_preferences_with_key(key: PreferenceBaselineKey, app: &mut U
     app.sync_views();
 }
 
+#[cfg(test)]
 pub(crate) fn persist_window_preferences_best_effort(app: &UiApp, app_paths: &AppPaths, no_prefs: bool) {
     persist_window_preferences_best_effort_with_key(PreferenceBaselineKey::DirectPtr(std::ptr::from_ref(app) as usize), app, app_paths, no_prefs);
 }
@@ -114,7 +115,7 @@ pub(crate) fn should_persist_preferences(app: &UiApp, paths: &AppPaths) -> Resul
         || app.saved_export_figure_default().is_some()
         || app.workspace_layout_preferences() != WorkspaceLayoutPreferences::default()
         || !app.recent_items().is_empty()
-        || app.compact_toolbar
+        || BOOL_PREF_SPECS.iter().any(|spec| (spec.get)(app) != spec.default)
     {
         return Ok(true);
     }
@@ -224,7 +225,7 @@ fn resolve_platform_standard_dirs(env_get: &impl Fn(&str) -> Option<OsString>) -
             fallback = Some(resolved.clone());
             Ok(resolved)
         };
-        let config_dir = if let Some(xdg) = nonempty_path("XDG_CONFIG_HOME") {
+        let config_dir = if let Some(xdg) = nonempty_path("XDG_CONFIG_HOME").filter(|p| p.is_absolute()) {
             let uid = current_unix_uid()?;
             curvebook_platform::private_fs::verify_unix_dir(&xdg, uid, "XDG_CONFIG_HOME directory", false, 0o022).map_err(|err| err.to_string())?;
             xdg.join("curvebook")
@@ -237,7 +238,7 @@ fn resolve_platform_standard_dirs(env_get: &impl Fn(&str) -> Option<OsString>) -
                 .map_err(|err| err.to_string())?;
             dir
         };
-        let data_dir = if let Some(xdg) = nonempty_path("XDG_DATA_HOME") {
+        let data_dir = if let Some(xdg) = nonempty_path("XDG_DATA_HOME").filter(|p| p.is_absolute()) {
             let uid = current_unix_uid()?;
             curvebook_platform::private_fs::verify_unix_dir(&xdg, uid, "XDG_DATA_HOME directory", false, 0o022).map_err(|err| err.to_string())?;
             xdg.join("curvebook")
@@ -266,12 +267,13 @@ struct PreferenceBaseline {
     locale: String,
     theme: UiThemeMode,
     ui_scale: f32,
+    display_ppi_override: Option<f64>,
     shortcuts: BTreeMap<String, String>,
     descriptive_default_json: Option<serde_json::Value>,
     export_figure_default_json: Option<serde_json::Value>,
     workspace_layout: WorkspaceLayoutPreferences,
     recent_items: curvebook_ui_egui::RecentItemsPreferences,
-    compact_toolbar: bool,
+    bool_prefs: BTreeMap<&'static str, bool>,
 }
 
 impl PreferenceBaseline {
@@ -286,12 +288,13 @@ impl PreferenceBaseline {
             locale: normalize_locale(&app.locale).to_owned(),
             theme: app.theme.mode,
             ui_scale: app.ui_scale(),
+            display_ppi_override: app.display_ppi_override(),
             shortcuts,
             descriptive_default_json: app.saved_descriptive_default().and_then(|v| serde_json::to_value(v).ok()),
             export_figure_default_json: app.saved_export_figure_default().and_then(|v| serde_json::to_value(v).ok()),
             workspace_layout: app.workspace_layout_preferences(),
             recent_items: app.recent_items().clone(),
-            compact_toolbar: app.compact_toolbar,
+            bool_prefs: BOOL_PREF_SPECS.iter().map(|spec| (spec.key, (spec.get)(app))).collect(),
         }
     }
 
@@ -300,12 +303,13 @@ impl PreferenceBaseline {
             locale: String::from("en"),
             theme: UiThemeMode::default(),
             ui_scale: DEFAULT_UI_SCALE,
+            display_ppi_override: None,
             shortcuts: BTreeMap::new(),
             descriptive_default_json: None,
             export_figure_default_json: None,
             workspace_layout: WorkspaceLayoutPreferences::default(),
             recent_items: curvebook_ui_egui::RecentItemsPreferences::default(),
-            compact_toolbar: false,
+            bool_prefs: BOOL_PREF_SPECS.iter().map(|spec| (spec.key, spec.default)).collect(),
         }
     }
 }
@@ -313,6 +317,7 @@ impl PreferenceBaseline {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum PreferenceBaselineKey {
     WindowId(u64),
+    #[cfg(test)]
     DirectPtr(usize),
 }
 
@@ -341,6 +346,11 @@ pub(crate) fn remove_preference_baselines_for_window(baseline_id: u64) {
     if let Ok(mut map) = preference_baselines().lock() {
         map.retain(|(key, _), _| *key != target);
     }
+}
+
+pub(crate) fn window_preferences_differ_from_baseline(baseline_id: u64, app: &UiApp, paths: &AppPaths) -> bool {
+    let key = PreferenceBaselineKey::WindowId(baseline_id);
+    PreferenceBaseline::from_app(app) != get_preference_baseline(key, paths)
 }
 
 fn merge_recent_list(disk: &[String], baseline: &[String], current: &[String]) -> Vec<String> {
@@ -410,6 +420,14 @@ fn load_shortcut_preferences_inner(app: &mut UiApp, paths: &AppPaths) -> Result<
                 eprintln!("curvebook preferences warning: ignoring invalid ui_scale in `{}`: {err}", paths.preferences_file.display());
             }
         }
+        match extract_display_ppi_override_from_preferences_extra(&prefs.extra) {
+            Ok(ppi) => {
+                let _ = app.set_display_ppi_override(ppi);
+            }
+            Err(err) => {
+                eprintln!("curvebook preferences warning: ignoring invalid display_ppi_override in `{}`: {err}", paths.preferences_file.display());
+            }
+        }
         match extract_descriptive_default_from_preferences_extra(&prefs.extra) {
             Ok(spec) => app.set_saved_descriptive_default(spec),
             Err(err) => {
@@ -439,17 +457,16 @@ fn load_shortcut_preferences_inner(app: &mut UiApp, paths: &AppPaths) -> Result<
                 eprintln!("curvebook preferences warning: ignoring invalid recent_items in `{}`: {err}", paths.preferences_file.display());
             }
         }
-        match extract_compact_toolbar_from_preferences_extra(&prefs.extra) {
-            Ok(compact) => app.compact_toolbar = compact,
-            Err(err) => {
-                eprintln!("curvebook preferences warning: ignoring invalid compact_toolbar in `{}`: {err}", paths.preferences_file.display());
-            }
+        for (key, err) in load_bool_pref_specs(app, &prefs.extra) {
+            eprintln!("curvebook preferences warning: ignoring invalid {key} in `{}`: {err}", paths.preferences_file.display());
         }
-        if prefs.shortcuts.is_empty() {
+        if !prefs.shortcuts.is_empty() {
+            let text = serde_json::to_string(&prefs.shortcuts).map_err(|err| err.to_string())?;
+            return app.shortcuts.import_overrides_json(&text);
+        }
+        if prefs.extra.contains_key(SHORTCUTS_RESET_KEY) {
             return Ok(0);
         }
-        let text = serde_json::to_string(&prefs.shortcuts).map_err(|err| err.to_string())?;
-        return app.shortcuts.import_overrides_json(&text);
     }
     if paths.shortcuts_file.is_file() {
         let raw = curvebook_platform::fs::read_regular_file_utf8(&paths.shortcuts_file, MAX_PREFERENCES_FILE_BYTES)
@@ -463,6 +480,9 @@ fn load_shortcut_preferences_inner(app: &mut UiApp, paths: &AppPaths) -> Result<
 pub(crate) fn save_shortcut_preferences(app: &UiApp, paths: &AppPaths) -> Result<(), String> {
     save_shortcut_preferences_with_key(PreferenceBaselineKey::DirectPtr(std::ptr::from_ref(app) as usize), app, paths)
 }
+
+/// Preference recorded once the user has cleared all shortcut overrides.
+const SHORTCUTS_RESET_KEY: &str = "shortcuts_reset";
 
 fn save_shortcut_preferences_with_key(key: PreferenceBaselineKey, app: &UiApp, paths: &AppPaths) -> Result<(), String> {
     let mut prefs = if paths.preferences_file.is_file() {
@@ -486,11 +506,20 @@ fn save_shortcut_preferences_with_key(key: PreferenceBaselineKey, app: &UiApp, p
     let raw_shortcuts = app.shortcuts.export_overrides_json()?;
     let shortcuts: BTreeMap<String, String> = serde_json::from_str(&raw_shortcuts).map_err(|err| err.to_string())?;
     prefs.version = CURRENT_PREFERENCES_VERSION;
-    if shortcuts != baseline.shortcuts {
+    if shortcuts != baseline.shortcuts || (prefs.shortcuts.is_empty() && !shortcuts.is_empty()) {
         prefs.shortcuts = shortcuts;
+        // An empty map alone means "nothing saved yet" and falls back to a standalone shortcuts file.
+        if prefs.shortcuts.is_empty() {
+            prefs.extra.insert(String::from(SHORTCUTS_RESET_KEY), serde_json::Value::Bool(true));
+        } else {
+            prefs.extra.remove(SHORTCUTS_RESET_KEY);
+        }
     }
     if (app.ui_scale() - baseline.ui_scale).abs() > 0.001 || !prefs.extra.contains_key("ui_scale") {
         write_ui_scale_to_preferences_extra(&mut prefs.extra, app.ui_scale());
+    }
+    if app.display_ppi_override() != baseline.display_ppi_override {
+        write_display_ppi_override_to_preferences_extra(&mut prefs.extra, app.display_ppi_override());
     }
     let cur_desc = app.saved_descriptive_default().and_then(|v| serde_json::to_value(v).ok());
     if cur_desc != baseline.descriptive_default_json {
@@ -509,11 +538,109 @@ fn save_shortcut_preferences_with_key(key: PreferenceBaselineKey, app: &UiApp, p
         folders: merge_recent_list(&disk_recent.folders, &baseline.recent_items.folders, &app.recent_items().folders),
     };
     write_recent_items_to_preferences_extra(&mut prefs.extra, &merged_recent);
-    if app.compact_toolbar != baseline.compact_toolbar {
-        write_compact_toolbar_to_preferences_extra(&mut prefs.extra, app.compact_toolbar);
-    }
+    write_changed_bool_pref_specs(app, &baseline.bool_prefs, &mut prefs.extra);
     save_preferences_file(&paths.preferences_file, &prefs)
         .map_err(|err| format!("failed to write preferences `{}`: {err}", paths.preferences_file.display()))?;
     record_preference_baseline(key, app, paths);
     Ok(())
+}
+
+#[cfg(all(test, unix, not(target_os = "macos")))]
+mod xdg_tests {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    #[test]
+    fn resolve_platform_standard_dirs_ignores_relative_xdg_paths() {
+        let (cfg, data) = super::resolve_platform_standard_dirs(&|key| match key {
+            "XDG_CONFIG_HOME" => Some(OsString::from("relative/config")),
+            "XDG_DATA_HOME" => Some(OsString::from("./relative/data")),
+            "HOME" => Some(OsString::from("/opt/researcher")),
+            _ => None,
+        })
+        .expect("relative XDG vars should fall back to HOME");
+        assert_eq!(cfg, PathBuf::from("/opt/researcher/.config/curvebook"));
+        assert_eq!(data, PathBuf::from("/opt/researcher/.local/share/curvebook"));
+    }
+}
+
+#[cfg(test)]
+mod shortcuts_persistence_tests {
+    use curvebook_format::versioned::{PreferencesFile, load_preferences_file, save_preferences_file};
+    use curvebook_ui_egui::{UiApp, UiThemeMode};
+
+    use super::{load_shortcut_preferences, resolve_app_paths, save_shortcut_preferences};
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "cb-prefs-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp prefs dir");
+        dir
+    }
+
+    #[test]
+    fn shortcuts_json_survives_first_preferences_save_and_loads_when_prefs_has_no_shortcuts() {
+        // Case 1: New machine with only shortcuts.json copied in -> saved into preferences.json
+        // even when shortcuts are not modified during the first session (CB-1987).
+        let dir1 = temp_dir("new-machine");
+        let paths1 = resolve_app_paths(None, Some(&dir1)).expect("resolve portable paths");
+        std::fs::create_dir_all(&paths1.config_dir).expect("create config dir");
+        std::fs::write(&paths1.shortcuts_file, r#"{"ui.palette.open":"F6","ui.pane.cycle":"Cmd+K"}"#).expect("write shortcuts.json");
+
+        let mut app1 = UiApp::new();
+        assert_eq!(load_shortcut_preferences(&mut app1, &paths1).expect("load shortcuts.json"), 2);
+        assert_eq!(app1.shortcuts.active_combo("ui.palette.open"), Some("F6"));
+        app1.set_theme_mode(UiThemeMode::Dark);
+        save_shortcut_preferences(&app1, &paths1).expect("first save creates preferences.json");
+
+        let saved1 = load_preferences_file(&paths1.preferences_file).expect("read saved preferences.json");
+        assert_eq!(saved1.shortcuts.get("ui.palette.open").map(String::as_str), Some("F6"));
+        assert_eq!(saved1.shortcuts.get("ui.pane.cycle").map(String::as_str), Some("Cmd+K"));
+
+        // Removing shortcuts.json afterwards must still load the persisted shortcuts on next launch.
+        std::fs::remove_file(&paths1.shortcuts_file).expect("remove standalone shortcuts.json");
+        let mut app1_reopened = UiApp::new();
+        assert_eq!(load_shortcut_preferences(&mut app1_reopened, &paths1).expect("reload preferences.json"), 2);
+        assert_eq!(app1_reopened.shortcuts.active_combo("ui.palette.open"), Some("F6"));
+        assert_eq!(app1_reopened.theme.mode, UiThemeMode::Dark);
+        let _ = std::fs::remove_dir_all(&dir1);
+
+        // Case 2: Machine already has preferences.json with empty shortcuts and user copies shortcuts.json.
+        let dir2 = temp_dir("existing-prefs");
+        let paths2 = resolve_app_paths(None, Some(&dir2)).expect("resolve portable paths");
+        std::fs::create_dir_all(&paths2.config_dir).expect("create config dir");
+        let existing_prefs = PreferencesFile { theme: Some(String::from("dark")), ..PreferencesFile::default() };
+        save_preferences_file(&paths2.preferences_file, &existing_prefs).expect("seed preferences.json");
+        std::fs::write(&paths2.shortcuts_file, r#"{"ui.palette.open":"F7"}"#).expect("write shortcuts.json");
+
+        let mut app2 = UiApp::new();
+        assert_eq!(load_shortcut_preferences(&mut app2, &paths2).expect("load fallback shortcuts.json"), 1);
+        assert_eq!(app2.theme.mode, UiThemeMode::Dark);
+        assert_eq!(app2.shortcuts.active_combo("ui.palette.open"), Some("F7"));
+        save_shortcut_preferences(&app2, &paths2).expect("persist imported shortcuts");
+        let saved2 = load_preferences_file(&paths2.preferences_file).expect("read updated preferences.json");
+        assert_eq!(saved2.shortcuts.get("ui.palette.open").map(String::as_str), Some("F7"));
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn reset_all_shortcuts_survives_relaunch_with_a_standalone_shortcuts_file() {
+        let dir = temp_dir("reset-all");
+        let paths = resolve_app_paths(None, Some(&dir)).expect("resolve portable paths");
+        std::fs::create_dir_all(&paths.config_dir).expect("create config dir");
+        std::fs::write(&paths.shortcuts_file, r#"{"ui.palette.open":"F7"}"#).expect("write shortcuts.json");
+
+        let mut app = UiApp::new();
+        assert_eq!(load_shortcut_preferences(&mut app, &paths).expect("load shortcuts.json"), 1);
+        app.shortcuts.reset_all();
+        save_shortcut_preferences(&app, &paths).expect("save reset");
+
+        let mut relaunched = UiApp::new();
+        assert_eq!(load_shortcut_preferences(&mut relaunched, &paths).expect("reload"), 0);
+        assert_ne!(relaunched.shortcuts.active_combo("ui.palette.open"), Some("F7"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

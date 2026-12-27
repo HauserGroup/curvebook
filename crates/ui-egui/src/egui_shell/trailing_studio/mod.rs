@@ -31,8 +31,9 @@ use egui::{Color32, Pos2, Sense, Stroke, Vec2};
 use serde_json::{Map, Value, json};
 
 use crate::UiApp;
+use crate::egui_shell::column_profile::StudioCaches;
 use crate::egui_shell::form_ctx::FormCtx;
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, ResponsiveShellLayout, Tokens, UiIntent};
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, ResponsiveShellLayout, ShellRenderCtx, Tokens, UiIntent, inspect_bridge, ui_kit};
 use crate::i18n::{is_rtl_locale, tr};
 use crate::inspect::ZLayer;
 
@@ -44,11 +45,11 @@ pub(in crate::egui_shell) use graph_inspector::{
 pub use metadata_hooks::collect_info_downstream_references;
 pub use mv_formula::{resolve_formula_operand_highlights, studio_formula_signature};
 pub use page_layout::arrange_layout_grid_items;
-pub use table_selection::build_set_display_decimals_payloads;
+pub use table_selection::{build_set_display_decimals_payloads, format_data_sheet_structure_summary};
 
 use drill_back::render_data_point_drill_back_studio;
 use graph_inspector::render_graph_inspector_studio;
-use helpers::{SCROLL_BAR_RESERVE_PT, STUDIO_INNER_PAD, render_collapsed_rail, surface_localized_title};
+use helpers::{SCROLL_BAR_RESERVE_PT, STUDIO_INNER_PAD, effective_disabled_reason, render_collapsed_rail, surface_localized_title};
 use metadata_hooks::render_metadata_hooks_studio;
 use mv_formula::render_mv_formula_studio;
 use page_layout::render_page_layout_composer_studio;
@@ -131,7 +132,7 @@ impl MvOperandHighlight {
     /// Convert stored RGB triplet into an `egui::Color32`.
     #[must_use]
     pub const fn color32(&self) -> Color32 {
-        Color32::from_rgb(self.color_rgb[0], self.color_rgb[1], self.color_rgb[2])
+        Color32::from_rgb(self.color_rgb[0], self.color_rgb[1], self.color_rgb[2]) // design-token-exempt: unpacks per-column user data RGB triplet
     }
 }
 
@@ -255,6 +256,7 @@ pub struct MvFormulaStudioState {
     pub draft_dirty: bool,
     pub prev_selected_col: usize,
     pub saved_new_calc_draft: Option<(String, String)>,
+    eval_cache: Option<mv_formula::MvFormulaEvalCache>,
 }
 
 impl Default for MvFormulaStudioState {
@@ -276,6 +278,7 @@ impl Default for MvFormulaStudioState {
             draft_dirty: false,
             prev_selected_col: 0,
             saved_new_calc_draft: None,
+            eval_cache: None,
         }
     }
 }
@@ -288,7 +291,7 @@ pub struct InfoHooksStudioState {
     pub value_draft: String,
     pub units_draft: String,
     pub kind_draft: u8,
-    pub synced_key: Option<(SheetId, String)>,
+    pub synced_key: Option<(SheetId, String, char)>,
     pub synced_mutation_seq: u64,
     pub refs_cache_key: Option<(SheetId, u64)>,
     pub refs_cached: Vec<InfoDownstreamRef>,
@@ -298,6 +301,7 @@ pub struct InfoHooksStudioState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultsInterpretStudioState {
     pub severity_flagged_only: bool,
+    pub why_default_open: bool,
     pub methods_format: String,
     pub methods_scope: String,
     pub methods_synced_app_format: Option<String>,
@@ -312,6 +316,7 @@ impl Default for ResultsInterpretStudioState {
     fn default() -> Self {
         Self {
             severity_flagged_only: false,
+            why_default_open: false,
             methods_format: String::from("markdown"),
             methods_scope: String::from("methods"),
             methods_synced_app_format: None,
@@ -335,6 +340,7 @@ pub struct DrillBackStudioState {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PageLayoutStudioState {
     pub margin_mm: u16,
+    pub margin_mm_by_sheet: std::collections::BTreeMap<SheetId, u16>,
     pub dpi: u16,
     pub snap_enabled: bool,
     pub section_page_open: bool,
@@ -349,6 +355,7 @@ impl Default for PageLayoutStudioState {
     fn default() -> Self {
         Self {
             margin_mm: 8,
+            margin_mm_by_sheet: std::collections::BTreeMap::new(),
             dpi: 300,
             snap_enabled: true,
             section_page_open: true,
@@ -542,8 +549,16 @@ pub(super) fn overlay_pending_heatmap_labels(gs_id: &SheetId, hm: HeatmapLabelSp
 }
 
 /// Overlay any matching pending volcano threshold or display edit onto [`VolcanoSpec`].
+///
+/// `drawn` is the fold-change cutoff pair the figure shows. A spec may leave one or both sides
+/// implicit, so stepping one side stores the other as drawn.
 #[must_use]
-pub(super) fn overlay_pending_volcano(gs_id: &SheetId, vol: &VolcanoSpec, pending: Option<&PendingStudioEdit>) -> VolcanoSpec {
+pub(super) fn overlay_pending_volcano(
+    gs_id: &SheetId,
+    vol: &VolcanoSpec,
+    drawn: Option<(f64, f64)>,
+    pending: Option<&PendingStudioEdit>,
+) -> VolcanoSpec {
     let mut out = vol.clone();
     if let Some(p) = pending
         && let PendingStudioEditOp::GraphSpec { sheet_id, field, value, .. } = &p.op
@@ -553,14 +568,18 @@ pub(super) fn overlay_pending_volcano(gs_id: &SheetId, vol: &VolcanoSpec, pendin
             "volcano_p_threshold" => {
                 out.p_threshold = Some(value.clamp_or_lo(1e-6, 0.999));
             }
+            "volcano_fc_lower" => {
+                let lo = value.clamp_or_lo(-20.0, 0.0);
+                out.fc_lower = Some(lo);
+                if out.fc_upper.is_none() {
+                    out.fc_upper = Some(drawn.map_or(1.0, |(_, upper)| upper));
+                }
+            }
             "volcano_fc_cutoff" => {
-                let mag = value.clamp_or_lo(0.0, 20.0);
-                if mag <= 1e-9 {
-                    out.fc_lower = None;
-                    out.fc_upper = None;
-                } else {
-                    out.fc_lower = Some(-mag);
-                    out.fc_upper = Some(mag);
+                let hi = value.clamp_or_lo(0.0, 20.0);
+                out.fc_upper = Some(hi);
+                if out.fc_lower.is_none() {
+                    out.fc_lower = Some(if hi <= 1e-9 { 0.0 } else { drawn.map_or(-1.0, |(lower, _)| lower) });
                 }
             }
             "volcano_top_n" => {
@@ -582,36 +601,49 @@ fn build_pending_op_command(doc: &ProjectDocument, op: &PendingStudioEditOp) -> 
     match op {
         PendingStudioEditOp::GraphSeries { sheet_id, series_index, apply_all, field, value, .. } => {
             let gs = doc.graph_sheet(sheet_id)?;
-            if *field == "error_bar_stroke_pt" {
-                let eb_patch = json!({ "stroke_width_pt": value });
+            if matches!(*field, "error_bar_stroke_pt" | "symbol_size_pt" | "line_width_pt") {
+                let (key, patch, has_feature): (&str, Value, fn(&curvebook_doc::SeriesSpec) -> bool) = match *field {
+                    "error_bar_stroke_pt" => ("y_error_bars", json!({ "stroke_width_pt": value }), |s| s.y_error_bars.is_some()),
+                    "symbol_size_pt" => ("marker", json!({ "size_pt": value }), |s| {
+                        matches!(
+                            s.gdo,
+                            curvebook_doc::GraphicalDataObject::ScatterAndLine { marker: Some(_), .. }
+                                | curvebook_doc::GraphicalDataObject::BeforeAfterLines { marker: Some(_), .. }
+                                | curvebook_doc::GraphicalDataObject::AlignedDotPlot { .. }
+                        )
+                    }),
+                    _ => ("connecting_line", json!({ "stroke_width_pt": value }), |s| {
+                        matches!(
+                            s.gdo,
+                            curvebook_doc::GraphicalDataObject::ScatterAndLine { line: Some(_), .. }
+                                | curvebook_doc::GraphicalDataObject::BeforeAfterLines { .. }
+                                | curvebook_doc::GraphicalDataObject::KaplanMeierStep { .. }
+                        )
+                    }),
+                };
                 if *apply_all {
-                    let all_enabled = gs.spec.series.iter().all(|s| s.y_error_bars.is_some());
-                    if all_enabled {
-                        return Some(("graph.setSeries", json!({ "sheet_id": gs.id.as_str(), "all_series": true, "y_error_bars": eb_patch })));
+                    if gs.spec.series.iter().all(has_feature) {
+                        return Some(("graph.setSeries", json!({ "sheet_id": gs.id.as_str(), "all_series": true, key: patch })));
                     }
                     let patches: Vec<Value> = gs
                         .spec
                         .series
                         .iter()
                         .enumerate()
-                        .filter(|(_, s)| s.y_error_bars.is_some())
-                        .map(|(idx, _)| json!({ "series_index": idx, "y_error_bars": eb_patch }))
+                        .filter(|(_, s)| has_feature(s))
+                        .map(|(idx, _)| json!({ "series_index": idx, key: patch }))
                         .collect();
-                    if patches.is_empty() {
-                        return None;
-                    }
-                    return Some(("graph.setSeries", json!({ "sheet_id": gs.id.as_str(), "series": patches })));
+                    return (!patches.is_empty()).then(|| ("graph.setSeries", json!({ "sheet_id": gs.id.as_str(), "series": patches })));
                 }
-                return Some(("graph.setSeries", json!({ "sheet_id": gs.id.as_str(), "series_index": series_index, "y_error_bars": eb_patch })));
+                return gs
+                    .spec
+                    .series
+                    .get(*series_index)
+                    .filter(|s| has_feature(s))
+                    .map(|_| ("graph.setSeries", json!({ "sheet_id": gs.id.as_str(), "series_index": series_index, key: patch })));
             }
             let mut fields = Map::new();
             match *field {
-                "symbol_size_pt" => {
-                    fields.insert(String::from("marker"), json!({ "size_pt": value }));
-                }
-                "line_width_pt" => {
-                    fields.insert(String::from("connecting_line"), json!({ "stroke_width_pt": value }));
-                }
                 "bar_width_pt" => {
                     fields.insert(String::from("bar_width_pt"), json!(value));
                 }
@@ -675,8 +707,9 @@ fn build_pending_op_command(doc: &ProjectDocument, op: &PendingStudioEditOp) -> 
                     }
                     Some(("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "multivariate": next })))
                 }
-                "volcano_p_threshold" | "volcano_fc_cutoff" | "volcano_top_n" | "volcano_ns_alpha" => {
-                    let next = overlay_pending_volcano(&gs.id, &gs.spec.volcano, Some(&dummy_pending_edit(op)));
+                "volcano_p_threshold" | "volcano_fc_lower" | "volcano_fc_cutoff" | "volcano_top_n" | "volcano_ns_alpha" => {
+                    let drawn = curvebook_chart::resolve_volcano_fc_cutoffs(gs, doc);
+                    let next = overlay_pending_volcano(&gs.id, &gs.spec.volcano, drawn, Some(&dummy_pending_edit(op)));
                     (next != gs.spec.volcano).then(|| ("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "volcano": next })))
                 }
                 "figure_tick_pt" | "figure_axis_title_pt" => graph_inspector::build_figure_style_spec_intent(gs, field, *value),
@@ -685,15 +718,12 @@ fn build_pending_op_command(doc: &ProjectDocument, op: &PendingStudioEditOp) -> 
         }
         PendingStudioEditOp::LayoutMargin { sheet_id, margin_mm, .. } => {
             let ls = doc.layout_sheet(sheet_id)?;
+            let (rows_u8, cols_u8) = ls.spec.grid_template?;
             if ls.spec.items.is_empty() {
                 return None;
             }
-            let (rows_u8, cols_u8) = ls.spec.grid_template.unwrap_or((2, 2));
-            let next_items = arrange_layout_grid_items(&ls.spec, rows_u8, cols_u8, *margin_mm);
-            if next_items == ls.spec.items {
-                return None;
-            }
-            Some(("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": next_items } })))
+            let next_items = page_layout::arrange_layout_grid_items_with_doc(Some(doc), &ls.spec, rows_u8, cols_u8, *margin_mm);
+            (next_items != ls.spec.items).then(|| ("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": next_items } })))
         }
     }
 }
@@ -731,12 +761,15 @@ fn apply_pending_op_to_staged_doc(doc: &mut ProjectDocument, op: &PendingStudioE
             }
         }
         PendingStudioEditOp::LayoutMargin { sheet_id, margin_mm, .. } => {
-            let Some(ls) = doc.layout_sheet_mut(sheet_id) else {
-                return;
-            };
-            if !ls.spec.items.is_empty() {
-                let (rows_u8, cols_u8) = ls.spec.grid_template.unwrap_or((2, 2));
-                ls.spec.items = arrange_layout_grid_items(&ls.spec, rows_u8, cols_u8, *margin_mm);
+            let updated = doc.layout_sheet(sheet_id).and_then(|ls| {
+                let (rows_u8, cols_u8) = ls.spec.grid_template?;
+                (!ls.spec.items.is_empty())
+                    .then(|| page_layout::arrange_layout_grid_items_with_doc(Some(doc), &ls.spec, rows_u8, cols_u8, *margin_mm))
+            });
+            if let Some(items) = updated
+                && let Some(ls) = doc.layout_sheet_mut(sheet_id)
+            {
+                ls.spec.items = items;
             }
         }
     }
@@ -830,27 +863,28 @@ impl TrailingStudioEguiState {
             .fold(hm, |acc, p| overlay_pending_heatmap_labels(gs_id, acc, Some(p)))
     }
 
-    /// Overlay all queued and active pending volcano edits onto `vol` in FIFO order.
+    /// Overlay all queued and active pending volcano edits onto the volcano spec of `gs` in FIFO order.
     #[must_use]
-    pub(super) fn overlay_volcano(&self, gs_id: &SheetId, vol: &VolcanoSpec) -> VolcanoSpec {
+    pub(super) fn overlay_volcano(&self, doc: &ProjectDocument, gs: &curvebook_doc::GraphSheet) -> VolcanoSpec {
+        let drawn = curvebook_chart::resolve_volcano_fc_cutoffs(gs, doc);
         self.buffered
             .queued_pending_edits
             .iter()
             .chain(self.buffered.pending_edit.iter())
-            .fold(vol.clone(), |acc, p| overlay_pending_volcano(gs_id, &acc, Some(p)))
+            .fold(gs.spec.volcano.clone(), |acc, p| overlay_pending_volcano(&gs.id, &acc, drawn, Some(p)))
     }
 
     /// Overlay any queued or active pending layout margin edits onto `ls` items.
     #[must_use]
-    pub(super) fn overlay_layout_items(&self, ls: &LayoutSheet) -> Vec<LayoutItem> {
+    pub(super) fn overlay_layout_items(&self, doc: &ProjectDocument, ls: &LayoutSheet) -> Vec<LayoutItem> {
         let mut items = ls.spec.items.clone();
         for p in self.buffered.queued_pending_edits.iter().chain(self.buffered.pending_edit.iter()) {
             if let PendingStudioEditOp::LayoutMargin { sheet_id, margin_mm, .. } = &p.op
                 && sheet_id == &ls.id
                 && !items.is_empty()
+                && let Some((rows_u8, cols_u8)) = ls.spec.grid_template
             {
-                let (rows_u8, cols_u8) = ls.spec.grid_template.unwrap_or((2, 2));
-                items = arrange_layout_grid_items(&ls.spec, rows_u8, cols_u8, *margin_mm);
+                items = page_layout::arrange_layout_grid_items_with_doc(Some(doc), &ls.spec, rows_u8, cols_u8, *margin_mm);
             }
         }
         items
@@ -1033,7 +1067,7 @@ impl TrailingStudioEguiState {
         });
         self.buffered.staged_this_frame = true;
         ui.ctx().request_repaint();
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(BUFFERED_EDIT_COMMIT_PAUSE_SECS));
+        ui.ctx().request_repaint_after(std::time::Duration::try_from_secs_f64(BUFFERED_EDIT_COMMIT_PAUSE_SECS).unwrap_or(std::time::Duration::ZERO));
     }
 
     /// Clear `pending_edit` if it belongs to `control_id` (used on Escape cancel).
@@ -1149,17 +1183,15 @@ pub fn render_trailing_studio(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> TrailingStudioFrameReport {
-    let mut local_cache = crate::egui_shell::ExcludedCellCountCache::default();
-    render_trailing_studio_with_cache(ui, app, state, &mut local_cache, ctx_in, meta, intents)
+    StudioCaches::with_fresh(|c| render_trailing_studio_with_cache(ui, app, state, c, ctx_in, meta, intents))
 }
 
-/// Render the `280 pt -> 36 pt` 7-context Trailing Studio Dock using the shared per-sheet
-/// [`crate::egui_shell::ExcludedCellCountCache`] owned by [`crate::egui_shell::EguiShellViewState`].
+/// Render the `280 pt -> 36 pt` 7-context Trailing Studio Dock using shared per-sheet caches.
 pub(crate) fn render_trailing_studio_with_cache(
     ui: &mut egui::Ui,
     app: &UiApp,
     state: &mut TrailingStudioEguiState,
-    excluded_cache: &mut crate::egui_shell::ExcludedCellCountCache,
+    caches: &mut StudioCaches<'_>,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -1256,7 +1288,7 @@ pub(crate) fn render_trailing_studio_with_cache(
         intents.push_engine(cmd_id, params);
     }
     if let Some(remaining) = min_remaining {
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+        ui.ctx().request_repaint_after(std::time::Duration::try_from_secs_f64(remaining).unwrap_or(std::time::Duration::ZERO));
     }
 
     let mut report = TrailingStudioFrameReport {
@@ -1267,7 +1299,7 @@ pub(crate) fn render_trailing_studio_with_cache(
         referenced_by_count: 0,
     };
 
-    if ctx_in.enabled && !ui.ctx().egui_wants_keyboard_input() && !crate::egui_shell::inspect_bridge::is_inline_canvas_text_editing(&app.egui_views) {
+    if ctx_in.enabled && !ui_kit::is_text_edit_focused(ui.ctx()) && !inspect_bridge::is_inline_canvas_text_editing(&app.egui_views) {
         let on_result_sheet = crate::interaction::resolve_result_sheet_for_shortcut(app, true).is_some();
         if crate::egui_shell::inspect_bridge::consume_matching_shortcut(ui.ctx(), app, on_result_sheet, |cmd| cmd == "ui.inspector.toggle").is_some()
         {
@@ -1282,9 +1314,7 @@ pub(crate) fn render_trailing_studio_with_cache(
     let w = ctx_in.layout.trailing_dock_w_pt;
     let dock_frame = egui::Frame::NONE
         .fill(ctx_in.tokens.surface_backdrop)
-        .stroke(if ctx_in.focused {
-            Stroke::new(ctx_in.tokens.metrics.stroke_thin_pt, ctx_in.tokens.focus_ring)
-        } else if matches!(ctx_in.tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+        .stroke(if matches!(ctx_in.tokens.mode, crate::theme::UiThemeMode::HighContrast) {
             Stroke::new(ctx_in.tokens.metrics.stroke_thin_pt, ctx_in.tokens.divider)
         } else {
             Stroke::NONE
@@ -1402,7 +1432,7 @@ pub(crate) fn render_trailing_studio_with_cache(
                         command_id: Some("ui.inspector.toggle"),
                         value: Some(json!({ "selected": false })),
                         enabled: ctx_in.enabled,
-                        disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+                        disabled_reason: effective_disabled_reason(ctx_in.enabled, None, locale),
                         z_layer: ZLayer::Workspace,
                         ellipsized: false,
                         full_label: None,
@@ -1482,26 +1512,17 @@ pub(crate) fn render_trailing_studio_with_cache(
 
             // Reserve dedicated right gutter inside ScrollArea so `Role::ScrollBar` NEVER overlaps any widget
             // and toggling collapsible sections (`Advanced`) never shifts Inspector or content width horizontally (`V4.12`).
-            crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, ctx_in.tokens);
-            {
-                let style = ui.style_mut();
-                style.spacing.scroll.bar_width = 5.0;
-                style.spacing.scroll.bar_inner_margin = 2.0;
-                style.spacing.scroll.bar_outer_margin = 2.0;
-                style.spacing.scroll.foreground_color = false;
-                style.visuals.widgets.inactive.bg_fill = ctx_in.tokens.border;
-                style.visuals.widgets.hovered.bg_fill = ctx_in.tokens.text_muted;
-                style.visuals.widgets.active.bg_fill = ctx_in.tokens.text_primary;
-            }
             let body_margin = egui::Margin::symmetric(ctx_in.tokens.metrics.space_md as i8, ctx_in.tokens.metrics.space_xs as i8);
             egui::Frame::NONE.inner_margin(body_margin).show(ui, |ui| {
+                let saved_scroll = crate::egui_shell::ui_kit::apply_muted_scroll_visuals(ui, ctx_in.tokens);
                 let scroll_reserve = SCROLL_BAR_RESERVE_PT.max(ui.spacing().scroll.allocated_width() + STUDIO_INNER_PAD);
                 let content_max_w = (ui.available_width() - scroll_reserve).max(120.0);
-                egui::ScrollArea::vertical()
+                let studio_scroll = egui::ScrollArea::vertical()
                     .id_salt("egui_shell.trailing_studio.scroll")
                     .auto_shrink([false, false])
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                     .show(ui, |ui| {
+                        saved_scroll.restore(ui);
                         egui::Frame::NONE.inner_margin(egui::Margin { right: STUDIO_INNER_PAD as i8, ..Default::default() }).show(ui, |ui| {
                             let capped_w = ui.available_width().min(content_max_w).max(120.0);
                             ui.set_max_width(capped_w);
@@ -1511,14 +1532,14 @@ pub(crate) fn render_trailing_studio_with_cache(
                                     if let Some(ds) = active_id.and_then(|id| doc.data_sheet(id))
                                         && let TableArchetype::MultipleVariables(mv) = &ds.archetype
                                     {
-                                        render_mv_formula_studio(ui, ds, mv, state, ctx_in, meta, intents);
+                                        let mut rcx = ShellRenderCtx::new(app, ctx_in.tokens, meta, intents, ZLayer::Workspace);
+                                        render_mv_formula_studio(ui, &mut rcx, ds, mv, state, caches, ctx_in);
                                         report.operand_highlight_count = state.mv.operand_highlights.len();
                                     }
                                 }
                                 StudioContextSurface::TableSelection => {
-                                    let ds = active_id.and_then(|id| doc.data_sheet(id));
-                                    let mut tbl_rcx = crate::egui_shell::ShellRenderCtx::new(app, ctx_in.tokens, meta, intents, ZLayer::Workspace);
-                                    render_table_selection_studio(ui, &mut tbl_rcx, ds, state, excluded_cache, ctx_in);
+                                    let mut rcx = ShellRenderCtx::new(app, ctx_in.tokens, meta, intents, ZLayer::Workspace);
+                                    render_table_selection_studio(ui, &mut rcx, active_id.and_then(|id| doc.data_sheet(id)), state, caches, ctx_in);
                                 }
                                 StudioContextSurface::MetadataHooks => {
                                     if let Some(info) = active_id.and_then(|id| doc.info_sheet(id)) {
@@ -1548,6 +1569,14 @@ pub(crate) fn render_trailing_studio_with_cache(
                             }
                         });
                     });
+                saved_scroll.restore(ui);
+                crate::egui_shell::ui_kit::paint_scroll_overflow_cue(
+                    ui,
+                    ctx_in.tokens,
+                    studio_scroll.inner_rect,
+                    studio_scroll.content_size,
+                    studio_scroll.state.clamped_offset(),
+                );
             });
         })
         .response
@@ -1626,123 +1655,10 @@ fn render_trailing_dock_splitter(ui: &mut egui::Ui, ctx_in: TrailingStudioContex
             crate::egui_shell::FrameInspectEntryInput::new("inspector.dock_splitter", "splitter", splitter_label)
                 .value(Some(json!({ "width_pt": ctx_in.layout.trailing_dock_w_pt })))
                 .enabled(enabled)
-                .disabled_reason((!enabled).then_some(tr(ctx_in.tokens.locale, "studio.disabled.modal_dialog_active"))),
+                .disabled_reason(effective_disabled_reason(enabled, None, ctx_in.tokens.locale)),
         );
     });
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::egui_shell::layout::ShellLayoutInput;
-    use curvebook_doc::{DataSheet, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, XyTable};
-    use egui::{Pos2, Rect, Vec2};
-
-    #[test]
-    fn r20_21_inspector_tooltips_structured_with_shortcut_pill_and_no_echo() {
-        let mut doc = ProjectDocument::new("Studio").expect("doc");
-        let ds =
-            DataSheet::new(SheetId::new("ds-1"), "Table 1", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 4).expect("xy"))).expect("ds");
-        doc.data_sheets.push(ds);
-        doc.active_sheet_id = Some(SheetId::new("ds-1"));
-        let app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
-        let tokens = Tokens::default();
-        let ctx = egui::Context::default();
-        ctx.all_styles_mut(|s| tokens.configure_style(s));
-        crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
-
-        let mut state = TrailingStudioEguiState::default();
-
-        fn collect_shape_texts(shapes: &[egui::epaint::ClippedShape], out: &mut Vec<String>) {
-            for cs in shapes {
-                collect_rec(&cs.shape, out);
-            }
-        }
-        fn collect_rec(s: &egui::epaint::Shape, out: &mut Vec<String>) {
-            match s {
-                egui::epaint::Shape::Text(t) => out.push(t.galley.text().to_owned()),
-                egui::epaint::Shape::Vec(v) => {
-                    for c in v {
-                        collect_rec(c, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        let mut run_pass = |events: Vec<egui::Event>, time: f64| -> (Vec<String>, Rect, Rect) {
-            let mut c_rect = Rect::NOTHING;
-            let mut d_rect = Rect::NOTHING;
-            let mut out = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    let mut meta = FrameInspectMeta::new();
-                    let mut intents = PendingUiIntents::new();
-                    meta.begin_pass(ui.ctx());
-                    let layout = tokens.metrics.solve_shell_layout(ShellLayoutInput {
-                        viewport_w_pt: 1280.0,
-                        viewport_h_pt: 720.0,
-                        empty_workspace: false,
-                        navigator_open: true,
-                        inspector_open: true,
-                        family_open: true,
-                        leading_user_collapsed: false,
-                        trailing_user_collapsed: false,
-                        leading_width_override_pt: None,
-                        trailing_width_override_pt: None,
-                        host_draws_menu_bar: false,
-                        is_rtl: false,
-                    });
-                    let _ = render_trailing_studio(
-                        ui,
-                        &app,
-                        &mut state,
-                        TrailingStudioContext {
-                            tokens: &tokens,
-                            layout,
-                            enabled: true,
-                            focused: false,
-                            selected_panel_index: None,
-                            selected_graph_annotation: None,
-                        },
-                        &mut meta,
-                        &mut intents,
-                    );
-                    if let Some(c) = meta.find_by_widget_id("inspector.collapse_rail") {
-                        c_rect = c.clipped_rect;
-                    }
-                    if let Some(d) = meta.find_by_widget_id("inspector.table.decimals.auto") {
-                        d_rect = d.clipped_rect;
-                    }
-                },
-            );
-            out.textures_delta.clear();
-            let mut texts = Vec::new();
-            collect_shape_texts(&out.shapes, &mut texts);
-            (texts, c_rect, d_rect)
-        };
-
-        let (_, collapse_rect, auto_dec_rect) = run_pass(Vec::new(), 0.0);
-        let _ = run_pass(vec![egui::Event::PointerMoved(collapse_rect.center())], 1.0);
-        let _ = run_pass(Vec::new(), 1.50);
-        let (col_tips, _, _) = run_pass(Vec::new(), 1.55);
-        assert!(col_tips.iter().any(|t| t == "Collapse Studio"), "missing Collapse Studio title: {col_tips:?}");
-        assert!(
-            col_tips.iter().any(|t| t.contains('I') && !t.contains('(')),
-            "Inspector shortcut should render in structured keycap pill rather than inline parens: {col_tips:?}"
-        );
-
-        let _ = run_pass(vec![egui::Event::PointerMoved(auto_dec_rect.center())], 2.0);
-        let _ = run_pass(Vec::new(), 2.50);
-        let (dec_tips, _, _) = run_pass(Vec::new(), 2.55);
-        assert!(
-            dec_tips.iter().any(|t| t.to_ascii_lowercase().contains("decimal places based on the value")),
-            "missing Display Decimals tooltip: {dec_tips:?}"
-        );
-    }
-}
+mod tests;

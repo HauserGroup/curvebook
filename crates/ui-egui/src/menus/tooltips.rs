@@ -1,5 +1,7 @@
 //! Menu and toolbar tooltips resolved from engine [`CommandSpec`](curvebook_engine::cmd::CommandSpec) and front-end [`UiCommandSpec`](crate::menus::ui_commands::UiCommandSpec).
 
+use std::borrow::Cow;
+
 use curvebook_engine::cmd;
 
 use crate::UiApp;
@@ -11,7 +13,7 @@ use crate::menus::ui_commands::{ActionRank, UI_COMMANDS};
 pub struct CommandTooltip {
     pub command_id: &'static str,
     pub label: &'static str,
-    pub localized_label: &'static str,
+    pub localized_label: Cow<'static, str>,
     pub shortcut: String,
     pub summary: &'static str,
     pub beginner: &'static str,
@@ -28,7 +30,7 @@ impl CommandTooltip {
     pub fn format_tooltip(&self) -> String {
         let disp_shortcut = super::shortcuts::format_shortcut_for_platform(&self.shortcut);
         let mut header =
-            if disp_shortcut.is_empty() { String::from(self.localized_label) } else { format!("{} ({disp_shortcut})", self.localized_label) };
+            if disp_shortcut.is_empty() { self.localized_label.clone().into_owned() } else { format!("{} ({disp_shortcut})", self.localized_label) };
         if !self.enabled {
             header.push_str(" [unavailable]");
         }
@@ -38,7 +40,7 @@ impl CommandTooltip {
     /// Format compact single-line status/banner tooltip surfacing `summary` and `beginner`.
     #[must_use]
     pub fn format_inline_tooltip(&self) -> String {
-        let mut prefix = String::from(self.localized_label);
+        let mut prefix = self.localized_label.clone().into_owned();
         if !self.enabled {
             prefix.push_str(" [unavailable]");
         }
@@ -57,7 +59,7 @@ pub struct ToolbarButtonSpec {
 
 /// Primary desktop toolbar actions exposing rich `summary` + `beginner` tooltips.
 pub const TOOLBAR_BUTTONS: &[ToolbarButtonSpec] = &[
-    ToolbarButtonSpec { id: "toolbar.new", label_key: "menu.file.new_project", command_id: "project.new", rank: ActionRank::Secondary },
+    ToolbarButtonSpec { id: "toolbar.new", label_key: "menu.file.new_project", command_id: "file.new", rank: ActionRank::Secondary },
     ToolbarButtonSpec { id: "toolbar.open", label_key: "menu.file.open", command_id: "project.open", rank: ActionRank::Secondary },
     ToolbarButtonSpec { id: "toolbar.save", label_key: "menu.file.save", command_id: "project.save", rank: ActionRank::Secondary },
     ToolbarButtonSpec { id: "toolbar.undo", label_key: "menu.edit.undo", command_id: "edit.undo", rank: ActionRank::Overflow },
@@ -143,16 +145,26 @@ pub(crate) fn can_add_floating_note(doc: &curvebook_doc::ProjectDocument) -> boo
 
 pub(crate) fn engine_command_ui_enabled(doc: &curvebook_doc::ProjectDocument, command_id: &str) -> bool {
     match command_id {
-        "table.paste" | "table.pasteTranspose" => doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen),
-        "sheet.freeze" => doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen),
-        "sheet.unfreeze" => doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| ds.frozen),
+        "table.paste"
+        | "table.pasteTranspose"
+        | "table.setCell"
+        | "table.setCells"
+        | "table.setXCells"
+        | "table.clearCells"
+        | "table.excludeCells"
+        | "table.excludeCellsWithReason"
+        | "table.duplicateColumn" => doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen),
+        "sheet.freeze" => doc
+            .active_sheet_id
+            .as_ref()
+            .is_some_and(|id| doc.data_sheet(id).is_some_and(|ds| !ds.frozen) || doc.result_sheet(id).is_some_and(|rs| !rs.frozen)),
+        "sheet.unfreeze" => doc.active_sheet_id.as_ref().is_some_and(|id| doc.is_sheet_frozen(id)),
+        "sheet.setColorTag" => doc.active_sheet_id.as_ref().is_some_and(|id| doc.sheet_section(id).is_some()),
         "table.sortRows" => {
             doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| sort_rows_disabled_reason_for_sheet(ds).is_none())
         }
         "sheet.addFloatingNote" => can_add_floating_note(doc),
-        "sheet.delete" => {
-            doc.active_sheet_id.as_ref().is_some_and(|id| doc.sheet_section(id).is_some() && !doc.data_sheet(id).is_some_and(|ds| ds.frozen))
-        }
+        "sheet.delete" => doc.active_sheet_id.as_ref().is_some_and(|id| doc.sheet_section(id).is_some() && !doc.is_sheet_frozen(id)),
         _ => true,
     }
 }
@@ -162,7 +174,7 @@ pub(crate) fn engine_command_ui_enabled(doc: &curvebook_doc::ProjectDocument, co
 pub fn command_tooltip(app: &UiApp, command_id: &str) -> Option<CommandTooltip> {
     if let Some(spec) = cmd::registry().get(command_id) {
         let shortcut = app.shortcuts.active_combo(spec.id).unwrap_or(spec.shortcut).to_owned();
-        let has_pending_edit = app.egui_views.trailing_studio.has_effective_pending_edit(app.document());
+        let has_pending_edit = app.egui_views.has_pending_edit(app.document());
         let enabled = match spec.id {
             "edit.undo" => (app.session().undo_depth() > 0 || has_pending_edit) && engine_command_ui_enabled(app.document(), spec.id),
             "edit.redo" => !has_pending_edit && app.session().redo_depth() > 0 && engine_command_ui_enabled(app.document(), spec.id),
@@ -171,7 +183,7 @@ pub fn command_tooltip(app: &UiApp, command_id: &str) -> Option<CommandTooltip> 
         return Some(CommandTooltip {
             command_id: spec.id,
             label: spec.label,
-            localized_label: i18n::command_label(&app.locale, spec.id, spec.label),
+            localized_label: Cow::Borrowed(i18n::command_label(&app.locale, spec.id, spec.label)),
             shortcut,
             summary: spec.summary,
             beginner: spec.beginner,
@@ -188,7 +200,7 @@ pub fn command_tooltip(app: &UiApp, command_id: &str) -> Option<CommandTooltip> 
         CommandTooltip {
             command_id: spec.id,
             label: spec.label,
-            localized_label: i18n::command_label(&app.locale, spec.id, spec.label),
+            localized_label: Cow::Borrowed(i18n::command_label(&app.locale, spec.id, spec.label)),
             shortcut,
             summary: spec.summary,
             beginner: spec.beginner,
@@ -207,6 +219,12 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "app.cite" => ("menu.help", "Help/Cite CurveBook"),
         "app.manual" => ("menu.help", "Help/User Manual"),
         "app.feedback" => ("menu.help", "Help/Send Feedback"),
+        "app.preferences" => ("menu.edit", "Edit/Settings"),
+        "app.quit" => ("menu.file", "File/Quit"),
+        "file.open" => ("menu.file", "File/Open"),
+        "file.save_as" => ("menu.file", "File/Save As"),
+        "file.open_unpacked_dir" => ("menu.file", "File/Open Unpacked Folder"),
+        "help.copy_troubleshooting_info" => ("menu.help", "Help/Copy Troubleshooting Info"),
         "ui.navigator.toggle" => ("menu.view", "View/Project Navigator"),
         "ui.inspector.toggle" => ("menu.view", "View/Inspector"),
         "ui.inspector.open" => ("menu.change", "Change/Format Graph"),
@@ -220,6 +238,7 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.zoom.in" => ("menu.view", "View/Zoom/Zoom In"),
         "ui.zoom.out" => ("menu.view", "View/Zoom/Zoom Out"),
         "ui.zoom.fitSheet" => ("menu.view", "View/Zoom/Zoom to Fit"),
+        "view.zoomActualSize" => ("menu.view", "View/Zoom/Actual Print Size"),
         "ui.gallery.toggle" => ("menu.view", "View/Gallery"),
         "ui.rulers.toggle" => ("menu.view", "View/Canvas Rulers"),
         "ui.pane.cycle" => ("menu.window", "Window/Cycle Pane"),
@@ -245,6 +264,8 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.graph.bubblePlot.open" => ("menu.change", "Change/Bubble Plot Channels"),
         "ui.graph.pairwise.open" => ("menu.insert", "Insert/Pairwise Comparisons"),
         "ui.applyStyleFrom.open" => ("menu.change", "Change/Apply Style From"),
+        "edit.copyGraphStyle" => ("menu.edit", "Edit/Copy Graph Style"),
+        "edit.pasteGraphStyle" => ("menu.edit", "Edit/Paste Graph Style"),
         "ui.graph.updateFigureStyle" => ("menu.change", "Change/Update to Current Figure Style"),
         "ui.layout.composer.open" => ("menu.arrange", "Arrange/Page Layout Composer"),
         "ui.changeGraphType.open" => ("menu.change", "Change/Change Graph Type"),
@@ -280,12 +301,17 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.gridOverlay.toggle" => ("menu.view", "View/Canvas Grid"),
         "ui.graph.create.open" => ("menu.insert", "Insert/New Graph"),
         "ui.layout.equalizeScaling.open" => ("menu.arrange", "Arrange/Equalize Scaling"),
+        "ui.layout.distribute" => ("menu.arrange", "Arrange/Equalize Gaps"),
         "ui.embeddedTable.format.open" => ("menu.change", "Change/Format Embedded Table"),
         "ui.image.format.open" => ("menu.change", "Change/Format Image"),
         "ui.clipboard.copyForSlides" => ("menu.edit", "Edit/Copy for Slides & Documents"),
         "ui.table.clear" => ("menu.edit", "Edit/Clear"),
+        "ui.links.refreshExternal" => ("menu.edit", "Edit/Linked Data/Refresh External Links"),
+        "ui.links.authorizeExternal" => ("menu.edit", "Edit/Linked Data/Authorize External Links"),
+        "ui.links.relinkExternal" => ("menu.edit", "Edit/Linked Data/Relink External Source"),
+        "ui.links.unlinkRegion" => ("menu.edit", "Edit/Linked Data/Unlink Region"),
         "ui.sheet.rename.open" => ("menu.edit", "Edit/Rename Sheet"),
-        "ui.sheet.reorder.open" => ("menu.edit", "Edit/Reorder Sheets"),
+        "ui.sheet.reorder.open" => ("menu.family", "Family/Reorder Sheets"),
         "ui.table.insertColumnOrRows.open" => ("menu.insert", "Insert/Insert Column or Rows"),
         "ui.graph.linkConstant.open" => ("menu.insert", "Insert/Insert Object/Link Constant"),
         "ui.graph.compactLetterDisplay" => ("menu.insert", "Insert/Compact Letter Display"),
@@ -338,7 +364,9 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
         | "ui.graph.bubblePlot.open"
         | "ui.graph.pairwise.open"
         | "ui.applyStyleFrom.open"
-        | "ui.graph.updateFigureStyle" => !doc.graph_sheets.is_empty(),
+        | "edit.copyGraphStyle"
+        | "edit.pasteGraphStyle" => !doc.graph_sheets.is_empty(),
+        "ui.graph.updateFigureStyle" => !doc.graph_sheets.is_empty() || !doc.layout_sheets.is_empty(),
         "ui.applyPipeline.open" => !doc.data_sheets.is_empty(),
         "ui.graph.goToSourceData" => !doc.graph_sheets.is_empty() && (!doc.data_sheets.is_empty() || !doc.result_sheets.is_empty()),
         "ui.graph.compactLetterDisplay" => doc.graph_sheets.iter().any(|g| {
@@ -352,22 +380,29 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
         "ui.family.goToDownstream" => {
             doc.active_sheet_id.as_ref().is_some_and(|id| !crate::control_io::ui_commands::collect_downstream_sheets_in_nav_order(doc, id).is_empty())
         }
-        "ui.editParams.open"
-        | "ui.result.copyMethodsReport"
-        | "ui.result.applyRemediation"
-        | "ui.result.inspectDiagnostics"
-        | "ui.export.resultsCsv.open" => !doc.result_sheets.is_empty(),
+        "ui.editParams.open" => {
+            let target_rs = doc.active_sheet_id.as_ref().and_then(|id| doc.result_sheet(id)).or_else(|| doc.result_sheets.first());
+            target_rs.is_some_and(|rs| !rs.frozen && !rs.is_imported())
+        }
+        "ui.result.copyMethodsReport" | "ui.result.applyRemediation" | "ui.result.inspectDiagnostics" | "ui.export.resultsCsv.open" => {
+            !doc.result_sheets.is_empty()
+        }
         "ui.result.appendClusterColumn" => doc
             .result_sheets
             .iter()
             .any(|rs| matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::Multivariate(curvebook_doc::MultivariateSpec::Clustering { .. }))),
+        "ui.links.refreshExternal" | "ui.links.authorizeExternal" | "ui.links.relinkExternal" => {
+            doc.data_sheets.iter().any(|ds| ds.linked_regions.iter().any(|r| r.spec.source.is_external()))
+        }
+        "ui.links.unlinkRegion" => {
+            doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen && !ds.linked_regions.is_empty())
+        }
         "ui.table.openFormulaBar" => doc.data_sheets.iter().any(|ds| matches!(ds.archetype, curvebook_doc::TableArchetype::MultipleVariables(_))),
         "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" => {
             doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| sort_rows_disabled_reason_for_sheet(ds).is_none())
         }
         "ui.table.convertArchetype.open"
         | "ui.table.randomSampleRows"
-        | "ui.grid.excludeWithReason"
         | "ui.graph.create.open"
         | "ui.brush.point"
         | "ui.view.rowTitles.toggle"
@@ -375,12 +410,12 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
         | "ui.export.allTablesCsv.open"
         | "ui.export.allTablesCsv" => !doc.data_sheets.is_empty(),
         "ui.sheet.find" => !doc.data_sheets.is_empty() || !doc.result_sheets.is_empty(),
-        "ui.zoom.in" | "ui.zoom.out" | "ui.zoom.fitSheet" => doc.total_sheet_count() > 0,
-        "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" => !doc.layout_sheets.is_empty(),
+        "ui.zoom.in" | "ui.zoom.out" | "ui.zoom.fitSheet" | "view.zoomActualSize" => doc.total_sheet_count() > 0,
+        "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" | "ui.layout.distribute" => !doc.layout_sheets.is_empty(),
         "ui.layout.bringToFront" | "ui.layout.bringForward" | "ui.layout.sendBackward" | "ui.layout.sendToBack" => {
             doc.active_sheet_id.as_ref().and_then(|id| doc.layout_sheet(id)).is_some_and(|ls| ls.spec.items.len() >= 2)
         }
-        "ui.table.clear" | "ui.table.insertColumnOrRows.open" => {
+        "ui.table.clear" | "ui.grid.excludeWithReason" | "ui.table.insertColumnOrRows.open" => {
             doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen)
         }
         "ui.table.decimalFormat.open" => doc.active_sheet_id.as_ref().is_some_and(|id| {
@@ -463,6 +498,14 @@ pub(crate) fn layout_panel_reorder_enabled_with_views(
 
 pub(crate) fn ui_command_enabled(app: &UiApp, id: &str) -> bool {
     match id {
+        "edit.pasteGraphStyle" => !app.document().graph_sheets.is_empty() && app.copied_graph_style.is_some(),
+        "ui.editParams.open" => {
+            let doc = app.document();
+            let target_rs = crate::interaction::resolve_result_sheet_for_shortcut(app, true)
+                .and_then(|sid| doc.result_sheet(&sid))
+                .or_else(|| doc.result_sheets.first());
+            target_rs.is_some_and(|rs| !rs.frozen && !rs.is_imported())
+        }
         "ui.text.setFont"
         | "ui.text.setSize"
         | "ui.text.larger"
@@ -516,7 +559,22 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
     match command_id {
         "edit.undo" => i18n::tr(loc, "tooltip.disabled.nothing_undo"),
         "edit.redo" => i18n::tr(loc, "tooltip.disabled.nothing_redo"),
-        "ui.editParams.open"
+        "ui.editParams.open" => {
+            let target_rs = crate::interaction::resolve_result_sheet_for_shortcut(app, true)
+                .and_then(|sid| doc.result_sheet(&sid))
+                .or_else(|| doc.result_sheets.first());
+            match target_rs {
+                None => i18n::tr(loc, "tooltip.disabled.need_result"),
+                Some(rs) if rs.is_imported() => i18n::tr(loc, "toolbar.result.imported_readonly"),
+                Some(rs) if rs.frozen => i18n::tr(loc, "toolbar.result.frozen_readonly"),
+                Some(_) => i18n::tr(loc, "tooltip.disabled.select_command_sheet"),
+            }
+        }
+        "analysis.updateParams"
+        | "analysis.retargetData"
+        | "analysis.exportCsv"
+        | "analysis.exportJson"
+        | "result.generateReport"
         | "ui.result.copyMethodsReport"
         | "ui.result.applyRemediation"
         | "ui.result.inspectDiagnostics"
@@ -529,7 +587,26 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         }
         "ui.result.appendClusterColumn" => i18n::tr(loc, "tooltip.disabled.need_clustering"),
         "ui.table.openFormulaBar" => i18n::tr(loc, "tooltip.disabled.need_mv"),
-        "table.pasteTranspose" => {
+        "edit.paste" => {
+            if doc.active_sheet_id.as_ref().is_some_and(|id| doc.is_sheet_frozen(id)) {
+                i18n::tr(loc, "tooltip.disabled.sheet_frozen")
+            } else {
+                i18n::tr(loc, "tooltip.disabled.need_paste_target")
+            }
+        }
+        "edit.cut"
+        | "table.paste"
+        | "table.pasteTranspose"
+        | "table.setCell"
+        | "table.setCells"
+        | "table.setXCells"
+        | "table.clearCells"
+        | "table.excludeCells"
+        | "table.excludeCellsWithReason"
+        | "table.duplicateColumn"
+        | "ui.grid.excludeWithReason"
+        | "ui.table.clear"
+        | "ui.table.insertColumnOrRows.open" => {
             if doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| ds.frozen) {
                 i18n::tr(loc, "tooltip.disabled.sheet_frozen")
             } else {
@@ -544,14 +621,17 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
             }
         }
         "sheet.delete" => {
-            if doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| ds.frozen) {
+            if doc.active_sheet_id.as_ref().is_some_and(|id| doc.is_sheet_frozen(id)) {
                 i18n::tr(loc, "tooltip.disabled.sheet_frozen")
             } else {
                 i18n::tr(loc, "tooltip.disabled.need_sheet")
             }
         }
+        "sheet.setColorTag" => i18n::tr(loc, "tooltip.disabled.need_sheet"),
         "table.sortRows" | "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" => sort_rows_disabled_reason_tr(doc, loc),
         "ui.analyze.open" | "ui.analyze.quick" => i18n::tr(loc, "nav.disabled_need_data"),
+        "ui.embeddedTable.format.open" => i18n::tr(loc, "tooltip.disabled.need_embedded_table"),
+        "ui.image.format.open" => i18n::tr(loc, "tooltip.disabled.need_embedded_image"),
         "ui.formatPoints.open" => {
             if doc.graph_sheets.is_empty() {
                 i18n::tr(loc, "tooltip.disabled.need_graph")
@@ -559,6 +639,21 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
                 i18n::tr(loc, "tooltip.disabled.need_linked_graph_for_table")
             }
         }
+        "ui.graph.compactLetterDisplay" => {
+            if doc.graph_sheets.is_empty() {
+                i18n::tr(loc, "tooltip.disabled.need_graph")
+            } else {
+                i18n::tr(loc, "tooltip.disabled.need_categorical_graph")
+            }
+        }
+        "edit.pasteGraphStyle" => {
+            if doc.graph_sheets.is_empty() {
+                i18n::tr(loc, "tooltip.disabled.need_graph")
+            } else {
+                i18n::tr(loc, "tooltip.disabled.need_copied_graph_style")
+            }
+        }
+        "ui.graph.updateFigureStyle" => i18n::tr(loc, "nav.disabled_need_graph_or_layout"),
         "ui.changeGraphType.open"
         | "ui.inspector.open"
         | "ui.inspector.openAxes"
@@ -566,16 +661,37 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         | "ui.graph.bubblePlot.open"
         | "ui.graph.pairwise.open"
         | "ui.graph.goToSourceData"
-        | "ui.graph.compactLetterDisplay"
         | "ui.applyStyleFrom.open"
-        | "ui.graph.updateFigureStyle" => i18n::tr(loc, "tooltip.disabled.need_graph"),
+        | "edit.copyGraphStyle"
+        | "graph.updateFigureStyle"
+        | "graph.setAxes"
+        | "graph.setKind"
+        | "graph.setSeries"
+        | "graph.setSpec"
+        | "graph.addAnnotation"
+        | "graph.addComparisonBrackets"
+        | "graph.setCompactLetterDisplay"
+        | "graph.applyStyle"
+        | "graph.applyStyleFrom"
+        | "graph.formatSelectedPoints"
+        | "graph.setRegressionOverlay" => i18n::tr(loc, "tooltip.disabled.need_graph"),
         "ui.applyPipeline.open" => i18n::tr(loc, "tooltip.disabled.need_data_table"),
+        "ui.layout.bringToFront" | "ui.layout.bringForward" | "ui.layout.sendBackward" | "ui.layout.sendToBack" => {
+            match doc.active_sheet_id.as_ref().and_then(|id| doc.layout_sheet(id)) {
+                None => i18n::tr(loc, "tooltip.disabled.need_layout"),
+                Some(ls) if ls.spec.items.len() < 2 => i18n::tr(loc, "tooltip.disabled.need_two_layout_panels"),
+                Some(_) => i18n::tr(loc, "tooltip.disabled.select_layout_panel"),
+            }
+        }
         "ui.layout.composer.open"
         | "ui.layout.equalizeScaling.open"
-        | "ui.layout.bringToFront"
-        | "ui.layout.bringForward"
-        | "ui.layout.sendBackward"
-        | "ui.layout.sendToBack" => i18n::tr(loc, "tooltip.disabled.need_layout"),
+        | "ui.layout.distribute"
+        | "layout.setSpec"
+        | "layout.addPanel"
+        | "layout.alignOrigins"
+        | "layout.equalizeScaling"
+        | "layout.distribute"
+        | "layout.removePanel" => i18n::tr(loc, "tooltip.disabled.need_layout"),
         "ui.text.setFont"
         | "ui.text.setSize"
         | "ui.text.larger"
@@ -703,7 +819,7 @@ mod tests {
                 assert!(seen.insert(item.command_id), "duplicate menu command {}", item.command_id);
             }
         }
-        assert!(seen.len() >= 60 && seen.len() <= 135, "expected curated menu size, got {}", seen.len());
+        assert!(seen.len() >= 60 && seen.len() <= 145, "expected curated menu size, got {}", seen.len());
         Ok(())
     }
 

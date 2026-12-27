@@ -393,6 +393,10 @@ const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
         crate::egui_shell::canvas_view::reset_focused_zoom_to_fit(a);
         Ok(json!({ "zoom": a.canvas_dialogs.canvas.zoom, "fit": true }))
     }),
+    ("view.zoomActualSize", |a, _| {
+        let (zoom, screen_ppi) = crate::egui_shell::canvas_view::apply_focused_actual_print_size_zoom(a);
+        Ok(json!({ "zoom": zoom, "fit": false, "screen_ppi": screen_ppi }))
+    }),
     ("ui.gridOverlay.toggle", |a, p| {
         if let Some(spacing) = opt_finite_f64_param(p, &["spacing_pt"])? {
             if spacing <= 1.0 || spacing > 200.0 {

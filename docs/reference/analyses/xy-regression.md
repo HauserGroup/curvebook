@@ -8,190 +8,273 @@ Simple and Deming linear regression, nonlinear regression and custom equations, 
 
 ## Simple and Deming linear regression {#analysis-linear-regression}
 
-Simple linear regression fits the ordinary least-squares line $Y = \beta_0 + \beta_1 X$. With two or more datasets, it compares slopes and elevations by ANCOVA. When both *X* and *Y* carry measurement error, switch to Deming (Model II) regression. The analysis works with XY, Grouped, and Multiple Variables tables (see [Analysis Registry: `linear-regression`](../registry/tables.html#analysis-kind-linear-regression)).
+### Overview & when to use
 
-- **Commands and aliases:** Run [`analysis.run`](../../commands.md) or `fit.run` with `linear` (the preferred name), `simple_linear`, `linear_regression`, `deming`, or `deming_regression`.
-- **Options and defaults:**
-  - `deming_model_ii`: boolean (default `false`). `deming_error` sets the Model II error-variance model: `EqualError` (orthogonal regression, $\lambda = \sigma_x^2 / \sigma_y^2 = 1.0$), `{"StandardDeviations": {"sd_x": ..., "sd_y": ...}}`, or `{"VarianceRatio": {"lambda": ...}}` ($\lambda = \sigma_x^2 / \sigma_y^2$). Deming SEs come from the leave-one-out jackknife.
-  - `force_through_origin`: boolean (default `false`). When `true`, $\beta_0 = 0$ and $\text{df} = n - 1$. The more general `fixed_point` takes an optional `[x0, y0]` and constrains the line to $Y - y_0 = \beta_1 (X - x_0)$.
-  - `standard_addition`: boolean (default `false`). When `true`, the analysis reports the unknown concentration $-\hat{X}_{\text{int}}$ with negated Fieller limits.
-  - `extend_line_to_x_intercept`: boolean (default `false`). When `true`, the plotted regression line is extended to $Y = 0$.
-  - `confidence_bands` and `prediction_bands`: booleans that add pointwise Student-*t* confidence and prediction bands to the curve (not simultaneous Working–Hotelling bands).
-  - `interpolate_unknowns`: boolean that turns on forward prediction ($X$ to $Y$) and exact Fieller inverse calibration ($Y$ to $X$).
-  - `x_range_filter`: an optional inclusive `[x_min, x_max]` filter on the predictor. Related plot settings are `plot_x_min`, `plot_x_max`, and `plot_segments` (default `100`, maximum `10,000`).
-- **Reported outputs:**
-  - **Summary:** slope and intercept with their SEs and `conf%` *t*-based CIs, $X$-intercept with its exact Fieller confidence set (no SE), $1/\text{slope}$ (point estimate only), $R^2$, Pearson $r$, $S_{y.x}$, $\text{RSS}$, $F$, *P*, a Wald–Wolfowitz runs test along $X$, and a lack-of-fit *F* test based on replicates.
-  - **Model Comparison:** ANCOVA tests of equal slopes and of equal elevations across datasets (the equal-elevations test is always computed; when the equal-slopes $P$ value is small, a caveat notes that comparing elevations assumes parallel lines).
-  - **Interpolated Unknowns:** `Interpolated X` and `Interpolated Y` predictions, and the curve bands.
-- **Diagnostic checks:** The checklist notes the error-variance ratio ($\lambda$) assumed by Deming regression, nonlinearity detected by the runs test, the replicate lack-of-fit result, and points excluded by the range filter.
-- **Edge cases and limits:**
-  - The analysis fails with insufficient data when $n \le 2$, or when $n \le 1$ if the line is forced through the origin.
-  - It rejects non-finite points and zero variance in $X$. Simple linear regression accepts pre-summarized `(Mean, SD/SEM, N)` inputs; Deming regression rejects pre-summarized inputs because it needs raw pairs.
-  - When `slope == 0` or the Deming jackknife variance collapses, the $X$-intercept and $1/\text{slope}$ are omitted.
-- **References and verification:**
-  - References: Deming (1943); Linnet (1990); Fieller (1954); Zar (2010) ANCOVA.
-  - Verified against: NIST StRD benchmarks and `R 4.6.1` (`stats::lm`) ([verification overview](../../evidence/overview.md)).
+Use simple linear regression to fit the ordinary least-squares line $Y = \beta_0 + \beta_1 X$, compare slopes and elevations across multiple datasets by ANCOVA, or calibrate unknowns. When both *X* and *Y* carry measurement error, use Deming (Model II) regression instead. Open this analysis from **Analyze › Analyze…** under **XY & Regression**. It works with **XY**, **Grouped**, and **Multiple Variables** tables.
+
+Key modeling options include:
+
+- **Deming (Model II) error model:** Choose equal error variances (orthogonal regression, $\lambda = \sigma_x^2 / \sigma_y^2 = 1.0$), explicit measurement-error standard deviations for *X* and *Y*, or a known variance ratio $\lambda$. Deming standard errors are computed by leave-one-out jackknife.
+- **Line constraints & standard addition:** Force the line through the origin ($\beta_0 = 0, \text{df} = n - 1$) or any fixed point $(x_0, y_0)$. Enable standard addition to report the unknown concentration $−\hat{X}_{\text{int}}$ with negated Fieller limits, or extend the plotted line to $Y = 0$.
+- **Bands & interpolation:** Add pointwise Student-*t* confidence and prediction bands (not simultaneous Working–Hotelling bands), enable forward prediction ($X \to Y$) and exact Fieller inverse calibration ($Y \to X$), or filter the fit to an inclusive $X$ range.
+
+### Reported outputs & interpretation
+
+- **Summary:** Slope and intercept with SEs and *t*-based CIs, $X$-intercept with its exact Fieller confidence set (no SE), $1/\text{slope}$ (point estimate only), $R^2$, Pearson $r$, $S_{y.x}$, $\text{RSS}$, *F*, *P*, a Wald–Wolfowitz runs test along $X$, and a replicate lack-of-fit *F* test.
+- **Model Comparison:** ANCOVA tests of equal slopes and equal elevations across datasets. The equal-elevations test is always computed; when the equal-slopes *P* value is small, a caveat notes that comparing elevations assumes parallel lines.
+- **Interpolated Unknowns:** Forward `Interpolated Y` and inverse `Interpolated X` predictions, plus curve band coordinates.
+
+See [Analysis Registry: `linear-regression`](../registry/tables.html#analysis-kind-linear-regression) for the complete table and scalar catalog.
+
+### Assumptions, diagnostics & edge cases
+
+- **Checklist diagnostics:** Notes the Deming error-variance ratio $\lambda$, nonlinearity detected by the runs test, replicate lack-of-fit results, and points excluded by an $X$-range filter.
+- **Sample-size and input limits:** Fails when $n \le 2$ ($n \le 1$ when forced through the origin), when $X$ has zero variance, or when inputs are non-finite. Simple linear regression accepts pre-summarized `(Mean, SD/SEM, N)` inputs; Deming regression requires raw pairs.
+- **Zero slope:** When the estimated slope is 0 or the Deming jackknife variance collapses, $X$-intercept and $1/\text{slope}$ are omitted.
+
+### References & verification
+
+- **References:** Deming (1943); Linnet (1990); Fieller (1954); Zar (2010) ANCOVA.
+- **Verification:** Verified against NIST StRD benchmarks and R (`stats::lm`) reference oracles ([verification overview](../../evidence/overview.md)).
+
+<details>
+<summary>Automation (CLI & JSON options)</summary>
+
+- **Commands:** Run [`analysis.run`](../../commands.md) or `fit.run` with `kind` set to `linear` (preferred), `simple_linear`, `linear_regression`, `deming`, or `deming_regression`.
+- **Key options:** `deming_model_ii` (default `false`), `deming_error` (equal error, explicit SDs, or variance ratio $\lambda$), `force_through_origin` (default `false`), `fixed_point` (`[x0, y0]`), `standard_addition` (default `false`), `extend_line_to_x_intercept` (default `false`), `confidence_bands`, `prediction_bands`, `interpolate_unknowns`, `x_range_filter`, `plot_x_min`, `plot_x_max`, and `plot_segments` (default `100`, max `10,000`).
+- **Full wire schema:** See [Analysis Registry: `linear-regression`](../registry/tables.html#analysis-kind-linear-regression) and [Control protocol & batch runs](../automation/control-and-batch.md).
+
+</details>
 
 ---
 
 ## Nonlinear regression and custom equations {#analysis-nonlinear-regression}
 
-This analysis fits built-in models ([Parametric Equations Registry](../registry/equations.html)) or custom equations, which run in a sandbox. Custom equations can be algebraic, piecewise (`<A>`/`<B>`), implicit, or first-order ODEs. The fitting method can be trust-region Levenberg–Marquardt, IRLS on the Poisson deviance, robust Cauchy regression, or ROUT outlier elimination. The analysis supports shared parameters, parameters linked from other results, profile-likelihood CIs, model comparison, and interpolation of unknowns. It works with XY, Grouped, and Multiple Variables tables (see [Analysis Registry: `nonlinear-regression`](../registry/tables.html#analysis-kind-nonlinear-regression) and the [Curve fitting reference](../fitting.md)).
+### Overview & when to use
 
-- **Commands and aliases:** Run [`analysis.run`](../../commands.md) or `fit.run` with `nonlinear` (the preferred name), `nonlinear_regression`, `curve_fit`, `fit`, `custom_equation`, or `custom_dsl`. Any built-in equation ID can also be passed directly as `kind` (for example `log_agonist_vs_response_4pl` or `michaelis_menten`).
-- **Options and defaults:**
-  - Model:
-    - `equation_id` names a built-in model, a user equation saved with `fit.saveUserEquation` or `fit.cloneBuiltinEquation`, or `"plot_distribution"`. With `"plot_distribution"`, the `plot_distribution` option selects a theoretical probability distribution to plot.
-    - Alternatively, `custom_dsl` supplies an equation with `[Equation]`, `[InitialValues]`, `[Constraints]`, and `[Transforms]` sections.
-  - Objective and weights:
-    - `method`: `least_squares` (default), `poisson_deviance`, `robust_cauchy`, or `rout_outlier_elimination`.
-    - `outlier_handling` (`None`, `IdentifyAndCountOnly`, or `Eliminate`), `emit_cleaned_data_tab`, and `fdr_q_percent` (default `1.0`, limited to $(0, 50]$).
-    - `weighting`: `none` (default), `relative_square`, `relative`, `general_power_y` (with `weighting_power`), `inverse_x`, `inverse_x2`, or `observed_sd`.
-    - `weighting_source`: `ObservedY`, or `PredictedY`, which weights by the height of the fitted curve using IRLS.
-  - Constraints and solver:
-    - `parameter_rules` sets each parameter's `scope` (`local`, `shared_global`, `constant`, `hooked_constant`, `per_dataset_constant`, or `column_title_constant`) together with `initial_override`, `lower_bound`, and `upper_bound`.
-    - Relational inequality constraints go in the `[Constraints]` section (for example `KFast > KSlow`).
-    - `replicate_fit_mode`: `IndividualReplicates` or `RowMeansOnly`.
-    - `convergence_strictness`: `Default`, `Quick`, `Medium`, or `Strict`.
-    - `max_iters`: default `1000`, with a hard cap of `50,000`.
-    - `mv_y_columns` fits several responses from a Multiple Variables table.
-    - Range and plotting: `x_range_filter`, `y_range_filter`, `plot_function_only`, `plot_x_min`, and `plot_x_max`.
-  - Uncertainty, output, and diagnostics:
-    - `profile_likelihood_ci` (default `true`), `show_standard_errors`, `identify_unstable_parameters`, and `identifiability_mode` (`IdentifyUnstableParameters`, `IdentifyAmbiguousFits`, or `ReportAll`).
-    - Quality alerts and summaries: `flag_r_squared_below`, `fit_flag_rules`, `summary_parameter`, `create_summary_graph`, and `output_significant_digits`.
-    - Optional outputs and tests: `confidence_bands`, `prediction_bands`, `interpolate_unknowns`, `replicates_lack_of_fit_test`, `normality_of_residuals`, `homoscedasticity_test`, `emit_extra_gof` (default `false`), `emit_residuals_tab`, and `emit_covariance_tab`.
-  - Model comparison: `comparison` (`extra_sum_of_squares_f`, `aicc`, or `likelihood_ratio_test`), `comparison_question` (`AlternativeEquation`, `ParameterInvarianceAcrossDatasets`, `SingleGlobalCurveVsSeparate`, or `ParameterEqualsTheoretical`), `comparison_method`, `prefer_well_defined_fit`, `alternative_equation_id`, and `shared_parameter_comparison`.
-- **Reported outputs:**
-  - **Parameters and CIs:** estimates, SEs, Venzon–Moolgavkar profile-likelihood or Wald CIs (including open bounds), the dependency $R^2_j$, Hougaard's $|g_1|$, and notes on each parameter. Derived quantities (`EC50`, `KB`, `t_half`, `Span`, and analytical inflection points) are reported with SEs and CIs propagated by monotone transformation or by the delta method.
-  - **Summary:** $N$, $K_{\text{free}}$, df, unweighted $R^2$, `rss`, `weighted_ss`, and $S_{y.x}$ (or `RSDR`). Enabling `emit_extra_gof` (off by default) adds adjusted $R^2$, `RMSE`, and the Willett–Singer weighted goodness-of-fit rows to the table (`AdjR2`, `RMSE`, and `WeightedR2` remain available as linkable scalars). Under `poisson_deviance` it adds the Poisson negative log-likelihood, deviance, pseudo-$R^2$, and dispersion. It also reports $\text{AIC}_c$, $\text{BIC}$, the runs test (one-sided for too few runs, dropping zero residuals, exact for small samples and continuity-corrected normal for large samples), the replicate lack-of-fit test, residual normality tests, and the Spearman test of homoscedasticity.
-  - Additional tabs: **Residuals**, **Covariance Matrix**, **Model Comparison**, **Interpolated Unknowns** (`Interpolated Mean X` and `Interpolated Replicates`, with `Extrapolated` flags), and **Diagnostics** (`fit_auc`; see [Uncertainty and diagnostics](../fitting.md#uncertainty-and-diagnostics)).
-- **Diagnostic checks:** Under `robust_cauchy`, the parametric covariance, CIs, and bands are deliberately omitted. A fit is flagged as ambiguous or unstable when the Jacobian is rank-deficient, when a dependency exceeds `0.9999`, or when a profile-likelihood bound reaches a plateau. The checklist also warns when `Dependency > 0.99`, when $|g_1| > 1.0$, and when $R^2$ falls below the chosen threshold.
-- **Edge cases and limits:** On [pre-summarized XY subcolumns](../tables.md#subcolumn-modes) (Mean/SD/N, Mean/SEM/N, Mean/%CV/N), the fit uses the exact sufficient statistics. Custom equations have strict limits: `4,096` AST nodes and `50,000` ODE steps per point (see [Custom DSL and ODE caps](../fitting.md#custom-dsl-and-ode)).
-- **References and verification:**
-  - References: Bates & Watts (1988); Seber & Wild (1989); Motulsky & Christopoulos (2004); Venzon & Moolgavkar (1988); Motulsky & Brown (2006); Moré (1978); Hairer, Nørsett & Wanner (1993).
-  - Verified against: NIST StRD Nonlinear Least Squares, `R 4.6.1` (`stats::nls`, `stats::lm`), and `mpmath 1.4.1` (80- and 120-digit references) ([verification overview](../../evidence/overview.md); see [Curve fitting verification](../fitting.md#oracle-verification)).
+Use nonlinear regression to fit built-in pharmacology, kinetics, growth, and dose-response models ([Parametric Equations Registry](../registry/equations.html)) or sandboxed custom equations (algebraic, piecewise `<A>`/`<B>`, implicit, or first-order ODEs). Open it from **Analyze › Analyze…** under **XY & Regression**. It works with **XY**, **Grouped**, and **Multiple Variables** tables. See [Curve fitting reference](../fitting.md) for solver, weighting, and equation-language details.
+
+Key capabilities include:
+
+- **Fitting objectives & outlier handling:** Ordinary least squares (trust-region Levenberg–Marquardt), Poisson-deviance IRLS, robust Cauchy regression, or ROUT outlier detection (flagging or eliminating outliers at $Q \in (0, 50]\%$, with an optional cleaned-data tab).
+- **Weighting & replicates:** Unweighted, $1/Y^2$, $1/Y$, general power $1/Y^k$, $1/X$, $1/X^2$, or $1/\text{SD}^2$ weighting using observed $Y$ or predicted $Y$ via IRLS. Fit individual replicates or row means.
+- **Constraints & parameter sharing:** Local, shared-global, constant, hooked-constant (linked from another result), per-dataset constant, or column-title constant parameters, plus lower/upper bounds and relational inequality constraints (such as `KFast > KSlow`).
+- **Model comparison & interpolation:** Compare an alternative equation, test parameter invariance across datasets, compare a single global curve against separate curves, or test a parameter against a theoretical value using extra-sum-of-squares *F*, $\text{AIC}_c$, or likelihood-ratio tests. Interpolate unknowns from fitted curves with optional confidence and prediction bands.
+
+### Reported outputs & interpretation
+
+- **Parameters and CIs:** Parameter estimates, SEs, Venzon–Moolgavkar profile-likelihood (default) or Wald CIs (including open bounds), dependency $R^2_j$, Hougaard's skewness $|g_1|$, and derived quantities (`EC50`, `KB`, `t_half`, `Span`, and analytical inflection points) with SEs and CIs propagated by monotone transformation or the delta method.
+- **Summary:** $N$, $K_{\text{free}}$, df, unweighted $R^2$, residual sum of squares, weighted sum of squares, $S_{y.x}$ (or RSDR), $\text{AIC}_c$, BIC, runs test (one-sided for too few runs, dropping zero residuals), replicate lack-of-fit test, residual normality tests, and Spearman homoscedasticity test. Optional extra goodness-of-fit rows add adjusted $R^2$, RMSE, and Willett–Singer weighted $R^2$; Poisson-deviance fits add negative log-likelihood, deviance, pseudo-$R^2$, and dispersion.
+- **Additional tabs:** **Residuals**, **Covariance Matrix**, **Model Comparison**, **Interpolated Unknowns** (with `Extrapolated` flags), and **Diagnostics** (see [Uncertainty and diagnostics](../fitting.md#uncertainty-and-diagnostics)).
+
+See [Analysis Registry: `nonlinear-regression`](../registry/tables.html#analysis-kind-nonlinear-regression) for the complete table and scalar catalog.
+
+### Assumptions, diagnostics & edge cases
+
+- **Identifiability & ambiguity:** A fit is flagged as ambiguous or unstable when the Jacobian is rank-deficient, parameter dependency exceeds `0.9999`, or a profile-likelihood bound reaches a plateau. The checklist also warns when dependency exceeds `0.99`, $|g_1| > 1.0$, or $R^2$ falls below a configured threshold.
+- **Robust regression:** Under robust Cauchy fitting, parametric covariance, confidence intervals, and bands are deliberately omitted.
+- **Pre-summarized data & safety caps:** [Pre-summarized XY subcolumns](../tables.md#subcolumn-modes) (Mean/SD/N, Mean/SEM/N, Mean/%CV/N) are fitted using exact sufficient statistics. Custom equations enforce strict execution caps (`4,096` AST nodes and `50,000` ODE steps per point; see [Custom DSL and ODE caps](../fitting.md#custom-dsl-and-ode)).
+
+### References & verification
+
+- **References:** Bates & Watts (1988); Seber & Wild (1989); Motulsky & Christopoulos (2004); Venzon & Moolgavkar (1988); Motulsky & Brown (2006); Moré (1978); Hairer, Nørsett & Wanner (1993).
+- **Verification:** Verified against NIST StRD Nonlinear Least Squares benchmarks, R (`stats::nls`, `stats::lm`), and high-precision mpmath references ([verification overview](../../evidence/overview.md); see [Curve fitting verification](../fitting.md#oracle-verification)).
+
+<details>
+<summary>Automation (CLI & JSON options)</summary>
+
+- **Commands:** Run [`analysis.run`](../../commands.md) or `fit.run` with `kind` set to `nonlinear` (preferred), `nonlinear_regression`, `curve_fit`, `fit`, `custom_equation`, `custom_dsl`, or any built-in equation ID (such as `log_agonist_vs_response_4pl` or `michaelis_menten`).
+- **Key options:** `equation_id`, `custom_dsl`, `plot_distribution`, `method` (`least_squares`, `poisson_deviance`, `robust_cauchy`, `rout_outlier_elimination`), `outlier_handling`, `emit_cleaned_data_tab`, `fdr_q_percent` (default `1.0`, max `50.0`), `weighting`, `weighting_power`, `weighting_source`, `parameter_rules`, `replicate_fit_mode`, `convergence_strictness`, `max_iters` (default `1000`, max `50,000`), `mv_y_columns`, `x_range_filter`, `y_range_filter`, `plot_function_only`, `plot_x_min`, `plot_x_max`, `profile_likelihood_ci` (default `true`), `show_standard_errors`, `identify_unstable_parameters`, `identifiability_mode`, `flag_r_squared_below`, `fit_flag_rules`, `summary_parameter`, `create_summary_graph`, `output_significant_digits`, `confidence_bands`, `prediction_bands`, `interpolate_unknowns`, `replicates_lack_of_fit_test`, `normality_of_residuals`, `homoscedasticity_test`, `emit_extra_gof`, `emit_residuals_tab`, `emit_covariance_tab`, `comparison`, `comparison_question`, `comparison_method`, `prefer_well_defined_fit`, `alternative_equation_id`, and `shared_parameter_comparison`.
+- **Full wire schema:** See [Analysis Registry: `nonlinear-regression`](../registry/tables.html#analysis-kind-nonlinear-regression), [Curve fitting reference](../fitting.md), and [Control protocol & batch runs](../automation/control-and-batch.md).
+
+</details>
 
 ---
 
 ## Simple logistic regression {#analysis-simple-logistic-regression}
 
-This analysis fits a binary logistic regression with one predictor, $\ln\!\left(\frac{P(Y=1 | X)}{1 - P(Y=1 | X)}\right) = \beta_0 + \beta_1 X$, to an XY table with a single $Y$ subcolumn and binary outcomes $Y_i \in \{0, 1\}$. See [Analysis Registry: `simple-logistic-regression`](../registry/tables.html#analysis-kind-simple-logistic-regression).
+### Overview & when to use
 
-- **Commands and aliases:** Run [`analysis.run`](../../commands.md) or `stats.run` with `simple_logistic` (the preferred name), `simple_logistic_regression`, `stats.simple_logistic`, or `xy_logistic`.
-- **Options and defaults:**
-  - `emit_row_classification`: boolean (default `true`). Adds a table of the observed $(X_i, Y_i)$ and the predicted $\hat{P}(X_i)$ with CIs. Rows that have an $X$ value but a blank $Y$ (`(X_new, blank Y)`) receive predictions automatically.
-  - `confidence_bands`: boolean (default `true`). Adds two-sided confidence bands, back-transformed through the inverse logit, to the sigmoid curve.
-  - `classification_cutoff`: a threshold in $(0, 1)$ (default `0.5`).
-  - `plot_x_min`, `plot_x_max`, and `plot_segments` (default `100`, maximum `10,000`).
-- **Reported outputs:**
-  - **Parameters and CIs** (`parameter-estimates`): $\hat{\beta}_0$ and $\hat{\beta}_1$ each with an asymptotic SE, an asymmetric profile-likelihood CI, and a Wald $Z$ and *P* value; plus the odds ratios $e^{\hat{\beta}_0}$ and $e^{\hat{\beta}_1}$ and $X_{50} = -\hat{\beta}_0 / \hat{\beta}_1$ with their estimates and profile-likelihood CIs (SE and Wald cells are left blank for odds ratios and $X_{50}$).
-  - **Summary** (`goodness-of-fit`): $N$; the numbers of events and non-events; the separation status; the deviances $D_0$ and $D_1$; the likelihood-ratio statistic $G^2 = D_0 - D_1 \sim \chi^2_1$; $\text{AIC}$, $\text{AIC}_c$, and $\text{BIC}$; the Tjur, Cox–Snell, Nagelkerke, and McFadden $R^2$; the ROC AUC with its DeLong SE and CI; and the classification accuracy, sensitivity, and specificity.
-  - **Curve Coordinates** (`roc-curve`), the optional **Interpolated Unknowns** tab (`row-classification`), and the sigmoid curve overlay.
-- **Diagnostic checks:** The analysis detects collinearity (constant $X$), complete separation, and quasi-complete separation and reports them explicitly instead of returning diverging estimates. It warns when the less frequent outcome has fewer than 10 events.
-- **Edge cases and limits:** The analysis rejects non-binary $Y$, outcomes that are all 0 or all 1, non-finite inputs, $N < 3$, tables that are not XY, and XY tables with more than one subcolumn. Whenever $G^2 \le \chi^2_{1, 1-\alpha}$, the profile-likelihood bounds of $X_{50}$ are reported as open.
-- **References and verification:**
-  - References: Hosmer, Lemeshow & Sturdivant (2013); McCullagh & Nelder (1989); Tjur (2009); Albert & Anderson (1984); Heinze & Schemper (2002); Venzon & Moolgavkar (1988); DeLong, DeLong & Clarke-Pearson (1988).
-  - Verified against: `R 4.6.1` (`stats::glm(..., family = binomial)` and `confint`) ([verification overview](../../evidence/overview.md)).
+Use simple logistic regression to model a binary outcome $Y \in \{0, 1\}$ against a single continuous predictor $X$, $\ln\!\left(\frac{P(Y=1 \mid X)}{1 - P(Y=1 \mid X)}\right) = \beta_0 + \beta_1 X$. Open it from **Analyze › Analyze…** under **XY & Regression**. It works with **XY** tables containing a single $Y$ subcolumn.
+
+Rows that have an $X$ value and a blank $Y$ receive predicted probabilities and confidence intervals automatically. Two-sided confidence bands are back-transformed through the inverse logit onto the sigmoid curve.
+
+### Reported outputs & interpretation
+
+- **Parameters and CIs:** $\hat{\beta}_0$ and $\hat{\beta}_1$ with asymptotic SEs, asymmetric profile-likelihood CIs, and Wald $Z$ and *P* values, plus odds ratios $e^{\hat{\beta}_0}$, $e^{\hat{\beta}_1}$ and the midpoint $X_{50} = −\hat{\beta}_0 / \hat{\beta}_1$ with profile-likelihood CIs (SE and Wald cells are intentionally blank for odds ratios and $X_{50}$).
+- **Summary:** $N$, event and non-event counts, separation status, null and residual deviances $D_0$ and $D_1$, likelihood-ratio statistic $G^2 = D_0 - D_1 \sim \chi^2_1$, AIC, $\text{AIC}_c$, BIC, Tjur/Cox–Snell/Nagelkerke/McFadden pseudo-$R^2$, ROC AUC with DeLong SE and CI, and classification accuracy, sensitivity, and specificity at the chosen cutoff (default `0.5`).
+- **Curve Coordinates** and **Interpolated Unknowns:** Empirical ROC curve coordinates, optional row-level predicted probabilities, and the fitted sigmoid overlay.
+
+See [Analysis Registry: `simple-logistic-regression`](../registry/tables.html#analysis-kind-simple-logistic-regression) for the complete table and scalar catalog.
+
+### Assumptions, diagnostics & edge cases
+
+- **Separation and rare events:** Detects constant $X$ (collinearity), complete separation, and quasi-complete separation and reports them explicitly instead of returning diverging estimates. Warns when the less frequent outcome has fewer than 10 events.
+- **Input validation:** Rejects non-binary $Y$, all-zero or all-one outcomes, non-finite values, $N < 3$, non-XY tables, and XY tables with multiple subcolumns.
+- **Open $X_{50}$ bounds:** Whenever $G^2 \le \chi^2_{1, 1-\alpha}$, the profile-likelihood confidence bounds for $X_{50}$ are reported as open.
+
+### References & verification
+
+- **References:** Hosmer, Lemeshow & Sturdivant (2013); McCullagh & Nelder (1989); Tjur (2009); Albert & Anderson (1984); Heinze & Schemper (2002); Venzon & Moolgavkar (1988); DeLong, DeLong & Clarke-Pearson (1988).
+- **Verification:** Verified against R (`stats::glm` binomial and `confint`) reference oracles ([verification overview](../../evidence/overview.md)).
+
+<details>
+<summary>Automation (CLI & JSON options)</summary>
+
+- **Commands:** Run [`analysis.run`](../../commands.md) or `stats.run` with `kind` set to `simple_logistic` (preferred), `simple_logistic_regression`, `stats.simple_logistic`, or `xy_logistic`.
+- **Key options:** `emit_row_classification` (default `true`), `confidence_bands` (default `true`), `classification_cutoff` in $(0, 1)$ (default `0.5`), `plot_x_min`, `plot_x_max`, and `plot_segments` (default `100`, max `10,000`).
+- **Full wire schema:** See [Analysis Registry: `simple-logistic-regression`](../registry/tables.html#analysis-kind-simple-logistic-regression) and [Control protocol & batch runs](../automation/control-and-batch.md).
+
+</details>
 
 ---
 
 ## Passing–Bablok regression {#analysis-passing-bablok}
 
-This analysis fits the Passing & Bablok (1983) nonparametric errors-in-variables regression line $Y = \alpha + \beta X$. The fit is robust to outliers and allows for measurement error in both *X* and *Y*. It works with Column, XY, and Multiple Variables tables (see [Analysis Registry: `passing-bablok`](../registry/tables.html#analysis-kind-passing-bablok)).
+### Overview & when to use
 
-- **Commands and aliases:** Run [`analysis.run`](../../commands.md) or `stats.run` with `passing_bablok` (the preferred name) or `stats.passing_bablok`.
-- **Options and defaults:**
-  - `x_column`: 0-based index of the reference assay *X* (default `0`).
-  - `y_column`: 0-based index of the candidate assay *Y* (default `1`).
-- **Reported outputs:**
-  - **Summary** and **Parameters and CIs**: The slope $\hat{\beta}$ is the shifted median of the valid pairwise slopes $S_{ij} = (y_i - y_j)/(x_i - x_j) \ne -1$, using the offset $K = \text{count}(S_{ij} < -1)$, with Passing–Bablok rank-based CIs (clamped to extreme observed slopes for small samples). The intercept is $\hat{\alpha} = \text{median}(y_i - \hat{\beta}x_i)$, also with CIs.
-  - Scalars: `Slope`, `Slope CI lower/upper`, `Intercept`, `Intercept CI lower/upper`, `CUSUM H`, `CUSUM statistic`, `CUSUM P value`, `N`, `Valid slopes`, and `K offset`.
-  - **Residuals** (`pb-residuals`): `X`, `Y`, fitted values, and vertical residuals ($Y - \hat{\alpha} - \hat{\beta}X$).
-- **Diagnostic checks:** The analysis runs the Passing & Bablok Kolmogorov-type CUSUM test for linearity ($H$, the statistic, and the *P* value). The checklist notes whether the confidence interval of the slope excludes 1 (proportional bias) and whether the confidence interval of the intercept excludes 0 (systematic bias).
-- **Edge cases and limits:** At least $n \ge 3$ complete pairs are required. Exact duplicate points $(x_i, y_i) = (x_j, y_j)$ and slopes $S_{ij} = -1$ are dropped symmetrically. The analysis fails if no valid slopes remain or if only vertical ties remain. Pre-summarized XY subcolumns are rejected.
-- **References and verification:**
-  - References: Passing & Bablok (1983); Passing & Bablok (1984) (*J. Clin. Chem. Clin. Biochem.* 22(6):431–445); Dufey (2020) (*Int. J. Biostat.* 16(2):20190157).
-  - Verified against: `SciPy 1.18.1`, using a different route from CurveBook's. The slope is the root of Kendall's τ between $X + Y$ and $Y - mX$ (Dufey 2020, Table 1), and the CUSUM statistic and *P* value come from a two-sample Kolmogorov–Smirnov test (`scipy.stats.ks_2samp`, `kstwobign`). The data include the NIST Dataplot examples, tied *X*, a slope of exactly $-1$, and duplicate points. The slope confidence interval's false-positive rate when $\beta = 1$ is checked by simulation against Passing & Bablok (1984), Table 1. No published rate exists for the intercept interval; the same simulation checks that it is not anti-conservative (it excludes 0 in about 3–5% of data sets when $\alpha = 0$). Rank-order regression values from `R 4.6.1` are also kept ([verification overview](../../evidence/overview.md)).
+Use Passing–Bablok regression to compare two quantitative assay methods when both *X* (reference assay) and *Y* (candidate assay) contain measurement error and outliers may be present. Open it from **Analyze › Analyze…** under **XY & Regression**. It fits the nonparametric errors-in-variables line $Y = \alpha + \beta X$ and works with **Column**, **XY**, and **Multiple Variables** tables.
+
+### Reported outputs & interpretation
+
+- **Summary** and **Parameters and CIs:** The slope $\hat{\beta}$ (shifted median of valid pairwise slopes $S_{ij} = (y_i - y_j)/(x_i - x_j) \ne −1$ with offset $K = \text{count}(S_{ij} < −1)$) and intercept $\hat{\alpha} = \text{median}(y_i - \hat{\beta} x_i)$, each with rank-based Passing–Bablok confidence intervals (clamped to extreme observed slopes for small samples). Also reports the CUSUM linearity test ($H$, test statistic, and *P* value).
+- **Residuals:** Paired $X$, $Y$, fitted values, and vertical residuals ($Y - \hat{\alpha} - \hat{\beta} X$).
+
+See [Analysis Registry: `passing-bablok`](../registry/tables.html#analysis-kind-passing-bablok) for linkable scalar keys.
+
+### Assumptions, diagnostics & edge cases
+
+- **Linearity and bias checks:** Runs the Passing–Bablok Kolmogorov-type CUSUM linearity test. The checklist notes whether the slope CI excludes 1 (proportional bias) and whether the intercept CI excludes 0 (systematic bias).
+- **Ties and sample limits:** Requires at least $n \ge 3$ complete pairs and raw (not pre-summarized) subcolumns. Exact duplicate points and slopes of $S_{ij} = −1$ are dropped symmetrically; the analysis fails if no valid slopes remain or only vertical ties remain.
+
+### References & verification
+
+- **References:** Passing & Bablok (1983); Passing & Bablok (1984) (*J. Clin. Chem. Clin. Biochem.* 22(6):431–445); Dufey (2020) (*Int. J. Biostat.* 16(2):20190157).
+- **Verification:** Verified against an independent SciPy formulation (slope as the root of Kendall's $\tau$ between $X + Y$ and $Y - mX$ per Dufey 2020; CUSUM via two-sample Kolmogorov–Smirnov), R rank-order regression oracles, NIST Dataplot edge cases (tied $X$, slope $−1$, duplicates), and Monte Carlo false-positive checks against Passing & Bablok (1984, Table 1) ([verification overview](../../evidence/overview.md)).
+
+<details>
+<summary>Automation (CLI & JSON options)</summary>
+
+- **Commands:** Run [`analysis.run`](../../commands.md) or `stats.run` with `kind` set to `passing_bablok` (preferred) or `stats.passing_bablok`.
+- **Key options:** `x_column` (0-based index of reference assay, default `0`) and `y_column` (0-based index of candidate assay, default `1`).
+- **Full wire schema:** See [Analysis Registry: `passing-bablok`](../registry/tables.html#analysis-kind-passing-bablok) and [Control protocol & batch runs](../automation/control-and-batch.md).
+
+</details>
 
 ---
 
 ## Fit spline / LOWESS curve {#analysis-fit-spline-lowess}
 
-This analysis draws a smooth curve through XY data without assuming a parametric equation. It can also produce a table of sampled `(X, Y)` coordinates and interpolate unknowns nonparametrically (`Y` from `X`, and `X` from `Y`). It works only with XY tables (see [Analysis Registry: `fit-spline-lowess`](../registry/tables.html#analysis-kind-fit-spline-lowess)).
+### Overview & when to use
 
-- **Commands and aliases:** Run [`analysis.run`](../../commands.md) or `transform.run` with `fit_spline_lowess` (the preferred name), `spline_lowess`, `spline`, `cubic_spline`, `natural_cubic_spline`, `akima`, `akima_subspline`, `smoothing_spline`, `lowess`, `point_to_point`, or `fit.spline_lowess`.
-- **Options and defaults:**
-  - `method`: `natural_cubic_spline` (default), `akima_subspline`, `smoothing_spline`, `lowess`, or `point_to_point`.
-  - `segment_count`: the number of polyline vertices, in `[2, 10000]` (default `200`). LOWESS automatically uses at least $4N$ vertices, capped at `10,000`.
-  - `smoothing_knots` or `smoothing_df`: for Reinsch smoothing splines, either the number of knots ($\ge 2$) or the effective degrees of freedom ($\text{df} = \text{tr}(S_\lambda) \in [2, G]$).
-  - `lowess_preset` (`coarse` = `0.75`, `medium` = `0.50` (the default), or `fine` = `0.25`), the optional `lowess_fraction` in `(0, 1]`, and `lowess_robustness_iters` (default `3`, maximum `20`).
-  - `plot_x_min` and `plot_x_max`: optional explicit bounds for evaluating the curve.
-  - `emit_curve_coordinates_tab`: boolean (default `false`). Adds a tab of the sampled `(X, Y)` vertices.
-  - `interpolate_unknowns`: boolean (default `false`). Predicts $Y$ from $X$, and finds $X$ from $Y$ by solving $S(x) = y_{\text{unk}}$.
-- **Reported outputs:**
-  - **Summary** (`summary`): the method, the number of active points $N$, the number of distinct $X$ knots $G$, the vertex count, the domain bounds, RSS, and RMSE ($\sqrt{\text{RSS} / N}$ over all $N$ active points). For a smoothing spline it adds the effective $\text{df}$ and $\lambda$ (at the linear limit $\text{df} = 2$, the table shows `Infinity (linear limit)` and the `smoothing_lambda` scalar is omitted); for LOWESS, the span $f$ and the number of robustness passes. Scalars that other analyses can link to are `n_points`, `distinct_x`, `segments`, `rss`, `rmse`, `effective_df`, `smoothing_lambda`, and `lowess_span`.
-  - **Curve Coordinates** (`curve-coordinates`, optional): the sampled `(X, Y)` vertices of the curve for each dataset.
-  - **Interpolated Unknowns** (`interpolated-unknowns`, optional): forward predictions (out-of-domain $X$ values are left blank as `Out of domain` without extrapolating) and inverse predictions (when a non-monotonic curve crosses the target value more than once, the smallest $X$ root is placed in the value cell and all crossings are listed in Status).
-- **Diagnostic checks:** The checklist warns when `lowess` runs on fewer than 20 active points and mentions the spline methods as alternatives for small samples.
-- **Edge cases and limits:** For splines, Akima curves, and point-to-point curves, tied $X$ values are collapsed to `(x_g, mean y_g)`. For Reinsch smoothing splines, they are collapsed to means weighted by multiplicity. On pre-summarized XY tables, only the row means are used. The analysis rejects non-finite inputs, fewer than 2 distinct $X$ values, spans or df outside their valid ranges, and tables that are not XY.
-- **References and verification:**
-  - References: de Boor (1978); Akima (1970); Reinsch (1967); Hutchinson & de Hoog (1985); Cleveland (1979); Brent (1973).
-  - Verified against: `R 4.6.1` (`stats::splinefun(..., method="natural")`, `stats::smooth.spline`, `stats::lowess`) and analytical benchmarks for Akima overshoot at a step ([verification overview](../../evidence/overview.md)).
+Use this analysis to draw a smooth model-free curve through XY data without assuming a parametric equation, sample curve coordinates, or interpolate unknowns nonparametrically ($Y$ from $X$, and $X$ from $Y$). Open it from **Analyze › Analyze…** under **XY & Regression**. It works with **XY** tables.
+
+Available methods are natural cubic spline (default), Akima subspline, Reinsch smoothing spline (controlled by knot count or effective degrees of freedom $\text{df} = \text{tr}(S_\lambda) \in [2, G]$), Cleveland LOWESS (coarse `0.75`, medium `0.50`, fine `0.25`, or custom span with robustness iterations), and point-to-point interpolation.
+
+### Reported outputs & interpretation
+
+- **Summary:** Method, active point count $N$, distinct $X$ knot count $G$, polyline vertex count, domain bounds, RSS, and RMSE ($\sqrt{\text{RSS} / N}$). Smoothing splines add effective df and $\lambda$ (showing `Infinity (linear limit)` at $\text{df} = 2$); LOWESS adds span $f$ and robustness passes.
+- **Curve Coordinates** (optional): Sampled $(X, Y)$ vertices for each dataset.
+- **Interpolated Unknowns** (optional): Forward predictions (out-of-domain $X$ values are marked `Out of domain` without extrapolating) and inverse predictions solving $S(x) = y_{\text{unk}}$ (for non-monotonic curves, the smallest $X$ root is shown in the value cell and all crossings are listed in Status).
+
+See [Analysis Registry: `fit-spline-lowess`](../registry/tables.html#analysis-kind-fit-spline-lowess) for linkable scalar keys.
+
+### Assumptions, diagnostics & edge cases
+
+- **Small-sample LOWESS warning:** The checklist warns when LOWESS runs on fewer than 20 active points and notes spline alternatives.
+- **Tied $X$ values:** Natural cubic splines, Akima curves, and point-to-point curves collapse tied $X$ values to $(x_g, \bar{y}_g)$; Reinsch smoothing splines weight tied $X$ means by multiplicity. On pre-summarized XY tables, row means are used.
+- **Input validation:** Rejects non-finite inputs, fewer than 2 distinct $X$ values, out-of-range spans or df, and non-XY tables.
+
+### References & verification
+
+- **References:** de Boor (1978); Akima (1970); Reinsch (1967); Hutchinson & de Hoog (1985); Cleveland (1979); Brent (1973).
+- **Verification:** Verified against R (`stats::splinefun`, `stats::smooth.spline`, `stats::lowess`) and analytical benchmarks for Akima step overshoot ([verification overview](../../evidence/overview.md)).
+
+<details>
+<summary>Automation (CLI & JSON options)</summary>
+
+- **Commands:** Run [`analysis.run`](../../commands.md) or `transform.run` with `kind` set to `fit_spline_lowess` (preferred), `spline_lowess`, `spline`, `cubic_spline`, `natural_cubic_spline`, `akima`, `akima_subspline`, `smoothing_spline`, `lowess`, `point_to_point`, or `fit.spline_lowess`.
+- **Key options:** `method` (`natural_cubic_spline`, `akima_subspline`, `smoothing_spline`, `lowess`, `point_to_point`), `segment_count` (`2..=10000`, default `200`; LOWESS uses at least $4N$ up to `10,000`), `smoothing_knots`, `smoothing_df`, `lowess_preset` (`coarse`, `medium`, `fine`), `lowess_fraction`, `lowess_robustness_iters` (default `3`, max `20`), `plot_x_min`, `plot_x_max`, `emit_curve_coordinates_tab`, and `interpolate_unknowns`.
+- **Full wire schema:** See [Analysis Registry: `fit-spline-lowess`](../registry/tables.html#analysis-kind-fit-spline-lowess) and [Control protocol & batch runs](../automation/control-and-batch.md).
+
+</details>
 
 ---
 
 ## Area under the curve (AUC) {#analysis-area-under-curve}
 
-This analysis computes the area under a curve by the linear trapezoidal rule (Yeh & Kwan 1978). It can restrict the area to a partial window `[x_min, x_max]`, interpolating at the window edges, and it can detect peaks above the baseline within that window. When the design allows, it reports Bailer (1988) standard errors for the signed net area. It works only with XY tables (see [Analysis Registry: `area-under-curve`](../registry/tables.html#analysis-kind-area-under-curve)).
+### Overview & when to use
 
-The `X` values must be finite numbers in the units you want the area expressed in (see the [Numeric-X contract](../tables.md#numeric-x-contract)). For example, `X` values stored as day-fraction serial numbers give an AUC in days unless you convert them first, and `hh:mm:ss` text that was not parsed is ignored.
+Use AUC to integrate XY curves by the linear trapezoidal rule, optionally restricted to a partial window $[x_{\min}, x_{\max}]$, relative to a fixed baseline (default $Y = 0$) or each series' first-point baseline $Y(\text{Start } X)$. Open it from **Analyze › Analyze…** under **XY & Regression**. It works with **XY** tables.
 
-- **Commands and aliases:** Run [`analysis.run`](../../commands.md) or `transform.run` with `auc` (the preferred name), `area_under_curve`, or `transform.auc`.
-- **Options and defaults:**
-  - `baseline`: either `{ "mode": "fixed", "value": 0.0 }` (or a bare finite number; the default is $Y = 0$), or `{ "mode": "first_point" }` (or `"first_point"`), which uses $Y(\text{Start } X)$ within each series' clipped window.
-  - `x_min` and `x_max`: optional inclusive bounds. When both are set, `x_min < x_max` is required. A bound that falls between data points is placed on the curve by linear interpolation, giving $(a, Y(a))$ and $(b, Y(b))$.
-  - `independent_time_points`: boolean (default `false`). It must be `true` for the Bailer (1988) `NetAreaSe` to be computed.
-  - `min_peak_height`: the non-negative height above the baseline that a peak must reach to be kept (default `0.0`).
-  - `min_area_fraction`: the fraction of the positive area, in $[0.0, 1.0]$, that a peak must contain to be kept (default `0.0`).
-- **Partial-window interpolation, Bailer knot weights, and peak clipping:**
-  - When `x_min` and `x_max` are given, the data must cover them to within `tol(bound) = 1e-12 * max(1, |bound|)`. Floating-point jitter within this tolerance is snapped to the bound; a window that extends beyond the data fails.
-  - Each segment $[x_i, x_{i+1}]$ is clipped to $[a, b]$; let $L = b - a$ be the clipped width. The analysis computes $t_a = (a - x_i) / (x_{i+1} - x_i)$, $t_b = (b - x_i) / (x_{i+1} - x_i)$, and the midpoint $m = (t_a + t_b) / 2$. The trapezoidal integral then accumulates the knot weights `w_i += L * (1 - m)` and `w_{i+1} += L * m`.
-  - With the `first_point` baseline, the analysis subtracts $W = \text{End } X - \text{Start } X$ times the baseline's interpolation weights (`w_{k_0} -= W * (1 - t_0)`, `w_{k_0+1} -= W * t_0`). This makes $\sum_k w_k = 0$ and keeps the Bailer variance $\text{Var}(\text{Net Area}) = \sum_k w_k^2 \text{SE}_k^2$ exact even when the baseline shares knots with the integral.
-  - `NetAreaSe` applies only to the signed `Net Area`. It is computed only when `independent_time_points` is `true` and every contributing knot has a finite SE (from $n \ge 2$ replicates or from parametric summary subcolumns). Otherwise `NetAreaSe` stays blank, and a diagnostic note either explains the independence assumption or names the knots with $n = 1$.
-  - Peak detection runs on the clipped curve over `[Start X, End X]`, relative to the resolved baseline. Every peak therefore lies inside `[Start X, End X]`, and peaks are filtered by `min_peak_height` and `min_area_fraction`.
-- **Reported outputs:**
-  - **Summary** (`auc-summary`): Start X, End X, Span, N Points, Baseline, Positive Area, Negative Area, Net Area, Total Area, Net Area SE (Bailer, indep.), Peak Count, Peak X, Peak Y (for the tallest qualifying peak, breaking ties by largest area and then earliest $X$), and Status.
-  - **Descriptive Summary** (`auc-peaks`, when any peak qualifies): Series, Peak #, Peak X, Peak Y, Height Above Baseline, Start X, End X, Area, and Area Fraction.
-  - Scalars (keyed by dataset index): `PositiveArea`, `NegativeArea`, `NetArea`, `TotalArea`, and `NetAreaSe` (when computed).
-  - Analyzable table: a Multiple Variables sheet (Series, Start X, End X, Span, N Points, Baseline, Positive Area, Negative Area, Net Area, Total Area, Net Area SE) that can feed further analyses or `table.importPlateMap` (`source.value_column`).
-- **Diagnostic checks:**
-  - When one or both window bounds are omitted, CurveBook compares the effective `Start X` and `End X` of all series and warns if the series cover different windows.
-  - Missing or excluded interior rows between valid knots are bridged linearly (Yeh & Kwan 1978) and counted in an information note.
-  - A series that cannot be computed (because its span is truncated or it has fewer than 2 distinct finite `X` values) keeps its row in the Series table, with blank numeric cells, an explanation in Status, and a warning. The analysis fails only if no series succeeds.
-  - Text entries in `X` trigger a warning that explains the numeric-X requirement.
-- **Edge cases and limits:** Tied `X` observations are collapsed to their arithmetic mean, pooling the summary moments or the replicate SEM. Validation fails for invalid bounds (`x_min >= x_max`), non-finite baselines, a negative `min_peak_height`, a `min_area_fraction` outside $[0, 1]$, and tables that are not XY.
-- **References and verification:**
-  - References: Yeh & Kwan (1978) (*J. Pharmacokinet. Biopharm.* 6(1):79–98); Bailer (1988) (*J. Pharmacokinet. Biopharm.* 16(3):303–309).
-  - Verified against: `R 4.6.1`, `SciPy`, and exact closed-form benchmarks for partial windows and first-point knot weights ([verification overview](../../evidence/overview.md)).
+The analysis also detects peaks above baseline (filtered by minimum peak height and minimum area fraction) and computes Bailer (1988) standard errors for signed net area when time points are sampled from independent subjects. The *X* column must contain finite numbers in your desired units (see the [Numeric-X contract](../tables.md#numeric-x-contract)).
+
+### Reported outputs & interpretation
+
+- **Summary:** Start *X*, End *X*, Span, *N* Points, Baseline, Positive Area, Negative Area, Net Area, Total Area, Bailer Net Area SE (when independent time points are enabled and every knot has a finite SE), Peak Count, Peak *X*, Peak *Y* (tallest qualifying peak, breaking ties by largest area then earliest *X*), and Status.
+- **Descriptive Summary** (when peaks qualify): Per-peak coordinates, height above baseline, start/end *X*, area, and area fraction.
+- **Analyzable Data:** A Multiple Variables summary sheet ready for downstream group comparisons or plate-map workflows.
+
+See [Analysis Registry: `area-under-curve`](../registry/tables.html#analysis-kind-area-under-curve) for linkable scalar keys.
+
+### Assumptions, diagnostics & edge cases
+
+- **Partial-window interpolation & Bailer weights:** Window bounds must lie within the series' observed $X$ range (within relative tolerance $10^{-12}$). Bounds between data points are linearly interpolated; each clipped segment accumulates trapezoidal knot weights $w_i$ so that $\text{Var}(\text{Net Area}) = \sum_k w_k^2 \text{SE}_k^2$ remains exact even under a first-point baseline (where subtracting baseline interpolation weights keeps $\sum_k w_k = 0$).
+- **Bailer SE availability:** Net Area SE applies only to signed Net Area and requires independent time points plus a finite SE at every contributing knot ($n \ge 2$ replicates or parametric summary subcolumns). Otherwise it stays blank with an explanatory diagnostic note.
+- **Window mismatches & missing interior points:** Warns when series cover different effective windows. Missing or excluded interior rows are bridged linearly and counted in a note. Uncomputable series keep a row with an explanation in Status; the analysis fails only if no series succeeds.
+- **Ties and validation:** Tied *X* values collapse to their arithmetic mean (pooling replicate SEM or summary moments). Text entries in *X* trigger a numeric-X warning. Invalid bounds ($x_{\min} \ge x_{\max}$), non-finite baselines, negative minimum peak height, out-of-range area fractions, and non-XY tables are rejected.
+
+### References & verification
+
+- **References:** Yeh & Kwan (1978) (*J. Pharmacokinet. Biopharm.* 6(1):79–98); Bailer (1988) (*J. Pharmacokinet. Biopharm.* 16(3):303–309).
+- **Verification:** Verified against R, SciPy, and exact closed-form benchmarks for partial windows and first-point knot weights ([verification overview](../../evidence/overview.md)).
+
+<details>
+<summary>Automation (CLI & JSON options)</summary>
+
+- **Commands:** Run [`analysis.run`](../../commands.md) or `transform.run` with `kind` set to `auc` (preferred), `area_under_curve`, or `transform.auc`.
+- **Key options:** `baseline` (fixed value, default `0.0`, or `"first_point"`), `x_min`, `x_max`, `independent_time_points` (default `false`), `min_peak_height` (default `0.0`), and `min_area_fraction` in $[0, 1]$ (default `0.0`).
+- **Full wire schema:** See [Analysis Registry: `area-under-curve`](../registry/tables.html#analysis-kind-area-under-curve) and [Control protocol & batch runs](../automation/control-and-batch.md).
+
+</details>
 
 ---
 
 ## Curve calculus (differentiate, integrate, smooth) {#analysis-curve-calculus}
 
-This analysis computes the numerical first or second derivative of a curve, its cumulative trapezoidal integral, or a smoothed version of it (Savitzky–Golay, moving average, or Cleveland LOWESS). It runs as a full XY analysis linked to its source data, and it publishes an `analyzable_data` table that further analyses can use. It works only with XY tables (see [Analysis Registry: `curve-calculus`](../registry/tables.html#analysis-kind-curve-calculus)).
+### Overview & when to use
 
-- **Commands and aliases:** Run [`analysis.run`](../../commands.md) or `transform.run` with `curve_calculus` (the preferred name), `smooth_differentiate_integrate`, `differentiate`, `smooth`, or `transform.curve_calculus`.
-- **Options and defaults:**
-  - `operation` takes one of these values:
-    - `first_derivative` or `second_derivative`, computed by shifted 3-point Lagrange quadratic differentiation on uniform or non-uniform grids.
-    - `{"CumulativeIntegral": {"baseline": 0.0}}`.
-    - `{"SmoothSavitzkyGolay": {"window": 5, "order": 2}}`.
-    - `{"SmoothMovingAverage": {"window": 3}}`.
-    - `{"SmoothLowess": {"span": 0.5, "robustness_iters": 3}}` (`robustness_iters` defaults to `3`, maximum `20`).
-- **Reported outputs:**
-  - **Summary** (`curve-calculus-summary`): `Operation`, `N Points`, `Start X`, `End X`, `Min Y`, `Max Y`, and `End Y`, plus linkable scalars `PointCount`, `MinY`, `MaxY`, and `EndY`.
-  - **Curve Values** (`curve-calculus-values`, preview capped at the first `10,000` rows) and an **Analyzable Data** XY sheet holding the full differentiated, integrated, or smoothed curves. You can graph the sheet directly or pass it on to a regression or an AUC analysis.
-- **Diagnostic checks:** Replicate and pre-summarized rows are collapsed to row means before computing the operation. Numerical differentiation rejects duplicate $X$ values, whereas cumulative integration starts at $(x_0, 0.0)$ and collapses tied $X$ values. The analysis also checks that a Savitzky–Golay window is odd and larger than the polynomial order ($w > \text{order}$), and that a LOWESS span lies in $(0, 1]$.
-- **References and verification:**
-  - References: Savitzky & Golay (1964); Gorry (1990); Cleveland (1979); Burden & Faires (2011) shifted Lagrange differentiation.
-  - Verified against: `R 4.6.1` offline transform oracles ([verification overview](../../evidence/overview.md)).
+Use curve calculus to compute numerical first or second derivatives, cumulative trapezoidal integrals, or smoothed curves directly from an **XY** table. Open it from **Analyze › Analyze…** under **XY & Regression**.
+
+Supported operations are:
+
+- **First and second derivatives:** Shifted 3-point Lagrange quadratic differentiation on uniform or non-uniform grids.
+- **Cumulative integral:** Cumulative trapezoidal integration above a chosen baseline (default `0.0`), starting at $(x_0, 0)$.
+- **Smoothing:** Savitzky–Golay polynomial smoothing (odd window width strictly greater than polynomial order), moving average, or Cleveland LOWESS (span in $(0, 1]$ and robustness iterations).
+
+### Reported outputs & interpretation
+
+- **Summary:** Operation, point count, start/end *X*, min/max *Y*, and end *Y*.
+- **Curve Values** (preview capped at `10,000` rows) and **Analyzable Data:** A full derived XY table you can graph directly or pass into regression or AUC analyses.
+
+See [Analysis Registry: `curve-calculus`](../registry/tables.html#analysis-kind-curve-calculus) for linkable scalar keys.
+
+### Assumptions, diagnostics & edge cases
+
+- **Replicate collapse:** Replicate and pre-summarized rows are collapsed to row means before computing the operation.
+- **Tied *X* values:** Numerical differentiation rejects duplicate *X* values; cumulative integration collapses tied *X* values.
+- **Parameter checks:** Validates that Savitzky–Golay windows are odd and strictly larger than the polynomial order, and that LOWESS spans lie in $(0, 1]$.
+
+### References & verification
+
+- **References:** Savitzky & Golay (1964); Gorry (1990); Cleveland (1979); Burden & Faires (2011) shifted Lagrange differentiation.
+- **Verification:** Verified against R reference oracles ([verification overview](../../evidence/overview.md)).
+
+<details>
+<summary>Automation (CLI & JSON options)</summary>
+
+- **Commands:** Run [`analysis.run`](../../commands.md) or `transform.run` with `kind` set to `curve_calculus` (preferred), `smooth_differentiate_integrate`, `differentiate`, `smooth`, or `transform.curve_calculus`.
+- **Key options:** `operation` selects first derivative, second derivative, cumulative integral (`baseline`), Savitzky–Golay (`window`, `order`), moving average (`window`), or LOWESS (`span`, `robustness_iters` default `3`, max `20`).
+- **Full wire schema:** See [Analysis Registry: `curve-calculus`](../registry/tables.html#analysis-kind-curve-calculus) and [Control protocol & batch runs](../automation/control-and-batch.md).
+
+</details>

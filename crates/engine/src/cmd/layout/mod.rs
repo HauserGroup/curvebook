@@ -7,9 +7,11 @@ use curvebook_doc::{
 };
 use serde_json::{Value, json};
 
-use super::analysis::{merge_json_struct, parse_u64_json_value};
+use super::analysis::{json_object_has_all_keys, merge_json_struct, parse_u64_json_value, strip_null_default_keys};
 use super::export::compile_scene_for_sheet;
-use super::graph::{parse_canvas_resize_mode, parse_figure_canvas_preset, parse_rgba8, safe_scale_ratio, scale_finite, scale_rect_pt};
+use super::graph::{
+    parse_canvas_resize_mode, parse_figure_canvas_preset, parse_rgba8, safe_scale_ratio, scale_finite, scale_locked_rect_pt, scale_rect_pt,
+};
 use super::helpers::{bad_input, bad_input_ptr, next_unique_sheet_id, parse_sheet_id, require_layout_sheet, require_layout_sheet_mut};
 use super::params::deserialize_strict;
 use super::{CommandSpec, Ctx};
@@ -35,11 +37,12 @@ pub(crate) use images::{LayoutImageInsertArgs, exec_layout_insert_image, exec_la
 pub use images::{LayoutInsertImageParams, LayoutUpdateImageParams};
 use panels::collect_layout_out_of_bounds_warnings;
 pub(crate) use panels::{
-    exec_layout_add_panel, exec_layout_align_origins, exec_layout_equalize_scaling, exec_layout_remove_panel, exec_layout_reorder_panel,
+    exec_layout_add_panel, exec_layout_align_origins, exec_layout_distribute, exec_layout_equalize_scaling, exec_layout_remove_panel,
+    exec_layout_reorder_panel,
 };
 pub use params::{
-    LayoutAddPanelParams, LayoutAlignOriginsParams, LayoutApplyCanvasPresetParams, LayoutCreateParams, LayoutEqualizeScalingParams,
-    LayoutRemovePanelParams, LayoutReorderPanelParams, LayoutSetSpecParams, LayoutSpecFieldsParams,
+    LayoutAddPanelParams, LayoutAlignOriginsParams, LayoutApplyCanvasPresetParams, LayoutCreateParams, LayoutDistributeParams,
+    LayoutEqualizeScalingParams, LayoutRemovePanelParams, LayoutReorderPanelParams, LayoutSetSpecParams, LayoutSpecFieldsParams,
 };
 
 pub(crate) fn exec_layout_create(ctx: &mut Ctx<'_>, params: LayoutCreateParams) -> Result<CommandOutcome, EngineError> {
@@ -194,13 +197,81 @@ pub(crate) fn exec_layout_set_spec(ctx: &mut Ctx<'_>, params: LayoutSetSpecParam
             {
                 return Err(DocError::TooManyLayoutItems { count: items_arr.len(), max: MAX_LAYOUT_ITEMS }.into());
             }
-            let merged = merge_json_struct(spec, spec_val)?;
+            const FULL_LAYOUT_SPEC_KEYS: &[&str] =
+                &["width", "height", "unit", "orientation", "grid_template", "align_plot_origins", "panel_badges", "background_fill", "items"];
+            const FULL_PROTRUSION_GRID_KEYS: &[&str] =
+                &["enabled", "col_gap_pt", "row_gap_pt", "page_margins_pt", "default_tell_width", "default_tell_height", "tight_fit"];
+            const FULL_SHARED_LEGEND_KEYS: &[&str] = &["enabled", "merge", "unique", "position", "bordered", "tell_size"];
+            const LAYOUT_NULL_RESET_KEYS: &[&str] = &[
+                "row_gutter_pt",
+                "col_gutter_pt",
+                "style_profile",
+                "share_linked_grid_labels",
+                "row_labels",
+                "col_labels",
+                "keep_own_axis_label_panel_ids",
+                "protrusion_grid",
+                "shared_legend",
+            ];
+
+            let old_unit = spec.unit;
+            let patch_obj = spec_val.as_object();
+            let has_width = patch_obj.is_some_and(|o| o.contains_key("width"));
+            let has_height = patch_obj.is_some_and(|o| o.contains_key("height"));
+            let has_orientation = patch_obj.is_some_and(|o| o.contains_key("orientation"));
+            let has_unit = patch_obj.is_some_and(|o| o.contains_key("unit"));
+
+            let merged = if json_object_has_all_keys(spec_val, FULL_LAYOUT_SPEC_KEYS) {
+                spec_val.clone()
+            } else {
+                let mut m = merge_json_struct(spec, spec_val)?;
+                if let Some(m_obj) = m.as_object_mut() {
+                    if let Some(pg_patch) = spec_val.get("protrusion_grid") {
+                        if json_object_has_all_keys(pg_patch, FULL_PROTRUSION_GRID_KEYS) {
+                            m_obj.insert(String::from("protrusion_grid"), pg_patch.clone());
+                        } else if let Some(merged_pg) = m_obj.get_mut("protrusion_grid") {
+                            strip_null_default_keys(merged_pg, &["placements"]);
+                        }
+                    }
+                    if let Some(sl_patch) = spec_val.get("shared_legend")
+                        && json_object_has_all_keys(sl_patch, FULL_SHARED_LEGEND_KEYS)
+                    {
+                        m_obj.insert(String::from("shared_legend"), sl_patch.clone());
+                    }
+                }
+                strip_null_default_keys(&mut m, LAYOUT_NULL_RESET_KEYS);
+                m
+            };
             *spec = deserialize_strict::<LayoutSpec>(&merged, "/spec").map_err(|mut err| {
                 let mut mapped = bad_input(format!("invalid layout `spec`: {err}"))
                     .with_remediation("Supply fields matching LayoutSpec or use shorthand fields without `spec`.");
                 mapped.details = err.details.take().or_else(|| Some(json!({ "pointer": "/spec" })));
                 mapped
             })?;
+            // CB-1726: when only `unit` changes in a partial `spec` overlay, convert stored dimensions so physical size stays constant.
+            if has_unit && !has_width && !has_height && spec.unit != old_unit {
+                spec.width = spec.unit.from_points(old_unit.to_points(spec.width));
+                spec.height = spec.unit.from_points(old_unit.to_points(spec.height));
+            }
+            // CB-1725: mirror top-level orientation/dimension rules for partial `spec` overlays.
+            if has_orientation && !has_width && !has_height {
+                let should_swap = match spec.orientation {
+                    PageOrientation::Portrait => spec.width > spec.height,
+                    PageOrientation::Landscape => spec.height > spec.width,
+                };
+                if should_swap {
+                    std::mem::swap(&mut spec.width, &mut spec.height);
+                }
+            } else if (has_width || has_height) && !has_orientation {
+                spec.orientation = if spec.width >= spec.height { PageOrientation::Landscape } else { PageOrientation::Portrait };
+            }
+            let has_items = patch_obj.is_some_and(|o| o.contains_key("items"));
+            if has_items {
+                // CB-1730: prune dangling per-panel settings whenever `items` are replaced.
+                let valid_ids: std::collections::HashSet<&str> = spec.items.iter().map(LayoutItem::id).collect();
+                spec.keep_own_axis_label_panel_ids.retain(|pid| valid_ids.contains(pid.as_str()));
+                spec.protrusion_grid.placements.retain(|p| valid_ids.contains(p.item_id.as_str()));
+            }
         } else {
             apply_layout_spec_fields(spec, &params.fields)?;
         }
@@ -266,12 +337,19 @@ fn resize_layout_spec(spec: &mut LayoutSpec, preset: FigureCanvasPreset, mode: C
                     *font_size_pt = scale_finite(*font_size_pt, scale_1d, "layout.text_callout.font_size_pt")?.max(0.5);
                 }
             }
-            LayoutItem::EmbeddedImage { bounds_pt, crop, border, .. } => {
-                *bounds_pt = scale_rect_pt(*bounds_pt, sx, sy)?;
-                crop.left_pt = scale_finite(crop.left_pt, sx, "layout.image.crop.left_pt")?;
-                crop.right_pt = scale_finite(crop.right_pt, sx, "layout.image.crop.right_pt")?;
-                crop.top_pt = scale_finite(crop.top_pt, sy, "layout.image.crop.top_pt")?;
-                crop.bottom_pt = scale_finite(crop.bottom_pt, sy, "layout.image.crop.bottom_pt")?;
+            LayoutItem::EmbeddedImage { bounds_pt, lock_aspect_ratio, crop, border, .. } => {
+                let (cx, cy) = if *lock_aspect_ratio {
+                    let (scaled, u) = scale_locked_rect_pt(*bounds_pt, sx, sy)?;
+                    *bounds_pt = scaled;
+                    (u, u)
+                } else {
+                    *bounds_pt = scale_rect_pt(*bounds_pt, sx, sy)?;
+                    (sx, sy)
+                };
+                crop.left_pt = scale_finite(crop.left_pt, cx, "layout.image.crop.left_pt")?;
+                crop.right_pt = scale_finite(crop.right_pt, cx, "layout.image.crop.right_pt")?;
+                crop.top_pt = scale_finite(crop.top_pt, cy, "layout.image.crop.top_pt")?;
+                crop.bottom_pt = scale_finite(crop.bottom_pt, cy, "layout.image.crop.bottom_pt")?;
                 if mode == CanvasResizeMode::ProportionalScale
                     && let Some(b) = border
                 {
@@ -279,6 +357,28 @@ fn resize_layout_spec(spec: &mut LayoutSpec, preset: FigureCanvasPreset, mode: C
                 }
             }
         }
+    }
+    if let Some((x, y)) = spec.shared_legend.explicit_position_pt {
+        spec.shared_legend.explicit_position_pt = Some((
+            scale_finite(x, sx, "layout.shared_legend.explicit_position_pt.x")?,
+            scale_finite(y, sy, "layout.shared_legend.explicit_position_pt.y")?,
+        ));
+    }
+    if mode == CanvasResizeMode::ProportionalScale {
+        if let Some(gap) = spec.protrusion_grid.col_gap_pt {
+            spec.protrusion_grid.col_gap_pt = Some(scale_finite(gap, sx, "layout.protrusion_grid.col_gap_pt")?);
+        }
+        if let Some(gap) = spec.protrusion_grid.row_gap_pt {
+            spec.protrusion_grid.row_gap_pt = Some(scale_finite(gap, sy, "layout.protrusion_grid.row_gap_pt")?);
+        }
+        spec.protrusion_grid.page_margins_pt.left =
+            scale_finite(spec.protrusion_grid.page_margins_pt.left, sx, "layout.protrusion_grid.page_margins_pt.left")?;
+        spec.protrusion_grid.page_margins_pt.right =
+            scale_finite(spec.protrusion_grid.page_margins_pt.right, sx, "layout.protrusion_grid.page_margins_pt.right")?;
+        spec.protrusion_grid.page_margins_pt.top =
+            scale_finite(spec.protrusion_grid.page_margins_pt.top, sy, "layout.protrusion_grid.page_margins_pt.top")?;
+        spec.protrusion_grid.page_margins_pt.bottom =
+            scale_finite(spec.protrusion_grid.page_margins_pt.bottom, sy, "layout.protrusion_grid.page_margins_pt.bottom")?;
     }
     Ok(())
 }
@@ -289,9 +389,17 @@ fn apply_layout_spec_fields(spec: &mut LayoutSpec, fields: &LayoutSpecFieldsPara
         spec.width = fresh.width;
         spec.height = fresh.height;
         spec.unit = fresh.unit;
+        spec.orientation = fresh.orientation;
     }
     if let Some(ref unit_val) = fields.unit {
-        spec.unit = parse_physical_unit(unit_val)?;
+        let next_unit = parse_physical_unit(unit_val)?;
+        // CB-1726: when `unit` changes without explicit `width`/`height`, convert stored dimensions to preserve physical size.
+        if fields.width.is_none() && fields.height.is_none() && next_unit != spec.unit {
+            let old_unit = spec.unit;
+            spec.width = next_unit.from_points(old_unit.to_points(spec.width));
+            spec.height = next_unit.from_points(old_unit.to_points(spec.height));
+        }
+        spec.unit = next_unit;
     }
     if let Some(w) = fields.width {
         spec.width = w;
@@ -311,11 +419,25 @@ fn apply_layout_spec_fields(spec: &mut LayoutSpec, fields: &LayoutSpecFieldsPara
                 std::mem::swap(&mut spec.width, &mut spec.height);
             }
         }
+    } else if fields.width.is_some() || fields.height.is_some() {
+        spec.orientation = if spec.width >= spec.height { PageOrientation::Landscape } else { PageOrientation::Portrait };
     }
     match &fields.grid_template {
         None => {}
         Some(None) => spec.grid_template = None,
         Some(Some(grid_val)) => spec.grid_template = Some(parse_grid_template(grid_val)?),
+    }
+    if let Some(rg) = fields.row_gutter_pt {
+        if !rg.is_finite() || rg < 0.0 {
+            return Err(bad_input_ptr("/row_gutter_pt", "`row_gutter_pt` must be a finite non-negative number"));
+        }
+        spec.row_gutter_pt = rg;
+    }
+    if let Some(cg) = fields.col_gutter_pt {
+        if !cg.is_finite() || cg < 0.0 {
+            return Err(bad_input_ptr("/col_gutter_pt", "`col_gutter_pt` must be a finite non-negative number"));
+        }
+        spec.col_gutter_pt = cg;
     }
     if let Some(align) = fields.align_plot_origins {
         spec.align_plot_origins = align;

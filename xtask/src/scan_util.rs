@@ -98,17 +98,18 @@ pub(crate) fn visit_lossy_text_with_nul_fallback(bytes: &[u8], mut on_text: impl
 
 pub(crate) fn visit_ascii_graphic_runs(bytes: &[u8], min_len: usize, mut on_run: impl FnMut(&str)) {
     let mut idx = 0usize;
-    while idx < bytes.len() {
-        if !(bytes[idx].is_ascii_graphic() || bytes[idx] == b' ') {
+    while let Some(&b) = bytes.get(idx) {
+        if !(b.is_ascii_graphic() || b == b' ') {
             idx += 1;
             continue;
         }
         let start = idx;
-        while idx < bytes.len() && (bytes[idx].is_ascii_graphic() || bytes[idx] == b' ') {
+        while bytes.get(idx).is_some_and(|&c| c.is_ascii_graphic() || c == b' ') {
             idx += 1;
         }
         if idx - start >= min_len
-            && let Ok(run) = std::str::from_utf8(&bytes[start..idx])
+            && let Some(slice) = bytes.get(start..idx)
+            && let Ok(run) = std::str::from_utf8(slice)
         {
             on_run(run);
         }
@@ -198,12 +199,13 @@ pub(crate) fn match_prefixed_token_rules(line: &str, rules: &[PrefixedTokenRule]
             let mut start = 0usize;
             while let Some(rel) = line.get(start..).and_then(|s| s.find(prefix)) {
                 let pos = start + rel;
-                let left_ok = pos == 0
-                    || (!bytes[pos - 1].is_ascii_alphanumeric() && bytes[pos - 1] != b'_' && (!rule.reject_hyphen_left || bytes[pos - 1] != b'-'));
-                let tail_len = bytes[pos + prefix.len()..]
-                    .iter()
-                    .take_while(|&&b| b.is_ascii_alphanumeric() || b == b'_' || (rule.allow_hyphen_in_tail && b == b'-'))
-                    .count();
+                let left_ok = pos
+                    .checked_sub(1)
+                    .and_then(|k| bytes.get(k))
+                    .is_none_or(|&b| !b.is_ascii_alphanumeric() && b != b'_' && (!rule.reject_hyphen_left || b != b'-'));
+                let tail_len = bytes.get(pos + prefix.len()..).map_or(0, |s| {
+                    s.iter().take_while(|&&b| b.is_ascii_alphanumeric() || b == b'_' || (rule.allow_hyphen_in_tail && b == b'-')).count()
+                });
                 if left_ok && tail_len >= rule.min_tail {
                     return Some(rule.kind);
                 }
@@ -328,7 +330,9 @@ pub(crate) fn parse_md_tables(md: &str) -> Vec<MdTable<'_>> {
             idx += 2;
             while let Some(&row_raw) = lines.get(idx) {
                 let rt = row_raw.trim();
-                if fence.update(rt) || !is_md_table_row(rt) {
+                // CB-1997: Do not toggle `fence` here; leave fence lines for the outer loop so a
+                // fence immediately following a table is not processed twice.
+                if !is_md_table_row(rt) {
                     break;
                 }
                 rows.push(MdTableRow { line: idx + 1, raw: rt });
@@ -523,9 +527,13 @@ pub(crate) struct ScratchDir(PathBuf);
 
 impl ScratchDir {
     pub(crate) fn new(prefix: &str, label: &str) -> Result<Self, String> {
+        Self::new_in(&std::env::temp_dir(), prefix, label)
+    }
+
+    pub(crate) fn new_in(parent: &Path, prefix: &str, label: &str) -> Result<Self, String> {
         let seq = SCRATCH_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let path = std::env::temp_dir().join(format!("{prefix}-{label}-{}-{nanos}-{seq}", std::process::id()));
+        let path = parent.join(format!("{prefix}-{label}-{}-{nanos}-{seq}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).map_err(|e| format!("create scratch dir {}: {e}", path.display()))?;
         Ok(Self(path))
@@ -534,6 +542,11 @@ impl ScratchDir {
     pub(crate) fn path(&self) -> &Path {
         &self.0
     }
+}
+
+#[cfg_attr(not(feature = "docs-site"), allow(dead_code))]
+pub(crate) fn workspace_version_or_pkg(root: &Path) -> String {
+    crate::version::read_workspace_version_from_root(root).unwrap_or_else(|_| String::from(env!("CARGO_PKG_VERSION")))
 }
 
 impl Drop for ScratchDir {
@@ -602,7 +615,7 @@ pub(crate) fn strip_hash_comment(line: &str, require_ws_before_hash: bool) -> &s
             }
         } else if matches!(b, b'"' | b'\'') {
             quote = b;
-        } else if b == b'#' && (!require_ws_before_hash || i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+        } else if b == b'#' && (!require_ws_before_hash || i.checked_sub(1).and_then(|k| bytes.get(k)).is_none_or(u8::is_ascii_whitespace)) {
             return line.get(..i).unwrap_or(line);
         }
     }
@@ -618,7 +631,7 @@ pub(crate) fn next_ident_pattern_match<'a>(line: &str, from: usize, patterns: &[
         let mut search = from;
         while let Some(rel) = line.get(search..).and_then(|s| s.find(pat)) {
             let (pos, end) = (search + rel, search + rel + pat.len());
-            if (pos == 0 || !is_ident_byte(bytes[pos - 1])) && (end == bytes.len() || !is_ident_byte(bytes[end])) {
+            if pos.checked_sub(1).and_then(|k| bytes.get(k)).is_none_or(|&b| !is_ident_byte(b)) && bytes.get(end).is_none_or(|&b| !is_ident_byte(b)) {
                 if best.is_none_or(|(bp, bpat)| pos < bp || (pos == bp && pat.len() > bpat.len())) {
                     best = Some((pos, pat));
                 }
@@ -662,7 +675,7 @@ pub(crate) fn find_html_raw_close_tag_start(html: &str, body_start: usize, tag_l
     let (b, t) = (html.as_bytes(), tag_lower.as_bytes());
     // CB-1145: a body shorter than `</tag` has no close tag; never index past the end.
     (body_start..=b.len().checked_sub(2 + t.len())?).find(|&i| {
-        b.get(i..i + 2 + t.len()).is_some_and(|w| w.starts_with(b"</") && w[2..].eq_ignore_ascii_case(t))
+        b.get(i..i + 2 + t.len()).and_then(|w| w.strip_prefix(b"</")).is_some_and(|rest| rest.eq_ignore_ascii_case(t))
             && matches!(b.get(i + 2 + t.len()), Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n' | b'\x0c'))
     })
 }
@@ -679,8 +692,8 @@ pub(crate) fn find_html_tag_close(rest: &str) -> Option<usize> {
         return rest.find('>');
     }
     let (mut s, mut i) = (0u8, usize::from(bytes.first() == Some(&b'/')));
-    while i < bytes.len() {
-        s = match (s, bytes[i]) {
+    while let Some(&ch) = bytes.get(i) {
+        s = match (s, ch) {
             (5, b'"') | (6, b'\'') => 1,
             (5 | 6, _) => s,
             (_, b'>') => return Some(i),
@@ -712,7 +725,7 @@ pub(crate) fn extract_html_tag_name(trimmed_tag: &str) -> &str {
 pub(crate) fn parse_html_tag_attributes(tag_body: &str) -> Vec<(String, String)> {
     let (b, mut attrs) = (tag_body.as_bytes(), Vec::new());
     let skip = |i: &mut usize, pred: fn(&u8) -> bool| {
-        while *i < b.len() && pred(&b[*i]) {
+        while b.get(*i).is_some_and(pred) {
             *i += 1;
         }
     };
@@ -735,10 +748,10 @@ pub(crate) fn parse_html_tag_attributes(tag_body: &str) -> Vec<(String, String)>
         }
         i += 1;
         skip(&mut i, u8::is_ascii_whitespace);
-        let (vs, ve) = if matches!(b.get(i), Some(b'"' | b'\'')) {
-            let (q, vs) = (b[i], i + 1);
+        let (vs, ve) = if let Some(&q) = b.get(i).filter(|&&c| matches!(c, b'"' | b'\'')) {
+            let vs = i + 1;
             i = vs;
-            while i < b.len() && b[i] != q {
+            while b.get(i).is_some_and(|&c| c != q) {
                 i += 1;
             }
             let ve = i;
@@ -1104,5 +1117,25 @@ pub(crate) mod test_support {
             out.extend_from_slice(&if little_endian { u.to_le_bytes() } else { u.to_be_bytes() });
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_md_tables;
+
+    #[test]
+    fn cb_1997_code_fence_immediately_after_table_preserves_subsequent_tables() {
+        for fence in ["```", "~~~"] {
+            let md = format!(
+                "| A | B |\n|---|---|\n| r1 | v1 |\n{fence}markdown\n| Fake | Ignored |\n|---|---|\n| nope | nope |\n{fence}\n\n| C | D |\n|---|---|\n| r2 | v2 |\n"
+            );
+            let tables = parse_md_tables(&md);
+            assert_eq!(tables.len(), 2, "fence `{fence}` immediately after table must not hide later tables");
+            assert_eq!(tables[0].rows.len(), 1);
+            assert_eq!(tables[0].rows[0].raw, "| r1 | v1 |");
+            assert_eq!(tables[1].rows.len(), 1);
+            assert_eq!(tables[1].rows[0].raw, "| r2 | v2 |");
+        }
     }
 }

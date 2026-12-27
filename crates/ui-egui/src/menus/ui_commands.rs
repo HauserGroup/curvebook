@@ -1,179 +1,7 @@
-//! UI-only commands handled by the front-end shell (`curvebook-ui-egui`) rather than the headless
-//! document engine. Mirrored to `crates/mcp/src/ui_catalog.rs` by `cargo xtask ui-commands`.
+//! UI-only commands handled by `curvebook-ui-egui`; mirrored to `crates/mcp/src/ui_catalog.rs` by `cargo xtask ui-commands`.
+pub use super::ui_command_spec::{ActionRank, HeadlessReach, UiCommandSpec};
 
-/// Structural importance tier for a UI action slot or command (`docs/interface-design.md` I4.1–I4.2).
-///
-/// Toolbars shrink deterministically by dropping [`Self::Overflow`] slots into `"⋯"` first, then
-/// [`Self::Secondary`] slots, while preserving [`Self::Primary`] until last. Each panel or modal
-/// dialog exposes at most one [`Self::Primary`] action.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum ActionRank {
-    /// Main action on a surface (at most one per panel or modal dialog).
-    Primary,
-    /// Core contextual action kept visible while horizontal room permits.
-    Secondary,
-    /// Lower-frequency action that moves first into `"⋯"`, menus, or the Command Palette.
-    Overflow,
-}
-
-impl ActionRank {
-    /// Higher weight means higher retention priority when horizontal space shrinks.
-    #[must_use]
-    pub const fn retention_priority(self) -> u8 {
-        match self {
-            Self::Primary => 2,
-            Self::Secondary => 1,
-            Self::Overflow => 0,
-        }
-    }
-
-    /// Returns `true` when this rank marks a surface's single primary action.
-    #[must_use]
-    pub const fn is_primary(self) -> bool {
-        matches!(self, Self::Primary)
-    }
-}
-
-/// Whether a front-end `UI_COMMANDS` action is reachable headlessly via CLI / MCP
-/// (`curvebook_engine::cmd::registry()`), and why if not.
-///
-/// Verified by `crates/mcp` tests: every command ID listed in [`Self::Engine`] or
-/// [`Self::Partial`] must be registered in `curvebook_engine::cmd::registry()`.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub enum HeadlessReach {
-    /// Fully reachable headlessly via the listed engine command ID(s) in `cmd::registry()`
-    /// (the UI command is a dialog launcher, menu shortcut, or thin front-end wrapper).
-    Engine(&'static [&'static str]),
-    /// Partially reachable headlessly: the listed engine command(s) cover the core document or
-    /// export primitives, while the UI command adds front-end orchestration or OS integration.
-    Partial(&'static [&'static str]),
-    /// Not reachable headlessly because the action operates strictly on window, viewport, focus,
-    /// layout-chrome, or interactive UI-only state.
-    NeedsWindow,
-    /// Not reachable headlessly because the action requires an OS service (system clipboard,
-    /// native print spooler/dialog, or default web browser).
-    NeedsOsService,
-    /// Not reachable headlessly yet: candidate capability to expose in `curvebook_engine::cmd`.
-    EngineGap,
-}
-
-impl HeadlessReach {
-    /// Short machine-readable reachability status (`"yes"`, `"partial"`, or `"no"`).
-    #[must_use]
-    pub const fn status(self) -> &'static str {
-        match self {
-            Self::Engine(_) => "yes",
-            Self::Partial(_) => "partial",
-            Self::NeedsWindow | Self::NeedsOsService | Self::EngineGap => "no",
-        }
-    }
-
-    /// Machine-readable reason when [`Self::status`] is `"no"` (`None` for `"yes"` and `"partial"`).
-    #[must_use]
-    pub const fn no_reason(self) -> Option<&'static str> {
-        match self {
-            Self::Engine(_) | Self::Partial(_) => None,
-            Self::NeedsWindow => Some("needs_window"),
-            Self::NeedsOsService => Some("needs_os_service"),
-            Self::EngineGap => Some("engine_gap"),
-        }
-    }
-
-    /// Backing `cmd::registry()` engine command ID(s), or an empty slice when none exist.
-    #[must_use]
-    pub const fn engine_commands(self) -> &'static [&'static str] {
-        match self {
-            Self::Engine(ids) | Self::Partial(ids) => ids,
-            Self::NeedsWindow | Self::NeedsOsService | Self::EngineGap => &[],
-        }
-    }
-}
-
-/// Declarative metadata for a front-end UI command.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct UiCommandSpec {
-    pub id: &'static str,
-    pub label: &'static str,
-    pub shortcut: &'static str,
-    pub params_doc: &'static str,
-    pub summary: &'static str,
-    pub beginner: &'static str,
-    pub rank: ActionRank,
-    pub headless: HeadlessReach,
-}
-
-/// Returns `true` when `command_id` opens a dialog, wizard, or file picker to collect more input
-/// before running (`docs/interface-design.md` I6.3).
-///
-/// Commands matching this predicate carry a trailing Unicode ellipsis (`…`, U+2026) on menu items
-/// and buttons. Commands that act immediately or merely show/hide a view or panel return `false`.
-#[must_use]
-pub fn command_needs_more_input(command_id: &str) -> bool {
-    matches!(
-        command_id,
-        "project.open"
-            | "file.open"
-            | "file.open_unpacked_dir"
-            | "project.merge"
-            | "project.saveAs"
-            | "file.save_as"
-            | "project.saveTemplate"
-            | "project.instantiateTemplate"
-            | "ui.import.data.open"
-            | "table.importPzfx"
-            | "table.importPrism"
-            | "table.importCsv"
-            | "table.importXlsx"
-            | "ui.import.reshape.open"
-            | "sheet.createData"
-            | "table.paste"
-            | "ui.export.figure.open"
-            | "ui.export.pptx.open"
-            | "ui.export.docx.open"
-            | "ui.export.tableCsv.open"
-            | "ui.export.allTablesCsv.open"
-            | "ui.export.resultsCsv.open"
-            | "analysis.exportJson"
-            | "ui.export.pzfx.open"
-            | "ui.export.archive.open"
-            | "result.generateReport"
-            | "ui.print.open"
-            | "ui.sheet.find"
-            | "ui.grid.excludeWithReason"
-            | "app.preferences"
-            | "ui.graph.create.open"
-            | "ui.graph.insertModelEquation"
-            | "graph.insertImage"
-            | "layout.insertImage"
-            | "ui.table.simulateDistributions"
-            | "ui.table.convertArchetype.open"
-            | "ui.table.randomizeGroups"
-            | "ui.table.randomSampleRows"
-            | "ui.clonePipeline.open"
-            | "ui.applyPipeline.open"
-            | "ui.analyze.open"
-            | "analysis.add"
-            | "ui.editParams.open"
-            | "analysis.retargetData"
-            | "ui.powerWizard.open"
-            | "ui.changeGraphType.open"
-            | "ui.formatPoints.open"
-            | "ui.sheet.reorder.open"
-            | "ui.sheet.rename.open"
-            | "ui.table.decimalFormat.open"
-            | "ui.table.recodeLevels.open"
-            | "ui.table.insertColumnOrRows.open"
-            | "ui.graph.linkConstant.open"
-            | "ui.graph.pairwise.open"
-            | "ui.applyStyleFrom.open"
-            | "ui.graph.updateFigureStyle"
-            | "ui.layout.equalizeScaling.open"
-            | "ui.embeddedTable.format.open"
-            | "ui.image.format.open"
-    )
-}
-
-/// Front-end UI commands handled by the desktop shell (`curvebook-ui-egui`).
+/// Every front-end command, in palette order.
 pub const UI_COMMANDS: &[UiCommandSpec] = &[
     UiCommandSpec {
         id: "ui.navigator.toggle",
@@ -288,7 +116,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     UiCommandSpec {
         id: "ui.editParams.open",
         label: "Change Analysis Parameters\u{2026}",
-        shortcut: "Cmd+Alt+P",
+        shortcut: "Cmd+Shift+R",
         params_doc: "{\"sheet_id\":\"optional ResultSheetId\"}",
         summary: "Open the Change Analysis Parameters dialog for the active or specified result sheet.",
         beginner: "Reopen and edit statistical or curve-fitting parameters for the active result sheet.",
@@ -298,7 +126,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     UiCommandSpec {
         id: "ui.changeGraphType.open",
         label: "Change Graph Type\u{2026}",
-        shortcut: "Cmd+Alt+G",
+        shortcut: "Cmd+Shift+C",
         params_doc: "{\"sheet_id\":\"optional GraphSheetId\"}",
         summary: "Open the dialog to switch chart style or summary error bars.",
         beginner: "Change the active graph's plot family, bar mode, scatter overlay, or SD/SEM/CI error-bar style.",
@@ -352,6 +180,16 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         params_doc: "{}",
         summary: "Reset canvas zoom so the active sheet fits the viewport.",
         beginner: "Centers and scales the current graph or layout sheet to fill the visible workspace window.",
+        rank: ActionRank::Secondary,
+        headless: HeadlessReach::NeedsWindow,
+    },
+    UiCommandSpec {
+        id: "view.zoomActualSize",
+        label: "Actual Print Size",
+        shortcut: "",
+        params_doc: "{}",
+        summary: "Zoom the active graph or layout canvas to 100% actual physical print size.",
+        beginner: "Scales the sheet so 1 typographic point renders at 1/72 physical inch on the current display.",
         rank: ActionRank::Secondary,
         headless: HeadlessReach::NeedsWindow,
     },
@@ -410,8 +248,8 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         label: "Set UI Locale",
         shortcut: "",
         params_doc: "{\"locale\":\"en|de|es|fr|ja|ko|pt-BR|zh-CN|zh-TW|it|nl|pl|ru|tr|da|ar|he\"}",
-        summary: "Switch interface language and regional number/CSV formatting.",
-        beginner: "Updates UI labels, decimal separators, and RTL layout mirroring to one of the 16 supported locales.",
+        summary: "Switch interface language (`en` canonical; other locales are `[Draft]` with English fallback) and regional formatting.",
+        beginner: "Keep `en` by default unless the user explicitly asks for a `[Draft]` UI locale; pass explicit `csv_options` (`delimiter`, `decimal_separator`) for regional spreadsheets rather than changing UI language.",
         rank: ActionRank::Overflow,
         headless: HeadlessReach::NeedsWindow,
     },
@@ -481,7 +319,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         shortcut: "",
         params_doc: "{\"result_sheet_id\":\"optional ResultSheetId\"}",
         summary: "Deprecated under diagnostics-only policy; does not create sibling analyses or mutate the project.",
-        beginner: "Diagnostics remain observational only. Inspect Residuals/Diagnostics tabs or press Cmd+Alt+P to change test parameters explicitly.",
+        beginner: "Diagnostics remain observational only. Inspect Residuals/Diagnostics tabs or press Cmd+Shift+R to change test parameters explicitly.",
         rank: ActionRank::Overflow,
         headless: HeadlessReach::NeedsWindow,
     },
@@ -573,12 +411,12 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         summary: "Open a complete, editable example project on its finished figure.",
         beginner: "Loads an untitled 4PL dose-response project with data, fit results, and a styled curve plot so you can edit values and watch them update.",
         rank: ActionRank::Secondary,
-        headless: HeadlessReach::EngineGap,
+        headless: HeadlessReach::Engine(&["project.openExample"]),
     },
     UiCommandSpec {
         id: "ui.import.data.open",
         label: "Import Data\u{2026}",
-        shortcut: "Cmd+Alt+I",
+        shortcut: "Cmd+Shift+D",
         params_doc: "{\"path\":\"optional string\"}",
         summary: "Import spreadsheet data (.xlsx, .csv, .tsv) with live table preview.",
         beginner: "Choose a spreadsheet file, adjust worksheet, skipped rows, headers, and table type in one preview before importing.",
@@ -610,8 +448,8 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         label: "Power and Sample Size\u{2026}",
         shortcut: "",
         params_doc: "{\"family\":\"optional PowerTestFamily\"}",
-        summary: "Open the interactive 4-stage Power and Sample Size Wizard.",
-        beginner: "Plan sample sizes or minimum detectable effects across 8 statistical families with live power curves and sensitivity tables.",
+        summary: "Open the interactive 4-stage Power, Sample Size, and Retrodesign Studio.",
+        beginner: "Plan sample sizes or minimum detectable effects across 8 statistical families with live power curves, sensitivity tables, and Gelman–Carlin retrodesign (Type S & exaggeration ratio).",
         rank: ActionRank::Secondary,
         headless: HeadlessReach::Engine(&["analysis.run", "stats.run"]),
     },
@@ -631,7 +469,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         shortcut: "",
         params_doc: "{\"groups\":\"optional list\",\"subject_count\":\"optional usize\",\"scheme\":\"complete_balanced|permuted_block\",\"seed\":\"optional u64\"}",
         summary: "Open the Randomize Subjects to Groups dialog for complete balanced or permuted-block assignment.",
-        beginner: "Assign experimental subjects across treatment arms reproducibly and record ARRIVE randomization constants.",
+        beginner: "Assign experimental subjects across treatment arms unpredictably by default, reproducibly from the recorded seed, and record ARRIVE randomization constants.",
         rank: ActionRank::Overflow,
         headless: HeadlessReach::Engine(&["table.randomizeGroups"]),
     },
@@ -641,7 +479,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         shortcut: "",
         params_doc: "{\"source_sheet_id\":\"optional SheetId\",\"sample_size\":\"optional usize\",\"seed\":\"optional u64\",\"stratify_column\":\"optional usize\"}",
         summary: "Open the Random Sample Rows dialog for simple or stratified subsampling without replacement.",
-        beginner: "Draw a reproducible subset of rows from the active table with optional proportional stratification.",
+        beginner: "Draw a simple or stratified random subset of rows from the active table using a fresh seed by default, reproducible from the recorded seed.",
         rank: ActionRank::Overflow,
         headless: HeadlessReach::Engine(&["table.randomSampleRows"]),
     },
@@ -719,9 +557,9 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         id: "ui.graph.updateFigureStyle",
         label: "Update to Current Figure Style",
         shortcut: "",
-        params_doc: "{\"sheet_id\":\"optional GraphSheetId\",\"all_graphs\":\"optional bool\"}",
-        summary: "Upgrade the active graph or all legacy graphs to the current UnifiedV1 publication figure style.",
-        beginner: "Updates legacy saved figures to the current unified publication style while preserving custom overrides.",
+        params_doc: "{\"sheet_id\":\"optional GraphSheetId|LayoutSheetId\",\"all_graphs\":\"optional bool\"}",
+        summary: "Upgrade the active graph or layout (or all legacy graphs and layouts) to the current UnifiedV1 publication figure style.",
+        beginner: "Updates legacy saved figures and layouts to the current unified publication style while preserving custom overrides.",
         rank: ActionRank::Overflow,
         headless: HeadlessReach::Engine(&["graph.updateFigureStyle"]),
     },
@@ -772,6 +610,16 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         params_doc: "{}",
         summary: "Open CurveBook's GitHub issue template chooser in your default web browser.",
         beginner: "Opens GitHub in your browser so you can submit a bug report, feature request, or numerical result issue.",
+        rank: ActionRank::Overflow,
+        headless: HeadlessReach::NeedsOsService,
+    },
+    UiCommandSpec {
+        id: "help.copy_troubleshooting_info",
+        label: "Copy Troubleshooting Info",
+        shortcut: "",
+        params_doc: "{}",
+        summary: "Copy privacy-clean platform, GPU, recent command, frame timing, and hang diagnostics to the clipboard.",
+        beginner: "Copies diagnostic information (without document contents or file paths) to your clipboard for bug reports.",
         rank: ActionRank::Overflow,
         headless: HeadlessReach::NeedsOsService,
     },
@@ -1214,5 +1062,125 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         beginner: "Opens the built-in scientist guide covering tables, analyses, graphs, and keyboard shortcuts.",
         rank: ActionRank::Overflow,
         headless: HeadlessReach::NeedsWindow,
+    },
+    UiCommandSpec {
+        id: "app.preferences",
+        label: "Settings\u{2026}",
+        shortcut: "Cmd+,",
+        params_doc: "{}",
+        summary: "Open the application Settings and Preferences dialog.",
+        beginner: "Opens Settings to configure language, theme, keyboard shortcuts, and default figure styling.",
+        rank: ActionRank::Overflow,
+        headless: HeadlessReach::NeedsWindow,
+    },
+    UiCommandSpec {
+        id: "app.quit",
+        label: "Quit",
+        shortcut: "Cmd+Q",
+        params_doc: "{}",
+        summary: "Quit CurveBook, prompting to save unsaved changes if needed.",
+        beginner: "Closes all CurveBook windows and exits the desktop application.",
+        rank: ActionRank::Overflow,
+        headless: HeadlessReach::NeedsWindow,
+    },
+    UiCommandSpec {
+        id: "file.open",
+        label: "Open\u{2026}",
+        shortcut: "",
+        params_doc: "{}",
+        summary: "Open an existing CurveBook project, template, or supported data file via the native file dialog.",
+        beginner: "Opens a system file picker to load a `.curvebook`, `.cbtemplate`, `.pzfx`, `.prism`, `.xlsx`, `.csv`, or `.tsv` file.",
+        rank: ActionRank::Primary,
+        headless: HeadlessReach::Partial(&["project.open"]),
+    },
+    UiCommandSpec {
+        id: "file.save_as",
+        label: "Save As\u{2026}",
+        shortcut: "Cmd+Shift+S",
+        params_doc: "{}",
+        summary: "Save a copy of the active project to a new path via the native save dialog.",
+        beginner: "Opens a system save dialog to write the active project to a chosen `.curvebook` file path.",
+        rank: ActionRank::Secondary,
+        headless: HeadlessReach::Partial(&["project.save"]),
+    },
+    UiCommandSpec {
+        id: "edit.copyGraphStyle",
+        label: "Copy Graph Style",
+        shortcut: "",
+        params_doc: "{\"sheet_id\":\"optional GraphSheetId\"}",
+        summary: "Copy the active graph's visual formatting (palette, background, frame/axes, typography, legend, line/marker sizing) without its data or ranges.",
+        beginner: "Copies visual styling from the current graph so you can paste it onto another graph without changing data or axis titles.",
+        rank: ActionRank::Secondary,
+        headless: HeadlessReach::NeedsWindow,
+    },
+    UiCommandSpec {
+        id: "edit.pasteGraphStyle",
+        label: "Paste Graph Style",
+        shortcut: "",
+        params_doc: "{\"sheet_id\":\"optional GraphSheetId\"}",
+        summary: "Apply the previously copied graph visual style snapshot onto the active graph sheet in one undoable step.",
+        beginner: "Pastes copied visual styling onto the active graph without modifying its data bindings, axis titles, ranges, or curve fits.",
+        rank: ActionRank::Secondary,
+        headless: HeadlessReach::Engine(&["graph.applyStyle"]),
+    },
+    UiCommandSpec {
+        id: "ui.layout.distribute",
+        label: "Equalize Gaps",
+        shortcut: "",
+        params_doc: "{\"sheet_id\":\"optional LayoutSheetId\",\"axis\":\"optional horizontal|vertical\",\"mode\":\"optional even_span|fixed_gap\",\"gap_pt\":\"optional f64\",\"panel_indices\":\"optional usize[]\"}",
+        summary: "Distribute panels evenly across their span or pack them with a uniform gap on the active layout sheet.",
+        beginner: "Equalizes horizontal or vertical spacing between panels on a publication layout page.",
+        rank: ActionRank::Overflow,
+        headless: HeadlessReach::Engine(&["layout.distribute"]),
+    },
+    UiCommandSpec {
+        id: "file.open_unpacked_dir",
+        label: "Open Unpacked Folder\u{2026}",
+        shortcut: "",
+        params_doc: "{}",
+        summary: "Open an unpacked `.curvebook.d/` project directory via the native folder picker.",
+        beginner: "Opens a system folder picker to load a version-control-friendly `.curvebook.d/` project directory.",
+        rank: ActionRank::Overflow,
+        headless: HeadlessReach::Partial(&["project.open"]),
+    },
+    UiCommandSpec {
+        id: "ui.links.refreshExternal",
+        label: "Refresh External Links",
+        shortcut: "",
+        params_doc: "{}",
+        summary: "Refresh authorized external CSV/TSV and .xlsx linked regions and recalculate downstream analyses and graphs.",
+        beginner: "Re-reads authorized external spreadsheets or CSV/TSV files on disk and updates linked tables and analyses.",
+        rank: ActionRank::Secondary,
+        headless: HeadlessReach::Engine(&["project.recalculate"]),
+    },
+    UiCommandSpec {
+        id: "ui.links.authorizeExternal",
+        label: "Authorize External Links\u{2026}",
+        shortcut: "",
+        params_doc: "{}",
+        summary: "Review and explicitly approve external CSV/TSV or .xlsx file paths persisted in a reopened project before refreshing.",
+        beginner: "Opens a confirmation dialog listing exact local paths for cached external links so you can authorize and refresh them.",
+        rank: ActionRank::Secondary,
+        headless: HeadlessReach::Engine(&["project.recalculate"]),
+    },
+    UiCommandSpec {
+        id: "ui.links.relinkExternal",
+        label: "Relink External Source\u{2026}",
+        shortcut: "",
+        params_doc: "{\"sheet_id\":\"optional DataSheetId\",\"region_id\":\"optional string\"}",
+        summary: "Point an existing external CSV/TSV or .xlsx linked region at a moved/renamed file or different Excel Table/range.",
+        beginner: "Reconnects an external file link after moving the file or lets you pick a different Excel table, defined name, or cell range.",
+        rank: ActionRank::Secondary,
+        headless: HeadlessReach::Engine(&["table.relinkSource"]),
+    },
+    UiCommandSpec {
+        id: "ui.links.unlinkRegion",
+        label: "Unlink Region",
+        shortcut: "",
+        params_doc: "{\"sheet_id\":\"optional DataSheetId\",\"region_id\":\"optional string\"}",
+        summary: "Detach the linked region under the selection (or the only one) on the active data sheet, keeping its cell values.",
+        beginner: "Freezes linked data in place as regular editable values for publication or standalone sharing.",
+        rank: ActionRank::Secondary,
+        headless: HeadlessReach::Engine(&["table.clearCells"]),
     },
 ];

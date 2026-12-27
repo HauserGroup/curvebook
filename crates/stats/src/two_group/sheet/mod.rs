@@ -53,7 +53,7 @@ use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BootstrapCiMethod, BootstrapCiSpec, ChecklistStatus, DataSheet, ObservationAccounting, PValueFormat,
     ResultBootstrapDistribution, ResultCell, ResultSheet, ResultTabKind, TableArchetype, TwoGroupMethod, TwoGroupSpec,
 };
-use curvebook_math::ConfidenceLevel;
+use curvebook_math::{ConfidenceLevel, SafeClamp};
 
 use super::bayes::{
     JZS_DEFAULT_PRIOR_SCALE_R, JZS_ULTRAWIDE_PRIOR_SCALE_R, JZS_WIDE_PRIOR_SCALE_R, jzs_robustness_curve_partial, jzs_t_bayes_factor,
@@ -368,8 +368,8 @@ fn run_pre_summarized_two_group(
             let (label, mean, sd, n) = extract_pre_summarized_group(col_tab, first_idx, conf)?;
             let out = one_sample_t_test_from_summary_with_alternative(mean, sd, n, hypothetical, alternative, conf)?;
             populate_one_sample_t_sheet_impl(res, &label, None, &out, fmt);
-            if let Some(eq) = tg.equivalence {
-                append_tost_or_warn(res, &label, tost_from_one_sample_result(&out, eq, conf), fmt);
+            if let Some(ref eq) = tg.equivalence {
+                append_tost_or_warn(res, &label, tost_from_one_sample_result(&out, eq.clone(), conf), fmt);
             }
             if let Some(r) = bf_prior_r {
                 append_jzs_bayes_factor_or_warn(res, out.t_statistic, n, out.df, r, is_two_sided);
@@ -395,8 +395,8 @@ fn run_pre_summarized_two_group(
             };
             let pair = GroupPairMeta { idx_a, idx_b, lbl_a: &lbl_a, lbl_b: &lbl_b };
             populate_unpaired_t_sheet_impl(res, pair, &out, tg.compute_effect_sizes, fmt, false);
-            if let Some(eq) = tg.equivalence {
-                append_tost_or_warn(res, &format!("{lbl_a} vs. {lbl_b}"), tost_from_unpaired_result(&out, is_welch, eq, conf), fmt);
+            if let Some(ref eq) = tg.equivalence {
+                append_tost_or_warn(res, &format!("{lbl_a} vs. {lbl_b}"), tost_from_unpaired_result(&out, is_welch, eq.clone(), conf), fmt);
             }
             if let Some(r) = bf_prior_r {
                 let n_eff = (n_a * n_b) / (n_a + n_b);
@@ -414,8 +414,8 @@ fn run_two_group_analysis_inner(
     tg: &TwoGroupSpec,
     cancelled: Option<&AtomicBool>,
 ) -> Result<ResultSheet, CancellableStatsError> {
-    enforce_summary_mode_matrix(sheet, &AnalysisKind::TwoGroupComparison(*tg))?;
-    if let Some(eq) = tg.equivalence {
+    enforce_summary_mode_matrix(sheet, &AnalysisKind::TwoGroupComparison(tg.clone()))?;
+    if let Some(ref eq) = tg.equivalence {
         if !two_group_method_supports_tost(tg.method) {
             return Err(StatsError::IncompatibleAnalysisSpec {
                 expected: "TOST equivalence testing is supported for UnpairedT, WelchT, PairedT, and OneSampleT",
@@ -460,8 +460,8 @@ fn run_two_group_analysis_inner(
             let first = cols.first().ok_or(StatsError::EmptyInput)?;
             let out = one_sample_t_test_with_alternative(&first.values, hypothetical, alternative, conf)?;
             populate_one_sample_t_sheet_impl(&mut res, &first.label, Some(&first.values), &out, fmt);
-            if let Some(eq) = tg.equivalence {
-                append_tost_or_warn(&mut res, &first.label, tost_from_one_sample_result(&out, eq, conf), fmt);
+            if let Some(ref eq) = tg.equivalence {
+                append_tost_or_warn(&mut res, &first.label, tost_from_one_sample_result(&out, eq.clone(), conf), fmt);
             }
             if let Some(r) = bf_prior_r {
                 append_jzs_bayes_factor_or_warn(&mut res, out.t_statistic, out.n as f64, out.df, r, is_two_sided);
@@ -521,11 +521,11 @@ fn run_two_group_analysis_inner(
             TwoGroupMethod::UnpairedT => {
                 let out = unpaired_t_test_with_alternative(&lvl_a.values, &lvl_b.values, alternative, conf)?;
                 populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
-                if let Some(eq) = tg.equivalence {
+                if let Some(ref eq) = tg.equivalence {
                     append_tost_or_warn(
                         &mut res,
                         &format!("{} vs. {}", lvl_a.label, lvl_b.label),
-                        tost_from_unpaired_result(&out, false, eq, conf),
+                        tost_from_unpaired_result(&out, false, eq.clone(), conf),
                         fmt,
                     );
                 }
@@ -538,11 +538,11 @@ fn run_two_group_analysis_inner(
             TwoGroupMethod::WelchT => {
                 let out = welch_t_test_with_alternative(&lvl_a.values, &lvl_b.values, alternative, conf)?;
                 populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
-                if let Some(eq) = tg.equivalence {
+                if let Some(ref eq) = tg.equivalence {
                     append_tost_or_warn(
                         &mut res,
                         &format!("{} vs. {}", lvl_a.label, lvl_b.label),
-                        tost_from_unpaired_result(&out, true, eq, conf),
+                        tost_from_unpaired_result(&out, true, eq.clone(), conf),
                         fmt,
                     );
                 }
@@ -634,8 +634,13 @@ fn run_two_group_analysis_inner(
         TwoGroupMethod::UnpairedT => {
             let out = unpaired_t_test_with_alternative(&ca.values, &cb.values, alternative, conf)?;
             populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
-            if let Some(eq) = tg.equivalence {
-                append_tost_or_warn(&mut res, &format!("{} vs. {}", ca.label, cb.label), tost_from_unpaired_result(&out, false, eq, conf), fmt);
+            if let Some(ref eq) = tg.equivalence {
+                append_tost_or_warn(
+                    &mut res,
+                    &format!("{} vs. {}", ca.label, cb.label),
+                    tost_from_unpaired_result(&out, false, eq.clone(), conf),
+                    fmt,
+                );
             }
             if let Some(r) = bf_prior_r {
                 let n_eff = (out.n_a as f64 * out.n_b as f64) / (out.n_a as f64 + out.n_b as f64);
@@ -648,8 +653,13 @@ fn run_two_group_analysis_inner(
         TwoGroupMethod::WelchT => {
             let out = welch_t_test_with_alternative(&ca.values, &cb.values, alternative, conf)?;
             populate_unpaired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
-            if let Some(eq) = tg.equivalence {
-                append_tost_or_warn(&mut res, &format!("{} vs. {}", ca.label, cb.label), tost_from_unpaired_result(&out, true, eq, conf), fmt);
+            if let Some(ref eq) = tg.equivalence {
+                append_tost_or_warn(
+                    &mut res,
+                    &format!("{} vs. {}", ca.label, cb.label),
+                    tost_from_unpaired_result(&out, true, eq.clone(), conf),
+                    fmt,
+                );
             }
             append_unpaired_normality_checklist(&mut res.checklist, &ca.values, &cb.values, false, conf.alpha());
             res.observation_accounting = Some(unpaired_accounting());
@@ -670,8 +680,8 @@ fn run_two_group_analysis_inner(
             let report = extract_paired_values_with_report(sheet, ca.index, cb.index)?;
             let out = paired_t_test_with_alternative(&report.xs, &report.ys, alternative, conf)?;
             populate_paired_t_sheet(&mut res, pair, &out, tg.compute_effect_sizes, fmt);
-            if let Some(eq) = tg.equivalence {
-                append_tost_or_warn(&mut res, &format!("{} vs. {}", ca.label, cb.label), tost_from_paired_result(&out, eq, conf), fmt);
+            if let Some(ref eq) = tg.equivalence {
+                append_tost_or_warn(&mut res, &format!("{} vs. {}", ca.label, cb.label), tost_from_paired_result(&out, eq.clone(), conf), fmt);
             }
             if let Some(r) = bf_prior_r {
                 append_jzs_bayes_factor_or_warn(&mut res, out.t_statistic, out.n_pairs as f64, out.df, r, is_two_sided);
@@ -835,29 +845,47 @@ fn append_two_group_bootstrap_tab(
         pair.lbl_a, pair.lbl_b, scale_note, method_label, boot_spec.resamples, boot_spec.seed
     )];
 
-    fn push_dist_record(res: &mut ResultSheet, metric: &str, dist: &crate::bootstrap::BootstrapDistributionResult, transform: impl Fn(f64) -> f64) {
-        let est = transform(dist.ci.estimate);
-        let lo = transform(dist.ci.lower);
-        let hi = transform(dist.ci.upper);
-        if !est.is_finite() || !lo.is_finite() || !hi.is_finite() {
+    fn push_dist_record(res: &mut ResultSheet, metric: &str, dist: &crate::bootstrap::BootstrapDistributionResult, is_exp_ratio: bool) {
+        let (est, lo, hi, bootstrap_se) = if is_exp_ratio {
+            let est = dist.ci.estimate.exp();
+            // First-order delta-method ratio-scale SE: SE(exp(theta_hat)) = exp(theta_hat) * SE(theta_hat).
+            (est, dist.ci.lower.exp(), dist.ci.upper.exp(), est * dist.ci.bootstrap_se)
+        } else {
+            (dist.ci.estimate, dist.ci.lower, dist.ci.upper, dist.ci.bootstrap_se)
+        };
+        if !est.is_finite() || !lo.is_finite() || !hi.is_finite() || !bootstrap_se.is_finite() || bootstrap_se < 0.0 {
             return;
         }
         let Some(ref density) = dist.density else {
             return;
         };
-        let smin = transform(density.support_min);
-        let smax = transform(density.support_max);
+        let (smin, smax) =
+            if is_exp_ratio { (density.support_min.exp(), density.support_max.exp()) } else { (density.support_min, density.support_max) };
         if !smin.is_finite() || !smax.is_finite() || smax < smin {
             return;
         }
-        let pts: Vec<(f64, f64)> = density
-            .points
-            .iter()
-            .filter_map(|&(x, d)| {
-                let tx = transform(x);
-                (tx.is_finite() && d.is_finite()).then_some((tx, d))
-            })
-            .collect();
+        let pts: Vec<(f64, f64)> = if is_exp_ratio {
+            // Change-of-variables Jacobian for Y = exp(X): f_Y(y) = f_X(ln y) / y.
+            // Scaling by exp(ci.estimate) keeps exp(ci.estimate - x) well-conditioned before peak renormalization.
+            let mut raw = Vec::with_capacity(density.points.len());
+            let mut max_d = 0.0_f64;
+            for &(x, d) in &density.points {
+                let tx = x.exp();
+                let dy = d * (dist.ci.estimate - x).exp();
+                if tx.is_finite() && tx > 0.0 && dy.is_finite() && dy >= 0.0 {
+                    if dy > max_d {
+                        max_d = dy;
+                    }
+                    raw.push((tx, dy));
+                }
+            }
+            if !max_d.is_finite() || max_d <= 0.0 {
+                return;
+            }
+            raw.into_iter().map(|(tx, dy)| (tx, (dy / max_d).clamp_or_lo(0.0, 1.0))).collect()
+        } else {
+            density.points.iter().filter_map(|&(x, d)| (x.is_finite() && d.is_finite()).then_some((x, d))).collect()
+        };
         if pts.len() < 2 {
             return;
         }
@@ -866,7 +894,7 @@ fn append_two_group_bootstrap_tab(
             estimate: est,
             lower: lo,
             upper: hi,
-            bootstrap_se: dist.ci.bootstrap_se,
+            bootstrap_se,
             confidence_percent: dist.ci.confidence_percent,
             resamples: dist.ci.resamples,
             seed: dist.ci.seed,
@@ -912,7 +940,7 @@ fn append_two_group_bootstrap_tab(
                 push_scalar(res, format!("{scalar_prefix}Lower"), None, ci.lower);
                 push_scalar(res, format!("{scalar_prefix}Upper"), None, ci.upper);
                 push_scalar(res, format!("{scalar_prefix}Se"), None, ci.bootstrap_se);
-                push_dist_record(res, metric_key, dist, |v| v);
+                push_dist_record(res, metric_key, dist, false);
                 if ci.dropped_resamples > 0 {
                     footnotes.push(format!("{label}: {} degenerate resample(s) out of {} were omitted.", ci.dropped_resamples, ci.resamples));
                 }
@@ -981,7 +1009,7 @@ fn append_two_group_bootstrap_tab(
             );
             push_scalar(res, "BootstrapGeometricMeanRatioLower", None, ratio_lo);
             push_scalar(res, "BootstrapGeometricMeanRatioUpper", None, ratio_hi);
-            push_dist_record(res, "geom_ratio", dist, f64::exp);
+            push_dist_record(res, "geom_ratio", dist, true);
         }
     }
     push_metric(

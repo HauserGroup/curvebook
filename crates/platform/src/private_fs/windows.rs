@@ -214,7 +214,12 @@ pub(super) fn read_private_secret_file_windows(path: &Path, max_bytes: usize) ->
     let sid = current_windows_user_sid()?;
     verify_windows_sddl(path, &sid, WindowsPrivateObjectKind::TokenFileRead, "control token file")?;
 
-    let file = match std::fs::File::open(path) {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    let file = match opts.open(path) {
         Ok(file) => file,
         Err(err) => return map_secret_file_open_error(path, &err),
     };

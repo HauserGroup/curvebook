@@ -1,20 +1,11 @@
 //! Desktop CJK / RTL / HiDPI / Gesture / Live Layout Snap & Print Dialog QA suite (R5.4 & R8.5).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::path::Path;
+use crate::prelude::*;
 
 use curvebook_chart::PointPt;
-use curvebook_doc::{LayoutItem, SheetId};
-use curvebook_palette::Rgba8;
-use curvebook_render::RenderTargetSpec;
 use curvebook_tools::canvas::SnapSource;
-use curvebook_ui_egui::{
-    ActiveDialog, FontBook, OsAdapterAvailability, ScreenshotRegionTarget, UiApp, UiInputEvent, ViewportMetrics, dispatch_ui_command,
-    dispatch_ui_event,
-};
-use serde_json::json;
-
-use crate::common::{PixelRect, encode_base64, measure_egui_regions, region_distinct_colors};
+use curvebook_ui_egui::{FontBook, OsAdapterAvailability, UiInputEvent, dispatch_ui_event};
 
 fn build_qa_two_panel_app() -> (UiApp, SheetId, SheetId, SheetId) {
     let mut app = UiApp::new();
@@ -129,8 +120,11 @@ fn layout_live_plot_origin_drag_snap_and_resize_handle_commit() {
     app.canvas_dialogs.canvas.snap_to_grid = false;
     let sub0 = app.session().render_sheet_scene(&g1).expect("compile g1");
     let sub1 = app.session().render_sheet_scene(&g2).expect("compile g2");
-    let p0_origin = PointPt::new(24.0 + sub0.plot_rect_pt.x, 24.0 + sub0.plot_rect_pt.y);
-    let p1_offset = PointPt::new(sub1.plot_rect_pt.x, sub1.plot_rect_pt.y);
+    // Match `layout_sheet.rs` panel fit scaling (`CB-1843`: panels are 200x150 and 170x130).
+    let scale0 = (200.0 / sub0.width_pt.max(1.0)).min(150.0 / sub0.height_pt.max(1.0)).max(0.05);
+    let scale1 = (170.0 / sub1.width_pt.max(1.0)).min(130.0 / sub1.height_pt.max(1.0)).max(0.05);
+    let p0_origin = PointPt::new(24.0 + sub0.plot_rect_pt.x * scale0, 24.0 + sub0.plot_rect_pt.y * scale0);
+    let p1_offset = PointPt::new(sub1.plot_rect_pt.x * scale1, sub1.plot_rect_pt.y * scale1);
 
     let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, ViewportMetrics::new(1280.0, 800.0, 1.5));
     let p0_rect = h.driver.frame_meta().find_by_widget_id("canvas.layout_panel.0").expect("panel 0").clipped_rect;
@@ -261,4 +255,43 @@ fn r13_rtl_ar_he_and_hidpi_pixel_to_hit_box_parity() {
             }
         }
     }
+}
+
+#[test]
+fn live_graph_panel_hides_edge_handles_and_locks_aspect_on_shift_drag() {
+    let (mut app, layout_id, _, _) = build_qa_two_panel_app();
+    app.nav.welcome.open = false;
+    let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, ViewportMetrics::new(1280.0, 800.0, 1.5));
+    h.click("canvas.layout_panel.0").unwrap();
+
+    for slug in ["nw", "ne", "se", "sw"] {
+        assert!(
+            h.driver.frame_meta().find_by_widget_id(&format!("canvas.layout_panel.0.resize_{slug}")).is_some(),
+            "LiveGraph panel must expose corner handle resize_{slug}"
+        );
+    }
+    for slug in ["n", "e", "s", "w"] {
+        assert!(
+            h.driver.frame_meta().find_by_widget_id(&format!("canvas.layout_panel.0.resize_{slug}")).is_none(),
+            "LiveGraph panel must NOT expose stretching edge handle resize_{slug}"
+        );
+    }
+
+    let LayoutItem::LiveGraph { bounds_pt: b0, .. } = h.app().document().layout_sheet(&layout_id).unwrap().spec.items[0] else {
+        panic!("expected LiveGraph item 0");
+    };
+    let se_pos = h.driver.frame_meta().find_by_widget_id("canvas.layout_panel.0.resize_se").unwrap().clipped_rect.center();
+    h.driver
+        .drag_with_modifiers(
+            se_pos,
+            se_pos + egui::vec2(90.0, 12.0),
+            curvebook_ui_egui::interaction::KeyModifiers { shift: true, ..Default::default() },
+        )
+        .unwrap();
+    let LayoutItem::LiveGraph { bounds_pt: b1, .. } = h.app().document().layout_sheet(&layout_id).unwrap().spec.items[0] else {
+        panic!("expected LiveGraph item 0 after drag");
+    };
+    let r0 = b0.width / b0.height;
+    let r1 = b1.width / b1.height;
+    assert!((r1 - r0).abs() < 0.02, "LiveGraph aspect ratio changed on Shift-drag: {b0:?} -> {b1:?}");
 }

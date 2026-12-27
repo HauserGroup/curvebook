@@ -296,6 +296,33 @@ pub(super) fn clean_native_archive_path(session: &Session) -> Option<&Path> {
     if path.is_file() && path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("curvebook")) { Some(path) } else { None }
 }
 
+/// Read on-disk `.curvebook` bytes for WAL snapshot seeding only when `session` is clean, the path
+/// matches `session.file_path()`, the read stays within [`curvebook_format::MAX_ARCHIVE_FILE_BYTES`],
+/// and the read bytes match the captured [`curvebook_platform::FileFingerprint`] length and SHA-256
+/// digest.
+pub(super) fn read_verified_clean_native_archive_bytes(session: &Session, archive_path: &Path) -> Option<Vec<u8>> {
+    if session.is_dirty() || session.file_path() != Some(archive_path) {
+        return None;
+    }
+    if !archive_path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("curvebook")) {
+        return None;
+    }
+    let expected_fp = session.file_fingerprint()?;
+    let max_bytes = curvebook_format::MAX_ARCHIVE_FILE_BYTES;
+    let max_bytes_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    if expected_fp.len > max_bytes_u64 {
+        return None;
+    }
+    let raw_bytes = curvebook_platform::fs::read_regular_file_bytes(archive_path, max_bytes).ok()?;
+    if u64::try_from(raw_bytes.len()).ok() != Some(expected_fp.len) {
+        return None;
+    }
+    if curvebook_platform::sha256::sha256_bytes(&raw_bytes) != expected_fp.sha256 {
+        return None;
+    }
+    Some(raw_bytes)
+}
+
 /// Remove an isolated `instance-*` recovery directory after its lease has been cleanly released (`CB-1212`).
 pub(super) fn cleanup_isolated_instance_dir_best_effort(dir: &Path) {
     if dir.file_name().and_then(|n| n.to_str()).is_some_and(|name| name.starts_with("instance-")) {
@@ -306,7 +333,8 @@ pub(super) fn cleanup_isolated_instance_dir_best_effort(dir: &Path) {
 /// Attach a crash-recovery journal to an already-loaded `session` without replaying any untrusted
 /// prior WAL commands (`AUD-06-12`, `AUD-13-01`).
 ///
-/// If `candidate_dir` turns out to hold a raced stale crash journal, the new lease is released and
+/// If `candidate_dir` turns out to hold a raced stale crash journal or a snapshot of unsaved work
+/// kept by a forced exit, the new lease is released and
 /// any evicted stale lock lease is restored so `recover_stale_journals` can still reclaim it, and a
 /// fresh isolated directory is allocated under `root` instead.
 ///
@@ -326,6 +354,7 @@ pub(super) struct SeededJournalOpenSpec<'a> {
     pub(super) ttl_ms: u64,
     pub(super) now_epoch_ms: u64,
     pub(super) defer_clean_native_snapshot: bool,
+    pub(super) allow_archive_byte_reuse: bool,
 }
 
 pub fn open_fresh_journal_for_seeded_session(
@@ -338,16 +367,35 @@ pub fn open_fresh_journal_for_seeded_session(
     session: &Session,
 ) -> Result<(PathBuf, CrashRecoveryJournal<DirectoryJournalBackend>), DesktopHostError> {
     open_fresh_journal_for_seeded_session_with_options(
-        &SeededJournalOpenSpec { root, candidate_dir, window_id, owner_id, ttl_ms, now_epoch_ms, defer_clean_native_snapshot: false },
+        &SeededJournalOpenSpec {
+            root,
+            candidate_dir,
+            window_id,
+            owner_id,
+            ttl_ms,
+            now_epoch_ms,
+            defer_clean_native_snapshot: false,
+            allow_archive_byte_reuse: false,
+        },
         session,
     )
+    .map(|(dir, journal, _deferred)| (dir, journal))
 }
 
 pub(super) fn open_fresh_journal_for_seeded_session_with_options(
     spec: &SeededJournalOpenSpec<'_>,
     session: &Session,
-) -> Result<(PathBuf, CrashRecoveryJournal<DirectoryJournalBackend>), DesktopHostError> {
-    let SeededJournalOpenSpec { root, candidate_dir, window_id, owner_id, ttl_ms, now_epoch_ms, defer_clean_native_snapshot } = *spec;
+) -> Result<(PathBuf, CrashRecoveryJournal<DirectoryJournalBackend>, bool), DesktopHostError> {
+    let SeededJournalOpenSpec {
+        root,
+        candidate_dir,
+        window_id,
+        owner_id,
+        ttl_ms,
+        now_epoch_ms,
+        defer_clean_native_snapshot,
+        allow_archive_byte_reuse,
+    } = *spec;
     let (candidate_dir_owned, journal, report) = match Session::open_dir_journal_lease_only(candidate_dir, owner_id, ttl_ms, now_epoch_ms) {
         Ok((journal, report)) => (candidate_dir.to_path_buf(), journal, report),
         Err(err) => {
@@ -363,8 +411,12 @@ pub(super) fn open_fresh_journal_for_seeded_session_with_options(
         }
     };
 
-    let had_prior_crash = report.recovered_from_stale_lock.is_some() || !report.recovered_commands.is_empty();
-    let (final_dir, mut final_journal) = if had_prior_crash {
+    // Work left behind by a crash or by an exit that did not ask is never overwritten. The snapshot is
+    // checked while holding the lease, so no other instance can add one in between.
+    let holds_prior_work = report.recovered_from_stale_lock.is_some()
+        || !report.recovered_commands.is_empty()
+        || super::kept_recovery::dir_snapshot_holds_work(&candidate_dir_owned);
+    let (final_dir, mut final_journal) = if holds_prior_work {
         let evicted_stale = report.recovered_from_stale_lock.clone();
         abort_journal_lease_best_effort(journal);
         if let Some(ref stale_lease) = evicted_stale {
@@ -378,11 +430,15 @@ pub(super) fn open_fresh_journal_for_seeded_session_with_options(
         (candidate_dir_owned, journal)
     };
 
-    let clean_archive = clean_native_archive_path(session);
-    if !(defer_clean_native_snapshot && clean_archive.is_some()) {
-        // For clean native `.curvebook` opens, reuse the already-compressed archive bytes directly
-        // instead of re-serializing the full `ProjectDocument` (`CB-1210`).
-        let seed_res = if let Some(raw_bytes) = clean_archive.and_then(|p| std::fs::read(p).ok()) {
+    let clean_archive = allow_archive_byte_reuse.then(|| clean_native_archive_path(session)).flatten();
+    // Only defer snapshot seeding on a snapshot-free directory when on-disk archive reuse is
+    // permitted; a snapshot still here holds no work (checked above), so overwrite it now.
+    let did_defer = defer_clean_native_snapshot && clean_archive.is_some() && !final_dir.join(curvebook_format::SNAPSHOT_FILE_NAME).exists();
+    if !did_defer {
+        // For clean native `.curvebook` opens with no load-time normalization, reuse the verified,
+        // size-bounded on-disk archive bytes only when the captured FileFingerprint still matches
+        // (`CB-1210`).
+        let seed_res = if let Some(raw_bytes) = clean_archive.and_then(|p| read_verified_clean_native_archive_bytes(session, p)) {
             final_journal.checkpoint(&raw_bytes).map(|_| ()).map_err(|err| err.to_string())
         } else {
             session.checkpoint_journal(&mut final_journal).map_err(|err| err.to_string())
@@ -395,7 +451,7 @@ pub(super) fn open_fresh_journal_for_seeded_session_with_options(
     if let Some(file_path) = session.file_path() {
         let _ = final_journal.set_document_path(Some(canonicalize_document_path_string(file_path)), now_epoch_ms);
     }
-    Ok((final_dir, final_journal))
+    Ok((final_dir, final_journal, did_defer))
 }
 
 pub(super) fn validate_path_with_policy(policy: &ExternalPathPolicy, path: &Path) -> Result<PathBuf, DesktopHostError> {
@@ -409,6 +465,10 @@ pub(super) fn validate_path_with_policy(policy: &ExternalPathPolicy, path: &Path
     match policy {
         ExternalPathPolicy::Unconstrained => Ok(path.to_path_buf()),
         ExternalPathPolicy::Workdir(guard) => guard.resolve(raw.as_ref()).map_err(|err| DesktopHostError::PathPolicy(err.to_string())),
+        ExternalPathPolicy::SplitRoots(roots) => roots
+            .resolve_write(raw.as_ref())
+            .or_else(|_| roots.resolve_read(raw.as_ref()))
+            .map_err(|err| DesktopHostError::PathPolicy(err.to_string())),
         ExternalPathPolicy::RejectExternal => Err(DesktopHostError::PathPolicy(format!(
             "{}: external filesystem access to `{}` is disabled by policy",
             ErrorCode::PathEscape.as_str(),
@@ -477,8 +537,57 @@ pub fn find_stale_recovery_dirs(recovery_root: &Path, now_epoch_ms: u64) -> Vec<
     scan_recovery_root(recovery_root, now_epoch_ms).stale_crash_dirs.into_iter().filter(|path| path != recovery_root).collect()
 }
 
+/// Check whether `candidate` contains a left-behind recovery snapshot kept by a forced exit.
+#[must_use]
+pub fn dir_has_kept_recovery_snapshot(candidate: &Path) -> bool {
+    if !candidate.is_dir() {
+        return false;
+    }
+    let snap_path = candidate.join(curvebook_format::SNAPSHOT_FILE_NAME);
+    std::fs::symlink_metadata(&snap_path).is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_file())
+}
+
+/// Create the recovery root so that other accounts cannot read the unsaved work inside it.
+///
+/// A new folder is private to the user. An existing one loses read access for the group or for
+/// others wherever they cannot write: that access came from the default file mode, whereas a folder
+/// that the group can write to is shared on purpose (a portable folder, for example). Tightening is
+/// best effort, because the folder may belong to another account or lie on a drive without modes.
+///
+/// # Errors
+/// Returns the I/O error if the folder cannot be created.
+pub fn ensure_private_recovery_root(root: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        if let Some(parent) = root.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        match std::fs::DirBuilder::new().mode(0o700).create(root) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && root.is_dir() => {}
+            Err(err) => return Err(err),
+        }
+        let mode = std::fs::metadata(root)?.permissions().mode() & 0o7777;
+        let mut wanted = mode;
+        for class in [0o070, 0o007] {
+            if mode & class & 0o022 == 0 {
+                wanted &= !class;
+            }
+        }
+        if wanted != mode {
+            let _ = std::fs::set_permissions(root, std::fs::Permissions::from_mode(wanted));
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(root)
+    }
+}
+
 /// Allocate a fresh, collision-free isolated recovery directory under `root` without
-/// touching any active lease or unrecovered crash journal.
+/// touching any active lease, unrecovered crash journal, or left-behind forced-exit snapshot.
 ///
 /// # Errors
 /// Returns an error if creating the chosen directory fails.
@@ -486,16 +595,17 @@ pub fn allocate_fresh_isolated_journal_dir(root: &Path, window_id: DesktopWindow
     let chosen = loop {
         let seq = allocate_instance_seq();
         let candidate = root.join(format!("instance-{}-s{}-win-{}", std::process::id(), seq, window_id.0));
-        if !dir_has_active_lease(&candidate, now_epoch_ms) && !dir_has_unrecovered_crash(&candidate, now_epoch_ms) {
+        if !dir_occupies_journal(&candidate, now_epoch_ms) {
             break candidate;
         }
     };
+    ensure_private_recovery_root(root).map_err(|err| DesktopHostError::io(format!("failed to create recovery dir `{}`", root.display()), err))?;
     std::fs::create_dir_all(&chosen).map_err(|err| DesktopHostError::io(format!("failed to create recovery dir `{}`", chosen.display()), err))?;
     Ok(chosen)
 }
 
 fn dir_occupies_journal(candidate: &Path, now_epoch_ms: u64) -> bool {
-    dir_has_active_lease(candidate, now_epoch_ms) || dir_has_unrecovered_crash(candidate, now_epoch_ms)
+    dir_has_active_lease(candidate, now_epoch_ms) || dir_has_unrecovered_crash(candidate, now_epoch_ms) || dir_has_kept_recovery_snapshot(candidate)
 }
 
 /// Claim a crash-recovery directory under `root`, isolating `--new-instance` processes and
@@ -518,9 +628,43 @@ pub fn claim_isolated_journal_dir(
     };
 
     if !new_instance || !dir_occupies_journal(&base_candidate, now_epoch_ms) {
-        std::fs::create_dir_all(&base_candidate)
+        ensure_private_recovery_root(root)
+            .and_then(|()| std::fs::create_dir_all(&base_candidate))
             .map_err(|err| DesktopHostError::io(format!("failed to create recovery dir `{}`", base_candidate.display()), err))?;
         return Ok(base_candidate);
     }
     allocate_fresh_isolated_journal_dir(root, window_id, now_epoch_ms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_verified_clean_native_archive_bytes_rejects_external_tampering() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("cb-recovery-wal-{}-{}", std::process::id(), current_epoch_ms()));
+        std::fs::create_dir_all(&dir)?;
+        let archive_path = dir.join("baseline.curvebook");
+
+        let mut session = Session::new();
+        session
+            .execute("sheet.createData", serde_json::json!({ "sheet_id": "ds-1", "title": "Original", "kind": "column", "cols": 1, "rows": 2 }))?;
+        session.execute("project.save", serde_json::json!({ "path": archive_path.to_string_lossy() }))?;
+        assert!(!session.is_dirty());
+        assert!(session.file_fingerprint().is_some());
+
+        // Matching on-disk archive succeeds and returns verified bytes.
+        let verified = read_verified_clean_native_archive_bytes(&session, &archive_path);
+        assert!(verified.is_some(), "clean session with matching FileFingerprint must reuse archive bytes");
+
+        // External replacement on disk breaks FileFingerprint verification -> returns None (forcing session serialization).
+        std::fs::write(&archive_path, b"tampered-external-bytes")?;
+        assert!(
+            read_verified_clean_native_archive_bytes(&session, &archive_path).is_none(),
+            "externally modified archive must fail FileFingerprint check"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }

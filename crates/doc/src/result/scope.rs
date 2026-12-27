@@ -72,12 +72,110 @@ fn mv_analyzed_column_indices(kind: &AnalysisKind, total: usize) -> Option<Vec<u
     }
 }
 
+fn explicit_spec_column_indices(ds: &DataSheet, kind: &AnalysisKind, total: usize) -> Vec<usize> {
+    let mut cols = Vec::new();
+    if matches!(ds.archetype, TableArchetype::MultipleVariables(_))
+        && let Some(mv_cols) = mv_analyzed_column_indices(kind, total)
+    {
+        cols.extend(mv_cols);
+    }
+    match kind {
+        AnalysisKind::BlandAltman(s) => {
+            if let TableArchetype::Xy(xy) = &ds.archetype
+                && s.xy_compare_x_vs_y.unwrap_or(xy.data_sets.len() == 1)
+            {
+                if 0 < total {
+                    cols.push(0);
+                }
+            } else {
+                cols.extend([s.column_a, s.column_b].into_iter().filter(|&i| i < total));
+            }
+        }
+        AnalysisKind::GeneralizedLinearModel(s) => {
+            cols.extend(
+                std::iter::once(s.response_column)
+                    .chain(s.predictor_columns.iter().copied())
+                    .chain(match s.weights {
+                        GlmWeightSpec::Column(c) => Some(c),
+                        GlmWeightSpec::None | GlmWeightSpec::Scheme(_) => None,
+                    })
+                    .filter(|&i| i < total),
+            );
+        }
+        AnalysisKind::PassingBablok(s) => {
+            if matches!(ds.archetype, TableArchetype::Xy(_)) {
+                if s.y_column < total {
+                    cols.push(s.y_column);
+                }
+            } else {
+                cols.extend([s.x_column, s.y_column].into_iter().filter(|&i| i < total));
+            }
+        }
+        AnalysisKind::PValueStack(s) => {
+            if let Some(c) = s.column.filter(|&i| i < total) {
+                cols.push(c);
+            }
+        }
+        AnalysisKind::Contingency(s) => {
+            if let Some(c) = s.nnt_outcome_column.filter(|&i| i < total) {
+                cols.push(c);
+            }
+        }
+        AnalysisKind::OneWayAnova(s) => {
+            if let Some(c) = s.multiplicity.effective_control_column().filter(|&i| i < total) {
+                cols.push(c);
+            }
+        }
+        AnalysisKind::NestedComparison(s) => {
+            if let Some(c) = s.multiplicity.effective_control_column().filter(|&i| i < total) {
+                cols.push(c);
+            }
+        }
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
+            if let Some(c) = multiplicity.effective_control_column().filter(|&i| i < total) {
+                cols.push(c);
+            }
+        }
+        // On FactorialAnova and Ancova, `multiplicity.effective_control_column()` indexes a factor/group
+        // level rather than a table column; their MV table columns are already collected above.
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { .. })
+        | AnalysisKind::Transform(_)
+        | AnalysisKind::DescriptiveStats(_)
+        | AnalysisKind::OutlierDetection(_)
+        | AnalysisKind::TwoGroupComparison(_)
+        | AnalysisKind::MultipleRowTTests(_)
+        | AnalysisKind::FactorialAnova(_)
+        | AnalysisKind::RocCurve(_)
+        | AnalysisKind::Multivariate(_)
+        | AnalysisKind::LinearRegression(_)
+        | AnalysisKind::NonlinearRegression(_)
+        | AnalysisKind::FitSplineLowess(_)
+        | AnalysisKind::PowerAnalysis(_)
+        | AnalysisKind::SimpleLogisticRegression(_)
+        | AnalysisKind::LeveneTest(_)
+        | AnalysisKind::AreaUnderCurve(_)
+        | AnalysisKind::ImportedSnapshot(_)
+        | AnalysisKind::RowStatistics(_)
+        | AnalysisKind::FractionOfTotal(_)
+        | AnalysisKind::CurveCalculus(_)
+        | AnalysisKind::MonteCarloSimulation(_)
+        | AnalysisKind::FrequencyDistribution(_)
+        | AnalysisKind::Ancova(_)
+        | AnalysisKind::Manova(_)
+        | AnalysisKind::CompetingRisks(_)
+        | AnalysisKind::CochranMantelHaenszel(_) => {}
+    }
+    cols
+}
+
 /// Return sorted, deduplicated zero-based column indices analyzed by `spec` on `ds`.
 #[must_use]
 pub fn analyzed_column_indices(ds: &DataSheet, spec: &AnalysisSpec) -> Vec<usize> {
     let total = ds.archetype.column_count();
     let mut cols: Vec<usize> = if !spec.selected_data_sets.is_empty() {
-        spec.selected_data_sets.iter().copied().filter(|&i| i < total).collect()
+        let mut selected: Vec<usize> = spec.selected_data_sets.iter().copied().filter(|&i| i < total).collect();
+        selected.extend(explicit_spec_column_indices(ds, &spec.kind, total));
+        selected
     } else if matches!(ds.archetype, TableArchetype::MultipleVariables(_))
         && let Some(mv_cols) = mv_analyzed_column_indices(&spec.kind, total)
     {
@@ -94,29 +192,8 @@ pub fn analyzed_column_indices(ds: &DataSheet, spec: &AnalysisSpec) -> Vec<usize
                     (0..total.min(2)).collect()
                 }
             }
-            AnalysisKind::BlandAltman(s) => {
-                if let TableArchetype::Xy(xy) = &ds.archetype
-                    && s.xy_compare_x_vs_y.unwrap_or(xy.data_sets.len() == 1)
-                {
-                    (0 < total).then_some(0).into_iter().collect()
-                } else {
-                    [s.column_a, s.column_b].into_iter().filter(|&i| i < total).collect()
-                }
-            }
-            AnalysisKind::GeneralizedLinearModel(s) => std::iter::once(s.response_column)
-                .chain(s.predictor_columns.iter().copied())
-                .chain(match s.weights {
-                    GlmWeightSpec::Column(c) => Some(c),
-                    GlmWeightSpec::None | GlmWeightSpec::Scheme(_) => None,
-                })
-                .filter(|&i| i < total)
-                .collect(),
-            AnalysisKind::PassingBablok(s) => {
-                if matches!(ds.archetype, TableArchetype::Xy(_)) {
-                    (s.y_column < total).then_some(s.y_column).into_iter().collect()
-                } else {
-                    [s.x_column, s.y_column].into_iter().filter(|&i| i < total).collect()
-                }
+            AnalysisKind::BlandAltman(_) | AnalysisKind::GeneralizedLinearModel(_) | AnalysisKind::PassingBablok(_) => {
+                explicit_spec_column_indices(ds, &spec.kind, total)
             }
             _ => (0..total).collect(),
         }
@@ -139,13 +216,17 @@ pub const fn analysis_uses_xy_x(kind: &AnalysisKind) -> bool {
         | AnalysisKind::PassingBablok(_)
         | AnalysisKind::GeneralizedLinearModel(_)
         | AnalysisKind::Ancova(_)
-        | AnalysisKind::Multivariate(_) => true,
+        | AnalysisKind::Multivariate(_)
+        | AnalysisKind::RowStatistics(_) => true,
         AnalysisKind::BlandAltman(ba) => matches!(ba.xy_compare_x_vs_y, Some(true)),
+        AnalysisKind::DescriptiveStats(desc) => desc.include_x_column,
         AnalysisKind::Transform(tx) => matches!(
             tx,
             TransformAnalysisSpec::Math { x_transform: Some(_), .. }
                 | TransformAnalysisSpec::Math { pharmacology_preset: Some(_), .. }
                 | TransformAnalysisSpec::Math { interchange_xy: true, .. }
+                | TransformAnalysisSpec::Math { zero_x_substitute: Some(_), .. }
+                | TransformAnalysisSpec::SelectAndTransform { .. }
                 | TransformAnalysisSpec::RemoveBaseline { baseline_kind: Some(BaselineKind::OlsLinearWithX { .. }), .. }
                 | TransformAnalysisSpec::Transpose { .. }
                 | TransformAnalysisSpec::PruneRows { .. }

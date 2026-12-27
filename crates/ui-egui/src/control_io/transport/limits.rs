@@ -118,6 +118,83 @@ pub fn bind_control_tcp_listener(addr: SocketAddr) -> io::Result<TcpListener> {
     TcpListener::bind(addr)
 }
 
+/// Loopback-only (`127.0.0.1`) TCP listener wrapper for local IPC (e.g. single-instance handoff).
+pub struct LoopbackListener {
+    inner: TcpListener,
+}
+
+impl LoopbackListener {
+    /// Bind an ephemeral `127.0.0.1:0` listener and return `(listener, bound_port)`.
+    ///
+    /// # Errors
+    /// Returns any underlying OS socket bind or `local_addr` error.
+    pub fn bind_ephemeral() -> io::Result<(Self, u16)> {
+        let addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        let inner = bind_control_tcp_listener(addr)?;
+        let port = inner.local_addr()?.port();
+        Ok((Self { inner }, port))
+    }
+
+    /// Accept the next incoming loopback connection.
+    ///
+    /// # Errors
+    /// Returns any underlying OS `accept` error.
+    pub fn accept_stream(&self) -> io::Result<LoopbackStream> {
+        let (stream, _) = self.inner.accept()?;
+        Ok(LoopbackStream { inner: stream })
+    }
+}
+
+/// Loopback-only (`127.0.0.1`) TCP stream wrapper for local IPC.
+pub struct LoopbackStream {
+    inner: TcpStream,
+}
+
+impl LoopbackStream {
+    /// Connect to `127.0.0.1:<port>` with an explicit connect timeout.
+    ///
+    /// # Errors
+    /// Returns any underlying OS connect or timeout error.
+    pub fn connect(port: u16, timeout: std::time::Duration) -> io::Result<Self> {
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let inner = TcpStream::connect_timeout(&addr, timeout)?;
+        Ok(Self { inner })
+    }
+
+    /// Set read and write timeouts on this loopback stream.
+    ///
+    /// # Errors
+    /// Returns any underlying OS socket option error.
+    pub fn set_timeouts(&self, timeout: std::time::Duration) -> io::Result<()> {
+        self.inner.set_read_timeout(Some(timeout))?;
+        self.inner.set_write_timeout(Some(timeout))
+    }
+
+    /// Clone the underlying loopback socket handle for concurrent read/write use.
+    ///
+    /// # Errors
+    /// Returns any underlying OS socket duplication error.
+    pub fn try_clone(&self) -> io::Result<Self> {
+        self.inner.try_clone().map(|inner| Self { inner })
+    }
+}
+
+impl io::Read for LoopbackStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl io::Write for LoopbackStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 /// Build an eviction shutdown callback for an accepted loopback control [`TcpStream`].
 ///
 /// Returns `None` for non-TCP test streams or any stream whose local address is not loopback.

@@ -1424,6 +1424,113 @@ split_plot_type3 <- function(group_mats) {
 
 # Case 27 (`unbalanced_2x2_games_howell_welch_df_singleton`, kind = "exact") is preserved verbatim.
 
+# ============================================================================
+# Cases 28-33: selective model formulas in repeated-measures factorial designs
+# ============================================================================
+# The model holds A, B, C and A:C only (or time only in the two-way case). `grid` is
+# [subject][AB column][C row]; C is within-subject and A, B are between-subject, except in the
+# case where all three factors are within-subject.
+{
+  read_grid <- function(case_id) {
+    grid <- oracle_get_inputs(cf, case_id)$grid
+    out <- NULL
+    for (s in seq_along(grid)) for (ab in seq_along(grid[[s]])) for (cc in seq_along(grid[[s]][[ab]])) {
+      v <- grid[[s]][[ab]][[cc]]
+      if (!is.null(v)) out <- rbind(out, data.frame(s = s - 1L, ab = ab - 1L, c = cc - 1L, y = as.numeric(v)))
+    }
+    out$a <- out$ab %/% 2L
+    out$b <- out$ab %% 2L
+    out$subj <- out$ab * length(grid) + out$s
+    for (v in c("a", "b", "c", "subj")) out[[toupper(v)]] <- factor(out[[v]])
+    out
+  }
+  sum3 <- list(A = stats::contr.sum, B = stats::contr.sum, C = stats::contr.sum)
+  # Columns of the full design: 1 (int), 2 (A), 3 (B), 4:5 (C), 6 (AB), 7:8 (AC), 9:10 (BC), 11:12 (ABC).
+  selective_x <- function(d) sum_contrast_three_way(d$a, d$b, d$c, 2L, 2L, 3L)[, c(1L:5L, 7L:8L)]
+  selective_terms <- list(a = 2L, b = 3L, c = 4L:5L, ac = 6L:7L)
+  set_kr <- function(cf, id, prep) {
+    for (term in names(selective_terms)) {
+      t <- kr_fc_test(prep, term_contrast_L(7L, selective_terms[[term]]))
+      cf <- oracle_set_expected(cf, id, t$f_kr, paste0(term, "_kr_f"))
+      cf <- oracle_set_expected(cf, id, t$nu_kr, paste0(term, "_kr_df"))
+      cf <- oracle_set_expected(cf, id, t$p_kr, paste0(term, "_kr_p"))
+    }
+    cf
+  }
+
+  # Case 28: complete data, exact F tests from the two error strata of stats::aov.
+  id <- "selective_formula_three_way_balanced_aov"
+  d <- read_grid(id)
+  strata <- summary(stats::aov(y ~ A + B + C + A:C + Error(SUBJ), data = d))
+  between <- strata[["Error: SUBJ"]][[1L]]
+  within <- strata[["Error: Within"]][[1L]]
+  rownames(between) <- trimws(rownames(between))
+  rownames(within) <- trimws(rownames(within))
+  for (term in c("A", "B", "C", "A:C")) {
+    tab <- if (term %in% c("A", "B")) between else within
+    key <- tolower(sub(":", "", term))
+    cf <- oracle_set_expected(cf, id, tab[term, "F value"], paste0(key, "_f"))
+    cf <- oracle_set_expected(cf, id, tab["Residuals", "Df"], paste0(key, "_df"))
+    cf <- oracle_set_expected(cf, id, tab[term, "Pr(>F)"], paste0(key, "_p"))
+  }
+
+  # Case 29: missing cells, variance components from nlme::lme and Wald F from its marginal ANOVA.
+  id <- "selective_formula_three_way_missing_lme"
+  d <- read_grid(id)
+  fit <- nlme::lme(y ~ A + B + C + A:C, random = ~1 | SUBJ, data = d, method = "REML", contrasts = sum3,
+                   control = nlme::lmeControl(msTol = 1e-12, msMaxIter = 500, maxIter = 500))
+  s2_u <- as.numeric(nlme::getVarCov(fit)[1L, 1L])
+  s2_e <- fit$sigma^2
+  cf <- oracle_set_expected(cf, id, as.numeric(logLik(fit)), "full_log_lik")
+  cf <- oracle_set_expected(cf, id, s2_u, "sigma2_subject")
+  cf <- oracle_set_expected(cf, id, s2_e, "sigma2_residual")
+  wald <- anova(fit, type = "marginal")
+  for (term in c("A", "B", "C", "A:C")) {
+    cf <- oracle_set_expected(cf, id, wald[term, "F-value"], paste0(tolower(sub(":", "", term)), "_wald_f"))
+  }
+  G <- cluster_g_mat(d$subj)
+  I_n <- diag(nrow(d))
+  cf <- set_kr(cf, id, kr_fc_precompute(selective_x(d), d$y, s2_u * G + s2_e * I_n, list(G, I_n)))
+
+  # Case 30: the same formula with an unstructured residual covariance (nlme::gls).
+  id <- "selective_formula_three_way_missing_unstructured_gls"
+  d <- read_grid(id)
+  fit <- fit_unstructured_gls_kr(selective_x(d), d$y, d$subj, d$c, 3L)
+  cf <- oracle_set_expected(cf, id, fit$ll_full, "full_log_lik")
+  cf <- set_kr(cf, id, fit$prep)
+
+  # Case 31: the same formula with AR(1) residuals (nlme::gls), Wald F from its marginal ANOVA.
+  id <- "selective_formula_three_way_missing_ar1_gls"
+  d <- read_grid(id)
+  d$t_idx <- d$c + 1L
+  for (v in c("A", "B", "C")) contrasts(d[[v]]) <- stats::contr.sum(nlevels(d[[v]]))
+  fit <- nlme::gls(y ~ A + B + C + A:C, data = d, correlation = nlme::corAR1(form = ~ t_idx | SUBJ), method = "REML",
+                   control = nlme::glsControl(msTol = 1e-12, tolerance = 1e-10))
+  cf <- oracle_set_expected(cf, id, as.numeric(logLik(fit)), "full_log_lik")
+  wald <- anova(fit, type = "marginal")
+  for (term in c("A", "B", "C", "A:C")) {
+    cf <- oracle_set_expected(cf, id, wald[term, "F-value"], paste0(tolower(sub(":", "", term)), "_wald_f"))
+  }
+
+  # Case 32: all three factors within-subject with missing cells (seven random strata).
+  id <- "selective_formula_three_way_both_matched_missing"
+  d <- read_grid(id)
+  fit <- fit_multi_vc_reml_r(selective_x(d), d$y, list(
+    cluster_g_mat(d$s), cluster_g_mat(d$s * 2L + d$a), cluster_g_mat(d$s * 2L + d$b), cluster_g_mat(d$s * 3L + d$c),
+    cluster_g_mat(d$s * 4L + d$ab), cluster_g_mat(d$s * 6L + d$a * 3L + d$c), cluster_g_mat(d$s * 6L + d$b * 3L + d$c)
+  ))
+  cf <- oracle_set_expected(cf, id, fit$ll_full, "full_log_lik")
+  cf <- set_kr(cf, id, fit$prep)
+
+  # Case 33: two-way split plot (rows = time, within-subject) with the time main effect only.
+  id <- "selective_formula_two_way_time_only_aov"
+  d <- read_grid(id)
+  tab <- summary(stats::aov(y ~ C + Error(SUBJ), data = d))[["Error: Within"]][[1L]]
+  cf <- oracle_set_expected(cf, id, tab[1L, "F value"], "time_f")
+  cf <- oracle_set_expected(cf, id, tab["Residuals", "Df"], "time_df")
+  cf <- oracle_set_expected(cf, id, tab[1L, "Pr(>F)"], "time_p")
+}
+
 cf$generator <- "crates/stats/tests/reference/mixed_reml_extended.R"
 cf$notes <- "Extended mixed-effects REML, unstructured/multi-VC covariance, KR97/Satterthwaite df, sphericity, split-plot, and nested ANOVA oracles generated under R 4.6.1 (base, stats, nlme)."
 cf <- oracle_record_versions(cf, packages = c("nlme", "stats"))

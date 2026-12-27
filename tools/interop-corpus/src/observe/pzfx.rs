@@ -156,6 +156,39 @@ fn xml_tag_end(s: &str) -> Option<usize> {
     curvebook_format::xml::find_xml_tag_end(s)
 }
 
+fn xml_decl_end(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut bracket_depth: usize = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let Some(&b) = bytes.get(i) else {
+            break;
+        };
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if bracket_depth > 0 && bytes.get(i..).is_some_and(|rest| rest.starts_with(b"<!--")) {
+            let rel = s.get(i + 4..)?.find("-->")?;
+            i = i + 4 + rel + 3;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'[' => bracket_depth = bracket_depth.saturating_add(1),
+            b']' => bracket_depth = bracket_depth.saturating_sub(1),
+            b'>' if bracket_depth == 0 => return Some(i),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 fn xml_tag_header(header: &str) -> (String, Vec<(String, String)>) {
     let bytes = header.as_bytes();
     let skip_ws = |idx: &mut usize| {
@@ -308,7 +341,7 @@ fn scan_pzfx_xml_structure(text: &str, obs: &mut PzfxObservation) {
             if head_upper.starts_with("<!DOCTYPE") || head_upper.starts_with("<!ENTITY") {
                 state.obs.has_doctype = true;
             }
-            let Some(gt_rel) = xml_tag_end(tail) else {
+            let Some(gt_rel) = xml_decl_end(tail) else {
                 state.obs.parse_error_class = Some(String::from("unclosed_decl"));
                 return;
             };
@@ -424,30 +457,14 @@ fn skip_opaque_template_body(text: &str, body_start: usize, raw_open_name: &str)
     Some((body_start + close_end, body.len(), String::from(class)))
 }
 
+fn is_pzfx_rich_text_tag(local: &str) -> bool {
+    ["b", "i", "u", "sup", "sub", "font", "br"].iter().any(|tag| local.eq_ignore_ascii_case(tag))
+}
+
 /// Inline mixed-content rich-text parents whose child tag order reflects user prose rather than
 /// XML container schema order (for example `H<SUB>2</SUB>O <I>in vitro</I>` vs `<I>V</I><SUB>max</SUB>`).
 fn is_mixed_content_rich_text_parent(parent: &str) -> bool {
-    matches!(
-        parent,
-        "Title"
-            | "d"
-            | "FloatingNote"
-            | "Font"
-            | "Notes"
-            | "Note"
-            | "Value"
-            | "Description"
-            | "B"
-            | "I"
-            | "U"
-            | "SUP"
-            | "SUB"
-            | "b"
-            | "i"
-            | "u"
-            | "sup"
-            | "sub"
-    )
+    matches!(parent, "Title" | "d" | "FloatingNote" | "Notes" | "Note" | "Value" | "Description") || is_pzfx_rich_text_tag(parent)
 }
 
 fn attr_val<'a>(attrs: &'a [(String, String)], key: &str) -> Option<&'a str> {
@@ -682,9 +699,9 @@ fn observe_table_child_start(state: &mut PzfxScanState<'_>, local: &str, attrs: 
 fn observe_rich_text_and_info_start(state: &mut PzfxScanState<'_>, local: &str, attrs: &[(String, String)], self_closing: bool) {
     if matches!(local, "Title" | "Note" | "Notes" | "Description") && !self_closing {
         state.in_title_or_note += 1;
-    } else if state.in_title_or_note > 0 && matches!(local, "b" | "i" | "u" | "sup" | "sub" | "Font" | "br" | "B" | "I" | "U" | "Sup" | "Sub") {
+    } else if state.in_title_or_note > 0 && is_pzfx_rich_text_tag(local) {
         bump_key(&mut state.obs.rich_text_tags, local);
-        if local == "Font"
+        if local.eq_ignore_ascii_case("font")
             && let Some(face) = attr_val(attrs, "Face")
             && face.trim().eq_ignore_ascii_case("symbol")
         {

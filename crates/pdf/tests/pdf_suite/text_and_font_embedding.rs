@@ -111,12 +111,17 @@ fn build_ascii_caps_only_ttf() -> Vec<u8> {
     put_bytes(&mut os2, 70, &(-200i16).to_be_bytes());
     put_bytes(&mut os2, 88, &700i16.to_be_bytes());
 
+    let glyf = vec![0u8; 4];
+    let loca = vec![0u8; (usize::from(num_glyphs) + 1) * 2];
+
     let tables = [
         (*b"OS/2", os2),
         (*b"cmap", cmap),
+        (*b"glyf", glyf),
         (*b"head", head),
         (*b"hhea", hhea),
         (*b"hmtx", hmtx),
+        (*b"loca", loca),
         (*b"maxp", maxp),
         (*b"name", name),
         (*b"post", post),
@@ -127,7 +132,7 @@ fn build_ascii_caps_only_ttf() -> Vec<u8> {
     push_u16(&mut font, u16::try_from(tables.len()).unwrap());
     push_u16(&mut font, 128);
     push_u16(&mut font, 3);
-    push_u16(&mut font, 0);
+    push_u16(&mut font, 32);
 
     let mut offset = dir_size;
     for (tag, data) in &tables {
@@ -199,10 +204,10 @@ fn sec10_01_pdf_ttf_cmap_fallback_bold_italic_and_combining_context() {
     let subset_parsed = super::parse_pdf_strict(&subset_pdf, &[b"%PDF-1.7\n"], true).expect("parse subset pdf");
     let subset_stream = String::from_utf8(subset_parsed.page_content_streams()[0].2.clone()).expect("UTF-8 stream");
     let subset_decoded = subset_parsed.decode_page_text(0);
-    assert!(subset_stream.contains("/F6 12.00 Tf\n<0001> Tj"), "mapped 'A' (GID 1) should use /F6 Type0 hex GID:\n{subset_stream}");
+    assert!(subset_stream.contains("/F6 12 Tf\n<0001> Tj"), "mapped 'A' (GID 1) should use /F6 Type0 hex GID:\n{subset_stream}");
     assert!(subset_decoded.contains("A|"), "ToUnicode must decode GID 1 back to 'A': {subset_decoded}");
-    assert!(!subset_stream.contains("/F1 12.00 Tf"), "unmapped WinAnsi '€' must outline via typography fallback instead of unembedded /F1");
-    assert!(!subset_stream.contains("/F4 12.00 Tf"), "unmapped symbol '±' must outline via typography fallback instead of unembedded /F4");
+    assert!(!subset_stream.contains("/F1 12 Tf"), "unmapped WinAnsi '€' must outline via typography fallback instead of unembedded /F1");
+    assert!(!subset_stream.contains("/F4 12 Tf"), "unmapped symbol '±' must outline via typography fallback instead of unembedded /F4");
     assert!(subset_stream.contains(" m\n"), "unmapped '€' and '±' must emit vector outline paths");
 
     // 2. Bold + Italic + Combining-mark context on embedded Regular TTF.
@@ -231,10 +236,10 @@ fn sec10_01_pdf_ttf_cmap_fallback_bold_italic_and_combining_context() {
     let styled_decoded = styled_parsed.decode_page_text(0);
     assert!(styled_stream.contains("2 Tr\n"), "Bold on Regular TTF must emit fill+stroke text rendering mode 2 Tr");
     assert!(styled_stream.contains("0 Tr\n"), "Must reset 0 Tr after leaving Bold");
-    assert!(styled_stream.contains("0.212500"), "Italic on upright TTF must apply oblique shear Tm");
-    assert!(!styled_stream.contains("/F2 12.00 Tf"), "Mapped Bold TTF span must stay in /F6 instead of Core-14 Helvetica-Bold");
-    assert!(!styled_stream.contains("/F3 12.00 Tf"), "Mapped Italic TTF span must stay in /F6 instead of Core-14 Helvetica-Oblique");
-    assert!(styled_stream.contains("/F6 12.00 Tf\n<"), "Bold TTF text should emit under /F6 Type0 hex GID");
+    assert!(styled_stream.contains("0.2125"), "Italic on upright TTF must apply oblique shear Tm");
+    assert!(!styled_stream.contains("/F2 12 Tf"), "Mapped Bold TTF span must stay in /F6 instead of Core-14 Helvetica-Bold");
+    assert!(!styled_stream.contains("/F3 12 Tf"), "Mapped Italic TTF span must stay in /F6 instead of Core-14 Helvetica-Oblique");
+    assert!(styled_stream.contains("/F6 12 Tf\n<"), "Bold TTF text should emit under /F6 Type0 hex GID");
     assert!(styled_decoded.contains("Bold |"), "Bold TTF text must decode via ToUnicode: {styled_decoded}");
     assert!(styled_decoded.contains("Ital |"), "Italic TTF text must decode via ToUnicode: {styled_decoded}");
     // Non-composable `'q\u{0301}'` cluster is grouped cleanly into outlined vector fallback alongside selectable ` ok`.
@@ -306,11 +311,12 @@ fn x1_03_pdf_image_enforces_pixel_bounds_and_pre_alloc_uncompressed_budget() {
         asset_id: String::from("too-wide"),
         media_type: ImageMimeKind::Png,
         pixel_size: (wide_w, 1),
-        rgba: vec![255; (wide_w as usize) * 4],
+        rgba: curvebook_doc::SharedVec::from_vec(vec![255; (wide_w as usize) * 4]),
         bounds_pt: RectPt::new(0.0, 0.0, 50.0, 50.0),
         crop: CropInsetsPt::default(),
         rotation_deg: 0.0,
         clip: None,
+        content_hash: Default::default(),
     }));
     assert!(matches!(render_pdf(&dim_scene, &PdfExportOptions::default()), Err(PdfError::ResourceLimit { .. })));
 
@@ -324,11 +330,12 @@ fn x1_03_pdf_image_enforces_pixel_bounds_and_pre_alloc_uncompressed_budget() {
         asset_id: String::from("uniform-huge"),
         media_type: ImageMimeKind::Png,
         pixel_size: (w, h),
-        rgba: vec![255u8; (w as usize) * (h as usize) * 4],
+        rgba: curvebook_doc::SharedVec::from_vec(vec![255u8; (w as usize) * (h as usize) * 4]),
         bounds_pt: RectPt::new(10.0, 10.0, 180.0, 180.0),
         crop: CropInsetsPt::default(),
         rotation_deg: 0.0,
         clip: None,
+        content_hash: Default::default(),
     }));
 
     let raw_opts = PdfExportOptions { color_space: PdfColorSpace::Srgb, compress_streams: false, ..PdfExportOptions::default() };
@@ -369,11 +376,12 @@ fn pdf_path_and_ttf_resource_caps_and_raster_xobject_dedup() {
             asset_id: String::new(),
             media_type: ImageMimeKind::Png,
             pixel_size: (2, 2),
-            rgba,
+            rgba: curvebook_doc::SharedVec::from_vec(rgba),
             bounds_pt: RectPt::new(x, 10.0, 40.0, 40.0),
             crop: CropInsetsPt::default(),
             rotation_deg: 0.0,
             clip: None,
+            content_hash: Default::default(),
         }));
     }
     let pdf = render_pdf(&dedup_scene, &PdfExportOptions { compress_streams: false, ..PdfExportOptions::default() }).expect("render PDF images");
@@ -453,8 +461,15 @@ fn r1_s09_05_end_and_middle_anchor_offsets_match_text_crate_widths() {
         let pdf = render_pdf(&scene, &pdf_opts(false)).expect("render pdf");
         let stream = inflate_stream(&pdf);
         let (tm_x, _) = extract_first_tm_xy(&stream).expect("Tm missing");
-        let expected = 300.0 - measure_text_pt(&rich, 10.0).width_pt;
+        let unkerned_w: f64 =
+            label.chars().map(|ch| curvebook_text::metrics::char_advance_pt(ch, 10.0, SpanWeight::Regular, curvebook_text::SpanSlope::Upright)).sum();
+        let kerned_w = measure_text_pt(&rich, 10.0).width_pt;
+        // Embedded TrueType faces emit `harfrust` `TJ` kerning matching `measure_text_pt`;
+        // Core-14 single-byte fallback emits unkerned `Tj`.
+        let expected_w = if curvebook_text::ExportTypography::global_default().has_primary_face() { kerned_w } else { unkerned_w };
+        let expected = 300.0 - expected_w;
         assert!((tm_x - expected).abs() < 0.02, "label={label:?}: pdf tm_x={tm_x:.3} expected={expected:.3}");
+        assert!(kerned_w <= unkerned_w + 0.02, "kerned width ({kerned_w:.3}) must not exceed unkerned sum ({unkerned_w:.3})");
     }
 
     // Bold ASCII widths must also match authoritative Core-14 bold metrics.
@@ -539,11 +554,11 @@ fn r1_s09_08_pdf_outlined_and_selectable_bidi_avoid_double_reversal() {
 
     let out_bidi = inflate_stream(&render_pdf(&scene, &pdf_opts(true)).expect("bidi outlined"));
     let out_digits = inflate_stream(&render_pdf(&digits_only, &pdf_opts(true)).expect("digits outlined"));
-    let digits_core = out_digits.trim_end_matches('\n');
+    let (bidi_glyphs, digits_core) = (super::strip_actual_text_lines(&out_bidi), super::strip_actual_text_lines(&out_digits));
     assert!(!digits_core.is_empty());
     assert!(
-        out_bidi.starts_with(digits_core),
-        "outlined PDF must render '2026' first visually without double reversal:\nbidi:\n{out_bidi}\ndigits:\n{digits_core}"
+        bidi_glyphs.starts_with(&digits_core),
+        "outlined PDF must render '2026' first visually without double reversal:\nbidi:\n{bidi_glyphs}\ndigits:\n{digits_core}"
     );
 
     let sel_pdf = render_pdf(&scene, &pdf_opts(false)).expect("bidi selectable");
@@ -557,6 +572,40 @@ fn r1_s09_08_pdf_outlined_and_selectable_bidi_avoid_double_reversal() {
         assert!(!before_et.contains(" m\n"), "Hebrew outlines must not precede '2026': {sel_bidi}");
         assert!(after_et.contains(" m\n"), "Hebrew outlines must follow '2026 ': {sel_bidi}");
     }
+}
+
+#[test]
+fn pdf17_selectable_outlined_fallback_preserves_logical_rtl_actual_text_and_ligatures() {
+    // 1. RTL Hebrew text without embedded Hebrew font falls back to outlined glyphs in selectable mode;
+    // /ActualText must be in logical order ("שלום"), NOT reversed visual order ("םולש").
+    let mut rtl_scene = ChartScene::new("cb1313-rtl", "RTL ActualText", 200.0, 80.0, Some(Rgba8::WHITE));
+    rtl_scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("שלום"),
+        anchor_pt: PointPt::new(20.0, 40.0),
+        font_size_pt: 12.0,
+        anchor: TextAnchor::Start,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    let sel_opts = PdfExportOptions {
+        outline_text: false,
+        compress_streams: false,
+        version: curvebook_pdf::PdfVersion::Pdf17,
+        embedded_truetype_font: Some(curvebook_text::build_minimal_truetype_font()),
+        ..PdfExportOptions::default()
+    };
+    let rtl_pdf = render_pdf(&rtl_scene, &sel_opts).expect("selectable RTL PDF");
+    let rtl_stream = String::from_utf8_lossy(&rtl_pdf);
+    let mut expected_logical_hex = String::from("<FEFF");
+    for unit in "שלום".encode_utf16() {
+        use std::fmt::Write as _;
+        let _ = write!(expected_logical_hex, "{unit:04X}");
+    }
+    expected_logical_hex.push('>');
+    assert!(
+        rtl_stream.contains(&format!("/Span << /ActualText {expected_logical_hex} >> BDC")),
+        "selectable outlined RTL run must emit logical /ActualText {expected_logical_hex}, got:\n{rtl_stream}"
+    );
 }
 
 #[test]

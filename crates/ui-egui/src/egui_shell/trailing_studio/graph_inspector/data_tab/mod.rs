@@ -11,17 +11,21 @@ use curvebook_doc::{
     CartesianOrientation, ConnectingLineStyle, DiagnosticPlotKind, ErrorBarDirection, GraphKind, GraphSheet, GraphicalDataObject, GroupedArrangement,
     LineConnectionKind, ReplicateLineMode, SeriesSpec, SummaryMeasure,
 };
+use curvebook_math::SafeClamp;
 use curvebook_palette::{LineDashStyle, MarkerStyle, Rgba8};
-use egui::{Color32, CornerRadius, Sense, Vec2};
+use egui::{Color32, CornerRadius, Vec2};
 use serde_json::{Map, Value, json};
 
 use crate::UiApp;
+use crate::egui_shell::ui_kit::{TickSliderSpec, TickSliderStop, tick_slider};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, rgba8_to_color32, widgets};
 use crate::i18n::tr;
+use crate::inspect::ZLayer;
 
 use super::super::helpers::{
-    SeriesChipSwatch, StudioButtonSpec, StudioCtx, StudioSegmentedOption, StudioSeriesChipSpec, StudioSwitchPatchSpec, studio_disclosure_button,
-    studio_full_button, studio_section_header, studio_segmented_patch_row, studio_series_chip, studio_sized_button, studio_switch_patch_row,
+    SeriesChipSwatch, StudioButtonSpec, StudioCtx, StudioSegmentedOption, StudioSeriesChipSpec, StudioSwitchPatchSpec, WhyDefaultDisclosureSpec,
+    effective_disabled_reason, studio_disclosure_button_with_tooltip, studio_field_label, studio_full_button, studio_section_header_with_tooltip,
+    studio_segmented_patch_row, studio_series_chip, studio_sized_button, studio_switch_patch_row, studio_two_col_row, studio_why_default_disclosure,
 };
 use super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::{push_per_series_patches, push_series_patch, series_primary_color};
@@ -41,6 +45,65 @@ pub(super) fn current_series_marker(series: &SeriesSpec) -> Option<MarkerStyle> 
         GraphicalDataObject::AlignedDotPlot { marker, .. } => Some(*marker),
         _ => None,
     }
+}
+
+pub(super) fn resolved_series_marker(
+    doc: &curvebook_doc::ProjectDocument,
+    gs: &GraphSheet,
+    series: &SeriesSpec,
+    series_idx: usize,
+) -> Option<MarkerStyle> {
+    let mut marker = current_series_marker(series)?;
+    let defaults = curvebook_doc::figure_style_defaults(gs.spec.figure_style.profile, gs.spec.kind);
+    let diameter = gs
+        .spec
+        .figure_style
+        .marker_role
+        .diameter_pt
+        .or_else(|| doc.figure_style.as_ref().and_then(|fs| fs.marker_role.diameter_pt))
+        .unwrap_or(defaults.marker_diameter_pt);
+    let outline = gs
+        .spec
+        .figure_style
+        .marker_role
+        .outline_pt
+        .or_else(|| doc.figure_style.as_ref().and_then(|fs| fs.marker_role.outline_pt))
+        .unwrap_or(defaults.marker_outline_pt);
+    if !series.style_overrides.marker_size_pt && (marker.size_pt - 5.0).abs() <= 1e-9 {
+        marker.size_pt = diameter;
+    }
+    if !series.style_overrides.marker_stroke_width_pt && (marker.stroke_width_pt - 1.0).abs() <= 1e-9 {
+        marker.stroke_width_pt = outline;
+    }
+    let cycle = gs
+        .spec
+        .figure_style
+        .marker_role
+        .shape_cycle
+        .as_deref()
+        .or_else(|| doc.figure_style.as_ref().and_then(|fs| fs.marker_role.shape_cycle.as_deref()));
+    let slot = series.palette_slot.unwrap_or(series_idx);
+    if !series.style_overrides.marker_shape
+        && let Some(c) = cycle
+        && !c.is_empty()
+        && marker.shape == curvebook_doc::default_marker_shape(slot)
+        && let Some(&shaped) = c.get(slot % c.len())
+    {
+        marker.shape = shaped;
+    }
+    Some(marker)
+}
+
+pub(super) fn resolved_error_bar_stroke_pt(doc: &curvebook_doc::ProjectDocument, gs: &GraphSheet, eb: &curvebook_doc::ErrorBarSpec) -> f64 {
+    eb.stroke_width_pt.unwrap_or_else(|| {
+        let base = curvebook_doc::figure_style_defaults(gs.spec.figure_style.profile, gs.spec.kind).error_bar_pt;
+        gs.spec
+            .figure_style
+            .stroke_roles
+            .error_bar_pt
+            .or_else(|| doc.figure_style.as_ref().and_then(|fs| fs.stroke_roles.error_bar_pt))
+            .unwrap_or(base)
+    })
 }
 
 pub(super) fn series_supports_markers(series: &SeriesSpec) -> bool {
@@ -70,6 +133,25 @@ pub(super) fn series_supports_bars(series: &SeriesSpec) -> bool {
     matches!(series.gdo, GraphicalDataObject::BarWithReplicates { .. } | GraphicalDataObject::FloatingBar { .. })
 }
 
+/// Whether `kind`'s chart compiler honours `SeriesSpec::show_raw_data` (`CB-1818`).
+pub(super) const fn graph_kind_supports_raw_data(kind: GraphKind) -> bool {
+    matches!(kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped | GraphKind::Histogram)
+}
+
+/// Whether `kind`'s chart compiler renders `SeriesSpec::y_error_bars` (`CB-1818`).
+pub(super) const fn graph_kind_supports_error_bars(kind: GraphKind) -> bool {
+    matches!(kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped)
+}
+
+#[cfg(test)]
+pub(super) fn resolve_volcano_fc_cutoffs_for_test(
+    doc: &curvebook_doc::ProjectDocument,
+    gs: &GraphSheet,
+    volc: &curvebook_doc::VolcanoSpec,
+) -> Option<(f64, f64)> {
+    specialized::resolve_volcano_fc_cutoffs(doc, gs, volc)
+}
+
 pub(super) const fn extract_series_alpha_byte(gdo: &GraphicalDataObject) -> u8 {
     match gdo {
         GraphicalDataObject::ScatterAndLine { marker, line, area_fill, .. } => {
@@ -86,6 +168,7 @@ pub(super) const fn extract_series_alpha_byte(gdo: &GraphicalDataObject) -> u8 {
         GraphicalDataObject::BarWithReplicates { fill_color, .. }
         | GraphicalDataObject::BoxAndWhisker { fill_color, .. }
         | GraphicalDataObject::Violin { fill_color, .. }
+        | GraphicalDataObject::Raincloud { fill_color, .. }
         | GraphicalDataObject::FloatingBar { fill_color, .. } => fill_color.a,
         GraphicalDataObject::AlignedDotPlot { marker, .. } => marker.fill_color.a,
         GraphicalDataObject::BeforeAfterLines { line_color, .. } | GraphicalDataObject::KaplanMeierStep { line_color, .. } => line_color.a,
@@ -121,29 +204,41 @@ pub(super) fn push_series_field(gs: &GraphSheet, sel_idx: usize, apply_all: bool
     push_series_patch(gs, sel_idx, apply_all, fields, intents);
 }
 
-pub(super) fn push_existing_error_bar_patch(gs: &GraphSheet, sel_idx: usize, apply_all: bool, eb_patch: Value, intents: &mut PendingUiIntents) {
+pub(super) fn push_existing_series_field(
+    gs: &GraphSheet,
+    sel_idx: usize,
+    apply_all: bool,
+    key: &str,
+    value: Value,
+    has_feature: impl Fn(&SeriesSpec) -> bool,
+    intents: &mut PendingUiIntents,
+) {
     if apply_all {
-        let all_enabled = gs.spec.series.iter().all(|s| s.y_error_bars.is_some());
-        if all_enabled {
-            let mut fields = Map::new();
-            fields.insert(String::from("y_error_bars"), eb_patch);
-            push_series_patch(gs, sel_idx, true, fields, intents);
+        if gs.spec.series.iter().all(&has_feature) {
+            push_series_field(gs, sel_idx, true, key, value, intents);
         } else {
             let patches: Vec<Value> = gs
                 .spec
                 .series
                 .iter()
                 .enumerate()
-                .filter(|(_, s)| s.y_error_bars.is_some())
-                .map(|(idx, _)| json!({ "series_index": idx, "y_error_bars": eb_patch }))
+                .filter(|(_, s)| has_feature(s))
+                .map(|(idx, _)| {
+                    let mut m = Map::new();
+                    m.insert(String::from("series_index"), json!(idx));
+                    m.insert(key.to_owned(), value.clone());
+                    Value::Object(m)
+                })
                 .collect();
             push_per_series_patches(gs, patches, intents);
         }
-    } else {
-        let mut fields = Map::new();
-        fields.insert(String::from("y_error_bars"), eb_patch);
-        push_series_patch(gs, sel_idx, false, fields, intents);
+    } else if gs.spec.series.get(sel_idx).is_some_and(&has_feature) {
+        push_series_field(gs, sel_idx, false, key, value, intents);
     }
+}
+
+pub(super) fn push_existing_error_bar_patch(gs: &GraphSheet, sel_idx: usize, apply_all: bool, eb_patch: Value, intents: &mut PendingUiIntents) {
+    push_existing_series_field(gs, sel_idx, apply_all, "y_error_bars", eb_patch, |s| s.y_error_bars.is_some(), intents);
 }
 
 pub(super) fn series_matches_display(series: &SeriesSpec, target_bar: bool) -> bool {
@@ -221,21 +316,40 @@ pub(super) fn restore_or_build_display_gdo(
     build_display_gdo(target_bar, cur_color)
 }
 
-pub(super) fn restore_or_default_marker(
+/// Build a minimal `marker` JSON patch when re-enabling symbols (`CB-1817`), sending only fields
+/// that were explicitly overridden or non-default before hiding so figure-style updates still reach
+/// default series while custom GDO marker styles restore faithfully.
+pub(super) fn restore_or_default_marker_patch(
     sheet_id: &curvebook_doc::SheetId,
     series_index: usize,
     series: &SeriesSpec,
     state: &TrailingStudioEguiState,
-) -> MarkerStyle {
+) -> Value {
     let cur_color = series_primary_color(series);
-    if let Some(mut saved) = state.graph_inspector.saved_series_marker.get(&(sheet_id.clone(), series_index)).copied() {
+    let mut obj = Map::new();
+    if let Some((mut saved, saved_ov)) = state.graph_inspector.saved_series_marker.get(&(sheet_id.clone(), series_index)).copied() {
         if !same_rgb(saved.stroke_color, cur_color) && !same_rgb(saved.fill_color, cur_color) {
             saved.fill_color = carry_rgb(saved.fill_color, cur_color);
             saved.stroke_color = carry_rgb(saved.stroke_color, cur_color);
         }
-        return saved;
+        let slot = series.palette_slot.unwrap_or(series_index);
+        obj.insert(String::from("fill_color"), json!(saved.fill_color));
+        obj.insert(String::from("stroke_color"), json!(saved.stroke_color));
+        obj.insert(String::from("fill_mode"), json!(saved.fill_mode));
+        if saved_ov.marker_shape || saved.shape != curvebook_doc::default_marker_shape(slot) {
+            obj.insert(String::from("shape"), json!(saved.shape));
+        }
+        if saved_ov.marker_size_pt || (saved.size_pt - 5.0).abs() > 1e-9 {
+            obj.insert(String::from("size_pt"), json!(saved.size_pt));
+        }
+        if saved_ov.marker_stroke_width_pt || (saved.stroke_width_pt - 1.0).abs() > 1e-9 {
+            obj.insert(String::from("stroke_width_pt"), json!(saved.stroke_width_pt));
+        }
+    } else {
+        obj.insert(String::from("fill_color"), json!(cur_color));
+        obj.insert(String::from("stroke_color"), json!(cur_color));
     }
-    MarkerStyle { fill_color: cur_color, stroke_color: cur_color, ..MarkerStyle::default() }
+    Value::Object(obj)
 }
 
 fn build_display_gdo(target_bar: bool, color: Rgba8) -> GraphicalDataObject {
@@ -278,8 +392,10 @@ pub(super) fn render_data_tab(
 ) {
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    let gap = tokens.metrics.space_xs;
-    let section_gap = tokens.metrics.space_lg;
+    // Enforce exact 4 pt (`space_xs`) intra-group rhythm across the Data tab (`V4.1`, `V4.3`)
+    // so sibling rows do not double-stack egui's default item spacing with manual gaps.
+    ui.spacing_mut().item_spacing.y = tokens.metrics.space_xs;
+    let inter_group_extra = tokens.metrics.space_md;
     let is_heatmap = gs.spec.kind == GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap);
     let is_mv = gs.spec.kind == GraphKind::MultipleVariables;
     let sel_idx = state.graph_series_index;
@@ -289,7 +405,7 @@ pub(super) fn render_data_tab(
         && !is_heatmap
         && !is_mv
     {
-        // 1. Series target, Color & Data points
+        // 1. Series target, Series Display, Color, Opacity & Data points
         let apply_all = state.graph_inspector.apply_all_series && gs.spec.series.len() > 1;
         render_series_section_header(ui, gs, sel_idx, apply_all, tokens);
         render_series_selector(ui, gs, state, tokens, ctx_in.enabled, meta);
@@ -298,18 +414,30 @@ pub(super) fn render_data_tab(
         let targets: &[SeriesSpec] = if apply_all { &gs.spec.series } else { std::slice::from_ref(series) };
         let target = SeriesTarget { gs, series, targets, sel_idx, apply_all };
 
-        ui.add_space(tokens.metrics.space_sm);
-        render_series_color_picker(ui, target, state, ctx_in, meta, intents);
+        if matches!(gs.spec.kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped) {
+            render_series_display_control(ui, target, state, ctx_in, meta, intents);
+        }
 
-        let all_raw_shown = targets.iter().all(|s| s.show_raw_data);
-        ui.add_space(gap);
-        studio_switch_patch_row(
-            ui,
-            tokens,
-            meta,
-            &StudioSwitchPatchSpec::new("inspector.graph.show_raw_data", tr(locale, "inspector.graph.show_raw_data"), all_raw_shown, ctx_in.enabled),
-            |next| push_series_field(gs, sel_idx, apply_all, "show_raw_data", json!(next), intents),
-        );
+        render_series_color_picker(ui, target, state, ctx_in, meta, intents);
+        render_series_opacity_slider(ui, target, ctx_in, meta, intents);
+
+        // `CB-1818`: show raw-data toggle only on graph kinds whose chart compiler honours it.
+        if graph_kind_supports_raw_data(gs.spec.kind) {
+            let all_raw_shown = targets.iter().all(|s| s.show_raw_data);
+            studio_switch_patch_row(
+                ui,
+                tokens,
+                meta,
+                &StudioSwitchPatchSpec::new(
+                    "inspector.graph.show_raw_data",
+                    tr(locale, "inspector.graph.show_raw_data"),
+                    all_raw_shown,
+                    ctx_in.enabled,
+                )
+                .with_tooltip(tr(locale, "tooltip.studio.data.show_raw_data")),
+                |next| push_series_field(gs, sel_idx, apply_all, "show_raw_data", json!(next), intents),
+            );
+        }
 
         // Symbol (shape / size / fill)
         if targets.iter().any(series_supports_markers) {
@@ -321,22 +449,45 @@ pub(super) fn render_data_tab(
             render_line_controls(ui, app, target, state, ctx_in, meta, intents);
         }
 
+        // Regression Overlay (XY graphs with compatible fits) — paired beside Line controls above the fold
+        render_regression_overlay_controls(ui, app, target, ctx_in, meta, intents);
+
         // Bars (width + auto reset)
         if targets.iter().any(series_supports_bars) {
             render_bar_width_controls(ui, app, target, state, ctx_in, meta, intents);
         }
 
-        // Error Bars (metric + direction)
-        render_error_bar_controls(ui, target, state, ctx_in, meta, intents);
+        // Error Bars (metric + direction) — only for graph kinds that draw `SeriesSpec::y_error_bars` (`CB-1818`).
+        if graph_kind_supports_error_bars(gs.spec.kind) {
+            render_error_bar_controls(ui, target, state, ctx_in, meta, intents);
+        }
 
-        // Regression Overlay (XY graphs) — main Data tab
-        render_regression_overlay_controls(ui, app, target, ctx_in, meta, intents);
+        // Discreet `"Why this default?"` disclosure for group graphs using individual points + 95% CI (`SP4.1`, `SP10.4`).
+        let graph_rationales = cached_graph_rationales(ui.ctx(), app, gs);
+        if !graph_rationales.is_empty() {
+            ui.add_space(tokens.metrics.space_xs);
+            let panel_w = ui.available_width().max(120.0);
+            studio_why_default_disclosure(
+                ui,
+                &graph_rationales,
+                &mut state.graph_inspector.why_default_open,
+                WhyDefaultDisclosureSpec {
+                    toggle_widget_id: "inspector.graph.why_default_toggle",
+                    copy_widget_prefix: "inspector.graph.why_default_copy",
+                    tooltip_key: "tooltip.studio.data.why_default",
+                    panel_w,
+                },
+                ctx_in,
+                meta,
+            );
+        }
     }
 
-    // 2. Graph-wide styling (clearly separated from per-series controls).
+    // 2. Graph-wide styling (clearly separated from per-series controls by a `space_lg` divider gutter).
     if !is_heatmap {
         if !is_mv && !gs.spec.series.is_empty() {
-            let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(48.0), 10.0), Sense::hover());
+            let sep_h = (tokens.metrics.space_lg - 2.0 * ui.spacing().item_spacing.y).max(tokens.metrics.space_xs);
+            let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(48.0), sep_h), egui::Sense::hover());
             if ui.is_rect_visible(sep_rect) {
                 ui.painter().hline(sep_rect.x_range(), sep_rect.center().y, egui::Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider));
             }
@@ -344,15 +495,22 @@ pub(super) fn render_data_tab(
         render_palette_dropdown(ui, gs, state, ctx_in, meta, intents);
     }
 
+    render_graph_orientation_control(ui, gs, ctx_in, meta, intents);
+
     if gs.spec.kind == GraphKind::Grouped {
-        studio_section_header(ui, tokens, tr(locale, "inspector.graph.grouped_arrangement"), None, true);
+        studio_section_header_with_tooltip(
+            ui,
+            tokens,
+            tr(locale, "inspector.graph.grouped_arrangement"),
+            None,
+            true,
+            tr(locale, "tooltip.studio.data.grouped_arrangement"),
+        );
         render_grouped_arrangement_grid(ui, gs, ctx_in, meta, intents);
     }
 
-    render_graph_orientation_control(ui, gs, ctx_in, meta, intents);
-
     if gs.spec.kind == GraphKind::Survival {
-        ui.add_space(section_gap);
+        ui.add_space(inter_group_extra);
         studio_switch_patch_row(
             ui,
             tokens,
@@ -362,29 +520,27 @@ pub(super) fn render_data_tab(
                 tr(locale, "inspector.graph.survival_number_at_risk"),
                 gs.spec.survival_number_at_risk,
                 ctx_in.enabled,
-            ),
+            )
+            .with_tooltip(tr(locale, "tooltip.studio.data.survival_at_risk")),
             |next| intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "survival_number_at_risk": next })),
         );
     }
 
     if gs.spec.kind == GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot) {
-        ui.add_space(section_gap);
         render_estimation_plot_controls(ui, gs, state, ctx_in, meta, intents);
     }
 
     if gs.spec.kind == GraphKind::Diagnostic(DiagnosticPlotKind::Volcano) {
-        ui.add_space(section_gap);
         render_volcano_controls(ui, app, gs, state, ctx_in, meta, intents);
     }
 
-    // 3. Collapsible Advanced section
-    ui.add_space(section_gap);
-    if studio_disclosure_button(
+    // 3. Collapsible Advanced section (`space_md + item_spacing.y = 12 pt = space_lg`, `V4.3`).
+    ui.add_space(inter_group_extra);
+    if studio_disclosure_button_with_tooltip(
         ui,
         tokens,
         meta,
-        "inspector.graph.data.advanced_toggle",
-        tr(locale, "inspector.advanced"),
+        ("inspector.graph.data.advanced_toggle", tr(locale, "inspector.advanced"), Some(tr(locale, "tooltip.studio.data.advanced"))),
         state.graph_inspector.data_advanced_open,
         ctx_in.enabled,
     ) {
@@ -392,14 +548,12 @@ pub(super) fn render_data_tab(
     }
 
     if state.graph_inspector.data_advanced_open {
-        ui.add_space(tokens.metrics.space_md);
         render_data_advanced_section(ui, app, gs, state, ctx_in, meta, intents);
     }
 
     // 4. Footer contextual utility triggers
-    ui.add_space(section_gap);
+    ui.add_space(inter_group_extra);
     widgets::divider(ui);
-    ui.add_space(gap);
     if is_mv
         && studio_full_button(
             ui,
@@ -422,7 +576,7 @@ pub(super) fn render_data_tab(
         meta,
         &StudioButtonSpec::new(
             "inspector.graph.apply_style",
-            tr(locale, "btn.apply_style_from"),
+            tr(locale, "cmd.ui.applyStyleFrom.open"),
             tr(locale, "studio.tip.apply_style_from"),
             ctx_in.enabled,
         )
@@ -440,7 +594,14 @@ fn render_series_section_header(ui: &mut egui::Ui, gs: &GraphSheet, sel_idx: usi
     } else {
         None
     };
-    studio_section_header(ui, tokens, tr(locale, "inspector.graph.series"), scope_text.as_deref(), false);
+    studio_section_header_with_tooltip(
+        ui,
+        tokens,
+        tr(locale, "inspector.graph.series"),
+        scope_text.as_deref(),
+        false,
+        tr(locale, "tooltip.studio.data.series"),
+    );
 }
 
 fn render_series_selector(
@@ -525,6 +686,22 @@ fn render_series_selector(
         });
 }
 
+/// Rationales for `gs`, recomputed only after an edit because they count the values of its table.
+fn cached_graph_rationales(ctx: &egui::Context, app: &UiApp, gs: &GraphSheet) -> Vec<&'static curvebook_doc::StatisticalDefaultRationale> {
+    type Cached = (u64, Vec<&'static curvebook_doc::StatisticalDefaultRationale>);
+    let cache_id = egui::Id::unique(("inspector_graph_rationales", gs.id.as_str()));
+    let seq = app.mutation_seq();
+    if let Some((cached_seq, cached)) = ctx.data(|d| d.get_temp::<Cached>(cache_id))
+        && cached_seq == seq
+    {
+        return cached;
+    }
+    let source = app.document().resolve_source_data_sheet(&gs.spec.primary_source_sheet_id);
+    let rationales = curvebook_doc::default_rationales_for_graph(&gs.spec, source);
+    ctx.data_mut(|d| d.insert_temp::<Cached>(cache_id, (seq, rationales.clone())));
+    rationales
+}
+
 fn render_grouped_arrangement_grid(
     ui: &mut egui::Ui,
     gs: &GraphSheet,
@@ -542,17 +719,20 @@ fn render_grouped_arrangement_grid(
         (GroupedArrangement::Stacked, tr(locale, "inspector.graph.arr.stacked")),
         (GroupedArrangement::Superimposed, tr(locale, "inspector.graph.arr.superimposed")),
     ];
+    let all_bars = gs.spec.series.iter().all(|s| matches!(s.gdo, GraphicalDataObject::BarWithReplicates { .. }));
     for pair in options.chunks(2) {
         ui.horizontal(|row| {
             row.spacing_mut().item_spacing.x = gap;
             for &(arr, lbl) in pair {
+                let available = all_bars || arr != GroupedArrangement::Stacked;
                 let wid = format!("inspector.graph.arr.{arr:?}");
                 if studio_sized_button(
                     row,
                     tokens,
                     meta,
                     cell_w,
-                    &StudioButtonSpec::new(&wid, lbl, tr(locale, "studio.tip.grouped_arrangement"), ctx_in.enabled)
+                    &StudioButtonSpec::new(&wid, lbl, tr(locale, "studio.tip.grouped_arrangement"), ctx_in.enabled && available)
+                        .with_disabled_reason((!available).then(|| tr(locale, "inspector.graph.arr.stacked_needs_bars")))
                         .with_selected(gs.spec.grouped_arrangement == arr)
                         .with_pick_one(true)
                         .with_command_id(Some("graph.setSpec")),
@@ -561,8 +741,129 @@ fn render_grouped_arrangement_grid(
                 }
             }
         });
-        ui.add_space(gap);
     }
+}
+
+fn render_series_display_control(
+    ui: &mut egui::Ui,
+    target: SeriesTarget<'_>,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let SeriesTarget { gs, series, targets, sel_idx, apply_all } = target;
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let all_scatter = targets.iter().all(|s| matches!(s.gdo, GraphicalDataObject::ScatterAndLine { .. }));
+    let all_bar = targets.iter().all(|s| matches!(s.gdo, GraphicalDataObject::BarWithReplicates { .. }));
+    let display_opts = [
+        StudioSegmentedOption::new("inspector.graph.series_gdo.scatter_line", tr(locale, "inspector.graph.display.scatter_line"), false),
+        StudioSegmentedOption::new("inspector.graph.series_gdo.bar_replicates", tr(locale, "inspector.graph.display.bar_replicates"), true),
+    ];
+    let cur_display = if all_scatter {
+        Some(false)
+    } else if all_bar {
+        Some(true)
+    } else {
+        None
+    };
+    studio_segmented_patch_row(
+        ui,
+        &mut StudioCtx::new(tokens, meta),
+        &display_opts,
+        cur_display,
+        (Some(tr(locale, "studio.tip.switch_gdo")), None),
+        ctx_in.enabled,
+        |target_bar| {
+            if apply_all {
+                let patches: Vec<Value> = gs
+                    .spec
+                    .series
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| !series_matches_display(s, target_bar))
+                    .map(|(idx, s)| {
+                        let next_gdo = restore_or_build_display_gdo(&gs.id, idx, s, target_bar, state);
+                        json!({ "series_index": idx, "gdo": next_gdo })
+                    })
+                    .collect();
+                if !patches.is_empty() {
+                    push_per_series_patches(gs, patches, intents);
+                }
+            } else if !series_matches_display(series, target_bar) {
+                let next_gdo = restore_or_build_display_gdo(&gs.id, sel_idx, series, target_bar, state);
+                push_series_field(gs, sel_idx, false, "gdo", json!(next_gdo), intents);
+            }
+        },
+    );
+}
+
+fn render_series_opacity_slider(
+    ui: &mut egui::Ui,
+    target: SeriesTarget<'_>,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let SeriesTarget { gs, series, targets, sel_idx, apply_all } = target;
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let uniform_alpha_pct = uniform_by(targets, |s| ((f64::from(extract_series_alpha_byte(&s.gdo)) / 255.0) * 100.0).round() as u8);
+    let cur_alpha_pct = uniform_alpha_pct.unwrap_or_else(|| ((f64::from(extract_series_alpha_byte(&series.gdo)) / 255.0) * 100.0).round() as u8);
+    let val_text = uniform_alpha_pct.map_or_else(|| tr(locale, "inspector.mixed").to_owned(), |pct| format!("{pct}%"));
+    let opacity_stops = [
+        TickSliderStop { value: 0.0, label: "0%", widget_id: Some("inspector.graph.alpha.0") },
+        TickSliderStop { value: 25.0, label: "25%", widget_id: Some("inspector.graph.alpha.25") },
+        TickSliderStop { value: 50.0, label: "50%", widget_id: Some("inspector.graph.alpha.50") },
+        TickSliderStop { value: 75.0, label: "75%", widget_id: Some("inspector.graph.alpha.75") },
+        TickSliderStop { value: 100.0, label: "100%", widget_id: Some("inspector.graph.alpha.100") },
+    ];
+    let val_fg = if !ctx_in.enabled {
+        tokens.text_disabled
+    } else if uniform_alpha_pct.is_none() {
+        tokens.text_muted
+    } else {
+        tokens.text_strong
+    };
+    let avail_w = ui.available_width().max(96.0);
+    ui.vertical(|col| {
+        col.spacing_mut().item_spacing.y = 0.0;
+        col.allocate_ui_with_layout(
+            Vec2::new(avail_w, tokens.metrics.line_height_ui_body_pt),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |hdr| {
+                studio_field_label(hdr, tokens, tr(locale, "fg.opacity"), ctx_in.enabled);
+                hdr.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
+                    r.label(egui::RichText::new(&val_text).size(tokens.metrics.font_ui_body_pt).color(val_fg));
+                });
+            },
+        );
+        if let Some(next_pct) = tick_slider(
+            col,
+            tokens,
+            meta,
+            &TickSliderSpec {
+                widget_id: "inspector.graph.alpha_slider",
+                label: tr(locale, "fg.opacity"),
+                value: f64::from(cur_alpha_pct),
+                min: 0.0,
+                max: 100.0,
+                step: 5.0,
+                value_text: "",
+                ticks: &opacity_stops,
+                width: None,
+                compact: false,
+                enabled: ctx_in.enabled,
+                disabled_reason: effective_disabled_reason(ctx_in.enabled, None, locale),
+                tooltip: Some(tr(locale, "studio.tip.series_opacity")),
+                z_layer: ZLayer::Workspace,
+            },
+        ) {
+            let alpha_u8 = ((next_pct / 100.0) * 255.0).round().clamp_or_lo(0.0, 255.0) as u8;
+            push_series_field(gs, sel_idx, apply_all, "alpha", json!(alpha_u8), intents);
+        }
+    });
 }
 
 fn render_graph_orientation_control(
@@ -577,7 +878,6 @@ fn render_graph_orientation_control(
     }
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    studio_section_header(ui, tokens, tr(locale, "inspector.graph.orientation"), None, true);
     let opts = [
         StudioSegmentedOption::new("inspector.graph.orientation.vertical", tr(locale, "inspector.graph.orientation.vertical"), "vertical")
             .with_tooltip(tr(locale, "studio.tip.orient_vertical"))
@@ -587,8 +887,10 @@ fn render_graph_orientation_control(
             .with_inspect_value(json!("horizontal")),
     ];
     let cur_orient = if gs.spec.orientation == CartesianOrientation::Horizontal { "horizontal" } else { "vertical" };
-    studio_segmented_patch_row(ui, &mut StudioCtx::new(tokens, meta), &opts, Some(cur_orient), None, ctx_in.enabled, |slug| {
-        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "orientation": slug }));
+    studio_two_col_row(ui, tokens, tr(locale, "inspector.graph.orientation"), ctx_in.enabled, |right_ui, _| {
+        studio_segmented_patch_row(right_ui, &mut StudioCtx::new(tokens, meta), &opts, Some(cur_orient), (None, None), ctx_in.enabled, |slug| {
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "orientation": slug }));
+        });
     });
 }
 

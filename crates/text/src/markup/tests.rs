@@ -64,7 +64,7 @@ fn parse_markup_handles_sqrt_roman_operators_math_symbols_and_nested_braces() {
     assert_eq!(parse_markup(r"\sqrt").plain_text(), "√");
 
     let ops = parse_markup(r"<i>\log x + \ln y + \exp z + \sin\theta + \cos\phi + \tan\psi + \max(a) + \min(b)</i>");
-    assert_eq!(ops.plain_text(), "log x + ln y + exp z + sinθ + cosφ + tanψ + max(a) + min(b)");
+    assert_eq!(ops.plain_text(), "log x + ln y + exp z + sinθ + cos\u{03D5} + tanψ + max(a) + min(b)");
     for op in ["log", "ln", "exp", "sin", "cos", "tan", "max", "min"] {
         assert!(ops.spans.iter().any(|s| s.text.contains(op) && s.slope == SpanSlope::Upright), "missing upright op {op}");
     }
@@ -314,4 +314,219 @@ fn shape_bidi_runs_fast_path_and_rtl_combining_mirroring() {
     let hebrew_with_mark = "\u{05D0}\u{05B8}\u{05D1}";
     let visual = reorder_visual_bidi(hebrew_with_mark, TextDirection::Rtl);
     assert_eq!(visual, "\u{05D1}\u{05D0}\u{05B8}");
+}
+
+#[test]
+fn unwrap_outer_math_delimiters_matches_only_full_balanced_wrappers() {
+    use super::unwrap_outer_math_delimiters;
+
+    assert_eq!(unwrap_outer_math_delimiters("$x + y$"), Some("x + y"));
+    assert_eq!(unwrap_outer_math_delimiters(r"$$\frac{a}{b}$$"), Some(r"\frac{a}{b}"));
+    assert_eq!(unwrap_outer_math_delimiters("$a$ + $b$"), None);
+    assert_eq!(unwrap_outer_math_delimiters("$$a$$ extra"), None);
+    assert_eq!(unwrap_outer_math_delimiters("$100"), None);
+    assert_eq!(unwrap_outer_math_delimiters("plain text"), None);
+    assert_eq!(unwrap_outer_math_delimiters(""), None);
+}
+
+#[test]
+fn sanitize_metadata_text_strips_directives_markup_controls_and_ignorables() {
+    use super::sanitize_metadata_text;
+
+    assert_eq!(sanitize_metadata_text("<align=\"center\"><size=\"14\">CO<sub>2</sub>\n\t<b>Flux</b></size></align>"), "CO2 Flux");
+    assert_eq!(sanitize_metadata_text("\x00\x07\u{200B}Dose\r\n\tResponse\x1F\u{FEFF}"), "Dose Response");
+    assert_eq!(sanitize_metadata_text("  \n\t\r  "), "");
+}
+
+#[test]
+fn parse_markup_adversarial_unclosed_delimiters_complete_in_linear_time() {
+    fn repeat_to_len(pattern: &str, target_len: usize) -> String {
+        let reps = (target_len / pattern.len().max(1)).max(1);
+        pattern.repeat(reps)
+    }
+
+    fn min_secs(f: impl Fn()) -> f64 {
+        let mut best = f64::INFINITY;
+        for _ in 0..3 {
+            let t0 = std::time::Instant::now();
+            f();
+            best = best.min(t0.elapsed().as_secs_f64());
+        }
+        best
+    }
+
+    // Deeply nested unclosed `*`, `**`, `_`, `$`, `$$`, `\frac`, and mixed delimiters at
+    // lengths 1,000 and 8,000 (8x growth). Must complete quickly with linear scaling and zero panics.
+    let patterns: &[(&str, &str)] = &[
+        ("unclosed_single_star", "*a"),
+        ("unclosed_double_star", "**a"),
+        ("unclosed_mixed_stars", "**a *b "),
+        ("unclosed_sub_braces", "_{"),
+        ("unclosed_sub_nested", "a_{b"),
+        ("unclosed_sub_bare", "_a"),
+        ("unclosed_dollar_math", "$a{"),
+        ("unclosed_dollar_currency", "$1 + "),
+        ("unclosed_double_dollar", "$$a "),
+        ("unclosed_frac_open", r"\frac{"),
+        ("unclosed_frac_second_arg", r"\frac{a}{"),
+        ("unclosed_frac_missing_second", r"\frac{a}"),
+        ("unclosed_mixed_all", r"*$**\frac{_{"),
+    ];
+
+    for &(label, pat) in patterns {
+        let s1k = repeat_to_len(pat, 1_000);
+        let s8k = repeat_to_len(pat, 8_000);
+
+        let dt_1k = min_secs(|| {
+            let out = parse_markup(&s1k);
+            assert!(!out.spans.is_empty(), "{label} 1k produced empty spans");
+        });
+        let dt_8k = min_secs(|| {
+            let out = parse_markup(&s8k);
+            assert!(!out.spans.is_empty(), "{label} 8k produced empty spans");
+        });
+        assert!(dt_8k < 0.15, "parse_markup({label}, 8k) took {dt_8k:.4}s (> 150ms)");
+        // 8x input length should stay well below quadratic (64x); allow 25x headroom for jitter.
+        let ratio = dt_8k / dt_1k.max(2e-4);
+        assert!(ratio < 25.0, "super-linear growth in parse_markup({label}): 1k={dt_1k:.6}s, 8k={dt_8k:.6}s (ratio={ratio:.1}x)");
+
+        let eq_t0 = std::time::Instant::now();
+        let segs = parse_equation_segments(&s8k);
+        let eq_elapsed = eq_t0.elapsed();
+        assert!(!segs.is_empty(), "parse_equation_segments({label}, 8k) produced empty segments");
+        assert!(eq_elapsed.as_millis() < 200, "parse_equation_segments({label}, 8k) took {eq_elapsed:?}");
+    }
+
+    // Single unclosed `$$` followed by thousands of `$a` and unclosed `\frac{` tail.
+    let mut hybrid = String::from("$$");
+    hybrid.push_str(&"$a".repeat(2_000));
+    hybrid.push_str(&r"\frac{".repeat(500));
+    let t0 = std::time::Instant::now();
+    let out = parse_markup(&hybrid);
+    assert!(!out.spans.is_empty());
+    assert!(t0.elapsed().as_millis() < 150, "hybrid adversarial parse took {:?}", t0.elapsed());
+}
+
+#[test]
+fn textbox_directives_and_style_patch_cap_nesting_and_sanitize_font_family() {
+    use super::{TextBoxAlign, TextBoxStylePatch, apply_text_box_style_patch, parse_explicit_text_align, parse_text_box_directives};
+
+    // parse_explicit_text_align shares directive peeling with parse_text_box_directives.
+    assert_eq!(parse_explicit_text_align("<size=\"14\"><align=\"right\">Hi</align></size>"), Some(TextBoxAlign::Right));
+    assert_eq!(parse_text_box_directives("<size=\"14\"><align=\"right\">Hi</align></size>"), (TextBoxAlign::Right, Some(14.0), "Hi"));
+    assert_eq!(parse_explicit_text_align("<size=\"14\">NoAlign</size>"), None);
+    assert_eq!(parse_text_box_directives("<size=\"14\">NoAlign</size>"), (TextBoxAlign::Left, Some(14.0), "NoAlign"));
+
+    // deeply nested outer tags are capped in O(MAX_MARKUP_DEPTH * N), never O(N^2).
+    let deep_bold = format!("{}x{}", "<b>".repeat(5_000), "</b>".repeat(5_000));
+    let deep_align = format!("{}x{}", "<align=\"center\">".repeat(5_000), "</align>".repeat(5_000));
+    let t0 = std::time::Instant::now();
+    let (al, _, _) = parse_text_box_directives(&deep_align);
+    assert_eq!(al, TextBoxAlign::Center);
+    assert_eq!(parse_explicit_text_align(&deep_align), Some(TextBoxAlign::Center));
+    let (patched, _) = apply_text_box_style_patch(&deep_bold, 12.0, &TextBoxStylePatch { toggle_italic: true, ..Default::default() });
+    assert!(patched.contains("<i>"));
+    assert!(t0.elapsed().as_millis() < 250, "deeply nested textbox tags took {:?}", t0.elapsed());
+
+    // font_family strips attribute-breaking/control chars and truncates <= 64 bytes on UTF-8 boundary.
+    let (sanitized, _) = apply_text_box_style_patch(
+        "Label",
+        12.0,
+        &TextBoxStylePatch { font_family: Some(String::from("Inter\"><b>Bad\r\nName")), ..Default::default() },
+    );
+    assert_eq!(sanitized, "<font=\"InterbBadName\">Label</font>");
+    // Second patch replaces cleanly without breaking round-trip.
+    let (replaced, _) = apply_text_box_style_patch(&sanitized, 12.0, &TextBoxStylePatch { font_family: Some("あ".repeat(30)), ..Default::default() });
+    assert!(replaced.starts_with("<font=\"") && replaced.ends_with("\">Label</font>"));
+    let fam_val = replaced.strip_prefix("<font=\"").and_then(|s| s.strip_suffix("\">Label</font>")).unwrap_or("");
+    assert!(fam_val.len() <= 64 && !fam_val.is_empty());
+    let (cleared, _) = apply_text_box_style_patch(&replaced, 12.0, &TextBoxStylePatch { font_family: Some(String::new()), ..Default::default() });
+    assert_eq!(cleared, "Label", "truncated font tag must strip cleanly on subsequent patch");
+}
+
+#[test]
+fn significance_and_footnote_stars_before_punctuation_do_not_open_italics() {
+    for sample in ["Drug A*, Drug B*", "IC50*, EC50*", "Control**, Treated**", "Group A*), Group B*"] {
+        let rich = parse_markup(sample);
+        assert_eq!(rich.plain_text(), sample, "stars must be preserved literally in `{sample}`");
+        assert!(
+            rich.spans.iter().all(|s| s.slope == SpanSlope::Upright && s.weight == SpanWeight::Regular),
+            "unexpected emphasis in `{sample}`: {rich:?}"
+        );
+    }
+    // Real emphasis starting at string start, after whitespace, or after punctuation still works.
+    let emph = parse_markup("*p* < 0.05, *(n = 5)*, (*italic*)");
+    assert_eq!(emph.plain_text(), "p < 0.05, (n = 5), (italic)");
+    let italic_texts: Vec<&str> = emph.spans.iter().filter(|s| s.slope == SpanSlope::Italic).map(|s| s.text.as_str()).collect();
+    assert_eq!(italic_texts, vec!["p", "(n = 5)", "italic"]);
+}
+
+#[test]
+fn unbraced_numeric_script_tokens_include_decimal_fractional_part() {
+    let half_log = parse_markup("10^-6.5 M");
+    assert_eq!(half_log.spans.len(), 3, "got {:?}", half_log.spans);
+    assert_eq!(half_log.spans[0].text, "10");
+    assert_eq!(half_log.spans[0].script, SpanScript::Baseline);
+    assert_eq!(half_log.spans[1].text, "-6.5");
+    assert_eq!(half_log.spans[1].script, SpanScript::Superscript);
+    assert_eq!(half_log.spans[2].text, " M");
+    assert_eq!(half_log.spans[2].script, SpanScript::Baseline);
+
+    let unicode_minus = parse_markup("10^\u{2212}6.5 M");
+    assert_eq!(unicode_minus.spans[1].text, "\u{2212}6.5");
+    assert_eq!(unicode_minus.spans[1].script, SpanScript::Superscript);
+
+    // Trailing sentence period not followed by a digit remains baseline.
+    let sentence = parse_markup("R^2. Next");
+    assert_eq!(sentence.spans.len(), 3, "got {:?}", sentence.spans);
+    assert_eq!(sentence.spans[1].text, "2");
+    assert_eq!(sentence.spans[1].script, SpanScript::Superscript);
+    assert_eq!(sentence.spans[2].text, ". Next");
+    assert_eq!(sentence.spans[2].script, SpanScript::Baseline);
+
+    // At most one decimal point per numeric token.
+    let multi_dot = parse_markup("10^1.2.3");
+    assert_eq!(multi_dot.spans[1].text, "1.2");
+    assert_eq!(multi_dot.spans[2].text, ".3");
+}
+
+#[test]
+fn inline_fractions_parenthesize_adjacent_tokens_and_compound_denominators() {
+    assert_eq!(parse_markup(r"3\frac{1}{2}").plain_text(), "3(1/2)");
+    assert_eq!(parse_markup(r"\frac{1}{2}x").plain_text(), "(1/2)x");
+    assert_eq!(parse_markup(r"\frac{1}{2x}").plain_text(), "1/(2x)");
+    assert_eq!(parse_markup(r"\frac{1}{2\pi}").plain_text(), "1/(2\u{03C0})");
+    assert_eq!(parse_markup(r"\frac{1}{2}\pi").plain_text(), "(1/2)\u{03C0}");
+    assert_eq!(parse_markup(r"\frac{1}{2}").plain_text(), "1/2");
+    assert_eq!(parse_markup(r"\frac{V}{K_m}").plain_text(), "V/Km");
+}
+
+#[test]
+fn tex_varepsilon_varphi_follow_tex_forms_while_html_entities_stay_unchanged() {
+    assert_eq!(parse_markup(r"\varepsilon").plain_text(), "\u{03B5}");
+    assert_eq!(parse_markup(r"\epsilon").plain_text(), "\u{03F5}");
+    assert_eq!(parse_markup(r"\varphi").plain_text(), "\u{03C6}");
+    assert_eq!(parse_markup(r"\phi").plain_text(), "\u{03D5}");
+    assert_eq!(parse_markup("&epsilon;").plain_text(), "\u{03B5}");
+    assert_eq!(parse_markup("&phi;").plain_text(), "\u{03C6}");
+}
+
+#[test]
+fn currency_pairs_with_unbalanced_parentheses_preserve_dollar_signs() {
+    assert_eq!(parse_markup("Cost ($/kg) and Price ($/L)").plain_text(), "Cost ($/kg) and Price ($/L)");
+    assert_eq!(parse_markup("($10/hr) vs ($20/hr)").plain_text(), "($10/hr) vs ($20/hr)");
+    // Balanced math expressions still enter math mode.
+    assert_eq!(parse_markup("$f(x) = a/b$").plain_text(), "f(x) = a/b");
+}
+
+#[test]
+fn font_family_attr_rule_is_shared_between_textbox_writer_and_markup_parser() {
+    use super::{TextBoxStylePatch, apply_text_box_style_patch};
+
+    for fam in ["Foo, Bar", "Georgia, serif", "游ゴシック", &"a".repeat(60)] {
+        let (patched, _) = apply_text_box_style_patch("Label", 12.0, &TextBoxStylePatch { font_family: Some(fam.to_owned()), ..Default::default() });
+        let parsed = parse_markup(&patched);
+        assert_eq!(parsed.plain_text(), "Label", "parser must accept writer output `{patched}` for font `{fam}`");
+        assert_eq!(parsed.spans.first().and_then(|s| s.font_family.as_deref()), Some(fam));
+    }
 }

@@ -101,6 +101,7 @@ pub struct DesktopHostRuntime {
     pub(super) allow_live_os_print_dialog: bool,
     pub(super) concurrent_lease_scan_cache: Option<CachedConcurrentLeaseScan>,
     pub(super) concurrent_lease_scan_count: u64,
+    pub(super) kept_recovery_work: Vec<super::kept_recovery::KeptRecoveryWorkEntry>,
 }
 
 impl DesktopHostRuntime {
@@ -130,6 +131,7 @@ impl DesktopHostRuntime {
             allow_live_os_print_dialog: false,
             concurrent_lease_scan_cache: None,
             concurrent_lease_scan_count: 0,
+            kept_recovery_work: Vec::new(),
         }
     }
 
@@ -176,17 +178,11 @@ impl DesktopHostRuntime {
         if raw.contains('\0') {
             return Err(DesktopHostError::PathPolicy(format!("{}: path must not contain NUL bytes", curvebook_doc::ErrorCode::BadInput.as_str())));
         }
-        match self.effective_path_policy_for_window(window_id) {
-            curvebook_engine::ExternalPathPolicy::Unconstrained => curvebook_platform::ConfinedDir::create_ambient_dir_all_and_open(path)
+        match self.effective_path_policy_for_window(window_id).guard_for_write(raw.as_ref()) {
+            Ok(None) => curvebook_platform::ConfinedDir::create_ambient_dir_all_and_open(path)
                 .map_err(|err| DesktopHostError::PathPolicy(format!("failed to prepare export folder `{}`: {err}", path.display()))),
-            curvebook_engine::ExternalPathPolicy::Workdir(guard) => {
-                guard.create_dir_all_and_open(raw.as_ref()).map_err(|err| DesktopHostError::PathPolicy(err.to_string()))
-            }
-            curvebook_engine::ExternalPathPolicy::RejectExternal => Err(DesktopHostError::PathPolicy(format!(
-                "{}: external filesystem access to `{}` is disabled by policy",
-                curvebook_doc::ErrorCode::PathEscape.as_str(),
-                path.display()
-            ))),
+            Ok(Some(guard)) => guard.create_dir_all_and_open(raw.as_ref()).map_err(|err| DesktopHostError::PathPolicy(err.to_string())),
+            Err(err) => Err(DesktopHostError::PathPolicy(format!("{}: {err}", curvebook_doc::ErrorCode::PathEscape.as_str()))),
         }
     }
 
@@ -696,14 +692,9 @@ impl DesktopHostRuntime {
         } else {
             None
         };
-        let default_file_name = if spec.command == "result.generateReport" {
-            match params.get("format").and_then(Value::as_str).map(str::trim) {
-                Some("latex" | "tex") => String::from("methods-report.tex"),
-                Some("plain" | "text" | "txt") => String::from("methods-report.txt"),
-                _ => spec.default_name.to_owned(),
-            }
-        } else {
-            spec.default_name.to_owned()
+        let default_file_name = {
+            let win = self.window(window_id)?;
+            super::file_names::suggest_export_file_name(win.app().document(), spec, target_sheet_id.as_ref(), params)
         };
         let req = file_dialog_req(spec.command, NativeFileDialogKind::SaveFile, spec.filter_label, spec.extensions, Some(default_file_name));
         match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
@@ -816,17 +807,15 @@ impl DesktopHostRuntime {
         force_dialog: bool,
         adapter: &dyn NativeFileDialogAdapter,
     ) -> Result<DesktopEventOutcome, DesktopHostError> {
-        let existing_path = self.window(window_id).ok().and_then(|win| win.app().session().file_path().map(Path::to_path_buf));
+        let (existing_path, doc_title) = self
+            .window(window_id)
+            .ok()
+            .map_or((None, String::new()), |win| (win.app().session().file_path().map(Path::to_path_buf), win.app().document().title.clone()));
         let target_path = if !force_dialog && let Some(path) = existing_path {
             path
         } else {
-            let req = file_dialog_req(
-                command_id,
-                NativeFileDialogKind::SaveFile,
-                "CurveBook Project",
-                &["curvebook"],
-                Some(String::from("untitled.curvebook")),
-            );
+            let suggested = super::file_names::suggest_save_as_file_name(existing_path.as_deref(), &doc_title);
+            let req = file_dialog_req(command_id, NativeFileDialogKind::SaveFile, "CurveBook Project", &["curvebook"], Some(suggested));
             match adapter.pick(&req).map_err(DesktopHostError::InvalidInput)? {
                 Some(path) => path,
                 None => return Ok(Self::cancelled_file_dialog_outcome(window_id, command_id)),
@@ -852,50 +841,50 @@ impl DesktopHostRuntime {
                 unpacked: Some(is_unpacked),
                 overwrite: if allow_overwrite { Some(true) } else { None },
             }));
-        if let Err(err) = save_res {
-            if err.code == curvebook_doc::ErrorCode::Conflict {
-                let conflict_kind = err.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(Value::as_str);
-                let prompt_kind = match conflict_kind {
-                    Some("external_modification") => Some(curvebook_ui_egui::egui_shell::app_modals::WriteConflictKind::ExternalModification),
-                    Some("read_only_target") => Some(curvebook_ui_egui::egui_shell::app_modals::WriteConflictKind::ReadOnlyTarget),
-                    _ => None,
-                };
-                if let (Some(kind), Some(kind_slug)) = (prompt_kind, conflict_kind) {
-                    win.app_mut().egui_views.app_modals.open_write_conflict(curvebook_ui_egui::egui_shell::app_modals::WriteConflictPrompt {
-                        kind,
-                        path: path_str.clone(),
-                        message: err.message().to_owned(),
-                    });
-                    return Ok(DesktopEventOutcome::command(
-                        window_id,
-                        format!("native_file_dialog.write_conflict:{kind_slug}"),
-                        command_id,
-                        Some(json!({
-                            "conflict_kind": kind_slug,
-                            "path": path_str,
-                            "message": err.message(),
-                        })),
-                    ));
+        let mut save_warnings = match save_res {
+            Ok(outcome) => outcome.warnings,
+            Err(err) => {
+                if err.code == curvebook_doc::ErrorCode::Conflict {
+                    let conflict_kind = err.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(Value::as_str);
+                    let prompt_kind = match conflict_kind {
+                        Some("external_modification") => Some(curvebook_ui_egui::egui_shell::app_modals::WriteConflictKind::ExternalModification),
+                        Some("read_only_target") => Some(curvebook_ui_egui::egui_shell::app_modals::WriteConflictKind::ReadOnlyTarget),
+                        _ => None,
+                    };
+                    if let (Some(kind), Some(kind_slug)) = (prompt_kind, conflict_kind) {
+                        win.app_mut().egui_views.app_modals.open_write_conflict(curvebook_ui_egui::egui_shell::app_modals::WriteConflictPrompt {
+                            kind,
+                            path: path_str.clone(),
+                            message: err.message().to_owned(),
+                        });
+                        return Ok(DesktopEventOutcome::command(
+                            window_id,
+                            format!("native_file_dialog.write_conflict:{kind_slug}"),
+                            command_id,
+                            Some(json!({ "conflict_kind": kind_slug, "path": path_str, "message": err.message() })),
+                        ));
+                    }
                 }
+                return Err(err.into());
             }
-            return Err(err.into());
-        }
+        };
         let final_path = win.app().session().file_path().map_or_else(|| target_path.clone(), Path::to_path_buf);
         let final_path_str = final_path.to_string_lossy().into_owned();
-        // A clean post-save session was already checkpointed by `finish_desktop_command_bookkeeping`
-        // with identical content; only checkpoint again when that pass skipped it (still dirty).
+        // Clean post-save sessions already hold `file_path` + `file_fingerprint` and WAL checkpoint.
         let already_checkpointed = !win.app().session().is_dirty();
-        win.app_mut().session_mut().set_file_path(Some(final_path), true);
+        if !(win.app().session().file_path() == Some(final_path.as_path()) && already_checkpointed) {
+            win.app_mut().session_mut().set_file_path(Some(final_path.clone()), true);
+        }
         win.refresh_cached_file_identity();
         win.app_mut().record_recent_file(&final_path_str);
         win.dirty_commands.clear();
         win.recovered_unsaved_checkpoint = false;
-        if !already_checkpointed {
-            win.checkpoint_recovery_journal()?;
+        if !already_checkpointed && let Err(err) = win.checkpoint_recovery_journal() {
+            save_warnings.push(win.record_post_save_recovery_warning(&final_path, &err));
         }
         self.record_local_lease_update(window_id, false);
         self.notify_preferences_changed(window_id);
-        Ok(Self::completed_file_dialog_outcome(window_id, command_id, &target_path))
+        Ok(Self::completed_file_dialog_outcome_with_warnings(window_id, command_id, &target_path, &save_warnings))
     }
 
     pub(super) fn completed_file_dialog_outcome(window_id: DesktopWindowId, command_id: &str, path: &Path) -> DesktopEventOutcome {
@@ -1154,8 +1143,11 @@ impl DesktopHostRuntime {
         if dst.recent_items() != src.recent_items() {
             dst.set_recent_items(src.recent_items().clone());
         }
-        if dst.compact_toolbar != src.compact_toolbar {
-            dst.compact_toolbar = src.compact_toolbar;
+        for spec in curvebook_ui_egui::BOOL_PREF_SPECS {
+            let val = (spec.get)(src);
+            if (spec.get)(dst) != val {
+                (spec.set)(dst, val);
+            }
         }
     }
 
@@ -1385,7 +1377,7 @@ impl DesktopHostRuntime {
         };
         let (session, startup_warnings) = open_document_from_files_with_warnings(&files)?;
         let attach_recovery = self.config.recovery_root.is_some();
-        let id = self.open_window_with_session(session, viewport, attach_recovery)?;
+        let id = self.open_window_with_session_and_reuse(session, viewport, attach_recovery, startup_warnings.is_none())?;
         if let Some(sw) = startup_warnings {
             self.record_startup_import_warnings(id, &sw);
         }

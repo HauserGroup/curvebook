@@ -13,12 +13,14 @@ use serde_json::json;
 
 use crate::UiApp;
 use crate::dialogs_canvas::{ChangeGraphTypeState, GRAPH_TYPE_OPTIONS, GraphTypeOption, ThumbnailGlyphKind};
-use crate::egui_shell::UiIntent;
+use crate::egui_shell::form_ctx::{FormCtx, ModalButtonSpec};
+use crate::egui_shell::{FrameInspectMeta, UiIntent};
 use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
 use crate::theme::UiThemeMode;
 
 use super::super::Tokens;
+use super::super::tex_cache::TexCache;
 use super::helpers::{ButtonEntry, GraphModalCtx, layout_elided, record_button, rgba_to_color32};
 use super::state::{CachedPreviewScenePolys, GraphModalEguiState, GraphTypeFamily, GraphTypePreviewCache};
 
@@ -54,7 +56,14 @@ pub(super) fn render_change_graph_type_body(ui: &mut Ui, state: &mut GraphModalE
             }
         }
         let show_all_lbl = tr(gctx.locale, "cgt.show_all");
-        if gctx.form(ui).modal_checkbox("graph_type.show_all", show_all_lbl, state.graph_type_show_all, &ControlEnablement::enabled()) {
+        let show_all_tip = tr(gctx.locale, "tooltip.graph.cgt.show_all");
+        if gctx.form(ui).modal_checkbox_with_tooltip(
+            "graph_type.show_all",
+            show_all_lbl,
+            state.graph_type_show_all,
+            &ControlEnablement::enabled(),
+            show_all_tip,
+        ) {
             state.graph_type_show_all = !state.graph_type_show_all;
             state.graph_type_family = if state.graph_type_show_all { GraphTypeFamily::All } else { GraphTypeFamily::Recommended };
         }
@@ -80,11 +89,13 @@ pub(super) fn render_change_graph_type_body(ui: &mut Ui, state: &mut GraphModalE
     for row_chunk in base_options.chunks(cols) {
         ui.horizontal(|ui| {
             for &opt in row_chunk {
-                let selected = draft.selected_option_id == opt.id;
+                let selected = draft.selected_option_id == opt.id
+                    || (opt.id == "parts.donut" && draft.selected_option_id == "parts.pie")
+                    || (opt.id == "hist.bars" && matches!(draft.selected_option_id.as_str(), "hist.curve" | "hist.step"));
                 let compatible = draft.source_table_kind.is_none_or(|k| opt.compatible_tables.contains(&k));
                 let resp = render_graph_type_card(ui, gctx, opt, card_w, selected, compatible);
-                if resp.clicked() {
-                    draft.selected_option_id = opt.id.to_owned();
+                if resp.clicked() && !selected {
+                    draft.select_option(opt.id);
                     dirty = true;
                 }
             }
@@ -97,7 +108,14 @@ pub(super) fn render_change_graph_type_body(ui: &mut Ui, state: &mut GraphModalE
     ui.add_space(6.0);
 
     let vis_clip = if gctx.meta.viewport_rect.is_positive() { ui.clip_rect().intersect(gctx.meta.viewport_rect) } else { ui.clip_rect() };
-    let active_opt = GRAPH_TYPE_OPTIONS.iter().find(|o| o.id == draft.selected_option_id).copied();
+    let active_opt = GRAPH_TYPE_OPTIONS
+        .iter()
+        .find(|o| {
+            o.id == draft.selected_option_id
+                || (o.id == "parts.donut" && draft.selected_option_id == "parts.pie")
+                || (o.id == "hist.bars" && matches!(draft.selected_option_id.as_str(), "hist.curve" | "hist.step"))
+        })
+        .copied();
     let supports_summary = active_opt.is_some_and(|o| matches!(o.graph_kind, GraphKind::Column | GraphKind::Grouped | GraphKind::Xy));
     if supports_summary {
         if ui.cursor().top() < vis_clip.bottom() {
@@ -105,6 +123,60 @@ pub(super) fn render_change_graph_type_body(ui: &mut Ui, state: &mut GraphModalE
         } else {
             ui.allocate_space(Vec2::new(gctx.body_w, 56.0));
         }
+        ui.add_space(6.0);
+    }
+
+    if draft.selected_option_id.starts_with("parts.") {
+        ui.horizontal_wrapped(|ui| {
+            ui.set_max_width(gctx.body_w);
+            ui.strong("Parts Style:");
+            for (opt_id, lbl) in [("parts.donut", "Donut"), ("parts.pie", "Pie")] {
+                if record_button(
+                    ui,
+                    gctx.meta,
+                    ButtonEntry {
+                        widget_id: &format!("graph_type.style.{opt_id}"),
+                        label: lbl,
+                        command_id: None,
+                        selected: draft.selected_option_id == opt_id,
+                        enabled: true,
+                        disabled_reason: None,
+                    },
+                    gctx.tokens,
+                )
+                .clicked()
+                {
+                    draft.selected_option_id = opt_id.to_owned();
+                    dirty = true;
+                }
+            }
+        });
+        ui.add_space(6.0);
+    } else if matches!(draft.selected_option_id.as_str(), "hist.bars" | "hist.curve" | "hist.step") {
+        ui.horizontal_wrapped(|ui| {
+            ui.set_max_width(gctx.body_w);
+            ui.strong("Histogram Style:");
+            for (opt_id, lbl) in [("hist.bars", "Bars"), ("hist.curve", "XY Curve"), ("hist.step", "Step Outline")] {
+                if record_button(
+                    ui,
+                    gctx.meta,
+                    ButtonEntry {
+                        widget_id: &format!("graph_type.style.{opt_id}"),
+                        label: lbl,
+                        command_id: None,
+                        selected: draft.selected_option_id == opt_id,
+                        enabled: true,
+                        disabled_reason: None,
+                    },
+                    gctx.tokens,
+                )
+                .clicked()
+                {
+                    draft.selected_option_id = opt_id.to_owned();
+                    dirty = true;
+                }
+            }
+        });
         ui.add_space(6.0);
     }
 
@@ -147,26 +219,28 @@ pub(super) fn render_change_graph_type_body(ui: &mut Ui, state: &mut GraphModalE
 fn render_cgt_summary_and_error_bars(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft: &mut ChangeGraphTypeState, dirty: &mut bool) {
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label(egui::RichText::new(tr(gctx.locale, "w5.graph_type.summary")).strong());
-        for (slug, lbl, val) in [
-            ("mean", "Mean", SummaryMeasure::Mean),
-            ("median", "Median", SummaryMeasure::Median),
-            ("geomean", "Geom. Mean", SummaryMeasure::GeometricMean),
+        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+            .strong_label_with_tooltip(tr(gctx.locale, "w5.graph_type.summary"), tr(gctx.locale, "tooltip.graph.cgt.summary"));
+        for (slug, lbl, val, tip_key) in [
+            ("mean", "Mean", SummaryMeasure::Mean, "tooltip.graph.cgt.sum_mean"),
+            ("median", "Median", SummaryMeasure::Median, "tooltip.graph.cgt.sum_median"),
+            ("geomean", "Geom. Mean", SummaryMeasure::GeometricMean, "tooltip.graph.cgt.sum_geomean"),
         ] {
-            if record_button(
-                ui,
-                gctx.meta,
-                ButtonEntry {
-                    widget_id: &format!("graph_type.sum.{slug}"),
-                    label: lbl,
-                    command_id: None,
-                    selected: draft.summary_measure == val,
-                    enabled: true,
-                    disabled_reason: None,
-                },
-                gctx.tokens,
-            )
-            .clicked()
+            if FormCtx::modal(ui, gctx.tokens, gctx.meta)
+                .modal_button_with_tooltip(
+                    ModalButtonSpec {
+                        widget_id: &format!("graph_type.sum.{slug}"),
+                        label: lbl,
+                        command_id: None,
+                        selected: draft.summary_measure == val,
+                        enabled: true,
+                        disabled_reason: None,
+                        primary: false,
+                        ranked: true,
+                    },
+                    tr(gctx.locale, tip_key),
+                )
+                .clicked()
             {
                 draft.summary_measure = val;
                 *dirty = true;
@@ -176,30 +250,52 @@ fn render_cgt_summary_and_error_bars(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, 
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label(egui::RichText::new(tr(gctx.locale, "w5.graph_type.error_bars")).strong());
-        for (slug, lbl, metric) in [
-            ("sd", "SD", ErrorBarMetric::Sd),
-            ("sem", "SEM", ErrorBarMetric::Sem),
-            ("ci95", "95% CI", ErrorBarMetric::ConfidenceInterval95),
-            ("iqr", "IQR", ErrorBarMetric::InterquartileRange),
-            ("range", "Range", ErrorBarMetric::Range),
-        ] {
-            if record_button(
-                ui,
-                gctx.meta,
-                ButtonEntry {
-                    widget_id: &format!("graph_type.eb.{slug}"),
-                    label: lbl,
+        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+            .strong_label_with_tooltip(tr(gctx.locale, "w5.graph_type.error_bars"), tr(gctx.locale, "tooltip.graph.cgt.error_bars"));
+        let active_eb = draft.effective_error_bar_metric();
+        if FormCtx::modal(ui, gctx.tokens, gctx.meta)
+            .modal_button_with_tooltip(
+                ModalButtonSpec {
+                    widget_id: "graph_type.eb.none",
+                    label: "None",
                     command_id: None,
-                    selected: draft.error_bar_metric == metric,
+                    selected: active_eb.is_none(),
                     enabled: true,
                     disabled_reason: None,
+                    primary: false,
+                    ranked: true,
                 },
-                gctx.tokens,
+                "Do not display error bars on data series.",
             )
             .clicked()
+        {
+            draft.choose_error_bar(None);
+            *dirty = true;
+        }
+        for (slug, lbl, metric, tip_key) in [
+            ("sd", "SD", ErrorBarMetric::Sd, "tooltip.graph.cgt.eb_sd"),
+            ("sem", "SEM", ErrorBarMetric::Sem, "tooltip.graph.cgt.eb_sem"),
+            ("ci95", "95% CI", ErrorBarMetric::ConfidenceInterval95, "tooltip.graph.cgt.eb_ci95"),
+            ("iqr", "IQR", ErrorBarMetric::InterquartileRange, "tooltip.graph.cgt.eb_iqr"),
+            ("range", "Range", ErrorBarMetric::Range, "tooltip.graph.cgt.eb_range"),
+        ] {
+            if FormCtx::modal(ui, gctx.tokens, gctx.meta)
+                .modal_button_with_tooltip(
+                    ModalButtonSpec {
+                        widget_id: &format!("graph_type.eb.{slug}"),
+                        label: lbl,
+                        command_id: None,
+                        selected: active_eb == Some(metric),
+                        enabled: true,
+                        disabled_reason: None,
+                        primary: false,
+                        ranked: true,
+                    },
+                    tr(gctx.locale, tip_key),
+                )
+                .clicked()
             {
-                draft.error_bar_metric = metric;
+                draft.choose_error_bar(Some(metric));
                 *dirty = true;
             }
         }
@@ -209,7 +305,8 @@ fn render_cgt_summary_and_error_bars(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, 
 fn render_cgt_survival_options(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft: &mut ChangeGraphTypeState, dirty: &mut bool) {
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label(egui::RichText::new("Survival Y:").strong());
+        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+            .strong_label_with_tooltip("Survival Y:", tr(gctx.locale, "tooltip.graph.cgt.survival_y"));
         for (slug, lbl, metric) in [
             ("pct_survival", "% Survival", SurvivalDisplayMetric::PercentSurvival),
             ("pct_event", "% Event", SurvivalDisplayMetric::PercentCumulativeEvent),
@@ -238,7 +335,8 @@ fn render_cgt_survival_options(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft:
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label(egui::RichText::new("Curve:").strong());
+        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+            .strong_label_with_tooltip("Curve:", tr(gctx.locale, "tooltip.graph.cgt.survival_curve"));
         for (slug, lbl, stair) in [("staircase", "Staircase", true), ("point_to_point", "Point-to-point", false)] {
             if record_button(
                 ui,
@@ -259,7 +357,8 @@ fn render_cgt_survival_options(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft:
                 *dirty = true;
             }
         }
-        ui.label("Error:");
+        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip("Error:", tr(gctx.locale, "tooltip.graph.cgt.survival_error"));
         for (slug, lbl, err_opt) in
             [("none", "None", None), ("sem", "SEM", Some(ErrorBarMetric::Sem)), ("ci95", "95% CI", Some(ErrorBarMetric::ConfidenceInterval95))]
         {
@@ -329,32 +428,44 @@ fn render_graph_type_card(
         return resp;
     }
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
-    let stroke_color = if selected { gctx.tokens.accent } else { gctx.tokens.border };
     let fill_color = if selected {
         gctx.tokens.active_bg
+    } else if resp.is_pointer_button_down_on() {
+        gctx.tokens.pressed_bg
     } else if resp.hovered() {
-        gctx.tokens.panel_bg
+        gctx.tokens.hover_bg
     } else {
         gctx.tokens.surface_bg
     };
-    ui.painter().rect(rect, CornerRadius::same(6), fill_color, Stroke::new(if selected { 1.5 } else { 1.0 }, stroke_color), StrokeKind::Inside);
+    let stroke = if resp.has_focus() {
+        Stroke::new(gctx.tokens.metrics.stroke_focus_pt, gctx.tokens.focus_ring)
+    } else if selected {
+        Stroke::new(gctx.tokens.metrics.stroke_thin_pt, gctx.tokens.accent)
+    } else {
+        Stroke::new(gctx.tokens.metrics.stroke_thin_pt, gctx.tokens.border)
+    };
+    ui.painter().rect(rect, CornerRadius::same(gctx.tokens.metrics.radius_md), fill_color, stroke, StrokeKind::Inside);
 
     let thumb_rect = Rect::from_min_size(rect.min + Vec2::new(7.0, 7.0), Vec2::new(32.0, 32.0));
     paint_graph_type_thumbnail(ui.painter(), thumb_rect, opt.thumbnail, gctx.tokens, true);
 
     let text_x = thumb_rect.right() + 7.0;
     let text_w = (rect.right() - text_x - 6.0).max(40.0);
-    let (title_galley, elided) = layout_elided(ui.painter(), opt.label, text_w, gctx.tokens.text_primary, 11.5);
+    let small_pt = gctx.tokens.metrics.font_ui_small_pt;
+    let (title_galley, elided) = layout_elided(ui.painter(), opt.label, text_w, gctx.tokens.text_primary, small_pt);
     ui.painter().galley(Pos2::new(text_x, rect.top() + 6.0), title_galley, gctx.tokens.text_primary);
 
     let tag = if compatible { opt.subtitle } else { "Cross-table format hint" };
-    let (sub_galley, _) = layout_elided(ui.painter(), tag, text_w, gctx.tokens.text_muted, 10.0);
+    let (sub_galley, _) = layout_elided(ui.painter(), tag, text_w, gctx.tokens.text_muted, small_pt);
     ui.painter().galley(Pos2::new(text_x, rect.top() + 24.0), sub_galley, gctx.tokens.text_muted);
 
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, selected, opt.label));
-    if elided || resp.hovered() {
-        resp.clone().on_hover_text(format!("{}\n{}", opt.label, opt.subtitle));
-    }
+    let resp = crate::egui_shell::ui_kit::show_tooltip_with_mode(
+        &resp,
+        gctx.tokens,
+        crate::egui_shell::ui_kit::TooltipSpec::new(opt.label).with_summary(opt.subtitle),
+        crate::egui_shell::ui_kit::TooltipMode::ModalAlwaysOpen,
+    );
     if rect.intersect(vis_clip).is_positive() {
         gctx.form(ui).record_modal_entry(
             &resp,
@@ -417,6 +528,7 @@ pub(super) fn get_or_compile_preview<'a>(
             && c.selected_option_id == cgt.selected_option_id
             && c.summary_measure == cgt.summary_measure
             && c.error_bar_metric == cgt.error_bar_metric
+            && c.error_bar_choice == (cgt.error_bar_enabled, cgt.error_bar_chosen)
             && c.survival_metric == cgt.survival_metric
             && c.survival_staircase == cgt.survival_staircase
             && c.survival_error_display == cgt.survival_error_display
@@ -429,12 +541,13 @@ pub(super) fn get_or_compile_preview<'a>(
     if !hit {
         let mut temp: GraphSheet = gs.clone();
         let _ = cgt.apply_to_spec(&mut temp.spec);
-        let compiled = compile_graph(&temp, doc).map_err(|e| e.to_string());
+        let compiled = app.session().with_file_hooks(|| compile_graph(&temp, doc)).map_err(|e| e.to_string());
         state.graph_type_preview_cache = Some(GraphTypePreviewCache {
             graph_sheet_id: gid.clone(),
             selected_option_id: cgt.selected_option_id.clone(),
             summary_measure: cgt.summary_measure,
             error_bar_metric: cgt.error_bar_metric,
+            error_bar_choice: (cgt.error_bar_enabled, cgt.error_bar_chosen),
             survival_metric: cgt.survival_metric,
             survival_staircase: cgt.survival_staircase,
             survival_error_display: cgt.survival_error_display,
@@ -462,19 +575,32 @@ struct CgtPreviewTexKey {
     height_px: u32,
 }
 
-#[derive(Clone)]
-struct CachedCgtPreviewTexture {
-    key: CgtPreviewTexKey,
-    texture: egui::TextureHandle,
-}
+const MAX_CACHED_CGT_PREVIEW_TEXTURES: usize = 4;
 
 pub(super) fn paint_cached_preview_scene(ui_painter: &egui::Painter, state: &mut GraphModalEguiState, paper: Rect) {
-    let paper_w_q = (paper.width() * 2.0).round() as i32;
-    let paper_h_q = (paper.height() * 2.0).round() as i32;
+    // Fit the compiled scene's natural aspect ratio inside `paper` instead of stretching it to the
+    // full banner width.
+    let fitted = state
+        .graph_type_preview_cache
+        .as_ref()
+        .and_then(|c| c.compiled.as_ref().ok())
+        .filter(|s| s.width_pt.is_finite() && s.height_pt.is_finite() && s.width_pt > 0.0 && s.height_pt > 0.0)
+        .map_or(paper, |scene| {
+            #[allow(clippy::cast_possible_truncation)]
+            let sw = scene.width_pt as f32;
+            #[allow(clippy::cast_possible_truncation)]
+            let sh = scene.height_pt as f32;
+            let scale = (paper.width() / sw).min(paper.height() / sh).max(0.01);
+            let draw_w = (sw * scale).min(paper.width()).max(1.0);
+            let draw_h = (sh * scale).min(paper.height()).max(1.0);
+            Rect::from_center_size(paper.center(), Vec2::new(draw_w, draw_h))
+        });
+    let paper_w_q = (fitted.width() * 2.0).round() as i32;
+    let paper_h_q = (fitted.height() * 2.0).round() as i32;
     let ctx = ui_painter.ctx();
     let ppp = ctx.pixels_per_point().max(1.0);
-    let width_px = ((paper.width().max(1.0) * ppp).round() as u32).clamp_or_lo(16, 1024);
-    let height_px = ((paper.height().max(1.0) * ppp).round() as u32).clamp_or_lo(16, 1024);
+    let width_px = ((fitted.width().max(1.0) * ppp).round() as u32).clamp_or_lo(16, 1024);
+    let height_px = ((fitted.height().max(1.0) * ppp).round() as u32).clamp_or_lo(16, 1024);
 
     let cache_id = egui::Id::unique("cb_cgt_preview_raster_tex");
     let tex_key = state.graph_type_preview_cache.as_ref().map(|c| CgtPreviewTexKey {
@@ -489,14 +615,23 @@ pub(super) fn paint_cached_preview_scene(ui_painter: &egui::Painter, state: &mut
         height_px,
     });
 
-    let needs_build = state
-        .graph_type_preview_cache
-        .as_ref()
-        .is_some_and(|c| c.compiled.is_ok() && c.mesh_cache.as_ref().is_none_or(|m| m.paper_w_q != paper_w_q || m.paper_h_q != paper_h_q));
+    crate::egui_shell::keep_alive_in_ctx(ctx, cache_id, move |c| {
+        c.data_mut(|d| {
+            d.remove_temp::<TexCache<CgtPreviewTexKey>>(cache_id);
+        });
+    });
+    let ctx_tag = crate::egui_shell::tex_cache::context_tag(ctx);
+    let mut cached_tex = tex_key.as_ref().and_then(|key| {
+        ctx.data_mut(|d| d.get_temp_mut_or_insert_with(cache_id, || TexCache::new(MAX_CACHED_CGT_PREVIEW_TEXTURES)).get_with_tag(ctx_tag, key))
+    });
+
+    let needs_build = state.graph_type_preview_cache.as_ref().is_some_and(|c| {
+        c.compiled.is_ok() && (cached_tex.is_none() || c.mesh_cache.as_ref().is_none_or(|m| m.paper_w_q != paper_w_q || m.paper_h_q != paper_h_q))
+    });
     if needs_build
         && let Some(cache) = state.graph_type_preview_cache.as_mut()
         && let Ok(scene) = &cache.compiled
-        && let Some(key) = tex_key.clone()
+        && let Some(key) = tex_key
     {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let dpi = (72.0 * ppp).round().clamp_or_lo(72.0, 600.0) as u16;
@@ -508,18 +643,22 @@ pub(super) fn paint_cached_preview_scene(ui_painter: &egui::Painter, state: &mut
                 egui::ColorImage::from_rgba_unmultiplied(size, &raster.rgba)
             };
             let texture = ctx.load_texture("cb_cgt_preview_tex", color_img, egui::TextureOptions::LINEAR);
-            ctx.data_mut(|d| d.insert_temp(cache_id, CachedCgtPreviewTexture { key, texture }));
+            ctx.data_mut(|d| {
+                d.get_temp_mut_or_insert_with(cache_id, || TexCache::new(MAX_CACHED_CGT_PREVIEW_TEXTURES)).insert_with_tag(
+                    ctx_tag,
+                    key,
+                    texture.clone(),
+                );
+            });
+            cached_tex = Some(texture);
         }
         cache.mesh_cache = Some(CachedPreviewScenePolys { paper_w_q, paper_h_q, primitives: Vec::new() });
         state.mesh_rebuild_count = state.mesh_rebuild_count.saturating_add(1);
     }
 
     let clipped = ui_painter.with_clip_rect(paper);
-    if let Some(key) = tex_key
-        && let Some(tex_id) =
-            ctx.data(|d| d.get_temp::<CachedCgtPreviewTexture>(cache_id).filter(|entry| entry.key == key).map(|entry| entry.texture.id()))
-    {
-        clipped.image(tex_id, paper, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), rgba_to_color32(Rgba8::WHITE));
+    if let Some(tex) = cached_tex {
+        clipped.image(tex.id(), fitted, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), rgba_to_color32(Rgba8::WHITE));
     }
 }
 
@@ -527,7 +666,7 @@ fn render_live_dataset_preview(ui: &mut Ui, state: &mut GraphModalEguiState, gct
     ui.label(egui::RichText::new(tr(gctx.locale, "w5.graph_type.preview")).strong());
     ui.add_space(3.0);
     let preview_w = gctx.body_w;
-    let preview_h = 96.0_f32;
+    let preview_h = 140.0_f32;
     let vis_clip = if gctx.meta.viewport_rect.is_positive() { ui.clip_rect().intersect(gctx.meta.viewport_rect) } else { ui.clip_rect() };
     let row_top = ui.cursor().top();
     if row_top >= vis_clip.bottom() || row_top + preview_h <= vis_clip.top() {
@@ -767,4 +906,65 @@ pub(super) fn triangulate_polygon_ear_clip(pts: &[Pos2]) -> (Vec<Pos2>, Vec<[u32
         tris.push([i0, i1, i2]);
     }
     (verts, tris)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cb_1332_change_graph_type_preview_texture_cache_is_evicted_by_memory_gc() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_doc::{DataSheet, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, XyTable};
+
+        let mut doc = ProjectDocument::default();
+        let xy = XyTable::new(SubcolumnMode::Single, 1, 3)?;
+        let ds = DataSheet::new(SheetId::new("ds-1"), "Data 1", TableArchetype::Xy(xy))?;
+        let gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-1"), &ds)?;
+        doc.data_sheets.push(ds);
+        let compiled = compile_graph(&gs, &doc).map_err(|e| e.to_string());
+        assert!(compiled.is_ok(), "compile_graph failed: {compiled:?}");
+
+        let ctx = egui::Context::default();
+        let cache_id = egui::Id::unique("cb_cgt_preview_raster_tex");
+        let mut state = GraphModalEguiState {
+            graph_type_preview_cache: Some(GraphTypePreviewCache {
+                graph_sheet_id: gs.id,
+                selected_option_id: String::from("xy_scatter"),
+                summary_measure: SummaryMeasure::Mean,
+                error_bar_metric: ErrorBarMetric::Sd,
+                error_bar_choice: (true, false),
+                survival_metric: Default::default(),
+                survival_staircase: Default::default(),
+                survival_error_display: Default::default(),
+                source_spec: gs.spec,
+                undo_depth: 0,
+                redo_depth: 0,
+                sheet_counts: (1, 0, 1),
+                compiled,
+                mesh_cache: None,
+            }),
+            ..Default::default()
+        };
+
+        let paper = Rect::from_min_size(Pos2::ZERO, Vec2::new(64.0, 64.0));
+        let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            paint_cached_preview_scene(ui.painter(), &mut state, paper);
+        });
+        out1.textures_delta.clear();
+        assert!(
+            ctx.data(|d| d.get_temp::<TexCache<CgtPreviewTexKey>>(cache_id)).is_some_and(|c| !c.is_empty()),
+            "painting change-graph-type preview must populate TexCache"
+        );
+
+        // Two omitted frames trigger EguiMemoryGc eviction when the modal closes.
+        let mut out2 = ctx.run_ui(egui::RawInput::default(), |_ui| {});
+        out2.textures_delta.clear();
+        let mut out3 = ctx.run_ui(egui::RawInput::default(), |_ui| {});
+        out3.textures_delta.clear();
+        assert!(
+            ctx.data(|d| d.get_temp::<TexCache<CgtPreviewTexKey>>(cache_id)).is_none(),
+            "EguiMemoryGc must evict cb_cgt_preview_raster_tex after the dialog stops rendering"
+        );
+        Ok(())
+    }
 }

@@ -17,8 +17,6 @@ use curvebook_math::special::deviance_bd0;
 use curvebook_math::sum::NeumaierSum;
 
 use crate::diagnostics::compute_rsdr;
-use crate::error::{FitError, FitStatus};
-use crate::library::ParametricModel;
 use crate::solver::layout::{
     ObsRecord, ParameterLayout, SolverEvalCtx, apply_predicted_y_weights, check_fit_abort, dsl_budget_error, is_cancelled, is_hard_fit_abort,
     obs_ss_within, project_theta, reset_observations_unweighted,
@@ -29,6 +27,8 @@ use crate::solver::lm::{
     solve_with_warm_start, solve_with_warm_start_with_domain,
 };
 use crate::solver::results::SolverConfig;
+use curvebook_fit_models::error::{FitError, FitStatus};
+use curvebook_fit_models::library::ParametricModel;
 
 /// Validate strictly positive Poisson fitted means `mu_i > 0` and assign IRLS weights `sqrt(rep_n_i / mu_i)`.
 pub(in crate::solver) fn assign_poisson_irls_weights(work_obs: &mut [ObsRecord], y_hat: &[f64]) -> Result<(), FitError> {
@@ -89,7 +89,9 @@ pub(in crate::solver) fn poisson_deviance_step_halving(input: &PoissonStepHalvin
             Some(indices) => {
                 let mut v = input.curr_theta.to_vec();
                 for &idx in indices {
-                    v[idx] = input.curr_theta[idx] + alpha * (input.trial_theta[idx] - input.curr_theta[idx]);
+                    if let (Some(dst), Some(&curr), Some(&trial)) = (v.get_mut(idx), input.curr_theta.get(idx), input.trial_theta.get(idx)) {
+                        *dst = curr + alpha * (trial - curr);
+                    }
                 }
                 v
             }
@@ -268,7 +270,7 @@ pub(in crate::solver) fn fit_poisson_irls(
             if let Some(dev) = poisson_deviance(&work_obs, &next.y_hat)
                 && dev <= prev_dev
             {
-                let rel_change = (prev_dev - dev).abs() / prev_dev.max(1.0);
+                let rel_change = (prev_dev - dev).abs() / prev_dev.max(f64::MIN_POSITIVE);
                 let max_step = irls_theta_step(&theta, &next.theta, &next.j_mat, y_scale);
                 let next_status = next.status;
                 last_out = next;
@@ -298,7 +300,7 @@ pub(in crate::solver) fn fit_poisson_irls(
                 cancelled,
             };
             let improved = if let Some(hit) = poisson_deviance_step_halving(&halving_in) {
-                let rel_change = (prev_dev - hit.deviance).abs() / prev_dev.max(1.0);
+                let rel_change = (prev_dev - hit.deviance).abs() / prev_dev.max(f64::MIN_POSITIVE);
                 let j_mat = compute_jacobian(model, layout, &work_obs, &hit.theta, &hit.y_hat, &bounds).unwrap_or_else(|| next.j_mat.clone());
                 last_out = LmRunOutput {
                     theta: hit.theta,
@@ -356,24 +358,23 @@ pub(in crate::solver) fn fit_poisson_irls(
 /// fallback so optimal parameters at `0.0` converge cleanly without premature termination on
 /// small non-zero physical scales (`AUD-03-23`).
 fn irls_theta_step(prev: &[f64], next: &[f64], j_mat: &DenseMatrix, y_scale: f64) -> f64 {
-    let k = prev.len().min(next.len());
     let mut d_theta_sq = NeumaierSum::new();
     let mut d_step_sq = NeumaierSum::new();
     let mut fallback_max = 0.0_f64;
     let theta_max = prev.iter().chain(next.iter()).map(|v| v.abs()).fold(0.0_f64, f64::max);
     let abs_floor = (1e-12 * theta_max).max(f64::MIN_POSITIVE);
     let mut any_col = false;
-    for j in 0..k {
-        let delta = (next[j] - prev[j]).abs();
+    for (j, (&p, &n)) in prev.iter().zip(next.iter()).enumerate() {
+        let delta = (n - p).abs();
         let cn = if j < j_mat.ncols() { j_mat.col_norm2(j) } else { 0.0 };
         if cn.is_finite() && cn > 0.0 {
             any_col = true;
             let ds = cn * delta;
-            let dt = cn * next[j].abs().max(prev[j].abs());
+            let dt = cn * n.abs().max(p.abs());
             d_step_sq.add(ds * ds);
             d_theta_sq.add(dt * dt);
         } else if delta > 0.0 {
-            let denom = prev[j].abs().max(next[j].abs()).max(abs_floor);
+            let denom = p.abs().max(n.abs()).max(abs_floor);
             fallback_max = fallback_max.max(delta / denom);
         }
     }
@@ -401,19 +402,18 @@ fn cauchy_outer_tol(strictness: ConvergenceStrictness) -> f64 {
 /// rule unchanged when a constant is added to Y and scale-free when Y is multiplied by a constant
 /// (Holland & Welsch 1977). Parameters with a zero Jacobian column fall back to relative change.
 fn irls_step_vs_scatter(prev: &[f64], next: &[f64], j_mat: &DenseMatrix, n_obs: usize, scatter: f64) -> f64 {
-    let k = prev.len().min(next.len());
     let mut d_fit_sq = NeumaierSum::new();
     let mut fallback_max = 0.0_f64;
     let theta_max = prev.iter().chain(next.iter()).map(|v| v.abs()).fold(0.0_f64, f64::max);
     let abs_floor = (1e-12 * theta_max).max(f64::MIN_POSITIVE);
-    for j in 0..k {
-        let delta = (next[j] - prev[j]).abs();
+    for (j, (&p, &n)) in prev.iter().zip(next.iter()).enumerate() {
+        let delta = (n - p).abs();
         let cn = if j < j_mat.ncols() { j_mat.col_norm2(j) } else { 0.0 };
         if cn.is_finite() && cn > 0.0 {
             let ds = cn * delta;
             d_fit_sq.add(ds * ds);
         } else if delta > 0.0 {
-            fallback_max = fallback_max.max(delta / prev[j].abs().max(next[j].abs()).max(abs_floor));
+            fallback_max = fallback_max.max(delta / p.abs().max(n.abs()).max(abs_floor));
         }
     }
     let rms_change = d_fit_sq.total().sqrt() / (n_obs.max(1) as f64).sqrt();
@@ -428,8 +428,8 @@ pub(in crate::solver) fn finalize_cauchy_weighted_residuals(obs: &[ObsRecord], o
     let rsdr = compute_rsdr(&abs_res, k_free).max(1e-12 * w_y_scale);
     let mut w_res = Vec::with_capacity(obs.len());
     let mut ss = NeumaierSum::new();
-    for (i, (rec, &yh)) in obs.iter().zip(out.y_hat.iter()).enumerate() {
-        let z = abs_res[i] / rsdr;
+    for ((rec, &yh), &ar) in obs.iter().zip(out.y_hat.iter()).zip(abs_res.iter()) {
+        let z = ar / rsdr;
         let cauchy_sqrt_w = (1.0 / (1.0 + z * z)).sqrt();
         let r = (rec.point.y - yh) * rec.sqrt_weight * cauchy_sqrt_w;
         if !r.is_finite() {
@@ -484,7 +484,7 @@ pub(in crate::solver) fn cauchy_marginal_nll(obs: &[ObsRecord], y_hat: &[f64], k
         .iter()
         .map(|&r| {
             let z = r / s;
-            (1.0 + z * z).ln()
+            (z * z).ln_1p()
         })
         .sum();
     (obs.len() as f64) * s.ln() + penalty
@@ -513,10 +513,10 @@ pub(in crate::solver) fn run_cauchy_irls_loop(
         let prev_theta = last_out.theta.clone();
         let abs_res: Vec<f64> = obs.iter().zip(last_out.y_hat.iter()).map(|(o, yh)| ((o.point.y - yh) * o.sqrt_weight).abs()).collect();
         let rsdr = compute_rsdr(&abs_res, k_free).max(1e-12 * w_y_scale);
-        for (i, rec) in work_obs.iter_mut().enumerate() {
-            let z = abs_res[i] / rsdr;
+        for ((rec, orig), &ar) in work_obs.iter_mut().zip(obs.iter()).zip(abs_res.iter()) {
+            let z = ar / rsdr;
             let cauchy_w = 1.0 / (1.0 + z * z);
-            rec.sqrt_weight = obs[i].sqrt_weight * cauchy_w.sqrt();
+            rec.sqrt_weight = orig.sqrt_weight * cauchy_w.sqrt();
         }
         let next = run_trust_region_lm(model, layout, &work_obs, &prev_theta, config.max_iters, 10.0, cancelled)?;
         total_iters = total_iters.saturating_add(next.iterations);
@@ -627,7 +627,6 @@ fn fit_cauchy_irls_ordered(
     // If L2 OLS warm start chased an outlier into an unrepresentative steep step, also launch
     // Cauchy IRLS directly from a Lorentzian-merit simplex search seeded at `init_theta`.
     if k_free > 0 && config.use_simplex_warm_start {
-        let bounds = layout.u_bounds();
         let sweep_order = compute_sweep_order(obs);
         let sweep_ref = sweep_order.as_deref();
         let nm_seed = nelder_mead_optimize(layout, init_theta, 500, 0.05, cancelled, |th| {
@@ -635,7 +634,7 @@ fn fit_cauchy_irls_ordered(
                 return f64::INFINITY;
             }
             let mut clamped = th.to_vec();
-            project_theta(&mut clamped, &bounds);
+            layout.project_u_feasible(&mut clamped);
             eval_residuals_with_domain_ordered(model, layout, obs, &clamped, false, sweep_ref, cancelled)
                 .map_or(f64::INFINITY, |(_, y_hat, _)| cauchy_marginal_nll(obs, &y_hat, k_free, w_y_scale))
         });
@@ -876,7 +875,7 @@ pub(in crate::solver) fn fit_predicted_y_irls(
             return Ok(last_out);
         }
         let new_wss = last_out.weighted_ss + obs_ss_within(obs);
-        let rel_ss_change = (prev_wss - new_wss).abs() / prev_wss.abs().max(1.0);
+        let rel_ss_change = (prev_wss - new_wss).abs() / prev_wss.abs().max(f64::MIN_POSITIVE);
         prev_wss = new_wss;
 
         if last_out.status == FitStatus::Diverged {
@@ -925,10 +924,8 @@ pub(in crate::solver) fn compute_unscaled_cov(j_mat: &DenseMatrix) -> Option<Den
     }
     let inv_scaled = pqr.xtx_inverse().ok()?;
     let mut inv = DenseMatrix::zeros(p, p).ok()?;
-    for i in 0..p {
-        let di = col_norms[i];
-        for j in 0..p {
-            let dj = col_norms[j];
+    for (i, &di) in col_norms.iter().enumerate() {
+        for (j, &dj) in col_norms.iter().enumerate() {
             if let Some(slot) = inv.get_mut(i, j) {
                 *slot = (inv_scaled.get(i, j).unwrap_or(0.0) / di) / dj;
             }
@@ -936,3 +933,7 @@ pub(in crate::solver) fn compute_unscaled_cov(j_mat: &DenseMatrix) -> Option<Den
     }
     Some(inv)
 }
+
+#[cfg(test)]
+#[path = "irls_tests.rs"]
+mod tests;

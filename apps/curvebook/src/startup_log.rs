@@ -240,13 +240,22 @@ pub fn take_last_thread_panic_message() -> Option<String> {
     LAST_THREAD_PANIC.with(|slot| slot.try_borrow_mut().ok().and_then(|mut guard| guard.take()))
 }
 
+/// Redact quoted spans (user file paths, cell contents) before writing a panic line to `startup.log`.
+fn format_panic_log_line(raw_msg: &str) -> String {
+    crate::crash_notice::redact_quoted_text(raw_msg)
+}
+
 /// Install a process-wide panic hook that records formatted panics to the startup log, `stderr`,
 /// and a thread-local slot without opening UI dialogs from background threads or caught unwinds
 /// (`CB-291`).
 pub fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         let msg = format_panic_message(info);
-        log_line("panic", &msg);
+        let redacted = format_panic_log_line(&msg);
+        log_line("panic", &redacted);
+        if let Some(data_dir) = log_dir() {
+            crate::crash_notice::append_crash_entry(&data_dir, env!("CARGO_PKG_VERSION"), crate::crash_notice::unix_secs_now(), &msg);
+        }
         eprintln!("curvebook panic: {msg}");
         LAST_THREAD_PANIC.with(|slot| {
             if let Ok(mut guard) = slot.try_borrow_mut() {
@@ -597,7 +606,20 @@ mod tests {
         assert!(contents.contains("background worker panic"), "background panic should still be logged");
         assert!(contents.contains("uncaught main boom"), "uncaught main panic should be logged");
 
+        let unread = crate::crash_notice::find_unread(dir.path()).ok_or("expected unread crash log from panic hook")?;
+        assert!(unread.text.contains("=== CurveBook "), "crash log should include structured header");
+        assert!(unread.text.contains("uncaught main boom"), "crash log should include panic payload");
+
         clear_startup_log();
         Ok(())
+    }
+
+    #[test]
+    fn format_panic_log_line_redacts_quoted_paths_and_data() {
+        let raw = r#"failed opening "/srv/lab/secret_patient_study.curvebook" with cell "Patient-42""#;
+        let redacted = format_panic_log_line(raw);
+        assert!(!redacted.contains("secret_patient_study"), "double-quoted path must be redacted: {redacted}");
+        assert!(!redacted.contains("Patient-42"), "double-quoted cell data must be redacted: {redacted}");
+        assert_eq!(redacted, "failed opening <redacted> with cell <redacted>");
     }
 }

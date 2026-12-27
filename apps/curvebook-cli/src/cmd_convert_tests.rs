@@ -94,6 +94,8 @@ fn export_reports_pending_fit_as_figure_warning() {
         pdf_version: PdfVersion::default(),
         embedded_truetype_font: None,
         experimental: false,
+        advanced: super::AdvancedExportOptions::default(),
+        cancelled: None,
     })
     .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -277,7 +279,7 @@ fn gap_01_03_cli_convert_recalculates_dirty_analysis_and_warns_on_direct_dirty_t
     doc.graph_sheet_mut(&SheetId::new("graph-1")).unwrap().spec.annotations.push(GraphAnnotation::EmbeddedResultTable {
         result_sheet_id: SheetId::new("res-desc"),
         tab_id: None,
-        bounds_pt: DocRectPt::new(180.0, 20.0, 120.0, 50.0),
+        bounds_pt: DocRectPt::new(180.0, 20.0, 140.0, 220.0),
         selected_rows: None,
         selected_cols: None,
         style: EmbeddedTableStyle::default(),
@@ -298,6 +300,8 @@ fn gap_01_03_cli_convert_recalculates_dirty_analysis_and_warns_on_direct_dirty_t
         pdf_version: PdfVersion::default(),
         embedded_truetype_font: None,
         experimental: false,
+        advanced: super::AdvancedExportOptions::default(),
+        cancelled: None,
     })
     .unwrap();
     assert!(svg_summary.warnings.iter().any(|w| w.starts_with("pending_embedded_result_table: ")), "warnings: {:?}", svg_summary.warnings);
@@ -316,6 +320,8 @@ fn gap_01_03_cli_convert_recalculates_dirty_analysis_and_warns_on_direct_dirty_t
         pdf_version: PdfVersion::default(),
         embedded_truetype_font: None,
         experimental: false,
+        advanced: super::AdvancedExportOptions::default(),
+        cancelled: None,
     })
     .unwrap();
     assert!(csv_summary.warnings.iter().any(|w| w.starts_with("pending_result_sheet: ")), "csv warnings: {:?}", csv_summary.warnings);
@@ -327,8 +333,19 @@ fn gap_01_03_cli_convert_recalculates_dirty_analysis_and_warns_on_direct_dirty_t
     let converted_svg = dir.join("recalculated.svg");
     run_convert(&[src_archive.display().to_string(), converted_svg.display().to_string(), String::from("--sheet"), String::from("graph-1")]).unwrap();
     let converted_svg_text = std::fs::read_to_string(&converted_svg).unwrap();
+    assert!(
+        !direct_svg_text.contains("Number of values") && !direct_svg_text.contains("Mean"),
+        "direct dirty SVG must omit pending embedded stats table"
+    );
     assert!(!converted_svg_text.contains("STALECACHED999"), "recalculated convert SVG must not contain stale cached text");
-    assert!(converted_svg_text.contains("Mean") || converted_svg_text.contains("5"), "recalculated convert SVG should render fresh stats");
+    assert!(
+        converted_svg_text.contains("Number of values")
+            && converted_svg_text.contains("Minimum")
+            && converted_svg_text.contains("Mean")
+            && converted_svg_text.contains("2.5")
+            && converted_svg_text.contains("7.5"),
+        "recalculated convert SVG must render fresh DescriptiveStats rows (N=3, Min=2.5, Mean=5, Max=7.5)"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -398,4 +415,332 @@ fn confined_detect_export_format_and_load_project_reject_escapes_and_allow_unpac
     }
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn parse_convert_args_supports_advanced_export_flags() {
+    use curvebook_pdf::PdfColorSpace;
+    use curvebook_render::TiffCompression;
+
+    let args: Vec<String> = [
+        "in.curvebook",
+        "out.png",
+        "--transparent-bg",
+        "--grayscale",
+        "--jpeg-quality",
+        "85",
+        "--tiff-compression",
+        "lzw",
+        "--width-px",
+        "1200",
+        "--height-px",
+        "800",
+        "--pdf-color-space",
+        "cmyk",
+        "--svg-precision",
+        "4",
+        "--svg-outline-text",
+        "--pdf-outline-text",
+        "--no-tidy",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let parsed = super::parse_convert_args(&args).unwrap();
+    assert!(parsed.advanced.transparent_bg);
+    assert!(parsed.advanced.grayscale);
+    assert_eq!(parsed.advanced.jpeg_quality, Some(85));
+    assert_eq!(parsed.advanced.tiff_compression, Some(TiffCompression::Lzw));
+    assert_eq!(parsed.advanced.width_px, Some(1200));
+    assert_eq!(parsed.advanced.height_px, Some(800));
+    assert_eq!(parsed.advanced.pdf_color_space, Some(PdfColorSpace::Cmyk));
+    assert_eq!(parsed.advanced.svg_precision, Some(4));
+    assert!(parsed.advanced.svg_outline_text);
+    assert!(parsed.advanced.pdf_outline_text);
+    assert_eq!(parsed.advanced.tidy, Some(false));
+
+    let tidy_args: Vec<String> = ["in.curvebook", "out.csv", "--tidy"].into_iter().map(String::from).collect();
+    assert_eq!(super::parse_convert_args(&tidy_args).unwrap().advanced.tidy, Some(true));
+}
+
+#[test]
+fn parse_convert_args_supports_posix_double_dash_separator() {
+    let args = |xs: &[&str]| xs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let parsed = super::parse_convert_args(&args(&["--format", "svg", "--", "-in.curvebook", "-out.svg"])).unwrap();
+    assert_eq!(parsed.input_path, "-in.curvebook");
+    assert_eq!(parsed.output_path, "-out.svg");
+    assert_eq!(parsed.format, Some(ExportFormat::Document(DocumentExportFormat::Svg)));
+    assert!(!parsed.json);
+
+    // Flags appearing after `--` must be treated as positional paths, not options.
+    let literal_flag = super::parse_convert_args(&args(&["-o", "out.svg", "--", "--json"])).unwrap();
+    assert_eq!(literal_flag.input_path, "--json");
+    assert_eq!(literal_flag.output_path, "out.svg");
+    assert!(!literal_flag.json);
+
+    assert!(super::parse_convert_args(&args(&["-in.curvebook", "out.svg"])).is_err());
+}
+
+#[test]
+fn export_from_document_honors_cooperative_cancellation_flag() {
+    use std::sync::atomic::AtomicBool;
+
+    let mut doc = ProjectDocument::new("Cancel Export").unwrap();
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 2).unwrap();
+    xy.x_cells[0][0] = Cell::number(1.0);
+    xy.x_cells[1][0] = Cell::number(2.0);
+    xy.data_sets[0].cells[0][0] = Cell::number(10.0);
+    xy.data_sets[0].cells[1][0] = Cell::number(20.0);
+    let ds = DataSheet::new("xy-1", "XY", TableArchetype::Xy(xy)).unwrap();
+    let mut graph = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-1"), &ds).unwrap();
+    graph.initialized = true;
+    doc.add_data_sheet(ds).unwrap();
+    doc.add_graph_sheet(graph).unwrap();
+
+    let dir = unique_temp_dir("cancel-export");
+    let out_path = dir.join("cancelled.svg");
+    let cancelled = AtomicBool::new(true);
+    let err = super::export_from_document(&super::ExportRequest {
+        doc: &doc,
+        out_path: &out_path,
+        format: ExportFormat::Document(DocumentExportFormat::Svg),
+        sheet: Some("graph-1"),
+        dpi: None,
+        pretty: true,
+        tab_index: None,
+        pdf_version: PdfVersion::default(),
+        embedded_truetype_font: None,
+        experimental: false,
+        advanced: super::AdvancedExportOptions::default(),
+        cancelled: Some(&cancelled),
+    })
+    .unwrap_err();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        matches!(err, CliError::Interrupted(ref msg) if msg.contains("cli.export_from_document")),
+        "expected Interrupted cancellation error, got {err:?}"
+    );
+    assert_eq!(err.exit_code(), crate::error::EXIT_INTERRUPTED);
+    assert!(!out_path.exists(), "cancelled export must not write output file");
+}
+
+#[test]
+fn pre_export_recalculation_propagates_cancellation_instead_of_warning() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, DescriptiveSpec, ErrorCode, ResultSheet, ResultStatus};
+
+    let mut doc = build_sample_doc_with_graph_and_layout().unwrap();
+    let spec = AnalysisSpec::new("res-cancel", "data-1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
+    let mut res = ResultSheet::new(spec).unwrap();
+    res.status = ResultStatus::Dirty;
+    doc.add_result_sheet(res).unwrap();
+
+    // Pre-cancelled budget must return CliError::Engine(Cancelled) rather than pushing a warning.
+    let budget = crate::cmd_run_batch::RunBudget::with_parts(Instant::now() + Duration::from_secs(60), Arc::new(AtomicBool::new(true)), 1024 * 1024);
+    let mut warnings = Vec::new();
+    let err = super::recalculate_dirty_for_export(
+        &mut doc,
+        &[SheetId::new("res-cancel")],
+        ExportFormat::Document(DocumentExportFormat::Csv),
+        &budget,
+        &mut warnings,
+    )
+    .unwrap_err();
+    assert!(matches!(err, CliError::Engine(ref e) if e.code == ErrorCode::Cancelled), "expected CliError::Engine(Cancelled), got {err:?}");
+    assert!(warnings.is_empty(), "cancellation must not be downgraded to a warning: {warnings:?}");
+
+    // Expired deadline budget must also return CliError::Engine(Cancelled).
+    let expired = crate::cmd_run_batch::RunBudget::with_parts(Instant::now(), Arc::new(AtomicBool::new(false)), 1024 * 1024);
+    let err_expired = super::recalculate_dirty_for_export(
+        &mut doc,
+        &[SheetId::new("res-cancel")],
+        ExportFormat::Document(DocumentExportFormat::Csv),
+        &expired,
+        &mut warnings,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err_expired, CliError::Engine(ref e) if e.code == ErrorCode::Cancelled),
+        "expected CliError::Engine(Cancelled) on deadline expiry, got {err_expired:?}"
+    );
+    assert!(warnings.is_empty());
+}
+
+#[test]
+fn cli_strict_flag_parses_succeeds_when_clean_and_refuses_degraded_exports_without_writing_bytes() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, CurveSamplePoint, ErrorCode, FittedCurveOverlay, NonlinearFitSpec, RegressionOverlaySpec, ResultSheet,
+        ResultStatus,
+    };
+
+    let defaults = parse_convert_args(&[String::from("in.curvebook"), String::from("out.svg")]).unwrap();
+    assert!(!defaults.advanced.strict);
+    let parsed_strict = parse_convert_args(&[String::from("in.curvebook"), String::from("out.svg"), String::from("--strict")]).unwrap();
+    assert!(parsed_strict.advanced.strict);
+
+    let dir = unique_temp_dir("strict-cli");
+    let clean_doc = build_sample_doc_with_graph_and_layout().unwrap();
+    let clean_in = dir.join("clean.curvebook");
+    let clean_out = dir.join("clean.svg");
+    save_project_file(&clean_in, &clean_doc).unwrap();
+
+    // 1. Clean export via `run_export --strict` succeeds and writes valid SVG.
+    run_export(&[
+        clean_in.to_string_lossy().into_owned(),
+        clean_out.to_string_lossy().into_owned(),
+        String::from("--sheet"),
+        String::from("graph-1"),
+        String::from("--strict"),
+    ])
+    .expect("clean --strict export must succeed");
+    assert!(clean_out.exists() && std::fs::read_to_string(&clean_out).unwrap().contains("<svg"));
+
+    // 2. Degraded export (pending fitted curve): non-strict succeeds, strict refuses with zero bytes written.
+    let mut degraded_doc = clean_doc;
+    let spec = AnalysisSpec::new("fit-1", "data-1", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("linear")))).unwrap();
+    let mut res = ResultSheet::new(spec).unwrap();
+    res.status = ResultStatus::Dirty;
+    let pt = |x: f64, y: f64| CurveSamplePoint { x, y, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None };
+    res.fitted_curves.push(FittedCurveOverlay {
+        data_set_index: 0,
+        equation_id: String::from("linear"),
+        converged: true,
+        ambiguous: false,
+        points: vec![pt(1.0, 2.5), pt(3.0, 7.5)],
+    });
+    degraded_doc.add_result_sheet(res).unwrap();
+    degraded_doc.graph_sheet_mut(&SheetId::new("graph-1")).unwrap().spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+        result_sheet_id: SheetId::new("fit-1"),
+        sample_segments: 20,
+        show_confidence_band: false,
+        show_prediction_band: false,
+        shaded_ribbon: false,
+    });
+
+    let refused_svg = dir.join("refused.svg");
+    let strict_adv = super::AdvancedExportOptions { strict: true, ..Default::default() };
+    let err = super::export_from_document(&super::ExportRequest {
+        doc: &degraded_doc,
+        out_path: &refused_svg,
+        format: ExportFormat::Document(DocumentExportFormat::Svg),
+        sheet: Some("graph-1"),
+        dpi: None,
+        pretty: true,
+        tab_index: None,
+        pdf_version: PdfVersion::default(),
+        embedded_truetype_font: None,
+        experimental: false,
+        advanced: strict_adv.clone(),
+        cancelled: None,
+    })
+    .expect_err("--strict must refuse export with omitted fitted curve");
+    assert!(
+        matches!(err, CliError::Engine(ref e) if e.code == ErrorCode::Conflict && e.message().contains("pending_regression_result")),
+        "expected Conflict error mentioning pending_regression_result, got {err:?}"
+    );
+    assert!(!refused_svg.exists(), "strict refusal must write zero bytes to disk");
+
+    // Existing file must remain intact on strict refusal.
+    let sentinel_svg = dir.join("sentinel.svg");
+    std::fs::write(&sentinel_svg, b"KEEP-ME").unwrap();
+    let _ = super::export_from_document(&super::ExportRequest {
+        doc: &degraded_doc,
+        out_path: &sentinel_svg,
+        format: ExportFormat::Document(DocumentExportFormat::Svg),
+        sheet: Some("graph-1"),
+        dpi: None,
+        pretty: true,
+        tab_index: None,
+        pdf_version: PdfVersion::default(),
+        embedded_truetype_font: None,
+        experimental: false,
+        advanced: strict_adv.clone(),
+        cancelled: None,
+    })
+    .expect_err("strict refusal must fail");
+    assert_eq!(std::fs::read(&sentinel_svg).unwrap(), b"KEEP-ME");
+
+    // 3. Stale dirty result sheet CSV export under `strict: true` refuses before writing any bytes.
+    let refused_csv = dir.join("stale.csv");
+    let csv_err = super::export_from_document(&super::ExportRequest {
+        doc: &degraded_doc,
+        out_path: &refused_csv,
+        format: ExportFormat::Document(DocumentExportFormat::Csv),
+        sheet: Some("fit-1"),
+        dpi: None,
+        pretty: true,
+        tab_index: None,
+        pdf_version: PdfVersion::default(),
+        embedded_truetype_font: None,
+        experimental: false,
+        advanced: strict_adv,
+        cancelled: None,
+    })
+    .expect_err("--strict must refuse stale dirty result CSV export");
+    assert!(
+        matches!(csv_err, CliError::Engine(ref e) if e.code == ErrorCode::Conflict && e.message().contains("pending_result_sheet")),
+        "expected Conflict error mentioning pending_result_sheet, got {csv_err:?}"
+    );
+    assert!(!refused_csv.exists(), "strict CSV refusal must write zero bytes to disk");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn strict_refuses_interchange_files_that_would_lose_content() {
+    let dir = unique_temp_dir("strict-interchange");
+    let with_graph = build_sample_doc_with_graph_and_layout().unwrap();
+    let mut data_only = curvebook_doc::ProjectDocument::new("Data only").unwrap();
+    data_only.add_data_sheet(with_graph.data_sheets.first().unwrap().clone()).unwrap();
+
+    for (name, input) in [("graph", &with_graph), ("data", &data_only)] {
+        let source = dir.join(format!("{name}.curvebook"));
+        save_project_file(&source, input).unwrap();
+        for ext in ["pzfx", "prism"] {
+            let out = dir.join(format!("{name}.{ext}"));
+            let args = [source.to_string_lossy().into_owned(), out.to_string_lossy().into_owned(), String::from("--strict")];
+            let res = run_export(&args);
+            if name == "data" {
+                res.unwrap_or_else(|err| panic!("{ext}: nothing is lost, got {err:?}"));
+                assert!(out.exists(), "{ext}");
+            } else {
+                let err = res.expect_err("the graph is dropped");
+                assert!(matches!(err, CliError::Engine(ref e) if e.code == curvebook_doc::ErrorCode::Conflict), "{ext}: {err:?}");
+                assert!(!out.exists(), "{ext}: a refused export writes nothing");
+                run_export(&args[..2]).expect("allowed without --strict");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn convert_rejects_inapplicable_xlsx_and_sheet_flags() {
+    let dir = unique_temp_dir("inapplicable-flags");
+    let doc = build_sample_doc_with_graph_and_layout().unwrap();
+    let archive = dir.join("study.curvebook");
+    save_project_file(&archive, &doc).unwrap();
+    let csv = dir.join("input.csv");
+    std::fs::write(&csv, "X,Y\n1,2\n3,4\n").unwrap();
+
+    // 1. `--xlsx-*` on non-XLSX input returns Usage error (`CB-1975`).
+    let out_cbk = dir.join("from_csv.curvebook");
+    let err_xlsx = run_convert(&[csv.display().to_string(), out_cbk.display().to_string(), String::from("--xlsx-no-header")])
+        .expect_err("--xlsx-* on CSV must fail with Usage");
+    assert!(matches!(err_xlsx, CliError::Usage(_)), "got {err_xlsx:?}");
+    assert!(!out_cbk.exists());
+
+    // 2. `--sheet` on whole-project output formats returns Usage error (`CB-1975`).
+    for out_name in ["whole.curvebook", "whole.pzfx", "whole.prism", "whole.cbtemplate", "whole.curvebook.d"] {
+        let out = dir.join(out_name);
+        let err_sheet = run_convert(&[archive.display().to_string(), out.display().to_string(), String::from("--sheet"), String::from("data-1")])
+            .expect_err("--sheet on whole-project output must fail with Usage");
+        assert!(matches!(err_sheet, CliError::Usage(_)), "{out_name}: got {err_sheet:?}");
+        assert!(!out.exists(), "{out_name} must not be created");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

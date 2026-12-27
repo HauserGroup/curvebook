@@ -8,6 +8,8 @@ mod live_resources;
 mod queue;
 pub(crate) mod tasks;
 #[cfg(test)]
+mod tasks_tests;
+#[cfg(test)]
 mod tests;
 
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
@@ -44,9 +46,11 @@ pub const LEGACY_INITIALIZE_PROTOCOL_VERSION: &str = "2025-11-25";
 /// Guidance string advertised to MCP clients during `initialize` and `server/discover`.
 pub const SERVER_INSTRUCTIONS: &str = concat!(
     "CurveBook MCP server for scientific tables, statistical analysis, curve fitting, and publication figures. ",
-    "Inspect state with `doc_inspect` (supports `detail: 'compact'|'standard'|'full'`, `sections`, `sheet_id`, `tab_id`, `max_rows`, `max_scalars`) or resources (`sheet://<id>`, `result://<id>?include_curves=false`). ",
-    "Discover commands with `command_list` (`filter`, `group`, `command_id`, `include_schemas`) and `list_toolsets` / `enable_toolset` (emits `notifications/tools/list_changed`). ",
+    "Lifecycle & default workflow: start or reset a blank workspace with `create_project`, open/import files with `open_file`, inspect state with `inspect_project` (supports `detail: 'compact'|'standard'|'full'`, `sections`, `sheet_id`, `tab_id`, `max_rows`, `max_scalars`) or resources (`sheet://<id>`, `result://<id>?include_curves=false`), discover commands with `list_commands` (`filter`, `group`, `command_id`, `include_schemas`), mutate/analyze in memory with `run_command` / `run_command_batch`, preview graphs with `render_preview`, persist native projects with `save_file`, and export figures, tables, or interchange files with `export_file`. ",
+    "Optional progressive toolsets: call `list_toolsets` / `enable_toolset` (emits `notifications/tools/list_changed`) only if you want direct per-command tools or the `gui` toolset exposed in `tools/list`. ",
     "Use `fit.run` `method: 'rout'` + `identify_unstable_parameters: true` for dose-response outlier detection and identifiability diagnostics, inspect tool `annotations` before mutating/filesystem calls, and pass string arguments to `prompts/list` + `prompts/get`. ",
+    "When using the `gui` toolset, prefer `ui_inspect` (AccessKit tree) and `inspect_project` to verify state, controls, and loaded data; reserve `ui_screenshot` for visual/layout checks and scope `target` (e.g. `'canvas'` or `'dialog'`) when inspecting a single panel or modal. ",
+    "Multilingual guidance: canonical commands, schemas, error codes, and the primary UI are English; communicate explanations, statistical interpretations, and workflow guidance in the user's language (keeping canonical test and parameter identifiers clear). Keep the UI locale on `'en'` unless the user explicitly asks for a `[Draft]` UI locale via `ui.locale.set`; pass explicit `csv_options` (`delimiter`, `decimal_separator`) for regional spreadsheets rather than changing UI language. ",
     "Reference docs: https://curvebook.org/manual/v",
     env!("CARGO_PKG_VERSION_MAJOR"),
     ".",
@@ -189,8 +193,7 @@ pub fn run_stdio() -> io::Result<()> {
 
 /// Run the MCP server on process stdin/stdout driven by an explicit [`McpServerState`].
 pub fn run_stdio_with_state(state: &mut McpServerState) -> io::Result<()> {
-    let stdout = io::stdout();
-    let mut writer = BufWriter::new(stdout.lock());
+    let mut writer = BufWriter::new(io::stdout());
     let reader = BufReader::new(io::stdin());
     serve_concurrent(reader, &mut writer, state, MAX_REQUEST_BYTES)
 }
@@ -476,14 +479,19 @@ fn dispatch_method(req_id: Option<Value>, method: &str, params: Value, state: &m
         Ok(ver) => ver,
         Err(err_resp) => return Some(err_resp(id)),
     };
+    let use_v2_result_envelope = match request_protocol_version {
+        Some(ver) => ver == MCP_PROTOCOL_VERSION,
+        None => state.is_v2_discovered() && !state.is_initialized(),
+    };
     if method == "ping" {
-        return Some(JsonRpcResponse::ok(id, json!({})));
+        return Some(stamp_v2_result_type(JsonRpcResponse::ok(id, json!({})), use_v2_result_envelope));
     }
     if state.is_shutting_down() {
         return Some(JsonRpcResponse::err(id, ERR_INVALID_REQUEST, "server is shutting down", None));
     }
     if method == "server/discover" {
-        return Some(handle_server_discover(id, &params));
+        state.mark_v2_discovered();
+        return Some(handle_server_discover(id, &params, state));
     }
     if method == "initialize" {
         if state.is_initialized() {
@@ -493,7 +501,7 @@ fn dispatch_method(req_id: Option<Value>, method: &str, params: Value, state: &m
     }
     if method == "shutdown" {
         state.mark_shutting_down();
-        return Some(JsonRpcResponse::ok(id, json!({})));
+        return Some(stamp_v2_result_type(JsonRpcResponse::ok(id, json!({})), use_v2_result_envelope));
     }
     let is_stateless_v2 = request_protocol_version == Some(MCP_PROTOCOL_VERSION);
     if state.requires_initialize() && !state.is_initialized() && !is_stateless_v2 {
@@ -506,6 +514,8 @@ fn dispatch_method(req_id: Option<Value>, method: &str, params: Value, state: &m
         "tools/list" => handle_tools_list(id, &params, state),
         "tools/call" => handle_tools_call(id, params, state),
         "tasks/get" => handle_tasks_get(id, &params, state),
+        "tasks/list" => handle_tasks_list(id, &params, state),
+        "tasks/result" => handle_tasks_result(id, &params, state),
         "tasks/cancel" => handle_tasks_cancel(id, &params, state),
         "resources/list" => handle_resources_list(id, &params, state),
         "resources/templates/list" => handle_resources_templates_list(id, &params),
@@ -517,7 +527,14 @@ fn dispatch_method(req_id: Option<Value>, method: &str, params: Value, state: &m
         _ => JsonRpcResponse::err(id, ERR_METHOD_NOT_FOUND, format!("method not found: {method}"), None),
     };
     let _ = state.set_active_cancel_token(prev_token);
-    Some(response)
+    Some(stamp_v2_result_type(response, use_v2_result_envelope))
+}
+
+pub(super) fn stamp_v2_result_type(mut response: JsonRpcResponse, enabled: bool) -> JsonRpcResponse {
+    if enabled && let Some(Value::Object(map)) = response.result.as_mut() {
+        map.entry(String::from("resultType")).or_insert_with(|| Value::String(String::from("complete")));
+    }
+    response
 }
 
 pub(super) fn extract_cancelled_request_id(params: &Value) -> Option<&Value> {
@@ -608,13 +625,27 @@ fn server_info_json() -> Value {
     })
 }
 
-/// The capability object `initialize` and `server/discover` advertise.
+/// The capability object `initialize` and `server/discover` advertise in headless mode.
 ///
 /// Public so the published MCP server card embeds this value instead of a hand-copied literal
 /// that could drift from what the server actually returns (`CB-1141`).
 #[must_use]
 pub fn server_capabilities() -> Value {
-    json!({
+    server_capabilities_with_tasks(true)
+}
+
+/// The capability object `initialize` and `server/discover` advertise for a specific server state.
+///
+/// Omits `io.modelcontextprotocol/tasks` when running in `--control-port` / live-attach or GUI-host
+/// mode where `tools/call` executes synchronously.
+#[must_use]
+pub fn server_capabilities_for_state(state: &McpServerState) -> Value {
+    let supports_tasks = state.control_port().is_none() && !state.has_gui_host();
+    server_capabilities_with_tasks(supports_tasks)
+}
+
+fn server_capabilities_with_tasks(supports_tasks: bool) -> Value {
+    let mut caps = json!({
         "tools": {
             "listChanged": true
         },
@@ -626,21 +657,28 @@ pub fn server_capabilities() -> Value {
             "listChanged": false
         },
         "completions": {},
-        "logging": {},
-        "extensions": {
-            EXT_TASKS: {
-                "cancel": true,
-                "requests": {
-                    "tools": {
-                        "call": {}
+        "logging": {}
+    });
+    if supports_tasks && let Some(obj) = caps.as_object_mut() {
+        obj.insert(
+            String::from("extensions"),
+            json!({
+                EXT_TASKS: {
+                    "list": {},
+                    "cancel": true,
+                    "requests": {
+                        "tools": {
+                            "call": {}
+                        }
                     }
                 }
-            }
-        }
-    })
+            }),
+        );
+    }
+    caps
 }
 
-fn handle_server_discover(id: Value, params: &Value) -> JsonRpcResponse {
+fn handle_server_discover(id: Value, params: &Value, state: &McpServerState) -> JsonRpcResponse {
     if !params.is_object() {
         return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "server/discover params must be an object", None);
     }
@@ -650,7 +688,7 @@ fn handle_server_discover(id: Value, params: &Value) -> JsonRpcResponse {
         json!({
             "resultType": "complete",
             "supportedVersions": SUPPORTED_PROTOCOL_VERSIONS,
-            "capabilities": server_capabilities(),
+            "capabilities": server_capabilities_for_state(state),
             "serverInfo": info,
             "_meta": {
                 META_SERVER_INFO: server_info_json()
@@ -673,7 +711,7 @@ fn handle_initialize(id: Value, params: &Value, state: &mut McpServerState) -> J
         id,
         json!({
             "protocolVersion": negotiated,
-            "capabilities": server_capabilities(),
+            "capabilities": server_capabilities_for_state(state),
             "serverInfo": server_info_json(),
             "instructions": SERVER_INSTRUCTIONS
         }),
@@ -702,6 +740,30 @@ fn handle_tasks_get(id: Value, params: &Value, state: &mut McpServerState) -> Js
     match registry.get_task(task_id, state) {
         Ok(result) => JsonRpcResponse::ok(id, result),
         Err((code, msg)) => JsonRpcResponse::err(id, code, msg, None),
+    }
+}
+
+fn handle_tasks_list(id: Value, params: &Value, state: &McpServerState) -> JsonRpcResponse {
+    if !params.is_object() {
+        return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "tasks/list params must be an object", None);
+    }
+    match state.task_registry().list_tasks() {
+        Ok(result) => JsonRpcResponse::ok(id, result),
+        Err((code, msg)) => JsonRpcResponse::err(id, code, msg, None),
+    }
+}
+
+fn handle_tasks_result(id: Value, params: &Value, state: &mut McpServerState) -> JsonRpcResponse {
+    let Some(map) = params.as_object() else {
+        return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "tasks/result params must be an object", None);
+    };
+    let Some(task_id) = map.get("taskId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+        return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "tasks/result requires a non-empty string \"taskId\"", None);
+    };
+    let registry = state.task_registry();
+    match registry.get_task_result(task_id, state) {
+        Ok(result) => JsonRpcResponse::ok(id, result),
+        Err((code, msg, data)) => JsonRpcResponse::err(id, code, msg, data),
     }
 }
 
@@ -774,29 +836,32 @@ fn extract_progress_token(map: &Map<String, Value>) -> Result<Option<Value>, &'s
     }
 }
 
-fn command_id_may_mutate_doc(command_id: &str) -> bool {
-    if command_id == "ping" || command_id.starts_with("ui.") {
-        return false;
-    }
-    match curvebook_engine::cmd::registry().get(command_id) {
-        Some(spec) => spec.effects.contains(curvebook_engine::cmd::Effects::MUTATES_DOCUMENT),
-        None => true,
-    }
+fn spec_params_may_rename_sheet(cmd_id: &str, params: Option<&Value>) -> bool {
+    matches!(cmd_id, "graph.setSpec" | "layout.setSpec")
+        && params.is_some_and(|p| p.get("title").is_some_and(|v| !v.is_null()) || p.pointer("/spec/title").is_some_and(|v| !v.is_null()))
 }
 
 fn tool_may_change_sheet_inventory(name: &str, arguments: &Value) -> bool {
-    match name {
-        "doc_inspect" | "command_list" | "list_toolsets" | "enable_toolset" | "render_preview" | "export" | "save_file" | "ui_inspect"
+    match crate::tools::canonical_core_tool_name(name) {
+        "inspect_project" | "list_commands" | "list_toolsets" | "enable_toolset" | "render_preview" | "export_file" | "save_file" | "ui_inspect"
         | "ui_screenshot" | "ui_switch_tab" => false,
-        "open_file" | "ui_pointer_gesture" | "ui_type_text" | "ui_press_key" | "ui_invoke_menu" => true,
-        "command_run" => arguments.get("command_id").and_then(Value::as_str).map(str::trim).is_none_or(command_id_may_mutate_doc),
-        "command_batch" => arguments.get("commands").and_then(Value::as_array).is_none_or(|items| {
+        "create_project" | "open_file" | "ui_pointer_gesture" | "ui_type_text" | "ui_press_key" | "ui_invoke_menu" => true,
+        "run_command" => arguments
+            .get("command_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_none_or(|cmd| command_id_may_change_sheet_inventory(cmd) || spec_params_may_rename_sheet(cmd, arguments.get("params"))),
+        "run_command_batch" => arguments.get("commands").and_then(Value::as_array).is_none_or(|items| {
             items.iter().any(|item| {
-                item.get("command_id").or_else(|| item.get("command")).and_then(Value::as_str).map(str::trim).is_none_or(command_id_may_mutate_doc)
+                item.get("command_id")
+                    .or_else(|| item.get("command"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .is_none_or(|cmd| command_id_may_change_sheet_inventory(cmd) || spec_params_may_rename_sheet(cmd, item.get("params")))
             })
         }),
         _ => crate::toolsets::find_command_spec_by_tool_name(name)
-            .is_none_or(|spec| spec.effects.contains(curvebook_engine::cmd::Effects::MUTATES_DOCUMENT)),
+            .is_none_or(|spec| command_id_may_change_sheet_inventory(spec.id) || spec_params_may_rename_sheet(spec.id, Some(arguments))),
     }
 }
 
@@ -810,7 +875,7 @@ fn payload_reports_sheet_change(val: &Value) -> bool {
 
 fn command_id_may_change_sheet_inventory(cmd_id: &str) -> bool {
     let Some(spec) = curvebook_engine::cmd::registry().get(cmd_id) else {
-        return cmd_id == "file.new";
+        return matches!(cmd_id, "file.new" | "graph.duplicate" | "layout.duplicate");
     };
     if !spec.effects.contains(curvebook_engine::cmd::Effects::MUTATES_DOCUMENT) {
         return false;
@@ -818,20 +883,31 @@ fn command_id_may_change_sheet_inventory(cmd_id: &str) -> bool {
     matches!(spec.group, curvebook_engine::cmd::CommandGroup::Sheet | curvebook_engine::cmd::CommandGroup::Edit)
         || matches!(
             cmd_id,
-            "project.open"
+            "project.new"
+                | "project.open"
+                | "project.openExample"
                 | "project.merge"
                 | "project.instantiateTemplate"
+                | "project.restoreCheckpoint"
                 | "table.importCsv"
                 | "table.importXlsx"
                 | "table.importPzfx"
                 | "table.importPrism"
                 | "table.importPlateMap"
+                | "table.importTidyLong"
+                | "table.simulateDistributions"
+                | "table.simulateXy"
                 | "analysis.add"
+                | "analysis.run"
+                | "analyze.run"
                 | "stats.run"
                 | "fit.run"
                 | "transform.run"
                 | "graph.create"
+                | "graph.initialize"
+                | "graph.duplicate"
                 | "layout.create"
+                | "layout.duplicate"
         )
 }
 
@@ -846,7 +922,7 @@ fn ui_tool_result_reports_no_mutation(name: &str, result: &crate::tools::ToolCal
 }
 
 fn live_tool_result_reports_sheet_change(name: &str, result: &crate::tools::ToolCallResult) -> bool {
-    if name == "open_file" {
+    if matches!(name, "open_file" | "create_project") {
         return true;
     }
     let Some(sc) = result.structured_content.as_ref() else {
@@ -897,8 +973,11 @@ fn handle_tools_call(id: Value, params: Value, state: &mut McpServerState) -> Js
     }
 
     let may_change_sheets = tool_may_change_sheet_inventory(name, &arguments);
-    let is_non_atomic_batch = name == "command_batch" && arguments.get("atomic").and_then(Value::as_bool) != Some(true);
-    let before_hash = if may_change_sheets && state.control_port().is_none() { Some(state.sheet_inventory_hash()) } else { None };
+    let is_non_atomic_batch =
+        crate::tools::canonical_core_tool_name(name) == "run_command_batch" && arguments.get("atomic").and_then(Value::as_bool) != Some(true);
+    // `CB-1670`: in headless mode, always compare the in-memory sheet inventory hash before and
+    // after every tool call so no command that creates, deletes, or renames sheets can be missed.
+    let before_hash = if state.control_port().is_none() { Some(state.sheet_inventory_hash()) } else { None };
     let prev_progress = state.set_active_progress_token(progress_token);
     let call_res = call_tool(state, name, arguments);
     let _ = state.set_active_progress_token(prev_progress);
@@ -932,13 +1011,22 @@ fn handle_tools_call(id: Value, params: Value, state: &mut McpServerState) -> Js
                 format!("unknown tool: {unknown} (belongs to disabled `gui` toolset; call `enable_toolset` with `{{\"group\":\"gui\"}}`)")
             } else if let Some(spec) = crate::toolsets::find_command_spec_by_tool_name(&unknown) {
                 format!(
-                    "unknown tool: {unknown} (belongs to disabled `{}` toolset; call `enable_toolset` with `{{\"group\":\"{}\"}}` or run `command_run` with `command_id: \"{}\"`)",
+                    "unknown tool: {unknown} (belongs to disabled `{}` toolset; call `enable_toolset` with `{{\"group\":\"{}\"}}` or run `run_command` with `command_id: \"{}\"`)",
                     spec.group.as_str(),
                     spec.group.as_str(),
                     spec.id,
                 )
             } else {
-                format!("unknown tool: {unknown} (check `tools/list` or call `list_toolsets` / `command_list`)")
+                let tools = list_tools_for_state(state);
+                let names = tools.iter().map(|t| t.name.as_str());
+                match curvebook_engine::cmd::suggest::closest_match(&unknown, names) {
+                    Some(suggestion) => {
+                        format!(
+                            "unknown tool: {unknown}; did you mean `{suggestion}`? (check `tools/list` or call `list_toolsets` / `list_commands`)"
+                        )
+                    }
+                    None => format!("unknown tool: {unknown} (check `tools/list` or call `list_toolsets` / `list_commands`)"),
+                }
             };
             JsonRpcResponse::err(id, ERR_INVALID_PARAMS, hint, None)
         }
@@ -977,7 +1065,11 @@ fn handle_resources_read(id: Value, params: &Value, state: &mut McpServerState) 
         return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "resources/read requires a non-empty string \"uri\"", None);
     };
     run_guarded_rpc(id, "mcp.resources_read", |req_id| {
-        let result = if state.control_port().is_some() { read_live_resource(state, uri) } else { read_resource(state.session().document(), uri) };
+        let result = if state.control_port().is_some() {
+            read_live_resource(state, uri)
+        } else {
+            state.session().with_file_hooks(|| read_resource(state.session().document(), uri))
+        };
         Ok(match result {
             Ok(contents) => JsonRpcResponse::ok(req_id.clone(), json!({ "contents": contents })),
             Err(ResourceError::InvalidUri(msg)) => JsonRpcResponse::err(req_id.clone(), ERR_INVALID_PARAMS, msg, None),
@@ -1019,5 +1111,38 @@ fn handle_prompts_get(id: Value, params: &Value) -> JsonRpcResponse {
             Err(err) => JsonRpcResponse::err(id, ERR_INTERNAL_ERROR, format!("failed to encode prompt result: {err}"), None),
         },
         Err(msg) => JsonRpcResponse::err(id, ERR_INVALID_PARAMS, msg, None),
+    }
+}
+
+#[cfg(test)]
+mod inventory_tests {
+    use super::tool_may_change_sheet_inventory;
+    use serde_json::json;
+
+    #[test]
+    fn cell_and_style_mutations_do_not_trigger_sheet_inventory_refresh() {
+        for cmd in ["table.setCells", "graph.setAxes", "graph.setSpec", "layout.setSpec"] {
+            assert!(
+                !tool_may_change_sheet_inventory("command_run", &json!({ "command_id": cmd })),
+                "command_run({cmd}) should not claim to change sheet inventory"
+            );
+            assert!(
+                !tool_may_change_sheet_inventory("command_batch", &json!({ "commands": [{ "command_id": cmd }] })),
+                "command_batch([{cmd}]) should not claim to change sheet inventory"
+            );
+        }
+        for tool in ["table_set_cells", "graph_set_axes", "graph_set_spec", "layout_set_spec"] {
+            assert!(!tool_may_change_sheet_inventory(tool, &json!({})), "expanded tool `{tool}` should not claim to change sheet inventory");
+        }
+        for cmd in ["sheet.createData", "sheet.delete", "graph.create", "layout.create", "project.open", "edit.undo"] {
+            assert!(
+                tool_may_change_sheet_inventory("command_run", &json!({ "command_id": cmd })),
+                "command_run({cmd}) must trigger sheet inventory refresh"
+            );
+        }
+        assert!(tool_may_change_sheet_inventory(
+            "command_batch",
+            &json!({ "commands": [{ "command_id": "table.setCells" }, { "command_id": "graph.create" }] })
+        ));
     }
 }

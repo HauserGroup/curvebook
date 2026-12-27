@@ -281,8 +281,16 @@ fn tokenize_content_stream(stream: &str) -> Vec<StreamToken> {
             }
             continue;
         }
-        // Array delimiters or dict delimiters
-        if matches!(b, b'[' | b']') {
+        // Dict delimiters `<<` and `>>`
+        if (b == b'<' && bytes.get(i + 1) == Some(&b'<')) || (b == b'>' && bytes.get(i + 1) == Some(&b'>')) {
+            if let Some(s) = stream.get(i..i + 2) {
+                tokens.push(StreamToken::Other(s.to_owned()));
+            }
+            i += 2;
+            continue;
+        }
+        // Array delimiters or stray angle brackets
+        if matches!(b, b'[' | b']' | b'>' | b')') {
             tokens.push(StreamToken::Other(String::from(char::from(b))));
             i += 1;
             continue;

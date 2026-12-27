@@ -18,7 +18,7 @@ pub use text_and_ellipsis::{
     EllipsisLabelInput, EllipsisLabelOutput, EllipsisRecord, RenderedTextRun, TextBleedPolicy, accesskit_accessible_name,
     check_button_no_trailing_ellipsis, check_control_labels_no_trailing_colon, check_interactive_controls_never_truncate, check_rendered_text_bleed,
     check_toolbar_labels_never_truncate, collect_ellipsis_records, collect_tooltip_texts_from_accesskit, extract_rendered_text_runs,
-    render_tracked_label,
+    is_user_content_widget, render_tracked_label,
 };
 
 use egui::Rect;

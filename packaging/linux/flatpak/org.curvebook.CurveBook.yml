@@ -1,6 +1,7 @@
 # Flatpak from-source manifest for CurveBook (Flathub submission).
 #
 # Local build:
+#   cargo xtask licenses --html
 #   python3 packaging/linux/flatpak/generate-cargo-sources.py
 #   flatpak-builder --user --install-deps-from=flathub --force-clean \
 #     build-flatpak packaging/linux/flatpak/org.curvebook.CurveBook.yml
@@ -29,6 +30,9 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   - --device=dri
+  # Allow libwayland-cursor / xcursor to locate host cursor themes on Wayland
+  # compositors without wp_cursor_shape_manager_v1 (e.g., GNOME 46).
+  - --env=XCURSOR_PATH=/run/host/user-share/icons:/run/host/share/icons:/usr/share/icons
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
   env:
@@ -46,17 +50,22 @@ modules:
       - install -Dm755 target/release/curvebook-cli /app/bin/curvebook-cli
       - install -Dm644 LICENSE-MIT /app/share/licenses/org.curvebook.CurveBook/LICENSE-MIT
       - install -Dm644 LICENSE-APACHE /app/share/licenses/org.curvebook.CurveBook/LICENSE-APACHE
+      - test -s licenses/THIRD-PARTY-LICENSES.html
+      - install -Dm644 licenses/THIRD-PARTY-LICENSES.html /app/share/licenses/org.curvebook.CurveBook/THIRD-PARTY-LICENSES.html
+      - install -Dm644 licenses/THIRD-PARTY-LICENSES.html /app/share/doc/curvebook/THIRD-PARTY-LICENSES.html
       - install -Dm644 /run/build/curvebook/fonts-stage/fonts/LiberationSans/OFL.txt /app/share/licenses/org.curvebook.CurveBook/OFL-LiberationSans.txt
       - install -Dm644 /run/build/curvebook/fonts-stage/fonts/LiberationSans/OFL.txt /app/share/doc/curvebook/OFL-LiberationSans.txt
       - install -Dm644 NOTICE /app/share/doc/curvebook/NOTICE
       - install -Dm644 ATTRIBUTION.md /app/share/doc/curvebook/ATTRIBUTION.md
+      - install -Dm644 ASSETS.md /app/share/doc/curvebook/ASSETS.md
       - install -Dm644 packaging/linux/org.curvebook.CurveBook.desktop /app/share/applications/org.curvebook.CurveBook.desktop
       - install -Dm644 packaging/linux/org.curvebook.CurveBook.mime.xml /app/share/mime/packages/org.curvebook.CurveBook.xml
       - mkdir -p /app/share/icons && cp -R assets/app-icon/hicolor /app/share/icons/
       - >-
         version=$(awk '/^\[/{p=($0=="[workspace.package]");next} p&&$1=="version"{gsub(/[" ]/,"",$3);print $3;exit}' Cargo.toml);
+        build_date="${CURVEBOOK_BUILD_DATE:-$(if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%d; else date -u +%Y-%m-%d; fi)}";
         install -d /app/share/metainfo;
-        sed -e "s/@VERSION@/$version/g" -e "s/@DATE@/$(date -u +%Y-%m-%d)/g"
+        sed -e "s/@VERSION@/$version/g" -e "s/@DATE@/$build_date/g"
         packaging/linux/org.curvebook.CurveBook.metainfo.xml.in > /app/share/metainfo/org.curvebook.CurveBook.metainfo.xml
     sources:
       - type: dir

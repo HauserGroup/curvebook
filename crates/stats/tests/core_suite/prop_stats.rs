@@ -2,31 +2,25 @@
 //! and algebraic identities across `curvebook-stats`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::common::{assert_all_sheet_numbers_finite, cell_ci_finite, cell_num, col_sheet, run_kind, scalar, tab_by_id};
+use crate::prelude::*;
 use curvebook_doc::{
     AnalysisKind, Cell, ClusterDistance, CoxTieMethod, DataSheet, GlmDispersionMode, GlmFamily, GlmSpec, KMeansAlgorithm, MultipleVariablesTable,
-    RegressionCiMethod, SheetId, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, SurvivalPowerMethod, TableArchetype,
+    OneWayAnovaSpec, OneWayMethod, RegressionCiMethod, SheetId, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, SurvivalPowerMethod, TableArchetype,
 };
 use curvebook_math::sum::SummaryMoments;
-use curvebook_math::{ConfidenceLevel, DenseMatrix};
 use curvebook_stats::anova::ordinary_one_way_anova;
 use curvebook_stats::categorical::fisher_exact_2x2;
 use curvebook_stats::column::{normality_battery, one_sample_t_test, one_sample_wilcoxon, summarize_column};
-use curvebook_stats::glm_ext::multiple_linear_regression_weighted;
-use curvebook_stats::lognormal::{lognormal_one_way_ordinary, lognormal_welch_t_test, one_sample_ratio_t_test};
-use curvebook_stats::multiplicity::{
-    adjust_benjamini_hochberg, adjust_benjamini_yekutieli, adjust_bonferroni, adjust_hochberg, adjust_holm_bonferroni, adjust_holm_sidak,
-    adjust_hommel, adjust_sidak, adjust_two_stage_bky,
-};
+use curvebook_stats::glm_ext::{LinearRegressionOptions, multiple_linear_regression_weighted};
+use curvebook_stats::lognormal::{lognormal_welch_t_test, one_sample_ratio_t_test};
 use curvebook_stats::multivariate::{consensus_optimal_k, pca_analysis, pearson_correlation, spearman_correlation};
 use curvebook_stats::power::{PowerAnalysisRequest, solve_power};
 use curvebook_stats::regression::{multiple_linear_regression, multiple_logistic_regression, multiple_poisson_regression};
 use curvebook_stats::roc::{RocCiMethod, roc_curve_analysis};
 use curvebook_stats::survival::{CoxSubject, cox_ph_regression};
 use curvebook_stats::two_group::{mann_whitney_u, paired_t_test, unpaired_t_test};
-use curvebook_testkit::assert_approx_eq;
 use proptest::prelude::*;
-
-use crate::common::{assert_all_sheet_numbers_finite, cell_ci_finite, cell_num, run_kind, tab_by_id};
 
 fn non_constant_vec(min_len: usize, max_len: usize) -> impl Strategy<Value = Vec<f64>> {
     prop::collection::vec(-100.0_f64..100.0_f64, min_len..=max_len).prop_filter("non-constant finite sample", |v| {
@@ -99,48 +93,6 @@ proptest! {
         assert_approx_eq(mw_raw.u_a, mw_exp.u_a, 1e-12, 1e-12, "Mann-Whitney U_a monotone invariance");
         assert_approx_eq(mw_raw.p_value, mw_exp.p_value, 1e-12, 1e-12, "Mann-Whitney p monotone invariance");
         assert!((0.0..=1.0).contains(&mw_raw.p_value));
-    }
-
-    #[test]
-    fn prop_multiplicity_monotone_and_bounded(
-        raw_p in prop::collection::vec(0.0_f64..=1.0_f64, 1..=30),
-    ) {
-        let holm = adjust_holm_bonferroni(&raw_p);
-        let hochberg = adjust_hochberg(&raw_p);
-        let hommel = adjust_hommel(&raw_p);
-        let bonf = adjust_bonferroni(&raw_p);
-        for ((&hm, &hb), (&hl, &bf)) in hommel.iter().zip(&hochberg).zip(holm.iter().zip(&bonf)) {
-            prop_assert!(hm <= hb + 1e-12, "Hommel {hm} > Hochberg {hb}");
-            prop_assert!(hb <= hl + 1e-12, "Hochberg {hb} > Holm {hl}");
-            prop_assert!(hl <= bf + 1e-12, "Holm {hl} > Bonferroni {bf}");
-        }
-        let adjusted_sets = [
-            (bonf, true),
-            (adjust_sidak(&raw_p), true),
-            (holm, true),
-            (hochberg, true),
-            (hommel, true),
-            (adjust_holm_sidak(&raw_p), true),
-            (adjust_benjamini_hochberg(&raw_p), true),
-            (adjust_benjamini_yekutieli(&raw_p), true),
-            (adjust_two_stage_bky(&raw_p, 0.05), false),
-        ];
-        for (adj, enforce_ge_raw) in &adjusted_sets {
-            prop_assert_eq!(adj.len(), raw_p.len());
-            for (&r, &a) in raw_p.iter().zip(adj.iter()) {
-                prop_assert!((0.0..=1.0).contains(&a), "adjusted p out of [0,1]: {a}");
-                if *enforce_ge_raw {
-                    prop_assert!(a + 1e-15 >= r, "adjusted p {a} < raw p {r}");
-                }
-            }
-            for i in 0..raw_p.len() {
-                for j in 0..raw_p.len() {
-                    if raw_p[i] <= raw_p[j] {
-                        prop_assert!(adj[i] <= adj[j] + 1e-12, "monotonicity violated: p[i]={}<=p[j]={}, adj[i]={}>adj[j]={}", raw_p[i], raw_p[j], adj[i], adj[j]);
-                    }
-                }
-            }
-        }
     }
 
     #[test]
@@ -236,7 +188,8 @@ proptest! {
         bad[0] = nonpos;
         prop_assert!(one_sample_ratio_t_test(&bad, 1.0, true, ConfidenceLevel::DEFAULT_95).is_err());
         prop_assert!(lognormal_welch_t_test(&bad, &g2, true, ConfidenceLevel::DEFAULT_95).is_err());
-        prop_assert!(lognormal_one_way_ordinary(&[("G1", &bad), ("G2", &g2)], ConfidenceLevel::DEFAULT_95).is_err());
+        let bad_sheet = col_sheet("ln-bad", &[("G1", &bad), ("G2", &g2)]);
+        prop_assert!(run_kind(&bad_sheet, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::LognormalOrdinary))).is_err());
         let bat = normality_battery(&bad, 0.05).unwrap();
         prop_assert!(bat.n_impossible_nonpositive >= 1);
         prop_assert!(bat.lognormal_shapiro_wilk.is_none());
@@ -248,7 +201,7 @@ proptest! {
         prop_assert!(one_sample_ratio_t_test(&[1.0, f64::NAN, 3.0], 1.0, true, ConfidenceLevel::DEFAULT_95).is_err());
         prop_assert!(one_sample_ratio_t_test(&[1.0, f64::INFINITY, 3.0], 1.0, true, ConfidenceLevel::DEFAULT_95).is_err());
 
-        // Row permutation invariance for lognormal one-way ANOVA and lognormal Welch t-test.
+        // Row permutation invariance for lognormal one-way ANOVA (via production run_analysis) and lognormal Welch t-test.
         let mut g1_rev = g1.clone();
         g1_rev.reverse();
         let mut g2_rev = g2.clone();
@@ -262,12 +215,12 @@ proptest! {
             assert_approx_eq(w1.t_statistic, w2.t_statistic, 1e-11, 1e-11, "ln Welch permutation t");
             assert_approx_eq(w1.geometric_mean_ratio.unwrap(), w2.geometric_mean_ratio.unwrap(), 1e-11, 1e-11, "ln Welch permutation GMR");
         }
-        if let (Ok(a1), Ok(a2)) = (
-            lognormal_one_way_ordinary(&[("A", &g1), ("B", &g2), ("C", &g3)], ConfidenceLevel::DEFAULT_95),
-            lognormal_one_way_ordinary(&[("A", &g1_rev), ("B", &g2_rev), ("C", &g3_rev)], ConfidenceLevel::DEFAULT_95),
-        ) {
-            assert_approx_eq(a1.log_anova.f_statistic, a2.log_anova.f_statistic, 1e-10, 1e-10, "ln ANOVA permutation F");
-            assert_approx_eq(a1.log_anova.p_value, a2.log_anova.p_value, 1e-10, 1e-10, "ln ANOVA permutation p");
+        let sh_a1 = col_sheet("ln-perm-1", &[("A", &g1), ("B", &g2), ("C", &g3)]);
+        let sh_a2 = col_sheet("ln-perm-2", &[("A", &g1_rev), ("B", &g2_rev), ("C", &g3_rev)]);
+        let ln_kind = AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::LognormalOrdinary));
+        if let (Ok(a1), Ok(a2)) = (run_kind(&sh_a1, ln_kind.clone()), run_kind(&sh_a2, ln_kind)) {
+            assert_approx_eq(scalar(&a1, "F"), scalar(&a2, "F"), 1e-10, 1e-10, "ln ANOVA permutation F");
+            assert_approx_eq(scalar(&a1, "P value"), scalar(&a2, "P value"), 1e-10, 1e-10, "ln ANOVA permutation p");
         }
     }
 
@@ -336,8 +289,14 @@ proptest! {
         let empty_x = DenseMatrix::from_row_major(0, 2, vec![]).unwrap();
         let one_x = DenseMatrix::from_row_major(1, 2, vec![1.0, 2.0]).unwrap();
         let names = vec![String::from("Intercept"), String::from("x1")];
-        prop_assert!(multiple_linear_regression_weighted(&empty_x, &[], None, &names, true, false, GlmDispersionMode::Canonical, ConfidenceLevel::DEFAULT_95).is_err());
-        prop_assert!(multiple_linear_regression_weighted(&one_x, &[1.0], None, &names, true, false, GlmDispersionMode::Canonical, ConfidenceLevel::DEFAULT_95).is_err());
+        let lin_opts = LinearRegressionOptions {
+            has_intercept: true,
+            compute_vif: false,
+            dispersion_mode: GlmDispersionMode::Canonical,
+            confidence: ConfidenceLevel::DEFAULT_95,
+        };
+        prop_assert!(multiple_linear_regression_weighted(&empty_x, &[], None, &names, lin_opts).is_err());
+        prop_assert!(multiple_linear_regression_weighted(&one_x, &[1.0], None, &names, lin_opts).is_err());
         prop_assert!(multiple_logistic_regression(&one_x, &[1.0], &names, false, ConfidenceLevel::DEFAULT_95).is_err());
         prop_assert!(multiple_poisson_regression(&one_x, &[2.0], &names, false, ConfidenceLevel::DEFAULT_95).is_err());
         prop_assert!(cox_ph_regression(&[], &[String::from("x1")], CoxTieMethod::Efron, ConfidenceLevel::DEFAULT_95).is_err());
@@ -347,8 +306,8 @@ proptest! {
         // Non-finite inputs (NaN / Inf) must return Err cleanly across all models.
         let nan_x = DenseMatrix::from_row_major(4, 2, vec![1.0, 1.0, 1.0, f64::NAN, 1.0, 3.0, 1.0, 4.0]).unwrap();
         let inf_y = vec![1.0, f64::INFINITY, 2.0, 3.0];
-        prop_assert!(multiple_linear_regression_weighted(&nan_x, &[1.0, 2.0, 3.0, 4.0], None, &names, true, false, GlmDispersionMode::Canonical, ConfidenceLevel::DEFAULT_95).is_err());
-        prop_assert!(multiple_linear_regression_weighted(&DenseMatrix::from_row_major(4, 2, vec![1.0, 1.0, 1.0, 2.0, 1.0, 3.0, 1.0, 4.0]).unwrap(), &inf_y, None, &names, true, false, GlmDispersionMode::Canonical, ConfidenceLevel::DEFAULT_95).is_err());
+        prop_assert!(multiple_linear_regression_weighted(&nan_x, &[1.0, 2.0, 3.0, 4.0], None, &names, lin_opts).is_err());
+        prop_assert!(multiple_linear_regression_weighted(&DenseMatrix::from_row_major(4, 2, vec![1.0, 1.0, 1.0, 2.0, 1.0, 3.0, 1.0, 4.0]).unwrap(), &inf_y, None, &names, lin_opts).is_err());
         prop_assert!(multiple_logistic_regression(&nan_x, &[0.0, 1.0, 0.0, 1.0], &names, false, ConfidenceLevel::DEFAULT_95).is_err());
         prop_assert!(multiple_poisson_regression(&nan_x, &[1.0, 2.0, 3.0, 4.0], &names, false, ConfidenceLevel::DEFAULT_95).is_err());
         let nan_cox = vec![
@@ -384,17 +343,7 @@ proptest! {
         }
         let col_x = DenseMatrix::from_row_major(n, 3, col_flat).unwrap();
         let col_names = vec![String::from("Intercept"), String::from("x1"), String::from("x2")];
-        let lin_col = multiple_linear_regression_weighted(
-            &col_x,
-            &y_lin,
-            None,
-            &col_names,
-            true,
-            false,
-            GlmDispersionMode::Canonical,
-            ConfidenceLevel::DEFAULT_95,
-        )
-        .unwrap();
+        let lin_col = multiple_linear_regression_weighted(&col_x, &y_lin, None, &col_names, lin_opts).unwrap();
         prop_assert!(lin_col.core.aliased_columns.iter().any(|&a| a), "collinear predictor must be aliased");
         prop_assert!(lin_col.core.rss.is_finite());
         prop_assert!(multiple_logistic_regression(&col_x, &y_bin, &col_names, false, ConfidenceLevel::DEFAULT_95).is_err());

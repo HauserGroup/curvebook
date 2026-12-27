@@ -8,8 +8,8 @@
 
 use curvebook_doc::{
     ConnectingLineStyle, DiagnosticPlotKind, ErrorBarMetric, ErrorBarSpec, GraphKind, GraphSpec, GraphicalDataObject, GroupedArrangement,
-    HistogramDisplayStyle, LineConnectionKind, PartsOfWholeLayout, ReplicateLineMode, ReplicateOverlayStyle, SummaryMeasure, SurvivalDisplayMetric,
-    TableKind, WhiskerMethod,
+    HistogramDisplayStyle, LineConnectionKind, PartsOfWholeLayout, ReplicateLineMode, ReplicateOverlayStyle, SmallNErrorBars, SummaryMeasure,
+    SurvivalDisplayMetric, TableKind, WhiskerMethod,
 };
 use curvebook_palette::{LineDashStyle, MarkerStyle, Rgba8};
 use serde_json::{Map, Value, json};
@@ -32,8 +32,10 @@ pub enum GraphPresetGdo {
     BeforeAfterLines,
     /// Tukey 1.5*IQR box-and-whisker distribution plot.
     BoxAndWhisker,
-    /// Clipped kernel-density violin (full or half-violin raincloud with points).
+    /// Clipped kernel-density violin (full or half-violin with points).
     Violin { half_with_points: bool },
+    /// Raincloud plot composing half-violin, compact quartile box/median, and raw points (`F4.1`).
+    Raincloud,
     /// Aligned/beeswarm dot plot with summary crossbar.
     AlignedDotPlot,
     /// Kaplan-Meier survival step curve.
@@ -45,7 +47,7 @@ pub enum GraphPresetGdo {
 /// Default Y error-bar behavior when applying a [`GraphPreset`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GraphPresetErrorBars {
-    /// Attach Y error bars (default [`ErrorBarMetric::Sd`], overridable or explicitly `"none"`).
+    /// Attach Y error bars (default [`ErrorBarMetric::ConfidenceInterval95`], overridable or explicitly `"none"`).
     Supported,
     /// Clear Y error bars (stacked bars, distributions, histograms, survival, parts, diagnostics).
     None,
@@ -99,7 +101,7 @@ pub struct GraphPresetOptions {
     /// Explicit summary center measure override (bar / aligned-dot presets only).
     pub summary_measure: Option<SummaryMeasure>,
     /// Explicit Y error-bar override:
-    /// - `None`: use preset default (`Some(Sd)` when supported, `None` otherwise)
+    /// - `None`: use preset default (`Some(ConfidenceInterval95)` when supported, `None` otherwise)
     /// - `Some(None)`: explicitly clear error bars (`"none"`)
     /// - `Some(Some(metric))`: attach error bars with `metric` (rejected when unsupported)
     pub error_bar_metric: Option<Option<ErrorBarMetric>>,
@@ -268,7 +270,7 @@ pub mod presets {
         promotes_contingency: false,
         grouped_arrangement: None,
         histogram: None,
-        gdo: GraphPresetGdo::Violin { half_with_points: true },
+        gdo: GraphPresetGdo::Raincloud,
         error_bars: GraphPresetErrorBars::None,
         supports_summary_measure: false,
         supports_survival_options: false,
@@ -283,7 +285,7 @@ pub mod presets {
         grouped_arrangement: None,
         histogram: None,
         gdo: GraphPresetGdo::AlignedDotPlot,
-        error_bars: GraphPresetErrorBars::None,
+        error_bars: GraphPresetErrorBars::Supported,
         supports_summary_measure: true,
         supports_survival_options: false,
     };
@@ -341,6 +343,20 @@ pub mod presets {
         gdo: GraphPresetGdo::HistogramBar,
         error_bars: GraphPresetErrorBars::None,
         supports_summary_measure: false,
+        supports_survival_options: false,
+    };
+
+    pub const GROUPED_ALIGNED_DOT: GraphPreset = GraphPreset {
+        id: "grouped.aligned_dot",
+        aliases: &[],
+        graph_kind: GraphKind::Grouped,
+        compatible_tables: &[TableKind::Grouped],
+        promotes_contingency: false,
+        grouped_arrangement: Some(GroupedArrangement::Interleaved),
+        histogram: None,
+        gdo: GraphPresetGdo::AlignedDotPlot,
+        error_bars: GraphPresetErrorBars::Supported,
+        supports_summary_measure: true,
         supports_survival_options: false,
     };
 
@@ -518,6 +534,7 @@ pub const GRAPH_PRESETS: &[GraphPreset] = &[
     presets::HIST_CURVE,
     presets::HIST_STEP,
     presets::HIST_CUMULATIVE,
+    presets::GROUPED_ALIGNED_DOT,
     presets::GROUPED_INTERLEAVED,
     presets::GROUPED_STACKED,
     presets::GROUPED_SUPERIMPOSED,
@@ -624,6 +641,14 @@ impl GraphPreset {
                 show_median_and_quartiles: true,
                 half_violin_with_points: half_with_points,
             },
+            GraphPresetGdo::Raincloud => GraphicalDataObject::Raincloud {
+                fill_color: color.with_alpha(190),
+                stroke_color: Rgba8::BLACK,
+                whiskers: WhiskerMethod::Tukey1_5Iqr,
+                clip_to_observed_range: true,
+                point_style: ReplicateOverlayStyle::DeterministicBeeswarm,
+                marker: Some(MarkerStyle { size_pt: 3.2, stroke_width_pt: 0.0, ..marker }),
+            },
             GraphPresetGdo::AlignedDotPlot => GraphicalDataObject::AlignedDotPlot { summary, marker, show_crossbar: true },
             GraphPresetGdo::KaplanMeierStep => {
                 let error_display = options.survival_error_display.flatten();
@@ -657,12 +682,16 @@ pub fn find_graph_preset(option_id: &str) -> Option<&'static GraphPreset> {
 
 /// Return the canonical default [`GraphPreset`] for any [`GraphKind`] (used when `graph.create`,
 /// `graph.initialize`, or `graph.setKind` is invoked with `kind` and no explicit `option_id`).
+///
+/// Agrees with [`GraphSpec::default_for_data_sheet`] for the table each kind belongs to; use
+/// [`default_preset_for_source`] when the table and the arrangement are known.
 #[must_use]
 pub const fn default_preset_for_kind(kind: GraphKind) -> &'static GraphPreset {
     match kind {
         GraphKind::Xy => &presets::XY_SCATTER_LINE,
-        GraphKind::Column => &presets::COL_BAR_REPLICATES,
-        GraphKind::Grouped | GraphKind::Contingency => &presets::GROUPED_INTERLEAVED,
+        GraphKind::Column => &presets::COL_ALIGNED_DOT,
+        GraphKind::Grouped => &presets::GROUPED_ALIGNED_DOT,
+        GraphKind::Contingency => &presets::GROUPED_INTERLEAVED,
         GraphKind::PartsOfWhole => &presets::PARTS_DONUT,
         GraphKind::Survival => &presets::SURVIVAL_KM,
         GraphKind::MultipleVariables => &presets::MV_BUBBLE,
@@ -688,6 +717,28 @@ pub const fn default_preset_for_kind(kind: GraphKind) -> &'static GraphPreset {
     }
 }
 
+/// Default [`GraphPreset`] for `kind` on the table `source`: paired columns are joined by lines unless a
+/// summary or an error bar is asked for, and a stacked arrangement needs bars.
+#[must_use]
+pub fn default_preset_for_source(
+    kind: GraphKind,
+    source: Option<&curvebook_doc::DataSheet>,
+    options: &GraphPresetOptions,
+    arrangement: Option<GroupedArrangement>,
+) -> &'static GraphPreset {
+    let paired = matches!(
+        source.map(|s| &s.archetype),
+        Some(curvebook_doc::TableArchetype::Column(t)) if t.design_hint == curvebook_doc::ColumnDesignHint::PairedRepeatedMeasures
+    );
+    match kind {
+        GraphKind::Column if paired && options.summary_measure.is_none() && !matches!(options.error_bar_metric, Some(Some(_))) => {
+            &presets::COL_BEFORE_AFTER
+        }
+        GraphKind::Grouped if options.grouped_arrangement.or(arrangement) == Some(GroupedArrangement::Stacked) => &presets::GROUPED_STACKED,
+        _ => default_preset_for_kind(kind),
+    }
+}
+
 /// Validate that all explicitly provided [`GraphPresetOptions`] are compatible with `preset` and
 /// `resolved_kind` before mutating a [`GraphSpec`] (`R16.20`).
 ///
@@ -695,12 +746,25 @@ pub const fn default_preset_for_kind(kind: GraphKind) -> &'static GraphPreset {
 /// Returns [`EngineError`] with [`curvebook_doc::ErrorCode::BadInput`] and a JSON pointer to the
 /// incompatible option field when an option does not apply to `preset`/`resolved_kind`.
 pub fn validate_graph_preset_options(preset: &GraphPreset, resolved_kind: GraphKind, options: &GraphPresetOptions) -> Result<(), EngineError> {
+    validate_graph_preset_options_with_current_arrangement(preset, resolved_kind, options, None)
+}
+
+pub(crate) fn validate_graph_preset_options_with_current_arrangement(
+    preset: &GraphPreset,
+    resolved_kind: GraphKind,
+    options: &GraphPresetOptions,
+    current_arrangement_fallback: Option<GroupedArrangement>,
+) -> Result<(), EngineError> {
     if options.grouped_arrangement.is_some() && !matches!(resolved_kind, GraphKind::Grouped | GraphKind::Contingency) {
         return Err(bad_input_ptr(
             "/grouped_arrangement",
             format!("`grouped_arrangement` is only supported for grouped or contingency graphs (preset `{}` resolved to `{resolved_kind:?}`)", preset.id),
         )
-        .with_remediation("Remove `grouped_arrangement` or switch to a grouped/contingency preset (`grouped.interleaved`, `grouped.stacked`, `grouped.superimposed`)."));
+        .with_remediation("Remove `grouped_arrangement` or switch to a grouped/contingency preset (`grouped.aligned_dot`, `grouped.interleaved`, `grouped.stacked`, `grouped.superimposed`)."));
+    }
+    if options.grouped_arrangement == Some(GroupedArrangement::Stacked) && preset.gdo == GraphPresetGdo::AlignedDotPlot {
+        return Err(bad_input_ptr("/grouped_arrangement", format!("graph preset `{}` draws points, which cannot be stacked", preset.id))
+            .with_remediation("Use `option_id: \"grouped.stacked\"` for stacked bars, or choose another `grouped_arrangement`."));
     }
     if options.histogram_display_style.is_some() && resolved_kind != GraphKind::Histogram {
         return Err(bad_input_ptr(
@@ -723,9 +787,9 @@ pub fn validate_graph_preset_options(preset: &GraphPreset, resolved_kind: GraphK
             "/summary_measure",
             format!("`summary_measure` is not supported for graph preset `{}` (`{resolved_kind:?}`)", preset.id),
         )
-        .with_remediation("Remove `summary_measure` or select a summary bar/dot preset (`col.bar_replicates`, `col.aligned_dot`, `grouped.interleaved`, `grouped.stacked`, `grouped.superimposed`)."));
+        .with_remediation("Remove `summary_measure` or select a summary bar/dot preset (`col.bar_replicates`, `col.aligned_dot`, `grouped.aligned_dot`, `grouped.interleaved`, `grouped.stacked`, `grouped.superimposed`)."));
     }
-    let effective_arrangement = options.grouped_arrangement.or(preset.grouped_arrangement);
+    let effective_arrangement = options.grouped_arrangement.or(current_arrangement_fallback).or(preset.grouped_arrangement);
     if matches!(options.error_bar_metric, Some(Some(_))) && !preset.supports_error_bars_for(resolved_kind, effective_arrangement) {
         return Err(bad_input_ptr(
             "/error_bar_metric",
@@ -831,6 +895,10 @@ fn apply_graph_preset_inner(
         if let Some(cum) = cum {
             spec.histogram.cumulative = cum;
             spec.histogram.output_mode = spec.histogram.output_mode.with_cumulative(cum);
+            let cur_y = spec.y_axis.title.trim();
+            if cur_y.is_empty() || cur_y == "Y" || super::graph::is_default_frequency_y_title(cur_y) {
+                spec.y_axis.title = spec.histogram.output_mode.label().to_owned();
+            }
         }
     }
 
@@ -843,7 +911,7 @@ fn apply_graph_preset_inner(
     let supports_eb = preset.supports_error_bars_for(resolved_kind, arr_for_eb);
     let resolved_y_error_bars = match options.error_bar_metric {
         Some(None) => None,
-        Some(Some(metric)) if supports_eb => Some(ErrorBarSpec { metric, ..ErrorBarSpec::default() }),
+        Some(Some(metric)) if supports_eb => Some(ErrorBarSpec { metric, small_n: SmallNErrorBars::Show, ..ErrorBarSpec::default() }),
         Some(Some(_)) => None,
         None if supports_eb => Some(ErrorBarSpec::default()),
         None => None,
@@ -853,6 +921,8 @@ fn apply_graph_preset_inner(
         let color = spec.palette.color_at(idx);
         series.gdo = preset.build_gdo(color, options);
         series.y_error_bars = resolved_y_error_bars;
+        series.palette_slot = Some(idx);
+        series.style_overrides = curvebook_doc::SeriesStyleOverrideFlags::default();
     }
 }
 

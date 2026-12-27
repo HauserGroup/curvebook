@@ -32,7 +32,8 @@ fn read_cached_or_zip_json<'a>(
         return Some(std::borrow::Cow::Borrowed(val));
     }
     let bytes = zip_index.read_entry(path).ok()??;
-    serde_json::from_slice::<Value>(&bytes).ok().map(std::borrow::Cow::Owned)
+    let clean = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+    serde_json::from_slice::<Value>(clean).ok().map(std::borrow::Cow::Owned)
 }
 
 fn load_archive_table_for_check(
@@ -86,10 +87,10 @@ fn load_archive_table_for_check(
         let Ok(Some(csv_bytes)) = zip_index.read_entry(&csv_path) else {
             return LoadedArchiveTable::SkippedWithWarning;
         };
-        let Ok(text) = String::from_utf8(csv_bytes) else {
+        let Ok(raw_text) = String::from_utf8(csv_bytes) else {
             return LoadedArchiveTable::SkippedWithWarning;
         };
-        text
+        if let Some(stripped) = raw_text.strip_prefix('\u{FEFF}') { stripped.to_owned() } else { raw_text }
     };
     LoadedArchiveTable::Ready(Box::new(LoadedArchiveTableData { sheet_meta, x_set, y_sets, csv_text }))
 }

@@ -644,3 +644,219 @@ fn open_regular_file_readonly_rejects_unix_fifo_without_blocking() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn confined_dir_readonly_checks_report_absent_writable_and_readonly_entries() {
+    use std::path::Path;
+
+    use curvebook_platform::confined_fs::ConfinedDir;
+
+    let root = fresh_test_dir("confined_readonly_checks").expect("fresh_test_dir");
+    let confined = ConfinedDir::open_ambient(&root).expect("open confined dir");
+
+    let rw_path = root.join("rw.txt");
+    let ro_path = root.join("ro.txt");
+    fs::write(&rw_path, b"rw").expect("write rw");
+    fs::write(&ro_path, b"ro").expect("write ro");
+
+    let mut perms = fs::metadata(&ro_path).expect("meta ro").permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&ro_path, perms).expect("set readonly");
+
+    assert_eq!(confined.is_readonly_if_exists(Path::new("missing.txt")).expect("missing"), None);
+    assert_eq!(confined.is_readonly_if_exists(Path::new("rw.txt")).expect("rw"), Some(false));
+    assert_eq!(confined.is_readonly_if_exists(Path::new("ro.txt")).expect("ro"), Some(true));
+
+    let rw_meta = confined.symlink_metadata_if_exists(Path::new("rw.txt")).expect("rw meta").expect("rw exists");
+    let ro_meta = confined.symlink_metadata_if_exists(Path::new("ro.txt")).expect("ro meta").expect("ro exists");
+    assert!(!rw_meta.permissions.readonly(), "writable file must not report readonly");
+    assert!(ro_meta.permissions.readonly(), "read-only file must report readonly");
+
+    let escape = confined.is_readonly_if_exists(Path::new("../escape.txt")).expect_err("escape must fail");
+    assert!(matches!(escape, PlatformError::PathEscape { .. }), "expected PathEscape, got {escape:?}");
+
+    let escape_link = root.join("escape_link");
+    if create_file_symlink(Path::new("../outside_secret.txt"), &escape_link).expect("create escape symlink") {
+        let link_err = confined.is_readonly_if_exists(Path::new("escape_link")).expect_err("escaping symlink must fail");
+        assert!(matches!(link_err, PlatformError::PathEscape { .. }), "expected PathEscape, got {link_err:?}");
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = fs::set_permissions(&ro_path, fs::Permissions::from_mode(0o644));
+    }
+    #[cfg(not(unix))]
+    {
+        let mut restore = fs::metadata(&ro_path).expect("meta restore").permissions();
+        restore.set_readonly(false);
+        let _ = fs::set_permissions(&ro_path, restore);
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn confined_dir_verify_contained_rejects_escapes_and_dangling_symlinks() {
+    use std::path::Path;
+
+    use curvebook_platform::confined_fs::ConfinedDir;
+
+    let root = fresh_test_dir("confined_verify_contained").expect("fresh_test_dir");
+    let workdir = root.join("workdir");
+    let outside = root.join("outside");
+    fs::create_dir_all(&workdir).expect("mkdir workdir");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+
+    let inside_file = workdir.join("inside.txt");
+    let outside_file = outside.join("secret.txt");
+    fs::write(&inside_file, b"ok").expect("write inside");
+    fs::write(&outside_file, b"secret").expect("write outside");
+
+    let confined = ConfinedDir::open_ambient(&workdir).expect("open confined dir");
+    confined.verify_contained(Path::new("inside.txt")).expect("inside file is contained");
+
+    let traversal = confined.verify_contained(Path::new("../outside/secret.txt")).expect_err("parent traversal must fail");
+    assert!(matches!(traversal, PlatformError::PathEscape { .. }), "expected PathEscape, got {traversal:?}");
+
+    let empty = confined.verify_contained(Path::new("")).expect_err("empty path must fail");
+    assert!(matches!(empty, PlatformError::InvalidPath { .. }), "expected InvalidPath, got {empty:?}");
+
+    let ok_link = workdir.join("ok_link");
+    if create_file_symlink(Path::new("inside.txt"), &ok_link).expect("create ok symlink") {
+        confined.verify_contained(Path::new("ok_link")).expect("relative in-tree symlink is contained");
+    }
+
+    let escape_link = workdir.join("escape_link");
+    if create_file_symlink(&outside_file, &escape_link).expect("create escape symlink") {
+        let err = confined.verify_contained(Path::new("escape_link")).expect_err("escaping symlink must fail");
+        assert!(matches!(err, PlatformError::PathEscape { .. }), "expected PathEscape, got {err:?}");
+    }
+
+    let dangling_link = workdir.join("dangling_link");
+    if create_file_symlink(&outside.join("missing.txt"), &dangling_link).expect("create dangling symlink") {
+        let err = confined.verify_contained(Path::new("dangling_link")).expect_err("dangling symlink must fail");
+        assert!(matches!(err, PlatformError::PathEscape { .. }), "expected PathEscape, got {err:?}");
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn confined_dir_resolve_anchored_write_parent_isolates_symlink_dir_and_readonly_guards() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    use std::path::Path;
+
+    use curvebook_platform::{AtomicWriteGuard, ConfinedDir};
+
+    let root = fresh_test_dir("confined_write_parent").expect("fresh_test_dir");
+    let workdir = root.join("workdir");
+    let outside = root.join("outside");
+    let nested = workdir.join("nested");
+    let existing_dir = workdir.join("existing_dir");
+    fs::create_dir_all(&nested).expect("mkdir nested");
+    fs::create_dir_all(&existing_dir).expect("mkdir existing_dir");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+
+    let top_file = workdir.join("top.txt");
+    let nested_file = nested.join("target.txt");
+    let nested_ro = nested.join("readonly.txt");
+    let outside_file = outside.join("secret.txt");
+    fs::write(&top_file, b"top-v1").expect("write top");
+    fs::write(&nested_file, b"nested-v1").expect("write nested");
+    fs::write(&nested_ro, b"ro-v1").expect("write ro");
+    fs::set_permissions(&nested_ro, fs::Permissions::from_mode(0o444)).expect("chmod ro");
+    fs::write(&outside_file, b"outside").expect("write outside");
+
+    let link_top = workdir.join("link_top.txt");
+    let link_nested = workdir.join("link_nested.txt");
+    let link_dir = workdir.join("link_dir");
+    let link_ro = workdir.join("link_ro.txt");
+    let link_escape = workdir.join("link_escape.txt");
+    let link_dangling = workdir.join("link_dangling.txt");
+    symlink("top.txt", &link_top).expect("symlink top");
+    symlink("nested/target.txt", &link_nested).expect("symlink nested");
+    symlink("existing_dir", &link_dir).expect("symlink dir");
+    symlink("nested/readonly.txt", &link_ro).expect("symlink ro");
+    symlink(&outside_file, &link_escape).expect("symlink escape");
+    symlink("nested/does-not-exist.txt", &link_dangling).expect("symlink dangling");
+
+    let confined = ConfinedDir::open_ambient(&workdir).expect("open confined dir");
+    let strict_guard = AtomicWriteGuard { refuse_readonly: true, ..AtomicWriteGuard::default() };
+    let force_guard = AtomicWriteGuard { refuse_readonly: false, ..AtomicWriteGuard::default() };
+
+    // 1. Direct non-symlink directory target is rejected before symlink canonicalization.
+    let dir_err = confined.write_atomic_guarded(Path::new("existing_dir"), b"nope", &strict_guard).expect_err("dir must fail");
+    assert!(
+        matches!(dir_err, PlatformError::InvalidPath { ref reason } if reason.contains("exists and is not a regular file")),
+        "expected direct non-regular error, got {dir_err:?}"
+    );
+
+    // 2. Symlink to top-level writable regular file writes through to `top.txt` and preserves symlink.
+    confined.write_atomic_guarded(Path::new("link_top.txt"), b"top-v2", &strict_guard).expect("write via top symlink");
+    assert!(fs::symlink_metadata(&link_top).expect("lstat link_top").file_type().is_symlink());
+    assert_eq!(fs::read(&top_file).expect("read top"), b"top-v2");
+
+    // 3. Symlink to nested writable regular file opens `nested` parent and writes `nested/target.txt` (not root `target.txt`).
+    confined.write_atomic_guarded(Path::new("link_nested.txt"), b"nested-v2", &strict_guard).expect("write via nested symlink");
+    assert!(fs::symlink_metadata(&link_nested).expect("lstat link_nested").file_type().is_symlink());
+    assert_eq!(fs::read(&nested_file).expect("read nested"), b"nested-v2");
+    assert!(!workdir.join("target.txt").exists(), "symlink write must target nested/target.txt, not root");
+
+    // 4. Symlink resolving to an in-tree directory is rejected with the symlink-resolved non-regular error.
+    let link_dir_err = confined.write_atomic_guarded(Path::new("link_dir"), b"nope", &strict_guard).expect_err("symlink to dir must fail");
+    assert!(
+        matches!(link_dir_err, PlatformError::InvalidPath { ref reason } if reason.contains("resolves to a non-regular file")),
+        "expected symlink non-regular error, got {link_dir_err:?}"
+    );
+
+    // 5. Symlink resolving to a read-only target: refused when refuse_readonly=true, allowed when refuse_readonly=false.
+    let ro_err = confined.write_atomic_guarded(Path::new("link_ro.txt"), b"ro-v2", &strict_guard).expect_err("readonly symlink must fail");
+    assert!(matches!(ro_err, PlatformError::ReadOnlyTarget { .. }), "expected ReadOnlyTarget, got {ro_err:?}");
+    assert_eq!(fs::read(&nested_ro).expect("read ro"), b"ro-v1");
+
+    confined.write_atomic_guarded(Path::new("link_ro.txt"), b"ro-v2", &force_guard).expect("force write through readonly symlink");
+    assert_eq!(fs::read(&nested_ro).expect("read ro after force"), b"ro-v2");
+
+    // 6. Symlink escaping confined root or dangling is rejected with PathEscape.
+    let esc_err = confined.write_atomic_guarded(Path::new("link_escape.txt"), b"nope", &strict_guard).expect_err("escape symlink must fail");
+    assert!(matches!(esc_err, PlatformError::PathEscape { .. }), "expected PathEscape, got {esc_err:?}");
+    assert_eq!(fs::read(&outside_file).expect("read outside"), b"outside");
+
+    let dang_err = confined.write_atomic_guarded(Path::new("link_dangling.txt"), b"nope", &strict_guard).expect_err("dangling symlink must fail");
+    assert!(matches!(dang_err, PlatformError::PathEscape { .. }), "expected PathEscape, got {dang_err:?}");
+
+    let _ = fs::set_permissions(&nested_ro, fs::Permissions::from_mode(0o644));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn confined_dir_write_atomic_preserves_restrictive_and_custom_permissions() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
+
+    use curvebook_platform::{AtomicWriteGuard, ConfinedDir};
+
+    let root = fresh_test_dir("confined_perms_preserve").expect("fresh_test_dir");
+    let confined = ConfinedDir::open_ambient(&root).expect("open confined dir");
+    let guard = AtomicWriteGuard::default();
+
+    // Create with restrictive 0o600 mode (matching staging mode -> exercises no-op chmod skip).
+    let secret = root.join("secret.curvebook");
+    fs::write(&secret, b"v1").expect("write secret");
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
+    confined.write_atomic_guarded(Path::new("secret.curvebook"), b"v2", &guard).expect("atomic overwrite 0600");
+    assert_eq!(fs::read(&secret).expect("read secret"), b"v2");
+    assert_eq!(fs::metadata(&secret).expect("meta secret").permissions().mode() & 0o777, 0o600);
+
+    // Create with 0o640 mode (differs from 0o600 staging mode -> exercises chmod update).
+    let group_file = root.join("group.curvebook");
+    fs::write(&group_file, b"g1").expect("write group");
+    fs::set_permissions(&group_file, fs::Permissions::from_mode(0o640)).expect("chmod 0640");
+    confined.write_atomic_guarded(Path::new("group.curvebook"), b"g2", &guard).expect("atomic overwrite 0640");
+    assert_eq!(fs::read(&group_file).expect("read group"), b"g2");
+    assert_eq!(fs::metadata(&group_file).expect("meta group").permissions().mode() & 0o777, 0o640);
+
+    let _ = fs::remove_dir_all(&root);
+}

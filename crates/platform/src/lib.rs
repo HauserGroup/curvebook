@@ -3,6 +3,7 @@
 //!
 //! Layer L0 crate: depends only on `std`, `getrandom`, and `serde_json`.
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 #![deny(clippy::indexing_slicing)]
 
 pub mod a11y;
@@ -16,6 +17,7 @@ pub mod fs;
 pub mod path_guard;
 pub mod private_fs;
 pub mod process;
+pub mod random;
 pub mod sha256;
 pub mod sync;
 
@@ -26,11 +28,15 @@ pub use base64::Base64Error;
 #[cfg(feature = "confined-fs")]
 pub use confined_fs::{ConfinedDir, ConfinedEntryMeta, ConfinedPermissions, StagedConfinedSibling};
 #[cfg(feature = "control-auth")]
-pub use control_auth::{CONTROL_AUTH_TOKEN_BYTES, ControlAuth, ControlAuthError, MAX_CONTROL_TOKEN_BYTES};
+pub use control_auth::{
+    CONTROL_AUTH_CLIENT_DOMAIN, CONTROL_AUTH_NONCE_BYTES, CONTROL_AUTH_SERVER_DOMAIN, CONTROL_AUTH_TOKEN_BYTES, ControlAuth, ControlAuthError,
+    MAX_CONTROL_TOKEN_BYTES, MIN_CONTROL_TOKEN_BYTES, PendingControlChallenge, decode_hex_32, encode_hex_32, hmac_sha256,
+};
 pub use fs::{
-    AtomicWriteGuard, DEFAULT_STALE_TEMP_MAX_AGE, FileFingerprint, FileIdentity, PathWriteLockGuard, acquire_path_write_lock,
+    AtomicWriteGuard, AtomicWriteOutcome, DEFAULT_STALE_TEMP_MAX_AGE, FileFingerprint, FileIdentity, PathWriteLockGuard, acquire_path_write_lock,
     open_regular_file_readonly, paths_refer_to_same_file, read_regular_file_bytes, read_regular_file_bytes_if_exists, read_regular_file_utf8,
-    sweep_stale_temp_files, sync_dir, write_atomic, write_atomic_guarded, write_atomic_guarded_with_hook, write_atomic_with_hook,
+    sweep_stale_temp_files, sync_dir, write_atomic, write_atomic_guarded, write_atomic_guarded_outcome, write_atomic_guarded_with_hook,
+    write_atomic_guarded_with_hook_outcome, write_atomic_with_hook,
 };
 #[cfg(feature = "confined-fs")]
 pub use path_guard::PATH_PARAM_KEYS;
@@ -45,6 +51,7 @@ pub use private_fs::{
 };
 pub use process::{DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_WALL_TIMEOUT, ProcessCommand, ProcessOutput};
 pub use process::{local_host_fingerprint, reveal_in_file_manager};
+pub use random::{MAX_JS_SAFE_SEED, random_js_safe_seed};
 pub use sha256::{Sha256, sha256_bytes, sha256_hex};
 
 /// Kind of timeout deadline exceeded while executing a child process.
@@ -118,6 +125,25 @@ impl fmt::Display for PlatformError {
 }
 
 impl std::error::Error for PlatformError {}
+
+/// Replace the current Unix process image with `current_exe` and the same CLI arguments plus
+/// `extra_env` overrides (100% safe alternative to `unsafe std::env::set_var` under Rust 2024).
+///
+/// # Errors
+/// Returns [`PlatformError::Io`] if resolving `current_exe` or calling `exec` fails.
+#[cfg(unix)]
+pub fn reexec_current_exe_with_env(extra_env: &[(&str, &str)]) -> Result<std::convert::Infallible, PlatformError> {
+    use std::os::unix::process::CommandExt as _;
+    let exe = std::env::current_exe().map_err(|err| PlatformError::Io { context: String::from("resolve current_exe"), message: err.to_string() })?;
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.args(&args);
+    for &(key, val) in extra_env {
+        cmd.env(key, val);
+    }
+    let err = cmd.exec();
+    Err(PlatformError::Io { context: format!("re-exec `{}`", exe.display()), message: err.to_string() })
+}
 
 #[cfg(test)]
 mod tests {

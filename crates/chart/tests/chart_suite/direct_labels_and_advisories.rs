@@ -225,11 +225,7 @@ fn all_eight_advisory_warnings_trigger_and_can_be_dismissed_per_graph() {
         plot_mode: MultivariatePlotMode::BubbleScatter,
         x_column: 0,
         y_column: 1,
-        color: ColorChannelMapping::Continuous {
-            column: 2,
-            ramp: ColorRamp::Named { id: ColormapId::DivergingBlueRed, reversed: false },
-            domain_clamp: None,
-        },
+        color: ColorChannelMapping::continuous(2, ColorRamp::Named { id: ColormapId::DivergingBlueRed, reversed: false }, None),
         size: SizeChannelMapping::Constant { radius_pt: 4.0 },
         label_column: None,
         x_level_order_override: None,
@@ -277,6 +273,15 @@ fn all_eight_advisory_warnings_trigger_and_can_be_dismissed_per_graph() {
     }
     let ds_bar = DataSheet::new(SheetId::new("data-bar"), "Bar", TableArchetype::Column(col_bar)).expect("ds");
     let mut gr_bar = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-bar"), &ds_bar).expect("gr");
+    for (idx, s) in gr_bar.spec.series.iter_mut().enumerate() {
+        s.gdo = GraphicalDataObject::BarWithReplicates {
+            summary: curvebook_doc::SummaryMeasure::Mean,
+            fill_color: gr_bar.spec.palette.color_at(idx).with_alpha(210),
+            border_color: Rgba8::BLACK,
+            border_width_pt: 1.0,
+            replicate_overlay: Some(curvebook_doc::ReplicateOverlayStyle::DeterministicBeeswarm),
+        };
+    }
     gr_bar.spec.y_axis = AxisSpec::linear("Response");
     gr_bar.spec.y_axis.segments[0].scale = AxisScale::Log10;
     doc_bar.add_data_sheet(ds_bar).expect("add");
@@ -291,4 +296,48 @@ fn all_eight_advisory_warnings_trigger_and_can_be_dismissed_per_graph() {
     ];
     let sc_bar_broken = compile_graph(&gr_bar, &doc_bar).expect("compile bar broken");
     assert!(sc_bar_broken.warnings.iter().any(|w| w.code == ADVISORY_BAR_NONLINEAR_OR_BROKEN_AXIS));
+}
+
+#[test]
+fn too_many_colors_ignores_shared_group_colors_and_repel_moves_labels_off_obstacles() {
+    use curvebook_chart::scales::label_layout::{LabelRepelConfig, RepelLabelInput, place_repelled_labels};
+    use curvebook_chart::{PointPt, RectPt};
+
+    // 10 replicate series sharing only 2 distinct colours must NOT trigger too-many-colors advisory.
+    let (doc_rep, mut graph_rep) = make_xy_line_doc(10, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]);
+    let c0 = Rgba8::rgb(0, 114, 178);
+    let c1 = Rgba8::rgb(213, 94, 0);
+    for (idx, s) in graph_rep.spec.series.iter_mut().enumerate() {
+        let col = if idx % 2 == 0 { c0 } else { c1 };
+        if let GraphicalDataObject::ScatterAndLine { marker, line, .. } = &mut s.gdo {
+            if let Some(m) = marker {
+                m.fill_color = col;
+                m.stroke_color = col;
+            }
+            if let Some(l) = line {
+                l.color = col;
+            }
+        }
+    }
+    let sc_rep = compile_graph(&graph_rep, &doc_rep).expect("compile 10 replicate curves");
+    assert!(
+        !sc_rep.warnings.iter().any(|w| w.code == ADVISORY_TOO_MANY_COLORS),
+        "10 curves in 2 distinct colours must not trigger too_many_colors: {:?}",
+        sc_rep.warnings
+    );
+
+    // Single label overlapping a data-point obstacle (with no label-label overlap) must repel away.
+    let plot = RectPt::new(0.0, 0.0, 200.0, 200.0);
+    let inputs = vec![RepelLabelInput { anchor_pt: PointPt::new(50.0, 100.0), width_pt: 40.0, height_pt: 12.0, priority: 0.0 }];
+    // Place an obstacle right inside the label's initial box (around x = 70, y = 90).
+    let obstacle = PointPt::new(66.0, 90.0);
+    let no_obs = place_repelled_labels(plot, &inputs, &[], LabelRepelConfig::default());
+    let with_obs = place_repelled_labels(plot, &inputs, &[obstacle], LabelRepelConfig::default());
+    assert!(
+        (no_obs[0].text_anchor_pt.x - with_obs[0].text_anchor_pt.x).abs() > 1e-3
+            || (no_obs[0].text_anchor_pt.y - with_obs[0].text_anchor_pt.y).abs() > 1e-3,
+        "label overlapping an obstacle must move even without label-label overlap: before={:?}, after={:?}",
+        no_obs[0],
+        with_obs[0]
+    );
 }

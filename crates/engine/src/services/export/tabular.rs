@@ -1,9 +1,8 @@
 //! Tabular CSV and JSON document/sheet export.
 
-use curvebook_chart::ChartWarning;
 use curvebook_doc::{DataSheet, ErrorCode, ProjectDocument, ResultSheet};
 use curvebook_format::{
-    CsvOptions, export_datasheet_to_csv, export_result_sheet_json, try_export_result_sheet_tidy_csv_with_warnings,
+    CsvOptions, export_datasheet_to_csv, export_result_sheet_json, result_sheet_export_warning, try_export_result_sheet_tidy_csv_with_warnings,
     try_export_result_tab_csv_with_warnings,
 };
 use serde::Serialize;
@@ -11,7 +10,7 @@ use serde_json::json;
 
 use crate::EngineError;
 
-use super::{ExportTarget, ExportedArtifact};
+use super::{ExportTarget, ExportedArtifact, pending_result_sheet_warning};
 
 enum TabularTarget<'a> {
     Data(&'a DataSheet),
@@ -89,6 +88,12 @@ pub(super) fn export_csv_artifact(
             "export `tidy: true` cannot be combined with `tab_id` or `tab_index`; omit `tidy` or pass `tidy: false` to export a specific tab",
         ));
     }
+    if tab_id.is_some() && tab_index.is_some() {
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            "export cannot combine both `tab_id` and `tab_index`; supply at most one tab selector",
+        ));
+    }
     let tab_desc = tab_id.map(|id| format!("tab `{id}`")).or_else(|| tab_index.map(|idx| format!("tab index {idx}")));
     let (target_id, csv_text, warnings) = match resolve_tabular_target(doc, target, tab_desc.is_some(), tab_desc.as_deref())? {
         TabularTarget::Data(ds) => (ds.id.as_str().to_owned(), export_datasheet_to_csv(ds, options)?, Vec::new()),
@@ -110,7 +115,10 @@ pub(super) fn export_csv_artifact(
             } else {
                 try_export_result_sheet_tidy_csv_with_warnings(rs, options)?
             };
-            let warnings = raw_warnings.into_iter().map(|msg| ChartWarning::new("imported_result_provenance", msg)).collect();
+            let mut warnings: Vec<_> = raw_warnings.into_iter().map(|msg| super::imported_result_warning(rs, msg)).collect();
+            if let Some(w) = pending_result_sheet_warning(rs) {
+                warnings.push(w);
+            }
             (rs.id.as_str().to_owned(), text, warnings)
         }
     };
@@ -128,8 +136,15 @@ pub(super) fn export_json_artifact(doc: &ProjectDocument, target: &ExportTarget,
         ExportTarget::Explicit(id) | ExportTarget::AutoOrExplicit(Some(id)) => Some(id),
         ExportTarget::AutoOrExplicit(None) => None,
     };
+    let mut warnings = Vec::new();
     let (target_id, bytes) = if let Some(id) = explicit_id {
         if let Some(rs) = doc.result_sheet(id) {
+            if let Some(msg) = result_sheet_export_warning(rs) {
+                warnings.push(super::imported_result_warning(rs, msg));
+            }
+            if let Some(w) = pending_result_sheet_warning(rs) {
+                warnings.push(w);
+            }
             (id.as_str().to_owned(), export_result_sheet_json(rs, pretty)?.into_bytes())
         } else if let Some(ds) = doc.data_sheet(id) {
             (id.as_str().to_owned(), serialize_json_bytes(ds, pretty)?)
@@ -144,7 +159,12 @@ pub(super) fn export_json_artifact(doc: &ProjectDocument, target: &ExportTarget,
                 .with_details(json!({ "sheet_id": id.as_str() })));
         }
     } else {
+        for rs in &doc.result_sheets {
+            if let Some(w) = pending_result_sheet_warning(rs) {
+                warnings.push(w);
+            }
+        }
         (String::from("project"), serialize_json_bytes(doc, pretty)?)
     };
-    Ok(ExportedArtifact { target_id, bytes, page_count: 1, width_pt: None, height_pt: None, warnings: Vec::new(), raster: None })
+    Ok(ExportedArtifact { target_id, bytes, page_count: 1, width_pt: None, height_pt: None, warnings, raster: None })
 }

@@ -232,6 +232,277 @@ if (file.exists(cox_path)) {
                 f"expected unwritten target failure, got: {failures}",
             )
 
+    def test_ulp_non_finite_lre_validation_and_64bit_int_drift(self) -> None:
+        # (a) Valid `ulp` and `non_finite` comparators are accepted; invalid forms are rejected.
+        self.assertTrue(drift.is_valid_comparator({"kind": "non_finite"}))
+        self.assertFalse(drift.is_valid_comparator({"kind": "non_finite", "extra": 1}))
+        self.assertTrue(drift.is_valid_comparator({"kind": "ulp", "max_ulps": 0}))
+        self.assertTrue(drift.is_valid_comparator({"kind": "ulp", "max_ulps": 4}))
+        self.assertTrue(drift.is_valid_comparator({"kind": "ulp", "max_ulps": (1 << 64) - 1}))
+        for bad_ulp in [
+            {"kind": "ulp"},
+            {"kind": "ulp", "max_ulps": -1},
+            {"kind": "ulp", "max_ulps": True},
+            {"kind": "ulp", "max_ulps": 1.5},
+            {"kind": "ulp", "max_ulps": 1 << 64},
+            {"kind": "ulp", "max_ulps": 2, "extra": 0},
+        ]:
+            self.assertFalse(drift.is_valid_comparator(bad_ulp), f"expected invalid ulp comparator: {bad_ulp!r}")
+
+        self.assertEqual(drift.drift_tolerances({"kind": "non_finite"}, 1e-11, 1e-9), (True, 0.0, 0.0))
+        self.assertEqual(drift.drift_tolerances({"kind": "ulp", "max_ulps": 0}, 1e-11, 1e-9), (True, 0.0, 0.0))
+        is_exact, atol, rtol = drift.drift_tolerances({"kind": "ulp", "max_ulps": 4}, 1e-11, 1e-9)
+        self.assertFalse(is_exact)
+        self.assertEqual(atol, 0.0)
+        self.assertEqual(rtol, 1e-9)
+
+        # End-to-end compare_case_files with `non_finite` and `ulp` comparators.
+        nf_base = {
+            "crates/demo/tests/oracles/nf.json": _make_doc(
+                expected={"non_finite": "NaN"},
+                comparator={"kind": "non_finite"},
+            )
+        }
+        nf_same = copy.deepcopy(nf_base)
+        self.assertEqual(
+            drift.compare_case_files(nf_base, nf_same, drift.DEFAULT_ATOL, drift.DEFAULT_RTOL).failures,
+            [],
+        )
+        nf_changed = {
+            "crates/demo/tests/oracles/nf.json": _make_doc(
+                expected={"non_finite": "+Inf"},
+                comparator={"kind": "non_finite"},
+            )
+        }
+        nf_report = drift.compare_case_files(nf_base, nf_changed, drift.DEFAULT_ATOL, drift.DEFAULT_RTOL)
+        self.assertTrue(
+            any("non-finite mismatch" in f for f in nf_report.failures),
+            f"expected non-finite mismatch, got: {nf_report.failures}",
+        )
+
+        ulp_base = {
+            "crates/demo/tests/oracles/u.json": _make_doc(
+                expected=1.0,
+                comparator={"kind": "ulp", "max_ulps": 2},
+            )
+        }
+        ulp_same = copy.deepcopy(ulp_base)
+        self.assertEqual(
+            drift.compare_case_files(ulp_base, ulp_same, drift.DEFAULT_ATOL, drift.DEFAULT_RTOL).failures,
+            [],
+        )
+
+        # (b) `lre` requires finite min_digits >= 0.0.
+        self.assertTrue(drift.is_valid_comparator({"kind": "lre", "min_digits": 0.0}))
+        self.assertTrue(drift.is_valid_comparator({"kind": "lre", "min_digits": 12.5}))
+        for bad_lre in [
+            {"kind": "lre", "min_digits": -0.1},
+            {"kind": "lre", "min_digits": -5},
+            {"kind": "lre", "min_digits": float("nan")},
+            {"kind": "lre", "min_digits": float("inf")},
+            {"kind": "lre", "min_digits": True},
+        ]:
+            self.assertFalse(drift.is_valid_comparator(bad_lre), f"expected invalid lre comparator: {bad_lre!r}")
+
+        bad_lre_doc = {
+            "crates/demo/tests/oracles/lre.json": _make_doc(
+                expected=1.0,
+                comparator={"kind": "lre", "min_digits": -2.0},
+            )
+        }
+        bad_lre_report = drift.compare_case_files(
+            bad_lre_doc, copy.deepcopy(bad_lre_doc), drift.DEFAULT_ATOL, drift.DEFAULT_RTOL
+        )
+        self.assertTrue(
+            any("invalid committed comparator" in f for f in bad_lre_report.failures),
+            f"expected invalid comparator failure for negative lre min_digits, got: {bad_lre_report.failures}",
+        )
+
+        # (c) Exact 64-bit integer drift beyond 2**53 must be detected before float() conversion.
+        for big_a, big_b in [
+            (1 << 53, (1 << 53) + 1),
+            ((1 << 54) + 1, (1 << 54) + 2),
+        ]:
+            self.assertEqual(float(big_a), float(big_b))  # confirm float() loses precision here
+            int_base = {
+                "crates/demo/tests/oracles/i64.json": _make_doc(
+                    expected=big_a,
+                    comparator={"kind": "exact"},
+                )
+            }
+            int_same = copy.deepcopy(int_base)
+            self.assertEqual(
+                drift.compare_case_files(int_base, int_same, drift.DEFAULT_ATOL, drift.DEFAULT_RTOL).failures,
+                [],
+            )
+            int_drift = {
+                "crates/demo/tests/oracles/i64.json": _make_doc(
+                    expected=big_b,
+                    comparator={"kind": "exact"},
+                )
+            }
+            int_report = drift.compare_case_files(int_base, int_drift, drift.DEFAULT_ATOL, drift.DEFAULT_RTOL)
+            self.assertTrue(
+                any("exact numeric mismatch" in f for f in int_report.failures),
+                f"expected 64-bit exact int drift failure for {big_a} vs {big_b}, got: {int_report.failures}",
+            )
+        # Booleans must never be treated as ints (isinstance(True, int) is True in Python).
+        bool_vs_int_failures: list[str] = []
+        drift.compare_values("flag", True, 1, True, 0.0, 0.0, drift.FileJitter(), bool_vs_int_failures)
+        self.assertTrue(
+            any("bool mismatch" in f for f in bool_vs_int_failures),
+            f"expected bool mismatch for True vs 1, got: {bool_vs_int_failures}",
+        )
+
+    def test_base_r_parser_decodes_unicode_surrogates_and_bf_escapes(self) -> None:
+        rscript = shutil.which("Rscript")
+        if rscript is None:
+            self.skipTest("Rscript not installed")
+        oracle_io_r = REF_DIR / "oracle_io.R"
+        sample_json = r'{"bmp": "caf\u00e9 \u03b1\u2264\u03b2", "surrogate": "\uD83D\uDE00\uD835\uDC00", "ctrl": "a\bb\fc"}'
+        bad_cases = [
+            r'"\u123"',
+            r'"\u12ZZ"',
+            r'"\uD83D"',
+            r'"\uD83Dabc"',
+            r'"\uD83D\u0041"',
+            r'"\uDE00"',
+        ]
+        r_code = r"""
+args <- commandArgs(trailingOnly = TRUE)
+source(args[[1]])
+sample_json <- args[[2]]
+bad_cases <- args[-(1:2)]
+
+# Confirm raw JSON escape sequences reached R undecoded.
+bs <- intToUtf8(92L)
+stopifnot(grepl(paste0(bs, "u00e9"), sample_json, fixed = TRUE))
+stopifnot(grepl(paste0(bs, "uD83D", bs, "uDE00"), sample_json, fixed = TRUE))
+stopifnot(grepl(paste0(bs, "b"), sample_json, fixed = TRUE))
+stopifnot(grepl(paste0(bs, "f"), sample_json, fixed = TRUE))
+
+# 1. Valid BMP \uXXXX, UTF-16 surrogate pairs, and \b / \f escapes.
+parsed <- .oracle_parse_json(sample_json)
+expected_bmp <- paste0("caf", intToUtf8(0x00E9L), " ", intToUtf8(0x03B1L), intToUtf8(0x2264L), intToUtf8(0x03B2L))
+expected_surrogate <- paste0(intToUtf8(0x1F600L), intToUtf8(0x1D400L))
+stopifnot(identical(parsed$bmp, expected_bmp))
+stopifnot(identical(parsed$surrogate, expected_surrogate))
+stopifnot(identical(parsed$ctrl, paste0("a", intToUtf8(8L), "b", intToUtf8(12L), "c")))
+
+if (requireNamespace("jsonlite", quietly = TRUE)) {
+  jl <- jsonlite::fromJSON(sample_json, simplifyVector = FALSE)
+  stopifnot(identical(parsed$bmp, jl$bmp))
+  stopifnot(identical(parsed$surrogate, jl$surrogate))
+  stopifnot(identical(parsed$ctrl, jl$ctrl))
+}
+
+# 2. Malformed hex and unpaired/invalid surrogates must fail cleanly.
+for (bad in bad_cases) {
+  errored <- tryCatch({
+    .oracle_parse_json(bad)
+    FALSE
+  }, error = function(e) TRUE)
+  stopifnot(errored)
+}
+"""
+        res = subprocess.run(
+            [rscript, "-e", r_code, str(oracle_io_r), sample_json, *bad_cases],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, f"Rscript check failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
+
+    def test_cb1953_relative_drift_detects_sub_1e11_changes_and_zero_collapse(self) -> None:
+        # Pure relative comparators must not inherit a 1e-11 absolute floor for nonzero values.
+        for comp in [
+            {"kind": "rel", "tol": 1e-6},
+            {"kind": "lre", "min_digits": 6.0},
+            {"kind": "ulp", "max_ulps": 4},
+            {"kind": "approx", "abs_tol": 0.0, "rel_tol": 1e-6},
+        ]:
+            is_exact, atol, _ = drift.drift_tolerances(comp, drift.DEFAULT_ATOL, drift.DEFAULT_RTOL)
+            self.assertFalse(is_exact)
+            self.assertEqual(atol, 0.0, f"expected zero atol for {comp!r}")
+
+            base = {"crates/demo/tests/oracles/tail.json": _make_doc(expected=8.2e-25, comparator=comp)}
+            collapsed = {"crates/demo/tests/oracles/tail.json": _make_doc(expected=0.0, comparator=comp)}
+            rep_zero = drift.compare_case_files(base, collapsed, drift.DEFAULT_ATOL, drift.DEFAULT_RTOL)
+            self.assertTrue(
+                any("numeric drift exceeded tolerance" in f for f in rep_zero.failures),
+                f"{comp!r}: 8.2e-25 -> 0.0 must fail drift check, got {rep_zero.failures}",
+            )
+
+            shifted = {"crates/demo/tests/oracles/tail.json": _make_doc(expected=8.5e-25, comparator=comp)}
+            rep_shift = drift.compare_case_files(base, shifted, drift.DEFAULT_ATOL, drift.DEFAULT_RTOL)
+            self.assertTrue(
+                any("numeric drift exceeded tolerance" in f for f in rep_shift.failures),
+                f"{comp!r}: 8.2e-25 -> 8.5e-25 must fail drift check, got {rep_shift.failures}",
+            )
+
+            # Exact 0.0 still permits tiny zero-noise within base_atol.
+            zero_base = {"crates/demo/tests/oracles/zero.json": _make_doc(expected=0.0, comparator=comp)}
+            zero_tiny = {"crates/demo/tests/oracles/zero.json": _make_doc(expected=1e-15, comparator=comp)}
+            rep_zero_ok = drift.compare_case_files(zero_base, zero_tiny, drift.DEFAULT_ATOL, drift.DEFAULT_RTOL)
+            self.assertEqual(rep_zero_ok.failures, [], f"{comp!r}: 0.0 -> 1e-15 should pass: {rep_zero_ok.failures}")
+
+    def test_cb1954_unwritten_case_in_inplace_generator_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="cb1954-") as tmp:
+            repo = pathlib.Path(tmp)
+            oracle_dir = repo / "crates" / "demo" / "tests" / "oracles"
+            ref_dir = repo / "crates" / "demo" / "tests" / "reference"
+            oracle_dir.mkdir(parents=True)
+            ref_dir.mkdir(parents=True)
+            gen_rel = "crates/demo/tests/reference/partial.py"
+            target_rel = "crates/demo/tests/oracles/two_cases.json"
+            doc = _make_doc("written_case", expected=1.5)
+            doc["generator"] = gen_rel
+            doc["cases"].append(
+                {
+                    "id": "forgotten_case",
+                    "kind": "tool",
+                    "source": "synthetic",
+                    "inputs": {},
+                    "settings": {},
+                    "assertions": [
+                        {
+                            "name": "stale_metric",
+                            "expected": 9.25,
+                            "comparator": {"kind": "abs", "tol": 1e-12},
+                        }
+                    ],
+                }
+            )
+            (repo / target_rel).write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+            # Generator rewrites the file in place, updating ONLY `written_case`.
+            (repo / gen_rel).write_text(
+                "import json, pathlib\n"
+                f"p = pathlib.Path({target_rel!r})\n"
+                "d = json.loads(p.read_text(encoding='utf-8'))\n"
+                "d['cases'][0]['assertions'][0]['expected'] = 1.5\n"
+                "p.write_text(json.dumps(d, indent=2) + '\\n', encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            fake_uv = repo / "fake_uv.sh"
+            fake_uv.write_text('#!/bin/sh\nexec python3 "$3"\n', encoding="utf-8")
+            fake_uv.chmod(0o755)
+
+            failures = drift.run_generators(
+                repo,
+                [gen_rel],
+                gen_to_files={gen_rel: [target_rel]},
+                r_cmd="Rscript",
+                uv_cmd=str(fake_uv),
+            )
+            self.assertTrue(
+                any("forgotten_case:stale_metric" in f and "was not written by generator" in f for f in failures),
+                f"expected unwritten assertion failure, got: {failures}",
+            )
+            # Original expected value must be restored cleanly (no sentinel left on disk).
+            after = json.loads((repo / target_rel).read_text(encoding="utf-8"))
+            self.assertEqual(after["cases"][1]["assertions"][0]["expected"], 9.25)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -60,6 +60,10 @@ pub(crate) struct AnalysisFitExtrasSchema {
     extend_line_to_x_intercept: Option<bool>,
     /// Model II Deming error model (`EqualError`, `StandardDeviations`, or `VarianceRatio`).
     deming_error: Option<Value>,
+    /// Estimate Deming error SDs and variance ratio lambda directly from duplicate X/Y replicate pairs via Dahlberg's formula.
+    deming_error_from_duplicates: Option<bool>,
+    /// Use Working-Hotelling simultaneous confidence bands instead of pointwise Student-t confidence bands on simple linear regression.
+    working_hotelling_bands: Option<bool>,
     /// Optional [min, max] Y inclusion filter.
     y_range_filter: Option<Value>,
     /// Assess nonlinear parameter identifiability.
@@ -120,8 +124,10 @@ pub(crate) struct TransformRunSchema {
     denominator: Option<String>,
     /// Output percentages (0..100) rather than unit fractions (0..1).
     output_percent: Option<bool>,
-    /// Binomial proportion CI method (`none`, `wilson`, `clopper_pearson`).
+    /// Binomial proportion CI method (`none`, `wilson`, `clopper_pearson`) or ROC AUC CI method (`DeLong`, `HanleyMcNeil`, `Newcombe`).
     ci_method: Option<String>,
+    /// Optional pre-specified ROC classification cutpoint (`value >= cutpoint` classified as positive) for confirmatory sensitivity/specificity with Wilson score CIs (`roc`).
+    prespecified_cutpoint: Option<f64>,
     /// Baseline operation or CurveCalculusOp (`first_derivative`, `second_derivative`, `CumulativeIntegral`, `SmoothSavitzkyGolay`, `SmoothMovingAverage`, `SmoothLowess`).
     operation: Option<Value>,
     /// Simulation target mode (`XyCurve`, `Contingency2x2`, or `Column`).
@@ -226,9 +232,31 @@ pub struct UserEquationCloneBuiltinParams {
     pub dir: Option<String>,
 }
 
-pub(super) fn resolve_user_equation_library(policy: &ExternalPathPolicy, dir_override: Option<&str>) -> Result<UserEquationLibrary, EngineError> {
+pub(super) fn resolve_user_equation_library_for_read(
+    policy: &ExternalPathPolicy,
+    dir_override: Option<&str>,
+) -> Result<UserEquationLibrary, EngineError> {
+    resolve_user_equation_library_with_direction(policy, dir_override, false)
+}
+
+pub(super) fn resolve_user_equation_library_for_write(
+    policy: &ExternalPathPolicy,
+    dir_override: Option<&str>,
+) -> Result<UserEquationLibrary, EngineError> {
+    resolve_user_equation_library_with_direction(policy, dir_override, true)
+}
+
+fn resolve_user_equation_library_with_direction(
+    policy: &ExternalPathPolicy,
+    dir_override: Option<&str>,
+    is_write: bool,
+) -> Result<UserEquationLibrary, EngineError> {
     let lib = if let Some(raw_dir) = dir_override {
-        let resolved = policy.resolve_target_path(raw_dir, "user equation library directory")?;
+        let resolved = if is_write {
+            policy.resolve_write_path(raw_dir, "user equation library directory")?
+        } else {
+            policy.resolve_read_path(raw_dir, "user equation library directory")?
+        };
         UserEquationLibrary::new(resolved).with_path_policy(policy.clone())
     } else {
         match policy {
@@ -239,15 +267,41 @@ pub(super) fn resolve_user_equation_library(policy: &ExternalPathPolicy, dir_ove
                 ));
             }
             ExternalPathPolicy::Workdir(guard) => UserEquationLibrary::new(guard.canonical_root().to_path_buf()).with_path_policy(policy.clone()),
+            ExternalPathPolicy::SplitRoots(roots) => {
+                // Under disjoint SplitRoots, use one canonical default store in the write root
+                // when configured so save/delete and list/get/fit resolve the same library,
+                // falling back to the read root only for read-only policies (`CB-1359`).
+                if is_write {
+                    let base = roots.write.first().ok_or_else(|| {
+                        EngineError::with_code(
+                            ErrorCode::PathEscape,
+                            "external filesystem write to the user equation library is disabled (no --automation-write-root configured)",
+                        )
+                    })?;
+                    UserEquationLibrary::new(base.canonical_root().to_path_buf()).with_path_policy(policy.clone()).with_store_in_write_root(true)
+                } else if let Some(write_base) = roots.write.first() {
+                    UserEquationLibrary::new(write_base.canonical_root().to_path_buf())
+                        .with_path_policy(policy.clone())
+                        .with_store_in_write_root(true)
+                } else {
+                    let read_base = roots.read.first().ok_or_else(|| {
+                        EngineError::with_code(
+                            ErrorCode::PathEscape,
+                            "external filesystem read of the user equation library is disabled (no --automation-read-root configured)",
+                        )
+                    })?;
+                    UserEquationLibrary::new(read_base.canonical_root().to_path_buf()).with_path_policy(policy.clone())
+                }
+            }
             ExternalPathPolicy::Unconstrained => UserEquationLibrary::open_default()?,
         }
     };
-    let _ = lib.validate_store_path()?;
+    let _ = lib.validate_store_path_for_direction(is_write)?;
     Ok(lib)
 }
 
 pub(crate) fn exec_fit_list_user_equations(ctx: &mut Ctx<'_>, params: UserEquationListParams) -> Result<CommandOutcome, EngineError> {
-    let lib = resolve_user_equation_library(&ctx.session.path_policy, params.dir.as_deref())?;
+    let lib = resolve_user_equation_library_for_read(&ctx.session.path_policy, params.dir.as_deref())?;
     let equations = lib.list()?;
     Ok(CommandOutcome::read_only(
         "fit.listUserEquations",
@@ -261,7 +315,7 @@ pub(crate) fn exec_fit_list_user_equations(ctx: &mut Ctx<'_>, params: UserEquati
 }
 
 pub(crate) fn exec_fit_get_user_equation(ctx: &mut Ctx<'_>, params: UserEquationIdParams) -> Result<CommandOutcome, EngineError> {
-    let lib = resolve_user_equation_library(&ctx.session.path_policy, params.dir.as_deref())?;
+    let lib = resolve_user_equation_library_for_read(&ctx.session.path_policy, params.dir.as_deref())?;
     let entry = lib.get(&params.id)?.ok_or_else(|| {
         EngineError::with_code(ErrorCode::NotFound, format!("user equation `{}` not found", params.id))
             .with_remediation("List saved equations with `fit.listUserEquations` or save one with `fit.saveUserEquation`.")
@@ -277,7 +331,7 @@ pub(crate) fn exec_fit_get_user_equation(ctx: &mut Ctx<'_>, params: UserEquation
 }
 
 pub(crate) fn exec_fit_save_user_equation(ctx: &mut Ctx<'_>, params: UserEquationSaveParams) -> Result<CommandOutcome, EngineError> {
-    let lib = resolve_user_equation_library(&ctx.session.path_policy, params.dir.as_deref())?;
+    let lib = resolve_user_equation_library_for_write(&ctx.session.path_policy, params.dir.as_deref())?;
     let entry = lib.save(SaveUserEquationRequest {
         id: params.id,
         name: params.name,
@@ -298,7 +352,7 @@ pub(crate) fn exec_fit_save_user_equation(ctx: &mut Ctx<'_>, params: UserEquatio
 }
 
 pub(crate) fn exec_fit_delete_user_equation(ctx: &mut Ctx<'_>, params: UserEquationIdParams) -> Result<CommandOutcome, EngineError> {
-    let lib = resolve_user_equation_library(&ctx.session.path_policy, params.dir.as_deref())?;
+    let lib = resolve_user_equation_library_for_write(&ctx.session.path_policy, params.dir.as_deref())?;
     let deleted = lib.delete(&params.id)?;
     Ok(CommandOutcome::read_only(
         "fit.deleteUserEquation",
@@ -314,7 +368,7 @@ pub(crate) fn exec_fit_delete_user_equation(ctx: &mut Ctx<'_>, params: UserEquat
 pub(crate) fn exec_fit_clone_builtin_equation(ctx: &mut Ctx<'_>, params: UserEquationCloneBuiltinParams) -> Result<CommandOutcome, EngineError> {
     let should_save = params.save.unwrap_or(true);
     if should_save {
-        let lib = resolve_user_equation_library(&ctx.session.path_policy, params.dir.as_deref())?;
+        let lib = resolve_user_equation_library_for_write(&ctx.session.path_policy, params.dir.as_deref())?;
         let entry =
             lib.clone_builtin_and_save(&params.builtin_id, params.new_id.as_deref(), params.new_name.as_deref(), params.overwrite.unwrap_or(false))?;
         Ok(CommandOutcome::read_only(
@@ -377,15 +431,23 @@ pub(super) fn reconcile_updated_nonlinear_equation_id(
     explicit_custom_dsl_patch: bool,
     path_policy: &ExternalPathPolicy,
 ) {
-    if !explicit_eq_id_patch || explicit_custom_dsl_patch {
-        return;
-    }
     let AnalysisKind::NonlinearRegression(nl) = kind else {
         return;
     };
+    if explicit_custom_dsl_patch && !explicit_eq_id_patch {
+        if nl.custom_dsl.as_deref().is_some_and(|d| !d.trim().is_empty()) && get_builtin_model(&nl.equation_id).is_some() {
+            nl.equation_id = String::from("custom_dsl");
+        }
+        return;
+    }
+    if !explicit_eq_id_patch || explicit_custom_dsl_patch {
+        return;
+    }
     if get_builtin_model(&nl.equation_id).is_some() {
         nl.custom_dsl = None;
-    } else if let Some(user_eq) = resolve_user_equation_library(path_policy, None).ok().and_then(|lib| lib.get(&nl.equation_id).ok()).flatten() {
+    } else if let Some(user_eq) =
+        resolve_user_equation_library_for_read(path_policy, None).ok().and_then(|lib| lib.get(&nl.equation_id).ok()).flatten()
+    {
         nl.equation_id = user_eq.id;
         nl.custom_dsl = Some(user_eq.dsl_source);
     } else {
@@ -742,7 +804,7 @@ pub(super) fn validate_regression_fit_spec_semantics(spec: &AnalysisSpec) -> Res
             {
                 return Err(bad_input("`fixed_point` coordinates (x0, y0) must be finite numbers"));
             }
-            if lr.deming_error.resolved_lambda().is_none() {
+            if !lr.deming_error_from_duplicates && lr.deming_error.resolved_lambda().is_none() {
                 return Err(bad_input("`deming_error` standard deviations and variance ratio lambda must be finite and strictly positive"));
             }
         }

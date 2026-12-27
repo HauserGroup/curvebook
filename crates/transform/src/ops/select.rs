@@ -1,19 +1,19 @@
 //! Row/column selection, predicate filtering, derived formula columns, and Extract & Rearrange.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use curvebook_doc::{
     Cell, CellCoord, CellExclusionNote, CellValue, ColumnDesignHint, ColumnTable, ContingencyTable, DataSetColumn, DataSheet, DerivedColumnFormula,
     DocError, ExtractRoleBindings, GroupedTable, InfoSheet, MAX_SHEET_CELLS, MAX_TITLE_BYTES, MultipleVariablesTable, NestedTable, PartsOfWholeTable,
     PlateCellOrigin, ResultCell, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, VariableColumn, VariableRole, VariableSource, XyTable,
-    default_column_label, truncate_utf8_to_bytes, validate_data_sets, validate_sheet_cells, validate_title,
+    truncate_utf8_to_bytes, validate_data_sets, validate_sheet_cells, validate_title,
 };
 use curvebook_math::sum;
 
-use super::prune::{clone_sheet_subset_rows, dataset_row_active_scalar, dataset_row_has_active, subset_archetype_rows, try_retain_rows};
+use super::prune::{dataset_row_active_scalar, dataset_row_has_active, subset_archetype_rows, try_retain_rows};
 use super::{TransformContext, TransformOutput, build_summary_tab};
 use crate::error::TransformError;
-use crate::formula::{DependencyTarget, Expr, FormulaValue, TableEvalContext, eval_column_expr, extract_dependencies, parse_formula};
+use crate::formula::{Expr, FormulaValue, TableEvalContext, eval_column_expr, parse_formula};
 use crate::mv_pivot::{
     CoordFilter, GroupedSubcolAlign, MvPivotOptions, MvPivotPlan, MvPivotShapePreview, execute_legacy_subject_pivot, execute_mv_pivot_filtered,
     mv_pivot_plan_bound_cols, preview_mv_pivot, resolve_mv_pivot_plan,
@@ -117,18 +117,18 @@ pub fn execute_select_and_rearrange(
         )?;
         let remapped_notes = remap_via_coord_map(&working.exclusion_notes, &pivot_out.coord_map);
         let remapped_origins = remap_via_coord_map(&working.plate_well_origins, &pivot_out.coord_map);
-        return finalize_select_output(
+        return finalize_select_output(SelectOutputInput {
             id,
             title,
-            pivot_out.archetype,
-            remapped_notes,
-            remapped_origins,
-            row_count,
-            mv_filtered.row_count(),
+            projected: pivot_out.archetype,
+            projected_notes: remapped_notes,
+            projected_origins: remapped_origins,
+            original_rows: row_count,
+            selected_rows: mv_filtered.row_count(),
             target_archetype,
-            derived_columns.len(),
-            pivot_out.warnings,
-        );
+            derived_count: derived_columns.len(),
+            warnings: pivot_out.warnings,
+        });
     }
 
     let custom_row_titles = options.row_title_column.map(|c| extract_column_labels(&working.archetype, c));
@@ -141,18 +141,18 @@ pub fn execute_select_and_rearrange(
     {
         let remapped_notes = remap_via_coord_map(&working.exclusion_notes, &coord_map);
         let remapped_origins = remap_via_coord_map(&working.plate_well_origins, &coord_map);
-        return finalize_select_output(
+        return finalize_select_output(SelectOutputInput {
             id,
             title,
             projected,
-            remapped_notes,
-            remapped_origins,
-            row_count,
-            kept_count,
+            projected_notes: remapped_notes,
+            projected_origins: remapped_origins,
+            original_rows: row_count,
+            selected_rows: kept_count,
             target_archetype,
-            derived_columns.len(),
+            derived_count: derived_columns.len(),
             warnings,
-        );
+        });
     }
 
     let effective_output_cols = exclude_label_cols(&output_cols, options.row_title_column, options.subject_column)?;
@@ -175,18 +175,18 @@ pub fn execute_select_and_rearrange(
 
     apply_post_rearrange_labels(&mut projected, &source.title, custom_row_titles, subject_row_titles, options.include_variable_name_prefixes);
 
-    finalize_select_output(
+    finalize_select_output(SelectOutputInput {
         id,
         title,
         projected,
         projected_notes,
         projected_origins,
-        row_count,
-        kept_count,
+        original_rows: row_count,
+        selected_rows: kept_count,
         target_archetype,
-        derived_columns.len(),
+        derived_count: derived_columns.len(),
         warnings,
-    )
+    })
 }
 
 fn prepare_select_input(
@@ -225,47 +225,30 @@ fn prepare_select_input(
         parsed_derived.push((title.to_owned(), expr));
     }
 
-    let predicate_needs_derived = predicate_depends_on_derived(&effective_rules, &source.archetype, &parsed_derived);
-
+    // CB-1673: Always evaluate derived columns on the source table before applying row filters so
+    // window/aggregate formulas produce identical values whether or not the filter mentions them.
     let mut output_cols = base_selected_cols.clone();
-    let kept_indices: Vec<usize>;
-    let working = if predicate_needs_derived {
-        let mut working = source.clone();
-        for (title, expr) in &parsed_derived {
-            let col_idx = apply_derived_column(&mut working, title, expr, ctx.primary_info_sheet())?;
-            working.plate_well_origins.retain(|o| o.coord.col != col_idx);
-            if !output_cols.contains(&col_idx) {
-                output_cols.push(col_idx);
-            }
+    let mut working = source.clone();
+    for (title, expr) in &parsed_derived {
+        let col_idx = apply_derived_column(&mut working, title, expr, ctx.primary_info_sheet())?;
+        working.plate_well_origins.retain(|o| o.coord.col != col_idx);
+        if !output_cols.contains(&col_idx) {
+            output_cols.push(col_idx);
         }
-        let mut keep_mask = vec![true; row_count];
-        for rule in &effective_rules {
-            apply_select_rule(&working, rule, &base_selected_cols, &mut keep_mask, ctx)?;
-        }
-        kept_indices = keep_mask.iter().enumerate().filter_map(|(r, &k)| k.then_some(r)).collect();
+    }
+    let mut keep_mask = vec![true; row_count];
+    for rule in &effective_rules {
+        apply_select_rule(&working, rule, &base_selected_cols, &mut keep_mask, ctx)?;
+    }
+    let kept_indices: Vec<usize> = keep_mask.iter().enumerate().filter_map(|(r, &k)| k.then_some(r)).collect();
+    if kept_indices.len() != row_count {
         try_retain_rows(&mut working.archetype, &kept_indices)?;
         working.exclusion_notes = remap_rows(&working.exclusion_notes, &kept_indices);
         working.prune_stale_exclusion_notes();
         working.plate_well_origins = remap_rows(&working.plate_well_origins, &kept_indices);
-        working.prune_stale_plate_well_origins();
-        working
-    } else {
-        let mut keep_mask = vec![true; row_count];
-        for rule in &effective_rules {
-            apply_select_rule(source, rule, &base_selected_cols, &mut keep_mask, ctx)?;
-        }
-        kept_indices = keep_mask.iter().enumerate().filter_map(|(r, &k)| k.then_some(r)).collect();
-        let mut working = clone_sheet_subset_rows(source, source.id.clone(), source.title.clone(), &kept_indices)?;
-        working.prune_stale_exclusion_notes();
-        for (title, expr) in &parsed_derived {
-            let col_idx = apply_derived_column(&mut working, title, expr, ctx.primary_info_sheet())?;
-            working.plate_well_origins.retain(|o| o.coord.col != col_idx);
-            if !output_cols.contains(&col_idx) {
-                output_cols.push(col_idx);
-            }
-        }
-        working
-    };
+        working.update_format_metadata(|fmt| fmt.select_rows(&kept_indices));
+        working.prune_stale_cell_metadata();
+    }
 
     validate_rearrange_column_indices(options, working.archetype.column_count())?;
     Ok((working, output_cols, kept_indices.len()))
@@ -291,7 +274,8 @@ fn prepare_explicit_mv_pivot(
         working.exclusion_notes = remap_rows(&working.exclusion_notes, &complete_rows);
         working.prune_stale_exclusion_notes();
         working.plate_well_origins = remap_rows(&working.plate_well_origins, &complete_rows);
-        working.prune_stale_plate_well_origins();
+        working.update_format_metadata(|fmt| fmt.select_rows(&complete_rows));
+        working.prune_stale_cell_metadata();
     }
     Ok(plan)
 }
@@ -392,12 +376,14 @@ fn try_mv_specialized_rearrange(
     {
         return Ok(Some(rearrange_mv_by_subject(
             mv,
-            output_cols,
-            subj_col,
-            options.row_title_column,
-            target_archetype,
-            options.include_variable_name_prefixes,
-            coord_filter,
+            SubjectRearrangeSpec {
+                output_cols,
+                subject_col: subj_col,
+                row_title_col: options.row_title_column,
+                target: target_archetype,
+                include_prefixes: options.include_variable_name_prefixes,
+                coord_filter,
+            },
             warnings,
         )?));
     }
@@ -492,8 +478,7 @@ fn apply_post_rearrange_labels(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn finalize_select_output(
+struct SelectOutputInput {
     id: String,
     title: String,
     projected: TableArchetype,
@@ -504,12 +489,26 @@ fn finalize_select_output(
     target_archetype: TableKind,
     derived_count: usize,
     warnings: Vec<String>,
-) -> Result<TransformOutput, TransformError> {
+}
+
+fn finalize_select_output(input: SelectOutputInput) -> Result<TransformOutput, TransformError> {
+    let SelectOutputInput {
+        id,
+        title,
+        projected,
+        projected_notes,
+        projected_origins,
+        original_rows,
+        selected_rows,
+        target_archetype,
+        derived_count,
+        warnings,
+    } = input;
     let mut out = DataSheet::new(id, title, projected)?;
     out.exclusion_notes = projected_notes;
     out.prune_stale_exclusion_notes();
     out.plate_well_origins = projected_origins;
-    out.prune_stale_plate_well_origins();
+    out.prune_stale_cell_metadata();
 
     let mut summary_rows = vec![
         ("Original rows", ResultCell::Number { value: original_rows as f64, prefix: None, units: None }),
@@ -628,17 +627,21 @@ fn rearrange_mv_to_contingency(
     Ok((out.archetype, out.coord_map))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn rearrange_mv_by_subject(
-    mv: &MultipleVariablesTable,
-    output_cols: &[usize],
+struct SubjectRearrangeSpec<'a> {
+    output_cols: &'a [usize],
     subject_col: usize,
     row_title_col: Option<usize>,
     target: TableKind,
     include_prefixes: bool,
-    coord_filter: CoordFilter<'_>,
+    coord_filter: CoordFilter<'a>,
+}
+
+fn rearrange_mv_by_subject(
+    mv: &MultipleVariablesTable,
+    spec: SubjectRearrangeSpec<'_>,
     warnings: &mut Vec<String>,
 ) -> Result<(TableArchetype, BTreeMap<CellCoord, CellCoord>), TransformError> {
+    let SubjectRearrangeSpec { output_cols, subject_col, row_title_col, target, include_prefixes, coord_filter } = spec;
     let remaining: Vec<usize> = output_cols.iter().copied().filter(|&c| c != subject_col && Some(c) != row_title_col).collect();
 
     let is_numeric_var = |c: usize| -> bool {
@@ -691,7 +694,7 @@ fn rearrange_mv_by_subject(
 
     let out = execute_legacy_subject_pivot(mv, plan, &MvPivotOptions { include_variable_name_prefixes: include_prefixes }, coord_filter)?;
     warnings.extend(out.warnings);
-    Ok((out.archetype, BTreeMap::new()))
+    Ok((out.archetype, out.coord_map))
 }
 
 #[derive(Clone, Copy)]
@@ -726,56 +729,6 @@ fn archetype_column_titles(arch: &TableArchetype) -> Vec<&str> {
         TableArchetype::MultipleVariables(mv) => mv.variables.iter().map(|v| v.title.as_str()).collect(),
         TableArchetype::Nested(t) => t.groups.iter().map(|g| g.title.as_str()).collect(),
     }
-}
-
-fn resolve_simulated_title_index(titles: &[String], needle: &str) -> Option<usize> {
-    let trimmed = needle.trim();
-    if let Some(pos) = titles.iter().position(|t| t.trim() == trimmed) {
-        return Some(pos);
-    }
-    if let Some(pos) = titles.iter().position(|t| t.trim().eq_ignore_ascii_case(trimmed)) {
-        return Some(pos);
-    }
-    (0..titles.len()).find(|&i| {
-        let lbl = default_column_label(i);
-        if trimmed.eq_ignore_ascii_case("e") { lbl == trimmed } else { lbl.eq_ignore_ascii_case(trimmed) }
-    })
-}
-
-fn predicate_depends_on_derived(rules: &[SelectRule], source_arch: &TableArchetype, parsed_derived: &[(String, Expr)]) -> bool {
-    if parsed_derived.is_empty() {
-        return false;
-    }
-    let mut sim_titles: Vec<String> = archetype_column_titles(source_arch).into_iter().map(str::to_owned).collect();
-    let base_col_count = sim_titles.len();
-    let mut derived_indices: HashSet<usize> = HashSet::new();
-    for (d_title, _) in parsed_derived {
-        let borrowed: Vec<&str> = sim_titles.iter().map(String::as_str).collect();
-        if let Some(existing) = find_matching_column_title(&borrowed, d_title) {
-            derived_indices.insert(existing);
-        } else {
-            let new_idx = sim_titles.len();
-            sim_titles.push(d_title.clone());
-            derived_indices.insert(new_idx);
-        }
-    }
-
-    rules.iter().any(|rule| {
-        let SelectRule::Predicate(formula) = rule else {
-            return false;
-        };
-        parse_formula(formula).is_ok_and(|expr| {
-            extract_dependencies(&expr).iter().any(|dep| match dep {
-                DependencyTarget::ColumnIndex(idx) => derived_indices.contains(idx) || *idx >= base_col_count,
-                DependencyTarget::ColumnName(name) => {
-                    let trimmed = name.trim();
-                    parsed_derived.iter().any(|(d_title, _)| d_title.eq_ignore_ascii_case(trimmed))
-                        || resolve_simulated_title_index(&sim_titles, trimmed).is_some_and(|idx| derived_indices.contains(&idx))
-                }
-                _ => false,
-            })
-        })
-    })
 }
 
 fn find_matching_column_title(titles: &[&str], target: &str) -> Option<usize> {
@@ -846,7 +799,11 @@ fn apply_derived_column(working: &mut DataSheet, title: &str, expr: &Expr, info_
             Ok(idx)
         }
         TableArchetype::Survival(t) => apply_derived_to_datasets(&mut t.cohorts, 1, title, &cells, rows),
-        TableArchetype::PartsOfWhole(t) => apply_derived_to_datasets(&mut t.data_sets, 1, title, &cells, rows),
+        TableArchetype::PartsOfWhole(t) => {
+            let idx = apply_derived_to_datasets(&mut t.data_sets, 1, title, &cells, rows)?;
+            crate::ops::validate_parts_of_whole_non_negative(t)?;
+            Ok(idx)
+        }
         TableArchetype::Nested(t) => {
             let titles: Vec<&str> = t.groups.iter().map(|g| g.title.as_str()).collect();
             if let Some(idx) = find_matching_column_title(&titles, title) {
@@ -1051,7 +1008,8 @@ pub(crate) fn retain_sheet_columns_in_place(sheet: &mut DataSheet, selected: &[u
     sheet.exclusion_notes = remap_selected_column_coords(&sheet.exclusion_notes, selected, false);
     sheet.prune_stale_exclusion_notes();
     sheet.plate_well_origins = remap_selected_column_coords(&sheet.plate_well_origins, selected, false);
-    sheet.prune_stale_plate_well_origins();
+    sheet.update_format_metadata(|fmt| fmt.map_columns(|c| selected.iter().position(|&s| s == c)));
+    sheet.prune_stale_cell_metadata();
     Ok(())
 }
 
@@ -1139,6 +1097,7 @@ fn project_archetype(arch: &TableArchetype, target: TableKind, selected: &[usize
                 populate_single_datasets(&mut t.data_sets, &titles, &grid);
             }
             t.slice_labels = row_titles;
+            crate::ops::validate_parts_of_whole_non_negative(&t)?;
             Ok(TableArchetype::PartsOfWhole(t))
         }
         TableKind::Survival => project_into_survival(rows, &titles, row_titles, &grid),

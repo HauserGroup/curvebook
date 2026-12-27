@@ -3,7 +3,9 @@
 
 mod advanced_mv_heatmap;
 mod axes_tab;
+mod colormap_controls;
 mod data_tab;
+mod figure_style_section;
 mod legends_annotations_canvas;
 
 use std::collections::BTreeMap;
@@ -31,15 +33,16 @@ pub enum GraphInspectorPopup {
     LineStyle,
     ErrorBarMetric,
     Palette,
-    AdvPalette,
     CvdPreview,
     SpecializedScale,
     CategoricalTickSource,
     TickFormat,
     HeatmapColormap,
+    ColormapBins,
     LegendPosition,
     EstimationEffectSize,
     EstimationComparisonMode,
+    LinkAxisPeer,
 }
 
 /// Out-of-range clamp behavior for Multivariate continuous color ramps.
@@ -64,6 +67,15 @@ pub(super) struct MvLevelsCacheKey {
 
 /// Persistent Graph Inspector UI state (collapsible Advanced sections, live draft inputs,
 /// scrub spinners, active popups, and inline categorical guard state).
+/// Per-graph custom bracket label draft state (`CB-1519`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BracketCustomLabelDraft {
+    pub custom_mode: bool,
+    pub draft: String,
+    pub dirty: bool,
+    pub synced_seq: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct GraphInspectorEguiState {
     pub data_advanced_open: bool,
@@ -88,7 +100,7 @@ pub struct GraphInspectorEguiState {
 
     // Axis drafts & sync tracking
     pub axes_selected_segment: usize,
-    pub axes_synced_key: Option<(SheetId, u8, usize, u64)>,
+    pub axes_synced_key: Option<(SheetId, u8, usize, u64, char)>,
     pub axis_title_draft: String,
     pub axis_min_draft: String,
     pub axis_max_draft: String,
@@ -104,6 +116,10 @@ pub struct GraphInspectorEguiState {
     pub axis_stroke_spinner: ScrubUnitFieldState,
     pub axis_tick_font_spinner: ScrubUnitFieldState,
     pub axis_title_font_spinner: ScrubUnitFieldState,
+    pub axis_symlog_linthresh_spinner: ScrubUnitFieldState,
+    pub axis_asinh_scale_spinner: ScrubUnitFieldState,
+    pub colormap_linthresh_spinner: ScrubUnitFieldState,
+    pub colormap_center_spinner: ScrubUnitFieldState,
 
     // Categorical axis guard confirmation state
     pub guard_pending_axis: Option<u8>,
@@ -121,7 +137,7 @@ pub struct GraphInspectorEguiState {
     pub add_tick_error: Option<String>,
 
     // Heatmap drafts & spinner
-    pub heatmap_synced_key: Option<(SheetId, u64)>,
+    pub heatmap_synced_key: Option<(SheetId, u64, char)>,
     pub heatmap_auto_range: bool,
     pub heatmap_min_draft: String,
     pub heatmap_max_draft: String,
@@ -129,7 +145,7 @@ pub struct GraphInspectorEguiState {
     pub heatmap_gap_spinner: ScrubUnitFieldState,
 
     // Multivariate drafts & spinners
-    pub mv_synced_key: Option<(SheetId, u64)>,
+    pub mv_synced_key: Option<(SheetId, u64, char)>,
     pub mv_selected_level: Option<String>,
     pub(super) mv_levels_cache: Option<(MvLevelsCacheKey, (Vec<String>, bool))>,
     pub mv_clamp_min_draft: String,
@@ -142,8 +158,14 @@ pub struct GraphInspectorEguiState {
     // Pairwise one-click auto-add brackets picker (`R10.51`)
     pub auto_brackets_picker_open: Option<SheetId>,
 
+    // Per-graph custom bracket label drafts (`F4.6`, `CB-1519`) & Figure Style / default-rationale disclosures (`F2.7`, `SP10.4`)
+    pub bracket_custom_labels: BTreeMap<SheetId, BracketCustomLabelDraft>,
+    pub figure_style_open: bool,
+    pub why_default_open: bool,
+
     // Volcano plot spinners (`R26.11`)
     pub volcano_p_spinner: ScrubUnitFieldState,
+    pub volcano_fc_lower_spinner: ScrubUnitFieldState,
     pub volcano_fc_spinner: ScrubUnitFieldState,
     pub volcano_top_n_spinner: ScrubUnitFieldState,
     pub volcano_ns_alpha_spinner: ScrubUnitFieldState,
@@ -151,7 +173,7 @@ pub struct GraphInspectorEguiState {
     // Per-window session style caches for switch-away-and-back restoration (`R27.8`, `I3.5`)
     pub saved_scatter_gdo: BTreeMap<(SheetId, usize), GraphicalDataObject>,
     pub saved_bar_gdo: BTreeMap<(SheetId, usize), GraphicalDataObject>,
-    pub saved_series_marker: BTreeMap<(SheetId, usize), MarkerStyle>,
+    pub saved_series_marker: BTreeMap<(SheetId, usize), (MarkerStyle, curvebook_doc::SeriesStyleOverrideFlags)>,
     pub saved_mv_cat_summary: BTreeMap<SheetId, MultivariatePlotMode>,
     pub saved_mv_color_constant: BTreeMap<SheetId, ColorChannelMapping>,
     pub saved_mv_color_categorical: BTreeMap<SheetId, ColorChannelMapping>,
@@ -195,6 +217,10 @@ impl Default for GraphInspectorEguiState {
             axis_stroke_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             axis_tick_font_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             axis_title_font_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
+            axis_symlog_linthresh_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
+            axis_asinh_scale_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
+            colormap_linthresh_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
+            colormap_center_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             guard_pending_axis: None,
             guard_pending_scale: None,
             guard_pending_tick_format: None,
@@ -217,11 +243,15 @@ impl Default for GraphInspectorEguiState {
             mv_clamp_min_draft: String::new(),
             mv_clamp_max_draft: String::new(),
             mv_clamp_error: None,
-            mv_out_of_range: InspectorMvOorPolicy::ClampToBounds,
+            mv_out_of_range: InspectorMvOorPolicy::Omit,
             mv_min_radius_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             mv_max_radius_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             auto_brackets_picker_open: None,
+            bracket_custom_labels: BTreeMap::new(),
+            figure_style_open: false,
+            why_default_open: false,
             volcano_p_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
+            volcano_fc_lower_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             volcano_fc_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             volcano_top_n_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             volcano_ns_alpha_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
@@ -302,43 +332,11 @@ pub(crate) fn series_primary_color(series: &SeriesSpec) -> Rgba8 {
         GraphicalDataObject::BarWithReplicates { fill_color, .. }
         | GraphicalDataObject::BoxAndWhisker { fill_color, .. }
         | GraphicalDataObject::Violin { fill_color, .. }
+        | GraphicalDataObject::Raincloud { fill_color, .. }
         | GraphicalDataObject::FloatingBar { fill_color, .. } => *fill_color,
         GraphicalDataObject::AlignedDotPlot { marker, .. } => marker.fill_color,
         GraphicalDataObject::BeforeAfterLines { line_color, .. } | GraphicalDataObject::KaplanMeierStep { line_color, .. } => *line_color,
         GraphicalDataObject::PartsOfWhole { .. } => Rgba8::BLACK,
-    }
-}
-
-pub(super) fn set_series_primary_color(series: &mut SeriesSpec, color: Rgba8) {
-    match &mut series.gdo {
-        GraphicalDataObject::ScatterAndLine { marker, line, .. } => {
-            if let Some(m) = marker {
-                m.fill_color = color;
-                m.stroke_color = color;
-            }
-            if let Some(l) = line {
-                l.color = color;
-            }
-        }
-        GraphicalDataObject::BarWithReplicates { fill_color, .. } | GraphicalDataObject::FloatingBar { fill_color, .. } => {
-            *fill_color = color.with_alpha(200);
-        }
-        GraphicalDataObject::BoxAndWhisker { fill_color, .. } | GraphicalDataObject::Violin { fill_color, .. } => {
-            *fill_color = color.with_alpha(180);
-        }
-        GraphicalDataObject::AlignedDotPlot { marker, .. } => {
-            marker.fill_color = color;
-            marker.stroke_color = color;
-        }
-        GraphicalDataObject::BeforeAfterLines { marker, line_color, .. } => {
-            *line_color = color;
-            if let Some(m) = marker {
-                m.fill_color = color;
-                m.stroke_color = color;
-            }
-        }
-        GraphicalDataObject::KaplanMeierStep { line_color, .. } => *line_color = color,
-        GraphicalDataObject::PartsOfWhole { .. } => {}
     }
 }
 
@@ -427,7 +425,7 @@ pub(in crate::egui_shell::trailing_studio) fn overlay_pending_figure_style(
     base: &FigureStyle,
     pending: Option<&super::PendingStudioEdit>,
 ) -> FigureStyle {
-    let mut next = *base;
+    let mut next = base.clone();
     if let Some(p) = pending
         && let super::PendingStudioEditOp::GraphSpec { sheet_id: sid, field, value, .. } = &p.op
         && sid == sheet_id
@@ -446,7 +444,7 @@ pub(in crate::egui_shell::trailing_studio) fn build_figure_style_spec_intent(
     field: &str,
     value: f64,
 ) -> Option<(&'static str, Value)> {
-    let mut next = gs.spec.figure_style;
+    let mut next = gs.spec.figure_style.clone();
     match field {
         "figure_tick_pt" => next.type_roles.tick_pt = Some(value.clamp_or_lo(4.0, 36.0)),
         "figure_axis_title_pt" => next.type_roles.axis_title_pt = Some(value.clamp_or_lo(5.0, 48.0)),
@@ -485,6 +483,43 @@ pub(in crate::egui_shell::trailing_studio) fn render_graph_inspector_studio(
         GraphStudioTab::Axes => axes_tab::render_axes_tab(ui, app, gs, state, ctx_in, meta, intents),
         GraphStudioTab::Legends => legends_annotations_canvas::render_legends_tab(ui, app, gs, state, ctx_in, meta, intents),
         GraphStudioTab::Annotations => legends_annotations_canvas::render_annotations_tab(ui, app, gs, state, ctx_in, meta, intents),
-        GraphStudioTab::Canvas => legends_annotations_canvas::render_canvas_tab(ui, app, gs, ctx_in, meta, intents),
+        GraphStudioTab::Canvas => legends_annotations_canvas::render_canvas_tab(ui, app, gs, state, ctx_in, meta, intents),
     }
+}
+
+#[cfg(test)]
+pub(in crate::egui_shell::trailing_studio) fn compute_drawn_heatmap_range_for_test(
+    doc: &curvebook_doc::ProjectDocument,
+    gs: &GraphSheet,
+) -> (f64, f64) {
+    colormap_controls::compute_drawn_heatmap_range(doc, gs)
+}
+
+#[cfg(test)]
+pub(in crate::egui_shell::trailing_studio) fn resolve_volcano_fc_cutoffs_for_test(
+    doc: &curvebook_doc::ProjectDocument,
+    gs: &GraphSheet,
+    volc: &curvebook_doc::VolcanoSpec,
+) -> Option<(f64, f64)> {
+    data_tab::resolve_volcano_fc_cutoffs_for_test(doc, gs, volc)
+}
+
+#[cfg(test)]
+pub(in crate::egui_shell::trailing_studio) fn restore_or_default_marker_patch_for_test(
+    sheet_id: &SheetId,
+    series_index: usize,
+    series: &curvebook_doc::SeriesSpec,
+    state: &TrailingStudioEguiState,
+) -> serde_json::Value {
+    data_tab::restore_or_default_marker_patch(sheet_id, series_index, series, state)
+}
+
+#[cfg(test)]
+pub(in crate::egui_shell::trailing_studio) const fn graph_kind_supports_raw_data_for_test(kind: curvebook_doc::GraphKind) -> bool {
+    data_tab::graph_kind_supports_raw_data(kind)
+}
+
+#[cfg(test)]
+pub(in crate::egui_shell::trailing_studio) const fn graph_kind_supports_error_bars_for_test(kind: curvebook_doc::GraphKind) -> bool {
+    data_tab::graph_kind_supports_error_bars(kind)
 }

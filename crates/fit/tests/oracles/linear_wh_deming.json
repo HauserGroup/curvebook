@@ -1,0 +1,516 @@
+{
+  "schema_version": 1,
+  "generator": "crates/fit/tests/reference/linear_wh_deming_oracles.R",
+  "versions": {
+    "R": "4.6.1"
+  },
+  "notes": "Independent pinned R 4.6.1 oracles for Working-Hotelling simultaneous confidence bands and duplicate-pair Deming repeatability regression.",
+  "cases": [
+    {
+      "id": "working_hotelling_95",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::lm(y ~ x) + stats::predict(..., se.fit = TRUE) + sqrt(2 * stats::qf(0.95, 2, df)) (Working & Hotelling 1929)",
+      "inputs": {
+        "x": [1, 2, 3, 4, 5, 6, 7, 8],
+        "y": [2.7000000000000002, 4.2999999999999998, 6.9000000000000004, 8.0999999999999996, 10.6, 12.199999999999999, 14.800000000000001, 16.300000000000001],
+        "x_eval": [1, 4.5, 8],
+        "confidence_percent": 95
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "w_mult",
+          "expected": 3.2072582838881929,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "y_hat",
+          "expected": [2.5666666666666669, 9.4874999999999989, 16.408333333333331],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "wh_lo",
+          "expected": [1.9080378804085592, 9.1267541567441857, 15.749704547075224],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "wh_hi",
+          "expected": [3.2252954529247746, 9.8482458432558122, 17.066962119591437],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "pt_lo",
+          "expected": [2.0641793582087953, 9.2122763662975657, 15.90584602487546],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "pt_hi",
+          "expected": [3.0691539751245385, 9.7627236337024321, 16.910820641791204],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "pi_lo",
+          "expected": [1.6401258507561085, 8.6618290988927011, 15.481792517422774],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "pi_hi",
+          "expected": [3.4932074825772252, 10.313170901107297, 17.334874149243891],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "working_hotelling_99",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::lm(y ~ x) + stats::predict(..., se.fit = TRUE) + sqrt(2 * stats::qf(0.99, 2, df)) (Working & Hotelling 1929)",
+      "inputs": {
+        "x": [1, 2, 3, 4, 5, 6, 7, 8],
+        "y": [2.7000000000000002, 4.2999999999999998, 6.9000000000000004, 8.0999999999999996, 10.6, 12.199999999999999, 14.800000000000001, 16.300000000000001],
+        "x_eval": [1, 4.5, 8],
+        "confidence_percent": 99
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "w_mult",
+          "expected": 4.6743484039678371,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "y_hat",
+          "expected": [2.5666666666666669, 9.4874999999999989, 16.408333333333331],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "wh_lo",
+          "expected": [1.6067625543852677, 8.9617388646615055, 15.448429221051931],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "wh_hi",
+          "expected": [3.526570778948066, 10.013261135338492, 17.368237445614731],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "pt_lo",
+          "expected": [1.8053251713181244, 9.0704960890328881, 15.646991837984789],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "pt_hi",
+          "expected": [3.3280081620152093, 9.9045039109671098, 17.169674828681874],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "pi_lo",
+          "expected": [1.1628223139571203, 8.2364882670986646, 15.004488980623785],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "pi_hi",
+          "expected": [3.9705110193762136, 10.738511732901333, 17.81217768604288],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "working_hotelling_fixed_point_95",
+      "kind": "tool",
+      "source": "R 4.6.1 fixed-point stats::lm(I(y-y0) ~ 0 + I(x-x0)) + sqrt(stats::qf(0.95, 1, df)) (Working & Hotelling 1929)",
+      "inputs": {
+        "x": [1, 2, 3, 4, 5, 6, 7, 8],
+        "y": [2.7000000000000002, 4.2999999999999998, 6.9000000000000004, 8.0999999999999996, 10.6, 12.199999999999999, 14.800000000000001, 16.300000000000001],
+        "x_eval": [1, 4.5, 8],
+        "fixed_x0": 2,
+        "fixed_y0": 5,
+        "confidence_percent": 95
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "w_mult",
+          "expected": 2.3646242515927836,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "y_hat",
+          "expected": [3.1217391304347819, 9.6956521739130448, 16.26956521739131],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "wh_lo",
+          "expected": [3.0128141531054684, 9.4233397305897615, 15.616015353415429],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "wh_hi",
+          "expected": [3.2306641077640954, 9.9679646172363281, 16.923115081367193],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "pt_lo",
+          "expected": [3.0128141531054684, 9.4233397305897597, 15.616015353415428],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "pt_hi",
+          "expected": [3.2306641077640954, 9.9679646172363299, 16.92311508136719],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "pi_lo",
+          "expected": [2.0713046899218064, 8.6159754028753817, 15.03721977562893],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "pi_hi",
+          "expected": [4.1721735709477574, 10.775328944950708, 17.501910659153687],
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "deming_duplicate_pairs_95",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::aov within-subject MS repeatability SD + base::svd Deming + LOO jackknife at 95% (Dahlberg 1940; Deming 1943; Linnet 1990)",
+      "inputs": {
+        "x1": [10.199999999999999, 19.399999999999999, 30.800000000000001, 41.100000000000001, 49.5, 60.899999999999999, 71.299999999999997, 79.400000000000006],
+        "x2": [9.5999999999999996, 20.5, 29.699999999999999, 39.799999999999997, 50.799999999999997, 59.399999999999999, 70.099999999999994, 80.700000000000003],
+        "y1": [13.1, 24.800000000000001, 37.200000000000003, 48.899999999999999, 61.399999999999999, 73.099999999999994, 85.200000000000003, 97.599999999999994],
+        "y2": [13.5, 25.100000000000001, 36.799999999999997, 49.200000000000003, 60.899999999999999, 73.599999999999994, 84.799999999999997, 97.099999999999994],
+        "confidence_percent": 95
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "sd_x",
+          "expected": 0.84926438757315525,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "sd_y",
+          "expected": 0.29685855217595375,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "lambda",
+          "expected": 8.1843971631203196,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "slope",
+          "expected": 1.1961636597327558,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "intercept",
+          "expected": 1.0771525800794279,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "se_slope",
+          "expected": 0.010018146089255182,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "se_intercept",
+          "expected": 0.40395711150602653,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "ci_slope_lo",
+          "expected": 1.1716501393404557,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "ci_slope_hi",
+          "expected": 1.220677180125056,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "ci_intercept_lo",
+          "expected": 0.088705136581041955,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "ci_intercept_hi",
+          "expected": 2.0656000235778138,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "sy_x",
+          "expected": 0.12452544619041696,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "deming_duplicate_pairs_99",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::aov within-subject MS repeatability SD + base::svd Deming + LOO jackknife at 99% (Dahlberg 1940; Deming 1943; Linnet 1990)",
+      "inputs": {
+        "x1": [5, 12.1, 18.899999999999999, 26.199999999999999, 34, 41.799999999999997],
+        "x2": [5.2000000000000002, 11.9, 19.199999999999999, 25.899999999999999, 34.299999999999997, 41.5],
+        "y1": [7.7999999999999998, 15.6, 24.399999999999999, 32.100000000000001, 40.899999999999999, 51.200000000000003],
+        "y2": [9.0999999999999996, 17.199999999999999, 22.899999999999999, 34, 42.600000000000001, 49.5],
+        "confidence_percent": 99
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "sd_x",
+          "expected": 0.19148542155127035,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "sd_y",
+          "expected": 1.1507244095206561,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "lambda",
+          "expected": 0.027690371302706972,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "slope",
+          "expected": 1.1511401693005237,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "intercept",
+          "expected": 2.4654427727546242,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "se_slope",
+          "expected": 0.0064036416526596822,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "se_intercept",
+          "expected": 0.27062281844572939,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "ci_slope_lo",
+          "expected": 1.12165719560955,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "ci_slope_hi",
+          "expected": 1.1806231429914973,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "ci_intercept_lo",
+          "expected": 1.2194696422783615,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "ci_intercept_hi",
+          "expected": 3.7114159032308871,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1.0000000000000001e-09,
+            "rel_tol": 1.0000000000000001e-09
+          }
+        },
+        {
+          "name": "sy_x",
+          "expected": 0.4769414647146541,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    }
+  ]
+}

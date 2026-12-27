@@ -90,12 +90,8 @@ impl<'de> Visitor<'de> for WholeU64Visitor {
 
     fn visit_f64<E: DeError>(self, value: f64) -> Result<Self::Value, E> {
         // Exact IEEE-754 whole-integer conversion up to 2^53 - 1 so `300.0` parses identically to `300`.
-        const MAX_SAFE_INT_F64: f64 = 9_007_199_254_740_991.0;
-        if !value.is_finite() || value < 0.0 || value.fract() != 0.0 || value > MAX_SAFE_INT_F64 {
-            return Err(E::custom(format!("expected finite non-negative whole integer, got {value}")));
-        }
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let parsed = value as u64;
+        let parsed = crate::cmd::analysis::whole_f64_to_u64(value)
+            .ok_or_else(|| E::custom(format!("expected finite non-negative whole integer, got {value}")))?;
         self.visit_u64(parsed)
     }
 }
@@ -168,6 +164,9 @@ pub struct ExportSvgParams {
     /// Omit opaque sheet canvas background fill for transparent SVG export.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transparent_bg: Option<bool>,
+    /// Refuse export before writing any bytes when degradation warnings (font fallback, omitted curves, or preflight issues) occur.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strict: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -200,6 +199,9 @@ pub struct ExportPdfParams {
     /// Outline text glyphs into vector paths.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outline_text: Option<bool>,
+    /// Refuse export before writing any bytes when degradation warnings (font fallback, omitted curves, or preflight issues) occur.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strict: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -233,6 +235,9 @@ pub struct ExportPngParams {
     /// Convert raster output to grayscale (`sRGB` when `false` or omitted).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grayscale: Option<bool>,
+    /// Refuse export before writing any bytes when degradation warnings (font fallback, omitted curves, or preflight issues) occur.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strict: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -269,6 +274,9 @@ pub struct ExportTiffParams {
     /// Convert raster output to grayscale (`sRGB` when `false` or omitted).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grayscale: Option<bool>,
+    /// Refuse export before writing any bytes when degradation warnings (font fallback, omitted curves, or preflight issues) occur.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strict: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -297,12 +305,15 @@ pub struct ExportJpgParams {
     #[schemars(range(min = 1))]
     pub dpi: Option<u16>,
     /// JPEG quality (`1..=100`, default 92).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_u8")]
     #[schemars(range(min = 1, max = 100))]
     pub quality: Option<u8>,
     /// Convert raster output to grayscale (`sRGB` when `false` or omitted).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grayscale: Option<bool>,
+    /// Refuse export before writing any bytes when degradation warnings (font fallback, omitted curves, or preflight issues) occur.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strict: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -318,6 +329,9 @@ pub struct ExportEmfParams {
     /// Include base64-encoded EMF bytes in response (defaults to `true` when `path` is omitted).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub return_bytes: Option<bool>,
+    /// Refuse export before writing any bytes when degradation warnings (font fallback, omitted curves, or preflight issues) occur.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strict: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -349,6 +363,9 @@ pub struct ExportPptxParams {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_u16")]
     #[schemars(range(min = 18, max = 2400))]
     pub dpi: Option<u16>,
+    /// Refuse export before writing any bytes when degradation warnings (font fallback, omitted curves, or preflight issues) occur.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strict: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -388,6 +405,9 @@ pub struct ExportDocxParams {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_u16")]
     #[schemars(range(min = 18, max = 2400))]
     pub dpi: Option<u16>,
+    /// Refuse export before writing any bytes when degradation warnings (font fallback, omitted curves, or preflight issues) occur.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strict: Option<bool>,
 }
 
 // ---------------------------------------------------------------------------
@@ -429,7 +449,11 @@ fn exec_svg_with_id(ctx: &mut Ctx<'_>, command_id: &str, params: ExportSvgParams
         opts.transparent_bg = tb;
     }
 
-    let req = ExportArtifactRequest { target: ExportTarget::Explicit(id.clone()), format: ExportArtifactFormat::Svg { options: opts } };
+    let req = ExportArtifactRequest {
+        target: ExportTarget::Explicit(id.clone()),
+        format: ExportArtifactFormat::Svg { options: opts },
+        strict: params.strict.unwrap_or(false),
+    };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), command_id)?;
     check_mcp_inline_return_budget(ctx.caller, return_bytes, command_id, artifact.bytes.len())?;
     artifact.write_if_requested_for_session(ctx.session, params.path.as_deref(), "svg")?;
@@ -506,7 +530,11 @@ fn exec_pdf_with_id(ctx: &mut Ctx<'_>, command_id: &str, params: ExportPdfParams
         (ExportTarget::Explicit(parse_sheet_id(&raw_id)?), None)
     };
 
-    let req = ExportArtifactRequest { target, format: ExportArtifactFormat::Pdf { options: opts, all_graphs: false, sheet_ids } };
+    let req = ExportArtifactRequest {
+        target,
+        format: ExportArtifactFormat::Pdf { options: opts, all_graphs: false, sheet_ids },
+        strict: params.strict.unwrap_or(false),
+    };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), command_id)?;
     check_mcp_inline_return_budget(ctx.caller, return_bytes, command_id, artifact.bytes.len())?;
     artifact.write_if_requested_for_session(ctx.session, params.path.as_deref(), "pdf")?;
@@ -545,6 +573,7 @@ fn exec_png_with_id(ctx: &mut Ctx<'_>, command_id: &str, params: ExportPngParams
             transparent_bg: params.transparent_bg.unwrap_or(false),
             grayscale: params.grayscale.unwrap_or(false),
         },
+        strict: params.strict.unwrap_or(false),
     };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), command_id)?;
     check_mcp_inline_return_budget(ctx.caller, return_bytes, command_id, artifact.bytes.len())?;
@@ -594,6 +623,7 @@ pub(crate) fn exec_export_tiff(ctx: &mut Ctx<'_>, params: ExportTiffParams) -> R
             transparent_bg: params.transparent_bg.unwrap_or(false),
             grayscale: params.grayscale.unwrap_or(false),
         },
+        strict: params.strict.unwrap_or(false),
     };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), "export.tiff")?;
     check_mcp_inline_return_budget(ctx.caller, return_bytes, "export.tiff", artifact.bytes.len())?;
@@ -631,6 +661,7 @@ pub(crate) fn exec_export_jpg(ctx: &mut Ctx<'_>, params: ExportJpgParams) -> Res
             sizing: RasterSizingPolicy::StrictLimits,
             grayscale: params.grayscale.unwrap_or(false),
         },
+        strict: params.strict.unwrap_or(false),
     };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), "export.jpg")?;
     check_mcp_inline_return_budget(ctx.caller, return_bytes, "export.jpg", artifact.bytes.len())?;
@@ -661,7 +692,11 @@ pub(crate) fn exec_layout_export_emf(ctx: &mut Ctx<'_>, params: ExportEmfParams)
 fn exec_emf_with_kind(ctx: &mut Ctx<'_>, command_id: &str, kind: EmfSheetKind, params: ExportEmfParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let return_bytes = params.return_bytes.unwrap_or(params.path.is_none());
-    let req = ExportArtifactRequest { target: ExportTarget::Explicit(id.clone()), format: ExportArtifactFormat::Emf { require_kind: Some(kind) } };
+    let req = ExportArtifactRequest {
+        target: ExportTarget::Explicit(id.clone()),
+        format: ExportArtifactFormat::Emf { require_kind: Some(kind) },
+        strict: params.strict.unwrap_or(false),
+    };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), command_id)?;
     check_mcp_inline_return_budget(ctx.caller, return_bytes, command_id, artifact.bytes.len())?;
     let bytes_written = if params.path.is_some() {
@@ -712,6 +747,7 @@ pub(crate) fn exec_export_pptx(ctx: &mut Ctx<'_>, params: ExportPptxParams) -> R
             dpi,
             title: None,
         }),
+        strict: params.strict.unwrap_or(false),
     };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), "export.pptx")?;
     check_mcp_inline_return_budget(ctx.caller, return_bytes, "export.pptx", artifact.bytes.len())?;
@@ -758,6 +794,7 @@ pub(crate) fn exec_export_docx(ctx: &mut Ctx<'_>, params: ExportDocxParams) -> R
             outline_text,
             dpi,
         }),
+        strict: params.strict.unwrap_or(false),
     };
     let artifact = export_document_artifact(ctx.session.document(), &req, Some(ctx.cancelled), "export.docx")?;
     check_mcp_inline_return_budget(ctx.caller, return_bytes, "export.docx", artifact.bytes.len())?;
@@ -1021,14 +1058,24 @@ mod tests {
         let ifd_off = u32::from_le_bytes(tiff_bytes[4..8].try_into().unwrap()) as usize;
         let count = u16::from_le_bytes(tiff_bytes[ifd_off..ifd_off + 2].try_into().unwrap()) as usize;
         let mut strip_off = 0usize;
+        let mut samples_per_pixel = 4u16;
         for i in 0..count {
             let e = ifd_off + 2 + i * 12;
             let tag = u16::from_le_bytes(tiff_bytes[e..e + 2].try_into().unwrap());
+            let val_count = u32::from_le_bytes(tiff_bytes[e + 4..e + 8].try_into().unwrap());
+            let val_or_off = u32::from_le_bytes(tiff_bytes[e + 8..e + 12].try_into().unwrap()) as usize;
             if tag == 273 {
-                strip_off = u32::from_le_bytes(tiff_bytes[e + 8..e + 12].try_into().unwrap()) as usize;
+                strip_off =
+                    if val_count <= 1 { val_or_off } else { u32::from_le_bytes(tiff_bytes[val_or_off..val_or_off + 4].try_into().unwrap()) as usize };
+            } else if tag == 277 {
+                samples_per_pixel = u16::from_le_bytes(tiff_bytes[e + 8..e + 10].try_into().unwrap());
             }
         }
-        [tiff_bytes[strip_off], tiff_bytes[strip_off + 1], tiff_bytes[strip_off + 2], tiff_bytes[strip_off + 3]]
+        if samples_per_pixel == 3 {
+            [tiff_bytes[strip_off], tiff_bytes[strip_off + 1], tiff_bytes[strip_off + 2], 255]
+        } else {
+            [tiff_bytes[strip_off], tiff_bytes[strip_off + 1], tiff_bytes[strip_off + 2], tiff_bytes[strip_off + 3]]
+        }
     }
 
     #[test]
@@ -1041,12 +1088,9 @@ mod tests {
         let svg_opaque_str = svg_opaque.payload["svg"].as_str().expect("opaque svg str");
         let svg_trans = session.execute("graph.exportSvg", json!({ "sheet_id": "g1", "transparent_bg": true })).expect("transparent svg");
         let svg_trans_str = svg_trans.payload["svg"].as_str().expect("transparent svg str");
+        assert!(svg_opaque_str.contains("d=\"M0 0 H252 V180 H0 Z\" fill=\"#FFFFFF\""), "opaque SVG must include white paper fill: {svg_opaque_str}");
         assert!(
-            svg_opaque_str.contains("d=\"M0.000 0.000 L252.000 0.000 L252.000 180.000 L0.000 180.000 Z\" fill=\"#FFFFFF\""),
-            "opaque SVG must include white paper fill: {svg_opaque_str}"
-        );
-        assert!(
-            !svg_trans_str.contains("d=\"M0.000 0.000 L252.000 0.000 L252.000 180.000 L0.000 180.000 Z\" fill=\"#FFFFFF\""),
+            !svg_trans_str.contains("d=\"M0 0 H252 V180 H0 Z\" fill=\"#FFFFFF\""),
             "transparent SVG must omit full-canvas white paper fill: {svg_trans_str}"
         );
 

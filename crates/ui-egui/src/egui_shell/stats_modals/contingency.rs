@@ -10,7 +10,7 @@ use crate::modal_predicates::{
 };
 
 use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, edit_analysis_draft};
-use crate::egui_shell::{ContingencyCiTarget, FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
+use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens};
 
 use super::helpers::render_dataset_checklist;
 
@@ -114,13 +114,10 @@ pub(super) fn render_contingency_design(
         },
     );
 
+    let locale = tokens.locale;
     form.ui.add_space(6.0);
-    form.section_title_with_tooltip(
-        "2×2 Effect-Size CI Methods",
-        "Choose confidence interval estimators for proportions, odds ratios, and relative risks in 2×2 tables.",
-    );
-    let or_ci_en =
-        r6_contingency_ci_selector(rows, cols, ep.contingency_odds_ratio_checked || c.compute_odds_and_risk_ratios, "Baptista-Pike / Woolf");
+    form.section_title_with_tooltip(tr(locale, "stats.contingency.ci.section"), tr(locale, "stats.contingency.ci.section_tooltip"));
+    let or_ci_en = r6_contingency_ci_selector(rows, cols, ep.contingency_odds_ratio_checked || c.compute_odds_and_risk_ratios, "Baptista-Pike");
     let rr_ci_en = r6_contingency_ci_selector(rows, cols, ep.contingency_relative_risk_checked || c.compute_odds_and_risk_ratios, "Koopman");
     let arr_ci_en = r6_contingency_ci_selector(
         rows,
@@ -129,43 +126,35 @@ pub(super) fn render_contingency_design(
         "Newcombe-Wilson",
     );
     let diag_ci_en = r6_contingency_ci_selector(rows, cols, c.compute_sensitivity_specificity, "Wilson-Brown");
-    if let Some(target) = form.segmented_row([
-        SegmentItem::new(
-            "edit.contingency.ci.baptista_pike",
-            format!("OR CI: {}", ep.contingency_or_ci_method),
-            ContingencyCiTarget::OddsRatio,
-            ep.contingency_or_ci_method == "Baptista-Pike",
-        )
-        .with_enablement(or_ci_en),
-        SegmentItem::new(
-            "edit.contingency.ci.koopman",
-            format!("RR CI: {}", ep.contingency_rr_ci_method),
-            ContingencyCiTarget::RelativeRisk,
-            ep.contingency_rr_ci_method == "Koopman",
-        )
-        .with_enablement(rr_ci_en),
-        SegmentItem::new(
-            "edit.contingency.ci.newcombe_wilson",
-            format!("ARR CI: {}", ep.contingency_arr_ci_method),
-            ContingencyCiTarget::AttributableRisk,
-            ep.contingency_arr_ci_method == "Newcombe-Wilson",
-        )
-        .with_enablement(arr_ci_en),
-        SegmentItem::new(
-            "edit.contingency.ci.wilson_brown",
-            format!("Diag CI: {}", ep.contingency_diag_ci_method),
-            ContingencyCiTarget::Diagnostic,
-            ep.contingency_diag_ci_method == "Wilson-Brown",
-        )
-        .with_enablement(diag_ci_en),
-    ]) {
-        intents.push(UiIntent::StatParams(StatParamsIntent::CycleContingencyCi { which: target }));
-    }
-    if let Some(err) = ep.unsupported_contingency_ci_error() {
-        form.ui.add_space(4.0);
-        let resp = form.ui.add(egui::Label::new(egui::RichText::new(&err).small().color(form.tokens.error)).wrap().selectable(true));
-        form.record_visible(&resp, crate::egui_shell::FrameInspectEntryInput::new("edit.contingency.ci.error", "alert", &err));
-    }
+    let readonly_tip = tr(locale, "stats.contingency.ci.read_only_tooltip");
+    form.horizontal_wrapped(|row| {
+        for (widget_id, label, en) in [
+            ("edit.contingency.ci.baptista_pike", tr(locale, "stats.contingency.ci.or"), or_ci_en),
+            ("edit.contingency.ci.koopman", tr(locale, "stats.contingency.ci.rr"), rr_ci_en),
+            ("edit.contingency.ci.newcombe_wilson", tr(locale, "stats.contingency.ci.arr"), arr_ci_en),
+            ("edit.contingency.ci.wilson_brown", tr(locale, "stats.contingency.ci.diag"), diag_ci_en),
+        ] {
+            let text_color = if en.enabled { row.tokens.text_primary } else { row.tokens.text_disabled };
+            let bg = if en.enabled { row.tokens.panel_bg } else { row.tokens.surface_recessed };
+            let border = if en.enabled { row.tokens.border } else { row.tokens.divider };
+            let inner = egui::Frame::NONE
+                .fill(bg)
+                .stroke(egui::Stroke::new(1.0, border))
+                .corner_radius(egui::CornerRadius::same(row.tokens.metrics.radius_sm))
+                .inner_margin(egui::Vec2::new(row.tokens.metrics.space_md, row.tokens.metrics.space_xs))
+                .show(row.ui, |ui| {
+                    ui.label(egui::RichText::new(label).size(row.tokens.metrics.font_ui_small_pt).color(text_color));
+                });
+            let tip = en.disabled_reason.as_deref().unwrap_or(readonly_tip);
+            let resp = inner.response.on_hover_ui(|ui| {
+                ui.add(egui::Label::new(tip).wrap());
+            });
+            row.record_response(
+                &resp,
+                FrameInspectEntryInput::new(widget_id, "status", label).enabled(en.enabled).disabled_reason(en.disabled_reason.as_deref()),
+            );
+        }
+    });
 }
 
 pub(super) fn render_cmh_design(
@@ -178,7 +167,7 @@ pub(super) fn render_cmh_design(
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
     form.section_title_with_tooltip(
-        "Cochran-Mantel-Haenszel Chi-Square Test",
+        "Cochran\u{2013}Mantel\u{2013}Haenszel Chi-Square Test",
         "Test association across stratified 2×2 tables while controlling for a confounding stratum variable.",
     );
     if let Some(cc) = form.radio_grid(
@@ -197,7 +186,7 @@ pub(super) fn render_cmh_design(
     form.ui.add_space(4.0);
     form.ui.label(
         egui::RichText::new(
-            "Reports both corrected and uncorrected CMH chi-square, common Mantel-Haenszel OR with Robins-Breslow-Greenland CI, and Breslow-Day/Tarone homogeneity test.",
+            "Reports both corrected and uncorrected CMH chi-square, common Mantel\u{2013}Haenszel OR with Robins\u{2013}Breslow\u{2013}Greenland CI, and Breslow\u{2013}Day/Tarone homogeneity test.",
         )
         .small()
         .color(form.tokens.text_muted),

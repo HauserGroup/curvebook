@@ -136,10 +136,13 @@ pub(super) fn render_row_context_menu_popup(ui: &mut Ui, mctx: &MultiGridCtx<'_>
         None => format!("Row {} Actions", row + 1),
     };
     let paste_transpose_lbl = tr(mctx.locale, "grid.ctx.paste_transpose");
-    let exclude_sc = crate::menus::format_shortcut_for_platform("Cmd+E");
-    let cut_sc = crate::menus::format_shortcut_for_platform("Cmd+X");
-    let copy_sc = crate::menus::format_shortcut_for_platform("Cmd+C");
-    let paste_sc = crate::menus::format_shortcut_for_platform("Cmd+V");
+    let shortcut_hint = |cmd_id: &str| -> Option<String> {
+        mctx.app.shortcuts.active_combo(cmd_id).filter(|s| !s.is_empty()).map(crate::menus::format_shortcut_for_platform)
+    };
+    let exclude_sc = shortcut_hint("table.excludeCells");
+    let cut_sc = shortcut_hint("edit.cut");
+    let copy_sc = shortcut_hint("edit.copy");
+    let paste_sc = shortcut_hint("edit.paste");
 
     let mut entries: Vec<ActionMenuEntry<'_>> = Vec::with_capacity(18);
     let mut entry_wids: Vec<Option<(&'static str, bool)>> = Vec::with_capacity(18);
@@ -162,14 +165,21 @@ pub(super) fn render_row_context_menu_popup(ui: &mut Ui, mctx: &MultiGridCtx<'_>
     push_sep(&mut entries, &mut entry_wids);
 
     // Group 1: Graph point styling
+    let style_points_available = linked_graph.is_some_and(|g| !resolve_style_points_for_graph(ds, g, row, cell_ctx).is_empty());
     push_item(
         &mut entries,
         &mut entry_wids,
         "grid.ctx.style_points",
         ActionMenuItem::menu_item("grid.ctx.style_points", "Style Selected Points on Graph")
             .command_id(Some("ui.formatPoints.open"))
-            .enabled(has_graph)
-            .disabled_reason((!has_graph).then_some("No graph linked to this data table yet.")),
+            .enabled(style_points_available)
+            .disabled_reason(if !has_graph {
+                Some("No graph linked to this data table yet.")
+            } else if !style_points_available {
+                Some("This column is not plotted on the linked graph.")
+            } else {
+                None
+            }),
     );
     push_item(
         &mut entries,
@@ -204,7 +214,7 @@ pub(super) fn render_row_context_menu_popup(ui: &mut Ui, mctx: &MultiGridCtx<'_>
         "grid.ctx.exclude",
         ActionMenuItem::menu_item("grid.ctx.exclude", "Exclude Selected")
             .command_id(Some("table.excludeCells"))
-            .shortcut(Some(&exclude_sc))
+            .shortcut(exclude_sc.as_deref())
             .enabled(!ds.frozen)
             .disabled_reason(ds.frozen.then_some("Data sheet is frozen (read-only).")),
     );
@@ -226,7 +236,7 @@ pub(super) fn render_row_context_menu_popup(ui: &mut Ui, mctx: &MultiGridCtx<'_>
         "grid.ctx.cut",
         ActionMenuItem::menu_item("grid.ctx.cut", "Cut Selection")
             .command_id(Some("edit.cut"))
-            .shortcut(Some(&cut_sc))
+            .shortcut(cut_sc.as_deref())
             .enabled(!ds.frozen)
             .disabled_reason(ds.frozen.then_some("Data sheet is frozen (read-only).")),
     );
@@ -234,7 +244,7 @@ pub(super) fn render_row_context_menu_popup(ui: &mut Ui, mctx: &MultiGridCtx<'_>
         &mut entries,
         &mut entry_wids,
         "grid.ctx.copy",
-        ActionMenuItem::menu_item("grid.ctx.copy", "Copy Selection").command_id(Some("edit.copy")).shortcut(Some(&copy_sc)),
+        ActionMenuItem::menu_item("grid.ctx.copy", "Copy Selection").command_id(Some("edit.copy")).shortcut(copy_sc.as_deref()),
     );
     push_item(
         &mut entries,
@@ -242,7 +252,7 @@ pub(super) fn render_row_context_menu_popup(ui: &mut Ui, mctx: &MultiGridCtx<'_>
         "grid.ctx.paste",
         ActionMenuItem::menu_item("grid.ctx.paste", "Paste Here")
             .command_id(Some("edit.paste"))
-            .shortcut(Some(&paste_sc))
+            .shortcut(paste_sc.as_deref())
             .enabled(!ds.frozen)
             .disabled_reason(ds.frozen.then_some("Data sheet is frozen (read-only).")),
     );
@@ -333,22 +343,45 @@ struct RowCtxDispatch<'a> {
     mv_calc_target_col: Option<usize>,
 }
 
+fn resolve_style_points_for_graph(
+    ds: &DataSheet,
+    graph: &curvebook_doc::GraphSheet,
+    row: usize,
+    cell_ctx: Option<ContextCellTarget>,
+) -> Vec<serde_json::Value> {
+    if let Some(tgt) = cell_ctx
+        && !tgt.is_x
+    {
+        let Some(series_index) = crate::modal_predicates::resolve_graph_series_index_for_column(graph, &ds.id, tgt.col) else {
+            return Vec::new();
+        };
+        let subcol_count = crate::grid_view::data_set_subcolumn_count(&ds.archetype, tgt.col);
+        let mut pt = json!({ "series_index": series_index, "point_index": row });
+        if subcol_count > 1
+            && let Some(map) = pt.as_object_mut()
+        {
+            map.insert(String::from("subcol"), json!(tgt.subcol));
+        }
+        return vec![pt];
+    }
+    if let Some(series_index) = graph.spec.series.iter().position(|s| s.source_sheet_id == ds.id) {
+        vec![json!({ "series_index": series_index, "point_index": row })]
+    } else if !graph.spec.series.is_empty() {
+        vec![json!({ "series_index": 0, "point_index": row })]
+    } else {
+        Vec::new()
+    }
+}
+
 fn dispatch_row_context_menu_click(ui: &Ui, wid: &str, d: &RowCtxDispatch<'_>, intents: &mut PendingUiIntents) -> Option<LinkedDataRegion> {
     let &RowCtxDispatch { app, ds, row, cell_ctx, selected_x_bounds, linked_graph, row_override_points, mv_calc_target_col } = d;
     match wid {
         "grid.ctx.style_points" => {
             if let Some(g) = linked_graph {
-                let points: Vec<serde_json::Value> = if let Some(tgt) = cell_ctx
-                    && !tgt.is_x
-                    && tgt.col < g.spec.series.len()
-                {
-                    vec![json!({ "series_index": tgt.col, "point_index": row })]
-                } else if !g.spec.series.is_empty() {
-                    vec![json!({ "series_index": 0, "point_index": row })]
-                } else {
-                    Vec::new()
-                };
-                intents.push_ui("ui.formatPoints.open", json!({ "sheet_id": g.id.as_str(), "points": points }));
+                let points = resolve_style_points_for_graph(ds, g, row, cell_ctx);
+                if !points.is_empty() {
+                    intents.push_ui("ui.formatPoints.open", json!({ "sheet_id": g.id.as_str(), "points": points }));
+                }
             }
         }
         "grid.ctx.show_row_titles" => {
@@ -399,12 +432,12 @@ fn dispatch_row_context_menu_click(ui: &Ui, wid: &str, d: &RowCtxDispatch<'_>, i
                     && (r0..=r1).contains(&tgt.row)
                     && (s0..=s1).contains(&tgt.subcol)
                 {
-                    copy_x_range_to_clipboard(ui, app, ds, r0, r1, s0, s1);
+                    let _ = copy_x_range_to_clipboard(ui, app, ds, r0, r1, s0, s1);
                 } else {
-                    copy_x_range_to_clipboard(ui, app, ds, tgt.row, tgt.row, tgt.subcol, tgt.subcol);
+                    let _ = copy_x_range_to_clipboard(ui, app, ds, tgt.row, tgt.row, tgt.subcol, tgt.subcol);
                 }
             } else if let Some((xr0, xr1, xs0, xs1)) = selected_x_bounds {
-                copy_x_range_to_clipboard(ui, app, ds, xr0, xr1, xs0, xs1);
+                let _ = copy_x_range_to_clipboard(ui, app, ds, xr0, xr1, xs0, xs1);
             } else {
                 clear_x_clipboard_cache(ui);
                 intents.push(UiIntent::GridCopySelection);
@@ -416,18 +449,22 @@ fn dispatch_row_context_menu_click(ui: &Ui, wid: &str, d: &RowCtxDispatch<'_>, i
             {
                 if let Some(clip) = read_clipboard_text_for_x_paste(ui, app) {
                     push_x_cell_text_paste_intents(app, ds, tgt.row, tgt.subcol, &clip, intents);
+                } else {
+                    intents.push(UiIntent::GridPasteFromClipboard { start_coord: None });
                 }
             } else if cell_ctx.is_none()
                 && let Some((xr0, _, xs0, _)) = selected_x_bounds
             {
                 if let Some(clip) = read_clipboard_text_for_x_paste(ui, app) {
                     push_x_cell_text_paste_intents(app, ds, xr0, xs0, &clip, intents);
+                } else {
+                    intents.push(UiIntent::GridPasteFromClipboard { start_coord: None });
                 }
             } else {
                 let start_coord = cell_ctx
                     .filter(|t| !t.is_x)
                     .map(|t| GridCellCoord::new(t.row, t.col, t.subcol))
-                    .or_else(|| app.grid.active_cell_for_sheet(&ds.id));
+                    .or_else(|| app.grid.paste_anchor_for_sheet(&ds.id));
                 if let Some(c) = start_coord
                     && let Some(reg) = linked_region_for_cell_subcol(ds, c.row, c.col, c.subcol)
                 {
@@ -442,7 +479,7 @@ fn dispatch_row_context_menu_click(ui: &Ui, wid: &str, d: &RowCtxDispatch<'_>, i
                 let start_coord = cell_ctx
                     .filter(|t| !t.is_x)
                     .map(|t| GridCellCoord::new(t.row, t.col, t.subcol))
-                    .or_else(|| app.grid.active_cell_for_sheet(&ds.id))
+                    .or_else(|| app.grid.paste_anchor_for_sheet(&ds.id))
                     .or(Some(GridCellCoord::new(row, 0, 0)));
                 if let Some(c) = start_coord
                     && let Some(reg) = linked_region_for_cell_subcol(ds, c.row, c.col, c.subcol)
@@ -709,8 +746,9 @@ fn handle_grid_ctx_cut(
         selected_x_bounds
     };
     if let Some((xr0, xr1, xs0, xs1)) = x_target_bounds {
-        copy_x_range_to_clipboard(ui, app, ds, xr0, xr1, xs0, xs1);
-        push_x_range_clear_intents(ds, xr0, xr1, xs0, xs1, intents);
+        if copy_x_range_to_clipboard(ui, app, ds, xr0, xr1, xs0, xs1).is_ok() {
+            push_x_range_clear_intents(ds, xr0, xr1, xs0, xs1, intents);
+        }
         return None;
     }
     if ds.frozen {
@@ -725,4 +763,41 @@ fn handle_grid_ctx_cut(
     clear_x_clipboard_cache(ui);
     intents.push(UiIntent::GridCutSelection);
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn style_points_resolves_series_by_source_and_dataset_and_preserves_subcol() {
+        let mut app = UiApp::new();
+        app.execute_command("sheet.createData", json!({ "sheet_id": "ds-other", "kind": "xy", "cols": 1, "rows": 2, "subcolumn_mode": "single" }))
+            .expect("create other");
+        app.execute_command(
+            "sheet.createData",
+            json!({ "sheet_id": "ds-main", "kind": "xy", "cols": 3, "rows": 3, "subcolumn_mode": "raw_replicates", "replicates": 2 }),
+        )
+        .expect("create main");
+        app.execute_command("graph.create", json!({ "sheet_id": "g-1", "data_sheet_id": "ds-main", "initialized": true })).expect("create graph");
+
+        let ds_main = app.document().data_sheet(&curvebook_doc::SheetId::new("ds-main")).expect("ds-main").clone();
+        let mut graph = app.document().graph_sheet(&curvebook_doc::SheetId::new("g-1")).expect("g-1").clone();
+        assert!(graph.spec.series.len() >= 3);
+        // Reorder and mix another source table:
+        // series[0]: ds-other col 0, series[1]: ds-main col 2, series[2]: ds-main col 0 (col 1 omitted).
+        let mut s_other = graph.spec.series[0].clone();
+        s_other.source_sheet_id = curvebook_doc::SheetId::new("ds-other");
+        s_other.data_set_index = 0;
+        let s_col2 = graph.spec.series[2].clone();
+        let s_col0 = graph.spec.series[0].clone();
+        graph.spec.series = vec![s_other, s_col2, s_col0];
+
+        let pts = resolve_style_points_for_graph(&ds_main, &graph, 1, Some(ContextCellTarget { row: 1, col: 2, subcol: 1, is_x: false }));
+        assert_eq!(pts, vec![json!({ "series_index": 1, "point_index": 1, "subcol": 1 })]);
+
+        // Unplotted column (col 1) must not silently fall back to series 0 (ds-other).
+        let unplotted = resolve_style_points_for_graph(&ds_main, &graph, 1, Some(ContextCellTarget { row: 1, col: 1, subcol: 0, is_x: false }));
+        assert!(unplotted.is_empty());
+    }
 }

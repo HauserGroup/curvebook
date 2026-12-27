@@ -131,7 +131,7 @@ fn gap_02_01_result_sourced_km_censor_tick_placement() -> TestResult {
     Ok(())
 }
 
-fn build_cox_mv_sheet() -> TestResult<DataSheet> {
+pub(super) fn build_cox_mv_sheet() -> TestResult<DataSheet> {
     mv_num_sheet(
         "cox-mv",
         "CoxMV",
@@ -153,7 +153,7 @@ fn build_cox_mv_sheet() -> TestResult<DataSheet> {
     )
 }
 
-fn cox_spec_two_predictors() -> SurvivalAnalysisSpec {
+pub(super) fn cox_spec_two_predictors() -> SurvivalAnalysisSpec {
     SurvivalAnalysisSpec::CoxProportionalHazards {
         time_column: 0,
         status_column: 1,
@@ -682,7 +682,8 @@ fn gap_02_08_before_after_missing_cells_keep_slot_extents_aligned() -> TestResul
         hide_if_non_significant: false,
         stroke_width_pt: 1.0,
         font_size_pt: 8.5,
-        bracket_step_pt: 14.0,
+        bracket_step_pt: Some(14.0),
+        cells: None,
     });
 
     let scene = compile_graph(&gs, &doc)?;
@@ -742,7 +743,8 @@ fn gap_02_08_before_after_missing_cells_keep_slot_extents_aligned() -> TestResul
         hide_if_non_significant: false,
         stroke_width_pt: 1.0,
         font_size_pt: 8.5,
-        bracket_step_pt: 14.0,
+        bracket_step_pt: Some(14.0),
+        cells: None,
     });
     let sc_g = compile_graph(&gs_g, &doc_g)?;
     let low_peak_y = sc_g.plotted_points.iter().find(|p| p.source_cell.col == 1).expect("Low point").center_pt.y;
@@ -1178,7 +1180,7 @@ fn gap_06_03_dirty_results_omitted_with_pending_warning() -> TestResult {
 
     // 3. Dirty ROC ResultSheet & 4. Dirty Bland-Altman ResultSheet
     let ds_roc = col_sheet("roc-d", "ROC", &[("A", &[1.0, 2.0, 2.5, 3.0]), ("B", &[4.0, 5.0, 6.0, 7.0])])?;
-    let roc_spec = RocSpec { ci_method: RocCiMethod::DeLong };
+    let roc_spec = RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None };
     let an_roc = AnalysisSpec::new(SheetId::new("res-roc-dirty"), ds_roc.id.clone(), AnalysisKind::RocCurve(roc_spec))?;
     let mut res_roc = run_roc_analysis(&ds_roc, &an_roc, &roc_spec)?;
     res_roc.status = ResultStatus::Dirty;
@@ -1715,11 +1717,7 @@ fn heatmap_tiles_match_colorbar_across_small_and_wide_numeric_domains() -> TestR
             plot_mode: curvebook_doc::MultivariatePlotMode::BubbleScatter,
             x_column: 0,
             y_column: 0,
-            color: curvebook_doc::ColorChannelMapping::Continuous {
-                column: 0,
-                ramp: curvebook_palette::ColorRamp::Named { id: cmap, reversed: false },
-                domain_clamp: None,
-            },
+            color: curvebook_doc::ColorChannelMapping::continuous(0, curvebook_palette::ColorRamp::Named { id: cmap, reversed: false }, None),
             size: curvebook_doc::SizeChannelMapping::Constant { radius_pt: 4.0 },
             label_column: None,
             x_level_order_override: None,
@@ -2089,11 +2087,11 @@ fn cb_745_bubble_scatter_missing_continuous_color_renders_as_unassigned() -> Tes
         plot_mode: MultivariatePlotMode::BubbleScatter,
         x_column: 0,
         y_column: 1,
-        color: ColorChannelMapping::Continuous {
-            column: 2,
-            ramp: curvebook_palette::ColorRamp::Named { id: curvebook_palette::ColormapId::Viridis, reversed: false },
-            domain_clamp: None,
-        },
+        color: ColorChannelMapping::continuous(
+            2,
+            curvebook_palette::ColorRamp::Named { id: curvebook_palette::ColormapId::Viridis, reversed: false },
+            None,
+        ),
         size: SizeChannelMapping::Constant { radius_pt: 4.5 },
         label_column: None,
         x_level_order_override: None,

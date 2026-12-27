@@ -1,5 +1,6 @@
 //! Scientific transform, statistical test, curve fit, and result reporting/export commands.
 
+mod column_roles;
 mod compare_groups;
 mod descriptive;
 mod regression_fit;
@@ -10,7 +11,7 @@ mod tests;
 
 use curvebook_doc::{
     AnalysisKind, DocError, ErrorCode, FitMethod, FrequencyDistributionSpec, GraphSheet, MAX_SHEETS_PER_PROJECT, MultivariateSpec, ProjectDocument,
-    ResultSheet, ResultStatus, SheetId,
+    ResultSheet, ResultStatus, SheetId, StudyIntent,
 };
 #[cfg(test)]
 use curvebook_doc::{MultiplicityMethod, XyTable};
@@ -34,14 +35,18 @@ pub(crate) use regression_fit::{
     exec_fit_save_user_equation,
 };
 
+use column_roles::{
+    NamedColumns, assign_columns_from_selection, clear_unexplicit_mv_columns_on_selection_change, highest_stored_mv_column,
+    keep_columns_within_selection,
+};
 use spec_build::{
     KeyValidationMode, apply_bool_opt_checked, apply_enum_field, apply_opt_enum_field, apply_usize_field, is_mv_numeric_var, opt_bool_checked,
     opt_f64_checked, opt_str_checked,
 };
 use spec_build::{
     apply_kind_patch_and_overrides, apply_metadata_updates, build_analysis_spec, extract_clean_patch_map, has_explicit_alpha_param,
-    reject_extra_keys_without_creation, resolve_kind_shorthand, sync_multiplicity_and_confidence, validate_confidence_percent,
-    validate_map_keys_for_kind,
+    kind_multiplicity_threshold, kind_object_has_multiplicity_threshold, reject_extra_keys_without_creation, resolve_kind_shorthand,
+    sync_multiplicity_and_confidence, validate_confidence_percent, validate_map_keys_for_kind,
 };
 #[cfg(test)]
 use spec_build::{domain_prefix, validate_domain_and_compat};
@@ -94,6 +99,33 @@ pub(super) fn merge_json_values(base: &mut Value, overlay: &Value) {
     }
 }
 
+/// Return `true` when `val` is a JSON object containing every key in `required_keys`.
+pub(super) fn json_object_has_all_keys(val: &Value, required_keys: &[&str]) -> bool {
+    val.as_object().is_some_and(|map| required_keys.iter().all(|k| map.contains_key(*k)))
+}
+
+/// Return `true` if `val` is `null` or recursively contains any `null` value.
+pub(super) fn json_contains_null(val: &Value) -> bool {
+    match val {
+        Value::Null => true,
+        Value::Object(map) => map.values().any(json_contains_null),
+        Value::Array(arr) => arr.iter().any(json_contains_null),
+        _ => false,
+    }
+}
+
+/// Remove any key in `keys` from `obj` whose current value is JSON `null`, allowing serde's
+/// `#[serde(default)]` to reset non-`Option` fields cleanly when a caller passes explicit `null`.
+pub(super) fn strip_null_default_keys(obj: &mut Value, keys: &[&str]) {
+    if let Some(map) = obj.as_object_mut() {
+        for key in keys {
+            if map.get(*key).is_some_and(Value::is_null) {
+                map.remove(*key);
+            }
+        }
+    }
+}
+
 /// Return a clone of object `val` omitting any key listed in `ignored`.
 pub(super) fn strip_keys(val: &Value, ignored: &[&str]) -> Value {
     let Some(map) = val.as_object() else {
@@ -108,19 +140,27 @@ pub(super) fn strip_keys(val: &Value, ignored: &[&str]) -> Value {
     Value::Object(out)
 }
 
+/// Exact IEEE-754 integer ceiling (`2^53 - 1`, matching `Number.MAX_SAFE_INTEGER`).
+pub(crate) const MAX_EXACT_INT_F64: f64 = 9_007_199_254_740_991.0;
+
+/// Convert a finite non-negative whole-number `f64` up to [`MAX_EXACT_INT_F64`] to `u64`.
+#[must_use]
+pub(crate) fn whole_f64_to_u64(value: f64) -> Option<u64> {
+    if !value.is_finite() || value < 0.0 || value.fract() != 0.0 || value > MAX_EXACT_INT_F64 {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Some(value as u64)
+}
+
 pub(crate) fn parse_u64_json_value(val: &Value, label: &str) -> Result<u64, EngineError> {
     if let Some(raw) = val.as_u64() {
         return Ok(raw);
     }
-    const MAX_SAFE_INT_F64: f64 = 9_007_199_254_740_991.0;
     if let Some(f) = val.as_f64()
-        && f.is_finite()
-        && f >= 0.0
-        && f.fract() == 0.0
-        && f <= MAX_SAFE_INT_F64
+        && let Some(parsed) = whole_f64_to_u64(f)
     {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        return Ok(f as u64);
+        return Ok(parsed);
     }
     Err(bad_input(format!("`{label}` must be a non-negative integer")))
 }
@@ -182,6 +222,12 @@ pub struct RunAnalysisParams {
     pub p_value_format: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_significance_stars: Option<bool>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub experimental_unit: Option<Option<String>>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub target_estimand: Option<Option<String>>,
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub study_intent: Option<Option<StudyIntent>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub create_graph: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -192,7 +238,7 @@ pub struct RunAnalysisParams {
     pub extra: Map<String, Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct AnalysisUpdateParams {
     /// Existing result sheet ID to update.
     #[schemars(length(min = 1))]
@@ -218,6 +264,16 @@ pub struct AnalysisUpdateParams {
     /// Opt-in significance stars (`*`/`ns`) on P-value cells and methods-report alpha/star legend (default `false`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_significance_stars: Option<bool>,
+    /// Optional scientist-supplied experimental unit label (`null` or empty clears it).
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub experimental_unit: Option<Option<String>>,
+    /// Optional scientist-supplied target estimand label (`null` or empty clears it).
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    pub target_estimand: Option<Option<String>>,
+    /// Optional scientist-declared study intent (`pre_specified` or `exploratory`; `null` clears it).
+    #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<Option<String>>")]
+    pub study_intent: Option<Option<StudyIntent>>,
     /// Optional field patch object merged into current analysis kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<Map<String, Value>>")]
@@ -255,9 +311,30 @@ pub struct RetargetDataParams {
 // ---------------------------------------------------------------------------
 
 pub(crate) fn exec_analyze_run(ctx: &mut Ctx<'_>, _parsed: AnalyzeRunParams) -> Result<CommandOutcome, EngineError> {
-    let (report, _) = dag::recalculate_project_with_links_report(&mut ctx.session.doc, None, Some(ctx.cancelled), true)?;
+    let session = &mut *ctx.session;
+    let (report, _) =
+        dag::recalculate_project_with_links_report_cached(&mut session.doc, None, Some(ctx.cancelled), true, &mut session.recalc_fingerprints)?;
     let recalculated = report.total_updated();
-    Ok(CommandOutcome::mutated("analyze.run", "ran analysis pipeline", json!({ "recalculated_sheets": recalculated })))
+    let failed_sheets = dag::collect_failed_result_sheets_for_ids(&session.doc, &report.failed_result_sheets);
+    let failed_json: Vec<Value> = failed_sheets.iter().map(dag::FailedResultSheet::to_json).collect();
+    let mut warnings: Vec<String> = failed_sheets.iter().map(|f| format!("analysis `{}` failed ({}): {}", f.sheet_id, f.code, f.message)).collect();
+    warnings.extend(report.warning_messages());
+    let message = if failed_sheets.is_empty() {
+        String::from("ran analysis pipeline")
+    } else {
+        let ids: Vec<&str> = failed_sheets.iter().map(|f| f.sheet_id.as_str()).collect();
+        format!("ran analysis pipeline with {} failed result sheet(s): {}", failed_sheets.len(), ids.join(", "))
+    };
+    Ok(CommandOutcome::mutated(
+        "analyze.run",
+        message,
+        json!({
+            "recalculated_sheets": recalculated,
+            "failed_count": failed_sheets.len(),
+            "failed_result_sheets": failed_json,
+        }),
+    )
+    .with_warnings(warnings))
 }
 
 pub(crate) fn exec_transform_run(ctx: &mut Ctx<'_>, parsed: RunAnalysisParams) -> Result<CommandOutcome, EngineError> {
@@ -280,15 +357,19 @@ pub(crate) fn exec_analysis_run(ctx: &mut Ctx<'_>, parsed: RunAnalysisParams) ->
     exec_analysis_with_domain(ctx, "analysis.run", parsed, AnalysisDomain::Any)
 }
 
-struct CommonAnalysisMetadata<'a> {
-    title: Option<&'a Option<String>>,
-    confidence_percent: Option<f64>,
-    selected_data_sets: Option<&'a [Value]>,
-    p_value_format: Option<&'a Value>,
-    show_significance_stars: Option<bool>,
+#[derive(Default)]
+pub(super) struct CommonAnalysisMetadata<'a> {
+    pub title: Option<&'a Option<String>>,
+    pub confidence_percent: Option<f64>,
+    pub selected_data_sets: Option<&'a [Value]>,
+    pub p_value_format: Option<&'a Value>,
+    pub show_significance_stars: Option<bool>,
+    pub experimental_unit: Option<&'a Option<String>>,
+    pub target_estimand: Option<&'a Option<String>>,
+    pub study_intent: Option<&'a Option<StudyIntent>>,
 }
 
-fn insert_common_metadata_into_map(map: &mut Map<String, Value>, title_key: &str, confidence_key: &str, meta: CommonAnalysisMetadata<'_>) {
+fn insert_common_metadata_into_map(map: &mut Map<String, Value>, title_key: &str, confidence_key: &str, meta: &CommonAnalysisMetadata<'_>) {
     if let Some(t_opt) = meta.title {
         map.insert(String::from(title_key), t_opt.as_ref().map_or(Value::Null, |t| Value::String(t.clone())));
     }
@@ -303,6 +384,15 @@ fn insert_common_metadata_into_map(map: &mut Map<String, Value>, title_key: &str
     }
     if let Some(show) = meta.show_significance_stars {
         map.insert(String::from("show_significance_stars"), Value::Bool(show));
+    }
+    if let Some(unit_opt) = meta.experimental_unit {
+        map.insert(String::from("experimental_unit"), unit_opt.as_ref().map_or(Value::Null, |u| Value::String(u.clone())));
+    }
+    if let Some(est_opt) = meta.target_estimand {
+        map.insert(String::from("target_estimand"), est_opt.as_ref().map_or(Value::Null, |e| Value::String(e.clone())));
+    }
+    if let Some(intent_opt) = meta.study_intent {
+        map.insert(String::from("study_intent"), intent_opt.map_or(Value::Null, |i| json!(i)));
     }
 }
 
@@ -327,12 +417,15 @@ fn params_to_combined_value(parsed: &RunAnalysisParams) -> Value {
         &mut map,
         "title",
         "confidence_percent",
-        CommonAnalysisMetadata {
+        &CommonAnalysisMetadata {
             title: parsed.title.as_ref(),
             confidence_percent: parsed.confidence_percent,
             selected_data_sets: parsed.selected_data_sets.as_deref(),
             p_value_format: parsed.p_value_format.as_ref(),
             show_significance_stars: parsed.show_significance_stars,
+            experimental_unit: parsed.experimental_unit.as_ref(),
+            target_estimand: parsed.target_estimand.as_ref(),
+            study_intent: parsed.study_intent.as_ref(),
         },
     );
     Value::Object(map)
@@ -404,15 +497,19 @@ fn recalculate_and_summarize_result(
     sheet_id: &SheetId,
     allow_failed: bool,
     cancelled: &std::sync::atomic::AtomicBool,
+    recalc_fingerprints: &mut dag::RecalcFingerprintCache,
 ) -> Result<RecalcSummary, EngineError> {
-    let (report, _) = dag::recalculate_dirty_with_links_report(doc, std::slice::from_ref(sheet_id), None, Some(cancelled), true)?;
+    let (report, _) =
+        dag::recalculate_dirty_with_links_report_cached(doc, std::slice::from_ref(sheet_id), None, Some(cancelled), true, recalc_fingerprints)?;
     let recalculated = report.total_updated();
     let link_warnings = report.warning_messages();
     let res = require_result_sheet(doc, sheet_id)?;
     let failure_notice = handle_result_status_for_outcome(res, allow_failed)?;
     let mut payload = result_summary_payload(res, recalculated);
     let mut warnings = regression_fit::result_outcome_warnings(res);
+    warnings.extend(compare_groups::matched_table_warning(doc, res));
     warnings.extend(link_warnings);
+    warnings.extend(compare_groups::replaced_multiplicity_warning(res));
     attach_analysis_failure_metadata(&mut payload, &mut warnings, failure_notice.as_deref());
     let failed = failure_notice.is_some();
     let summary_graph_param = if !failed
@@ -434,7 +531,9 @@ fn exec_analysis_with_domain(
     parsed: RunAnalysisParams,
     domain: AnalysisDomain,
 ) -> Result<CommandOutcome, EngineError> {
-    let doc = &mut ctx.session.doc;
+    let path_policy = ctx.session.path_policy.clone();
+    let session = &mut *ctx.session;
+    let doc = &mut session.doc;
 
     let allow_failed = parsed.allow_failed.unwrap_or(false);
     if command_id == "analysis.run" && !has_creation_fields(&parsed) {
@@ -442,12 +541,18 @@ fn exec_analysis_with_domain(
             validate_confidence_percent(pct)?;
         }
         reject_extra_keys_without_creation(&parsed)?;
-        return run_existing_or_project_analysis(doc, command_id, parsed.sheet_id.as_deref(), allow_failed, ctx.cancelled);
+        return run_existing_or_project_analysis(
+            doc,
+            command_id,
+            parsed.sheet_id.as_deref(),
+            allow_failed,
+            ctx.cancelled,
+            &mut session.recalc_fingerprints,
+        );
     }
 
     validate_transform_graph_params(command_id, &parsed)?;
     let combined = params_to_combined_value(&parsed);
-    let path_policy = ctx.session.path_policy.clone();
     let spec = build_analysis_spec(doc, &path_policy, &parsed, &combined, domain)?;
     let sheet_id = spec.id.clone();
     let overwrite = parsed.overwrite.unwrap_or(false);
@@ -488,6 +593,9 @@ fn exec_analysis_with_domain(
                 .with_remediation("Choose a unique `sheet_id` instead of overwriting the imported snapshot.")
                 .with_details(json!({ "sheet_id": sheet_id.as_str() })));
             }
+            if existing.frozen {
+                return Err(EngineError::from(DocError::SheetFrozen { sheet_id }));
+            }
             existing.analysis = spec;
         } else {
             return Err(EngineError::with_code(
@@ -501,7 +609,7 @@ fn exec_analysis_with_domain(
         doc.add_result_sheet(ResultSheet::new(spec)?)?;
     }
 
-    let mut summary = recalculate_and_summarize_result(doc, &sheet_id, allow_failed, ctx.cancelled)?;
+    let mut summary = recalculate_and_summarize_result(doc, &sheet_id, allow_failed, ctx.cancelled, &mut session.recalc_fingerprints)?;
     if wants_create_graph && !summary.failed {
         let graph_id = create_linked_graph_for_result(doc, &sheet_id, explicit_graph_id, summary.eff_title.clone(), |_| {})?;
         set_payload_str(&mut summary.payload, "graph_sheet_id", graph_id.as_str());
@@ -530,23 +638,27 @@ fn run_existing_or_project_analysis(
     raw_id: Option<&str>,
     allow_failed: bool,
     cancelled: &std::sync::atomic::AtomicBool,
+    recalc_fingerprints: &mut dag::RecalcFingerprintCache,
 ) -> Result<CommandOutcome, EngineError> {
     if let Some(id_str) = raw_id {
         let id = parse_sheet_id(id_str)?;
-        if doc.result_sheet(&id).is_none() {
+        let Some(existing_rs) = doc.result_sheet(&id) else {
             return Err(EngineError::with_code(
                 ErrorCode::NotFound,
                 format!("result sheet `{id}` not found; supply `source_sheet_id` and `kind` to create a new analysis"),
             )
             .with_remediation("Supply `source_sheet_id` and `kind` to create a new result sheet, or verify the existing `sheet_id`.")
             .with_details(json!({ "sheet_id": id.as_str() })));
+        };
+        if existing_rs.frozen {
+            return Err(EngineError::from(DocError::SheetFrozen { sheet_id: id }));
         }
-        let summary = recalculate_and_summarize_result(doc, &id, allow_failed, cancelled)?;
+        let summary = recalculate_and_summarize_result(doc, &id, allow_failed, cancelled, recalc_fingerprints)?;
         let mut outcome = CommandOutcome::mutated(command_id, "recalculated result sheet", summary.payload);
         outcome.warnings = summary.warnings;
         return Ok(outcome);
     }
-    let (report, _) = dag::recalculate_project_with_links_report(doc, None, Some(cancelled), true)?;
+    let (report, _) = dag::recalculate_project_with_links_report_cached(doc, None, Some(cancelled), true, recalc_fingerprints)?;
     let recalculated = report.total_updated();
     let failed_sheets = dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
     let failed_json: Vec<Value> = failed_sheets.iter().map(dag::FailedResultSheet::to_json).collect();
@@ -588,7 +700,9 @@ fn run_existing_or_project_analysis(
 }
 
 pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpdateParams) -> Result<CommandOutcome, EngineError> {
-    let doc = &mut ctx.session.doc;
+    let path_policy = ctx.session.path_policy.clone();
+    let session = &mut *ctx.session;
+    let doc = &mut session.doc;
     let id = parse_sheet_id(&parsed.sheet_id)?;
     let existing_rs = require_result_sheet(doc, &id)?;
     if existing_rs.is_imported() {
@@ -597,7 +711,12 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
             format!("imported result sheet `{id}` is a read-only snapshot and its parameters cannot be modified"),
         ));
     }
+    if existing_rs.frozen {
+        return Err(EngineError::from(DocError::SheetFrozen { sheet_id: id }));
+    }
     let mut updated = existing_rs.analysis.clone();
+    let prev_conf_pct = updated.confidence_level.percent();
+    let prev_mult_threshold = kind_multiplicity_threshold(&updated.kind);
     let prev_create_summary_graph = matches!(&updated.kind, AnalysisKind::NonlinearRegression(nl) if nl.create_summary_graph);
     let prev_fd = match &updated.kind {
         AnalysisKind::FrequencyDistribution(fd) => Some(fd.clone()),
@@ -606,16 +725,23 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
     let source_sheet_id = updated.source_sheet_id.clone().ok_or_else(|| bad_input(format!("result sheet `{id}` has no upstream source_sheet_id")))?;
     let source_ds_initial = require_analyzable_data_sheet(doc, &source_sheet_id)?;
     let source_kind = source_ds_initial.kind();
+    crate::group_refs::settle_analysis(source_ds_initial, &mut updated);
+    let previous = updated.clone();
 
     let combined = update_params_to_value(&parsed);
     let explicit_empty_selection = parsed.selected_data_sets.as_ref().is_some_and(Vec::is_empty);
     apply_metadata_updates(
         &mut updated,
-        parsed.title.as_ref().map(Option::as_deref),
-        parsed.confidence_percent,
-        parsed.selected_data_sets.as_deref(),
-        parsed.p_value_format.as_ref(),
-        parsed.show_significance_stars,
+        &CommonAnalysisMetadata {
+            title: parsed.title.as_ref(),
+            confidence_percent: parsed.confidence_percent,
+            selected_data_sets: parsed.selected_data_sets.as_deref(),
+            p_value_format: parsed.p_value_format.as_ref(),
+            show_significance_stars: parsed.show_significance_stars,
+            experimental_unit: parsed.experimental_unit.as_ref(),
+            target_estimand: parsed.target_estimand.as_ref(),
+            study_intent: parsed.study_intent.as_ref(),
+        },
     )?;
 
     let cleaned_patch_map = extract_clean_patch_map(&mut updated, parsed.params.as_ref())?;
@@ -625,7 +751,7 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
         parsed.extra.contains_key("custom_dsl") || cleaned_patch_map.as_ref().is_some_and(|m| m.contains_key("custom_dsl"));
     let explicit_conf = parsed.confidence_percent.is_some()
         || parsed.params.as_ref().and_then(Value::as_object).is_some_and(|m| m.contains_key("confidence_percent"));
-    let explicit_alpha = has_explicit_alpha_param(&combined) || cleaned_patch_val.as_ref().is_some_and(has_explicit_alpha_param);
+    let top_explicit_alpha = has_explicit_alpha_param(&combined) || cleaned_patch_val.as_ref().is_some_and(has_explicit_alpha_param);
     let explicit_sel = parsed.selected_data_sets.is_some()
         || parsed.params.as_ref().and_then(Value::as_object).is_some_and(|m| m.contains_key("selected_data_sets"));
     let explicit_col = combined.get("column").is_some_and(|v| !v.is_null())
@@ -637,7 +763,7 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
             deserialize_strict(kind_val, "/kind")?
         } else {
             let name = kind_val.as_str().ok_or_else(|| bad_input("`kind` must be string or object"))?.trim().to_ascii_lowercase();
-            resolve_kind_shorthand(&name, &combined, Some(source_ds_initial), &ctx.session.path_policy)?
+            resolve_kind_shorthand(&name, &combined, Some(source_ds_initial), &path_policy)?
         }
     } else {
         updated.kind.clone()
@@ -646,13 +772,32 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
     if let Some(ref patch_val) = cleaned_patch_val {
         apply_kind_patch_and_overrides(&mut next_kind, patch_val)?;
     }
-    regression_fit::reconcile_updated_nonlinear_equation_id(
-        &mut next_kind,
-        explicit_eq_id_patch,
-        explicit_custom_dsl_patch,
-        &ctx.session.path_policy,
-    );
+    let kind_is_explicit_object = parsed.kind.as_ref().is_some_and(Value::is_object);
+    if !kind_is_explicit_object {
+        let is_given = |key: &str| {
+            [Some(&combined), cleaned_patch_val.as_ref()].into_iter().flatten().any(|params| params.get(key).is_some_and(|v| !v.is_null()))
+        };
+        let given = compare_groups::GivenRmSettings {
+            new_analysis: parsed.kind.is_some(),
+            sphericity: is_given("sphericity_correction"),
+            reml: is_given("mixed_effects_reml"),
+        };
+        compare_groups::apply_factorial_rm_defaults(&mut next_kind, Some(&updated.kind), given);
+    }
+    regression_fit::reconcile_updated_nonlinear_equation_id(&mut next_kind, explicit_eq_id_patch, explicit_custom_dsl_patch, &path_policy);
+    // CB-1685: clear inherited auto-populated MV columns when `selected_data_sets` changes on a partial update,
+    // but preserve MV columns explicitly provided inside a full `kind` object (e.g. GUI Edit Parameters modals).
+    if explicit_sel && !kind_is_explicit_object && source_kind == curvebook_doc::TableKind::MultipleVariables {
+        clear_unexplicit_mv_columns_on_selection_change(&mut next_kind, NamedColumns::new(&combined, cleaned_patch_val.as_ref()));
+    }
     updated.update_kind(next_kind);
+    if explicit_sel {
+        spec_build::validate_selected_data_sets_for_sheet(source_ds_initial, &updated)?;
+        assign_columns_from_selection(source_ds_initial, &mut updated, NamedColumns::new(&combined, cleaned_patch_val.as_ref()))?;
+    }
+    let patch = cleaned_patch_val.as_ref().unwrap_or(&Value::Null);
+    let given = (!kind_replaced).then(|| crate::group_refs::GivenReferences::from_params(&[&combined, patch]));
+    crate::group_refs::follow_parameter_change(source_ds_initial, &previous, &mut updated, given)?;
     if let AnalysisKind::PValueStack(ref mut ps) = updated.kind {
         if explicit_sel && !explicit_col && !updated.selected_data_sets.is_empty() {
             ps.column = None;
@@ -660,7 +805,22 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
             updated.selected_data_sets.clear();
         }
     }
-    sync_multiplicity_and_confidence(&mut updated, explicit_conf, explicit_alpha)?;
+    let kind_has_threshold = kind_object_has_multiplicity_threshold(&combined);
+    let kind_threshold_changed = kind_has_threshold
+        && kind_multiplicity_threshold(&updated.kind).is_some_and(|next| prev_mult_threshold.is_none_or(|prev| (next - prev).abs() > 1e-12));
+    let conf_changed = explicit_conf && (updated.confidence_level.percent() - prev_conf_pct).abs() > 1e-12;
+    let (eff_explicit_conf, eff_explicit_alpha) = if top_explicit_alpha {
+        (explicit_conf, true)
+    } else if !explicit_conf {
+        (false, kind_has_threshold)
+    } else if kind_threshold_changed && !conf_changed {
+        (false, true)
+    } else if kind_threshold_changed && conf_changed {
+        (true, true)
+    } else {
+        (true, false)
+    };
+    sync_multiplicity_and_confidence(&mut updated, eff_explicit_conf, eff_explicit_alpha)?;
 
     validate_map_keys_for_kind(&updated.kind, &parsed.extra, KeyValidationMode::UpdateParamsTopLevel, "parameter")?;
     if let Some(ref patch_map) = cleaned_patch_map {
@@ -689,12 +849,13 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
         )
         .with_remediation("Choose an analysis kind compatible with the source table archetype."));
     }
-    validate_and_resolve_spec_for_sheet(source_ds_initial, &mut updated, kind_replaced.then_some(explicit_empty_selection))?;
+    validate_and_resolve_spec_for_sheet(source_ds_initial, &mut updated, (kind_replaced || explicit_sel).then_some(explicit_empty_selection))?;
 
     if let Some(res) = doc.result_sheet_mut(&id) {
         res.analysis = updated;
     }
-    let mut summary = recalculate_and_summarize_result(doc, &id, parsed.allow_failed.unwrap_or(false), ctx.cancelled)?;
+    let mut summary =
+        recalculate_and_summarize_result(doc, &id, parsed.allow_failed.unwrap_or(false), ctx.cancelled, &mut session.recalc_fingerprints)?;
     regression_fit::maybe_create_summary_graph_for_update(
         doc,
         &id,
@@ -719,23 +880,30 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
 
 fn update_params_to_value(parsed: &AnalysisUpdateParams) -> Value {
     let mut map = parsed.extra.clone();
+    if let Some(ref kind) = parsed.kind {
+        map.insert(String::from("kind"), kind.clone());
+    }
     insert_common_metadata_into_map(
         &mut map,
         "title",
         "confidence_percent",
-        CommonAnalysisMetadata {
+        &CommonAnalysisMetadata {
             title: parsed.title.as_ref(),
             confidence_percent: parsed.confidence_percent,
             selected_data_sets: parsed.selected_data_sets.as_deref(),
             p_value_format: parsed.p_value_format.as_ref(),
             show_significance_stars: parsed.show_significance_stars,
+            experimental_unit: parsed.experimental_unit.as_ref(),
+            target_estimand: parsed.target_estimand.as_ref(),
+            study_intent: parsed.study_intent.as_ref(),
         },
     );
     Value::Object(map)
 }
 
 pub(crate) fn exec_analysis_retarget_data(ctx: &mut Ctx<'_>, parsed: RetargetDataParams) -> Result<CommandOutcome, EngineError> {
-    let doc = &mut ctx.session.doc;
+    let session = &mut *ctx.session;
+    let doc = &mut session.doc;
     let id = parse_sheet_id(&parsed.sheet_id)?;
     let new_source = parse_sheet_id(&parsed.source_sheet_id)?;
     let new_table_kind = require_analyzable_data_sheet(doc, &new_source)?.kind();
@@ -745,6 +913,9 @@ pub(crate) fn exec_analysis_retarget_data(ctx: &mut Ctx<'_>, parsed: RetargetDat
             ErrorCode::Conflict,
             format!("imported result sheet `{id}` is a read-only snapshot and cannot be retargeted"),
         ));
+    }
+    if existing_rs.frozen {
+        return Err(EngineError::from(DocError::SheetFrozen { sheet_id: id }));
     }
     let mut updated = existing_rs.analysis.clone();
     let source_changed = updated.source_sheet_id.as_ref() != Some(&new_source);
@@ -757,18 +928,41 @@ pub(crate) fn exec_analysis_retarget_data(ctx: &mut Ctx<'_>, parsed: RetargetDat
         updated.selected_data_sets.clone()
     };
 
+    // The stored group, response, X and time columns override `selected_data_sets`, so a new selection
+    // resets them (CB-1685). A new table alone keeps them. The dialog clears the selection when another
+    // table is picked, so an empty selection for a new table is not a new choice of columns.
+    let selection_changed = parsed.clear_selected_data_sets == Some(true)
+        || (next_selected != updated.selected_data_sets && !(source_changed && next_selected.is_empty()));
+    let explicit_empty_retarget = parsed.clear_selected_data_sets == Some(true) || parsed.selected_data_sets.as_ref().is_some_and(Vec::is_empty);
     updated.retarget_source(new_source.clone(), new_table_kind, next_selected)?;
     if source_changed && let AnalysisKind::BlandAltman(ref mut ba) = updated.kind {
         ba.xy_compare_x_vs_y = None;
     }
     let new_source_ds = require_analyzable_data_sheet(doc, &new_source)?;
-    validate_and_resolve_spec_for_sheet(new_source_ds, &mut updated, None)?;
+    let mut reset_notice = None;
+    if new_table_kind == curvebook_doc::TableKind::MultipleVariables {
+        let missing_column = highest_stored_mv_column(&updated.kind).is_some_and(|c| c >= new_source_ds.archetype.column_count());
+        if selection_changed || missing_column {
+            clear_unexplicit_mv_columns_on_selection_change(&mut updated.kind, NamedColumns::new(&Value::Null, None));
+        }
+        if missing_column && !selection_changed {
+            reset_notice = Some(format!(
+                "`{new_source}` has fewer columns than the previous table, so the column settings of `{id}` were reset to its defaults"
+            ));
+        }
+    }
+    if selection_changed {
+        spec_build::validate_selected_data_sets_for_sheet(new_source_ds, &updated)?;
+        keep_columns_within_selection(new_source_ds, &mut updated)?;
+    }
+    validate_and_resolve_spec_for_sheet(new_source_ds, &mut updated, (source_changed || selection_changed).then_some(explicit_empty_retarget))?;
     if let Some(res) = doc.result_sheet_mut(&id) {
         res.analysis = updated;
     }
-    let summary = recalculate_and_summarize_result(doc, &id, parsed.allow_failed.unwrap_or(false), ctx.cancelled)?;
+    let summary = recalculate_and_summarize_result(doc, &id, parsed.allow_failed.unwrap_or(false), ctx.cancelled, &mut session.recalc_fingerprints)?;
     let mut outcome = CommandOutcome::mutated("analysis.retargetData", format!("retargeted analysis `{id}` to `{new_source}`"), summary.payload);
     outcome.warnings = summary.warnings;
+    outcome.warnings.extend(reset_notice);
     if source_changed {
         for gs in &doc.graph_sheets {
             if gs.spec.primary_source_sheet_id == new_source {
@@ -808,7 +1002,7 @@ fn handle_result_status_for_outcome(res: &ResultSheet, allow_failed: bool) -> Re
                 Err(EngineError::with_code(mapped, notice).with_details(json!({ "sheet_id": res.id.as_str(), "error_code": mapped })))
             }
         }
-        ResultStatus::Dirty | ResultStatus::UpToDate | ResultStatus::Imported | ResultStatus::ImportedStale => Ok(None),
+        ResultStatus::Dirty | ResultStatus::UpToDate | ResultStatus::FrozenStale | ResultStatus::Imported | ResultStatus::ImportedStale => Ok(None),
     }
 }
 
@@ -880,7 +1074,13 @@ fn result_summary_payload(res: &ResultSheet, recalculated: usize) -> Value {
             AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
                 obj.insert(String::from("multiplicity"), json!(multiplicity));
             }
+            AnalysisKind::Transform(curvebook_doc::TransformAnalysisSpec::RandomSample { seed, .. }) => {
+                obj.insert(String::from("seed"), json!(seed));
+            }
             _ => {}
+        }
+        if let Some((_, executed)) = compare_groups::multiplicity_methods(res) {
+            obj.insert(String::from("executed_multiplicity_method"), json!(executed));
         }
     }
     if let AnalysisKind::NonlinearRegression(nl) = &res.analysis.kind

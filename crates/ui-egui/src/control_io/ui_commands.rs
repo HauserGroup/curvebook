@@ -58,7 +58,7 @@ pub(super) fn lookup_ui_command_handler(command_id: &str) -> Option<UiCommandHan
                 && !obj.contains_key("all_graphs")
                 && !obj.contains_key("sheet_id")
                 && let Some(active) = app.session.document().active_sheet_id.as_ref()
-                && app.session.document().graph_sheet(active).is_some()
+                && (app.session.document().graph_sheet(active).is_some() || app.session.document().layout_sheet(active).is_some())
             {
                 obj.insert(String::from("sheet_id"), json!(active.as_str()));
             }
@@ -78,6 +78,7 @@ pub(super) fn lookup_ui_command_handler(command_id: &str) -> Option<UiCommandHan
         "ui.export.archive.open" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_archive_export_open(app, p))),
         "ui.print.open" | "file.print" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_print_open(app, p))),
         "app.feedback" => Some(dispatch_ui_app_feedback),
+        "help.copy_troubleshooting_info" => Some(dispatch_ui_copy_troubleshooting_info),
         "app.preferences" => Some(|app, _p| {
             let shortcuts = app.shortcuts.clone();
             app.egui_views.app_modals.open_preferences(&shortcuts, None);
@@ -98,6 +99,9 @@ pub(super) fn lookup_ui_command_handler(command_id: &str) -> Option<UiCommandHan
         "ui.layout.bringForward" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_layout_order(app, p, "bring_forward"))),
         "ui.layout.sendBackward" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_layout_order(app, p, "send_backward"))),
         "ui.layout.sendToBack" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_layout_order(app, p, "send_to_back"))),
+        "ui.layout.distribute" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_layout_distribute(app, p))),
+        "edit.copyGraphStyle" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_copy_graph_style(app, p))),
+        "edit.pasteGraphStyle" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_paste_graph_style(app, p))),
         "ui.table.insertColumnOrRows.open" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_insert_col_or_rows_open(app, p))),
         "ui.graph.goToSourceData" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_graph_go_to_source_data(app, p))),
         "ui.graph.linkConstant.open" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_graph_link_constant_open(app, p))),
@@ -111,6 +115,10 @@ pub(super) fn lookup_ui_command_handler(command_id: &str) -> Option<UiCommandHan
         "ui.text.setColor" => Some(|app, p| map_ui_err(text_and_analyze::dispatch_ui_text_style(app, "ui.text.setColor", p))),
         "ui.text.setAlign" => Some(|app, p| map_ui_err(text_and_analyze::dispatch_ui_text_style(app, "ui.text.setAlign", p))),
         "ui.analyze.quick" => Some(|app, p| map_ui_err(text_and_analyze::dispatch_ui_analyze_quick(app, p))),
+        "ui.links.refreshExternal" => Some(dispatch_ui_links_refresh_external),
+        "ui.links.authorizeExternal" => Some(dispatch_ui_links_authorize_external),
+        "ui.links.relinkExternal" => Some(dispatch_ui_links_relink_external),
+        "ui.links.unlinkRegion" => Some(dispatch_ui_links_unlink_region),
         "app.manual" => Some(|app, _| Ok(sheet_dialogs::dispatch_ui_app_manual(app))),
         _ => None,
     }
@@ -164,6 +172,79 @@ fn dispatch_ui_open_example(app: &mut UiApp, params: &Value) -> Result<Value, Co
     open_example_project_in_app(app, example_id, mode, force).map_err(ControlCallError::from)
 }
 
+fn dispatch_ui_links_refresh_external(app: &mut UiApp, _params: &Value) -> Result<Value, ControlCallError> {
+    let outcome = app.execute_command("project.recalculate", json!({ "include_external_links": true })).map_err(ControlCallError::from)?;
+    Ok(outcome.payload)
+}
+
+fn dispatch_ui_links_authorize_external(app: &mut UiApp, _params: &Value) -> Result<Value, ControlCallError> {
+    let Some(modal) = crate::egui_shell::app_modals::build_authorize_external_links_modal(app) else {
+        return Ok(json!({ "dialog": "AuthorizeExternalLinks", "open": false, "unauthorized_count": 0 }));
+    };
+    let count = match &modal {
+        crate::egui_shell::app_modals::ShellActionModal::AuthorizeExternalLinks(st) => st.entries.len(),
+        _ => 0,
+    };
+    app.canvas_dialogs.active_dialog = crate::dialogs_canvas::ActiveDialog::None;
+    app.egui_views.app_modals.shell_action = Some(modal);
+    Ok(json!({ "dialog": "AuthorizeExternalLinks", "open": true, "unauthorized_count": count }))
+}
+
+fn dispatch_ui_links_relink_external(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    let (target_sid, region_id) = resolve_target_linked_region(app, params, true)?;
+    let modal =
+        crate::egui_shell::app_modals::build_relink_external_source_modal(app.document(), &target_sid, Some(&region_id)).ok_or_else(|| {
+            ControlCallError::from(EngineError::with_code(ErrorCode::NotFound, format!("no external linked region found on `{target_sid}`")))
+        })?;
+    app.canvas_dialogs.active_dialog = crate::dialogs_canvas::ActiveDialog::None;
+    app.egui_views.app_modals.shell_action = Some(modal);
+    Ok(json!({ "dialog": "RelinkExternalSource", "open": true, "sheet_id": target_sid.as_str(), "region_id": region_id }))
+}
+
+/// Pick the linked region a menu or palette action means: the named one, else the one under the
+/// selection, else the only one on the sheet. Never guesses between several and never leaves the active sheet.
+fn resolve_target_linked_region(app: &UiApp, params: &Value, external_only: bool) -> Result<(curvebook_doc::SheetId, String), ControlCallError> {
+    let not_found = |message: String| ControlCallError::from(EngineError::with_code(ErrorCode::NotFound, message));
+    let doc = app.document();
+    let sheet_id = opt_non_empty_str_param(params, &["sheet_id"])
+        .map_err(ControlCallError::from)?
+        .map(curvebook_doc::SheetId::new)
+        .or_else(|| doc.active_sheet_id.clone())
+        .ok_or_else(|| not_found(String::from("no active data sheet")))?;
+    let ds = doc.data_sheet(&sheet_id).ok_or_else(|| not_found(format!("`{sheet_id}` is not a data sheet")))?;
+    let regions: Vec<_> = ds.linked_regions.iter().filter(|r| !external_only || r.spec.source.is_external()).collect();
+    if let Some(named) = opt_non_empty_str_param(params, &["region_id"]).map_err(ControlCallError::from)? {
+        let region = regions.iter().find(|r| r.id == named).ok_or_else(|| not_found(format!("linked region `{named}` not found on `{sheet_id}`")))?;
+        return Ok((sheet_id, region.id.clone()));
+    }
+    let selected = app.grid.active_cell_for_sheet(&sheet_id).map(curvebook_doc::CellCoord::from);
+    let under_selection = selected.and_then(|coord| regions.iter().find(|r| r.owns_coord(coord)));
+    match (under_selection, regions.as_slice()) {
+        (Some(region), _) | (None, [region]) => Ok((sheet_id, region.id.clone())),
+        (None, []) => Err(not_found(format!("sheet \"{}\" has no matching linked region", ds.title))),
+        (None, several) => {
+            let ids: Vec<&str> = several.iter().map(|r| r.id.as_str()).collect();
+            Err(EngineError::with_code(ErrorCode::BadInput, format!("sheet \"{}\" has {} linked regions", ds.title, several.len()))
+                .with_remediation("Select a cell inside the linked region you mean, then try again.")
+                .with_details(json!({ "sheet_id": sheet_id.as_str(), "region_ids": ids }))
+                .into())
+        }
+    }
+}
+
+fn dispatch_ui_links_unlink_region(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    let doc = app.document();
+    let named = opt_non_empty_str_param(params, &["sheet_id"]).map_err(ControlCallError::from)?.map(curvebook_doc::SheetId::new);
+    let target = named.or_else(|| doc.active_sheet_id.clone()).and_then(|id| doc.data_sheet(&id));
+    if params.get("region_id").is_none_or(Value::is_null) && target.is_some_and(|ds| ds.linked_regions.is_empty()) {
+        return Ok(json!({ "unlinked": false }));
+    }
+    let (sheet_id, region_id) = resolve_target_linked_region(app, params, false)?;
+    let cmd_params = json!({ "sheet_id": sheet_id.as_str(), "cells": [], "unlink": true, "region_id": region_id });
+    let outcome = app.execute_command("table.clearCells", cmd_params).map_err(ControlCallError::from)?;
+    Ok(outcome.payload)
+}
+
 fn dispatch_ui_app_feedback(app: &mut UiApp, _params: &Value) -> Result<Value, ControlCallError> {
     app.canvas_dialogs.active_dialog = crate::dialogs_canvas::ActiveDialog::None;
     app.egui_views.app_modals.shell_action = Some(crate::egui_shell::app_modals::ShellActionModal::HelpLinks);
@@ -171,6 +252,21 @@ fn dispatch_ui_app_feedback(app: &mut UiApp, _params: &Value) -> Result<Value, C
         "dialog": "HelpAndFeedback",
         "open": true,
         "url": crate::GITHUB_FEEDBACK_URL,
+    }))
+}
+
+fn dispatch_ui_copy_troubleshooting_info(app: &mut UiApp, _params: &Value) -> Result<Value, ControlCallError> {
+    let summary = format!(
+        "CurveBook Troubleshooting Info (privacy-clean)\nversion: {}\nos: {}\narch: {}\n",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    );
+    let copied = app.write_clipboard_text(&summary).is_ok_and(|status| status.available);
+    app.interaction.last_clipboard_text = Some(summary.clone());
+    Ok(json!({
+        "copied": copied,
+        "summary": summary,
     }))
 }
 
@@ -204,4 +300,21 @@ pub(super) fn dispatch_ui_command_detailed_with_caller(
     };
     require_params_object_or_null(params, command_id).map_err(ControlCallError::from)?;
     handler(app, params).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::{UiApp, dispatch_ui_command};
+
+    #[test]
+    fn copy_troubleshooting_info_writes_summary_to_clipboard_state() {
+        let mut app = UiApp::new();
+        assert!(app.interaction.last_clipboard_text.is_none());
+        let val = dispatch_ui_command(&mut app, "help.copy_troubleshooting_info", &json!({})).expect("dispatch ok").expect("known command");
+        let summary = val["summary"].as_str().expect("summary string");
+        assert!(!summary.is_empty());
+        assert_eq!(app.interaction.last_clipboard_text.as_deref(), Some(summary));
+    }
 }

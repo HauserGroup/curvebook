@@ -8,10 +8,14 @@ mod checkpoints;
 mod data_export_dialogs;
 mod export_figure;
 mod export_office;
+pub(crate) mod external_links;
+mod help_modals;
 mod helpers;
 mod import_dialogs;
 mod preferences;
+mod preferences_shortcuts;
 mod print;
+mod recovery_prompt;
 mod shell_actions;
 mod unsaved_find;
 
@@ -31,6 +35,12 @@ use super::{FrameInspectMeta, PendingUiIntents, Tokens};
 
 pub(crate) use about_cite::render_about_modal;
 pub(crate) use export_figure::{build_export_figure_commands, gallery_selected_renderable_ids};
+pub use external_links::{
+    AuthorizeExternalLinksState, RelinkExternalSourceState, build_authorize_external_links_modal, build_relink_external_source_modal,
+    collect_unauthorized_external_links, is_external_link_authorized, resolve_external_link_display_path,
+};
+pub(crate) use print::commit_print_dialog_ok_action;
+pub use recovery_prompt::{LeftBehindRecoveryItem, RecoveryPromptAction, RecoveryPromptState};
 pub use shell_actions::{
     DecimalFormatModalState, ShellActionModal, build_decimal_format_modal, build_insert_col_or_rows_modal, build_recode_levels_modal,
     build_rename_sheet_modal, build_reorder_sheets_modal,
@@ -41,9 +51,10 @@ use checkpoints::render_checkpoints_modal;
 use data_export_dialogs::{render_csv_export_options_modal, render_data_only_export_confirm_modal, render_export_all_tables_existing_files_modal};
 use export_figure::render_export_modal;
 use export_office::{render_export_docx_modal, render_export_pptx_modal};
-use import_dialogs::{render_import_project_mode_modal, render_import_warnings_modal};
+use import_dialogs::{ImportProjectModeSpec, render_import_project_mode_modal, render_import_warnings_modal};
 use preferences::render_preferences_modal;
 use print::render_print_modal;
+use recovery_prompt::render_recovery_prompt_modal;
 use shell_actions::render_shell_action_modal;
 use unsaved_find::{render_find_replace_modal, render_unsaved_modal, render_write_conflict_modal};
 
@@ -97,6 +108,7 @@ pub enum UnsavedChangesPromptContext {
     WindowClose,
     ImportDataOpenAsNewProject,
     NewProject,
+    InstantiateTemplate,
     OpenExample {
         id: curvebook_engine::ExampleProjectId,
         mode: curvebook_engine::ExampleOpenMode,
@@ -140,6 +152,20 @@ pub struct PreferencesSnapshot {
     pub nesting_mode: NavigatorNestingMode,
     pub preview_filter: CanvasPreviewFilter,
     pub compact_toolbar: bool,
+    pub alt_selects_menu_bar: bool,
+}
+
+/// User-facing filter scope in `Settings › Keyboard Shortcuts` (`DP1`, `V7.4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ShortcutFilterMode {
+    #[default]
+    All,
+    Assigned,
+    Modified,
+}
+
+impl ShortcutFilterMode {
+    pub const ALL: [Self; 3] = [Self::All, Self::Assigned, Self::Modified];
 }
 
 /// Editable draft settings inside the 4-category `Preferences` modal.
@@ -151,12 +177,15 @@ pub struct PreferencesModalState {
     pub shortcut_combo_draft: String,
     pub shortcut_conflict_error: Option<String>,
     pub ui_scale_spinner: ScrubUnitFieldState,
-    pub shortcuts_ui_only: bool,
+    pub shortcut_filter: ShortcutFilterMode,
     pub shortcut_capture_armed: bool,
     /// Staged shortcut bindings edited inside the modal and committed to `app.shortcuts` only on OK.
     pub staged_shortcuts: Option<ShortcutRegistry>,
     /// Live preference values captured when `Preferences` opens so `Cancel` / `Escape` restores them.
     pub initial_snapshot: Option<PreferencesSnapshot>,
+    /// Explicit user toggle override for the "Draft languages" disclosure in Preferences › Language
+    /// (`None` defaults to expanded only when the active locale is a draft locale).
+    pub draft_languages_open: Option<bool>,
 }
 
 impl Default for PreferencesModalState {
@@ -168,27 +197,19 @@ impl Default for PreferencesModalState {
             shortcut_combo_draft: String::new(),
             shortcut_conflict_error: None,
             ui_scale_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Percent),
-            shortcuts_ui_only: false,
+            shortcut_filter: ShortcutFilterMode::All,
             shortcut_capture_armed: false,
             staged_shortcuts: None,
             initial_snapshot: None,
+            draft_languages_open: None,
         }
     }
 }
 
 impl PreferencesModalState {
-    /// Capture live `locale`, `theme_mode`, `ui_scale`, `nesting_mode`, `preview_filter`, and `compact_toolbar` when opening Preferences.
-    pub fn capture_live_snapshot(
-        &mut self,
-        locale: &str,
-        theme_mode: UiThemeMode,
-        ui_scale: f32,
-        nesting_mode: NavigatorNestingMode,
-        preview_filter: CanvasPreviewFilter,
-        compact_toolbar: bool,
-    ) {
-        self.initial_snapshot =
-            Some(PreferencesSnapshot { locale: locale.to_owned(), theme_mode, ui_scale, nesting_mode, preview_filter, compact_toolbar });
+    /// Capture live preferences when opening Preferences so `Cancel` / `Escape` restores them.
+    pub fn capture_live_snapshot(&mut self, snapshot: PreferencesSnapshot) {
+        self.initial_snapshot = Some(snapshot);
     }
 
     /// Reset transient UI scale spinner state back to `ScrubUnitFieldState::new(Percent)`.
@@ -202,6 +223,7 @@ impl PreferencesModalState {
         self.selected_shortcut_command = None;
         self.shortcut_combo_draft.clear();
         self.shortcut_conflict_error = None;
+        self.shortcut_filter = ShortcutFilterMode::All;
         self.shortcut_capture_armed = false;
     }
 
@@ -211,6 +233,7 @@ impl PreferencesModalState {
         self.selected_shortcut_command = None;
         self.shortcut_combo_draft.clear();
         self.shortcut_conflict_error = None;
+        self.shortcut_filter = ShortcutFilterMode::All;
         self.shortcut_capture_armed = false;
     }
 
@@ -241,8 +264,11 @@ pub struct AppModalsEguiState {
     pub unsaved_changes_context: UnsavedChangesPromptContext,
     pub pending_unsaved_action: Option<UnsavedCloseAction>,
     pub pending_unsaved_context: Option<UnsavedChangesPromptContext>,
+    pub pending_template_params: Option<serde_json::Value>,
     pub write_conflict_prompt: Option<WriteConflictPrompt>,
     pub pending_write_conflict_action: Option<(WriteConflictAction, WriteConflictPrompt)>,
+    pub recovery_prompt: Option<RecoveryPromptState>,
+    pub pending_recovery_prompt_action: Option<RecoveryPromptAction>,
     pub find_replace_open: bool,
     pub find_replace: FindReplaceModalState,
     pub export_width_spinner: ScrubUnitFieldState,
@@ -267,8 +293,11 @@ impl Default for AppModalsEguiState {
             unsaved_changes_context: UnsavedChangesPromptContext::WindowClose,
             pending_unsaved_action: None,
             pending_unsaved_context: None,
+            pending_template_params: None,
             write_conflict_prompt: None,
             pending_write_conflict_action: None,
+            recovery_prompt: None,
+            pending_recovery_prompt_action: None,
             find_replace_open: false,
             find_replace: FindReplaceModalState::default(),
             export_width_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
@@ -291,6 +320,10 @@ impl AppModalsEguiState {
         self.export_selected_gallery_scope = false;
         self.export_more_options_open = None;
         self.export_tiff_compression = TiffCompression::default();
+        self.export_width_spinner.editing = false;
+        self.export_width_spinner.draft_text.clear();
+        self.export_height_spinner.editing = false;
+        self.export_height_spinner.draft_text.clear();
     }
 
     /// Open the `Preferences` modal, snapshotting `shortcuts` into the staged draft.
@@ -298,6 +331,8 @@ impl AppModalsEguiState {
         if let Some(cat) = category {
             self.preferences.active_category = cat;
         }
+        self.preferences.draft_languages_open = None;
+        self.preferences.reset_scale_spinner();
         self.preferences.begin_shortcut_session(shortcuts);
         self.preferences_open = true;
     }
@@ -307,12 +342,35 @@ impl AppModalsEguiState {
         self.write_conflict_prompt = Some(prompt);
     }
 
-    /// Return `true` when any shell-managed app modal flag (`Preferences`, `Unsaved`, `WriteConflict`, `Find`, or shell action) is active.
+    /// Open the recovery prompt modal listing left-behind unsaved items.
+    pub fn open_recovery_prompt(&mut self, items: Vec<LeftBehindRecoveryItem>) {
+        if items.is_empty() {
+            self.recovery_prompt = None;
+        } else {
+            self.recovery_prompt = Some(RecoveryPromptState { items, pending_discard_id: None });
+        }
+    }
+
+    /// Remove a single resolved item from the open recovery prompt, closing it when none remain.
+    pub fn remove_recovery_prompt_item(&mut self, id: &str) {
+        if let Some(prompt) = self.recovery_prompt.as_mut() {
+            prompt.items.retain(|item| item.id != id);
+            if prompt.pending_discard_id.as_deref() == Some(id) {
+                prompt.pending_discard_id = None;
+            }
+            if prompt.items.is_empty() {
+                self.recovery_prompt = None;
+            }
+        }
+    }
+
+    /// Return `true` when any shell-managed app modal flag (`Preferences`, `Unsaved`, `WriteConflict`, `RecoveryPrompt`, `Find`, or shell action) is active.
     #[must_use]
     pub const fn any_open(&self) -> bool {
         self.preferences_open
             || self.unsaved_changes_open
             || self.write_conflict_prompt.is_some()
+            || self.recovery_prompt.is_some()
             || self.find_replace_open
             || self.shell_action.is_some()
     }
@@ -325,8 +383,11 @@ impl AppModalsEguiState {
         self.preferences_open = false;
         self.unsaved_changes_open = false;
         self.unsaved_changes_context = UnsavedChangesPromptContext::WindowClose;
+        self.pending_template_params = None;
         self.write_conflict_prompt = None;
         self.pending_write_conflict_action = None;
+        self.recovery_prompt = None;
+        self.pending_recovery_prompt_action = None;
         self.find_replace_open = false;
         self.find_replace.match_count = 0;
         self.find_replace.status_message = None;
@@ -336,9 +397,55 @@ impl AppModalsEguiState {
     }
 }
 
+fn intents_contain_modal_dismiss(intents: &PendingUiIntents) -> bool {
+    intents.intents().iter().any(|intent| {
+        matches!(
+            intent,
+            super::UiIntent::DialogButtonAction { action } if action == "cancel"
+        ) || matches!(
+            intent,
+            super::UiIntent::ClosePreferences { .. }
+                | super::UiIntent::CloseFindReplace
+                | super::UiIntent::CloseShellActionModal
+                | super::UiIntent::CloseAllModals
+                | super::UiIntent::SetPaletteOpen { open: false }
+        )
+    })
+}
+
 /// Render whichever application-level modal (`UnsavedChanges`, `Preferences`,
 /// `FindAndReplace`, `ExportFigure`, `Print`, or `About`) is currently active.
 pub fn render_app_modal(
+    ctx: &Context,
+    app: &UiApp,
+    state: &mut AppModalsEguiState,
+    host_unsaved_close: bool,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> ModalCaptureReport {
+    let was_preferences_open = state.preferences_open;
+    let was_unsaved_open = state.unsaved_changes_open;
+    let was_find_open = state.find_replace_open;
+    let was_shell_action_open = state.shell_action.is_some();
+    let was_write_conflict_open = state.write_conflict_prompt.is_some();
+    let was_recovery_prompt_open = state.recovery_prompt.is_some();
+
+    let report = render_app_modal_inner(ctx, app, state, host_unsaved_close, tokens, meta, intents);
+
+    let closed_locally = (was_preferences_open && !state.preferences_open)
+        || (was_unsaved_open && !state.unsaved_changes_open)
+        || (was_find_open && !state.find_replace_open)
+        || (was_shell_action_open && state.shell_action.is_none())
+        || (was_write_conflict_open && state.write_conflict_prompt.is_none())
+        || (was_recovery_prompt_open && state.recovery_prompt.is_none());
+    if closed_locally || intents_contain_modal_dismiss(intents) {
+        let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
+    }
+    report
+}
+
+fn render_app_modal_inner(
     ctx: &Context,
     app: &UiApp,
     state: &mut AppModalsEguiState,
@@ -355,6 +462,11 @@ pub fn render_app_modal(
         }
         Some(crate::ActiveModalKind::UnsavedChanges) => {
             return render_unsaved_modal(ctx, app, state, tokens, meta, intents);
+        }
+        Some(crate::ActiveModalKind::RecoveryPrompt) => {
+            if let Some(prompt) = state.recovery_prompt.as_ref() {
+                return render_recovery_prompt_modal(ctx, app, prompt, tokens, meta, intents);
+            }
         }
         Some(crate::ActiveModalKind::Preferences) => {
             return render_preferences_modal(ctx, app, state, tokens, meta, intents);
@@ -384,9 +496,14 @@ pub fn render_app_modal(
         ActiveDialog::About => render_about_modal(ctx, app, state, tokens, meta, intents),
         ActiveDialog::Cite => render_cite_modal(ctx, app, state, tokens, meta, intents),
         ActiveDialog::ImportWarnings => render_import_warnings_modal(ctx, app, tokens, meta, intents),
-        ActiveDialog::ImportProjectMode { command_id, path, has_unsaved_changes } => {
-            render_import_project_mode_modal(ctx, app, command_id, path, *has_unsaved_changes, tokens, meta, intents)
-        }
+        ActiveDialog::ImportProjectMode { command_id, path, has_unsaved_changes } => render_import_project_mode_modal(
+            ctx,
+            app,
+            ImportProjectModeSpec { command_id, path, has_unsaved_changes: *has_unsaved_changes },
+            tokens,
+            meta,
+            intents,
+        ),
         ActiveDialog::CsvExportOptions(target) => render_csv_export_options_modal(ctx, app, target, tokens, meta, intents),
         ActiveDialog::ExportAllTablesExistingFiles { dir, existing_files } => {
             render_export_all_tables_existing_files_modal(ctx, app, dir, existing_files, tokens, meta, intents)

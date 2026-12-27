@@ -8,7 +8,7 @@ use curvebook_doc::{
     WhiskerMethod,
 };
 use curvebook_math::SafeClamp;
-use curvebook_palette::{ColorRamp, ColormapId, simulate_cvd};
+use curvebook_palette::{ColorRamp, ColormapId, simulate_preview_filter};
 use egui::{CornerRadius, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use serde_json::json;
 
@@ -19,7 +19,8 @@ use crate::i18n::{format_localized_draft_f64, tr};
 use super::super::helpers::{
     StudioChipOption, StudioChipSpec, StudioCtx, StudioDropdownOption, StudioEditCtx, StudioMenuPatchSpec, StudioRangeFieldSpec, StudioRangePairSpec,
     StudioSegmentedOption, StudioSpinnerKind, StudioSpinnerRowSpec, StudioSwitchPatchSpec, parse_studio_range_pair, studio_action_grid, studio_chip,
-    studio_menu_patch_row, studio_range_pair_inputs, studio_segmented_patch_row, studio_spec_spinner_row, studio_switch_patch_row,
+    studio_dim_label_with_tooltip, studio_menu_patch_row, studio_range_pair_inputs, studio_segmented_patch_row, studio_spec_spinner_row,
+    studio_subheader_with_tooltip, studio_switch_patch_row,
 };
 use super::super::{TrailingStudioContext, TrailingStudioEguiState, clamp_mv_max_radius_pt};
 use super::{GraphInspectorPopup, InspectorMvOorPolicy};
@@ -74,11 +75,18 @@ fn build_heatmap_encoding(gs: &GraphSheet, ramp: ColorRamp, clamp: Option<(f64, 
         show_convex_hulls: false,
         show_confidence_ellipses: false,
     });
-    let col = match enc.color {
-        ColorChannelMapping::Continuous { column, .. } | ColorChannelMapping::Categorical { column, .. } => column,
-        ColorChannelMapping::Constant(_) => enc.y_column,
+    let (col, scale, color_bins, lowclip, highclip, nan_color, prev_center, was_div) = match enc.color {
+        ColorChannelMapping::Continuous { column, ramp: prev_ramp, scale, color_bins, lowclip, highclip, nan_color, center, .. } => {
+            let wd = matches!(&prev_ramp, ColorRamp::Named { id, .. } if id.kind() == curvebook_palette::ColormapKind::Diverging);
+            (column, scale, color_bins, lowclip, highclip, nan_color, center, wd)
+        }
+        ColorChannelMapping::Categorical { column, .. } => (column, Default::default(), None, None, None, None, None, false),
+        ColorChannelMapping::Constant(_) => (enc.y_column, Default::default(), None, None, None, None, None, false),
     };
-    enc.color = ColorChannelMapping::Continuous { column: col, ramp, domain_clamp: clamp };
+    let is_div = matches!(&ramp, ColorRamp::Named { id, .. } if id.kind() == curvebook_palette::ColormapKind::Diverging);
+    let legacy = matches!(gs.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let center = if is_div && !was_div && !legacy { prev_center.or(Some(0.0)) } else { prev_center };
+    enc.color = ColorChannelMapping::Continuous { column: col, ramp, domain_clamp: clamp, scale, color_bins, lowclip, highclip, nan_color, center };
     enc
 }
 
@@ -104,11 +112,11 @@ pub(super) fn render_heatmap_advanced(
         ColorRamp::Custom { .. } => false,
     };
 
-    let sync_key = (gs.id.clone(), app.mutation_seq());
+    let sync_key = (gs.id.clone(), app.mutation_seq(), app.locale_preset.decimal_separator);
     let min_id = Id::unique(("inspector_hm_min", gs.id.as_str()));
     let max_id = Id::unique(("inspector_hm_max", gs.id.as_str()));
     let inputs_focused = ui.ctx().memory(|m| m.has_focus(min_id) || m.has_focus(max_id));
-    let sheet_changed = state.graph_inspector.heatmap_synced_key.as_ref().is_none_or(|(sid, _)| sid != &gs.id);
+    let sheet_changed = state.graph_inspector.heatmap_synced_key.as_ref().is_none_or(|(sid, _, _)| sid != &gs.id);
     if sheet_changed {
         state.graph_inspector.heatmap_range_error = None;
     }
@@ -119,16 +127,12 @@ pub(super) fn render_heatmap_advanced(
     {
         state.graph_inspector.heatmap_synced_key = Some(sync_key);
         state.graph_inspector.heatmap_auto_range = cur_clamp.is_none();
-        if let Some((lo, hi)) = cur_clamp {
-            state.graph_inspector.heatmap_min_draft = format_localized_draft_f64(lo, &app.locale_preset);
-            state.graph_inspector.heatmap_max_draft = format_localized_draft_f64(hi, &app.locale_preset);
-        } else {
-            state.graph_inspector.heatmap_min_draft = format_localized_draft_f64(-1.0, &app.locale_preset);
-            state.graph_inspector.heatmap_max_draft = format_localized_draft_f64(1.0, &app.locale_preset);
-        }
+        let (lo, hi) = cur_clamp.unwrap_or_else(|| super::colormap_controls::compute_drawn_heatmap_range(app.document(), gs));
+        state.graph_inspector.heatmap_min_draft = format_localized_draft_f64(lo, &app.locale_preset);
+        state.graph_inspector.heatmap_max_draft = format_localized_draft_f64(hi, &app.locale_preset);
     }
 
-    widgets::subheader_name(ui, tr(locale, "inspector.heatmap.color_mapping"));
+    studio_subheader_with_tooltip(ui, tokens, tr(locale, "inspector.heatmap.color_mapping"), tr(locale, "tooltip.studio.heatmap.color_mapping"));
     let cmap_tip = tr(locale, "studio.tip.heatmap_colormap");
     let all_cmaps: Vec<ColormapId> = ColormapId::SEQUENTIAL.iter().chain(ColormapId::DIVERGING.iter()).copied().collect();
     let cmap_wids: Vec<String> = all_cmaps.iter().map(|cmap| format!("inspector.graph.heatmap.cmap.{cmap:?}")).collect();
@@ -157,6 +161,7 @@ pub(super) fn render_heatmap_advanced(
             popup_title: tr(locale, "inspector.heatmap.color_mapping"),
         },
         &cmap_opts,
+        None,
         |cmap| {
             let enc = build_heatmap_encoding(gs, ColorRamp::Named { id: cmap, reversed: cur_rev }, cur_clamp);
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "multivariate": enc }));
@@ -172,10 +177,7 @@ pub(super) fn render_heatmap_advanced(
     for i in 0..n {
         let t = (i as f64) / ((n - 1) as f64);
         let c = cur_ramp.sample(t);
-        let preview_c = match state.graph_inspector.cvd_preview {
-            Some(kind) => simulate_cvd(c, kind, 1.0),
-            None => c,
-        };
+        let preview_c = simulate_preview_filter(c, app.preview_filter);
         let cell = Rect::from_min_size(Pos2::new(ramp_rect.left() + (i as f32) * sw, ramp_rect.top()), Vec2::new(sw + 0.5, ramp_rect.height()));
         ui.painter().rect_filled(cell, CornerRadius::ZERO, rgba8_to_color32(preview_c));
     }
@@ -217,14 +219,16 @@ pub(super) fn render_heatmap_advanced(
     ) {
         state.graph_inspector.heatmap_auto_range = !state.graph_inspector.heatmap_auto_range;
         state.graph_inspector.heatmap_range_error = None;
-        if !state.graph_inspector.heatmap_auto_range
-            && let Ok(Some(pair)) = parse_studio_range_pair(
+        if !state.graph_inspector.heatmap_auto_range {
+            let pair = parse_studio_range_pair(
                 &state.graph_inspector.heatmap_min_draft,
                 &state.graph_inspector.heatmap_max_draft,
                 "Heatmap",
                 &app.locale_preset,
             )
-        {
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| super::colormap_controls::compute_drawn_heatmap_range(app.document(), gs));
             let enc = build_heatmap_encoding(gs, cur_ramp.clone(), Some(pair));
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "multivariate": enc }));
         }
@@ -232,34 +236,33 @@ pub(super) fn render_heatmap_advanced(
 
     if !state.graph_inspector.heatmap_auto_range {
         ui.add_space(gap);
-        let min_prefix = format!("{}:", tr(locale, "axes.min"));
-        let max_prefix = format!("{}:", tr(locale, "axes.max"));
+        let (min_prefix, max_prefix) = (tr(locale, "axes.min"), tr(locale, "axes.max"));
+        let gi = &mut state.graph_inspector;
         studio_range_pair_inputs(
             ui,
             &mut StudioCtx::new(tokens, meta),
-            &mut state.graph_inspector.heatmap_min_draft,
-            &mut state.graph_inspector.heatmap_max_draft,
-            &mut state.graph_inspector.heatmap_range_error,
+            (&mut gi.heatmap_min_draft, &mut gi.heatmap_max_draft, &mut gi.heatmap_range_error),
             &StudioRangePairSpec {
                 min: StudioRangeFieldSpec {
                     id: min_id,
                     widget_id: "inspector.graph.heatmap.min",
                     label: tr(locale, "inspector.heatmap.min"),
                     hint: tr(locale, "axes.min"),
-                    inline_prefix: Some(&min_prefix),
+                    inline_prefix: Some(min_prefix),
                 },
                 max: StudioRangeFieldSpec {
                     id: max_id,
                     widget_id: "inspector.graph.heatmap.max",
                     label: tr(locale, "inspector.heatmap.max"),
                     hint: tr(locale, "axes.max"),
-                    inline_prefix: Some(&max_prefix),
+                    inline_prefix: Some(max_prefix),
                 },
                 width: 68.0,
                 enabled: ctx_in.enabled,
                 track_events: true,
                 error_widget_id: "inspector.graph.heatmap.range_error",
             },
+            None,
             |min_s, max_s, commit| {
                 let next_clamp = parse_studio_range_pair(min_s, max_s, "Heatmap", &app.locale_preset)?;
                 if commit && next_clamp != cur_clamp {
@@ -271,9 +274,14 @@ pub(super) fn render_heatmap_advanced(
         );
     }
 
+    let mut hm_enc = build_heatmap_encoding(gs, cur_ramp.clone(), cur_clamp);
+    if super::colormap_controls::render_continuous_colormap_controls(ui, gs, &mut hm_enc, state, ctx_in, meta) {
+        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "multivariate": hm_enc }));
+    }
+
     // Heatmap Labels & Borders
     ui.add_space(tokens.metrics.space_sm);
-    widgets::subheader_name(ui, tr(locale, "inspector.heatmap.labels_borders"));
+    studio_subheader_with_tooltip(ui, tokens, tr(locale, "inspector.heatmap.labels_borders"), tr(locale, "tooltip.studio.heatmap.labels_borders"));
     let raw_hm_labels = gs.spec.heatmap_labels;
     let mut hm_labels = state.overlay_heatmap_labels(&gs.id, raw_hm_labels);
     let mut hm_labels_dirty = false;
@@ -310,7 +318,7 @@ pub(super) fn render_heatmap_advanced(
         &mut StudioCtx::new(tokens, meta),
         &row_opts,
         Some(hm_labels.row_labels),
-        Some(tr(locale, "studio.tip.heatmap_row_labels")),
+        (Some(tr(locale, "studio.tip.heatmap_row_labels")), None),
         ctx_in.enabled,
         |mode| {
             hm_labels.row_labels = mode;
@@ -338,7 +346,7 @@ pub(super) fn render_heatmap_advanced(
         &mut StudioCtx::new(tokens, meta),
         &col_opts,
         Some(hm_labels.column_labels),
-        Some(tr(locale, "studio.tip.heatmap_col_labels")),
+        (Some(tr(locale, "studio.tip.heatmap_col_labels")), None),
         ctx_in.enabled,
         |mode| {
             hm_labels.column_labels = mode;
@@ -359,7 +367,7 @@ pub(super) fn render_heatmap_advanced(
         &mut StudioCtx::new(tokens, meta),
         &angle_opts,
         cur_angle_pair,
-        Some(tr(locale, "studio.tip.heatmap_rotate_cols")),
+        (Some(tr(locale, "studio.tip.heatmap_rotate_cols")), None),
         ctx_in.enabled,
         |(deg, ang)| {
             hm_labels.column_angle = ang;
@@ -540,8 +548,8 @@ pub(super) fn render_mv_advanced(
     let min_id = Id::unique(("inspector_mv_clamp_min", gs.id.as_str()));
     let max_id = Id::unique(("inspector_mv_clamp_max", gs.id.as_str()));
     let clamp_focused = ui.ctx().memory(|m| m.has_focus(min_id) || m.has_focus(max_id));
-    let sync_key = (gs.id.clone(), app.mutation_seq());
-    let sheet_changed = state.graph_inspector.mv_synced_key.as_ref().is_none_or(|(sid, _)| sid != &gs.id);
+    let sync_key = (gs.id.clone(), app.mutation_seq(), app.locale_preset.decimal_separator);
+    let sheet_changed = state.graph_inspector.mv_synced_key.as_ref().is_none_or(|(sid, _, _)| sid != &gs.id);
     if sheet_changed {
         state.graph_inspector.mv_clamp_error = None;
     }
@@ -556,11 +564,12 @@ pub(super) fn render_mv_advanced(
         } else {
             state.graph_inspector.mv_clamp_min_draft.clear();
             state.graph_inspector.mv_clamp_max_draft.clear();
+            state.graph_inspector.mv_out_of_range = InspectorMvOorPolicy::Omit;
         }
     }
 
     // Plot Mode
-    widgets::subheader_name(ui, tr(locale, "inspector.mv.channels"));
+    studio_subheader_with_tooltip(ui, tokens, tr(locale, "inspector.mv.channels"), tr(locale, "tooltip.studio.mv.channels"));
     let cur_plot_mode = match enc.plot_mode {
         MultivariatePlotMode::BubbleScatter => Some(0u8),
         MultivariatePlotMode::CategoricalSummary { .. } => Some(1u8),
@@ -571,7 +580,7 @@ pub(super) fn render_mv_advanced(
         StudioSegmentedOption::new("inspector.graph.mv.plot_mode.categorical_summary", tr(locale, "fg.mv.categorical_summary"), 1u8)
             .with_tooltip(tr(locale, "studio.tip.mv_cat_summary")),
     ];
-    studio_segmented_patch_row(ui, &mut StudioCtx::new(tokens, meta), &plot_mode_opts, cur_plot_mode, None, ctx_in.enabled, |chosen| {
+    studio_segmented_patch_row(ui, &mut StudioCtx::new(tokens, meta), &plot_mode_opts, cur_plot_mode, (None, None), ctx_in.enabled, |chosen| {
         if matches!(enc.plot_mode, MultivariatePlotMode::CategoricalSummary { .. }) {
             state.graph_inspector.saved_mv_cat_summary.insert(gs.id.clone(), enc.plot_mode.clone());
         }
@@ -728,7 +737,7 @@ pub(super) fn render_mv_advanced(
 
     // Layer Overlays
     ui.add_space(gap);
-    widgets::dim_name(ui, tr(locale, "inspector.mv.layer_overlays"));
+    studio_dim_label_with_tooltip(ui, tokens, tr(locale, "inspector.mv.layer_overlays"), tr(locale, "tooltip.studio.mv.layer_overlays"));
     studio_switch_patch_row(
         ui,
         tokens,
@@ -767,46 +776,45 @@ pub(super) fn render_mv_advanced(
         state.graph_inspector.mv_clamp_error = None;
     }
     ui.add_space(gap);
-    widgets::dim_name(ui, tr(locale, "inspector.mv.color_domain_clamp"));
-    let min_prefix = format!("{}:", tr(locale, "axes.min"));
-    let max_prefix = format!("{}:", tr(locale, "axes.max"));
+    studio_dim_label_with_tooltip(ui, tokens, tr(locale, "inspector.mv.color_domain_clamp"), tr(locale, "tooltip.studio.mv.color_clamp"));
+    let min_prefix = tr(locale, "axes.min");
+    let max_prefix = tr(locale, "axes.max");
     let mut set_oor_clamp = false;
     studio_range_pair_inputs(
         ui,
         &mut StudioCtx::new(tokens, meta),
-        &mut state.graph_inspector.mv_clamp_min_draft,
-        &mut state.graph_inspector.mv_clamp_max_draft,
-        &mut state.graph_inspector.mv_clamp_error,
+        (&mut state.graph_inspector.mv_clamp_min_draft, &mut state.graph_inspector.mv_clamp_max_draft, &mut state.graph_inspector.mv_clamp_error),
         &StudioRangePairSpec {
             min: StudioRangeFieldSpec {
                 id: min_id,
                 widget_id: "inspector.graph.mv.color_clamp_min",
                 label: tr(locale, "inspector.mv.clamp_min"),
                 hint: tr(locale, "axes.auto"),
-                inline_prefix: Some(&min_prefix),
+                inline_prefix: Some(min_prefix),
             },
             max: StudioRangeFieldSpec {
                 id: max_id,
                 widget_id: "inspector.graph.mv.color_clamp_max",
                 label: tr(locale, "inspector.mv.clamp_max"),
                 hint: tr(locale, "axes.auto"),
-                inline_prefix: Some(&max_prefix),
+                inline_prefix: Some(max_prefix),
             },
             width: 68.0,
             enabled: ctx_in.enabled && is_cont_now,
             track_events: is_cont_now,
             error_widget_id: "inspector.graph.mv.color_clamp_error",
         },
+        (ctx_in.enabled && !is_cont_now).then_some(tr(locale, "studio.disabled.switch_color_continuous")),
         |min_s, max_s, commit| {
             let pair_opt = parse_studio_range_pair(min_s, max_s, "Clamp", &app.locale_preset)?;
             if commit
-                && let ColorChannelMapping::Continuous { column, ramp, domain_clamp } = &enc.color
+                && let ColorChannelMapping::Continuous { domain_clamp, .. } = &mut enc.color
                 && *domain_clamp != pair_opt
             {
                 if pair_opt.is_some() {
                     set_oor_clamp = true;
                 }
-                enc.color = ColorChannelMapping::Continuous { column: *column, ramp: ramp.clone(), domain_clamp: pair_opt };
+                *domain_clamp = pair_opt;
                 enc_changed = true;
             }
             Ok(())
@@ -818,6 +826,8 @@ pub(super) fn render_mv_advanced(
 
     ui.add_space(gap);
     let oor_disabled = (!is_cont_now).then_some(tr(locale, "studio.disabled.switch_color_continuous"));
+    let has_clamp = matches!(&enc.color, ColorChannelMapping::Continuous { domain_clamp: Some(_), .. });
+    state.graph_inspector.mv_out_of_range = if has_clamp { InspectorMvOorPolicy::ClampToBounds } else { InspectorMvOorPolicy::Omit };
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::splat(gap);
         if studio_chip(
@@ -831,23 +841,18 @@ pub(super) fn render_mv_advanced(
                 148.0,
                 ctx_in.enabled && is_cont_now,
             )
-            .with_selected(is_cont_now && state.graph_inspector.mv_out_of_range == InspectorMvOorPolicy::ClampToBounds)
+            .with_selected(is_cont_now && has_clamp)
             .with_pick_one(true)
             .with_command_id(Some("graph.setSpec"))
             .with_disabled_reason(oor_disabled),
-        ) {
+        ) && let Ok(Some(pair)) =
+            parse_studio_range_pair(&state.graph_inspector.mv_clamp_min_draft, &state.graph_inspector.mv_clamp_max_draft, "Clamp", &app.locale_preset)
+            && let ColorChannelMapping::Continuous { domain_clamp, .. } = &mut enc.color
+            && *domain_clamp != Some(pair)
+        {
+            *domain_clamp = Some(pair);
             state.graph_inspector.mv_out_of_range = InspectorMvOorPolicy::ClampToBounds;
-            if let Ok(pair_opt) = parse_studio_range_pair(
-                &state.graph_inspector.mv_clamp_min_draft,
-                &state.graph_inspector.mv_clamp_max_draft,
-                "Clamp",
-                &app.locale_preset,
-            ) && let ColorChannelMapping::Continuous { column, ramp, domain_clamp } = &enc.color
-                && *domain_clamp != pair_opt
-            {
-                enc.color = ColorChannelMapping::Continuous { column: *column, ramp: ramp.clone(), domain_clamp: pair_opt };
-                enc_changed = true;
-            }
+            enc_changed = true;
         }
         if studio_chip(
             row,
@@ -860,7 +865,7 @@ pub(super) fn render_mv_advanced(
                 160.0,
                 ctx_in.enabled && is_cont_now,
             )
-            .with_selected(is_cont_now && state.graph_inspector.mv_out_of_range == InspectorMvOorPolicy::Omit)
+            .with_selected(is_cont_now && !has_clamp)
             .with_pick_one(true)
             .with_command_id(Some("graph.setSpec"))
             .with_disabled_reason(oor_disabled),
@@ -869,12 +874,18 @@ pub(super) fn render_mv_advanced(
             state.graph_inspector.mv_clamp_error = None;
             state.graph_inspector.mv_clamp_min_draft.clear();
             state.graph_inspector.mv_clamp_max_draft.clear();
-            if let ColorChannelMapping::Continuous { column, ramp, domain_clamp: Some(_) } = &enc.color {
-                enc.color = ColorChannelMapping::Continuous { column: *column, ramp: ramp.clone(), domain_clamp: None };
+            if let ColorChannelMapping::Continuous { domain_clamp, .. } = &mut enc.color
+                && domain_clamp.is_some()
+            {
+                *domain_clamp = None;
                 enc_changed = true;
             }
         }
     });
+
+    if is_cont_now && super::colormap_controls::render_continuous_colormap_controls(ui, gs, &mut enc, state, ctx_in, meta) {
+        enc_changed = true;
+    }
 
     if enc_changed {
         intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "multivariate": enc }));
@@ -910,7 +921,7 @@ fn render_mv_color_channel_controls(
         StudioSegmentedOption::new("inspector.graph.mv.color_continuous", tr(locale, "inspector.mv.continuous"), 2u8)
             .with_tooltip(tr(locale, "studio.tip.mv_color_cont")),
     ];
-    studio_segmented_patch_row(ui, &mut StudioCtx::new(tokens, meta), &color_opts, active_color_mode, None, ctx_in.enabled, |chosen| {
+    studio_segmented_patch_row(ui, &mut StudioCtx::new(tokens, meta), &color_opts, active_color_mode, (None, None), ctx_in.enabled, |chosen| {
         match &enc.color {
             ColorChannelMapping::Constant(_) => {
                 state.graph_inspector.saved_mv_color_constant.insert(gs.id.clone(), enc.color.clone());
@@ -934,11 +945,12 @@ fn render_mv_color_channel_controls(
                 palette: gs.spec.palette,
                 level_order_override: None,
             }),
-            _ => state.graph_inspector.saved_mv_color_continuous.get(&gs.id).cloned().unwrap_or_else(|| ColorChannelMapping::Continuous {
-                column: enc.y_column,
-                ramp: ColorRamp::default(),
-                domain_clamp: None,
-            }),
+            _ => state
+                .graph_inspector
+                .saved_mv_color_continuous
+                .get(&gs.id)
+                .cloned()
+                .unwrap_or_else(|| ColorChannelMapping::continuous(enc.y_column, ColorRamp::default(), None)),
         };
         state.graph_inspector.mv_clamp_error = None;
         enc_changed = true;
@@ -1044,7 +1056,7 @@ fn render_mv_symbol_sizing_controls(
         StudioSegmentedOption::new("inspector.graph.mv.size_variable", tr(locale, "inspector.mv.continuous_var"), true)
             .with_tooltip(tr(locale, "studio.tip.mv_scale_radius")),
     ];
-    studio_segmented_patch_row(ui, &mut StudioCtx::new(tokens, meta), &size_opts, Some(is_var_size), None, ctx_in.enabled, |want_var| {
+    studio_segmented_patch_row(ui, &mut StudioCtx::new(tokens, meta), &size_opts, Some(is_var_size), (None, None), ctx_in.enabled, |want_var| {
         match enc.size {
             SizeChannelMapping::Constant { .. } => {
                 state.graph_inspector.saved_mv_size_constant.insert(gs.id.clone(), enc.size);
@@ -1226,7 +1238,7 @@ mod tests {
             plot_mode: MultivariatePlotMode::BubbleScatter,
             x_column: 0,
             y_column: 0,
-            color: ColorChannelMapping::Continuous { column: 0, ramp: custom_ramp.clone(), domain_clamp: Some((-6.0, 6.0)) },
+            color: ColorChannelMapping::continuous(0, custom_ramp.clone(), Some((-6.0, 6.0))),
             size: SizeChannelMapping::Constant { radius_pt: 5.0 },
             label_column: None,
             x_level_order_override: None,
@@ -1240,18 +1252,15 @@ mod tests {
 
         // Clearing bounds (Auto Bounds) must preserve the custom palette.
         let cleared = build_heatmap_encoding(&gs, cur_ramp.clone(), None);
-        assert_eq!(cleared.color, ColorChannelMapping::Continuous { column: 0, ramp: custom_ramp.clone(), domain_clamp: None });
+        assert_eq!(cleared.color, ColorChannelMapping::continuous(0, custom_ramp.clone(), None));
 
         // Updating bounds must also preserve the custom palette.
         let updated = build_heatmap_encoding(&gs, cur_ramp.clone(), Some((-2.0, 4.0)));
-        assert_eq!(updated.color, ColorChannelMapping::Continuous { column: 0, ramp: custom_ramp.clone(), domain_clamp: Some((-2.0, 4.0)) });
+        assert_eq!(updated.color, ColorChannelMapping::continuous(0, custom_ramp.clone(), Some((-2.0, 4.0))));
 
         // Explicit palette switch replaces the ramp with the selected named preset.
         let named = build_heatmap_encoding(&gs, ColorRamp::Named { id: ColormapId::Plasma, reversed: false }, None);
-        assert_eq!(
-            named.color,
-            ColorChannelMapping::Continuous { column: 0, ramp: ColorRamp::Named { id: ColormapId::Plasma, reversed: false }, domain_clamp: None }
-        );
+        assert_eq!(named.color, ColorChannelMapping::continuous(0, ColorRamp::Named { id: ColormapId::Plasma, reversed: false }, None));
 
         // Reversing a custom ramp reverses its stops without replacing it with Viridis.
         let rev = reverse_color_ramp(&custom_ramp);

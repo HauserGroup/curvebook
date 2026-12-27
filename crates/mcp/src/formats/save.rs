@@ -14,7 +14,7 @@ use curvebook_platform::base64::{decode_allowing_empty as decode_base64, encode 
 use serde_json::{Map, Value, json};
 
 use super::{
-    MAX_INLINE_EXPORT_BYTES, check_not_cancelled, guard_non_project_write_target, resolve_mcp_path, validate_extension_matches_format,
+    MAX_INLINE_EXPORT_BYTES, check_not_cancelled, guard_non_project_write_target, resolve_mcp_write_path, validate_extension_matches_format,
     validate_inferred_save_extension,
 };
 use crate::errors::{self, StructuredErrorPayload};
@@ -325,7 +325,7 @@ pub(crate) fn handle_save_file(state: &mut McpServerState, args: &Map<String, Va
         let Some(raw_path) = explicit_path else {
             return Err(ToolCallError::InvalidParams(String::from("save_file requires an explicit \"path\" when exporting .pzfx or .prism files")));
         };
-        let resolved_path = match resolve_mcp_path(state, &raw_path) {
+        let resolved_path = match resolve_mcp_write_path(state, &raw_path) {
             Ok(p) => p,
             Err(err) => return Ok(errors::result_from_engine_error(&err)),
         };
@@ -361,13 +361,14 @@ pub(crate) fn handle_save_file(state: &mut McpServerState, args: &Map<String, Va
             NativeSavePrep::Ready(p) => p,
             NativeSavePrep::ErrorResult(res) => return Ok(res),
         };
-        if let Err(err) = state.send_live_control("engine.execute", json!({ "command_id": prep.cmd_id, "params": prep.cmd_params })) {
-            return Ok(errors::result_from_payload(&err));
-        }
+        let remote = match state.send_live_control("engine.execute", json!({ "command_id": prep.cmd_id, "params": prep.cmd_params })) {
+            Ok(v) => v,
+            Err(err) => return Ok(errors::result_from_payload(&err)),
+        };
         let snap = state.send_live_control("doc.inspect", json!({})).ok();
         let schema_version = snap.as_ref().and_then(|v| v.get("schema_version")).and_then(Value::as_u64).unwrap_or(0);
         let total_sheet_count = snap.as_ref().and_then(|v| v.pointer("/counts/total")).and_then(Value::as_u64).unwrap_or(0);
-        return ToolCallResult::ok_json(&json!({
+        let mut out = json!({
             "saved": true,
             "mode": "live_attach",
             "control_port": port,
@@ -375,7 +376,14 @@ pub(crate) fn handle_save_file(state: &mut McpServerState, args: &Map<String, Va
             "path": prep.resolved_path.display().to_string(),
             "schema_version": schema_version,
             "total_sheet_count": total_sheet_count,
-        }));
+        });
+        if let Some(warnings) = remote.get("warnings").and_then(Value::as_array)
+            && !warnings.is_empty()
+            && let Some(obj) = out.as_object_mut()
+        {
+            obj.insert(String::from("warnings"), Value::Array(warnings.clone()));
+        }
+        return ToolCallResult::ok_json(&out);
     }
 
     let raw_path = match explicit_path {
@@ -391,19 +399,25 @@ pub(crate) fn handle_save_file(state: &mut McpServerState, args: &Map<String, Va
         NativeSavePrep::Ready(p) => p,
         NativeSavePrep::ErrorResult(res) => return Ok(res),
     };
-    let save_res = state.mutate_active_session(|session| session.execute(prep.cmd_id, prep.cmd_params));
-    if let Err(err) = save_res {
-        return Ok(errors::result_from_engine_error(&err));
-    }
+    let outcome = match state.try_mutate_active_session(false, |session| session.execute(prep.cmd_id, prep.cmd_params)) {
+        Ok(outcome) => outcome,
+        Err(err) => return Ok(errors::result_from_engine_error(&err)),
+    };
     let doc = state.session().document();
 
-    ToolCallResult::ok_json(&json!({
+    let mut out = json!({
         "saved": true,
         "format": prep.format_id,
         "path": prep.resolved_path.display().to_string(),
         "schema_version": doc.schema_version,
         "total_sheet_count": doc.total_sheet_count(),
-    }))
+    });
+    if !outcome.warnings.is_empty()
+        && let Some(obj) = out.as_object_mut()
+    {
+        obj.insert(String::from("warnings"), json!(outcome.warnings));
+    }
+    ToolCallResult::ok_json(&out)
 }
 
 struct PreparedNativeSave {
@@ -427,7 +441,7 @@ fn prepare_native_save_command(
     cached_live_file_path: Option<&Path>,
 ) -> Result<NativeSavePrep, ToolCallError> {
     let policy = state.effective_path_policy();
-    let resolved_path = match resolve_mcp_path(state, raw_path) {
+    let resolved_path = match resolve_mcp_write_path(state, raw_path) {
         Ok(p) => p,
         Err(err) => return Ok(NativeSavePrep::ErrorResult(errors::result_from_engine_error(&err))),
     };
@@ -469,4 +483,23 @@ fn prepare_native_save_command(
         obj.insert(String::from("overwrite"), json!(true));
     }
     Ok(NativeSavePrep::Ready(PreparedNativeSave { resolved_path, format_id, cmd_id, cmd_params }))
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use serde_json::json;
+
+    use super::{MAX_INLINE_EXPORT_BYTES, check_inline_foreign_export_b64_budget};
+
+    #[test]
+    fn check_inline_foreign_export_b64_budget_enforces_limit() {
+        let max_b64_len = (MAX_INLINE_EXPORT_BYTES / 3 + 2) * 4;
+        assert!(check_inline_foreign_export_b64_budget("pzfx", "AAAA").is_none());
+        assert!(check_inline_foreign_export_b64_budget("pzfx", &"A".repeat(max_b64_len)).is_none());
+
+        let over = "A".repeat(max_b64_len + 1);
+        let res = check_inline_foreign_export_b64_budget("pzfx", &over).expect("oversized base64 must be rejected");
+        assert!(res.is_error);
+        assert_eq!(res.structured_content.as_ref().and_then(|v| v.get("code")), Some(&json!("resource_limit")));
+    }
 }

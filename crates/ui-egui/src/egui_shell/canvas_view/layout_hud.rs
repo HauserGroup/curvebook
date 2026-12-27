@@ -2,7 +2,7 @@
 
 use curvebook_chart::{ChartScene, PointPt, RectPt};
 use curvebook_doc::{LayoutItem, LayoutSheet, RectPt as DocRectPt, SheetId};
-use curvebook_tools::bbox::{ResizeOptions, resize_rect_for_drag};
+use curvebook_tools::bbox::{BboxHandle, ResizeOptions, resize_rect_for_drag};
 use curvebook_tools::canvas::{PhysicalUnit, SnapGuide, SnapOrientation, SnapSource};
 use curvebook_tools::guides::{SnapSolveInput, UserGuide, solve_snap_guides};
 use curvebook_tools::readout::GestureReadout;
@@ -13,13 +13,15 @@ use crate::UiApp;
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::inspect::ZLayer;
 
+use super::a11y_spatial;
 use super::async_raster::resolve_cached_scene;
 use super::context_menus::render_layout_context_menu_popup;
 use super::embedded_objects::{CANVAS_HANDLE_SIZE, RectHandleCommit, SelectedImageTarget, image_handle_rects, render_selected_image_handles};
 use super::spatial_hover::paint_hover_hud_card;
 use super::state::{
-    ActiveUserGuideDrag, CanvasOverlayCtx, ImageGestureKind, InlineTextBoxEditState, LayoutPanelDragState, active_gesture_bounds,
-    bbox_cursor_to_egui, bbox_handle_screen_pos, bbox_handles_for_screen_rect, doc_rect_to_screen,
+    ActiveUserGuideDrag, CanvasOverlayCtx, ImageGestureKind, InlineTextBoxEditState, LayoutPanelDragState, active_gesture_bounds, alt_modifier_held,
+    bbox_cursor_to_egui, bbox_handle_screen_pos, bbox_handles_for_screen_rect, cancel_active_canvas_drag_on_escape, command_modifier_held,
+    constrain_move_delta_45, doc_rect_to_screen, keep_snap_on_constrained_axis, shift_modifier_held, snap_suppressed_by_command,
 };
 use super::task_bar::render_layout_task_bar;
 use super::{CanvasViewContext, CanvasViewEguiState, CanvasViewFrameReport, RULER_THICKNESS_PT};
@@ -45,9 +47,13 @@ fn collect_layout_snap_plot_origins(ctx: &egui::Context, app: &UiApp, ls: &Layou
         .iter()
         .enumerate()
         .filter_map(|(idx, item)| {
-            if let LayoutItem::LiveGraph { graph_sheet_id, .. } = item {
+            if let LayoutItem::LiveGraph { graph_sheet_id, bounds_pt, scale_percent, .. } = item {
                 let gs_scene = resolve_cached_scene(ctx, app, graph_sheet_id, "layout_hud")?;
-                Some((idx, PointPt::new(gs_scene.plot_rect_pt.x, gs_scene.plot_rect_pt.y)))
+                // Match `crates/chart/src/multivariate_layout/layout_sheet.rs` panel fit scaling (`CB-1843`).
+                let pct = if scale_percent.is_finite() && *scale_percent > 0.0 { *scale_percent / 100.0 } else { 1.0 };
+                let fit = (bounds_pt.width / gs_scene.width_pt.max(1.0)).min(bounds_pt.height / gs_scene.height_pt.max(1.0));
+                let scale = (fit * pct).max(0.05);
+                Some((idx, PointPt::new(gs_scene.plot_rect_pt.x * scale, gs_scene.plot_rect_pt.y * scale)))
             } else {
                 None
             }
@@ -77,7 +83,8 @@ fn resolve_layout_panel_bounds_with_preview(
         bounds.height = *preview_h;
         return bounds;
     }
-    active_gesture_bounds(state, sheet_id, true, idx, bounds)
+    let nudged = super::nudge::active_nudge_layout_bounds(state, sheet_id, idx, bounds);
+    active_gesture_bounds(state, sheet_id, true, idx, nudged)
 }
 
 pub(super) fn render_layout_hud_overlays(
@@ -89,6 +96,7 @@ pub(super) fn render_layout_hud_overlays(
     report: &mut CanvasViewFrameReport,
 ) {
     let LayoutHudInput { painter, app, ls, scene, mat_rect, paper_rect, eff_scale, canvas_resp, ctx_in } = input;
+    cancel_active_canvas_drag_on_escape(ui, ctx_in.enabled, state);
     let doc = app.document();
     let tokens = ctx_in.tokens;
     let scene_w = scene.map_or(ls.spec.page_size_pt().width.max(1.0), |s| s.width_pt.max(1.0)) as f32;
@@ -134,18 +142,22 @@ pub(super) fn render_layout_hud_overlays(
 
     let studio_size_preview = crate::egui_shell::trailing_studio::studio_panel_size_preview(ui.ctx());
     let mut panel_rects = Vec::with_capacity(ls.spec.items.len());
+    let mut panel_bounds = Vec::with_capacity(ls.spec.items.len());
     for (idx, item) in ls.spec.items.iter().enumerate() {
         let bounds = resolve_layout_panel_bounds_with_preview(state, &ls.id, idx, item, studio_size_preview.as_ref());
-        let r = doc_rect_to_screen(paper_rect, sx, sy, bounds);
-        panel_rects.push((idx, item, bounds, r));
+        panel_bounds.push(bounds);
+        panel_rects.push((idx, item, bounds, doc_rect_to_screen(paper_rect, sx, sy, bounds)));
     }
+    let ordered_panels = a11y_spatial::order_layout_panels(doc, ls, &panel_bounds, &app.locale);
 
+    let z_hit_rects: Vec<(usize, Rect)> = panel_rects.iter().map(|&(idx, _, _, r)| (idx, r.intersect(mat_rect).intersect(ui.clip_rect()))).collect();
     let plot_origins = collect_layout_snap_plot_origins(ui.ctx(), app, ls, state);
 
     let mut panel_opened_ctx_menu = false;
     let mut any_panel_clicked = false;
     let mut inline_edit_claimed = false;
-    for (idx, item, bounds, r) in panel_rects {
+    for (pos_idx, badge, base_lbl, cues) in ordered_panels {
+        let (idx, item, bounds, r) = panel_rects[pos_idx];
         let is_editing_this = matches!(item, LayoutItem::TextCallout { .. })
             && state.editing_textbox.as_ref().is_some_and(|e| e.sheet_id == ls.id && e.annotation_index == idx);
         if is_editing_this {
@@ -160,8 +172,16 @@ pub(super) fn render_layout_hud_overlays(
             continue;
         }
         let selected = state.selected_panel_index == Some(idx);
+        let dragging_this = state.layout_drag.as_ref().is_some_and(|d| d.item_index == idx);
+        let occluded = !dragging_this && a11y_spatial::is_pointer_occluded_by_higher_z(ptr_pos, idx, r_vis, &z_hit_rects);
         let suppress_drag = pointer_in_img_handle || resize_or_rot_active || pointer_in_panel_resize || panel_resize_active;
-        let sense = if ctx_in.enabled && !suppress_drag { Sense::click_and_drag() } else { Sense::hover() };
+        let sense = if occluded {
+            Sense::focusable_noninteractive()
+        } else if ctx_in.enabled && !suppress_drag {
+            Sense::click_and_drag()
+        } else {
+            Sense::hover()
+        };
         let p_resp = ui.interact(r_vis, Id::unique(("layout_panel", ctx_in.is_secondary_split, ls.id.as_str(), idx)), sense);
 
         let stroke_col = if selected {
@@ -175,7 +195,6 @@ pub(super) fn render_layout_hud_overlays(
             painter.rect_stroke(r, CornerRadius::ZERO, Stroke::new(if selected { 2.0 } else { 1.0 }, stroke_col), StrokeKind::Inside);
         }
 
-        let badge = ls.spec.panel_badges.badge_for(idx).unwrap_or_else(|| format!("P{}", idx + 1));
         if selected || p_resp.hovered() {
             let chip_rect = Rect::from_min_size(r.min + vec2(4.0, 4.0), vec2(30.0, 20.0));
             painter.rect_filled(chip_rect, CornerRadius::same(tokens.metrics.radius_sm), tokens.accent_strong);
@@ -189,19 +208,18 @@ pub(super) fn render_layout_hud_overlays(
         }
 
         let wid = format!("canvas.layout_panel.{idx}");
-        let panel_label = format!("Layout Panel {badge}");
-        let panel_ak = panel_label.clone();
+        let ak_clone = cues.format_accessible_label(&base_lbl);
         let panel_enabled = ctx_in.enabled;
-        p_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, panel_enabled, panel_ak.clone()));
+        p_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, panel_enabled, ak_clone.clone()));
         meta.record_response(
             ui,
             &p_resp,
             FrameInspectEntryInput {
                 widget_id: &wid,
                 role: "button",
-                label: &panel_label,
+                label: &base_lbl,
                 command_id: None,
-                value: Some(json!({ "selected": selected, "x": bounds.x, "y": bounds.y })),
+                value: Some(cues.merge_into_value(json!({ "selected": selected, "x": bounds.x, "y": bounds.y }))),
                 enabled: ctx_in.enabled,
                 disabled_reason: (!ctx_in.enabled).then_some("modal dialog is active"),
                 z_layer: ZLayer::FloatingOverlay,
@@ -269,7 +287,8 @@ pub(super) fn render_layout_hud_overlays(
                 state.layout_context_menu = Some((ls.id.clone(), Some(idx), anchor));
                 panel_opened_ctx_menu = true;
             }
-            if !suppress_drag && p_resp.drag_started() {
+            super::nudge::forward_panel_middle_drag_pan(&p_resp, ctx_in.is_secondary_split, intents);
+            if !suppress_drag && p_resp.drag_started_by(egui::PointerButton::Primary) {
                 any_panel_clicked = true;
                 state.selected_panel_index = Some(idx);
                 let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(r.center());
@@ -282,44 +301,44 @@ pub(super) fn render_layout_hud_overlays(
                     initial_bounds_pt: bounds,
                     current_bounds_pt: bounds,
                     resize_handle: None,
+                    cmd_held_at_start: command_modifier_held(ui),
+                    duplicate_on_commit: alt_modifier_held(ui),
                 });
             }
-            if p_resp.dragged()
+            if p_resp.dragged_by(egui::PointerButton::Primary)
                 && let Some(drag) = state.layout_drag.as_mut()
                 && drag.item_index == idx
                 && drag.resize_handle.is_none()
             {
+                drag.duplicate_on_commit = alt_modifier_held(ui);
                 let ptr = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos())).unwrap_or(r.center());
                 let scene_pt =
                     PointPt::new(f64::from((ptr.x - paper_rect.left()) / sx.max(1e-4)), f64::from((ptr.y - paper_rect.top()) / sy.max(1e-4)));
-                let dx = scene_pt.x - drag.start_scene_pt[0];
-                let dy = scene_pt.y - drag.start_scene_pt[1];
+                let raw_dx = scene_pt.x - drag.start_scene_pt[0];
+                let raw_dy = scene_pt.y - drag.start_scene_pt[1];
+                let constrained = shift_modifier_held(ui);
+                let (dx, dy) = if constrained { constrain_move_delta_45(raw_dx, raw_dy) } else { (raw_dx, raw_dy) };
                 let raw_x = round_tenth_pt(drag.initial_bounds_pt.x + dx);
                 let raw_y = round_tenth_pt(drag.initial_bounds_pt.y + dy);
                 let cand = curvebook_chart::RectPt::new(raw_x, raw_y, drag.initial_bounds_pt.width, drag.initial_bounds_pt.height);
                 let user_guides = state.user_guides.get(&ls.id).map_or(&[][..], Vec::as_slice);
-                let (snapped, guides) = if crate::egui_shell::trailing_studio::studio_snap_enabled(ui.ctx()) {
-                    snap_panel_with_tenth_precision(app, ls, idx, cand, &plot_origins, user_guides)
-                } else {
-                    (cand, Vec::new())
-                };
+                let snap_on = crate::egui_shell::trailing_studio::studio_snap_enabled(ui.ctx())
+                    && !snap_suppressed_by_command(command_modifier_held(ui), drag.cmd_held_at_start);
+                let (snapped, guides) =
+                    if snap_on { snap_panel_with_tenth_precision(app, ls, idx, cand, &plot_origins, user_guides) } else { (cand, Vec::new()) };
+                let (snapped, guides) = if constrained { keep_snap_on_constrained_axis((dx, dy), cand, snapped, guides) } else { (snapped, guides) };
                 drag.current_bounds_pt = DocRectPt::new(snapped.x, snapped.y, snapped.width, snapped.height);
                 state.active_snap_guides = guides;
-                let readout = format!("{} · 0.1 pt", GestureReadout::from_move(drag.initial_bounds_pt.into(), snapped).format_compact());
+                let dup_tag = if drag.duplicate_on_commit { " · +" } else { "" };
+                let readout = format!("{} · 0.1 pt{dup_tag}", GestureReadout::from_move(drag.initial_bounds_pt.into(), snapped).format_compact());
                 state.last_snap_readout = Some(readout.clone());
                 paint_hover_hud_card(painter, ptr + vec2(12.0, -18.0), &readout, tokens);
             }
-            if p_resp.drag_stopped()
+            if p_resp.drag_stopped_by(egui::PointerButton::Primary)
                 && state.layout_drag.as_ref().is_some_and(|d| d.item_index == idx && d.resize_handle.is_none())
                 && let Some(drag) = state.layout_drag.take()
             {
-                if drag.current_bounds_pt != drag.initial_bounds_pt {
-                    let mut updated_items = ls.spec.items.clone();
-                    if let Some(target_item) = updated_items.get_mut(idx) {
-                        set_layout_item_bounds_doc(target_item, drag.current_bounds_pt);
-                        intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": updated_items } }));
-                    }
-                }
+                super::nudge::commit_layout_move_or_duplicate(ls, idx, drag, doc, &app.locale, state, intents);
                 state.active_snap_guides.clear();
             }
         }
@@ -337,7 +356,8 @@ pub(super) fn render_layout_hud_overlays(
         || pointer_in_panel_resize
         || resize_or_rot_active
         || panel_resize_active;
-    handle_layout_canvas_deselect_and_delete(ui, ls, canvas_resp, ctx_in, suppress_deselect, state, intents);
+    handle_layout_canvas_deselect_and_delete(ui, &ov, ls, canvas_resp, (ctx_in.pane_focused, suppress_deselect), state, intents);
+    super::nudge::handle_layout_arrow_nudge(ui, &ov, ls, ctx_in.pane_focused, state, intents);
 
     if let Some((sel_idx, init_bounds, rot_deg, lock_aspect)) = selected_img {
         let page = ls.spec.page_size_pt();
@@ -365,6 +385,8 @@ pub(super) fn render_layout_hud_overlays(
     }
 
     paint_layout_snap_guides(painter, app, SnapGuideViewport { paper_rect, sx, sy }, tokens, state, report);
+    report.distance_guide_count = super::distance_guides::render_layout_distance_guides(ui, &ov, ls, &panel_bounds, state);
+    super::nudge::finalize_clipped_layout_drag_if_released(ui, ls, doc, &app.locale, state, intents);
 
     render_layout_task_bar(ui, &ov, ls, state, meta, intents);
 
@@ -446,29 +468,30 @@ fn sync_newly_inserted_callout_edit(ui: &egui::Ui, ls: &LayoutSheet, is_secondar
             }
         }
     }
-    ui.ctx().data_mut(|d| d.insert_temp(known_ids_key, current_ids));
+    crate::egui_shell::insert_temp_gc(ui.ctx(), known_ids_key, current_ids);
 }
 
 fn handle_layout_canvas_deselect_and_delete(
     ui: &mut egui::Ui,
+    ov: &CanvasOverlayCtx<'_>,
     ls: &LayoutSheet,
     canvas_resp: &egui::Response,
-    ctx_in: &CanvasViewContext<'_>,
-    suppress_deselect: bool,
+    (pane_focused, suppress_deselect): (bool, bool),
     state: &mut CanvasViewEguiState,
     intents: &mut PendingUiIntents,
 ) {
-    if !ctx_in.enabled {
+    if !ov.enabled {
         return;
     }
     if !suppress_deselect && canvas_resp.clicked() {
         state.selected_panel_index = None;
         state.selected_graph_annotation = None;
     }
-    if ctx_in.pane_focused && state.editing_textbox.is_none() && state.layout_context_menu.is_none() && !ui.ctx().egui_wants_keyboard_input() {
+    if pane_focused && state.editing_textbox.is_none() && state.layout_context_menu.is_none() && !ui.ctx().egui_wants_keyboard_input() {
         if state.selected_panel_index.is_some() && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape) {
             state.selected_panel_index = None;
             state.selected_graph_annotation = None;
+            a11y_spatial::surrender_focused_widget(ui);
         } else if let Some(sel_idx) = state.selected_panel_index
             && sel_idx < ls.spec.items.len()
             && (crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Delete)
@@ -476,11 +499,19 @@ fn handle_layout_canvas_deselect_and_delete(
         {
             state.selected_panel_index = None;
             intents.push_engine("layout.removePanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": sel_idx }));
+            a11y_spatial::announce_layout_panel(
+                &mut state.live_announcements,
+                ov.app.document(),
+                &ov.app.locale,
+                ls,
+                sel_idx,
+                a11y_spatial::format_canvas_removed,
+            );
         }
     }
 }
 
-fn snap_panel_with_tenth_precision(
+pub(super) fn snap_panel_with_tenth_precision(
     app: &UiApp,
     ls: &LayoutSheet,
     moving_index: usize,
@@ -517,12 +548,14 @@ fn snap_panel_with_tenth_precision(
     let mut snapped = snap.snapped_rect;
     let mut guides = snap.guides;
 
-    // 0.1 pt plot-axis frame alignment against sibling plot frames
-    if let Some((_, own_off)) = plot_origins.iter().find(|(idx, _)| *idx == moving_index) {
+    // 0.1 pt plot-axis frame alignment against sibling plot frames (respecting `align_plot_origins`, `CB-1843`).
+    if ls.spec.align_plot_origins
+        && let Some((_, own_off)) = plot_origins.iter().find(|(idx, _)| *idx == moving_index)
+    {
         let tol = app.canvas_dialogs.canvas.snap_tolerance_pt.max(2.0);
         let page = ls.spec.page_size_pt();
         for origin in &sibling_origins {
-            if ((snapped.x + own_off.x) - origin.x).abs() <= tol {
+            if ((candidate.x + own_off.x) - origin.x).abs() <= tol {
                 snapped.x = round_tenth_pt(origin.x - own_off.x);
                 guides.push(SnapGuide {
                     orientation: SnapOrientation::Vertical,
@@ -532,7 +565,7 @@ fn snap_panel_with_tenth_precision(
                     source: SnapSource::PlotOrigin,
                 });
             }
-            if ((snapped.y + own_off.y) - origin.y).abs() <= tol {
+            if ((candidate.y + own_off.y) - origin.y).abs() <= tol {
                 snapped.y = round_tenth_pt(origin.y - own_off.y);
                 guides.push(SnapGuide {
                     orientation: SnapOrientation::Horizontal,
@@ -550,50 +583,8 @@ fn snap_panel_with_tenth_precision(
     (snapped, guides)
 }
 
+pub use super::state::RulerDisplayUnit;
 pub(super) use super::state::{layout_item_bounds_doc, round_tenth_pt, set_layout_item_bounds_doc};
-
-/// Active ruler display unit, extending [`PhysicalUnit`] with DPI-scaled pixel coordinates (`#55`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RulerDisplayUnit {
-    Millimeters,
-    Inches,
-    Points,
-    Pixels,
-}
-
-impl From<PhysicalUnit> for RulerDisplayUnit {
-    fn from(unit: PhysicalUnit) -> Self {
-        match unit {
-            PhysicalUnit::Millimeters => Self::Millimeters,
-            PhysicalUnit::Inches => Self::Inches,
-            PhysicalUnit::Points => Self::Points,
-        }
-    }
-}
-
-impl RulerDisplayUnit {
-    /// Short ruler corner label (`mm`, `in`, `pt`, `px`).
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Millimeters => "mm",
-            Self::Inches => "in",
-            Self::Points => "pt",
-            Self::Pixels => "px",
-        }
-    }
-
-    /// Cycle to the next ruler unit on corner click (`mm -> in -> pt -> px -> mm`).
-    #[must_use]
-    pub const fn next(self) -> Self {
-        match self {
-            Self::Millimeters => Self::Inches,
-            Self::Inches => Self::Points,
-            Self::Points => Self::Pixels,
-            Self::Pixels => Self::Millimeters,
-        }
-    }
-}
 
 pub(super) struct CanvasRulersSpec<'a> {
     pub(super) sheet_id: &'a SheetId,
@@ -648,7 +639,7 @@ pub(super) fn render_canvas_rulers(ui: &mut egui::Ui, spec: CanvasRulersSpec<'_>
     });
 
     let corner_sense = if enabled { Sense::click() } else { Sense::hover() };
-    let corner_resp = ui.interact(corner, Id::unique("canvas_ruler_unit_corner"), corner_sense);
+    let corner_resp = ui.interact(corner, Id::unique(("canvas_ruler_unit_corner", is_secondary_split)), corner_sense);
     let corner_resp = if enabled { corner_resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { corner_resp };
     if enabled && (corner_resp.clicked() || corner_resp.secondary_clicked()) {
         active_unit = active_unit.next();
@@ -660,7 +651,8 @@ pub(super) fn render_canvas_rulers(ui: &mut egui::Ui, spec: CanvasRulersSpec<'_>
     let corner_label = format!("Ruler Unit ({unit_lbl})");
     let corner_ak = corner_label.clone();
     corner_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, corner_ak.clone()));
-    let corner_resp = corner_resp.on_hover_text(format!("Ruler unit: {unit_lbl} — Click to switch (mm / in / pt / px)"));
+    let corner_tip = crate::i18n::tr(tokens.locale, "canvas.ruler.unit_tooltip").replace("{unit}", unit_lbl);
+    let corner_resp = crate::egui_shell::ui_kit::show_tooltip(&corner_resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(&corner_tip));
     meta.record_response(
         ui,
         &corner_resp,
@@ -807,8 +799,9 @@ pub(super) struct UserGuidesInput<'a> {
     pub(super) tokens: &'a Tokens,
 }
 
-pub(super) fn paint_and_interact_user_guides(ui: &mut egui::Ui, input: &UserGuidesInput<'_>, state: &mut CanvasViewEguiState) {
+pub(super) fn paint_and_interact_user_guides(ui: &mut egui::Ui, app: &UiApp, input: &UserGuidesInput<'_>, state: &mut CanvasViewEguiState) {
     let UserGuidesInput { painter, sheet_id, mat_rect, paper_rect, scene_size_pt, enabled, is_secondary_split, tokens } = *input;
+    cancel_active_canvas_drag_on_escape(ui, enabled, state);
     let sx = (paper_rect.width() / scene_size_pt.0.max(1.0)).max(1e-4);
     let sy = (paper_rect.height() / scene_size_pt.1.max(1.0)).max(1e-4);
     let guide_col = tokens.accent_strong;
@@ -838,11 +831,19 @@ pub(super) fn paint_and_interact_user_guides(ui: &mut egui::Ui, input: &UserGuid
             continue;
         }
         let g_resp = ui
-            .interact(hit_rect.intersect(mat_rect), Id::unique(("canvas_user_guide", is_secondary_split, sheet_id.as_str(), idx)), Sense::drag())
+            .interact(
+                hit_rect.intersect(mat_rect),
+                Id::unique(("canvas_user_guide", is_secondary_split, sheet_id.as_str(), idx)),
+                Sense::click_and_drag(),
+            )
             .on_hover_cursor(match guide.orientation {
                 SnapOrientation::Vertical => egui::CursorIcon::ResizeHorizontal,
                 SnapOrientation::Horizontal => egui::CursorIcon::ResizeVertical,
             });
+        if g_resp.double_clicked() {
+            state.dragging_user_guide = None;
+            super::guide_editor::open_user_guide_editor(ui.ctx(), app, sheet_id, idx, *guide, state);
+        }
         if g_resp.drag_started_by(egui::PointerButton::Primary) {
             state.dragging_user_guide = Some(ActiveUserGuideDrag {
                 sheet_id: sheet_id.clone(),
@@ -902,6 +903,7 @@ pub(super) fn paint_and_interact_user_guides(ui: &mut egui::Ui, input: &UserGuid
             }
         }
     }
+    super::guide_editor::render_user_guide_position_popover(ui, app, input, state);
 }
 
 /// Compute `(screen_px, physical_unit_label_value)` ruler ticks across `[visible_min_px, visible_max_px]`
@@ -995,9 +997,15 @@ fn selected_non_image_panel_state(
         .map_or_else(|| layout_item_bounds_doc(item), |d| d.current_bounds_pt);
     let sel_r = doc_rect_to_screen(paper_rect, sx, sy, b);
     let ptr_in_handle = ptr_pos.is_some_and(|p| {
-        bbox_handles_for_screen_rect(sel_r).iter().any(|&h| Rect::from_center_size(bbox_handle_screen_pos(sel_r, h), CANVAS_HANDLE_SIZE).contains(p))
+        layout_item_resize_handles(item, sel_r)
+            .iter()
+            .any(|&h| Rect::from_center_size(bbox_handle_screen_pos(sel_r, h), CANVAS_HANDLE_SIZE).contains(p))
     });
     (Some(sel_idx), ptr_in_handle, panel_resize_active)
+}
+
+fn layout_item_resize_handles(item: &LayoutItem, sel_r: Rect) -> &'static [BboxHandle] {
+    if matches!(item, LayoutItem::LiveGraph { .. }) { &BboxHandle::CORNERS } else { bbox_handles_for_screen_rect(sel_r) }
 }
 
 fn render_layout_panel_resize_handles(
@@ -1030,7 +1038,7 @@ fn render_layout_panel_resize_handles(
     let siblings: Vec<RectPt> =
         ls.spec.items.iter().enumerate().filter(|(idx, _)| *idx != sel_idx).map(|(_, it)| layout_item_bounds_doc(it).into()).collect();
 
-    for &handle in bbox_handles_for_screen_rect(sel_r) {
+    for &handle in layout_item_resize_handles(item, sel_r) {
         let slug = handle.slug();
         let h_center = bbox_handle_screen_pos(sel_r, handle);
         let h_rect = Rect::from_center_size(h_center, CANVAS_HANDLE_SIZE);
@@ -1074,7 +1082,7 @@ fn render_layout_panel_resize_handles(
             );
         }
 
-        if enabled && h_resp.drag_started() {
+        if enabled && h_resp.drag_started_by(egui::PointerButton::Primary) {
             let ptr = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).unwrap_or(h_rect.center());
             let sc = ov.screen_to_scene(ptr);
             let base_bounds = layout_item_bounds_doc(item);
@@ -1086,10 +1094,12 @@ fn render_layout_panel_resize_handles(
                 initial_bounds_pt: base_bounds,
                 current_bounds_pt: base_bounds,
                 resize_handle: Some(handle),
+                cmd_held_at_start: command_modifier_held(ui),
+                duplicate_on_commit: false,
             });
         }
         if enabled
-            && (h_resp.dragged() || h_resp.drag_stopped())
+            && (h_resp.dragged_by(egui::PointerButton::Primary) || h_resp.drag_stopped_by(egui::PointerButton::Primary))
             && let Some(drag) = state.layout_drag.as_mut()
             && drag.sheet_id == ls.id
             && drag.item_index == sel_idx
@@ -1101,7 +1111,7 @@ fn render_layout_panel_resize_handles(
             let start_handle = handle.pos(init_rect);
             let target_pt = PointPt::new(start_handle.x + (sc.x - drag.start_scene_pt[0]), start_handle.y + (sc.y - drag.start_scene_pt[1]));
             let (shift_held, alt_held) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
-            let proportional = if matches!(item, LayoutItem::LiveGraph { .. }) && handle.is_corner() { !shift_held } else { shift_held };
+            let proportional = if matches!(item, LayoutItem::LiveGraph { .. }) { true } else { shift_held };
 
             let mut resized = resize_rect_for_drag(
                 init_rect,
@@ -1109,7 +1119,11 @@ fn render_layout_panel_resize_handles(
                 target_pt,
                 ResizeOptions { proportional, from_center: alt_held, min_width_pt: 16.0, min_height_pt: 16.0 },
             );
-            if !proportional && !alt_held && crate::egui_shell::trailing_studio::studio_snap_enabled(ui.ctx()) {
+            let snap_on = !proportional
+                && !alt_held
+                && crate::egui_shell::trailing_studio::studio_snap_enabled(ui.ctx())
+                && !snap_suppressed_by_command(command_modifier_held(ui), drag.cmd_held_at_start);
+            if snap_on {
                 let user_guides = state.user_guides.get(&ls.id).map_or(&[][..], Vec::as_slice);
                 let out = solve_snap_guides(&SnapSolveInput {
                     candidate: resized,
@@ -1139,7 +1153,7 @@ fn render_layout_panel_resize_handles(
             paint_hover_hud_card(ov.painter, ptr + vec2(12.0, -18.0), &readout, ov.tokens);
         }
         if enabled
-            && h_resp.drag_stopped()
+            && h_resp.drag_stopped_by(egui::PointerButton::Primary)
             && state.layout_drag.as_ref().is_some_and(|d| d.sheet_id == ls.id && d.item_index == sel_idx && d.resize_handle == Some(handle))
             && let Some(drag) = state.layout_drag.take()
         {
@@ -1148,6 +1162,10 @@ fn render_layout_panel_resize_handles(
                 if let Some(target_item) = updated_items.get_mut(sel_idx) {
                     set_layout_item_bounds_doc(target_item, drag.current_bounds_pt);
                     intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": updated_items } }));
+                    let b = drag.current_bounds_pt;
+                    a11y_spatial::announce_layout_panel(&mut state.live_announcements, ov.app.document(), &ov.app.locale, ls, sel_idx, |loc, obj| {
+                        a11y_spatial::format_canvas_resized(loc, obj, b.width, b.height)
+                    });
                 }
             }
             state.active_snap_guides.clear();
@@ -1265,14 +1283,9 @@ fn render_empty_layout_slot_placeholders(
                 if let Some(gs) = unplaced.or_else(|| (graphs.len() == 1).then(|| &graphs[0])) {
                     intents.push_engine(
                         "layout.addPanel",
-                        json!({
-                            "sheet_id": ls.id.as_str(),
-                            "kind": "graph",
-                            "graph_sheet_id": gs.id.as_str(),
-                            "row": r,
-                            "col": c,
-                        }),
+                        json!({ "sheet_id": ls.id.as_str(), "kind": "graph", "graph_sheet_id": gs.id.as_str(), "row": r, "col": c }),
                     );
+                    state.live_announcements.push_polite("canvas", a11y_spatial::format_canvas_added(&ov.app.locale, &gs.title), None);
                 } else {
                     state.layout_context_menu = Some((ls.id.clone(), None, slot_r.center()));
                 }
@@ -1320,33 +1333,16 @@ fn render_layout_inline_callout_editor(
             if let Some(LayoutItem::TextCallout { markdown, .. }) = updated_items.get_mut(panel_idx) {
                 *markdown = new_md;
                 intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": updated_items } }));
+                a11y_spatial::announce_layout_panel(
+                    &mut state.live_announcements,
+                    ov.app.document(),
+                    &ov.app.locale,
+                    ls,
+                    panel_idx,
+                    a11y_spatial::format_canvas_text_updated,
+                );
             }
             claimed
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ruler_ticks_points_use_clean_decimal_steps_and_pixels_scale_by_dpi() {
-        let pt_ticks = compute_ruler_ticks(0.0, 0.0, 300.0, 1.0, PhysicalUnit::Points);
-        assert!(pt_ticks.len() >= 4, "expected at least 4 pt ticks, got {pt_ticks:?}");
-        let step_pt = pt_ticks[1].1 - pt_ticks[0].1;
-        assert!(matches!(step_pt, 10 | 20 | 50 | 100), "expected clean decimal pt step, got {step_pt}");
-
-        let px_300 = compute_ruler_ticks_for_display_unit(0.0, 0.0, 300.0, 1.0, RulerDisplayUnit::Pixels, 300.0);
-        let px_96 = compute_ruler_ticks_for_display_unit(0.0, 0.0, 300.0, 1.0, RulerDisplayUnit::Pixels, 96.0);
-        assert!(px_300.len() >= 2 && px_96.len() >= 2);
-        let step_300 = px_300[1].1 - px_300[0].1;
-        let step_96 = px_96[1].1 - px_96[0].1;
-        assert!(step_300 > step_96, "300 DPI pixel step ({step_300}) should exceed 96 DPI pixel step ({step_96})");
-
-        assert_eq!(RulerDisplayUnit::Millimeters.next(), RulerDisplayUnit::Inches);
-        assert_eq!(RulerDisplayUnit::Inches.next(), RulerDisplayUnit::Points);
-        assert_eq!(RulerDisplayUnit::Points.next(), RulerDisplayUnit::Pixels);
-        assert_eq!(RulerDisplayUnit::Pixels.next(), RulerDisplayUnit::Millimeters);
     }
 }

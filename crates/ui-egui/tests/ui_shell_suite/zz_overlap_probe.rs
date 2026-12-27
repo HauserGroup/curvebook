@@ -4,16 +4,11 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use curvebook_doc::SheetId;
-use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
+use crate::prelude::*;
 use curvebook_ui_egui::egui_shell::driver::{
-    EguiHumanPathDriver, RegionBudgets, RegionControlCounts, ShellRegion, check_region_control_budgets, count_controls_by_region,
+    RegionBudgets, RegionControlCounts, ShellRegion, check_region_control_budgets, count_controls_by_region,
 };
 use curvebook_ui_egui::menus::menu_bar_tooltips;
-use curvebook_ui_egui::{UiApp, dispatch_ui_command};
-use serde_json::json;
-
-use crate::common::{ShellFixture, ShellTestState};
 
 fn collect_violations(driver: &EguiHumanPathDriver<'_, ShellTestState>, tag: &str, failures: &mut Vec<String>) {
     collect_violations_with_budgets(driver, &RegionBudgets::CANONICAL, tag, failures);

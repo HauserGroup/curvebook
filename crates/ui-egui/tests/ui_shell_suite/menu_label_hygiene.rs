@@ -2,8 +2,8 @@
 
 //! Menu and analysis catalog Title Case and eponym en-dash hygiene tests.
 
-use curvebook_ui_egui::dialogs_canvas::ANALYSIS_CATALOG;
-use curvebook_ui_egui::{CuratedMenuNode, UiApp, curated_menu_bar};
+use crate::prelude::*;
+use curvebook_ui_egui::{CuratedMenuNode, curated_menu_bar};
 
 const FORBIDDEN_ASCII_EPONYMS: &[(&str, &str)] = &[
     ("Kaplan-Meier", "Kaplan\u{2013}Meier"),
@@ -82,8 +82,13 @@ fn check_menu_title_case(nodes: &[CuratedMenuNode], path: &str, errors: &mut Vec
     for node in nodes {
         match node {
             CuratedMenuNode::Separator => {}
+            CuratedMenuNode::SectionHeader(title) => {
+                if let Err(err) = validate_title_case_and_eponyms(&format!("section header at `{path}`"), title) {
+                    errors.push(err);
+                }
+            }
             CuratedMenuNode::Action(tip) => {
-                if let Err(err) = validate_title_case_and_eponyms(&format!("menu `{}` at `{path}`", tip.command_id), tip.localized_label) {
+                if let Err(err) = validate_title_case_and_eponyms(&format!("menu `{}` at `{path}`", tip.command_id), &tip.localized_label) {
                     errors.push(err);
                 }
             }
@@ -136,7 +141,7 @@ fn i6_ellipsis_toggle_eponym_and_palette_verbatim_labels() -> Result<(), String>
     let mut errors = Vec::new();
     for sec in curated_menu_bar(&app) {
         for tip in sec.flat_actions() {
-            menu_labels.entry(tip.command_id).or_insert(tip.localized_label);
+            menu_labels.entry(tip.command_id).or_insert_with(|| tip.localized_label.clone());
             if tip.localized_label.starts_with("Toggle ") {
                 errors.push(format!("I6.7: menu `{}` still starts with `Toggle `: `{}`", tip.command_id, tip.localized_label));
             }
@@ -163,8 +168,8 @@ fn i6_ellipsis_toggle_eponym_and_palette_verbatim_labels() -> Result<(), String>
     let palette_rows = filter_palette_commands(&app, "", 512);
     assert!(!palette_rows.is_empty(), "command palette must surface commands");
     for row in &palette_rows {
-        if let Some(&menu_label) = menu_labels.get(row.id)
-            && row.label != menu_label
+        if let Some(menu_label) = menu_labels.get(row.id)
+            && row.label != menu_label.as_ref()
         {
             errors.push(format!("I6.1: command palette `{}` label `{}` does not match menu label `{menu_label}` verbatim", row.id, row.label));
         }
@@ -196,7 +201,7 @@ fn issue_390_catalog_tsv_field_labels_have_no_trailing_colons() -> Result<(), St
         "gallery.layout_limit_placed",
         "welcome.sample.load_failed",
     ];
-    let catalog = include_str!("../../locales/catalog.tsv");
+    let catalog = include_str!("../../../i18n/locales/catalog.tsv");
     let mut violations = Vec::new();
     for (line_no, line) in catalog.lines().enumerate().skip(1) {
         let mut cols = line.split('\t');

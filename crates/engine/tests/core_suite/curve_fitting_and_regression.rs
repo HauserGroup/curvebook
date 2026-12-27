@@ -1,15 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! End-to-end curve fitting, nonlinear regression, weighting, ROUT, spline/LOWESS, logistic, and model comparison tests.
 
+use crate::prelude::*;
 use curvebook_chart::{ChartScene, ScenePrimitive, compile_graph};
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, CellCoord, CiBound, ConvergenceStrictness, DataSheet, DescriptiveSpec, FitMethod, GraphKind, GraphSheet,
-    LinearRegressionSpec, ModelComparisonSpec, NonlinearFitSpec, OutlierHandling, ProjectDocument, RegressionOverlaySpec, ReplicateFitMode,
-    ResultCell, ResultStatus, ResultTabKind, SheetId, SimpleLogisticSpec, SourceCellId, SubcolumnMode, SummaryPointError, TableArchetype,
-    VariableRole, WeightingScheme, WeightingSource, XColumnMode, XyTable,
-};
-use curvebook_engine::Session;
-use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
 use curvebook_fit::{
     DataPoint, DatasetSeries, HookContext, InferenceAvailability, ModelComparisonOutcome, ModelComparisonResult, NonlinearFitResult, SolverConfig,
     compare_models_checked, execute_analysis, fit_nonlinear, get_builtin_model,
@@ -17,7 +10,6 @@ use curvebook_fit::{
 use curvebook_stats::run_analysis as execute_stats_analysis;
 use curvebook_testkit::metrics::assert_approx_eq;
 use curvebook_transform::{AucOptions, CurveSheetOp, DerivativeOrder, apply_curve_calculus_to_sheet, compute_sheet_auc, evaluate_formula_for_sheet};
-use serde_json::{Value, json};
 
 use crate::common::{
     approx_eq, assert_bad_input, assert_bad_inputs, assert_report_contains, ds, err_cmd, gs, mv_sheet, ok_cmd, rs, run_wire_as_typed, scalar,
@@ -107,14 +99,14 @@ fn r18_1_engine_commands_cleaned_data_chaining_and_methods_report() {
     );
     let rs1 = rs(&session, "nl1");
     assert_eq!(rs1.status, ResultStatus::UpToDate);
-    assert!(rs1.tabs.iter().any(|t| t.id == "cleaned_data" && t.title == "Cleaned data") && rs1.analyzable_data.is_some());
+    assert!(rs1.tabs.iter().any(|t| t.id == "cleaned_data" && t.title == "Cleaned Data") && rs1.analyzable_data.is_some());
     assert!(
         matches!(&rs1.analysis.kind, AnalysisKind::NonlinearRegression(nl) if nl.weighting == WeightingScheme::RelativeSquare && nl.weighting_source == WeightingSource::PredictedY && nl.outlier_handling == OutlierHandling::Eliminate && nl.emit_cleaned_data_tab && nl.replicate_fit_mode == ReplicateFitMode::RowMeansOnly && nl.convergence_strictness == ConvergenceStrictness::Medium)
     );
 
     let rs_down = rs(&session, "nl_downstream");
     assert!(rs_down.status == ResultStatus::UpToDate && (rs_down.lookup_scalar("Slope", Some(0)).unwrap() - 1.998_956).abs() < 1e-3);
-    assert_report_contains(session.document(), "nl1", ReportFormat::PlainText, &["1 / Y_curve^2", "Medium", "row means", "Cleaned data"], &[]);
+    assert_report_contains(session.document(), "nl1", ReportFormat::PlainText, &["1 / Y_curve^2", "Medium", "row means", "Cleaned Data"], &[]);
 
     ok_cmd(
         &mut session,
@@ -1011,4 +1003,54 @@ fn nonlinear_methods_report_separates_fixed_parameters_from_bounds() {
             ),
         "unexpected manuscript text:\n{sf_manuscript}"
     );
+}
+
+#[test]
+fn parameter_summary_uses_one_unit_for_doses_in_column_titles() {
+    let xs = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0];
+    let rate = |km: f64| xs.map(|x| 100.0 * x / (km + x));
+    let (y0, y1, y2) = (rate(5.0), rate(15.0), rate(105.0));
+    let run = |titles: [&str; 3]| {
+        let sheet = xy_sheet("k", "Kinetics", "S", &xs, &[(titles[0], &y0), (titles[1], &y1), (titles[2], &y2)]);
+        let mut session = session_with("Summary units", vec![sheet]);
+        let out = ok_cmd(
+            &mut session,
+            "fit.run",
+            json!({ "sheet_id": "f", "source_sheet_id": "k", "equation_id": "michaelis_menten", "profile_likelihood_ci": false, "summary_parameter": "Km", "create_summary_graph": true }),
+        );
+        (session, out.payload["summary_graph_sheet_id"].as_str().unwrap().to_owned())
+    };
+    let summary_x = |s: &Session| -> Vec<f64> {
+        let tab = rs(s, "f").tabs.iter().find(|t| t.id == "nonlinear_parameter_summary").unwrap();
+        let value = |row: &Vec<ResultCell>| match row[0] {
+            ResultCell::Number { value, .. } => value,
+            ref other => panic!("expected an X value, got {other:?}"),
+        };
+        tab.rows.iter().map(value).collect()
+    };
+    let header = |s: &Session| rs(s, "f").tabs.iter().find(|t| t.id == "nonlinear_parameter_summary").unwrap().column_headers[0].clone();
+
+    for (titles, expected, unit) in [
+        (["0 nM", "100 nM", "1 uM"], [0.0, 100.0, 1000.0], "nM"),
+        (["0", "0.5 uM", "2000 nM"], [0.0, 0.5, 2.0], "uM"),
+        (["0", "100", "1000"], [0.0, 100.0, 1000.0], ""),
+    ] {
+        let (session, graph_id) = run(titles);
+        let xs = summary_x(&session);
+        assert!(xs.iter().zip(expected).all(|(got, want)| (got - want).abs() <= 1e-12 * want), "{titles:?}: {xs:?}");
+        let data = rs(&session, "f").analyzable_data.as_ref().unwrap();
+        let TableArchetype::Xy(xy) = &data.archetype else { panic!("expected XY summary data") };
+        assert_eq!(xy.x_title, if unit.is_empty() { "Column Title X".to_owned() } else { format!("Column Title X ({unit})") });
+        assert_eq!((0..3).map(|r| xy.x_value_at(r).unwrap()).collect::<Vec<_>>(), xs);
+        assert_eq!(header(&session), if unit.is_empty() { "X (Column Title)".to_owned() } else { format!("X (Column Title, {unit})") });
+        assert_eq!(gs(&session, &graph_id).spec.kind, GraphKind::Xy);
+    }
+
+    // A dose and a mass concentration share no scale: the columns are compared by name, and the table says why.
+    let (session, _) = run(["1 nM", "100 nM", "1 mg"]);
+    let result = rs(&session, "f");
+    let tab = result.tabs.iter().find(|t| t.id == "nonlinear_parameter_summary").unwrap();
+    assert_eq!(tab.column_headers[0], "Km");
+    assert!(tab.footnotes.iter().any(|n| n.contains("no common X scale") && n.contains("`1 mg`")), "{:?}", tab.footnotes);
+    assert!(matches!(result.analyzable_data.as_ref().unwrap().archetype, TableArchetype::Column(_)));
 }

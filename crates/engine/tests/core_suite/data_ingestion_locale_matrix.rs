@@ -19,12 +19,8 @@
 //! `xfail` ledger checks keyed by `CB-*` IDs so the suite turns red the moment
 //! a tracked bug is fixed.
 
+use crate::prelude::*;
 use std::fs;
-
-use crate::common::{TempDir, ds, ok_cmd};
-use curvebook_doc::{Cell, CellCoord, CellValue, DataSheet, TableArchetype};
-use curvebook_engine::Session;
-use serde_json::{Value, json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Locale {
@@ -382,10 +378,16 @@ fn ingestion_matrix_typed_edit_clipboard_import_csv_and_paste_link_equivalence()
                 }
                 Locale::EnUs => {
                     // `table.setCell` passes `thousands_separator = None` when `decimal_separator == '.'`,
-                    // so `"1,234.56"` is stored as text instead of `1234.56` (unlike `de-DE` where `.`
-                    // thousands are stripped). Tracked as a strict xfail under CB-125 so the suite
-                    // turns red the moment `en-US` typed-edit thousands parsing is unified.
-                    assert_strict_xfail(XfailEntry::new("CB-125", "table.setCell en-US comma thousands separator parsing"), || res);
+                    // so single-comma `"10,000"` stays text while multi-group / decimal-bearing tokens
+                    // parse as numbers. Tracked under CB-1956 with exact present-value checks so any
+                    // other corruption fails immediately and the suite turns red once fixed.
+                    let snap = snapshot_column_sheet(ds(&s, "typed"));
+                    assert_eq!(snap.cells[0][1], Cell::number(1234.56));
+                    assert_eq!(snap.cells[1][1], Cell::text("10,000"));
+                    assert_eq!(snap.cells[3][0], Cell::number(1234.5));
+                    assert_eq!(snap.cells[3][1], Cell::number(-2500.25));
+                    assert_eq!(snap.cells[5][3], Cell::number(1_000_000.0));
+                    assert_strict_xfail(XfailEntry::new("CB-1956", "table.setCell en-US comma thousands separator parsing"), || res);
                 }
             }
         }
@@ -641,8 +643,8 @@ fn ingestion_matrix_tidy_long_locale_and_subject_alignment() {
         let snap = snapshot_column_sheet(ds(&s, "tidy-col"));
         // `table.importTidyLong` sets `thousands_separator: None`, so thousands-grouped values
         // (`1,234.56` in en-US, `1.234,56` in de-DE) are not parsed as numbers.
-        // Narrow the CB-125 strict xfail probe exclusively to the thousands-grouped cells so
-        // any unrelated cell regression fails immediately as a hard assertion.
+        // Narrow the CB-1956 strict xfail probe exclusively to the thousands-grouped cells and pin
+        // their exact present values so any other regression fails immediately as a hard assertion.
         const THOUSANDS_CELLS: &[(usize, usize)] = &[(0, 1), (1, 1), (2, 0), (2, 1), (3, 1)];
         assert_eq!(snap.headers, expected_headers, "tidy-long [{tag}] headers must match +/-/=/@");
         assert_eq!(snap.cells.len(), expected_cells.len(), "tidy-long [{tag}] row count mismatch");
@@ -654,7 +656,23 @@ fn ingestion_matrix_tidy_long_locale_and_subject_alignment() {
                 }
             }
         }
-        assert_strict_xfail(XfailEntry::new("CB-125", "table.importTidyLong thousands separator parsing"), || {
+        match locale {
+            Locale::EnUs => {
+                assert_eq!(snap.cells[0][1], Cell::number(1234.56));
+                assert_eq!(snap.cells[1][1], Cell::text("10,000"));
+                assert_eq!(snap.cells[2][0], Cell::number(1234.5));
+                assert_eq!(snap.cells[2][1], Cell::number(-2500.25));
+                assert_eq!(snap.cells[3][1], Cell::number(1_000_000.0));
+            }
+            Locale::DeDe => {
+                assert_eq!(snap.cells[0][1], Cell::number(1234.56));
+                assert_eq!(snap.cells[1][1], Cell::number(10.0));
+                assert_eq!(snap.cells[2][0], Cell::number(1234.5));
+                assert_eq!(snap.cells[2][1], Cell::number(-2500.25));
+                assert_eq!(snap.cells[3][1], Cell::number(1_000_000.0));
+            }
+        }
+        assert_strict_xfail(XfailEntry::new("CB-1956", "table.importTidyLong thousands separator parsing"), || {
             for &(r, c) in THOUSANDS_CELLS {
                 if !cells_equal(&snap.cells[r][c], &expected_cells[r][c]) {
                     return Err(format!(
@@ -665,9 +683,10 @@ fn ingestion_matrix_tidy_long_locale_and_subject_alignment() {
             }
             Ok(())
         });
-        // `pivot_tidy_to_column` aligns paired observations on identical row indices (CB-115 / R30.6),
-        // but does not copy `replicate_col` labels into `ColumnTable.row_titles`.
-        assert_strict_xfail(XfailEntry::new("CB-115", "table.importTidyLong populate ColumnTable.row_titles from replicate_col"), || {
+        // `pivot_tidy_to_column` aligns paired observations on identical row indices (R30.6),
+        // but does not copy `replicate_col` labels into `ColumnTable.row_titles` (`CB-1956`).
+        assert_eq!(snap.subjects, vec!["", "", "", ""], "tidy-long [{tag}] expected blank row_titles, got {:?}", snap.subjects);
+        assert_strict_xfail(XfailEntry::new("CB-1956", "table.importTidyLong populate ColumnTable.row_titles from replicate_col"), || {
             if snap.subjects == expected_subjects.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>() {
                 Ok(())
             } else {
@@ -915,20 +934,12 @@ fn ingestion_matrix_cb125_locale_disambiguation_across_paths() {
             json!({ "sheet_id": "c", "path": path.to_string_lossy(), "archetype": "Column", "delimiter": delim, "decimal_separator": locale.decimal_sep(), "has_header": true }),
         );
         let snap_c = snapshot_column_sheet(ds(&s_csv, "c"));
-        let csv_check = if cells_equal(&snap_c.cells[0][0], &Cell::number(exp_a)) && cells_equal(&snap_c.cells[1][0], &Cell::number(exp_b)) {
-            Ok(())
-        } else {
-            Err(format!("importCsv [{tag}] got ({:?}, {:?}), expected ({exp_a}, {exp_b})", snap_c.cells[0][0], snap_c.cells[1][0]))
-        };
-        match locale {
-            Locale::EnUs => csv_check.unwrap_or_else(|e| panic!("{e}")),
-            Locale::DeDe => {
-                // `table.importCsv` only adopts `thousands_separator` from `CsvOptions::detect(&text)`;
-                // when `100.000` / `1.234` outnumber `0,5`, detection picks dot decimal so explicit
-                // `decimal_separator: ","` falls back to `thousands_separator = None` and parses `100.000` as `100.0`.
-                assert_strict_xfail(XfailEntry::new("CB-125", "table.importCsv [de-DE] explicit decimal_separator=',' with 100.000"), || csv_check);
-            }
-        }
+        assert!(
+            cells_equal(&snap_c.cells[0][0], &Cell::number(exp_a)) && cells_equal(&snap_c.cells[1][0], &Cell::number(exp_b)),
+            "importCsv [{tag}] got ({:?}, {:?}), expected ({exp_a}, {exp_b})",
+            snap_c.cells[0][0],
+            snap_c.cells[1][0]
+        );
 
         let mut s_link = Session::new();
         ok_cmd(&mut s_link, "sheet.createData", json!({ "sheet_id": "l", "title": "L", "kind": "column", "cols": 1, "rows": 3 }));
@@ -1048,4 +1059,99 @@ fn ingestion_matrix_structured_rows_paste_and_xy_dates_equivalence() {
         ok_cmd(&mut s2, "table.importPzfx", json!({ "bytes_base64": pzfx.payload["bytes_base64"].as_str().expect("b64") }));
         check_xy(&s2.document().data_sheets[0], &format!("xy pzfx roundtrip [{tag}]"));
     }
+}
+
+fn first_variable(session: &Session) -> &VariableColumn {
+    let TableArchetype::MultipleVariables(mv) = &ds(session, "mv").archetype else { panic!("multiple-variables sheet") };
+    &mv.variables[0]
+}
+
+fn mv_session() -> Session {
+    let mut session = Session::new();
+    ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "mv", "kind": "multiple_variables", "cols": 1, "rows": 4, "auto_graph": false }));
+    session
+}
+
+#[test]
+fn role_change_reads_text_numbers_with_the_supplied_decimal_separator() {
+    for (separator, expected) in [(None, [1.5, 1234.5]), (Some(","), [1500.0, 1.2345])] {
+        for (role, expect_locked) in [("continuous", true), ("auto", false)] {
+            let mut session = mv_session();
+            ok_cmd(&mut session, "table.setVariableRole", json!({ "sheet_id": "mv", "col": 0, "role": "categorical" }));
+            let texts = if separator.is_some() { ["1.500", "1,2345"] } else { ["1.500", "1234.5"] };
+            for (row, text) in texts.iter().enumerate() {
+                ok_cmd(&mut session, "table.setCell", json!({ "sheet_id": "mv", "row": row, "col": 0, "value": text }));
+            }
+            let mut params = json!({ "sheet_id": "mv", "col": 0, "role": role });
+            if let Some(sep) = separator {
+                params["decimal_separator"] = json!(sep);
+            }
+            ok_cmd(&mut session, "table.setVariableRole", params);
+            let var = first_variable(&session);
+            assert_eq!((var.role, var.role_inferred), (VariableRole::Continuous, !expect_locked), "{separator:?} {role}");
+            assert_eq!([cell_num(&session, "mv", 0, 0, 0), cell_num(&session, "mv", 1, 0, 0)], expected.map(Some), "{separator:?} {role}");
+        }
+    }
+    let err =
+        err_cmd(&mut mv_session(), "table.setVariableRole", json!({ "sheet_id": "mv", "col": 0, "role": "continuous", "decimal_separator": ";" }));
+    assert_eq!(err.code, curvebook_engine::ErrorCode::BadInput);
+}
+
+#[test]
+fn correcting_a_text_typo_returns_an_inferred_column_to_continuous() {
+    let mut session = mv_session();
+    let set = |session: &mut Session, row: usize, value: &str| {
+        ok_cmd(session, "table.setCell", json!({ "sheet_id": "mv", "row": row, "col": 0, "value": value }));
+    };
+    set(&mut session, 0, "Ctrl");
+    set(&mut session, 1, "Na");
+    set(&mut session, 2, "7*");
+    let var = first_variable(&session);
+    assert_eq!((var.role, var.role_inferred), (VariableRole::Categorical, true));
+    // Everything that is not a plain number still stays verbatim (`R36.8`).
+    assert_eq!(var.cells[1].value, CellValue::Text(String::from("Na")));
+    assert_eq!((&var.cells[2].value, var.cells[2].excluded), (&CellValue::Text(String::from("7*")), false));
+
+    for (row, value) in ["5", "6", "7"].iter().enumerate() {
+        set(&mut session, row, value);
+    }
+    let var = first_variable(&session);
+    assert_eq!((var.role, var.role_inferred), (VariableRole::Continuous, true));
+    assert_eq!(var.cells.iter().filter_map(Cell::active_number).collect::<Vec<_>>(), vec![5.0, 6.0, 7.0]);
+
+    // A role the user chose keeps numeric-looking identifiers as text.
+    ok_cmd(&mut session, "table.setVariableRole", json!({ "sheet_id": "mv", "col": 0, "role": "categorical" }));
+    set(&mut session, 3, "007");
+    assert_eq!(first_variable(&session).cells[3].value, CellValue::Text(String::from("007")));
+}
+
+#[test]
+fn requested_decimal_comma_is_not_also_detected_as_the_column_delimiter() {
+    let import = |csv: &str, extra: Value| {
+        let mut params = json!({ "csv": csv, "title": "T", "archetype": "column", "header_rows": 0 });
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let mut s = Session::new();
+        let out = s.execute("table.importCsv", params).expect("import");
+        let ds = &s.document().data_sheets[0].archetype;
+        let grid: Vec<Vec<Cell>> =
+            (0..ds.row_count()).map(|r| (0..ds.column_count()).map(|c| ds.data_cell(CellCoord::new(r, c, 0)).cloned().unwrap()).collect()).collect();
+        (grid, out.warnings.join("\n"))
+    };
+    let n = Cell::number;
+    let clash = "comma is both the column delimiter and the decimal separator";
+
+    let (grid, warnings) = import("1,5\n2,5\n3,5", json!({ "decimal_separator": "," }));
+    assert_eq!(grid, [[n(1.5)], [n(2.5)], [n(3.5)]]);
+    assert!(!warnings.contains(clash), "{warnings}");
+    // Dot decimals, and commas that cannot be decimal marks, still separate columns.
+    assert_eq!(import("1.5,2\n3.5,4", json!({ "decimal_separator": "." })).0, [[n(1.5), n(2.0)], [n(3.5), n(4.0)]]);
+    assert_eq!(import("1,2,3\n4,5,6", json!({ "decimal_separator": "," })).0, [[n(1.0), n(2.0), n(3.0)], [n(4.0), n(5.0), n(6.0)]]);
+    // Quoted decimal commas leave the comma free to separate columns.
+    let (grid, warnings) = import("\"1,5\",\"2,5\"\n\"3,5\",\"4,5\"", json!({ "decimal_separator": "," }));
+    assert_eq!(grid, [[n(1.5), n(2.5)], [n(3.5), n(4.5)]]);
+    assert!(!warnings.contains(clash), "{warnings}");
+    // An explicit clash is obeyed, and reported.
+    let (grid, warnings) = import("1,5\n2,5", json!({ "decimal_separator": ",", "delimiter": "," }));
+    assert_eq!(grid, [[n(1.0), n(5.0)], [n(2.0), n(5.0)]]);
+    assert!(warnings.contains(clash), "{warnings}");
 }

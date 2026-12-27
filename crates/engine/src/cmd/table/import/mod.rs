@@ -3,7 +3,7 @@
 //! `table.importTidyLong`. Command specs stay in the parent `table` module.
 
 use curvebook_doc::{DataSheet, ImportLinkSpec, InfoSheet, LinkSource, ProjectDocument, ResultSheet, SheetId};
-use curvebook_format::MAX_CSV_FILE_BYTES;
+use curvebook_format::{MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES};
 use curvebook_transform::{ImportPipelineOptions, ImportPipelineReport, ImportSourcePayload, apply_import_link_pipeline};
 
 use crate::{EngineError, ErrorCode, ExternalPathPolicy, dag};
@@ -15,9 +15,12 @@ mod csv;
 mod interchange;
 mod paste_link;
 mod plate_map;
+pub(crate) mod provenance;
+mod relink;
 #[cfg(test)]
 mod tests;
 mod tidy;
+pub(crate) mod workbook_source;
 
 pub use csv::ImportCsvParams;
 pub(crate) use csv::exec_import_csv;
@@ -29,6 +32,8 @@ pub use paste_link::PasteLinkParams;
 pub(crate) use paste_link::exec_paste_link;
 pub(crate) use plate_map::exec_import_plate_map;
 pub use plate_map::{ImportPlateMapParams, PlateGeometryInput, PlateReducerInput, PlateSourceInput, PlateValuesInput, PlateXWindowMeanInput};
+pub use relink::RelinkSourceParams;
+pub(crate) use relink::exec_relink_source;
 pub(crate) use tidy::exec_import_tidy_long;
 pub use tidy::{ImportTidyLongParams, TidyColRef, TidyMappingInput};
 
@@ -45,7 +50,8 @@ pub(super) fn check_inline_payload_len(len: usize, max_bytes: usize, label: &str
 pub(super) enum OwnedSourcePayload {
     Data { sheet: Box<DataSheet>, propagate_titles: bool },
     Result(Box<ResultSheet>),
-    Delimited { text: String, delimiter: char, decimal_separator: char },
+    Delimited { text: String, delimiter: char, decimal_separator: char, source_digest: String },
+    Workbook { grid: Box<curvebook_format::XlsxExtractedGrid>, source_digest: String },
 }
 
 pub(super) fn resolve_initial_link_source_payload(
@@ -69,9 +75,17 @@ pub(super) fn resolve_initial_link_source_payload(
                 dag::ResolvedInternalLinkSource::Result(rs) => OwnedSourcePayload::Result(Box::new(rs.clone())),
             }))
         }
-        LinkSource::ExternalDelimitedFile { path, delimiter, decimal_separator } => {
-            let text = policy.read_delimited_text_file(path, "linked file", MAX_CSV_FILE_BYTES)?;
-            Ok(Some(OwnedSourcePayload::Delimited { text, delimiter: *delimiter, decimal_separator: *decimal_separator }))
+        LinkSource::ExternalDelimitedFile { path, delimiter, decimal_separator, .. } => {
+            let bytes = policy.read_binary_file(path, "linked file", MAX_CSV_FILE_BYTES)?;
+            let source_digest = provenance::short_sha256_hex(&bytes);
+            let text = curvebook_format::decode_delimited_text_bytes(&bytes, "linked file")?;
+            Ok(Some(OwnedSourcePayload::Delimited { text, delimiter: *delimiter, decimal_separator: *decimal_separator, source_digest }))
+        }
+        LinkSource::ExternalXlsx { path, .. } => {
+            let bytes = policy.read_binary_file(path, "linked workbook", MAX_ARCHIVE_FILE_BYTES)?;
+            let source_digest = provenance::short_sha256_hex(&bytes);
+            let grid = Box::new(workbook_source::extract_complete_workbook_source(&bytes, source)?);
+            Ok(Some(OwnedSourcePayload::Workbook { grid, source_digest }))
         }
     }
 }
@@ -91,13 +105,16 @@ pub(super) fn run_import_pipeline(
             apply_import_link_pipeline(target_ds, spec, ImportSourcePayload::InternalDataWithoutTitles(src), opts, info_sheet)?
         }
         OwnedSourcePayload::Result(src) => apply_import_link_pipeline(target_ds, spec, ImportSourcePayload::InternalResult(src), opts, info_sheet)?,
-        OwnedSourcePayload::Delimited { text, delimiter, decimal_separator } => {
+        OwnedSourcePayload::Delimited { text, delimiter, decimal_separator, .. } => {
             let src = ImportSourcePayload::DelimitedText { text, delimiter: *delimiter, decimal_separator: *decimal_separator };
             apply_import_link_pipeline(target_ds, spec, src, opts, info_sheet)?
         }
+        OwnedSourcePayload::Workbook { grid, .. } => {
+            apply_import_link_pipeline(target_ds, spec, workbook_source::workbook_payload(grid), opts, info_sheet)?
+        }
     };
     target_ds.prune_stale_exclusion_notes();
-    target_ds.prune_stale_plate_well_origins();
+    target_ds.prune_stale_cell_metadata();
     Ok(report)
 }
 

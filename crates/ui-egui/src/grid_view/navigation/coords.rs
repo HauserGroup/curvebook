@@ -1,9 +1,9 @@
 //! Flat-subcolumn coordinate mapping, populated-row scanning, and exclusion/linked-region helpers.
 
-#[cfg(any(test, feature = "test-support"))]
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use curvebook_doc::{Cell, CellCoord, DataSheet, LinkedDataRegion, SheetCellRange, TableArchetype, XColumnMode};
+use curvebook_format::{CsvOptions, format_cell_token, write_delimited_records};
 use curvebook_tools::GridCellCoord;
 
 use super::MAX_MATERIALIZED_SELECTION_COORDS;
@@ -381,4 +381,51 @@ pub(in crate::grid_view) fn selection_flat_bounds(
 
 pub(in crate::grid_view) fn find_linked_region_at(sheet: &DataSheet, coord: GridCellCoord) -> Option<&LinkedDataRegion> {
     sheet.linked_regions.iter().rev().find(|region| region.owns_coord(CellCoord::from(coord)))
+}
+
+/// Blank cells tolerated when copying scattered blocks as one aligned table.
+const MAX_BLANK_COPY_CELLS: usize = 16_000_000;
+
+/// Format separate selection blocks as one table: one line per selected row, one field per selected
+/// column, and an empty field where a cell is not selected.
+pub(super) fn format_ranges_tsv(sheet: &DataSheet, ranges: &[SheetCellRange], decimal_separator: char) -> Result<String, String> {
+    let mut rows: BTreeSet<usize> = BTreeSet::new();
+    let mut row_spans_by_col: BTreeMap<(usize, usize), Vec<(usize, usize)>> = BTreeMap::new();
+    let mut selected_cells = 0usize;
+    for range in ranges {
+        rows.extend(range.start.row..=range.end.row);
+        for col in range.start.col..=range.end.col {
+            let last_sub = range.end.subcol.min(data_set_subcolumn_count(&sheet.archetype, col).saturating_sub(1));
+            for subcol in range.start.subcol..=last_sub {
+                row_spans_by_col.entry((col, subcol)).or_default().push((range.start.row, range.end.row));
+                selected_cells = selected_cells.saturating_add(range.end.row.saturating_sub(range.start.row).saturating_add(1));
+            }
+        }
+    }
+    if rows.len().saturating_mul(row_spans_by_col.len()).saturating_sub(selected_cells) > MAX_BLANK_COPY_CELLS {
+        return Err(String::from("The selected blocks are too far apart to copy together. Copy them one at a time."));
+    }
+    let mut columns: Vec<_> = row_spans_by_col
+        .into_iter()
+        .map(|(col, mut spans)| {
+            spans.sort_unstable();
+            (col, spans.into_iter().peekable())
+        })
+        .collect();
+    let opts = CsvOptions { decimal_separator, ..CsvOptions::tsv() };
+    let records: Vec<Vec<String>> = rows
+        .into_iter()
+        .map(|row| {
+            columns
+                .iter_mut()
+                .map(|((col, subcol), spans)| {
+                    while spans.next_if(|&(_, end)| end < row).is_some() {}
+                    let selected = spans.peek().is_some_and(|&(start, _)| start <= row);
+                    let cell = selected.then(|| sheet.cell(CellCoord::new(row, *col, *subcol))).flatten();
+                    cell.map_or_else(String::new, |cell| format_cell_token(cell, &opts))
+                })
+                .collect()
+        })
+        .collect();
+    Ok(write_delimited_records(&records, &opts))
 }

@@ -14,7 +14,6 @@
 
 use crate::dist::student_t_two_sided_p;
 use crate::error::MathError;
-use crate::quantile::quantile_type7_sorted;
 
 /// Exact 1-sigma central normal probability `erf(1 / sqrt(2))` (`~68.2689492%`) used for the
 /// 68.27th percentile of absolute residuals in Motulsky & Brown (2006).
@@ -47,7 +46,7 @@ pub struct RoutCoreResult {
 /// `RSDR = P_68.27(|r|) * N / max(N - k_free, 1)`.
 ///
 /// `P_68.27` is evaluated at [`P68_NORMAL_PROB`] (`0.682_689_492`) via Type-7 linear interpolation
-/// ([`quantile_type7_sorted`]). Returns `0.0` for an empty slice.
+/// ([`crate::quantile::quantile_type7_sorted`]). Returns `0.0` for an empty slice.
 ///
 /// # Reference
 /// - Motulsky, H. J., & Brown, R. E. (2006). *BMC Bioinformatics*, 7, 123.
@@ -57,9 +56,24 @@ pub fn compute_rsdr(abs_residuals: &[f64], k_free: usize) -> f64 {
     if n == 0 {
         return 0.0;
     }
-    let mut sorted = abs_residuals.to_vec();
-    sorted.sort_by(f64::total_cmp);
-    let p68 = quantile_type7_sorted(&sorted, P68_NORMAL_PROB).unwrap_or(0.0);
+    let p68 = if n == 1 {
+        abs_residuals.first().copied().unwrap_or(0.0)
+    } else {
+        let idx = P68_NORMAL_PROB * ((n - 1) as f64);
+        let lo = (idx.floor() as usize).min(n - 1);
+        let hi = (idx.ceil() as usize).min(n - 1);
+        let mut buf = abs_residuals.to_vec();
+        let (_, lo_ref, right) = buf.select_nth_unstable_by(lo, f64::total_cmp);
+        let lo_v = *lo_ref;
+        if lo == hi {
+            lo_v
+        } else {
+            let hi_v = right.iter().copied().min_by(f64::total_cmp).unwrap_or(lo_v);
+            let frac = idx - (lo as f64);
+            let diff = hi_v - lo_v;
+            if diff.is_finite() { lo_v + frac * diff } else { (1.0 - frac) * lo_v + frac * hi_v }
+        }
+    };
     let df = n.saturating_sub(k_free).max(1);
     p68 * ((n as f64) / (df as f64))
 }
@@ -416,5 +430,30 @@ mod tests {
         let out_sub = rout_detect_outliers_core(&subnormal, 1, 1.0, f64::MIN_POSITIVE * 0.5).unwrap();
         assert_eq!(out_sub.outlier_indices, vec![9]);
         assert!(out_sub.t_stats[9].is_infinite());
+    }
+
+    #[test]
+    fn compute_rsdr_selection_matches_sorted_type7_quantile() {
+        let cases: &[(&[f64], usize)] = &[
+            (&[], 1),
+            (&[3.5], 0),
+            (&[4.0, 1.0], 1),
+            (&[9.0, 2.0, 5.0, 1.0, 8.0, 3.0, 7.0], 2),
+            (&[0.5, 0.5, 0.5, 10.0, 0.5, 2.0, 3.0, 0.5, 1.5, 4.0], 3),
+            (&[0.0, 1e308, 0.0, 1e308, 0.0], 1),
+        ];
+        for &(vals, k_free) in cases {
+            let got = super::compute_rsdr(vals, k_free);
+            if vals.is_empty() {
+                assert_eq!(got, 0.0);
+                continue;
+            }
+            let mut sorted = vals.to_vec();
+            sorted.sort_unstable_by(f64::total_cmp);
+            let p68 = crate::quantile::quantile_type7_sorted(&sorted, super::P68_NORMAL_PROB).unwrap();
+            let df = vals.len().saturating_sub(k_free).max(1);
+            let expected = p68 * ((vals.len() as f64) / (df as f64));
+            assert_eq!(got.to_bits(), expected.to_bits(), "vals={vals:?} k={k_free}: got={got} vs expected={expected}");
+        }
     }
 }

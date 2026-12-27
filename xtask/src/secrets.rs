@@ -1,9 +1,11 @@
 //! `cargo xtask secrets [--history]`: scan tracked files (or git history additions) for API
 //! tokens, PEM private keys, inline secret env assignments, and local home-folder paths.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use crate::rust_lex::{RustLexer, find_raw_string_span, skip_quoted_string_end};
 use crate::scan_util::{
@@ -55,28 +57,93 @@ pub fn run_cli(root: &Path, args: &[String]) -> Result<(), String> {
     }
 }
 
+const HISTORY_WALL_TIMEOUT: Duration = Duration::from_secs(300);
+const HISTORY_STDERR_CAP: usize = 64 * 1024;
+const HISTORY_ENV_KEYS: &str = "PATH PATHEXT SYSTEMROOT HOME USERPROFILE TMPDIR TEMP TMP";
+
 fn run_history(root: &Path) -> Result<(), String> {
-    let mut child = Command::new("git")
-        .current_dir(root)
-        .args(["-c", "core.quotePath=false", "log", "--all", "-m", "-p", "--text", "--unified=0"])
+    let mut cmd = Command::new("git");
+    cmd.env_clear().current_dir(root).args(["-c", "core.quotePath=false", "log", "--all", "-m", "-p", "--text", "--unified=0"]);
+    for key in HISTORY_ENV_KEYS.split_ascii_whitespace() {
+        if let Some(val) = std::env::var_os(key).filter(|v| !v.is_empty()) {
+            cmd.env(key, val);
+        }
+    }
+    run_history_command(cmd, HISTORY_WALL_TIMEOUT)
+}
+
+fn run_history_command(mut cmd: Command, wall_timeout: Duration) -> Result<(), String> {
+    let mut child = cmd
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("git log --all -m -p --text --unified=0: {e}"))?;
-    let mut reader = BufReader::new(child.stdout.take().ok_or_else(|| String::from("git log stdout pipe missing"))?);
-    let (mut state, mut hits, mut buf) = (DiffScanState::new(), Vec::new(), Vec::new());
-    loop {
-        buf.clear();
-        if reader.read_until(b'\n', &mut buf).map_err(|e| format!("read git log output: {e}"))? == 0 {
-            break;
+    let stdout = child.stdout.take().ok_or_else(|| String::from("git log stdout pipe missing"))?;
+    let mut stderr = child.stderr.take().ok_or_else(|| String::from("git log stderr pipe missing"))?;
+
+    // Drain stderr concurrently to EOF so >64 KiB of stderr cannot deadlock the child.
+    let stderr_handle = std::thread::Builder::new()
+        .name(String::from("xtask-secrets-stderr"))
+        .spawn(move || -> Vec<u8> {
+            let (mut captured, mut chunk) = (Vec::new(), [0u8; 4096]);
+            while let Ok(n) = stderr.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                let room = HISTORY_STDERR_CAP.saturating_sub(captured.len());
+                if room > 0
+                    && let Some(slice) = chunk.get(..n.min(room))
+                {
+                    captured.extend_from_slice(slice);
+                }
+            }
+            captured
+        })
+        .map_err(|e| format!("spawn git stderr drainer: {e}"))?;
+
+    let (tx, rx) = mpsc::channel();
+    let stdout_handle = std::thread::Builder::new()
+        .name(String::from("xtask-secrets-stdout"))
+        .spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let (mut state, mut hits, mut buf) = (DiffScanState::new(), Vec::new(), Vec::new());
+            let res = loop {
+                buf.clear();
+                match reader.read_until(b'\n', &mut buf) {
+                    Ok(0) => {
+                        state.flush_rs_hunk(&mut hits);
+                        break Ok(hits);
+                    }
+                    Ok(_) => {
+                        buf.retain(|&b| b != 0);
+                        let raw = String::from_utf8_lossy(&buf);
+                        scan_git_diff_line(raw.trim_end_matches(['\r', '\n']), &mut state, &mut hits);
+                    }
+                    Err(e) => break Err(format!("read git log output: {e}")),
+                }
+            };
+            let _ = tx.send(res);
+        })
+        .map_err(|e| format!("spawn git stdout scanner: {e}"))?;
+
+    let scan_res = match rx.recv_timeout(wall_timeout) {
+        Ok(res) => res,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout_handle.join();
+            let _ = stderr_handle.join();
+            return Err(format!("git log --all -m -p --text --unified=0 timed out after {}s", wall_timeout.as_secs()));
         }
-        buf.retain(|&b| b != 0);
-        let raw = String::from_utf8_lossy(&buf);
-        scan_git_diff_line(raw.trim_end_matches(['\r', '\n']), &mut state, &mut hits);
-    }
-    let output = child.wait_with_output().map_err(|e| format!("wait git log: {e}"))?;
-    if !output.status.success() {
-        return Err(format!("git log -p --unified=0 failed: {}", String::from_utf8_lossy(&output.stderr)));
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(String::from("git log stdout scanner exited unexpectedly")),
+    };
+    let status = child.wait().map_err(|e| format!("wait git log: {e}"))?;
+    let _ = stdout_handle.join();
+    let stderr_bytes = stderr_handle.join().unwrap_or_default();
+    let hits = scan_res?;
+    if !status.success() {
+        return Err(format!("git log -p --unified=0 failed: {}", String::from_utf8_lossy(&stderr_bytes)));
     }
     report_gate_result(
         || String::from("secrets: 0 secret/path findings across git commit history"),
@@ -111,6 +178,7 @@ struct DiffScanState {
     remaining_old: usize,
     remaining_new: usize,
     in_hunk: bool,
+    rs_hunk_lines: Vec<(usize, String)>,
 }
 
 impl DiffScanState {
@@ -122,6 +190,30 @@ impl DiffScanState {
             remaining_old: 0,
             remaining_new: 0,
             in_hunk: false,
+            rs_hunk_lines: Vec::new(),
+        }
+    }
+
+    fn flush_rs_hunk(&mut self, hits: &mut Vec<SecretHit>) {
+        if self.rs_hunk_lines.is_empty() {
+            return;
+        }
+        let lines = std::mem::take(&mut self.rs_hunk_lines);
+        let loc = Location::GitDiff(&self.commit, &self.current_file).to_owned_string();
+        let mut buf = String::new();
+        for (idx, (_, text)) in lines.iter().enumerate() {
+            if idx > 0 {
+                buf.push('\n');
+            }
+            buf.push_str(text);
+        }
+        let mut rs_hits = Vec::new();
+        scan_rust_inline_secrets(&loc, &buf, &mut rs_hits);
+        for mut hit in rs_hits {
+            hit.line = lines.get(hit.line.saturating_sub(1)).map_or(1, |(ln, _)| *ln);
+            if !hits.iter().any(|h| h.location == hit.location && h.line == hit.line && h.kind == hit.kind) {
+                hits.push(hit);
+            }
         }
     }
 }
@@ -131,6 +223,7 @@ impl DiffScanState {
 pub fn scan_git_diff(diff: &str) -> Vec<SecretHit> {
     let (mut hits, mut state) = (Vec::new(), DiffScanState::new());
     diff.lines().for_each(|line| scan_git_diff_line(line, &mut state, &mut hits));
+    state.flush_rs_hunk(&mut hits);
     hits
 }
 
@@ -142,28 +235,45 @@ fn scan_git_diff_line(raw: &str, st: &mut DiffScanState, hits: &mut Vec<SecretHi
         if let Some(added) = raw.strip_prefix('+')
             && st.remaining_new > 0
         {
-            scan_line(Location::GitDiff(&st.commit, &st.current_file), st.added_line_no.max(1), added, hits);
+            let line_no = st.added_line_no.max(1);
+            scan_line(Location::GitDiff(&st.commit, &st.current_file), line_no, added, hits);
+            if st.current_file.ends_with(".rs") {
+                st.rs_hunk_lines.push((line_no, added.to_owned()));
+            }
             (st.added_line_no, st.remaining_new) = (st.added_line_no.saturating_add(1), st.remaining_new - 1);
             st.in_hunk = st.remaining_old > 0 || st.remaining_new > 0;
+            if !st.in_hunk {
+                st.flush_rs_hunk(hits);
+            }
             return;
         }
         if raw.starts_with('-') && st.remaining_old > 0 {
             st.remaining_old -= 1;
             st.in_hunk = st.remaining_old > 0 || st.remaining_new > 0;
+            if !st.in_hunk {
+                st.flush_rs_hunk(hits);
+            }
             return;
         }
         if raw.starts_with(' ') && st.remaining_old > 0 && st.remaining_new > 0 {
             (st.remaining_old, st.remaining_new, st.added_line_no) = (st.remaining_old - 1, st.remaining_new - 1, st.added_line_no.saturating_add(1));
             st.in_hunk = st.remaining_old > 0 || st.remaining_new > 0;
+            if !st.in_hunk {
+                st.flush_rs_hunk(hits);
+            }
             return;
         }
         st.in_hunk = false;
+        st.flush_rs_hunk(hits);
     }
     if let Some(rest) = raw.strip_prefix("commit ") {
+        st.flush_rs_hunk(hits);
         (st.commit, st.in_hunk) = (rest.split_whitespace().next().unwrap_or(rest).chars().take(12).collect(), false);
     } else if raw.starts_with("diff --git ") {
+        st.flush_rs_hunk(hits);
         st.in_hunk = false;
     } else if let Some(rest) = raw.strip_prefix("+++ ").map(str::trim_end) {
+        st.flush_rs_hunk(hits);
         st.current_file = if rest == "/dev/null" {
             String::from("<deleted>")
         } else if let Some(u) = rest.strip_prefix("b/") {
@@ -176,27 +286,34 @@ fn scan_git_diff_line(raw: &str, st: &mut DiffScanState, hits: &mut Vec<SecretHi
         };
     } else if raw.starts_with("--- ") {
     } else if let Some((oc, ns, nc)) = parse_hunk_ranges(raw) {
+        st.flush_rs_hunk(hits);
         (st.added_line_no, st.remaining_old, st.remaining_new, st.in_hunk) = (ns, oc, nc, oc > 0 || nc > 0);
     } else if let Some(added) = raw.strip_prefix('+') {
-        scan_line(Location::GitDiff(&st.commit, &st.current_file), st.added_line_no.max(1), added, hits);
+        let line_no = st.added_line_no.max(1);
+        scan_line(Location::GitDiff(&st.commit, &st.current_file), line_no, added, hits);
+        if st.current_file.ends_with(".rs") {
+            st.rs_hunk_lines.push((line_no, added.to_owned()));
+        }
         st.added_line_no = st.added_line_no.saturating_add(1);
     }
 }
 
 fn unescape_git_quoted_path(escaped: &str) -> String {
     let (bytes, mut out, mut i) = (escaped.as_bytes(), Vec::with_capacity(escaped.len()), 0usize);
-    while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 1 < bytes.len() {
-            if matches!(bytes[i + 1], b'0'..=b'7')
-                && i + 3 < bytes.len()
-                && let Ok(oct) = std::str::from_utf8(&bytes[i + 1..i + 4])
+    while let Some(&b) = bytes.get(i) {
+        if b == b'\\'
+            && let Some(&next) = bytes.get(i + 1)
+        {
+            if matches!(next, b'0'..=b'7')
+                && let Some(oct_bytes) = bytes.get(i + 1..i + 4)
+                && let Ok(oct) = std::str::from_utf8(oct_bytes)
                 && let Ok(val) = u8::from_str_radix(oct, 8)
             {
                 out.push(val);
                 i += 4;
                 continue;
             }
-            out.push(match bytes[i + 1] {
+            out.push(match next {
                 b'a' => 0x07,
                 b'b' => 0x08,
                 b't' => b'\t',
@@ -208,7 +325,7 @@ fn unescape_git_quoted_path(escaped: &str) -> String {
             });
             i += 2;
         } else {
-            out.push(bytes[i]);
+            out.push(b);
             i += 1;
         }
     }
@@ -338,9 +455,8 @@ fn has_aws_access_key(line: &str) -> bool {
         let mut start = 0usize;
         while let Some(rel) = line.get(start..).and_then(|s| s.find(prefix)) {
             let (pos, tail) = (start + rel, start + rel + 4);
-            if (pos == 0 || (!bytes[pos - 1].is_ascii_alphanumeric() && bytes[pos - 1] != b'_'))
-                && bytes.len() >= tail + 16
-                && bytes[tail..tail + 16].iter().all(is_up)
+            if pos.checked_sub(1).and_then(|k| bytes.get(k)).is_none_or(|&b| !b.is_ascii_alphanumeric() && b != b'_')
+                && bytes.get(tail..tail + 16).is_some_and(|s| s.iter().all(is_up))
                 && bytes.get(tail + 16).is_none_or(|b| !is_up(b))
             {
                 return true;
@@ -468,7 +584,9 @@ fn detect_inline_secret_assignment(line: &str) -> bool {
     }
     let r = raw_rhs.trim();
     let raw_str = find_raw_string_span(r.as_bytes(), 0).and_then(|(cs, end, h)| {
-        let closed = end >= cs + 1 + h && r.as_bytes().get(end - 1 - h) == Some(&b'"') && r.as_bytes()[end - h..end].iter().all(|&b| b == b'#');
+        let closed = end >= cs + 1 + h
+            && r.as_bytes().get(end - 1 - h) == Some(&b'"')
+            && r.as_bytes().get(end - h..end).is_some_and(|s| s.iter().all(|&b| b == b'#'));
         r.get(cs..if closed { end - 1 - h } else { end })
     });
     let dq_off = (r.starts_with("b\"") || r.starts_with("c\"")).then_some(1).or_else(|| r.starts_with('"').then_some(0));
@@ -520,7 +638,10 @@ fn detect_home_path(line: &str) -> Option<&'static str> {
     }
     let bytes = line.as_bytes();
     for i in 0..bytes.len().saturating_sub(9) {
-        if bytes[i].is_ascii_alphabetic() && bytes[i + 1] == b':' && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
+        if bytes.get(i).is_some_and(u8::is_ascii_alphabetic)
+            && bytes.get(i + 1) == Some(&b':')
+            && i.checked_sub(1).and_then(|k| bytes.get(k)).is_none_or(|b| !b.is_ascii_alphanumeric())
+        {
             let sep_info: Option<(&[u8], usize)> = if bytes.get(i + 2..i + 4) == Some(b"\\\\") {
                 Some((b"\\\\", i + 4))
             } else if bytes.get(i + 2) == Some(&b'\\') {
@@ -546,14 +667,16 @@ fn matches_non_placeholder_user(tail: &[u8], sep: &[u8]) -> bool {
     let n = tail.iter().take_while(|&&b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')).count();
     n > 0
         && tail.get(n..).is_some_and(|r| r.starts_with(sep))
-        && !matches!(std::str::from_utf8(&tail[..n]).unwrap_or(""), "YOURNAME" | "YOUR_NAME" | "your-name" | "your_name")
+        && !matches!(tail.get(..n).and_then(|s| std::str::from_utf8(s).ok()).unwrap_or(""), "YOURNAME" | "YOUR_NAME" | "your-name" | "your_name")
 }
 
 fn has_unix_home_prefix(line: &str, prefix: &str) -> bool {
     let (bytes, mut start) = (line.as_bytes(), 0usize);
     while let Some(rel) = line.get(start..).and_then(|s| s.find(prefix)) {
         let pos = start + rel;
-        if (pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric()) && matches_non_placeholder_user(&bytes[pos + prefix.len()..], b"/") {
+        if pos.checked_sub(1).and_then(|k| bytes.get(k)).is_none_or(|b| !b.is_ascii_alphanumeric())
+            && bytes.get(pos + prefix.len()..).is_some_and(|tail| matches_non_placeholder_user(tail, b"/"))
+        {
             return true;
         }
         start = pos + 1;
@@ -621,5 +744,80 @@ mod tests {
             repo.run_git(&["commit", "-q", "-m", msg]);
         }
         assert!(run(repo.path()).is_ok() && run_history(repo.path()).unwrap_err().contains("cfg.txt"));
+    }
+
+    #[test]
+    fn placeholder_value_guards_each_condition_independently() {
+        use super::is_placeholder_value;
+
+        // Length boundary: < 6 is placeholder; == 6 and > 6 are not.
+        assert!(is_placeholder_value("abc12", true));
+        assert!(!is_placeholder_value("abc123", true));
+        assert!(!is_placeholder_value("abc1234", true));
+
+        // Unquoted expression heuristics: whitespace, `(`, `)`, `::` only apply when unquoted.
+        for expr in ["foo bar", "get_key(x", "get_key)x", "env::var"] {
+            assert!(is_placeholder_value(expr, false), "unquoted `{expr}` should be placeholder");
+            assert!(!is_placeholder_value(expr, true), "quoted `{expr}` must not be treated as placeholder");
+        }
+        assert!(!is_placeholder_value("real_val_9876", false));
+
+        // Prefix & mask placeholders.
+        for ph in ["$MY_VAR_NAME", "<API_VAL>", "{SECRET_VAL}", "secrets.PROD_VAL", "O:123D:456(x)", "******", "xxxXXX..."] {
+            assert!(is_placeholder_value(ph, true), "`{ph}` should be placeholder");
+        }
+        // Partial `O:`/`D:`/`(` combinations and mixed mask chars must NOT be placeholders.
+        for real in ["O:123456789", "X:123D:456(x)", "O:123D:456789", "xxx123"] {
+            assert!(!is_placeholder_value(real, true), "`{real}` must not be treated as placeholder");
+        }
+
+        // Exact and multi-word placeholder rules.
+        assert!(is_placeholder_value("changeme", true));
+        assert!(is_placeholder_value("example_api_key", true));
+        assert!(is_placeholder_value("your_api_key", true));
+        assert!(is_placeholder_value("your-api-key", true));
+
+        // Non-alphanumeric only, missing trigger word, or containing a non-placeholder token must NOT be placeholders.
+        for real in ["!!!!!!", "my_api_key", "example_prod999", "your_prod999"] {
+            assert!(!is_placeholder_value(real, true), "`{real}` must not be treated as placeholder");
+        }
+    }
+
+    #[test]
+    fn history_scans_rust_inline_secrets_and_drains_large_stderr_with_timeout() {
+        use std::process::Command;
+        use std::time::Duration;
+
+        // Multiline and lowercase Rust secret bindings in added `.rs` hunks must be caught.
+        let diff = concat!(
+            "commit abcdef123456\n",
+            "+++ b/crates/core/src/cfg.rs\n",
+            "@@ -1,0 +10,3 @@\n",
+            "+let auth_",
+            "token = \"prod_sec",
+            "ret_lower_9876\";\n",
+            "+const API_",
+            "KEY: &str =\n",
+            "+    \"prod_sec",
+            "ret_multiline_9876\";\n",
+        );
+        let hits = scan_git_diff(diff);
+        assert_eq!(hits.len(), 2, "expected both lowercase and multiline Rust secret hits: {hits:?}");
+        assert_eq!((hits[0].location.as_str(), hits[0].line), ("abcdef123456:crates/core/src/cfg.rs", 10));
+        assert_eq!((hits[1].location.as_str(), hits[1].line), ("abcdef123456:crates/core/src/cfg.rs", 11));
+
+        #[cfg(unix)]
+        {
+            // >128 KiB on stderr must not deadlock while stdout is read.
+            let mut loud = Command::new("sh");
+            loud.args(["-c", "head -c 131072 /dev/zero | tr '\\0' 'e' >&2; printf 'commit aaaaaaaaaaaa\\n'"]);
+            assert!(super::run_history_command(loud, Duration::from_secs(10)).is_ok());
+
+            // Hung subprocess must fail closed when the wall-clock timeout elapses.
+            let mut hung = Command::new("sh");
+            hung.args(["-c", "sleep 30"]);
+            let err = super::run_history_command(hung, Duration::from_millis(200)).unwrap_err();
+            assert!(err.contains("timed out"), "expected timeout error, got `{err}`");
+        }
     }
 }

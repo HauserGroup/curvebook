@@ -14,54 +14,77 @@ use curvebook_math::SafeClamp;
 use curvebook_math::dist::f_sf;
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::special::{deviance_bd0, ln_gamma};
-use curvebook_math::sum::NeumaierSum;
+use curvebook_math::sum::{NeumaierSum, scaled_sum_squares};
 
 use crate::diagnostics::{
     AiccComparisonResult, CovarianceDiagnostics, HomoscedasticityResult, InformationCriteria, LackOfFitResult, NormalityTestResult,
     RoutDetectionResult, RunsTestResult, anderson_darling_test_at_alpha, combine_runs_tests, dagostino_pearson_test_at_alpha,
     homoscedasticity_spearman_test, lilliefors_ks_test_at_alpha, rout_detect_outliers_core, shapiro_wilk_test_at_alpha,
 };
-use crate::error::FitError;
+use crate::linear::varies_only_by_rounding;
 use crate::solver::irls::compute_unscaled_cov;
 use crate::solver::layout::ObsRecord;
 use crate::solver::lm::{mat_get, mat_set};
 use crate::solver::results::{FittedDatasetResult, PoissonNonlinearGof, SolverConfig};
-use crate::types::DataPoint;
+use curvebook_fit_models::error::FitError;
+use curvebook_fit_models::types::DataPoint;
+
+fn weighted_mean_scaled<'a>(iter: impl Iterator<Item = &'a ObsRecord> + Clone) -> Option<f64> {
+    let mut sw_max = 0.0_f64;
+    let mut y_max = 0.0_f64;
+    for o in iter.clone() {
+        if !o.sqrt_weight.is_finite() || o.sqrt_weight < 0.0 || !o.point.y.is_finite() {
+            return None;
+        }
+        sw_max = sw_max.max(o.sqrt_weight);
+        y_max = y_max.max(o.point.y.abs());
+    }
+    if sw_max <= 0.0 {
+        return None;
+    }
+    if y_max == 0.0 {
+        return Some(0.0);
+    }
+    let mut w_sum = NeumaierSum::new();
+    let mut wy_sum = NeumaierSum::new();
+    for o in iter {
+        let sw_s = o.sqrt_weight / sw_max;
+        let w_s = sw_s * sw_s;
+        w_sum.add(w_s);
+        wy_sum.add(w_s * (o.point.y / y_max));
+    }
+    let total_w = w_sum.total();
+    if !total_w.is_finite() || total_w <= 0.0 {
+        return None;
+    }
+    let y_bar = (wy_sum.total() / total_w) * y_max;
+    y_bar.is_finite().then_some(y_bar)
+}
 
 pub(in crate::solver) fn obs_y_ss(obs: &[ObsRecord]) -> f64 {
-    let mut acc = NeumaierSum::new();
-    for o in obs {
-        acc.add(o.sqrt_weight * o.sqrt_weight * o.point.y * o.point.y);
+    let (scale, ssq) = scaled_sum_squares(obs.iter().map(|o| o.sqrt_weight * o.point.y));
+    if !scale.is_finite() {
+        return scale;
     }
-    acc.total().max(f64::MIN_POSITIVE)
+    if scale == 0.0 {
+        return f64::MIN_POSITIVE;
+    }
+    let total = (scale * scale) * ssq;
+    if total.is_finite() { total.max(f64::MIN_POSITIVE) } else { total }
 }
 
 /// Centred weighted total sum of squares `Σ w_i (y_i - y_bar_w)^2`, where
 /// `y_bar_w = (Σ w_i y_i) / (Σ w_i)`. Falls back to [`obs_y_ss`] when responses are constant
 /// or total weight is non-positive so zero-variance datasets do not collapse the denominator.
 pub(in crate::solver) fn obs_y_centered_ss(obs: &[ObsRecord]) -> f64 {
-    let mut w_sum = NeumaierSum::new();
-    let mut wy_sum = NeumaierSum::new();
-    for o in obs {
-        let w = o.sqrt_weight * o.sqrt_weight;
-        w_sum.add(w);
-        wy_sum.add(w * o.point.y);
-    }
-    let total_w = w_sum.total();
-    if !total_w.is_finite() || total_w <= 0.0 {
+    let Some(y_bar) = weighted_mean_scaled(obs.iter()) else {
+        return obs_y_ss(obs);
+    };
+    let (scale, ssq) = scaled_sum_squares(obs.iter().map(|o| o.sqrt_weight * (o.point.y - y_bar)));
+    if !scale.is_finite() || scale == 0.0 {
         return obs_y_ss(obs);
     }
-    let y_bar = wy_sum.total() / total_w;
-    if !y_bar.is_finite() {
-        return obs_y_ss(obs);
-    }
-    let mut tss = NeumaierSum::new();
-    for o in obs {
-        let w = o.sqrt_weight * o.sqrt_weight;
-        let d = o.point.y - y_bar;
-        tss.add(w * d * d);
-    }
-    let total_tss = tss.total();
+    let total_tss = (scale * scale) * ssq;
     if total_tss.is_finite() && total_tss > 0.0 { total_tss } else { obs_y_ss(obs) }
 }
 
@@ -176,6 +199,26 @@ pub(in crate::solver) fn predicted_y_neg_log_weight_sum(obs: &[ObsRecord]) -> Op
     total.is_finite().then_some(total)
 }
 
+/// Total sum of squares around the replicate-weighted mean of `(y, replicates, within-replicate SS)`
+/// records. Values that differ only by rounding error contribute no between-row variation.
+pub(in crate::solver) fn total_sum_of_squares(records: impl Iterator<Item = (f64, f64, f64)> + Clone) -> f64 {
+    let (mut n, mut sum) = (0.0_f64, NeumaierSum::new());
+    for (y, reps, _) in records.clone() {
+        n += reps;
+        sum.add(reps * y);
+    }
+    let mean = sum.total() / n;
+    let constant = varies_only_by_rounding(records.clone().map(|(y, _, _)| y));
+    let mut acc = NeumaierSum::new();
+    for (y, reps, ss_within) in records {
+        if !constant {
+            acc.add(reps * (y - mean) * (y - mean));
+        }
+        acc.add(ss_within);
+    }
+    acc.total()
+}
+
 /// Unweighted coefficient of determination `R^2 = 1 - rss / tss` (`NaN` when `tss <= 0` or `n <= 1`).
 pub(in crate::solver) fn compute_r_squared(raw_rss: f64, tss: f64, n_obs: usize) -> f64 {
     if n_obs > 1 && tss > 0.0 && tss.is_finite() && raw_rss.is_finite() { 1.0 - raw_rss / tss } else { f64::NAN }
@@ -211,24 +254,18 @@ pub(in crate::solver) fn compute_weighted_gof(obs: &[ObsRecord], weighted_ss: f6
     if obs.is_empty() || n_obs == 0 || !weighted_ss.is_finite() || weighted_ss < 0.0 {
         return WeightedGofMetrics::default();
     }
-    let mut sum_w = NeumaierSum::new();
-    let mut sum_wy = NeumaierSum::new();
     for rec in obs {
-        let w = rec.sqrt_weight * rec.sqrt_weight;
-        if !w.is_finite() || w < 0.0 || !rec.point.y.is_finite() {
+        if !rec.sqrt_weight.is_finite() || rec.sqrt_weight < 0.0 || !rec.point.y.is_finite() {
             return WeightedGofMetrics::default();
         }
-        sum_w.add(w);
-        sum_wy.add(w * rec.point.y);
     }
-    let w_tot = sum_w.total();
-    let weighted_r_squared = if n_obs > 1 && w_tot > 0.0 && w_tot.is_finite() {
-        let y_bar_w = sum_wy.total() / w_tot;
+    let weighted_r_squared = if n_obs > 1
+        && let Some(y_bar_w) = weighted_mean_scaled(obs.iter())
+    {
         let mut wtss_acc = NeumaierSum::new();
         for rec in obs {
-            let w = rec.sqrt_weight * rec.sqrt_weight;
-            let d = rec.point.y - y_bar_w;
-            wtss_acc.add(w * d * d);
+            let wd = rec.sqrt_weight * (rec.point.y - y_bar_w);
+            wtss_acc.add(wd * wd);
             wtss_acc.add(rec.ss_within);
         }
         let wtss = wtss_acc.total();
@@ -415,32 +452,26 @@ pub(in crate::solver) fn compare_poisson_aicc(aicc_a: f64, aicc_b: f64) -> Resul
 
 pub(in crate::solver) fn group_pure_error_ss_ls(obs: &[ObsRecord], idxs: &[usize]) -> Option<f64> {
     let mut sum_within = 0.0_f64;
-    let mut sum_w = 0.0_f64;
-    let mut sum_wy = 0.0_f64;
     for &i in idxs {
-        let w = obs[i].sqrt_weight * obs[i].sqrt_weight;
-        let y = obs[i].point.y;
-        if !w.is_finite() || w < 0.0 || !y.is_finite() || !obs[i].ss_within.is_finite() || obs[i].ss_within < 0.0 {
+        let rec = obs.get(i)?;
+        let sw = rec.sqrt_weight;
+        let y = rec.point.y;
+        if !sw.is_finite() || sw < 0.0 || !y.is_finite() || !rec.ss_within.is_finite() || rec.ss_within < 0.0 {
             return None;
         }
-        sum_within += obs[i].ss_within;
-        sum_w += w;
-        sum_wy += w * y;
+        sum_within += rec.ss_within;
     }
     if idxs.len() <= 1 {
         return Some(sum_within);
     }
-    if !sum_w.is_finite() || sum_w <= 0.0 || !sum_wy.is_finite() {
-        return None;
-    }
-    let y_bar_w = sum_wy / sum_w;
-    let mut ss_between = 0.0_f64;
+    let y_bar_w = weighted_mean_scaled(idxs.iter().filter_map(|&i| obs.get(i)))?;
+    let mut ss_between = NeumaierSum::new();
     for &i in idxs {
-        let w = obs[i].sqrt_weight * obs[i].sqrt_weight;
-        let diff = obs[i].point.y - y_bar_w;
-        ss_between += w * diff * diff;
+        let rec = obs.get(i)?;
+        let wd = rec.sqrt_weight * (rec.point.y - y_bar_w);
+        ss_between.add(wd * wd);
     }
-    let total = sum_within + ss_between;
+    let total = sum_within + ss_between.total();
     total.is_finite().then_some(total)
 }
 
@@ -451,11 +482,12 @@ pub(in crate::solver) fn group_pure_error_deviance_poisson(obs: &[ObsRecord], id
     let mut sum_y = 0.0_f64;
     let mut sum_n = 0.0_f64;
     for &i in idxs {
-        let y = obs[i].point.y;
+        let rec = obs.get(i)?;
+        let y = rec.point.y;
         if !y.is_finite() || y < 0.0 {
             return None;
         }
-        let w_rep = (obs[i].rep_n.max(1)) as f64;
+        let w_rep = (rec.rep_n.max(1)) as f64;
         sum_y += w_rep * y;
         sum_n += w_rep;
     }
@@ -468,8 +500,9 @@ pub(in crate::solver) fn group_pure_error_deviance_poisson(obs: &[ObsRecord], id
     }
     let mut acc = NeumaierSum::new();
     for &i in idxs {
-        let w_rep = (obs[i].rep_n.max(1)) as f64;
-        acc.add(2.0 * w_rep * deviance_bd0(obs[i].point.y, y_bar));
+        let rec = obs.get(i)?;
+        let w_rep = (rec.rep_n.max(1)) as f64;
+        acc.add(2.0 * w_rep * deviance_bd0(rec.point.y, y_bar));
     }
     let dev = acc.total();
     dev.is_finite().then_some(dev)
@@ -639,5 +672,113 @@ mod tests {
 
         let constant = make_obs(&[7.0, 7.0, 7.0]);
         assert!((obs_y_centered_ss(&constant) - obs_y_ss(&constant)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn unscaled_cov_for_stable_subspace_scales_cov_and_falls_back_to_jacobian() {
+        // 4x3 Jacobian: columns 0 and 2 are orthogonal (norm^2 = 4 and 5), column 1 is zero (unstable).
+        let j_mat = DenseMatrix::from_row_major(4, 3, vec![1.0, 0.0, -1.5, 1.0, 0.0, -0.5, 1.0, 0.0, 0.5, 1.0, 0.0, 1.5]).unwrap();
+        let cov_diag = CovarianceDiagnostics {
+            standard_errors: vec![0.5, f64::NAN, 0.4],
+            symmetric_ci_lower: vec![0.0; 3],
+            symmetric_ci_upper: vec![1.0; 3],
+            covariance_matrix: vec![vec![0.5, f64::NAN, 0.1], vec![f64::NAN, f64::NAN, f64::NAN], vec![0.1, f64::NAN, 0.4]],
+            correlation_matrix: vec![vec![1.0, f64::NAN, 0.0]; 3],
+            dependencies: vec![0.0; 3],
+            numerical_rank: 2,
+            ambiguous: true,
+        };
+
+        // Guard cases: empty cov, empty stable_indices, rank < stable_indices.len().
+        let empty_cov = CovarianceDiagnostics { covariance_matrix: Vec::new(), ..cov_diag.clone() };
+        assert!(unscaled_cov_for_stable_subspace(&empty_cov, 4, 8.0, &j_mat, &[0, 2]).is_none());
+        assert!(unscaled_cov_for_stable_subspace(&cov_diag, 4, 8.0, &j_mat, &[]).is_none());
+        let low_rank = CovarianceDiagnostics { numerical_rank: 1, ..cov_diag.clone() };
+        assert!(unscaled_cov_for_stable_subspace(&low_rank, 4, 8.0, &j_mat, &[0, 2]).is_none());
+
+        // Non-finite entry on a stable slot returns None.
+        let mut bad_cov = cov_diag.clone();
+        bad_cov.covariance_matrix[0][2] = f64::NAN;
+        assert!(unscaled_cov_for_stable_subspace(&bad_cov, 4, 8.0, &j_mat, &[0, 2]).is_none());
+
+        // Positive sigma2 = weighted_ss / df = 8.0 / 4 = 2.0 -> scales stable block by 1/2, zeros unstable row/col 1.
+        let scaled = unscaled_cov_for_stable_subspace(&cov_diag, 4, 8.0, &j_mat, &[0, 2]).unwrap();
+        assert!((mat_get(&scaled, 0, 0) - 0.25).abs() < 1e-12);
+        assert!((mat_get(&scaled, 0, 2) - 0.05).abs() < 1e-12);
+        assert!((mat_get(&scaled, 2, 0) - 0.05).abs() < 1e-12);
+        assert!((mat_get(&scaled, 2, 2) - 0.20).abs() < 1e-12);
+        for idx in 0..3 {
+            assert_eq!(mat_get(&scaled, 1, idx), 0.0);
+            assert_eq!(mat_get(&scaled, idx, 1), 0.0);
+        }
+
+        // Zero sigma2 (df == 0 or weighted_ss == 0.0) falls back to (J_stable^T J_stable)^{-1} = diag(1/4, 0, 1/5).
+        for (df, wss) in [(0, 8.0), (4, 0.0)] {
+            let from_j = unscaled_cov_for_stable_subspace(&cov_diag, df, wss, &j_mat, &[0, 2]).unwrap();
+            assert!((mat_get(&from_j, 0, 0) - 0.25).abs() < 1e-12);
+            assert!(mat_get(&from_j, 0, 2).abs() < 1e-12);
+            assert!(mat_get(&from_j, 2, 0).abs() < 1e-12);
+            assert!((mat_get(&from_j, 2, 2) - 0.20).abs() < 1e-12);
+            assert_eq!(mat_get(&from_j, 1, 1), 0.0);
+        }
+    }
+
+    #[test]
+    fn compute_studentized_residuals_matches_cook_weisberg_and_fallbacks() {
+        // Orthogonal design matrix J (4x2): x = [-1.5, -0.5, 0.5, 1.5], (J^T J)^{-1} = diag(1/4, 1/5).
+        let j_mat = DenseMatrix::from_row_major(4, 2, vec![1.0, -1.5, 1.0, -0.5, 1.0, 0.5, 1.0, 1.5]).unwrap();
+        let cov_u = DenseMatrix::from_row_major(2, 2, vec![0.25, 0.0, 0.0, 0.20]).unwrap();
+        let w_res = [1.0, -2.0, 3.0, -1.5];
+        let sigma_w = 2.0;
+
+        // Non-positive or non-finite sigma_w -> zeros.
+        assert_eq!(compute_studentized_residuals(&j_mat, &w_res, Some(&cov_u), 0.0, false), vec![0.0; 4]);
+        assert_eq!(compute_studentized_residuals(&j_mat, &w_res, Some(&cov_u), -1.0, false), vec![0.0; 4]);
+        assert_eq!(compute_studentized_residuals(&j_mat, &w_res, Some(&cov_u), f64::NAN, false), vec![0.0; 4]);
+
+        // Exact leverage h_ii = 0.25 + x_i^2 / 5 -> [0.7, 0.3, 0.3, 0.7].
+        let stud = compute_studentized_residuals(&j_mat, &w_res, Some(&cov_u), sigma_w, false);
+        let h_expected = [0.7_f64, 0.3, 0.3, 0.7];
+        for i in 0..4 {
+            let exp = w_res[i] / (sigma_w * (1.0 - h_expected[i]).sqrt());
+            assert!((stud[i] - exp).abs() < 1e-12, "i={i}: got {}, exp {exp}", stud[i]);
+        }
+
+        // Ambiguous fit, missing cov_unscaled, or mismatched rows fall back to h_ii = 0 (w_res / sigma_w).
+        let plain: Vec<f64> = w_res.iter().map(|&r| r / sigma_w).collect();
+        assert_eq!(compute_studentized_residuals(&j_mat, &w_res, Some(&cov_u), sigma_w, true), plain);
+        assert_eq!(compute_studentized_residuals(&j_mat, &w_res, None, sigma_w, false), plain);
+        let short_j = DenseMatrix::from_row_major(2, 2, vec![1.0, 0.0, 0.0, 1.0]).unwrap();
+        assert_eq!(compute_studentized_residuals(&short_j, &w_res, Some(&cov_u), sigma_w, false), plain);
+
+        // Leverage >= 1.0 is clamped to 1 - 1e-12 so division remains finite.
+        let j_hi = DenseMatrix::from_row_major(1, 1, vec![10.0]).unwrap();
+        let cov_hi = DenseMatrix::from_row_major(1, 1, vec![1.0]).unwrap();
+        let clamped = compute_studentized_residuals(&j_hi, &[1.0], Some(&cov_hi), 2.0, false);
+        let exp_clamped = 1.0 / (2.0 * (1.0_f64 - (1.0_f64 - 1e-12)).sqrt());
+        assert!((clamped[0] - exp_clamped).abs() < 1e-6, "got {}, exp {exp_clamped}", clamped[0]);
+    }
+
+    #[test]
+    fn group_pure_error_deviance_poisson_exact_and_edge_cases() {
+        let mut obs = make_obs(&[2.0, 8.0, 0.0, 0.0, -1.0, f64::NAN]);
+        obs[1].rep_n = 2;
+
+        // Single-point or empty groups have zero pure-error deviance.
+        assert_eq!(group_pure_error_deviance_poisson(&obs, &[]), Some(0.0));
+        assert_eq!(group_pure_error_deviance_poisson(&obs, &[0]), Some(0.0));
+
+        // All-zero group returns Some(0.0).
+        assert_eq!(group_pure_error_deviance_poisson(&obs, &[2, 3]), Some(0.0));
+
+        // Negative or non-finite counts return None.
+        assert_eq!(group_pure_error_deviance_poisson(&obs, &[0, 4]), None);
+        assert_eq!(group_pure_error_deviance_poisson(&obs, &[0, 5]), None);
+
+        // Weighted replicates: (y=2, rep_n=1) and (y=8, rep_n=2) -> y_bar = (2 + 16)/3 = 6.0.
+        // D_PE = 2 * [1*(2*ln(2/6) - (2-6)) + 2*(8*ln(8/6) - (8-6))].
+        let got = group_pure_error_deviance_poisson(&obs, &[0, 1]).unwrap();
+        let expected = 2.0 * ((2.0 * (2.0_f64 / 6.0).ln() + 4.0) + 2.0 * (8.0 * (8.0_f64 / 6.0).ln() - 2.0));
+        assert!((got - expected).abs() < 1e-12, "got {got}, expected {expected}");
     }
 }

@@ -109,12 +109,12 @@ impl std::fmt::Display for ResourceError {
 /// `resources/read` (leaving headroom below `MAX_RESPONSE_BYTES` (`16 MiB`) for JSON-RPC framing).
 pub(crate) const MAX_RESOURCE_TEXT_WIRE_BYTES: usize = crate::protocol::MAX_RESPONSE_BYTES - 64 * 1024;
 
-pub(crate) const SHEET_RESOURCE_REMEDIATION: &str = "Pass query parameters such as `?detail=summary`, `?include_curves=false`, `?tab_id=<id>`, or `?max_rows=<N>` on `sheet://`, or export to disk via the `export` tool with `output_path`.";
+pub(crate) const SHEET_RESOURCE_REMEDIATION: &str = "Pass query parameters such as `?detail=summary`, `?include_curves=false`, `?tab_id=<id>`, or `?max_rows=<N>` on `sheet://`, or export to disk via the `export_file` tool with `output_path`.";
 
-pub(crate) const RESULT_RESOURCE_REMEDIATION: &str = "Pass query parameters such as `?include_curves=false`, `?detail=summary`, `?tab_id=<id>`, or `?max_rows=<N>` on `result://`, or export to disk via the `export` tool with `output_path`.";
+pub(crate) const RESULT_RESOURCE_REMEDIATION: &str = "Pass query parameters such as `?include_curves=false`, `?detail=summary`, `?tab_id=<id>`, or `?max_rows=<N>` on `result://`, or export to disk via the `export_file` tool with `output_path`.";
 
 pub(crate) const GRAPH_RESOURCE_REMEDIATION: &str =
-    "Use a lower `?dpi=<18..600>` or `?format=svg`, or call the `export` tool with `output_path` to write large figures to disk.";
+    "Use a lower `?dpi=<18..600>` or `?format=svg`, or call the `export_file` tool with `output_path` to write large figures to disk.";
 
 pub(crate) fn check_resource_inline_bytes(uri: &str, raw_bytes_len: usize, remediation: &str) -> Result<(), ResourceError> {
     let limit = crate::formats::MAX_INLINE_EXPORT_BYTES;
@@ -715,10 +715,23 @@ fn read_sheet_resource(doc: &ProjectDocument, uri: &str, id_str: &str, query: &R
                 "upstream_dependencies": deps,
             })
         }),
-        SheetSection::Analyses => doc.result_sheet(&target).map(|rs| {
-            let view = ResultSheetView::from_sheet(rs);
-            format_result_sheet_as_sheet_resource(uri, &view, &deps, query)
-        }),
+        SheetSection::Analyses => match doc.result_sheet(&target) {
+            Some(rs) => {
+                if let Some(target_tab) = query.tab_id.as_deref()
+                    && !rs.tabs.iter().any(|t| t.id == target_tab)
+                {
+                    let available: Vec<&str> = rs.tabs.iter().map(|t| t.id.as_str()).collect();
+                    return Err(ResourceError::NotFound(format!(
+                        "tab_id '{target_tab}' not found on '{}'; available tab_ids: {}",
+                        rs.id.as_str(),
+                        available.join(", ")
+                    )));
+                }
+                let view = ResultSheetView::from_sheet(rs);
+                Some(format_result_sheet_as_sheet_resource(uri, &view, &deps, query))
+            }
+            None => None,
+        },
         SheetSection::Graphs => doc.graph_sheet(&target).map(|gs| {
             json!({
                 "uri": uri,
@@ -1165,3 +1178,7 @@ mod tests {
         assert!(!text.contains("\n  "), "sheet:// JSON must be compact: {text}");
     }
 }
+
+#[cfg(test)]
+#[path = "resources_tests.rs"]
+mod float_validation_tests;

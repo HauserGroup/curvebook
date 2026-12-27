@@ -3,12 +3,14 @@
 //!
 //! Layer L3 rendering crate. Governing spec: `docs/implementation/graphing-and-layouts.md` (§1, §6).
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 #![deny(clippy::indexing_slicing)]
 
 pub mod emf;
 pub mod jpg;
 pub mod png;
 pub mod rasterizer;
+pub mod selective_layer;
 pub mod tiff;
 
 use serde::{Deserialize, Serialize};
@@ -21,8 +23,14 @@ pub use jpg::{DEFAULT_JPEG_QUALITY, convert_raster_to_grayscale, encode_jpeg, sr
 pub use png::encode_png;
 pub use rasterizer::{
     DEFAULT_CAPPED_RASTER_HEIGHT_PX, DEFAULT_CAPPED_RASTER_WIDTH_PX, MAX_CAPPED_RASTER_DIM_PX, MAX_RASTER_CLIP_DEPTH, MAX_RASTER_DIM_PX,
-    MAX_RASTER_PIXELS, MAX_RASTER_PRIMITIVES, MIN_CAPPED_RASTER_DIM_PX, RasterImage, RenderError, RenderOptions, RgbaPixmap,
-    apply_canvas_preview_filter, render_scene, render_scene_viewport, render_scene_with_options, render_scene_with_options_and_typography,
+    MAX_RASTER_PIXELS, MAX_RASTER_PRIMITIVES, MIN_CAPPED_RASTER_DIM_PX, RasterImage, RasterWords, RenderError, RenderOptions, RgbaPixmap,
+    SceneRenderer, apply_canvas_preview_filter, recommended_render_threads, render_scene, render_scene_with_options,
+    render_scene_with_options_and_typography, render_scene_words, render_viewport_words,
+};
+pub use selective_layer::{
+    MAX_SELECTIVE_RASTER_LAYERS, MAX_SELECTIVE_RASTER_TOTAL_PIXELS, ResolvedRasterLayer, rasterize_layer_with_renderer,
+    resolve_selective_raster_layers, resolve_selective_raster_layers_with_renderer, resolve_selective_raster_layers_with_renderer_and_budget,
+    validate_selective_raster_layers,
 };
 pub use tiff::{TiffCompression, encode_tiff};
 
@@ -34,32 +42,7 @@ pub struct RenderTargetSpec {
     pub dpi: u16,
 }
 
-/// Compute the axis-aligned bounding box in points of a cropped rectangle `vis`
-/// rotated by `rotation_deg` degrees clockwise around the center of `bounds`.
-#[must_use]
-pub(crate) fn rotated_cropped_aabb_pt(bounds: curvebook_chart::RectPt, vis: curvebook_chart::RectPt, rotation_deg: f64) -> curvebook_chart::RectPt {
-    let cx = bounds.x + 0.5 * bounds.width;
-    let cy = bounds.y + 0.5 * bounds.height;
-    let (sin_t, cos_t) = rotation_deg.to_radians().sin_cos();
-
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    for vx in [vis.x, vis.right()] {
-        for vy in [vis.y, vis.bottom()] {
-            let dx = vx - cx;
-            let dy = vy - cy;
-            let wx = cx + dx * cos_t - dy * sin_t;
-            let wy = cy + dx * sin_t + dy * cos_t;
-            min_x = min_x.min(wx);
-            max_x = max_x.max(wx);
-            min_y = min_y.min(wy);
-            max_y = max_y.max(wy);
-        }
-    }
-    curvebook_chart::RectPt::new(min_x, min_y, (max_x - min_x).max(0.0), (max_y - min_y).max(0.0))
-}
+pub(crate) use curvebook_chart::rotated_cropped_aabb_pt;
 
 #[cfg(test)]
 mod tests {
@@ -119,11 +102,13 @@ mod tests {
         let target = RenderTargetSpec { width_px: 100, height_px: 80, dpi: 72 };
 
         // Opaque default: corner (0,0) is opaque white.
-        let opaque = render_scene_with_options(&scene, target, RenderOptions { transparent_bg: false }).expect("opaque render");
+        let opaque =
+            render_scene_with_options(&scene, target, RenderOptions { transparent_bg: false, ..RenderOptions::default() }).expect("opaque render");
         assert_eq!(opaque.rgba.get(0..4), Some(&[255, 255, 255, 255][..]));
 
         // Transparent mode: corner (0,0) has alpha=0, foreground center (50,40) is opaque blue.
-        let trans = render_scene_with_options(&scene, target, RenderOptions { transparent_bg: true }).expect("transparent render");
+        let trans = render_scene_with_options(&scene, target, RenderOptions { transparent_bg: true, ..RenderOptions::default() })
+            .expect("transparent render");
         assert_eq!(trans.rgba.get(0..4), Some(&[0, 0, 0, 0][..]), "top-left corner must be fully transparent");
         let center_idx = (40 * 100 + 50) * 4;
         assert_eq!(trans.rgba.get(center_idx..center_idx + 4), Some(&[20, 40, 200, 255][..]), "foreground rect must remain opaque");
@@ -138,15 +123,13 @@ mod tests {
         assert_eq!(decoded.get(0..4), Some(&[0, 0, 0, 0][..]), "decoded PNG corner alpha must be 0");
         assert_eq!(decoded.get(center_idx..center_idx + 4), Some(&[20, 40, 200, 255][..]), "decoded PNG foreground must be preserved");
 
-        // Uncompressed TIFF preserves alpha=0 corner and alpha=255 foreground in its strip.
+        // Uncompressed multi-strip TIFF preserves alpha=0 corner and alpha=255 foreground.
         let tiff_bytes = encode_tiff(&trans, TiffCompression::None).expect("encode transparent tiff");
         assert!(tiff_bytes.starts_with(b"II*\0"));
-        let strip_offset = 32usize + 2 + 13 * 12 + 4;
-        assert_eq!(tiff_bytes.get(strip_offset..strip_offset + 4), Some(&[0, 0, 0, 0][..]), "TIFF corner pixel alpha must be 0");
-        assert_eq!(
-            tiff_bytes.get(strip_offset + center_idx..strip_offset + center_idx + 4),
-            Some(&[20, 40, 200, 255][..]),
-            "TIFF foreground pixel must be preserved"
-        );
+        let decoded_tiff =
+            image::load_from_memory_with_format(&tiff_bytes, image::ImageFormat::Tiff).expect("decode transparent multi-strip tiff").to_rgba8();
+        let tiff_raw = decoded_tiff.as_raw();
+        assert_eq!(tiff_raw.get(0..4), Some(&[0, 0, 0, 0][..]), "TIFF corner pixel alpha must be 0");
+        assert_eq!(tiff_raw.get(center_idx..center_idx + 4), Some(&[20, 40, 200, 255][..]), "TIFF foreground pixel must be preserved");
     }
 }

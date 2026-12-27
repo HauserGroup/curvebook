@@ -16,9 +16,16 @@ An optional CLI argument sets decimal precision (at least 80 digits) for
 reproducibility checks between 80 and 120 digits.
 """
 
+import pathlib
 import sys
 
 from mpmath import mp
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(REPO_ROOT / "crates" / "testkit" / "reference"))
+import oracle_io  # noqa: E402
+
+ORACLE_PATH = REPO_ROOT / "crates" / "fit" / "tests" / "oracles" / "custom_equations.json"
 
 mp.dps = int(sys.argv[1]) if len(sys.argv) > 1 else 80
 if mp.dps < 80:
@@ -157,6 +164,7 @@ def implicit_cubic_roots():
     print("max |root - cardano|:", format(float(max(cardano_diffs)), ".3e"))
     print("max |residual| at dps:", format(float(max(residuals)), ".3e"))
     print("max |scaled - unscaled| across [1e-200, 1e200]:", format(float(max_scale_diff), ".3e"))
+    return {"roots": [float(v) for v in roots]}
 
 
 def forced_ode_closed_form():
@@ -183,11 +191,16 @@ def forced_ode_closed_form():
 
     print("\n=== Forced ODE with t0 = 1.5 ===")
     print("times:", fmt_vals(times))
+    updates = {}
     for label, p in param_sets:
         vals_a = [eval_ds0(mp.mpf(t), p) for t in times]
         vals_b = [eval_ds1(mp.mpf(t), p) for t in times]
         print(f"{label} DS0 (<A> cosine forcing):", fmt_vals(vals_a))
         print(f"{label} DS1 (<B> exp forcing):   ", fmt_vals(vals_b))
+        key = label.lower()
+        updates[f"{key}_ds0"] = [float(v) for v in vals_a]
+        updates[f"{key}_ds1"] = [float(v) for v in vals_b]
+    return updates
 
 
 def two_dataset_shared_rate_ode_fit():
@@ -236,9 +249,39 @@ def two_dataset_shared_rate_ode_fit():
     print("fitted DS1:", fmt_vals(fitted[: len(xs)]))
     print("fitted DS2:", fmt_vals(fitted[len(xs) :]))
     print("RSS [total, DS1, DS2]:", fmt_vals([rss_total, rss_a, rss_b]))
+    return {
+        "param.k.est": float(k_hat),
+        "param.k.se": float(ses[0]),
+        "param.A1.est": float(a0_hat),
+        "param.A1.se": float(ses[1]),
+        "param.A2.est": float(a1_hat),
+        "param.A2.se": float(ses[2]),
+        "fitted_ds1": [float(v) for v in fitted[: len(xs)]],
+        "fitted_ds2": [float(v) for v in fitted[len(xs) :]],
+        "rss_total": float(rss_total),
+        "rss_ds1": float(rss_a),
+        "rss_ds2": float(rss_b),
+    }
+
+
+def implicit_cubic_transforms_exact():
+    a = mp.mpf("1.1")
+    tol = mp.power(10, -(mp.dps - 12))
+    y_at_1 = bracketed_brent_solve(lambda y: y + mp.mpf("0.1") * y**3 - a * mp.mpf("1.0"), mp.mpf(0), mp.mpf(2), tol)
+    y_target = mp.mpf("1.1")
+    x_at_y1_1 = (y_target + mp.mpf("0.1") * y_target**3) / a
+    return {"YAt1": float(y_at_1), "XAtY1_1": float(x_at_y1_1)}
+
+
+def main():
+    cf = oracle_io.load_case_file(ORACLE_PATH)
+    oracle_io.set_expected_many(cf, "implicit_monotone_cubic", implicit_cubic_roots())
+    oracle_io.set_expected_many(cf, "forced_ode_nonzero_t0", forced_ode_closed_form())
+    oracle_io.set_expected_many(cf, "shared_rate_ode_fit", two_dataset_shared_rate_ode_fit())
+    oracle_io.set_expected_many(cf, "implicit_cubic_transforms_exact", implicit_cubic_transforms_exact())
+    oracle_io.record_versions(cf, packages=("mpmath",))
+    oracle_io.save_case_file(ORACLE_PATH, cf)
 
 
 if __name__ == "__main__":
-    implicit_cubic_roots()
-    forced_ode_closed_form()
-    two_dataset_shared_rate_ode_fit()
+    main()

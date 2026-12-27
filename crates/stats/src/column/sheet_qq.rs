@@ -5,8 +5,7 @@ use std::collections::HashMap;
 use curvebook_doc::{ResultCell, ResultTab, ResultTabKind};
 
 use super::super::moments::{blom_normal_quantiles, qq_pairs_from_sorted_and_z};
-use super::IndexedRawSeries;
-use crate::common::{TabBuilder, count_cell, num_cell, opt_num_cell, text_cell};
+use crate::common::{IndexedRawSeries, TabBuilder, count_cell, num_cell, opt_num_cell, text_cell};
 use crate::error::StatsError;
 
 pub(super) struct SharedQqSeries<'a> {

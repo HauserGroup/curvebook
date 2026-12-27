@@ -19,16 +19,22 @@ use serde_json::{Value, json};
 use super::common::{ExportFixture, TempDir, ToolCallCase, ToolExpect, call_ok_json, noop_check, parse_result_json, run_tool_cases};
 
 #[test]
-fn mcp_save_file_and_export_tools_expose_pzfx_and_experimental_archive_in_schemas() {
+fn mcp_save_file_narrows_schema_to_native_and_export_file_exposes_interchange_formats() {
     let tools = list_tools();
-    for tool_name in ["save_file", "export"] {
-        let def = tools.iter().find(|t| t.name == tool_name).unwrap_or_else(|| panic!("missing tool {tool_name}"));
-        let enums: Vec<&str> =
-            def.input_schema.pointer("/properties/format/enum").and_then(Value::as_array).unwrap().iter().filter_map(Value::as_str).collect();
-        assert!(enums.contains(&"pzfx"), "{tool_name} format enum missing pzfx: {enums:?}");
-        assert!(enums.contains(&DESC_PRISM.id), "{tool_name} format enum missing archive format: {enums:?}");
-        assert_eq!(def.input_schema.pointer("/properties/experimental/type"), Some(&json!("boolean")));
-    }
+    let save_def = tools.iter().find(|t| t.name == "save_file").expect("missing tool save_file");
+    let save_enums: Vec<&str> =
+        save_def.input_schema.pointer("/properties/format/enum").and_then(Value::as_array).unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(save_enums, vec!["curvebook", "curvebook.d", "cbtemplate"]);
+    assert!(save_def.input_schema.pointer("/properties/experimental").is_none(), "save_file schema should omit deprecated experimental flag");
+
+    let export_def = tools.iter().find(|t| t.name == "export_file").expect("missing tool export_file");
+    let export_enums: Vec<&str> =
+        export_def.input_schema.pointer("/properties/format/enum").and_then(Value::as_array).unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(export_enums.contains(&"pzfx"), "export_file format enum missing pzfx: {export_enums:?}");
+    assert!(export_enums.contains(&DESC_PRISM.id), "export_file format enum missing archive format: {export_enums:?}");
+    assert!(export_def.input_schema.pointer("/properties/output_path").is_some(), "export_file schema must expose canonical output_path");
+    assert!(export_def.input_schema.pointer("/properties/path").is_none(), "export_file schema should omit duplicate path alias");
+    assert!(export_def.input_schema.pointer("/properties/experimental").is_none(), "export_file schema should omit deprecated experimental flag");
 }
 
 #[test]

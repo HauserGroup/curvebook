@@ -4,9 +4,12 @@
 
 mod fonts;
 mod images;
+mod ocg;
 mod stream;
+mod stream_fmt;
 #[cfg(test)]
 mod tests;
+mod text_shaping;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as FmtWrite;
@@ -24,10 +27,13 @@ use self::fonts::{
     EmbeddedFaceUsage, EmbeddedTrueTypeFace, PdfFontId, Type0FontObjIds, is_truetype_sfnt, prepare_doc_embedded_face, resolve_embedded_pdf_fonts,
     write_pdf_bytes_literal, write_type0_truetype_font_objects,
 };
-#[cfg(test)]
-use self::images::fnv1a_64;
 use self::images::{PdfImageRegistry, write_pdf_image_objects};
-use self::stream::encode_page_stream;
+use self::ocg::PdfOcgRegistry;
+use self::stream::{PageStreamEncodeCtx, encode_page_stream};
+
+const fn default_true() -> bool {
+    true
+}
 
 /// Export options controlling PDF specification version, colour space, optional TrueType font
 /// embedding, text outline mode, trim/bleed boxes, stream compression, and document metadata.
@@ -44,6 +50,12 @@ pub struct PdfExportOptions {
     pub version: PdfVersion,
     #[serde(default)]
     pub embedded_truetype_font: Option<Vec<u8>>,
+    /// Enable selective rasterization of `ChartScene::raster_layers` via `curvebook-render` (default `true`).
+    #[serde(default = "default_true")]
+    pub rasterize_layers: bool,
+    /// Optional DPI override for selectively rasterized layers (`None` uses each layer's DPI, default `300`).
+    #[serde(default)]
+    pub raster_layer_dpi: Option<u16>,
 }
 
 impl Default for PdfExportOptions {
@@ -58,6 +70,8 @@ impl Default for PdfExportOptions {
             bleed_pt: None,
             version: PdfVersion::Pdf17,
             embedded_truetype_font: None,
+            rasterize_layers: true,
+            raster_layer_dpi: None,
         }
     }
 }
@@ -70,6 +84,9 @@ pub const MAX_PDF_TOTAL_PRIMITIVES: usize = 500_000;
 
 /// Hard ceiling on cumulative path commands encoded across all pages of a PDF document.
 pub const MAX_PDF_TOTAL_PATH_COMMANDS: usize = 2_000_000;
+
+/// Hard ceiling on cumulative uncompressed selective raster pixels across all pages of a PDF (`CB-1325`).
+pub const MAX_PDF_SELECTIVE_RASTER_TOTAL_PIXELS: u64 = curvebook_render::MAX_SELECTIVE_RASTER_TOTAL_PIXELS.saturating_mul(4);
 
 /// Hard ceiling on cumulative uncompressed PDF content-stream bytes before Flate compression (64 MiB).
 pub const MAX_PDF_RAW_STREAM_BYTES: usize = 64 * 1024 * 1024;
@@ -260,19 +277,70 @@ fn render_pdf_page_refs_with_limits_and_typography(
     if pages.len() > MAX_PDF_PAGES {
         return Err(PdfError::ResourceLimit { message: format!("PDF page count {} exceeds maximum {MAX_PDF_PAGES}", pages.len()) });
     }
+    if options.raster_layer_dpi == Some(0) {
+        return Err(PdfError::InvalidScene { message: String::from("PDF raster_layer_dpi must be positive") });
+    }
 
+    validate_box_opt(options.trim_pt, "trim_pt")?;
+    validate_box_opt(options.bleed_pt, "bleed_pt")?;
+
+    let map_render_err = |err: curvebook_render::RenderError| match err {
+        curvebook_render::RenderError::InvalidTarget { message } => PdfError::InvalidScene { message },
+        curvebook_render::RenderError::BufferSizeMismatch { .. } | curvebook_render::RenderError::EncodingFailed { .. } => {
+            PdfError::CompressionFailed { message: err.to_string() }
+        }
+    };
+
+    // Validate bounds, layer counts, primitive counts, and command counts across ALL pages
+    // before allocating or rasterizing any selective raster layers (`CB-1325`, `CB-1339`).
     let mut total_primitives = 0_usize;
     let mut total_path_commands = 0_usize;
+    let mut page_raster_pixels: Vec<u64> = Vec::with_capacity(pages.len());
+    let mut cumulative_raster_pixels = 0_u128;
     for scene in pages {
+        validate_scene_bounds(scene)?;
+        if let Some(trim) = options.trim_pt {
+            let _ = rect_to_pdf_box(trim, scene.height_pt, "trim_pt")?;
+        }
+        if let Some(bleed) = options.bleed_pt {
+            let _ = rect_to_pdf_box(bleed, scene.height_pt, "bleed_pt")?;
+        }
+
+        let ordered_layers = if options.rasterize_layers && !scene.raster_layers.is_empty() {
+            let (ordered, page_pixels) =
+                curvebook_render::validate_selective_raster_layers(scene, options.raster_layer_dpi).map_err(map_render_err)?;
+            page_raster_pixels.push(page_pixels);
+            cumulative_raster_pixels = cumulative_raster_pixels.saturating_add(u128::from(page_pixels));
+            ordered
+        } else {
+            page_raster_pixels.push(0);
+            Vec::new()
+        };
+
+        let non_empty_layer_count = ordered_layers.iter().filter(|l| l.primitive_start < l.primitive_end).count();
+        let rasterized_prims: usize = ordered_layers.iter().map(|l| l.primitive_end.saturating_sub(l.primitive_start)).sum();
+        let effective_prims = scene.primitives.len().saturating_sub(rasterized_prims).saturating_add(non_empty_layer_count);
         total_primitives = total_primitives
-            .checked_add(scene.primitives.len())
+            .checked_add(effective_prims)
             .ok_or_else(|| PdfError::ResourceLimit { message: format!("PDF scene primitive count overflows budget {MAX_PDF_TOTAL_PRIMITIVES}") })?;
         if total_primitives > MAX_PDF_TOTAL_PRIMITIVES {
             return Err(PdfError::ResourceLimit {
                 message: format!("PDF scene primitive count {total_primitives} exceeds maximum {MAX_PDF_TOTAL_PRIMITIVES}"),
             });
         }
-        for prim in &scene.primitives {
+        let mut idx = 0_usize;
+        let mut layer_cursor = 0_usize;
+        while let Some(prim) = scene.primitives.get(idx) {
+            if let Some(layer) = ordered_layers.get(layer_cursor)
+                && idx == layer.primitive_start
+            {
+                if layer.primitive_start < layer.primitive_end {
+                    idx = layer.primitive_end;
+                    layer_cursor += 1;
+                    continue;
+                }
+                layer_cursor += 1;
+            }
             if let ScenePrimitive::Path { path, .. } = prim {
                 total_path_commands = total_path_commands.checked_add(path.commands.len()).ok_or_else(|| PdfError::ResourceLimit {
                     message: format!("PDF path command count overflows budget {MAX_PDF_TOTAL_PATH_COMMANDS}"),
@@ -283,11 +351,9 @@ fn render_pdf_page_refs_with_limits_and_typography(
                     });
                 }
             }
+            idx += 1;
         }
     }
-
-    validate_box_opt(options.trim_pt, "trim_pt")?;
-    validate_box_opt(options.bleed_pt, "bleed_pt")?;
 
     let embedded_fonts = resolve_embedded_pdf_fonts(typography, max_raw_stream_bytes)?;
     let raw_stream_limit = if options.compress_streams { max_raw_stream_bytes } else { max_output_bytes };
@@ -300,15 +366,35 @@ fn render_pdf_page_refs_with_limits_and_typography(
     let mut all_gs_both = BTreeSet::new();
     let mut all_gs_stroke = BTreeSet::new();
     let mut image_registry = PdfImageRegistry::default();
+    let mut ocg_registry = PdfOcgRegistry::default();
+    let mut layer_renderer = curvebook_render::SceneRenderer::new();
+    let mut text_ctx = curvebook_text::TextLayoutContext::new();
 
-    for scene in pages {
-        validate_scene_bounds(scene)?;
-        if let Some(trim) = options.trim_pt {
-            let _ = rect_to_pdf_box(trim, scene.height_pt, "trim_pt")?;
-        }
-        if let Some(bleed) = options.bleed_pt {
-            let _ = rect_to_pdf_box(bleed, scene.height_pt, "bleed_pt")?;
-        }
+    let doc_raster_budget = u128::from(MAX_PDF_SELECTIVE_RASTER_TOTAL_PIXELS);
+    for (page_idx, scene) in pages.iter().enumerate() {
+        let page_layers = if options.rasterize_layers && !scene.raster_layers.is_empty() {
+            let page_px = page_raster_pixels.get(page_idx).copied().unwrap_or(0);
+            let page_budget = if cumulative_raster_pixels > doc_raster_budget && page_px > 0 {
+                let scaled = (u128::from(page_px).saturating_mul(doc_raster_budget)) / cumulative_raster_pixels;
+                curvebook_math::SafeClamp::clamp_or_lo(
+                    u64::try_from(scaled).unwrap_or(u64::MAX),
+                    1,
+                    curvebook_render::MAX_SELECTIVE_RASTER_TOTAL_PIXELS,
+                )
+            } else {
+                curvebook_render::MAX_SELECTIVE_RASTER_TOTAL_PIXELS
+            };
+            curvebook_render::resolve_selective_raster_layers_with_renderer_and_budget(
+                &mut layer_renderer,
+                scene,
+                options.raster_layer_dpi,
+                page_budget,
+                typography,
+            )
+            .map_err(map_render_err)?
+        } else {
+            Vec::new()
+        };
         let mut budgets = PageEncodeBudgets {
             cumulative_raw_stream_bytes: &mut cumulative_raw_stream_bytes,
             raw_stream_limit,
@@ -317,13 +403,18 @@ fn render_pdf_page_refs_with_limits_and_typography(
         };
         let (raw_stream, used) = encode_page_stream(
             scene,
-            options,
-            &embedded_fonts,
-            &mut doc_face_usage,
-            typography,
-            fallbacks.as_deref_mut(),
-            &mut image_registry,
-            &mut budgets,
+            &page_layers,
+            PageStreamEncodeCtx {
+                options,
+                embedded_fonts: &embedded_fonts,
+                doc_face_usage: &mut doc_face_usage,
+                typography,
+                fallbacks: fallbacks.as_deref_mut(),
+                text_ctx: &mut text_ctx,
+                images: &mut image_registry,
+                ocgs: &mut ocg_registry,
+                budgets: &mut budgets,
+            },
         )?;
         cumulative_raw_stream_bytes = cumulative_raw_stream_bytes
             .checked_add(raw_stream.len())
@@ -366,8 +457,13 @@ fn render_pdf_page_refs_with_limits_and_typography(
         }
         doc_embedded_faces.push(prepare_doc_embedded_face(face, usage, max_output_bytes, &mut cumulative_stream_bytes)?);
     }
-    let doc_resources =
-        PdfDocResources { all_gs_both: &all_gs_both, all_gs_stroke: &all_gs_stroke, embedded_faces: &doc_embedded_faces, images: &image_registry };
+    let doc_resources = PdfDocResources {
+        all_gs_both: &all_gs_both,
+        all_gs_stroke: &all_gs_stroke,
+        embedded_faces: &doc_embedded_faces,
+        images: &image_registry,
+        ocgs: &ocg_registry,
+    };
     assemble_pdf_document(pages, &encoded_pages, &doc_resources, options, max_output_bytes)
 }
 
@@ -390,6 +486,7 @@ struct PageResourcesUsed {
     gs_stroke: BTreeSet<u8>,
     images: BTreeSet<usize>,
     embedded_faces: BTreeSet<usize>,
+    ocgs: BTreeSet<usize>,
 }
 
 struct EncodedPage {
@@ -412,6 +509,7 @@ struct PdfDocResources<'a> {
     all_gs_stroke: &'a BTreeSet<u8>,
     embedded_faces: &'a [DocEmbeddedFace<'a>],
     images: &'a PdfImageRegistry<'a>,
+    ocgs: &'a PdfOcgRegistry,
 }
 
 fn validate_scene_bounds(scene: &ChartScene) -> Result<(), PdfError> {
@@ -544,6 +642,15 @@ fn assemble_pdf_document(
         image_obj_ids.push((im_id, smask_id));
     }
 
+    let mut ocg_obj_ids = Vec::new();
+    if options.version == PdfVersion::Pdf17 && !res.ocgs.is_empty() {
+        ocg_obj_ids.reserve(res.ocgs.entries.len());
+        for _ in &res.ocgs.entries {
+            ocg_obj_ids.push(next_id);
+            next_id += 1;
+        }
+    }
+
     let pages_base_id = next_id;
     let total_objs = pages_base_id - 1 + pages.len() * 2;
     let mut offsets = vec![0usize; total_objs + 1];
@@ -563,7 +670,13 @@ fn assemble_pdf_document(
         let _ = write!(page_refs, "{page_obj_id} 0 R ");
     }
 
-    write_pdf_obj(&mut pdf, &mut offsets, 1, b"<< /Type /Catalog /Pages 2 0 R >>\n");
+    if ocg_obj_ids.is_empty() {
+        write_pdf_obj(&mut pdf, &mut offsets, 1, b"<< /Type /Catalog /Pages 2 0 R >>\n");
+    } else {
+        let oc_props = res.ocgs.format_oc_properties(&ocg_obj_ids);
+        let catalog = format!("<< /Type /Catalog /Pages 2 0 R {oc_props} >>\n");
+        write_pdf_obj(&mut pdf, &mut offsets, 1, catalog.as_bytes());
+    }
     let pages_dict = format!("<< /Type /Pages /Count {} /Kids [ {}] >>\n", pages.len(), page_refs);
     write_pdf_obj(&mut pdf, &mut offsets, 2, pages_dict.as_bytes());
 
@@ -604,6 +717,11 @@ fn assemble_pdf_document(
     for (entry, &(im_id, smask_id)) in res.images.entries.iter().zip(image_obj_ids.iter()) {
         write_pdf_image_objects(&mut pdf, &mut offsets, entry, im_id, smask_id, filter_tag);
     }
+    if !ocg_obj_ids.is_empty() {
+        res.ocgs.write_ocg_objects(&mut pdf, &mut offsets, &ocg_obj_ids);
+    }
+
+    let page_res_ids = PageResourceIds { fonts: &font_obj_ids, gs: &gs_ids, images: &image_obj_ids, ocgs: &ocg_obj_ids };
 
     for (idx, (&scene, encoded)) in pages.iter().zip(encoded_pages.iter()).enumerate() {
         let content_obj_id = pages_base_id + idx * 2;
@@ -612,7 +730,7 @@ fn assemble_pdf_document(
         let header = format!("<< /Length {}{} >>\nstream\n", encoded.stream_bytes.len(), filter_tag);
         write_pdf_stream_obj(&mut pdf, &mut offsets, content_obj_id, &header, &encoded.stream_bytes);
 
-        let page_dict = build_page_dict(scene, options, encoded, content_obj_id, &font_obj_ids, &gs_ids, &image_obj_ids)?;
+        let page_dict = build_page_dict(scene, options, encoded, content_obj_id, &page_res_ids)?;
         write_pdf_obj(&mut pdf, &mut offsets, page_obj_id, page_dict.as_bytes());
     }
 
@@ -641,15 +759,24 @@ fn build_info_dict(pages: &[&ChartScene], options: &PdfExportOptions) -> String 
     dict
 }
 
+struct PageResourceIds<'a> {
+    fonts: &'a BTreeMap<PdfFontId, usize>,
+    gs: &'a ExtGStateIds,
+    images: &'a [(usize, Option<usize>)],
+    ocgs: &'a [usize],
+}
+
 fn build_page_dict(
     scene: &ChartScene,
     options: &PdfExportOptions,
     encoded: &EncodedPage,
     content_obj_id: usize,
-    font_obj_ids: &BTreeMap<PdfFontId, usize>,
-    gs_ids: &ExtGStateIds,
-    image_obj_ids: &[(usize, Option<usize>)],
+    res_ids: &PageResourceIds<'_>,
 ) -> Result<String, PdfError> {
+    let font_obj_ids = res_ids.fonts;
+    let gs_ids = res_ids.gs;
+    let image_obj_ids = res_ids.images;
+    let ocg_obj_ids = res_ids.ocgs;
     let mut dict = String::with_capacity(280);
     let _ = write!(dict, "<< /Type /Page /Parent 2 0 R /MediaBox [0.000 0.000 {:.3} {:.3}]", norm_zero(scene.width_pt), norm_zero(scene.height_pt));
     if let Some(trim) = options.trim_pt {
@@ -693,6 +820,15 @@ fn build_page_dict(
         }
         dict.push_str(" >>");
     }
+    if !encoded.used.ocgs.is_empty() && !ocg_obj_ids.is_empty() {
+        dict.push_str(" /Properties <<");
+        for &ocg_idx in &encoded.used.ocgs {
+            if let Some(&obj_id) = ocg_obj_ids.get(ocg_idx) {
+                let _ = write!(dict, " /OC{ocg_idx} {obj_id} 0 R");
+            }
+        }
+        dict.push_str(" >>");
+    }
     let _ = writeln!(dict, " >> /Contents {content_obj_id} 0 R >>");
     Ok(dict)
 }
@@ -731,7 +867,7 @@ pub(super) fn write_pdf_stream_obj(pdf: &mut Vec<u8>, offsets: &mut [usize], obj
     pdf.extend_from_slice(b"\nendstream\nendobj\n");
 }
 
-fn format_pdf_info_string(raw: &str) -> String {
+pub(super) fn format_pdf_info_string(raw: &str) -> String {
     let clean: String = raw.chars().filter(|&c| !c.is_control() && !is_invisible_ignorable_char(c)).collect();
     if clean.chars().all(|c| (' '..='~').contains(&c)) {
         let mut out = String::with_capacity(clean.len() + 2);

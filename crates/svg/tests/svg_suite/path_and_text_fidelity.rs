@@ -72,9 +72,9 @@ fn r1_s09_06_svg_multiline_editable_and_outlined_split_lines_accurately() {
     let editable = render_svg(&scene, &SvgExportOptions { outline_text: false, ..SvgExportOptions::default() }).expect("render editable svg");
     validate_svg_structure(&editable).expect("valid editable svg");
     assert_eq!(editable.matches("<tspan").count(), 3);
-    assert!(editable.contains("x=\"150.000\""), "line breaks must reset x anchor: {editable}");
-    assert!(editable.contains("dy=\"12.000\""), "1.20 * 10pt line leading expected: {editable}");
-    assert!(editable.contains("dy=\"24.000\""), "blank middle line must preserve 2.40 * 10pt jump: {editable}");
+    assert!(editable.contains("x=\"150\""), "line breaks must reset x anchor: {editable}");
+    assert!(editable.contains("dy=\"12\""), "1.20 * 10pt line leading expected: {editable}");
+    assert!(editable.contains("dy=\"24\""), "blank middle line must preserve 2.40 * 10pt jump: {editable}");
     assert!(!editable.contains("Line one\n"), "raw newline must not stay inside <tspan>");
 
     // Outlined SVG aligns each line independently: line 0 width must equal "MMMM" alone even with long line 1.
@@ -134,8 +134,23 @@ fn r1_s09_08_svg_outlined_text_applies_bidi_order() {
     let digits_svg = render_svg(&digits_scene, &opts).expect("render digits svg");
     validate_svg_structure(&bidi_svg).expect("valid bidi svg");
 
-    let first_digit_path = digits_svg.lines().find(|l| l.trim_start().starts_with("<path ")).expect("digit path");
-    assert!(bidi_svg.contains(first_digit_path.trim()), "visual LTR digit path must appear identically at start of outlined RTL string");
+    let first_use_def_and_coords = |svg: &str| -> (String, String) {
+        let use_line = svg.lines().find(|l| l.trim_start().starts_with("<use ")).expect("glyph <use> instance").trim();
+        let (_, after_href) = use_line.split_once(" href=\"#").expect("href attr");
+        let (glyph_id, _) = after_href.split_once('"').expect("closing href quote");
+        let (_, after_coords) = use_line.split_once(" x=\"").expect("x attr");
+        let (coords, _) = after_coords.split_once("\" fill=").expect("coords end");
+        let needle = format!("<path id=\"{glyph_id}\" ");
+        let def_line = svg.lines().find(|l| l.trim_start().starts_with(&needle)).expect("glyph <path> def").trim();
+        let (_, after_d) = def_line.split_once(" d=\"").expect("d attr");
+        let (d, _) = after_d.split_once('"').expect("closing d quote");
+        (d.to_owned(), coords.to_owned())
+    };
+    assert_eq!(
+        first_use_def_and_coords(&bidi_svg),
+        first_use_def_and_coords(&digits_svg),
+        "visual LTR digit glyph path and placement must appear identically at start of outlined RTL string"
+    );
 }
 
 #[test]
@@ -463,4 +478,41 @@ fn cb_746_outlined_svg_text_renders_valid_paths_within_budget() {
     let svg = render_svg_with_typography(&scene, &opts, typo, None).expect("outlined text within budget must render");
     validate_svg_structure(&svg).expect("valid svg");
     assert!(svg.contains("<path d=\""), "outlined text must emit glyph path elements");
+}
+
+#[test]
+fn interleaved_push_clip_and_push_group_closes_clip_at_pop_clip() {
+    use curvebook_chart::{FillPaint, Path2D, RectPt};
+
+    let mut scene = ChartScene::new("svg-interleaved", "Interleaved", 200.0, 100.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::PushClip { rect: RectPt::new(10.0, 10.0, 50.0, 50.0) });
+    scene.primitives.push(ScenePrimitive::PushGroup { id: String::from("series-a") });
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(12.0, 12.0, 10.0, 10.0)),
+        fill: Some(FillPaint::solid(Rgba8::rgb(200, 0, 0))),
+        stroke: None,
+        clip: None,
+    });
+    scene.primitives.push(ScenePrimitive::PopClip);
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(120.0, 12.0, 10.0, 10.0)),
+        fill: Some(FillPaint::solid(Rgba8::rgb(0, 0, 200))),
+        stroke: None,
+        clip: None,
+    });
+    scene.primitives.push(ScenePrimitive::PopGroup);
+
+    let svg = render_svg(&scene, &SvgExportOptions { pretty: true, ..SvgExportOptions::default() }).expect("render interleaved svg");
+    validate_svg_structure(&svg).expect("valid svg xml");
+
+    // First path (red) must sit inside clip-path, while second path (blue) must appear AFTER clip-path closes.
+    let clip_open = svg.find("clip-path=\"url(#").expect("clip-path open");
+    let red_pos = svg.find("#C80000").expect("red path");
+    let blue_pos = svg.find("#0000C8").expect("blue path");
+    assert!(clip_open < red_pos && red_pos < blue_pos);
+    let between = svg.get(red_pos..blue_pos).expect("slice between red and blue");
+    assert!(
+        between.matches("</g>").count() >= 2,
+        "PopClip inside PushGroup must close inner group and clip group before reopening group for unclipped blue path:\n{svg}"
+    );
 }

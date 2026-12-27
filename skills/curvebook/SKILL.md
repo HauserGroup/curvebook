@@ -11,10 +11,10 @@ If `curvebook-cli` is not installed yet, follow the setup checklist at <https://
 
 ## 1. Inspect before mutating
 
-- Start every session with `doc_inspect` (read-only) to see the active project, sheet IDs, analyses, graphs, and variables. Use `detail: "compact"` or `include_cells: false` first to keep context small.
+- Start every session with `inspect_project` (read-only) to see the active project, sheet IDs, analyses, graphs, and variables. Use `detail: "compact"` or `include_cells: false` first to keep context small. Use `create_project` to start a blank project or reset the current session.
 - Use `open_file` to load `.curvebook`, `.curvebook.d`, `.cbtemplate`, `.pzfx`, `.prism`, `.xlsx`, `.csv`, or `.tsv` files. Pass `append: true` to merge sheets into an open project instead of replacing it.
 - Check `prompts/list` and `prompts/get` for built-in scientific checklists (`dose_response_curve_fit`, `choose_two_group_test`, `anova_multiple_comparisons`, `survival_kaplan_meier`, `microplate_dose_response`, `import_and_audit_legacy_file`, `publication_figure_checklist`).
-- Discover commands with `command_list` (`filter`, `group`, `command_id`, `include_schemas: true`). Core tools are always loaded; call `list_toolsets` and `enable_toolset` only when you need repeated calls into a specific command group or the `gui` toolset.
+- Discover commands with `list_commands` (`filter`, `group`, `command_id`, `include_schemas: true`) and execute them with `run_command` or `run_command_batch`. Core tools are always loaded; call `list_toolsets` and `enable_toolset` only when you need direct per-command tools in `tools/list` or the `gui` toolset.
 
 ## 2. Pick the right table archetype
 
@@ -29,7 +29,7 @@ Create tables with the archetype that matches the experimental design before ent
 
 ## 3. Batch multi-step edits
 
-- Prefer `command_batch` with `atomic: true` whenever executing multiple steps (for example: create a table, populate values, run an analysis, create and style a graph).
+- Prefer `run_command_batch` with `atomic: true` whenever executing multiple steps (for example: create a table, populate values, run an analysis, create and style a graph).
 - Inspect tool `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) before running destructive or filesystem-writing operations.
 - Keep all file paths inside the configured `--workdir` directory; paths outside `--workdir` fail with `path_escape`.
 
@@ -42,13 +42,13 @@ Create tables with the archetype that matches the experimental design before ent
 ## 5. Publication figure preflight and export
 
 - Before exporting final figures, call `render_preview` (or read `graph://<id>?format=png&dpi=144`) to visually inspect axis ranges, labels, legends, significance brackets, and error bars.
-- Export publication-ready vector figures as `pdf` or `svg` (or high-DPI raster `png` / `tiff` at `dpi: 300`) with `export`.
+- Export publication-ready vector figures as `pdf` or `svg` (or high-DPI raster `png` / `tiff` at `dpi: 300`) with `export_file`.
 - Save the full reproducible workspace (tables, analyses, graphs, and layouts) with `save_file` as `.curvebook` or `.curvebook.d`.
 
 ## 6. Working with `.pzfx` and `.prism` files
 
-- Open `.pzfx` and `.prism` files with `open_file`, then run `doc_inspect` to audit imported tables, excluded values, and which analyses recomputed live versus fell back to imported snapshots.
-- Save modified work as `.curvebook` to preserve analyses, graphs, and layouts. Exporting to `.pzfx` or `.prism` is data-only (tables and info sheets, plus data-sheet floating notes for `.prism`) and does not overwrite the open `.curvebook` project path.
+- Open `.pzfx` and `.prism` files with `open_file`, then run `inspect_project` to audit imported tables, excluded values, and which analyses recomputed live versus fell back to imported snapshots.
+- Save modified work as `.curvebook` with `save_file` to preserve analyses, graphs, and layouts. Exporting to `.pzfx` or `.prism` with `export_file` is data-only (tables and info sheets, plus data-sheet floating notes for `.prism`) and does not overwrite the open `.curvebook` project path.
 
 ## 7. Headless CLI fallback
 

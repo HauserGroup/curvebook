@@ -12,7 +12,13 @@ pub const STRICT_CSP_NO_FORMS: &str = "default-src 'none'; style-src 'self'; img
 pub const SOCIAL_IMAGE_ALT: &str = "CurveBook dark-theme Page Layout Composer showing a two-panel publication figure with a 4PL dose-response curve, potency bar chart with significance brackets, embedded summary table, and millimeter rulers.";
 pub const SOCIAL_IMAGE_WIDTH: &str = "1440";
 pub const SOCIAL_IMAGE_HEIGHT: &str = "900";
-const FOOTER_TEXT: &str = "<strong>Licence:</strong> <a href=\"https://github.com/HauserGroup/curvebook/blob/main/LICENSE-MIT\">MIT</a> OR <a href=\"https://github.com/HauserGroup/curvebook/blob/main/LICENSE-APACHE\">Apache-2.0</a>. CurveBook is a clean-room implementation built from published scientific references, without commercial software or copied proprietary assets. It runs locally and sends no telemetry. This site is hosted on GitHub Pages, which logs visitor IP addresses for security.";
+pub const FOOTER_AFFILIATION: &str = "Developed in the <a href=\"https://hausergroup.org\">Hauser Group</a>.";
+pub const FOOTER_TEXT: &str = "<strong>Licence:</strong> <a href=\"https://github.com/HauserGroup/curvebook/blob/main/LICENSE-MIT\">MIT</a> OR <a href=\"https://github.com/HauserGroup/curvebook/blob/main/LICENSE-APACHE\">Apache-2.0</a>. CurveBook is an independently implemented clean-room project built from published scientific references and empirical file-format observations, without inspecting proprietary binaries or copying proprietary code or assets. It runs locally and sends no telemetry. This site is hosted on GitHub Pages, which logs visitor IP addresses for security.";
+
+#[must_use]
+pub fn render_shared_footer_block() -> String {
+    format!("<!-- shared-footer:start -->\n      <p>{FOOTER_AFFILIATION}</p>\n      <p>{FOOTER_TEXT}</p>\n      <!-- shared-footer:end -->")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SiteMeta {
@@ -152,7 +158,7 @@ fn write_main_site_header(out: &mut String, assets: &str, home_href: &str, docs_
 fn write_doc_close(out: &mut String, privacy_href: &str, privacy_label: &str, extra_links: &str, commit_sha: Option<&str>) {
     let _ = write!(
         out,
-        "    <footer class=\"site-footer\">\n      <p>Developed in the <a href=\"https://hausergroup.org\">Hauser Group</a> at the University of Copenhagen.</p>\n      <p>{FOOTER_TEXT}</p>\n      <p class=\"footer-links\">\n        <a href=\"{}\">{privacy_label}</a>\n{extra_links}        <a href=\"https://github.com/HauserGroup/curvebook\">Source code and credits <span aria-hidden=\"true\">↗</span></a>\n",
+        "    <footer class=\"site-footer\">\n      <p>{FOOTER_AFFILIATION}</p>\n      <p>{FOOTER_TEXT}</p>\n      <p class=\"footer-links\">\n        <a href=\"{}\">{privacy_label}</a>\n{extra_links}        <a href=\"https://github.com/HauserGroup/curvebook\">Source code and credits <span aria-hidden=\"true\">↗</span></a>\n",
         eh(privacy_href)
     );
     if let Some(sha) = commit_sha {
@@ -222,6 +228,56 @@ pub fn render_page(spec: &PageSpec<'_>) -> String {
     out
 }
 
+fn strip_leading_lead_paragraph(body_html: &str) -> &str {
+    if let Some(rest) = body_html.strip_prefix("<p class=\"lead\">")
+        && let Some((_, tail)) = rest.split_once("</p>")
+    {
+        return tail.strip_prefix('\n').unwrap_or(tail);
+    }
+    body_html
+}
+
+fn render_manual_home_intro(out: &mut String) {
+    out.push_str(
+        "        <p class=\"lead\"><strong>CurveBook</strong> is free, open-source desktop software for lab data tables, biostatistics, nonlinear curve fitting, and publication figures. Everything runs offline on macOS, Windows, and Linux with zero telemetry.</p>\n\
+        <aside class=\"callout callout-note\" aria-label=\"Beta status\">\n\
+          <p><strong>Public Beta:</strong> The statistical, curve-fitting, and figure-export engines are ready for real research workflows while the desktop interface continues to be refined. If something looks wrong, please <a href=\"https://github.com/HauserGroup/curvebook/issues\">report an issue on GitHub</a>.</p>\n\
+        </aside>\n\
+        <section class=\"section-group\" aria-labelledby=\"how-projects-work\">\n\
+          <h2 id=\"how-projects-work\" tabindex=\"-1\">How a CurveBook project is organized</h2>\n\
+          <p>Every project stays linked across five sheet sections in the Project Navigator—edit a cell and downstream results, graphs, and layouts update automatically:</p>\n\
+          <ul>\n\
+            <li><strong>Data Tables:</strong> Structured sheets for your measurements, replicates, formulas, and non-destructive outlier exclusions.</li>\n\
+            <li><strong>Info &amp; Notes:</strong> Study dates, protocol constants, and lab notes stored alongside your data.</li>\n\
+            <li><strong>Results:</strong> Linked statistical tests, curve fits, assumption checks, and diagnostic tables.</li>\n\
+            <li><strong>Graphs:</strong> Publication-ready plots with error bars, fitted curves, and significance brackets.</li>\n\
+            <li><strong>Layouts:</strong> Multi-panel figures arranged at exact journal column widths for SVG, PDF, PNG, TIFF, Word, or PowerPoint export.</li>\n\
+          </ul>\n\
+        </section>\n\
+        <section class=\"section-group\" aria-labelledby=\"quick-entry-paths\">\n\
+          <h2 id=\"quick-entry-paths\" tabindex=\"-1\">Where to start</h2>\n\
+          <div class=\"section-grid\">\n\
+            <article class=\"section-card\">\n\
+              <h3><a href=\"get-started.html\">Install CurveBook</a></h3>\n\
+              <p>Download installers for macOS, Windows, or Linux, verify checksums, and launch the app.</p>\n\
+            </article>\n\
+            <article class=\"section-card\">\n\
+              <h3><a href=\"desktop-gui.html\">Your first curve fit</a></h3>\n\
+              <p>Enter a small dose-response dataset, fit a 4PL curve, inspect the results, and export a figure.</p>\n\
+            </article>\n\
+            <article class=\"section-card\">\n\
+              <h3><a href=\"workflows/convert-pzfx-files-to-csv.html\">Open <code>.pzfx</code> and <code>.prism</code> files</a></h3>\n\
+              <p>Import existing lab tables and info sheets offline, or convert them to CSV and CurveBook projects.</p>\n\
+            </article>\n\
+            <article class=\"section-card\">\n\
+              <h3><a href=\"analyses.html\">Statistical reference</a></h3>\n\
+              <p>Browse every supported statistical test, multiple-comparison method, assumption check, and formula.</p>\n\
+            </article>\n\
+          </div>\n\
+        </section>\n",
+    );
+}
+
 fn render_article_heading_toc_body(spec: &PageSpec<'_>, out: &mut String) {
     let push_nl = |s: &str, out: &mut String| {
         out.push_str(s);
@@ -243,7 +299,12 @@ fn render_article_heading_toc_body(spec: &PageSpec<'_>, out: &mut String) {
     } else {
         let _ = writeln!(out, "        <h1 id=\"page-title\" tabindex=\"-1\">{}</h1>", eh(spec.h1));
         render_toc(spec.toc_headings, out);
-        push_nl(spec.body_html, out);
+        if spec.rel_path == "index.html" {
+            render_manual_home_intro(out);
+            push_nl(strip_leading_lead_paragraph(spec.body_html), out);
+        } else {
+            push_nl(spec.body_html, out);
+        }
     }
 }
 

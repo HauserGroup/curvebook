@@ -1,20 +1,25 @@
 //! Filesystem safety primitives: crash-safe atomic writes and bounded regular-file reads.
 
 mod atomic;
+mod hardening;
 mod locks;
 mod read;
 mod sweep;
 #[cfg(test)]
 mod tests;
 
+#[cfg(feature = "confined-fs")]
+pub(crate) use self::hardening::{keep_permissions_result, retry_windows_sharing, sync_file_best_effort};
+
 #[cfg(test)]
 use self::atomic::resolve_parent_dir;
-#[cfg(any(test, feature = "confined-fs"))]
-pub(crate) use self::atomic::sanitize_temp_tag;
 pub use self::atomic::{
-    AtomicWriteGuard, StagedSibling, write_atomic, write_atomic_guarded, write_atomic_guarded_with_hook, write_atomic_with_hook, write_staged_sibling,
+    AtomicWriteGuard, AtomicWriteOutcome, StagedSibling, write_atomic, write_atomic_guarded, write_atomic_guarded_outcome,
+    write_atomic_guarded_with_hook, write_atomic_guarded_with_hook_outcome, write_atomic_with_hook, write_staged_sibling,
 };
 pub(crate) use self::atomic::{create_unique_sibling_temp_with, sanitize_sibling_stem};
+#[cfg(any(test, feature = "confined-fs"))]
+pub(crate) use self::atomic::{finalize_after_rename_outcome, preserve_macos_metadata_best_effort, sanitize_temp_tag};
 pub use self::locks::{PathWriteLockGuard, acquire_path_write_lock};
 #[cfg(all(test, unix))]
 use self::locks::{acquire_os_flock_with_timeout, open_verified_lock_file_in, resolve_unix_write_lock_dir_with_env, target_write_lock_key};
@@ -24,9 +29,9 @@ pub(crate) use self::read::read_bounded_to_end;
 #[cfg(any(test, feature = "confined-fs"))]
 pub(crate) use self::read::validate_regular_file_meta;
 pub use self::read::{
-    open_regular_file_bounded, open_regular_file_readonly, read_regular_file_bytes, read_regular_file_bytes_if_exists,
-    read_regular_file_bytes_no_symlink_if_exists, read_regular_file_bytes_with_fingerprint, read_regular_file_bytes_with_fingerprint_if_exists,
-    read_regular_file_utf8,
+    open_regular_file_bounded, open_regular_file_bounded_no_follow, open_regular_file_readonly, read_regular_file_bytes,
+    read_regular_file_bytes_if_exists, read_regular_file_bytes_no_symlink_if_exists, read_regular_file_bytes_with_fingerprint,
+    read_regular_file_bytes_with_fingerprint_if_exists, read_regular_file_utf8,
 };
 #[cfg(unix)]
 pub use self::read::{unix_o_nofollow, unix_o_nonblock};
@@ -103,6 +108,22 @@ impl FileFingerprint {
             identity: file_identity_from_meta(meta),
             sha256: sha256_bytes(bytes),
         }
+    }
+
+    /// Construct a content-based [`FileFingerprint`] from in-memory `bytes` when post-rename
+    /// metadata inspection fails (`CB-1661`). Still matches on-disk content via [`Self::matches_on_disk`].
+    #[must_use]
+    pub fn from_bytes_without_metadata(bytes: &[u8]) -> Self {
+        Self { len: u64::try_from(bytes.len()).unwrap_or(u64::MAX), modified: None, identity: None, sha256: sha256_bytes(bytes) }
+    }
+
+    /// Sentinel [`FileFingerprint`] representing an expected-absent target file (`CB-1701`).
+    ///
+    /// Passes when the target still does not exist at write time and triggers
+    /// [`PlatformError::ModifiedExternally`] if a concurrent writer created the file in the meantime.
+    #[must_use]
+    pub const fn absent_sentinel() -> Self {
+        Self { len: u64::MAX, modified: None, identity: None, sha256: [0_u8; 32] }
     }
 
     /// Capture a [`FileFingerprint`] for `path`, returning `Ok(None)` if `path` does not exist.
@@ -267,12 +288,55 @@ pub fn sync_dir(dir: &Path) -> Result<(), PlatformError> {
 }
 
 pub(crate) fn check_dir_sync_result(dir: &Path, result: std::io::Result<()>) -> Result<(), PlatformError> {
+    #[cfg(any(test, feature = "test-support"))]
+    let result = if let Some(injected) = take_injected_dir_sync_error(dir) { Err(injected) } else { result };
     match result {
         Ok(()) => Ok(()),
         Err(err) if is_ignorable_dir_sync_error(&err) => Ok(()),
         Err(err) => Err(io_err(&format!("sync directory `{}`", dir.display()), &err)),
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+mod dir_sync_fault {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    use super::paths_refer_to_same_file;
+
+    thread_local! {
+        static DIR_SYNC_FAULT: RefCell<Option<(PathBuf, std::io::ErrorKind)>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn take_injected_dir_sync_error(dir: &Path) -> Option<std::io::Error> {
+        DIR_SYNC_FAULT.with(|slot| {
+            let guard = slot.borrow();
+            let (target, kind) = guard.as_ref()?;
+            paths_refer_to_same_file(dir, target).then(|| std::io::Error::new(*kind, "injected directory sync failure"))
+        })
+    }
+
+    struct ResetFault(Option<(PathBuf, std::io::ErrorKind)>);
+    impl Drop for ResetFault {
+        fn drop(&mut self) {
+            DIR_SYNC_FAULT.with(|slot| {
+                *slot.borrow_mut() = self.0.take();
+            });
+        }
+    }
+
+    /// Run `f` while injecting `kind` whenever directory `fsync` runs on `target_dir` on this thread.
+    pub fn with_dir_sync_error_for_test<T>(target_dir: &Path, kind: std::io::ErrorKind, f: impl FnOnce() -> T) -> T {
+        let prev = DIR_SYNC_FAULT.with(|slot| slot.borrow_mut().replace((target_dir.to_path_buf(), kind)));
+        let _reset = ResetFault(prev);
+        f()
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+use dir_sync_fault::take_injected_dir_sync_error;
+#[cfg(any(test, feature = "test-support"))]
+pub use dir_sync_fault::with_dir_sync_error_for_test;
 
 fn is_ignorable_dir_sync_error(err: &std::io::Error) -> bool {
     if matches!(err.kind(), ErrorKind::InvalidInput | ErrorKind::Unsupported | ErrorKind::PermissionDenied | ErrorKind::IsADirectory) {

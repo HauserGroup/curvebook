@@ -2,14 +2,8 @@
 //! spinner flush boundaries, whole-struct overlays on axes & multivariate controls, and layout
 //! margin stepper + stable-`item_id` panel-size flush on selection switch.
 
-use curvebook_doc::{Cell, DataSheet, InfoSheet, MultipleVariablesTable, ProjectDocument, SheetId, TableArchetype};
-use curvebook_engine::Session;
-use curvebook_ui_egui::egui_shell::Tokens;
-use curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver;
-use curvebook_ui_egui::{UiApp, ViewportMetrics};
-use serde_json::json;
+use crate::prelude::*;
 
-use crate::common::{ShellTestState, call_control, make_shell_driver_with_state, temp_dir, text_input};
 use crate::studio_and_footer::{click_studio_inspector, scroll_inspector_for_studio_test, seed_r10_40_inspector_app};
 
 type BoxRes = Result<(), Box<dyn std::error::Error>>;
@@ -326,9 +320,16 @@ fn two_buffered_controls_survive_one_shot_journal_failure_and_retry_in_order() -
 
     let g_xy = SheetId::new("g-xy-40");
     let series_metrics = |d: &EguiHumanPathDriver<'_, ShellTestState>| -> Result<(f64, f64), Box<dyn std::error::Error>> {
-        let gs = d.state().app.document().graph_sheet(&g_xy).ok_or("missing g-xy-40")?;
-        match &gs.spec.series[0].gdo {
-            curvebook_doc::GraphicalDataObject::ScatterAndLine { marker: Some(m), line: Some(l), .. } => Ok((m.size_pt, l.stroke_width_pt)),
+        let doc = d.state().app.document();
+        let gs = doc.graph_sheet(&g_xy).ok_or("missing g-xy-40")?;
+        let s = &gs.spec.series[0];
+        let fig = curvebook_chart::resolve_figure_style(doc, &gs.spec);
+        match &s.gdo {
+            curvebook_doc::GraphicalDataObject::ScatterAndLine { marker: Some(m), line: Some(l), .. } => {
+                // `CB-1813`: line width steps from the drawn figure-style width (1.0 pt on default UnifiedV1).
+                let drawn_lw = fig.resolve_data_line_pt(l.stroke_width_pt, 1.5, s.style_overrides.line_stroke_width_pt);
+                Ok((m.size_pt, drawn_lw))
+            }
             other => Err(format!("unexpected gdo: {other:?}").into()),
         }
     };

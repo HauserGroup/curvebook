@@ -279,6 +279,26 @@ cf_tg <- oracle_set_expected(cf_tg, "cliffs_delta_asymmetric_ci_with_ties", cd_o
 cf_tg <- oracle_set_expected(cf_tg, "cliffs_delta_asymmetric_ci_with_ties", (cd_obs - cd_obs^3 - cd_half) / cd_den, "ci_lo")
 cf_tg <- oracle_set_expected(cf_tg, "cliffs_delta_asymmetric_ci_with_ties", (cd_obs - cd_obs^3 + cd_half) / cd_den, "ci_hi")
 
+# Run-blocked randomized block ANOVA & within-run contrasts (R33.18; Lew 2007)
+inp_rb <- oracle_get_inputs(cf_tg, "run_blocked_lew2007_6days_3conds")
+rb_c <- oracle_as_num_vec(inp_rb$ctrl); rb_d1 <- oracle_as_num_vec(inp_rb$drug1); rb_d2 <- oracle_as_num_vec(inp_rb$drug2)
+rb_n <- length(rb_c)
+rb_y <- c(rb_c, rb_d1, rb_d2)
+rb_cond <- factor(rep(c("Ctrl", "Drug1", "Drug2"), each = rb_n))
+rb_run <- factor(rep(seq_len(rb_n), times = 3L))
+rb_tab <- summary(stats::aov(rb_y ~ rb_cond + rb_run))[[1]]
+ms_res_rb <- rb_tab[3L, "Mean Sq"]; df_res_rb <- rb_tab[3L, "Df"]
+se_rb <- sqrt(2 * ms_res_rb / rb_n)
+t_rb <- stats::qt(0.975, df = df_res_rb)
+diff_d1 <- mean(rb_d1 - rb_c); diff_d2 <- mean(rb_d2 - rb_c)
+cf_tg <- oracle_set_expected(cf_tg, "run_blocked_lew2007_6days_3conds", rb_tab[1L, "F value"], "f_treatment")
+cf_tg <- oracle_set_expected(cf_tg, "run_blocked_lew2007_6days_3conds", rb_tab[1L, "Pr(>F)"], "p_treatment")
+cf_tg <- oracle_set_expected(cf_tg, "run_blocked_lew2007_6days_3conds", diff_d1, "diff_drug1")
+cf_tg <- oracle_set_expected(cf_tg, "run_blocked_lew2007_6days_3conds", se_rb, "se_block")
+cf_tg <- oracle_set_expected(cf_tg, "run_blocked_lew2007_6days_3conds", diff_d1 - t_rb * se_rb, "ci_drug1_lo")
+cf_tg <- oracle_set_expected(cf_tg, "run_blocked_lew2007_6days_3conds", diff_d1 + t_rb * se_rb, "ci_drug1_hi")
+cf_tg <- oracle_set_expected(cf_tg, "run_blocked_lew2007_6days_3conds", diff_d2, "diff_drug2")
+
 cf_tg$versions <- NULL
 cf_tg <- oracle_record_versions(cf_tg, packages = c("stats"))
 oracle_save_case_file(p_tg, cf_tg)
@@ -482,6 +502,15 @@ exp_m <- sum(obs_m) * c(9, 3, 3, 1) / 16
 cf_ct <- oracle_set_expected(cf_ct, "mendel_gof_and_binomial_sterne", unname(stats::chisq.test(obs_m, p = c(9, 3, 3, 1) / 16)$statistic), "mendel_chi2")
 cf_ct <- oracle_set_expected(cf_ct, "mendel_gof_and_binomial_sterne", 2 * sum(obs_m * log(obs_m / exp_m)), "mendel_g2")
 cf_ct <- oracle_set_expected(cf_ct, "mendel_gof_and_binomial_sterne", unname(stats::binom.test(0, 10, 0.2)$p.value), "binom_0_10_02_sterne")
+
+m_r34 <- matrix(c(14, 6, 5, 15), nrow = 2, byrow = TRUE)
+cf_ct <- oracle_set_expected(cf_ct, "reciprocal_or_percentages_and_large_n_fallback", (m_r34[1, 2] * m_r34[2, 1]) / (m_r34[1, 1] * m_r34[2, 2]), "reciprocal_or")
+cf_ct <- oracle_set_expected(cf_ct, "reciprocal_or_percentages_and_large_n_fallback", (prop.table(m_r34, 1) * 100)[1, 1], "row_pct_00")
+cf_ct <- oracle_set_expected(cf_ct, "reciprocal_or_percentages_and_large_n_fallback", (prop.table(m_r34, 2) * 100)[1, 1], "col_pct_00")
+cf_ct <- oracle_set_expected(cf_ct, "reciprocal_or_percentages_and_large_n_fallback", (prop.table(m_r34) * 100)[2, 2], "total_pct_11")
+ct_big <- stats::chisq.test(matrix(c(300000, 200000, 299000, 201001), nrow = 2, byrow = TRUE), correct = FALSE)
+cf_ct <- oracle_set_expected(cf_ct, "reciprocal_or_percentages_and_large_n_fallback", unname(ct_big$statistic), "large_n_chi2")
+cf_ct <- oracle_set_expected(cf_ct, "reciprocal_or_percentages_and_large_n_fallback", unname(ct_big$p.value), "large_n_p")
 
 cf_ct$versions <- NULL
 cf_ct <- oracle_record_versions(cf_ct, packages = c("stats"))

@@ -7,7 +7,7 @@ pub(crate) use executors::{
     FamilyGoToDownstreamOutcome, FamilyGoToSourceOutcome, FamilySelectOutcome, SplitToggleRequest, apply_brush_point, apply_clear_brush,
     apply_locale, apply_preview_filter, apply_theme_mode, apply_workspace_preset, collect_downstream_sheets_in_nav_order,
     execute_family_go_to_downstream, execute_family_go_to_source, execute_family_select_in_navigator, execute_family_toggle, execute_split_toggle,
-    reset_workspace_layout, resolve_source_sheet_for,
+    finish_engine_intent_side_effects, match_cell_for_find, query_can_match_number, reset_workspace_layout, resolve_source_sheet_for,
 };
 
 use curvebook_doc::{ConfidenceLevel, LevelOrderSpec, PValueStackMethod, SheetId, SheetSection, SubcolumnMode, TableKind};
@@ -27,25 +27,6 @@ use crate::import_state::SpreadsheetImportRequest;
 use crate::power_wizard::PowerWizardState;
 use crate::theme::UiThemeMode;
 use crate::workspace_nav::{ActiveWorkspacePane, GallerySortOrder, NavigatorNestingMode};
-
-/// Target CI method cycled inside the Contingency `EditAnalysisParameters` modal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ContingencyCiTarget {
-    OddsRatio,
-    RelativeRisk,
-    AttributableRisk,
-    Diagnostic,
-}
-
-/// Diagnostic preview checkbox toggled inside `EditAnalysisParameters`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DiagToggleFlag {
-    QqPlot,
-    Residuals,
-    Homoscedasticity,
-    Checklist,
-    Influence,
-}
 
 /// Typed `Analyze...` picker and duplicate-analysis disambiguation actions.
 #[derive(Debug, Clone, PartialEq)]
@@ -68,6 +49,7 @@ pub enum AnalyzePickerIntent {
     SetDuplicateChoice { choice: DuplicateChoice },
     SetDuplicateTarget { target_id: String },
     SetEquationId { equation_id: String },
+    ToggleFactorialThreeWay,
 }
 
 /// Typed `EditAnalysisParameters` statistical modal actions (with `R1`–`R9` predicate gating).
@@ -79,6 +61,7 @@ pub enum StatParamsIntent {
     ToggleDataset { idx: usize },
     ToggleSchematic,
     ToggleGeisserGreenhouse,
+    SetGeisserGreenhouse { enabled: bool },
     SetResidualCovariance { cov: String },
     SetMultiplicityMethod { slug: String },
     StepMultiplicityThreshold { delta: f64 },
@@ -91,14 +74,40 @@ pub enum StatParamsIntent {
     SetPValueFormat { slug: String },
     StepPValueDigits { delta: i32 },
     SetShowSignificanceStars { show: bool },
+    SetExperimentalUnit { unit: Option<String> },
+    SetTargetEstimand { estimand: Option<String> },
+    SetStudyIntent { intent: Option<curvebook_doc::StudyIntent> },
     StepTwoGroupHypothetical { delta: f64 },
-    CycleContingencyCi { which: ContingencyCiTarget },
     ToggleCorrAllPairs,
     ToggleCorrHeatmap,
     TogglePcaBiplot,
     ToggleClusteringDendrogram,
     ToggleCurveCalculusGraph,
-    ToggleDiag { flag: DiagToggleFlag },
+}
+
+/// Typed User Equation Library actions backed by headless `fit.*UserEquation` / `fit.cloneBuiltinEquation` commands (`R34.13`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FitUserEquationIntent {
+    /// Load or refresh saved user equations via `fit.listUserEquations`.
+    List,
+    /// Load one saved user equation into the modal editor and active fit draft via `fit.getUserEquation`.
+    Get { id: String },
+    /// Persist the active custom DSL equation via `fit.saveUserEquation` and refresh the list.
+    Save { id: String, name: String, category: Option<String>, dsl_source: String, cloned_from_builtin: Option<String>, overwrite: bool },
+    /// Delete a saved user equation via `fit.deleteUserEquation` and refresh the list.
+    Delete { id: String },
+    /// Save the last deleted user equation again via `fit.saveUserEquation`.
+    RestoreDeleted,
+    /// Clone a built-in equation into the user equation library via `fit.cloneBuiltinEquation` and load it.
+    CloneBuiltin { builtin_id: String, new_id: Option<String>, new_name: Option<String>, overwrite: bool },
+}
+
+/// Which modal or hub dialog is selecting an external `.curvebook` / `.cbtemplate` donor file (`R34.3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DonorPickerTarget {
+    ApplyPipeline,
+    ApplyStyle,
+    ClonePipeline,
 }
 
 /// User intent captured during an `egui` pass and deferred until `!ctx.will_discard()` settles.
@@ -170,6 +179,7 @@ pub enum UiIntent {
     ClearHookPickerSearch,
     AnalyzePicker(AnalyzePickerIntent),
     StatParams(StatParamsIntent),
+    FitUserEquation(FitUserEquationIntent),
     SelectResultTab {
         index: usize,
         sheet_id: Option<SheetId>,
@@ -220,6 +230,9 @@ pub enum UiIntent {
     SetCompactToolbar {
         compact: bool,
     },
+    SetAltSelectsMenuBar {
+        enabled: bool,
+    },
     SetPaletteOpen {
         open: bool,
     },
@@ -240,21 +253,36 @@ pub enum UiIntent {
     HistoryForward,
     DismissDiagnosticBanner {
         sheet_id: SheetId,
+        key: String,
     },
+    /// Hide the quiet project-wide reopen stale/change rollup banner for this session (`R36.10`, `DP6`).
+    DismissReopenRollup,
+    DismissExternalFileChanged,
     /// Hide the figure-export warning notice in the status footer (`R0.36`).
     DismissFigureExportWarning,
     /// Hide the shell status-banner notice outside the Welcome hub (`R0.36`).
     DismissStatusBanner,
+    PublishNotice {
+        severity: crate::dialogs_canvas::NoticeSeverity,
+        message: String,
+    },
     /// Request deletion of `sheet_id`: opens the dependent-sheet confirmation modal when
-    /// cascading dependents exist, or executes `sheet.delete` with `cascade: false` for leaf sheets.
+    /// cascading dependents or affected surviving sheets exist, or executes `sheet.delete`
+    /// immediately (`cascade: false`, undoable via `Edit > Undo`) for leaf sheets (`I4.5`).
     RequestDeleteSheet {
         sheet_id: SheetId,
+    },
+    /// Request deletion of multiple sheets: opens the confirmation modal when any downstream
+    /// impact exists, or executes an atomic undoable `sheet.delete` group for leaf sheets (`I4.5`).
+    RequestDeleteSheets {
+        sheet_ids: Vec<SheetId>,
     },
     /// Open CurveBook's allowlisted citation URL (DOI or repository) in the OS browser (`R14.7`).
     OpenCitationUrl,
     OpenRepositoryUrl,
     OpenHelpEmail,
     OpenManualWebsite,
+    OpenReleasesWebsite,
     OpenGitHubIssues,
     OpenHelpLinksModal,
     OpenRetargetDialog {
@@ -444,6 +472,7 @@ pub enum UiIntent {
     UpdateExportPptxState(Box<ExportPptxState>),
     UpdateExportDocxState(Box<ExportDocxState>),
     SaveExportFigureDefault,
+    RestoreExportFigureDefaults,
     UpdatePrintDialogState(Box<PrintDialogState>),
     UpdateCreateGraphState(Box<CreateGraphDialogState>),
     UpdateEqualizeScalingState(Box<EqualizeScalingDialogState>),
@@ -451,6 +480,19 @@ pub enum UiIntent {
     UpdateFormatImageState(Box<FormatImageDialogState>),
     UpdateApplyStyleState(Box<ApplyStyleFromState>),
     UpdateApplyPipelineState(Box<ApplyPipelineState>),
+    /// Open native file chooser for a `.curvebook` / `.cbtemplate` donor file (intercepted by desktop host).
+    BrowseDonorProjectFile {
+        target: DonorPickerTarget,
+    },
+    /// Load read-only donor metadata from an external `.curvebook` / `.cbtemplate` file once outside `show()`.
+    LoadDonorProjectFile {
+        target: DonorPickerTarget,
+        path: String,
+    },
+    /// Return a donor picker dialog to using donors from the current project.
+    ClearDonorProjectFile {
+        target: DonorPickerTarget,
+    },
     UpdateRandomizeGroupsState(Box<RandomizeGroupsDialogState>),
     UpdateRandomSampleRowsState(Box<RandomSampleRowsDialogState>),
     UpdateSimulateDistributionsState(Box<SimulateDistributionsDialogState>),
@@ -494,6 +536,9 @@ pub enum UiIntent {
     },
     ResolveWriteConflict {
         action: app_modals::WriteConflictAction,
+    },
+    ResolveRecoveryPrompt {
+        action: app_modals::RecoveryPromptAction,
     },
     OpenFindReplace {
         initial_query: Option<String>,
@@ -727,6 +772,18 @@ impl PendingUiIntents {
         self.queue.push(UiIntent::EngineCommand { command_id: command_id.into(), params });
     }
 
+    /// Enqueue `table.setVariableRole` with the active locale's decimal separator, so text such as
+    /// `2,5` typed under a comma locale is re-read as 2.5 (`CB-1424`).
+    pub fn push_variable_role(&mut self, sheet_id: &SheetId, col: usize, role: &str, decimal_separator: char) {
+        self.push_exec(EngineCommand::TableSetVariableRole(curvebook_engine::cmd::table::SetVariableRoleParams {
+            sheet_id: sheet_id.as_str().to_owned(),
+            col: Some(curvebook_engine::cmd::table::ColRef::Index(col)),
+            title: None,
+            role: role.to_owned(),
+            decimal_separator: Some(decimal_separator.to_string()),
+        }));
+    }
+
     /// Enqueue a front-end `ui.*` / `app.*` shell command to execute once after layout settles.
     pub fn push_ui(&mut self, command_id: impl Into<String>, params: serde_json::Value) {
         self.queue.push(UiIntent::UiCommand { command_id: command_id.into(), params });
@@ -943,6 +1000,7 @@ impl UiIntent {
             | Self::EngineCommandGroup { .. }
             | Self::UiCommand { .. }
             | Self::RequestDeleteSheet { .. }
+            | Self::RequestDeleteSheets { .. }
             | Self::RemoveGraphAnnotation { .. }
             | Self::SetConvertArchetypeTarget { .. }
             | Self::SetConvertArchetypeSubcolumnMode { .. }
@@ -985,6 +1043,7 @@ impl UiIntent {
             | Self::ClearHookPickerSearch
             | Self::AnalyzePicker(_)
             | Self::StatParams(_)
+            | Self::FitUserEquation(_)
             | Self::SelectResultTab { .. }
             | Self::SetResultReportOptions { .. }
             | Self::OpenGraphInspector { .. }
@@ -1000,6 +1059,7 @@ impl UiIntent {
             | Self::SwitchInspectorTarget { .. }
             | Self::SetPreviewFilter { .. }
             | Self::SetCompactToolbar { .. }
+            | Self::SetAltSelectsMenuBar { .. }
             | Self::SetPaletteOpen { .. }
             | Self::OpenCheckpointsDialog
             | Self::SetLauncherOpen { .. }
@@ -1009,12 +1069,16 @@ impl UiIntent {
             | Self::ToggleTrailingCollapsedRail
             | Self::OpenInspector
             | Self::DismissDiagnosticBanner { .. }
+            | Self::DismissReopenRollup
+            | Self::DismissExternalFileChanged
             | Self::DismissFigureExportWarning
             | Self::DismissStatusBanner
+            | Self::PublishNotice { .. }
             | Self::OpenCitationUrl
             | Self::OpenRepositoryUrl
             | Self::OpenHelpEmail
             | Self::OpenManualWebsite
+            | Self::OpenReleasesWebsite
             | Self::OpenGitHubIssues
             | Self::OpenHelpLinksModal
             | Self::OpenRetargetDialog { .. }
@@ -1073,6 +1137,7 @@ impl UiIntent {
             | Self::UpdateExportPptxState(_)
             | Self::UpdateExportDocxState(_)
             | Self::SaveExportFigureDefault
+            | Self::RestoreExportFigureDefaults
             | Self::UpdatePrintDialogState(_)
             | Self::UpdateCreateGraphState(_)
             | Self::UpdateEqualizeScalingState(_)
@@ -1080,6 +1145,9 @@ impl UiIntent {
             | Self::UpdateFormatImageState(_)
             | Self::UpdateApplyStyleState(_)
             | Self::UpdateApplyPipelineState(_)
+            | Self::BrowseDonorProjectFile { .. }
+            | Self::LoadDonorProjectFile { .. }
+            | Self::ClearDonorProjectFile { .. }
             | Self::UpdateRandomizeGroupsState(_)
             | Self::UpdateRandomSampleRowsState(_)
             | Self::UpdateSimulateDistributionsState(_)
@@ -1094,6 +1162,7 @@ impl UiIntent {
             | Self::ResetShortcutBinding { .. }
             | Self::UpdatePreferencesDraft(_)
             | Self::ResolveWriteConflict { .. }
+            | Self::ResolveRecoveryPrompt { .. }
             | Self::OpenFindReplace { .. }
             | Self::CloseFindReplace
             | Self::CloseShellActionModal
@@ -1150,7 +1219,7 @@ fn is_incremental_wal_eligible_command(command_id: &str) -> bool {
     !spec.effects.intersects(forbidden)
 }
 
-fn fill_default_sheet_id_for_exec(cmd: &mut EngineCommand, active_id: Option<&SheetId>) {
+pub fn fill_default_sheet_id_for_exec(cmd: &mut EngineCommand, active_id: Option<&SheetId>) {
     let Some(active_id) = active_id.map(|id| id.as_str().to_owned()) else {
         return;
     };
@@ -1165,7 +1234,7 @@ fn fill_default_sheet_id_for_exec(cmd: &mut EngineCommand, active_id: Option<&Sh
     }
 }
 
-fn fill_default_sheet_id_for_wire(command_id: &str, params: &mut serde_json::Value, active_id: Option<&SheetId>) {
+pub fn fill_default_sheet_id_for_wire(command_id: &str, params: &mut serde_json::Value, active_id: Option<&SheetId>) {
     let missing_or_empty = params.get("sheet_id").is_none_or(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()));
     if matches!(
         command_id,

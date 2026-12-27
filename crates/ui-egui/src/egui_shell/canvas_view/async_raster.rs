@@ -11,7 +11,7 @@ use curvebook_doc::{ProjectDocument, SheetId};
 use curvebook_math::SafeClamp;
 use curvebook_palette::CanvasPreviewFilter;
 use curvebook_platform::sync::RwLock;
-use curvebook_render::{RasterImage, RenderTargetSpec, apply_canvas_preview_filter, render_scene, render_scene_viewport};
+use curvebook_render::{RasterWords, RenderTargetSpec, SceneRenderer, recommended_render_threads, render_viewport_words};
 use egui::{Color32, Id, Pos2, Rect, pos2};
 
 use crate::UiApp;
@@ -22,6 +22,7 @@ use super::spatial_hover::{ColorbarRegion, PlottedPointSpatialIndex, detect_colo
 pub(super) mod drag_preview;
 mod gallery_thumb;
 mod pan_reuse;
+mod partial_patch;
 
 use drag_preview::DragPreviewMode;
 use gallery_thumb::{GalleryThumbLruCache, gallery_thumb_lru_id};
@@ -36,6 +37,9 @@ pub(super) const SYNC_FAST_PATH_MAX_PRIMITIVES: usize = 256;
 /// Maximum viewport pixel count eligible for the synchronous fast-path (`1024 x 1024`).
 pub(super) const SYNC_FAST_PATH_MAX_PIXELS: u64 = 1_048_576;
 
+/// Maximum number of full-viewport RGBA framebuffers retained by the background raster worker.
+pub(super) const MAX_KEPT_SLOTS: usize = 8;
+
 /// Quantization step for scale coefficients in [`RasterRequestKey`] (`1 / 16384`).
 const VIEW_SCALE_QUANT: f64 = 16_384.0;
 
@@ -49,11 +53,12 @@ pub(super) struct CachedCompiledScene {
 }
 
 /// Diagnostic snapshot of the single long-lived async canvas raster worker (`R15-GUI-04`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct CanvasAsyncWorkerStats {
     pub worker_spawn_count: u64,
     pub submitted_count: u64,
     pub rendered_count: u64,
+    pub last_render_ms: f64,
 }
 
 /// Inspect runtime statistics for the per-context async canvas raster worker, if initialized.
@@ -66,6 +71,7 @@ pub fn canvas_async_worker_stats(ctx: &egui::Context) -> Option<CanvasAsyncWorke
         worker_spawn_count: guard.worker_spawn_count,
         submitted_count: guard.submitted_count,
         rendered_count: guard.rendered_count,
+        last_render_ms: guard.last_render_ms,
     })
 }
 
@@ -102,23 +108,28 @@ pub(super) struct RasterJobRequest {
     pub(super) job_guard: PendingJobGuard,
 }
 
+pub(super) type CompletedRasterEntry = ((String, SheetId), RasterRequestKey, Option<egui::ColorImage>, f64);
+
 #[derive(Default)]
 pub(super) struct RasterWorkerResults {
-    pub(super) completed: Vec<((String, SheetId), RasterRequestKey, Option<egui::ColorImage>)>,
+    pub(super) completed: Vec<CompletedRasterEntry>,
     pub(super) last_submitted: Vec<((String, SheetId), RasterRequestKey)>,
+    pub(super) retained_sheets: HashSet<SheetId>,
+    pub(super) prune_generation: u64,
     pub(super) submitted_count: u64,
     pub(super) rendered_count: u64,
     pub(super) worker_spawn_count: u64,
+    pub(super) last_render_ms: f64,
 }
 
 impl RasterWorkerResults {
-    fn store_completed(&mut self, slot_key: (String, SheetId), req_key: RasterRequestKey, rendered: Option<egui::ColorImage>) {
-        if let Some(pos) = self.completed.iter().position(|(sk, _, _)| *sk == slot_key) {
+    fn store_completed(&mut self, slot_key: (String, SheetId), req_key: RasterRequestKey, rendered: Option<egui::ColorImage>, render_ms: f64) {
+        if let Some(pos) = self.completed.iter().position(|(sk, _, _, _)| *sk == slot_key) {
             self.completed.remove(pos);
         }
-        self.completed.push((slot_key, req_key, rendered));
+        self.completed.push((slot_key, req_key, rendered, render_ms));
         if self.completed.len() > MAX_WORKER_RESULTS {
-            let (slot, request, _) = self.completed.remove(0);
+            let (slot, request, _, _) = self.completed.remove(0);
             self.last_submitted.retain(|(sk, rk)| *sk != slot || *rk != request);
         }
     }
@@ -156,7 +167,7 @@ pub(super) struct AsyncRasterWorkerHandle {
 }
 
 pub(super) enum AsyncRasterPoll {
-    Ready(Option<egui::ColorImage>),
+    Ready(Option<egui::ColorImage>, f64),
     InFlight,
     Unavailable,
 }
@@ -178,10 +189,14 @@ impl AsyncRasterWorkerHandle {
     }
 
     pub(super) fn prune_deleted_sheets(&self, doc: &ProjectDocument) {
-        let exists = |id: &SheetId| doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some();
+        let live: HashSet<SheetId> = doc.graph_sheets.iter().map(|g| g.id.clone()).chain(doc.layout_sheets.iter().map(|l| l.id.clone())).collect();
         if let Ok(mut guard) = self.owner.results.write_or_recover() {
-            guard.completed.retain(|((_, sid), _, _)| exists(sid));
-            guard.last_submitted.retain(|((_, sid), _)| exists(sid));
+            guard.completed.retain(|((_, sid), _, _, _)| live.contains(sid));
+            guard.last_submitted.retain(|((_, sid), _)| live.contains(sid));
+            if guard.retained_sheets != live {
+                guard.retained_sheets = live;
+                guard.prune_generation = guard.prune_generation.wrapping_add(1);
+            }
         }
     }
 
@@ -215,10 +230,10 @@ impl AsyncRasterWorkerHandle {
         let Ok(mut guard) = self.owner.results.write_or_recover() else {
             return AsyncRasterPoll::Unavailable;
         };
-        if let Some(pos) = guard.completed.iter().position(|(sk, rk, _)| *sk == slot_key && *rk == req_key) {
-            let (_, _, img) = guard.completed.remove(pos);
+        if let Some(pos) = guard.completed.iter().position(|(sk, rk, _, _)| *sk == slot_key && *rk == req_key) {
+            let (_, _, img, render_ms) = guard.completed.remove(pos);
             guard.last_submitted.retain(|(sk, rk)| !(*sk == slot_key && *rk == req_key));
-            return AsyncRasterPoll::Ready(img);
+            return AsyncRasterPoll::Ready(img, render_ms);
         }
         let already_submitted = guard.last_submitted.iter().any(|(sk, rk)| *sk == slot_key && *rk == req_key);
         if already_submitted {
@@ -264,6 +279,31 @@ pub(super) fn coalesce_pending_raster_jobs(rx: &mpsc::Receiver<RasterJobRequest>
     }
 }
 
+pub(super) fn touch_kept_slot<'a>(
+    kept_by_slot: &'a mut Vec<((String, SheetId), Option<KeptViewportFrame>)>,
+    slot_key: &(String, SheetId),
+    cap: usize,
+) -> Option<&'a mut Option<KeptViewportFrame>> {
+    if cap == 0 {
+        kept_by_slot.clear();
+        return None;
+    }
+    if let Some(pos) = kept_by_slot.iter().position(|(sk, _)| sk == slot_key) {
+        let entry = kept_by_slot.remove(pos);
+        kept_by_slot.push(entry);
+    } else {
+        while kept_by_slot.len() >= cap {
+            kept_by_slot.remove(0);
+        }
+        kept_by_slot.push((slot_key.clone(), None));
+    }
+    kept_by_slot.last_mut().map(|(_, slot)| slot)
+}
+
+pub(super) fn prune_kept_slots(kept_by_slot: &mut Vec<((String, SheetId), Option<KeptViewportFrame>)>, retained: &HashSet<SheetId>) {
+    kept_by_slot.retain(|((_, sid), _)| retained.contains(sid));
+}
+
 pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results: &RwLock<RasterWorkerResults>) {
     struct WakeGuard {
         ctx: Option<egui::Context>,
@@ -279,6 +319,9 @@ pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results:
 
     let mut pending: Vec<RasterJobRequest> = Vec::new();
     let mut kept_by_slot: Vec<((String, SheetId), Option<KeptViewportFrame>)> = Vec::new();
+    let mut local_prune_gen: u64 = 0;
+    let render_threads = std::thread::available_parallelism().map_or(0, |n| recommended_render_threads(n.get()));
+    let mut renderer = SceneRenderer::with_threads(render_threads);
 
     loop {
         if pending.is_empty() {
@@ -290,14 +333,16 @@ pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results:
         coalesce_pending_raster_jobs(rx, &mut pending);
         let job = pending.remove(0);
         let mut wake_guard = WakeGuard { ctx: Some(job.ctx_wake.clone()), _job_guard: job.job_guard };
+        if let Ok(guard) = results.read_or_recover()
+            && guard.prune_generation != local_prune_gen
+        {
+            prune_kept_slots(&mut kept_by_slot, &guard.retained_sheets);
+            local_prune_gen = guard.prune_generation;
+        }
 
+        let started_at = std::time::Instant::now();
         let rendered = if let Some(view_affine) = job.view_affine {
-            let kept_slot = if let Some(pos) = kept_by_slot.iter().position(|(sk, _)| *sk == job.slot_key) {
-                kept_by_slot.get_mut(pos)
-            } else {
-                kept_by_slot.push((job.slot_key.clone(), None));
-                kept_by_slot.last_mut()
-            };
+            let kept_slot = touch_kept_slot(&mut kept_by_slot, &job.slot_key, MAX_KEPT_SLOTS);
             let req = ViewportPanRenderReq {
                 sheet_id: &job.req_key.sheet_id,
                 mutation_seq: job.req_key.mutation_seq,
@@ -309,31 +354,34 @@ pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results:
                 may_copy: job.may_copy,
             };
             match kept_slot {
-                Some((_, slot)) => render_viewport_with_pan_reuse(slot, &req).map(|(img, _)| raster_to_color_image(&job.scene, &img)),
-                None => render_scene_viewport(&job.scene, job.req_key.width_px, job.req_key.height_px, view_affine, job.filter)
+                Some(slot) => render_viewport_with_pan_reuse(&mut renderer, slot, &req).map(|(img, _)| raster_words_arc_to_color_image(img)),
+                None => renderer
+                    .render_viewport_words(&job.scene, job.req_key.width_px, job.req_key.height_px, view_affine, job.filter)
                     .ok()
-                    .map(|img| raster_to_color_image(&job.scene, &img)),
+                    .map(raster_words_to_color_image),
             }
         } else {
-            render_scene(&job.scene, RenderTargetSpec { width_px: job.req_key.width_px, height_px: job.req_key.height_px, dpi: job.req_key.dpi })
+            renderer
+                .render_scene_words(
+                    &job.scene,
+                    RenderTargetSpec { width_px: job.req_key.width_px, height_px: job.req_key.height_px, dpi: job.req_key.dpi },
+                    job.filter,
+                )
                 .ok()
-                .map(|mut img| {
-                    if job.filter != CanvasPreviewFilter::Normal {
-                        apply_canvas_preview_filter(&mut img, job.filter);
-                    }
-                    raster_to_color_image(&job.scene, &img)
-                })
+                .map(raster_words_to_color_image)
         };
 
+        let elapsed_ms = started_at.elapsed().as_secs_f64() * 1_000.0;
         coalesce_pending_raster_jobs(rx, &mut pending);
         let superseded = pending.iter().any(|p| p.slot_key == job.slot_key);
         if superseded {
             let _ = wake_guard.ctx.take();
         }
         if let Ok(mut guard) = results.write_or_recover() {
+            guard.last_render_ms = elapsed_ms;
             guard.rendered_count = guard.rendered_count.saturating_add(1);
             if !superseded {
-                guard.store_completed(job.slot_key, job.req_key, rendered);
+                guard.store_completed(job.slot_key, job.req_key, rendered, elapsed_ms);
             }
         }
         if !superseded && let Some(ctx) = wake_guard.ctx.take() {
@@ -506,6 +554,8 @@ impl Write for FnvWriter {
 #[derive(Clone, Default)]
 struct SheetContentRevCache {
     mutation_seq: u64,
+    /// Project file the cached scenes were compiled for (`{{file:name}}` hooks read it).
+    file_path: Option<std::path::PathBuf>,
     global_hash: u64,
     revs: HashMap<SheetId, u64>,
 }
@@ -546,6 +596,7 @@ fn hash_single_sheet_payload(doc: &ProjectDocument, sheet_id: &SheetId) -> u64 {
         let _ = serde_json::to_writer(&mut w, &rs.tabs);
         let _ = serde_json::to_writer(&mut w, &rs.fitted_curves);
         let _ = serde_json::to_writer(&mut w, &rs.pairwise_comparisons);
+        let _ = serde_json::to_writer(&mut w, &rs.comparison_cells);
         let _ = serde_json::to_writer(&mut w, &rs.analyzable_data);
     } else if let Some(gs) = doc.graph_sheet(sheet_id) {
         w.write_tag(4);
@@ -579,8 +630,10 @@ fn compute_sheet_content_rev_recursive(
     w.write_u64(hash_single_sheet_payload(doc, sheet_id));
 
     let mut deps = doc.upstream_dependencies(sheet_id);
-    // Include peer graphs in any shared axis link group so linked-axis rescales invalidate this graph.
-    if doc.graph_sheet(sheet_id).is_some() {
+    // Include peer graphs in any shared axis link group so linked-axis rescales invalidate this graph,
+    // and include ResultSheets sourced from this graph's data table(s) so editing or deleting a
+    // survival/volcano/diagnostic analysis invalidates the cached figure (`CB-1840`).
+    if let Some(gs) = doc.graph_sheet(sheet_id) {
         for group in &doc.axis_link_groups {
             if group.members.iter().any(|gid| gid == sheet_id) {
                 for peer in &group.members {
@@ -590,10 +643,28 @@ fn compute_sheet_content_rev_recursive(
                 }
             }
         }
+        let mut source_data_ids: HashSet<&SheetId> = HashSet::new();
+        if doc.data_sheet(&gs.spec.primary_source_sheet_id).is_some() {
+            source_data_ids.insert(&gs.spec.primary_source_sheet_id);
+        }
+        for dep in &deps {
+            if doc.data_sheet(dep).is_some() {
+                source_data_ids.insert(dep);
+            }
+        }
+        let matching_results: Vec<SheetId> = doc
+            .result_sheets
+            .iter()
+            .filter(|rs| rs.analysis.source_sheet_id.as_ref().is_some_and(|sid| source_data_ids.contains(sid)))
+            .map(|rs| rs.id.clone())
+            .collect();
+        deps.extend(matching_results);
     }
     deps.sort();
     deps.dedup();
+    w.write_u64(deps.len() as u64);
     for dep in deps {
+        let _ = w.write_all(dep.as_str().as_bytes());
         let dep_rev = compute_sheet_content_rev_recursive(doc, &dep, cache, visiting);
         w.write_u64(dep_rev);
     }
@@ -606,12 +677,19 @@ fn compute_sheet_content_rev_recursive(
 pub(super) fn resolve_sheet_content_rev(ctx: &egui::Context, app: &UiApp, sheet_id: &SheetId) -> u64 {
     let seq = app.mutation_seq();
     let doc = app.document();
+    let file_path = app.session().file_path();
     let cache_id = sheet_content_rev_cache_id();
     ctx.data_mut(|d| {
         let cache = d.get_temp_mut_or_default::<SheetContentRevCache>(cache_id);
-        if cache.mutation_seq != seq || cache.revs.is_empty() {
+        if cache.mutation_seq != seq || cache.revs.is_empty() || cache.file_path.as_deref() != file_path {
             cache.mutation_seq = seq;
-            cache.global_hash = hash_global_scene_context(doc);
+            cache.file_path = file_path.map(std::path::Path::to_path_buf);
+            let mut w = FnvWriter::new();
+            w.write_u64(hash_global_scene_context(doc));
+            if let Some(path) = file_path {
+                let _ = w.write_all(path.to_string_lossy().as_bytes());
+            }
+            cache.global_hash = w.0;
             cache.revs.clear();
         }
         if let Some(&rev) = cache.revs.get(sheet_id) {
@@ -803,12 +881,36 @@ pub(in crate::egui_shell) fn resolve_cached_scene(ctx: &egui::Context, app: &UiA
     resolve_cached_scene_entry_inner(ctx, app, sheet_id, slot_tag == "gallery_thumb").map(|entry| entry.scene)
 }
 
-fn raster_to_color_image(scene: &ChartScene, raster: &RasterImage) -> egui::ColorImage {
-    let size = [raster.width_px as usize, raster.height_px as usize];
-    if scene.background.is_none_or(|bg| bg.a == u8::MAX) {
-        egui::ColorImage::from_rgba_premultiplied(size, &raster.rgba)
+/// Convert 4-byte-aligned premultiplied [`RasterWords`] into an [`egui::ColorImage`] without
+/// reallocating or copying pixels when the buffer matches `width_px * height_px` (`CB-1578`).
+pub(super) fn raster_words_to_color_image(words: RasterWords) -> egui::ColorImage {
+    let size = [words.width_px as usize, words.height_px as usize];
+    let Some(expected) = size[0].checked_mul(size[1]) else {
+        return egui::ColorImage::filled([0, 0], Color32::TRANSPARENT);
+    };
+    if words.pixels.len() == expected {
+        let pixels: Vec<Color32> = bytemuck::allocation::try_cast_vec(words.pixels).unwrap_or_else(|(_, v)| bytemuck::cast_slice(&v).to_vec());
+        egui::ColorImage::new(size, pixels)
     } else {
-        egui::ColorImage::from_rgba_unmultiplied(size, &raster.rgba)
+        egui::ColorImage::filled(size, Color32::TRANSPARENT)
+    }
+}
+
+fn raster_words_arc_to_color_image(words: Arc<RasterWords>) -> egui::ColorImage {
+    match Arc::try_unwrap(words) {
+        Ok(owned) => raster_words_to_color_image(owned),
+        Err(shared) => {
+            let size = [shared.width_px as usize, shared.height_px as usize];
+            let Some(expected) = size[0].checked_mul(size[1]) else {
+                return egui::ColorImage::filled([0, 0], Color32::TRANSPARENT);
+            };
+            if shared.pixels.len() == expected {
+                let pixels: Vec<Color32> = bytemuck::cast_slice(&shared.pixels).to_vec();
+                egui::ColorImage::new(size, pixels)
+            } else {
+                egui::ColorImage::filled(size, Color32::TRANSPARENT)
+            }
+        }
     }
 }
 
@@ -827,6 +929,7 @@ fn commit_rendered_slot(
     geom: &ViewportGeometry,
     req_key: &RasterRequestKey,
     rendered: Option<egui::ColorImage>,
+    full_render_ms: Option<f64>,
     state: &mut CanvasViewEguiState,
 ) {
     state.slot.rendering_in_flight = false;
@@ -843,11 +946,13 @@ fn commit_rendered_slot(
         state.slot.cached_texture = Some(tex_id);
         state.slot.last_rendered_doc_rect = Some(geom.doc_rect);
         state.slot.last_raster_failed = false;
+        partial_patch::record_committed_scene(ui.ctx(), spec.slot_tag, spec.sheet_id, req_key.mutation_seq, spec.scene, full_render_ms);
         spec.painter.image(tex_id, geom.visible_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
     } else {
         state.slot.cached_texture = None;
         state.slot.last_rendered_doc_rect = None;
         state.slot.last_raster_failed = true;
+        partial_patch::clear_committed_scene(ui.ctx(), spec.slot_tag);
         paint_chart_scene_vector_preview(spec.painter, spec.scene, spec.paper_rect);
     }
 }
@@ -897,6 +1002,10 @@ pub(super) fn composite_async_scene_texture(ui: &egui::Ui, app: &UiApp, spec: Co
         return;
     }
 
+    if partial_patch::try_apply_dirty_rect_patch(ui, app, &spec, &geom, &req_key, state) {
+        return;
+    }
+
     let active_overlay_gesture = state.image_gesture.is_some() || state.layout_drag.is_some() || state.editing_textbox.is_some();
     let same_viewport_content_edit = state.slot.cached_texture.is_some()
         && state.slot.last_sheet_id.as_ref() == Some(spec.sheet_id)
@@ -913,10 +1022,12 @@ pub(super) fn composite_async_scene_texture(ui: &egui::Ui, app: &UiApp, spec: Co
             ui.ctx().request_repaint();
             return;
         }
-        let rendered = render_scene_viewport(spec.scene, geom.width_px, geom.height_px, geom.view_affine, app.preview_filter)
+        let started = std::time::Instant::now();
+        let rendered = render_viewport_words(spec.scene, geom.width_px, geom.height_px, geom.view_affine, app.preview_filter)
             .ok()
-            .map(|img| raster_to_color_image(spec.scene, &img));
-        commit_rendered_slot(ui, &spec, &geom, &req_key, rendered, state);
+            .map(raster_words_to_color_image);
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
+        commit_rendered_slot(ui, &spec, &geom, &req_key, rendered, Some(elapsed_ms), state);
         return;
     }
 
@@ -932,8 +1043,8 @@ pub(super) fn composite_async_scene_texture(ui: &egui::Ui, app: &UiApp, spec: Co
             ctx_wake: ui.ctx(),
         };
         match worker.poll_or_submit(submit_spec) {
-            AsyncRasterPoll::Ready(maybe_img) => {
-                commit_rendered_slot(ui, &spec, &geom, &req_key, maybe_img, state);
+            AsyncRasterPoll::Ready(maybe_img, elapsed_ms) => {
+                commit_rendered_slot(ui, &spec, &geom, &req_key, maybe_img, Some(elapsed_ms), state);
                 return;
             }
             AsyncRasterPoll::InFlight => {
@@ -942,7 +1053,7 @@ pub(super) fn composite_async_scene_texture(ui: &egui::Ui, app: &UiApp, spec: Co
                 state.slot.rendering_in_flight = true;
             }
             AsyncRasterPoll::Unavailable => {
-                commit_rendered_slot(ui, &spec, &geom, &req_key, None, state);
+                commit_rendered_slot(ui, &spec, &geom, &req_key, None, None, state);
                 return;
             }
         }

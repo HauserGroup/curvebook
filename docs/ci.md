@@ -9,26 +9,22 @@ requests); cancelled or skipped dependencies fail that gate.
 
 On `pull_request` and `push` to `main` events, a fast `classify` job inspects
 the diff and takes a `docs-policy` fast path (`cargo fmt --all -- --check` and
-`cargo xtask ci policy`, skipping the native build, independent Rust stages, and
-release performance gates) only when every changed file matches a strict
-documentation allowlist (`docs/**` excluding `docs/control-protocol.md` and
-`docs/schemas/**`, `plan/**`, `.claude/skills/**`, `.agents/skills/**`,
-`.agents/skills.json`, `site/search-worker/**`, and root prose docs `README.md`,
-`CONTRIBUTING.md`, `AGENTS.md`, `CLAUDE.md`, `ROADMAP.md`, `SECURITY.md`). Any
-other path, as well as `workflow_dispatch` runs (or pushes without a reachable
-base commit), executes the full build, all 6 stages (`lint`, `doctests`,
-`features`, and `policy` in parallel with `build`; `tests` and `performance`
-consuming `build` artifacts), and emits concise stage and
-release-benchmark summaries to `$GITHUB_STEP_SUMMARY`. `release-performance`
-runs on every non-docs `push` to `main` and `workflow_dispatch`, and on pull
-requests already carrying the `perf` label or touching performance/manifest/CI files (`Cargo.toml`,
-`Cargo.lock`, `rust-toolchain.toml`, `.config/nextest.toml`, `.github/workflows/ci.yml`,
-`.github/actions/ci-setup/`, `.github/actions/run-release-perf/`, or `*perf*` paths), using the
-shared `[profile.release-perf]` profile in `.config/nextest.toml`. Adding the `perf` label to an
-open pull request triggers `.github/workflows/release-perf.yml` directly instead of subscribing
-`ci.yml` to `labeled`/`unlabeled`, so unrelated label toggles (`bug`, `renders`, `docs`) never
-cancel a running CI pipeline; debug `CI / performance` still runs on every non-docs pull request
-using the archived test binaries.
+`cargo xtask ci policy`, skipping the native build and Rust stages) only when
+every changed file matches a strict documentation allowlist (`docs/**` excluding
+`docs/control-protocol.md` and `docs/schemas/**`, `.claude/skills/**`,
+`.agents/skills.json`, `site/search-worker/**`, `scripts/**`, `.githooks/**`,
+and root prose docs `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, `CLAUDE.md`,
+`SECURITY.md`). Any other path, as well as `workflow_dispatch` runs (or pushes
+without a reachable base commit), runs `build`, `lint`, and `policy` in parallel,
+then `tests` (4 shards) and debug `performance` consuming the `build` archive,
+and emits a stage summary to `$GITHUB_STEP_SUMMARY`. On `push` to `main` and
+`workflow_dispatch` (skipped on pull requests to keep PR latency low), `build`
+also runs workspace `doctests` and `cargo doc`, and the standalone `features`
+job runs the `--no-default-features` matrix. Release-mode performance budgets
+(`--profile release-perf`) run on every `v*` tag and weekly dry run in
+`.github/workflows/release.yml`, and on pull requests when the `perf` label is
+added via `.github/workflows/release-perf.yml`; debug `CI / performance` still
+runs on every non-docs pull request using the archived test binaries.
 
 | Stage | Checks |
 |---|---|
@@ -58,11 +54,9 @@ cold-compiling dependencies per job name. Archive-consuming `checks` jobs
 they do not concurrently download the multi-GB `ci-build` cache or install `clang`/`lld` after `build`
 finishes, and every `ci-setup` / `actions/cache/*` step sets a per-step
 `timeout-minutes` ceiling (`10` / `5`) so transient cache-service TCP stalls
-fail fast instead of hitting the 40-minute job limit. Shared composite actions under `.github/actions/` (`rust-toolchain` reading `rust-toolchain.toml`, `apt-install`, `setup-wix`, and `run-release-perf`) eliminate duplicated setup and toolchain pins across workflows, and `cargo xtask workflows` rejects hardcoded Rust toolchain versions. Heavy packaging workflows (`flatpak.yml`, `windows-store.yml`, `freebsd`, `windows-arm64`) exclude `Cargo.lock`-only and Dependabot PRs from 40+ minute packaging builds while keeping fast metadata/license checks and manual `workflow_dispatch` runs intact. The setup action also installs `clang` and `lld` on Linux for faster
+fail fast instead of hitting the 40-minute job limit. Shared composite actions under `.github/actions/` (`rust-toolchain` reading `rust-toolchain.toml`, `apt-install`, `setup-wix`, and `run-release-perf`) eliminate duplicated setup and toolchain pins across workflows, and `cargo xtask workflows` rejects hardcoded Rust toolchain versions. Heavy packaging workflows (`flatpak.yml` and `windows-store.yml` on manual `workflow_dispatch`, and `freebsd`/`windows-arm64` inside `release.yml` on `v*` tags and weekly dry runs) stay off the pull-request hot path while fast metadata/script checks run in `packaging-lint.yml`. The setup action also installs `clang` and `lld` on Linux for faster
 linking. Later test failures therefore do not discard the completed build cache.
-Only the build job writes that shared debug cache (`ci-build`, on `main` pushes), and the
-parallel `release-performance` job reads and (on `main`) writes a separate
-`ci-release` cache so release benchmarks compile independently of `build`.
+Only the build job writes that shared debug cache (`ci-build`, on `main` pushes).
 Native correctness and performance jobs download the exact archive produced for
 their revision, rather than compiling their test binaries again, and `checks`
 jobs reuse prebuilt `xtask` / `xtask-docs-site` binaries from `build` (with
@@ -127,23 +121,23 @@ verification. Visual pull requests link the render run for review.
 
 [`.github/workflows/export-parity.yml`](../.github/workflows/export-parity.yml) (`R32.3`)
 verifies that release builds on `ubuntu-latest`, `macos-latest`, and `windows-latest`
-satisfy the `R32.1` + `R32.2` cross-platform figure export guarantee without requiring a
-pull-request label. It runs automatically on `pull_request` and `push` to `main` whenever
-export-relevant paths change (`crates/text/**`, `crates/chart/**`, `crates/render/**`,
-`crates/svg/**`, `crates/pdf/**`, `crates/engine/src/services/**`,
-`crates/engine/examples/export_parity*`, `crates/format/src/ooxml/**`, `packaging/**`, or
-the workflow itself), as well as on manual `workflow_dispatch`. It pins
-`permissions: contents: read`, cancels superseded PR runs via a per-ref concurrency group,
-and runs in two stages:
+satisfy the `R32.1` + `R32.2` cross-platform figure export guarantee and runs the
+Ubuntu `bundled-export-fonts` test suite without adding per-PR runner load. It runs
+on every `v*` release tag, weekly (`schedule`, Mondays 04:37 UTC alongside the
+weekly release dry run), and on manual `workflow_dispatch`. It pins
+`permissions: contents: read` and runs in three jobs:
 
-1. **`generate` (`ubuntu-latest`, `macos-latest`, `windows-latest`):** stages pinned
+1. **`bundled-export-fonts` (`ubuntu-latest`):** stages pinned Liberation Sans 2.1.5,
+   builds a nextest archive for `curvebook-{text,render,svg,pdf,cli}` with
+   `CURVEBOOK_FONTS_REQUIRED=1`, and runs the tests with `CURVEBOOK_FONTS_DIR` unset.
+2. **`generate` (`ubuntu-latest`, `macos-latest`, `windows-latest`):** stages pinned
    Liberation Sans 2.1.5 using the shared release scripts
    (`packaging/fonts/stage-export-fonts.sh` on Unix,
    `packaging/fonts/stage-export-fonts.ps1` on Windows), builds and runs
    `cargo run --locked --release -p curvebook-engine --example export_parity -- generate --out-dir target/export-parity`
    with `CURVEBOOK_FONTS_DIR` and `CURVEBOOK_FONTS_REQUIRED=1`, and uploads
    `export-parity-<os>` (14-day retention).
-2. **`compare` (`ubuntu-latest`, `needs: [generate]`):** restores the three OS artifacts,
+3. **`compare` (`ubuntu-latest`, `needs: [generate]`):** restores the three OS artifacts,
    installs `poppler-utils` (`pdftotext`, `pdftoppm`) via `.github/actions/ci-setup`
    (`install-pdf-qa: 'true'`), and runs `export_parity compare --require-pdf-tools` for
    both `macos-latest` and `windows-latest` against the `ubuntu-latest` baseline. Both
@@ -246,7 +240,7 @@ For interactive MCP/control/UI workflow checks, run integration targets `human_w
 
 When multiple agents work concurrently on the repository:
 
-1. **Bound `CARGO_TARGET_DIR` to fixed slots and clean up after landing:** Never share a `CARGO_TARGET_DIR` between concurrent agents (Cargo locks and `xtask`'s baked-in `CARGO_MANIFEST_DIR` would collide), and keep each worker's verification worktree and slot stable across retries during a task or wave to retain build caches unless a clean build is specifically needed. Do not invent unbounded per-task `/tmp/cb-<slug>` directories: assign each active concurrent worker a slot from a small fixed pool (`CARGO_TARGET_DIR=/tmp/cb-slot-1` .. `/tmp/cb-slot-3`), rebuild `xtask` when switching a slot to a different worktree (see [docs/pitfalls-engineering.md](pitfalls-engineering.md)), pass `CARGO_INCREMENTAL=0` on one-shot verifier/audit/gate runs so throwaway builds do not accumulate multi-GB incremental caches, and delete or prune unused `/tmp/cb-*` target directories once a wave lands so `/tmp` does not exhaust disk space.
+1. **Bound `CARGO_TARGET_DIR` to fixed slots and clean up after landing:** Never share a `CARGO_TARGET_DIR` between concurrent agents (Cargo locks and `xtask`'s baked-in `CARGO_MANIFEST_DIR` would collide), and keep each worker's verification worktree and slot stable across retries during a task or wave to retain build caches unless a clean build is specifically needed. Do not invent unbounded per-task `/tmp/cb-<slug>` directories: assign each active concurrent worker a slot from the per-user private slot pool managed by `xtask/src/slot_lock.rs` (`$XDG_CACHE_HOME/curvebook-slots/cb-slot-1`..`cb-slot-3` when set and valid, otherwise `/tmp/cb-slots-<uid>/cb-slot-1`..`cb-slot-3`), rebuild `xtask` when switching a slot to a different worktree (see [docs/pitfalls-engineering.md](pitfalls-engineering.md)), pass `CARGO_INCREMENTAL=0` on one-shot verifier/audit/gate runs so throwaway builds do not accumulate multi-GB incremental caches, and delete or prune unused slot target directories once a wave lands so disk space is not exhausted.
 2. **Strictly non-overlapping crate/file ownership:** Assign disjoint crates or files before starting. Two agents must never edit the same file simultaneously.
 3. **No shared-tree git mutations:** Never run `git add`, `git commit`, `git reset`, `git checkout`, or `git config` inside a shared working copy unless you are working in your own isolated git worktree/share.
 4. **Never use `/private/tmp` (or `/tmp` worktrees/file-tool paths):** On macOS `/tmp` resolves to `/private/tmp` outside the workspace, causing permission prompts and sandbox-locked leftovers. Keep `git worktree` checkouts and scratch files inside the workspace (e.g. `.cb-worktrees/<agent-name>`), never pass `/tmp` or `/private/tmp` to `read_file`/`edit_file`/`write_file`, and limit `/tmp` to `run_command` env vars (`CARGO_TARGET_DIR`, `CARGO_HOME`, `RUSTUP_HOME`).

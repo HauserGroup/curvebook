@@ -79,7 +79,7 @@
     </dict>
     <dict>
       <key>CFBundleTypeName</key>
-      <string>Delimited Tabular Data</string>
+      <string>Tabular &amp; Spreadsheet Data</string>
       <key>CFBundleTypeRole</key>
       <string>Viewer</string>
       <key>LSHandlerRank</key>
@@ -88,6 +88,7 @@
       <array>
         <string>public.comma-separated-values-text</string>
         <string>public.tab-separated-values-text</string>
+        <string>org.openxmlformats.spreadsheetml.sheet</string>
       </array>
     </dict>
   </array>

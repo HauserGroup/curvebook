@@ -223,6 +223,7 @@ impl UiApp {
         self.egui_views.canvas_view.slot.cached_texture = None;
         self.egui_views.center_stage.secondary_canvas_view.synchronous_raster = true;
         self.egui_views.center_stage.secondary_canvas_view.slot.cached_texture = None;
+        cache.ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("cb.welcome_sync_probe"), true));
         if is_warm {
             self.egui_views.canvas_view.last_effective_scale = cache.last_effective_scale;
             self.egui_views.canvas_view.last_fit_scale = cache.last_fit_scale;

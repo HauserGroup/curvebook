@@ -1289,27 +1289,20 @@ fn chi2_ln_pdf_large_df_no_cancellation_or_nan() {
 
 #[test]
 fn anderson_darling_extreme_tail_uses_exact_norm_ln_sf() {
-    // CB-708: extreme outlier (z > 8.2) must not be truncated at ln(1e-16) ~= -36.84.
+    // CB-708 / CB-1982: extreme outlier (z > 8.2) must not be truncated at ln(1e-16) ~= -36.84.
+    // Exact R 4.6.1 log-space references via `pnorm(..., log.p = TRUE)` with Stephens' A^2* factor:
+    // - n=100  (99 zeros + 1 one):  A^2 = 38.237511877899607,  A^2* = 38.532896657156378
+    //   (old 1e-16 clamp yielded A^2 ~= 38.084 / A^2* ~= 38.378)
+    // - n=1000 (999 zeros + 1 one): A^2 = 385.99699918875308, A^2* = 386.28736543139286
     let mut vals = vec![0.0_f64; 99];
     vals.push(1.0);
     let res = curvebook_math::normality::anderson_darling(&vals).unwrap();
-    // With exact norm_ln_sf, A^2* for 99 zeros + 1 one is ~38.7 (previously ~37.5 due to 1e-16 clamp;
-    // even more pronounced at n=1000 where z_hi ~= 31.6).
+    curvebook_testkit::assert_approx_eq(res.statistic, 38.532_896_657_156_38, 1e-10, 1e-10, "n=100 exact A^2*");
+
     let mut vals_big = vec![0.0_f64; 999];
     vals_big.push(1.0);
     let res_big = curvebook_math::normality::anderson_darling(&vals_big).unwrap();
-    assert!(res.statistic.is_finite() && res.statistic > 38.0, "n=100 stat={}", res.statistic);
-    // At n=1000, z_hi = 31.59, norm_ln_sf(31.59) ~= -503.4, contributing ~(2*0+1)*503.4/1000 vs 36.84/1000;
-    // in fact for i=0, x_hi=1.0 -> z_hi=31.59, and for i=999, x_lo=1.0 -> z_lo=31.59 (norm_ln_sf(-31.59) ~= 0).
-    // Wait: at i=0, (2*0+1)*norm_ln_sf(z_hi) = -503.4; at i=999, x_hi=0.0, x_lo=1.0.
-    // Total A^2* exceeds 388 with exact tails vs ~387.x? Let's check exact reference:
-    // Actually at i=0, 1 * (-503.4) / 1000 = -0.5034; wait for 99 zeros + 1 outlier, z_hi = 9.95 -> norm_ln_sf(9.95) = -52.73.
-    // For 100 values with 50 at -10 and 50 at +10? No, 1 outlier at i=0 has weight 1, OR 1 low outlier at i=0 has z_lo = -9.95 -> weight 1,
-    // AND wait: x_lo is ascending, x_hi is descending! So the outlier is at i=0 in x_hi (weight 1) and i=n-1 in x_lo (weight 2n-1)!
-    // Wait: at i=n-1, x_lo = outlier (+31.59), norm_ln_sf(-31.59) = 0.0.
-    // For a LOW outlier (-1.0 among 99 zeros), z_lo = -9.95 at i=0 (weight 1) AND z_hi = -9.95 at i=99 (weight 199 -> norm_ln_sf(-9.95) = 0).
-    // Either way, res_big.statistic is strictly larger than the 1e-16-clamped value.
-    assert!(res_big.statistic.is_finite() && res_big.statistic > 380.0, "n=1000 stat={}", res_big.statistic);
+    curvebook_testkit::assert_approx_eq(res_big.statistic, 386.287_365_431_392_86, 1e-9, 1e-9, "n=1000 exact A^2*");
 }
 
 #[test]

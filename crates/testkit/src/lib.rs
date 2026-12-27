@@ -19,6 +19,7 @@
 //! assert_eq!(sha256_hex(b"abc").len(), 64);
 //! ```
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 #![allow(clippy::indexing_slicing)] // Dev-only test helper crate (FA-SEC23-03); string_slice remains denied.
 
 pub mod dd;
@@ -29,8 +30,11 @@ pub mod nist_strd;
 pub mod null_oracle;
 pub mod oracle;
 pub mod relations;
+pub mod render_parity;
+pub mod sfnt;
 pub mod sha256;
 pub mod skip;
+pub mod stats_fixtures;
 pub mod wf_datasets;
 pub mod wf_extended_datasets;
 pub mod xfail;
@@ -58,8 +62,16 @@ pub use relations::{
     NoncentralTBoundarySpec, assert_ci_pvalue_duality, assert_empirical_coverage_within, assert_equivalence_ci_pvalue_duality,
     assert_noncentral_t_equivalence_boundary_fpr, assert_permutation_invariant, assert_scale_invariant, assert_shift_invariant,
 };
+pub use render_parity::{RenderParityReport, RenderParityTolerance, compare_rgba8_renders, delta_e2000, srgb_u8_to_lab};
 pub use sha256::{CorpusError, CorpusManifestEntry, load_verified_corpus_file, sha256_bytes, sha256_hex, verify_blob};
 pub use skip::{Requirement, record_skip, running_in_ci};
+pub use stats_fixtures::{
+    FORBIDDEN_RECOMMENDATION_PHRASES, assert_all_sheet_numbers_finite, assert_diagnostics_only, assert_p_stars_ns, cell_bool, cell_ci_finite,
+    cell_num, cell_p, cell_p_stars, cell_text, col_sheet, col_sheet_cells, col_sheet_hint, col_sheet_opts, contingency_sheet, grouped_sheet,
+    grouped_sheet_entries, grouped_sheet_fill, has_checklist, has_ignored_text_warn, has_listwise_info, mv_cells_sheet, mv_num_sheet, mv_opt_sheet,
+    nested_sheet, nested_table, obs, parts_multi_sheet, parts_sheet, presum_col_sheet, row_cell, row_idx, scalar, scalar_ds, scalar_opt, spec_conf,
+    spec_for, spec_sel, survival_sheet, tab_by_id, tab_by_kind, xy_multi_sheet, xy_rep_sheet,
+};
 pub use xfail::{XfailEntry, XfailLedger, XfailOutcome, assert_strict_xfail, evaluate_strict_xfail, is_valid_ledger_id};
 
 /// Canonical IEEE-754 scale regimes spanning subnormal (`5e-324`, `1e-315`), small (`1e-8`),

@@ -1,18 +1,15 @@
 //! Typed executors for `StatParamsIntent` and `AnalyzePickerIntent` (retiring pre-R15 `views/*` custom dispatch).
 
 use curvebook_doc::{
-    AnalysisKind, ContingencySpec, MultiplicityMethod, PValueFormat, RepeatedMeasuresDesign, ResidualCovariance, SurvivalAnalysisSpec, TwoGroupMethod,
+    AnalysisKind, MultiplicityMethod, PValueFormat, RepeatedMeasuresDesign, ResidualCovariance, SurvivalAnalysisSpec, TwoGroupMethod,
 };
 use curvebook_engine::EngineError;
 use curvebook_math::SafeClamp;
 
-use super::{AnalyzePickerIntent, ContingencyCiTarget, DiagToggleFlag, StatParamsIntent, UiIntentOutcome};
+use super::{AnalyzePickerIntent, StatParamsIntent, UiIntentOutcome};
 use crate::UiApp;
 use crate::dialogs_canvas::{ActiveDialog, DuplicateChoice, EditAnalysisParametersState};
-use crate::modal_predicates::{
-    r1_paired_or_matched_allowed, r1_sphericity_or_reml_control, r3_control_column_picker, r4_two_group_diagnostics, r6_contingency_ci_selector,
-    r7_correlation_heatmap_toggle, r9_pvalue_precision_spinner, source_table_shape,
-};
+use crate::modal_predicates::{r1_sphericity_or_reml_control, r3_control_column_picker, r7_correlation_heatmap_toggle, r9_pvalue_precision_spinner};
 
 fn conflict(msg: impl Into<String>) -> EngineError {
     EngineError::with_code(curvebook_doc::ErrorCode::Conflict, msg.into())
@@ -90,6 +87,12 @@ pub(super) fn apply_analyze_picker_intent(app: &mut UiApp, intent: AnalyzePicker
         AnalyzePickerIntent::SetEquationId { equation_id } => {
             app.canvas_dialogs.analyze.set_equation_id(equation_id);
         }
+        AnalyzePickerIntent::ToggleFactorialThreeWay => {
+            let gate = crate::modal_predicates::evaluate_dialog_widget(&app.canvas_dialogs, app.document(), "analyze.factorial.three_way");
+            if gate.enabled || app.canvas_dialogs.analyze.factorial_three_way {
+                app.canvas_dialogs.analyze.factorial_three_way = !app.canvas_dialogs.analyze.factorial_three_way;
+            }
+        }
     }
     Ok(UiIntentOutcome::ShellUpdated)
 }
@@ -108,6 +111,9 @@ pub(super) fn apply_stat_params_intent(app: &mut UiApp, intent: StatParamsIntent
         StatParamsIntent::ToggleDataset { idx } => toggle_dataset_index(app, idx),
         StatParamsIntent::ToggleSchematic => handle_schematic_toggle(app)?,
         StatParamsIntent::ToggleGeisserGreenhouse => handle_toggle_gg(app)?,
+        StatParamsIntent::SetGeisserGreenhouse { enabled } => {
+            app.shell.canvas_dialogs.edit_params.set_geisser_greenhouse(enabled).map_err(conflict)?;
+        }
         StatParamsIntent::SetResidualCovariance { cov } => set_factorial_residual_cov(app, &cov)?,
         StatParamsIntent::SetMultiplicityMethod { slug } => set_multiplicity_method(app, &slug)?,
         StatParamsIntent::StepMultiplicityThreshold { delta } => step_multiplicity_threshold(app, delta),
@@ -141,8 +147,16 @@ pub(super) fn apply_stat_params_intent(app: &mut UiApp, intent: StatParamsIntent
         StatParamsIntent::SetShowSignificanceStars { show } => {
             app.canvas_dialogs.edit_params.set_show_significance_stars(show);
         }
+        StatParamsIntent::SetExperimentalUnit { unit } => {
+            app.canvas_dialogs.edit_params.set_experimental_unit(unit).map_err(conflict)?;
+        }
+        StatParamsIntent::SetTargetEstimand { estimand } => {
+            app.canvas_dialogs.edit_params.set_target_estimand(estimand).map_err(conflict)?;
+        }
+        StatParamsIntent::SetStudyIntent { intent } => {
+            app.canvas_dialogs.edit_params.set_study_intent(intent);
+        }
         StatParamsIntent::StepTwoGroupHypothetical { delta } => step_hypothetical_value(app, delta),
-        StatParamsIntent::CycleContingencyCi { which } => cycle_contingency_ci(app, which)?,
         StatParamsIntent::ToggleCorrAllPairs => {
             let next = !app.canvas_dialogs.edit_params.mv_corr.correlation_all_pairs;
             app.canvas_dialogs.edit_params.set_correlation_all_pairs(next);
@@ -164,7 +178,6 @@ pub(super) fn apply_stat_params_intent(app: &mut UiApp, intent: StatParamsIntent
         StatParamsIntent::ToggleCurveCalculusGraph => {
             app.canvas_dialogs.edit_params.mv_corr.curve_calculus_create_graph = !app.canvas_dialogs.edit_params.mv_corr.curve_calculus_create_graph;
         }
-        StatParamsIntent::ToggleDiag { flag } => toggle_diag_flag(app, flag)?,
     }
     Ok(UiIntentOutcome::ShellUpdated)
 }
@@ -187,6 +200,14 @@ fn toggle_dataset_index(app: &mut UiApp, idx: usize) {
             spec.selected_data_sets.clear();
         }
     }
+    let effective_cols = if spec.selected_data_sets.is_empty() { total } else { spec.selected_data_sets.len() };
+    if let AnalysisKind::FactorialAnova(f) = &mut spec.kind
+        && f.three_way
+        && f.multifactor_columns.is_empty()
+        && effective_cols != 4
+    {
+        f.set_three_way(false, false);
+    }
 }
 
 fn handle_schematic_toggle(app: &mut UiApp) -> Result<(), EngineError> {
@@ -197,7 +218,8 @@ fn handle_schematic_toggle(app: &mut UiApp) -> Result<(), EngineError> {
         AnalysisKind::OneWayAnova(_) | AnalysisKind::TwoGroupComparison(_) => {
             let next = !app.canvas_dialogs.edit_params.paired_or_matched;
             let src = app.canvas_dialogs.edit_params.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
-            if next && !r1_paired_or_matched_allowed(app.document(), src).enabled {
+            let sel = app.canvas_dialogs.edit_params.draft.as_ref().map_or(&[][..], |d| d.selected_data_sets.as_slice());
+            if next && !crate::modal_predicates::r1_paired_or_matched_allowed_for_selection(app.document(), src, sel).enabled {
                 let mode = &mut app.canvas_dialogs.edit_params.schematic_mode;
                 *mode = if mode == "detail" { String::from("auto") } else { String::from("detail") };
                 return Ok(());
@@ -215,7 +237,8 @@ fn handle_schematic_toggle(app: &mut UiApp) -> Result<(), EngineError> {
                 return set_factorial_residual_cov(app, next);
             }
             let src = app.canvas_dialogs.edit_params.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
-            if !r1_paired_or_matched_allowed(app.document(), src).enabled {
+            let sel = app.canvas_dialogs.edit_params.draft.as_ref().map_or(&[][..], |d| d.selected_data_sets.as_slice());
+            if !crate::modal_predicates::r1_paired_or_matched_allowed_for_selection(app.document(), src, sel).enabled {
                 let mode = &mut app.canvas_dialogs.edit_params.schematic_mode;
                 *mode = if mode == "detail" { String::from("auto") } else { String::from("detail") };
                 return Ok(());
@@ -434,72 +457,6 @@ fn step_hypothetical_value(app: &mut UiApp, delta: f64) {
     if changed {
         spec.update_kind(updated);
     }
-}
-
-fn cycle_contingency_ci(app: &mut UiApp, which: ContingencyCiTarget) -> Result<(), EngineError> {
-    let doc = app.document();
-    let ep = &app.canvas_dialogs.edit_params;
-    let (rows, cols, _) = source_table_shape(doc, ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref()));
-    let cont = match ep.draft.as_ref().map(|d| &d.kind) {
-        Some(AnalysisKind::Contingency(c)) => c.clone(),
-        _ => ContingencySpec::default(),
-    };
-    let (checked, label) = match which {
-        ContingencyCiTarget::OddsRatio => (ep.contingency_odds_ratio_checked || cont.compute_odds_and_risk_ratios, "Baptista-Pike"),
-        ContingencyCiTarget::RelativeRisk => (ep.contingency_relative_risk_checked || cont.compute_odds_and_risk_ratios, "Koopman"),
-        ContingencyCiTarget::AttributableRisk => {
-            (ep.contingency_odds_ratio_checked || ep.contingency_relative_risk_checked || cont.compute_odds_and_risk_ratios, "Newcombe-Wilson")
-        }
-        ContingencyCiTarget::Diagnostic => (cont.compute_sensitivity_specificity, "Wilson-Brown"),
-    };
-    let gate = r6_contingency_ci_selector(rows, cols, checked, label);
-    if !gate.enabled {
-        return Err(conflict(gate.disabled_reason.unwrap_or_default()));
-    }
-    let ep = &mut app.canvas_dialogs.edit_params;
-    match which {
-        ContingencyCiTarget::OddsRatio => {
-            ep.contingency_or_ci_method = String::from(if ep.contingency_or_ci_method == "Baptista-Pike" { "Woolf" } else { "Baptista-Pike" });
-        }
-        ContingencyCiTarget::RelativeRisk => {
-            ep.contingency_rr_ci_method = String::from(if ep.contingency_rr_ci_method == "Koopman" { "Katz" } else { "Koopman" });
-        }
-        ContingencyCiTarget::AttributableRisk => {
-            ep.contingency_arr_ci_method = String::from(if ep.contingency_arr_ci_method == "Newcombe-Wilson" { "Wald" } else { "Newcombe-Wilson" });
-        }
-        ContingencyCiTarget::Diagnostic => {
-            ep.contingency_diag_ci_method =
-                String::from(if ep.contingency_diag_ci_method == "Wilson-Brown" { "Clopper-Pearson" } else { "Wilson-Brown" });
-        }
-    }
-    Ok(())
-}
-
-fn toggle_diag_flag(app: &mut UiApp, flag: DiagToggleFlag) -> Result<(), EngineError> {
-    if let Some(AnalysisKind::TwoGroupComparison(t)) = app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind) {
-        let gate = r4_two_group_diagnostics(t.method);
-        if !gate.enabled {
-            return Err(conflict(gate.disabled_reason.unwrap_or_default()));
-        }
-    }
-    match flag {
-        DiagToggleFlag::QqPlot => app.canvas_dialogs.edit_params.diag_qq_plot = !app.canvas_dialogs.edit_params.diag_qq_plot,
-        DiagToggleFlag::Residuals => app.canvas_dialogs.edit_params.diag_residuals_plot = !app.canvas_dialogs.edit_params.diag_residuals_plot,
-        DiagToggleFlag::Homoscedasticity => {
-            app.canvas_dialogs.edit_params.diag_homoscedasticity = !app.canvas_dialogs.edit_params.diag_homoscedasticity;
-        }
-        DiagToggleFlag::Checklist => {
-            app.canvas_dialogs.edit_params.diag_assumption_checklist = !app.canvas_dialogs.edit_params.diag_assumption_checklist;
-        }
-        DiagToggleFlag::Influence => {
-            if let Some(AnalysisKind::GeneralizedLinearModel(g)) = app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind) {
-                let next_vif = !g.compute_vif;
-                app.canvas_dialogs.edit_params.set_glm_compute_vif(next_vif);
-            }
-            app.canvas_dialogs.edit_params.diag_influence_leverage = !app.canvas_dialogs.edit_params.diag_influence_leverage;
-        }
-    }
-    Ok(())
 }
 
 fn parse_mult_method(raw: &str, ctrl: usize) -> Result<MultiplicityMethod, EngineError> {

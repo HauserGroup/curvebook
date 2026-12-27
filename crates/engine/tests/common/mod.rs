@@ -4,17 +4,22 @@
 //! sheet builders, inspection accessors, `approx_eq`, and Base64 codecs) for `crates/engine`.
 
 use std::error::Error;
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, CellCoord, CellValue, ColumnDesignHint, ContingencyTable, DataSheet, ErrorCode, GraphSheet, GroupedTable,
-    InfoSheet, LayoutSheet, MAX_SHEETS_PER_PROJECT, MultipleVariablesTable, PartsOfWholeTable, ProjectDocument, ResultSheet, SheetId, SubcolumnMode,
-    SurvivalTable, TableArchetype, VariableRole,
+    AnalysisKind, AnalysisSpec, Cell, CellCoord, CellValue, ColorChannelMapping, ColumnDesignHint, ConstantValue, ContingencyTable, DataSheet,
+    ErrorCode, GraphSheet, GraphSpec, GroupedTable, HookSource, InfoSheet, LayoutSheet, LevelOrderSpec, MAX_SHEETS_PER_PROJECT,
+    MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode, ParameterRule, ParameterScope, PartsOfWholeTable, ProjectDocument,
+    ResultCell, ResultSheet, SheetId, SizeChannelMapping, SubcolumnMode, SurvivalTable, TableArchetype, VariableRole, XColumnMode, XyTable,
 };
 use curvebook_engine::cmd::{analysis, edit};
 use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
 use curvebook_engine::{CommandOutcome, EngineCommand, EngineError, Session};
+use curvebook_format::FormatError;
+use curvebook_format::recovery::{JournalBackend, JournalLockLease, JournalRecoveryWarning, MemoryJournalBackend};
 use curvebook_testkit::{assert_approx_eq, harness};
 use serde_json::{Map, Value, json};
 
@@ -188,6 +193,9 @@ pub fn run_spec(session: &mut Session, spec: AnalysisSpec) -> CommandOutcome {
             selected_data_sets: None,
             p_value_format: None,
             show_significance_stars: None,
+            experimental_unit: None,
+            target_estimand: None,
+            study_intent: None,
             create_graph: None,
             graph_sheet_id: None,
             allow_failed: None,
@@ -253,6 +261,22 @@ pub fn col_sheet(id: &str, title: &str, cols: &[(&str, &[f64])]) -> DataSheet {
 
 pub fn col_sheet_opts(id: &str, title: &str, hint: ColumnDesignHint, cols: &[(&str, &[Option<f64>])]) -> DataSheet {
     harness::column_sheet_opts(id, title, hint, cols).expect("col opts DataSheet")
+}
+
+/// Bracket with a star label between two groups of result `result`.
+pub fn bracket(result: &str, group_a: usize, group_b: usize) -> curvebook_doc::PairwiseBracketSpec {
+    curvebook_doc::PairwiseBracketSpec {
+        result_sheet_id: SheetId::new(result),
+        group_a,
+        group_b,
+        style: curvebook_doc::BracketStyle::Square,
+        label_mode: curvebook_doc::BracketLabelMode::SummaryStars,
+        hide_if_non_significant: false,
+        stroke_width_pt: 1.0,
+        font_size_pt: 8.5,
+        bracket_step_pt: Some(14.0),
+        cells: None,
+    }
 }
 
 pub fn xy_sheet(id: &str, title: &str, x_title: &str, xs: &[f64], ys: &[(&str, &[f64])]) -> DataSheet {
@@ -428,6 +452,134 @@ pub fn scalar(session: &Session, res_id: &str, key: &str) -> f64 {
     rs(session, res_id).scalars.iter().find(|s| s.key == key).unwrap_or_else(|| panic!("missing scalar `{key}` in `{res_id}`")).value
 }
 
+pub fn lookup_scalar(session: &Session, res_id: &str, key: &str) -> f64 {
+    rs(session, res_id).lookup_scalar(key, None).unwrap_or_else(|| panic!("missing scalar `{key}` in `{res_id}`"))
+}
+
+pub fn seed_two_group_col(id: &str) -> DataSheet {
+    col_sheet(id, "TwoGroup", &[("Ctrl", &[10.0, 11.2, 9.8, 10.5, 11.0]), ("Drug", &[15.2, 16.0, 14.8, 17.1, 15.9])])
+}
+
+pub fn seed_xy_sheet(id: &str, title: &str, data_sets: usize, y_sub: SubcolumnMode, rows: usize) -> Result<DataSheet, Box<dyn Error>> {
+    let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, y_sub, data_sets, rows)?;
+    let subs = y_sub.subcolumn_count();
+    for r in 0..rows {
+        xy.x_cells[r][0] = Cell::number((r + 1) as f64);
+        for c in 0..data_sets {
+            for s in 0..subs {
+                xy.data_sets[c].cells[r][s] = Cell::number(((c + 1) * 10 + r) as f64 + s as f64 * 0.1);
+            }
+        }
+    }
+    Ok(DataSheet::new(id, title, TableArchetype::Xy(xy))?)
+}
+
+pub fn seed_xy_grid(id: &str, title: &str, data_sets: usize, y_sub: SubcolumnMode, rows: usize) -> DataSheet {
+    seed_xy_sheet(id, title, data_sets, y_sub, rows).expect("seed xy grid")
+}
+
+pub fn hook_rule(name: &str, src: HookSource) -> ParameterRule {
+    ParameterRule { name: name.to_owned(), scope: ParameterScope::HookedConstant(src), initial_override: None, lower_bound: None, upper_bound: None }
+}
+
+#[derive(Clone, Default)]
+pub struct FaultyJournalBackend {
+    pub inner: MemoryJournalBackend,
+    pub fail_snapshot: bool,
+    pub snapshot_fail_triggered: bool,
+    pub fail_append: Arc<AtomicBool>,
+}
+
+impl FaultyJournalBackend {
+    pub fn with_append_flag() -> (Self, Arc<AtomicBool>) {
+        let flag = Arc::new(AtomicBool::new(false));
+        (Self { inner: MemoryJournalBackend::new(), fail_snapshot: false, snapshot_fail_triggered: false, fail_append: Arc::clone(&flag) }, flag)
+    }
+}
+
+impl JournalBackend for FaultyJournalBackend {
+    fn acquire_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<Option<JournalLockLease>, FormatError> {
+        self.inner.acquire_lease(lease, now_epoch_ms)
+    }
+
+    fn renew_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<(), FormatError> {
+        self.inner.renew_lease(lease, now_epoch_ms)
+    }
+
+    fn release_lease(&mut self, owner_id: &str) -> Result<(), FormatError> {
+        self.inner.release_lease(owner_id)
+    }
+
+    fn read_lease(&self) -> Result<Option<JournalLockLease>, FormatError> {
+        self.inner.read_lease()
+    }
+
+    fn write_snapshot_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
+        if self.fail_snapshot {
+            self.snapshot_fail_triggered = true;
+            return Err(FormatError::Io(String::from("injected snapshot write failure")));
+        }
+        if self.fail_append.load(Ordering::Relaxed) {
+            return Err(FormatError::Io(String::from("injected journal snapshot failure")));
+        }
+        self.inner.write_snapshot_atomic(bytes)
+    }
+
+    fn write_snapshot_with_seq(&mut self, bytes: &[u8], covered_seq: u64) -> Result<(), FormatError> {
+        if self.fail_snapshot {
+            self.snapshot_fail_triggered = true;
+            return Err(FormatError::Io(String::from("injected snapshot write failure")));
+        }
+        if self.fail_append.load(Ordering::Relaxed) {
+            return Err(FormatError::Io(String::from("injected journal snapshot failure")));
+        }
+        self.inner.write_snapshot_with_seq(bytes, covered_seq)
+    }
+
+    fn read_snapshot(&self) -> Result<Option<Vec<u8>>, FormatError> {
+        self.inner.read_snapshot()
+    }
+
+    fn read_snapshot_covered_seq(&self) -> Result<Option<u64>, FormatError> {
+        self.inner.read_snapshot_covered_seq()
+    }
+
+    fn read_snapshot_covered_seq_for(&self, snapshot_bytes: &[u8]) -> Result<Option<u64>, FormatError> {
+        self.inner.read_snapshot_covered_seq_for(snapshot_bytes)
+    }
+
+    fn clear_snapshot_covered_seq(&mut self) -> Result<(), FormatError> {
+        self.inner.clear_snapshot_covered_seq()
+    }
+
+    fn append_journal_line(&mut self, ndjson_line: &str) -> Result<(), FormatError> {
+        if self.fail_append.load(Ordering::Relaxed) {
+            return Err(FormatError::Io(String::from("injected journal append failure")));
+        }
+        self.inner.append_journal_line(ndjson_line)
+    }
+
+    fn read_journal_bytes(&self) -> Result<Vec<u8>, FormatError> {
+        self.inner.read_journal_bytes()
+    }
+
+    fn open_journal_stream(&self, max_bytes: usize) -> Result<Option<Box<dyn BufRead + '_>>, FormatError> {
+        self.inner.open_journal_stream(max_bytes)
+    }
+
+    fn take_recovery_warnings(&mut self) -> Vec<JournalRecoveryWarning> {
+        self.inner.take_recovery_warnings()
+    }
+
+    fn replace_journal_bytes_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
+        self.inner.replace_journal_bytes_atomic(bytes)
+    }
+
+    fn clear_journal(&mut self) -> Result<(), FormatError> {
+        self.inner.clear_journal()
+    }
+}
+
 pub fn scalar_ds(session: &Session, res_id: &str, key: &str, ds_idx: Option<usize>) -> Option<f64> {
     rs(session, res_id).scalars.iter().find(|s| s.key == key && s.data_set_index == ds_idx).map(|s| s.value)
 }
@@ -466,4 +618,259 @@ pub fn cleanroom_pzfx_xml() -> &'static str {
     <YColumn Width="80" Subcolumns="1"><Title>Treated</Title><Subcolumn><d>21.0</d><d>24.0</d></Subcolumn></YColumn>
   </Table>
 </PrismFile>"#
+}
+
+// ---------------------------------------------------------------------------
+// Extended table, graph, result, and matrix assertion helpers
+// ---------------------------------------------------------------------------
+
+pub fn num_cells(vals: &[f64]) -> Vec<Cell> {
+    vals.iter().map(|&v| Cell::number(v)).collect()
+}
+
+pub fn txt_cells(vals: &[&str]) -> Vec<Cell> {
+    vals.iter().map(|&s| Cell::text(s)).collect()
+}
+
+pub fn mv_table<'a>(session: &'a Session, id: &str) -> &'a MultipleVariablesTable {
+    let TableArchetype::MultipleVariables(mv) = &ds(session, id).archetype else { panic!("expected MultipleVariables `{id}`") };
+    mv
+}
+
+pub fn mv_col_nums(session: &Session, id: &str, col: usize) -> Vec<Option<f64>> {
+    mv_table(session, id).variables[col].cells.iter().map(Cell::active_number).collect()
+}
+
+pub fn tab_metric_ci(session: &Session, res_id: &str, metric_label: &str) -> Option<f64> {
+    let tab = rs(session, res_id).tabs.first()?;
+    let idx = tab.row_labels.iter().position(|lbl| lbl.eq_ignore_ascii_case(metric_label))?;
+    tab.rows.get(idx)?.iter().find_map(ResultCell::as_f64)
+}
+
+pub fn info_const<'a>(session: &'a Session, id: &str, name: &str) -> Option<&'a ConstantValue> {
+    info(session, id).get_constant(name).map(|c| &c.value)
+}
+
+pub fn derived_archetype<'a>(session: &'a Session, res_id: &str) -> &'a TableArchetype {
+    &rs(session, res_id).analyzable_data.as_ref().unwrap_or_else(|| panic!("missing analyzable_data on `{res_id}`")).archetype
+}
+
+pub fn undo(session: &mut Session) -> CommandOutcome {
+    ok_typed(session, undo_cmd())
+}
+
+pub fn redo(session: &mut Session) -> CommandOutcome {
+    ok_typed(session, redo_cmd())
+}
+
+#[track_caller]
+pub fn assert_err_named(session: &mut Session, case: &str, id: &str, params: Value, expected: ErrorCode) -> EngineError {
+    let err = err_cmd(session, id, params);
+    assert_eq!(err.code, expected, "case `{case}` (`{id}`) expected {expected:?}, got {err:?}");
+    err
+}
+
+#[track_caller]
+pub fn assert_err_matrix(session: &mut Session, cases: &[(&str, &str, Value, ErrorCode)]) {
+    for (name, id, params, code) in cases {
+        let _ = assert_err_named(session, name, id, params.clone(), *code);
+    }
+}
+
+#[track_caller]
+pub fn assert_bad_ptr_named(session: &mut Session, case: &str, id: &str, params: Value, expected_ptr: &str) {
+    let err = assert_err_named(session, case, id, params, ErrorCode::BadInput);
+    assert_eq!(err.category, ErrorCode::BadInput.category(), "case `{case}` (`{id}`) wrong category");
+    let ptr = err.details.as_ref().and_then(|d| d.get("pointer")).and_then(Value::as_str);
+    assert_eq!(ptr, Some(expected_ptr), "case `{case}` (`{id}`) details: {:?}", err.details);
+}
+
+#[track_caller]
+pub fn assert_bad_ptr_matrix(session: &mut Session, cases: &[(&str, &str, Value, &str)]) {
+    for (name, id, params, expected_ptr) in cases {
+        assert_bad_ptr_named(session, name, id, params.clone(), expected_ptr);
+    }
+}
+
+fn with_sheet_id(sheet_id: &str, mut params: Value) -> Value {
+    if let Value::Object(ref mut map) = params {
+        map.entry("sheet_id").or_insert_with(|| Value::String(sheet_id.to_owned()));
+    }
+    params
+}
+
+#[track_caller]
+pub fn assert_sheet_err_matrix(session: &mut Session, sheet_id: &str, cases: &[(&str, &str, Value, ErrorCode)]) {
+    for (name, id, params, code) in cases {
+        let _ = assert_err_named(session, name, id, with_sheet_id(sheet_id, params.clone()), *code);
+    }
+}
+
+#[track_caller]
+pub fn assert_sheet_bad_inputs(session: &mut Session, sheet_id: &str, cases: &[(&str, &str, Value)]) {
+    for (name, id, params) in cases {
+        let _ = assert_err_named(session, name, id, with_sheet_id(sheet_id, params.clone()), ErrorCode::BadInput);
+    }
+}
+
+#[track_caller]
+pub fn assert_cmd_bad_ptr_matrix(session: &mut Session, cmd: &str, cases: &[(&str, Value, &str)]) {
+    for (name, params, expected_ptr) in cases {
+        assert_bad_ptr_named(session, name, cmd, params.clone(), expected_ptr);
+    }
+}
+
+#[track_caller]
+pub fn assert_cmd_err_matrix(session: &mut Session, cmd: &str, code: ErrorCode, cases: &[(&str, Value)]) {
+    for (name, params) in cases {
+        let _ = assert_err_named(session, name, cmd, params.clone(), code);
+    }
+}
+
+pub fn add_graph_with_spec(doc: &mut ProjectDocument, id: &str, title: &str, spec: GraphSpec) {
+    doc.add_graph_sheet(GraphSheet {
+        id: SheetId::new(id),
+        title: title.to_owned(),
+        initialized: true,
+        spec,
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    })
+    .expect("add graph sheet");
+}
+
+pub fn add_result(doc: &mut ProjectDocument, id: &str, src: &str, kind: AnalysisKind) {
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new(id, src, kind).expect("AnalysisSpec")).expect("ResultSheet")).expect("add result sheet");
+}
+
+pub fn add_result_selected(doc: &mut ProjectDocument, id: &str, src: &str, kind: AnalysisKind, selected: Vec<usize>) {
+    let mut spec = AnalysisSpec::new(id, src, kind).expect("AnalysisSpec");
+    spec.selected_data_sets = selected;
+    doc.add_result_sheet(ResultSheet::new(spec).expect("ResultSheet")).expect("add result sheet");
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn paste_link_range(
+    session: &mut Session,
+    src: &str,
+    dst: &str,
+    r0: usize,
+    c0: usize,
+    r1: usize,
+    c1: usize,
+    dst_r: usize,
+    dst_c: usize,
+    link_id: &str,
+) {
+    ok_cmd(
+        session,
+        "table.pasteLink",
+        json!({
+            "source_sheet_id": src,
+            "target_sheet_id": dst,
+            "source_range": { "start": { "row": r0, "col": c0, "subcol": 0 }, "end": { "row": r1, "col": c1, "subcol": 0 } },
+            "start_row": dst_r,
+            "start_col": dst_c,
+            "link_id": link_id
+        }),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn paste_link_subcol(
+    session: &mut Session,
+    src: &str,
+    dst: &str,
+    r0: usize,
+    c0: usize,
+    s0: usize,
+    r1: usize,
+    c1: usize,
+    s1: usize,
+    link_id: &str,
+) {
+    ok_cmd(
+        session,
+        "table.pasteLink",
+        json!({
+            "source_sheet_id": src,
+            "target_sheet_id": dst,
+            "source_range": { "start": { "row": r0, "col": c0, "subcol": s0 }, "end": { "row": r1, "col": c1, "subcol": s1 } },
+            "link_id": link_id
+        }),
+    );
+}
+
+pub fn mv_bubble_enc(
+    x: usize,
+    y: usize,
+    color: ColorChannelMapping,
+    size: SizeChannelMapping,
+    label: Option<usize>,
+    x_order: Option<LevelOrderSpec>,
+) -> MultivariateGraphEncoding {
+    MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::BubbleScatter,
+        x_column: x,
+        y_column: y,
+        color,
+        size,
+        label_column: label,
+        x_level_order_override: x_order,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    }
+}
+
+pub fn mk_graph(s: &mut Session, id: &str, src: &str, kind: &str) -> CommandOutcome {
+    ok_cmd(s, "graph.create", json!({ "sheet_id": id, "data_sheet_id": src, "kind": kind }))
+}
+
+pub fn mk_data(s: &mut Session, id: &str, kind: &str, cols: usize, rows: usize) -> CommandOutcome {
+    ok_cmd(s, "sheet.createData", json!({ "sheet_id": id, "title": id, "kind": kind, "cols": cols, "rows": rows }))
+}
+
+pub fn run_stats(s: &mut Session, id: &str, src: &str, kind: &str) -> CommandOutcome {
+    ok_cmd(s, "stats.run", json!({ "sheet_id": id, "source_sheet_id": src, "kind": kind }))
+}
+
+pub fn run_fit(s: &mut Session, id: &str, src: &str, kind: &str) -> CommandOutcome {
+    ok_cmd(s, "fit.run", json!({ "sheet_id": id, "source_sheet_id": src, "kind": kind }))
+}
+
+pub fn set_calc(s: &mut Session, id: &str, title: &str, formula: &str) -> CommandOutcome {
+    ok_cmd(s, "table.setCalculatedVariable", json!({ "sheet_id": id, "title": title, "formula": formula }))
+}
+
+pub fn convert_arch(s: &mut Session, id: &str, target: &str, allow_lossy: bool) -> CommandOutcome {
+    ok_cmd(s, "table.convertArchetype", json!({ "sheet_id": id, "target_kind": target, "allow_lossy": allow_lossy }))
+}
+
+pub fn insert_col(s: &mut Session, id: &str, at_col: usize, title: &str) -> CommandOutcome {
+    ok_cmd(s, "table.insertColumn", json!({ "sheet_id": id, "at_col": at_col, "title": title }))
+}
+
+pub fn set_cell(s: &mut Session, id: &str, row: usize, col: usize, value: Value) -> CommandOutcome {
+    ok_cmd(s, "table.setCell", json!({ "sheet_id": id, "row": row, "col": col, "value": value }))
+}
+
+pub fn recode(s: &mut Session, id: &str, col: usize, mappings: Value) -> CommandOutcome {
+    ok_cmd(s, "table.recodeLevels", json!({ "sheet_id": id, "col": col, "mappings": mappings }))
+}
+
+pub fn set_kind(s: &mut Session, id: &str, kind: &str, option_id: &str) -> CommandOutcome {
+    ok_cmd(s, "graph.setKind", json!({ "sheet_id": id, "kind": kind, "option_id": option_id }))
+}
+
+pub fn apply_style_flags(s: &mut Session, id: &str, donor: &str, pal: bool, frame: bool, eb: bool, marks: bool) -> CommandOutcome {
+    ok_cmd(
+        s,
+        "graph.applyStyleFrom",
+        json!({
+            "sheet_id": id, "donor_sheet_id": donor,
+            "clone_palette": pal, "clone_frame_and_axes": frame,
+            "clone_error_bars_and_legend": eb, "clone_marks_and_annotations": marks
+        }),
+    )
 }

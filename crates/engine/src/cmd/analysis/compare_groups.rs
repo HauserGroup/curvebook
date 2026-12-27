@@ -3,7 +3,8 @@
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, AncovaSpec, CmhSpec, ContingencyMethod, ContingencySpec, DataSheet, FactorialAnovaSpec, KappaWeighting, LeveneCenter,
     LeveneTestSpec, MultipleRowTestsSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, NestedAnalysisSpec, OneWayAnovaSpec,
-    OneWayMethod, RepeatedMeasuresDesign, SumOfSquaresType, TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole,
+    OneWayMethod, RepeatedMeasuresDesign, ResultSheet, RmSphericityCorrection, SumOfSquaresType, SurvivalAnalysisSpec, TableArchetype,
+    TwoGroupMethod, TwoGroupSpec, VariableRole,
 };
 use serde_json::Value;
 
@@ -21,11 +22,11 @@ pub(super) fn validate_multiple_row_tests_spec(source_ds: &DataSheet, spec: &Ana
         return Ok(());
     };
     match &source_ds.archetype {
-        TableArchetype::Grouped(g) => validate_grouped_or_xy_row_tests("Grouped", g.data_sets.len(), &spec.selected_data_sets, mr.paired),
-        TableArchetype::Xy(xy) => validate_grouped_or_xy_row_tests("XY", xy.data_sets.len(), &spec.selected_data_sets, mr.paired),
+        TableArchetype::Grouped(g) => validate_grouped_or_xy_row_tests("Grouped", g.data_sets.len(), &spec.selected_data_sets, mr.is_paired()),
+        TableArchetype::Xy(xy) => validate_grouped_or_xy_row_tests("XY", xy.data_sets.len(), &spec.selected_data_sets, mr.is_paired()),
         TableArchetype::Column(col) => {
             let count = if spec.selected_data_sets.is_empty() { col.data_sets.len() } else { spec.selected_data_sets.len() };
-            if mr.paired && !count.is_multiple_of(2) {
+            if mr.is_paired() && !count.is_multiple_of(2) {
                 return Err(bad_input(format!("paired row-wise tests on Column tables require an even number of selected columns (got {count})")));
             }
             Ok(())
@@ -36,7 +37,7 @@ pub(super) fn validate_multiple_row_tests_spec(source_ds: &DataSheet, spec: &Ana
             } else {
                 spec.selected_data_sets.iter().filter(|&&i| mv.variables.get(i).is_some_and(super::is_mv_numeric_var)).count()
             };
-            if mr.paired && !count.is_multiple_of(2) {
+            if mr.is_paired() && !count.is_multiple_of(2) {
                 return Err(bad_input(format!(
                     "paired row-wise tests on Multiple Variables tables require an even number of numeric columns (got {count})"
                 )));
@@ -97,7 +98,7 @@ fn validate_two_group_spec_semantics(spec: &TwoGroupSpec) -> Result<(), EngineEr
             curvebook_stats::two_group::BRUNNER_MUNZEL_MAX_PERMUTATIONS
         )));
     }
-    if let Some(eq) = spec.equivalence {
+    if let Some(ref eq) = spec.equivalence {
         if !eq.lower.is_finite() || !eq.upper.is_finite() {
             return Err(bad_input("`equivalence` lower and upper bounds must be finite numbers"));
         }
@@ -106,6 +107,9 @@ fn validate_two_group_spec_semantics(spec: &TwoGroupSpec) -> Result<(), EngineEr
         }
         if !curvebook_stats::two_group::two_group_method_supports_tost(spec.method) {
             return Err(bad_input("`equivalence` (TOST) is only supported for UnpairedT, WelchT, PairedT, and OneSampleT"));
+        }
+        if let Some(ref reason) = eq.reason {
+            curvebook_doc::validate_title(reason)?;
         }
     }
     if let Some(boot) = spec.bootstrap_ci {
@@ -149,6 +153,9 @@ pub(super) fn validate_multiplicity_spec_semantics(
     allow_selected_pairs: bool,
     allow_control_column: bool,
 ) -> Result<(), EngineError> {
+    if !mult.threshold.is_finite() || mult.threshold <= 0.0 || mult.threshold >= 1.0 {
+        return Err(bad_input("`multiplicity.threshold` / `alpha` must lie strictly in (0, 1)"));
+    }
     if !allow_control_column && (mult.control_column.is_some() || matches!(mult.method, MultiplicityMethod::Dunnett { .. })) {
         return Err(bad_input("`control_column` and `Dunnett` are not supported for this analysis kind"));
     }
@@ -293,7 +300,7 @@ pub(super) fn validate_two_group_selected_columns(source_ds: &DataSheet, spec: &
     Ok(())
 }
 
-pub(super) const MULTIPLICITY_GATED_KEYS: &[&str] = &["multiplicity", "threshold", "report_confidence_intervals", "control_column", "selected_pairs"];
+pub(super) const MULTIPLICITY_GATED_KEYS: &[&str] = &["multiplicity", "report_confidence_intervals", "control_column", "selected_pairs"];
 
 pub(super) fn is_key_allowed_for_multiplicity(mult: &MultiplicitySpec, key: &str, allow_selected_pairs: bool, allow_control_column: bool) -> bool {
     matches!(key, "multiplicity" | "report_confidence_intervals" | "alpha")
@@ -320,9 +327,11 @@ pub(super) fn is_key_allowed_for_compare_groups(kind: &AnalysisKind, key: &str, 
             (!MULTIPLICITY_GATED_KEYS.contains(&key) && desc_accepts(key)) || is_key_allowed_for_multiplicity(&mr.multiplicity, key, false, false)
         }
         AnalysisKind::OneWayAnova(spec) => {
-            (!MULTIPLICITY_GATED_KEYS.contains(&key) && !matches!(key, "method" | "geisser_greenhouse") && desc_accepts(key))
+            (!MULTIPLICITY_GATED_KEYS.contains(&key)
+                && !matches!(key, "method" | "geisser_greenhouse" | "sphericity_correction")
+                && desc_accepts(key))
                 || (matches!(spec.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. })
-                    && key == "geisser_greenhouse")
+                    && matches!(key, "geisser_greenhouse" | "sphericity_correction"))
                 || is_key_allowed_for_multiplicity(&spec.multiplicity, key, true, true)
         }
         AnalysisKind::Ancova(AncovaSpec { multiplicity, .. })
@@ -339,7 +348,7 @@ pub(super) fn resolve_two_group_or_anova_shorthand(name: &str, params: &Value) -
     let hyp = hyp_opt.unwrap_or(0.0);
     let kind = match name {
         "t_test" => AnalysisKind::TwoGroupComparison(TwoGroupSpec::default()),
-        "unpaired_t" | "unpaired_t_test" => two_group_kind(TwoGroupMethod::UnpairedT),
+        "unpaired_t" | "unpaired_t_test" | "student_t" => two_group_kind(TwoGroupMethod::UnpairedT),
         "welch_t" | "welch_t_test" => two_group_kind(TwoGroupMethod::WelchT),
         "paired_t" | "paired_t_test" => two_group_kind(TwoGroupMethod::PairedT),
         "ratio_paired_t" => two_group_kind(TwoGroupMethod::RatioPairedT),
@@ -356,8 +365,10 @@ pub(super) fn resolve_two_group_or_anova_shorthand(name: &str, params: &Value) -
         "one_sample_wilcoxon" => two_group_kind(TwoGroupMethod::OneSampleWilcoxon { hypothetical: hyp }),
         "one_sample_ratio_t" => two_group_kind(TwoGroupMethod::OneSampleRatioT { hypothetical: hyp_opt.unwrap_or(1.0) }),
         "shift_function" | "doksum_shift_function" => two_group_kind(TwoGroupMethod::ShiftFunction),
+        "ordinary_one_way_anova" | "ordinary_anova" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::OrdinaryAnova)),
         "one_way_anova" | "anova" => AnalysisKind::OneWayAnova(OneWayAnovaSpec::default()),
-        "welch_anova" | "brown_forsythe" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::BrownForsytheAndWelch)),
+        "welch_anova" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::WelchAnova)),
+        "brown_forsythe" | "brown_forsythe_and_welch" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::BrownForsytheAndWelch)),
         "rm_one_way_anova" | "repeated_measures_anova" => {
             let gg = opt_bool_checked(params, "geisser_greenhouse")?.unwrap_or(true);
             AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::RepeatedMeasures { geisser_greenhouse: gg }))
@@ -365,7 +376,8 @@ pub(super) fn resolve_two_group_or_anova_shorthand(name: &str, params: &Value) -
         "kruskal_wallis" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::KruskalWallis)),
         "friedman" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::Friedman)),
         "lognormal_one_way_anova" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::LognormalOrdinary)),
-        "lognormal_welch_anova" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::LognormalWelchBf)),
+        "lognormal_welch_anova" | "lognormal_welch" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::LognormalWelch)),
+        "lognormal_welch_bf" => AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::LognormalWelchBf)),
         "lognormal_rm_anova" => {
             let gg = opt_bool_checked(params, "geisser_greenhouse")?.unwrap_or(true);
             AnalysisKind::OneWayAnova(default_one_way_anova(OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: gg }))
@@ -431,20 +443,33 @@ pub(super) fn apply_compare_groups_overrides(kind: &mut AnalysisKind, norm: &Val
         AnalysisKind::TwoGroupComparison(spec) => {
             let has_two_tailed = opt_bool_checked(norm, "two_tailed")?;
             let has_one_tailed = opt_bool_checked(norm, "one_tailed")?;
-            if let Some(two_tailed) = has_two_tailed {
-                spec.two_tailed = two_tailed;
-            } else if let Some(one_tailed) = has_one_tailed {
-                spec.two_tailed = !one_tailed;
+            if let (Some(tt), Some(ot)) = (has_two_tailed, has_one_tailed)
+                && tt == ot
+            {
+                return Err(bad_input("`two_tailed` and `one_tailed` contradict each other")
+                    .with_remediation("Supply only one of `two_tailed`, `one_tailed`, or `alternative`."));
             }
-            if norm.get("alternative").is_some() {
+            let explicit_tailed = has_two_tailed.or_else(|| has_one_tailed.map(|ot| !ot));
+            if let Some(two_tailed) = explicit_tailed {
+                spec.two_tailed = two_tailed;
+            }
+            if let Some(alt_val) = norm.get("alternative") {
                 apply_opt_enum_field(norm, "alternative", &mut spec.alternative, "`alternative`")?;
-                if let Some(alt) = spec.alternative
-                    && has_two_tailed.is_none()
-                    && has_one_tailed.is_none()
-                {
-                    spec.two_tailed = matches!(alt, curvebook_doc::analysis::AlternativeHypothesis::TwoSided);
+                if let Some(alt) = spec.alternative {
+                    let alt_is_two_sided = matches!(alt, curvebook_doc::analysis::AlternativeHypothesis::TwoSided);
+                    if let Some(two_tailed) = explicit_tailed {
+                        if two_tailed != alt_is_two_sided {
+                            return Err(bad_input(format!("`two_tailed: {two_tailed}` conflicts with `alternative: {alt:?}`")).with_remediation(
+                                "Set `two_tailed` / `one_tailed` consistently with `alternative`, or omit the boolean tail flag.",
+                            ));
+                        }
+                    } else {
+                        spec.two_tailed = alt_is_two_sided;
+                    }
+                } else if alt_val.is_null() && explicit_tailed.is_none() {
+                    spec.two_tailed = true;
                 }
-            } else if has_two_tailed.is_some() || has_one_tailed.is_some() {
+            } else if explicit_tailed.is_some() {
                 spec.alternative = None;
             }
             if let Some(tp) = opt_f64_checked(norm, "trim_proportion")? {
@@ -470,13 +495,42 @@ pub(super) fn apply_compare_groups_overrides(kind: &mut AnalysisKind, norm: &Val
             if let OneWayMethod::RepeatedMeasures { ref mut geisser_greenhouse }
             | OneWayMethod::LognormalRepeatedMeasures { ref mut geisser_greenhouse } = spec.method
             {
+                let has_gg = norm.get("geisser_greenhouse").is_some();
+                let has_sph = norm.get("sphericity_correction").is_some();
                 apply_bool_opt_checked(norm, "geisser_greenhouse", geisser_greenhouse)?;
+                if has_sph {
+                    apply_opt_enum_field(norm, "sphericity_correction", &mut spec.sphericity_correction, "`sphericity_correction`")?;
+                } else if has_gg {
+                    spec.sphericity_correction = None;
+                }
             }
             if let Some(tp) = opt_f64_checked(norm, "trim_proportion")? {
                 spec.trim_proportion = tp;
             }
             apply_enum_field(norm, "df_method", &mut spec.df_method, "`df_method`")?;
             apply_enum_field(norm, "residual_covariance", &mut spec.residual_covariance, "`residual_covariance`")?;
+            let is_new_kind = norm.get("kind").is_some();
+            let has_explicit_mult = norm.get("multiplicity").is_some_and(|v| !v.is_null());
+            if is_new_kind && !has_explicit_mult {
+                if let Some(ctrl_val) = norm.get("control_column")
+                    && !ctrl_val.is_null()
+                    && !norm.get("selected_pairs").is_some_and(|v| !v.is_null())
+                {
+                    let ctrl = parse_usize_json_value(ctrl_val, "control_column")?;
+                    let mut vs_ctrl = spec.method.default_vs_control_multiplicity(ctrl);
+                    vs_ctrl.threshold = spec.multiplicity.threshold;
+                    vs_ctrl.report_confidence_intervals = spec.multiplicity.report_confidence_intervals;
+                    spec.multiplicity = vs_ctrl;
+                } else if norm.get("selected_pairs").is_some_and(|v| !v.is_null())
+                    && !MultiplicitySpec::supports_selected_pairs(spec.multiplicity.method)
+                {
+                    spec.multiplicity.method = if matches!(spec.method, OneWayMethod::KruskalWallis | OneWayMethod::Friedman) {
+                        MultiplicityMethod::DunnRankSum
+                    } else {
+                        MultiplicityMethod::HolmBonferroni
+                    };
+                }
+            }
             apply_multiplicity_override(&mut spec.multiplicity, norm, true, true)?;
         }
         AnalysisKind::Ancova(spec) => {
@@ -516,6 +570,7 @@ fn apply_contingency_custom_overrides(spec: &mut ContingencySpec, norm: &Value) 
     if let Some(ep_val) = norm.get("expected_proportions") {
         spec.expected_proportions = parse_opt_expected_proportions(ep_val)?;
     }
+    apply_enum_field(norm, "diagnostic_ci_method", &mut spec.diagnostic_ci_method, "`diagnostic_ci_method`")?;
     Ok(())
 }
 
@@ -576,6 +631,10 @@ pub(super) fn apply_multiplicity_override(
     if let Some(m_val) = params.get("multiplicity")
         && !m_val.is_null()
     {
+        let prev_control = match mult.method {
+            MultiplicityMethod::Dunnett { control_column } => Some(control_column),
+            _ => mult.control_column,
+        };
         if m_val.is_object() {
             if m_val.as_object().is_some_and(|o| o.contains_key("method")) {
                 *mult = deserialize_strict(m_val, "/multiplicity")?;
@@ -588,26 +647,38 @@ pub(super) fn apply_multiplicity_override(
             if !allow_control_column {
                 return Err(bad_input("`Dunnett` is not supported for this analysis kind"));
             }
-            mult.method = MultiplicityMethod::Dunnett { control_column: 0 };
-            mult.control_column = None;
-            mult.selected_pairs = None;
-        } else if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "holm" | "holmbonferroni")) {
-            mult.method = MultiplicityMethod::HolmBonferroni;
-        } else if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "hochberg" | "hochberg1988")) {
-            mult.method = MultiplicityMethod::Hochberg;
-        } else if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "hommel" | "hommel1988")) {
-            mult.method = MultiplicityMethod::Hommel;
-        } else if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "duncan" | "duncanmrt" | "duncanmultiplerange")) {
-            mult.method = MultiplicityMethod::Duncan;
+            mult.method = MultiplicityMethod::Dunnett { control_column: prev_control.unwrap_or(0) };
             mult.control_column = None;
             mult.selected_pairs = None;
         } else {
-            mult.method = parse_serde_enum(m_val, "`multiplicity`")?;
-            if !MultiplicitySpec::supports_control_column(mult.method) {
-                mult.control_column = None;
+            if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "holm" | "holmbonferroni")) {
+                mult.method = MultiplicityMethod::HolmBonferroni;
+            } else if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "hochberg" | "hochberg1988")) {
+                mult.method = MultiplicityMethod::Hochberg;
+            } else if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "hommel" | "hommel1988")) {
+                mult.method = MultiplicityMethod::Hommel;
+            } else if m_val.as_str().is_some_and(|s| matches!(norm_alnum_lower(s).as_str(), "duncan" | "duncanmrt" | "duncanmultiplerange")) {
+                mult.method = MultiplicityMethod::Duncan;
+            } else {
+                mult.method = parse_serde_enum(m_val, "`multiplicity`")?;
             }
-            if !MultiplicitySpec::supports_selected_pairs(mult.method) {
+            if let MultiplicityMethod::Dunnett { ref mut control_column } = mult.method {
+                if let Some(ctrl) = prev_control {
+                    *control_column = ctrl;
+                }
+                mult.control_column = None;
                 mult.selected_pairs = None;
+            } else {
+                if allow_control_column && MultiplicitySpec::supports_control_column(mult.method) {
+                    if mult.control_column.is_none() {
+                        mult.control_column = prev_control;
+                    }
+                } else {
+                    mult.control_column = None;
+                }
+                if !MultiplicitySpec::supports_selected_pairs(mult.method) {
+                    mult.selected_pairs = None;
+                }
             }
         }
     }
@@ -660,8 +731,46 @@ fn two_group_kind(method: TwoGroupMethod) -> AnalysisKind {
     AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, ..TwoGroupSpec::default() })
 }
 
+/// Analysis of a Column table when a command names none: matched columns get a matched test.
+pub(super) fn default_column_kind(col: &curvebook_doc::ColumnTable) -> AnalysisKind {
+    AnalysisKind::OneWayAnova(if col.is_matched() {
+        default_one_way_anova(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })
+    } else {
+        OneWayAnovaSpec::default()
+    })
+}
+
+/// Tell the caller when a test compared the matched columns of a table as independent groups.
+pub(super) fn matched_table_warning(doc: &curvebook_doc::ProjectDocument, res: &curvebook_doc::ResultSheet) -> Option<String> {
+    let source = res.analysis.source_sheet_id.as_ref().and_then(|id| doc.data_sheet(id))?;
+    if !matches!(&source.archetype, TableArchetype::Column(col) if col.is_matched()) || !res.is_computed_readable() {
+        return None;
+    }
+    let matched_test = match &res.analysis.kind {
+        AnalysisKind::OneWayAnova(spec) => match spec.method {
+            OneWayMethod::OrdinaryAnova | OneWayMethod::WelchAnova | OneWayMethod::BrownForsytheAndWelch | OneWayMethod::TrimmedMeansAnova => {
+                "rm_one_way_anova"
+            }
+            OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelch | OneWayMethod::LognormalWelchBf => "lognormal_rm_anova",
+            OneWayMethod::KruskalWallis => "friedman",
+            OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } | OneWayMethod::Friedman => return None,
+        },
+        AnalysisKind::TwoGroupComparison(spec) => match spec.method {
+            TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT => "paired_t",
+            TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT => "ratio_paired_t",
+            TwoGroupMethod::YuenT => "paired_yuen_t",
+            TwoGroupMethod::MannWhitneyU | TwoGroupMethod::BrunnerMunzel | TwoGroupMethod::KolmogorovSmirnov => "wilcoxon",
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(format!(
+        "this table is marked as matched, but this test compares its columns as independent groups; {matched_test} compares matched columns"
+    ))
+}
+
 pub(super) fn default_one_way_anova(method: OneWayMethod) -> OneWayAnovaSpec {
-    OneWayAnovaSpec { method, ..OneWayAnovaSpec::default() }
+    OneWayAnovaSpec::for_method(method)
 }
 
 pub(super) fn default_factorial_anova(three_way: bool) -> FactorialAnovaSpec {
@@ -671,6 +780,48 @@ pub(super) fn default_factorial_anova(three_way: bool) -> FactorialAnovaSpec {
         ss_type: SumOfSquaresType::TypeIII,
         repeated_measures: RepeatedMeasuresDesign::None,
         ..FactorialAnovaSpec::default()
+    }
+}
+
+/// Which repeated-measures settings of a factorial command were written out by the caller.
+#[derive(Clone, Copy)]
+pub(super) struct GivenRmSettings {
+    /// The command names the analysis, so new-analysis defaults apply.
+    pub(super) new_analysis: bool,
+    pub(super) sphericity: bool,
+    pub(super) reml: bool,
+}
+
+/// Complete the repeated-measures settings of a factorial command (`SP4.4`).
+///
+/// A new analysis uses classical ANOVA with the Greenhouse–Geisser correction when that model has
+/// exactly the requested terms, and mixed-effects REML otherwise. The sphericity setting alone never
+/// chooses the estimator: asking for no correction gives uncorrected classical ANOVA. An update keeps
+/// the estimator of `previous` and never adds a correction.
+pub(super) fn apply_factorial_rm_defaults(kind: &mut AnalysisKind, previous: Option<&AnalysisKind>, given: GivenRmSettings) {
+    let AnalysisKind::FactorialAnova(spec) = kind else {
+        return;
+    };
+    if !spec.has_repeated_measures() {
+        if !given.sphericity {
+            spec.sphericity_correction = RmSphericityCorrection::None;
+        }
+        return;
+    }
+    let uncorrected = spec.sphericity_correction == RmSphericityCorrection::None;
+    if given.new_analysis {
+        if uncorrected && !given.reml && spec.multifactor_columns.is_empty() && !curvebook_stats::anova::classical_rm_fits_requested_terms(spec) {
+            spec.mixed_effects_reml = true;
+        } else if uncorrected && !given.sphericity {
+            spec.sphericity_correction = RmSphericityCorrection::GreenhouseGeisser;
+        } else if uncorrected {
+            spec.record_three_way_rm_factors();
+        }
+    } else if uncorrected
+        && let Some(AnalysisKind::FactorialAnova(before)) = previous
+        && before.sphericity_correction != RmSphericityCorrection::None
+    {
+        spec.record_three_way_rm_factors();
     }
 }
 
@@ -714,4 +865,32 @@ fn parse_opt_expected_proportions(val: &Value) -> Result<Option<Vec<f64>>, Engin
         return Err(bad_input("`expected_proportions` must have positive sum"));
     }
     Ok(Some(out))
+}
+
+/// The requested multiple-comparisons method and the one that ran, or `None` when the result holds
+/// no multiple comparisons.
+pub(super) fn multiplicity_methods(res: &ResultSheet) -> Option<(MultiplicityMethod, MultiplicityMethod)> {
+    if res.pairwise_comparisons.is_empty() {
+        return None;
+    }
+    match &res.analysis.kind {
+        AnalysisKind::OneWayAnova(spec) => Some((spec.multiplicity.method, curvebook_stats::anova::executed_one_way_multiplicity_method(spec))),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
+            Some((multiplicity.method, curvebook_stats::survival::executed_survival_multiplicity_method(multiplicity)))
+        }
+        // These refuse a method they cannot run, so the requested one is the one that ran.
+        AnalysisKind::Ancova(spec) => Some((spec.multiplicity.method, spec.multiplicity.method)),
+        AnalysisKind::FactorialAnova(spec) => Some((spec.multiplicity.method, spec.multiplicity.method)),
+        AnalysisKind::NestedComparison(spec) => Some((spec.multiplicity.method, spec.multiplicity.method)),
+        AnalysisKind::MultipleRowTTests(spec) => Some((spec.multiplicity.method, spec.multiplicity.method)),
+        _ => None,
+    }
+}
+
+/// Tell the caller when an analysis replaced the requested multiple-comparisons method.
+pub(super) fn replaced_multiplicity_warning(res: &ResultSheet) -> Option<String> {
+    let (requested, executed) = multiplicity_methods(res).filter(|(requested, executed)| requested != executed)?;
+    let name = |method: MultiplicityMethod| format!("{method:?}").split(' ').next().unwrap_or_default().to_owned();
+    let used = if executed == MultiplicityMethod::None { String::from("no adjustment") } else { name(executed) };
+    Some(format!("multiple comparisons used {used}: this test does not support the requested {}", name(requested)))
 }

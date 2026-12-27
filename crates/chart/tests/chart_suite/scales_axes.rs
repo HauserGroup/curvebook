@@ -39,6 +39,7 @@ fn build_sample_doc_and_graph() -> (ProjectDocument, GraphSheet) {
         AnalysisSpec::new(SheetId::new("fit-1"), data.id.clone(), AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("analysis"),
     )
     .expect("result");
+    result.analysis.show_significance_stars = true;
     result.status = ResultStatus::UpToDate;
     result.scalars.push(ResultScalarEntry { key: String::from("IC50"), data_set_index: Some(0), value: 2.5, units: Some(String::from("nM")) });
     result.tabs.push(ResultTab {
@@ -785,17 +786,13 @@ fn thresholds_shaded_zones_legends_and_all_graph_annotations_compile() {
 
     // Custom LegendEntry variants
     let mut s_leg = ChartScene::new("leg", "Leg", 360.0, 260.0, None);
+    let mut leg_entry = LegendEntry::line(String::from("Group A"), Rgba8::rgb(0x00, 0x72, 0xB2), LineDashStyle::Dashed);
+    leg_entry.stroke_color = Some(Rgba8::BLACK);
+    leg_entry.marker_shape = Some(MarkerShape::Diamond);
+    leg_entry.marker_fill_mode = MarkerFillMode::Open;
     render_legend(
         &LegendSpec { visible: true, position_pt: Some((20.0, 20.0)), bordered: true, ..LegendSpec::default() },
-        &[LegendEntry {
-            label: String::from("Group A"),
-            swatch_color: Rgba8::rgb(0x00, 0x72, 0xB2),
-            stroke_color: Some(Rgba8::BLACK),
-            marker_shape: Some(MarkerShape::Diamond),
-            marker_fill_mode: MarkerFillMode::Open,
-            dash_style: Some(LineDashStyle::Dashed),
-            is_box_swatch: false,
-        }],
+        &[leg_entry],
         &doc,
         None,
         &mut s_leg,
@@ -1681,12 +1678,14 @@ fn axis_tick_directions_labels_and_transparent_paper_fill() {
         })
         .count();
     assert_eq!(x_ticks, 0, "TickDirection::None must suppress X ticks");
+    let (plot_x, max_y) = (s_inside_none.plot_rect_pt.x - 1.0, s_inside_none.height_pt - 15.0);
     let x_nums: Vec<String> = s_inside_none
         .primitives
         .iter()
         .filter_map(|p| match p {
-            ScenePrimitive::Text(t) if t.anchor_pt.y > x_bottom && t.anchor_pt.y < s_inside_none.height_pt - 15.0 && t.rich.plain_text() != "X" => {
-                Some(t.rich.plain_text())
+            ScenePrimitive::Text(t) if t.anchor_pt.x >= plot_x && t.anchor_pt.y > x_bottom && t.anchor_pt.y < max_y => {
+                let s = t.rich.plain_text();
+                (s != "X").then_some(s)
             }
             _ => None,
         })
@@ -2236,6 +2235,7 @@ fn sub_decade_log10_fallback_keeps_configured_minor_ticks() {
         major_tick_interval: None,
         minor_ticks_per_interval: 3,
         auto_log_minor_ticks: true,
+        legacy_v1_axis_mode: false,
     };
     let policy = LocaleNumberPolicy::default();
     let ticks = curvebook_chart::scales::compute_segment_ticks(

@@ -4,9 +4,12 @@
 //! equal inter-object gaps, plot origins, and optional snap grids, emitting [`SnapGuide`] overlays.
 
 use curvebook_chart::{PointPt, RectPt};
+use curvebook_math::SafeClamp;
 use serde::{Deserialize, Serialize};
 
 use crate::bbox::BboxHandle;
+use crate::canvas::PhysicalUnit;
+use crate::readout::format_physical_length;
 
 /// Default minimum width/height (in points) preserved when snapping a resize edge.
 const MIN_RESIZE_SPAN_PT: f64 = 12.0;
@@ -100,37 +103,43 @@ struct EqualGapCandidate {
     guides: [SnapGuide; 2],
 }
 
+fn rect_is_finite(r: RectPt) -> bool {
+    r.x.is_finite()
+        && r.y.is_finite()
+        && r.width.is_finite()
+        && r.height.is_finite()
+        && r.right().is_finite()
+        && r.bottom().is_finite()
+        && r.center().x.is_finite()
+        && r.center().y.is_finite()
+}
+
 /// Solve smart edge, center, equal-gap, plot-origin, and grid snapping for `input.candidate`.
 #[must_use]
 pub fn solve_snap_guides(input: &SnapSolveInput<'_>) -> SnapSolveOutput {
     let cand = input.candidate;
-    if !cand.x.is_finite()
-        || !cand.y.is_finite()
-        || !cand.width.is_finite()
-        || !cand.height.is_finite()
-        || !input.tolerance_pt.is_finite()
-        || input.tolerance_pt <= 0.0
-    {
+    if !rect_is_finite(cand) || !input.tolerance_pt.is_finite() || input.tolerance_pt <= 0.0 {
         return SnapSolveOutput { snapped_rect: cand, guides: Vec::new(), snapped_x: false, snapped_y: false };
     }
 
+    let page_bounds = input.page_bounds.filter(|p| rect_is_finite(*p));
     let mut x_lines = Vec::new();
     let mut y_lines = Vec::new();
-    collect_page_lines(input.page_bounds, input.page_margin_pt, &mut x_lines, &mut y_lines);
-    collect_sibling_lines(input.siblings, cand, input.page_bounds, &mut x_lines, &mut y_lines);
-    collect_plot_origin_lines(input.plot_origins, input.page_bounds, &mut x_lines, &mut y_lines);
-    collect_user_guide_lines(input.user_guides, cand, input.page_bounds, &mut x_lines, &mut y_lines);
+    collect_page_lines(page_bounds, input.page_margin_pt, &mut x_lines, &mut y_lines);
+    collect_sibling_lines(input.siblings, cand, page_bounds, &mut x_lines, &mut y_lines);
+    collect_plot_origin_lines(input.plot_origins, page_bounds, &mut x_lines, &mut y_lines);
+    collect_user_guide_lines(input.user_guides, cand, page_bounds, &mut x_lines, &mut y_lines);
 
     match input.resize_handle {
-        Some(handle) => solve_resize_snap(input, handle, &x_lines, &y_lines),
-        None => solve_move_snap(input, &x_lines, &y_lines),
+        Some(handle) => solve_resize_snap(input, page_bounds, handle, &x_lines, &y_lines),
+        None => solve_move_snap(input, page_bounds, &x_lines, &y_lines),
     }
 }
 
-fn solve_move_snap(input: &SnapSolveInput<'_>, x_lines: &[SnapLine], y_lines: &[SnapLine]) -> SnapSolveOutput {
+fn solve_move_snap(input: &SnapSolveInput<'_>, page_bounds: Option<RectPt>, x_lines: &[SnapLine], y_lines: &[SnapLine]) -> SnapSolveOutput {
     let cand = input.candidate;
     let tol = input.tolerance_pt;
-    let (cross_x0, cross_x1, cross_y0, cross_y1) = default_spans(cand, input.page_bounds);
+    let (cross_x0, cross_x1, cross_y0, cross_y1) = default_spans(cand, page_bounds);
 
     let (x_origin, x_guides, snapped_x) = snap_move_axis(
         SnapOrientation::Vertical,
@@ -228,10 +237,16 @@ fn snap_move_axis(
     (origin, Vec::new(), false)
 }
 
-fn solve_resize_snap(input: &SnapSolveInput<'_>, handle: BboxHandle, x_lines: &[SnapLine], y_lines: &[SnapLine]) -> SnapSolveOutput {
+fn solve_resize_snap(
+    input: &SnapSolveInput<'_>,
+    page_bounds: Option<RectPt>,
+    handle: BboxHandle,
+    x_lines: &[SnapLine],
+    y_lines: &[SnapLine],
+) -> SnapSolveOutput {
     let cand = input.candidate;
     let min_span = if input.min_span_pt.is_finite() { input.min_span_pt.max(1e-3) } else { MIN_RESIZE_SPAN_PT };
-    let (cross_x0, cross_x1, cross_y0, cross_y1) = default_spans(cand, input.page_bounds);
+    let (cross_x0, cross_x1, cross_y0, cross_y1) = default_spans(cand, page_bounds);
 
     let mut left = cand.x;
     let mut right = cand.right();
@@ -328,7 +343,7 @@ fn default_spans(cand: RectPt, page_bounds: Option<RectPt>) -> (f64, f64, f64, f
 }
 
 fn collect_page_lines(page_bounds: Option<RectPt>, margin_pt: Option<f64>, x_lines: &mut Vec<SnapLine>, y_lines: &mut Vec<SnapLine>) {
-    let Some(page) = page_bounds else {
+    let Some(page) = page_bounds.filter(|p| rect_is_finite(*p)) else {
         return;
     };
     let (x0, x1, y0, y1) = (page.x, page.right(), page.y, page.bottom());
@@ -353,7 +368,7 @@ fn collect_page_lines(page_bounds: Option<RectPt>, margin_pt: Option<f64>, x_lin
 
 fn collect_sibling_lines(siblings: &[RectPt], cand: RectPt, page_bounds: Option<RectPt>, x_lines: &mut Vec<SnapLine>, y_lines: &mut Vec<SnapLine>) {
     for &sib in siblings {
-        if !sib.x.is_finite() || !sib.y.is_finite() || !sib.width.is_finite() || !sib.height.is_finite() {
+        if !rect_is_finite(sib) {
             continue;
         }
         let (y_start, y_end) = match page_bounds {
@@ -413,7 +428,8 @@ fn collect_user_guide_lines(
 
 /// Detect horizontal equal-gap snapping among siblings that share a vertical band with `cand`.
 fn find_equal_gap_x(cand: RectPt, siblings: &[RectPt], tol: f64) -> Option<EqualGapCandidate> {
-    let mut row: Vec<RectPt> = siblings.iter().copied().filter(|s| ranges_overlap(cand.y, cand.bottom(), s.y, s.bottom())).collect();
+    let mut row: Vec<RectPt> =
+        siblings.iter().copied().filter(|s| rect_is_finite(*s) && ranges_overlap(cand.y, cand.bottom(), s.y, s.bottom())).collect();
     if row.len() < 2 {
         return None;
     }
@@ -511,7 +527,8 @@ fn find_equal_gap_x(cand: RectPt, siblings: &[RectPt], tol: f64) -> Option<Equal
 
 /// Detect vertical equal-gap snapping among siblings that share a horizontal band with `cand`.
 fn find_equal_gap_y(cand: RectPt, siblings: &[RectPt], tol: f64) -> Option<EqualGapCandidate> {
-    let mut col: Vec<RectPt> = siblings.iter().copied().filter(|s| ranges_overlap(cand.x, cand.right(), s.x, s.right())).collect();
+    let mut col: Vec<RectPt> =
+        siblings.iter().copied().filter(|s| rect_is_finite(*s) && ranges_overlap(cand.x, cand.right(), s.x, s.right())).collect();
     if col.len() < 2 {
         return None;
     }
@@ -609,6 +626,97 @@ fn ranges_overlap(a0: f64, a1: f64, b0: f64, b1: f64) -> bool {
     a0 < b1 && b0 < a1
 }
 
+/// Read-only redline distance measurement between a selected object and a hovered sibling or page
+/// boundary, produced by [`solve_distance_guides`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DistanceGuide {
+    /// Measured segment start on the selected object's edge (in document points).
+    pub start_pt: PointPt,
+    /// Measured segment end on the target object or page edge (in document points).
+    pub end_pt: PointPt,
+    /// Absolute distance in document points (`> 1e-9`).
+    pub length_pt: f64,
+    /// Formatted distance label in the active physical unit (`mm`, `in`, or `pt`).
+    pub label: String,
+    /// Axis along which this distance segment runs (`Horizontal` = X gap, `Vertical` = Y gap).
+    pub orientation: SnapOrientation,
+    /// Optional dashed extension line from the target's edge out to the measured segment when the
+    /// two rectangles do not overlap on the perpendicular axis.
+    pub extension: Option<[PointPt; 2]>,
+}
+
+fn rect_is_valid_non_neg(r: RectPt) -> bool {
+    rect_is_finite(r) && r.width >= 0.0 && r.height >= 0.0
+}
+
+/// Solve read-only redline distance guides from `selected` to either a hovered sibling (`Some`)
+/// or the containing `page_rect` (`None`), labelling lengths in `unit`.
+///
+/// - Against a sibling (`target = Some(sib)`): along an axis where the two boxes are disjoint,
+///   emits one gap segment between their facing edges; along an axis where they overlap (or one
+///   contains the other), emits edge-to-edge segments between left/left (top/top) and right/right
+///   (bottom/bottom) edges.
+/// - Against the page (`target = None`): always emits edge-to-edge margin segments from `selected`
+///   to the left, right, top, and bottom edges of `page_rect`.
+/// - Each segment runs across the midpoint of the perpendicular overlap (or `selected`'s midpoint
+///   when disjoint on the perpendicular axis, adding a dashed `extension` from the target edge).
+/// - Non-finite/negative-dimension inputs return empty, and zero-length (`<= 1e-9 pt`) segments
+///   are omitted.
+#[must_use]
+pub fn solve_distance_guides(selected: RectPt, target: Option<RectPt>, page_rect: RectPt, unit: PhysicalUnit) -> Vec<DistanceGuide> {
+    let (to, is_page) = match target {
+        Some(sib) => (sib, false),
+        None => (page_rect, true),
+    };
+    if !rect_is_valid_non_neg(selected) || !rect_is_valid_non_neg(to) {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    for horizontal in [true, false] {
+        let ((f0, f1), (t0, t1)) =
+            if horizontal { ((selected.x, selected.right()), (to.x, to.right())) } else { ((selected.y, selected.bottom()), (to.y, to.bottom())) };
+        let ((g0, g1), (u0, u1)) =
+            if horizontal { ((selected.y, selected.bottom()), (to.y, to.bottom())) } else { ((selected.x, selected.right()), (to.x, to.right())) };
+        let lo = g0.max(u0);
+        let hi = g1.min(u1);
+        let across = if lo <= hi { (lo + hi) * 0.5 } else { (g0 + g1) * 0.5 };
+        let pt = |u: f64, c: f64| if horizontal { PointPt::new(u, c) } else { PointPt::new(c, u) };
+        let orientation = if horizontal { SnapOrientation::Horizontal } else { SnapOrientation::Vertical };
+
+        let pairs: [(f64, f64); 2];
+        let count: usize;
+        if !is_page && f1 <= t0 {
+            pairs = [(f1, t0), (0.0, 0.0)];
+            count = 1;
+        } else if !is_page && t1 <= f0 {
+            pairs = [(f0, t1), (0.0, 0.0)];
+            count = 1;
+        } else {
+            pairs = [(f0, t0), (f1, t1)];
+            count = 2;
+        }
+
+        for &(fu, tu) in pairs.iter().take(count) {
+            let length_pt = (tu - fu).abs();
+            if !length_pt.is_finite() || length_pt <= 1e-9 {
+                continue;
+            }
+            let on_edge = across.clamp_or_lo(u0, u1);
+            let extension = ((on_edge - across).abs() > 1e-9).then(|| [pt(tu, on_edge), pt(tu, across)]);
+            out.push(DistanceGuide {
+                start_pt: pt(fu, across),
+                end_pt: pt(tu, across),
+                length_pt,
+                label: format_physical_length(length_pt, unit),
+                orientation,
+                extension,
+            });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -636,6 +744,75 @@ mod tests {
     }
 
     #[test]
+    fn solve_snap_guides_ignores_non_finite_page_bounds_and_siblings() {
+        // 1. Non-finite page_bounds must not inject NaN/Inf guides or break grid/sibling snapping.
+        let finite_sib = [RectPt::new(100.0, 40.0, 60.0, 50.0)];
+        for bad_page in [RectPt { x: f64::NAN, y: 0.0, width: 400.0, height: 300.0 }, RectPt { x: 0.0, y: 0.0, width: f64::INFINITY, height: 300.0 }]
+        {
+            let out = solve_snap_guides(&SnapSolveInput {
+                candidate: RectPt::new(101.0, 40.0, 60.0, 50.0),
+                page_bounds: Some(bad_page),
+                page_margin_pt: Some(12.0),
+                siblings: &finite_sib,
+                plot_origins: &[],
+                user_guides: &[],
+                snap_to_grid: true,
+                grid_pt: 10.0,
+                tolerance_pt: 5.0,
+                resize_handle: None,
+                min_span_pt: 12.0,
+            });
+            assert!((out.snapped_rect.x - 100.0).abs() < 1e-9);
+            assert!(
+                out.guides.iter().all(|g| g.position_pt.is_finite() && g.span_start_pt.is_finite() && g.span_end_pt.is_finite()),
+                "all emitted guides must be finite, got {:?}",
+                out.guides
+            );
+        }
+
+        // 2. Sibling with finite Y/height and NaN X must not poison horizontal equal-gap snapping.
+        let row_sibs =
+            [RectPt::new(20.0, 40.0, 60.0, 50.0), RectPt { x: f64::NAN, y: 40.0, width: 60.0, height: 50.0 }, RectPt::new(100.0, 40.0, 60.0, 50.0)];
+        let out_x = solve_snap_guides(&SnapSolveInput {
+            candidate: RectPt::new(182.0, 40.0, 60.0, 50.0),
+            page_bounds: None,
+            page_margin_pt: None,
+            siblings: &row_sibs,
+            plot_origins: &[],
+            user_guides: &[],
+            snap_to_grid: false,
+            grid_pt: 6.0,
+            tolerance_pt: 5.0,
+            resize_handle: None,
+            min_span_pt: 12.0,
+        });
+        assert!((out_x.snapped_rect.x - 180.0).abs() < 1e-9, "got {}", out_x.snapped_rect.x);
+        assert!(out_x.guides.iter().any(|g| g.source == SnapSource::EqualGap));
+
+        // 3. Sibling with finite X/width and Inf Y must not poison vertical equal-gap snapping.
+        let col_sibs = [
+            RectPt::new(40.0, 20.0, 50.0, 60.0),
+            RectPt { x: 40.0, y: f64::INFINITY, width: 50.0, height: 60.0 },
+            RectPt::new(40.0, 100.0, 50.0, 60.0),
+        ];
+        let out_y = solve_snap_guides(&SnapSolveInput {
+            candidate: RectPt::new(40.0, 182.0, 50.0, 60.0),
+            page_bounds: None,
+            page_margin_pt: None,
+            siblings: &col_sibs,
+            plot_origins: &[],
+            user_guides: &[],
+            snap_to_grid: false,
+            grid_pt: 6.0,
+            tolerance_pt: 5.0,
+            resize_handle: None,
+            min_span_pt: 12.0,
+        });
+        assert!((out_y.snapped_rect.y - 180.0).abs() < 1e-9, "got {}", out_y.snapped_rect.y);
+        assert!(out_y.guides.iter().any(|g| g.source == SnapSource::EqualGap));
+    }
+
+    #[test]
     fn snaps_resize_edge_without_moving_opposite_anchor() {
         let siblings = [RectPt::new(200.0, 100.0, 50.0, 50.0)];
         let cand = RectPt::new(40.0, 40.0, 158.0, 50.0); // right = 198, within 5pt of 200
@@ -656,5 +833,68 @@ mod tests {
         assert!((out.snapped_rect.right() - 200.0).abs() < 1e-9);
         assert!(out.snapped_x);
         assert!(!out.snapped_y);
+    }
+
+    #[test]
+    fn solve_distance_guides_disjoint_siblings_emits_gap_and_diagonal_extension() {
+        let page = RectPt::new(0.0, 0.0, 400.0, 300.0);
+        // Horizontally disjoint, vertically overlapping -> 1 X gap (no extension), 2 Y edge-to-edge lines.
+        let sel = RectPt::new(20.0, 40.0, 60.0, 50.0);
+        let sib = RectPt::new(110.0, 50.0, 60.0, 60.0);
+        let guides = solve_distance_guides(sel, Some(sib), page, PhysicalUnit::Points);
+        let horiz: Vec<&DistanceGuide> = guides.iter().filter(|g| g.orientation == SnapOrientation::Horizontal).collect();
+        assert_eq!(horiz.len(), 1);
+        assert!((horiz[0].length_pt - 30.0).abs() < 1e-9);
+        assert_eq!(horiz[0].label, "30.0 pt");
+        assert!(horiz[0].extension.is_none());
+        // Midpoint of vertical overlap [50, 90] is 70.
+        assert!((horiz[0].start_pt.y - 70.0).abs() < 1e-9);
+
+        // Diagonally disjoint -> 1 X gap + 1 Y gap, both with dashed extension lines.
+        let diag_sib = RectPt::new(120.0, 140.0, 50.0, 40.0);
+        let diag = solve_distance_guides(sel, Some(diag_sib), page, PhysicalUnit::Inches);
+        assert_eq!(diag.len(), 2);
+        assert!(diag.iter().all(|g| g.extension.is_some()));
+        let hx = diag.iter().find(|g| g.orientation == SnapOrientation::Horizontal).expect("horizontal guide");
+        assert!((hx.length_pt - 40.0).abs() < 1e-9);
+        assert_eq!(hx.label, "0.56 in");
+        let hy = diag.iter().find(|g| g.orientation == SnapOrientation::Vertical).expect("vertical guide");
+        assert!((hy.length_pt - 50.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn solve_distance_guides_overlapping_and_page_margins_omit_zero_length() {
+        let page = RectPt::new(0.0, 0.0, 400.0, 300.0);
+        // Overlapping on both axes, flush on left edge (x == 50) -> left-to-left omitted.
+        let sel = RectPt::new(50.0, 40.0, 80.0, 60.0);
+        let sib = RectPt::new(50.0, 60.0, 120.0, 80.0);
+        let overlap = solve_distance_guides(sel, Some(sib), page, PhysicalUnit::Points);
+        let hx: Vec<&DistanceGuide> = overlap.iter().filter(|g| g.orientation == SnapOrientation::Horizontal).collect();
+        let hy: Vec<&DistanceGuide> = overlap.iter().filter(|g| g.orientation == SnapOrientation::Vertical).collect();
+        assert_eq!(hx.len(), 1, "flush left edge must be omitted");
+        assert!((hx[0].length_pt - 40.0).abs() < 1e-9);
+        assert_eq!(hy.len(), 2);
+
+        // Page margins (target = None): flush with top edge (y == 0) -> 3 margins (left, right, bottom).
+        let flush_top = RectPt::new(36.0, 0.0, 100.0, 80.0);
+        let margins = solve_distance_guides(flush_top, None, page, PhysicalUnit::Millimeters);
+        assert_eq!(margins.len(), 3, "expected left, right, bottom margins; got {margins:?}");
+        assert!(margins.iter().all(|g| g.label.ends_with(" mm")));
+        assert!(margins.iter().all(|g| g.extension.is_none()));
+    }
+
+    #[test]
+    fn solve_distance_guides_guards_nan_inf_and_negative_dims() {
+        let valid = RectPt::new(20.0, 20.0, 60.0, 40.0);
+        let page = RectPt::new(0.0, 0.0, 400.0, 300.0);
+        assert!(solve_distance_guides(RectPt { x: f64::NAN, y: 0.0, width: 50.0, height: 50.0 }, None, page, PhysicalUnit::Points).is_empty());
+        assert!(
+            solve_distance_guides(valid, Some(RectPt { x: 100.0, y: f64::INFINITY, width: 50.0, height: 50.0 }), page, PhysicalUnit::Points)
+                .is_empty()
+        );
+        assert!(solve_distance_guides(valid, None, RectPt { x: 0.0, y: 0.0, width: -10.0, height: 300.0 }, PhysicalUnit::Points).is_empty());
+        // Touching edge-to-edge on X and aligned on Y -> 0 guides.
+        let touching = RectPt::new(80.0, 20.0, 60.0, 40.0);
+        assert!(solve_distance_guides(valid, Some(touching), page, PhysicalUnit::Points).is_empty());
     }
 }

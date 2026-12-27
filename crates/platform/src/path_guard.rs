@@ -39,6 +39,8 @@ pub const PATH_PARAM_KEYS: &[&str] = &[
     "inputPath",
     "source_path",
     "sourcePath",
+    "donor_path",
+    "donorPath",
     "target_path",
     "targetPath",
     "template_path",
@@ -112,8 +114,10 @@ impl WorkdirGuard {
 
     fn relative_path_inner(&self, raw_path: &str, allow_root: bool) -> Result<PathBuf, PlatformError> {
         validate_raw_path(raw_path)?;
+        reject_unc_before_resolve(raw_path, &self.canonical_root)?;
         let candidate = Path::new(raw_path);
         reject_parent_components(candidate, raw_path, &self.canonical_root)?;
+        reject_ads_before_resolve(candidate, raw_path, &self.canonical_root)?;
 
         if candidate.is_relative() {
             return validate_relative_subpath(candidate, &self.canonical_root, allow_root);
@@ -141,14 +145,17 @@ impl WorkdirGuard {
     /// [`PlatformError::PathEscape`] if `raw_path` traverses `..` or resolves outside the workdir.
     pub fn resolve(&self, raw_path: &str) -> Result<PathBuf, PlatformError> {
         validate_raw_path(raw_path)?;
+        reject_unc_before_resolve(raw_path, &self.canonical_root)?;
         let candidate = Path::new(raw_path);
         reject_parent_components(candidate, raw_path, &self.canonical_root)?;
+        reject_ads_before_resolve(candidate, raw_path, &self.canonical_root)?;
 
         let joined = if candidate.is_absolute() { candidate.to_path_buf() } else { self.canonical_root.join(candidate) };
         let resolved = resolve_preserving_nonexistent_tail(&joined, raw_path, &self.canonical_root)?;
-        if !resolved.starts_with(&self.canonical_root) {
+        let Ok(stripped) = resolved.strip_prefix(&self.canonical_root) else {
             return Err(PlatformError::PathEscape { path: raw_path.to_owned(), workdir: self.canonical_root.display().to_string() });
-        }
+        };
+        reject_ads_components(stripped, raw_path)?;
         Ok(resolved)
     }
 
@@ -282,6 +289,23 @@ impl WorkdirGuard {
     }
 
     /// Atomically write `bytes` to `raw_path` strictly beneath the anchored workdir handle,
+    /// returning both the post-write [`FileFingerprint`] and any post-rename durability warning
+    /// (`CB-1661`).
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`],
+    /// [`PlatformError::ReadOnlyTarget`], [`PlatformError::ModifiedExternally`], or [`PlatformError::Io`].
+    pub fn write_atomic_guarded_outcome(
+        &self,
+        raw_path: &str,
+        bytes: &[u8],
+        guard: &AtomicWriteGuard,
+    ) -> Result<crate::fs::AtomicWriteOutcome, PlatformError> {
+        let rel = self.relative_path(raw_path)?;
+        self.root_dir.write_atomic_guarded_outcome(&rel, bytes, guard)
+    }
+
+    /// Atomically write `bytes` to `raw_path` strictly beneath the anchored workdir handle,
     /// invoking `before_rename` after staging and before the anchored rename.
     ///
     /// # Errors
@@ -299,6 +323,26 @@ impl WorkdirGuard {
     {
         let rel = self.relative_path(raw_path)?;
         self.root_dir.write_atomic_guarded_with_hook(&rel, bytes, guard, before_rename)
+    }
+
+    /// Atomically write `bytes` to `raw_path` strictly beneath the anchored workdir handle,
+    /// invoking `before_rename` and returning [`crate::fs::AtomicWriteOutcome`] (`CB-1661`).
+    ///
+    /// # Errors
+    /// Returns [`PlatformError::PathEscape`], [`PlatformError::InvalidPath`],
+    /// [`PlatformError::ReadOnlyTarget`], [`PlatformError::ModifiedExternally`], or [`PlatformError::Io`].
+    pub fn write_atomic_guarded_with_hook_outcome<F>(
+        &self,
+        raw_path: &str,
+        bytes: &[u8],
+        guard: &AtomicWriteGuard,
+        before_rename: F,
+    ) -> Result<crate::fs::AtomicWriteOutcome, PlatformError>
+    where
+        F: FnOnce(&Path) -> Result<(), std::io::Error>,
+    {
+        let rel = self.relative_path(raw_path)?;
+        self.root_dir.write_atomic_guarded_with_hook_outcome(&rel, bytes, guard, before_rename)
     }
 }
 
@@ -453,10 +497,58 @@ fn sanitize_path_value(resolver: &PathResolver, key: &str, val: &mut Value) -> R
     }
 }
 
+/// Returns `true` when `path` is syntactically a Windows UNC / network-share path
+/// (`\\server\share`, `//server/share`, `\\?\UNC\...`, `\\.\UNC\...`, or mixed slashes).
+///
+/// Evaluated purely by syntax so it can be unit-tested on every platform without OS I/O.
+fn is_windows_unc_path(path: &str) -> bool {
+    let normalized = path.replace('/', "\\");
+    let upper = normalized.to_ascii_uppercase();
+    upper.starts_with(r"\\?\UNC\")
+        || upper.starts_with(r"\\.\UNC\")
+        || (normalized.starts_with(r"\\") && !normalized.starts_with(r"\\?\") && !normalized.starts_with(r"\\.\"))
+}
+
+/// Reject Windows UNC / network-share paths syntactically before `fs::symlink_metadata` or
+/// `fs::canonicalize` can trigger outbound SMB/WebDAV egress (unless `canonical_root` itself is a
+/// UNC path).
+fn reject_unc_before_resolve(raw: &str, canonical_root: &Path) -> Result<(), PlatformError> {
+    if is_windows_unc_path(raw) && !is_windows_unc_path(&canonical_root.to_string_lossy()) {
+        return Err(PlatformError::PathEscape { path: raw.to_owned(), workdir: canonical_root.display().to_string() });
+    }
+    Ok(())
+}
+
 fn reject_parent_components(path: &Path, raw: &str, canonical_root: &Path) -> Result<(), PlatformError> {
     for comp in path.components() {
         if matches!(comp, Component::ParentDir) {
             return Err(PlatformError::PathEscape { path: raw.to_owned(), workdir: canonical_root.display().to_string() });
+        }
+    }
+    Ok(())
+}
+
+fn reject_ads_before_resolve(candidate: &Path, raw: &str, canonical_root: &Path) -> Result<(), PlatformError> {
+    if cfg!(windows) || candidate.is_relative() {
+        return reject_ads_components(candidate, raw);
+    }
+    if let Ok(stripped) = candidate.strip_prefix(canonical_root) {
+        return reject_ads_components(stripped, raw);
+    }
+    Ok(())
+}
+
+/// Reject `:` in any non-prefix path component (`Component::Normal`) to block Windows NTFS
+/// alternate data stream (ADS) paths such as `file.csv:hidden` or `dir:ads/out.svg` while keeping
+/// valid Windows drive prefixes (`Component::Prefix`, e.g. `C:\`) intact.
+fn reject_ads_components(path: &Path, raw: &str) -> Result<(), PlatformError> {
+    for comp in path.components() {
+        if let Component::Normal(seg) = comp
+            && seg.to_string_lossy().contains(':')
+        {
+            return Err(PlatformError::InvalidPath {
+                reason: format!("path `{raw}` must not contain `:` (NTFS alternate data streams are not permitted)"),
+            });
         }
     }
     Ok(())
@@ -745,5 +837,102 @@ mod tests {
             let null_val = json!({ key: null });
             assert!(super::reject_external_path_params(&null_val).is_ok(), "null `{key}` must pass");
         }
+    }
+
+    #[test]
+    fn confined_paths_reject_ntfs_alternate_data_stream_colons() {
+        let dir = temp_dir("ntfs-ads");
+        let guard = WorkdirGuard::new(&dir).unwrap();
+        let canonical = guard.canonical_root().to_path_buf();
+
+        for bad in ["data.csv:hidden", "sub:ads/out.svg", "project.curvebook:Zone.Identifier"] {
+            assert!(
+                matches!(guard.resolve(bad), Err(PlatformError::InvalidPath { ref reason }) if reason.contains("alternate data stream")),
+                "WorkdirGuard::resolve must reject ADS `{bad}`"
+            );
+            assert!(
+                matches!(guard.relative_path(bad), Err(PlatformError::InvalidPath { ref reason }) if reason.contains("alternate data stream")),
+                "WorkdirGuard::relative_path must reject ADS `{bad}`"
+            );
+            let abs_ads = canonical.join(bad);
+            let abs_str = abs_ads.to_string_lossy();
+            assert!(
+                matches!(guard.resolve(&abs_str), Err(PlatformError::InvalidPath { ref reason }) if reason.contains("alternate data stream")),
+                "WorkdirGuard::resolve must reject absolute ADS `{abs_str}`"
+            );
+            assert!(
+                matches!(
+                    guard.root_dir().write_atomic_guarded(std::path::Path::new(bad), b"x", &crate::AtomicWriteGuard::default()),
+                    Err(PlatformError::InvalidPath { ref reason }) if reason.contains("alternate data stream")
+                ),
+                "ConfinedDir::write_atomic_guarded must reject ADS `{bad}`"
+            );
+        }
+
+        // Normal relative path without `:` remains permitted.
+        assert!(guard.resolve("nested/normal_file.csv").is_ok());
+        assert!(guard.relative_path("nested/normal_file.csv").is_ok());
+
+        // On Unix, a colon in an ancestor above canonical_root must not trigger false ADS rejection.
+        #[cfg(unix)]
+        {
+            let colon_parent = temp_dir("colon:parent");
+            let nested_workdir = colon_parent.join("workdir");
+            assert!(std::fs::create_dir_all(&nested_workdir).is_ok());
+            let nested_guard = WorkdirGuard::new(&nested_workdir).unwrap();
+            let abs_ok = nested_guard.canonical_root().join("nested/normal_file.csv");
+            let abs_ok_str = abs_ok.to_string_lossy();
+            assert!(nested_guard.resolve(&abs_ok_str).is_ok());
+            assert!(nested_guard.relative_path(&abs_ok_str).is_ok());
+            assert!(matches!(
+                nested_guard.resolve(&nested_guard.canonical_root().join("sub:ads/file.csv").to_string_lossy()),
+                Err(PlatformError::InvalidPath { ref reason }) if reason.contains("alternate data stream")
+            ));
+            let _ = std::fs::remove_dir_all(&colon_parent);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_windows_unc_network_paths_before_metadata_unless_root_is_unc() {
+        let dir = temp_dir("unc-guard");
+        let guard = WorkdirGuard::new(&dir).unwrap();
+
+        let unc_samples = [
+            r"\\evil.example\share\data.csv",
+            "//evil.example/share/data.csv",
+            r"\/evil.example/share\data.csv",
+            r"\\?\UNC\evil.example\share\data.csv",
+            r"\\?\unc\evil.example\share\data.csv",
+            "//?/UNC/evil.example/share/data.csv",
+            r"\\.\UNC\evil.example\share\data.csv",
+            r"\\.\unc\evil.example\share\data.csv",
+        ];
+
+        for unc in unc_samples {
+            assert!(super::is_windows_unc_path(unc), "expected `{unc}` to be classified as UNC");
+            assert!(
+                matches!(guard.resolve(unc), Err(PlatformError::PathEscape { .. })),
+                "WorkdirGuard::resolve must reject UNC path `{unc}` before metadata lookup"
+            );
+            assert!(
+                matches!(guard.relative_path(unc), Err(PlatformError::PathEscape { .. })),
+                "WorkdirGuard::relative_path must reject UNC path `{unc}` before metadata lookup"
+            );
+        }
+
+        // Non-UNC extended-length local paths and ordinary paths must not be misclassified as UNC.
+        for non_unc in [r"\\?\C:\lab\data.csv", r"\\.\C:\lab\data.csv", "/tmp/lab/data.csv", "nested/data.csv"] {
+            assert!(!super::is_windows_unc_path(non_unc), "must not classify `{non_unc}` as UNC");
+        }
+
+        // When canonical_root itself is a UNC root, UNC candidates are allowed past the syntactic pre-check.
+        let unc_root = std::path::Path::new(r"\\fileserver\lab\workdir");
+        let verbatim_unc_root = std::path::Path::new(r"\\?\UNC\fileserver\lab\workdir");
+        assert!(super::reject_unc_before_resolve(r"\\fileserver\lab\workdir\data.csv", unc_root).is_ok());
+        assert!(super::reject_unc_before_resolve(r"\\?\UNC\fileserver\lab\workdir\data.csv", verbatim_unc_root).is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

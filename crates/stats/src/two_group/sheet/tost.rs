@@ -1,3 +1,5 @@
+//! Result-sheet population for Two One-Sided Tests (TOST) equivalence analysis (`SP3.5`, `SPD9`).
+
 use curvebook_doc::{ChecklistStatus, EquivalenceBoundsUnit, ResultSheet, ResultTabKind};
 
 use super::super::parametric::{TostDecision, TostResult};
@@ -23,6 +25,9 @@ pub(super) fn populate_tost_sheet(res: &mut ResultSheet, header: &str, tost: &To
         .num("Lower equivalence bound (raw)", tost.raw_bounds.0)
         .num("Upper equivalence bound (raw)", tost.raw_bounds.1)
         .text("Bounds unit", unit_label);
+    if let Some(reason) = tost.bounds_reason.as_deref() {
+        tab.push_text("Bounds rationale", reason);
+    }
     if let (Some(sd), Some(sd_label)) = (tost.standardizing_sd, tost.standardizing_sd_label) {
         let ci_label = format!("{:.4}% TOST CI (Cohen's d)", tost.ci_percent).replace(".0000%", "%");
         tab.push_num("Specified lower bound (d)", tost.specified_bounds.0)
@@ -31,55 +36,68 @@ pub(super) fn populate_tost_sheet(res: &mut ResultSheet, header: &str, tost: &To
             .push_num("Standardizing SD", sd)
             .push_text("Standardizing SD basis", sd_label);
         tab.push_footnote(format!(
-            "Standardized equivalence bounds [{}, {}] ({sd_label} = {:.6}, raw-unit display bounds [{:.6}, {:.6}]) were evaluated via noncentral-t tails and noncentral-t (1 - 2*alpha) confidence limits accounting for sampling variability in {sd_label} (Steiger & Fouladi 1997; Lakens 2017; Goulet-Pelletier & Cousineau 2018).",
-            tost.specified_bounds.0, tost.specified_bounds.1, sd, tost.raw_bounds.0, tost.raw_bounds.1
+            "Standardized equivalence bounds [{}, {}] ({sd_label} = {}, raw-unit display bounds [{}, {}]) were evaluated via noncentral-t tails and noncentral-t (1 - 2*alpha) confidence limits accounting for sampling variability in {sd_label} (Steiger & Fouladi 1997; Lakens 2017; Goulet-Pelletier & Cousineau 2018).",
+            tost.specified_bounds.0,
+            tost.specified_bounds.1,
+            curvebook_math::format_adaptive_scalar(sd, 6),
+            curvebook_math::format_adaptive_scalar(tost.raw_bounds.0, 6),
+            curvebook_math::format_adaptive_scalar(tost.raw_bounds.1, 6),
         ));
     } else {
         tab.push_footnote(format!(
-            "Two One-Sided Tests (TOST) evaluated equivalence within raw bounds [{}, {}] at one-sided alpha = {:.4} (Schuirmann 1987; Lakens 2017).",
-            tost.raw_bounds.0, tost.raw_bounds.1, tost.alpha
+            "Two One-Sided Tests (TOST) evaluated equivalence within raw bounds [{}, {}] at one-sided alpha = {} (Schuirmann 1987; Lakens 2017).",
+            curvebook_math::format_adaptive_scalar(tost.raw_bounds.0, 6),
+            curvebook_math::format_adaptive_scalar(tost.raw_bounds.1, 6),
+            curvebook_math::format_adaptive_scalar(tost.alpha, 4),
         ));
     }
     res.tabs.push(tab.build());
 
-    push_scalar(res, "TostPValue", None, tost.p_tost);
-    push_scalar(res, "TostTLower", None, tost.t_lower);
-    push_scalar(res, "TostPLower", None, tost.p_lower);
-    push_scalar(res, "TostTUpper", None, tost.t_upper);
-    push_scalar(res, "TostPUpper", None, tost.p_upper);
-    push_scalar(res, "TostDf", None, tost.df);
-    push_scalar(res, "TostCiLower", None, tost.ci_tost.0);
-    push_scalar(res, "TostCiUpper", None, tost.ci_tost.1);
-    push_scalar(res, "TostBoundLowerRaw", None, tost.raw_bounds.0);
-    push_scalar(res, "TostBoundUpperRaw", None, tost.raw_bounds.1);
+    for (k, v) in [
+        ("TostPValue", tost.p_tost),
+        ("TostTLower", tost.t_lower),
+        ("TostPLower", tost.p_lower),
+        ("TostTUpper", tost.t_upper),
+        ("TostPUpper", tost.p_upper),
+        ("TostDf", tost.df),
+        ("TostCiLower", tost.ci_tost.0),
+        ("TostCiUpper", tost.ci_tost.1),
+        ("TostBoundLowerRaw", tost.raw_bounds.0),
+        ("TostBoundUpperRaw", tost.raw_bounds.1),
+    ] {
+        push_scalar(res, k, None, v);
+    }
+
+    let raw_lo = curvebook_math::format_adaptive_scalar(tost.raw_bounds.0, 4);
+    let raw_hi = curvebook_math::format_adaptive_scalar(tost.raw_bounds.1, 4);
+    let alpha_fmt = curvebook_math::format_adaptive_scalar(tost.alpha, 4);
+    let p_tost_clause = curvebook_stats_core::common::format_checklist_p_clause("p_TOST", tost.p_tost);
+    let nhst_clause = curvebook_stats_core::common::format_checklist_p_clause("two-sided NHST p", tost.nhst_p_two_sided);
 
     let (status, explanation) = match tost.decision {
         TostDecision::Equivalent => (
             ChecklistStatus::Info,
             format!(
-                "Equivalent: both one-sided tests rejected non-equivalence (p_TOST < {:.4}) and the {:.1}% CI lies strictly inside [{:.4}, {:.4}].",
-                tost.alpha, tost.ci_percent, tost.raw_bounds.0, tost.raw_bounds.1
+                "Equivalent: both one-sided tests rejected non-equivalence (p_TOST < {alpha_fmt}) and the {:.1}% CI lies strictly inside [{raw_lo}, {raw_hi}].",
+                tost.ci_percent
             ),
         ),
         TostDecision::NotEquivalent => (
             ChecklistStatus::Info,
-            format!(
-                "Not equivalent: the {:.1}% TOST CI lies completely outside [{:.4}, {:.4}] (p_TOST = {:.4}).",
-                tost.ci_percent, tost.raw_bounds.0, tost.raw_bounds.1, tost.p_tost
-            ),
+            format!("Not equivalent: the {:.1}% TOST CI lies completely outside [{raw_lo}, {raw_hi}] ({p_tost_clause}).", tost.ci_percent),
         ),
         TostDecision::Inconclusive => (
             ChecklistStatus::Warn,
             format!(
-                "Inconclusive: equivalence was not established (p_TOST = {:.4}); the {:.1}% TOST CI overlaps [{:.4}, {:.4}] (two-sided NHST p = {:.4}).",
-                tost.p_tost, tost.ci_percent, tost.raw_bounds.0, tost.raw_bounds.1, tost.nhst_p_two_sided
+                "Inconclusive: equivalence was not established ({p_tost_clause}); the {:.1}% TOST CI overlaps [{raw_lo}, {raw_hi}] ({nhst_clause}).",
+                tost.ci_percent
             ),
         ),
     };
     res.checklist.push(checklist_item(
         "TOST equivalence conclusion",
         status,
-        Some(format!("{} (p_TOST = {:.4})", tost.decision.label(), tost.p_tost)),
+        Some(format!("{} ({p_tost_clause})", tost.decision.label())),
         explanation,
     ));
 }

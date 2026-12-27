@@ -18,7 +18,7 @@ use curvebook_doc::{
     AnalysisKind, AnalysisSpec, MixedModelDfMethod, MultiplicityMethod, OneWayAnovaSpec, OneWayMethod, PValueFormat, ProjectDocument,
     ResidualCovariance, SheetId,
 };
-use egui::{Context, CornerRadius, Id, Key, Modifiers, Rect, Stroke, Vec2};
+use egui::{Context, Id, Key, Modifiers, Rect, Vec2};
 
 use crate::UiApp;
 use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
@@ -27,14 +27,14 @@ use crate::modal_predicates::{ControlEnablement, evaluate_dialog_button_for_app,
 
 use super::form_ctx::FormCtx;
 use super::inspect_bridge::ModalCaptureReport;
-use super::ui_kit::{ModalScrollMode, ModalShellSpec, show_modal_shell};
+use super::ui_kit::{ModalFrameCtx, ModalScrollMode, ModalShellSpec, show_modal_shell};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 pub use helpers::multiplicity_hover_help;
 pub(super) use helpers::{ClippedTextSpec, column_titles_for_draft, render_clipped_text, render_selectable_status_text};
 
 use design_tab::{render_tab_experimental_design, render_tab_repeated_measures};
-use helpers::{localized_modal_title, modal_clipped_text, post_hoc_banner_name, tab_label};
+use helpers::{localized_modal_title, post_hoc_banner_name, tab_label};
 use multiple_comparisons::{is_non_default_secondary_post_hoc_method, render_tab_multiple_comparisons};
 use options_diagnostics::{render_tab_options, render_tab_residuals};
 
@@ -107,12 +107,15 @@ pub struct SelectedPairsFilterCache {
 pub struct AnovaModalEguiState {
     pub active_tab: AnovaModalTab,
     pub show_method_reference: bool,
+    pub method_reference_focus: Option<super::ui_kit::MethodReferenceDrillUp>,
     pub last_resolved_banner: String,
-    pub saved_default_spec: Option<AnalysisSpec>,
     pub open_session_sheet_id: Option<String>,
     pub selected_pairs_filter: String,
     pub selected_pairs_cache: Option<SelectedPairsFilterCache>,
     pub more_post_hoc_open: bool,
+    pub why_welch_open: bool,
+    pub numeric_field_errors: std::collections::BTreeMap<String, String>,
+    pub open_generation: u64,
 }
 
 impl Default for AnovaModalEguiState {
@@ -120,12 +123,15 @@ impl Default for AnovaModalEguiState {
         Self {
             active_tab: AnovaModalTab::ExperimentalDesign,
             show_method_reference: false,
+            method_reference_focus: None,
             last_resolved_banner: String::new(),
-            saved_default_spec: None,
             open_session_sheet_id: None,
             selected_pairs_filter: String::new(),
             selected_pairs_cache: None,
             more_post_hoc_open: false,
+            why_welch_open: false,
+            numeric_field_errors: std::collections::BTreeMap::new(),
+            open_generation: 0,
         }
     }
 }
@@ -151,7 +157,8 @@ pub fn resolve_one_way_anova_banner(app: &UiApp) -> String {
     if let Some(AnalysisKind::OneWayAnova(a)) = ep.draft.as_ref().map(|d| &d.kind) {
         let post_hoc = post_hoc_banner_name(locale, a.multiplicity.method);
         let omnibus = match a.method {
-            OneWayMethod::OrdinaryAnova => "Ordinary one-way ANOVA",
+            OneWayMethod::OrdinaryAnova => "Ordinary one-way ANOVA (equal variances)",
+            OneWayMethod::WelchAnova => "Welch's ANOVA",
             OneWayMethod::BrownForsytheAndWelch => "Brown\u{2013}Forsythe and Welch ANOVA",
             OneWayMethod::RepeatedMeasures { .. } if reml_active => match (a.residual_covariance, a.df_method) {
                 (ResidualCovariance::Ar1, MixedModelDfMethod::KenwardRoger) => "Mixed-effects REML (AR(1), Kenward\u{2013}Roger)",
@@ -163,7 +170,8 @@ pub fn resolve_one_way_anova_banner(app: &UiApp) -> String {
             OneWayMethod::RepeatedMeasures { geisser_greenhouse: false } => "Repeated-measures one-way ANOVA (Sphericity assumed)",
             OneWayMethod::KruskalWallis => "Kruskal\u{2013}Wallis test",
             OneWayMethod::Friedman => "Friedman test",
-            OneWayMethod::LognormalOrdinary => "Lognormal ordinary one-way ANOVA",
+            OneWayMethod::LognormalOrdinary => "Lognormal ordinary one-way ANOVA (equal variances)",
+            OneWayMethod::LognormalWelch => "Lognormal Welch's ANOVA",
             OneWayMethod::LognormalWelchBf => "Lognormal Brown\u{2013}Forsythe and Welch ANOVA",
             OneWayMethod::LognormalRepeatedMeasures { .. } if reml_active => match (a.residual_covariance, a.df_method) {
                 (ResidualCovariance::Ar1, MixedModelDfMethod::KenwardRoger) => "Lognormal mixed-effects REML (AR(1), Kenward\u{2013}Roger)",
@@ -205,36 +213,36 @@ pub fn render_one_way_anova_modal(
     state.last_resolved_banner.clone_from(&banner);
 
     let ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog else {
-        state.open_session_sheet_id = None;
-        state.selected_pairs_filter.clear();
-        state.selected_pairs_cache = None;
-        state.more_post_hoc_open = false;
+        reset_inactive_modal_state(ctx, state);
         return ModalCaptureReport { resolved_test_banner: banner, ..ModalCaptureReport::default() };
     };
     let Some(spec) = app.canvas_dialogs.edit_params.draft.as_ref() else {
-        state.open_session_sheet_id = None;
-        state.selected_pairs_filter.clear();
-        state.selected_pairs_cache = None;
-        state.more_post_hoc_open = false;
+        reset_inactive_modal_state(ctx, state);
         return ModalCaptureReport { resolved_test_banner: banner, ..ModalCaptureReport::default() };
     };
     let AnalysisKind::OneWayAnova(anova) = &spec.kind else {
-        state.open_session_sheet_id = None;
-        state.selected_pairs_filter.clear();
-        state.selected_pairs_cache = None;
-        state.more_post_hoc_open = false;
+        reset_inactive_modal_state(ctx, state);
         return ModalCaptureReport { resolved_test_banner: banner, ..ModalCaptureReport::default() };
     };
 
-    sync_modal_state_from_app(ctx, app, state, result_sheet_id, spec, intents);
+    sync_modal_state_from_app(ctx, app, state, result_sheet_id, spec);
 
     let locale = normalize_locale(&app.locale);
     let screen_rect = ctx.content_rect();
     let ep = &app.canvas_dialogs.edit_params;
     let doc = app.document();
     let is_create_mode = ep.pending_create || doc.result_sheet(result_sheet_id).is_none();
-    let ok_enablement = evaluate_dialog_button_for_app(app, "ok").unwrap_or_else(ControlEnablement::enabled);
-    let apply_enablement = evaluate_dialog_button_for_app(app, "apply").unwrap_or_else(|| ok_enablement.clone());
+    let base_ok_enablement = evaluate_dialog_button_for_app(app, "ok").unwrap_or_else(ControlEnablement::enabled);
+    let base_apply_enablement = evaluate_dialog_button_for_app(app, "apply").unwrap_or_else(|| base_ok_enablement.clone());
+    let first_num_err = state.numeric_field_errors.values().next().cloned();
+    let ok_enablement = match first_num_err.as_ref() {
+        Some(err) if base_ok_enablement.enabled => ControlEnablement::disabled(err.clone()),
+        _ => base_ok_enablement,
+    };
+    let apply_enablement = match first_num_err.as_ref() {
+        Some(err) if base_apply_enablement.enabled => ControlEnablement::disabled(err.clone()),
+        _ => base_apply_enablement,
+    };
     let (modal_w, modal_h) = compute_modal_dimensions(screen_rect);
     let inner_w = (modal_w - 24.0).max(240.0);
     let inner_h = (modal_h - 24.0).max(180.0);
@@ -247,22 +255,19 @@ pub fn render_one_way_anova_modal(
 
     let mut shell_spec = ModalShellSpec::new(Id::unique("anova_modal.dialog"), "modal.dialog", &title_full);
     shell_spec.scroll_id_salt = Some(Id::unique("anova_modal.body_scroll"));
-    shell_spec.min_size = Vec2::new(inner_w, inner_h);
+    shell_spec.min_size = Vec2::new(inner_w, 0.0);
     shell_spec.max_size = Vec2::new(inner_w, inner_h);
     shell_spec.constrain_to_screen = true;
     shell_spec.show_close_x = true;
     shell_spec.banner = Some(&full_banner);
     shell_spec.banner_widget_id = "edit.resolved_test_banner";
     shell_spec.scroll_mode = ModalScrollMode::Vertical { drag_scroll: false, gutter_pt: 18.0, always_visible: false };
-    shell_spec.fill_scroll_height = true;
-    shell_spec.border_override = Some(Stroke::new(1.5, tokens.accent));
+    shell_spec.fill_scroll_height = false;
     shell_spec.footer_reserve_pt = footer_reserve;
 
     let mut shared = (state, intents);
     let out = show_modal_shell(
-        ctx,
-        tokens,
-        meta,
+        ModalFrameCtx { ctx, tokens, meta },
         shell_spec,
         &mut shared,
         |ui, meta, (state, intents)| {
@@ -280,12 +285,12 @@ pub fn render_one_way_anova_modal(
             render_tab_contents(
                 &mut body_form,
                 TabRenderCtx {
-                    app,
                     ep,
                     anova,
                     doc,
                     result_sheet_id,
                     locale,
+                    locale_preset: &app.locale_preset,
                     spec_p_fmt: spec.p_value_format,
                     spec_show_stars: spec.show_significance_stars,
                     conf_pct: spec.confidence_level.percent(),
@@ -308,7 +313,16 @@ pub fn render_one_way_anova_modal(
 
     let (state, intents) = shared;
     if out.close_x_clicked {
+        super::ui_kit::dismiss_active_term_definition_popover(ctx);
+        let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+    } else {
+        super::ui_kit::render_active_term_definition_popover(ctx, tokens, meta);
+        if let Some(drill_up) = super::ui_kit::take_method_reference_drill_up(ctx) {
+            state.show_method_reference = true;
+            state.method_reference_focus = Some(drill_up);
+            ctx.request_repaint();
+        }
     }
     let mut report = out.capture;
     report.resolved_test_banner = banner;
@@ -316,58 +330,62 @@ pub fn render_one_way_anova_modal(
     report
 }
 
+fn reset_inactive_modal_state(ctx: &Context, state: &mut AnovaModalEguiState) {
+    state.open_session_sheet_id = None;
+    state.method_reference_focus = None;
+    state.selected_pairs_filter.clear();
+    state.selected_pairs_cache = None;
+    state.more_post_hoc_open = false;
+    state.why_welch_open = false;
+    state.numeric_field_errors.clear();
+    super::ui_kit::dismiss_active_term_definition_popover(ctx);
+}
+
 fn compute_modal_dimensions(screen_rect: Rect) -> (f32, f32) {
     let max_w = (screen_rect.width() - 24.0).max(280.0);
     let max_h = (screen_rect.height() - 24.0).max(240.0);
     let target_w = max_w.min(760.0);
-    let target_h = max_h.min(560.0);
+    let target_h = max_h.min(680.0);
     (target_w, target_h)
 }
 
-fn sync_modal_state_from_app(
-    ctx: &Context,
-    app: &UiApp,
-    state: &mut AnovaModalEguiState,
-    result_sheet_id: &SheetId,
-    spec: &AnalysisSpec,
-    intents: &mut PendingUiIntents,
-) {
+fn sync_modal_state_from_app(ctx: &Context, app: &UiApp, state: &mut AnovaModalEguiState, result_sheet_id: &SheetId, spec: &AnalysisSpec) {
     let ep = &app.canvas_dialogs.edit_params;
     let key_last_ep_tab = Id::unique("anova_modal.last_ep_tab");
     let is_create_mode = app.document().result_sheet(result_sheet_id).is_none();
 
     if state.open_session_sheet_id.as_deref() != Some(result_sheet_id.as_str()) {
         state.open_session_sheet_id = Some(result_sheet_id.as_str().to_owned());
+        state.open_generation = state.open_generation.wrapping_add(1);
         state.show_method_reference = false;
+        state.method_reference_focus = None;
         state.selected_pairs_filter.clear();
         state.selected_pairs_cache = None;
+        state.why_welch_open = false;
+        state.numeric_field_errors.clear();
+        super::ui_kit::dismiss_active_term_definition_popover(ctx);
         state.more_post_hoc_open = !is_create_mode
             && matches!(
                 &spec.kind,
                 AnalysisKind::OneWayAnova(a) if is_non_default_secondary_post_hoc_method(a.multiplicity.method)
             );
-        if is_create_mode && let Some(saved) = &state.saved_default_spec {
-            let applied = super::stats_modals::apply_saved_default_to_create_spec(app.document(), spec, saved);
-            if applied != *spec {
-                intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(applied) });
-            }
-        }
+        let rm_tab_enabled = ep.paired_or_matched && ep.assume_gaussian;
         if let Some(tab) = AnovaModalTab::from_slug(&ep.active_tab) {
-            state.active_tab =
-                if !ep.paired_or_matched && tab == AnovaModalTab::AssumptionsAndTest { AnovaModalTab::ExperimentalDesign } else { tab };
+            state.active_tab = if !rm_tab_enabled && tab == AnovaModalTab::AssumptionsAndTest { AnovaModalTab::ExperimentalDesign } else { tab };
         }
     }
 
+    let rm_tab_enabled = ep.paired_or_matched && ep.assume_gaussian;
     let prev_ep_tab: Option<String> = ctx.data(|d| d.get_temp(key_last_ep_tab));
     if prev_ep_tab.as_deref() != Some(ep.active_tab.as_str()) {
         ctx.data_mut(|d| d.insert_temp(key_last_ep_tab, ep.active_tab.clone()));
         if let Some(tab) = AnovaModalTab::from_slug(&ep.active_tab)
-            && (ep.paired_or_matched || tab != AnovaModalTab::AssumptionsAndTest)
+            && (rm_tab_enabled || tab != AnovaModalTab::AssumptionsAndTest)
         {
             state.active_tab = tab;
         }
     }
-    if !ep.paired_or_matched && state.active_tab == AnovaModalTab::AssumptionsAndTest {
+    if !rm_tab_enabled && state.active_tab == AnovaModalTab::AssumptionsAndTest {
         state.active_tab = AnovaModalTab::ExperimentalDesign;
     }
 }
@@ -382,7 +400,9 @@ fn handle_modal_keyboard(
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         if state.show_method_reference {
             state.show_method_reference = false;
+            state.method_reference_focus = None;
         } else {
+            let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         }
         return;
@@ -393,14 +413,14 @@ fn handle_modal_keyboard(
         return;
     }
 
-    let next_shortcut = crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::Tab)
-        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageDown);
     let prev_shortcut = crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)
         || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageUp);
-    if next_shortcut {
-        step_enabled_tab(ep, state, 1, intents);
-    } else if prev_shortcut {
+    let next_shortcut = crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::Tab)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageDown);
+    if prev_shortcut {
         step_enabled_tab(ep, state, -1, intents);
+    } else if next_shortcut {
+        step_enabled_tab(ep, state, 1, intents);
     }
 }
 
@@ -420,7 +440,17 @@ fn step_enabled_tab(ep: &EditAnalysisParametersState, state: &mut AnovaModalEgui
 
 fn tab_enablement(ep: &EditAnalysisParametersState, tab: AnovaModalTab) -> ControlEnablement {
     match tab {
-        AnovaModalTab::AssumptionsAndTest => r1_repeated_measures_tab(ep.paired_or_matched),
+        AnovaModalTab::AssumptionsAndTest => {
+            if !ep.paired_or_matched {
+                r1_repeated_measures_tab(false)
+            } else if !ep.assume_gaussian {
+                ControlEnablement::disabled(
+                    "Repeated-Measures Sphericity and Mixed-Effects REML apply only to parametric RM ANOVA (not nonparametric Friedman test).",
+                )
+            } else {
+                ControlEnablement::enabled()
+            }
+        }
         _ => ControlEnablement::enabled(),
     }
 }
@@ -451,25 +481,15 @@ fn render_modal_tab_strip(
         state.active_tab = tab;
         intents.push(UiIntent::SetEditParamsActiveTab { tab: tab.legacy_id().to_owned() });
     }
-    let tab_focused = form.ui.ctx().memory(|mem| mem.focused()).is_some_and(|focused_id| {
-        form.meta.entries.iter().rev().take(tab_specs.len()).any(|e| e.widget_id.starts_with("edit.tab.") && e.egui_id == focused_id)
-    });
-    if tab_focused {
-        if crate::egui_shell::ui_kit::consume_key_if(form.ui, true, Modifiers::NONE, Key::ArrowRight) {
-            step_enabled_tab(ep, state, 1, intents);
-        } else if crate::egui_shell::ui_kit::consume_key_if(form.ui, true, Modifiers::NONE, Key::ArrowLeft) {
-            step_enabled_tab(ep, state, -1, intents);
-        }
-    }
 }
 
 struct TabRenderCtx<'a> {
-    app: &'a UiApp,
     ep: &'a EditAnalysisParametersState,
     anova: &'a OneWayAnovaSpec,
     doc: &'a ProjectDocument,
     result_sheet_id: &'a SheetId,
     locale: &'a str,
+    locale_preset: &'a crate::i18n::LocalePreset,
     spec_p_fmt: PValueFormat,
     spec_show_stars: bool,
     conf_pct: f64,
@@ -477,52 +497,59 @@ struct TabRenderCtx<'a> {
 
 fn render_tab_contents(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, state: &mut AnovaModalEguiState, intents: &mut PendingUiIntents) {
     match state.active_tab {
-        AnovaModalTab::ExperimentalDesign => render_tab_experimental_design(form, rc, intents),
+        AnovaModalTab::ExperimentalDesign => render_tab_experimental_design(form, rc, state, intents),
         AnovaModalTab::AssumptionsAndTest => render_tab_repeated_measures(form, rc, intents),
         AnovaModalTab::MultipleComparisons => render_tab_multiple_comparisons(form, rc, state, intents),
         AnovaModalTab::Options => render_tab_options(form, rc, state, intents),
-        AnovaModalTab::ResidualsAndPlots => render_tab_residuals(form, rc, intents),
+        AnovaModalTab::ResidualsAndPlots => render_tab_residuals(form, rc),
     }
 }
 
 fn render_method_reference_card(form: &mut FormCtx<'_>, locale: &str, state: &mut AnovaModalEguiState, anova: &OneWayAnovaSpec) {
-    let card_frame = egui::Frame::NONE
-        .fill(form.tokens.panel_bg)
-        .stroke(Stroke::new(1.0, form.tokens.border))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin::same(8));
-    let tokens = form.tokens;
-    let meta = &mut *form.meta;
-    card_frame.show(form.ui, |ui| {
-        let mut card = FormCtx::modal(ui, tokens, meta);
-        card.horizontal(|row| {
-            let ref_hdr = tr(locale, "dialog.analysis.method_ref");
-            modal_clipped_text(row, "edit.method_ref.title", "label", ref_hdr, 12.0, tokens.text_strong, false);
-            row.ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if super::ui_kit::icon_button(ui, super::icons::IconId::X, tr(locale, "btn.close"), false, tokens.metrics.min_hit_target_pt).clicked() {
-                    state.show_method_reference = false;
-                }
-            });
-        });
-        let summary = match anova.method {
-            OneWayMethod::OrdinaryAnova => "Ordinary ANOVA partitions total SS = SS_between + SS_within under Gaussian equal-variance assumptions.",
-            OneWayMethod::BrownForsytheAndWelch => "Welch / Brown\u{2013}Forsythe ANOVA adjusts denominator df for unequal group variances without pooling SD.",
-            OneWayMethod::RepeatedMeasures { .. } => {
-                "Repeated-Measures ANOVA removes between-subject variability; Greenhouse\u{2013}Geisser corrects for sphericity violations, or REML fits incomplete blocks."
-            }
-            OneWayMethod::KruskalWallis => "Kruskal\u{2013}Wallis compares rank sums across independent columns; pair with Dunn's test + Bonferroni/\u{0160}\u{00ed}d\u{00e1}k multiplicity.",
-            OneWayMethod::Friedman => "Friedman's test ranks observations within matched subject rows across >= 2 treatments.",
-            OneWayMethod::LognormalOrdinary => "Lognormal ordinary ANOVA analyzes natural-log-transformed positive data and back-transforms geometric mean ratios.",
-            OneWayMethod::LognormalWelchBf => "Lognormal Welch / Brown\u{2013}Forsythe ANOVA compares natural-log-transformed positive groups without assuming equal log-scale variances.",
-            OneWayMethod::LognormalRepeatedMeasures { .. } => {
-                "Lognormal repeated-measures ANOVA analyzes natural-log-transformed positive matched subjects and back-transforms geometric mean ratios."
-            }
-            OneWayMethod::TrimmedMeansAnova => {
-                "Heteroscedastic one-way ANOVA on trimmed means compares trimmed population means across independent groups using Winsorized variances (Wilcox, 2017)."
-            }
-        };
-        modal_clipped_text(&mut card, "edit.method_ref.body", "label", summary, tokens.metrics.font_ui_body_pt, tokens.text_primary, false);
-    });
+    let summary = match anova.method {
+        OneWayMethod::OrdinaryAnova => "Ordinary ANOVA partitions total SS = SS_between + SS_within under Gaussian equal-variance assumptions.",
+        OneWayMethod::WelchAnova => {
+            "Welch's ANOVA compares independent group means without assuming equal variances (Welch, 1951; Delacre et al., 2019)."
+        }
+        OneWayMethod::BrownForsytheAndWelch => {
+            "Welch / Brown\u{2013}Forsythe ANOVA adjusts denominator df for unequal group variances without pooling SD."
+        }
+        OneWayMethod::RepeatedMeasures { .. } => {
+            "Repeated-Measures ANOVA removes between-subject variability; Greenhouse\u{2013}Geisser corrects for sphericity violations, or REML fits incomplete blocks."
+        }
+        OneWayMethod::KruskalWallis => {
+            "Kruskal\u{2013}Wallis compares rank sums across independent columns; pair with Dunn's test + Bonferroni/\u{0160}\u{00ed}d\u{00e1}k multiplicity."
+        }
+        OneWayMethod::Friedman => "Friedman's test ranks observations within matched subject rows across >= 2 treatments.",
+        OneWayMethod::LognormalOrdinary => {
+            "Lognormal ordinary ANOVA analyzes natural-log-transformed positive data and back-transforms geometric mean ratios."
+        }
+        OneWayMethod::LognormalWelch => {
+            "Lognormal Welch's ANOVA compares natural-log-transformed positive groups without assuming equal log-scale variances and back-transforms geometric mean ratios."
+        }
+        OneWayMethod::LognormalWelchBf => {
+            "Lognormal Welch / Brown\u{2013}Forsythe ANOVA compares natural-log-transformed positive groups without assuming equal log-scale variances."
+        }
+        OneWayMethod::LognormalRepeatedMeasures { .. } => {
+            "Lognormal repeated-measures ANOVA analyzes natural-log-transformed positive matched subjects and back-transforms geometric mean ratios."
+        }
+        OneWayMethod::TrimmedMeansAnova => {
+            "Heteroscedastic one-way ANOVA on trimmed means compares trimmed population means across independent groups using Winsorized variances (Wilcox, 2017)."
+        }
+    };
+    let focus = state.method_reference_focus.clone();
+    super::stats_modals::render_method_reference_panel(
+        form.ui,
+        form.tokens,
+        form.meta,
+        locale,
+        summary,
+        focus.as_ref(),
+        &mut state.show_method_reference,
+    );
+    if !state.show_method_reference {
+        state.method_reference_focus = None;
+    }
 }
 
 struct ModalFooterCtx<'a> {

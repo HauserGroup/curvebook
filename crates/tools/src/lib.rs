@@ -5,6 +5,7 @@
 //! Layer L4 crate: pointer and keyboard events in, engine command specs and overlays out.
 //! Governing spec: `docs/development.md` (§Cursors) and `docs/evidence/user-interface.md`.
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 #![deny(clippy::indexing_slicing)]
 
 pub mod bbox;
@@ -22,12 +23,15 @@ pub use bbox::{
     in_rotate_zone, normalize_deg_180, resize_rect_for_drag, rotate_deg_for_drag, rotation_handle_pos,
 };
 pub use canvas::{
-    AxisKind, CanvasToolMode, CanvasToolState, JournalWidthPreset, MAX_ZOOM, MIN_ZOOM, NavigatorDragState, PanZoomInertiaState, PhysicalUnit,
-    RulerTick, ToolCommandIntent, build_ruler_ticks, compute_edge_scroll_delta,
+    AxisKind, CanvasToolMode, CanvasToolState, CurveHit, JournalWidthPreset, MAX_ZOOM, MIN_ZOOM, NavigatorDragState, PanZoomInertiaState,
+    PhysicalUnit, RulerTick, SceneCurveHit, ToolCommandIntent, build_ruler_ticks, compute_edge_scroll_delta, hit_test_graph_curves,
+    nearest_point_on_path,
 };
 pub use grid::{GridCellCoord, GridToolState, GridViewportSpec, GridVisibleWindow, SelectionQuickStats};
-pub use guides::{SnapGuide, SnapOrientation, SnapSolveInput, SnapSolveOutput, SnapSource, UserGuide, solve_snap_guides};
-pub use readout::GestureReadout;
+pub use guides::{
+    DistanceGuide, SnapGuide, SnapOrientation, SnapSolveInput, SnapSolveOutput, SnapSource, UserGuide, solve_distance_guides, solve_snap_guides,
+};
+pub use readout::{CurveSnapReadout, GestureReadout, format_physical_length};
 pub use text_edit::{ImeEvent, InlineTextKey, InlineTextModifiers, InlineTextOutcome, InlineTextSession, InlineTextTarget};
 pub use unit_expr::{DecimalLocale, DimensionUnit, UnitExprError, UnitExprOptions, eval_dimension_pt};
 
@@ -156,5 +160,15 @@ mod tests {
 
         let canvas = CanvasToolState { mode: CanvasToolMode::Bracket, ..CanvasToolState::default() };
         assert_eq!(canvas.cursor(), Cursor::Crosshair);
+    }
+
+    #[test]
+    fn finite_or_zero_preserves_finite_and_sanitizes_non_finite() {
+        assert_eq!(super::finite_or_zero(3.5), 3.5);
+        assert_eq!(super::finite_or_zero(-2.25), -2.25);
+        assert_eq!(super::finite_or_zero(0.0), 0.0);
+        assert_eq!(super::finite_or_zero(f64::NAN), 0.0);
+        assert_eq!(super::finite_or_zero(f64::INFINITY), 0.0);
+        assert_eq!(super::finite_or_zero(f64::NEG_INFINITY), 0.0);
     }
 }

@@ -1,14 +1,17 @@
 //! Menu definitions, customizable shortcuts, and desktop UI command metadata.
 
+pub mod command_aliases;
 pub mod menu_bar;
 pub mod shortcuts;
 pub mod tooltips;
+mod ui_command_spec;
 pub mod ui_commands;
 
+pub use command_aliases::{COMMAND_ALIASES, CommandAliasSpec, command_aliases, localized_command_synonyms};
 pub use menu_bar::{CuratedMenuNode, CuratedMenuSection, curated_menu_bar};
 pub use shortcuts::{
     ShortcutBinding, ShortcutExecution, ShortcutMatch, ShortcutRegistry, ShortcutScope, format_shortcut_for_os, format_shortcut_for_platform,
-    normalize_shortcut_combo,
+    format_shortcut_for_platform_locale, normalize_shortcut_combo,
 };
 pub(crate) use tooltips::command_disabled_reason_for_app;
 pub use tooltips::{
@@ -16,7 +19,82 @@ pub use tooltips::{
     menu_bar_tooltips, toolbar_caption_command_id, toolbar_tooltips,
 };
 pub(crate) use tooltips::{layout_panel_reorder_enabled_with_views, ui_command_enabled, ui_command_enabled_for_doc, ui_command_menu_info};
-pub use ui_commands::{ActionRank, HeadlessReach, UI_COMMANDS, UiCommandSpec, command_needs_more_input};
+pub use ui_commands::{ActionRank, HeadlessReach, UI_COMMANDS, UiCommandSpec};
+
+/// Returns `true` when `command_id` opens a dialog, wizard, or file picker to collect more input
+/// before running (`docs/interface-design.md` I6.3).
+///
+/// Commands matching this predicate carry a trailing Unicode ellipsis (`…`, U+2026) on menu items
+/// and buttons. Commands that act immediately or merely show/hide a view or panel return `false`.
+#[must_use]
+pub fn command_needs_more_input(command_id: &str) -> bool {
+    matches!(
+        command_id,
+        "project.open"
+            | "file.open"
+            | "file.open_unpacked_dir"
+            | "ui.links.authorizeExternal"
+            | "ui.links.relinkExternal"
+            | "project.merge"
+            | "project.saveAs"
+            | "file.save_as"
+            | "project.saveTemplate"
+            | "project.instantiateTemplate"
+            | "project.createCheckpoint"
+            | "project.listCheckpoints"
+            | "ui.import.data.open"
+            | "table.importPzfx"
+            | "table.importPrism"
+            | "table.importCsv"
+            | "table.importXlsx"
+            | "ui.import.reshape.open"
+            | "sheet.createData"
+            | "table.paste"
+            | "table.pasteLink"
+            | "ui.export.figure.open"
+            | "ui.export.pptx.open"
+            | "ui.export.docx.open"
+            | "ui.export.tableCsv.open"
+            | "ui.export.allTablesCsv.open"
+            | "ui.export.resultsCsv.open"
+            | "analysis.exportJson"
+            | "ui.export.pzfx.open"
+            | "ui.export.archive.open"
+            | "result.generateReport"
+            | "ui.print.open"
+            | "ui.sheet.find"
+            | "ui.grid.excludeWithReason"
+            | "app.preferences"
+            | "ui.graph.create.open"
+            | "ui.graph.insertModelEquation"
+            | "graph.insertImage"
+            | "layout.insertImage"
+            | "ui.table.simulateDistributions"
+            | "ui.table.convertArchetype.open"
+            | "ui.table.randomizeGroups"
+            | "ui.table.randomSampleRows"
+            | "ui.clonePipeline.open"
+            | "ui.applyPipeline.open"
+            | "ui.analyze.open"
+            | "analysis.add"
+            | "ui.editParams.open"
+            | "analysis.retargetData"
+            | "ui.powerWizard.open"
+            | "ui.changeGraphType.open"
+            | "ui.formatPoints.open"
+            | "ui.sheet.reorder.open"
+            | "ui.sheet.rename.open"
+            | "ui.table.decimalFormat.open"
+            | "ui.table.recodeLevels.open"
+            | "ui.table.insertColumnOrRows.open"
+            | "ui.graph.linkConstant.open"
+            | "ui.graph.pairwise.open"
+            | "ui.applyStyleFrom.open"
+            | "ui.layout.equalizeScaling.open"
+            | "ui.embeddedTable.format.open"
+            | "ui.image.format.open"
+    )
+}
 
 /// Canonical list of desktop host-routed commands intercepted by the native desktop host
 /// (`CurveBookNativeApp` / `DesktopHostRuntime`) rather than executed directly in the shell

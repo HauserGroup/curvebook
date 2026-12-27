@@ -1354,7 +1354,7 @@ mod tests {
         let col_tbl = th::as_col(&sheet_a);
         assert_eq!((col_tbl.data_sets.len(), col_tbl.row_count()), (4, 5_000));
 
-        let (ln_m, ln_v) = ((0.58_f64).exp(), (0.16_f64.exp() - 1.0) * (1.16_f64).exp());
+        let (ln_m, ln_v) = ((0.58_f64).exp(), 0.16_f64.exp_m1() * (1.16_f64).exp());
         for (col, [mean, mtol, var, vtol], ok) in [
             (0, [2.0, 0.16, 64.0 / 12.0, 0.35], (|x: f64| (-2.0..6.0).contains(&x)) as fn(f64) -> bool),
             (1, [10.0, 0.18, 6.25, 0.63], |_| true),

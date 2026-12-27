@@ -1,14 +1,9 @@
 //! Integration tests for all document, sheet, table, import/link, variable, and info commands in `cmd_data`.
 
+use crate::prelude::*;
 use std::sync::atomic::AtomicBool;
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, CellCoord, CellValue, ConstantValue, ErrorCode, FramePreset, GraphSheet, HookSource, InfoSheet,
-    JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, MultipleVariablesTable, NonlinearFitSpec, ParameterRule, ParameterScope,
-    ProjectDocument, RectPt, ResultScalarEntry, ResultSheet, ResultStatus, SheetCellRange, SheetId, TableArchetype, TableKind, VariableRole,
-};
-use curvebook_engine::{Caller, Session, cmd, dag};
-use serde_json::{Value, json};
+use curvebook_engine::{cmd, dag};
 
 use super::common::{
     TempDir, assert_bad_input, assert_bad_inputs, assert_err_code, cell_num, cell_val, cleanroom_pzfx_xml, col_sheet, ds, err_cmd, gs, info, ls,
@@ -538,6 +533,16 @@ fn table_multiple_variables_and_simulate_xy_commands() {
     assert!(!mv.variables[1].role_inferred);
     let log_val = cell_num(&session, "mv-1", 2, 2, 0).expect("computed log10(100)");
     assert!((log_val - 2.0).abs() < 1e-9);
+
+    let err_unknown_lvl = session
+        .execute("table.setCategoricalOrder", json!({ "sheet_id": "mv-1", "col": 0, "order": "explicit", "levels": ["Vehicle", "Missing"] }))
+        .unwrap_err();
+    assert_eq!(err_unknown_lvl.code, ErrorCode::BadInput);
+    assert!(err_unknown_lvl.message().contains("Missing"), "got: {}", err_unknown_lvl.message());
+    let err_unknown_ref =
+        session.execute("table.setCategoricalOrder", json!({ "sheet_id": "mv-1", "col": 0, "reference_level": "Missing" })).unwrap_err();
+    assert_eq!(err_unknown_ref.code, ErrorCode::BadInput);
+    assert!(err_unknown_ref.message().contains("Missing"), "got: {}", err_unknown_ref.message());
 
     let clean = ok_cmd(
         &mut session,
@@ -1281,7 +1286,7 @@ fn cb154_sheet_freeze_and_unfreeze_reject_non_data_sheets() {
             ("layout.create", json!({ "sheet_id": "l1", "title": "Figure" })),
         ],
     );
-    for id in ["r1", "g1", "l1"] {
+    for id in ["g1", "l1"] {
         assert_bad_input(&mut session, "sheet.freeze", json!({ "sheet_id": id }));
         assert_bad_input(&mut session, "sheet.unfreeze", json!({ "sheet_id": id }));
     }
@@ -1289,6 +1294,10 @@ fn cb154_sheet_freeze_and_unfreeze_reject_non_data_sheets() {
     assert!(ds(&session, "d1").frozen);
     ok_cmd(&mut session, "sheet.unfreeze", json!({ "sheet_id": "d1" }));
     assert!(!ds(&session, "d1").frozen);
+    ok_cmd(&mut session, "sheet.freeze", json!({ "sheet_id": "r1" }));
+    assert!(rs(&session, "r1").frozen);
+    ok_cmd(&mut session, "sheet.unfreeze", json!({ "sheet_id": "r1" }));
+    assert!(!rs(&session, "r1").frozen);
 }
 
 #[test]

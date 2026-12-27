@@ -170,7 +170,7 @@ pub fn doksum_shift_function_cancellable(
     let mut boot_diffs: [Vec<f64>; 9] = std::array::from_fn(|_| Vec::with_capacity(b_count));
 
     for rep in 0..b_count {
-        if (rep & 63) == 0 && cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+        if (rep & 63) == 0 && curvebook_stats_core::is_cancelled(cancelled) {
             return Err(crate::CancellableStatsError::Cancelled);
         }
         for slot in &mut buf_a {
@@ -181,12 +181,16 @@ pub fn doksum_shift_function_cancellable(
             let idx = rng.gen_index(n_b).ok_or(StatsError::EmptyInput)?;
             *slot = group_b[idx];
         }
-        buf_a.sort_by(f64::total_cmp);
-        buf_b.sort_by(f64::total_cmp);
+        buf_a.sort_unstable_by(f64::total_cmp);
+        buf_b.sort_unstable_by(f64::total_cmp);
         for m in 0..SHIFT_FUNCTION_DECILES.len() {
             let qa_b = harrell_davis_dot_sorted(&buf_a, &weights_a[m])?;
             let qb_b = harrell_davis_dot_sorted(&buf_b, &weights_b[m])?;
-            boot_diffs[m].push(qa_b - qb_b);
+            let diff_b = qa_b - qb_b;
+            if !diff_b.is_finite() {
+                return Err(StatsError::InvalidParameter { name: "shift_function_resample_difference", value: diff_b }.into());
+            }
+            boot_diffs[m].push(diff_b);
         }
     }
 
@@ -215,7 +219,7 @@ pub fn doksum_shift_function_cancellable(
             }
             max_t.push(sup);
         }
-        max_t.sort_by(f64::total_cmp);
+        max_t.sort_unstable_by(f64::total_cmp);
         let target_p = 1.0 - confidence.alpha();
         quantile_sorted(&max_t, target_p).ok_or(StatsError::EmptyInput)?
     } else {
@@ -227,6 +231,10 @@ pub fn doksum_shift_function_cancellable(
         let half = simultaneous_critical_value * boot_se[m];
         let ci_lower = obs_diff[m] - half;
         let ci_upper = obs_diff[m] + half;
+        if !ci_lower.is_finite() || !ci_upper.is_finite() {
+            let bad = if !ci_lower.is_finite() { ci_lower } else { ci_upper };
+            return Err(StatsError::InvalidParameter { name: "shift_function_ci", value: bad }.into());
+        }
         let excludes_zero = ci_lower > 0.0 || ci_upper < 0.0;
         deciles.push(ShiftFunctionDecile {
             quantile: q,
@@ -295,5 +303,24 @@ mod tests {
         assert!(spread.deciles[0].difference < -3.0, "lower decile should be negative");
         assert!(spread.deciles[4].difference.abs() < 1e-12, "median difference should be 0");
         assert!(spread.deciles[8].difference > 3.0, "upper decile should be positive");
+    }
+
+    #[test]
+    fn overflow_in_shift_differences_or_ci_bounds_returns_typed_error() {
+        let spec = BootstrapCiSpec { resamples: 200, seed: 11, ..BootstrapCiSpec::default() };
+        // Opposite-sign extreme values overflow qa - qb to +Inf.
+        let a_hi = [1.0e308, 1.0e308, 1.1e308, 1.2e308];
+        let b_lo = [-1.0e308, -1.0e308, -1.1e308, -1.2e308];
+        assert!(matches!(
+            doksum_shift_function(&a_hi, &b_lo, ConfidenceLevel::DEFAULT_95, spec),
+            Err(StatsError::InvalidParameter { name: "shift_function_difference", .. })
+        ));
+        // Finite observed difference near f64::MAX whose resample difference or CI bound overflows to +Inf.
+        let a_edge = [0.2e308, 0.8e308, 0.9e308, 1.1e308, 1.2e308];
+        let b_edge = [-1.2e308, -1.1e308, -0.5e308, -0.4e308, -0.2e308];
+        assert!(matches!(
+            doksum_shift_function(&a_edge, &b_edge, ConfidenceLevel::DEFAULT_95, spec),
+            Err(StatsError::InvalidParameter { name: "shift_function_resample_difference" | "shift_function_ci", .. })
+        ));
     }
 }

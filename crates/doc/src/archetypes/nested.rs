@@ -50,6 +50,12 @@ impl NestedGroupColumn {
     pub fn biological_unit_count(&self) -> usize {
         self.subcolumn_titles.len()
     }
+
+    /// Number of biological units with at least one active numeric value.
+    #[must_use]
+    pub fn active_unit_count(&self) -> usize {
+        (0..self.biological_unit_count()).filter(|&b| self.cells.iter().any(|row| row.get(b).and_then(crate::Cell::active_number).is_some())).count()
+    }
 }
 
 validated_serde_struct! {

@@ -504,7 +504,7 @@
       "assertions": [
         {
           "name": "sy_x",
-          "expected": 2.8099134605473902e-07,
+          "expected": 2.8099134605473955e-07,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999998e-13,
@@ -873,7 +873,7 @@
       "assertions": [
         {
           "name": "left_upper",
-          "expected": -0.89351390187045698,
+          "expected": -0.89351390187046009,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999994e-12,
@@ -882,7 +882,7 @@
         },
         {
           "name": "right_lower",
-          "expected": 5.3615182218462296,
+          "expected": 5.3615182218462341,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999994e-12,
@@ -900,7 +900,7 @@
       "assertions": [
         {
           "name": "mean_left_upper",
-          "expected": -6.07168016895739,
+          "expected": -6.0716801689573927,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999994e-12,
@@ -909,7 +909,7 @@
         },
         {
           "name": "mean_right_lower",
-          "expected": 8.7220624956840798,
+          "expected": 8.7220624956840833,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999994e-12,
@@ -918,7 +918,7 @@
         },
         {
           "name": "cal_left_upper",
-          "expected": -5.3226945860616999,
+          "expected": -5.3226945860617016,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999994e-12,
@@ -927,7 +927,7 @@
         },
         {
           "name": "cal_right_lower",
-          "expected": 7.9730769127883896,
+          "expected": 7.9730769127883923,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999994e-12,
@@ -945,7 +945,7 @@
       "assertions": [
         {
           "name": "mean_left_upper",
-          "expected": -2.3489599782530202,
+          "expected": -2.3489599782530206,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999994e-12,
@@ -954,7 +954,7 @@
         },
         {
           "name": "mean_right_lower",
-          "expected": 11.490849423726401,
+          "expected": 11.490849423726434,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999994e-12,
@@ -963,7 +963,7 @@
         },
         {
           "name": "cal_left_upper",
-          "expected": -1.5418091984742499,
+          "expected": -1.5418091984742546,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999994e-12,
@@ -972,7 +972,7 @@
         },
         {
           "name": "cal_right_lower",
-          "expected": 10.6836986439477,
+          "expected": 10.683698643947668,
           "comparator": {
             "kind": "approx",
             "abs_tol": 9.9999999999999994e-12,

@@ -8,20 +8,15 @@
 //! 4. Visible enabled buttons are not silent dead clicks (clicking changes state or visuals).
 #![forbid(unsafe_code)]
 
+use crate::prelude::*;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use curvebook_doc::{ResultStatus, SheetId};
 use curvebook_engine::{EXAMPLE_PROJECTS, ExampleOpenMode, build_example_session_with_mode};
-use curvebook_ui_egui::UiApp;
-use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
-use curvebook_ui_egui::egui_shell::driver::{EguiHumanPathDriver, extract_rendered_text_runs};
-use curvebook_ui_egui::interaction::{KeyModifiers, ViewportMetrics};
+use curvebook_ui_egui::egui_shell::driver::extract_rendered_text_runs;
 use egui::epaint::ClippedShape;
-use egui::{Pos2, Rect};
-use serde_json::json;
 
-use crate::common::{ShellFixture, ShellTestState, TestRes, make_shell_driver};
+use crate::gui_affordance::{radio_rects, shape_has_visible_affordance};
 
 fn shape_fingerprint_in_rect(shapes: &[ClippedShape], target: Rect) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -285,6 +280,29 @@ fn doc_content_equal(a: &curvebook_doc::ProjectDocument, b: &curvebook_doc::Proj
         && a.layout_sheets == b.layout_sheets
 }
 
+/// Round-trip equality for `A -> B -> A` sweeps: keeps all visual fields strict while ignoring
+/// `style_overrides` bits (explicitly clicking back to a default shape intentionally pins it
+/// under schema v14 so graph-level style roles will not clobber the user's explicit selection).
+fn doc_round_trip_equal(a: &curvebook_doc::ProjectDocument, b: &curvebook_doc::ProjectDocument) -> bool {
+    let norm_graphs = |gs: &[curvebook_doc::GraphSheet]| -> Vec<curvebook_doc::GraphSheet> {
+        gs.iter()
+            .cloned()
+            .map(|mut g| {
+                g.initialized = true;
+                for s in &mut g.spec.series {
+                    s.style_overrides = curvebook_doc::SeriesStyleOverrideFlags::default();
+                }
+                g
+            })
+            .collect()
+    };
+    a.data_sheets == b.data_sheets
+        && a.info_sheets == b.info_sheets
+        && a.result_sheets == b.result_sheets
+        && norm_graphs(&a.graph_sheets) == norm_graphs(&b.graph_sheets)
+        && a.layout_sheets == b.layout_sheets
+}
+
 #[test]
 fn mutating_buttons_are_reverted_by_undo() -> TestRes {
     let mut un_undoable = Vec::new();
@@ -343,11 +361,12 @@ fn looks_like_machine_token(token: &str) -> bool {
             return true;
         }
     }
-    // Unresolved i18n keys like `menu.file.open` (3+ lowercase dot segments, excluding .curvebook.d / URLs / decimals)
+    // Unresolved i18n keys like `menu.file.open` (3+ lowercase dot segments, excluding .curvebook.d / URLs / numeric versions)
     if !t.starts_with('.') && !t.contains('@') && !t.contains("curvebook.org") && !t.contains("hausergroup.org") {
         let dot_parts: Vec<&str> = t.split('.').collect();
         if dot_parts.len() >= 3
             && dot_parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
+            && dot_parts.iter().any(|p| p.chars().any(|c| c.is_ascii_lowercase()))
         {
             return true;
         }
@@ -467,7 +486,7 @@ fn preset_and_toggle_round_trips_leave_no_ghost_state() -> TestRes {
                     continue;
                 }
                 let doc_back = drv.state().app.document();
-                if !doc_content_equal(&doc_a, doc_back) {
+                if !doc_round_trip_equal(&doc_a, doc_back) {
                     ghost_leaks
                         .push(format!("[{surface}] group `{prefix}`: `{a_wid}` -> `{b_wid}` -> `{a_wid}` ghost: {}", diff_summary(&doc_a, doc_back)));
                 }
@@ -491,7 +510,7 @@ fn preset_and_toggle_round_trips_leave_no_ghost_state() -> TestRes {
                 continue;
             }
             let doc_back = drv.state().app.document();
-            if !doc_content_equal(&doc_a, doc_back) {
+            if !doc_round_trip_equal(&doc_a, doc_back) {
                 ghost_leaks.push(format!("[{surface}] toggle `{wid}` A -> B -> A ghost: {}", diff_summary(&doc_a, doc_back)));
             }
         }
@@ -851,59 +870,6 @@ fn truncation_collision_sweep() -> TestRes {
     Ok(())
 }
 
-fn shape_has_visible_affordance(shape: &egui::Shape, target: Rect, modal_bg: Option<egui::Color32>, role_lc: &str) -> bool {
-    match shape {
-        egui::Shape::Rect(rs) => {
-            let r = rs.rect;
-            let has_stroke = rs.stroke.width > 0.0 && rs.stroke.color.a() > 0;
-            let has_fill = rs.fill.a() > 0 && modal_bg.is_none_or(|bg| rs.fill != bg);
-            if !(has_stroke || has_fill) {
-                return false;
-            }
-            if role_lc == "spinbutton" {
-                // `unit_spinners` records the full label + stepper row rect; accept a bordered/filled
-                // value box painted inside that row.
-                return r.intersects(target)
-                    && r.width() >= 20.0
-                    && r.height() >= 14.0
-                    && r.width() <= target.width() + 12.0
-                    && r.height() <= target.height() + 12.0;
-            }
-            if role_lc == "tab" {
-                // Accept either a boxed pill tab OR an underline tab-bar baseline/indicator intersecting
-                // the tab's bottom edge (`modal_underline_tab_bar`).
-                let is_underline = r.intersects(target.expand(4.0)) && r.height() <= 4.0 && r.width() >= (target.width() * 0.4).max(12.0);
-                if is_underline {
-                    return true;
-                }
-            }
-            r.intersects(target)
-                && r.width() <= target.width() + 24.0
-                && r.height() <= target.height() + 20.0
-                && r.width() >= (target.width() * 0.5).max(8.0)
-                && r.height() >= (target.height() * 0.5).max(8.0)
-        }
-        egui::Shape::LineSegment { points, stroke } if role_lc == "tab" => {
-            let has_stroke = stroke.width > 0.0 && stroke.color.a() > 0;
-            if !has_stroke {
-                return false;
-            }
-            let min_x = points[0].x.min(points[1].x);
-            let max_x = points[0].x.max(points[1].x);
-            let min_y = points[0].y.min(points[1].y);
-            let max_y = points[0].y.max(points[1].y);
-            let seg_rect = Rect::from_min_max(Pos2::new(min_x, min_y), Pos2::new(max_x, max_y));
-            seg_rect.intersects(target.expand(6.0)) && (max_x - min_x) >= (target.width() * 0.4).max(12.0)
-        }
-        egui::Shape::Circle(cs) => {
-            target.contains(cs.center)
-                && ((cs.stroke.width > 0.0 && cs.stroke.color.a() > 0) || (cs.fill.a() > 0 && modal_bg.is_none_or(|bg| cs.fill != bg)))
-        }
-        egui::Shape::Vec(v) => v.iter().any(|s| shape_has_visible_affordance(s, target, modal_bg, role_lc)),
-        _ => false,
-    }
-}
-
 fn find_modal_bg(shapes: &[ClippedShape], dlg_rect: Rect) -> Option<(usize, egui::Color32)> {
     fn walk(s: &egui::Shape, dlg: Rect) -> Option<egui::Color32> {
         match s {
@@ -1019,6 +985,7 @@ fn modal_resting_affordance_and_title_consistency() -> TestRes {
             title_styles.push((name.to_owned(), txt, sz, fam));
         }
 
+        let radios = radio_rects(drv.frame_meta());
         for n in &drv.frame_meta().entries {
             if !n.enabled || n.z_layer != curvebook_ui_egui::inspect::ZLayer::ModalDialog || !n.clipped_rect.is_positive() {
                 continue;
@@ -1030,7 +997,10 @@ fn modal_resting_affordance_and_title_consistency() -> TestRes {
             if n.label.trim() == "×" || n.widget_id.ends_with(".close") || n.widget_id.contains("help_email") || n.widget_id.contains("method_ref") {
                 continue;
             }
-            let has_vis = shapes.iter().skip(modal_start_idx).any(|c| shape_has_visible_affordance(&c.shape, n.clipped_rect, modal_bg, &role_lc));
+            let check_role =
+                if role_lc == "button" && n.value.as_ref().and_then(|v| v.get("expanded")).is_some() { "disclosure" } else { role_lc.as_str() };
+            let has_vis =
+                shapes.iter().skip(modal_start_idx).any(|c| shape_has_visible_affordance(&c.shape, n.clipped_rect, modal_bg, check_role, &radios));
             if !has_vis {
                 invisible.push(format!("[{name}] invisible resting {} `{}` (`{}`)", n.role, n.widget_id, n.label));
             }
@@ -1053,6 +1023,429 @@ fn modal_resting_affordance_and_title_consistency() -> TestRes {
     }
     if !all.is_empty() {
         return Err(all.join("\n\n"));
+    }
+    Ok(())
+}
+
+#[test]
+fn dark_high_contrast_and_german_sanity_sweep() -> TestRes {
+    use curvebook_ui_egui::theme::UiThemeMode;
+
+    let base = ShellFixture::rich_workspace_app();
+    let doc = base.document().clone();
+    let gs_id = SheetId::try_new("gs-xy").map_err(|e| e.to_string())?;
+    let ds_id = SheetId::try_new("ds-xy").map_err(|e| e.to_string())?;
+
+    let configs = [
+        ("dark_1280", UiThemeMode::Dark, "en", 1280.0, 800.0),
+        ("hc_1280", UiThemeMode::HighContrast, "en", 1280.0, 800.0),
+        ("de_960", UiThemeMode::Light, "de", 960.0, 640.0),
+    ];
+
+    let mut issues = Vec::new();
+    for (cfg, mode, locale, w, h) in configs {
+        let mut modals: Vec<(&str, UiApp)> = Vec::new();
+        for (name, open_fn) in [
+            ("print", &(|a: &mut UiApp| a.open_print_dialog_for(Some(&gs_id))) as &dyn Fn(&mut UiApp)),
+            ("export_figure", &|a: &mut UiApp| a.canvas_dialogs.open_export_figure_for_doc(&doc, &gs_id)),
+            ("exclude_with_reason", &|a: &mut UiApp| {
+                a.canvas_dialogs.open_exclude_with_reason(ds_id.clone(), vec![curvebook_tools::GridCellCoord::new(0, 0, 0)]);
+            }),
+            ("csv_export_all", &|a: &mut UiApp| {
+                a.canvas_dialogs.active_dialog =
+                    ActiveDialog::CsvExportOptions(curvebook_ui_egui::dialogs_canvas::CsvExportTargetKind::AllDataTables);
+            }),
+        ] {
+            let mut app = base.clone();
+            app.theme.mode = mode;
+            app.locale = locale.to_owned();
+            open_fn(&mut app);
+            modals.push((name, app));
+        }
+
+        for (name, app) in modals {
+            let mut drv = make_shell_driver(app, ViewportMetrics::new(w, h, 1.0));
+            let Some(dlg_rect) = drv.state().dialog_rect_pt else {
+                issues.push(format!("[{cfg}/{name}] missing dialog_rect_pt"));
+                continue;
+            };
+            let shapes = drv.clipped_shapes();
+            let (modal_start_idx, modal_bg) = match find_modal_bg(shapes, dlg_rect) {
+                Some((idx, bg)) => (idx, Some(bg)),
+                None => (0, None),
+            };
+            let radios = radio_rects(drv.frame_meta());
+            let entries: Vec<_> = drv.frame_meta().entries.clone();
+            for n in &entries {
+                if !n.enabled || n.z_layer != curvebook_ui_egui::inspect::ZLayer::ModalDialog || !n.clipped_rect.is_positive() {
+                    continue;
+                }
+                let role_lc = n.role.to_ascii_lowercase();
+                if !matches!(role_lc.as_str(), "button" | "radio" | "textbox" | "spinbutton" | "combobox" | "tab") {
+                    continue;
+                }
+                if n.label.trim() == "×"
+                    || n.widget_id.ends_with(".close")
+                    || n.widget_id.contains("help_email")
+                    || n.widget_id.contains("method_ref")
+                {
+                    continue;
+                }
+                let check_role =
+                    if role_lc == "button" && n.value.as_ref().and_then(|v| v.get("expanded")).is_some() { "disclosure" } else { role_lc.as_str() };
+                let has_vis = shapes
+                    .iter()
+                    .skip(modal_start_idx)
+                    .any(|c| shape_has_visible_affordance(&c.shape, n.clipped_rect, modal_bg, check_role, &radios));
+                if !has_vis {
+                    issues.push(format!("[{cfg}/{name}] invisible resting {} `{}` (`{}`)", n.role, n.widget_id, n.label));
+                }
+            }
+
+            // Spot-check hover feedback on Cancel / primary modal buttons in Dark/HC/de.
+            let vp = drv.viewport_rect();
+            for wid in ["modal.cancel", "modal.ok"] {
+                if let Some(btn) = drv.frame_meta().find_by_widget_id(wid).cloned()
+                    && btn.enabled
+                    && btn.clipped_rect.is_positive()
+                    && vp.contains(btn.clipped_rect.center())
+                {
+                    let _ = drv.hover_at(Pos2::new(1.0, 1.0));
+                    let before = shape_fingerprint_in_rect(drv.clipped_shapes(), btn.clipped_rect);
+                    if drv.hover_widget_id(wid).is_ok() {
+                        let after = shape_fingerprint_in_rect(drv.clipped_shapes(), btn.clipped_rect);
+                        if before == after {
+                            issues.push(format!("[{cfg}/{name}] `{wid}` had zero hover visual delta"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !issues.is_empty() {
+        return Err(format!("dark/HC/German sanity issues ({}):\n{}", issues.len(), issues.join("\n")));
+    }
+    Ok(())
+}
+
+#[test]
+fn every_next_control_has_a_previous() -> TestRes {
+    use std::collections::HashSet;
+
+    let base = ShellFixture::rich_workspace_app();
+    let doc = base.document().clone();
+    let gs_id = SheetId::try_new("gs-xy").map_err(|e| e.to_string())?;
+
+    let mut surfaces = canonical_surfaces()?;
+    let mut find_app = base.clone();
+    curvebook_ui_egui::dispatch_ui_command(&mut find_app, "ui.sheet.find", &json!({}))?.ok_or("unknown command ui.sheet.find")?;
+    surfaces.push(("modal_find", find_app));
+
+    let mut bubble_app = base.clone();
+    let _ = bubble_app.canvas_dialogs.open_bubble_plot(&doc, &gs_id);
+    surfaces.push(("modal_bubble", bubble_app));
+
+    let mut power_app = base;
+    power_app.canvas_dialogs.open_power_wizard();
+    surfaces.push(("modal_power", power_app));
+
+    let mut missing_prev = Vec::new();
+    for (surface, app) in surfaces {
+        let drv = make_shell_driver(app, ViewportMetrics::new(1440.0, 900.0, 1.0));
+        let all_ids: HashSet<&str> = drv.frame_meta().entries.iter().map(|e| e.widget_id.as_str()).collect();
+        for n in &drv.frame_meta().entries {
+            if !n.clipped_rect.is_positive() {
+                continue;
+            }
+            let wid = n.widget_id.as_str();
+            let candidate_prevs: Vec<String> = if let Some(prefix) = wid.strip_suffix("_next") {
+                vec![format!("{prefix}_prev"), format!("{prefix}_previous"), format!("{prefix}_back")]
+            } else if let Some(prefix) = wid.strip_suffix(".next") {
+                vec![format!("{prefix}.prev"), format!("{prefix}.previous"), format!("{prefix}.back")]
+            } else {
+                continue;
+            };
+            if !candidate_prevs.iter().any(|p| all_ids.contains(p.as_str())) {
+                missing_prev.push(format!("[{surface}] `{wid}` (`{}`) has no matching prev/back sibling", n.label));
+            }
+        }
+    }
+
+    if !missing_prev.is_empty() {
+        return Err(format!("Next-only controls without Previous ({}):\n{}", missing_prev.len(), missing_prev.join("\n")));
+    }
+    Ok(())
+}
+
+#[test]
+fn bundled_examples_live_reactivity_and_zero_preflight_warnings() -> TestRes {
+    let mut issues = Vec::new();
+    for spec in EXAMPLE_PROJECTS {
+        let mut session = match build_example_session_with_mode(spec.id, ExampleOpenMode::CompleteProject) {
+            Ok(s) => s,
+            Err(err) => {
+                issues.push(format!("[{}] build failed: {err}", spec.slug));
+                continue;
+            }
+        };
+
+        // Find the first editable numeric cell in the primary DataSheet and nudge it by +5%.
+        let edit_target = session.document().data_sheets.first().and_then(|ds| {
+            let sid = ds.id.clone();
+            let data_sets = match &ds.archetype {
+                curvebook_doc::TableArchetype::Xy(xy) => &xy.data_sets,
+                curvebook_doc::TableArchetype::Column(col) => &col.data_sets,
+                curvebook_doc::TableArchetype::Grouped(grp) => &grp.data_sets,
+                _ => return None,
+            };
+            data_sets.first().and_then(|ds_col| {
+                ds_col.cells.iter().enumerate().find_map(|(r, row_cells)| {
+                    row_cells.first().and_then(|c| {
+                        if let curvebook_doc::CellValue::Number(v) = c.value
+                            && v.is_finite()
+                        {
+                            Some((sid.clone(), r, 0usize, 0usize, if v.abs() > 1e-6 { v * 1.05 } else { v + 1.0 }))
+                        } else {
+                            None
+                        }
+                    })
+                })
+            })
+        });
+
+        if let Some((sid, row, col, subcol, new_val)) = edit_target
+            && let Err(err) =
+                session.execute("table.setCell", json!({ "sheet_id": sid.as_str(), "row": row, "col": col, "subcol": subcol, "value": new_val }))
+        {
+            issues.push(format!("[{}] table.setCell failed: {err}", spec.slug));
+            continue;
+        }
+
+        for rs in &session.document().result_sheets {
+            if rs.status != ResultStatus::UpToDate {
+                issues.push(format!("[{}] after live edit, result `{}` status is {:?}", spec.slug, rs.title(), rs.status));
+            }
+        }
+        let scene_ids: Vec<(String, SheetId)> = session
+            .document()
+            .graph_sheets
+            .iter()
+            .map(|g| (format!("graph:{}", g.title), g.id.clone()))
+            .chain(session.document().layout_sheets.iter().map(|l| (format!("layout:{}", l.title), l.id.clone())))
+            .collect();
+        for (label, sid) in scene_ids {
+            match session.render_sheet_scene(&sid) {
+                Ok(scene) => {
+                    for w in &scene.warnings {
+                        issues.push(format!("[{} / {label}] post-edit scene warning {}: {}", spec.slug, w.code, w.message));
+                    }
+                    for pf in curvebook_chart::preflight_check_scene(&scene) {
+                        if !pf.severity.eq_ignore_ascii_case("info") {
+                            issues.push(format!("[{} / {label}] post-edit preflight [{}] {}: {}", spec.slug, pf.severity, pf.code, pf.message));
+                        }
+                    }
+                }
+                Err(err) => issues.push(format!("[{} / {label}] post-edit render_sheet_scene failed: {err}", spec.slug)),
+            }
+        }
+    }
+
+    if !issues.is_empty() {
+        return Err(format!("bundled example live-reactivity issues ({}):\n{}", issues.len(), issues.join("\n")));
+    }
+    Ok(())
+}
+
+#[test]
+fn deterministic_gui_chaos_monkey() -> TestRes {
+    use curvebook_ui_egui::theme::UiThemeMode;
+
+    let app = ShellFixture::rich_workspace_app();
+    let tokens = curvebook_ui_egui::egui_shell::Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut drv = crate::common::make_shell_driver_with_state(
+        ShellTestState::new(app).with_commit_all().with_merge_passes(),
+        ViewportMetrics::new(1280.0, 800.0, 1.0),
+        tokens,
+    );
+
+    let sheet_ids = ["ds-xy", "rs-anova", "gs-xy", "ls-fig", "ds-grp"];
+    let viewports = [(1280.0, 800.0), (960.0, 640.0), (1440.0, 900.0), (800.0, 600.0)];
+    let themes = [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast];
+
+    let mut issues = Vec::new();
+    let mut seed: u64 = 0xC0DE_B00Cu64;
+    let next_rand = |s: &mut u64| -> usize {
+        *s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        usize::try_from((*s >> 33) & 0xFFFF).unwrap_or(0)
+    };
+
+    for step in 0..24usize {
+        let action = next_rand(&mut seed) % 6;
+        match action {
+            0 => {
+                let sid = sheet_ids[next_rand(&mut seed) % sheet_ids.len()];
+                let _ = drv.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": sid }));
+                drv.run_settled();
+            }
+            1 => {
+                let (w, h) = viewports[next_rand(&mut seed) % viewports.len()];
+                drv.set_viewport(ViewportMetrics::new(w, h, 1.0));
+                drv.run_settled();
+            }
+            2 => {
+                let mode = themes[next_rand(&mut seed) % themes.len()];
+                drv.state_mut().app.theme.mode = mode;
+                let t = curvebook_ui_egui::egui_shell::Tokens::from_theme_spec(&drv.state().app.theme, &drv.state().app.locale);
+                drv.set_tokens(t);
+                drv.run_settled();
+            }
+            3 => {
+                let doc = drv.state().app.document().clone();
+                let gs_id = SheetId::try_new("gs-xy").map_err(|e| e.to_string())?;
+                match next_rand(&mut seed) % 3 {
+                    0 => drv.state_mut().app.canvas_dialogs.active_dialog = ActiveDialog::About,
+                    1 => drv.state_mut().app.open_print_dialog_for(Some(&gs_id)),
+                    _ => drv.state_mut().app.canvas_dialogs.open_export_figure_for_doc(&doc, &gs_id),
+                }
+                drv.run_settled();
+                let _ = drv.press_key("Escape", KeyModifiers::default());
+                if drv.state().app.canvas_dialogs.active_dialog != ActiveDialog::None {
+                    issues.push(format!("[step {step}] Esc failed to dismiss modal: {:?}", drv.state().app.canvas_dialogs.active_dialog));
+                }
+            }
+            4 => {
+                let _ = drv.press_key("Z", KeyModifiers { ctrl: true, ..Default::default() });
+            }
+            _ => {
+                let _ = drv.press_key("Z", KeyModifiers { ctrl: true, shift: true, ..Default::default() });
+            }
+        }
+
+        if let Some(err) = drv.state().last_intent_error.clone() {
+            issues.push(format!("[step {step}] unexpected intent error: {err}"));
+            drv.state_mut().last_intent_error = None;
+        }
+        if drv.state().app.document().active_sheet_id.is_none() {
+            issues.push(format!("[step {step}] active_sheet_id became None"));
+        }
+    }
+
+    if !issues.is_empty() {
+        return Err(format!("chaos monkey issues ({}):\n{}", issues.len(), issues.join("\n")));
+    }
+    Ok(())
+}
+
+#[test]
+fn vision_qa_capture_pack() -> TestRes {
+    use curvebook_engine::ExampleProjectId;
+    use curvebook_render::RenderTargetSpec;
+    use curvebook_ui_egui::ScreenshotRegionTarget;
+    use curvebook_ui_egui::theme::UiThemeMode;
+
+    let out_dir = std::env::var("CURVEBOOK_QA_SCREENSHOT_DIR").ok();
+    if let Some(dir) = &out_dir {
+        std::fs::create_dir_all(dir).map_err(|e| format!("create_dir_all({dir}): {e}"))?;
+    }
+
+    let mut cases: Vec<(&str, UiApp, u32, u32)> = Vec::new();
+    cases.push(("01_welcome_light", UiApp::new(), 1280, 800));
+
+    let example_app = |id: ExampleProjectId, pick_graph: bool, pick_result: bool| -> Result<UiApp, String> {
+        let mut session = build_example_session_with_mode(id, ExampleOpenMode::CompleteProject).map_err(|e| e.to_string())?;
+        let target_sid = if pick_graph {
+            session.document().graph_sheets.first().map(|g| g.id.clone())
+        } else if pick_result {
+            session.document().result_sheets.first().map(|r| r.id.clone())
+        } else {
+            session.document().layout_sheets.first().map(|l| l.id.clone())
+        };
+        if let Some(sid) = target_sid {
+            let _ = session.execute("sheet.select", json!({ "sheet_id": sid.as_str() }));
+        }
+        Ok(UiApp::from_session(session))
+    };
+
+    cases.push(("02_dose_response_graph", example_app(ExampleProjectId::DoseResponse4pl, true, false)?, 1280, 800));
+    cases.push(("03_two_way_anova_result", example_app(ExampleProjectId::TwoWayAnovaInteraction, false, true)?, 1280, 800));
+    cases.push(("04_kaplan_meier_graph", example_app(ExampleProjectId::KaplanMeierSurvival, true, false)?, 1280, 800));
+    cases.push(("05_contingency_roc_graph", example_app(ExampleProjectId::ContingencyAndRoc, true, false)?, 1280, 800));
+    cases.push(("06_publication_layout", example_app(ExampleProjectId::PublicationFigureLayout, false, false)?, 1280, 800));
+
+    let mut split_app = example_app(ExampleProjectId::TwoWayAnovaInteraction, true, false)?;
+    curvebook_ui_egui::dispatch_ui_command(&mut split_app, "ui.split.toggle", &json!({}))?.ok_or("unknown command ui.split.toggle")?;
+    cases.push(("07_split_view_data_graph", split_app, 1280, 800));
+
+    let mut dark_app = example_app(ExampleProjectId::DoseResponse4pl, true, false)?;
+    dark_app.theme.mode = UiThemeMode::Dark;
+    cases.push(("08_dark_mode_graph", dark_app, 1280, 800));
+
+    let mut de_app = example_app(ExampleProjectId::OneWayAnovaTukey, true, false)?;
+    de_app.locale = "de".to_owned();
+    cases.push(("09_german_locale_960", de_app, 960, 640));
+
+    let base = ShellFixture::rich_workspace_app();
+    let doc = base.document().clone();
+    let gs_id = SheetId::try_new("gs-xy").map_err(|e| e.to_string())?;
+
+    let mut analyze_app = base.clone();
+    curvebook_ui_egui::dispatch_ui_command(&mut analyze_app, "ui.analyze.open", &json!({}))?.ok_or("unknown command ui.analyze.open")?;
+    cases.push(("10_modal_analyze_picker", analyze_app, 1280, 800));
+
+    let mut export_app = base.clone();
+    export_app.canvas_dialogs.open_export_figure_for_doc(&doc, &gs_id);
+    cases.push(("11_modal_export_figure", export_app, 1280, 800));
+
+    let mut hc_app = example_app(ExampleProjectId::TwoGroupComparison, true, false)?;
+    hc_app.theme.mode = UiThemeMode::HighContrast;
+    cases.push(("12_high_contrast_graph", hc_app, 1280, 800));
+
+    let mut mean_lums = std::collections::BTreeMap::<&str, f64>::new();
+    let mut prev_png: Option<(&str, Vec<u8>)> = None;
+    for (name, mut app, w, h) in cases {
+        let (png, rw, rh) = app
+            .render_egui_shell_screenshot_png(RenderTargetSpec { width_px: w, height_px: h, dpi: 96 }, ScreenshotRegionTarget::FullWindow)
+            .map_err(|e| format!("[{name}] screenshot render failed: {e}"))?;
+        if png.is_empty() || rw != w || rh != h {
+            return Err(format!("[{name}] unexpected screenshot dimensions ({rw}x{rh}, expected {w}x{h})"));
+        }
+        let mut dec = png::Decoder::new(std::io::Cursor::new(&png));
+        dec.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
+        let mut reader = dec.read_info().map_err(|e| format!("[{name}] PNG decode info: {e}"))?;
+        let mut buf = vec![0u8; reader.output_buffer_size().ok_or("png buffer size")?];
+        let info = reader.next_frame(&mut buf).map_err(|e| format!("[{name}] PNG decode frame: {e}"))?;
+        if info.width != w || info.height != h {
+            return Err(format!("[{name}] decoded PNG {}x{} != {w}x{h}", info.width, info.height));
+        }
+        let (mut sum, mut sum_sq, mut n) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for px in buf[..info.buffer_size()].as_chunks::<4>().0.iter().step_by(7) {
+            let y = 0.2126 * f64::from(px[0]) + 0.7152 * f64::from(px[1]) + 0.0722 * f64::from(px[2]);
+            sum += y;
+            sum_sq += y * y;
+            n += 1.0;
+        }
+        let mean = sum / n.max(1.0);
+        let var = (sum_sq / n.max(1.0) - mean * mean).max(0.0);
+        if var < 25.0 {
+            return Err(format!("[{name}] degenerate near-solid frame (mean={mean:.1}, var={var:.1})"));
+        }
+        mean_lums.insert(name, mean);
+        if let Some((prev_name, prev_bytes)) = &prev_png
+            && prev_bytes == &png
+        {
+            return Err(format!("[{name}] rendered identical PNG bytes to [{prev_name}]"));
+        }
+        prev_png = Some((name, png.clone()));
+        if let Some(dir) = &out_dir {
+            let path = std::path::Path::new(dir).join(format!("{name}.png"));
+            std::fs::write(&path, &png).map_err(|e| format!("write {}: {e}", path.display()))?;
+        }
+    }
+    let light_lum = mean_lums.get("02_dose_response_graph").copied().ok_or("missing light lum")?;
+    let dark_lum = mean_lums.get("08_dark_mode_graph").copied().ok_or("missing dark lum")?;
+    if dark_lum >= light_lum - 30.0 {
+        return Err(format!("dark mode ({dark_lum:.1}) was not noticeably darker than light mode ({light_lum:.1})"));
     }
     Ok(())
 }

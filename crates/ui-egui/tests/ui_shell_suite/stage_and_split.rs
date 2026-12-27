@@ -5,58 +5,36 @@
 //! async `ChartScene` / `LayoutScene` viewport, `grid_core` 1M-cell zero-clone navigation, and
 //! multi-locale parity.
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use crate::prelude::*;
 use std::time::{Duration, Instant};
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, CellCoord, CellValue, ChecklistItem, ChecklistStatus, CiBound, ColumnDesignHint, ColumnTable, ConstantValue,
-    CurveSamplePoint, DataSheet, DescriptiveSpec, DiagnosticPlotKind, EquationDisplayMode, FittedCurveOverlay, FloatingNote, GlmFamily, GlmSpec,
-    GraphAnnotation, GraphKind, GraphSheet, HookSource, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InternalLinkKind, JournalWidthPreset,
-    LayoutItem, LayoutSpec, LinearRegressionSpec, LinkSource, LinkedDataRegion, NonlinearFitSpec, NormalizeAnchor, PairwiseBracketSpec,
-    PairwiseComparisonRecord, PhysicalUnit, RectPt, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind,
-    SheetCellRange, SheetFolderKind, SheetId, SimpleLogisticSpec, SplineLowessSpec, SubcolumnMode, SurvivalTable, TableArchetype,
-    TransformAnalysisSpec, XColumnMode, XyTable,
+    CiBound, FloatingNote, ImportFilterSpec, ImportPlacementSpec, LinearRegressionSpec, NormalizeAnchor, PairwiseBracketSpec,
+    PairwiseComparisonRecord, PhysicalUnit, SimpleLogisticSpec, SplineLowessSpec, SurvivalTable,
 };
-use curvebook_engine::Session;
 use curvebook_render::{RasterImage, encode_png};
-use curvebook_tools::GridCellCoord;
 use curvebook_ui_egui::dialogs_canvas::InsertModelEquationDialogState;
-use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, copy_result_table_to_clipboard};
-use curvebook_ui_egui::egui_shell::canvas_view::{
-    CanvasPerSheetViewportState, CanvasViewContext, CanvasViewEguiState, compute_ruler_ticks, render_canvas_view, resolve_live_equation_tex,
-};
+use curvebook_ui_egui::dialogs_canvas::copy_result_table_to_clipboard;
+use curvebook_ui_egui::egui_shell::canvas_view::{CanvasPerSheetViewportState, compute_ruler_ticks, resolve_live_equation_tex};
 use curvebook_ui_egui::egui_shell::center_stage::{
     CenterStageContext, CenterStageFrameReport, CenterStageMode, ProgressModalState, SplitPaneSlot, render_center_stage, resolve_center_stage_mode,
 };
 use curvebook_ui_egui::egui_shell::driver::{
-    BETA_LOCALE_CODES, EguiHumanPathDriver, TextBleedPolicy, accesskit_accessible_name, build_driver_font_definitions, extract_rendered_text_runs,
-    panel_header_baseline_parity, split_targeting_parity, split_unified_datagrid_parity,
+    extract_rendered_text_runs, panel_header_baseline_parity, split_targeting_parity, split_unified_datagrid_parity,
 };
 use curvebook_ui_egui::egui_shell::info_view::{InfoViewEguiState, render_info_view};
-use curvebook_ui_egui::egui_shell::inspect_bridge::HybridCoexistenceArbiter;
 use curvebook_ui_egui::egui_shell::results_view::{
-    ResultTabCategory, ResultVisibleRows, ResultsViewEguiState, format_result_cell_display_text, render_results_view, render_results_view_for_sheet,
-    resolve_linked_graphs, resolve_linked_source_sheets,
+    ResultTabCategory, ResultVisibleRows, ResultsViewEguiState, ResultsViewRenderInput, format_result_cell_display_text, render_results_view,
+    render_results_view_for_sheet, resolve_linked_graphs, resolve_linked_source_sheets,
 };
 use curvebook_ui_egui::egui_shell::sheet_find_bar::{
     DataSheetFindMatch, ResultFindMatchKind, ResultSheetFindMatch, SheetFindBarContext, SheetFindBarState, X_OR_TIME_COL_SENTINEL,
     find_matches_in_data_sheet_cached, find_matches_in_data_sheet_with_locale, find_matches_in_result_sheet, find_matches_in_result_sheet_cached,
     render_sheet_find_bar,
 };
-use curvebook_ui_egui::egui_shell::{EguiShellViewState, FrameInspectMeta, LayoutMetrics, PendingUiIntents, ShellLayoutInput, Tokens, UiIntent};
-use curvebook_ui_egui::i18n::LocalePreset;
-use curvebook_ui_egui::interaction::{KeyModifiers, ViewportMetrics};
-use curvebook_ui_egui::workspace_nav::ActiveWorkspacePane;
-use curvebook_ui_egui::{PointerButton, StubPlatformClipboardAdapter, UiApp, UiThemeMode, handle_control_line};
-use egui::{Key, Modifiers, Pos2, Rect, Shape, pos2};
-use serde_json::json;
+use curvebook_ui_egui::{PointerButton, StubPlatformClipboardAdapter, handle_control_line};
 
-use crate::common::{
-    ShellFixture, ShellTestState, assert_clean_parity, click_widget_in_pane as click_cell_in_pane, collect_shell_shapes, encode_base64,
-    find_widget_in_pane, make_shell_driver, make_shell_driver_with_state, run_shell_raw_frame, select_nav_kind_filter, select_sheet_and_settle,
-    set_textbox_and_commit, settle_shell_raw_frames, widget_center, widget_selected,
-};
+use crate::common::click_widget_in_pane as click_cell_in_pane;
 
 type BoxRes = Result<(), Box<dyn std::error::Error>>;
 
@@ -572,17 +550,17 @@ fn center_stage_qol7_bottom_banners_diagnostic_clipping_and_linked() -> BoxRes {
     let app3 = ShellFixture::from_doc(make_full_project_app()?.document().clone())
         .with_column_grid("col-src", "Source Cohort", 2, 4)
         .with_doc_mut(|doc| {
-            doc.data_sheets[0].linked_regions.push(LinkedDataRegion {
-                id: String::from("link-1"),
-                spec: ImportLinkSpec {
+            doc.data_sheets[0].linked_regions.push(LinkedDataRegion::new(
+                String::from("link-1"),
+                ImportLinkSpec {
                     source: LinkSource::InternalSheet { sheet_id: SheetId::new("col-src"), kind: InternalLinkKind::DataSheet, tab_id: None, range },
                     filter: ImportFilterSpec::default(),
                     placement: ImportPlacementSpec::default(),
                 },
-                target_range: range,
-                owned_cells: None,
-                provenance_summary: String::from("From Source Cohort"),
-            });
+                range,
+                String::from("From Source Cohort"),
+                None,
+            ));
         })
         .with_active_sheet("col-1")
         .into_app();
@@ -605,8 +583,7 @@ fn center_stage_progress_modal_chrono_free_indeterminate_determinate_cancel() ->
     });
     let mut driver = make_stage_driver(StageHarness::new(app), ViewportMetrics::new(960.0, 600.0, 1.0), Tokens::default());
     assert!(
-        driver.frame_meta().find_by_widget_id("modal.progress.backdrop").is_some()
-            && driver.frame_meta().find_by_widget_id("modal.progress.card").is_some()
+        driver.frame_meta().find_by_widget_id("modal.backdrop").is_some() && driver.frame_meta().find_by_widget_id("modal.progress.card").is_some()
     );
     driver.state_mut().views.progress_modal.as_mut().unwrap().progress_0_to_1 = Some(0.42);
     driver.run_settled();
@@ -952,19 +929,18 @@ fn canvas_view_async_raster_hover_pairwise_cld_km_tex_layout_drilldown() -> BoxR
                 font_size_pt: 11.0,
                 bordered: true,
             });
-            doc.graph_sheets[0].spec.comparisons = (0..7)
-                .map(|i| PairwiseBracketSpec {
-                    result_sheet_id: SheetId::new("res-1"),
-                    group_a: 0,
-                    group_b: (i % 2) + 1,
-                    style: Default::default(),
-                    label_mode: Default::default(),
-                    hide_if_non_significant: false,
-                    stroke_width_pt: 1.0,
-                    font_size_pt: 9.0,
-                    bracket_step_pt: 10.0,
-                })
-                .collect();
+            doc.graph_sheets[0].spec.comparisons = Vec::from_iter((0..7).map(|i| PairwiseBracketSpec {
+                result_sheet_id: SheetId::new("res-1"),
+                group_a: 0,
+                group_b: (i % 2) + 1,
+                style: Default::default(),
+                label_mode: Default::default(),
+                hide_if_non_significant: false,
+                stroke_width_pt: 1.0,
+                font_size_pt: 9.0,
+                bracket_step_pt: Some(10.0),
+                cells: None,
+            }));
         })
         .with_active_sheet("g-1")
         .into_app();
@@ -1042,8 +1018,9 @@ fn canvas_view_heatmap_colorbar_hover_readout() -> BoxRes {
 
     let paper = driver.state().paper_rect.expect("heatmap paper rect");
     let scene = driver.state().app.session().render_sheet_scene(&SheetId::new("g-heat"))?;
-    let cb_rect = scene.primitives.iter().find_map(|p| {
-        let curvebook_chart::ScenePrimitive::Path { path, fill: Some(_), .. } = p else { return None };
+    // CB-1977: Union all narrow filled colorbar gradient bands right of the plot midpoint; fail closed if missing.
+    let cb_rect = scene.primitives.iter().fold(None::<(f64, f64, f64, f64)>, |acc, p| {
+        let curvebook_chart::ScenePrimitive::Path { path, fill: Some(_), .. } = p else { return acc };
         let pts: Vec<(f64, f64)> = path
             .commands
             .iter()
@@ -1053,20 +1030,23 @@ fn canvas_view_heatmap_colorbar_hover_readout() -> BoxRes {
             })
             .collect();
         if pts.len() < 4 {
-            return None;
+            return acc;
         }
         let (x0, x1) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &(x, _)| (lo.min(x), hi.max(x)));
         let (y0, y1) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &(_, y)| (lo.min(y), hi.max(y)));
-        (x1 - x0 <= 24.0 && y1 - y0 >= 40.0 && x0 >= scene.plot_rect_pt.x + scene.plot_rect_pt.width * 0.5).then_some((x0, x1, y0, y1))
+        let (w, h) = (x1 - x0, y1 - y0);
+        if !(w > 0.5 && w <= 24.0 && h > 0.1 && x0 >= scene.plot_rect_pt.x + scene.plot_rect_pt.width * 0.5) {
+            return acc;
+        }
+        Some(acc.map_or((x0, x1, y0, y1), |(ax0, ax1, ay0, ay1)| (ax0.min(x0), ax1.max(x1), ay0.min(y0), ay1.max(y1))))
     });
-
-    if let Some((x0, x1, y0, y1)) = cb_rect {
-        let cx = ((x0 + x1) * 0.5) as f32 / scene.width_pt as f32 * paper.width() + paper.left();
-        let cy = ((y0 + y1) * 0.5) as f32 / scene.height_pt as f32 * paper.height() + paper.top();
-        driver.hover_at(pos2(cx, cy))?;
-        assert!(driver.state().colorbar_hovered);
-        assert!(driver.state().view.hover_readout.as_ref().is_some_and(|h| h.value_summary.contains('#')));
-    }
+    let (x0, x1, y0, y1) = cb_rect.ok_or("CB-1977: expected heatmap colorbar gradient steps in rendered scene")?;
+    assert!(y1 - y0 >= 40.0, "CB-1977: colorbar union height {:.1} pt < 40 pt", y1 - y0);
+    let cx = ((x0 + x1) * 0.5) as f32 / scene.width_pt as f32 * paper.width() + paper.left();
+    let cy = ((y0 + y1) * 0.5) as f32 / scene.height_pt as f32 * paper.height() + paper.top();
+    driver.hover_at(pos2(cx, cy))?;
+    assert!(driver.state().colorbar_hovered, "CB-1977: hovering colorbar ({cx}, {cy}) must set colorbar_hovered");
+    assert!(driver.state().view.hover_readout.as_ref().is_some_and(|h| h.value_summary.contains('#')), "CB-1977: missing hex swatch readout");
     Ok(())
 }
 
@@ -1496,17 +1476,10 @@ fn aud_08_09_13_canvas_rulers_equation_tex_find_bar_and_split_results() -> BoxRe
     let mut rv = ResultsViewEguiState::default();
     rv.scroll_to_match(SheetId::new("res-sw"), 0, ResultFindMatchKind::DataCell, 0, 0);
     let mut i_sc = PendingUiIntents::new();
+    let res_sw_id = SheetId::new("res-sw");
+    let sw_in = ResultsViewRenderInput { app: &sw_app, sheet_id: Some(&res_sw_id), tokens: &tok, enabled: true };
     run_egui_pass_with_ctx(&egui::Context::default(), egui::vec2(800.0, 500.0), Default::default(), true, |_, ui| {
-        let _ = render_results_view_for_sheet(
-            ui,
-            &sw_app,
-            Some(&SheetId::new("res-sw")),
-            &mut rv,
-            &tok,
-            true,
-            &mut FrameInspectMeta::default(),
-            &mut i_sc,
-        );
+        let _ = render_results_view_for_sheet(ui, sw_in, &mut rv, &mut FrameInspectMeta::default(), &mut i_sc);
     })?;
     assert!(
         i_sc.intents().iter().any(|i| matches!(i, UiIntent::SyncResultSelection { sheet_id, tab_index: 0, .. } if sheet_id.as_str() == "res-sw"))
@@ -1523,16 +1496,17 @@ fn aud_08_09_13_canvas_rulers_equation_tex_find_bar_and_split_results() -> BoxRe
         ..ResultsViewEguiState::default()
     };
     let (ctx_sw, mut m_sw) = (egui::Context::default(), FrameInspectMeta::default());
+    let sw_in2 = ResultsViewRenderInput { app: &sw_app, sheet_id: Some(&res_sw_id), tokens: &tok, enabled: true };
     run_egui_pass_with_ctx(&ctx_sw, egui::vec2(800.0, 500.0), Default::default(), true, |c, ui| {
         m_sw.begin_pass(c);
-        render_results_view_for_sheet(ui, &sw_app, Some(&SheetId::new("res-sw")), &mut rv2, &tok, true, &mut m_sw, &mut PendingUiIntents::new());
+        render_results_view_for_sheet(ui, sw_in2, &mut rv2, &mut m_sw, &mut PendingUiIntents::new());
     })?;
     let t1_r = m_sw.find_by_widget_id("result.tab.t1").ok_or("t1")?.clipped_rect;
     let mut i_t1 = PendingUiIntents::new();
     run_egui_pass_with_ctx(&ctx_sw, egui::vec2(800.0, 500.0), click_input(t1_r.center()), true, |c, ui| {
         let mut m2 = FrameInspectMeta::default();
         m2.begin_pass(c);
-        render_results_view_for_sheet(ui, &sw_app, Some(&SheetId::new("res-sw")), &mut rv2, &tok, true, &mut m2, &mut i_t1);
+        render_results_view_for_sheet(ui, sw_in2, &mut rv2, &mut m2, &mut i_t1);
     })?;
     assert!(rv2.selected_cell.is_none() && rv2.selection_anchor.is_none());
     let _ = i_t1.commit_all_if_settled(&mut sw_app, false);
@@ -2814,22 +2788,25 @@ fn results_table_keyboard_nav_scroll_range_copy_matches_headless() -> BoxRes {
     let target_wid = format!("result.cell.{}.1", sel_range.1);
     assert!(driver.frame_meta().find_by_widget_id(&target_wid).is_some(), "focused cell {target_wid} must be scrolled into view");
 
-    // Copy via Cmd/Ctrl+C (#35 removed redundant inline result.copy_selection) and verify strictly
-    // selected cell values (#27: no silently prepended headers or synthetic Row column).
+    // Copy via Cmd/Ctrl+C and verify strictly selected full-precision cells (no prepended headers).
     let _ = last_data_row;
     driver.press_egui_key(Key::C, Modifiers::COMMAND);
     let copied = driver.state().app.canvas_dialogs.result_view.last_copied_tsv.clone().ok_or("missing copied TSV")?;
-    let expected_lines: Vec<String> = (sel_range.0..=sel_range.1)
-        .map(|r| {
-            let mut parts = Vec::new();
-            for c in sel_range.2..=sel_range.3 {
-                parts.push(format_result_cell_display_text(&oracle_tab.rows[r][c], oracle_rs, oracle_tab));
+    let rows: Vec<Vec<&str>> = copied.lines().map(|l| l.split('\t').collect()).collect();
+    assert_eq!(rows.len(), sel_range.1 - sel_range.0 + 1);
+    for (ri, r) in (sel_range.0..=sel_range.1).enumerate() {
+        assert_eq!(rows[ri].len(), sel_range.3 - sel_range.2 + 1);
+        for (ci, c) in (sel_range.2..=sel_range.3).enumerate() {
+            match &oracle_tab.rows[r][c] {
+                ResultCell::Number { value, .. } => assert_eq!(rows[ri][ci].parse::<f64>().ok(), Some(*value)),
+                ResultCell::Integer(n) => assert_eq!(rows[ri][ci], n.to_string()),
+                ResultCell::ConfidenceInterval { lower: CiBound::Finite(a), upper: CiBound::Finite(b) } => {
+                    assert_eq!(rows[ri][ci], format!("[{a}, {b}]"))
+                }
+                cell => assert_eq!(rows[ri][ci], format_result_cell_display_text(cell, oracle_rs, oracle_tab)),
             }
-            parts.join("\t")
-        })
-        .collect();
-    let expected_tsv = expected_lines.join("\n");
-    assert_eq!(copied, expected_tsv, "copied keyboard range must match headless ResultTab values");
+        }
+    }
 
     // Verify Home / End / PageUp movement.
     driver.press_egui_key(Key::Home, Modifiers::NONE);
@@ -3123,9 +3100,9 @@ fn n11_diagnostic_banner_excludes_summary_headers_and_deleted_upstream_links() -
     let mut app = ShellFixture::default_project().with_xy("xy-d", "Linked XY", "X", &[1.0, 2.0], &[("Y", &[3.0, 4.0])]).into_app();
     let mut doc = app.document().clone();
     if let Some(ds) = doc.data_sheet_mut(&SheetId::new("xy-d")) {
-        ds.linked_regions.push(LinkedDataRegion {
-            id: String::from("lnk-deleted"),
-            spec: ImportLinkSpec {
+        ds.linked_regions.push(LinkedDataRegion::new(
+            String::from("lnk-deleted"),
+            ImportLinkSpec {
                 source: LinkSource::InternalSheet {
                     sheet_id: SheetId::new("deleted-res-999"),
                     kind: InternalLinkKind::AnalyzableResultSheet,
@@ -3135,10 +3112,10 @@ fn n11_diagnostic_banner_excludes_summary_headers_and_deleted_upstream_links() -
                 placement: ImportPlacementSpec::default(),
                 filter: ImportFilterSpec::default(),
             },
-            target_range: SheetCellRange { start: CellCoord::new(0, 0, 0), end: CellCoord::new(1, 0, 0) },
-            provenance_summary: String::from("Deleted Result"),
-            owned_cells: None,
-        });
+            SheetCellRange { start: CellCoord::new(0, 0, 0), end: CellCoord::new(1, 0, 0) },
+            String::from("Deleted Result"),
+            None,
+        ));
     }
     app = UiApp::from_session(Session::from_document(doc));
     app.execute_command("sheet.select", json!({ "sheet_id": "xy-d" }))?;

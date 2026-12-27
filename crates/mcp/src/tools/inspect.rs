@@ -162,7 +162,7 @@ pub(super) fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, 
             };
             let doc_summary = match state.send_live_control("doc.inspect", json!({})) {
                 Ok(v) => v,
-                Err(_) => json!({}),
+                Err(payload) => return Ok(errors::result_from_payload(&payload)),
             };
             state.seed_live_inventory_hash(&doc_summary);
             let mut out = build_live_overview_summary(state, doc_summary, &snapshot, detail, sections.as_ref(), max_scalars);
@@ -232,7 +232,7 @@ pub(super) fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, 
         let Some(section) = doc.sheet_section(&target) else {
             return Ok(errors::result_from_code(
                 ErrorCode::NotFound,
-                format!("sheet '{}' not found; call `doc_inspect` with no `sheet_id` to list valid sheet IDs", target.as_str()),
+                format!("sheet '{}' not found; call `inspect_project` with no `sheet_id` to list valid sheet IDs", target.as_str()),
             ));
         };
         let sec_name = match section {
@@ -293,7 +293,7 @@ fn inspect_single_sheet(
     let Some(section) = doc.sheet_section(target) else {
         return Ok(errors::result_from_code(
             ErrorCode::NotFound,
-            format!("sheet '{}' not found; call `doc_inspect` with no `sheet_id` to list valid sheet IDs", target.as_str()),
+            format!("sheet '{}' not found; call `inspect_project` with no `sheet_id` to list valid sheet IDs", target.as_str()),
         ));
     };
     let full_detail = detail == InspectDetail::Full;
@@ -827,5 +827,16 @@ mod tests {
         let remediation = sc.get("remediation").and_then(Value::as_str).unwrap_or_default();
         assert!(remediation.contains("compact") && remediation.contains("sections"), "{remediation}");
         assert!(!encode_doc_inspect_result(json!({ "ok": true })).expect("encode small").is_error);
+    }
+
+    #[test]
+    fn parse_bounded_limit_enforces_inclusive_bounds_and_default() {
+        use super::parse_bounded_limit;
+
+        assert_eq!(parse_bounded_limit(None, "max_rows", 100, 25).expect("default"), 25);
+        assert_eq!(parse_bounded_limit(Some(1), "max_rows", 100, 25).expect("lower bound"), 1);
+        assert_eq!(parse_bounded_limit(Some(100), "max_rows", 100, 25).expect("upper bound"), 100);
+        assert!(parse_bounded_limit(Some(0), "max_rows", 100, 25).is_err(), "zero must be rejected");
+        assert!(parse_bounded_limit(Some(101), "max_rows", 100, 25).is_err(), "above max must be rejected");
     }
 }

@@ -4,24 +4,24 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use curvebook_doc::{
-    ColorChannelMapping, GraphSheet, LevelOrderSpec, MultivariateGraphEncoding, MultivariatePlotMode, ProjectDocument, SizeChannelMapping,
-    TableArchetype, VariableColumn, VariableRole,
+    ColorChannelMapping, ColorScale, GraphSheet, LevelOrderSpec, MultivariateGraphEncoding, MultivariatePlotMode, ProjectDocument,
+    SizeChannelMapping, TableArchetype, VariableColumn, VariableRole,
 };
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::chi2_isf;
 use curvebook_math::sum::covariance;
-use curvebook_palette::{ColorRamp, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
+use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
 
 use crate::markers::{MarkerSizingMode, emit_marker, emit_marker_with_mode, rotated_ellipse_path};
 use crate::scales::label_layout::{LabelRepelConfig, RepelLabelInput, place_repelled_labels};
 use crate::scales::{
-    BubbleMarkKind, BubbleSizeScale, LegendEntry, LegendPlacement, NO_SIZE_STROKE_COLOR, bubble_size_guide_width_pt, draw_bubble_size_guide,
-    draw_colorbar, render_legend_with_placement,
+    BubbleMarkKind, BubbleSizeScale, ContinuousColorSpec, LegendEntry, LegendPlacement, NO_SIZE_STROKE_COLOR, apply_diverging_center_domain,
+    bubble_size_guide_width_pt_with_categories, categorical_bubble_radius, draw_bubble_size_guide_with_categories, draw_colorbar,
+    emit_non_positive_log_color_warning, evaluate_continuous_color, render_legend_with_placement, sanitize_color_domain,
 };
 use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, SourceCellId, TextAnchor};
 use crate::survival_cat::{
-    PlotMarginConfig, SegmentedFrameSpec, alpha_fill, draw_empty_open_frame, layout_and_render_segmented_chrome, normalize_domain_fraction,
-    polygon_path, sanitize_range, solid_stroke,
+    PlotMarginConfig, SegmentedFrameSpec, alpha_fill, draw_empty_open_frame, layout_and_render_segmented_chrome, polygon_path, solid_stroke,
 };
 use crate::xy::SegmentedAxis;
 
@@ -52,6 +52,7 @@ struct BubblePoint {
     color_cat_idx: Option<usize>,
     color_scalar: Option<f64>,
     size_scalar: Option<f64>,
+    size_cat_radius: Option<f64>,
     label: Option<String>,
 }
 
@@ -147,6 +148,7 @@ struct ExtractedBubbleData {
     excluded_xy: Vec<(f64, f64)>,
     unassigned_color_count: usize,
     bubble_scale: Option<(BubbleSizeScale, String)>,
+    size_categories: Option<Vec<(String, f64)>>,
 }
 
 fn extract_bubble_data(
@@ -165,6 +167,15 @@ fn extract_bubble_data(
         if x_is_cat { x_levels.iter().enumerate().map(|(i, l)| (l.as_str(), i)).collect() } else { HashMap::new() };
     let cat_level_index: HashMap<&str, usize> =
         if is_cat_color { cat_levels.iter().enumerate().map(|(i, l)| (l.as_str(), i)).collect() } else { HashMap::new() };
+    let size_cat_spec: Option<(usize, f64, f64, Vec<String>)> = match enc.size {
+        SizeChannelMapping::Variable { column, min_radius_pt, max_radius_pt } => mv
+            .variables
+            .get(column)
+            .and_then(|c| (c.role == VariableRole::Categorical).then(|| (column, min_radius_pt, max_radius_pt, column_categorical_levels(c, None)))),
+        SizeChannelMapping::Constant { .. } => None,
+    };
+    let size_cat_index: HashMap<&str, usize> =
+        size_cat_spec.as_ref().map(|(_, _, _, lvls)| lvls.iter().enumerate().map(|(i, l)| (l.as_str(), i)).collect()).unwrap_or_default();
     let mut tok_scratch = String::new();
     let mut unassigned_color_count = 0_usize;
     let mut points = Vec::new();
@@ -192,10 +203,25 @@ fn extract_bubble_data(
         if is_cat_color && cat_idx.is_none() {
             unassigned_color_count += 1;
         }
-        let size_scalar = extract_row_size(mv, enc.size, row);
+        let (size_scalar, size_cat_radius) = if let Some((col_idx, min_r, max_r, ref lvls)) = size_cat_spec {
+            let radius = mv
+                .variables
+                .get(col_idx)
+                .and_then(|c| cell_token_str(c, row, &mut tok_scratch))
+                .and_then(|tok| size_cat_index.get(tok).copied())
+                .map(|lvl_idx| categorical_bubble_radius(lvl_idx, lvls.len(), min_r, max_r));
+            (radius, radius)
+        } else {
+            (extract_row_size(mv, enc.size, row), None)
+        };
         let label = enc.label_column.and_then(|lc| mv.variables.get(lc)).and_then(|c| cell_token(c, row));
-        points.push(BubblePoint { row, x: xv, y: yv, color_cat_idx: cat_idx, color_scalar: col_scalar, size_scalar, label });
+        points.push(BubblePoint { row, x: xv, y: yv, color_cat_idx: cat_idx, color_scalar: col_scalar, size_scalar, size_cat_radius, label });
     }
+
+    let size_categories = size_cat_spec.map(|(_, min_r, max_r, lvls)| {
+        let count = lvls.len();
+        lvls.into_iter().enumerate().map(|(i, lbl)| (lbl, categorical_bubble_radius(i, count, min_r, max_r))).collect::<Vec<_>>()
+    });
 
     let bubble_scale: Option<(BubbleSizeScale, String)> =
         if !legacy_v1 && let SizeChannelMapping::Variable { column, min_radius_pt, max_radius_pt } = enc.size {
@@ -224,7 +250,7 @@ fn extract_bubble_data(
         ));
     }
 
-    ExtractedBubbleData { points, excluded_xy, unassigned_color_count, bubble_scale }
+    ExtractedBubbleData { points, excluded_xy, unassigned_color_count, bubble_scale, size_categories }
 }
 
 struct BubbleEmitCtx<'a> {
@@ -233,8 +259,7 @@ struct BubbleEmitCtx<'a> {
     y_col_title: &'a str,
     cat_levels: &'a [String],
     cat_palette: PaletteId,
-    continuous_ramp: Option<&'a ColorRamp>,
-    col_domain: (f64, f64),
+    color_spec: Option<&'a ContinuousColorSpec>,
     bubble_scale: Option<&'a BubbleSizeScale>,
     max_abs_s: f64,
     style: &'a crate::ResolvedFigureStyle,
@@ -248,17 +273,36 @@ fn emit_bubble_markers_and_labels(scene: &mut ChartScene, mapped_points: &[(f64,
     let mut rendered_centers: Vec<PointPt> = Vec::new();
     let mut pending_labels: Vec<(PointPt, &str, f64)> = Vec::new();
     let collect_centers = ctx.enc.label_column.is_some() && ctx.style.profile != curvebook_doc::FigureStyleProfile::LegacyV1;
+    let mut non_positive_log_count = 0_usize;
+    let scatter_start = scene.primitives.len();
+    let mut emitted_count = 0_usize;
     for &(px, py, pt) in mapped_points {
-        let is_unassigned = (is_cat_color && pt.color_cat_idx.is_none()) || (ctx.continuous_ramp.is_some() && pt.color_scalar.is_none());
-        let fill = if is_unassigned {
-            UNASSIGNED_COLOR
-        } else {
-            match (ctx.continuous_ramp, pt.color_scalar) {
-                (Some(ramp), Some(v)) => ramp.sample(normalize_domain_fraction(v, ctx.col_domain.0, ctx.col_domain.1)),
-                _ => match ctx.enc.color {
-                    ColorChannelMapping::Constant(c) => c,
-                    _ => ctx.cat_palette.color_at(pt.color_cat_idx.unwrap_or(0)),
+        let (fill, is_missing_color, is_unassigned) = if let Some(color_spec) = ctx.color_spec {
+            match pt.color_scalar {
+                Some(v) => {
+                    let eval = evaluate_continuous_color(v, color_spec);
+                    if eval.non_positive_log {
+                        non_positive_log_count += 1;
+                    }
+                    match eval.color {
+                        Some(c) => (c, eval.non_positive_log, false),
+                        None => (UNASSIGNED_COLOR, true, true),
+                    }
+                }
+                None => match color_spec.nan_color {
+                    Some(nc) => (nc, true, false),
+                    None => (UNASSIGNED_COLOR, true, true),
                 },
+            }
+        } else if is_cat_color {
+            match pt.color_cat_idx {
+                Some(idx) => (ctx.cat_palette.color_at(idx), false, false),
+                None => (UNASSIGNED_COLOR, true, true),
+            }
+        } else {
+            match ctx.enc.color {
+                ColorChannelMapping::Constant(c) => (c, false, false),
+                _ => (ctx.cat_palette.color_at(pt.color_cat_idx.unwrap_or(0)), false, false),
             }
         };
         let (radius, shape, fill_mode, fill_color, stroke_color, stroke_width_pt) = bubble_mark_style(
@@ -278,8 +322,9 @@ fn emit_bubble_markers_and_labels(scene: &mut ChartScene, mapped_points: &[(f64,
             rendered_centers.push(center_pt);
         }
         emit_marker_with_mode(&mut scene.primitives, center_pt, &marker, Some(r), MarkerSizingMode::from_profile(ctx.style.profile));
+        emitted_count += 1;
         scene.push_plotted_point(center_pt, (marker.size_pt * 0.5).max(3.0), || {
-            let series_label = if is_unassigned {
+            let series_label = if is_missing_color {
                 String::from("Unassigned")
             } else {
                 pt.color_cat_idx.and_then(|idx| ctx.cat_levels.get(idx)).cloned().unwrap_or_else(|| ctx.y_col_title.to_owned())
@@ -316,9 +361,13 @@ fn emit_bubble_markers_and_labels(scene: &mut ChartScene, mapped_points: &[(f64,
             }
         }
     }
+    if ctx.style.profile != curvebook_doc::FigureStyleProfile::LegacyV1 {
+        scene.record_scatter_layer_if_dense(&ctx.graph.spec, "mv-scatter", scatter_start, emitted_count, r, Some(r));
+    }
     if !pending_labels.is_empty() {
         render_repelled_bubble_labels(scene, r, &pending_labels, &rendered_centers, ctx.style, ctx.typography);
     }
+    emit_non_positive_log_color_warning(non_positive_log_count, &mut scene.warnings);
 }
 
 struct BubbleGuidesCtx<'a> {
@@ -329,11 +378,11 @@ struct BubbleGuidesCtx<'a> {
     info_id: Option<&'a curvebook_doc::SheetId>,
     cat_levels: &'a [String],
     cat_palette: PaletteId,
-    continuous_ramp: Option<&'a ColorRamp>,
-    col_domain: (f64, f64),
+    color_spec: Option<&'a ContinuousColorSpec>,
     has_cat_legend: bool,
     unassigned_color_count: usize,
     bubble_scale: Option<&'a (BubbleSizeScale, String)>,
+    size_categories: Option<&'a [(String, f64)]>,
     style: &'a crate::ResolvedFigureStyle,
     typography: &'a curvebook_text::ExportTypography,
 }
@@ -341,22 +390,14 @@ struct BubbleGuidesCtx<'a> {
 fn emit_bubble_guides(scene: &mut ChartScene, ctx: &BubbleGuidesCtx<'_>) {
     let r = scene.plot_rect_pt;
     let is_cat_color = matches!(ctx.enc.color, ColorChannelMapping::Categorical { .. });
-    let has_colorbar = ctx.continuous_ramp.is_some();
+    let has_colorbar = ctx.color_spec.is_some();
     let mut guide_x = r.right() + 10.0;
-    if let Some(ramp) = ctx.continuous_ramp {
+    if let Some(color_spec) = ctx.color_spec {
         let title = match &ctx.enc.color {
             ColorChannelMapping::Continuous { column, .. } => ctx.mv.variables.get(*column).map_or("", |v| v.title.as_str()),
             _ => "",
         };
-        draw_colorbar(
-            scene,
-            ramp,
-            ctx.col_domain.0,
-            ctx.col_domain.1,
-            title,
-            RectPt::new(r.right() + 10.0, r.y + 4.0, 11.0, (r.height - 8.0).max(24.0)),
-            ctx.style,
-        );
+        draw_colorbar(scene, color_spec, title, RectPt::new(r.right() + 10.0, r.y + 4.0, 11.0, (r.height - 8.0).max(24.0)), ctx.style);
         guide_x = r.right() + 48.0;
     } else if ctx.has_cat_legend {
         let entries = categorical_legend_entries(ctx.cat_levels, ctx.cat_palette, is_cat_color && ctx.unassigned_color_count > 0);
@@ -365,7 +406,12 @@ fn emit_bubble_guides(scene: &mut ChartScene, ctx: &BubbleGuidesCtx<'_>) {
             &entries,
             ctx.doc,
             ctx.info_id,
-            LegendPlacement { outside_right: true, marker_sizing: MarkerSizingMode::from_profile(ctx.style.profile), ..Default::default() },
+            LegendPlacement {
+                outside_right: true,
+                marker_sizing: MarkerSizingMode::from_profile(ctx.style.profile),
+                style: Some(*ctx.style),
+                ..Default::default()
+            },
             scene,
             ctx.typography,
         );
@@ -387,7 +433,7 @@ fn emit_bubble_guides(scene: &mut ChartScene, ctx: &BubbleGuidesCtx<'_>) {
             ((scene.width_pt - 4.0 - w).max(2.0), w)
         };
         let guide_h = (r.bottom().min(scene.height_pt - 2.0) - guide_y).max(16.0).min((scene.height_pt - 2.0 - guide_y).max(4.0));
-        draw_bubble_size_guide(scene, scale, title, RectPt::new(gx, guide_y, gw, guide_h), ctx.style);
+        draw_bubble_size_guide_with_categories(scene, scale, title, ctx.size_categories, RectPt::new(gx, guide_y, gw, guide_h), ctx.style);
     }
 }
 
@@ -407,25 +453,59 @@ fn compile_bubble_scatter(
 
     let x_is_cat = x_col.role == VariableRole::Categorical;
     let x_levels = if x_is_cat { column_categorical_levels(x_col, enc.x_level_order_override.as_ref()) } else { Vec::new() };
-    let (cat_levels, cat_palette, continuous_ramp, domain_clamp) = resolve_color_channel(mv, enc, graph.spec.palette);
+    let (cat_levels, cat_palette, color_spec_opt, domain_clamp) = resolve_color_channel(mv, enc, graph.spec.palette);
     let is_cat_color = matches!(enc.color, ColorChannelMapping::Categorical { .. });
     let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let draw_excluded = crate::should_draw_excluded_points(&graph.spec);
 
-    let ExtractedBubbleData { points, excluded_xy, unassigned_color_count, bubble_scale } =
+    let ExtractedBubbleData { points: raw_points, excluded_xy, unassigned_color_count, bubble_scale, size_categories } =
         extract_bubble_data(mv, enc, (x_col, y_col), (&x_levels, &cat_levels), (x_is_cat, legacy_v1, draw_excluded), &mut scene.warnings);
 
-    if points.is_empty() {
+    if raw_points.is_empty() {
         scene.warnings.push(ChartWarning::new("empty_scatter_data", "no valid complete observations for bubble scatter"));
+        draw_empty_open_frame(scene);
+        return Ok(());
+    }
+
+    let x_is_log = !x_is_cat && graph.spec.x_axis.segments.iter().any(|s| crate::xy::is_log_like(s.scale));
+    let y_is_log = graph.spec.y_axis.segments.iter().any(|s| crate::xy::is_log_like(s.scale));
+    let mut non_pos_log_pts = 0_usize;
+    let points: Vec<BubblePoint> = raw_points
+        .into_iter()
+        .filter(|p| {
+            let bad = (x_is_log && p.x <= 0.0) || (y_is_log && p.y <= 0.0);
+            if bad {
+                non_pos_log_pts += 1;
+            }
+            !bad
+        })
+        .collect();
+    if non_pos_log_pts > 0 {
+        scene.warnings.push(ChartWarning::new(
+            "non_positive_on_log_axis",
+            format!("{non_pos_log_pts} bubble observation(s) with non-positive coordinates were omitted on log axis"),
+        ));
+    }
+    if points.is_empty() {
         draw_empty_open_frame(scene);
         return Ok(());
     }
 
     let (x_min, x_max) = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p.x), hi.max(p.x)));
     let (y_min, y_max) = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p.y), hi.max(p.y)));
-    let x_pad = if x_is_cat { 0.5 } else { (x_max - x_min).max(1.0) * 0.08 };
-    let y_pad = (y_max - y_min).max(1.0) * 0.08;
-    let has_colorbar = continuous_ramp.is_some();
+    let x_bounds = if x_is_log {
+        (x_min * 0.85, x_max * 1.15)
+    } else {
+        let x_pad = if x_is_cat { 0.5 } else { super::diagnostics::scatter_common::proportional_axis_pad(&graph.spec, x_min, x_max, 0.08) };
+        (x_min - x_pad, x_max + x_pad)
+    };
+    let y_bounds = if y_is_log {
+        (y_min * 0.85, y_max * 1.15)
+    } else {
+        let y_pad = super::diagnostics::scatter_common::proportional_axis_pad(&graph.spec, y_min, y_max, 0.08);
+        (y_min - y_pad, y_max + y_pad)
+    };
+    let has_colorbar = color_spec_opt.is_some();
     let x_cats_opt = x_is_cat.then(|| x_levels.iter().enumerate().map(|(i, lbl)| (i as f64, lbl.clone())).collect::<Vec<_>>());
     let info_id = doc.paired_info_sheet_id(&graph.spec.primary_source_sheet_id);
     let mut legend_labels: Vec<&str> = cat_levels.iter().map(String::as_str).collect();
@@ -435,8 +515,10 @@ fn compile_bubble_scatter(
     let has_cat_legend = !legend_labels.is_empty();
     let legend_box_width_pt = crate::scales::auto_legend_box_width_pt(&graph.spec.legend, legend_labels, doc, info_id, typography);
     let size_guide_extra_right = match &bubble_scale {
-        Some((scale, title)) if !has_cat_legend || has_colorbar => bubble_size_guide_width_pt(scale, title),
-        Some((scale, title)) => bubble_size_guide_width_pt(scale, title).max(0.0) * 0.4,
+        Some((scale, title)) if !has_cat_legend || has_colorbar => {
+            bubble_size_guide_width_pt_with_categories(scale, title, size_categories.as_deref())
+        }
+        Some((scale, title)) => bubble_size_guide_width_pt_with_categories(scale, title, size_categories.as_deref()).max(0.0) * 0.4,
         None => 0.0,
     };
     let (x_axis, y_axis, _) = layout_and_render_segmented_chrome(
@@ -444,8 +526,8 @@ fn compile_bubble_scatter(
         graph,
         doc,
         &SegmentedFrameSpec {
-            x_bounds: (x_min - x_pad, x_max + x_pad),
-            y_bounds: (y_min - y_pad, y_max + y_pad),
+            x_bounds,
+            y_bounds,
             y2_bounds: None,
             cat_x: x_cats_opt.as_deref(),
             cat_y: None,
@@ -461,13 +543,18 @@ fn compile_bubble_scatter(
     );
 
     let r = scene.plot_rect_pt;
-    let col_domain = resolve_continuous_color_domain(&points, domain_clamp);
-    let max_abs_s = points.iter().map(|p| p.size_scalar.unwrap_or(1.0).abs()).fold(0.0_f64, f64::max);
+    let color_spec = color_spec_opt.map(|spec| {
+        let (lo, hi) = resolve_continuous_color_domain(&points, domain_clamp, &spec.ramp, spec.scale, spec.center, &mut scene.warnings);
+        spec.with_domain(lo, hi)
+    });
+    let max_abs_s = points.iter().filter_map(|p| p.size_scalar.map(f64::abs)).fold(0.0_f64, f64::max);
 
     let mut grouped_screen: Vec<Vec<(f64, f64)>> = vec![Vec::new(); cat_levels.len().max(1)];
     let mut mapped_points = Vec::with_capacity(points.len());
+    let mut out_of_axis_count = 0_usize;
     for pt in &points {
         let (Some((_, px)), Some((_, py))) = (x_axis.map_value(pt.x), y_axis.map_value(pt.y)) else {
+            out_of_axis_count += 1;
             continue;
         };
         if let Some(cat_idx) = pt.color_cat_idx
@@ -476,6 +563,12 @@ fn compile_bubble_scatter(
             slot.push((px, py));
         }
         mapped_points.push((px, py, pt));
+    }
+    if out_of_axis_count > 0 {
+        scene.warnings.push(ChartWarning::new(
+            "points_outside_axis",
+            format!("{out_of_axis_count} bubble observation(s) lie outside the visible axis range and were omitted"),
+        ));
     }
 
     draw_hulls_and_ellipses(scene, &grouped_screen, enc, cat_palette, r);
@@ -490,8 +583,7 @@ fn compile_bubble_scatter(
             y_col_title: &y_col.title,
             cat_levels: &cat_levels,
             cat_palette,
-            continuous_ramp: continuous_ramp.as_ref(),
-            col_domain,
+            color_spec: color_spec.as_ref(),
             bubble_scale: bubble_scale.as_ref().map(|(s, _)| s),
             max_abs_s,
             style: &style,
@@ -513,11 +605,11 @@ fn compile_bubble_scatter(
             info_id,
             cat_levels: &cat_levels,
             cat_palette,
-            continuous_ramp: continuous_ramp.as_ref(),
-            col_domain,
+            color_spec: color_spec.as_ref(),
             has_cat_legend,
             unassigned_color_count,
             bubble_scale: bubble_scale.as_ref(),
+            size_categories: size_categories.as_deref(),
             style: &style,
             typography,
         },
@@ -526,7 +618,7 @@ fn compile_bubble_scatter(
     Ok(())
 }
 
-type ColorChannelResolved = (Vec<String>, PaletteId, Option<ColorRamp>, Option<(f64, f64)>);
+type ColorChannelResolved = (Vec<String>, PaletteId, Option<ContinuousColorSpec>, Option<(f64, f64)>);
 
 fn resolve_color_channel(
     mv: &curvebook_doc::MultipleVariablesTable,
@@ -539,7 +631,9 @@ fn resolve_color_channel(
             let levels = mv.variables.get(*column).map_or_else(Vec::new, |c| column_categorical_levels(c, level_order_override.as_ref()));
             (levels, *palette, None, None)
         }
-        ColorChannelMapping::Continuous { ramp, domain_clamp, .. } => (Vec::new(), default_pal, Some(ramp.clone()), *domain_clamp),
+        ColorChannelMapping::Continuous { domain_clamp, .. } => {
+            (Vec::new(), default_pal, ContinuousColorSpec::from_channel(&enc.color), *domain_clamp)
+        }
     }
 }
 
@@ -570,12 +664,30 @@ fn extract_row_size(mv: &curvebook_doc::MultipleVariablesTable, size: SizeChanne
     }
 }
 
-fn resolve_continuous_color_domain(points: &[BubblePoint], clamp: Option<(f64, f64)>) -> (f64, f64) {
+fn resolve_continuous_color_domain(
+    points: &[BubblePoint],
+    clamp: Option<(f64, f64)>,
+    ramp: &curvebook_palette::ColorRamp,
+    scale: ColorScale,
+    center: Option<f64>,
+    warnings: &mut Vec<ChartWarning>,
+) -> (f64, f64) {
     if let Some((lo, hi)) = clamp {
-        return sanitize_range(lo, hi, (0.0, 1.0));
+        let (ca, cb) = apply_diverging_center_domain(ramp, scale, center, lo, hi);
+        return sanitize_color_domain(scale, ca, cb, (0.0, 1.0), warnings);
+    }
+    if matches!(scale, ColorScale::Log10) {
+        let (lo, hi) = points
+            .iter()
+            .filter_map(|p| p.color_scalar)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
+        let (ca, cb) = apply_diverging_center_domain(ramp, scale, center, lo, hi);
+        return sanitize_color_domain(scale, ca, cb, (1.0, 100.0), warnings);
     }
     let (lo, hi) = points.iter().filter_map(|p| p.color_scalar).fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
-    sanitize_range(lo, hi, (0.0, 1.0))
+    let (ca, cb) = apply_diverging_center_domain(ramp, scale, center, lo, hi);
+    sanitize_color_domain(scale, ca, cb, (0.0, 1.0), warnings)
 }
 
 fn bubble_radius_pt(size: SizeChannelMapping, scalar: f64, max_abs_s: f64) -> f64 {
@@ -584,7 +696,11 @@ fn bubble_radius_pt(size: SizeChannelMapping, scalar: f64, max_abs_s: f64) -> f6
         SizeChannelMapping::Variable { min_radius_pt, max_radius_pt, .. } => {
             let lo = min_radius_pt.min(max_radius_pt).max(1.2);
             let hi = max_radius_pt.max(min_radius_pt).max(lo);
-            if max_abs_s <= 1e-12 { 0.5 * (lo + hi) } else { crate::clamp_f64_safe(hi * (scalar.abs() / max_abs_s).sqrt(), lo, hi) }
+            if !max_abs_s.is_finite() || max_abs_s <= 0.0 {
+                0.5 * (lo + hi)
+            } else {
+                crate::clamp_f64_safe(hi * (scalar.abs() / max_abs_s).sqrt(), lo, hi)
+            }
         }
     }
 }
@@ -714,6 +830,10 @@ fn bubble_mark_style(
             (MarkerFillMode::Filled, Rgba8::rgba(fill.r, fill.g, fill.b, 210), Rgba8::rgba(25, 25, 25, 210), 0.75)
         }
     };
+    if let Some(cat_radius) = pt.size_cat_radius {
+        let (mode, f, s, w) = filled();
+        return (cat_radius, shape, mode, f, s, w);
+    }
     let Some(scale) = ctx.scale else {
         let radius = bubble_radius_pt(ctx.enc.size, pt.size_scalar.unwrap_or(1.0), ctx.max_abs_s);
         let (mode, f, s, w) = filled();
@@ -746,7 +866,7 @@ fn render_repelled_bubble_labels(
 ) {
     use crate::scales::label_layout::{MAX_REPELLED_LABELS, MAX_REPELLED_OBSTACLES};
     let leader_stroke = solid_stroke(Rgba8::rgba(80, 86, 96, 185), style.leader_pt, LineDashStyle::Solid);
-    let cfg = LabelRepelConfig::default();
+    let cfg = LabelRepelConfig { padding_pt: style.spacing_xs_pt, leader_min_dist_pt: style.spacing_md_pt, ..LabelRepelConfig::default() };
 
     // Fast path when all labels fit within the repulsion cap: preserve exact ordering and layout.
     if pending_labels.len() <= MAX_REPELLED_LABELS {
@@ -881,10 +1001,19 @@ pub(super) fn draw_excluded_xy_marks(scene: &mut ChartScene, points: &[(f64, f64
     let (x_axis, y_axis) = axes;
     let clip = scene.plot_rect_pt;
     let marker = crate::excluded_point_marker_style(marker_diameter_pt);
+    let mut hidden_excluded = 0_usize;
     for &(ex, ey) in points {
         if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(ex), y_axis.map_value(ey)) {
             emit_marker(&mut scene.primitives, PointPt::new(px, py), &marker, Some(clip));
+        } else {
+            hidden_excluded += 1;
         }
+    }
+    if hidden_excluded > 0 {
+        scene.warnings.push(ChartWarning::new(
+            "excluded_points_outside_axis",
+            format!("{hidden_excluded} excluded point(s) lie outside the visible axis range"),
+        ));
     }
 }
 

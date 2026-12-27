@@ -1,9 +1,11 @@
 //! Spreadsheet and delimited preview evaluation, delimited import preparation, and plate extraction.
 
-use curvebook_doc::{Cell, CellValue, ImportFilterSpec, ProjectDocument, SheetId, SubcolumnMode, infer_number_separators};
+use curvebook_doc::{
+    Cell, CellValue, ImportFilterSpec, ProjectDocument, SheetId, SubcolumnMode, XlsxLinkTarget, resolve_delimited_number_separators,
+};
 use curvebook_format::{
-    CsvOptions, XlsxImportOptions, collapse_merged_header_rows, import_csv_sheets_with_filter, import_xlsx_bytes_preview_with_options,
-    import_xlsx_bytes_with_options, parse_delimited_records, write_delimited_records,
+    CsvFilteredImportSpec, CsvOptions, FormulaCellCounts, XlsxImportOptions, collapse_merged_header_rows, import_csv_sheets_with_filter,
+    import_xlsx_bytes_preview_with_options, import_xlsx_bytes_with_options, parse_delimited_records, write_delimited_records,
 };
 
 use crate::grid_view::parse_localized_number_input;
@@ -14,8 +16,8 @@ use super::preview_infer::{
     datasheet_to_preview_table, extract_xlsx_preview_grid_from_sheet, format_import_warning_line, infer_delimited_table_kind, transpose_string_matrix,
 };
 use super::{
-    ImportOriginKind, ImportState, PreparedDelimitedImport, SpreadsheetFileKind, SpreadsheetPreviewSnapshot, SpreadsheetReshapeKind,
-    SpreadsheetRowFilterMode,
+    ImportOriginKind, ImportState, PreparedDelimitedImport, SpreadsheetFileKind, SpreadsheetPreviewSnapshot, SpreadsheetPreviewTable,
+    SpreadsheetReshapeKind, SpreadsheetRowFilterMode,
 };
 
 impl ImportState {
@@ -42,7 +44,7 @@ impl ImportState {
         }
         Some(XlsxImportOptions {
             sheet_names: selected,
-            has_header: header_rows > 0 || self.placement.propagate_title_header,
+            has_header: header_rows > 0,
             header_rows,
             has_row_titles: self.has_row_titles,
             include_hidden: true,
@@ -121,7 +123,7 @@ impl ImportState {
                     header_rows: self.header_rows,
                     has_row_titles: false,
                     parse_asterisk_exclusions: self.filter.parse_asterisk_exclusions,
-                    missing_sentinels: Vec::new(),
+                    missing_sentinels: self.filter.missing_sentinels.clone(),
                 };
                 let row_start_margin = self.filter.row_window.map_or(0, |(r0, _)| r0.min(1024));
                 let preview_rows = MAX_PREVIEW_PARSE_ROWS.saturating_add(self.header_rows.min(16)).saturating_add(row_start_margin);
@@ -132,8 +134,7 @@ impl ImportState {
                 let raw_body_rows = records.get(hdr_n..).unwrap_or(&[]);
                 let body_rows =
                     if raw_body_rows.len() > preview_rows { raw_body_rows.get(..preview_rows).unwrap_or(raw_body_rows) } else { raw_body_rows };
-                let (_, detected_thousands) = infer_number_separators(body_rows.iter().flatten().map(String::as_str), delim);
-                let thousands_sep = crate::i18n::effective_thousands_separator(self.decimal_separator, detected_thousands);
+                let resolved_sep = resolve_delimited_number_separators(body_rows.iter().flatten().map(String::as_str), delim, self.decimal_separator);
                 let mut out_rows = Vec::with_capacity(body_rows.len() + usize::from(collapsed_header.is_some()));
                 if let Some(hdr) = collapsed_header {
                     out_rows.push(hdr.into_iter().map(Cell::text).collect());
@@ -144,8 +145,8 @@ impl ImportState {
                             .map(|tok| {
                                 Cell::parse_import_token_with_thousands(
                                     tok,
-                                    self.decimal_separator,
-                                    thousands_sep,
+                                    resolved_sep.decimal_separator,
+                                    resolved_sep.thousands_separator,
                                     self.filter.parse_asterisk_exclusions,
                                 )
                             })
@@ -246,9 +247,32 @@ impl ImportState {
         }
     }
 
+    fn active_xlsx_link_target(&self) -> Option<XlsxLinkTarget> {
+        match self.xlsx_target_mode {
+            super::XlsxTargetMode::Table => self
+                .selected_xlsx_table
+                .as_ref()
+                .map(|name| XlsxLinkTarget::Table { table_name: name.clone(), include_totals_row: self.include_totals_row }),
+            super::XlsxTargetMode::DefinedName => self
+                .selected_xlsx_defined_name
+                .as_ref()
+                .map(|name| XlsxLinkTarget::DefinedName { name: name.clone(), scope_sheet: self.selected_xlsx_defined_name_scope.clone() }),
+            super::XlsxTargetMode::WorksheetRange => {
+                let selected = self.selected_xlsx_sheet_names();
+                if selected.len() != 1 {
+                    return None;
+                }
+                let sheet_name = selected.into_iter().next()?;
+                let range = (!self.cell_range.trim().is_empty()).then(|| self.cell_range.trim().to_owned());
+                Some(XlsxLinkTarget::WorksheetRange { sheet_name, cell_range: range })
+            }
+        }
+    }
+
     fn compute_xlsx_preview(&self) -> SpreadsheetPreviewSnapshot {
         let selected_names = self.selected_xlsx_sheet_names();
-        if !self.xlsx_sheets.is_empty() && selected_names.is_empty() {
+        let is_named_target = matches!(self.xlsx_target_mode, super::XlsxTargetMode::Table | super::XlsxTargetMode::DefinedName);
+        if !is_named_target && !self.xlsx_sheets.is_empty() && selected_names.is_empty() {
             return SpreadsheetPreviewSnapshot {
                 error: Some(String::from("Select at least one worksheet to preview and import.")),
                 ..SpreadsheetPreviewSnapshot::default()
@@ -257,8 +281,10 @@ impl ImportState {
 
         let trimmed_range = self.cell_range.trim();
         let single_sheet = selected_names.len() <= 1;
-        let active_range = if !trimmed_range.is_empty() && single_sheet { Some(trimmed_range.to_owned()) } else { None };
-        let use_explicit_sheets = !self.xlsx_sheets.is_empty() && !self.all_eligible_xlsx_sheets_selected();
+        let active_range = if !is_named_target && !trimmed_range.is_empty() && single_sheet { Some(trimmed_range.to_owned()) } else { None };
+        let use_explicit_sheets = !is_named_target && !self.xlsx_sheets.is_empty() && !self.all_eligible_xlsx_sheets_selected();
+        let table_name = (self.xlsx_target_mode == super::XlsxTargetMode::Table).then(|| self.selected_xlsx_table.clone()).flatten();
+        let defined_name = (self.xlsx_target_mode == super::XlsxTargetMode::DefinedName).then(|| self.selected_xlsx_defined_name.clone()).flatten();
         let opts = XlsxImportOptions {
             sheet_names: use_explicit_sheets.then_some(selected_names.clone()),
             sheet_indices: None,
@@ -275,6 +301,10 @@ impl ImportState {
             split_by_column: self.row_filter.split_by_column(),
             row_match: self.row_filter.row_match(),
             extract_preamble_info: self.extract_preamble_info,
+            table_name,
+            defined_name,
+            defined_name_scope: self.selected_xlsx_defined_name_scope.clone(),
+            include_totals_row: self.include_totals_row,
         };
 
         let report = match import_xlsx_bytes_with_options(&self.raw_bytes_cache, &opts) {
@@ -284,16 +314,19 @@ impl ImportState {
             }
         };
 
+        // Formula counts only guide live linking, so they are reported for a single linkable target.
+        let formula_cells = if self.active_xlsx_link_target().is_some() { report.formula_cells } else { FormulaCellCounts::default() };
+
         let mut skipped_notices = Vec::new();
         if self.skip_rows > 0 {
             skipped_notices.push(format!("Skipping {} leading row(s) before headers.", self.skip_rows));
         }
         if let Some(ref rng) = active_range {
             skipped_notices.push(format!("Source range cropped to {rng}."));
-        } else if !trimmed_range.is_empty() && !single_sheet {
+        } else if !is_named_target && !trimmed_range.is_empty() && !single_sheet {
             skipped_notices.push(String::from("Cell range applies only when one worksheet is selected."));
         }
-        if !self.include_hidden_sheets && !use_explicit_sheets {
+        if !is_named_target && !self.include_hidden_sheets && !use_explicit_sheets {
             let hidden_count = self.xlsx_sheets.iter().filter(|s| s.hidden && !s.selected).count();
             if hidden_count > 0 {
                 skipped_notices.push(format!("Skipping {hidden_count} hidden worksheet(s)."));
@@ -310,9 +343,13 @@ impl ImportState {
         let warnings: Vec<String> = report.warnings.iter().map(format_import_warning_line).collect();
 
         let active_sheet_name = self.xlsx_sheets.get(self.active_preview_sheet_index).map(|s| s.name.as_str());
-        let preview_ds = active_sheet_name
-            .and_then(|name| report.document.data_sheets.iter().find(|ds| ds.title == name || ds.title.starts_with(&format!("{name} —"))))
-            .or_else(|| report.document.data_sheets.first());
+        let preview_ds = if is_named_target {
+            report.document.data_sheets.first()
+        } else {
+            active_sheet_name
+                .and_then(|name| report.document.data_sheets.iter().find(|ds| ds.title == name || ds.title.starts_with(&format!("{name} —"))))
+                .or_else(|| report.document.data_sheets.first())
+        };
 
         let emitted_sheet_titles: Vec<String> = report.document.data_sheets.iter().map(|ds| ds.title.clone()).collect();
         let preamble_entry_count: usize = report.document.info_sheets.iter().map(|info| info.constants.len()).sum();
@@ -325,7 +362,15 @@ impl ImportState {
             tbl
         });
 
-        SpreadsheetPreviewSnapshot { table, warnings, skipped_notices, error: None }
+        SpreadsheetPreviewSnapshot {
+            table,
+            warnings,
+            skipped_notices,
+            error: None,
+            cached_formula_cells: formula_cells.cached,
+            uncached_formula_cells: formula_cells.uncached,
+            uncached_formula_examples: formula_cells.uncached_examples,
+        }
     }
 
     fn compute_delimited_preview(&self) -> SpreadsheetPreviewSnapshot {
@@ -338,12 +383,14 @@ impl ImportState {
             SheetId::new("preview"),
             self.default_title_stem(),
             &prepared.csv_text,
-            prepared.resolved_kind,
-            SubcolumnMode::Single,
-            &prepared.csv_opts,
-            &prepared.filter,
-            prepared.split_by_column,
-            prepared.extract_preamble_info,
+            &CsvFilteredImportSpec {
+                target_kind: prepared.resolved_kind,
+                subcolumn_mode: SubcolumnMode::Single,
+                opts: &prepared.csv_opts,
+                filter: &prepared.filter,
+                split_by_column: prepared.split_by_column,
+                extract_preamble_info: prepared.extract_preamble_info,
+            },
         ) {
             Ok(res) => res,
             Err(err) => return SpreadsheetPreviewSnapshot { error: Some(err.to_string()), ..SpreadsheetPreviewSnapshot::default() },
@@ -374,21 +421,31 @@ impl ImportState {
             tbl
         });
 
-        SpreadsheetPreviewSnapshot { table, warnings, skipped_notices, error: None }
+        SpreadsheetPreviewSnapshot { table, warnings, skipped_notices, error: None, ..SpreadsheetPreviewSnapshot::default() }
     }
 
-    /// Whether the current delimited configuration matches [`curvebook_doc::ImportLinkSpec`] semantics cleanly
-    /// (preview == unlinked == live-linked without silent divergence).
+    /// Whether the current delimited or `.xlsx` configuration matches [`curvebook_doc::ImportLinkSpec`]
+    /// semantics cleanly (preview == unlinked == live-linked without silent divergence).
     #[must_use]
     pub fn supports_live_link(&self) -> bool {
+        if self.file_path.trim().is_empty() {
+            return false;
+        }
+        if self.file_kind == SpreadsheetFileKind::Xlsx {
+            let single_target = match self.xlsx_target_mode {
+                super::XlsxTargetMode::Table => self.selected_xlsx_table.is_some(),
+                super::XlsxTargetMode::DefinedName => self.selected_xlsx_defined_name.is_some(),
+                super::XlsxTargetMode::WorksheetRange => self.selected_xlsx_sheet_names().len() == 1,
+            };
+            return single_target && self.effective_split_by_column().is_none();
+        }
         let transpose_with_post_filter = self.reshape.kind == SpreadsheetReshapeKind::Transpose
             && (self.row_filter.col_start.is_some()
                 || self.row_filter.col_end.is_some()
                 || self.row_filter.row_match().is_some()
                 || self.row_filter.decimate_every_k.is_some_and(|k| k > 1));
         let row_match_and_decimate = self.row_filter.row_match().is_some() && self.row_filter.decimate_every_k.is_some_and(|k| k > 1);
-        !self.file_path.trim().is_empty()
-            && matches!(self.file_kind, SpreadsheetFileKind::Csv | SpreadsheetFileKind::Tsv)
+        matches!(self.file_kind, SpreadsheetFileKind::Csv | SpreadsheetFileKind::Tsv)
             && self.row_filter.split_by_column().is_none()
             && self.reshape.kind != SpreadsheetReshapeKind::RowWrapBlock
             && !self.reshape.skip_blank_rows
@@ -459,8 +516,8 @@ impl ImportState {
                 }
                 SpreadsheetReshapeKind::RowWrapBlock => {
                     let per_row = self.reshape.values_per_row.max(1);
-                    let flat: Vec<String> = records.into_iter().flatten().filter(|s| !s.trim().is_empty()).collect();
-                    records = flat.chunks(per_row).map(<[String]>::to_vec).collect();
+                    // Drop completely blank lines, but keep missing cells inside a line (`CB-1675`).
+                    records = curvebook_transform::wrap_grid_rows_preserving_interior_blanks(records, per_row, |s| s.trim().is_empty());
                     skipped_notices.push(format!("Wrapped values into {per_row} column(s) per row (from {total_before} raw rows)."));
                 }
             }
@@ -568,6 +625,12 @@ impl ImportState {
                     split_by_column: self.row_filter.split_by_column(),
                     row_match: self.row_filter.row_match(),
                     extract_preamble_info: self.extract_preamble_info,
+                    table_name: (self.xlsx_target_mode == super::XlsxTargetMode::Table).then(|| self.selected_xlsx_table.clone()).flatten(),
+                    defined_name: (self.xlsx_target_mode == super::XlsxTargetMode::DefinedName)
+                        .then(|| self.selected_xlsx_defined_name.clone())
+                        .flatten(),
+                    defined_name_scope: self.selected_xlsx_defined_name_scope.clone(),
+                    include_totals_row: self.include_totals_row,
                 };
                 let report = import_xlsx_bytes_with_options(&self.raw_bytes_cache, &opts).ok()?;
                 let active_sheet_name = self.xlsx_sheets.get(self.active_preview_sheet_index).map(|s| s.name.as_str());
@@ -582,12 +645,14 @@ impl ImportState {
                     SheetId::new("plate-extract"),
                     self.default_title_stem(),
                     &prepared.csv_text,
-                    prepared.resolved_kind,
-                    SubcolumnMode::Single,
-                    &prepared.csv_opts,
-                    &prepared.filter,
-                    prepared.split_by_column,
-                    prepared.extract_preamble_info,
+                    &CsvFilteredImportSpec {
+                        target_kind: prepared.resolved_kind,
+                        subcolumn_mode: SubcolumnMode::Single,
+                        opts: &prepared.csv_opts,
+                        filter: &prepared.filter,
+                        split_by_column: prepared.split_by_column,
+                        extract_preamble_info: prepared.extract_preamble_info,
+                    },
                 )
                 .ok()?;
                 let ds = multi.sheets.first()?;
@@ -597,31 +662,88 @@ impl ImportState {
 
         let preset = LocalePreset::for_locale("en");
         let has_rt_col = table.headers.first().is_some_and(|h| h == "Row Title");
-        let start_col = if has_rt_col {
-            1
+        let start_col = if has_rt_col { 1 } else { usize::from(first_column_holds_row_labels(&table, &preset)) };
+
+        // Strip a leading plate column-number header row (e.g. `1, 2, ..., 12` or `1..=24`) when
+        // present in `table.rows`, without dropping numeric row A of a headerless plate (`CB-1820`).
+        let data_start_row = usize::from(is_leading_plate_col_number_row(&table.rows, start_col));
+        let data_rows = table.rows.get(data_start_row..).unwrap_or(&[]);
+        let n_rows = data_rows.len();
+        let n_cols = data_rows.iter().map(|r| r.len().saturating_sub(start_col)).max().unwrap_or(0);
+        if n_rows == 0 || n_cols == 0 {
+            return None;
+        }
+        // Choose 96-well (8x12) vs 384-well (16x24) from matrix dimensions and refuse non-plate
+        // shapes instead of flattening rows into wrong wells (`CB-1820`).
+        let (is_384, plate_cols, target_len) = if n_rows <= 8 && n_cols <= 12 {
+            (false, 12usize, 96usize)
+        } else if n_rows <= 16 && n_cols <= 24 {
+            (true, 24usize, 384usize)
         } else {
-            let max_cols = table.rows.iter().map(Vec::len).max().unwrap_or(0);
-            let col0_all_non_numeric = max_cols > 1
-                && table.rows.iter().all(|r| r.first().is_none_or(|c| parse_plate_cell_opt(c, &preset).is_none()))
-                && table.rows.iter().any(|r| r.get(1..).is_some_and(|rest| rest.iter().any(|c| parse_plate_cell_opt(c, &preset).is_some())));
-            usize::from(col0_all_non_numeric)
+            return None;
         };
 
-        let mut vals = Vec::new();
-        for row in &table.rows {
-            for cell in row.get(start_col..).unwrap_or(&[]) {
-                vals.push(parse_plate_cell_opt(cell, &preset));
+        let mut vals = vec![None; target_len];
+        for (r, row) in data_rows.iter().enumerate() {
+            for (c, cell) in row.get(start_col..).unwrap_or(&[]).iter().enumerate() {
+                if let Some(slot) = vals.get_mut(r * plate_cols + c) {
+                    *slot = parse_plate_cell_opt(cell, &preset);
+                }
             }
         }
         if vals.iter().all(Option::is_none) {
             return None;
         }
-        let is_384 = vals.len() > 96;
-        let target_len = if is_384 { 384 } else { 96 };
-        vals.truncate(target_len);
-        vals.resize(target_len, None);
         Some((vals, is_384))
     }
+}
+
+/// Decide whether the first column of a plate block labels its rows (`A`..`H`) rather than holding
+/// the wells of plate column 1, which may all be blank or hold a reader message such as `OVRFLW`.
+fn first_column_holds_row_labels(table: &SpreadsheetPreviewTable, preset: &LocalePreset) -> bool {
+    let is_number = |cell: &String| parse_plate_cell_opt(cell, preset).is_some();
+    let width = table.rows.iter().map(Vec::len).max().unwrap_or(0);
+    if table.rows.iter().any(|r| r.first().is_some_and(is_number)) || !table.rows.iter().any(|r| r.iter().skip(1).any(is_number)) {
+        return false;
+    }
+    // One column more than a 96-well or 384-well plate (with at most one row of column numbers).
+    if width == 25 || (width == 13 && table.rows.len() <= 9) {
+        return true;
+    }
+    let mut labels = table.rows.iter().filter_map(|r| r.first()).map(|c| c.trim()).filter(|c| !c.is_empty());
+    let Some(first) = labels.next() else {
+        // A blank column is a label column only when the column numbers start after it.
+        let titled_from_second = table.headers.get(1).is_some_and(|h| h.trim() == "1") && table.headers.get(2).is_none_or(|h| h.trim() == "2");
+        return titled_from_second || is_leading_plate_col_number_row(&table.rows, 1);
+    };
+    let is_row_letter = first.len() == 1 && first.bytes().all(|b| b.is_ascii_alphabetic());
+    is_row_letter || table.rows.len() == 1 || labels.any(|label| label != first)
+}
+
+/// Detect a leading unstripped plate column-number header row (`1..=N`, `2 <= N <= 24`).
+fn is_leading_plate_col_number_row(rows: &[Vec<String>], start_col: usize) -> bool {
+    let Some(first) = rows.first() else {
+        return false;
+    };
+    if rows.len() < 2 {
+        return false;
+    }
+    let slice = first.get(start_col..).unwrap_or(&[]);
+    if slice.len() < 2 || slice.len() > 24 {
+        return false;
+    }
+    let sequential_1_to_n = slice.iter().enumerate().all(|(i, s)| s.trim().parse::<usize>().ok() == Some(i + 1));
+    if !sequential_1_to_n {
+        return false;
+    }
+    if start_col > 0 {
+        let corner = first.first().map_or("", |s| s.trim());
+        let is_plate_row_letter = corner.len() == 1 && corner.as_bytes()[0].is_ascii_alphabetic();
+        return !is_plate_row_letter;
+    }
+    // Without a row-label column, only strip `1..=N` when the table has 9 rows (header + 8) or
+    // 17 rows (header + 16), avoiding false positives on an 8-row numeric plate starting with 1..N.
+    (rows.len() == 9 && slice.len() <= 12) || (rows.len() == 17 && slice.len() <= 24)
 }
 
 fn is_english_thousands_grouped(t: &str) -> bool {

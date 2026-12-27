@@ -6,20 +6,10 @@
 name: Flatpak package
 
 on:
-  pull_request:
-    branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - .github/workflows/flatpak.yml
-      - packaging/linux/flatpak/**
-      - packaging/linux/org.curvebook.CurveBook.*
-      - packaging/check-app-specific.sh
-      - Cargo.toml
-      - rust-toolchain.toml
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional git tag (e.g. v0.1.0) to pin in the staged Flathub manifest"
+        description: "Optional git tag (e.g. v0.2.0) to pin in the staged Flathub manifest"
         required: false
         type: string
         default: ""
@@ -34,7 +24,6 @@ concurrency:
 jobs:
   lint:
     name: Lint Flatpak manifest and AppStream metadata
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -62,7 +51,7 @@ jobs:
           work="$(mktemp -d "$PWD/.flatpak-lint.XXXXXX")"
           trap 'rm -rf "$work" packaging/linux/flatpak/cargo-sources.json' EXIT
           python3 packaging/linux/flatpak/generate-cargo-sources.py
-          sed -e 's/@VERSION@/0.1.0/g' -e 's/@DATE@/2026-12-09/g' \
+          sed -e 's/@VERSION@/0.2.0/g' -e 's/@DATE@/2026-12-16/g' \
             packaging/linux/org.curvebook.CurveBook.metainfo.xml.in \
             >"$work/org.curvebook.CurveBook.metainfo.xml"
           appstreamcli validate --no-net --explain "$work/org.curvebook.CurveBook.metainfo.xml"
@@ -74,7 +63,6 @@ jobs:
   build:
     name: Build Flatpak from source and run sandbox smoke test
     needs: lint
-    if: github.event_name != 'pull_request' || github.actor != 'dependabot[bot]'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -99,6 +87,22 @@ jobs:
             org.flatpak.Builder
           flatpak run --command=sh org.freedesktop.Sdk//25.08 -c \
             '/usr/lib/sdk/rust-stable/bin/rustc --version && /usr/lib/sdk/rust-stable/bin/cargo --version'
+      - name: Set up Rust and cargo-about for third-party license report
+        uses: ./.github/actions/ci-setup
+        timeout-minutes: 10
+        with:
+          restore-cache: 'false'
+          save-cache: 'false'
+          install-gui-libs: 'false'
+          install-linker: 'false'
+          install-about: 'true'
+      - name: Generate THIRD-PARTY-LICENSES.html
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          mkdir -p licenses
+          cargo about generate --locked about.hbs -o licenses/THIRD-PARTY-LICENSES.html
+          test -s licenses/THIRD-PARTY-LICENSES.html
       - name: Generate offline cargo-sources.json from Cargo.lock
         timeout-minutes: 2
         run: |
@@ -139,6 +143,8 @@ jobs:
           flatpak info --user org.curvebook.CurveBook
           flatpak run --command=curvebook-cli org.curvebook.CurveBook --version
           flatpak run --command=curvebook-cli org.curvebook.CurveBook --help >/dev/null
+          flatpak run --command=test org.curvebook.CurveBook -s /app/share/licenses/org.curvebook.CurveBook/THIRD-PARTY-LICENSES.html
+          flatpak run --command=test org.curvebook.CurveBook -s /app/share/doc/curvebook/THIRD-PARTY-LICENSES.html
           flatpak run --env=CURVEBOOK_NO_PREFS=1 org.curvebook.CurveBook --headless-once
       - name: Stage manual Flathub submission files
         if: github.event_name == 'workflow_dispatch'
@@ -164,6 +170,7 @@ jobs:
           out="dist/flathub-submission"
           mkdir -p "$out"
           cp packaging/linux/flatpak/cargo-sources.json "$out/cargo-sources.json"
+          cp licenses/THIRD-PARTY-LICENSES.html "$out/THIRD-PARTY-LICENSES.html"
           python3 - "$out/org.curvebook.CurveBook.yml" <<'PYEOF'
           import os
           import sys
@@ -197,10 +204,17 @@ jobs:
           if tag:
               git_lines.append(f"        tag: {tag}")
           git_lines.append(f"        commit: {sha}")
+          git_lines.extend(
+              [
+                  "      - type: file",
+                  "        path: THIRD-PARTY-LICENSES.html",
+                  "        dest: licenses",
+              ]
+          )
           rendered = text.replace(local_block, "\n".join(git_lines), 1)
           out_path.write_text(rendered, encoding="utf-8")
           PYEOF
-          (cd "$out" && sha256sum org.curvebook.CurveBook.yml cargo-sources.json > SHA256SUMS.txt)
+          (cd "$out" && sha256sum org.curvebook.CurveBook.yml cargo-sources.json THIRD-PARTY-LICENSES.html > SHA256SUMS.txt)
           cat "$out/SHA256SUMS.txt"
       - name: Upload manual Flathub submission artifact
         if: github.event_name == 'workflow_dispatch'

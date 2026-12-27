@@ -12,21 +12,21 @@ use std::time::{Duration, Instant};
 use crate::common::{
     RawZipEntry, TempDirGuard, bracket_spec, build_archive_zip, build_archive_zip_from_value, build_raw_zip, build_zip_entries, callout_item,
     col_sheet, create_sparse_file, encode_rgb_jpeg, encode_rgba_png, encode_rgba_tiff, live_graph_item, make_array_bomb_json,
-    make_nested_empty_array_json, param_rule, result_sheet_with_kind, rnum, sample_audit_project, sample_column_project, xy_sheet,
+    make_nested_empty_array_json, make_valid_xy_x_cells_bomb, param_rule, result_sheet_with_kind, rnum, sample_audit_project, sample_column_project,
+    xy_sheet,
 };
 use curvebook_doc::{
     AdditionalTick, AnalysisKind, AnalysisSpec, AreaFillSpec, AreaUnderCurveSpec, AucBaseline, AxisThreshold, CURRENT_SCHEMA_VERSION, Cell,
     CellCoord, CellExclusionNote, CellValue, ColorChannelMapping, ColumnDesignHint, ColumnEqualsFilter, ColumnTable, ConnectingLineStyle,
     ConstantValue, ContingencySpec, ContingencyTable, CropInsetsPt, DataSheet, DescriptiveSpec, DocError, ErrorBarSpec, FactorialAnovaSpec,
     FitMethod, FloatingNote, GraphAnnotation, GraphSheet, GraphicalDataObject, GroupedTable, ImageBorderSpec, ImageMimeKind, ImportFilterSpec,
-    ImportLinkSpec, ImportPlacementSpec, InfoSheet, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, LineConnectionKind, LinkSource,
-    LinkedDataRegion, MAX_IMAGE_ASSET_BYTES, MAX_TITLE_BYTES, MathTransformPreset, MultipleRowTestsSpec, MultipleVariablesTable, MultiplicitySpec,
+    ImportLinkSpec, InfoSheet, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, LineConnectionKind, LinkSource, LinkedDataRegion,
+    MAX_IMAGE_ASSET_BYTES, MAX_TITLE_BYTES, MathTransformPreset, MultipleRowTestsSpec, MultipleVariablesTable, MultiplicitySpec,
     MultivariateGraphEncoding, MultivariatePlotMode, NestedAnalysisSpec, NestedGroupColumn, NestedTable, NonlinearFitSpec, NormalizeAnchor,
     OneWayAnovaSpec, OutlierSpec, ParameterScope, PartsOfWholeTable, PlateCellOrigin, PlateGeometry, PlateWellRole, PointStyleOverride,
     ProjectDocument, ProjectImageAsset, RectPt, ReplicateLineMode, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SequenceProgression,
-    SeriesOffsetSpec, SeriesSpec, SheetCellRange, SheetId, SimulationNoise, SizeChannelMapping, SizePt, SubcolumnMode, SurvivalAnalysisSpec,
-    SurvivalTable, TableArchetype, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, WeightingScheme, XColumnMode, XyTable,
-    content_addressed_asset_id,
+    SheetCellRange, SheetId, SimulationNoise, SizeChannelMapping, SizePt, SubcolumnMode, SurvivalAnalysisSpec, SurvivalTable, TableArchetype,
+    TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, WeightingScheme, XColumnMode, XyTable, content_addressed_asset_id,
 };
 use curvebook_format::{
     ArchiveManifest, CURRENT_PLATE_MAP_VERSION, DESC_PLATE_MAP, ExportOptions, ExportSource, FormatDescriptor, FormatError, FormatKind,
@@ -94,20 +94,17 @@ fn build_v8_plate_project() -> Result<ProjectDocument, FormatError> {
         PlateCellOrigin { coord: CellCoord::new(2, 0, 0), well: String::from("H12") },
         PlateCellOrigin { coord: CellCoord::new(0, 1, 0), well: String::from("A12") },
     ];
-    col_sheet.add_linked_region(LinkedDataRegion {
-        id: String::from("link-1"),
-        spec: ImportLinkSpec {
-            source: LinkSource::ExternalDelimitedFile { path: String::from("kinetic.csv"), delimiter: ',', decimal_separator: '.' },
-            filter: ImportFilterSpec {
-                row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("Em 460"), drop_column: true }),
-                ..ImportFilterSpec::default()
-            },
-            placement: ImportPlacementSpec::default(),
-        },
-        target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 1, 0)),
-        provenance_summary: String::from("Filtered channel Em 460"),
-        owned_cells: None,
-    })?;
+    let src = LinkSource::ExternalDelimitedFile { path: "kinetic.csv".into(), delimiter: ',', decimal_separator: '.', relative_path: None };
+    let filter =
+        ImportFilterSpec { row_match: Some(ColumnEqualsFilter { column: 0, equals: "Em 460".into(), drop_column: true }), ..Default::default() };
+    let spec = ImportLinkSpec { source: src, filter, placement: Default::default() };
+    col_sheet.add_linked_region(LinkedDataRegion::new(
+        "link-1",
+        spec,
+        SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 1, 0)),
+        "Filtered channel Em 460",
+        None,
+    ))?;
     doc.add_data_sheet(col_sheet)?;
 
     let mut xy = XyTable::new(SubcolumnMode::Single, 2, 3)?;
@@ -193,37 +190,28 @@ fn build_rich_valid_project() -> Result<ProjectDocument, FormatError> {
         label: None,
     });
     gs.spec.x_axis.additional_ticks.push(AdditionalTick { value: 2.5, label: None, draw_gridline: false });
-    gs.spec.series.push(SeriesSpec {
-        source_sheet_id: SheetId::new("data-1"),
-        data_set_index: 0,
-        legend_label: None,
-        bind_to_right_y2: false,
-        gdo: GraphicalDataObject::ScatterAndLine {
-            marker: Some(MarkerStyle {
-                shape: MarkerShape::Circle,
-                size_pt: 5.0,
-                stroke_width_pt: 1.0,
-                fill_color: Rgba8::BLACK,
-                stroke_color: Rgba8::BLACK,
-                fill_mode: MarkerFillMode::Filled,
-            }),
-            line: Some(ConnectingLineStyle {
-                kind: LineConnectionKind::PointToPoint,
-                dash_style: LineDashStyle::Solid,
-                stroke_width_pt: 1.5,
-                color: Rgba8::BLACK,
-            }),
-            area_fill: Some(AreaFillSpec { baseline_y: 0.0, fill_color: Rgba8::BLACK }),
-            replicate_lines: ReplicateLineMode::default(),
-        },
-        y_error_bars: Some(ErrorBarSpec::default()),
-        x_error_bars: None,
-        regression_overlay: None,
-        offset: SeriesOffsetSpec::default(),
-        bar_width_override_pt: None,
-        show_raw_data: true,
-        direct_label_offset_pt: None,
-    });
+    let mut s = gs.spec.series[0].clone();
+    s.gdo = GraphicalDataObject::ScatterAndLine {
+        marker: Some(MarkerStyle {
+            shape: MarkerShape::Circle,
+            size_pt: 5.0,
+            stroke_width_pt: 1.0,
+            fill_color: Rgba8::BLACK,
+            stroke_color: Rgba8::BLACK,
+            fill_mode: MarkerFillMode::Filled,
+        }),
+        line: Some(ConnectingLineStyle {
+            kind: LineConnectionKind::PointToPoint,
+            dash_style: LineDashStyle::Solid,
+            stroke_width_pt: 1.5,
+            color: Rgba8::BLACK,
+        }),
+        area_fill: Some(AreaFillSpec { baseline_y: 0.0, fill_color: Rgba8::BLACK }),
+        replicate_lines: ReplicateLineMode::default(),
+    };
+    s.y_error_bars = Some(ErrorBarSpec::default());
+    s.palette_slot = None;
+    gs.spec.series.push(s);
     gs.spec.comparisons.push(bracket_spec("res-1"));
     gs.spec.annotations.push(GraphAnnotation::LineOrArrow {
         start_pt: (1.0, 2.0),
@@ -559,17 +547,15 @@ fn v7_to_v8_migration_and_v7_forward_cap_rejection() -> TestResult {
         }
     }
     let mut ds = DataSheet::new("data-v7", "Legacy Table", TableArchetype::Column(col))?;
-    ds.add_linked_region(LinkedDataRegion {
-        id: String::from("legacy-link"),
-        spec: ImportLinkSpec {
-            source: LinkSource::ExternalDelimitedFile { path: String::from("legacy.csv"), delimiter: ',', decimal_separator: '.' },
-            filter: ImportFilterSpec::default(),
-            placement: ImportPlacementSpec::default(),
-        },
-        target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
-        provenance_summary: String::from("Legacy CSV"),
-        owned_cells: None,
-    })?;
+    let src = LinkSource::ExternalDelimitedFile { path: "legacy.csv".into(), delimiter: ',', decimal_separator: '.', relative_path: None };
+    let spec = ImportLinkSpec { source: src, filter: Default::default(), placement: Default::default() };
+    ds.add_linked_region(LinkedDataRegion::new(
+        "legacy-link",
+        spec,
+        SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
+        "Legacy CSV",
+        None,
+    ))?;
     baseline_doc.add_data_sheet(ds)?;
 
     let mut v7_val = serde_json::to_value(&baseline_doc)?;
@@ -748,8 +734,8 @@ fn cbplate_descriptor_non_collision_and_atomic_io() -> TestResult {
     );
 
     let reg = FormatRegistry::default_registry();
-    assert!(reg.importer_for_path(Path::new("assay_layout.cbplate")).is_none());
-    assert!(reg.exporter_for_path(Path::new("assay_layout.cbplate")).is_none());
+    assert_eq!(reg.importer_for_path(Path::new("assay_layout.cbplate")).map(|i| i.descriptor().id), Some("cbplate"));
+    assert_eq!(reg.exporter_for_path(Path::new("assay_layout.cbplate")).map(|e| e.descriptor().id), Some("cbplate"));
     assert_eq!(reg.importer_for_path(Path::new("project.cbtemplate")).map(|i| i.descriptor().id), Some("cbtemplate"));
     assert_eq!(reg.exporter_for_path(Path::new("project.cbtemplate")).map(|e| e.descriptor().id), Some("cbtemplate"));
     assert_eq!(reg.exporter_for_path(Path::new("results.json")).map(|e| e.descriptor().id), Some("json"));
@@ -932,7 +918,7 @@ fn r1_s06_06_nonfinite_floats_rejected_across_graphs_layouts_notes_and_analyses(
             if let Some(s) = d.graph_sheets[0].spec.series.last_mut()
                 && let Some(ref mut eb) = s.y_error_bars
             {
-                eb.cap_width_pt = f64::INFINITY;
+                eb.cap_width_pt = Some(f64::INFINITY);
             }
         }),
         ("graph.multivariate.domain_clamp_or_ramp", |d| {
@@ -940,11 +926,11 @@ fn r1_s06_06_nonfinite_floats_rejected_across_graphs_layouts_notes_and_analyses(
                 plot_mode: MultivariatePlotMode::BubbleScatter,
                 x_column: 0,
                 y_column: 1,
-                color: ColorChannelMapping::Continuous {
-                    column: 2,
-                    ramp: ColorRamp::Custom { stops: vec![ColorStop { position: f64::NAN, color: Rgba8::BLACK }] },
-                    domain_clamp: Some((0.0, f64::INFINITY)),
-                },
+                color: ColorChannelMapping::continuous(
+                    2,
+                    ColorRamp::Custom { stops: vec![ColorStop { position: f64::NAN, color: Rgba8::BLACK }] },
+                    Some((0.0, f64::INFINITY)),
+                ),
                 size: SizeChannelMapping::Variable { column: 3, min_radius_pt: 2.0, max_radius_pt: 8.0 },
                 label_column: None,
                 x_level_order_override: None,
@@ -952,7 +938,7 @@ fn r1_s06_06_nonfinite_floats_rejected_across_graphs_layouts_notes_and_analyses(
                 show_confidence_ellipses: false,
             });
         }),
-        ("graph.comparisons.bracket_step_pt", |d| d.graph_sheets[0].spec.comparisons[0].bracket_step_pt = f64::NAN),
+        ("graph.comparisons.bracket_step_pt", |d| d.graph_sheets[0].spec.comparisons[0].bracket_step_pt = Some(f64::NAN)),
         ("graph.annotations.end_pt", |d| {
             if let GraphAnnotation::LineOrArrow { ref mut end_pt, .. } = d.graph_sheets[0].spec.annotations[0] {
                 end_pt.0 = f64::INFINITY;
@@ -1120,11 +1106,15 @@ fn r1_s06_06_nonfinite_floats_rejected_across_graphs_layouts_notes_and_analyses(
 
 #[test]
 fn r1_s06_05_document_json_amplification_bounded_and_legacy_v0_loads() {
-    for (label, payload, schema_ver) in [
-        ("v_curr_array_bomb", make_array_bomb_json(250_000), CURRENT_SCHEMA_VERSION),
-        ("v0_dom_bomb", make_nested_empty_array_json(r#"{"schema_version":0,"bomb":["#, 1_010_000, "]}"), 0),
-    ] {
-        assert!(open_project_bytes(&build_archive_zip(&payload, schema_ver, "Project", "Audit Test")).is_err(), "{label}");
+    let v_curr_array_bomb = make_valid_xy_x_cells_bomb("Audit Test", CURRENT_SCHEMA_VERSION, 1_000_005);
+    let v0_dom_bomb = make_nested_empty_array_json(
+        r#"{"schema_version":0,"title":"Audit Test","bomb":["#,
+        1_010_000,
+        r#"],"data_sheets":[],"info_sheets":[],"result_sheets":[],"graph_sheets":[],"layout_sheets":[]}"#,
+    );
+    for (label, payload, schema_ver) in [("v_curr_array_bomb", v_curr_array_bomb, CURRENT_SCHEMA_VERSION), ("v0_dom_bomb", v0_dom_bomb, 0)] {
+        let err = open_project_bytes(&build_archive_zip(&payload, schema_ver, "Project", "Audit Test")).unwrap_err();
+        assert!(matches!(err, FormatError::Json(ref msg) if msg.contains("exceeds")), "{label}: expected JSON array/budget limit error, got {err:?}");
     }
 
     let mut doc = ProjectDocument::new("Valid Project").unwrap();
@@ -1186,12 +1176,12 @@ fn fa_sec04_05_large_v0_v6_and_container_projects_load_while_bombs_fail() {
     assert!(matches!(open_project_bytes(&build_archive_zip(&top_bomb, 0, "Project", "Bomb")), Err(FormatError::Json(_))));
     assert!(matches!(import_prism_bytes(&build_zip_entries(&[("document.json", &make_array_bomb_json(1_005_000))])), Err(FormatError::Json(_))));
 
-    let seq_bomb = make_nested_empty_array_json(
-        r#"{"schema_version":0,"title":"SeqBomb","data_sheets":[{"id":"d1","title":"D1","archetype":{"Xy":{"x_title":"X","x_mode":"Numeric","y_subcolumn_mode":"Single","x_cells":["#,
-        1_000_005,
-        r#"],"row_titles":[],"data_sets":[]}}}],"info_sheets":[],"result_sheets":[],"graph_sheets":[],"layout_sheets":[]}"#,
+    let seq_bomb = make_valid_xy_x_cells_bomb("SeqBomb", 0, 1_000_005);
+    let seq_err = open_project_bytes(&build_archive_zip(&seq_bomb, 0, "Project", "SeqBomb")).unwrap_err();
+    assert!(
+        matches!(seq_err, FormatError::Json(ref msg) if msg.contains("JSON array length exceeds limit")),
+        "expected JSON array length limit error for seq_bomb, got {seq_err:?}"
     );
-    assert!(open_project_bytes(&build_archive_zip(&seq_bomb, 0, "Project", "SeqBomb")).is_err());
 }
 
 #[test]
@@ -1593,7 +1583,7 @@ fn r2_s06_09_batch_schema_and_version_validator_match_cli_contract() -> TestResu
     let exp_props = schema["$defs"]["BatchExport"]["properties"].as_object().unwrap();
     assert!(["sheet_id", "sheetId", "tabIndex", "pdfVersion", "ttfFont"].iter().all(|k| exp_props.contains_key(*k)));
     let formats: BTreeSet<&str> = exp_props["format"]["enum"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    assert!(["tif", "curvebook-dir", "unpacked", "dir", "emf"].iter().all(|f| formats.contains(f)) && !formats.contains("cbtemplate"));
+    assert!(["tif", "curvebook-dir", "unpacked", "dir", "emf", "cbtemplate", "jpg", "jpeg"].iter().all(|f| formats.contains(f)));
     assert_eq!(
         (&exp_props["dpi"]["type"], &exp_props["dpi"]["minimum"], &exp_props["dpi"]["maximum"]),
         (&json!(["integer", "null"]), &json!(18), &json!(2_400))
@@ -1651,7 +1641,7 @@ fn schema_v11_to_v12_migration_stamps_legacy_v1_preserves_elements_and_refuses_v
     use curvebook_chart::compile_graph;
     use curvebook_doc::{FigureStyle, FigureStyleProfile, FigureTypeRoles};
 
-    assert_eq!(CURRENT_SCHEMA_VERSION, 12);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 16);
 
     // 1. Build a representative v11 project with per-element values and compile before migration.
     let mut doc = base_image_project();
@@ -1661,8 +1651,8 @@ fn schema_v11_to_v12_migration_stamps_legacy_v1_preserves_elements_and_refuses_v
     if let Some(series) = gs.spec.series.first_mut()
         && let Some(eb) = series.y_error_bars.as_mut()
     {
-        eb.stroke_width_pt = 1.75;
-        eb.cap_width_pt = 5.5;
+        eb.stroke_width_pt = Some(1.75);
+        eb.cap_width_pt = Some(5.5);
     }
     let pre_scene = compile_graph(&doc.graph_sheets[0], &doc)?;
 
@@ -1674,24 +1664,24 @@ fn schema_v11_to_v12_migration_stamps_legacy_v1_preserves_elements_and_refuses_v
         g["spec"].as_object_mut().unwrap().remove("figure_style");
     }
 
-    // 3. Migrate via archive open (11 -> 12).
+    // 3. Migrate via archive open (11 -> CURRENT_SCHEMA_VERSION).
     let v11_zip = build_archive_zip_from_value(&v11_val, 11);
     let migrated = open_project_bytes(&v11_zip)?;
-    assert_eq!(migrated.schema_version, 12);
+    assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
     assert!(migrated.figure_style.is_none());
     assert_eq!(migrated.graph_sheets[0].spec.figure_style.profile, FigureStyleProfile::LegacyV1);
     assert!(!migrated.graph_sheets[0].spec.figure_style.has_overrides());
     let eb_after = migrated.graph_sheets[0].spec.series[0].y_error_bars.as_ref().unwrap();
-    assert_eq!(eb_after.stroke_width_pt, 1.75);
-    assert_eq!(eb_after.cap_width_pt, 5.5);
+    assert_eq!(eb_after.stroke_width_pt, Some(1.75));
+    assert_eq!(eb_after.cap_width_pt, Some(5.5));
 
     let after_mig_scene = compile_graph(&migrated.graph_sheets[0], &migrated)?;
     assert_eq!(pre_scene, after_mig_scene, "v11 -> v12 migration must produce identical ChartScene");
 
-    // 4. Save as v12 and reopen, proving round-trip scene equivalence and project-level figure_style persistence.
+    // 4. Save at current schema and reopen, proving round-trip scene equivalence and project-level figure_style persistence.
     let saved_v12 = save_project_bytes(&migrated)?;
     let reopened = open_project_bytes(&saved_v12)?;
-    assert_eq!(reopened.schema_version, 12);
+    assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
     assert_eq!(reopened.graph_sheets[0].spec.figure_style.profile, FigureStyleProfile::LegacyV1);
     let after_reopen_scene = compile_graph(&reopened.graph_sheets[0], &reopened)?;
     assert_eq!(pre_scene, after_reopen_scene, "v12 save + reopen must produce identical ChartScene");
@@ -1706,12 +1696,12 @@ fn schema_v11_to_v12_migration_stamps_legacy_v1_preserves_elements_and_refuses_v
     let reopened_with_style = open_project_bytes(&saved_with_style)?;
     assert_eq!(reopened_with_style.figure_style, with_proj_style.figure_style);
 
-    // 5. Forward-safety refusal: schema_version 13 (> 12) must be rejected cleanly.
-    let mut v13_val = serde_json::to_value(&migrated)?;
-    v13_val["schema_version"] = json!(13);
-    let v13_zip = build_archive_zip_from_value(&v13_val, 13);
-    let err = open_project_bytes(&v13_zip).unwrap_err();
-    assert_eq!(err, FormatError::UnsupportedSchemaVersion { version: 13, max_supported: 12 });
+    // 5. Forward-safety refusal: schema_version > CURRENT_SCHEMA_VERSION must be rejected cleanly.
+    let future_ver = CURRENT_SCHEMA_VERSION + 1;
+    let mut future_val = serde_json::to_value(&migrated)?;
+    future_val["schema_version"] = json!(future_ver);
+    let err = open_project_bytes(&build_archive_zip_from_value(&future_val, future_ver)).unwrap_err();
+    assert_eq!(err, FormatError::UnsupportedSchemaVersion { version: future_ver, max_supported: CURRENT_SCHEMA_VERSION });
 
     Ok(())
 }
@@ -1781,12 +1771,12 @@ fn schema_v11_to_v12_multi_family_and_layout_scene_equivalence() -> TestResult {
                     }
                 }
                 (ScenePrimitive::PushClip { rect: r1 }, ScenePrimitive::PushClip { rect: r2 }) => {
-                    assert_near(r1.x, r2.x, &format!("{label}[{i}].clip.x"));
-                    assert_near(r1.y, r2.y, &format!("{label}[{i}].clip.y"));
-                    assert_near(r1.width, r2.width, &format!("{label}[{i}].clip.w"));
-                    assert_near(r1.height, r2.height, &format!("{label}[{i}].clip.h"));
+                    for (k, a, b) in [("x", r1.x, r2.x), ("y", r1.y, r2.y), ("w", r1.width, r2.width), ("h", r1.height, r2.height)] {
+                        assert_near(a, b, &format!("{label}[{i}].clip.{k}"));
+                    }
                 }
-                (ScenePrimitive::PopClip, ScenePrimitive::PopClip) => {}
+                (ScenePrimitive::PopClip, ScenePrimitive::PopClip) | (ScenePrimitive::PopGroup, ScenePrimitive::PopGroup) => {}
+                (ScenePrimitive::PushGroup { id: a }, ScenePrimitive::PushGroup { id: b }) if a == b => {}
                 _ => panic!("{label}[{i}]: primitive variant mismatch"),
             }
         }
@@ -1867,7 +1857,7 @@ fn schema_v11_to_v12_multi_family_and_layout_scene_equivalence() -> TestResult {
         plot_mode: MultivariatePlotMode::BubbleScatter,
         x_column: 0,
         y_column: 1,
-        color: ColorChannelMapping::Continuous { column: 2, ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, domain_clamp: None },
+        color: ColorChannelMapping::continuous(2, ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, None),
         size: SizeChannelMapping::Variable { column: 2, min_radius_pt: 2.5, max_radius_pt: 8.0 },
         label_column: None,
         x_level_order_override: None,
@@ -1919,19 +1909,19 @@ fn schema_v11_to_v12_multi_family_and_layout_scene_equivalence() -> TestResult {
     }
     let v11_zip = build_archive_zip_from_value(&v11_val, 11);
 
-    // Migrate v11 -> v12
+    // Migrate v11 -> CURRENT_SCHEMA_VERSION
     let migrated = open_project_bytes(&v11_zip)?;
-    assert_eq!(migrated.schema_version, 12);
+    assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
     for g in &migrated.graph_sheets {
         assert_eq!(g.spec.figure_style.profile, FigureStyleProfile::LegacyV1);
     }
     let mig_graphs: Vec<ChartScene> = migrated.graph_sheets.iter().map(|g| compile_graph(g, &migrated)).collect::<Result<_, _>>()?;
     let mig_layout = compile_layout(&migrated.layout_sheets[0], &migrated)?;
 
-    // Save v12 + reopen
+    // Save + reopen
     let saved_v12 = save_project_bytes(&migrated)?;
     let reopened = open_project_bytes(&saved_v12)?;
-    assert_eq!(reopened.schema_version, 12);
+    assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
     let reopen_graphs: Vec<ChartScene> = reopened.graph_sheets.iter().map(|g| compile_graph(g, &reopened)).collect::<Result<_, _>>()?;
     let reopen_layout = compile_layout(&reopened.layout_sheets[0], &reopened)?;
 
@@ -2036,37 +2026,44 @@ fn overwrite_guard_fails_closed_on_encrypted_zip_and_typed_zip64_and_lease_conte
     Ok(())
 }
 
-/// `CB-855`: the streaming document loader applies `validate_axis_link_groups`, like
-/// `ProjectDocument::deserialize_with_mode`, so a stored group with inverted manual limits or a missing
-/// member graph is rejected on open instead of loading.
+/// `CB-855` / the streaming document loader applies `validate_axis_link_groups`, like
+/// `ProjectDocument::deserialize_with_mode`, so a stored group with inverted manual limits is
+/// rejected on open, while a dangling member graph is pruned under `ValidationMode::Normalize`
+/// (and rejected under strict deserialization).
 #[test]
 fn streaming_open_rejects_invalid_axis_link_groups() -> TestResult {
     use curvebook_doc::{AxisLinkGroup, AxisSlot, SheetId};
     use curvebook_format::VirtualWorkspaceFolder;
 
     let doc = sample_column_project("Axis Links");
-    let bad_groups = [
-        AxisLinkGroup { id: "g".to_owned(), name: "G".to_owned(), axis_slot: AxisSlot::Y, members: Vec::new(), manual_limits: Some((2.0, 1.0)) },
-        AxisLinkGroup {
-            id: "g".to_owned(),
-            name: "G".to_owned(),
-            axis_slot: AxisSlot::Y,
-            members: vec![SheetId::new("no-such-graph")],
-            manual_limits: None,
-        },
-    ];
-    for group in bad_groups {
-        let mut folder = VirtualWorkspaceFolder::new("links.curvebook.d");
+    let build_folder = |name: &str, group: &AxisLinkGroup| -> Result<(VirtualWorkspaceFolder, Vec<u8>), Box<dyn std::error::Error>> {
+        let mut folder = VirtualWorkspaceFolder::new(name);
         folder.save_unpacked_snapshot(&doc)?;
         let mut document: serde_json::Value = serde_json::from_slice(folder.read_file("document.json").ok_or("missing document")?)?;
-        document["axis_link_groups"] = json!([serde_json::to_value(&group)?]);
+        document["axis_link_groups"] = json!([serde_json::to_value(group)?]);
         let bytes = serde_json::to_vec(&document)?;
         let crc = crc32fast::hash(&bytes);
-        folder.write_file("document.json", bytes)?;
+        folder.write_file("document.json", bytes.clone())?;
         let mut manifest: serde_json::Value = serde_json::from_slice(folder.read_file("manifest.json").ok_or("missing manifest")?)?;
         manifest["document_crc32"] = json!(crc);
         folder.write_file("manifest.json", serde_json::to_vec(&manifest)?)?;
-        assert!(folder.open_unpacked_snapshot().is_err(), "invalid axis link group {group:?} must be rejected on open");
-    }
+        Ok((folder, bytes))
+    };
+
+    let invalid_limits =
+        AxisLinkGroup { id: "g".to_owned(), name: "G".to_owned(), axis_slot: AxisSlot::Y, members: Vec::new(), manual_limits: Some((2.0, 1.0)) };
+    let (folder, _) = build_folder("links.curvebook.d", &invalid_limits)?;
+    assert!(folder.open_unpacked_snapshot().is_err(), "invalid axis link group {invalid_limits:?} must be rejected on open");
+
+    let dangling_member = AxisLinkGroup {
+        id: "g".to_owned(),
+        name: "G".to_owned(),
+        axis_slot: AxisSlot::Y,
+        members: vec![SheetId::new("no-such-graph")],
+        manual_limits: None,
+    };
+    let (folder2, bytes2) = build_folder("links-dangling.curvebook.d", &dangling_member)?;
+    assert!(serde_json::from_slice::<ProjectDocument>(&bytes2).is_err(), "strict deserialization must still reject dangling member");
+    assert!(folder2.open_unpacked_snapshot()?.axis_link_groups.is_empty(), "Normalize open must prune dangling axis_link_groups member");
     Ok(())
 }

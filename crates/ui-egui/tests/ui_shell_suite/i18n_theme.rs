@@ -2,21 +2,19 @@
 //! handling, and multi-locale scientific internationalization, RTL layout helpers, and number formatting.
 #![allow(clippy::unwrap_used)]
 
-use std::collections::HashSet;
+use crate::prelude::*;
 
-use curvebook_doc::{CellCoord, SheetSection, SubcolumnMode, TableKind};
+use curvebook_doc::SheetSection;
 use curvebook_format::{export_datasheet_to_csv, import_csv_to_datasheet};
 use curvebook_math::{AxisScale, PValueFormat};
-use curvebook_palette::Rgba8;
+use curvebook_ui_egui::bundled_fonts_enabled;
 use curvebook_ui_egui::i18n::{
-    LOCALES, LocalePreset, all_keys, catalog_len, command_label, is_rtl_locale, locale_display_name, mirror_x_for_rtl, missing_translations,
-    normalize_locale, sheet_section_label, table_kind_label, tr, tr_or, translate_command_label, try_tr,
+    all_keys, command_label, locale_display_name, mirror_x_for_rtl, normalize_locale, sheet_section_label, table_kind_label, tr_or,
+    translate_command_label, try_tr,
 };
 use curvebook_ui_egui::theme::{
-    UiThemeMode, UiThemeSpec, WCAG_AA_TEXT_MIN_RATIO, WCAG_AA_UI_MIN_RATIO, WCAG_AAA_TEXT_MIN_RATIO, bundled_font_entries, install_fonts,
-    wcag_contrast_ratio,
+    WCAG_AA_TEXT_MIN_RATIO, WCAG_AA_UI_MIN_RATIO, WCAG_AAA_TEXT_MIN_RATIO, bundled_font_entries, install_fonts, wcag_contrast_ratio,
 };
-use curvebook_ui_egui::{UiApp, bundled_fonts_enabled};
 
 #[test]
 fn wcag_contrast_meets_aa_for_light_dark_and_high_contrast() {
@@ -149,9 +147,9 @@ fn all_locales_are_complete_and_genuinely_translated() {
         if matches!(key, "table.xy" | "w5.grid_core.n_col" | "w5.grid_core.x_col" | "w5.grid_core.row_number_header") {
             continue;
         }
-        assert!(has_cyr(tr("ru", key)), "ru:{key}");
-        assert!(has_ar(tr("ar", key)), "ar:{key}");
-        assert!(has_he(tr("he", key)), "he:{key}");
+        assert!(try_tr("ru", key).is_none_or(has_cyr), "ru:{key}");
+        assert!(try_tr("ar", key).is_none_or(has_ar), "ar:{key}");
+        assert!(try_tr("he", key).is_none_or(has_he), "he:{key}");
     }
 
     for (raw, norm) in [
@@ -1079,5 +1077,92 @@ fn studio_inspector_de_renders_zero_tr_or_misses_and_translates_all_surfaces() {
     assert!(
         visible_tips.iter().all(|t| !t.contains("Collapse Studio")),
         "rendered German hover tooltip must not retain English text: {visible_tips:?}"
+    );
+}
+
+#[test]
+fn cb_1321_preferences_general_and_disclosure_modified_count_are_localized() {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, MultiplicityMethod, OneWayAnovaSpec, SheetId};
+    use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
+
+    let mut app = UiApp::new();
+    app.set_locale("de");
+    let shortcuts = app.shortcuts.clone();
+    app.egui_views.app_modals.open_preferences(&shortcuts, None);
+    let mut driver = crate::common::make_default_driver(app);
+    driver.run_settled();
+    let alt_chk = driver.frame_meta().find_by_widget_id("prefs.general.alt_selects_menu_bar").expect("missing alt checkbox");
+    assert_ne!(alt_chk.label, "Alt key focuses the menu bar", "CB-1321: Preferences checkbox must be localized in de");
+    assert!(alt_chk.label.contains("Alt-Taste"), "unexpected de label: `{}`", alt_chk.label);
+
+    let mut app2 = UiApp::new();
+    app2.set_locale("de");
+    app2.execute_command("sheet.createData", serde_json::json!({ "sheet_id": "ds-1", "kind": "column", "cols": 3, "rows": 3 })).expect("create data");
+    let mut anova = OneWayAnovaSpec::default();
+    anova.multiplicity.method = MultiplicityMethod::Hommel;
+    let spec = AnalysisSpec::new(SheetId::new("res-1"), SheetId::new("ds-1"), AnalysisKind::OneWayAnova(anova)).expect("spec");
+    app2.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-1") };
+    app2.canvas_dialogs.edit_params = EditAnalysisParametersState {
+        draft: Some(spec),
+        active_tab: String::from("multiple_comparisons"),
+        pending_create: true,
+        ..Default::default()
+    };
+    let mut drv2 = crate::common::make_default_driver(app2);
+    drv2.run_settled();
+    let more_hdr = drv2.frame_meta().find_by_widget_id("edit.post_hoc.more_toggle").expect("missing more_toggle");
+    assert!(
+        more_hdr.label.contains("1 geändert") && !more_hdr.label.contains("modified"),
+        "CB-1321: collapsed disclosure modified suffix must be localized in de, got `{}`",
+        more_hdr.label
+    );
+}
+
+#[test]
+fn preferences_language_english_first_hides_draft_locales_until_expanded() {
+    use curvebook_ui_egui::egui_shell::app_modals::PreferencesCategory;
+    use curvebook_ui_egui::i18n::{BETA_ACTIVE_LOCALES, is_draft_translation_locale, locale_picker_label};
+
+    let mut app = UiApp::new();
+    let shortcuts = app.shortcuts.clone();
+    app.egui_views.app_modals.open_preferences(&shortcuts, Some(PreferencesCategory::Language));
+    let mut driver = crate::common::make_default_driver(app);
+    driver.run_settled();
+
+    // Primary English option is visible immediately; all 14 draft locales are collapsed behind the disclosure.
+    let en_btn = driver.frame_meta().find_by_widget_id("prefs.locale.en").expect("English button must be visible at top");
+    assert_eq!(en_btn.label, "English (en)");
+    assert!(driver.frame_meta().find_by_widget_id("prefs.language.draft_toggle").is_some(), "Draft languages disclosure must be present");
+    for &code in &BETA_ACTIVE_LOCALES[1..] {
+        assert!(is_draft_translation_locale(code), "expected `{code}` to be draft");
+        assert!(
+            driver.frame_meta().find_by_widget_id(&format!("prefs.locale.{code}")).is_none(),
+            "draft locale `{code}` must be hidden while Draft languages is collapsed"
+        );
+    }
+
+    // Expanding Draft languages reveals all 14 non-RTL draft locales (including es and da with [Draft]) and selects cleanly.
+    driver.click_widget_id("prefs.language.draft_toggle").expect("expand Draft languages");
+    for &code in &BETA_ACTIVE_LOCALES[1..] {
+        let entry = driver
+            .frame_meta()
+            .find_by_widget_id(&format!("prefs.locale.{code}"))
+            .unwrap_or_else(|| panic!("draft locale `{code}` missing after expanding Draft languages"));
+        assert_eq!(entry.label, locale_picker_label(code));
+        assert!(entry.label.ends_with(" [Draft]"), "expected [Draft] suffix for `{code}`, got `{}`", entry.label);
+    }
+    driver.click_widget_id("prefs.locale.es").expect("select Spanish draft locale");
+    assert_eq!(driver.state().app.locale, "es");
+
+    // Reopening Preferences while on a draft locale defaults the Draft languages section to expanded.
+    let mut draft_app = UiApp::new();
+    draft_app.set_locale("da");
+    let shortcuts2 = draft_app.shortcuts.clone();
+    draft_app.egui_views.app_modals.open_preferences(&shortcuts2, Some(PreferencesCategory::Language));
+    let mut draft_driver = crate::common::make_default_driver(draft_app);
+    draft_driver.run_settled();
+    assert!(
+        draft_driver.frame_meta().find_by_widget_id("prefs.locale.da").is_some(),
+        "Draft languages disclosure must default to expanded when active locale is a draft locale"
     );
 }

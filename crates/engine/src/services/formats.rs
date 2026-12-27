@@ -225,8 +225,8 @@ pub fn resolve_project_save_exporter_with_policy<'a>(
             .exporter_by_format(fmt)
             .ok_or_else(|| EngineError::with_code(ErrorCode::UnsupportedFormat, format!("unsupported save format '{fmt}'")));
     }
-    let is_unpacked_dir = policy.is_unpacked_project_dir(raw_path)?;
-    let is_dir = if is_unpacked_dir { true } else { policy.is_dir(raw_path)? };
+    let is_unpacked_dir = policy.is_unpacked_write_project_dir(raw_path)?;
+    let is_dir = if is_unpacked_dir { true } else { policy.is_write_dir(raw_path)? };
     let path = Path::new(raw_path);
     let allow_unpacked = has_unpacked_dir_suffix(path) || is_unpacked_dir;
     if !allow_unpacked && is_dir {
@@ -285,7 +285,7 @@ pub fn import_registered_path_with_policy(
                 let payload = importer.import_path(Path::new(raw_path), import_opts)?;
                 Ok((payload, None))
             }
-            ExternalPathPolicy::Workdir(_) | ExternalPathPolicy::RejectExternal => {
+            ExternalPathPolicy::Workdir(_) | ExternalPathPolicy::SplitRoots(_) | ExternalPathPolicy::RejectExternal => {
                 let (doc, warnings, _) = policy.open_unpacked_project_via_policy(raw_path)?;
                 let import_warnings = warnings.into_iter().map(|msg| ImportWarning::new(ImportWarningKind::CoercedValue, "project", msg)).collect();
                 Ok((ImportPayload::Report(ImportReport::new(doc, import_warnings)), None))
@@ -323,7 +323,8 @@ pub fn load_project_from_path_with_xlsx_sheets(
 }
 
 /// Normalize deprecated or legacy-inconsistent analysis settings on loaded documents, returning
-/// user-facing warnings describing every normalized result sheet.
+/// user-facing warnings describing every normalized result sheet. Bare group numbers from older
+/// versions are given the groups they had there.
 pub fn normalize_loaded_document(doc: &mut ProjectDocument) -> Vec<String> {
     let mut warnings = Vec::new();
     for rs in &mut doc.result_sheets {
@@ -349,6 +350,7 @@ pub fn normalize_loaded_document(doc: &mut ProjectDocument) -> Vec<String> {
             }
         }
     }
+    crate::group_refs::settle_loaded_document(doc);
     warnings
 }
 
@@ -542,6 +544,7 @@ fn failure_message_for_status(status: &ResultStatus) -> String {
         ResultStatus::Dirty => String::from("analysis remained dirty after recalculation"),
         ResultStatus::Imported => String::from("analysis was marked imported"),
         ResultStatus::ImportedStale => String::from("analysis was marked stale imported"),
+        ResultStatus::FrozenStale => String::from("analysis is a frozen snapshot whose upstream data changed"),
         ResultStatus::UpToDate => String::new(),
     }
 }
@@ -561,6 +564,8 @@ fn fallback_promoted_result_sheet(rs: &mut ResultSheet, pref: &PromotedAnalysisR
     rs.tabs = pref.fallback.tabs.clone().into();
     rs.scalars = pref.fallback.scalars.clone();
     rs.pairwise_comparisons.clear();
+    rs.comparison_cells.clear();
+    rs.analysis.level_numbering.clear();
     rs.fitted_curves.clear();
     rs.eliminated_outliers.clear();
     rs.checklist.clear();
@@ -617,7 +622,7 @@ pub fn finalize_promoted_imported_analyses(
     warnings: &mut Vec<ImportWarning>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<Option<dag::RecalcReport>, EngineError> {
-    finalize_promoted_imported_analyses_with_rollback(doc, promoted, warnings, cancelled, false)
+    finalize_promoted_imported_analyses_with_rollback(doc, promoted, warnings, cancelled, false, None)
 }
 
 pub(crate) fn finalize_promoted_imported_analyses_with_rollback(
@@ -626,6 +631,7 @@ pub(crate) fn finalize_promoted_imported_analyses_with_rollback(
     warnings: &mut Vec<ImportWarning>,
     cancelled: Option<&AtomicBool>,
     caller_handles_rollback: bool,
+    fingerprint_cache: Option<&mut dag::RecalcFingerprintCache>,
 ) -> Result<Option<dag::RecalcReport>, EngineError> {
     let live_ids: Vec<SheetId> = promoted
         .iter()
@@ -640,7 +646,10 @@ pub(crate) fn finalize_promoted_imported_analyses_with_rollback(
     }
 
     let live_id_set: HashSet<SheetId> = live_ids.iter().cloned().collect();
-    let (mut recalc_report, _refreshed_links) = dag::recalculate_dirty_with_links_report(doc, &live_ids, None, cancelled, caller_handles_rollback)?;
+    let (mut recalc_report, _refreshed_links) = match fingerprint_cache {
+        Some(cache) => dag::recalculate_dirty_with_links_report_cached(doc, &live_ids, None, cancelled, caller_handles_rollback, cache)?,
+        None => dag::recalculate_dirty_with_links_report(doc, &live_ids, None, cancelled, caller_handles_rollback)?,
+    };
     for pref in promoted {
         if !live_id_set.contains(&pref.sheet_id) {
             continue;
@@ -726,12 +735,23 @@ fn load_delimited_with_importer(
         .import_bytes(bytes, &opts)?
         .into_data_sheet()
         .ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, format!("delimited importer `{format_tag}` did not return a DataSheet")))?;
+    let warnings = super::inspect_delimited_import_warnings(&ds);
     let mut doc = ProjectDocument::new(stem)?;
     let mut graph = GraphSheet::new_uninitialized_for_data(SheetId::new("graph_1"), &ds)?;
     graph.initialized = true;
     doc.add_data_sheet(ds)?;
     doc.add_graph_sheet(graph)?;
-    Ok(LoadedProject { doc, format_tag, warnings: Vec::new() })
+    Ok(LoadedProject { doc, format_tag, warnings })
+}
+
+/// Whether an archive that failed to open is still a CurveBook project, so its own error is the one to
+/// show. Other table archives also carry a `manifest.json`, but a readable one without a `format` field.
+fn has_native_manifest(zip: &mut curvebook_format::ZipIndex<'_>) -> bool {
+    if !zip.contains("manifest.json") || zip.contains("document.json") {
+        return zip.contains("manifest.json");
+    }
+    let manifest = zip.read_entry("manifest.json").ok().flatten().and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok());
+    manifest.is_none_or(|value| value.get("format").is_some())
 }
 
 fn sniff_project_bytes(bytes: &[u8]) -> Result<LoadedProject, EngineError> {
@@ -739,8 +759,16 @@ fn sniff_project_bytes(bytes: &[u8]) -> Result<LoadedProject, EngineError> {
         return Err(EngineError::from(binary_pzf_unsupported_error()));
     }
     if bytes.starts_with(b"PK\x03\x04") {
-        if let Ok(loaded) = load_native_archive(bytes) {
-            return Ok(loaded);
+        match load_native_archive(bytes) {
+            Ok(loaded) => return Ok(loaded),
+            Err(native_err) => {
+                let is_native_project = native_err.code == ErrorCode::UnsupportedVersion
+                    || curvebook_format::ZipIndex::from_bytes_strict_budget(bytes, curvebook_format::ZipLimits::default())
+                        .is_ok_and(|mut idx| has_native_manifest(&mut idx));
+                if is_native_project {
+                    return Err(native_err);
+                }
+            }
         }
         if let Ok(report) = import_xlsx_bytes(bytes) {
             return load_import_report(report, "xlsx");

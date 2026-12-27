@@ -316,7 +316,8 @@ pub(crate) fn exec_set_subcolumn_mode(ctx: &mut Ctx<'_>, p: SetSubcolumnModePara
             .with_remediation("Specify a target `subcolumn_mode` (e.g. `raw_replicates`, `mean_sd_n`) and/or `replicates` count."));
     }
 
-    let doc = &mut ctx.session.doc;
+    let session = &mut *ctx.session;
+    let doc = &mut session.doc;
     let idx = doc
         .data_sheets
         .iter()
@@ -329,8 +330,7 @@ pub(crate) fn exec_set_subcolumn_mode(ctx: &mut Ctx<'_>, p: SetSubcolumnModePara
         .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("data sheet `{}` not found", sheet_id.as_str())))?;
 
     let (kind, current_mode, data_sets, x_subs, x_slots) = current_mode_and_datasets(target_ds)?;
-    let replicates = p.replicates.unwrap_or(1);
-    let target_mode = parse_subcolumn_mode(p.subcolumn_mode.as_ref(), replicates, Some(kind))?;
+    let target_mode = parse_subcolumn_mode(p.subcolumn_mode.as_ref(), p.replicates, Some(kind))?;
 
     target_mode.validate()?;
     if !kind.allows_subcolumn_mode(target_mode) {
@@ -447,7 +447,7 @@ pub(crate) fn exec_set_subcolumn_mode(ctx: &mut Ctx<'_>, p: SetSubcolumnModePara
         ds_mut.linked_regions.retain(|r| !preview.detached_incoming_link_ids.iter().any(|id| id == &r.id));
     }
     ds_mut.prune_stale_exclusion_notes();
-    ds_mut.prune_stale_plate_well_origins();
+    ds_mut.prune_stale_cell_metadata();
     ds_mut.archetype.validate()?;
 
     if !outgoing_targets.is_empty() {
@@ -460,7 +460,8 @@ pub(crate) fn exec_set_subcolumn_mode(ctx: &mut Ctx<'_>, p: SetSubcolumnModePara
     }
 
     prune_out_of_bounds_point_overrides(doc);
-    let (recalc, link_warnings) = recalculate_dirty_with_links_and_warnings(doc, std::slice::from_ref(&sheet_id), None, Some(ctx.cancelled))?;
+    let (recalc, link_warnings) =
+        recalculate_dirty_with_links_and_warnings(doc, std::slice::from_ref(&sheet_id), None, Some(ctx.cancelled), &mut session.recalc_fingerprints)?;
     let mut warnings = preview.warnings;
     warnings.extend(link_warnings);
 

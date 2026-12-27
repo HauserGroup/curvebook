@@ -697,7 +697,7 @@ fn export_figure_modal_all_formats_write_files_and_preserve_options() -> Result<
     let dir = TempDirGuard::new("cb-export-modal")?;
     let (rt, w1, adapter) = open_rich_export_window(None)?;
     let paths: Vec<(&str, PathBuf, &[&str])> = vec![
-        ("graph.exportPng", dir.child("modal-graph.png"), &["export.fmt.png", "export.preset.174mm"]),
+        ("graph.exportPng", dir.child("modal-graph.png"), &["export.fmt.png", "export.journal_width", "export.journal_width.174mm"]),
         ("export.tiff", dir.child("modal-graph.tiff"), &["export.fmt.tiff", "export.fmt.tiff_lzw"]),
         ("graph.exportSvg", dir.child("modal-graph.svg"), &["export.fmt.svg"]),
         ("graph.exportPdf", dir.child("modal-graph.pdf"), &["export.fmt.pdf", "export.more_options_toggle", "export.cs.cmyk"]),

@@ -1,6 +1,7 @@
 //! Workspace quality gates, packaging helpers, and architectural checks for CurveBook.
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing)] // Build/policy CLI scanners with heavy tabular/parser slicing (FA-SEC23-03); string_slice remains denied and all 14 I/O/boundary/app crates enforce workspace indexing_slicing = "deny".
+#![doc(test(attr(forbid(unsafe_code))))]
+#![deny(clippy::indexing_slicing)]
 
 mod assets;
 pub mod brands;
@@ -25,10 +26,12 @@ mod pages_site;
 mod pending;
 mod release_scan;
 mod rust_lex;
+mod rustc_lock;
 pub mod scan_util;
 mod schemas;
 mod screenshots;
 mod secrets;
+mod slot_lock;
 mod stats;
 mod status;
 mod telemetry;
@@ -88,6 +91,10 @@ commands:
 ";
 
 pub fn run_cli() -> ExitCode {
+    if let Some(lock) = std::env::var_os(rustc_lock::LOCK_ENV).filter(|value| !value.is_empty()) {
+        let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
+        return rustc_lock::wrap(Path::new(&lock), &argv);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match dispatch(&args) {
         Ok(()) => ExitCode::SUCCESS,
@@ -419,7 +426,7 @@ fn cargo_path_with_fallback() -> Option<OsString> {
     bin_dir.is_dir().then(|| append_dir_to_path_if_missing(std::env::var_os("PATH").as_deref(), &bin_dir)).flatten()
 }
 
-fn cargo_command() -> Command {
+pub(crate) fn cargo_command() -> Command {
     let mut cmd = Command::new("cargo");
     if let Some(path) = cargo_path_with_fallback() {
         cmd.env("PATH", path);
@@ -428,12 +435,25 @@ fn cargo_command() -> Command {
 }
 
 fn run_cargo_strs(root: &Path, args: &[&str]) -> Result<(), String> {
-    run_cargo(root, &args.iter().map(|&s| s.to_owned()).collect::<Vec<_>>())
+    run_cargo_strs_with_target_dir(root, args, None)
 }
 
 fn run_cargo(root: &Path, args: &[String]) -> Result<(), String> {
+    run_cargo_with_target_dir(root, args, None)
+}
+
+pub(crate) fn run_cargo_strs_with_target_dir(root: &Path, args: &[&str], target_dir: Option<&Path>) -> Result<(), String> {
+    run_cargo_with_target_dir(root, &args.iter().map(|&s| s.to_owned()).collect::<Vec<_>>(), target_dir)
+}
+
+pub(crate) fn run_cargo_with_target_dir(root: &Path, args: &[String], target_dir: Option<&Path>) -> Result<(), String> {
     println!("+ cargo {}", args.join(" "));
-    let status = cargo_command().current_dir(root).args(args).status().map_err(|e| format!("cargo {}: {e}", args.join(" ")))?;
+    let mut cmd = cargo_command();
+    cmd.current_dir(root).args(args);
+    if let Some(dir) = target_dir {
+        cmd.env("CARGO_TARGET_DIR", dir);
+    }
+    let status = cmd.status().map_err(|e| format!("cargo {}: {e}", args.join(" ")))?;
     if status.success() { Ok(()) } else { Err(format!("`cargo {}` failed with {status}", args.join(" "))) }
 }
 
@@ -441,11 +461,12 @@ fn has_cargo_nextest() -> bool {
     cargo_command().args(["nextest", "--version"]).output().is_ok_and(|o| o.status.success())
 }
 
-pub fn dev_tool_command(program: &str) -> curvebook_platform::process::ProcessCommand {
-    const FORWARD_ENV_KEYS: &str = "PATH PATHEXT CARGO CARGO_HOME CARGO_TARGET_DIR CARGO_NET_OFFLINE RUSTUP_HOME RUSTUP_TOOLCHAIN RUSTC RUSTC_WRAPPER RUSTFMT RUSTFLAGS RUSTDOCFLAGS LLVM_COV LLVM_PROFDATA CC CXX AR SDKROOT DEVELOPER_DIR MACOSX_DEPLOYMENT_TARGET CI GITHUB_ACTIONS HTTPS_PROXY HTTP_PROXY NO_PROXY SSL_CERT_FILE SSL_CERT_DIR";
+const DEV_TOOL_FORWARD_ENV_KEYS: &str = "PATH PATHEXT CARGO CARGO_HOME CARGO_TARGET_DIR CARGO_NET_OFFLINE RUSTUP_HOME RUSTUP_TOOLCHAIN RUSTC RUSTC_WRAPPER XTASK_RUSTC_LOCK XTASK_RUSTC_INNER_WRAPPER RUSTFMT RUSTFLAGS RUSTDOCFLAGS LLVM_COV LLVM_PROFDATA CC CXX AR SDKROOT DEVELOPER_DIR MACOSX_DEPLOYMENT_TARGET CI GITHUB_ACTIONS HTTPS_PROXY HTTP_PROXY NO_PROXY SSL_CERT_FILE SSL_CERT_DIR";
+
+fn dev_tool_command_with_env(program: &str, lookup: impl Fn(&str) -> Option<String>) -> curvebook_platform::process::ProcessCommand {
     let mut cmd = curvebook_platform::process::ProcessCommand::new(program);
-    for key in FORWARD_ENV_KEYS.split_ascii_whitespace() {
-        if let Ok(val) = std::env::var(key)
+    for key in DEV_TOOL_FORWARD_ENV_KEYS.split_ascii_whitespace() {
+        if let Some(val) = lookup(key)
             && !val.is_empty()
         {
             cmd = cmd.env(key, val);
@@ -457,6 +478,10 @@ pub fn dev_tool_command(program: &str) -> curvebook_platform::process::ProcessCo
         cmd = cmd.env("PATH", path);
     }
     cmd
+}
+
+pub fn dev_tool_command(program: &str) -> curvebook_platform::process::ProcessCommand {
+    dev_tool_command_with_env(program, |key| std::env::var(key).ok())
 }
 
 #[cfg(test)]
@@ -558,6 +583,23 @@ mod tests {
         assert_eq!(super::resolve_prebuilt_example_bin(ex_dir.path(), "gen_commands").unwrap(), created);
         for bad in ["", "../gen_commands", "sub/gen_commands", "gen_schemas"] {
             assert!(super::resolve_prebuilt_example_bin(ex_dir.path(), bad).is_err(), "{bad}");
+        }
+
+        // RUSTC_WRAPPER forwarding must also forward XTASK_RUSTC_LOCK and XTASK_RUSTC_INNER_WRAPPER.
+        #[cfg(unix)]
+        {
+            let env_out = dev_tool_command_with_env("sh", |k| match k {
+                "PATH" => std::env::var("PATH").ok(),
+                "RUSTC_WRAPPER" => Some(String::from("/bin/xtask")),
+                "XTASK_RUSTC_LOCK" => Some(String::from("/tmp/cb.lock")),
+                "XTASK_RUSTC_INNER_WRAPPER" => Some(String::from("sccache")),
+                _ => None,
+            })
+            .args(["-c", "printf '%s|%s|%s' \"$RUSTC_WRAPPER\" \"$XTASK_RUSTC_LOCK\" \"$XTASK_RUSTC_INNER_WRAPPER\""])
+            .run()
+            .expect("sh should execute");
+            assert!(env_out.success);
+            assert_eq!(String::from_utf8_lossy(&env_out.stdout), "/bin/xtask|/tmp/cb.lock|sccache");
         }
     }
 }

@@ -233,21 +233,21 @@ struct TestGuiClipboard {
 }
 
 impl crate::desktop_host::OsClipboardAdapter for TestGuiClipboard {
-    fn write_text(&self, _text: &str) -> Result<curvebook_ui_egui::OsAdapterStatus, curvebook_ui_egui::UiError> {
+    fn write_text(&self, _text: &str) -> Result<curvebook_ui_egui::OsAdapterStatus, curvebook_ui_egui::UiOsError> {
         if self.fail_writes {
-            return Err(curvebook_ui_egui::UiError::Clipboard(String::from("pasteboard write denied")));
+            return Err(curvebook_ui_egui::UiOsError::Clipboard(String::from("pasteboard write denied")));
         }
         Ok(self.status())
     }
 
-    fn write_bundle(&self, _bundle: &curvebook_ui_egui::ClipboardBundle) -> Result<curvebook_ui_egui::OsAdapterStatus, curvebook_ui_egui::UiError> {
+    fn write_bundle(&self, _bundle: &curvebook_ui_egui::ClipboardBundle) -> Result<curvebook_ui_egui::OsAdapterStatus, curvebook_ui_egui::UiOsError> {
         if self.fail_writes {
-            return Err(curvebook_ui_egui::UiError::Clipboard(String::from("bundle write denied")));
+            return Err(curvebook_ui_egui::UiOsError::Clipboard(String::from("bundle write denied")));
         }
         Ok(self.status())
     }
 
-    fn read_text(&self) -> Result<curvebook_ui_egui::OsAdapterStatus, curvebook_ui_egui::UiError> {
+    fn read_text(&self) -> Result<curvebook_ui_egui::OsAdapterStatus, curvebook_ui_egui::UiOsError> {
         Ok(curvebook_ui_egui::OsAdapterStatus::unavailable("mock", "empty"))
     }
 }
@@ -402,7 +402,7 @@ fn r10_w5_accesskit_tree_sync_preserves_single_parent_and_focus() -> Result<(), 
 fn language_picker_labels_mark_non_english_locales_as_draft() {
     use curvebook_ui_egui::{LOCALES, i18n::is_draft_translation_locale};
     assert_eq!((LOCALES.len(), locale_picker_label("en").as_str()), (17, "English (en)"));
-    assert_eq!(locale_picker_label("es").as_str(), "Español (es)");
+    assert_eq!((locale_picker_label("es").as_str(), locale_picker_label("da").as_str()), ("Español (es) [Draft]", "Dansk (da) [Draft]"));
     for &loc in LOCALES.iter().skip(1) {
         let label = locale_picker_label(loc);
         assert!(label.contains(&format!("({loc})")));
@@ -451,8 +451,8 @@ fn r15_5_gui_window_pure_egui_live_gesture_analyze_and_edit_params() -> Result<(
     assert!(h.app.runtime().window(h.win_id)?.app().document().result_sheet(&active_rs).is_some());
 
     let _ = h.step(vec![
-        key_evt(egui::Key::P, true, egui::Modifiers::COMMAND | egui::Modifiers::ALT),
-        key_evt(egui::Key::P, false, egui::Modifiers::COMMAND | egui::Modifiers::ALT),
+        key_evt(egui::Key::R, true, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT),
+        key_evt(egui::Key::R, false, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT),
     ]);
     let _ = h.step(Vec::new());
     assert!(matches!(h.app.runtime().window(h.win_id)?.app().canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
@@ -530,6 +530,7 @@ fn r15_6_a3_welcome_open_by_path_honors_dirty_check_and_emf_routes_to_host_save(
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir)?;
     let saved_project = tmp_dir.join("saved-assay.curvebook");
+    let second_project = tmp_dir.join("second-assay.curvebook");
     let emf_out = tmp_dir.join("figure-out.emf");
     {
         let mut seed = UiApp::new();
@@ -541,6 +542,7 @@ fn r15_6_a3_welcome_open_by_path_honors_dirty_check_and_emf_routes_to_host_save(
         let _ = seed.execute_command("table.setCells", json!({ "sheet_id": "ds-saved", "rows": [[5.0], [10.0], [15.0]] }))?;
         let _ = seed.execute_command("graph.create", json!({ "sheet_id": "gs-emf", "data_sheet_id": "ds-saved", "title": "EMF Graph" }))?;
         let _ = seed.execute_command("project.save", json!({ "path": saved_project.to_string_lossy(), "unpacked": false }))?;
+        let _ = seed.execute_command("project.save", json!({ "path": second_project.to_string_lossy(), "unpacked": false }))?;
     }
 
     let adapter = Arc::new(StubNativeFileDialogAdapter::new());
@@ -556,12 +558,15 @@ fn r15_6_a3_welcome_open_by_path_honors_dirty_check_and_emf_routes_to_host_save(
     assert!(native.status_banner().is_none() && adapter.requests().is_empty() && native.runtime().window_count() == 1);
     assert!(native.runtime().window(win_id)?.app().document().data_sheet(&SheetId::from("ds-saved")).is_some());
 
-    // 2. Dirty window preserves edit and opens target in a new window.
+    // 2. Dirty window preserves edit: reopening the same file focuses it (CB-1969), another opens a new window.
     native
         .runtime_mut()
         .window_mut(win_id)?
         .execute_and_journal("table.setCell", json!({ "sheet_id": "ds-saved", "row": 0, "col": 0, "value": 999.0 }))?;
     native.live.pending_intents.push_engine("project.open", json!({ "path": saved_project.to_string_lossy() }));
+    native.commit_pending_intents(&ctx, win_id, false);
+    assert!(native.status_banner().is_none() && adapter.requests().is_empty() && native.runtime().window_count() == 1);
+    native.live.pending_intents.push_engine("project.open", json!({ "path": second_project.to_string_lossy() }));
     native.commit_pending_intents(&ctx, win_id, false);
     assert!(native.status_banner().is_none() && adapter.requests().is_empty() && native.runtime().window_count() == 2);
     let orig = native
@@ -668,8 +673,8 @@ fn m2_gui_window_remediation_guards_drag_alias_hover_and_pinch() -> Result<(), S
     h.app.runtime_mut().window_mut(h.win_id)?.app_mut().canvas_dialogs.open_power_wizard();
     let _ = h.step(Vec::new());
     h.send_ok(json!({"id":"hb","method":"ui.pointer_gesture","params":{"action":"hover","widget_id":"dialog.button.back"}}), "disabled hover")?;
-    for _ in 0..3 {
-        h.send_ok(json!({"id":"nxt","method":"ui.pointer_gesture","params":{"action":"click","widget_id":"dialog.button.next"}}), "next")?;
+    for wid in ["dialog.button.next", "power.pilot.preset.medium", "dialog.button.next", "dialog.button.next"] {
+        h.send_ok(json!({"id":"nxt","method":"ui.pointer_gesture","params":{"action":"click","widget_id":wid}}), wid)?;
         let _ = h.step(Vec::new());
     }
     h.send_ok(json!({"id":"pt","method":"ui.pointer_gesture","params":{"action":"click","widget_id":"power.tab.curve"}}), "power tab")?;
@@ -802,7 +807,7 @@ fn classify_wgpu_surface_status_maps_recovery_actions_and_diagnostics() {
 #[test]
 fn build_wgpu_configuration_preserves_low_latency_surface_config() {
     let repaint_ctx = Arc::new(curvebook_platform::sync::Mutex::new(None));
-    let config = super::build_wgpu_configuration(repaint_ctx, super::GpuFallbackRung::PlatformDefault, None);
+    let config = super::build_wgpu_configuration(repaint_ctx, super::GpuFallbackRung::PlatformDefault, None, Default::default());
     assert_eq!(config.surface, eframe::egui_wgpu::SurfaceConfig::LOW_LATENCY);
 }
 
@@ -829,62 +834,60 @@ fn windows_backend_resolution_defaults_to_dx12_and_ignores_empty_env_override() 
 
 #[test]
 fn windows_adapter_selector_probes_lazily_in_ranked_order_and_supports_warp_mode() {
+    use super::windows_display_gpu::DisplayGpuRank;
     use eframe::egui_wgpu::wgpu::{Backend, DeviceType, PowerPreference};
-
+    let mk = |backend, device_type, surface_supported, name| AdapterCandidate {
+        backend,
+        device_type,
+        vendor: 0,
+        device: 0,
+        display_rank: DisplayGpuRank::None,
+        surface_supported,
+        name,
+    };
     let mut hybrid = [
-        AdapterCandidate { backend: Backend::Vulkan, device_type: DeviceType::IntegratedGpu, surface_supported: false, name: "Intel Iris Xe (Vk)" },
-        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::DiscreteGpu, surface_supported: false, name: "NVIDIA RTX" },
-        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::IntegratedGpu, surface_supported: false, name: "Intel Iris Xe (DX12)" },
-        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::Cpu, surface_supported: false, name: "Microsoft Basic Render Driver" },
+        mk(Backend::Vulkan, DeviceType::IntegratedGpu, false, "Intel Iris Xe (Vk)"),
+        mk(Backend::Dx12, DeviceType::DiscreteGpu, false, "NVIDIA RTX"),
+        mk(Backend::Dx12, DeviceType::IntegratedGpu, false, "Intel Iris Xe (DX12)"),
+        mk(Backend::Dx12, DeviceType::Cpu, false, "Microsoft Basic Render Driver"),
     ];
     assert!(!super::GpuFallbackRung::Dx12Hardware.prefers_cpu_adapter());
     assert!(super::GpuFallbackRung::Dx12Warp.prefers_cpu_adapter());
-    assert_eq!(super::rank_windows_adapter_indices(&hybrid, PowerPreference::LowPower, false), vec![2, 0, 1, 3]);
-    assert_eq!(super::rank_windows_adapter_indices(&hybrid, PowerPreference::HighPerformance, false), vec![1, 2, 0, 3]);
+    assert_eq!(super::rank_windows_adapter_indices(&hybrid, PowerPreference::LowPower, false, false), vec![2, 0, 1, 3]);
+    assert_eq!(super::rank_windows_adapter_indices(&hybrid, PowerPreference::HighPerformance, false, false), vec![1, 2, 0, 3]);
     assert_eq!(
-        super::rank_windows_adapter_indices(&hybrid, PowerPreference::LowPower, super::GpuFallbackRung::Dx12Warp.prefers_cpu_adapter()),
+        super::rank_windows_adapter_indices(&hybrid, PowerPreference::LowPower, super::GpuFallbackRung::Dx12Warp.prefers_cpu_adapter(), false),
         vec![3, 2, 0, 1]
     );
-
-    // LowPower probes IntegratedGpu DX12 first and short-circuits without probing Vulkan, Discrete, or WARP.
     let mut probed = Vec::new();
-    let chosen = super::select_windows_adapter_index_with(&mut hybrid, PowerPreference::LowPower, false, |idx| {
+    let chosen = super::select_windows_adapter_index_with(&mut hybrid, PowerPreference::LowPower, false, false, |idx| {
         probed.push(idx);
         true
     });
     assert_eq!(chosen, Some(2));
     assert_eq!(probed, vec![2]);
     assert!(hybrid[2].surface_supported);
-
-    // prefer_cpu (Dx12Warp fallback rung) probes WARP first and never touches hardware GPUs.
     probed.clear();
-    let chosen_warp = super::select_windows_adapter_index_with(&mut hybrid, PowerPreference::HighPerformance, true, |idx| {
+    let chosen_warp = super::select_windows_adapter_index_with(&mut hybrid, PowerPreference::HighPerformance, true, false, |idx| {
         probed.push(idx);
         true
     });
     assert_eq!(chosen_warp, Some(3));
     assert_eq!(probed, vec![3]);
-
-    // When hardware adapters are not surface-compatible, falls back to surface-compatible Cpu (WARP).
     let mut warp_fallback = [
-        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::DiscreteGpu, surface_supported: false, name: "NVIDIA RTX" },
-        AdapterCandidate { backend: Backend::Vulkan, device_type: DeviceType::IntegratedGpu, surface_supported: false, name: "Intel Iris Xe" },
-        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::Cpu, surface_supported: false, name: "Microsoft Basic Render Driver" },
+        mk(Backend::Dx12, DeviceType::DiscreteGpu, false, "NVIDIA RTX"),
+        mk(Backend::Vulkan, DeviceType::IntegratedGpu, false, "Intel Iris Xe"),
+        mk(Backend::Dx12, DeviceType::Cpu, false, "Microsoft Basic Render Driver"),
     ];
     probed.clear();
-    let chosen = super::select_windows_adapter_index_with(&mut warp_fallback, PowerPreference::LowPower, false, |idx| {
+    let chosen = super::select_windows_adapter_index_with(&mut warp_fallback, PowerPreference::LowPower, false, false, |idx| {
         probed.push(idx);
         idx == 2
     });
     assert_eq!(chosen, Some(2));
     assert_eq!(probed, vec![1, 0, 2]);
-
-    // When no adapter is surface-compatible, records false for all probed adapters and formats a clear diagnostic.
-    let mut incompatible = [
-        AdapterCandidate { backend: Backend::Dx12, device_type: DeviceType::DiscreteGpu, surface_supported: true, name: "Broken GPU" },
-        AdapterCandidate { backend: Backend::Gl, device_type: DeviceType::Cpu, surface_supported: true, name: "Software GL" },
-    ];
-    assert_eq!(super::select_windows_adapter_index_with(&mut incompatible, PowerPreference::LowPower, false, |_| false), None);
+    let mut incompatible = [mk(Backend::Dx12, DeviceType::DiscreteGpu, true, "Broken GPU"), mk(Backend::Gl, DeviceType::Cpu, true, "Software GL")];
+    assert_eq!(super::select_windows_adapter_index_with(&mut incompatible, PowerPreference::LowPower, false, false, |_| false), None);
     let err = super::format_no_compatible_windows_adapter_error(&incompatible);
     assert!(err.contains("Broken GPU") && err.contains("Software GL") && err.contains("surface_supported=false"));
     assert!(super::format_no_compatible_windows_adapter_error(&[]).contains("no wgpu adapters"));
@@ -1006,41 +1009,29 @@ fn gpu_startup_sentinel_steps_down_ladder_disarms_and_resets_on_upgrade() -> Res
 #[test]
 fn runtime_gpu_errors_queue_once_and_surface_as_graphics_device_notice() -> Result<(), String> {
     let mut h = GuiHarness::new(960.0, 640.0, false, |_, _| Ok(()))?;
-    let slot = Arc::new(curvebook_platform::sync::Mutex::new(None));
-    h.app = h.app.with_device_lost_slot(Arc::clone(&slot), false);
+    let lost_slot = Arc::new(curvebook_platform::sync::Mutex::new(None));
+    let uncaptured_slot = Arc::new(curvebook_platform::sync::Mutex::new(None));
+    h.app = h.app.with_device_lost_slot(Arc::clone(&lost_slot), false).with_uncaptured_gpu_error_slot(Arc::clone(&uncaptured_slot));
+    let queue = |rep: &AtomicBool, slot: &Arc<_>, cat, ev, det| super::queue_runtime_graphics_error(rep, slot, &h.ctx, cat, ev, det);
 
-    // 1. Uncaptured GPU error queues once and surfaces as `graphics_device_notice` on `step_logic`.
+    // 1. Uncaptured GPU error queues once, surfaces notice, and must NOT set `device_lost_recovered`.
     let uncaptured_reported = AtomicBool::new(false);
-    super::queue_runtime_graphics_error(
-        &uncaptured_reported,
-        &slot,
-        &h.ctx,
-        "wgpu.uncaptured_error",
-        "uncaptured GPU error",
-        "DX12 validation error: invalid swapchain state",
-    );
-    // Second uncaptured error is suppressed by `uncaptured_reported`.
-    super::queue_runtime_graphics_error(&uncaptured_reported, &slot, &h.ctx, "wgpu.uncaptured_error", "uncaptured GPU error", "secondary noise");
+    queue(&uncaptured_reported, &uncaptured_slot, "wgpu.uncaptured_error", "uncaptured GPU error", "DX12 validation error: invalid swapchain state");
+    queue(&uncaptured_reported, &uncaptured_slot, "wgpu.uncaptured_error", "uncaptured GPU error", "secondary noise");
     h.app.step_logic(&h.ctx);
     let notice = h.app.graphics_device_notice().ok_or("expected graphics_device_notice for uncaptured GPU error")?;
-    assert_eq!(notice.severity, NoticeSeverity::Error);
-    assert!(notice.message.contains("uncaptured GPU error") && notice.message.contains("DX12 validation error"));
-    assert!(!notice.message.contains("secondary noise"));
-
-    // 2. Subsequent GPU device-lost event also surfaces cleanly after the prior notice was polled.
-    let device_lost_reported = AtomicBool::new(false);
-    super::queue_runtime_graphics_error(
-        &device_lost_reported,
-        &slot,
-        &h.ctx,
-        "wgpu.device_lost",
-        "GPU device lost",
-        "Unknown: DXGI_ERROR_DEVICE_REMOVED",
+    assert!(
+        notice.severity == NoticeSeverity::Error && notice.message.contains("DX12 validation error") && !notice.message.contains("secondary noise")
     );
+    assert!(!h.app.graphics.device_lost_recovered, "CB-1256: non-fatal uncaptured error must not set device_lost_recovered");
+
+    // 2. Subsequent GPU device-lost event surfaces cleanly and sets `device_lost_recovered` on clean window.
+    let device_lost_reported = AtomicBool::new(false);
+    queue(&device_lost_reported, &lost_slot, "wgpu.device_lost", "GPU device lost", "Unknown: DXGI_ERROR_DEVICE_REMOVED");
     h.app.step_logic(&h.ctx);
     let lost_notice = h.app.graphics_device_notice().ok_or("expected graphics_device_notice for device lost")?;
-    assert_eq!(lost_notice.severity, NoticeSeverity::Error);
-    assert!(lost_notice.message.contains("GPU device lost") && lost_notice.message.contains("DXGI_ERROR_DEVICE_REMOVED"));
+    assert!(lost_notice.severity == NoticeSeverity::Error && lost_notice.message.contains("DXGI_ERROR_DEVICE_REMOVED"));
+    assert!(h.app.graphics.device_lost_recovered);
     Ok(())
 }
 
@@ -1049,8 +1040,19 @@ fn aud_13_12_live_screenshot_frame_budget_overflow_branches() {
     let req_id = serde_json::json!("shot-overflow");
     let png = vec![0x89u8; 512];
 
+    let shot = |region_raw, validated_path, max_line_bytes| crate::live_control::LiveScreenshotPayloadInput {
+        request_id: &req_id,
+        region_raw,
+        width_px: 640,
+        height_px: 480,
+        dpi: 144,
+        png: &png,
+        validated_path,
+        max_line_bytes,
+    };
+
     // 1. Fits within frame limit -> emits exact parity schema with single `data_base64` (no `png_base64`).
-    let ok_inline = crate::live_control::finalize_live_screenshot_payload_with_limit(&req_id, "workspace", 640, 480, 144, &png, None, 16 * 1024)
+    let ok_inline = crate::live_control::finalize_live_screenshot_payload_with_limit(&shot("workspace", None, 16 * 1024))
         .expect("inline screenshot fits within limit");
     assert_eq!(ok_inline["region"], serde_json::json!("workspace"));
     assert_eq!(ok_inline["width_px"], serde_json::json!(640));
@@ -1065,9 +1067,8 @@ fn aud_13_12_live_screenshot_frame_budget_overflow_branches() {
     assert!(ok_inline.get("inline_omitted").is_none());
 
     // 2. Exceeds inline limit WITH `path` -> falls back cleanly to path-only metadata (`inline_omitted: true`).
-    let path_only =
-        crate::live_control::finalize_live_screenshot_payload_with_limit(&req_id, "full_window", 640, 480, 144, &png, Some("/tmp/out.png"), 512)
-            .expect("path-only fallback fits within metadata budget");
+    let path_only = crate::live_control::finalize_live_screenshot_payload_with_limit(&shot("full_window", Some("/tmp/out.png"), 512))
+        .expect("path-only fallback fits within metadata budget");
     assert_eq!(path_only["inline_omitted"], serde_json::json!(true));
     assert_eq!(path_only["path"], serde_json::json!("/tmp/out.png"));
     assert_eq!(path_only["bytes_len"], serde_json::json!(png.len()));
@@ -1075,14 +1076,13 @@ fn aud_13_12_live_screenshot_frame_budget_overflow_branches() {
     assert!(path_only.get("png_base64").is_none());
 
     // 3. Exceeds inline limit WITHOUT `path` -> ResourceLimit error (caller never writes disk).
-    let pathless_err = crate::live_control::finalize_live_screenshot_payload_with_limit(&req_id, "full_window", 640, 480, 144, &png, None, 512)
+    let pathless_err = crate::live_control::finalize_live_screenshot_payload_with_limit(&shot("full_window", None, 512))
         .expect_err("pathless overflow must fail with ResourceLimit");
     assert_eq!(pathless_err.code, curvebook_doc::ErrorCode::ResourceLimit);
 
     // 4. Even metadata overflows limit WITH `path` -> ResourceLimit error BEFORE disk write!
-    let meta_err =
-        crate::live_control::finalize_live_screenshot_payload_with_limit(&req_id, "full_window", 640, 480, 144, &png, Some("/tmp/out.png"), 64)
-            .expect_err("metadata overflow must fail before write");
+    let meta_err = crate::live_control::finalize_live_screenshot_payload_with_limit(&shot("full_window", Some("/tmp/out.png"), 64))
+        .expect_err("metadata overflow must fail before write");
     assert_eq!(meta_err.code, curvebook_doc::ErrorCode::ResourceLimit);
 }
 
@@ -1579,16 +1579,7 @@ fn sync_window_title_updates_viewport_title_when_dirty_toggles() -> Result<(), S
 
 #[test]
 fn step_logic_runs_once_per_frame_and_independently_of_ui_pass() -> Result<(), String> {
-    let vp = ViewportMetrics::new(1024.0, 640.0, 1.0);
-    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
-        in_window_menus: true,
-        new_instance: true,
-        recovery_root: None,
-        initial_viewport: vp,
-        ..DesktopHostConfig::default()
-    });
-    let outcome = rt.dispatch(DesktopHostEvent::WindowOpened { initial_file: None, viewport: vp })?;
-    let win_id = outcome.window_id.ok_or_else(|| String::from("missing opened window id"))?;
+    let (rt, win_id) = test_runtime(ViewportMetrics::new(1024.0, 640.0, 1.0))?;
     let device_lost = std::sync::Arc::new(curvebook_platform::sync::Mutex::new(Some(String::from("GPU device lost test"))));
     let mut app = CurveBookNativeApp::new(rt, win_id, None).with_device_lost_slot(std::sync::Arc::clone(&device_lost), false);
     let ctx = egui::Context::default();
@@ -1640,14 +1631,7 @@ fn write_test_curvebook_project(path: &std::path::Path, sheet_id: &str, title: &
     curvebook_format::save_project_file(path, session.document()).map_err(|err| err.to_string())
 }
 
-#[test]
-fn os_open_file_cold_launch_loads_in_place_and_splits_multi_project_batch() -> Result<(), String> {
-    let temp = OsOpenTestDir::new("cb-os-open-cold")?;
-    let proj_a = temp.path().join("alpha assay.curvebook");
-    let proj_b = temp.path().join("beta assay.curvebook");
-    write_test_curvebook_project(&proj_a, "ds-alpha", "Alpha")?;
-    write_test_curvebook_project(&proj_b, "ds-beta", "Beta")?;
-
+fn test_os_open_app(initial_file: Option<PathBuf>) -> Result<(CurveBookNativeApp, DesktopWindowId), String> {
     let vp = ViewportMetrics::new(1024.0, 640.0, 1.0);
     let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
         in_window_menus: true,
@@ -1656,9 +1640,20 @@ fn os_open_file_cold_launch_loads_in_place_and_splits_multi_project_batch() -> R
         initial_viewport: vp,
         ..DesktopHostConfig::default()
     });
-    let outcome = rt.dispatch(DesktopHostEvent::WindowOpened { initial_file: None, viewport: vp })?;
+    let outcome = rt.dispatch(DesktopHostEvent::WindowOpened { initial_file, viewport: vp })?;
     let win_id = outcome.window_id.ok_or_else(|| String::from("missing opened window id"))?;
-    let mut app = CurveBookNativeApp::new(rt, win_id, None);
+    Ok((CurveBookNativeApp::new(rt, win_id, None), win_id))
+}
+
+#[test]
+fn os_open_file_cold_launch_loads_in_place_and_splits_multi_project_batch() -> Result<(), String> {
+    let temp = OsOpenTestDir::new("cb-os-open-cold")?;
+    let proj_a = temp.path().join("alpha assay.curvebook");
+    let proj_b = temp.path().join("beta assay.curvebook");
+    write_test_curvebook_project(&proj_a, "ds-alpha", "Alpha")?;
+    write_test_curvebook_project(&proj_b, "ds-beta", "Beta")?;
+
+    let (mut app, win_id) = test_os_open_app(None)?;
     let ctx = egui::Context::default();
 
     // Cold launch: two `.curvebook` files queued (with percent-encoded space in `file://` URL).
@@ -1684,17 +1679,7 @@ fn os_open_file_warm_launch_clean_replaces_and_focuses_already_open() -> Result<
     write_test_curvebook_project(&proj_a, "ds-clean-a", "Clean A")?;
     write_test_curvebook_project(&proj_b, "ds-clean-b", "Clean B")?;
 
-    let vp = ViewportMetrics::new(1024.0, 640.0, 1.0);
-    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
-        in_window_menus: true,
-        new_instance: false,
-        recovery_root: None,
-        initial_viewport: vp,
-        ..DesktopHostConfig::default()
-    });
-    let outcome = rt.dispatch(DesktopHostEvent::WindowOpened { initial_file: Some(proj_a.clone()), viewport: vp })?;
-    let win_id = outcome.window_id.ok_or_else(|| String::from("missing opened window id"))?;
-    let mut app = CurveBookNativeApp::new(rt, win_id, None);
+    let (mut app, win_id) = test_os_open_app(Some(proj_a))?;
     let ctx = egui::Context::default();
 
     assert!(!app.runtime().window(win_id)?.has_unsaved_changes());
@@ -1725,20 +1710,11 @@ fn os_open_file_warm_launch_dirty_and_modal_preserve_unsaved_edits() -> Result<(
     write_test_curvebook_project(&proj_c, "ds-dirty-c", "Dirty C")?;
     std::fs::write(&csv_path, "X,Y\n1,2\n3,4\n").map_err(|err| err.to_string())?;
 
-    let vp = ViewportMetrics::new(1024.0, 640.0, 1.0);
-    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
-        in_window_menus: true,
-        new_instance: false,
-        recovery_root: None,
-        initial_viewport: vp,
-        ..DesktopHostConfig::default()
-    });
-    let outcome = rt.dispatch(DesktopHostEvent::WindowOpened { initial_file: Some(proj_a), viewport: vp })?;
-    let win_a = outcome.window_id.ok_or_else(|| String::from("missing opened window id"))?;
-    rt.window_mut(win_a)?.execute_and_journal("sheet.createData", json!({ "sheet_id": "ds-unsaved", "title": "Unsaved", "kind": "column" }))?;
-    assert!(rt.window(win_a)?.has_unsaved_changes());
-
-    let mut app = CurveBookNativeApp::new(rt, win_a, None);
+    let (mut app, win_a) = test_os_open_app(Some(proj_a))?;
+    app.runtime_mut()
+        .window_mut(win_a)?
+        .execute_and_journal("sheet.createData", json!({ "sheet_id": "ds-unsaved", "title": "Unsaved", "kind": "column" }))?;
+    assert!(app.runtime().window(win_a)?.has_unsaved_changes());
     let ctx = egui::Context::default();
 
     // 1. Warm launch `.curvebook` on a dirty window opens a new window and preserves dirty edits.
@@ -1777,17 +1753,7 @@ fn os_open_file_macos_delegate_seam_drains_through_step_logic() -> Result<(), St
     let proj = temp.path().join("finder_clicked.curvebook");
     write_test_curvebook_project(&proj, "ds-finder", "Finder Clicked")?;
 
-    let vp = ViewportMetrics::new(1024.0, 640.0, 1.0);
-    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
-        in_window_menus: true,
-        new_instance: false,
-        recovery_root: None,
-        initial_viewport: vp,
-        ..DesktopHostConfig::default()
-    });
-    let outcome = rt.dispatch(DesktopHostEvent::WindowOpened { initial_file: None, viewport: vp })?;
-    let win_id = outcome.window_id.ok_or_else(|| String::from("missing opened window id"))?;
-    let mut app = CurveBookNativeApp::new(rt, win_id, None);
+    let (mut app, win_id) = test_os_open_app(None)?;
     let ctx = egui::Context::default();
 
     crate::os_open_file::install_os_open_file_repaint_ctx(ctx.clone());
@@ -1799,5 +1765,39 @@ fn os_open_file_macos_delegate_seam_drains_through_step_logic() -> Result<(), St
 
     assert!(app.runtime().window(win_id)?.app().document().data_sheet(&SheetId::new("ds-finder")).is_some());
     assert_eq!(app.runtime().window_count(), 1);
+    Ok(())
+}
+
+#[test]
+fn device_loss_flushes_dirty_recovery_journal_and_bypasses_close_prompt() -> Result<(), String> {
+    use curvebook_format::{CrashRecoveryJournal, DirectoryJournalBackend, JournalBackend};
+    let temp = OsOpenTestDir::new("cb-device-loss-close")?;
+    let (mut rt, win_id) = test_runtime(ViewportMetrics::new(960.0, 640.0, 1.0))?;
+    rt.window_mut(win_id)?.execute_and_journal("table.importCsv", json!({ "csv": "X,Y\n1,2\n" }))?;
+    let backend = DirectoryJournalBackend::open_dir(temp.path()).map_err(|e| e.to_string())?;
+    let (journal, _) = CrashRecoveryJournal::open_or_recover(backend, "device-loss-test", 60_000, 1_000).map_err(|e| e.to_string())?;
+    rt.window_mut(win_id)?.attach_recovery_journal(journal);
+    assert!(rt.window(win_id)?.has_unsaved_changes());
+    let read_snap = || DirectoryJournalBackend::open_dir(temp.path()).and_then(|b| b.read_snapshot()).map_err(|e| e.to_string());
+    assert!(read_snap()?.is_none(), "fresh recovery journal must not have a snapshot before device loss");
+    let device_lost = Arc::new(curvebook_platform::sync::Mutex::new(Some(String::from("GPU device lost: driver reset"))));
+    let mut app = CurveBookNativeApp::new(rt, win_id, None).with_device_lost_slot(Arc::clone(&device_lost), false);
+    assert!(!app.graphics.device_lost_recovered);
+    let ctx = egui::Context::default();
+    app.step_logic(&ctx);
+    assert!(app.graphics.device_lost_recovered, "device loss must set device_lost_recovered");
+    assert!(app.graphics_device_notice().is_some_and(|n| n.message.contains("driver reset")));
+    assert!(read_snap()?.as_ref().is_some_and(|bytes| !bytes.is_empty()), "device loss must flush recovery snapshot for dirty window");
+    let mut raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 640.0))), ..Default::default() };
+    raw.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    let mut out = ctx.run_ui(raw, |ui| app.handle_close_request(ui.ctx(), win_id));
+    out.textures_delta.clear();
+    assert!(app.lifecycle.close_confirmed && !app.lifecycle.close_dialog_open, "close_requested after device loss must confirm close cleanly");
+    assert!(
+        !out.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&egui::ViewportCommand::CancelClose)),
+        "close_requested after device loss must not send CancelClose"
+    );
+    app.finish_exit();
+    assert!(read_snap()?.as_ref().is_some_and(|bytes| !bytes.is_empty()), "finish_exit after device loss must preserve flushed snapshot");
     Ok(())
 }

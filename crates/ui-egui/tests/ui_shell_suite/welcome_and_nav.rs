@@ -4,45 +4,21 @@
 //! Scoped `Family` Lineage Tree), Navigator drag-reorder & bracket pointer drag, single-step
 //! atomic undo grouping, and Wave B shell/clipboard/preferences regressions.
 
-use std::sync::Arc;
+use crate::prelude::*;
 
 use curvebook_chart::{PointPt, compile_graph};
-use curvebook_doc::{
-    AnalysisKind, Cell, CellCoord, ColumnDesignHint, ColumnTable, ContingencySpec, ContingencyTable, DataSheet, DescriptiveSpec, GraphKind,
-    GroupedTable, NestedTable, ProjectDocument, ResultStatus, SheetFolderKind, SheetId, SubcolumnMode, TableArchetype, TableKind, VariableRole,
-    VariableSource, XColumnMode, XyTable,
-};
-use curvebook_engine::{ExternalPathPolicy, Session};
-use curvebook_render::RenderTargetSpec;
+use curvebook_doc::VariableSource;
+use curvebook_tools::CanvasToolMode;
 use curvebook_tools::canvas::resolve_category_slots;
-use curvebook_tools::grid::parse_tsv_clipboard;
-use curvebook_tools::{CanvasToolMode, GridCellCoord};
-use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
 use curvebook_ui_egui::egui_shell::app_modals::PreferencesCategory;
-use curvebook_ui_egui::egui_shell::canvas_view::{CanvasViewContext, CanvasViewEguiState, render_canvas_view};
-use curvebook_ui_egui::egui_shell::driver::{BETA_LOCALE_CODES, EguiHumanPathDriver, accesskit_accessible_name};
 use curvebook_ui_egui::egui_shell::leading_dock::{LeadingDockEguiState, NavigatorKindChip, NavigatorTreeNode, collect_visible_sheet_ids};
-use curvebook_ui_egui::egui_shell::welcome_hub::{
-    WelcomeArchetypeChoice, WelcomeHubEguiState, WelcomeLeftMode, build_sample_creation_intent, render_welcome_hub,
-};
-use curvebook_ui_egui::egui_shell::{ContingencyCiTarget, FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
-use curvebook_ui_egui::grid_view::{ImportOriginKind, format_cell_display};
-use curvebook_ui_egui::inspect::ScreenshotRegionTarget;
-use curvebook_ui_egui::interaction::{KeyModifiers, PointerButton as UiPointerButton, ViewportMetrics};
-use curvebook_ui_egui::os_integration::StubPlatformClipboardAdapter;
-use curvebook_ui_egui::theme::UiThemeMode;
+use curvebook_ui_egui::egui_shell::welcome_hub::{WelcomeArchetypeChoice, WelcomeHubEguiState, build_sample_creation_intent, render_welcome_hub};
+use curvebook_ui_egui::grid_view::format_cell_display;
+use curvebook_ui_egui::interaction::PointerButton as UiPointerButton;
 use curvebook_ui_egui::workspace_nav::{
-    ActiveWorkspacePane, NavigatorNestingMode, SAMPLE_FIXTURES, WorkspaceNavState, instantiate_sample_fixture, sample_fixture_instructional_note,
+    NavigatorNestingMode, SAMPLE_FIXTURES, WorkspaceNavState, instantiate_sample_fixture, sample_fixture_instructional_note,
 };
-use curvebook_ui_egui::{UiApp, inspect_ui_tree};
-use egui::{Event, Key, Modifiers, PointerButton, Pos2};
-use serde_json::json;
-
-use crate::common::{
-    ShellFixture, ShellTestState, TestRes, assert_clean_parity, cell_number, commit_shell_intents, ensure, key_down, make_doc_driver,
-    make_shell_driver, seed_column_doc, seed_xy_doc, select_nav_kind_filter, widget_center,
-};
-use crate::helpers::{call_egui_control, click_input, exec, gui, run_egui_pass_with_ctx, run_panel_driver, seed_xy_app};
+use egui::PointerButton;
 
 type BoxRes = Result<(), Box<dyn std::error::Error>>;
 
@@ -252,8 +228,8 @@ fn welcome_hub_creates_all_eight_archetypes_with_conditional_schemas_single_comm
         ("welcome.arch.contingency", &[], &[], TableKind::Contingency),
         (
             "welcome.arch.survival",
+            &["welcome.survival.event_code.inc", "welcome.survival.time_elapsed"],
             &["welcome.survival.event_code.inc"],
-            &["welcome.survival.event_code.inc", "welcome.survival.time_date"],
             TableKind::Survival,
         ),
         ("welcome.arch.parts_of_whole", &[], &[], TableKind::PartsOfWhole),
@@ -355,7 +331,7 @@ fn welcome_hub_starter_templates_clone_options_and_open_file() -> BoxRes {
 
 #[test]
 fn leading_dock_rail_collapse_filters_nested_toggle_and_inline_new() -> BoxRes {
-    let mut driver = ShellFixture::driver_at(create_pipeline_fixture_app()?, 1440.0, 600.0);
+    let mut driver = ShellFixture::driver_at(create_pipeline_fixture_app()?, 1440.0, 760.0);
     assert_clean_parity(&driver, "expanded leading dock")?;
     assert!((driver.state().leading_rect_pt.ok_or("dock missing")?.width() - 240.0).abs() <= 4.0);
 
@@ -366,11 +342,11 @@ fn leading_dock_rail_collapse_filters_nested_toggle_and_inline_new() -> BoxRes {
     driver.press_egui_key(Key::B, Modifiers::COMMAND);
     assert!((driver.state().leading_rect_pt.ok_or("restored missing")?.width() - 240.0).abs() <= 4.0);
 
-    assert!(!driver.state().app.family_open);
-    driver.press_egui_key(Key::L, Modifiers::COMMAND | Modifiers::SHIFT);
     assert!(driver.state().app.family_open);
     driver.press_egui_key(Key::L, Modifiers::COMMAND | Modifiers::SHIFT);
     assert!(!driver.state().app.family_open);
+    driver.press_egui_key(Key::L, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert!(driver.state().app.family_open);
 
     select_nav_kind_filter(&mut driver, "nav.chip.results")?;
     assert_eq!(driver.state().views.leading_dock.kind_chip, NavigatorKindChip::Results);
@@ -404,7 +380,7 @@ fn leading_dock_rail_collapse_filters_nested_toggle_and_inline_new() -> BoxRes {
 
 #[test]
 fn leading_dock_f2_inline_rename_drag_reorder_and_result_to_data_retarget() -> BoxRes {
-    let mut driver = ShellFixture::driver_at(create_pipeline_fixture_app()?, 1440.0, 600.0);
+    let mut driver = ShellFixture::driver_at(create_pipeline_fixture_app()?, 1440.0, 760.0);
 
     driver.click_widget_id("nav.sheet.data-1")?;
     assert_eq!(driver.state().app.nav.active_pane, ActiveWorkspacePane::Navigator);
@@ -427,12 +403,13 @@ fn leading_dock_f2_inline_rename_drag_reorder_and_result_to_data_retarget() -> B
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     assert_eq!(driver.state().app.document().data_sheets[0].title, "Kinetic Updated");
 
-    let (from, to) = (widget_center(&driver, "nav.sheet.data-1")?, widget_center(&driver, "nav.sheet.data-2")?);
-    driver.drag(from, to)?;
-    assert_eq!(
-        (driver.state().app.document().data_sheets[0].id.as_str(), driver.state().app.document().data_sheets[1].id.as_str()),
-        ("data-2", "data-1")
-    );
+    // Dragging one row down (from data-1), up (back to the top), then down again swaps the two rows each time.
+    for order in [["data-2", "data-1"], ["data-1", "data-2"], ["data-2", "data-1"]] {
+        let (from, to) = (widget_center(&driver, "nav.sheet.data-1")?, widget_center(&driver, "nav.sheet.data-2")?);
+        driver.drag(from, to)?;
+        let ids: Vec<&str> = driver.state().app.document().data_sheets.iter().take(2).map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, order);
+    }
 
     driver.click_widget_id("nav.section.info")?;
     let (res_from, ds2_to) = (widget_center(&driver, "nav.sheet.res-1")?, widget_center(&driver, "nav.sheet.data-2")?);
@@ -447,8 +424,9 @@ fn leading_dock_f2_inline_rename_drag_reorder_and_result_to_data_retarget() -> B
 #[test]
 fn family_lineage_active_chain_navigation_and_hover_preview_450ms() -> BoxRes {
     let mut driver = ShellFixture::driver_at(create_pipeline_fixture_app()?, 1440.0, 600.0);
-    assert!(!driver.state().app.family_open);
-    assert!(driver.frame_meta().find_by_widget_id("family.node.data-1").is_none());
+    assert!(driver.state().app.family_open && driver.frame_meta().find_by_widget_id("family.node.data-1").is_some());
+    driver.click_widget_id("family.header.toggle")?;
+    assert!(!driver.state().app.family_open && driver.frame_meta().find_by_widget_id("family.node.data-1").is_none());
     driver.click_widget_id("family.header.toggle")?;
     assert!(driver.state().app.family_open);
 
@@ -675,7 +653,7 @@ fn r20_12_disambiguation_two_line_rows_kind_dropdown_and_multi_select() -> BoxRe
         (None, "nav.sheet.data-1", 26.0_f32),
         (None, "nav.sheet.dup-d1", 38.0),
         (Some("nav.chip.info"), info_wid.as_str(), 26.0),
-        (Some("nav.chip.results"), "nav.sheet.res-1", 38.0),
+        (Some("nav.chip.results"), "nav.sheet.res-1", 26.0),
         (Some("nav.chip.graphs"), "nav.sheet.dup-g1", 38.0),
         (Some("nav.chip.layouts"), "nav.sheet.lay-1", 26.0),
     ] {
@@ -873,14 +851,12 @@ fn r10_41_navigator_and_family_previews_use_shared_table_kind_labels_including_p
 
     let mut driver = ShellFixture::driver_at(app, 1440.0, 720.0);
     assert_clean_parity(&driver, "parts_of_whole navigator default")?;
-
-    driver.click_widget_id("family.header.toggle")?;
     assert!(driver.state().app.family_open);
-    for (wid, expected_prefix) in [("family.node.pow-1", "Data (Parts of Whole)"), ("family.node.g-pow", "Graph (Parts of Whole)")] {
+    for (wid, exp) in [("family.node.pow-1", "Parts of Whole table · 4 rows, 1 column"), ("family.node.g-pow", "Graph (Parts of Whole)")] {
         driver.hover_widget_id(wid)?;
         let preview = driver.frame_meta().find_by_widget_id("family.hover_preview").ok_or_else(|| format!("missing hover preview for {wid}"))?;
         let summary = preview.value.as_ref().and_then(|v| v.get("summary")).and_then(|s| s.as_str()).unwrap_or("");
-        assert!(summary.contains(expected_prefix) && !summary.contains("PartsOfWhole"), "{wid}: got `{summary}`");
+        assert!(summary.contains(exp) && !summary.contains("PartsOfWhole"), "{wid}: got `{summary}`");
     }
     assert_clean_parity(&driver, "parts_of_whole family hover preview")?;
     Ok(())
@@ -893,13 +869,14 @@ fn r1_s10_07_locale_set_syncs_all_grid_parsing_and_compositor() -> TestRes {
     app.nav.welcome.open = false;
 
     let check_seps = |a: &UiApp, sep: char| -> TestRes {
-        for (name, got) in [
+        let seps = [
             ("preset", a.locale_preset.decimal_separator),
             ("grid", a.grid.decimal_separator),
             ("tool", a.grid.tool.decimal_separator),
             ("wizard", a.grid.import.decimal_separator),
             ("reshape", a.grid.import_reshape.decimal_separator),
-        ] {
+        ];
+        for (name, got) in seps {
             ensure(got == sep, format!("{name} separator expected `{sep}`, got `{got}`"))?;
         }
         Ok(())
@@ -908,17 +885,15 @@ fn r1_s10_07_locale_set_syncs_all_grid_parsing_and_compositor() -> TestRes {
     let resp_de = call_egui_control(&mut app, &json!({ "id": 1, "op": "ui.locale.set", "params": { "locale": "de-DE" } }))?;
     ensure(resp_de["ok"] == json!(true), format!("de-DE failed: {resp_de}"))?;
     check_seps(&app, ',')?;
-
-    let parsed = parse_tsv_clipboard("3,75", app.grid.tool.decimal_separator, false).map_err(|e| e.to_string())?;
-    let val = parsed.first().and_then(|r| r.first()).and_then(Cell::active_number).ok_or("expected numeric from '3,75'")?;
+    let paste = json!({ "sheet_id": "ds-1", "text": "3,75", "start_row": 0, "start_col": 0, "delimiter": "\t", "decimal_separator": app.grid.tool.decimal_separator.to_string(), "propagate_title_header": false });
+    exec(&mut app, "table.paste", paste)?;
+    let ds = app.document().data_sheet(&SheetId::new("ds-1")).ok_or("missing ds-1")?;
+    let val = ds.cell(CellCoord::new(0, 0, 0)).and_then(Cell::active_number).ok_or("expected numeric from '3,75'")?;
     ensure((val - 3.75).abs() < 1e-9, format!("expected 3.75, got {val}"))?;
     ensure(format_cell_display(&Cell::number(1.25), &app.locale_preset) == "1,25", "de-DE display format mismatch")?;
-
-    let img = app
-        .render_egui_shell_rgba(RenderTargetSpec { width_px: 1024, height_px: 640, dpi: 96 }, ScreenshotRegionTarget::FullWindow)
-        .map_err(|e| e.to_string())?;
+    let spec = RenderTargetSpec { width_px: 1024, height_px: 640, dpi: 96 };
+    let img = app.render_egui_shell_rgba(spec, ScreenshotRegionTarget::FullWindow).map_err(|e| e.to_string())?;
     ensure(!img.rgba.is_empty(), "expected non-empty egui rgba")?;
-
     let resp_en = call_egui_control(&mut app, &json!({ "id": 2, "op": "ui.locale.set", "params": { "locale": "en-US" } }))?;
     ensure(resp_en["ok"] == json!(true), format!("en-US failed: {resp_en}"))?;
     check_seps(&app, '.')
@@ -948,7 +923,6 @@ fn r1_s11_11_navigator_drag_preserves_sheet_id_under_mid_drag_edits() -> TestRes
     app.nav.welcome.open = false;
     let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, ViewportMetrics::default());
     let (p_start, p_drop) = (widget_center(&h.driver, "nav.sheet.data-a")?, widget_center(&h.driver, "nav.sheet.data-c")?);
-
     h.driver.dispatch_events(vec![
         Event::PointerMoved(p_start),
         Event::PointerButton { pos: p_start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
@@ -960,7 +934,6 @@ fn r1_s11_11_navigator_drag_preserves_sheet_id_under_mid_drag_edits() -> TestRes
         Event::PointerMoved(p_drop),
         Event::PointerButton { pos: p_drop, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
     ]);
-
     let order: Vec<&str> = h.app().document().data_sheets.iter().map(|s| s.id.as_str()).collect();
     ensure(order == vec!["data-b", "data-c", "data-a"], format!("unexpected order: {order:?}"))
 }
@@ -1084,10 +1057,11 @@ fn fa_sec14_11_power_wizard_create_collapses_into_single_undo_entry() -> TestRes
     let (before_doc, before_undo) = (app.document().clone(), app.session().undo_depth());
 
     gui(&mut app, "ui.invoke_menu", json!({ "command_id": "ui.powerWizard.open" }))?;
+    app.canvas_dialogs.power_wizard.standardized_effect = Some(0.80);
     for _ in 0..3 {
         gui(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "dialog.button.next" }))?;
     }
-    app.canvas_dialogs.power_wizard.recalculate().map_err(|e| e.to_string())?;
+    app.canvas_dialogs.power_wizard.recalculate()?;
     gui(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "dialog.button.create" }))?;
     assert_eq!(app.session().undo_depth(), before_undo + 1);
     assert!(!app.document().data_sheets.is_empty() && !app.document().result_sheets.is_empty());
@@ -1098,7 +1072,8 @@ fn fa_sec14_11_power_wizard_create_collapses_into_single_undo_entry() -> TestRes
     let mut session = Session::new();
     let base_depth = session.undo_depth();
     let mut wizard = curvebook_ui_egui::power_wizard::PowerWizardState::default();
-    wizard.recalculate().map_err(|e| e.to_string())?;
+    wizard.standardized_effect = Some(0.80);
+    wizard.recalculate()?;
     wizard.execute_create(&mut session).map_err(|e| e.to_string())?;
     assert_eq!(session.undo_depth(), base_depth + 1);
     session.undo().map_err(|e| e.to_string())?;
@@ -1149,10 +1124,8 @@ fn fa_sec13_11_live_egui_shell_enables_newcombe_wilson_when_odds_ratio_active() 
         let tree = inspect_ui_tree(&app, Some("dialog"), false);
         let node = tree.find_widget("edit.contingency.ci.newcombe_wilson").ok_or("missing edit.contingency.ci.newcombe_wilson")?;
         assert_eq!(node.enabled, expect_enabled, "disable_ratios={disable_ratios}: {node:?}");
-        let mut intents = PendingUiIntents::new();
-        intents.push(UiIntent::StatParams(StatParamsIntent::CycleContingencyCi { which: ContingencyCiTarget::AttributableRisk }));
-        let batch = intents.commit_all_if_settled(&mut app, false);
-        assert_eq!(batch.results.first().is_some_and(Result::is_ok), expect_enabled);
+        assert_eq!(node.label, "ARR CI: Newcombe-Wilson");
+        assert_eq!(node.role, "status");
     }
     Ok(())
 }

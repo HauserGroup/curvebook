@@ -247,6 +247,10 @@ pub struct DescriptiveSpec {
     /// Proportion trimmed from each tail in `[0.0, 0.5)` when `visible_metrics.trimmed_mean` is `true` (default `0.20`, i.e. 20% per tail; Tukey & McLaughlin 1963; Wilcox 2017).
     #[serde(default = "default_trim_proportion", skip_serializing_if = "is_default_trim_proportion")]
     pub trim_proportion: f64,
+    /// When `true` on an [`crate::XyTable`], includes the independent *X* column alongside the
+    /// selected *Y* columns in Descriptive Statistics output (default `false`; ignored on non-XY tables).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_x_column: bool,
 }
 
 impl Default for DescriptiveSpec {
@@ -264,6 +268,7 @@ impl Default for DescriptiveSpec {
             bootstrap_ci: None,
             quantile_estimator: QuantileEstimator::HyndmanFanType6,
             trim_proportion: DEFAULT_TRIM_PROPORTION,
+            include_x_column: false,
         }
     }
 }
@@ -413,7 +418,7 @@ pub enum EquivalenceBoundsUnit {
 /// Tests $H_{01}: \Delta \le \text{lower}$ and $H_{02}: \Delta \ge \text{upper}$ at one-sided level
 /// $\alpha = 1 - \text{confidence\_level}$, equivalent to checking whether the $(1 - 2\alpha)$
 /// confidence interval lies strictly within $(\text{lower}, \text{upper})$.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EquivalenceSpec {
     /// Lower equivalence bound ($\Delta_L < \Delta_U$).
     pub lower: f64,
@@ -422,11 +427,23 @@ pub struct EquivalenceSpec {
     /// Whether `lower` and `upper` are in raw data units or standardized SD units.
     #[serde(default)]
     pub unit: EquivalenceBoundsUnit,
+    /// Optional user-supplied rationale explaining why these equivalence bounds were chosen (`SP3.5`, `SPD9`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
-impl Default for EquivalenceSpec {
-    fn default() -> Self {
-        Self { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw }
+impl EquivalenceSpec {
+    /// Construct an equivalence specification with explicit user-chosen bounds and unit (`SP3.5`).
+    #[must_use]
+    pub const fn new(lower: f64, upper: f64, unit: EquivalenceBoundsUnit) -> Self {
+        Self { lower, upper, unit, reason: None }
+    }
+
+    /// Construct an unset UI draft placeholder (`NaN` bounds) so enabling TOST never prefills
+    /// stock bounds (`SP3.5`, `SPD9`). Rejected by validation until the user enters finite `lower < upper`.
+    #[must_use]
+    pub const fn unset() -> Self {
+        Self { lower: f64::NAN, upper: f64::NAN, unit: EquivalenceBoundsUnit::Raw, reason: None }
     }
 }
 
@@ -471,7 +488,7 @@ pub enum AlternativeHypothesis {
 /// Confidence intervals for mean differences, Hodges–Lehmann shifts, geometric mean ratios, and
 /// noncentral-*t* standardized effect sizes (`d`, `g`, Glass's `Delta`) are evaluated at the parent
 /// [`AnalysisSpec::confidence_level`].
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TwoGroupSpec {
     /// Parametric or nonparametric test kernel.
     pub method: TwoGroupMethod,
@@ -526,7 +543,7 @@ pub struct TwoGroupSpec {
 impl Default for TwoGroupSpec {
     fn default() -> Self {
         Self {
-            method: TwoGroupMethod::UnpairedT,
+            method: TwoGroupMethod::WelchT,
             two_tailed: true,
             alternative: None,
             compute_effect_sizes: true,
@@ -571,6 +588,26 @@ impl TwoGroupSpec {
     #[must_use]
     pub const fn effective_brunner_munzel_alternative(&self) -> AlternativeHypothesis {
         self.effective_alternative()
+    }
+
+    /// Set [`Self::alternative`] while keeping the legacy [`Self::two_tailed`] flag consistent.
+    ///
+    /// Passing `None` resets to a two-sided test (`two_tailed = true`) rather than leaving a
+    /// stale `two_tailed = false` flag that would silently flip to an upper-tail one-sided test.
+    pub fn set_alternative(&mut self, alternative: Option<AlternativeHypothesis>) {
+        self.alternative = alternative;
+        self.two_tailed = !matches!(alternative, Some(AlternativeHypothesis::Greater | AlternativeHypothesis::Less));
+    }
+
+    /// Return `true` when [`Self::two_tailed`] and [`Self::alternative`] contradict each other
+    /// (for example `two_tailed = true` with `alternative = Some(Less)` or `two_tailed = false`
+    /// with `alternative = Some(TwoSided)`).
+    #[must_use]
+    pub const fn has_contradictory_tail_options(&self) -> bool {
+        matches!(
+            (self.two_tailed, self.alternative),
+            (true, Some(AlternativeHypothesis::Greater | AlternativeHypothesis::Less)) | (false, Some(AlternativeHypothesis::TwoSided))
+        )
     }
 }
 
@@ -629,15 +666,26 @@ pub struct MultipleRowTestsSpec {
     /// When `true`, runs nonparametric rank tests (`MannWhitneyU` or `WilcoxonSignedRank`) per row instead of parametric *t*-tests.
     #[serde(default)]
     pub nonparametric: bool,
-    /// When `true` (and `!paired && !nonparametric`), pools within-row variance across the two groups (`Student` *t*); when `false`, uses row-wise Welch–Satterthwaite *df*.
+    /// When `true` (and `!paired && !nonparametric`), pools within-row variance across the two groups (`Student` *t*); when `false` (default for new analyses), uses row-wise Welch–Satterthwaite *df*.
+    ///
+    /// Legacy saved projects and partial raw JSON specs omitting this field continue to deserialize as `true` via `default_true` (`SP4.3`).
     #[serde(default = "default_true")]
     pub assume_equal_sd: bool,
     /// Multiplicity or FDR procedure applied across the family of tested rows (commonly `BenjaminiHochbergFdr`, `TwoStageBkyFdr`, or `HolmSidak` for Volcano plots).
-    #[serde(default)]
+    #[serde(default = "MultiplicitySpec::fdr_default")]
     pub multiplicity: MultiplicitySpec,
     /// Optional lognormal or ratio-paired log-space transformation mode (defaults to `LognormalRowTestMode::None`).
     #[serde(default, skip_serializing_if = "LognormalRowTestMode::is_none")]
     pub lognormal_mode: LognormalRowTestMode,
+}
+
+impl MultipleRowTestsSpec {
+    /// Whether each row compares matched pairs. The ratio-paired mode is paired whatever
+    /// [`Self::paired`] says.
+    #[must_use]
+    pub const fn is_paired(&self) -> bool {
+        self.paired || matches!(self.lognormal_mode, LognormalRowTestMode::RatioPaired)
+    }
 }
 
 impl Default for MultipleRowTestsSpec {
@@ -645,8 +693,8 @@ impl Default for MultipleRowTestsSpec {
         Self {
             paired: false,
             nonparametric: false,
-            assume_equal_sd: true,
-            multiplicity: MultiplicitySpec::default(),
+            assume_equal_sd: false,
+            multiplicity: MultiplicitySpec::fdr_default(),
             lognormal_mode: LognormalRowTestMode::None,
         }
     }

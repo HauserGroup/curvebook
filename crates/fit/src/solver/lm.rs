@@ -15,17 +15,24 @@ use std::sync::atomic::AtomicBool;
 use curvebook_doc::{ConvergenceStrictness, FitMethod};
 use curvebook_math::SafeClamp;
 use curvebook_math::linalg::{DenseMatrix, qr, qr_col_pivoted};
-use curvebook_math::sum::NeumaierSum;
+use curvebook_math::sum::{NeumaierSum, dot, scaled_sum_squares};
 
-use crate::dsl::explicit_fit_budget_exceeded;
-use crate::error::{FitError, FitStatus};
-use crate::library::ParametricModel;
 use crate::solver::inference::{obs_y_centered_ss, obs_y_ss};
 use crate::solver::layout::{
     ObsRecord, ParamBinding, ParameterLayout, SolverEvalCtx, check_fit_abort, dsl_budget_error, is_cancelled, is_hard_fit_abort,
     obs_is_sweep_ordered, project_theta,
 };
 use crate::solver::results::SolverConfig;
+use curvebook_fit_models::dsl::explicit_fit_budget_exceeded;
+use curvebook_fit_models::error::{FitError, FitStatus};
+use curvebook_fit_models::library::ParametricModel;
+
+fn cmp_obs_sweep(obs: &[ObsRecord], a: usize, b: usize) -> std::cmp::Ordering {
+    match (obs.get(a), obs.get(b)) {
+        (Some(ra), Some(rb)) => ra.ds_local_idx.cmp(&rb.ds_local_idx).then_with(|| ra.point.x0().total_cmp(&rb.point.x0())),
+        _ => a.cmp(&b),
+    }
+}
 
 /// Precompute the per-dataset ascending-X sweep order once per fit when `obs` is not already sorted.
 /// Returns `None` when `obs` is already globally sweep-ordered (zero allocation on the fast path).
@@ -34,7 +41,7 @@ pub(in crate::solver) fn compute_sweep_order(obs: &[ObsRecord]) -> Option<Vec<us
         return None;
     }
     let mut order: Vec<usize> = (0..obs.len()).collect();
-    order.sort_by(|&a, &b| obs[a].ds_local_idx.cmp(&obs[b].ds_local_idx).then_with(|| obs[a].point.x0().total_cmp(&obs[b].point.x0())));
+    order.sort_by(|&a, &b| cmp_obs_sweep(obs, a, b));
     Some(order)
 }
 
@@ -81,27 +88,28 @@ fn eval_predictions_with_flat_params(
     }
     let p_m = layout.p_model;
     let mut eval_count = 0_usize;
-    let mut eval_at = |idx: usize| -> bool {
-        let rec = &obs[idx];
+    let mut eval_at = |idx: usize| -> Option<()> {
+        let rec = obs.get(idx)?;
         if (eval_count & 15) == 0 && (is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some()) {
-            return false;
+            return None;
         }
         eval_count += 1;
         let start = rec.ds_local_idx * p_m;
-        let ds_arg = layout.model_ds_index(rec.ds_local_idx);
-        let Some(pred) = model.eval(&rec.point.x, &flat_params[start..(start + p_m)], ds_arg) else {
-            return false;
-        };
+        let ds_params = flat_params.get(start..(start + p_m))?;
+        let pred = model.eval(&rec.point.x, ds_params, layout.model_ds_index(rec.ds_local_idx))?;
         if !pred.is_finite() {
-            return false;
+            return None;
         }
-        y_hat_out[idx] = pred;
-        true
+        *y_hat_out.get_mut(idx)? = pred;
+        Some(())
     };
 
     if let Some(order) = sweep_order {
         for &idx in order {
-            if slot_ds.is_none_or(|d| d == obs[idx].ds_local_idx) && !eval_at(idx) {
+            let Some(rec) = obs.get(idx) else {
+                return false;
+            };
+            if slot_ds.is_none_or(|d| d == rec.ds_local_idx) && eval_at(idx).is_none() {
                 return false;
             }
         }
@@ -110,7 +118,7 @@ fn eval_predictions_with_flat_params(
 
     if obs_is_sweep_ordered(obs, slot_ds) {
         for (idx, rec) in obs.iter().enumerate() {
-            if slot_ds.is_none_or(|d| d == rec.ds_local_idx) && !eval_at(idx) {
+            if slot_ds.is_none_or(|d| d == rec.ds_local_idx) && eval_at(idx).is_none() {
                 return false;
             }
         }
@@ -120,9 +128,9 @@ fn eval_predictions_with_flat_params(
     // Evaluate unsorted observations in per-dataset ascending X order so stateful/ODE sweeps reuse
     // integration trajectories across points while writing back into original observation indices.
     let mut order: Vec<usize> = obs.iter().enumerate().filter(|(_, rec)| slot_ds.is_none_or(|d| d == rec.ds_local_idx)).map(|(i, _)| i).collect();
-    order.sort_by(|&a, &b| obs[a].ds_local_idx.cmp(&obs[b].ds_local_idx).then_with(|| obs[a].point.x0().total_cmp(&obs[b].point.x0())));
+    order.sort_by(|&a, &b| cmp_obs_sweep(obs, a, b));
     for idx in order {
-        if !eval_at(idx) {
+        if eval_at(idx).is_none() {
             return false;
         }
     }
@@ -140,6 +148,59 @@ pub(in crate::solver) fn eval_residuals_with_domain(
     eval_residuals_with_domain_ordered(model, layout, obs, theta, require_positive_mean, None, None)
 }
 
+/// Reusable scratch buffers hoisted outside the trust-region inner loop.
+pub(in crate::solver) struct TrLoopScratch {
+    pub(in crate::solver) flat_params: Vec<f64>,
+    pub(in crate::solver) trial_y_hat: Vec<f64>,
+    pub(in crate::solver) trial_w_res: Vec<f64>,
+    pub(in crate::solver) jp: Vec<f64>,
+    pub(in crate::solver) trial: Vec<f64>,
+    pub(in crate::solver) actual_step: Vec<f64>,
+}
+
+impl TrLoopScratch {
+    pub(in crate::solver) fn new(n_obs: usize, k: usize, flat_params_len: usize) -> Self {
+        Self {
+            flat_params: vec![0.0_f64; flat_params_len],
+            trial_y_hat: vec![0.0_f64; n_obs],
+            trial_w_res: vec![0.0_f64; n_obs],
+            jp: vec![0.0_f64; n_obs],
+            trial: vec![0.0_f64; k],
+            actual_step: vec![0.0_f64; k],
+        }
+    }
+}
+
+/// Evaluate weighted residuals and predictions into caller-owned scratch buffers.
+pub(in crate::solver) fn eval_residuals_into_with_domain_ordered(
+    eval: SolverEvalCtx<'_>,
+    theta: &[f64],
+    require_positive_mean: bool,
+    sweep_order: Option<&[usize]>,
+    flat_params: &mut [f64],
+    y_hat: &mut [f64],
+    weighted_res: &mut [f64],
+) -> Option<f64> {
+    if !eval_predictions_ordered_with_sweep(eval, theta, flat_params, None, sweep_order, y_hat) {
+        return None;
+    }
+    if require_positive_mean && y_hat.iter().any(|&pred| !pred.is_finite() || pred <= 0.0) {
+        return None;
+    }
+
+    let mut ss = NeumaierSum::new();
+    for ((rec, &pred), w_slot) in eval.obs.iter().zip(y_hat.iter()).zip(weighted_res.iter_mut()) {
+        let r = rec.sqrt_weight * (rec.point.y - pred);
+        if !r.is_finite() {
+            return None;
+        }
+        *w_slot = r;
+        ss.add(r * r);
+    }
+    let total_ss = ss.total();
+    total_ss.is_finite().then_some(total_ss)
+}
+
 /// Evaluate weighted residual vector and predictions using an optional precomputed sweep order.
 pub(in crate::solver) fn eval_residuals_with_domain_ordered(
     model: &dyn ParametricModel,
@@ -152,26 +213,17 @@ pub(in crate::solver) fn eval_residuals_with_domain_ordered(
 ) -> Option<(Vec<f64>, Vec<f64>, f64)> {
     let mut flat_params = vec![0.0_f64; layout.n_datasets * layout.p_model];
     let mut y_hat = vec![0.0_f64; obs.len()];
-    if !eval_predictions_ordered_with_sweep(SolverEvalCtx::new(model, layout, obs, cancelled), theta, &mut flat_params, None, sweep_order, &mut y_hat)
-    {
-        return None;
-    }
-    if require_positive_mean && y_hat.iter().any(|&pred| !pred.is_finite() || pred <= 0.0) {
-        return None;
-    }
-
-    let mut weighted_res = Vec::with_capacity(obs.len());
-    let mut ss = NeumaierSum::new();
-    for (rec, &pred) in obs.iter().zip(y_hat.iter()) {
-        let r = rec.sqrt_weight * (rec.point.y - pred);
-        if !r.is_finite() {
-            return None;
-        }
-        weighted_res.push(r);
-        ss.add(r * r);
-    }
-    let total_ss = ss.total();
-    if total_ss.is_finite() { Some((weighted_res, y_hat, total_ss)) } else { None }
+    let mut weighted_res = vec![0.0_f64; obs.len()];
+    let total_ss = eval_residuals_into_with_domain_ordered(
+        SolverEvalCtx::new(model, layout, obs, cancelled),
+        theta,
+        require_positive_mean,
+        sweep_order,
+        &mut flat_params,
+        &mut y_hat,
+        &mut weighted_res,
+    )?;
+    Some((weighted_res, y_hat, total_ss))
 }
 
 /// Evaluate weighted residual vector `r_i = sqrt_w_i * (y_i - f(x_i; theta))` and predictions.
@@ -282,32 +334,35 @@ fn try_analytical_jacobian_subset(
         }
         grad_buf.fill(0.0);
         let start = rec.ds_local_idx * p_m;
+        let ds_params = flat_params.get(start..(start + p_m))?;
         let ds_arg = layout.model_ds_index(rec.ds_local_idx);
-        if !model.grad(&rec.point.x, &flat_params[start..(start + p_m)], ds_arg, &mut grad_buf) {
+        if !model.grad(&rec.point.x, ds_params, ds_arg, &mut grad_buf) {
             return None;
         }
+        let bind_row = layout.bindings.get(rec.ds_local_idx)?;
         if layout.has_relational {
             g_orig_k.fill(0.0);
-            for (p_idx, &g_val) in grad_buf.iter().enumerate().take(p_m) {
-                if let ParamBinding::Free(slot) = layout.bindings[rec.ds_local_idx][p_idx] {
-                    let next_val = g_orig_k[slot] + g_val;
+            for (&g_val, binding) in grad_buf.iter().zip(bind_row.iter()).take(p_m) {
+                if let ParamBinding::Free(slot) = *binding {
+                    let g_slot = g_orig_k.get_mut(slot)?;
+                    let next_val = *g_slot + g_val;
                     if !g_val.is_finite() || !next_val.is_finite() {
                         return None;
                     }
-                    g_orig_k[slot] = next_val;
+                    *g_slot = next_val;
                 }
             }
             layout.apply_chain_rule_grad(&g_orig_k, &mut g_u_k, &theta_orig);
             for (col, &slot) in active_slots.iter().enumerate() {
-                let weighted_g = rec.sqrt_weight * g_u_k[slot];
+                let weighted_g = rec.sqrt_weight * (*g_u_k.get(slot)?);
                 if !weighted_g.is_finite() {
                     return None;
                 }
                 mat_set(&mut j_mat, i, col, weighted_g);
             }
         } else {
-            for (p_idx, &g_val) in grad_buf.iter().enumerate().take(p_m) {
-                if let ParamBinding::Free(slot) = layout.bindings[rec.ds_local_idx][p_idx]
+            for (&g_val, binding) in grad_buf.iter().zip(bind_row.iter()).take(p_m) {
+                if let ParamBinding::Free(slot) = *binding
                     && let Some(col) = slot_to_col.get(slot).copied().flatten()
                 {
                     let next_val = mat_get(&j_mat, i, col) + rec.sqrt_weight * g_val;
@@ -373,36 +428,36 @@ pub(in crate::solver) fn compute_jacobian_subset_ordered(
         if is_cancelled(cancelled) || dsl_budget_error().is_some() {
             return None;
         }
-        let info = &layout.free_slots[slot];
+        let info = layout.free_slots.get(slot)?;
         let fd_slot_ds = if layout.has_relational { None } else { info.ds_local_idx };
-        let xj = theta[slot];
-        let (lb, ub) = bounds[slot];
+        let xj = *theta.get(slot)?;
+        let (lb, ub) = *bounds.get(slot)?;
         let h_c = fd_step_size(xj, eps_central, lb, ub);
 
         let mut can_plus = h_c > 0.0 && ub.is_none_or(|u| xj + h_c <= u);
         let mut can_minus = h_c > 0.0 && lb.is_none_or(|l| xj - h_c >= l);
 
         if can_plus {
-            work[slot] = xj + h_c;
+            *work.get_mut(slot)? = xj + h_c;
             can_plus = eval_predictions_ordered_with_sweep(eval, &work, &mut flat_params, fd_slot_ds, effective_order, &mut yp);
             if !can_plus && (is_cancelled(cancelled) || dsl_budget_error().is_some()) {
                 return None;
             }
         }
         if can_minus {
-            work[slot] = xj - h_c;
+            *work.get_mut(slot)? = xj - h_c;
             can_minus = eval_predictions_ordered_with_sweep(eval, &work, &mut flat_params, fd_slot_ds, effective_order, &mut ym);
             if !can_minus && (is_cancelled(cancelled) || dsl_budget_error().is_some()) {
                 return None;
             }
         }
-        work[slot] = xj;
+        *work.get_mut(slot)? = xj;
 
         if can_plus && can_minus {
             let inv_2h = 1.0 / (2.0 * h_c);
-            for (i, rec) in obs.iter().enumerate() {
+            for (i, ((rec, &yp_i), &ym_i)) in obs.iter().zip(yp.iter()).zip(ym.iter()).enumerate() {
                 if fd_slot_ds.is_none_or(|d| d == rec.ds_local_idx) {
-                    let jv = rec.sqrt_weight * (yp[i] - ym[i]) * inv_2h;
+                    let jv = rec.sqrt_weight * (yp_i - ym_i) * inv_2h;
                     if !jv.is_finite() {
                         return None;
                     }
@@ -424,9 +479,9 @@ pub(in crate::solver) fn compute_jacobian_subset_ordered(
             if h_f <= 0.0 || lb.is_some_and(|l| x_try < l) || ub.is_some_and(|u| x_try > u) {
                 continue;
             }
-            work[slot] = x_try;
+            *work.get_mut(slot)? = x_try;
             let ok = eval_predictions_ordered_with_sweep(eval, &work, &mut flat_params, fd_slot_ds, effective_order, &mut yp);
-            work[slot] = xj;
+            *work.get_mut(slot)? = xj;
             if ok {
                 found_sign = Some(sign);
                 break;
@@ -437,9 +492,9 @@ pub(in crate::solver) fn compute_jacobian_subset_ordered(
         }
         let sign = found_sign?;
         let inv_h = sign / h_f;
-        for (i, rec) in obs.iter().enumerate() {
+        for (i, ((rec, &yp_i), &y0_i)) in obs.iter().zip(yp.iter()).zip(y_hat0.iter()).enumerate() {
             if fd_slot_ds.is_none_or(|d| d == rec.ds_local_idx) {
-                let jv = rec.sqrt_weight * (yp[i] - y_hat0[i]) * inv_h;
+                let jv = rec.sqrt_weight * (yp_i - y0_i) * inv_h;
                 if !jv.is_finite() {
                     return None;
                 }
@@ -558,6 +613,7 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
     let mut last_max_g_cos = f64::INFINITY;
     let mut j_mat = DenseMatrix::zeros(n, k)?;
     let mut damp_ws = LmDampWorkspace::new(n, k)?;
+    let mut tr_scratch = TrLoopScratch::new(n, k, layout.n_datasets * layout.p_model);
     let preset_stop = match strictness {
         ConvergenceStrictness::Default => None,
         ConvergenceStrictness::Quick => Some((2_usize, 1e-4_f64)),
@@ -619,28 +675,35 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
             lambda = lam_used;
 
             let ctx = LmStepContext { j_mat: &j_mat, w_res: &w_res, diag: &diag, theta: &theta };
-            let (theta_trial, actual_step, p_norm) = project_tr_trial(&ctx, Some(layout), &step, &bounds, delta, &mut lambda)?;
+            let (p_norm, pred_num_raw, r_dot_jp) = project_tr_trial(&ctx, Some(layout), &step, &bounds, delta, &mut lambda, &mut tr_scratch)?;
             if iter == 0 && p_norm > 0.0 {
                 delta = delta.min(p_norm);
             }
 
             // Predicted reduction: 2 r^T (J p) - ||J p||^2 (valid under active-bound projection too).
-            let pred_num = quadratic_pred_num(&j_mat, &w_res, &actual_step).max(0.0);
+            let pred_num = pred_num_raw.max(0.0);
             let pred_red = if ss_curr > 0.0 { pred_num / ss_curr } else { 0.0 };
 
-            let (act_red, trial_eval) =
-                match eval_residuals_with_domain_ordered(model, layout, obs, &theta_trial, require_positive_mean, sweep_ref, cancelled) {
-                    Some((r_t, y_t, ss_t)) => {
-                        let act = if ss_t < ss_curr { 1.0 - ss_t / ss_curr } else { -1.0 };
-                        (act, Some((r_t, y_t, ss_t)))
-                    }
-                    None => {
-                        check_fit_abort(cancelled)?;
-                        (-1.0, None)
-                    }
-                };
+            let (act_red, trial_ss) = match eval_residuals_into_with_domain_ordered(
+                eval,
+                &tr_scratch.trial,
+                require_positive_mean,
+                sweep_ref,
+                &mut tr_scratch.flat_params,
+                &mut tr_scratch.trial_y_hat,
+                &mut tr_scratch.trial_w_res,
+            ) {
+                Some(ss_t) => {
+                    let act = if ss_t < ss_curr { 1.0 - ss_t / ss_curr } else { -1.0 };
+                    (act, Some(ss_t))
+                }
+                None => {
+                    check_fit_abort(cancelled)?;
+                    (-1.0, None)
+                }
+            };
 
-            let rho = if pred_red > 0.0 && trial_eval.is_some() {
+            let rho = if pred_red > 0.0 && trial_ss.is_some() {
                 act_red / pred_red
             } else if act_red > 0.0 {
                 1.0
@@ -648,16 +711,15 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
                 -1.0
             };
 
-            let ss_trial_val = trial_eval.as_ref().map(|(_, _, ss_t)| *ss_t);
-            let outcome = TrStepOutcome { actual_step: &actual_step, p_norm, ss_curr, ss_trial: ss_trial_val, rho };
+            let outcome = TrStepOutcome { p_norm, ss_curr, ss_trial: trial_ss, rho, r_dot_jp };
             update_tr_radius_more(&ctx, &outcome, &mut delta, &mut lambda);
 
             if rho >= 1e-4
-                && let Some((r_t, y_t, ss_t)) = trial_eval
+                && let Some(ss_t) = trial_ss
             {
-                theta = theta_trial;
-                w_res = r_t;
-                y_hat = y_t;
+                theta.copy_from_slice(&tr_scratch.trial);
+                std::mem::swap(&mut w_res, &mut tr_scratch.trial_w_res);
+                std::mem::swap(&mut y_hat, &mut tr_scratch.trial_y_hat);
                 ss_curr = ss_t;
                 iter += 1;
                 accepted = true;
@@ -768,7 +830,7 @@ pub(in crate::solver) fn update_lm_diag_and_projected_grad(
         return f64::INFINITY;
     }
     let mut max_g_cos = 0.0_f64;
-    for (j, d_j) in diag.iter_mut().enumerate() {
+    for (j, ((d_j, &theta_j), &(lb_j, ub_j))) in diag.iter_mut().zip(theta.iter()).zip(bounds.iter()).enumerate() {
         let cnorm = j_mat.col_norm2(j);
         if !cnorm.is_finite() {
             return f64::INFINITY;
@@ -796,8 +858,8 @@ pub(in crate::solver) fn update_lm_diag_and_projected_grad(
             if !cos_j.is_finite() {
                 return f64::INFINITY;
             }
-            let at_lo = bounds[j].0.is_some_and(|l| (theta[j] - l).abs() <= 1e-12 * l.abs().max(f64::MIN_POSITIVE) && cos_j < 0.0);
-            let at_hi = bounds[j].1.is_some_and(|u| (u - theta[j]).abs() <= 1e-12 * u.abs().max(f64::MIN_POSITIVE) && cos_j > 0.0);
+            let at_lo = lb_j.is_some_and(|l| (theta_j - l).abs() <= 1e-12 * l.abs().max(f64::MIN_POSITIVE) && cos_j < 0.0);
+            let at_hi = ub_j.is_some_and(|u| (u - theta_j).abs() <= 1e-12 * u.abs().max(f64::MIN_POSITIVE) && cos_j > 0.0);
             if !at_lo && !at_hi {
                 max_g_cos = max_g_cos.max(cos_j.abs());
             }
@@ -822,12 +884,12 @@ pub(in crate::solver) struct LmStepContext<'a> {
     pub(in crate::solver) theta: &'a [f64],
 }
 
-pub(in crate::solver) struct TrStepOutcome<'a> {
-    pub(in crate::solver) actual_step: &'a [f64],
+pub(in crate::solver) struct TrStepOutcome {
     pub(in crate::solver) p_norm: f64,
     pub(in crate::solver) ss_curr: f64,
     pub(in crate::solver) ss_trial: Option<f64>,
     pub(in crate::solver) rho: f64,
+    pub(in crate::solver) r_dot_jp: Option<f64>,
 }
 
 pub(in crate::solver) fn update_lm_diag_and_projected_grad_with_layout(
@@ -844,10 +906,10 @@ pub(in crate::solver) fn update_lm_diag_and_projected_grad_with_layout(
         return u_g_cos;
     }
     let theta_orig = layout.u_to_theta(theta_u);
-    let any_child_orig_bound_active = layout.free_slots.iter().enumerate().any(|(j, slot)| {
-        !layout.rel_parents[j].is_empty()
-            && (slot.lower.is_some_and(|l| (theta_orig[j] - l).abs() <= 1e-9 * l.abs().max(1.0))
-                || slot.upper.is_some_and(|u| (u - theta_orig[j]).abs() <= 1e-9 * u.abs().max(1.0)))
+    let any_child_orig_bound_active = layout.free_slots.iter().zip(layout.rel_parents.iter()).zip(theta_orig.iter()).any(|((slot, parents), &th)| {
+        !parents.is_empty()
+            && (slot.lower.is_some_and(|l| (th - l).abs() <= 1e-9 * l.abs().max(f64::MIN_POSITIVE))
+                || slot.upper.is_some_and(|u| (u - th).abs() <= 1e-9 * u.abs().max(f64::MIN_POSITIVE)))
     });
     if !any_child_orig_bound_active {
         return u_g_cos;
@@ -855,7 +917,7 @@ pub(in crate::solver) fn update_lm_diag_and_projected_grad_with_layout(
     // If any relational inequality gap is simultaneously active (`u[j] == 0`), keep the `u`-space
     // check so active relational edges cannot be bypassed.
     let any_rel_edge_active =
-        layout.free_slots.iter().enumerate().any(|(j, _)| !layout.rel_parents[j].is_empty() && theta_u.get(j).copied().unwrap_or(0.0) <= 1e-12);
+        layout.rel_parents.iter().enumerate().any(|(j, parents)| !parents.is_empty() && theta_u.get(j).copied().unwrap_or(0.0) <= 1e-12);
     if any_rel_edge_active {
         return u_g_cos;
     }
@@ -873,17 +935,30 @@ pub(in crate::solver) fn project_tr_trial(
     bounds: &[(Option<f64>, Option<f64>)],
     delta: f64,
     lambda: &mut f64,
-) -> Result<(Vec<f64>, Vec<f64>, f64), FitError> {
-    let mut trial: Vec<f64> = ctx.theta.iter().zip(step.iter()).map(|(a, b)| a + b).collect();
-    if let Some(lay) = layout {
-        lay.project_u_feasible(&mut trial);
-    } else {
-        project_theta(&mut trial, bounds);
+    scratch: &mut TrLoopScratch,
+) -> Result<(f64, f64, Option<f64>), FitError> {
+    for ((dst, &t), &s) in scratch.trial.iter_mut().zip(ctx.theta.iter()).zip(step.iter()) {
+        *dst = t + s;
     }
-    let mut actual_step: Vec<f64> = trial.iter().zip(ctx.theta.iter()).map(|(a, b)| a - b).collect();
-    let mut p_norm = scaled_l2_norm(ctx.diag, &actual_step);
+    if let Some(lay) = layout {
+        lay.project_u_feasible(&mut scratch.trial);
+    } else {
+        project_theta(&mut scratch.trial, bounds);
+    }
+    for ((dst, &tr), &t) in scratch.actual_step.iter_mut().zip(scratch.trial.iter()).zip(ctx.theta.iter()) {
+        *dst = tr - t;
+    }
+    let mut p_norm = scaled_l2_norm(ctx.diag, &scratch.actual_step);
+    let mut cached_pred: Option<(f64, Option<f64>)> = None;
     let needs_face_step = has_active_bound_step(ctx.theta, step, bounds)
-        && (p_norm <= 1e-14 * delta.max(1.0) || quadratic_pred_num(ctx.j_mat, ctx.w_res, &actual_step) <= 0.0);
+        && (p_norm <= 1e-14 * delta.max(f64::MIN_POSITIVE) || {
+            let pair = match quadratic_pred_and_r_dot_jp(ctx.j_mat, ctx.w_res, &scratch.actual_step, &mut scratch.jp) {
+                Some((pn, rd)) => (pn, Some(rd)),
+                None => (0.0, None),
+            };
+            cached_pred = Some(pair);
+            pair.0 <= 0.0
+        });
     if needs_face_step && let Some((face_step, face_lam)) = solve_active_face_subproblem(ctx, step, bounds, delta, *lambda)? {
         let mut face_trial: Vec<f64> = ctx.theta.iter().zip(face_step.iter()).map(|(a, b)| a + b).collect();
         if let Some(lay) = layout {
@@ -894,23 +969,28 @@ pub(in crate::solver) fn project_tr_trial(
         let face_actual: Vec<f64> = face_trial.iter().zip(ctx.theta.iter()).map(|(a, b)| a - b).collect();
         let face_norm = scaled_l2_norm(ctx.diag, &face_actual);
         if face_norm > 0.0 {
-            trial = face_trial;
-            actual_step = face_actual;
+            scratch.trial.copy_from_slice(&face_trial);
+            scratch.actual_step.copy_from_slice(&face_actual);
             p_norm = face_norm;
             *lambda = face_lam;
+            cached_pred = None;
         }
     }
-    Ok((trial, actual_step, p_norm))
+    let (pred_num, r_dot_jp) =
+        cached_pred.unwrap_or_else(|| match quadratic_pred_and_r_dot_jp(ctx.j_mat, ctx.w_res, &scratch.actual_step, &mut scratch.jp) {
+            Some((pn, rd)) => (pn, Some(rd)),
+            None => (0.0, None),
+        });
+    Ok((p_norm, pred_num, r_dot_jp))
 }
 
-pub(in crate::solver) fn update_tr_radius_more(ctx: &LmStepContext<'_>, outcome: &TrStepOutcome<'_>, delta: &mut f64, lambda: &mut f64) {
+pub(in crate::solver) fn update_tr_radius_more(ctx: &LmStepContext<'_>, outcome: &TrStepOutcome, delta: &mut f64, lambda: &mut f64) {
     if outcome.rho < 0.25 {
         let mut temp = 0.5_f64;
         if let Some(ss_t) = outcome.ss_trial
             && ss_t > outcome.ss_curr
-            && let Ok(jp) = ctx.j_mat.matvec(outcome.actual_step)
+            && let Some(r_dot_jp) = outcome.r_dot_jp
         {
-            let r_dot_jp: f64 = ctx.w_res.iter().zip(jp.iter()).map(|(r, j)| r * j).sum();
             let dir_deriv = -r_dot_jp;
             let ratio_t = 0.5 * dir_deriv / (dir_deriv + 0.5 * (outcome.ss_curr - ss_t));
             if ratio_t.is_finite() {
@@ -989,7 +1069,10 @@ impl LmSubproblemFactor {
         let r_eq = pqr.r()?;
         let perm = pqr.permutation().to_vec();
         let qtf = pqr.apply_qt(r)?;
-        let qtf_head = qtf[..m].to_vec();
+        let qtf_head = qtf
+            .get(..m)
+            .ok_or_else(|| FitError::InvalidParameter { name: "qtf", reason: "QR projection shorter than leading dimension".to_owned() })?
+            .to_vec();
 
         let p_gn = if rank == k && col_scales.iter().all(|&c| c > 0.0 && c.is_finite()) {
             // Solve R_eq z = qtf_head by back-substitution (matching PivotedQr::solve_basic).
@@ -1001,11 +1084,15 @@ impl LmSubproblemFactor {
                 for (j, &zj) in z.iter().enumerate().take(k).skip(i + 1) {
                     acc.add(-mat_get(&r_eq, i, j) * zj);
                 }
-                z[i] = acc.total() / diag_r;
+                if let Some(zi) = z.get_mut(i) {
+                    *zi = acc.total() / diag_r;
+                }
             }
             let mut p = vec![0.0_f64; k];
-            for (piv_idx, &orig_col) in perm.iter().enumerate() {
-                p[orig_col] = z[piv_idx] / col_scales[orig_col];
+            for (&orig_col, &z_val) in perm.iter().zip(z.iter()) {
+                if let (Some(dst), Some(&cs)) = (p.get_mut(orig_col), col_scales.get(orig_col)) {
+                    *dst = z_val / cs;
+                }
             }
             if p.iter().all(|v| v.is_finite()) {
                 let p_norm = scaled_l2_norm(diag, &p);
@@ -1019,18 +1106,23 @@ impl LmSubproblemFactor {
         };
 
         // Scaled gradient norm ||D^{-1} J^T r||_2 using J^T r = S P R_eq^T qtf_head.
-        let mut grad_scaled_ss = 0.0_f64;
-        for (c, &orig_j) in perm.iter().enumerate().take(k) {
+        let (gn_scale, gn_ssq) = scaled_sum_squares(perm.iter().enumerate().take(k).map(|(c, &orig_j)| {
             let mut g_eq = 0.0_f64;
             let row_end = m.min(c + 1);
             for (i, &qi) in qtf_head.iter().enumerate().take(row_end) {
                 g_eq += mat_get(&r_eq, i, c) * qi;
             }
-            let g_j = col_scales[orig_j] * g_eq;
-            let s = g_j / diag[orig_j];
-            grad_scaled_ss += s * s;
-        }
-        let gnorm = grad_scaled_ss.sqrt();
+            let cs = col_scales.get(orig_j).copied().unwrap_or(f64::NAN);
+            let dj = diag.get(orig_j).copied().unwrap_or(f64::NAN);
+            (cs / dj) * g_eq
+        }));
+        let gnorm = if !gn_scale.is_finite() {
+            gn_scale
+        } else if gn_scale == 0.0 {
+            0.0
+        } else {
+            gn_scale * gn_ssq.sqrt()
+        };
 
         Ok(Self { m, k, rank, r_eq, perm, col_scales, qtf_head, p_gn, gnorm })
     }
@@ -1102,11 +1194,17 @@ impl LmSubproblemFactor {
         let sqrt_lam = lambda.sqrt();
         for (c, &orig_j) in self.perm.iter().enumerate().take(k) {
             let dj = diag.get(orig_j).copied().unwrap_or(1.0);
-            let cj = self.col_scales[orig_j];
+            let cj = self
+                .col_scales
+                .get(orig_j)
+                .copied()
+                .ok_or_else(|| FitError::InvalidParameter { name: "col_scales", reason: "permutation column index out of bounds".to_owned() })?;
             let lam_dj = sqrt_lam * dj;
             let raw_sj = cj.hypot(lam_dj);
             let sj = if raw_sj > 0.0 && raw_sj.is_finite() { raw_sj } else { 1.0 };
-            ws.col_scales[orig_j] = sj;
+            if let Some(dst) = ws.col_scales.get_mut(orig_j) {
+                *dst = sj;
+            }
             let r_scale = if raw_sj > 0.0 && raw_sj.is_finite() { cj / sj } else { 0.0 };
             let d_scale = lam_dj / sj;
             let row_end = m.min(c + 1);
@@ -1120,8 +1218,12 @@ impl LmSubproblemFactor {
                 mat_set(&mut ws.aug, m + i, orig_j, if i == orig_j { d_scale } else { 0.0 });
             }
         }
-        ws.rhs[..m].copy_from_slice(&self.qtf_head);
-        ws.rhs[m..(m + k)].fill(0.0);
+        if let Some(head) = ws.rhs.get_mut(..m) {
+            head.copy_from_slice(&self.qtf_head);
+        }
+        if let Some(tail) = ws.rhs.get_mut(m..(m + k)) {
+            tail.fill(0.0);
+        }
 
         let qr_res = qr(&ws.aug)?;
         let mut p = qr_res.solve_basic(&ws.rhs)?;
@@ -1166,15 +1268,21 @@ pub(in crate::solver) fn more_r_inv_t_norm_sq(
     let k = diag.len();
     let mut s = vec![0.0_f64; k];
     for j in 0..k {
-        let orig_j = perm.map_or(j, |pm| pm[j]);
-        let mut sum = (diag[orig_j] * diag[orig_j] * p[orig_j]) / p_norm;
-        if let Some(cs) = col_scales {
-            let c = cs[orig_j];
+        let orig_j = match perm {
+            Some(pm) => *pm.get(j)?,
+            None => j,
+        };
+        let d = *diag.get(orig_j)?;
+        let dp_unit = (d * (*p.get(orig_j)?)) / p_norm;
+        let mut sum = if let Some(cs) = col_scales {
+            let c = *cs.get(orig_j)?;
             if !c.is_finite() || c <= 0.0 {
                 return None;
             }
-            sum /= c;
-        }
+            (d / c) * dp_unit
+        } else {
+            d * dp_unit
+        };
         for (i, &si) in s.iter().enumerate().take(j) {
             sum -= mat_get(r_mat, i, j) * si;
         }
@@ -1182,19 +1290,47 @@ pub(in crate::solver) fn more_r_inv_t_norm_sq(
         if !rjj.is_finite() || rjj.abs() <= 1e-300 {
             return None;
         }
-        s[j] = sum / rjj;
+        *s.get_mut(j)? = sum / rjj;
     }
-    let norm_sq: f64 = s.iter().map(|v| v * v).sum();
+    let (s_scale, s_ssq) = scaled_sum_squares(s.iter().copied());
+    let norm_sq = if !s_scale.is_finite() {
+        s_scale
+    } else if s_scale == 0.0 {
+        0.0
+    } else {
+        (s_scale * s_scale) * s_ssq
+    };
     (norm_sq.is_finite() && norm_sq > 0.0).then_some(norm_sq)
 }
 
-pub(in crate::solver) fn quadratic_pred_num(j_mat: &DenseMatrix, w_res: &[f64], step: &[f64]) -> f64 {
-    let Ok(jp) = j_mat.matvec(step) else {
-        return 0.0;
-    };
-    let jp_ss: f64 = jp.iter().map(|v| v * v).sum();
-    let r_dot_jp: f64 = w_res.iter().zip(jp.iter()).map(|(r, j)| r * j).sum();
-    2.0 * r_dot_jp - jp_ss
+fn matvec_into(m: &DenseMatrix, x: &[f64], out: &mut [f64]) -> bool {
+    if x.len() != m.ncols() || out.len() != m.nrows() {
+        return false;
+    }
+    for (r, slot) in out.iter_mut().enumerate() {
+        let Some(row_slice) = m.row(r) else {
+            return false;
+        };
+        let Ok(v) = dot(row_slice, x) else {
+            return false;
+        };
+        *slot = v;
+    }
+    true
+}
+
+/// Compute `(2 r^T (J p) - ||J p||^2, r^T (J p))` into a reusable `jp` scratch buffer.
+pub(in crate::solver) fn quadratic_pred_and_r_dot_jp(j_mat: &DenseMatrix, w_res: &[f64], step: &[f64], jp_buf: &mut [f64]) -> Option<(f64, f64)> {
+    if !matvec_into(j_mat, step, jp_buf) {
+        return None;
+    }
+    let mut jp_ss = 0.0_f64;
+    let mut r_dot_jp = 0.0_f64;
+    for (&r, &j) in w_res.iter().zip(jp_buf.iter()) {
+        jp_ss += j * j;
+        r_dot_jp += r * j;
+    }
+    Some((2.0 * r_dot_jp - jp_ss, r_dot_jp))
 }
 
 pub(in crate::solver) fn is_bound_actively_blocked(theta_j: f64, step_j: f64, bound: (Option<f64>, Option<f64>)) -> bool {
@@ -1223,7 +1359,15 @@ pub(in crate::solver) fn solve_active_face_subproblem(
     let (j_mat, r, diag, theta) = (ctx.j_mat, ctx.w_res, ctx.diag, ctx.theta);
     let n = j_mat.nrows();
     let k = j_mat.ncols();
-    let free_cols: Vec<usize> = (0..k).filter(|&j| !is_bound_actively_blocked(theta[j], unconstrained_step[j], bounds[j])).collect();
+    let free_cols: Vec<usize> = theta
+        .iter()
+        .zip(unconstrained_step.iter())
+        .zip(bounds.iter())
+        .enumerate()
+        .take(k)
+        .filter(|&(_, ((&tj, &sj), &b))| !is_bound_actively_blocked(tj, sj, b))
+        .map(|(j, _)| j)
+        .collect();
     if free_cols.is_empty() || free_cols.len() == k {
         return Ok(None);
     }
@@ -1232,8 +1376,11 @@ pub(in crate::solver) fn solve_active_face_subproblem(
     let mut diag_free = Vec::with_capacity(kf);
     let mut theta_free = Vec::with_capacity(kf);
     for (col_idx, &orig_j) in free_cols.iter().enumerate() {
-        diag_free.push(diag[orig_j]);
-        theta_free.push(theta[orig_j]);
+        let (Some(&dj), Some(&tj)) = (diag.get(orig_j), theta.get(orig_j)) else {
+            return Ok(None);
+        };
+        diag_free.push(dj);
+        theta_free.push(tj);
         for i in 0..n {
             mat_set(&mut j_free, i, col_idx, mat_get(j_mat, i, orig_j));
         }
@@ -1241,19 +1388,23 @@ pub(in crate::solver) fn solve_active_face_subproblem(
     let mut ws_free = LmDampWorkspace::new(n, kf)?;
     let (sub_step, sub_lam) = solve_trust_region_subproblem(&j_free, r, &diag_free, &theta_free, delta, lambda_hint, &mut ws_free)?;
     let mut full_step = vec![0.0_f64; k];
-    for (col_idx, &orig_j) in free_cols.iter().enumerate() {
-        full_step[orig_j] = sub_step[col_idx];
+    for (&orig_j, &sv) in free_cols.iter().zip(sub_step.iter()) {
+        if let Some(dst) = full_step.get_mut(orig_j) {
+            *dst = sv;
+        }
     }
     Ok(Some((full_step, sub_lam)))
 }
 
 pub(in crate::solver) fn scaled_l2_norm(diag: &[f64], v: &[f64]) -> f64 {
-    let mut s = NeumaierSum::new();
-    for (&d, &x) in diag.iter().zip(v.iter()) {
-        let prod = d * x;
-        s.add(prod * prod);
+    let (scale, ssq) = scaled_sum_squares(diag.iter().zip(v.iter()).map(|(&d, &x)| d * x));
+    if !scale.is_finite() {
+        scale
+    } else if scale == 0.0 {
+        0.0
+    } else {
+        scale * ssq.sqrt()
     }
-    s.total().sqrt()
 }
 
 pub(in crate::solver) fn run_trust_region_lm(
@@ -1338,7 +1489,7 @@ pub(in crate::solver) fn solve_with_warm_start_with_domain(
             || out.final_max_g_cos > g_tol
             || out.weighted_ss > ss_frac * centered_tss
     };
-    if config.use_simplex_warm_start && needs_rescue(&best, 0.25, 1e-8) {
+    if config.use_simplex_warm_start && config.max_iters > 1 && needs_rescue(&best, 0.25, 1e-8) {
         match run_trust_region_lm_with_options(model, layout, obs, &start, make_opts(1.0)) {
             Ok(alt1)
                 if alt1.weighted_ss < best.weighted_ss
@@ -1384,3 +1535,7 @@ pub(in crate::solver) fn solve_with_warm_start_with_domain(
     }
     Ok(best)
 }
+
+#[cfg(test)]
+#[path = "lm_tests.rs"]
+mod tests;

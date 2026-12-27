@@ -1,12 +1,27 @@
 //! Shared layout bounds, button/tab wrappers, and inspection-recording helpers for `app_modals`.
 
 use curvebook_math::SafeClamp;
-use egui::{Context, Response, Stroke, Ui};
+use egui::{Context, Response, Ui};
 
-use super::super::form_ctx::FormCtx;
-use super::super::ui_kit::{ButtonRole, TooltipSpec, egui_button, show_tooltip};
+use super::super::ui_kit::{ButtonRole, TooltipMode, TooltipSpec, egui_button, show_tooltip_with_mode};
 use super::super::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
 use crate::inspect::ZLayer;
+
+/// Explicit visual hierarchy role for [`AppBtn`] (`H1`, `V2.3`, `V3.6`, `I4.1`).
+///
+/// Replaces the legacy 4-ID primary allowlist so every modal explicitly distinguishes primary
+/// commit CTAs, dialog-footer secondary actions, body ghost actions, and selectable toggles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AppBtnRole {
+    /// Primary commit CTA (`ButtonRole::Primary`; accented fill with `on_accent` ink).
+    Primary,
+    /// Dialog-footer secondary action (`ButtonRole::Secondary`; dialog footers only per `§7`).
+    FooterSecondary,
+    /// Non-footer body action (`ButtonRole::Ghost`; transparent at rest per `V3.6`).
+    Ghost,
+    /// Selectable body toggle/option (`ButtonRole::Toggle` when selected, `ButtonRole::Ghost` at rest).
+    Toggle,
+}
 
 pub(super) struct AppBtn<'a> {
     pub(super) widget_id: &'a str,
@@ -15,30 +30,7 @@ pub(super) struct AppBtn<'a> {
     pub(super) selected: bool,
     pub(super) enabled: bool,
     pub(super) disabled_reason: Option<&'a str>,
-}
-
-pub(super) fn render_modal_close_x_button(ui: &mut Ui, widget_id: &str, close_lbl: &str, tokens: &Tokens, meta: &mut FrameInspectMeta) -> bool {
-    let close_dim = tokens.metrics.min_hit_target_pt;
-    let spacer = (ui.available_width() - close_dim).max(tokens.metrics.space_sm);
-    ui.add_space(spacer);
-    let (close_rect, close_resp) = ui.allocate_exact_size(egui::Vec2::splat(close_dim), egui::Sense::click());
-    if close_resp.hovered() || close_resp.has_focus() {
-        let border = if close_resp.has_focus() { Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring) } else { Stroke::NONE };
-        ui.painter().rect(close_rect, egui::CornerRadius::same(tokens.metrics.radius_md), tokens.hover_bg, border, egui::StrokeKind::Inside);
-    }
-    let fg = if close_resp.hovered() { tokens.text_primary } else { tokens.text_muted };
-    super::super::icons::paint_icon_at(
-        ui.painter(),
-        close_rect.center(),
-        super::super::icons::ICON_INLINE_PT,
-        super::super::icons::IconId::X,
-        super::super::icons::IconWeight::Regular,
-        fg,
-    );
-    let close_a11y = close_lbl.to_owned();
-    close_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, close_a11y.clone()));
-    FormCtx::modal(ui, tokens, meta).record_if_visible(&close_resp, crate::egui_shell::FrameInspectEntryInput::new(widget_id, "button", close_lbl));
-    close_resp.clicked()
+    pub(super) role: AppBtnRole,
 }
 
 // ============================================================================
@@ -47,8 +39,10 @@ pub(super) fn render_modal_close_x_button(ui: &mut Ui, widget_id: &str, close_lb
 
 pub(super) fn modal_bounds(ctx: &Context, preferred_w: f32) -> (f32, f32, f32) {
     let screen = ctx.content_rect();
-    let max_w = (screen.width() - 28.0).clamp_or_lo(260.0, 920.0);
-    let max_h = (screen.height() - 28.0).clamp_or_lo(220.0, 640.0);
+    // Reserve `show_modal_shell`'s `space_lg * 2` (`32 pt`) outer frame padding plus `16 pt`
+    // viewport breathing room so modals stay strictly inside tight/high-DPI viewports.
+    let max_w = (screen.width() - 48.0).clamp_or_lo(260.0, 920.0);
+    let max_h = (screen.height() - 48.0).clamp_or_lo(220.0, 640.0);
     let inner_w = max_w.min(preferred_w).max(260.0);
     let body_w = (inner_w - 28.0).max(180.0);
     (inner_w, max_h, body_w)
@@ -62,7 +56,7 @@ fn app_button_with_role(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn<
     } else {
         entry.label.into()
     };
-    let is_selected_pill = entry.selected && !primary;
+    let is_selected_pill = entry.role == AppBtnRole::Toggle && entry.selected;
     let btn = egui_button(ui, label_text, role, is_selected_pill);
     let mut resp = ui.add_enabled(entry.enabled, btn);
     if is_selected_pill {
@@ -71,7 +65,7 @@ fn app_button_with_role(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn<
         resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, enabled, true, lbl.clone()));
     }
     if let Some(reason) = entry.disabled_reason {
-        resp = show_tooltip(&resp, tokens, TooltipSpec::new(entry.label).with_disabled_reason(reason));
+        resp = show_tooltip_with_mode(&resp, tokens, TooltipSpec::new(entry.label).with_disabled_reason(reason), TooltipMode::ModalAlwaysOpen);
     }
     let clipped = resp.interact_rect.intersect(ui.clip_rect());
     if clipped.width() > 0.0 && clipped.height() > 0.0 {
@@ -94,16 +88,34 @@ fn app_button_with_role(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn<
     }
     resp
 }
+
 pub(super) fn app_button(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn<'_>, tokens: &Tokens) -> Response {
-    let primary = entry.selected && matches!(entry.widget_id, "modal.ok" | "dialog.button.save" | "import_project_mode.merge");
-    let role = if primary && entry.enabled {
-        ButtonRole::Primary
-    } else if entry.selected {
-        ButtonRole::Toggle
-    } else {
-        ButtonRole::Secondary
+    let primary = entry.role == AppBtnRole::Primary;
+    let role = match entry.role {
+        AppBtnRole::Primary => {
+            if entry.enabled {
+                ButtonRole::Primary
+            } else {
+                ButtonRole::Secondary
+            }
+        }
+        AppBtnRole::FooterSecondary => ButtonRole::Secondary,
+        AppBtnRole::Ghost => ButtonRole::Ghost,
+        AppBtnRole::Toggle => {
+            if entry.selected {
+                ButtonRole::Toggle
+            } else {
+                ButtonRole::Ghost
+            }
+        }
     };
     app_button_with_role(ui, meta, entry, role, primary, tokens)
+}
+
+pub(super) fn app_button_with_tooltip(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn<'_>, tokens: &Tokens, tooltip: &str) -> Response {
+    let (label, enabled) = (entry.label, entry.enabled);
+    let resp = app_button(ui, meta, entry, tokens);
+    super::super::form_ctx::FormCtx::modal(ui, tokens, meta).attach_button_tooltip(resp, label, enabled, tooltip)
 }
 
 pub(super) fn app_destructive_button(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn<'_>, tokens: &Tokens) -> Response {
@@ -116,18 +128,23 @@ fn estimate_egui_button_width(ui: &egui::Ui, label: &str) -> f32 {
     (text_w + ui.spacing().button_padding.x * 2.0).max(ui.spacing().interact_size.x)
 }
 
-#[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
+pub(super) struct TrailingModalFooterSpec<'a> {
+    pub(super) body_w: f32,
+    pub(super) leading_labels: &'a [&'a str],
+    pub(super) trailing_labels: &'a [&'a str],
+    pub(super) tokens: &'a Tokens,
+}
+
+#[allow(clippy::cast_precision_loss)]
 pub(super) fn render_trailing_modal_footer<S>(
     ui: &mut Ui,
     meta: &mut FrameInspectMeta,
-    body_w: f32,
-    leading_labels: &[&str],
-    trailing_labels: &[&str],
-    tokens: &Tokens,
+    spec: TrailingModalFooterSpec<'_>,
     state: &mut S,
     render_leading: impl FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
     render_trailing: impl FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
 ) {
+    let TrailingModalFooterSpec { body_w, leading_labels, trailing_labels, tokens } = spec;
     let item_gap = ui.spacing().item_spacing.x;
     let group_width = |labels: &[&str]| -> f32 {
         if labels.is_empty() {
@@ -172,5 +189,66 @@ pub(super) fn render_trailing_modal_footer<S>(
                 });
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppBtn, AppBtnRole, app_button};
+    use crate::egui_shell::{FrameInspectMeta, Tokens};
+
+    fn has_rect_fill(shapes: &[egui::epaint::ClippedShape], fill: egui::Color32) -> bool {
+        fn walk(s: &egui::Shape, fill: egui::Color32) -> bool {
+            match s {
+                egui::Shape::Rect(r) => r.fill == fill,
+                egui::Shape::Vec(v) => v.iter().any(|c| walk(c, fill)),
+                _ => false,
+            }
+        }
+        shapes.iter().any(|cs| walk(&cs.shape, fill))
+    }
+
+    #[test]
+    fn h1_app_btn_role_primary_renders_accent_without_id_allowlist() {
+        let ctx = egui::Context::default();
+        let tokens = Tokens::default();
+        tokens.apply_to_ctx(&ctx);
+        let mut meta = FrameInspectMeta::default();
+        let mut out = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 120.0))), ..Default::default() },
+            |ui| {
+                let _ = app_button(
+                    ui,
+                    &mut meta,
+                    AppBtn {
+                        widget_id: "export_office.commit_custom",
+                        label: "Export Slides",
+                        command_id: None,
+                        selected: false,
+                        enabled: true,
+                        disabled_reason: None,
+                        role: AppBtnRole::Primary,
+                    },
+                    &tokens,
+                );
+                let _ = app_button(
+                    ui,
+                    &mut meta,
+                    AppBtn {
+                        widget_id: "body.ghost_action",
+                        label: "Refresh",
+                        command_id: None,
+                        selected: false,
+                        enabled: true,
+                        disabled_reason: None,
+                        role: AppBtnRole::Ghost,
+                    },
+                    &tokens,
+                );
+            },
+        );
+        assert!(has_rect_fill(&out.shapes, tokens.accent_strong), "AppBtnRole::Primary must render accent_strong fill");
+        assert!(!has_rect_fill(&out.shapes, tokens.button_bg), "Primary + Ghost buttons must not paint resting button_bg fill");
+        out.textures_delta.clear();
     }
 }

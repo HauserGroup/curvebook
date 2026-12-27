@@ -187,9 +187,13 @@ fn navigator_drag_reorder_split_divider_drag_and_ime_unicode_commits() -> Result
     h = h.with_scale(2.0);
     h.settle(2);
 
-    // 1. Navigator pointer drag-reorder.
+    // 1. Navigator pointer drag-reorder: dragging the first row down onto the second swaps them, and so does dragging it back up.
     let ds0 = h.app.inspect_meta().find_by_widget_id("nav.sheet.data-xy").ok_or("missing data-xy")?.clipped_rect.center();
     let ds1 = h.app.inspect_meta().find_by_widget_id("nav.sheet.data-col").ok_or("missing data-col")?.clipped_rect.center();
+    h.drag_between(ds0, ds1);
+    assert_eq!(h.app.runtime().window(win)?.app().document().data_sheets[0].id.as_str(), "data-col");
+    h.drag_between(ds1, ds0);
+    assert_eq!(h.app.runtime().window(win)?.app().document().data_sheets[0].id.as_str(), "data-xy");
     h.drag_between(ds0, ds1);
     assert_eq!(h.app.runtime().window(win)?.app().document().data_sheets[0].id.as_str(), "data-col");
 
@@ -308,7 +312,9 @@ fn file_hover_and_file_dropped_routing_csv_and_curvebook() -> Result<(), Box<dyn
     let csv_path = dir.child("measurements.csv");
     fs::write(&csv_path, "Dose,Response\n0.1,10.0\n1.0,45.0\n")?;
     let archive_path = dir.child("experiment.curvebook");
+    let second_archive_path = dir.child("experiment-2.curvebook");
     save_project_file(&archive_path, &build_xy_doc("drop-proj-ds", "Archived Project Table", &[(0.0, 42.0)])?)?;
+    save_project_file(&second_archive_path, &build_xy_doc("drop-proj-ds-2", "Second Archived Table", &[(1.0, 84.0)])?)?;
 
     let (mut rt, w1) = open_host_window(false, false, None, 1024.0, 640.0)?;
     rt.dispatch(DesktopHostEvent::FileHovered { window_id: w1, paths: vec![csv_path.clone()] })?;
@@ -330,11 +336,16 @@ fn file_hover_and_file_dropped_routing_csv_and_curvebook() -> Result<(), Box<dyn
     }
     assert!(rt.window_count() == 1 && rt.window(w1)?.app().document().data_sheets.len() == 2 && rt.window(w1)?.has_unsaved_changes());
 
-    let dirty_drop = rt.dispatch(DesktopHostEvent::FileDropped { window_id: w1, path: archive_path.clone() })?;
+    // Dropping the already-open file focuses the existing window without duplicating (`CB-1969`),
+    // while dropping a distinct second project prompts import mode and opens in a new window.
+    let same_drop = rt.dispatch(DesktopHostEvent::FileDropped { window_id: w1, path: archive_path.clone() })?;
+    assert_eq!(same_drop.action, "file.focused_existing_window");
+    assert!(rt.window_count() == 1);
+    let dirty_drop = rt.dispatch(DesktopHostEvent::FileDropped { window_id: w1, path: second_archive_path.clone() })?;
     assert_eq!(dirty_drop.action, "file.dropped_confirm_import_mode:project.open");
     assert!(rt.window_count() == 1);
     let new_win_drop = rt
-        .dispatch_native_file_command_with_params(w1, "project.open", &json!({ "path": archive_path.to_string_lossy(), "new_window": true }))?
+        .dispatch_native_file_command_with_params(w1, "project.open", &json!({ "path": second_archive_path.to_string_lossy(), "new_window": true }))?
         .ok_or("expected new window outcome")?;
     assert!(new_win_drop.opened_window_id.is_some_and(|w2| w2 != w1) && rt.window_count() == 2);
 

@@ -521,7 +521,7 @@ fn control_token_cli_env_override_and_restricted_file_cleanup() -> Result<(), Bo
 
     super::write_control_token_file(&token_path, &auth)?;
     {
-        let _guard = super::ControlTokenFileGuard { path: token_path.clone() };
+        let _guard = super::ControlTokenFileGuard { path: token_path.clone(), expected_token: auth.as_str().to_owned() };
         assert_eq!(std::fs::read_to_string(&token_path)?, auth.as_str());
         #[cfg(unix)]
         {
@@ -814,7 +814,7 @@ fn live_window_control_server_roundtrip_and_token_cleanup() -> Result<(), Box<dy
     let token_path = super::control_token_file_path(&app_paths.config_dir, addr.port());
     let auth = ControlAuth::generate()?;
     super::write_control_token_file(&token_path, &auth)?;
-    let token_guard = super::ControlTokenFileGuard { path: token_path.clone() };
+    let token_guard = super::ControlTokenFileGuard { path: token_path.clone(), expected_token: auth.as_str().to_owned() };
 
     let vp = ViewportMetrics::new(960.0, 640.0, 1.0);
     let mut rt = DesktopHostRuntime::new(DesktopHostConfig { in_window_menus: true, initial_viewport: vp, ..DesktopHostConfig::default() });
@@ -1085,11 +1085,11 @@ fn r10_41_workspace_layout_preferences_persist_reset_and_version_safety() -> Res
         a
     };
 
-    // 1. Fresh default & legacy preferences without `workspace_layout` start with Navigator open and Family collapsed.
+    // 1. Fresh default & legacy preferences without `workspace_layout` start with Navigator and Family open.
     std::fs::write(&app_paths.preferences_file, r#"{"version":1,"locale":"en","theme":"light","shortcuts":{}}"#)?;
     let legacy_app = load_fresh();
     assert_eq!(legacy_app.workspace_layout_preferences(), WorkspaceLayoutPreferences::default());
-    assert!(legacy_app.nav.navigator_open && !legacy_app.family_open && legacy_app.nav.inspector_open);
+    assert!(legacy_app.nav.navigator_open && legacy_app.family_open && legacy_app.nav.inspector_open);
 
     // 2. Pane visibility, collapsed rail flags, and dock widths persist via DesktopHostRuntime close & hydrate on relaunch.
     let vp = ViewportMetrics::new(1440.0, 820.0, 1.0);
@@ -1101,7 +1101,7 @@ fn r10_41_workspace_layout_preferences_persist_reset_and_version_safety() -> Res
         let win = rt.window_mut(win_id)?;
         win.app_mut().apply_workspace_layout_preferences(WorkspaceLayoutPreferences {
             navigator_open: true,
-            family_open: true,
+            family_open: false,
             inspector_open: true,
             leading_collapsed_rail: true,
             trailing_collapsed_rail: false,
@@ -1116,7 +1116,7 @@ fn r10_41_workspace_layout_preferences_persist_reset_and_version_safety() -> Res
 
     let saved_json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&app_paths.preferences_file)?)?;
     assert_eq!(saved_json["version"], json!(CURRENT_PREFERENCES_VERSION));
-    assert_eq!(saved_json["workspace_layout"]["family_open"], json!(true));
+    assert_eq!(saved_json["workspace_layout"]["family_open"], json!(false));
     assert_eq!(saved_json["workspace_layout"]["leading_collapsed_rail"], json!(true));
     assert_eq!(saved_json["workspace_layout"]["leading_width_pt"], json!(312.5));
     assert_eq!(saved_json["workspace_layout"]["trailing_width_pt"], json!(356.0));
@@ -1126,7 +1126,7 @@ fn r10_41_workspace_layout_preferences_persist_reset_and_version_safety() -> Res
         relaunched.workspace_layout_preferences(),
         WorkspaceLayoutPreferences {
             navigator_open: true,
-            family_open: true,
+            family_open: false,
             inspector_open: true,
             leading_collapsed_rail: true,
             trailing_collapsed_rail: false,
@@ -1135,12 +1135,12 @@ fn r10_41_workspace_layout_preferences_persist_reset_and_version_safety() -> Res
         }
     );
 
-    // 3. `ui.workspace.reset` restores defaults (Navigator open, Family collapsed, default widths) and persists cleanly.
+    // 3. `ui.workspace.reset` restores defaults (Navigator open, Family open, default widths) and persists cleanly.
     let mut ctrl_rt = DesktopHostRuntime::new(DesktopHostConfig { initial_viewport: vp, ..DesktopHostConfig::default() });
     let ctrl_win = ctrl_rt.open_window(None, vp)?;
-    super::configure_window_preferences(ctrl_rt.window_mut(ctrl_win)?.app_mut(), &app_paths, &LaunchConfig::default(), false);
-    assert!(ctrl_rt.window(ctrl_win)?.app().family_open);
-
+    let w = ctrl_rt.window_mut(ctrl_win)?;
+    super::configure_window_preferences_for_window(w.preference_baseline_id(), w.app_mut(), &app_paths, &LaunchConfig::default(), false);
+    assert!(!ctrl_rt.window(ctrl_win)?.app().family_open);
     let auth_tok = ControlAuth::generate()?;
     let script = [
         json!({"id": 1, "method": "auth", "params": {"token": auth_tok.as_str()}}).to_string(),
@@ -1162,7 +1162,7 @@ fn r10_41_workspace_layout_preferences_persist_reset_and_version_safety() -> Res
     assert!(after_reset_json.get("workspace_layout").is_none(), "default workspace_layout should be omitted after reset");
     let after_reset = load_fresh();
     assert_eq!(after_reset.workspace_layout_preferences(), WorkspaceLayoutPreferences::default());
-    assert!(after_reset.nav.navigator_open && !after_reset.family_open && after_reset.nav.inspector_open);
+    assert!(after_reset.nav.navigator_open && after_reset.family_open && after_reset.nav.inspector_open);
 
     // 4. Malformed `workspace_layout` warns and falls back to defaults without aborting startup.
     std::fs::write(&app_paths.preferences_file, r#"{"version":1,"workspace_layout":{"leading_width_pt":-50.0}}"#)?;
@@ -1172,12 +1172,12 @@ fn r10_41_workspace_layout_preferences_persist_reset_and_version_safety() -> Res
     // 5. Unknown future preferences version is refused safely without overwriting disk state.
     let future_raw = serde_json::to_string_pretty(&json!({
         "version": CURRENT_PREFERENCES_VERSION + 7,
-        "workspace_layout": { "family_open": true }
+        "workspace_layout": { "family_open": false }
     }))?;
     std::fs::write(&app_paths.preferences_file, &future_raw)?;
     let mut future_app = UiApp::new();
     assert!(super::load_shortcut_preferences(&mut future_app, &app_paths).is_err());
-    future_app.family_open = true;
+    future_app.family_open = false;
     assert!(super::save_shortcut_preferences(&future_app, &app_paths).is_err());
     assert_eq!(std::fs::read_to_string(&app_paths.preferences_file)?, future_raw);
     Ok(())
@@ -1194,9 +1194,9 @@ fn control_plane_export_default_change_persists_to_preferences() -> Result<(), B
     let vp = ViewportMetrics::new(1280.0, 800.0, 1.0);
     let mut rt = DesktopHostRuntime::new(DesktopHostConfig { initial_viewport: vp, ..DesktopHostConfig::default() });
     let win = rt.open_window(None, vp)?;
-    super::configure_window_preferences(rt.window_mut(win)?.app_mut(), &app_paths, &LaunchConfig::default(), false);
+    let w = rt.window_mut(win)?;
+    super::configure_window_preferences_for_window(w.preference_baseline_id(), w.app_mut(), &app_paths, &LaunchConfig::default(), false);
     assert!(rt.window(win)?.app().saved_export_figure_default().is_none());
-
     let emf_default = ExportFigureState { format: ExportFigureFormat::Emf, ..ExportFigureState::default() };
     super::serve_control_with_pref_persistence(rt.window_mut(win)?, &app_paths, false, |app_ref, hook| {
         // A successful control-plane export commit updates only the in-memory sticky default.
@@ -1458,5 +1458,42 @@ fn install_window_session_preserves_preference_baseline_for_three_way_merge_on_f
         vec![String::from("/lab/run_b/beta.curvebook"), String::from("/lab/run_a/alpha.curvebook"), String::from("/lab/shared/baseline.curvebook")],
         "first save after install_window_session must 3-way merge recent files"
     );
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[test]
+fn cb_1317_software_gl_reexec_runs_before_single_instance_and_control_guards() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TestDir::new("cb1317-reexec-order")?;
+    let app_paths = super::resolve_app_paths(None, Some(dir.path()))?;
+    std::fs::create_dir_all(&app_paths.data_dir)?;
+    let state_path = app_paths.data_dir.join("gpu-startup-state.json");
+    let crashed_gl = serde_json::json!({
+        "format_version": 1, "app_version": env!("CARGO_PKG_VERSION"),
+        "in_progress": true, "active_rung": "gl", "last_good_rung": null, "consecutive_failures": 1,
+    });
+    std::fs::write(&state_path, serde_json::to_vec(&crashed_gl)?)?;
+
+    let token_dir = dir.path().join("tokens");
+    let cfg = LaunchConfig { portable_dir: Some(dir.path().to_path_buf()), control_port: Some(0), window: true, ..LaunchConfig::default() };
+    let mut hook_ran = false;
+    let res = super::launch_application_with_env_and_reexec(
+        &cfg,
+        &|k| (k == "CURVEBOOK_CONTROL_TOKEN_DIR").then(|| token_dir.as_os_str().to_os_string()),
+        |data_dir, env_get| {
+            hook_ran = true;
+            assert!(curvebook::gui_window::should_reexec_software_gl_at_path(
+                data_dir.map(|d| d.join("gpu-startup-state.json")),
+                std::env::consts::OS,
+                env!("CARGO_PKG_VERSION"),
+                false,
+                env_get,
+            ));
+            assert!(!app_paths.data_dir.join("instance.json").exists(), "CB-1317: instance.json must not exist before SoftwareGl re-exec");
+            assert!(!token_dir.exists(), "CB-1317: control token dir must not exist before SoftwareGl re-exec");
+            Err(curvebook::gui_window::NativeDesktopLaunchError { message: String::from("simulated-reexec"), dialog_shown: false })
+        },
+    );
+    assert!(hook_ran && res.is_err_and(|e| e.message.contains("simulated-reexec")));
     Ok(())
 }

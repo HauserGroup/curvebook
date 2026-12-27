@@ -1,7 +1,7 @@
 //! Project lifecycle, file I/O, template, inspection, recalculation, and checkpoint commands.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{ProjectDocument, SheetId};
@@ -23,16 +23,16 @@ pub(crate) use checkpoint::{
 pub use export::{ExportPrismParams, ExportPzfxParams};
 pub(crate) use export::{exec_project_export_prism, exec_project_export_pzfx};
 pub use io::{
-    InspectProjectParams, InstantiateTemplateParams, MergeProjectParams, NewProjectParams, OpenProjectParams, RecalculateParams, SaveProjectParams,
-    SaveTemplateParams,
+    InspectProjectParams, InstantiateTemplateParams, MergeProjectParams, NewProjectParams, OpenExampleParams, OpenProjectParams, RecalculateParams,
+    SaveProjectParams, SaveTemplateParams,
 };
 pub(super) use io::{
-    collect_all_sheet_ids, extract_source_label, merge_imported_document, merge_imported_document_with_remap, next_collision_free_sheet_id,
-    resolve_optional_merged_at, stamp_document_origin,
+    collect_all_sheet_ids, collect_slice_referenced_sheet_ids, extract_source_label, merge_imported_document, merge_imported_document_with_remap,
+    next_collision_free_sheet_id, plan_external_donor_isolation_remap, resolve_optional_merged_at, stamp_document_origin,
 };
 pub(crate) use io::{
     exec_file_new, exec_project_inspect, exec_project_instantiate_template, exec_project_merge, exec_project_new, exec_project_open,
-    exec_project_recalculate, exec_project_save, exec_project_save_template,
+    exec_project_open_example, exec_project_recalculate, exec_project_save, exec_project_save_template,
 };
 
 /// Summary returned by project link/recalculation helpers.
@@ -85,13 +85,15 @@ pub(super) fn recalculate_with_links_under_policy_and_warnings(
     include_external_links: bool,
     policy: &ExternalPathPolicy,
     authorized_paths: &BTreeSet<PathBuf>,
+    project_dir: Option<&Path>,
     cancelled: Option<&AtomicBool>,
-) -> Result<(RecalcSummary, Vec<String>), EngineError> {
-    let external_links = include_external_links.then_some(dag::ExternalLinkRefreshContext { policy, authorized_paths });
-    let (report, refreshed_links) = dag::recalculate_project_with_links_report(doc, external_links, cancelled, true)?;
+    recalc_fingerprints: &mut dag::RecalcFingerprintCache,
+) -> Result<(RecalcSummary, Vec<String>, Vec<dag::LinkRefreshDelta>), EngineError> {
+    let external_links = include_external_links.then_some(dag::ExternalLinkRefreshContext { policy, authorized_paths, project_dir });
+    let (report, refreshed_links) = dag::recalculate_project_with_links_report_cached(doc, external_links, cancelled, true, recalc_fingerprints)?;
     let link_warnings = report.warning_messages();
     let failed_result_sheets = dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
-    Ok((RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets }, link_warnings))
+    Ok((RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets }, link_warnings, report.link_deltas))
 }
 
 /// Incrementally recalculate the dirty transitive closure of `dirty_seeds` (plus any pending
@@ -104,8 +106,10 @@ pub(super) fn recalculate_dirty_with_links_and_warnings(
     dirty_seeds: &[SheetId],
     external_links: Option<dag::ExternalLinkRefreshContext<'_>>,
     cancelled: Option<&AtomicBool>,
+    recalc_fingerprints: &mut dag::RecalcFingerprintCache,
 ) -> Result<(RecalcSummary, Vec<String>), EngineError> {
-    let (report, refreshed_links) = dag::recalculate_dirty_with_links_report(doc, dirty_seeds, external_links, cancelled, true)?;
+    let (report, refreshed_links) =
+        dag::recalculate_dirty_with_links_report_cached(doc, dirty_seeds, external_links, cancelled, true, recalc_fingerprints)?;
     let link_warnings = report.warning_messages();
     let failed_result_sheets = dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
     Ok((RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets }, link_warnings))

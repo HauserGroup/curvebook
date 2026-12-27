@@ -5,12 +5,13 @@
 //! server. Nothing in or below this crate depends on a UI toolkit.
 //! Governing spec: `docs/architecture.md`, `docs/implementation/data-tables-and-transforms.md` (§6), and `docs/development.md`.
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 #![deny(clippy::indexing_slicing)]
 
 pub mod cmd;
 pub use cmd::graph_presets::{
     GRAPH_PRESETS, GraphPreset, GraphPresetErrorBars, GraphPresetGdo, GraphPresetOptions, HistogramPresetDefaults, apply_graph_preset,
-    default_preset_for_kind, find_graph_preset, validate_graph_preset_options,
+    default_preset_for_kind, default_preset_for_source, find_graph_preset, validate_graph_preset_options,
 };
 pub use cmd::{Caller, EngineCommand};
 pub mod dag;
@@ -18,16 +19,17 @@ mod error;
 pub use error::EngineError;
 pub mod examples;
 pub use examples::{EXAMPLE_PROJECTS, ExampleOpenMode, ExampleProjectId, ExampleProjectSpec, build_example_session, build_example_session_with_mode};
+mod group_refs;
 pub mod guard;
-pub mod methods_report;
+pub use curvebook_methods_report as methods_report;
 pub mod monte_carlo;
 pub mod path_policy;
-pub use path_policy::{ExternalPathPolicy, PATH_PARAM_KEYS, WriteGuardContext, WriteTargetKind, capture_project_fingerprint};
+pub use path_policy::{ExternalPathPolicy, PATH_PARAM_KEYS, SplitRootGuards, WriteGuardContext, WriteTargetKind, capture_project_fingerprint};
 mod recovery;
 pub mod services;
 pub use services::{BatchCommandStep, BatchStepFailure, UserEquationEntry, UserEquationLibrary, normalize_loaded_document};
 mod undo;
-pub use undo::{CommandOutcome, MAX_UNDO_CELL_BUDGET, MAX_UNDO_CHECKPOINT_BYTES_BUDGET, MAX_UNDO_ENTRIES};
+pub use undo::{CommandOutcome, MAX_UNDO_CELL_BUDGET, MAX_UNDO_CHECKPOINT_BYTES_BUDGET, MAX_UNDO_ENTRIES, UndoMetadata};
 
 use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -155,8 +157,11 @@ pub struct Session {
     baseline_verified: bool,
     cached_cell_text_bytes: Option<usize>,
     record_undo: bool,
+    pending_group_metadata: Option<UndoMetadata>,
     wal_undo_depth: CloneableAtomicUsize,
     wal_redo_depth: CloneableAtomicUsize,
+    recalc_fingerprints: dag::RecalcFingerprintCache,
+    detached_history: bool,
 }
 
 impl PartialEq for Session {
@@ -309,9 +314,16 @@ fn invoke_typed_command(
     cancelled: &AtomicBool,
 ) -> Result<CommandOutcome, EngineError> {
     let command_id = command.command_id();
+    let file_path = session.file_path.clone();
     guard::run_guarded(command_id, || {
-        let mut ctx = cmd::Ctx { session, caller, cancelled };
-        command.execute(&mut ctx)
+        curvebook_chart::scales::with_file_hook_path(file_path.as_deref(), || {
+            let mut ctx = cmd::Ctx { session, caller, cancelled };
+            let outcome = command.execute(&mut ctx)?;
+            if outcome.mutated {
+                group_refs::settle_after_command(&mut ctx.session.doc);
+            }
+            Ok(outcome)
+        })
     })
 }
 
@@ -346,6 +358,7 @@ impl Session {
     #[must_use]
     pub fn from_document(mut document: ProjectDocument) -> Self {
         let _ = curvebook_format::sanitize_circular_hooks(&mut document);
+        group_refs::settle_loaded_document(&mut document);
         let empty_baseline = document.data_sheets.is_empty()
             && document.info_sheets.is_empty()
             && document.result_sheets.is_empty()
@@ -369,12 +382,23 @@ impl Session {
             baseline_verified: empty_baseline,
             cached_cell_text_bytes: empty_baseline.then_some(0),
             record_undo: true,
+            pending_group_metadata: None,
             wal_undo_depth: CloneableAtomicUsize::new(0),
             wal_redo_depth: CloneableAtomicUsize::new(0),
+            recalc_fingerprints: dag::RecalcFingerprintCache::new(),
+            detached_history: false,
         }
     }
 
-    /// Create an empty session that skips undo snapshot cloning during one-shot or bulk construction.
+    /// Unique runtime identifier for this [`Session`] instance.
+    #[must_use]
+    pub const fn session_id(&self) -> u64 {
+        self.session_id
+    }
+
+    /// Create an empty session that does not retain undo snapshots during one-shot or bulk construction.
+    ///
+    /// Failed mutating commands still roll back `self.doc` atomically; only undo-stack retention is skipped.
     #[must_use]
     pub fn new_without_undo() -> Self {
         let mut session = Self::new();
@@ -431,8 +455,8 @@ impl Session {
             EngineError::with_code(ErrorCode::IoError, format!("failed canonicalizing authorized external link path `{raw}`: {err}"))
                 .with_remediation("Verify the external file exists and is accessible before authorizing it.")
         })?;
-        if let ExternalPathPolicy::Workdir(ref guard) = self.path_policy {
-            let canon_str = canon.to_string_lossy();
+        let canon_str = canon.to_string_lossy();
+        if let Some(guard) = self.path_policy.guard_for_read(&canon_str)? {
             let _ = guard.resolve(&canon_str)?;
         }
         self.authorized_external_link_paths.insert(canon.clone());
@@ -457,9 +481,8 @@ impl Session {
     /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] on policy/escape violation or
     /// [`ErrorCode::BadInput`] if `raw_path` is blank or contains NUL bytes.
     pub fn validate_host_write_path(&self, raw_path: &str) -> Result<String, EngineError> {
-        let mut resolved = raw_path.to_owned();
-        self.path_policy.enforce_path_string("path", &mut resolved)?;
-        Ok(resolved)
+        let resolved = self.path_policy.resolve_write_path(raw_path, "path")?;
+        Ok(resolved.to_string_lossy().into_owned())
     }
 
     /// Atomically write `bytes` to `raw_path`, enforcing this session's [`ExternalPathPolicy`]
@@ -560,6 +583,15 @@ impl Session {
                     Some(raw)
                 }
             }
+            (ExternalPathPolicy::SplitRoots(roots), Some(raw)) => {
+                if let Some(raw_str) = raw.to_str()
+                    && let Ok(resolved) = roots.resolve_write(raw_str).or_else(|_| roots.resolve_read(raw_str))
+                {
+                    Some(resolved)
+                } else {
+                    Some(raw)
+                }
+            }
             (_, other) => other,
         };
         let path_changed = self.file_path != normalized;
@@ -585,10 +617,28 @@ impl Session {
         self.clean_epoch = self.clean_epoch.wrapping_add(1);
     }
 
+    /// Mark the project as holding unsaved work, for content restored from a recovery snapshot that
+    /// was never saved to a project file.
+    pub const fn mark_unsaved(&mut self) {
+        self.dirty = true;
+    }
+
     /// Whether the project has unsaved edits since creation or the last clean save/load.
     #[must_use]
     pub const fn is_dirty(&self) -> bool {
         self.dirty
+    }
+
+    /// Monotonic counter incremented on every clean save/load boundary (`CB-1369`).
+    #[must_use]
+    pub const fn clean_epoch(&self) -> u64 {
+        self.clean_epoch
+    }
+
+    /// Whether this session was created via [`Self::clone_without_history`] for background work.
+    #[must_use]
+    pub const fn is_detached_history(&self) -> bool {
+        self.detached_history
     }
 
     /// Current number of snapshots retained on the undo stack.
@@ -601,6 +651,30 @@ impl Session {
     #[must_use]
     pub fn redo_depth(&self) -> usize {
         self.redo_stack.len()
+    }
+
+    /// Typed metadata for the next undoable action, if the undo stack is non-empty (`DP4.4`, `R36.12`).
+    #[must_use]
+    pub fn undo_metadata(&self) -> Option<&UndoMetadata> {
+        self.undo_stack.back().map(UndoEntry::metadata)
+    }
+
+    /// Typed metadata for the next redoable action, if the redo stack is non-empty (`DP4.4`, `R36.12`).
+    #[must_use]
+    pub fn redo_metadata(&self) -> Option<&UndoMetadata> {
+        self.redo_stack.last().map(UndoEntry::metadata)
+    }
+
+    /// Human-readable action label for the next undoable action, if any (`DP4.4`, `R36.12`).
+    #[must_use]
+    pub fn undo_action_label(&self) -> Option<&str> {
+        self.undo_metadata().map(|meta| meta.action_label.as_str()).filter(|label| !label.is_empty())
+    }
+
+    /// Human-readable action label for the next redoable action, if any (`DP4.4`, `R36.12`).
+    #[must_use]
+    pub fn redo_action_label(&self) -> Option<&str> {
+        self.redo_metadata().map(|meta| meta.action_label.as_str()).filter(|label| !label.is_empty())
     }
 
     /// Total allocated data-table cell slots across all retained undo snapshots.
@@ -627,8 +701,15 @@ impl Session {
         }
     }
 
-    fn push_undo_snapshot(&mut self, doc: ProjectDocument, file_path: Option<PathBuf>, file_fingerprint: Option<FileFingerprint>, cp_verified: bool) {
-        self.push_undo_entry(UndoEntry::from_snapshot(doc, file_path, file_fingerprint, cp_verified));
+    fn push_undo_snapshot(
+        &mut self,
+        doc: ProjectDocument,
+        file_path: Option<PathBuf>,
+        file_fingerprint: Option<FileFingerprint>,
+        cp_verified: bool,
+        metadata: UndoMetadata,
+    ) {
+        self.push_undo_entry(UndoEntry::from_snapshot(doc, file_path, file_fingerprint, cp_verified, metadata));
     }
 
     /// Collapse a sequence of mutating operations executed after `baseline` into a single atomic
@@ -643,6 +724,7 @@ impl Session {
         let saved_or_opened_clean = self.clean_epoch > baseline.clean_epoch;
 
         if history_changed {
+            self.pending_group_metadata = baseline.pending_group_metadata;
             return true;
         }
 
@@ -658,9 +740,12 @@ impl Session {
             let pre_doc = std::mem::take(&mut baseline.doc);
             let pre_path = baseline.file_path.take();
             let pre_fp = baseline.file_fingerprint.take();
+            let group_meta = self.pending_group_metadata.take().unwrap_or_else(|| UndoMetadata::fallback_group(self.doc.active_sheet_id.as_ref()));
             self.undo_stack = baseline.undo_stack;
             if self.record_undo {
-                self.push_undo_snapshot(pre_doc, pre_path, pre_fp, baseline.baseline_verified);
+                self.push_undo_snapshot(pre_doc, pre_path, pre_fp, baseline.baseline_verified, group_meta);
+            } else {
+                UndoMetadata::merge_group(&mut self.pending_group_metadata, group_meta);
             }
             self.redo_stack.clear();
             if !saved_or_opened_clean {
@@ -668,6 +753,7 @@ impl Session {
             }
             true
         } else {
+            self.pending_group_metadata = baseline.pending_group_metadata;
             self.undo_stack = baseline.undo_stack;
             self.redo_stack = baseline.redo_stack;
             self.baseline_verified = baseline.baseline_verified;
@@ -797,11 +883,7 @@ impl Session {
                 .with_details(json!({ "command_id": command_id })));
         }
 
-        let spec = cmd::registry().get(command_id).ok_or_else(|| {
-            EngineError::with_code(ErrorCode::NotFound, format!("unknown engine command `{command_id}`"))
-                .with_remediation("Inspect the command registry to discover valid command IDs.")
-                .with_details(json!({ "command_id": command_id }))
-        })?;
+        let spec = cmd::registry().get(command_id).ok_or_else(|| cmd::unknown_command_error(command_id))?;
         if !(spec.enabled)(self) {
             return Err(EngineError::with_code(ErrorCode::Conflict, format!("command `{}` is currently disabled", spec.id))
                 .with_details(json!({ "command_id": spec.id })));
@@ -837,6 +919,7 @@ impl Session {
                 self.file_path = before_path;
                 self.dirty = before_dirty;
                 self.authorized_external_link_paths = before_authorized;
+                self.recalc_fingerprints.clear();
                 Err(err)
             }
         }
@@ -1043,11 +1126,20 @@ impl Session {
             }
             session.cached_cell_text_bytes = before_cached_text_bytes;
             session.dirty = before_dirty;
+            session.recalc_fingerprints.clear();
         };
 
+        let mut validated_dependents_text_bytes: Option<usize> = None;
         let outcome = if fast.has_dependents {
             match guard::run_guarded(spec.id, || {
-                dag::recalculate_dirty_with_links_report(&mut self.doc, std::slice::from_ref(&fast.sheet_id), None, Some(cancelled), true)
+                dag::recalculate_dirty_with_links_report_cached(
+                    &mut self.doc,
+                    std::slice::from_ref(&fast.sheet_id),
+                    None,
+                    Some(cancelled),
+                    true,
+                    &mut self.recalc_fingerprints,
+                )
             }) {
                 Ok((report, refreshed_links)) => {
                     if cancelled.load(Ordering::Relaxed) {
@@ -1078,6 +1170,35 @@ impl Session {
                                 rs_val_err = Some(err.into());
                                 break;
                             }
+                        }
+                    }
+                    if rs_val_err.is_none() {
+                        if let Err(err) = self.doc.total_allocated_cells() {
+                            rs_val_err = Some(err.into());
+                        } else {
+                            let mut total_result_tab_cells = 0usize;
+                            for rs in &self.doc.result_sheets {
+                                for tab in &rs.tabs {
+                                    let tab_cells: usize =
+                                        tab.rows.iter().try_fold(0usize, |acc, row| acc.checked_add(row.len())).unwrap_or(usize::MAX);
+                                    match curvebook_doc::validate_project_cells(total_result_tab_cells, tab_cells) {
+                                        Ok(next) => total_result_tab_cells = next,
+                                        Err(err) => {
+                                            rs_val_err = Some(err.into());
+                                            break;
+                                        }
+                                    }
+                                }
+                                if rs_val_err.is_some() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if rs_val_err.is_none() {
+                        match self.doc.total_cell_text_bytes() {
+                            Ok(bytes) => validated_dependents_text_bytes = Some(bytes),
+                            Err(err) => rs_val_err = Some(err.into()),
                         }
                     }
                     if let Some(err) = rs_val_err {
@@ -1112,7 +1233,13 @@ impl Session {
         } else {
             cmd::table::fast_set_cell_outcome(&fast.sheet_id, fast.coord)
         };
-        self.cached_cell_text_bytes = if fast.has_dependents { None } else { next_cached_text_bytes };
+        self.cached_cell_text_bytes = if fast.has_dependents {
+            validated_dependents_text_bytes
+        } else if prev_exclusion_notes.is_some() || prev_plate_well_origins.is_some() {
+            None
+        } else {
+            next_cached_text_bytes
+        };
         self.dirty = true;
         if let Err(hook_err) = after_commit(self, &outcome) {
             restore_fast(
@@ -1137,7 +1264,23 @@ impl Session {
                 plate_well_origins: prev_plate_well_origins,
                 result_sheets: prev_result_sheets,
             };
-            self.push_undo_entry(UndoEntry::from_cell_delta(delta, self.file_path.clone(), self.file_fingerprint.clone(), checkpoint_bytes, true));
+            let metadata = UndoMetadata::from_cell_delta(spec, &delta);
+            self.push_undo_entry(UndoEntry::from_cell_delta(
+                delta,
+                self.file_path.clone(),
+                self.file_fingerprint.clone(),
+                checkpoint_bytes,
+                true,
+                metadata,
+            ));
+        } else {
+            let metadata = UndoMetadata {
+                command_id: spec.id.to_owned(),
+                action_label: spec.label.to_owned(),
+                target_sheets: vec![fast.sheet_id],
+                target_objects: vec![format!("cell:{},{},{}", fast.coord.row, fast.coord.col, fast.coord.subcol)],
+            };
+            UndoMetadata::merge_group(&mut self.pending_group_metadata, metadata);
         }
         self.redo_stack.clear();
         self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
@@ -1169,15 +1312,19 @@ impl Session {
                 || matches!(&command, EngineCommand::TableImportPzfx(p) if !p.merge.unwrap_or(false))
                 || matches!(&command, EngineCommand::TableImportXlsx(p) if !p.merge.unwrap_or(false))
                 || (matches!(&command, EngineCommand::ProjectOpen(_)) && !opens_project_path);
+        let keeps_fresh_xlsx_link_auth = matches!(&command, EngineCommand::TableImportXlsx(p) if p.link.unwrap_or(false));
+        let clears_fingerprints_on_mutate = clears_file_path_on_mutate
+            || opens_project_path
+            || matches!(&command, EngineCommand::ProjectMerge(_) | EngineCommand::ProjectRestoreCheckpoint(_));
         let may_modify_checkpoints = !self.baseline_verified || spec.effects.contains(cmd::Effects::MODIFIES_CHECKPOINTS);
         let omit_checkpoints = !spec.effects.contains(cmd::Effects::MODIFIES_CHECKPOINTS);
         let omit_image_assets = !spec.effects.contains(cmd::Effects::MODIFIES_IMAGE_ASSETS);
         let before_cp_verified = self.baseline_verified;
         let before_cp_len = self.doc.checkpoints.len();
         let before_assets_len = self.doc.image_assets.len();
-        let taken_checkpoints = (self.record_undo && omit_checkpoints).then(|| std::mem::take(&mut self.doc.checkpoints));
-        let taken_image_assets = (self.record_undo && omit_image_assets).then(|| std::mem::take(&mut self.doc.image_assets));
-        let before = self.record_undo.then(|| self.doc.clone());
+        let taken_checkpoints = omit_checkpoints.then(|| std::mem::take(&mut self.doc.checkpoints));
+        let taken_image_assets = omit_image_assets.then(|| std::mem::take(&mut self.doc.image_assets));
+        let before = self.doc.clone();
         if let Some(cps) = taken_checkpoints {
             self.doc.checkpoints = cps;
         }
@@ -1189,23 +1336,21 @@ impl Session {
         let before_dirty = self.dirty;
         let before_authorized = self.authorized_external_link_paths.clone();
         let before_cached_text_bytes = self.cached_cell_text_bytes;
-        let restore_before =
-            |session: &mut Self, before_doc: Option<ProjectDocument>, path: Option<PathBuf>, fingerprint: Option<FileFingerprint>| {
-                if let Some(mut before_doc) = before_doc {
-                    if omit_checkpoints {
-                        before_doc.checkpoints = std::mem::take(&mut session.doc.checkpoints);
-                    }
-                    if omit_image_assets {
-                        before_doc.image_assets = std::mem::take(&mut session.doc.image_assets);
-                    }
-                    session.doc = before_doc;
-                }
-                session.file_path = path;
-                session.file_fingerprint = fingerprint;
-                session.dirty = before_dirty;
-                session.authorized_external_link_paths = before_authorized;
-                session.cached_cell_text_bytes = before_cached_text_bytes;
-            };
+        let restore_before = |session: &mut Self, mut before_doc: ProjectDocument, path: Option<PathBuf>, fingerprint: Option<FileFingerprint>| {
+            if omit_checkpoints {
+                before_doc.checkpoints = std::mem::take(&mut session.doc.checkpoints);
+            }
+            if omit_image_assets {
+                before_doc.image_assets = std::mem::take(&mut session.doc.image_assets);
+            }
+            session.doc = before_doc;
+            session.file_path = path;
+            session.file_fingerprint = fingerprint;
+            session.dirty = before_dirty;
+            session.authorized_external_link_paths = before_authorized;
+            session.cached_cell_text_bytes = before_cached_text_bytes;
+            session.recalc_fingerprints.clear();
+        };
         let outcome = invoke_typed_command(self, command, caller, cancelled);
 
         match outcome {
@@ -1235,7 +1380,10 @@ impl Session {
                         self.file_path = None;
                         self.file_fingerprint = None;
                     }
-                    if clears_file_path_on_mutate || opens_project_path {
+                    if clears_fingerprints_on_mutate {
+                        self.recalc_fingerprints.clear();
+                    }
+                    if (clears_file_path_on_mutate && !keeps_fresh_xlsx_link_auth) || opens_project_path {
                         self.authorized_external_link_paths.clear();
                     }
                     self.dirty = !opens_project_path;
@@ -1246,7 +1394,8 @@ impl Session {
                     self.baseline_verified = true;
                     self.cached_cell_text_bytes = None;
                     let before_snapshot_verified = before_cp_verified && !may_modify_checkpoints && !cp_len_changed;
-                    if let Some(before) = before {
+                    let metadata = UndoMetadata::from_command_outcome(spec, &res.payload, self.doc.active_sheet_id.as_ref());
+                    if self.record_undo {
                         self.push_undo_entry(UndoEntry::from_snapshot_with_omitted(
                             before,
                             before_path,
@@ -1254,7 +1403,10 @@ impl Session {
                             before_snapshot_verified,
                             omit_checkpoints,
                             omit_image_assets,
+                            metadata,
                         ));
+                    } else {
+                        UndoMetadata::merge_group(&mut self.pending_group_metadata, metadata);
                     }
                     self.redo_stack.clear();
                     self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
@@ -1284,6 +1436,7 @@ impl Session {
         self.redo_stack.push(redo_entry);
         self.baseline_verified = restored_verified;
         self.cached_cell_text_bytes = None;
+        self.recalc_fingerprints.clear();
         self.dirty = true;
         self.history_epoch = self.history_epoch.wrapping_add(1);
         Ok(true)
@@ -1299,6 +1452,7 @@ impl Session {
         self.push_undo_entry(undo_entry);
         self.baseline_verified = restored_verified;
         self.cached_cell_text_bytes = None;
+        self.recalc_fingerprints.clear();
         self.dirty = true;
         self.history_epoch = self.history_epoch.wrapping_add(1);
         Ok(true)
@@ -1313,7 +1467,7 @@ impl Session {
     /// leaving the document untouched (`CB-1117`).
     pub fn recalculate_all_with_report_cancellable(&mut self, cancelled: Option<&AtomicBool>) -> Result<dag::RecalcReport, EngineError> {
         let report = guard::run_guarded("project.recalculate", || {
-            let (report, _) = dag::recalculate_project_sanitized_with_report_cancellable(&mut self.doc, cancelled)?;
+            let (report, _) = dag::recalculate_project_sanitized_with_report_cached(&mut self.doc, cancelled, &mut self.recalc_fingerprints)?;
             Ok(report)
         })?;
         self.cached_cell_text_bytes = None;
@@ -1334,196 +1488,17 @@ impl Session {
 
     /// Compile a graph or layout sheet into a resolution-independent [`ChartScene`].
     pub fn render_sheet_scene(&self, sheet_id: &SheetId) -> Result<ChartScene, EngineError> {
-        guard::run_guarded("session.render_sheet_scene", || cmd::helpers::compile_sheet_scene(&self.doc, sheet_id))
+        guard::run_guarded("session.render_sheet_scene", || self.with_file_hooks(|| cmd::helpers::compile_sheet_scene(&self.doc, sheet_id)))
+    }
+
+    /// Run `f` with this session's project file bound to the `{{file:...}}` template hooks.
+    ///
+    /// Commands and [`Self::render_sheet_scene`] do this themselves; hosts that compile or export
+    /// [`Self::document`] directly wrap that work in this scope.
+    pub fn with_file_hooks<R>(&self, f: impl FnOnce() -> R) -> R {
+        curvebook_chart::scales::with_file_hook_path(self.file_path.as_deref(), f)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::atomic::AtomicBool;
-
-    use curvebook_doc::{ErrorCode, SheetId};
-    use serde_json::json;
-
-    use super::{Caller, EngineError, Session, cmd};
-
-    #[test]
-    fn engine_error_formats_message() {
-        let err = EngineError::new("table not found");
-        assert_eq!(err.to_string(), "table not found");
-    }
-
-    #[test]
-    fn session_execute_undo_redo_and_render_smoke() {
-        assert!(cmd::registry().get("sheet.createData").is_some());
-
-        let mut session = Session::new();
-        assert!(!session.is_dirty());
-
-        let outcome =
-            session.execute("sheet.createData", json!({ "sheet_id": "data-1", "title": "Dose", "graph_sheet_id": "graph-1" })).expect("create data");
-        assert!(outcome.mutated);
-        assert!(session.is_dirty());
-        assert!(session.document().data_sheet(&SheetId::new("data-1")).is_some());
-
-        session.execute("table.setCell", json!({ "sheet_id": "data-1", "row": 0, "col": 0, "value": 42.5 })).expect("set cell");
-        let scene = session.render_sheet_scene(&SheetId::new("graph-1")).expect("render scene");
-        assert!(scene.width_pt > 0.0);
-
-        assert!(session.undo().expect("undo cell"));
-        assert!(session.redo().expect("redo cell"));
-        session.recalculate_all().expect("recalculate");
-    }
-
-    #[test]
-    fn host_write_helpers_enforce_reject_external_and_workdir_containment() {
-        use std::path::Path;
-
-        use crate::ExternalPathPolicy;
-
-        let reject = Session::new().with_path_policy(ExternalPathPolicy::RejectExternal);
-        let err = reject.validate_host_write_path("/tmp/nope.png").expect_err("RejectExternal must reject validation");
-        assert_eq!(err.code, ErrorCode::PathEscape);
-        let write_err = reject.write_host_file_atomic("/tmp/nope.png", b"data").expect_err("RejectExternal must reject write");
-        assert_eq!(write_err.code, ErrorCode::PathEscape);
-
-        let wd = std::env::temp_dir().join(format!("cb-engine-host-write-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&wd);
-        std::fs::create_dir_all(&wd).expect("create temp workdir");
-        let guard = curvebook_platform::WorkdirGuard::new(&wd).expect("guard");
-        let confined = Session::new().with_path_policy(ExternalPathPolicy::from_guard(guard));
-
-        let esc = confined.validate_host_write_path("../outside.pdf").expect_err("traversal must fail");
-        assert_eq!(esc.code, ErrorCode::PathEscape);
-
-        let valid = confined.validate_host_write_path("nested/out.png").expect("valid inside workdir");
-        assert!(Path::new(&valid).starts_with(wd.canonicalize().expect("canon wd")));
-        confined.write_host_file_atomic("nested/out.png", b"png-bytes").expect("atomic write inside workdir");
-        assert_eq!(std::fs::read(wd.join("nested/out.png")).expect("read written file"), b"png-bytes");
-
-        let _ = std::fs::remove_dir_all(&wd);
-    }
-
-    #[test]
-    fn fast_set_cell_delta_preserves_mv_role_exclusion_notes_and_rollback() {
-        use curvebook_doc::{
-            Cell, CellCoord, CellExclusionNote, CellValue, DataSheet, MultipleVariablesTable, PlateCellOrigin, ProjectDocument, TableArchetype,
-            VariableRole,
-        };
-
-        let mut mv = MultipleVariablesTable::new(1, 3).expect("mv table");
-        if let Some(var) = mv.variables.get_mut(0) {
-            var.role = VariableRole::Continuous;
-            var.role_inferred = true;
-            if let Some(slot) = var.cells.get_mut(0) {
-                *slot = Cell::excluded_number(10.0);
-            }
-            if let Some(slot) = var.cells.get_mut(1) {
-                *slot = Cell::number(20.0);
-            }
-            if let Some(slot) = var.cells.get_mut(2) {
-                *slot = Cell::number(30.0);
-            }
-        }
-        let mut ds = DataSheet::new(SheetId::from("mv-1"), "MV", TableArchetype::MultipleVariables(mv)).expect("mv sheet");
-        ds.exclusion_notes.push(CellExclusionNote {
-            coord: CellCoord::new(0, 0, 0),
-            reason_tag: String::from("outlier"),
-            note: String::from("pipetting outlier"),
-            timestamp_utc: String::from("unix:1"),
-        });
-        ds.plate_well_origins.push(PlateCellOrigin { coord: CellCoord::new(0, 0, 0), well: String::from("A01") });
-        ds.plate_well_origins.push(PlateCellOrigin { coord: CellCoord::new(2, 0, 0), well: String::from("G12") });
-        let mut doc = ProjectDocument::default();
-        doc.add_data_sheet(ds).expect("add mv");
-        let mut session = Session::from_document(doc);
-
-        // First mutation validates document cleanly and primes `baseline_verified`.
-        session.execute("table.setCell", json!({ "sheet_id": "mv-1", "row": 1, "col": 0, "value": 25.0 })).expect("first edit");
-
-        // Second mutation uses O(1) cell delta fast path: replaces excluded cell with text, updating MV role, exclusion notes, and plate origin.
-        session
-            .execute("table.setCell", json!({ "sheet_id": "mv-1", "row": 0, "col": 0, "value": "Control", "excluded": false }))
-            .expect("fast text edit");
-
-        let ds_after = session.document().data_sheet(&SheetId::from("mv-1")).expect("mv-1");
-        assert!(ds_after.exclusion_notes.is_empty(), "clearing excluded flag must clear exclusion note");
-        assert_eq!(ds_after.plate_well_origin(CellCoord::new(0, 0, 0)), None, "overwriting cell value must clear plate well origin");
-        assert_eq!(ds_after.plate_well_origin(CellCoord::new(2, 0, 0)), Some("G12"), "unrelated plate well origin must remain intact");
-        let mv_after = match &ds_after.archetype {
-            TableArchetype::MultipleVariables(t) => t,
-            other => panic!("unexpected archetype: {other:?}"),
-        };
-        assert_eq!(mv_after.variables.first().map(|v| v.role), Some(VariableRole::Categorical));
-
-        // Failing post-commit hook on fast path must roll back cell, MV role, notes, plate origin, and dirty state.
-        let snapshot_before_fail = session.clone();
-        let cancel = AtomicBool::new(false);
-        let _err = session
-            .execute_with_caller_and_hook(
-                "table.setCell",
-                json!({ "sheet_id": "mv-1", "row": 2, "col": 0, "value": 99.0 }),
-                Caller::Ui,
-                &cancel,
-                |_, _| Err(EngineError::new("forced commit failure")),
-            )
-            .expect_err("forced hook error");
-        assert_eq!(session, snapshot_before_fail);
-        assert_eq!(
-            session.document().data_sheet(&SheetId::from("mv-1")).expect("mv-1").plate_well_origin(CellCoord::new(2, 0, 0)),
-            Some("G12"),
-            "failed commit hook must restore plate_well_origins"
-        );
-
-        // Undo and redo must faithfully restore excluded value, exclusion note, plate well origin, and inferred Continuous role.
-        assert!(session.undo().expect("undo text edit"));
-        let ds_undone = session.document().data_sheet(&SheetId::from("mv-1")).expect("mv-1 undone");
-        assert_eq!(ds_undone.exclusion_notes.len(), 1);
-        assert_eq!(ds_undone.plate_well_origin(CellCoord::new(0, 0, 0)), Some("A01"), "undo must restore cleared plate well origin");
-        assert_eq!(ds_undone.cell(CellCoord::new(0, 0, 0)), Some(&Cell::excluded_number(10.0)));
-        if let TableArchetype::MultipleVariables(t) = &ds_undone.archetype {
-            assert_eq!(t.variables.first().map(|v| v.role), Some(VariableRole::Continuous));
-        }
-
-        assert!(session.redo().expect("redo text edit"));
-        let ds_redone = session.document().data_sheet(&SheetId::from("mv-1")).expect("mv-1 redone");
-        assert!(ds_redone.exclusion_notes.is_empty());
-        assert_eq!(ds_redone.plate_well_origin(CellCoord::new(0, 0, 0)), None, "redo must re-clear plate well origin");
-        assert_eq!(ds_redone.cell(CellCoord::new(0, 0, 0)), Some(&Cell { value: CellValue::Text(String::from("Control")), excluded: false }));
-    }
-
-    #[test]
-    fn fast_set_cell_delta_charges_single_cell_slot_budget_and_cached_decode_validates_consistently() {
-        use crate::EngineCommand;
-        use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, TableArchetype};
-
-        let col = ColumnTable::new(ColumnDesignHint::default(), 10, 200).expect("column table");
-        let ds = DataSheet::new(SheetId::from("col-budget"), "Budget", TableArchetype::Column(col)).expect("col sheet");
-        let mut doc = ProjectDocument::default();
-        doc.add_data_sheet(ds).expect("add col");
-        let mut session = Session::from_document(doc);
-
-        // First edit primes `baseline_verified` with a full Snapshot entry (2000 cell slots).
-        session.execute("table.setCell", json!({ "sheet_id": "col-budget", "row": 0, "col": 0, "value": 1.0 })).expect("first edit");
-        assert_eq!(session.undo_stack.len(), 1);
-        assert!(session.undo_stack[0].cell_slots() >= 2000);
-
-        // Subsequent single-cell edits use `SingleCellDelta` and charge `cell_slots == 1`.
-        for row in 1..6 {
-            session.execute("table.setCell", json!({ "sheet_id": "col-budget", "row": row, "col": 0, "value": row as f64 })).expect("delta edit");
-        }
-        assert_eq!(session.undo_stack.len(), 6);
-        for entry in session.undo_stack.iter().skip(1) {
-            assert_eq!(entry.cell_slots(), 1, "SingleCellDelta must charge 1 cell slot, not full document size");
-        }
-
-        // Cached schema decoding must consistently accept valid payloads and reject invalid payloads across calls.
-        let valid1 = EngineCommand::decode_wire("table.setCell", json!({ "sheet_id": "col-budget", "row": 0, "col": 0, "value": 42.0 }));
-        let valid2 = EngineCommand::decode_wire("table.setCell", json!({ "sheet_id": "col-budget", "row": 1, "col": 0, "value": 43.0 }));
-        assert!(valid1.is_ok() && valid2.is_ok());
-        let invalid1 = EngineCommand::decode_wire("table.setCell", json!({ "sheet_id": "col-budget", "unknown_field": true }));
-        let invalid2 = EngineCommand::decode_wire("table.setCell", json!({ "sheet_id": "col-budget", "unknown_field": true }));
-        assert_eq!(invalid1.expect_err("invalid1").code, ErrorCode::BadInput);
-        assert_eq!(invalid2.expect_err("invalid2").code, ErrorCode::BadInput);
-    }
-}
+mod tests;

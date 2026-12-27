@@ -29,7 +29,7 @@ Go to [CurveBook Releases](https://github.com/HauserGroup/curvebook/releases) fo
 2. Drag **CurveBook** into the **Applications** folder.
 3. Open **CurveBook** from **Applications**.
 
-Or install with [Homebrew](https://brew.sh/), which also puts `curvebook-cli` on your `PATH`:
+Or install with [Homebrew](https://brew.sh/), which also installs the command-line tool:
 
 ```bash
 brew install --cask hausergroup/tap/curvebook
@@ -53,9 +53,9 @@ On brand-new releases, Windows Defender SmartScreen may still prompt while downl
 
 1. Unpack the downloaded `.tar.gz` archive (double-click in your file manager, or run `tar -xzf curvebook-<version>-linux-x86_64.tar.gz`).
 2. Open a terminal in the unpacked folder and run `./install.sh`.
-3. Open **CurveBook** from your application menu (no `sudo` or FUSE required).
+3. Open **CurveBook** from your application menu (no administrator password required).
 
-You can also run `./bin/curvebook` or `./bin/curvebook-cli` directly from the unpacked folder without installing. For custom install paths or command-line setup, see [Where curvebook-cli is installed](automation/cli.md#install-locations).
+You can also run CurveBook directly from the unpacked folder without installing. For custom install paths or command-line setup, see the [CLI reference](automation/cli.md#install-locations).
 
 ### FreeBSD {#install-freebsd}
 
@@ -66,11 +66,11 @@ FreeBSD has a command-line-only version without the desktop app. See [Where curv
 ## 3. Make your first graph {#first-project}
 
 1. When CurveBook opens, click **Sample Data** on the welcome screen to load an example. Or click **New Data Table** to type or paste your own data.
-2. Click **Analyze** on the toolbar and choose a test or curve fit to create a results sheet. If your project does not already have a graph for that table (for example after running ordinary descriptive statistics), choose **Insert › New Graph…** to add a linked graph.
+2. Click **Analyze** on the toolbar and choose a test or curve fit. If the table does not already have a graph, choose **Insert › New Graph…**.
 3. Change any value in the table. The results and the graph update right away.
 4. To save the graph for a paper or slide, choose **File › Export › Figure…**.
 
-Continue with [Your first curve fit](desktop-gui.md) to walk through the rest of the workspace.
+Continue with [Your first curve fit](desktop-gui.md) for a guided 15-minute walkthrough.
 
 ---
 
@@ -86,7 +86,7 @@ If a check fails, do not install the file. Download it again, and [report the pr
 
 ### Updating {#updating}
 
-CurveBook never connects to the internet, so it does not update itself. To update, download the new version from [CurveBook Releases](https://github.com/HauserGroup/curvebook/releases) and install it over the old one (or run `brew upgrade --cask hausergroup/tap/curvebook` if you installed with Homebrew). On Linux, unpack the new archive and run `./install.sh` again. Your settings and projects are kept.
+CurveBook never connects to the internet, so standalone installs do not update themselves. On Windows, the Microsoft Store updates CurveBook automatically. Otherwise, download the new version from [CurveBook Releases](https://github.com/HauserGroup/curvebook/releases) and install it over the old one. On Mac with Homebrew, run `brew upgrade --cask hausergroup/tap/curvebook`. On Linux, unpack the new archive and run `./install.sh` again. Your settings and projects are kept.
 
 ### Uninstalling {#uninstalling}
 
@@ -127,13 +127,13 @@ The DOI [`10.5281/zenodo.24687273`](https://doi.org/10.5281/zenodo.24687273) alw
 
 ## Next steps {#next-steps}
 
-- Follow the [Your first curve fit](desktop-gui.md) tutorial.
+- Follow [Your first curve fit](desktop-gui.md).
 - Follow a worked example:
   - [Convert `.prism` and `.pzfx` files to CSV](workflows/convert-pzfx-files-to-csv.md)
   - [One-way ANOVA with Tukey, and exporting the results](workflows/one-way-anova-tukey-export.md)
   - [Fit a dose-response curve and find the EC50](workflows/dose-response-curve-ec50.md)
   - [Kaplan–Meier survival with log-rank and number at risk](workflows/kaplan-meier-survival-log-rank.md)
   - [Make a publication figure](workflows/make-a-publication-figure.md)
-- Open your [.pzfx and .prism files](../open-pzfx-files.html).
+- Open your [`.pzfx` and `.prism` files](../open-pzfx-files.html).
 - Connect an AI assistant with [Using CurveBook with your AI assistant](../mcp-for-beginners.md).
 - Something not working? See [Troubleshooting](troubleshooting.md).

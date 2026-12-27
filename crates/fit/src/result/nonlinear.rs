@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::result_builder::append_observation_accounting_checklist;
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ChecklistItem, ChecklistStatus, CurveParameterContrastSpec, DataSheet, ErrorCode, ModelComparisonQuestion,
+    AnalysisKind, AnalysisSpec, ChecklistItem, ChecklistStatus, CurveParameterContrastSpec, DataSheet, ErrorCode, FitMethod, ModelComparisonQuestion,
     NonlinearFitSpec, ObservationAccounting, OutlierHandling, ParameterScope, ReplicateFitMode, ResultScalarEntry, ResultSheet, ResultStatus,
     SourceCellId,
 };
@@ -22,16 +22,17 @@ use super::checklist::{append_midpoint_extrapolation_checks, append_nonlinear_ch
 use super::scale_checks::{append_log_x_scale_warning_check, detect_log_x_scale_mismatch_datasets};
 use super::tabs::{append_nonlinear_gof_tab, append_nonlinear_parameter_tab, nonlinear_uses_weighted_objective, validate_fit_flag_rules};
 use crate::distribution_plot::{evaluate_theoretical_distribution, populate_distribution_plot_result};
-use crate::dsl::CompiledDslModel;
-use crate::error::{FitError, FitStatus};
-use crate::library::{ParametricModel, get_builtin_model};
 use crate::solver::{
     CurveParameterContrastReport, HorizontalLineComparisonReport, ModelComparisonQuestionRequest, NonlinearFitResult, SolverConfig,
     compare_models_question_cancellable, compare_vs_horizontal_line, compute_curve_parameter_contrasts_cancellable, evaluate_fit_flags,
-    fit_nonlinear, fit_nonlinear_cancellable,
+    find_param_index, fit_nonlinear, fit_nonlinear_cancellable,
 };
-use crate::types::{
-    DatasetSeries, HookContext, collapse_datasets_to_row_means, enforce_summary_mode_matrix, extract_fit_data, filter_datasets_by_range,
+use curvebook_fit_models::dsl::CompiledDslModel;
+use curvebook_fit_models::error::{FitError, FitStatus};
+use curvebook_fit_models::library::{ParametricModel, get_builtin_model};
+use curvebook_fit_models::types::{
+    DatasetSeries, HookContext, collapse_datasets_to_row_means, collapse_datasets_to_row_means_preserving_n, enforce_summary_mode_matrix,
+    extract_fit_data, filter_datasets_by_range,
 };
 
 /// Resolve a model from [`NonlinearFitSpec`] (`custom_dsl` first if present, else `equation_id`
@@ -239,8 +240,12 @@ pub fn execute_nonlinear_analysis_cancellable(
         let (contrast_cfg, target_params): (SolverConfig, Option<&[String]>) = match &effective_comp {
             Some((_, ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params })) => {
                 let mut cfg = config.clone();
+                let param_names = model.param_names();
+                let shared_indices: Vec<usize> = shared_params.iter().filter_map(|sp| find_param_index(param_names, sp)).collect();
                 for rule in &mut cfg.parameter_rules {
-                    if shared_params.iter().any(|sp| sp.eq_ignore_ascii_case(&rule.name)) && matches!(rule.scope, ParameterScope::SharedGlobal) {
+                    if find_param_index(param_names, &rule.name).is_some_and(|idx| shared_indices.contains(&idx))
+                        && matches!(rule.scope, ParameterScope::SharedGlobal)
+                    {
                         rule.scope = ParameterScope::Local;
                     }
                 }
@@ -297,7 +302,23 @@ pub fn execute_nonlinear_analysis_cancellable(
                 flag_rules: nl_spec.fit_flag_rules.as_ref(),
             };
             match compare_models_question_cancellable(&comp_req, cancelled) {
-                Ok(comp) => append_comparison_tab(&mut result, &comp, contrast_report.as_ref(), spec.p_value_format),
+                Ok(comp) => {
+                    append_comparison_tab(&mut result, &comp, contrast_report.as_ref(), spec.p_value_format);
+                    let dropped = crate::solver::constraints_dropped_for_alternative(&config, &comp_question);
+                    if !dropped.is_empty() {
+                        result.checklist.push(ChecklistItem {
+                            assumption: "Model comparison constraints".to_owned(),
+                            status: ChecklistStatus::Info,
+                            diagnostic_metric: None,
+                            explanation: format!(
+                                "{} was fitted without the constraint {} because it does not have both parameters.",
+                                comp.model_b_label,
+                                dropped.join(", ")
+                            ),
+                            remediation: None,
+                        });
+                    }
+                }
                 Err(FitError::InvalidParameter { name: "comparison", reason }) => {
                     result.checklist.push(ChecklistItem {
                         assumption: "Model comparison".to_owned(),
@@ -338,13 +359,17 @@ pub fn execute_nonlinear_analysis_cancellable(
                 .sum()
         };
         if config.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
-            let mut collapsed = datasets.to_vec();
-            collapse_datasets_to_row_means(&mut collapsed);
+            let mut collapsed = datasets.clone();
+            if config.method == FitMethod::PoissonDeviance {
+                collapse_datasets_to_row_means_preserving_n(&mut collapsed);
+            } else {
+                collapse_datasets_to_row_means(&mut collapsed);
+            }
             let before = count_obs(&collapsed);
             filter_datasets_by_range(&mut collapsed, config.x_range_filter, config.y_range_filter);
             range_excluded = before.saturating_sub(count_obs(&collapsed));
         }
-        let mut copy = datasets.to_vec();
+        let mut copy = datasets.clone();
         let before = count_obs(&copy);
         filter_datasets_by_range(&mut copy, config.x_range_filter, config.y_range_filter);
         if config.replicate_fit_mode != ReplicateFitMode::RowMeansOnly {
@@ -358,7 +383,7 @@ pub fn execute_nonlinear_analysis_cancellable(
 
     if let Some(mut acc) = accounting {
         acc.omitted_out_of_range = range_excluded;
-        acc.analyzed = fit.datasets.iter().map(|d| d.n_obs).sum();
+        acc.analyzed = fit.n_obs;
         append_observation_accounting_checklist(&mut result, "Nonlinear regression", &acc, &ignored_non_numeric);
         result.observation_accounting = Some(acc);
     }
@@ -483,7 +508,7 @@ fn populate_nonlinear_result_sheet(
         result.scalars.push(ResultScalarEntry { key: "RSDR".to_owned(), data_set_index: None, value: rsdr, units: None });
     }
 
-    append_nonlinear_checklist(result, fit, is_robust);
+    append_nonlinear_checklist(result, fit, nl_spec, is_robust);
     if let Some(flags) = flag_outcome {
         if flags.flagged {
             result.checklist.push(ChecklistItem {
@@ -496,9 +521,9 @@ fn populate_nonlinear_result_sheet(
         } else {
             result.checklist.push(ChecklistItem {
                 assumption: "Fit quality".to_owned(),
-                status: ChecklistStatus::Pass,
-                diagnostic_metric: Some("Pass".to_owned()),
-                explanation: "All configured automated fit-quality flag rules passed.".to_owned(),
+                status: ChecklistStatus::Info,
+                diagnostic_metric: Some("No rule triggered".to_owned()),
+                explanation: "None of the configured fit-quality rules flagged this fit.".to_owned(),
                 remediation: None,
             });
         }

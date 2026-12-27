@@ -229,6 +229,7 @@ pub(crate) fn exec_layout_update_image(ctx: &mut Ctx<'_>, params: LayoutUpdateIm
         if let Some(lock) = params.lock_aspect_ratio {
             *lock_aspect_ratio = lock;
         }
+        let old_bounds = *bounds_pt;
         crate::cmd::image::apply_image_bounds_update(
             bounds_pt,
             params.bounds_pt.as_ref(),
@@ -238,7 +239,8 @@ pub(crate) fn exec_layout_update_image(ctx: &mut Ctx<'_>, params: LayoutUpdateIm
             intrinsic_px,
         )?;
         *rotation_deg = crate::cmd::image::parse_rotation_deg(params.rotation_deg, *rotation_deg)?;
-        *crop = crate::cmd::image::apply_crop_patch(params.crop.as_ref(), *bounds_pt, *crop)?;
+        let scaled_crop = crate::cmd::image::scale_crop_for_bounds_change(*crop, old_bounds, *bounds_pt);
+        *crop = crate::cmd::image::apply_crop_patch(params.crop.as_ref(), *bounds_pt, scaled_crop)?;
         *border = crate::cmd::image::apply_border_patch(params.border.as_ref(), *border)?;
         if let Some(next_badge) = params.badge_override {
             *badge_override = next_badge;

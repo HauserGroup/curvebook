@@ -20,6 +20,7 @@
 //!   Reviews of Interventions*, §6.5.2.10 (combining summary groups).
 //! - Yeh, K. C., & Kwan, K. C. (1978). *J. Pharmacokinet. Biopharm.* 6(1):79–98.
 
+use crate::prelude::*;
 use curvebook_doc::{
     AnalysisDomainKind, AnalysisKind, AnalysisSpec, BlandAltmanSpec, Cell, ClusterDistance, ClusterLinkage, ColumnDesignHint, ColumnTable,
     ContingencyMethod, ContingencySpec, DataSheet, DescriptiveSpec, FactorialAnovaSpec, FrequencyDistributionSpec, GlmFamily, GlmSpec, GroupedTable,
@@ -29,12 +30,10 @@ use curvebook_doc::{
     SummaryPointError, TableArchetype, TableKind, TwoGroupMethod, TwoGroupSpec, XyTable, summary_mode_matrix_rows,
 };
 use curvebook_math::sum::SummaryMoments;
-use curvebook_stats::{StatsError, run_analysis};
 use curvebook_testkit::assert_close;
-use curvebook_testkit::oracle::CaseFile;
 
 fn load_summary_oracles() -> CaseFile {
-    CaseFile::from_json_str("summary_mode_matrix.json", include_str!("../oracles/summary_mode_matrix.json")).unwrap()
+    load_oracle("summary_mode_matrix.json", include_str!("../oracles/summary_mode_matrix.json"))
 }
 
 fn summary_cells_for_mode(mode: SubcolumnMode, mean: f64, sd: f64, n: f64) -> Vec<Cell> {
@@ -211,11 +210,14 @@ fn exhaustive_stats_summary_mode_matrix_matches_runtime_verdicts() {
         let kinds = representative_stats_kinds(row.procedure);
         assert!(!kinds.is_empty());
         for &table_kind in row.table_kinds {
+            let matching_kinds: Vec<&AnalysisKind> =
+                kinds.iter().filter(|k| SummaryModeProcedure::from_analysis_kind(k, table_kind) == Some(row.procedure)).collect();
+            assert!(!matching_kinds.is_empty(), "no representative kind matched {:?} on {table_kind:?}", row.procedure);
             for mode in SUMMARY_SUBCOLUMN_MODES {
                 let expected = row.support_for(mode).expect("every summary mode has a verdict");
                 let sheet = make_summary_sheet(table_kind, mode);
 
-                for kind in &kinds {
+                for &kind in &matching_kinds {
                     let mut spec = AnalysisSpec::new("res-m", sheet.id.as_str(), kind.clone()).unwrap();
                     if matches!(kind, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::OneSampleT { .. }, .. })) {
                         spec.selected_data_sets = vec![0];
@@ -482,8 +484,16 @@ fn d1_oracle_one_way_anova_ordinary_and_welch_bf_from_parametric_summaries() {
         cf_col.data_sets[1].cells = vec![summary_cells_for_mode(mode, 15.0, 2.0, 5.0)].into();
         cf_col.data_sets[2].cells = vec![summary_cells_for_mode(mode, 20.0, 2.0, 5.0)].into();
         let cf_sheet = DataSheet::new("cf-an", "CF ANOVA", TableArchetype::Column(cf_col)).unwrap();
-        let cf_res =
-            run_analysis(&cf_sheet, &AnalysisSpec::new("cf-r", "cf-an", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap()).unwrap();
+        let cf_res = run_analysis(
+            &cf_sheet,
+            &AnalysisSpec::new(
+                "cf-r",
+                "cf-an",
+                AnalysisKind::OneWayAnova(OneWayAnovaSpec { method: OneWayMethod::OrdinaryAnova, ..Default::default() }),
+            )
+            .unwrap(),
+        )
+        .unwrap();
         oracles.assert_case(
             "one_way_anova_balanced_closed_form",
             &[

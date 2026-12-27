@@ -1,0 +1,456 @@
+//! Fitted regression curve resampling and confidence/prediction band overlay emission for XY scenes.
+
+use curvebook_doc::{CurveSamplePoint, FittedCurveOverlay, LineConnectionKind, ProjectDocument, RegressionOverlaySpec, ResultStatus, SeriesSpec};
+use curvebook_math::AxisScale;
+use curvebook_math::SafeClamp;
+use curvebook_palette::{LineDashStyle, Rgba8};
+use curvebook_text::RichText;
+
+use super::distribution::{DistributionOverlayMeta, render_distribution_overlay, resolve_distribution_overlay_meta};
+use super::series::build_connecting_path;
+use super::{SegmentedAxis, is_log_like, stroke_with_dash};
+use crate::curve_geom::{DEFAULT_CURVE_FIT_TOLERANCE_PT, fit_polyline_to_cubics};
+use crate::scales::{ResolvedSegment, scale_inverse, scale_transform};
+use crate::scene::{ChartWarning, FillPaint, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SourceCellId, TextAnchor};
+
+#[derive(Debug, Clone)]
+pub(super) struct FittedOverlayData {
+    pub(super) spec: RegressionOverlaySpec,
+    pub(super) curve: FittedCurveOverlay,
+    pub(super) imported_label: Option<String>,
+    pub(super) distribution: Option<DistributionOverlayMeta>,
+}
+
+pub(super) fn resolve_fitted_overlay<'a>(
+    doc: &'a ProjectDocument,
+    all_series: &[SeriesSpec],
+    series: &SeriesSpec,
+    warnings: &mut Vec<ChartWarning>,
+) -> Option<(FittedOverlayData, &'a [SourceCellId])> {
+    let spec = series.regression_overlay.as_ref()?;
+    let Some(res) = doc.result_sheet(&spec.result_sheet_id) else {
+        warnings.push(ChartWarning::new("missing_regression_result", format!("regression result sheet '{}' not found", spec.result_sheet_id)));
+        return None;
+    };
+    if let ResultStatus::Failed { message, .. } = &res.status {
+        warnings.push(ChartWarning::new("failed_regression_result", format!("regression result sheet '{}' failed: {message}", spec.result_sheet_id)));
+        return None;
+    }
+    if !res.has_displayable_output() {
+        // Cached curve points describe the data before the pending recalculation; drawing them would
+        // present an outdated fit as current.
+        warnings.push(ChartWarning::new(
+            "pending_regression_result",
+            format!("regression result sheet '{}' is pending recalculation; fitted curve omitted", spec.result_sheet_id),
+        ));
+        return None;
+    }
+    if matches!(res.status, ResultStatus::FrozenStale | ResultStatus::ImportedStale) {
+        let msg = format!(
+            "fitted curve uses outdated regression result sheet '{}' ({:?}); data may have changed since calculation",
+            spec.result_sheet_id, res.status
+        );
+        if !warnings.iter().any(|w| w.code == "stale_regression_result" && w.message == msg) {
+            warnings.push(ChartWarning::new("stale_regression_result", msg));
+        }
+    }
+    if let Some(res_src) = res.analysis.source_sheet_id.as_ref()
+        && *res_src != series.source_sheet_id
+    {
+        warnings.push(ChartWarning::new(
+            "mismatched_fitted_curve_source",
+            format!(
+                "regression result sheet '{}' targets source sheet '{}', not series source '{}'",
+                spec.result_sheet_id, res_src, series.source_sheet_id
+            ),
+        ));
+        return None;
+    }
+    let Some(curve) = res.fitted_curves.iter().find(|fc| fc.data_set_index == series.data_set_index && !fc.equation_id.eq_ignore_ascii_case("ROC"))
+    else {
+        warnings.push(ChartWarning::new(
+            "missing_fitted_curve",
+            format!("regression result sheet '{}' has no fitted curve for data set {}", spec.result_sheet_id, series.data_set_index),
+        ));
+        return None;
+    };
+    if !curve.converged {
+        warnings.push(ChartWarning::new("unconverged_fitted_curve", format!("fitted curve '{}' did not converge", curve.equation_id)));
+    } else if curve.ambiguous {
+        warnings.push(ChartWarning::new("ambiguous_fitted_curve", format!("fitted curve '{}' has ambiguous parameters", curve.equation_id)));
+    }
+    let mut effective_spec = spec.clone();
+    let mut effective_curve = curve.clone();
+    if matches!(&res.analysis.kind, curvebook_doc::AnalysisKind::NonlinearRegression(nl) if nl.method == curvebook_doc::FitMethod::RobustCauchy) {
+        if effective_spec.show_confidence_band || effective_spec.show_prediction_band {
+            warnings.push(ChartWarning::new(
+                "robust_bands_suppressed",
+                format!(
+                    "confidence and prediction bands suppressed for Robust (Cauchy) regression result '{}' (NotApplicableInRobustMode)",
+                    spec.result_sheet_id
+                ),
+            ));
+        }
+        effective_spec.show_confidence_band = false;
+        effective_spec.show_prediction_band = false;
+        for pt in &mut effective_curve.points {
+            pt.ci_lower = None;
+            pt.ci_upper = None;
+            pt.pred_lower = None;
+            pt.pred_upper = None;
+        }
+    }
+    let imported_label = if res.is_imported() {
+        Some(if matches!(res.status, ResultStatus::ImportedStale) { String::from("Imported (stale)") } else { String::from("Imported") })
+    } else {
+        None
+    };
+    let has_sibling_shade = all_series.iter().any(|s| {
+        s.source_sheet_id == series.source_sheet_id
+            && s.data_set_index >= 1
+            && s.regression_overlay.as_ref().is_some_and(|ov| ov.result_sheet_id == spec.result_sheet_id)
+    });
+    let distribution = resolve_distribution_overlay_meta(res, &effective_curve, has_sibling_shade);
+    let outliers = if res.has_displayable_output() { res.eliminated_outliers.as_slice() } else { &[] };
+    Some((FittedOverlayData { spec: effective_spec, curve: effective_curve, imported_label, distribution }, outliers))
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct OverlayDrawTarget<'a> {
+    pub(super) x_axis: &'a SegmentedAxis,
+    pub(super) y_axis: &'a SegmentedAxis,
+    pub(super) color: Rgba8,
+    pub(super) clip: RectPt,
+    pub(super) dx_data: f64,
+    pub(super) dx_pt: f64,
+    pub(super) dy_pt: f64,
+    pub(super) legacy_v1: bool,
+    pub(super) fit_curve_pt: f64,
+}
+
+pub(super) fn render_fitted_curve_overlay(
+    primitives: &mut Vec<ScenePrimitive>,
+    warnings: &mut Vec<ChartWarning>,
+    overlay: &FittedOverlayData,
+    series_spec: &SeriesSpec,
+    palette: curvebook_palette::PaletteId,
+    target: OverlayDrawTarget<'_>,
+) {
+    if !overlay.curve.converged {
+        return;
+    }
+    if let Some(dist_meta) = &overlay.distribution {
+        render_distribution_overlay(primitives, warnings, &overlay.curve.points, dist_meta, series_spec, palette, target);
+        return;
+    }
+    let mut src: Vec<CurveSamplePoint> = overlay
+        .curve
+        .points
+        .iter()
+        .copied()
+        .filter(|p| p.x.is_finite() && p.y.is_finite())
+        .map(|mut p| {
+            p.x += target.dx_data;
+            p
+        })
+        .filter(|p| p.x.is_finite())
+        .collect();
+    if src.len() < 2 {
+        return;
+    }
+    src.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let total_samples = usize::from(overlay.spec.sample_segments.clamp_or_lo(256, 1024));
+    let total_x_span: f64 = target.x_axis.segments.iter().map(|s| (s.span_end_pt - s.span_start_pt).abs()).sum::<f64>().max(1.0);
+
+    let mut last_curve_pt: Option<PointPt> = None;
+    for seg_x in &target.x_axis.segments {
+        let seg_weight = ((seg_x.span_end_pt - seg_x.span_start_pt).abs() / total_x_span).clamp_or_lo(0.1, 1.0);
+        let seg_samples = ((total_samples as f64) * seg_weight).round().max(16.0) as usize;
+        let resampled = resample_curve_for_x_segment(&src, seg_x, seg_samples);
+        if resampled.len() < 2 {
+            continue;
+        }
+        if overlay.imported_label.is_some() {
+            for sp in resampled.iter().rev() {
+                if let (Some(raw_px), Some((_, py))) = (seg_x.map_strict(sp.x), target.y_axis.map_value(sp.y)) {
+                    last_curve_pt = Some(PointPt::new(raw_px + target.dx_pt, py + target.dy_pt));
+                    break;
+                }
+            }
+        }
+        let ctx = OverlayRenderCtx {
+            spec: &overlay.spec,
+            ambiguous: overlay.curve.ambiguous,
+            color: target.color,
+            clip: target.clip,
+            dx_pt: target.dx_pt,
+            dy_pt: target.dy_pt,
+            legacy_v1: target.legacy_v1,
+            fit_curve_pt: target.fit_curve_pt,
+        };
+        emit_overlay_bands_and_curve(primitives, warnings, &resampled, seg_x, target.y_axis, ctx);
+    }
+    if let (Some(tag), Some(pt)) = (overlay.imported_label.as_deref(), last_curve_pt) {
+        let anchor_x = (pt.x - 4.0).clamp_or_lo(target.clip.x + 4.0, (target.clip.right() - 4.0).max(target.clip.x + 4.0));
+        let anchor_y = (pt.y - 4.0).clamp_or_lo(target.clip.y + 10.0, (target.clip.bottom() - 4.0).max(target.clip.y + 10.0));
+        primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: RichText::plain(format!("[{tag}]")),
+            anchor_pt: PointPt::new(anchor_x, anchor_y),
+            anchor: TextAnchor::End,
+            font_size_pt: 7.5,
+            rotation_deg: 0.0,
+            color: target.color,
+        }));
+    }
+}
+
+fn resample_curve_for_x_segment(src: &[CurveSamplePoint], seg_x: &ResolvedSegment, target_n: usize) -> Vec<CurveSamplePoint> {
+    let Some(first_x) = src.first().map(|p| p.x) else {
+        return Vec::new();
+    };
+    let Some(last_x) = src.last().map(|p| p.x) else {
+        return Vec::new();
+    };
+    let Some(g_seg_min) = scale_transform(seg_x.scale, seg_x.domain_min) else {
+        return Vec::new();
+    };
+    let Some(g_seg_max) = scale_transform(seg_x.scale, seg_x.domain_max) else {
+        return Vec::new();
+    };
+
+    let seg_lo = g_seg_min.min(g_seg_max);
+    let seg_hi = g_seg_min.max(g_seg_max);
+    let (lo_t, hi_t) = if matches!(seg_x.scale, AxisScale::Reciprocal) && first_x * last_x <= 0.0 {
+        if seg_x.domain_min > 0.0 {
+            if last_x <= 0.0 {
+                return Vec::new();
+            }
+            let Some(gx1) = scale_transform(seg_x.scale, last_x) else {
+                return Vec::new();
+            };
+            (gx1.max(seg_lo), seg_hi)
+        } else {
+            if first_x >= 0.0 {
+                return Vec::new();
+            }
+            let Some(gx0) = scale_transform(seg_x.scale, first_x) else {
+                return Vec::new();
+            };
+            (seg_lo, gx0.min(seg_hi))
+        }
+    } else if matches!(seg_x.scale, AxisScale::Reciprocal) {
+        if first_x * seg_x.domain_min <= 0.0 {
+            return Vec::new();
+        }
+        match (scale_transform(seg_x.scale, first_x), scale_transform(seg_x.scale, last_x)) {
+            (Some(gx0), Some(gx1)) => (gx0.min(gx1).max(seg_lo), gx0.max(gx1).min(seg_hi)),
+            _ => return Vec::new(),
+        }
+    } else {
+        match (scale_transform(seg_x.scale, first_x), scale_transform(seg_x.scale, last_x)) {
+            (Some(gx0), Some(gx1)) => (gx0.min(gx1).max(seg_lo), gx0.max(gx1).min(seg_hi)),
+            (None, Some(gx1)) => (seg_lo, gx1.min(seg_hi)),
+            (Some(gx0), None) => (gx0.max(seg_lo), seg_hi),
+            (None, None) => (seg_lo, seg_hi),
+        }
+    };
+    if hi_t <= lo_t {
+        return Vec::new();
+    }
+
+    let n = target_n.max(2);
+    let use_log_interp = is_log_like(seg_x.scale) && src.iter().all(|p| p.x > 0.0);
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let frac = (i as f64) / ((n - 1) as f64);
+        let t = lo_t + frac * (hi_t - lo_t);
+        let Some(x) = scale_inverse(seg_x.scale, t) else {
+            continue;
+        };
+        if let Some(pt) = interpolate_curve_sample(src, x, use_log_interp) {
+            out.push(pt);
+        }
+    }
+    out
+}
+
+pub(super) fn interpolate_curve_sample(src: &[CurveSamplePoint], x: f64, use_log_x: bool) -> Option<CurveSamplePoint> {
+    let first = src.first()?;
+    let last = src.last()?;
+    let domain_tol = (last.x - first.x).abs().max(first.x.abs()).max(last.x.abs()) * 1e-12;
+    if !x.is_finite() || x < first.x - domain_tol || x > last.x + domain_tol {
+        return None;
+    }
+    let idx = src.partition_point(|p| p.x <= x);
+    if idx == 0 {
+        return Some(*first);
+    }
+    if idx >= src.len() {
+        return Some(*last);
+    }
+    let a = *src.get(idx - 1)?;
+    let b = *src.get(idx)?;
+    let w = if use_log_x && a.x > 0.0 && b.x > 0.0 && x > 0.0 {
+        let span = b.x.ln() - a.x.ln();
+        let ratio = (x.ln() - a.x.ln()) / span;
+        if span.abs() > 0.0 && ratio.is_finite() { ratio.clamp_or_lo(0.0, 1.0) } else { 0.0 }
+    } else {
+        let span = b.x - a.x;
+        let ratio = (x - a.x) / span;
+        if span.abs() > 0.0 && ratio.is_finite() { ratio.clamp_or_lo(0.0, 1.0) } else { 0.0 }
+    };
+    let lerp = |va: f64, vb: f64| va + w * (vb - va);
+    let lerp_opt = |oa: Option<f64>, ob: Option<f64>| match (oa, ob) {
+        (Some(va), Some(vb)) => Some(lerp(va, vb)),
+        _ => None,
+    };
+    Some(CurveSamplePoint {
+        x,
+        y: lerp(a.y, b.y),
+        ci_lower: lerp_opt(a.ci_lower, b.ci_lower),
+        ci_upper: lerp_opt(a.ci_upper, b.ci_upper),
+        pred_lower: lerp_opt(a.pred_lower, b.pred_lower),
+        pred_upper: lerp_opt(a.pred_upper, b.pred_upper),
+    })
+}
+
+#[derive(Clone, Copy)]
+struct OverlayRenderCtx<'a> {
+    spec: &'a RegressionOverlaySpec,
+    ambiguous: bool,
+    color: Rgba8,
+    clip: RectPt,
+    dx_pt: f64,
+    dy_pt: f64,
+    legacy_v1: bool,
+    fit_curve_pt: f64,
+}
+
+#[derive(Default)]
+struct OverlayBandBuffers {
+    pred: Vec<(PointPt, PointPt)>,
+    ci: Vec<(PointPt, PointPt)>,
+    curve: Vec<PointPt>,
+}
+
+fn emit_overlay_bands_and_curve(
+    primitives: &mut Vec<ScenePrimitive>,
+    warnings: &mut Vec<ChartWarning>,
+    samples: &[CurveSamplePoint],
+    seg_x: &ResolvedSegment,
+    y_axis: &SegmentedAxis,
+    ctx: OverlayRenderCtx<'_>,
+) {
+    // Split runs cleanly per Y AxisSegment so discontinuous Y segments never join across gaps.
+    let mut bufs = OverlayBandBuffers::default();
+    let mut active_y_seg: Option<usize> = None;
+    let mut warned_clip = false;
+
+    for sp in samples {
+        let Some(raw_px) = seg_x.map_strict(sp.x) else {
+            continue;
+        };
+        let px = raw_px + ctx.dx_pt;
+        let mapped_y = y_axis.map_value(sp.y);
+        if let Some((sy, py)) = mapped_y {
+            if active_y_seg.is_some() && active_y_seg != Some(sy) {
+                flush_overlay_run(primitives, &mut bufs, ctx);
+            }
+            active_y_seg = Some(sy);
+            bufs.curve.push(PointPt::new(px, py + ctx.dy_pt));
+            if let Some(y_seg) = y_axis.segments.get(sy) {
+                if ctx.spec.show_prediction_band
+                    && let (Some(lo), Some(hi)) = (sp.pred_lower, sp.pred_upper)
+                {
+                    let (py_lo, c1) = y_seg.map_clamped(lo);
+                    let (py_hi, c2) = y_seg.map_clamped(hi);
+                    if (c1 || c2) && !warned_clip && is_log_like(y_seg.scale) && (lo <= 0.0 || hi <= 0.0) {
+                        warned_clip = true;
+                        warnings.push(ChartWarning::new("log_axis_floor_clip", "prediction band clipped cleanly to log-axis floor"));
+                    }
+                    bufs.pred.push((PointPt::new(px, py_lo + ctx.dy_pt), PointPt::new(px, py_hi + ctx.dy_pt)));
+                }
+                if ctx.spec.show_confidence_band
+                    && let (Some(lo), Some(hi)) = (sp.ci_lower, sp.ci_upper)
+                {
+                    let (py_lo, c1) = y_seg.map_clamped(lo);
+                    let (py_hi, c2) = y_seg.map_clamped(hi);
+                    if (c1 || c2) && !warned_clip && is_log_like(y_seg.scale) && (lo <= 0.0 || hi <= 0.0) {
+                        warned_clip = true;
+                        warnings.push(ChartWarning::new("log_axis_floor_clip", "confidence band clipped cleanly to log-axis floor"));
+                    }
+                    bufs.ci.push((PointPt::new(px, py_lo + ctx.dy_pt), PointPt::new(px, py_hi + ctx.dy_pt)));
+                }
+            }
+        } else {
+            flush_overlay_run(primitives, &mut bufs, ctx);
+            active_y_seg = None;
+        }
+    }
+    flush_overlay_run(primitives, &mut bufs, ctx);
+}
+
+fn flush_overlay_run(primitives: &mut Vec<ScenePrimitive>, bufs: &mut OverlayBandBuffers, ctx: OverlayRenderCtx<'_>) {
+    emit_band_geometry(primitives, &bufs.pred, ctx.spec.shaded_ribbon, ctx.color.with_alpha(38), LineDashStyle::Dotted, ctx.clip);
+    emit_band_geometry(primitives, &bufs.ci, ctx.spec.shaded_ribbon, ctx.color.with_alpha(68), LineDashStyle::Dashed, ctx.clip);
+    if bufs.curve.len() >= 2 {
+        let fitted = if !ctx.legacy_v1 && bufs.curve.len() >= 4 {
+            let p = fit_polyline_to_cubics(&bufs.curve, DEFAULT_CURVE_FIT_TOLERANCE_PT);
+            (!p.is_empty()).then_some(p)
+        } else {
+            build_connecting_path(&bufs.curve, LineConnectionKind::PointToPoint)
+        };
+        if let Some(path) = fitted {
+            let dash = if ctx.ambiguous { LineDashStyle::Dashed } else { LineDashStyle::Solid };
+            primitives.push(ScenePrimitive::Path {
+                path,
+                fill: None,
+                stroke: Some(stroke_with_dash(ctx.color, ctx.fit_curve_pt, dash)),
+                clip: Some(ctx.clip),
+            });
+        }
+    }
+    bufs.pred.clear();
+    bufs.ci.clear();
+    bufs.curve.clear();
+}
+
+fn emit_band_geometry(
+    primitives: &mut Vec<ScenePrimitive>,
+    pairs: &[(PointPt, PointPt)],
+    shaded: bool,
+    fill_color: Rgba8,
+    dash: LineDashStyle,
+    clip: RectPt,
+) {
+    if pairs.len() < 2 {
+        return;
+    }
+    if shaded {
+        let [first, rest @ ..] = pairs else { return };
+        let mut cmds = Vec::with_capacity(pairs.len() * 2 + 1);
+        cmds.push(PathCmd::MoveTo(first.1));
+        for &(_, upper) in rest {
+            cmds.push(PathCmd::LineTo(upper));
+        }
+        for &(lower, _) in pairs.iter().rev() {
+            cmds.push(PathCmd::LineTo(lower));
+        }
+        cmds.push(PathCmd::Close);
+        primitives.push(ScenePrimitive::Path {
+            path: Path2D { commands: cmds },
+            fill: Some(FillPaint::solid(fill_color)),
+            stroke: None,
+            clip: Some(clip),
+        });
+    } else {
+        let stroke = Some(stroke_with_dash(fill_color.with_alpha(180), 0.9, dash));
+        let lo_pts: Vec<PointPt> = pairs.iter().map(|p| p.0).collect();
+        let hi_pts: Vec<PointPt> = pairs.iter().map(|p| p.1).collect();
+        for pts in [lo_pts, hi_pts] {
+            if let Some(path) = build_connecting_path(&pts, LineConnectionKind::PointToPoint) {
+                primitives.push(ScenePrimitive::Path { path, fill: None, stroke, clip: Some(clip) });
+            }
+        }
+    }
+}

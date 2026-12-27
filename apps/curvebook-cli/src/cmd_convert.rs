@@ -1,9 +1,11 @@
 //! Document loading helpers and `curvebook-cli convert <in> <out>` implementation.
 
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{ColumnEqualsFilter, ErrorCode, ProjectDocument, ResultStatus, SheetId};
 use curvebook_engine::EngineError;
+use curvebook_engine::services::with_file_hook_path;
 use curvebook_engine::services::{
     self, DEFAULT_EXPORT_DPI, DocumentExportFormat, ExportArtifactRequest, ExportOptionsSpec, ExportTarget, RasterSizingPolicy,
     export_document_artifact, find_sheet_id_by_name, format_import_or_archive_warning, format_pzfx_export_warning, has_unpacked_dir_suffix,
@@ -14,8 +16,8 @@ pub(crate) use curvebook_engine::services::{MAX_RASTER_DPI, MIN_RASTER_DPI};
 use curvebook_engine::{ExternalPathPolicy, WriteGuardContext, WriteTargetKind};
 use curvebook_format::registry::{DESC_PRISM, FormatRegistry};
 use curvebook_format::{XlsxImportOptions, export_prism_bytes, export_pzfx_bytes};
-use curvebook_pdf::PdfVersion;
-use curvebook_render::TiffCompression;
+use curvebook_pdf::{PdfColorSpace, PdfVersion};
+use curvebook_render::{MAX_RASTER_DIM_PX, TiffCompression};
 use serde_json::json;
 
 use crate::error::CliError;
@@ -52,6 +54,23 @@ impl ExportFormat {
     }
 }
 
+/// Advanced figure and tabular export options shared by CLI `convert`/`export` and batch manifests.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AdvancedExportOptions {
+    pub transparent_bg: bool,
+    pub grayscale: bool,
+    pub jpeg_quality: Option<u8>,
+    pub tiff_compression: Option<TiffCompression>,
+    pub width_px: Option<u32>,
+    pub height_px: Option<u32>,
+    pub pdf_color_space: Option<PdfColorSpace>,
+    pub svg_precision: Option<u8>,
+    pub svg_outline_text: bool,
+    pub pdf_outline_text: bool,
+    pub tidy: Option<bool>,
+    pub strict: bool,
+}
+
 /// Export configuration shared by `convert` and `batch`.
 pub struct ExportRequest<'a> {
     pub doc: &'a ProjectDocument,
@@ -64,6 +83,8 @@ pub struct ExportRequest<'a> {
     pub pdf_version: PdfVersion,
     pub embedded_truetype_font: Option<&'a [u8]>,
     pub experimental: bool,
+    pub advanced: AdvancedExportOptions,
+    pub cancelled: Option<&'a AtomicBool>,
 }
 
 /// Summary metadata produced after writing an export artifact.
@@ -98,6 +119,7 @@ struct ConvertArgs {
     pdf_version: PdfVersion,
     ttf_font: Option<String>,
     experimental: bool,
+    advanced: AdvancedExportOptions,
     json: bool,
 }
 
@@ -160,10 +182,24 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
 
         let xlsx_options = parsed.build_xlsx_options();
         let (mut loaded, _input_bytes) = load_project_from_path_with_xlsx_options(in_path, true, xlsx_options.as_ref())?;
+        if xlsx_options.is_some() && loaded.format_tag != "xlsx" {
+            return Err(CliError::Usage(format!("`--xlsx-*` options are only supported for `.xlsx` inputs (got `{}`)", loaded.format_tag)));
+        }
         let format = match parsed.format {
             Some(fmt) => fmt,
             None => detect_export_format_from_path(out_path)?,
         };
+        if parsed.sheet.is_some()
+            && matches!(
+                format,
+                ExportFormat::CurveBook | ExportFormat::CurveBookDir | ExportFormat::Cbtemplate | ExportFormat::Pzfx | ExportFormat::ExternalArchive
+            )
+        {
+            return Err(CliError::Usage(format!(
+                "`--sheet` is not supported for whole-project `{}` exports (only single-sheet or report formats support `--sheet`)",
+                format.as_str()
+            )));
+        }
 
         let all_dirty_ids: Vec<SheetId> =
             loaded.doc.result_sheets.iter().filter(|res| matches!(res.status, ResultStatus::Dirty)).map(|res| res.id.clone()).collect();
@@ -182,26 +218,12 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
                 };
                 if !recalc_seeds.is_empty() {
                     let budget = crate::cmd_run_batch::RunBudget::default_budget();
-                    let _watchdog = budget.start_deadline_watchdog();
-                    match curvebook_engine::dag::recalculate_dirty_with_report_cancellable(&mut loaded.doc, &recalc_seeds, Some(&budget.cancelled)) {
-                        Ok(report) => {
-                            if !report.failed_result_sheets.is_empty() {
-                                let failed = report.failed_result_sheets.iter().map(SheetId::as_str).collect::<Vec<_>>().join(", ");
-                                loaded.warnings.push(format!(
-                                    "failed_recalculation: recalculated pending analyses before export; {} failed ({failed})",
-                                    report.failed_result_sheets.len()
-                                ));
-                            }
-                        }
-                        Err(err) => {
-                            loaded.warnings.push(recalculation_failed_warning(format, &err));
-                        }
-                    }
+                    recalculate_dirty_for_export(&mut loaded.doc, &recalc_seeds, format, &budget, &mut loaded.warnings)?;
                 }
             }
         }
 
-        let summary = export_from_document(&ExportRequest {
+        let export = ExportRequest {
             doc: &loaded.doc,
             out_path,
             format,
@@ -212,7 +234,10 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
             pdf_version: parsed.pdf_version,
             embedded_truetype_font: font_bytes.as_deref(),
             experimental: parsed.experimental,
-        })?;
+            advanced: parsed.advanced.clone(),
+            cancelled: None,
+        };
+        let summary = with_file_hook_path(Some(Path::new(&parsed.input_path)), || export_from_document(&export))?;
 
         if parsed.json {
             let mut combined_warnings = loaded.warnings;
@@ -330,6 +355,18 @@ fn dirty_upstream_result_sheets_for_target(doc: &ProjectDocument, target_id: &Sh
 /// Parse a PDF specification version string (`1.4` or `1.7`).
 pub fn parse_pdf_version(raw: &str) -> Result<PdfVersion, CliError> {
     services::parse_pdf_version(raw).map_err(|_| CliError::Usage(format!("invalid --pdf-version `{}` (expected `1.4` or `1.7`)", raw.trim())))
+}
+
+/// Parse a PDF color space token (`srgb`, `rgb`, `cmyk`, `grayscale`, `gray`).
+pub fn parse_pdf_color_space(raw: &str) -> Result<PdfColorSpace, CliError> {
+    services::parse_pdf_color_space(raw)
+        .map_err(|_| CliError::Usage(format!("invalid --pdf-color-space `{}` (expected `srgb`, `rgb`, `cmyk`, `grayscale`, or `gray`)", raw.trim())))
+}
+
+/// Parse a TIFF compression codec token (`none`, `deflate`, `lzw`).
+pub fn parse_tiff_compression(raw: &str) -> Result<TiffCompression, CliError> {
+    services::parse_tiff_compression(raw)
+        .map_err(|_| CliError::Usage(format!("invalid --tiff-compression `{}` (expected `none`, `deflate`, or `lzw`)", raw.trim())))
 }
 
 /// Read and validate TrueType SFNT bytes from `path`.
@@ -458,6 +495,19 @@ pub fn load_project_from_path_with_policy(
         .map_err(|err| map_project_load_error(Path::new(raw_path), err))
 }
 
+/// Refusal of a `--strict` export, raised before anything is written.
+fn strict_refusal(issues: &[String], remediation: &str) -> CliError {
+    let (count, plural) = (issues.len(), if issues.len() == 1 { "" } else { "s" });
+    CliError::Engine(
+        EngineError::with_code(
+            ErrorCode::Conflict,
+            format!("strict export refused `cli.export_from_document` ({count} issue{plural}): {}", issues.join("; ")),
+        )
+        .with_remediation(remediation)
+        .with_details(json!({ "strict_export_refused": true, "issue_count": count, "issues": issues })),
+    )
+}
+
 /// Write an exported sheet or whole document to `req.out_path` using atomic writes and [`FormatRegistry`].
 pub fn export_from_document(req: &ExportRequest<'_>) -> Result<ExportOutcomeSummary, CliError> {
     export_from_document_with_policy(req, &ExternalPathPolicy::Unconstrained)
@@ -468,6 +518,30 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
     run_guarded_cli("cli.export_from_document", || {
         if let Some(dpi) = req.dpi {
             let _ = services::validate_dpi(dpi).map_err(|err| CliError::Usage(err.message().to_owned()))?;
+        }
+
+        if matches!(
+            req.format,
+            ExportFormat::CurveBook | ExportFormat::CurveBookDir | ExportFormat::Cbtemplate | ExportFormat::Pzfx | ExportFormat::ExternalArchive
+        ) {
+            if req.sheet.is_some() {
+                return Err(CliError::Usage(format!(
+                    "`--sheet` is not supported for whole-project `{}` exports (only single-sheet or report formats support `--sheet`)",
+                    req.format.as_str()
+                )));
+            }
+            if req.advanced.transparent_bg {
+                return Err(CliError::Usage(format!(
+                    "`transparent_bg` is not supported for `{}` exports (only `svg`, `png`, and `tiff` support transparent backgrounds)",
+                    req.format.as_str()
+                )));
+            }
+            if req.advanced.grayscale {
+                return Err(CliError::Usage(format!(
+                    "`grayscale` is not supported for `{}` exports (only `png`, `tiff`, and `jpg` support raster grayscale)",
+                    req.format.as_str()
+                )));
+            }
         }
 
         if matches!(req.format, ExportFormat::CurveBook | ExportFormat::CurveBookDir | ExportFormat::Cbtemplate) {
@@ -482,21 +556,19 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
                 )));
             }
             let bytes_written = match req.format {
-                ExportFormat::CurveBookDir => match policy {
-                    ExternalPathPolicy::Workdir(guard) => {
+                ExportFormat::CurveBookDir => match policy.guard_for_write(&out_str)? {
+                    Some(guard) => {
                         let dir = guard.create_dir_all_and_open(&out_str).map_err(CliError::from)?;
                         policy.guard_unpacked_project_write_in(&dir, &out_str, &WriteGuardContext::default())?;
                         // The writer reports its own entries' bytes: re-walking a directory that may hold `.git`
                         // or user files could fail an export that already committed (`CB-1116`).
                         curvebook_format::save_project_unpacked_dir_in(req.doc, &dir)?
                     }
-                    ExternalPathPolicy::RejectExternal => {
-                        return Err(CliError::PathEscape(format!("external filesystem path `{out_str}` is disabled by path policy")));
-                    }
-                    ExternalPathPolicy::Unconstrained => curvebook_format::save_project_unpacked_dir(req.doc, req.out_path)?,
+                    None => curvebook_format::save_project_unpacked_dir(req.doc, req.out_path)?,
                 },
                 ExportFormat::CurveBook => {
-                    let bytes = curvebook_format::save_project_bytes(req.doc)?;
+                    let preview = crate::cmd_thumbnail::render_embedded_preview_png_best_effort(req.doc);
+                    let bytes = curvebook_format::save_project_bytes_with_preview(req.doc, preview.as_deref())?;
                     let _ = policy.write_guarded_bytes(&out_str, &bytes, WriteTargetKind::ProjectArchive, &WriteGuardContext::default())?;
                     bytes.len()
                 }
@@ -520,16 +592,25 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
         }
 
         if matches!(req.format, ExportFormat::Pzfx | ExportFormat::ExternalArchive) {
-            let (bytes, export_warnings) = if req.format == ExportFormat::Pzfx {
+            // `lost` counts content that is missing or changed in the file, not remarks about it.
+            let (bytes, export_warnings, lost) = if req.format == ExportFormat::Pzfx {
                 let report = export_pzfx_bytes(req.doc)?;
-                let warns: Vec<String> = report.warnings.iter().map(format_pzfx_export_warning).collect();
-                (report.bytes, warns)
+                let is_loss = |w: &&curvebook_format::PzfxExportWarning| w.kind == curvebook_format::PzfxExportWarningKind::DroppedContent;
+                let lost: Vec<String> = report.warnings.iter().filter(is_loss).map(format_pzfx_export_warning).collect();
+                (report.bytes, report.warnings.iter().map(format_pzfx_export_warning).collect::<Vec<_>>(), lost)
             } else {
                 let _ = req.experimental;
                 let report = export_prism_bytes(req.doc)?;
-                let warns: Vec<String> = report.warnings.iter().map(format_import_or_archive_warning).collect();
-                (report.bytes, warns)
+                // The file name stands in for the project title in this format.
+                let is_loss = |w: &&curvebook_format::ImportWarning| {
+                    !(w.kind == curvebook_format::ImportWarningKind::MissingMetadata && w.source == "document")
+                };
+                let lost: Vec<String> = report.warnings.iter().filter(is_loss).map(format_import_or_archive_warning).collect();
+                (report.bytes, report.warnings.iter().map(format_import_or_archive_warning).collect::<Vec<_>>(), lost)
             };
+            if req.advanced.strict && !lost.is_empty() {
+                return Err(strict_refusal(&lost, "Omit `--strict` to write the file without the listed content."));
+            }
             let out_str = req.out_path.to_string_lossy();
             let _ = policy.write_guarded_bytes(&out_str, &bytes, WriteTargetKind::Export(req.format.as_str()), &WriteGuardContext::default())?;
             return Ok(ExportOutcomeSummary {
@@ -543,25 +624,24 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
         }
 
         let (artifact_req, sheet_id) = build_cli_export_request(req)?;
-        let artifact = export_document_artifact(req.doc, &artifact_req, None, "cli.export_from_document")?;
-
-        let out_str = req.out_path.to_string_lossy();
-        let _ = policy.write_guarded_bytes(&out_str, &artifact.bytes, WriteTargetKind::Export(req.format.as_str()), &WriteGuardContext::default())?;
+        let artifact = export_document_artifact(req.doc, &artifact_req, req.cancelled, "cli.export_from_document")?;
 
         let mut warnings: Vec<String> = artifact.warnings.iter().map(|w| format!("{}: {}", w.code, w.message)).collect();
+        let mut stale_warnings: Vec<String> = Vec::new();
         if req.format.is_tabular_or_json() {
             match sheet_id.as_deref() {
                 Some(sid) => {
                     if let Some(res) = req.doc.result_sheet(&SheetId::new(sid))
                         && matches!(res.status, ResultStatus::Dirty)
                     {
-                        warnings.push(format!("pending_result_sheet: result sheet '{sid}' is pending recalculation; exported data may be stale"));
+                        stale_warnings
+                            .push(format!("pending_result_sheet: result sheet '{sid}' is pending recalculation; exported data may be stale"));
                     }
                 }
                 None => {
                     for res in &req.doc.result_sheets {
                         if matches!(res.status, ResultStatus::Dirty) {
-                            warnings.push(format!(
+                            stale_warnings.push(format!(
                                 "pending_result_sheet: result sheet '{}' is pending recalculation; exported data may be stale",
                                 res.id
                             ));
@@ -570,6 +650,17 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
                 }
             }
         }
+        if req.advanced.strict && !stale_warnings.is_empty() {
+            return Err(strict_refusal(
+                &stale_warnings,
+                "Recalculate pending result sheets before exporting, or omit `--strict` to allow stale data.",
+            ));
+        }
+        warnings.extend(stale_warnings);
+
+        let out_str = req.out_path.to_string_lossy();
+        let _ = policy.write_guarded_bytes(&out_str, &artifact.bytes, WriteTargetKind::Export(req.format.as_str()), &WriteGuardContext::default())?;
+
         Ok(ExportOutcomeSummary {
             out_path: req.out_path.to_string_lossy().into_owned(),
             format: req.format.as_str(),
@@ -585,15 +676,37 @@ fn build_cli_export_request(req: &ExportRequest<'_>) -> Result<(ExportArtifactRe
     let ExportFormat::Document(doc_format) = req.format else {
         return Err(CliError::Runtime(format!("format `{}` is exported directly", req.format.as_str())));
     };
+    if req.advanced.transparent_bg && !matches!(doc_format, DocumentExportFormat::Svg | DocumentExportFormat::Png | DocumentExportFormat::Tiff) {
+        return Err(CliError::Usage(format!(
+            "`transparent_bg` is not supported for `{}` exports (only `svg`, `png`, and `tiff` support transparent backgrounds)",
+            doc_format.as_str()
+        )));
+    }
+    if req.advanced.grayscale && !matches!(doc_format, DocumentExportFormat::Png | DocumentExportFormat::Tiff | DocumentExportFormat::Jpg) {
+        return Err(CliError::Usage(format!(
+            "`grayscale` is not supported for `{}` exports (only `png`, `tiff`, and `jpg` support raster grayscale)",
+            doc_format.as_str()
+        )));
+    }
     let mut spec = ExportOptionsSpec::new(doc_format);
     spec.pretty = req.pretty;
     spec.dpi = Some(req.dpi.unwrap_or(DEFAULT_EXPORT_DPI));
     spec.sizing = RasterSizingPolicy::StrictLimits;
-    spec.tiff_compression = TiffCompression::Deflate;
+    spec.transparent_bg = req.advanced.transparent_bg;
+    spec.grayscale = req.advanced.grayscale;
+    spec.jpeg_quality = req.advanced.jpeg_quality;
+    spec.tiff_compression = req.advanced.tiff_compression.unwrap_or(TiffCompression::Deflate);
+    spec.width_px = req.advanced.width_px;
+    spec.height_px = req.advanced.height_px;
+    spec.pdf_color_space = req.advanced.pdf_color_space.unwrap_or(PdfColorSpace::Srgb);
+    spec.svg_precision = req.advanced.svg_precision;
+    spec.svg_outline_text = req.advanced.svg_outline_text;
+    spec.pdf_outline_text = req.advanced.pdf_outline_text;
     spec.pdf_version = req.pdf_version;
     spec.embedded_ttf_font = req.embedded_truetype_font.map(<[u8]>::to_vec);
     spec.tab_index = req.tab_index;
-    spec.tidy = req.tab_index.is_none();
+    spec.tidy = req.advanced.tidy.unwrap_or(req.tab_index.is_none());
+    spec.strict = req.advanced.strict;
 
     let sheet_label = match doc_format {
         DocumentExportFormat::Svg
@@ -672,14 +785,25 @@ fn parse_export_or_convert_args(args: &[String], cmd_name: &str) -> Result<Conve
     let mut pdf_version = PdfVersion::Pdf17;
     let mut ttf_font = None;
     let mut experimental = false;
+    let mut advanced = AdvancedExportOptions::default();
     let mut json = false;
+    let mut after_double_dash = false;
     let mut cursor = crate::FlagCursor::new(args);
 
     while let Some(arg) = cursor.peek() {
-        if cursor.take_bool("--json") {
+        if after_double_dash {
+            if let Some(pos) = cursor.next_arg() {
+                positionals.push(pos.to_owned());
+            }
+            continue;
+        }
+        if cursor.take_bool("--") {
+            after_double_dash = true;
+        } else if cursor.take_bool("--json") {
             json = true;
         } else if cursor.take_bool("--experimental") {
             experimental = true;
+        } else if try_take_advanced_export_flag(&mut cursor, &mut advanced)? {
         } else if cursor.take_bool("--xlsx-fill-merged") {
             xlsx_fill_merged = true;
         } else if cursor.take_bool("--xlsx-extract-preamble") {
@@ -761,6 +885,7 @@ fn parse_export_or_convert_args(args: &[String], cmd_name: &str) -> Result<Conve
         pdf_version,
         ttf_font,
         experimental,
+        advanced,
         json,
     })
 }
@@ -794,6 +919,96 @@ fn resolve_io_positionals(positionals: &mut Vec<String>, explicit_out: Option<St
 
 fn parse_dpi_value(raw: &str) -> Result<u16, CliError> {
     services::parse_dpi_str(raw).map_err(|err| CliError::Usage(err.message().to_owned()))
+}
+
+fn try_take_advanced_export_flag(cursor: &mut crate::FlagCursor<'_>, advanced: &mut AdvancedExportOptions) -> Result<bool, CliError> {
+    if cursor.take_bool("--transparent-bg") {
+        advanced.transparent_bg = true;
+    } else if cursor.take_bool("--grayscale") {
+        advanced.grayscale = true;
+    } else if cursor.take_bool("--svg-outline-text") {
+        advanced.svg_outline_text = true;
+    } else if cursor.take_bool("--pdf-outline-text") {
+        advanced.pdf_outline_text = true;
+    } else if cursor.take_bool("--tidy") {
+        advanced.tidy = Some(true);
+    } else if cursor.take_bool("--no-tidy") {
+        advanced.tidy = Some(false);
+    } else if cursor.take_bool("--strict") {
+        advanced.strict = true;
+    } else if let Some(val) = cursor.take_value("--jpeg-quality", "--jpeg-quality requires an integer in 1..=100")? {
+        let q = val
+            .trim()
+            .parse::<u8>()
+            .ok()
+            .filter(|&v| (1..=100).contains(&v))
+            .ok_or_else(|| CliError::Usage(format!("invalid --jpeg-quality `{val}` (expected an integer in 1..=100)")))?;
+        advanced.jpeg_quality = Some(q);
+    } else if let Some(val) = cursor.take_value("--tiff-compression", "--tiff-compression requires `none`, `deflate`, or `lzw`")? {
+        advanced.tiff_compression = Some(parse_tiff_compression(val)?);
+    } else if let Some(val) = cursor.take_value("--width-px", "--width-px requires a positive integer pixel width")? {
+        let w = val
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|&v| (1..=MAX_RASTER_DIM_PX).contains(&v))
+            .ok_or_else(|| CliError::Usage(format!("invalid --width-px `{val}` (expected an integer in 1..={MAX_RASTER_DIM_PX})")))?;
+        advanced.width_px = Some(w);
+    } else if let Some(val) = cursor.take_value("--height-px", "--height-px requires a positive integer pixel height")? {
+        let h = val
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|&v| (1..=MAX_RASTER_DIM_PX).contains(&v))
+            .ok_or_else(|| CliError::Usage(format!("invalid --height-px `{val}` (expected an integer in 1..={MAX_RASTER_DIM_PX})")))?;
+        advanced.height_px = Some(h);
+    } else if let Some(val) = cursor.take_value("--pdf-color-space", "--pdf-color-space requires `srgb`, `rgb`, `cmyk`, `grayscale`, or `gray`")? {
+        advanced.pdf_color_space = Some(parse_pdf_color_space(val)?);
+    } else if let Some(val) = cursor.take_value("--svg-precision", "--svg-precision requires an integer in 1..=8")? {
+        let p = val
+            .trim()
+            .parse::<u8>()
+            .ok()
+            .filter(|&v| (1..=8).contains(&v))
+            .ok_or_else(|| CliError::Usage(format!("invalid --svg-precision `{val}` (expected an integer in 1..=8)")))?;
+        advanced.svg_precision = Some(p);
+    } else {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+fn recalculate_dirty_for_export(
+    doc: &mut ProjectDocument,
+    recalc_seeds: &[SheetId],
+    format: ExportFormat,
+    budget: &crate::cmd_run_batch::RunBudget,
+    warnings: &mut Vec<String>,
+) -> Result<(), CliError> {
+    if recalc_seeds.is_empty() {
+        return Ok(());
+    }
+    budget.check()?;
+    let _watchdog = budget.start_deadline_watchdog();
+    match curvebook_engine::dag::recalculate_dirty_with_report_cancellable(doc, recalc_seeds, Some(&budget.cancelled)) {
+        Ok(report) => {
+            budget.check()?;
+            if !report.failed_result_sheets.is_empty() {
+                let failed = report.failed_result_sheets.iter().map(SheetId::as_str).collect::<Vec<_>>().join(", ");
+                warnings.push(format!(
+                    "failed_recalculation: recalculated pending analyses before export; {} failed ({failed})",
+                    report.failed_result_sheets.len()
+                ));
+            }
+            Ok(())
+        }
+        Err(err) if err.code == curvebook_doc::ErrorCode::Cancelled => Err(CliError::Engine(err)),
+        Err(err) => {
+            budget.check()?;
+            warnings.push(recalculation_failed_warning(format, &err));
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]

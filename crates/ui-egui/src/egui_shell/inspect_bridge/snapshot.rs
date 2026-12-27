@@ -64,6 +64,8 @@ pub const fn accesskit_role_to_inspect_role(role: egui::accesskit::Role) -> &'st
         Role::Dialog | Role::AlertDialog => "dialog",
         Role::Menu | Role::MenuBar => "menu",
         Role::MenuItem | Role::MenuItemCheckBox | Role::MenuItemRadio => "menuitem",
+        Role::ListBoxOption | Role::MenuListOption | Role::ListItem => "option",
+        Role::List | Role::ListBox => "list",
         Role::Tab | Role::TabList => "tab",
         Role::CheckBox => "checkbox",
         Role::RadioButton => "radio",
@@ -75,6 +77,11 @@ pub const fn accesskit_role_to_inspect_role(role: egui::accesskit::Role) -> &'st
         Role::TitleBar => "titlebar",
         Role::ScrollView => "scrollview",
         Role::Tree | Role::TreeItem => "treeitem",
+        Role::Grid | Role::Table => "grid",
+        Role::Row => "row",
+        Role::Cell => "cell",
+        Role::ColumnHeader => "columnheader",
+        Role::RowHeader => "rowheader",
         Role::Canvas => "canvas",
         _ => "widget",
     }
@@ -190,9 +197,7 @@ fn resolve_dialog_target_sheet_id(app: &UiApp) -> Option<String> {
         | ActiveDialog::FormatEmbeddedTable { sheet_id, .. }
         | ActiveDialog::FormatImage { sheet_id, .. } => Some(sheet_id),
         ActiveDialog::AnalyzeSheet { source_sheet_id } | ActiveDialog::DuplicateAnalysisPrompt { source_sheet_id, .. } => Some(source_sheet_id),
-        ActiveDialog::EditAnalysisParameters { result_sheet_id }
-        | ActiveDialog::ChangeDataAnalyzed { result_sheet_id }
-        | ActiveDialog::ResultViewer { result_sheet_id } => Some(result_sheet_id),
+        ActiveDialog::EditAnalysisParameters { result_sheet_id } | ActiveDialog::ChangeDataAnalyzed { result_sheet_id } => Some(result_sheet_id),
         ActiveDialog::ConstantHookPicker { target_sheet_id } => Some(target_sheet_id),
         ActiveDialog::ChangeGraphType { graph_sheet_id }
         | ActiveDialog::PairwiseComparisons { graph_sheet_id }
@@ -570,15 +575,24 @@ fn build_menus_snapshot(
                 .into_iter()
                 .map(|item| {
                     let widget_id = format!("menu.{}", item.command_id);
+                    let meta_entry = meta_index.get(widget_id.as_str()).copied();
                     let item_bounds = lookup_bounds_px_indexed(meta_index, scale_factor, &widget_id, include_bounds);
+                    let enabled = meta_entry.map_or(item.enabled, |e| e.enabled);
+                    let disabled_reason = if enabled {
+                        None
+                    } else {
+                        meta_entry
+                            .and_then(|e| e.disabled_reason.clone())
+                            .or_else(|| Some(crate::menus::command_disabled_reason_for_app(app, item.command_id).to_owned()))
+                    };
                     UiWidgetNode {
                         widget_id,
                         role: String::from("menuitem"),
-                        label: item.localized_label.to_owned(),
+                        label: item.localized_label.into_owned(),
                         command_id: Some(item.command_id.to_owned()),
                         value: None,
-                        enabled: item.enabled,
-                        disabled_reason: (!item.enabled).then_some(String::from("unavailable")),
+                        enabled,
+                        disabled_reason,
                         bounds: item_bounds,
                     }
                 })
@@ -736,16 +750,16 @@ pub struct LiveInspectSnapshotInput<'a> {
 /// [`FrameInspectMeta`], [`EguiShellViewState`], and active `egui::Context` focus.
 #[must_use]
 pub fn build_live_ui_tree_snapshot(input: LiveInspectSnapshotInput<'_>) -> UiTreeSnapshot {
-    build_ui_tree_snapshot_inner(
-        input.app,
-        input.views,
-        input.meta,
-        None,
-        input.focused_egui_id,
-        input.host_close_dialog_open,
-        input.scope,
-        input.include_bounds,
-    )
+    build_ui_tree_snapshot_inner(UiTreeSnapshotInput {
+        app: input.app,
+        views: input.views,
+        meta: input.meta,
+        accesskit_update: None,
+        live_focused_egui_id: input.focused_egui_id,
+        host_close_dialog_open: input.host_close_dialog_open,
+        scope: input.scope,
+        include_bounds: input.include_bounds,
+    })
 }
 
 /// Build a [`UiTreeSnapshot`] (`ui.inspect`) using the freshly rendered [`EguiShellViewState`]
@@ -760,20 +774,31 @@ pub fn build_ui_tree_snapshot_from_egui_with_views(
     include_bounds: bool,
     _metrics: ViewportMetrics,
 ) -> UiTreeSnapshot {
-    build_ui_tree_snapshot_inner(app, views, meta, accesskit_update, None, false, scope, include_bounds)
+    build_ui_tree_snapshot_inner(UiTreeSnapshotInput {
+        app,
+        views,
+        meta,
+        accesskit_update,
+        live_focused_egui_id: None,
+        host_close_dialog_open: false,
+        scope,
+        include_bounds,
+    })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_ui_tree_snapshot_inner(
-    app: &UiApp,
-    views: &EguiShellViewState,
-    meta: &FrameInspectMeta,
-    accesskit_update: Option<&egui::accesskit::TreeUpdate>,
+struct UiTreeSnapshotInput<'a> {
+    app: &'a UiApp,
+    views: &'a EguiShellViewState,
+    meta: &'a FrameInspectMeta,
+    accesskit_update: Option<&'a egui::accesskit::TreeUpdate>,
     live_focused_egui_id: Option<egui::Id>,
     host_close_dialog_open: bool,
-    scope: Option<&str>,
+    scope: Option<&'a str>,
     include_bounds: bool,
-) -> UiTreeSnapshot {
+}
+
+fn build_ui_tree_snapshot_inner(input: UiTreeSnapshotInput<'_>) -> UiTreeSnapshot {
+    let UiTreeSnapshotInput { app, views, meta, accesskit_update, live_focused_egui_id, host_close_dialog_open, scope, include_bounds } = input;
     let doc = app.document();
     let ak = AccessKitLookup::from_update(accesskit_update);
 
@@ -900,6 +925,16 @@ fn build_ui_tree_snapshot_inner(
         None
     };
 
+    let mut live_announcements: Vec<crate::inspect::UiLiveAnnouncement> = views
+        .center_stage
+        .live_announcements
+        .iter()
+        .chain(views.canvas_view.live_announcements.iter())
+        .chain(views.center_stage.secondary_canvas_view.live_announcements.iter())
+        .cloned()
+        .collect();
+    live_announcements.sort_by_key(|a| a.seq);
+
     UiTreeSnapshot {
         active_sheet_id,
         active_sheet_kind,
@@ -934,6 +969,7 @@ fn build_ui_tree_snapshot_inner(
         canvas_elements,
         grid_cells,
         dialog: dialog_out,
+        live_announcements,
     }
 }
 

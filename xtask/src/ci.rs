@@ -69,13 +69,21 @@ fn run_stage(root: &Path, stage: &str) -> Result<(), String> {
 /// is a separate rustc lint and stays off here.
 const RUSTDOC_FLAGS: &str = "-D warnings";
 
+fn merge_rustdocflags(existing: Option<&str>) -> String {
+    match existing.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(prev) => format!("{prev} {RUSTDOC_FLAGS}"),
+        None => String::from(RUSTDOC_FLAGS),
+    }
+}
+
 /// Build the workspace API docs and fail on any rustdoc warning, so doc links cannot rot silently.
 fn rustdoc(root: &Path) -> Result<(), String> {
     let args = ["doc", "--locked", "--workspace", "--no-deps"];
-    println!("+ RUSTDOCFLAGS=\"{RUSTDOC_FLAGS}\" cargo {}", args.join(" "));
-    let status = std::process::Command::new("cargo")
+    let flags = merge_rustdocflags(std::env::var("RUSTDOCFLAGS").ok().as_deref());
+    println!("+ RUSTDOCFLAGS=\"{flags}\" cargo {}", args.join(" "));
+    let status = crate::cargo_command()
         .current_dir(root)
-        .env("RUSTDOCFLAGS", RUSTDOC_FLAGS)
+        .env("RUSTDOCFLAGS", &flags)
         .args(args)
         .status()
         .map_err(|e| format!("cargo {}: {e}", args.join(" ")))?;
@@ -276,6 +284,9 @@ mod tests {
 
     #[test]
     fn archived_tests_do_not_rebuild_or_override_the_archived_feature_selection() {
+        assert_eq!(super::merge_rustdocflags(None), "-D warnings");
+        assert_eq!(super::merge_rustdocflags(Some("   ")), "-D warnings");
+        assert_eq!(super::merge_rustdocflags(Some("--cfg docsrs")), "--cfg docsrs -D warnings");
         let args = test_args(Path::new("."), false, Some("tests.tar.zst"));
         assert!(args.windows(2).any(|pair| pair == ["--archive-file", "tests.tar.zst"]));
         assert!(!args.iter().any(|arg| ["--workspace", "--all-targets", "--locked"].contains(&arg.as_str())));
@@ -327,9 +338,20 @@ mod tests {
     fn workflow_runs_every_hosted_stage() {
         let workflow = include_str!("../../.github/workflows/ci.yml");
         let setup = include_str!("../../.github/actions/ci-setup/action.yml");
+        assert!(workflow.contains("stage: [lint, policy]"), "hosted CI must run independent quality stages (lint and policy) in parallel with build");
         assert!(
-            workflow.contains("stage: [lint, doctests, features, policy]"),
-            "hosted CI must run independent quality stages (including policy) in parallel with build"
+            workflow.contains("  features:\n") && workflow.contains("\"$RUNNER_TEMP/curvebook-ci\" ci features"),
+            "hosted CI must run the `features` stage on main/dispatch"
+        );
+        assert!(
+            workflow.contains("CARGO_PROFILE_TEST_DEBUG: '0'") && workflow.contains("CARGO_PROFILE_TEST_STRIP: symbols"),
+            "hosted CI `build` job must strip debug info from test binaries"
+        );
+        assert!(
+            workflow.contains("cargo test --locked --workspace --doc")
+                && workflow.contains("cargo doc --locked --workspace --no-deps")
+                && workflow.contains("RUSTDOCFLAGS: '-D warnings'"),
+            "hosted CI `build` job must run workspace doctests and rustdoc checks on the warm target directory"
         );
         for stage in ["tests", "performance"] {
             assert!(workflow.contains(&format!("- stage: {stage}")), "hosted CI build-dependent `checks` matrix must include `- stage: {stage}`");
@@ -342,6 +364,9 @@ mod tests {
         }
         assert!(workflow.contains("CURVEBOOK_CI_TEST_PARTITION:"), "hosted CI must forward matrix.partition via env");
         for stage in HOSTED_STAGES {
+            if *stage == "doctests" || *stage == "features" {
+                continue;
+            }
             assert!(
                 workflow.contains(&format!("[{stage},"))
                     || workflow.contains(&format!(", {stage},"))
@@ -446,7 +471,7 @@ mod tests {
             setup_yml.contains("3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4"),
             "ci-setup must pin cargo-about 0.9.3 SHA-256"
         );
-        assert!(ci_yml.contains("release-performance:") && ci_yml.contains("RELEASE_PERF_RESULT"), "ci.yml must wire release-performance into gate");
+        assert!(ci_yml.contains("features:") && ci_yml.contains("FEATURES_RESULT"), "ci.yml must wire features into gate");
         assert!(
             ci_yml.contains("checks-independent:") && ci_yml.contains("CHECKS_INDEPENDENT_RESULT"),
             "ci.yml must wire checks-independent into gate"
@@ -468,6 +493,8 @@ mod tests {
         for (wf_name, wf_src) in [("ci.yml", ci_yml), ("release-perf.yml", release_perf_yml), ("release.yml", release_yml)] {
             assert!(!wf_src.contains("r10_phase7_gates"), "{wf_name} contains stale r10_phase7_gates filter");
             assert!(!wf_src.contains("r10_22_b2_and_r10_1"), "{wf_name} contains retired r10_22_b2_and_r10_1 filter");
+        }
+        for (wf_name, wf_src) in [("release-perf.yml", release_perf_yml), ("release.yml", release_yml)] {
             assert!(
                 wf_src.contains("uses: ./.github/actions/run-release-perf"),
                 "{wf_name} must delegate release performance gates to `./.github/actions/run-release-perf`"
@@ -521,12 +548,17 @@ mod tests {
                 ".config/nextest.toml [profile.release-perf] must select release-only timing gate `{selector}`"
             );
         }
-        assert!(
-            ci_yml.contains("types: [opened, synchronize, reopened, ready_for_review]")
-                && !ci_yml.contains("labeled")
-                && ci_yml.contains("github.event.pull_request.draft == false"),
-            "ci.yml must skip draft PRs, run on ready_for_review, and not subscribe to labeled/unlabeled"
-        );
+        // CB-1984: Every other suite with release-only timing budgets (`desktop_perf_suite`, `stats_perf`,
+        // `anova_and_1m_perf::r15_2_egui_1m_column_ci_smoke`) must also be selected in both `.config/nextest.toml`
+        // and `.github/actions/run-release-perf/action.yml`.
+        for (filter_tok, action_tok) in [
+            ("binary(=desktop_perf_suite)", "-p curvebook --test desktop_perf_suite"),
+            ("binary(=stats_perf)", "-p curvebook-stats --test stats_perf"),
+            ("binary(=anova_and_1m_perf) & test(=r15_2_egui_1m_column_ci_smoke)", "--test anova_and_1m_perf"),
+        ] {
+            assert!(release_perf_profile.contains(filter_tok), ".config/nextest.toml [profile.release-perf] missing `{filter_tok}`");
+            assert!(run_release_perf_action.contains(action_tok), ".github/actions/run-release-perf/action.yml missing `{action_tok}`");
+        }
         assert!(
             release_perf_yml.contains("types: [labeled]") && release_perf_yml.contains("github.event.label.name == 'perf'"),
             "release-perf.yml must trigger release-performance gates when the `perf` label is added"
@@ -608,22 +640,14 @@ mod tests {
             }
         }
 
-        assert_eq!(
-            extract_py_strings(search_deploy_yml, "DOCS_EXCLUDED_EXACT"),
-            expected_docs_excl_exact,
-            "search-deploy.yml DOCS_EXCLUDED_EXACT drifted from pages.yml"
-        );
-        assert_eq!(
-            extract_py_strings(search_deploy_yml, "DOCS_EXCLUDED_PREFIXES"),
-            expected_docs_excl_prefixes,
-            "search-deploy.yml DOCS_EXCLUDED_PREFIXES drifted from pages.yml"
-        );
-        assert_eq!(
-            extract_py_strings(search_deploy_yml, "PAGES_PREFIXES"),
-            expected_prefixes,
-            "search-deploy.yml PAGES_PREFIXES drifted from pages.yml"
-        );
-        assert_eq!(extract_py_strings(search_deploy_yml, "PAGES_EXACT"), expected_exact, "search-deploy.yml PAGES_EXACT drifted from pages.yml");
+        for (name, expected) in [
+            ("DOCS_EXCLUDED_EXACT", expected_docs_excl_exact),
+            ("DOCS_EXCLUDED_PREFIXES", expected_docs_excl_prefixes),
+            ("PAGES_PREFIXES", expected_prefixes),
+            ("PAGES_EXACT", expected_exact),
+        ] {
+            assert_eq!(extract_py_strings(search_deploy_yml, name), expected, "search-deploy.yml {name} drifted from pages.yml");
+        }
     }
 
     #[cfg(unix)]
@@ -631,20 +655,9 @@ mod tests {
     fn clean_worktrees_script_respects_registered_worktrees_and_idle_targets() {
         use std::process::{Command, Stdio};
 
-        struct TempDirGuard(std::path::PathBuf);
-        impl Drop for TempDirGuard {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-
         let root = crate::workspace_root().expect("workspace root");
         let script = root.join("scripts/clean-worktrees.sh");
-        let base = std::env::temp_dir().join(format!("cb-clean-wt-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).expect("create temp dir");
-        let _guard = TempDirGuard(base.clone());
-
+        let base = crate::scan_util::test_support::TestDir::new("clean-wt-test");
         let repo = base.join("repo");
         std::fs::create_dir_all(&repo).expect("create repo dir");
         let git = |cwd: &Path, args: &[&str]| {
@@ -674,24 +687,26 @@ mod tests {
         std::fs::create_dir_all(scratch.join("target")).expect("create scratch target");
         std::fs::write(scratch.join("target/artifact"), "keep").expect("write scratch artifact");
 
-        // 2. Dirty merged worktree with a target dir.
-        let dirty_wt = wt_root.join("dirty-merged");
-        git(&repo, &["worktree", "add", "-b", "branch-dirty", dirty_wt.to_str().expect("utf8")]);
+        // 2-5. Registered worktrees (dirty-merged, clean-unmerged, clean-merged-busy, clean-merged-idle).
+        let add_wt = |name: &str, branch: &str| {
+            let dir = wt_root.join(name);
+            git(&repo, &["worktree", "add", "-b", branch, dir.to_str().expect("utf8")]);
+            std::fs::create_dir_all(dir.join("target")).expect("create wt target");
+            dir
+        };
+        let dirty_wt = add_wt("dirty-merged", "branch-dirty");
         std::fs::write(dirty_wt.join("dirty.txt"), "uncommitted").expect("write dirty file");
-        std::fs::create_dir_all(dirty_wt.join("target")).expect("create dirty target");
 
-        // 3. Clean unmerged worktree with a target dir.
-        let unmerged_wt = wt_root.join("clean-unmerged");
-        git(&repo, &["worktree", "add", "-b", "branch-unmerged", unmerged_wt.to_str().expect("utf8")]);
+        let unmerged_wt = add_wt("clean-unmerged", "branch-unmerged");
         std::fs::write(unmerged_wt.join("feature.txt"), "work").expect("write feature");
         git(&unmerged_wt, &["add", "feature.txt"]);
         git(&unmerged_wt, &["commit", "-m", "unmerged work"]);
-        std::fs::create_dir_all(unmerged_wt.join("target")).expect("create unmerged target");
 
-        // 4. Clean merged worktree with an active (busy) target dir holding an open file.
-        let busy_wt = wt_root.join("clean-merged-busy");
-        git(&repo, &["worktree", "add", "-b", "branch-busy", busy_wt.to_str().expect("utf8")]);
-        std::fs::create_dir_all(busy_wt.join("target")).expect("create busy target");
+        let busy_wt = add_wt("clean-merged-busy", "branch-busy");
+        std::fs::write(busy_wt.join("busy-merged.txt"), "done").expect("write busy-merged");
+        git(&busy_wt, &["add", "busy-merged.txt"]);
+        git(&busy_wt, &["commit", "-m", "busy branch work"]);
+        git(&repo, &["merge", "--no-ff", "branch-busy", "-m", "merge branch-busy"]);
         let busy_lock = busy_wt.join("target/.cargo-lock");
         std::fs::write(&busy_lock, "").expect("create busy lock");
         let mut holder = Command::new("bash")
@@ -703,23 +718,44 @@ mod tests {
             .stderr(Stdio::null())
             .spawn()
             .expect("spawn fd holder");
-        // Give the child process a brief moment to open the descriptor.
         std::thread::sleep(std::time::Duration::from_millis(150));
 
-        // 5. Clean merged worktree with an idle target dir.
-        let idle_wt = wt_root.join("clean-merged-idle");
-        git(&repo, &["worktree", "add", "-b", "branch-idle", idle_wt.to_str().expect("utf8")]);
-        std::fs::create_dir_all(idle_wt.join("target")).expect("create idle target");
+        let idle_wt = add_wt("clean-merged-idle", "branch-idle");
+        std::fs::write(idle_wt.join("idle-merged.txt"), "done").expect("write idle-merged");
+        git(&idle_wt, &["add", "idle-merged.txt"]);
+        git(&idle_wt, &["commit", "-m", "idle branch work"]);
+        git(&repo, &["merge", "--no-ff", "branch-idle", "-m", "merge branch-idle"]);
 
-        let dry_out = Command::new("bash").arg(&script).current_dir(&repo).output().expect("run dry-run");
+        let fresh_wt = add_wt("clean-fresh-unstarted", "branch-fresh");
+
+        // Default minimum age (3600s) protects newly merged worktrees as well as unstarted ones (CB-1951).
+        let default_dry_out = Command::new("bash").arg(&script).current_dir(&repo).output().expect("run default dry-run");
+        let default_dry_stdout = String::from_utf8_lossy(&default_dry_out.stdout);
+        assert!(default_dry_out.status.success(), "default dry-run failed: {}", String::from_utf8_lossy(&default_dry_out.stderr));
+        assert!(
+            default_dry_stdout.contains("[keep fresh (no commits)] clean-fresh-unstarted (branch-fresh)"),
+            "default dry-run must keep unstarted worktree:\n{default_dry_stdout}"
+        );
+        assert!(
+            default_dry_stdout.contains("[keep recent (<3600s)] clean-merged-idle (branch-idle)"),
+            "default dry-run must keep recently created merged worktree:\n{default_dry_stdout}"
+        );
+
+        let dry_out = Command::new("bash").arg(&script).current_dir(&repo).env("CURVEBOOK_WORKTREE_MIN_AGE_SECS", "0").output().expect("run dry-run");
         let dry_stdout = String::from_utf8_lossy(&dry_out.stdout);
         assert!(dry_out.status.success(), "dry-run failed: {}", String::from_utf8_lossy(&dry_out.stderr));
-        assert!(dry_stdout.contains("[skip non-worktree] scratch-folder"), "dry-run output:\n{dry_stdout}");
-        assert!(dry_stdout.contains("[keep target] dirty-merged/target"), "dry-run output:\n{dry_stdout}");
-        assert!(dry_stdout.contains("[keep target] clean-unmerged/target"), "dry-run output:\n{dry_stdout}");
-        assert!(dry_stdout.contains("[keep busy target] clean-merged-busy/target"), "dry-run output:\n{dry_stdout}");
-        assert!(dry_stdout.contains("[would clean target] clean-merged-idle/target"), "dry-run output:\n{dry_stdout}");
-        assert!(dry_stdout.contains("[would remove merged worktree] clean-merged-idle"), "dry-run output:\n{dry_stdout}");
+        for needle in [
+            "[skip non-worktree] scratch-folder",
+            "[keep target] dirty-merged/target",
+            "[keep target] clean-unmerged/target",
+            "[keep target] clean-fresh-unstarted/target",
+            "[keep fresh (no commits)] clean-fresh-unstarted (branch-fresh)",
+            "[keep busy target] clean-merged-busy/target",
+            "[would clean target] clean-merged-idle/target",
+            "[would remove merged worktree] clean-merged-idle",
+        ] {
+            assert!(dry_stdout.contains(needle), "dry-run missing `{needle}`:\n{dry_stdout}");
+        }
 
         // When lsof is unavailable, idle state cannot be established and target must be retained.
         let bin_no_lsof = base.join("bin-no-lsof");
@@ -734,8 +770,14 @@ mod tests {
                 }
             }
         }
-        let unverified_out =
-            Command::new("bash").arg(&script).arg("--apply").current_dir(&repo).env("PATH", &bin_no_lsof).output().expect("run apply without lsof");
+        let unverified_out = Command::new("bash")
+            .arg(&script)
+            .arg("--apply")
+            .current_dir(&repo)
+            .env("PATH", &bin_no_lsof)
+            .env("CURVEBOOK_WORKTREE_MIN_AGE_SECS", "0")
+            .output()
+            .expect("run apply without lsof");
         let unverified_stdout = String::from_utf8_lossy(&unverified_out.stdout);
         assert!(unverified_out.status.success(), "apply without lsof failed: {}", String::from_utf8_lossy(&unverified_out.stderr));
         assert!(
@@ -744,18 +786,30 @@ mod tests {
         );
         assert!(idle_wt.join("target").exists(), "idle target must be retained when idle state cannot be verified");
 
-        // Now run --apply with normal PATH: only clean-merged-idle is removed.
-        let apply_out = Command::new("bash").arg(&script).arg("--apply").current_dir(&repo).output().expect("run apply");
+        // Now run --apply with normal PATH and MIN_AGE_SECS=0: only clean-merged-idle is removed.
+        let apply_out = Command::new("bash")
+            .arg(&script)
+            .arg("--apply")
+            .current_dir(&repo)
+            .env("CURVEBOOK_WORKTREE_MIN_AGE_SECS", "0")
+            .output()
+            .expect("run apply");
         let apply_stdout = String::from_utf8_lossy(&apply_out.stdout);
         let _ = holder.kill();
         let _ = holder.wait();
         assert!(apply_out.status.success(), "apply failed: {}", String::from_utf8_lossy(&apply_out.stderr));
-        assert!(apply_stdout.contains("[cleaned target] clean-merged-idle/target"), "apply output:\n{apply_stdout}");
-        assert!(apply_stdout.contains("[removed merged worktree] clean-merged-idle"), "apply output:\n{apply_stdout}");
-        assert!(scratch.join("target/artifact").exists(), "scratch folder must not be touched");
-        assert!(dirty_wt.join("target").exists(), "dirty worktree target must be retained");
-        assert!(unmerged_wt.join("target").exists(), "unmerged worktree target must be retained");
-        assert!(busy_wt.join("target").exists(), "busy worktree target must be retained");
+        for needle in ["[cleaned target] clean-merged-idle/target", "[removed merged worktree] clean-merged-idle"] {
+            assert!(apply_stdout.contains(needle), "apply missing `{needle}`:\n{apply_stdout}");
+        }
+        for (path, label) in [
+            (scratch.join("target/artifact"), "scratch folder must not be touched"),
+            (dirty_wt.join("target"), "dirty worktree target must be retained"),
+            (unmerged_wt.join("target"), "unmerged worktree target must be retained"),
+            (fresh_wt.join("target"), "fresh unstarted worktree target must be retained"),
+            (busy_wt.join("target"), "busy worktree target must be retained"),
+        ] {
+            assert!(path.exists(), "{label}");
+        }
         assert!(!idle_wt.exists(), "clean merged idle worktree should be removed");
     }
 }

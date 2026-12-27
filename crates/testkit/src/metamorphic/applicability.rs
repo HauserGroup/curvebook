@@ -189,11 +189,13 @@ pub const ALL_TWO_GROUP_METHODS: [TwoGroupMethod; 17] = [
 pub const fn one_way_sub_method_key(method: OneWayMethod) -> &'static str {
     match method {
         OneWayMethod::OrdinaryAnova => "ordinary_anova",
+        OneWayMethod::WelchAnova => "welch_anova",
         OneWayMethod::BrownForsytheAndWelch => "brown_forsythe_and_welch",
         OneWayMethod::RepeatedMeasures { .. } => "repeated_measures",
         OneWayMethod::KruskalWallis => "kruskal_wallis",
         OneWayMethod::Friedman => "friedman",
         OneWayMethod::LognormalOrdinary => "lognormal_ordinary",
+        OneWayMethod::LognormalWelch => "lognormal_welch",
         OneWayMethod::LognormalWelchBf => "lognormal_welch_bf",
         OneWayMethod::LognormalRepeatedMeasures { .. } => "lognormal_repeated_measures",
         OneWayMethod::TrimmedMeansAnova => "trimmed_means_anova",
@@ -201,13 +203,15 @@ pub const fn one_way_sub_method_key(method: OneWayMethod) -> &'static str {
 }
 
 /// Complete list of representative [`OneWayMethod`] variants for exhaustiveness checks.
-pub const ALL_ONE_WAY_METHODS: [OneWayMethod; 9] = [
+pub const ALL_ONE_WAY_METHODS: [OneWayMethod; 11] = [
     OneWayMethod::OrdinaryAnova,
+    OneWayMethod::WelchAnova,
     OneWayMethod::BrownForsytheAndWelch,
     OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
     OneWayMethod::KruskalWallis,
     OneWayMethod::Friedman,
     OneWayMethod::LognormalOrdinary,
+    OneWayMethod::LognormalWelch,
     OneWayMethod::LognormalWelchBf,
     OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false },
     OneWayMethod::TrimmedMeansAnova,
@@ -303,14 +307,16 @@ pub const APPLICABILITY_TABLE: &[ApplicabilityRow] = &[
     row(AnalysisKindId::TwoGroupComparison, "shift_function", [APP, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N]),
     row(AnalysisKindId::TwoGroupComparison, "yuen_t", [APP, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N]),
     row(AnalysisKindId::TwoGroupComparison, "paired_yuen_t", [APP, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N]),
-    // --- OneWayAnova (all 9 OneWayMethod variants + AR(1) REML scenario) ---
+    // --- OneWayAnova (all 11 OneWayMethod variants + AR(1) REML scenario) ---
     row(AnalysisKindId::OneWayAnova, "ordinary_anova", [APP, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, APP]),
+    row(AnalysisKindId::OneWayAnova, "welch_anova", [APP, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, APP]),
     row(AnalysisKindId::OneWayAnova, "brown_forsythe_and_welch", [APP, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, APP]),
     row(AnalysisKindId::OneWayAnova, "repeated_measures", [APP, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N]),
     row(AnalysisKindId::OneWayAnova, "repeated_measures_ar1", [APP, APP, NA_NO_X, APP, NA_ORDERED, APP, APP, NA_NO_MEAN_SD_N]),
     row(AnalysisKindId::OneWayAnova, "kruskal_wallis", [APP, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N]),
     row(AnalysisKindId::OneWayAnova, "friedman", [APP, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N]),
     row(AnalysisKindId::OneWayAnova, "lognormal_ordinary", [NA_POS_Y, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N]),
+    row(AnalysisKindId::OneWayAnova, "lognormal_welch", [NA_POS_Y, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N]),
     row(AnalysisKindId::OneWayAnova, "lognormal_welch_bf", [NA_POS_Y, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N]),
     row(AnalysisKindId::OneWayAnova, "lognormal_repeated_measures", [NA_POS_Y, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N]),
     row(AnalysisKindId::OneWayAnova, "trimmed_means_anova", [APP, APP, NA_NO_X, APP, APP, APP, NA_NOT_AR1, NA_NO_MEAN_SD_N]),

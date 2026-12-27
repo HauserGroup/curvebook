@@ -6,15 +6,18 @@ use crate::TableKind;
 #[cfg(doc)]
 use super::AnalysisSpec;
 use super::biostats::{DEFAULT_TRIM_PROPORTION, default_trim_proportion, is_default_trim_proportion};
-use super::{ModelFormulaSpec, MultiplicitySpec, WeightingScheme, is_default};
+use super::{ModelFormulaSpec, MultiplicityMethod, MultiplicitySpec, WeightingScheme, is_default};
 
 /// Omnibus one-way comparison method across `k >= 2` groups (`crates/stats::anova`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum OneWayMethod {
-    /// Classical Fisher homoscedastic one-way ANOVA *F*-test (`df_between = k - 1`, `df_within = N - k`; Fisher 1925; Zar 2010).
-    #[default]
+    /// Classical Fisher homoscedastic one-way ANOVA *F*-test (`df_between = k - 1`, `df_within = N - k`; Fisher 1925; Zar 2010). Assumes equal group variances.
     OrdinaryAnova,
-    /// Heteroscedastic Brown–Forsythe `F*` and Welch `W` one-way ANOVA for groups with unequal variances (Brown & Forsythe 1974; Welch 1951).
+    /// Heteroscedastic Welch `W` one-way ANOVA as the single primary omnibus test without assuming equal group variances (Welch 1951; Delacre et al. 2019; `SP4.2`).
+    #[default]
+    #[serde(alias = "welch_anova", alias = "welch")]
+    WelchAnova,
+    /// Heteroscedastic Brown–Forsythe `F*` and Welch `W` one-way ANOVA for groups with unequal variances (Brown & Forsythe 1974; Welch 1951). Retained for saved projects and explicit sensitivity comparisons.
     BrownForsytheAndWelch,
     /// One-way repeated-measures ANOVA across matched subject rows (`ColumnDesignHint::PairedRepeatedMeasures`).
     RepeatedMeasures {
@@ -28,8 +31,11 @@ pub enum OneWayMethod {
     /// Ordinary homoscedastic one-way ANOVA on natural-log-transformed strictly positive observations (`ln(Y)`), back-transforming geometric mean ratios.
     #[serde(alias = "lognormal_ordinary", alias = "lognormal_one_way_anova")]
     LognormalOrdinary,
+    /// Heteroscedastic Welch one-way ANOVA on natural-log-transformed strictly positive observations (`ln(Y)`) as the single primary omnibus test.
+    #[serde(alias = "lognormal_welch", alias = "lognormal_welch_anova")]
+    LognormalWelch,
     /// Heteroscedastic Brown–Forsythe and Welch one-way ANOVA on natural-log-transformed strictly positive observations (`ln(Y)`).
-    #[serde(alias = "lognormal_welch_bf", alias = "lognormal_welch_anova")]
+    #[serde(alias = "lognormal_welch_bf")]
     LognormalWelchBf,
     /// Repeated-measures one-way ANOVA (or REML mixed model) on natural-log-transformed strictly positive observations (`ln(Y)`).
     LognormalRepeatedMeasures {
@@ -40,6 +46,68 @@ pub enum OneWayMethod {
     /// Heteroscedastic one-way ANOVA on trimmed means using Winsorized variances and Welch-type degrees of freedom (Wilcox 2017, §7.1).
     #[serde(alias = "trimmed_means_anova", alias = "trimmed_anova", alias = "yuen_anova", alias = "t1way")]
     TrimmedMeansAnova,
+}
+
+impl OneWayMethod {
+    /// Returns `true` for heteroscedastic Welch / Brown–Forsythe one-way methods that do not assume equal variances.
+    #[must_use]
+    pub const fn uses_welch_unequal_variances(self) -> bool {
+        matches!(self, Self::WelchAnova | Self::LognormalWelch | Self::BrownForsytheAndWelch | Self::LognormalWelchBf)
+    }
+
+    /// Default family-wise all-pairs follow-up procedure for this omnibus variance model (`SP8.4`, `SPD15`).
+    ///
+    /// - Welch unequal-variance methods default to **Games–Howell** (Games & Howell 1976).
+    /// - Equal-variance parametric and repeated-measures methods default to **Tukey–Kramer** (`TukeyHsd`).
+    /// - Nonparametric rank methods (`KruskalWallis`, `Friedman`) default to **Dunn** (`DunnRankSum`).
+    /// - Trimmed-means ANOVA defaults to **Holm–Bonferroni**.
+    #[must_use]
+    pub const fn default_all_pairs_multiplicity(self) -> MultiplicityMethod {
+        match self {
+            Self::WelchAnova | Self::LognormalWelch | Self::BrownForsytheAndWelch | Self::LognormalWelchBf => MultiplicityMethod::GamesHowell,
+            Self::OrdinaryAnova | Self::LognormalOrdinary | Self::RepeatedMeasures { .. } | Self::LognormalRepeatedMeasures { .. } => {
+                MultiplicityMethod::TukeyHsd
+            }
+            Self::KruskalWallis | Self::Friedman => MultiplicityMethod::DunnRankSum,
+            Self::TrimmedMeansAnova => MultiplicityMethod::HolmBonferroni,
+        }
+    }
+
+    /// Default family-wise treatment-versus-control follow-up specification for this omnibus variance model (`SP8.4`, `SPD15`).
+    ///
+    /// - Welch unequal-variance methods default to **Holm-adjusted Welch tests** (`HolmBonferroni` with `control_column`).
+    /// - Equal-variance parametric and repeated-measures methods default to **Dunnett** (`Dunnett { control_column }`).
+    /// - Nonparametric rank methods default to **Dunn** with `control_column`.
+    #[must_use]
+    pub const fn default_vs_control_multiplicity(self, control_column: usize) -> MultiplicitySpec {
+        match self {
+            Self::WelchAnova | Self::LognormalWelch | Self::BrownForsytheAndWelch | Self::LognormalWelchBf | Self::TrimmedMeansAnova => {
+                MultiplicitySpec {
+                    method: MultiplicityMethod::HolmBonferroni,
+                    threshold: 0.05,
+                    report_confidence_intervals: true,
+                    control_column: Some(control_column),
+                    selected_pairs: None,
+                }
+            }
+            Self::OrdinaryAnova | Self::LognormalOrdinary | Self::RepeatedMeasures { .. } | Self::LognormalRepeatedMeasures { .. } => {
+                MultiplicitySpec {
+                    method: MultiplicityMethod::Dunnett { control_column },
+                    threshold: 0.05,
+                    report_confidence_intervals: true,
+                    control_column: None,
+                    selected_pairs: None,
+                }
+            }
+            Self::KruskalWallis | Self::Friedman => MultiplicitySpec {
+                method: MultiplicityMethod::DunnRankSum,
+                threshold: 0.05,
+                report_confidence_intervals: true,
+                control_column: Some(control_column),
+                selected_pairs: None,
+            },
+        }
+    }
 }
 
 /// Denominator degrees-of-freedom approximation for REML mixed-effects ANOVA and nested models.
@@ -78,19 +146,51 @@ pub struct OneWayAnovaSpec {
     /// Proportion trimmed from each tail in `[0.0, 0.5)` for [`OneWayMethod::TrimmedMeansAnova`] (default `0.20`; Wilcox 2017).
     #[serde(default = "default_trim_proportion", skip_serializing_if = "is_default_trim_proportion")]
     pub trim_proportion: f64,
+    /// Optional primary sphericity epsilon correction (`None`, `GreenhouseGeisser`, or `HuynhFeldt`)
+    /// for repeated-measures one-way ANOVA (Greenhouse & Geisser 1959; Huynh & Feldt 1976).
+    /// When `None`, falls back to the legacy `geisser_greenhouse` flag on `method`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sphericity_correction: Option<RmSphericityCorrection>,
+}
+
+impl OneWayAnovaSpec {
+    /// Construct a [`OneWayAnovaSpec`] for `method` paired with its family-wise all-pairs follow-up default (`SP8.4`, `SPD15`).
+    #[must_use]
+    pub fn for_method(method: OneWayMethod) -> Self {
+        Self {
+            method,
+            mixed_effects_reml: false,
+            df_method: MixedModelDfMethod::default(),
+            residual_covariance: ResidualCovariance::default(),
+            compute_effect_sizes: true,
+            multiplicity: MultiplicitySpec { method: method.default_all_pairs_multiplicity(), ..MultiplicitySpec::default() },
+            trim_proportion: DEFAULT_TRIM_PROPORTION,
+            sphericity_correction: None,
+        }
+    }
+
+    /// Resolve the effective primary [`RmSphericityCorrection`] for repeated-measures one-way ANOVA.
+    ///
+    /// Honors an explicit [`Self::sphericity_correction`] when `Some`, otherwise falls back to the
+    /// legacy `geisser_greenhouse` boolean on [`OneWayMethod::RepeatedMeasures`] /
+    /// [`OneWayMethod::LognormalRepeatedMeasures`].
+    #[must_use]
+    pub const fn effective_sphericity_correction(&self) -> RmSphericityCorrection {
+        if let Some(corr) = self.sphericity_correction {
+            return corr;
+        }
+        match self.method {
+            OneWayMethod::RepeatedMeasures { geisser_greenhouse: true } | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true } => {
+                RmSphericityCorrection::GreenhouseGeisser
+            }
+            _ => RmSphericityCorrection::None,
+        }
+    }
 }
 
 impl Default for OneWayAnovaSpec {
     fn default() -> Self {
-        Self {
-            method: OneWayMethod::default(),
-            mixed_effects_reml: false,
-            df_method: MixedModelDfMethod::default(),
-            residual_covariance: ResidualCovariance::default(),
-            compute_effect_sizes: false,
-            multiplicity: MultiplicitySpec::default(),
-            trim_proportion: DEFAULT_TRIM_PROPORTION,
-        }
+        Self::for_method(OneWayMethod::default())
     }
 }
 
@@ -249,7 +349,7 @@ pub struct FactorialAnovaSpec {
     /// When `true`, runs Spearman rank heteroscedasticity testing of `|residual|` vs predicted values.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub heteroscedasticity_test: bool,
-    /// Optional explicit selective-term [`ModelFormulaSpec`] overriding `max_interaction_order` on `MultipleVariables` factorial ANOVA.
+    /// Optional explicit selective-term [`ModelFormulaSpec`] overriding `max_interaction_order`. Classical repeated-measures ANOVA fits only the full model; other formulas need REML.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub formula: Option<ModelFormulaSpec>,
     /// Optional explicit three-way repeated-measures flags `[factor_0, factor_1, factor_2]` (`[factor1_rm, factor2_rm, row_rm]` on `GroupedTable`; matching `multifactor_columns[0..3]` on `MultipleVariablesTable`) covering all 8 three-way RM topologies.
@@ -258,6 +358,189 @@ pub struct FactorialAnovaSpec {
     /// When `true`, emits a consolidated tidy data tab for downstream inspection/graphing of three-way tables.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub emit_consolidated_data_tab: bool,
+}
+
+impl FactorialAnovaSpec {
+    /// Return `true` when this specification includes at least one repeated-measures factor
+    /// (via two-way [`Self::repeated_measures`] or explicit [`Self::three_way_rm_factors`]).
+    #[must_use]
+    pub const fn has_repeated_measures(&self) -> bool {
+        !matches!(self.repeated_measures, RepeatedMeasuresDesign::None)
+            || (self.three_way && matches!(self.three_way_rm_factors, Some([true, _, _] | [_, true, _] | [_, _, true])))
+    }
+
+    /// Return `true` when the settings name a control group or selected pairs by level number.
+    #[must_use]
+    pub const fn names_levels(&self) -> bool {
+        self.multiplicity.effective_control_column().is_some() || self.multiplicity.selected_pairs.is_some()
+    }
+
+    /// These settings with three-way analysis of a Grouped table switched on or off, naming the same
+    /// rows and table cells as before.
+    ///
+    /// `rows` and `columns` are the table size and `selected` its analysed columns (empty for all).
+    /// Returns `None` when a control, pair or cell has no equivalent in the other design, such as a
+    /// control column when the columns become two crossed factors.
+    #[must_use]
+    pub fn with_three_way(&self, three_way: bool, rows: usize, columns: usize, selected: &[usize]) -> Option<Self> {
+        let mut next = self.clone();
+        next.three_way = three_way;
+        if three_way == self.three_way {
+            return Some(next);
+        }
+        let (row_factor, new_row_factor) = if three_way { (0, 2) } else { (2, 0) };
+        next.control_factor = match self.control_factor {
+            Some(factor) if factor == row_factor => Some(new_row_factor),
+            _ if self.names_levels() => return None,
+            _ => None,
+        };
+        let analysed: Vec<usize> = if selected.is_empty() { (0..columns).collect() } else { selected.to_vec() };
+        if !self.preselected_pairs.is_empty() && analysed.len() != 4 {
+            return None;
+        }
+        let convert = |cell: usize| -> Option<usize> {
+            if three_way {
+                let position = analysed.iter().position(|&c| Some(c) == cell.checked_rem(columns))?;
+                position.checked_mul(rows)?.checked_add(cell.checked_div(columns)?)
+            } else {
+                let column = *analysed.get(cell.checked_div(rows)?)?;
+                cell.checked_rem(rows)?.checked_mul(columns)?.checked_add(column)
+            }
+        };
+        for (a, b) in &mut next.preselected_pairs {
+            (*a, *b) = (convert(*a)?, convert(*b)?);
+        }
+        Some(next)
+    }
+
+    /// These settings with other factor columns of a Multiple Variables table, naming the same levels
+    /// as before.
+    ///
+    /// Returns `None` when the factor of the control or selected pairs is dropped, or when
+    /// preselected cells would belong to another design.
+    #[must_use]
+    pub fn with_factor_columns(&self, factors: Vec<usize>) -> Option<Self> {
+        let mut next = self.clone();
+        if factors != self.multifactor_columns {
+            if !self.preselected_pairs.is_empty() {
+                return None;
+            }
+            if let Some(factor) = self.control_factor {
+                let moved = self.multifactor_columns.get(factor).and_then(|column| factors.iter().position(|c| c == column));
+                if moved.is_none() && self.names_levels() {
+                    return None;
+                }
+                next.control_factor = moved;
+            }
+            next.multifactor_columns = factors;
+        }
+        Some(next)
+    }
+
+    /// Matched factors of a three-way design in factor order: `[factor 1, factor 2, row factor]` on a
+    /// Grouped table, the three factor columns on a Multiple Variables table.
+    #[must_use]
+    pub const fn effective_three_way_rm_factors(&self) -> [bool; 3] {
+        if let Some(flags) = self.three_way_rm_factors {
+            return flags;
+        }
+        match self.repeated_measures {
+            RepeatedMeasuresDesign::None => [false, false, false],
+            RepeatedMeasuresDesign::RowFactorMatched => [false, false, true],
+            RepeatedMeasuresDesign::ColumnFactorMatched => [true, true, false],
+            RepeatedMeasuresDesign::BothFactorsMatched => [true, true, true],
+        }
+    }
+
+    /// Choose the matched axis of the design. A three-way design records the matched factors too.
+    ///
+    /// A new analysis that becomes matched starts with the Greenhouse–Geisser correction (`SP4.4`).
+    /// A design that is no longer matched has no correction. Otherwise the correction is kept, so
+    /// editing a saved analysis or moving to another axis does not change it.
+    pub fn set_repeated_measures_design(&mut self, design: RepeatedMeasuresDesign, is_new_analysis: bool) {
+        let was_rm = self.has_repeated_measures();
+        self.repeated_measures = design;
+        self.three_way_rm_factors = None;
+        self.settle_matching(was_rm, is_new_analysis);
+    }
+
+    /// Matched axis of a Grouped table that is closest to three-way `flags`.
+    const fn matched_axis(flags: [bool; 3]) -> RepeatedMeasuresDesign {
+        match flags {
+            [false, false, false] => RepeatedMeasuresDesign::None,
+            [false, false, true] => RepeatedMeasuresDesign::RowFactorMatched,
+            [_, _, false] => RepeatedMeasuresDesign::ColumnFactorMatched,
+            [_, _, true] => RepeatedMeasuresDesign::BothFactorsMatched,
+        }
+    }
+
+    /// Choose the matched factors of a three-way design, with the same correction rules as
+    /// [`Self::set_repeated_measures_design`].
+    pub fn set_three_way_rm_factors(&mut self, flags: [bool; 3], is_new_analysis: bool) {
+        let was_rm = self.has_repeated_measures();
+        self.repeated_measures = Self::matched_axis(flags);
+        self.three_way_rm_factors = Some(flags);
+        self.settle_matching(was_rm, is_new_analysis);
+    }
+
+    /// Switch three-way analysis on or off, carrying the matching over to the other design.
+    pub fn set_three_way(&mut self, three_way: bool, is_new_analysis: bool) {
+        if three_way == self.three_way {
+            return;
+        }
+        let was_rm = self.has_repeated_measures();
+        self.three_way = three_way;
+        if three_way {
+            self.max_interaction_order = self.max_interaction_order.max(3);
+        } else if self.multifactor_columns.is_empty() {
+            self.repeated_measures = Self::matched_axis(self.effective_three_way_rm_factors());
+        }
+        self.three_way_rm_factors = None;
+        self.settle_matching(was_rm, is_new_analysis);
+    }
+
+    /// Change the sphericity correction without changing how the model is fitted.
+    ///
+    /// Classical three-way repeated-measures ANOVA runs when a correction is set or the matched
+    /// factors are listed, so they are listed before the correction is removed.
+    pub fn set_sphericity_correction(&mut self, correction: RmSphericityCorrection) {
+        if correction == RmSphericityCorrection::None && self.sphericity_correction != RmSphericityCorrection::None {
+            self.record_three_way_rm_factors();
+        }
+        self.sphericity_correction = correction;
+    }
+
+    /// List the matched factors of a matched three-way design explicitly.
+    pub fn record_three_way_rm_factors(&mut self) {
+        let flags = self.effective_three_way_rm_factors();
+        if self.three_way && flags.contains(&true) {
+            self.three_way_rm_factors = Some(flags);
+        }
+    }
+
+    /// Bring the axis, the three-way flags and the correction in step after a change of design.
+    fn settle_matching(&mut self, was_rm: bool, is_new_analysis: bool) {
+        if self.three_way {
+            self.record_three_way_rm_factors();
+            if !self.multifactor_columns.is_empty() && self.has_repeated_measures() {
+                // A Multiple Variables table matches subjects by its Label column and is always
+                // fitted by classical ANOVA, so only the flags describe its design.
+                self.repeated_measures = RepeatedMeasuresDesign::None;
+                self.mixed_effects_reml = false;
+                self.residual_covariance = ResidualCovariance::CompoundSymmetry;
+            }
+            if self.three_way_rm_factors == Some([false; 3]) {
+                self.three_way_rm_factors = None;
+            }
+        } else {
+            self.three_way_rm_factors = None;
+        }
+        if !self.has_repeated_measures() {
+            self.sphericity_correction = RmSphericityCorrection::None;
+        } else if is_new_analysis && !was_rm && self.sphericity_correction == RmSphericityCorrection::None {
+            self.sphericity_correction = RmSphericityCorrection::GreenhouseGeisser;
+        }
+    }
 }
 
 impl Default for FactorialAnovaSpec {
@@ -399,6 +682,19 @@ impl Default for ContingencyMethod {
     }
 }
 
+/// Confidence-interval method for `2 × 2` diagnostic accuracy metrics (sensitivity, specificity,
+/// PPV, NPV) in [`ContingencySpec`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum DiagnosticCiMethod {
+    /// Two-sided Wilson (1927) score binomial proportion interval (default).
+    #[default]
+    #[serde(alias = "wilson", alias = "wilson_score")]
+    Wilson,
+    /// Two-sided exact Clopper–Pearson (1934) Beta-quantile binomial proportion interval.
+    #[serde(alias = "clopper_pearson", alias = "exact")]
+    ClopperPearson,
+}
+
 /// Categorical contingency, goodness-of-fit, diagnostic accuracy, or kappa specification.
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct ContingencySpec {
@@ -406,8 +702,11 @@ pub struct ContingencySpec {
     pub method: ContingencyMethod,
     /// When `true` on `2 × 2` tables, reports Odds Ratio (Baptista–Pike exact conditional mid-*p* / Fisher CI; Baptista & Pike 1977), Relative Risk (Koopman asymptotic score CI; Koopman 1984), Difference in Proportions (Newcombe Wilson score CI; Newcombe 1998), and Number Needed to Treat (`NNT = 1 / |RD|`).
     pub compute_odds_and_risk_ratios: bool,
-    /// When `true` on `2 × 2` tables, reports diagnostic Sensitivity, Specificity, and Positive/Negative Predictive Values (`PPV`/`NPV`) with Wilson score CIs (Wilson 1927).
+    /// When `true` on `2 × 2` tables, reports diagnostic Sensitivity, Specificity, and Positive/Negative Predictive Values (`PPV`/`NPV`) with Wilson score (Wilson 1927) or exact Clopper–Pearson (Clopper & Pearson 1934) CIs according to [`Self::diagnostic_ci_method`].
     pub compute_sensitivity_specificity: bool,
+    /// Confidence-interval method (`Wilson` default or `ClopperPearson` exact) for `2 × 2` diagnostic accuracy proportions when [`Self::compute_sensitivity_specificity`] is `true`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub diagnostic_ci_method: DiagnosticCiMethod,
     /// When `true`, reports Pearson's `phi` (`2 × 2`) and Cramér's `V = sqrt(X^2 / (N * min(r - 1, c - 1)))` association coefficients (Cramér 1946).
     pub compute_phi_and_cramers_v: bool,
     /// Optional non-negative expected category weights for one-way goodness-of-fit on [`TableKind::PartsOfWhole`] tables (normalized internally to sum to `1.0`); `None` tests discrete uniform `1 / k` proportions.
@@ -587,10 +886,14 @@ pub enum RocCiMethod {
 }
 
 /// Receiver Operating Characteristic (ROC) curve analysis specification (`crates/stats::roc`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct RocSpec {
     /// Confidence-interval estimator (`DeLong`, `HanleyMcNeil`, or `Newcombe`) used for the AUC standard error, *z*-test against `0.5`, and confidence interval at [`AnalysisSpec::confidence_level`].
     pub ci_method: RocCiMethod,
+    /// Optional user-supplied pre-specified classification cutpoint (`value >= cutpoint` classified as positive)
+    /// evaluated with confirmatory sensitivity, specificity, and Wilson score CIs (`SP3.2`, `R33.16`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prespecified_cutpoint: Option<f64>,
 }
 
 /// Exponential-dispersion family and canonical link for Generalized Linear Models (`crates/stats::regression`; McCullagh & Nelder 1989).

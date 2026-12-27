@@ -4,27 +4,12 @@
 //! accuracy, alpha-aware significance legends, hook formatting, and power analysis descriptions.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::prelude::*;
 use std::fs;
 use std::process::Command;
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AncovaSpec, BlandAltmanSpec, Cell, CellCoord, CellExclusionNote, CiBound, ColumnDesignHint, ColumnTable,
-    CompetingRisksSpec, ConfidenceLevel, ConstantValue, ContingencyMethod, ContingencySpec, CoxTieMethod, DataSheet, DescriptiveMetricVisibility,
-    DescriptiveSpec, ErrorCode, FactorialAnovaSpec, FitMethod, FrequencyBinningRule, FrequencyDistributionSpec, GlmDispersionMode, GlmFamily,
-    GlmSpec, HookSource, InfoSheet, LinearRegressionSpec, LognormalRowTestMode, ModelComparisonSpec, MultipleRowTestsSpec, MultiplicityMethod,
-    MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, NestedTable, NonlinearFitSpec, NormalizeAnchor, OneWayAnovaSpec, OneWayMethod,
-    PValueFormat, ParameterRule, ParameterScope, PassingBablokSpec, PowerAnalysisSpec, PowerEffectSpec, PowerSolveTarget, PowerTailMode,
-    PowerTestFamily, ProjectDocument, RegressionCiMethod, RemlZeroVariancePolicy, RepeatedMeasuresDesign, ResidualCovariance, ResultCell,
-    ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, RmSphericityCorrection, RowStatisticsSpec, RowSummaryKind, SheetId,
-    SubcolumnMode, SumOfSquaresType, SurvivalAnalysisSpec, SurvivalTable, TableArchetype, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec,
-    VariableRole, WeightingScheme, WeightingSource, XyTable,
-};
-use curvebook_engine::Session;
-use curvebook_engine::methods_report::{
-    ReportFormat, ReportScope, describe_power_analysis_spec, generate_methods_report, generate_methods_report_with_scope,
-};
+use curvebook_engine::methods_report::{ReportScope, describe_power_analysis_spec, generate_methods_report_with_scope};
 use curvebook_testkit::{TempDirGuard, find_tool_on_path, rm_three_group_column_sheet, three_group_column_sheet, two_dataset_4pl_xy_sheet};
-use serde_json::json;
 
 use super::common::{
     assert_clean_room_prose, assert_report_contains, col_sheet, col_sheet_hint, contingency_sheet, err_cmd, grouped_rep_sheet, mv_sheet, ok_cmd,
@@ -99,7 +84,7 @@ fn format_parsing_and_error_handling() {
     assert_eq!((ReportFormat::PlainText.as_str(), ReportFormat::Markdown.as_str(), ReportFormat::Latex.as_str()), ("plain", "markdown", "latex"));
     let doc = ProjectDocument::new("Empty Doc").unwrap();
     assert!(generate_methods_report(&doc, &SheetId::new(""), ReportFormat::PlainText).is_err());
-    assert_eq!(generate_methods_report(&doc, &SheetId::new("missing-result"), ReportFormat::Markdown).unwrap_err().code, ErrorCode::NotFound);
+    assert_eq!(generate_methods_report(&doc, &SheetId::new("missing-result"), ReportFormat::Markdown).unwrap_err().code(), ErrorCode::NotFound);
 }
 
 #[test]
@@ -192,7 +177,7 @@ fn t_test_and_anova_reports_all_formats_and_preserve_stored_numbers() {
             tex.contains("\\section*{")
                 && tex.contains("\\subsection*{Statistical and Mathematical Methods}")
                 && tex.contains("95\\%")
-                && tex.contains("exact P values")
+                && tex.contains("confidence intervals and P values")
                 && !tex.contains("$p < \\alpha$")
                 && tex.contains("\\begin{tabular}")
         );
@@ -350,7 +335,7 @@ fn nonlinear_regression_formula_rout_weighting_global_comparison_and_latex_escap
         "$\\ge 0.1$",
         "$\\le 10$",
         "95\\%",
-        "exact P values",
+        "confidence intervals and P values",
         "IC50\\_Project \\& 100\\% \\$Test\\$",
         "Dose\\_Response\\_100\\% \\& \\$Assay\\$",
     ] {
@@ -1174,8 +1159,8 @@ fn factorial_rm_estimator_and_effect_sizes() {
     let rep_u = rep_txt(session.document(), "res-rm-un");
     assert!(
         rep_u.contains("unstructured residual covariance matrix")
-            && rep_u.contains("Partial eta-squared effect sizes were calculated")
-            && !rep_u.contains("Partial eta-squared and eta-squared")
+            && rep_u.contains("Effect sizes are not reported for REML mixed-effects fits")
+            && !rep_u.contains("artial eta-squared")
             && !rep_u.contains("omega-squared")
     );
 
@@ -1185,8 +1170,8 @@ fn factorial_rm_estimator_and_effect_sizes() {
         rep_r.contains("compound-symmetry")
             && rep_r.contains("REML")
             && !rep_r.contains("classical balanced")
-            && rep_r.contains("Partial eta-squared effect sizes were calculated")
-            && !rep_r.contains("Partial eta-squared and eta-squared")
+            && rep_r.contains("Effect sizes are not reported for REML mixed-effects fits")
+            && !rep_r.contains("artial eta-squared")
             && !rep_r.contains("omega-squared")
     );
 
@@ -1206,8 +1191,8 @@ fn factorial_rm_estimator_and_effect_sizes() {
     assert!(
         rep_ar1.contains("AR(1)")
             && rep_ar1.contains("REML")
-            && rep_ar1.contains("Partial eta-squared effect sizes were calculated")
-            && !rep_ar1.contains("Partial eta-squared and eta-squared")
+            && rep_ar1.contains("Effect sizes are not reported for REML mixed-effects fits")
+            && !rep_ar1.contains("artial eta-squared")
     );
 }
 
@@ -1257,7 +1242,7 @@ fn power_analysis_effective_info_values_and_spec_description() {
                 && rep.contains("target power = 0.95")
                 && !rep.contains("alpha = 0.05")
                 && !rep.contains("target power = 0.8")
-                && !rep.contains("confidence intervals and exact P values"),
+                && !rep.contains("confidence intervals and P values"),
             "unexpected power report ({fmt:?}):\n{rep}"
         );
     }
@@ -1403,7 +1388,7 @@ fn mi_clamping_nonlinear_rules_pb_deming_and_power_dirty_fallback() {
     assert!(dsl_rep.contains("Fixed parameters (a priori):") && dsl_rep.contains("Kd: fixed constant 5") && !dsl_rep.contains("BogusParam"));
     assert!(dsl_rep.contains("Ignored 1 unrecognized and 0 superseded duplicate"));
 
-    assert_eq!(generate_methods_report(&synth_doc, &SheetId::new("missing-res"), ReportFormat::PlainText).unwrap_err().code, ErrorCode::NotFound);
+    assert_eq!(generate_methods_report(&synth_doc, &SheetId::new("missing-res"), ReportFormat::PlainText).unwrap_err().code(), ErrorCode::NotFound);
 
     let mut s_pwr = Session::new();
     ok_cmd(&mut s_pwr, "sheet.createData", json!({ "sheet_id": "col-1", "kind": "column", "cols": 2, "rows": 2, "auto_info": true }));
@@ -2009,14 +1994,14 @@ fn methods_report_gates_unavailable_tost_and_descriptive_bootstrap() {
     let mut tbl = ColumnTable::new(ColumnDesignHint::default(), 2, 5).unwrap();
     tbl.data_sets[0].title = String::from("Tied");
     tbl.data_sets[1].title = String::from("Other");
-    for (r, (&a, &b)) in [1.0, 1.0, 1.0, 1.0, 5.0].iter().zip([2.0, 2.5, 3.0, 3.5, 4.0].iter()).enumerate() {
+    for (r, (&a, &b)) in [1.0, 1.0, 1.0, 1.0, 1.0].iter().zip([2.0, 2.5, 3.0, 3.5, 4.0].iter()).enumerate() {
         tbl.data_sets[0].cells[r][0] = Cell::number(a);
         tbl.data_sets[1].cells[r][0] = Cell::number(b);
     }
     let ds = DataSheet::new("col-gate", "Gating", TableArchetype::Column(tbl)).unwrap();
     let mut session = session_with("Methods Gate", vec![ds]);
 
-    // Descriptive bootstrap on single heavily-tied column where BCa fails: must not claim CIs "were computed".
+    // Descriptive bootstrap on single constant column where BCa fails (`ZeroVariance`): must not claim CIs "were computed".
     session
         .execute(
             "analysis.run",
@@ -2050,11 +2035,7 @@ fn methods_report_gates_unavailable_tost_and_descriptive_bootstrap() {
                 "confidence_percent": 50.0,
                 "kind": AnalysisKind::TwoGroupComparison(TwoGroupSpec {
                     method: TwoGroupMethod::UnpairedT,
-                    equivalence: Some(curvebook_doc::EquivalenceSpec {
-                        lower: -1.0,
-                        upper: 1.0,
-                        unit: curvebook_doc::EquivalenceBoundsUnit::Raw,
-                    }),
+                    equivalence: Some(curvebook_doc::EquivalenceSpec::new(-1.0, 1.0, curvebook_doc::EquivalenceBoundsUnit::Raw)),
                     ..Default::default()
                 }),
             }),
@@ -2305,7 +2286,7 @@ fn methods_report_runtime_honesty_bounds_and_lead_sentences() {
     res_tr.status = ResultStatus::UpToDate;
     doc.result_sheets.push(res_tr);
     let rep_tr = generate_methods_report(&doc, &SheetId::new("res-tr"), ReportFormat::PlainText).unwrap();
-    assert!(!rep_tr.contains("confidence intervals and exact P values"), "Transform FullReport must omit CIs/P values:\n{rep_tr}");
+    assert!(!rep_tr.contains("confidence intervals and P values"), "Transform FullReport must omit CIs/P values:\n{rep_tr}");
 
     let mut robust_spec = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
     robust_spec.method = FitMethod::RobustCauchy;
@@ -2314,7 +2295,7 @@ fn methods_report_runtime_honesty_bounds_and_lead_sentences() {
     res_rob.status = ResultStatus::UpToDate;
     doc.result_sheets.push(res_rob);
     let rep_rob = generate_methods_report(&doc, &SheetId::new("res-rob"), ReportFormat::PlainText).unwrap();
-    assert!(!rep_rob.contains("confidence intervals and exact P values"), "RobustCauchy FullReport must omit CIs/P values:\n{rep_rob}");
+    assert!(!rep_rob.contains("confidence intervals and P values"), "RobustCauchy FullReport must omit CIs/P values:\n{rep_rob}");
 
     // 5. CB-430: Scalars & column headers capped with truncation footnotes, plus excess row cells note.
     let mut res_wide = ResultSheet::new(AnalysisSpec::new("res-wide", "col-1", AnalysisKind::DescriptiveStats(Default::default())).unwrap()).unwrap();
@@ -2427,7 +2408,7 @@ fn methods_report_predicted_y_irls_withholds_likelihood_criteria_and_respects_di
 
 #[test]
 fn custom_bracket_labels_reported_verbatim_as_typed_text_in_methods_report() {
-    use curvebook_doc::{BracketLabelMode, BracketStyle, GraphSheet, PairwiseBracketSpec};
+    use curvebook_doc::{BracketLabelMode, GraphSheet, PairwiseBracketSpec};
 
     let ds = col_sheet("col-br-mr", "BracketMethods", &[("Ctrl", &[10.0, 12.0, 11.0]), ("Drug", &[20.0, 22.0, 21.0])]);
     let mut session = session_with("Bracket Provenance", vec![ds.clone()]);
@@ -2436,15 +2417,8 @@ fn custom_bracket_labels_reported_verbatim_as_typed_text_in_methods_report() {
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-br-mr"), &ds).unwrap();
     gs.title = String::from("Dose Response");
     gs.spec.comparisons.push(PairwiseBracketSpec {
-        result_sheet_id: SheetId::new("res-tt-br"),
-        group_a: 0,
-        group_b: 1,
-        style: BracketStyle::Square,
         label_mode: BracketLabelMode::Custom(String::from("Pilot p < 0.01 (typed)")),
-        hide_if_non_significant: false,
-        stroke_width_pt: 1.0,
-        font_size_pt: 8.5,
-        bracket_step_pt: 14.0,
+        ..super::common::bracket("res-tt-br", 0, 1)
     });
     let mut doc = session.document().clone();
     doc.add_graph_sheet(gs).unwrap();

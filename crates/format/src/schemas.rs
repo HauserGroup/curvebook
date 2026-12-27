@@ -6,7 +6,8 @@ use curvebook_doc::schema::{
     string_schema,
 };
 use curvebook_doc::{
-    CURRENT_SCHEMA_VERSION, MAX_IMAGE_ASSET_BYTES, MAX_PLATE_WELLS, MAX_PROJECT_IMAGE_ASSETS, MAX_SHEETS_PER_PROJECT, MAX_TITLE_BYTES, SheetId,
+    CURRENT_SCHEMA_VERSION, MAX_IMAGE_ASSET_BYTES, MAX_IMAGE_DIM_PX, MAX_PLATE_WELLS, MAX_PROJECT_IMAGE_ASSETS, MAX_SHEETS_PER_PROJECT,
+    MAX_TITLE_BYTES, SheetId,
 };
 
 use crate::plate::CURRENT_PLATE_MAP_VERSION;
@@ -29,6 +30,14 @@ const MAX_BATCH_COMMANDS: u64 = 2_000;
 const MAX_BATCH_EXPORTS: u64 = 500;
 const MIN_BATCH_RASTER_DPI: i64 = 18;
 const MAX_BATCH_RASTER_DPI: i64 = 2_400;
+/// Same limit as [`curvebook_doc::MAX_SUBCOLUMNS`].
+const MAX_BATCH_INPUT_REPLICATES: i64 = 512;
+/// Maximum batch raster export width/height in pixels (`CB-1365`).
+///
+/// Derived from the L1 shared [`MAX_IMAGE_DIM_PX`] ceiling (`16,384 px`, matching
+/// `curvebook_render::MAX_RASTER_DIM_PX`), because `curvebook-format` and `curvebook-render` are
+/// sibling Layer 3 crates in `xtask/src/layers/deps.rs` and `format` cannot depend on `render`.
+const MAX_BATCH_RASTER_DIM_PX: i64 = MAX_IMAGE_DIM_PX as i64;
 
 /// Draft 2020-12 JSON Schema for native archive `manifest.json` (`ArchiveManifest`).
 pub fn archive_manifest_schema() -> serde_json::Value {
@@ -167,6 +176,7 @@ pub const BATCH_MANIFEST_INPUT_KEYS: &[&str] = &[
     "tableKind",
     "subcolumn_mode",
     "subcolumnMode",
+    "replicates",
     "delimiter",
     "decimal_separator",
     "decimalSeparator",
@@ -192,6 +202,17 @@ pub const BATCH_MANIFEST_EXPORT_KEYS: &[&str] = &[
     "pdfVersion",
     "ttf_font",
     "ttfFont",
+    "transparent_bg",
+    "grayscale",
+    "jpeg_quality",
+    "tiff_compression",
+    "width_px",
+    "height_px",
+    "pdf_color_space",
+    "svg_precision",
+    "svg_outline_text",
+    "pdf_outline_text",
+    "tidy",
 ];
 
 const BATCH_EXPORT_FORMATS: &[&str] = &[
@@ -200,6 +221,7 @@ const BATCH_EXPORT_FORMATS: &[&str] = &[
     "curvebook-dir",
     "unpacked",
     "dir",
+    "cbtemplate",
     "pzfx",
     "prism",
     "csv",
@@ -208,6 +230,8 @@ const BATCH_EXPORT_FORMATS: &[&str] = &[
     "svg",
     "pdf",
     "png",
+    "jpg",
+    "jpeg",
     "tiff",
     "tif",
     "emf",
@@ -231,9 +255,16 @@ fn batch_export_property_schema(key: &str) -> Option<SchemaNode> {
         }
         "format" => Some(nullable_enum_schema(BATCH_EXPORT_FORMATS)),
         "dpi" => Some(nullable_schema(integer_schema().with_minimum_i64(MIN_BATCH_RASTER_DPI).with_maximum_i64(MAX_BATCH_RASTER_DPI))),
-        "pretty" | "experimental" => Some(nullable_schema(bool_schema())),
+        "pretty" | "experimental" | "transparent_bg" | "grayscale" | "svg_outline_text" | "pdf_outline_text" | "tidy" => {
+            Some(nullable_schema(bool_schema()))
+        }
         "tab_index" | "tabIndex" => Some(nullable_schema(integer_schema().with_minimum_i64(0))),
         "pdf_version" | "pdfVersion" => Some(nullable_enum_schema(&["1.4", "1.7"])),
+        "jpeg_quality" => Some(nullable_schema(integer_schema().with_minimum_i64(1).with_maximum_i64(100))),
+        "tiff_compression" => Some(nullable_enum_schema(&["none", "deflate", "lzw"])),
+        "width_px" | "height_px" => Some(nullable_schema(integer_schema().with_minimum_i64(1).with_maximum_i64(MAX_BATCH_RASTER_DIM_PX))),
+        "pdf_color_space" => Some(nullable_enum_schema(&["srgb", "rgb", "cmyk", "grayscale", "gray"])),
+        "svg_precision" => Some(nullable_schema(integer_schema().with_minimum_i64(1).with_maximum_i64(8))),
         _ => None,
     }
 }
@@ -253,7 +284,10 @@ fn batch_root_property_schema(key: &str) -> Option<SchemaNode> {
 pub fn batch_v1_schema() -> serde_json::Value {
     let input_props: Vec<(&str, SchemaNode)> = BATCH_MANIFEST_INPUT_KEYS
         .iter()
-        .map(|&key| (key, nullable_schema(string_schema().with_min_length(1).with_max_length(MAX_MANIFEST_PATH_CHARS))))
+        .map(|&key| match key {
+            "replicates" => (key, nullable_schema(integer_schema().with_minimum_i64(1).with_maximum_i64(MAX_BATCH_INPUT_REPLICATES))),
+            _ => (key, nullable_schema(string_schema().with_min_length(1).with_max_length(MAX_MANIFEST_PATH_CHARS))),
+        })
         .collect();
     let mut batch_input = object_schema(input_props, &[], false).with_title("BatchInput");
     batch_input.any_of = non_null_string_any_of(&["csv", "tsv", "path", "file"], false);

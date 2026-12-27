@@ -51,14 +51,6 @@ pub const MAX_INLINE_EXPORT_BYTES: usize = 6 * 1024 * 1024;
 pub(super) const MAX_LIVE_INLINE_ARCHIVE_BYTES: usize = ((crate::tools::MAX_CONTROL_RESPONSE_BYTES - 65_536) / 4) * 3;
 pub(super) const MAX_LIVE_INLINE_CSV_BYTES: usize = 8 * 1024 * 1024;
 
-fn reject_external_err(raw_path: &str) -> EngineError {
-    EngineError::with_code(
-        ErrorCode::PathEscape,
-        format!("external filesystem access to `{raw_path}` is disabled by ExternalPathPolicy::RejectExternal"),
-    )
-    .with_remediation("Supply inline payload bytes or remove RejectExternal policy.")
-}
-
 /// Resolve `raw_path` against the active filesystem trust boundary on `state`.
 ///
 /// - When [`McpServerState::workdir_guard`] is configured (`--workdir <dir>`), `raw_path` is
@@ -70,7 +62,15 @@ fn reject_external_err(raw_path: &str) -> EngineError {
 ///   [`std::env::current_dir`] so live-attached desktop processes receive the exact same absolute
 ///   path as the MCP server regardless of CWD differences. Callers writing to the returned path
 ///   (such as `save_file` and `export`) atomically overwrite any user-writable destination file.
-pub(crate) fn resolve_mcp_path(state: &McpServerState, raw_path: &str) -> Result<PathBuf, EngineError> {
+pub(crate) fn resolve_mcp_read_path(state: &McpServerState, raw_path: &str) -> Result<PathBuf, EngineError> {
+    resolve_mcp_path_directional(state, raw_path, false)
+}
+
+pub(crate) fn resolve_mcp_write_path(state: &McpServerState, raw_path: &str) -> Result<PathBuf, EngineError> {
+    resolve_mcp_path_directional(state, raw_path, true)
+}
+
+fn resolve_mcp_path_directional(state: &McpServerState, raw_path: &str, is_write: bool) -> Result<PathBuf, EngineError> {
     if raw_path.trim().is_empty() {
         return Err(EngineError::with_code(ErrorCode::BadInput, "path must not be empty"));
     }
@@ -78,10 +78,8 @@ pub(crate) fn resolve_mcp_path(state: &McpServerState, raw_path: &str) -> Result
         return Err(EngineError::with_code(ErrorCode::BadInput, "path must not contain NUL bytes"));
     }
     let policy = state.effective_path_policy();
-    if policy == ExternalPathPolicy::RejectExternal {
-        return Err(reject_external_err(raw_path));
-    }
-    if let ExternalPathPolicy::Workdir(guard) = policy {
+    let guard_opt = if is_write { policy.guard_for_write(raw_path)? } else { policy.guard_for_read(raw_path)? };
+    if let Some(guard) = guard_opt {
         return guard.resolve(raw_path).map_err(EngineError::from);
     }
     let path = PathBuf::from(raw_path);
@@ -94,19 +92,10 @@ pub(crate) fn resolve_mcp_path(state: &McpServerState, raw_path: &str) -> Result
     }
 }
 
-/// Sanitize recursive path keys inside engine command JSON payloads under active `WorkdirGuard` or
-/// `ExternalPathPolicy::RejectExternal` (`AUD-13-03`, `AUD-13-23`).
+/// Sanitize recursive path keys inside engine command JSON payloads under active `WorkdirGuard`,
+/// `SplitRoots`, or `ExternalPathPolicy::RejectExternal` (`CB-1296`, `CB-1252`).
 pub(crate) fn sanitize_command_params(state: &McpServerState, params: &mut Value) -> Result<(), EngineError> {
-    match state.effective_path_policy() {
-        ExternalPathPolicy::Unconstrained => Ok(()),
-        ExternalPathPolicy::RejectExternal => curvebook_platform::path_guard::reject_external_path_params(params).map_err(|err| match err {
-            curvebook_platform::PlatformError::PathEscape { path, .. } => reject_external_err(&path),
-            other => EngineError::from(other),
-        }),
-        ExternalPathPolicy::Workdir(ref guard) => {
-            curvebook_platform::PathResolver::Sandboxed(guard.clone()).sanitize_params(params).map_err(EngineError::from)
-        }
-    }
+    state.effective_path_policy().sanitize_json_params(params)
 }
 
 pub(super) fn check_not_cancelled(state: &McpServerState, tool_name: &str) -> Option<ToolCallResult> {
@@ -170,7 +159,7 @@ pub(super) fn validate_extension_matches_format(op: &str, path: &Path, format_id
 
 pub(super) fn validate_inferred_save_extension(policy: &ExternalPathPolicy, path: &Path) -> Result<Result<(), ToolCallResult>, ToolCallError> {
     let raw = path.to_string_lossy();
-    match policy.is_unpacked_project_path(&raw) {
+    match policy.is_unpacked_write_project_path(&raw) {
         Ok(true) => return Ok(Ok(())),
         Ok(false) => {}
         Err(err) => return Ok(Err(errors::result_from_engine_error(&err))),
@@ -179,7 +168,7 @@ pub(super) fn validate_inferred_save_extension(policy: &ExternalPathPolicy, path
         && !matches!(ext.as_str(), "curvebook" | "cbtemplate" | "pzfx" | "prism")
     {
         return Err(ToolCallError::InvalidParams(format!(
-            "save_file path '{}' has non-project extension '.{ext}'; use `export` for data/figure formats or save to `.curvebook`/`.cbtemplate`/`.curvebook.d`",
+            "save_file path '{}' has non-project extension '.{ext}'; use `export_file` for data/figure formats or save to `.curvebook`/`.cbtemplate`/`.curvebook.d`",
             path.display()
         )));
     }
@@ -197,4 +186,71 @@ pub(super) fn guard_non_project_write_target(
     let active = active_override.or_else(|| if state.control_port().is_none() { state.session().file_path() } else { None });
     let dest_str = dest.to_string_lossy();
     policy.guard_non_project_write_target(&dest_str, kind, active).map_err(|err| errors::result_from_engine_error(&err))
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    use curvebook_engine::ExternalPathPolicy;
+    use curvebook_platform::WorkdirGuard;
+    use serde_json::json;
+
+    use super::{check_not_cancelled, guard_non_project_write_target, validate_inferred_save_extension};
+    use crate::tools::{McpServerState, ToolCallError};
+
+    #[test]
+    fn check_not_cancelled_reports_cancelled_token() {
+        let mut state = McpServerState::new();
+        assert!(check_not_cancelled(&state, "save_file").is_none());
+
+        state.set_active_cancel_token(Some(Arc::new(AtomicBool::new(true))));
+        let res = check_not_cancelled(&state, "save_file").expect("cancelled token must return error result");
+        assert!(res.is_error);
+        assert_eq!(res.structured_content.as_ref().and_then(|v| v.get("code")), Some(&json!("cancelled")));
+    }
+
+    #[test]
+    fn validate_inferred_save_extension_rejects_non_project_and_escaping_paths() {
+        let dir = std::env::temp_dir().join(format!("cb_mcp_save_ext_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let policy = ExternalPathPolicy::from_guard(WorkdirGuard::new(&dir).unwrap());
+
+        assert!(validate_inferred_save_extension(&policy, &dir.join("ok.curvebook")).unwrap().is_ok());
+        assert!(validate_inferred_save_extension(&policy, &dir.join("ok.cbtemplate")).unwrap().is_ok());
+        assert!(validate_inferred_save_extension(&policy, &dir.join("ok.curvebook.d")).unwrap().is_ok());
+
+        let bad_ext = validate_inferred_save_extension(&policy, &dir.join("data.csv")).expect_err("non-project extension must fail");
+        assert!(matches!(bad_ext, ToolCallError::InvalidParams(_)));
+
+        let escaped = validate_inferred_save_extension(&policy, &dir.join("../escape.curvebook")).expect("policy error returns ToolCallResult");
+        let err_res = escaped.expect_err("escaping path must be rejected");
+        assert!(err_res.is_error);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guard_non_project_write_target_blocks_overwriting_active_project() {
+        let dir = std::env::temp_dir().join(format!("cb_mcp_write_guard_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let active_project = dir.join("study.curvebook");
+        std::fs::write(&active_project, b"placeholder").unwrap();
+
+        let state = McpServerState::new();
+        guard_non_project_write_target(&state, &dir.join("export.csv"), "csv", Some(&active_project)).expect("distinct export target allowed");
+
+        let blocked = guard_non_project_write_target(&state, &active_project, "csv", Some(&active_project))
+            .expect_err("export must not overwrite active project");
+        assert!(blocked.is_error);
+
+        let blocked_tpl = guard_non_project_write_target(&state, &active_project, "cbtemplate", Some(&active_project))
+            .expect_err("template save must not overwrite active project");
+        assert!(blocked_tpl.is_error);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

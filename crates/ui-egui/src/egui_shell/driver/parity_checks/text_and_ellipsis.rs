@@ -89,7 +89,8 @@ pub fn render_tracked_label(ui: &mut Ui, meta: &mut FrameInspectMeta, input: Ell
 
     if ui.is_rect_visible(response.rect) {
         if ellipsized {
-            response = response.on_hover_text(full_label.as_str());
+            let tokens = crate::egui_shell::Tokens::get(ui.ctx());
+            response = crate::egui_shell::ui_kit::show_tooltip(&response, &tokens, crate::egui_shell::ui_kit::TooltipSpec::new(full_label.as_str()));
         }
         let color = ui.style().visuals.text_color();
         ui.painter().add(egui::epaint::TextShape::new(galley_pos, galley, color));
@@ -395,11 +396,15 @@ pub fn check_button_no_trailing_ellipsis(meta: &FrameInspectMeta) -> Vec<ParityV
     violations
 }
 
-fn is_user_content_widget(widget_id: &str) -> bool {
+/// Returns `true` when `widget_id` identifies a user-content or dynamic-data slot (sheet titles,
+/// recent file names, column headers, constant values, status notices) rather than fixed UI chrome.
+#[must_use]
+pub fn is_user_content_widget(widget_id: &str) -> bool {
     const USER_CONTENT_PREFIXES: &[&str] = &[
         "nav.sheet.",
         "nav.item.",
         "nav.row.",
+        "family.info_cue",
         "status.sheet",
         "status.banner_notice",
         "status.figure_export_warning",

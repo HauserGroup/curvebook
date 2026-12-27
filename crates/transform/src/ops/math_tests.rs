@@ -177,3 +177,222 @@ fn large_out_of_domain_burst_aggregates_warnings_per_column_and_caps_footnotes()
     assert!(out.warnings[1].contains("200 cells"), "{:?}", out.warnings);
     assert!(out.summary_tab.footnotes.len() <= crate::ops::MAX_SUMMARY_FOOTNOTES);
 }
+
+#[test]
+fn user_expr_column_excludes_excluded_cells_from_reductions_and_propagates_errors() {
+    // (a) excluded cells must not contaminate column reductions like `y - mean(y)` on Single, RawReplicates, or MV.
+    let col = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)], vec![Cell::excluded_number(999.0)]];
+    let xy_s = th::xy_sheet("expr-excl-xy", SubcolumnMode::Single, &[1.0, 2.0, 3.0], &[col]);
+    let out_xy = delta(&xy_s, Op::UserExpression(String::from("y - mean(y)"))).unwrap();
+    let ds = &th::as_xy(&out_xy.data_sheet).data_sets[0];
+    th::assert_close(th::num(&ds.cells[0][0]), -5.0, 1e-12);
+    th::assert_close(th::num(&ds.cells[1][0]), 5.0, 1e-12);
+    assert!(ds.cells[2][0].excluded && ds.cells[2][0].value == CellValue::Empty);
+
+    let mv = th::mv_sheet("expr-excl-mv", &[("Y", None, vec![Cell::number(10.0), Cell::number(20.0), Cell::excluded_number(999.0)])]);
+    let out_mv = delta(&mv, Op::UserExpression(String::from("y - mean(y)"))).unwrap();
+    let mv_cells = &th::as_mv(&out_mv.data_sheet).variables[0].cells;
+    th::assert_close(th::num(&mv_cells[0]), -5.0, 1e-12);
+    th::assert_close(th::num(&mv_cells[1]), 5.0, 1e-12);
+    assert!(mv_cells[2].excluded);
+
+    // (b) Runtime errors (e.g. arity mismatch or unknown variable) must propagate as Err instead of blanking every cell.
+    assert!(delta(&xy_s, Op::UserExpression(String::from("sin(y, 2)"))).is_err());
+    assert!(delta(&xy_s, Op::UserExpression(String::from("nonexistent_var + 1"))).is_err());
+}
+
+#[test]
+fn pharmacology_presets_preserve_x_exclusions_and_use_x_replicate_mean() {
+    // EadieHofstee, Scatchard, and HanesWoolf must use x_summary_at (not raw_x_value_at)
+    // and preserve row-level X exclusion flags without un-excluding excluded X points.
+    use curvebook_doc::{PharmacologyTransformPreset, XColumnMode};
+
+    let mut xy =
+        XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::RawReplicates(2) }, SubcolumnMode::Single, 1, 3).unwrap();
+    // Row 0: X replicates [2.0, 6.0] -> mean 4.0, Y = 20.0
+    // Row 1: X replicates all excluded [10.0*, 10.0*], Y = 50.0 (active)
+    // Row 2: X replicates [empty, 8.0] -> mean 8.0, Y = 40.0
+    xy.x_cells = vec![
+        vec![Cell::number(2.0), Cell::number(6.0)],
+        vec![Cell::excluded_number(10.0), Cell::excluded_number(10.0)],
+        vec![Cell::empty(), Cell::number(8.0)],
+    ]
+    .into();
+    xy.data_sets[0].cells = vec![vec![Cell::number(20.0)], vec![Cell::number(50.0)], vec![Cell::number(40.0)]].into();
+    let sheet = DataSheet::new("pharma-x", "Pharma X", TableArchetype::Xy(xy)).unwrap();
+    let ctx = TransformContext::default();
+
+    let run_preset = |preset: PharmacologyTransformPreset| {
+        let opts = super::MathTransformOptions { pharmacology_preset: Some(preset), ..Default::default() };
+        super::execute_math_transform_with_options(&sheet, None, None, Epm::FirstOrderDeltaMethod, &opts, &ctx).unwrap()
+    };
+
+    // Eadie-Hofstee: X = Y / X_mean -> row 0: 20/4 = 5, row 1: Empty + excluded=true, row 2: 40/8 = 5.
+    let eh = run_preset(PharmacologyTransformPreset::EadieHofstee);
+    let eh_xy = th::as_xy(&eh.data_sheet);
+    th::assert_close(th::num(&eh_xy.x_cells[0][0]), 5.0, 1e-12);
+    assert!(eh_xy.x_cells[1][0].excluded && eh_xy.x_cells[1][0].value == CellValue::Empty);
+    th::assert_close(th::num(&eh_xy.x_cells[2][0]), 5.0, 1e-12);
+
+    // Scatchard: X = Bound (Y) with preserved X exclusion on row 1, Y = Y / X_mean (row 1 blanked because X excluded).
+    let sc = run_preset(PharmacologyTransformPreset::Scatchard);
+    let sc_xy = th::as_xy(&sc.data_sheet);
+    th::assert_close(th::num(&sc_xy.x_cells[0][0]), 20.0, 1e-12);
+    assert!(sc_xy.x_cells[1][0].excluded);
+    th::assert_close(th::num(&sc_xy.data_sets[0].cells[0][0]), 5.0, 1e-12);
+    assert_eq!(sc_xy.data_sets[0].cells[1][0].value, CellValue::Empty);
+    th::assert_close(th::num(&sc_xy.data_sets[0].cells[2][0]), 5.0, 1e-12);
+
+    // Hanes-Woolf: Y = X_mean / Y -> row 0: 4/20 = 0.2, row 1: Empty (excluded X not fed), row 2: 8/40 = 0.2.
+    let hw = run_preset(PharmacologyTransformPreset::HanesWoolf);
+    let hw_xy = th::as_xy(&hw.data_sheet);
+    th::assert_close(th::num(&hw_xy.data_sets[0].cells[0][0]), 0.2, 1e-12);
+    assert_eq!(hw_xy.data_sets[0].cells[1][0].value, CellValue::Empty);
+    th::assert_close(th::num(&hw_xy.data_sets[0].cells[2][0]), 0.2, 1e-12);
+}
+
+#[test]
+fn excluded_cells_bind_actual_row_and_index_in_elementwise_user_expressions() {
+    // CB-1550: `$row` (1-based) and `$index` (0-based) must use the actual row location for excluded cells.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 8).unwrap();
+    for r in 0..8 {
+        xy.x_cells[r][0] = if r == 6 { Cell::excluded_number(10.0) } else { Cell::number(10.0) };
+        xy.data_sets[0].cells[r][0] = if r == 6 { Cell::excluded_number(20.0) } else { Cell::number(20.0) };
+    }
+    let sheet = DataSheet::new("excl-row", "Excl Row", TableArchetype::Xy(xy)).unwrap();
+    let ctx = TransformContext::default();
+
+    let out_row = execute_math_op(&sheet, &Op::UserExpression(String::from("y - 0.5 * $row")), Epm::FirstOrderDeltaMethod, &ctx).unwrap();
+    let out_row_xy = th::as_xy(&out_row.data_sheet);
+    assert!(out_row_xy.data_sets[0].cells[6][0].excluded);
+    th::assert_close(out_row_xy.data_sets[0].cells[6][0].value.finite_f64().unwrap(), 20.0 - 0.5 * 7.0, 1e-12);
+
+    let y_idx = Op::UserExpression(String::from("y + $index"));
+    let x_row = Op::UserExpression(String::from("x + $row"));
+    let out_idx = super::execute_math_transform_with_options(
+        &sheet,
+        Some(&x_row),
+        Some(&y_idx),
+        Epm::FirstOrderDeltaMethod,
+        &super::MathTransformOptions::default(),
+        &ctx,
+    )
+    .unwrap();
+    let out_idx_xy = th::as_xy(&out_idx.data_sheet);
+    assert!(out_idx_xy.data_sets[0].cells[6][0].excluded);
+    th::assert_close(out_idx_xy.data_sets[0].cells[6][0].value.finite_f64().unwrap(), 26.0, 1e-12);
+    assert!(out_idx_xy.x_cells[6][0].excluded);
+    th::assert_close(out_idx_xy.x_cells[6][0].value.finite_f64().unwrap(), 17.0, 1e-12);
+}
+
+#[test]
+fn d1_concentration_to_log_m_oracles_uncertainty_and_degenerates() {
+    // Analytical oracle (JCGM 100:2008 / GUM §5.1.2):
+    // g(v) = log10(v * f) = log10(v) + log10(f), strictly increasing on (0, +inf) with
+    // g'(v) = 1 / (v * ln(10)).
+    let ctx = TransformContext::default();
+
+    // 1. Exact unit factors across all 5 molar scales (M, mM, uM, nM, pM) + zero_x_substitute.
+    let unit_cases = [(1.0, 0.0), (1e-3, -3.0), (1e-6, -6.0), (1e-9, -9.0), (1e-12, -12.0)];
+    for (factor, expected_at_one) in unit_cases {
+        let sheet = th::xy_sheet(
+            "conc-logm",
+            SubcolumnMode::Single,
+            &[0.0, 1.0, 10.0, 0.1],
+            &[vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)], vec![Cell::number(3.0)], vec![Cell::number(4.0)]]],
+        );
+        let op = Op::Preset(MathTransformPreset::ConcentrationToLogM { molar_unit_factor: factor });
+        let opts = super::MathTransformOptions { zero_x_substitute: Some(1e-3), ..Default::default() };
+        let out = super::execute_math_transform_with_options(&sheet, Some(&op), None, Epm::ReplicateEndpoints, &opts, &ctx).unwrap();
+        let xy = th::as_xy(&out.data_sheet);
+        th::assert_close(th::num(&xy.x_cells[0][0]), expected_at_one - 3.0, 1e-12);
+        th::assert_close(th::num(&xy.x_cells[1][0]), expected_at_one, 1e-12);
+        th::assert_close(th::num(&xy.x_cells[2][0]), expected_at_one + 1.0, 1e-12);
+        th::assert_close(th::num(&xy.x_cells[3][0]), expected_at_one - 1.0, 1e-12);
+    }
+
+    // 2. Extreme exponents avoid premature underflow/overflow and negate ConcentrationToNegativeLogM exactly.
+    let ext_col = vec![vec![Cell::number(1e-305)], vec![Cell::number(1e-316)], vec![Cell::number(1e305)]];
+    let ext_sheet = th::xy_sheet("conc-logm-ext", SubcolumnMode::Single, &[1.0, 2.0, 3.0], &[ext_col]);
+    for (factor, row, expected, tol) in [(1e-25, 0, -330.0, 1e-12), (1e-9, 1, -325.0, 1e-7), (1e9, 2, 314.0, 1e-12)] {
+        let log_op = Op::Preset(MathTransformPreset::ConcentrationToLogM { molar_unit_factor: factor });
+        let neg_op = Op::Preset(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: factor });
+        let log_v = th::num(&th::into_xy(delta(&ext_sheet, log_op).unwrap().data_sheet).data_sets[0].cells[row][0]);
+        let neg_v = th::num(&th::into_xy(delta(&ext_sheet, neg_op).unwrap().data_sheet).data_sets[0].cells[row][0]);
+        th::assert_close(log_v, expected, tol);
+        th::assert_close(log_v, -neg_v, 1e-12);
+    }
+
+    // 3. Uncertainty propagation on MeanSdN & UpperLowerLimits: strictly increasing preserves bound order.
+    let mean = 2.5_f64;
+    let sd = 0.35_f64;
+    let factor = 1e-6_f64;
+    let op = Op::Preset(MathTransformPreset::ConcentrationToLogM { molar_unit_factor: factor });
+
+    let sd_sheet = th::xy_sheet("conc-sd", SubcolumnMode::MeanSdN, &[1.0], &[vec![th::nums(&[mean, sd, 6.0])]]);
+    let sd_delta = delta(&sd_sheet, op.clone()).unwrap();
+    let sd_ep = run(&sd_sheet, op.clone(), Epm::ReplicateEndpoints).unwrap();
+    let expected_mean = mean.log10() + factor.log10();
+    let expected_delta_sd = sd / (mean * std::f64::consts::LN_10);
+    let expected_ep_sd = 0.5 * ((mean + sd).log10() - (mean - sd).log10());
+    th::assert_close(th::num(&th::as_xy(&sd_delta.data_sheet).data_sets[0].cells[0][0]), expected_mean, 1e-12);
+    th::assert_close(th::num(&th::as_xy(&sd_delta.data_sheet).data_sets[0].cells[0][1]), expected_delta_sd, 1e-12);
+    th::assert_close(th::num(&th::as_xy(&sd_ep.data_sheet).data_sets[0].cells[0][0]), expected_mean, 1e-12);
+    th::assert_close(th::num(&th::as_xy(&sd_ep.data_sheet).data_sets[0].cells[0][1]), expected_ep_sd, 1e-12);
+
+    // UpperLowerLimits: strictly increasing must NOT swap lower/upper exclusion notes or bounds.
+    let mut ul_sheet = th::xy_sheet("conc-ul", SubcolumnMode::UpperLowerLimits, &[1.0], &[vec![th::nums(&[2.0, 1.0, 4.0])]]);
+    ul_sheet.exclusion_notes.push(th::excl_note(0, 0, 1, "qc", "lower-note"));
+    let ul_out = run(&ul_sheet, op.clone(), Epm::ReplicateEndpoints).unwrap();
+    let ul_row = &th::as_xy(&ul_out.data_sheet).data_sets[0].cells[0];
+    th::assert_close(th::num(&ul_row[0]), 2.0_f64.log10() - 6.0, 1e-12);
+    th::assert_close(th::num(&ul_row[1]), 1.0_f64.log10() - 6.0, 1e-12);
+    th::assert_close(th::num(&ul_row[2]), 4.0_f64.log10() - 6.0, 1e-12);
+    assert_eq!(ul_out.data_sheet.exclusion_notes[0].coord, CellCoord::new(0, 0, 1));
+
+    // 4. Degenerate inputs (v <= 0 -> blanked with warning; non-positive / NaN / Inf factor -> InvalidSpec).
+    let deg_sheet = th::xy_sheet(
+        "conc-deg",
+        SubcolumnMode::Single,
+        &[1.0, 2.0, 3.0],
+        &[vec![vec![Cell::number(0.0)], vec![Cell::number(-5.0)], vec![Cell::number(1.0)]]],
+    );
+    let deg_out = run(&deg_sheet, op, Epm::ReplicateEndpoints).unwrap();
+    let deg_cells = &th::as_xy(&deg_out.data_sheet).data_sets[0].cells;
+    assert_eq!(deg_cells[0][0].value, CellValue::Empty);
+    assert_eq!(deg_cells[1][0].value, CellValue::Empty);
+    th::assert_close(th::num(&deg_cells[2][0]), -6.0, 1e-12);
+    assert!(!deg_out.warnings.is_empty(), "expected domain warnings for v <= 0");
+
+    for bad_factor in [0.0, -1e-6, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let bad_op = Op::Preset(MathTransformPreset::ConcentrationToLogM { molar_unit_factor: bad_factor });
+        assert!(matches!(delta(&deg_sheet, bad_op), Err(TransformError::InvalidSpec { .. })), "bad_factor={bad_factor}");
+    }
+}
+
+/// A first-order slope says nothing about offsets around a stationary point or across a pole, so
+/// mean with low and high offsets is blanked with a warning, as mean with SD is.
+#[test]
+fn delta_method_blanks_low_high_offsets_at_a_stationary_point_or_across_a_pole() {
+    let row = |v: &[f64]| th::xy_sheet("mlh", SubcolumnMode::MeanLowHigh, &[1.0], &[vec![th::nums(v)]]);
+    for (op, cells, mean_out, reason) in [
+        (MathTransformPreset::Square, [0.0, 1.0, 2.0], 0.0, "stationary turning point"),
+        (MathTransformPreset::Reciprocal, [1.0, 2.0, 3.0], 1.0, "discontinuity"),
+        (MathTransformPreset::Reciprocal, [-1.0, 0.5, 1.0], -1.0, "discontinuity"),
+    ] {
+        let out = delta(&row(&cells), Op::Preset(op)).unwrap();
+        let (r, w) = (th::into_xy(out.data_sheet).data_sets[0].cells[0].clone(), format!("{:?}", out.warnings));
+        assert_eq!(
+            (r[0].value.clone(), r[1].value.clone(), r[2].value.clone()),
+            (CellValue::Number(mean_out), CellValue::Empty, CellValue::Empty),
+            "{op:?}"
+        );
+        assert!(w.contains(reason), "{op:?}: {w}");
+    }
+    // Zero offsets are exact, and offsets clear of the pole keep the exact slope |-1/4| (sides swap).
+    let exact = delta(&row(&[0.0, 0.0, 0.0]), Op::Preset(MathTransformPreset::Square)).unwrap();
+    assert!(exact.warnings.is_empty(), "{:?}", exact.warnings);
+    let clear = delta(&row(&[2.0, 1.0, 0.5]), Op::Preset(MathTransformPreset::Reciprocal)).unwrap();
+    let r = th::into_xy(clear.data_sheet).data_sets[0].cells[0].clone();
+    assert_eq!((r[1].active_number(), r[2].active_number()), (Some(0.125), Some(0.25)));
+}

@@ -11,13 +11,15 @@ use curvebook_stats::roc::{RocCiMethod, roc_curve_analysis};
 use curvebook_text::{RichText, parse_markup};
 
 use super::super::multivariate::{cell_token, column_categorical_levels};
-use super::scatter_common::{apply_default_axis_titles, emit_empty_diagnostic, emit_vertical_ref_line, layout_diag_xy_frame};
+use super::scatter_common::{
+    apply_default_axis_titles, emit_empty_diagnostic, emit_vertical_ref_line, format_diag_compact_value, layout_diag_xy_frame, proportional_axis_pad,
+};
 use super::{
     find_header_col, find_matching_result_where_checked, has_blocked_matching_result, raw_matching_results, resolve_source_data_sheet_checked,
     result_cell_num,
 };
 use crate::markers::emit_marker;
-use crate::scene::{ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PointPt, PositionedText, ScenePrimitive, TextAnchor};
+use crate::scene::{ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PointPt, PositionedText, ScenePrimitive, TextAnchor};
 use crate::survival_cat::{
     PlotMarginConfig, SegmentedFrameSpec, alpha_fill, layout_and_render_segmented_chrome, path_close, path_line, path_move, polygon_path,
     solid_stroke, text_metrics,
@@ -276,7 +278,48 @@ struct ForestEntry {
     estimate: f64,
     lower: f64,
     upper: f64,
+    lower_open: bool,
+    upper_open: bool,
     is_pooled: bool,
+}
+
+/// Whether an axis title names a ratio measure (`Odds ratio`, `HR (log scale)`). The logarithm of a
+/// ratio (`Log odds ratio`, `ln(HR)`) is additive around zero and is not one.
+fn title_implies_ratio_scale(title: &str) -> bool {
+    let mut tokens = title.split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty()).peekable();
+    while let Some(tok) = tokens.next() {
+        let lower = tok.to_ascii_lowercase();
+        let names_axis_scale = tokens.peek().is_some_and(|next| next.eq_ignore_ascii_case("scale") || next.eq_ignore_ascii_case("axis"));
+        if matches!(lower.as_str(), "log" | "ln" | "log2" | "log10" | "loge" | "logarithm") && !names_axis_scale {
+            return false;
+        }
+        if matches!(tok, "OR" | "HR" | "RR") || matches!(lower.as_str(), "ratio" | "odds" | "hazard") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a forest-plot row label names a pooled summary rather than a study: it says so
+/// (`pooled`, `overall`, ...) and, outside parentheses, uses only words that describe an estimate
+/// (`Pooled RR`, `Random effects (pooled)`), unlike `Pooled cohort 2019`. `Total` counts only on its
+/// own, because a `Total effect` row belongs to a mediation analysis.
+fn is_explicit_pooled_label(label: &str) -> bool {
+    const POOLED: [&str; 3] = ["pooled", "overall", "summary"];
+    #[rustfmt::skip]
+    const ESTIMATE: [&str; 28] = [
+        "estimate", "estimates", "effect", "effects", "size", "result", "fixed", "random", "common", "model", "mean", "difference",
+        "standardized", "weighted", "odds", "risk", "hazard", "rate", "ratio", "or", "rr", "hr", "md", "smd", "fe", "re", "meta", "analysis",
+    ];
+    let lower = label.trim().to_ascii_lowercase();
+    if lower.starts_with("pooled:") || lower.starts_with("overall:") {
+        return true;
+    }
+    let words = |text: &str| text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+    let outside = words(lower.split('(').next().unwrap_or_default());
+    outside == ["total"]
+        || (outside.iter().all(|w| POOLED.contains(&w.as_str()) || ESTIMATE.contains(&w.as_str()))
+            && words(&lower).iter().any(|w| POOLED.contains(&w.as_str())))
 }
 
 struct ForestExtracted {
@@ -305,8 +348,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
         None => {
             let x_scale_init = graph.spec.x_axis.segments.first().map_or(AxisScale::Linear, |s| s.scale);
             let is_log_init = matches!(x_scale_init, AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln);
-            let title_implies_ratio =
-                graph.spec.x_axis.title.contains("OR") || graph.spec.x_axis.title.contains("HR") || graph.spec.x_axis.title.contains("Ratio");
+            let title_implies_ratio = title_implies_ratio_scale(&graph.spec.x_axis.title);
             is_log_init || extracted.is_ratio_scale || title_implies_ratio
         }
     };
@@ -316,17 +358,19 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
         && seg.scale == AxisScale::Linear
         && seg.min.is_none()
         && seg.max.is_none()
-        && entries.iter().all(|e| e.lower > 0.0 && e.estimate > 0.0 && e.upper > 0.0)
+        && entries.iter().all(|e| (e.lower_open || e.lower > 0.0) && e.estimate > 0.0 && (e.upper_open || e.upper > 0.0))
     {
         seg.scale = AxisScale::Log10;
     }
-    let default_x_title = if is_ratio { "Effect Ratio (95% CI)" } else { "Effect Estimate (95% CI)" };
+    let ci_pct_raw = format!("{:.2}", extracted.confidence.percent());
+    let ci_pct = curvebook_math::format::trim_decimal_trailing_zeros(&ci_pct_raw);
+    let default_x_title = if is_ratio { format!("Effect Ratio ({ci_pct}% CI)") } else { format!("Effect Estimate ({ci_pct}% CI)") };
     let working_graph = apply_default_axis_titles(&working_graph, default_x_title, "", true);
     let graph = &working_graph;
 
     let x_scale = graph.spec.x_axis.segments.first().map_or(AxisScale::Linear, |s| s.scale);
     let is_log = matches!(x_scale, AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln);
-    let all_positive = entries.iter().all(|e| e.lower > 0.0 && e.estimate > 0.0 && e.upper > 0.0);
+    let all_positive = entries.iter().all(|e| (e.lower_open || e.lower > 0.0) && e.estimate > 0.0 && (e.upper_open || e.upper > 0.0));
     let ref_x: f64 = if is_log || (all_positive && is_ratio) { 1.0 } else { 0.0 };
 
     if graph.spec.forest_show_pooled_diamond && entries.len() >= 2 && !entries.iter().any(|e| e.is_pooled) {
@@ -349,7 +393,14 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
     let x_bounds = forest_x_bounds(&entries, graph, ref_x, is_log);
 
     let style = crate::resolve_figure_style(doc, &graph.spec);
-    let ci_labels: Vec<String> = entries.iter().map(|e| format!("{:.2} [{:.2}, {:.2}]", e.estimate, e.lower, e.upper)).collect();
+    let ci_labels: Vec<String> = entries
+        .iter()
+        .map(|e| {
+            let lo_s = if e.lower_open { String::from("-\u{221E}") } else { format_diag_compact_value(e.lower) };
+            let hi_s = if e.upper_open { String::from("+\u{221E}") } else { format_diag_compact_value(e.upper) };
+            format!("{} [{lo_s}, {hi_s}]", format_diag_compact_value(e.estimate))
+        })
+        .collect();
     let max_ci_w = ci_labels.iter().map(|s| text_metrics(s, style.dense_pt, typography).width_pt).fold(0.0_f64, f64::max);
     let max_lbl_w = entries
         .iter()
@@ -364,7 +415,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
         })
         .fold(0.0_f64, f64::max);
     let empty_cat_y: [(f64, String); 0] = [];
-    let (x_axis, _, _) = layout_and_render_segmented_chrome(
+    let (x_axis, y_axis, _) = layout_and_render_segmented_chrome(
         scene,
         graph,
         doc,
@@ -393,7 +444,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
     let user_has_ref_line = graph.spec.x_axis.additional_ticks.iter().any(|t| t.draw_gridline && (t.value - ref_x).abs() <= 1e-9)
         || graph.spec.x_axis.thresholds.iter().any(|t| (t.value - ref_x).abs() <= 1e-9);
     if !user_has_ref_line {
-        emit_vertical_ref_line(scene, &x_axis, ref_x, solid_stroke(Rgba8::rgb(120, 126, 134), 1.0, LineDashStyle::Dashed));
+        emit_vertical_ref_line(scene, &x_axis, &y_axis, ref_x, solid_stroke(Rgba8::rgb(120, 126, 134), 1.0, LineDashStyle::Dashed));
     }
 
     let row_h = r.height / (entries.len() as f64);
@@ -447,45 +498,75 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
             color: Rgba8::rgb(35, 35, 35),
         }));
 
-        let map_x_or_clamp = |v: f64| -> (f64, bool) {
-            x_axis.map_value(v).map_or_else(
-                || {
-                    let (_, p, c) = x_axis.map_clamped_to_nearest(v);
-                    (p, c)
-                },
-                |(_, p)| (p, false),
-            )
-        };
-        let (x_lo_pt, clip_lo) = map_x_or_clamp(entry.lower);
-        let (x_hi_pt, clip_hi) = map_x_or_clamp(entry.upper);
-        let x_est_opt = x_axis.map_value(entry.estimate).map(|(_, p)| p);
-        if (clip_lo && is_log && entry.lower <= 0.0)
-            || (clip_hi && is_log && entry.upper <= 0.0)
-            || (x_est_opt.is_none() && is_log && entry.estimate <= 0.0)
-        {
+        let x_est_opt = x_axis.map_value(entry.estimate);
+        if is_log && (entry.lower <= 0.0 || entry.upper <= 0.0 || entry.estimate <= 0.0) {
             scene.warnings.push(ChartWarning::new(
                 "log_axis_floor_clip",
                 format!("clipped non-positive forest interval for '{}' to log axis floor", entry.label),
             ));
         }
+        if is_log && entry.upper <= 0.0 {
+            continue;
+        }
 
         if entry.is_pooled {
-            let x_est_pt = x_est_opt.unwrap_or_else(|| x_axis.map_clamped_to_nearest(entry.estimate).1);
             let dh = crate::clamp_f64_safe(row_h * 0.28, 3.5, 7.0);
-            scene.primitives.push(ScenePrimitive::Path {
-                path: polygon_path(&[(x_lo_pt, cy), (x_est_pt, cy - dh), (x_hi_pt, cy), (x_est_pt, cy + dh)]),
-                fill: Some(FillPaint::solid(pooled_col)),
-                stroke: Some(solid_stroke(Rgba8::BLACK, 0.8, LineDashStyle::Solid)),
-                clip: Some(r),
-            });
+            let diamond_half_h = |xv: f64| -> f64 {
+                if xv <= entry.lower || xv >= entry.upper {
+                    0.0
+                } else if xv <= entry.estimate {
+                    let denom = entry.estimate - entry.lower;
+                    if denom > 0.0 { dh * ((xv - entry.lower) / denom) } else { dh }
+                } else {
+                    let denom = entry.upper - entry.estimate;
+                    if denom > 0.0 { dh * ((entry.upper - xv) / denom) } else { dh }
+                }
+            };
+            for seg in &x_axis.segments {
+                let seg_lo = seg.domain_min.min(seg.domain_max);
+                let seg_hi = seg.domain_min.max(seg.domain_max);
+                if entry.upper < seg_lo || entry.lower > seg_hi {
+                    continue;
+                }
+                let a = entry.lower.max(seg_lo);
+                let b = entry.upper.min(seg_hi);
+                let (Some(px_a), Some(px_b)) =
+                    (seg.mapping().map_value(a, seg.span_start_pt, seg.span_end_pt), seg.mapping().map_value(b, seg.span_start_pt, seg.span_end_pt))
+                else {
+                    continue;
+                };
+                let ha = diamond_half_h(a);
+                let hb = diamond_half_h(b);
+                let mut upper_pts = Vec::with_capacity(3);
+                let mut lower_pts = Vec::with_capacity(3);
+                upper_pts.push((px_a, cy - ha));
+                if ha > 0.0 {
+                    lower_pts.push((px_a, cy + ha));
+                }
+                if entry.estimate > a
+                    && entry.estimate < b
+                    && let Some(px_m) = seg.mapping().map_value(entry.estimate, seg.span_start_pt, seg.span_end_pt)
+                {
+                    upper_pts.push((px_m, cy - dh));
+                    lower_pts.push((px_m, cy + dh));
+                }
+                upper_pts.push((px_b, cy - hb));
+                if hb > 0.0 {
+                    lower_pts.push((px_b, cy + hb));
+                }
+                upper_pts.extend(lower_pts.into_iter().rev());
+                let seg_clip = x_axis.segment_clip_rect(r, seg.segment_index);
+                scene.primitives.push(ScenePrimitive::Path {
+                    path: polygon_path(&upper_pts),
+                    fill: Some(FillPaint::solid(pooled_col)),
+                    stroke: Some(solid_stroke(Rgba8::BLACK, 0.8, LineDashStyle::Solid)),
+                    clip: Some(seg_clip),
+                });
+            }
         } else {
-            scene.primitives.push(ScenePrimitive::Path {
-                path: Path2D::line(PointPt::new(x_lo_pt, cy), PointPt::new(x_hi_pt, cy)),
-                fill: None,
-                stroke: Some(solid_stroke(primary_col, 1.2, LineDashStyle::Solid)),
-                clip: Some(r),
-            });
-            if let Some(x_est_pt) = x_est_opt {
+            emit_forest_ci_whisker(scene, entry, &x_axis, r, cy, primary_col);
+            if let Some((seg_idx, x_est_pt)) = x_est_opt {
+                let seg_clip = x_axis.segment_clip_rect(r, seg_idx);
                 emit_marker(
                     &mut scene.primitives,
                     PointPt::new(x_est_pt, cy),
@@ -497,7 +578,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
                         stroke_color: Rgba8::BLACK,
                         stroke_width_pt: 0.6,
                     },
-                    Some(r),
+                    Some(seg_clip),
                 );
             }
         }
@@ -546,12 +627,21 @@ fn forest_x_bounds(entries: &[ForestEntry], graph: &GraphSheet, ref_x: f64, is_l
     if is_log {
         (x_min * 0.8, x_max * 1.25)
     } else {
-        let pad = (x_max - x_min).max(1.0) * 0.1;
+        let pad = proportional_axis_pad(&graph.spec, x_min, x_max, 0.1);
         (x_min - pad, x_max + pad)
     }
 }
 
-fn push_validated_forest_entry(entries: &mut Vec<ForestEntry>, warnings: &mut Vec<ChartWarning>, label: String, est: f64, s1: f64, s2: f64) {
+/// Append a row with a finite interval. `is_pooled` is the caller's reading of the label, since a
+/// regression covariate may be called `Total`.
+fn push_validated_forest_entry(
+    entries: &mut Vec<ForestEntry>,
+    warnings: &mut Vec<ChartWarning>,
+    (label, is_pooled): (String, bool),
+    est: f64,
+    s1: f64,
+    s2: f64,
+) {
     let lo = s1.min(s2);
     let hi = s1.max(s2);
     if !est.is_finite() || !lo.is_finite() || !hi.is_finite() || est < lo - 1e-12 || est > hi + 1e-12 {
@@ -559,13 +649,7 @@ fn push_validated_forest_entry(entries: &mut Vec<ForestEntry>, warnings: &mut Ve
             .push(ChartWarning::new("invalid_forest_interval", format!("omitted forest row '{label}': estimate {est} lies outside [{lo}, {hi}]")));
         return;
     }
-    entries.push(ForestEntry {
-        is_pooled: label.to_ascii_lowercase().contains("pooled"),
-        label,
-        estimate: est,
-        lower: lo.min(est),
-        upper: hi.max(est),
-    });
+    entries.push(ForestEntry { is_pooled, label, estimate: est, lower: lo.min(est), upper: hi.max(est), lower_open: false, upper_open: false });
 }
 
 fn extract_subcolumn_forest_entries(
@@ -592,7 +676,8 @@ fn extract_subcolumn_forest_entries(
             } else {
                 (s1, s2)
             };
-            push_validated_forest_entry(&mut entries, warnings, label, est, lo, hi);
+            let is_pooled = is_explicit_pooled_label(&label);
+            push_validated_forest_entry(&mut entries, warnings, (label, is_pooled), est, lo, hi);
         }
     }
     entries
@@ -700,36 +785,95 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
         let is_log_x = is_log_like(graph.spec.x_axis.segments.first().map_or(AxisScale::Linear, |s| s.scale));
         let (est_col_opt, ci_col_opt, is_ratio_scale) = select_forest_columns(tab);
         for (r, row) in tab.rows.iter().enumerate() {
-            let ci_pair = ci_col_opt
+            let ci_cell = ci_col_opt
                 .and_then(|ci_c| match row.get(ci_c) {
-                    Some(ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(lo), upper: curvebook_doc::CiBound::Finite(hi) }) => {
-                        Some((*lo, *hi))
-                    }
+                    Some(ResultCell::ConfidenceInterval { lower, upper }) => Some((*lower, *upper)),
                     _ => None,
                 })
                 .or_else(|| {
                     row.iter().find_map(|c| match c {
-                        ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(lo), upper: curvebook_doc::CiBound::Finite(hi) } => {
-                            Some((*lo, *hi))
-                        }
+                        ResultCell::ConfidenceInterval { lower, upper } => Some((*lower, *upper)),
                         _ => None,
                     })
                 });
-            if let Some((lo, hi)) = ci_pair {
-                let est = match est_col_opt.and_then(|ec| row.get(ec)).and_then(ResultCell::as_f64) {
-                    Some(value) if value.is_finite() => value,
-                    _ if (is_log_x || is_ratio_scale) && lo > 0.0 && hi > 0.0 => (lo * hi).sqrt(),
-                    _ => 0.5 * (lo + hi),
-                };
-                let label = tab.row_labels.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Study {}", r + 1));
-                let is_intercept = {
-                    let t = label.trim().to_ascii_lowercase();
-                    t == "(intercept)" || t == "intercept"
-                };
-                if is_covariate_regression_kind(&res.analysis.kind) && is_intercept && !graph.spec.forest_include_intercept {
-                    continue;
+            let Some((lo_b, hi_b)) = ci_cell else {
+                continue;
+            };
+            let label = tab.row_labels.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Study {}", r + 1));
+            let is_pooled = !is_covariate_regression_kind(&res.analysis.kind) && is_explicit_pooled_label(&label);
+            let is_intercept = {
+                let t = label.trim().to_ascii_lowercase();
+                t == "(intercept)" || t == "intercept"
+            };
+            if is_covariate_regression_kind(&res.analysis.kind) && is_intercept && !graph.spec.forest_include_intercept {
+                continue;
+            }
+            let est_opt = est_col_opt.and_then(|ec| row.get(ec)).and_then(ResultCell::as_f64).filter(|v| v.is_finite());
+            match (lo_b, hi_b) {
+                (curvebook_doc::CiBound::Finite(lo), curvebook_doc::CiBound::Finite(hi)) => {
+                    let est = match est_opt {
+                        Some(value) => value,
+                        None if (is_log_x || is_ratio_scale) && lo > 0.0 && hi > 0.0 => (lo * hi).sqrt(),
+                        None => 0.5 * (lo + hi),
+                    };
+                    push_validated_forest_entry(&mut entries, warnings, (label, is_pooled), est, lo, hi);
                 }
-                push_validated_forest_entry(&mut entries, warnings, label, est, lo, hi);
+                (curvebook_doc::CiBound::Open, curvebook_doc::CiBound::Finite(hi)) => {
+                    let Some(est) = est_opt.filter(|&e| hi.is_finite() && e <= hi + 1e-12) else {
+                        warnings
+                            .push(ChartWarning::new("forest_open_ci", format!("omitted forest row '{label}': open lower CI without valid estimate")));
+                        continue;
+                    };
+                    warnings.push(ChartWarning::new(
+                        "forest_open_ci",
+                        format!("forest row '{label}' has an unbounded lower confidence limit; rendered with an open arrow"),
+                    ));
+                    entries.push(ForestEntry {
+                        is_pooled,
+                        label,
+                        estimate: est,
+                        lower: est,
+                        upper: hi.max(est),
+                        lower_open: true,
+                        upper_open: false,
+                    });
+                }
+                (curvebook_doc::CiBound::Finite(lo), curvebook_doc::CiBound::Open) => {
+                    let Some(est) = est_opt.filter(|&e| lo.is_finite() && e >= lo - 1e-12) else {
+                        warnings
+                            .push(ChartWarning::new("forest_open_ci", format!("omitted forest row '{label}': open upper CI without valid estimate")));
+                        continue;
+                    };
+                    warnings.push(ChartWarning::new(
+                        "forest_open_ci",
+                        format!("forest row '{label}' has an unbounded upper confidence limit; rendered with an open arrow"),
+                    ));
+                    entries.push(ForestEntry {
+                        is_pooled,
+                        label,
+                        estimate: est,
+                        lower: lo.min(est),
+                        upper: est,
+                        lower_open: false,
+                        upper_open: true,
+                    });
+                }
+                (curvebook_doc::CiBound::Open, curvebook_doc::CiBound::Open) => {
+                    let Some(est) = est_opt else {
+                        warnings
+                            .push(ChartWarning::new("forest_open_ci", format!("omitted forest row '{label}': unbounded CI without finite estimate")));
+                        continue;
+                    };
+                    warnings.push(ChartWarning::new(
+                        "forest_open_ci",
+                        format!("forest row '{label}' has unbounded confidence limits; rendered with open arrows"),
+                    ));
+                    entries.push(ForestEntry { is_pooled, label, estimate: est, lower: est, upper: est, lower_open: true, upper_open: true });
+                }
+                _ => {
+                    warnings
+                        .push(ChartWarning::new("forest_unavailable_ci", format!("omitted forest row '{label}': confidence interval unavailable")));
+                }
             }
         }
         if !entries.is_empty() || is_covariate_regression_kind(&res.analysis.kind) {
@@ -780,7 +924,8 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                         .and_then(|v| cell_token(v, r))
                         .or_else(|| mv.row_titles.get(r).filter(|s| !s.is_empty()).cloned())
                         .unwrap_or_else(|| format!("Study {}", r + 1));
-                    push_validated_forest_entry(&mut entries, warnings, label, est, s1, s2);
+                    let is_pooled = is_explicit_pooled_label(&label);
+                    push_validated_forest_entry(&mut entries, warnings, (label, is_pooled), est, s1, s2);
                 }
             }
             entries
@@ -802,7 +947,8 @@ fn extract_forest_entries(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                     col.data_sets.get(2).and_then(|d| d.cells.get(r)).and_then(|c| c.first()).and_then(|c| c.active_number()),
                 ) {
                     let label = col.row_titles.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Study {}", r + 1));
-                    push_validated_forest_entry(&mut entries, warnings, label, est, s1, s2);
+                    let is_pooled = is_explicit_pooled_label(&label);
+                    push_validated_forest_entry(&mut entries, warnings, (label, is_pooled), est, s1, s2);
                 }
             }
             entries
@@ -843,12 +989,19 @@ fn compute_pooled_forest_entry(
     let mut sum_w = 0.0;
     let mut sum_wy = 0.0;
     for e in entries {
+        if e.lower_open || e.upper_open {
+            warnings.push(ChartWarning::new(
+                "pooled_diamond_degenerate_ci",
+                format!("omitted pooled fixed-effect diamond: entry '{}' has an unbounded CI", e.label),
+            ));
+            return None;
+        }
         if on_log_scale && (e.estimate <= 0.0 || e.lower <= 0.0 || e.upper <= 0.0) {
             return None;
         }
         let (y, half_width) =
             if on_log_scale { (e.estimate.ln(), 0.5 * (e.upper.ln() - e.lower.ln())) } else { (e.estimate, 0.5 * (e.upper - e.lower)) };
-        if !y.is_finite() || !half_width.is_finite() || half_width <= 1e-12 {
+        if !y.is_finite() || !half_width.is_finite() || half_width <= 0.0 {
             warnings.push(ChartWarning::new(
                 "pooled_diamond_degenerate_ci",
                 format!("omitted pooled fixed-effect diamond: entry '{}' has zero-width or non-finite CI", e.label),
@@ -876,34 +1029,64 @@ fn compute_pooled_forest_entry(
     if !est.is_finite() || !lo.is_finite() || !hi.is_finite() {
         return None;
     }
-    Some(ForestEntry { label: String::from("Pooled (FE)"), estimate: est, lower: lo, upper: hi, is_pooled: true })
+    Some(ForestEntry {
+        label: String::from("Pooled (FE)"),
+        estimate: est,
+        lower: lo,
+        upper: hi,
+        lower_open: false,
+        upper_open: false,
+        is_pooled: true,
+    })
+}
+
+fn emit_forest_ci_whisker(
+    scene: &mut ChartScene,
+    entry: &ForestEntry,
+    x_axis: &crate::xy::SegmentedAxis,
+    r: crate::scene::RectPt,
+    cy: f64,
+    color: Rgba8,
+) {
+    let ci_stroke = solid_stroke(color, 1.2, LineDashStyle::Solid);
+    let draw_lo = if entry.lower_open { x_axis.segments.first().map_or(entry.lower, |s| s.domain_min.min(s.domain_max)) } else { entry.lower };
+    let draw_hi = if entry.upper_open { x_axis.segments.last().map_or(entry.upper, |s| s.domain_min.max(s.domain_max)) } else { entry.upper };
+    for span in x_axis.map_interval(draw_lo, draw_hi) {
+        let seg_clip = x_axis.segment_clip_rect(r, span.segment_index);
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::line(PointPt::new(span.start_pt, cy), PointPt::new(span.end_pt, cy)),
+            fill: None,
+            stroke: Some(ci_stroke),
+            clip: Some(seg_clip),
+        });
+    }
+    if entry.lower_open {
+        let tip_x = r.x + 1.5;
+        let arrow = Path2D {
+            commands: vec![
+                PathCmd::MoveTo(PointPt::new(tip_x + 4.0, cy - 2.8)),
+                PathCmd::LineTo(PointPt::new(tip_x, cy)),
+                PathCmd::LineTo(PointPt::new(tip_x + 4.0, cy + 2.8)),
+            ],
+        };
+        scene.primitives.push(ScenePrimitive::Path { path: arrow, fill: None, stroke: Some(ci_stroke), clip: Some(r) });
+    }
+    if entry.upper_open {
+        let tip_x = r.right() - 1.5;
+        let arrow = Path2D {
+            commands: vec![
+                PathCmd::MoveTo(PointPt::new(tip_x - 4.0, cy - 2.8)),
+                PathCmd::LineTo(PointPt::new(tip_x, cy)),
+                PathCmd::LineTo(PointPt::new(tip_x - 4.0, cy + 2.8)),
+            ],
+        };
+        scene.primitives.push(ScenePrimitive::Path { path: arrow, fill: None, stroke: Some(ci_stroke), clip: Some(r) });
+    }
 }
 
 fn fit_forest_text(label: &str, bold: bool, max_w: f64, font_pt: f64, typography: &curvebook_text::ExportTypography) -> String {
-    let measure = |s: &str| {
-        let mut rich = RichText::plain(s);
-        if bold {
-            for sp in &mut rich.spans {
-                sp.weight = curvebook_text::SpanWeight::Bold;
-            }
-        }
-        curvebook_text::measure_text_pt_with_typography(&rich, font_pt, typography, None).width_pt
-    };
-    if measure(label) <= max_w {
-        return label.to_owned();
-    }
-    let chars: Vec<char> = label.chars().collect();
-    let (mut lo, mut hi) = (0_usize, chars.len());
-    while lo < hi {
-        let mid = lo + (hi - lo).div_ceil(2);
-        let cand: String = chars.iter().take(mid).copied().chain(std::iter::once('…')).collect();
-        if measure(&cand) <= max_w {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    if lo == 0 { String::from("…") } else { chars.into_iter().take(lo).chain(std::iter::once('…')).collect() }
+    let weight = if bold { curvebook_text::SpanWeight::Bold } else { curvebook_text::SpanWeight::Regular };
+    crate::scales::truncate_plain_to_width_pt_with_weight(label, max_w, font_pt, weight, typography)
 }
 
 #[cfg(test)]
@@ -914,7 +1097,7 @@ mod tests {
     use super::{ForestEntry, compute_pooled_forest_entry};
 
     fn entry(label: &str, estimate: f64, lower: f64, upper: f64) -> ForestEntry {
-        ForestEntry { label: String::from(label), estimate, lower, upper, is_pooled: false }
+        ForestEntry { label: String::from(label), estimate, lower, upper, lower_open: false, upper_open: false, is_pooled: false }
     }
 
     #[test]
@@ -991,5 +1174,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn forest_x_bounds_pads_linear_and_log_ranges() {
+        use curvebook_doc::{DataSheet, GraphSheet, GroupedTable, SheetId, SubcolumnMode, TableArchetype};
+
+        let grp = GroupedTable::new(SubcolumnMode::UpperLowerLimits, 1, 1).expect("grp");
+        let ds = DataSheet::new(SheetId::new("fe-bounds"), "FeBounds", TableArchetype::Grouped(grp)).expect("ds");
+        let gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-fe-bounds"), &ds).expect("gs");
+
+        let entries = [entry("A", 2.0, 1.0, 3.0)];
+        let (lin_lo, lin_hi) = super::forest_x_bounds(&entries, &gs, 0.0, false);
+        assert!((lin_lo - (-0.3)).abs() < 1e-12 && (lin_hi - 3.3).abs() < 1e-12, "linear bounds: ({lin_lo}, {lin_hi})");
+
+        let log_entries = [entry("A", 2.0, 1.0, 4.0)];
+        let (log_lo, log_hi) = super::forest_x_bounds(&log_entries, &gs, 1.0, true);
+        assert!((log_lo - 0.8).abs() < 1e-12 && (log_hi - 5.0).abs() < 1e-12, "log bounds: ({log_lo}, {log_hi})");
+
+        let (fb_lo, fb_hi) = super::forest_x_bounds(&[], &gs, f64::NAN, true);
+        assert!((fb_lo - 0.4).abs() < 1e-12 && (fb_hi - 2.5).abs() < 1e-12, "fallback log bounds: ({fb_lo}, {fb_hi})");
     }
 }

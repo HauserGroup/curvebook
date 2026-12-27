@@ -1,0 +1,23 @@
+[package]
+name = "curvebook-stats-regression"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "CurveBook multiple regression (linear, logistic, Poisson, negative binomial), simple logistic regression, Passing-Bablok regression, and GLM diagnostics/profile CIs"
+
+[lints]
+workspace = true
+
+[dependencies]
+curvebook-math = { workspace = true }
+curvebook-doc = { workspace = true }
+curvebook-stats-core = { workspace = true }
+curvebook-stats-categorical = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+curvebook-testkit = { workspace = true }
+proptest = { workspace = true }

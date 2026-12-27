@@ -52,6 +52,11 @@ pub enum MathTransformPreset {
         /// Additive offset applied after multiplying by `slope`.
         intercept: f64,
     },
+    /// Convert molar concentration (scaled by `molar_unit_factor`, e.g. `1e-6` for µM) to `log10[M]` (for example `1 µM -> -6`, matching log dose-response fits).
+    ConcentrationToLogM {
+        /// Molar conversion multiplier `[M] = u * molar_unit_factor` (`> 0`, for example `1.0` for M, `1e-3` for mM, `1e-6` for µM, `1e-9` for nM, `1e-12` for pM).
+        molar_unit_factor: f64,
+    },
     /// Convert molar concentration (scaled by `molar_unit_factor`, e.g. `1e-9` for nM) to `-log10[M]` (`pEC50` / `pIC50` scale).
     ConcentrationToNegativeLogM {
         /// Molar conversion multiplier `[M] = u * molar_unit_factor` (`> 0`, for example `1.0` for M, `1e-6` for µM, `1e-9` for nM).

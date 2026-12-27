@@ -4,25 +4,11 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, CellCoord, CellValue, ChecklistItem, ChecklistStatus, ColumnDesignHint, ColumnTable, ConstantValue, DataSheet,
-    GraphAnnotation, GraphKind, GraphSheet, GroupedTable, InfoConstant, InfoSheet, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec,
-    ProjectDocument, RectPt, RemediationKind, ResultCell, ResultSheet, ResultStatus, ResultTabKind, SheetId, SubcolumnMode, TableArchetype,
-    TableKind, TwoGroupMethod, TwoGroupSpec, XyTable,
-};
-use curvebook_engine::Session;
+use crate::prelude::*;
+use curvebook_doc::{InfoConstant, RemediationKind};
 use curvebook_palette::CanvasPreviewFilter;
-use curvebook_tools::GridCellCoord;
-use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, AssumptionDiagnosticBanner};
-use curvebook_ui_egui::{
-    ClipboardBundle, GridViewState, KeyModifiers, ScreenshotRegionTarget, UiApp, UiInputEvent, ViewportMetrics, VirtualWorkspaceFolder,
-    dispatch_ui_command, write_os_clipboard_bundle,
-};
-use egui::{Key, Modifiers};
-use serde_json::{Value, json};
-
-use crate::common::{fill_col_values, measure_egui_regions, widget_center};
-use crate::helpers::{call_egui_control, make_result_tab};
+use curvebook_ui_egui::dialogs_canvas::AssumptionDiagnosticBanner;
+use curvebook_ui_egui::{ClipboardBundle, GridViewState, UiInputEvent, VirtualWorkspaceFolder, write_os_clipboard_bundle};
 
 fn build_qol_test_project() -> ProjectDocument {
     let mut doc = ProjectDocument::new("QOL Interactive Suite").unwrap();
@@ -183,8 +169,12 @@ fn navigator_drag_reorder_info_sheet_and_canvas_title_inline_edit() {
     app.nav.welcome.open = false;
     let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, ViewportMetrics::new(1280.0, 800.0, 1.5));
 
-    h.driver.drag(widget_center(&h.driver, "nav.sheet.data-xy").unwrap(), widget_center(&h.driver, "nav.sheet.data-grp").unwrap()).unwrap();
-    assert_eq!(h.app().document().data_sheets[0].id.as_str(), "data-grp");
+    // Dragging the first row down onto the second swaps them; so do the drags back up and down again.
+    for first in ["data-grp", "data-xy", "data-grp"] {
+        let (from, to) = (widget_center(&h.driver, "nav.sheet.data-xy").unwrap(), widget_center(&h.driver, "nav.sheet.data-grp").unwrap());
+        h.driver.drag(from, to).unwrap();
+        assert_eq!(h.app().document().data_sheets[0].id.as_str(), first);
+    }
 
     h.select_nav_kind_filter("nav.chip.info").unwrap();
     h.click("nav.sheet.info-1").unwrap();
@@ -379,7 +369,7 @@ fn qol3_qol6_qol7_exclude_reason_report_and_remediation_sibling() {
     );
     assert_eq!(app.document().result_sheets.len(), init_res);
     assert!(
-        matches!(app.document().result_sheet(&"res-t".into()).unwrap().analysis.kind, AnalysisKind::TwoGroupComparison(ref s) if s.method == TwoGroupMethod::UnpairedT)
+        matches!(app.document().result_sheet(&"res-t".into()).unwrap().analysis.kind, AnalysisKind::TwoGroupComparison(ref s) if s.method == TwoGroupMethod::WelchT)
     );
 }
 
@@ -508,7 +498,7 @@ fn static_text_in_dialogs_and_hand_painted_captions_can_be_selected_and_copied()
     driver.click_widget_id("menu.help")?;
     driver.click_widget_id("menu.app.cite")?;
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::Cite);
-    let version_line = format!("{} {}", curvebook_doc::CURVEBOOK_CITATION.title, env!("CARGO_PKG_VERSION"));
+    let version_line = format!("Version {}", env!("CARGO_PKG_VERSION"));
     assert_eq!(drag_copy_rendered_text(&mut driver, &version_line)?.as_deref(), Some(version_line.as_str()));
     Ok(())
 }
@@ -809,4 +799,187 @@ fn cb828_info_view_notes_draft_cleared_on_project_lifecycle_and_undo() {
     let _ = app.execute_command("edit.undo", json!({}));
     assert!(app.egui_views.info_view.notes_draft.is_none());
     assert!(!app.egui_views.info_view.notes_dirty);
+}
+
+#[test]
+fn sp8_3_sp10_4_why_default_drawer_and_no_banner_for_stated_null() {
+    let mut app = UiApp::from_session(Session::from_document(ProjectDocument::new("SP8.3 UI").unwrap()));
+    app.execute_command("sheet.createData", json!({ "sheet_id": "c1", "title": "Groups", "kind": "column", "cols": 2, "rows": 8 })).unwrap();
+    for (r, (a, b)) in
+        [(10.0, 14.0), (10.5, 15.2), (9.8, 13.9), (10.2, 14.8), (10.1, 15.0), (9.9, 14.4), (10.3, 14.6), (10.4, 15.1)].iter().enumerate()
+    {
+        app.execute_command("table.setCell", json!({ "sheet_id": "c1", "col": 0, "row": r, "value": a })).unwrap();
+        app.execute_command("table.setCell", json!({ "sheet_id": "c1", "col": 1, "row": r, "value": b })).unwrap();
+    }
+    app.execute_command("stats.run", json!({ "sheet_id": "res-w", "source_sheet_id": "c1", "kind": "welch_t" })).unwrap();
+    app.execute_command("sheet.select", json!({ "sheet_id": "res-w" })).unwrap();
+
+    // SP10.1 / SP8.3: The stated null Info item lives in the Assumptions drawer, never as a bottom banner.
+    let rs = app.document().result_sheet(&SheetId::new("res-w")).unwrap();
+    assert!(rs.checklist.iter().any(|c| c.assumption == "Null hypothesis and supporting assumptions"));
+    let mut only_sp83 = rs.clone();
+    only_sp83.checklist.retain(|c| c.assumption == "Null hypothesis and supporting assumptions");
+    assert!(AssumptionDiagnosticBanner::from_result(&only_sp83).is_none(), "SP8.3 Info item must not trigger bottom banner");
+
+    // SP10.4: Clicking "Why this default?" in the Assumptions drawer expands the rationale cards & copy button.
+    app.egui_views.trailing_collapsed_rail = false;
+    let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, ViewportMetrics::new(1280.0, 1200.0, 1.0));
+    assert!(h.driver.frame_meta().find_by_widget_id("inspector.results.why_default_toggle").is_some());
+    assert!(h.driver.frame_meta().find_by_widget_id("inspector.results.why_default_copy.welch_unpaired").is_none());
+    h.click("inspector.results.why_default_toggle").unwrap();
+    assert!(h.driver.frame_meta().find_by_widget_id("inspector.results.why_default_copy.welch_unpaired").is_some());
+
+    // SP4.1 / SP10.4: New group graph defaults to AlignedDotPlot + 95% CI and surfaces `points_with_95_ci_graph` in Graph Inspector.
+    h.app_mut().execute_command("graph.create", json!({ "sheet_id": "g-col-why", "data_sheet_id": "c1", "initialized": true })).unwrap();
+    h.app_mut().execute_command("sheet.select", json!({ "sheet_id": "g-col-why" })).unwrap();
+    h.driver.run_settled();
+    assert!(h.driver.frame_meta().find_by_widget_id("inspector.graph.why_default_toggle").is_some());
+    assert!(h.driver.frame_meta().find_by_widget_id("inspector.graph.why_default_copy.points_with_95_ci_graph").is_none());
+    h.click("inspector.graph.why_default_toggle").unwrap();
+    assert!(h.driver.frame_meta().find_by_widget_id("inspector.graph.why_default_copy.points_with_95_ci_graph").is_some());
+
+    // With one group cut to three values its interval is not drawn, so the sentence about the figure goes away.
+    for r in 3..8 {
+        h.app_mut().execute_command("table.setCell", json!({ "sheet_id": "c1", "col": 1, "row": r, "value": null })).unwrap();
+    }
+    h.driver.run_settled();
+    assert!(h.driver.frame_meta().find_by_widget_id("inspector.graph.why_default_toggle").is_none());
+}
+
+#[test]
+fn quick_anova_button_follows_the_matched_design_of_the_table() {
+    use curvebook_doc::OneWayMethod;
+
+    for (hint, expected) in [
+        (ColumnDesignHint::PairedRepeatedMeasures, OneWayMethod::RepeatedMeasures { geisser_greenhouse: true }),
+        (ColumnDesignHint::UnpairedReplicates, OneWayMethod::WelchAnova),
+    ] {
+        let mut col = ColumnTable::new(hint, 3, 5).unwrap();
+        for (c, values) in [[10.0, 20.0, 30.0, 40.0, 50.0], [11.0, 21.0, 32.0, 41.0, 51.0], [13.0, 22.0, 33.0, 44.0, 52.0]].iter().enumerate() {
+            for (r, v) in values.iter().enumerate() {
+                col.data_sets[c].cells[r][0] = Cell::number(*v);
+            }
+        }
+        let mut doc = ProjectDocument::new("Quick ANOVA").unwrap();
+        doc.add_data_sheet(DataSheet::new("col-3", "Three", TableArchetype::Column(col)).unwrap()).unwrap();
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        app.execute_command("sheet.select", json!({ "sheet_id": "col-3" })).unwrap();
+        let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, ViewportMetrics::new(1440.0, 900.0, 1.0));
+        h.click("toolbar.quick_analyze.one_way_anova").unwrap();
+        let kind = &h.app().document().result_sheets.last().expect("quick ANOVA result").analysis.kind;
+        assert!(matches!(kind, AnalysisKind::OneWayAnova(s) if s.method == expected), "expected {expected:?}, got {kind:?}");
+    }
+}
+
+#[test]
+fn quick_analyze_two_col_welch_and_row_tests_and_rm_gg_why_default_gui() {
+    use curvebook_doc::{GroupedTable, SubcolumnMode, TwoGroupMethod};
+
+    // 1. Quick-analyze on an unpaired 2-column table uses Welch's t-test (not Student's t).
+    let mut doc = ProjectDocument::new("Quick Welch & Rationales").unwrap();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 6).unwrap();
+    for (r, (a, b)) in [(10.0, 18.0), (10.5, 25.0), (9.8, 12.0), (10.2, 31.0), (10.1, 15.0), (9.9, 28.0)].iter().enumerate() {
+        col.data_sets[0].cells[r][0] = Cell::number(*a);
+        col.data_sets[1].cells[r][0] = Cell::number(*b);
+    }
+    doc.add_data_sheet(DataSheet::new("col-2", "Two Groups", TableArchetype::Column(col)).unwrap()).unwrap();
+
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 3).unwrap();
+    for r in 0..3 {
+        for c in 0..2 {
+            for s in 0..3 {
+                grp.data_sets[c].cells[r][s] = Cell::number(10.0 + (r as f64) * 3.0 + (c as f64) * 4.0 + (s as f64) * ((c + 1) as f64));
+            }
+        }
+    }
+    doc.add_data_sheet(DataSheet::new("grp-1", "Grouped", TableArchetype::Grouped(grp)).unwrap()).unwrap();
+
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    app.execute_command("sheet.select", json!({ "sheet_id": "col-2" })).unwrap();
+    dispatch_ui_command(&mut app, "ui.analyze.quick", &json!({ "sheet_id": "col-2" })).unwrap();
+    let quick_rs = app.document().result_sheets.last().expect("quick analyze result");
+    assert!(
+        matches!(&quick_rs.analysis.kind, AnalysisKind::TwoGroupComparison(s) if s.method == TwoGroupMethod::WelchT),
+        "ui.analyze.quick on unpaired 2-col table must run WelchT, got {:?}",
+        quick_rs.analysis.kind
+    );
+
+    // 2. Multiple Row t-Tests defaults to Welch and displays the welch_unpaired rationale in Results Inspector.
+    app.execute_command("stats.run", json!({ "sheet_id": "res-row", "source_sheet_id": "grp-1", "kind": "multiple_row_t_tests" })).unwrap();
+    app.execute_command("sheet.select", json!({ "sheet_id": "res-row" })).unwrap();
+    app.egui_views.trailing_collapsed_rail = false;
+    let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, ViewportMetrics::new(1280.0, 960.0, 1.0));
+    assert!(h.driver.frame_meta().find_by_widget_id("inspector.results.why_default_toggle").is_some());
+    h.click("inspector.results.why_default_toggle").unwrap();
+    assert!(
+        h.driver.frame_meta().find_by_widget_id("inspector.results.why_default_copy.welch_unpaired").is_some(),
+        "Multiple Row t-Tests must display welch_unpaired rationale in Results Inspector"
+    );
+
+    // 2b. Edit Parameters modal for Multiple Row t-Tests also offers the Why Welch disclosure.
+    let doc_row = h.app().document().clone();
+    assert!(h.app_mut().canvas_dialogs.open_edit_parameters(&doc_row, &SheetId::new("res-row")));
+    h.driver.state_mut().app = h.app().clone();
+    h.driver.run_settled();
+    assert!(
+        h.driver.frame_meta().find_by_widget_id("edit.row_t.why_welch_toggle").is_some(),
+        "Multiple Row t-Tests modal must display edit.row_t.why_welch_toggle"
+    );
+    h.click("modal.cancel").unwrap();
+
+    // 3. Factorial RM ANOVA with GG displays greenhouse_geisser_sphericity rationale in Results Inspector.
+    h.app_mut()
+        .execute_command(
+            "stats.run",
+            json!({ "sheet_id": "res-fac-rm", "source_sheet_id": "grp-1", "kind": "two_way_anova", "repeated_measures": "row_factor_matched" }),
+        )
+        .unwrap();
+    h.app_mut().execute_command("sheet.select", json!({ "sheet_id": "res-fac-rm" })).unwrap();
+    let fac_rs = h.app().document().result_sheet(&SheetId::new("res-fac-rm")).unwrap();
+    let fac_rat_ids: Vec<&str> = curvebook_doc::default_rationales_for_result(fac_rs).into_iter().map(|r| r.id).collect();
+    assert!(
+        fac_rat_ids.contains(&"greenhouse_geisser_sphericity"),
+        "expected greenhouse_geisser_sphericity in default_rationales_for_result, got {fac_rat_ids:?}; kind={:?}; tabs={:?}",
+        fac_rs.analysis.kind,
+        fac_rs.tabs.iter().map(|t| &t.id).collect::<Vec<_>>()
+    );
+    h.driver.run_settled();
+    assert!(
+        h.driver.frame_meta().find_by_widget_id("inspector.results.why_default_copy.greenhouse_geisser_sphericity").is_some(),
+        "Factorial RM ANOVA with GG must display greenhouse_geisser_sphericity rationale in Results Inspector"
+    );
+}
+
+#[test]
+fn a_dispatched_canvas_pan_moves_the_figure_on_screen_and_stays_with_its_sheet() {
+    let mut app = UiApp::from_session(Session::from_document(build_qol_test_project()));
+    app.nav.welcome.open = false;
+    app.execute_command("sheet.select", json!({ "sheet_id": "graph-xy" })).unwrap();
+    let metrics = ViewportMetrics::new(1280.0, 800.0, 1.0);
+    let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, metrics);
+    let paper = |h: &crate::human_wf_common::EguiWfHarness| h.app().egui_views.canvas_view.last_paper_rect_pt.unwrap().center();
+    let start = paper(&h);
+    let pan = |h: &mut crate::human_wf_common::EguiWfHarness, delta_x: f64, step_coast: bool| {
+        let event = UiInputEvent::InertialPan { delta_x, delta_y: 0.0, dt_sec: 0.016, step_coast };
+        let out = h.app_mut().dispatch_ui_event(event, metrics).unwrap();
+        // The desktop host draws from `app.egui_views`; this harness draws from its own copy.
+        let state = h.driver.state_mut();
+        state.views = state.app.egui_views.clone();
+        h.driver.run_settled();
+        out.command_result.unwrap()["pan_pt"][0].as_f64().unwrap() as f32
+    };
+
+    let reported = pan(&mut h, 60.0, false);
+    assert!((paper(&h).x - start.x - 60.0).abs() < 1.0, "figure moved by {}", paper(&h).x - start.x);
+    assert!((paper(&h).x - start.x - reported).abs() < 1.0);
+    let coasted = pan(&mut h, 0.0, true);
+    assert!(coasted > reported && (paper(&h).x - start.x - coasted).abs() < 1.0, "coasting must move the figure too");
+
+    // A pan past the limit reports where the figure stopped, not where it was asked to go.
+    let limited = pan(&mut h, 1e6, false);
+    assert!(limited < 1e5 && (paper(&h).x - start.x - limited).abs() < 1.0);
+
+    h.app_mut().execute_command("sheet.select", json!({ "sheet_id": "layout-1" })).unwrap();
+    h.driver.run_settled();
+    assert_eq!(h.app().egui_views.canvas_view.pan_pt, [0.0, 0.0], "the other sheet keeps its own position");
 }

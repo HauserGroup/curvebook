@@ -7,14 +7,14 @@ use egui::{Id, Key, Ui};
 use serde_json::json;
 
 use crate::UiApp;
-use crate::grid_view::{data_set_subcolumn_count, linked_region_for_cell_subcol};
+use crate::grid_view::{MoveDirection, data_set_subcolumn_count, jump_boundary_step, linked_region_for_cell_subcol};
 
 use super::super::{PendingUiIntents, UiIntent};
 use super::GridInlineEditTarget;
 use super::inline_edit::begin_inline_edit;
 use super::linked_regions::open_link_popover;
 use super::shared::{
-    AuxInlineTarget, MultiGridCtx, MultiGridFrameState, MultiGridGeom, format_cell_into, initial_edit_text_for_cell, is_grid_focus_active,
+    MultiGridCtx, MultiGridFrameState, MultiGridGeom, format_cell_into, initial_edit_text_for_cell, is_grid_focus_active,
     pressed_key_event_modifiers, push_select_x_if_needed,
 };
 
@@ -26,7 +26,7 @@ fn x_clipboard_cache_id() -> Id {
     Id::unique("r15_6_grid_x_clipboard")
 }
 
-pub(super) fn copy_x_range_to_clipboard(ui: &Ui, app: &UiApp, ds: &DataSheet, r0: usize, r1: usize, s0: usize, s1: usize) {
+pub(super) fn copy_x_range_to_clipboard(ui: &Ui, app: &UiApp, ds: &DataSheet, r0: usize, r1: usize, s0: usize, s1: usize) -> Result<(), String> {
     let mut text = String::new();
     let mut cell_buf = String::new();
     for row in r0..=r1 {
@@ -47,18 +47,23 @@ pub(super) fn copy_x_range_to_clipboard(ui: &Ui, app: &UiApp, ds: &DataSheet, r0
             text.push_str(&cell_buf);
         }
     }
-    let _ = app.write_clipboard_text(&text);
+    app.write_clipboard_text(&text)?;
     if !app.is_human_path_only() {
         ui.ctx().copy_text(text.clone());
     }
     let snapshot = app.interaction.last_clipboard_text.clone();
     ui.ctx().data_mut(|d| d.insert_temp(x_clipboard_cache_id(), Some((text, snapshot))));
+    Ok(())
 }
 
 pub(super) fn push_x_range_clear_intents(ds: &DataSheet, r0: usize, r1: usize, s0: usize, s1: usize, intents: &mut PendingUiIntents) {
-    if is_x_column_readonly(ds) || r0 > r1 || s0 > s1 {
+    let Some(max_row) = ds.archetype.row_count().checked_sub(1) else {
+        return;
+    };
+    if is_x_column_readonly(ds) || r0 > r1 || r0 > max_row || s0 > s1 {
         return;
     }
+    let r1 = r1.min(max_row);
     if r0 == r1 && s0 == s1 {
         intents.push_engine("table.setXCells", json!({ "sheet_id": ds.id.as_str(), "row": r0, "subcol": s0, "value": serde_json::Value::Null }));
         return;
@@ -78,9 +83,13 @@ pub(super) fn push_x_range_clear_intents(ds: &DataSheet, r0: usize, r1: usize, s
 }
 
 pub(super) fn push_x_range_exclude_intent(ds: &DataSheet, r0: usize, r1: usize, s0: usize, s1: usize, intents: &mut PendingUiIntents) {
-    if r0 > r1 || s0 > s1 {
+    let Some(max_row) = ds.archetype.row_count().checked_sub(1) else {
+        return;
+    };
+    if r0 > r1 || r0 > max_row || s0 > s1 {
         return;
     }
+    let r1 = r1.min(max_row);
     let was_ex = ds.archetype.x_or_time_cell(r0, s0).is_some_and(|c| c.excluded);
     if r0 == r1 && s0 == s1 {
         intents.push_engine("table.excludeCells", json!({ "sheet_id": ds.id.as_str(), "target": "x", "row": r0, "subcol": s0, "excluded": !was_ex }));
@@ -113,10 +122,12 @@ fn read_x_cached_clipboard_if_fresher(ui: &Ui, app: &UiApp) -> Option<String> {
     (!x_text.is_empty()).then_some(x_text)
 }
 
+/// Clipboard text for an X/Time paste. `None` when there is nothing to paste or the clipboard could
+/// not be read; callers then hand the paste to the clipboard executor, which reports the failure.
 pub(super) fn read_clipboard_text_for_x_paste(ui: &Ui, app: &UiApp) -> Option<String> {
-    if let Ok(status) = app.read_clipboard_text()
+    let status = app.read_clipboard_text().ok()?;
+    if let Some(text) = status.text
         && status.available
-        && let Some(text) = status.text
         && !text.is_empty()
     {
         return Some(text);
@@ -160,11 +171,11 @@ pub(super) fn push_x_cell_text_paste_intents(
     intents.push(UiIntent::PasteXCellText { sheet_id: ds.id.clone(), x_row: start_row, x_subcol: start_subcol, text: text.to_owned() });
 }
 
-fn take_workspace_copy_intent(intents: &mut PendingUiIntents) -> bool {
-    if !intents.intents().iter().any(|it| matches!(it, UiIntent::WorkspaceCopy { .. })) {
+fn take_matching_intent(intents: &mut PendingUiIntents, pred: impl Fn(&UiIntent) -> bool) -> bool {
+    if !intents.intents().iter().any(&pred) {
         return false;
     }
-    let kept: Vec<UiIntent> = intents.intents().iter().filter(|it| !matches!(it, UiIntent::WorkspaceCopy { .. })).cloned().collect();
+    let kept: Vec<UiIntent> = intents.intents().iter().filter(|it| !pred(it)).cloned().collect();
     intents.clear();
     for it in kept {
         intents.push(it);
@@ -177,14 +188,14 @@ fn handle_multi_clipboard_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstate: &m
     let ds = mctx.ds;
     let label_has_selection = crate::egui_shell::has_label_text_selection(ui.ctx());
     let has_workspace_copy = fstate.intents.intents().iter().any(|it| matches!(it, UiIntent::WorkspaceCopy { .. }));
-    let is_primary_shortcut = |m: egui::Modifiers| !m.shift && !m.alt && m.command && (!cfg!(target_os = "macos") || !m.ctrl);
+    let edit_copy_combo = app.shortcuts.active_combo("edit.copy").unwrap_or("Cmd+C");
     let copy_key = !label_has_selection
-        && (ui.input(|i| i.events.iter().any(|ev| matches!(ev, egui::Event::Copy)))
-            || pressed_key_event_modifiers(ui, Key::C).is_some_and(is_primary_shortcut));
+        && ((ui.input(|i| i.events.iter().any(|ev| matches!(ev, egui::Event::Copy))) && edit_copy_combo == "Cmd+C")
+            || pressed_shortcut_matches_combo(ui, edit_copy_combo));
     if !label_has_selection && (has_workspace_copy || copy_key) {
         if let Some((xr0, xr1, xs0, xs1)) = fstate.aux.selected_x_bounds() {
-            let _ = take_workspace_copy_intent(fstate.intents);
-            copy_x_range_to_clipboard(ui, app, ds, xr0, xr1, xs0, xs1);
+            let _ = take_matching_intent(fstate.intents, |it| matches!(it, UiIntent::WorkspaceCopy { .. }));
+            let _ = copy_x_range_to_clipboard(ui, app, ds, xr0, xr1, xs0, xs1);
             return true;
         }
         clear_x_clipboard_cache(ui);
@@ -194,23 +205,32 @@ fn handle_multi_clipboard_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstate: &m
         return true;
     }
 
-    let cut_key = ui.input(|i| i.events.iter().any(|ev| matches!(ev, egui::Event::Cut)))
-        || pressed_key_event_modifiers(ui, Key::X).is_some_and(is_primary_shortcut);
-    if cut_key {
+    let has_grid_cut = fstate.intents.intents().iter().any(|it| matches!(it, UiIntent::GridCutSelection));
+    let edit_cut_combo = app.shortcuts.active_combo("edit.cut").unwrap_or("Cmd+X");
+    let cut_key = (ui.input(|i| i.events.iter().any(|ev| matches!(ev, egui::Event::Cut))) && edit_cut_combo == "Cmd+X")
+        || pressed_shortcut_matches_combo(ui, edit_cut_combo);
+    if has_grid_cut || cut_key {
         if let Some((xr0, xr1, xs0, xs1)) = fstate.aux.selected_x_bounds() {
-            copy_x_range_to_clipboard(ui, app, ds, xr0, xr1, xs0, xs1);
-            push_x_range_clear_intents(ds, xr0, xr1, xs0, xs1, fstate.intents);
+            let _ = take_matching_intent(fstate.intents, |it| matches!(it, UiIntent::GridCutSelection));
+            if copy_x_range_to_clipboard(ui, app, ds, xr0, xr1, xs0, xs1).is_ok() {
+                push_x_range_clear_intents(ds, xr0, xr1, xs0, xs1, fstate.intents);
+            }
             return true;
         }
-        if !ds.frozen {
-            if let Some(active) = app.grid.active_cell_for_sheet(&ds.id)
-                && let Some(reg) = linked_region_for_cell_subcol(ds, active.row, active.col, active.subcol)
-            {
-                open_link_popover(fstate.state, reg, mctx.locale);
-                ui.ctx().request_repaint();
-                return true;
-            }
-            clear_x_clipboard_cache(ui);
+        if ds.frozen {
+            let _ = take_matching_intent(fstate.intents, |it| matches!(it, UiIntent::GridCutSelection));
+            return true;
+        }
+        if let Some(active) = app.grid.active_cell_for_sheet(&ds.id)
+            && let Some(reg) = linked_region_for_cell_subcol(ds, active.row, active.col, active.subcol)
+        {
+            let _ = take_matching_intent(fstate.intents, |it| matches!(it, UiIntent::GridCutSelection));
+            open_link_popover(fstate.state, reg, mctx.locale);
+            ui.ctx().request_repaint();
+            return true;
+        }
+        clear_x_clipboard_cache(ui);
+        if !has_grid_cut {
             fstate.intents.push(UiIntent::GridCutSelection);
         }
         return true;
@@ -228,31 +248,34 @@ fn handle_multi_clipboard_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstate: &m
         if let Some((xr0, _, xs0, _)) = fstate.aux.selected_x_bounds() {
             if let Some(clip) = paste_event_text.or_else(|| read_clipboard_text_for_x_paste(ui, app)) {
                 push_x_cell_text_paste_intents(app, ds, xr0, xs0, &clip, fstate.intents);
+            } else {
+                fstate.intents.push(UiIntent::GridPasteFromClipboard { start_coord: None });
             }
             return true;
         }
         if ds.frozen {
             return true;
         }
-        let active_for_sheet = app.grid.active_cell_for_sheet(&ds.id);
-        if let Some(active) = active_for_sheet
-            && let Some(reg) = linked_region_for_cell_subcol(ds, active.row, active.col, active.subcol)
+        let paste_anchor = app.grid.paste_anchor_for_sheet(&ds.id);
+        if let Some(anchor) = paste_anchor
+            && let Some(reg) = linked_region_for_cell_subcol(ds, anchor.row, anchor.col, anchor.subcol)
         {
             open_link_popover(fstate.state, reg, mctx.locale);
             ui.ctx().request_repaint();
             return true;
         }
         let x_fallback = paste_event_text.or_else(|| {
-            let live_avail = app.read_clipboard_text().ok().is_some_and(|s| s.available && s.text.as_deref().is_some_and(|t| !t.is_empty()));
-            if live_avail { None } else { read_x_cached_clipboard_if_fresher(ui, app) }
+            // An unreadable clipboard counts as live too: the executor reads it again and reports the failure.
+            let use_live = app.read_clipboard_text().map_or(true, |s| s.available && s.text.as_deref().is_some_and(|t| !t.is_empty()));
+            if use_live { None } else { read_x_cached_clipboard_if_fresher(ui, app) }
         });
         if let Some(clip) = x_fallback {
-            let anchor = active_for_sheet.unwrap_or(GridCellCoord::new(0, 0, 0));
+            let anchor = paste_anchor.unwrap_or(GridCellCoord::new(0, 0, 0));
             let paste_params = crate::grid_view::build_grid_paste_params(&ds.id, &clip, anchor, &app.locale_preset);
             fstate.intents.push_engine("table.paste", paste_params);
             return true;
         }
-        fstate.intents.push(UiIntent::GridPasteFromClipboard { start_coord: active_for_sheet });
+        fstate.intents.push(UiIntent::GridPasteFromClipboard { start_coord: paste_anchor });
         return true;
     }
     false
@@ -267,6 +290,30 @@ pub enum ResolvedGridSelection {
 }
 
 impl ResolvedGridSelection {
+    /// Parameter naming exactly these cells in one `table.clearCells` / `table.excludeCells` call:
+    /// `range` for a single block, otherwise `cells`.
+    pub(crate) fn command_target(&self) -> (&'static str, serde_json::Value) {
+        let cell_json = |row: usize, col: usize, subcol: usize| json!({ "row": row, "col": col, "subcol": subcol });
+        let cells = match self {
+            Self::Discontiguous(coords) => coords.iter().map(|c| cell_json(c.row, c.col, c.subcol)).collect(),
+            Self::Ranges(ranges) => {
+                if let [single] = ranges.as_slice() {
+                    return ("range", json!(single));
+                }
+                let mut cells = Vec::new();
+                for range in ranges {
+                    for row in range.start.row..=range.end.row {
+                        for col in range.start.col..=range.end.col {
+                            cells.extend((range.start.subcol..=range.end.subcol).map(|subcol| cell_json(row, col, subcol)));
+                        }
+                    }
+                }
+                cells
+            }
+        };
+        ("cells", serde_json::Value::Array(cells))
+    }
+
     /// Returns `true` when `target` lies inside this resolved selection.
     #[must_use]
     pub fn contains_coord(&self, target: GridCellCoord) -> bool {
@@ -280,6 +327,14 @@ impl ResolvedGridSelection {
                     && target.subcol >= r.start.subcol
                     && target.subcol <= r.end.subcol
             }),
+        }
+    }
+
+    /// Whether this selection is exactly one cell.
+    pub(crate) fn is_single_cell(&self) -> bool {
+        match self {
+            Self::Discontiguous(coords) => coords.len() == 1,
+            Self::Ranges(ranges) => matches!(ranges.as_slice(), [only] if only.start == only.end),
         }
     }
 
@@ -323,7 +378,11 @@ pub fn selected_visual_subranges(ds: &DataSheet, a: GridCellCoord, b: GridCellCo
     }
     let max_row = row_count - 1;
     let max_col = col_count - 1;
-    let r0 = a.row.min(b.row).min(max_row);
+    let raw_r0 = a.row.min(b.row);
+    if raw_r0 > max_row {
+        return Vec::new();
+    }
+    let r0 = raw_r0;
     let r1 = a.row.max(b.row).min(max_row);
     let ((raw_c0, raw_s0), (raw_c1, raw_s1)) =
         if (a.col, a.subcol) <= (b.col, b.subcol) { ((a.col, a.subcol), (b.col, b.subcol)) } else { ((b.col, b.subcol), (a.col, a.subcol)) };
@@ -333,6 +392,9 @@ pub fn selected_visual_subranges(ds: &DataSheet, a: GridCellCoord, b: GridCellCo
     let c0 = raw_c0;
     let c1 = raw_c1.min(max_col);
     let sub_count = |col: usize| data_set_subcolumn_count(&ds.archetype, col).max(1);
+    if raw_c0 == raw_c1 && raw_s0 >= sub_count(c0) {
+        return Vec::new();
+    }
     let s0 = raw_s0.min(sub_count(c0) - 1);
     let s1 = if raw_c1 > max_col { sub_count(c1) - 1 } else { raw_s1.min(sub_count(c1) - 1) };
 
@@ -375,6 +437,14 @@ pub fn resolve_grid_selection(app: &UiApp, ds: &DataSheet) -> Option<ResolvedGri
     let col_count = ds.archetype.column_count();
     if row_count == 0 || col_count == 0 {
         return None;
+    }
+    let block_ranges = app.grid.selected_ranges_for_sheet(&ds.id);
+    if !block_ranges.is_empty() {
+        let mut ranges = Vec::with_capacity(block_ranges.len());
+        for &r in block_ranges {
+            ranges.extend(selected_visual_subranges(ds, GridCellCoord::from(r.start), GridCellCoord::from(r.end)));
+        }
+        return (!ranges.is_empty()).then_some(ResolvedGridSelection::Ranges(ranges));
     }
     let sheet_coords = app.grid.selected_coords_for_sheet(&ds.id);
     if app.grid.has_discontiguous_selection_for_sheet(&ds.id) {
@@ -517,7 +587,7 @@ fn handle_multi_clear_and_edit_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstat
         if let Some((xr, xs)) = fstate.aux.selected_x_cell {
             if !is_x_column_readonly(ds) {
                 let init = initial_edit_text_for_cell(ds.archetype.x_or_time_cell(xr, xs), &app.locale_preset);
-                fstate.aux.aux_edit = Some((AuxInlineTarget::XCell { row: xr, subcol: xs }, init, true));
+                begin_inline_edit(ui, mctx, fstate, GridInlineEditTarget::XCell { row: xr, subcol: xs }, init);
             }
             return true;
         }
@@ -533,7 +603,7 @@ fn handle_multi_clear_and_edit_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstat
                 return true;
             }
             let init = initial_edit_text_for_cell(ds.archetype.data_cell(c.into()), &app.locale_preset);
-            begin_inline_edit(ui, fstate.state, GridInlineEditTarget::Cell(c), init);
+            begin_inline_edit(ui, mctx, fstate, GridInlineEditTarget::Cell(c), init);
             return true;
         }
     }
@@ -555,7 +625,7 @@ fn handle_multi_clear_and_edit_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstat
             });
             if let Some((xr, xs)) = fstate.aux.selected_x_cell {
                 if !is_x_column_readonly(ds) {
-                    fstate.aux.aux_edit = Some((AuxInlineTarget::XCell { row: xr, subcol: xs }, typed, true));
+                    begin_inline_edit(ui, mctx, fstate, GridInlineEditTarget::XCell { row: xr, subcol: xs }, typed);
                 }
                 return true;
             }
@@ -567,7 +637,7 @@ fn handle_multi_clear_and_edit_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstat
                 }
                 let is_calc = matches!(&ds.archetype, TableArchetype::MultipleVariables(mv) if mv.variables.get(c.col).is_some_and(|v| matches!(v.source, VariableSource::Calculated { .. })));
                 if !is_calc {
-                    begin_inline_edit(ui, fstate.state, GridInlineEditTarget::Cell(c), typed);
+                    begin_inline_edit(ui, mctx, fstate, GridInlineEditTarget::Cell(c), typed);
                 }
                 return true;
             }
@@ -614,7 +684,7 @@ fn pressed_shortcut_matches_combo(ui: &Ui, combo: &str) -> bool {
     };
     let is_macos = cfg!(target_os = "macos");
     let cmd_ok = if want_cmd {
-        (m.command || m.mac_cmd || (!is_macos && m.ctrl)) && (!is_macos || want_ctrl || !m.ctrl)
+        (m.command || m.mac_cmd) && (!is_macos || want_ctrl || !m.ctrl)
     } else if want_ctrl {
         true
     } else {
@@ -637,7 +707,7 @@ pub(super) fn handle_multi_keyboard_shortcuts(ui: &mut Ui, mctx: &MultiGridCtx<'
     let app = mctx.app;
     let ds = mctx.ds;
     let geom = mctx.geom;
-    if fstate.state.inline_edit.is_some() || fstate.aux.aux_edit.is_some() || ui.ctx().egui_wants_keyboard_input() {
+    if fstate.state.inline_edit.is_some() || ui.ctx().egui_wants_keyboard_input() {
         return;
     }
     if app.grid.selection_sheet_id().is_some_and(|sid| sid != &ds.id) && fstate.aux.selected_x_cell.is_none() {
@@ -697,7 +767,12 @@ pub(super) fn handle_multi_keyboard_shortcuts(ui: &mut Ui, mctx: &MultiGridCtx<'
         }
     }
 
-    for (key, dx, dy) in [(Key::ArrowLeft, -1_isize, 0_isize), (Key::ArrowRight, 1, 0), (Key::ArrowUp, 0, -1), (Key::ArrowDown, 0, 1)] {
+    for (key, dx, dy, dir) in [
+        (Key::ArrowLeft, -1_isize, 0_isize, MoveDirection::Left),
+        (Key::ArrowRight, 1, 0, MoveDirection::Right),
+        (Key::ArrowUp, 0, -1, MoveDirection::Up),
+        (Key::ArrowDown, 0, 1, MoveDirection::Down),
+    ] {
         if let Some(km) = pressed_key_event_modifiers(ui, key) {
             if geom.row_count == 0 || geom.total_flat_cols == 0 {
                 return;
@@ -708,8 +783,21 @@ pub(super) fn handle_multi_keyboard_shortcuts(ui: &mut Ui, mctx: &MultiGridCtx<'
                 (None, Some(c)) => geom.coord_to_flat_all(false, c.col, c.subcol),
                 (None, None) => 0,
             };
-            let next_row = cur_row.saturating_add_signed(dy).min(geom.row_count.saturating_sub(1));
-            let next_flat = cur_flat.saturating_add_signed(dx).min(geom.total_flat_cols.saturating_sub(1));
+            let jump = km.command || km.mac_cmd || km.ctrl;
+            let (next_row, next_flat) = if jump {
+                if cur_flat >= geom.x_subcols && geom.total_data_flat_cols > 0 {
+                    let data_flat = cur_flat - geom.x_subcols;
+                    let (jr, jf) = jump_boundary_step(ds, cur_row.min(geom.row_count - 1), data_flat, geom.row_count, geom.total_data_flat_cols, dir);
+                    (jr, jf + geom.x_subcols)
+                } else {
+                    jump_x_boundary_step(ds, geom, cur_row.min(geom.row_count - 1), cur_flat.min(geom.total_flat_cols - 1), dir)
+                }
+            } else {
+                (
+                    cur_row.saturating_add_signed(dy).min(geom.row_count.saturating_sub(1)),
+                    cur_flat.saturating_add_signed(dx).min(geom.total_flat_cols.saturating_sub(1)),
+                )
+            };
             if next_flat < geom.x_subcols {
                 if km.shift {
                     fstate.aux.extend_x_selection((next_row, next_flat));
@@ -725,6 +813,9 @@ pub(super) fn handle_multi_keyboard_shortcuts(ui: &mut Ui, mctx: &MultiGridCtx<'
                     fstate.intents.push(UiIntent::ExtendGridSelection { sheet_id: Some(ds.id.clone()), coord });
                 } else {
                     fstate.intents.push(UiIntent::SelectGridCell { sheet_id: Some(ds.id.clone()), coord });
+                }
+                if jump {
+                    fstate.state.scroll_to_cell(next_row, nc, ns);
                 }
                 ui.ctx().request_repaint();
             }
@@ -787,4 +878,43 @@ pub(super) fn step_cell_horiz(
     } else {
         (false, geom.flat_data_to_coord(next - geom.x_subcols).map(|(c, s)| GridCellCoord::new(row, c, s)), None)
     }
+}
+
+fn jump_x_boundary_step(ds: &DataSheet, geom: &MultiGridGeom, row: usize, flat: usize, dir: MoveDirection) -> (usize, usize) {
+    let step = |r: usize, f: usize| -> Option<(usize, usize)> {
+        match dir {
+            MoveDirection::Up => (r > 0).then(|| (r - 1, f)),
+            MoveDirection::Down => (r + 1 < geom.row_count).then(|| (r + 1, f)),
+            MoveDirection::Left => (f > 0).then(|| (r, f - 1)),
+            MoveDirection::Right => (f + 1 < geom.total_flat_cols).then(|| (r, f + 1)),
+        }
+    };
+    let is_filled = |r: usize, f: usize| -> bool {
+        if f < geom.x_subcols {
+            crate::grid_view::effective_x_or_time_cell(&ds.archetype, r, f).is_some_and(|c| !c.is_empty())
+        } else {
+            geom.flat_data_to_coord(f - geom.x_subcols).and_then(|(c, s)| ds.cell(CellCoord::new(r, c, s))).is_some_and(|c| !c.is_empty())
+        }
+    };
+    let Some((mut cur_r, mut cur_f)) = step(row, flat) else {
+        return (row, flat);
+    };
+    if is_filled(row, flat) && is_filled(cur_r, cur_f) {
+        while let Some((nr, nf)) = step(cur_r, cur_f) {
+            if !is_filled(nr, nf) {
+                break;
+            }
+            cur_r = nr;
+            cur_f = nf;
+        }
+        return (cur_r, cur_f);
+    }
+    while !is_filled(cur_r, cur_f) {
+        let Some((nr, nf)) = step(cur_r, cur_f) else {
+            return (cur_r, cur_f);
+        };
+        cur_r = nr;
+        cur_f = nf;
+    }
+    (cur_r, cur_f)
 }

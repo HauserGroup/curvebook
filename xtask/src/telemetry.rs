@@ -97,16 +97,18 @@ fn check_banned_crates(root: &Path, violations: &mut Vec<TelemetryViolation>, lo
         parse_toml_entries(&txt)
             .into_iter()
             .filter_map(|e| match e {
-                TomlEntry::Leaf { path, value, .. }
-                    if path.len() >= 4
-                        && path[0] == "workspace"
-                        && path[1] == "dependencies"
-                        && path[3] == "package"
-                        && value.as_str().is_some_and(|p| norm_crate_ident(p) == "web-sys") =>
-                {
-                    Some(norm_crate_ident(&path[2]))
-                }
-                _ => None,
+                TomlEntry::Leaf { path, value, .. } => match path.as_slice() {
+                    [w, d, alias, p, ..]
+                        if w == "workspace"
+                            && d == "dependencies"
+                            && p == "package"
+                            && value.as_str().is_some_and(|pkg| norm_crate_ident(pkg) == "web-sys") =>
+                    {
+                        Some(norm_crate_ident(alias))
+                    }
+                    _ => None,
+                },
+                TomlEntry::Section { .. } => None,
             })
             .collect()
     } else {
@@ -151,7 +153,9 @@ fn scan_manifest_for_banned_crates(rel: &str, toml: &str, ws_aliases: &BTreeSet<
                 && let Some(pkg) = value.as_str()
             {
                 let pn = norm_crate_ident(pkg);
-                dep_pkg.insert(path[..path.len() - 1].to_vec(), pn.clone());
+                if let Some((_, parent)) = path.split_last() {
+                    dep_pkg.insert(parent.to_vec(), pn.clone());
+                }
                 (if pn == "web-sys" { &mut local_ws } else { &mut local_other }).insert(dn);
             } else if sub == "workspace" && matches!(value, TomlVal::Other(s) if s == "true") {
                 local_inh.insert(dn);
@@ -217,14 +221,17 @@ fn scan_manifest_for_banned_crates(rel: &str, toml: &str, ws_aliases: &BTreeSet<
                     push_v(violations, 1, rel, *line, format!("banned telemetry/HTTP crate `{pkg}` (aliased via `package =`)"));
                 }
                 if sub == Some("features") {
-                    let pkg = dep_pkg.get(&path[..path.len() - 1]).map_or(dep, String::as_str);
+                    let parent = path.split_last().map_or(path.as_slice(), |(_, p)| p);
+                    let pkg = dep_pkg.get(parent).map_or(dep, String::as_str);
                     let mut feats = Vec::new();
                     value.collect_strings(&mut feats);
                     for f in feats.into_iter().map(str::trim).filter(|f| is_banned_dep_net_feature(pkg, f)) {
                         push_v(violations, 1, rel, *line, format!("banned `{pkg}` socket feature `{f}` in `Cargo.toml`"));
                     }
                 }
-                if sub == Some("features") && dep_pkg.get(&path[..path.len() - 1]).map_or_else(|| is_ws(dep), |p| p == "web-sys") {
+                if sub == Some("features")
+                    && dep_pkg.get(path.split_last().map_or(path.as_slice(), |(_, p)| p)).map_or_else(|| is_ws(dep), |p| p == "web-sys")
+                {
                     let mut feats = Vec::new();
                     value.collect_strings(&mut feats);
                     for val in feats.into_iter().map(str::trim).filter(|f| words_has(BANNED_WEB_SYS_NET_FEATURES, &f.to_ascii_lowercase())) {
@@ -277,8 +284,8 @@ fn is_banned_dep_net_feature(pkg: &str, feature: &str) -> bool {
 
 #[must_use]
 pub fn is_banned_crate_name(raw: &str) -> bool {
-    const EXACT: &str = "reqwest ureq hyper surf isahc curl attohttpc minreq awc rama socket2";
-    const DASH: &str = "sentry opentelemetry tracing-opentelemetry";
+    const EXACT: &str = "surf isahc attohttpc minreq awc rama";
+    const DASH: &str = "sentry opentelemetry tracing-opentelemetry hyper reqwest ureq curl socket2 h2 h3 quinn tungstenite tokio-tungstenite";
     const PREFIX: &str = "posthog amplitude mixpanel segment bugsnag rollbar datadog newrelic honeycomb aptabase";
     let norm = norm_crate_ident(raw);
     !norm.is_empty()
@@ -472,8 +479,8 @@ fn push_non_loopback_numeric_ips(rel: &str, base_line: usize, fn_prod: &str, ctx
             search = pos + ctor.len();
         }
     }
-    for i in 0..bytes.len() {
-        if bytes[i] == b'['
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'['
             && let Some(close) = find_matching_delim(bytes, i, b'[', b']')
         {
             let inner = compact.get(i + 1..close).unwrap_or("");
@@ -533,9 +540,9 @@ fn parse_rust_int_u128(raw: &str) -> Option<u128> {
 
 fn parse_rust_int_array(inner: &str) -> Option<Vec<u128>> {
     let semi = split_top_level_delim(inner, b';');
-    if semi.len() == 2 {
-        let val = parse_rust_int_u128(semi[0])?;
-        let count = usize::try_from(parse_rust_int_u128(semi[1])?).ok()?;
+    if let [val_s, count_s] = semi.as_slice() {
+        let val = parse_rust_int_u128(val_s)?;
+        let count = usize::try_from(parse_rust_int_u128(count_s)?).ok()?;
         return matches!(count, 4 | 8 | 16).then(|| vec![val; count]);
     }
     let parts: Vec<&str> = split_top_level_delim(inner, b',').into_iter().filter(|s| !s.is_empty()).collect();
@@ -580,16 +587,19 @@ fn mask_spans_preserving_lines(prod_code: &str, lits_code: &str, spans: &[(usize
 
 fn collect_rust_fn_spans(prod_code: &str) -> Vec<(usize, usize, usize)> {
     let (bytes, mut spans, mut i, mut line) = (prod_code.as_bytes(), Vec::new(), 0usize, 1usize);
-    while i < bytes.len() {
-        if bytes[i] == b'\n' {
+    while let Some(&b) = bytes.get(i) {
+        if b == b'\n' {
             line += 1;
-        } else if bytes[i..].starts_with(b"fn") && (i == 0 || !is_ident_byte(bytes[i - 1])) && bytes.get(i + 2).is_some_and(u8::is_ascii_whitespace) {
+        } else if bytes.get(i..i + 2) == Some(b"fn")
+            && i.checked_sub(1).and_then(|k| bytes.get(k)).is_none_or(|&prev| !is_ident_byte(prev))
+            && bytes.get(i + 2).is_some_and(u8::is_ascii_whitespace)
+        {
             let mut p = i + 2;
-            while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+            while bytes.get(p).is_some_and(u8::is_ascii_whitespace) {
                 p += 1;
             }
-            if bytes.get(p).is_some_and(|b| is_ident_byte(*b)) {
-                while p < bytes.len() && is_ident_byte(bytes[p]) {
+            if bytes.get(p).is_some_and(|&c| is_ident_byte(c)) {
+                while bytes.get(p).is_some_and(|&c| is_ident_byte(c)) {
                     p += 1;
                 }
                 if let Some((_, close)) = find_fn_body_braces(bytes, p) {
@@ -646,7 +656,6 @@ fn check_non_loopback_host_or_ip(lit: &str) -> Option<String> {
     }
     (!clean.is_empty()
         && !clean.eq_ignore_ascii_case("localhost")
-        && clean.contains('.')
         && clean.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
         && clean.bytes().any(|b| b.is_ascii_alphabetic()))
     .then(|| t.to_owned())
@@ -724,13 +733,13 @@ fn contains_browser_fetch_call(lower_line: &str) -> bool {
     let (bytes, mut start) = (lower_line.as_bytes(), 0usize);
     while let Some(rel) = lower_line.get(start..).and_then(|s| s.find("fetch")) {
         let pos = start + rel;
-        let left_ok = pos == 0
-            || (bytes[pos - 1] != b'.' && !is_ident_byte(bytes[pos - 1]))
-            || (bytes[pos - 1] == b'.'
+        let prev = pos.checked_sub(1).and_then(|k| bytes.get(k)).copied();
+        let left_ok = prev.is_none_or(|b| b != b'.' && !is_ident_byte(b))
+            || (prev == Some(b'.')
                 && lower_line.get(..pos).is_some_and(|b| {
                     ["window.", "globalthis.", "self."]
                         .iter()
-                        .any(|r| b.trim_end().strip_suffix(r).is_some_and(|p| p.is_empty() || !is_ident_byte(p.as_bytes()[p.len() - 1])))
+                        .any(|r| b.trim_end().strip_suffix(r).is_some_and(|p| p.as_bytes().last().is_none_or(|&c| !is_ident_byte(c))))
                 }));
         if left_ok && lower_line.get(pos + 5..).unwrap_or("").trim_start().starts_with('(') {
             return true;
@@ -911,68 +920,35 @@ mod tests {
 
     #[test]
     fn release_workflow_authority_requires_release_env_and_ref_guard() {
-        for (label, body, needles) in [
+        let rel_wf = |job: &str, body: &str| format!("name: Release\npermissions:\n  contents: read\njobs:\n  {job}:\n{body}");
+        for (label, job, body, needles) in [
             (
                 "secret-no-env",
-                concat!(
-                    "name: Release\npermissions:\n  contents: read\njobs:\n",
-                    "  macos-sign:\n",
-                    "    if: needs.git-sources.outputs.allow_signing == 'true'\n",
-                    "    runs-on: macos-latest\n",
-                    "    steps:\n",
-                    "      - env:\n",
-                    "          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}\n",
-                    "        run: echo sign\n",
-                ),
+                "macos-sign",
+                "    if: needs.git-sources.outputs.allow_signing == 'true'\n    runs-on: macos-latest\n    steps:\n      - env:\n          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}\n        run: echo sign\n",
                 &["macos-sign", "environment: release"][..],
             ),
             (
                 "secret-wrong-env",
-                concat!(
-                    "name: Release\npermissions:\n  contents: read\njobs:\n",
-                    "  macos-sign:\n",
-                    "    if: needs.git-sources.outputs.allow_signing == 'true'\n",
-                    "    environment: staging\n",
-                    "    runs-on: macos-latest\n",
-                    "    steps:\n",
-                    "      - env:\n",
-                    "          APPLE_ID: ${{ secrets.APPLE_ID }}\n",
-                    "        run: echo sign\n",
-                ),
+                "macos-sign",
+                "    if: needs.git-sources.outputs.allow_signing == 'true'\n    environment: staging\n    runs-on: macos-latest\n    steps:\n      - env:\n          APPLE_ID: ${{ secrets.APPLE_ID }}\n        run: echo sign\n",
                 &["macos-sign", "environment: release", "staging"][..],
             ),
             (
                 "write-no-env",
-                concat!(
-                    "name: Release\npermissions:\n  contents: read\njobs:\n",
-                    "  publish:\n",
-                    "    if: needs.git-sources.outputs.allow_publish == 'true'\n",
-                    "    permissions:\n",
-                    "      contents: write\n",
-                    "    runs-on: ubuntu-latest\n",
-                    "    steps:\n",
-                    "      - run: echo publish\n",
-                ),
+                "publish",
+                "    if: needs.git-sources.outputs.allow_publish == 'true'\n    permissions:\n      contents: write\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo publish\n",
                 &["publish", "environment: release"][..],
             ),
             (
                 "secret-no-ref-guard",
-                concat!(
-                    "name: Release\npermissions:\n  contents: read\njobs:\n",
-                    "  macos-sign:\n",
-                    "    if: github.event_name != 'schedule'\n",
-                    "    environment: release\n",
-                    "    runs-on: macos-latest\n",
-                    "    steps:\n",
-                    "      - env:\n",
-                    "          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}\n",
-                    "        run: echo sign\n",
-                ),
+                "macos-sign",
+                "    if: github.event_name != 'schedule'\n    environment: release\n    runs-on: macos-latest\n    steps:\n      - env:\n          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}\n        run: echo sign\n",
                 &["macos-sign", "approved-ref `if:` guard"][..],
             ),
         ] {
             let fx = clean_fixture(&format!("rel-auth-{label}"));
-            fx.write(".github/workflows/release.yml", body);
+            fx.write(".github/workflows/release.yml", &rel_wf(job, body));
             let (_, hits) = run_checks(fx.path()).unwrap();
             for &needle in needles {
                 assert!(hits.iter().any(|v| v.check == 4 && v.detail.contains(needle)), "{label}: missing `{needle}` in {hits:?}");
@@ -1051,260 +1027,6 @@ mod tests {
         assert!(hits.is_empty(), "expected clean release authority fixture, got {hits:?}");
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn release_ref_gate_rejects_unapproved_branch_and_off_main_tag() {
-        use std::process::Command;
-
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let script = root.join("packaging/verify-release-ref.sh");
-        assert!(script.is_file(), "missing {}", script.display());
-
-        let repo = TestDir::new("rel-ref-gate");
-        let git = |args: &[&str]| -> String {
-            let out = Command::new("git")
-                .current_dir(repo.path())
-                .args(args)
-                .env("GIT_AUTHOR_NAME", "CurveBook Test")
-                .env("GIT_AUTHOR_EMAIL", "test@curvebook.invalid")
-                .env("GIT_COMMITTER_NAME", "CurveBook Test")
-                .env("GIT_COMMITTER_EMAIL", "test@curvebook.invalid")
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
-            String::from_utf8_lossy(&out.stdout).trim().to_owned()
-        };
-
-        git(&["init", "-b", "main"]);
-        repo.write("README.md", "main commit\n");
-        git(&["add", "README.md"]);
-        git(&["commit", "-m", "main commit"]);
-        let main_sha = git(&["rev-parse", "HEAD"]);
-        git(&["update-ref", "refs/remotes/origin/main", &main_sha]);
-        git(&["tag", "-a", "v0.1.0-beta.1", "-m", "beta 1", &main_sha]);
-
-        // Create an unapproved side branch commit not reachable from origin/main.
-        git(&["checkout", "-b", "feature/unapproved"]);
-        repo.write("README.md", "unapproved branch commit\n");
-        git(&["add", "README.md"]);
-        git(&["commit", "-m", "unapproved branch commit"]);
-        let side_sha = git(&["rev-parse", "HEAD"]);
-        git(&["tag", "v0.1.0-rc.1", &side_sha]);
-        git(&["tag", "-a", "v0.1.0-rc.2", "-m", "off-main annotated", &side_sha]);
-
-        let run_gate = |envs: &[(&str, &str)]| {
-            let mut cmd = Command::new("bash");
-            cmd.arg(&script).current_dir(repo.path());
-            for k in ["GITHUB_EVENT_NAME", "GITHUB_REF", "GITHUB_REF_TYPE", "GITHUB_REF_NAME", "GITHUB_SHA", "ALPHA_RELEASE", "RELEASE_PROTECTED_REF"]
-            {
-                cmd.env_remove(k);
-            }
-            for &(k, v) in envs {
-                cmd.env(k, v);
-            }
-            cmd.output().unwrap()
-        };
-
-        // 1. Non-alpha workflow_dispatch from an unapproved branch must be rejected before secret materialization.
-        let unapproved_non_alpha = run_gate(&[
-            ("GITHUB_EVENT_NAME", "workflow_dispatch"),
-            ("GITHUB_REF", "refs/heads/feature/unapproved"),
-            ("GITHUB_REF_TYPE", "branch"),
-            ("GITHUB_REF_NAME", "feature/unapproved"),
-            ("GITHUB_SHA", &side_sha),
-            ("ALPHA_RELEASE", "false"),
-        ]);
-        assert!(!unapproved_non_alpha.status.success(), "non-alpha dispatch off main must fail");
-        assert!(unapproved_non_alpha.stdout.is_empty(), "failed gate must not emit outputs");
-        assert!(
-            String::from_utf8_lossy(&unapproved_non_alpha.stderr).contains("refs/heads/main"),
-            "{}",
-            String::from_utf8_lossy(&unapproved_non_alpha.stderr)
-        );
-
-        // Arbitrary-branch Alpha dispatch stays credential-free (no signing, no publish).
-        let unapproved_alpha = run_gate(&[
-            ("GITHUB_EVENT_NAME", "workflow_dispatch"),
-            ("GITHUB_REF", "refs/heads/feature/unapproved"),
-            ("GITHUB_REF_TYPE", "branch"),
-            ("GITHUB_REF_NAME", "feature/unapproved"),
-            ("GITHUB_SHA", &side_sha),
-            ("ALPHA_RELEASE", "true"),
-        ]);
-        assert!(unapproved_alpha.status.success(), "{}", String::from_utf8_lossy(&unapproved_alpha.stderr));
-        assert_eq!(String::from_utf8_lossy(&unapproved_alpha.stdout), "allow_signing=false\nallow_publish=false\napproved_sha=\n");
-
-        // 2. v* tags (both lightweight and annotated) whose peeled commit is outside protected main must fail.
-        for tag in ["v0.1.0-rc.1", "v0.1.0-rc.2"] {
-            let off_main_tag = run_gate(&[
-                ("GITHUB_EVENT_NAME", "push"),
-                ("GITHUB_REF", &format!("refs/tags/{tag}")),
-                ("GITHUB_REF_TYPE", "tag"),
-                ("GITHUB_REF_NAME", tag),
-                ("GITHUB_SHA", &side_sha),
-            ]);
-            assert!(!off_main_tag.status.success(), "off-main tag {tag} must fail");
-            assert!(
-                String::from_utf8_lossy(&off_main_tag.stderr).contains("not reachable from protected ref"),
-                "{}",
-                String::from_utf8_lossy(&off_main_tag.stderr)
-            );
-        }
-
-        // Tag whose peeled commit disagrees with GITHUB_SHA must fail.
-        let mismatched_sha = run_gate(&[
-            ("GITHUB_EVENT_NAME", "push"),
-            ("GITHUB_REF", "refs/tags/v0.1.0-beta.1"),
-            ("GITHUB_REF_TYPE", "tag"),
-            ("GITHUB_REF_NAME", "v0.1.0-beta.1"),
-            ("GITHUB_SHA", &side_sha),
-        ]);
-        assert!(!mismatched_sha.status.success(), "mismatched tag SHA must fail");
-        assert!(
-            String::from_utf8_lossy(&mismatched_sha.stderr).contains("disagrees with GITHUB_SHA"),
-            "{}",
-            String::from_utf8_lossy(&mismatched_sha.stderr)
-        );
-
-        // Valid annotated v* tag on protected main succeeds and authorizes signing + publish.
-        let ok_tag = run_gate(&[
-            ("GITHUB_EVENT_NAME", "push"),
-            ("GITHUB_REF", "refs/tags/v0.1.0-beta.1"),
-            ("GITHUB_REF_TYPE", "tag"),
-            ("GITHUB_REF_NAME", "v0.1.0-beta.1"),
-            ("GITHUB_SHA", &main_sha),
-        ]);
-        assert!(ok_tag.status.success(), "{}", String::from_utf8_lossy(&ok_tag.stderr));
-        assert_eq!(String::from_utf8_lossy(&ok_tag.stdout), format!("allow_signing=true\nallow_publish=true\napproved_sha={main_sha}\n"));
-
-        // Approved main workflow_dispatch (Alpha vs non-Alpha) authorizes expected authority.
-        let main_alpha = run_gate(&[
-            ("GITHUB_EVENT_NAME", "workflow_dispatch"),
-            ("GITHUB_REF", "refs/heads/main"),
-            ("GITHUB_REF_TYPE", "branch"),
-            ("GITHUB_REF_NAME", "main"),
-            ("GITHUB_SHA", &main_sha),
-            ("ALPHA_RELEASE", "true"),
-        ]);
-        assert!(main_alpha.status.success(), "{}", String::from_utf8_lossy(&main_alpha.stderr));
-        assert_eq!(String::from_utf8_lossy(&main_alpha.stdout), format!("allow_signing=false\nallow_publish=true\napproved_sha={main_sha}\n"));
-
-        let main_non_alpha = run_gate(&[
-            ("GITHUB_EVENT_NAME", "workflow_dispatch"),
-            ("GITHUB_REF", "refs/heads/main"),
-            ("GITHUB_REF_TYPE", "branch"),
-            ("GITHUB_REF_NAME", "main"),
-            ("GITHUB_SHA", &main_sha),
-            ("ALPHA_RELEASE", "false"),
-        ]);
-        assert!(main_non_alpha.status.success(), "{}", String::from_utf8_lossy(&main_non_alpha.stderr));
-        assert_eq!(String::from_utf8_lossy(&main_non_alpha.stdout), format!("allow_signing=true\nallow_publish=true\napproved_sha={main_sha}\n"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn draft_release_binding_rejects_commit_mismatch_and_peels_annotated_and_lightweight_tags() {
-        use std::process::Command;
-
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let script = root.join("packaging/verify-draft-binding.sh");
-        assert!(script.is_file(), "missing {}", script.display());
-
-        let repo = TestDir::new("draft-binding-gate");
-        let git = |args: &[&str]| -> String {
-            let out = Command::new("git")
-                .current_dir(repo.path())
-                .args(args)
-                .env("GIT_AUTHOR_NAME", "CurveBook Test")
-                .env("GIT_AUTHOR_EMAIL", "test@curvebook.invalid")
-                .env("GIT_COMMITTER_NAME", "CurveBook Test")
-                .env("GIT_COMMITTER_EMAIL", "test@curvebook.invalid")
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
-            String::from_utf8_lossy(&out.stdout).trim().to_owned()
-        };
-
-        git(&["init", "-b", "main"]);
-        repo.write("README.md", "commit A\n");
-        git(&["add", "README.md"]);
-        git(&["commit", "-m", "commit A"]);
-        let sha_a = git(&["rev-parse", "HEAD"]);
-
-        repo.write("README.md", "commit B\n");
-        git(&["add", "README.md"]);
-        git(&["commit", "-m", "commit B"]);
-        let sha_b = git(&["rev-parse", "HEAD"]);
-        assert_ne!(sha_a, sha_b);
-
-        let run_gate = |envs: &[(&str, &str)]| {
-            let mut cmd = Command::new("bash");
-            cmd.arg(&script).current_dir(repo.path());
-            for k in ["RELEASE_TAG", "EXPECTED_SHA", "DRAFT_EXISTS", "DRAFT_IS_DRAFT", "DRAFT_TARGET_COMMITISH"] {
-                cmd.env_remove(k);
-            }
-            for &(k, v) in envs {
-                cmd.env(k, v);
-            }
-            cmd.output().unwrap()
-        };
-
-        // 0. Fresh pre-tag draft succeeds when no draft or tag exists yet.
-        let fresh = run_gate(&[("RELEASE_TAG", "v0.1.0"), ("EXPECTED_SHA", &sha_a), ("DRAFT_EXISTS", "false")]);
-        assert!(fresh.status.success(), "{}", String::from_utf8_lossy(&fresh.stderr));
-
-        // 1. Existing draft v0.1.0 at commit A + rerun from commit B -> fails closed.
-        let draft_mismatch = run_gate(&[
-            ("RELEASE_TAG", "v0.1.0"),
-            ("EXPECTED_SHA", &sha_b),
-            ("DRAFT_EXISTS", "true"),
-            ("DRAFT_IS_DRAFT", "true"),
-            ("DRAFT_TARGET_COMMITISH", &sha_a),
-        ]);
-        assert!(!draft_mismatch.status.success(), "mismatched draft targetCommitish must fail");
-        assert!(String::from_utf8_lossy(&draft_mismatch.stderr).contains("targetCommitish"), "{}", String::from_utf8_lossy(&draft_mismatch.stderr));
-
-        // 2. Existing draft v0.1.0 at commit A + rerun from commit A -> succeeds.
-        let draft_match = run_gate(&[
-            ("RELEASE_TAG", "v0.1.0"),
-            ("EXPECTED_SHA", &sha_a),
-            ("DRAFT_EXISTS", "true"),
-            ("DRAFT_IS_DRAFT", "true"),
-            ("DRAFT_TARGET_COMMITISH", &sha_a),
-        ]);
-        assert!(draft_match.status.success(), "{}", String::from_utf8_lossy(&draft_match.stderr));
-
-        // 3. Lightweight tag v0.1.0 at commit A: rerun from B fails; rerun from A succeeds.
-        git(&["tag", "v0.1.0", &sha_a]);
-        let lw_mismatch = run_gate(&[("RELEASE_TAG", "v0.1.0"), ("EXPECTED_SHA", &sha_b), ("DRAFT_EXISTS", "false")]);
-        assert!(!lw_mismatch.status.success(), "lightweight tag mismatch must fail");
-        assert!(String::from_utf8_lossy(&lw_mismatch.stderr).contains("peels to"), "{}", String::from_utf8_lossy(&lw_mismatch.stderr));
-        let lw_match = run_gate(&[("RELEASE_TAG", "v0.1.0"), ("EXPECTED_SHA", &sha_a), ("DRAFT_EXISTS", "false")]);
-        assert!(lw_match.status.success(), "{}", String::from_utf8_lossy(&lw_match.stderr));
-        git(&["tag", "-d", "v0.1.0"]);
-
-        // 4. Annotated tag v0.1.0 at commit A (tag object SHA != commit A): peeled ^{commit} == A.
-        git(&["tag", "-a", "v0.1.0", "-m", "annotated release v0.1.0", &sha_a]);
-        let tag_obj_sha = git(&["rev-parse", "refs/tags/v0.1.0"]);
-        assert_ne!(tag_obj_sha, sha_a, "annotated tag object SHA must differ from commit SHA");
-        let ann_match = run_gate(&[("RELEASE_TAG", "v0.1.0"), ("EXPECTED_SHA", &sha_a), ("DRAFT_EXISTS", "false")]);
-        assert!(ann_match.status.success(), "{}", String::from_utf8_lossy(&ann_match.stderr));
-        let ann_mismatch = run_gate(&[("RELEASE_TAG", "v0.1.0"), ("EXPECTED_SHA", &sha_b), ("DRAFT_EXISTS", "false")]);
-        assert!(!ann_mismatch.status.success(), "annotated tag mismatch must fail");
-        assert!(String::from_utf8_lossy(&ann_mismatch.stderr).contains("peels to"), "{}", String::from_utf8_lossy(&ann_mismatch.stderr));
-
-        // 5. Already-published release (DRAFT_IS_DRAFT=false) -> fails closed even when commit matches.
-        let published = run_gate(&[
-            ("RELEASE_TAG", "v0.1.0"),
-            ("EXPECTED_SHA", &sha_a),
-            ("DRAFT_EXISTS", "true"),
-            ("DRAFT_IS_DRAFT", "false"),
-            ("DRAFT_TARGET_COMMITISH", &sha_a),
-        ]);
-        assert!(!published.status.success(), "already-published release must fail even when commit matches");
-        assert!(String::from_utf8_lossy(&published.stderr).contains("already-published"), "{}", String::from_utf8_lossy(&published.stderr));
-    }
-
     #[test]
     fn workflow_permissions_multiline_and_comma_chained_flow_mappings() {
         for (label, wf) in [
@@ -1338,19 +1060,8 @@ mod tests {
         let (_, hits) = run_checks(ok.path()).unwrap();
         assert!(hits.is_empty(), "valid multiline flow permissions should pass: {hits:?}");
     }
-
-    #[test]
-    fn network_primitive_scan_covers_tools_workspace_crates() {
-        let dir = TestDir::new("telemetry-tools-scan");
-        let net = "use std::net::TcpStream;\npub fn f() { let _ = TcpStream::connect(\"example.com:80\"); }\n";
-        dir.write("tools/demo/src/lib.rs", net);
-        // CB-1133: a source module named `dist` must be scanned like any other.
-        dir.write("crates/math/src/dist/net.rs", net);
-        let mut violations = Vec::new();
-        let scanned = super::check_rust_network_primitives(dir.path(), &mut violations).unwrap();
-        assert_eq!(scanned, 2);
-        for path in ["tools/demo/src/lib.rs", "crates/math/src/dist/net.rs"] {
-            assert!(violations.iter().any(|v| v.path == path), "{path} using std::net must trigger telemetry violation: {violations:?}");
-        }
-    }
 }
+
+#[cfg(test)]
+#[path = "telemetry_tests.rs"]
+mod extra_tests;

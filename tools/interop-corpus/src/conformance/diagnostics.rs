@@ -53,7 +53,8 @@ fn read_analysis_json<'a>(
         return Some(std::borrow::Cow::Borrowed(val));
     }
     let bytes = zip_index.read_entry(&path).ok()??;
-    serde_json::from_slice::<Value>(&bytes).ok().map(std::borrow::Cow::Owned)
+    let clean = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+    serde_json::from_slice::<Value>(clean).ok().map(std::borrow::Cow::Owned)
 }
 
 fn record_blocked_analysis(
@@ -103,8 +104,9 @@ pub(super) fn run_archive_analysis_diagnostics(
         let raw_class = sheet_obj.get("analysisClass").and_then(Value::as_str).unwrap_or("UNKNOWN").trim();
         let class_key = if raw_class.is_empty() { String::from("UNKNOWN") } else { raw_class.to_owned() };
         let mapping_row = find_analysis_mapping(&class_key);
+        let diag_key = mapping_row.map_or_else(|| class_key.clone(), |r| r.foreign_class.to_owned());
 
-        let diag_entry = pipeline.archive_analysis_diagnostics.entry(class_key.clone()).or_insert_with(|| {
+        let diag_entry = pipeline.archive_analysis_diagnostics.entry(diag_key).or_insert_with(|| {
             let (status, kind_label) = match mapping_row {
                 Some(row) => (class_mapping_status(row.foreign_class), row.curvebook_kind_label),
                 None => ("Unmapped", "<unmapped>"),
@@ -163,9 +165,9 @@ pub(super) fn run_archive_analysis_diagnostics(
             continue;
         }
 
-        let is_transform_math = class_key.eq_ignore_ascii_case("TRNSFORM");
+        let is_transform_table = class_key.eq_ignore_ascii_case("TRNSFORM") || class_key.eq_ignore_ascii_case("NORMALIZE");
         let cached_transform_table =
-            if is_transform_math { load_cached_transform_table(zip_index, id_index, analysis_uid, sheet_obj).ok().flatten() } else { None };
+            if is_transform_table { load_cached_transform_table(zip_index, id_index, analysis_uid, sheet_obj).ok().flatten() } else { None };
         let results_val =
             read_analysis_json(zip_index, id_index, observed_cache, analysis_uid, "results.json").map_or(Value::Null, std::borrow::Cow::into_owned);
         let cached_link_values: usize = if let Some(ref tbl) = cached_transform_table {
@@ -202,7 +204,7 @@ pub(super) fn run_archive_analysis_diagnostics(
             }
             Ok(Ok(recomputed)) if recomputed.status == ResultStatus::UpToDate => {
                 diag_entry.recomputed_ok += 1;
-                let recomputed_val_count = if is_transform_math { count_analyzable_finite_cells(&recomputed) } else { recomputed.scalars.len() };
+                let recomputed_val_count = if is_transform_table { count_analyzable_finite_cells(&recomputed) } else { recomputed.scalars.len() };
                 diag_entry.recomputed_scalars_total = diag_entry.recomputed_scalars_total.saturating_add(recomputed_val_count);
                 let cmp = if let Some(ref tbl) = cached_transform_table {
                     let out_indices = resolve_transform_output_dataset_indices(

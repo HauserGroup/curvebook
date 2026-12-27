@@ -11,7 +11,7 @@ use crate::grid_view::{format_localized_draft_f64, localize_decimal_str, parse_l
 use crate::i18n::LocalePreset;
 
 use super::super::form_ctx::edit_analysis_draft;
-use super::super::{PendingUiIntents, UiIntent};
+use super::super::{FitUserEquationIntent, PendingUiIntents, UiIntent};
 use super::{FitModalEguiState, FitModalTab};
 
 /// Return `true` when `nl` uses fixed-weight [`WeightingSource::PredictedY`] IRLS,
@@ -126,61 +126,77 @@ pub(super) struct FitSyncCtx<'a> {
     pub(super) preset: &'a LocalePreset,
 }
 
+fn sync_localized_fit_drafts(effective_nl: &NonlinearFitSpec, preset: &LocalePreset, state: &mut FitModalEguiState) {
+    state.r2_threshold_draft = effective_nl.flag_r_squared_below.map_or_else(String::new, |v| format_localized_draft_f64(v, preset));
+    let (xmin_str, xmax_str) = match effective_nl.x_range_filter {
+        Some((lo, hi)) => {
+            (lo.map_or_else(String::new, |v| format_fit_number(v, preset)), hi.map_or_else(String::new, |v| format_fit_number(v, preset)))
+        }
+        None => (String::new(), String::new()),
+    };
+    state.x_min_draft = xmin_str;
+    state.x_max_draft = xmax_str;
+    state.compare_theoretical_draft = match effective_nl.effective_comparison() {
+        Some((_, curvebook_doc::ModelComparisonQuestion::ParameterEqualsTheoretical { theoretical_value, .. })) => {
+            format_fit_number(theoretical_value, preset)
+        }
+        _ => String::new(),
+    };
+    state.initial_override_drafts.clear();
+    state.lower_bound_drafts.clear();
+    state.upper_bound_drafts.clear();
+    state.constant_drafts.clear();
+    state.relational_margin_drafts = effective_nl.relational_constraints.iter().map(|rc| format_fit_number(rc.margin, preset)).collect();
+    for rule in &effective_nl.parameter_rules {
+        if let ParameterScope::Constant(val) = rule.scope {
+            state.constant_drafts.insert(rule.name.clone(), format_fit_number(val, preset));
+        }
+        if let Some(init) = rule.initial_override {
+            state.initial_override_drafts.insert(rule.name.clone(), format_fit_number(init, preset));
+        }
+        if let Some(lo) = rule.lower_bound {
+            state.lower_bound_drafts.insert(rule.name.clone(), format_fit_number(lo, preset));
+        }
+        if let Some(hi) = rule.upper_bound {
+            state.upper_bound_drafts.insert(rule.name.clone(), format_fit_number(hi, preset));
+        }
+    }
+}
+
 pub(super) fn sync_fit_modal_state(sync_ctx: FitSyncCtx<'_>, state: &mut FitModalEguiState, intents: &mut PendingUiIntents) {
     let FitSyncCtx { result_sheet_id, doc, ep, spec, nl, preset } = sync_ctx;
     let is_create_mode = doc.result_sheet(result_sheet_id).is_none();
-    if state.open_session_sheet_id.as_deref() != Some(result_sheet_id.as_str()) {
+    let sheet_changed = state.open_session_sheet_id.as_deref() != Some(result_sheet_id.as_str());
+    let sep_changed = state.open_session_decimal_sep != Some(preset.decimal_separator);
+    if sheet_changed {
         state.open_session_sheet_id = Some(result_sheet_id.as_str().to_owned());
+        state.open_session_decimal_sep = Some(preset.decimal_separator);
+        state.open_generation = state.open_generation.wrapping_add(1);
+        state.show_method_reference = false;
+        state.method_reference_focus = None;
         state.model_search.clear();
+        state.compare_search.clear();
+        state.active_category_filter = None;
+        state.last_scrolled_equation_id = None;
         state.hook_search_draft.clear();
+        state.inline_hook_options_cache = None;
         state.active_tab = FitModalTab::from_slug(&ep.active_tab).unwrap_or(FitModalTab::Model);
-        let mut applied_holder: Option<AnalysisSpec> = None;
-        let effective_nl = if is_create_mode
-            && let Some(saved) = &state.saved_default_spec
-            && matches!(saved.kind, AnalysisKind::NonlinearRegression(_))
-        {
-            let applied = crate::egui_shell::stats_modals::apply_saved_default_to_create_spec(doc, spec, saved);
-            if applied != *spec {
-                intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(applied.clone()) });
-            }
-            applied_holder = Some(applied);
-            if let Some(AnalysisKind::NonlinearRegression(applied_nl)) = applied_holder.as_ref().map(|a| &a.kind) { applied_nl } else { nl }
-        } else {
-            nl
-        };
-        state.custom_dsl_enabled = effective_nl.custom_dsl.is_some();
-        let effective_spec = applied_holder.as_ref().unwrap_or(spec);
-        state.output_advanced_open = !is_create_mode && super::output::count_output_advanced_modifications(effective_spec, effective_nl) > 0;
-        state.weight_advanced_open = !is_create_mode && super::range_weight::count_weight_advanced_modifications(effective_nl) > 0;
+        state.custom_dsl_enabled = nl.custom_dsl.is_some();
+        state.last_builtin_equation_id =
+            if super::builtin_catalog().iter().any(|e| e.id == nl.equation_id) { Some(nl.equation_id.clone()) } else { None };
+        state.output_advanced_open = !is_create_mode && super::output::count_output_advanced_modifications(spec, nl) > 0;
+        state.weight_advanced_open = !is_create_mode && super::range_weight::count_weight_advanced_modifications(nl) > 0;
         state.custom_equation_draft =
-            effective_nl.custom_dsl.clone().unwrap_or_else(|| String::from("Y = Bottom + (Top - Bottom) / (1 + 10^((LogEC50 - X) * HillSlope))"));
-        state.r2_threshold_draft = effective_nl.flag_r_squared_below.map_or_else(String::new, |v| format_localized_draft_f64(v, preset));
-        let (xmin_str, xmax_str) = match effective_nl.x_range_filter {
-            Some((lo, hi)) => {
-                (lo.map_or_else(String::new, |v| format_fit_number(v, preset)), hi.map_or_else(String::new, |v| format_fit_number(v, preset)))
-            }
-            None => (String::new(), String::new()),
-        };
-        state.x_min_draft = xmin_str;
-        state.x_max_draft = xmax_str;
-        state.initial_override_drafts.clear();
-        state.lower_bound_drafts.clear();
-        state.upper_bound_drafts.clear();
-        state.constant_drafts.clear();
-        for rule in &effective_nl.parameter_rules {
-            if let ParameterScope::Constant(val) = rule.scope {
-                state.constant_drafts.insert(rule.name.clone(), format_fit_number(val, preset));
-            }
-            if let Some(init) = rule.initial_override {
-                state.initial_override_drafts.insert(rule.name.clone(), format_fit_number(init, preset));
-            }
-            if let Some(lo) = rule.lower_bound {
-                state.lower_bound_drafts.insert(rule.name.clone(), format_fit_number(lo, preset));
-            }
-            if let Some(hi) = rule.upper_bound {
-                state.upper_bound_drafts.insert(rule.name.clone(), format_fit_number(hi, preset));
-            }
-        }
+            nl.custom_dsl.clone().unwrap_or_else(|| String::from("Y = Bottom + (Top - Bottom) / (1 + 10^((LogEC50 - X) * HillSlope))"));
+        state.user_equations_loaded = false;
+        state.user_eq_status_message = None;
+        state.user_eq_error_message = None;
+        intents.push(UiIntent::FitUserEquation(FitUserEquationIntent::List));
+        sync_localized_fit_drafts(nl, preset, state);
+    } else if sep_changed {
+        state.open_session_decimal_sep = Some(preset.decimal_separator);
+        state.inline_hook_options_cache = None;
+        sync_localized_fit_drafts(nl, preset, state);
     }
 }
 
@@ -224,6 +240,16 @@ fn check_draft_numeric_alerts(
             record_blocking(format!("Range alert: X max (`{}`) must be a finite number.", state.x_max_draft.trim()));
         }
     }
+    if let Some((_, curvebook_doc::ModelComparisonQuestion::ParameterEqualsTheoretical { param, .. })) = nl.effective_comparison() {
+        let raw = state.compare_theoretical_draft.trim();
+        if raw.is_empty() {
+            if state.open_session_sheet_id.is_some() {
+                record_blocking(format!("Comparison alert on {param}: enter a finite numeric theoretical value."));
+            }
+        } else if parse_fit_number(raw, preset).is_none() {
+            record_blocking(format!("Comparison alert on {param}: theoretical value \u{201c}{raw}\u{201d} must be a finite number."));
+        }
+    }
     if state.custom_dsl_enabled
         && let Err(err) = super::cached_dsl_compile(&state.dsl_compile_cache, &state.custom_equation_draft)
     {
@@ -253,6 +279,24 @@ fn check_draft_numeric_alerts(
             && parse_fit_number(raw, preset).is_none()
         {
             record_blocking(format!("Constraint alert on `{p}`: upper bound `{}` is not a finite number.", raw.trim()));
+        }
+    }
+    for (idx, rc) in nl.relational_constraints.iter().enumerate() {
+        if rc.lhs_param == rc.rhs_param {
+            record_blocking(format!("Relational constraint #{} cannot compare parameter `{}` against itself.", idx + 1, rc.lhs_param));
+        }
+        if !params.iter().any(|p| p == &rc.lhs_param) || !params.iter().any(|p| p == &rc.rhs_param) {
+            record_blocking(format!("Relational constraint #{} references unknown parameter (`{}` vs `{}`).", idx + 1, rc.lhs_param, rc.rhs_param));
+        }
+        if let Some(raw) = state.relational_margin_drafts.get(idx)
+            && !raw.trim().is_empty()
+        {
+            match parse_fit_number(raw, preset) {
+                Some(v) if v >= 0.0 => {}
+                _ => record_blocking(format!("Relational constraint #{} margin (`{}`) must be finite and >= 0.", idx + 1, raw.trim())),
+            }
+        } else if !rc.margin.is_finite() || rc.margin < 0.0 {
+            record_blocking(format!("Relational constraint #{} margin must be finite and >= 0.", idx + 1));
         }
     }
 }
@@ -355,9 +399,12 @@ pub(super) fn compute_fit_alerts(
         alerts.push(msg);
     } else if let Some((method, curvebook_doc::ModelComparisonQuestion::AlternativeEquation { alternative_equation_id })) = nl.effective_comparison()
     {
+        let display_eq_name =
+            |id: &str| -> String { super::builtin_catalog().iter().find(|e| e.id == id).map_or_else(|| id.replace('_', " "), |e| e.name.clone()) };
+        let alt_name = display_eq_name(&alternative_equation_id);
         if nl.custom_dsl.is_none() && alternative_equation_id == nl.equation_id {
             let msg = format!(
-                "Comparison alert: alternative equation cannot be the same as the primary equation (`{alternative_equation_id}`). Select a different alternative equation on the Compare tab."
+                "Comparison alert: alternative equation cannot be the same as the primary equation ({alt_name}). Select a different alternative equation on the Compare tab."
             );
             if blocking.is_none() {
                 blocking = Some(msg.clone());
@@ -368,9 +415,9 @@ pub(super) fn compute_fit_alerts(
             curvebook_doc::ModelComparisonMethod::ExtraSumOfSquaresF | curvebook_doc::ModelComparisonMethod::LikelihoodRatioTest
         ) && (nl.custom_dsl.is_some() || curvebook_fit::builtin_nesting_relation(&nl.equation_id, &alternative_equation_id).is_none())
         {
+            let primary_name = if nl.custom_dsl.is_some() { String::from("Custom equation") } else { display_eq_name(&nl.equation_id) };
             let msg = format!(
-                "Comparison alert: Extra-SS F-test and Likelihood Ratio Test require nested models (`{}` vs. `{alternative_equation_id}` are not nested). Switch to AICc or pick a nested equation.",
-                if nl.custom_dsl.is_some() { "custom_equation" } else { nl.equation_id.as_str() }
+                "Comparison alert: Extra-SS F-test and Likelihood Ratio Test require nested models ({primary_name} vs. {alt_name} are not nested). Switch to AICc or pick a nested equation."
             );
             if blocking.is_none() {
                 blocking = Some(msg.clone());
@@ -386,6 +433,7 @@ pub(super) fn clear_fit_parameter_drafts(state: &mut FitModalEguiState) {
     state.lower_bound_drafts.clear();
     state.upper_bound_drafts.clear();
     state.constant_drafts.clear();
+    state.relational_margin_drafts.clear();
     state.inline_hook_param = None;
 }
 
@@ -458,6 +506,65 @@ pub(crate) fn collect_sheet_active_x_values(
     xs
 }
 
+/// Resolve the solver's effective default [`ParameterRule`] for `param_name` on `nl` (`CB-1909`),
+/// preserving model-defined defaults such as `ParameterScope::SharedGlobal` or `ColumnTitleConstant`
+/// (e.g., Schild `pA2`, `AgonistLogConc`) rather than hardcoding `ParameterScope::Local`.
+pub(super) fn default_param_rule_for_model(nl: &NonlinearFitSpec, param_name: &str) -> ParameterRule {
+    if let Ok(model) = curvebook_fit::resolve_model_from_spec(nl)
+        && let Some(rule) = model.default_parameter_rules(&[]).into_iter().find(|r| r.name == param_name)
+    {
+        return rule;
+    }
+    ParameterRule { name: param_name.to_owned(), scope: ParameterScope::Local, initial_override: None, lower_bound: None, upper_bound: None }
+}
+
+/// Remove stale parameter rules, relational constraints, and comparison references that point to
+/// parameter names no longer present in `fit` (`CB-1910`, `CB-1911`).
+pub(super) fn prune_fit_stale_parameter_refs(fit: &mut NonlinearFitSpec, cache: &std::cell::RefCell<super::DslCompileCache>) {
+    let params = resolve_parameter_names(fit, cache);
+    fit.parameter_rules.retain(|r| params.iter().any(|p| p == &r.name));
+    fit.relational_constraints.retain(|rc| params.iter().any(|p| p == &rc.lhs_param) && params.iter().any(|p| p == &rc.rhs_param));
+    if let Some(question) = &mut fit.comparison_question {
+        let mut clear_comparison = false;
+        match question {
+            curvebook_doc::ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { shared_params } => {
+                shared_params.retain(|p| params.iter().any(|valid| valid == p));
+                if shared_params.is_empty() {
+                    clear_comparison = true;
+                }
+            }
+            curvebook_doc::ModelComparisonQuestion::ParameterEqualsTheoretical { param, .. } => {
+                if !params.iter().any(|valid| valid == param) {
+                    clear_comparison = true;
+                }
+            }
+            curvebook_doc::ModelComparisonQuestion::AlternativeEquation { alternative_equation_id } => {
+                if fit.custom_dsl.is_none() && *alternative_equation_id == fit.equation_id {
+                    clear_comparison = true;
+                }
+            }
+            curvebook_doc::ModelComparisonQuestion::SingleGlobalCurveVsSeparate => {}
+        }
+        if clear_comparison {
+            fit.comparison_question = None;
+            fit.comparison_method = None;
+            fit.comparison = None;
+        }
+    }
+    if fit.custom_dsl.is_none()
+        && let Some(
+            curvebook_doc::ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id }
+            | curvebook_doc::ModelComparisonSpec::Aicc { alternative_equation_id }
+            | curvebook_doc::ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id },
+        ) = &fit.comparison
+        && *alternative_equation_id == fit.equation_id
+    {
+        fit.comparison = None;
+        fit.comparison_method = None;
+        fit.comparison_question = None;
+    }
+}
+
 pub(super) fn update_param_rule<F: FnOnce(&mut ParameterRule)>(
     spec: &curvebook_doc::AnalysisSpec,
     param_name: &str,
@@ -468,13 +575,7 @@ pub(super) fn update_param_rule<F: FnOnce(&mut ParameterRule)>(
         if let Some(existing) = fit.parameter_rules.iter_mut().find(|r| r.name == param_name) {
             mutate(existing);
         } else {
-            let mut created = ParameterRule {
-                name: param_name.to_owned(),
-                scope: ParameterScope::Local,
-                initial_override: None,
-                lower_bound: None,
-                upper_bound: None,
-            };
+            let mut created = default_param_rule_for_model(fit, param_name);
             mutate(&mut created);
             fit.parameter_rules.push(created);
         }
@@ -628,5 +729,74 @@ mod tests {
         let (alerts_pois, blocking_pois) = compute_fit_alerts(&nl, &params, &state, &us);
         assert!(alerts_pois.is_empty(), "Poisson deviance should not trigger Predicted-Y IRLS block: {alerts_pois:?}");
         assert!(blocking_pois.is_none());
+    }
+
+    #[test]
+    fn sync_fit_modal_state_reformats_drafts_on_decimal_separator_change() {
+        let doc = ProjectDocument::new("Fit Locale Sync").unwrap();
+        let res_id = SheetId::try_new("res-fit").unwrap();
+        let mut nl = NonlinearFitSpec::new("straight_line");
+        nl.flag_r_squared_below = Some(0.95);
+        nl.x_range_filter = Some((Some(0.5), Some(10.25)));
+        nl.parameter_rules.push(ParameterRule {
+            name: String::from("Slope"),
+            scope: ParameterScope::Constant(1.5),
+            initial_override: Some(2.25),
+            lower_bound: Some(-0.5),
+            upper_bound: Some(5.5),
+        });
+        let spec =
+            AnalysisSpec::new(res_id.clone(), SheetId::try_new("xy-1").unwrap(), AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
+        let ep = crate::dialogs_canvas::EditAnalysisParametersState::default();
+        let us = LocalePreset::for_locale("en");
+        let de = LocalePreset::for_locale("de");
+        let mut state = FitModalEguiState::default();
+        let mut intents = crate::egui_shell::PendingUiIntents::default();
+
+        super::sync_fit_modal_state(
+            super::FitSyncCtx { result_sheet_id: &res_id, doc: &doc, ep: &ep, spec: &spec, nl: &nl, preset: &us },
+            &mut state,
+            &mut intents,
+        );
+        assert_eq!(state.r2_threshold_draft, "0.95");
+        assert_eq!(state.x_min_draft, "0.5");
+        assert_eq!(state.constant_drafts.get("Slope").map(String::as_str), Some("1.5"));
+        assert_eq!(state.open_generation, 1);
+
+        super::sync_fit_modal_state(
+            super::FitSyncCtx { result_sheet_id: &res_id, doc: &doc, ep: &ep, spec: &spec, nl: &nl, preset: &de },
+            &mut state,
+            &mut intents,
+        );
+        assert_eq!(state.r2_threshold_draft, "0,95");
+        assert_eq!(state.x_min_draft, "0,5");
+        assert_eq!(state.x_max_draft, "10,25");
+        assert_eq!(state.constant_drafts.get("Slope").map(String::as_str), Some("1,5"));
+        assert_eq!(state.initial_override_drafts.get("Slope").map(String::as_str), Some("2,25"));
+        assert_eq!(state.lower_bound_drafts.get("Slope").map(String::as_str), Some("-0,5"));
+        assert_eq!(state.upper_bound_drafts.get("Slope").map(String::as_str), Some("5,5"));
+        let (alerts, blocking) = compute_fit_alerts(&nl, &[String::from("Slope"), String::from("YIntercept")], &state, &de);
+        assert!(alerts.is_empty(), "reformatted comma drafts must produce zero alerts: {alerts:?}");
+        assert!(blocking.is_none());
+    }
+
+    #[test]
+    fn cb_1909_and_cb_1910_default_param_rule_preserves_shared_global_and_prunes_stale_comparison() {
+        use std::cell::RefCell;
+
+        // CB-1909: Gaddum/Schild model defines pA2 as SharedGlobal by default; UI seed must preserve it.
+        let schild_nl = NonlinearFitSpec::new("ec50_shift_gaddum_schild");
+        let rule = super::default_param_rule_for_model(&schild_nl, "pA2");
+        assert_eq!(rule.scope, ParameterScope::SharedGlobal, "Schild pA2 must default to SharedGlobal, not Local");
+
+        // CB-1910 / CB-1911: Switching equations prunes stale comparison questions referencing old params.
+        let mut nl = NonlinearFitSpec::new("one_phase_decay");
+        nl.comparison_question =
+            Some(curvebook_doc::ModelComparisonQuestion::ParameterEqualsTheoretical { param: String::from("LogEC50"), theoretical_value: -6.0 });
+        nl.comparison_method = Some(curvebook_doc::ModelComparisonMethod::ExtraSumOfSquaresF);
+        let cache = RefCell::new(crate::egui_shell::fit_modal::DslCompileCache::default());
+        super::prune_fit_stale_parameter_refs(&mut nl, &cache);
+        assert!(nl.comparison_question.is_none(), "stale LogEC50 comparison must be cleared for one_phase_decay");
+        assert!(nl.comparison_method.is_none());
     }
 }

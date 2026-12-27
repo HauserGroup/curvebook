@@ -106,6 +106,17 @@ pub struct UiDialogSnapshot {
     pub buttons: Vec<UiWidgetNode>,
 }
 
+/// Single AccessKit live-region announcement (`Live::Polite`) surfaced by `ui.inspect` (`I9.4`, `I9.6`, `R36.11`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiLiveAnnouncement {
+    pub seq: u64,
+    pub source: String,
+    pub politeness: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_widget_id: Option<String>,
+}
+
 /// Non-fatal import warnings state exposed by `ui.inspect` (`R10.29`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportWarningsSnapshot {
@@ -149,6 +160,8 @@ pub struct UiTreeSnapshot {
     pub grid_cells: Option<Vec<UiWidgetNode>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialog: Option<UiDialogSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub live_announcements: Vec<UiLiveAnnouncement>,
 }
 
 impl UiTreeSnapshot {
@@ -212,20 +225,7 @@ impl UiTreeSnapshot {
     }
 }
 
-/// Deterministic paint/hit-test Z-layer ordering (`Workspace` < ... < `ModalBackdrop` < `ModalDialog` < `Tooltip`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[repr(u8)]
-pub enum ZLayer {
-    Workspace = 0,
-    FloatingOverlay = 10,
-    SplitHandle = 20,
-    DropdownMenu = 30,
-    ModalBackdrop = 40,
-    ModalDialog = 50,
-    ModalDropdown = 60,
-    ContextMenu = 70,
-    Tooltip = 80,
-}
+pub use curvebook_ui_kit::ZLayer;
 
 /// Single failed UI invariant detected by driver parity / layout verification gates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -280,7 +280,6 @@ pub(crate) fn active_dialog_slug(dialog: &ActiveDialog) -> String {
         ActiveDialog::DuplicateAnalysisPrompt { .. } => String::from("duplicate_analysis_prompt"),
         ActiveDialog::EditAnalysisParameters { .. } => String::from("edit_analysis_parameters"),
         ActiveDialog::ChangeDataAnalyzed { .. } => String::from("change_data_analyzed"),
-        ActiveDialog::ResultViewer { .. } => String::from("result_viewer"),
         ActiveDialog::ConstantHookPicker { .. } => String::from("constant_hook_picker"),
         ActiveDialog::ChangeGraphType { .. } => String::from("change_graph_type"),
         ActiveDialog::PairwiseComparisons { .. } => String::from("pairwise_comparisons"),

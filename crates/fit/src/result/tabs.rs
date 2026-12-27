@@ -11,11 +11,11 @@ use curvebook_doc::{
 };
 use curvebook_math::PValueFormat;
 
-use super::ci_bounds_cell;
+use super::{UNDEFINED_R_SQUARED_NOTE, ci_bounds_cell};
 use crate::diagnostics::{HomoscedasticityResult, NormalityTestResult, RunsTestResult};
-use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
 use crate::solver::{FitFlagOutcome, FittedDatasetResult, FittedParameterSummary, NonlinearFitResult, PoissonNonlinearGof};
-use crate::types::per_dataset_parameter_key;
+use curvebook_fit_models::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
+use curvebook_fit_models::types::per_dataset_parameter_key;
 
 /// Display names for the fitted datasets, keyed by zero-based source column index.
 ///
@@ -85,7 +85,7 @@ pub(super) fn nonlinear_uses_weighted_objective(fit: &NonlinearFitResult, nl_spe
     }
     nl_spec.weighting != curvebook_doc::WeightingScheme::None
         || fit.fit_method == curvebook_doc::FitMethod::PoissonDeviance
-        || (fit.weighted_ss - fit.rss).abs() > 1e-12 * fit.rss.abs().max(1.0)
+        || (fit.weighted_ss - fit.rss).abs() > 1e-12 * fit.rss.abs().max(fit.weighted_ss.abs()).max(f64::MIN_POSITIVE)
 }
 
 pub(super) fn validate_fit_flag_rules(rules: &FitFlagRules) -> Result<(), FitError> {
@@ -117,10 +117,7 @@ pub(super) fn validate_fit_flag_rules(rules: &FitFlagRules) -> Result<(), FitErr
 }
 
 fn fmt_fit_scalar(value: f64, sig_figs: Option<u8>) -> String {
-    match sig_figs {
-        Some(d) => format_significant_digits(value, d),
-        None => format!("{value:.6}"),
-    }
+    format_significant_digits(value, sig_figs.unwrap_or(6))
 }
 
 pub(super) fn dataset_ci_unavailable(fit: &NonlinearFitResult, dataset_index: Option<usize>) -> bool {
@@ -291,10 +288,10 @@ pub(super) fn append_nonlinear_parameter_tab(result: &mut ResultSheet, fit: &Non
     let sig_figs = nl_spec.output_significant_digits;
     let mut tab =
         if show_se {
-            TabBuilder::new("nonlinear_parameters", "Best-fit values & confidence intervals", ResultTabKind::ParametersAndConfidenceIntervals)
+            TabBuilder::new("nonlinear_parameters", "Best-Fit Values & Confidence Intervals", ResultTabKind::ParametersAndConfidenceIntervals)
                 .headers(["Best-fit value", "Std. Error", "Confidence Interval", "Dependency", "Hougaard |g1|"])
         } else {
-            TabBuilder::new("nonlinear_parameters", "Best-fit values & confidence intervals", ResultTabKind::ParametersAndConfidenceIntervals)
+            TabBuilder::new("nonlinear_parameters", "Best-Fit Values & Confidence Intervals", ResultTabKind::ParametersAndConfidenceIntervals)
                 .headers(["Best-fit value", "Confidence Interval", "Dependency", "Hougaard |g1|"])
         };
     let mut emitted_scalars: HashSet<(String, Option<usize>)> = HashSet::new();
@@ -481,14 +478,14 @@ pub(super) fn append_nonlinear_derived_tab(
         return;
     }
     let mut dtab = if show_se {
-        TabBuilder::new("nonlinear_derived", "Derived values & confidence intervals", ResultTabKind::ParametersAndConfidenceIntervals).headers([
+        TabBuilder::new("nonlinear_derived", "Derived Values & Confidence Intervals", ResultTabKind::ParametersAndConfidenceIntervals).headers([
             "Best-fit value",
             "Std. Error",
             "Confidence Interval",
             "Units",
         ])
     } else {
-        TabBuilder::new("nonlinear_derived", "Derived values & confidence intervals", ResultTabKind::ParametersAndConfidenceIntervals).headers([
+        TabBuilder::new("nonlinear_derived", "Derived Values & Confidence Intervals", ResultTabKind::ParametersAndConfidenceIntervals).headers([
             "Best-fit value",
             "Confidence Interval",
             "Units",
@@ -526,7 +523,7 @@ pub(super) fn append_nonlinear_derived_tab(
     result.tabs.push(dtab.build());
 }
 
-pub(super) fn derived_scalar_ci_cell(d: &crate::types::DerivedScalar, ci_unavail: bool) -> ResultCell {
+pub(super) fn derived_scalar_ci_cell(d: &curvebook_fit_models::types::DerivedScalar, ci_unavail: bool) -> ResultCell {
     if ci_unavail {
         return ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable);
     }
@@ -572,7 +569,12 @@ fn evaluate_dataset_fit_flags(fit: &NonlinearFitResult, ds: &FittedDatasetResult
     if let Some(min_norm_p) = rules.min_normality_p {
         for norm in [&ds.normality, &ds.normality_anderson_darling, &ds.normality_lilliefors_ks].into_iter().flatten() {
             if norm.p_value.is_finite() && norm.p_value < min_norm_p {
-                reasons.push(format!("{} normality p = {:.4} is below threshold {:.4}.", norm.test_name, norm.p_value, min_norm_p));
+                reasons.push(format!(
+                    "{} normality {} is below threshold {}.",
+                    norm.test_name,
+                    super::format_p_eq_or_lt(norm.p_value),
+                    curvebook_math::format_adaptive_scalar(min_norm_p, 4)
+                ));
             }
         }
     }
@@ -581,13 +583,21 @@ fn evaluate_dataset_fit_flags(fit: &NonlinearFitResult, ds: &FittedDatasetResult
             && runs.p_too_few_runs.is_finite()
             && runs.p_too_few_runs < min_lof_p
         {
-            reasons.push(format!("Runs test p = {:.4} is below threshold {:.4}.", runs.p_too_few_runs, min_lof_p));
+            reasons.push(format!(
+                "Runs test {} is below threshold {}.",
+                super::format_p_eq_or_lt(runs.p_too_few_runs),
+                curvebook_math::format_adaptive_scalar(min_lof_p, 4)
+            ));
         }
         if let Some(lof) = &ds.lack_of_fit
             && lof.p_value.is_finite()
             && lof.p_value < min_lof_p
         {
-            reasons.push(format!("Replicates lack-of-fit test p = {:.4} is below threshold {:.4}.", lof.p_value, min_lof_p));
+            reasons.push(format!(
+                "Replicates lack-of-fit test {} is below threshold {}.",
+                super::format_p_eq_or_lt(lof.p_value),
+                curvebook_math::format_adaptive_scalar(min_lof_p, 4)
+            ));
         }
     }
     if let Some(max_out) = rules.max_rout_outliers
@@ -708,6 +718,18 @@ impl<'a> GofColumnView<'a> {
     fn converged_cell(&self, f: impl FnOnce(&Self) -> ResultCell) -> ResultCell {
         if self.converged_or_ambiguous { f(self) } else { ResultCell::Empty }
     }
+
+    /// The fit succeeded but Y has no variation for the curve to explain.
+    const fn has_undefined_r_squared(&self) -> bool {
+        self.converged_or_ambiguous && self.n_obs > 1 && self.rss.is_finite() && self.r_squared.is_nan()
+    }
+}
+
+fn push_r_squared_row(gof: &mut TabBuilder, cols: &[GofColumnView<'_>]) {
+    gof.push_row("R squared", cols.iter().map(|c| c.converged_cell(|c| num_cell(c.r_squared))));
+    if cols.iter().any(|c| c.has_undefined_r_squared()) {
+        gof.push_footnote(UNDEFINED_R_SQUARED_NOTE);
+    }
 }
 
 pub(super) fn append_nonlinear_gof_tab(
@@ -771,7 +793,7 @@ pub(super) fn append_nonlinear_gof_tab(
             })
         }),
     );
-    gof.push_row("R squared", cols.iter().map(|c| c.converged_cell(|c| num_cell(c.r_squared))));
+    push_r_squared_row(&mut gof, &cols);
     gof.push_row("Sum of Squares (RSS)", cols.iter().map(|c| c.converged_cell(|c| num_cell(c.rss))));
     gof.push_row("Sy.x", cols.iter().map(|c| c.converged_cell(|c| if is_robust { na_cell() } else { num_cell(c.sy_x) })));
     if is_robust && cols.iter().any(|c| c.converged_or_ambiguous && c.rsdr.is_some_and(f64::is_finite)) {
@@ -866,9 +888,11 @@ pub(super) fn append_nonlinear_gof_tab(
         );
     }
     if !is_independent && fit.datasets.len() > 1 {
+        let ds_names = dataset_display_names(fit);
         for ds in &fit.datasets {
             if let Some(ds_runs) = &ds.runs_test {
-                gof.push_row(format!("Runs test ({}) P value", ds.label), [p_cell_opt_stars(ds_runs.p_too_few_runs, p_fmt, alpha, show_stars)]);
+                let ds_name = ds_names.get(&ds.data_set_index).cloned().unwrap_or_else(|| format!("DS{}", ds.data_set_index + 1));
+                gof.push_row(format!("Runs test ({ds_name}) P value"), [p_cell_opt_stars(ds_runs.p_too_few_runs, p_fmt, alpha, show_stars)]);
             }
         }
     }
@@ -984,5 +1008,140 @@ pub(super) fn append_nonlinear_gof_tab(
             "Shared parameters are apportioned equally (1 / m) across their m contributing datasets so effective k sums to global k and matches per-dataset Sy.x and Adjusted R squared.",
         );
         result.tabs.push(ds_gof.build());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diagnostics::LackOfFitResult;
+    use crate::dsl::CompiledDslModel;
+    use crate::solver::{SolverConfig, fit_nonlinear};
+    use crate::types::{DataPoint, DatasetSeries, HookContext};
+
+    fn sample_linear_fit() -> NonlinearFitResult {
+        let model = CompiledDslModel::compile("lin_tab_test", "Y = A * X + B").expect("valid linear model");
+        let pts = vec![DataPoint::xy(0.0, 1.0), DataPoint::xy(1.0, 3.1), DataPoint::xy(2.0, 4.9), DataPoint::xy(3.0, 7.1), DataPoint::xy(4.0, 8.9)];
+        let series = vec![DatasetSeries {
+            data_set_index: 0,
+            label: "DS1".to_owned(),
+            points: pts,
+            unknowns_y: Vec::new(),
+            unknowns_x: Vec::new(),
+            is_pre_summarized: false,
+            column_title_value: None,
+        }];
+        fit_nonlinear(&model, &series, &HookContext::default(), &SolverConfig::default()).expect("linear fit succeeds")
+    }
+
+    #[test]
+    fn validate_fit_flag_rules_accepts_valid_and_rejects_out_of_range() {
+        let valid = FitFlagRules {
+            min_r_squared: Some(0.9),
+            min_observations: Some(5),
+            max_dependency: Some(0.95),
+            min_normality_p: Some(0.05),
+            min_runs_or_lof_p: Some(0.05),
+            max_rout_outliers: Some(1),
+            ..Default::default()
+        };
+        assert!(validate_fit_flag_rules(&FitFlagRules::default()).is_ok());
+        assert!(validate_fit_flag_rules(&valid).is_ok());
+
+        for bad in [
+            FitFlagRules { min_r_squared: Some(-0.01), ..Default::default() },
+            FitFlagRules { min_r_squared: Some(1.01), ..Default::default() },
+            FitFlagRules { min_r_squared: Some(f64::NAN), ..Default::default() },
+            FitFlagRules { max_dependency: Some(-0.1), ..Default::default() },
+            FitFlagRules { max_dependency: Some(1.5), ..Default::default() },
+            FitFlagRules { min_normality_p: Some(0.0), ..Default::default() },
+            FitFlagRules { min_normality_p: Some(1.0), ..Default::default() },
+            FitFlagRules { min_normality_p: Some(f64::NAN), ..Default::default() },
+            FitFlagRules { min_runs_or_lof_p: Some(0.0), ..Default::default() },
+            FitFlagRules { min_runs_or_lof_p: Some(1.0), ..Default::default() },
+            FitFlagRules { min_runs_or_lof_p: Some(f64::INFINITY), ..Default::default() },
+        ] {
+            let err = validate_fit_flag_rules(&bad).unwrap_err();
+            assert!(matches!(err, FitError::InvalidParameter { .. }), "expected InvalidParameter for {bad:?}, got {err:?}");
+        }
+    }
+
+    #[test]
+    fn dataset_ci_unavailable_checks_df_and_convergence_per_dataset_and_globally() {
+        let mut fit = sample_linear_fit();
+        assert!(!dataset_ci_unavailable(&fit, Some(0)));
+        assert!(!dataset_ci_unavailable(&fit, None));
+
+        fit.datasets[0].df = 0;
+        assert!(dataset_ci_unavailable(&fit, Some(0)));
+        assert!(!dataset_ci_unavailable(&fit, None));
+
+        fit.datasets[0].df = 3;
+        fit.datasets[0].status = FitStatus::Diverged;
+        assert!(dataset_ci_unavailable(&fit, Some(0)));
+
+        fit.df = 0;
+        assert!(dataset_ci_unavailable(&fit, None));
+
+        fit.df = 3;
+        fit.status = FitStatus::HitMaxIters;
+        assert!(dataset_ci_unavailable(&fit, None));
+    }
+
+    #[test]
+    fn evaluate_dataset_fit_flags_reports_failures_and_all_threshold_breaches() {
+        let mut fit = sample_linear_fit();
+        let rules = FitFlagRules {
+            min_r_squared: Some(0.99),
+            min_observations: Some(10),
+            max_dependency: Some(0.5),
+            min_normality_p: Some(0.05),
+            min_runs_or_lof_p: Some(0.05),
+            max_rout_outliers: Some(0),
+            ..Default::default()
+        };
+
+        // Non-converged dataset is immediately flagged.
+        let mut failed_ds = fit.datasets[0].clone();
+        failed_ds.status = FitStatus::Diverged;
+        failed_ds.failure_reason = Some("step diverged".to_owned());
+        let failed_out = evaluate_dataset_fit_flags(&fit, &failed_ds, &rules);
+        assert!(failed_out.flagged);
+        assert_eq!(failed_out.reasons, vec!["step diverged".to_owned()]);
+
+        // Converged dataset passing lenient rules is not flagged.
+        let pass_rules = FitFlagRules { min_r_squared: Some(0.5), min_observations: Some(3), ..Default::default() };
+        let pass_out = evaluate_dataset_fit_flags(&fit, &fit.datasets[0], &pass_rules);
+        assert!(!pass_out.flagged);
+        assert!(pass_out.reasons.is_empty());
+
+        // Trigger all 6 threshold checks on a converged dataset.
+        fit.parameters[0].dependency = 0.85;
+        let mut ds = fit.datasets[0].clone();
+        ds.r_squared = 0.80;
+        ds.n_obs = 5;
+        ds.n_outliers = 2;
+        ds.normality = Some(NormalityTestResult { test_name: "Shapiro-Wilk".to_owned(), statistic: 0.7, p_value: 0.01, passed: false });
+        ds.runs_test = Some(RunsTestResult {
+            runs: 2,
+            n_above: 3,
+            n_below: 2,
+            expected_runs: 3.4,
+            p_too_few_runs: 0.02,
+            p_two_sided: 0.04,
+            deviates_significantly: true,
+        });
+        ds.lack_of_fit = Some(LackOfFitResult {
+            ss_pure_error: 0.1,
+            df_pure_error: 2,
+            ss_lack_of_fit: 5.0,
+            df_lack_of_fit: 2,
+            f_stat: 50.0,
+            p_value: 0.01,
+            significant_lack_of_fit: true,
+        });
+        let breached = evaluate_dataset_fit_flags(&fit, &ds, &rules);
+        assert!(breached.flagged);
+        assert_eq!(breached.reasons.len(), 7, "expected all 7 breach reasons, got {:?}", breached.reasons);
     }
 }

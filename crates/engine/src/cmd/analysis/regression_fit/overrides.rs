@@ -21,7 +21,7 @@ use crate::services::UserEquationEntry;
 use crate::{EngineError, ExternalPathPolicy};
 
 #[allow(dead_code)]
-use super::resolve_user_equation_library;
+use super::resolve_user_equation_library_for_read;
 
 fn is_key_allowed_for_transform(tr: &TransformAnalysisSpec, key: &str) -> bool {
     match tr {
@@ -99,10 +99,15 @@ fn default_dose_response_equation_for_sheet(source_ds: Option<&DataSheet>) -> &'
     }
 }
 
-pub(in crate::cmd::analysis) fn default_transform_math() -> AnalysisKind {
+/// Math transform for a request that names only the shorthand. Y becomes log10(Y) only when the
+/// request asks for nothing else: a request that transforms X, applies a pharmacology preset, or
+/// swaps the axes leaves Y alone.
+pub(in crate::cmd::analysis) fn default_transform_math(params: &Value) -> AnalysisKind {
+    let asks_for = |key: &str| params.get(key).is_some_and(|v| !v.is_null() && v != &Value::Bool(false));
+    let other_change = ["x_transform", "pharmacology_preset", "interchange_xy"].into_iter().any(asks_for);
     AnalysisKind::Transform(TransformAnalysisSpec::Math {
         x_transform: None,
-        y_transform: Some(MathTransformPreset::Log10),
+        y_transform: (!other_change).then_some(MathTransformPreset::Log10),
         error_propagation: ErrorPropagationMode::ReplicateEndpoints,
         pharmacology_preset: None,
         interchange_xy: false,
@@ -111,9 +116,9 @@ pub(in crate::cmd::analysis) fn default_transform_math() -> AnalysisKind {
     })
 }
 
-pub(in crate::cmd::analysis) fn resolve_transform_shorthand(name: &str) -> Option<AnalysisKind> {
+pub(in crate::cmd::analysis) fn resolve_transform_shorthand(name: &str, params: &Value) -> Option<AnalysisKind> {
     let tr = match name {
-        "math" | "transform.math" | "math_transform" => return Some(default_transform_math()),
+        "math" | "transform.math" | "math_transform" => return Some(default_transform_math(params)),
         "normalize" | "transform.normalize" => TransformAnalysisSpec::Normalize {
             zero_anchor: NormalizeAnchor::ColumnMin,
             hundred_anchor: NormalizeAnchor::ColumnMax,
@@ -208,7 +213,11 @@ pub(in crate::cmd::analysis) fn resolve_fit_shorthand(
     let explicit_eq = opt_str_checked(params, "equation_id")?;
     let explicit_dsl = opt_str_checked(params, "custom_dsl")?;
     let lookup_user_eq = |eq_id: &str| -> Result<Option<UserEquationEntry>, EngineError> {
-        let lib = resolve_user_equation_library(path_policy, None)?;
+        let lib = match resolve_user_equation_library_for_read(path_policy, None) {
+            Ok(lib) => lib,
+            Err(err) if err.code == ErrorCode::PathEscape => return Ok(None),
+            Err(err) => return Err(err),
+        };
         lib.get(eq_id)
     };
     let eq_id = match name {
@@ -269,6 +278,7 @@ fn suggest_analysis_kinds(raw: &str) -> Vec<String> {
 pub(in crate::cmd::analysis) fn apply_regression_fit_overrides(kind: &mut AnalysisKind, norm: &Value) -> Result<(), EngineError> {
     match kind {
         AnalysisKind::LinearRegression(spec) => {
+            apply_enum_field(norm, "replicate_fit_mode", &mut spec.replicate_fit_mode, "`replicate_fit_mode`")?;
             if let Some(v) = norm.get("x_range_filter") {
                 spec.x_range_filter = parse_opt_range_filter(v, "x_range_filter")?;
             }
@@ -859,38 +869,83 @@ fn parse_parameter_rule(item: &Value) -> Result<ParameterRule, EngineError> {
 }
 
 fn parse_parameter_scope(item: &Value) -> Result<ParameterScope, EngineError> {
+    let has_value = item.get("value").is_some();
+    let has_values = item.get("values").is_some();
+    let has_hook = item.get("hook").is_some();
+    let reject_extraneous_value_fields = |scope_label: &str| -> Result<(), EngineError> {
+        if has_value || has_values || has_hook {
+            return Err(bad_input(format!("parameter rule with `scope: {scope_label}` cannot specify `value`, `values`, or `hook`")));
+        }
+        Ok(())
+    };
+    let parse_constant_val = || -> Result<ParameterScope, EngineError> {
+        let val = item
+            .get("value")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| bad_input("`constant` scope requires finite numeric `value`"))?;
+        Ok(ParameterScope::Constant(val))
+    };
+    let parse_per_dataset_val = || -> Result<ParameterScope, EngineError> {
+        let src = item.get("values").ok_or_else(|| bad_input("`per_dataset_constant` scope requires `values`"))?;
+        Ok(ParameterScope::PerDatasetConstant(parse_per_dataset_constants(src)?))
+    };
+    let parse_hook_val = || -> Result<ParameterScope, EngineError> {
+        let hook_val = item.get("hook").ok_or_else(|| bad_input("`hooked_constant` scope requires `hook`"))?;
+        let hook: HookSource = deserialize_strict(hook_val, "/parameter_rules/hook")?;
+        Ok(ParameterScope::HookedConstant(hook))
+    };
+
     let Some(scope_val) = item.get("scope") else {
-        return Ok(ParameterScope::Local);
+        return match (has_value, has_values, has_hook) {
+            (false, false, false) => Ok(ParameterScope::Local),
+            (true, false, false) => parse_constant_val(),
+            (false, true, false) => parse_per_dataset_val(),
+            (false, false, true) => parse_hook_val(),
+            _ => Err(bad_input("parameter rule must specify at most one of `value`, `values`, or `hook`")),
+        };
     };
     if scope_val.is_object() {
+        reject_extraneous_value_fields("object")?;
         return deserialize_strict(scope_val, "/parameter_rules/scope");
     }
     if let Ok(parsed) = serde_json::from_value::<ParameterScope>(scope_val.clone()) {
+        reject_extraneous_value_fields(&format!("{parsed:?}"))?;
         return Ok(parsed);
     }
     let Some(raw) = scope_val.as_str() else {
         return Err(bad_input("invalid parameter rule `scope`"));
     };
     match raw.trim().to_ascii_lowercase().as_str() {
-        "local" => Ok(ParameterScope::Local),
-        "shared" | "shared_global" => Ok(ParameterScope::SharedGlobal),
-        "column_title_constant" | "column_title" => Ok(ParameterScope::ColumnTitleConstant),
+        "local" => {
+            reject_extraneous_value_fields("local")?;
+            Ok(ParameterScope::Local)
+        }
+        "shared" | "shared_global" => {
+            reject_extraneous_value_fields("shared")?;
+            Ok(ParameterScope::SharedGlobal)
+        }
+        "column_title_constant" | "column_title" => {
+            reject_extraneous_value_fields("column_title")?;
+            Ok(ParameterScope::ColumnTitleConstant)
+        }
         "constant" => {
-            let val = item
-                .get("value")
-                .and_then(Value::as_f64)
-                .filter(|v| v.is_finite())
-                .ok_or_else(|| bad_input("`constant` scope requires finite numeric `value`"))?;
-            Ok(ParameterScope::Constant(val))
+            if has_values || has_hook {
+                return Err(bad_input("`constant` scope cannot be combined with `values` or `hook`"));
+            }
+            parse_constant_val()
         }
         "per_dataset_constant" | "per_dataset" => {
-            let src = item.get("values").ok_or_else(|| bad_input("`per_dataset_constant` scope requires `values`"))?;
-            Ok(ParameterScope::PerDatasetConstant(parse_per_dataset_constants(src)?))
+            if has_value || has_hook {
+                return Err(bad_input("`per_dataset_constant` scope cannot be combined with `value` or `hook`"));
+            }
+            parse_per_dataset_val()
         }
         "hooked_constant" | "hooked" => {
-            let hook_val = item.get("hook").ok_or_else(|| bad_input("`hooked_constant` scope requires `hook`"))?;
-            let hook: HookSource = deserialize_strict(hook_val, "/parameter_rules/hook")?;
-            Ok(ParameterScope::HookedConstant(hook))
+            if has_value || has_values {
+                return Err(bad_input("`hooked_constant` scope cannot be combined with `value` or `values`"));
+            }
+            parse_hook_val()
         }
         other => Err(bad_input(format!("unknown parameter scope `{other}`"))),
     }

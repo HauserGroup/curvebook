@@ -4,17 +4,11 @@
 //! round-trip tests for standalone Frequency Distribution (`AnalysisKind::FrequencyDistribution`)
 //! and Histogram (`GraphKind::Histogram`).
 
-use curvebook_doc::{
-    AnalysisKind, Cell, CellCoord, ColumnDesignHint, ColumnTable, DataSheet, FrequencyBinningRule, FrequencyOutputMode, GraphKind,
-    HistogramBinAlignment, HistogramDisplayStyle, HistogramMultiSeriesMode, ProjectDocument, ResultStatus, SheetId, TableArchetype,
-};
-use curvebook_engine::Session;
-use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
+use crate::prelude::*;
 use curvebook_format::{open_project_bytes, save_project_bytes};
 use curvebook_pdf::{PdfExportOptions, render_pdf};
 use curvebook_render::{RenderTargetSpec, encode_png, render_scene};
 use curvebook_svg::{SvgExportOptions, render_svg};
-use serde_json::json;
 
 fn make_session_with_column_data() -> Session {
     let mut doc = ProjectDocument::new("Frequency Histogram Study").unwrap();

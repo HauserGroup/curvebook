@@ -2,11 +2,10 @@
 //! `/FontDescriptor`, `FlateDecode` `/FontFile2`) embedding, BiDi/RTL visual text ordering,
 //! and `--no-default-features` / empty-`BUNDLED_FONTS` Core-14 & outlined fallback.
 
-use std::time::Instant;
-
 use curvebook_chart::{ChartScene, PointPt, PositionedText, ScenePrimitive, TextAnchor};
 use curvebook_palette::{OKABE_ITO_BLUE, Rgba8};
 use curvebook_pdf::{PdfExportOptions, PdfVersion, render_pdf, render_pdf_pages};
+use curvebook_testkit::Requirement;
 use curvebook_text::{BUNDLED_FONTS, RichText, build_minimal_truetype_font, parse_markup, parse_truetype_font_info};
 use serde::Deserialize;
 use serde::de::value::{Error as DeValueError, MapDeserializer};
@@ -183,7 +182,7 @@ fn pdf17_embeds_truetype_font_descriptor_and_roundtrips_flate2_fontfile2() {
     assert_eq!(reparsed_info, expected_info);
 
     let page_stream = String::from_utf8(parsed.page_content_streams()[0].2.clone()).expect("UTF-8 page stream");
-    assert!(page_stream.contains("/F6 12.00 Tf"), "regular text must select embedded Type0 font /F6");
+    assert!(page_stream.contains("/F6 12 Tf"), "regular text must select embedded Type0 font /F6");
     let decoded_text = parsed.decode_page_text(0);
     assert!(
         decoded_text.contains("Dose-Response: IC") && decoded_text.contains("= 2.4 ± 0.3 µM (α = 0.05)"),
@@ -260,28 +259,21 @@ fn empty_bundled_fonts_core14_and_outlined_fallback_is_fast() {
     let scene1 = sample_scientific_scene("Fallback Page 1");
     let scene2 = sample_scientific_scene("Fallback Page 2");
     let opts = PdfExportOptions { embedded_truetype_font: None, ..PdfExportOptions::default() };
-
-    let t0 = Instant::now();
     let pdf = render_pdf_pages(&[scene1.clone(), scene2.clone()], &opts).expect("render fallback PDF");
-    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let parsed = parse_pdf_strict(&pdf, b"%PDF-1.7\n").expect("parse multi-page fallback PDF");
     let objs: String = parsed.objects.values().map(|b| String::from_utf8_lossy(b).into_owned()).collect::<Vec<_>>().join("\n");
-
+    assert_eq!(parsed.page_content_streams().len(), 2, "expected 2 fallback pages");
     if BUNDLED_FONTS.is_empty() {
-        assert!(!objs.contains("/Subtype /TrueType"), "empty BUNDLED_FONTS must stay Core-14 without /Subtype /TrueType");
-        assert!(!objs.contains("/FontFile2"), "empty BUNDLED_FONTS must not emit /FontFile2");
-        assert!(objs.contains("/BaseFont /Helvetica /Encoding /WinAnsiEncoding"));
-        assert!(objs.contains("/BaseFont /Symbol >>"));
+        assert!(!objs.contains("/Subtype /TrueType") && !objs.contains("/FontFile2"), "empty BUNDLED_FONTS must stay Core-14");
+        assert!(objs.contains("/BaseFont /Helvetica /Encoding /WinAnsiEncoding") && objs.contains("/BaseFont /Symbol >>"));
+        assert!(parsed.objects.len() <= 20 && pdf.len() < 16_384, "Core-14 2-page PDF bounded: {} objs, {} B", parsed.objects.len(), pdf.len());
     }
-
     let outline_opts = PdfExportOptions { outline_text: true, ..opts };
     let outlined_pdf = render_pdf_pages(&[scene1, scene2], &outline_opts).expect("render outlined fallback PDF");
     let outlined_parsed = parse_pdf_strict(&outlined_pdf, b"%PDF-1.7\n").expect("parse outlined fallback PDF");
     let p1_outlined = String::from_utf8(outlined_parsed.streams[0].2.clone()).expect("UTF-8 stream");
     assert!(!p1_outlined.contains(" Tj\n"));
-    assert!(p1_outlined.contains(" m\n") && p1_outlined.contains("f\n"));
-
-    println!("PDF17_FALLBACK_METRICS: bundled_fonts={}, elapsed_ms={elapsed_ms:.3}", BUNDLED_FONTS.len());
+    assert!(p1_outlined.contains(" m\n") && p1_outlined.contains("f\n") && outlined_parsed.objects.len() <= 20);
 }
 
 #[test]
@@ -410,7 +402,7 @@ fn rtl_arabic_and_hebrew_labels_shape_in_visual_order() {
     let (pos_ic, end_ic) = find_run("IC", end_12_5);
     assert!(pos_12_5 < pos_ic, "12.5 must precede IC in stream order");
     let mid_seg = sel_stream.get(end_12_5..pos_ic).expect("mid_seg slice");
-    let tm_rel = mid_seg.find("120.000 Tm").expect("space Tm at PDF y=120");
+    let tm_rel = mid_seg.find("120 Tm").expect("space Tm at PDF y=120");
     let tm_abs = end_12_5 + tm_rel;
     let before_space = sel_stream.get(end_12_5..tm_abs).expect("before_space slice");
     assert!(before_space.contains(" m\n"), "outlined glyphs for Arabic and italic Hebrew word must precede separating space");
@@ -450,11 +442,11 @@ fn rtl_arabic_and_hebrew_labels_shape_in_visual_order() {
     let out_opts = PdfExportOptions { outline_text: true, ..PdfExportOptions::default() };
     let digits_pdf = render_pdf(&digits_only_scene, &out_opts).expect("outlined digits PDF");
     let digits_parsed = parse_pdf_strict(&digits_pdf, b"%PDF-1.7\n").expect("parse digits PDF");
-    let digits_stream = String::from_utf8(digits_parsed.streams[0].2.clone()).expect("UTF-8 digits stream");
+    let digits_stream = super::strip_actual_text_lines(&String::from_utf8(digits_parsed.streams[0].2.clone()).expect("UTF-8 digits stream"));
 
     let out_pdf = render_pdf(&hebrew_num_scene, &out_opts).expect("outlined RTL PDF");
     let out_parsed = parse_pdf_strict(&out_pdf, b"%PDF-1.7\n").expect("parse outlined RTL PDF");
-    let out_stream = String::from_utf8(out_parsed.streams[0].2.clone()).expect("UTF-8 outlined stream");
+    let out_stream = super::strip_actual_text_lines(&String::from_utf8(out_parsed.streams[0].2.clone()).expect("UTF-8 outlined stream"));
     let q_count = out_stream.lines().filter(|l| *l == "q").count();
     let big_q_count = out_stream.lines().filter(|l| *l == "Q").count();
     assert_eq!(q_count, big_q_count, "graphics state stack must stay balanced");
@@ -964,14 +956,14 @@ fn pdf_four_face_export_typography_embeds_only_used_styles_without_faux_stroke_o
     let styled_ff2_count = styled_parsed.streams.iter().filter(|(_, dict, _)| dict.contains("/Length1 ")).count();
     assert_eq!(styled_ff2_count, 3, "Regular+Bold+Italic scene must embed 3 /FontFile2 faces (not 4), got {styled_ff2_count}");
     let styled_stream = String::from_utf8(styled_parsed.page_content_streams()[0].2.clone()).expect("UTF-8 stream");
-    assert!(styled_stream.contains("/F6 12.00 Tf"), "Regular must select /F6:\n{styled_stream}");
-    assert!(styled_stream.contains("/F7 12.00 Tf"), "Bold must select /F7:\n{styled_stream}");
-    assert!(styled_stream.contains("/F8 12.00 Tf"), "Italic must select /F8:\n{styled_stream}");
+    assert!(styled_stream.contains("/F6 12 Tf"), "Regular must select /F6:\n{styled_stream}");
+    assert!(styled_stream.contains("/F7 12 Tf"), "Bold must select /F7:\n{styled_stream}");
+    assert!(styled_stream.contains("/F8 12 Tf"), "Italic must select /F8:\n{styled_stream}");
     assert!(!styled_stream.contains("/F9 "), "Unused BoldItalic /F9 must not be selected:\n{styled_stream}");
     assert!(!styled_stream.contains("2 Tr\n"), "Real Bold face must not use faux bold stroke:\n{styled_stream}");
-    assert!(!styled_stream.contains("0.212500"), "Real Italic face must not use faux italic slant:\n{styled_stream}");
+    assert!(!styled_stream.contains("0.2125"), "Real Italic face must not use faux italic slant:\n{styled_stream}");
 
-    // 3. Single-face custom TTF falls back to faux stroke (`2 Tr`) and faux slant (`0.212500`) and embeds 1 face.
+    // 3. Single-face custom TTF falls back to faux stroke (`2 Tr`) and faux slant (`0.2125`) and embeds 1 face.
     let custom_typo = ExportTypography::with_custom_ttf(&reg).expect("custom ttf").without_fallbacks();
     let custom_pdf = render_pdf_with_typography(&styled_scene, &opts, &custom_typo, None).expect("custom ttf pdf");
     let custom_parsed = parse_pdf_strict(&custom_pdf, b"%PDF-1.7\n").expect("parse custom ttf pdf");
@@ -979,7 +971,7 @@ fn pdf_four_face_export_typography_embeds_only_used_styles_without_faux_stroke_o
     assert_eq!(custom_ff2_count, 1, "Single custom TTF must embed exactly 1 /FontFile2");
     let custom_stream = String::from_utf8(custom_parsed.page_content_streams()[0].2.clone()).expect("UTF-8 stream");
     assert!(custom_stream.contains("2 Tr\n"), "Single-face custom TTF must apply faux bold stroke:\n{custom_stream}");
-    assert!(custom_stream.contains("0.212500"), "Single-face custom TTF must apply faux italic slant:\n{custom_stream}");
+    assert!(custom_stream.contains("0.2125"), "Single-face custom TTF must apply faux italic slant:\n{custom_stream}");
 
     // 4. Empty ExportTypography preserves Core-14 without /FontFile2 or /Subtype /TrueType.
     let empty_typo = ExportTypography::from_export_faces(&[]).without_fallbacks();
@@ -1041,9 +1033,9 @@ fn pdf_synthetic_custom_width_font_compile_draw_parity() {
     let parsed = parse_pdf_strict(&pdf, b"%PDF-1.7\n").expect("parse parity pdf");
     let stream = String::from_utf8(parsed.page_content_streams()[0].2.clone()).expect("UTF-8 stream");
 
-    // End anchor at x=100 with 12.0pt width places Tm tx at 88.000; Middle anchor places tx at 94.000.
-    assert!(stream.contains("88.000 60.000 Tm\n"), "End anchor Tm tx must equal 100 - 12 = 88.000:\n{stream}");
-    assert!(stream.contains("94.000 40.000 Tm\n"), "Middle anchor Tm tx must equal 100 - 6 = 94.000:\n{stream}");
+    // End anchor at x=100 with 12.0pt width places Tm tx at 88; Middle anchor places tx at 94.
+    assert!(stream.contains("88 60 Tm\n"), "End anchor Tm tx must equal 100 - 12 = 88:\n{stream}");
+    assert!(stream.contains("94 40 Tm\n"), "Middle anchor Tm tx must equal 100 - 6 = 94:\n{stream}");
 }
 
 #[test]
@@ -1087,10 +1079,10 @@ fn pdf_missing_winansi_char_uses_runtime_fallback_parity_not_helvetica() {
         parsed.objects.values().map(|b| String::from_utf8_lossy(b).into_owned()).find(|s| s.contains("/Type /Page ")).expect("page object");
     let stream = String::from_utf8(parsed.page_content_streams()[0].2.clone()).expect("UTF-8 stream");
 
-    // End anchor at x=100 with 24.0pt width places 'A' at x = 100 - 24 = 76.000,
-    // outlined '€' (12.0pt wide) at x = 85.000..97.000, and 'B' at x = 97.000.
-    assert!(stream.contains("76.000 60.000 Tm\n"), "'A' must start at 100 - 24 = 76.000:\n{stream}");
-    assert!(stream.contains("97.000 60.000 Tm\n"), "'B' must start at 76 + 9 + 12 = 97.000:\n{stream}");
+    // End anchor at x=100 with 24.0pt width places 'A' at x = 100 - 24 = 76,
+    // outlined '€' (12.0pt wide) at x = 85..97, and 'B' at x = 97.
+    assert!(stream.contains("76 60 Tm\n"), "'A' must start at 100 - 24 = 76:\n{stream}");
+    assert!(stream.contains("97 60 Tm\n"), "'B' must start at 76 + 9 + 12 = 97:\n{stream}");
     assert!(!stream.contains("/F1 "), "must not fall back to unembedded Core-14 Helvetica (/F1) for '€':\n{stream}");
     assert!(!page_dict.contains("/F1 "), "page /Resources must not reference unembedded Core-14 Helvetica (/F1):\n{page_dict}");
     assert!(
@@ -1191,6 +1183,8 @@ fn r32_2_staged_liberation_sans_zero_std14_and_pdftotext_extraction() {
 
     let typo = ExportTypography::global_default();
     if !typo.has_primary_face() {
+        Requirement::new("CURVEBOOK_REQUIRE_EXPORT_FONTS")
+            .skip("r32_2_staged_liberation_sans_zero_std14_and_pdftotext_extraction", "no staged export font loaded");
         return;
     }
 
@@ -1416,9 +1410,9 @@ fn r32_2_missing_greek_uses_runtime_fallback_parity_not_symbol() {
         parsed.objects.values().map(|b| String::from_utf8_lossy(b).into_owned()).find(|s| s.contains("/Type /Page ")).expect("page object");
     let stream = String::from_utf8(parsed.page_content_streams()[0].2.clone()).expect("UTF-8 stream");
 
-    // End anchor at x=100 with 20.0pt width places 'A' at x = 100 - 20 = 80.000,
+    // End anchor at x=100 with 20.0pt width places 'A' at x = 100 - 20 = 80,
     // followed by outlined 'α' (11.0pt wide) without dropping to Standard-14 Symbol (/F4).
-    assert!(stream.contains("80.000 60.000 Tm\n"), "'A' must start at 100 - 20 = 80.000:\n{stream}");
+    assert!(stream.contains("80 60 Tm\n"), "'A' must start at 100 - 20 = 80:\n{stream}");
     assert!(stream.contains(" m\n"), "uncovered 'α' must emit vector outline paths:\n{stream}");
     assert!(!stream.contains("/F4 "), "must not fall back to unembedded Standard-14 Symbol (/F4) for 'α':\n{stream}");
     assert!(!page_dict.contains("/F4 "), "page /Resources must not reference unembedded Standard-14 Symbol (/F4):\n{page_dict}");
@@ -1541,6 +1535,8 @@ fn r32_4_bundled_liberation_sans_subset_tags_gids_tounicode_and_poppler_qa() {
 
     let typo = ExportTypography::global_default();
     if !typo.uses_bundled_export_faces() {
+        Requirement::new("CURVEBOOK_REQUIRE_EXPORT_FONTS")
+            .skip("r32_4_bundled_liberation_sans_subset_tags_gids_tounicode_and_poppler_qa", "no bundled export fonts staged");
         return;
     }
 

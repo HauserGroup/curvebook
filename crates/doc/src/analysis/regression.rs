@@ -79,8 +79,21 @@ pub struct LinearRegressionSpec {
     /// Measurement-error variance specification for Model II Deming regression (`EqualError` by default).
     #[serde(default, skip_serializing_if = "DemingErrorSpec::is_equal_error")]
     pub deming_error: DemingErrorSpec,
-    /// When `true`, samples two-sided pointwise Student-*t* confidence bands (not simultaneous Working–Hotelling bands) around the fitted line at [`AnalysisSpec::confidence_level`].
+    /// When `true` alongside [`Self::deming_model_ii`], estimates measurement-error standard
+    /// deviations `SD_X` and `SD_Y` directly from duplicate `(X1, X2)` and `(Y1, Y2)` replicate
+    /// pairs via Dahlberg's repeatability formula (Dahlberg 1940; Linnet 1990; Bland & Altman 1996),
+    /// deriving `lambda = (SD_X / SD_Y)^2` and fitting specimen duplicate means `(mean_X, mean_Y)`.
+    /// Takes precedence over [`Self::deming_error`] when `true`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deming_error_from_duplicates: bool,
+    /// When `true`, samples two-sided pointwise Student-*t* confidence bands (or Working–Hotelling simultaneous bands when [`Self::working_hotelling_bands`] is `true`) around the fitted line at [`AnalysisSpec::confidence_level`].
     pub confidence_bands: bool,
+    /// When `true` alongside [`Self::confidence_bands`], computes Working–Hotelling (1929) simultaneous
+    /// confidence bands (`sqrt(2 * F_{1-alpha; 2, n-2}) * SE(y_hat(x))` for unconstrained regression;
+    /// `sqrt(F_{1-alpha; 1, n-1}) = t_{1-alpha/2; n-1}` when constrained through a fixed point)
+    /// instead of pointwise Student-*t* confidence bands.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub working_hotelling_bands: bool,
     /// When `true`, samples two-sided single-observation prediction bands around the fitted line at [`AnalysisSpec::confidence_level`].
     pub prediction_bands: bool,
     /// When `true`, interpolates unpaired `(X, empty)` rows (`Y` from `X`) and `(empty, Y)` rows (`X` from `Y` via Fieller/inverse calibration) on the source sheet.
@@ -97,13 +110,24 @@ pub struct LinearRegressionSpec {
     /// Number of curve segments, or the default when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plot_segments: Option<usize>,
+    /// Whether replicate subcolumns enter individually (`IndividualReplicates`) or collapse to unweighted row means (`RowMeansOnly`).
+    #[serde(default, skip_serializing_if = "ReplicateFitMode::is_default")]
+    pub replicate_fit_mode: ReplicateFitMode,
 }
+
+/// Default number of sampled curve segments for fitted regression curves
+/// ([`LinearRegressionSpec`], [`SimpleLogisticSpec`]).
+pub const DEFAULT_PLOT_SEGMENTS: usize = 100;
+
+/// Maximum number of sampled curve segments permitted for fitted regression curves
+/// ([`LinearRegressionSpec`], [`SimpleLogisticSpec`]).
+pub const MAX_PLOT_SEGMENTS: usize = 10_000;
 
 impl LinearRegressionSpec {
     /// Number of segments when no count is specified.
-    pub const DEFAULT_PLOT_SEGMENTS: usize = 100;
+    pub const DEFAULT_PLOT_SEGMENTS: usize = DEFAULT_PLOT_SEGMENTS;
     /// Maximum number of segments for a fitted line.
-    pub const MAX_PLOT_SEGMENTS: usize = 10_000;
+    pub const MAX_PLOT_SEGMENTS: usize = MAX_PLOT_SEGMENTS;
 
     /// Effective fixed-point constraint `(X0, Y0)`, resolving [`Self::fixed_point`] first and falling back to `(0.0, 0.0)` when [`Self::force_through_origin`] is `true`.
     #[must_use]
@@ -127,13 +151,16 @@ impl Default for LinearRegressionSpec {
             standard_addition: false,
             extend_line_to_x_intercept: false,
             deming_error: DemingErrorSpec::EqualError,
+            deming_error_from_duplicates: false,
             confidence_bands: true,
+            working_hotelling_bands: false,
             prediction_bands: false,
             interpolate_unknowns: false,
             x_range_filter: None,
             plot_x_min: None,
             plot_x_max: None,
             plot_segments: None,
+            replicate_fit_mode: ReplicateFitMode::IndividualReplicates,
         }
     }
 }
@@ -167,9 +194,9 @@ pub struct SimpleLogisticSpec {
 
 impl SimpleLogisticSpec {
     /// Default number of segments for the fitted sigmoid probability curve.
-    pub const DEFAULT_PLOT_SEGMENTS: usize = 100;
+    pub const DEFAULT_PLOT_SEGMENTS: usize = DEFAULT_PLOT_SEGMENTS;
     /// Maximum allowed number of segments for the fitted sigmoid probability curve.
-    pub const MAX_PLOT_SEGMENTS: usize = 10_000;
+    pub const MAX_PLOT_SEGMENTS: usize = MAX_PLOT_SEGMENTS;
     /// Default classification probability threshold (`0.5`).
     pub const DEFAULT_CLASSIFICATION_CUTOFF: f64 = 0.5;
 }
@@ -248,7 +275,7 @@ pub enum OutlierHandling {
     Eliminate,
 }
 
-/// How replicate observations within each table row enter the nonlinear regression objective.
+/// How replicate observations within each table row enter the linear or nonlinear regression objective.
 ///
 /// Reference: Motulsky, H. & Christopoulos, A. (2004). *Fitting Models to Biological Data Using Linear and Nonlinear Regression*. Oxford University Press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
@@ -260,6 +287,14 @@ pub enum ReplicateFitMode {
     /// Collapse each row's active replicates to its unweighted sample mean with `1` observation per row (for technical replicates sharing one biological unit).
     #[serde(alias = "row_means_only", alias = "row_means", alias = "means_only", alias = "means")]
     RowMeansOnly,
+}
+
+impl ReplicateFitMode {
+    /// Returns `true` when this mode is the default [`Self::IndividualReplicates`].
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::IndividualReplicates)
+    }
 }
 
 /// Convergence strictness preset controlling the Levenberg–Marquardt stopping criterion.

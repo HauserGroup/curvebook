@@ -9,13 +9,15 @@ all-features = true
 [advisories]
 yanked = "deny"
 # The Linux accesskit/atspi dependency chain still uses the pre-zbus-6 API.
-# Accept only these unmaintained-component advisories, not unrelated vulnerabilities.
+# Accept only these three unmaintained-component advisories plus the narrow
+# client-side D-Bus disconnect/DoS advisory (RUSTSEC-2026-0724) awaiting the zbus 6 migration.
 # Review the dependency chain by 2027-02-16. cargo-deny 0.20.2 does not support
 # per-advisory expiry; this date is a maintainer review obligation, not an automated gate.
 ignore = [
   { id = "RUSTSEC-2026-0370", reason = "zvariant is transitive through the Linux accessibility stack; await an accesskit/atspi migration to zbus 6" },
   { id = "RUSTSEC-2026-0371", reason = "zbus_names is transitive through the Linux accessibility stack; await an accesskit/atspi migration to zbus 6" },
   { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is transitive through the Linux accessibility stack; await an accesskit/atspi migration to zbus 6" },
+  { id = "RUSTSEC-2026-0724", reason = "zbus 5.19.0 (client-side D-Bus disconnect/DoS only) is pinned by accesskit_unix/atspi on Linux; await accesskit/atspi migration to zbus 6 (review by 2027-02-16)" },
 ]
 
 [licenses]
@@ -39,7 +41,7 @@ wildcards = "deny"
 # Internal workspace dependencies use sibling paths without registry versions.
 allow-wildcard-paths = true
 deny = [
-  # Clean-room & determinism policy (AGENTS.md): use `time` instead of `chrono`.
+  # Clean-room & determinism policy (AGENTS.md): use `SystemTime::UNIX_EPOCH` / platform timestamps instead of `chrono`.
   { name = "chrono" },
 ]
 

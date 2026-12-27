@@ -17,6 +17,7 @@
 //! assert_eq!(sheet.cell(CellCoord::new(0, 0, 0)).unwrap().active_number(), None);
 //! ```
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 #![deny(clippy::indexing_slicing)]
 #![deny(missing_docs)]
 
@@ -58,67 +59,80 @@ pub mod delimited;
 pub mod error;
 pub mod figure_style;
 pub mod graph;
+pub mod graph_style_patch;
 pub mod ids;
 pub mod image;
+pub mod image_probe;
 pub mod info;
 pub mod layout;
+pub(crate) mod layout_grid;
+mod link_types;
 pub mod links;
 pub mod param_spellings;
 pub mod plate;
+pub mod profile;
 pub mod project;
+mod project_checks;
 pub mod remap;
 pub mod result;
 pub mod result_builder;
 pub mod schema;
 pub mod shared;
+pub mod table_format;
+pub mod warned;
 
 pub use analysis::{
-    ALL_ANALYSIS_DESCRIPTORS, AnalysisDomainKind, AnalysisKind, AnalysisKindDescriptor, AnalysisKindId, AnalysisRecomputeStrategy, AnalysisSpec,
-    AnalysisUiCategory, AncovaSpec, AreaUnderCurveSpec, AsymmetricCiTransformPolicy, AucBaseline, BaselineKind, BaselineOperation, BayesFactorSpec,
-    BlandAltmanSpec, BootstrapCiMethod, BootstrapCiSpec, ClusterDirection, ClusterDistance, ClusterLinkage, CmhSpec, ColumnSimulationSpec,
-    ColumnTitleHookError, CompetingRisksSpec, ContingencyMethod, ContingencySimDesign, ContingencySimulationSpec, ContingencySpec,
-    ConvergenceStrictness, CorrelationMethod, CorrelationPowerMethod, CovariateProfile, CoxTieMethod, CurveCalculusOp, CurveCalculusSpec,
-    CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec, DEFAULT_TRIM_PROPORTION, DemingErrorSpec, DerivedColumnFormula,
-    DescriptiveMetricVisibility, DescriptiveSpec, DistributionTailShade, EquivalenceBoundsUnit, EquivalenceSpec, ErrorPropagationMode,
-    ExtractColumnRef, ExtractRoleBindings, FactorialAnovaSpec, FactorialComparisonFamilyMode, FitFlagRules, FitMethod, FormulaTerm,
-    FractionDenominator, FractionOfTotalSpec, FrequencyBinningRule, FrequencyDistributionSpec, FrequencyOutputMode, GlmDispersionMode, GlmFamily,
-    GlmSpec, GlmWeightSpec, IdentifiabilityMode, ImportedSnapshotSpec, KMeansAlgorithm, KappaWeighting, LeveneCenter, LeveneTestSpec,
-    LinearRegressionSpec, LognormalRowTestMode, LowessPreset, ManovaSpec, MathTransformPreset, MixedModelDfMethod, ModelComparisonMethod,
-    ModelComparisonQuestion, ModelComparisonSpec, ModelFormulaSpec, MonteCarloHitOp, MonteCarloHitRule, MonteCarloSpec, MonteCarloTrackedScalar,
-    MultipleRowTestsSpec, MultiplicityMethod, MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, NonlinearFitSpec, NormalizeAnchor,
-    OneWayAnovaSpec, OneWayMethod, OutlierHandling, OutlierSpec, PValueFormat, PValueStackMethod, PValueStackSpec, PairedTrimmedEstimand,
-    ParameterRule, ParameterScope, PassingBablokSpec, PcaRetentionRule, PharmacologyTransformPreset, PowerAnalysisSpec, PowerEffectSpec,
-    PowerOneSidedDirection, PowerSolveTarget, PowerTailMode, PowerTestFamily, ProportionCiMethod, QuantileEstimator, RegressionCiMethod,
-    RelationalConstraint, RelationalConstraintOp, RemlZeroVariancePolicy, RepeatedMeasuresDesign, ReplicateFitMode, ResidualCovariance,
-    RmSphericityCorrection, RocCiMethod, RocSpec, RowStatisticsSpec, RowSummaryKind, SUMMARY_CAPABLE_TABLE_KINDS, SUMMARY_MODE_MATRIX,
-    SUMMARY_SUBCOLUMN_MODES, SimpleLogisticSpec, SimulationMode, SimulationNoise, SplineLowessMethod, SplineLowessSpec, SubcolumnAggregation,
-    SumOfSquaresType, SummaryModeMatrixRow, SummaryModeProcedure, SummaryModeRefusalReason, SummaryModeRowCells, SummaryModeSemantics,
-    SummaryModeSupport, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, SurvivalPowerMethod, TheoreticalDistributionFamily,
-    TheoreticalDistributionSpec, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, TwoProportionsMethod, WeightingScheme, WeightingSource,
-    all_analysis_descriptors, default_analysis_kind_id_for_table, descriptor_by_serde_variant, descriptor_by_shorthand, descriptor_by_slug,
-    descriptor_by_ui_catalog_id, descriptor_for_id, descriptor_for_kind, parse_column_title_numeric_hook, resolve_analysis_descriptor,
-    summary_mode_matrix_rows, summary_mode_row_for_spec, summary_mode_support,
+    ALL_ANALYSIS_DESCRIPTORS, ALL_STATISTICAL_DEFAULT_RATIONALES, AnalysisDomainKind, AnalysisKind, AnalysisKindDescriptor, AnalysisKindId,
+    AnalysisRecomputeStrategy, AnalysisSpec, AnalysisUiCategory, AncovaSpec, AreaUnderCurveSpec, AsymmetricCiTransformPolicy, AucBaseline,
+    BaselineKind, BaselineOperation, BayesFactorSpec, BlandAltmanSpec, BootstrapCiMethod, BootstrapCiSpec, ClusterDirection, ClusterDistance,
+    ClusterLinkage, CmhSpec, ColumnSimulationSpec, ColumnTitleHookError, ColumnTitleNumericHook, CompetingRisksSpec, ContingencyMethod,
+    ContingencySimDesign, ContingencySimulationSpec, ContingencySpec, ConvergenceStrictness, CorrelationMethod, CorrelationPowerMethod,
+    CovariateProfile, CoxTieMethod, CurveCalculusOp, CurveCalculusSpec, CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec,
+    DEFAULT_TRIM_PROPORTION, DemingErrorSpec, DerivedColumnFormula, DescriptiveMetricVisibility, DescriptiveSpec, DiagnosticCiMethod,
+    DistributionTailShade, EquivalenceBoundsUnit, EquivalenceSpec, ErrorPropagationMode, ExtractColumnRef, ExtractRoleBindings, FactorialAnovaSpec,
+    FactorialComparisonFamilyMode, FitFlagRules, FitMethod, FormulaTerm, FractionDenominator, FractionOfTotalSpec, FrequencyBinningRule,
+    FrequencyDistributionSpec, FrequencyOutputMode, GlmDispersionMode, GlmFamily, GlmSpec, GlmWeightSpec, IdentifiabilityMode, ImportedSnapshotSpec,
+    IntervalCoverage, KMeansAlgorithm, KappaWeighting, LeveneCenter, LeveneTestSpec, LinearRegressionSpec, LognormalRowTestMode, LowessPreset,
+    ManovaSpec, MathTransformPreset, MixedModelDfMethod, ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, ModelFormulaSpec,
+    MonteCarloHitOp, MonteCarloHitRule, MonteCarloSpec, MonteCarloTrackedScalar, MultipleRowTestsSpec, MultiplicityErrorRate, MultiplicityMethod,
+    MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, NonlinearFitSpec, NormalizeAnchor, OneWayAnovaSpec, OneWayMethod, OutlierHandling,
+    OutlierSpec, PValueFormat, PValueStackMethod, PValueStackSpec, PairedTrimmedEstimand, ParameterRule, ParameterScope, PassingBablokSpec,
+    PcaRetentionRule, PharmacologyTransformPreset, PowerAnalysisSpec, PowerEffectSpec, PowerOneSidedDirection, PowerSolveTarget, PowerTailMode,
+    PowerTestFamily, ProportionCiMethod, QuantileEstimator, RegressionCiMethod, RelationalConstraint, RelationalConstraintOp, RemlZeroVariancePolicy,
+    RepeatedMeasuresDesign, ReplicateFitMode, ResidualCovariance, RmSphericityCorrection, RocCiMethod, RocSpec, RowStatisticsSpec, RowSummaryKind,
+    SUMMARY_CAPABLE_TABLE_KINDS, SUMMARY_MODE_MATRIX, SUMMARY_SUBCOLUMN_MODES, SimpleLogisticSpec, SimulationMode, SimulationNoise,
+    SplineLowessMethod, SplineLowessSpec, StatisticalDefaultRationale, StudyIntent, SubcolumnAggregation, SumOfSquaresType, SummaryModeMatrixRow,
+    SummaryModeProcedure, SummaryModeRefusalReason, SummaryModeRowCells, SummaryModeSemantics, SummaryModeSupport, SurvivalAnalysisSpec,
+    SurvivalOtherValuePolicy, SurvivalPowerMethod, TestAssumptionsSpec, TheoreticalDistributionFamily, TheoreticalDistributionSpec,
+    TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, TwoProportionsMethod, WeightingScheme, WeightingSource, all_analysis_descriptors,
+    default_analysis_kind_id_for_table, default_rationales_for_graph, default_rationales_for_kind, default_rationales_for_result,
+    descriptor_by_serde_variant, descriptor_by_shorthand, descriptor_by_slug, descriptor_by_ui_catalog_id, descriptor_for_id, descriptor_for_kind,
+    parse_column_title_numeric_hook, parse_column_title_numeric_hook_with_unit, resolve_analysis_descriptor, resolve_column_title_hooks,
+    result_used_mixed_effects_reml, statistical_default_rationale, summary_mode_matrix_rows, summary_mode_row_for_spec, summary_mode_support,
+    test_assumptions_for_kind, test_assumptions_for_result,
 };
+pub use analysis::{LevelNumbering, has_level_references, resolve_level_references, settle_level_references};
 pub use archetypes::{
     CategoricalLevelSummary, CellCoord, ColumnDesignHint, ColumnTable, ContingencyTable, DataSetColumn, GroupedTable, LevelOrderKind, LevelOrderSpec,
-    MultipleVariablesTable, NestedGroupColumn, NestedTable, PartsOfWholeTable, SequenceProgression, SliceFraction, SurvivalObservation,
-    SurvivalStatus, SurvivalTable, TableArchetype, ThreeWayColumnGrouping, VariableColumn, VariableRole, VariableSource, XColumnMode, XyTable,
-    default_column_label,
+    MAX_CALCULATED_FORMULA_BYTES, MultipleVariablesTable, NestedGroupColumn, NestedTable, PartsOfWholeTable, SequenceProgression, SliceFraction,
+    SurvivalObservation, SurvivalStatus, SurvivalTable, TableArchetype, ThreeWayColumnGrouping, VariableColumn, VariableRole, VariableSource,
+    XColumnMode, XyTable, default_column_label, natural_case_insensitive_cmp,
 };
 pub use cell::{
-    Cell, CellValue, ExplicitErrorBounds, ReplicateStacking, SubcolumnMode, SubcolumnRole, SummarizedPoint, infer_number_separators,
-    parse_import_number, strip_thousands_grouping,
+    Cell, CellParseMode, CellValue, ExplicitErrorBounds, ReplicateStacking, ResolvedNumberSeparators, SubcolumnMode, SubcolumnRole, SummarizedPoint,
+    infer_number_separators, parse_import_number, parse_numeric_text_cell, resolve_delimited_number_separators, strip_asterisk_exclusion,
+    strip_thousands_grouping,
 };
 pub use citation::{CURVEBOOK_CITATION, SoftwareAuthor, SoftwareCitation};
 pub use delimited::{
     BorrowedDelimitedField, DelimitedField, DelimitedScanError, DelimitedScanOptions, DelimitedVisitorError, decode_quoted_excluded_or_escaped_text,
-    default_missing_sentinels, encode_quoted_excluded_text, escape_quoted_active_text, format_linked_paste_tsv_cell, is_delimited_missing_sentinel,
-    parse_delimited_field_cell, parse_delimited_token, scan_delimited, scan_delimited_borrowed,
+    default_missing_sentinels, encode_quoted_excluded_text, escape_quoted_active_text, is_delimited_missing_sentinel, parse_delimited_field_cell,
+    parse_delimited_field_cell_with_mode, parse_delimited_token, parse_delimited_token_with_mode, scan_delimited, scan_delimited_borrowed,
 };
 pub use error::{
-    CURRENT_SCHEMA_VERSION, ConfidenceLevel, DocError, MAX_DATA_SETS, MAX_DISPLAY_DECIMALS, MAX_PROJECT_CELL_TEXT_BYTES, MAX_PROJECT_CELLS,
-    MAX_RESULT_TAB_CELLS, MAX_ROWS, MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, MAX_SUBCOLUMNS, MAX_TITLE_BYTES, SummaryPointError, ValidationMode,
-    truncate_utf8_to_bytes, validate_cell_grid, validate_confidence_level, validate_data_sets, validate_project_cells, validate_rows,
+    CURRENT_SCHEMA_VERSION, ConfidenceLevel, DocError, MAX_DATA_SETS, MAX_DISPLAY_DECIMALS, MAX_IMPORT_CELLS, MAX_PROJECT_CELL_TEXT_BYTES,
+    MAX_PROJECT_CELLS, MAX_RESULT_TAB_CELLS, MAX_ROWS, MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, MAX_SUBCOLUMNS, MAX_TITLE_BYTES, SummaryPointError,
+    ValidationMode, truncate_utf8_to_bytes, validate_cell_grid, validate_confidence_level, validate_data_sets, validate_project_cells, validate_rows,
     validate_sheet_cells, validate_subcolumns, validate_title, validate_title_with_mode,
 };
 pub use figure_style::{
@@ -126,48 +140,60 @@ pub use figure_style::{
     UNIFIED_V1_DEFAULTS, figure_style_defaults,
 };
 pub use graph::{
-    AdditionalTick, AnnotationShapeKind, ApplyStyleOutcome, AreaFillSpec, AxisScale, AxisSegment, AxisSpec, AxisThreshold, BracketLabelMode,
-    BracketStyle, BreakOrnament, CartesianOrientation, CategoricalTickSource, CldOrdering, ColorChannelMapping, CompactLetterDisplaySpec,
-    ConnectingLineStyle, DiagnosticPlotKind, EmbeddedTableStyle, EquationDisplayMode, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec,
-    EstimationComparisonMode, EstimationEffectSize, EstimationPlotSpec, FramePreset, GraphAnnotation, GraphAxisScale, GraphKind, GraphSheet,
-    GraphSpec, GraphicalDataObject, GroupedArrangement, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec, HeatmapRowLabelMode,
-    HistogramBinAlignment, HistogramDisplayStyle, HistogramMultiSeriesMode, HistogramSpec, LegendMode, LegendSpec, LineConnectionKind, LogitDomain,
-    MAX_VOLCANO_AUTO_LABELS, MAX_VOLCANO_PINNED_LABEL_BYTES, MAX_VOLCANO_PINNED_LABELS, MultivariateGraphEncoding, MultivariatePlotMode,
-    PairwiseBracketSpec, PairwiseDisplayMode, PartsOfWholeLayout, PointStyleOverride, RegressionOverlaySpec, ReplicateLineMode,
-    ReplicateOverlayStyle, SeriesOffsetSpec, SeriesSpec, SizeChannelMapping, StyleCopyGroups, SummaryMeasure, SurvivalDisplayMetric, TickDirection,
-    TickLabelFormat, VolcanoLabelMode, VolcanoLabelRank, VolcanoNsRenderMode, VolcanoSpec, WhiskerMethod, default_marker_shape,
+    AdditionalTick, AnnotationShapeKind, ApplyStyleOutcome, AreaFillSpec, AspectMode, AxisScale, AxisSegment, AxisSpec, AxisThreshold,
+    BracketLabelMode, BracketStyle, BreakOrnament, CartesianOrientation, CategoricalTickSource, CldOrdering, ColorChannelMapping, ColorScale,
+    CompactLetterDisplaySpec, ComparedCell, ConnectingLineStyle, DiagnosticPlotKind, EmbeddedTableStyle, EquationDisplayMode, ErrorBarDirection,
+    ErrorBarMetric, ErrorBarSpec, EstimationComparisonMode, EstimationEffectSize, EstimationPlotSpec, FillPattern, FramePreset, GraphAnnotation,
+    GraphAxisScale, GraphKind, GraphSheet, GraphSpec, GraphicalDataObject, GroupedArrangement, HeatmapColumnLabelAngle, HeatmapColumnLabelMode,
+    HeatmapLabelSpec, HeatmapRowLabelMode, HistogramBinAlignment, HistogramDisplayStyle, HistogramMultiSeriesMode, HistogramSpec, LegendMode,
+    LegendSpec, LineConnectionKind, LogitDomain, MAX_VOLCANO_AUTO_LABELS, MAX_VOLCANO_PINNED_LABEL_BYTES, MAX_VOLCANO_PINNED_LABELS,
+    MultivariateGraphEncoding, MultivariatePlotMode, PairwiseBracketSpec, PairwiseDisplayMode, PartsOfWholeLayout, PointStyleOverride,
+    RegressionOverlaySpec, ReplicateLineMode, ReplicateOverlayStyle, SMALL_N_ERROR_BAR_LIMIT, SeriesOffsetSpec, SeriesSpec, SeriesStyleOverrideFlags,
+    SizeChannelMapping, SmallNErrorBars, StyleCopyGroups, SummaryMeasure, SurvivalDisplayMetric, TickDirection, TickLabelFormat, VolcanoLabelMode,
+    VolcanoLabelRank, VolcanoNsRenderMode, VolcanoSpec, WhiskerMethod, default_marker_shape,
 };
+pub use graph_style_patch::{AxisStyleSnapshot, GraphStyleSnapshot};
 pub use ids::{
-    FloatingNote, HookSource, MAX_FLOATING_NOTE_BODY_BYTES, MAX_FLOATING_NOTES_PER_SHEET, NoteId, RectPt, SheetId, SheetOrigin, SizePt, SourceCellId,
-    extract_template_hooks, validate_floating_notes, validate_floating_notes_metadata, validate_floating_notes_with_mode,
+    FileConstantKind, FloatingNote, HookSource, MAX_FLOATING_NOTE_BODY_BYTES, MAX_FLOATING_NOTES_PER_SHEET, NoteId, RectPt, SheetId, SheetOrigin,
+    SizePt, SourceCellId, extract_template_hooks, validate_floating_notes, validate_floating_notes_metadata, validate_floating_notes_with_mode,
 };
 pub use image::{
     CropInsetsPt, ImageBorderSpec, ImageMimeKind, MAX_IMAGE_ASSET_BYTES, MAX_IMAGE_DECODED_BYTES, MAX_IMAGE_DECODER_SCRATCH_BYTES, MAX_IMAGE_DIM_PX,
-    MAX_IMAGE_PIXELS, MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, ProjectImageAsset, content_addressed_asset_id, is_valid_asset_id,
-    sha256_bytes,
+    MAX_IMAGE_PIXELS, MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, MAX_STORED_IMAGE_WORKING_BYTES, ProjectImageAsset,
+    content_addressed_asset_id, is_valid_asset_id, sha256_bytes,
 };
+pub use image_probe::{ImageProbeError, MAX_PNG_METADATA_CHUNK_BYTES, TIFF_ALLOWED_COMPRESSIONS, validate_encoded_image_headers};
 pub use info::{ConstantValue, InfoConstant, InfoSheet, STANDARD_INFO_KEYS};
 pub use layout::{
-    CanvasResizeMode, FigureCanvasPreset, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, MAX_LAYOUT_ITEMS, PageOrientation,
-    PanelBadgeStyle, PhysicalUnit,
+    CanvasResizeMode, DEFAULT_LAYOUT_GUTTER_PT, FigureCanvasPreset, GridPanelPlacement, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec,
+    MAX_LAYOUT_ITEMS, PageOrientation, PanelBadgeStyle, PhysicalUnit, ProtrusionGridSpec, Protrusions, SharedLegendPosition, SharedLegendSpec,
 };
 pub use links::{
     CellExclusionNote, CloneDataSheetOptions, ColumnEqualsFilter, DataSheet, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec,
     ImportReshapeMode, InternalLinkKind, LinkBorderColor, LinkSource, LinkedDataRegion, PlacementMode, PlateCellOrigin, SheetCellRange,
-    transpose_cell_grid,
+    XlsxLinkTarget, transpose_cell_grid,
 };
 pub use plate::{MAX_PLATE_WELLS, PlateGeometry, PlateWellRole};
-pub use project::{AxisLinkGroup, AxisSlot, LegacyLinkRef, MAX_AXIS_LINK_GROUPS, NamedCheckpoint, ProjectDocument, SheetFolderKind, SheetIndex};
+pub use profile::{
+    ColumnProfile, ColumnProfileKind, ColumnProfileSeverity, SheetColumnProfiles, profile_data_column, profile_data_sheet, profile_x_column,
+    sheet_populated_row_count,
+};
+pub use project::{
+    AxisLinkGroup, AxisSlot, LegacyLinkRef, MAX_AXIS_LINK_GROUPS, NamedCheckpoint, ProjectDocument, SheetFolderKind, SheetIndex,
+    collect_graph_spec_deps, collect_layout_spec_deps,
+};
+pub use project_checks::MAX_LINKED_REGIONS_PER_SHEET;
 pub use remap::{
     pin_unscoped_info_hooks_in_document, remap_analysis_kind_references, remap_document_sheet_ids, remap_document_sheet_references,
     remap_graph_spec_references, remap_inline_hook_tokens, remap_layout_spec_references,
 };
 pub use result::{
-    ChecklistItem, ChecklistStatus, CiBound, CurveSamplePoint, ErrorCategory, ErrorCode, FittedCurveOverlay, MAX_BOOTSTRAP_DENSITY_POINTS,
-    MAX_RESULT_BOOTSTRAP_DISTRIBUTIONS, ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting, PairwiseComparisonRecord,
-    RemediationKind, ResultBootstrapDistribution, ResultCell, ResultCellDetail, ResultProvenance, ResultScalarEntry, ResultSheet, ResultStatus,
-    ResultTab, ResultTabKind, RuntimePValueMethod, analysis_uses_xy_x, analyzed_column_indices, count_excluded_cells_scoped,
-    format_significant_digits, resolve_result_excluded_cell_count,
+    ChecklistItem, ChecklistStatus, CiBound, ComparisonCell, CurveSamplePoint, ErrorCategory, ErrorCode, FittedCurveOverlay,
+    MAX_BOOTSTRAP_DENSITY_POINTS, MAX_RESULT_BOOTSTRAP_DISTRIBUTIONS, ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting,
+    PairwiseComparisonRecord, RemediationKind, ResultBootstrapDistribution, ResultCell, ResultCellDetail, ResultProvenance, ResultScalarEntry,
+    ResultSheet, ResultStatus, ResultTab, ResultTabKind, ResultTabSeContext, RuntimePValueMethod, analysis_uses_xy_x, analyzed_column_indices,
+    count_excluded_cells_scoped, format_ci_bounds_with_se, format_estimate_with_se, format_significant_digits, format_with_decimal_places,
+    resolve_result_excluded_cell_count, se_decimal_places,
 };
 pub use result_builder::{
     KvTabBuilder, SummaryModeViolation, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote,
@@ -181,6 +207,10 @@ pub use schema::{
     null_schema, nullable_schema, number_schema, object_schema, one_of_schema, project_document_schema, ref_schema, string_schema,
 };
 pub use shared::SharedVec;
+pub use table_format::{
+    CellAlignmentRange, CellHorizontalAlignment, CellRowRange, MAX_FORMAT_METADATA_RANGES, TableColumnTarget, TableFormatMetadata, XTimeDisplayFormat,
+};
+pub use warned::Warned;
 
 pub(crate) const fn default_true() -> bool {
     true
@@ -301,6 +331,78 @@ pub enum SheetSection {
     Graphs,
     /// Multi-panel publication [`LayoutSheet`] canvases arranging live graphs, tables, and callouts.
     Layouts,
+}
+
+/// Canonical preset navigator colour-tag swatches (aligned 1:1 with `.pzfx` highlight indices `"1"`..`"7"`).
+pub const SHEET_COLOR_TAG_PRESETS: [(&str, curvebook_palette::Rgba8); 7] = [
+    ("Yellow", curvebook_palette::Rgba8::rgb(0xFF, 0xE6, 0x80)),
+    ("Red", curvebook_palette::Rgba8::rgb(0xFF, 0xA8, 0xA8)),
+    ("Green", curvebook_palette::Rgba8::rgb(0xA8, 0xE6, 0xB8)),
+    ("Blue", curvebook_palette::Rgba8::rgb(0xA8, 0xD0, 0xFF)),
+    ("Purple", curvebook_palette::Rgba8::rgb(0xD8, 0xB8, 0xFF)),
+    ("Orange", curvebook_palette::Rgba8::rgb(0xFF, 0xC8, 0x90)),
+    ("Gray", curvebook_palette::Rgba8::rgb(0xD0, 0xD4, 0xDA)),
+];
+
+impl ProjectDocument {
+    /// Look up the optional navigator color tag for any sheet across all five project sections.
+    ///
+    /// Returns `None` when `id` does not exist in the document, or `Some(tag)` when found.
+    #[must_use]
+    pub fn sheet_color_tag(&self, id: &SheetId) -> Option<Option<curvebook_palette::Rgba8>> {
+        if let Some(s) = self.data_sheet(id) {
+            Some(s.color_tag())
+        } else if let Some(s) = self.info_sheet(id) {
+            Some(s.color_tag())
+        } else if let Some(s) = self.result_sheet(id) {
+            Some(s.color_tag())
+        } else if let Some(s) = self.graph_sheet(id) {
+            Some(s.color_tag())
+        } else {
+            self.layout_sheet(id).map(LayoutSheet::color_tag)
+        }
+    }
+
+    /// Assign or clear the navigator color tag for any sheet across all five project sections,
+    /// returning the previous tag on success or [`DocError::SheetNotFound`] if `id` does not exist.
+    pub fn set_sheet_color_tag(
+        &mut self,
+        id: &SheetId,
+        color: Option<curvebook_palette::Rgba8>,
+    ) -> Result<Option<curvebook_palette::Rgba8>, DocError> {
+        if let Some(s) = self.data_sheet_mut(id) {
+            let prev = s.color_tag();
+            s.set_color_tag(color);
+            return Ok(prev);
+        }
+        if let Some(s) = self.info_sheet_mut(id) {
+            let prev = s.color_tag();
+            s.set_color_tag(color);
+            return Ok(prev);
+        }
+        if let Some(s) = self.result_sheet_mut(id) {
+            let prev = s.color_tag();
+            s.set_color_tag(color);
+            return Ok(prev);
+        }
+        if let Some(s) = self.graph_sheet_mut(id) {
+            let prev = s.color_tag();
+            s.set_color_tag(color);
+            return Ok(prev);
+        }
+        if let Some(s) = self.layout_sheet_mut(id) {
+            let prev = s.color_tag();
+            s.set_color_tag(color);
+            return Ok(prev);
+        }
+        Err(DocError::SheetNotFound { sheet_id: id.clone() })
+    }
+
+    /// Return `true` when `id` refers to a frozen [`DataSheet`] or frozen [`ResultSheet`].
+    #[must_use]
+    pub fn is_sheet_frozen(&self, id: &SheetId) -> bool {
+        self.data_sheet(id).is_some_and(|ds| ds.frozen) || self.result_sheet(id).is_some_and(|rs| rs.frozen)
+    }
 }
 
 #[cfg(test)]
@@ -488,7 +590,7 @@ mod tests {
         assert!((ConfidenceLevel::new(99.9).unwrap().alpha() - 0.001).abs() < 1e-12);
 
         let mut spec = AnalysisSpec::new("res-1", "data-1", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap();
-        assert_eq!(spec.effective_title(), "Ordinary one-way ANOVA");
+        assert_eq!(spec.effective_title(), "Welch's ANOVA");
         spec.set_confidence_percent(99.0).unwrap();
         assert_eq!(spec.confidence_level, curvebook_math::ConfidenceLevel::PERCENT_99);
         assert!(matches!(spec.set_confidence_percent(105.0), Err(DocError::InvalidConfidenceLevel { percent }) if percent == 105.0));
@@ -544,6 +646,8 @@ mod tests {
                 target_range: SheetCellRange::default(),
                 provenance_summary: String::from("Linked transposed from Paired Subjects"),
                 owned_cells: None,
+                source_digest: None,
+                record_source_constants: false,
             })
             .unwrap();
         assert_eq!(xy_sheet.linked_regions[0].border_color(), Some(LinkBorderColor::Blue));
@@ -580,11 +684,11 @@ mod tests {
         let mut donor = gsheet.spec.clone();
         donor.palette = PaletteId::PaulTolBright;
         if let Some(eb) = &mut donor.series[0].y_error_bars {
-            eb.dash_style = LineDashStyle::Dashed;
+            eb.dash_style = Some(LineDashStyle::Dashed);
         }
         gsheet.spec.apply_style_from(&donor);
         assert_eq!(gsheet.spec.palette, PaletteId::PaulTolBright);
-        assert_eq!(gsheet.spec.series[0].y_error_bars.unwrap().dash_style, LineDashStyle::Dashed);
+        assert_eq!(gsheet.spec.series[0].y_error_bars.unwrap().dash_style, Some(LineDashStyle::Dashed));
         assert_eq!(gsheet.spec.primary_source_sheet_id.as_str(), "data-xy");
         proj.add_graph_sheet(gsheet).unwrap();
 
@@ -640,6 +744,7 @@ mod tests {
                     clear_column_titles: false,
                     clear_row_titles: false,
                     override_replicates: Some(5),
+                    override_subcolumn_mode: None,
                 },
             )
             .unwrap();
@@ -748,18 +853,18 @@ mod tests {
         let mut spec = GraphSpec::default_for_data_sheet(&mv_sheet);
         assert_eq!(spec.multivariate.as_ref().unwrap().plot_mode, super::MultivariatePlotMode::BubbleScatter);
 
+        let inherited_primary = spec.palette.color_at(0);
         if let Some(enc) = &mut spec.multivariate {
             enc.plot_mode = super::MultivariatePlotMode::CategoricalSummary {
                 gdo: GraphicalDataObject::FloatingBar {
                     summary: Some(super::SummaryMeasure::Median),
-                    fill_color: Rgba8::rgba(10, 20, 30, 180),
+                    fill_color: inherited_primary.with_alpha(180),
                     border_color: Rgba8::BLACK,
                     border_width_pt: 1.25,
                 },
                 y_error_bars: Some(super::ErrorBarSpec::default()),
             };
         }
-        let inherited_primary = spec.palette.color_at(0);
         spec.series[0].gdo = GraphicalDataObject::FloatingBar {
             summary: None,
             fill_color: inherited_primary.with_alpha(200),
@@ -780,7 +885,7 @@ mod tests {
 
         let mut donor = spec.clone();
         donor.palette = PaletteId::PaulTolVibrant;
-        donor.series[0].y_error_bars = Some(super::ErrorBarSpec { dash_style: LineDashStyle::Dashed, ..super::ErrorBarSpec::default() });
+        donor.series[0].y_error_bars = Some(super::ErrorBarSpec { dash_style: Some(LineDashStyle::Dashed), ..super::ErrorBarSpec::default() });
         spec.apply_style_from(&donor);
 
         let expected_primary = PaletteId::PaulTolVibrant.color_at(0);
@@ -819,7 +924,7 @@ mod tests {
                 border_width_pt: 1.25,
             }
         );
-        assert_eq!(y_error_bars.unwrap().dash_style, LineDashStyle::Dashed);
+        assert_eq!(y_error_bars.unwrap().dash_style, Some(LineDashStyle::Dashed));
     }
 
     #[test]
@@ -854,6 +959,8 @@ mod tests {
                 target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
                 provenance_summary: String::from("Linked column"),
                 owned_cells: None,
+                source_digest: None,
+                record_source_constants: false,
             })
             .unwrap();
         xy_sheet.floating_notes.push(FloatingNote::new("note-1", RectPt::new(4.0, 8.0, 120.0, 50.0), "Check dilution"));

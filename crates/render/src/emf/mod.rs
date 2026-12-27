@@ -8,7 +8,7 @@ mod path;
 mod tests;
 mod text;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use curvebook_math::SafeClamp;
 
@@ -25,6 +25,12 @@ pub const MAX_EMF_PRIMITIVES: usize = 500_000;
 
 /// Hard ceiling on emitted EMF byte length (320 MiB, accommodating a full `MAX_RASTER_PIXELS` DIB).
 pub const MAX_EMF_OUTPUT_BYTES: usize = 320 * 1024 * 1024;
+
+/// Hard ceiling on nested `PushClip` depth in EMF output (shared with raster `MAX_RASTER_CLIP_DEPTH`; `CB-1787`).
+pub const MAX_EMF_CLIP_DEPTH: usize = crate::rasterizer::MAX_RASTER_CLIP_DEPTH;
+
+/// Maximum number of most-recent filled shape layers retained for translucent color flattening (`CB-1786`).
+const MAX_EMF_FILLED_LAYERS: usize = 512;
 
 /// Maximum buffered cubic control points before flushing an `EMR_POLYBEZIERTO` chunk
 /// (3,072 points = 1,024 cubic segments = ~24 KiB record), keeping pre-budget memory bounded.
@@ -53,6 +59,7 @@ const EMR_EOF: u32 = 14;
 const EMR_SETMAPMODE: u32 = 17;
 const EMR_SETBKMODE: u32 = 18;
 const EMR_SETPOLYFILLMODE: u32 = 19;
+const EMR_SETSTRETCHBLTMODE: u32 = 21;
 const EMR_SETTEXTALIGN: u32 = 22;
 const EMR_SETTEXTCOLOR: u32 = 24;
 const EMR_MOVETOEX: u32 = 27;
@@ -64,6 +71,7 @@ const EMR_CREATEPEN: u32 = 38;
 const EMR_CREATEBRUSHINDIRECT: u32 = 39;
 const EMR_DELETEOBJECT: u32 = 40;
 const EMR_LINETO: u32 = 54;
+const EMR_SETMITERLIMIT: u32 = 58;
 const EMR_BEGINPATH: u32 = 59;
 const EMR_ENDPATH: u32 = 60;
 const EMR_CLOSEFIGURE: u32 = 61;
@@ -89,6 +97,8 @@ const MM_ANISOTROPIC: u32 = 8;
 const BKMODE_TRANSPARENT: u32 = 1;
 const POLYFILL_ALTERNATE: u32 = 1;
 const POLYFILL_WINDING: u32 = 2;
+const STRETCH_HALFTONE: u32 = 4;
+const EMF_MITER_LIMIT: f32 = 4.0;
 const TA_LEFT_BASELINE: u32 = 24; // TA_LEFT (0) | TA_BASELINE (24)
 const GM_COMPATIBLE: u32 = 1;
 
@@ -299,7 +309,7 @@ struct EmfWriter {
     n_records: u32,
     metrics: SceneMetrics,
     bg_color: Rgba8,
-    filled_layers: Vec<(RectPt, Rgba8)>,
+    filled_layers: VecDeque<(RectPt, Rgba8)>,
     handles: HandlePool,
     brush_cache: HashMap<u32, u32>,
     pen_cache: HashMap<PenKey, u32>,
@@ -328,7 +338,7 @@ impl EmfWriter {
             n_records: 1,
             metrics,
             bg_color: effective_bg,
-            filled_layers: Vec::new(),
+            filled_layers: VecDeque::new(),
             handles: HandlePool::new(),
             brush_cache: HashMap::new(),
             pen_cache: HashMap::new(),
@@ -351,6 +361,10 @@ impl EmfWriter {
         self.emit_i32_pair_record(EMR_SETVIEWPORTEXTEX, self.metrics.vp_w, self.metrics.vp_h)?;
         self.emit_u32_record(EMR_SETBKMODE, &[BKMODE_TRANSPARENT])?;
         self.emit_u32_record(EMR_SETPOLYFILLMODE, &[POLYFILL_WINDING])?;
+        // Use halftone image scaling instead of GDI's default `BLACKONWHITE` (`CB-1785`).
+        self.emit_u32_record(EMR_SETSTRETCHBLTMODE, &[STRETCH_HALFTONE])?;
+        // Align miter limit with SVG and raster (`4.0`, instead of GDI's default `10.0`; `CB-1783`).
+        self.emit_record(EMR_SETMITERLIMIT, &EMF_MITER_LIMIT.to_le_bytes())?;
         self.emit_u32_record(EMR_SETTEXTALIGN, &[TA_LEFT_BASELINE])?;
         Ok(())
     }
@@ -367,7 +381,32 @@ impl EmfWriter {
             ScenePrimitive::RasterImage(raster) => self.emit_raster_image(raster),
             ScenePrimitive::PushClip { rect } => self.push_clip(*rect),
             ScenePrimitive::PopClip => self.pop_clip(),
+            ScenePrimitive::PushGroup { .. } | ScenePrimitive::PopGroup => Ok(()),
         }
+    }
+
+    pub(super) fn record_filled_layer(&mut self, rect: RectPt, color: Rgba8) {
+        if self.filled_layers.len() >= MAX_EMF_FILLED_LAYERS {
+            let _ = self.filled_layers.pop_front();
+        }
+        self.filled_layers.push_back((rect, color));
+    }
+
+    pub(super) fn effective_under_color(&self, target_box: Option<RectPt>) -> Rgba8 {
+        let mut under = self.bg_color;
+        let Some(b) = target_box else {
+            return under;
+        };
+        let cx = b.x + 0.5 * b.width;
+        let cy = b.y + 0.5 * b.height;
+        for &(layer_rect, layer_color) in &self.filled_layers {
+            let contains_center = cx >= layer_rect.x && cx <= layer_rect.right() && cy >= layer_rect.y && cy <= layer_rect.bottom();
+            let contained_within = b.x >= layer_rect.x && b.y >= layer_rect.y && b.right() <= layer_rect.right() && b.bottom() <= layer_rect.bottom();
+            if contains_center || contained_within {
+                under = layer_color;
+            }
+        }
+        under
     }
 
     pub(super) fn set_polyfill_mode(&mut self, mode: u32) -> Result<(), RenderError> {
@@ -379,6 +418,9 @@ impl EmfWriter {
     }
 
     fn push_clip(&mut self, rect: RectPt) -> Result<(), RenderError> {
+        if self.clip_depth >= MAX_EMF_CLIP_DEPTH {
+            return Err(RenderError::InvalidTarget { message: format!("EMF clip nesting depth exceeds maximum {MAX_EMF_CLIP_DEPTH}") });
+        }
         let logical_rect = if rect_is_finite(rect) { rect_to_logical(rect) } else { [0, 0, 0, 0] };
         self.emit_empty_record(EMR_SAVEDC)?;
         self.saved_dc_states.push(self.active_dc);

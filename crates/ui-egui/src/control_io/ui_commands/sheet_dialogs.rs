@@ -202,14 +202,29 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
         a.canvas_dialogs.open_equalize_scaling(d, sid)
     }),
     SheetDialogSpec::custom("ui.table.randomizeGroups", "RandomizeGroups", SheetDialogTarget::None, |a, d, _, _| {
-        a.canvas_dialogs.open_randomize_groups(d);
+        let seed = crate::fresh_seed::fresh_random_seed()?;
+        a.canvas_dialogs.open_randomize_groups_with_seed(d, seed);
+        a.egui_views.stats_modals.numeric_field_errors.remove("rand_groups.seed");
+        a.egui_views.stats_modals.open_generation = a.egui_views.stats_modals.open_generation.wrapping_add(1);
         Ok(())
     })
-    .extra(|a| json!({ "groups": a.canvas_dialogs.randomize_groups.groups, "subject_count": a.canvas_dialogs.randomize_groups.subject_count })),
-    SheetDialogSpec::sheet("ui.table.randomSampleRows", "RandomSampleRows", SheetDialogTarget::DataSource, |a, d, sid| {
-        a.canvas_dialogs.open_random_sample_rows(d, Some(sid))
+    .extra(|a| json!({
+        "groups": a.canvas_dialogs.randomize_groups.groups,
+        "subject_count": a.canvas_dialogs.randomize_groups.subject_count,
+        "seed": a.canvas_dialogs.randomize_groups.seed,
+    })),
+    SheetDialogSpec::custom("ui.table.randomSampleRows", "RandomSampleRows", SheetDialogTarget::DataSource, |a, d, id, _| {
+        let seed = crate::fresh_seed::fresh_random_seed()?;
+        let opened = id.is_some() && a.canvas_dialogs.open_random_sample_rows_with_seed(d, id, seed);
+        require_open_ok(opened, SheetDialogTarget::DataSource, id)?;
+        a.egui_views.stats_modals.numeric_field_errors.remove("rand_sample.seed");
+        a.egui_views.stats_modals.open_generation = a.egui_views.stats_modals.open_generation.wrapping_add(1);
+        Ok(())
     })
-    .extra(|a| json!({ "sample_size": a.canvas_dialogs.random_sample_rows.sample_size })),
+    .extra(|a| json!({
+        "sample_size": a.canvas_dialogs.random_sample_rows.sample_size,
+        "seed": a.canvas_dialogs.random_sample_rows.seed,
+    })),
     SheetDialogSpec::custom("ui.table.simulateDistributions", "SimulateDistributions", SheetDialogTarget::None, |a, _, _, _| {
         a.canvas_dialogs.open_simulate_distributions();
         Ok(())
@@ -425,10 +440,14 @@ pub(super) fn dispatch_ui_clone_pipeline_open(app: &mut UiApp, params: &Value) -
     } else {
         doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).or_else(|| doc.data_sheets.first()).map(|ds| (ds.id.clone(), ds.title.clone()))
     };
+    app.egui_views.welcome_hub.left_mode = crate::egui_shell::welcome_hub::WelcomeLeftMode::ClonePipeline;
+    app.egui_views.welcome_hub.reuse_prefers_clone = true;
     if let Some((source_id, title)) = target {
+        app.egui_views.welcome_hub.schema.clone_source_sheet_id = Some(source_id.clone());
         app.nav.welcome.trigger_clone_pipeline(source_id.clone(), title);
         Ok(json!({ "dialog": "ClonePipeline", "open": true, "source_sheet_id": source_id.as_str() }))
     } else {
+        app.egui_views.welcome_hub.clone_donor.external = true;
         app.nav.welcome.open = true;
         app.nav.welcome.mode = WelcomeMode::ClonePipeline;
         Ok(json!({ "dialog": "ClonePipeline", "open": true, "source_sheet_id": Value::Null }))
@@ -575,26 +594,35 @@ pub(super) fn dispatch_ui_embedded_object_format_open(app: &mut UiApp, params: &
     Ok(json!({ "dialog": dialog_name, "sheet_id": sheet_id.as_str(), "target_index": idx, "is_layout": is_layout }))
 }
 
-pub(super) fn dispatch_ui_sheet_find(app: &mut UiApp, _params: &Value) -> Result<Value, UiError> {
-    let doc = app.document();
-    let active_sheet_id = doc
-        .active_sheet_id
-        .as_ref()
-        .filter(|sid| doc.data_sheet(sid).is_some() || doc.result_sheet(sid).is_some())
-        .or_else(|| doc.data_sheets.first().map(|s| &s.id))
-        .or_else(|| doc.result_sheets.first().map(|s| &s.id))
-        .map(|sid| sid.as_str().to_owned());
-    let Some(sheet_id) = active_sheet_id else {
-        return Err(UiError::NotFound(String::from("no data or result sheet available to search")));
-    };
-    {
-        if let Ok(sid) = SheetId::try_new(&sheet_id) {
-            app.egui_views.sheet_find.open_for_sheet(Some(sid));
+pub(super) fn dispatch_ui_sheet_find(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
+    let requested = resolve_sheet_id_param(params).map_err(UiError::InvalidParam)?;
+    let sheet_id = {
+        let doc = app.document();
+        if let Some(sid) = requested {
+            if doc.data_sheet(&sid).is_some() || doc.result_sheet(&sid).is_some() {
+                sid
+            } else if doc.sheet_section(&sid).is_some() {
+                return Err(UiError::InvalidParam(format!("sheet `{}` is not a searchable data or result sheet", sid.as_str())));
+            } else {
+                return Err(UiError::NotFound(format!("sheet `{}` not found", sid.as_str())));
+            }
+        } else {
+            doc.active_sheet_id
+                .as_ref()
+                .filter(|sid| doc.data_sheet(sid).is_some() || doc.result_sheet(sid).is_some())
+                .or_else(|| doc.data_sheets.first().map(|s| &s.id))
+                .or_else(|| doc.result_sheets.first().map(|s| &s.id))
+                .cloned()
+                .ok_or_else(|| UiError::NotFound(String::from("no data or result sheet available to search")))?
         }
+    };
+    if app.document().active_sheet_id.as_ref() != Some(&sheet_id) {
+        let _ = app.execute_session_ui_cmd("sheet.select", json!({ "sheet_id": sheet_id.as_str() }));
     }
+    app.egui_views.sheet_find.open_for_sheet(Some(sheet_id.clone()));
     Ok(json!({
         "sheet_find_open": true,
-        "sheet_id": sheet_id,
+        "sheet_id": sheet_id.as_str(),
     }))
 }
 
@@ -706,8 +734,19 @@ pub(super) fn dispatch_ui_print_open(app: &mut UiApp, params: &Value) -> Result<
     if let Some(scale) = scale_opt {
         app.update_print_dialog_scale(scale);
     }
+    if let Some(bleed) = bleed_pt_opt {
+        if !(0.0..=144.0).contains(&bleed) {
+            return Err(UiError::InvalidParam(format!("`bleed_pt` {bleed} out of valid range 0.0..=144.0")));
+        }
+        if crop_marks_opt == Some(false) && bleed > 0.0 {
+            return Err(UiError::InvalidParam(String::from("`bleed_pt` requires `crop_marks: true`")));
+        }
+    }
     if let Some(crop_marks) = crop_marks_opt {
         app.update_print_dialog_crop_marks(crop_marks, bleed_pt_opt);
+    } else if let Some(bleed) = bleed_pt_opt {
+        let enable_crops = app.canvas_dialogs.print.job.crop_marks || bleed > 0.0;
+        app.update_print_dialog_crop_marks(enable_crops, Some(bleed));
     }
 
     if spool {
@@ -721,6 +760,7 @@ pub(super) fn dispatch_ui_print_open(app: &mut UiApp, params: &Value) -> Result<
         "copies": p.copies,
         "scale_percent": p.job.scale_percent,
         "crop_marks": p.job.crop_marks,
+        "bleed_pt": p.job.bleed_pt,
         "selected_printer": p.selected_printer,
         "discovered_printers": p.discovered_printers,
         "last_spool_bytes": p.last_spool_bytes,
@@ -735,7 +775,6 @@ pub(in crate::control_io) const fn active_dialog_name(dialog: &ActiveDialog) -> 
         ActiveDialog::DuplicateAnalysisPrompt { .. } => "DuplicateAnalysisPrompt",
         ActiveDialog::EditAnalysisParameters { .. } => "EditAnalysisParameters",
         ActiveDialog::ChangeDataAnalyzed { .. } => "ChangeDataAnalyzed",
-        ActiveDialog::ResultViewer { .. } => "ResultViewer",
         ActiveDialog::ConstantHookPicker { .. } => "ConstantHookPicker",
         ActiveDialog::ChangeGraphType { .. } => "ChangeGraphType",
         ActiveDialog::PairwiseComparisons { .. } => "PairwiseComparisons",
@@ -892,4 +931,42 @@ pub(super) fn dispatch_ui_insert_col_or_rows_open(app: &mut UiApp, params: &Valu
     };
     open_shell_action_modal(app, modal);
     Ok(json!({ "dialog": "InsertColumnOrRows", "sheet_id": sheet_id.as_str() }))
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, GraphSheet, ProjectDocument, SheetId, TableArchetype};
+    use curvebook_engine::Session;
+    use serde_json::json;
+
+    use super::{dispatch_ui_print_open, dispatch_ui_sheet_find};
+    use crate::UiApp;
+
+    #[test]
+    fn sheet_find_and_print_open_honor_or_validate_parameters_cb1887() {
+        let mut doc = ProjectDocument::default();
+        let col1 = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).expect("col1");
+        let col2 = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).expect("col2");
+        let ds1 = DataSheet::new("d1", "Data 1", TableArchetype::Column(col1)).expect("ds1");
+        let gs = GraphSheet::new_uninitialized_for_data("g1", &ds1).expect("gs");
+        doc.add_data_sheet(ds1).expect("add d1");
+        doc.add_data_sheet(DataSheet::new("d2", "Data 2", TableArchetype::Column(col2)).expect("ds2")).expect("add d2");
+        doc.add_graph_sheet(gs).expect("add g1");
+        doc.select_in_navigator(&SheetId::new("d1")).expect("select d1");
+
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        let out = dispatch_ui_sheet_find(&mut app, &json!({ "sheet_id": "d2" })).expect("find d2");
+        assert_eq!(out["sheet_id"], json!("d2"));
+        assert_eq!(app.egui_views.sheet_find.last_sheet_id, Some(SheetId::new("d2")));
+        assert!(dispatch_ui_sheet_find(&mut app, &json!({ "sheet_id": "g1" })).is_err(), "graph sheet is not searchable");
+        assert!(dispatch_ui_sheet_find(&mut app, &json!({ "sheet_id": "missing" })).is_err());
+
+        let print_out = dispatch_ui_print_open(&mut app, &json!({ "bleed_pt": 9.0 })).expect("print with bleed_pt");
+        assert_eq!(print_out["bleed_pt"], json!(9.0));
+        assert_eq!(print_out["crop_marks"], json!(true));
+        assert!(
+            dispatch_ui_print_open(&mut app, &json!({ "crop_marks": false, "bleed_pt": 9.0 })).is_err(),
+            "positive bleed_pt with crop_marks: false must error"
+        );
+    }
 }

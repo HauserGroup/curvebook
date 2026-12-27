@@ -493,19 +493,19 @@ fn match_curated_nodes_recursive(
 ) -> Option<&'static str> {
     for node in nodes {
         match node {
-            CuratedMenuNode::Separator => {}
+            CuratedMenuNode::SectionHeader(_) | CuratedMenuNode::Separator => {}
             CuratedMenuNode::Action(tip) => {
                 if let Some(segs) = rem_segs
                     && segs.len() == 1
                 {
                     let seg_norm = normalize_menu_token(&segs[0]);
-                    if seg_norm == normalize_menu_token(tip.localized_label) || seg_norm == normalize_menu_token(tip.label) {
+                    if seg_norm == normalize_menu_token(&tip.localized_label) || seg_norm == normalize_menu_token(tip.label) {
                         return Some(tip.command_id);
                     }
                 }
                 if let Some(rem) = rem_str {
                     let rem_norm = normalize_menu_token(rem);
-                    if rem_norm == normalize_menu_token(tip.localized_label) || rem_norm == normalize_menu_token(tip.label) {
+                    if rem_norm == normalize_menu_token(&tip.localized_label) || rem_norm == normalize_menu_token(tip.label) {
                         return Some(tip.command_id);
                     }
                 }
@@ -567,7 +567,7 @@ fn resolve_menu_command_by_path(app: &UiApp, raw_path: &str, explicit_segs: &[St
     for id in cmd::registry().specs().map(|s| s.id).chain(UI_COMMANDS.iter().map(|s| s.id)) {
         if let Some(tip) = command_tooltip(app, id)
             && ((!tip.menu_path.is_empty() && normalize_menu_path_str(tip.menu_path) == norm_full)
-                || normalize_menu_token(tip.localized_label) == norm_full
+                || normalize_menu_token(&tip.localized_label) == norm_full
                 || normalize_menu_token(tip.label) == norm_full)
         {
             return Some(id.to_owned());
@@ -599,13 +599,7 @@ where
     F: FnOnce(&str, &[u8]) -> Result<(), EngineError>,
 {
     super::super::control_bridge::finalize_screenshot_payload_with_contract(
-        region_raw,
-        target.width_px,
-        target.height_px,
-        target.dpi,
-        png,
-        validated_path,
-        max_line_bytes,
+        &super::super::control_bridge::ScreenshotPayloadInput { region_raw, target, png, validated_path, max_line_bytes },
         super::super::control_bridge::ScreenshotWireContract::OffscreenFixedHeadroom {
             headroom_bytes: super::super::control_bridge::OFFSCREEN_SCREENSHOT_ENVELOPE_HEADROOM_BYTES,
         },
@@ -949,9 +943,14 @@ pub fn is_grid_cell_widget_selected_without_inline_edit(app: &UiApp, wid: &str) 
         && app.egui_views.column_grid.inline_edit.is_none()
 }
 
-/// Commit any active grid inline editor cleanly before switching sheets or tabs.
+/// Commit any active grid inline editor cleanly before switching sheets, tabs, saving, or quitting (`CB-1831`).
 pub fn commit_active_grid_inline_edit(app: &mut UiApp) {
     let _ = crate::interaction::commit_inline_edit_if_active(app);
+    let egui_ctx = app.headless_egui.inner.lock().ok().and_then(|g| g.as_ref().map(|(c, _)| c.clone()));
+    let mut intents = super::super::data_grid::take_active_grid_inline_edit_intents(app, egui_ctx.as_ref());
+    if !intents.is_empty() {
+        let _ = intents.commit_if_settled(app, false);
+    }
 }
 
 fn collect_outcome_command_ids(outcomes: &[UiIntentOutcome]) -> Vec<String> {

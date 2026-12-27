@@ -7,7 +7,7 @@ use curvebook_palette::{LineDashStyle, Rgba8};
 
 use super::scatter_common::{
     DiagScatterStyle, apply_default_axis_titles, diag_circle_marker, diag_points_xy_extents, emit_diag_scatter_points, emit_empty_diagnostic,
-    emit_horizontal_ref_line, emit_mapped_polyline, layout_diag_xy_frame,
+    emit_horizontal_ref_line, emit_mapped_polyline, layout_diag_xy_frame, proportional_axis_pad,
 };
 use super::{
     DiagPoint, GLM_DIAG_TAB_IDS, active_mv_xy_pairs_with_sources, active_xy_pairs_with_sources, collect_ds_active_values_with_sources,
@@ -101,7 +101,7 @@ pub(in crate::multivariate_layout) fn compile_residual_vs_row_plot(
     let ((x_min, x_max), (raw_y_min, raw_y_max)) = diag_points_xy_extents(&pts);
     let (y_min, y_max) = (raw_y_min.min(0.0), raw_y_max.max(0.0));
     let x_pad = if (x_max - x_min).abs() < 1e-12 { 0.5 } else { (x_max - x_min) * 0.06 };
-    let y_pad = (y_max - y_min).max(1.0) * 0.12;
+    let y_pad = proportional_axis_pad(&graph.spec, y_min, y_max, 0.12);
 
     let frame_graph = apply_default_axis_titles(graph, "Observation Index (Row Order)", y_label, true);
     let (x_axis, y_axis) = layout_diag_xy_frame(
@@ -115,7 +115,7 @@ pub(in crate::multivariate_layout) fn compile_residual_vs_row_plot(
     );
 
     // Horizontal y = 0 reference line.
-    emit_horizontal_ref_line(scene, &y_axis, 0.0, solid_stroke(Rgba8::rgb(110, 118, 128), 1.0, LineDashStyle::Dashed));
+    emit_horizontal_ref_line(scene, &x_axis, &y_axis, 0.0, solid_stroke(Rgba8::rgb(110, 118, 128), 1.0, LineDashStyle::Dashed));
 
     let color = graph.spec.palette.color_at(0);
 

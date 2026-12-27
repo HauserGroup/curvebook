@@ -293,10 +293,13 @@ pub(crate) fn execute_family_toggle(app: &mut UiApp) -> bool {
 }
 
 pub(crate) fn execute_family_select_in_navigator(app: &mut UiApp, explicit_sheet: Option<SheetId>) -> Result<FamilySelectOutcome, String> {
-    let doc = app.session.document().clone();
-    let (target_opt, _) = resolve_family_command_sheet(&doc, explicit_sheet)?;
-    let Some(target_id) = target_opt.or_else(|| doc.data_sheets.first().map(|s| s.id.clone())) else {
-        return Ok(FamilySelectOutcome::Empty { navigator_open: app.nav.navigator_open });
+    let target_id = {
+        let doc = app.session.document();
+        let (target_opt, _) = resolve_family_command_sheet(doc, explicit_sheet)?;
+        let Some(target_id) = target_opt.or_else(|| doc.data_sheets.first().map(|s| s.id.clone())) else {
+            return Ok(FamilySelectOutcome::Empty { navigator_open: app.nav.navigator_open });
+        };
+        target_id
     };
 
     app.nav.navigator_open = true;
@@ -307,35 +310,38 @@ pub(crate) fn execute_family_select_in_navigator(app: &mut UiApp, explicit_sheet
     app.egui_views.leading_dock.kind_chip = crate::egui_shell::leading_dock::NavigatorKindChip::All;
     app.sync_views();
 
-    let mut family_ids: Vec<SheetId> = Vec::new();
-    let mut push_unique = |id: SheetId| {
-        if !family_ids.contains(&id) && doc.sheet_section(&id).is_some() {
-            family_ids.push(id);
+    let (family_ids, sections_to_expand, active_sheet_id) = {
+        let doc = app.session.document();
+        let mut family_ids: Vec<SheetId> = Vec::new();
+        let mut push_unique = |id: SheetId| {
+            if !family_ids.contains(&id) && doc.sheet_section(&id).is_some() {
+                family_ids.push(id);
+            }
+        };
+        push_unique(target_id.clone());
+        let anchor = doc.family_anchor_sheet_id.as_ref().filter(|id| doc.sheet_section(id).is_some()).unwrap_or(&target_id);
+        if anchor == &target_id || app.nav.family_nodes.iter().any(|node| node.sheet_id == target_id) {
+            for node in &app.nav.family_nodes {
+                push_unique(node.sheet_id.clone());
+            }
+        } else {
+            for dep in doc.upstream_dependencies(&target_id) {
+                push_unique(dep);
+            }
+            for down in crate::workspace_nav::collect_downstream_dependents(doc, &target_id) {
+                push_unique(down);
+            }
         }
+        let sections_to_expand: Vec<_> = family_ids.iter().filter_map(|id| doc.sheet_section(id)).collect();
+        (family_ids, sections_to_expand, doc.active_sheet_id.clone())
     };
-    push_unique(target_id.clone());
-    let anchor = doc.family_anchor_sheet_id.as_ref().filter(|id| doc.sheet_section(id).is_some()).unwrap_or(&target_id);
-    if anchor == &target_id || app.nav.family_nodes.iter().any(|node| node.sheet_id == target_id) {
-        for node in &app.nav.family_nodes {
-            push_unique(node.sheet_id.clone());
-        }
-    } else {
-        for dep in doc.upstream_dependencies(&target_id) {
-            push_unique(dep);
-        }
-        for down in crate::workspace_nav::collect_downstream_dependents(&doc, &target_id) {
-            push_unique(down);
-        }
-    }
 
-    for id in &family_ids {
-        if let Some(sec) = doc.sheet_section(id) {
-            app.nav.collapsed_sections.retain(|s| *s != sec);
-        }
+    for sec in sections_to_expand {
+        app.nav.collapsed_sections.retain(|s| *s != sec);
     }
     app.egui_views.leading_dock.selected_sheet_ids = family_ids.iter().cloned().collect();
     app.egui_views.leading_dock.selection_anchor_sheet_id = Some(target_id.clone());
-    app.egui_views.leading_dock.last_synced_active_sheet_id = doc.active_sheet_id.clone();
+    app.egui_views.leading_dock.last_synced_active_sheet_id = active_sheet_id;
     app.egui_views.leading_dock.scroll_to_sheet = Some(target_id.clone());
     app.nav.active_pane = ActiveWorkspacePane::Navigator;
     app.sync_views();

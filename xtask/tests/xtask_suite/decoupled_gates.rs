@@ -78,20 +78,33 @@ fn r032_cargo_toml_defines_default_empty_and_decouples_heavy_crates() -> Result<
     let light_tree = run_cargo_tree(&root, &[])?;
     assert!(light_tree.len() <= 22, "default xtask graph must stay <= 22 unique crates, got {}: {light_tree:?}", light_tree.len());
     for forbidden in [
+        "curvebook-ui-kit",
+        "curvebook-ui-os",
         "curvebook-ui-egui",
         "curvebook-engine",
+        "curvebook-format-core",
+        "curvebook-format-pzfx",
+        "curvebook-format-archive",
+        "curvebook-format-xlsx",
         "curvebook-format",
+        "curvebook-monte-carlo",
         "curvebook-testkit",
         "curvebook-mcp",
+        "curvebook-chart-core",
         "curvebook-chart",
         "curvebook-pdf",
         "curvebook-svg",
         "curvebook-fit",
         "curvebook-stats",
         "curvebook-render",
+        "curvebook-methods-report",
         "curvebook-tools",
         "curvebook-text",
+        "curvebook-transform-core",
+        "curvebook-transform-curve",
+        "curvebook-transform-formula",
         "curvebook-transform",
+        "curvebook-ui-nav",
         "egui",
         "eframe",
         "epaint",
@@ -118,7 +131,7 @@ fn r032_layers_package_count_unchanged_and_zero_violations() -> Result<(), Strin
     assert!(out.status.success(), "xtask layers failed:\n{}", String::from_utf8_lossy(&out.stderr));
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("layers: all 22 workspace packages satisfy L0..L7 dependency rules, source hygiene, and file-size caps"),
+        stdout.contains("layers: all 45 workspace packages satisfy L0..L7 dependency rules, source hygiene, and file-size caps"),
         "unexpected output: {stdout}"
     );
     Ok(())
@@ -194,11 +207,9 @@ fn r032_release_scan_fixture_parity_across_feature_modes() -> Result<(), String>
     fs::create_dir_all(&clean_dir).map_err(|e| e.to_string())?;
     let notice = fs::read(root.join("NOTICE")).map_err(|e| e.to_string())?;
     let mut clean_zw = ZipWriter::new();
-    clean_zw
-        .add_file("curvebook-demo-0.1.0/index.html", b"<!doctype html><title>CurveBook</title><p>Clean fixture.</p>".to_vec())
-        .map_err(|e| e.to_string())?;
-    clean_zw.add_file("curvebook-demo-0.1.0/NOTICE", notice).map_err(|e| e.to_string())?;
-    fs::write(clean_dir.join("curvebook-demo-0.1.0.zip"), clean_zw.finish().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    clean_zw.add_file("curvebook-demo-0.1.0/index.html", b"<!doctype html><title>CurveBook</title><p>Clean fixture.</p>".to_vec())?;
+    clean_zw.add_file("curvebook-demo-0.1.0/NOTICE", notice)?;
+    fs::write(clean_dir.join("curvebook-demo-0.1.0.zip"), clean_zw.finish()?).map_err(|e| e.to_string())?;
 
     let report_path = fx.path.join("report.json");
     let clean_out =
@@ -219,8 +230,8 @@ fn r032_release_scan_fixture_parity_across_feature_modes() -> Result<(), String>
     fs::create_dir_all(&dirty_dir).map_err(|e| e.to_string())?;
     let leak_brand = ["Gr", "aph", "Pad"].concat();
     let mut dirty_zw = ZipWriter::new();
-    dirty_zw.add_file("curvebook-demo/README.md", format!("Imported from {leak_brand}\n").into_bytes()).map_err(|e| e.to_string())?;
-    fs::write(dirty_dir.join("curvebook-demo.zip"), dirty_zw.finish().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    dirty_zw.add_file("curvebook-demo/README.md", format!("Imported from {leak_brand}\n").into_bytes())?;
+    fs::write(dirty_dir.join("curvebook-demo.zip"), dirty_zw.finish()?).map_err(|e| e.to_string())?;
 
     let dirty_out = run_xtask(&["release-scan", "--no-checksums", dirty_dir.to_str().ok_or("bad path")?])?;
     assert!(!dirty_out.status.success(), "planted brand violation must fail closed");

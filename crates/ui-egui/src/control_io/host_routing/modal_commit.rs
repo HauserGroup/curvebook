@@ -137,15 +137,9 @@ fn commit_dialog_via_dialog_actions(app: &mut UiApp, dialog: &ActiveDialog) -> R
 
 /// Commit the active modal dialog cleanly via `UiApp` state machines (never via `ui.answer_dialog`).
 ///
-/// The `on_palette_command` callback handles executing the selected `CommandPalette` item ID using
-/// the host's command router.
-///
 /// # Errors
 /// Returns a descriptive error message when validation or engine execution fails.
-pub fn commit_active_modal_dialog<F>(app: &mut UiApp, on_palette_command: F) -> Result<UiEventOutcome, String>
-where
-    F: FnOnce(&mut UiApp, &str) -> Result<UiEventOutcome, String>,
-{
+pub fn commit_active_modal_dialog(app: &mut UiApp) -> Result<UiEventOutcome, String> {
     let dialog = app.canvas_dialogs.active_dialog.clone();
     if dialog != ActiveDialog::None
         && let Some(eval) = crate::modal_predicates::evaluate_dialog_button_for_app(app, "ok")
@@ -168,7 +162,6 @@ where
             if !hit.enabled {
                 return Err(format!("command `{}` is currently disabled", hit.id));
             }
-            let _ = on_palette_command;
             app.focus_widget_id = None;
             app.interaction.text_field_buffers.remove("palette.query");
             clear_modal_text_buffers(app);

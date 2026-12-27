@@ -284,11 +284,11 @@ fn r017_hyp1f1_and_confluent_u_identities_integer_b_and_large_z() {
         assert_approx_eq(ev(&m_1f1, 2.5, 2.5, z), z.exp(), 1e-15, 1e-13, &format!("1F1(a,a,{z})"));
     }
     for z in [-1_000.0_f64, -100.0, -5.0, 0.5, 20.0] {
-        let exp = if z < -700.0 { -1.0 / z } else { (z.exp() - 1.0) / z };
+        let exp = if z < -700.0 { -1.0 / z } else { z.exp_m1() / z };
         assert_approx_eq(ev(&m_1f1, 1.0, 2.0, z), exp, 1e-15, 1e-13, &format!("1F1(1,2,{z})"));
     }
     for z in [-1_000.0_f64, -50.0, -2.0, 3.0, 25.0] {
-        let exp = if z < -700.0 { 2.0 * (-1.0 - z) / (z * z) } else { 2.0 * (z.exp() - 1.0 - z) / (z * z) };
+        let exp = if z < -700.0 { 2.0 * (-1.0 - z) / (z * z) } else { 2.0 * (z.exp_m1() - z) / (z * z) };
         assert_approx_eq(ev(&m_1f1, 1.0, 3.0, z), exp, 1e-15, 1e-12, &format!("1F1(1,3,{z})"));
     }
 
@@ -645,7 +645,9 @@ fn r13_1_sparse_4pl_identifiability_recovery_r_oracle() {
     nl_rec.parameter_rules = vec![rule_const("Bottom", 0.0), rule_shared("Top"), rule_shared("HillSlope"), rule_local("LogEC50")];
     let rec_res = exec_nl(&sheet, nl_rec);
     assert!(rec_res.checklist.iter().all(|i| i.assumption != "Parameter identifiability (Ambiguous)"));
-    assert!(rec_res.checklist.iter().any(|i| i.assumption == "Parameter identifiability" && i.status == ChecklistStatus::Pass));
+    assert!(rec_res.checklist.iter().any(|i| i.assumption == "Parameter identifiability"
+        && i.status == ChecklistStatus::Info
+        && i.explanation.starts_with("No identifiability problem")));
     let extrap_warn = rec_res
         .checklist
         .iter()
@@ -1340,7 +1342,7 @@ fn cb177_raw_polynomial_translation_invariance_and_r_oracles() {
     // Higher-order polynomial_4..6 also stay invariant on large offsets.
     for deg in 4..=6 {
         let model = get_builtin_model(&format!("polynomial_{deg}")).unwrap();
-        let xs0: Vec<f64> = t.to_vec();
+        let xs0: Vec<f64> = t.clone();
         let xs1: Vec<f64> = t.iter().map(|&ti| ti + 1e6).collect();
         let fit0 = fit_default(model.as_ref(), &[series_xy(0, "Base", &xs0, &ys)]);
         let fit1 = fit_default(model.as_ref(), &[series_xy(0, "Shift", &xs1, &ys)]);

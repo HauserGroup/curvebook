@@ -1,20 +1,21 @@
 //! Welcome Hub header brand, left mode rail, recent files/folders, Open File pane, and footer dispatch (`§8.1`, `R15.3`).
 
 use curvebook_math::SafeClamp;
-use egui::{Align, CornerRadius, FontId, Layout, Sense, Stroke, StrokeKind};
+use egui::{Align, CornerRadius, FontId, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use serde_json::json;
 
 use super::gallery::{
-    STARTER_TEMPLATES, apply_archetype_selection, build_empty_create_params, build_starter_template_bytes, clone_override_replicates_capability,
+    STARTER_TEMPLATES, apply_archetype_selection, build_clone_pipeline_params, build_empty_create_params, build_starter_template_bytes,
     dispatch_sample_by_index, ensure_clone_source_default,
 };
+use super::recent_summary::{format_recent_status_badge, format_recent_summary_line, resolve_recent_card_data};
 use super::{
     ActionButtonSpec, LabelSpec, TextEditSpec, WelcomeFooterCtx, WelcomeHubEguiState, WelcomeImportSource, WelcomeLeftMode, WelcomeMiddleCtx,
     begin_pending_open, clear_pending_open, render_action_button, render_clipped_text_edit, render_clipped_text_label, render_glyph_row_button,
     render_pill_button, render_recent_pill_button, render_wrapped_status_text, show_welcome_scroll,
 };
 use crate::UiApp;
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::inspect::ZLayer;
 use crate::tr;
 use crate::workspace_nav::SAMPLE_FIXTURES;
@@ -265,6 +266,13 @@ fn dispatch_open_file_path(app: &UiApp, state: &mut WelcomeHubEguiState, raw_pat
                 return;
             }
         },
+        curvebook_engine::ExternalPathPolicy::SplitRoots(roots) => match roots.resolve_read(raw_path) {
+            Ok(resolved) => resolved.to_string_lossy().into_owned(),
+            Err(err) => {
+                state.open_file_error = Some(err.to_string());
+                return;
+            }
+        },
     };
     state.open_file_error = None;
     begin_pending_open(app, state, frame_nr, false);
@@ -331,32 +339,37 @@ fn render_recent_items_section(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>,
         ui.add_space(4.0);
         let visible_files: Vec<String> = recents.files.iter().take(6).cloned().collect();
         let file_labels = recent_entry_display_labels(&visible_files);
+        let cache_epoch = cx.app.mutation_seq().wrapping_add(cx.state.open_file_request_count.wrapping_mul(31));
+        let path_policy = cx.app.session().path_policy();
         for (idx, (path, label)) in visible_files.iter().zip(file_labels.iter()).enumerate() {
             let wid = format!("welcome.open.recent_file.{idx}");
-            let a11y_label = format!("{label} ({path})");
-            let clicked = render_recent_pill_button(
+            let (summary, texture) = resolve_recent_card_data(ui.ctx(), path, cache_epoch, path_policy);
+            let parent_hint = recent_entry_parent_hint(path);
+            let summary_line = format_recent_summary_line(&summary, parent_hint.as_deref(), locale);
+            let status_badge = format_recent_status_badge(&summary, locale);
+            let stale_count = summary.counts.map_or(0, |c| c.stale);
+            let clicked = render_recent_project_card(
                 ui,
                 (content_w - 8.0).max(120.0),
                 tokens,
                 cx.meta,
-                LabelSpec {
+                RecentProjectCardSpec {
                     widget_id: &wid,
-                    role: "button",
-                    a11y_role: egui::Role::Button,
-                    label,
-                    command_id: None,
+                    title: label,
+                    summary_line: &summary_line,
+                    status_badge: status_badge.as_ref().map(|(text, warn)| (text.as_str(), *warn)),
+                    stale_count,
+                    full_path: path,
+                    texture: texture.as_ref(),
                     selected: cx.state.open_file_path_draft.trim() == path,
                     enabled,
-                    disabled_reason: None,
                     z_layer,
                 },
-                path,
-                &a11y_label,
             );
             if clicked && enabled {
                 chosen_file = Some(path.clone());
             }
-            ui.add_space(2.0);
+            ui.add_space(4.0);
         }
     }
 
@@ -408,10 +421,17 @@ fn render_recent_items_section(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>,
         dispatch_open_file_path(cx.app, cx.state, &path, ui.ctx().cumulative_frame_nr(), cx.intents);
     } else if let Some(folder) = chosen_folder {
         cx.state.open_file_path_draft = folder.clone();
-        cx.state.open_file_error = None;
-        cx.state.open_file_request_count = cx.state.open_file_request_count.saturating_add(1);
-        begin_pending_open(cx.app, cx.state, ui.ctx().cumulative_frame_nr(), false);
-        cx.intents.push(UiIntent::OpenProjectFile { initial_directory: Some(folder) });
+        match cx.app.session().path_policy().resolve_read_path(&folder, "path") {
+            Ok(resolved) => {
+                cx.state.open_file_error = None;
+                cx.state.open_file_request_count = cx.state.open_file_request_count.saturating_add(1);
+                begin_pending_open(cx.app, cx.state, ui.ctx().cumulative_frame_nr(), false);
+                cx.intents.push(UiIntent::OpenProjectFile { initial_directory: Some(resolved.to_string_lossy().into_owned()) });
+            }
+            Err(err) => {
+                cx.state.open_file_error = Some(err.to_string());
+            }
+        }
     }
 }
 
@@ -477,7 +497,7 @@ pub(super) fn render_middle_open_file(ui: &mut egui::Ui, cx: &mut WelcomeMiddleC
     }
     if let Some(err_msg) = state.open_file_error.as_deref() {
         ui.add_space(4.0);
-        render_wrapped_status_text(ui, "welcome.open.error", err_msg, tokens.link_red, true, z_layer, meta);
+        render_wrapped_status_text(ui, "welcome.open.error", err_msg, tokens.error, true, z_layer, meta);
     }
     render_recent_items_section(ui, cx, enabled);
 }
@@ -493,88 +513,73 @@ pub(super) fn render_card_footer(ui: &mut egui::Ui, cx: &mut WelcomeFooterCtx<'_
     let meta = &mut *cx.meta;
     let intents = &mut *cx.intents;
 
-    ui.horizontal(|ui| {
-        if cancel_visible
-            && render_action_button(
-                ui,
-                tokens,
-                meta,
-                ActionButtonSpec {
-                    max_w: 92.0,
-                    primary: false,
-                    enabled,
-                    label: tr(locale, "btn.cancel"),
-                    widget_id: "welcome.action.cancel",
-                    command_id: None,
-                    disabled_reason: None,
-                    z_layer,
-                },
+    let external_rejected = matches!(app.session().path_policy(), curvebook_engine::ExternalPathPolicy::RejectExternal);
+    let (cta_id, cta_label, cta_cmd, cta_enabled, disabled_reason) = match state.left_mode {
+        WelcomeLeftMode::OpenFile => (
+            "welcome.btn.open_file",
+            tr(locale, "menu.file.open"),
+            Some("project.open"),
+            enabled && !external_rejected,
+            external_rejected.then_some("External file access is disabled by host security policy"),
+        ),
+        WelcomeLeftMode::ImportData => {
+            let blocked = external_rejected && state.import_source.requires_external_file();
+            (
+                "welcome.btn.import",
+                tr(locale, "menu.file.import"),
+                state.import_source.command_id(),
+                enabled && !blocked,
+                blocked.then_some("External file access is disabled by host security policy"),
             )
-            && enabled
-        {
-            clear_pending_open(state);
-            intents.push(UiIntent::SetLauncherOpen { open: false });
         }
-
-        let external_rejected = matches!(app.session().path_policy(), curvebook_engine::ExternalPathPolicy::RejectExternal);
-        let (cta_id, cta_label, cta_cmd, cta_enabled, disabled_reason) = match state.left_mode {
-            WelcomeLeftMode::OpenFile => (
-                "welcome.btn.open_file",
-                tr(locale, "menu.file.open"),
-                Some("project.open"),
-                enabled && !external_rejected,
-                external_rejected.then_some("External file access is disabled by host security policy"),
-            ),
-            WelcomeLeftMode::ImportData => {
-                let blocked = external_rejected && state.import_source.requires_external_file();
-                (
-                    "welcome.btn.import",
-                    tr(locale, "menu.file.import"),
-                    state.import_source.command_id(),
-                    enabled && !blocked,
-                    blocked.then_some("External file access is disabled by host security policy"),
-                )
-            }
-            WelcomeLeftMode::NewTableArchetype(_) => {
-                ("welcome.btn.create", tr(locale, "welcome.btn.create_table"), Some("sheet.createData"), enabled, None)
-            }
-            WelcomeLeftMode::OpenExample => {
-                let has_example = !curvebook_engine::EXAMPLE_PROJECTS.is_empty();
-                let label = match state.schema.example_open_mode {
-                    curvebook_engine::ExampleOpenMode::CompleteProject => tr(locale, "welcome.btn.open_example"),
-                    curvebook_engine::ExampleOpenMode::StarterData => tr(locale, "welcome.btn.open_starter_data"),
-                };
-                ("welcome.btn.open_example", label, Some("ui.project.openExample"), enabled && has_example, None)
-            }
-            WelcomeLeftMode::SampleData => {
-                let has_fixture = !SAMPLE_FIXTURES.is_empty();
-                (
-                    "welcome.btn.create",
-                    tr(locale, "welcome.btn.load_sample"),
-                    Some("sheet.createData"),
-                    enabled && has_fixture,
-                    (!has_fixture).then(|| tr(locale, "welcome.sample.unavailable")),
-                )
-            }
-            WelcomeLeftMode::StarterTemplates => {
-                ("welcome.btn.create", tr(locale, "welcome.btn.instantiate_template"), Some("project.instantiateTemplate"), enabled, None)
-            }
-            WelcomeLeftMode::ClonePipeline => {
-                let has_src = state.schema.clone_source_sheet_id.is_some();
-                (
-                    "welcome.btn.create",
-                    tr(locale, "welcome.btn.clone_pipeline"),
-                    Some("sheet.clonePipeline"),
-                    enabled && has_src,
-                    (!has_src).then_some("Select a Data table to clone"),
-                )
-            }
-        };
-
-        let btn_w = ui.available_width().clamp_or_lo(72.0_f32.min(ui.available_width().max(48.0)), 240.0);
-        if ui.available_width() > btn_w {
-            ui.add_space(ui.available_width() - btn_w);
+        WelcomeLeftMode::NewTableArchetype(_) => {
+            ("welcome.btn.create", tr(locale, "welcome.btn.create_table"), Some("sheet.createData"), enabled, None)
         }
+        WelcomeLeftMode::OpenExample => {
+            let has_example = !curvebook_engine::EXAMPLE_PROJECTS.is_empty();
+            let label = match state.schema.example_open_mode {
+                curvebook_engine::ExampleOpenMode::CompleteProject => tr(locale, "welcome.btn.open_example"),
+                curvebook_engine::ExampleOpenMode::StarterData => tr(locale, "welcome.btn.open_starter_data"),
+            };
+            (
+                "welcome.btn.open_example",
+                label,
+                Some("ui.project.openExample"),
+                enabled && has_example,
+                (!has_example).then_some("No example projects available"),
+            )
+        }
+        WelcomeLeftMode::SampleData => {
+            let has_fixture = !SAMPLE_FIXTURES.is_empty();
+            (
+                "welcome.btn.create",
+                tr(locale, "welcome.btn.load_sample"),
+                Some("sheet.createData"),
+                enabled && has_fixture,
+                (!has_fixture).then(|| tr(locale, "welcome.sample.unavailable")),
+            )
+        }
+        WelcomeLeftMode::StarterTemplates => {
+            ("welcome.btn.create", tr(locale, "welcome.btn.instantiate_template"), Some("project.instantiateTemplate"), enabled, None)
+        }
+        WelcomeLeftMode::ClonePipeline => {
+            let external_ready =
+                !state.clone_donor.external || state.clone_donor.path.as_deref().is_some_and(|p| p == state.clone_donor.path_draft.trim());
+            let has_src = state.schema.clone_source_sheet_id.is_some() && external_ready;
+            (
+                "welcome.btn.create",
+                tr(locale, "welcome.btn.clone_pipeline"),
+                Some("sheet.clonePipeline"),
+                enabled && has_src,
+                (!has_src).then_some("Select a Data table to clone"),
+            )
+        }
+    };
+
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let cancel_reserve = if cancel_visible { 92.0 + tokens.metrics.space_md } else { 0.0 };
+        let avail_for_cta = (ui.available_width() - cancel_reserve).max(48.0);
+        let btn_w = avail_for_cta.clamp_or_lo(72.0_f32.min(avail_for_cta), 240.0);
         if render_action_button(
             ui,
             tokens,
@@ -593,25 +598,68 @@ pub(super) fn render_card_footer(ui: &mut egui::Ui, cx: &mut WelcomeFooterCtx<'_
         {
             dispatch_welcome_primary_action(app, state, ui.ctx().cumulative_frame_nr(), intents);
         }
+        if cancel_visible {
+            ui.add_space(tokens.metrics.space_md);
+            if render_action_button(
+                ui,
+                tokens,
+                meta,
+                ActionButtonSpec {
+                    max_w: 92.0,
+                    primary: false,
+                    enabled,
+                    label: tr(locale, "btn.cancel"),
+                    widget_id: "welcome.action.cancel",
+                    command_id: None,
+                    disabled_reason: (!enabled).then_some("Blocked by modal"),
+                    z_layer,
+                },
+            ) && enabled
+            {
+                clear_pending_open(state);
+                intents.push(UiIntent::SetLauncherOpen { open: false });
+            }
+        }
     });
 }
 
 pub(super) fn dispatch_welcome_primary_action(app: &UiApp, state: &mut WelcomeHubEguiState, frame_nr: u64, intents: &mut PendingUiIntents) {
     match state.left_mode {
         WelcomeLeftMode::OpenFile => {
-            if matches!(app.session().path_policy(), curvebook_engine::ExternalPathPolicy::RejectExternal) {
+            let policy = app.session().path_policy();
+            if matches!(policy, curvebook_engine::ExternalPathPolicy::RejectExternal) {
                 state.open_file_error = Some(String::from("External file access is disabled by host security policy."));
                 return;
             }
             let trimmed = state.open_file_path_draft.trim().to_owned();
-            let is_ordinary_folder = !trimmed.is_empty()
-                && (app.recent_items().folders.iter().any(|f| f == &trimmed)
-                    || (std::path::Path::new(&trimmed).is_dir() && !std::path::Path::new(&trimmed).join("manifest.json").is_file()));
-            if trimmed.is_empty() || is_ordinary_folder {
+            if trimmed.is_empty() {
                 state.open_file_error = None;
                 state.open_file_request_count = state.open_file_request_count.saturating_add(1);
                 begin_pending_open(app, state, frame_nr, false);
-                intents.push(UiIntent::OpenProjectFile { initial_directory: (!trimmed.is_empty()).then_some(trimmed) });
+                intents.push(UiIntent::OpenProjectFile { initial_directory: None });
+                return;
+            }
+            let resolved = match policy.resolve_read_path(&trimmed, "path") {
+                Ok(path) => path.to_string_lossy().into_owned(),
+                Err(err) => {
+                    state.open_file_error = Some(err.to_string());
+                    return;
+                }
+            };
+            let is_dir_not_unpacked = match (policy.is_dir(&trimmed), policy.is_unpacked_project_dir(&trimmed)) {
+                (Ok(true), Ok(false)) => true,
+                (Ok(_), Ok(_)) => false,
+                (Err(err), _) | (_, Err(err)) => {
+                    state.open_file_error = Some(err.to_string());
+                    return;
+                }
+            };
+            let is_ordinary_folder = app.recent_items().folders.iter().any(|f| f == &trimmed) || is_dir_not_unpacked;
+            if is_ordinary_folder {
+                state.open_file_error = None;
+                state.open_file_request_count = state.open_file_request_count.saturating_add(1);
+                begin_pending_open(app, state, frame_nr, false);
+                intents.push(UiIntent::OpenProjectFile { initial_directory: Some(resolved) });
             } else {
                 dispatch_open_file_path(app, state, &trimmed, frame_nr, intents);
             }
@@ -687,7 +735,9 @@ pub(super) fn dispatch_welcome_primary_action(app: &UiApp, state: &mut WelcomeHu
                         map.insert(String::from("title"), json!(title_trim));
                     }
                     intents.push_engine("project.instantiateTemplate", obj);
-                    intents.push(UiIntent::SetLauncherOpen { open: false });
+                    if !app.session.is_dirty() {
+                        intents.push(UiIntent::SetLauncherOpen { open: false });
+                    }
                 }
                 Err(err) => {
                     state.template_error = Some(format!("Failed to load starter template `{}`: {err}", tpl.title));
@@ -695,42 +745,229 @@ pub(super) fn dispatch_welcome_primary_action(app: &UiApp, state: &mut WelcomeHu
             }
         }
         WelcomeLeftMode::ClonePipeline => {
-            if let Some(ref src_id) = state.schema.clone_source_sheet_id {
-                let override_replicates = app
-                    .document()
-                    .data_sheet(src_id)
-                    .and_then(|ds| clone_override_replicates_capability(ds, state.schema.clone_clear_values).ok())
-                    .filter(|_| state.schema.clone_override_replicates)
-                    .map(|range| state.schema.clone_override_replicates_count.clamp_or_lo(*range.start(), *range.end()));
-                if override_replicates.is_none() {
-                    state.schema.clone_override_replicates = false;
-                }
-                let mut params = json!({
-                    "sheet_id": src_id.as_str(),
-                    "keep_x_values": state.schema.clone_keep_x,
-                    "clear_y_values": state.schema.clone_clear_values,
-                    "clear_column_titles": state.schema.clone_clear_column_titles,
-                    "clear_row_titles": state.schema.clone_clear_row_titles,
-                    "clone_analyses": state.schema.clone_include_downstream,
-                    "clone_graphs": state.schema.clone_include_downstream && state.schema.clone_graphs,
-                    "clone_layouts": state.schema.clone_include_downstream && state.schema.clone_layouts,
-                    "clear_results": !state.schema.clone_rerun_analyses,
-                });
-                if let Some(map) = params.as_object_mut() {
-                    if let Some(reps) = override_replicates {
-                        map.insert(String::from("override_replicates"), json!(reps));
-                    }
-                    let title_trim = state.schema.title.trim();
-                    if !title_trim.is_empty() {
-                        map.insert(String::from("title"), json!(title_trim));
-                    }
-                }
+            if let Some(params) = build_clone_pipeline_params(app, state) {
                 intents.push_engine("sheet.clonePipeline", params);
                 state.schema.clone_override_replicates = false;
                 intents.push(UiIntent::SetLauncherOpen { open: false });
             }
         }
     }
+}
+
+struct RecentProjectCardSpec<'a> {
+    widget_id: &'a str,
+    title: &'a str,
+    summary_line: &'a str,
+    /// Optional right-aligned status pill: `(text, is_warning)`.
+    status_badge: Option<(&'a str, bool)>,
+    stale_count: usize,
+    full_path: &'a str,
+    texture: Option<&'a egui::TextureHandle>,
+    selected: bool,
+    enabled: bool,
+    z_layer: ZLayer,
+}
+
+/// Elide `text` to fit within `max_w` using a single Unicode ellipsis `…`, stripping any
+/// trailing `.` or whitespace immediately before `…` so filenames never render as `name....`.
+fn elide_single_line_unicode(
+    painter: &egui::Painter,
+    text: &str,
+    font: FontId,
+    color: egui::Color32,
+    max_w: f32,
+) -> (std::sync::Arc<egui::Galley>, bool) {
+    let full = painter.layout_no_wrap(text.to_owned(), font.clone(), color);
+    if full.size().x <= max_w {
+        return (full, false);
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        let prefix: String = chars.iter().take(mid).collect();
+        let trimmed = prefix.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+        let candidate = format!("{trimmed}…");
+        let w = painter.layout_no_wrap(candidate, font.clone(), color).size().x;
+        if w <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let prefix: String = chars.iter().take(lo).collect();
+    let trimmed = prefix.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    let elided_text = if trimmed.is_empty() { String::from("…") } else { format!("{trimmed}…") };
+    (painter.layout_no_wrap(elided_text, font, color), true)
+}
+
+fn render_recent_project_card(ui: &mut egui::Ui, width: f32, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: RecentProjectCardSpec<'_>) -> bool {
+    let card_w = width.max(120.0);
+    let card_h = 46.0_f32;
+    let (id, rect) = ui.allocate_space(Vec2::new(card_w, card_h));
+    if !ui.clip_rect().intersects(rect) {
+        return false;
+    }
+    let sense = if spec.enabled { Sense::click() } else { Sense::hover() };
+    let mut resp = ui.interact(rect, id, sense);
+
+    let radius = CornerRadius::same(tokens.metrics.radius_md);
+    let fill = if spec.selected {
+        tokens.active_bg
+    } else if spec.enabled && resp.hovered() {
+        tokens.hover_bg
+    } else {
+        tokens.surface_recessed
+    };
+    let border_color = if spec.selected || (spec.enabled && resp.hovered()) { tokens.accent } else { tokens.divider };
+    crate::egui_shell::ui_kit::paint_rect_snapped(
+        ui.painter(),
+        rect,
+        radius,
+        fill,
+        Stroke::new(tokens.metrics.stroke_thin_pt, border_color),
+        StrokeKind::Inside,
+    );
+
+    let pad_x = tokens.metrics.space_sm;
+    let mut text_left = rect.left() + pad_x;
+
+    if let Some(tex) = spec.texture {
+        let thumb_w = 40.0_f32;
+        let thumb_h = 32.0_f32;
+        let thumb_rect = Rect::from_min_size(Pos2::new(text_left, rect.center().y - thumb_h * 0.5), Vec2::new(thumb_w, thumb_h));
+        crate::egui_shell::ui_kit::paint_rect_snapped(
+            ui.painter(),
+            thumb_rect,
+            CornerRadius::same(tokens.metrics.radius_sm),
+            tokens.surface_bg,
+            Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+            StrokeKind::Inside,
+        );
+        let inner = thumb_rect.shrink(1.0);
+        let img_size = tex.resolution_vec2();
+        let fit_rect = if img_size.x > 0.0 && img_size.y > 0.0 {
+            let scale = (inner.width() / img_size.x).min(inner.height() / img_size.y);
+            let draw_size = Vec2::new((img_size.x * scale).max(1.0), (img_size.y * scale).max(1.0));
+            Rect::from_center_size(inner.center(), draw_size)
+        } else {
+            inner
+        };
+        ui.painter().image(tex.id(), fit_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
+        text_left = thumb_rect.right() + tokens.metrics.space_sm;
+    }
+
+    let text_right = rect.right() - pad_x;
+    let mut title_right = text_right;
+    let line1_y = rect.top() + 14.0;
+    let line2_y = rect.top() + 32.0;
+
+    if let Some((badge, is_warning)) = spec.status_badge {
+        let badge_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
+        let badge_fg = if !spec.enabled {
+            tokens.text_disabled
+        } else if is_warning {
+            tokens.text_primary
+        } else {
+            tokens.text_muted
+        };
+        let badge_fill = if is_warning { tokens.warning_bg } else { tokens.surface_bg };
+        let badge_stroke = if is_warning { tokens.warning } else { tokens.divider };
+        let badge_galley = ui.painter().layout_no_wrap(badge.to_owned(), badge_font, badge_fg);
+        let badge_w = (badge_galley.size().x + 10.0).min((text_right - text_left) * 0.48).max(24.0);
+        let badge_h = 16.0_f32;
+        let badge_rect = Rect::from_min_size(Pos2::new(text_right - badge_w, line1_y - badge_h * 0.5), Vec2::new(badge_w, badge_h));
+        crate::egui_shell::ui_kit::paint_rect_snapped(
+            ui.painter(),
+            badge_rect,
+            CornerRadius::same(tokens.metrics.radius_sm),
+            badge_fill,
+            Stroke::new(tokens.metrics.stroke_thin_pt, badge_stroke),
+            StrokeKind::Inside,
+        );
+        ui.painter().with_clip_rect(badge_rect.shrink(1.0)).galley(
+            Pos2::new(badge_rect.center().x - badge_galley.size().x * 0.5, badge_rect.center().y - badge_galley.size().y * 0.5),
+            badge_galley,
+            badge_fg,
+        );
+        title_right = badge_rect.left() - tokens.metrics.space_xs;
+    }
+
+    let title_max_w = (title_right - text_left).max(24.0);
+    let title_fg = if !spec.enabled {
+        tokens.text_disabled
+    } else if spec.selected {
+        tokens.selected_accent_text()
+    } else {
+        tokens.text_strong
+    };
+    let (title_galley, title_elided) =
+        elide_single_line_unicode(ui.painter(), spec.title, FontId::proportional(tokens.metrics.font_ui_body_pt), title_fg, title_max_w);
+    ui.painter().with_clip_rect(Rect::from_min_max(Pos2::new(text_left, rect.top() + 2.0), Pos2::new(title_right, rect.top() + 24.0))).galley(
+        Pos2::new(text_left, line1_y - title_galley.size().y * 0.5),
+        title_galley,
+        title_fg,
+    );
+
+    if !spec.summary_line.is_empty() {
+        let sub_max_w = (text_right - text_left).max(24.0);
+        let sub_fg = if spec.enabled { tokens.text_muted } else { tokens.text_disabled };
+        let (sub_galley, _) =
+            elide_single_line_unicode(ui.painter(), spec.summary_line, FontId::proportional(tokens.metrics.font_ui_small_pt), sub_fg, sub_max_w);
+        ui.painter().with_clip_rect(Rect::from_min_max(Pos2::new(text_left, rect.top() + 22.0), Pos2::new(text_right, rect.bottom() - 2.0))).galley(
+            Pos2::new(text_left, line2_y - sub_galley.size().y * 0.5),
+            sub_galley,
+            sub_fg,
+        );
+    }
+
+    let badge_text = spec.status_badge.map(|(text, _)| text);
+    let tooltip_summary = match (spec.summary_line.is_empty(), badge_text) {
+        (true, None) => spec.full_path.to_owned(),
+        (false, None) => format!("{}\n{}", spec.summary_line, spec.full_path),
+        (true, Some(badge)) => format!("{badge}\n{}", spec.full_path),
+        (false, Some(badge)) => format!("{} · {badge}\n{}", spec.summary_line, spec.full_path),
+    };
+    resp = crate::egui_shell::ui_kit::show_tooltip(
+        &resp,
+        tokens,
+        crate::egui_shell::ui_kit::TooltipSpec { title: spec.title, shortcut: None, summary: Some(&tooltip_summary), disabled_reason: None },
+    );
+
+    let a11y_label = match (spec.summary_line.is_empty(), badge_text) {
+        (true, None) => format!("{} ({})", spec.title, spec.full_path),
+        (false, None) => format!("{} — {} ({})", spec.title, spec.summary_line, spec.full_path),
+        (true, Some(badge)) => format!("{} — {badge} ({})", spec.title, spec.full_path),
+        (false, Some(badge)) => format!("{} — {}, {badge} ({})", spec.title, spec.summary_line, spec.full_path),
+    };
+    let enabled = spec.enabled;
+    let a11y_clone = a11y_label.clone();
+    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, a11y_clone.clone()));
+    meta.record_response(
+        ui,
+        &resp,
+        FrameInspectEntryInput {
+            widget_id: spec.widget_id,
+            role: "button",
+            label: &a11y_label,
+            command_id: None,
+            value: Some(json!({
+                "selected": spec.selected,
+                "path": spec.full_path,
+                "summary": spec.summary_line,
+                "stale_count": spec.stale_count,
+                "has_thumbnail": spec.texture.is_some(),
+            })),
+            enabled: spec.enabled,
+            disabled_reason: None,
+            z_layer: spec.z_layer,
+            ellipsized: title_elided,
+            full_label: title_elided.then_some(spec.title),
+        },
+    );
+
+    resp.clicked() && spec.enabled
 }
 
 fn render_rail_mode_button(

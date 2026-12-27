@@ -2,8 +2,8 @@ use super::*;
 use crate::solver::irls::{poisson_deviance, poisson_deviance_step_halving_reduced};
 use crate::solver::layout::build_observations;
 use crate::solver::lm::eval_residuals_with_domain_ordered;
-use crate::types::{DataPoint, DatasetSeries, EquationCategory};
 use curvebook_doc::{ParameterRule, ParameterScope, WeightingScheme};
+use curvebook_fit_models::types::{DataPoint, DatasetSeries, EquationCategory};
 
 /// Two-dataset exponential mean `mu = exp(a + b * x)` with per-dataset `a` and shared `b`,
 /// used to verify contrast Poisson step-halving enforces `theta[slot_b] == theta[slot_a] + delta`
@@ -130,7 +130,7 @@ fn contrast_poisson_step_halving_enforces_delta_and_slot_b_bounds_before_devianc
 
 #[test]
 fn separable_block_contrast_profile_matches_full_objective_on_four_curves() {
-    let model = crate::library::get_builtin_model("straight_line").expect("straight_line model");
+    let model = curvebook_fit_models::library::get_builtin_model("straight_line").expect("straight_line model");
     let make_ds = |idx: usize, slope: f64, intercept: f64| DatasetSeries {
         data_set_index: idx,
         label: format!("Curve {idx}"),
@@ -167,4 +167,126 @@ fn separable_block_contrast_profile_matches_full_objective_on_four_curves() {
         assert!(matches!(entry.ci_upper, CiBound::Finite(_)));
         assert!(entry.p_value_unadjusted.is_some_and(|p| p.is_finite() && (0.0..=1.0).contains(&p)));
     }
+}
+
+#[test]
+fn contrast_report_ci_method_counts_and_is_potency_parameter() {
+    let make_entry = |ci_method: ContrastCiMethod| ParameterContrastEntry {
+        parameter_name: "LogEC50".to_owned(),
+        dataset_a_index: 0,
+        dataset_a_label: "A".to_owned(),
+        dataset_b_index: 1,
+        dataset_b_label: "B".to_owned(),
+        estimate_a: -6.0,
+        estimate_b: -5.5,
+        difference: 0.5,
+        se_joint: Some(0.1),
+        ci_lower: CiBound::Finite(0.3),
+        ci_upper: CiBound::Finite(0.7),
+        ci_method,
+        ci_fallback_reason: None,
+        p_value_unadjusted: Some(0.01),
+        p_value_adjusted: Some(0.01),
+        fold_change_ratio: None,
+        fold_change_ci_lower: None,
+        fold_change_ci_upper: None,
+        non_parallel_warning: None,
+    };
+
+    let mut report = CurveParameterContrastReport {
+        family: CurveContrastFamily::AllPairs,
+        adjustment: CurveContrastAdjustment::Holm,
+        requested_profile_ci: true,
+        confidence_level: 0.95,
+        joint_df: 12,
+        curve_count: 3,
+        family_size_per_parameter: 3,
+        total_contrasts: 0,
+        has_shared_nuisance_parameters: false,
+        contrasted_parameters: vec!["LogEC50".to_owned()],
+        contrasts: Vec::new(),
+        warnings: Vec::new(),
+    };
+    assert_eq!(report.ci_method_counts(), (0, 0, 0));
+
+    report.contrasts = vec![
+        make_entry(ContrastCiMethod::ProfileLikelihood),
+        make_entry(ContrastCiMethod::JointCovarianceWald),
+        make_entry(ContrastCiMethod::JointCovarianceWald),
+        make_entry(ContrastCiMethod::Omitted),
+        make_entry(ContrastCiMethod::Omitted),
+        make_entry(ContrastCiMethod::Omitted),
+    ];
+    assert_eq!(report.ci_method_counts(), (1, 2, 3));
+
+    for name in [
+        "LogEC50",
+        "LogIC50",
+        "LogECF",
+        "LogAbsIC50",
+        "LogKd",
+        "LogKi",
+        "LogKa",
+        "LogTau",
+        "EC50",
+        "  ec50_high ",
+        "IC50",
+        "ECF",
+        "AbsIC50",
+        "pEC50",
+        "pIC50",
+        "Kd",
+        "Ki",
+    ] {
+        assert!(is_potency_parameter(name), "expected potency parameter: {name}");
+    }
+    for name in ["Top", "Bottom", "HillSlope", "Vmax", "Km", "Kd2", "Ki_app", "Span"] {
+        assert!(!is_potency_parameter(name), "unexpected potency parameter: {name}");
+    }
+}
+
+#[test]
+fn nanomolar_contrast_profile_ci_stays_finite_and_respects_cancellation() {
+    use std::sync::atomic::AtomicBool;
+
+    // on nanomolar-scale Y (SS ~ 1e-20), profile-likelihood contrast CI must remain
+    // Finite (not falsely Open/Wald fallback due to `.max(1.0)` floors), and cancellation must abort.
+    let model = curvebook_fit_models::library::get_builtin_model("straight_line").expect("straight_line");
+    let scale = 1e-9_f64;
+    let xs = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+    let noise = [0.02, -0.015, 0.01, -0.025, 0.02, -0.01];
+    let ds0 = DatasetSeries {
+        data_set_index: 0,
+        label: "Control".to_owned(),
+        points: xs.iter().zip(noise).map(|(&x, e)| DataPoint::xy(x, (1.0 + 2.0 * x + e) * scale)).collect(),
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    };
+    let ds1 = DatasetSeries {
+        data_set_index: 1,
+        label: "Treated".to_owned(),
+        points: xs.iter().zip(noise).map(|(&x, e)| DataPoint::xy(x, (1.0 + 3.5 * x - e) * scale)).collect(),
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    };
+    let config = SolverConfig { compute_profile_ci: false, compute_bands: false, ..SolverConfig::default() };
+    let spec =
+        CurveParameterContrastSpec { family: CurveContrastFamily::AllPairs, adjustment: CurveContrastAdjustment::Holm, prefer_profile_ci: true };
+    let report = compute_curve_parameter_contrasts(model.as_ref(), &[ds0.clone(), ds1.clone()], &HookContext::default(), &config, &spec, None)
+        .expect("nanomolar contrasts");
+    assert!(!report.contrasts.is_empty());
+    for c in &report.contrasts {
+        assert_eq!(c.ci_method, ContrastCiMethod::ProfileLikelihood, "fallback={:?}", c.ci_fallback_reason);
+        assert!(matches!((c.ci_lower, c.ci_upper), (CiBound::Finite(lo), CiBound::Finite(hi)) if lo < c.difference && c.difference < hi));
+    }
+
+    let cancelled = AtomicBool::new(true);
+    let err =
+        compute_curve_parameter_contrasts_cancellable(model.as_ref(), &[ds0, ds1], &HookContext::default(), &config, &spec, None, Some(&cancelled))
+            .unwrap_err();
+    assert!(matches!(err, FitError::Cancelled));
 }

@@ -1,0 +1,29 @@
+[package]
+name = "curvebook-format-archive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Clean-room external .prism ZIP archive importer, analysis translator, and deterministic data-only writer for CurveBook"
+
+[lints]
+workspace = true
+
+[features]
+test-support = []
+
+[dependencies]
+curvebook-doc = { workspace = true }
+curvebook-format-core = { workspace = true }
+curvebook-format-pzfx = { workspace = true }
+curvebook-math = { workspace = true }
+curvebook-palette = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+curvebook-format-archive = { path = ".", features = ["test-support"] }
+curvebook-format-core = { path = "../format-core", features = ["test-support"] }
+curvebook-testkit = { workspace = true }

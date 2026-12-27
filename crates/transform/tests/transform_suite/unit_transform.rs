@@ -32,7 +32,7 @@ fn hdr_spec(filter: ImportFilterSpec) -> ImportLinkSpec {
 
 fn file_hdr_spec(path: &str, delimiter: char, filter: ImportFilterSpec) -> ImportLinkSpec {
     ImportLinkSpec {
-        source: LinkSource::ExternalDelimitedFile { path: path.to_owned(), delimiter, decimal_separator: '.' },
+        source: LinkSource::ExternalDelimitedFile { path: path.to_owned(), delimiter, decimal_separator: '.', relative_path: None },
         filter,
         placement: ImportPlacementSpec { propagate_title_header: true, ..Default::default() },
     }
@@ -443,6 +443,8 @@ fn internal_link_region(link_id: &str, src_sheet: &str, provenance: &str) -> Lin
         target_range: range,
         provenance_summary: provenance.to_owned(),
         owned_cells: None,
+        source_digest: None,
+        record_source_constants: false,
     }
 }
 
@@ -452,7 +454,7 @@ fn import_link_pipeline_four_stages_and_cycle_detection() {
     let mut info = info_with_numbers("info_imp", &[]);
     let csv = "Group;Value\nG1;1,5\nG1;*2,5\nG2;3,5\nG2;4,5";
     let spec = ImportLinkSpec {
-        source: LinkSource::ExternalDelimitedFile { path: String::from("plate.csv"), delimiter: ';', decimal_separator: ',' },
+        source: LinkSource::ExternalDelimitedFile { path: String::from("plate.csv"), delimiter: ';', decimal_separator: ',', relative_path: None },
         filter: ImportFilterSpec {
             row_window: Some((1, 4)),
             unstack_group_column: Some(0),
@@ -1124,7 +1126,7 @@ fn import_link_pipeline_insert_rows_shifts_existing_rows_and_titles() {
     let mut sheet = DataSheet::new("xy-ins", "XY Insert", TableArchetype::Xy(xy)).unwrap();
 
     let mut spec = clipboard_spec(PlacementMode::InsertRows, CellCoord::new(1, 0, 0), ImportFilterSpec::default());
-    spec.source = LinkSource::ExternalDelimitedFile { path: String::from("ins.csv"), delimiter: ',', decimal_separator: '.' };
+    spec.source = LinkSource::ExternalDelimitedFile { path: String::from("ins.csv"), delimiter: ',', decimal_separator: '.', relative_path: None };
     import_csv(&mut sheet, "100,200\n300,400\n", &spec).unwrap();
 
     let after = as_xy(&sheet);
@@ -1365,4 +1367,29 @@ fn import_link_pipeline_preserves_blank_rows_before_window_and_promotes_post_tra
         (cell_num(&tr_tgt, 0, 0), cell_num(&tr_tgt, 0, 1), cell_num(&tr_tgt, 1, 0), cell_num(&tr_tgt, 1, 1)),
         (Some(10.0), Some(15.0), Some(20.0), Some(25.0))
     );
+}
+
+#[test]
+fn math_transform_rejects_invalid_preset_constants() {
+    let sheet = xy_single("math-preset-guard", &[1.0, 2.0], &[&[10.0, 20.0]]);
+    for preset in [
+        MathTransformPreset::LinearScale { slope: f64::NAN, intercept: 0.0 },
+        MathTransformPreset::LinearScale { slope: 1.0, intercept: f64::INFINITY },
+        MathTransformPreset::ConcentrationToLogM { molar_unit_factor: 0.0 },
+        MathTransformPreset::ConcentrationToLogM { molar_unit_factor: -1e-6 },
+        MathTransformPreset::ConcentrationToLogM { molar_unit_factor: f64::NAN },
+        MathTransformPreset::ConcentrationToLogM { molar_unit_factor: f64::INFINITY },
+        MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 0.0 },
+        MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: -1e-6 },
+        MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: f64::NAN },
+    ] {
+        let op = MathTransformOp::Preset(preset);
+        assert!(
+            matches!(
+                execute_math_transform(&sheet, None, Some(&op), ErrorPropagationMode::FirstOrderDeltaMethod, &TransformContext::default()),
+                Err(TransformError::InvalidSpec { .. })
+            ),
+            "{preset:?}"
+        );
+    }
 }

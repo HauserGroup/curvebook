@@ -170,7 +170,17 @@ fn compute_unpaired_effect_sizes_f(
         (None, None)
     };
 
-    let r_sq = if df_test > 0.0 { (t_stat * t_stat) / (t_stat * t_stat + df_test) } else { 0.0 };
+    let r_sq = if t_stat.is_nan() {
+        f64::NAN
+    } else if df_test <= 0.0 {
+        0.0
+    } else if t_stat.is_infinite() {
+        1.0
+    } else {
+        let t2 = t_stat * t_stat;
+        let denom = t2 + df_test;
+        if t2.is_infinite() || (denom.is_infinite() && df_test.is_finite()) { 1.0 } else { t2 / denom }
+    };
     Ok(TwoGroupEffectSizes { cohens_d: d, cohens_d_ci: d_ci, hedges_g: g, hedges_g_ci: g_ci, glass_delta, glass_delta_ci, r_squared: r_sq })
 }
 
@@ -220,14 +230,7 @@ fn build_unpaired_t_from_moments(
     }
 
     let df_pool = na + nb - 2.0;
-    let s_max = sd_a.max(sd_b);
-    let sp = if s_max > 0.0 {
-        let sa = sd_a / s_max;
-        let sb = sd_b / s_max;
-        s_max * (((na - 1.0) * sa * sa + (nb - 1.0) * sb * sb) / df_pool).sqrt()
-    } else {
-        0.0
-    };
+    let sp = curvebook_math::scaled_pooled_sd(&[(na - 1.0, sd_a), (nb - 1.0, sd_b)])?;
 
     let (se, df) = if welch {
         welch_se_and_df_from_sds(sd_a, na, sd_b, nb).ok_or(StatsError::ZeroVariance { context: "Welch t-test" })?
@@ -437,12 +440,13 @@ pub(crate) fn unpaired_t_test_core(a: &[f64], b: &[f64], alternative: Alternativ
     let mb = SummaryMoments::from_slice(b)?;
     let sd_a = ma.sample_sd()?;
     let sd_b = mb.sample_sd()?;
-    let df = (a.len() + b.len() - 2) as f64;
-    let sp2 = (ma.css + mb.css) / df;
-    if sp2 == 0.0 {
+    let df_a = (a.len() - 1) as f64;
+    let df_b = (b.len() - 1) as f64;
+    let df = df_a + df_b;
+    let sp = curvebook_math::scaled_pooled_sd(&[(df_a, sd_a), (df_b, sd_b)])?;
+    if sp == 0.0 {
         return Err(StatsError::ZeroVariance { context: "unpaired t-test" });
     }
-    let sp = sp2.sqrt();
     let se = sp * (1.0 / (a.len() as f64) + 1.0 / (b.len() as f64)).sqrt();
     let diff = ma.mean - mb.mean;
     let t_stat = diff / se;
@@ -513,7 +517,7 @@ pub(crate) fn welch_t_test_core(a: &[f64], b: &[f64], alternative: AlternativeHy
     let diff = ma.mean - mb.mean;
     let t_stat = diff / se;
     let p_value = student_t_p_for_alternative(t_stat, df, alternative)?;
-    let sd_pooled = ((ma.css + mb.css) / (na + nb - 2.0)).sqrt();
+    let sd_pooled = curvebook_math::scaled_pooled_sd(&[(na - 1.0, sd_a), (nb - 1.0, sd_b)])?;
     Ok(TwoGroupTCore { mean_a: ma.mean, mean_b: mb.mean, sd_a, sd_b, sd_pooled, difference: diff, se, t_statistic: t_stat, df, p_value })
 }
 
@@ -844,7 +848,7 @@ pub fn ratio_paired_t_test(a: &[f64], b: &[f64], two_tailed: bool, confidence: C
 
 /// Ratio paired *t*-test on strictly positive pairs `(a_i, b_i)` returning the test result
 /// alongside per-arm geometric means `(gm_a, gm_b)` computed in a single `ln()` pass.
-pub(crate) fn ratio_paired_t_test_with_arm_means(
+fn ratio_paired_t_test_with_arm_means(
     a: &[f64],
     b: &[f64],
     alternative: AlternativeHypothesis,
@@ -926,6 +930,9 @@ pub struct TostResult {
     pub specified_bounds: (f64, f64),
     /// Scale unit of `specified_bounds` (`Raw` vs `Standardized`).
     pub bounds_unit: EquivalenceBoundsUnit,
+    /// Optional user-supplied rationale explaining why these equivalence bounds were chosen (`SP3.5`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds_reason: Option<String>,
     /// Standardizing SD used to convert standardized bounds to raw units (pooled SD for two-sample, SD of paired differences for paired, sample SD for one-sample), or `None` when `bounds_unit == EquivalenceBoundsUnit::Raw`.
     pub standardizing_sd: Option<f64>,
     /// Explicit description of the standardizing SD used when `bounds_unit == EquivalenceBoundsUnit::Standardized`.
@@ -999,16 +1006,9 @@ pub fn tost_from_unpaired_result(
     confidence: ConfidenceLevel,
 ) -> Result<TostResult, StatsError> {
     let df_pool = (out.n_a + out.n_b).saturating_sub(2) as f64;
-    let s_max = out.sd_a.max(out.sd_b);
-    let sp = if s_max > 0.0 && df_pool > 0.0 {
-        let sa = out.sd_a / s_max;
-        let sb = out.sd_b / s_max;
-        let na_m1 = out.n_a.saturating_sub(1) as f64;
-        let nb_m1 = out.n_b.saturating_sub(1) as f64;
-        s_max * ((na_m1 * sa * sa + nb_m1 * sb * sb) / df_pool).sqrt()
-    } else {
-        0.0
-    };
+    let na_m1 = out.n_a.saturating_sub(1) as f64;
+    let nb_m1 = out.n_b.saturating_sub(1) as f64;
+    let sp = if df_pool > 0.0 { curvebook_math::scaled_pooled_sd(&[(na_m1, out.sd_a), (nb_m1, out.sd_b)])? } else { 0.0 };
     let ncp_scale = if welch {
         if out.se_difference > 0.0 { sp / out.se_difference } else { 0.0 }
     } else {
@@ -1079,7 +1079,7 @@ pub fn tost_from_one_sample_result(out: &OneSampleTResult, eq: EquivalenceSpec, 
 /// using pooled variance on $n_a + n_b - 2$ degrees of freedom at one-sided level $\alpha = 1 - \text{confidence}$.
 /// Standardized bounds are converted via pooled SD.
 pub fn tost_unpaired_student(a: &[f64], b: &[f64], eq: EquivalenceSpec, confidence: ConfidenceLevel) -> Result<TostResult, StatsError> {
-    validate_equivalence_spec(eq, confidence)?;
+    validate_equivalence_spec(&eq, confidence)?;
     let out = unpaired_t_test(a, b, true, confidence)?;
     tost_from_unpaired_result(&out, false, eq, confidence)
 }
@@ -1090,7 +1090,7 @@ pub fn tost_unpaired_student(a: &[f64], b: &[f64], eq: EquivalenceSpec, confiden
 /// using unpooled standard error and Welch–Satterthwaite fractional degrees of freedom at one-sided
 /// level $\alpha = 1 - \text{confidence}$. Standardized bounds are converted via pooled SD.
 pub fn tost_welch(a: &[f64], b: &[f64], eq: EquivalenceSpec, confidence: ConfidenceLevel) -> Result<TostResult, StatsError> {
-    validate_equivalence_spec(eq, confidence)?;
+    validate_equivalence_spec(&eq, confidence)?;
     let out = welch_t_test(a, b, true, confidence)?;
     tost_from_unpaired_result(&out, true, eq, confidence)
 }
@@ -1100,7 +1100,7 @@ pub fn tost_welch(a: &[f64], b: &[f64], eq: EquivalenceSpec, confidence: Confide
 ///
 /// Standardized bounds are converted via the sample SD of paired differences.
 pub fn tost_paired(a: &[f64], b: &[f64], eq: EquivalenceSpec, confidence: ConfidenceLevel) -> Result<TostResult, StatsError> {
-    validate_equivalence_spec(eq, confidence)?;
+    validate_equivalence_spec(&eq, confidence)?;
     let out = paired_t_test(a, b, true, confidence)?;
     tost_from_paired_result(&out, eq, confidence)
 }
@@ -1110,7 +1110,7 @@ pub fn tost_paired(a: &[f64], b: &[f64], eq: EquivalenceSpec, confidence: Confid
 ///
 /// Standardized bounds are converted via the sample SD.
 pub fn tost_one_sample(values: &[f64], hypothetical: f64, eq: EquivalenceSpec, confidence: ConfidenceLevel) -> Result<TostResult, StatsError> {
-    validate_equivalence_spec(eq, confidence)?;
+    validate_equivalence_spec(&eq, confidence)?;
     let out = crate::column::one_sample_t_test(values, hypothetical, true, confidence)?;
     tost_from_one_sample_result(&out, eq, confidence)
 }

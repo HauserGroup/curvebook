@@ -22,12 +22,16 @@ use std::borrow::Cow;
 use curvebook_palette::Rgba8;
 use serde::{Deserialize, Serialize};
 
-use crate::markup::{RichSpan, RichText, SpanSlope, SpanWeight};
+use crate::markup::{RichSpan, RichText, SpanSlope, SpanWeight, TextDirection};
 use crate::metrics::{
-    RICH_TEXT_LINE_HEIGHT_MULT, core14_advance_em, effective_span_scale, is_combining_mark, measure_text_pt_with_typography, reorder_rich_text_bidi,
-    rich_contains_rtl, script_baseline_offset_pt,
+    RICH_TEXT_LINE_HEIGHT_MULT, core14_advance_em, effective_span_scale, is_combining_mark, is_invisible_ignorable_char, is_shaping_join_control,
+    measure_text_pt_with_typography_and_ctx, reorder_rich_text_bidi, rich_contains_rtl, script_baseline_offset_pt,
 };
-use crate::shaping::{ExportFallbackEvent, ExportTypography, FontFallbackSource, FontFamilyKind, record_fallback_event};
+use crate::shaping::ot_shape::{ExportFaceTier, ExportSpanStyle, GidOutlineRequest, OtRunOptions, cluster_char, shape_sfnt_run_into};
+use crate::shaping::{
+    ExportFallbackEvent, ExportTypography, FontFallbackSource, FontFamilyKind, LoadedFontFace, TextLayoutContext, record_fallback_event,
+    with_thread_layout_ctx,
+};
 
 /// Vector path command representing a glyph contour in PostScript points (`pt`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -48,6 +52,21 @@ pub struct PositionedGlyphOutline {
     pub advance_x_pt: f64,
     pub color: Option<Rgba8>,
     pub commands: Vec<GlyphOutlineCmd>,
+    /// SFNT font face cache ID (`0` when outlined via cleanroom fallback or empty).
+    #[serde(default)]
+    pub font_cache_id: u64,
+    /// SFNT glyph ID within `font_cache_id` (`0` when outlined via cleanroom fallback or empty).
+    #[serde(default)]
+    pub glyph_id: u16,
+    /// Effective font size in points used to scale this glyph outline.
+    #[serde(default)]
+    pub font_size_pt: f64,
+    /// Whether synthetic italic slant was applied to this glyph outline.
+    #[serde(default)]
+    pub synthetic_slant: bool,
+    /// Whether an underline rectangle was appended to `commands`.
+    #[serde(default)]
+    pub underlined: bool,
 }
 
 /// Position [`RichText`] runs starting at `(origin_x_pt, origin_y_pt)` and emit closed filled glyph outlines.
@@ -58,6 +77,20 @@ pub struct PositionedGlyphOutline {
 #[must_use]
 pub fn outline_rich_text(rich: &RichText, origin_x_pt: f64, origin_y_pt: f64, font_size_pt: f64) -> Vec<PositionedGlyphOutline> {
     outline_rich_text_rotated(rich, origin_x_pt, origin_y_pt, font_size_pt, 0.0)
+}
+
+/// Position [`RichText`] runs starting at `(origin_x_pt, origin_y_pt)` using `typography`
+/// and a caller-owned [`TextLayoutContext`], optionally recording fallback events.
+#[must_use]
+pub fn outline_rich_text_with_typography_and_ctx(
+    rich: &RichText,
+    origin_pt: (f64, f64),
+    font_size_pt: f64,
+    typography: &ExportTypography,
+    fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+    layout_ctx: &mut TextLayoutContext,
+) -> Vec<PositionedGlyphOutline> {
+    outline_rich_text_rotated_with_typography_and_ctx(rich, origin_pt, font_size_pt, 0.0, typography, fallbacks, layout_ctx)
 }
 
 /// Position [`RichText`] runs starting at `(origin_x_pt, origin_y_pt)` using `typography`,
@@ -100,8 +133,9 @@ pub fn outline_rich_text_rotated_with_typography(
     typography: &ExportTypography,
     fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
 ) -> Vec<PositionedGlyphOutline> {
-    let visual: Cow<'_, RichText> = if rich_contains_rtl(rich) { Cow::Owned(reorder_rich_text_bidi(rich)) } else { Cow::Borrowed(rich) };
-    outline_visual_rich_text_rotated_with_typography(&visual, origin_x_pt, origin_y_pt, font_size_pt, angle_deg, typography, fallbacks)
+    with_thread_layout_ctx(|ctx| {
+        outline_rich_text_rotated_with_typography_and_ctx(rich, (origin_x_pt, origin_y_pt), font_size_pt, angle_deg, typography, fallbacks, ctx)
+    })
 }
 
 /// Position an already visually ordered [`RichText`] starting at `(origin_x_pt, origin_y_pt)`
@@ -125,6 +159,38 @@ pub fn outline_visual_rich_text_rotated(
     )
 }
 
+/// Position [`RichText`] runs rotated by `angle_deg` using `typography` and a caller-owned
+/// [`TextLayoutContext`] scratch arena and outline cache (avoiding thread-local `RefCell` access).
+#[must_use]
+pub fn outline_rich_text_rotated_with_typography_and_ctx(
+    rich: &RichText,
+    origin_pt: (f64, f64),
+    font_size_pt: f64,
+    angle_deg: f64,
+    typography: &ExportTypography,
+    fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+    layout_ctx: &mut TextLayoutContext,
+) -> Vec<PositionedGlyphOutline> {
+    let visual: Cow<'_, RichText> = if rich_contains_rtl(rich) { Cow::Owned(reorder_rich_text_bidi(rich)) } else { Cow::Borrowed(rich) };
+    outline_visual_rich_text_rotated_with_typography_and_ctx(&visual, origin_pt, font_size_pt, angle_deg, typography, fallbacks, layout_ctx)
+}
+
+/// Position an already visually ordered [`RichText`] rotated by `angle_deg` using `typography`
+/// and a caller-owned [`TextLayoutContext`] scratch arena and outline cache.
+#[must_use]
+pub fn outline_visual_rich_text_rotated_with_typography_and_ctx(
+    rich: &RichText,
+    origin_pt: (f64, f64),
+    font_size_pt: f64,
+    angle_deg: f64,
+    typography: &ExportTypography,
+    fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
+    layout_ctx: &mut TextLayoutContext,
+) -> Vec<PositionedGlyphOutline> {
+    let mut resolver = ExportTypographyResolver { typography, fallbacks, layout_ctx, use_ctx_outline_cache: true };
+    outline_visual_rich_text_rotated_inner(rich, origin_pt.0, origin_pt.1, font_size_pt, angle_deg, &mut resolver)
+}
+
 /// Position an already visually ordered [`RichText`] rotated by `angle_deg` using `typography`
 /// without re-running BiDi, optionally recording fallback events into `fallbacks`.
 #[must_use]
@@ -137,8 +203,10 @@ pub fn outline_visual_rich_text_rotated_with_typography(
     typography: &ExportTypography,
     fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
 ) -> Vec<PositionedGlyphOutline> {
-    let mut resolver = ExportTypographyResolver { typography, fallbacks };
-    outline_visual_rich_text_rotated_inner(rich, origin_x_pt, origin_y_pt, font_size_pt, angle_deg, &mut resolver)
+    with_thread_layout_ctx(|ctx| {
+        let mut resolver = ExportTypographyResolver { typography, fallbacks, layout_ctx: ctx, use_ctx_outline_cache: false };
+        outline_visual_rich_text_rotated_inner(rich, origin_x_pt, origin_y_pt, font_size_pt, angle_deg, &mut resolver)
+    })
 }
 
 fn outline_visual_rich_text_rotated_inner(
@@ -147,7 +215,7 @@ fn outline_visual_rich_text_rotated_inner(
     origin_y_pt: f64,
     font_size_pt: f64,
     angle_deg: f64,
-    resolver: &mut ExportTypographyResolver<'_, '_>,
+    resolver: &mut ExportTypographyResolver<'_, '_, '_>,
 ) -> Vec<PositionedGlyphOutline> {
     let base_size = if font_size_pt.is_finite() && font_size_pt > 0.0 { font_size_pt } else { 0.0 };
     if base_size == 0.0 || !origin_x_pt.is_finite() || !origin_y_pt.is_finite() {
@@ -162,112 +230,124 @@ fn outline_visual_rich_text_rotated_inner(
     let mut pen_x = origin_x_pt;
     let mut line_y = origin_y_pt;
     let line_step = if rich.spans.iter().any(|s| s.text.contains('\n')) {
-        let measured_lh = measure_text_pt_with_typography(rich, base_size, resolver.typography, None).line_height_pt;
+        let measured_lh = measure_text_pt_with_typography_and_ctx(rich, base_size, resolver.typography, None, resolver.layout_ctx).line_height_pt;
         if measured_lh > 0.0 { measured_lh } else { base_size * RICH_TEXT_LINE_HEIGHT_MULT }
     } else {
         base_size * RICH_TEXT_LINE_HEIGHT_MULT
     };
     let mut last_base: Option<BaseGlyphPlacement> = None;
 
+    let rot = OutlineRotation { origin_x_pt, origin_y_pt, cos_a, sin_a, active: rotate_active };
     for span in &rich.spans {
         let span_scale = effective_span_scale(span);
         let glyph_size = base_size * span_scale;
         let y_offset = script_baseline_offset_pt(span.script, base_size);
         let family = span.font_family.as_deref().map_or(FontFamilyKind::UiSans, FontFamilyKind::from_family_name);
 
-        for ch in span.text.chars() {
-            if ch == '\n' {
+        for (seg_idx, line_seg) in span.text.split('\n').enumerate() {
+            if seg_idx > 0 {
                 let (gx, gy) = rotate_point(pen_x, line_y + y_offset, origin_x_pt, origin_y_pt, cos_a, sin_a, rotate_active);
                 out.push(PositionedGlyphOutline {
-                    codepoint: ch,
+                    codepoint: '\n',
                     origin_x_pt: gx,
                     origin_y_pt: gy,
                     advance_x_pt: 0.0,
                     color: span.color,
                     commands: Vec::new(),
+                    font_cache_id: 0,
+                    glyph_id: 0,
+                    font_size_pt: glyph_size,
+                    synthetic_slant: false,
+                    underlined: false,
                 });
                 pen_x = origin_x_pt;
                 line_y += line_step;
                 last_base = None;
-                continue;
             }
-            if ch == '\r' || crate::metrics::is_invisible_ignorable_char(ch) {
-                let (gx, gy) = rotate_point(pen_x, line_y + y_offset, origin_x_pt, origin_y_pt, cos_a, sin_a, rotate_active);
-                out.push(PositionedGlyphOutline {
-                    codepoint: ch,
-                    origin_x_pt: gx,
-                    origin_y_pt: gy,
-                    advance_x_pt: 0.0,
-                    color: span.color,
-                    commands: Vec::new(),
-                });
-                continue;
-            }
-
             let glyph_origin_y = line_y + y_offset;
-            let placement = GlyphPlacement { pen_x, origin_y: glyph_origin_y, size_pt: glyph_size, family };
-            if is_combining_mark(ch) {
-                let (mut commands, anchor_x, anchor_y) = resolver.resolve_combining_mark(ch, placement, span, last_base.as_mut());
-                if rotate_active && !commands.is_empty() {
-                    rotate_commands(&mut commands, origin_x_pt, origin_y_pt, cos_a, sin_a);
+            let stripped;
+            // Preserve ZWNJ/ZWJ (`is_shaping_join_control`) through OpenType shaping so Persian/Arabic
+            // letter joining matches the screen path (`CB-1794`).
+            let strip_before_shape = |ch: char| ch == '\r' || (is_invisible_ignorable_char(ch) && !is_shaping_join_control(ch));
+            let clean_seg = if line_seg.chars().any(strip_before_shape) {
+                let (gx, gy) = rotate_point(pen_x, glyph_origin_y, origin_x_pt, origin_y_pt, cos_a, sin_a, rotate_active);
+                for ch in line_seg.chars().filter(|&ch| strip_before_shape(ch)) {
+                    out.push(PositionedGlyphOutline {
+                        codepoint: ch,
+                        origin_x_pt: gx,
+                        origin_y_pt: gy,
+                        advance_x_pt: 0.0,
+                        color: span.color,
+                        commands: Vec::new(),
+                        font_cache_id: 0,
+                        glyph_id: 0,
+                        font_size_pt: glyph_size,
+                        synthetic_slant: false,
+                        underlined: false,
+                    });
                 }
-                let (rot_x, rot_y) = rotate_point(anchor_x, anchor_y, origin_x_pt, origin_y_pt, cos_a, sin_a, rotate_active);
-                out.push(PositionedGlyphOutline {
-                    codepoint: ch,
-                    origin_x_pt: rot_x,
-                    origin_y_pt: rot_y,
-                    advance_x_pt: 0.0,
-                    color: span.color,
-                    commands,
-                });
-                continue;
-            }
-
-            let (mut commands, adv_em) = if ch.is_whitespace() {
-                last_base = None;
-                let adv_em = resolver.resolve_whitespace_advance_em(ch, span.weight, span.slope, family);
-                (Vec::new(), adv_em)
+                stripped = line_seg.chars().filter(|&ch| !strip_before_shape(ch)).collect::<String>();
+                stripped.as_str()
             } else {
-                let (cmds, adv_em) = resolver.build_glyph_commands(ch, placement, span.weight, span.slope);
-                last_base = Some(BaseGlyphPlacement {
-                    pen_x,
-                    origin_y: glyph_origin_y,
-                    glyph_size,
-                    adv_em: adv_em.max(0.22),
-                    tall_top: is_tall_base(ch),
-                    above_stack: 0,
-                    below_stack: 0,
-                });
-                (cmds, adv_em)
+                line_seg
             };
-            let advance = glyph_size * adv_em;
-            if span.underline && advance > 0.0 {
-                let uy0 = glyph_origin_y + glyph_size * 0.12;
-                let uy1 = glyph_origin_y + glyph_size * 0.18;
-                commands.push(GlyphOutlineCmd::MoveTo { x_pt: pen_x, y_pt: uy0 });
-                commands.push(GlyphOutlineCmd::LineTo { x_pt: pen_x + advance, y_pt: uy0 });
-                commands.push(GlyphOutlineCmd::LineTo { x_pt: pen_x + advance, y_pt: uy1 });
-                commands.push(GlyphOutlineCmd::LineTo { x_pt: pen_x, y_pt: uy1 });
-                commands.push(GlyphOutlineCmd::Close);
-            }
 
-            if rotate_active && !commands.is_empty() {
-                rotate_commands(&mut commands, origin_x_pt, origin_y_pt, cos_a, sin_a);
+            let span_style = ExportSpanStyle { requested_family: span.font_family.as_deref(), family, weight: span.weight, slope: span.slope };
+            resolver.typography.itemize_export_runs_into(span_style, clean_seg, &mut resolver.layout_ctx.export_run_scratch);
+            let run_count = resolver.layout_ctx.export_run_scratch.len();
+            for run_idx in 0..run_count {
+                let Some(&(start, end, tier_opt)) = resolver.layout_ctx.export_run_scratch.get(run_idx) else {
+                    break;
+                };
+                let Some(slice) = clean_seg.get(start..end) else {
+                    continue;
+                };
+                if let Some(tier) = tier_opt
+                    && let Some(face) = resolver.typography.export_face_for_tier(span.weight, span.slope, tier)
+                    && resolver.shape_export_run(face, slice)
+                {
+                    let mut state = OtOutlineEmitState {
+                        span,
+                        family,
+                        glyph_size,
+                        glyph_origin_y,
+                        rot,
+                        pen_x: &mut pen_x,
+                        last_base: &mut last_base,
+                        out: &mut out,
+                    };
+                    resolver.emit_ot_run_outlines(tier, face, slice, &mut state);
+                    continue;
+                }
+                for ch in slice.chars() {
+                    let placement = GlyphPlacement { pen_x, origin_y: glyph_origin_y, size_pt: glyph_size, family };
+                    let adv = resolver.emit_fallback_char_outline(ch, placement, span, rot, &mut last_base, &mut out);
+                    pen_x += adv;
+                }
             }
-            let (rot_x, rot_y) = rotate_point(pen_x, glyph_origin_y, origin_x_pt, origin_y_pt, cos_a, sin_a, rotate_active);
-
-            out.push(PositionedGlyphOutline {
-                codepoint: ch,
-                origin_x_pt: rot_x,
-                origin_y_pt: rot_y,
-                advance_x_pt: advance,
-                color: span.color,
-                commands,
-            });
-            pen_x += advance;
         }
     }
     out
+}
+
+#[derive(Clone, Copy)]
+struct OutlineRotation {
+    origin_x_pt: f64,
+    origin_y_pt: f64,
+    cos_a: f64,
+    sin_a: f64,
+    active: bool,
+}
+
+struct OtOutlineEmitState<'a> {
+    span: &'a RichSpan,
+    family: FontFamilyKind,
+    glyph_size: f64,
+    glyph_origin_y: f64,
+    rot: OutlineRotation,
+    pen_x: &'a mut f64,
+    last_base: &'a mut Option<BaseGlyphPlacement>,
+    out: &'a mut Vec<PositionedGlyphOutline>,
 }
 
 #[derive(Clone, Copy)]
@@ -295,25 +375,279 @@ fn combining_mark_cleanroom_placement(ch: char, placement: GlyphPlacement, last_
     }
 }
 
-struct ExportTypographyResolver<'a, 'b> {
-    typography: &'a ExportTypography,
-    fallbacks: Option<&'b mut Vec<ExportFallbackEvent>>,
+struct ResolvedGlyph {
+    commands: Vec<GlyphOutlineCmd>,
+    advance_em: f64,
+    font_cache_id: u64,
+    glyph_id: u16,
+    synthetic_slant: bool,
 }
 
-impl ExportTypographyResolver<'_, '_> {
+struct ResolvedCombiningMark {
+    commands: Vec<GlyphOutlineCmd>,
+    anchor_x: f64,
+    anchor_y: f64,
+    font_cache_id: u64,
+    glyph_id: u16,
+    synthetic_slant: bool,
+}
+
+struct ExportTypographyResolver<'a, 'b, 'c> {
+    typography: &'a ExportTypography,
+    fallbacks: Option<&'b mut Vec<ExportFallbackEvent>>,
+    layout_ctx: &'c mut TextLayoutContext,
+    use_ctx_outline_cache: bool,
+}
+
+impl ExportTypographyResolver<'_, '_, '_> {
+    fn shape_export_run(&mut self, face: &LoadedFontFace, slice: &str) -> bool {
+        let opts = OtRunOptions { direction: TextDirection::Ltr, tabular_nums: false, kerning: true };
+        shape_sfnt_run_into(face, slice, opts, self.layout_ctx)
+    }
+
+    fn outline_face_gid(&mut self, face: &LoadedFontFace, req: GidOutlineRequest) -> Option<Vec<GlyphOutlineCmd>> {
+        let cache = self.use_ctx_outline_cache.then_some(&mut self.layout_ctx.outline_cache);
+        face.outline_gid_in_cache(req, cache)
+    }
+
+    fn emit_ot_run_outlines(&mut self, tier: ExportFaceTier, face: &LoadedFontFace, slice: &str, state: &mut OtOutlineEmitState<'_>) {
+        let rot = state.rot;
+        let ot_len = self.layout_ctx.ot_glyph_scratch.len();
+        for ot_idx in 0..ot_len {
+            let Some(&ot) = self.layout_ctx.ot_glyph_scratch.get(ot_idx) else {
+                break;
+            };
+            let ch = cluster_char(slice, ot.cluster);
+            let glyph_x = *state.pen_x + ot.x_offset_em * state.glyph_size;
+            let glyph_y = state.glyph_origin_y - ot.y_offset_em * state.glyph_size;
+
+            if is_shaping_join_control(ch) {
+                let (rot_x, rot_y) =
+                    rotate_point(*state.pen_x, state.glyph_origin_y, rot.origin_x_pt, rot.origin_y_pt, rot.cos_a, rot.sin_a, rot.active);
+                state.out.push(PositionedGlyphOutline {
+                    codepoint: ch,
+                    origin_x_pt: rot_x,
+                    origin_y_pt: rot_y,
+                    advance_x_pt: 0.0,
+                    color: state.span.color,
+                    commands: Vec::new(),
+                    font_cache_id: 0,
+                    glyph_id: 0,
+                    font_size_pt: state.glyph_size,
+                    synthetic_slant: false,
+                    underlined: false,
+                });
+                continue;
+            }
+
+            if ch.is_whitespace() {
+                *state.last_base = None;
+                let advance = state.glyph_size * ot.x_advance_em;
+                let mut commands = Vec::new();
+                let underlined = state.span.underline && advance > 0.0;
+                append_underline_if_needed(state.span, *state.pen_x, state.glyph_origin_y, state.glyph_size, advance, &mut commands);
+                if rot.active && !commands.is_empty() {
+                    rotate_commands(&mut commands, rot.origin_x_pt, rot.origin_y_pt, rot.cos_a, rot.sin_a);
+                }
+                let (rot_x, rot_y) =
+                    rotate_point(*state.pen_x, state.glyph_origin_y, rot.origin_x_pt, rot.origin_y_pt, rot.cos_a, rot.sin_a, rot.active);
+                state.out.push(PositionedGlyphOutline {
+                    codepoint: ch,
+                    origin_x_pt: rot_x,
+                    origin_y_pt: rot_y,
+                    advance_x_pt: advance,
+                    color: state.span.color,
+                    commands,
+                    font_cache_id: 0,
+                    glyph_id: 0,
+                    font_size_pt: state.glyph_size,
+                    synthetic_slant: false,
+                    underlined,
+                });
+                *state.pen_x += advance;
+                continue;
+            }
+
+            let outlined = if ot.gid != 0 {
+                self.outline_face_gid(
+                    face,
+                    GidOutlineRequest {
+                        gid: ot.gid,
+                        ch,
+                        slope: state.span.slope,
+                        origin_x_pt: glyph_x,
+                        origin_y_pt: glyph_y,
+                        font_size_pt: state.glyph_size,
+                    },
+                )
+            } else {
+                None
+            };
+            if let Some(mut commands) = outlined {
+                self.typography.record_tier_fallback_char(tier, face, state.span.font_family.as_deref(), ch, &mut self.fallbacks);
+                let is_mark = is_combining_mark(ch);
+                let advance = if is_mark { 0.0 } else { state.glyph_size * ot.x_advance_em };
+                if !is_mark {
+                    *state.last_base = Some(BaseGlyphPlacement {
+                        pen_x: *state.pen_x,
+                        origin_y: state.glyph_origin_y,
+                        glyph_size: state.glyph_size,
+                        adv_em: ot.x_advance_em.max(0.22),
+                        tall_top: is_tall_base(ch),
+                        above_stack: 0,
+                        below_stack: 0,
+                    });
+                }
+                let underlined = state.span.underline && advance > 0.0;
+                append_underline_if_needed(state.span, *state.pen_x, state.glyph_origin_y, state.glyph_size, advance, &mut commands);
+                if rot.active && !commands.is_empty() {
+                    rotate_commands(&mut commands, rot.origin_x_pt, rot.origin_y_pt, rot.cos_a, rot.sin_a);
+                }
+                let (rot_x, rot_y) = rotate_point(glyph_x, glyph_y, rot.origin_x_pt, rot.origin_y_pt, rot.cos_a, rot.sin_a, rot.active);
+                state.out.push(PositionedGlyphOutline {
+                    codepoint: ch,
+                    origin_x_pt: rot_x,
+                    origin_y_pt: rot_y,
+                    advance_x_pt: advance,
+                    color: state.span.color,
+                    commands,
+                    font_cache_id: face.cache_id(),
+                    glyph_id: ot.gid,
+                    font_size_pt: state.glyph_size,
+                    synthetic_slant: face.is_synthetic_slant(state.span.slope),
+                    underlined,
+                });
+                *state.pen_x += advance;
+            } else {
+                let placement =
+                    GlyphPlacement { pen_x: *state.pen_x, origin_y: state.glyph_origin_y, size_pt: state.glyph_size, family: state.family };
+                let adv = self.emit_fallback_char_outline(ch, placement, state.span, rot, state.last_base, state.out);
+                *state.pen_x += adv;
+            }
+        }
+    }
+
+    fn emit_fallback_char_outline(
+        &mut self,
+        ch: char,
+        placement: GlyphPlacement,
+        span: &RichSpan,
+        rot: OutlineRotation,
+        last_base: &mut Option<BaseGlyphPlacement>,
+        out: &mut Vec<PositionedGlyphOutline>,
+    ) -> f64 {
+        if is_shaping_join_control(ch) {
+            let (rot_x, rot_y) =
+                rotate_point(placement.pen_x, placement.origin_y, rot.origin_x_pt, rot.origin_y_pt, rot.cos_a, rot.sin_a, rot.active);
+            out.push(PositionedGlyphOutline {
+                codepoint: ch,
+                origin_x_pt: rot_x,
+                origin_y_pt: rot_y,
+                advance_x_pt: 0.0,
+                color: span.color,
+                commands: Vec::new(),
+                font_cache_id: 0,
+                glyph_id: 0,
+                font_size_pt: placement.size_pt,
+                synthetic_slant: false,
+                underlined: false,
+            });
+            return 0.0;
+        }
+        if is_combining_mark(ch) {
+            let mut resolved = self.resolve_combining_mark(ch, placement, span, last_base.as_mut());
+            if rot.active && !resolved.commands.is_empty() {
+                rotate_commands(&mut resolved.commands, rot.origin_x_pt, rot.origin_y_pt, rot.cos_a, rot.sin_a);
+            }
+            let (rot_x, rot_y) =
+                rotate_point(resolved.anchor_x, resolved.anchor_y, rot.origin_x_pt, rot.origin_y_pt, rot.cos_a, rot.sin_a, rot.active);
+            out.push(PositionedGlyphOutline {
+                codepoint: ch,
+                origin_x_pt: rot_x,
+                origin_y_pt: rot_y,
+                advance_x_pt: 0.0,
+                color: span.color,
+                commands: resolved.commands,
+                font_cache_id: resolved.font_cache_id,
+                glyph_id: resolved.glyph_id,
+                font_size_pt: placement.size_pt,
+                synthetic_slant: resolved.synthetic_slant,
+                underlined: false,
+            });
+            return 0.0;
+        }
+
+        let mut resolved = if ch.is_whitespace() {
+            *last_base = None;
+            let adv_em = self.resolve_whitespace_advance_em(ch, span.font_family.as_deref(), span.weight, span.slope, placement.family);
+            ResolvedGlyph { commands: Vec::new(), advance_em: adv_em, font_cache_id: 0, glyph_id: 0, synthetic_slant: false }
+        } else {
+            let res = self.build_glyph_commands(ch, placement, span.font_family.as_deref(), span.weight, span.slope);
+            *last_base = Some(BaseGlyphPlacement {
+                pen_x: placement.pen_x,
+                origin_y: placement.origin_y,
+                glyph_size: placement.size_pt,
+                adv_em: res.advance_em.max(0.22),
+                tall_top: is_tall_base(ch),
+                above_stack: 0,
+                below_stack: 0,
+            });
+            res
+        };
+        let advance = placement.size_pt * resolved.advance_em;
+        let underlined = span.underline && advance > 0.0;
+        append_underline_if_needed(span, placement.pen_x, placement.origin_y, placement.size_pt, advance, &mut resolved.commands);
+        if rot.active && !resolved.commands.is_empty() {
+            rotate_commands(&mut resolved.commands, rot.origin_x_pt, rot.origin_y_pt, rot.cos_a, rot.sin_a);
+        }
+        let (rot_x, rot_y) = rotate_point(placement.pen_x, placement.origin_y, rot.origin_x_pt, rot.origin_y_pt, rot.cos_a, rot.sin_a, rot.active);
+        out.push(PositionedGlyphOutline {
+            codepoint: ch,
+            origin_x_pt: rot_x,
+            origin_y_pt: rot_y,
+            advance_x_pt: advance,
+            color: span.color,
+            commands: resolved.commands,
+            font_cache_id: resolved.font_cache_id,
+            glyph_id: resolved.glyph_id,
+            font_size_pt: placement.size_pt,
+            synthetic_slant: resolved.synthetic_slant,
+            underlined,
+        });
+        advance
+    }
+
     fn resolve_combining_mark(
         &mut self,
         ch: char,
         placement: GlyphPlacement,
         span: &RichSpan,
         last_base: Option<&mut BaseGlyphPlacement>,
-    ) -> (Vec<GlyphOutlineCmd>, f64, f64) {
+    ) -> ResolvedCombiningMark {
         let (cr_x, cr_y, cr_size, cr_adv, y_shift) = combining_mark_cleanroom_placement(ch, placement, last_base);
-        if let Some((cmds, _)) =
+        if let Some(outlined) =
             self.typography.outline_primary_char(span.weight, span.slope, ch, placement.pen_x, placement.origin_y, placement.size_pt)
-            && !cmds.is_empty()
+            && !outlined.commands.is_empty()
         {
-            return (cmds, placement.pen_x, placement.origin_y);
+            if let Some(req) = span.font_family.as_deref()
+                && !self.typography.primary_face_satisfies_family(Some(req), span.weight, span.slope)
+                && let Some(events) = self.fallbacks.as_deref_mut()
+            {
+                let fallback_name = self.typography.primary_face_name(span.weight, span.slope).unwrap_or("default export font");
+                record_fallback_event(
+                    events,
+                    FontFallbackSource::HostSystemFont { face_name: format!("{fallback_name} (requested font '{}' not found)", req.trim()) },
+                    ch,
+                );
+            }
+            return ResolvedCombiningMark {
+                commands: outlined.commands,
+                anchor_x: placement.pen_x,
+                anchor_y: placement.origin_y,
+                font_cache_id: outlined.font_cache_id,
+                glyph_id: outlined.glyph_id,
+                synthetic_slant: outlined.synthetic_slant,
+            };
         }
         if !self.typography.has_primary_face()
             && let Some(events) = self.fallbacks.as_deref_mut()
@@ -329,17 +663,31 @@ impl ExportTypographyResolver<'_, '_> {
             origin_y_pt: placement.origin_y,
             font_size_pt: placement.size_pt,
         };
-        if let Some((cmds, _, face_name)) = self.typography.runtime_dir_fonts().outline_char_with_face_name(req) {
+        if let Some((outlined, face_name)) = self.typography.runtime_dir_fonts().outline_char_with_face_name(req) {
             if let Some(events) = self.fallbacks.as_deref_mut() {
                 record_fallback_event(events, FontFallbackSource::RuntimeFontsDir { face_name }, ch);
             }
-            return (cmds, placement.pen_x, placement.origin_y);
+            return ResolvedCombiningMark {
+                commands: outlined.commands,
+                anchor_x: placement.pen_x,
+                anchor_y: placement.origin_y,
+                font_cache_id: outlined.font_cache_id,
+                glyph_id: outlined.glyph_id,
+                synthetic_slant: outlined.synthetic_slant,
+            };
         }
-        if let Some((cmds, _, face_name)) = self.typography.host_fonts().outline_char_with_face_name(req) {
+        if let Some((outlined, face_name)) = self.typography.host_fonts().outline_char_with_face_name(req) {
             if let Some(events) = self.fallbacks.as_deref_mut() {
                 record_fallback_event(events, FontFallbackSource::HostSystemFont { face_name }, ch);
             }
-            return (cmds, placement.pen_x, placement.origin_y);
+            return ResolvedCombiningMark {
+                commands: outlined.commands,
+                anchor_x: placement.pen_x,
+                anchor_y: placement.origin_y,
+                font_cache_id: outlined.font_cache_id,
+                glyph_id: outlined.glyph_id,
+                synthetic_slant: outlined.synthetic_slant,
+            };
         }
         if let Some(events) = self.fallbacks.as_deref_mut() {
             record_fallback_event(events, FontFallbackSource::CleanroomStrokeOutline, ch);
@@ -356,21 +704,50 @@ impl ExportTypographyResolver<'_, '_> {
                 y_shift,
             },
         );
-        (cmds, cr_x, cr_y)
+        ResolvedCombiningMark { commands: cmds, anchor_x: cr_x, anchor_y: cr_y, font_cache_id: 0, glyph_id: 0, synthetic_slant: false }
     }
 
-    fn resolve_whitespace_advance_em(&self, ch: char, weight: SpanWeight, slope: SpanSlope, family: FontFamilyKind) -> f64 {
+    fn resolve_whitespace_advance_em(
+        &self,
+        ch: char,
+        requested_family: Option<&str>,
+        weight: SpanWeight,
+        slope: SpanSlope,
+        family: FontFamilyKind,
+    ) -> f64 {
         if ch == '\t' {
-            return 4.0 * self.resolve_whitespace_advance_em(' ', weight, slope, family);
+            return 4.0 * self.resolve_whitespace_advance_em(' ', requested_family, weight, slope, family);
         }
-        self.typography.resolve_advance_em(family, weight, slope, ch).0
+        self.typography.resolve_advance_em_for_family(requested_family, family, weight, slope, ch).0
     }
 
-    fn build_glyph_commands(&mut self, ch: char, placement: GlyphPlacement, weight: SpanWeight, slope: SpanSlope) -> (Vec<GlyphOutlineCmd>, f64) {
-        if let Some((cmds, face_adv_em)) =
-            self.typography.outline_primary_char(weight, slope, ch, placement.pen_x, placement.origin_y, placement.size_pt)
-        {
-            return (cmds, face_adv_em);
+    fn build_glyph_commands(
+        &mut self,
+        ch: char,
+        placement: GlyphPlacement,
+        requested_family: Option<&str>,
+        weight: SpanWeight,
+        slope: SpanSlope,
+    ) -> ResolvedGlyph {
+        if let Some(outlined) = self.typography.outline_primary_char(weight, slope, ch, placement.pen_x, placement.origin_y, placement.size_pt) {
+            if let Some(req) = requested_family
+                && !self.typography.primary_face_satisfies_family(Some(req), weight, slope)
+                && let Some(events) = self.fallbacks.as_deref_mut()
+            {
+                let fallback_name = self.typography.primary_face_name(weight, slope).unwrap_or("default export font");
+                record_fallback_event(
+                    events,
+                    FontFallbackSource::HostSystemFont { face_name: format!("{fallback_name} (requested font '{}' not found)", req.trim()) },
+                    ch,
+                );
+            }
+            return ResolvedGlyph {
+                commands: outlined.commands,
+                advance_em: outlined.advance_em,
+                font_cache_id: outlined.font_cache_id,
+                glyph_id: outlined.glyph_id,
+                synthetic_slant: outlined.synthetic_slant,
+            };
         }
         if !self.typography.has_primary_face()
             && let Some(events) = self.fallbacks.as_deref_mut()
@@ -386,17 +763,29 @@ impl ExportTypographyResolver<'_, '_> {
             origin_y_pt: placement.origin_y,
             font_size_pt: placement.size_pt,
         };
-        if let Some((cmds, face_adv_em, face_name)) = self.typography.runtime_dir_fonts().outline_char_with_face_name(req) {
+        if let Some((outlined, face_name)) = self.typography.runtime_dir_fonts().outline_char_with_face_name(req) {
             if let Some(events) = self.fallbacks.as_deref_mut() {
                 record_fallback_event(events, FontFallbackSource::RuntimeFontsDir { face_name }, ch);
             }
-            return (cmds, face_adv_em);
+            return ResolvedGlyph {
+                commands: outlined.commands,
+                advance_em: outlined.advance_em,
+                font_cache_id: outlined.font_cache_id,
+                glyph_id: outlined.glyph_id,
+                synthetic_slant: outlined.synthetic_slant,
+            };
         }
-        if let Some((cmds, face_adv_em, face_name)) = self.typography.host_fonts().outline_char_with_face_name(req) {
+        if let Some((outlined, face_name)) = self.typography.host_fonts().outline_char_with_face_name(req) {
             if let Some(events) = self.fallbacks.as_deref_mut() {
                 record_fallback_event(events, FontFallbackSource::HostSystemFont { face_name }, ch);
             }
-            return (cmds, face_adv_em);
+            return ResolvedGlyph {
+                commands: outlined.commands,
+                advance_em: outlined.advance_em,
+                font_cache_id: outlined.font_cache_id,
+                glyph_id: outlined.glyph_id,
+                synthetic_slant: outlined.synthetic_slant,
+            };
         }
         if let Some(events) = self.fallbacks.as_deref_mut() {
             record_fallback_event(events, FontFallbackSource::CleanroomStrokeOutline, ch);
@@ -414,7 +803,7 @@ impl ExportTypographyResolver<'_, '_> {
                 y_shift: 0.0,
             },
         );
-        (cmds, adv_em)
+        ResolvedGlyph { commands: cmds, advance_em: adv_em, font_cache_id: 0, glyph_id: 0, synthetic_slant: false }
     }
 }
 
@@ -440,6 +829,18 @@ pub(super) const fn is_below_combining_mark(ch: char) -> bool {
         ch as u32,
         0x0316..=0x0333 | 0x0339..=0x033C | 0x0345 | 0x0347..=0x0349 | 0x034D | 0x034E | 0x0353..=0x0356 | 0x0359 | 0x035A | 0x035C | 0x0362
     )
+}
+
+fn append_underline_if_needed(span: &RichSpan, pen_x: f64, glyph_origin_y: f64, glyph_size: f64, advance: f64, commands: &mut Vec<GlyphOutlineCmd>) {
+    if span.underline && advance > 0.0 {
+        let uy0 = glyph_origin_y + glyph_size * 0.12;
+        let uy1 = glyph_origin_y + glyph_size * 0.18;
+        commands.push(GlyphOutlineCmd::MoveTo { x_pt: pen_x, y_pt: uy0 });
+        commands.push(GlyphOutlineCmd::LineTo { x_pt: pen_x + advance, y_pt: uy0 });
+        commands.push(GlyphOutlineCmd::LineTo { x_pt: pen_x + advance, y_pt: uy1 });
+        commands.push(GlyphOutlineCmd::LineTo { x_pt: pen_x, y_pt: uy1 });
+        commands.push(GlyphOutlineCmd::Close);
+    }
 }
 
 fn rotate_point(x: f64, y: f64, cx: f64, cy: f64, cos_a: f64, sin_a: f64, active: bool) -> (f64, f64) {

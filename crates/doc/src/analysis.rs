@@ -16,19 +16,24 @@ pub mod summary_matrix;
 pub use descriptor::*;
 pub use summary_matrix::*;
 
+mod assumptions;
 mod biostats;
 mod biostats_anova;
 mod formula;
 mod hook_parser;
+mod level_numbering;
 mod multiplicity;
 mod power;
 mod regression;
 mod transforms;
+mod validate;
 
+pub use assumptions::*;
 pub use biostats::*;
 pub use biostats_anova::*;
 pub use formula::*;
 pub use hook_parser::*;
+pub use level_numbering::*;
 pub use multiplicity::*;
 pub use power::*;
 pub use regression::*;
@@ -194,11 +199,13 @@ impl AnalysisKind {
             Self::PassingBablok(_) => String::from("Passing-Bablok regression"),
             Self::OneWayAnova(s) => match s.method {
                 OneWayMethod::OrdinaryAnova => String::from("Ordinary one-way ANOVA"),
+                OneWayMethod::WelchAnova => String::from("Welch's ANOVA"),
                 OneWayMethod::BrownForsytheAndWelch => String::from("Brown-Forsythe and Welch ANOVA"),
                 OneWayMethod::RepeatedMeasures { .. } => String::from("RM one-way ANOVA"),
                 OneWayMethod::KruskalWallis => String::from("Kruskal-Wallis test"),
                 OneWayMethod::Friedman => String::from("Friedman test"),
                 OneWayMethod::LognormalOrdinary => String::from("Lognormal one-way ANOVA"),
+                OneWayMethod::LognormalWelch => String::from("Lognormal Welch's ANOVA"),
                 OneWayMethod::LognormalWelchBf => String::from("Lognormal Brown-Forsythe and Welch ANOVA"),
                 OneWayMethod::LognormalRepeatedMeasures { .. } => String::from("Lognormal RM one-way ANOVA"),
                 OneWayMethod::TrimmedMeansAnova => String::from("Trimmed-means one-way ANOVA"),
@@ -247,7 +254,7 @@ impl AnalysisKind {
             Self::Multivariate(MultivariateSpec::CorrelationMatrix { .. }) => String::from("Correlation matrix"),
             Self::Multivariate(MultivariateSpec::Clustering { .. }) => String::from("Cluster analysis"),
             Self::Multivariate(MultivariateSpec::MultipleImputation { .. }) => String::from("Multiple imputation"),
-            Self::LinearRegression(_) => String::from("Simple linear regression"),
+            Self::LinearRegression(s) => String::from(if s.deming_model_ii { "Deming regression" } else { "Simple linear regression" }),
             Self::NonlinearRegression(fit) => format!("Nonlinear regression ({})", humanize_equation_id(&fit.equation_id)),
             Self::FitSplineLowess(s) => format!("Spline / LOWESS ({})", s.method.label()),
             Self::PValueStack(s) => format!("Analyze stack of P values ({})", s.method.label()),
@@ -285,6 +292,9 @@ impl AnalysisKind {
     /// filtering and `Change Data Analyzed` retargeting).
     #[must_use]
     pub fn is_compatible_with(&self, table_kind: TableKind) -> bool {
+        if !self.descriptor().supports_table_kind(table_kind) {
+            return false;
+        }
         match self {
             Self::Contingency(s) => match table_kind {
                 TableKind::Contingency => true,
@@ -324,7 +334,12 @@ impl AnalysisKind {
                 }
                 TransformAnalysisSpec::Simulate { .. } | TransformAnalysisSpec::RandomSample { .. } => true,
             },
-            other => other.descriptor().supports_table_kind(table_kind),
+            Self::OneWayAnova(s) => match table_kind {
+                TableKind::Column | TableKind::MultipleVariables => true,
+                TableKind::Grouped => matches!(s.method, OneWayMethod::RepeatedMeasures { .. }),
+                _ => false,
+            },
+            _ => true,
         }
     }
 
@@ -523,6 +538,7 @@ impl AnalysisKind {
             }
             HookSource::ResultScalar { result_sheet_id, .. } => f(result_sheet_id),
             HookSource::ColumnTitleValue { data_sheet_id, .. } => f(data_sheet_id),
+            HookSource::FileConstant(_) => {}
         });
         match self {
             Self::PowerAnalysis(p) => {
@@ -591,6 +607,46 @@ impl AnalysisKind {
         ids.dedup();
         ids
     }
+
+    /// Borrow the embedded [`MultiplicitySpec`] when this analysis kind configures multiple comparisons.
+    #[must_use]
+    pub fn multiplicity_spec(&self) -> Option<&MultiplicitySpec> {
+        match self {
+            Self::OneWayAnova(s) => Some(&s.multiplicity),
+            Self::FactorialAnova(s) => Some(&s.multiplicity),
+            Self::Ancova(s) => Some(&s.multiplicity),
+            Self::NestedComparison(s) => Some(&s.multiplicity),
+            Self::MultipleRowTTests(s) => Some(&s.multiplicity),
+            Self::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => Some(multiplicity),
+            _ => None,
+        }
+    }
+}
+
+/// Optional scientist-declared intent for an analysis (`SP8.5`, `SPD11`).
+///
+/// Stored strictly as the scientist's declaration: CurveBook does not verify when analytical
+/// choices were made, and declaring [`Self::PreSpecified`] never overrides post-selection or
+/// exploratory labels (`SP3.2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum StudyIntent {
+    /// Analysis declared by the scientist as pre-specified prior to inspecting the data.
+    #[serde(alias = "pre_specified", alias = "prespecified", alias = "pre-specified")]
+    PreSpecified,
+    /// Analysis declared by the scientist as exploratory / hypothesis-generating.
+    #[serde(alias = "exploratory")]
+    Exploratory,
+}
+
+impl StudyIntent {
+    /// Plain-language display label for reports and UI controls.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::PreSpecified => "Pre-specified",
+            Self::Exploratory => "Exploratory",
+        }
+    }
 }
 
 /// Stateful, mutable analysis node linking an upstream `DataSheet` (or analyzable `ResultSheet`)
@@ -616,6 +672,19 @@ pub struct AnalysisSpec {
     pub p_value_format: PValueFormat,
     /// When `true`, emit significance star tiers (`*`/`**`/`***`/`****`/`ns`) alongside formatted *p*-values; defaults to `false` (opt-in).
     pub show_significance_stars: bool,
+    /// Optional scientist-supplied label for the experimental unit (for example `"mouse"`, `"dish"`, `"patient"`), unset by default (`SP8.1`, `SPD11`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental_unit: Option<String>,
+    /// Optional scientist-supplied label for the target estimand (for example `"mean difference vs. control"`), unset by default (`SP8.1`, `SPD11`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_estimand: Option<String>,
+    /// Optional scientist-declared study intent (`PreSpecified` or `Exploratory`), unset (`None`) by default (`SP8.5`, `SPD11`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub study_intent: Option<StudyIntent>,
+    /// Groups counted by the level numbers in `kind` (control, selected pairs, preselected cells) of an
+    /// analysis on a Multiple Variables table; empty when `kind` stores no such number.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub level_numbering: Vec<LevelNumbering>,
     /// Concrete statistical, regression, or transformation payload.
     pub kind: AnalysisKind,
 }
@@ -635,6 +704,10 @@ impl AnalysisSpec {
             confidence_level: ConfidenceLevel::DEFAULT_95,
             p_value_format: PValueFormat::FourDecimal,
             show_significance_stars: false,
+            experimental_unit: None,
+            target_estimand: None,
+            study_intent: None,
+            level_numbering: Vec::new(),
             kind,
         };
         spec.validate_structural()?;
@@ -658,6 +731,10 @@ impl AnalysisSpec {
             confidence_level: ConfidenceLevel::DEFAULT_95,
             p_value_format: PValueFormat::FourDecimal,
             show_significance_stars: false,
+            experimental_unit: None,
+            target_estimand: None,
+            study_intent: None,
+            level_numbering: Vec::new(),
             kind,
         };
         spec.validate_structural()?;
@@ -668,6 +745,8 @@ impl AnalysisSpec {
     /// and [`PowerAnalysisSpec::validate_domain`] when configured for power analysis).
     pub fn validate_structural(&self) -> Result<(), DocError> {
         self.id.validate_non_empty_bounded()?;
+        validate_title(&self.auto_title)?;
+        crate::error::validate_data_sets(self.selected_data_sets.len())?;
         match (&self.kind, &self.source_sheet_id) {
             (AnalysisKind::ImportedSnapshot(snapshot), maybe_src) => {
                 validate_title(&snapshot.original_kind_label)?;
@@ -685,6 +764,13 @@ impl AnalysisSpec {
         if let Some(custom) = &self.custom_title {
             validate_title(custom)?;
         }
+        if let Some(unit) = &self.experimental_unit {
+            validate_title(unit)?;
+        }
+        if let Some(estimand) = &self.target_estimand {
+            validate_title(estimand)?;
+        }
+        self.kind.validate_structural()?;
         if self.first_non_finite_float().is_some() {
             return Err(DocError::InvalidAnalysisSpec { reason: "analysis specification contains a non-finite float" });
         }
@@ -698,9 +784,6 @@ impl AnalysisSpec {
             return Err(DocError::InvalidAnalysisSpec {
                 reason: "nonparametric row-wise rank tests cannot be combined with lognormal or ratio-paired parametric tests",
             });
-        }
-        if let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { roles: Some(roles), .. }) = &self.kind {
-            roles.validate()?;
         }
         for hook in self.kind.hooked_sources() {
             if let Some(sid) = hook.upstream_sheet_id() {
@@ -742,6 +825,35 @@ impl AnalysisSpec {
         }
         self.custom_title = custom.filter(|s| !s.trim().is_empty());
         Ok(())
+    }
+
+    /// Set or clear the optional scientist-supplied experimental unit label (`SP8.1`, `SPD11`).
+    pub fn set_experimental_unit(&mut self, unit: Option<String>) -> Result<(), DocError> {
+        if let Some(u) = &unit {
+            validate_title(u)?;
+        }
+        self.experimental_unit = unit.and_then(|s| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
+        });
+        Ok(())
+    }
+
+    /// Set or clear the optional scientist-supplied target estimand label (`SP8.1`, `SPD11`).
+    pub fn set_target_estimand(&mut self, estimand: Option<String>) -> Result<(), DocError> {
+        if let Some(e) = &estimand {
+            validate_title(e)?;
+        }
+        self.target_estimand = estimand.and_then(|s| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
+        });
+        Ok(())
+    }
+
+    /// Set or clear the optional scientist-declared study intent (`SP8.5`, `SPD11`).
+    pub fn set_study_intent(&mut self, intent: Option<StudyIntent>) {
+        self.study_intent = intent;
     }
 
     /// Update the analysis confidence level (`0.01..=99.99` percent).
@@ -795,6 +907,14 @@ impl<'de> serde::Deserialize<'de> for AnalysisSpec {
             p_value_format: PValueFormat,
             #[serde(default)]
             show_significance_stars: bool,
+            #[serde(default)]
+            experimental_unit: Option<String>,
+            #[serde(default)]
+            target_estimand: Option<String>,
+            #[serde(default)]
+            study_intent: Option<StudyIntent>,
+            #[serde(default)]
+            level_numbering: Vec<LevelNumbering>,
             kind: AnalysisKind,
         }
 
@@ -808,6 +928,10 @@ impl<'de> serde::Deserialize<'de> for AnalysisSpec {
             confidence_level: raw.confidence_level,
             p_value_format: raw.p_value_format,
             show_significance_stars: raw.show_significance_stars,
+            experimental_unit: raw.experimental_unit,
+            target_estimand: raw.target_estimand,
+            study_intent: raw.study_intent,
+            level_numbering: raw.level_numbering,
             kind: raw.kind,
         };
         spec.validate_structural().map_err(serde::de::Error::custom)?;
@@ -850,7 +974,7 @@ mod linear_spec_tests {
 
     #[test]
     fn linear_regression_spec_backward_compat_and_deming_error_spec() {
-        assert_eq!(CURRENT_SCHEMA_VERSION, 12);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 16);
 
         let levene_default: LeveneTestSpec = serde_json::from_str("{}").unwrap();
         assert_eq!(levene_default.center, LeveneCenter::Median);
@@ -929,5 +1053,95 @@ mod linear_spec_tests {
 
         let blank_name = ExtractRoleBindings { x: Some(ExtractColumnRef::Name(String::from("   "))), ..Default::default() };
         assert!(blank_name.validate().is_err());
+    }
+
+    #[test]
+    fn analysis_spec_optional_study_fields_defaults_aliases_and_bounds() {
+        use super::{AnalysisSpec, StudyIntent, TwoGroupSpec};
+
+        // Defaults are unset (None) and omitted when serialized.
+        let mut spec = AnalysisSpec::new("res-1", "ds-1", AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
+        assert_eq!(spec.experimental_unit, None);
+        assert_eq!(spec.target_estimand, None);
+        assert_eq!(spec.study_intent, None);
+        let serialized = serde_json::to_value(&spec).unwrap();
+        assert!(serialized.get("experimental_unit").is_none());
+        assert!(serialized.get("target_estimand").is_none());
+        assert!(serialized.get("study_intent").is_none());
+
+        // Legacy JSON without the three optional fields deserializes cleanly.
+        let roundtrip: AnalysisSpec = serde_json::from_value(serialized).unwrap();
+        assert_eq!(roundtrip, spec);
+
+        // StudyIntent serde aliases (snake_case & PascalCase).
+        assert_eq!(serde_json::from_str::<StudyIntent>("\"pre_specified\"").unwrap(), StudyIntent::PreSpecified);
+        assert_eq!(serde_json::from_str::<StudyIntent>("\"PreSpecified\"").unwrap(), StudyIntent::PreSpecified);
+        assert_eq!(serde_json::from_str::<StudyIntent>("\"exploratory\"").unwrap(), StudyIntent::Exploratory);
+        assert_eq!(serde_json::from_str::<StudyIntent>("\"Exploratory\"").unwrap(), StudyIntent::Exploratory);
+
+        // Setters trim whitespace, collapse empty to None, and enforce title length bounds.
+        spec.set_experimental_unit(Some(String::from("  mouse  "))).unwrap();
+        spec.set_target_estimand(Some(String::from("  mean difference vs. vehicle  "))).unwrap();
+        spec.set_study_intent(Some(StudyIntent::PreSpecified));
+        assert_eq!(spec.experimental_unit.as_deref(), Some("mouse"));
+        assert_eq!(spec.target_estimand.as_deref(), Some("mean difference vs. vehicle"));
+        assert_eq!(spec.study_intent, Some(StudyIntent::PreSpecified));
+        let rt_populated: AnalysisSpec = serde_json::from_str(&serde_json::to_string(&spec).unwrap()).unwrap();
+        assert_eq!(rt_populated, spec);
+
+        spec.set_experimental_unit(Some(String::from("   "))).unwrap();
+        assert_eq!(spec.experimental_unit, None);
+        let oversized = "x".repeat(crate::error::MAX_TITLE_BYTES + 1);
+        assert!(spec.set_experimental_unit(Some(oversized.clone())).is_err());
+        assert!(spec.set_target_estimand(Some(oversized)).is_err());
+    }
+
+    #[test]
+    fn analysis_spec_validate_enforces_structural_and_power_rules() {
+        use super::{AnalysisSpec, PowerAnalysisSpec, PowerEffectSpec, PowerSolveTarget};
+        use crate::error::DocError;
+
+        let valid_power = PowerAnalysisSpec {
+            solve_target: PowerSolveTarget::SampleSize,
+            target_power: Some(0.8),
+            effect: PowerEffectSpec::Standardized(0.5),
+            ..PowerAnalysisSpec::default()
+        };
+        let mut spec = AnalysisSpec::new("analysis_1", "table_1", AnalysisKind::PowerAnalysis(valid_power)).expect("valid power spec");
+        assert!(spec.validate().is_ok());
+
+        // Structurally valid power spec missing solver-required effect must fail full `validate()`.
+        let incomplete_power = PowerAnalysisSpec {
+            solve_target: PowerSolveTarget::SampleSize,
+            target_power: Some(0.8),
+            effect: PowerEffectSpec::Unspecified,
+            ..PowerAnalysisSpec::default()
+        };
+        spec.update_kind(AnalysisKind::PowerAnalysis(incomplete_power));
+        assert!(spec.validate_structural().is_ok());
+        assert!(matches!(spec.validate(), Err(DocError::InvalidAnalysisSpec { .. })));
+
+        // Structurally invalid spec (missing source_sheet_id on non-imported analysis) also fails `validate()`.
+        let mut missing_source = AnalysisSpec::new("analysis_2", "table_1", AnalysisKind::LinearRegression(LinearRegressionSpec::default()))
+            .expect("valid linear regression spec");
+        missing_source.source_sheet_id = None;
+        assert!(matches!(missing_source.validate(), Err(DocError::InvalidAnalysisSpec { .. })));
+
+        // Oversized EquivalenceSpec::reason fails validate_structural with TitleTooLong.
+        let oversized_reason = "r".repeat(crate::error::MAX_TITLE_BYTES + 1);
+        let eq_spec = super::TwoGroupSpec {
+            equivalence: Some(super::EquivalenceSpec {
+                lower: -1.0,
+                upper: 1.0,
+                unit: super::EquivalenceBoundsUnit::Raw,
+                reason: Some(oversized_reason),
+            }),
+            ..super::TwoGroupSpec::default()
+        };
+        let eq_analysis = AnalysisSpec::new("analysis_eq", "table_1", AnalysisKind::TwoGroupComparison(eq_spec));
+        assert!(matches!(
+            eq_analysis,
+            Err(DocError::TitleTooLong { max, .. }) if max == crate::error::MAX_TITLE_BYTES
+        ));
     }
 }

@@ -8,28 +8,78 @@ use curvebook_doc::{
     ResultProvenance, ResultStatus, ResultTab, SheetCellRange, SheetFolderKind, SheetId, SheetOrigin, SheetSection, SubcolumnMode, TableArchetype,
     TableKind, validate_project_cells, validate_title,
 };
+use curvebook_palette::Rgba8;
 use curvebook_transform::{ImportPipelineOptions, ImportSourcePayload, apply_import_link_pipeline};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::clone_family::allocate_new_sheet_id;
 use super::create_delete::{next_unique_id_with_reserved, validate_sheet_and_project_budget};
 use crate::cmd::Ctx;
 use crate::cmd::helpers::{
-    apply_result_tab_metadata_to_sheet, bad_input, bad_input_ptr, clip_safe_title, parse_sheet_id, require_data_sheet_mut, require_result_sheet,
-    sanitize_title_controls, select_result_tab, sheet_id_exists,
+    apply_result_tab_metadata_to_sheet, bad_input, bad_input_ptr, clip_safe_title, parse_color_string, parse_sheet_id, require_data_sheet_mut,
+    require_result_sheet, sanitize_title_controls, select_result_tab, sheet_id_exists,
 };
 use crate::cmd::params::NonEmptyStrSchema;
 use crate::cmd::project::RecalcSummary;
+use crate::cmd::table::convert::remap_dependents_of_unfrozen_result;
 use crate::{CommandOutcome, EngineError};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SheetIdParams {
-    /// Target DataSheet ID.
+    /// Target DataSheet or ResultSheet ID.
     #[schemars(length(min = 1))]
     pub sheet_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetSheetColorTagParams {
+    /// Target sheet ID in any project section (`Data`, `Info`, `Analyses`, `Graphs`, or `Layouts`).
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Optional highlight colour tag (`#RRGGBB`, `#RRGGBBAA`, `rgb(...)`, named colour, or `{ r, g, b, a }` `Rgba8` object); pass `null` or omit to clear.
+    #[serde(default)]
+    pub color: Option<Value>,
+}
+
+fn parse_optional_color_tag(raw: Option<&Value>) -> Result<Option<Rgba8>, EngineError> {
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    match val {
+        Value::Null => Ok(None),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") || trimmed.eq_ignore_ascii_case("clear") {
+                Ok(None)
+            } else {
+                parse_color_string(trimmed).map(Some).map_err(|err| bad_input_ptr("/color", err.message))
+            }
+        }
+        Value::Object(_) => serde_json::from_value::<Rgba8>(val.clone())
+            .map(Some)
+            .map_err(|err| bad_input_ptr("/color", format!("invalid `color` Rgba8 object: {err}"))),
+        _ => Err(bad_input_ptr("/color", "`color` must be null, a color string (`#RRGGBB`), or an `{ r, g, b, a }` object")),
+    }
+}
+
+pub(crate) fn exec_sheet_set_color_tag(ctx: &mut Ctx<'_>, parsed: SetSheetColorTagParams) -> Result<CommandOutcome, EngineError> {
+    let id = parse_sheet_id(&parsed.sheet_id)?;
+    let color = parse_optional_color_tag(parsed.color.as_ref())?;
+    let previous_color = ctx.session.doc.set_sheet_color_tag(&id, color)?;
+    let message = if color.is_some() { "set sheet color tag" } else { "cleared sheet color tag" };
+    Ok(CommandOutcome::mutated(
+        "sheet.setColorTag",
+        message,
+        json!({
+            "sheet_id": id.as_str(),
+            "color": color,
+            "previous_color": previous_color,
+        }),
+    ))
 }
 
 pub(crate) fn exec_sheet_freeze(ctx: &mut Ctx<'_>, parsed: SheetIdParams) -> Result<CommandOutcome, EngineError> {
@@ -42,45 +92,107 @@ pub(crate) fn exec_sheet_unfreeze(ctx: &mut Ctx<'_>, parsed: SheetIdParams) -> R
 
 fn set_sheet_frozen_typed(ctx: &mut Ctx<'_>, command_id: &str, parsed: SheetIdParams, frozen: bool) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&parsed.sheet_id)?;
-    if let Some(section) = ctx.session.doc.sheet_section(&id)
-        && section != SheetSection::Data
-    {
-        return Err(EngineError::with_code(ErrorCode::BadInput, format!("freezing is only supported for data sheets, got {section:?} sheet `{id}`"))
-            .with_remediation("Target a data sheet with `sheet.freeze` or `sheet.unfreeze`.")
-            .with_details(json!({ "sheet_id": id.as_str(), "section": format!("{section:?}") })));
+    let section = ctx.session.doc.sheet_section(&id).ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("sheet `{id}` not found")))?;
+    if !matches!(section, SheetSection::Data | SheetSection::Analyses) {
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            format!("freezing is only supported for data and result sheets, got {section:?} sheet `{id}`"),
+        )
+        .with_remediation("Target a data sheet or result sheet with `sheet.freeze` or `sheet.unfreeze`.")
+        .with_details(json!({ "sheet_id": id.as_str(), "section": format!("{section:?}") })));
     }
-    {
-        let ds = require_data_sheet_mut(&mut ctx.session.doc, &id)?;
-        ds.frozen = frozen;
+    let mut frozen_table: Option<DataSheet> = None;
+    match section {
+        SheetSection::Data => {
+            let ds = require_data_sheet_mut(&mut ctx.session.doc, &id)?;
+            ds.frozen = frozen;
+        }
+        SheetSection::Analyses => {
+            let rs = ctx
+                .session
+                .doc
+                .result_sheet_mut(&id)
+                .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{id}` not found")))?;
+            if frozen && rs.frozen {
+                let mut outcome = CommandOutcome::read_only(
+                    command_id,
+                    "result sheet is already frozen",
+                    json!({
+                        "sheet_id": id.as_str(),
+                        "section": format!("{section:?}"),
+                        "frozen": true,
+                    }),
+                );
+                RecalcSummary::default().attach_to_outcome(&mut outcome, Vec::new());
+                return Ok(outcome);
+            }
+            if frozen && !rs.is_imported() && rs.status != ResultStatus::UpToDate {
+                return Err(EngineError::with_code(
+                    ErrorCode::Conflict,
+                    format!("cannot freeze result sheet `{id}` while its status is `{:?}`", rs.status),
+                )
+                .with_remediation("Recalculate the result sheet until it is up to date before freezing it."));
+            }
+            if rs.frozen && !frozen {
+                frozen_table = rs.analyzable_data.clone();
+            }
+            rs.frozen = frozen;
+            if !frozen {
+                ctx.session.recalc_fingerprints.remove(&id);
+                if !rs.is_imported() && matches!(rs.status, ResultStatus::FrozenStale | ResultStatus::Dirty | ResultStatus::UpToDate) {
+                    rs.status = ResultStatus::Dirty;
+                }
+            }
+        }
+        _ => {}
     }
 
     let (recalc, link_warnings) = if frozen {
         (RecalcSummary::default(), Vec::new())
     } else {
-        let (report, refreshed_links) = crate::dag::recalculate_dirty_with_links_report_force_seed_links(
-            &mut ctx.session.doc,
-            std::slice::from_ref(&id),
-            &id,
-            None,
-            Some(ctx.cancelled),
-            true,
-        )?;
-        let warnings = report.warning_messages();
+        let session = &mut *ctx.session;
+        let cancelled = ctx.cancelled;
+        let recalculate = |session: &mut crate::Session| {
+            crate::dag::recalculate_dirty_with_links_report_force_seed_links(
+                &mut session.doc,
+                std::slice::from_ref(&id),
+                &id,
+                None,
+                Some(cancelled),
+                true,
+                &mut session.recalc_fingerprints,
+            )
+        };
+        let (mut report, refreshed_links) = recalculate(session)?;
+        let mut warnings = report.warning_messages();
+        if let Some(before) = frozen_table {
+            let (moved, remap_warnings) = remap_dependents_of_unfrozen_result(&mut session.doc, &id, &before);
+            warnings.extend(remap_warnings);
+            if moved {
+                session.recalc_fingerprints.remove(&id);
+                report = recalculate(session)?.0;
+            }
+        }
         let failed = crate::dag::collect_failed_result_sheets_for_ids(&ctx.session.doc, &report.failed_result_sheets);
         (RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets: failed }, warnings)
     };
-    let message = if frozen { "froze data sheet" } else { "unfroze data sheet" };
-    Ok(CommandOutcome::mutated(
+    let message = match (section, frozen) {
+        (SheetSection::Analyses, true) => "froze result sheet",
+        (SheetSection::Analyses, false) => "unfroze result sheet",
+        (_, true) => "froze data sheet",
+        (_, false) => "unfroze data sheet",
+    };
+    let mut outcome = CommandOutcome::mutated(
         command_id,
         message,
         json!({
             "sheet_id": id.as_str(),
+            "section": format!("{section:?}"),
             "frozen": frozen,
-            "recalculated_sheets": recalc.recalculated_sheets,
-            "refreshed_links": recalc.refreshed_links,
         }),
-    )
-    .with_warnings(link_warnings))
+    );
+    recalc.attach_to_outcome(&mut outcome, link_warnings);
+    Ok(outcome)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -180,56 +292,73 @@ fn move_item_to_index<T>(items: &mut Vec<T>, id: &SheetId, target_index: usize, 
 
 pub(crate) fn exec_sheet_reorder(ctx: &mut Ctx<'_>, parsed: ReorderSheetParams) -> Result<CommandOutcome, EngineError> {
     let section_raw = parsed.folder.as_deref().or(parsed.section.as_deref());
+    let prev_first_info = ctx.session.doc.info_sheets.first().map(|i| i.id.clone());
 
-    if let Some(ref order_strs) = parsed.order {
+    let mut outcome = if let Some(ref order_strs) = parsed.order {
         let raw_folder = section_raw.ok_or_else(|| bad_input("`sheet.reorder` with `order` requires `section` or `folder`"))?;
         let folder = parse_sheet_folder_str(raw_folder)?;
         let ordered = reorder_by_explicit_order(&mut ctx.session.doc, folder, order_strs)?;
         let section = folder.section();
         let ordered_strs: Vec<&str> = ordered.iter().map(SheetId::as_str).collect();
-        return Ok(CommandOutcome::mutated(
-            "sheet.reorder",
-            "reordered section sheets",
-            json!({ "section": format!("{section:?}"), "order": ordered_strs }),
-        ));
-    }
-
-    if parsed.sheet_id.is_none() && (parsed.folder.is_some() || parsed.from_index.is_some()) {
+        CommandOutcome::mutated("sheet.reorder", "reordered section sheets", json!({ "section": format!("{section:?}"), "order": ordered_strs }))
+    } else if parsed.sheet_id.is_none() && (parsed.folder.is_some() || parsed.from_index.is_some()) {
         let raw_folder = section_raw.ok_or_else(|| bad_input("`sheet.reorder` missing `folder`"))?;
         let folder = parse_sheet_folder_str(raw_folder)?;
         let from_index = parsed.from_index.ok_or_else(|| bad_input("`sheet.reorder` requires `from_index`"))?;
         let to_index = parsed.to_index.or(parsed.index).ok_or_else(|| bad_input("`sheet.reorder` requires `to_index`"))?;
         ctx.session.doc.reorder_sheet(folder, from_index, to_index)?;
-        return Ok(CommandOutcome::mutated(
+        CommandOutcome::mutated(
             "sheet.reorder",
             "reordered sheet",
             json!({ "folder": format!("{folder:?}"), "from_index": from_index, "to_index": to_index }),
-        ));
-    }
+        )
+    } else {
+        let raw_sheet =
+            parsed.sheet_id.as_deref().ok_or_else(|| bad_input("`sheet.reorder` requires `sheet_id` or (`folder`, `from_index`, `to_index`)"))?;
+        let id = parse_sheet_id(raw_sheet)?;
+        let target_index = parsed.index.or(parsed.to_index).ok_or_else(|| bad_input("`sheet.reorder` requires `index` or `to_index`"))?;
+        let section = ctx
+            .session
+            .doc
+            .sheet_section(&id)
+            .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("sheet `{}` not found", id.as_str())))?;
 
-    let raw_sheet =
-        parsed.sheet_id.as_deref().ok_or_else(|| bad_input("`sheet.reorder` requires `sheet_id` or (`folder`, `from_index`, `to_index`)"))?;
-    let id = parse_sheet_id(raw_sheet)?;
-    let target_index = parsed.index.or(parsed.to_index).ok_or_else(|| bad_input("`sheet.reorder` requires `index` or `to_index`"))?;
-    let section = ctx
-        .session
-        .doc
-        .sheet_section(&id)
-        .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("sheet `{}` not found", id.as_str())))?;
-
-    if let Some(raw_folder) = section_raw {
-        let expected_section = parse_sheet_folder_str(raw_folder)?.section();
-        if expected_section != section {
-            return Err(bad_input(format!("sheet `{}` belongs to `{section:?}`, not `{expected_section:?}`", id.as_str())));
+        if let Some(raw_folder) = section_raw {
+            let expected_section = parse_sheet_folder_str(raw_folder)?.section();
+            if expected_section != section {
+                return Err(bad_input(format!("sheet `{}` belongs to `{section:?}`, not `{expected_section:?}`", id.as_str())));
+            }
         }
+
+        move_sheet_id_to_index(&mut ctx.session.doc, &id, section, target_index)?;
+        CommandOutcome::mutated(
+            "sheet.reorder",
+            "reordered sheet",
+            json!({ "sheet_id": id.as_str(), "section": format!("{section:?}"), "index": target_index }),
+        )
+    };
+
+    let next_first_info = ctx.session.doc.info_sheets.first().map(|i| i.id.clone());
+    if prev_first_info != next_first_info {
+        let mut seeds = Vec::with_capacity(2);
+        if let Some(id) = prev_first_info {
+            seeds.push(id);
+        }
+        if let Some(id) = next_first_info {
+            seeds.push(id);
+        }
+        let session = &mut *ctx.session;
+        let (recalc, link_warnings) = crate::cmd::project::recalculate_dirty_with_links_and_warnings(
+            &mut session.doc,
+            &seeds,
+            None,
+            Some(ctx.cancelled),
+            &mut session.recalc_fingerprints,
+        )?;
+        recalc.attach_to_outcome(&mut outcome, link_warnings);
     }
 
-    move_sheet_id_to_index(&mut ctx.session.doc, &id, section, target_index)?;
-    Ok(CommandOutcome::mutated(
-        "sheet.reorder",
-        "reordered sheet",
-        json!({ "sheet_id": id.as_str(), "section": format!("{section:?}"), "index": target_index }),
-    ))
+    Ok(outcome)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -391,7 +520,7 @@ pub(crate) fn exec_sheet_extract_result_tab(ctx: &mut Ctx<'_>, parsed: ExtractRe
     };
     let report = apply_import_link_pipeline(&mut sheet, &link_spec, ImportSourcePayload::InternalResult(&res), &opts, None)?;
     sheet.prune_stale_exclusion_notes();
-    sheet.prune_stale_plate_well_origins();
+    sheet.prune_stale_cell_metadata();
     apply_result_tab_metadata_to_sheet(&mut sheet, &tab);
     let mut warnings = Vec::new();
     if is_imported_snapshot {

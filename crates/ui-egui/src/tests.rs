@@ -8,10 +8,14 @@ use super::{ClipboardBundle, ControlAuth, PrintJobSpec, UiApp, parse_control_por
 
 #[test]
 fn ui_commands_table_covers_parity_surface() {
-    assert_eq!(UI_COMMANDS.len(), 104);
+    assert_eq!(UI_COMMANDS.len(), 118);
     for required in [
         "ui.project.openExample",
         "ui.import.data.open",
+        "ui.links.refreshExternal",
+        "ui.links.authorizeExternal",
+        "ui.links.relinkExternal",
+        "ui.links.unlinkRegion",
         "ui.export.pzfx.open",
         "ui.export.archive.open",
         "ui.export.pptx.open",
@@ -27,10 +31,13 @@ fn ui_commands_table_covers_parity_surface() {
         "ui.changeGraphType.open",
         "ui.clonePipeline.open",
         "ui.applyStyleFrom.open",
+        "edit.copyGraphStyle",
+        "edit.pasteGraphStyle",
         "ui.applyPipeline.open",
         "ui.graph.updateFigureStyle",
         "ui.graph.create.open",
         "ui.layout.equalizeScaling.open",
+        "ui.layout.distribute",
         "ui.view.rowTitles.toggle",
         "ui.gridOverlay.toggle",
         "ui.embeddedTable.format.open",
@@ -38,6 +45,7 @@ fn ui_commands_table_covers_parity_surface() {
         "ui.zoom.in",
         "ui.zoom.out",
         "ui.zoom.fitSheet",
+        "view.zoomActualSize",
         "ui.gallery.toggle",
         "ui.rulers.toggle",
         "ui.pane.cycle",
@@ -61,6 +69,12 @@ fn ui_commands_table_covers_parity_surface() {
         "app.cite",
         "app.feedback",
         "app.manual",
+        "app.preferences",
+        "app.quit",
+        "file.open",
+        "file.save_as",
+        "file.open_unpacked_dir",
+        "help.copy_troubleshooting_info",
         "ui.table.clear",
         "ui.sheet.reorder.open",
         "ui.sheet.rename.open",
@@ -174,7 +188,7 @@ fn control_commands_ui_parity_clipboard_and_print_spool() -> Result<(), Box<dyn 
     let ui_state: Value = serde_json::from_str(lines[20])?;
     assert_eq!(ui_state["result"]["locale"], json!("de"));
     assert_eq!(ui_state["result"]["theme_mode"], json!("dark"));
-    assert_eq!(ui_state["result"]["family_open"], json!(true));
+    assert_eq!(ui_state["result"]["family_open"], json!(false));
 
     // Hardware payloads
     let graph_id = app.document().graph_sheets.first().map(|g| g.id.clone()).ok_or("missing auto graph")?;
@@ -283,5 +297,68 @@ fn r16_22_ui_execute_typed_matches_wire_bookkeeping() -> Result<(), Box<dyn std:
     assert_eq!(wire.recent_items().files.len(), 1);
     assert!(!typed.session().is_dirty());
     assert!(!wire.session().is_dirty());
+    Ok(())
+}
+
+#[test]
+fn graph_style_copy_and_paste_ui_commands_roundtrip_without_touching_data() -> Result<(), Box<dyn std::error::Error>> {
+    let mut app = UiApp::new();
+    app.execute_command("sheet.createData", json!({ "sheet_id": "d1", "title": "Assay", "kind": "xy", "auto_graph": false }))?;
+    app.execute_command("graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "d1", "kind": "xy", "title": "Donor" }))?;
+    app.execute_command("graph.create", json!({ "sheet_id": "g2", "data_sheet_id": "d1", "kind": "xy", "title": "Target" }))?;
+    app.execute_command("graph.setAxes", json!({ "sheet_id": "g2", "x_axis": { "title": "Keep X", "min": 1.0, "max": 9.0 } }))?;
+    app.execute_command(
+        "graph.setSpec",
+        json!({
+            "sheet_id": "g1",
+            "spec": { "palette": "PaulTolMuted", "frame_preset": "PlainBoxed", "legend": { "visible": true, "bordered": true } }
+        }),
+    )?;
+
+    // Pasting before copying is a clean no-op.
+    let before = app.dispatch_control_line(r#"{"id":"p0","method":"edit.pasteGraphStyle","params":{"sheet_id":"g2"}}"#);
+    let before_v: Value = serde_json::from_str(&before)?;
+    assert_eq!(before_v["ok"], json!(true));
+    assert_eq!(before_v["result"]["applied"], json!(false));
+
+    // Copy from g1, paste onto g2.
+    let copied = app.dispatch_control_line(r#"{"id":"c1","method":"edit.copyGraphStyle","params":{"sheet_id":"g1"}}"#);
+    let copied_v: Value = serde_json::from_str(&copied)?;
+    assert_eq!(copied_v["ok"], json!(true));
+    assert_eq!(copied_v["result"]["copied"], json!(true));
+    assert!(app.copied_graph_style.is_some());
+
+    let pasted = app.dispatch_control_line(r#"{"id":"p1","method":"edit.pasteGraphStyle","params":{"sheet_id":"g2"}}"#);
+    let pasted_v: Value = serde_json::from_str(&pasted)?;
+    assert_eq!(pasted_v["ok"], json!(true));
+
+    let g2 = &app.document().graph_sheet(&curvebook_doc::SheetId::new("g2")).expect("g2").spec;
+    assert_eq!(g2.palette, curvebook_palette::PaletteId::PaulTolMuted);
+    assert_eq!(g2.frame_preset, curvebook_doc::FramePreset::PlainBoxed);
+    assert!(g2.legend.bordered);
+    assert_eq!(g2.title, "Target");
+    assert_eq!(g2.x_axis.title, "Keep X");
+    assert_eq!(g2.x_axis.segments[0].min, Some(1.0));
+    assert_eq!(g2.x_axis.segments[0].max, Some(9.0));
+    Ok(())
+}
+
+#[test]
+fn ui_layout_distribute_command_equalizes_panel_gaps() -> Result<(), Box<dyn std::error::Error>> {
+    let mut app = UiApp::new();
+    app.execute_command("sheet.createData", json!({ "sheet_id": "d1", "title": "Assay", "kind": "xy", "auto_graph": false }))?;
+    app.execute_command("graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "d1", "kind": "xy" }))?;
+    app.execute_command("layout.create", json!({ "sheet_id": "lay1", "width": 500.0, "height": 300.0, "unit": "pt" }))?;
+    app.execute_command("layout.addPanel", json!({ "sheet_id": "lay1", "graph_sheet_id": "g1", "bounds_pt": [10.0, 20.0, 60.0, 50.0] }))?;
+    app.execute_command("layout.addPanel", json!({ "sheet_id": "lay1", "graph_sheet_id": "g1", "bounds_pt": [80.0, 20.0, 60.0, 50.0] }))?;
+    app.execute_command("layout.addPanel", json!({ "sheet_id": "lay1", "graph_sheet_id": "g1", "bounds_pt": [250.0, 20.0, 60.0, 50.0] }))?;
+
+    let resp = app
+        .dispatch_control_line(r#"{"id":"d1","method":"ui.layout.distribute","params":{"sheet_id":"lay1","axis":"horizontal","mode":"even_span"}}"#);
+    let v: Value = serde_json::from_str(&resp)?;
+    assert_eq!(v["ok"], json!(true));
+    assert_eq!(v["result"]["moved_panels"], json!(1));
+    let items = &app.document().layout_sheet(&curvebook_doc::SheetId::new("lay1")).expect("lay1").spec.items;
+    assert!((items[1].bounds_pt().x - 130.0).abs() < 1e-6);
     Ok(())
 }

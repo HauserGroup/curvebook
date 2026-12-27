@@ -2,27 +2,18 @@
 //! Figure (PNG/SVG/PDF/TIFF/EMF) and tabular data export interoperability, bounds, and pending-fit warning tests.
 
 mod export_interop_suite {
-    use crate::common::{TempDir, col_sheet, ok_cmd};
+    use crate::prelude::*;
     use curvebook_chart::{
         ChartScene, FillPaint, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, StrokePaint,
         TextAnchor, compile_graph, compile_layout,
     };
-    use curvebook_doc::{
-        AnalysisKind, AnalysisSpec, AxisScale, AxisSegment, AxisThreshold, BracketLabelMode, BracketStyle, BreakOrnament, Cell, ConfidenceLevel,
-        ConnectingLineStyle, CropInsetsPt, CurveSamplePoint, DataSheet, DiagnosticPlotKind, EquationDisplayMode, FittedCurveOverlay, FramePreset,
-        GraphAnnotation, GraphKind, GraphSheet, GraphicalDataObject, ImageBorderSpec, ImageMimeKind, JournalWidthPreset, LayoutItem, LayoutSheet,
-        LayoutSpec, LineConnectionKind, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, NonlinearFitSpec, OneWayAnovaSpec,
-        OneWayMethod, PValueFormat, PairwiseBracketSpec, ProjectDocument, ProjectImageAsset, RectPt as DocRectPt, RegressionOverlaySpec, ResultSheet,
-        SheetId, SubcolumnMode, TableArchetype, XyTable, content_addressed_asset_id,
-    };
-    use curvebook_engine::Session;
+    use curvebook_doc::RectPt as DocRectPt;
     use curvebook_palette::{LineDashStyle, MarkerStyle, OKABE_ITO_BLUE, OKABE_ITO_VERMILION, Rgba8};
     use curvebook_pdf::{PdfColorSpace, PdfExportOptions, PdfVersion, render_pdf, render_pdf_pages};
     use curvebook_render::{RenderTargetSpec, TiffCompression, encode_emf, encode_png, encode_raster_emf, encode_tiff, render_scene};
     use curvebook_svg::{SvgExportOptions, render_svg, validate_svg_structure};
     use curvebook_text::parse_markup;
     use image::{DynamicImage, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
-    use serde_json::json;
     use std::path::{Path, PathBuf};
     use std::{error::Error, fs, io::Cursor};
 
@@ -121,11 +112,12 @@ mod export_interop_suite {
             asset_id: String::from("stress-png-rot"),
             media_type: ImageMimeKind::Png,
             pixel_size: (rw, rh),
-            rgba: rgba_img.into_raw(),
+            rgba: curvebook_doc::SharedVec::from_vec(rgba_img.into_raw()),
             bounds_pt: RectPt::new(280.0, 24.0, 96.0, 72.0),
             crop: CropInsetsPt { left_pt: 8.0, right_pt: 6.0, top_pt: 5.0, bottom_pt: 5.0 },
             rotation_deg: 22.5,
             clip: Some(RectPt::new(270.0, 14.0, 120.0, 100.0)),
+            content_hash: Default::default(),
         }));
         stress.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: parse_markup(
@@ -299,7 +291,8 @@ mod export_interop_suite {
             hide_if_non_significant,
             stroke_width_pt,
             font_size_pt: 8.5,
-            bracket_step_pt: 14.0,
+            bracket_step_pt: Some(14.0),
+            cells: None,
         };
         g_col.spec.comparisons = vec![
             bracket(0, 2, BracketStyle::Square, BracketLabelMode::NumericPOrQ, true, 1.0),
@@ -450,7 +443,7 @@ mod export_interop_suite {
         }
         let ifd_off = u32_le(bytes, 4, "IFD offset")? as usize;
         let count = u16_le(bytes, ifd_off, "IFD count")? as usize;
-        let (mut comp, mut res_unit, mut extra_samples, mut x_res, mut y_res) = (None, None, None, None, None);
+        let (mut comp, mut spp, mut res_unit, mut extra_samples, mut x_res, mut y_res) = (None, None, None, None, None, None);
         for i in 0..count {
             let e = ifd_off + 2 + i * 12;
             if e + 12 > bytes.len() {
@@ -461,6 +454,7 @@ mod export_interop_suite {
             let rational = |off: usize| Ok::<_, String>((u32_le(bytes, off, "num")?, u32_le(bytes, off + 4, "den")?));
             match (tag, typ) {
                 (259, 3) => comp = Some(inline_u16),
+                (277, 3) => spp = Some(inline_u16),
                 (282, 5) => x_res = Some(rational(val_or_off as usize)?),
                 (283, 5) => y_res = Some(rational(val_or_off as usize)?),
                 (296, 3) => res_unit = Some(inline_u16),
@@ -468,14 +462,11 @@ mod export_interop_suite {
                 _ => {}
             }
         }
-        if comp != Some(expected_comp) {
-            return Err(format!("TIFF Compression={comp:?}, expected {expected_comp}"));
+        if (comp, res_unit) != (Some(expected_comp), Some(2)) {
+            return Err(format!("TIFF Compression={comp:?} ResolutionUnit={res_unit:?}, expected ({expected_comp}, 2)"));
         }
-        if res_unit != Some(2) {
-            return Err(format!("TIFF ResolutionUnit={res_unit:?}, expected 2 (inches)"));
-        }
-        if extra_samples != Some(2) {
-            return Err(format!("TIFF ExtraSamples={extra_samples:?}, expected 2 (unassociated alpha)"));
+        if !matches!((spp, extra_samples), (Some(3), None) | (Some(4), Some(2))) {
+            return Err(format!("TIFF SamplesPerPixel={spp:?} ExtraSamples={extra_samples:?}, expected (3,None) or (4,Some(2))"));
         }
         if x_res != Some((expected_dpi, 1)) || y_res != Some((expected_dpi, 1)) {
             return Err(format!("TIFF DPI=({x_res:?}, {y_res:?}), expected {expected_dpi}/1"));
@@ -784,13 +775,7 @@ mod export_interop_suite {
 }
 
 mod pending_fit_export {
-    use crate::common::{ok_cmd, xy_sheet};
-    use curvebook_doc::{
-        AnalysisKind, AnalysisSpec, CurveSamplePoint, FittedCurveOverlay, GraphSheet, NonlinearFitSpec, ProjectDocument, RegressionOverlaySpec,
-        ResultSheet, ResultStatus, SheetId,
-    };
-    use curvebook_engine::{CommandOutcome, Session};
-    use serde_json::{Value, json};
+    use crate::prelude::*;
 
     #[derive(Clone, Copy)]
     enum Overlay {
@@ -879,12 +864,9 @@ mod pending_fit_export {
 
 mod export_bounds_and_policy {
 
-    use crate::common::{TempWorkspace, assert_err_cases, col_sheet, run_cmds, session_with};
-    use curvebook_doc::{DataSheet, ErrorCode};
+    use crate::prelude::*;
     use curvebook_engine::services::{ExportArtifactFormat, ExportArtifactRequest, ExportTarget, RasterSizingPolicy, export_document_artifact};
-    use curvebook_engine::{ExternalPathPolicy, Session};
     use curvebook_render::{MAX_CAPPED_RASTER_DIM_PX, MAX_RASTER_PIXELS};
-    use serde_json::json;
 
     fn make_da02_col(id: &str, cols: usize, rows: usize) -> DataSheet {
         let data: Vec<(String, Vec<f64>)> =
@@ -906,16 +888,10 @@ mod export_bounds_and_policy {
         );
         let graph_id = session.document().graph_sheets[0].id.clone();
 
-        let make_req = |w, h, dpi, default_dpi| ExportArtifactRequest {
-            target: ExportTarget::Explicit(graph_id.clone()),
-            format: ExportArtifactFormat::Png {
-                width_px: w,
-                height_px: h,
-                dpi,
-                sizing: RasterSizingPolicy::CapToLimits { default_dpi },
-                transparent_bg: false,
-                grayscale: false,
-            },
+        let make_req = |w, h, dpi, default_dpi| {
+            let sizing = RasterSizingPolicy::CapToLimits { default_dpi };
+            let fmt = ExportArtifactFormat::Png { width_px: w, height_px: h, dpi, sizing, transparent_bg: false, grayscale: false };
+            ExportArtifactRequest::new(ExportTarget::Explicit(graph_id.clone()), fmt)
         };
         for (w, h) in [(Some(10_000), Some(10_000)), (Some(20_000), Some(1_000)), (Some(12_000), None), (None, Some(12_000))] {
             let art = export_document_artifact(session.document(), &make_req(w, h, Some(300), 150), None, "test.da02_04").unwrap();
@@ -968,31 +944,10 @@ mod export_bounds_and_policy {
 
 mod failed_result_csv_export {
 
-    use curvebook_doc::{
-        AnalysisKind, AnalysisSpec, Cell, DataSheet, DescriptiveSpec, ErrorCode, ProjectDocument, ResultCell, ResultSheet, ResultStatus, ResultTab,
-        ResultTabKind, SubcolumnMode, TableArchetype, XColumnMode, XyTable,
-    };
-    use curvebook_engine::Session;
+    use crate::prelude::*;
     use std::error::Error;
 
-    use crate::common::assert_bad_inputs;
-    use serde_json::json;
-
     type TestResult = Result<(), Box<dyn Error>>;
-
-    fn seed_xy_sheet(id: &str, title: &str, data_sets: usize, y_sub: SubcolumnMode, rows: usize) -> Result<DataSheet, Box<dyn Error>> {
-        let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, y_sub, data_sets, rows)?;
-        let subs = y_sub.subcolumn_count();
-        for r in 0..rows {
-            xy.x_cells[r][0] = Cell::number((r + 1) as f64);
-            for c in 0..data_sets {
-                for s in 0..subs {
-                    xy.data_sets[c].cells[r][s] = Cell::number(((c + 1) * 10 + r) as f64 + s as f64 * 0.1);
-                }
-            }
-        }
-        Ok(DataSheet::new(id, title, TableArchetype::Xy(xy))?)
-    }
 
     #[test]
     fn fa_sec04_04_failed_result_sheet_csv_export_returns_error() -> TestResult {
@@ -1025,14 +980,10 @@ mod failed_result_csv_export {
 }
 
 mod generated_sequence_csv_and_sidecars {
+    use crate::prelude::*;
     use std::fs;
 
-    use curvebook_doc::{Cell, DataSheet, SequenceProgression, SubcolumnMode, TableArchetype, XColumnMode, XyTable};
-
     use curvebook_format::{CsvOptions, ZipArchive, export_datasheet_to_csv, parse_delimited_records, save_project_bytes, save_project_unpacked_dir};
-
-    use crate::common::{TempDir, ok_cmd, session_with};
-    use serde_json::json;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1073,19 +1024,11 @@ mod generated_sequence_csv_and_sidecars {
 }
 
 mod ooxml_word_and_powerpoint_export {
+    use crate::prelude::*;
     use std::fs;
 
-    use curvebook_doc::{
-        AnalysisKind, AnalysisSpec, Cell, CiBound, CurveSamplePoint, DataSheet, DescriptiveSpec, ErrorCode, FittedCurveOverlay, GraphSheet,
-        LayoutItem, LayoutSheet, LayoutSpec, NonlinearFitSpec, ProjectDocument, RectPt, RegressionOverlaySpec, ResultCell, ResultProvenance,
-        ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId, SubcolumnMode, TableArchetype, XyTable,
-    };
     use curvebook_engine::cmd::helpers::decode_base64;
-    use curvebook_engine::{ExternalPathPolicy, Session};
     use curvebook_format::ZipArchive;
-    use serde_json::json;
-
-    use crate::common::{TempWorkspace, assert_err_cases, ok_cmd};
 
     fn build_ooxml_test_doc() -> ProjectDocument {
         let mut doc = ProjectDocument::new("OOXML Study").expect("new doc");
@@ -1361,7 +1304,7 @@ mod ooxml_word_and_powerpoint_export {
         assert!(svg_no_inline.payload.get("svg").is_none());
         assert!(svg_no_inline.payload["byte_len"].as_u64().unwrap_or(0) > 0);
 
-        // 2. Oversized uncompressed TIFF (1600x1200x4 = ~7.68 MiB > 6 MiB MAX_MCP_INLINE_RETURN_BYTES):
+        // 2. Oversized uncompressed TIFF (1920x1200x3 = ~6.91 MiB > 6 MiB MAX_MCP_INLINE_RETURN_BYTES):
         // Caller::Mcp with path + return_bytes: true must fail with ResourceLimit BEFORE writing disk.
         let blocked_path = tmp.workdir.join("mcp_blocked.tiff");
         let mcp_err = session
@@ -1369,7 +1312,7 @@ mod ooxml_word_and_powerpoint_export {
                 "export.tiff",
                 json!({
                     "sheet_id": "g1",
-                    "width_px": 1600,
+                    "width_px": 1920,
                     "height_px": 1200,
                     "dpi": 72,
                     "compression": "none",
@@ -1387,7 +1330,7 @@ mod ooxml_word_and_powerpoint_export {
         let mcp_inline_err = session
             .execute_with_caller(
                 "export.tiff",
-                json!({ "sheet_id": "g1", "width_px": 1600, "height_px": 1200, "dpi": 72, "compression": "none" }),
+                json!({ "sheet_id": "g1", "width_px": 1920, "height_px": 1200, "dpi": 72, "compression": "none" }),
                 Caller::Mcp,
                 &cancel,
             )
@@ -1398,7 +1341,7 @@ mod ooxml_word_and_powerpoint_export {
         let mcp_disk_ok = session
             .execute_with_caller(
                 "export.tiff",
-                json!({ "sheet_id": "g1", "width_px": 1600, "height_px": 1200, "dpi": 72, "compression": "none", "path": "mcp_disk.tiff" }),
+                json!({ "sheet_id": "g1", "width_px": 1920, "height_px": 1200, "dpi": 72, "compression": "none", "path": "mcp_disk.tiff" }),
                 Caller::Mcp,
                 &cancel,
             )
@@ -1414,7 +1357,7 @@ mod ooxml_word_and_powerpoint_export {
                 "export.tiff",
                 json!({
                     "sheet_id": "g1",
-                    "width_px": 1600,
+                    "width_px": 1920,
                     "height_px": 1200,
                     "dpi": 72,
                     "compression": "none",
@@ -1498,12 +1441,8 @@ mod ooxml_word_and_powerpoint_export {
 }
 
 mod export_typography_e2e {
+    use crate::prelude::*;
     use curvebook_chart::ScenePrimitive;
-    use curvebook_doc::{
-        AnalysisKind, AnalysisSpec, Cell, DataSheet, EquationDisplayMode, GraphAnnotation, GraphSheet, LayoutItem, LayoutSheet, LayoutSpec,
-        LinearRegressionSpec, ProjectDocument, RectPt, ResultScalarEntry, ResultSheet, ResultStatus, SheetId, SizePt, SubcolumnMode, TableArchetype,
-        XyTable,
-    };
     use curvebook_engine::services::{
         ExportArtifactFormat, ExportArtifactRequest, ExportTarget, RasterSizingPolicy, compile_visual_scene_for_sheet_with_typography,
         export_document_artifact, export_document_artifact_with_typography,
@@ -1774,13 +1713,10 @@ mod export_typography_e2e {
         // 2. Export a 2-page PDF (standalone graph + nested layout) through `export_document_artifact`
         //    with `embedded_truetype_font` set, proving `ExportTypography` is resolved once before
         //    scene compilation and threaded identically into both pages and PDF font widths.
-        let make_multipage_req = |ttf: Vec<u8>| ExportArtifactRequest {
-            target: ExportTarget::AutoOrExplicit(None),
-            format: ExportArtifactFormat::Pdf {
-                options: PdfExportOptions { embedded_truetype_font: Some(ttf), compress_streams: false, ..PdfExportOptions::default() },
-                all_graphs: false,
-                sheet_ids: Some(vec![graph_id.clone(), layout_id.clone()]),
-            },
+        let make_multipage_req = |ttf: Vec<u8>| {
+            let options = PdfExportOptions { embedded_truetype_font: Some(ttf), compress_streams: false, ..PdfExportOptions::default() };
+            let fmt = ExportArtifactFormat::Pdf { options, all_graphs: false, sheet_ids: Some(vec![graph_id.clone(), layout_id.clone()]) };
+            ExportArtifactRequest::new(ExportTarget::AutoOrExplicit(None), fmt)
         };
         let narrow_pdf = export_document_artifact(&doc, &make_multipage_req(narrow_ttf), None, "export.pdf").expect("narrow multipage pdf");
         let wide_pdf = export_document_artifact(&doc, &make_multipage_req(wide_ttf.clone()), None, "export.pdf").expect("wide multipage pdf");
@@ -1799,14 +1735,14 @@ mod export_typography_e2e {
         assert!(wide_str.contains("/DW 1600 /W [") && wide_str.contains("[1600"), "wide PDF must embed 1600-unit CID glyph widths");
 
         // 3. Single-page nested layout export via `export_document_artifact` also embeds custom widths.
-        let layout_only_req = ExportArtifactRequest {
-            target: ExportTarget::Explicit(layout_id),
-            format: ExportArtifactFormat::Pdf {
+        let layout_only_req = ExportArtifactRequest::new(
+            ExportTarget::Explicit(layout_id),
+            ExportArtifactFormat::Pdf {
                 options: PdfExportOptions { embedded_truetype_font: Some(wide_ttf), compress_streams: false, ..PdfExportOptions::default() },
                 all_graphs: false,
                 sheet_ids: None,
             },
-        };
+        );
         let layout_pdf = export_document_artifact(&doc, &layout_only_req, None, "layout.exportPdf").expect("layout pdf");
         let layout_str = String::from_utf8_lossy(&layout_pdf.bytes);
         assert_eq!(layout_pdf.page_count, 1);
@@ -1852,10 +1788,10 @@ mod export_typography_e2e {
 
         // 1. Outlined SVG export records runtime + host fallback warnings, omits covered sci symbols
         //    from fallback warnings, and emits non-empty glyph outline paths for CJK/RTL text.
-        let svg_req = ExportArtifactRequest {
-            target: ExportTarget::Explicit(graph_id.clone()),
-            format: ExportArtifactFormat::Svg { options: SvgExportOptions { outline_text: true, ..SvgExportOptions::default() } },
-        };
+        let svg_req = ExportArtifactRequest::new(
+            ExportTarget::Explicit(graph_id.clone()),
+            ExportArtifactFormat::Svg { options: SvgExportOptions { outline_text: true, ..SvgExportOptions::default() } },
+        );
         let svg_art = export_document_artifact_with_typography(&doc, &svg_req, &typography, None, "export.svg").expect("svg export");
         let svg_text = String::from_utf8(svg_art.bytes).expect("utf8 svg");
         assert!(svg_text.contains("<path ") && svg_text.contains("d=\"M"), "outlined SVG must preserve CJK/RTL glyph paths");
@@ -1884,14 +1820,14 @@ mod export_typography_e2e {
         }
 
         // 2. PDF export (non-outlined) outlines non-WinAnsi ✓/CJK/RTL and records the same fallback warnings.
-        let pdf_req = ExportArtifactRequest {
-            target: ExportTarget::Explicit(graph_id.clone()),
-            format: ExportArtifactFormat::Pdf {
+        let pdf_req = ExportArtifactRequest::new(
+            ExportTarget::Explicit(graph_id.clone()),
+            ExportArtifactFormat::Pdf {
                 options: PdfExportOptions { compress_streams: false, ..PdfExportOptions::default() },
                 all_graphs: false,
                 sheet_ids: None,
             },
-        };
+        );
         let pdf_art = export_document_artifact_with_typography(&doc, &pdf_req, &typography, None, "export.pdf").expect("pdf export");
         assert!(pdf_art.bytes.starts_with(b"%PDF-"));
         assert!(
@@ -1906,9 +1842,9 @@ mod export_typography_e2e {
         );
 
         // 3. PNG raster export also records runtime + host fallback warnings and renders non-empty PNG.
-        let png_req = ExportArtifactRequest {
-            target: ExportTarget::Explicit(graph_id.clone()),
-            format: ExportArtifactFormat::Png {
+        let png_req = ExportArtifactRequest::new(
+            ExportTarget::Explicit(graph_id.clone()),
+            ExportArtifactFormat::Png {
                 width_px: Some(240),
                 height_px: Some(180),
                 dpi: None,
@@ -1916,7 +1852,7 @@ mod export_typography_e2e {
                 transparent_bg: false,
                 grayscale: false,
             },
-        };
+        );
         let png_art = export_document_artifact_with_typography(&doc, &png_req, &typography, None, "export.png").expect("png export");
         assert!(png_art.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert!(png_art.warnings.iter().any(|w| w.code == "font_fallback_runtime_dir"));
@@ -1938,11 +1874,11 @@ mod export_typography_e2e {
 mod export_parity_cli;
 
 mod export_parity_regression {
+    use crate::prelude::*;
     use std::fs;
     use std::io::Cursor;
     use std::path::Path;
 
-    use crate::common::TempDir;
     use crate::figure_and_data_export::export_parity_cli::{
         compare_pdf::compare_pdf_files, fixtures::run_generate, manifest::ComparisonMetrics, run_compare_with_report,
     };

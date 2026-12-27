@@ -6,13 +6,13 @@ use curvebook_doc::LinkBorderColor;
 use egui::{RichText, Stroke, Ui};
 
 use crate::egui_shell::form_ctx::FormCtx;
-use crate::egui_shell::{FrameInspectMeta, Tokens};
+use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
 use crate::grid_view::ImportOriginKind;
 use crate::i18n::tr;
 use crate::import_state::{ImportState, SpreadsheetImportDestination, canonical_encoding_id};
 use crate::modal_predicates::ControlEnablement;
 
-use super::super::{ImportModalCtx, ImportWizardPipelineDraft, choice_pill, render_paste_clipboard_button};
+use super::super::{ImportModalCtx, ImportWizardPipelineDraft, attach_modal_disabled_tooltip, choice_pill, render_paste_clipboard_button};
 
 /// Bound the inspect metadata value for the delimited source box so large files never copy megabytes per frame (`CB-1177`).
 fn bounded_inspect_source_value(text: &str) -> String {
@@ -36,7 +36,8 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
     let intents = &mut *cx.intents;
     let mut dirty = false;
 
-    ui.label(RichText::new("Data Origin & Link Policy").strong().color(tokens.text_primary));
+    FormCtx::modal(ui, tokens, &mut FrameInspectMeta::default())
+        .strong_label_with_tooltip(tr(tokens.locale, "import.wizard.origin_heading"), tr(tokens.locale, "tooltip.import.wizard.origin"));
     ui.horizontal_wrapped(|row| {
         for (kind, wid, label) in [
             (ImportOriginKind::Clipboard, "import_paste.source.clipboard", "Clipboard"),
@@ -49,6 +50,12 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
             if r.clicked() {
                 let w = wiz.to_mut();
                 w.origin_kind = kind;
+                if matches!(kind, ImportOriginKind::InternalDataSheet | ImportOriginKind::InternalResultSheet) {
+                    w.set_header_rows(0);
+                    w.header_rows_chosen = false;
+                } else {
+                    w.redetect_header_rows();
+                }
                 if kind == ImportOriginKind::InternalDataSheet && w.source_sheet_id.as_ref().is_none_or(|id| app.document().data_sheet(id).is_none())
                 {
                     w.source_sheet_id = app.document().data_sheets.first().map(|d| d.id.clone());
@@ -75,23 +82,24 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
         } else {
             ControlEnablement::disabled("Live link requires an internal data or result sheet source.")
         };
-        if FormCtx::modal(row, tokens, meta).modal_checkbox(
+        if FormCtx::modal(row, tokens, meta).modal_checkbox_with_tooltip(
             "import_paste.opt.live_link",
             "Maintain Live Link (Provenance Badge)",
             live_link,
             &link_en,
+            tr(tokens.locale, "tooltip.import.wizard.live_link"),
         ) {
             wiz.to_mut().is_live_link = !live_link;
             dirty = true;
         }
         if let Some(col) = wiz.preview_border_color(Some(app.document())) {
-            let badge_c = match col {
-                LinkBorderColor::Green => tokens.link_green,
-                LinkBorderColor::Red => tokens.link_red,
-                LinkBorderColor::Blue => tokens.text_primary,
-                LinkBorderColor::Charcoal => tokens.text_muted,
+            let (badge_c, status_lbl) = match col {
+                LinkBorderColor::Green => (tokens.link_green, "Link status: Live link (green)"),
+                LinkBorderColor::Red => (tokens.link_red, "Link status: Broken link (red)"),
+                LinkBorderColor::Blue => (tokens.text_primary, "Link status: Linked data (blue)"),
+                LinkBorderColor::Charcoal => (tokens.text_muted, "Link status: Static copy (neutral)"),
             };
-            row.label(RichText::new(format!("Link color: {col:?}")).color(badge_c).strong());
+            row.label(RichText::new(status_lbl).color(badge_c).strong());
         }
     });
 
@@ -110,13 +118,25 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                         .desired_width((avail_w - 90.0).max(160.0)),
                 )
             });
-            FormCtx::modal(row, tokens, meta).record_modal(
+            let path_lbl = tr(tokens.locale, "import.wizard.external_file_path");
+            let ak_path = path_lbl.to_owned();
+            pr.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, external_paths_allowed, ak_path.clone()));
+            let path_reason = (!external_paths_allowed).then(|| tr(tokens.locale, "tooltip.import.disabled.external_paths_blocked"));
+            if let Some(reason) = path_reason {
+                attach_modal_disabled_tooltip(&pr, tokens, path_lbl, reason);
+            }
+            FormCtx::modal(row, tokens, meta).record_modal_entry(
                 &pr,
-                "import_paste.input.path",
-                "textbox",
-                "External File Path",
-                Some(file_path_draft.clone()),
-                external_paths_allowed,
+                FrameInspectEntryInput {
+                    disabled_reason: path_reason,
+                    ..FrameInspectEntryInput::modal(
+                        "import_paste.input.path",
+                        "textbox",
+                        "External File Path",
+                        Some(file_path_draft.clone()),
+                        external_paths_allowed,
+                    )
+                },
             );
             if pr.changed() {
                 wiz.to_mut().file_path = file_path_draft;
@@ -162,14 +182,23 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
             for rs in result_sheets {
                 let eligible = rs.analyzable_data.is_some() || rs.tabs.iter().any(|t| !t.rows.is_empty());
                 let sel = wiz.source_sheet_id.as_ref() == Some(&rs.id);
+                let rs_reason = (!eligible).then(|| tr(tokens.locale, "tooltip.import.disabled.empty_result_sheet"));
                 let sr = choice_pill(row, tokens, rs.title(), sel, eligible);
-                FormCtx::modal(row, tokens, meta).record_modal(
+                if let Some(reason) = rs_reason {
+                    attach_modal_disabled_tooltip(&sr, tokens, rs.title(), reason);
+                }
+                FormCtx::modal(row, tokens, meta).record_modal_entry(
                     &sr,
-                    &format!("import_paste.source_sheet.{}", rs.id.as_str()),
-                    "radio",
-                    rs.title(),
-                    Some(sel.to_string()),
-                    eligible,
+                    FrameInspectEntryInput {
+                        disabled_reason: rs_reason,
+                        ..FrameInspectEntryInput::modal(
+                            &format!("import_paste.source_sheet.{}", rs.id.as_str()),
+                            "radio",
+                            rs.title(),
+                            Some(sel.to_string()),
+                            eligible,
+                        )
+                    },
                 );
                 if sr.clicked() {
                     let w = wiz.to_mut();
@@ -187,14 +216,24 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                 row.label("Result Tab:");
                 for tab in &sel_rs.tabs {
                     let sel = wiz.source_tab_id.as_deref() == Some(tab.id.as_str());
-                    let tr_btn = choice_pill(row, tokens, &tab.title, sel, !tab.rows.is_empty());
-                    FormCtx::modal(row, tokens, meta).record_modal(
+                    let has_rows = !tab.rows.is_empty();
+                    let tab_reason = (!has_rows).then(|| tr(tokens.locale, "tooltip.import.disabled.empty_result_tab"));
+                    let tr_btn = choice_pill(row, tokens, &tab.title, sel, has_rows);
+                    if let Some(reason) = tab_reason {
+                        attach_modal_disabled_tooltip(&tr_btn, tokens, &tab.title, reason);
+                    }
+                    FormCtx::modal(row, tokens, meta).record_modal_entry(
                         &tr_btn,
-                        &format!("import_paste.source_tab.{}", tab.id),
-                        "radio",
-                        &tab.title,
-                        Some(sel.to_string()),
-                        !tab.rows.is_empty(),
+                        FrameInspectEntryInput {
+                            disabled_reason: tab_reason,
+                            ..FrameInspectEntryInput::modal(
+                                &format!("import_paste.source_tab.{}", tab.id),
+                                "radio",
+                                &tab.title,
+                                Some(sel.to_string()),
+                                has_rows,
+                            )
+                        },
                     );
                     if tr_btn.clicked() {
                         wiz.to_mut().source_tab_id = Some(tab.id.clone());
@@ -266,6 +305,7 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                         .desired_width((avail_w - 20.0).max(200.0)),
                 )
             });
+            tr_edit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Delimited Source Data"));
             FormCtx::modal(ui, tokens, meta).record_modal(
                 &tr_edit,
                 "import_paste.input.csv",
@@ -275,14 +315,17 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                 true,
             );
             if tr_edit.changed() {
-                wiz.to_mut().raw_text = state.raw_source_draft.clone();
+                let w = wiz.to_mut();
+                w.raw_text = state.raw_source_draft.clone();
+                w.redetect_pasted_or_typed_format();
                 dirty = true;
             }
         }
 
         ui.add_space(6.0);
         ui.horizontal_wrapped(|row| {
-            row.label("Delimiter:");
+            FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
+                .label_with_tooltip(tr(tokens.locale, "import_preview.delimiter"), tr(tokens.locale, "tooltip.import.wizard.delimiter"));
             for (delim, slug, lbl) in [('\t', "tab", "Tab"), (',', "comma", "Comma"), (';', "semi", "Semicolon"), (' ', "space", "Space")] {
                 let dr = choice_pill(row, tokens, lbl, wiz.delimiter == delim, true);
                 FormCtx::modal(row, tokens, meta).record_modal(
@@ -294,13 +337,14 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                     true,
                 );
                 if dr.clicked() {
-                    wiz.to_mut().delimiter = delim;
+                    wiz.to_mut().choose_delimiter(delim);
                     dirty = true;
                 }
             }
 
             row.separator();
-            row.label("Decimal:");
+            FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
+                .label_with_tooltip(tr(tokens.locale, "import.wizard.decimal"), tr(tokens.locale, "tooltip.import.wizard.decimal"));
             for (dec, slug, lbl) in [('.', "dot", "Period (.)"), (',', "comma", "Comma (,)")] {
                 let r = choice_pill(row, tokens, lbl, wiz.decimal_separator == dec, true);
                 FormCtx::modal(row, tokens, meta).record_modal(
@@ -312,7 +356,7 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                     true,
                 );
                 if r.clicked() {
-                    wiz.to_mut().decimal_separator = dec;
+                    wiz.to_mut().choose_decimal_separator(dec);
                     dirty = true;
                 }
             }
@@ -320,20 +364,22 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
 
         ui.add_space(4.0);
         ui.horizontal_wrapped(|row| {
-            let hdr = wiz.placement.propagate_title_header;
-            if FormCtx::modal(row, tokens, meta).modal_checkbox(
+            let hdr = wiz.has_header_row();
+            if FormCtx::modal(row, tokens, meta).modal_checkbox_with_tooltip(
                 "import_paste.opt.propagate_headers",
                 "First row contains column titles",
                 hdr,
                 &ControlEnablement::enabled(),
+                tr(tokens.locale, "tooltip.import.wizard.propagate_headers"),
             ) {
-                wiz.to_mut().placement.propagate_title_header = !hdr;
+                wiz.to_mut().choose_header_rows(usize::from(!hdr));
                 dirty = true;
             }
             if render_header_rows_selector(row, wiz, tokens, meta) {
                 dirty = true;
             }
-            row.label("Encoding:");
+            FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
+                .label_with_tooltip(tr(tokens.locale, "import.wizard.encoding"), tr(tokens.locale, "tooltip.import.wizard.encoding"));
             for (enc_id, enc_lbl, slug) in [("utf-8", "UTF-8", "utf8"), ("utf-16", "UTF-16", "utf16"), ("latin-1", "Latin-1", "latin1")] {
                 let active = canonical_encoding_id(&wiz.encoding) == enc_id;
                 let er = choice_pill(row, tokens, enc_lbl, active, true);
@@ -351,10 +397,14 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                     dirty = true;
                 }
             }
-            row.label("Missing sentinels:");
+            FormCtx::modal(row, tokens, &mut FrameInspectMeta::default()).label_with_tooltip(
+                tr(tokens.locale, "import.wizard.missing_sentinels"),
+                tr(tokens.locale, "tooltip.import.wizard.missing_sentinels"),
+            );
             let mr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
                 ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.missing_tokens_draft).hint_text("NA, NaN, .").desired_width(110.0))
             });
+            mr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Missing Sentinels"));
             FormCtx::modal(row, tokens, meta).record_modal(
                 &mr,
                 "import_paste.input.missing_tokens",
@@ -364,7 +414,9 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                 true,
             );
             if mr.changed() {
+                wiz.to_mut().filter.missing_sentinels = super::steps::parse_missing_sentinels(&state.missing_tokens_draft);
                 state.preset_saved_feedback = false;
+                dirty = true;
             }
         });
     }
@@ -383,7 +435,8 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
 
 fn render_header_rows_selector(row: &mut Ui, wiz: &mut Cow<'_, ImportState>, tokens: &Tokens, meta: &mut FrameInspectMeta) -> bool {
     let mut dirty = false;
-    row.label("Header rows:");
+    FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
+        .label_with_tooltip(tr(tokens.locale, "import_preview.headers"), tr(tokens.locale, "tooltip.import.wizard.header_rows"));
     for n in [0_usize, 1, 2, 3] {
         let active = wiz.header_rows == n;
         let lbl = n.to_string();
@@ -397,9 +450,7 @@ fn render_header_rows_selector(row: &mut Ui, wiz: &mut Cow<'_, ImportState>, tok
             true,
         );
         if hrn.clicked() {
-            let w = wiz.to_mut();
-            w.header_rows = n;
-            w.placement.propagate_title_header = n > 0;
+            wiz.to_mut().choose_header_rows(n);
             dirty = true;
         }
     }
@@ -441,13 +492,25 @@ fn render_source_xlsx_controls(
                     .desired_width((avail_w - 200.0).max(160.0)),
             )
         });
-        FormCtx::modal(row, tokens, meta).record_modal(
+        let xlsx_lbl = tr(locale, "import.wizard.xlsx_workbook_path");
+        let ak_xlsx = xlsx_lbl.to_owned();
+        pr.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, external_paths_allowed, ak_xlsx.clone()));
+        let path_reason = (!external_paths_allowed).then(|| tr(locale, "tooltip.import.disabled.external_paths_blocked"));
+        if let Some(reason) = path_reason {
+            attach_modal_disabled_tooltip(&pr, tokens, xlsx_lbl, reason);
+        }
+        FormCtx::modal(row, tokens, meta).record_modal_entry(
             &pr,
-            "import_paste.input.path",
-            "textbox",
-            "XLSX Workbook Path",
-            Some(path_draft.clone()),
-            external_paths_allowed,
+            FrameInspectEntryInput {
+                disabled_reason: path_reason,
+                ..FrameInspectEntryInput::modal(
+                    "import_paste.input.path",
+                    "textbox",
+                    "XLSX Workbook Path",
+                    Some(path_draft.clone()),
+                    external_paths_allowed,
+                )
+            },
         );
         if pr.changed() {
             let w = wiz.to_mut();
@@ -456,12 +519,28 @@ fn render_source_xlsx_controls(
             dirty = true;
         }
         let load_enabled = external_paths_allowed && !wiz.file_path.trim().is_empty();
+        let load_reason = (!load_enabled).then(|| {
+            if !external_paths_allowed {
+                tr(locale, "tooltip.import.disabled.external_paths_blocked")
+            } else {
+                tr(locale, "tooltip.import.disabled.load_xlsx_path")
+            }
+        });
         let load_label = tr(locale, "import.xlsx.load_sheets");
         let load_btn = row.add_enabled(
             load_enabled,
             crate::egui_shell::ui_kit::egui_button(row, load_label, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
         );
-        FormCtx::modal(row, tokens, meta).record_modal(&load_btn, "import_wizard.xlsx.load_path", "button", load_label, None, load_enabled);
+        if let Some(reason) = load_reason {
+            attach_modal_disabled_tooltip(&load_btn, tokens, load_label, reason);
+        }
+        FormCtx::modal(row, tokens, meta).record_modal_entry(
+            &load_btn,
+            FrameInspectEntryInput {
+                disabled_reason: load_reason,
+                ..FrameInspectEntryInput::modal("import_wizard.xlsx.load_path", "button", load_label, None, load_enabled)
+            },
+        );
         if load_btn.clicked() && load_enabled {
             validate_and_load_xlsx_path(wiz.to_mut(), path_policy);
             dirty = true;
@@ -481,21 +560,23 @@ fn render_source_xlsx_controls(
         }
         row.separator();
         let has_row_titles = wiz.has_row_titles;
-        if FormCtx::modal(row, tokens, meta).modal_checkbox(
+        if FormCtx::modal(row, tokens, meta).modal_checkbox_with_tooltip(
             "import_wizard.xlsx.row_titles",
             "First col is row titles",
             has_row_titles,
             &ControlEnablement::enabled(),
+            tr(locale, "tooltip.import.wizard.row_titles"),
         ) {
             wiz.to_mut().has_row_titles = !has_row_titles;
             dirty = true;
         }
         let merge = wiz.destination == SpreadsheetImportDestination::AddToCurrentProject;
-        if FormCtx::modal(row, tokens, meta).modal_checkbox(
+        if FormCtx::modal(row, tokens, meta).modal_checkbox_with_tooltip(
             "import_wizard.xlsx.merge",
             "Merge into current project",
             merge,
             &ControlEnablement::enabled(),
+            tr(locale, "tooltip.import.wizard.xlsx_merge"),
         ) {
             wiz.to_mut().destination =
                 if !merge { SpreadsheetImportDestination::AddToCurrentProject } else { SpreadsheetImportDestination::OpenAsNewProject };
@@ -504,19 +585,16 @@ fn render_source_xlsx_controls(
     });
 
     ui.horizontal_wrapped(|row| {
-        row.label(tr(locale, "import.xlsx.cell_range"));
+        FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip(tr(locale, "import.xlsx.cell_range"), tr(tokens.locale, "tooltip.import.wizard.xlsx_cell_range"));
         let mut cell_range_draft = wiz.cell_range.clone();
         let cr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut cell_range_draft).hint_text("B4:M11").desired_width(104.0))
         });
-        FormCtx::modal(row, tokens, meta).record_modal(
-            &cr,
-            "import_wizard.xlsx.cell_range",
-            "textbox",
-            tr(locale, "import.xlsx.cell_range"),
-            Some(cell_range_draft.clone()),
-            true,
-        );
+        let cr_lbl = tr(locale, "import.xlsx.cell_range");
+        let ak_cr = cr_lbl.to_owned();
+        cr.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak_cr.clone()));
+        FormCtx::modal(row, tokens, meta).record_modal(&cr, "import_wizard.xlsx.cell_range", "textbox", cr_lbl, Some(cell_range_draft.clone()), true);
         if cr.changed() {
             let w = wiz.to_mut();
             w.cell_range = cell_range_draft;
@@ -524,15 +602,19 @@ fn render_source_xlsx_controls(
             dirty = true;
         }
 
-        row.label(tr(locale, "import.xlsx.skip_rows"));
+        FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip(tr(locale, "import.xlsx.skip_rows"), tr(tokens.locale, "tooltip.import.wizard.xlsx_skip_rows"));
         let sr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.xlsx_skip_rows_draft).hint_text("0").desired_width(56.0))
         });
+        let sr_lbl = tr(locale, "import.xlsx.skip_rows");
+        let ak_sr = sr_lbl.to_owned();
+        sr.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak_sr.clone()));
         FormCtx::modal(row, tokens, meta).record_modal(
             &sr,
             "import_wizard.xlsx.skip_rows",
             "textbox",
-            tr(locale, "import.xlsx.skip_rows"),
+            sr_lbl,
             Some(state.xlsx_skip_rows_draft.clone()),
             true,
         );
@@ -542,11 +624,12 @@ fn render_source_xlsx_controls(
         }
 
         let fill_merged = wiz.reshape.fill_merged_cells;
-        if FormCtx::modal(row, tokens, meta).modal_checkbox(
+        if FormCtx::modal(row, tokens, meta).modal_checkbox_with_tooltip(
             "import_wizard.xlsx.fill_merged_cells",
             tr(locale, "import.xlsx.fill_merged"),
             fill_merged,
             &ControlEnablement::enabled(),
+            tr(locale, "tooltip.import.wizard.fill_merged"),
         ) {
             wiz.to_mut().reshape.fill_merged_cells = !fill_merged;
             dirty = true;
@@ -557,11 +640,21 @@ fn render_source_xlsx_controls(
         let count = wiz.xlsx_sheets.len();
         let selected_count = wiz.xlsx_sheets.iter().filter(|s| s.selected).count();
         row.label(RichText::new(format!("Worksheets ({selected_count}/{count} selected):")).strong());
+        let no_sheets_reason = (count == 0).then(|| tr(locale, "tooltip.import.disabled.no_xlsx_sheets"));
         let all_label = tr(locale, "gallery.select_all");
         let none_label = tr(locale, "import.xlsx.deselect_all");
         let all_btn = row
             .add_enabled(count > 0, crate::egui_shell::ui_kit::egui_button(row, all_label, crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
-        FormCtx::modal(row, tokens, meta).record_modal(&all_btn, "import_wizard.xlsx.select_all", "button", all_label, None, count > 0);
+        if let Some(reason) = no_sheets_reason {
+            attach_modal_disabled_tooltip(&all_btn, tokens, all_label, reason);
+        }
+        FormCtx::modal(row, tokens, meta).record_modal_entry(
+            &all_btn,
+            FrameInspectEntryInput {
+                disabled_reason: no_sheets_reason,
+                ..FrameInspectEntryInput::modal("import_wizard.xlsx.select_all", "button", all_label, None, count > 0)
+            },
+        );
         if all_btn.clicked() && count > 0 {
             for s in &mut wiz.to_mut().xlsx_sheets {
                 s.selected = true;
@@ -570,7 +663,16 @@ fn render_source_xlsx_controls(
         }
         let none_btn = row
             .add_enabled(count > 0, crate::egui_shell::ui_kit::egui_button(row, none_label, crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
-        FormCtx::modal(row, tokens, meta).record_modal(&none_btn, "import_wizard.xlsx.select_none", "button", none_label, None, count > 0);
+        if let Some(reason) = no_sheets_reason {
+            attach_modal_disabled_tooltip(&none_btn, tokens, none_label, reason);
+        }
+        FormCtx::modal(row, tokens, meta).record_modal_entry(
+            &none_btn,
+            FrameInspectEntryInput {
+                disabled_reason: no_sheets_reason,
+                ..FrameInspectEntryInput::modal("import_wizard.xlsx.select_none", "button", none_label, None, count > 0)
+            },
+        );
         if none_btn.clicked() && count > 0 {
             for s in &mut wiz.to_mut().xlsx_sheets {
                 s.selected = false;

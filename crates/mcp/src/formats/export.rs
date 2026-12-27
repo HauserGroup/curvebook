@@ -17,8 +17,8 @@ use serde_json::{Map, Value, json};
 
 use super::save::{detect_foreign_export_format, handle_foreign_project_export};
 use super::{
-    MAX_INLINE_EXPORT_BYTES, check_not_cancelled, emit_warning_log_from_result, guard_non_project_write_target, resolve_mcp_path,
-    validate_extension_matches_format,
+    MAX_INLINE_EXPORT_BYTES, check_not_cancelled, emit_warning_log_from_result, guard_non_project_write_target, resolve_mcp_read_path,
+    resolve_mcp_write_path, validate_extension_matches_format,
 };
 use crate::errors::{self, StructuredErrorPayload};
 use crate::gui_tools::reject_unknown_args;
@@ -36,7 +36,7 @@ fn preview_over_inline_budget(raw_png_bytes: usize) -> Option<ToolCallResult> {
         ErrorCode::ResourceLimit,
         format!("render_preview PNG ({raw_png_bytes} bytes) exceeds maximum inline budget of {MAX_INLINE_EXPORT_BYTES} bytes"),
     )
-    .with_remediation("Lower `dpi`, `width_px`, or `height_px`, or use the `export` tool with `output_path` to write the figure to disk.");
+    .with_remediation("Lower `dpi`, `width_px`, or `height_px`, or use the `export_file` tool with `output_path` to write the figure to disk.");
     Some(errors::result_from_payload(&payload))
 }
 
@@ -184,7 +184,7 @@ pub(crate) fn handle_export(state: &mut McpServerState, args: &Map<String, Value
     let output_path = optional_non_empty_str(args, "output_path")?.or(optional_non_empty_str(args, "path")?);
     if let Some(foreign_fmt) = detect_foreign_export_format(Some(&raw_format), None) {
         let resolved_path = match output_path.as_deref() {
-            Some(raw) => match resolve_mcp_path(state, raw) {
+            Some(raw) => match resolve_mcp_write_path(state, raw) {
                 Ok(p) => Some(p),
                 Err(err) => return Ok(errors::result_from_engine_error(&err)),
             },
@@ -207,7 +207,7 @@ pub(crate) fn handle_export(state: &mut McpServerState, args: &Map<String, Value
     let (mut spec, ttf_font) = parse_mcp_export_spec(args, format, sheet_id)?;
 
     let resolved_path = match output_path.as_deref() {
-        Some(raw) => match resolve_mcp_path(state, raw) {
+        Some(raw) => match resolve_mcp_write_path(state, raw) {
             Ok(p) => Some(p),
             Err(err) => return Ok(errors::result_from_engine_error(&err)),
         },
@@ -222,7 +222,7 @@ pub(crate) fn handle_export(state: &mut McpServerState, args: &Map<String, Value
     }
 
     let resolved_ttf_font = match ttf_font.as_deref() {
-        Some(raw) => match resolve_mcp_path(state, raw) {
+        Some(raw) => match resolve_mcp_read_path(state, raw) {
             Ok(p) => Some(p),
             Err(err) => return Ok(errors::result_from_engine_error(&err)),
         },
@@ -705,5 +705,37 @@ mod tests {
                 .and_then(Value::as_str)
                 .is_some_and(|r| r.contains("output_path"))
         );
+    }
+
+    #[test]
+    fn validate_inline_export_request_budget_rejects_oversized_uncompressed_tiff() {
+        use curvebook_doc::{ErrorCode, ProjectDocument};
+        use curvebook_engine::services::{ExportArtifactFormat, ExportArtifactRequest, ExportTarget, RasterSizingPolicy};
+        use curvebook_render::TiffCompression;
+
+        use super::validate_inline_export_request_budget;
+
+        let doc = ProjectDocument::new("budget-test").expect("valid doc");
+        let base_req = |width_px, height_px, compression| ExportArtifactRequest {
+            target: ExportTarget::AutoOrExplicit(None),
+            format: ExportArtifactFormat::Tiff {
+                width_px,
+                height_px,
+                dpi: None,
+                compression,
+                sizing: RasterSizingPolicy::StrictLimits,
+                transparent_bg: false,
+                grayscale: false,
+            },
+            strict: false,
+        };
+
+        validate_inline_export_request_budget(&doc, &base_req(Some(64), Some(64), TiffCompression::None)).expect("small uncompressed TIFF passes");
+        validate_inline_export_request_budget(&doc, &base_req(Some(2000), Some(2000), TiffCompression::Lzw))
+            .expect("compressed TIFF skips raw check");
+
+        let err = validate_inline_export_request_budget(&doc, &base_req(Some(2000), Some(2000), TiffCompression::None))
+            .expect_err("2000x2000 RGB uncompressed TIFF exceeds 6 MiB inline budget");
+        assert_eq!(err.code, ErrorCode::ResourceLimit);
     }
 }

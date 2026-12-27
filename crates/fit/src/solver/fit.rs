@@ -16,15 +16,12 @@ use crate::diagnostics::{
     CovarianceDiagnostics, ProfileCiInputs, RoutDetectionResult, compute_covariance_diagnostics, compute_deviance_profile_likelihood_cis_checked,
     compute_hougaard_skewness_into, compute_poisson_covariance_diagnostics, compute_profile_likelihood_cis_checked,
 };
-use crate::dsl::SharedFitBudget;
-use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
-use crate::library::ParametricModel;
 use crate::solver::curves::{CurveOverlayContext, build_curve_overlay};
 use crate::solver::datasets::{fit_independent_datasets, fit_single_or_shared};
 use crate::solver::identifiability;
 use crate::solver::identifiability::Assessment;
 use crate::solver::inference::{
-    compute_adj_r_squared, compute_r_squared, compute_rmse, rout_detect_outliers_mb2006, unscaled_cov_for_stable_subspace,
+    compute_adj_r_squared, compute_r_squared, compute_rmse, rout_detect_outliers_mb2006, total_sum_of_squares, unscaled_cov_for_stable_subspace,
     unscaled_cov_from_diag_or_j, wald_ci_bounds,
 };
 use crate::solver::irls::{fit_cauchy_irls, fit_cauchy_predicted_y_irls, fit_poisson_irls, fit_predicted_y_irls};
@@ -35,7 +32,10 @@ use crate::solver::layout::{
 use crate::solver::lm::{LmRunOutput, eval_predictions_into, solve_with_warm_start};
 use crate::solver::profile::{solve_profile_subproblem, solve_profile_subproblem_poisson};
 use crate::solver::results::{FittedDatasetResult, FittedParameterSummary, InferenceAvailability, NonlinearFitResult, SolverConfig};
-use crate::types::{
+use curvebook_fit_models::dsl::SharedFitBudget;
+use curvebook_fit_models::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
+use curvebook_fit_models::library::ParametricModel;
+use curvebook_fit_models::types::{
     DataPoint, DatasetSeries, HookContext, collapse_datasets_to_row_means, collapse_datasets_to_row_means_preserving_n, filter_datasets_by_range,
 };
 
@@ -110,7 +110,8 @@ pub fn fit_nonlinear_cancellable(
         return Err(FitError::InvalidParameter { name: "fdr_q_percent", reason: format!("FDR Q% must lie in (0, 50], got {fdr_q_percent}") });
     }
     if (config.method == FitMethod::RobustCauchy || outlier_handling != OutlierHandling::None) && datasets.iter().any(|d| d.is_pre_summarized) {
-        return Err(FitError::RequiresRawReplicates);
+        let analysis = if config.method == FitMethod::RobustCauchy { "Robust regression" } else { "ROUT outlier detection" };
+        return Err(FitError::RequiresRawReplicates { analysis });
     }
 
     let transformed_storage = preprocess_datasets(datasets, config);
@@ -173,12 +174,12 @@ pub(in crate::solver) fn fit_plot_function_only(
     let is_robust = config.method == FitMethod::RobustCauchy;
     let inference_availability = if is_robust { InferenceAvailability::NotApplicableInRobustMode } else { InferenceAvailability::Available };
     let mut parameters = Vec::with_capacity(k_free);
-    for (idx, slot) in layout.free_slots.iter().enumerate() {
+    for (idx, (slot, &estimate)) in layout.free_slots.iter().zip(theta.iter()).enumerate() {
         parameters.push(FittedParameterSummary {
             slot_index: idx,
             name: slot.name.clone(),
             dataset_index: slot.dataset_idx,
-            estimate: theta[idx],
+            estimate,
             se: f64::NAN,
             ci_lower: CiBound::Open,
             ci_upper: CiBound::Open,
@@ -200,7 +201,9 @@ pub(in crate::solver) fn fit_plot_function_only(
                 && !*flag
             {
                 *flag = true;
-                slot_ds_count[slot] += 1;
+                if let Some(count) = slot_ds_count.get_mut(slot) {
+                    *count += 1;
+                }
             }
         }
     }
@@ -243,12 +246,7 @@ pub(in crate::solver) fn fit_plot_function_only(
             }
         }
         let ds_ss = ds_rss.total();
-        let dtss = if ds_y_vals.len() > 1 {
-            let ym = ds_y_vals.iter().sum::<f64>() / (ds_y_vals.len() as f64);
-            ds_y_vals.iter().map(|v| (v - ym) * (v - ym)).sum()
-        } else {
-            0.0
-        };
+        let dtss = total_sum_of_squares(ds_y_vals.iter().map(|&y| (y, 1.0, 0.0)));
         let ds_r2 = compute_r_squared(ds_ss, dtss, ds_y_vals.len());
         let mut k_eff_d = 0.0_f64;
         let mut seen_d = vec![false; k_free];
@@ -264,7 +262,9 @@ pub(in crate::solver) fn fit_plot_function_only(
                 }
             }
         }
-        ds_dfs.push((ds_ss, (ds_y_vals.len() as f64) - k_eff_d));
+        let ds_n = ds_y_vals.len();
+        let ds_df = (ds_n as f64) - k_eff_d;
+        ds_dfs.push((ds_ss, ds_df));
         let overlay = build_curve_overlay(&CurveOverlayContext {
             model,
             layout: &layout,
@@ -299,11 +299,11 @@ pub(in crate::solver) fn fit_plot_function_only(
             identifiability: FitIdentifiability::NotAssessed,
             ambiguous: false,
             iterations: 0,
-            n_obs: ds.points.len(),
-            k_free: 0,
-            df: ds.points.len(),
-            effective_k_free: Some(0.0),
-            effective_df: Some(ds.points.len() as f64),
+            n_obs: ds_n,
+            k_free: k_eff_d.max(0.0).round() as usize,
+            df: ds_df.max(0.0).round() as usize,
+            effective_k_free: Some(k_eff_d.max(0.0)),
+            effective_df: Some(ds_df.max(0.0)),
             weighted_ss: ds_ss,
             aic_c: None,
             bic: None,
@@ -348,12 +348,7 @@ pub(in crate::solver) fn fit_plot_function_only(
             rsd
         };
     }
-    let tss = if y_vals_all.len() > 1 {
-        let ym = y_vals_all.iter().sum::<f64>() / (y_vals_all.len() as f64);
-        y_vals_all.iter().map(|v| (v - ym) * (v - ym)).sum()
-    } else {
-        0.0
-    };
+    let tss = total_sum_of_squares(y_vals_all.iter().map(|&y| (y, 1.0, 0.0)));
     let r_squared = compute_r_squared(raw_rss, tss, y_vals_all.len());
     let adj_r_squared = compute_adj_r_squared(r_squared, total_obs, df);
     let rmse = compute_rmse(raw_rss, total_obs);
@@ -453,9 +448,11 @@ pub(in crate::solver) fn solve_lm_by_method(
         let excluded = if outlier_handling == OutlierHandling::Eliminate {
             let mut is_out = vec![false; obs.len()];
             for &idx in &rout.outlier_indices {
-                is_out[idx] = true;
+                if let Some(flag) = is_out.get_mut(idx) {
+                    *flag = true;
+                }
             }
-            let clean_obs: Vec<ObsRecord> = obs.iter().enumerate().filter(|&(i, _)| !is_out[i]).map(|(_, r)| r.clone()).collect();
+            let clean_obs: Vec<ObsRecord> = obs.iter().zip(is_out.iter()).filter(|&(_, &out)| !out).map(|(r, _)| r.clone()).collect();
             if clean_obs.len() <= k_free {
                 return Err(FitError::InsufficientData { required: k_free + 1, actual: clean_obs.len() });
             }
@@ -568,28 +565,29 @@ fn apply_greedy_hessian_reduction(
     config: &SolverConfig,
     cov: &mut CovarianceDiagnostics,
 ) -> Result<identifiability::GreedyHessianReduction, FitError> {
-    let h = identifiability::assemble_objective_hessian(j_mat, is_poisson)?;
-    let red = identifiability::greedy_hessian_reduction(&h, identifiability::hessian_kappa_threshold())?;
+    let red = identifiability::greedy_hessian_reduction_from_jacobian(j_mat, identifiability::hessian_kappa_threshold())?;
     if !red.unstable_indices.is_empty() && !red.stable_indices.is_empty() {
         let j_stable = identifiability::submatrix_columns(j_mat, &red.stable_indices)?;
-        let theta_stable: Vec<f64> = red.stable_indices.iter().map(|&i| theta[i]).collect();
+        let Some(theta_stable) = red.stable_indices.iter().map(|&i| theta.get(i).copied()).collect::<Option<Vec<f64>>>() else {
+            return Err(FitError::InvalidParameter { name: "theta", reason: "stable parameter index out of bounds".to_owned() });
+        };
         let cov_stable = if is_poisson {
             compute_poisson_covariance_diagnostics(&j_stable, df, &theta_stable, config.confidence)?
         } else {
             compute_covariance_diagnostics(&j_stable, weighted_ss, df, &theta_stable, config.confidence)?
         };
         for (sub_i, &orig_i) in red.stable_indices.iter().enumerate() {
-            if let Some(&se) = cov_stable.standard_errors.get(sub_i) {
-                cov.standard_errors[orig_i] = se;
+            if let (Some(&se), Some(dst)) = (cov_stable.standard_errors.get(sub_i), cov.standard_errors.get_mut(orig_i)) {
+                *dst = se;
             }
-            if let Some(&lo) = cov_stable.symmetric_ci_lower.get(sub_i) {
-                cov.symmetric_ci_lower[orig_i] = lo;
+            if let (Some(&lo), Some(dst)) = (cov_stable.symmetric_ci_lower.get(sub_i), cov.symmetric_ci_lower.get_mut(orig_i)) {
+                *dst = lo;
             }
-            if let Some(&hi) = cov_stable.symmetric_ci_upper.get(sub_i) {
-                cov.symmetric_ci_upper[orig_i] = hi;
+            if let (Some(&hi), Some(dst)) = (cov_stable.symmetric_ci_upper.get(sub_i), cov.symmetric_ci_upper.get_mut(orig_i)) {
+                *dst = hi;
             }
-            if let Some(&dep) = cov_stable.dependencies.get(sub_i) {
-                cov.dependencies[orig_i] = dep;
+            if let (Some(&dep), Some(dst)) = (cov_stable.dependencies.get(sub_i), cov.dependencies.get_mut(orig_i)) {
+                *dst = dep;
             }
             for (sub_j, &orig_j) in red.stable_indices.iter().enumerate() {
                 if let Some(v) = cov_stable.covariance_matrix.get(sub_i).and_then(|r| r.get(sub_j)).copied()
@@ -854,4 +852,79 @@ pub(in crate::solver) fn finalize_fit_uncertainty(
         reconcile_unstable_uncertainty(&mut out, &unstable_from_reduction, k_free, cov_df, cov_ss, &lm_out.j_mat);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::ConfidenceLevel;
+
+    fn make_orthogonal_jacobian() -> DenseMatrix {
+        // Orthogonal 4x2 Jacobian: col 0 has ||j0||^2 = 4, col 1 has ||j1||^2 = 16.
+        let mut j = DenseMatrix::zeros(4, 2).expect("j");
+        for (r, &v) in [1.0, 1.0, 1.0, 1.0].iter().enumerate() {
+            if let Some(cell) = j.get_mut(r, 0) {
+                *cell = v;
+            }
+        }
+        for (r, &v) in [2.0, -2.0, 2.0, -2.0].iter().enumerate() {
+            if let Some(cell) = j.get_mut(r, 1) {
+                *cell = v;
+            }
+        }
+        j
+    }
+
+    fn make_finalized(j: &DenseMatrix, unstable: Vec<bool>) -> FinalizedUncertainty {
+        let cov_ss = 0.8_f64;
+        let cov_df = 2_usize;
+        let theta = [1.0, 2.0];
+        let cov = compute_covariance_diagnostics(j, cov_ss, cov_df, &theta, ConfidenceLevel::default()).expect("cov");
+        let cov_unscaled = unscaled_cov_from_diag_or_j(&cov, cov_df, cov_ss, j);
+        FinalizedUncertainty {
+            cov,
+            identifiability: Assessment { unstable, ..Assessment::default() },
+            cov_unscaled,
+            hougaard: vec![0.05, 0.12],
+            profile_cis: vec![(CiBound::Finite(0.5), CiBound::Finite(1.5)), (CiBound::Finite(1.5), CiBound::Finite(2.5))],
+            t_crit: 4.302_652_729_911_275,
+            sigma_w: (cov_ss / (cov_df as f64)).sqrt(),
+        }
+    }
+
+    #[test]
+    fn reconcile_unstable_uncertainty_masks_newly_unstable_slot_and_rebuilds_stable_subspace_cov() {
+        let j = make_orthogonal_jacobian();
+        let mut out = make_finalized(&j, vec![false, true]);
+        assert!(out.cov.standard_errors[1].is_finite());
+
+        reconcile_unstable_uncertainty(&mut out, &[], 2, 2, 0.8, &j);
+
+        assert!(out.cov.standard_errors[0].is_finite());
+        assert!(out.cov.standard_errors[1].is_nan());
+        assert!(out.cov.symmetric_ci_lower[1].is_nan());
+        assert!(out.cov.symmetric_ci_upper[1].is_nan());
+        assert_eq!(out.profile_cis[0], (CiBound::Finite(0.5), CiBound::Finite(1.5)));
+        assert_eq!(out.profile_cis[1], (CiBound::Open, CiBound::Open));
+        assert!((out.hougaard[0] - 0.05).abs() < 1e-12);
+        assert!(out.hougaard[1].is_nan());
+
+        let cov_u = out.cov_unscaled.as_ref().expect("stable subspace cov_unscaled");
+        // Col 0 has J0^T J0 = 4.0 => unscaled variance = 0.25; slot 1 is excluded (0.0).
+        assert!((cov_u.get(0, 0).unwrap_or(f64::NAN) - 0.25).abs() < 1e-12);
+        assert!(cov_u.get(1, 1).unwrap_or(f64::NAN).abs() < 1e-12);
+    }
+
+    #[test]
+    fn reconcile_unstable_uncertainty_clears_cov_unscaled_when_all_parameters_newly_unstable() {
+        let j = make_orthogonal_jacobian();
+        let mut out = make_finalized(&j, vec![true, true]);
+
+        reconcile_unstable_uncertainty(&mut out, &[], 2, 2, 0.8, &j);
+
+        assert!(out.cov_unscaled.is_none());
+        assert!(out.cov.standard_errors.iter().all(|v| v.is_nan()));
+        assert!(out.hougaard.iter().all(|v| v.is_nan()));
+        assert_eq!(out.profile_cis, vec![(CiBound::Open, CiBound::Open); 2]);
+    }
 }

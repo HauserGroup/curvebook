@@ -311,9 +311,8 @@ fn audit_50_vm_opcode_cap_and_ode_vm_op_budget_bounds_heavy_rhs() {
     let res = fit_nonlinear(&model, &[series_xy(0, "Heavy", &xs, &ys)], &HookContext::default(), &cfg);
     let elapsed = t0.elapsed().as_secs_f64();
     assert!(elapsed < 1.5, "heavy ODE VM budget should cap work quickly, took {elapsed:.3}s");
-    if let Err(err) = res {
-        assert!(matches!(err, FitError::OdeIntegrationFailed { .. }), "expected OdeIntegrationFailed, got {err:?}");
-    }
+    let err = res.expect_err("heavy ODE VM budget must reject with OdeIntegrationFailed (CB-1982)");
+    assert!(matches!(err, FitError::OdeIntegrationFailed { .. }), "expected OdeIntegrationFailed, got {err:?}");
 }
 
 #[test]

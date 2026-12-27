@@ -97,6 +97,8 @@ pub struct ResultSheetSummary {
     pub title: String,
     /// Debug representation of [`curvebook_doc::ResultStatus`].
     pub status: String,
+    /// Whether this result sheet is frozen as a read-only snapshot.
+    pub frozen: bool,
     /// Number of configured hook references.
     pub hook_count: usize,
     /// Number of output tables/tabs.
@@ -284,6 +286,7 @@ impl ProjectInspectSummary {
                     "id": s.id,
                     "title": s.title,
                     "status": s.status,
+                    "frozen": s.frozen,
                     "tabs": s.tabs,
                     "scalars": s.scalars,
                     "checklist": s.checklist,
@@ -452,6 +455,7 @@ fn inspect_project_summary_with_opts(
             source_sheet_id: rs.analysis.source_sheet_id.as_ref().map_or_else(String::new, |id| id.as_str().to_owned()),
             title: rs.analysis.effective_title().to_owned(),
             status: format!("{:?}", rs.status),
+            frozen: rs.frozen,
             hook_count: count_analysis_hooks(&rs.analysis),
             tabs: rs.tabs.len(),
             scalars: rs.scalars.len(),
@@ -983,6 +987,60 @@ pub fn slice_result_tabs_preview_with_opts(tabs: &[ResultTab], max_rows: usize, 
     (out, truncated)
 }
 
+/// Inspect a freshly imported delimited (`CSV`/`TSV`) [`DataSheet`] for non-numeric text cells in
+/// numeric data columns and return human-readable warnings (`CB-1965`).
+#[must_use]
+pub fn inspect_delimited_import_warnings(ds: &DataSheet) -> Vec<String> {
+    use curvebook_doc::{CellValue, DataSetColumn, XColumnMode};
+    let mut non_numeric_text = 0_usize;
+    let mut samples: Vec<String> = Vec::new();
+    let mut record_text = |text: &str| {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            non_numeric_text += 1;
+            if samples.len() < 3 && !samples.iter().any(|s| s == trimmed) {
+                samples.push(trimmed.chars().take(32).collect());
+            }
+        }
+    };
+    let scan_data_sets = |cols: &[DataSetColumn], record: &mut dyn FnMut(&str)| {
+        for col in cols {
+            for row in &col.cells {
+                for cell in row {
+                    if !cell.excluded
+                        && let CellValue::Text(s) = &cell.value
+                    {
+                        record(s);
+                    }
+                }
+            }
+        }
+    };
+    match &ds.archetype {
+        TableArchetype::Xy(xy) => {
+            if matches!(xy.x_mode, XColumnMode::Numbers { .. }) {
+                for row in &xy.x_cells {
+                    for cell in row {
+                        if !cell.excluded
+                            && let CellValue::Text(s) = &cell.value
+                        {
+                            record_text(s);
+                        }
+                    }
+                }
+            }
+            scan_data_sets(&xy.data_sets, &mut record_text);
+        }
+        TableArchetype::Column(col_t) => scan_data_sets(&col_t.data_sets, &mut record_text),
+        TableArchetype::Grouped(grp) => scan_data_sets(&grp.data_sets, &mut record_text),
+        _ => {}
+    }
+    if non_numeric_text == 0 {
+        return Vec::new();
+    }
+    vec![format!("Found {non_numeric_text} non-numeric text cell(s) in numeric data columns (samples: {}).", samples.join(", "))]
+}
+
 #[cfg(test)]
 mod tests {
     use curvebook_doc::{Cell, DataSheet, GraphSheet, LayoutSheet, LayoutSpec, ProjectDocument, SubcolumnMode, TableArchetype, XyTable};
@@ -1014,6 +1072,19 @@ mod tests {
         let detail = inspect_document_control_json(&doc, true, None, Some(&doc.data_sheets[0].id), true)?;
         assert_eq!(detail["section"], json!("Data"));
         assert!(detail["csv_preview"].as_str().is_some_and(|s| s.contains("2")));
+        Ok(())
+    }
+
+    #[test]
+    fn load_project_from_bytes_warns_on_text_cells_in_numeric_csv_columns() -> Result<(), Box<dyn std::error::Error>> {
+        let csv_bytes = b"X,Y\n1,2.5\n2,N/A\n3,oops\n";
+        let loaded = crate::services::load_project_from_bytes(std::path::Path::new("readings.csv"), csv_bytes, true)?;
+        assert_eq!(loaded.format_tag, "csv");
+        assert!(
+            loaded.warnings.iter().any(|w| w.contains("2 non-numeric text cell(s)") && w.contains("N/A") && w.contains("oops")),
+            "expected non-numeric text warning, got {:?}",
+            loaded.warnings
+        );
         Ok(())
     }
 }

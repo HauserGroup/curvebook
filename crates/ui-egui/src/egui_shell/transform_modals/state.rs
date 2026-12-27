@@ -1,6 +1,8 @@
 //! State types and enums for transform and exclusion-with-reason modals.
 
-use curvebook_doc::{ErrorPropagationMode, ExtractRoleBindings, MathTransformPreset, PharmacologyTransformPreset, SheetId, TableKind};
+use curvebook_doc::{
+    ErrorPropagationMode, ExtractRoleBindings, MathTransformPreset, PharmacologyTransformPreset, SheetId, SimulationMode, TableKind,
+};
 use serde_json::Value;
 
 /// Specific data-reshaping / transformation dialog open natively in `egui`.
@@ -51,11 +53,12 @@ impl ConstantKOp {
         let MathTransformPreset::LinearScale { slope, intercept } = preset else {
             return None;
         };
-        if (slope - 1.0).abs() < 1e-12 && intercept.abs() >= 1e-12 {
+        // Exact comparisons: a picomolar constant is a real constant, not rounding dust.
+        if slope == 1.0 && intercept != 0.0 {
             Some((Self::Add, intercept))
-        } else if intercept.abs() < 1e-12 && slope > 0.0 && slope < 1.0 {
+        } else if intercept == 0.0 && slope > 0.0 && slope < 1.0 && (1.0 / slope).is_finite() {
             Some((Self::Divide, 1.0 / slope))
-        } else if intercept.abs() < 1e-12 {
+        } else if intercept == 0.0 {
             Some((Self::Multiply, slope))
         } else {
             None
@@ -72,44 +75,110 @@ pub enum GroupedSubcolRoleMode {
     Subject,
 }
 
+/// Selected baseline source mode in the `Remove Baseline` modal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum BaselineSourceMode {
+    #[default]
+    ColumnsRowWise,
+    ColumnsMean,
+    RowRangeMean,
+    Constant,
+    FirstAndLastLinear,
+    OlsLinearWithX,
+    PairedEveryOtherColumn,
+}
+
 /// Transient UI state for `TransformValues` (X/Y presets, constant-K, pharmacology, hook picker).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TransformValuesDraft {
     pub constant_k_draft: String,
     pub selected_k_op: Option<ConstantKOp>,
     pub standalone_x_preset: Option<String>,
     pub standalone_y_preset: Option<String>,
+    pub conc_unit_factor: f64,
+    pub zero_x_substitute_draft: String,
+    pub interchange_xy: bool,
     pub standalone_error_propagation: ErrorPropagationMode,
     pub pharmacology_mode: bool,
+    pub pharmacology_seeded_x: bool,
     pub standalone_pharmacology_preset: Option<PharmacologyTransformPreset>,
     pub hook_picker_open: bool,
+}
+
+impl Default for TransformValuesDraft {
+    fn default() -> Self {
+        Self {
+            constant_k_draft: String::new(),
+            selected_k_op: None,
+            standalone_x_preset: None,
+            standalone_y_preset: None,
+            conc_unit_factor: 1e-6,
+            zero_x_substitute_draft: String::new(),
+            interchange_xy: false,
+            standalone_error_propagation: ErrorPropagationMode::default(),
+            pharmacology_mode: false,
+            pharmacology_seeded_x: false,
+            standalone_pharmacology_preset: None,
+            hook_picker_open: false,
+        }
+    }
 }
 
 /// Transient UI state for `RemoveBaseline`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoveBaselineDraft {
+    pub source_mode: BaselineSourceMode,
     pub cols: Vec<usize>,
+    pub constant_draft: String,
+    pub start_row_draft: String,
+    pub end_row_draft: String,
+    pub first_k_draft: String,
+    pub last_k_draft: String,
     pub op: curvebook_doc::BaselineOperation,
+    pub retain_unselected_columns: bool,
 }
 
 impl Default for RemoveBaselineDraft {
     fn default() -> Self {
-        Self { cols: Vec::new(), op: curvebook_doc::BaselineOperation::Difference }
+        Self {
+            source_mode: BaselineSourceMode::ColumnsRowWise,
+            cols: vec![0],
+            constant_draft: String::from("0"),
+            start_row_draft: String::from("1"),
+            end_row_draft: String::from("1"),
+            first_k_draft: String::from("1"),
+            last_k_draft: String::from("1"),
+            op: curvebook_doc::BaselineOperation::Difference,
+            retain_unselected_columns: false,
+        }
     }
 }
 
 /// Transient UI state for `Normalize`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NormalizeDraft {
-    pub zero_idx: usize,
-    pub hundred_idx: usize,
+    pub zero_idx: Option<usize>,
+    pub hundred_idx: Option<usize>,
+    pub zero_custom_draft: String,
+    pub hundred_custom_draft: String,
+    pub zero_control_col: usize,
+    pub hundred_control_col: usize,
     pub percent: bool,
     pub per_dataset: bool,
 }
 
 impl Default for NormalizeDraft {
     fn default() -> Self {
-        Self { zero_idx: 0, hundred_idx: 0, percent: true, per_dataset: true }
+        Self {
+            zero_idx: Some(0),
+            hundred_idx: Some(0),
+            zero_custom_draft: String::from("0"),
+            hundred_custom_draft: String::from("100"),
+            zero_control_col: 0,
+            hundred_control_col: 0,
+            percent: true,
+            per_dataset: true,
+        }
     }
 }
 
@@ -135,6 +204,7 @@ pub struct MvFilterDraft {
     pub filter_rows: Vec<MvFilterPredicateRow>,
     pub derived_title_draft: String,
     pub derived_cols: Vec<(String, String)>,
+    pub(super) validation_cache: Option<(String, String, Option<String>)>,
 }
 
 /// Transient UI state for `Transpose` and `PruneRows`.
@@ -153,7 +223,7 @@ impl Default for TransposePruneDraft {
 }
 
 /// Transient UI state for `Simulate`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SimulateDraft {
     pub seed_draft: String,
     pub row_count_draft: String,
@@ -164,6 +234,8 @@ pub struct SimulateDraft {
     pub params_draft: String,
     pub noise_kind: usize,
     pub noise_param_draft: String,
+    /// Preserved non-XY simulation mode (`Column` or `Contingency2x2`, `CB-1916`).
+    pub simulation_mode: Option<SimulationMode>,
 }
 
 impl Default for SimulateDraft {
@@ -178,6 +250,7 @@ impl Default for SimulateDraft {
             params_draft: String::new(),
             noise_kind: 0,
             noise_param_draft: String::from("5"),
+            simulation_mode: None,
         }
     }
 }
@@ -212,6 +285,7 @@ pub struct TransformModalsEguiState {
     pub open_kind: Option<TransformModalKind>,
     pub target_sheet_id: Option<SheetId>,
     pub validation_error: Option<String>,
+    pub show_method_reference: bool,
     pub create_new_graph: bool,
     pub active_tab: usize,
     pub standalone_selected_cols: Vec<usize>,

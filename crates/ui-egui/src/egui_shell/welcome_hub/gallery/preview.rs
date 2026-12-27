@@ -169,8 +169,14 @@ fn active_preview_archetype(app: &UiApp, state: &WelcomeHubEguiState) -> Welcome
             .schema
             .clone_source_sheet_id
             .as_ref()
-            .and_then(|id| app.document().data_sheet(id))
-            .map_or(state.schema.archetype, |ds| WelcomeArchetypeChoice::from_table_kind(ds.archetype.kind())),
+            .and_then(|id| {
+                if state.clone_donor.external {
+                    state.clone_donor.donors.iter().find(|d| &d.sheet_id == id).map(|d| d.kind)
+                } else {
+                    app.document().data_sheet(id).map(|ds| ds.archetype.kind())
+                }
+            })
+            .map_or(state.schema.archetype, WelcomeArchetypeChoice::from_table_kind),
         WelcomeLeftMode::OpenFile | WelcomeLeftMode::ImportData => state.schema.archetype,
     }
 }
@@ -209,7 +215,7 @@ fn draw_vector_table_schematic(painter: &egui::Painter, rect: Rect, arch: Welcom
                 (0, 1, true) => String::from(if matches!(arch, WelcomeArchetypeChoice::Survival) {
                     "Time"
                 } else if schema.x_mode_kind == 1 {
-                    "X±Err"
+                    "X (SD)"
                 } else {
                     "X"
                 }),
@@ -258,8 +264,8 @@ fn draw_vector_plot_preview(painter: &egui::Painter, rect: Rect, arch: WelcomeAr
     painter.vline(plot.left(), plot.y_range(), Stroke::new(1.0, tokens.text_muted));
     painter.hline(plot.x_range(), plot.bottom(), Stroke::new(1.0, tokens.text_muted));
 
-    let c1 = tokens.accent;
-    let c2 = tokens.link_green;
+    let c1 = tokens.graph_thumb_primary;
+    let c2 = tokens.graph_thumb_secondary;
     match arch {
         WelcomeArchetypeChoice::Xy => {
             let pts = [(0.15, 0.25), (0.35, 0.55), (0.60, 0.72), (0.85, 0.88)];

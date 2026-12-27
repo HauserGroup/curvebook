@@ -22,8 +22,7 @@ use crate::egui_shell::manage_vars_modal::render_manage_vars_modal;
 use crate::egui_shell::power_studio::render_power_studio_modal;
 use crate::egui_shell::stat_anova_modal::render_one_way_anova_modal;
 use crate::egui_shell::stats_modals::{
-    render_analyze_sheet_modal, render_change_data_analyzed_modal, render_dialogs_r9_modal, render_duplicate_analysis_modal,
-    render_result_viewer_modal, render_stat_params_modal,
+    render_analyze_sheet_modal, render_change_data_analyzed_modal, render_dialogs_r9_modal, render_duplicate_analysis_modal, render_stat_params_modal,
 };
 use crate::egui_shell::status_footer::{StatusFooterContext, render_status_footer};
 use crate::egui_shell::top_chrome::{TopChromeContext, TopChromeLiveViews, render_top_chrome};
@@ -99,7 +98,7 @@ pub fn render_minimal_shell_and_about(
                     );
                 }
             });
-        let bar_w = ui.spacing().scroll.bar_width.max(10.0);
+        let bar_w = ui.spacing().scroll.bar_width.max(tokens.metrics.scroll_bar_hover_thickness);
         if scroll_out.inner_rect.is_positive() {
             report.scrollbar_rect_pt =
                 Some(egui::Rect::from_min_max(egui::pos2((panel_rect.right() - bar_w).max(panel_rect.left()), panel_rect.top()), panel_rect.max));
@@ -147,14 +146,23 @@ pub fn render_egui_shell_frame_with_host(
     tokens.apply_to_ctx(&ctx);
     // Synchronize the active pass's `Ui` style immediately so pass-0 widgets do not inherit stale context visuals.
     tokens.apply_to_ui(ui);
+    // Always sync viewport/scale/pass metadata (`meta.viewport_rect` is read by production
+    // clipping and hit-testing even when AccessKit / retained inspection entries are gated).
+    meta.begin_pass(&ctx);
     if !accesskit_gated {
-        meta.begin_pass(&ctx);
         meta.locale = Some(app.locale.clone());
-    } else {
-        meta.clear();
     }
 
     let decision = HybridCoexistenceArbiter::evaluate_with_views(app, views, host_close_dialog_open);
+    crate::egui_shell::unit_spinners::set_scrub_owner_scope(
+        &ctx,
+        (
+            app.document().active_sheet_id.as_ref().map(curvebook_doc::SheetId::as_str),
+            app.active_modal_kind_with_views(views, host_close_dialog_open).map(|kind| format!("{kind:?}")),
+            views.canvas_view.selected_panel_index,
+            views.canvas_view.selected_graph_annotation,
+        ),
+    );
     let mut report = ShellAboutFrameReport { decision: Some(decision), ..ShellAboutFrameReport::default() };
 
     views.sync_history_with_document(app.document());
@@ -188,7 +196,7 @@ pub fn render_egui_shell_frame_with_host(
         .and_then(|p| p.file_name())
         .and_then(|s| s.to_str())
         .unwrap_or_else(|| crate::i18n::tr(&app.locale, "w6.view.shell.filter_project"));
-    let has_pending_edit = views.trailing_studio.has_effective_pending_edit(app.document());
+    let has_pending_edit = views.has_pending_edit(app.document());
     let live_top_chrome = TopChromeLiveViews::from_app_and_views(app, views);
     let (is_fullscreen, is_maximized) = ctx.input(|i| {
         let vp = i.viewport();
@@ -265,11 +273,13 @@ pub fn render_egui_shell_frame_with_host(
     };
     let (selected_panel_index, selected_graph_annotation) = inspector_canvas_view.selection_for_sheet(inspector_target_sheet);
 
+    let mut studio_caches =
+        crate::egui_shell::column_profile::StudioCaches { excluded: &mut views.excluded_cell_counts, column_profiles: &mut views.column_profiles };
     let trail_rep = render_trailing_studio_with_cache(
         ui,
         app,
         &mut views.trailing_studio,
-        &mut views.excluded_cell_counts,
+        &mut studio_caches,
         TrailingStudioContext {
             tokens: &tokens,
             layout,
@@ -305,6 +315,18 @@ pub fn render_egui_shell_frame_with_host(
     if !matches!(decision.modal_surface, HybridModalSurface::EguiStatParams | HybridModalSurface::EguiFitModal) {
         views.stats_modals.open_session_sheet_id = None;
         views.fit_modal.open_session_sheet_id = None;
+    }
+
+    let active_sheet_id = app.document().active_sheet_id.as_ref().map(curvebook_doc::SheetId::as_str);
+    if matches!(decision.modal_surface, HybridModalSurface::None) {
+        let suppress_restore = views.column_grid.inline_edit.is_some();
+        if crate::egui_shell::ui_kit::restore_modal_opener_focus(&ctx, active_sheet_id, suppress_restore) {
+            ctx.request_repaint();
+        }
+        crate::egui_shell::ui_kit::record_non_modal_focus(&ctx);
+    } else {
+        let modal_id = egui::Id::unique(("shell_modal_surface", std::mem::discriminant(&decision.modal_surface)));
+        crate::egui_shell::ui_kit::capture_modal_opener_focus(&ctx, modal_id, active_sheet_id);
     }
 
     macro_rules! record_modal {
@@ -368,7 +390,6 @@ pub fn render_egui_shell_frame_with_host(
                 ActiveDialog::RandomizeGroups | ActiveDialog::RandomSampleRows { .. } | ActiveDialog::SimulateDistributions => {
                     record_modal!(render_dialogs_r9_modal(&ctx, app, &mut views.stats_modals, &tokens, meta, intents))
                 }
-                ActiveDialog::ResultViewer { .. } => record_modal!(render_result_viewer_modal(&ctx, app, &tokens, meta, intents)),
                 _ => record_modal!(render_stat_params_modal(&ctx, app, &mut views.stats_modals, &tokens, meta, intents)),
             };
             if !st_rep.resolved_test_banner.is_empty() {
@@ -410,6 +431,11 @@ pub fn render_egui_shell_frame_with_host(
         for (cmd_id, params) in views.trailing_studio.take_all_pending_buffered_commands(app.document()).into_iter().rev() {
             intents.prepend_engine(cmd_id, params);
         }
+    }
+    // The same holds for an arrow-key nudge still waiting for its pause.
+    if !intents.is_empty() {
+        crate::egui_shell::canvas_view::flush_pending_nudge(app, &mut views.canvas_view, intents);
+        crate::egui_shell::canvas_view::flush_pending_nudge(app, &mut views.center_stage.secondary_canvas_view, intents);
     }
 
     report
@@ -469,10 +495,12 @@ pub(crate) fn consume_matching_shortcut<F>(
 where
     F: FnMut(&str) -> bool,
 {
+    let text_edit_focused = crate::egui_shell::ui_kit::is_text_edit_focused(ctx);
     ctx.input_mut(|i| {
         let mut matched: Option<(usize, crate::menus::ShortcutMatch)> = None;
         for (idx, ev) in i.events.iter().enumerate() {
             if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev
+                && !crate::egui_shell::ui_kit::should_suppress_window_shortcut_for_focus(text_edit_focused, *modifiers, *key)
                 && let Some(key_name) = map_egui_key_to_shortcut_name(*key)
             {
                 let km = egui_mods_to_key_mods(*modifiers);
@@ -516,10 +544,9 @@ fn handle_shell_global_shortcuts(
     decision: &HybridCoexistenceDecision,
     intents: &mut PendingUiIntents,
 ) {
-    let nav_tree_focused = views.leading_dock.last_focused_tree_item_id.is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
-    let egui_wants_kb =
-        (ctx.egui_wants_keyboard_input() && !nav_tree_focused) || views.column_grid.inline_edit.is_some() || is_inline_canvas_text_editing(views);
-    if decision.modal_backdrop_active || egui_wants_kb {
+    let text_edit_focused =
+        crate::egui_shell::ui_kit::is_text_edit_focused(ctx) || views.column_grid.inline_edit.is_some() || is_inline_canvas_text_editing(views);
+    if decision.modal_backdrop_active || text_edit_focused {
         return;
     }
 
@@ -547,7 +574,7 @@ fn handle_shell_global_shortcuts(
                 | "project.open"
                 | "file.open"
                 | "file.save"
-                | "file.saveAs"
+                | "file.save_as"
                 | "window.new"
                 | "window.close"
                 | "app.quit"
@@ -555,7 +582,7 @@ fn handle_shell_global_shortcuts(
             return false;
         }
         if app.host_draws_menu_bar
-            && !matches!(cmd, "edit.copy" | "edit.paste" | "edit.pasteImage" | "table.paste" | "table.pasteTranspose")
+            && !matches!(cmd, "edit.copy" | "edit.cut" | "edit.paste" | "edit.pasteImage" | "table.paste" | "table.pasteTranspose")
             && (is_desktop_host_routed_command(cmd) || cmd == "app.preferences")
         {
             return false;
@@ -563,6 +590,7 @@ fn handle_shell_global_shortcuts(
         match cmd {
             "ui.editParams.open" => on_result_sheet,
             "ui.sheet.find" => on_searchable_sheet,
+            "edit.cut" => app.document().active_sheet_id.as_ref().and_then(|id| app.document().data_sheet(id)).is_some(),
             "edit.paste" | "edit.pasteImage" => active_canvas_target.is_some(),
             "table.paste" | "table.pasteTranspose" => {
                 app.document().active_sheet_id.as_ref().and_then(|id| app.document().data_sheet(id)).is_some_and(|ds| !ds.frozen)
@@ -605,13 +633,13 @@ fn handle_shell_global_shortcuts(
             "ui.palette.open" => intents.push(UiIntent::SetPaletteOpen { open: true }),
             "sheet.createData" => intents.push(UiIntent::SetLauncherOpen { open: true }),
             "edit.redo" => {
-                let has_pending = views.trailing_studio.has_effective_pending_edit(app.document());
+                let has_pending = views.has_pending_edit(app.document());
                 if !has_pending && app.session().redo_depth() > 0 {
                     intents.push_engine("edit.redo", json!({}));
                 }
             }
             "edit.undo" => {
-                let has_pending = views.trailing_studio.has_effective_pending_edit(app.document());
+                let has_pending = views.has_pending_edit(app.document());
                 if app.session().undo_depth() > 0 || has_pending {
                     intents.push_engine("edit.undo", json!({}));
                 }
@@ -619,6 +647,9 @@ fn handle_shell_global_shortcuts(
             "edit.copy" => {
                 copy_handled = true;
                 intents.push(UiIntent::WorkspaceCopy { dpi: crate::FIGURE_CLIPBOARD_DPI });
+            }
+            "edit.cut" => {
+                intents.push(UiIntent::GridCutSelection);
             }
             "edit.paste" | "edit.pasteImage" => {
                 paste_handled = true;
@@ -641,11 +672,27 @@ fn handle_shell_global_shortcuts(
             "ui.split.toggle" => intents.push_ui("ui.split.toggle", json!({})),
             "ui.pane.cycle" => intents.push_ui("ui.pane.cycle", m.params),
             other => {
-                let resolved_params = if m.params.is_null() { contextual_command_params(app, other) } else { m.params };
-                if UI_COMMANDS.iter().any(|spec| spec.id == other) || other.starts_with("ui.") || other.starts_with("app.") {
-                    intents.push_ui(other, resolved_params);
-                } else if cmd::registry().get(other).is_some() {
-                    intents.push_engine(other, resolved_params);
+                let is_ui = UI_COMMANDS.iter().any(|spec| spec.id == other) || other.starts_with("ui.") || other.starts_with("app.");
+                let empty_params = m.params.is_null() || m.params.as_object().is_some_and(serde_json::Map::is_empty);
+                if empty_params && let Some(route) = crate::egui_shell::command_palette::resolve_shell_command_route(app, other, is_ui) {
+                    match route {
+                        crate::egui_shell::command_palette::PaletteCommandRoute::UiCommand { command_id, params } => {
+                            intents.push_ui(command_id, params);
+                        }
+                        crate::egui_shell::command_palette::PaletteCommandRoute::EngineCommand { command_id, params } => {
+                            intents.push_engine(command_id, params);
+                        }
+                        crate::egui_shell::command_palette::PaletteCommandRoute::DirectIntent(intent) => {
+                            intents.push(intent);
+                        }
+                    }
+                } else {
+                    let resolved_params = if empty_params { contextual_command_params(app, other) } else { m.params };
+                    if is_ui {
+                        intents.push_ui(other, resolved_params);
+                    } else if cmd::registry().get(other).is_some() {
+                        intents.push_engine(other, resolved_params);
+                    }
                 }
             }
         }
@@ -658,18 +705,34 @@ fn handle_shell_global_shortcuts(
         && !has_registered_shortcut(app, on_result_sheet, Key::Y, Modifiers::COMMAND)
         && !has_registered_shortcut(app, on_result_sheet, Key::Y, Modifiers::CTRL);
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, redo_y_allowed, Modifiers::CTRL, Key::Y)
-        && !views.trailing_studio.has_effective_pending_edit(app.document())
+        && !views.has_pending_edit(app.document())
         && app.session().redo_depth() > 0
     {
         intents.push_engine("edit.redo", json!({}));
     }
 
-    let copy_key_unbound = !label_has_selection
-        && !copy_handled
-        && app.shortcuts.active_combo("edit.copy").is_none_or(|c| c == "Cmd+C")
+    // Convenience alias for Alt+Cmd+C / Ctrl+Alt+C (Copy Graph Style) and Alt+Cmd+V / Ctrl+Alt+V
+    // (Paste Graph Style) when no registered shortcut claims the combo.
+    let copy_style_alt_allowed = !has_registered_shortcut(app, on_result_sheet, Key::C, Modifiers::COMMAND | Modifiers::ALT)
+        && !has_registered_shortcut(app, on_result_sheet, Key::C, Modifiers::CTRL | Modifiers::ALT);
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, copy_style_alt_allowed, Modifiers::COMMAND | Modifiers::ALT, Key::C)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, copy_style_alt_allowed, Modifiers::CTRL | Modifiers::ALT, Key::C)
+    {
+        intents.push_ui("edit.copyGraphStyle", contextual_command_params(app, "edit.copyGraphStyle"));
+    }
+    let paste_style_alt_allowed = !has_registered_shortcut(app, on_result_sheet, Key::V, Modifiers::COMMAND | Modifiers::ALT)
+        && !has_registered_shortcut(app, on_result_sheet, Key::V, Modifiers::CTRL | Modifiers::ALT);
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, paste_style_alt_allowed, Modifiers::COMMAND | Modifiers::ALT, Key::V)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, paste_style_alt_allowed, Modifiers::CTRL | Modifiers::ALT, Key::V)
+    {
+        intents.push_ui("edit.pasteGraphStyle", contextual_command_params(app, "edit.pasteGraphStyle"));
+    }
+
+    let copy_default_bound = !label_has_selection && !copy_handled && app.shortcuts.active_combo("edit.copy").is_none_or(|c| c == "Cmd+C");
+    let copy_key_unbound = copy_default_bound
         && !has_registered_shortcut(app, on_result_sheet, Key::C, Modifiers::COMMAND)
         && !has_registered_shortcut(app, on_result_sheet, Key::C, Modifiers::CTRL);
-    if !label_has_selection && consume_clipboard_fallback(ctx, Key::C, copy_key_unbound, copy_key_unbound, copy_handled, false) {
+    if !label_has_selection && consume_clipboard_fallback(ctx, Key::C, copy_default_bound, copy_key_unbound, copy_handled, false) {
         intents.push(UiIntent::WorkspaceCopy { dpi: crate::FIGURE_CLIPBOARD_DPI });
     }
 
@@ -817,4 +880,46 @@ pub fn check_accesskit_scrollbar_non_overlap(update: &egui::accesskit::TreeUpdat
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod shortcut_routing_tests {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, SheetId, TableArchetype};
+    use curvebook_engine::Session;
+
+    use super::handle_shell_global_shortcuts;
+    use crate::UiApp;
+    use crate::egui_shell::{EguiShellViewState, PendingUiIntents, UiIntent};
+
+    #[test]
+    fn custom_shortcut_supplies_active_sheet_via_shell_route_cb1893() {
+        let mut doc = ProjectDocument::default();
+        let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).expect("col");
+        doc.add_data_sheet(DataSheet::new("d1", "Data", TableArchetype::Column(col)).expect("ds")).expect("add");
+        doc.select_in_navigator(&SheetId::new("d1")).expect("select");
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        app.shortcuts.set_shortcut("sheet.duplicate", "Cmd+Alt+F8").expect("bind custom shortcut");
+
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::Key {
+            key: egui::Key::F8,
+            physical_key: Some(egui::Key::F8),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers { command: true, alt: true, ..egui::Modifiers::NONE },
+        });
+        let views = EguiShellViewState::default();
+        let decision = super::HybridCoexistenceArbiter::evaluate(&app, false);
+        let mut intents = PendingUiIntents::new();
+        let mut out = ctx.run_ui(raw, |ui| {
+            handle_shell_global_shortcuts(ui.ctx(), &app, &views, &decision, &mut intents);
+        });
+        out.textures_delta.clear();
+        assert!(
+            intents.intents().iter().any(|it| matches!(it, UiIntent::EngineCommand { command_id, params } if command_id == "sheet.duplicate" && params["sheet_id"] == serde_json::json!("d1"))),
+            "custom shortcut must supply current sheet_id; got {:?}",
+            intents.intents()
+        );
+    }
 }

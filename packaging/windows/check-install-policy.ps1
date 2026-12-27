@@ -183,13 +183,104 @@ try {
       $env:ProgramW6432 = $savedProgramW6432
     }
   }
+  $execute = @{}
+  foreach ($row in (Read-Rows $database 'SELECT `Action`, `Sequence` FROM `InstallExecuteSequence`' 2)) { $execute[$row[0]] = [int]$row[1] }
+  foreach ($action in @('CurveBookRestoreUserFolder', 'CurveBookRestoreMachineFolder')) {
+    if (-not ($execute.ContainsKey($action) -and $execute['AppSearch'] -lt $execute[$action] -and $execute[$action] -lt $execute['CostInitialize'])) {
+      throw "Silent updates must run $action after AppSearch and before directory costing."
+    }
+  }
+  foreach ($resolver in @('CurveBookUFromLegacyExe', 'CurveBookMFromLegacyExe')) {
+    if (-not ($execute.ContainsKey($resolver) -and $execute['AppSearch'] -lt $execute[$resolver] -and $execute[$resolver] -lt $execute['LaunchConditions'])) {
+      throw "Silent updates must run $resolver after AppSearch and before LaunchConditions."
+    }
+  }
+
+  # Live CurveBookPreferMachineScope + CurveBookScopeDlg Next ControlEvent round-trip check
+  # (machine -> user -> machine -> user) verifying ALLUSERS and MSIINSTALLPERUSER reset cleanly.
+  $scopeEvents = @(Read-Rows $database 'SELECT `Event`, `Argument`, `Condition`, `Ordering` FROM `ControlEvent` WHERE `Dialog_` = ''CurveBookScopeDlg'' AND `Control_` = ''Next'' ORDER BY `Ordering`' 4)
+  if ($scopeEvents.Count -lt 4) {
+    throw 'Expected CurveBookScopeDlg Next ControlEvents to configure ALLUSERS and MSIINSTALLPERUSER.'
+  }
+  Set-SessionProperty $session 'Installed' ''
+  Set-SessionProperty $session 'ALLUSERS' '2'
+  Set-SessionProperty $session 'MSIINSTALLPERUSER' '1'
+  Set-SessionProperty $session 'CURVEBOOK_SCOPE' 'user'
+  Set-SessionProperty $session 'CURVEBOOK_USER_DIR' ''
+  Set-SessionProperty $session 'CURVEBOOK_MACHINE_DIR' 'E:\Existing machine app'
+  $preference = @(Read-Rows $database 'SELECT `Condition` FROM `InstallUISequence` WHERE `Action` = ''CurveBookPreferMachineScope''' 1)[0]
+  if ($session.EvaluateCondition($preference[0]) -ne 1 -or $session.DoAction('CurveBookPreferMachineScope') -ne 1 -or
+      (Get-SessionProperty $session 'CURVEBOOK_SCOPE') -ne 'machine') {
+    throw 'Full-UI machine upgrades must initially select the existing machine context.'
+  }
+  foreach ($choice in @('machine', 'user', 'machine', 'user')) {
+    Set-SessionProperty $session 'CURVEBOOK_SCOPE' $choice
+    foreach ($event in $scopeEvents) {
+      if ($event[0] -notmatch '^\[([^\]]+)\]$') { continue }
+      $property = $Matches[1]
+      $cond = $event[2]
+      $matched = if ([string]::IsNullOrWhiteSpace($cond)) { $true } else { $session.EvaluateCondition($cond) -eq 1 }
+      if ($matched) {
+        Set-SessionProperty $session $property $(if ($event[1] -eq '{}') { '' } else { $event[1] })
+      }
+    }
+    $allUsers = Get-SessionProperty $session 'ALLUSERS'
+    $perUser = Get-SessionProperty $session 'MSIINSTALLPERUSER'
+    if (($choice -eq 'machine' -and ($allUsers -ne '1' -or $perUser)) -or
+        ($choice -eq 'user' -and ($allUsers -or $perUser -ne '1'))) {
+      throw "Scope selector did not cleanly reset ALLUSERS/MSIINSTALLPERUSER for choice '$choice' (ALLUSERS='$allUsers', MSIINSTALLPERUSER='$perUser')."
+    }
+  }
+
+  # WelcomeDlg <-> InstallDirDlg skip-license route checks (both navigation directions).
+  Set-SessionProperty $session 'Installed' ''
+  Set-SessionProperty $session 'PATCH' ''
+  foreach ($route in @(@('WelcomeDlg', 'Next', 'InstallDirDlg'), @('InstallDirDlg', 'Back', 'WelcomeDlg'))) {
+    $dialog = $route[0]; $control = $route[1]
+    $routes = @(Read-Rows $database "SELECT ``Argument``, ``Condition`` FROM ``ControlEvent`` WHERE ``Dialog_`` = '$dialog' AND ``Control_`` = '$control' AND ``Event`` = 'NewDialog' ORDER BY ``Ordering``" 2)
+    $destination = ''
+    foreach ($event in $routes) {
+      $cond = $event[1]
+      $matched = if ([string]::IsNullOrWhiteSpace($cond)) {
+        $true
+      } else {
+        $eval = $session.EvaluateCondition($cond)
+        if ($eval -notin 0, 1, 2) { throw "Invalid NewDialog condition '$cond' on $dialog/$control." }
+        $eval -in 1, 2
+      }
+      if ($matched) { $destination = $event[0] }
+    }
+    if ($destination -ne $route[2]) {
+      throw "Skipping the licence page must work in both navigation directions ($dialog/$control -> '$destination', expected '$($route[2])')."
+    }
+  }
+
   $registry = @(Read-Rows $database 'SELECT `Root`, `Key`, `Name`, `Value` FROM `Registry`' 4)
   if (@($registry | Where-Object { $_[0] -in '1', '2' }).Count) { throw 'Registration must follow the selected context, not force HKCU or HKLM.' }
+  if (@($registry | Where-Object { $_[0] -eq '0' -and $_[1] -match '^Software\\Classes(\\|$)' }).Count) {
+    throw 'HKCR keys must be relative to Classes.'
+  }
   foreach ($entry in $policy.registry) {
     $found = @($registry | Where-Object { $_[0] -eq $entry[0] -and $_[1] -eq $entry[1] -and $_[2] -eq $entry[2] -and $_[3] -eq $entry[3] })
     if ($found.Count -ne 1) { throw "Lost or changed registration: $($entry[1]) / $($entry[2])" }
   }
-  Write-Output "PASS $($policy.name): $cases scope cases, folder preservation, action sequencing and registry contract. No installation performed."
+  $installDir = @($registry | Where-Object { $_[0] -eq '-1' -and $_[1] -eq "Software\$($policy.name)" -and $_[2] -eq 'InstallDir' -and $_[3] -eq '[INSTALLFOLDER]' })
+  if ($installDir.Count -ne 1) { throw 'A context-sensitive installation-folder record is required.' }
+  $registeredApp = @($registry | Where-Object { $_[0] -eq '-1' -and $_[1] -eq 'Software\RegisteredApplications' -and $_[2] -eq $policy.name -and $_[3] -eq "Software\$($policy.name)\Capabilities" })
+  if ($registeredApp.Count -ne 1) { throw 'Windows Default Apps RegisteredApplications entry is required.' }
+  foreach ($capName in @('ApplicationName', 'ApplicationDescription', 'ApplicationIcon')) {
+    $cap = @($registry | Where-Object { $_[0] -eq '-1' -and $_[1] -eq "Software\$($policy.name)\Capabilities" -and $_[2] -eq $capName -and -not [string]::IsNullOrWhiteSpace($_[3]) })
+    if ($cap.Count -ne 1) { throw "Missing Capabilities/$capName registration." }
+  }
+  $capAssocs = @($registry | Where-Object { $_[0] -eq '-1' -and $_[1] -eq "Software\$($policy.name)\Capabilities\FileAssociations" })
+  if ($capAssocs.Count -lt 2) { throw 'Expected Capabilities\FileAssociations entries for Windows Default Apps.' }
+  $appFriendly = @($registry | Where-Object { $_[0] -eq '-1' -and $_[1] -eq "Software\Classes\Applications\$($policy.id).exe" -and $_[2] -eq 'FriendlyAppName' -and $_[3] -eq $policy.name })
+  if ($appFriendly.Count -ne 1) { throw 'Expected Applications\curvebook.exe FriendlyAppName registration.' }
+  $appOpen = @($registry | Where-Object { $_[0] -eq '-1' -and $_[1] -eq "Software\Classes\Applications\$($policy.id).exe\shell\open\command" -and $_[2] -eq '' -and $_[3] -like '*-- "%1"' })
+  if ($appOpen.Count -ne 1) { throw 'Expected Applications\curvebook.exe open command registration.' }
+  $supportedTypes = @($registry | Where-Object { $_[0] -eq '-1' -and $_[1] -eq "Software\Classes\Applications\$($policy.id).exe\SupportedTypes" })
+  if ($supportedTypes.Count -lt 2) { throw 'Expected Applications\curvebook.exe SupportedTypes entries.' }
+  Write-Output "PASS $($policy.name): $cases scope cases, folder preservation, action sequencing, dialog routing, and registry contract. No installation performed."
 } finally {
   foreach ($com in @($session, $database, $installer)) {
     if ($null -ne $com) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($com) }

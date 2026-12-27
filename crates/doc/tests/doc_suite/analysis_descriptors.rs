@@ -14,9 +14,9 @@ use curvebook_doc::{
     FrequencyOutputMode, GlmFamily, GlmSpec, GraphKind, GraphSpec, HistogramBinAlignment, HistogramDisplayStyle, HistogramMultiSeriesMode,
     HistogramSpec, ImportedSnapshotSpec, KMeansAlgorithm, KappaWeighting, LeveneTestSpec, LinearRegressionSpec, ManovaSpec, MathTransformPreset,
     MonteCarloSpec, MultipleRowTestsSpec, MultiplicityMethod, MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, NonlinearFitSpec,
-    NormalizeAnchor, OneWayAnovaSpec, OutlierSpec, PValueStackSpec, PassingBablokSpec, PcaRetentionRule, PowerAnalysisSpec, RegressionCiMethod,
-    RocSpec, RowStatisticsSpec, SimpleLogisticSpec, SimulationNoise, SplineLowessSpec, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, TableKind,
-    TransformAnalysisSpec, TwoGroupSpec,
+    NormalizeAnchor, OneWayAnovaSpec, OneWayMethod, OutlierSpec, PValueStackSpec, PassingBablokSpec, PcaRetentionRule, PowerAnalysisSpec,
+    RegressionCiMethod, RocSpec, RowStatisticsSpec, SimpleLogisticSpec, SimulationNoise, SplineLowessSpec, SurvivalAnalysisSpec,
+    SurvivalOtherValuePolicy, TableKind, TransformAnalysisSpec, TwoGroupSpec,
 };
 
 fn representative_variants() -> Vec<(AnalysisKindId, AnalysisKind)> {
@@ -295,6 +295,16 @@ fn assert_method_specific_table_rules(desc: &curvebook_doc::analysis::AnalysisKi
             for tk in TableKind::ALL {
                 let any_supported = math_plain.is_compatible_with(tk) || prune_decimate.is_compatible_with(tk);
                 assert_eq!(desc.supports_table_kind(tk), any_supported, "Transform compatible_table_kinds mismatch for `{tk:?}`");
+            }
+        }
+        AnalysisKindId::OneWayAnova => {
+            let welch = AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::WelchAnova));
+            let rm = AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true }));
+            assert!(!welch.is_compatible_with(TableKind::Grouped));
+            assert!(rm.is_compatible_with(TableKind::Grouped));
+            for tk in TableKind::ALL {
+                let any_supported = welch.is_compatible_with(tk) || rm.is_compatible_with(tk);
+                assert_eq!(desc.supports_table_kind(tk), any_supported, "OneWayAnova compatible_table_kinds mismatch for `{tk:?}`");
             }
         }
         other => panic!("unexpected has_method_specific_table_rules descriptor `{other:?}`"),
@@ -808,4 +818,149 @@ fn descriptive_spec_additive_extensions_preserve_legacy_json_and_precision_helpe
     nl.output_significant_digits = Some(5);
     assert_eq!(AnalysisKind::NonlinearRegression(Box::new(nl)).output_significant_digits(), Some(5));
     assert_eq!(AnalysisKind::LinearRegression(LinearRegressionSpec::default()).output_significant_digits(), None);
+}
+
+#[test]
+fn deming_title_two_group_alternative_sync_and_result_driven_rationales_and_assumptions() {
+    use curvebook_doc::analysis::AlternativeHypothesis;
+    use curvebook_doc::{
+        AnalysisSpec, FitMethod, MultiplicityMethod, ResultCell, ResultScalarEntry, ResultSheet, ResultTab, ResultTabKind,
+        default_rationales_for_result, test_assumptions_for_result,
+    };
+
+    // CB-1728: Deming regression auto-title differs from Simple linear regression.
+    assert_eq!(AnalysisKind::LinearRegression(LinearRegressionSpec::default()).derive_auto_title(), "Simple linear regression");
+    assert_eq!(
+        AnalysisKind::LinearRegression(LinearRegressionSpec { deming_model_ii: true, ..LinearRegressionSpec::default() }).derive_auto_title(),
+        "Deming regression"
+    );
+
+    // CB-1692: Clearing a one-sided alternative resets two_tailed back to true and flags contradictions.
+    let mut tg = TwoGroupSpec::default();
+    tg.set_alternative(Some(AlternativeHypothesis::Less));
+    assert!(!tg.two_tailed);
+    assert_eq!(tg.effective_alternative(), AlternativeHypothesis::Less);
+    assert!(!tg.has_contradictory_tail_options());
+    tg.set_alternative(None);
+    assert!(tg.two_tailed);
+    assert_eq!(tg.effective_alternative(), AlternativeHypothesis::TwoSided);
+    tg.alternative = Some(AlternativeHypothesis::Less);
+    assert!(tg.has_contradictory_tail_options());
+
+    // CB-1723: Classical RM ANOVA with unadjusted Fisher LSD does NOT emit REML/KR or FWER rationales.
+    let rm_lsd_spec = OneWayAnovaSpec {
+        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+        mixed_effects_reml: false,
+        multiplicity: MultiplicitySpec { method: MultiplicityMethod::FisherLsd, ..MultiplicitySpec::default() },
+        ..OneWayAnovaSpec::default()
+    };
+    let rm_lsd_kind = AnalysisKind::OneWayAnova(rm_lsd_spec.clone());
+    let kind_ids: Vec<&str> = curvebook_doc::default_rationales_for_kind(&rm_lsd_kind).iter().map(|r| r.id).collect();
+    assert!(!kind_ids.contains(&"reml_kenward_roger"));
+    assert!(!kind_ids.contains(&"fwer_follow_ups"));
+
+    let mut rs = ResultSheet::new(AnalysisSpec::new("res-rm", "data-1", rm_lsd_kind).expect("spec")).expect("rs");
+    let res_ids: Vec<&str> = default_rationales_for_result(&rs).iter().map(|r| r.id).collect();
+    assert!(!res_ids.contains(&"reml_kenward_roger"));
+    assert!(!res_ids.contains(&"fwer_follow_ups"));
+
+    // CB-1724: When REML actually ran (recorded via REML tab/scalars), assumptions & rationales reflect REML.
+    assert!(test_assumptions_for_result(&rs).expect("assumptions").supporting_assumptions.contains("sphericity"));
+    rs.tabs.push(ResultTab {
+        id: String::from("mixed-reml"),
+        title: String::from("Mixed-effects REML variance components"),
+        kind: ResultTabKind::ParametersAndConfidenceIntervals,
+        column_headers: vec![String::from("Estimate")],
+        row_labels: vec![String::from("Subject variance")],
+        rows: vec![vec![ResultCell::Number { value: 1.0, prefix: None, units: None }]],
+        footnotes: Vec::new(),
+    });
+    rs.scalars.push(ResultScalarEntry { key: String::from("REML AIC"), data_set_index: None, value: 42.0, units: None });
+    let reml_assump = test_assumptions_for_result(&rs).expect("reml assumptions");
+    assert!(reml_assump.test_label.contains("REML"));
+    assert!(reml_assump.supporting_assumptions.contains("MAR"));
+    let reml_ids: Vec<&str> = default_rationales_for_result(&rs).iter().map(|r| r.id).collect();
+    assert!(reml_ids.contains(&"reml_kenward_roger"));
+
+    // Robust Cauchy nonlinear regression omits profile_likelihood_ci rationale.
+    let mut robust_nl = NonlinearFitSpec::new("straight_line");
+    robust_nl.method = FitMethod::RobustCauchy;
+    let nl_ids: Vec<&str> =
+        curvebook_doc::default_rationales_for_kind(&AnalysisKind::NonlinearRegression(Box::new(robust_nl))).iter().map(|r| r.id).collect();
+    assert!(!nl_ids.contains(&"profile_likelihood_ci"));
+}
+
+#[test]
+fn factorial_matching_setters_keep_axis_flags_and_correction_in_step() {
+    use curvebook_doc::{FactorialAnovaSpec, RepeatedMeasuresDesign as Rm, ResidualCovariance, RmSphericityCorrection as Sph};
+
+    let state = |f: &FactorialAnovaSpec| (f.repeated_measures, f.three_way_rm_factors, f.sphericity_correction);
+    let three_way = |columns: &[usize]| FactorialAnovaSpec {
+        three_way: true,
+        max_interaction_order: 3,
+        multifactor_columns: columns.to_vec(),
+        ..FactorialAnovaSpec::default()
+    };
+
+    for (columns, axis) in [(&[][..], Rm::RowFactorMatched), (&[0, 1, 2][..], Rm::None)] {
+        // A new matched design starts corrected; one that is no longer matched has no correction.
+        let mut f = three_way(columns);
+        f.set_repeated_measures_design(Rm::RowFactorMatched, true);
+        assert_eq!(state(&f), (axis, Some([false, false, true]), Sph::GreenhouseGeisser), "{columns:?}");
+        f.set_repeated_measures_design(Rm::None, true);
+        assert_eq!(f, three_way(columns), "{columns:?}");
+        f.set_three_way_rm_factors([false, true, false], true);
+        assert_eq!((f.three_way_rm_factors, f.sphericity_correction), (Some([false, true, false]), Sph::GreenhouseGeisser), "{columns:?}");
+
+        // Another factor keeps the correction in use, and a saved uncorrected analysis stays uncorrected.
+        f.set_sphericity_correction(Sph::HuynhFeldt);
+        f.set_three_way_rm_factors([false, true, true], true);
+        assert_eq!(f.sphericity_correction, Sph::HuynhFeldt);
+        f.set_three_way_rm_factors([false; 3], true);
+        assert_eq!(f, three_way(columns), "{columns:?}");
+        f.set_three_way_rm_factors([true, false, false], false);
+        assert_eq!(f.sphericity_correction, Sph::None);
+    }
+
+    // Switching three-way on carries the matched axis over, on both kinds of table.
+    let matched_two_way = |columns: &[usize]| FactorialAnovaSpec {
+        repeated_measures: Rm::ColumnFactorMatched,
+        sphericity_correction: Sph::HuynhFeldt,
+        multifactor_columns: columns.to_vec(),
+        ..FactorialAnovaSpec::default()
+    };
+    let mut grouped = matched_two_way(&[]);
+    grouped.set_three_way(true, true);
+    assert_eq!(state(&grouped), (Rm::ColumnFactorMatched, Some([true, true, false]), Sph::HuynhFeldt));
+    grouped.set_three_way(false, true);
+    assert_eq!(state(&grouped), (Rm::ColumnFactorMatched, None, Sph::HuynhFeldt));
+    let mut mv = matched_two_way(&[0, 1, 2]);
+    mv.residual_covariance = ResidualCovariance::Unstructured;
+    mv.mixed_effects_reml = true;
+    mv.set_three_way(true, true);
+    assert_eq!(state(&mv), (Rm::None, Some([true, true, false]), Sph::HuynhFeldt));
+    assert_eq!((mv.residual_covariance, mv.mixed_effects_reml), (ResidualCovariance::CompoundSymmetry, false));
+    mv.set_three_way(false, true);
+    assert_eq!(state(&mv), (Rm::None, None, Sph::None));
+
+    // Removing the correction must not turn the classical fit into a mixed-effects one.
+    let mut f = FactorialAnovaSpec { repeated_measures: Rm::BothFactorsMatched, sphericity_correction: Sph::GreenhouseGeisser, ..three_way(&[]) };
+    f.set_sphericity_correction(Sph::None);
+    assert_eq!(state(&f), (Rm::BothFactorsMatched, Some([true; 3]), Sph::None));
+
+    // Flags left over from a three-way design do not make a two-way design matched.
+    assert!(!FactorialAnovaSpec { three_way_rm_factors: Some([true; 3]), ..FactorialAnovaSpec::default() }.has_repeated_measures());
+}
+
+#[test]
+fn ratio_paired_row_tests_are_never_explained_as_welch_tests() {
+    use curvebook_doc::{AnalysisKind, LognormalRowTestMode, MultipleRowTestsSpec, default_rationales_for_kind};
+
+    let explains_welch =
+        |spec: MultipleRowTestsSpec| default_rationales_for_kind(&AnalysisKind::MultipleRowTTests(spec)).iter().any(|r| r.id == "welch_unpaired");
+    let base = MultipleRowTestsSpec::default();
+    assert!(explains_welch(base.clone()));
+    assert!(explains_welch(MultipleRowTestsSpec { lognormal_mode: LognormalRowTestMode::Lognormal, ..base.clone() }));
+    assert!(!explains_welch(MultipleRowTestsSpec { paired: true, ..base.clone() }));
+    assert!(!explains_welch(MultipleRowTestsSpec { lognormal_mode: LognormalRowTestMode::RatioPaired, ..base }));
 }

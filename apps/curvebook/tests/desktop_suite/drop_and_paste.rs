@@ -97,9 +97,9 @@ impl ScriptedOsClipboard {
 }
 
 impl OsClipboardAdapter for ScriptedOsClipboard {
-    fn write_text(&self, text: &str) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
+    fn write_text(&self, text: &str) -> Result<OsAdapterStatus, curvebook_ui_egui::UiOsError> {
         if let Some(err) = self.fail_write {
-            return Err(curvebook_ui_egui::UiError::Clipboard(err.to_owned()));
+            return Err(curvebook_ui_egui::UiOsError::Clipboard(err.to_owned()));
         }
         if !self.available {
             return Ok(OsAdapterStatus::unavailable("mock", "no clipboard daemon"));
@@ -110,7 +110,7 @@ impl OsClipboardAdapter for ScriptedOsClipboard {
         }
         Ok(Self::status(OsAdapterAvailability::Submitted, None))
     }
-    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
+    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, curvebook_ui_egui::UiOsError> {
         if !self.available {
             return Ok(OsAdapterStatus::unavailable("mock", "no clipboard daemon"));
         }
@@ -122,9 +122,9 @@ impl OsClipboardAdapter for ScriptedOsClipboard {
         }
         Ok(Self::status(OsAdapterAvailability::Submitted, None))
     }
-    fn read_text(&self) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
+    fn read_text(&self) -> Result<OsAdapterStatus, curvebook_ui_egui::UiOsError> {
         if let Some(err) = self.fail_read {
-            return Err(curvebook_ui_egui::UiError::Clipboard(err.to_owned()));
+            return Err(curvebook_ui_egui::UiOsError::Clipboard(err.to_owned()));
         }
         if !self.available {
             return Ok(OsAdapterStatus::unavailable("mock", "no clipboard daemon"));
@@ -136,13 +136,13 @@ impl OsClipboardAdapter for ScriptedOsClipboard {
 #[derive(Debug)]
 struct SharedClip(Arc<ScriptedOsClipboard>);
 impl OsClipboardAdapter for SharedClip {
-    fn write_text(&self, text: &str) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
+    fn write_text(&self, text: &str) -> Result<OsAdapterStatus, curvebook_ui_egui::UiOsError> {
         self.0.write_text(text)
     }
-    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
+    fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, curvebook_ui_egui::UiOsError> {
         self.0.write_bundle(bundle)
     }
-    fn read_text(&self) -> Result<OsAdapterStatus, curvebook_ui_egui::UiError> {
+    fn read_text(&self) -> Result<OsAdapterStatus, curvebook_ui_egui::UiOsError> {
         self.0.read_text()
     }
 }
@@ -344,8 +344,8 @@ fn desktop_host_unified_request_menu_shortcut_palette_drop_parity() -> Result<()
             }
             1 => h.open_menu_item("menu.file", Some("menu.file.import"), "menu.ui.import.data.open")?,
             2 => {
-                let cmd_alt_mods = egui::Modifiers { alt: true, ..cmd_mods };
-                let _ = h.key_down(egui::Key::I, cmd_alt_mods);
+                let cmd_shift_mods = egui::Modifiers { shift: true, ..cmd_mods };
+                let _ = h.key_down(egui::Key::D, cmd_shift_mods);
             }
             3 => {
                 let _ = h.key_down(egui::Key::K, cmd_mods);
@@ -755,8 +755,14 @@ fn clipboard_reads_os_first_blocks_bundle_into_table_and_surfaces_os_status() ->
         (copy_err.action.as_str(), copy_err.command_result.as_ref().and_then(|v| v.pointer("/os_clipboard/error"))),
         ("clipboard.copied_tsv_os_failed", Some(&json!("pbcopy exited 1")))
     );
+    // CB-1967: When a system clipboard exists (`available == true`) but reading fails, refuse to
+    // substitute an older in-process CurveBook copy and surface the OS clipboard error.
     let paste_fb = rt.dispatch(DesktopHostEvent::ClipboardPaste { window_id: wid, text_override: None })?;
-    assert!(paste_fb.handled && paste_fb.command_result.as_ref().and_then(|v| v.pointer("/os_clipboard/error")) == Some(&json!("pbpaste exited 1")));
+    assert!(
+        !paste_fb.handled
+            && paste_fb.action == "clipboard.paste_os_failed"
+            && paste_fb.command_result.as_ref().and_then(|v| v.pointer("/os_clipboard/error")) == Some(&json!("pbpaste exited 1"))
+    );
 
     let mut fresh_rt = DesktopHostRuntime::new(DesktopHostConfig::default());
     let fresh_wid = fresh_rt.open_window(None, vp)?;
@@ -874,5 +880,95 @@ fn paste_intent_executes_cleanly_via_session() -> Result<(), Box<dyn std::error:
     session.execute(&intent.command_id, intent.params)?;
     let ds = session.document().data_sheet(&SheetId::new("ds-paste")).ok_or("missing ds-paste")?;
     assert_eq!((ds.cell(CellCoord::new(0, 0, 0)), ds.cell(CellCoord::new(0, 1, 0))), (Some(&Cell::number(1.5)), Some(&Cell::excluded_number(2.5))));
+    Ok(())
+}
+
+#[test]
+fn desktop_paste_uses_top_left_of_multicell_selection_and_save_flushes_grid_edit_cb1819_cb1831() -> Result<(), Box<dyn std::error::Error>> {
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+    let win_id = rt.open_window(None, ViewportMetrics::new(1280.0, 800.0, 1.0))?;
+    {
+        let win = rt.window_mut(win_id)?;
+        win.execute_and_journal("sheet.createData", json!({ "sheet_id": "ds-p", "kind": "column", "cols": 3, "rows": 4, "auto_graph": false }))?;
+        win.execute_and_journal("sheet.select", json!({ "sheet_id": "ds-p" }))?;
+        let ds = win.app().document().data_sheet(&SheetId::new("ds-p")).ok_or("missing ds")?.clone();
+        win.app_mut().grid.select_single_for_sheet(&SheetId::new("ds-p"), CellCoord::new(1, 1, 0).into());
+        win.app_mut().grid.extend_shift_range(&ds, CellCoord::new(3, 2, 0).into());
+    }
+    let _ = rt.dispatch(DesktopHostEvent::ClipboardPaste { window_id: win_id, text_override: Some(String::from("55\t66")) })?;
+    let ds = rt.window(win_id)?.app().document().data_sheet(&SheetId::new("ds-p")).ok_or("missing ds")?;
+    assert_eq!(ds.cell(CellCoord::new(1, 1, 0)).and_then(|c| c.active_number()), Some(55.0));
+    assert_eq!(ds.cell(CellCoord::new(1, 2, 0)).and_then(|c| c.active_number()), Some(66.0));
+    assert_eq!(ds.cell(CellCoord::new(3, 2, 0)).and_then(|c| c.active_number()), None);
+
+    // Open an uncommitted data-grid inline edit and trigger `project.save` -> must flush edit first (`CB-1831`).
+    let mut native = CurveBookNativeApp::new(rt, win_id, None);
+    {
+        let win = native.runtime_mut().window_mut(win_id)?;
+        win.app_mut().egui_views.column_grid.inline_edit = Some(curvebook_ui_egui::egui_shell::data_grid::GridInlineEditBuffer {
+            sheet_id: SheetId::new("ds-p"),
+            target: curvebook_ui_egui::egui_shell::data_grid::GridInlineEditTarget::Cell(CellCoord::new(0, 0, 0).into()),
+            draft: String::from("777"),
+            focused_once: true,
+        });
+    }
+    let dialogs = Arc::new(StubNativeFileDialogAdapter::new());
+    native.runtime_mut().set_file_dialog_adapter(dialogs.clone());
+    let mut h = NativeHarness::new(native);
+    h.settle(1);
+    let _ = h.key_down(egui::Key::S, egui::Modifiers { command: true, ..Default::default() });
+    let ds_after = h.ui_app(win_id)?.document().data_sheet(&SheetId::new("ds-p")).ok_or("missing ds")?;
+    assert_eq!(ds_after.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()), Some(777.0));
+    assert!(h.ui_app(win_id)?.egui_views.column_grid.inline_edit.is_none());
+    assert!(!dialogs.requests().is_empty(), "Save must ask where to save the untitled project");
+    Ok(())
+}
+
+#[test]
+fn issue_647_reopen_prompt_open_in_new_window_opens_second_window() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDirGuard::new("cb-issue-647-reopen-new-win")?;
+    let shared_path = dir.child("shared.curvebook");
+    save_project_file(&shared_path, &build_col_doc("original", "Original", &[("A", &[1.0, 2.0])])?)?;
+
+    let vp = ViewportMetrics::new(1120.0, 720.0, 1.0);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+    let w1 = rt.open_window(Some(shared_path.clone()), vp)?;
+    rt.window_mut(w1)?.execute_and_journal("sheet.createData", json!({ "sheet_id": "mine", "title": "Mine" }))?;
+    assert!(rt.window(w1)?.has_unsaved_changes());
+
+    // Modify the already-open project on disk, then reopen it to trigger the reopen prompt.
+    save_project_file(&shared_path, &build_col_doc("theirs", "Theirs", &[("A", &[9.0, 10.0])])?)?;
+    let prompt_out = rt.dispatch(DesktopHostEvent::FileDropped { window_id: w1, path: shared_path.clone() })?;
+    assert_eq!(prompt_out.action, "file.changed_confirm_import_mode:project.open");
+    assert!(matches!(
+        &rt.window(w1)?.app().canvas_dialogs.active_dialog,
+        ActiveDialog::ImportProjectMode { command_id, has_unsaved_changes: true, .. } if command_id == "project.open"
+    ));
+
+    // Render the real modal in `CurveBookNativeApp` and click "Open in new window".
+    let mut h = NativeHarness::with_screen(CurveBookNativeApp::new(rt, w1, None), egui::vec2(1120.0, 720.0));
+    h.settle(2);
+    assert!(h.app.inspect_meta().find_by_widget_id("import_project_mode.new_window").is_some(), "reopen prompt must render Open in new window");
+    let _ = h.click_widget("import_project_mode.new_window")?;
+    h.settle(2);
+
+    assert_eq!(
+        h.app.runtime().window_count(),
+        2,
+        "clicking Open in new window in the reopen prompt must open a second window instead of only focusing the current window"
+    );
+    let active_id = h.app.runtime().focused_window_id().ok_or("missing focused window")?;
+    assert_ne!(active_id, w1, "newly opened window must become active");
+    assert!(
+        h.ui_app(active_id)?.document().data_sheet(&SheetId::new("theirs")).is_some()
+            && h.ui_app(active_id)?.document().data_sheet(&SheetId::new("mine")).is_none(),
+        "new window must load the updated on-disk project"
+    );
+    assert!(
+        h.ui_app(w1)?.document().data_sheet(&SheetId::new("mine")).is_some()
+            && h.ui_app(w1)?.document().data_sheet(&SheetId::new("theirs")).is_none(),
+        "original window must keep its unsaved edits untouched"
+    );
+    assert_eq!(h.ui_app(w1)?.canvas_dialogs.active_dialog, ActiveDialog::None, "reopen prompt must close on original window");
     Ok(())
 }

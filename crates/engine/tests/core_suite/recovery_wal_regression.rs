@@ -1,11 +1,7 @@
+use crate::prelude::*;
 use std::fs;
 
-use curvebook_doc::{CellCoord, ErrorCode, SheetId, TableArchetype};
-use curvebook_engine::{ExternalPathPolicy, Session};
 use curvebook_format::{DirectoryJournalBackend, JOURNAL_FILE_NAME, MemoryJournalBackend};
-use serde_json::json;
-
-use super::common::TempDir;
 
 fn col_values(session: &Session, sheet_id: &str, col_idx: usize, rows: usize) -> Result<Vec<Option<f64>>, Box<dyn std::error::Error>> {
     let ds = session.document().data_sheet(&SheetId::new(sheet_id)).ok_or_else(|| format!("missing data sheet `{sheet_id}`"))?;
@@ -442,96 +438,11 @@ fn fit_and_analysis_commands_declare_reads_filesystem_and_checkpoint_wal() -> Re
 }
 
 mod journal_rollback_and_recovery {
-    use crate::common::TempDir;
-    use curvebook_doc::{CellCoord, ErrorCode, SheetId};
-    use curvebook_engine::Session;
-    use curvebook_format::error::FormatError;
-    use curvebook_format::recovery::{JournalBackend, JournalLimits, JournalLockLease, JournalRecoveryWarning};
+    use crate::prelude::*;
+    use curvebook_format::recovery::{JournalBackend, JournalLimits};
     use curvebook_format::{CrashRecoveryJournal, DirectoryJournalBackend, LOCKFILE_NAME, MemoryJournalBackend, SNAPSHOT_FILE_NAME};
-    use serde_json::{Value, json};
     use std::fs;
     use std::path::PathBuf;
-
-    #[derive(Default)]
-    struct SnapshotFailBackend {
-        inner: MemoryJournalBackend,
-        fail_snapshot: bool,
-        snapshot_fail_triggered: bool,
-    }
-
-    impl JournalBackend for SnapshotFailBackend {
-        fn acquire_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<Option<JournalLockLease>, FormatError> {
-            self.inner.acquire_lease(lease, now_epoch_ms)
-        }
-
-        fn renew_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<(), FormatError> {
-            self.inner.renew_lease(lease, now_epoch_ms)
-        }
-
-        fn release_lease(&mut self, owner_id: &str) -> Result<(), FormatError> {
-            self.inner.release_lease(owner_id)
-        }
-
-        fn read_lease(&self) -> Result<Option<JournalLockLease>, FormatError> {
-            self.inner.read_lease()
-        }
-
-        fn write_snapshot_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
-            if self.fail_snapshot {
-                self.snapshot_fail_triggered = true;
-                return Err(FormatError::Io(String::from("injected snapshot write failure")));
-            }
-            self.inner.write_snapshot_atomic(bytes)
-        }
-
-        fn write_snapshot_with_seq(&mut self, bytes: &[u8], covered_seq: u64) -> Result<(), FormatError> {
-            if self.fail_snapshot {
-                self.snapshot_fail_triggered = true;
-                return Err(FormatError::Io(String::from("injected snapshot write failure")));
-            }
-            self.inner.write_snapshot_with_seq(bytes, covered_seq)
-        }
-
-        fn read_snapshot(&self) -> Result<Option<Vec<u8>>, FormatError> {
-            self.inner.read_snapshot()
-        }
-
-        fn read_snapshot_covered_seq(&self) -> Result<Option<u64>, FormatError> {
-            self.inner.read_snapshot_covered_seq()
-        }
-
-        fn read_snapshot_covered_seq_for(&self, snapshot_bytes: &[u8]) -> Result<Option<u64>, FormatError> {
-            self.inner.read_snapshot_covered_seq_for(snapshot_bytes)
-        }
-
-        fn clear_snapshot_covered_seq(&mut self) -> Result<(), FormatError> {
-            self.inner.clear_snapshot_covered_seq()
-        }
-
-        fn append_journal_line(&mut self, ndjson_line: &str) -> Result<(), FormatError> {
-            self.inner.append_journal_line(ndjson_line)
-        }
-
-        fn read_journal_bytes(&self) -> Result<Vec<u8>, FormatError> {
-            self.inner.read_journal_bytes()
-        }
-
-        fn open_journal_stream(&self, max_bytes: usize) -> Result<Option<Box<dyn std::io::BufRead + '_>>, FormatError> {
-            self.inner.open_journal_stream(max_bytes)
-        }
-
-        fn take_recovery_warnings(&mut self) -> Vec<JournalRecoveryWarning> {
-            self.inner.take_recovery_warnings()
-        }
-
-        fn replace_journal_bytes_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
-            self.inner.replace_journal_bytes_atomic(bytes)
-        }
-
-        fn clear_journal(&mut self) -> Result<(), FormatError> {
-            self.inner.clear_journal()
-        }
-    }
 
     #[test]
     fn rv04_execute_and_record_rolls_back_doc_and_undo_stack_on_journal_limits_and_lost_lease() -> Result<(), Box<dyn std::error::Error>> {
@@ -540,7 +451,7 @@ mod journal_rollback_and_recovery {
         // cannot persist (while the lease remains valid), doc, undo, redo, and dirty stay rolled back.
         let rec_limits = JournalLimits { max_records: 1, ..JournalLimits::default() };
         let (mut journal_rec, _) =
-            CrashRecoveryJournal::open_or_recover_with_limits(SnapshotFailBackend::default(), "rv04-max-rec", 30_000, 1_000, rec_limits)?;
+            CrashRecoveryJournal::open_or_recover_with_limits(FaultyJournalBackend::default(), "rv04-max-rec", 30_000, 1_000, rec_limits)?;
         let mut session_rec = Session::new();
         session_rec.execute_and_record(
             &mut journal_rec,
@@ -580,7 +491,7 @@ mod journal_rollback_and_recovery {
         // healthy `execute_and_record` auto-checkpoints, and checkpoint failure rolls back atomically.
         let byte_limits = JournalLimits { max_bytes: 240, ..JournalLimits::default() };
         let (mut journal_bytes, _) =
-            CrashRecoveryJournal::open_or_recover_with_limits(SnapshotFailBackend::default(), "rv04-max-bytes", 30_000, 1_000, byte_limits)?;
+            CrashRecoveryJournal::open_or_recover_with_limits(FaultyJournalBackend::default(), "rv04-max-bytes", 30_000, 1_000, byte_limits)?;
         let mut session_bytes = Session::new();
         session_bytes.execute_and_record(&mut journal_bytes, "project.new", json!({ "title": "A" }))?;
         let raw_bytes_err = journal_bytes
@@ -684,7 +595,12 @@ mod journal_rollback_and_recovery {
         assert_eq!(missing_id_err.details.as_ref().and_then(|d| d.get("seq")).and_then(Value::as_u64), Some(2));
         assert_eq!(missing_id_err.details.as_ref().and_then(|d| d.get("replay_index")).and_then(Value::as_u64), Some(1));
         assert!(missing_id_err.remediation.as_deref().is_some_and(|r| r.contains("open_with_best_effort_recovery")));
-        assert!(!dir.path.join(LOCKFILE_NAME).exists(), "curvebook.lock must be released when strict recovery fails");
+        let lock_after = DirectoryJournalBackend::open_dir(&dir.path)?.read_lease()?;
+        assert_eq!(
+            lock_after.as_ref().map(|l| l.owner_id.as_str()),
+            Some("initial-writer"),
+            "failed strict recovery must restore the evicted stale lock rather than leaking strict-reader-1's 60s lease or hiding the crash dir"
+        );
 
         // Because `curvebook.lock` was released (not leaked with a 60s TTL!), another writer at t = 5_001ms can open immediately
         // and append a second failing record (an unknown command at seq 3) to test command-execution failure cleanup too.
@@ -712,7 +628,12 @@ mod journal_rollback_and_recovery {
         assert_eq!(cmd_err.code, ErrorCode::NotFound);
         assert_eq!(cmd_err.details.as_ref().and_then(|d| d.get("seq")).and_then(Value::as_u64), Some(1));
         assert_eq!(cmd_err.details.as_ref().and_then(|d| d.get("command_id")).and_then(Value::as_str), Some("nonexistent.command"));
-        assert!(!dir_cmd_fail.path.join(LOCKFILE_NAME).exists(), "curvebook.lock must be released when command replay fails");
+        let cmd_lock_after = DirectoryJournalBackend::open_dir(&dir_cmd_fail.path)?.read_lease()?;
+        assert_eq!(
+            cmd_lock_after.as_ref().map(|l| l.owner_id.as_str()),
+            Some("cmd-writer"),
+            "failed command replay must restore the evicted stale lock rather than leaking strict-reader-2's 60s lease or hiding the crash dir"
+        );
 
         // Corrupt baseline snapshot also releases `curvebook.lock`.
         let dir_bad_snap = TempDir::try_new("rv05-bad-snap")?;
@@ -737,9 +658,7 @@ mod journal_rollback_and_recovery {
 
 mod session_file_path_lifecycle {
 
-    use crate::common::TempDir;
-    use curvebook_engine::Session;
-    use serde_json::{Value, json};
+    use crate::prelude::*;
 
     type TestResult = Result<(), String>;
 
@@ -843,9 +762,7 @@ mod session_file_path_lifecycle {
 
 mod undo_open_file_path {
     use crate::common::{TempDir, ok_payload as ok_cmd, try_err_cmd as err_cmd};
-    use curvebook_doc::{ErrorCode, ProjectDocument};
-    use curvebook_engine::Session;
-    use serde_json::json;
+    use crate::prelude::*;
     use std::error::Error;
 
     type TestResult = Result<(), Box<dyn Error>>;
@@ -893,16 +810,14 @@ mod undo_open_file_path {
 }
 
 mod dirty_state_and_checkpoint_parity {
-    use curvebook_doc::{CURRENT_SCHEMA_VERSION, ErrorCode};
+    use crate::prelude::*;
     use std::error::Error;
     use std::fs;
     use std::thread;
     use std::time::Duration;
 
     use crate::common::{TempDir, try_cmd as ok_cmd, try_err_cmd as err_cmd};
-    use curvebook_engine::Session;
     use curvebook_format::MemoryJournalBackend;
-    use serde_json::json;
 
     type TestResult = Result<(), Box<dyn Error>>;
 
@@ -1002,12 +917,9 @@ mod dirty_state_and_checkpoint_parity {
 
 mod checkpoint_caps_and_undo_budget {
 
-    use curvebook_doc::{AnalysisKind, AnalysisSpec, Cell, CellCoord, ProjectDocument, ResultSheet, SheetId};
+    use crate::prelude::*;
 
-    use curvebook_engine::{ErrorCode, Session};
-
-    use crate::common::{col_sheet, ok_cmd, session_with};
-    use serde_json::{Value, json};
+    use curvebook_engine::ErrorCode;
 
     #[test]
     fn r2_s07_05_checkpoint_validation_caps_cycles_and_undo_byte_budget() {
@@ -1072,5 +984,234 @@ mod checkpoint_caps_and_undo_budget {
             ok_cmd(&mut undo_sess, "table.setCell", json!({ "sheet_id": "d-big", "row": 0, "col": 0, "value": r as f64 + 2.0 }));
         }
         assert!((1..=3).contains(&undo_sess.undo_depth()), "unexpected undo_depth={}", undo_sess.undo_depth());
+    }
+
+    #[test]
+    fn failed_crash_recovery_restores_evicted_stale_lock() {
+        use curvebook_format::recovery::{
+            CrashRecoveryJournal, DirectoryJournalBackend, JournalBackend, JournalLimits, JournalLockLease, MemoryJournalBackend,
+        };
+
+        // 1. In-memory backend: stale lock + corrupt snapshot -> failed recovery restores stale lease.
+        let mut mem = MemoryJournalBackend::new();
+        let stale = JournalLockLease::new("crashed-owner", 1_000, 5_000).unwrap();
+        mem.acquire_lease(&stale, 1_000).unwrap();
+        mem.write_snapshot_atomic(b"not-a-valid-curvebook-archive").unwrap();
+        let err = Session::open_with_recovery(mem.clone(), "recover-owner", 5_000, 10_000).unwrap_err();
+        assert_eq!(err.code, ErrorCode::CorruptData);
+
+        // Using DirectoryJournalBackend so we can inspect disk state after failed open_with_recovery.
+        let dir = crate::common::TempDir::new("wal_stale_restore");
+        let mut dir_be = DirectoryJournalBackend::open_dir(&dir.path).unwrap();
+        dir_be.acquire_lease(&stale, 1_000).unwrap();
+        dir_be.write_snapshot_atomic(b"not-a-valid-curvebook-archive").unwrap();
+        let dir_err = Session::open_dir_with_recovery(&dir.path, "recover-owner", 5_000, 10_000).unwrap_err();
+        assert_eq!(dir_err.code, ErrorCode::CorruptData);
+        let restored = DirectoryJournalBackend::open_dir(&dir.path).unwrap().read_lease().unwrap().expect("stale lock must be restored");
+        assert_eq!(restored.owner_id, "crashed-owner");
+        assert_eq!(restored.acquired_epoch_ms, 1_000);
+
+        // 2. Failure inside CrashRecoveryJournal::open_or_recover_with_limits (journal limit exceeded).
+        let dir2 = crate::common::TempDir::new("wal_journal_limit");
+        let mut dir_be2 = DirectoryJournalBackend::open_dir(&dir2.path).unwrap();
+        dir_be2.acquire_lease(&stale, 1_000).unwrap();
+        dir_be2.append_journal_line(&"x".repeat(256)).unwrap();
+        let limits = JournalLimits { max_bytes: 32, max_line_bytes: 32, max_records: 10 };
+        let open_err = CrashRecoveryJournal::open_or_recover_with_limits(dir_be2, "recover-owner", 5_000, 10_000, limits).unwrap_err();
+        assert!(matches!(open_err, curvebook_format::FormatError::JournalLimitExceeded { .. }));
+        let restored2 = DirectoryJournalBackend::open_dir(&dir2.path).unwrap().read_lease().unwrap().expect("stale lock must survive limit error");
+        assert_eq!(restored2.owner_id, "crashed-owner");
+    }
+
+    #[test]
+    fn detached_worker_commit_preserves_concurrent_save_path_and_fingerprint() {
+        let dir = crate::common::TempDir::new("cb1369_worker_save");
+        let save_path = dir.child("saved_during_worker.curvebook");
+        let mut live = Session::new();
+        ok_cmd(&mut live, "sheet.createData", json!({ "sheet_id": "d1", "title": "D", "kind": "xy" }));
+        ok_cmd(&mut live, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 1.0 }));
+        assert!(live.file_path().is_none());
+
+        // Spawn detached-history worker before live session is saved.
+        let mut worker = live.clone_without_history();
+        let worker_out = ok_cmd(&mut worker, "table.setCell", json!({ "sheet_id": "d1", "row": 1, "col": 0, "value": 2.0 }));
+        assert!(worker_out.mutated);
+
+        // Concurrent save on live session assigns path, fingerprint, clean_epoch, and clears dirty.
+        ok_cmd(&mut live, "project.save", json!({ "path": save_path.to_string_lossy() }));
+        let saved_path = live.file_path().expect("live path set").to_path_buf();
+        let saved_clean_epoch = live.clean_epoch();
+        assert!(!live.is_dirty());
+
+        // Committing the mutating worker must preserve live path/fingerprint/clean_epoch and mark dirty=true.
+        live.commit_worker_session_with_journal::<curvebook_format::recovery::MemoryJournalBackend>(
+            worker,
+            None,
+            "table.setCell",
+            &json!({ "sheet_id": "d1", "row": 1, "col": 0, "value": 2.0 }),
+            true,
+        )
+        .expect("worker commit succeeds");
+        assert_eq!(live.file_path(), Some(saved_path.as_path()));
+        assert_eq!(live.clean_epoch(), saved_clean_epoch);
+        assert!(live.is_dirty());
+
+        // Subsequent save to the same path must succeed without false external-modification conflict.
+        ok_cmd(&mut live, "project.save", json!({ "path": save_path.to_string_lossy() }));
+        assert!(!live.is_dirty());
+
+        // Undo after concurrent save + worker commit must also keep the saved path rather than reverting to None.
+        ok_cmd(&mut live, "edit.undo", json!({}));
+        assert_eq!(live.file_path(), Some(saved_path.as_path()));
+    }
+
+    #[test]
+    fn randomization_and_sample_wal_crash_recovery_and_redo_are_deterministic() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_engine::services::BatchCommandStep;
+        use curvebook_format::MemoryJournalBackend;
+        use std::sync::atomic::AtomicBool;
+
+        // 1. table.randomizeGroups (no seed) + undo/redo + WAL crash recovery must replay the exact schedule.
+        let (mut live, mut journal, _) = Session::open_with_recovery(MemoryJournalBackend::new(), "rand-wal-1", 5_000, 1_000)?;
+        live.execute_and_record(
+            &mut journal,
+            "sheet.createData",
+            json!({ "sheet_id": "src", "title": "Source", "kind": "multiple_variables", "rows": 20, "cols": 2 }),
+        )?;
+        for r in 0..20 {
+            live.execute_and_record(&mut journal, "table.setCell", json!({ "sheet_id": "src", "row": r, "col": 0, "value": (r + 1) as f64 }))?;
+            live.execute_and_record(
+                &mut journal,
+                "table.setCell",
+                json!({ "sheet_id": "src", "row": r, "col": 1, "value": if r % 2 == 0 { "Ctrl" } else { "Tx" } }),
+            )?;
+        }
+
+        let rand_out = live.execute_and_record(
+            &mut journal,
+            "table.randomizeGroups",
+            json!({ "sheet_id": "rand-1", "groups": ["Vehicle", "Low", "High"], "subject_count": 18, "scheme": "permuted_block", "block_sizes": [6] }),
+        )?;
+        let rand_seed = rand_out.payload["seed"].as_u64().ok_or("missing randomizeGroups seed")?;
+        let expected_rand = live.document().data_sheet(&SheetId::new("rand-1")).ok_or("missing rand-1")?.archetype.clone();
+
+        // Undo then redo reproduces the exact same randomization schedule.
+        live.execute_and_record(&mut journal, "edit.undo", json!({}))?;
+        assert!(live.document().data_sheet(&SheetId::new("rand-1")).is_none());
+        live.execute_and_record(&mut journal, "edit.redo", json!({}))?;
+        assert_eq!(live.document().data_sheet(&SheetId::new("rand-1")).ok_or("missing rand-1 after redo")?.archetype, expected_rand);
+
+        // 2. table.randomSampleRows (no seed) + undo/redo.
+        let sample_out = live.execute_and_record(
+            &mut journal,
+            "table.randomSampleRows",
+            json!({ "sheet_id": "samp-1", "source_sheet_id": "src", "sample_size": 8, "stratify_column": 1 }),
+        )?;
+        let sample_seed = sample_out.payload["seed"].as_u64().ok_or("missing randomSampleRows seed")?;
+        let expected_sample = live.document().data_sheet(&SheetId::new("samp-1")).ok_or("missing samp-1")?.archetype.clone();
+        live.execute_and_record(&mut journal, "edit.undo", json!({}))?;
+        live.execute_and_record(&mut journal, "edit.redo", json!({}))?;
+        assert_eq!(live.document().data_sheet(&SheetId::new("samp-1")).ok_or("missing samp-1 after redo")?.archetype, expected_sample);
+
+        // 3. transform.run random_sample (no seed) + undo/redo.
+        let tr_out = live.execute_and_record(
+            &mut journal,
+            "transform.run",
+            json!({ "sheet_id": "res-samp-1", "source_sheet_id": "src", "kind": "random_sample", "sample_size": 7 }),
+        )?;
+        let tr_seed = tr_out.payload["seed"].as_u64().ok_or("missing transform.run random_sample seed")?;
+        let expected_tr = live
+            .document()
+            .result_sheet(&SheetId::new("res-samp-1"))
+            .and_then(|rs| rs.analyzable_data.as_ref())
+            .ok_or("missing res-samp-1 analyzable data")?
+            .archetype
+            .clone();
+        live.execute_and_record(&mut journal, "edit.undo", json!({}))?;
+        live.execute_and_record(&mut journal, "edit.redo", json!({}))?;
+        assert_eq!(
+            live.document()
+                .result_sheet(&SheetId::new("res-samp-1"))
+                .and_then(|rs| rs.analyzable_data.as_ref())
+                .ok_or("missing after redo")?
+                .archetype,
+            expected_tr
+        );
+
+        // 4. Crash & WAL recovery must replay the exact schedules/samples from materialized seeds.
+        let crashed = journal.abandon();
+        let (recovered, _, report) = Session::open_with_recovery(crashed, "rand-wal-rec", 5_000, 8_000)?;
+        assert!(
+            report.recovered_commands.iter().any(|c| c["command_id"] == "table.randomizeGroups" && c["params"]["seed"] == json!(rand_seed)),
+            "WAL must materialize seed for table.randomizeGroups"
+        );
+        assert!(
+            report.recovered_commands.iter().any(|c| c["command_id"] == "table.randomSampleRows" && c["params"]["seed"] == json!(sample_seed)),
+            "WAL must materialize seed for table.randomSampleRows"
+        );
+        assert!(
+            report.recovered_commands.iter().any(|c| c["command_id"] == "transform.run" && c["params"]["seed"] == json!(tr_seed)),
+            "WAL must materialize seed for transform.run random_sample"
+        );
+        assert_eq!(recovered.document().data_sheet(&SheetId::new("rand-1")).ok_or("recovered rand-1")?.archetype, expected_rand);
+        assert_eq!(recovered.document().data_sheet(&SheetId::new("samp-1")).ok_or("recovered samp-1")?.archetype, expected_sample);
+        assert_eq!(
+            recovered
+                .document()
+                .result_sheet(&SheetId::new("res-samp-1"))
+                .and_then(|rs| rs.analyzable_data.as_ref())
+                .ok_or("recovered tr")?
+                .archetype,
+            expected_tr
+        );
+
+        // 5. execute_typed_and_record with seed: None also materializes seeds for crash recovery.
+        let (mut typed_live, mut typed_journal, _) = Session::open_with_recovery(MemoryJournalBackend::new(), "rand-typed-1", 5_000, 1_000)?;
+        let typed_out = typed_live.execute_typed_and_record(
+            &mut typed_journal,
+            curvebook_engine::EngineCommand::TableRandomizeGroups(curvebook_engine::cmd::table::RandomizeGroupsParams {
+                groups: vec![
+                    curvebook_engine::cmd::table::GroupSpecInput::Name(String::from("Ctrl")),
+                    curvebook_engine::cmd::table::GroupSpecInput::Name(String::from("Drug")),
+                ],
+                subject_ids: None,
+                subject_count: Some(12),
+                scheme: Some(String::from("complete_balanced")),
+                block_sizes: None,
+                seed: None,
+                sheet_id: Some(String::from("typed-rand")),
+                title: None,
+                info_sheet_id: None,
+            }),
+        )?;
+        let typed_seed = typed_out.payload["seed"].as_u64().ok_or("missing typed randomizeGroups seed")?;
+        let expected_typed = typed_live.document().data_sheet(&SheetId::new("typed-rand")).ok_or("typed-rand")?.archetype.clone();
+        let (typed_rec, _, typed_report) = Session::open_with_recovery(typed_journal.abandon(), "rand-typed-rec", 5_000, 8_000)?;
+        assert!(
+            typed_report.recovered_commands.iter().any(|c| c["command_id"] == "table.randomizeGroups" && c["params"]["seed"] == json!(typed_seed)),
+            "typed WAL must materialize seed"
+        );
+        assert_eq!(typed_rec.document().data_sheet(&SheetId::new("typed-rand")).ok_or("recovered typed-rand")?.archetype, expected_typed);
+
+        // 6. Atomic batch with unseeded randomizeGroups + undo/redo reproduces identical schedule.
+        let mut batch_sess = Session::new();
+        let cancel = AtomicBool::new(false);
+        let outcomes = batch_sess
+            .execute_batch_atomic(
+                &[BatchCommandStep::new(
+                    "table.randomizeGroups",
+                    json!({ "sheet_id": "batch-rand", "groups": ["A", "B", "C"], "subject_count": 15 }),
+                )],
+                Caller::Ui,
+                &cancel,
+            )
+            .map_err(|e| e.error.to_string())?;
+        assert!(outcomes[0].payload["seed"].as_u64().is_some_and(|s| s >= 1));
+        let expected_batch = batch_sess.document().data_sheet(&SheetId::new("batch-rand")).ok_or("batch-rand")?.archetype.clone();
+        ok_cmd(&mut batch_sess, "edit.undo", json!({}));
+        ok_cmd(&mut batch_sess, "edit.redo", json!({}));
+        assert_eq!(batch_sess.document().data_sheet(&SheetId::new("batch-rand")).ok_or("batch-rand after redo")?.archetype, expected_batch);
+
+        Ok(())
     }
 }

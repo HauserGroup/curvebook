@@ -73,12 +73,12 @@ fn wf13_human_rm_anova_sphericity_gg_and_hf() -> TestRes {
     }
     let rs_id = run.run_analyze_entry("One-Way", "analyze.entry.stats.one_way_anova")?;
 
-    // Explicitly switch to RM ANOVA + Geisser-Greenhouse correction via Cmd+T -> Repeated Measures tab,
+    // The matched table gives RM ANOVA with the Geisser-Greenhouse correction. In Cmd+T -> Repeated Measures tab,
     // verify Assume Sphericity toggle (`geisser_greenhouse: false`) and back to GG (`true`), and verify both
     // Greenhouse-Geisser and Huynh-Feldt epsilon scalars and adjusted P-values (`G-G P`, `H-F P`).
     run.select_sheet(&rs_id)?;
     run.open_cmd_t()?;
-    run.click("edit.paired_or_matched")?;
+    ensure(widget_value_bool(&run, "edit.paired_or_matched")?, "WF-13 a matched table must start with a matched design")?;
     run.click("edit.tab.repeated_measures")?;
     ensure(widget_enabled(&run, "edit.sphericity.geisser_greenhouse")?, "WF-13 GG checkbox must be enabled")?;
     ensure(widget_enabled(&run, "edit.rm.assume_sphericity")?, "WF-13 Assume Sphericity radio must be enabled")?;
@@ -122,11 +122,9 @@ fn wf13_human_rm_anova_sphericity_gg_and_hf() -> TestRes {
     let ref_sheet = DataSheet::new("ref-rm", "RM Timecourse", TableArchetype::Column(col_tbl)).map_err(|e| e.to_string())?;
     ref_doc.add_data_sheet(ref_sheet).map_err(|e| e.to_string())?;
 
-    let gg_kind = serde_json::to_value(AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
-        ..OneWayAnovaSpec::default()
-    }))
-    .map_err(|e| e.to_string())?;
+    let gg_kind =
+        serde_json::to_value(AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })))
+            .map_err(|e| e.to_string())?;
     run.verify_reference(
         ReferenceSpec::for_result(rs_id.clone(), move |sess| {
             sess.execute("analysis.run", json!({ "source_sheet_id": "ref-rm", "kind": gg_kind })).map(|_| ()).map_err(|e| e.to_string())
@@ -164,6 +162,10 @@ fn wf14_human_friedman_diagnostics_banner_and_cmd_t() -> TestRes {
     }
     let rs_id = run.run_analyze_entry("One-Way", "analyze.entry.stats.one_way_anova")?;
     run.select_sheet(&rs_id)?;
+    // The matched table starts with a matched test; switch to the independent-groups test.
+    run.open_cmd_t()?;
+    run.click("edit.paired_or_matched")?;
+    run.commit_modal_ok()?;
 
     // Verify AssumptionDiagnosticBanner is emitted and QOL-7 auto-remediation is deprecated/disabled.
     {
@@ -250,18 +252,26 @@ fn wf15_human_full_four_stage_power_wizard_and_hover() -> TestRes {
     run.open_power_wizard()?;
     ensure(matches!(run.active_dialog(), ActiveDialog::PowerAndSampleSize), "WF-15 expected PowerAndSampleSize dialog")?;
     ensure(run.app().canvas_dialogs.power_wizard.stage == PowerWizardStage::ExperimentDesign, "WF-15 Stage 1")?;
+    ensure(!widget_enabled(&run, "power.compute_defaults")?, "WF-15 Stage 1 must disable quick-calculate before an effect size is entered")?;
+    ensure(run.frame_meta().find_by_widget_id("power.sidebar.empty_prompt").is_some(), "WF-15 Stage 1 must show calm empty-state prompt")?;
 
-    // Configure One-Way ANOVA, advance to Stage 3 via power_wizard_next verifying one-sided predicate disabled.
+    // Configure One-Way ANOVA, enter an explicit effect size on Stage 2, and advance to Stage 3 verifying one-sided predicate disabled.
     run.click("power.family.one_way_anova")?;
     run.power_wizard_next()?;
+    ensure(!widget_enabled(&run, "modal.next")?, "WF-15 Stage 2 must disable Next until an effect size is supplied")?;
+    run.click("power.pilot.preset.large")?;
     run.power_wizard_next()?;
     ensure(!widget_enabled(&run, "power.one_sided")?, "WF-15 Stage 3 must disable one-sided test for One-Way ANOVA")?;
 
-    // Navigate back to Stage 1 via power_wizard_back, select Two-Sample t with non-default 90% target power.
+    // Navigate back to Stage 1 via power_wizard_back, select Two-Sample t (clears effect across metric groups), and enter 90% target power.
     run.power_wizard_back()?;
     run.power_wizard_back()?;
     ensure(run.app().canvas_dialogs.power_wizard.stage == PowerWizardStage::ExperimentDesign, "WF-15 back to Stage 1")?;
     run.click("power.family.two_sample_t")?;
+    ensure(
+        run.app().canvas_dialogs.power_wizard.standardized_effect.is_none(),
+        "WF-15 switching from ANOVA to t-test must clear effect size across metric groups",
+    )?;
     run.power_wizard_next()?;
     run.click("power.effect_mode.direct")?;
     run.click("power.pilot.preset.medium")?;
@@ -281,8 +291,13 @@ fn wf15_human_full_four_stage_power_wizard_and_hover() -> TestRes {
     run.click("power.tab.sensitivity")?;
     ensure(run.frame_meta().find_by_widget_id("power.sensitivity.row.0").is_some(), "WF-15 missing sensitivity matrix row")?;
 
-    let eff_val =
-        run.app().canvas_dialogs.power_wizard.derived_standardized_effect().unwrap_or(run.app().canvas_dialogs.power_wizard.standardized_effect);
+    let eff_val = run
+        .app()
+        .canvas_dialogs
+        .power_wizard
+        .derived_standardized_effect()
+        .or(run.app().canvas_dialogs.power_wizard.standardized_effect)
+        .ok_or("WF-15 missing standardized effect")?;
     let alpha_val = run.app().canvas_dialogs.power_wizard.alpha;
     let rs_id = run.power_wizard_create()?;
     let ref_spec = PowerAnalysisSpec {
@@ -784,12 +799,17 @@ fn r13_1_human_linear_fit_range_controls() -> TestRes {
     let seg_meta = h.driver.frame_meta().find_by_widget_id("fit.lr.range.input.segments").ok_or("missing segments field")?;
     ensure(seg_meta.value.as_ref().and_then(|v| v.as_str()) == Some("0"), "segments draft should reflect 0")?;
 
-    // Invalid segments keeps the modal open and leaves stored fit unchanged.
-    h.click("modal.ok")?;
+    // Invalid segments shows inline error, disables modal.ok, keeps the modal open, and leaves stored fit unchanged.
+    let seg_err = h.driver.frame_meta().find_by_widget_id("fit.lr.range.input.segments.error").ok_or("missing Curve segments inline error")?;
+    ensure(seg_err.label.contains("Curve segments"), format!("expected Curve segments inline error, got {:?}", seg_err.label))?;
+    let ok_meta = h.driver.frame_meta().find_by_widget_id("modal.ok").ok_or("missing modal.ok")?;
+    ensure(!ok_meta.enabled, "modal.ok must be disabled when Curve segments is invalid")?;
     ensure(
-        h.driver.state().last_intent_error.as_deref().is_some_and(|e| e.contains("Curve segments")),
-        format!("expected Curve segments error, got {:?}", h.driver.state().last_intent_error),
+        ok_meta.disabled_reason.as_deref().is_some_and(|e| e.contains("Curve segments")),
+        format!("expected Curve segments disabled_reason, got {:?}", ok_meta.disabled_reason),
     )?;
+    let click_err = h.click("modal.ok").expect_err("clicking disabled modal.ok must fail");
+    ensure(click_err.contains("Curve segments"), format!("expected Curve segments error, got {click_err}"))?;
     ensure(matches!(h.app().canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }), "dialog must remain open")?;
     let unchanged = h.app().document().result_sheet(&fit_id).ok_or("missing unchanged result")?;
     ensure(matches!(&unchanged.analysis.kind, AnalysisKind::LinearRegression(spec) if spec.x_range_filter.is_none()), "range unchanged")?;

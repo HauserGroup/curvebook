@@ -2,17 +2,11 @@
 //! `graph.setAdditionalTicks` -> `ChartScene`, `#114` biostatistics/imputation/fitting parity,
 //! `curvebook_format::sanitize_circular_hooks` integration, and `CrashRecoveryJournal` WAL replay.
 
+use crate::prelude::*;
 use curvebook_chart::{ChartScene, PathCmd, ScenePrimitive};
-use curvebook_doc::{
-    AdditionalTick, AnalysisKind, AnalysisSpec, Cell, ConstantValue, ContingencyMethod, DataSheet, GraphSheet, HookSource, InfoSheet, LayoutSheet,
-    LayoutSpec, ModelComparisonSpec, MultiplicityMethod, MultivariateSpec, NonlinearFitSpec, NormalizeAnchor, ParameterRule, ParameterScope,
-    ProjectDocument, ResultCell, ResultSheet, ResultStatus, ResultTabKind, SheetFolderKind, SheetId, SurvivalAnalysisSpec, TransformAnalysisSpec,
-    VariableRole,
-};
-use curvebook_engine::{Session, cmd, cmd::helpers::compile_sheet_scene, dag};
+use curvebook_engine::{cmd, cmd::helpers::compile_sheet_scene, dag};
 use curvebook_format::{JOURNAL_FILE_NAME, MemoryJournalBackend};
 use curvebook_palette::LineDashStyle;
-use serde_json::json;
 
 use super::common::{
     TempDir, cell_num, col_sheet, contingency_sheet, err_cmd, grouped_rep_sheet, gs, mv_sheet, ok_cmd, rs, run_cmds, session_with, xy_rep_sheet,

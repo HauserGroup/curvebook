@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use curvebook_platform::PendingControlChallenge;
 use curvebook_ui_egui::control_io::{
     CONTROL_AUTH_FAILURE_DELAY, CONTROL_CLIENT_IDLE_TIMEOUT, CONTROL_HTTP_FORBIDDEN_RESPONSE, CONTROL_PRE_AUTH_LIFETIME, ControlClientPool,
     ControlClientSlotGuard, MAX_PRE_AUTH_EMPTY_LINES, MAX_PRE_AUTH_FAILURES, drain_oversized_control_reader_briefly, is_http_request_line,
@@ -98,6 +99,51 @@ where
     spawn_live_control_accept_loop_with_reject(bridge, accept_next, serve_client, |_stream| {})
 }
 
+/// Returns `true` when `raw` matches a non-recoverable `accept(2)` errno on the current OS.
+///
+/// Linux and macOS assign different integers to `ENOTSOCK` (`88` vs `38`) and `EOPNOTSUPP`
+/// (`95` vs `45`), so matching a union under a single `#[cfg(unix)]` would misclassify unrelated
+/// transient errors across platforms.
+pub(crate) const fn is_fatal_unix_accept_errno(raw: Option<i32>) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        // EBADF, EINVAL, ENOTSOCK, EOPNOTSUPP
+        matches!(raw, Some(9 | 22 | 88 | 95))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // EBADF, EINVAL, ENOTSOCK, EOPNOTSUPP
+        matches!(raw, Some(9 | 22 | 38 | 45))
+    }
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+    {
+        // EBADF, EINVAL
+        matches!(raw, Some(9 | 22))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = raw;
+        false
+    }
+}
+
+fn is_fatal_accept_error(err: &io::Error) -> bool {
+    // Note: `PermissionDenied` is intentionally omitted because Linux `accept(2)` can return
+    // `EPERM` per-connection due to firewall rules without invalidating the listener socket.
+    if matches!(
+        err.kind(),
+        io::ErrorKind::InvalidInput
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::NotConnected
+            | io::ErrorKind::AddrNotAvailable
+            | io::ErrorKind::AddrInUse
+            | io::ErrorKind::Unsupported
+    ) {
+        return true;
+    }
+    is_fatal_unix_accept_errno(err.raw_os_error())
+}
+
 /// Spawn the background non-blocking accept loop with an explicit rejection hook invoked on the
 /// accept thread whenever [`MAX_CONCURRENT_CONTROL_CLIENTS`] slots are already occupied.
 ///
@@ -137,6 +183,12 @@ where
                             err.kind(),
                             io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted | io::ErrorKind::ConnectionReset | io::ErrorKind::TimedOut
                         ) => {}
+                    Err(err) if is_fatal_accept_error(&err) => {
+                        if !bridge.is_shutdown() {
+                            eprintln!("live control listener stopping on non-recoverable accept error: {err}");
+                        }
+                        break;
+                    }
                     Err(err) => {
                         if !bridge.is_shutdown() {
                             let should_log = last_error_log.is_none_or(|prev| prev.elapsed() >= ACCEPT_ERROR_LOG_INTERVAL);
@@ -214,6 +266,8 @@ struct LiveConnState {
     pre_auth_deadline: Instant,
     pre_auth_failures: usize,
     pre_auth_empty_lines: usize,
+    pre_auth_challenges: usize,
+    pending_challenge: Option<PendingControlChallenge>,
 }
 
 impl LiveConnState {
@@ -239,8 +293,13 @@ enum LivePreAuthStep {
 
 enum LivePreAuthVerdict {
     Unauthorized(ControlResponse),
+    ChallengeIssued(ControlResponse),
     AuthHandshakeOk(ControlResponse),
     InlineTokenCommandOk,
+}
+
+fn extract_live_param_str<'a>(obj: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
+    obj.get("params").and_then(Value::as_object).and_then(|params| params.get(key)).and_then(Value::as_str)
 }
 
 fn extract_live_auth_handshake_token(obj: &serde_json::Map<String, Value>) -> Option<&str> {
@@ -282,15 +341,67 @@ fn write_live_control_response<W: Write>(writer: &mut W, resp: &ControlResponse)
     writer.flush()
 }
 
-fn evaluate_live_pre_auth_line(trimmed: &str, auth: &ControlAuth) -> LivePreAuthVerdict {
+fn evaluate_live_pre_auth_line(trimmed: &str, auth: &ControlAuth, pending_challenge: &mut Option<PendingControlChallenge>) -> LivePreAuthVerdict {
     let Ok(raw) = serde_json::from_str::<Value>(trimmed) else {
+        *pending_challenge = None;
         return LivePreAuthVerdict::Unauthorized(unauthorized_live_control_response(Value::String(String::new()), "authentication required"));
     };
     let Some(obj) = raw.as_object() else {
+        *pending_challenge = None;
         return LivePreAuthVerdict::Unauthorized(unauthorized_live_control_response(Value::String(String::new()), "authentication required"));
     };
     let id = obj.get("id").cloned().unwrap_or_else(|| Value::String(String::new()));
     let raw_method = obj.get("method").or_else(|| obj.get("op")).and_then(Value::as_str).map(str::trim);
+    if raw_method == Some("auth_challenge") {
+        let Some(client_nonce) = extract_live_param_str(obj, "client_nonce") else {
+            *pending_challenge = None;
+            return LivePreAuthVerdict::Unauthorized(unauthorized_live_control_response(id, "invalid or missing auth_challenge client_nonce"));
+        };
+        return match auth.begin_server_challenge(client_nonce) {
+            Ok(Some((pending, server_nonce, server_proof))) => {
+                *pending_challenge = Some(pending);
+                LivePreAuthVerdict::ChallengeIssued(ControlResponse {
+                    id,
+                    ok: true,
+                    result: serde_json::json!({ "server_nonce": server_nonce, "server_proof": server_proof }),
+                    error: None,
+                    error_detail: None,
+                })
+            }
+            Ok(None) => {
+                *pending_challenge = None;
+                LivePreAuthVerdict::Unauthorized(unauthorized_live_control_response(id, "invalid or missing auth_challenge client_nonce"))
+            }
+            Err(_) => {
+                *pending_challenge = None;
+                LivePreAuthVerdict::Unauthorized(ControlResponse {
+                    id,
+                    ok: false,
+                    result: Value::Null,
+                    error: Some(String::from("control authentication entropy unavailable")),
+                    error_detail: None,
+                })
+            }
+        };
+    }
+    if raw_method == Some("auth_response") {
+        // Consume the single-use challenge before verifying so it is cleared on both success and failure.
+        let Some(pending) = pending_challenge.take() else {
+            return LivePreAuthVerdict::Unauthorized(unauthorized_live_control_response(id, "missing or already-used auth_challenge"));
+        };
+        let valid = extract_live_param_str(obj, "client_proof").is_some_and(|proof| auth.verify_challenge_response(pending, proof));
+        if valid {
+            return LivePreAuthVerdict::AuthHandshakeOk(ControlResponse {
+                id,
+                ok: true,
+                result: serde_json::json!({ "authenticated": true }),
+                error: None,
+                error_detail: None,
+            });
+        }
+        return LivePreAuthVerdict::Unauthorized(unauthorized_live_control_response(id, "invalid or missing auth_response client_proof"));
+    }
+    *pending_challenge = None;
     if raw_method == Some("auth") {
         let valid = extract_live_auth_handshake_token(obj).is_some_and(|tok| auth.verify(tok));
         if valid {
@@ -358,10 +469,21 @@ fn handle_live_pre_auth_frame<W: Write>(
         writer.flush()?;
         return Ok(LivePreAuthStep::Close);
     }
-    match evaluate_live_pre_auth_line(trimmed, &bridge.auth) {
+    match evaluate_live_pre_auth_line(trimmed, &bridge.auth, &mut state.pending_challenge) {
         LivePreAuthVerdict::Unauthorized(resp) => {
             write_live_control_response(writer, &resp)?;
             Ok(if state.record_failure(bridge, slot.as_deref()) { LivePreAuthStep::Close } else { LivePreAuthStep::Continue })
+        }
+        LivePreAuthVerdict::ChallengeIssued(resp) => {
+            if bridge.is_shutdown() {
+                return Ok(LivePreAuthStep::Close);
+            }
+            state.pre_auth_challenges = state.pre_auth_challenges.saturating_add(1);
+            if state.pre_auth_challenges > MAX_PRE_AUTH_FAILURES || Instant::now() >= state.pre_auth_deadline {
+                return Ok(LivePreAuthStep::Close);
+            }
+            write_live_control_response(writer, &resp)?;
+            Ok(LivePreAuthStep::Continue)
         }
         LivePreAuthVerdict::AuthHandshakeOk(resp) => {
             if bridge.is_shutdown() {
@@ -394,7 +516,12 @@ fn handle_live_pre_auth_frame<W: Write>(
     }
 }
 
-fn handle_live_authed_preflight<W: Write>(raw_bytes: &[u8], writer: &mut W) -> io::Result<LivePreAuthStep> {
+fn handle_live_authed_preflight<W: Write>(
+    raw_bytes: &[u8],
+    writer: &mut W,
+    auth: &ControlAuth,
+    state: &mut LiveConnState,
+) -> io::Result<LivePreAuthStep> {
     let line = match std::str::from_utf8(raw_bytes) {
         Ok(text) => text,
         Err(err) => {
@@ -418,6 +545,31 @@ fn handle_live_authed_preflight<W: Write>(raw_bytes: &[u8], writer: &mut W) -> i
         writer.flush()?;
         return Ok(LivePreAuthStep::Close);
     }
+    if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(trimmed) {
+        let raw_method = obj.get("method").or_else(|| obj.get("op")).and_then(Value::as_str).map(str::trim);
+        if matches!(raw_method, Some("auth_challenge" | "auth_response")) {
+            match evaluate_live_pre_auth_line(trimmed, auth, &mut state.pending_challenge) {
+                LivePreAuthVerdict::ChallengeIssued(resp) => {
+                    write_live_control_response(writer, &resp)?;
+                    return Ok(LivePreAuthStep::Continue);
+                }
+                LivePreAuthVerdict::AuthHandshakeOk(resp) => {
+                    state.conn_authenticated = true;
+                    write_live_control_response(writer, &resp)?;
+                    return Ok(LivePreAuthStep::Continue);
+                }
+                LivePreAuthVerdict::Unauthorized(resp) => {
+                    if raw_method == Some("auth_response") {
+                        state.conn_authenticated = false;
+                    }
+                    write_live_control_response(writer, &resp)?;
+                    return Ok(LivePreAuthStep::Continue);
+                }
+                LivePreAuthVerdict::InlineTokenCommandOk => {}
+            }
+        }
+    }
+    state.pending_challenge = None;
     Ok(LivePreAuthStep::Dispatch)
 }
 
@@ -434,6 +586,8 @@ pub(super) fn serve_live_control_io_with_slot<R: BufRead, W: Write>(
         pre_auth_deadline: Instant::now() + CONTROL_PRE_AUTH_LIFETIME,
         pre_auth_failures: 0,
         pre_auth_empty_lines: 0,
+        pre_auth_challenges: 0,
+        pending_challenge: None,
     };
 
     loop {
@@ -475,7 +629,7 @@ pub(super) fn serve_live_control_io_with_slot<R: BufRead, W: Write>(
             }
         };
         let step = if is_authed {
-            handle_live_authed_preflight(&raw_bytes, writer)?
+            handle_live_authed_preflight(&raw_bytes, writer, &bridge.auth, &mut state)?
         } else {
             handle_live_pre_auth_frame(&raw_bytes, writer, bridge, &mut slot, &mut state)?
         };
@@ -551,5 +705,64 @@ pub fn write_busy_control_error<W: Write>(writer: &mut W) {
         let _ = writer.write_all(encoded.as_bytes());
         let _ = writer.write_all(b"\n");
         let _ = writer.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn live_control_accept_loop_breaks_immediately_on_fatal_error() {
+        let auth = curvebook_ui_egui::ControlAuth::generate().expect("auth");
+        let (bridge, _channel) = LiveControlBridge::new(auth);
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_bg = Arc::clone(&attempts);
+        let mut guard = spawn_live_control_accept_loop_with_reject(
+            bridge,
+            move || -> io::Result<()> {
+                let n = attempts_bg.fetch_add(1, Ordering::AcqRel) + 1;
+                if n == 1 {
+                    Err(io::Error::new(io::ErrorKind::Interrupted, "transient eintr"))
+                } else {
+                    Err(io::Error::new(io::ErrorKind::InvalidInput, "fatal einval"))
+                }
+            },
+            |_s, _b| Ok(()),
+            |_s| {},
+        )
+        .expect("spawn accept loop");
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while attempts.load(Ordering::Acquire) < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(attempts.load(Ordering::Acquire), 2, "accept loop must break after fatal error without spinning");
+        guard.stop();
+    }
+
+    #[test]
+    fn accept_error_classification_respects_os_errnos_and_perm_denied() {
+        assert!(!is_fatal_accept_error(&io::Error::from(io::ErrorKind::PermissionDenied)));
+        #[cfg(target_os = "linux")]
+        {
+            for errno in [9, 22, 88, 95] {
+                assert!(is_fatal_unix_accept_errno(Some(errno)), "Linux errno {errno} should be fatal");
+            }
+            for errno in [38, 45] {
+                assert!(!is_fatal_unix_accept_errno(Some(errno)), "macOS-only errno {errno} must not be fatal on Linux");
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            for errno in [9, 22, 38, 45] {
+                assert!(is_fatal_unix_accept_errno(Some(errno)), "macOS errno {errno} should be fatal");
+            }
+            for errno in [88, 95] {
+                assert!(!is_fatal_unix_accept_errno(Some(errno)), "Linux-only errno {errno} must not be fatal on macOS");
+            }
+        }
     }
 }

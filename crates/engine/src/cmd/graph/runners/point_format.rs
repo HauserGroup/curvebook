@@ -130,31 +130,31 @@ fn is_empty_point_override(ov: &PointStyleOverride) -> bool {
 type ParsedOverrideEntry = (usize, usize, Option<usize>, PointStylePatch);
 
 fn parse_override_entries(params: &GraphFormatSelectedPointsParams) -> Result<Vec<ParsedOverrideEntry>, EngineError> {
+    let shared = parse_point_style_patch_fields(
+        params.color.as_ref(),
+        params.symbol.as_ref(),
+        params.size_pt.as_ref(),
+        params.border_width_pt.as_ref(),
+        params.fill_color.as_ref(),
+        params.fill_mode.as_ref(),
+        params.hidden,
+    )?;
     let mut entries = Vec::new();
     if let Some(ref overrides) = params.overrides {
         for item in overrides {
             let patch = parse_point_style_patch_fields(
-                item.color.as_ref(),
-                item.symbol.as_ref(),
-                item.size_pt.as_ref(),
-                item.border_width_pt.as_ref(),
-                item.fill_color.as_ref(),
-                item.fill_mode.as_ref(),
-                item.hidden,
+                item.color.as_ref().or(params.color.as_ref()),
+                item.symbol.as_ref().or(params.symbol.as_ref()),
+                item.size_pt.as_ref().or(params.size_pt.as_ref()),
+                item.border_width_pt.as_ref().or(params.border_width_pt.as_ref()),
+                item.fill_color.as_ref().or(params.fill_color.as_ref()),
+                item.fill_mode.as_ref().or(params.fill_mode.as_ref()),
+                item.hidden.or(params.hidden),
             )?;
             entries.push((item.series_index, item.point_index, item.subcol, patch));
         }
     }
     if let Some(ref points) = params.points {
-        let shared = parse_point_style_patch_fields(
-            params.color.as_ref(),
-            params.symbol.as_ref(),
-            params.size_pt.as_ref(),
-            params.border_width_pt.as_ref(),
-            params.fill_color.as_ref(),
-            params.fill_mode.as_ref(),
-            params.hidden,
-        )?;
         for item in points {
             entries.push((item.series_index, item.point_index, item.subcol, shared.clone()));
         }
@@ -195,7 +195,18 @@ pub(crate) fn exec_graph_format_selected_points(ctx: &mut Ctx<'_>, params: Graph
     let id = parse_sheet_id(&params.sheet_id)?;
 
     let mode = match params.mode.as_deref() {
-        Some(m) => PointFormatMode::parse(m)?,
+        Some(m) => {
+            let parsed = PointFormatMode::parse(m)?;
+            if params.clear == Some(true) && parsed != PointFormatMode::Clear {
+                return Err(bad_input_ptr("/clear", "`clear: true` conflicts with `mode` (expected `mode: \"clear\"` or omit `mode`)")
+                    .with_remediation("Remove `clear: true` when using `mode: \"merge\"` or `mode: \"replace\"`, or set `mode: \"clear\"`."));
+            }
+            if params.clear == Some(false) && parsed == PointFormatMode::Clear {
+                return Err(bad_input_ptr("/clear", "`clear: false` conflicts with `mode: \"clear\"`")
+                    .with_remediation("Remove `clear: false` or choose `mode: \"merge\"` / `mode: \"replace\"`."));
+            }
+            parsed
+        }
         None if params.clear == Some(true) => PointFormatMode::Clear,
         None => PointFormatMode::Merge,
     };

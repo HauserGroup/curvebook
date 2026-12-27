@@ -4,6 +4,9 @@ use curvebook_math::SafeClamp;
 use curvebook_palette::MarkerShape;
 use egui::{Color32, CornerRadius, Pos2, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo};
 
+use crate::egui_shell::FrameInspectMeta;
+use crate::egui_shell::form_ctx::FormCtx;
+use crate::i18n::tr;
 use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
@@ -53,7 +56,8 @@ pub(super) fn render_format_selected_points_body(ui: &mut Ui, state: &mut GraphM
 
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label("Color:");
+        FormCtx::modal(ui, tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip("Color:", tr(gctx.locale, "tooltip.graph.selected_points.color"));
         for (name, hex, swatch) in [
             ("Black", "#111827", Color32::from_rgb(0x11, 0x18, 0x27)), // design-token-exempt: data-point series color swatch
             ("Red", "#DC2626", Color32::from_rgb(0xDC, 0x26, 0x26)),   // design-token-exempt: data-point series color swatch
@@ -74,12 +78,8 @@ pub(super) fn render_format_selected_points_body(ui: &mut Ui, state: &mut GraphM
             };
             let stroke = if resp.has_focus() {
                 Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring)
-            } else if selected {
-                Stroke::new(1.5, tokens.accent)
-            } else if resp.hovered() {
-                Stroke::new(tokens.metrics.stroke_thin_pt, tokens.hover_border)
             } else {
-                Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border)
+                crate::egui_shell::ui_kit::control_stroke(tokens, true, selected, resp.hovered())
             };
             paint_rect_snapped(ui.painter(), rect, CornerRadius::same(tokens.metrics.radius_md), bg, stroke, StrokeKind::Inside);
             ui.painter().circle_filled(rect.center(), 7.5, swatch);
@@ -117,7 +117,8 @@ pub(super) fn render_format_selected_points_body(ui: &mut Ui, state: &mut GraphM
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label("Symbol:");
+        FormCtx::modal(ui, tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip("Symbol:", tr(gctx.locale, "tooltip.graph.selected_points.symbol"));
         for (lbl, shape) in [
             ("Circle", MarkerShape::Circle),
             ("Square", MarkerShape::Square),
@@ -137,12 +138,8 @@ pub(super) fn render_format_selected_points_body(ui: &mut Ui, state: &mut GraphM
             };
             let stroke = if resp.has_focus() {
                 Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring)
-            } else if selected {
-                Stroke::new(1.5, tokens.accent)
-            } else if resp.hovered() {
-                Stroke::new(tokens.metrics.stroke_thin_pt, tokens.hover_border)
             } else {
-                Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border)
+                crate::egui_shell::ui_kit::control_stroke(tokens, true, selected, resp.hovered())
             };
             paint_rect_snapped(ui.painter(), rect, CornerRadius::same(tokens.metrics.radius_md), bg, stroke, StrokeKind::Inside);
             let glyph_col = if selected { tokens.selected_accent_text() } else { tokens.text_strong };
@@ -204,14 +201,18 @@ pub(super) fn render_format_selected_points_body(ui: &mut Ui, state: &mut GraphM
     }
 
     ui.add_space(4.0);
-    let hidden = fp.hidden.unwrap_or(false);
-    if gctx.form(ui).modal_checkbox("fmt_pts.hidden", "Hide Selected Points", hidden, &ControlEnablement::enabled()) {
+    let visible = !fp.hidden.unwrap_or(false);
+    let show_lbl = tr(gctx.locale, "selected_points.show_selected");
+    let hidden_tip = tr(gctx.locale, "tooltip.graph.selected_points.hidden");
+    if gctx.form(ui).modal_checkbox_with_tooltip("fmt_pts.hidden", show_lbl, visible, &ControlEnablement::enabled(), hidden_tip) {
         let mut next = fp.clone();
-        next.hidden = Some(!hidden);
+        next.hidden = Some(visible);
         gctx.intents.push(UiIntent::UpdateFormatSelectedPointsState(Box::new(next)));
     }
 
-    if gctx.form(ui).modal_checkbox("fmt_pts.clear", "Clear Point Overrides", fp.clear_overrides, &ControlEnablement::enabled()) {
+    let clear_lbl = tr(gctx.locale, "selected_points.clear_overrides");
+    let clear_tip = tr(gctx.locale, "tooltip.graph.selected_points.clear");
+    if gctx.form(ui).modal_checkbox_with_tooltip("fmt_pts.clear", clear_lbl, fp.clear_overrides, &ControlEnablement::enabled(), clear_tip) {
         let mut next = fp.clone();
         next.clear_overrides = !fp.clear_overrides;
         gctx.intents.push(UiIntent::UpdateFormatSelectedPointsState(Box::new(next)));

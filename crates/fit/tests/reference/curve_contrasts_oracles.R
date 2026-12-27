@@ -128,6 +128,9 @@ empty_obj <- structure(list(), names = character(0))
 approx_a <- function(name, val, abs_tol = 1e-5, rel_tol = 1e-4) {
   list(name = name, expected = val, comparator = list(kind = "approx", abs_tol = abs_tol, rel_tol = rel_tol))
 }
+rel_a <- function(name, val, tol = 1e-3) {
+  list(name = name, expected = val, comparator = list(kind = "rel", tol = tol))
+}
 
 cf <- list(
   schema_version = 1L,
@@ -151,8 +154,8 @@ cf <- list(
         approx_a("fold_change_ratio", c1_ratio, 1e-5, 1e-5),
         approx_a("fold_change_profile_lo", c1_ratio_prof_lo, 1e-3, 1e-3),
         approx_a("fold_change_profile_hi", c1_ratio_prof_hi, 1e-3, 1e-3),
-        approx_a("p_value_profile", c1_p_prof, 1e-12, 1e-3),
-        approx_a("p_value_wald", c1_p_wald, 1e-12, 1e-3)
+        rel_a("p_value_profile", c1_p_prof, 1e-3),
+        rel_a("p_value_wald", c1_p_wald, 1e-3)
       )
     ),
     list(
@@ -168,7 +171,7 @@ cf <- list(
         approx_a("wald_ci_hi", c2_wald_hi, 1e-4, 1e-4),
         approx_a("profile_ci_lo", c2_prof_lo, 5e-4, 1e-3),
         approx_a("profile_ci_hi", c2_prof_hi, 5e-4, 1e-3),
-        approx_a("p_value_profile", c2_p_prof, 1e-12, 1e-3)
+        rel_a("p_value_profile", c2_p_prof, 1e-3)
       )
     ),
     list(
@@ -184,14 +187,14 @@ cf <- list(
         approx_a("se_ba", se_ba, 1e-6, 1e-5),
         approx_a("se_ca", se_ca, 1e-6, 1e-5),
         approx_a("se_cb", se_cb, 1e-6, 1e-5),
-        approx_a("p_holm_ba", p_holm_all[1L], 1e-12, 1e-3),
-        approx_a("p_holm_ca", p_holm_all[2L], 1e-10, 1e-3),
-        approx_a("p_holm_cb", p_holm_all[3L], 1e-12, 1e-3),
-        approx_a("p_bh_ba", p_bh_all[1L], 1e-12, 1e-3),
-        approx_a("p_bh_ca", p_bh_all[2L], 1e-10, 1e-3),
-        approx_a("p_bh_cb", p_bh_all[3L], 1e-12, 1e-3),
-        approx_a("p_holm_ctrl_ba", p_holm_ctrl[1L], 1e-12, 1e-3),
-        approx_a("p_holm_ctrl_ca", p_holm_ctrl[2L], 1e-10, 1e-3)
+        rel_a("p_holm_ba", p_holm_all[1L], 1e-3),
+        rel_a("p_holm_ca", p_holm_all[2L], 1e-3),
+        rel_a("p_holm_cb", p_holm_all[3L], 1e-3),
+        rel_a("p_bh_ba", p_bh_all[1L], 1e-3),
+        rel_a("p_bh_ca", p_bh_all[2L], 1e-3),
+        rel_a("p_bh_cb", p_bh_all[3L], 1e-3),
+        rel_a("p_holm_ctrl_ba", p_holm_ctrl[1L], 1e-3),
+        rel_a("p_holm_ctrl_ca", p_holm_ctrl[2L], 1e-3)
       )
     )
   )

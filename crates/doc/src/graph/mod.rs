@@ -14,17 +14,19 @@ mod tests;
 mod validation;
 
 pub use annotations::{
-    AnnotationShapeKind, BracketLabelMode, BracketStyle, CldOrdering, CompactLetterDisplaySpec, EmbeddedTableStyle, EquationDisplayMode,
-    GraphAnnotation, LegendMode, LegendSpec, MAX_GRAPH_ANNOTATIONS, PairwiseBracketSpec, PairwiseDisplayMode,
+    AnnotationShapeKind, BracketLabelMode, BracketStyle, CldOrdering, CompactLetterDisplaySpec, ComparedCell, EmbeddedTableStyle,
+    EquationDisplayMode, GraphAnnotation, LegendMode, LegendSpec, MAX_GRAPH_ANNOTATIONS, PairwiseBracketSpec, PairwiseDisplayMode,
 };
 pub use axis::{
-    AdditionalTick, AxisScale, AxisSegment, AxisSpec, AxisThreshold, BreakOrnament, CartesianOrientation, CategoricalTickSource, FramePreset,
-    GraphAxisScale, LogitDomain, TickDirection, TickLabelFormat,
+    AdditionalTick, AspectMode, AxisScale, AxisSegment, AxisSpec, AxisThreshold, BreakOrnament, CartesianOrientation, CategoricalTickSource,
+    FramePreset, GraphAxisScale, LogitDomain, TickDirection, TickLabelFormat,
 };
+pub use curvebook_palette::FillPattern;
 pub use series::{
-    AreaFillSpec, ColorChannelMapping, ConnectingLineStyle, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec, GraphicalDataObject, GroupedArrangement,
-    LineConnectionKind, MultivariateGraphEncoding, MultivariatePlotMode, PartsOfWholeLayout, PointStyleOverride, RegressionOverlaySpec,
-    ReplicateLineMode, ReplicateOverlayStyle, SeriesOffsetSpec, SeriesSpec, SizeChannelMapping, SummaryMeasure, WhiskerMethod, default_marker_shape,
+    AreaFillSpec, ColorChannelMapping, ColorScale, ConnectingLineStyle, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec, GraphicalDataObject,
+    GroupedArrangement, LineConnectionKind, MultivariateGraphEncoding, MultivariatePlotMode, PartsOfWholeLayout, PointStyleOverride,
+    RegressionOverlaySpec, ReplicateLineMode, ReplicateOverlayStyle, SMALL_N_ERROR_BAR_LIMIT, SeriesOffsetSpec, SeriesSpec, SeriesStyleOverrideFlags,
+    SizeChannelMapping, SmallNErrorBars, SummaryMeasure, WhiskerMethod, default_marker_shape,
 };
 pub use sheet::GraphSheet;
 pub(crate) use sheet::RawGraphSheet;
@@ -35,3 +37,4 @@ pub use spec::{
     VolcanoLabelRank, VolcanoNsRenderMode, VolcanoSpec,
 };
 pub use style::{ApplyStyleOutcome, StyleCopyGroups};
+pub(crate) use style::{apply_figure_style_roles, donor_y_error_bars, is_pure_numeric_tick_format};

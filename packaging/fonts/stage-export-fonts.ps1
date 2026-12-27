@@ -74,8 +74,8 @@ function Get-SfntNameVersions([string] $Path) {
     throw "$(Split-Path -Leaf $Path) has unexpected SFNT header 0x$('{0:x8}' -f $sfntVer)"
   }
   $numTables = & $readU16 4
-  $nameOff = -1
-  $nameLen = 0
+  [int64] $nameOff = -1
+  [int64] $nameLen = 0
   for ($i = 0; $i -lt $numTables; $i++) {
     $recOff = 12 + ($i * 16)
     if (($recOff + 16) -gt $bytes.Length) {
@@ -83,12 +83,12 @@ function Get-SfntNameVersions([string] $Path) {
     }
     $tag = [System.Text.Encoding]::ASCII.GetString($bytes, $recOff, 4)
     if ($tag -eq 'name') {
-      $nameOff = [int](& $readU32 ($recOff + 8))
-      $nameLen = [int](& $readU32 ($recOff + 12))
+      $nameOff = [int64](& $readU32 ($recOff + 8))
+      $nameLen = [int64](& $readU32 ($recOff + 12))
       break
     }
   }
-  if ($nameOff -lt 0 -or ($nameOff + 6) -gt $bytes.Length -or ($nameOff + $nameLen) -gt $bytes.Length) {
+  if ($nameOff -lt 0 -or $nameLen -lt 6 -or ($nameOff + 6) -gt $bytes.Length -or ($nameOff + $nameLen) -gt $bytes.Length) {
     throw "missing or truncated SFNT name table in $(Split-Path -Leaf $Path)"
   }
   $count = & $readU16 ($nameOff + 2)
@@ -146,6 +146,10 @@ if (-not [string]::IsNullOrWhiteSpace($Archive)) {
     }
   }
   if ($needDownload) {
+    if ($LiberationUrl -notmatch '^https://') {
+      throw "refusing non-HTTPS download URL: $LiberationUrl"
+    }
+    [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
     $tmpDl = Join-Path $CacheDir ".$LiberationArchive.$PID.tmp"
     try {
       Write-Output "==> downloading $LiberationArchive (Liberation Sans $LiberationVersion)"
@@ -236,7 +240,15 @@ try {
   $exportLines = $faces | ForEach-Object { "export LiberationSans/$_" }
   $allLines = @($existingLines) + @($exportLines)
   $manifestContent = ($allLines -join "`n") + "`n"
-  [System.IO.File]::WriteAllText($manifestPath, $manifestContent, [System.Text.UTF8Encoding]::new($false))
+  $tmpManifest = Join-Path (Split-Path -Parent $manifestPath) ".manifest.txt.$PID.tmp"
+  try {
+    [System.IO.File]::WriteAllText($tmpManifest, $manifestContent, [System.Text.UTF8Encoding]::new($false))
+    Move-Item -Force -LiteralPath $tmpManifest -Destination $manifestPath
+  } finally {
+    if (Test-Path -LiteralPath $tmpManifest) {
+      Remove-Item -Force -LiteralPath $tmpManifest -ErrorAction SilentlyContinue
+    }
+  }
 
   Write-Output "==> staged export fonts (Liberation Sans $LiberationVersion, SIL OFL 1.1) at $StageDir"
 } finally {

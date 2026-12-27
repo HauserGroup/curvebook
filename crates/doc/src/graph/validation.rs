@@ -2,11 +2,26 @@
 
 use curvebook_palette::{ColorRamp, MarkerStyle};
 
-use super::annotations::{GraphAnnotation, MAX_GRAPH_ANNOTATIONS};
+use super::annotations::{BracketLabelMode, GraphAnnotation, MAX_GRAPH_ANNOTATIONS};
 use super::axis::AxisSpec;
-use super::series::{ColorChannelMapping, ErrorBarSpec, GraphicalDataObject, MultivariateGraphEncoding, MultivariatePlotMode, SizeChannelMapping};
+use super::series::{
+    ColorChannelMapping, ColorScale, ErrorBarSpec, GraphicalDataObject, MultivariateGraphEncoding, MultivariatePlotMode, SizeChannelMapping,
+};
 use super::spec::{GraphSpec, MAX_VOLCANO_AUTO_LABELS, MAX_VOLCANO_PINNED_LABEL_BYTES, MAX_VOLCANO_PINNED_LABELS};
-use crate::error::{DocError, validate_title};
+use crate::archetypes::LevelOrderKind;
+use crate::error::{DocError, validate_rows, validate_title};
+
+/// Maximum number of [`super::SeriesSpec`] entries allowed on a single [`GraphSpec`].
+const MAX_GRAPH_SERIES: usize = crate::MAX_DATA_SETS;
+
+/// Maximum number of [`super::PairwiseBracketSpec`] entries allowed on a single [`GraphSpec`].
+const MAX_GRAPH_COMPARISONS: usize = 4_096;
+
+/// Maximum number of [`super::PointStyleOverride`] entries allowed on a single [`GraphSpec`].
+const MAX_GRAPH_POINT_OVERRIDES: usize = 100_000;
+
+/// Maximum number of gradient color stops allowed on a custom [`ColorRamp`].
+const MAX_CUSTOM_COLOR_RAMP_STOPS: usize = 256;
 
 impl GraphSpec {
     /// Return the first non-finite float field path in this graph specification, if any.
@@ -53,12 +68,12 @@ impl GraphSpec {
             return Some(field);
         }
         for cmp in &self.comparisons {
-            if !cmp.stroke_width_pt.is_finite() || !cmp.font_size_pt.is_finite() || !cmp.bracket_step_pt.is_finite() {
+            if !cmp.stroke_width_pt.is_finite() || !cmp.font_size_pt.is_finite() || cmp.bracket_step_pt.is_some_and(|v| !v.is_finite()) {
                 return Some("spec.comparisons");
             }
         }
         if let Some(cld) = &self.compact_letter_display {
-            if !cld.font_size_pt.is_finite() || !cld.offset_pt.is_finite() {
+            if !cld.font_size_pt.is_finite() || cld.offset_pt.is_some_and(|v| !v.is_finite()) {
                 return Some("spec.compact_letter_display");
             }
             if cld.alpha_override.is_some_and(|a| !a.is_finite()) {
@@ -101,7 +116,31 @@ impl GraphSpec {
         if !self.volcano.ns_alpha.is_finite() {
             return Some("spec.volcano.ns_alpha");
         }
+        if let super::axis::AspectMode::Fixed(ratio) = self.aspect_mode
+            && !ratio.is_finite()
+        {
+            return Some("spec.aspect_mode");
+        }
         None
+    }
+
+    /// Normalize recoverable legacy 0.2.0 graph geometry anomalies (negative axis gaps,
+    /// non-positive tick intervals, and reversed multivariate color clamps) with load warnings (`CB-1553`).
+    pub(crate) fn normalize_legacy_geometry(&mut self, warnings: &mut Vec<String>) {
+        self.x_axis.normalize_legacy_geometry("X", warnings);
+        self.y_axis.normalize_legacy_geometry("Y", warnings);
+        if let Some(y2) = &mut self.y2_axis {
+            y2.normalize_legacy_geometry("Y2", warnings);
+        }
+        if let Some(mv) = &mut self.multivariate
+            && let ColorChannelMapping::Continuous { domain_clamp: Some((lo, hi)), .. } = &mut mv.color
+            && lo.is_finite()
+            && hi.is_finite()
+            && *lo > *hi
+        {
+            std::mem::swap(lo, hi);
+            warnings.push(format!("swapped reversed multivariate color domain_clamp ({hi}, {lo}) to ({lo}, {hi})"));
+        }
     }
 
     /// Validate axis segment counts, geometry bounds, and float finiteness without checking string title ceilings
@@ -120,6 +159,11 @@ impl GraphSpec {
         let geom_err = |reason: &'static str| DocError::InvalidGraphSpec { field: "graph.spec", reason };
         if self.canvas_size_pt.width <= 0.0 || self.canvas_size_pt.height <= 0.0 {
             return Err(geom_err("spec.canvas_size_pt width and height must be > 0"));
+        }
+        if let super::axis::AspectMode::Fixed(ratio) = self.aspect_mode
+            && ratio <= 0.0
+        {
+            return Err(geom_err("spec.aspect_mode fixed ratio must be finite and > 0"));
         }
         if !(0.0..=12.0).contains(&self.heatmap_labels.cell_gap_pt) {
             return Err(geom_err("spec.heatmap_labels.cell_gap_pt must lie in [0, 12]"));
@@ -166,6 +210,15 @@ impl GraphSpec {
         if self.annotations.len() > MAX_GRAPH_ANNOTATIONS {
             return Err(geom_err("spec.annotations count exceeds maximum allowed MAX_GRAPH_ANNOTATIONS"));
         }
+        if self.series.len() > MAX_GRAPH_SERIES {
+            return Err(DocError::TooManyDataSets { count: self.series.len(), max: MAX_GRAPH_SERIES });
+        }
+        if self.comparisons.len() > MAX_GRAPH_COMPARISONS {
+            return Err(DocError::TooManyCells { count: self.comparisons.len(), max: MAX_GRAPH_COMPARISONS });
+        }
+        if self.point_overrides.len() > MAX_GRAPH_POINT_OVERRIDES {
+            return Err(DocError::TooManyCells { count: self.point_overrides.len(), max: MAX_GRAPH_POINT_OVERRIDES });
+        }
         if self.dismissed_advisories.len() > 64 {
             return Err(geom_err("spec.dismissed_advisories count exceeds maximum allowed 64"));
         }
@@ -181,7 +234,7 @@ impl GraphSpec {
                 return Err(geom_err("spec.series.bar_width_override_pt must be finite and > 0"));
             }
             for eb in series.y_error_bars.iter().chain(series.x_error_bars.iter()) {
-                if eb.stroke_width_pt < 0.0 || eb.cap_width_pt < 0.0 {
+                if eb.stroke_width_pt.is_some_and(|v| v < 0.0) || eb.cap_width_pt.is_some_and(|v| v < 0.0) {
                     return Err(geom_err("spec.series error_bars stroke_width_pt and cap_width_pt must be >= 0"));
                 }
             }
@@ -193,11 +246,39 @@ impl GraphSpec {
             }
         }
         for cmp in &self.comparisons {
-            if cmp.stroke_width_pt < 0.0 || cmp.font_size_pt <= 0.0 || cmp.bracket_step_pt < 0.0 {
+            if cmp.stroke_width_pt < 0.0 || cmp.font_size_pt <= 0.0 || cmp.bracket_step_pt.is_some_and(|v| v < 0.0) {
                 return Err(geom_err("spec.comparisons stroke_width_pt/bracket_step_pt must be >= 0 and font_size_pt > 0"));
             }
         }
         if let Some(mv) = &self.multivariate {
+            match &mv.color {
+                ColorChannelMapping::Continuous { ramp, domain_clamp, scale, color_bins, .. } => {
+                    if let ColorRamp::Custom { stops } = ramp
+                        && stops.len() > MAX_CUSTOM_COLOR_RAMP_STOPS
+                    {
+                        return Err(geom_err("spec.multivariate.color.ramp custom stops exceed maximum allowed"));
+                    }
+                    if let Some((lo, hi)) = domain_clamp
+                        && lo > hi
+                    {
+                        return Err(geom_err("spec.multivariate.color.domain_clamp must satisfy min <= max"));
+                    }
+                    if let ColorScale::Symlog10 { linthresh } = scale
+                        && *linthresh <= 0.0
+                    {
+                        return Err(geom_err("spec.multivariate.color.scale.linthresh must be > 0"));
+                    }
+                    if color_bins.is_some_and(|n| n < 2) {
+                        return Err(geom_err("spec.multivariate.color.color_bins must be >= 2"));
+                    }
+                }
+                ColorChannelMapping::Categorical { level_order_override: Some(spec), .. } => {
+                    if let LevelOrderKind::Explicit(levels) = &spec.order {
+                        validate_rows(levels.len())?;
+                    }
+                }
+                ColorChannelMapping::Constant(_) | ColorChannelMapping::Categorical { level_order_override: None, .. } => {}
+            }
             match mv.size {
                 SizeChannelMapping::Constant { radius_pt } if radius_pt <= 0.0 => {
                     return Err(geom_err("spec.multivariate.size.radius_pt must be > 0"));
@@ -210,7 +291,7 @@ impl GraphSpec {
             if let MultivariatePlotMode::CategoricalSummary { gdo, y_error_bars } = &mv.plot_mode {
                 validate_gdo_bounds(gdo)?;
                 if let Some(eb) = y_error_bars
-                    && (eb.stroke_width_pt < 0.0 || eb.cap_width_pt < 0.0)
+                    && (eb.stroke_width_pt.is_some_and(|v| v < 0.0) || eb.cap_width_pt.is_some_and(|v| v < 0.0))
                 {
                     return Err(geom_err("spec.multivariate.plot_mode.y_error_bars widths must be >= 0"));
                 }
@@ -240,12 +321,23 @@ impl GraphSpec {
                         });
                     }
                 }
-                GraphAnnotation::EmbeddedResultTable { bounds_pt, style, .. } => {
+                GraphAnnotation::EmbeddedResultTable { bounds_pt, selected_rows, selected_cols, style, .. } => {
                     if bounds_pt.width < 0.0 || bounds_pt.height < 0.0 {
                         return Err(DocError::InvalidGraphSpec {
                             field: "spec.annotations.embedded_result_table.bounds_pt",
                             reason: "spec.annotations.bounds_pt dimensions must be >= 0",
                         });
+                    }
+                    if let Some(rows) = selected_rows
+                        && rows.len() > crate::MAX_ROWS
+                    {
+                        return Err(DocError::TooManyRows { count: rows.len(), max: crate::MAX_ROWS });
+                    }
+                    let max_selected_cols = crate::MAX_DATA_SETS.saturating_mul(crate::MAX_SUBCOLUMNS);
+                    if let Some(cols) = selected_cols
+                        && cols.len() > max_selected_cols
+                    {
+                        return Err(DocError::TooManyDataSets { count: cols.len(), max: max_selected_cols });
                     }
                     style.validate()?;
                 }
@@ -306,7 +398,7 @@ impl GraphSpec {
                     reason: "spec.compact_letter_display.font_size_pt must be in (0, 144]",
                 });
             }
-            if cld.offset_pt < 0.0 || cld.offset_pt > 200.0 {
+            if cld.offset_pt.is_some_and(|v| !(0.0..=200.0).contains(&v)) {
                 return Err(DocError::InvalidGraphSpec {
                     field: "spec.compact_letter_display.offset_pt",
                     reason: "spec.compact_letter_display.offset_pt must be in [0, 200]",
@@ -325,15 +417,48 @@ impl GraphSpec {
     /// Validate axis segment counts, title byte ceilings, geometry bounds, and float finiteness.
     pub fn validate(&self) -> Result<(), DocError> {
         validate_title(&self.title)?;
+        for series in &self.series {
+            if let Some(label) = &series.legend_label {
+                validate_title(label)?;
+            }
+        }
         for cmp in &self.comparisons {
             cmp.result_sheet_id.validate_non_empty_bounded()?;
+            if let BracketLabelMode::Custom(label) = &cmp.label_mode {
+                validate_title(label)?;
+            }
         }
         if let Some(cld) = &self.compact_letter_display {
             cld.result_sheet_id.validate_non_empty_bounded()?;
         }
+        if let Some(mv) = &self.multivariate
+            && let ColorChannelMapping::Categorical { level_order_override: Some(spec), .. } = &mv.color
+            && let LevelOrderKind::Explicit(levels) = &spec.order
+        {
+            for level in levels {
+                validate_title(level)?;
+            }
+        }
         for ann in &self.annotations {
-            if let GraphAnnotation::EmbeddedResultTable { result_sheet_id, .. } | GraphAnnotation::ModelEquation { result_sheet_id, .. } = ann {
-                result_sheet_id.validate_non_empty_bounded()?;
+            match ann {
+                GraphAnnotation::TextBox { markdown, .. } => {
+                    if markdown.len() > crate::ids::MAX_FLOATING_NOTE_BODY_BYTES {
+                        return Err(DocError::TitleTooLong { byte_len: markdown.len(), max: crate::ids::MAX_FLOATING_NOTE_BODY_BYTES });
+                    }
+                }
+                GraphAnnotation::EmbeddedResultTable { result_sheet_id, tab_id, .. } => {
+                    result_sheet_id.validate_non_empty_bounded()?;
+                    if let Some(tid) = tab_id {
+                        validate_title(tid)?;
+                    }
+                }
+                GraphAnnotation::ModelEquation { result_sheet_id, .. } => {
+                    result_sheet_id.validate_non_empty_bounded()?;
+                }
+                GraphAnnotation::EmbeddedImage { asset_id, .. } => {
+                    validate_title(asset_id)?;
+                }
+                GraphAnnotation::LineOrArrow { .. } | GraphAnnotation::Shape { .. } => {}
             }
         }
         self.x_axis.validate_titles()?;
@@ -353,7 +478,7 @@ fn marker_non_finite(marker: &MarkerStyle) -> Option<&'static str> {
 }
 
 fn error_bars_non_finite(bars: &ErrorBarSpec) -> Option<&'static str> {
-    if !bars.stroke_width_pt.is_finite() || !bars.cap_width_pt.is_finite() {
+    if bars.stroke_width_pt.is_some_and(|v| !v.is_finite()) || bars.cap_width_pt.is_some_and(|v| !v.is_finite()) {
         return Some("spec.series.error_bars");
     }
     None
@@ -396,6 +521,11 @@ fn validate_gdo_bounds(gdo: &GraphicalDataObject) -> Result<(), DocError> {
         }
         GraphicalDataObject::KaplanMeierStep { stroke_width_pt, .. } if *stroke_width_pt < 0.0 => {
             return Err(invalid("spec.series.gdo kaplan_meier_step stroke_width_pt must be >= 0"));
+        }
+        GraphicalDataObject::Raincloud { marker, .. } => {
+            if let Some(m) = marker {
+                validate_marker_bounds(m)?;
+            }
         }
         GraphicalDataObject::BarWithReplicates { .. }
         | GraphicalDataObject::BoxAndWhisker { .. }
@@ -440,14 +570,23 @@ fn gdo_non_finite(gdo: &GraphicalDataObject) -> Option<&'static str> {
             (!stroke_width_pt.is_finite()).then_some("spec.series.stroke_width_pt")
         }
         GraphicalDataObject::KaplanMeierStep { stroke_width_pt, .. } => (!stroke_width_pt.is_finite()).then_some("spec.series.stroke_width_pt"),
+        GraphicalDataObject::Raincloud { marker, .. } => marker.as_ref().and_then(marker_non_finite),
         GraphicalDataObject::BoxAndWhisker { .. } | GraphicalDataObject::Violin { .. } | GraphicalDataObject::PartsOfWhole { .. } => None,
     }
 }
 
 fn multivariate_non_finite(mv: &MultivariateGraphEncoding) -> Option<&'static str> {
-    if let ColorChannelMapping::Continuous { ramp, domain_clamp, .. } = &mv.color {
+    if let ColorChannelMapping::Continuous { ramp, domain_clamp, scale, center, .. } = &mv.color {
         if domain_clamp.is_some_and(|(lo, hi)| !lo.is_finite() || !hi.is_finite()) {
             return Some("spec.multivariate.color.domain_clamp");
+        }
+        if center.is_some_and(|c| !c.is_finite()) {
+            return Some("spec.multivariate.color.center");
+        }
+        if let ColorScale::Symlog10 { linthresh } = scale
+            && !linthresh.is_finite()
+        {
+            return Some("spec.multivariate.color.scale.linthresh");
         }
         if let ColorRamp::Custom { stops } = ramp
             && stops.iter().any(|s| !s.position.is_finite())

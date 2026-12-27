@@ -382,7 +382,7 @@ fn actionable_error_hints_and_messy_csv_open_warnings() -> TestResult {
                 args: json!({ "command_id": "table.excludeCellsWithReason", "params": { "sheet_id": "messy-1", "row": 1, "col": 0 } }),
                 expect: ToolExpect::IsError,
                 check: |sc| {
-                    assert!(sc["remediation"].as_str().unwrap_or("").contains("command_list"));
+                    assert!(sc["remediation"].as_str().unwrap_or("").contains("list_commands"));
                     Ok(())
                 },
             },
@@ -538,7 +538,7 @@ fn resources_read_supports_compact_query_controls() -> TestResult {
         "tabs": [{ "id": "summary", "title": "Summary", "column_headers": ["V"], "row_labels": ["R1", "R2", "R3"], "rows": [[1], [2], [3]], "footnotes": [] }, { "id": "residuals", "title": "Residuals", "column_headers": ["Res"], "row_labels": ["R1"], "rows": [[0.1]], "footnotes": [] }],
         "fitted_curves": [{ "data_set_index": 0, "equation_id": "linear", "converged": true, "ambiguous": false, "points": [{ "x": 0.0, "y": 1.0 }, { "x": 1.0, "y": 2.0 }] }]
     })).map_err(|e| e.to_string())?.as_bytes());
-    let mut live = McpServerState::with_control_port(49808).map_err(|e| e.to_string())?.with_control_handler(move |method, params| match method {
+    let mut live = McpServerState::with_control_port(49808)?.with_control_handler(move |method, params| match method {
         "state.snapshot" => Ok(json!({ "active_sheet_id": "d1" })),
         "doc.inspect" => match params.get("sheet_id").and_then(Value::as_str) {
             None => Ok(json!({ "title": "Live", "counts": { "total": 2 }, "data_sheets": [{ "id": "d1" }], "result_sheets": [{ "id": "r1", "scalars": [{ "key": "a" }] }], "graph_sheets": [{ "id": "g1", "spec": { "heavy": true } }] })),
@@ -880,34 +880,21 @@ fn fa_sec21_05_reject_unknown_args_on_all_18_builtin_tools() {
     call_ok_json(&mut state, "enable_toolset", json!({ "group": "gui" })).expect("enable gui toolset");
 
     let listed = curvebook_mcp::list_tools_for_state(&state);
-    for name in [
-        "doc_inspect",
-        "open_file",
-        "save_file",
-        "render_preview",
-        "export",
-        "command_list",
-        "command_run",
-        "command_batch",
-        "list_toolsets",
-        "enable_toolset",
-    ]
-    .into_iter()
-    .chain(GUI_TOOL_NAMES)
-    {
+    for name in curvebook_mcp::list_tools().into_iter().map(|t| t.name).chain(GUI_TOOL_NAMES.into_iter().map(str::to_owned)) {
         assert!(listed.iter().any(|t| t.name == name), "missing tool `{name}`");
     }
 
     for (idx, (name, args)) in [
-        ("doc_inspect", json!({ "unexpected": true })),
+        ("create_project", json!({ "unexpected": true })),
+        ("inspect_project", json!({ "unexpected": true })),
         ("open_file", json!({ "path": sample_csv.display().to_string(), "unexpected": 1 })),
         ("save_file", json!({ "path": "out.curvebook", "unexpected": 1 })),
         ("render_preview", json!({ "target": "document", "unexpected": 1 })),
-        ("export", json!({ "path": "out.csv", "format": "csv", "unexpected": 1 })),
-        ("command_list", json!({ "unexpected": "x" })),
-        ("command_run", json!({ "command_id": "sheet.select", "unexpected": true })),
-        ("command_batch", json!({ "commands": [], "unexpected": true })),
-        ("command_batch", json!({ "commands": [{ "command_id": "sheet.createData", "parameters": { "sheet_id": "mine", "kind": "column" } }] })),
+        ("export_file", json!({ "output_path": "out.csv", "format": "csv", "unexpected": 1 })),
+        ("list_commands", json!({ "unexpected": "x" })),
+        ("run_command", json!({ "command_id": "sheet.select", "unexpected": true })),
+        ("run_command_batch", json!({ "commands": [], "unexpected": true })),
+        ("run_command_batch", json!({ "commands": [{ "command_id": "sheet.createData", "parameters": { "sheet_id": "mine", "kind": "column" } }] })),
         ("list_toolsets", json!({ "unexpected": true })),
         ("enable_toolset", json!({ "group": "stats", "unexpected": true })),
         ("ui_inspect", json!({ "scope": "window", "unexpected": true })),
@@ -1260,7 +1247,7 @@ fn bounded_tool_results_command_batch_and_resources_enforce_mcp_budgets() -> Tes
     // enforce byte budgets and return structured ResourceLimit errors instead of transport -32603 overflow.
     let huge_str = "x".repeat(curvebook_engine::services::MAX_BATCH_OUTCOME_BYTES + 1024);
     let huge_run = huge_str.clone();
-    let mut live_cmd = McpServerState::with_control_port(49872).map_err(|e| e.to_string())?.with_control_handler(move |method, _params| {
+    let mut live_cmd = McpServerState::with_control_port(49872)?.with_control_handler(move |method, _params| {
         if method == "command.batch" {
             Ok(json!({ "results": [{ "index": 0, "command": "project.inspect", "result": { "blob": huge_run } }] }))
         } else {
@@ -1324,15 +1311,14 @@ fn bounded_tool_results_command_batch_and_resources_enforce_mcp_budgets() -> Tes
 
     // 4. CB-309: live result:// and graph:// reject oversized data_base64 BEFORE decoding.
     let bad_oversized_b64 = "!".repeat((curvebook_mcp::MAX_INLINE_EXPORT_BYTES / 3 + 3) * 4);
-    let mut live_res =
-        McpServerState::with_control_port(49873).map_err(|e| e.to_string())?.with_control_handler(move |method, params| match method {
-            "doc.inspect" => {
-                let sec = if params["sheet_id"] == "g1" { "graphs" } else { "results" };
-                Ok(json!({ "section": sec }))
-            }
-            "doc.export" => Ok(json!({ "data_base64": bad_oversized_b64 })),
-            other => panic!("unexpected live control method: {other}"),
-        });
+    let mut live_res = McpServerState::with_control_port(49873)?.with_control_handler(move |method, params| match method {
+        "doc.inspect" => {
+            let sec = if params["sheet_id"] == "g1" { "graphs" } else { "results" };
+            Ok(json!({ "section": sec }))
+        }
+        "doc.export" => Ok(json!({ "data_base64": bad_oversized_b64 })),
+        other => panic!("unexpected live control method: {other}"),
+    });
     let _ = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }), &mut live_res);
 
     for (uri, hint) in [("result://r1", "include_curves=false"), ("graph://g1?format=png", "dpi"), ("graph://g1?format=svg", "output_path")] {
@@ -1396,7 +1382,7 @@ fn live_single_roundtrip_resources_live_list_changed_and_streaming_atomic_progre
     let res_b64 = encode_base64(br#"{"id":"r1","title":"Result 1","status":"UpToDate","tabs":[],"scalars":[]}"#);
     let svg_b64 = encode_base64(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
 
-    let mut live = McpServerState::with_control_port(49875).map_err(|e| e.to_string())?.with_control_handler(move |method, params| {
+    let mut live = McpServerState::with_control_port(49875)?.with_control_handler(move |method, params| {
         calls_c.lock().expect("lock").push(method.to_owned());
         match method {
             "doc.inspect" => {
@@ -1469,7 +1455,7 @@ fn live_single_roundtrip_resources_live_list_changed_and_streaming_atomic_progre
 
     // Seed inventory via resources/list, then verify:
     // - read-only command_run (`project.inspect`) skips post-call doc.inspect & emits 0 notifications
-    // - unchanged mutating command (`table.setCell`) runs 1 post-call doc.inspect & emits 0 notifications
+    // - cell-only mutating command (`table.setCell`) skips redundant post-call doc.inspect & emits 0 notifications
     // - sheet-creating command (`sheet.createData`) runs 1 post-call doc.inspect & emits notifications/resources/list_changed!
     let _ = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 5, "method": "resources/list", "params": {} }), &mut live);
     let _ = live.take_pending_notifications();
@@ -1487,7 +1473,7 @@ fn live_single_roundtrip_resources_live_list_changed_and_streaming_atomic_progre
         json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "command_run", "arguments": { "command_id": "table.setCell", "params": { "sheet_id": "d1", "row": 0, "col": 0, "value": 1.0 } } } }),
         &mut live,
     );
-    assert_eq!(*calls.lock().expect("lock"), vec!["engine.execute", "doc.inspect"]);
+    assert_eq!(*calls.lock().expect("lock"), vec!["engine.execute"], "cell-only mutation must skip redundant doc.inspect");
     assert!(live.take_pending_notifications().is_empty(), "unchanged sheet inventory must not emit list_changed");
 
     calls.lock().expect("lock").clear();

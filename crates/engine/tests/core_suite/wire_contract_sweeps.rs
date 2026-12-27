@@ -6,14 +6,10 @@
 //! 3. `AnalysisSpec` option-effectivity sweep toggling every exposed boolean and enum knob on
 //!    matching fixtures and asserting the resulting `AnalysisSpec` and/or `ResultSheet` changes.
 
+use crate::prelude::*;
 use std::collections::BTreeSet;
 
-use curvebook_doc::{Cell, ErrorCode, InfoSheet, ProjectDocument, VariableRole};
 use curvebook_engine::cmd;
-use curvebook_engine::{CommandOutcome, EngineError, Session};
-use serde_json::{Map, Value, json};
-
-use super::common::{col_sheet, mv_sheet, xy_sheet};
 
 const UNKNOWN_KEY: &str = "__unknown_wire_key_probe__";
 const UNKNOWN_NESTED_KEY: &str = "__unknown_nested_wire_key_probe__";
@@ -1117,8 +1113,8 @@ fn analysis_spec_option_effectivity_sweep() -> Result<(), String> {
         (
             "RocSpec::ci_method",
             "col-2g",
-            AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong }),
-            AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil }),
+            AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None }),
+            AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil, prespecified_cutpoint: None }),
         ),
         // GlmSpec
         (

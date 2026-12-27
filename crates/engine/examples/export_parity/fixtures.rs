@@ -6,7 +6,7 @@ use std::path::Path;
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, AxisScale, AxisSegment, Cell, ConnectingLineStyle, CurveSamplePoint, DataSheet, FittedCurveOverlay, GraphAnnotation,
     GraphSheet, GraphicalDataObject, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, LineConnectionKind, NonlinearFitSpec, ProjectDocument,
-    RectPt, RegressionOverlaySpec, ResultSheet, ResultStatus, SheetId, SubcolumnMode, TableArchetype, XyTable,
+    RectPt, RegressionOverlaySpec, ResultSheet, ResultStatus, SheetId, SizePt, SubcolumnMode, TableArchetype, XyTable,
 };
 use curvebook_engine::methods_report::ReportScope;
 use curvebook_engine::services::{
@@ -232,6 +232,7 @@ fn build_fallback_repertoire_doc() -> Result<(ProjectDocument, SheetId), String>
     doc.add_data_sheet(DataSheet::new("d-fb", "Fallback Data", TableArchetype::Xy(xy)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let d_fb = doc.data_sheet(&SheetId::new("d-fb")).ok_or("missing d-fb")?;
     let mut graph = GraphSheet::new_uninitialized_for_data("g-fallback", d_fb).map_err(|e| e.to_string())?;
+    graph.spec.canvas_size_pt = SizePt::new(480.0, 280.0);
     graph.spec.title = String::from("Covered: μ ± α ≤ Δ° · Uncovered: ✓ ✗ 濃度 تركيز ריכוז");
     graph.spec.x_axis.title = String::from("Dose (μM) · 濃度");
     graph.spec.y_axis.title = String::from("Check ✓ / ✗ · ±5%");
@@ -308,6 +309,7 @@ fn generate_xy_scientific(
                     all_graphs: false,
                     sheet_ids: None,
                 },
+                strict: false,
             },
         ),
         (
@@ -318,6 +320,7 @@ fn generate_xy_scientific(
                 format: ExportArtifactFormat::Svg {
                     options: SvgExportOptions { outline_text: true, embed_fonts: false, ..SvgExportOptions::default() },
                 },
+                strict: false,
             },
         ),
         (
@@ -328,6 +331,7 @@ fn generate_xy_scientific(
                 format: ExportArtifactFormat::Svg {
                     options: SvgExportOptions { outline_text: false, embed_fonts: true, ..SvgExportOptions::default() },
                 },
+                strict: false,
             },
         ),
         (
@@ -338,6 +342,7 @@ fn generate_xy_scientific(
                 format: ExportArtifactFormat::Svg {
                     options: SvgExportOptions { outline_text: false, embed_fonts: false, ..SvgExportOptions::default() },
                 },
+                strict: false,
             },
         ),
         (
@@ -353,6 +358,7 @@ fn generate_xy_scientific(
                     transparent_bg: false,
                     grayscale: false,
                 },
+                strict: false,
             },
         ),
         (
@@ -369,6 +375,7 @@ fn generate_xy_scientific(
                     transparent_bg: false,
                     grayscale: false,
                 },
+                strict: false,
             },
         ),
         (
@@ -384,9 +391,14 @@ fn generate_xy_scientific(
                     sizing: RasterSizingPolicy::StrictLimits,
                     grayscale: false,
                 },
+                strict: false,
             },
         ),
-        ("emf", "figure.emf", ExportArtifactRequest { target: target.clone(), format: ExportArtifactFormat::Emf { require_kind: None } }),
+        (
+            "emf",
+            "figure.emf",
+            ExportArtifactRequest { target: target.clone(), format: ExportArtifactFormat::Emf { require_kind: None }, strict: false },
+        ),
         (
             "pptx_svg",
             "figure_svg.pptx",
@@ -401,6 +413,7 @@ fn generate_xy_scientific(
                     dpi: 150,
                     title: Some(String::from("xy_scientific")),
                 }),
+                strict: false,
             },
         ),
         (
@@ -417,6 +430,7 @@ fn generate_xy_scientific(
                     dpi: 150,
                     title: Some(String::from("xy_scientific")),
                 }),
+                strict: false,
             },
         ),
         (
@@ -434,6 +448,7 @@ fn generate_xy_scientific(
                     outline_text: true,
                     dpi: 150,
                 }),
+                strict: false,
             },
         ),
         (
@@ -451,6 +466,7 @@ fn generate_xy_scientific(
                     outline_text: true,
                     dpi: 150,
                 }),
+                strict: false,
             },
         ),
     ];
@@ -483,6 +499,7 @@ fn generate_multipage_layout(
             all_graphs: false,
             sheet_ids: Some(page_ids),
         },
+        strict: false,
     };
     let art = export_document_artifact_with_typography(&doc, &req, typography, None, "export_parity")
         .map_err(|e| format!("failed generating multipage_layout/layout.pdf: {e}"))?;
@@ -506,6 +523,7 @@ fn generate_fallback_repertoire(out_dir: &Path, typography: &ExportTypography, e
             all_graphs: false,
             sheet_ids: None,
         },
+        strict: false,
     };
     let pdf_art = export_document_artifact_with_typography(&doc, &pdf_req, typography, None, "export_parity")
         .map_err(|e| format!("failed generating fallback_repertoire/figure.pdf: {e}"))?;
@@ -514,6 +532,7 @@ fn generate_fallback_repertoire(out_dir: &Path, typography: &ExportTypography, e
     let svg_req = ExportArtifactRequest {
         target,
         format: ExportArtifactFormat::Svg { options: SvgExportOptions { outline_text: true, embed_fonts: false, ..SvgExportOptions::default() } },
+        strict: false,
     };
     let svg_art = export_document_artifact_with_typography(&doc, &svg_req, typography, None, "export_parity")
         .map_err(|e| format!("failed generating fallback_repertoire/figure_outlined.svg: {e}"))?;

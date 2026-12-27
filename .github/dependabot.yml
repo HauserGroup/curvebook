@@ -15,7 +15,7 @@ updates:
       egui-stack:
         patterns: ["egui*", "eframe", "epaint*", "ecolor", "emath", "winit", "wgpu*", "naga", "accesskit*", "vello*", "peniko", "kurbo"]
       font-stack:
-        patterns: ["fontdb", "harfrust", "skrifa", "read-fonts", "font-types"]
+        patterns: ["fontdb", "harfrust", "skrifa", "read-fonts", "font-types", "subsetter"]
       image-stack:
         patterns: ["image", "png", "tiff", "weezl", "zune-*"]
       platform-stack:

@@ -1,10 +1,7 @@
-use std::collections::BTreeSet;
+use crate::prelude::*;
 use std::fs;
-use std::path::{Path, PathBuf};
 
-use curvebook_ui_egui::dialogs_canvas::ANALYSIS_CATALOG;
-use curvebook_ui_egui::i18n::tr;
-use curvebook_ui_egui::{CuratedMenuNode, UiApp, curated_menu_bar};
+use curvebook_ui_egui::{CuratedMenuNode, curated_menu_bar};
 
 /// Non-menu-bar bold breadcrumb paths intentionally documented in `docs/reference/`
 /// (OS Settings paths and Welcome Hub screen actions rather than top-level app menus).
@@ -15,9 +12,9 @@ fn collect_curated_menu_paths(sections: &[curvebook_ui_egui::CuratedMenuSection]
     fn visit(nodes: &[CuratedMenuNode], prefix: &mut Vec<String>, out: &mut BTreeSet<String>) {
         for node in nodes {
             match node {
-                CuratedMenuNode::Separator => {}
+                CuratedMenuNode::SectionHeader(_) | CuratedMenuNode::Separator => {}
                 CuratedMenuNode::Action(tip) => {
-                    prefix.push(tip.localized_label.to_owned());
+                    prefix.push(tip.localized_label.to_string());
                     out.insert(prefix.join(" › "));
                     prefix.pop();
                 }

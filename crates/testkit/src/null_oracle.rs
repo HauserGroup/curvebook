@@ -463,8 +463,7 @@ where
     if values.iter().any(|&x| !x.is_finite() || x <= 0.0) {
         panic!("{label}: multiplicative reflection requires strictly positive finite values");
     }
-    let mu0_sq = mu0 * mu0;
-    let reflected: Vec<f64> = values.iter().map(|&x| mu0_sq / x).collect();
+    let reflected: Vec<f64> = values.iter().map(|&x| mu0 * (mu0 / x)).collect();
     let p_two = eval_p(values, mu0, AlternativeHypothesis::TwoSided);
     let p_two_ref = eval_p(&reflected, mu0, AlternativeHypothesis::TwoSided);
     let p_gt = eval_p(values, mu0, AlternativeHypothesis::Greater);
@@ -625,6 +624,33 @@ mod tests {
             }
         };
         assert_one_sample_multiplicative_reflection_symmetry(&[4.0, 5.5, 8.0], 2.5, 1e-12, 1e-12, toy_mult, "toy mult");
+    }
+
+    #[test]
+    fn multiplicative_reflection_handles_extreme_1e200_and_1e_neg200_scales() {
+        let toy_mult = |xs: &[f64], mu0: f64, alt: AlternativeHypothesis| -> f64 {
+            assert!(xs.iter().all(|&x| x.is_finite() && x > 0.0), "reflected values must stay finite and > 0: {xs:?}");
+            let d: f64 = xs.iter().map(|&x| (x / mu0).ln()).sum();
+            match alt {
+                AlternativeHypothesis::TwoSided => 1.0 / (1.0 + d.abs()),
+                AlternativeHypothesis::Greater => {
+                    if d > 0.0 {
+                        0.02
+                    } else {
+                        0.98
+                    }
+                }
+                AlternativeHypothesis::Less => {
+                    if d < 0.0 {
+                        0.02
+                    } else {
+                        0.98
+                    }
+                }
+            }
+        };
+        assert_one_sample_multiplicative_reflection_symmetry(&[1.5e200, 2.0e200, 3.0e200], 1e200, 1e-12, 1e-12, toy_mult, "extreme high scale");
+        assert_one_sample_multiplicative_reflection_symmetry(&[1.5e-200, 2.0e-200, 3.0e-200], 1e-200, 1e-12, 1e-12, toy_mult, "extreme low scale");
     }
 
     #[test]

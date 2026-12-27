@@ -3,29 +3,16 @@
 //! cycle rejection rollback, and downstream graph style/annotation preservation.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::prelude::*;
 use std::sync::atomic::AtomicBool;
 
 use curvebook_chart::compile_graph;
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AxisScale, AxisSegment, AxisSpec, BracketLabelMode, BracketStyle, Cell, CellCoord, ConstantValue, DataSheet,
-    DescriptiveSpec, EmbeddedTableStyle, ErrorCode, ErrorPropagationMode, FloatingNote, GraphAnnotation, GraphSheet, GraphicalDataObject, HookSource,
-    ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InfoSheet, InternalLinkKind, LayoutItem, LayoutSheet, LayoutSpec, LegendSpec,
-    LinearRegressionSpec, LinkSource, LinkedDataRegion, MathTransformPreset, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec,
-    NonlinearFitSpec, NormalizeAnchor, OneWayAnovaSpec, OneWayMethod, PairwiseBracketSpec, ParameterRule, ParameterScope, PlacementMode,
-    ProjectDocument, RectPt, RegressionOverlaySpec, ReplicateLineMode, ResultSheet, ResultStatus, SheetCellRange, SheetId, TableArchetype,
-    TickLabelFormat, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, WeightingScheme, WhiskerMethod,
-};
 use curvebook_engine::dag::{recalculate_project, recalculate_project_with_report, recalculate_project_with_report_cancellable, topological_order};
 use curvebook_engine::guard::run_guarded;
-use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
-use curvebook_engine::{Caller, EngineError, Session};
 use curvebook_fit::get_builtin_model;
 use curvebook_format::{open_project_bytes, save_project_bytes};
 use curvebook_palette::{MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
 use curvebook_transform::{ImportPipelineOptions, ImportSourcePayload, apply_import_link_pipeline};
-use serde_json::json;
-
-use super::common::{approx_eq, assert_bad_input, assert_err_code, col_sheet, ok_cmd, rs, run_cmds, session_with, xy_sheet};
 
 fn make_dose_response_sheet(id: &str, info_id: Option<&str>, xs: &[f64], true_params: [f64; 4]) -> DataSheet {
     let model = get_builtin_model("log_agonist_vs_response_4pl").expect("4PL builtin");
@@ -33,10 +20,6 @@ fn make_dose_response_sheet(id: &str, info_id: Option<&str>, xs: &[f64], true_pa
     let mut ds = xy_sheet(id, "Dose Response", "X", xs, &[("Agonist", &ys)]);
     ds.info_sheet_id = info_id.map(SheetId::new);
     ds
-}
-
-fn hook_rule(name: &str, src: HookSource) -> ParameterRule {
-    ParameterRule { name: name.to_owned(), scope: ParameterScope::HookedConstant(src), initial_override: None, lower_bound: None, upper_bound: None }
 }
 
 fn internal_link(sheet_id: &str, kind: InternalLinkKind, end_row: usize, end_col: usize, mode: PlacementMode, transpose: bool) -> ImportLinkSpec {
@@ -533,7 +516,8 @@ fn preserves_graph_styles_gdos_axis_breaks_brackets_and_annotations() {
         hide_if_non_significant: false,
         stroke_width_pt: 1.2,
         font_size_pt: 9.0,
-        bracket_step_pt: 14.0,
+        bracket_step_pt: Some(14.0),
+        cells: None,
     });
     gsheet.spec.annotations.push(GraphAnnotation::TextBox {
         bounds_pt: RectPt::new(15.0, 20.0, 110.0, 25.0),
@@ -666,6 +650,8 @@ fn cycle_detection_and_atomic_rollback_across_all_topologies() {
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
         provenance_summary: format!("{src}->dst"),
         owned_cells: None,
+        source_digest: None,
+        record_source_constants: false,
     };
 
     // a) Direct 2-node DataSheet link cycle (A <-> B)
@@ -1075,4 +1061,75 @@ fn cb159_failed_recompute_clears_bootstrap_distributions_across_save_reopen() {
     let reopened_res = reopened.result_sheet(&SheetId::new("res-boot")).expect("reopened result exists");
     assert!(matches!(reopened_res.status, ResultStatus::Failed { .. }));
     assert!(reopened_res.bootstrap_distributions.is_empty());
+}
+
+#[test]
+fn cb1253_bland_altman_with_selected_data_sets_recomputes_when_column_b_changes() {
+    let mut session = session_with(
+        "CB-1253 BlandAltman Fingerprint",
+        vec![col_sheet(
+            "c1",
+            "Methods",
+            &[("MethodA", &[10.0, 12.0, 14.0, 16.0]), ("MethodB", &[11.0, 13.0, 15.0, 17.0]), ("Unused", &[99.0, 99.0, 99.0, 99.0])],
+        )],
+    );
+    ok_cmd(
+        &mut session,
+        "analysis.run",
+        json!({
+            "sheet_id": "res-ba",
+            "source_sheet_id": "c1",
+            "kind": "bland_altman",
+            "column_a": 0,
+            "column_b": 1,
+            "selected_data_sets": [0]
+        }),
+    );
+    let initial_bias = rs(&session, "res-ba").lookup_scalar("bias", None).expect("initial bias");
+
+    // Editing unused column 2 must early-cut off.
+    let unused_out = ok_cmd(&mut session, "table.setCell", json!({ "sheet_id": "c1", "row": 0, "col": 2, "value": 500.0 }));
+    assert_eq!(unused_out.payload["recalculated_sheets"], json!(0));
+
+    // Editing column_b (col 1) must invalidate the fingerprint and recompute bias.
+    let col_b_out = ok_cmd(&mut session, "table.setCell", json!({ "sheet_id": "c1", "row": 0, "col": 1, "value": 31.0 }));
+    assert_eq!(col_b_out.payload["recalculated_sheets"], json!(1));
+    let updated_bias = rs(&session, "res-ba").lookup_scalar("bias", None).expect("updated bias");
+    assert_ne!(updated_bias, initial_bias);
+}
+
+#[test]
+fn cb1301_non_cached_recalc_commands_keep_recalc_fingerprints_synchronized() {
+    let mut session = session_with("CB-1301 Stale Fingerprints", vec![col_sheet("ds1", "Data", &[("A", &[10.0, 20.0, 30.0])])]);
+    ok_cmd(
+        &mut session,
+        "stats.run",
+        json!({
+            "sheet_id": "res1",
+            "source_sheet_id": "ds1",
+            "kind": "descriptive_stats"
+        }),
+    );
+
+    // Populate recalc_fingerprints with state [10, 20, 30] (mean = 20).
+    ok_cmd(&mut session, "table.setCell", json!({ "sheet_id": "ds1", "row": 0, "col": 0, "value": 10.0 }));
+    assert!((rs(&session, "res1").lookup_scalar("mean", Some(0)).unwrap() - 20.0).abs() < 1e-12);
+
+    // Mutate cell via table.importCsv (non-setCell recalc path) to overwrite (0, 0) to 100.0 -> mean = 50.0.
+    ok_cmd(
+        &mut session,
+        "table.importCsv",
+        json!({
+            "sheet_id": "ds1",
+            "csv": "A\n100\n20\n30\n",
+            "has_header": true,
+            "mode": "overwrite"
+        }),
+    );
+    assert!((rs(&session, "res1").lookup_scalar("mean", Some(0)).unwrap() - 50.0).abs() < 1e-12);
+
+    // Now restore (0, 0) back to 10.0 via table.setCell: must NOT hit stale fingerprint FP([10, 20, 30]) and stay at 50.0!
+    let restore_out = ok_cmd(&mut session, "table.setCell", json!({ "sheet_id": "ds1", "row": 0, "col": 0, "value": 10.0 }));
+    assert_eq!(restore_out.payload["recalculated_sheets"], json!(1));
+    assert!((rs(&session, "res1").lookup_scalar("mean", Some(0)).unwrap() - 20.0).abs() < 1e-12);
 }

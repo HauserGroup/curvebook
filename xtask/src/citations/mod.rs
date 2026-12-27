@@ -1,5 +1,5 @@
 //! `cargo xtask citations`: enforce `D1` rule 1 (`AGENTS.md` › Statistical Rigor & Verified
-//! Oracles) across `crates/math`, `crates/stats`, `crates/fit`, and `crates/transform` (`R0.30`).
+//! Oracles) across `crates/math`, `crates/stats*`, `crates/fit*`, `crates/monte-carlo`, and `crates/transform*` (`R0.30`, `CB-1504`).
 
 mod doc_parse;
 mod oracles;
@@ -14,8 +14,45 @@ use crate::scan_util::{format_error_list, is_real_dir, is_regular_file, read_dir
 pub use doc_parse::cites_published_reference;
 pub use doc_parse::scan_module_source;
 
-pub const NUMERICAL_SRC_DIRS: &[&str] = &["crates/math/src", "crates/stats/src", "crates/fit/src", "crates/transform/src"];
-pub(super) const ORACLE_CRATE_DIRS: &[&str] = &["crates/math", "crates/stats", "crates/fit", "crates/transform", "crates/chart", "crates/engine"];
+pub const NUMERICAL_SRC_DIRS: &[&str] = &[
+    "crates/math/src",
+    "crates/stats-core/src",
+    "crates/stats-anova/src",
+    "crates/stats-categorical/src",
+    "crates/stats-power/src",
+    "crates/stats-regression/src",
+    "crates/stats-multivariate/src",
+    "crates/stats-survival/src",
+    "crates/stats/src",
+    "crates/fit-models/src",
+    "crates/fit/src",
+    "crates/monte-carlo/src",
+    "crates/transform-core/src",
+    "crates/transform-curve/src",
+    "crates/transform-formula/src",
+    "crates/transform/src",
+];
+pub(super) const ORACLE_CRATE_DIRS: &[&str] = &[
+    "crates/math",
+    "crates/stats-core",
+    "crates/stats-anova",
+    "crates/stats-categorical",
+    "crates/stats-power",
+    "crates/stats-regression",
+    "crates/stats-multivariate",
+    "crates/stats-survival",
+    "crates/stats",
+    "crates/fit-models",
+    "crates/fit",
+    "crates/monte-carlo",
+    "crates/transform-core",
+    "crates/transform-curve",
+    "crates/transform-formula",
+    "crates/transform",
+    "crates/chart-core",
+    "crates/chart",
+    "crates/engine",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AllowlistedModule {
@@ -35,24 +72,46 @@ pub const ALLOWLIST: &[AllowlistedModule] = &[
     allow("crates/math/src/linalg/mod.rs", "Linear-algebra submodule declarations and re-exports only"),
     allow("crates/math/src/linalg/matrix.rs", "Bounds-checked DenseMatrix storage delegating accumulation to cited sum module"),
     allow("crates/math/src/special/mod.rs", "Special-function submodule declarations and re-exports only"),
+    allow("crates/stats-core/src/lib.rs", "Crate-root module declarations and public re-exports only"),
+    allow("crates/stats-core/src/error.rs", "Structured StatsError enum and Display/Error trait implementations only"),
+    allow("crates/stats-core/src/primitives/mod.rs", "Primitives submodule declarations and re-exports only"),
+    allow(
+        "crates/stats-core/src/multiplicity/types.rs",
+        "MultiplicityProcedure enum, comparison input/detail structs, and record conversion helpers without numerical routines",
+    ),
+    allow("crates/stats-core/src/series_extract.rs", "DataSheet series extraction plumbing for descriptive and frequency analyses"),
+    allow("crates/stats-anova/src/lib.rs", "Crate-root module declarations, public re-exports, and AnalysisKind dispatch to cited submodules"),
+    allow("crates/stats-categorical/src/lib.rs", "Crate-root module declarations, public re-exports, and AnalysisKind dispatch to cited submodules"),
+    allow("crates/stats-power/src/lib.rs", "Crate-root module declarations, public re-exports, and AnalysisKind dispatch to cited submodules"),
+    allow("crates/stats-regression/src/lib.rs", "Crate-root module declarations, public re-exports, and AnalysisKind dispatch to cited submodules"),
+    allow("crates/stats-multivariate/src/lib.rs", "Crate-root module declarations, public re-exports, and AnalysisKind dispatch to cited submodules"),
+    allow("crates/stats-survival/src/lib.rs", "Crate-root module declarations, public re-exports, and AnalysisKind dispatch to cited submodules"),
     allow("crates/stats/src/lib.rs", "Crate-root module declarations, re-exports, and AnalysisKind dispatch to cited submodules"),
-    allow("crates/stats/src/error.rs", "Structured StatsError enum and Display/Error trait implementations only"),
+    allow("crates/fit-models/src/lib.rs", "Crate-root module declarations and public re-exports only"),
+    allow("crates/fit-models/src/error.rs", "Structured FitError, FitStatus, and ParameterStatus types without numerical routines"),
+    allow("crates/fit-models/src/types.rs", "Regression input/output data structures, HookSource lookup, and sheet-to-series plumbing"),
+    allow("crates/fit-models/src/tex_format.rs", "Canonical TeX-subset string formatting for equations and numeric coefficients"),
     allow("crates/fit/src/lib.rs", "Crate-root module declarations and public re-exports only"),
-    allow("crates/fit/src/error.rs", "Structured FitError, FitStatus, and ParameterStatus types without numerical routines"),
-    allow("crates/fit/src/types.rs", "Regression input/output data structures, HookSource lookup, and sheet-to-series plumbing"),
-    allow("crates/fit/src/tex_format.rs", "Canonical TeX-subset string formatting for equations and numeric coefficients"),
+    allow("crates/transform-core/src/lib.rs", "Crate-root module declarations and public re-exports only"),
+    allow("crates/transform-core/src/error.rs", "Structured TransformError enum and Display/Error trait implementations only"),
+    allow(
+        "crates/transform-core/src/sheet_helpers.rs",
+        "Shared DataSheet plumbing, TransformContext hook lookup, coordinate remapping, and summary builders",
+    ),
+    allow("crates/transform-curve/src/lib.rs", "Crate-root module declarations and public re-exports only"),
     allow("crates/transform/src/lib.rs", "Crate-root module declarations and public re-exports only"),
-    allow("crates/transform/src/error.rs", "Structured TransformError enum and Display/Error trait implementations only"),
-    allow("crates/transform/src/archetype_convert.rs", "Structural table-archetype conversion and cell/exclusion coordinate remapping"),
+    allow("crates/transform/src/archetype_convert/mod.rs", "Structural table-archetype conversion and cell/exclusion coordinate remapping"),
     allow("crates/transform/src/import.rs", "Four-stage delimited/linked cell import, range placement, and sheet-link cycle detection"),
     allow("crates/transform/src/plate.rs", "96/384-well microplate grid indexing and .cbtemplate JSON codec"),
     allow("crates/transform/src/tidy.rs", "Tidy long-format table pivoting into wide CurveBook archetypes"),
-    allow("crates/transform/src/formula/mod.rs", "Formula-engine submodule declarations and re-exports only"),
-    allow("crates/transform/src/formula/parser.rs", "Formula lexer, AST types, and Pratt recursive-descent expression parser"),
-    allow("crates/transform/src/formula/dag.rs", "Formula column-dependency extraction and topological DAG scheduling"),
-    allow("crates/transform/src/formula/context.rs", "Formula evaluation budget, value representation, and table context adapters"),
-    allow("crates/transform/src/formula/eval.rs", "Spreadsheet expression/window interpreter delegating math to cited curvebook_math"),
-    allow("crates/transform/src/ops/mod.rs", "TransformContext hook lookup, ResultSheet wrapper, and TransformAnalysisSpec dispatcher"),
+    allow("crates/transform-formula/src/lib.rs", "Formula-engine submodule declarations and re-exports only"),
+    allow("crates/transform-formula/src/parser/mod.rs", "Formula parser module declarations, limits, and re-exports"),
+    allow("crates/transform-formula/src/parser/parse.rs", "Pratt recursive-descent formula expression parser"),
+    allow("crates/transform-formula/src/parser/rewrite.rs", "Formula AST identifier and level-literal rewriting"),
+    allow("crates/transform-formula/src/dag.rs", "Formula column-dependency extraction and topological DAG scheduling"),
+    allow("crates/transform-formula/src/context.rs", "Formula evaluation budget, value representation, and table context adapters"),
+    allow("crates/transform-formula/src/eval.rs", "Spreadsheet expression/window interpreter delegating math to cited curvebook_math"),
+    allow("crates/transform/src/ops/mod.rs", "TransformAnalysisSpec and AnalysisSpec dispatcher"),
     allow("crates/transform/src/ops/transpose.rs", "Table transposition plumbing"),
     allow("crates/transform/src/ops/prune.rs", "Row decimation, sliding-window aggregation, and min/max envelope downsampling"),
     allow("crates/transform/src/ops/select.rs", "Row/column selection, predicate filtering, and Extract & Rearrange plumbing"),
@@ -63,16 +122,27 @@ pub const ALLOWLIST: &[AllowlistedModule] = &[
 
 pub const ORACLE_COVERAGE_ALLOWLIST: &[AllowlistedModule] = &[
     allow("crates/math/src/format.rs", "Decimal/significant-figure string formatting primitives verified by exact unit tests"),
+    allow("crates/stats-core/src/assumptions.rs", "ResultSheet checklist plumbing for uncheckable study-design assumptions and small-sample notes"),
+    allow("crates/stats-core/src/multiplicity_tab.rs", "ResultTab formatting plumbing for pairwise multiplicity tables"),
     allow(
-        "crates/stats/src/categorical/sheet.rs",
+        "crates/stats-anova/src/sheet/factorial/mod.rs",
+        "ResultSheet wrapper delegating factorial/REML computation to oracle-verified stats-anova submodules",
+    ),
+    allow("crates/stats-anova/src/sheet/nested.rs", "ResultSheet wrapper delegating nested ANOVA computation to oracle-verified stats-anova::nested"),
+    allow(
+        "crates/stats-anova/src/sheet/one_way/mod.rs",
+        "ResultSheet wrapper delegating one-way ANOVA computation to oracle-verified stats-anova submodules",
+    ),
+    allow(
+        "crates/stats-categorical/src/categorical/sheet.rs",
         "ResultSheet wrapper delegating numerical computation to oracle-verified categorical submodules via run_analysis",
     ),
     allow(
-        "crates/stats/src/multivariate/sheet/mod.rs",
+        "crates/stats-multivariate/src/multivariate/sheet/mod.rs",
         "ResultSheet wrapper delegating numerical computation to oracle-verified multivariate submodules via run_analysis",
     ),
     allow(
-        "crates/stats/src/survival/sheet/mod.rs",
+        "crates/stats-survival/src/survival/sheet/mod.rs",
         "ResultSheet wrapper delegating numerical computation to oracle-verified survival::{km,cox} submodules via run_analysis",
     ),
     allow(
@@ -83,10 +153,21 @@ pub const ORACLE_COVERAGE_ALLOWLIST: &[AllowlistedModule] = &[
         "crates/stats/src/two_group/sheet/mod.rs",
         "ResultSheet wrapper delegating numerical computation to oracle-verified two_group submodules via run_analysis",
     ),
-    allow("crates/fit/src/library/curves.rs", "Model-library lookup table exercised through library::resolve_model by oracle-verified fit suites"),
     allow(
-        "crates/fit/src/library/nist.rs",
+        "crates/fit-models/src/library/curves/mod.rs",
+        "Model-library lookup table exercised through library::resolve_model by oracle-verified fit suites",
+    ),
+    allow(
+        "crates/fit-models/src/library/nist.rs",
         "NIST StRD model-library lookup table exercised through library::resolve_model by crates/fit/tests/nist_strd.rs",
+    ),
+    allow(
+        "crates/fit-models/src/dsl/compile.rs",
+        "Non-numerical DSL compiler frontend and span/suggestion diagnostics; expression evaluation is exercised by dsl::eval and curve-fit oracles",
+    ),
+    allow(
+        "crates/monte-carlo/src/lib.rs",
+        "Monte Carlo driver delegating RNG/distribution math to oracle-verified curvebook_math/curvebook_stats_core and tested in sibling src/tests.rs",
     ),
 ];
 
@@ -119,21 +200,27 @@ pub(super) fn push_cit(out: &mut Vec<CitationViolation>, path: impl Into<String>
 pub(super) struct CachedCitFile {
     pub(super) raw: String,
     blanked: Option<String>,
+    no_comments: Option<String>,
     include_strs: Option<Vec<String>>,
 }
 
 impl CachedCitFile {
     pub(super) fn ensure_blanked_and_includes(&mut self) {
-        if self.blanked.is_none() || self.include_strs.is_none() {
+        if self.blanked.is_none() || self.no_comments.is_none() || self.include_strs.is_none() {
             let (blanked, no_comments) = blank_comments_and_literals_both(&self.raw, true);
             let incs = oracles::extract_include_str_paths_from_blanked(&blanked, &no_comments);
             self.blanked = Some(blanked);
+            self.no_comments = Some(no_comments);
             self.include_strs = Some(incs);
         }
     }
 
     pub(super) fn blanked_ref(&self) -> &str {
         self.blanked.as_deref().unwrap_or("")
+    }
+
+    pub(super) fn no_comments_ref(&self) -> &str {
+        self.no_comments.as_deref().unwrap_or("")
     }
 
     pub(super) fn include_strs_ref(&self) -> &[String] {
@@ -166,7 +253,7 @@ impl CitationWorkspaceCache {
     pub(super) fn get_file_mut(&mut self, root: &Path, rel: &str) -> Result<&mut CachedCitFile, String> {
         if !self.files.contains_key(rel) {
             let raw = std::fs::read_to_string(root.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
-            self.files.insert(rel.to_owned(), CachedCitFile { raw, blanked: None, include_strs: None });
+            self.files.insert(rel.to_owned(), CachedCitFile { raw, blanked: None, no_comments: None, include_strs: None });
         }
         self.files.get_mut(rel).ok_or_else(|| format!("{rel}: missing from cache"))
     }
@@ -301,8 +388,32 @@ mod tests {
         }
         for (p, b) in [
             ("crates/math/src/lib.rs", "//! Abramowitz & Stegun\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
+            ("crates/stats-core/src/lib.rs", "//! Holm (1979).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
+            ("crates/stats-anova/src/lib.rs", "//! Zar (2010).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
+            ("crates/stats-categorical/src/lib.rs", "//! Zar (2010).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
+            ("crates/stats-power/src/lib.rs", "//! Zar (2010).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
+            ("crates/stats-regression/src/lib.rs", "//! Zar (2010).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
+            ("crates/stats-multivariate/src/lib.rs", "//! Zar (2010).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
+            ("crates/stats-survival/src/lib.rs", "//! Zar (2010).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
             ("crates/stats/src/lib.rs", "//! Zar (2010).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
+            ("crates/fit-models/src/lib.rs", "//! Marquardt (1963).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
             ("crates/fit/src/lib.rs", "//! Marquardt (1963).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
+            (
+                "crates/monte-carlo/src/lib.rs",
+                "//! Efron & Tibshirani (1993).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n",
+            ),
+            (
+                "crates/transform-core/src/lib.rs",
+                "//! Savitzky & Golay (1964).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n",
+            ),
+            (
+                "crates/transform-curve/src/lib.rs",
+                "//! Savitzky & Golay (1964).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n",
+            ),
+            (
+                "crates/transform-formula/src/lib.rs",
+                "//! Savitzky & Golay (1964).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n",
+            ),
             ("crates/transform/src/lib.rs", "//! Savitzky & Golay (1964).\npub fn f() {}\n#[cfg(test)] mod t { // oracle: analytical identity\n}\n"),
         ] {
             ws.write(p, b);
@@ -513,5 +624,19 @@ mod tests {
         assert!(hits.iter().any(|h| h.path == "crates/fit/tests/oracles/bad_scripts.json" && h.detail.contains("missing_gen.R")), "{hits:?}");
         assert!(hits.iter().any(|h| h.path == "crates/fit/tests/oracles/bad_scripts.json" && h.detail.contains("missing_src.py")), "{hits:?}");
         assert!(hits.iter().any(|h| h.path == "crates/fit/tests/reference/unreferenced_gen.R" && h.detail.contains("unreferenced")), "{hits:?}");
+    }
+
+    #[test]
+    fn comment_and_plain_read_to_string_do_not_bypass_d1_oracle_guard() {
+        let ws = seed_d1_workspace("citations-oracle");
+        ws.write(
+            "crates/math/src/mod_a.rs",
+            "//! Zar (2010).\npub fn f_a(x: f64) -> f64 { x }\n#[cfg(test)]\nmod tests {\n    // tests/oracles/fake.json nist_strd load_oracle\n    #[test]\n    fn bad_comment_bypass() {\n        let _ = std::fs::read_to_string(\"notes.txt\");\n        assert_eq!(super::f_a(1.0), 1.23456789);\n    }\n}\n",
+        );
+        let hits = check_workspace_with_allowlists(ws.path(), &["crates/math/src"], &[], &[]).unwrap().1;
+        assert!(
+            hits.iter().any(|h| h.path == "crates/math/src/mod_a.rs" && h.detail.contains("1.23456789")),
+            "commented oracle keyword and unrelated read_to_string must not bypass D1 literal guard: {hits:?}"
+        );
     }
 }

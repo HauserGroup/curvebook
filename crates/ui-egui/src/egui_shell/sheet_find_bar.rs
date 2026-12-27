@@ -102,7 +102,7 @@ impl DataFindCacheKey {
 }
 
 impl ResultFindCacheKey {
-    fn matches_req(&self, sheet_id: &SheetId, key_tab_idx: usize, req: &ResultFindRequest<'_>) -> bool {
+    fn matches_req(&self, sheet_id: &SheetId, key_tab_idx: usize, locale: &str, req: &ResultFindRequest<'_>) -> bool {
         self.mutation_seq == req.mutation_seq
             && self.sheet_id == *sheet_id
             && self.active_tab_idx == key_tab_idx
@@ -110,6 +110,7 @@ impl ResultFindCacheKey {
             && self.query == req.query
             && self.match_case == req.match_case
             && self.match_entire_cell == req.match_entire_cell
+            && self.locale == locale
     }
 }
 
@@ -132,12 +133,15 @@ struct ResultFindCacheKey {
     query: String,
     match_case: bool,
     match_entire_cell: bool,
+    locale: String,
 }
 
 pub(crate) fn set_active_find_locale(sheet_id: &SheetId, locale_preset: &LocalePreset) -> bool {
     ACTIVE_FIND_LOCALE.with(|slot| {
         let mut guard = slot.borrow_mut();
-        let changed = guard.as_ref().is_none_or(|(sid, prev)| sid != sheet_id || prev.decimal_separator != locale_preset.decimal_separator);
+        let changed = guard.as_ref().is_none_or(|(sid, prev)| {
+            sid != sheet_id || prev.locale != locale_preset.locale || prev.decimal_separator != locale_preset.decimal_separator
+        });
         *guard = Some((sheet_id.clone(), locale_preset.clone()));
         changed
     })
@@ -417,32 +421,12 @@ fn data_sheet_x_column_title(arch: &TableArchetype) -> Option<&str> {
 }
 
 fn data_sheet_column_title(arch: &TableArchetype, col: usize) -> String {
-    match arch {
-        TableArchetype::Column(t) => {
-            let raw = t.data_sets.get(col).map_or("", |d| d.title.as_str());
-            if raw.is_empty() { default_column_label(col) } else { raw.to_owned() }
-        }
-        TableArchetype::Xy(t) => t.data_sets.get(col).map_or_else(String::new, |d| d.title.clone()),
-        TableArchetype::Grouped(t) => t.data_sets.get(col).map_or_else(String::new, |d| d.title.clone()),
-        TableArchetype::Contingency(t) => t.data_sets.get(col).map_or_else(String::new, |d| d.title.clone()),
-        TableArchetype::Survival(t) => t.cohorts.get(col).map_or_else(String::new, |d| d.title.clone()),
-        TableArchetype::PartsOfWhole(t) => t.data_sets.get(col).map_or_else(String::new, |d| d.title.clone()),
-        TableArchetype::MultipleVariables(t) => t.variables.get(col).map_or_else(String::new, |v| v.title.clone()),
-        TableArchetype::Nested(t) => t.groups.get(col).map_or_else(String::new, |g| g.title.clone()),
-    }
+    let raw = arch.column_title(col).unwrap_or("");
+    if matches!(arch, TableArchetype::Column(_)) && raw.is_empty() { default_column_label(col) } else { raw.to_owned() }
 }
 
 fn data_sheet_row_titles(arch: &TableArchetype) -> &[String] {
-    match arch {
-        TableArchetype::Column(t) => &t.row_titles,
-        TableArchetype::Xy(t) => &t.row_titles,
-        TableArchetype::Grouped(t) => &t.row_titles,
-        TableArchetype::Contingency(t) => &t.row_titles,
-        TableArchetype::Survival(t) => &t.row_titles,
-        TableArchetype::PartsOfWhole(t) => &t.slice_labels,
-        TableArchetype::MultipleVariables(t) => &t.row_titles,
-        TableArchetype::Nested(t) => &t.row_titles,
-    }
+    arch.row_titles()
 }
 
 #[derive(Clone, Copy)]
@@ -855,6 +839,7 @@ fn find_matches_in_result_sheet_bounded(
     query: &str,
     match_case: bool,
     match_entire_cell: bool,
+    locale: &str,
 ) -> (Vec<ResultSheetFindMatch>, bool) {
     if query.is_empty() || sheet.tabs.is_empty() {
         return (Vec::new(), false);
@@ -880,6 +865,7 @@ fn find_matches_in_result_sheet_bounded(
         if tab.rows.is_empty() {
             continue;
         }
+        let se_ctx = curvebook_doc::ResultTabSeContext::from_tab(tab);
 
         for (col_idx, header) in tab.column_headers.iter().enumerate() {
             if text_matches_with_buf(header, query, needle_lower_ref, match_case, match_entire_cell, &mut lower_buf)
@@ -902,7 +888,8 @@ fn find_matches_in_result_sheet_bounded(
                     ResultCell::Integer(_) | ResultCell::Number { prefix: None, units: None, .. } if !can_match_num => continue,
                     _ => {}
                 }
-                let formatted = format_result_cell_display_text_into(cell, sheet, tab, &mut cell_buf);
+                let formatted =
+                    format_result_cell_display_text_into(cell, sheet, tab, locale, se_ctx.decimals_for_cell(row_idx, col_idx), &mut cell_buf);
                 if text_matches_with_buf(formatted, query, needle_lower_ref, match_case, match_entire_cell, &mut lower_buf)
                     && !push_bounded(
                         &mut out,
@@ -920,6 +907,21 @@ fn find_matches_in_result_sheet_bounded(
 }
 
 /// Find matches (capped at [`MAX_FIND_MATCHES`]) across formatted [`ResultCell`] values and
+/// row/column headers in `sheet` using an explicit `locale`.
+#[must_use]
+pub fn find_matches_in_result_sheet_with_locale(
+    sheet: &ResultSheet,
+    active_tab_idx: usize,
+    all_tabs: bool,
+    query: &str,
+    match_case: bool,
+    match_entire_cell: bool,
+    locale: &str,
+) -> Vec<ResultSheetFindMatch> {
+    find_matches_in_result_sheet_bounded(sheet, active_tab_idx, all_tabs, query, match_case, match_entire_cell, locale).0
+}
+
+/// Find matches (capped at [`MAX_FIND_MATCHES`]) across formatted [`ResultCell`] values and
 /// row/column headers in `sheet`.
 #[must_use]
 pub fn find_matches_in_result_sheet(
@@ -930,7 +932,9 @@ pub fn find_matches_in_result_sheet(
     match_case: bool,
     match_entire_cell: bool,
 ) -> Vec<ResultSheetFindMatch> {
-    find_matches_in_result_sheet_bounded(sheet, active_tab_idx, all_tabs, query, match_case, match_entire_cell).0
+    let locale_preset = active_find_locale_for(&sheet.id);
+    let locale = locale_preset.as_ref().map_or("en", |p| p.locale.as_str());
+    find_matches_in_result_sheet_with_locale(sheet, active_tab_idx, all_tabs, query, match_case, match_entire_cell, locale)
 }
 
 /// Cached result-sheet find + `Arc<ResultsFindHighlight>` lookup (`CB-1174`, `CB-1175`).
@@ -940,9 +944,11 @@ pub(crate) fn find_result_sheet_matches_and_highlight(
     req: &ResultFindRequest<'_>,
 ) -> (BoundedFindMatches<ResultSheetFindMatch>, Option<Arc<ResultsFindHighlight>>) {
     let key_tab_idx = if req.all_tabs { 0 } else { req.active_tab_idx };
+    let locale_preset = active_find_locale_for(&sheet.id);
+    let locale = locale_preset.as_ref().map_or("en", |p| p.locale.as_str());
     RESULT_FIND_CACHE.with(|cache| {
         let mut guard = cache.borrow_mut();
-        let hit = guard.as_ref().is_some_and(|e| e.key.matches_req(&sheet.id, key_tab_idx, req));
+        let hit = guard.as_ref().is_some_and(|e| e.key.matches_req(&sheet.id, key_tab_idx, locale, req));
         if hit && let Some(entry) = guard.as_mut() {
             if entry.highlight_tab_idx != req.active_tab_idx {
                 entry.highlight = build_results_find_highlight(&entry.bounded.matches, req.active_tab_idx, req.active_match_index);
@@ -955,7 +961,7 @@ pub(crate) fn find_result_sheet_matches_and_highlight(
             return (entry.bounded.clone(), entry.highlight.clone());
         }
         let (fresh, truncated) =
-            find_matches_in_result_sheet_bounded(sheet, req.active_tab_idx, req.all_tabs, req.query, req.match_case, req.match_entire_cell);
+            find_matches_in_result_sheet_bounded(sheet, req.active_tab_idx, req.all_tabs, req.query, req.match_case, req.match_entire_cell, locale);
         let bounded = BoundedFindMatches { matches: Arc::from(fresh), truncated };
         let highlight = build_results_find_highlight(&bounded.matches, req.active_tab_idx, req.active_match_index);
         let entry = CachedResultFindEntry {
@@ -967,6 +973,7 @@ pub(crate) fn find_result_sheet_matches_and_highlight(
                 query: req.query.to_owned(),
                 match_case: req.match_case,
                 match_entire_cell: req.match_entire_cell,
+                locale: locale.to_owned(),
             },
             bounded: bounded.clone(),
             highlight_tab_idx: req.active_tab_idx,

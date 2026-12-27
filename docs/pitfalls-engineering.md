@@ -23,7 +23,8 @@ Sections: [Git & PRs](#git-and-pull-requests) · [Build, CI & supply chain](#bui
 - **Ship `Cargo.lock` with every `Cargo.toml` dependency change.** CI runs `--locked` and `cargo xtask licenses` reads `Cargo.lock`.
 - **Run `cargo fmt --all -- --check` last**, after all scripted edits.
 - **Lint with the pinned toolchain** in [rust-toolchain.toml](../rust-toolchain.toml) (`rustup show active-toolchain`).
-- **Isolate `CARGO_TARGET_DIR` per concurrent worktree; reuse one for sequential work.** `xtask`'s `workspace_root()` bakes in `CARGO_MANIFEST_DIR`, so sharing a target dir makes `xtask` check the wrong tree. Use `/tmp/cb-slot-1`..`/tmp/cb-slot-3` with `CARGO_INCREMENTAL=0` for gates, and clean up after landing.
+- **Isolate `CARGO_TARGET_DIR` per concurrent worktree in per-user private slots; reuse one for sequential work.** `xtask`'s `workspace_root()` bakes in `CARGO_MANIFEST_DIR`, so sharing a target dir makes `xtask` check the wrong tree. `xtask/src/slot_lock.rs` scopes Unix slots to a per-user `0o700` directory (`$XDG_CACHE_HOME/curvebook-slots` when set and valid, otherwise `/tmp/cb-slots-<uid>`, with `O_NOFOLLOW`) to avoid cross-user lock/target tampering; pass `CARGO_INCREMENTAL=0` for one-shot gates and prune after landing.
+- **Gate PR workflows on `main` and non-draft PRs.** Include `branches: [main]`, `types: [opened, synchronize, reopened, ready_for_review]`, and `if: github.event_name != 'pull_request' || github.event.pull_request.draft == false` on expensive PR workflows (e.g., `.github/workflows/windows-paths.yml`) so draft or stacked PRs don't burn uncached runners.
 - **Check build requirements on every early-return path.** Keep every early return in `crates/text/build.rs` gated by `CURVEBOOK_FONTS_REQUIRED` when `bundled-fonts` is enabled.
 - **Ignore secret/local files in repo [.gitignore](../.gitignore)**, not only global gitignore; `cargo xtask secrets` enforces this at pre-commit.
 - **Test scanners on near-misses as well as hits, and build self-referential patterns with `concat!`.** Applies to `xtask/src/{secrets,brands}.rs`.
@@ -43,7 +44,10 @@ Sections: [Git & PRs](#git-and-pull-requests) · [Build, CI & supply chain](#bui
 - **Wait for conditions with a deadline, never frame counts or sleeps** (`apps/curvebook/tests/desktop_suite/recovery_wiring.rs`).
 - **Prove no-behaviour-change refactors by comparing output bytes** (deterministic CPU render, `egui` rasterizer, SVG/PDF).
 - **Test every new guard with a failing violation case** (`xtask/src/layers.rs`, `crates/ui-egui/src/i18n.rs`).
+- **Verify mocked OS/kernel filesystem layouts against real systems.** Unit tests that invent mock paths (e.g., `/sys/class/drm/card0-eDP-1/device/vendor` instead of real Linux `/sys/class/drm/card0/device/vendor`) can pass while failing on every real host.
 - **A skipped test is not a pass.** Read test output and PR check conclusions, not only exit status; gates delegating to tests should assert the expected test count ran (`cmd_i18n_report`).
+- **Check that an assertion can fail.** Compare small *P* values with a relative tolerance (an absolute one accepts `0`), require confidence limits to have width, check the exact error of an invalid file, and confirm the test reaches the code it is named for.
+- **Keep comments, assertions, and test names self-contained** — never embed untracked local-only audit IDs that cannot be resolved from the repository.
 
 ## Errors and failure reporting
 
@@ -58,6 +62,7 @@ Sections: [Git & PRs](#git-and-pull-requests) · [Build, CI & supply chain](#bui
 - **One owner per persisted file; secondary writers merge with disk** (`save_shortcut_preferences` in `apps/curvebook/src/main.rs`).
 - **Only `NotFound` means nothing to lose.** Never overwrite an unreadable, busy, or newer-version file with defaults (`read_regular_file_bytes_if_exists`, `ensure_existing_preferences_not_newer` in `crates/format/src/versioned.rs`).
 - **Persist to disk first; update in-memory state only after success** (`run_project_save` in `crates/engine/src/cmd/project.rs`).
+- **Report what happened to the file, not to the last step.** Once the rename succeeds, a failed folder sync, metadata read, or recovery step is a warning, not a retryable save failure. Clear cells on Cut only after the copy succeeds.
 - **Create private files with final permissions on first open** via `curvebook_platform::private_fs::write_private_secret_file` (`0o600` on Unix, protected NTFS DACL on Windows).
 - **Create lock directories first and treat only `AlreadyExists` as held** (`crates/format/src/recovery/`).
 - **Treat externally editable files (`.curvebook.d/`) as untrusted** and name the offending file and remediation (`crates/format/src/archive/unpacked.rs`).
@@ -72,6 +77,7 @@ Sections: [Git & PRs](#git-and-pull-requests) · [Build, CI & supply chain](#bui
 - **Report truncation alongside the full count** (e.g., `"Showing first N of M stored rows"` in `crates/engine/src/methods_report/results.rs`).
 - **Keep readable content and report skipped/unknown data via typed warnings** (`ImportReport` / `ImportWarning` in `crates/format/src/error.rs`); never treat partial reads as complete.
 - **Keep sender/receiver frame limits aligned** (`MAX_REQUEST_BYTES`, `MAX_CONTROL_RESPONSE_BYTES`, `MAX_CONTROL_LINE_BYTES`).
+- **Anything that can be saved must open again.** Apply the reader's limits before writing, and test files at the limit from this and the previous release whenever a limit or pre-check changes.
 - **Partial updates change only provided fields** (`merge_json_struct` / `de_present_opt` in `crates/engine/src/cmd/analysis/mod.rs`); test omitted, null, and explicit values.
 - **An empty filter selects nothing or errors—never "everything"** (`handle_enable_toolset` in `crates/mcp/src/toolsets.rs`).
 
@@ -86,7 +92,10 @@ Sections: [Git & PRs](#git-and-pull-requests) · [Build, CI & supply chain](#bui
 - **Don't rely on shell `PATH` in GUI apps.** macOS uses absolute paths (`/usr/bin/open`, `/usr/bin/osascript`); test Linux/Windows integrations from a launched app, not only a terminal.
 - **Pass absolute, native `PathBuf` arguments** to child tools, not formatted relative strings.
 - **Parse system tool text conservatively across OSes and locales** (`is_unix_pid_absent` defaults unrecognized output to "alive"; check FreeBSD in `release.yml`).
+- **Measure elapsed durations and watchdogs with monotonic `Instant`, never wall-clock `SystemTime::now()`.** Wall-clock jumps (NTP steps, sleep/wake) trigger spurious hang reports; reserve epoch timestamps for metadata fields (`apps/curvebook/src/hang_watch.rs`).
+- **Back off on persistent listener `accept()` errors and drop RAII guards before `execve`.** Avoid 100% CPU busy-spins on `EMFILE`/closed sockets (`apps/curvebook/src/single_instance.rs`), and drop `PrimaryInstanceGuard` / control-file guards before `reexec_current_exe_with_env` so `Drop` cleanup runs ([pitfalls.md #31](pitfalls.md#31-background-worker-commit-staleness-gpu-recovery-bypass-and-desktop-lifecycle-traps)).
 - **Don't rely solely on `Drop` for crash-sensitive resources.** Check owner PID liveness (`crates/format/src/recovery/`) and test by killing the owner.
+- **Decouple potentially blocking callbacks from socket accept threads** (via a bounded channel + worker thread) and gate discovery-file (`instance.json`) unlink on listener exit so an active listener is never left orphaned (`apps/curvebook/src/single_instance.rs`).
 - **Smoke-test the packaged output, not `target/`** (`packaging/macos/verify.sh`, `packaging/linux/smoke-test.sh`).
 - **Keep GPU backend selection narrow** (see [pitfalls.md #14](pitfalls.md#14-desktop-startup-failures-on-windows-wgpu-adapters-headless-unix-and-corrupt-journals)).
 
@@ -94,16 +103,20 @@ Sections: [Git & PRs](#git-and-pull-requests) · [Build, CI & supply chain](#bui
 
 - **Bind lock guards to locals and drop before calling back into lock-acquiring code.** Use `curvebook_platform::sync::{Mutex, RwLock}` with `::named`, explicit `LockError` handling (or `*_or_recover`), and `*_long_job` for intentionally long sections ([pitfalls.md #9](pitfalls.md#9-panicking-clamp-raw-stdsync-locks-and-eguicombobox-popup-traps)).
 - **Atomic rename does not serialize cross-process read-modify-write.** Hold an exclusive lease/lock across the full load-modify-write sequence (`crates/format/src/recovery/`).
+- **Co-locate lock files inside the resource's own target root** (never split locks into `$XDG_RUNTIME_DIR` while targets live under `$XDG_CACHE_HOME` or `/tmp`), so callers with different environment variables still share mutual exclusion (`xtask/src/slot_lock.rs`).
 
 ## Numerics
 
 - **Use compensated summation from `+0.0` and normalize `-0.0` before display.** Use `curvebook_math::sum` / `sum_iter` (`crates/math/src/sum.rs`), `format_number_sig_figs`, and the grid TSV formatter.
 - **Compare identity/cache-key floats by bits (`f64::to_bits`)**, not `==` (`slice_bits_eq` in `crates/fit/src/dsl/ode.rs`).
+- **Guard intermediate `exp`/`sinh`/`powi` overflows on large finite inputs.** Use log-space or normalized reciprocal forms (`1.0 / (1.0 + (25.0 / c).powi(7))`, `(ln_arg + linthresh.ln()).exp()`) when the mathematical result is finite even if an intermediate term overflows `f64::MAX`.
 - **Guard subnormal reciprocals, product-sign checks, NaN masking, and nanomolar scales.** Divide directly instead of `1.0 / scale`, check sign opposition without `a * b < 0.0`, avoid masking `NaN` via `.max(0.0)`, and use scale-relative denominator tolerances instead of fixed `1e-15` cutoffs ([pitfalls.md #22](pitfalls.md#22-subnormal-10--scale-overflow-a--b--00-underflow-max00-nan-masking-and-nanomolar-scale-collapse)).
+- **Use scale-relative near-zero floors (`64.0 * f64::EPSILON * scale`) rather than bare `> 0.0`** so shifted near-constant data (e.g., `1e8 ± 1e-8` ULP dust) does not divide by rounding noise while tiny true signals (`1e-200`) still work; compare `w.sqrt() > dist_floor` instead of squaring `coord_scale` (`crates/stats-regression/src/glm_ext/mod.rs`, `crates/stats-multivariate/src/multivariate/kmeans_consensus.rs`).
 
 ## Platform-specific code
 
 - **Check `cfg(windows)` / `cfg(target_os = …)` branches locally** (`cargo check --target …`) when editing cross-platform code; main CI runs on Linux, while Windows/FreeBSD build in weekly/release runs.
+- **Never combine Linux and macOS raw errno integers in one `#[cfg(unix)]` match arm** (e.g., `38`/`45`/`88`/`95` map to different errnos on Linux vs macOS; split by `#[cfg(target_os = ...)]`) and never treat per-connection `PermissionDenied` on `accept(2)` as fatal to the listener (`apps/curvebook/src/live_control/transport.rs`).
 - **Keep `/bin/sh` scripts strictly POSIX** (`.githooks/pre-commit`; `cargo xtask workflows` runs `shellcheck`; test `sh` with `dash`).
 - **Preserve LF line endings** ([.gitattributes](../.gitattributes)); verify scripted edits with `git ls-files --eol`.
 
@@ -119,11 +132,12 @@ Sections: [Git & PRs](#git-and-pull-requests) · [Build, CI & supply chain](#bui
 
 ## MCP and control surfaces
 
-- **Enforce `--workdir` confinement (`ExternalPathPolicy::Workdir` / `WorkdirGuard`) on every file-bearing entry point** (`open_file`, `save_file`, `export`, `command_run`, `command_batch`, `ui_invoke_menu`, `ui_screenshot`, external link refreshes).
+- **Enforce `--workdir` and split-root confinement (`ExternalPathPolicy::Workdir` / `SplitRoots`) with explicit read/write directionality on every file-bearing entry point** (`open_file`, `save_file`, `export`, `command_run`, `command_batch`, `ui_invoke_menu`, `ui_screenshot`, external link refreshes; [pitfalls.md #30](pitfalls.md#30-disjoint-split-root-path-directionality-and-duplicated-path-sanitizers)).
 - **Prefer batch-capable agent tools with actionable errors** (`table.setCells`, `EngineError::with_remediation`).
 - **Keep `tools/list` lean via toolsets** (`crates/mcp/src/toolsets.rs`) and measure serialized size when adding tools.
 - **Never expose secrets in inspection, errors, or logs.** Redact `CURVEBOOK_CONTROL_TOKEN` and token paths everywhere (`ui.inspect`, `doc_inspect`, logs) and test for absence.
 - **Keep MCP async task lifecycles monotonic and bounded.** Measure task TTL from `completed_at`, synchronize cancel/completion transitions under one lock, and cap retained task/session counts ([pitfalls.md #24](pitfalls.md#24-mcp-async-task-ttl-from-completion-cancelcompletion-locking-and-bounded-session-retention)).
+- **Deserialize the canonical tool argument struct when validating eligibility** (e.g., `CommandBatchArgs` / `CommandRunArgs`) instead of duplicating its JSON schema by hand (`crates/mcp/src/protocol/tasks.rs`).
 
 ## UI and rendering
 
@@ -134,7 +148,11 @@ Sections: [Git & PRs](#git-and-pull-requests) · [Build, CI & supply chain](#bui
 - **Wrap unbounded content in a scroll area**; offer collapse rather than irreversible close.
 - **Verify theme contrast numerically in both themes** (`WCAG_AA_UI_MIN_RATIO` in `crates/ui-egui/src/theme.rs`).
 - **Trigger scroll-into-view on selection change only**, never per frame (`ensure_coord_visible`).
+- **Never drive production layout from `FrameInspectMeta::entries`**, which is disabled on normal desktop frames; use lightweight per-pass `ctx.data` hints and look up `egui` temp caches in place via `ctx.data_mut` instead of cloning via `ctx.data().get_temp()` ([pitfalls.md #33](pitfalls.md#33-inspection-coupled-ui-layout-focusdrag-gating-and-importexport-pipeline-ordering)).
+- **Clip marks and curves at axis limits and breaks; do not drop or flatten them.** Test shortened, broken, log, and reversed axes, and warn about points that cannot be shown.
+- **Preserve pre-BiDi logical UTF-8 slices for PDF `/ActualText`** rather than reconstructing strings from post-BiDi shaped glyph codepoints (which reverses RTL text and drops ligature codepoints).
 - **Gate `consume_key` on `ActiveModalKind` and filter overlays by `ov.enabled`.** Never steal key events from an open modal or focused text editor, and always check `ov.enabled` before treating a regression overlay as active ([pitfalls.md #21](pitfalls.md#21-egui-consume_key-modal-stealing-and-ovenabled-gating)).
+- **Pass explicit axis/style policy flags rather than `thread_local!` toggles** (`crates/chart-core/src/scales/`), and test rendered scenes and preflight checks under unmodified current defaults as well as `LegacyV1` fixtures.
 
 ## Shell and agent tooling
 

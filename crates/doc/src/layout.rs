@@ -10,10 +10,23 @@ use crate::figure_style::FigureStyleProfile;
 use crate::graph::EmbeddedTableStyle;
 use crate::ids::{FloatingNote, HookSource, RectPt, SheetId, SizePt, extract_template_hooks};
 use crate::image::{CropInsetsPt, ImageBorderSpec};
+pub use crate::layout_grid::{GridPanelPlacement, ProtrusionGridSpec, Protrusions, SharedLegendPosition, SharedLegendSpec};
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
 const fn is_legacy_profile(profile: &FigureStyleProfile) -> bool {
     matches!(profile, FigureStyleProfile::LegacyV1)
+}
+
+/// Default grid gutter between adjacent rows or columns on a [`LayoutSpec`] in typographic points (`12.0 pt`, `F2.6`/`F6.3`).
+pub const DEFAULT_LAYOUT_GUTTER_PT: f64 = 12.0;
+
+const fn default_layout_gutter_pt() -> f64 {
+    DEFAULT_LAYOUT_GUTTER_PT
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_default_layout_gutter_pt(v: &f64) -> bool {
+    (*v - DEFAULT_LAYOUT_GUTTER_PT).abs() < 1e-12
 }
 
 /// Physical measurement unit for figure and page dimensions (`docs/implementation/graphing-and-layouts.md` §6).
@@ -375,6 +388,12 @@ pub struct LayoutSpec {
     pub orientation: PageOrientation,
     /// Optional `(rows, cols)` arrangement template (`rows >= 1`, `cols >= 1`); `None` for freeform placement.
     pub grid_template: Option<(u8, u8)>,
+    /// Vertical gutter between adjacent grid rows in typographic points (`>= 0.0`, default `12.0`, `F6.3`).
+    #[serde(default = "default_layout_gutter_pt", skip_serializing_if = "is_default_layout_gutter_pt")]
+    pub row_gutter_pt: f64,
+    /// Horizontal gutter between adjacent grid columns in typographic points (`>= 0.0`, default `12.0`, `F6.3`).
+    #[serde(default = "default_layout_gutter_pt", skip_serializing_if = "is_default_layout_gutter_pt")]
+    pub col_gutter_pt: f64,
     /// Align plot-area origins across adjacent panels even when Y-tick label widths differ.
     pub align_plot_origins: bool,
     /// Automatic panel badge lettering mode (`A, B, C`, `a, b, c`, or `None`).
@@ -401,6 +420,12 @@ pub struct LayoutSpec {
     /// of their own axis titles and tick labels (`F6.6`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keep_own_axis_label_panel_ids: Vec<String>,
+    /// Protrusions-based grid layout solver configuration (`F6.3`, `F6.6`).
+    #[serde(default, skip_serializing_if = "ProtrusionGridSpec::is_default")]
+    pub protrusion_grid: ProtrusionGridSpec,
+    /// Shared & merged page-level legend configuration (`F6.4`).
+    #[serde(default, skip_serializing_if = "SharedLegendSpec::is_default")]
+    pub shared_legend: SharedLegendSpec,
 }
 
 impl LayoutSpec {
@@ -415,6 +440,8 @@ impl LayoutSpec {
             unit,
             orientation,
             grid_template: Some((1, 2)),
+            row_gutter_pt: DEFAULT_LAYOUT_GUTTER_PT,
+            col_gutter_pt: DEFAULT_LAYOUT_GUTTER_PT,
             align_plot_origins: true,
             panel_badges: PanelBadgeStyle::UpperCaseLetters,
             background_fill: Some(Rgba8::WHITE),
@@ -424,6 +451,8 @@ impl LayoutSpec {
             row_labels: Vec::new(),
             col_labels: Vec::new(),
             keep_own_axis_label_panel_ids: Vec::new(),
+            protrusion_grid: ProtrusionGridSpec::default(),
+            shared_legend: SharedLegendSpec::default(),
         }
     }
 
@@ -500,6 +529,18 @@ impl LayoutSpec {
                 }
             }
         }
+        if !self.row_gutter_pt.is_finite() {
+            return Some("spec.row_gutter_pt");
+        }
+        if !self.col_gutter_pt.is_finite() {
+            return Some("spec.col_gutter_pt");
+        }
+        if let Some(field) = self.protrusion_grid.first_non_finite_float() {
+            return Some(field);
+        }
+        if let Some(field) = self.shared_legend.first_non_finite_float() {
+            return Some(field);
+        }
         None
     }
 
@@ -520,6 +561,9 @@ impl LayoutSpec {
             && (rows == 0 || cols == 0)
         {
             return Err(geom_err("layout grid_template rows and columns must be >= 1"));
+        }
+        if self.row_gutter_pt < 0.0 || self.col_gutter_pt < 0.0 {
+            return Err(geom_err("layout row_gutter_pt and col_gutter_pt must be finite and >= 0"));
         }
         let max_selected_cols = crate::MAX_DATA_SETS.saturating_mul(crate::MAX_SUBCOLUMNS);
         for item in &self.items {
@@ -584,6 +628,8 @@ impl LayoutSpec {
         for label in self.row_labels.iter().chain(&self.col_labels).chain(&self.keep_own_axis_label_panel_ids) {
             validate_title(label)?;
         }
+        self.protrusion_grid.validate()?;
+        self.shared_legend.validate()?;
         Ok(())
     }
 
@@ -617,6 +663,10 @@ struct RawLayoutSpec {
     unit: PhysicalUnit,
     orientation: PageOrientation,
     grid_template: Option<(u8, u8)>,
+    #[serde(default = "default_layout_gutter_pt")]
+    row_gutter_pt: f64,
+    #[serde(default = "default_layout_gutter_pt")]
+    col_gutter_pt: f64,
     align_plot_origins: bool,
     panel_badges: PanelBadgeStyle,
     background_fill: Option<Rgba8>,
@@ -631,6 +681,10 @@ struct RawLayoutSpec {
     col_labels: Vec<String>,
     #[serde(default)]
     keep_own_axis_label_panel_ids: Vec<String>,
+    #[serde(default)]
+    protrusion_grid: ProtrusionGridSpec,
+    #[serde(default)]
+    shared_legend: SharedLegendSpec,
 }
 
 impl<'de> serde::Deserialize<'de> for LayoutSpec {
@@ -645,6 +699,8 @@ impl<'de> serde::Deserialize<'de> for LayoutSpec {
             unit: raw.unit,
             orientation: raw.orientation,
             grid_template: raw.grid_template,
+            row_gutter_pt: raw.row_gutter_pt,
+            col_gutter_pt: raw.col_gutter_pt,
             align_plot_origins: raw.align_plot_origins,
             panel_badges: raw.panel_badges,
             background_fill: raw.background_fill,
@@ -654,6 +710,8 @@ impl<'de> serde::Deserialize<'de> for LayoutSpec {
             row_labels: raw.row_labels,
             col_labels: raw.col_labels,
             keep_own_axis_label_panel_ids: raw.keep_own_axis_label_panel_ids,
+            protrusion_grid: raw.protrusion_grid,
+            shared_legend: raw.shared_legend,
         };
         spec.validate().map_err(serde::de::Error::custom)?;
         Ok(spec)
@@ -693,6 +751,17 @@ impl LayoutSheet {
         validate_title(&title)?;
         spec.validate()?;
         Ok(Self { id, title, spec, floating_notes: Vec::new(), color_tag: None, origin: None })
+    }
+
+    /// Return the optional navigator color tag assigned to this layout sheet.
+    #[must_use]
+    pub const fn color_tag(&self) -> Option<Rgba8> {
+        self.color_tag
+    }
+
+    /// Assign or clear the navigator color tag for this layout sheet.
+    pub fn set_color_tag(&mut self, color: Option<Rgba8>) {
+        self.color_tag = color;
     }
 
     /// Return the first non-finite float field path in this layout sheet, if any.

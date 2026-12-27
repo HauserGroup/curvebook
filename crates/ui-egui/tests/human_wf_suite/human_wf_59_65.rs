@@ -864,7 +864,7 @@ fn wf63_human_forest_plot_upper_lower_limits_and_null_reference_line() -> TestRe
 fn wf64_human_population_pyramid_horizontal_stacked_and_unsigned_ticks() -> TestRes {
     let mut run = WorkflowRun::start("WF-64");
     let fx = wf64_demographics_pyramid_grouped();
-    let sid = run.create_table_via_welcome("welcome.arch.grouped", fx.title, &["welcome.subcol.single", "welcome.stepper.cols.dec"])?;
+    let sid = run.create_table_via_welcome("welcome.arch.grouped", fx.title, &["welcome.stepper.cols.dec"])?;
 
     run.right_click("grid.col_title.0")?;
     run.click("grid.col_hdr.toggle_row_titles")?;
@@ -898,14 +898,12 @@ fn wf64_human_population_pyramid_horizontal_stacked_and_unsigned_ticks() -> Test
     run.scroll_inspector_to("inspector.graph.bar_border_width_pt")?;
     set_scrub_field_wf(&mut run, "inspector.graph.bar_border_width_pt", 56.0, "0.5")?;
 
-    // Set unsigned X ticks (`|x| Abs`) confirming categorical guard.
+    // Set unsigned X ticks (`|x| Abs`). The values run along X now, so there are no category labels to guard.
     run.click("inspector.graph.tab.axes")?;
     run.inspector_click("inspector.graph.axes.target.X")?;
     run.ensure_graph_inspector_advanced("axes")?;
     run.inspector_click("inspector.graph.axes.tick_format")?;
     run.click("inspector.graph.axes.tick_format.abs_decimal")?;
-    run.inspector_click("inspector.graph.axes.guard.confirm_checkbox")?;
-    run.inspector_click("inspector.graph.axes.guard.confirm_btn")?;
 
     {
         let gs = run.document().graph_sheet(&gs_id).ok_or("WF-64 missing graph")?;
@@ -1606,15 +1604,7 @@ fn r29_13_human_graph_type_and_palette_galleries() -> TestRes {
                 json!({ "sheet_id": "ref-g-r29-13", "option_id": "col.box_whisker", "kind": "column", "reset_series_style": true }),
             )
             .map_err(|e| e.to_string())?;
-            let after_kind = sess.document().graph_sheet(&SheetId::new("ref-g-r29-13")).ok_or("missing ref graph")?;
-            let mut next_series = after_kind.spec.series.clone();
-            for (i, s) in next_series.iter_mut().enumerate() {
-                let c = PaletteId::PaulTolBright.color_at(i);
-                if let GraphicalDataObject::BoxAndWhisker { fill_color, .. } = &mut s.gdo {
-                    *fill_color = c.with_alpha(180);
-                }
-            }
-            sess.execute("graph.setSpec", json!({ "sheet_id": "ref-g-r29-13", "spec": { "palette": "PaulTolBright", "series": next_series } }))
+            sess.execute("graph.setSpec", json!({ "sheet_id": "ref-g-r29-13", "spec": { "palette": "PaulTolBright" } }))
                 .map(|_| ())
                 .map_err(|e| e.to_string())
         })

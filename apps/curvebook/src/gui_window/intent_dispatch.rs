@@ -18,6 +18,123 @@ struct RemainingUiIntentOutcome {
     unsaved_context: Option<curvebook_ui_egui::egui_shell::app_modals::UnsavedChangesPromptContext>,
     write_conflict_action:
         Option<(curvebook_ui_egui::egui_shell::app_modals::WriteConflictAction, curvebook_ui_egui::egui_shell::app_modals::WriteConflictPrompt)>,
+    recovery_prompt_action: Option<curvebook_ui_egui::egui_shell::app_modals::RecoveryPromptAction>,
+}
+
+#[derive(Default)]
+struct PartitionedPendingIntents {
+    remaining_intents: PendingUiIntents,
+    host_commands: Vec<(String, serde_json::Value)>,
+    spreadsheet_import_requests: Vec<curvebook_ui_egui::SpreadsheetImportRequest>,
+    donor_browse_requests: Vec<curvebook_ui_egui::egui_shell::DonorPickerTarget>,
+    donor_load_requests: Vec<(curvebook_ui_egui::egui_shell::DonorPickerTarget, String)>,
+    after_host_intents: PendingUiIntents,
+    host_copy: bool,
+    host_cut: bool,
+    host_paste: Option<Option<curvebook_ui_egui::GridCellCoord>>,
+    blocked_by_background: bool,
+}
+
+fn intent_is_blocked_while_background_active(intent: &UiIntent) -> bool {
+    match intent {
+        UiIntent::RequestSpreadsheetImport(_)
+        | UiIntent::OpenProjectFile { .. }
+        | UiIntent::GridCutSelection
+        | UiIntent::GridPasteFromClipboard { .. } => true,
+        UiIntent::Exec(cmd) => crate::desktop_host::command_may_mutate_for_background_guard(cmd.command_id()),
+        UiIntent::UiCommand { command_id, .. } | UiIntent::EngineCommand { command_id, .. } => {
+            crate::desktop_host::command_may_mutate_for_background_guard(command_id)
+                || crate::desktop_host::intent_may_mutate_session_for_host(intent)
+        }
+        _ => crate::desktop_host::intent_may_mutate_session_for_host(intent),
+    }
+}
+
+fn partition_pending_intents(
+    raw_intents: PendingUiIntents,
+    active_is_result: bool,
+    bg_active_on_window: bool,
+    offload_donor_loads: bool,
+) -> PartitionedPendingIntents {
+    let mut out = PartitionedPendingIntents::default();
+    for intent in raw_intents.intents().iter().cloned() {
+        if bg_active_on_window && intent_is_blocked_while_background_active(&intent) {
+            out.blocked_by_background = true;
+            continue;
+        }
+        match &intent {
+            UiIntent::RequestSpreadsheetImport(req) => {
+                out.spreadsheet_import_requests.push(req.clone());
+            }
+            UiIntent::BrowseDonorProjectFile { target } => {
+                out.donor_browse_requests.push(*target);
+            }
+            UiIntent::LoadDonorProjectFile { target, path } if offload_donor_loads && !path.trim().is_empty() => {
+                out.donor_load_requests.push((*target, path.clone()));
+            }
+            UiIntent::Exec(cmd)
+                if is_desktop_host_routed_command(cmd.command_id())
+                    && cmd.to_wire_json().ok().is_some_and(|p| !should_bypass_native_file_picker(cmd.command_id(), &p)) =>
+            {
+                if let Ok(params) = cmd.to_wire_json() {
+                    out.host_commands.push((cmd.command_id().to_owned(), params));
+                }
+            }
+            UiIntent::Exec(cmd)
+                if matches!(
+                    cmd.as_ref(),
+                    curvebook_engine::EngineCommand::GraphInsertImage(p)
+                        if p.path.is_none() && p.bytes_base64.is_none() && p.asset_id.is_none()
+                ) || matches!(
+                    cmd.as_ref(),
+                    curvebook_engine::EngineCommand::LayoutInsertImage(p)
+                        if p.path.is_none() && p.bytes_base64.is_none() && p.asset_id.is_none()
+                ) =>
+            {
+                if let Ok(params) = cmd.to_wire_json() {
+                    out.host_commands.push((cmd.command_id().to_owned(), params));
+                }
+            }
+            UiIntent::UiCommand { command_id, params } | UiIntent::EngineCommand { command_id, params }
+                if is_desktop_host_routed_command(command_id) && !should_bypass_native_file_picker(command_id, params) =>
+            {
+                out.host_commands.push((command_id.clone(), params.clone()));
+            }
+            UiIntent::EngineCommand { command_id, params }
+                if (command_id == "graph.insertImage" || command_id == "layout.insertImage")
+                    && params.get("path").is_none()
+                    && params.get("bytes_base64").is_none()
+                    && params.get("asset_id").is_none() =>
+            {
+                out.host_commands.push((command_id.clone(), params.clone()));
+            }
+            UiIntent::SaveExportFigureDefault | UiIntent::CloseAllModals if !out.host_commands.is_empty() => {
+                // Keep the draft and persisted defaults intact if a native picker is cancelled or the export fails.
+                out.after_host_intents.push(intent);
+            }
+            UiIntent::OpenProjectFile { initial_directory } => {
+                let params = match initial_directory {
+                    Some(dir) if !dir.trim().is_empty() => serde_json::json!({ "directory": dir }),
+                    _ => serde_json::json!({}),
+                };
+                out.host_commands.push((String::from("project.open"), params));
+            }
+            UiIntent::WorkspaceCopy { .. } if !active_is_result => {
+                out.host_copy = true;
+            }
+            UiIntent::GridCopySelection => {
+                out.host_copy = true;
+            }
+            UiIntent::GridCutSelection => {
+                out.host_cut = true;
+            }
+            UiIntent::GridPasteFromClipboard { start_coord } => {
+                out.host_paste = Some(*start_coord);
+            }
+            _ => out.remaining_intents.push(intent),
+        }
+    }
+    out
 }
 
 impl CurveBookNativeApp {
@@ -29,13 +146,59 @@ impl CurveBookNativeApp {
         }
     }
 
+    fn dispatch_donor_browse_requests(
+        &mut self,
+        ctx: &egui::Context,
+        window_id: DesktopWindowId,
+        requests: Vec<curvebook_ui_egui::egui_shell::DonorPickerTarget>,
+    ) {
+        for target in requests {
+            match self.runtime.pick_donor_file_path(window_id) {
+                Ok(Some(path)) => {
+                    if self.background.enabled && self.live.pending_live_action.is_none() {
+                        if !self.spawn_background_donor_load(ctx, window_id, target, path.clone())
+                            && let Ok(win) = self.runtime.window_mut(window_id)
+                        {
+                            let mut batch = PendingUiIntents::default();
+                            batch.push(UiIntent::LoadDonorProjectFile { target, path });
+                            let _ = win.commit_ui_intent_batch(&mut batch);
+                        }
+                    } else if let Ok(win) = self.runtime.window_mut(window_id) {
+                        let mut batch = PendingUiIntents::default();
+                        batch.push(UiIntent::LoadDonorProjectFile { target, path });
+                        let _ = win.commit_ui_intent_batch(&mut batch);
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => self.set_window_status_banner(window_id, err),
+            }
+        }
+    }
+
+    fn dispatch_donor_load_requests(
+        &mut self,
+        ctx: &egui::Context,
+        window_id: DesktopWindowId,
+        requests: Vec<(curvebook_ui_egui::egui_shell::DonorPickerTarget, String)>,
+    ) {
+        for (target, path) in requests {
+            if !self.spawn_background_donor_load(ctx, window_id, target, path.clone())
+                && let Ok(win) = self.runtime.window_mut(window_id)
+            {
+                let mut batch = PendingUiIntents::default();
+                batch.push(UiIntent::LoadDonorProjectFile { target, path });
+                let _ = win.commit_ui_intent_batch(&mut batch);
+            }
+        }
+    }
+
     fn dispatch_host_clipboard_intents(
         &mut self,
         ctx: &egui::Context,
         window_id: DesktopWindowId,
         host_copy: bool,
         host_cut: bool,
-        host_paste: bool,
+        host_paste: Option<Option<curvebook_ui_egui::GridCellCoord>>,
     ) {
         if host_copy {
             self.dispatch_clipboard_copy(ctx, window_id);
@@ -43,14 +206,35 @@ impl CurveBookNativeApp {
         if host_cut {
             self.dispatch_clipboard_cut(ctx, window_id);
         }
-        if host_paste {
-            match self.runtime.dispatch(DesktopHostEvent::ClipboardPaste { window_id, text_override: None }) {
-                Ok(_) => self.clear_window_notice_if_key(window_id, &NoticeKey::Operation(String::from("clipboard"))),
+        if let Some(start_coord) = host_paste {
+            match self.runtime.handle_clipboard_paste_at(window_id, start_coord, None, false) {
+                Ok(outcome) => self.apply_clipboard_outcome_status(window_id, &outcome),
                 Err(err) => {
                     self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("clipboard"))))
                 }
             }
         }
+    }
+
+    pub(super) fn flush_pending_grid_inline_edit(&mut self, ctx: Option<&egui::Context>, window_id: DesktopWindowId) -> Result<(), String> {
+        let Ok(win) = self.runtime.window_mut(window_id) else {
+            return Ok(());
+        };
+        let mut intents = curvebook_ui_egui::egui_shell::data_grid::take_active_grid_inline_edit_intents(win.app_mut(), ctx);
+        if intents.is_empty() {
+            return Ok(());
+        }
+        win.commit_ui_intent_batch(&mut intents).map(|_| ()).map_err(|err| {
+            let msg = err.to_string();
+            self.set_window_notice(window_id, NoticeSeverity::Error, msg.clone(), None, Some(NoticeKey::RecoveryJournal));
+            msg
+        })
+    }
+
+    /// Commit every edit still open in `window_id`: cell and title editors first, then the side panel.
+    pub(super) fn flush_open_edits(&mut self, ctx: Option<&egui::Context>, window_id: DesktopWindowId) -> Result<(), String> {
+        self.flush_pending_grid_inline_edit(ctx, window_id)?;
+        self.flush_pending_studio_edit(window_id)
     }
 
     pub(super) fn flush_pending_studio_edit(&mut self, window_id: DesktopWindowId) -> Result<(), String> {
@@ -89,6 +273,15 @@ impl CurveBookNativeApp {
                     }
                 }
             }
+            if result.is_ok() {
+                for (cmd_id, params) in win.app_mut().take_pending_nudge_commands() {
+                    if let Err(err) = win.execute_and_journal_engine(&cmd_id, params) {
+                        result = Err((err.to_string(), err.remediation));
+                        break;
+                    }
+                    flushed_any = true;
+                }
+            }
             result
         };
         if let Err((message, remediation)) = flush_res {
@@ -114,10 +307,22 @@ impl CurveBookNativeApp {
         now_secs: f64,
     ) -> RemainingUiIntentOutcome {
         if remaining_intents.is_empty() {
-            return RemainingUiIntentOutcome { committed: false, unsaved_action: None, unsaved_context: None, write_conflict_action: None };
+            return RemainingUiIntentOutcome {
+                committed: false,
+                unsaved_action: None,
+                unsaved_context: None,
+                write_conflict_action: None,
+                recovery_prompt_action: None,
+            };
         }
         let Ok(win) = self.runtime.window_mut(window_id) else {
-            return RemainingUiIntentOutcome { committed: false, unsaved_action: None, unsaved_context: None, write_conflict_action: None };
+            return RemainingUiIntentOutcome {
+                committed: false,
+                unsaved_action: None,
+                unsaved_context: None,
+                write_conflict_action: None,
+                recovery_prompt_action: None,
+            };
         };
         match win.commit_ui_intent_batch(&mut remaining_intents) {
             Ok(batch) => {
@@ -134,6 +339,7 @@ impl CurveBookNativeApp {
                 let unsaved_action = win.app_mut().egui_views.app_modals.pending_unsaved_action.take();
                 let unsaved_context = win.app_mut().egui_views.app_modals.pending_unsaved_context.take();
                 let write_conflict_action = win.app_mut().egui_views.app_modals.pending_write_conflict_action.take();
+                let recovery_prompt_action = win.app_mut().egui_views.app_modals.pending_recovery_prompt_action.take();
                 if !batch_had_error {
                     // `commit_ui_intent_batch` already published any new notice (errors, export summaries,
                     // warnings, analysis failures) directly onto this window's `UiApp`. Only clear a prior
@@ -141,7 +347,7 @@ impl CurveBookNativeApp {
                     // notices so Copied state and AccessKit event IDs remain stable (`R10.58`).
                     self.clear_window_notice_if_key(window_id, &NoticeKey::RecoveryJournal);
                 }
-                RemainingUiIntentOutcome { committed: true, unsaved_action, unsaved_context, write_conflict_action }
+                RemainingUiIntentOutcome { committed: true, unsaved_action, unsaved_context, write_conflict_action, recovery_prompt_action }
             }
             Err(journal_err) => {
                 win.app_mut().egui_views.trailing_studio.restore_failed_flush(Some(now_secs));
@@ -150,7 +356,13 @@ impl CurveBookNativeApp {
                         Some(curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::IoError, journal_err.to_string()));
                 }
                 self.set_window_notice(window_id, NoticeSeverity::Error, journal_err, None, Some(NoticeKey::RecoveryJournal));
-                RemainingUiIntentOutcome { committed: false, unsaved_action: None, unsaved_context: None, write_conflict_action: None }
+                RemainingUiIntentOutcome {
+                    committed: false,
+                    unsaved_action: None,
+                    unsaved_context: None,
+                    write_conflict_action: None,
+                    recovery_prompt_action: None,
+                }
             }
         }
     }
@@ -161,94 +373,41 @@ impl CurveBookNativeApp {
             return false;
         }
         let now_secs = ctx.input(|i| i.time);
-        let staged_this_frame =
-            self.runtime.window_mut(window_id).ok().is_some_and(|win| win.app_mut().egui_views.trailing_studio.take_staged_this_frame());
-        if self.flush_studio_edits_at(window_id, Some(now_secs), staged_this_frame).is_err() {
-            if let Ok(win) = self.runtime.window_mut(window_id) {
-                win.app_mut().egui_views.trailing_studio.restore_failed_flush(Some(now_secs));
+        let bg_active_on_window = self.has_active_background_task_on(window_id);
+        if !bg_active_on_window {
+            let staged_this_frame =
+                self.runtime.window_mut(window_id).ok().is_some_and(|win| win.app_mut().egui_views.trailing_studio.take_staged_this_frame());
+            if self.flush_studio_edits_at(window_id, Some(now_secs), staged_this_frame).is_err() {
+                if let Ok(win) = self.runtime.window_mut(window_id) {
+                    win.app_mut().egui_views.trailing_studio.restore_failed_flush(Some(now_secs));
+                }
+                self.live.pending_intents = PendingUiIntents::default();
+                return true;
             }
-            self.live.pending_intents = PendingUiIntents::default();
-            return true;
         }
         let raw_intents = std::mem::take(&mut self.live.pending_intents);
-
-        let mut remaining_intents = PendingUiIntents::default();
-        let mut host_commands: Vec<(String, serde_json::Value)> = Vec::new();
-        let mut spreadsheet_import_requests: Vec<curvebook_ui_egui::SpreadsheetImportRequest> = Vec::new();
-        let mut after_host_intents = PendingUiIntents::default();
-        let mut host_copy = false;
-        let mut host_cut = false;
-        let mut host_paste = false;
         let active_is_result = self.runtime.window(window_id).ok().is_some_and(|w| {
             let doc = w.app().document();
             doc.active_sheet_id.as_ref().is_some_and(|id| doc.result_sheet(id).is_some())
         });
-        for intent in raw_intents.intents().iter().cloned() {
-            match &intent {
-                UiIntent::RequestSpreadsheetImport(req) => {
-                    spreadsheet_import_requests.push(req.clone());
-                }
-                UiIntent::Exec(cmd)
-                    if is_desktop_host_routed_command(cmd.command_id())
-                        && cmd.to_wire_json().ok().is_some_and(|p| !should_bypass_native_file_picker(cmd.command_id(), &p)) =>
-                {
-                    if let Ok(params) = cmd.to_wire_json() {
-                        host_commands.push((cmd.command_id().to_owned(), params));
-                    }
-                }
-                UiIntent::Exec(cmd)
-                    if matches!(
-                        cmd.as_ref(),
-                        curvebook_engine::EngineCommand::GraphInsertImage(p)
-                            if p.path.is_none() && p.bytes_base64.is_none() && p.asset_id.is_none()
-                    ) || matches!(
-                        cmd.as_ref(),
-                        curvebook_engine::EngineCommand::LayoutInsertImage(p)
-                            if p.path.is_none() && p.bytes_base64.is_none() && p.asset_id.is_none()
-                    ) =>
-                {
-                    if let Ok(params) = cmd.to_wire_json() {
-                        host_commands.push((cmd.command_id().to_owned(), params));
-                    }
-                }
-                UiIntent::UiCommand { command_id, params } | UiIntent::EngineCommand { command_id, params }
-                    if is_desktop_host_routed_command(command_id) && !should_bypass_native_file_picker(command_id, params) =>
-                {
-                    host_commands.push((command_id.clone(), params.clone()));
-                }
-                UiIntent::EngineCommand { command_id, params }
-                    if (command_id == "graph.insertImage" || command_id == "layout.insertImage")
-                        && params.get("path").is_none()
-                        && params.get("bytes_base64").is_none()
-                        && params.get("asset_id").is_none() =>
-                {
-                    host_commands.push((command_id.clone(), params.clone()));
-                }
-                UiIntent::SaveExportFigureDefault | UiIntent::CloseAllModals if !host_commands.is_empty() => {
-                    // Keep the draft and persisted defaults intact if a native picker is cancelled or the export fails.
-                    after_host_intents.push(intent);
-                }
-                UiIntent::OpenProjectFile { initial_directory } => {
-                    let params = match initial_directory {
-                        Some(dir) if !dir.trim().is_empty() => serde_json::json!({ "directory": dir }),
-                        _ => serde_json::json!({}),
-                    };
-                    host_commands.push((String::from("project.open"), params));
-                }
-                UiIntent::WorkspaceCopy { .. } if !active_is_result => {
-                    host_copy = true;
-                }
-                UiIntent::GridCopySelection => {
-                    host_copy = true;
-                }
-                UiIntent::GridCutSelection => {
-                    host_cut = true;
-                }
-                UiIntent::GridPasteFromClipboard { .. } => {
-                    host_paste = true;
-                }
-                _ => remaining_intents.push(intent),
-            }
+        let offload_donor_loads = self.background.enabled && self.live.pending_live_action.is_none();
+        let PartitionedPendingIntents {
+            mut remaining_intents,
+            host_commands,
+            spreadsheet_import_requests,
+            donor_browse_requests,
+            donor_load_requests,
+            mut after_host_intents,
+            host_copy,
+            host_cut,
+            host_paste,
+            blocked_by_background,
+        } = partition_pending_intents(raw_intents, active_is_result, bg_active_on_window, offload_donor_loads);
+        if blocked_by_background {
+            let kept = self.restore_blocked_inline_edit_if_needed(window_id, &mut remaining_intents);
+            self.notify_background_task_busy_with_edit(window_id, kept);
+        } else {
+            self.frame.bg_inline_edit_snapshot = None;
         }
 
         let prev_prefs = self.runtime.window(window_id).ok().map(|w| {
@@ -258,8 +417,34 @@ impl CurveBookNativeApp {
                 w.app().saved_export_figure_default().cloned(),
             )
         });
-        let RemainingUiIntentOutcome { committed: intent_committed, unsaved_action, unsaved_context, write_conflict_action } =
-            self.commit_remaining_ui_intents(window_id, remaining_intents, now_secs);
+        let offloaded_to_background = if self.background.enabled && self.live.pending_live_action.is_none() && host_commands.is_empty() {
+            if self.background.active.is_some() {
+                false
+            } else {
+                let active_sheet_id = self.runtime.window(window_id).ok().and_then(|w| w.app().document().active_sheet_id.clone());
+                if let Some((cmd_id, params, post_intents)) =
+                    super::background_task::extract_offloadable_intent(&remaining_intents, active_sheet_id.as_ref())
+                {
+                    self.spawn_background_command(ctx, window_id, cmd_id, params, post_intents)
+                } else {
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        let RemainingUiIntentOutcome { committed: intent_committed, unsaved_action, unsaved_context, write_conflict_action, recovery_prompt_action } =
+            if offloaded_to_background {
+                RemainingUiIntentOutcome {
+                    committed: false,
+                    unsaved_action: None,
+                    unsaved_context: None,
+                    write_conflict_action: None,
+                    recovery_prompt_action: None,
+                }
+            } else {
+                self.commit_remaining_ui_intents(window_id, remaining_intents, now_secs)
+            };
         self.flush_changed_window_preferences(ctx, window_id, prev_prefs, intent_committed);
         if let Some(action) = unsaved_action {
             self.apply_egui_unsaved_close_action(ctx, window_id, action, unsaved_context);
@@ -267,7 +452,12 @@ impl CurveBookNativeApp {
         if let Some((action, prompt)) = write_conflict_action {
             self.apply_egui_write_conflict_action(Some(ctx), window_id, action, prompt);
         }
+        if let Some(action) = recovery_prompt_action {
+            self.apply_egui_recovery_prompt_action(window_id, action);
+        }
         self.dispatch_spreadsheet_import_requests(window_id, spreadsheet_import_requests);
+        self.dispatch_donor_browse_requests(ctx, window_id, donor_browse_requests);
+        self.dispatch_donor_load_requests(ctx, window_id, donor_load_requests);
         self.dispatch_host_clipboard_intents(ctx, window_id, host_copy, host_cut, host_paste);
         let dialog_before_host = if !after_host_intents.is_empty() {
             self.runtime.window(window_id).ok().map(|w| w.app().canvas_dialogs.active_dialog.clone())
@@ -314,7 +504,7 @@ impl CurveBookNativeApp {
                 || cur_fp.host.ui_scale_bits != prev_fp.host.ui_scale_bits
                 || cur_fp.host.shortcuts_json != prev_fp.host.shortcuts_json
                 || cur_fp.host.recent_items != prev_fp.host.recent_items
-                || cur_fp.compact_toolbar != prev_fp.compact_toolbar
+                || cur_fp.bool_prefs != prev_fp.bool_prefs
                 || win.app().saved_descriptive_default() != prev_desc.as_ref()
                 || win.app().saved_export_figure_default() != prev_export.as_ref();
             let workspace_changed = cur_fp.host.workspace_layout != prev_fp.host.workspace_layout;
@@ -344,6 +534,44 @@ impl CurveBookNativeApp {
         let _ = self.execute_menu_command_with_params(ctx, window_id, command_id, &serde_json::json!({}));
     }
 
+    fn route_focused_text_edit_command(&mut self, ctx: &egui::Context, command_id: &str) -> bool {
+        let key_event =
+            |key: egui::Key, modifiers: egui::Modifiers| egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers };
+        match command_id {
+            "edit.cut" => {
+                self.live.pending_synthetic_egui_batches.push_back(vec![egui::Event::Cut]);
+                ctx.request_repaint();
+                true
+            }
+            "edit.copy" => {
+                self.live.pending_synthetic_egui_batches.push_back(vec![egui::Event::Copy]);
+                ctx.request_repaint();
+                true
+            }
+            "edit.paste" => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                ctx.request_repaint();
+                true
+            }
+            "edit.undo" => {
+                self.live.pending_synthetic_egui_batches.push_back(vec![key_event(egui::Key::Z, egui::Modifiers::COMMAND)]);
+                ctx.request_repaint();
+                true
+            }
+            "edit.redo" => {
+                self.live.pending_synthetic_egui_batches.push_back(vec![key_event(egui::Key::Z, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT)]);
+                ctx.request_repaint();
+                true
+            }
+            "edit.select_all" => {
+                self.live.pending_synthetic_egui_batches.push_back(vec![key_event(egui::Key::A, egui::Modifiers::COMMAND)]);
+                ctx.request_repaint();
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn execute_menu_command_with_params(
         &mut self,
         ctx: Option<&egui::Context>,
@@ -351,18 +579,55 @@ impl CurveBookNativeApp {
         command_id: &str,
         params: &serde_json::Value,
     ) -> bool {
-        if command_id == "edit.copy"
-            && let Some(ctx_ref) = ctx
-            && (ctx_ref.text_edit_focused() || curvebook_ui_egui::egui_shell::has_label_text_selection(ctx_ref))
-        {
-            self.live.pending_synthetic_egui_batches.push_back(vec![egui::Event::Copy]);
-            ctx_ref.request_repaint();
+        crate::hang_watch::global_hang_beacon().record_command_id(command_id);
+        if command_id == "help.copy_troubleshooting_info" {
+            let info = crate::hang_watch::global_hang_beacon().format_troubleshooting_info();
+            let key = Some(NoticeKey::Operation(String::from("help.troubleshooting_info")));
+            match self.runtime.copy_plain_text(window_id, &info) {
+                Ok(outcome) => {
+                    if let Some(ctx_ref) = ctx {
+                        self.maybe_sync_plain_text_fallback(ctx_ref, &outcome);
+                    }
+                    self.set_window_notice(window_id, NoticeSeverity::Info, "Troubleshooting info copied to clipboard.", None, key);
+                }
+                Err(err) => {
+                    self.set_window_notice(window_id, NoticeSeverity::Error, format!("OS clipboard error: {err}"), None, key);
+                }
+            }
             return true;
         }
-        if self.flush_pending_studio_edit(window_id).is_err() {
+        if let Some(ctx_ref) = ctx {
+            if command_id == "edit.copy" && (ctx_ref.text_edit_focused() || curvebook_ui_egui::egui_shell::has_label_text_selection(ctx_ref)) {
+                self.live.pending_synthetic_egui_batches.push_back(vec![egui::Event::Copy]);
+                ctx_ref.request_repaint();
+                return true;
+            }
+            if ctx_ref.text_edit_focused() && self.route_focused_text_edit_command(ctx_ref, command_id) {
+                return true;
+            }
+        }
+        if self.has_active_background_task_on(window_id)
+            && !matches!(
+                command_id,
+                "app.quit" | "file.quit" | "window.close" | "file.close" | "help.copy_troubleshooting_info" | "edit.copy" | "app.preferences"
+            )
+            && !crate::desktop_host::is_pure_ui_command(command_id)
+            && crate::desktop_host::command_may_mutate_for_background_guard(command_id)
+        {
+            self.notify_background_task_busy(window_id);
+            return false;
+        }
+        // Preferences do not touch the document. During a run, committing an open edit here would
+        // change the document under the run and so discard its result; the edit stays open instead.
+        let keep_edits_open = command_id == "app.preferences" && self.has_active_background_task_on(window_id);
+        if !keep_edits_open && self.flush_open_edits(ctx, window_id).is_err() {
             return false;
         }
         if command_id == "app.preferences" {
+            let prefs_already_open = self.runtime.window(window_id).is_ok_and(|w| w.app().egui_views.app_modals.preferences_open);
+            if !prefs_already_open && self.window_has_blocking_modal(window_id) {
+                return false;
+            }
             if let Ok(win) = self.runtime.window_mut(window_id) {
                 let shortcuts = win.app().shortcuts.clone();
                 win.app_mut().egui_views.app_modals.open_preferences(&shortcuts, None);
@@ -382,7 +647,7 @@ impl CurveBookNativeApp {
         }
         if matches!(command_id, "app.quit" | "file.quit") {
             for win_id in self.runtime.window_ids() {
-                if self.flush_pending_studio_edit(win_id).is_err() {
+                if self.flush_open_edits(ctx, win_id).is_err() {
                     return false;
                 }
             }
@@ -398,9 +663,13 @@ impl CurveBookNativeApp {
                     self.lifecycle.quit_in_progress = false;
                     self.on_active_window_switched();
                 }
-                if outcome.command_id.as_deref().is_some_and(|c| matches!(c, "edit.copy" | "edit.cut")) {
+                if outcome.command_id.as_deref().is_some_and(|c| matches!(c, "edit.copy" | "edit.cut" | "edit.paste" | "table.pasteTranspose"))
+                    || outcome.action.starts_with("clipboard.")
+                {
                     self.apply_clipboard_outcome_status(window_id, &outcome);
-                    if let Some(ctx_ref) = ctx {
+                    if outcome.command_id.as_deref().is_some_and(|c| matches!(c, "edit.copy" | "edit.cut"))
+                        && let Some(ctx_ref) = ctx
+                    {
                         self.maybe_sync_plain_text_fallback(ctx_ref, &outcome);
                     }
                 } else if outcome.handled {
@@ -533,12 +802,19 @@ impl CurveBookNativeApp {
         pressed: bool,
         modifiers: egui::Modifiers,
     ) -> bool {
-        if !pressed || ctx.text_edit_focused() {
+        if !pressed {
             return false;
         }
         let Some(key_name) = egui_key_to_name(key) else {
             return false;
         };
+        // A focused text field keeps every key except the shortcuts for files and windows, which commit the
+        // open edit before they run. Ctrl+Alt is AltGr on many layouts and types a character.
+        let typing = ctx.text_edit_focused();
+        let primary_cmd = modifiers.command || modifiers.mac_cmd || modifiers.ctrl;
+        if typing && (!primary_cmd || modifiers.alt) {
+            return false;
+        }
         let (dialog_inactive, inline_active, shortcut_cmd, should_fit_sheet_on_cmd_zero) =
             self.runtime.window(window_id).ok().map_or((false, false, None, false), |w| {
                 let app = w.app();
@@ -564,11 +840,18 @@ impl CurveBookNativeApp {
                 };
                 (true, app.inline_editor.active, cmd, fit_sheet)
             });
-        if !dialog_inactive || inline_active {
+        if !dialog_inactive {
             return false;
         }
+        if typing || inline_active {
+            let Some(cmd) = shortcut_cmd.or_else(|| fallback_file_shortcut(key, modifiers).map(String::from)).filter(|c| works_while_typing(c))
+            else {
+                return false;
+            };
+            self.execute_menu_command(Some(ctx), window_id, &cmd);
+            return true;
+        }
 
-        let primary_cmd = modifiers.command || modifiers.mac_cmd || modifiers.ctrl;
         let is_cmd_zero_reset = primary_cmd && !modifiers.alt && !modifiers.shift && key == egui::Key::Num0;
 
         // 1. Consult customizable `app.shortcuts` BEFORE hardcoded fallbacks (supporting F-keys and Alt bindings too).
@@ -604,18 +887,45 @@ impl CurveBookNativeApp {
                 self.apply_ui_scale_adjustment(ctx, window_id, UiScaleAdjust::Reset);
                 return true;
             }
-            if key == egui::Key::O && !modifiers.shift {
-                self.execute_menu_command(Some(ctx), window_id, "project.open");
-                return true;
-            }
-            if key == egui::Key::S {
-                let cmd = if modifiers.shift { "project.saveAs" } else { "project.save" };
-                self.execute_menu_command(Some(ctx), window_id, cmd);
-                return true;
-            }
+        }
+        if let Some(cmd) = fallback_file_shortcut(key, modifiers) {
+            self.execute_menu_command(Some(ctx), window_id, cmd);
+            return true;
         }
         false
     }
+}
+
+/// File shortcut used when the customizable shortcuts do not claim the combination.
+fn fallback_file_shortcut(key: egui::Key, modifiers: egui::Modifiers) -> Option<&'static str> {
+    if !(modifiers.command || modifiers.mac_cmd || modifiers.ctrl) || modifiers.alt {
+        return None;
+    }
+    match key {
+        egui::Key::O if !modifiers.shift => Some("project.open"),
+        egui::Key::S if modifiers.shift => Some("project.saveAs"),
+        egui::Key::S => Some("project.save"),
+        _ => None,
+    }
+}
+
+/// Commands whose shortcut also works while a cell editor or another text field has the keyboard.
+fn works_while_typing(command_id: &str) -> bool {
+    matches!(
+        command_id,
+        "project.save"
+            | "project.saveAs"
+            | "project.open"
+            | "file.save"
+            | "file.save_as"
+            | "file.open"
+            | "window.new"
+            | "file.newWindow"
+            | "window.close"
+            | "file.close"
+            | "app.quit"
+            | "file.quit"
+    )
 }
 
 fn to_key_modifiers(modifiers: egui::Modifiers) -> KeyModifiers {
@@ -676,3 +986,7 @@ fn egui_key_to_name(key: egui::Key) -> Option<String> {
     };
     Some(String::from(literal))
 }
+
+#[cfg(test)]
+#[path = "intent_dispatch_tests.rs"]
+mod hv_tests;

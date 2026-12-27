@@ -267,6 +267,15 @@ fn inc_beta_not_converged_fallback(err: MathError, xn: f64, yn: f64, a: f64, b: 
     Err(err)
 }
 
+#[inline]
+fn normalize_xy_pair(x: f64, y: f64) -> (f64, f64) {
+    let m = x.max(y);
+    let rx = x / m;
+    let ry = y / m;
+    let sum = rx + ry;
+    (rx / sum, ry / sum)
+}
+
 /// Two-component regularized incomplete beta `I_x(a, b)` accepting both `x >= 0` and `y = 1 - x >= 0`
 /// directly so distributions (`t`, `F`) never suffer `1.0 - x` rounding when `x` is close to `1.0`.
 ///
@@ -286,9 +295,7 @@ pub fn reg_beta_xy(x: f64, y: f64, a: f64, b: f64) -> Result<f64, MathError> {
     if y == 0.0 {
         return Ok(1.0);
     }
-    let sum = x + y;
-    let xn = x / sum;
-    let yn = y / sum;
+    let (xn, yn) = normalize_xy_pair(x, y);
 
     if a >= 1e8 && b >= 1e8 {
         let (dev, ..) = beta_deviance_temme(xn, yn, a, b);
@@ -339,9 +346,7 @@ pub fn ln_reg_beta_xy(x: f64, y: f64, a: f64, b: f64) -> Result<f64, MathError> 
     if y == 0.0 {
         return Ok(0.0);
     }
-    let sum = x + y;
-    let xn = x / sum;
-    let yn = y / sum;
+    let (xn, yn) = normalize_xy_pair(x, y);
 
     if a >= 1e8 && b >= 1e8 {
         let (dev, ..) = beta_deviance_temme(xn, yn, a, b);
@@ -541,7 +546,8 @@ fn solve_beta_log_space(a: f64, b: f64, w_guess: f64, target: BetaTarget) -> Res
 
 #[cfg(test)]
 mod tests {
-    use super::{ln_reg_beta_xy, reg_beta, reg_beta_c_inv, reg_beta_inv, reg_beta_inv_pair, reg_beta_xy};
+    use super::{initial_beta_w_guess, ln_reg_beta_xy, reg_beta, reg_beta_c_inv, reg_beta_inv, reg_beta_inv_pair, reg_beta_xy, validate_beta_params};
+    use crate::error::MathError;
 
     #[test]
     fn analytical_beta_identities_and_symmetry() {
@@ -590,5 +596,58 @@ mod tests {
             let x_up = reg_beta_c_inv(a, b, 0.95).unwrap();
             assert!((x_low - x_up).abs() < 1e-14);
         }
+    }
+
+    #[test]
+    fn validate_beta_params_rejects_nonpositive_and_nonfinite() {
+        for bad in [0.0, -0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(
+                matches!(validate_beta_params(bad, 1.0), Err(MathError::InvalidParameter { name: "a", .. })),
+                "expected InvalidParameter(a) for a={bad}"
+            );
+            assert!(matches!(reg_beta(0.5, bad, 1.0), Err(MathError::InvalidParameter { name: "a", .. })), "reg_beta must reject a={bad}");
+            assert!(
+                matches!(validate_beta_params(1.0, bad), Err(MathError::InvalidParameter { name: "b", .. })),
+                "expected InvalidParameter(b) for b={bad}"
+            );
+            assert!(matches!(reg_beta(0.5, 1.0, bad), Err(MathError::InvalidParameter { name: "b", .. })), "reg_beta must reject b={bad}");
+        }
+        assert!(validate_beta_params(f64::MIN_POSITIVE, 1.0).is_ok());
+    }
+
+    #[test]
+    fn initial_beta_w_guess_approximates_log_quantile_across_regimes() {
+        // Gamma-tail regime (solve_for_y = true, a >= 2, b < 1): true y is small, ln(y) << -1.
+        let (a, b, p) = (25.0, 0.5, 0.02);
+        let (_, y_true) = reg_beta_inv_pair(a, b, p, 1.0 - p).unwrap();
+        let w_gamma = initial_beta_w_guess(a, b, p, 1.0 - p, true).unwrap();
+        assert!((w_gamma - y_true.ln()).abs() < 0.25, "gamma-tail guess {w_gamma} too far from ln(y)={}", y_true.ln());
+
+        // Carter / Cran-Martin-Thomas normal-F regime (a >= 1, b >= 1, p >= 1e-12, x < 0.5).
+        let (a, b, p) = (10.0, 200.0, 0.25);
+        let (x_true, _) = reg_beta_inv_pair(a, b, p, 1.0 - p).unwrap();
+        let w_cmt = initial_beta_w_guess(a, b, p, 1.0 - p, false).unwrap();
+        assert!((w_cmt - x_true.ln()).abs() < 0.5, "CMT guess {w_cmt} too far from ln(x)={}", x_true.ln());
+
+        // Deep-tail power asymptotic regime (p < 1e-12): ln(x) ~ (ln(p) + ln(a) + ln B(a,b)) / a.
+        let (a, b, p) = (2.0, 5.0, 1e-20);
+        let (x_true, _) = reg_beta_inv_pair(a, b, p, 1.0 - p).unwrap();
+        let w_deep = initial_beta_w_guess(a, b, p, 1.0 - p, false).unwrap();
+        assert!((w_deep - x_true.ln()).abs() < 1e-3, "deep-tail guess {w_deep} too far from ln(x)={}", x_true.ln());
+    }
+
+    #[test]
+    fn reg_beta_xy_and_ln_reg_beta_xy_prescale_overflow_and_subnormal_pairs() {
+        // oracle: analytical symmetry I_{1/2}(a, a) = 1/2, ln I_{1/2}(a, a) = -ln(2).
+        for &(x, y) in &[(1e308_f64, 1e308_f64), (f64::MAX, f64::MAX), (f64::from_bits(1), f64::from_bits(1))] {
+            let val = super::reg_beta_xy(x, y, 2.0, 2.0).unwrap();
+            assert!((val - 0.5).abs() < 1e-14, "x={x:e} y={y:e}: reg_beta_xy={val}");
+            let ln_val = super::ln_reg_beta_xy(x, y, 2.0, 2.0).unwrap();
+            assert!((ln_val - (-std::f64::consts::LN_2)).abs() < 1e-14, "x={x:e} y={y:e}: ln_reg_beta_xy={ln_val}");
+        }
+        // Asymmetric overflow pair (1e308 + 1.5e308 > f64::MAX, x_n = 0.4) matches direct reg_beta(0.4, 2, 3).
+        let asym = super::reg_beta_xy(1e308, 1.5e308, 2.0, 3.0).unwrap();
+        let ref_val = reg_beta(0.4, 2.0, 3.0).unwrap();
+        assert!((asym - ref_val).abs() < 1e-14, "asym={asym} vs ref={ref_val}");
     }
 }

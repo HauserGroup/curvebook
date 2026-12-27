@@ -13,10 +13,10 @@ use curvebook_math::SafeClamp;
 
 mod gallery;
 mod hero_recent;
+pub mod recent_summary;
 #[cfg(test)]
 mod tests;
-
-pub use gallery::{build_sample_creation_intent, build_sample_creation_intent_with_options};
+pub use gallery::{CloneExternalDonorInfo, CloneExternalDonorState, build_sample_creation_intent, build_sample_creation_intent_with_options};
 
 use gallery::{
     ensure_clone_source_default, render_clone_options_submodal, render_middle_import_data, render_middle_new_table, render_middle_open_example,
@@ -253,6 +253,7 @@ pub struct WelcomeSchemaDraft {
     pub clone_rerun_analyses: bool,
     pub clone_override_replicates: bool,
     pub clone_override_replicates_count: usize,
+    pub clone_override_subcolumn_mode: Option<curvebook_doc::SubcolumnMode>,
 }
 
 impl Default for WelcomeSchemaDraft {
@@ -294,6 +295,7 @@ impl Default for WelcomeSchemaDraft {
             clone_rerun_analyses: true,
             clone_override_replicates: false,
             clone_override_replicates_count: 3,
+            clone_override_subcolumn_mode: None,
         }
     }
 }
@@ -309,8 +311,12 @@ pub struct WelcomeHubEguiState {
     pub additional_table_types_open: bool,
     /// Remembers whether **Reuse an Analysis** last showed **Clone Pipeline** (`true`) or **New from Template** (`false`).
     pub reuse_prefers_clone: bool,
+    /// Whether the **Clone Options** submodal is currently open over the Welcome Hub (`R34.3`).
     pub clone_options_open: bool,
+    /// Draft snapshot captured when opening **Clone Options** so **Cancel** restores prior choices.
     pub clone_options_snapshot: Option<WelcomeSchemaDraft>,
+    /// Cached external `.curvebook` / `.cbtemplate` donor metadata for Clone Pipeline (Pitfall #20).
+    pub clone_donor: CloneExternalDonorState,
     pub open_file_path_draft: String,
     pub open_file_request_count: u64,
     pub template_error: Option<String>,
@@ -883,7 +889,7 @@ fn render_glyph_row_button(
             spec.enabled,
             spec.enabled && resp.hovered(),
             spec.enabled && resp.is_pointer_button_down_on(),
-            None,
+            super::ui_kit::ButtonBorder::None,
         );
         if spec.enabled && resp.has_focus() {
             stroke = Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring);
@@ -902,13 +908,13 @@ fn render_glyph_row_button(
 
     let text_rect = Rect::from_min_max(Pos2::new(rect.left() + 22.0, rect.top() + 2.0), Pos2::new(rect.right() - 4.0, rect.bottom() - 2.0));
     ui.painter().with_clip_rect(text_rect.intersect(ui.clip_rect())).galley(
-        Pos2::new(text_rect.left(), super::ui_kit::centered_singleline_text_y(rect, &galley)),
+        Pos2::new(text_rect.left(), super::ui_kit::centered_singleline_text_y(ui.painter(), rect, &galley)),
         galley,
         fg,
     );
 
     if ellipsized {
-        resp = resp.on_hover_text(spec.label);
+        resp = super::ui_kit::show_tooltip(&resp, tokens, super::ui_kit::TooltipSpec::new(spec.label));
     }
     let a11y_label = spec.label.to_owned();
     let (enabled, selected, a11y_role) = (spec.enabled, spec.selected, spec.a11y_role);
@@ -977,13 +983,13 @@ fn render_disclosure_button(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut Frame
         super::ui_kit::elided_galley(ui.painter(), label, FontId::proportional(tokens.metrics.font_ui_body_pt), fg, text_max_w, false);
     let text_rect = Rect::from_min_max(Pos2::new(rect.left() + 20.0, rect.top() + 2.0), Pos2::new(rect.right() - 4.0, rect.bottom() - 2.0));
     ui.painter().with_clip_rect(text_rect.intersect(ui.clip_rect())).galley(
-        Pos2::new(text_rect.left(), rect.center().y - galley.size().y * 0.5),
+        Pos2::new(text_rect.left(), super::ui_kit::centered_singleline_text_y(ui.painter(), rect, &galley)),
         galley,
         fg,
     );
 
     if ellipsized {
-        resp = resp.on_hover_text(label);
+        resp = super::ui_kit::show_tooltip(&resp, tokens, super::ui_kit::TooltipSpec::new(label));
     }
     let a11y_label = label.to_owned();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, enabled, a11y_label.clone()));
@@ -1066,6 +1072,8 @@ fn render_recent_pill_button(
 
 fn render_action_button(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ActionButtonSpec<'_>) -> bool {
     let role = if spec.primary { super::ui_kit::ButtonRole::Primary } else { super::ui_kit::ButtonRole::Secondary };
+    let tooltip_mode =
+        if spec.z_layer == ZLayer::ModalDialog { super::ui_kit::TooltipMode::ModalAlwaysOpen } else { super::ui_kit::TooltipMode::Standard };
     let (_, clicked) = super::ui_kit::button(
         ui,
         tokens,
@@ -1080,6 +1088,7 @@ fn render_action_button(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInsp
             enabled: spec.enabled,
             disabled_reason: (!spec.enabled).then(|| spec.disabled_reason.unwrap_or("unavailable")),
             z_layer: spec.z_layer,
+            tooltip_mode,
             skip_offscreen: true,
             ..super::ui_kit::ButtonSpec::new(spec.label)
         },
@@ -1103,7 +1112,11 @@ fn render_check_toggle(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspe
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: spec.z_layer,
             value: json!({ "checked": spec.checked }),
-            tooltip_mode: super::ui_kit::TooltipMode::Standard,
+            tooltip_mode: if spec.z_layer == ZLayer::ModalDialog {
+                super::ui_kit::TooltipMode::ModalAlwaysOpen
+            } else {
+                super::ui_kit::TooltipMode::Standard
+            },
         },
     )
 }
@@ -1116,67 +1129,45 @@ fn render_int_stepper(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspec
         ui.allocate_space(slot);
         return out;
     }
-    let dec_id = format!("{widget_id}.dec");
-    let inc_id = format!("{widget_id}.inc");
+    let (dec_id, inc_id) = (format!("{widget_id}.dec"), format!("{widget_id}.inc"));
+    let off = (!enabled).then_some("Enable the option above to edit");
+    let dec_reason = off.or_else(|| (out <= *range.start()).then_some("Already at minimum value"));
+    let inc_reason = off.or_else(|| (out >= *range.end()).then_some("Already at maximum value"));
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let lbl_w = (ui.available_width() - 96.0).max(40.0);
         super::ui_kit::plain_clipped_label(ui, label, lbl_w, 22.0, FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_primary, false);
-
-        if render_action_button(
-            ui,
-            tokens,
-            meta,
-            ActionButtonSpec {
-                max_w: 24.0,
-                primary: false,
-                enabled: enabled && out > *range.start(),
-                label: "-",
-                widget_id: &dec_id,
-                command_id: None,
-                disabled_reason: None,
-                z_layer,
-            },
-        ) && enabled
-            && out > *range.start()
-        {
+        let can_dec = enabled && out > *range.start();
+        let dec_spec = ActionButtonSpec {
+            max_w: 24.0,
+            primary: false,
+            enabled: can_dec,
+            label: "-",
+            widget_id: &dec_id,
+            command_id: None,
+            disabled_reason: dec_reason,
+            z_layer,
+        };
+        if render_action_button(ui, tokens, meta, dec_spec) && can_dec {
             out -= 1;
         }
         render_plain_clipped_label_w(ui, &out.to_string(), 32.0, FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_strong);
-        if render_action_button(
-            ui,
-            tokens,
-            meta,
-            ActionButtonSpec {
-                max_w: 24.0,
-                primary: false,
-                enabled: enabled && out < *range.end(),
-                label: "+",
-                widget_id: &inc_id,
-                command_id: None,
-                disabled_reason: None,
-                z_layer,
-            },
-        ) && enabled
-            && out < *range.end()
-        {
+        let can_inc = enabled && out < *range.end();
+        let inc_spec = ActionButtonSpec {
+            max_w: 24.0,
+            primary: false,
+            enabled: can_inc,
+            label: "+",
+            widget_id: &inc_id,
+            command_id: None,
+            disabled_reason: inc_reason,
+            z_layer,
+        };
+        if render_action_button(ui, tokens, meta, inc_spec) && can_inc {
             out += 1;
         }
     });
     out
-}
-
-fn render_usize_stepper(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: StepperSpec<'_, usize>) -> usize {
-    let start = i64::try_from(*spec.range.start()).unwrap_or(0);
-    let end = i64::try_from(*spec.range.end()).unwrap_or(i64::MAX);
-    let val = i64::try_from(spec.value).unwrap_or(start);
-    let out = render_int_stepper(
-        ui,
-        tokens,
-        meta,
-        StepperSpec { widget_id: spec.widget_id, label: spec.label, value: val, range: start..=end, enabled: spec.enabled, z_layer: spec.z_layer },
-    );
-    usize::try_from(out).unwrap_or(*spec.range.start())
 }
 
 fn render_clipped_text_label(

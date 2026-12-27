@@ -162,11 +162,29 @@ fn format_registry_lookup_and_roundtrips() {
     let mut reg = FormatRegistry::default_registry();
     assert_eq!(
         reg.supported_import_formats().into_iter().map(|d| d.id).collect::<Vec<_>>(),
-        vec!["curvebook", "curvebook.d", "cbtemplate", "prism", "pzfx", "xlsx", "csv", "tsv"]
+        vec!["curvebook", "curvebook.d", "cbtemplate", "cbplate", "prism", "pzfx", "xlsx", "csv", "tsv"]
     );
     assert_eq!(
         reg.supported_export_formats().into_iter().map(|d| d.id).collect::<Vec<_>>(),
-        vec!["curvebook", "curvebook.d", "cbtemplate", "prism", "pzfx", "csv", "tsv", "json", "svg", "pdf", "png", "tiff", "emf", "pptx", "docx"]
+        vec![
+            "curvebook",
+            "curvebook.d",
+            "cbtemplate",
+            "cbplate",
+            "prism",
+            "pzfx",
+            "csv",
+            "tsv",
+            "json",
+            "svg",
+            "pdf",
+            "png",
+            "jpg",
+            "tiff",
+            "emf",
+            "pptx",
+            "docx"
+        ]
     );
     assert_eq!(reg.exporter_by_format("prism").unwrap().descriptor().kind, FormatKind::ForeignProject);
 
@@ -513,6 +531,8 @@ fn build_v9_provenance_fixture() -> ProjectDocument {
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
         provenance_summary: String::from("Imported link"),
         owned_cells: None,
+        source_digest: None,
+        record_source_constants: false,
     });
     doc.add_data_sheet(ds2).unwrap();
 
@@ -533,7 +553,8 @@ fn build_v9_provenance_fixture() -> ProjectDocument {
         hide_if_non_significant: false,
         stroke_width_pt: 0.75,
         font_size_pt: 8.5,
-        bracket_step_pt: 12.0,
+        bracket_step_pt: Some(12.0),
+        cells: None,
     });
     gspec.compact_letter_display = Some(CompactLetterDisplaySpec::new("imp-fit"));
     gspec.annotations.push(GraphAnnotation::EmbeddedResultTable {
@@ -1156,7 +1177,7 @@ fn schema_v10_wave2_options_roundtrip_and_v9_strict_streaming_validation() {
     // 1. Round-trip v10 TwoGroupSpec (equivalence, bootstrap_ci, bayes_factor) and DescriptiveSpec (bootstrap_ci).
     let mut doc = sample_column_project("V10 Wave2 Roundtrip");
     let src_id = doc.data_sheets[0].id.as_str().to_owned();
-    let expected_eq = EquivalenceSpec { lower: -1.25, upper: 1.75, unit: EquivalenceBoundsUnit::Standardized };
+    let expected_eq = EquivalenceSpec { lower: -1.25, upper: 1.75, unit: EquivalenceBoundsUnit::Standardized, reason: None };
     let expected_boot = BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 2_500, seed: 98_765 };
     let expected_bf = BayesFactorSpec { prior_scale_r: 1.0 };
     let tg_spec = AnalysisSpec::new(
@@ -1164,7 +1185,7 @@ fn schema_v10_wave2_options_roundtrip_and_v9_strict_streaming_validation() {
         src_id.as_str(),
         AnalysisKind::TwoGroupComparison(TwoGroupSpec {
             method: TwoGroupMethod::UnpairedT,
-            equivalence: Some(expected_eq),
+            equivalence: Some(expected_eq.clone()),
             bootstrap_ci: Some(expected_boot),
             bayes_factor: Some(expected_bf),
             ..Default::default()

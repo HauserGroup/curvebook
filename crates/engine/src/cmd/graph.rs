@@ -22,28 +22,29 @@ mod tests;
 
 pub(super) use annotation_patch::{is_default_frequency_y_title, parse_line_dash_style};
 pub(crate) use axis_series_patch::default_series_like;
+pub(super) use helpers::resolve_source_data_sheet_slices;
 pub(super) use helpers::{
     parse_canvas_resize_mode, parse_figure_canvas_preset, parse_rect_pt, parse_rgba8, resolve_graph_create_source_sheet, safe_scale_ratio,
-    scale_finite, scale_rect_pt, validate_graph_spec_in_doc,
+    scale_finite, scale_locked_rect_pt, scale_rect_pt, validate_graph_spec_in_doc,
 };
-pub(crate) use helpers::{resolve_source_data_sheet, resolve_source_data_sheet_slices};
 pub(crate) use overlays::{
     exec_graph_add_annotation, exec_graph_add_comparison_brackets, exec_graph_set_compact_letter_display, exec_graph_set_regression_overlay,
 };
 pub use params::{
     AdditionalTickParam, ApplyCanvasPresetParams, GraphAddAnnotationParams, GraphAddComparisonBracketsParams, GraphApplyStyleFromParams,
-    GraphCreateParams, GraphDismissAdvisoryParams, GraphFormatSelectedPointsParams, GraphInitializeParams, GraphInsertImageParams,
-    GraphLinkAxesParams, GraphRestoreAdvisoriesParams, GraphSetAdditionalTicksParams, GraphSetAxesParams, GraphSetCompactLetterDisplayParams,
-    GraphSetDirectLabelOffsetParams, GraphSetKindParams, GraphSetRegressionOverlayParams, GraphSetSeriesParams, GraphSetSpecParams,
-    GraphUnlinkAxesParams, GraphUpdateFigureStyleParams, GraphUpdateImageParams, PointCoordParam, PointStyleOverrideParam, PreflightCheckParams,
+    GraphApplyStyleParams, GraphCreateParams, GraphDismissAdvisoryParams, GraphFormatSelectedPointsParams, GraphInitializeParams,
+    GraphInsertImageParams, GraphLinkAxesParams, GraphRestoreAdvisoriesParams, GraphSetAdditionalTicksParams, GraphSetAxesParams,
+    GraphSetCompactLetterDisplayParams, GraphSetDirectLabelOffsetParams, GraphSetKindParams, GraphSetRegressionOverlayParams, GraphSetSeriesParams,
+    GraphSetSpecParams, GraphUnlinkAxesParams, GraphUpdateFigureStyleParams, GraphUpdateImageParams, PointCoordParam, PointStyleOverrideParam,
+    PreflightCheckParams,
 };
 pub(super) use params::{GraphAddAnnotationSchema, GraphSetSpecSchema};
 pub(super) use runners::{GraphImageInsertArgs, configure_histogram_from_frequency_spec, insert_image_on_graph};
 pub(crate) use runners::{
-    exec_graph_apply_canvas_preset, exec_graph_apply_style_from, exec_graph_create, exec_graph_dismiss_advisory, exec_graph_format_selected_points,
-    exec_graph_initialize, exec_graph_insert_image, exec_graph_link_axes, exec_graph_preflight_check, exec_graph_restore_advisories,
-    exec_graph_set_additional_ticks, exec_graph_set_axes, exec_graph_set_direct_label_offset, exec_graph_set_kind, exec_graph_set_series,
-    exec_graph_set_spec, exec_graph_unlink_axes, exec_graph_update_figure_style, exec_graph_update_image,
+    exec_graph_apply_canvas_preset, exec_graph_apply_style, exec_graph_apply_style_from, exec_graph_create, exec_graph_dismiss_advisory,
+    exec_graph_format_selected_points, exec_graph_initialize, exec_graph_insert_image, exec_graph_link_axes, exec_graph_preflight_check,
+    exec_graph_restore_advisories, exec_graph_set_additional_ticks, exec_graph_set_axes, exec_graph_set_direct_label_offset, exec_graph_set_kind,
+    exec_graph_set_series, exec_graph_set_spec, exec_graph_unlink_axes, exec_graph_update_figure_style, exec_graph_update_image,
 };
 
 use super::CommandSpec;

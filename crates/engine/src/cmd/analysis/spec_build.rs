@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use curvebook_doc::{
     AnalysisDomainKind, AnalysisKind, AnalysisSpec, ContingencySpec, DataSheet, DescriptiveSpec, ErrorCode, MultivariateSpec, NestedAnalysisSpec,
-    OutlierSpec, ProjectDocument, SurvivalAnalysisSpec, TableArchetype, TableKind, TransformAnalysisSpec, VariableColumn, VariableRole,
+    OutlierSpec, ProjectDocument, StudyIntent, SurvivalAnalysisSpec, TableArchetype, TableKind, TransformAnalysisSpec, VariableColumn, VariableRole,
 };
 use curvebook_math::PValueFormat;
 use serde_json::{Map, Value, json};
@@ -13,6 +13,7 @@ use crate::cmd::helpers::{bad_input, next_unique_sheet_id, parse_serde_enum, par
 use crate::cmd::params::{deserialize_strict, json_finite_f64};
 use crate::{EngineError, ExternalPathPolicy};
 
+use super::column_roles::{NamedColumns, assign_columns_from_selection};
 use super::{
     AnalysisDomain, CommonAnalysisMetadata, RunAnalysisParams, compare_groups, descriptive, insert_common_metadata_into_map, parse_u64_json_value,
     parse_usize_json_value, regression_fit, survival_multivariate,
@@ -56,11 +57,16 @@ pub(super) fn try_raw_analysis_spec(
         validate_confidence_percent(spec.confidence_level.percent())?;
         apply_metadata_updates(
             &mut spec,
-            parsed.title.as_ref().map(Option::as_deref),
-            parsed.confidence_percent,
-            parsed.selected_data_sets.as_deref(),
-            parsed.p_value_format.as_ref(),
-            parsed.show_significance_stars,
+            &CommonAnalysisMetadata {
+                title: parsed.title.as_ref(),
+                confidence_percent: parsed.confidence_percent,
+                selected_data_sets: parsed.selected_data_sets.as_deref(),
+                p_value_format: parsed.p_value_format.as_ref(),
+                show_significance_stars: parsed.show_significance_stars,
+                experimental_unit: parsed.experimental_unit.as_ref(),
+                target_estimand: parsed.target_estimand.as_ref(),
+                study_intent: parsed.study_intent.as_ref(),
+            },
         )?;
         let table_kind = require_analyzable_data_sheet(doc, &spec_src)?.kind();
         validate_domain_and_compat(&spec.kind, domain, table_kind)?;
@@ -79,12 +85,15 @@ pub(super) fn try_raw_analysis_spec(
             &mut obj,
             "custom_title",
             "confidence_level",
-            CommonAnalysisMetadata {
+            &CommonAnalysisMetadata {
                 title: parsed.title.as_ref(),
                 confidence_percent: parsed.confidence_percent,
                 selected_data_sets: parsed.selected_data_sets.as_deref(),
                 p_value_format: parsed.p_value_format.as_ref(),
                 show_significance_stars: parsed.show_significance_stars,
+                experimental_unit: parsed.experimental_unit.as_ref(),
+                target_estimand: parsed.target_estimand.as_ref(),
+                study_intent: parsed.study_intent.as_ref(),
             },
         );
         let spec: AnalysisSpec = deserialize_strict(&Value::Object(obj), "")?;
@@ -129,16 +138,27 @@ pub(super) fn build_analysis_spec(
         let mut spec = AnalysisSpec::new(id, source_sheet_id, kind)?;
         apply_metadata_updates(
             &mut spec,
-            parsed.title.as_ref().map(Option::as_deref),
-            parsed.confidence_percent,
-            parsed.selected_data_sets.as_deref(),
-            parsed.p_value_format.as_ref(),
-            parsed.show_significance_stars,
+            &CommonAnalysisMetadata {
+                title: parsed.title.as_ref(),
+                confidence_percent: parsed.confidence_percent,
+                selected_data_sets: parsed.selected_data_sets.as_deref(),
+                p_value_format: parsed.p_value_format.as_ref(),
+                show_significance_stars: parsed.show_significance_stars,
+                experimental_unit: parsed.experimental_unit.as_ref(),
+                target_estimand: parsed.target_estimand.as_ref(),
+                study_intent: parsed.study_intent.as_ref(),
+            },
         )?;
-        sync_multiplicity_and_confidence(&mut spec, parsed.confidence_percent.is_some(), has_explicit_alpha_param(combined))?;
+        let explicit_conf = parsed.confidence_percent.is_some();
+        let explicit_alpha = has_explicit_alpha_param(combined) || (!explicit_conf && kind_object_has_multiplicity_threshold(combined));
+        sync_multiplicity_and_confidence(&mut spec, explicit_conf, explicit_alpha)?;
         spec
     };
 
+    if let Some(source_ds) = spec.source_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)) {
+        validate_selected_data_sets_for_sheet(source_ds, &spec)?;
+        assign_columns_from_selection(source_ds, &mut spec, NamedColumns::new(combined, None))?;
+    }
     let explicit_empty_selection = parsed.selected_data_sets.as_ref().is_some_and(Vec::is_empty);
     finalize_built_analysis_spec(doc, &mut spec, explicit_empty_selection)?;
     Ok(spec)
@@ -176,6 +196,38 @@ pub(super) fn finalize_built_analysis_spec(
 pub(super) fn has_explicit_alpha_param(val: &Value) -> bool {
     val.get("alpha").is_some_and(|v| !v.is_null())
         || val.get("multiplicity").and_then(Value::as_object).is_some_and(|m| m.get("threshold").is_some_and(|t| !t.is_null()))
+}
+
+pub(super) fn kind_object_has_multiplicity_threshold(val: &Value) -> bool {
+    let Some(kind_obj) = val.get("kind").and_then(Value::as_object) else {
+        return false;
+    };
+    kind_obj.values().any(|inner| {
+        let Some(obj) = inner.as_object() else {
+            return false;
+        };
+        if obj.get("multiplicity").and_then(Value::as_object).is_some_and(|m| m.get("threshold").is_some_and(|t| !t.is_null())) {
+            return true;
+        }
+        obj.values().any(|sub| {
+            sub.as_object()
+                .and_then(|s| s.get("multiplicity"))
+                .and_then(Value::as_object)
+                .is_some_and(|m| m.get("threshold").is_some_and(|t| !t.is_null()))
+        })
+    })
+}
+
+pub(super) fn kind_multiplicity_threshold(kind: &AnalysisKind) -> Option<f64> {
+    match kind {
+        AnalysisKind::OneWayAnova(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::Ancova(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::FactorialAnova(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::NestedComparison(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::MultipleRowTTests(s) => Some(s.multiplicity.threshold),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => Some(multiplicity.threshold),
+        _ => None,
+    }
 }
 
 fn kind_multiplicity_mut(kind: &mut AnalysisKind) -> Option<&mut curvebook_doc::MultiplicitySpec> {
@@ -291,6 +343,9 @@ pub(super) fn reject_extra_keys_without_creation(parsed: &RunAnalysisParams) -> 
         || parsed.selected_data_sets.is_some()
         || parsed.p_value_format.is_some()
         || parsed.show_significance_stars.is_some()
+        || parsed.experimental_unit.is_some()
+        || parsed.target_estimand.is_some()
+        || parsed.study_intent.is_some()
         || parsed.create_graph.is_some()
         || parsed.graph_sheet_id.is_some()
     {
@@ -317,27 +372,51 @@ pub(super) fn extract_clean_patch_map(spec: &mut AnalysisSpec, params_val: Optio
             .as_f64()
             .filter(|v| v.is_finite())
             .ok_or_else(|| bad_input("`confidence_percent` must be a finite percentage in (1.0, 99.99]"))?;
-        apply_metadata_updates(spec, None, Some(pct), None, None, None)?;
+        apply_metadata_updates(spec, &CommonAnalysisMetadata { confidence_percent: Some(pct), ..Default::default() })?;
     }
     if let Some(title_val) = cleaned.remove("title") {
-        match title_val {
-            Value::Null => apply_metadata_updates(spec, Some(None), None, None, None, None)?,
-            Value::String(ref s) => apply_metadata_updates(spec, Some(Some(s.as_str())), None, None, None, None)?,
+        let title_opt = match title_val {
+            Value::Null => None,
+            Value::String(s) => Some(s),
             _ => return Err(bad_input("`title` must be a string or null")),
-        }
+        };
+        apply_metadata_updates(spec, &CommonAnalysisMetadata { title: Some(&title_opt), ..Default::default() })?;
     }
     if let Some(sel_val) = cleaned.remove("selected_data_sets") {
         let Value::Array(arr) = sel_val else {
             return Err(bad_input("`selected_data_sets` must be an array of dataset indices"));
         };
-        apply_metadata_updates(spec, None, None, Some(&arr), None, None)?;
+        apply_metadata_updates(spec, &CommonAnalysisMetadata { selected_data_sets: Some(&arr), ..Default::default() })?;
     }
     if let Some(pv_val) = cleaned.remove("p_value_format") {
-        apply_metadata_updates(spec, None, None, None, Some(&pv_val), None)?;
+        apply_metadata_updates(spec, &CommonAnalysisMetadata { p_value_format: Some(&pv_val), ..Default::default() })?;
     }
     if let Some(stars_val) = cleaned.remove("show_significance_stars") {
         let show = stars_val.as_bool().ok_or_else(|| bad_input("`show_significance_stars` must be a boolean"))?;
-        apply_metadata_updates(spec, None, None, None, None, Some(show))?;
+        apply_metadata_updates(spec, &CommonAnalysisMetadata { show_significance_stars: Some(show), ..Default::default() })?;
+    }
+    if let Some(unit_val) = cleaned.remove("experimental_unit") {
+        let unit_opt = match unit_val {
+            Value::Null => None,
+            Value::String(s) => Some(s),
+            _ => return Err(bad_input("`experimental_unit` must be a string or null")),
+        };
+        apply_metadata_updates(spec, &CommonAnalysisMetadata { experimental_unit: Some(&unit_opt), ..Default::default() })?;
+    }
+    if let Some(est_val) = cleaned.remove("target_estimand") {
+        let est_opt = match est_val {
+            Value::Null => None,
+            Value::String(s) => Some(s),
+            _ => return Err(bad_input("`target_estimand` must be a string or null")),
+        };
+        apply_metadata_updates(spec, &CommonAnalysisMetadata { target_estimand: Some(&est_opt), ..Default::default() })?;
+    }
+    if let Some(intent_val) = cleaned.remove("study_intent") {
+        let intent_opt = match intent_val {
+            Value::Null => None,
+            other => Some(parse_serde_enum::<StudyIntent>(&other, "study_intent")?),
+        };
+        apply_metadata_updates(spec, &CommonAnalysisMetadata { study_intent: Some(&intent_opt), ..Default::default() })?;
     }
     Ok(Some(cleaned))
 }
@@ -444,7 +523,35 @@ pub(super) fn persist_default_mv_columns(source_ds: &DataSheet, spec: &mut Analy
                 spec.selected_data_sets = numeric_cols;
             }
         }
-        _ => {}
+        // These read the selection as given, or name their columns themselves (`column_roles`).
+        AnalysisKind::Transform(_)
+        | AnalysisKind::DescriptiveStats(_)
+        | AnalysisKind::OutlierDetection(_)
+        | AnalysisKind::MultipleRowTTests(_)
+        | AnalysisKind::OneWayAnova(_)
+        | AnalysisKind::NestedComparison(_)
+        | AnalysisKind::Contingency(_)
+        | AnalysisKind::RocCurve(_)
+        | AnalysisKind::FitSplineLowess(_)
+        | AnalysisKind::PowerAnalysis(_)
+        | AnalysisKind::SimpleLogisticRegression(_)
+        | AnalysisKind::LeveneTest(_)
+        | AnalysisKind::AreaUnderCurve(_)
+        | AnalysisKind::ImportedSnapshot(_)
+        | AnalysisKind::RowStatistics(_)
+        | AnalysisKind::FractionOfTotal(_)
+        | AnalysisKind::CurveCalculus(_)
+        | AnalysisKind::MonteCarloSimulation(_)
+        | AnalysisKind::FrequencyDistribution(_)
+        | AnalysisKind::BlandAltman(_)
+        | AnalysisKind::PassingBablok(_)
+        | AnalysisKind::GeneralizedLinearModel(_)
+        | AnalysisKind::Ancova(_)
+        | AnalysisKind::FactorialAnova(_)
+        | AnalysisKind::CochranMantelHaenszel(_)
+        | AnalysisKind::PValueStack(_)
+        | AnalysisKind::Manova(_)
+        | AnalysisKind::CompetingRisks(_) => {}
     }
 }
 
@@ -505,39 +612,41 @@ fn is_key_allowed_for_kind(kind: &AnalysisKind, key: &str, mode: KeyValidationMo
     }
 }
 
-pub(super) fn apply_metadata_updates(
-    spec: &mut AnalysisSpec,
-    title: Option<Option<&str>>,
-    confidence_percent: Option<f64>,
-    selected_data_sets: Option<&[Value]>,
-    p_value_format: Option<&Value>,
-    show_significance_stars: Option<bool>,
-) -> Result<(), EngineError> {
-    if let Some(title_opt) = title {
+pub(super) fn apply_metadata_updates(spec: &mut AnalysisSpec, meta: &CommonAnalysisMetadata<'_>) -> Result<(), EngineError> {
+    if let Some(title_opt) = meta.title {
         match title_opt {
             None => spec.set_custom_title(None)?,
             Some(s) => {
-                let custom = if s.trim().is_empty() { None } else { Some(s.to_owned()) };
+                let custom = if s.trim().is_empty() { None } else { Some(s.clone()) };
                 spec.set_custom_title(custom)?;
             }
         }
     }
-    if let Some(pct) = confidence_percent {
+    if let Some(pct) = meta.confidence_percent {
         validate_confidence_percent(pct)?;
         spec.set_confidence_percent(pct)?;
     }
-    if let Some(vals) = selected_data_sets {
+    if let Some(vals) = meta.selected_data_sets {
         let mut indices = Vec::with_capacity(vals.len());
         for v in vals {
             indices.push(parse_usize_json_value(v, "selected_data_sets")?);
         }
         spec.selected_data_sets = indices;
     }
-    if let Some(pv_val) = p_value_format {
+    if let Some(pv_val) = meta.p_value_format {
         spec.p_value_format = parse_p_value_format(pv_val)?;
     }
-    if let Some(show) = show_significance_stars {
+    if let Some(show) = meta.show_significance_stars {
         spec.show_significance_stars = show;
+    }
+    if let Some(unit_opt) = meta.experimental_unit {
+        spec.set_experimental_unit(unit_opt.clone())?;
+    }
+    if let Some(est_opt) = meta.target_estimand {
+        spec.set_target_estimand(est_opt.clone())?;
+    }
+    if let Some(intent_opt) = meta.study_intent {
+        spec.set_study_intent(*intent_opt);
     }
     Ok(())
 }
@@ -550,6 +659,7 @@ fn parse_analysis_kind(
     source_ds: &DataSheet,
     path_policy: &ExternalPathPolicy,
 ) -> Result<AnalysisKind, EngineError> {
+    let kind_is_explicit_object = kind_val.is_some_and(Value::is_object);
     let mut kind = if let Some(kv) = kind_val
         && kv.is_object()
     {
@@ -562,6 +672,15 @@ fn parse_analysis_kind(
         }
     };
     apply_kind_patch_and_overrides(&mut kind, params)?;
+    if !kind_is_explicit_object {
+        let is_given = |key: &str| params.get(key).is_some_and(|v| !v.is_null());
+        let given = compare_groups::GivenRmSettings {
+            new_analysis: true,
+            sphericity: is_given("sphericity_correction"),
+            reml: is_given("mixed_effects_reml"),
+        };
+        compare_groups::apply_factorial_rm_defaults(&mut kind, None, given);
+    }
     validate_map_keys_for_kind(&kind, extra, KeyValidationMode::Create, "parameter")?;
     Ok(kind)
 }
@@ -576,11 +695,14 @@ fn infer_default_kind(
         return regression_fit::resolve_fit_shorthand("nonlinear", params, Some(source_ds), path_policy);
     }
     match domain {
-        AnalysisDomain::TransformOnly => Ok(regression_fit::default_transform_math()),
+        AnalysisDomain::TransformOnly => Ok(regression_fit::default_transform_math(params)),
         AnalysisDomain::FitOnly => regression_fit::resolve_fit_shorthand("nonlinear", params, Some(source_ds), path_policy),
         AnalysisDomain::StatsOnly | AnalysisDomain::Any => match source_ds.kind() {
             TableKind::Xy => regression_fit::resolve_fit_shorthand("nonlinear", params, Some(source_ds), path_policy),
-            TableKind::Column => Ok(AnalysisKind::OneWayAnova(curvebook_doc::OneWayAnovaSpec::default())),
+            TableKind::Column => Ok(match &source_ds.archetype {
+                curvebook_doc::TableArchetype::Column(col) => compare_groups::default_column_kind(col),
+                _ => AnalysisKind::OneWayAnova(curvebook_doc::OneWayAnovaSpec::default()),
+            }),
             TableKind::Grouped => Ok(AnalysisKind::FactorialAnova(compare_groups::default_factorial_anova(false))),
             TableKind::Contingency => Ok(AnalysisKind::Contingency(ContingencySpec::default())),
             TableKind::Survival => Ok(AnalysisKind::Survival(survival_multivariate::default_km_survival())),
@@ -597,12 +719,12 @@ pub(super) fn resolve_kind_shorthand(
     source_ds: Option<&DataSheet>,
     path_policy: &ExternalPathPolicy,
 ) -> Result<AnalysisKind, EngineError> {
-    if let Some(mut kind) = regression_fit::resolve_transform_shorthand(name) {
-        if let AnalysisKind::Transform(TransformAnalysisSpec::Math { ref mut y_transform, .. }) = kind
-            && params.get("pharmacology_preset").is_some_and(|v| !v.is_null())
-            && params.get("y_transform").is_none()
+    if let Some(mut kind) = regression_fit::resolve_transform_shorthand(name, params) {
+        if let AnalysisKind::Transform(TransformAnalysisSpec::RandomSample { ref mut seed, .. }) = kind
+            && params.get("seed").is_none_or(Value::is_null)
         {
-            *y_transform = None;
+            *seed = curvebook_platform::random_js_safe_seed()
+                .map_err(|err| EngineError::with_code(ErrorCode::IoError, format!("failed to generate random sample seed: {err}")))?;
         }
         return Ok(kind);
     }
@@ -694,6 +816,7 @@ fn is_omitted_optional_field(kind: &AnalysisKind, key: &str) -> bool {
 fn field_expects_whole_int(kind: &AnalysisKind, key: &str) -> bool {
     match kind {
         AnalysisKind::LinearRegression(_) => matches!(key, "plot_segments" | "mv_x_columns" | "mv_y_columns"),
+        AnalysisKind::SimpleLogisticRegression(_) => matches!(key, "plot_segments"),
         AnalysisKind::NonlinearRegression(_) => matches!(key, "plot_segments" | "mv_y_column" | "output_significant_digits"),
         AnalysisKind::TwoGroupComparison(_) | AnalysisKind::OneWayAnova(_) | AnalysisKind::NestedComparison(_) => {
             matches!(key, "mv_group_column" | "mv_response_column" | "permutation_count" | "permutation_seed")
@@ -704,18 +827,13 @@ fn field_expects_whole_int(kind: &AnalysisKind, key: &str) -> bool {
         AnalysisKind::Ancova(_) => {
             matches!(key, "mv_group_column" | "mv_response_column" | "covariate_columns" | "permutation_count" | "permutation_seed")
         }
+        AnalysisKind::Manova(_) => matches!(key, "group_column" | "response_columns"),
         AnalysisKind::DescriptiveStats(_) => matches!(key, "significant_digits"),
         AnalysisKind::Contingency(_) => {
-            matches!(
-                key,
-                "nnt_treatment_row"
-                    | "nnt_outcome_column"
-                    | "contingency_count_column"
-                    | "exposure_column"
-                    | "outcome_column"
-                    | "stratum_column"
-                    | "count_column"
-            )
+            matches!(key, "nnt_treatment_row" | "nnt_outcome_column" | "contingency_count_column")
+        }
+        AnalysisKind::CochranMantelHaenszel(_) => {
+            matches!(key, "exposure_column" | "outcome_column" | "stratum_column" | "count_column")
         }
         AnalysisKind::Survival(_) => {
             matches!(key, "mv_time_column" | "mv_status_column" | "mv_status_columns" | "mv_group_column" | "covariate_columns")
@@ -862,6 +980,7 @@ const CUSTOM_HANDLED_PATCH_KEYS: &[&str] = &[
     "summary",
     "denominator",
     "ci_method",
+    "diagnostic_ci_method",
     "lognormal_mode",
     "sphericity_correction",
     "reml_zero_variance_policy",

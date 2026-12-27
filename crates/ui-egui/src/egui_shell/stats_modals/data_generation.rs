@@ -8,7 +8,7 @@ use crate::dialogs_canvas::{ActiveDialog, RandomizationSchemeKind, SimDistKind, 
 use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::{ControlEnablement, evaluate_dialog_button_for_app, evaluate_dialog_widget};
 
-use crate::egui_shell::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpec};
+use crate::egui_shell::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpec, U64InputSpec};
 use crate::egui_shell::stat_anova_modal::column_titles_for_draft;
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
@@ -24,15 +24,15 @@ use crate::egui_shell::ui_kit::ModalShellSpec;
 pub fn render_dialogs_r9_modal(
     ctx: &Context,
     app: &UiApp,
-    _state: &mut StatsModalsEguiState,
+    state: &mut StatsModalsEguiState,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> StatsModalFrameReport {
     let locale = normalize_locale(&app.locale);
     match &app.canvas_dialogs.active_dialog {
-        ActiveDialog::RandomizeGroups => render_randomize_groups_modal(ctx, app, locale, tokens, meta, intents),
-        ActiveDialog::RandomSampleRows { .. } => render_random_sample_modal(ctx, app, locale, tokens, meta, intents),
+        ActiveDialog::RandomizeGroups => render_randomize_groups_modal(ctx, app, state, locale, tokens, meta, intents),
+        ActiveDialog::RandomSampleRows { .. } => render_random_sample_modal(ctx, app, state, locale, tokens, meta, intents),
         ActiveDialog::SimulateDistributions => render_simulate_dist_modal(ctx, app, locale, tokens, meta, intents),
         _ => StatsModalFrameReport::default(),
     }
@@ -86,6 +86,7 @@ fn render_r9_footer(
 
 fn handle_r9_keyboard(ctx: &Context, ok_enabled: bool, intents: &mut PendingUiIntents) {
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
+        let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     } else if !ctx.egui_wants_keyboard_input() && ok_enabled && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
     {
@@ -93,24 +94,32 @@ fn handle_r9_keyboard(ctx: &Context, ok_enabled: bool, intents: &mut PendingUiIn
     }
 }
 
+const SEED_VALIDATION_MSG: &str = "Seed must be a whole number from 1 to 9007199254740991.";
+
+fn effective_r9_ok_enablement(app: &UiApp, state: &StatsModalsEguiState, error_key: &str) -> ControlEnablement {
+    if let Some(err) = state.numeric_field_errors.get(error_key) {
+        return ControlEnablement::disabled(err.clone());
+    }
+    evaluate_dialog_button_for_app(app, "ok").unwrap_or_else(ControlEnablement::enabled)
+}
+
 fn render_randomize_groups_modal(
     ctx: &Context,
     app: &UiApp,
+    state: &mut StatsModalsEguiState,
     locale: &str,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> StatsModalFrameReport {
     let rg = &app.canvas_dialogs.randomize_groups;
-    let ok_en = evaluate_dialog_button_for_app(app, "ok").unwrap_or_else(ControlEnablement::enabled);
-    let mut dummy = ();
     let capture = show_analysis_modal(
-        AnalysisModalHost { ctx, tokens, meta, intents, state: &mut dummy },
+        AnalysisModalHost { ctx, tokens, meta, intents, state },
         ModalShellSpec::analysis_dialog(ctx, "dialog.randomize_groups", tr(locale, "w6.view.modal.randomize_groups"), 580.0, 460.0)
             .with_banner(Some("Generate balanced or permuted-block treatment group assignments."), "rand_groups.banner")
             .with_footer_reserve(40.0),
         |_, _, _, _| {},
-        |ui, _, _w, _h, meta, intents| {
+        |ui, state, _w, _h, meta, intents| {
             let mut form = FormCtx::modal(ui, tokens, meta);
             form.section_title_with_tooltip(
                 "Treatment Arms Presets",
@@ -180,16 +189,39 @@ fn render_randomize_groups_modal(
                     intents.push(UiIntent::UpdateRandomizeGroupsState(Box::new(next)));
                 }
             }
-            let seed_val = rg.seed.to_string();
-            let step_seed = form.stepper_row(StepperRowSpec::new("rand_groups.seed", "PRNG Seed", &seed_val));
-            if step_seed != 0 {
+            form.ui.add_space(4.0);
+            let mut next_seed = None;
+            form.horizontal(|row| {
+                next_seed = row.u64_input(
+                    U64InputSpec {
+                        widget_id: "rand_groups.seed",
+                        error_key: "rand_groups.seed",
+                        draft_id: egui::Id::unique(("rand_groups.seed.draft", state.open_generation)),
+                        label: "PRNG Seed:",
+                        width_pt: 168.0,
+                        current_value: rg.seed,
+                        min: 1,
+                        max: curvebook_platform::MAX_JS_SAFE_SEED,
+                        invalid_message: SEED_VALIDATION_MSG,
+                    },
+                    &mut state.numeric_field_errors,
+                );
+            });
+            if let Some(seed) = next_seed {
                 let mut next = rg.clone();
-                next.seed = if step_seed > 0 { rg.seed.saturating_add(1) } else { rg.seed.saturating_sub(1).max(1) };
+                next.seed = seed;
                 intents.push(UiIntent::UpdateRandomizeGroupsState(Box::new(next)));
             }
+            if let Some(err) = state.numeric_field_errors.get("rand_groups.seed").cloned() {
+                form.inline_field_error("rand_groups.seed.error", &err);
+            }
         },
-        |ui, _state, meta, intents| render_r9_footer(ui, locale, &ok_en, tokens, meta, intents),
+        |ui, state, meta, intents| {
+            let ok_en = effective_r9_ok_enablement(app, state, "rand_groups.seed");
+            render_r9_footer(ui, locale, &ok_en, tokens, meta, intents);
+        },
     );
+    let ok_en = effective_r9_ok_enablement(app, state, "rand_groups.seed");
     handle_r9_keyboard(ctx, ok_en.enabled, intents);
     StatsModalFrameReport::from(capture)
 }
@@ -197,6 +229,7 @@ fn render_randomize_groups_modal(
 fn render_random_sample_modal(
     ctx: &Context,
     app: &UiApp,
+    state: &mut StatsModalsEguiState,
     locale: &str,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
@@ -204,7 +237,6 @@ fn render_random_sample_modal(
 ) -> StatsModalFrameReport {
     let rs = &app.canvas_dialogs.random_sample_rows;
     let doc = app.document();
-    let ok_en = evaluate_dialog_button_for_app(app, "ok").unwrap_or_else(ControlEnablement::enabled);
     let max_sample_rows =
         rs.source_sheet_id.as_ref().and_then(|sid| doc.data_sheet(sid)).map_or(5000, |ds| ds.archetype.row_count().clamp_or_lo(1, 5000));
     let prop_en = if rs.stratify_column.is_none() {
@@ -213,18 +245,17 @@ fn render_random_sample_modal(
         evaluate_dialog_widget(&app.canvas_dialogs, doc, "sample.proportional_allocation")
     };
 
-    let mut dummy = ();
     let capture = show_analysis_modal(
-        AnalysisModalHost { ctx, tokens, meta, intents, state: &mut dummy },
+        AnalysisModalHost { ctx, tokens, meta, intents, state },
         ModalShellSpec::analysis_dialog(ctx, "dialog.random_sample_rows", tr(locale, "cmd.table.randomSampleRows"), 660.0, 480.0)
-            .with_banner(Some("Draw a reproducible simple or stratified random sample of rows."), "rand_sample.banner")
+            .with_banner(Some("Draw a simple or stratified random sample of rows using the recorded seed."), "rand_sample.banner")
             .with_footer_reserve(40.0),
         |_, _, _, _| {},
-        |ui, _, avail_w, _h, meta, intents| {
+        |ui, state, avail_w, _h, meta, intents| {
             let titles = column_titles_for_draft(doc, rs.source_sheet_id.as_ref());
-            let render_left = |ui: &mut Ui, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents| {
+            let mut render_left = |ui: &mut Ui, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents| {
                 let mut form = FormCtx::modal(ui, tokens, meta);
-                form.section_title_with_tooltip("Source DataSheet", "Select the data table from which rows will be randomly sampled.");
+                form.section_title_with_tooltip("Source Data Table", "Select the data table from which rows will be randomly sampled.");
                 for (idx, ds) in doc.data_sheets.iter().enumerate() {
                     let selected = rs.source_sheet_id.as_ref() == Some(&ds.id);
                     if form.modal_radio(&format!("rand_sample.src.{idx}"), &ds.title, selected, &ControlEnablement::enabled()) {
@@ -249,12 +280,31 @@ fn render_random_sample_modal(
                     };
                     intents.push(UiIntent::UpdateRandomSampleRowsState(Box::new(next)));
                 }
-                let seed_val = rs.seed.to_string();
-                let step_s = form.stepper_row(StepperRowSpec::new("rand_sample.seed", "PRNG Seed", &seed_val));
-                if step_s != 0 {
+                form.ui.add_space(4.0);
+                let mut next_seed = None;
+                form.horizontal(|row| {
+                    next_seed = row.u64_input(
+                        U64InputSpec {
+                            widget_id: "rand_sample.seed",
+                            error_key: "rand_sample.seed",
+                            draft_id: egui::Id::unique(("rand_sample.seed.draft", state.open_generation)),
+                            label: "PRNG Seed:",
+                            width_pt: 168.0,
+                            current_value: rs.seed,
+                            min: 1,
+                            max: curvebook_platform::MAX_JS_SAFE_SEED,
+                            invalid_message: SEED_VALIDATION_MSG,
+                        },
+                        &mut state.numeric_field_errors,
+                    );
+                });
+                if let Some(seed) = next_seed {
                     let mut next = rs.clone();
-                    next.seed = if step_s > 0 { rs.seed.saturating_add(1) } else { rs.seed.saturating_sub(1).max(1) };
+                    next.seed = seed;
                     intents.push(UiIntent::UpdateRandomSampleRowsState(Box::new(next)));
+                }
+                if let Some(err) = state.numeric_field_errors.get("rand_sample.seed").cloned() {
+                    form.inline_field_error("rand_sample.seed.error", &err);
                 }
             };
             let render_right = |ui: &mut Ui, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents| {
@@ -317,8 +367,12 @@ fn render_random_sample_modal(
                 render_right(ui, meta, intents);
             }
         },
-        |ui, _state, meta, intents| render_r9_footer(ui, locale, &ok_en, tokens, meta, intents),
+        |ui, state, meta, intents| {
+            let ok_en = effective_r9_ok_enablement(app, state, "rand_sample.seed");
+            render_r9_footer(ui, locale, &ok_en, tokens, meta, intents);
+        },
     );
+    let ok_en = effective_r9_ok_enablement(app, state, "rand_sample.seed");
     handle_r9_keyboard(ctx, ok_en.enabled, intents);
     StatsModalFrameReport::from(capture)
 }
@@ -360,7 +414,7 @@ fn render_simulate_dist_modal(
             }
             if form.modal_checkbox(
                 "simulate.use_multiple_variables",
-                "Create MultipleVariables table",
+                "Create Multiple Variables table",
                 sd.use_multiple_variables,
                 &ControlEnablement::enabled(),
             ) {
@@ -410,13 +464,14 @@ fn render_simulate_dist_modal(
                     }
                     intents.push(UiIntent::UpdateSimulateDistributionsState(Box::new(next)));
                 }
+                let fmt2 = |v: f64| crate::grid_view::localize_decimal_str(format!("{v:.2}"), &app.locale_preset);
                 let (p1_lbl, p1_val, p2_opt) = match col.distribution {
-                    SimDistKind::Uniform => ("Minimum", format!("{:.2}", col.min), Some(("Maximum", format!("{:.2}", col.max)))),
-                    SimDistKind::Gaussian => ("Mean (μ)", format!("{:.2}", col.mean), Some(("SD (σ)", format!("{:.2}", col.sd)))),
-                    SimDistKind::LogNormal => ("Log Mean", format!("{:.2}", col.mean_log), Some(("Log SD", format!("{:.2}", col.sd_log)))),
-                    SimDistKind::Binomial => ("Trials (n)", col.trials.to_string(), Some(("Prob (p)", format!("{:.2}", col.p)))),
-                    SimDistKind::Poisson => ("Lambda (λ)", format!("{:.2}", col.lambda), None),
-                    SimDistKind::Exponential => ("Rate (λ)", format!("{:.2}", col.rate), None),
+                    SimDistKind::Uniform => ("Minimum", fmt2(col.min), Some(("Maximum", fmt2(col.max)))),
+                    SimDistKind::Gaussian => ("Mean (μ)", fmt2(col.mean), Some(("SD (σ)", fmt2(col.sd)))),
+                    SimDistKind::LogNormal => ("Log Mean", fmt2(col.mean_log), Some(("Log SD", fmt2(col.sd_log)))),
+                    SimDistKind::Binomial => ("Trials (n)", col.trials.to_string(), Some(("Prob (p)", fmt2(col.p)))),
+                    SimDistKind::Poisson => ("Lambda (λ)", fmt2(col.lambda), None),
+                    SimDistKind::Exponential => ("Rate (λ)", fmt2(col.rate), None),
                 };
                 let s1 = form.stepper_row(StepperRowSpec::new("sim_dist.p1", p1_lbl, &p1_val));
                 if s1 != 0 {

@@ -5,7 +5,7 @@ exclude = ["fuzz"]
 default-members = ["crates/*", "apps/curvebook", "apps/curvebook-cli", "xtask"]
 
 [workspace.package]
-version = "0.1.0-beta.5"
+version = "0.4.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.99.1"
@@ -18,27 +18,52 @@ curvebook-math = { path = "crates/math" }
 curvebook-palette = { path = "crates/palette" }
 curvebook-platform = { path = "crates/platform" }
 curvebook-doc = { path = "crates/doc" }
+curvebook-transform-core = { path = "crates/transform-core" }
+curvebook-transform-curve = { path = "crates/transform-curve" }
+curvebook-transform-formula = { path = "crates/transform-formula" }
 curvebook-transform = { path = "crates/transform" }
+curvebook-stats-core = { path = "crates/stats-core" }
+curvebook-stats-anova = { path = "crates/stats-anova" }
+curvebook-stats-categorical = { path = "crates/stats-categorical" }
+curvebook-stats-power = { path = "crates/stats-power" }
+curvebook-stats-regression = { path = "crates/stats-regression" }
+curvebook-stats-multivariate = { path = "crates/stats-multivariate" }
+curvebook-stats-survival = { path = "crates/stats-survival" }
 curvebook-stats = { path = "crates/stats" }
+curvebook-fit-models = { path = "crates/fit-models" }
 curvebook-fit = { path = "crates/fit" }
 # Without their default `bundled-fonts`: binaries opt in via `features = ["bundled-fonts"]`,
 # so library crates and tooling never force bundled fonts on embedders that supply fonts at run time.
 curvebook-text = { path = "crates/text", default-features = false }
+curvebook-chart-core = { path = "crates/chart-core" }
 curvebook-chart = { path = "crates/chart" }
 curvebook-render = { path = "crates/render" }
+curvebook-format-core = { path = "crates/format-core" }
+curvebook-format-pzfx = { path = "crates/format-pzfx" }
+curvebook-format-archive = { path = "crates/format-archive" }
+curvebook-format-xlsx = { path = "crates/format-xlsx" }
 curvebook-format = { path = "crates/format" }
+curvebook-monte-carlo = { path = "crates/monte-carlo" }
 curvebook-svg = { path = "crates/svg" }
 curvebook-pdf = { path = "crates/pdf" }
+curvebook-methods-report = { path = "crates/methods-report" }
 curvebook-tools = { path = "crates/tools" }
+curvebook-i18n = { path = "crates/i18n" }
 curvebook-engine = { path = "crates/engine", default-features = false }
+curvebook-ui-nav = { path = "crates/ui-nav" }
+curvebook-ui-kit = { path = "crates/ui-kit", default-features = false }
+curvebook-ui-os = { path = "crates/ui-os" }
+curvebook-ui-state = { path = "crates/ui-state", default-features = false }
 curvebook-ui-egui = { path = "crates/ui-egui", default-features = false }
 curvebook-mcp = { path = "crates/mcp", default-features = false }
 curvebook-testkit = { path = "crates/testkit" }
 
 # serialization, archive compression, raster image decoding & property testing
+bytemuck = { version = "1.25", default-features = false, features = ["extern_crate_alloc"] }
 crc32fast = "1.5"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff"] }
+kurbo = { version = "0.13", default-features = false, features = ["std"] }
 proptest = "1"
 quick-xml = { version = "0.42", default-features = false }
 schemars = "1"
@@ -47,7 +72,7 @@ rawzip = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 toml_parser = "1.1"
-vello_cpu = { version = "0.4", default-features = false, features = ["std", "u8_pipeline"] }
+vello_cpu = { version = "0.5", default-features = false, features = ["std", "u8_pipeline", "f32_pipeline", "multithreading"] }
 weezl = { version = "0.2", default-features = false, features = ["std"] }
 
 # native GPU desktop windowing (without default_fonts to keep only permissive licenses)
@@ -56,6 +81,7 @@ egui = { version = "0.38", default-features = false }
 egui_kittest = { version = "0.38", default-features = false }
 fontdb = { version = "0.24", default-features = false }
 frizbee = "0.13"
+harfrust = { version = "0.16", default-features = false, features = ["std"] }
 muda = { version = "0.22.0", default-features = false }
 png = "0.18"
 pulldown-cmark = { version = "0.13", default-features = false }
@@ -66,7 +92,10 @@ subsetter = { version = "0.2", default-features = false }
 subtle = { version = "2", default-features = false }
 unicode-bidi = "0.3"
 unicode-normalization = "0.1"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 winresource = "0.1"
+winsafe = { version = "0.0.29", default-features = false, features = ["user"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -89,6 +118,12 @@ unreachable = "deny"
 string_slice = "deny"
 # Rust 1.100+ expanded `needless_range_loop` on nested matrix/grid loops that pass pinned CI 1.99.1.
 needless_range_loop = "allow"
+imprecise_flops = "warn"
+lossy_float_literal = "warn"
+suspicious_xor_used_as_pow = "warn"
+# Anti-clone lints: catch hidden allocations and unnecessary clones on Copy items.
+cloned_instead_of_copied = "warn"
+implicit_clone = "warn"
 
 # Workspace crates keep line tables, so panics and backtraces name file and line; dependencies
 # carry no debug info. Full debug info would make the dev target dir several times larger.
@@ -100,6 +135,40 @@ debug = false
 opt-level = 1
 debug = "line-tables-only"
 
+# Keep numerical, format, and rendering crates at opt-level = 1 (and external deps at 2) while
+# skipping LLVM optimization passes on UI, engine, MCP, CLI, and tooling crates for faster dev builds.
+[profile.dev.package.curvebook-ui-egui]
+opt-level = 0
+[profile.dev.package.curvebook-ui-kit]
+opt-level = 0
+[profile.dev.package.curvebook-ui-nav]
+opt-level = 0
+[profile.dev.package.curvebook-ui-os]
+opt-level = 0
+[profile.dev.package.curvebook-ui-state]
+opt-level = 0
+[profile.dev.package.curvebook-engine]
+opt-level = 0
+[profile.dev.package.curvebook-mcp]
+opt-level = 0
+[profile.dev.package.curvebook-testkit]
+opt-level = 0
+[profile.dev.package.curvebook]
+opt-level = 0
+[profile.dev.package.curvebook-cli]
+opt-level = 0
+[profile.dev.package.xtask]
+opt-level = 0
+
+[profile.debugging]
+inherits = "dev"
+opt-level = 0
+debug = true
+
+[profile.debugging.package."*"]
+debug = true
+
 [profile.release]
 lto = "thin"
-codegen-units = 1
+# Give LLVM room to compile in parallel without dropping ThinLTO.
+codegen-units = 16

@@ -1,19 +1,22 @@
 //! Sheet duplication and family/pipeline cloning commands (`sheet.duplicate`, `sheet.duplicateFamily`, `sheet.clonePipeline`).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use curvebook_doc::{
-    CloneDataSheetOptions, DataSheet, ErrorCode, GraphAnnotation, GraphSheet, LayoutItem, ProjectDocument, ResultSheet, ResultStatus, SheetId,
-    SheetSection, extract_template_hooks, validate_project_cells, validate_sheet_cells, validate_title,
+    CloneDataSheetOptions, DataSheet, ErrorCode, GraphAnnotation, GraphSheet, LayoutItem, LayoutSheet, LegacyLinkRef, ProjectDocument, ResultSheet,
+    ResultStatus, SheetId, SheetSection, SubcolumnMode, extract_template_hooks, validate_project_cells, validate_sheet_cells, validate_title,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::create_delete::{next_unique_id_with_reserved, next_unique_sheet_id_hyphen, projected_cloned_sheet_cells};
 use crate::cmd::Ctx;
-use crate::cmd::helpers::{bad_input, link_data_sheet_to_info, parse_sheet_id, sheet_id_exists};
-use crate::cmd::project::recalculate_dirty_with_links_and_warnings;
+use crate::cmd::helpers::{bad_input, link_data_sheet_to_info, parse_sheet_id, parse_subcolumn_mode, sheet_id_exists};
+use crate::cmd::project::{
+    collect_all_sheet_ids, collect_slice_referenced_sheet_ids, plan_external_donor_isolation_remap, recalculate_dirty_with_links_and_warnings,
+};
 use crate::{CommandOutcome, EngineError};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -74,7 +77,7 @@ pub(crate) fn exec_sheet_duplicate(ctx: &mut Ctx<'_>, parsed: DuplicateSheetPara
             validate_project_cells(existing_cells, needed)?;
             let mut copy = src.clone();
             copy.id = new_id.clone();
-            let title = parsed.title.unwrap_or_else(|| format!("{} (Copy)", copy.title));
+            let title = parsed.title.unwrap_or_else(|| crate::cmd::helpers::clip_safe_title(&format!("{} (Copy)", copy.title)));
             validate_title(&title)?;
             copy.title = title;
             copy.frozen = parsed.frozen.unwrap_or(false);
@@ -83,8 +86,27 @@ pub(crate) fn exec_sheet_duplicate(ctx: &mut Ctx<'_>, parsed: DuplicateSheetPara
             if let Some(ref iid) = linked_info {
                 link_data_sheet_to_info(&mut ctx.session.doc, iid, &new_id);
             }
-            recalc_result =
-                Some(recalculate_dirty_with_links_and_warnings(&mut ctx.session.doc, std::slice::from_ref(&new_id), None, Some(ctx.cancelled))?);
+            let copied_legacy: Vec<LegacyLinkRef> = ctx
+                .session
+                .doc
+                .legacy_unverified_links
+                .iter()
+                .filter(|l| l.sheet_id == id)
+                .map(|l| LegacyLinkRef { sheet_id: new_id.clone(), region_id: l.region_id.clone() })
+                .collect();
+            for legacy in copied_legacy {
+                if !ctx.session.doc.legacy_unverified_links.iter().any(|l| l.sheet_id == legacy.sheet_id && l.region_id == legacy.region_id) {
+                    ctx.session.doc.legacy_unverified_links.push(legacy);
+                }
+            }
+            let session = &mut *ctx.session;
+            recalc_result = Some(recalculate_dirty_with_links_and_warnings(
+                &mut session.doc,
+                std::slice::from_ref(&new_id),
+                None,
+                Some(ctx.cancelled),
+                &mut session.recalc_fingerprints,
+            )?);
         }
         SheetSection::Info => {
             let mut copy = ctx
@@ -95,7 +117,7 @@ pub(crate) fn exec_sheet_duplicate(ctx: &mut Ctx<'_>, parsed: DuplicateSheetPara
                 .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("info sheet `{}` not found", id.as_str())))?;
             copy.id = new_id.clone();
             copy.linked_data_sheets.clear();
-            let title = parsed.title.unwrap_or_else(|| format!("{} (Copy)", copy.title));
+            let title = parsed.title.unwrap_or_else(|| crate::cmd::helpers::clip_safe_title(&format!("{} (Copy)", copy.title)));
             validate_title(&title)?;
             copy.title = title;
             ctx.session.doc.add_info_sheet(copy)?;
@@ -109,7 +131,7 @@ pub(crate) fn exec_sheet_duplicate(ctx: &mut Ctx<'_>, parsed: DuplicateSheetPara
                 .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{}` not found", id.as_str())))?;
             copy.id = new_id.clone();
             copy.analysis.id = new_id.clone();
-            let title = parsed.title.unwrap_or_else(|| format!("{} (Copy)", copy.analysis.effective_title()));
+            let title = parsed.title.unwrap_or_else(|| crate::cmd::helpers::clip_safe_title(&format!("{} (Copy)", copy.analysis.effective_title())));
             validate_title(&title)?;
             copy.analysis.custom_title = Some(title);
             if let Some(ref mut ad) = copy.analyzable_data {
@@ -125,7 +147,7 @@ pub(crate) fn exec_sheet_duplicate(ctx: &mut Ctx<'_>, parsed: DuplicateSheetPara
                 .cloned()
                 .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("graph sheet `{}` not found", id.as_str())))?;
             copy.id = new_id.clone();
-            let title = parsed.title.unwrap_or_else(|| format!("{} (Copy)", copy.title));
+            let title = parsed.title.unwrap_or_else(|| crate::cmd::helpers::clip_safe_title(&format!("{} (Copy)", copy.title)));
             validate_title(&title)?;
             copy.title = title;
             ctx.session.doc.add_graph_sheet(copy)?;
@@ -138,7 +160,7 @@ pub(crate) fn exec_sheet_duplicate(ctx: &mut Ctx<'_>, parsed: DuplicateSheetPara
                 .cloned()
                 .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("layout sheet `{}` not found", id.as_str())))?;
             copy.id = new_id.clone();
-            let title = parsed.title.unwrap_or_else(|| format!("{} (Copy)", copy.title));
+            let title = parsed.title.unwrap_or_else(|| crate::cmd::helpers::clip_safe_title(&format!("{} (Copy)", copy.title)));
             validate_title(&title)?;
             copy.title = title;
             ctx.session.doc.add_layout_sheet(copy)?;
@@ -189,6 +211,10 @@ pub struct ClonePipelineParams {
     /// Source root DataSheet (or family member) ID to clone.
     #[schemars(length(min = 1))]
     pub sheet_id: String,
+    /// Optional external `.curvebook`, `.cbtemplate`, or `.curvebook.d/` donor file path (read-only).
+    #[schemars(length(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub donor_path: Option<String>,
     /// Optional explicit ID for the cloned DataSheet.
     #[schemars(length(min = 1))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -219,6 +245,9 @@ pub struct ClonePipelineParams {
     #[schemars(range(min = 1))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub override_replicates: Option<usize>,
+    /// Optional compatible subcolumn mode override (`single`, `raw_replicates`, `mean_sd`, `mean_sem`, `mean_sd_n`, `mean_sem_n`, `mean_cv_n`, `mean_low_high`, `upper_lower_limits`, `median_iqr`, or serde-tagged `SubcolumnMode`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_subcolumn_mode: Option<Value>,
     /// Clone downstream ResultSheets (defaults to true).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clone_analyses: Option<bool>,
@@ -245,6 +274,8 @@ struct FamilyCloneOptions<'a> {
     clear_column_titles: bool,
     clear_row_titles: bool,
     override_replicates: Option<usize>,
+    override_subcolumn_mode: Option<SubcolumnMode>,
+    donor_path: Option<&'a str>,
     clone_analyses: bool,
     clone_graphs: bool,
     clone_layouts: bool,
@@ -369,17 +400,25 @@ fn resolve_family_root_data_id_inner(
 
 fn clone_family_into_doc(
     doc: &mut ProjectDocument,
+    external_source: Option<(&ProjectDocument, Vec<String>)>,
     req: &FamilyCloneOptions<'_>,
     cancelled: &std::sync::atomic::AtomicBool,
+    recalc_fingerprints: &mut crate::dag::RecalcFingerprintCache,
 ) -> Result<CommandOutcome, EngineError> {
     let raw_id = parse_sheet_id(req.raw_sheet_id)?;
-    let root_data_id = resolve_family_root_data_id(doc, &raw_id)?;
+    let (ext_doc_opt, external_warnings) = match external_source {
+        Some((ext, warnings)) => (Some(ext), warnings),
+        None => (None, Vec::new()),
+    };
+    let source_doc_ref: &ProjectDocument = ext_doc_opt.unwrap_or(doc);
+    let root_data_id = resolve_family_root_data_id(source_doc_ref, &raw_id)?;
     let existing_cells = doc.total_allocated_cells()?;
+    let projected_subcols = req.override_subcolumn_mode.map(SubcolumnMode::subcolumn_count).or(req.override_replicates);
     let src_ds = {
-        let src_ref = doc
+        let src_ref = source_doc_ref
             .data_sheet(&root_data_id)
             .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("data sheet `{}` not found", root_data_id.as_str())))?;
-        let projected_cells = projected_cloned_sheet_cells(&src_ref.archetype, req.override_replicates)?;
+        let projected_cells = projected_cloned_sheet_cells(&src_ref.archetype, projected_subcols)?;
         validate_project_cells(existing_cells, projected_cells)?;
         src_ref.clone()
     };
@@ -398,7 +437,8 @@ fn clone_family_into_doc(
     };
     reserved.insert(new_data_id.as_str().to_owned());
 
-    let new_title = req.title.map_or_else(|| format!("{} ({})", src_ds.title, req.suffix_label), str::to_owned);
+    let new_title =
+        req.title.map_or_else(|| crate::cmd::helpers::clip_safe_title(&format!("{} ({})", src_ds.title, req.suffix_label)), str::to_owned);
     let clone_opts = CloneDataSheetOptions {
         title: new_title.clone(),
         keep_x_values: req.keep_x_values,
@@ -406,13 +446,42 @@ fn clone_family_into_doc(
         clear_column_titles: req.clear_column_titles,
         clear_row_titles: req.clear_row_titles,
         override_replicates: req.override_replicates,
+        override_subcolumn_mode: req.override_subcolumn_mode,
     };
     let mut cloned_ds = src_ds.clone_structure(new_data_id.clone(), &clone_opts)?;
 
     let mut id_map: BTreeMap<SheetId, SheetId> = BTreeMap::new();
     id_map.insert(root_data_id.clone(), new_data_id.clone());
 
-    let new_info_id = clone_paired_info(doc, &src_ds, &mut cloned_ds, &mut reserved, id_prefix, req.prefix.is_some())?;
+    let host_ids_before: Option<HashSet<String>> = ext_doc_opt.map(|_| collect_all_sheet_ids(doc));
+    let src_info = src_ds.info_sheet_id.as_ref().and_then(|iid| ext_doc_opt.unwrap_or(doc).info_sheet(iid).cloned());
+
+    // For external donors, pre-select family slices to copy referenced image assets (`CB-1517`)
+    // and isolate any unmapped sheet references that collide with host sheets (`CB-1516`).
+    let mut isolation_map: Option<BTreeMap<SheetId, SheetId>> = None;
+    let mut isolation_warnings: Vec<String> = Vec::new();
+    if let (Some(ext_doc), Some(host_ids)) = (ext_doc_opt, host_ids_before.as_ref()) {
+        let (donor_results, donor_graphs, donor_layouts, donor_family_keys) = preview_external_donor_family_slices(
+            ext_doc,
+            &root_data_id,
+            src_ds.info_sheet_id.as_ref(),
+            req.clone_analyses,
+            req.clone_graphs,
+            req.clone_layouts,
+        );
+        copy_referenced_image_assets(doc, ext_doc, &donor_graphs, &donor_layouts)?;
+        let referenced = collect_slice_referenced_sheet_ids(src_info.as_ref(), &donor_results, &donor_graphs, &donor_layouts);
+        let mut isolation_reserved: HashSet<String> = host_ids.clone();
+        isolation_reserved.extend(reserved.iter().cloned());
+        let (iso_map, iso_warnings) = plan_external_donor_isolation_remap(host_ids, &donor_family_keys, &referenced, &mut isolation_reserved)?;
+        reserved.extend(iso_map.values().map(|id| id.as_str().to_owned()));
+        if !iso_map.is_empty() {
+            isolation_map = Some(iso_map);
+        }
+        isolation_warnings = iso_warnings;
+    }
+
+    let new_info_id = clone_paired_info(doc, src_info.as_ref(), &mut cloned_ds, &mut reserved, id_prefix, req.prefix.is_some())?;
     if let (Some(old_info), Some(new_info)) = (&src_ds.info_sheet_id, &new_info_id) {
         id_map.insert(old_info.clone(), new_info.clone());
     }
@@ -420,81 +489,224 @@ fn clone_family_into_doc(
 
     let title_naming = TitleNaming::Suffix(req.suffix_label);
     let result_ids = if req.clone_analyses {
-        clone_downstream_results(doc, &mut id_map, &mut reserved, id_prefix, req.clear_results, title_naming)?
+        if let Some(ext_doc) = ext_doc_opt {
+            let opts = CloneResultsOptions { id_prefix, clear_results: req.clear_results, title_naming };
+            clone_downstream_results_from_slice(doc, &ext_doc.result_sheets, &mut id_map, isolation_map.as_ref(), &mut reserved, opts)?
+        } else {
+            clone_downstream_results(doc, &mut id_map, &mut reserved, id_prefix, req.clear_results, title_naming)?
+        }
+    } else {
+        Vec::new()
+    };
+    let graph_ids = if req.clone_graphs {
+        if let Some(ext_doc) = ext_doc_opt {
+            clone_downstream_graphs_from_slice(
+                doc,
+                &ext_doc.graph_sheets,
+                &mut id_map,
+                isolation_map.as_ref(),
+                &mut reserved,
+                id_prefix,
+                title_naming,
+            )?
+        } else {
+            clone_downstream_graphs(doc, &mut id_map, &mut reserved, id_prefix, title_naming)?
+        }
+    } else {
+        Vec::new()
+    };
+    let layout_ids = if req.clone_layouts {
+        if let Some(ext_doc) = ext_doc_opt {
+            clone_downstream_layouts_from_slice(doc, &ext_doc.layout_sheets, &id_map, isolation_map.as_ref(), &mut reserved, id_prefix, title_naming)?
+        } else {
+            clone_downstream_layouts(doc, &id_map, &mut reserved, id_prefix, title_naming)?
+        }
     } else {
         Vec::new()
     };
     if let Some(ref info_id) = new_info_id
         && let Some(cloned_info) = doc.info_sheet_mut(info_id)
     {
-        curvebook_doc::remap_inline_hook_tokens(&mut cloned_info.notes_markdown, &id_map);
+        let effective_map = merge_remap_maps(&id_map, isolation_map.as_ref());
+        curvebook_doc::remap_inline_hook_tokens(&mut cloned_info.notes_markdown, effective_map.as_ref());
         for note in &mut cloned_info.floating_notes {
-            curvebook_doc::remap_inline_hook_tokens(&mut note.body_markdown, &id_map);
+            curvebook_doc::remap_inline_hook_tokens(&mut note.body_markdown, effective_map.as_ref());
         }
     }
-    let graph_ids = if req.clone_graphs { clone_downstream_graphs(doc, &mut id_map, &mut reserved, id_prefix, title_naming)? } else { Vec::new() };
-    let layout_ids = if req.clone_layouts { clone_downstream_layouts(doc, &id_map, &mut reserved, id_prefix, title_naming)? } else { Vec::new() };
 
     let recalc_result = if !req.clear_results {
         let dirty_seeds: Vec<SheetId> = id_map.values().cloned().collect();
-        Some(recalculate_dirty_with_links_and_warnings(doc, &dirty_seeds, None, Some(cancelled))?)
+        Some(recalculate_dirty_with_links_and_warnings(doc, &dirty_seeds, None, Some(cancelled), recalc_fingerprints)?)
     } else {
         None
     };
     doc.select_in_navigator(&new_data_id)?;
 
-    let mut outcome = CommandOutcome::mutated(
-        req.command_id,
-        "cloned sheet pipeline",
-        json!({
-            "source_sheet_id": root_data_id.as_str(),
-            "sheet_id": new_data_id.as_str(),
-            "title": new_title,
-            "info_sheet_id": new_info_id.as_ref().map(SheetId::as_str),
-            "result_sheet_ids": result_ids,
-            "graph_sheet_ids": graph_ids,
-            "layout_sheet_ids": layout_ids,
-        }),
-    );
+    let mut payload = json!({
+        "source_sheet_id": root_data_id.as_str(),
+        "sheet_id": new_data_id.as_str(),
+        "title": new_title,
+        "info_sheet_id": new_info_id.as_ref().map(SheetId::as_str),
+        "result_sheet_ids": result_ids,
+        "graph_sheet_ids": graph_ids,
+        "layout_sheet_ids": layout_ids,
+    });
+    if let Some(dp) = req.donor_path
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert(String::from("donor_path"), json!(dp));
+    }
+    let mut outcome = CommandOutcome::mutated(req.command_id, "cloned sheet pipeline", payload);
+    outcome.warnings.extend(external_warnings);
+    outcome.warnings.extend(isolation_warnings);
     if let Some((recalc, link_warnings)) = recalc_result {
         recalc.attach_to_outcome(&mut outcome, link_warnings);
     }
     Ok(outcome)
 }
 
+/// Copy any [`ProjectImageAsset`] entries referenced by `graphs` or `layouts` from `donor` into
+/// `doc`, enforcing project image count and byte caps (`CB-1517`).
+pub(super) fn copy_referenced_image_assets(
+    doc: &mut ProjectDocument,
+    donor: &ProjectDocument,
+    graphs: &[GraphSheet],
+    layouts: &[LayoutSheet],
+) -> Result<(), EngineError> {
+    let mut referenced_ids: BTreeSet<&str> = BTreeSet::new();
+    for gs in graphs {
+        for ann in &gs.spec.annotations {
+            if let GraphAnnotation::EmbeddedImage { asset_id, .. } = ann {
+                referenced_ids.insert(asset_id.as_str());
+            }
+        }
+    }
+    for ls in layouts {
+        for item in &ls.spec.items {
+            if let LayoutItem::EmbeddedImage { asset_id, .. } = item {
+                referenced_ids.insert(asset_id.as_str());
+            }
+        }
+    }
+    for asset_id in referenced_ids {
+        if doc.image_asset(asset_id).is_none()
+            && let Some(asset) = donor.image_asset(asset_id)
+        {
+            doc.upsert_image_asset(asset.clone())?;
+        }
+    }
+    Ok(())
+}
+
+fn preview_external_donor_family_slices(
+    donor: &ProjectDocument,
+    root_data_id: &SheetId,
+    root_info_id: Option<&SheetId>,
+    clone_analyses: bool,
+    clone_graphs: bool,
+    clone_layouts: bool,
+) -> (Vec<ResultSheet>, Vec<GraphSheet>, Vec<LayoutSheet>, HashSet<SheetId>) {
+    let mut family_map: BTreeMap<SheetId, SheetId> = BTreeMap::from([(root_data_id.clone(), root_data_id.clone())]);
+    if let Some(iid) = root_info_id {
+        family_map.insert(iid.clone(), iid.clone());
+    }
+    let mut results = Vec::new();
+    if clone_analyses {
+        loop {
+            let mut progress = false;
+            for rs in &donor.result_sheets {
+                if rs.is_imported() || family_map.contains_key(&rs.id) {
+                    continue;
+                }
+                if rs.analysis.source_sheet_id.as_ref().is_some_and(|src| family_map.contains_key(src)) {
+                    family_map.insert(rs.id.clone(), rs.id.clone());
+                    results.push(rs.clone());
+                    progress = true;
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
+    }
+    let mut graphs = Vec::new();
+    if clone_graphs {
+        for gs in &donor.graph_sheets {
+            if graph_references_family(gs, &family_map) {
+                family_map.insert(gs.id.clone(), gs.id.clone());
+                graphs.push(gs.clone());
+            }
+        }
+    }
+    let mut layouts = Vec::new();
+    if clone_layouts {
+        for ls in &donor.layout_sheets {
+            if layout_references_family(ls, &family_map) {
+                family_map.insert(ls.id.clone(), ls.id.clone());
+                layouts.push(ls.clone());
+            }
+        }
+    }
+    let keys: HashSet<SheetId> = family_map.into_keys().collect();
+    (results, graphs, layouts, keys)
+}
+
+fn merge_remap_maps<'a>(
+    id_map: &'a BTreeMap<SheetId, SheetId>,
+    isolation_map: Option<&BTreeMap<SheetId, SheetId>>,
+) -> Cow<'a, BTreeMap<SheetId, SheetId>> {
+    let Some(iso) = isolation_map.filter(|m| !m.is_empty()) else {
+        return Cow::Borrowed(id_map);
+    };
+    let mut combined = id_map.clone();
+    for (k, v) in iso {
+        combined.entry(k.clone()).or_insert_with(|| v.clone());
+    }
+    Cow::Owned(combined)
+}
+
+fn layout_references_family(ls: &LayoutSheet, id_map: &BTreeMap<SheetId, SheetId>) -> bool {
+    let references_items = ls.spec.items.iter().any(|item| match item {
+        LayoutItem::LiveGraph { graph_sheet_id, .. } => id_map.contains_key(graph_sheet_id),
+        LayoutItem::LiveTable { source_sheet_id, .. } => id_map.contains_key(source_sheet_id),
+        LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => false,
+    });
+    let references_hooks = ls.spec.inline_hooks().iter().any(|hook| hook.upstream_sheet_id().is_some_and(|id| id_map.contains_key(id)));
+    references_items || references_hooks
+}
+
 fn clone_paired_info(
     doc: &mut ProjectDocument,
-    src_ds: &DataSheet,
+    src_info: Option<&curvebook_doc::InfoSheet>,
     cloned_ds: &mut DataSheet,
     reserved: &mut HashSet<String>,
     id_prefix: &str,
     has_custom_prefix: bool,
 ) -> Result<Option<SheetId>, EngineError> {
-    let Some(ref src_info_id) = src_ds.info_sheet_id else {
+    let Some(src_info) = src_info else {
         cloned_ds.info_sheet_id = None;
         return Ok(None);
     };
-    let Some(mut cloned_info) = doc.info_sheet(src_info_id).cloned() else {
-        cloned_ds.info_sheet_id = None;
-        return Ok(None);
-    };
+    let mut cloned_info = src_info.clone();
     let candidate = if has_custom_prefix { format!("{id_prefix}-info") } else { format!("info-{}", cloned_ds.id.as_str()) };
     let new_info_id = next_unique_id_with_reserved(doc, &candidate, reserved)?;
     reserved.insert(new_info_id.as_str().to_owned());
     cloned_info.id = new_info_id.clone();
     cloned_info.origin = None;
     cloned_info.linked_data_sheets = vec![cloned_ds.id.clone()];
-    let info_title = format!("{} Info", cloned_ds.title);
+    let info_title = crate::cmd::helpers::clip_safe_title(&format!("{} Info", cloned_ds.title));
     validate_title(&info_title)?;
     cloned_info.title = info_title;
-    let info_remap = BTreeMap::from([(src_info_id.clone(), new_info_id.clone())]);
-    curvebook_doc::remap_inline_hook_tokens(&mut cloned_info.notes_markdown, &info_remap);
-    for note in &mut cloned_info.floating_notes {
-        curvebook_doc::remap_inline_hook_tokens(&mut note.body_markdown, &info_remap);
-    }
     doc.add_info_sheet(cloned_info)?;
     cloned_ds.info_sheet_id = Some(new_info_id.clone());
     Ok(Some(new_info_id))
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct CloneResultsOptions<'a> {
+    pub id_prefix: &'a str,
+    pub clear_results: bool,
+    pub title_naming: TitleNaming<'a>,
 }
 
 pub(super) fn clone_downstream_results(
@@ -505,83 +717,69 @@ pub(super) fn clone_downstream_results(
     clear_results: bool,
     title_naming: TitleNaming<'_>,
 ) -> Result<Vec<String>, EngineError> {
-    let orig_len = doc.result_sheets.len();
-    let mut created = Vec::new();
-    loop {
-        let mut progress = false;
-        for idx in 0..orig_len {
-            let matches_family = doc.result_sheets.get(idx).is_some_and(|rs| {
-                !rs.is_imported() && !id_map.contains_key(&rs.id) && rs.analysis.source_sheet_id.as_ref().is_some_and(|src| id_map.contains_key(src))
-            });
-            if !matches_family {
-                continue;
-            }
-            let new_res_id = next_unique_id_with_reserved(doc, &format!("{id_prefix}-res"), reserved)?;
-            reserved.insert(new_res_id.as_str().to_owned());
-            let Some(rs) = doc.result_sheets.get(idx).cloned() else {
-                continue;
-            };
-            let orig_id = rs.id.clone();
-            let new_rs = remap_result_sheet(rs, new_res_id.clone(), id_map, clear_results, title_naming)?;
-            id_map.insert(orig_id, new_res_id.clone());
-            created.push(new_res_id.as_str().to_owned());
-            doc.add_result_sheet(new_rs)?;
-            progress = true;
-        }
-        if !progress {
-            break;
-        }
-    }
-    for created_id_str in &created {
-        let created_id = SheetId::new(created_id_str.as_str());
-        if let Some(rs) = doc.result_sheets.iter_mut().find(|r| r.id == created_id) {
-            curvebook_doc::remap_analysis_kind_references(&mut rs.analysis.kind, id_map);
-            for note in &mut rs.floating_notes {
-                curvebook_doc::remap_inline_hook_tokens(&mut note.body_markdown, id_map);
-            }
-        }
-    }
-    Ok(created)
+    let original_results = doc.result_sheets.clone();
+    let opts = CloneResultsOptions { id_prefix, clear_results, title_naming };
+    clone_downstream_results_from_slice(doc, &original_results, id_map, None, reserved, opts)
 }
 
 pub(super) fn clone_downstream_results_from_slice(
     doc: &mut ProjectDocument,
     source_results: &[ResultSheet],
     id_map: &mut BTreeMap<SheetId, SheetId>,
+    isolation_map: Option<&BTreeMap<SheetId, SheetId>>,
     reserved: &mut HashSet<String>,
-    id_prefix: &str,
-    clear_results: bool,
-    title_naming: TitleNaming<'_>,
+    opts: CloneResultsOptions<'_>,
 ) -> Result<Vec<String>, EngineError> {
-    let mut created = Vec::new();
+    let CloneResultsOptions { id_prefix, clear_results, title_naming } = opts;
+    let mut planned: Vec<(usize, SheetId)> = Vec::new();
     loop {
         let mut progress = false;
-        for rs in source_results {
+        for (idx, rs) in source_results.iter().enumerate() {
             if rs.is_imported() || id_map.contains_key(&rs.id) || !rs.analysis.source_sheet_id.as_ref().is_some_and(|src| id_map.contains_key(src)) {
                 continue;
             }
             let new_res_id = next_unique_id_with_reserved(doc, &format!("{id_prefix}-res"), reserved)?;
             reserved.insert(new_res_id.as_str().to_owned());
-            let new_rs = remap_result_sheet(rs.clone(), new_res_id.clone(), id_map, clear_results, title_naming)?;
             id_map.insert(rs.id.clone(), new_res_id.clone());
-            created.push(new_res_id.as_str().to_owned());
-            doc.add_result_sheet(new_rs)?;
+            planned.push((idx, new_res_id));
             progress = true;
         }
         if !progress {
             break;
         }
     }
-    for created_id_str in &created {
-        let created_id = SheetId::new(created_id_str.as_str());
-        if let Some(rs) = doc.result_sheets.iter_mut().find(|r| r.id == created_id) {
-            curvebook_doc::remap_analysis_kind_references(&mut rs.analysis.kind, id_map);
-            for note in &mut rs.floating_notes {
-                curvebook_doc::remap_inline_hook_tokens(&mut note.body_markdown, id_map);
-            }
+    let effective_map = merge_remap_maps(id_map, isolation_map);
+    let mut created = Vec::with_capacity(planned.len());
+    for (idx, new_res_id) in planned {
+        let Some(rs) = source_results.get(idx).cloned() else {
+            continue;
+        };
+        let mut new_rs = remap_result_sheet(rs, new_res_id.clone(), effective_map.as_ref(), clear_results, title_naming)?;
+        for note in &mut new_rs.floating_notes {
+            curvebook_doc::remap_inline_hook_tokens(&mut note.body_markdown, effective_map.as_ref());
         }
+        created.push(new_res_id.as_str().to_owned());
+        doc.add_result_sheet(new_rs)?;
     }
     Ok(created)
+}
+
+fn remap_analyzable_data_references(analyzable: &mut DataSheet, id_map: &BTreeMap<SheetId, SheetId>) {
+    if let Some(ref mut info_id) = analyzable.info_sheet_id
+        && let Some(mapped) = id_map.get(info_id)
+    {
+        *info_id = mapped.clone();
+    }
+    for region in &mut analyzable.linked_regions {
+        if let curvebook_doc::LinkSource::InternalSheet { ref mut sheet_id, .. } = region.spec.source
+            && let Some(mapped) = id_map.get(sheet_id)
+        {
+            *sheet_id = mapped.clone();
+        }
+    }
+    for note in &mut analyzable.floating_notes {
+        curvebook_doc::remap_inline_hook_tokens(&mut note.body_markdown, id_map);
+    }
 }
 
 fn remap_result_sheet(
@@ -609,11 +807,19 @@ fn remap_result_sheet(
             outlier.sheet_id = mapped.clone();
         }
     }
+    // Never leak a donor's frozen lock into cloned/pipeline-applied result sheets.
+    res.frozen = false;
     if clear_results {
         res.clear_computed_outputs();
         res.status = ResultStatus::Dirty;
-    } else if let Some(analyzable) = &mut res.analyzable_data {
-        analyzable.id = res.id.clone();
+    } else {
+        if res.status == ResultStatus::FrozenStale {
+            res.status = ResultStatus::Dirty;
+        }
+        if let Some(analyzable) = &mut res.analyzable_data {
+            analyzable.id = res.id.clone();
+            remap_analyzable_data_references(analyzable, id_map);
+        }
     }
     Ok(res)
 }
@@ -671,58 +877,47 @@ pub(super) fn clone_downstream_graphs(
     id_prefix: &str,
     title_naming: TitleNaming<'_>,
 ) -> Result<Vec<String>, EngineError> {
-    let orig_len = doc.graph_sheets.len();
-    let mut created = Vec::new();
-    for idx in 0..orig_len {
-        let matches_family = doc.graph_sheets.get(idx).is_some_and(|gs| graph_references_family(gs, id_map));
-        if !matches_family {
-            continue;
-        }
-        let new_graph_id = next_unique_id_with_reserved(doc, &format!("{id_prefix}-graph"), reserved)?;
-        reserved.insert(new_graph_id.as_str().to_owned());
-        let Some(mut cloned) = doc.graph_sheets.get(idx).cloned() else {
-            continue;
-        };
-        let orig_id = cloned.id.clone();
-        let orig_title = cloned.title.clone();
-        cloned.id = new_graph_id.clone();
-        cloned.origin = None;
-        cloned.title = title_naming.format_title(&orig_title)?;
-        curvebook_doc::remap_graph_spec_references(&mut cloned.spec, id_map);
-        for note in &mut cloned.floating_notes {
-            curvebook_doc::remap_inline_hook_tokens(&mut note.body_markdown, id_map);
-        }
-        id_map.insert(orig_id, new_graph_id.clone());
-        doc.add_graph_sheet(cloned)?;
-        created.push(new_graph_id.as_str().to_owned());
-    }
-    Ok(created)
+    let original_graphs = doc.graph_sheets.clone();
+    clone_downstream_graphs_from_slice(doc, &original_graphs, id_map, None, reserved, id_prefix, title_naming)
 }
 
 pub(super) fn clone_downstream_graphs_from_slice(
     doc: &mut ProjectDocument,
     source_graphs: &[GraphSheet],
     id_map: &mut BTreeMap<SheetId, SheetId>,
+    isolation_map: Option<&BTreeMap<SheetId, SheetId>>,
     reserved: &mut HashSet<String>,
     id_prefix: &str,
     title_naming: TitleNaming<'_>,
 ) -> Result<Vec<String>, EngineError> {
-    let mut created = Vec::new();
-    for gs in source_graphs {
+    let mut planned: Vec<(usize, SheetId)> = Vec::new();
+    for (idx, gs) in source_graphs.iter().enumerate() {
         if !graph_references_family(gs, id_map) {
             continue;
         }
         let new_graph_id = next_unique_id_with_reserved(doc, &format!("{id_prefix}-graph"), reserved)?;
         reserved.insert(new_graph_id.as_str().to_owned());
+        planned.push((idx, new_graph_id));
+    }
+    for (idx, new_graph_id) in &planned {
+        if let Some(gs) = source_graphs.get(*idx) {
+            id_map.insert(gs.id.clone(), new_graph_id.clone());
+        }
+    }
+    let effective_map = merge_remap_maps(id_map, isolation_map);
+    let mut created = Vec::with_capacity(planned.len());
+    for (idx, new_graph_id) in planned {
+        let Some(gs) = source_graphs.get(idx) else {
+            continue;
+        };
         let mut cloned = gs.clone();
         cloned.id = new_graph_id.clone();
         cloned.origin = None;
         cloned.title = title_naming.format_title(&gs.title)?;
-        curvebook_doc::remap_graph_spec_references(&mut cloned.spec, id_map);
+        curvebook_doc::remap_graph_spec_references(&mut cloned.spec, effective_map.as_ref());
         for note in &mut cloned.floating_notes {
-            curvebook_doc::remap_inline_hook_tokens(&mut note.body_markdown, id_map);
+            curvebook_doc::remap_inline_hook_tokens(&mut note.body_markdown, effective_map.as_ref());
         }
-        id_map.insert(gs.id.clone(), new_graph_id.clone());
         created.push(new_graph_id.as_str().to_owned());
         doc.add_graph_sheet(cloned)?;
     }
@@ -737,26 +932,22 @@ pub(super) fn clone_downstream_layouts(
     title_naming: TitleNaming<'_>,
 ) -> Result<Vec<String>, EngineError> {
     let original_layouts = doc.layout_sheets.clone();
-    clone_downstream_layouts_from_slice(doc, &original_layouts, id_map, reserved, id_prefix, title_naming)
+    clone_downstream_layouts_from_slice(doc, &original_layouts, id_map, None, reserved, id_prefix, title_naming)
 }
 
 pub(super) fn clone_downstream_layouts_from_slice(
     doc: &mut ProjectDocument,
-    source_layouts: &[curvebook_doc::LayoutSheet],
+    source_layouts: &[LayoutSheet],
     id_map: &BTreeMap<SheetId, SheetId>,
+    isolation_map: Option<&BTreeMap<SheetId, SheetId>>,
     reserved: &mut HashSet<String>,
     id_prefix: &str,
     title_naming: TitleNaming<'_>,
 ) -> Result<Vec<String>, EngineError> {
+    let effective_map = merge_remap_maps(id_map, isolation_map);
     let mut created = Vec::new();
     for ls in source_layouts {
-        let references_items = ls.spec.items.iter().any(|item| match item {
-            LayoutItem::LiveGraph { graph_sheet_id, .. } => id_map.contains_key(graph_sheet_id),
-            LayoutItem::LiveTable { source_sheet_id, .. } => id_map.contains_key(source_sheet_id),
-            LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => false,
-        });
-        let references_hooks = ls.spec.inline_hooks().iter().any(|hook| hook.upstream_sheet_id().is_some_and(|id| id_map.contains_key(id)));
-        if !references_items && !references_hooks {
+        if !layout_references_family(ls, id_map) {
             continue;
         }
         let new_layout_id = next_unique_id_with_reserved(doc, &format!("{id_prefix}-layout"), reserved)?;
@@ -765,9 +956,9 @@ pub(super) fn clone_downstream_layouts_from_slice(
         cloned.id = new_layout_id.clone();
         cloned.origin = None;
         cloned.title = title_naming.format_title(&ls.title)?;
-        curvebook_doc::remap_layout_spec_references(&mut cloned.spec, id_map);
+        curvebook_doc::remap_layout_spec_references(&mut cloned.spec, effective_map.as_ref());
         for note in &mut cloned.floating_notes {
-            curvebook_doc::remap_inline_hook_tokens(&mut note.body_markdown, id_map);
+            curvebook_doc::remap_inline_hook_tokens(&mut note.body_markdown, effective_map.as_ref());
         }
         created.push(new_layout_id.as_str().to_owned());
         doc.add_layout_sheet(cloned)?;
@@ -789,18 +980,43 @@ pub(crate) fn exec_sheet_duplicate_family(ctx: &mut Ctx<'_>, parsed: DuplicateFa
         clear_column_titles: false,
         clear_row_titles: false,
         override_replicates: None,
+        override_subcolumn_mode: None,
+        donor_path: None,
         clone_analyses: true,
         clone_graphs: true,
         clone_layouts: true,
         clear_results: clear_data,
     };
-    clone_family_into_doc(&mut ctx.session.doc, &req, ctx.cancelled)
+    let session = &mut *ctx.session;
+    clone_family_into_doc(&mut session.doc, None, &req, ctx.cancelled, &mut session.recalc_fingerprints)
 }
 
 pub(crate) fn exec_sheet_clone_pipeline(ctx: &mut Ctx<'_>, parsed: ClonePipelineParams) -> Result<CommandOutcome, EngineError> {
     let (keep_x, clear_y) = match parsed.clear_data {
         Some(clear_all) => (!clear_all, clear_all),
         None => (parsed.keep_x_values.unwrap_or(true), parsed.clear_y_values.unwrap_or(true)),
+    };
+    let external_donor = match parsed.donor_path.as_deref() {
+        Some(donor_path) => Some(ctx.session.path_policy.open_donor_document_via_policy(donor_path)?),
+        None => None,
+    };
+    let source_kind = {
+        let source_doc = external_donor.as_ref().map_or(&ctx.session.doc, |(d, _)| d);
+        parse_sheet_id(&parsed.sheet_id)
+            .ok()
+            .and_then(|raw| resolve_family_root_data_id(source_doc, &raw).ok())
+            .and_then(|root| source_doc.data_sheet(&root))
+            .map(DataSheet::kind)
+    };
+    let override_subcolumn_mode = match parsed.override_subcolumn_mode.as_ref() {
+        Some(v) if !v.is_null() => Some(parse_subcolumn_mode(Some(v), parsed.override_replicates, source_kind).map_err(|mut err| {
+            if err.details == Some(json!({ "pointer": "/replicates" })) {
+                err.details = Some(json!({ "pointer": "/override_replicates" }));
+                err.remediation = Some(String::from(r#"Add the count, for example `"override_replicates": 3`, or pass `{"RawReplicates": 3}`."#));
+            }
+            err
+        })?),
+        _ => None,
     };
     let req = FamilyCloneOptions {
         command_id: "sheet.clonePipeline",
@@ -814,10 +1030,14 @@ pub(crate) fn exec_sheet_clone_pipeline(ctx: &mut Ctx<'_>, parsed: ClonePipeline
         clear_column_titles: parsed.clear_column_titles.unwrap_or(false),
         clear_row_titles: parsed.clear_row_titles.unwrap_or(false),
         override_replicates: parsed.override_replicates,
+        override_subcolumn_mode,
+        donor_path: parsed.donor_path.as_deref(),
         clone_analyses: parsed.clone_analyses.unwrap_or(true),
         clone_graphs: parsed.clone_graphs.unwrap_or(true),
         clone_layouts: parsed.clone_layouts.unwrap_or(true),
         clear_results: parsed.clear_results.unwrap_or(clear_y),
     };
-    clone_family_into_doc(&mut ctx.session.doc, &req, ctx.cancelled)
+    let session = &mut *ctx.session;
+    let ext_ref = external_donor.as_ref().map(|(d, w)| (d, w.clone()));
+    clone_family_into_doc(&mut session.doc, ext_ref, &req, ctx.cancelled, &mut session.recalc_fingerprints)
 }

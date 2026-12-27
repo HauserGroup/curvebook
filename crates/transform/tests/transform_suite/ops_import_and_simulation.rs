@@ -43,13 +43,13 @@ fn mean_and_sd(values: &[f64]) -> (f64, f64) {
 
 #[test]
 fn r1_s04_05_place_grid_grows_columns_across_overwrite_insert_and_append_rows() {
-    let csv = "10,20,30,40\n11,21,31,41\n";
     for (mode, row_offset) in [(PlacementMode::Overwrite, 0), (PlacementMode::InsertRows, 0), (PlacementMode::AppendRows, 2)] {
         let mut target = col_empty("grow", 2, 2);
-        let spec = clipboard_spec(mode, CellCoord::new(0, 0, 0), ImportFilterSpec::default());
-        let report = import_csv(&mut target, csv, &spec).unwrap();
-        assert_eq!(report.cols_placed, 4, "expected 4 columns placed under {mode:?}");
-        assert_eq!(target.archetype.column_count(), 4);
+        let _ = (mode == PlacementMode::AppendRows).then(|| target.set_cell(CellCoord::new(1, 0, 0), Cell::number(1.0)).unwrap());
+        let report =
+            import_csv(&mut target, "10,20,30,40\n11,21,31,41\n", &clipboard_spec(mode, CellCoord::new(0, 0, 0), ImportFilterSpec::default()))
+                .unwrap();
+        assert_eq!((report.cols_placed, target.archetype.column_count()), (4, 4), "expected 4 columns under {mode:?}");
         let col = as_col(&target);
         assert_approx(col.data_sets[3].cells[row_offset][0].active_number().unwrap(), 40.0, 1e-12);
         assert_approx(col.data_sets[3].cells[row_offset + 1][0].active_number().unwrap(), 41.0, 1e-12);
@@ -683,14 +683,14 @@ fn fa_sec03_03_multi_info_sheet_dirty_scalar_and_import_filter_info() {
 fn fa_sec03_04_contingency_validation_after_math_norm_and_prune() {
     let s = contingency_sheet("cont", &[&[3.0, 2.0], &[4.0, 5.0]]);
     let ctx = TransformContext::default();
-    let results = [
+    for (label, res) in [
         ("negative math", execute_math_op(&s, &MathTransformOp::AddConstant(-10.0), ErrorPropagationMode::FirstOrderDeltaMethod, &ctx)),
         ("fractional norm", execute_normalize(&s, &NormalizeAnchor::FixedValue(0.0), &NormalizeAnchor::FixedValue(10.0), false, false, &ctx)),
-        ("odd-sum AverageBins", execute_prune(&s, PruneMethod::AverageBins(2), &ctx)),
-    ];
-    for (label, res) in results {
+    ] {
         assert!(matches!(res, Err(TransformError::Doc(DocError::InvalidCellValue { archetype: TableKind::Contingency, .. }))), "{label}: {res:?}");
     }
+    let prune = execute_prune(&s, PruneMethod::AverageBins(2), &ctx);
+    assert!(matches!(prune, Err(TransformError::IncompatibleTable { kind: TableKind::Contingency, .. })));
 }
 
 #[test]

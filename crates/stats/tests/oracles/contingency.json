@@ -322,6 +322,62 @@
           }
         }
       ]
+    },
+    {
+      "id": "reciprocal_or_percentages_and_large_n_fallback",
+      "kind": "tool",
+      "source": "R 4.6.1 prop.table(m, 1/2/NULL)*100, reciprocal OR, and stats::chisq.test(..., correct = FALSE) for N = 1,000,001",
+      "inputs": {},
+      "assertions": [
+        {
+          "name": "reciprocal_or",
+          "expected": 0.14285714285714285,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "row_pct_00",
+          "expected": 70,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "col_pct_00",
+          "expected": 73.68421052631578,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "total_pct_11",
+          "expected": 37.5,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        },
+        {
+          "name": "large_n_chi2",
+          "expected": 4.1681974614852955,
+          "comparator": {
+            "kind": "abs",
+            "tol": 1e-10
+          }
+        },
+        {
+          "name": "large_n_p",
+          "expected": 0.041189598759865637,
+          "comparator": {
+            "kind": "abs",
+            "tol": 9.9999999999999998e-13
+          }
+        }
+      ]
     }
   ],
   "versions": {

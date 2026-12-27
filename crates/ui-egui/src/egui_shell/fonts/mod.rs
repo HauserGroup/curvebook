@@ -17,15 +17,15 @@ use curvebook_math::SafeClamp as _;
 use curvebook_text::UI_FONTS;
 use curvebook_text::metrics::{build_minimal_truetype_font, build_symbol_fallback_truetype_font};
 
-use crate::font_discovery::{cached_host_fonts, discover_env_fonts_in_dir};
+use crate::font_discovery::{cached_host_fonts, discover_env_fonts_in_dir, wait_for_host_fonts};
 
 mod assembly;
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
-use assembly::OS_SYMBOL_FAMILIES;
-use assembly::{assemble_font_definitions_for_platform, load_bundled_into_db, load_dir_into_db};
+use assembly::{OS_SYMBOL_FAMILIES, assemble_font_definitions_for_platform, os_cjk_families_for};
+use assembly::{assemble_font_definitions_for_platform_and_precedence, load_bundled_into_db, load_dir_into_db};
 
 /// Required UI and scientific symbols guaranteed to have non-missing glyph coverage in `egui`
 /// (`R15.1` font & symbol gate).
@@ -39,16 +39,10 @@ pub const SYMBOL_FALLBACK_FONT_NAME: &str = "curvebook_symbol_fallback";
 /// [`egui::FontDefinitions::font_data`].
 pub const CLEANROOM_SANS_FALLBACK_FONT_NAME: &str = "curvebook_cleanroom_sans";
 
-/// Named [`egui::FontFamily::Name`] family holding the bold system UI face (`>= Semibold`)
-/// followed by the proportional fallback chain (§10.2).
-pub const BOLD_FONT_FAMILY: &str = "curvebook_bold";
-
-/// Named [`egui::FontFamily::Name`] family for `13 pt` aligned grid and result-table numerals
-/// selected via runtime ASCII `'0'..='9'` advance-width verification (`R20.2`).
-pub const ALIGNED_NUMERAL_FONT_FAMILY: &str = "curvebook_numeral";
-
-/// Minimum legible font size (in logical points) for keyboard shortcut keycap pills (`R20.13`).
-pub const SHORTCUT_PILL_FONT_PT: f32 = 11.5;
+pub use curvebook_ui_kit::font_roles::{
+    ALIGNED_NUMERAL_FONT_FAMILY, BOLD_FONT_FAMILY, SHORTCUT_PILL_FONT_PT, aligned_numeral_font_id, has_aligned_numeral_font, has_bold_font,
+    section_heading_font_id, set_loaded_font_flags, title_font_id,
+};
 
 /// Cap-height compensation scale applied to `Apple Symbols` fallback faces (`R20.13`).
 const APPLE_SYMBOLS_FONT_SCALE: f32 = 1.25;
@@ -56,6 +50,78 @@ const APPLE_SYMBOLS_FONT_SCALE: f32 = 1.25;
 /// Target weight for the Semibold UI family (`type.section`, `V5.8`).
 const SEMIBOLD_WEIGHT_COORD: f32 = 590.0;
 const REGULAR_WEIGHT_COORD: f32 = 400.0;
+
+/// Active script-priority group governing CJK fallback family ordering for shared Han glyphs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CjkFontPrecedence {
+    /// Default / non-CJK locales (preserves the baseline platform fallback order).
+    #[default]
+    Default,
+    /// Japanese (`ja`, `ja-*`).
+    Japanese,
+    /// Traditional Chinese (`zh-TW`, `zh-HK`, `zh-MO`, `zh-Hant`).
+    TraditionalChinese,
+    /// Simplified Chinese (`zh`, `zh-CN`, `zh-SG`, `zh-Hans`).
+    SimplifiedChinese,
+    /// Korean (`ko`, `ko-*`).
+    Korean,
+}
+
+impl CjkFontPrecedence {
+    /// Map a BCP-47 locale tag (such as `"ja"`, `"zh-TW"`, `"zh-CN"`, `"ko"`, or `"en"`) to its
+    /// CJK fallback precedence group.
+    #[must_use]
+    pub fn from_locale(locale: &str) -> Self {
+        let normalized = locale.trim().to_ascii_lowercase().replace('_', "-");
+        if normalized == "ja" || normalized.starts_with("ja-") {
+            Self::Japanese
+        } else if normalized == "ko" || normalized.starts_with("ko-") {
+            Self::Korean
+        } else if normalized == "zh-tw"
+            || normalized.starts_with("zh-tw-")
+            || normalized == "zh-hk"
+            || normalized.starts_with("zh-hk-")
+            || normalized == "zh-mo"
+            || normalized.starts_with("zh-mo-")
+            || normalized == "zh-hant"
+            || normalized.starts_with("zh-hant-")
+        {
+            Self::TraditionalChinese
+        } else if normalized == "zh" || normalized.starts_with("zh-") {
+            Self::SimplifiedChinese
+        } else {
+            Self::Default
+        }
+    }
+
+    const fn cache_index(self) -> usize {
+        match self {
+            Self::Default => 0,
+            Self::Japanese => 1,
+            Self::TraditionalChinese => 2,
+            Self::SimplifiedChinese => 3,
+            Self::Korean => 4,
+        }
+    }
+}
+
+const LOCALE_FONT_PRECEDENCE_KEY: &str = "cb.fonts.cjk_precedence";
+const PRIMARY_TTF_OVERRIDE_KEY: &str = "cb.fonts.primary_ttf_override";
+
+#[derive(Clone)]
+struct PrimaryTtfOverride {
+    key: String,
+    font_data: Arc<egui::FontData>,
+}
+
+fn apply_primary_ttf_override(definitions: &mut egui::FontDefinitions, ov: &PrimaryTtfOverride) {
+    definitions.font_data.insert(ov.key.clone(), Arc::clone(&ov.font_data));
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        let chain = definitions.families.entry(family).or_default();
+        chain.retain(|existing| existing != &ov.key);
+        chain.insert(0, ov.key.clone());
+    }
+}
 
 /// Target OS platform governing primary UI face query order and bundled-tier precedence (`V5.8`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,8 +145,7 @@ impl TargetFontPlatform {
     }
 }
 
-const BOLD_AVAILABLE_DATA_KEY: &str = "curvebook_bold_face_loaded";
-const NUMERAL_FAMILY_LOADED_DATA_KEY: &str = "curvebook_numeral_family_loaded";
+// Font family loaded flags live in `curvebook_ui_kit::font_roles`.
 
 /// Strategy chosen at runtime for [`ALIGNED_NUMERAL_FONT_FAMILY`] (`docs/design-language.md` V5.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -152,6 +217,12 @@ pub struct BuiltEguiFonts {
     pub report: FontDiscoveryReport,
 }
 
+/// Kick off background OS host-font scanning early in desktop startup so font discovery
+/// overlaps with preferences, recovery, and GPU initialization (`CB-1577`).
+pub fn start_host_font_warmup() {
+    crate::font_discovery::start_host_font_warmup();
+}
+
 /// Build [`egui::FontDefinitions`] using the default runtime configuration (`CURVEBOOK_FONTS_DIR`,
 /// optional `bundled-fonts`, host OS fonts, cleanroom sans, and deterministic symbol fallback).
 #[must_use]
@@ -169,58 +240,67 @@ pub fn install_egui_fonts(ctx: &egui::Context) -> FontDiscoveryReport {
 /// Install an already-built [`egui::FontDefinitions`] into `ctx`, recording whether [`BOLD_FONT_FAMILY`]
 /// is populated so [`has_bold_font`] and [`section_heading_font_id`] match §10.2 reliably.
 pub fn install_font_definitions(ctx: &egui::Context, definitions: egui::FontDefinitions) {
+    install_font_definitions_with_ttf_override(ctx, definitions, None);
+}
+
+/// Install [`egui::FontDefinitions`] into `ctx`, optionally prepending and remembering a primary
+/// TTF override (such as `--ttf-font`) so subsequent [`follow_locale`] CJK precedence switches
+/// preserve it at index `0` of `Proportional` and `Monospace`.
+pub fn install_font_definitions_with_ttf_override(
+    ctx: &egui::Context,
+    mut definitions: egui::FontDefinitions,
+    primary_ttf_override: Option<(String, Arc<egui::FontData>)>,
+) {
+    let ov_key = egui::Id::NULL.with(PRIMARY_TTF_OVERRIDE_KEY);
+    if let Some((key, font_data)) = primary_ttf_override {
+        let ov = PrimaryTtfOverride { key, font_data };
+        apply_primary_ttf_override(&mut definitions, &ov);
+        ctx.data_mut(|d| d.insert_temp(ov_key, ov));
+    } else {
+        ctx.data_mut(|d| d.remove::<PrimaryTtfOverride>(ov_key));
+    }
+    install_font_definitions_with_precedence(ctx, definitions, CjkFontPrecedence::Default);
+}
+
+/// Build/fetch cached desktop [`egui::FontDefinitions`] directly for `locale`'s
+/// [`CjkFontPrecedence`] and install them into `ctx` (with optional CLI primary TTF override),
+/// avoiding an unnecessary `Default`-precedence build before Frame 1 (`CB-1577`).
+pub fn install_font_definitions_for_locale_with_ttf_override(
+    ctx: &egui::Context,
+    locale: &str,
+    primary_ttf_override: Option<(String, Arc<egui::FontData>)>,
+) {
+    let precedence = CjkFontPrecedence::from_locale(locale);
+    let _ = wait_for_host_fonts();
+    let ov_key = egui::Id::NULL.with(PRIMARY_TTF_OVERRIDE_KEY);
+    let ov_stored = if let Some((key, font_data)) = primary_ttf_override {
+        let ov = PrimaryTtfOverride { key, font_data };
+        ctx.data_mut(|d| d.insert_temp(ov_key, ov.clone()));
+        Some(ov)
+    } else {
+        ctx.data_mut(|d| d.remove::<PrimaryTtfOverride>(ov_key));
+        None
+    };
+    let has_env_override = std::env::var_os("CURVEBOOK_FONTS_DIR").is_some_and(|v| !v.is_empty());
+    let mut definitions = if has_env_override {
+        build_egui_font_definitions_for_platform_and_precedence(&FontDiscoveryConfig::default(), TargetFontPlatform::current(), precedence)
+            .definitions
+    } else {
+        cached_font_bundle_for_precedence(precedence).0.clone()
+    };
+    if let Some(ov) = &ov_stored {
+        apply_primary_ttf_override(&mut definitions, ov);
+    }
+    install_font_definitions_with_precedence(ctx, definitions, precedence);
+}
+
+fn install_font_definitions_with_precedence(ctx: &egui::Context, definitions: egui::FontDefinitions, precedence: CjkFontPrecedence) {
     let has_bold = definitions.families.get(&egui::FontFamily::Name(Arc::from(BOLD_FONT_FAMILY))).is_some_and(|chain| !chain.is_empty());
     let has_numeral =
         definitions.families.get(&egui::FontFamily::Name(Arc::from(ALIGNED_NUMERAL_FONT_FAMILY))).is_some_and(|chain| !chain.is_empty());
-    ctx.data_mut(|d| {
-        d.insert_temp(egui::Id::unique(BOLD_AVAILABLE_DATA_KEY), has_bold);
-        d.insert_temp(egui::Id::unique(NUMERAL_FAMILY_LOADED_DATA_KEY), has_numeral);
-    });
+    set_loaded_font_flags(ctx, has_bold, has_numeral);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with(LOCALE_FONT_PRECEDENCE_KEY), precedence));
     ctx.set_fonts(definitions);
-}
-
-/// Returns `true` when the active font setup registered a distinct bold UI face (`>= Semibold`).
-#[must_use]
-pub fn has_bold_font(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(BOLD_AVAILABLE_DATA_KEY))).unwrap_or(false)
-}
-
-/// Returns `true` when [`ALIGNED_NUMERAL_FONT_FAMILY`] is installed on `ctx`.
-#[must_use]
-pub fn has_aligned_numeral_font(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(NUMERAL_FAMILY_LOADED_DATA_KEY))).unwrap_or(false)
-}
-
-/// Dialog and panel title font (`type.title`, `15 pt` Semibold `wght 590`, or `15 pt` proportional
-/// fallback when no bold face was loaded; `V5.1`, `V5.4`).
-#[must_use]
-pub fn title_font_id(ctx: &egui::Context, tokens: &super::Tokens) -> egui::FontId {
-    if has_bold_font(ctx) {
-        egui::FontId::new(tokens.metrics.font_ui_title_pt, egui::FontFamily::Name(Arc::from(BOLD_FONT_FAMILY)))
-    } else {
-        egui::FontId::proportional(tokens.metrics.font_ui_title_pt)
-    }
-}
-
-/// Section heading font per §10.2: `type.section` (`13 pt` bold) or `14 pt` regular fallback when no bold face was loaded.
-#[must_use]
-pub fn section_heading_font_id(ctx: &egui::Context, tokens: &super::Tokens) -> egui::FontId {
-    if has_bold_font(ctx) {
-        egui::FontId::new(tokens.metrics.font_ui_section_pt, egui::FontFamily::Name(Arc::from(BOLD_FONT_FAMILY)))
-    } else {
-        egui::FontId::proportional(14.0) // design-token-exempt: V5.1 14 pt regular section-heading fallback when no bold face is loaded
-    }
-}
-
-/// Aligned `13 pt` numeral font (`type.numeral`) backed by the runtime `'0'..='9'` advance-width
-/// check (`docs/design-language.md` V5.5).
-#[must_use]
-pub fn aligned_numeral_font_id(ctx: &egui::Context, tokens: &super::Tokens) -> egui::FontId {
-    if has_aligned_numeral_font(ctx) {
-        egui::FontId::new(tokens.metrics.font_grid_numeral_pt, egui::FontFamily::Name(Arc::from(ALIGNED_NUMERAL_FONT_FAMILY)))
-    } else {
-        egui::FontId::monospace(tokens.metrics.font_grid_numeral_pt)
-    }
 }
 
 /// Measure ASCII `'0'..='9'` advance widths on an SFNT or `.ttc` sub-face and return `true` when
@@ -246,13 +326,20 @@ pub fn face_has_uniform_ascii_digits(bytes: &[u8], face_index: u32) -> bool {
     (max_adv - min_adv) <= 0.005
 }
 
-fn cached_default_font_bundle() -> &'static (egui::FontDefinitions, bool, bool) {
-    static DEFAULT_FONT_DEFS: OnceLock<(egui::FontDefinitions, bool, bool)> = OnceLock::new();
-    DEFAULT_FONT_DEFS.get_or_init(|| {
-        let built = build_egui_font_definitions();
+fn cached_font_bundle_for_precedence(precedence: CjkFontPrecedence) -> &'static (egui::FontDefinitions, bool, bool) {
+    static CACHED_BY_PRECEDENCE: [OnceLock<(egui::FontDefinitions, bool, bool)>; 5] =
+        [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    let slot = CACHED_BY_PRECEDENCE.get(precedence.cache_index()).unwrap_or(&CACHED_BY_PRECEDENCE[0]);
+    slot.get_or_init(|| {
+        let built =
+            build_egui_font_definitions_for_platform_and_precedence(&FontDiscoveryConfig::default(), TargetFontPlatform::current(), precedence);
         let has_num = built.definitions.families.get(&egui::FontFamily::Name(Arc::from(ALIGNED_NUMERAL_FONT_FAMILY))).is_some_and(|c| !c.is_empty());
         (built.definitions, built.report.bold_face_loaded, has_num)
     })
+}
+
+fn cached_default_font_bundle() -> &'static (egui::FontDefinitions, bool, bool) {
+    cached_font_bundle_for_precedence(CjkFontPrecedence::Default)
 }
 
 /// Return process-wide cached default [`egui::FontDefinitions`] when `CURVEBOOK_FONTS_DIR` is
@@ -275,11 +362,51 @@ pub fn install_default_egui_fonts_cached(ctx: &egui::Context) {
         return;
     }
     let (defs, has_bold, has_numeral) = cached_default_font_bundle();
+    set_loaded_font_flags(ctx, *has_bold, *has_numeral);
     ctx.data_mut(|d| {
-        d.insert_temp(egui::Id::unique(BOLD_AVAILABLE_DATA_KEY), *has_bold);
-        d.insert_temp(egui::Id::unique(NUMERAL_FAMILY_LOADED_DATA_KEY), *has_numeral);
+        d.remove::<PrimaryTtfOverride>(egui::Id::NULL.with(PRIMARY_TTF_OVERRIDE_KEY));
+        d.insert_temp(egui::Id::NULL.with(LOCALE_FONT_PRECEDENCE_KEY), CjkFontPrecedence::Default);
     });
     ctx.set_fonts(defs.clone());
+}
+
+fn definitions_for_follow_locale(ctx: &egui::Context, target: CjkFontPrecedence) -> (egui::FontDefinitions, bool, bool) {
+    let ttf_override = ctx.data_mut(|d| d.get_temp::<PrimaryTtfOverride>(egui::Id::NULL.with(PRIMARY_TTF_OVERRIDE_KEY)));
+    let has_env_override = std::env::var_os("CURVEBOOK_FONTS_DIR").is_some_and(|v| !v.is_empty());
+    let (mut defs, has_bold, has_numeral) = if has_env_override {
+        let built = build_egui_font_definitions_for_platform_and_precedence(&FontDiscoveryConfig::default(), TargetFontPlatform::current(), target);
+        let has_bold = built.definitions.families.get(&egui::FontFamily::Name(Arc::from(BOLD_FONT_FAMILY))).is_some_and(|c| !c.is_empty());
+        let has_numeral =
+            built.definitions.families.get(&egui::FontFamily::Name(Arc::from(ALIGNED_NUMERAL_FONT_FAMILY))).is_some_and(|c| !c.is_empty());
+        (built.definitions, has_bold, has_numeral)
+    } else {
+        let (defs, has_bold, has_numeral) = cached_font_bundle_for_precedence(target);
+        (defs.clone(), *has_bold, *has_numeral)
+    };
+    if let Some(ov) = &ttf_override {
+        apply_primary_ttf_override(&mut defs, ov);
+    }
+    (defs, has_bold, has_numeral)
+}
+
+/// Ensure `ctx`'s CJK fallback font precedence matches `locale`.
+///
+/// Memoized in `ctx.data_mut` by [`CjkFontPrecedence`] group so repeated calls with the same locale
+/// (or another locale in the same script-priority group, e.g. `"en"` -> `"de"`) are O(1) no-ops
+/// and return `false`. Returns `true` only when `FontDefinitions` were actually reinstalled.
+pub fn follow_locale(ctx: &egui::Context, locale: &str) -> bool {
+    let target = CjkFontPrecedence::from_locale(locale);
+    let key = egui::Id::NULL.with(LOCALE_FONT_PRECEDENCE_KEY);
+    let prev = ctx.data_mut(|d| d.get_temp::<CjkFontPrecedence>(key));
+    if prev == Some(target) {
+        return false;
+    }
+    let _ = wait_for_host_fonts();
+    let (defs, has_bold, has_numeral) = definitions_for_follow_locale(ctx, target);
+    set_loaded_font_flags(ctx, has_bold, has_numeral);
+    ctx.data_mut(|d| d.insert_temp(key, target));
+    ctx.set_fonts(defs);
+    true
 }
 
 /// Build [`egui::FontDefinitions`] from an explicit [`FontDiscoveryConfig`].
@@ -291,6 +418,17 @@ pub fn build_egui_font_definitions_with_config(config: &FontDiscoveryConfig) -> 
 /// Build [`egui::FontDefinitions`] from `config` using `platform`'s UI face selection and tier order (`V5.8`).
 #[must_use]
 pub fn build_egui_font_definitions_for_platform(config: &FontDiscoveryConfig, platform: TargetFontPlatform) -> BuiltEguiFonts {
+    build_egui_font_definitions_for_platform_and_precedence(config, platform, CjkFontPrecedence::Default)
+}
+
+/// Build [`egui::FontDefinitions`] from `config` using `platform`'s UI face selection and explicit
+/// [`CjkFontPrecedence`] fallback ordering.
+#[must_use]
+pub fn build_egui_font_definitions_for_platform_and_precedence(
+    config: &FontDiscoveryConfig,
+    platform: TargetFontPlatform,
+    cjk_precedence: CjkFontPrecedence,
+) -> BuiltEguiFonts {
     let mut db = fontdb::Database::new();
     let mut env_ids = Vec::new();
     let mut bundled_ids = Vec::new();
@@ -317,7 +455,7 @@ pub fn build_egui_font_definitions_for_platform(config: &FontDiscoveryConfig, pl
         ..FontDiscoveryReport::default()
     };
 
-    assemble_font_definitions_for_platform(&db, &env_ids, &bundled_ids, &os_ids, report, platform)
+    assemble_font_definitions_for_platform_and_precedence(&db, &env_ids, &bundled_ids, &os_ids, report, platform, cjk_precedence)
 }
 
 /// Compute `FontTweak::y_offset_factor` from already-extracted SFNT vertical metrics (`V5.8`).

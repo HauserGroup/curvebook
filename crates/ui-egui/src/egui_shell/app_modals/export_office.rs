@@ -13,13 +13,16 @@ use super::super::form_ctx::{CheckItem, FormCtx, SegmentItem};
 use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, AppBtnRole, TrailingModalFooterSpec, app_button, modal_bounds, render_trailing_modal_footer};
 
 fn vector_mode_segments<'a>(locale: &'a str, prefix: &str, current: OoxmlVectorMode) -> Vec<SegmentItem<'a, OoxmlVectorMode>> {
     vec![
-        SegmentItem::new(format!("{prefix}.svg"), tr(locale, "export.ooxml.vector_svg"), OoxmlVectorMode::Svg, current == OoxmlVectorMode::Svg),
-        SegmentItem::new(format!("{prefix}.emf"), tr(locale, "export.ooxml.vector_emf"), OoxmlVectorMode::Emf, current == OoxmlVectorMode::Emf),
-        SegmentItem::new(format!("{prefix}.png"), tr(locale, "export.ooxml.vector_png"), OoxmlVectorMode::Png, current == OoxmlVectorMode::Png),
+        SegmentItem::new(format!("{prefix}.svg"), tr(locale, "export.ooxml.vector_svg"), OoxmlVectorMode::Svg, current == OoxmlVectorMode::Svg)
+            .with_tooltip(tr(locale, "tooltip.app.office.vector_svg")),
+        SegmentItem::new(format!("{prefix}.emf"), tr(locale, "export.ooxml.vector_emf"), OoxmlVectorMode::Emf, current == OoxmlVectorMode::Emf)
+            .with_tooltip(tr(locale, "tooltip.app.office.vector_emf")),
+        SegmentItem::new(format!("{prefix}.png"), tr(locale, "export.ooxml.vector_png"), OoxmlVectorMode::Png, current == OoxmlVectorMode::Png)
+            .with_tooltip(tr(locale, "tooltip.app.office.vector_png")),
     ]
 }
 
@@ -75,6 +78,7 @@ fn render_office_export_modal(
     }
 
     let can_export = spec.can_export;
+    let wants_kb_before = ctx.egui_wants_keyboard_input();
     let mut edited_params: Option<Value> = None;
     let mut export_requested = false;
 
@@ -102,10 +106,7 @@ fn render_office_export_modal(
             render_trailing_modal_footer(
                 ui,
                 meta,
-                body_w,
-                &[],
-                &[cancel_lbl, export_lbl],
-                tokens,
+                TrailingModalFooterSpec { body_w, leading_labels: &[], trailing_labels: &[cancel_lbl, export_lbl], tokens },
                 intents,
                 |_, _, _| {},
                 |ui, meta, intents| {
@@ -119,6 +120,7 @@ fn render_office_export_modal(
                             selected: false,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
                     )
@@ -136,6 +138,7 @@ fn render_office_export_modal(
                             selected: true,
                             enabled: can_export,
                             disabled_reason: spec.disabled_reason,
+                            role: AppBtnRole::Primary,
                         },
                         tokens,
                     )
@@ -148,7 +151,11 @@ fn render_office_export_modal(
         },
     );
 
-    if can_export && !ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter) {
+    if can_export
+        && !wants_kb_before
+        && !ctx.egui_wants_keyboard_input()
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
+    {
         export_requested = true;
     }
 
@@ -197,7 +204,7 @@ pub(super) fn render_export_pptx_modal(
             let mut draft = app.canvas_dialogs.export_pptx.clone();
             let mut dirty = false;
 
-            form.section_title(tr(locale, "export.pptx.slides_section"));
+            form.section_title_with_tooltip(tr(locale, "export.pptx.slides_section"), tr(locale, "tooltip.app.office.pptx_slides"));
             let items = build_renderable_check_items(doc, &draft.selected_sheet_ids, "export_pptx.sheet");
             if items.is_empty() {
                 form.wrapped_prose(egui::RichText::new(tr(locale, "nav.disabled_need_graph_or_layout")).color(tokens.text_muted));
@@ -209,7 +216,7 @@ pub(super) fn render_export_pptx_modal(
             }
 
             form.ui.add_space(10.0);
-            form.section_title(tr(locale, "export.pptx.slide_size"));
+            form.section_title_with_tooltip(tr(locale, "export.pptx.slide_size"), tr(locale, "tooltip.app.office.pptx_size"));
             let size_items = [
                 SegmentItem::new(
                     "export_pptx.size.16x9",
@@ -232,18 +239,19 @@ pub(super) fn render_export_pptx_modal(
             }
 
             form.ui.add_space(8.0);
-            if form.modal_checkbox(
+            if form.modal_checkbox_with_tooltip(
                 "export_pptx.include_titles",
                 tr(locale, "export.pptx.include_titles"),
                 draft.include_titles,
                 &ControlEnablement::enabled(),
+                tr(locale, "tooltip.app.office.pptx_titles"),
             ) {
                 draft.include_titles = !draft.include_titles;
                 dirty = true;
             }
 
             form.ui.add_space(10.0);
-            form.section_title(tr(locale, "export.ooxml.vector_mode"));
+            form.section_title_with_tooltip(tr(locale, "export.ooxml.vector_mode"), tr(locale, "tooltip.app.office.vector_mode"));
             let vec_items = vector_mode_segments(locale, "export_pptx.vector", draft.vector_mode);
             if let Some(chosen) = form.segmented_row(vec_items)
                 && chosen != draft.vector_mode
@@ -314,7 +322,7 @@ pub(super) fn render_export_docx_modal(
             }
 
             form.ui.add_space(10.0);
-            form.section_title(tr(locale, "export.docx.figures_section"));
+            form.section_title_with_tooltip(tr(locale, "export.docx.figures_section"), tr(locale, "tooltip.app.office.docx_figures"));
             let fig_items = build_renderable_check_items(doc, &draft.selected_figure_ids, "export_docx.figure");
             if fig_items.is_empty() {
                 form.wrapped_prose(egui::RichText::new(tr(locale, "export.docx.no_figures")).color(tokens.text_muted));
@@ -326,7 +334,7 @@ pub(super) fn render_export_docx_modal(
             }
 
             form.ui.add_space(10.0);
-            form.section_title(tr(locale, "export.docx.results_section"));
+            form.section_title_with_tooltip(tr(locale, "export.docx.results_section"), tr(locale, "tooltip.app.office.docx_results"));
             if doc.result_sheets.is_empty() {
                 form.wrapped_prose(egui::RichText::new(tr(locale, "export.docx.no_results")).color(tokens.text_muted));
             } else {
@@ -352,11 +360,12 @@ pub(super) fn render_export_docx_modal(
             let has_exportable_results = ExportDocxState::has_exportable_results(doc);
             let methods_enablement =
                 if has_exportable_results { ControlEnablement::enabled() } else { ControlEnablement::disabled(tr(locale, "export.docx.no_results")) };
-            if form.modal_checkbox(
+            if form.modal_checkbox_with_tooltip(
                 "export_docx.include_methods",
                 tr(locale, "export.docx.include_methods"),
                 draft.include_methods && has_exportable_results,
                 &methods_enablement,
+                tr(locale, "tooltip.app.office.docx_methods"),
             ) {
                 draft.include_methods = !draft.include_methods;
                 dirty = true;
@@ -369,13 +378,15 @@ pub(super) fn render_export_docx_modal(
                         tr(locale, "export.docx.scope_methods"),
                         DocxMethodsScopeChoice::Methods,
                         draft.methods_scope == DocxMethodsScopeChoice::Methods,
-                    ),
+                    )
+                    .with_tooltip(tr(locale, "tooltip.app.office.docx_scope_methods")),
                     SegmentItem::new(
                         "export_docx.scope.full",
                         tr(locale, "export.docx.scope_full"),
                         DocxMethodsScopeChoice::Full,
                         draft.methods_scope == DocxMethodsScopeChoice::Full,
-                    ),
+                    )
+                    .with_tooltip(tr(locale, "tooltip.app.office.docx_scope_full")),
                 ];
                 if let Some(chosen) = form.segmented_row(scope_items)
                     && chosen != draft.methods_scope
@@ -387,7 +398,7 @@ pub(super) fn render_export_docx_modal(
 
             if !draft.resolved_figure_ids(doc).is_empty() {
                 form.ui.add_space(10.0);
-                form.section_title(tr(locale, "export.ooxml.vector_mode"));
+                form.section_title_with_tooltip(tr(locale, "export.ooxml.vector_mode"), tr(locale, "tooltip.app.office.vector_mode"));
                 let vec_items = vector_mode_segments(locale, "export_docx.vector", draft.vector_mode);
                 if let Some(chosen) = form.segmented_row(vec_items)
                     && chosen != draft.vector_mode
@@ -405,4 +416,61 @@ pub(super) fn render_export_docx_modal(
             Some(params)
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enter_in_export_docx_title_textbox_does_not_submit_modal() {
+        let mut doc = ProjectDocument::new("Docx Enter Test").unwrap();
+        let layout = curvebook_doc::LayoutSheet::new(SheetId::try_new("layout-1").unwrap(), "L1", curvebook_doc::LayoutSpec::default()).unwrap();
+        doc.layout_sheets.push(layout);
+        let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+        let doc_snap = app.document().clone();
+        app.canvas_dialogs.export_docx.seed_for_doc(&doc_snap);
+        assert!(app.canvas_dialogs.export_docx.can_export(app.document()));
+        let ctx = Context::default();
+        let tokens = Tokens::default();
+        let raw_plain =
+            || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))), ..Default::default() };
+
+        let mut meta0 = FrameInspectMeta::default();
+        let mut out0 = ctx.run_ui(raw_plain(), |ui| {
+            let _ = render_export_docx_modal(ui.ctx(), &app, &tokens, &mut meta0, &mut PendingUiIntents::default());
+        });
+        out0.textures_delta.clear();
+
+        let title_id = meta0.entries.iter().find(|e| e.widget_id == "export_docx.title").expect("title input").egui_id;
+        ctx.memory_mut(|m| m.request_focus(title_id));
+        let mut out1 = ctx.run_ui(raw_plain(), |ui| {
+            let _ = render_export_docx_modal(ui.ctx(), &app, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+        });
+        out1.textures_delta.clear();
+
+        let mut intents = PendingUiIntents::default();
+        let mut out2 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))),
+                events: vec![egui::Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                let _ = render_export_docx_modal(ui.ctx(), &app, &tokens, &mut FrameInspectMeta::default(), &mut intents);
+            },
+        );
+        out2.textures_delta.clear();
+
+        assert!(
+            !intents.intents().iter().any(|i| matches!(i, UiIntent::CloseAllModals)),
+            "pressing Enter inside export_docx.title must not prematurely export and close the modal"
+        );
+    }
 }

@@ -1,5 +1,8 @@
 //! Page Layout Composer studio surface.
 
+#[path = "page_layout_grid.rs"]
+mod grid;
+
 use std::collections::BTreeMap;
 
 use curvebook_doc::{LayoutItem, LayoutSheet, LayoutSpec, PageOrientation, PanelBadgeStyle, RectPt};
@@ -12,8 +15,8 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, widgets};
 use crate::i18n::tr;
 
 use super::helpers::{
-    MediaControlsSpec, StudioButtonSpec, StudioChipOption, StudioChipSpec, StudioCtx, StudioSegmentedOption, StudioSwitchPatchSpec,
-    render_canvas_media_buttons, studio_action_grid, studio_chip, studio_full_button, studio_segmented_patch_row, studio_switch_patch_row,
+    StudioButtonSpec, StudioChipSpec, StudioCtx, StudioSegmentedOption, StudioSwitchPatchSpec, effective_disabled_reason, studio_chip,
+    studio_disclosure_button_with_tooltip, studio_full_button, studio_segmented_patch_row, studio_subheader_with_tooltip, studio_switch_patch_row,
 };
 use super::{
     LayoutPanelSizeDraft, PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState, layout_item_bounds_mut_ref,
@@ -43,7 +46,7 @@ pub fn arrange_layout_grid_items(spec: &LayoutSpec, rows_u8: u8, cols_u8: u8, ma
 /// Doc-aware variant of [`arrange_layout_grid_items`] that preserves each `LiveGraph` panel's
 /// source `GraphSheet` natural `canvas_size_pt` / aspect ratio inside its grid cell (`#15`).
 #[must_use]
-fn arrange_layout_grid_items_with_doc(
+pub(super) fn arrange_layout_grid_items_with_doc(
     doc: Option<&curvebook_doc::ProjectDocument>,
     spec: &LayoutSpec,
     rows_u8: u8,
@@ -52,12 +55,13 @@ fn arrange_layout_grid_items_with_doc(
 ) -> Vec<LayoutItem> {
     let page = spec.page_size_pt();
     let margin = f64::from(margin_mm) * (72.0 / 25.4);
-    let gutter = 12.0_f64;
+    let col_gutter = if spec.col_gutter_pt.is_finite() { spec.col_gutter_pt.max(0.0) } else { 12.0 };
+    let row_gutter = if spec.row_gutter_pt.is_finite() { spec.row_gutter_pt.max(0.0) } else { 12.0 };
     let cols = usize::from(cols_u8.max(1));
     let panel_count = spec.items.iter().filter(|item| matches!(item, LayoutItem::LiveGraph { .. } | LayoutItem::LiveTable { .. })).count();
     let rows = usize::from(rows_u8.max(1)).max(panel_count.div_ceil(cols));
-    let usable_w = (page.width - 2.0 * margin - gutter * ((cols - 1) as f64)).max(40.0);
-    let usable_h = (page.height - 2.0 * margin - gutter * ((rows - 1) as f64)).max(40.0);
+    let usable_w = (page.width - 2.0 * margin - col_gutter * ((cols - 1) as f64)).max(40.0);
+    let usable_h = (page.height - 2.0 * margin - row_gutter * ((rows - 1) as f64)).max(40.0);
     let cell_w = usable_w / (cols as f64);
     let cell_h = usable_h / (rows as f64);
     let mut updated = spec.items.clone();
@@ -67,7 +71,7 @@ fn arrange_layout_grid_items_with_doc(
             LayoutItem::LiveGraph { graph_sheet_id, bounds_pt, .. } => {
                 let col = grid_slot % cols;
                 let row = grid_slot / cols;
-                let cell = RectPt::new(margin + (col as f64) * (cell_w + gutter), margin + (row as f64) * (cell_h + gutter), cell_w, cell_h);
+                let cell = RectPt::new(margin + (col as f64) * (cell_w + col_gutter), margin + (row as f64) * (cell_h + row_gutter), cell_w, cell_h);
                 if let Some(gs) = doc.and_then(|d| d.graph_sheet(graph_sheet_id)) {
                     *bounds_pt = fit_size_in_cell(cell, gs.spec.canvas_size_pt.width, gs.spec.canvas_size_pt.height);
                 } else {
@@ -78,7 +82,8 @@ fn arrange_layout_grid_items_with_doc(
             LayoutItem::LiveTable { bounds_pt, .. } => {
                 let col = grid_slot % cols;
                 let row = grid_slot / cols;
-                *bounds_pt = RectPt::new(margin + (col as f64) * (cell_w + gutter), margin + (row as f64) * (cell_h + gutter), cell_w, cell_h);
+                *bounds_pt =
+                    RectPt::new(margin + (col as f64) * (cell_w + col_gutter), margin + (row as f64) * (cell_h + row_gutter), cell_w, cell_h);
                 grid_slot += 1;
             }
             LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => {}
@@ -143,7 +148,7 @@ fn grid_preset_items(ctx: &egui::Context, app: &UiApp, layout: &LayoutSheet, gri
                 Some((old.id().to_owned(), ReflowBounds { original, arranged }))
             })
             .collect();
-        ctx.data_mut(|d| d.insert_temp(key, GridPreReflowSnapshot { grid: original_grid, panels }));
+        crate::egui_shell::insert_temp_gc(ctx, key, GridPreReflowSnapshot { grid: original_grid, panels });
     }
     items
 }
@@ -152,14 +157,12 @@ fn render_layout_section_header(
     ui: &mut egui::Ui,
     tokens: &crate::egui_shell::Tokens,
     meta: &mut FrameInspectMeta,
-    widget_id: &str,
-    label: &str,
+    header: (&str, &str, &str),
     open: &mut bool,
     enabled: bool,
 ) {
-    let prefix = if *open { "▾" } else { "▸" };
-    let title = format!("{prefix} {label}");
-    if studio_full_button(ui, tokens, meta, &StudioButtonSpec::new(widget_id, &title, label, enabled)) {
+    let (widget_id, label, tooltip) = header;
+    if studio_disclosure_button_with_tooltip(ui, tokens, meta, (widget_id, label, Some(tooltip)), *open, enabled) {
         *open = !*open;
     }
 }
@@ -184,13 +187,10 @@ pub(super) fn render_page_layout_composer_studio(
         curvebook_doc::PhysicalUnit::Points => "pt",
     };
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("curvebook.trailing_studio.layout_dpi"), state.layout.dpi));
+    crate::egui_shell::keep_alive_temp::<GridPreReflowSnapshot>(ui.ctx(), egui::Id::unique(("curvebook.page_layout.grid_snapshot", ls.id.as_str())));
 
-    ui.label(
-        egui::RichText::new(format!("{:.1} × {:.1} {unit_str}", spec.width, spec.height))
-            .size(tokens.metrics.font_ui_small_pt)
-            .strong()
-            .color(tokens.text_strong),
-    );
+    let dims_label = crate::grid_view::localize_decimal_str(format!("{:.1} × {:.1} {unit_str}", spec.width, spec.height), &app.locale_preset);
+    ui.label(egui::RichText::new(dims_label).size(tokens.metrics.font_ui_small_pt).strong().color(tokens.text_strong));
 
     // Hoist Add Graph Panel to the top of Page Layout Composer so it is immediately reachable (#13).
     let _ = render_layout_add_panel_controls(ui, app, ls, ctx_in, meta, intents);
@@ -199,13 +199,17 @@ pub(super) fn render_page_layout_composer_studio(
         ui,
         tokens,
         meta,
-        "inspector.layout.section.page",
-        tr(locale, "inspector.layout.section.page"),
+        ("inspector.layout.section.page", tr(locale, "inspector.layout.section.page"), tr(locale, "tooltip.studio.layout.section_page")),
         &mut state.layout.section_page_open,
         ctx_in.enabled,
     );
     if state.layout.section_page_open {
-        widgets::subheader_name(ui, tr(locale, "inspector.layout.journal_presets"));
+        studio_subheader_with_tooltip(
+            ui,
+            tokens,
+            tr(locale, "inspector.layout.journal_presets"),
+            tr(locale, "tooltip.studio.layout.journal_presets"),
+        );
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
             let is_85 = (spec.width - 85.0).abs() < 0.5;
@@ -273,7 +277,12 @@ pub(super) fn render_page_layout_composer_studio(
             }
         });
 
-        widgets::subheader_name(ui, tr(locale, "inspector.layout.orientation_margins"));
+        studio_subheader_with_tooltip(
+            ui,
+            tokens,
+            tr(locale, "inspector.layout.orientation_margins"),
+            tr(locale, "tooltip.studio.layout.orient_margins"),
+        );
         let orient_opts = [
             StudioSegmentedOption::new("inspector.layout.orient.portrait", tr(locale, "inspector.layout.portrait"), "portrait")
                 .with_tooltip(tr(locale, "studio.tip.layout_orient_portrait")),
@@ -281,57 +290,68 @@ pub(super) fn render_page_layout_composer_studio(
                 .with_tooltip(tr(locale, "studio.tip.layout_orient_landscape")),
         ];
         let cur_orient = if spec.orientation == PageOrientation::Portrait { "portrait" } else { "landscape" };
-        studio_segmented_patch_row(ui, &mut StudioCtx::new(tokens, meta), &orient_opts, Some(cur_orient), None, ctx_in.enabled, |orient| {
+        studio_segmented_patch_row(ui, &mut StudioCtx::new(tokens, meta), &orient_opts, Some(cur_orient), (None, None), ctx_in.enabled, |orient| {
             intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "orientation": orient }));
         });
 
         let mut staged_margin: Option<(u16, u16)> = None;
-        let margin_cmd = (!spec.items.is_empty()).then_some("layout.setSpec");
+        let has_grid = spec.grid_template.is_some();
+        let cur_margin_mm =
+            state.layout.margin_mm_by_sheet.get(&ls.id).copied().unwrap_or_else(|| grid::infer_layout_margin_mm(Some(app.document()), spec));
+        state.layout.margin_mm = cur_margin_mm;
+        let margin_cmd = (has_grid && !spec.items.is_empty()).then_some("layout.setSpec");
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.label(egui::RichText::new(tr(locale, "inspector.layout.margins")).size(tokens.metrics.font_ui_body_pt).color(tokens.text_muted));
+            let dec_enabled = ctx_in.enabled && has_grid && cur_margin_mm > 2;
+            let dec_reason = if !ctx_in.enabled {
+                None
+            } else if !has_grid {
+                Some(tr(locale, "tooltip.studio.layout.disabled.margin_freeform"))
+            } else if cur_margin_mm <= 2 {
+                Some(tr(locale, "tooltip.studio.layout.disabled.margin_min"))
+            } else {
+                None
+            };
             if studio_chip(
                 ui,
                 tokens,
                 meta,
-                &StudioChipSpec::new(
-                    "inspector.layout.margin.dec",
-                    "-",
-                    tr(locale, "studio.tip.layout_margin_dec"),
-                    28.0,
-                    ctx_in.enabled && state.layout.margin_mm > 2,
-                )
-                .with_command_id(margin_cmd),
+                &StudioChipSpec::new("inspector.layout.margin.dec", "-", tr(locale, "studio.tip.layout_margin_dec"), 28.0, dec_enabled)
+                    .with_command_id(margin_cmd)
+                    .with_disabled_reason(dec_reason),
             ) {
-                let prev = state.layout.margin_mm;
-                state.layout.margin_mm = state.layout.margin_mm.saturating_sub(2).max(2);
-                if !spec.items.is_empty() && state.layout.margin_mm != prev {
-                    staged_margin = Some((state.layout.margin_mm, prev));
+                let next_mm = cur_margin_mm.saturating_sub(2).max(2);
+                state.layout.margin_mm = next_mm;
+                state.layout.margin_mm_by_sheet.insert(ls.id.clone(), next_mm);
+                if has_grid && !spec.items.is_empty() && next_mm != cur_margin_mm {
+                    staged_margin = Some((next_mm, cur_margin_mm));
                 }
             }
-            ui.label(
-                egui::RichText::new(format!("{} mm", state.layout.margin_mm))
-                    .size(tokens.metrics.font_ui_body_pt)
-                    .strong()
-                    .color(tokens.text_primary),
-            );
+            ui.label(egui::RichText::new(format!("{cur_margin_mm} mm")).size(tokens.metrics.font_ui_body_pt).strong().color(tokens.text_primary));
+            let inc_enabled = ctx_in.enabled && has_grid && cur_margin_mm < 40;
+            let inc_reason = if !ctx_in.enabled {
+                None
+            } else if !has_grid {
+                Some(tr(locale, "tooltip.studio.layout.disabled.margin_freeform"))
+            } else if cur_margin_mm >= 40 {
+                Some(tr(locale, "tooltip.studio.layout.disabled.margin_max"))
+            } else {
+                None
+            };
             if studio_chip(
                 ui,
                 tokens,
                 meta,
-                &StudioChipSpec::new(
-                    "inspector.layout.margin.inc",
-                    "+",
-                    tr(locale, "studio.tip.layout_margin_inc"),
-                    28.0,
-                    ctx_in.enabled && state.layout.margin_mm < 40,
-                )
-                .with_command_id(margin_cmd),
+                &StudioChipSpec::new("inspector.layout.margin.inc", "+", tr(locale, "studio.tip.layout_margin_inc"), 28.0, inc_enabled)
+                    .with_command_id(margin_cmd)
+                    .with_disabled_reason(inc_reason),
             ) {
-                let prev = state.layout.margin_mm;
-                state.layout.margin_mm = (state.layout.margin_mm + 2).min(40);
-                if !spec.items.is_empty() && state.layout.margin_mm != prev {
-                    staged_margin = Some((state.layout.margin_mm, prev));
+                let next_mm = (cur_margin_mm + 2).min(40);
+                state.layout.margin_mm = next_mm;
+                state.layout.margin_mm_by_sheet.insert(ls.id.clone(), next_mm);
+                if has_grid && !spec.items.is_empty() && next_mm != cur_margin_mm {
+                    staged_margin = Some((next_mm, cur_margin_mm));
                 }
             }
         });
@@ -346,13 +366,13 @@ pub(super) fn render_page_layout_composer_studio(
             );
         }
 
-        widgets::subheader_name(ui, tr(locale, "inspector.layout.dpi_snap"));
+        studio_subheader_with_tooltip(ui, tokens, tr(locale, "inspector.layout.dpi_snap"), tr(locale, "tooltip.studio.layout.dpi_snap"));
         let dpi_opts = [
             StudioSegmentedOption::new("inspector.layout.dpi.300", "300 DPI", 300u16).with_tooltip(tr(locale, "studio.tip.layout_dpi_300")),
             StudioSegmentedOption::new("inspector.layout.dpi.600", "600 DPI", 600u16).with_tooltip(tr(locale, "studio.tip.layout_dpi_600")),
             StudioSegmentedOption::new("inspector.layout.dpi.1200", "1200 DPI", 1200u16).with_tooltip(tr(locale, "studio.tip.layout_dpi_1200")),
         ];
-        studio_segmented_patch_row(ui, &mut StudioCtx::new(tokens, meta), &dpi_opts, Some(state.layout.dpi), None, ctx_in.enabled, |dpi| {
+        studio_segmented_patch_row(ui, &mut StudioCtx::new(tokens, meta), &dpi_opts, Some(state.layout.dpi), (None, None), ctx_in.enabled, |dpi| {
             state.layout.dpi = dpi;
         });
 
@@ -361,8 +381,13 @@ pub(super) fn render_page_layout_composer_studio(
             ui,
             tokens,
             meta,
-            &StudioSwitchPatchSpec::new("inspector.layout.snap", tr(locale, "inspector.layout.snap_on"), state.layout.snap_enabled, ctx_in.enabled)
-                .with_tooltip(tr(locale, "studio.tip.layout_snap")),
+            &StudioSwitchPatchSpec::new(
+                "inspector.layout.snap",
+                tr(locale, "inspector.layout.snap_to_grid"),
+                state.layout.snap_enabled,
+                ctx_in.enabled,
+            )
+            .with_tooltip(tr(locale, "studio.tip.layout_snap")),
             |next| {
                 state.layout.snap_enabled = next;
                 super::set_studio_snap_enabled(&snap_ctx, next);
@@ -375,13 +400,12 @@ pub(super) fn render_page_layout_composer_studio(
         ui,
         tokens,
         meta,
-        "inspector.layout.section.arrange",
-        tr(locale, "inspector.layout.section.arrange"),
+        ("inspector.layout.section.arrange", tr(locale, "inspector.layout.section.arrange"), tr(locale, "tooltip.studio.layout.section_arrange")),
         &mut state.layout.section_arrange_open,
         ctx_in.enabled,
     );
     if state.layout.section_arrange_open {
-        widgets::subheader_name(ui, tr(locale, "inspector.layout.grid"));
+        studio_subheader_with_tooltip(ui, tokens, tr(locale, "inspector.layout.grid"), tr(locale, "tooltip.studio.layout.grid"));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
             for (rows, cols, lbl) in [(1u8, 1u8, "1×1"), (1, 2, "1×2"), (2, 1, "2×1"), (2, 2, "2×2"), (2, 3, "2×3")] {
@@ -437,7 +461,7 @@ pub(super) fn render_page_layout_composer_studio(
             }
         });
 
-        widgets::subheader_name(ui, tr(locale, "inspector.layout.alignment_badges"));
+        studio_subheader_with_tooltip(ui, tokens, tr(locale, "inspector.layout.alignment_badges"), tr(locale, "tooltip.studio.layout.align_badges"));
         studio_switch_patch_row(
             ui,
             tokens,
@@ -463,7 +487,7 @@ pub(super) fn render_page_layout_composer_studio(
             &mut StudioCtx::new(tokens, meta),
             &badge_modes,
             cur_badge,
-            Some(tr(locale, "studio.tip.layout_badges")),
+            (Some(tr(locale, "studio.tip.layout_badges")), None),
             ctx_in.enabled,
             |(_, slug)| {
                 intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "panel_badges": slug }));
@@ -477,28 +501,14 @@ pub(super) fn render_page_layout_composer_studio(
         let mut rcx = crate::egui_shell::ShellRenderCtx::new(app, ctx_in.tokens, meta, intents, crate::inspect::ZLayer::Workspace);
         render_selected_panel_bounds_controls(ui, &mut rcx, ls, target_panel_idx, state, ctx_in);
 
-        widgets::subheader_name(ui, tr(locale, "inspector.layout.zorder_scaling"));
+        studio_subheader_with_tooltip(ui, tokens, tr(locale, "inspector.layout.zorder_scaling"), tr(locale, "tooltip.studio.layout.zorder_scaling"));
         let zorder_disabled = (!can_reorder).then_some(tr(locale, "studio.disabled.need_two_panels"));
-        studio_action_grid(
+        grid::render_layout_zorder_strip(
             ui,
-            &mut StudioCtx::new(tokens, meta),
-            4,
-            false,
-            Some("layout.reorderPanel"),
-            [
-                ("inspector.layout.zorder.front", "⤒", tr(locale, "inspector.layout.zorder_front"), "bring_to_front"),
-                ("inspector.layout.zorder.forward", "↑", tr(locale, "inspector.layout.zorder_forward"), "bring_forward"),
-                ("inspector.layout.zorder.backward", "↓", tr(locale, "inspector.layout.zorder_backward"), "send_backward"),
-                ("inspector.layout.zorder.back", "⤓", tr(locale, "inspector.layout.zorder_back"), "send_to_back"),
-            ]
-            .into_iter()
-            .map(|(wid, icon, tip_lbl, action_str)| {
-                StudioChipOption::new(wid, icon, tip_lbl, false, can_reorder, action_str).with_disabled_reason(zorder_disabled)
-            }),
-            |action_str| {
-                intents
-                    .push_engine("layout.reorderPanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": target_panel_idx, "action": action_str }));
-            },
+            tokens,
+            meta,
+            &grid::LayoutZOrderStripSpec { sheet_id: ls.id.as_str(), target_panel_idx, can_reorder, disabled_reason: zorder_disabled },
+            intents,
         );
 
         ui.add_space(2.0);
@@ -517,6 +527,9 @@ pub(super) fn render_page_layout_composer_studio(
         ) {
             intents.push_ui("ui.layout.equalizeScaling.open", json!({ "sheet_id": ls.id.as_str() }));
         }
+
+        ui.add_space(tokens.metrics.space_xs);
+        grid::render_protrusion_grid_and_shared_legend_controls(ui, app, ls, state.layout.margin_mm, ctx_in, meta, intents);
     }
 
     ui.add_space(tokens.metrics.space_xs);
@@ -527,8 +540,7 @@ pub(super) fn render_page_layout_composer_studio(
         ui,
         tokens,
         meta,
-        "inspector.layout.section.insert",
-        tr(locale, "inspector.layout.section.insert"),
+        ("inspector.layout.section.insert", tr(locale, "inspector.layout.section.insert"), tr(locale, "tooltip.studio.layout.section_insert")),
         &mut insert_open,
         ctx_in.enabled,
     );
@@ -536,7 +548,7 @@ pub(super) fn render_page_layout_composer_studio(
         state.layout.section_insert_open = Some(insert_open);
     }
     if insert_open {
-        render_layout_media_controls(ui, app, ls, ctx_in, meta, intents);
+        grid::render_layout_media_controls(ui, app, ls, ctx_in, meta, intents);
     }
 
     // R27.3: Toolbar owns Page Layout Composer and Export Figure for the active layout sheet;
@@ -587,7 +599,7 @@ fn render_layout_add_panel_controls(
 ) -> bool {
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    widgets::subheader_name(ui, tr(locale, "inspector.layout.add_graph_panel"));
+    studio_subheader_with_tooltip(ui, tokens, tr(locale, "inspector.layout.add_graph_panel"), tr(locale, "tooltip.studio.layout.add_graph"));
     let graphs = &app.document().graph_sheets;
     if graphs.is_empty() {
         ui.label(
@@ -638,17 +650,28 @@ struct DimStepperResult {
 #[derive(Clone, Default)]
 struct DimTextDraft {
     text: String,
+    opened_text: String,
+    edited: bool,
     needs_focus: bool,
 }
 
 struct PanelDimRowSpec<'a> {
     vis_clip: egui::Rect,
+    layout_id: &'a str,
     short_label: &'a str,
     a11y_label: &'static str,
     widget_id: &'a str,
     payload_key: &'a str,
     target_panel_idx: usize,
     enabled: bool,
+    disabled_reason: Option<&'a str>,
+}
+
+fn panel_dim_stepper_ids(layout_id: &str, target_panel_idx: usize, widget_id: &str) -> (egui::Id, egui::Id) {
+    (
+        egui::Id::unique(("page_layout.dim_stepper.draft", layout_id, target_panel_idx, widget_id)),
+        egui::Id::unique(("page_layout.dim_stepper.edit", layout_id, target_panel_idx, widget_id)),
+    )
 }
 
 struct StepperCapSpec<'a> {
@@ -658,6 +681,7 @@ struct StepperCapSpec<'a> {
     a11y_label: &'static str,
     size: Vec2,
     enabled: bool,
+    disabled_reason: Option<&'a str>,
 }
 
 fn render_panel_dim_drag_row(
@@ -678,7 +702,7 @@ fn render_panel_dim_drag_row(
     let spin_size = Vec2::new(48.0, row_h);
     let step_btn_size = Vec2::new(24.0, row_h);
     let step_pt = 5.0_f64;
-    let draft_key = egui::Id::unique(("page_layout.dim_stepper.draft", widget_id));
+    let (draft_key, edit_id) = panel_dim_stepper_ids(spec.layout_id, target_panel_idx, widget_id);
     let dec_wid = format!("{widget_id}.dec");
     let inc_wid = format!("{widget_id}.inc");
 
@@ -694,11 +718,23 @@ fn render_panel_dim_drag_row(
         let mut changed = false;
         let dec_enabled = enabled && *value > 24.0 + 1e-6;
         let inc_enabled = enabled && *value < 2000.0 - 1e-6;
+        let dec_reason =
+            spec.disabled_reason.or_else(|| (enabled && !dec_enabled).then_some(tr(tokens.locale, "tooltip.studio.layout.disabled.panel_min")));
+        let inc_reason =
+            spec.disabled_reason.or_else(|| (enabled && !inc_enabled).then_some(tr(tokens.locale, "tooltip.studio.layout.disabled.panel_max")));
 
         let dec_resp = render_stepper_cap_button(
             ui,
             sctx,
-            &StepperCapSpec { vis_clip, widget_id: &dec_wid, glyph: "−", a11y_label, size: step_btn_size, enabled: dec_enabled },
+            &StepperCapSpec {
+                vis_clip,
+                widget_id: &dec_wid,
+                glyph: "−",
+                a11y_label,
+                size: step_btn_size,
+                enabled: dec_enabled,
+                disabled_reason: dec_reason,
+            },
         );
         if dec_enabled && dec_resp.clicked() {
             *value = (*value - step_pt).clamp_or_lo(24.0, 2000.0);
@@ -710,10 +746,12 @@ fn render_panel_dim_drag_row(
         let (dragged, drag_stopped, editing, lost_focus, cancelled) = if let Some(mut draft) = existing_draft
             && enabled
         {
-            let edit_id = egui::Id::unique(("page_layout.dim_stepper.edit", widget_id));
             let was_just_opened = draft.needs_focus;
-            let escape_pressed = !was_just_opened && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape);
-            let enter_pressed = !was_just_opened && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Enter);
+            let has_edit_focus = ui.ctx().memory(|m| m.has_focus(edit_id));
+            let escape_pressed =
+                !was_just_opened && has_edit_focus && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape);
+            let enter_pressed =
+                !was_just_opened && has_edit_focus && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Enter);
 
             let (box_rect, _) = ui.allocate_exact_size(spin_size, egui::Sense::hover());
             let radius = egui::CornerRadius::same(tokens.metrics.radius_sm);
@@ -738,13 +776,24 @@ fn render_panel_dim_drag_row(
                 ui.ctx().request_repaint();
             }
             resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, a11y_label));
+            let spin_disabled_reason = effective_disabled_reason(enabled, spec.disabled_reason, tokens.locale);
+            let resp = if let Some(reason) = spin_disabled_reason {
+                crate::egui_shell::ui_kit::show_tooltip(
+                    &resp,
+                    tokens,
+                    crate::egui_shell::ui_kit::TooltipSpec::new(a11y_label).with_disabled_reason(reason),
+                )
+            } else {
+                resp
+            };
             if box_rect.intersect(vis_clip).is_positive() {
                 crate::egui_shell::form_ctx::FormCtx::workspace(ui, tokens, sctx.meta).record_visible(
                     &resp,
                     crate::egui_shell::FrameInspectEntryInput::new(widget_id, "spinbutton", a11y_label)
                         .command_id(Some("layout.setSpec"))
                         .value(Some(json!({ payload_key: *value, "panel_index": target_panel_idx })))
-                        .enabled(enabled),
+                        .enabled(enabled)
+                        .disabled_reason(spin_disabled_reason),
                 );
             }
             let dec_locale = if locale_preset.decimal_separator == ',' {
@@ -752,16 +801,24 @@ fn render_panel_dim_drag_row(
             } else {
                 curvebook_tools::unit_expr::DecimalLocale::DotComma
             };
-            let parsed = curvebook_tools::unit_expr::eval_dimension_pt(
-                &draft.text,
-                curvebook_tools::unit_expr::UnitExprOptions {
-                    locale: dec_locale,
-                    default_unit: curvebook_tools::unit_expr::DimensionUnit::Points,
-                    dpi: 96.0,
-                },
-            )
-            .ok()
-            .filter(|v| v.is_finite());
+            if resp.changed() {
+                draft.edited = true;
+            }
+            let was_edited = draft.edited && draft.text != draft.opened_text;
+            let parsed = was_edited
+                .then(|| {
+                    curvebook_tools::unit_expr::eval_dimension_pt(
+                        &draft.text,
+                        curvebook_tools::unit_expr::UnitExprOptions {
+                            locale: dec_locale,
+                            default_unit: curvebook_tools::unit_expr::DimensionUnit::Points,
+                            dpi: 96.0,
+                        },
+                    )
+                    .ok()
+                    .filter(|v| v.is_finite())
+                })
+                .flatten();
             if escape_pressed {
                 ui.memory_mut(|m| m.surrender_focus(edit_id));
                 ui.ctx().data_mut(|d| d.remove_temp::<DimTextDraft>(draft_key));
@@ -778,7 +835,7 @@ fn render_panel_dim_drag_row(
                 if let Some(v) = parsed {
                     *value = v.clamp_or_lo(24.0, 2000.0);
                 }
-                ui.ctx().data_mut(|d| d.insert_temp(draft_key, draft));
+                crate::egui_shell::insert_temp_gc(ui.ctx(), draft_key, draft);
                 (false, false, true, false, false)
             }
         } else {
@@ -810,13 +867,24 @@ fn render_panel_dim_drag_row(
                 fg,
             );
             resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, a11y_label));
+            let spin_disabled_reason = effective_disabled_reason(enabled, spec.disabled_reason, tokens.locale);
+            let resp = if let Some(reason) = spin_disabled_reason {
+                crate::egui_shell::ui_kit::show_tooltip(
+                    &resp,
+                    tokens,
+                    crate::egui_shell::ui_kit::TooltipSpec::new(a11y_label).with_disabled_reason(reason),
+                )
+            } else {
+                resp
+            };
             if box_rect.intersect(vis_clip).is_positive() {
                 crate::egui_shell::form_ctx::FormCtx::workspace(ui, tokens, sctx.meta).record_visible(
                     &resp,
                     crate::egui_shell::FrameInspectEntryInput::new(widget_id, "spinbutton", a11y_label)
                         .command_id(Some("layout.setSpec"))
                         .value(Some(json!({ payload_key: *value, "panel_index": target_panel_idx })))
-                        .enabled(enabled),
+                        .enabled(enabled)
+                        .disabled_reason(spin_disabled_reason),
                 );
             }
 
@@ -834,9 +902,12 @@ fn render_panel_dim_drag_row(
                 } else if resp.drag_stopped() {
                     is_drag_stopped = true;
                 } else if resp.clicked() {
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(draft_key, DimTextDraft { text: format!("{:.0}", *value), needs_focus: true });
-                    });
+                    let init = format!("{:.0}", *value);
+                    crate::egui_shell::insert_temp_gc(
+                        ui.ctx(),
+                        draft_key,
+                        DimTextDraft { text: init.clone(), opened_text: init, edited: false, needs_focus: true },
+                    );
                     started_edit = true;
                     ui.ctx().request_repaint();
                 }
@@ -847,7 +918,15 @@ fn render_panel_dim_drag_row(
         let inc_resp = render_stepper_cap_button(
             ui,
             sctx,
-            &StepperCapSpec { vis_clip, widget_id: &inc_wid, glyph: "+", a11y_label, size: step_btn_size, enabled: inc_enabled },
+            &StepperCapSpec {
+                vis_clip,
+                widget_id: &inc_wid,
+                glyph: "+",
+                a11y_label,
+                size: step_btn_size,
+                enabled: inc_enabled,
+                disabled_reason: inc_reason,
+            },
         );
         if inc_enabled && inc_resp.clicked() {
             *value = (*value + step_pt).clamp_or_lo(24.0, 2000.0);
@@ -895,11 +974,20 @@ fn render_stepper_cap_button(ui: &mut egui::Ui, sctx: &mut StudioCtx<'_>, spec: 
     let ak_lbl = format!("{} ({})", spec.a11y_label, spec.glyph);
     let ak_clone = ak_lbl.clone();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, ak_clone.clone()));
+    let eff_disabled_reason = effective_disabled_reason(enabled, spec.disabled_reason, tokens.locale);
+    let resp = if let Some(reason) = eff_disabled_reason {
+        crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(&ak_lbl).with_disabled_reason(reason))
+    } else {
+        resp
+    };
     let clipped = rect.intersect(spec.vis_clip);
     if clipped.is_positive() && clipped.height() >= 20.0 && clipped.width() >= 20.0 {
         crate::egui_shell::form_ctx::FormCtx::workspace(ui, tokens, sctx.meta).record_visible(
             &resp,
-            crate::egui_shell::FrameInspectEntryInput::new(spec.widget_id, "button", &ak_lbl).command_id(Some("layout.setSpec")).enabled(enabled),
+            crate::egui_shell::FrameInspectEntryInput::new(spec.widget_id, "button", &ak_lbl)
+                .command_id(Some("layout.setSpec"))
+                .enabled(enabled)
+                .disabled_reason(eff_disabled_reason),
         );
     }
     resp
@@ -939,7 +1027,12 @@ fn render_selected_panel_bounds_controls(
         }
     };
     let item_id = item.id();
-    let enabled = ctx_in.enabled;
+    let aligned_grid_locks_size = matches!(item, LayoutItem::LiveGraph { .. })
+        && !matches!(ls.spec.style_profile, curvebook_doc::FigureStyleProfile::LegacyV1)
+        && ls.spec.protrusion_grid.enabled;
+    let enabled = ctx_in.enabled && !aligned_grid_locks_size;
+    let size_disabled_reason =
+        (ctx_in.enabled && aligned_grid_locks_size).then_some(tr(ctx_in.tokens.locale, "tooltip.studio.layout.disabled.aligned_grid_size"));
     let will_discard = ui.ctx().will_discard();
     let matching_draft = state.layout.panel_size_draft.as_ref().filter(|d| enabled && d.sheet_id == ls.id && d.item_id == item_id).cloned();
     if !will_discard && matching_draft.is_none() && state.layout.panel_size_draft.is_some() {
@@ -947,7 +1040,12 @@ fn render_selected_panel_bounds_controls(
     }
 
     let locale = ctx_in.tokens.locale;
-    widgets::subheader_name(ui, tr(locale, "inspector.layout.selected_panel_size"));
+    studio_subheader_with_tooltip(
+        ui,
+        ctx_in.tokens,
+        tr(locale, "inspector.layout.selected_panel_size"),
+        tr(locale, "tooltip.studio.layout.panel_size"),
+    );
     let mut w_pt = matching_draft.as_ref().map_or(bounds.width, |d| d.width_pt);
     let mut h_pt = matching_draft.as_ref().map_or(bounds.height, |d| d.height_pt);
     let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
@@ -961,12 +1059,14 @@ fn render_selected_panel_bounds_controls(
                 &app.locale_preset,
                 &PanelDimRowSpec {
                     vis_clip,
+                    layout_id: ls.id.as_str(),
                     short_label: "W",
                     a11y_label: tr(locale, "inspector.layout.panel_width"),
                     widget_id: "inspector.layout.panel.width_pt",
                     payload_key: "width_pt",
                     target_panel_idx,
                     enabled,
+                    disabled_reason: size_disabled_reason,
                 },
                 &mut w_pt,
             );
@@ -976,12 +1076,14 @@ fn render_selected_panel_bounds_controls(
                 &app.locale_preset,
                 &PanelDimRowSpec {
                     vis_clip,
+                    layout_id: ls.id.as_str(),
                     short_label: "H",
                     a11y_label: tr(locale, "inspector.layout.panel_height"),
                     widget_id: "inspector.layout.panel.height_pt",
                     payload_key: "height_pt",
                     target_panel_idx,
                     enabled,
+                    disabled_reason: size_disabled_reason,
                 },
                 &mut h_pt,
             );
@@ -991,7 +1093,6 @@ fn render_selected_panel_bounds_controls(
 
     // Preview live during drag/edit and commit a single `layout.setSpec` on drag release, Enter, or
     // focus loss so multi-frame drags produce 1 undo entry and 1 recovery checkpoint (`GAP-07-06`).
-    let escape_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
     let w_clamped = w_pt.clamp_or_lo(24.0, 2000.0);
     let h_clamped = h_pt.clamp_or_lo(24.0, 2000.0);
     let w_dragging = enabled && w_sized.as_ref().is_some_and(|r| r.dragged);
@@ -1018,7 +1119,9 @@ fn render_selected_panel_bounds_controls(
     let instant_w = enabled && w_sized.as_ref().is_some_and(|r| r.changed) && !w_dragging && !w_editing;
     let instant_h = enabled && h_sized.as_ref().is_some_and(|r| r.changed) && !h_dragging && !h_editing;
 
-    if w_cancelled || h_cancelled || (escape_pressed && (w_finished || h_finished)) {
+    let escape_cancelled =
+        (w_finished || h_finished) && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape);
+    if w_cancelled || h_cancelled || escape_cancelled {
         set_studio_panel_size_preview(ui.ctx(), None);
         if !will_discard {
             state.layout.panel_size_draft = None;
@@ -1056,7 +1159,7 @@ fn render_selected_panel_bounds_controls(
             state.layout.panel_size_draft = None;
         }
         if (commit_w - bounds.width).abs() > 1e-6 || (commit_h - bounds.height).abs() > 1e-6 {
-            let mut next_items = state.overlay_layout_items(ls);
+            let mut next_items = state.overlay_layout_items(app.document(), ls);
             if let Some(it) = next_items.iter_mut().find(|it| it.id() == item_id)
                 && let Some(b) = layout_item_bounds_mut_ref(it)
             {
@@ -1073,27 +1176,6 @@ fn render_selected_panel_bounds_controls(
     }
 }
 
-fn render_layout_media_controls(
-    ui: &mut egui::Ui,
-    app: &UiApp,
-    ls: &LayoutSheet,
-    ctx_in: TrailingStudioContext<'_>,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
-    let sel = ctx_in.selected_panel_index;
-    let img_idx = sel
-        .filter(|&i| matches!(ls.spec.items.get(i), Some(LayoutItem::EmbeddedImage { .. })))
-        .or_else(|| ls.spec.items.iter().position(|it| matches!(it, LayoutItem::EmbeddedImage { .. })));
-    let table_idx = sel
-        .filter(|&i| matches!(ls.spec.items.get(i), Some(LayoutItem::LiveTable { .. })))
-        .or_else(|| ls.spec.items.iter().position(|it| matches!(it, LayoutItem::LiveTable { .. })));
-    render_canvas_media_buttons(
-        ui,
-        app,
-        MediaControlsSpec { prefix: "layout", sheet_id: &ls.id, insert_cmd: "layout.insertImage", idx_key: "panel_index", img_idx, table_idx },
-        ctx_in,
-        meta,
-        intents,
-    );
-}
+#[cfg(test)]
+#[path = "page_layout_tests.rs"]
+mod tests;

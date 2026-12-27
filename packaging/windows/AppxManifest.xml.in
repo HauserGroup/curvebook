@@ -38,6 +38,9 @@
             <uap:SupportedFileTypes>
               <uap:FileType>.prism</uap:FileType>
               <uap:FileType>.pzfx</uap:FileType>
+              <uap:FileType>.xlsx</uap:FileType>
+              <uap:FileType>.csv</uap:FileType>
+              <uap:FileType>.tsv</uap:FileType>
             </uap:SupportedFileTypes>
           </uap:FileTypeAssociation>
         </uap:Extension>

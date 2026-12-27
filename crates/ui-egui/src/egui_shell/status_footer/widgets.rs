@@ -120,13 +120,24 @@ pub(super) fn draw_footer_chip(ui: &mut egui::Ui, tokens: &Tokens, spec: FooterC
         }
     });
 
-    let effective_disabled_reason = if !enabled { disabled_reason.or(Some("Close the open dialog first")) } else { None };
+    let effective_disabled_reason =
+        if !enabled { disabled_reason.or_else(|| Some(crate::i18n::tr(tokens.locale, "status.disabled_close_dialog_first"))) } else { None };
     let resp = if !enabled {
-        if let Some(reason) = effective_disabled_reason { resp.on_disabled_hover_text(reason) } else { resp }
+        if let Some(reason) = effective_disabled_reason {
+            crate::egui_shell::ui_kit::show_tooltip(
+                &resp,
+                tokens,
+                crate::egui_shell::ui_kit::TooltipSpec::new(resolved_label).with_disabled_reason(reason),
+            )
+        } else {
+            resp
+        }
+    } else if ellipsized && !tooltip.is_empty() && tooltip.contains(resolved_label) {
+        crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(tooltip))
     } else if ellipsized {
-        resp.on_hover_text(resolved_label)
+        crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(resolved_label))
     } else if !tooltip.is_empty() && tooltip != resolved_label {
-        resp.on_hover_text(tooltip)
+        crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(tooltip))
     } else {
         resp
     };
@@ -251,7 +262,7 @@ fn paint_footer_chip_visuals(ui: &egui::Ui, tokens: &Tokens, resp: &Response, v:
         paint_icon_with_palette_at(&painter, Pos2::new(start_x + v.icon_sz * 0.5, v.rect.center().y), v.icon_sz, icon_id, icon_weight, icon_palette);
         text_x += v.icon_sz + v.icon_gap;
     }
-    let text_pos = Pos2::new(text_x, v.rect.center().y - v.galley.size().y * 0.5);
+    let text_pos = Pos2::new(text_x, crate::egui_shell::ui_kit::centered_singleline_text_y(ui.painter(), v.rect, &v.galley));
     painter.galley(text_pos, v.galley, v.text_color);
 }
 
@@ -289,7 +300,7 @@ pub(super) fn draw_footer_summary_label(ui: &mut egui::Ui, tokens: &Tokens, spec
             let hover_rect = Rect::from_min_size(rect.min, Vec2::new((galley.size().x + 8.0).min(rect.width()), rect.height()));
             ui.painter().rect_filled(hover_rect, 4.0, tokens.hover_bg);
         }
-        let text_pos = Pos2::new(rect.min.x + 4.0, rect.center().y - galley.size().y * 0.5);
+        let text_pos = Pos2::new(rect.min.x + 4.0, crate::egui_shell::ui_kit::centered_singleline_text_y(ui.painter(), rect, &galley));
         let painter = ui.painter().with_clip_rect(rect.shrink2(Vec2::new(2.0, 1.0)));
         painter.galley(text_pos, galley, text_color);
     }
@@ -298,10 +309,15 @@ pub(super) fn draw_footer_summary_label(ui: &mut egui::Ui, tokens: &Tokens, spec
     let sum_en = spec.enabled;
     resp.widget_info(move || egui::WidgetInfo::labeled(sum_role, sum_en, acc_sum.clone()));
 
-    let resp = if ellipsized {
-        resp.on_hover_text(spec.text)
-    } else if !spec.tooltip.is_empty() && spec.tooltip != spec.text {
-        resp.on_hover_text(spec.tooltip)
+    let hover_tip = if !spec.tooltip.is_empty() && (ellipsized || spec.tooltip != spec.text) {
+        Some(spec.tooltip)
+    } else if ellipsized {
+        Some(spec.text)
+    } else {
+        None
+    };
+    let resp = if let Some(tip) = hover_tip {
+        crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(tip))
     } else {
         resp
     };

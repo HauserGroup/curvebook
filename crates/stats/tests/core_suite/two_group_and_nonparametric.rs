@@ -6,23 +6,21 @@ use crate::common::{
     mv_cells_sheet, mv_num_sheet, presum_col_sheet, row_cell, run_kind, run_kind_sel, scalar, scalar_ds, scalar_opt, tab_by_id, tab_by_kind,
     xy_multi_sheet,
 };
+use crate::prelude::*;
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, BlandAltmanSpec, Cell, ChecklistStatus, CiBound, ColumnDesignHint, ColumnTable, ConfidenceLevel, DataSheet,
-    MultipleRowTestsSpec, MultiplicitySpec, ResultCell, ResultTabKind, SequenceProgression, SheetId, SubcolumnMode, TableArchetype, TwoGroupMethod,
-    TwoGroupSpec, VariableRole, XColumnMode, XyTable,
+    AnalysisKind, AnalysisSpec, BlandAltmanSpec, Cell, ChecklistStatus, CiBound, ColumnDesignHint, ColumnTable, DataSheet, MultipleRowTestsSpec,
+    MultiplicitySpec, ResultCell, ResultTabKind, SequenceProgression, SheetId, SubcolumnMode, TableArchetype, TwoGroupMethod, TwoGroupSpec,
+    VariableRole, XColumnMode, XyTable,
 };
 use curvebook_math::dist::norm_sf;
 use curvebook_math::{MathError, SafeClamp};
-use curvebook_stats::StatsError;
 use curvebook_stats::column::{one_sample_t_test, one_sample_wilcoxon};
 use curvebook_stats::multiplicity::MultiplicityProcedure;
-use curvebook_stats::run_analysis;
 use curvebook_stats::two_group::{
     MannWhitneyPMethod, bland_altman, f_test_variances, mann_whitney_u, mann_whitney_u_with_method, multiple_row_t_tests,
     one_sample_t_test_from_summary, paired_sign_test, paired_t_test, ratio_paired_t_test, unpaired_t_test, unpaired_t_test_from_summary,
     welch_t_test, welch_t_test_from_summary, wilcoxon_matched_pairs,
 };
-use curvebook_testkit::assert_approx_eq;
 
 #[test]
 fn audit_04_104_bland_altman_xy_modes_replicates_percent_and_scale() {
@@ -477,7 +475,6 @@ fn audit_21_wilcoxon_pratt_hl_exact_ties_one_tailed_and_sign_overflow() {
     assert_close(wil_l.hodges_lehmann_pseudomedian, 0.5 * (walsh[(walsh.len() - 1) / 2] + walsh[walsh.len() / 2]), 1e-12, "1-sample Walsh HL");
 
     // 4. One-tailed rank directional alternatives (exact, tied, asymptotic) + paired_sign_test overflow.
-    use curvebook_doc::analysis::AlternativeHypothesis;
     use curvebook_stats::column::one_sample_wilcoxon_with_alternative;
     use curvebook_stats::two_group::wilcoxon_matched_pairs_with_alternative;
 
@@ -517,9 +514,6 @@ fn audit_21_wilcoxon_pratt_hl_exact_ties_one_tailed_and_sign_overflow() {
         run_kind(&ovf_sh, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::PairedSignTest, ..Default::default() })).is_err()
     );
 }
-fn conf(percent: f64) -> ConfidenceLevel {
-    ConfidenceLevel::new(percent).unwrap()
-}
 fn raw_col_sheet(cols: &[(&str, &[f64])]) -> curvebook_doc::DataSheet {
     let max_len = cols.iter().map(|(_, v)| v.len()).max().unwrap_or(0);
     let mut tab = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, cols.len(), max_len).unwrap();
@@ -543,7 +537,7 @@ fn summary_mean_sd_n_sheet(cols: &[(&str, (f64, f64, f64))]) -> curvebook_doc::D
 }
 #[test]
 fn r35_tg_welch_noncentral_t_ci_pooled_df_oracle() {
-    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("two_group.json", include_str!("../oracles/two_group.json")).unwrap();
+    let oracles = load_oracle("two_group.json", include_str!("../oracles/two_group.json"));
     let c = oracles.case("welch_noncentral_t_ci_pooled_df").unwrap();
     let a = c.input_f64_vec(&oracles.file, "a").unwrap();
     let b = c.input_f64_vec(&oracles.file, "b").unwrap();
@@ -575,7 +569,7 @@ fn r35_tg_welch_noncentral_t_ci_pooled_df_oracle() {
 }
 #[test]
 fn r35_tg_pratt_wilcoxon_oracle_no_zero_double_counting() {
-    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("two_group.json", include_str!("../oracles/two_group.json")).unwrap();
+    let oracles = load_oracle("two_group.json", include_str!("../oracles/two_group.json"));
     let c = oracles.case("pratt_wilcoxon_no_zero_double_counting").unwrap();
     let a = c.input_f64_vec(&oracles.file, "a").unwrap();
     let b = c.input_f64_vec(&oracles.file, "b").unwrap();
@@ -594,7 +588,7 @@ fn r35_tg_pratt_wilcoxon_oracle_no_zero_double_counting() {
 }
 #[test]
 fn r35_tg_hodges_lehmann_large_n_oracle() {
-    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("two_group.json", include_str!("../oracles/two_group.json")).unwrap();
+    let oracles = load_oracle("two_group.json", include_str!("../oracles/two_group.json"));
     // Exact O(mn) sorted pairwise difference distribution + R 4.5.2 stats::wilcox.test
     // on m = 210, n = 210 (m * n = 44_100 > 40_000 cutoff).
     let la: Vec<f64> = (0..210).map(|i| 10.0 + ((i * 37) % 101) as f64 * 0.13 + (i as f64) * 0.01).collect();
@@ -614,7 +608,7 @@ fn r35_tg_hodges_lehmann_large_n_oracle() {
 }
 #[test]
 fn r35_tg_pairing_correlation_two_sided_and_boundaries() {
-    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("two_group.json", include_str!("../oracles/two_group.json")).unwrap();
+    let oracles = load_oracle("two_group.json", include_str!("../oracles/two_group.json"));
     let c = oracles.case("pairing_correlation_two_sided").unwrap();
     let x = c.input_f64_vec(&oracles.file, "x").unwrap();
     let y = c.input_f64_vec(&oracles.file, "y_neg").unwrap();
@@ -705,7 +699,6 @@ fn r35_tg_summary_t_tests_no_placeholder_levene_and_exact_f() {
 #[test]
 fn r35_tg_one_tailed_conventions_consistent() {
     // D1 Provenance: R 4.5.2 stats::binom.test & stats::wilcox.test exact/asymptotic directional tails.
-    use curvebook_doc::analysis::AlternativeHypothesis;
     use curvebook_stats::two_group::{mann_whitney_u_with_alternative, paired_sign_test_with_alternative, wilcoxon_matched_pairs_with_alternative};
 
     let ma = [1.0, 2.0, 3.0, 4.0, 5.0];
@@ -881,7 +874,6 @@ fn brunner_munzel_edge_cases_permutation_determinism_and_result_sheet() {
 
 #[test]
 fn tost_equivalence_decisions_and_sheets() {
-    use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
     use curvebook_stats::two_group::{TostDecision, tost_one_sample, tost_paired, tost_unpaired_student, tost_welch};
 
     let a = [10.1, 10.4, 9.9, 10.2, 10.0, 10.3, 9.8, 10.1];
@@ -890,18 +882,18 @@ fn tost_equivalence_decisions_and_sheets() {
     let b_wide = [8.5, 11.8, 9.1, 11.4, 9.6, 10.9, 8.9, 11.5];
 
     // Decision states: Equivalent, Not equivalent, Inconclusive.
-    let eq = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw };
-    assert_eq!(tost_unpaired_student(&a, &b_close, eq, conf(95.0)).unwrap().decision, TostDecision::Equivalent);
-    assert_eq!(tost_unpaired_student(&a, &b_far, eq, conf(95.0)).unwrap().decision, TostDecision::NotEquivalent);
-    assert_eq!(tost_unpaired_student(&a, &b_wide, eq, conf(95.0)).unwrap().decision, TostDecision::Inconclusive);
+    let eq = EquivalenceSpec::new(-0.5, 0.5, EquivalenceBoundsUnit::Raw);
+    assert_eq!(tost_unpaired_student(&a, &b_close, eq.clone(), conf(95.0)).unwrap().decision, TostDecision::Equivalent);
+    assert_eq!(tost_unpaired_student(&a, &b_far, eq.clone(), conf(95.0)).unwrap().decision, TostDecision::NotEquivalent);
+    assert_eq!(tost_unpaired_student(&a, &b_wide, eq.clone(), conf(95.0)).unwrap().decision, TostDecision::Inconclusive);
 
     // Standardized SD labels across Welch, Paired, and One-sample.
-    let eq_std = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Standardized };
-    let tw = tost_welch(&a, &b_close, eq_std, conf(95.0)).unwrap();
+    let eq_std = EquivalenceSpec::new(-0.5, 0.5, EquivalenceBoundsUnit::Standardized);
+    let tw = tost_welch(&a, &b_close, eq_std.clone(), conf(95.0)).unwrap();
     assert_eq!(tw.standardizing_sd_label, Some("Pooled SD"));
     assert!(tw.standardizing_sd.unwrap() > 0.0);
 
-    let tp = tost_paired(&a, &b_close, eq_std, conf(95.0)).unwrap();
+    let tp = tost_paired(&a, &b_close, eq_std.clone(), conf(95.0)).unwrap();
     assert_eq!(tp.standardizing_sd_label, Some("SD of paired differences"));
     assert!(tp.standardizing_sd.unwrap() > 0.0);
 
@@ -912,7 +904,8 @@ fn tost_equivalence_decisions_and_sheets() {
     // ResultSheet integration across UnpairedT, WelchT, PairedT, and OneSampleT.
     let sheet = col_sheet("tost-sheet", &[("A", &a), ("B", &b_close)]);
     for method in [TwoGroupMethod::UnpairedT, TwoGroupMethod::WelchT, TwoGroupMethod::PairedT, TwoGroupMethod::OneSampleT { hypothetical: 10.0 }] {
-        let res = run_kind(&sheet, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, equivalence: Some(eq), ..Default::default() })).unwrap();
+        let res =
+            run_kind(&sheet, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, equivalence: Some(eq.clone()), ..Default::default() })).unwrap();
         assert!(res.tabs.iter().any(|t| t.id == "tost-equivalence"), "missing TOST tab for {method:?}");
         assert!(scalar(&res, "TostPValue").is_finite());
         assert!(scalar(&res, "TostTLower").is_finite());
@@ -923,38 +916,40 @@ fn tost_equivalence_decisions_and_sheets() {
 
 #[test]
 fn tost_equivalence_degenerate_error_cases() {
-    use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
     use curvebook_stats::two_group::{tost_one_sample, tost_paired, tost_unpaired_student, tost_welch};
 
     let a = [10.1, 10.4, 9.9, 10.2, 10.0, 10.3, 9.8, 10.1];
     let b_close = [10.0, 10.3, 10.1, 10.2, 9.9, 10.2, 10.0, 10.1];
-    let eq = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw };
+    let eq = EquivalenceSpec::new(-0.5, 0.5, EquivalenceBoundsUnit::Raw);
 
     // Degenerate bounds: lower >= upper, non-finite bounds, invalid alpha.
     for bad_eq in [
-        EquivalenceSpec { lower: 0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw },
-        EquivalenceSpec { lower: 0.8, upper: -0.8, unit: EquivalenceBoundsUnit::Raw },
-        EquivalenceSpec { lower: f64::NAN, upper: 0.5, unit: EquivalenceBoundsUnit::Raw },
-        EquivalenceSpec { lower: -0.5, upper: f64::INFINITY, unit: EquivalenceBoundsUnit::Raw },
+        EquivalenceSpec::new(0.5, 0.5, EquivalenceBoundsUnit::Raw),
+        EquivalenceSpec::new(0.8, -0.8, EquivalenceBoundsUnit::Raw),
+        EquivalenceSpec::new(f64::NAN, 0.5, EquivalenceBoundsUnit::Raw),
+        EquivalenceSpec::new(-0.5, f64::INFINITY, EquivalenceBoundsUnit::Raw),
     ] {
-        assert!(matches!(tost_unpaired_student(&a, &b_close, bad_eq, conf(95.0)), Err(StatsError::InvalidParameter { .. })));
-        assert!(matches!(tost_welch(&a, &b_close, bad_eq, conf(95.0)), Err(StatsError::InvalidParameter { .. })));
-        assert!(matches!(tost_paired(&a, &b_close, bad_eq, conf(95.0)), Err(StatsError::InvalidParameter { .. })));
+        assert!(matches!(tost_unpaired_student(&a, &b_close, bad_eq.clone(), conf(95.0)), Err(StatsError::InvalidParameter { .. })));
+        assert!(matches!(tost_welch(&a, &b_close, bad_eq.clone(), conf(95.0)), Err(StatsError::InvalidParameter { .. })));
+        assert!(matches!(tost_paired(&a, &b_close, bad_eq.clone(), conf(95.0)), Err(StatsError::InvalidParameter { .. })));
         assert!(matches!(tost_one_sample(&a, 10.0, bad_eq, conf(95.0)), Err(StatsError::InvalidParameter { .. })));
     }
-    assert!(matches!(tost_unpaired_student(&a, &b_close, eq, conf(40.0)), Err(StatsError::InvalidParameter { name: "equivalence_alpha", .. })));
+    assert!(matches!(
+        tost_unpaired_student(&a, &b_close, eq.clone(), conf(40.0)),
+        Err(StatsError::InvalidParameter { name: "equivalence_alpha", .. })
+    ));
 
     let const_x = [5.0, 5.0, 5.0, 5.0];
-    assert!(matches!(tost_unpaired_student(&const_x, &const_x, eq, conf(95.0)), Err(StatsError::ZeroVariance { .. })));
-    assert!(matches!(tost_welch(&const_x, &const_x, eq, conf(95.0)), Err(StatsError::ZeroVariance { .. })));
-    assert!(matches!(tost_paired(&const_x, &const_x, eq, conf(95.0)), Err(StatsError::ZeroVariance { .. })));
-    assert!(matches!(tost_one_sample(&const_x, 5.0, eq, conf(95.0)), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(tost_unpaired_student(&const_x, &const_x, eq.clone(), conf(95.0)), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(tost_welch(&const_x, &const_x, eq.clone(), conf(95.0)), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(tost_paired(&const_x, &const_x, eq.clone(), conf(95.0)), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(tost_one_sample(&const_x, 5.0, eq.clone(), conf(95.0)), Err(StatsError::ZeroVariance { .. })));
 
     let single = [10.0];
-    assert!(matches!(tost_unpaired_student(&single, &b_close, eq, conf(95.0)), Err(StatsError::InsufficientSampleSize { .. })));
-    assert!(matches!(tost_welch(&a, &single, eq, conf(95.0)), Err(StatsError::InsufficientSampleSize { .. })));
-    assert!(matches!(tost_paired(&single, &single, eq, conf(95.0)), Err(StatsError::InsufficientSampleSize { .. })));
-    assert!(matches!(tost_one_sample(&single, 10.0, eq, conf(95.0)), Err(StatsError::InsufficientSampleSize { .. })));
+    assert!(matches!(tost_unpaired_student(&single, &b_close, eq.clone(), conf(95.0)), Err(StatsError::InsufficientSampleSize { .. })));
+    assert!(matches!(tost_welch(&a, &single, eq.clone(), conf(95.0)), Err(StatsError::InsufficientSampleSize { .. })));
+    assert!(matches!(tost_paired(&single, &single, eq.clone(), conf(95.0)), Err(StatsError::InsufficientSampleSize { .. })));
+    assert!(matches!(tost_one_sample(&single, 10.0, eq.clone(), conf(95.0)), Err(StatsError::InsufficientSampleSize { .. })));
 
     // Non-parametric methods reject equivalence spec cleanly.
     let sheet = col_sheet("tost-reject", &[("A", &a), ("B", &b_close)]);
@@ -1026,7 +1021,7 @@ fn tost_runtime_failure_preserves_t_test_and_overwhelming_bf10_displays_text_cel
         "tost-degrade",
         AnalysisKind::TwoGroupComparison(TwoGroupSpec {
             method: TwoGroupMethod::UnpairedT,
-            equivalence: Some(EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Raw }),
+            equivalence: Some(EquivalenceSpec::new(-0.5, 0.5, EquivalenceBoundsUnit::Raw)),
             ..Default::default()
         }),
     )
@@ -1066,8 +1061,8 @@ fn tost_runtime_failure_preserves_t_test_and_overwhelming_bf10_displays_text_cel
     let log10_bf = bf_res.scalars.iter().find(|s| s.key == "Log10BF10").expect("Log10BF10 scalar must be present");
     assert!(log10_bf.value.is_finite() && log10_bf.value > 308.0);
 
-    // 3. Descriptive bootstrap failure shows "N/A (reason)" and per-column footnote instead of blank cell.
-    let tie_sheet = col_sheet("desc-boot-na", &[("Tied", &[1.0, 1.0, 1.0, 1.0, 5.0])]);
+    // 3. Descriptive bootstrap failure (constant data -> ZeroVariance) shows "N/A (reason)" and per-column footnote instead of blank cell.
+    let tie_sheet = col_sheet("desc-boot-na", &[("Tied", &[1.0, 1.0, 1.0, 1.0, 1.0])]);
     let desc_res = run_kind(
         &tie_sheet,
         AnalysisKind::DescriptiveStats(DescriptiveSpec { bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec::default()), ..Default::default() }),
@@ -1093,13 +1088,8 @@ fn tost_decision_requires_ci_strictly_outside_bounds_for_not_equivalent() {
     //    Because the 90% CI overlaps [1.0, 3.0], the decision MUST be Inconclusive, NOT NotEquivalent.
     let base = [0.0, 0.5, -0.5, 0.2, -0.2, 0.8, -0.8, 0.1, -0.1, 0.0];
     let shifted_asym = [2.85, 3.65, 2.05, 3.15, 2.35, 3.75, 1.95, 3.05, 2.45, 2.85];
-    let asym = tost_unpaired_student(
-        &shifted_asym,
-        &base,
-        EquivalenceSpec { lower: 1.0, upper: 3.0, unit: EquivalenceBoundsUnit::Raw },
-        ConfidenceLevel::DEFAULT_95,
-    )
-    .unwrap();
+    let asym =
+        tost_unpaired_student(&shifted_asym, &base, EquivalenceSpec::new(1.0, 3.0, EquivalenceBoundsUnit::Raw), ConfidenceLevel::DEFAULT_95).unwrap();
     assert!(asym.nhst_p_two_sided < 0.05, "NHST should reject 0 for asymmetric example");
     assert!(asym.ci_tost.0 > 1.0 && asym.ci_tost.0 < 3.0 && asym.ci_tost.1 > 3.0, "expected 90% CI overlapping upper bound: {:?}", asym.ci_tost);
     assert_eq!(asym.decision, TostDecision::Inconclusive, "overlapping 90% CI must be Inconclusive, not NotEquivalent");
@@ -1108,33 +1098,23 @@ fn tost_decision_requires_ci_strictly_outside_bounds_for_not_equivalent() {
     //    Must also be Inconclusive because equivalence values inside [-1.0, 1.0] remain plausible.
     let base2 = [0.0, 0.4, -0.4, 0.2, -0.2, 0.5, -0.5, 0.1, -0.1, 0.0];
     let shifted_sym = [0.9, 1.4, 0.4, 1.1, 0.7, 1.5, 0.3, 1.0, 0.8, 0.9];
-    let sym = tost_unpaired_student(
-        &shifted_sym,
-        &base2,
-        EquivalenceSpec { lower: -1.0, upper: 1.0, unit: EquivalenceBoundsUnit::Raw },
-        ConfidenceLevel::DEFAULT_95,
-    )
-    .unwrap();
+    let sym = tost_unpaired_student(&shifted_sym, &base2, EquivalenceSpec::new(-1.0, 1.0, EquivalenceBoundsUnit::Raw), ConfidenceLevel::DEFAULT_95)
+        .unwrap();
     assert!(sym.nhst_p_two_sided < 0.05);
     assert!(sym.ci_tost.0 > 0.0 && sym.ci_tost.0 < 1.0 && sym.ci_tost.1 > 1.0, "expected 90% CI overlapping upper bound 1.0: {:?}", sym.ci_tost);
     assert_eq!(sym.decision, TostDecision::Inconclusive);
 
     // 3. CI strictly above upper bound -> NotEquivalent.
     let shifted_outside = [4.0, 4.2, 3.8, 4.1, 3.9, 4.3, 3.7, 4.0, 4.1, 3.9];
-    let outside = tost_unpaired_student(
-        &shifted_outside,
-        &base2,
-        EquivalenceSpec { lower: -1.0, upper: 1.0, unit: EquivalenceBoundsUnit::Raw },
-        ConfidenceLevel::DEFAULT_95,
-    )
-    .unwrap();
+    let outside =
+        tost_unpaired_student(&shifted_outside, &base2, EquivalenceSpec::new(-1.0, 1.0, EquivalenceBoundsUnit::Raw), ConfidenceLevel::DEFAULT_95)
+            .unwrap();
     assert!(outside.ci_tost.0 >= 1.0);
     assert_eq!(outside.decision, TostDecision::NotEquivalent);
 }
 
 #[test]
 fn cb006_brunner_munzel_directional_alternatives_control_fpr_and_swap_symmetry() {
-    use curvebook_doc::analysis::AlternativeHypothesis;
     use curvebook_stats::two_group::{BrunnerMunzelPMethod, brunner_munzel, brunner_munzel_with_alternative};
 
     // 1. Reversing group order swaps Greater <-> Less P-values exactly (asymptotic & exact perm).
@@ -1274,7 +1254,6 @@ fn cb019_brunner_munzel_permutation_work_budget_and_cooperative_cancellation() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use curvebook_doc::AnalysisSpec;
-    use curvebook_doc::analysis::AlternativeHypothesis;
     use curvebook_stats::two_group::{BRUNNER_MUNZEL_MAX_PERMUTATION_WORK, BrunnerMunzelPMethod, brunner_munzel_with_options};
     use curvebook_stats::{CancellableStatsError, run_analysis_cancellable};
 
@@ -1377,7 +1356,6 @@ fn cb019_brunner_munzel_permutation_work_budget_and_cooperative_cancellation() {
 
 #[test]
 fn cb010_standardized_tost_uses_noncentral_t_and_controls_boundary_type1_error() {
-    use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
     use curvebook_math::dist::nct_cdf;
     use curvebook_math::rng::DeterministicRng;
     use curvebook_stats::two_group::{
@@ -1389,9 +1367,9 @@ fn cb010_standardized_tost_uses_noncentral_t_and_controls_boundary_type1_error()
     let n = 50.0_f64;
     let mean = 5.3 / n.sqrt();
     let one_res = one_sample_t_test_from_summary(mean, 1.0, n, 0.0, true, conf(95.0)).unwrap();
-    let eq_std = EquivalenceSpec { lower: -1.0, upper: 1.0, unit: EquivalenceBoundsUnit::Standardized };
-    let tost = tost_from_one_sample_result(&one_res, eq_std, conf(95.0)).unwrap();
-    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("two_group.json", include_str!("../oracles/two_group.json")).unwrap();
+    let eq_std = EquivalenceSpec::new(-1.0, 1.0, EquivalenceBoundsUnit::Standardized);
+    let tost = tost_from_one_sample_result(&one_res, eq_std.clone(), conf(95.0)).unwrap();
+    let oracles = load_oracle("two_group.json", include_str!("../oracles/two_group.json"));
     let expected_p_upper = nct_cdf(5.3, 49.0, n.sqrt()).unwrap();
     oracles.assert_single("tost_standardized_nct_probe", expected_p_upper);
     assert_close(tost.p_upper, expected_p_upper, 1e-12, "standardized TOST p_upper");
@@ -1404,11 +1382,11 @@ fn cb010_standardized_tost_uses_noncentral_t_and_controls_boundary_type1_error()
     //    and dual CI consistency across OneSample, Paired, Pooled Student, and Welch TOST.
     let a = [10.1, 10.4, 9.9, 10.2, 10.0, 10.3, 9.8, 10.1];
     let b = [9.2, 11.1, 10.4, 9.5, 10.8, 10.0, 11.4, 9.6, 10.2, 10.7];
-    let eq_05 = EquivalenceSpec { lower: -0.5, upper: 0.5, unit: EquivalenceBoundsUnit::Standardized };
+    let eq_05 = EquivalenceSpec::new(-0.5, 0.5, EquivalenceBoundsUnit::Standardized);
     for res in [
-        tost_one_sample(&a, 10.0, eq_05, conf(95.0)).unwrap(),
-        tost_paired(&a, &[10.3, 10.2, 10.1, 10.0, 10.2, 10.1, 9.9, 10.3], eq_05, conf(95.0)).unwrap(),
-        tost_unpaired_student(&a, &b, eq_05, conf(95.0)).unwrap(),
+        tost_one_sample(&a, 10.0, eq_05.clone(), conf(95.0)).unwrap(),
+        tost_paired(&a, &[10.3, 10.2, 10.1, 10.0, 10.2, 10.1, 9.9, 10.3], eq_05.clone(), conf(95.0)).unwrap(),
+        tost_unpaired_student(&a, &b, eq_05.clone(), conf(95.0)).unwrap(),
         tost_welch(&a, &b, eq_05, conf(95.0)).unwrap(),
     ] {
         let equiv_by_p = res.p_tost < res.alpha;
@@ -1431,24 +1409,24 @@ fn cb010_standardized_tost_uses_noncentral_t_and_controls_boundary_type1_error()
     let mut rej_welch = 0_usize;
     for _ in 0..n_sim {
         let x_one: Vec<f64> = (0..50).map(|_| 1.0 + next_normal()).collect();
-        if tost_one_sample(&x_one, 0.0, eq_std, conf(95.0)).unwrap().decision == TostDecision::Equivalent {
+        if tost_one_sample(&x_one, 0.0, eq_std.clone(), conf(95.0)).unwrap().decision == TostDecision::Equivalent {
             rej_one += 1;
         }
         let x_p1: Vec<f64> = (0..30).map(|_| 1.0 + next_normal()).collect();
         let x_p2 = vec![0.0_f64; 30];
-        if tost_paired(&x_p1, &x_p2, eq_std, conf(95.0)).unwrap().decision == TostDecision::Equivalent {
+        if tost_paired(&x_p1, &x_p2, eq_std.clone(), conf(95.0)).unwrap().decision == TostDecision::Equivalent {
             rej_paired += 1;
         }
         let x_s1: Vec<f64> = (0..20).map(|_| 1.0 + next_normal()).collect();
         let x_s2: Vec<f64> = (0..30).map(|_| next_normal()).collect();
-        if tost_unpaired_student(&x_s1, &x_s2, eq_std, conf(95.0)).unwrap().decision == TostDecision::Equivalent {
+        if tost_unpaired_student(&x_s1, &x_s2, eq_std.clone(), conf(95.0)).unwrap().decision == TostDecision::Equivalent {
             rej_student += 1;
         }
         // Heteroscedastic Welch boundary: sd_a = 1.0, sd_b = 3.0 -> pooled pop sd = sqrt((19*1 + 29*9)/48)
         let sp_pop = ((19.0 * 1.0 + 29.0 * 9.0) / 48.0_f64).sqrt();
         let x_w1: Vec<f64> = (0..20).map(|_| sp_pop + next_normal()).collect();
         let x_w2: Vec<f64> = (0..30).map(|_| 3.0 * next_normal()).collect();
-        if tost_welch(&x_w1, &x_w2, eq_std, conf(95.0)).unwrap().decision == TostDecision::Equivalent {
+        if tost_welch(&x_w1, &x_w2, eq_std.clone(), conf(95.0)).unwrap().decision == TostDecision::Equivalent {
             rej_welch += 1;
         }
     }
@@ -1460,7 +1438,6 @@ fn cb010_standardized_tost_uses_noncentral_t_and_controls_boundary_type1_error()
 
 #[test]
 fn cb017_ratio_and_lognormal_bootstrap_resample_on_primary_log_scale() {
-    use curvebook_doc::{BootstrapCiMethod, BootstrapCiSpec};
     use curvebook_stats::two_group::ratio_paired_t_test;
 
     // 1. Audit dataset for RatioPairedT: A = [2, 3, 4, 100, 2], B = [1, 1, 2, 200, 1].
@@ -1596,7 +1573,6 @@ fn next_comb(comb: &mut [usize], n: usize) -> bool {
 
 #[test]
 fn brunner_munzel_exact_permutation_null_fpr_bounded_by_alpha() {
-    use curvebook_doc::analysis::AlternativeHypothesis;
     use curvebook_stats::two_group::{BrunnerMunzelPMethod, brunner_munzel_with_alternative};
 
     // Under exchangeability (H0: F_A = F_B), conditional on the pooled multiset of size N = n_a + n_b,
@@ -1651,7 +1627,6 @@ fn brunner_munzel_exact_permutation_null_fpr_bounded_by_alpha() {
 
 #[test]
 fn standardized_tost_exact_null_boundary_fpr_bounded_by_alpha() {
-    use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
     use curvebook_stats::two_group::{
         PairedTResult, TostDecision, one_sample_t_test_from_summary, tost_from_one_sample_result, tost_from_paired_result, tost_from_unpaired_result,
         unpaired_t_test_from_summary,
@@ -1668,7 +1643,7 @@ fn standardized_tost_exact_null_boundary_fpr_bounded_by_alpha() {
     for &(tag, lo, hi, conf_pct) in configs {
         let c = conf(conf_pct);
         let alpha = c.alpha();
-        let eq = EquivalenceSpec { lower: lo, upper: hi, unit: EquivalenceBoundsUnit::Standardized };
+        let eq = EquivalenceSpec::new(lo, hi, EquivalenceBoundsUnit::Standardized);
 
         // 1. Unpaired Student TOST (large n_a=60, n_b=65 -> non-empty rejection region even at alpha=0.01;
         //    small n_a=n_b=5 -> empty rejection region -> exact FPR == 0 <= alpha).
@@ -1680,7 +1655,7 @@ fn standardized_tost_exact_null_boundary_fpr_bounded_by_alpha() {
                 NoncentralTBoundarySpec { df, ncp_scale, lower_bound: eq.lower, upper_bound: eq.upper, alpha, expect_nonempty },
                 |t| {
                     let summary = unpaired_t_test_from_summary((t * se, 1.0, na as f64), (0.0, 1.0, nb as f64), true, c).unwrap();
-                    let res = tost_from_unpaired_result(&summary, false, eq, c).unwrap();
+                    let res = tost_from_unpaired_result(&summary, false, eq.clone(), c).unwrap();
                     (res.p_lower, res.p_upper, res.decision == TostDecision::Equivalent)
                 },
                 &format!("student_{na}_{nb}_{tag}"),
@@ -1715,7 +1690,7 @@ fn standardized_tost_exact_null_boundary_fpr_bounded_by_alpha() {
                         geometric_mean_ratio: None,
                         geometric_mean_ratio_ci: None,
                     };
-                    let res = tost_from_paired_result(&dummy, eq, c).unwrap();
+                    let res = tost_from_paired_result(&dummy, eq.clone(), c).unwrap();
                     (res.p_lower, res.p_upper, res.decision == TostDecision::Equivalent)
                 },
                 &format!("paired_{n}_{tag}"),
@@ -1732,7 +1707,7 @@ fn standardized_tost_exact_null_boundary_fpr_bounded_by_alpha() {
                 NoncentralTBoundarySpec { df, ncp_scale, lower_bound: eq.lower, upper_bound: eq.upper, alpha, expect_nonempty: true },
                 |t| {
                     let summary = one_sample_t_test_from_summary(t * se, 1.0, n as f64, 0.0, true, c).unwrap();
-                    let res = tost_from_one_sample_result(&summary, eq, c).unwrap();
+                    let res = tost_from_one_sample_result(&summary, eq.clone(), c).unwrap();
                     (res.p_lower, res.p_upper, res.decision == TostDecision::Equivalent)
                 },
                 &format!("one_sample_{n}_{tag}"),
@@ -1743,7 +1718,6 @@ fn standardized_tost_exact_null_boundary_fpr_bounded_by_alpha() {
 
 #[test]
 fn parametric_t_and_tost_ci_pvalue_inversion_duality() {
-    use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
     use curvebook_stats::column::one_sample_t_test;
     use curvebook_stats::two_group::{
         TostDecision, paired_t_test, tost_one_sample, tost_paired, tost_unpaired_student, tost_welch, unpaired_t_test, welch_t_test,
@@ -1790,7 +1764,7 @@ fn parametric_t_and_tost_ci_pvalue_inversion_duality() {
     };
 
     for &unit in &[EquivalenceBoundsUnit::Raw, EquivalenceBoundsUnit::Standardized] {
-        let eq = EquivalenceSpec { lower: -1.5, upper: 1.5, unit };
+        let eq = EquivalenceSpec::new(-1.5, 1.5, unit);
         for &shift in &[-1.8, -0.7, 0.0, 0.7, 1.8] {
             let shifted_a: Vec<f64> = base_a.iter().map(|&x| x + shift).collect();
             let paired_b: Vec<f64> = paired_base.iter().zip(paired_noise.iter()).map(|(&x, &e)| x + shift + e).collect();
@@ -1798,14 +1772,20 @@ fn parametric_t_and_tost_ci_pvalue_inversion_duality() {
             for &c in &conf_levels {
                 check_tost(
                     &format!("tost_student {unit:?} shift={shift} conf={}", c.percent()),
-                    &tost_unpaired_student(&shifted_a, &base_b, eq, c).unwrap(),
+                    &tost_unpaired_student(&shifted_a, &base_b, eq.clone(), c).unwrap(),
                 );
-                check_tost(&format!("tost_welch {unit:?} shift={shift} conf={}", c.percent()), &tost_welch(&shifted_a, &base_b, eq, c).unwrap());
+                check_tost(
+                    &format!("tost_welch {unit:?} shift={shift} conf={}", c.percent()),
+                    &tost_welch(&shifted_a, &base_b, eq.clone(), c).unwrap(),
+                );
                 check_tost(
                     &format!("tost_paired {unit:?} shift={shift} conf={}", c.percent()),
-                    &tost_paired(&paired_base, &paired_b, eq, c).unwrap(),
+                    &tost_paired(&paired_base, &paired_b, eq.clone(), c).unwrap(),
                 );
-                check_tost(&format!("tost_one_sample {unit:?} shift={shift} conf={}", c.percent()), &tost_one_sample(&diffs, 0.0, eq, c).unwrap());
+                check_tost(
+                    &format!("tost_one_sample {unit:?} shift={shift} conf={}", c.percent()),
+                    &tost_one_sample(&diffs, 0.0, eq.clone(), c).unwrap(),
+                );
             }
         }
     }
@@ -1948,7 +1928,6 @@ fn cb051_two_group_descriptor_exposes_alternative_key_and_effective_helper() {
 
 #[test]
 fn cb057_parametric_t_tests_directional_alternatives_prevent_tail_snooping() {
-    use curvebook_doc::analysis::AlternativeHypothesis;
     use curvebook_stats::column::one_sample_t_test_with_alternative;
     use curvebook_stats::two_group::{
         lognormal_unpaired_t_test_with_alternative, one_sample_t_test_from_summary_with_alternative, paired_t_test_with_alternative,
@@ -2126,7 +2105,6 @@ fn cb057_parametric_t_tests_directional_alternatives_prevent_tail_snooping() {
 }
 
 fn assert_cb064_exhaustive_null_rates(c95: ConfidenceLevel) {
-    use curvebook_doc::analysis::AlternativeHypothesis;
     use curvebook_stats::column::one_sample_wilcoxon_with_alternative;
     use curvebook_stats::two_group::mann_whitney_u_with_alternative;
 
@@ -2202,7 +2180,6 @@ fn assert_cb064_exhaustive_null_rates(c95: ConfidenceLevel) {
 
 #[test]
 fn cb064_rank_tests_explicit_alternative_and_exhaustive_null_rates() {
-    use curvebook_doc::analysis::AlternativeHypothesis;
     use curvebook_stats::two_group::{mann_whitney_u_with_alternative, paired_sign_test_with_alternative, wilcoxon_matched_pairs_with_alternative};
 
     let c95 = conf(95.0);
@@ -2335,7 +2312,6 @@ fn cb147_multiple_row_tests_rejects_nonparametric_with_lognormal_mode() {
 
 #[test]
 fn cb066_one_sided_t_intervals_match_directional_p_values_across_paths() {
-    use curvebook_doc::analysis::AlternativeHypothesis;
     use curvebook_stats::column::one_sample_t_test_with_alternative;
     use curvebook_stats::two_group::{
         lognormal_unpaired_t_test_with_alternative, lognormal_welch_t_test_with_alternative, one_sample_ratio_t_test_with_alternative,

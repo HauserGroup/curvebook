@@ -404,23 +404,44 @@ smm_sf <- function(t_abs, m_pairs, df) {
     }
     out
   }
-  stats::integrate(integrand, 0, Inf, rel.tol = 1e-12, abs.tol = 1e-16)$value
+  s_peak <- max(1e-6, 1.0 / sqrt(1.0 + (t_abs^2) / df))
+  s_hi <- max(5.0 * s_peak, 1.0 + 10.0 / sqrt(2.0 * df))
+  i1 <- stats::integrate(integrand, 0, s_peak, rel.tol = 1e-12, abs.tol = 0)$value
+  i2 <- stats::integrate(integrand, s_peak, s_hi, rel.tol = 1e-12, abs.tol = 0)$value
+  i3 <- stats::integrate(integrand, s_hi, Inf, rel.tol = 1e-12, abs.tol = 0)$value
+  i1 + i2 + i3
 }
 q_sf_exact <- function(q_val, k_g, df) {
   if (q_val <= 0) return(1.0)
-  range_sf <- function(r_vec) {
-    sapply(r_vec, function(r) {
-      if (r <= 0) return(1.0)
-      cdf_r <- stats::integrate(function(z) {
-        stats::dnorm(z) * (stats::pnorm(z + r) - stats::pnorm(z))^(k_g - 1)
-      }, -Inf, Inf, rel.tol = 1e-12, abs.tol = 1e-16)$value * k_g
-      max(0.0, 1.0 - cdf_r)
-    })
+  range_sf_scalar <- function(r) {
+    if (r <= 0) return(1.0)
+    if (r > 12) {
+      # Pairwise tail overlap is O(exp(-r^2/2)) < 1e-31 for r > 12, so the exact Bonferroni
+      # first-order term k*(k-1)*Phi(-r/sqrt(2)) matches the true range SF to < 1e-15 relative.
+      return(k_g * (k_g - 1) * stats::pnorm(-r / sqrt(2)))
+    }
+    f_int <- function(z) {
+      sz <- stats::pnorm(z, lower.tail = FALSE)
+      szr <- stats::pnorm(z + r, lower.tail = FALSE)
+      ratio <- ifelse(sz > 0, pmin(1.0, szr / sz), 0.0)
+      tail_f <- ifelse(ratio >= 1.0, 1.0, -expm1((k_g - 1) * log1p(-ratio)))
+      stats::dnorm(z) * (sz^(k_g - 1)) * tail_f
+    }
+    k_g * stats::integrate(f_int, -12, 12, rel.tol = 1e-12, abs.tol = 0)$value
   }
-  stats::integrate(function(u) {
-    s <- sqrt(u / df)
-    stats::dchisq(u, df = df) * range_sf(q_val * s)
-  }, 0, Inf, rel.tol = 1e-11, abs.tol = 1e-16)$value
+  u_peak <- max(1e-6, df / (1.0 + q_val^2 / (2.0 * df)))
+  u_hi <- max(10 * u_peak, df + 10 * sqrt(2 * df))
+  integrand <- function(u) {
+    vapply(u, function(uu) {
+      if (uu <= 0) return(0.0)
+      s <- sqrt(uu / df)
+      stats::dchisq(uu, df = df) * range_sf_scalar(q_val * s)
+    }, numeric(1L))
+  }
+  i1 <- stats::integrate(integrand, 0, u_peak, rel.tol = 1e-12, abs.tol = 0)$value
+  i2 <- stats::integrate(integrand, u_peak, u_hi, rel.tol = 1e-12, abs.tol = 0)$value
+  i3 <- stats::integrate(integrand, u_hi, Inf, rel.tol = 1e-12, abs.tol = 0)$value
+  i1 + i2 + i3
 }
 gh_d <- numeric(6); gh_se <- numeric(6); gh_df <- numeric(6); gh_q <- numeric(6); gh_p <- numeric(6)
 t3_p <- numeric(6); t2_p <- numeric(6)

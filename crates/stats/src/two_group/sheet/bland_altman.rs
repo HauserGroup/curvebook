@@ -136,7 +136,7 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
     let proc_eff = MultiplicityProcedure::from(mr.multiplicity.method);
     crate::multiplicity::validate_raw_p_procedure(proc_eff)?;
 
-    let effective_paired = mr.paired || mr.lognormal_mode == LognormalRowTestMode::RatioPaired;
+    let effective_paired = mr.is_paired();
     let is_lognormal_mode = mr.lognormal_mode != LognormalRowTestMode::None;
     let inputs = extract_multiple_row_inputs(sheet, spec, effective_paired)?;
     let (lbl_a, lbl_b, row_labels, group_a_rows, group_b_rows) = (inputs.label_a, inputs.label_b, inputs.row_labels, inputs.rows_a, inputs.rows_b);
@@ -225,18 +225,31 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
     }
     res.tabs.push(summary_tab.build());
 
+    let adj_p_hdr = crate::multiplicity::adjusted_p_column_header(Some(mr.multiplicity.method), is_fdr);
     let mut cmp_tab = if is_lognormal_mode {
         TabBuilder::new("multiple-row-comparisons", "Multiple Row-Wise Comparisons", ResultTabKind::MultipleComparisons).headers([
             format!("Geo. Mean ({lbl_a})"),
             format!("Geo. Mean ({lbl_b})"),
             String::from("Geo. Mean Ratio (A / B)"),
-            format!("{}% CI of Ratio", conf.percent()),
+            format!("{}% Marginal CI of Ratio", conf.percent()),
             String::from("Log Difference (ln A - ln B)"),
             String::from("log2 Fold Change"),
             String::from("Statistic"),
             String::from("df"),
             String::from("Raw P"),
-            String::from("Adjusted P / q"),
+            String::from(adj_p_hdr),
+            String::from("Significant"),
+        ])
+    } else if mr.nonparametric {
+        let contrast_hdr = if mr.paired { "Hodges-Lehmann pseudomedian (A - B)" } else { "Hodges-Lehmann shift (A - B)" };
+        TabBuilder::new("multiple-row-comparisons", "Multiple Row-Wise Comparisons", ResultTabKind::MultipleComparisons).headers([
+            format!("Median ({lbl_a})"),
+            format!("Median ({lbl_b})"),
+            String::from(contrast_hdr),
+            String::from("Statistic"),
+            String::from("df"),
+            String::from("Raw P"),
+            String::from(adj_p_hdr),
             String::from("Significant"),
         ])
     } else {
@@ -247,7 +260,7 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
             String::from("Statistic"),
             String::from("df"),
             String::from("Raw P"),
-            String::from("Adjusted P / q"),
+            String::from(adj_p_hdr),
             String::from("Significant"),
         ])
     };
@@ -310,6 +323,13 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
     if let Some(ref detail) = skipped_detail {
         cmp_tab.push_footnote(format!("Multiplicity family includes the {} tested rows only. Excluded rows: {detail}", entries.len()));
     }
+    cmp_tab.push_footnote(crate::multiplicity::format_sp8_6_family_footnote(
+        &mr.multiplicity,
+        entries.len(),
+        conf,
+        is_lognormal_mode,
+        Some(if is_lognormal_mode { curvebook_doc::IntervalCoverage::Marginal } else { curvebook_doc::IntervalCoverage::Omitted }),
+    ));
     let dep_note = crate::multiplicity::positive_dependence_note(mr.multiplicity.method.into());
     if let Some(note) = dep_note {
         cmp_tab.push_footnote(note);
@@ -812,7 +832,7 @@ struct SingleRowOutcome {
 
 fn run_single_row_comparison(ra: &[f64], rb: &[f64], mr: &MultipleRowTestsSpec, conf: ConfidenceLevel) -> Result<SingleRowOutcome, StatsError> {
     if mr.lognormal_mode != LognormalRowTestMode::None {
-        let effective_paired = mr.paired || mr.lognormal_mode == LognormalRowTestMode::RatioPaired;
+        let effective_paired = mr.is_paired();
         if effective_paired {
             let (out, ratio_ci, gm_a, gm_b) = ratio_paired_t_test_core_with_arm_means(ra, rb, AlternativeHypothesis::TwoSided, conf)?;
             return Ok(SingleRowOutcome {
@@ -840,8 +860,8 @@ fn run_single_row_comparison(ra: &[f64], rb: &[f64], mr: &MultipleRowTestsSpec, 
     }
     if mr.paired && mr.nonparametric {
         let out = wilcoxon_matched_pairs(ra, rb, true, conf, true)?;
-        let ma = SummaryMoments::from_slice(ra)?.mean;
-        let mb = SummaryMoments::from_slice(rb)?.mean;
+        let ma = super::super::sample_median_unsorted(ra);
+        let mb = super::super::sample_median_unsorted(rb);
         return Ok(SingleRowOutcome {
             loc_a: ma,
             loc_b: mb,
@@ -870,8 +890,8 @@ fn run_single_row_comparison(ra: &[f64], rb: &[f64], mr: &MultipleRowTestsSpec, 
     }
     if mr.nonparametric {
         let out = mann_whitney_u(ra, rb, true, conf)?;
-        let ma = SummaryMoments::from_slice(ra)?.mean;
-        let mb = SummaryMoments::from_slice(rb)?.mean;
+        let ma = super::super::sample_median_unsorted(ra);
+        let mb = super::super::sample_median_unsorted(rb);
         return Ok(SingleRowOutcome {
             loc_a: ma,
             loc_b: mb,

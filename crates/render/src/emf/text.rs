@@ -1,11 +1,9 @@
-use std::borrow::Cow;
-
-use curvebook_chart::{PointPt, PositionedText};
+use curvebook_chart::{PointPt, PositionedText, RectPt};
 use curvebook_palette::Rgba8;
 use curvebook_text::{
-    ExportFallbackEvent, ExportTypography, RICH_TEXT_LINE_HEIGHT_MULT, RichSpan, RichText, char_advance_pt_with_typography, effective_span_scale,
+    ExportFallbackEvent, ExportTypography, RICH_TEXT_LINE_HEIGHT_MULT, RichSpan, RichText, SpanScript, contains_rtl_script, effective_span_scale,
     measure_text_pt_with_typography,
-    metrics::{reorder_rich_text_bidi, rich_contains_rtl, split_rich_text_lines},
+    metrics::{reorder_rich_text_bidi_with_logical, rich_contains_rtl, split_rich_text_lines},
     script_baseline_offset_pt,
 };
 
@@ -16,6 +14,21 @@ use super::{
     BoundsRect, EMR_EXTTEXTOUTW, EmfWriter, GM_COMPATIBLE, LOGICAL_SCALE, STOCK_ANSI_VAR_FONT, blend_over_bg, colorref, point_is_finite,
     point_to_logical, pt_to_dev_px, push_rect_bytes, scale_logical,
 };
+
+/// `[MS-EMF]` §2.1.11 `ETO_IGNORELANGUAGE` (`0x1000`): string is already in visual display order,
+/// preventing Windows GDI / Uniscribe from reversing RTL spans a second time (`CB-1782`).
+const ETO_IGNORELANGUAGE: u32 = 0x0000_1000;
+
+pub(super) struct EmfTextSpanSpec<'a> {
+    pub(super) span: &'a RichSpan,
+    pub(super) origin_pt: PointPt,
+    pub(super) size_pt: f64,
+    pub(super) rad: f64,
+    pub(super) escapement_tenths: i32,
+    pub(super) color: Rgba8,
+    pub(super) typography: &'a ExportTypography,
+    pub(super) is_visual_rtl: bool,
+}
 
 impl EmfWriter {
     pub(super) fn emit_text(
@@ -41,24 +54,49 @@ impl EmfWriter {
             if line.spans.is_empty() {
                 continue;
             }
-            let visual_line: Cow<'_, RichText> = if rich_contains_rtl(line) { Cow::Owned(reorder_rich_text_bidi(line)) } else { Cow::Borrowed(line) };
-            let total_w = measure_text_pt_with_typography(&visual_line, text.font_size_pt, typography, fallbacks.as_deref_mut()).width_pt;
+            let total_w = measure_text_pt_with_typography(line, text.font_size_pt, typography, fallbacks.as_deref_mut()).width_pt;
             let anchor_dx = text.anchor.horizontal_offset_pt(total_w);
             let line_y = (line_idx as f64) * line_step;
             let mut cursor_x = anchor_dx;
-            for span in &visual_line.spans {
+
+            let visual_spans;
+            let span_entries: Vec<(&RichSpan, &str, bool)> = if rich_contains_rtl(line) {
+                visual_spans = reorder_rich_text_bidi_with_logical(line);
+                visual_spans.iter().map(|vs| (&vs.span, vs.logical_text.as_str(), vs.is_rtl)).collect()
+            } else {
+                line.spans.iter().map(|s| (s, s.text.as_str(), false)).collect()
+            };
+
+            for (span, logical_text, is_rtl) in span_entries {
                 if span.text.is_empty() {
                     continue;
                 }
                 let span_size_pt = text.font_size_pt * effective_span_scale(span);
                 let baseline_dy = line_y + script_baseline_offset_pt(span.script, text.font_size_pt);
-                let span_w = measure_text_pt_with_typography(&RichText::new(vec![span.clone()]), text.font_size_pt, typography, None).width_pt;
+                let measure_span = RichSpan { text: logical_text.to_owned(), ..span.clone() };
+                let span_w = measure_text_pt_with_typography(&RichText::new(vec![measure_span]), text.font_size_pt, typography, None).width_pt;
                 let raw_color = span.color.unwrap_or(text.color);
                 if raw_color.a > 0 && span_size_pt > 0.0 {
                     let x_pt = text.anchor_pt.x + cursor_x * cos_a - baseline_dy * sin_a;
                     let y_pt = text.anchor_pt.y + cursor_x * sin_a + baseline_dy * cos_a;
-                    let color = blend_over_bg(raw_color, self.bg_color);
-                    self.emit_text_span(span, PointPt::new(x_pt, y_pt), span_size_pt, rad, escapement_tenths, color, typography)?;
+                    let origin = PointPt::new(x_pt, y_pt);
+                    let color = if raw_color.a == u8::MAX {
+                        raw_color
+                    } else {
+                        let span_box = text_span_bbox_pt(origin, span_w, span_size_pt, sin_a, cos_a);
+                        let under_color = self.effective_under_color(span_box);
+                        blend_over_bg(raw_color, under_color)
+                    };
+                    self.emit_text_span(EmfTextSpanSpec {
+                        span,
+                        origin_pt: origin,
+                        size_pt: span_size_pt,
+                        rad,
+                        escapement_tenths,
+                        color,
+                        typography,
+                        is_visual_rtl: is_rtl || contains_rtl_script(&span.text),
+                    })?;
                 }
                 cursor_x += span_w;
             }
@@ -66,17 +104,8 @@ impl EmfWriter {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn emit_text_span(
-        &mut self,
-        span: &RichSpan,
-        origin_pt: PointPt,
-        size_pt: f64,
-        rad: f64,
-        escapement_tenths: i32,
-        color: Rgba8,
-        typography: &ExportTypography,
-    ) -> Result<(), RenderError> {
+    pub(super) fn emit_text_span(&mut self, spec: EmfTextSpanSpec<'_>) -> Result<(), RenderError> {
+        let EmfTextSpanSpec { span, origin_pt, size_pt, rad, escapement_tenths, color, typography, is_visual_rtl } = spec;
         let remaining = self.max_output_bytes.saturating_sub(self.buf.len());
         let max_units = remaining.saturating_sub(84) / 6;
         let mut needed_units = 0usize;
@@ -99,13 +128,30 @@ impl EmfWriter {
         let mut utf16_units: Vec<u16> = Vec::with_capacity(needed_units);
         let mut dx_logical: Vec<u32> = Vec::with_capacity(needed_units);
         let mut total_adv_pt = 0.0_f64;
+        let mut single_char = RichText::new(vec![RichSpan {
+            text: String::with_capacity(4),
+            weight: span.weight,
+            slope: span.slope,
+            script: SpanScript::default(),
+            underline: false,
+            scale: 1.0,
+            color: None,
+            font_family: span.font_family.clone(),
+        }]);
+        let mut measure_char_adv = |ch: char| -> f64 {
+            if let Some(s) = single_char.spans.first_mut() {
+                s.text.clear();
+                s.text.push(ch);
+            }
+            measure_text_pt_with_typography(&single_char, size_pt, typography, None).width_pt.max(0.0)
+        };
 
         for ch in span.text.chars() {
             if ch == '\n' || ch == '\r' {
                 continue;
             }
             if ch == '\t' {
-                let space_adv_pt = char_advance_pt_with_typography(' ', size_pt, span.weight, span.slope, typography).max(0.0);
+                let space_adv_pt = measure_char_adv(' ');
                 let space_adv_log = scale_logical(space_adv_pt).max(0) as u32;
                 for _ in 0..4 {
                     utf16_units.push(u16::from(b' '));
@@ -114,8 +160,8 @@ impl EmfWriter {
                 total_adv_pt += 4.0 * space_adv_pt;
                 continue;
             }
-            let adv_pt = char_advance_pt_with_typography(ch, size_pt, span.weight, span.slope, typography);
-            let adv_log = scale_logical(adv_pt.max(0.0)).max(0) as u32;
+            let adv_pt = measure_char_adv(ch);
+            let adv_log = scale_logical(adv_pt).max(0) as u32;
             let mut u16_buf = [0u16; 2];
             let encoded = ch.encode_utf16(&mut u16_buf);
             if let Some(&first) = encoded.first() {
@@ -126,7 +172,7 @@ impl EmfWriter {
                 utf16_units.push(second);
                 dx_logical.push(0);
             }
-            total_adv_pt += adv_pt.max(0.0);
+            total_adv_pt += adv_pt;
         }
 
         let family = normalize_emf_font_family(span.font_family.as_deref());
@@ -169,8 +215,9 @@ impl EmfWriter {
         payload.extend_from_slice(&ly.to_le_bytes());
         payload.extend_from_slice(&n_chars.to_le_bytes());
         payload.extend_from_slice(&off_string.to_le_bytes());
-        payload.extend_from_slice(&0u32.to_le_bytes()); // fOptions
-        push_rect_bytes(&mut payload, [0, 0, -1, -1]); // rcl (unused when fOptions == 0)
+        let f_options = if is_visual_rtl { ETO_IGNORELANGUAGE } else { 0u32 };
+        payload.extend_from_slice(&f_options.to_le_bytes()); // fOptions
+        push_rect_bytes(&mut payload, [0, 0, -1, -1]); // rcl (unused without ETO_OPAQUE/ETO_CLIPPED)
         payload.extend_from_slice(&off_dx.to_le_bytes());
         for unit in &utf16_units {
             payload.extend_from_slice(&unit.to_le_bytes());
@@ -187,4 +234,26 @@ impl EmfWriter {
         }
         Ok(())
     }
+}
+
+fn text_span_bbox_pt(origin_pt: PointPt, span_w: f64, size_pt: f64, sin_a: f64, cos_a: f64) -> Option<RectPt> {
+    let adv = if span_w.is_finite() && span_w > 0.0 { span_w } else { 0.0 };
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for u in [0.0_f64, adv] {
+        for v in [-size_pt, 0.25 * size_pt] {
+            let px = origin_pt.x + u * cos_a - v * sin_a;
+            let py = origin_pt.y + u * sin_a + v * cos_a;
+            if !px.is_finite() || !py.is_finite() {
+                return None;
+            }
+            min_x = min_x.min(px);
+            min_y = min_y.min(py);
+            max_x = max_x.max(px);
+            max_y = max_y.max(py);
+        }
+    }
+    Some(RectPt::new(min_x, min_y, (max_x - min_x).max(0.0), (max_y - min_y).max(0.0)))
 }

@@ -7,26 +7,19 @@
 //! 4. `proptest!` random multi-step command sequences verifying zero internal panics, strict
 //!    transactional rollback on error, and exact `ProjectDocument` undo/redo equality.
 
+use crate::prelude::*;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, BootstrapCiSpec, Cell, CellCoord, ColumnDesignHint, CompetingRisksSpec, ContingencyMethod, ContingencySpec,
-    ContingencyTable, CurveParameterContrastSpec, DataSheet, DescriptiveSpec, ErrorCode, FactorialAnovaSpec, GlmFamily, GlmSpec, GroupedTable,
-    InfoSheet, MultivariateSpec, NonlinearFitSpec, OneWayAnovaSpec, ProjectDocument, RegressionCiMethod, ResultSheet, SubcolumnMode,
-    SurvivalAnalysisSpec, TableArchetype, TableKind, TwoGroupMethod, TwoGroupSpec, VariableRole,
-};
 use curvebook_engine::cmd;
-use curvebook_engine::{CommandOutcome, EngineError, ExternalPathPolicy, Session};
 use proptest::collection::vec;
 use proptest::prelude::TestCaseError;
 use proptest::strategy::{BoxedStrategy, Just, Strategy};
 use proptest::{prop_assert, prop_assert_eq, proptest};
-use serde_json::{Value, json};
 
-use super::common::{TempDir, col_sheet, col_sheet_opts, encode_base64, mv_sheet, unique_temp_path as next_temp_file, xy_sheet};
+use super::common::{TempDir, col_sheet, col_sheet_opts, mv_sheet, unique_temp_path as next_temp_file, xy_sheet};
 
 fn check_no_panic(command_id: &str, res: &Result<CommandOutcome, EngineError>) {
     if let Err(err) = res {
@@ -143,6 +136,7 @@ fn sweep_valid_sheet_and_table_commands(s: &mut Session, covered: &mut BTreeSet<
             ("sheet.clonePipeline", json!({ "sheet_id": "col-1", "prefix": "pipe", "clear_data": false })),
             ("sheet.freeze", json!({ "sheet_id": "xy-dup" })),
             ("sheet.unfreeze", json!({ "sheet_id": "xy-dup" })),
+            ("sheet.setColorTag", json!({ "sheet_id": "xy-extra", "color": "#FF4D4F" })),
             ("sheet.reorder", json!({ "sheet_id": "xy-extra", "index": 0 })),
             ("sheet.select", json!({ "sheet_id": "xy-1" })),
             ("sheet.clearOrigin", json!({ "sheet_id": "xy-1" })),
@@ -274,6 +268,7 @@ fn sweep_valid_info_analysis_and_graph_commands(s: &mut Session, covered: &mut B
                 json!({ "sheet_id": "gr-col", "result_sheet_id": "res-anova", "pairwise_display_mode": "brackets_and_compact_letter_display", "ordering": "descending_mean", "uppercase": false }),
             ),
             ("graph.addAnnotation", json!({ "sheet_id": "gr-1", "kind": "text", "text": "Peak", "x_pt": 180.0, "y_pt": 60.0 })),
+            ("graph.applyStyle", json!({ "sheet_id": "gr-col", "style": { "palette": "PaulTolMuted", "frame_preset": "PlainBoxed" } })),
             ("graph.applyStyleFrom", json!({ "sheet_id": "gr-col", "donor_sheet_id": "gr-1" })),
             ("graph.updateFigureStyle", json!({ "sheet_id": "gr-col" })),
             ("graph.linkAxes", json!({ "axis": "y", "sheet_ids": ["gr-1", "gr-col"], "group_id": "sweep-link-y", "name": "Shared Y" })),
@@ -300,6 +295,7 @@ fn sweep_valid_info_analysis_and_graph_commands(s: &mut Session, covered: &mut B
             ("layout.alignOrigins", json!({ "sheet_id": "lay-1", "align": true })),
             ("layout.applyCanvasPreset", json!({ "sheet_id": "lay-1", "preset": "DoubleColumn180mm", "resize_mode": "KeepTypographyPt" })),
             ("edit.pasteResultTable", json!({ "source_sheet_id": "res-fit", "target_sheet_id": "gr-1", "bounds_pt": [40.0, 40.0, 140.0, 60.0] })),
+            ("layout.distribute", json!({ "sheet_id": "lay-1", "axis": "horizontal", "mode": "fixed_gap", "gap_pt": 11.34 })),
             ("layout.equalizeScaling", json!({ "sheet_id": "lay-1", "mode": "match_smallest" })),
             ("layout.reorderPanel", json!({ "sheet_id": "lay-1", "panel_index": 0, "action": "bring_to_front" })),
         ],
@@ -384,7 +380,11 @@ fn sweep_valid_export_and_project_commands(s: &mut Session, covered: &mut BTreeS
     ] {
         xlsx_zip.add_file(name, bytes.to_vec()).map_err(|e| e.to_string())?;
     }
-    let xlsx_b64 = encode_base64(&xlsx_zip.finish().map_err(|e| e.to_string())?);
+    let xlsx_bytes = xlsx_zip.finish().map_err(|e| e.to_string())?;
+    let xlsx_a = dir.child("sweep_a.xlsx");
+    let xlsx_b = dir.child("sweep_b.xlsx");
+    fs::write(&xlsx_a, &xlsx_bytes).map_err(|e| e.to_string())?;
+    fs::write(&xlsx_b, &xlsx_bytes).map_err(|e| e.to_string())?;
 
     run_valid_batch(
         s,
@@ -395,11 +395,25 @@ fn sweep_valid_export_and_project_commands(s: &mut Session, covered: &mut BTreeS
                 "table.importPzfx",
                 json!({ "xml": "<PrismFile><Table ID=\"T1\" TableType=\"XY\"><Title>Imported XY</Title><XColumn><Title>X</Title><Subcolumn><d>1</d><d>2</d></Subcolumn></XColumn><YColumn><Title>Y</Title><Subcolumn><d>10</d><d>20</d></Subcolumn></YColumn></Table></PrismFile>" }),
             ),
-            ("table.importXlsx", json!({ "bytes_base64": xlsx_b64 })),
+            ("table.importXlsx", json!({ "path": xlsx_a, "link": true })),
+        ],
+    )?;
+    let (xlsx_sheet_id, xlsx_region_id) = s
+        .document()
+        .data_sheets
+        .iter()
+        .find_map(|ds| ds.linked_regions.first().map(|r| (ds.id.as_str().to_owned(), r.id.clone())))
+        .ok_or_else(|| String::from("expected linked region from table.importXlsx"))?;
+    run_valid_batch(
+        s,
+        covered,
+        &[
+            ("table.relinkSource", json!({ "sheet_id": xlsx_sheet_id, "region_id": xlsx_region_id, "path": xlsx_b })),
             ("file.new", json!({ "title": "Reset File" })),
             ("project.open", json!({ "bytes_base64": saved_b64 })),
             ("project.merge", json!({ "bytes_base64": saved_b64, "merged_at": "unix:1700000000" })),
             ("project.new", json!({ "title": "Reset Project" })),
+            ("project.openExample", json!({ "example_id": "dose-response-4pl", "mode": "starter" })),
             ("project.instantiateTemplate", json!({ "bytes_base64": tpl_b64, "title": "Template Instance" })),
         ],
     )
@@ -483,6 +497,10 @@ fn run_targeted_hostile_cases(base: &Session, command_id: &str) {
             json!({ "target_sheet_id": "xy-1", "source_sheet_id": "xy-1" }),
             json!({ "target_sheet_id": "xy-dest", "source_sheet_id": "nonexistent" }),
         ],
+        "table.relinkSource" => vec![
+            json!({ "sheet_id": "xy-1", "region_id": "missing" }),
+            json!({ "sheet_id": "missing", "region_id": "r1", "path": "/nonexistent/a.xlsx" }),
+        ],
         "table.pasteTranspose" => vec![
             json!({ "sheet_id": "xy-dest" }),
             json!({ "sheet_id": "xy-dest", "rows": [[1.0]], "transpose": false }),
@@ -554,6 +572,7 @@ fn run_targeted_hostile_cases(base: &Session, command_id: &str) {
         ],
         "graph.initialize"
         | "graph.addComparisonBrackets"
+        | "graph.applyStyle"
         | "graph.applyStyleFrom"
         | "graph.updateFigureStyle"
         | "graph.dismissAdvisory"
@@ -570,7 +589,13 @@ fn run_targeted_hostile_cases(base: &Session, command_id: &str) {
             json!({ "sheet_id": "gr-seed", "result_sheet_id": "res-anova-seed", "alpha_override": 1.5 }),
             json!({ "sheet_id": "gr-seed", "result_sheet_id": "res-anova-seed", "font_size_pt": 0.0 }),
         ],
-        "layout.create" | "layout.addPanel" | "layout.alignOrigins" | "layout.equalizeScaling" | "layout.reorderPanel" | "layout.removePanel" => {
+        "layout.create"
+        | "layout.addPanel"
+        | "layout.alignOrigins"
+        | "layout.distribute"
+        | "layout.equalizeScaling"
+        | "layout.reorderPanel"
+        | "layout.removePanel" => {
             vec![
                 json!({ "sheet_id": "", "preset": "nonexistent" }),
                 json!({ "sheet_id": "missing-layout", "kind": "graph", "graph_sheet_id": "gr-seed", "bounds_pt": ["bad"] }),

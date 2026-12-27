@@ -264,7 +264,10 @@ fn pzfx_multi_table_cell_budget_enforcement() {
 
     for (label, second) in [("xy+xy", &t2), ("xy+survival", &s1), ("xy+xerr", &xerr)] {
         let err = import_pzfx_str(&pzfx_tables(&format!("{t1}{second}"))).unwrap_err();
-        assert!(matches!(err, FormatError::XmlParse { ref reason, .. } if reason.contains("budget") || reason.contains("cap")), "{label}: {err:?}");
+        assert!(
+            matches!(err, FormatError::XmlLimitExceeded { ref reason, .. } if reason.contains("budget") || reason.contains("cap")),
+            "{label}: {err:?}"
+        );
     }
 }
 
@@ -309,7 +312,7 @@ fn prism_multi_entry_cumulative_project_cell_budget_enforcement() {
         ("embedded/extra.pzfx", surv_xml.as_bytes()),
     ]);
     assert!(
-        matches!(import_prism_bytes(&mixed_over), Err(FormatError::XmlParse { ref reason, .. }) if reason.contains("budget") || reason.contains("cap"))
+        matches!(import_prism_bytes(&mixed_over), Err(FormatError::XmlLimitExceeded { ref reason, .. }) if reason.contains("budget") || reason.contains("cap"))
     );
 
     // Combined CSV (6,002,500) + small embedded .pzfx (2 cells) succeeds.
@@ -440,16 +443,18 @@ fn issue_80_project_at_import_limit_saves_and_reopens_and_over_limit_refused_up_
     let archive_err = import_prism_bytes(&over_archive).unwrap_err();
     assert!(matches!(archive_err, FormatError::ZipBomb { .. }), "expected ZipBomb on over-archive-cap .prism import, got {archive_err:?}");
 
-    // 3. Compressed archive byte cap (MAX_ARCHIVE_FILE_BYTES = 128 MiB) is enforced consistently
-    //    on in-memory open and import paths too.
-    let oversized_buf = vec![0_u8; MAX_ARCHIVE_FILE_BYTES + 1];
+    // 3. Compressed archive byte caps (native MAX_ARCHIVE_FILE_BYTES = 128 MiB; external `.prism`
+    //    MAX_EXTERNAL_ARCHIVE_FILE_BYTES = 256 MiB) are enforced consistently on in-memory paths.
+    let oversized_native = vec![0_u8; MAX_ARCHIVE_FILE_BYTES + 1];
     assert!(matches!(
-        open_project_bytes(&oversized_buf),
+        open_project_bytes(&oversized_native),
         Err(FormatError::FileTooLarge { limit_bytes, .. }) if limit_bytes == MAX_ARCHIVE_FILE_BYTES
     ));
+    drop(oversized_native);
+    let oversized_external = vec![0_u8; curvebook_format::MAX_EXTERNAL_ARCHIVE_FILE_BYTES + 1];
     assert!(matches!(
-        import_prism_bytes(&oversized_buf),
-        Err(FormatError::FileTooLarge { limit_bytes, .. }) if limit_bytes == MAX_ARCHIVE_FILE_BYTES
+        import_prism_bytes(&oversized_external),
+        Err(FormatError::FileTooLarge { limit_bytes, .. }) if limit_bytes == curvebook_format::MAX_EXTERNAL_ARCHIVE_FILE_BYTES
     ));
 }
 

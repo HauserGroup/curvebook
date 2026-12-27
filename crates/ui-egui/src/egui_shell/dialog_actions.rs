@@ -2,7 +2,7 @@
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, DiagnosticPlotKind, ErrorCode, FitMethod, GraphKind, MixedModelDfMethod, MultiplicityMethod, MultivariateSpec,
-    OneWayMethod, ProjectDocument, ResidualCovariance, ResultSheet, SheetId, TransformAnalysisSpec,
+    ProjectDocument, ResidualCovariance, ResultSheet, SheetId, TransformAnalysisSpec,
 };
 use curvebook_engine::EngineError;
 use serde_json::{Value, json};
@@ -12,8 +12,7 @@ use crate::control_io::dispatch_ui_command_as_ui;
 use crate::dialogs_canvas::{ActiveDialog, AnalyzeDialogState, AnalyzeDuplicateChoice};
 use crate::interaction::{clear_modal_text_buffers, close_active_modal, sync_edit_params_text_buffers};
 use crate::modal_predicates::{
-    evaluate_dialog_button_for_app, r1_paired_or_matched_allowed, r1_sphericity_or_reml_control, r2_assume_gaussian_allowed,
-    sync_format_points_fallback_targets,
+    evaluate_dialog_button_for_app, r1_sphericity_or_reml_control, r2_assume_gaussian_allowed, sync_format_points_fallback_targets,
 };
 
 fn bad_input(msg: impl Into<String>) -> EngineError {
@@ -125,9 +124,8 @@ fn commit_manage_vars_ok_action(app: &mut UiApp) -> Result<Value, EngineError> {
             Ok::<(), EngineError>(())
         })?;
     }
-    app.egui_views.manage_vars_modal.session_undo_depth = None;
-    app.egui_views.manage_vars_modal.session_mutation_seq = None;
-    app.egui_views.manage_vars_modal.staged_title_unit_drafts.clear();
+    app.egui_views.manage_vars_modal.target_sheet_id = None;
+    app.egui_views.manage_vars_modal.clear_transient_drafts();
     app.grid.variables_dialog.recode_mappings.clear();
     app.grid.variables_dialog.open = false;
     Ok(json!({ "action": "ok", "closed": true, "command_count": count }))
@@ -162,6 +160,15 @@ fn commit_import_project_mode_action(app: &mut UiApp, merge: bool) -> Result<Val
     let source_label = std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or(&path);
     app.record_import_warnings(exec_cmd, source_label, &out);
     Ok(json!({ "action": "ok", "command_id": exec_cmd, "merge": merge, "closed": true, "mutated": out.mutated, "payload": out.payload }))
+}
+
+fn commit_seeded_r9_dialog(app: &mut UiApp, err_key: &str, intent: Option<curvebook_tools::ToolCommandIntent>) -> Result<Value, EngineError> {
+    if let Some(err) = app.egui_views.stats_modals.numeric_field_errors.get(err_key).cloned() {
+        return Err(disabled_err(&err));
+    }
+    let res = commit_single_intent(app, intent, true)?;
+    app.egui_views.stats_modals.numeric_field_errors.remove(err_key);
+    Ok(res)
 }
 
 fn button_not_found(action: &str) -> EngineError {
@@ -311,22 +318,13 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                     let intent = app.canvas_dialogs.exclude_with_reason.commit_intent().map_err(bad_input)?;
                     commit_single_intent(app, Some(intent), true)
                 }
-                ActiveDialog::Print { .. } => {
-                    let submit = app.canvas_dialogs.print.submit_to_os;
-                    let out = app.execute_print_dialog_spool(submit).map_err(bad_input)?;
-                    app.canvas_dialogs.close_dialog();
-                    clear_modal_text_buffers(app);
-                    Ok(json!({
-                        "action": act,
-                        "printed": submit,
-                        "spooled": true,
-                        "submitted_to_os": submit,
-                        "page_count": out.page_count,
-                        "last_status": app.canvas_dialogs.print.last_status,
-                    }))
+                ActiveDialog::Print { .. } => super::app_modals::commit_print_dialog_ok_action(app, act),
+                ActiveDialog::RandomizeGroups => {
+                    commit_seeded_r9_dialog(app, "rand_groups.seed", app.canvas_dialogs.randomize_groups.commit_intent())
                 }
-                ActiveDialog::RandomizeGroups => commit_single_intent(app, app.canvas_dialogs.randomize_groups.commit_intent(), true),
-                ActiveDialog::RandomSampleRows { .. } => commit_single_intent(app, app.canvas_dialogs.random_sample_rows.commit_intent(), true),
+                ActiveDialog::RandomSampleRows { .. } => {
+                    commit_seeded_r9_dialog(app, "rand_sample.seed", app.canvas_dialogs.random_sample_rows.commit_intent())
+                }
                 ActiveDialog::SimulateDistributions => commit_single_intent(app, app.canvas_dialogs.simulate_distributions.commit_intent(), true),
                 ActiveDialog::InsertModelEquation { .. } => {
                     let intent = app.canvas_dialogs.insert_model_equation.commit_intent(Some(app.session.document()));
@@ -357,8 +355,7 @@ pub(crate) fn commit_active_dialog_action(app: &mut UiApp, action: &str, params:
                     app.interaction.text_field_buffers.remove("checkpoints.note");
                     Ok(outcome.payload)
                 }
-                ActiveDialog::ResultViewer { .. }
-                | ActiveDialog::About
+                ActiveDialog::About
                 | ActiveDialog::Cite
                 | ActiveDialog::ImportWarnings
                 | ActiveDialog::ImportProjectMode { .. }
@@ -484,6 +481,11 @@ fn stage_pending_analysis_create(app: &mut UiApp, pending_extract: Option<(Sheet
         && let Some(suggested) = resolve_ext01_equation(app.session.document(), &app.canvas_dialogs.analyze, &src_id, &nl.mv_x_columns)
     {
         nl.equation_id = suggested;
+    }
+    if let AnalysisKind::Transform(curvebook_doc::TransformAnalysisSpec::RandomSample { ref mut seed, .. }) = kind
+        && app.canvas_dialogs.analyze.sample_seed.is_none()
+    {
+        *seed = crate::fresh_seed::fresh_random_seed()?;
     }
     let seed_id = SheetId::try_new("pending-analysis").map_err(|e| EngineError::with_code(ErrorCode::InternalError, e.to_string()))?;
     let mut spec = AnalysisSpec::new(seed_id, src_id, kind).map_err(|e| bad_input(e.to_string()))?;
@@ -724,6 +726,12 @@ fn execute_analyze_intent_atomically(
             }
         }
         apply_ext01_default_nonlinear_equation(app.document(), &app.canvas_dialogs.analyze, &mut intent);
+        if intent.command_id != "analysis.updateParams"
+            && app.canvas_dialogs.analyze.sample_seed.is_none()
+            && let Some(seed_slot) = intent.params.pointer_mut("/kind/Transform/RandomSample/seed")
+        {
+            *seed_slot = json!(crate::fresh_seed::fresh_random_seed()?);
+        }
         let is_create_cmd = matches!(intent.command_id.as_str(), "analysis.run" | "fit.run" | "analysis.add");
         if matches!(intent.command_id.as_str(), "analysis.run" | "analysis.updateParams" | "fit.run" | "stats.run" | "transform.run" | "analysis.add")
         {
@@ -907,9 +915,6 @@ fn commit_duplicate_prompt(app: &mut UiApp, existing_ids: &[SheetId], params: &V
 fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, EngineError> {
     if let Some(err) = app.egui_views.stats_modals.numeric_field_errors.values().next() {
         return Err(bad_input(err.clone()));
-    }
-    if let Some(err) = app.canvas_dialogs.edit_params.unsupported_contingency_ci_error() {
-        return Err(bad_input(err));
     }
     if let Some(err) = app.canvas_dialogs.edit_params.dunnett_control_error(app.document()) {
         return Err(bad_input(err));
@@ -1214,6 +1219,11 @@ const DIALOG_BOOL_TOGGLES: &[DialogBoolToggle] = &[
         field: |a| &mut a.canvas_dialogs.apply_style.clone_marks_and_annotations,
     },
     DialogBoolToggle {
+        group: DialogToggleGroup::ApplyStyle,
+        widget_id: "apply_style.reset_target_overrides",
+        field: |a| &mut a.canvas_dialogs.apply_style.reset_target_overrides,
+    },
+    DialogBoolToggle {
         group: DialogToggleGroup::EditParams,
         widget_id: "edit.two_group.graph_differences",
         field: |a| &mut a.canvas_dialogs.edit_params.graph_differences,
@@ -1325,7 +1335,9 @@ fn try_toggle_edit_params_click(app: &mut UiApp, wid: &str) -> Result<Option<Val
         }
         "edit.paired_or_matched" => {
             if !ep.paired_or_matched {
-                let gate = r1_paired_or_matched_allowed(app.document(), ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref()));
+                let src = ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
+                let sel = ep.draft.as_ref().map_or(&[][..], |d| d.selected_data_sets.as_slice());
+                let gate = crate::modal_predicates::r1_paired_or_matched_allowed_for_selection(app.document(), src, sel);
                 if !gate.enabled {
                     return Err(disabled_err(
                         gate.disabled_reason.unwrap_or_else(|| String::from("Matched / Repeated Measures requires equal N >= 2")),
@@ -1344,18 +1356,7 @@ fn try_toggle_edit_params_click(app: &mut UiApp, wid: &str) -> Result<Option<Val
             if !gate.enabled {
                 return Err(disabled_err(gate.disabled_reason.unwrap_or_else(|| String::from("Lognormal ANOVA is disabled."))));
             }
-            if let Some(AnalysisKind::OneWayAnova(a)) = ep.draft.as_ref().map(|d| &d.kind) {
-                let next_method = match a.method {
-                    OneWayMethod::OrdinaryAnova => OneWayMethod::LognormalOrdinary,
-                    OneWayMethod::LognormalOrdinary => OneWayMethod::OrdinaryAnova,
-                    OneWayMethod::BrownForsytheAndWelch => OneWayMethod::LognormalWelchBf,
-                    OneWayMethod::LognormalWelchBf => OneWayMethod::BrownForsytheAndWelch,
-                    OneWayMethod::RepeatedMeasures { geisser_greenhouse } => OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse },
-                    OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse } => OneWayMethod::RepeatedMeasures { geisser_greenhouse },
-                    OneWayMethod::KruskalWallis | OneWayMethod::Friedman | OneWayMethod::TrimmedMeansAnova => a.method,
-                };
-                app.canvas_dialogs.edit_params.set_one_way_method(next_method);
-            }
+            app.canvas_dialogs.edit_params.toggle_one_way_lognormal();
         }
         _ => return Ok(None),
     }
@@ -1588,8 +1589,7 @@ mod tests {
             &mut app,
             "ui.inspector.open",
             &json!({ "sheet_id": gs_id.as_str(), "tab": "axes", "axis": "y2" }),
-        )
-        .map_err(|e| e.to_string())?
+        )?
         .ok_or("missing inspector open payload")?;
         assert_eq!(insp["inspector_open"], json!(true));
         assert_eq!(insp["tab"], json!("axes"));

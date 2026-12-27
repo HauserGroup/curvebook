@@ -399,3 +399,125 @@ fn deadline_watchdog_sets_cancelled_without_a_check_and_stops_on_drop() {
     std::thread::sleep(Duration::from_millis(20));
     assert!(!generous.cancelled.load(std::sync::atomic::Ordering::Relaxed), "dropping the watchdog must not cancel the run");
 }
+
+#[test]
+fn batch_exports_accept_jpg_jpeg_cbtemplate_and_advanced_options() {
+    use std::path::PathBuf;
+
+    use curvebook_engine::services::DocumentExportFormat;
+    use curvebook_pdf::PdfColorSpace;
+    use curvebook_render::TiffCompression;
+
+    use crate::cmd_convert::ExportFormat;
+
+    let resolver = PathResolver::Unconstrained { base_dir: PathBuf::from(".") };
+    let raw = json!([
+        {
+            "out": "fig.jpeg",
+            "format": "jpeg",
+            "grayscale": true,
+            "jpeg_quality": 88,
+            "width_px": 1024,
+            "height_px": 768
+        },
+        {
+            "out": "fig.svg",
+            "format": "svg",
+            "transparent_bg": true,
+            "svg_precision": 5,
+            "svg_outline_text": true
+        },
+        {
+            "out": "fig.pdf",
+            "format": "pdf",
+            "pdf_color_space": "cmyk",
+            "pdf_outline_text": true
+        },
+        {
+            "out": "fig.tiff",
+            "format": "tiff",
+            "tiff_compression": "lzw"
+        },
+        {
+            "out": "table.csv",
+            "format": "csv",
+            "tidy": false
+        },
+        {
+            "out": "study.cbtemplate",
+            "format": "cbtemplate"
+        }
+    ]);
+    let exports = super::parse_manifest_exports(Some(&raw), &resolver).unwrap();
+    assert_eq!(exports.len(), 6);
+    assert_eq!(exports[0].format, ExportFormat::Document(DocumentExportFormat::Jpg));
+    assert!(exports[0].advanced.grayscale);
+    assert_eq!(exports[0].advanced.jpeg_quality, Some(88));
+    assert_eq!(exports[0].advanced.width_px, Some(1024));
+    assert_eq!(exports[0].advanced.height_px, Some(768));
+    assert!(exports[1].advanced.transparent_bg);
+    assert_eq!(exports[1].advanced.svg_precision, Some(5));
+    assert!(exports[1].advanced.svg_outline_text);
+    assert_eq!(exports[2].advanced.pdf_color_space, Some(PdfColorSpace::Cmyk));
+    assert!(exports[2].advanced.pdf_outline_text);
+    assert_eq!(exports[3].advanced.tiff_compression, Some(TiffCompression::Lzw));
+    assert_eq!(exports[4].advanced.tidy, Some(false));
+    assert_eq!(exports[5].format, ExportFormat::Cbtemplate);
+}
+
+#[test]
+fn batch_info_set_note_uses_single_info_sheet_default() {
+    use curvebook_doc::{InfoSheet, ProjectDocument};
+    use curvebook_engine::Session;
+
+    let mut doc = ProjectDocument::new("Batch Notes").unwrap();
+    doc.add_info_sheet(InfoSheet::new_preseeded("info-1", "Study Notes").unwrap()).unwrap();
+    let mut session = Session::from_document(doc);
+    let commands =
+        vec![super::ParsedCommand { index: 0, id: None, cmd: String::from("info.setNote"), params: json!({ "text": "Batch note content" }) }];
+    let budget = super::RunBudget::default_budget();
+    let executed = super::execute_commands_with_budget(&mut session, commands, false, &budget).unwrap();
+    assert_eq!(executed.commands_executed, 1);
+    assert_eq!(session.document().info_sheets[0].notes_markdown, "Batch note content");
+}
+
+#[test]
+fn parse_runner_args_supports_posix_double_dash_separator() {
+    let args = |xs: &[&str]| xs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let usage = "usage: curvebook-cli batch <manifest> [--workdir <dir>] [--json]";
+
+    let p1 = super::parse_runner_args(&args(&["--workdir", "/tmp/ws", "--", "-manifest.json"]), usage).unwrap();
+    assert_eq!(p1.source_path, "-manifest.json");
+    assert_eq!(p1.workdir.as_deref(), Some("/tmp/ws"));
+    assert!(!p1.json);
+
+    let p2 = super::parse_runner_args(&args(&["--", "--json"]), usage).unwrap();
+    assert_eq!(p2.source_path, "--json");
+    assert!(!p2.json);
+
+    let p3 = super::parse_runner_args(&args(&["--json", "--", "-script.jsonl"]), usage).unwrap();
+    assert_eq!(p3.source_path, "-script.jsonl");
+    assert!(p3.json);
+
+    let stdin = super::parse_runner_args(&args(&["-"]), usage).unwrap();
+    assert_eq!(stdin.source_path, "-");
+
+    assert!(super::parse_runner_args(&args(&["-manifest.json"]), usage).is_err());
+}
+
+#[test]
+fn manifest_inputs_accept_a_replicate_count_and_refuse_other_values() {
+    let dir = std::env::current_dir().unwrap();
+    let resolver = PathResolver::Sandboxed(WorkdirGuard::new(&dir).unwrap());
+    let parse = |replicates: serde_json::Value| {
+        super::manifest::parse_manifest_inputs(Some(&json!([{ "csv": "a.csv", "kind": "xy", "replicates": replicates }])), &resolver)
+    };
+    assert_eq!(parse(json!(3)).unwrap()[0].replicates, Some(3));
+    assert_eq!(parse(json!(null)).unwrap()[0].replicates, None);
+    for bad in [json!(0), json!(2.5), json!("3"), json!(-1), json!(curvebook_doc::MAX_SUBCOLUMNS + 1)] {
+        let Err(CliError::Schema(msg)) = parse(bad.clone()) else { panic!("{bad} must be a schema error") };
+        assert!(msg.contains("inputs[0]`.replicates"), "{msg}");
+    }
+    let schema = curvebook_format::schemas::batch_v1_schema().to_string();
+    assert!(schema.contains(&format!("\"maximum\":{}", curvebook_doc::MAX_SUBCOLUMNS)), "the published limit matches the parser");
+}

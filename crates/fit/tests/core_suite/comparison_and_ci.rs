@@ -11,7 +11,10 @@ use curvebook_doc::{
 };
 use curvebook_fit::diagnostics::{compare_models_f_test, compute_profile_likelihood_cis};
 use curvebook_fit::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
-use curvebook_fit::solver::{InferenceAvailability, ModelComparisonOutcome, SolverConfig, compare_models, compare_models_checked, fit_nonlinear};
+use curvebook_fit::solver::{
+    InferenceAvailability, ModelComparisonOutcome, ModelComparisonQuestionRequest, SolverConfig, SynchronizedComparisonRequest, compare_models,
+    compare_models_checked, compare_models_question, compare_models_synchronized, fit_nonlinear,
+};
 use curvebook_fit::types::{DatasetSeries, HookContext};
 use curvebook_fit::{NonlinearFitResult, compute_deviance_profile_likelihood_cis, compute_rsdr, get_builtin_model};
 use curvebook_testkit::metrics::assert_approx_eq;
@@ -25,7 +28,7 @@ fn fa_sec07_01_unconverged_and_not_assessed_identifiability() {
     let rs_capped = exec_nl(&sheet, NonlinearFitSpec { max_iters: 1, identify_unstable_parameters: true, ..nl_fast("one_phase_decay") });
     assert!(matches!(rs_capped.status, ResultStatus::Failed { code: ErrorCode::SolverFailed, .. }), "got {:?}", rs_capped.status);
     assert!(rs_capped.checklist.iter().any(|c| c.assumption == "Solver convergence" && c.status == ChecklistStatus::Violated));
-    assert!(!rs_capped.checklist.iter().any(|c| c.assumption == "Parameter identifiability" && c.status == ChecklistStatus::Pass));
+    assert!(!rs_capped.checklist.iter().any(|c| c.explanation.starts_with("No identifiability problem")));
 
     let rs_no_id = exec_nl(&sheet, NonlinearFitSpec { identify_unstable_parameters: false, ..nl_fast("one_phase_decay") });
     assert_eq!(rs_no_id.status, ResultStatus::UpToDate);
@@ -124,7 +127,6 @@ fn fa_sec07_06_compare_models_rejects_unconverged_and_objective_reversal() {
 fn non_nested_equation_pairs_withhold_f_test_and_lrt_p_values_while_preserving_aicc() {
     use curvebook_doc::{ModelComparisonMethod, ModelComparisonQuestion, ResultCell};
     use curvebook_fit::diagnostics::compare_models_aicc;
-    use curvebook_fit::solver::{SynchronizedComparisonRequest, compare_models_question, compare_models_synchronized};
 
     let hooks = HookContext::default();
     let xs = [0.0_f64, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0];
@@ -168,17 +170,17 @@ fn non_nested_equation_pairs_withhold_f_test_and_lrt_p_values_while_preserving_a
             .unwrap();
             assert!(!sync_res.is_applicable() && matches!(sync_res.outcome, ModelComparisonOutcome::NotNested { .. }));
 
-            let q_res = compare_models_question(
+            let q_res = compare_models_question(&ModelComparisonQuestionRequest {
                 primary_model,
                 primary_fit,
-                &ds,
-                &hooks,
-                &cfg,
+                datasets: &ds,
+                hooks: &hooks,
+                config: &cfg,
                 method,
-                &ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: alt_model.id().to_owned() },
-                false,
-                None,
-            )
+                question: &ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: alt_model.id().to_owned() },
+                prefer_well_defined_fit: false,
+                flag_rules: None,
+            })
             .unwrap();
             assert!(!q_res.outcome.is_applicable() && matches!(q_res.outcome, ModelComparisonOutcome::NotNested { .. }));
         }
@@ -211,7 +213,6 @@ fn non_nested_equation_pairs_withhold_f_test_and_lrt_p_values_while_preserving_a
 #[test]
 fn nested_equation_pairs_and_same_equation_questions_preserve_f_and_lrt_and_reject_df_reversal() {
     use curvebook_doc::{ModelComparisonMethod, ModelComparisonQuestion, ParameterRule, ParameterScope};
-    use curvebook_fit::solver::compare_models_question;
 
     let hooks = HookContext::default();
     let xs = [0.0_f64, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0];
@@ -249,17 +250,17 @@ fn nested_equation_pairs_and_same_equation_questions_preserve_f_and_lrt_and_reje
         matches!(lrt_nested, ModelComparisonOutcome::LikelihoodRatioTest(lrt) if lrt.df_diff == 1 && lrt.p_value.is_finite() && lrt.p_value < 0.01)
     );
 
-    let q_theo = compare_models_question(
-        decay.as_ref(),
-        &fit_decay,
-        &ds,
-        &hooks,
-        &cfg,
-        ModelComparisonMethod::ExtraSumOfSquaresF,
-        &ModelComparisonQuestion::ParameterEqualsTheoretical { param: String::from("Plateau"), theoretical_value: 0.0 },
-        false,
-        None,
-    )
+    let q_theo = compare_models_question(&ModelComparisonQuestionRequest {
+        primary_model: decay.as_ref(),
+        primary_fit: &fit_decay,
+        datasets: &ds,
+        hooks: &hooks,
+        config: &cfg,
+        method: ModelComparisonMethod::ExtraSumOfSquaresF,
+        question: &ModelComparisonQuestion::ParameterEqualsTheoretical { param: String::from("Plateau"), theoretical_value: 0.0 },
+        prefer_well_defined_fit: false,
+        flag_rules: None,
+    })
     .unwrap();
     assert!(
         matches!(q_theo.outcome, ModelComparisonOutcome::ExtraSumOfSquaresF(f) if f.df_num == 1 && f.preferred_complex_model && f.p_value < 1e-4)
@@ -371,10 +372,9 @@ fn audit_87_compare_models_filters_primary_only_parameter_rules_for_alt_model() 
     let rob_cfg = SolverConfig { method: FitMethod::RobustCauchy, ..cfg.clone() };
     let primary_rob = fit_with(m4.as_ref(), &datasets, &rob_cfg);
     let checked_rob = compare_models_checked(&primary_rob, m3.as_ref(), &datasets, &hooks, &rob_cfg, &comp_spec).unwrap();
-    assert_eq!(
-        (checked_rob.inference_availability, checked_rob.alternative_fit.equation_id.as_str(), checked_rob.alternative_fit.k_free),
-        (InferenceAvailability::NotApplicableInRobustMode, "log_agonist_vs_response_3pl", 4)
-    );
+    let a = &checked_rob.alternative_fit;
+    assert_eq!(checked_rob.inference_availability, InferenceAvailability::NotApplicableInRobustMode);
+    assert_eq!((a.equation_id.as_str(), a.parameters.len(), a.n_obs - a.k_free), ("log_agonist_vs_response_3pl", 4, a.df));
 
     assert!(matches!(fit_nonlinear(m3.as_ref(), &datasets, &hooks, &cfg), Err(FitError::InvalidParameter { name: "parameter_rules", .. })));
     assert!(matches!(

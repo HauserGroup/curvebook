@@ -1,17 +1,10 @@
 //! Integration tests verifying R1 budget caps and panic guards across doc, chart, pdf, and engine.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::prelude::*;
 use curvebook_chart::{ChartError, ChartScene, compile_layout, multivariate_layout::MAX_LAYOUT_PRIMITIVES};
-use curvebook_doc::{
-    ColumnDesignHint, ColumnTable, DataSheet, DocError, EmbeddedTableStyle, GraphSheet, GroupedTable, LayoutItem, LayoutSheet, LayoutSpec,
-    MAX_LAYOUT_ITEMS, MAX_PROJECT_CELLS, MAX_SHEET_CELLS, MultipleVariablesTable, NestedTable, ProjectDocument, RectPt, SheetId, SubcolumnMode,
-    TableArchetype, XColumnMode, XyTable,
-};
-use curvebook_engine::{ErrorCode, Session, cmd, guard};
+use curvebook_engine::{ErrorCode, cmd, guard};
 use curvebook_pdf::{MAX_PDF_PAGES, MAX_PDF_TOTAL_PRIMITIVES, PdfError, PdfExportOptions, render_pdf_pages};
-use serde_json::json;
-
-use super::common::{assert_err_cases, assert_err_code, ok_cmd, xy_sheet};
 
 fn dense_graph_doc(id: &str, rows: usize, y_scale: f64) -> (ProjectDocument, DataSheet, GraphSheet) {
     let xs: Vec<f64> = (0..rows).map(|r| r as f64).collect();
@@ -192,18 +185,12 @@ fn s12_04_panic_guard_converts_unwind_to_internal_panic() {
 }
 
 mod base64_cell_limit_and_manifest {
+    use crate::prelude::*;
     use std::error::Error;
 
-    use curvebook_doc::{
-        AnalysisKind, AnalysisSpec, ColumnDesignHint, ColumnTable, DataSheet, ErrorCode, ProjectDocument, ResultCell, ResultSheet, ResultStatus,
-        ResultTab, ResultTabKind, SheetId, TableArchetype,
-    };
-
     use crate::common::{try_cmd as ok_cmd, try_err_cmd as err_cmd};
-    use curvebook_engine::Session;
     use curvebook_engine::cmd::helpers::{decode_base64, decode_base64_capped, encode_base64};
     use curvebook_format::MAX_ARCHIVE_FILE_BYTES;
-    use serde_json::json;
 
     type TestResult = Result<(), Box<dyn Error>>;
 
@@ -279,13 +266,8 @@ mod base64_cell_limit_and_manifest {
 
 mod cell_and_payload_budgets {
 
-    use crate::common::{assert_err_cases, col_sheet};
-    use curvebook_doc::{
-        ColumnDesignHint, ColumnTable, DataSheet, ErrorCode, MAX_PROJECT_CELLS, MultipleVariablesTable, ProjectDocument, TableArchetype,
-    };
-    use curvebook_engine::Session;
+    use crate::prelude::*;
     use curvebook_format::{MAX_CSV_FILE_BYTES, MAX_XML_OPAQUE_BYTES};
-    use serde_json::{Value, json};
     use std::error::Error;
 
     type TestResult = Result<(), Box<dyn Error>>;
@@ -653,6 +635,125 @@ mod cell_and_payload_budgets {
             .execute("sheet.createData", json!({ "kind": "column", "cols": 1, "rows": remaining + 1 }))
             .expect_err("sheet.createData must count ResultSheet::analyzable_data against MAX_PROJECT_CELLS");
         assert_eq!(err.code, ErrorCode::ResourceLimit);
+        Ok(())
+    }
+
+    #[test]
+    fn cb1538_table_paste_propagates_dot_decimal_override_warning_under_comma_locale() -> Result<(), Box<dyn std::error::Error>> {
+        let mut session = Session::new();
+        session.execute("sheet.createData", json!({ "sheet_id": "d-paste", "kind": "column", "cols": 1, "rows": 5 }))?;
+        session.execute("sheet.createData", json!({ "sheet_id": "d-trans", "kind": "column", "cols": 5, "rows": 1 }))?;
+
+        let block = "1.234\n0.567\n12.34\n2.5\n1.250";
+        let outcome = session.execute(
+            "table.paste",
+            json!({
+                "sheet_id": "d-paste",
+                "text": block,
+                "delimiter": ";",
+                "decimal_separator": ",",
+                "anchor": { "row": 0, "col": 0, "subcol": 0 }
+            }),
+        )?;
+        assert!(
+            outcome.warnings.iter().any(|w| w.contains("dot-decimal")),
+            "table.paste must propagate dot-decimal override warning, got {:?}",
+            outcome.warnings
+        );
+        let ds = session.document().data_sheet(&SheetId::new("d-paste")).ok_or("missing d-paste")?;
+        for (row, expected) in [1.234, 0.567, 12.34, 2.5, 1.25].into_iter().enumerate() {
+            assert_eq!(ds.cell(CellCoord::new(row, 0, 0)).and_then(curvebook_doc::Cell::active_number), Some(expected), "row {row}");
+        }
+
+        let trans_outcome = session.execute(
+            "table.pasteTranspose",
+            json!({
+                "sheet_id": "d-trans",
+                "text": block,
+                "delimiter": ";",
+                "decimal_separator": ",",
+                "anchor": { "row": 0, "col": 0, "subcol": 0 }
+            }),
+        )?;
+        assert!(
+            trans_outcome.warnings.iter().any(|w| w.contains("dot-decimal")),
+            "table.pasteTranspose must propagate dot-decimal override warning, got {:?}",
+            trans_outcome.warnings
+        );
+        let ds_t = session.document().data_sheet(&SheetId::new("d-trans")).ok_or("missing d-trans")?;
+        for (col, expected) in [1.234, 0.567, 12.34, 2.5, 1.25].into_iter().enumerate() {
+            assert_eq!(ds_t.cell(CellCoord::new(0, col, 0)).and_then(curvebook_doc::Cell::active_number), Some(expected), "col {col}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cb1594_unpacked_project_save_checks_fingerprint_under_write_lock() -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        use curvebook_doc::ErrorCode;
+        use curvebook_platform::acquire_path_write_lock;
+
+        let dir = TempDir::try_new("cb1594-unpacked-lock")?;
+        let unpacked_path = dir.child("race.curvebook.d");
+
+        let mut sess_a = Session::new();
+        sess_a.execute("sheet.createData", json!({ "sheet_id": "d1", "kind": "column", "cols": 1, "rows": 2 }))?;
+        sess_a.execute("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 1.0 }))?;
+        sess_a.execute("project.save", json!({ "path": unpacked_path.to_string_lossy(), "unpacked": true }))?;
+        assert!(!sess_a.is_dirty());
+        assert!(sess_a.file_fingerprint().is_some());
+
+        let mut sess_ext = Session::new();
+        sess_ext.execute("project.open", json!({ "path": unpacked_path.to_string_lossy(), "unpacked": true }))?;
+        sess_ext.execute("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 999.0 }))?;
+
+        // Edit in sess_a, then hold the unpacked project write lock while sess_a tries to save.
+        sess_a.execute("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 42.0 }))?;
+        assert!(sess_a.is_dirty());
+
+        let lock = acquire_path_write_lock(&unpacked_path)?;
+        let started = Arc::new(AtomicBool::new(false));
+        let started_bg = Arc::clone(&started);
+        let save_path_str = unpacked_path.to_string_lossy().into_owned();
+        let handle = std::thread::spawn(move || {
+            started_bg.store(true, Ordering::SeqCst);
+            let res = sess_a.execute("project.save", json!({ "path": save_path_str, "unpacked": true }));
+            (sess_a, res)
+        });
+        while !started.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(Duration::from_millis(40));
+
+        // Mutate the unpacked folder on disk while holding the lock, simulating an external writer
+        // or VCS checkout modifying the project before the waiting save acquires the lock.
+        let mut ext_doc = sess_ext.document().clone();
+        ext_doc.title = String::from("External Checkout");
+        let ext_bytes = curvebook_format::save_project_bytes(&ext_doc)?;
+        let zip = curvebook_format::ZipArchive::from_bytes(&ext_bytes)?;
+        for (rel, bytes) in zip.iter() {
+            let dest = unpacked_path.join(rel);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&dest, bytes)?;
+        }
+        drop(lock);
+
+        let (sess_a, res) = handle.join().map_err(|_| "writer thread panicked")?;
+        let err = res.expect_err("waiting unpacked save must observe external edit under lock");
+        assert_eq!(err.code, ErrorCode::Conflict);
+        assert_eq!(err.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(|v| v.as_str()), Some("external_modification"));
+        assert!(sess_a.is_dirty(), "conflicted unpacked save must preserve dirty flag");
+
+        let reopened = curvebook_format::open_project_unpacked_dir(&unpacked_path)?;
+        assert_eq!(reopened.title, "External Checkout");
+        let cell_val =
+            reopened.data_sheet(&SheetId::new("d1")).and_then(|ds| ds.cell(CellCoord::new(0, 0, 0))).and_then(curvebook_doc::Cell::active_number);
+        assert_eq!(cell_val, Some(999.0));
         Ok(())
     }
 }

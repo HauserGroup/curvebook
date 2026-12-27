@@ -8,13 +8,13 @@
 use std::collections::BTreeMap;
 
 use crate::TableKind;
-use crate::analysis::PowerAnalysisSpec;
+use crate::analysis::{LevelNumbering, PowerAnalysisSpec};
 use crate::error::{CURRENT_SCHEMA_VERSION, MAX_SHEET_ID_BYTES, MAX_SHEETS_PER_PROJECT, MAX_TITLE_BYTES};
 use crate::ids::{SheetId, SheetOrigin};
 use crate::image::MAX_PROJECT_IMAGE_ASSETS;
 use crate::layout::MAX_LAYOUT_ITEMS;
 use crate::project::{NamedCheckpoint, ProjectDocument, SheetFolderKind};
-use crate::result::{ChecklistItem, ChecklistStatus, ErrorCategory, ErrorCode, RemediationKind, ResultProvenance, ResultStatus};
+use crate::result::{ChecklistItem, ChecklistStatus, ComparisonCell, ErrorCategory, ErrorCode, RemediationKind, ResultProvenance, ResultStatus};
 
 /// Canonical JSON Schema Draft 2020-12 dialect URI.
 pub const DRAFT_2020_12_SCHEMA_URI: &str = "https://json-schema.org/draft/2020-12/schema";
@@ -609,6 +609,7 @@ impl JsonSchema for ResultStatus {
             const_string_schema("UpToDate"),
             const_string_schema("Imported"),
             const_string_schema("ImportedStale"),
+            const_string_schema("FrozenStale"),
             failed_variant,
         ])
         .with_title("ResultStatus")
@@ -702,7 +703,7 @@ impl JsonSchema for NamedCheckpoint {
     }
 }
 
-fn title_string_schema() -> SchemaNode {
+pub(crate) fn title_string_schema() -> SchemaNode {
     string_schema()
         .with_max_length(MAX_TITLE_BYTES as u64)
         .with_description(
@@ -787,6 +788,8 @@ fn linked_data_region_schema() -> SchemaNode {
             ("target_range", range),
             ("provenance_summary", string_schema()),
             ("owned_cells", nullable_schema(array_schema(ref_schema("CellCoord")))),
+            ("source_digest", nullable_schema(title_string_schema())),
+            ("record_source_constants", bool_schema()),
         ],
         &["id", "spec", "target_range", "provenance_summary"],
         false,
@@ -834,25 +837,19 @@ fn analysis_spec_schema() -> SchemaNode {
         false,
     );
     let kind_schema = any_of_schema(vec![power_variant, other_kind]);
+    let custom_pf = object_schema(
+        vec![
+            ("decimals", integer_schema().with_minimum_i64(1).with_maximum_i64(15)),
+            ("scientific_below", nullable_schema(number_schema().with_minimum_f64(0.0))),
+        ],
+        &["decimals", "scientific_below"],
+        false,
+    );
     let p_value_format = one_of_schema(vec![
         const_string_schema("FourDecimal"),
         const_string_schema("Apa"),
         const_string_schema("Nejm"),
-        object_schema(
-            vec![(
-                "Custom",
-                object_schema(
-                    vec![
-                        ("decimals", integer_schema().with_minimum_i64(1).with_maximum_i64(15)),
-                        ("scientific_below", nullable_schema(number_schema().with_minimum_f64(0.0))),
-                    ],
-                    &["decimals", "scientific_below"],
-                    false,
-                ),
-            )],
-            &["Custom"],
-            false,
-        ),
+        object_schema(vec![("Custom", custom_pf)], &["Custom"], false),
     ]);
     object_schema(
         vec![
@@ -864,6 +861,10 @@ fn analysis_spec_schema() -> SchemaNode {
             ("confidence_level", number_schema().with_minimum_f64(0.01).with_maximum_f64(99.99)),
             ("p_value_format", p_value_format),
             ("show_significance_stars", bool_schema()),
+            ("experimental_unit", nullable_schema(title_string_schema())),
+            ("target_estimand", nullable_schema(title_string_schema())),
+            ("study_intent", nullable_schema(enum_schema(&["PreSpecified", "Exploratory"]))),
+            ("level_numbering", array_schema(LevelNumbering::schema())),
             ("kind", kind_schema),
         ],
         &["id", "source_sheet_id", "selected_data_sets", "auto_title", "custom_title", "confidence_level", "p_value_format", "kind"],
@@ -999,6 +1000,7 @@ fn graph_spec_schema() -> SchemaNode {
             ("estimation", SchemaNode { schema_type: Some(SchemaTypeSpec::Single(SchemaType::Object)), ..SchemaNode::default() }),
             ("volcano", SchemaNode { schema_type: Some(SchemaTypeSpec::Single(SchemaType::Object)), ..SchemaNode::default() }),
             ("figure_style", ref_schema("FigureStyle")),
+            ("rasterize_dense_scatter_threshold", nullable_schema(integer_schema().with_minimum_i64(0))),
         ],
         &[
             "kind",
@@ -1028,6 +1030,8 @@ fn layout_spec_schema() -> SchemaNode {
             ("unit", enum_schema(&["Millimeters", "Centimeters", "Inches", "Points"])),
             ("orientation", enum_schema(&["Portrait", "Landscape"])),
             ("grid_template", nullable_schema(grid)),
+            ("row_gutter_pt", number_schema().with_minimum_f64(0.0)),
+            ("col_gutter_pt", number_schema().with_minimum_f64(0.0)),
             ("align_plot_origins", bool_schema()),
             ("panel_badges", enum_schema(&["UpperCaseLetters", "LowerCaseLetters", "None"])),
             ("background_fill", nullable_schema(ref_schema("Rgba8"))),
@@ -1037,6 +1041,8 @@ fn layout_spec_schema() -> SchemaNode {
             ("row_labels", SchemaNode { max_items: Some(MAX_LAYOUT_ITEMS as u64), ..array_schema(title_string_schema()) }),
             ("col_labels", SchemaNode { max_items: Some(MAX_LAYOUT_ITEMS as u64), ..array_schema(title_string_schema()) }),
             ("keep_own_axis_label_panel_ids", SchemaNode { max_items: Some(MAX_LAYOUT_ITEMS as u64), ..array_schema(title_string_schema()) }),
+            ("protrusion_grid", crate::layout_grid::protrusion_grid_schema()),
+            ("shared_legend", crate::layout_grid::shared_legend_schema()),
         ],
         &["width", "height", "unit", "orientation", "grid_template", "align_plot_origins", "panel_badges", "background_fill", "items"],
         false,
@@ -1058,6 +1064,7 @@ fn data_sheet_schema() -> SchemaNode {
             ("exclusion_notes", array_schema(ref_schema("CellExclusionNote"))),
             ("plate_well_origins", array_schema(ref_schema("PlateCellOrigin"))),
             ("origin", nullable_schema(ref_schema(SheetOrigin::schema_name()))),
+            ("format_metadata", nullable_schema(ref_schema("TableFormatMetadata"))),
         ],
         &["id", "title", "archetype", "frozen", "info_sheet_id", "linked_regions", "floating_notes", "color_tag"],
         false,
@@ -1076,6 +1083,7 @@ fn info_sheet_schema() -> SchemaNode {
             ("floating_notes", floating_notes_array_schema()),
             ("color_tag", nullable_schema(ref_schema("Rgba8"))),
             ("origin", nullable_schema(ref_schema(SheetOrigin::schema_name()))),
+            ("alert_text", nullable_schema(string_schema().with_max_length(crate::ids::MAX_FLOATING_NOTE_BODY_BYTES as u64))),
         ],
         &["id", "title", "linked_data_sheets", "constants", "notes_markdown", "floating_notes", "color_tag"],
         false,
@@ -1176,11 +1184,13 @@ fn result_sheet_schema() -> SchemaNode {
             ("id", ref_schema(SheetId::schema_name())),
             ("analysis", ref_schema("AnalysisSpec")),
             ("status", ref_schema(ResultStatus::schema_name())),
+            ("frozen", bool_schema()),
             ("provenance", ref_schema(ResultProvenance::schema_name())),
             ("analyzable_data", nullable_schema(ref_schema("DataSheet"))),
             ("tabs", array_schema(ref_schema("ResultTab"))),
             ("scalars", array_schema(ref_schema("ResultScalarEntry"))),
             ("pairwise_comparisons", array_schema(ref_schema("PairwiseComparisonRecord"))),
+            ("comparison_cells", array_schema(ComparisonCell::schema())),
             ("fitted_curves", array_schema(ref_schema("FittedCurveOverlay"))),
             ("eliminated_outliers", array_schema(ref_schema("SourceCellId"))),
             ("checklist", array_schema(ref_schema(ChecklistItem::schema_name()))),
@@ -1247,54 +1257,39 @@ fn layout_sheet_schema() -> SchemaNode {
 }
 
 fn figure_style_schema() -> SchemaNode {
-    let opt_pos = || number_schema().with_minimum_f64(f64::MIN_POSITIVE);
+    let pos_obj = |keys: &[&str]| object_schema(keys.iter().map(|&k| (k, number_schema().with_minimum_f64(f64::MIN_POSITIVE))).collect(), &[], false);
+    let marker_shape_schema = enum_schema(&[
+        "Circle",
+        "Square",
+        "TriangleUp",
+        "TriangleDown",
+        "Diamond",
+        "Cross",
+        "Plus",
+        "Star",
+        "Hexagon",
+        "HorizontalBar",
+        "VerticalBar",
+    ]);
+    let marker_role_schema = object_schema(
+        vec![
+            ("diameter_pt", number_schema().with_minimum_f64(f64::MIN_POSITIVE)),
+            ("outline_pt", number_schema().with_minimum_f64(f64::MIN_POSITIVE)),
+            ("shape_cycle", SchemaNode { min_items: Some(1), max_items: Some(16), ..array_schema(marker_shape_schema) }),
+        ],
+        &[],
+        false,
+    );
+    let stroke_keys = "axis_pt tick_length_pt error_bar_pt error_cap_width_pt data_line_pt fit_curve_pt reference_pt grid_pt arrow_pt leader_pt";
+    let mut stroke_props: Vec<(&str, SchemaNode)> = stroke_keys.split(' ').map(|k| (k, number_schema().with_minimum_f64(0.001))).collect();
+    stroke_props.insert(4, ("error_bar_dash", enum_schema(&["Solid", "Dashed", "Dotted", "DashDot"])));
     object_schema(
         vec![
             ("profile", enum_schema(&["UnifiedV1", "LegacyV1"])),
-            (
-                "type_roles",
-                object_schema(
-                    vec![
-                        ("title_pt", opt_pos()),
-                        ("axis_title_pt", opt_pos()),
-                        ("tick_pt", opt_pos()),
-                        ("legend_pt", opt_pos()),
-                        ("annotation_pt", opt_pos()),
-                        ("dense_pt", opt_pos()),
-                        ("badge_pt", opt_pos()),
-                    ],
-                    &[],
-                    false,
-                ),
-            ),
-            (
-                "stroke_roles",
-                object_schema(
-                    vec![
-                        ("axis_pt", opt_pos()),
-                        ("tick_length_pt", opt_pos()),
-                        ("error_bar_pt", opt_pos()),
-                        ("error_cap_width_pt", opt_pos()),
-                        ("data_line_pt", opt_pos()),
-                        ("fit_curve_pt", opt_pos()),
-                        ("reference_pt", opt_pos()),
-                        ("grid_pt", opt_pos()),
-                        ("arrow_pt", opt_pos()),
-                        ("leader_pt", opt_pos()),
-                    ],
-                    &[],
-                    false,
-                ),
-            ),
-            ("marker_role", object_schema(vec![("diameter_pt", opt_pos()), ("outline_pt", opt_pos())], &[], false)),
-            (
-                "spacing",
-                object_schema(
-                    vec![("xs_pt", opt_pos()), ("sm_pt", opt_pos()), ("md_pt", opt_pos()), ("lg_pt", opt_pos()), ("xl_pt", opt_pos())],
-                    &[],
-                    false,
-                ),
-            ),
+            ("type_roles", pos_obj(&["title_pt", "axis_title_pt", "tick_pt", "legend_pt", "annotation_pt", "dense_pt", "badge_pt"])),
+            ("stroke_roles", object_schema(stroke_props, &[], false)),
+            ("marker_role", marker_role_schema),
+            ("spacing", pos_obj(&["xs_pt", "sm_pt", "md_pt", "lg_pt", "xl_pt"])),
         ],
         &[],
         false,
@@ -1392,6 +1387,7 @@ pub fn project_document_schema() -> SchemaNode {
     .with_def("CellCoord", cell_coord_schema())
     .with_def("CellExclusionNote", cell_exclusion_note_schema())
     .with_def("PlateCellOrigin", plate_cell_origin_schema())
+    .with_def("TableFormatMetadata", crate::table_format::table_format_metadata_schema())
     .with_def("LinkedDataRegion", linked_data_region_schema())
     .with_def("TableArchetype", table_archetype_schema())
     .with_def("InfoConstant", info_constant_schema())

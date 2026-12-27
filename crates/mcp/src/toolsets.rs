@@ -260,25 +260,11 @@ pub fn group_enum_json() -> Value {
 pub fn handle_list_toolsets(state: &McpServerState, args: &Map<String, Value>) -> Result<ToolCallResult, ToolCallError> {
     crate::gui_tools::reject_unknown_args("list_toolsets", args, &["include_tools", "group", "detail"])?;
     let include_tools = crate::tools::optional_bool(args, "include_tools")?.unwrap_or(true);
-    let group_filter = match crate::tools::trim_opt_non_empty(
-        args.get("group")
-            .map(|v| {
-                v.as_str().map(str::to_owned).ok_or_else(|| ToolCallError::InvalidParams(String::from("list_toolsets `group` must be a string")))
-            })
-            .transpose()?,
-        "group",
-    )? {
+    let group_filter = match crate::tools::optional_non_empty_str(args, "group")? {
         Some(raw) => Some(parse_command_group(&raw)?),
         None => None,
     };
-    let detail = match crate::tools::trim_opt_non_empty(
-        args.get("detail")
-            .map(|v| {
-                v.as_str().map(str::to_owned).ok_or_else(|| ToolCallError::InvalidParams(String::from("list_toolsets `detail` must be a string")))
-            })
-            .transpose()?,
-        "detail",
-    )? {
+    let detail = match crate::tools::optional_non_empty_str(args, "detail")? {
         Some(raw) => {
             let lower = raw.to_ascii_lowercase();
             match lower.as_str() {

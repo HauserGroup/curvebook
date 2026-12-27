@@ -8,12 +8,13 @@ mod hook_picker;
 mod model_data;
 mod output;
 mod range_weight;
+mod user_equations;
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use curvebook_doc::{AnalysisKind, AnalysisSpec, NonlinearFitSpec, ProjectDocument, SheetId, TableArchetype};
-use curvebook_fit::{EquationCatalogEntry, list_builtin_equations};
+use curvebook_doc::{AnalysisKind, NonlinearFitSpec, ProjectDocument, SheetId, TableArchetype};
+use curvebook_fit::{EquationCatalogEntry, EquationCategory, list_builtin_equations};
 use egui::{Context, Key, Modifiers, Stroke, Vec2};
 
 use crate::UiApp;
@@ -25,13 +26,16 @@ use crate::modal_predicates::ControlEnablement;
 use super::form_ctx::FormCtx;
 use super::inspect_bridge::ModalCaptureReport;
 use super::stat_anova_modal::{ClippedTextSpec, render_selectable_status_text};
-use super::stats_modals::{AnalysisModalHost, dispatch_analysis_param_footer, render_x_scale_warning_banner, show_analysis_modal};
+use super::stats_modals::{
+    AnalysisModalHost, XScaleWarningBannerSpec, dispatch_analysis_param_footer, render_x_scale_warning_banner, show_analysis_modal,
+};
 use super::ui_kit::ModalShellSpec;
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 pub(crate) use helpers::collect_sheet_active_x_values;
 pub use hook_picker::render_hook_constant_modal;
 pub use output::{FitCiChoice, fit_ci_hover_help};
+pub(crate) use user_equations::apply_fit_user_equation_intent;
 
 use compare::{FitCompareTabCtx, render_fit_compare_tab};
 use constrain_initial::{render_fit_constrain_tab, render_fit_initial_tab};
@@ -201,15 +205,32 @@ pub(crate) fn cached_dsl_compile(cache: &std::cell::RefCell<DslCompileCache>, so
     res
 }
 
+/// Memoized inline constant-hook options keyed by `(mutation_seq, result_sheet_id, param, decimal_separator)`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct InlineHookOptionsCache {
+    pub mutation_seq: u64,
+    pub result_sheet_id: SheetId,
+    pub param_name: String,
+    pub decimal_separator: char,
+    pub options: Vec<crate::dialogs_canvas::AvailableHookOption>,
+}
+
 /// Persistent transient UI state for `render_fit_modal` and `render_hook_constant_modal`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FitModalEguiState {
     pub active_tab: FitModalTab,
     pub model_search: String,
+    pub compare_search: String,
+    pub compare_theoretical_draft: String,
+    pub active_category_filter: Option<EquationCategory>,
+    pub last_scrolled_equation_id: Option<String>,
+    pub last_builtin_equation_id: Option<String>,
     pub custom_equation_draft: String,
     pub custom_dsl_enabled: bool,
     pub hook_search_draft: String,
     pub open_session_sheet_id: Option<String>,
+    pub open_session_decimal_sep: Option<char>,
+    pub open_generation: u64,
     pub r2_threshold_draft: String,
     pub expand_info_branch: bool,
     pub expand_analysis_branch: bool,
@@ -220,19 +241,39 @@ pub struct FitModalEguiState {
     pub lower_bound_drafts: BTreeMap<String, String>,
     pub upper_bound_drafts: BTreeMap<String, String>,
     pub constant_drafts: BTreeMap<String, String>,
-    pub saved_default_spec: Option<AnalysisSpec>,
+    pub relational_margin_drafts: Vec<String>,
+    pub user_equations: Vec<curvebook_engine::UserEquationEntry>,
+    pub user_equations_loaded: bool,
+    /// Last equation deleted while the dialog is open, for the Restore button.
+    pub deleted_user_equation: Option<curvebook_engine::UserEquationEntry>,
+    pub selected_user_equation_id: Option<String>,
+    pub user_eq_name_draft: String,
+    pub user_eq_id_draft: String,
+    pub user_eq_category_draft: String,
+    pub user_eq_overwrite: bool,
+    pub user_eq_status_message: Option<String>,
+    pub user_eq_error_message: Option<String>,
     pub output_advanced_open: bool,
     pub weight_advanced_open: bool,
+    pub show_method_reference: bool,
+    pub method_reference_focus: Option<super::ui_kit::MethodReferenceDrillUp>,
     pub inline_hook_param: Option<String>,
     pub(crate) dose_response_x_scale_cache: DoseResponseXScaleCache,
     pub(crate) dsl_compile_cache: std::cell::RefCell<DslCompileCache>,
     pub(crate) initial_guess_cache: Option<InitialGuessCache>,
+    pub(crate) inline_hook_options_cache: Option<InlineHookOptionsCache>,
 }
 
-/// Reset transient per-session drafts on `FitModalEguiState` while preserving `saved_default_spec`.
+/// Reset transient per-session drafts on `FitModalEguiState`.
 pub(crate) fn reset_session_drafts(state: &mut FitModalEguiState) {
     state.open_session_sheet_id = None;
+    state.open_session_decimal_sep = None;
     state.model_search.clear();
+    state.compare_search.clear();
+    state.compare_theoretical_draft.clear();
+    state.active_category_filter = None;
+    state.last_scrolled_equation_id = None;
+    state.last_builtin_equation_id = None;
     state.hook_search_draft.clear();
     state.custom_dsl_enabled = false;
     state.custom_equation_draft.clear();
@@ -243,11 +284,24 @@ pub(crate) fn reset_session_drafts(state: &mut FitModalEguiState) {
     state.lower_bound_drafts.clear();
     state.upper_bound_drafts.clear();
     state.constant_drafts.clear();
+    state.relational_margin_drafts.clear();
+    state.user_equations_loaded = false;
+    state.deleted_user_equation = None;
+    state.selected_user_equation_id = None;
+    state.user_eq_name_draft.clear();
+    state.user_eq_id_draft.clear();
+    state.user_eq_category_draft.clear();
+    state.user_eq_overwrite = false;
+    state.user_eq_status_message = None;
+    state.user_eq_error_message = None;
     state.output_advanced_open = false;
     state.weight_advanced_open = false;
+    state.show_method_reference = false;
+    state.method_reference_focus = None;
     state.inline_hook_param = None;
     state.dose_response_x_scale_cache = None;
     state.initial_guess_cache = None;
+    state.inline_hook_options_cache = None;
 }
 
 pub(super) fn builtin_catalog() -> &'static [EquationCatalogEntry] {
@@ -278,18 +332,24 @@ pub fn render_fit_modal(
 ) -> ModalCaptureReport {
     let ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog else {
         reset_session_drafts(state);
+        super::ui_kit::dismiss_active_term_definition_popover(ctx);
         return ModalCaptureReport::default();
     };
     let doc = app.document();
     let Some(spec) = app.canvas_dialogs.edit_params.draft.as_ref().or_else(|| doc.result_sheet(result_sheet_id).map(|rs| &rs.analysis)) else {
         reset_session_drafts(state);
+        super::ui_kit::dismiss_active_term_definition_popover(ctx);
         return ModalCaptureReport::default();
     };
     let AnalysisKind::NonlinearRegression(nl) = &spec.kind else {
         reset_session_drafts(state);
+        super::ui_kit::dismiss_active_term_definition_popover(ctx);
         return ModalCaptureReport::default();
     };
 
+    if state.open_session_sheet_id.as_deref() != Some(result_sheet_id.as_str()) {
+        super::ui_kit::dismiss_active_term_definition_popover(ctx);
+    }
     sync_fit_modal_state(
         FitSyncCtx { result_sheet_id, doc, ep: &app.canvas_dialogs.edit_params, spec, nl, preset: &app.locale_preset },
         state,
@@ -343,7 +403,7 @@ pub fn render_fit_modal(
 
     let capture = show_analysis_modal(
         AnalysisModalHost { ctx, tokens, meta, intents, state },
-        ModalShellSpec::analysis_dialog(ctx, "dialog.nonlinear_fit", tr(locale, "fit.modal.title"), 820.0, 580.0)
+        ModalShellSpec::analysis_dialog(ctx, "dialog.nonlinear_fit", tr(locale, "fit.modal.title"), 820.0, 640.0)
             .with_banner(Some(&banner), "edit.resolved_test_banner")
             .with_body_scroll(false)
             .with_footer_reserve(if compact_footer { 78.0 } else { 42.0 }),
@@ -366,31 +426,34 @@ pub fn render_fit_modal(
             if let Some(warn) = &log_x_warning
                 && let Some(alt_id) = render_x_scale_warning_banner(
                     &mut form,
-                    &nl.equation_id,
-                    &warn.reason,
-                    warn.suggested_equation_id.as_deref(),
-                    "fit.warning.log_x_scale",
-                    "fit.warning.switch_non_log",
-                    "fit.warning.switch_log",
-                    true,
+                    XScaleWarningBannerSpec {
+                        equation_id: &nl.equation_id,
+                        reason: &warn.reason,
+                        suggested_equation_id: warn.suggested_equation_id.as_deref(),
+                        status_widget_id: "fit.warning.log_x_scale",
+                        switch_non_log_widget_id: "fit.warning.switch_non_log",
+                        switch_log_widget_id: "fit.warning.switch_log",
+                        use_segmented_switch: true,
+                    },
                 )
             {
                 edit_fit_draft(spec, intents, |fit| {
                     fit.equation_id = alt_id;
                     fit.custom_dsl = None;
                     fit.parameter_rules.clear();
+                    fit.relational_constraints.clear();
                     sync_summary_parameter_for_fit(fit, &state.dsl_compile_cache);
                 });
                 state.custom_dsl_enabled = false;
                 clear_fit_parameter_drafts(state);
             }
             if !alerts.is_empty() {
-                form.ui.add_space(4.0);
+                form.ui.add_space(tokens.metrics.space_xs);
                 egui::Frame::NONE
                     .fill(tokens.panel_bg)
-                    .stroke(Stroke::new(1.0, tokens.link_red))
-                    .corner_radius(egui::CornerRadius::same(4))
-                    .inner_margin(Vec2::new(8.0, 4.0))
+                    .stroke(Stroke::new(1.0, tokens.error))
+                    .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_sm))
+                    .inner_margin(Vec2::new(tokens.metrics.space_md, tokens.metrics.space_xs))
                     .show(form.ui, |ui| {
                         for (idx, alert) in alerts.iter().enumerate() {
                             render_selectable_status_text(
@@ -398,10 +461,10 @@ pub fn render_fit_modal(
                                 form.meta,
                                 ClippedTextSpec {
                                     widget_id: &format!("fit.alert.{idx}"),
-                                    role: "status",
+                                    role: "alert",
                                     text: alert,
                                     font_size: tokens.metrics.font_ui_small_pt,
-                                    color: tokens.link_red,
+                                    color: tokens.error,
                                     z_layer: ZLayer::ModalDialog,
                                     tooltip: Some(alert),
                                     record_meta: true,
@@ -426,14 +489,49 @@ pub fn render_fit_modal(
                     saved_scroll.restore(ui);
                     ui.set_width(scroll_w);
                     ui.set_max_width(scroll_w);
+                    if state.show_method_reference {
+                        let params_summary = if param_names.is_empty() {
+                            String::from("none")
+                        } else {
+                            param_names.join(", ")
+                        };
+                        let summary = format!(
+                            "Model: {eq_label} | Objective: {method_label} | Parameters: {params_summary}. Parameter estimates minimize the selected residual objective with Levenberg\u{2013}Marquardt optimization."
+                        );
+                        let focus = state.method_reference_focus.clone();
+                        super::stats_modals::render_method_reference_panel(
+                            ui,
+                            tokens,
+                            meta,
+                            locale,
+                            &summary,
+                            focus.as_ref(),
+                            &mut state.show_method_reference,
+                        );
+                        if !state.show_method_reference {
+                            state.method_reference_focus = None;
+                        }
+                        ui.add_space(tokens.metrics.space_sm);
+                    }
                     match state.active_tab {
                         FitModalTab::Data => render_fit_data_tab(ui, doc, spec, nl, tokens, meta, intents),
-                        FitModalTab::Model => {
-                            render_fit_model_tab(ctx, ui, FitModelTabCtx { spec, nl, param_names: &param_names }, state, tokens, meta, intents)
-                        }
-                        FitModalTab::Compare => {
-                            render_fit_compare_tab(ui, &FitCompareTabCtx { spec, nl, param_names: &param_names, locale }, tokens, meta, intents)
-                        }
+                        FitModalTab::Model => render_fit_model_tab(
+                            ctx,
+                            ui,
+                            FitModelTabCtx { spec, nl, param_names: &param_names, avail_h },
+                            state,
+                            tokens,
+                            meta,
+                            intents,
+                        ),
+                        FitModalTab::Compare => render_fit_compare_tab(
+                            ui,
+                            &FitCompareTabCtx { doc: Some(doc), spec, nl, param_names: &param_names, locale, locale_preset },
+                            state,
+                            tokens,
+                            meta,
+                            intents,
+                        ),
                         FitModalTab::Constrain => render_fit_constrain_tab(ctx, ui, &tab_ctx, state, tokens, meta, intents),
                         FitModalTab::InitialValues => render_fit_initial_tab(ui, &tab_ctx, state, tokens, meta, intents),
                         FitModalTab::Range => render_fit_range_tab(ui, &tab_ctx, state, tokens, meta, intents),
@@ -456,22 +554,36 @@ pub fn render_fit_modal(
         },
     );
 
+    if let Some(drill_up) = super::ui_kit::take_method_reference_drill_up(ctx) {
+        state.show_method_reference = true;
+        state.method_reference_focus = Some(drill_up);
+        ctx.request_repaint();
+    }
+
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
-        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+        if state.inline_hook_param.is_some() {
+            state.inline_hook_param = None;
+        } else if state.show_method_reference {
+            state.show_method_reference = false;
+            state.method_reference_focus = None;
+        } else {
+            let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
+            intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+        }
     } else if !wants_kb_before
         && !ctx.egui_wants_keyboard_input()
         && blocking_error.is_none()
         && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
     {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-    } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::Tab)
-        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageDown)
-    {
-        step_fit_tab(&tabs, state, 1, intents);
     } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)
         || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageUp)
     {
         step_fit_tab(&tabs, state, -1, intents);
+    } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::Tab)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageDown)
+    {
+        step_fit_tab(&tabs, state, 1, intents);
     }
 
     capture

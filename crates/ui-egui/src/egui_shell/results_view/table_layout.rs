@@ -1,6 +1,7 @@
 //! Column tier classification and cached table-width layout for results tables.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use curvebook_doc::{ResultCell, ResultSheet, ResultTab, SheetId};
 use curvebook_math::SafeClamp;
@@ -10,7 +11,7 @@ use crate::UiApp;
 use crate::egui_shell::Tokens;
 use crate::i18n::tr_or_fallback;
 
-use super::formatting::format_result_cell_semantic_localized;
+use super::formatting::format_result_cell_semantic_with_se;
 use super::state::{CachedResultTableLayout, ObservedNumericColWidths};
 
 #[derive(Clone, Copy)]
@@ -182,6 +183,60 @@ pub(super) struct TableLayoutInput<'a> {
     pub(super) manual_col_widths_rev: u64,
 }
 
+#[derive(Clone)]
+struct CachedResultSeContext {
+    sheet_id: SheetId,
+    tab_idx: usize,
+    mutation_seq: u64,
+    tab_id: String,
+    row_count: usize,
+    col_count: usize,
+    se_ctx: Arc<curvebook_doc::ResultTabSeContext>,
+}
+
+pub(super) fn cached_result_se_context(
+    ctx: &egui::Context,
+    sheet_id: &SheetId,
+    tab_idx: usize,
+    mutation_seq: u64,
+    tab: &ResultTab,
+) -> Arc<curvebook_doc::ResultTabSeContext> {
+    let cache_id = Id::unique(("cb_results_se_ctx", sheet_id.as_str(), tab_idx));
+    crate::egui_shell::keep_alive_in_ctx(ctx, cache_id, move |c| {
+        c.data_mut(|d| {
+            d.remove_temp::<Option<CachedResultSeContext>>(cache_id);
+        });
+    });
+    let row_count = tab.rows.len();
+    let col_count = tab.column_headers.len();
+    if let Some(cached) = ctx.data(|d| d.get_temp::<Option<CachedResultSeContext>>(cache_id)).flatten()
+        && cached.sheet_id == *sheet_id
+        && cached.tab_idx == tab_idx
+        && cached.mutation_seq == mutation_seq
+        && cached.tab_id == tab.id
+        && cached.row_count == row_count
+        && cached.col_count == col_count
+    {
+        return cached.se_ctx;
+    }
+    let se_ctx = Arc::new(curvebook_doc::ResultTabSeContext::from_tab(tab));
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            cache_id,
+            Some(CachedResultSeContext {
+                sheet_id: sheet_id.clone(),
+                tab_idx,
+                mutation_seq,
+                tab_id: tab.id.clone(),
+                row_count,
+                col_count,
+                se_ctx: Arc::clone(&se_ctx),
+            }),
+        );
+    });
+    se_ctx
+}
+
 pub(super) fn compute_or_reuse_table_layout(
     ui: &egui::Ui,
     input: &TableLayoutInput<'_>,
@@ -207,6 +262,9 @@ pub(super) fn compute_or_reuse_table_layout(
     let sig_figs = rs.analysis.kind.output_significant_digits();
     let p_fmt = rs.analysis.p_value_format;
     let locale = app.locale.as_str();
+    if crate::egui_shell::sheet_find_bar::set_active_find_locale(&rs.id, &app.locale_preset) {
+        ui.ctx().request_repaint();
+    }
 
     let obs_matches = observed_numeric_widths.as_ref().is_some_and(|obs| {
         obs.sheet_id == rs.id
@@ -234,6 +292,7 @@ pub(super) fn compute_or_reuse_table_layout(
         });
     }
     let cache_id = Id::unique(("cb_results_col_layout", rs.id.as_str(), active_tab_idx));
+    crate::egui_shell::keep_alive_temp::<CachedResultTableLayout>(ui.ctx(), cache_id);
     if let Some(c) = ui.ctx().data(|d| d.get_temp::<CachedResultTableLayout>(cache_id))
         && c.sheet_id == rs.id
         && c.tab_idx == active_tab_idx
@@ -296,6 +355,7 @@ pub(super) fn compute_or_reuse_table_layout(
     max_ws.push(stub_max);
     natural_ws.push(natural_stub_w);
 
+    let se_ctx = cached_result_se_context(ui.ctx(), &rs.id, active_tab_idx, app.mutation_seq(), tab);
     for c_idx in 0..num_cols {
         let h_txt = tab.column_headers.get(c_idx).map_or("", String::as_str);
         let fallback_col = format!("Col {}", c_idx + 1);
@@ -306,7 +366,8 @@ pub(super) fn compute_or_reuse_table_layout(
         let mut max_numeric_w = observed_numeric_widths.as_ref().and_then(|o| o.col_floors.get(c_idx).copied()).unwrap_or(0.0);
         for &r_idx in &sample_rows {
             if let Some(cell) = tab.rows.get(r_idx).and_then(|row| row.get(c_idx)) {
-                let fmt = format_result_cell_semantic_localized(cell, p_fmt, is_survival_summary, sig_figs, locale);
+                let fmt =
+                    format_result_cell_semantic_with_se(cell, p_fmt, is_survival_summary, sig_figs, se_ctx.decimals_for_cell(r_idx, c_idx), locale);
                 if !fmt.text.is_empty() {
                     let f = if fmt.is_significant { &bold_num_font } else { &num_font };
                     let cell_w = measure_w(&fmt.text, f) + pad_chrome;
@@ -413,6 +474,6 @@ pub(super) fn compute_or_reuse_table_layout(
         total_w,
         natural_table_width_pt,
     };
-    ui.ctx().data_mut(|d| d.insert_temp(cache_id, cached_layout));
+    crate::egui_shell::insert_temp_gc(ui.ctx(), cache_id, cached_layout);
     (row_stub_w, col_widths, col_x_offsets, total_w, natural_table_width_pt)
 }

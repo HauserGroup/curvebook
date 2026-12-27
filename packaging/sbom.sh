@@ -42,7 +42,7 @@ TMP_OUT="$(mktemp "$OUT_DIR/.curvebook-sbom.XXXXXX")"
 cleanup() {
   local dir
   rm -f "$TMP_OUT" "$ROOT/$TMP_STEM.json"
-  for dir in "$ROOT/apps" "$ROOT/crates" "$ROOT/xtask"; do
+  for dir in "$ROOT/apps" "$ROOT/crates" "$ROOT/tools" "$ROOT/xtask"; do
     if [[ -d "$dir" ]]; then
       find "$dir" -maxdepth 2 -name "$TMP_STEM.json" -delete
     fi

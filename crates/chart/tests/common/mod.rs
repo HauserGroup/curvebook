@@ -185,6 +185,10 @@ pub fn assert_scenes_bit_identical(a: &ChartScene, b: &ChartScene) {
                 assert_rect_bits_eq(*r1, *r2, &format!("push_clip {idx}"));
             }
             (ScenePrimitive::PopClip, ScenePrimitive::PopClip) => {}
+            (ScenePrimitive::PushGroup { id: id1 }, ScenePrimitive::PushGroup { id: id2 }) => {
+                assert_eq!(id1, id2, "push_group id mismatch at {idx}");
+            }
+            (ScenePrimitive::PopGroup, ScenePrimitive::PopGroup) => {}
             _ => assert_eq!(std::mem::discriminant(pa), std::mem::discriminant(pb), "primitive variant mismatch at {idx}"),
         }
     }

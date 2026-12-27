@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
-#![allow(clippy::indexing_slicing)]
-// Legacy dense matrix/solver indexing (FA-SEC23-03); string_slice remains denied and all 14 I/O/boundary/app crates enforce workspace indexing_slicing = "deny".
+#![doc(test(attr(forbid(unsafe_code))))]
+#![deny(clippy::indexing_slicing)]
 #![deny(missing_docs)]
 //! Linear, Deming (Model II), and Nonlinear Regression + Custom Bytecode/ODE Equation DSL
 //! engine for CurveBook (`Layer L2`).
@@ -40,17 +40,23 @@
 //! assert!(fit.datasets[0].r_squared > 0.999_999);
 //! ```
 
+pub use curvebook_fit_models::{dsl, error, library, tex_format, types};
 pub mod diagnostics;
 pub mod distribution_plot;
-pub mod dsl;
-pub mod error;
-pub mod library;
 pub mod linear;
+mod linear_deming;
 pub mod result;
 pub mod solver;
-pub mod tex_format;
-pub mod types;
 
+pub use curvebook_fit_models::{
+    BuiltinEquationFormula, CompiledDslModel, DataPoint, DatasetSeries, DerivedScalar, DslDiagnostic, DslEquationKind, DslSpan, EquationCatalogEntry,
+    EquationCategory, FitError, FitIdentifiability, FitStatus, HookContext, MAX_DSL_PARAMETERS, MultivarExtractionSpec, NESTED_EQUATION_EDGES,
+    NestedEquationEdge, NestingRelation, ParameterNote, ParametricModel, UnknownResponse, builtin_equation_formula, builtin_nesting_relation,
+    canonical_builtin_equation_id, check_duplicate_definitions, collapse_datasets_to_row_means, diagnose_expression, enforce_summary_mode_matrix,
+    extract_datasets_from_sheet, extract_datasets_from_sheet_multi, extract_datasets_from_sheet_with_options, filter_datasets_by_range,
+    format_linear_regression_equation_tex, format_model_equation_tex, format_model_equation_tex_for_dataset, format_number_sig_figs,
+    format_polynomial_equation_tex, get_builtin_model, integrate_rk45, list_builtin_equations, nested_builtin_partners,
+};
 pub use diagnostics::{
     AiccComparisonResult, CovarianceDiagnostics, ExtraSumOfSquaresResult, HomoscedasticityResult, InformationCriteria, LackOfFitResult,
     LikelihoodRatioResult, NormalityTestResult, RoutDetectionResult, RoutPointAudit, RunsTestResult, anderson_darling_test,
@@ -61,17 +67,11 @@ pub use diagnostics::{
     shapiro_wilk_test_at_alpha,
 };
 pub use distribution_plot::{ShadedDistributionSeries, TheoreticalDistributionPlot, evaluate_theoretical_distribution};
-pub use dsl::{CompiledDslModel, DslEquationKind, MAX_DSL_PARAMETERS, integrate_rk45};
-pub use error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
-pub use library::{
-    BuiltinEquationFormula, EquationCatalogEntry, NESTED_EQUATION_EDGES, NestedEquationEdge, NestingRelation, ParametricModel,
-    builtin_equation_formula, builtin_nesting_relation, canonical_builtin_equation_id, get_builtin_model, list_builtin_equations,
-    nested_builtin_partners,
-};
 pub use linear::{
-    DemingOptions, DemingResult, InverseCalibrationResult, InverseIntervalSet, LinearComparisonResult, LinearInterpolation, LinearResidual,
-    SimpleLinearOptions, SimpleLinearResult, compare_linear_lines, compare_linear_lines_at_alpha, deming_regression, duplicate_pair_repeatability_sd,
-    interpolate_x_from_y, simple_linear_regression,
+    DemingDuplicatePairResult, DemingOptions, DemingRepeatabilityEstimate, DemingResult, InverseCalibrationResult, InverseIntervalSet,
+    LinearComparisonResult, LinearInterpolation, LinearResidual, SimpleLinearOptions, SimpleLinearResult, compare_linear_lines,
+    compare_linear_lines_at_alpha, deming_regression, deming_regression_from_duplicate_pairs, deming_repeatability_from_duplicate_pairs,
+    duplicate_pair_repeatability_sd, interpolate_x_from_y, simple_linear_regression, working_hotelling_multiplier,
 };
 pub use result::{
     RawXScaleWarning, compare_nonlinear_analysis_vs_horizontal_line, detect_dose_response_x_scale_mismatch, detect_log_x_scale_mismatch,
@@ -84,20 +84,11 @@ pub use solver::{
     HorizontalLineClassification, HorizontalLineComparisonReport, HorizontalLineDatasetDiagnostic, HorizontalLineModel, InferenceAvailability,
     InterpolatedUnknown, LikelihoodCriteriaAvailability, MAX_FIT_FREE_PARAMETERS, MAX_MODEL_PARAMETERS, MAX_PLOT_ONLY_FREE_PARAMETERS,
     ModelComparisonOutcome, ModelComparisonQuestionRequest, ModelComparisonQuestionResult, ModelComparisonResult, NonlinearFitResult,
-    ParameterContrastEntry, PoissonNonlinearGof, SolverConfig, SynchronizedComparisonRequest, adjust_contrast_p_values, assemble_objective_hessian,
-    compare_models, compare_models_checked, compare_models_question, compare_models_question_cancellable, compare_models_synchronized,
-    compare_vs_horizontal_line, compute_curve_parameter_contrasts, compute_curve_parameter_contrasts_cancellable, evaluate_fit_flags, fit_nonlinear,
-    fit_nonlinear_cancellable, greedy_hessian_reduction, hessian_condition_number, hessian_kappa_threshold, is_fit_well_defined,
-    is_log10_potency_parameter, ordered_nested_roles,
-};
-pub use tex_format::{
-    format_linear_regression_equation_tex, format_model_equation_tex, format_model_equation_tex_for_dataset, format_number_sig_figs,
-    format_polynomial_equation_tex,
-};
-pub use types::{
-    DataPoint, DatasetSeries, DerivedScalar, EquationCategory, HookContext, MultivarExtractionSpec, UnknownResponse, collapse_datasets_to_row_means,
-    enforce_summary_mode_matrix, extract_datasets_from_sheet, extract_datasets_from_sheet_multi, extract_datasets_from_sheet_with_options,
-    filter_datasets_by_range,
+    ParameterContrastEntry, PoissonNonlinearGof, SolverConfig, SynchronizedComparisonRequest, adjust_contrast_p_values, compare_models,
+    compare_models_checked, compare_models_question, compare_models_question_cancellable, compare_models_synchronized, compare_vs_horizontal_line,
+    compute_curve_parameter_contrasts, compute_curve_parameter_contrasts_cancellable, evaluate_fit_flags, fit_nonlinear, fit_nonlinear_cancellable,
+    greedy_hessian_reduction_from_jacobian, hessian_condition_number, hessian_kappa_threshold, is_fit_well_defined, is_log10_potency_parameter,
+    ordered_nested_roles,
 };
 
 #[cfg(test)]

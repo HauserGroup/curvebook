@@ -1,9 +1,7 @@
 //! Statistical null-calibration, directional symmetry, TOST boundary, and rank-test directional
 //! oracle suite for `curvebook-stats` (`R28.15`, guarding `CB-006`, `CB-010`, `CB-057`, `CB-064`).
 
-use curvebook_doc::analysis::AlternativeHypothesis;
-use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
-use curvebook_math::ConfidenceLevel;
+use crate::prelude::*;
 use curvebook_stats::column::{one_sample_t_test_with_alternative, one_sample_wilcoxon_with_alternative};
 use curvebook_stats::lognormal::{lognormal_welch_t_test_with_alternative, one_sample_ratio_t_test_with_alternative};
 use curvebook_stats::two_group::{
@@ -19,10 +17,6 @@ use curvebook_testkit::{
     assert_noncentral_t_equivalence_boundary_fpr, assert_one_sample_additive_reflection_symmetry,
     assert_one_sample_multiplicative_reflection_symmetry, assert_two_group_directional_polarity, assert_two_group_directional_swap_symmetry,
 };
-
-fn conf(percent: f64) -> ConfidenceLevel {
-    ConfidenceLevel::new(percent).unwrap()
-}
 
 const ALL_ALTS: [AlternativeHypothesis; 3] = [AlternativeHypothesis::TwoSided, AlternativeHypothesis::Greater, AlternativeHypothesis::Less];
 
@@ -554,7 +548,7 @@ fn tost_null_boundary_rejection_control_cb010() {
     let c95 = conf(95.0);
 
     // 1. Exact noncentral-t boundary FPR for standardized TOST (CB-010) across all four kernels.
-    let eq_std = EquivalenceSpec { lower: -0.6, upper: 0.6, unit: EquivalenceBoundsUnit::Standardized };
+    let eq_std = EquivalenceSpec::new(-0.6, 0.6, EquivalenceBoundsUnit::Standardized);
 
     // Pooled Student TOST (n_a = n_b = 25, df = 48, ncp_scale = sqrt(12.5) -> non-empty region).
     let na = 25_usize;
@@ -573,7 +567,7 @@ fn tost_null_boundary_rejection_control_cb010() {
             let se = (1.0 / (na as f64) + 1.0 / (nb as f64)).sqrt();
             let diff = t * se;
             let base = unpaired_t_test_from_summary((diff, 1.0, na as f64), (0.0, 1.0, nb as f64), true, c95).unwrap();
-            let res = tost_from_unpaired_result(&base, false, eq_std, c95).unwrap();
+            let res = tost_from_unpaired_result(&base, false, eq_std.clone(), c95).unwrap();
             (res.p_lower, res.p_upper, res.decision == TostDecision::Equivalent)
         },
         "Student standardized TOST boundary FPR",
@@ -596,7 +590,7 @@ fn tost_null_boundary_rejection_control_cb010() {
         |t| {
             let diff = t * se_w;
             let base = welch_t_test_from_summary((diff, 1.0, na_w as f64), (0.0, 1.0, nb_w as f64), true, c95).unwrap();
-            let res = tost_from_unpaired_result(&base, true, eq_std, c95).unwrap();
+            let res = tost_from_unpaired_result(&base, true, eq_std.clone(), c95).unwrap();
             (res.p_lower, res.p_upper, res.decision == TostDecision::Equivalent)
         },
         "Welch standardized TOST boundary FPR",
@@ -616,7 +610,7 @@ fn tost_null_boundary_rejection_control_cb010() {
         |t| {
             let mean = t / (n1 as f64).sqrt();
             let base = one_sample_t_test_from_summary(mean, 1.0, n1 as f64, 0.0, true, c95).unwrap();
-            let res = tost_from_one_sample_result(&base, eq_std, c95).unwrap();
+            let res = tost_from_one_sample_result(&base, eq_std.clone(), c95).unwrap();
             (res.p_lower, res.p_upper, res.decision == TostDecision::Equivalent)
         },
         "One-sample standardized TOST boundary FPR",
@@ -637,7 +631,7 @@ fn tost_null_boundary_rejection_control_cb010() {
         |t| {
             let mean_d = t / (n1 as f64).sqrt();
             let a_vals: Vec<f64> = (0..n1).map(|i| if i % 2 == 0 { mean_d + half_spread } else { mean_d - half_spread }).collect();
-            let res = tost_paired(&a_vals, &zeros, eq_std, c95).unwrap();
+            let res = tost_paired(&a_vals, &zeros, eq_std.clone(), c95).unwrap();
             (res.p_lower, res.p_upper, res.decision == TostDecision::Equivalent)
         },
         "Paired standardized TOST boundary FPR",
@@ -647,7 +641,7 @@ fn tost_null_boundary_rejection_control_cb010() {
     // for both Raw and Standardized bounds across Student, Welch, Paired, and One-sample TOST.
     let mc_trials = 300;
     let mc_max_rate = alpha + 3.75 * (alpha * (1.0 - alpha) / (mc_trials as f64)).sqrt();
-    let eq_raw = EquivalenceSpec { lower: -0.6, upper: 0.6, unit: EquivalenceBoundsUnit::Raw };
+    let eq_raw = EquivalenceSpec::new(-0.6, 0.6, EquivalenceBoundsUnit::Raw);
 
     for (unit_tag, eq) in [("raw", eq_raw), ("standardized", eq_std)] {
         let delta = eq.upper; // True effect sits right on the null boundary.
@@ -660,7 +654,7 @@ fn tost_null_boundary_rejection_control_cb010() {
             |rng| {
                 let a: Vec<f64> = (0..18).map(|_| delta + rng.standard_normal()).collect();
                 let b: Vec<f64> = (0..18).map(|_| rng.standard_normal()).collect();
-                tost_unpaired_student(&a, &b, eq, c95).unwrap().p_tost
+                tost_unpaired_student(&a, &b, eq.clone(), c95).unwrap().p_tost
             },
             &format!("MC TOST Student {unit_tag} boundary"),
         );
@@ -673,7 +667,7 @@ fn tost_null_boundary_rejection_control_cb010() {
             |rng| {
                 let a: Vec<f64> = (0..18).map(|_| delta + rng.standard_normal()).collect();
                 let b: Vec<f64> = (0..22).map(|_| rng.standard_normal()).collect();
-                tost_welch(&a, &b, eq, c95).unwrap().p_tost
+                tost_welch(&a, &b, eq.clone(), c95).unwrap().p_tost
             },
             &format!("MC TOST Welch {unit_tag} boundary"),
         );
@@ -686,7 +680,7 @@ fn tost_null_boundary_rejection_control_cb010() {
             |rng| {
                 let b: Vec<f64> = (0..20).map(|_| 5.0 * rng.standard_normal()).collect();
                 let a: Vec<f64> = b.iter().map(|&bi| bi + delta + rng.standard_normal()).collect();
-                tost_paired(&a, &b, eq, c95).unwrap().p_tost
+                tost_paired(&a, &b, eq.clone(), c95).unwrap().p_tost
             },
             &format!("MC TOST Paired {unit_tag} boundary"),
         );
@@ -698,7 +692,7 @@ fn tost_null_boundary_rejection_control_cb010() {
             mc_max_rate,
             |rng| {
                 let x: Vec<f64> = (0..20).map(|_| delta + rng.standard_normal()).collect();
-                tost_one_sample(&x, 0.0, eq, c95).unwrap().p_tost
+                tost_one_sample(&x, 0.0, eq.clone(), c95).unwrap().p_tost
             },
             &format!("MC TOST One-sample {unit_tag} boundary"),
         );

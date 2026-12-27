@@ -2,7 +2,8 @@
 //! GLMs (`glm-*-correlation`), Cox PH (`cox-covariance`), nonlinear covariance, and correlation/PCA matrices.
 
 use curvebook_doc::{
-    AnalysisKind, GraphSheet, MultivariateSpec, ProjectDocument, ResultCell, ResultSheet, ResultTab, ResultTabKind, TableArchetype, VariableRole,
+    AnalysisKind, CorrelationMethod, GraphSheet, MultivariateSpec, ProjectDocument, ResultCell, ResultSheet, ResultTab, ResultTabKind,
+    TableArchetype, VariableRole,
 };
 use curvebook_math::SafeClamp;
 use curvebook_palette::{ColorRamp, ColormapId};
@@ -10,7 +11,7 @@ use curvebook_stats::multivariate::correlation_matrix;
 
 use super::heatmap_grid::{
     HeatmapCellTextStyle, HeatmapColorbarSpec, HeatmapGridSpec, cap_matrix_dimensions, draw_heatmap_border_and_colorbar,
-    draw_heatmap_tiles_and_labels, measure_heatmap_labels, resolve_heatmap_ramp,
+    draw_heatmap_tiles_and_labels, measure_heatmap_labels, resolve_heatmap_color_spec,
 };
 use super::scatter_common::emit_empty_diagnostic;
 use super::{find_matching_result_where_checked, has_blocked_matching_result, resolve_source_data_sheet_checked};
@@ -27,6 +28,20 @@ struct ParamCorrMatrix {
     row_labels: Vec<String>,
     col_labels: Vec<String>,
     values: Vec<Vec<Option<f64>>>,
+    colorbar_title: &'static str,
+}
+
+fn correlation_colorbar_title(res: &ResultSheet) -> &'static str {
+    if let AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { method, spearman_rank }) = &res.analysis.kind {
+        let eff = method.unwrap_or(if *spearman_rank { CorrelationMethod::Spearman } else { CorrelationMethod::Pearson });
+        match eff {
+            CorrelationMethod::Pearson => "r",
+            CorrelationMethod::Spearman => "\u{03C1}",
+            CorrelationMethod::KendallTauB => "\u{03C4}-b",
+        }
+    } else {
+        "r"
+    }
 }
 
 fn find_param_corr_tab(res: &ResultSheet) -> Option<&ResultTab> {
@@ -125,8 +140,12 @@ pub(in crate::multivariate_layout) fn compile_parameter_correlation_heatmap(
         return emit_empty_diagnostic(scene, "empty_correlation_heatmap", "no finite numeric entries available for correlation heatmap");
     }
 
-    let (ramp, dom_lo, dom_hi) =
-        resolve_heatmap_ramp(graph, (-1.0, 1.0), || (ColorRamp::Named { id: ColormapId::DivergingBlueRed, reversed: false }, -1.0, 1.0));
+    let color_spec = resolve_heatmap_color_spec(
+        graph,
+        |_| (-1.0, 1.0),
+        || (ColorRamp::Named { id: ColormapId::DivergingBlueRed, reversed: false }, -1.0, 1.0),
+        &mut scene.warnings,
+    );
 
     let lbl_spec = graph.spec.heatmap_labels;
     let label_metrics = measure_heatmap_labels(
@@ -170,9 +189,7 @@ pub(in crate::multivariate_layout) fn compile_parameter_correlation_heatmap(
             resolved_col_labels: &label_metrics.resolved_col_labels,
             row_order: &row_order,
             col_order: &col_order,
-            ramp: &ramp,
-            dom_lo,
-            dom_hi,
+            color: &color_spec,
             lbl_spec,
             max_gap_frac: 0.35,
             cell_border_alpha: 180,
@@ -190,13 +207,13 @@ pub(in crate::multivariate_layout) fn compile_parameter_correlation_heatmap(
     draw_heatmap_border_and_colorbar(
         scene,
         grid,
-        &HeatmapColorbarSpec { ramp: &ramp, dom_lo, dom_hi, title: "r", y_inset_pt: 8.0, height_inset_pt: 12.0 },
+        &HeatmapColorbarSpec { color: &color_spec, title: mat.colorbar_title, y_inset_pt: 8.0, height_inset_pt: 12.0 },
         &style,
     );
     Ok(())
 }
 
-fn extract_tab_matrix(tab: &ResultTab, warnings: &mut Vec<ChartWarning>) -> ParamCorrMatrix {
+fn extract_tab_matrix(tab: &ResultTab, colorbar_title: &'static str, warnings: &mut Vec<ChartWarning>) -> ParamCorrMatrix {
     let (n_rows, n_cols, _, _) = cap_matrix_dimensions(tab.rows.len(), tab.column_headers.len(), warnings);
     let mut raw = Vec::with_capacity(n_rows);
     for row in tab.rows.iter().take(n_rows) {
@@ -215,21 +232,21 @@ fn extract_tab_matrix(tab: &ResultTab, warnings: &mut Vec<ChartWarning>) -> Para
         (0..n_rows).map(|i| tab.row_labels.get(i).filter(|s| !s.trim().is_empty()).cloned().unwrap_or_else(|| format!("P{}", i + 1))).collect();
     let col_labels: Vec<String> =
         (0..n_cols).map(|i| tab.column_headers.get(i).filter(|s| !s.trim().is_empty()).cloned().unwrap_or_else(|| format!("P{}", i + 1))).collect();
-    ParamCorrMatrix { row_labels, col_labels, values }
+    ParamCorrMatrix { row_labels, col_labels, values, colorbar_title }
 }
 
 fn corr_matrix_from_columns(labels: &[String], opt_cols: &[Vec<Option<f64>>]) -> Option<ParamCorrMatrix> {
     let refs: Vec<(&str, &[Option<f64>])> = labels.iter().zip(opt_cols.iter()).map(|(l, v)| (l.as_str(), v.as_slice())).collect();
     let corr = correlation_matrix(&refs, false).ok()?;
     let values = corr.r_matrix.into_iter().map(|row| row.into_iter().map(|v| v.is_finite().then(|| v.clamp_or_lo(-1.0, 1.0))).collect()).collect();
-    Some(ParamCorrMatrix { row_labels: corr.labels.clone(), col_labels: corr.labels, values })
+    Some(ParamCorrMatrix { row_labels: corr.labels.clone(), col_labels: corr.labels, values, colorbar_title: "r" })
 }
 
 fn extract_param_corr_matrix(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> Option<ParamCorrMatrix> {
     if let Some(res) = find_matching_result_where_checked(graph, doc, warnings, is_param_corr_result)
         && let Some(tab) = find_param_corr_tab(res)
     {
-        return Some(extract_tab_matrix(tab, warnings));
+        return Some(extract_tab_matrix(tab, correlation_colorbar_title(res), warnings));
     }
     if has_blocked_matching_result(graph, doc, is_param_corr_result) {
         return None;
@@ -272,12 +289,18 @@ fn extract_param_corr_matrix(graph: &GraphSheet, doc: &ProjectDocument, warnings
                         .take(raw.len())
                         .map(|(r, col_lbl)| mv.row_titles.get(r).filter(|s| !s.trim().is_empty()).cloned().unwrap_or_else(|| col_lbl.clone()))
                         .collect();
-                    return Some(ParamCorrMatrix { row_labels, col_labels, values: normalize_matrix_to_correlation(raw, true) });
+                    return Some(ParamCorrMatrix { row_labels, col_labels, values: normalize_matrix_to_correlation(raw, true), colorbar_title: "r" });
                 }
             }
-            if let [(_, only_lbl)] = num_cols.as_slice() {
+            if let [(ci, only_lbl)] = num_cols.as_slice() {
                 let lbl = only_lbl.clone();
-                return Some(ParamCorrMatrix { row_labels: vec![lbl.clone()], col_labels: vec![lbl], values: vec![vec![Some(1.0)]] });
+                let has_finite = mv.variables.get(*ci).is_some_and(|v| v.cells.iter().any(|c| c.active_number().is_some_and(f64::is_finite)));
+                return has_finite.then(|| ParamCorrMatrix {
+                    row_labels: vec![lbl.clone()],
+                    col_labels: vec![lbl],
+                    values: vec![vec![Some(1.0)]],
+                    colorbar_title: "r",
+                });
             }
             let labels: Vec<String> = num_cols.iter().map(|(_, t)| t.clone()).collect();
             let opt_cols: Vec<Vec<Option<f64>>> = num_cols
@@ -295,7 +318,12 @@ fn extract_param_corr_matrix(graph: &GraphSheet, doc: &ProjectDocument, warnings
             if let [only_ds] = col.data_sets.as_slice() {
                 let lbl = only_ds.title.clone();
                 let has_finite = only_ds.cells.iter().any(|s| s.first().and_then(|c| c.active_number()).is_some_and(f64::is_finite));
-                return has_finite.then(|| ParamCorrMatrix { row_labels: vec![lbl.clone()], col_labels: vec![lbl], values: vec![vec![Some(1.0)]] });
+                return has_finite.then(|| ParamCorrMatrix {
+                    row_labels: vec![lbl.clone()],
+                    col_labels: vec![lbl],
+                    values: vec![vec![Some(1.0)]],
+                    colorbar_title: "r",
+                });
             }
             let labels: Vec<String> = col.data_sets.iter().map(|d| d.title.clone()).collect();
             let opt_cols: Vec<Vec<Option<f64>>> = col

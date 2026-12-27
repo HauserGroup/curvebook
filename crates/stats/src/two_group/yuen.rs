@@ -165,6 +165,9 @@ pub fn yuen_unpaired_test(
     }
     let df = 1.0 / df_denom;
     let difference = tm_a.trimmed_mean - tm_b.trimmed_mean;
+    if !difference.is_finite() {
+        return Err(StatsError::InvalidParameter { name: "trimmed_mean_difference", value: difference });
+    }
     let t_statistic = difference / se_difference;
     let p_value = student_t_p_for_alternative(t_statistic, df, alternative)?;
     let ci = t_ci_for_alternative(difference, se_difference, df, alternative, confidence)?;
@@ -214,8 +217,15 @@ pub(crate) fn yuen_unpaired_diff_and_se(group_a: &[f64], group_b: &[f64], trim_p
     }
     let sa = sorted_finite(group_a);
     let sb = sorted_finite(group_b);
-    let ma = SummaryMoments::from_slice(&sa[ga..na - ga]).ok()?.mean;
-    let mb = SummaryMoments::from_slice(&sb[gb..nb - gb]).ok()?.mean;
+    if sa.len() != na || sb.len() != nb {
+        return None;
+    }
+    let ma = SummaryMoments::from_slice(sa.get(ga..na - ga)?).ok()?.mean;
+    let mb = SummaryMoments::from_slice(sb.get(gb..nb - gb)?).ok()?.mean;
+    let diff = ma - mb;
+    if !diff.is_finite() {
+        return None;
+    }
 
     let se_a = winsorized_trimmed_se_from_sorted(&sa, ga)?;
     let se_b = winsorized_trimmed_se_from_sorted(&sb, gb)?;
@@ -223,7 +233,7 @@ pub(crate) fn yuen_unpaired_diff_and_se(group_a: &[f64], group_b: &[f64], trim_p
     if !se_diff.is_finite() || se_diff <= 0.0 {
         return None;
     }
-    Some((ma - mb, se_diff))
+    Some((diff, se_diff))
 }
 
 fn winsorized_trimmed_se_from_sorted(sorted: &[f64], g: usize) -> Option<f64> {
@@ -232,8 +242,11 @@ fn winsorized_trimmed_se_from_sorted(sorted: &[f64], g: usize) -> Option<f64> {
     if n < 2 || h < 2 {
         return None;
     }
-    let lo = sorted[g];
-    let hi = sorted[n - 1 - g];
+    let &lo = sorted.get(g)?;
+    let &hi = sorted.get(n.checked_sub(1)?.checked_sub(g)?)?;
+    if !lo.is_finite() || !hi.is_finite() {
+        return None;
+    }
     let span = hi - lo;
     if span <= 0.0 {
         return Some(0.0);
@@ -251,11 +264,18 @@ fn winsorized_trimmed_se_from_sorted(sorted: &[f64], g: usize) -> Option<f64> {
                 u.push(if use_inv { (v - lo) * inv_span } else { (v - lo) / span });
             }
         }
-        let css_u = SummaryMoments::from_slice(&u).ok()?.css.max(0.0);
-        Some(span * (css_u / ((h as f64) * ((h - 1) as f64))).sqrt())
+        let css_u = SummaryMoments::from_slice(&u).ok()?.css;
+        if !css_u.is_finite() {
+            return None;
+        }
+        let se = span * (css_u.max(0.0) / ((h as f64) * ((h - 1) as f64))).sqrt();
+        se.is_finite().then_some(se)
     } else {
         let half_lo = 0.5 * lo;
         let half_span = 0.5 * hi - half_lo;
+        if !half_span.is_finite() || half_span <= 0.0 {
+            return None;
+        }
         for (idx, &v) in sorted.iter().enumerate() {
             if idx < g {
                 u.push(0.0);
@@ -265,16 +285,26 @@ fn winsorized_trimmed_se_from_sorted(sorted: &[f64], g: usize) -> Option<f64> {
                 u.push((0.5 * v - half_lo) / half_span);
             }
         }
-        let css_u = SummaryMoments::from_slice(&u).ok()?.css.max(0.0);
-        Some(2.0 * (half_span * (css_u / ((h as f64) * ((h - 1) as f64))).sqrt()))
+        let css_u = SummaryMoments::from_slice(&u).ok()?.css;
+        if !css_u.is_finite() {
+            return None;
+        }
+        let se = 2.0 * (half_span * (css_u.max(0.0) / ((h as f64) * ((h - 1) as f64))).sqrt());
+        se.is_finite().then_some(se)
     }
 }
 
 fn scaled_root_css(values: &[f64]) -> Option<f64> {
     let &first = values.first()?;
+    if !first.is_finite() {
+        return None;
+    }
     let mut lo = first;
     let mut hi = first;
-    for &v in &values[1..] {
+    for &v in values.get(1..)? {
+        if !v.is_finite() {
+            return None;
+        }
         lo = lo.min(v);
         hi = hi.max(v);
     }
@@ -289,14 +319,25 @@ fn scaled_root_css(values: &[f64]) -> Option<f64> {
         } else {
             values.iter().map(|&v| (v - lo) / span).collect()
         };
-        let css_u = SummaryMoments::from_slice(&u).ok()?.css.max(0.0);
-        Some(span * css_u.sqrt())
+        let css_u = SummaryMoments::from_slice(&u).ok()?.css;
+        if !css_u.is_finite() {
+            return None;
+        }
+        let root = span * css_u.max(0.0).sqrt();
+        root.is_finite().then_some(root)
     } else {
         let half_lo = 0.5 * lo;
         let half_span = 0.5 * hi - half_lo;
+        if !half_span.is_finite() || half_span <= 0.0 {
+            return None;
+        }
         let u: Vec<f64> = values.iter().map(|&v| (0.5 * v - half_lo) / half_span).collect();
-        let css_u = SummaryMoments::from_slice(&u).ok()?.css.max(0.0);
-        Some(2.0 * (half_span * css_u.sqrt()))
+        let css_u = SummaryMoments::from_slice(&u).ok()?.css;
+        if !css_u.is_finite() {
+            return None;
+        }
+        let root = 2.0 * (half_span * css_u.max(0.0).sqrt());
+        root.is_finite().then_some(root)
     }
 }
 
@@ -353,10 +394,17 @@ pub fn yuen_paired_test(
         PairedTrimmedEstimand::MarginalTrimmedMeans => {
             let sorted_x = sorted_finite(xs);
             let sorted_y = sorted_finite(ys);
-            let lo_x = sorted_x[g];
-            let hi_x = sorted_x[n - 1 - g];
-            let lo_y = sorted_y[g];
-            let hi_y = sorted_y[n - 1 - g];
+            let hi_idx = n - 1 - g;
+            let (&lo_x, &hi_x, &lo_y, &hi_y) = match (sorted_x.get(g), sorted_x.get(hi_idx), sorted_y.get(g), sorted_y.get(hi_idx)) {
+                (Some(lx), Some(hx), Some(ly), Some(hy)) => (lx, hx, ly, hy),
+                _ => {
+                    return Err(StatsError::InsufficientSampleSize {
+                        context: "paired Yuen's trimmed-mean t-test (remaining pairs after trimming)",
+                        required: 2,
+                        actual: h,
+                    });
+                }
+            };
             let mut wdiff = Vec::with_capacity(n);
             for (&x, &y) in xs.iter().zip(ys.iter()) {
                 let wx = x.clamp_or_lo(lo_x, hi_x);
@@ -370,7 +418,11 @@ pub fn yuen_paired_test(
             let root_ssd = scaled_root_css(&wdiff).ok_or(StatsError::InvalidParameter { name: "paired_winsorized_difference", value: f64::NAN })?;
             let se = root_ssd / (h_f * df).sqrt();
             let wsd = root_ssd / ((n - 1) as f64).sqrt();
-            (tm_a.trimmed_mean - tm_b.trimmed_mean, se, wsd)
+            let est = tm_a.trimmed_mean - tm_b.trimmed_mean;
+            if !est.is_finite() {
+                return Err(StatsError::InvalidParameter { name: "paired_winsorized_difference", value: est });
+            }
+            (est, se, wsd)
         }
     };
 
@@ -407,48 +459,159 @@ pub fn yuen_paired_test(
 }
 
 /// Fast internal point-estimate and SE evaluator for paired Yuen's test (used by studentized bootstrap-*t*).
-pub(crate) fn yuen_paired_estimate_and_se(xs: &[f64], ys: &[f64], trim_proportion: f64, estimand: PairedTrimmedEstimand) -> Option<(f64, f64)> {
+pub(crate) fn yuen_paired_estimate_and_se(
+    xs: &[f64],
+    ys: &[f64],
+    trim_proportion: f64,
+    estimand: PairedTrimmedEstimand,
+) -> Result<(f64, f64), StatsError> {
     let n = xs.len();
-    if n != ys.len() || n < 2 {
-        return None;
+    if n != ys.len() {
+        return Err(StatsError::DimensionMismatch { expected: n, actual: ys.len() });
+    }
+    if n < 2 {
+        return Err(StatsError::InsufficientSampleSize { context: "paired Yuen studentized bootstrap-t", required: 2, actual: n });
     }
     let g = trimmed_count_per_tail(n, trim_proportion);
-    let h = n.checked_sub(2 * g)?;
+    let h = n.saturating_sub(2 * g);
     if h < 2 {
-        return None;
+        return Err(StatsError::InsufficientSampleSize {
+            context: "paired Yuen studentized bootstrap-t (remaining pairs after trimming)",
+            required: 2,
+            actual: h,
+        });
     }
     let (estimate, se) = match estimand {
         PairedTrimmedEstimand::WithinPairDifferences => {
             let mut diffs = Vec::with_capacity(n);
             for (&x, &y) in xs.iter().zip(ys.iter()) {
-                diffs.push(x - y);
+                let d = x - y;
+                if !d.is_finite() {
+                    return Err(StatsError::InvalidParameter { name: "paired_difference", value: d });
+                }
+                diffs.push(d);
             }
             let sd = sorted_finite(&diffs);
-            let mean = SummaryMoments::from_slice(&sd[g..n - g]).ok()?.mean;
-            let se = winsorized_trimmed_se_from_sorted(&sd, g)?;
+            if sd.len() != n {
+                return Err(StatsError::InvalidParameter { name: "paired_difference", value: f64::NAN });
+            }
+            let Some(inner) = sd.get(g..n - g) else {
+                return Err(StatsError::InsufficientSampleSize {
+                    context: "paired Yuen studentized bootstrap-t (remaining pairs after trimming)",
+                    required: 2,
+                    actual: sd.len(),
+                });
+            };
+            let mean = SummaryMoments::from_slice(inner)?.mean;
+            let se = winsorized_trimmed_se_from_sorted(&sd, g)
+                .ok_or(StatsError::ZeroVariance { context: "paired Yuen studentized bootstrap-t (zero Winsorized variance)" })?;
             (mean, se)
         }
         PairedTrimmedEstimand::MarginalTrimmedMeans => {
             let sx = sorted_finite(xs);
             let sy = sorted_finite(ys);
-            let mx = SummaryMoments::from_slice(&sx[g..n - g]).ok()?.mean;
-            let my = SummaryMoments::from_slice(&sy[g..n - g]).ok()?.mean;
-            let lo_x = sx[g];
-            let hi_x = sx[n - 1 - g];
-            let lo_y = sy[g];
-            let hi_y = sy[n - 1 - g];
+            if sx.len() != n || sy.len() != n {
+                return Err(StatsError::InvalidParameter { name: "paired_winsorized_difference", value: f64::NAN });
+            }
+            let hi_idx = n - 1 - g;
+            let (Some(inner_x), Some(inner_y), Some(&lo_x), Some(&hi_x), Some(&lo_y), Some(&hi_y)) =
+                (sx.get(g..n - g), sy.get(g..n - g), sx.get(g), sx.get(hi_idx), sy.get(g), sy.get(hi_idx))
+            else {
+                return Err(StatsError::InsufficientSampleSize {
+                    context: "paired Yuen studentized bootstrap-t (remaining pairs after trimming)",
+                    required: 2,
+                    actual: sx.len().min(sy.len()),
+                });
+            };
+            let mx = SummaryMoments::from_slice(inner_x)?.mean;
+            let my = SummaryMoments::from_slice(inner_y)?.mean;
+            let diff = mx - my;
+            if !diff.is_finite() {
+                return Err(StatsError::InvalidParameter { name: "paired_winsorized_difference", value: diff });
+            }
             let mut wdiff = Vec::with_capacity(n);
             for (&x, &y) in xs.iter().zip(ys.iter()) {
-                wdiff.push(x.clamp_or_lo(lo_x, hi_x) - y.clamp_or_lo(lo_y, hi_y));
+                let wd = x.clamp_or_lo(lo_x, hi_x) - y.clamp_or_lo(lo_y, hi_y);
+                if !wd.is_finite() {
+                    return Err(StatsError::InvalidParameter { name: "paired_winsorized_difference", value: wd });
+                }
+                wdiff.push(wd);
             }
-            let root_ssd = scaled_root_css(&wdiff)?;
+            let root_ssd = scaled_root_css(&wdiff).ok_or(StatsError::InvalidParameter { name: "paired_winsorized_difference", value: f64::NAN })?;
             let h_f = h as f64;
             let se = root_ssd / (h_f * (h_f - 1.0)).sqrt();
-            (mx - my, se)
+            (diff, se)
         }
     };
-    if !se.is_finite() || se <= 0.0 {
-        return None;
+    if !estimate.is_finite() {
+        return Err(StatsError::InvalidParameter { name: "paired_difference", value: estimate });
     }
-    Some((estimate, se))
+    if !se.is_finite() || se <= 0.0 {
+        return Err(StatsError::ZeroVariance {
+            context: "paired Yuen studentized bootstrap-t (insufficient remaining pairs or zero Winsorized variance)",
+        });
+    }
+    Ok((estimate, se))
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::analysis::AlternativeHypothesis;
+    use curvebook_doc::{BootstrapCiMethod, BootstrapCiSpec, PairedTrimmedEstimand};
+    use curvebook_math::ConfidenceLevel;
+
+    use super::{yuen_paired_estimate_and_se, yuen_paired_test};
+    use crate::bootstrap::bootstrap_yuen_paired_studentized_t;
+    use crate::error::StatsError;
+
+    #[test]
+    fn yuen_paired_overflowing_difference_returns_typed_err_without_panic() {
+        let xs = [f64::MAX, 1.0, 2.0, 3.0];
+        let ys = [-f64::MAX, 0.0, 0.0, 0.0];
+        let spec = BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 200, seed: 7 };
+
+        let direct_diff = yuen_paired_estimate_and_se(&xs, &ys, 0.0, PairedTrimmedEstimand::WithinPairDifferences)
+            .expect_err("direct yuen_paired_estimate_and_se must reject overflowing difference");
+        assert!(
+            matches!(direct_diff, StatsError::InvalidParameter { name: "paired_difference", value } if !value.is_finite()),
+            "expected InvalidParameter(paired_difference), got {direct_diff:?}"
+        );
+
+        let direct_marg = yuen_paired_estimate_and_se(&xs, &ys, 0.0, PairedTrimmedEstimand::MarginalTrimmedMeans)
+            .expect_err("direct yuen_paired_estimate_and_se must reject overflowing winsorized difference");
+        assert!(
+            matches!(direct_marg, StatsError::InvalidParameter { name: "paired_winsorized_difference", value } if !value.is_finite()),
+            "expected InvalidParameter(paired_winsorized_difference), got {direct_marg:?}"
+        );
+
+        let test_diff = yuen_paired_test(
+            &xs,
+            &ys,
+            0.0,
+            PairedTrimmedEstimand::WithinPairDifferences,
+            AlternativeHypothesis::TwoSided,
+            ConfidenceLevel::DEFAULT_95,
+        )
+        .expect_err("yuen_paired_test must reject overflowing difference");
+        assert!(
+            matches!(test_diff, StatsError::InvalidParameter { name: "paired_difference", value } if !value.is_finite()),
+            "expected InvalidParameter(paired_difference), got {test_diff:?}"
+        );
+
+        let err_diff =
+            bootstrap_yuen_paired_studentized_t(&xs, &ys, 0.0, PairedTrimmedEstimand::WithinPairDifferences, ConfidenceLevel::DEFAULT_95, spec)
+                .expect_err("overflowing within-pair difference must return typed Err");
+        assert!(
+            matches!(err_diff, StatsError::InvalidParameter { name: "paired_difference", value } if !value.is_finite()),
+            "expected InvalidParameter(paired_difference), got {err_diff:?}"
+        );
+
+        let err_marg =
+            bootstrap_yuen_paired_studentized_t(&xs, &ys, 0.0, PairedTrimmedEstimand::MarginalTrimmedMeans, ConfidenceLevel::DEFAULT_95, spec)
+                .expect_err("overflowing marginal winsorized difference must return typed Err");
+        assert!(
+            matches!(err_marg, StatsError::InvalidParameter { name: "paired_winsorized_difference", value } if !value.is_finite()),
+            "expected InvalidParameter(paired_winsorized_difference), got {err_marg:?}"
+        );
+    }
 }

@@ -639,6 +639,15 @@ pub fn compute_cld_from_result_sheet(
     group_means_override: Option<&[(usize, f64)]>,
     options: CldOptions,
 ) -> Result<CldResult, StatsError> {
+    if let Some(ov) = options.alpha_override
+        && let Some(mult) = sheet.analysis.kind.multiplicity_spec()
+        && mult.method == MultiplicityMethod::TwoStageBkyFdr
+        && (ov - mult.threshold).abs() > 1e-12
+    {
+        return Err(StatsError::IncompatibleAnalysisSpec {
+            expected: "Two-stage Benjamini-Krieger-Yekutieli FDR q values are valid only at the configured Q; re-run the analysis at the desired Q instead of overriding alpha_override",
+        });
+    }
     let allow_diff = !matches!(sheet.analysis.kind, AnalysisKind::Survival(_));
     compute_cld_from_records_inner(&sheet.pairwise_comparisons, group_means_override, allow_diff, options)
 }
@@ -698,13 +707,14 @@ pub fn describe_cld_source(sheet: &ResultSheet, alpha_override: Option<f64>) -> 
     let (test_name, spec_threshold, spec_is_fdr, subject) = match &sheet.analysis.kind {
         AnalysisKind::OneWayAnova(spec) => {
             let is_rank = matches!(spec.method, OneWayMethod::KruskalWallis | OneWayMethod::Friedman);
-            let test_name = if is_rank && matches!(spec.multiplicity.method, MultiplicityMethod::None | MultiplicityMethod::DunnRankSum) {
+            let effective_method = crate::anova::executed_one_way_multiplicity_method(spec);
+            let test_name = if is_rank && matches!(effective_method, MultiplicityMethod::None | MultiplicityMethod::DunnRankSum) {
                 String::from("Dunn's rank-sum test")
             } else {
-                String::from(cld_multiplicity_test_name(spec.multiplicity.method))
+                String::from(cld_multiplicity_test_name(effective_method))
             };
             let subject = if is_rank { "Groups" } else { "Means" };
-            (test_name, spec.multiplicity.threshold, spec.multiplicity.method.is_fdr(), subject)
+            (test_name, spec.multiplicity.threshold, effective_method.is_fdr(), subject)
         }
         AnalysisKind::Ancova(spec) => {
             let name = format!("ANCOVA adjusted means ({})", cld_multiplicity_test_name(spec.multiplicity.method));
@@ -722,31 +732,26 @@ pub fn describe_cld_source(sheet: &ResultSheet, alpha_override: Option<f64>) -> 
             spec.multiplicity.method.is_fdr(),
             "Means",
         ),
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, log_rank_mantel_cox, gehan_breslow_wilcoxon, .. }) => {
-            let base = if *log_rank_mantel_cox {
-                "pairwise log-rank"
-            } else if *gehan_breslow_wilcoxon {
-                "pairwise Gehan\u{2013}Breslow\u{2013}Wilcoxon"
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
+            // Pairwise survival P values are always log-rank, whichever overall test was chosen.
+            let executed = curvebook_stats_survival::survival::executed_survival_multiplicity_method(multiplicity);
+            let name = if executed == MultiplicityMethod::None {
+                String::from("pairwise log-rank test")
             } else {
-                "pairwise survival"
+                format!("pairwise log-rank ({})", cld_multiplicity_test_name(executed))
             };
-            let name = if multiplicity.method == MultiplicityMethod::None {
-                format!("{base} test")
-            } else {
-                format!("{base} ({})", cld_multiplicity_test_name(multiplicity.method))
-            };
-            (name, multiplicity.threshold, multiplicity.method.is_fdr(), "Groups")
+            (name, multiplicity.threshold, executed.is_fdr(), "Groups")
         }
         _ => (sheet.analysis.kind.derive_auto_title(), default_alpha, false, "Means"),
     };
 
+    let fdr = spec_is_fdr || sheet.pairwise_comparisons.iter().any(|r| r.is_fdr_q);
     let (threshold, is_fdr) = if let Some(ov) = alpha_override.filter(|a| a.is_finite() && *a > 0.0 && *a < 1.0) {
-        (clean_cld_threshold(ov), false)
-    } else if spec_threshold.is_finite() && spec_threshold > 0.0 && spec_threshold < 1.0 {
-        let fdr = spec_is_fdr || sheet.pairwise_comparisons.iter().any(|r| r.is_fdr_q);
-        (clean_cld_threshold(spec_threshold), fdr)
+        (clean_cld_threshold(ov), fdr)
+    } else if fdr && spec_threshold.is_finite() && spec_threshold > 0.0 && spec_threshold < 1.0 {
+        (clean_cld_threshold(spec_threshold), true)
     } else {
-        (clean_cld_threshold(default_alpha), false)
+        (clean_cld_threshold(default_alpha), fdr)
     };
 
     CldCaptionMeta { test_name, threshold, is_fdr, subject }
@@ -778,5 +783,71 @@ mod tests {
         let err_m = compute_cld_from_matrix(&groups, &[], CldOptions::default())
             .expect_err("compute_cld_from_matrix must reject groups.len() > MAX_CLD_GROUPS");
         assert!(matches!(err_m, StatsError::InvalidParameter { name: "cld_groups", .. }));
+    }
+
+    #[test]
+    fn describe_cld_source_uses_confidence_alpha_for_non_fdr_and_executed_fallback_names() {
+        use curvebook_doc::{AnalysisSpec, MultiplicitySpec, OneWayAnovaSpec};
+        use curvebook_math::ConfidenceLevel;
+
+        let make_sheet = |method: OneWayMethod, mult_method: MultiplicityMethod, threshold: f64, conf: ConfidenceLevel| {
+            let mut spec = AnalysisSpec::new(
+                "res-1",
+                "ds-1",
+                AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                    method,
+                    multiplicity: MultiplicitySpec { method: mult_method, threshold, ..MultiplicitySpec::default() },
+                    ..OneWayAnovaSpec::for_method(method)
+                }),
+            )
+            .unwrap();
+            spec.confidence_level = conf;
+            ResultSheet::new(spec).unwrap()
+        };
+
+        // CB-1254: FWER at 99% confidence (alpha = 0.01) ignores default multiplicity.threshold = 0.05.
+        let s_99 = make_sheet(OneWayMethod::OrdinaryAnova, MultiplicityMethod::TukeyHsd, 0.05, ConfidenceLevel::PERCENT_99);
+        let meta_99 = describe_cld_source(&s_99, None);
+        assert!((meta_99.threshold - 0.01).abs() < 1e-12, "expected alpha = 0.01, got {}", meta_99.threshold);
+        assert!(!meta_99.is_fdr);
+
+        // CB-1254: FDR continues to use multiplicity.threshold (`Q`).
+        let s_fdr = make_sheet(OneWayMethod::WelchAnova, MultiplicityMethod::BenjaminiHochbergFdr, 0.10, ConfidenceLevel::DEFAULT_95);
+        let meta_fdr = describe_cld_source(&s_fdr, None);
+        assert!((meta_fdr.threshold - 0.10).abs() < 1e-12, "expected Q = 0.10, got {}", meta_fdr.threshold);
+        assert!(meta_fdr.is_fdr);
+
+        // CB-1257: Welch ANOVA with TukeyHsd/NewmanKeuls/Duncan maps to Games-Howell.
+        for mm in [MultiplicityMethod::TukeyHsd, MultiplicityMethod::NewmanKeuls, MultiplicityMethod::Duncan] {
+            let s_welch = make_sheet(OneWayMethod::WelchAnova, mm, 0.05, ConfidenceLevel::DEFAULT_95);
+            let meta_w = describe_cld_source(&s_welch, None);
+            assert_eq!(meta_w.test_name, "Games\u{2013}Howell test", "Welch + {mm:?}");
+        }
+
+        // CB-1257 / CB-1855: Kruskal-Wallis / Friedman parametric fallbacks map to Dunn's rank-sum test,
+        // while explicit pairwise adjustments (e.g. Bonferroni) keep their executed correction name.
+        for ow in [OneWayMethod::KruskalWallis, OneWayMethod::Friedman] {
+            for mm in [MultiplicityMethod::TukeyHsd, MultiplicityMethod::GamesHowell] {
+                let s_rank = make_sheet(ow, mm, 0.05, ConfidenceLevel::DEFAULT_95);
+                let meta_r = describe_cld_source(&s_rank, None);
+                assert_eq!(meta_r.test_name, "Dunn's rank-sum test", "{ow:?} + {mm:?}");
+                assert_eq!(meta_r.subject, "Groups");
+            }
+            let s_bonf = make_sheet(ow, MultiplicityMethod::Bonferroni, 0.05, ConfidenceLevel::DEFAULT_95);
+            let meta_b = describe_cld_source(&s_bonf, None);
+            assert_eq!(meta_b.test_name, "Bonferroni's test", "{ow:?} + Bonferroni");
+            assert_eq!(meta_b.subject, "Groups");
+        }
+
+        // CB-1606: Overriding cutoff on an FDR sheet keeps is_fdr = true (`Q = 0.01`, not `alpha = 0.01`).
+        let cap_bh = format_cld_caption(&s_fdr, Some(0.01));
+        assert!(cap_bh.contains("Q = 0.01"), "FDR override must stay captioned as Q: {cap_bh}");
+        assert!(!cap_bh.contains("\u{03b1} = 0.01"), "FDR override must not use alpha: {cap_bh}");
+
+        // CB-1606: Two-stage BKY FDR refuses a different alpha_override because stored q values depend on Q.
+        let s_bky = make_sheet(OneWayMethod::OrdinaryAnova, MultiplicityMethod::TwoStageBkyFdr, 0.05, ConfidenceLevel::DEFAULT_95);
+        let err_bky = compute_cld_from_result_sheet(&s_bky, None, CldOptions { alpha_override: Some(0.01), ..CldOptions::default() })
+            .expect_err("two-stage BKY must reject mismatched Q override");
+        assert!(matches!(err_bky, StatsError::IncompatibleAnalysisSpec { .. }));
     }
 }

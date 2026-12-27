@@ -20,6 +20,7 @@ use crate::egui_shell::ui_kit::{LinkButtonSpec, TooltipSpec, link_button, show_f
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::inspect::ZLayer;
 
+use super::a11y_spatial::{self, SpatialCanvasItem};
 use super::context_menus::render_graph_context_menu;
 use super::embedded_objects::{GraphEmbeddedTarget, render_graph_embedded_objects};
 use super::inline_text::render_inline_canvas_text_editor;
@@ -49,6 +50,7 @@ pub(super) struct GraphOverlayCtx<'a> {
     pub(super) mat_rect: Rect,
     pub(super) paper_rect: Rect,
     pub(super) tokens: &'a Tokens,
+    pub(super) locale: &'a str,
     pub(super) locale_preset: &'a crate::i18n::LocalePreset,
 }
 
@@ -248,18 +250,17 @@ pub(super) fn render_graph_hud_overlays(
         show_floating_tooltip(
             ui.ctx(),
             ui.layer_id(),
-            Id::unique(("canvas_hover_card", gs.id.as_str())),
+            Id::unique(("canvas_hover_card", ctx_in.is_secondary_split, gs.id.as_str())),
             egui::PopupAnchor::Position(clamped_pos),
             tokens,
             TooltipSpec::new(&tip_title).with_summary(&tip_body),
         );
     }
 
-    let ov = GraphOverlayCtx { gs, doc, scene, mat_rect, paper_rect, tokens, locale_preset: &app.locale_preset };
+    let ov = GraphOverlayCtx { gs, doc, scene, mat_rect, paper_rect, tokens, locale: &app.locale, locale_preset: &app.locale_preset };
 
     // 3. Pairwise Significance Brackets & Compact Letter Display (CLD) HUD
-    let has_pairwise_results = doc.result_sheets.iter().any(|r| !r.pairwise_comparisons.is_empty());
-    if !gs.spec.comparisons.is_empty() || gs.spec.compact_letter_display.is_some() || has_pairwise_results {
+    if should_show_pairwise_cld_hud(gs, doc) {
         render_pairwise_cld_hud(ui, &ov, ctx_in.enabled, meta, intents);
     }
 
@@ -278,8 +279,22 @@ pub(super) fn render_graph_hud_overlays(
     render_graph_context_menu(ui, &canvas_ov, gs, state, meta, intents);
 }
 
+/// Return `true` when the Pairwise/CLD quick-action HUD pill should be rendered outside the
+/// figure paper on a graph canvas (`R36.3`).
+pub(super) fn should_show_pairwise_cld_hud(gs: &GraphSheet, doc: &ProjectDocument) -> bool {
+    let supports_categorical_pairwise =
+        matches!(gs.spec.kind, curvebook_doc::GraphKind::Column | curvebook_doc::GraphKind::Grouped | curvebook_doc::GraphKind::Contingency);
+    let has_pairwise_results = supports_categorical_pairwise && doc.result_sheets.iter().any(|r| !r.pairwise_comparisons.is_empty());
+    !gs.spec.comparisons.is_empty() || gs.spec.compact_letter_display.is_some() || has_pairwise_results
+}
+
+/// Top mat gutter clearance (in points) reserved for the Pairwise/CLD HUD on fit-to-window canvases.
+pub(super) fn pairwise_hud_clearance_pt(gs_opt: Option<&GraphSheet>, doc: &ProjectDocument, mat_rect: Rect) -> f32 {
+    if mat_rect.height() >= 180.0 && gs_opt.is_some_and(|gs| should_show_pairwise_cld_hud(gs, doc)) { 36.0 } else { 0.0 }
+}
+
 fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled: bool, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
-    let GraphOverlayCtx { gs, doc, mat_rect, tokens, .. } = *ov;
+    let GraphOverlayCtx { gs, doc, mat_rect, paper_rect, tokens, .. } = *ov;
     let brackets_lbl = crate::i18n::tr(tokens.locale, "inspector.annotations.pw.brackets");
     let has_custom_brackets = gs.spec.comparisons.iter().any(|b| matches!(b.label_mode, curvebook_doc::BracketLabelMode::Custom(_)));
     let mode_lbl = match (gs.spec.comparisons.is_empty(), gs.spec.compact_letter_display.is_some()) {
@@ -288,17 +303,51 @@ fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled:
         (true, true) => String::from("Letters Active"),
         (false, false) if has_custom_brackets => format!("{brackets_lbl} ({}, Typed text (custom))", gs.spec.comparisons.len()),
         (false, false) => format!("{brackets_lbl} ({})", gs.spec.comparisons.len()),
-        (true, false) => String::from("Pairwise / Letters"),
+        (true, false) => crate::i18n::tr(tokens.locale, "canvas.pairwise_letters").to_owned(),
     };
     let margin_x = tokens.metrics.space_sm;
-    let margin_y = 6.0_f32;
+    let pad = tokens.metrics.space_xs;
     let hud_h = 28.0_f32;
     let avail_w = mat_rect.width() - margin_x * 2.0;
-    if avail_w < 80.0 || mat_rect.height() < hud_h + margin_y * 2.0 {
+    if avail_w < 80.0 || mat_rect.height() < hud_h + pad * 2.0 {
         return;
     }
-    let hud_w = avail_w.min(320.0);
-    let hud_rect = Rect::from_min_size(pos2(mat_rect.right() - hud_w - margin_x, mat_rect.top() + margin_y), vec2(hud_w, hud_h));
+    let font_pt = tokens.metrics.font_ui_small_pt;
+    let mode_w = ui.painter().layout_no_wrap(mode_lbl.clone(), egui::FontId::proportional(font_pt), tokens.text_primary).size().x.ceil();
+    let cld_extra_w = if gs.spec.comparisons.len() > 6 && gs.spec.compact_letter_display.is_none() { 132.0 } else { 0.0 };
+    let est_pill_w = (mode_w + cld_extra_w + 32.0).min(avail_w).min(360.0);
+
+    // Place strictly in a clear mat gutter outside `paper_rect` so an interactive UI button is
+    // NEVER stamped inside white figure paper (`P2 #1`). If zoomed past all mat gutters, omit the
+    // floating pill — pairwise controls remain reachable via Insert > Pairwise Comparisons and the
+    // Inspector.
+    let top_gutter = paper_rect.top() - mat_rect.top();
+    let bot_gutter = mat_rect.bottom() - paper_rect.bottom();
+    let right_gutter = mat_rect.right() - paper_rect.right();
+    let left_gutter = paper_rect.left() - mat_rect.left();
+    let hud_rect = if top_gutter >= hud_h + pad * 2.0 {
+        let y = mat_rect.top() + ((top_gutter - hud_h) * 0.5).max(pad);
+        let right_edge = paper_rect.right().min(mat_rect.right() - margin_x);
+        let left_edge = (right_edge - est_pill_w).max(mat_rect.left() + margin_x);
+        Rect::from_min_max(pos2(left_edge, y), pos2(right_edge.max(left_edge + 80.0), y + hud_h))
+    } else if bot_gutter >= hud_h + pad * 2.0 {
+        let y = paper_rect.bottom() + ((bot_gutter - hud_h) * 0.5).max(pad);
+        let right_edge = paper_rect.right().min(mat_rect.right() - margin_x);
+        let left_edge = (right_edge - est_pill_w).max(mat_rect.left() + margin_x);
+        Rect::from_min_max(pos2(left_edge, y), pos2(right_edge.max(left_edge + 80.0), y + hud_h))
+    } else if right_gutter >= est_pill_w + pad * 2.0 {
+        let left_edge = paper_rect.right() + pad;
+        let right_edge = (left_edge + est_pill_w).min(mat_rect.right() - pad);
+        let y = paper_rect.top().max(mat_rect.top() + pad);
+        Rect::from_min_max(pos2(left_edge, y), pos2(right_edge, y + hud_h))
+    } else if left_gutter >= est_pill_w + pad * 2.0 {
+        let right_edge = paper_rect.left() - pad;
+        let left_edge = (right_edge - est_pill_w).max(mat_rect.left() + pad);
+        let y = paper_rect.top().max(mat_rect.top() + pad);
+        Rect::from_min_max(pos2(left_edge, y), pos2(right_edge, y + hud_h))
+    } else {
+        return;
+    };
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(hud_rect), |ui| {
         ui.set_clip_rect(mat_rect);
@@ -315,7 +364,7 @@ fn render_pairwise_cld_hud(ui: &mut egui::Ui, ov: &GraphOverlayCtx<'_>, enabled:
                             enabled,
                             crate::egui_shell::ui_kit::egui_button(
                                 ui,
-                                egui::RichText::new(&mode_lbl).size(tokens.metrics.font_ui_body_pt),
+                                egui::RichText::new(&mode_lbl).size(font_pt),
                                 crate::egui_shell::ui_kit::ButtonRole::Ghost,
                                 false,
                             ),
@@ -501,9 +550,10 @@ fn render_live_tex_equations(
     state: &mut CanvasViewEguiState,
     meta: &mut FrameInspectMeta,
 ) -> Vec<Rect> {
-    let GraphOverlayCtx { gs, doc, scene, paper_rect, .. } = *ov;
+    let GraphOverlayCtx { gs, doc, scene, paper_rect, locale, .. } = *ov;
     let (sx, sy) = scale_xy;
-    let mut rects = Vec::new();
+    let mut candidates = Vec::new();
+    let mut spatial_items = Vec::new();
     let mut eq_idx = 0usize;
 
     for (ann_idx, ann) in gs.spec.annotations.iter().enumerate() {
@@ -526,20 +576,29 @@ fn render_live_tex_equations(
             vec2((eff_bounds.width as f32 * sx).max(16.0), (eff_bounds.height as f32 * sy).max(12.0)),
         );
         let wid = format!("canvas.tex_equation.{eq_idx}");
+        spatial_items.push(SpatialCanvasItem { source_index: eq_idx, widget_id: wid.clone(), label: tex.clone(), bounds_pt: eff_bounds });
+        candidates.push((wid, tex, box_rect));
+        eq_idx += 1;
+    }
+
+    let ordered = a11y_spatial::order_with_cues(&spatial_items, [scene.width_pt, scene.height_pt], locale);
+    let mut rects = Vec::with_capacity(candidates.len());
+    for (pos_idx, cues) in ordered {
+        let (wid, tex, box_rect) = &candidates[pos_idx];
         let box_vis = box_rect.intersect(ov.mat_rect).intersect(ui.clip_rect()).intersect(meta.viewport_rect);
         if box_vis.width() >= 2.0 && box_vis.height() >= 2.0 {
             let resp = ui.allocate_rect(box_vis, Sense::hover());
-            let ak_tex = tex.clone();
+            let ak_tex = cues.format_accessible_label(tex);
             resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, ak_tex.clone()));
             meta.record_response(
                 ui,
                 &resp,
                 FrameInspectEntryInput {
-                    widget_id: &wid,
+                    widget_id: wid,
                     role: "label",
-                    label: &tex,
+                    label: tex,
                     command_id: None,
-                    value: Some(json!({ "tex": tex })),
+                    value: Some(cues.merge_into_value(json!({ "tex": tex }))),
                     enabled: true,
                     disabled_reason: None,
                     z_layer: ZLayer::FloatingOverlay,
@@ -548,8 +607,7 @@ fn render_live_tex_equations(
                 },
             );
         }
-        rects.push(box_rect);
-        eq_idx += 1;
+        rects.push(*box_rect);
     }
 
     state.tex_equation_count = eq_idx;

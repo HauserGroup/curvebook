@@ -42,7 +42,7 @@ pub(super) fn apply_modal_and_wizard_intent(app: &mut UiApp, intent: UiIntent) -
                 let is_384 = app.grid.import_reshape.mode == crate::grid_view::ImportReshapeMode::Plate384;
                 let expected = if is_384 { 384 } else { 96 };
                 if app.grid.import_reshape.plate_roles.len() != expected {
-                    app.grid.import_reshape.plate_roles = import_wizard::default_plate_roles(is_384, app.grid.import_reshape.subtract_blank_mean);
+                    app.grid.import_reshape.plate_roles = import_wizard::default_plate_roles(is_384, false);
                 }
             }
             Ok(UiIntentOutcome::ShellUpdated)
@@ -174,6 +174,7 @@ pub(super) fn apply_modal_and_wizard_intent(app: &mut UiApp, intent: UiIntent) -
         | UiIntent::UpdateExportPptxState(_)
         | UiIntent::UpdateExportDocxState(_)
         | UiIntent::SaveExportFigureDefault
+        | UiIntent::RestoreExportFigureDefaults
         | UiIntent::UpdatePrintDialogState(_)
         | UiIntent::UpdateCreateGraphState(_)
         | UiIntent::UpdateEqualizeScalingState(_)
@@ -181,6 +182,9 @@ pub(super) fn apply_modal_and_wizard_intent(app: &mut UiApp, intent: UiIntent) -
         | UiIntent::UpdateFormatImageState(_)
         | UiIntent::UpdateApplyStyleState(_)
         | UiIntent::UpdateApplyPipelineState(_)
+        | UiIntent::BrowseDonorProjectFile { .. }
+        | UiIntent::LoadDonorProjectFile { .. }
+        | UiIntent::ClearDonorProjectFile { .. }
         | UiIntent::UpdateRandomizeGroupsState(_)
         | UiIntent::UpdateRandomSampleRowsState(_)
         | UiIntent::UpdateSimulateDistributionsState(_)
@@ -198,6 +202,7 @@ pub(super) fn apply_modal_and_wizard_intent(app: &mut UiApp, intent: UiIntent) -
         | UiIntent::UpdatePreferencesDraft(_)
         | UiIntent::ResolveUnsavedChanges { .. }
         | UiIntent::ResolveWriteConflict { .. }
+        | UiIntent::ResolveRecoveryPrompt { .. }
         | UiIntent::OpenFindReplace { .. }
         | UiIntent::CloseFindReplace
         | UiIntent::CloseShellActionModal
@@ -218,6 +223,9 @@ pub(super) fn apply_modal_and_wizard_intent(app: &mut UiApp, intent: UiIntent) -
 pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutcome, EngineError> {
     match intent {
         UiIntent::OpenManageVariables { sheet_id, column } => {
+            if app.egui_views.manage_vars_modal.target_sheet_id.as_ref() != Some(&sheet_id) {
+                app.egui_views.manage_vars_modal.clear_transient_drafts();
+            }
             app.egui_views.manage_vars_modal.target_sheet_id = Some(sheet_id.clone());
             if let Some(ds) = app.session.document().data_sheet(&sheet_id).cloned() {
                 let col = column.unwrap_or(0).min(ds.archetype.column_count().saturating_sub(1));
@@ -273,6 +281,7 @@ pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Res
         UiIntent::CloseManageVariables => {
             app.grid.variables_dialog.open = false;
             app.egui_views.manage_vars_modal.target_sheet_id = None;
+            app.egui_views.manage_vars_modal.clear_transient_drafts();
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::CancelManageVariables { revert_steps } => {
@@ -282,12 +291,17 @@ pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Res
             app.grid.variables_dialog.recode_mappings.clear();
             app.grid.variables_dialog.open = false;
             app.egui_views.manage_vars_modal.target_sheet_id = None;
+            app.egui_views.manage_vars_modal.clear_transient_drafts();
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::OpenImportWizard { origin, is_live_link, target_sheet_id } => {
             let target = target_sheet_id
                 .or_else(|| app.session.document().active_sheet_id.as_ref().filter(|id| app.session.document().data_sheet(id).is_some()).cloned());
+            let anchor: Option<curvebook_doc::CellCoord> = target.as_ref().and_then(|sid| app.grid.paste_anchor_for_sheet(sid)).map(Into::into);
             app.shell.grid.import.open_wizard(origin, is_live_link, target, app.session.path_policy().clone());
+            if let Some(coord) = anchor {
+                app.shell.grid.import.placement.anchor = coord;
+            }
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::UpdateImportWizard(wizard) => {
@@ -296,17 +310,9 @@ pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Res
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::PasteClipboardIntoImportReshape => {
-            let clip = app
-                .read_clipboard_text()
-                .ok()
-                .filter(|s| s.available)
-                .and_then(|s| s.text)
-                .filter(|t| !t.is_empty())
-                .or_else(|| app.interaction.last_clipboard_text.clone())
-                .unwrap_or_default();
-            if clip.is_empty() {
+            let Some(clip) = app.read_paste_text().map_err(|err| super::clipboard::clipboard_read_error(&err))? else {
                 return Ok(UiIntentOutcome::ShellUpdated);
-            }
+            };
             if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ImportReshape) || app.grid.import_reshape.open {
                 if app.grid.import_reshape.mode == crate::grid_view::ImportReshapeMode::TidyLongPivot {
                     app.grid.import_reshape.tidy_csv = clip;
@@ -320,20 +326,12 @@ pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Res
                     app.grid.import_reshape.plate_values = parsed;
                     let expected = if app.grid.import_reshape.mode == crate::grid_view::ImportReshapeMode::Plate384 { 384 } else { 96 };
                     if app.grid.import_reshape.plate_roles.len() != expected {
-                        app.grid.import_reshape.plate_roles =
-                            import_wizard::default_plate_roles(expected == 384, app.grid.import_reshape.subtract_blank_mean);
+                        app.grid.import_reshape.plate_roles = import_wizard::default_plate_roles(expected == 384, false);
                     }
-                    app.egui_views.import_wizard.plate.values_draft = app
-                        .grid
-                        .import_reshape
-                        .plate_values
-                        .iter()
-                        .map(|v| v.map_or_else(|| String::from("NA"), |n| format!("{n}")))
-                        .collect::<Vec<_>>()
-                        .join(", ");
+                    app.egui_views.import_wizard.plate.values_draft = app.grid.import_reshape.format_plate_values_text(&app.locale_preset);
                 }
             } else if app.grid.import.open {
-                app.grid.import.raw_text = clip.clone();
+                app.grid.import.apply_pasted_clipboard_text(clip.clone());
                 app.egui_views.import_wizard.wizard.raw_source_draft = clip;
             }
             Ok(UiIntentOutcome::ShellUpdated)
@@ -397,10 +395,12 @@ pub(super) fn apply_grid_wizard_intent(app: &mut UiApp, intent: UiIntent) -> Res
         UiIntent::OpenTransformModal { sheet_id, kind } => {
             app.egui_views.transform_modals.open_kind = Some(kind);
             app.egui_views.transform_modals.target_sheet_id = Some(sheet_id);
+            app.egui_views.transform_modals.synced_standalone_key = None;
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::CloseTransformModal => {
             app.egui_views.transform_modals.open_kind = None;
+            app.egui_views.transform_modals.synced_standalone_key = None;
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::GridCopySelection => clipboard::execute_grid_clipboard_copy(app, false),
@@ -437,6 +437,11 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
         UiIntent::SetAnalyzeQuery { query } => app.canvas_dialogs.analyze.search_query = query,
         UiIntent::SetAnalyzeSelectedDatasets { cols } => {
             app.canvas_dialogs.analyze.selected_data_sets = cols;
+            if app.canvas_dialogs.analyze.factorial_three_way
+                && !crate::modal_predicates::evaluate_dialog_widget(&app.canvas_dialogs, app.document(), "analyze.factorial.three_way").enabled
+            {
+                app.canvas_dialogs.analyze.factorial_three_way = false;
+            }
         }
         UiIntent::SetEditParamsDraft { spec } => {
             app.canvas_dialogs.edit_params.draft = Some(*spec);
@@ -446,8 +451,9 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
             app.canvas_dialogs.edit_params.active_tab = tab;
         }
         UiIntent::SetEditParamsConfidence { level } => {
-            if let Some(spec) = &mut app.canvas_dialogs.edit_params.draft {
-                spec.confidence_level = level;
+            // Also moves the familywise alpha, which must equal `1 - confidence` outside FDR methods.
+            if app.canvas_dialogs.edit_params.draft.is_some() {
+                app.canvas_dialogs.edit_params.set_confidence_percent(level.percent()).map_err(|e| EngineError::new(e.to_string()))?;
             }
         }
         UiIntent::SelectRetargetSource { target_data_sheet_id } => {
@@ -485,6 +491,16 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
             let current = app.canvas_dialogs.export_figure.clone();
             app.set_saved_export_figure_default(Some(current));
         }
+        UiIntent::RestoreExportFigureDefaults => {
+            app.canvas_dialogs.export_figure = crate::dialogs_canvas::ExportFigureState::default();
+            if let ActiveDialog::ExportFigure { ref sheet_id } = app.canvas_dialogs.active_dialog {
+                let sid = sheet_id.clone();
+                let doc = app.session.document();
+                app.shell.canvas_dialogs.export_figure.seed_from_sheet(doc, &sid);
+            }
+            app.set_saved_export_figure_default(None);
+            app.egui_views.app_modals.reset_export_figure();
+        }
         UiIntent::UpdatePrintDialogState(state) => app.canvas_dialogs.print = *state,
         UiIntent::UpdateCreateGraphState(state) => app.canvas_dialogs.create_graph = *state,
         UiIntent::UpdateEqualizeScalingState(state) => app.canvas_dialogs.equalize_scaling = *state,
@@ -492,6 +508,9 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
         UiIntent::UpdateFormatImageState(state) => app.canvas_dialogs.format_image = *state,
         UiIntent::UpdateApplyStyleState(state) => app.canvas_dialogs.apply_style = *state,
         UiIntent::UpdateApplyPipelineState(state) => app.canvas_dialogs.apply_pipeline = *state,
+        UiIntent::BrowseDonorProjectFile { .. } => {}
+        UiIntent::LoadDonorProjectFile { target, path } => load_external_donor_for_target(app, target, &path),
+        UiIntent::ClearDonorProjectFile { target } => clear_external_donor_for_target(app, target),
         UiIntent::UpdateRandomizeGroupsState(state) => app.canvas_dialogs.randomize_groups = *state,
         UiIntent::UpdateRandomSampleRowsState(state) => app.canvas_dialogs.random_sample_rows = *state,
         UiIntent::UpdateSimulateDistributionsState(state) => app.canvas_dialogs.simulate_distributions = *state,
@@ -552,18 +571,70 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
     Ok(UiIntentOutcome::ShellUpdated)
 }
 
+fn load_external_donor_for_target(app: &mut UiApp, target: crate::egui_shell::DonorPickerTarget, raw_path: &str) {
+    use crate::egui_shell::DonorPickerTarget;
+    use crate::egui_shell::welcome_hub::CloneExternalDonorInfo;
+
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        let msg = crate::i18n::tr(&app.locale, "donor.err_enter_path").to_owned();
+        match target {
+            DonorPickerTarget::ApplyPipeline => app.canvas_dialogs.apply_pipeline.set_external_error(String::new(), msg),
+            DonorPickerTarget::ApplyStyle => app.canvas_dialogs.apply_style.set_external_error(String::new(), msg),
+            DonorPickerTarget::ClonePipeline => app.egui_views.welcome_hub.set_external_clone_error(String::new(), msg),
+        }
+        return;
+    }
+    match app.session().path_policy().open_donor_document_via_policy(trimmed) {
+        Ok((donor_doc, _warnings)) => match target {
+            DonorPickerTarget::ApplyPipeline => {
+                let donors = crate::dialogs_canvas::discover_pipeline_donor_candidates(&donor_doc);
+                app.canvas_dialogs.apply_pipeline.set_external_donors(trimmed.to_owned(), donors);
+            }
+            DonorPickerTarget::ApplyStyle => {
+                let graphs = donor_doc.graph_sheets.into_iter().map(|g| (g.id, g.title, g.spec)).collect();
+                app.canvas_dialogs.apply_style.set_external_donors(trimmed.to_owned(), graphs);
+            }
+            DonorPickerTarget::ClonePipeline => {
+                let donors = donor_doc.data_sheets.iter().map(CloneExternalDonorInfo::from_data_sheet).collect();
+                app.egui_views.welcome_hub.set_external_clone_donors(trimmed.to_owned(), donors);
+            }
+        },
+        Err(err) => {
+            let msg = err.to_string();
+            match target {
+                DonorPickerTarget::ApplyPipeline => app.canvas_dialogs.apply_pipeline.set_external_error(trimmed.to_owned(), msg),
+                DonorPickerTarget::ApplyStyle => app.canvas_dialogs.apply_style.set_external_error(trimmed.to_owned(), msg),
+                DonorPickerTarget::ClonePipeline => app.egui_views.welcome_hub.set_external_clone_error(trimmed.to_owned(), msg),
+            }
+        }
+    }
+}
+
+fn clear_external_donor_for_target(app: &mut UiApp, target: crate::egui_shell::DonorPickerTarget) {
+    use crate::egui_shell::DonorPickerTarget;
+
+    let doc = app.session.document();
+    match target {
+        DonorPickerTarget::ApplyPipeline => app.shell.canvas_dialogs.apply_pipeline.use_current_project(doc),
+        DonorPickerTarget::ApplyStyle => app.shell.canvas_dialogs.apply_style.use_current_project(doc),
+        DonorPickerTarget::ClonePipeline => app.shell.egui_views.welcome_hub.clear_external_clone_donor(doc),
+    }
+}
+
 fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutcome, EngineError> {
     match intent {
         UiIntent::OpenPreferences { category } => {
             app.shell.egui_views.app_modals.open_preferences(&app.shell.shortcuts, category);
-            app.shell.egui_views.app_modals.preferences.capture_live_snapshot(
-                &app.shell.locale,
-                app.shell.theme.mode,
-                app.shell.theme.ui_scale,
-                app.shell.nav.nesting_mode,
-                app.shell.preview_filter,
-                app.shell.compact_toolbar,
-            );
+            app.shell.egui_views.app_modals.preferences.capture_live_snapshot(crate::egui_shell::app_modals::PreferencesSnapshot {
+                locale: app.shell.locale.clone(),
+                theme_mode: app.shell.theme.mode,
+                ui_scale: app.shell.theme.ui_scale,
+                nesting_mode: app.shell.nav.nesting_mode,
+                preview_filter: app.shell.preview_filter,
+                compact_toolbar: app.shell.compact_toolbar,
+                alt_selects_menu_bar: app.shell.alt_selects_menu_bar,
+            });
         }
         UiIntent::ClosePreferences { save } => {
             if save {
@@ -576,6 +647,7 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
                     app.shortcuts = staged;
                 }
                 app.egui_views.app_modals.preferences.initial_snapshot = None;
+                app.egui_views.app_modals.preferences.reset_scale_spinner();
             } else {
                 if let Some(snap) = app.egui_views.app_modals.preferences.initial_snapshot.take() {
                     app.set_theme_mode(snap.theme_mode);
@@ -584,6 +656,7 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
                     app.nav.nesting_mode = snap.nesting_mode;
                     app.preview_filter = snap.preview_filter;
                     app.compact_toolbar = snap.compact_toolbar;
+                    app.alt_selects_menu_bar = snap.alt_selects_menu_bar;
                 }
                 app.egui_views.app_modals.preferences.reset_scale_spinner();
             }
@@ -656,6 +729,30 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
                         }
                     }
                 }
+            } else if prompt_ctx == crate::egui_shell::app_modals::UnsavedChangesPromptContext::InstantiateTemplate {
+                match action {
+                    crate::egui_shell::app_modals::UnsavedCloseAction::Cancel => {
+                        app.egui_views.app_modals.pending_template_params = None;
+                    }
+                    crate::egui_shell::app_modals::UnsavedCloseAction::DontSave => {
+                        if let Some(params) = app.egui_views.app_modals.pending_template_params.take() {
+                            let outcome = app.execute_session_ui_cmd("project.instantiateTemplate", params)?;
+                            app.egui_views.launcher_open = false;
+                            app.nav.welcome.open = false;
+                            return Ok(UiIntentOutcome::Engine { command_id: String::from("project.instantiateTemplate"), outcome });
+                        }
+                    }
+                    crate::egui_shell::app_modals::UnsavedCloseAction::Save => {
+                        if save_before_transition(app, action, prompt_ctx)?
+                            && let Some(params) = app.egui_views.app_modals.pending_template_params.take()
+                        {
+                            let outcome = app.execute_session_ui_cmd("project.instantiateTemplate", params)?;
+                            app.egui_views.launcher_open = false;
+                            app.nav.welcome.open = false;
+                            return Ok(UiIntentOutcome::Engine { command_id: String::from("project.instantiateTemplate"), outcome });
+                        }
+                    }
+                }
             } else if let crate::egui_shell::app_modals::UnsavedChangesPromptContext::OpenExample { id: example_id, mode } = prompt_ctx {
                 match action {
                     crate::egui_shell::app_modals::UnsavedCloseAction::Cancel => {}
@@ -678,6 +775,23 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
         UiIntent::ResolveWriteConflict { action } => {
             if let Some(prompt) = app.egui_views.app_modals.write_conflict_prompt.take() {
                 app.egui_views.app_modals.pending_write_conflict_action = Some((action, prompt));
+            }
+        }
+        UiIntent::ResolveRecoveryPrompt { action } => {
+            use crate::egui_shell::app_modals::RecoveryPromptAction;
+            let modals = &mut app.egui_views.app_modals;
+            if let Some(prompt) = modals.recovery_prompt.as_mut() {
+                match action {
+                    RecoveryPromptAction::AskDiscard { id } => prompt.pending_discard_id = Some(id),
+                    RecoveryPromptAction::CancelDiscard => prompt.pending_discard_id = None,
+                    RecoveryPromptAction::Close => {
+                        modals.recovery_prompt = None;
+                        modals.pending_recovery_prompt_action = Some(action);
+                    }
+                    RecoveryPromptAction::Discard { .. } | RecoveryPromptAction::Restore { .. } => {
+                        modals.pending_recovery_prompt_action = Some(action);
+                    }
+                }
             }
         }
         UiIntent::OpenFindReplace { initial_query } => {

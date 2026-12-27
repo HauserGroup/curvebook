@@ -3,20 +3,11 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use curvebook_doc::{AnnotationShapeKind, EquationDisplayMode, GraphAnnotation, RectPt, SheetId};
-use curvebook_palette::{LineDashStyle, Rgba8};
+use crate::prelude::*;
+use curvebook_doc::AnnotationShapeKind;
 use curvebook_ui_egui::PointerButton;
-use curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver;
 use curvebook_ui_egui::egui_shell::tokens::Tokens;
-use curvebook_ui_egui::inspect::ZLayer;
-use curvebook_ui_egui::interaction::KeyModifiers;
-use curvebook_ui_egui::theme::UiThemeMode;
-use curvebook_ui_egui::workspace_nav::ActiveWorkspacePane;
-use egui::{Event, Key, Modifiers, PointerButton as EguiPointerButton, Shape, Vec2};
-use serde_json::json;
-
-use crate::common::{ShellTestState, TestRes, assert_close_res, ensure, replace_focused_text, sync_app_to_driver, widget_center, widget_rect};
-use crate::helpers::{dbl_click_widget, exec, has_widget, make_commit_driver, seed_xy_app};
+use egui::PointerButton as EguiPointerButton;
 
 fn setup_graph_driver() -> Result<(EguiHumanPathDriver<'static, ShellTestState>, SheetId), String> {
     setup_graph_driver_with_theme(UiThemeMode::Light)
@@ -86,7 +77,7 @@ fn textbox_markdown(driver: &EguiHumanPathDriver<'_, ShellTestState>, gs_id: &Sh
 }
 
 fn insert_draw_item(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, item_wid: &str) -> TestRes {
-    driver.click_widget_id("toolbar.draw_shape")?;
+    driver.click_widget_id("toolbar.draw_shape.options")?;
     driver.click_widget_id(item_wid)?;
     ensure(driver.state().last_intent_error.is_none(), format!("intent error inserting `{item_wid}`: {:?}", driver.state().last_intent_error))
 }
@@ -767,6 +758,8 @@ fn inspector_annotation_removal_reconciles_selection_editor_and_split_panes() ->
         current_rotation_deg: 0.0,
         initial_lock_aspect: true,
         shift_unlocked: false,
+        cmd_held_at_start: false,
+        duplicate_on_commit: false,
         initial_line_pts: None,
         current_line_pts: None,
     });

@@ -244,7 +244,8 @@ fn wf20_human_roc_curve_and_cochran_armitage_trend() -> TestRes {
     let mut ref_roc_doc = ProjectDocument::new("WF-20 ROC Oracle").map_err(|e| e.to_string())?;
     let ref_roc_ds = DataSheet::new("ref-roc-col", "ROC Controls Cases", TableArchetype::Column(ref_roc_tbl.clone())).map_err(|e| e.to_string())?;
     ref_roc_doc.add_data_sheet(ref_roc_ds).map_err(|e| e.to_string())?;
-    let roc_kind = serde_json::to_value(AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil })).map_err(|e| e.to_string())?;
+    let roc_kind = serde_json::to_value(AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::HanleyMcNeil, prespecified_cutpoint: None }))
+        .map_err(|e| e.to_string())?;
     run.verify_reference(
         ReferenceSpec::for_result(roc_rs_id.clone(), move |sess| {
             sess.execute("analysis.run", json!({ "source_sheet_id": "ref-roc-col", "kind": roc_kind })).map_err(|e| e.to_string())?;
@@ -281,7 +282,8 @@ fn wf20_human_roc_curve_and_cochran_armitage_trend() -> TestRes {
     let mut ref_roc_nc_doc = ProjectDocument::new("WF-20 ROC Newcombe Oracle").map_err(|e| e.to_string())?;
     let ref_roc_nc_ds = DataSheet::new("ref-roc-nc", "ROC Controls Cases", TableArchetype::Column(ref_roc_tbl)).map_err(|e| e.to_string())?;
     ref_roc_nc_doc.add_data_sheet(ref_roc_nc_ds).map_err(|e| e.to_string())?;
-    let roc_nc_kind = serde_json::to_value(AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::Newcombe })).map_err(|e| e.to_string())?;
+    let roc_nc_kind = serde_json::to_value(AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::Newcombe, prespecified_cutpoint: None }))
+        .map_err(|e| e.to_string())?;
     run.verify_reference(
         ReferenceSpec::for_result(roc_rs_id.clone(), move |sess| {
             sess.execute("analysis.run", json!({ "source_sheet_id": "ref-roc-nc", "kind": roc_nc_kind })).map(|_| ()).map_err(|e| e.to_string())
@@ -370,6 +372,8 @@ fn wf21_human_kaplan_meier_survival_logistic_and_r4() -> TestRes {
     run.click("edit.km.gehan")?;
     run.click("edit.km.rmst")?;
     ensure(run.frame_meta().find_by_widget_id("edit.km.rmst_horizon").is_some(), "WF-21 expected RMST horizon input when RMST is checked")?;
+    run.click("edit.km.rmst_horizon")?;
+    run.type_text("10")?;
     run.commit_modal_ok()?;
     {
         let rs = run.document().result_sheet(&km_rs_id).ok_or("WF-21 missing KM ResultSheet")?;
@@ -410,7 +414,7 @@ fn wf21_human_kaplan_meier_survival_logistic_and_r4() -> TestRes {
         mv_status_columns: Vec::new(),
         mv_group_columns: Vec::new(),
         compute_rmst: true,
-        rmst_horizon: None,
+        rmst_horizon: Some(10.0),
     }))
     .map_err(|e| e.to_string())?;
     run.verify_reference(
@@ -487,7 +491,6 @@ fn wf21_human_kaplan_meier_survival_logistic_and_r4() -> TestRes {
     run.click("edit.paired_or_matched")?;
     ensure(!widget_enabled(&run, "edit.two_group.welch")?, "R4: paired mode must disable Welch correction")?;
     run.click("edit.paired_or_matched")?;
-    run.click("edit.two_group.welch")?;
     ensure(!widget_enabled(&run, "edit.tab.diagnostics")?, "R4: Welch t-test must disable Two-Group Diagnostics tab")?;
     run.commit_modal_ok()?;
     ensure(
@@ -1047,9 +1050,9 @@ fn wf24_human_significance_brackets_stars_and_axes() -> TestRes {
                 .map_err(|e| e.to_string())
         })
         .with_reference_sheet(ref_col)?
-        .scalar("F", None, 1e-9, 1e-9)
+        .scalar("Welch W", None, 1e-9, 1e-9)
         .scalar("P value", None, 1e-12, 1e-12)
-        .scalar("R squared", None, 1e-9, 1e-9)
+        .scalar("DFd", None, 1e-9, 1e-9)
         .with_graph(col_gs_id.clone())
         .check_graph(|gui_gs, _ref_gs| {
             ensure(!gui_gs.spec.comparisons.is_empty(), "WF-24 expected brackets preserved")?;
@@ -1059,7 +1062,7 @@ fn wf24_human_significance_brackets_stars_and_axes() -> TestRes {
 
     run.live_edit_all(
         LiveEditTarget::sheet_grid_cell(col_id, 0, 2, 0, "42.0"),
-        vec![LiveEditExpectation::scalar_changed(anova_id, "F", None, 0.2), LiveEditExpectation::graph_svg_changed(col_gs_id)],
+        vec![LiveEditExpectation::scalar_changed(anova_id, "Welch W", None, 0.2), LiveEditExpectation::graph_svg_changed(col_gs_id)],
     )?;
     run.finish()
 }

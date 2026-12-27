@@ -179,10 +179,8 @@ fn has_non_empty_dest_path_param(params: &Value) -> bool {
 }
 
 fn is_optional_path_export_or_save_cmd(command_id: &str) -> bool {
-    matches!(
-        command_id,
-        "project.save" | "project.saveTemplate" | "table.exportCsv" | "analysis.exportJson" | "analysis.exportCsv" | "result.generateReport"
-    ) || command_id.starts_with("export.")
+    matches!(command_id, "project.saveTemplate" | "table.exportCsv" | "analysis.exportJson" | "analysis.exportCsv" | "result.generateReport")
+        || command_id.starts_with("export.")
         || command_id.contains(".export")
 }
 
@@ -191,6 +189,9 @@ fn is_optional_path_export_or_save_cmd(command_id: &str) -> bool {
 pub fn command_step_writes_filesystem(command_id: &str, params: &Value) -> bool {
     if command_id == "ui.screenshot" {
         return has_non_empty_dest_path_param(params);
+    }
+    if command_id == "project.save" {
+        return has_non_empty_dest_path_param(params) || !params.get("return_bytes").and_then(Value::as_bool).unwrap_or(false);
     }
     if command_id == "fit.cloneBuiltinEquation" {
         return params.get("save").and_then(Value::as_bool).unwrap_or(true);
@@ -222,6 +223,16 @@ struct AtomicBatchRollbackState {
     other_persisted_write_diverges: bool,
 }
 
+struct BatchStepSuccessCtx<'a> {
+    idx: usize,
+    command_id: &'a str,
+    writes_fs_hint: bool,
+    outcome: &'a CommandOutcome,
+    prev_clean_epoch: u64,
+    session: &'a Session,
+    baseline: &'a Session,
+}
+
 impl AtomicBatchRollbackState {
     fn new() -> Self {
         Self {
@@ -232,17 +243,8 @@ impl AtomicBatchRollbackState {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn record_step_success(
-        &mut self,
-        idx: usize,
-        command_id: &str,
-        writes_fs_hint: bool,
-        outcome: &CommandOutcome,
-        prev_clean_epoch: u64,
-        session: &Session,
-        baseline: &Session,
-    ) {
+    fn record_step_success(&mut self, ctx: BatchStepSuccessCtx<'_>) {
+        let BatchStepSuccessCtx { idx, command_id, writes_fs_hint, outcome, prev_clean_epoch, session, baseline } = ctx;
         let wrote_fs = writes_fs_hint || outcome_has_written_path(outcome);
         if !wrote_fs {
             return;
@@ -381,7 +383,15 @@ impl Session {
             let prev_clean_epoch = self.clean_epoch;
             match self.execute_with_caller(&step.command_id, step.params.clone(), caller, cancelled) {
                 Ok(outcome) => {
-                    rollback.record_step_success(idx, &step.command_id, writes_fs_hint, &outcome, prev_clean_epoch, self, &baseline);
+                    rollback.record_step_success(BatchStepSuccessCtx {
+                        idx,
+                        command_id: &step.command_id,
+                        writes_fs_hint,
+                        outcome: &outcome,
+                        prev_clean_epoch,
+                        session: self,
+                        baseline: &baseline,
+                    });
                     let remaining = max_outcome_bytes.saturating_sub(cumulative_outcome_bytes);
                     let Some(outcome_bytes) = serialized_json_len_bounded(&outcome, remaining) else {
                         let completed_count = outcomes.len();

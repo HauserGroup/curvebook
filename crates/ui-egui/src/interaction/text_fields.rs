@@ -2,8 +2,10 @@ use curvebook_doc::SheetId;
 use curvebook_math::SafeClamp;
 
 use crate::UiApp;
+use crate::egui_shell::power_studio::apply_typed_effect_value;
 use crate::error::UiError;
 use crate::grid_view::parse_localized_number_input;
+use crate::power_wizard::PowerField;
 use crate::workspace_nav::ActiveWorkspacePane;
 
 use super::editors::{InlineEditorTarget, TextFieldEditState};
@@ -111,6 +113,8 @@ const TEXT_WIDGET_FIELDS: &[TextWidgetFieldSpec] = &[
     TextWidgetFieldSpec::modal_multiline("page_layout.callout_input"),
     TextWidgetFieldSpec::modal("rand_groups.arms_input"),
     TextWidgetFieldSpec::modal("rand_groups.title_input"),
+    TextWidgetFieldSpec::modal("rand_groups.seed"),
+    TextWidgetFieldSpec::modal("rand_sample.seed"),
     TextWidgetFieldSpec::modal_multiline("fit.eq.custom_dsl"),
     TextWidgetFieldSpec::modal_multiline("fit.dsl.input"),
     TextWidgetFieldSpec::modal("fit.eq.search"),
@@ -218,22 +222,20 @@ pub(super) fn ensure_text_field_buffer(app: &mut UiApp, wid: &str, initial: &str
     app.interaction.text_field_buffers.insert(wid.to_owned(), TextFieldEditState::new(&seed, multiline));
 }
 
-fn sync_power_pilot_text_field(app: &mut UiApp, fid: &str, text: &str) {
-    let Some(val) = parse_localized_number_input(text.trim(), &app.locale_preset).filter(|v| v.is_finite()) else {
-        return;
-    };
-    match fid {
-        "power.pilot.mean1.input" => app.canvas_dialogs.power_wizard.pilot_mean1 = val,
-        "power.pilot.mean2.input" => app.canvas_dialogs.power_wizard.pilot_mean2 = val,
-        "power.pilot.sd.input" if val > 0.0 => app.canvas_dialogs.power_wizard.sd = val,
-        "power.pilot.corr.input" => app.canvas_dialogs.power_wizard.within_pair_correlation = val.clamp_or_lo(-0.99, 0.99),
-        "power.pilot.p1.input" => app.canvas_dialogs.power_wizard.p1 = val.clamp_or_lo(0.01, 0.99),
-        "power.pilot.p2.input" => app.canvas_dialogs.power_wizard.p2 = val.clamp_or_lo(0.01, 0.99),
-        "power.pilot.hr.input" => app.canvas_dialogs.power_wizard.survival_hazard_ratio = val.max(0.05),
-        "power.pilot.evprob.input" => app.canvas_dialogs.power_wizard.survival_event_prob = val.clamp_or_lo(0.01, 0.99),
-        "power.pilot.r2.input" => app.canvas_dialogs.power_wizard.r_squared = val.clamp_or_lo(0.001, 0.999),
-        "power.pilot.std.input" => app.canvas_dialogs.power_wizard.standardized_effect = val,
-        _ => {}
+/// Apply typed text to a Power Wizard effect field with the rule its dialog row uses.
+fn sync_power_effect_field(app: &mut UiApp, field: PowerField, text: &str) {
+    let preset = app.locale_preset.clone();
+    let pw = &mut app.canvas_dialogs.power_wizard;
+    let outcome = apply_typed_effect_value(pw, field, text, &preset);
+    let _ = pw.recalculate();
+    let errors = &mut app.egui_views.power_studio.effect_input_errors;
+    match outcome {
+        Ok(()) => {
+            errors.remove(&field.widget_prefix());
+        }
+        Err(reason) => {
+            errors.insert(field.widget_prefix(), reason);
+        }
     }
 }
 
@@ -505,15 +507,21 @@ pub fn sync_edit_params_text_buffers(app: &mut UiApp) {
 
 fn sync_power_or_format_points_text_field(app: &mut UiApp, fid: &str, text: &str) -> bool {
     match fid {
-        "power.standardized_effect" | "power.within_pair_correlation" | "power.alpha" | "power.target_power" => {
+        "power.standardized_effect" => {
+            sync_power_effect_field(app, PowerField::StandardizedEffect, text);
+            true
+        }
+        "power.within_pair_correlation" => {
+            sync_power_effect_field(app, PowerField::Correlation, text);
+            true
+        }
+        "power.alpha" | "power.target_power" => {
             if let Some(val) = parse_localized_number_input(text.trim(), &app.locale_preset).filter(|v| v.is_finite()) {
                 let pw = &mut app.canvas_dialogs.power_wizard;
-                match fid {
-                    "power.standardized_effect" => pw.standardized_effect = val,
-                    "power.within_pair_correlation" => pw.within_pair_correlation = val,
-                    "power.alpha" => pw.alpha = val,
-                    "power.target_power" => pw.target_power = val,
-                    _ => {}
+                if fid == "power.alpha" {
+                    pw.alpha = val;
+                } else {
+                    pw.target_power = val;
                 }
                 let _ = pw.recalculate();
             }
@@ -650,8 +658,8 @@ pub(super) fn sync_focused_text_field(app: &mut UiApp, fid: &str) {
         crate::import_state::on_text_field_changed(app, fid, &text);
         return;
     }
-    if fid.starts_with("power.pilot.") && fid.ends_with(".input") {
-        sync_power_pilot_text_field(app, fid, &text);
+    if let Some(field) = fid.strip_suffix(".input").and_then(PowerField::from_widget_prefix) {
+        sync_power_effect_field(app, field, &text);
         return;
     }
     if is_info_notes_widget_id(fid) {

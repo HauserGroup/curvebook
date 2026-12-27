@@ -1,13 +1,16 @@
 //! Shared widget helpers, inspection wrappers, and column-title utilities for transform modals.
 
 use curvebook_doc::{AnalysisKind, AnalysisSpec, DataSheet, ExtractRoleBindings, TableArchetype, TableKind, TransformAnalysisSpec};
-use egui::RichText;
+use egui::{CornerRadius, FontId, Pos2, RichText, Sense, Vec2};
+use serde_json::json;
 
 use crate::UiApp;
+use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
-use super::super::form_ctx::FormCtx;
-use super::super::{PendingUiIntents, UiIntent};
+use super::super::form_ctx::{FormCtx, RadioItem};
+use super::super::ui_kit::elided_galley;
+use super::super::{FrameInspectEntryInput, PendingUiIntents, UiIntent, widgets};
 use super::state::{GroupedSubcolRoleMode, TransformModalsEguiState};
 
 pub(super) struct TransformModalCtx<'a> {
@@ -18,25 +21,84 @@ pub(super) struct TransformModalCtx<'a> {
     pub(super) intents: &'a mut PendingUiIntents,
 }
 
-pub(super) fn modal_pill_with_val(form: &mut FormCtx<'_>, wid: &str, role: &str, lbl: &str, (active, record_val): (bool, bool)) -> bool {
-    let r = choice_pill(form.ui, form.tokens, lbl, active, true);
-    let val = record_val.then(|| active.to_string());
-    form.record_modal(&r, wid, role, lbl, val, true);
-    r.clicked()
-}
-
-pub(super) fn modal_radio_pill(form: &mut FormCtx<'_>, wid: &str, lbl: &str, active: bool) -> bool {
-    modal_pill_with_val(form, wid, "radio", lbl, (active, true))
-}
-
+/// Render a `24 pt`-minimum single-line text input with AccessKit labeling (`V4.6`, `I9.2`).
 pub(super) fn modal_text_field(form: &mut FormCtx<'_>, wid: &str, lbl: &str, text: &mut String, hint: Option<&str>, width: f32) -> egui::Response {
-    let mut te = crate::egui_shell::ui_kit::singleline_text_edit(text).desired_width(width);
+    let min_h = form.tokens.metrics.min_hit_target_pt;
+    let mut te = crate::egui_shell::ui_kit::singleline_text_edit(text).desired_width(width).min_size(egui::Vec2::new(width, min_h));
     if let Some(h) = hint {
         te = te.hint_text(h);
     }
-    let r = crate::egui_shell::ui_kit::input_border_scope(form.ui, form.tokens, |ui| ui.add(te));
+    let r = crate::egui_shell::ui_kit::input_border_scope(form.ui, form.tokens, |ui| ui.add_sized(egui::Vec2::new(width, min_h), te));
+    let ak_lbl = lbl.trim().trim_end_matches([':', '：', ' ']);
+    if !ak_lbl.is_empty() {
+        let owned = ak_lbl.to_owned();
+        form.ui.ctx().accesskit_node_builder(r.id, |node| node.set_label(owned));
+    }
     form.record_modal(&r, wid, "textbox", lbl, Some(text.clone()), true);
     r
+}
+
+/// Render a self-recording modal combobox dropdown with AccessKit labels and `ModalDropdown` menu items.
+pub(super) fn render_modal_dropdown<T: Copy + PartialEq>(
+    form: &mut FormCtx<'_>,
+    trigger_wid: &str,
+    label: &str,
+    display_text: &str,
+    width: f32,
+    options: &[(String, String, T)],
+    current: Option<T>,
+) -> Option<T> {
+    let tokens = form.tokens;
+    let min_h = tokens.metrics.min_hit_target_pt;
+    let mut picked = None;
+    let a11y = format!("{label}: {display_text}");
+    let dd = widgets::dropdown(trigger_wid, RichText::new(display_text).size(tokens.metrics.font_ui_small_pt))
+        .width(width)
+        .height(min_h)
+        .emphasized_border(true)
+        .accessible_name(a11y)
+        .show_ui(form.ui, |popup_ui| {
+            let row_w = popup_ui.available_width().max(width - 8.0);
+            let row_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
+            for (opt_wid, title, value) in options {
+                let is_selected = current == Some(*value);
+                let (row_rect, row_resp) = popup_ui.allocate_exact_size(Vec2::new(row_w, min_h), Sense::click());
+                widgets::paint_hover_row(popup_ui, row_rect, CornerRadius::same(tokens.metrics.radius_md), row_resp.hovered(), is_selected, tokens);
+                let fg = if is_selected { tokens.selected_accent_text() } else { tokens.text_primary };
+                let pad_x = tokens.metrics.space_md;
+                let text_x = row_rect.left() + pad_x;
+                let lbl_max_w = (row_rect.right() - pad_x - text_x).max(20.0);
+                let (lbl_galley, elided) = elided_galley(popup_ui.painter(), title, row_font.clone(), fg, lbl_max_w, false);
+                popup_ui.painter().with_clip_rect(row_rect.shrink(tokens.metrics.space_xxs)).galley(
+                    Pos2::new(text_x, row_rect.center().y - lbl_galley.size().y * 0.5),
+                    lbl_galley,
+                    fg,
+                );
+                let a11y_item = title.clone();
+                row_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::MenuItem, true, is_selected, a11y_item.clone()));
+                form.meta.record_response(
+                    popup_ui,
+                    &row_resp,
+                    FrameInspectEntryInput {
+                        widget_id: opt_wid,
+                        role: "menuitem",
+                        label: title,
+                        command_id: None,
+                        value: Some(json!(is_selected)),
+                        enabled: true,
+                        disabled_reason: None,
+                        z_layer: ZLayer::ModalDropdown,
+                        ellipsized: elided,
+                        full_label: elided.then_some(title.as_str()),
+                    },
+                );
+                if row_resp.clicked() {
+                    picked = Some(*value);
+                }
+            }
+        });
+    form.record_modal(&dd.response, trigger_wid, "combobox", label, Some(display_text.to_owned()), true);
+    picked
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -62,15 +124,33 @@ pub(super) fn modal_checkbox(
     CheckboxResponse(changed)
 }
 
+/// Render a non-footer modal body action button with `ButtonRole::Ghost` (zero resting fill, `V3.6`).
 pub(super) fn modal_secondary_btn(form: &mut FormCtx<'_>, wid: &str, btn_lbl: &str, inspect_lbl: &str) -> bool {
-    let (resp, clicked) = super::super::ui_kit::secondary_button(form.ui, form.tokens, None, super::super::ui_kit::ButtonSpec::new(btn_lbl));
+    let min_h = form.tokens.metrics.min_hit_target_pt;
+    let vis_clip = if form.meta.viewport_rect.is_positive() { form.ui.clip_rect().intersect(form.meta.viewport_rect) } else { form.ui.clip_rect() };
+    let row_top = form.ui.cursor().top();
+    if row_top >= vis_clip.bottom() || row_top + min_h <= vis_clip.top() {
+        let est_w = (btn_lbl.len() as f32 * 7.5 + 24.0).max(min_h);
+        form.ui.allocate_space(egui::Vec2::new(est_w, min_h));
+        return false;
+    }
+    let (resp, clicked) = super::super::ui_kit::ghost_button(
+        form.ui,
+        form.tokens,
+        None,
+        super::super::ui_kit::ButtonSpec {
+            height: min_h,
+            z_layer: form.z_layer,
+            skip_offscreen: true,
+            tooltip_mode: form.tooltip_mode(),
+            ..super::super::ui_kit::ButtonSpec::new(btn_lbl)
+        },
+    );
     if let Some(r) = resp.as_ref() {
         form.record_modal(r, wid, "button", inspect_lbl, None, true);
     }
     clicked
 }
-
-pub(super) use super::super::ui_kit::choice_pill;
 
 pub(super) fn toggle_col_nonempty(cols: &mut Vec<usize>, col: usize) {
     if let Some(pos) = cols.iter().position(|&x| x == col) {
@@ -171,23 +251,20 @@ pub(super) fn render_target_archetype_selector(form: &mut FormCtx<'_>, pcx: Targ
                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
             }
         };
-    form.ui.label(RichText::new("Target Table Format:").strong().color(form.tokens.text_primary));
-    form.horizontal_wrapped(|row| {
-        for (tk, slug, lbl) in [
-            (TableKind::Xy, "xy", "Coordinate (XY)"),
-            (TableKind::Column, "column", "Column"),
-            (TableKind::Grouped, "grouped", "Grouped"),
-            (TableKind::Contingency, "contingency", "Contingency"),
-            (TableKind::Survival, "survival", "Survival"),
-            (TableKind::PartsOfWhole, "parts_of_whole", "Parts of Whole"),
-            (TableKind::MultipleVariables, "multiple_variables", "Multiple Variables"),
-            (TableKind::Nested, "nested", "Nested"),
-        ] {
-            if modal_radio_pill(row, &format!("edit.transform.target_archetype.{slug}"), lbl, target_kind == tk) {
-                apply_target(tk, state, draft_spec, intents);
-            }
-        }
-    });
+    form.section_title("Target Table Format");
+    let items = [
+        RadioItem::new("edit.transform.target_archetype.xy", "Coordinate (XY)", TableKind::Xy),
+        RadioItem::new("edit.transform.target_archetype.column", "Column", TableKind::Column),
+        RadioItem::new("edit.transform.target_archetype.grouped", "Grouped", TableKind::Grouped),
+        RadioItem::new("edit.transform.target_archetype.contingency", "Contingency", TableKind::Contingency),
+        RadioItem::new("edit.transform.target_archetype.survival", "Survival", TableKind::Survival),
+        RadioItem::new("edit.transform.target_archetype.parts_of_whole", "Parts of Whole", TableKind::PartsOfWhole),
+        RadioItem::new("edit.transform.target_archetype.multiple_variables", "Multiple Variables", TableKind::MultipleVariables),
+        RadioItem::new("edit.transform.target_archetype.nested", "Nested", TableKind::Nested),
+    ];
+    if let Some(tk) = form.radio_grid(items, |&k| target_kind == k) {
+        apply_target(tk, state, draft_spec, intents);
+    }
     if modal_secondary_btn(form, "edit.transform.target_archetype", "Cycle Target Format", "Target Table Format") {
         let next_tk = if target_kind == TableKind::Xy { TableKind::Column } else { TableKind::Xy };
         apply_target(next_tk, state, draft_spec, intents);

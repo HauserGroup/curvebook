@@ -192,6 +192,21 @@ fn copy_cut_paste_and_equals_script_shortcuts_work() {
 }
 
 #[test]
+fn caret_at_a_style_boundary_reports_and_toggles_the_style_it_will_type() {
+    let target = InlineTextTarget::GraphTitle { sheet_id: SheetId::new("g-1") };
+    let mut session = InlineTextSession::start(target, "<b>Bold</b> plain");
+    session.click(4, 1, false);
+
+    // Typing at the boundary extends the bold run, so the button must read as on.
+    assert!(session.has_style(StyleToggle::Bold));
+    assert!(!session.toggle_style(StyleToggle::Bold), "pressing Bold must turn it off");
+    session.paste_plain_text("X");
+    assert_eq!(session.plain_text(), "BoldX plain");
+    let spans = &session.rich.spans;
+    assert_eq!(spans.iter().filter(|s| s.weight == SpanWeight::Bold).map(|s| s.text.as_str()).collect::<String>(), "Bold");
+}
+
+#[test]
 fn apply_style_patch_handles_selection_collapsed_caret_and_title_alignment() {
     use curvebook_palette::Rgba8;
     use curvebook_text::{TextBoxAlign, TextBoxStylePatch};
@@ -232,4 +247,45 @@ fn apply_style_patch_handles_selection_collapsed_caret_and_title_alignment() {
     axis_session.apply_style_patch(10.0, &TextBoxStylePatch { align: Some(TextBoxAlign::Right), ..Default::default() });
     assert_eq!(axis_session.align, None);
     assert!(!axis_session.is_dirty());
+}
+
+#[test]
+fn inline_text_target_allows_multiline_only_for_text_box_annotations() {
+    let sheet_id = SheetId::new("g-1");
+    assert!(!InlineTextTarget::GraphTitle { sheet_id: sheet_id.clone() }.allows_multiline());
+    assert!(!InlineTextTarget::AxisTitle { sheet_id: sheet_id.clone(), axis: AxisKind::X }.allows_multiline());
+    assert!(!InlineTextTarget::AxisTitle { sheet_id: sheet_id.clone(), axis: AxisKind::Y }.allows_multiline());
+    assert!(!InlineTextTarget::AxisTitle { sheet_id: sheet_id.clone(), axis: AxisKind::Y2 }.allows_multiline());
+    assert!(InlineTextTarget::TextBoxAnnotation { sheet_id, annotation_index: 0 }.allows_multiline());
+}
+
+#[test]
+fn inline_text_session_cluster_cursor_moves_and_deletes_combining_marks_atomically() {
+    let target = InlineTextTarget::GraphTitle { sheet_id: SheetId::new("g-cluster") };
+    let mut session = InlineTextSession::start_at_caret(target, "x\u{0304} + y\u{0302}", 0);
+    let mods = InlineTextModifiers::default();
+
+    // Right moves across the entire `x̄` cluster (3 UTF-8 bytes) in one key press.
+    assert_eq!(session.handle_key(InlineTextKey::Right, mods), InlineTextOutcome::Continue);
+    assert_eq!(session.caret, "x\u{0304}".len());
+    assert_eq!(session.cursor.byte_offset, session.caret);
+
+    // Backspace deletes the entire `x̄` cluster cleanly without leaving an orphan combining mark.
+    assert_eq!(session.handle_key(InlineTextKey::Backspace, mods), InlineTextOutcome::Continue);
+    assert_eq!(session.plain_text(), " + y\u{0302}");
+    assert_eq!(session.buffer.text(), " + y\u{0302}");
+    assert_eq!(session.caret, 0);
+}
+
+#[test]
+fn inline_text_insert_collapses_crlf_without_doubling_newlines() {
+    let box_target = InlineTextTarget::TextBoxAnnotation { sheet_id: SheetId::new("g-crlf"), annotation_index: 0 };
+    let mut multi = InlineTextSession::start_at_caret(box_target, "", 0);
+    multi.insert_text("Line 1\r\nLine 2\r\n\r\nLine 3\rLine 4\nLine 5");
+    assert_eq!(multi.plain_text(), "Line 1\nLine 2\n\nLine 3\nLine 4\nLine 5");
+
+    let title_target = InlineTextTarget::GraphTitle { sheet_id: SheetId::new("g-crlf") };
+    let mut single = InlineTextSession::start_at_caret(title_target, "", 0);
+    single.insert_text("Part A\r\nPart B\rPart C\nPart D");
+    assert_eq!(single.plain_text(), "Part APart BPart CPart D");
 }

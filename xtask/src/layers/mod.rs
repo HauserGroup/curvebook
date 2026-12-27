@@ -5,11 +5,12 @@ mod deps;
 mod file_size;
 mod hygiene;
 mod lint_policy;
+mod test_hygiene;
 
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::rust_lex::{blank_comments_and_literals, strip_cfg_test_items, strip_non_prod_rust_both};
+use crate::rust_lex::{CfgTestSubmoduleCache, blank_comments_and_literals, strip_cfg_test_items, strip_non_prod_rust_both};
 use crate::scan_util::{has_ext_ci, read_dir_paths_sorted, rel_slash};
 
 #[cfg(test)]
@@ -34,8 +35,13 @@ pub struct HygieneViolation {
 
 impl std::fmt::Display for HygieneViolation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // `lint-policy` patterns other than `allow(...)` escapes name a required setting that is absent.
-        let verb = if self.rule == "lint-policy" && !self.pattern.starts_with("allow(") { "missing required" } else { "forbidden" };
+        let verb = if self.rule == "stale-baseline" {
+            "stale"
+        } else if self.rule == "lint-policy" && !self.pattern.starts_with("allow(") {
+            "missing required"
+        } else {
+            "forbidden"
+        };
         write!(f, "{}:{}: [{}] {verb} `{}`", self.path, self.line, self.rule, self.pattern)
     }
 }
@@ -145,10 +151,12 @@ fn walk_rs_fail_closed(root: &Path, dir: &Path, out: &mut Vec<String>, violation
 #[must_use]
 pub fn check_all_hygiene_and_sizes(root: &Path) -> (Vec<HygieneViolation>, Vec<FileSizeViolation>) {
     let mut cache = WorkspaceRsCache::collect(root);
+    let mut cfg_test_cache = CfgTestSubmoduleCache::default();
     let mut violations = cache.walk_violations.clone();
-    hygiene::check_source_hygiene_cached(root, &mut cache, &mut violations);
-    lint_policy::check_lint_policy_cached(root, &mut cache, &mut violations);
+    hygiene::check_source_hygiene_cached(root, &mut cache, &mut cfg_test_cache, &mut violations);
+    lint_policy::check_lint_policy_cached(root, &mut cache, &mut cfg_test_cache, &mut violations);
     lint_policy::check_integration_test_binaries_cached(root, &mut cache, &mut violations);
+    test_hygiene::check_test_hygiene_cached(root, &mut cache, &mut cfg_test_cache, &mut violations);
     sort_dedup_hygiene(&mut violations);
     let baseline = file_size::parse_baseline_tsv(file_size::BASELINE_TSV);
     let sizes = file_size::check_file_sizes_cached(root, &mut cache, &baseline);
@@ -179,7 +187,7 @@ mod tests {
 
     #[test]
     fn layering_metadata_patch_hygiene_lint_and_test_binary_rules() {
-        assert_eq!((TABLE.len(), classify("curvebook-platform")), (22, Some(Class::Layer(0))));
+        assert_eq!((TABLE.len(), classify("curvebook-platform")), (45, Some(Class::Layer(0))));
         assert!(ALLOWED_RAW_PROCESS_BASELINE.is_empty() && ALLOWED_UI_IO_BASELINE.is_empty());
         let clean = [
             c("curvebook-math", &[]),
@@ -299,6 +307,8 @@ mod tests {
         dir.write("crates/engine/src/grandfathered_grew.rs", &lines(1_401));
         dir.write("crates/engine/tests/core_suite/big_test_ok.rs", &lines(TEST_MAX_LINES));
         dir.write("crates/engine/tests/core_suite/big_test_bad.rs", &lines(TEST_MAX_LINES + 1));
+        dir.write("crates/mcp/src/ui_catalog.rs", &format!("//! Do not edit by hand; re-run xtask.\n{}", lines(SRC_MAX_LINES + 50)));
+        // unlisted files cannot opt out of file-size caps by adding `@generated` or `Do not edit by hand`.
         dir.write("crates/mcp/src/generated.rs", &format!("//! Do not edit by hand; re-run xtask.\n{}", lines(SRC_MAX_LINES + 50)));
         let baseline = "# comment\ncrates/engine/src/grandfathered_ok.rs\t1400\ncrates/engine/src/grandfathered_grew.rs\t1400\n";
         let viols = file_size::check_file_sizes_with_baseline(dir.path(), baseline);
@@ -309,7 +319,35 @@ mod tests {
                 ("crates/engine/src/grandfathered_grew.rs", 1_401, 1_400, true),
                 ("crates/engine/src/too_big.rs", SRC_MAX_LINES + 1, SRC_MAX_LINES, false),
                 ("crates/engine/tests/core_suite/big_test_bad.rs", TEST_MAX_LINES + 1, TEST_MAX_LINES, false),
+                ("crates/mcp/src/generated.rs", SRC_MAX_LINES + 51, SRC_MAX_LINES, false),
             ]
+        );
+    }
+
+    #[test]
+    fn cb1293_shared_cfg_test_submodule_cache_avoids_rereading_parent_modules() {
+        let dir = TestDir::new("layers-cb1293");
+        dir.write("crates/a/src/lib.rs", "#[cfg(test)]\nmod test_sub;\n");
+        dir.write("crates/a/src/test_sub.rs", "pub fn bad_fmt(p: &std::path::Path) -> String { format!(\"{}/x\", p.display()) }\n");
+
+        let mut cache = WorkspaceRsCache::collect(dir.path());
+        let mut cfg_test_cache = CfgTestSubmoduleCache::default();
+        let mut violations = Vec::new();
+        assert!(cache.get_mut(dir.path(), "crates/a/src/lib.rs").is_some());
+
+        hygiene::check_source_hygiene_cached(dir.path(), &mut cache, &mut cfg_test_cache, &mut violations);
+        let count_after_hygiene = cfg_test_cache.cached_parent_count();
+        assert!(count_after_hygiene >= 1, "expected parent lib.rs to be cached during hygiene pass");
+
+        // Remove lib.rs on disk; subsequent passes sharing cfg_test_cache must not re-read it.
+        std::fs::remove_file(dir.join("crates/a/src/lib.rs")).unwrap();
+        lint_policy::check_lint_policy_cached(dir.path(), &mut cache, &mut cfg_test_cache, &mut violations);
+        test_hygiene::check_test_hygiene_cached(dir.path(), &mut cache, &mut cfg_test_cache, &mut violations);
+
+        assert_eq!(cfg_test_cache.cached_parent_count(), count_after_hygiene);
+        assert!(
+            violations.iter().any(|v| v.rule == "path-format" && v.path == "crates/a/src/test_sub.rs"),
+            "test_hygiene must reuse cached #[cfg(test)] mod status without re-reading lib.rs: {violations:?}"
         );
     }
 }

@@ -8,7 +8,7 @@ argument-hint: [scope or feature]
 
 This skill catches visual, layout, contrast, truncation, localization, and chart-clarity bugs that programmatic tests miss. It renders real full-window PNGs of CurveBook states and hands **only** the PNG paths (zero source code, zero docs) to a fresh read-only `research` critic subagent prompted as a skeptical bench scientist.
 
-Policy documents win if anything here disagrees: `AGENTS.md`, `docs/design-language.md`, `docs/figure-design.md`, `docs/interface-design.md` §9.1, and `docs/clean-room.md`.
+Policy documents win if anything here disagrees: `AGENTS.md`, `docs/design-philosophy.md`, `docs/design-language.md`, `docs/figure-design.md`, `docs/interface-design.md` §9.1, and `docs/clean-room.md`.
 
 The optional argument is a scope (a feature, modal, theme, locale, or `full` for a broad sweep). If omitted, default to the UI surface touched by the current task or a compact cross-surface pack.
 

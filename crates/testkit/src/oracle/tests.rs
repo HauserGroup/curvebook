@@ -400,3 +400,43 @@ fn assert_assertion_bool_vec_to_opt_bool_vec_rejects_none() {
     let cf = CaseFile::from_json_str("bridge.json", json).unwrap();
     cf.assert_assertion("mismatch", "all_some_opt_bool", ActualValue::OptBoolVec(vec![Some(true), None]));
 }
+
+#[test]
+fn cb1952_loader_rejects_abs_tol_that_accepts_zero_unless_explicitly_marked() {
+    let bad_approx = r#"{"cases": [{
+        "id": "small_p",
+        "kind": "tool",
+        "source": "synthetic",
+        "assertions": [
+            { "name": "p_value", "expected": 2.7e-20, "comparator": { "kind": "approx", "abs_tol": 1e-12, "rel_tol": 1e-3 } }
+        ]
+    }]}"#;
+    let err = CaseFile::from_json_str("p.json", bad_approx).expect_err("abs_tol >= |expected| must fail");
+    assert!(matches!(err, OracleError::InvalidTolerance { .. }), "got {err:?}");
+
+    let bad_vec = r#"{"cases": [{
+        "id": "vec_p",
+        "kind": "tool",
+        "source": "synthetic",
+        "assertions": [
+            { "name": "p_vec", "expected": [0.5, 1e-15], "comparator": { "kind": "abs", "tol": 1e-10 } }
+        ]
+    }]}"#;
+    assert!(matches!(CaseFile::from_json_str("v.json", bad_vec), Err(OracleError::InvalidTolerance { .. })));
+
+    // Switching to abs_tol: 0 or rel comparator loads cleanly and rejects 0.0.
+    let good_rel = r#"{"cases": [{
+        "id": "small_p",
+        "kind": "tool",
+        "source": "synthetic",
+        "assertions": [
+            { "name": "p_value", "expected": 2.7e-20, "comparator": { "kind": "rel", "tol": 1e-3 } },
+            { "name": "p_approx_zero_abs", "expected": 2.7e-20, "comparator": { "kind": "approx", "abs_tol": 0.0, "rel_tol": 1e-3 } },
+            { "name": "near_zero_diff", "expected": 1.65e-15, "comparator": { "kind": "abs", "tol": 1e-12 }, "allow_zero_compatible_tol": true }
+        ]
+    }]}"#;
+    let cf = CaseFile::from_json_str("ok.json", good_rel).expect("rel, abs_tol=0, and opted-in near-zero should load");
+    cf.assert_assertion("small_p", "p_value", 2.7e-20);
+    cf.assert_assertion("small_p", "p_approx_zero_abs", 2.7e-20);
+    cf.assert_assertion("small_p", "near_zero_diff", 0.0);
+}

@@ -7,15 +7,15 @@
 use curvebook_math::linalg::DenseMatrix;
 
 use crate::diagnostics::ProfileStep;
-use crate::error::FitStatus;
 use crate::solver::inference::obs_y_ss;
 use crate::solver::irls::{PoissonStepHalvingSpec, assign_poisson_irls_weights, poisson_deviance, poisson_deviance_step_halving_reduced};
 use crate::solver::layout::{ObsRecord, ParameterLayout, SolverEvalCtx, is_cancelled, project_theta};
 use crate::solver::lm::{
-    LmDampWorkspace, LmStepContext, LmSubproblemFactor, TrStepOutcome, compute_jacobian_subset_ordered, compute_sweep_order, eval_residuals,
-    eval_residuals_with_domain_ordered, project_tr_trial, quadratic_pred_num, scaled_l2_norm, stalled_lm_status, update_lm_diag_and_projected_grad,
-    update_lm_diag_and_projected_grad_with_layout, update_tr_radius_more,
+    LmDampWorkspace, LmStepContext, LmSubproblemFactor, TrLoopScratch, TrStepOutcome, compute_jacobian_subset_ordered, compute_sweep_order,
+    eval_residuals_into_with_domain_ordered, eval_residuals_with_domain_ordered, project_tr_trial, scaled_l2_norm, stalled_lm_status,
+    update_lm_diag_and_projected_grad, update_lm_diag_and_projected_grad_with_layout, update_tr_radius_more,
 };
+use curvebook_fit_models::error::FitStatus;
 
 pub(in crate::solver) struct ReducedLmState {
     pub(in crate::solver) y_hat: Vec<f64>,
@@ -102,6 +102,8 @@ where
     let sweep_order = compute_sweep_order(obs);
     let sweep_ref = sweep_order.as_deref();
     let mut lm_ws = LmDampWorkspace::new(obs.len(), sub_k).ok()?;
+    let mut tr_scratch = TrLoopScratch::new(obs.len(), sub_k, layout.n_datasets * layout.p_model);
+    let eval_ctx = SolverEvalCtx::new(model, layout, obs, cancelled);
 
     scatter(&sub_theta, work);
     let (mut w_res, mut y_hat, mut ss_curr) =
@@ -141,23 +143,31 @@ where
             };
             lam = lam_u;
             let ctx = LmStepContext { j_mat: &j_sub, w_res: &w_res, diag: &diag, theta: &sub_theta };
-            let Ok((trial, actual_step, p_norm)) = project_tr_trial(&ctx, rel_layout, &step, sub_bounds, delta, &mut lam) else {
+            let Ok((p_norm, pred_num_raw, r_dot_jp)) = project_tr_trial(&ctx, rel_layout, &step, sub_bounds, delta, &mut lam, &mut tr_scratch) else {
                 break;
             };
             if iter == 0 && p_norm > 0.0 {
                 delta = delta.min(p_norm);
             }
 
-            let pred_num = quadratic_pred_num(&j_sub, &w_res, &actual_step).max(0.0);
+            let pred_num = pred_num_raw.max(0.0);
             let pred_red = if ss_curr > 0.0 { pred_num / ss_curr } else { 0.0 };
 
-            scatter(&trial, work);
-            let trial_eval = eval_residuals_with_domain_ordered(model, layout, obs, work, require_positive_mean, sweep_ref, cancelled);
-            let act_red = match &trial_eval {
-                Some((_, _, ss_t)) if *ss_t < ss_curr => 1.0 - *ss_t / ss_curr,
+            scatter(&tr_scratch.trial, work);
+            let trial_ss = eval_residuals_into_with_domain_ordered(
+                eval_ctx,
+                work,
+                require_positive_mean,
+                sweep_ref,
+                &mut tr_scratch.flat_params,
+                &mut tr_scratch.trial_y_hat,
+                &mut tr_scratch.trial_w_res,
+            );
+            let act_red = match trial_ss {
+                Some(ss_t) if ss_t < ss_curr => 1.0 - ss_t / ss_curr,
                 _ => -1.0,
             };
-            let rho = if pred_red > 0.0 && trial_eval.is_some() {
+            let rho = if pred_red > 0.0 && trial_ss.is_some() {
                 act_red / pred_red
             } else if act_red > 0.0 {
                 1.0
@@ -165,16 +175,15 @@ where
                 -1.0
             };
 
-            let ss_trial_val = trial_eval.as_ref().map(|(_, _, ss_t)| *ss_t);
-            let outcome = TrStepOutcome { actual_step: &actual_step, p_norm, ss_curr, ss_trial: ss_trial_val, rho };
+            let outcome = TrStepOutcome { p_norm, ss_curr, ss_trial: trial_ss, rho, r_dot_jp };
             update_tr_radius_more(&ctx, &outcome, &mut delta, &mut lam);
 
             if rho >= 1e-4
-                && let Some((r_t, y_t, ss_t)) = trial_eval
+                && let Some(ss_t) = trial_ss
             {
-                sub_theta = trial;
-                w_res = r_t;
-                y_hat = y_t;
+                sub_theta.copy_from_slice(&tr_scratch.trial);
+                std::mem::swap(&mut w_res, &mut tr_scratch.trial_w_res);
+                std::mem::swap(&mut y_hat, &mut tr_scratch.trial_y_hat);
                 ss_curr = ss_t;
                 iter += 1;
                 accepted = true;
@@ -227,8 +236,8 @@ pub(in crate::solver) fn run_reduced_lm_with_domain(
     require_positive_mean: bool,
 ) -> Option<ReducedLmState> {
     let rel_layout = reduced_uses_relational_layout(eval.layout, map_indices).then_some(eval.layout);
-    let sub_bounds: Vec<(Option<f64>, Option<f64>)> = map_indices.iter().map(|&i| full_bounds[i]).collect();
-    let init_sub_theta: Vec<f64> = map_indices.iter().map(|&i| work[i]).collect();
+    let sub_bounds: Vec<(Option<f64>, Option<f64>)> = map_indices.iter().map(|&i| full_bounds.get(i).copied()).collect::<Option<_>>()?;
+    let init_sub_theta: Vec<f64> = map_indices.iter().map(|&i| work.get(i).copied()).collect::<Option<_>>()?;
     let spec = ReducedLmSpec { init_sub_theta: &init_sub_theta, sub_bounds: &sub_bounds, max_iters, require_positive_mean, rel_layout };
     run_reduced_trust_region_lm(
         eval,
@@ -236,7 +245,9 @@ pub(in crate::solver) fn run_reduced_lm_with_domain(
         &spec,
         |sub, w| {
             for (&orig, &v) in map_indices.iter().zip(sub.iter()) {
-                w[orig] = v;
+                if let Some(slot) = w.get_mut(orig) {
+                    *slot = v;
+                }
             }
         },
         // Compute only the active nuisance columns without perturbing held-fixed parameters (`AUD-03-10`).
@@ -284,7 +295,7 @@ where
         if assign_poisson_irls_weights(&mut work_obs, &curr_y_hat).is_err() {
             return None;
         }
-        let curr_sub: Vec<f64> = active_indices.iter().map(|&i| work[i]).collect();
+        let curr_sub: Vec<f64> = active_indices.iter().map(|&i| work.get(i).copied()).collect::<Option<_>>()?;
         let mut trial = work.clone();
         let work_eval = eval.with_obs(&work_obs);
         let lm_spec = ReducedLmSpec { init_sub_theta: &curr_sub, sub_bounds, max_iters: 80, require_positive_mean: true, rel_layout };
@@ -306,7 +317,7 @@ where
             continue;
         }
         // Step-halving line search in reduced coordinates if linearization briefly overshot deviance.
-        let trial_sub: Vec<f64> = active_indices.iter().map(|&i| trial[i]).collect();
+        let trial_sub: Vec<f64> = active_indices.iter().map(|&i| trial.get(i).copied()).collect::<Option<_>>()?;
         let step_spec = PoissonStepHalvingSpec {
             curr_theta: work,
             curr_sub: &curr_sub,
@@ -330,12 +341,10 @@ where
         // Only declare convergence on unimproved step when the trial step is genuinely stationary
         // (small parameter change), not on a large unimproved deviance overshoot (`AUD-03-25`).
         if state.converged {
-            let theta_scale = active_indices.iter().map(|&idx| work[idx].abs().max(trial[idx].abs())).fold(0.0_f64, f64::max);
+            let theta_scale = curr_sub.iter().zip(trial_sub.iter()).map(|(&w, &t)| w.abs().max(t.abs())).fold(0.0_f64, f64::max);
             let abs_floor = (1e-8 * theta_scale).max(1e-12);
-            let max_step = active_indices
-                .iter()
-                .map(|&idx| (trial[idx] - work[idx]).abs() / work[idx].abs().max(trial[idx].abs()).max(abs_floor))
-                .fold(0.0_f64, f64::max);
+            let max_step =
+                curr_sub.iter().zip(trial_sub.iter()).map(|(&w, &t)| (t - w).abs() / w.abs().max(t.abs()).max(abs_floor)).fold(0.0_f64, f64::max);
             if max_step < 1e-8 {
                 irls_converged = true;
             }
@@ -355,12 +364,13 @@ pub(in crate::solver) fn check_profile_fixed_param(
         return None;
     }
     let full_bounds = layout.bounds();
-    if let Some(lb) = full_bounds[fixed_idx].0
+    let &(lb_opt, ub_opt) = full_bounds.get(fixed_idx)?;
+    if let Some(lb) = lb_opt
         && fixed_val < lb
     {
         return None;
     }
-    if let Some(ub) = full_bounds[fixed_idx].1
+    if let Some(ub) = ub_opt
         && fixed_val > ub
     {
         return None;
@@ -398,7 +408,7 @@ impl<'a> ProfileTarget<'a> {
             let (sub_layout, new_to_old) = layout.fix_slots_for_profile(fixed_idx, fixed_val, extra_fixed, seed)?;
             let sub_k = sub_layout.k_free();
             let mut out_theta = seed.to_vec();
-            out_theta[fixed_idx] = fixed_val;
+            *out_theta.get_mut(fixed_idx)? = fixed_val;
             let params = if sub_k == 0 { Vec::new() } else { sub_layout.u_init() };
             let bounds = if sub_k == 0 { Vec::new() } else { sub_layout.u_bounds() };
             let map_indices: Vec<usize> = (0..sub_k).collect();
@@ -413,7 +423,7 @@ impl<'a> ProfileTarget<'a> {
             let full_bounds = check_profile_fixed_param(layout, fixed_idx, fixed_val)?;
             let k = layout.k_free();
             let mut work = seed.to_vec();
-            work[fixed_idx] = fixed_val;
+            *work.get_mut(fixed_idx)? = fixed_val;
             let map_indices: Vec<usize> = (0..k).filter(|&i| i != fixed_idx && !extra_fixed.contains(&i)).collect();
             Some(Self { eval_layout: ProfileLayout::Borrowed(layout), params: work, map_indices, bounds: full_bounds, relational_scatter: None })
         }
@@ -425,7 +435,9 @@ impl<'a> ProfileTarget<'a> {
                 if !self.params.is_empty() {
                     let sub_theta = self.eval_layout.as_ref().u_to_theta(&self.params);
                     for (&orig_i, &v) in new_to_old.iter().zip(sub_theta.iter()) {
-                        out_theta[orig_i] = v;
+                        if let Some(slot) = out_theta.get_mut(orig_i) {
+                            *slot = v;
+                        }
                     }
                 }
                 out_theta
@@ -454,7 +466,16 @@ pub(in crate::solver) fn solve_profile_subproblem(
     }
     let mut target = ProfileTarget::new(eval.layout, seed, fixed_idx, fixed_val, extra_fixed)?;
     if target.map_indices.is_empty() {
-        let (_, _, ss) = eval_residuals(eval.model, target.eval_layout.as_ref(), eval.obs, &target.params)?;
+        let sweep_order = compute_sweep_order(eval.obs);
+        let (_, _, ss) = eval_residuals_with_domain_ordered(
+            eval.model,
+            target.eval_layout.as_ref(),
+            eval.obs,
+            &target.params,
+            false,
+            sweep_order.as_deref(),
+            eval.cancelled,
+        )?;
         return Some(ProfileStep { objective: ss + ss_within, theta: target.into_full_theta(), converged: true });
     }
     let state = run_reduced_lm_with_domain(
@@ -481,7 +502,7 @@ pub(in crate::solver) fn solve_profile_subproblem_poisson(
         return None;
     }
     let mut target = ProfileTarget::new(eval.layout, seed, fixed_idx, fixed_val, extra_fixed)?;
-    let sub_bounds: Vec<(Option<f64>, Option<f64>)> = target.map_indices.iter().map(|&i| target.bounds[i]).collect();
+    let sub_bounds: Vec<(Option<f64>, Option<f64>)> = target.map_indices.iter().map(|&i| target.bounds.get(i).copied()).collect::<Option<_>>()?;
     let map_indices = &target.map_indices;
     let full_bounds = &target.bounds;
     let eval_layout = target.eval_layout.as_ref();
@@ -495,7 +516,9 @@ pub(in crate::solver) fn solve_profile_subproblem_poisson(
         rel_layout,
         |sub, w| {
             for (&orig, &v) in map_indices.iter().zip(sub.iter()) {
-                w[orig] = v;
+                if let Some(slot) = w.get_mut(orig) {
+                    *slot = v;
+                }
             }
         },
         |cur_obs, w, y_hat, sweep_ref| compute_jacobian_subset_ordered(target_eval.with_obs(cur_obs), w, y_hat, full_bounds, map_indices, sweep_ref),
@@ -506,10 +529,10 @@ pub(in crate::solver) fn solve_profile_subproblem_poisson(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::ParametricModel;
     use crate::solver::layout::build_observations;
-    use crate::types::{DataPoint, DatasetSeries, EquationCategory, HookContext};
     use curvebook_doc::WeightingScheme;
+    use curvebook_fit_models::library::ParametricModel;
+    use curvebook_fit_models::types::{DataPoint, DatasetSeries, EquationCategory, HookContext};
 
     /// Toy 2-parameter model `y = p0 + p1 * x` with an implicit domain wall `p1 > 0.0` (returns
     /// `None` when `p1 <= 0.0`), while the data has a strong negative slope so the unconstrained
@@ -568,5 +591,79 @@ mod tests {
             !state.converged,
             "reduced LM collapsing at implicit domain wall with nonzero projected gradient must not report converged=true (work={work:?})"
         );
+    }
+
+    #[test]
+    fn reduced_uses_relational_layout_checks_relational_flag_length_and_identity_order() {
+        use curvebook_doc::{RelationalConstraint, RelationalConstraintOp};
+
+        let model = ImplicitWallModel;
+        let datasets = [DatasetSeries {
+            data_set_index: 0,
+            label: "A".to_owned(),
+            points: vec![DataPoint::xy(0.0, 1.0), DataPoint::xy(1.0, 2.0), DataPoint::xy(2.0, 3.0)],
+            unknowns_y: Vec::new(),
+            unknowns_x: Vec::new(),
+            is_pre_summarized: false,
+            column_title_value: None,
+        }];
+        let hooks = HookContext::default();
+
+        let plain = ParameterLayout::build(&model, &datasets, &hooks, &[]).expect("plain layout");
+        assert!(!reduced_uses_relational_layout(&plain, &[0, 1]));
+
+        let rel_constraints =
+            [RelationalConstraint { lhs_param: "b".to_owned(), rhs_param: "a".to_owned(), op: RelationalConstraintOp::GreaterOrEqual, margin: 1.0 }];
+        let rel = ParameterLayout::build_with_constraints(&model, &datasets, &hooks, &[], &rel_constraints).expect("rel layout");
+        assert!(reduced_uses_relational_layout(&rel, &[0, 1]));
+        assert!(!reduced_uses_relational_layout(&rel, &[0]));
+        assert!(!reduced_uses_relational_layout(&rel, &[1, 0]));
+    }
+
+    #[test]
+    fn project_reduced_enforces_box_bounds_or_relational_feasibility() {
+        use curvebook_doc::{ParameterRule, ParameterScope, RelationalConstraint, RelationalConstraintOp};
+
+        let mut box_theta = [-5.0, 20.0];
+        let box_bounds = [(Some(0.0), Some(10.0)), (Some(1.0), Some(8.0))];
+        project_reduced(&mut box_theta, &box_bounds, None);
+        assert_eq!(box_theta, [0.0, 8.0]);
+
+        let model = ImplicitWallModel;
+        let datasets = [DatasetSeries {
+            data_set_index: 0,
+            label: "A".to_owned(),
+            points: vec![DataPoint::xy(0.0, 1.0), DataPoint::xy(1.0, 2.0), DataPoint::xy(2.0, 3.0)],
+            unknowns_y: Vec::new(),
+            unknowns_x: Vec::new(),
+            is_pre_summarized: false,
+            column_title_value: None,
+        }];
+        let rules = [
+            ParameterRule {
+                name: "a".to_owned(),
+                scope: ParameterScope::Local,
+                initial_override: Some(1.0),
+                lower_bound: Some(0.0),
+                upper_bound: Some(10.0),
+            },
+            ParameterRule {
+                name: "b".to_owned(),
+                scope: ParameterScope::Local,
+                initial_override: Some(3.0),
+                lower_bound: Some(0.0),
+                upper_bound: Some(5.0),
+            },
+        ];
+        let rel_constraints =
+            [RelationalConstraint { lhs_param: "b".to_owned(), rhs_param: "a".to_owned(), op: RelationalConstraintOp::GreaterOrEqual, margin: 2.0 }];
+        let rel = ParameterLayout::build_with_constraints(&model, &datasets, &HookContext::default(), &rules, &rel_constraints).expect("rel layout");
+        let u_bounds = rel.u_bounds();
+        // u = [a=4.0, gap=2.0] satisfies u_bounds, but decodes to b = 6.0 > 5.0 (violating upper bound on b).
+        let mut rel_u = [4.0, 2.0];
+        project_reduced(&mut rel_u, &u_bounds, Some(&rel));
+        let orig = rel.u_to_theta(&rel_u);
+        assert!(rel.check_orig_bounds(&orig), "decoded orig={orig:?} must satisfy box bounds");
+        assert!(orig[1] >= orig[0] + 2.0 - 1e-12, "decoded orig={orig:?} must satisfy relational constraint");
     }
 }

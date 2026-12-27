@@ -92,14 +92,14 @@ struct ScannedRustFn<'a> {
 
 fn scan_rust_fn_spans<'a>(code_only: &'a str, with_strings: &'a str) -> Vec<ScannedRustFn<'a>> {
     let (bytes, mut out, mut i, mut line_no, mut p_test, mut p_ign) = (code_only.as_bytes(), Vec::new(), 0usize, 1usize, false, false);
-    while i < bytes.len() {
+    while let Some(&b) = bytes.get(i) {
         if bytes.get(i..i + 2) == Some(b"#[")
             && let Some(close) = find_matching_delim(bytes, i + 1, b'[', b']')
         {
             let attr = code_only.get(i..=close).unwrap_or("");
             p_test |= attr.starts_with("#[test]") || attr.contains("::test]") || attr.contains("::test(");
             p_ign |= attr.starts_with("#[ignore");
-            (line_no, i) = (line_no + count_newlines(&bytes[i..=close]), close + 1);
+            (line_no, i) = (line_no + count_newlines(bytes.get(i..=close).unwrap_or(&[])), close + 1);
             continue;
         }
         if is_word_at(bytes, i, b"fn") && can_start_item_before(code_only.get(..i).unwrap_or("")) {
@@ -121,14 +121,14 @@ fn scan_rust_fn_spans<'a>(code_only: &'a str, with_strings: &'a str) -> Vec<Scan
                     body_with_strings: with_strings.get(open..=close).unwrap_or(""),
                     body_code_only: code_only.get(open..=close).unwrap_or(""),
                 });
-                (line_no, i, p_test, p_ign) = (line_no + count_newlines(&bytes[i..=close]), close + 1, false, false);
+                (line_no, i, p_test, p_ign) = (line_no + count_newlines(bytes.get(i..=close).unwrap_or(&[])), close + 1, false, false);
                 continue;
             }
         }
-        if matches!(bytes[i], b';' | b'{' | b'}') {
+        if matches!(b, b';' | b'{' | b'}') {
             (p_test, p_ign) = (false, false);
         }
-        (line_no, i) = (line_no + usize::from(bytes[i] == b'\n'), i + 1);
+        (line_no, i) = (line_no + usize::from(b == b'\n'), i + 1);
     }
     out
 }
@@ -249,7 +249,7 @@ fn has_guarded_find_by_widget_id(code: &str) -> bool {
                         && p == 0
                         && b == 0
                         && pb == 0
-                        && !matches!(j.checked_sub(1).map(|k| bytes[k]), Some(b'!' | b'<' | b'>' | b'='))
+                        && !matches!(j.checked_sub(1).and_then(|k| bytes.get(k)), Some(b'!' | b'<' | b'>' | b'='))
                         && !matches!(bytes.get(j + 1), Some(b'=' | b'>')) =>
                     {
                         past_eq = true
@@ -276,5 +276,35 @@ fn check_workflow_run_lint(path: &str, f: &ScannedRustFn<'_>, compact_code: &str
     }
     if has_guarded_find_by_widget_id(f.body_code_only) {
         push_ev(violations, path, f.line, format!("`WorkflowRun` test `{}` guards a UI step on `if`/`if let` `find_by_widget_id(`", f.name));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{can_start_item_before, has_guarded_find_by_widget_id};
+
+    #[test]
+    fn can_start_item_before_accepts_item_boundaries_and_rejects_expr_prefixes() {
+        for ok in ["", "   ", "struct Foo;", "mod m {", "fn a() {}", "#[test]", "pub", "pub async", "const", "unsafe"] {
+            assert!(can_start_item_before(ok), "expected item boundary for `{ok}`");
+        }
+        for bad in ["let x = f", "foo::", "x + y", "my_pub"] {
+            assert!(!can_start_item_before(bad), "expected non-boundary for `{bad}`");
+        }
+    }
+
+    #[test]
+    fn has_guarded_find_by_widget_id_flags_conditions_and_allows_bodies() {
+        for guarded in [
+            "if r.frame_meta().find_by_widget_id(\"a\").is_some() {}",
+            "if let Some(w) = r.find_by_widget_id(\"a\") {}",
+            "while let Some(w) = r.find_by_widget_id(\"a\") {}",
+            "match r.find_by_widget_id(\"a\") { Some(_) => {}, None => {} }",
+        ] {
+            assert!(has_guarded_find_by_widget_id(guarded), "expected guarded: `{guarded}`");
+        }
+        for unguarded in ["let w = r.find_by_widget_id(\"a\").unwrap();", "if ok { let w = r.find_by_widget_id(\"a\"); }", "let x = 1;"] {
+            assert!(!has_guarded_find_by_widget_id(unguarded), "expected unguarded: `{unguarded}`");
+        }
     }
 }

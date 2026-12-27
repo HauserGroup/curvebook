@@ -512,7 +512,7 @@ fn normalize_level_token(tok: String) -> String {
 }
 
 /// Order `active_levels` using `VariableColumn::ordered_levels()` (honoring `table.setCategoricalOrder`).
-fn ordered_active_levels(var: &VariableColumn, active_levels: &BTreeSet<String>) -> Vec<String> {
+pub(crate) fn ordered_active_levels(var: &VariableColumn, active_levels: &BTreeSet<String>) -> Vec<String> {
     let mut out = Vec::with_capacity(active_levels.len());
     let mut seen = BTreeSet::new();
     for summary in var.ordered_levels() {
@@ -598,7 +598,7 @@ struct ReplicateSlotMapper {
 impl ReplicateSlotMapper {
     fn from_values<I: IntoIterator<Item = f64>>(vals: I) -> Self {
         let mut sorted: Vec<f64> = vals.into_iter().filter(|v| v.is_finite()).map(normalize_zero).collect();
-        sorted.sort_by(f64::total_cmp);
+        sorted.sort_unstable_by(f64::total_cmp);
         sorted.dedup_by(|a, b| a.to_bits() == b.to_bits());
         let all_int = sorted.iter().all(|&v| v.fract() == 0.0 && v >= 0.0 && v <= (MAX_SUBCOLUMNS as f64));
         let one_based_int = !sorted.is_empty() && all_int && sorted.iter().all(|&v| v >= 1.0);
@@ -1336,6 +1336,7 @@ fn prepare_column_pivot(
     validate_cell_budget(subject_titles.len(), group_titles.len(), 1, 0, "MultipleVariables Column subject pivot")?;
 
     let mut dup_cells = 0_usize;
+    let mut dropped_excluded = 0_usize;
     let mut incomplete_subjects = 0_usize;
     let mut averaged_cells = BTreeMap::new();
 
@@ -1351,11 +1352,13 @@ fn prepare_column_pivot(
                 if active_vals.len() > 1 {
                     dup_cells += 1;
                 }
+                dropped_excluded += obs_list.len().saturating_sub(active_vals.len());
                 if let Ok(m) = sum::mean(&active_vals) {
                     let src_row = obs_list.iter().find(|(_, _, ex)| !*ex).map(|(r, _, _)| *r);
                     averaged_cells.insert((s_idx, g_idx), (Cell::number(m), src_row));
                 }
             } else if let Some(&(old_r, v, _)) = obs_list.first() {
+                dropped_excluded += obs_list.len().saturating_sub(1);
                 averaged_cells.insert((s_idx, g_idx), (Cell { value: CellValue::Number(v), excluded: true }, Some(old_r)));
             } else {
                 missing_for_subj = true;
@@ -1368,6 +1371,12 @@ fn prepare_column_pivot(
 
     if dup_cells > 0 {
         acct.warnings.push(format!("averaged duplicate observations in {dup_cells} subject x group cell(s) during rearrangement"));
+    }
+    if dropped_excluded > 0 {
+        acct.dropped_cells += dropped_excluded;
+        acct.schema_lossy = true;
+        acct.warnings
+            .push(format!("omitted {dropped_excluded} excluded observation(s) co-located in subject x group bucket(s) during rearrangement"));
     }
     if !legacy_subjects && incomplete_subjects > 0 {
         acct.warnings.push(format!("{incomplete_subjects} subject(s) have incomplete blocks across groups; missing cells left empty"));
@@ -1408,9 +1417,15 @@ fn execute_column_pivot(
 
     let col_tbl = match prep.body {
         PreparedColumnBody::Unstacked { buckets, max_rows } => {
+            #[derive(Clone, PartialEq, Eq)]
+            enum RowTitleAgreement {
+                Unset,
+                Agreed(Option<String>),
+                Conflict,
+            }
             let mut tbl =
                 ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, SubcolumnMode::Single, prep.group_titles.len(), max_rows)?;
-            let mut row_titles = vec![String::new(); max_rows];
+            let mut row_title_state = vec![RowTitleAgreement::Unset; max_rows];
             for (ci, g_name) in prep.group_titles.into_iter().enumerate() {
                 if let Some(ds) = tbl.data_sets.get_mut(ci) {
                     ds.title = g_name;
@@ -1420,11 +1435,13 @@ fn execute_column_pivot(
                         if is_occupied(cell) {
                             preserved += 1;
                         }
-                        if let Some(lbl) = rt
-                            && let Some(rt_slot) = row_titles.get_mut(dst_r)
-                            && rt_slot.is_empty()
-                        {
-                            *rt_slot = truncate_utf8_to_bytes(lbl, MAX_TITLE_BYTES).to_owned();
+                        if let Some(state) = row_title_state.get_mut(dst_r) {
+                            let bounded = rt.as_deref().map(|lbl| truncate_utf8_to_bytes(lbl, MAX_TITLE_BYTES).to_owned());
+                            match state {
+                                RowTitleAgreement::Unset => *state = RowTitleAgreement::Agreed(bounded),
+                                RowTitleAgreement::Agreed(existing) if *existing != bounded => *state = RowTitleAgreement::Conflict,
+                                RowTitleAgreement::Agreed(_) | RowTitleAgreement::Conflict => {}
+                            }
                         }
                         set_dataset_cell(&mut tbl.data_sets, ci, dst_r, 0, cell.clone());
                         let src = CellCoord::new(*old_r, response_col, 0);
@@ -1433,6 +1450,19 @@ fn execute_column_pivot(
                         }
                     }
                 }
+            }
+            let had_conflict = row_title_state.iter().any(|s| matches!(s, RowTitleAgreement::Conflict));
+            let row_titles: Vec<String> = row_title_state
+                .into_iter()
+                .map(|s| match s {
+                    RowTitleAgreement::Agreed(Some(lbl)) => lbl,
+                    RowTitleAgreement::Unset | RowTitleAgreement::Agreed(None) | RowTitleAgreement::Conflict => String::new(),
+                })
+                .collect();
+            if had_conflict {
+                prep.warnings.push(String::from(
+                    "Unstacked rows had differing row titles across groups; conflicting row titles were omitted (specify a Subject column to align paired observations)",
+                ));
             }
             if row_titles.iter().any(|s| !s.is_empty()) {
                 tbl.row_titles = row_titles;
@@ -1592,6 +1622,7 @@ fn prepare_grouped_subject_pivot(
     validate_cell_budget(row_titles.len(), col_titles.len(), max_reps, 0, "MultipleVariables Grouped subject pivot")?;
 
     let mut dup_cells = 0_usize;
+    let mut dropped_excluded = 0_usize;
     let mut missing_slots = 0_usize;
     let mut averaged = BTreeMap::new();
     for (ri, r_tok) in ordered_rows.iter().enumerate() {
@@ -1606,11 +1637,13 @@ fn prepare_grouped_subject_pivot(
                     if active_vals.len() > 1 {
                         dup_cells += 1;
                     }
+                    dropped_excluded += obs_list.len().saturating_sub(active_vals.len());
                     if let Ok(m) = sum::mean(&active_vals) {
                         let src_row = obs_list.iter().find(|(_, _, ex)| !*ex).map(|(r, _, _)| *r);
                         averaged.insert((ri, ci, si), (Cell::number(m), src_row));
                     }
                 } else if let Some(&(old_r, v, _)) = obs_list.first() {
+                    dropped_excluded += obs_list.len().saturating_sub(1);
                     averaged.insert((ri, ci, si), (Cell { value: CellValue::Number(v), excluded: true }, Some(old_r)));
                 } else {
                     missing_slots += 1;
@@ -1620,6 +1653,12 @@ fn prepare_grouped_subject_pivot(
     }
     if dup_cells > 0 {
         acct.warnings.push(format!("averaged duplicate observations in {dup_cells} row x column x subject cell(s) during rearrangement"));
+    }
+    if dropped_excluded > 0 {
+        acct.dropped_cells += dropped_excluded;
+        acct.schema_lossy = true;
+        acct.warnings
+            .push(format!("omitted {dropped_excluded} excluded observation(s) co-located in row x column x subject bucket(s) during rearrangement"));
     }
     if !legacy_subjects && missing_slots > 0 {
         acct.warnings.push(format!("Incomplete subject blocks across {missing_slots} row x column x subject cell(s); missing slots left empty"));
@@ -1819,4 +1858,28 @@ fn execute_grouped_pivot(
         schema_lossy: prep.schema_lossy,
         warnings: prep.warnings,
     })
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use curvebook_doc::MultipleVariablesTable;
+
+    use super::{MvPivotPlan, validate_plan_indices};
+    use crate::error::TransformError;
+
+    #[test]
+    fn validate_plan_indices_rejects_out_of_bounds_and_duplicate_roles() {
+        let mv = MultipleVariablesTable::new(2, 2).unwrap();
+        let oob = MvPivotPlan::Xy { x_col: 0, response_col: 2, group_col: None, replicate_col: None };
+        assert!(matches!(validate_plan_indices(&mv, &oob), Err(TransformError::InvalidSpec { .. })));
+
+        let dup = MvPivotPlan::Xy { x_col: 0, response_col: 0, group_col: None, replicate_col: None };
+        assert!(matches!(validate_plan_indices(&mv, &dup), Err(TransformError::InvalidSpec { .. })));
+
+        let bad_rtc = MvPivotPlan::Column { group_col: 0, response_col: 1, subject_col: None, row_title_col: Some(0) };
+        assert!(matches!(validate_plan_indices(&mv, &bad_rtc), Err(TransformError::InvalidSpec { .. })));
+
+        let ok = MvPivotPlan::Xy { x_col: 0, response_col: 1, group_col: None, replicate_col: None };
+        assert!(validate_plan_indices(&mv, &ok).is_ok());
+    }
 }

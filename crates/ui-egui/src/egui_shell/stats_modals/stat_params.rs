@@ -4,21 +4,17 @@
 mod stat_params_tabs;
 
 use curvebook_doc::{
-    AnalysisKind, FractionDenominator, GlmFamily, MultiplicityMethod, MultivariateSpec, OutlierSpec, ProportionCiMethod, RepeatedMeasuresDesign,
-    RmSphericityCorrection, RowSummaryKind, SumOfSquaresType, SurvivalAnalysisSpec, TableArchetype, TwoGroupMethod,
+    AnalysisKind, FractionDenominator, GlmFamily, MultivariateSpec, OutlierSpec, ProportionCiMethod, RepeatedMeasuresDesign, RmSphericityCorrection,
+    RowSummaryKind, SumOfSquaresType, SurvivalAnalysisSpec, TableArchetype, TwoGroupMethod,
 };
-use egui::{Context, CornerRadius, Key, Modifiers, Stroke, Ui, Vec2};
+use egui::{Context, Key, Modifiers, Ui};
 
 use crate::UiApp;
 use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
 use crate::i18n::{normalize_locale, tr};
-use crate::modal_predicates::{
-    ControlEnablement, evaluate_dialog_button_for_app, evaluate_edit_params_tab, is_reml_mixed_effects_active, r1_sphericity_or_reml_control,
-    r1b_post_hoc_option_enabled, r1b_sphericity_correction,
-};
+use crate::modal_predicates::{ControlEnablement, evaluate_dialog_button_for_app, evaluate_edit_params_tab, is_reml_mixed_effects_active};
 
-use crate::egui_shell::form_ctx::{FormCtx, RadioItem, SegmentItem, edit_analysis_draft};
-use crate::egui_shell::stat_anova_modal::column_titles_for_draft;
+use crate::egui_shell::form_ctx::{FormCtx, RadioItem, edit_analysis_draft};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
 
 use super::StatsModalsEguiState;
@@ -33,7 +29,9 @@ use super::nested_row_t::render_misc_stats_design;
 use super::two_group::render_two_group_design;
 use crate::egui_shell::inspect_bridge::ModalCaptureReport;
 use crate::egui_shell::ui_kit::ModalShellSpec;
-use stat_params_tabs::{render_stat_diagnostics_tab, render_stat_options_tab};
+#[cfg(test)]
+pub(super) use stat_params_tabs::dunnett_control_options;
+use stat_params_tabs::{is_secondary_stat_post_hoc_method, render_stat_diagnostics_tab, render_stat_multiplicity_tab, render_stat_options_tab};
 
 // ============================================================================
 // 2. Generalized Statistical / GLM / Cox / PCA / PCR / Clustering / Survival Modals (§8.8)
@@ -54,7 +52,6 @@ fn tabs_for_spec(app: &UiApp, spec: &curvebook_doc::AnalysisSpec, locale: &str) 
     match &spec.kind {
         AnalysisKind::TwoGroupComparison(_) => vec![
             StatTabDef { slug: "experimental_design", label: tr(locale, "stat_params.tab.design_test") },
-            StatTabDef { slug: "repeated_measures", label: tr(locale, "stat_params.tab.repeated_measures") },
             StatTabDef { slug: "options", label: tr(locale, "stat_params.tab.options") },
             StatTabDef { slug: "diagnostics", label: tr(locale, "stat_params.tab.diagnostics") },
         ],
@@ -452,7 +449,8 @@ fn resolve_stat_params_banner_inner(
                 curvebook_doc::RocCiMethod::HanleyMcNeil => "Hanley-McNeil",
                 curvebook_doc::RocCiMethod::Newcombe => "Newcombe (2006) score",
             };
-            (String::from("Parameters: ROC Curve Analysis"), format!("AUC + {ci} CI ({conf:.0}%)"))
+            let cut = r.prespecified_cutpoint.map_or(String::new(), |c| format!(", cutpoint {c}"));
+            (String::from("Parameters: ROC Curve Analysis"), format!("AUC + {ci} CI ({conf:.0}%){cut}"))
         }
         AnalysisKind::Survival(surv) => resolve_survival_banner(surv),
         AnalysisKind::GeneralizedLinearModel(glm) => {
@@ -623,14 +621,14 @@ pub fn render_stat_params_modal(
     intents: &mut PendingUiIntents,
 ) -> ModalCaptureReport {
     let ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog else {
-        state.open_session_sheet_id = None;
-        state.numeric_field_errors.clear();
+        state.reset_closed_session();
+        crate::egui_shell::ui_kit::dismiss_active_term_definition_popover(ctx);
         return ModalCaptureReport::default();
     };
     let doc = app.document();
     let Some(spec) = app.canvas_dialogs.edit_params.draft.as_ref().or_else(|| doc.result_sheet(result_sheet_id).map(|rs| &rs.analysis)) else {
-        state.open_session_sheet_id = None;
-        state.numeric_field_errors.clear();
+        state.reset_closed_session();
+        crate::egui_shell::ui_kit::dismiss_active_term_definition_popover(ctx);
         return ModalCaptureReport::default();
     };
 
@@ -640,6 +638,9 @@ pub fn render_stat_params_modal(
         state.anova.active_tab = crate::egui_shell::stat_anova_modal::AnovaModalTab::from_slug(&state.active_tab).unwrap_or_default();
         state.anova.open_session_sheet_id = state.open_session_sheet_id.clone();
         state.anova.show_method_reference = state.show_method_reference;
+        if !state.show_method_reference {
+            state.anova.method_reference_focus = None;
+        }
         let rep = crate::egui_shell::stat_anova_modal::render_one_way_anova_modal(ctx, app, &mut state.anova, tokens, meta, intents);
         state.active_tab = state.anova.active_tab.slug().to_owned();
         state.open_session_sheet_id = state.anova.open_session_sheet_id.clone();
@@ -665,7 +666,9 @@ pub fn render_stat_params_modal(
             tabs.iter().find(|t| t.slug == ep.active_tab && evaluate_edit_params_tab(ep, t.slug).enabled).map_or(first_enabled_tab, |t| t.slug);
         state.active_tab = initial_tab.to_owned();
         state.show_method_reference = false;
+        state.method_reference_focus = None;
         state.desc_prev_normality_flags = None;
+        crate::egui_shell::ui_kit::dismiss_active_term_definition_popover(ctx);
         let is_create_session = doc.result_sheet(result_sheet_id).is_none();
         let mut effective_spec = spec.clone();
         if is_create_session && let Some(saved) = state.saved_defaults.iter().find(|d| super::saved_default_kind_key(&d.kind) == spec_key) {
@@ -677,10 +680,10 @@ pub fn render_stat_params_modal(
         }
         if let AnalysisKind::LinearRegression(lin) = &effective_spec.kind {
             let (lo, hi) = lin.x_range_filter.unwrap_or_default();
-            state.lin_x_min_draft = lo.map_or_else(String::new, |v| format!("{v}"));
-            state.lin_x_max_draft = hi.map_or_else(String::new, |v| format!("{v}"));
-            state.lin_plot_min_draft = lin.plot_x_min.map_or_else(String::new, |v| format!("{v}"));
-            state.lin_plot_max_draft = lin.plot_x_max.map_or_else(String::new, |v| format!("{v}"));
+            state.lin_x_min_draft = lo.map_or_else(String::new, |v| crate::i18n::format_localized_draft_f64(v, &app.locale_preset));
+            state.lin_x_max_draft = hi.map_or_else(String::new, |v| crate::i18n::format_localized_draft_f64(v, &app.locale_preset));
+            state.lin_plot_min_draft = lin.plot_x_min.map_or_else(String::new, |v| crate::i18n::format_localized_draft_f64(v, &app.locale_preset));
+            state.lin_plot_max_draft = lin.plot_x_max.map_or_else(String::new, |v| crate::i18n::format_localized_draft_f64(v, &app.locale_preset));
             state.lin_segments_draft = lin.plot_segments.map_or_else(String::new, |v| format!("{v}"));
         } else {
             state.lin_x_min_draft.clear();
@@ -690,6 +693,46 @@ pub fn render_stat_params_modal(
             state.lin_segments_draft.clear();
         }
         state.custom_title_draft = effective_spec.custom_title.as_deref().unwrap_or("").to_owned();
+        state.experimental_unit_draft = effective_spec.experimental_unit.as_deref().unwrap_or("").to_owned();
+        state.target_estimand_draft = effective_spec.target_estimand.as_deref().unwrap_or("").to_owned();
+        state.two_group_why_welch_open = false;
+        match &effective_spec.kind {
+            AnalysisKind::TwoGroupComparison(tg) => {
+                state.two_group_more_methods_open = super::two_group::is_specialist_two_group_method(tg.method);
+                state.two_group_advanced_open = super::two_group::count_two_group_advanced_modifications(tg) > 0;
+                state.stat_more_post_hoc_open = false;
+            }
+            AnalysisKind::Ancova(a) => {
+                state.two_group_more_methods_open = false;
+                state.two_group_advanced_open = false;
+                state.stat_more_post_hoc_open = is_secondary_stat_post_hoc_method(a.multiplicity.method);
+            }
+            AnalysisKind::FactorialAnova(f) => {
+                state.two_group_more_methods_open = false;
+                state.two_group_advanced_open = false;
+                state.stat_more_post_hoc_open = is_secondary_stat_post_hoc_method(f.multiplicity.method);
+            }
+            AnalysisKind::NestedComparison(n) => {
+                state.two_group_more_methods_open = false;
+                state.two_group_advanced_open = false;
+                state.stat_more_post_hoc_open = is_secondary_stat_post_hoc_method(n.multiplicity.method);
+            }
+            AnalysisKind::MultipleRowTTests(m) => {
+                state.two_group_more_methods_open = false;
+                state.two_group_advanced_open = false;
+                state.stat_more_post_hoc_open = is_secondary_stat_post_hoc_method(m.multiplicity.method);
+            }
+            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
+                state.two_group_more_methods_open = false;
+                state.two_group_advanced_open = false;
+                state.stat_more_post_hoc_open = is_secondary_stat_post_hoc_method(multiplicity.method);
+            }
+            _ => {
+                state.two_group_more_methods_open = false;
+                state.two_group_advanced_open = false;
+                state.stat_more_post_hoc_open = false;
+            }
+        }
     } else {
         if !tabs.iter().any(|t| t.slug == state.active_tab) || !evaluate_edit_params_tab(ep, &state.active_tab).enabled {
             state.active_tab = first_enabled_tab.to_owned();
@@ -697,6 +740,14 @@ pub fn render_stat_params_modal(
         let spec_title = spec.custom_title.as_deref().unwrap_or("");
         if !ctx.egui_wants_keyboard_input() && state.custom_title_draft != spec_title {
             state.custom_title_draft = spec_title.to_owned();
+        }
+        let spec_unit = spec.experimental_unit.as_deref().unwrap_or("");
+        if !ctx.egui_wants_keyboard_input() && state.experimental_unit_draft != spec_unit {
+            state.experimental_unit_draft = spec_unit.to_owned();
+        }
+        let spec_est = spec.target_estimand.as_deref().unwrap_or("");
+        if !ctx.egui_wants_keyboard_input() && state.target_estimand_draft != spec_est {
+            state.target_estimand_draft = spec_est.to_owned();
         }
     }
 
@@ -709,7 +760,8 @@ pub fn render_stat_params_modal(
 
     let mut report = show_analysis_modal(
         AnalysisModalHost { ctx, tokens, meta, intents, state },
-        ModalShellSpec::analysis_dialog(ctx, "dialog.edit_analysis_parameters", &header_title, 780.0, 680.0)
+        ModalShellSpec::analysis_dialog(ctx, "dialog.edit_analysis_parameters", &header_title, 780.0, 772.0)
+            .with_auto_height()
             .with_banner(Some(&banner), "edit.resolved_test_banner")
             .with_footer_reserve(if compact_footer { 78.0 } else { 42.0 }),
         |ui, state, meta, intents| {
@@ -757,21 +809,20 @@ pub fn render_stat_params_modal(
         },
         |ui, state, _w, _h, meta, intents| {
             if state.show_method_reference {
-                egui::Frame::NONE
-                    .fill(tokens.panel_bg)
-                    .stroke(Stroke::new(1.0, tokens.border))
-                    .corner_radius(CornerRadius::same(4))
-                    .inner_margin(Vec2::new(8.0, 6.0))
-                    .show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new("Method Reference & Citations")
-                                .font(crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens))
-                                .strong()
-                                .color(tokens.text_strong),
-                        );
-                        ui.label(egui::RichText::new(method_reference_text(spec)).small().color(tokens.text_primary));
-                    });
-                ui.add_space(6.0);
+                let focus = state.method_reference_focus.clone();
+                super::render_method_reference_panel(
+                    ui,
+                    tokens,
+                    meta,
+                    locale,
+                    method_reference_text(spec),
+                    focus.as_ref(),
+                    &mut state.show_method_reference,
+                );
+                if !state.show_method_reference {
+                    state.method_reference_focus = None;
+                }
+                ui.add_space(tokens.metrics.space_sm);
             }
             let tab_slug = state.active_tab.clone();
             render_stat_params_tab_body(ui, state, StatTabBodyCtx { app, ep, spec, tab_slug: &tab_slug }, tokens, meta, intents);
@@ -804,12 +855,20 @@ pub fn render_stat_params_modal(
         },
     );
 
+    if let Some(drill_up) = crate::egui_shell::ui_kit::take_method_reference_drill_up(ctx) {
+        state.show_method_reference = true;
+        state.method_reference_focus = Some(drill_up);
+        ctx.request_repaint();
+    }
+
     // Keyboard navigation: Ctrl+Tab/Ctrl+PageDown/Up between enabled tabs, Escape/Enter
     let enter_ok_enabled = base_ok_en.enabled && state.numeric_field_errors.is_empty();
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         if state.show_method_reference {
             state.show_method_reference = false;
+            state.method_reference_focus = None;
         } else {
+            let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         }
     } else if !wants_kb_before
@@ -818,14 +877,14 @@ pub fn render_stat_params_modal(
         && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
     {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-    } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::Tab)
-        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageDown)
-    {
-        step_stat_tab(ep, &tabs, state, 1, intents);
     } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)
         || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageUp)
     {
         step_stat_tab(ep, &tabs, state, -1, intents);
+    } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::Tab)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::CTRL, Key::PageDown)
+    {
+        step_stat_tab(ep, &tabs, state, 1, intents);
     }
 
     report.resolved_test_banner = banner;
@@ -874,7 +933,7 @@ fn render_stat_params_tab_body(
     let doc = app.document();
     match tab_slug {
         "data" => render_stat_mv_data_tab(ui, doc, spec, tokens, meta, intents),
-        "range" => render_linear_range_tab(ui, state, spec, tokens, meta, intents),
+        "range" => render_linear_range_tab(ui, app, state, spec, tokens, meta, intents),
         "repeated_measures" => {
             let mut rcx = crate::egui_shell::ShellRenderCtx::new(app, tokens, meta, intents, crate::inspect::ZLayer::ModalDialog);
             render_stat_rm_tab(ui, &mut rcx, ep, spec, state);
@@ -883,7 +942,7 @@ fn render_stat_params_tab_body(
             let mut rcx = crate::egui_shell::ShellRenderCtx::new(app, tokens, meta, intents, crate::inspect::ZLayer::ModalDialog);
             render_stat_multiplicity_tab(ui, &mut rcx, ep, spec, state);
         }
-        "options" => render_stat_options_tab(ui, spec, tokens, meta, intents),
+        "options" => render_stat_options_tab(ui, state, spec, tokens, meta, intents),
         "diagnostics" => render_stat_diagnostics_tab(ui, app, spec, tokens, meta, intents),
         _ => {
             let mut rcx = crate::egui_shell::ShellRenderCtx::new(app, tokens, meta, intents, crate::inspect::ZLayer::ModalDialog);
@@ -894,6 +953,7 @@ fn render_stat_params_tab_body(
 
 fn render_linear_range_tab(
     ui: &mut Ui,
+    app: &UiApp,
     state: &mut StatsModalsEguiState,
     spec: &curvebook_doc::AnalysisSpec,
     tokens: &Tokens,
@@ -959,6 +1019,7 @@ fn render_linear_range_tab(
         },
         &mut state.lin_segments_draft,
     );
+    super::linear_regression::validate_and_render_linear_range_errors(&mut form, &app.locale_preset, state);
 }
 
 fn render_stat_design_tab(
@@ -1007,7 +1068,14 @@ fn render_stat_design_tab(
         AnalysisKind::Survival(surv) => render_survival_design(ui, rcx, state, spec, surv),
         AnalysisKind::Contingency(c) => render_contingency_design(ui, ContingencyDesignCtx { doc, ep, spec, c }, rcx.tokens, rcx.meta, rcx.intents),
         AnalysisKind::Multivariate(mv) => {
-            render_multivariate_design_controls(ui, MultivariateDesignCtx { doc, ep, spec, mv }, rcx.tokens, rcx.meta, rcx.intents);
+            render_multivariate_design_controls(
+                ui,
+                MultivariateDesignCtx { doc, ep, spec, mv, locale_preset: &rcx.app.locale_preset },
+                state,
+                rcx.tokens,
+                rcx.meta,
+                rcx.intents,
+            );
         }
         _ => render_misc_stats_design(ui, rcx, state, spec),
     }
@@ -1026,11 +1094,11 @@ fn render_stat_rm_tab(
     let intents = &mut *rcx.intents;
     let reml_active = state.predicate_cache.is_reml_mixed_effects_active(app.mutation_seq(), ep, app.document());
     let mut form = FormCtx::modal(ui, tokens, meta);
-    match &spec.kind {
-        AnalysisKind::FactorialAnova(f) => {
-            let rm_active = f.repeated_measures != RepeatedMeasuresDesign::None;
-            let fac_reml_ctrl_en = r1_sphericity_or_reml_control(rm_active);
-            let sph_en = r1b_sphericity_correction(rm_active, reml_active);
+    if let AnalysisKind::FactorialAnova(f) = &spec.kind {
+        let (fac_reml_ctrl_en, sph_en) = super::factorial_mv::factorial_rm_enablements(app.document(), spec, f, reml_active);
+        if f.three_way {
+            super::factorial_mv::render_factorial_three_way_rm_controls(&mut form, app.document(), spec, f, ep.pending_create, intents);
+        } else {
             form.section_title_with_tooltip(
                 "Repeated-Measures Matching Axis",
                 "Specify whether repeated measurements on the same subject are arranged across rows or columns.",
@@ -1046,196 +1114,60 @@ fn render_stat_rm_tab(
             ) {
                 edit_analysis_draft(spec, intents, |kind| {
                     if let AnalysisKind::FactorialAnova(fa) = kind {
-                        fa.repeated_measures = rm;
+                        fa.set_repeated_measures_design(rm, ep.pending_create);
                     }
                 });
             }
-            form.ui.add_space(4.0);
-            form.section_title_with_tooltip(
-                tr(form.tokens.locale, "stat_params.fac.sphericity_title"),
-                "Correct within-subject F-test degrees of freedom when variances of differences are unequal (Geisser-Greenhouse).",
-            );
-            if let Some(corr) = form.radio_grid(
-                [
-                    RadioItem::new(
-                        "edit.fac.sphericity.none",
-                        tr(form.tokens.locale, "stat_params.fac.sphericity.none"),
-                        RmSphericityCorrection::None,
-                    )
+        }
+        form.ui.add_space(4.0);
+        form.section_title_with_tooltip(
+            tr(form.tokens.locale, "stat_params.fac.sphericity_title"),
+            "Correct within-subject F-test degrees of freedom when variances of differences are unequal (Greenhouse\u{2013}Geisser).",
+        );
+        if let Some(corr) = form.radio_grid(
+            [
+                RadioItem::new("edit.fac.sphericity.none", tr(form.tokens.locale, "stat_params.fac.sphericity.none"), RmSphericityCorrection::None)
                     .with_enablement(sph_en.clone()),
-                    RadioItem::new(
-                        "edit.fac.sphericity.gg",
-                        tr(form.tokens.locale, "stat_params.fac.sphericity.gg"),
-                        RmSphericityCorrection::GreenhouseGeisser,
-                    )
-                    .with_enablement(sph_en.clone()),
-                    RadioItem::new(
-                        "edit.fac.sphericity.hf",
-                        tr(form.tokens.locale, "stat_params.fac.sphericity.hf"),
-                        RmSphericityCorrection::HuynhFeldt,
-                    )
-                    .with_enablement(sph_en),
-                ],
-                |&c| f.sphericity_correction == c,
-            ) {
-                edit_analysis_draft(spec, intents, |kind| {
-                    if let AnalysisKind::FactorialAnova(fa) = kind {
-                        fa.sphericity_correction = corr;
-                    }
-                });
-            }
-            form.ui.add_space(4.0);
-            let reml_chk_en = if reml_active && !f.mixed_effects_reml {
-                ControlEnablement::disabled(
-                    "Mixed-Effects REML is automatically required by incomplete RM blocks, unstructured, or AR(1) covariance.",
+                RadioItem::new(
+                    "edit.fac.sphericity.gg",
+                    tr(form.tokens.locale, "stat_params.fac.sphericity.gg"),
+                    RmSphericityCorrection::GreenhouseGeisser,
                 )
-            } else {
-                fac_reml_ctrl_en.clone()
-            };
-            if form.modal_checkbox(
-                "edit.rm.mixed_effects_reml",
-                "Fit Mixed-Effects REML (handles missing cells)",
-                f.mixed_effects_reml || reml_active,
-                &reml_chk_en,
-            ) {
-                edit_analysis_draft(spec, intents, |kind| {
-                    if let AnalysisKind::FactorialAnova(fa) = kind {
-                        fa.mixed_effects_reml = !f.mixed_effects_reml;
-                    }
-                });
-            }
-            render_df_method_picker(form.ui, spec, f.df_method, &fac_reml_ctrl_en, form.tokens, form.meta, intents);
-            render_cov_structure_picker(form.ui, spec, f.residual_covariance, &fac_reml_ctrl_en, form.tokens, form.meta, intents);
+                .with_enablement(sph_en.clone())
+                .with_definition(super::anova_term_definition(form.tokens.locale, super::AnovaTerm::GeisserGreenhouse)),
+                RadioItem::new("edit.fac.sphericity.hf", tr(form.tokens.locale, "stat_params.fac.sphericity.hf"), RmSphericityCorrection::HuynhFeldt)
+                    .with_enablement(sph_en)
+                    .with_definition(super::anova_term_definition(form.tokens.locale, super::AnovaTerm::HuynhFeldt)),
+            ],
+            |&c| f.sphericity_correction == c,
+        ) {
+            edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::FactorialAnova(fa) = kind {
+                    fa.set_sphericity_correction(corr);
+                }
+            });
         }
-        AnalysisKind::TwoGroupComparison(_) => {
-            let paired_en = state.predicate_cache.paired_or_matched_allowed(app.mutation_seq(), app.document(), spec.source_sheet_id.as_ref());
-            form.section_title_with_tooltip(
-                "Within-Subject Matching",
-                "Indicate whether each row represents repeated measurements on the same subject or matched block.",
-            );
-            if form.modal_checkbox("edit.paired_or_matched", "Each row is a matched subject pair", ep.paired_or_matched, &paired_en) {
-                intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.paired_or_matched") });
-            }
-        }
-        _ => {}
-    }
-}
-
-fn render_stat_multiplicity_tab(
-    ui: &mut Ui,
-    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
-    ep: &EditAnalysisParametersState,
-    spec: &curvebook_doc::AnalysisSpec,
-    state: &mut StatsModalsEguiState,
-) {
-    let app = rcx.app;
-    let tokens = rcx.tokens;
-    let meta = &mut *rcx.meta;
-    let intents = &mut *rcx.intents;
-    let reml_active = state.predicate_cache.is_reml_mixed_effects_active(app.mutation_seq(), ep, app.document());
-    let cur = match &spec.kind {
-        AnalysisKind::Ancova(a) => a.multiplicity.method,
-        AnalysisKind::FactorialAnova(f) => f.multiplicity.method,
-        AnalysisKind::NestedComparison(n) => n.multiplicity.method,
-        AnalysisKind::MultipleRowTTests(m) => m.multiplicity.method,
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => multiplicity.method,
-        _ => MultiplicityMethod::None,
-    };
-    let is_row_t = matches!(spec.kind, AnalysisKind::MultipleRowTTests(_));
-    let default_ctrl_col = match cur {
-        MultiplicityMethod::Dunnett { control_column } => control_column,
-        _ => spec.selected_data_sets.first().copied().unwrap_or(ep.control_column),
-    };
-    let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title_with_tooltip(
-        "Multiplicity Adjustment / Post-Hoc Method",
-        "Choose how p-values and confidence intervals are adjusted when performing multiple pairwise comparisons.",
-    );
-    let locale = form.tokens.locale;
-    let items = [
-        ("tukey", "Tukey HSD (all-pairs)", MultiplicityMethod::TukeyHsd),
-        ("bonferroni", "Bonferroni (FWER)", MultiplicityMethod::Bonferroni),
-        ("holm_bonferroni", tr(locale, "stat_params.post_hoc.holm_bonferroni_desc"), MultiplicityMethod::HolmBonferroni),
-        ("hochberg", tr(locale, "stat_params.post_hoc.hochberg_desc"), MultiplicityMethod::Hochberg),
-        ("hommel", tr(locale, "stat_params.post_hoc.hommel_desc"), MultiplicityMethod::Hommel),
-        ("sidak", "Sidak (FWER)", MultiplicityMethod::Sidak),
-        ("holm_sidak", "Holm-Sidak (step-down FWER)", MultiplicityMethod::HolmSidak),
-        ("duncan", tr(locale, "stat_params.post_hoc.duncan_desc"), MultiplicityMethod::Duncan),
-        ("scheffe", "Scheff\u{00e9} (simultaneous contrasts)", MultiplicityMethod::Scheffe),
-        ("dunnett", "Dunnett (compare vs. control)", MultiplicityMethod::Dunnett { control_column: default_ctrl_col }),
-        ("bh", "Benjamini-Hochberg (FDR)", MultiplicityMethod::BenjaminiHochbergFdr),
-        ("bky", "Two-Stage BKY (adaptive FDR)", MultiplicityMethod::TwoStageBkyFdr),
-        ("none", "None (uncorrected)", MultiplicityMethod::None),
-    ]
-    .into_iter()
-    .map(|(slug, lbl, m)| {
-        let en = if is_row_t
-            && matches!(
-                m,
-                MultiplicityMethod::TukeyHsd | MultiplicityMethod::Duncan | MultiplicityMethod::Scheffe | MultiplicityMethod::Dunnett { .. }
-            ) {
-            ControlEnablement::disabled(
-                "Multiple Row t-Tests support Bonferroni, Holm-Bonferroni, Hochberg, Hommel, Sidak, Holm-Sidak, BH/BKY/BY FDR, or None.",
-            )
+        form.ui.add_space(4.0);
+        let reml_chk_en = if reml_active && !f.mixed_effects_reml {
+            ControlEnablement::disabled("Mixed-Effects REML is automatically required by incomplete RM blocks, unstructured, or AR(1) covariance.")
         } else {
-            r1b_post_hoc_option_enabled(ep.assume_gaussian, reml_active, m)
+            fac_reml_ctrl_en.clone()
         };
-        RadioItem::new(format!("edit.post_hoc.{slug}"), lbl, m).with_enablement(en)
-    });
-    if let Some(method) = form.radio_grid(items, |&m| match (cur, m) {
-        (MultiplicityMethod::Dunnett { .. }, MultiplicityMethod::Dunnett { .. }) => true,
-        _ => cur == m,
-    }) {
-        let clear_pairs = !curvebook_doc::MultiplicitySpec::supports_selected_pairs(method);
-        let clear_ctrl = matches!(method, MultiplicityMethod::Dunnett { .. }) || !curvebook_doc::MultiplicitySpec::supports_control_column(method);
-        edit_analysis_draft(spec, intents, |kind| {
-            let mult_opt = match kind {
-                AnalysisKind::Ancova(a) => Some(&mut a.multiplicity),
-                AnalysisKind::FactorialAnova(f) => Some(&mut f.multiplicity),
-                AnalysisKind::NestedComparison(n) => Some(&mut n.multiplicity),
-                AnalysisKind::MultipleRowTTests(mr) => Some(&mut mr.multiplicity),
-                AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => Some(multiplicity),
-                _ => None,
-            };
-            if let Some(mult) = mult_opt {
-                mult.method = method;
-                if clear_ctrl {
-                    mult.control_column = None;
+        if form.modal_checkbox_with_definition(
+            "edit.rm.mixed_effects_reml",
+            "Fit Mixed-Effects REML (handles missing cells)",
+            f.mixed_effects_reml || reml_active,
+            &reml_chk_en,
+            super::anova_term_definition(form.tokens.locale, super::AnovaTerm::MixedEffectsReml),
+        ) {
+            edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::FactorialAnova(fa) = kind {
+                    fa.mixed_effects_reml = !f.mixed_effects_reml;
                 }
-                if clear_pairs {
-                    mult.selected_pairs = None;
-                }
-            }
-        });
-    }
-    if let MultiplicityMethod::Dunnett { control_column } = cur {
-        let titles = column_titles_for_draft(app.document(), spec.source_sheet_id.as_ref());
-        if !titles.is_empty() {
-            form.ui.add_space(6.0);
-            form.section_title_with_tooltip(
-                "Dunnett Control Group Column",
-                "Select the reference control group that every other treatment group is compared against.",
-            );
-            if let Some(ci) = form.segmented_row(
-                titles
-                    .iter()
-                    .enumerate()
-                    .filter(|(ci, _)| {
-                        spec.selected_data_sets.is_empty()
-                            || matches!(spec.kind, AnalysisKind::Ancova(_) | AnalysisKind::FactorialAnova(_))
-                            || spec.selected_data_sets.contains(ci)
-                    })
-                    .map(|(ci, col_title)| SegmentItem::new(format!("edit.post_hoc.control_col.{ci}"), col_title.as_str(), ci, control_column == ci)),
-            ) {
-                let updated = MultiplicityMethod::Dunnett { control_column: ci };
-                edit_analysis_draft(spec, intents, |kind| match kind {
-                    AnalysisKind::Ancova(a) => a.multiplicity.method = updated,
-                    AnalysisKind::FactorialAnova(f) => f.multiplicity.method = updated,
-                    AnalysisKind::NestedComparison(n) => n.multiplicity.method = updated,
-                    AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => multiplicity.method = updated,
-                    _ => {}
-                });
-            }
+            });
         }
+        render_df_method_picker(form.ui, spec, f.df_method, &fac_reml_ctrl_en, form.tokens, form.meta, intents);
+        render_cov_structure_picker(form.ui, spec, f.residual_covariance, &fac_reml_ctrl_en, form.tokens, form.meta, intents);
+        super::factorial_mv::render_factorial_reml_on_missing(&mut form, spec, f, &fac_reml_ctrl_en, intents);
     }
 }

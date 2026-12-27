@@ -9,16 +9,16 @@ use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 
-use curvebook_doc::{CiBound, CurveSamplePoint, FitMethod, FittedCurveOverlay, WeightingScheme};
+use curvebook_doc::{CiBound, CurveSamplePoint, FitMethod, FittedCurveOverlay, ReplicateFitMode, WeightingScheme};
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::roots::{RootOptions, brent_root};
 use curvebook_math::sum::NeumaierSum;
 
-use crate::library::ParametricModel;
 use crate::solver::layout::{ParamBinding, ParameterLayout};
 use crate::solver::lm::{fd_step_size, mat_get};
 use crate::solver::results::{InferenceAvailability, InterpolatedUnknown, SolverConfig};
-use crate::types::{DatasetSeries, UnknownResponse};
+use curvebook_fit_models::library::ParametricModel;
+use curvebook_fit_models::types::{DatasetSeries, UnknownResponse};
 
 pub(in crate::solver) struct CurveOverlayContext<'a> {
     pub(in crate::solver) model: &'a dyn ParametricModel,
@@ -79,10 +79,19 @@ pub(in crate::solver) fn build_curve_overlay(ctx: &CurveOverlayContext<'_>) -> F
     let x_lo_opt = ctx.solver.plot_x_min.filter(|v| v.is_finite()).or(if data_x_min.is_finite() { Some(data_x_min) } else { None });
     let x_hi_opt = ctx.solver.plot_x_max.filter(|v| v.is_finite()).or(if data_x_max.is_finite() { Some(data_x_max) } else { None });
     let (x_min, x_max) = match (x_lo_opt, x_hi_opt) {
-        (Some(lo), Some(hi)) if (hi - lo).abs() >= 1e-15 => (lo.min(hi), lo.max(hi)),
-        (Some(lo), Some(_)) => (lo - 1.0, lo + 1.0),
-        (Some(lo), None) => (lo, lo + 2.0),
-        (None, Some(hi)) => (hi - 2.0, hi),
+        (Some(lo), Some(hi)) if hi != lo => (lo.min(hi), lo.max(hi)),
+        (Some(lo), Some(_)) => {
+            let pad = if lo != 0.0 { lo.abs() * 0.1 } else { 1.0 };
+            if (lo - pad).is_finite() && (lo + pad).is_finite() { (lo - pad, lo + pad) } else { (lo, lo) }
+        }
+        (Some(lo), None) => {
+            let pad = if lo != 0.0 { lo.abs() * 0.2 } else { 2.0 };
+            if (lo + pad).is_finite() { (lo, lo + pad) } else { (lo, lo) }
+        }
+        (None, Some(hi)) => {
+            let pad = if hi != 0.0 { hi.abs() * 0.2 } else { 2.0 };
+            if (hi - pad).is_finite() { (hi - pad, hi) } else { (hi, hi) }
+        }
         (None, None) => (-1.0, 1.0),
     };
 
@@ -124,17 +133,7 @@ pub(in crate::solver) fn build_curve_overlay(ctx: &CurveOverlayContext<'_>) -> F
             g.fill(0.0);
             let mut grad_ok = false;
             if ctx.model.grad(&[x], ctx.ds_params, model_ds_idx, &mut grad_buf) {
-                grad_ok = true;
-                for (p_idx, &gv) in grad_buf.iter().enumerate().take(p_m) {
-                    if let ParamBinding::Free(slot) = ctx.layout.bindings[ctx.ds_local_idx][p_idx] {
-                        let next_g = g[slot] + gv;
-                        if !gv.is_finite() || !next_g.is_finite() {
-                            grad_ok = false;
-                            break;
-                        }
-                        g[slot] = next_g;
-                    }
-                }
+                grad_ok = accumulate_analytic_grad(&ctx.layout.bindings, ctx.ds_local_idx, p_m, &grad_buf, &mut g);
             }
             if !grad_ok {
                 let pt = DeltaGradPoint { ds_local_idx: ctx.ds_local_idx, model_ds_idx, x, y0: Some(y) };
@@ -196,6 +195,25 @@ pub(in crate::solver) struct DeltaGradScratch<'a> {
     pub(in crate::solver) g_out: &'a mut [f64],
 }
 
+fn accumulate_analytic_grad(bindings: &[Vec<ParamBinding>], ds_local_idx: usize, p_m: usize, grad_buf: &[f64], g: &mut [f64]) -> bool {
+    let Some(row) = bindings.get(ds_local_idx) else {
+        return false;
+    };
+    for (&gv, binding) in grad_buf.iter().zip(row.iter()).take(p_m) {
+        if let ParamBinding::Free(slot) = *binding {
+            let Some(g_slot) = g.get_mut(slot) else {
+                return false;
+            };
+            let next_g = *g_slot + gv;
+            if !gv.is_finite() || !next_g.is_finite() {
+                return false;
+            }
+            *g_slot = next_g;
+        }
+    }
+    true
+}
+
 pub(in crate::solver) fn delta_grad_at_x_into(
     model: &dyn ParametricModel,
     layout: &ParameterLayout,
@@ -206,44 +224,51 @@ pub(in crate::solver) fn delta_grad_at_x_into(
     let DeltaGradPoint { ds_local_idx, model_ds_idx, x, y0 } = pt;
     let DeltaGradScratch { work, work_params, g_out } = scratch;
     let k = layout.k_free();
+    if theta.len() < k || work.len() < k || g_out.len() < k || layout.free_slots.len() < k {
+        return false;
+    }
     g_out.fill(0.0);
     work.copy_from_slice(theta);
     let mut cached_y0 = y0.filter(|v| v.is_finite());
-    for slot in 0..k {
-        let info = &layout.free_slots[slot];
+    for (slot, ((info, &xj), g_slot)) in layout.free_slots.iter().zip(theta.iter()).zip(g_out.iter_mut()).enumerate().take(k) {
         if let Some(local_d) = info.ds_local_idx
             && local_d != ds_local_idx
         {
             continue;
         }
-        let xj = theta[slot];
         let (lb, ub) = (info.lower, info.upper);
         let h_c = fd_step_size(xj, 1e-6, lb, ub);
         let in_ub_c = h_c > 0.0 && ub.is_none_or(|u| xj + h_c <= u);
         let in_lb_c = h_c > 0.0 && lb.is_none_or(|l| xj - h_c >= l);
 
         let fp = if in_ub_c {
-            work[slot] = xj + h_c;
+            if let Some(w_slot) = work.get_mut(slot) {
+                *w_slot = xj + h_c;
+            }
             layout.expand_params_into(work, ds_local_idx, work_params);
             model.eval(&[x], work_params, model_ds_idx).filter(|v| v.is_finite())
         } else {
             None
         };
         let fm = if in_lb_c {
-            work[slot] = xj - h_c;
+            if let Some(w_slot) = work.get_mut(slot) {
+                *w_slot = xj - h_c;
+            }
             layout.expand_params_into(work, ds_local_idx, work_params);
             model.eval(&[x], work_params, model_ds_idx).filter(|v| v.is_finite())
         } else {
             None
         };
-        work[slot] = xj;
+        if let Some(w_slot) = work.get_mut(slot) {
+            *w_slot = xj;
+        }
 
         if let (Some(p), Some(m)) = (fp, fm) {
             let deriv = (p - m) / (2.0 * h_c);
             if !deriv.is_finite() {
                 return false;
             }
-            g_out[slot] = deriv;
+            *g_slot = deriv;
             continue;
         }
 
@@ -267,14 +292,18 @@ pub(in crate::solver) fn delta_grad_at_x_into(
             if h_f <= 0.0 || lb.is_some_and(|l| x_try < l) || ub.is_some_and(|u| x_try > u) {
                 continue;
             }
-            work[slot] = x_try;
+            if let Some(w_slot) = work.get_mut(slot) {
+                *w_slot = x_try;
+            }
             layout.expand_params_into(work, ds_local_idx, work_params);
             let f_try = model.eval(&[x], work_params, model_ds_idx).filter(|v| v.is_finite());
-            work[slot] = xj;
+            if let Some(w_slot) = work.get_mut(slot) {
+                *w_slot = xj;
+            }
             if let Some(val) = f_try {
                 let deriv = (val - base_y) * (sign / h_f);
                 if deriv.is_finite() {
-                    g_out[slot] = deriv;
+                    *g_slot = deriv;
                     set = true;
                     break;
                 }
@@ -291,7 +320,7 @@ pub(in crate::solver) fn delta_grad_at_x_into(
             if !fallback.is_finite() {
                 return false;
             }
-            g_out[slot] = fallback;
+            *g_slot = fallback;
         }
     }
     true
@@ -312,18 +341,7 @@ pub(in crate::solver) fn delta_grad_at_x(
     let mut g = vec![0.0_f64; k];
     let mut grad_buf = vec![0.0_f64; p_m];
     if model.grad(&[x], ds_params, model_ds_idx, &mut grad_buf) {
-        let mut ok = true;
-        for (p_idx, &gv) in grad_buf.iter().enumerate().take(p_m) {
-            if let ParamBinding::Free(slot) = layout.bindings[ds_local_idx][p_idx] {
-                let next_g = g[slot] + gv;
-                if !gv.is_finite() || !next_g.is_finite() {
-                    ok = false;
-                    break;
-                }
-                g[slot] = next_g;
-            }
-        }
-        if ok {
+        if accumulate_analytic_grad(&layout.bindings, ds_local_idx, p_m, &grad_buf, &mut g) {
             return Some(g);
         }
         g.fill(0.0);
@@ -337,18 +355,29 @@ pub(in crate::solver) fn delta_grad_at_x(
 
 pub(in crate::solver) fn dataset_active_slots(layout: &ParameterLayout, cov_u: &DenseMatrix, ds_local_idx: usize) -> Vec<usize> {
     let n = layout.k_free().min(cov_u.nrows()).min(cov_u.ncols());
-    (0..n).filter(|&slot| layout.free_slots[slot].ds_local_idx.is_none_or(|local_d| local_d == ds_local_idx)).collect()
+    layout
+        .free_slots
+        .iter()
+        .enumerate()
+        .take(n)
+        .filter(|(_, slot)| slot.ds_local_idx.is_none_or(|local_d| local_d == ds_local_idx))
+        .map(|(idx, _)| idx)
+        .collect()
 }
 
 pub(in crate::solver) fn quadratic_form_active(m: &DenseMatrix, v: &[f64], active: &[usize]) -> f64 {
     let mut acc = NeumaierSum::new();
     for &i in active {
-        let vi = v[i];
+        let Some(&vi) = v.get(i) else {
+            continue;
+        };
         if vi == 0.0 {
             continue;
         }
         for &j in active {
-            let vj = v[j];
+            let Some(&vj) = v.get(j) else {
+                continue;
+            };
             if vj == 0.0 {
                 continue;
             }
@@ -436,9 +465,10 @@ pub(in crate::solver) fn plateau_tag_for_target(
     }
     let y_lo = ya.min(yb);
     let y_hi = ya.max(yb);
-    if y_target > y_hi + 1e-12 {
+    let tol = 1e-12 * y_lo.abs().max(y_hi.abs()).max(f64::MIN_POSITIVE);
+    if y_target > y_hi + tol {
         Some("AboveTopPlateau")
-    } else if y_target < y_lo - 1e-12 {
+    } else if y_target < y_lo - tol {
         Some("BelowBottomPlateau")
     } else {
         None
@@ -475,17 +505,7 @@ impl DeltaMeanSeScratch {
         self.g.fill(0.0);
         let mut grad_ok = false;
         if ctx.model.grad(&[x], ctx.ds_params, model_ds_idx, &mut self.grad_buf) {
-            grad_ok = true;
-            for (p_idx, &gv) in self.grad_buf.iter().enumerate().take(p_m) {
-                if let ParamBinding::Free(slot) = ctx.layout.bindings[ctx.ds_local_idx][p_idx] {
-                    let next_g = self.g[slot] + gv;
-                    if !gv.is_finite() || !next_g.is_finite() {
-                        grad_ok = false;
-                        break;
-                    }
-                    self.g[slot] = next_g;
-                }
-            }
+            grad_ok = accumulate_analytic_grad(&ctx.layout.bindings, ctx.ds_local_idx, p_m, &self.grad_buf, &mut self.g);
         }
         if !grad_ok {
             let pt = DeltaGradPoint { ds_local_idx: ctx.ds_local_idx, model_ds_idx, x, y0: Some(y) };
@@ -603,7 +623,12 @@ pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: 
         UnknownResponse::Replicate { row, subcol, .. } => (row, Some(subcol)),
     };
     let y_target = target.response.value();
-    let observations = target.replicate_mean_count.map_or(1, NonZeroUsize::get) as f64;
+    let is_row_means_mode = solver.replicate_fit_mode == ReplicateFitMode::RowMeansOnly && solver.method != FitMethod::PoissonDeviance;
+    let withhold_row_means_single_rep_pred =
+        is_row_means_mode && (replicate_subcolumn.is_some() || target.replicate_mean_count.is_some_and(|c| c.get() == 1));
+    // In non-Poisson `RowMeansOnly` mode, `sigma` is already the SD of a row mean; treat an
+    // unknown row mean as 1 row-mean observation rather than dividing variance by `m` a second time.
+    let observations = if is_row_means_mode { 1.0 } else { target.replicate_mean_count.map_or(1, NonZeroUsize::get) as f64 };
     let has_explicit_weights = ds.points.iter().any(|pt| pt.explicit_weight.is_some());
     let model_ds_idx = layout.model_ds_index(ds_local_idx);
     let xb = dataset_x_bounds(ds);
@@ -704,7 +729,9 @@ pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: 
         };
         let has_pred_variance = solver.method == FitMethod::PoissonDeviance
             || new_observation_inv_weight(solver.weighting, x_hat, y_target, has_explicit_weights).is_some();
-        let pred_bounds = if has_pred_variance {
+        let pred_bounds = if withhold_row_means_single_rep_pred {
+            (CiBound::Unavailable, CiBound::Unavailable)
+        } else if has_pred_variance {
             let pred_lo_val = |x: f64, sample: Option<(f64, f64)>| -> f64 {
                 let Some((y, quad)) = sample else {
                     return f64::NAN;
@@ -746,6 +773,13 @@ pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: 
     let mut note = extrapolation_note_for_x(&xb, x_hat, plateau_hint);
     if note.is_none() && in_range_flips > 1 {
         note = Some("Non-monotone fitted curve: multiple X roots exist inside measured standard range".to_owned());
+    }
+    if withhold_row_means_single_rep_pred {
+        let rm_note = "Calibration interval withheld for single replicate in RowMeansOnly mode (residual SD reflects row means, not single-replicate scatter; use IndividualReplicates mode or a multi-replicate unknown row mean)";
+        note = Some(match note {
+            Some(existing) => format!("{existing}; {rm_note}"),
+            None => rm_note.to_owned(),
+        });
     }
 
     InterpolatedUnknown {
@@ -887,7 +921,7 @@ fn build_scan_grid(lo: f64, hi: f64, anchor: Option<f64>) -> Vec<f64> {
     {
         grid.push(a);
     }
-    grid.sort_by(f64::total_cmp);
+    grid.sort_unstable_by(f64::total_cmp);
     grid.dedup_by(|a, b| (*a - *b).abs() <= 1e-15 * a.abs().max(b.abs()).max(f64::MIN_POSITIVE));
     grid
 }

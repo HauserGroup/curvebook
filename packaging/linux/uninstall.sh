@@ -103,6 +103,7 @@ remove_file "$BIN_DIR/curvebook-cli"
 remove_file "$DATA_DIR/applications/$APP_ID.desktop"
 remove_file "$DATA_DIR/metainfo/$APP_ID.metainfo.xml"
 remove_file "$DATA_DIR/mime/packages/$APP_ID.xml"
+remove_file "$DATA_DIR/thumbnailers/$APP_ID.thumbnailer"
 
 if [ -d "$DATA_DIR/icons/hicolor" ]; then
   for size_dir in "$DATA_DIR/icons/hicolor"/*; do

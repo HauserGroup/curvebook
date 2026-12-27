@@ -1,9 +1,10 @@
 //! Canvas viewport state types, focused-pane zoom helpers, and overlay coordinate/grid utilities.
 
-use curvebook_chart::PointPt;
+use curvebook_chart::{PointPt, RectPt};
 use curvebook_doc::{LayoutItem, RectPt as DocRectPt, SheetId};
 use curvebook_math::SafeClamp;
 use curvebook_tools::bbox::{BboxCursor, BboxHandle};
+use curvebook_tools::canvas::{PhysicalUnit, SnapGuide, SnapOrientation};
 use egui::{Pos2, Rect, Stroke, pos2, vec2};
 use serde_json::json;
 
@@ -36,6 +37,8 @@ pub struct ImageTransformGestureState {
     pub current_rotation_deg: f64,
     pub initial_lock_aspect: bool,
     pub shift_unlocked: bool,
+    pub cmd_held_at_start: bool,
+    pub duplicate_on_commit: bool,
     pub initial_line_pts: Option<[(f64, f64); 2]>,
     pub current_line_pts: Option<[(f64, f64); 2]>,
 }
@@ -70,6 +73,51 @@ pub struct LayoutPanelDragState {
     pub initial_bounds_pt: DocRectPt,
     pub current_bounds_pt: DocRectPt,
     pub resize_handle: Option<BboxHandle>,
+    pub cmd_held_at_start: bool,
+    pub duplicate_on_commit: bool,
+}
+
+/// Active ruler display unit, extending [`PhysicalUnit`] with DPI-scaled pixel coordinates (`#55`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RulerDisplayUnit {
+    Millimeters,
+    Inches,
+    Points,
+    Pixels,
+}
+
+impl From<PhysicalUnit> for RulerDisplayUnit {
+    fn from(unit: PhysicalUnit) -> Self {
+        match unit {
+            PhysicalUnit::Millimeters => Self::Millimeters,
+            PhysicalUnit::Inches => Self::Inches,
+            PhysicalUnit::Points => Self::Points,
+        }
+    }
+}
+
+impl RulerDisplayUnit {
+    /// Short ruler corner label (`mm`, `in`, `pt`, `px`).
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Millimeters => "mm",
+            Self::Inches => "in",
+            Self::Points => "pt",
+            Self::Pixels => "px",
+        }
+    }
+
+    /// Cycle to the next ruler unit on corner click (`mm -> in -> pt -> px -> mm`).
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Millimeters => Self::Inches,
+            Self::Inches => Self::Points,
+            Self::Points => Self::Pixels,
+            Self::Pixels => Self::Millimeters,
+        }
+    }
 }
 
 /// Active session-only ruler drag-out guide gesture.
@@ -131,6 +179,66 @@ impl Default for CanvasPerSheetViewportState {
             manual_zoom: 1.0,
             user_zoomed_in_session: false,
         }
+    }
+}
+
+/// Return `true` when hold-to-engage `Space`-drag panning is eligible to engage on the canvas
+/// (`I4.8`, `DP4.4`, `docs/pitfalls.md` #21).
+///
+/// Strictly gated so `Space` never steals keystrokes from open modals, focused text inputs, or
+/// inline canvas text editors.
+#[must_use]
+pub(super) fn can_engage_space_pan(app: &UiApp, ctx: &egui::Context, state: &CanvasViewEguiState, viewport_enabled: bool) -> bool {
+    viewport_enabled
+        && app.active_modal_kind().is_none()
+        && !ctx.egui_wants_keyboard_input()
+        && state.editing_textbox.is_none()
+        && state.inline_text_session.is_none()
+        && state.editing_user_guide.is_none()
+        && (state.space_pan_dragging
+            || (state.image_gesture.is_none()
+                && state.layout_drag.is_none()
+                && state.direct_label_drag.is_none()
+                && state.dragging_user_guide.is_none()))
+}
+
+/// Update `state.space_pan_active` / `state.space_pan_dragging` for this frame and return whether
+/// hold-to-engage `Space` panning is currently engaged (`I4.8`, `DP4.4`, `R36.12`).
+#[must_use]
+pub(super) fn sync_space_pan_engaged(ui: &egui::Ui, app: &UiApp, state: &mut CanvasViewEguiState, viewport_enabled: bool, over_canvas: bool) -> bool {
+    let space_held = can_engage_space_pan(app, ui.ctx(), state, viewport_enabled)
+        && ui.input(|i| {
+            i.focused && i.key_down(egui::Key::Space) && !i.modifiers.ctrl && !i.modifiers.command && !i.modifiers.mac_cmd && !i.modifiers.alt
+        });
+    let engaged = space_held && (over_canvas || state.space_pan_dragging);
+    state.space_pan_active = engaged;
+    if !engaged {
+        state.space_pan_dragging = false;
+    }
+    engaged
+}
+
+/// Apply cursor feedback and primary-button pan routing while hold-to-engage `Space` panning is
+/// active (`I4.8`, `DP4.4`, `R36.12`). View navigation stays strictly off the document Undo stack.
+pub(super) fn handle_space_pan_drag(
+    ui: &egui::Ui,
+    resp: &egui::Response,
+    state: &mut CanvasViewEguiState,
+    is_secondary_split: bool,
+    intents: &mut PendingUiIntents,
+) {
+    let primary_down = ui.input(|i| i.pointer.primary_down());
+    let is_dragging = resp.dragged_by(egui::PointerButton::Primary) || (state.space_pan_dragging && primary_down);
+    if is_dragging {
+        state.space_pan_dragging = true;
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        let drag_delta = if resp.dragged_by(egui::PointerButton::Primary) { resp.drag_delta() } else { ui.input(|i| i.pointer.delta()) };
+        if drag_delta != egui::Vec2::ZERO {
+            intents.push(crate::egui_shell::UiIntent::CanvasPanDelta { secondary: is_secondary_split, delta_x: drag_delta.x, delta_y: drag_delta.y });
+        }
+    } else {
+        state.space_pan_dragging = false;
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
 }
 
@@ -213,9 +321,13 @@ pub(crate) fn apply_pane_pinch_zoom(app: &mut UiApp, secondary: bool, scale_delt
     }
 
     let (target_sid, is_secondary) = focused_pane_sheet_and_slot(app);
-    let cur_view = if is_secondary { &app.egui_views.center_stage.secondary_canvas_view } else { &app.egui_views.canvas_view };
-    let cur = if cur_view.fit_zoom_active { f64::from(cur_view.last_effective_scale.max(0.05)) } else { cur_view.manual_zoom };
+    let (cur, cur_pan) = {
+        let cur_view = if is_secondary { &app.egui_views.center_stage.secondary_canvas_view } else { &app.egui_views.canvas_view };
+        let cur = if cur_view.fit_zoom_active { f64::from(cur_view.last_effective_scale.max(0.05)) } else { cur_view.manual_zoom };
+        (cur, [f64::from(cur_view.pan_pt[0]), f64::from(cur_view.pan_pt[1])])
+    };
     app.canvas_dialogs.pan_zoom.zoom = cur;
+    app.canvas_dialogs.pan_zoom.pan_pt = cur_pan;
     app.canvas_dialogs.pan_zoom.apply_pinch_zoom(scale_delta, anchor_pt);
     let next = app.canvas_dialogs.pan_zoom.zoom.clamp_or_lo(0.1, 8.0);
     app.canvas_dialogs.canvas.zoom = next;
@@ -223,7 +335,12 @@ pub(crate) fn apply_pane_pinch_zoom(app: &mut UiApp, secondary: bool, scale_delt
     if let Some(ref sid) = target_sid {
         app.canvas_dialogs.mark_sheet_zoomed_in_session(sid);
     }
+    let next_pan = app.canvas_dialogs.pan_zoom.pan_pt;
     let view = if is_secondary { &mut app.egui_views.center_stage.secondary_canvas_view } else { &mut app.egui_views.canvas_view };
+    #[allow(clippy::cast_possible_truncation)]
+    if next_pan.iter().all(|v| v.is_finite()) {
+        view.pan_pt = [next_pan[0] as f32, next_pan[1] as f32];
+    }
     view.apply_manual_zoom(target_sid.as_ref(), next);
 }
 
@@ -238,6 +355,60 @@ pub(crate) fn apply_focused_pinch_zoom(app: &mut UiApp, scale_delta: f64, mut an
         }
     }
     apply_pane_pinch_zoom(app, secondary, scale_delta, anchor_pt);
+}
+
+/// Run `update` on the inertial camera of the focused pane's figure and draw that figure there.
+///
+/// The camera starts from the pan the pane shows and the result is limited to the same bounds as a
+/// pointer drag, so callers can report `pan_zoom.pan_pt` as the position on screen.
+pub(crate) fn apply_focused_pan<R>(app: &mut UiApp, update: impl FnOnce(&mut curvebook_tools::PanZoomInertiaState) -> R) -> R {
+    let (target_sid, is_secondary) = focused_pane_sheet_and_slot(app);
+    let figure = target_sid.filter(|id| app.document().graph_sheet(id).is_some() || app.document().layout_sheet(id).is_some());
+    let Some(sheet_id) = figure else {
+        return update(&mut app.canvas_dialogs.pan_zoom);
+    };
+    let slot = if is_secondary { &mut app.egui_views.center_stage.secondary_canvas_view } else { &mut app.egui_views.canvas_view };
+    let mut view = std::mem::take(slot);
+    super::sync_canvas_sheet_viewport_state(&mut view, app.document(), &app.canvas_dialogs, &sheet_id);
+    app.canvas_dialogs.pan_zoom.pan_pt = view.pan_pt.map(f64::from);
+    let out = update(&mut app.canvas_dialogs.pan_zoom);
+    let mut pan = app.canvas_dialogs.pan_zoom.pan_pt;
+    if let Some([mx, my]) = view.last_max_pan_pt.map(|m| m.map(f64::from)) {
+        pan = [pan[0].clamp_or_lo(-mx, mx), pan[1].clamp_or_lo(-my, my)];
+    }
+    app.canvas_dialogs.pan_zoom.pan_pt = pan;
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        view.pan_pt = pan.map(|v| v as f32);
+    }
+    let slot = if is_secondary { &mut app.egui_views.center_stage.secondary_canvas_view } else { &mut app.egui_views.canvas_view };
+    *slot = view;
+    out
+}
+
+/// Default logical display density (points per physical inch) when physical monitor size is unknown.
+pub const DEFAULT_SCREEN_PPI: f32 = 96.0;
+
+/// Compute the effective canvas scale (`eff_scale`) for 100% physical "Actual Print Size" so that
+/// 1 typographic point (`1/72 in`) renders at `1/72` physical inch on a display at `screen_ppi`.
+///
+/// Accepts `screen_ppi` down to `16.0` (e.g., 96 PPI display at 300% UI scale -> 32 PPI) and up to
+/// `800.0` (e.g., 600 PPI display at 75% UI scale -> 800 PPI) (`CB-1570`).
+#[must_use]
+pub fn actual_print_size_scale(screen_ppi: f32) -> f64 {
+    let ppi = if screen_ppi.is_finite() && (16.0..=800.0).contains(&screen_ppi) { f64::from(screen_ppi) } else { f64::from(DEFAULT_SCREEN_PPI) };
+    (ppi / 72.0).clamp_or_lo(0.1, 8.0)
+}
+
+/// Apply 100% physical "Actual Print Size" zoom (`eff_scale = screen_ppi / 72.0`) to ONLY the
+/// focused pane and its active sheet.
+pub(crate) fn apply_focused_actual_print_size_zoom(app: &mut UiApp) -> (f64, f32) {
+    let (_, is_secondary) = focused_pane_sheet_and_slot(app);
+    let view = if is_secondary { &app.egui_views.center_stage.secondary_canvas_view } else { &app.egui_views.canvas_view };
+    let ppi = if view.screen_ppi.is_finite() && (16.0..=800.0).contains(&view.screen_ppi) { view.screen_ppi } else { DEFAULT_SCREEN_PPI };
+    let scale = actual_print_size_scale(ppi);
+    let applied = apply_focused_manual_zoom(app, scale);
+    (applied, ppi)
 }
 
 /// Reset ONLY the focused pane to `Fit` (`R29.1`).
@@ -453,6 +624,47 @@ pub(super) fn point_to_segment_dist_sq(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     (p - proj).length_sq()
 }
 
+/// Constrain a move translation `(dx, dy)` to the nearest `0°`, `45°`, or `90°` axis via
+/// orthogonal projection when `Shift` is held during a canvas object move drag.
+#[must_use]
+pub(super) fn constrain_move_delta_45(dx: f64, dy: f64) -> (f64, f64) {
+    if !dx.is_finite() || !dy.is_finite() {
+        return (0.0, 0.0);
+    }
+    let ax = dx.abs();
+    let ay = dy.abs();
+    if ax == 0.0 && ay == 0.0 {
+        return (0.0, 0.0);
+    }
+    // tan(22.5°) = sqrt(2) - 1
+    const TAN_22_5_DEG: f64 = std::f64::consts::SQRT_2 - 1.0;
+    if ay <= ax * TAN_22_5_DEG {
+        (dx, 0.0)
+    } else if ax <= ay * TAN_22_5_DEG {
+        (0.0, dy)
+    } else {
+        let diag = (ax + ay) * 0.5;
+        (diag.copysign(dx), diag.copysign(dy))
+    }
+}
+
+/// Keep a snapped move on the axis chosen by [`constrain_move_delta_45`].
+///
+/// `delta` is the constrained move, `raw` the unsnapped rectangle. A diagonal move cannot follow a
+/// snap on either axis, so it keeps the raw position.
+pub(super) fn keep_snap_on_constrained_axis(delta: (f64, f64), raw: RectPt, snapped: RectPt, guides: Vec<SnapGuide>) -> (RectPt, Vec<SnapGuide>) {
+    let (x_free, y_free) = (delta.1 == 0.0 && delta.0 != 0.0, delta.0 == 0.0 && delta.1 != 0.0);
+    let rect = RectPt::new(if x_free { snapped.x } else { raw.x }, if y_free { snapped.y } else { raw.y }, raw.width, raw.height);
+    let guides = guides
+        .into_iter()
+        .filter(|g| match g.orientation {
+            SnapOrientation::Vertical => x_free,
+            SnapOrientation::Horizontal => y_free,
+        })
+        .collect();
+    (rect, guides)
+}
+
 pub(super) fn shift_modifier_held(ui: &egui::Ui) -> bool {
     ui.input(|i| {
         i.events
@@ -464,6 +676,65 @@ pub(super) fn shift_modifier_held(ui: &egui::Ui) -> bool {
                 _ => None,
             })
             .unwrap_or(i.modifiers.shift)
+    })
+}
+
+/// Return `true` when any interactive canvas drag/resize/rotate/guide/label gesture is active.
+#[must_use]
+pub(super) const fn has_active_canvas_drag(state: &CanvasViewEguiState) -> bool {
+    state.layout_drag.is_some() || state.image_gesture.is_some() || state.dragging_user_guide.is_some() || state.direct_label_drag.is_some()
+}
+
+/// Cancel any active canvas drag gesture when `Escape` is pressed, clearing snap guides and live
+/// drag previews while preserving object selection and emitting zero undo steps (`#5`).
+///
+/// Subsequent `Escape` presses when idle are left unconsumed so normal deselection still runs.
+pub(super) fn cancel_active_canvas_drag_on_escape(ui: &mut egui::Ui, enabled: bool, state: &mut CanvasViewEguiState) -> bool {
+    if !enabled
+        || !has_active_canvas_drag(state)
+        || state.editing_textbox.is_some()
+        || state.inline_text_session.is_some()
+        || ui.ctx().egui_wants_keyboard_input()
+    {
+        return false;
+    }
+    let current_mods = ui.input(|i| i.modifiers);
+    let esc = crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape)
+        || crate::egui_shell::ui_kit::consume_key_if(ui, true, current_mods, egui::Key::Escape);
+    if !esc {
+        return false;
+    }
+    state.layout_drag = None;
+    state.image_gesture = None;
+    state.dragging_user_guide = None;
+    state.direct_label_drag = None;
+    state.active_snap_guides.clear();
+    state.last_snap_readout = None;
+    state.annotation_drag_preview = None;
+    ui.ctx().request_repaint();
+    true
+}
+
+/// Return `true` when mid-drag `Ctrl`/`Cmd` temporarily suppresses snapping (`#6`).
+///
+/// Holding `Ctrl`/`Cmd` *before* starting the drag does not suppress snapping; only pressing it
+/// after the drag begins temporarily bypasses snapping.
+#[must_use]
+pub(super) const fn snap_suppressed_by_command(cmd_held_now: bool, cmd_held_at_start: bool) -> bool {
+    cmd_held_now && !cmd_held_at_start
+}
+
+pub(super) fn command_modifier_held(ui: &egui::Ui) -> bool {
+    ui.input(|i| {
+        i.events
+            .iter()
+            .rev()
+            .find_map(|ev| match ev {
+                egui::Event::PointerButton { modifiers, .. } => Some(modifiers.command),
+                egui::Event::ModifiersChanged(m) => Some(m.command),
+                _ => None,
+            })
+            .unwrap_or(i.modifiers.command)
     })
 }
 

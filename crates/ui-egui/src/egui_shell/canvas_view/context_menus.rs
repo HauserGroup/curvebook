@@ -15,6 +15,8 @@ use super::state::CanvasOverlayCtx;
 #[derive(Clone, Copy)]
 enum GraphCtxAction {
     CopyImage,
+    CopyGraphStyle,
+    PasteGraphStyle,
     PasteTable,
     PasteImage,
     InsertImage,
@@ -53,8 +55,18 @@ pub(super) fn render_graph_context_menu(
         None => Some("Copy a result table selection first"),
     };
 
+    let has_copied_style = ov.app.copied_graph_style.is_some();
     let mut entries = vec![
         ActionMenuEntry::Item(ActionMenuItem::menu_item("canvas.graph_ctx.copy_image", tr(locale, "menu.edit.copy")).command_id(Some("edit.copy"))),
+        ActionMenuEntry::Item(
+            ActionMenuItem::menu_item("canvas.graph_ctx.copy_style", tr(locale, "cmd.edit.copyGraphStyle")).command_id(Some("edit.copyGraphStyle")),
+        ),
+        ActionMenuEntry::Item(
+            ActionMenuItem::menu_item("canvas.graph_ctx.paste_style", tr(locale, "cmd.edit.pasteGraphStyle"))
+                .command_id(Some("edit.pasteGraphStyle"))
+                .enabled(has_copied_style)
+                .disabled_reason((!has_copied_style).then_some("Copy a graph style first")),
+        ),
         ActionMenuEntry::Separator,
         ActionMenuEntry::Item(
             ActionMenuItem::menu_item("canvas.graph_ctx.paste_table", tr(locale, "r13.canvas.paste_table"))
@@ -71,6 +83,8 @@ pub(super) fn render_graph_context_menu(
     ];
     let mut actions = vec![
         Some(GraphCtxAction::CopyImage),
+        Some(GraphCtxAction::CopyGraphStyle),
+        Some(GraphCtxAction::PasteGraphStyle),
         None,
         Some(GraphCtxAction::PasteTable),
         Some(GraphCtxAction::PasteImage),
@@ -114,7 +128,12 @@ pub(super) fn render_graph_context_menu(
         ui.ctx(),
         ov.tokens,
         Some(meta),
-        ActionMenuSpec::context(Id::unique(("graph_ctx_menu", gs.id.as_str())), "popup.canvas.graph_ctx", "Graph Actions", anchor),
+        ActionMenuSpec::context(
+            Id::unique(("graph_ctx_menu", ov.is_secondary_split, gs.id.as_str())),
+            "popup.canvas.graph_ctx",
+            "Graph Actions",
+            anchor,
+        ),
         &entries,
     );
 
@@ -123,6 +142,8 @@ pub(super) fn render_graph_context_menu(
     {
         match *action {
             GraphCtxAction::CopyImage => intents.push(UiIntent::WorkspaceCopy { dpi: crate::FIGURE_CLIPBOARD_DPI }),
+            GraphCtxAction::CopyGraphStyle => intents.push_ui("edit.copyGraphStyle", json!({ "sheet_id": gs.id.as_str() })),
+            GraphCtxAction::PasteGraphStyle => intents.push_ui("edit.pasteGraphStyle", json!({ "sheet_id": gs.id.as_str() })),
             GraphCtxAction::PasteTable => ov.push_scene_paste_table(&gs.id, scene_anchor, intents),
             GraphCtxAction::PasteImage => {
                 intents.push(UiIntent::PasteImageFromClipboard { target_sheet_id: gs.id.clone(), anchor_pt: Some(scene_anchor) });
@@ -135,7 +156,7 @@ pub(super) fn render_graph_context_menu(
                 intents.push_ui("ui.image.format.open", json!({ "sheet_id": gs.id.as_str(), "annotation_index": ann_idx }));
             }
             GraphCtxAction::RemoveAnnotation(ann_idx) => {
-                commit_graph_remove_annotation(gs, ann_idx, state, intents);
+                commit_graph_remove_annotation(gs, ann_idx, &ov.app.locale, state, intents);
             }
             GraphCtxAction::ToggleGrid => intents.push_ui("ui.gridOverlay.toggle", json!({})),
         }
@@ -148,6 +169,7 @@ pub(super) fn render_graph_context_menu(
 #[derive(Clone, Copy)]
 enum LayoutCtxAction<'a> {
     Reorder(usize, &'a str),
+    Distribute(&'a str),
     RemovePanel(usize),
     CopyImage,
     FormatTable(usize),
@@ -188,16 +210,29 @@ pub(super) fn render_layout_context_menu_popup(
     let mut actions: Vec<Option<LayoutCtxAction<'_>>> = Vec::new();
 
     if let Some(panel_idx) = opt_panel_idx {
-        for (wid, lbl, action_str) in [
-            ("canvas.layout_ctx.front", "Bring to Front", "bring_to_front"),
-            ("canvas.layout_ctx.forward", "Bring Forward", "bring_forward"),
-            ("canvas.layout_ctx.backward", "Send Backward", "send_backward"),
-            ("canvas.layout_ctx.back", "Send to Back", "send_to_back"),
+        let item_count = ls.spec.items.len();
+        let can_forward = item_count > 1 && panel_idx + 1 < item_count;
+        let can_backward = item_count > 1 && panel_idx > 0;
+        for (wid, lbl_key, action_str, can_move) in [
+            ("canvas.layout_ctx.front", "cmd.ui.layout.bringToFront", "bring_to_front", can_forward),
+            ("canvas.layout_ctx.forward", "cmd.ui.layout.bringForward", "bring_forward", can_forward),
+            ("canvas.layout_ctx.backward", "cmd.ui.layout.sendBackward", "send_backward", can_backward),
+            ("canvas.layout_ctx.back", "cmd.ui.layout.sendToBack", "send_to_back", can_backward),
         ] {
             entries.push(ActionMenuEntry::Item(
-                ActionMenuItem::menu_item(wid, lbl).command_id(Some("layout.reorderPanel")).value(Some(json!(action_str))),
+                ActionMenuItem::menu_item(wid, tr(locale, lbl_key))
+                    .command_id(Some("layout.reorderPanel"))
+                    .value(Some(json!(action_str)))
+                    .enabled(can_move)
+                    .disabled_reason((!can_move).then_some(if item_count <= 1 {
+                        "only one panel in layout"
+                    } else if action_str.starts_with("bring") {
+                        "panel is already at front"
+                    } else {
+                        "panel is already at back"
+                    })),
             ));
-            actions.push(Some(LayoutCtxAction::Reorder(panel_idx, action_str)));
+            actions.push(can_move.then_some(LayoutCtxAction::Reorder(panel_idx, action_str)));
         }
         entries.push(ActionMenuEntry::Separator);
         actions.push(None);
@@ -207,6 +242,21 @@ pub(super) fn render_layout_context_menu_popup(
         ActionMenuItem::menu_item("canvas.layout_ctx.copy_image", tr(locale, "menu.edit.copy")).command_id(Some("edit.copy")),
     ));
     actions.push(Some(LayoutCtxAction::CopyImage));
+    let can_distribute = ls.spec.items.len() >= 3;
+    entries.push(ActionMenuEntry::Item(
+        ActionMenuItem::menu_item("canvas.layout_ctx.distribute_horizontal", tr(locale, "canvas.layout_ctx.distribute_horizontal"))
+            .command_id(Some("layout.distribute"))
+            .enabled(can_distribute)
+            .disabled_reason((!can_distribute).then_some("Requires at least 3 panels")),
+    ));
+    actions.push(can_distribute.then_some(LayoutCtxAction::Distribute("horizontal")));
+    entries.push(ActionMenuEntry::Item(
+        ActionMenuItem::menu_item("canvas.layout_ctx.distribute_vertical", tr(locale, "canvas.layout_ctx.distribute_vertical"))
+            .command_id(Some("layout.distribute"))
+            .enabled(can_distribute)
+            .disabled_reason((!can_distribute).then_some("Requires at least 3 panels")),
+    ));
+    actions.push(can_distribute.then_some(LayoutCtxAction::Distribute("vertical")));
     entries.push(ActionMenuEntry::Separator);
     actions.push(None);
 
@@ -226,7 +276,8 @@ pub(super) fn render_layout_context_menu_popup(
             actions.push(Some(LayoutCtxAction::FormatImage(panel_idx)));
         }
         entries.push(ActionMenuEntry::Item(
-            ActionMenuItem::menu_item("canvas.layout_ctx.remove_panel", "Remove").command_id(Some("layout.removePanel")),
+            ActionMenuItem::menu_item("canvas.layout_ctx.remove_panel", tr(locale, "inspector.info.remove_constant"))
+                .command_id(Some("layout.removePanel")),
         ));
         actions.push(Some(LayoutCtxAction::RemovePanel(panel_idx)));
         entries.push(ActionMenuEntry::Separator);
@@ -250,12 +301,12 @@ pub(super) fn render_layout_context_menu_popup(
 
     entries.push(ActionMenuEntry::Separator);
     actions.push(None);
-    entries.push(ActionMenuEntry::Header("Add Graph Panel"));
+    entries.push(ActionMenuEntry::Header(tr(locale, "inspector.layout.add_graph_panel")));
     actions.push(None);
 
     if add_panel_strings.is_empty() {
         entries.push(ActionMenuEntry::Item(
-            ActionMenuItem::menu_item("canvas.layout_ctx.add_panel.empty", "No Graph Sheets")
+            ActionMenuItem::menu_item("canvas.layout_ctx.add_panel.empty", tr(locale, "inspector.layout.no_graph_sheets"))
                 .command_id(Some("layout.addPanel"))
                 .enabled(false)
                 .disabled_reason(Some("Create a graph sheet first")),
@@ -272,7 +323,12 @@ pub(super) fn render_layout_context_menu_popup(
         ui.ctx(),
         ov.tokens,
         Some(meta),
-        ActionMenuSpec::context(Id::unique(("layout_panel_ctx_menu", ls.id.as_str())), "popup.canvas.layout_ctx", "Layout Actions", anchor),
+        ActionMenuSpec::context(
+            Id::unique(("layout_panel_ctx_menu", ov.is_secondary_split, ls.id.as_str())),
+            "popup.canvas.layout_ctx",
+            "Layout Actions",
+            anchor,
+        ),
         &entries,
     );
 
@@ -281,7 +337,23 @@ pub(super) fn render_layout_context_menu_popup(
     {
         match *action {
             LayoutCtxAction::Reorder(panel_idx, action_str) => {
-                intents.push_engine("layout.reorderPanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": panel_idx, "action": action_str }));
+                let item_count = ls.spec.items.len();
+                let valid = if action_str.starts_with("bring") {
+                    item_count > 1 && panel_idx + 1 < item_count
+                } else {
+                    item_count > 1 && panel_idx > 0 && panel_idx < item_count
+                };
+                if valid {
+                    intents.push_engine("layout.reorderPanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": panel_idx, "action": action_str }));
+                    super::a11y_spatial::announce_layout_panel(
+                        &mut state.live_announcements,
+                        ov.app.document(),
+                        &ov.app.locale,
+                        ls,
+                        panel_idx,
+                        super::a11y_spatial::format_canvas_reordered,
+                    );
+                }
             }
             LayoutCtxAction::RemovePanel(panel_idx) => {
                 if state.selected_panel_index == Some(panel_idx) {
@@ -295,8 +367,19 @@ pub(super) fn render_layout_context_menu_popup(
                     state.editing_textbox = None;
                 }
                 intents.push_engine("layout.removePanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": panel_idx }));
+                super::a11y_spatial::announce_layout_panel(
+                    &mut state.live_announcements,
+                    ov.app.document(),
+                    &ov.app.locale,
+                    ls,
+                    panel_idx,
+                    super::a11y_spatial::format_canvas_removed,
+                );
             }
             LayoutCtxAction::CopyImage => intents.push(UiIntent::WorkspaceCopy { dpi: crate::FIGURE_CLIPBOARD_DPI }),
+            LayoutCtxAction::Distribute(axis) => {
+                intents.push_engine("layout.distribute", json!({ "sheet_id": ls.id.as_str(), "axis": axis, "mode": "even_span" }));
+            }
             LayoutCtxAction::FormatTable(panel_idx) => {
                 intents.push_ui("ui.embeddedTable.format.open", json!({ "sheet_id": ls.id.as_str(), "panel_index": panel_idx }));
             }
@@ -311,6 +394,7 @@ pub(super) fn render_layout_context_menu_popup(
             LayoutCtxAction::AddGraphPanel(idx) => {
                 if let Some(gs) = graphs.get(idx) {
                     intents.push_engine("layout.addPanel", json!({ "sheet_id": ls.id.as_str(), "kind": "graph", "graph_sheet_id": gs.id.as_str() }));
+                    state.live_announcements.push_polite("canvas", super::a11y_spatial::format_canvas_added(&ov.app.locale, &gs.title), None);
                 }
             }
         }

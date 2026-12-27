@@ -22,7 +22,7 @@ mod tests;
 use binary::try_scan_doc_binary_metadata;
 pub(crate) use binary::{
     check_gif_metadata_checked, check_icon_container_metadata_checked, check_png_metadata_checked, check_raster_metadata_checked,
-    detect_binary_asset_magic, scan_binary_or_svg_asset_metadata_checked,
+    detect_binary_asset_magic, scan_binary_or_svg_asset_metadata_checked, scan_binary_runtime_bytes,
 };
 use dist::scan_brand_bytes_checked;
 #[cfg(feature = "docs-site")]
@@ -57,24 +57,28 @@ struct WordList {
 
 impl WordList {
     const fn new(plain: &'static str, hyphenated: &'static str) -> Self {
-        let (b, mut mask, mut min_l, mut max_l, mut i) = (plain.as_bytes(), 0u32, usize::MAX, 0usize, 0usize);
-        while i < b.len() {
-            while i < b.len() && b[i] == b' ' {
-                i += 1;
+        let (mut rest, mut mask, mut min_l, mut max_l) = (plain.as_bytes(), 0u32, usize::MAX, 0usize);
+        while let Some((&b, tail)) = rest.split_first() {
+            if b == b' ' {
+                rest = tail;
+                continue;
             }
-            let s = i;
-            while i < b.len() && b[i] != b' ' {
-                i += 1;
+            let first = b;
+            let mut len = 1usize;
+            rest = tail;
+            while let Some((&c, next)) = rest.split_first() {
+                if c == b' ' {
+                    break;
+                }
+                len += 1;
+                rest = next;
             }
-            if i > s {
-                let len = i - s;
-                mask |= 1u32 << (b[s] - b'a');
-                if len < min_l {
-                    min_l = len;
-                }
-                if len > max_l {
-                    max_l = len;
-                }
+            mask |= 1u32 << (first - b'a');
+            if len < min_l {
+                min_l = len;
+            }
+            if len > max_l {
+                max_l = len;
             }
         }
         Self { plain, hyphenated, first_mask: mask, min_len: min_l, max_len: max_l }
@@ -87,7 +91,9 @@ impl WordList {
     #[inline]
     fn find_plain(&self, bytes: &[u8]) -> Option<&'static str> {
         let n = bytes.len();
-        (n >= self.min_len && n <= self.max_len && self.may_start_with(bytes[0]))
+        bytes
+            .first()
+            .is_some_and(|&b0| n >= self.min_len && n <= self.max_len && self.may_start_with(b0))
             .then(|| self.plain.split_ascii_whitespace().find(|w| w.len() == n && w.as_bytes().eq_ignore_ascii_case(bytes)))
             .flatten()
     }
@@ -117,7 +123,7 @@ const ROADMAP_R24_ANCHOR: &str = "r24-clean-room-prism--pzfx-project-import-with
 const PLAN_PRISM_SCOPE: &str = "plan/prism";
 const INTEROP_CORPUS_ALLOWLIST_FILE: &str = "tools/interop-corpus/src/lib.rs";
 const INTEROP_CORPUS_DEFAULT_DIR: &str = "corpus/third-party-prism";
-const PZFX_EXPORT_ALLOWLIST_FILE: &str = "crates/format/src/pzfx/export.rs";
+const PZFX_EXPORT_ALLOWLIST_FILE: &str = "crates/format-pzfx/src/export.rs";
 const PZFX_VENDOR_ROOT_ELEMENT: &str = "GraphPadPrismFile";
 const HOMEPAGE_HTML_PATH: &str = "docs/index.html";
 const HOMEPAGE_ALLOWED_PHRASES: &[(&str, usize)] = &[
@@ -136,7 +142,7 @@ const COMPARISON_ALLOWED_TEXT_PHRASES: &[(&str, usize)] = &[
 ];
 const COMPARISON_ALLOWED_META_PHRASES: &[(&str, usize)] =
     &[("CurveBook vs. GraphPad Prism", 1), ("free, open-source, offline alternative to GraphPad Prism", 2)];
-const PRISM_EXPORT_ALLOWLIST_FILE: &str = "crates/format/src/prism/export/mod.rs";
+const PRISM_EXPORT_ALLOWLIST_FILE: &str = "crates/format-archive/src/export/mod.rs";
 const PRISM_MIN_VERSION_KEY: &str = "minPrismVersion";
 const BINARY_ASSET_EXT: &str =
     "png jpg jpeg gif webp bmp tif tiff ico icns avif svgz pdf eps icc icm cur ani ase aco ttf otf ttc woff woff2 eot pfb mp4 wav mp3";
@@ -220,15 +226,8 @@ pub(crate) fn is_crates_or_apps_path(path: &str) -> bool {
 }
 pub(crate) fn is_legal_policy_doc_path(path: &str) -> bool {
     let t = norm_rel(path);
-    matches!(
-        t.as_str(),
-        "AGENTS.md"
-            | "docs/clean-room.md"
-            | "docs/ROADMAP.md"
-            | "docs/implementation/gui-layout-spec.md"
-            | "plan/curvebook-rename.md"
-            | "contribute/agents.html"
-    ) || t.ends_with("/contribute/agents.html")
+    matches!(t.as_str(), "AGENTS.md" | "docs/clean-room.md" | "docs/ROADMAP.md" | "docs/implementation/gui-layout-spec.md" | "contribute/agents.html")
+        || t.ends_with("/contribute/agents.html")
 }
 fn matches_root_or_packaged(path: &str, allow_packaged: bool, names: &[&str]) -> bool {
     let t = norm_rel(path);
@@ -287,7 +286,7 @@ pub(crate) fn mask_attributed_upstream_url<'a>(path: &str, text: &'a str, allow_
 }
 
 fn strip_prism_format_module_leaf(path: &str) -> Option<&str> {
-    let leaf = path.strip_prefix("crates/format/src/prism/")?;
+    let leaf = path.strip_prefix("crates/format-archive/src/")?;
     let leaf = leaf.strip_prefix("export/").or_else(|| leaf.strip_prefix("analyses/")).unwrap_or(leaf);
     (!leaf.is_empty() && !leaf.contains('/') && leaf.ends_with(".rs") && leaf != ".rs").then_some(leaf)
 }
@@ -334,7 +333,10 @@ fn scan_common_surface_text_checked(path: &str, ext: &str, text: &str, allow_pac
     } else if lp.ends_with(".plist")
         || lp.ends_with(".plist.in")
         || lp.ends_with(".mime.xml")
+        || lp.ends_with(".metainfo.xml")
+        || lp.ends_with(".metainfo.xml.in")
         || lp.ends_with(".desktop")
+        || lp.ends_with(".thumbnailer")
         || (ext == "xml" && path_contains_dir(&lp, "share/mime/packages"))
     {
         scan_packaging_descriptor(path, &lp, text, out);
@@ -382,8 +384,13 @@ fn scan_wxs(path: &str, text: &str, out: &mut Vec<BrandHit>) {
 }
 
 fn scan_packaging_descriptor(path: &str, lp: &str, text: &str, out: &mut Vec<BrandHit>) {
-    let (is_plist, is_desktop, mut in_key, mut in_arr) =
-        (lp.ends_with(".plist") || lp.ends_with(".plist.in"), lp.ends_with(".desktop"), false, false);
+    let (is_plist, is_desktop, is_metainfo, mut in_key, mut in_arr) = (
+        lp.ends_with(".plist") || lp.ends_with(".plist.in"),
+        lp.ends_with(".desktop") || lp.ends_with(".thumbnailer"),
+        lp.ends_with(".metainfo.xml") || lp.ends_with(".metainfo.xml.in"),
+        false,
+        false,
+    );
     let mut scratch = TokenScratch::default();
     for (idx, line) in text.lines().enumerate() {
         let (t, ln) = (line.trim(), idx + 1);
@@ -400,7 +407,10 @@ fn scan_packaging_descriptor(path: &str, lp: &str, text: &str, out: &mut Vec<Bra
             vals.split(';')
                 .filter(|x| !matches!(x.trim(), "application/x-prism-project" | "application/x-prism-xml"))
                 .for_each(|tok| collect_line_words(path, ln, tok, &BRAND_WORDS, PrismPolicy::Strict, &mut scratch, out));
+        } else if is_metainfo && matches!(t, "<mediatype>application/x-prism-project</mediatype>" | "<mediatype>application/x-prism-xml</mediatype>")
+        {
         } else if is_desktop
+            || is_metainfo
             || !matches!(
                 t,
                 "<mime-type type=\"application/x-prism-project\">" | "<mime-type type=\"application/x-prism-xml\">" | "<glob pattern=\"*.prism\"/>"
@@ -420,7 +430,7 @@ fn scan_file_checked(path: &str, text: &str, out: &mut Vec<BrandHit>) -> Result<
     } else if path == "Cargo.toml" || path.ends_with("/Cargo.toml") {
         scan_cargo_toml(path, text, out);
     } else if path == "Cargo.lock" || scan_common_surface_text_checked(path, &ext, text, false, out)? {
-    } else if path == "crates/ui-egui/locales/catalog.tsv" {
+    } else if path == "crates/i18n/locales/catalog.tsv" || path == "crates/ui-egui/locales/catalog.tsv" {
         scan_locale_catalog_tsv(path, text, out);
     } else {
         scan_text_lines(path, text, false, !is_prov && ext == "md", out);
@@ -452,14 +462,13 @@ fn scan_locale_catalog_tsv(path: &str, text: &str, out: &mut Vec<BrandHit>) {
 }
 
 fn dedup_tail_hits(hits: &mut Vec<BrandHit>, from: usize) {
-    let (mut seen, mut i) = (BTreeSet::new(), from);
-    while i < hits.len() {
-        if seen.insert((hits[i].line, hits[i].brand)) {
-            i += 1;
-        } else {
-            hits.remove(i);
-        }
-    }
+    let mut seen = BTreeSet::new();
+    let mut idx = 0usize;
+    hits.retain(|h| {
+        let keep = idx < from || seen.insert((h.line, h.brand));
+        idx += 1;
+        keep
+    });
 }
 
 fn scan_suite_lines_with_scope(path: &str, text: &str, allow_packaged: bool, out: &mut Vec<BrandHit>) {
@@ -527,17 +536,17 @@ fn mask_generated_docs_html_tokens(path: &str, line: &str) -> Option<String> {
     if norm.ends_with("/contribute/agents.html") && ((line.contains("Scope:") && line.contains(PLAN_PRISM_SCOPE)) || line.trim() == "plan/prism/") {
         rep(PLAN_PRISM_SCOPE, "plan/ref_frames");
     }
-    rep("crates/format/src/prism/", "crates/format/src/format_mod/");
+    rep("crates/format-archive/src/", "crates/format/src/format_mod/");
     TOKENS.split_ascii_whitespace().for_each(|tok| rep(tok, "format_token"));
     changed.then_some(work)
 }
 
 fn mask_capped_phrases(line: &str, allowed: &[(&str, usize)], used: &mut [usize], marker: &str) -> Option<String> {
     let (mut work, mut changed) = (line.to_owned(), false);
-    for (idx, &(phrase, cap)) in allowed.iter().enumerate() {
-        while used[idx] < cap {
+    for (&(phrase, cap), count) in allowed.iter().zip(used.iter_mut()) {
+        while *count < cap {
             let Some((before, after)) = work.split_once(phrase) else { break };
-            used[idx] += 1;
+            *count += 1;
             work = format!("{before}{marker}{after}");
             changed = true;
         }
@@ -559,8 +568,8 @@ fn scan_text_lines(path: &str, text: &str, allow_packaged: bool, is_md: bool, ou
             work = Cow::Owned(m);
         } else if path == "docs/schemas/batch-v1.schema.json" && work.trim() == "\"prism\"," {
             work = Cow::Owned(work.replace("\"prism\",", "\"fmt\","));
-        } else if path == "xtask/file-size-baseline.tsv" && work.starts_with("crates/format/src/prism/") {
-            work = Cow::Owned(work.replacen("crates/format/src/prism/", "crates/format/src/format_mod/", 1));
+        } else if path == "xtask/file-size-baseline.tsv" && work.starts_with("crates/format-archive/src/") {
+            work = Cow::Owned(work.replacen("crates/format-archive/src/", "crates/format/src/format_mod/", 1));
         } else if is_md {
             let mut rep = |from: &str, to: &str| {
                 if work.contains(from) {
@@ -571,7 +580,7 @@ fn scan_text_lines(path: &str, text: &str, allow_packaged: bool, is_md: bool, ou
             if matches!(path, "AGENTS.md" | "docs/clean-room.md") && line.contains("Scope:") {
                 rep(PLAN_PRISM_SCOPE, "plan/ref_frames");
             }
-            rep("crates/format/src/prism/", "crates/format/src/format_mod/");
+            rep("crates/format-archive/src/", "crates/format/src/format_mod/");
             for tok in
                 ["table.importPrism", "project.exportPrism", "import_prism_bytes", "export_prism_bytes", "prism.rs", "{pzfx,prism,", "{pzfx,prism}"]
             {
@@ -637,7 +646,8 @@ fn scan_part_subs(
     let (bytes, mut sub_s) = (raw.as_bytes(), rs);
     subs.clear();
     for i in (rs + 1)..re {
-        let (p, c, n) = (bytes[i - 1], bytes[i], bytes.get(i + 1).copied());
+        let (Some(&p), Some(&c)) = (bytes.get(i - 1), bytes.get(i)) else { continue };
+        let n = bytes.get(i + 1).copied();
         if ((p.is_ascii_lowercase() || p.is_ascii_digit()) && c.is_ascii_uppercase())
             || (p.is_ascii_uppercase() && c.is_ascii_uppercase() && n.is_some_and(|x| x.is_ascii_lowercase()))
             || (p.is_ascii_digit() != c.is_ascii_digit())
@@ -647,20 +657,22 @@ fn scan_part_subs(
         }
     }
     if subs.is_empty() {
-        if let Some(w) = list.find_plain(&bytes[rs..re]).filter(|&w| !is_token_match_exempt(raw, w, rs, re, policy)) {
+        if let Some(slice) = bytes.get(rs..re)
+            && let Some(w) = list.find_plain(slice).filter(|&w| !is_token_match_exempt(raw, w, rs, re, policy))
+        {
             on_match(rs, w);
         }
         return;
     }
     subs.push((sub_s, re));
-    for s in 0..subs.len() {
-        let a = subs[s].0;
-        if !list.may_start_with(bytes[a]) {
+    for (s, &(a, _)) in subs.iter().enumerate() {
+        if !bytes.get(a).is_some_and(|&ch| list.may_start_with(ch)) {
             continue;
         }
-        for count in 1..=3.min(subs.len() - s) {
-            let b = subs[s + count - 1].1;
-            if let Some(w) = list.find_plain(&bytes[a..b]).filter(|&w| !is_token_match_exempt(raw, w, a, b, policy)) {
+        for &(_, b) in subs.get(s..(s + 3).min(subs.len())).unwrap_or(&[]) {
+            if let Some(slice) = bytes.get(a..b)
+                && let Some(w) = list.find_plain(slice).filter(|&w| !is_token_match_exempt(raw, w, a, b, policy))
+            {
                 on_match(a, w);
             }
         }
@@ -669,19 +681,20 @@ fn scan_part_subs(
 
 fn scan_joined_parts(raw: &str, parts: &[(usize, usize)], list: &WordList, policy: PrismPolicy<'_>, on_match: &mut impl FnMut(usize, &'static str)) {
     let (bytes, mut buf) = (raw.as_bytes(), [0u8; 16]);
-    for i in 0..parts.len() {
-        let p0 = parts[i];
-        if !list.may_start_with(bytes[p0.0]) {
+    for (i, &p0) in parts.iter().enumerate() {
+        if !bytes.get(p0.0).is_some_and(|&ch| list.may_start_with(ch)) {
             continue;
         }
         let mut len = 0usize;
-        for (k, &(ps, pe)) in parts[i..(i + 3).min(parts.len())].iter().enumerate() {
-            let Some(next) = len.checked_add(pe - ps).filter(|&n| n <= list.max_len && n <= buf.len()) else { break };
-            buf[len..next].copy_from_slice(&bytes[ps..pe]);
+        for (k, &(ps, pe)) in parts.get(i..(i + 3).min(parts.len())).unwrap_or(&[]).iter().enumerate() {
+            let Some(next) = pe.checked_sub(ps).and_then(|d| len.checked_add(d)).filter(|&n| n <= list.max_len && n <= buf.len()) else { break };
+            let (Some(dst), Some(src)) = (buf.get_mut(len..next), bytes.get(ps..pe)) else { break };
+            dst.copy_from_slice(src);
             len = next;
             if k > 0
                 && len >= 4
-                && let Some(w) = list.find_plain(&buf[..len]).filter(|&w| !is_token_match_exempt(raw, w, p0.0, pe, policy))
+                && let Some(slice) = buf.get(..len)
+                && let Some(w) = list.find_plain(slice).filter(|&w| !is_token_match_exempt(raw, w, p0.0, pe, policy))
             {
                 on_match(p0.0, w);
             }
@@ -708,7 +721,9 @@ fn collect_word_matches(
             let mut start = 0usize;
             while let Some(rel) = lower.get(start..).and_then(|s| s.find(word)) {
                 let (pos, end) = (start + rel, start + rel + word.len());
-                if (pos == 0 || !lb[pos - 1].is_ascii_alphanumeric()) && (end == lb.len() || !lb[end].is_ascii_alphanumeric()) {
+                if pos.checked_sub(1).and_then(|k| lb.get(k)).is_none_or(|b| !b.is_ascii_alphanumeric())
+                    && lb.get(end).is_none_or(|b| !b.is_ascii_alphanumeric())
+                {
                     on_match(pos, word);
                 }
                 start = pos + 1;
@@ -716,25 +731,25 @@ fn collect_word_matches(
         }
     }
     let mut idx = 0usize;
-    while idx < bytes.len() {
-        if !bytes[idx].is_ascii_alphanumeric() {
+    while let Some(&b) = bytes.get(idx) {
+        if !b.is_ascii_alphanumeric() {
             idx += 1;
             continue;
         }
         let s0 = idx;
-        while idx < bytes.len() && bytes[idx].is_ascii_alphanumeric() {
+        while bytes.get(idx).is_some_and(u8::is_ascii_alphanumeric) {
             idx += 1;
         }
-        if !(idx < bytes.len() && matches!(bytes[idx], b'_' | b'-') && bytes.get(idx + 1).is_some_and(u8::is_ascii_alphanumeric)) {
+        if !(matches!(bytes.get(idx), Some(b'_' | b'-')) && bytes.get(idx + 1).is_some_and(u8::is_ascii_alphanumeric)) {
             scan_part_subs(raw, (s0, idx), list, policy, subs, &mut on_match);
             continue;
         }
         parts.clear();
         parts.push((s0, idx));
-        while idx < bytes.len() && matches!(bytes[idx], b'_' | b'-') && bytes.get(idx + 1).is_some_and(u8::is_ascii_alphanumeric) {
+        while matches!(bytes.get(idx), Some(b'_' | b'-')) && bytes.get(idx + 1).is_some_and(u8::is_ascii_alphanumeric) {
             idx += 1;
             let s = idx;
-            while idx < bytes.len() && bytes[idx].is_ascii_alphanumeric() {
+            while bytes.get(idx).is_some_and(u8::is_ascii_alphanumeric) {
                 idx += 1;
             }
             parts.push((s, idx));
@@ -832,11 +847,13 @@ fn is_import_export_prism_literal(path: &str, src: &str, lit: &ExtractedLiteral)
 }
 
 fn is_prism_extension_token(bytes: &[u8], pos: usize, end: usize) -> bool {
-    if pos == 0 || bytes[pos - 1] != b'.' || (bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(u8::is_ascii_alphanumeric)) {
+    if pos.checked_sub(1).and_then(|k| bytes.get(k)) != Some(&b'.')
+        || (bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(u8::is_ascii_alphanumeric))
+    {
         return false;
     }
     let mut i = pos - 1;
-    while i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || matches!(bytes[i - 1], b'-' | b'.')) {
+    while i.checked_sub(1).and_then(|k| bytes.get(k)).is_some_and(|&b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.')) {
         i -= 1;
     }
     !(i >= 3 && bytes.get(i - 3..i) == Some(b"://"))
@@ -845,7 +862,7 @@ fn is_prism_extension_token(bytes: &[u8], pos: usize, end: usize) -> bool {
 fn trailing_ascii_word(s: &str) -> &str {
     let b = s.as_bytes();
     let mut start = b.len();
-    while start > 0 && (b[start - 1].is_ascii_alphanumeric() || b[start - 1] == b'-') {
+    while start.checked_sub(1).and_then(|k| b.get(k)).is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'-') {
         start -= 1;
     }
     s.get(start..).unwrap_or("")

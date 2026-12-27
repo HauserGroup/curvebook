@@ -213,7 +213,7 @@ fn xml_opaque_bodies_are_configurable_counted_and_enforce_caps() {
     // Skipped opaque bytes still count against raw `max_bytes`.
     let tight_bytes =
         XmlParseOptions::default().with_opaque_elements(["CustomBlob"]).with_limits(XmlLimits { max_bytes: 128, max_depth: 16, max_nodes: 100 });
-    assert!(matches!(parse_xml_with_options(&xml, &tight_bytes), Err(FormatError::XmlParse { .. })));
+    assert!(matches!(parse_xml_with_options(&xml, &tight_bytes), Err(FormatError::XmlLimitExceeded { .. })));
 
     // Unclosed opaque element, DOCTYPE inside opaque element, and excessive depth inside opaque element all fail.
     let opaque_opts =
@@ -255,11 +255,11 @@ fn xml_whitespace_only_text_nodes_exempt_from_max_nodes_but_count_bytes_and_pres
 
     // One fewer node limit fails (proving non-whitespace text + elements still count).
     let too_few_nodes = XmlLimits { max_bytes: pretty.len(), max_depth: 8, max_nodes: 40 };
-    assert!(matches!(parse_xml_with_limits(&pretty, too_few_nodes), Err(FormatError::XmlParse { .. })));
+    assert!(matches!(parse_xml_with_limits(&pretty, too_few_nodes), Err(FormatError::XmlLimitExceeded { .. })));
 
     // One fewer byte limit fails (proving whitespace bytes still count against max_bytes).
     let too_few_bytes = XmlLimits { max_bytes: pretty.len() - 1, max_depth: 8, max_nodes: 100 };
-    assert!(matches!(parse_xml_with_limits(&pretty, too_few_bytes), Err(FormatError::XmlParse { .. })));
+    assert!(matches!(parse_xml_with_limits(&pretty, too_few_bytes), Err(FormatError::XmlLimitExceeded { .. })));
 
     // Mixed-content inter-element space is still preserved!
     let mixed = parse_xml("<Title><b>Alpha</b> <i>Beta</i></Title>").unwrap();
@@ -284,7 +284,7 @@ fn xml_dom_heap_budget_rejects_shallow_element_flood_under_default_limits() {
 
     let err = parse_xml(&xml).expect_err("shallow <a/> flood must be rejected by DOM heap budget");
     assert!(
-        matches!(err, FormatError::XmlParse { ref reason, .. } if reason.contains("DOM heap") && reason.contains("budget")),
+        matches!(err, FormatError::XmlLimitExceeded { ref reason, .. } if reason.contains("DOM heap") && reason.contains("budget")),
         "expected DOM heap budget error, got {err:?}"
     );
 }
@@ -311,7 +311,7 @@ fn xml_dom_heap_budget_validates_bounds_and_charges_elements_attrs_whitespace_an
     assert!(tiny_elems.len() < 128);
     assert!(matches!(
         parse_xml_with_options(&tiny_elems, &tight),
-        Err(FormatError::XmlParse { ref reason, .. }) if reason.contains("DOM heap")
+        Err(FormatError::XmlLimitExceeded { ref reason, .. }) if reason.contains("DOM heap")
     ));
     assert!(parse_xml_with_options(&tiny_elems, &XmlParseOptions::default().with_max_dom_bytes(4096)).is_ok());
 
@@ -324,7 +324,7 @@ fn xml_dom_heap_budget_validates_bounds_and_charges_elements_attrs_whitespace_an
     assert!(dense_attrs.len() < 256);
     assert!(matches!(
         parse_xml_with_options(&dense_attrs, &tight),
-        Err(FormatError::XmlParse { ref reason, .. }) if reason.contains("DOM heap")
+        Err(FormatError::XmlLimitExceeded { ref reason, .. }) if reason.contains("DOM heap")
     ));
     assert!(parse_xml_with_options(&dense_attrs, &XmlParseOptions::default().with_max_dom_bytes(8192)).is_ok());
 
@@ -338,7 +338,7 @@ fn xml_dom_heap_budget_validates_bounds_and_charges_elements_attrs_whitespace_an
     let ws_budget = XmlParseOptions::default().with_limits(XmlLimits { max_bytes: 4096, max_depth: 16, max_nodes: 9 }).with_max_dom_bytes(1024);
     assert!(matches!(
         parse_xml_with_options(&ws_xml, &ws_budget),
-        Err(FormatError::XmlParse { ref reason, .. }) if reason.contains("DOM heap")
+        Err(FormatError::XmlLimitExceeded { ref reason, .. }) if reason.contains("DOM heap")
     ));
     let ws_ok = XmlParseOptions::default().with_limits(XmlLimits { max_bytes: 4096, max_depth: 16, max_nodes: 9 }).with_max_dom_bytes(4096);
     assert!(parse_xml_with_options(&ws_xml, &ws_ok).is_ok());
@@ -351,7 +351,7 @@ fn xml_dom_heap_budget_validates_bounds_and_charges_elements_attrs_whitespace_an
     cdata_xml.push_str("</r>");
     assert!(matches!(
         parse_xml_with_options(&cdata_xml, &tight),
-        Err(FormatError::XmlParse { ref reason, .. }) if reason.contains("DOM heap")
+        Err(FormatError::XmlLimitExceeded { ref reason, .. }) if reason.contains("DOM heap")
     ));
     assert!(parse_xml_with_options(&cdata_xml, &XmlParseOptions::default().with_max_dom_bytes(4096)).is_ok());
 }
@@ -1086,11 +1086,11 @@ fn xml_empty_cdata_coalesces_whitespace_and_pending_text_respects_dom_cap() {
     let opts = XmlParseOptions::default().with_limits(XmlLimits { max_bytes: 4_096, max_depth: 16, max_nodes: 100 });
     let err = parse_xml_bytes_with_options(&cp1252, &opts).unwrap_err();
     match err {
-        FormatError::XmlParse { offset, reason } => {
+        FormatError::XmlLimitExceeded { offset, reason } => {
             assert!(reason.contains("DOM byte length"), "expected DOM byte cap error, got `{reason}`");
             assert!(offset < closing_tag_offset, "expected incremental abort before closing tag at {closing_tag_offset}, aborted at {offset}");
         }
-        other => panic!("expected FormatError::XmlParse on Windows-1252 expansion, got {other:?}"),
+        other => panic!("expected FormatError::XmlLimitExceeded on Windows-1252 expansion, got {other:?}"),
     }
 
     // 3. Entity-split `pending_text` (`\x80\x80\x80&amp;` chunks: 8 raw bytes -> 10 UTF-8 bytes)
@@ -1104,14 +1104,14 @@ fn xml_empty_cdata_coalesces_whitespace_and_pending_text_respects_dom_cap() {
     mixed_cp1252.extend_from_slice(footer);
     let mixed_err = parse_xml_bytes_with_options(&mixed_cp1252, &opts).unwrap_err();
     match mixed_err {
-        FormatError::XmlParse { offset, reason } => {
+        FormatError::XmlLimitExceeded { offset, reason } => {
             assert!(reason.contains("DOM byte length"), "expected DOM byte cap error, got `{reason}`");
             assert!(
                 offset < mixed_close_offset,
                 "expected incremental pending_text abort before closing tag at {mixed_close_offset}, aborted at {offset}"
             );
         }
-        other => panic!("expected FormatError::XmlParse on mixed pending_text expansion, got {other:?}"),
+        other => panic!("expected FormatError::XmlLimitExceeded on mixed pending_text expansion, got {other:?}"),
     }
 }
 
@@ -1198,11 +1198,11 @@ fn xml_enforces_max_dom_bytes_eagerly_during_utf8_and_encoded_text_buffering() {
     utf8_mixed.push_str("</R>");
     let err = parse_xml_with_options(&utf8_mixed, &tight_opts).unwrap_err();
     match err {
-        FormatError::XmlParse { offset, reason } => {
+        FormatError::XmlLimitExceeded { offset, reason } => {
             assert!(reason.contains("DOM heap memory"), "expected DOM heap memory error, got `{reason}`");
             assert!(offset < close_off, "expected eager abort before closing tag at {close_off}, aborted at {offset}");
         }
-        other => panic!("expected XmlParse on UTF-8 entity-split pending_text, got {other:?}"),
+        other => panic!("expected XmlLimitExceeded on UTF-8 entity-split pending_text, got {other:?}"),
     }
 
     // 2. Single large UTF-8 text run exceeding tight max_dom_bytes aborts before closing tag.
@@ -1210,11 +1210,11 @@ fn xml_enforces_max_dom_bytes_eagerly_during_utf8_and_encoded_text_buffering() {
     let single_close_off = single_text.len() - "</R>".len();
     let single_err = parse_xml_with_options(&single_text, &tight_opts).unwrap_err();
     match single_err {
-        FormatError::XmlParse { offset, reason } => {
+        FormatError::XmlLimitExceeded { offset, reason } => {
             assert!(reason.contains("DOM heap memory"), "expected DOM heap memory error, got `{reason}`");
             assert!(offset < single_close_off, "expected eager abort before closing tag at {single_close_off}, aborted at {offset}");
         }
-        other => panic!("expected XmlParse on UTF-8 single text run, got {other:?}"),
+        other => panic!("expected XmlLimitExceeded on UTF-8 single text run, got {other:?}"),
     }
 
     // 3. Entity-split text that fits within max_dom_bytes must succeed without double-counting string overhead.
@@ -1237,9 +1237,9 @@ fn xml_enforces_max_dom_bytes_eagerly_during_utf8_and_encoded_text_buffering() {
     }
     let utf16_err = parse_xml_bytes_with_options(&utf16le, &tight_opts).unwrap_err();
     match utf16_err {
-        FormatError::XmlParse { offset, .. } => {
+        FormatError::XmlLimitExceeded { offset, .. } => {
             assert!(offset < utf16_close_off, "expected UTF-16LE incremental abort before closing tag at {utf16_close_off}, aborted at {offset}");
         }
-        other => panic!("expected XmlParse on UTF-16LE tight max_dom_bytes, got {other:?}"),
+        other => panic!("expected XmlLimitExceeded on UTF-16LE tight max_dom_bytes, got {other:?}"),
     }
 }

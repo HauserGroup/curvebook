@@ -1,10 +1,13 @@
 //! Graph and layout canvas interaction state machines emitting declarative engine command intents.
 
+mod curve_hit;
 mod hit_test;
 mod viewport;
 
+pub use curve_hit::{CurveHit, nearest_point_on_path};
 pub use hit_test::{
-    CategorySlotBound, axis_break_positions_pt, hit_test_category_slot, hit_test_graph, hit_test_layout, hit_test_scene, resolve_category_slots,
+    CategorySlotBound, SceneCurveHit, axis_break_positions_pt, hit_test_category_slot, hit_test_graph, hit_test_graph_curves, hit_test_layout,
+    hit_test_scene, resolve_category_slots,
 };
 use hit_test::{layout_item_bounds, set_layout_item_bounds};
 pub use viewport::{
@@ -322,7 +325,8 @@ impl CanvasToolState {
             hide_if_non_significant: false,
             stroke_width_pt: 1.0,
             font_size_pt: 9.0,
-            bracket_step_pt: step_pt,
+            bracket_step_pt: Some(step_pt),
+            cells: None,
         };
         Some(build_add_comparison_brackets_intent(sheet_id, &spec))
     }
@@ -377,7 +381,8 @@ impl CanvasToolState {
                 hide_if_non_significant: false,
                 stroke_width_pt: 1.0,
                 font_size_pt: 9.0,
-                bracket_step_pt: 12.0,
+                bracket_step_pt: None,
+                cells: None,
             };
             return Some(build_add_comparison_brackets_intent(&graph.id, &spec));
         }
@@ -510,7 +515,9 @@ pub fn build_add_comparison_brackets_intent(sheet_id: &SheetId, bracket: &Pairwi
     obj.insert(String::from("hide_if_non_significant"), json!(bracket.hide_if_non_significant));
     obj.insert(String::from("stroke_width_pt"), json!(bracket.stroke_width_pt));
     obj.insert(String::from("font_size_pt"), json!(bracket.font_size_pt));
-    obj.insert(String::from("bracket_step_pt"), json!(bracket.bracket_step_pt));
+    if let Some(step) = bracket.bracket_step_pt {
+        obj.insert(String::from("bracket_step_pt"), json!(step));
+    }
     ToolCommandIntent::new("graph.addComparisonBrackets", Value::Object(obj))
 }
 
@@ -644,23 +651,9 @@ mod tests {
     }
 
     fn sample_scene() -> ChartScene {
-        ChartScene {
-            sheet_id: "g-1".into(),
-            title: "Sample".into(),
-            width_pt: 400.0,
-            height_pt: 300.0,
-            background: Some(Rgba8::WHITE),
-            plot_rect_pt: RectPt::new(60.0, 40.0, 280.0, 200.0),
-            primitives: Vec::new(),
-            warnings: Vec::new(),
-            plotted_points: Vec::new(),
-            text_hit_targets: Vec::new(),
-            resolved_x_domain: None,
-            resolved_y_domain: None,
-            custom_bracket_labels: Vec::new(),
-            direct_labels: Vec::new(),
-            annotation_spans: Vec::new(),
-        }
+        let mut scene = ChartScene::new("g-1", "Sample", 400.0, 300.0, Some(Rgba8::WHITE));
+        scene.plot_rect_pt = RectPt::new(60.0, 40.0, 280.0, 200.0);
+        scene
     }
 
     fn sample_data_sheet() -> DataSheet {
@@ -761,6 +754,13 @@ mod tests {
         assert_eq!(
             hit_test_layout(&layout, PointPt::new(240.0, 190.0), 4.0),
             Some(CanvasHitTarget::PanelResizeHandle { index: 0, corner: ResizeHandleCorner::BottomRight })
+        );
+        // LiveGraph must not expose stretching edge handles, while LiveTable still does.
+        assert_eq!(hit_test_layout(&layout, PointPt::new(140.0, 50.0), 4.0), Some(CanvasHitTarget::LayoutPanel { index: 0 }));
+        assert_eq!(hit_test_layout(&layout, PointPt::new(240.0, 120.0), 4.0), Some(CanvasHitTarget::LayoutPanel { index: 0 }));
+        assert_eq!(
+            hit_test_layout(&layout, PointPt::new(360.0, 60.0), 4.0),
+            Some(CanvasHitTarget::PanelResizeHandle { index: 1, corner: ResizeHandleCorner::Top })
         );
         assert_eq!(hit_test_layout(&layout, PointPt::new(340.0, 100.0), 4.0), Some(CanvasHitTarget::EmbeddedTable { index: 1 }));
         assert_eq!(hit_test_layout(&layout, PointPt::new(100.0, 100.0), 4.0), Some(CanvasHitTarget::LayoutPanel { index: 0 }));

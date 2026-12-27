@@ -35,7 +35,7 @@ pub use state::{
     ResultsViewEguiState, ResultsViewFrameReport, VisibleResultRow,
 };
 
-use banners::{render_empty_or_failed_result_body, render_failed_result_banner};
+use banners::{render_empty_or_failed_result_body, render_failed_result_banner, render_frozen_result_banner};
 use formatting::tab_contains_ambiguity;
 #[cfg(test)]
 use formatting::{
@@ -323,6 +323,16 @@ fn render_results_tab_strip(
     }
 }
 
+/// Read-only inputs for rendering a specific [`curvebook_doc::ResultSheet`] via
+/// [`render_results_view_for_sheet`].
+#[derive(Clone, Copy)]
+pub struct ResultsViewRenderInput<'a> {
+    pub app: &'a UiApp,
+    pub sheet_id: Option<&'a SheetId>,
+    pub tokens: &'a Tokens,
+    pub enabled: bool,
+}
+
 /// Render the active [`curvebook_doc::ResultSheet`] with borderless underline tabs, quiet header actions,
 /// consolidated diagnostic banner, and CI-first auto-sized table body.
 pub fn render_results_view(
@@ -335,21 +345,18 @@ pub fn render_results_view(
     intents: &mut PendingUiIntents,
 ) -> ResultsViewFrameReport {
     let active_id = app.document().active_sheet_id.clone();
-    render_results_view_for_sheet(ui, app, active_id.as_ref(), state, tokens, enabled, meta, intents)
+    render_results_view_for_sheet(ui, ResultsViewRenderInput { app, sheet_id: active_id.as_ref(), tokens, enabled }, state, meta, intents)
 }
 
 /// Render a specific [`curvebook_doc::ResultSheet`] inside `ui`.
-#[allow(clippy::too_many_arguments)]
 pub fn render_results_view_for_sheet(
     ui: &mut egui::Ui,
-    app: &UiApp,
-    sheet_id: Option<&SheetId>,
+    input: ResultsViewRenderInput<'_>,
     state: &mut ResultsViewEguiState,
-    tokens: &Tokens,
-    enabled: bool,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> ResultsViewFrameReport {
+    let ResultsViewRenderInput { app, sheet_id, tokens, enabled } = input;
     let mut rcx = super::ShellRenderCtx::new(app, tokens, meta, intents, ZLayer::Workspace);
     render_results_view_for_sheet_with_options(
         ui,
@@ -441,7 +448,7 @@ pub(super) fn render_results_view_for_sheet_with_options(
 
     // Same short label as the toolbar and inspector buttons for `ui.editParams.open`; this button stands in for the toolbar one (R27.2).
     let edit_lbl = tr(&app.locale, "results.parameters");
-    let edit_shortcut = crate::menus::format_shortcut_for_platform(app.shortcuts.active_combo("ui.editParams.open").unwrap_or("Cmd+Alt+P"));
+    let edit_shortcut = crate::menus::format_shortcut_for_platform(app.shortcuts.active_combo("ui.editParams.open").unwrap_or("Cmd+Shift+R"));
     let edit_summary = crate::menus::command_tooltip(app, "ui.editParams.open").map(|t| t.summary).unwrap_or("");
 
     let body_font = FontId::proportional(tokens.metrics.font_ui_body_pt);
@@ -570,6 +577,8 @@ pub(super) fn render_results_view_for_sheet_with_options(
 
         if rs.is_imported() {
             render_imported_result_banner(ui, rs, tokens, enabled, rcx.meta, rcx.intents);
+        } else if rs.frozen {
+            render_frozen_result_banner(ui, rs, tokens, enabled, rcx.meta, rcx.intents);
         }
         if matches!(rs.status, ResultStatus::Failed { .. }) && !rs.tabs.is_empty() {
             render_failed_result_banner(ui, rs, tokens, enabled, rcx.meta, rcx.intents);
@@ -588,25 +597,29 @@ pub(super) fn render_results_view_for_sheet_with_options(
         let is_nonlinear = matches!(rs.analysis.kind, AnalysisKind::NonlinearRegression(_));
         if is_nonlinear {
             report.has_ambiguity_callout = false;
-            if !suppress_nl_banner
-                && !state.standalone_dismissed_banners.contains(&rs.id)
-                && !app.egui_views.center_stage.dismissed_banner_sheets.contains(&rs.id)
-                && let Some(banner) = AssumptionDiagnosticBanner::from_result_localized(rs, &app.locale)
-            {
-                render_standalone_nl_diagnostic_banner(ui, rcx, rs, &banner, state, enabled);
+            if !suppress_nl_banner && let Some(banner) = AssumptionDiagnosticBanner::from_result_localized(rs, &app.locale) {
+                let banner_key = crate::egui_shell::center_stage::result_diagnostic_banner_key(&banner);
+                let dismissed_entry = (rs.id.clone(), banner_key);
+                if !state.standalone_dismissed_banners.contains(&dismissed_entry)
+                    && !app.egui_views.center_stage.dismissed_banner_keys.contains(&dismissed_entry)
+                {
+                    render_standalone_nl_diagnostic_banner(ui, rcx, rs, &banner, state, enabled);
+                }
             }
         } else {
             let tab_has_ambig_cell = tab_contains_ambiguity(tab, rs.analysis.p_value_format, is_survival_summary);
             let curve_ambiguous = matches!(tab.kind, ResultTabKind::MainSummary | ResultTabKind::ParametersAndConfidenceIntervals)
                 && rs.fitted_curves.iter().any(|c| c.ambiguous);
             let has_ambiguity = tab_has_ambig_cell || curve_ambiguous;
-            let dismissed =
-                state.standalone_dismissed_banners.contains(&rs.id) || app.egui_views.center_stage.dismissed_banner_sheets.contains(&rs.id);
+            let ambig_key = format!("ambiguity:{}:{}:{}", tab.id, tab_has_ambig_cell, curve_ambiguous);
+            let dismissed_entry = (rs.id.clone(), ambig_key.clone());
+            let dismissed = state.standalone_dismissed_banners.contains(&dismissed_entry)
+                || app.egui_views.center_stage.dismissed_banner_keys.contains(&dismissed_entry);
             let show_ambiguity = has_ambiguity && !dismissed;
             report.has_ambiguity_callout = show_ambiguity;
 
             if show_ambiguity {
-                render_ambiguity_callout(ui, rcx, rs, state, enabled);
+                render_ambiguity_callout(ui, rcx, rs, &ambig_key, state, enabled);
             }
         }
 
@@ -663,16 +676,10 @@ pub(super) fn render_results_view_for_sheet_with_options(
         if let Some(target_x) = scroll_to_x {
             scroll_area = scroll_area.horizontal_scroll_offset(target_x);
         }
-        let style = ui.style_mut();
-        style.spacing.scroll.bar_width = 6.0;
-        style.spacing.scroll.bar_inner_margin = 2.0;
-        style.spacing.scroll.bar_outer_margin = 2.0;
-        style.spacing.scroll.foreground_color = false;
-        style.visuals.widgets.inactive.bg_fill = tokens.border;
-        style.visuals.widgets.hovered.bg_fill = tokens.text_muted;
-        style.visuals.widgets.active.bg_fill = tokens.text_primary;
+        let saved_scroll = super::ui_kit::apply_muted_scroll_visuals(ui, tokens);
         let high_contrast = app.theme.mode == crate::UiThemeMode::HighContrast;
         let scroll_out = scroll_area.show_viewport(ui, |ui, viewport| {
+            saved_scroll.restore(ui);
             let natural_w = render_result_tab_table(ui, rcx, tab_target, (pane_focused, high_contrast), viewport, state);
             report.natural_table_width_pt = natural_w;
             if !tab.footnotes.is_empty() {
@@ -729,10 +736,12 @@ pub(super) fn render_results_view_for_sheet_with_options(
                 }
             }
         });
+        saved_scroll.restore(ui);
+        super::ui_kit::paint_scroll_overflow_cue(ui, tokens, scroll_out.inner_rect, scroll_out.content_size, scroll_out.state.clamped_offset());
         state.scroll_offset_y = scroll_out.state.clamped_offset().y;
         state.scroll_offset_x = scroll_out.state.clamped_offset().x;
         if scroll_out.content_size.y > scroll_out.inner_rect.height() + 0.5 {
-            let bar_w = ui.spacing().scroll.bar_width.max(10.0);
+            let bar_w = ui.spacing().scroll.bar_width.max(tokens.metrics.scroll_bar_hover_thickness);
             report.scrollbar_rect_pt = Some(Rect::from_min_max(
                 pos2((scroll_out.inner_rect.right() + 2.0).min(body_rect.right()), scroll_out.inner_rect.top()),
                 pos2((scroll_out.inner_rect.right() + 2.0 + bar_w).min(body_rect.right()), scroll_out.inner_rect.bottom()),
@@ -815,14 +824,15 @@ fn render_standalone_nl_diagnostic_banner(
     bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |btns| {
         let (_, dismiss_clicked) = ghost_action_button(btns, rcx, "result.diagnostic_banner.dismiss", dismiss_lbl, None, false, enabled);
         if dismiss_clicked {
-            state.standalone_dismissed_banners.insert(rs.id.clone());
+            let banner_key = crate::egui_shell::center_stage::result_diagnostic_banner_key(banner);
+            state.standalone_dismissed_banners.insert((rs.id.clone(), banner_key.clone()));
             if state.standalone_banner_why_open.as_ref() == Some(&rs.id) {
                 state.standalone_banner_why_open = None;
             }
             if state.compare_horizontal_open_sheet.as_ref() == Some(&rs.id) {
                 state.compare_horizontal_open_sheet = None;
             }
-            rcx.intents.push(UiIntent::DismissDiagnosticBanner { sheet_id: rs.id.clone() });
+            rcx.intents.push(UiIntent::DismissDiagnosticBanner { sheet_id: rs.id.clone(), key: banner_key });
         }
 
         let why_open = state.standalone_banner_why_open.as_ref() == Some(&rs.id);
@@ -972,6 +982,7 @@ fn render_ambiguity_callout(
     ui: &mut egui::Ui,
     rcx: &mut super::ShellRenderCtx<'_>,
     rs: &ResultSheet,
+    dismiss_key: &str,
     state: &mut ResultsViewEguiState,
     enabled: bool,
 ) {
@@ -1036,8 +1047,8 @@ fn render_ambiguity_callout(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (_, dismiss_clicked) = ghost_action_button(ui, rcx, "result.ambiguity_callout.dismiss", dismiss_lbl, None, false, enabled);
                 if dismiss_clicked {
-                    state.standalone_dismissed_banners.insert(rs.id.clone());
-                    rcx.intents.push(UiIntent::DismissDiagnosticBanner { sheet_id: rs.id.clone() });
+                    state.standalone_dismissed_banners.insert((rs.id.clone(), dismiss_key.to_owned()));
+                    rcx.intents.push(UiIntent::DismissDiagnosticBanner { sheet_id: rs.id.clone(), key: dismiss_key.to_owned() });
                 }
                 let (_, clicked) =
                     ghost_action_button(ui, rcx, "result.ambiguity_callout.constraints", btn_lbl, Some("ui.editParams.open"), false, enabled);

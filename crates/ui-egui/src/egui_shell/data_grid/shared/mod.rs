@@ -5,7 +5,7 @@ mod drag_selection;
 mod formatting;
 mod geometry;
 
-use curvebook_doc::{DataSheet, SheetId};
+use curvebook_doc::{DataSheet, SheetCellRange, SheetId};
 use curvebook_tools::GridCellCoord;
 use egui::Pos2;
 
@@ -26,7 +26,8 @@ pub(super) use drag_selection::{
 pub(super) use formatting::{
     CellTextStyle, LinkedEdgePaint, ParsedInlineCell, build_data_cell_tooltip, format_calc_cell_auto_into, format_cell_into,
     initial_edit_text_for_cell, multi_text_style, paint_broken_link_glyph, paint_exclusion_corner_marker, paint_linked_perimeter_edges,
-    parse_inline_cell_with_exclusion, record_meta_if_enabled, record_meta_with_unclipped_if_enabled, render_ellipsized_text, table_display_decimals,
+    parse_inline_cell_with_exclusion, record_meta_if_enabled, record_meta_with_unclipped_if_enabled, render_ellipsized_text,
+    render_ellipsized_text_in_layout, table_display_decimals,
 };
 pub(super) use geometry::{
     MultiGridGeom, alt_row_fill, any_pointer_click_in, apply_pending_scroll_target, clamp_multi_scroll, compute_multi_geom,
@@ -44,6 +45,7 @@ pub(super) const CELL_PAD_X_PT: f32 = 4.0;
 pub(super) struct SelectionFastLookup<'a> {
     pub(super) active: Option<GridCellCoord>,
     rect_bounds: Option<(usize, usize, usize, usize)>,
+    multi_ranges: Option<&'a [SheetCellRange]>,
     discontig_coords: Option<&'a [GridCellCoord]>,
     discontig_col_subcols: Option<&'a [(usize, usize)]>,
 }
@@ -70,18 +72,23 @@ impl<'a> SelectionFastLookup<'a> {
                     None
                 }
             };
-            return Self { active: Some(active), rect_bounds, discontig_coords: None, discontig_col_subcols: None };
+            return Self { active: Some(active), rect_bounds, multi_ranges: None, discontig_coords: None, discontig_col_subcols: None };
         }
         if !app.grid.selection_belongs_to(sheet_id) {
-            return Self { active: None, rect_bounds: None, discontig_coords: None, discontig_col_subcols: None };
+            return Self { active: None, rect_bounds: None, multi_ranges: None, discontig_coords: None, discontig_col_subcols: None };
         }
         let active = app.grid.active_cell_for_sheet(sheet_id);
+        let ranges = app.grid.selected_ranges_for_sheet(sheet_id);
+        if !ranges.is_empty() {
+            return Self { active, rect_bounds: None, multi_ranges: Some(ranges), discontig_coords: None, discontig_col_subcols: None };
+        }
         let coords = app.grid.selected_coords_for_sheet(sheet_id);
         if app.grid.has_discontiguous_selection_for_sheet(sheet_id) {
             let col_subcols = app.grid.selected_col_subcols_for_sheet(sheet_id);
             return Self {
                 active,
                 rect_bounds: None,
+                multi_ranges: None,
                 discontig_coords: Some(coords),
                 discontig_col_subcols: (!col_subcols.is_empty()).then_some(col_subcols),
             };
@@ -101,10 +108,20 @@ impl<'a> SelectionFastLookup<'a> {
         } else {
             None
         };
-        Self { active, rect_bounds, discontig_coords: None, discontig_col_subcols: None }
+        Self { active, rect_bounds, multi_ranges: None, discontig_coords: None, discontig_col_subcols: None }
     }
 
     pub(super) fn contains(&self, coord: GridCellCoord, flat_data_col: usize) -> bool {
+        if let Some(ranges) = self.multi_ranges {
+            return ranges.iter().any(|r| {
+                coord.row >= r.start.row
+                    && coord.row <= r.end.row
+                    && coord.col >= r.start.col
+                    && coord.col <= r.end.col
+                    && coord.subcol >= r.start.subcol
+                    && coord.subcol <= r.end.subcol
+            });
+        }
         if let Some(coords) = self.discontig_coords {
             return coords.binary_search(&coord).is_ok();
         }
@@ -126,10 +143,13 @@ impl<'a> SelectionFastLookup<'a> {
     }
 
     pub(super) fn has_discontiguous(&self) -> bool {
-        self.discontig_coords.is_some()
+        self.discontig_coords.is_some() || self.multi_ranges.is_some()
     }
 
     pub(super) fn contains_row(&self, row: usize) -> bool {
+        if let Some(ranges) = self.multi_ranges {
+            return ranges.iter().any(|r| row >= r.start.row && row <= r.end.row);
+        }
         if let Some((r0, r1, _, _)) = self.rect_bounds {
             return (r0..=r1).contains(&row);
         }
@@ -145,6 +165,11 @@ impl<'a> SelectionFastLookup<'a> {
     }
 
     pub(super) fn contains_flat_col(&self, geom: &MultiGridGeom, flat_data_col: usize) -> bool {
+        if let Some(ranges) = self.multi_ranges {
+            return geom.flat_data_to_coord(flat_data_col).is_some_and(|(col, subcol)| {
+                ranges.iter().any(|r| col >= r.start.col && col <= r.end.col && subcol >= r.start.subcol && subcol <= r.end.subcol)
+            });
+        }
         if let Some((_, _, f0, f1)) = self.rect_bounds {
             return (f0..=f1).contains(&flat_data_col);
         }
@@ -158,6 +183,9 @@ impl<'a> SelectionFastLookup<'a> {
     }
 
     pub(super) fn contains_col(&self, geom: &MultiGridGeom, col: usize) -> bool {
+        if let Some(ranges) = self.multi_ranges {
+            return ranges.iter().any(|r| col >= r.start.col && col <= r.end.col);
+        }
         let (start_all, span_subs) = geom.col_span_flat(col);
         let col_f0 = start_all.saturating_sub(geom.x_subcols);
         let col_f1 = col_f0 + span_subs.saturating_sub(1);
@@ -172,13 +200,6 @@ impl<'a> SelectionFastLookup<'a> {
         }
         false
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum AuxInlineTarget {
-    XCell { row: usize, subcol: usize },
-    XTitle { subcol: usize },
-    SubcolumnTitle { col: usize, subcol: usize },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,7 +237,7 @@ pub(super) fn open_col_header_context_menu(fstate: &mut MultiGridFrameState<'_>,
 #[derive(Debug, Clone, Default)]
 pub(super) struct MultiGridAuxState {
     pub(super) sheet_id: Option<SheetId>,
-    pub(super) aux_edit: Option<(AuxInlineTarget, String, bool)>,
+    pub(super) reset_epoch: u64,
     pub(super) selected_x_cell: Option<(usize, usize)>,
     pub(super) selected_x_anchor: Option<(usize, usize)>,
     pub(super) last_app_x_cell: Option<(usize, usize)>,
@@ -263,6 +284,16 @@ impl MultiGridAuxState {
     }
 }
 
+/// AccessKit container IDs and coordinate offsets for the active data grid (`I9.5`).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct GridA11yAnchors {
+    pub(super) grid_id: egui::Id,
+    pub(super) header_row0_id: egui::Id,
+    pub(super) header_row1_id: Option<egui::Id>,
+    pub(super) header_row_count: usize,
+    pub(super) data_col_offset: usize,
+}
+
 /// Immutable per-frame context shared across unified grid helpers (`R15-GUI-08`).
 pub(super) struct MultiGridCtx<'a> {
     pub(super) app: &'a UiApp,
@@ -275,6 +306,7 @@ pub(super) struct MultiGridCtx<'a> {
     pub(super) pane_focused: bool,
     pub(super) pane_salt: &'static str,
     pub(super) locale: &'a str,
+    pub(super) a11y: GridA11yAnchors,
 }
 
 /// Mutable per-frame state & output handles threaded through unified grid helpers (`R15-GUI-08`).

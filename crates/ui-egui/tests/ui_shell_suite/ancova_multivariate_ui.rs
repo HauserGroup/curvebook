@@ -5,20 +5,10 @@
 //! Lineweaver-Burk transform wiring, CurveCalculus / Savitzky-Golay modal wiring,
 //! Kendall's tau-b correlation UI, standalone Dendrogram, and PCA Biplot UI.
 
-use super::common;
+use crate::prelude::*;
 
-use curvebook_doc::{
-    AnalysisKind, Cell, ColumnDesignHint, CorrelationMethod, CurveCalculusOp, DataSheet, DiagnosticPlotKind, GraphKind, MultipleVariablesTable,
-    MultiplicityMethod, MultivariateSpec, PharmacologyTransformPreset, ProjectDocument, SheetId, SubcolumnMode, SumOfSquaresType, TableArchetype,
-    TableKind, TransformAnalysisSpec, VariableRole, XyTable,
-};
-use curvebook_engine::Session;
-use curvebook_ui_egui::UiApp;
-use curvebook_ui_egui::dialogs_canvas::{ANALYSIS_CATALOG, ActiveDialog, GRAPH_TYPE_OPTIONS, default_analysis_kind_for_id};
-use curvebook_ui_egui::interaction::ViewportMetrics;
-use serde_json::json;
-
-use common::{make_shell_driver, seed_column_doc};
+use curvebook_doc::{CorrelationMethod, CurveCalculusOp, PharmacologyTransformPreset, SumOfSquaresType};
+use curvebook_ui_egui::dialogs_canvas::GRAPH_TYPE_OPTIONS;
 
 fn seed_mv_study_doc() -> (ProjectDocument, SheetId) {
     let mut mv = MultipleVariablesTable::new(4, 9).unwrap();
@@ -110,6 +100,7 @@ fn ancova_kendall_biplot_and_dendrogram_modals_and_result_actions_work_end_to_en
     driver.click_widget_id("edit.tab.multiple_comparisons").unwrap();
     driver.run_settled();
     assert!(driver.frame_meta().find_by_widget_id("edit.post_hoc.holm_bonferroni").is_some());
+    driver.click_widget_id("edit.post_hoc.more_toggle").unwrap();
     assert!(driver.frame_meta().find_by_widget_id("edit.post_hoc.duncan").is_some());
     driver.click_widget_id("edit.post_hoc.duncan").unwrap();
     driver.click_widget_id("modal.ok").unwrap();
@@ -263,8 +254,10 @@ fn curve_calculus_savitzky_golay_lineweaver_burk_and_anova_holm_duncan_ui_work()
     driver2.run_settled();
     driver2.click_widget_id("edit.tab.multiple_comparisons").unwrap();
     driver2.run_settled();
-    // The analysis uses no correction ("None"), which lives under More methods, so the list opens by itself.
+    // Holm-Bonferroni is primary; open More methods to inspect Hochberg, Hommel, and Duncan.
     assert!(driver2.frame_meta().find_by_widget_id("edit.post_hoc.holm_bonferroni").is_some());
+    driver2.click_widget_id("edit.post_hoc.more_toggle").unwrap();
+    driver2.run_settled();
     assert!(driver2.frame_meta().find_by_widget_id("edit.post_hoc.hochberg").is_some());
     assert!(driver2.frame_meta().find_by_widget_id("edit.post_hoc.hommel").is_some());
     assert!(driver2.frame_meta().find_by_widget_id("edit.post_hoc.duncan").is_some());

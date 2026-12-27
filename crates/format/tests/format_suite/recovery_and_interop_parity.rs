@@ -112,7 +112,11 @@ fn directory_journal_detects_mid_journal_crc_corruption_without_leaving_phantom_
     fs::write(dir.child(JOURNAL_FILE_NAME), tampered).unwrap();
 
     assert!(matches!(open_dir_journal(dir.path(), "w2", 1_000, 5_000), Err(FormatError::CorruptCrc { .. })));
-    assert!(!dir.child(LOCKFILE_NAME).exists());
+    // failed recovery must not leave w2's active lock behind, and must restore the evicted
+    // stale w1 lock so the crashed directory remains visible to future recovery scans.
+    let restored_lease = DirectoryJournalBackend::open_dir(dir.path()).unwrap().read_lease().unwrap().expect("stale w1 lock restored");
+    assert_eq!(restored_lease.owner_id, "w1");
+    assert!(restored_lease.is_stale(5_000));
 }
 
 #[test]
@@ -661,4 +665,88 @@ fn recovery_journal_rejects_seq_overflow_before_appending() {
     let before2 = reopened.backend().read_journal_bytes().unwrap();
     assert!(reopened.record_command(json!({"command_id": "overflow2", "params": {}})).is_err());
     assert_eq!(reopened.backend().read_journal_bytes().unwrap(), before2);
+}
+
+#[test]
+fn external_archive_translate_normalize_anchors_and_blocking_options() {
+    use curvebook_doc::{AnalysisKind, NormalizeAnchor, TransformAnalysisSpec};
+    use curvebook_format::{AnalysisVerificationStatus, translate_analysis_parameters};
+
+    // Default anchors (ColumnMin -> 0%, ColumnMax -> 100%) remain Unverified without corpus evidence.
+    let tr_def = translate_analysis_parameters("NORMALIZE", &json!({"content": {}})).unwrap();
+    assert!(tr_def.blocking_options.is_empty());
+    assert_eq!(tr_def.verification, AnalysisVerificationStatus::Unverified);
+    assert_eq!(
+        tr_def.kind,
+        AnalysisKind::Transform(TransformAnalysisSpec::Normalize {
+            zero_anchor: NormalizeAnchor::ColumnMin,
+            hundred_anchor: NormalizeAnchor::ColumnMax,
+            output_percent: true,
+            per_data_set: true,
+        })
+    );
+
+    // Explicit anchors (FIRST_ROW, CUSTOM) and fractional output (`reportResultsAs: "FRACTIONS"`).
+    let tr_frac = translate_analysis_parameters(
+        "NORMALIZE",
+        &json!({
+            "content": {
+                "calc": {
+                    "value_0": {"defineAs": "FIRST_ROW"},
+                    "value_100": {"defineAs": "CUSTOM", "customValue": 2.5}
+                },
+                "options": {"reportResultsAs": "FRACTIONS"}
+            }
+        }),
+    )
+    .unwrap();
+    assert!(tr_frac.blocking_options.is_empty());
+    assert_eq!(
+        tr_frac.kind,
+        AnalysisKind::Transform(TransformAnalysisSpec::Normalize {
+            zero_anchor: NormalizeAnchor::FirstRow,
+            hundred_anchor: NormalizeAnchor::FixedValue(2.5),
+            output_percent: false,
+            per_data_set: true,
+        })
+    );
+
+    // LAST_ROW and SUM anchors translate cleanly.
+    let tr_sum = translate_analysis_parameters(
+        "NORMALIZE",
+        &json!({
+            "content": {
+                "calc": {
+                    "value_0": {"defineAs": "LAST_ROW"},
+                    "value_100": {"defineAs": "SUM"}
+                }
+            }
+        }),
+    )
+    .unwrap();
+    assert!(tr_sum.blocking_options.is_empty());
+    assert_eq!(
+        tr_sum.kind,
+        AnalysisKind::Transform(TransformAnalysisSpec::Normalize {
+            zero_anchor: NormalizeAnchor::LastRow,
+            hundred_anchor: NormalizeAnchor::ColumnSum,
+            output_percent: true,
+            per_data_set: true,
+        })
+    );
+
+    // Non-numeric custom anchor and unmapped anchor strings record blocking options.
+    let tr_blocked = translate_analysis_parameters(
+        "NORMALIZE",
+        &json!({
+            "content": {
+                "calc": {
+                    "value_0": {"defineAs": "CUSTOM"},
+                    "value_100": {"defineAs": "MEDIAN"}
+                }
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(tr_blocked.blocking_options.len(), 2);
 }

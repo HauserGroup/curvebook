@@ -231,29 +231,28 @@ fn parse_plate_text_matrix(raw: &str, decimal_separator: char) -> Result<Vec<Vec
         ));
     }
     let normalized = if raw.contains('\r') { raw.replace("\r\n", "\n").replace('\r', "\n") } else { raw.to_owned() };
-    let mut non_empty_lines: Vec<&str> = Vec::new();
-    for line in normalized.split('\n') {
-        if line.trim().is_empty() {
-            continue;
-        }
-        if non_empty_lines.len() >= MAX_PLATE_MATRIX_ROWS {
-            return Err(EngineError::with_code(
-                ErrorCode::ResourceLimit,
-                format!("plate text matrix exceeds maximum of {MAX_PLATE_MATRIX_ROWS} rows"),
-            ));
-        }
-        non_empty_lines.push(line);
+    let mut lines: Vec<&str> = normalized.split('\n').collect();
+    // Strip only leading/trailing completely empty lines without delimiters so empty corner wells
+    // (leading/trailing tabs) and interior empty rows are preserved (`CB-1835`).
+    while lines.first().is_some_and(|l| l.is_empty()) {
+        lines.remove(0);
     }
-    if non_empty_lines.is_empty() {
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    if lines.is_empty() {
         return Ok(Vec::new());
     }
-    let delim = if non_empty_lines.iter().any(|l| l.contains('\t')) {
+    if lines.len() > MAX_PLATE_MATRIX_ROWS {
+        return Err(EngineError::with_code(ErrorCode::ResourceLimit, format!("plate text matrix exceeds maximum of {MAX_PLATE_MATRIX_ROWS} rows")));
+    }
+    let delim = if lines.iter().any(|l| l.contains('\t')) {
         '\t'
-    } else if decimal_separator == ',' && non_empty_lines.iter().any(|l| l.contains(';')) {
+    } else if decimal_separator == ',' && lines.iter().any(|l| l.contains(';')) {
         ';'
-    } else if non_empty_lines.iter().any(|l| l.contains(',')) {
+    } else if lines.iter().any(|l| l.contains(',')) {
         ','
-    } else if non_empty_lines.iter().any(|l| l.contains(';')) {
+    } else if lines.iter().any(|l| l.contains(';')) {
         ';'
     } else {
         '\t'
@@ -268,7 +267,7 @@ fn parse_plate_text_matrix(raw: &str, decimal_separator: char) -> Result<Vec<Vec
         parse_asterisk_exclusions: false,
         missing_sentinels: Vec::new(),
     };
-    let joined = non_empty_lines.join("\n");
+    let joined = lines.join("\n");
     let records = curvebook_format::parse_delimited_records(&joined, &opts)
         .map_err(|err| EngineError::with_code(ErrorCode::BadInput, format!("failed to parse plate text matrix: {err}")))?;
     if records.len() > MAX_PLATE_MATRIX_ROWS {

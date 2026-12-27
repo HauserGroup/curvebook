@@ -15,6 +15,7 @@ workspace = true
 default = ["confined-fs", "control-auth"]
 confined-fs = ["dep:cap-std"]
 control-auth = ["dep:subtle"]
+test-support = []
 
 [dependencies]
 cap-std = { version = "4", optional = true }
@@ -26,6 +27,11 @@ subtle = { workspace = true, optional = true }
 # starting PowerShell (`private_fs::query_windows_sddl`).
 [target.'cfg(windows)'.dependencies]
 windows-permissions = "0.2.4"
+
+# macOS `F_FULLFSYNC` fallback to plain `fsync(2)` on SMB/network/virtual filesystems where
+# `File::sync_all()` fails with `ENOTSUP`/`EINVAL`/`ENOTTY`.
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix = { version = "1", default-features = false, features = ["fs", "std"] }
 
 [[test]]
 name = "platform_suite"

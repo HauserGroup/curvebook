@@ -533,3 +533,249 @@ fn v5_8_cap_height_centering_adjusts_asymmetric_metrics_only() {
     let shift = super::cap_height_y_offset_factor(&top_heavy, 0, &[]);
     assert!((shift - (-0.065)).abs() < 1e-4, "expected -0.065 em shift to centre cap height, got {shift}");
 }
+
+#[test]
+fn cjk_locale_precedence_reorders_fallback_families() {
+    use super::{CjkFontPrecedence, assemble_font_definitions_for_platform_and_precedence, os_cjk_families_for};
+
+    assert_eq!(CjkFontPrecedence::from_locale("ja"), CjkFontPrecedence::Japanese);
+    assert_eq!(CjkFontPrecedence::from_locale("ja-JP"), CjkFontPrecedence::Japanese);
+    assert_eq!(CjkFontPrecedence::from_locale("zh-TW"), CjkFontPrecedence::TraditionalChinese);
+    assert_eq!(CjkFontPrecedence::from_locale("zh_Hant"), CjkFontPrecedence::TraditionalChinese);
+    assert_eq!(CjkFontPrecedence::from_locale("zh-HK"), CjkFontPrecedence::TraditionalChinese);
+    assert_eq!(CjkFontPrecedence::from_locale("zh-CN"), CjkFontPrecedence::SimplifiedChinese);
+    assert_eq!(CjkFontPrecedence::from_locale("zh-Hans"), CjkFontPrecedence::SimplifiedChinese);
+    assert_eq!(CjkFontPrecedence::from_locale("zh"), CjkFontPrecedence::SimplifiedChinese);
+    assert_eq!(CjkFontPrecedence::from_locale("ko"), CjkFontPrecedence::Korean);
+    assert_eq!(CjkFontPrecedence::from_locale("ko-KR"), CjkFontPrecedence::Korean);
+    assert_eq!(CjkFontPrecedence::from_locale("en"), CjkFontPrecedence::Default);
+    assert_eq!(CjkFontPrecedence::from_locale("de-DE"), CjkFontPrecedence::Default);
+
+    // Verify per-locale family slices put the locale's own script family first.
+    assert_eq!(os_cjk_families_for(CjkFontPrecedence::Japanese).first(), Some(&"Hiragino Sans"));
+    assert_eq!(os_cjk_families_for(CjkFontPrecedence::TraditionalChinese).first(), Some(&"PingFang TC"));
+    assert_eq!(os_cjk_families_for(CjkFontPrecedence::SimplifiedChinese).first(), Some(&"PingFang SC"));
+    assert_eq!(os_cjk_families_for(CjkFontPrecedence::Korean).first(), Some(&"Apple SD Gothic Neo"));
+
+    // Build an in-memory fontdb with a primary sans face plus all four regional Noto Sans CJK
+    // families and verify actual chain order.
+    let mut db = fontdb::Database::new();
+    let mut os_ids = Vec::new();
+    for fam in ["Noto Sans", "Noto Sans CJK JP", "Noto Sans CJK SC", "Noto Sans CJK TC", "Noto Sans CJK KR"] {
+        os_ids.extend(db.load_font_source(fontdb::Source::Binary(Arc::new(build_named_variable_ttf(fam, 950, -250, 700)))));
+    }
+
+    let first_cjk_for = |prec: CjkFontPrecedence| -> String {
+        let built = assemble_font_definitions_for_platform_and_precedence(
+            &db,
+            &[],
+            &[],
+            &os_ids,
+            super::FontDiscoveryReport { os_faces: os_ids.len(), ..Default::default() },
+            super::TargetFontPlatform::Linux,
+            prec,
+        );
+        built.report.proportional_chain.into_iter().find(|k| k.starts_with("os_cjk_")).expect("expected an os_cjk_ face in proportional_chain")
+    };
+    assert!(first_cjk_for(CjkFontPrecedence::Japanese).contains("noto_sans_cjk_jp"));
+    assert!(first_cjk_for(CjkFontPrecedence::SimplifiedChinese).contains("noto_sans_cjk_sc"));
+    assert!(first_cjk_for(CjkFontPrecedence::TraditionalChinese).contains("noto_sans_cjk_tc"));
+    assert!(first_cjk_for(CjkFontPrecedence::Korean).contains("noto_sans_cjk_kr"));
+
+    // Windows CJK precedence: zh-TW picks Microsoft JhengHei ahead of Microsoft YaHei (`CB-1989`).
+    let mut win_db = fontdb::Database::new();
+    let mut win_os_ids = Vec::new();
+    for fam in ["Segoe UI", "Microsoft YaHei", "Microsoft JhengHei"] {
+        win_os_ids.extend(win_db.load_font_source(fontdb::Source::Binary(Arc::new(build_named_variable_ttf(fam, 950, -250, 700)))));
+    }
+    let first_win_cjk = |prec: CjkFontPrecedence| -> String {
+        let built = assemble_font_definitions_for_platform_and_precedence(
+            &win_db,
+            &[],
+            &[],
+            &win_os_ids,
+            super::FontDiscoveryReport { os_faces: win_os_ids.len(), ..Default::default() },
+            super::TargetFontPlatform::Windows,
+            prec,
+        );
+        built.report.proportional_chain.into_iter().find(|k| k.starts_with("os_cjk_")).expect("expected a Windows os_cjk_ face")
+    };
+    assert!(first_win_cjk(CjkFontPrecedence::TraditionalChinese).contains("microsoft_jhenghei"));
+    assert!(first_win_cjk(CjkFontPrecedence::SimplifiedChinese).contains("microsoft_yahei"));
+}
+
+#[test]
+fn follow_locale_is_memoized_by_cjk_precedence_group() {
+    use super::follow_locale;
+
+    // Verify follow_locale is memoized in ctx.data_mut by CjkFontPrecedence group.
+    let ctx = egui::Context::default();
+    super::install_default_egui_fonts_cached(&ctx);
+    assert!(!follow_locale(&ctx, "en"), "en matches initial Default precedence and must be a no-op");
+    assert!(!follow_locale(&ctx, "de"), "de shares Default precedence and must be a no-op");
+    assert!(follow_locale(&ctx, "ja"), "switching to ja must reinstall font definitions");
+    assert!(!follow_locale(&ctx, "ja-JP"), "repeated ja-JP must be a no-op");
+    assert!(follow_locale(&ctx, "zh-TW"), "switching to zh-TW must reinstall font definitions");
+    assert!(!follow_locale(&ctx, "zh-HK"), "zh-HK shares TraditionalChinese group and must be a no-op");
+    assert!(follow_locale(&ctx, "zh-CN"), "switching to zh-CN must reinstall font definitions");
+    assert!(follow_locale(&ctx, "ko"), "switching to ko must reinstall font definitions");
+    assert!(follow_locale(&ctx, "en"), "switching back to en must reinstall font definitions");
+}
+
+#[test]
+fn follow_locale_preserves_primary_ttf_override_across_cjk_switches() {
+    use super::{CjkFontPrecedence, definitions_for_follow_locale, follow_locale, install_font_definitions_with_ttf_override};
+
+    let ctx = egui::Context::default();
+    let base_defs = super::default_egui_font_definitions_cached();
+    let ov_font = Arc::new(egui::FontData::from_owned(build_minimal_truetype_font()));
+    install_font_definitions_with_ttf_override(&ctx, base_defs.clone(), Some((String::from("cli-ttf-override"), ov_font)));
+
+    let measure_iw = |c: &egui::Context| -> (f32, f32) {
+        let mut wi = 0.0_f32;
+        let mut ww = 0.0_f32;
+        c.run_ui(egui::RawInput::default(), |ui| {
+            ui.ctx().fonts_mut(|f| {
+                let id = egui::FontId::proportional(13.0);
+                wi = f.glyph_width(&id, 'i');
+                ww = f.glyph_width(&id, 'W');
+            });
+        })
+        .drop_without_applying_deltas();
+        (wi, ww)
+    };
+
+    let (init_i, init_w) = measure_iw(&ctx);
+    assert!(init_i > 0.0 && init_w > 0.0, "override must measure positive glyph widths: {init_i} vs {init_w}");
+
+    for locale in ["ja", "zh-TW", "zh-CN", "ko", "en"] {
+        let target = CjkFontPrecedence::from_locale(locale);
+        let (defs, _, _) = definitions_for_follow_locale(&ctx, target);
+        assert!(defs.font_data.contains_key("cli-ttf-override"), "missing cli-ttf-override font_data for {locale}");
+        assert_eq!(
+            defs.families.get(&egui::FontFamily::Proportional).and_then(|v| v.first()).map(String::as_str),
+            Some("cli-ttf-override"),
+            "Proportional must keep cli-ttf-override at index 0 for {locale}"
+        );
+        assert_eq!(
+            defs.families.get(&egui::FontFamily::Monospace).and_then(|v| v.first()).map(String::as_str),
+            Some("cli-ttf-override"),
+            "Monospace must keep cli-ttf-override at index 0 for {locale}"
+        );
+        assert!(follow_locale(&ctx, locale), "switching to {locale} must update CJK precedence");
+        let (wi, ww) = measure_iw(&ctx);
+        assert!((wi - init_i).abs() < 1e-3 && (ww - init_w).abs() < 1e-3, "follow_locale({locale}) dropped cli-ttf-override: ({wi}, {ww})");
+    }
+
+    // Reinstalling without an override clears the remembered override.
+    super::install_font_definitions(&ctx, base_defs);
+    let (cleared_defs, _, _) = definitions_for_follow_locale(&ctx, CjkFontPrecedence::Japanese);
+    assert!(!cleared_defs.font_data.contains_key("cli-ttf-override"));
+}
+
+fn rename_glyf_to_hvgl(base: &[u8]) -> Vec<u8> {
+    let num_tables = usize::from(u16::from_be_bytes([base[4], base[5]]));
+    let mut tables: std::collections::BTreeMap<[u8; 4], Vec<u8>> = std::collections::BTreeMap::new();
+    for idx in 0..num_tables {
+        let rec = 12 + idx * 16;
+        let tag = [base[rec], base[rec + 1], base[rec + 2], base[rec + 3]];
+        let off = u32::from_be_bytes([base[rec + 8], base[rec + 9], base[rec + 10], base[rec + 11]]) as usize;
+        let len = u32::from_be_bytes([base[rec + 12], base[rec + 13], base[rec + 14], base[rec + 15]]) as usize;
+        let new_tag = if &tag == b"glyf" { *b"hvgl" } else { tag };
+        tables.insert(new_tag, base[off..off + len].to_vec());
+    }
+    let n = tables.len() as u16;
+    let mut search_range = 16u16;
+    let mut entry_selector = 0u16;
+    while search_range * 2 <= n * 16 {
+        search_range *= 2;
+        entry_selector += 1;
+    }
+    let range_shift = n * 16 - search_range;
+    let mut out = Vec::new();
+    out.extend_from_slice(&[0x00, 0x01, 0x00, 0x00]);
+    out.extend_from_slice(&n.to_be_bytes());
+    out.extend_from_slice(&search_range.to_be_bytes());
+    out.extend_from_slice(&entry_selector.to_be_bytes());
+    out.extend_from_slice(&range_shift.to_be_bytes());
+    let mut offset = 12 + tables.len() * 16;
+    for (tag, payload) in &tables {
+        let padded = (payload.len() + 3) & !3;
+        let mut sum = 0u32;
+        for chunk in payload.chunks(4) {
+            let mut b = [0u8; 4];
+            b[..chunk.len()].copy_from_slice(chunk);
+            sum = sum.wrapping_add(u32::from_be_bytes(b));
+        }
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&sum.to_be_bytes());
+        out.extend_from_slice(&(offset as u32).to_be_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        offset += padded;
+    }
+    for payload in tables.values() {
+        out.extend_from_slice(payload);
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+    }
+    out
+}
+
+#[test]
+fn egui_font_assembly_skips_hvgl_only_pingfang_and_falls_through_to_hiragino() {
+    use super::{CjkFontPrecedence, assemble_font_definitions_for_platform_and_precedence};
+
+    let sf_ns = build_named_variable_ttf(".SF NS", 950, -250, 700);
+    let pingfang_hvgl = rename_glyf_to_hvgl(&build_named_variable_ttf("PingFang SC", 950, -250, 700));
+    let hiragino_valid = build_named_variable_ttf("Hiragino Sans GB", 950, -250, 700);
+
+    assert!(!curvebook_text::sfnt_face_has_vector_outlines(&pingfang_hvgl, 0));
+    assert!(curvebook_text::sfnt_face_has_vector_outlines(&hiragino_valid, 0));
+
+    let mut db = fontdb::Database::new();
+    let mut os_ids = Vec::new();
+    os_ids.extend(db.load_font_source(fontdb::Source::Binary(Arc::new(sf_ns))));
+    os_ids.extend(db.load_font_source(fontdb::Source::Binary(Arc::new(pingfang_hvgl))));
+    os_ids.extend(db.load_font_source(fontdb::Source::Binary(Arc::new(hiragino_valid))));
+    assert_eq!(os_ids.len(), 3, "fontdb must catalog all three faces so assembly enforces outline filtering");
+
+    let built = assemble_font_definitions_for_platform_and_precedence(
+        &db,
+        &[],
+        &[],
+        &os_ids,
+        super::FontDiscoveryReport { os_faces: os_ids.len(), ..Default::default() },
+        super::TargetFontPlatform::MacOs,
+        CjkFontPrecedence::SimplifiedChinese,
+    );
+
+    assert!(
+        !built.definitions.font_data.keys().any(|k| k.contains("pingfang")),
+        "hvgl-only PingFang SC must never be inserted into egui font_data: {:?}",
+        built.definitions.font_data.keys().collect::<Vec<_>>()
+    );
+    assert!(
+        !built.report.proportional_chain.iter().any(|k| k.contains("pingfang")),
+        "hvgl-only PingFang SC must not appear in proportional chain: {:?}",
+        built.report.proportional_chain
+    );
+    assert!(
+        !built.report.monospace_chain.iter().any(|k| k.contains("pingfang")),
+        "hvgl-only PingFang SC must not appear in monospace chain: {:?}",
+        built.report.monospace_chain
+    );
+
+    let first_cjk = built
+        .report
+        .proportional_chain
+        .iter()
+        .find(|k| k.starts_with("os_cjk_"))
+        .expect("expected valid Hiragino Sans GB CJK fallback in proportional chain");
+    assert!(first_cjk.contains("hiragino_sans_gb"), "expected fallthrough to Hiragino Sans GB, got {first_cjk}");
+    assert!(
+        built.report.monospace_chain.iter().any(|k| k.contains("hiragino_sans_gb")),
+        "expected Hiragino Sans GB in monospace chain: {:?}",
+        built.report.monospace_chain
+    );
+}

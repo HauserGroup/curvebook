@@ -7,7 +7,7 @@ use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
 use curvebook_chart::preflight_check_scene;
-use curvebook_doc::{FloatingNote, GraphSheet, InfoSheet, LayoutSheet, ProjectDocument, ResultSheet, SheetFolderKind, SheetId, TableArchetype};
+use curvebook_doc::{FloatingNote, GraphSheet, ProjectDocument, SheetFolderKind, SheetId, TableArchetype};
 use curvebook_text::expand_template_hooks;
 use curvebook_tools::GridCellCoord;
 use egui::{Color32, CornerRadius, FontId, Id, Key, Order, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
@@ -16,8 +16,10 @@ use serde_json::json;
 use crate::UiApp;
 use crate::dialogs_canvas::AssumptionDiagnosticBanner;
 use crate::egui_shell::canvas_view::{CanvasViewContext, CanvasViewEguiState, render_canvas_view_for_sheet};
-use crate::egui_shell::data_grid::{ColumnGridEguiState, ColumnGridRenderContext, DataGridScrollTarget, render_data_grid_for_sheet};
-use crate::egui_shell::info_view::{InfoViewEguiState, render_info_view_for_sheet};
+use crate::egui_shell::data_grid::{
+    ColumnGridEguiState, ColumnGridRenderContext, DataGridScrollTarget, GridProfileTarget, render_data_grid_for_sheet_with_profiles,
+};
+use crate::egui_shell::info_view::{InfoViewEguiState, InfoViewRenderInput, render_info_view_for_sheet};
 use crate::egui_shell::inspect_bridge::HybridCoexistenceDecision;
 use crate::egui_shell::results_view::{
     ResultsViewEguiState, render_horizontal_line_comparison_popup, render_results_view_for_sheet_with_options, trigger_horizontal_line_comparison,
@@ -41,18 +43,21 @@ pub(super) use super::portfolio_gallery::compute_gallery_fit_zoom_pt;
 pub use super::portfolio_gallery::{GalleryContextMenuState, GalleryInlineRenameState};
 
 mod bottom_banner;
+pub(crate) use bottom_banner::result_diagnostic_banner_key;
+mod progress_modal;
 pub(crate) use bottom_banner::quiet_result_note_text;
+use progress_modal::render_progress_modal_if_open;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod floating_note_authoring_tests;
 mod floating_notes;
 mod split_stage;
 
-use bottom_banner::{BottomBannerSpec, detect_bottom_banner, render_bottom_banner};
+use bottom_banner::{BottomBannerSpec, detect_bottom_banner, measure_bottom_banner_height_pt, render_bottom_banner};
 #[cfg(test)]
 use floating_notes::next_floating_note_color;
 use floating_notes::{FloatingNotesSpec, active_sheet_floating_notes, collect_visible_floating_notes, render_floating_notes_overlay};
-use split_stage::{render_split_stage, resolve_split_orientation};
+use split_stage::{compact_visible_slot, render_split_stage, resolve_split_orientation};
 
 const MIN_SPLIT_RATIO: f32 = 0.15;
 const MAX_SPLIT_RATIO: f32 = 0.85;
@@ -126,8 +131,13 @@ pub struct FloatingNoteEditDraft {
 pub struct CenterStageEguiState {
     /// `true` while the user is actively dragging the Split Comparison divider bar.
     pub split_dragging: bool,
-    /// Sheets whose bottom non-blocking diagnostic/clipping/linked banner was explicitly dismissed.
-    pub dismissed_banner_sheets: Vec<SheetId>,
+    /// `(sheet_id, message_key)` pairs whose bottom non-blocking diagnostic/clipping/linked banner was explicitly dismissed.
+    pub dismissed_banner_keys: Vec<(SheetId, String)>,
+    /// Armed when a project is reopened (`project.open` / `project.restoreCheckpoint`) so a quiet,
+    /// dismissible stale/linked-source rollup banner appears (`R36.10`, `DP6`). Strictly session-only.
+    pub reopen_rollup_armed: bool,
+    /// Whether the user explicitly dismissed the project reopen rollup banner in this session (`R36.10`).
+    pub reopen_rollup_dismissed: bool,
     /// Active drag state for a `FloatingNote` header move gesture.
     pub active_floating_note_drag: Option<(SheetId, usize)>,
     /// Most recent resolved [`CenterStageMode`] across settled frames.
@@ -197,7 +207,15 @@ pub struct CenterStageEguiState {
     /// Active inline rename editor for a gallery card.
     pub gallery_renaming: Option<GalleryInlineRenameState>,
     /// Memoized Portfolio Gallery cards keyed by `(mutation_seq, filter, query, sort, family_only, active_id)` (`CB-464`).
-    pub gallery_cards_cache: Option<(GalleryCardsCacheKey, Vec<crate::workspace_nav::PortfolioCard>)>,
+    pub gallery_cards_cache: Option<(GalleryCardsCacheKey, std::sync::Arc<Vec<crate::workspace_nav::PortfolioCard>>)>,
+    /// `true` when workspace focus entered via keyboard navigation (`F6`/`Tab`), cleared on mouse clicks (`V2.6`, `V7.3`).
+    pub keyboard_focus_visible: bool,
+    /// Bounded queue of `Live::Polite` AccessKit announcements for async completions and workspace status notices (`I9.4`, `R36.11`).
+    pub live_announcements: super::canvas_view::a11y_spatial::LiveRegionQueue,
+    /// Most recent `StatusNotice::event_id` announced via the center-stage live region.
+    pub last_announced_notice_event_id: Option<u64>,
+    /// Most recent `status_banner` text announced via the center-stage live region.
+    pub last_announced_status_banner: Option<String>,
 }
 
 /// Cache key for memoizing `PortfolioCard` builds in [`CenterStageEguiState`] (`CB-464`).
@@ -215,7 +233,9 @@ impl Default for CenterStageEguiState {
     fn default() -> Self {
         Self {
             split_dragging: false,
-            dismissed_banner_sheets: Vec::new(),
+            dismissed_banner_keys: Vec::new(),
+            reopen_rollup_armed: false,
+            reopen_rollup_dismissed: false,
             active_floating_note_drag: None,
             last_active_mode: CenterStageMode::default(),
             focused_split_pane: SplitPaneSlot::Primary,
@@ -251,6 +271,10 @@ impl Default for CenterStageEguiState {
             gallery_context_menu: None,
             gallery_renaming: None,
             gallery_cards_cache: None,
+            keyboard_focus_visible: false,
+            live_announcements: super::canvas_view::a11y_spatial::LiveRegionQueue::default(),
+            last_announced_notice_event_id: None,
+            last_announced_status_banner: None,
         }
     }
 }
@@ -391,8 +415,10 @@ pub fn render_center_stage(
         None
     };
 
-    let (work_rect, banner_rect) = if banner_kind.is_some() && stage_rect.height() >= 120.0 {
-        let banner_h = BOTTOM_BANNER_HEIGHT_PT.clamp_or_lo(28.0, 36.0);
+    let (work_rect, banner_rect) = if let Some(ref banner) = banner_kind
+        && stage_rect.height() >= 120.0
+    {
+        let banner_h = measure_bottom_banner_height_pt(ui.ctx(), app, banner, stage_rect.width(), ctx_in.tokens);
         let top = Rect::from_min_max(stage_rect.min, pos2(stage_rect.right(), (stage_rect.bottom() - banner_h).max(stage_rect.top())));
         let bot = Rect::from_min_max(pos2(stage_rect.left(), top.bottom()), stage_rect.max);
         (top, Some(bot))
@@ -401,6 +427,21 @@ pub fn render_center_stage(
     };
 
     let split_orientation = resolve_split_orientation(work_rect, &ctx_in.tokens.metrics);
+    let had_pane_cycle_intent =
+        intents.intents().iter().any(|intent| matches!(intent, UiIntent::UiCommand { command_id, .. } if command_id == "ui.pane.cycle"));
+    let wants_kbd = ui.ctx().egui_wants_keyboard_input();
+    let (any_pointer_click, kbd_focus_nav) = ui.ctx().input(|i| {
+        let clicked = i.pointer.any_pressed() || i.pointer.any_click();
+        let kbd_nav = i.key_pressed(Key::F6) || (!wants_kbd && i.key_pressed(Key::Tab));
+        (clicked, kbd_nav)
+    });
+    if any_pointer_click {
+        views.center_stage.keyboard_focus_visible = false;
+    }
+    if had_pane_cycle_intent || kbd_focus_nav {
+        views.center_stage.keyboard_focus_visible = true;
+    }
+    sync_open_edits_to_shown_tables(app, views, mode, split_active, split_orientation, intents);
     let mut rcx = super::ShellRenderCtx::new(app, ctx_in.tokens, meta, intents, ZLayer::Workspace);
     handle_f6_split_and_note_focus(ui, &mut rcx, views, &ctx_in, split_active, split_orientation, active_sheet_id.as_ref());
     let sheet_find_sync = sync_sheet_find_before_stage(ui.ctx(), rcx.app, views, mode, active_sheet_id.as_ref(), rcx.intents);
@@ -410,7 +451,12 @@ pub fn render_center_stage(
         report.handled_natively = true;
         let mut gal_io = super::portfolio_gallery::GalleryFrameIo { views, meta: rcx.meta, intents: rcx.intents };
         report.scrollbar_rect_pt = super::portfolio_gallery::render_portfolio_gallery(ui, rcx.app, work_rect, rcx.tokens, stage_enabled, &mut gal_io);
-        draw_focus_ring_if_active(ui, work_rect, rcx.tokens, ctx_in.focused_pane == ActiveWorkspacePane::MainCanvasOrGrid);
+        draw_focus_ring_if_active(
+            ui,
+            work_rect,
+            rcx.tokens,
+            views.center_stage.keyboard_focus_visible && ctx_in.focused_pane == ActiveWorkspacePane::MainCanvasOrGrid,
+        );
         render_progress_modal_if_open(ui, rcx.app, views, rcx.tokens, rcx.meta);
         return report;
     }
@@ -449,7 +495,10 @@ pub fn render_center_stage(
             ui,
             work_rect,
             ctx_in.tokens,
-            (ctx_in.focused_pane == ActiveWorkspacePane::MainCanvasOrGrid || single_click_in_pane) && mode != CenterStageMode::Welcome,
+            views.center_stage.keyboard_focus_visible
+                && !single_click_in_pane
+                && ctx_in.focused_pane == ActiveWorkspacePane::MainCanvasOrGrid
+                && mode != CenterStageMode::Welcome,
         );
     }
 
@@ -507,8 +556,31 @@ pub fn render_center_stage(
         }
     }
 
+    sync_and_emit_center_stage_live_region(ui, app, views);
     render_progress_modal_if_open(ui, app, views, ctx_in.tokens, meta);
     report
+}
+
+fn sync_and_emit_center_stage_live_region(ui: &mut egui::Ui, app: &UiApp, views: &mut EguiShellViewState) {
+    if let Some(notice) = app.canvas_dialogs.active_notice() {
+        if views.center_stage.last_announced_notice_event_id != Some(notice.event_id) {
+            views.center_stage.last_announced_notice_event_id = Some(notice.event_id);
+            views.center_stage.last_announced_status_banner = Some(notice.message.clone());
+            views.center_stage.live_announcements.push_polite("center_stage", notice.copy_text(), None);
+        }
+    } else if let Some(banner) = app.canvas_dialogs.status_banner.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && views.center_stage.last_announced_status_banner.as_deref() != Some(banner)
+    {
+        views.center_stage.last_announced_status_banner = Some(banner.to_owned());
+        views.center_stage.live_announcements.push_polite("center_stage", banner, None);
+    }
+    let desktop_host_owns_status_live =
+        ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::NULL.with("cb.desktop_host_owns_status_live_region")).unwrap_or(false));
+    let has_active_unannounced_status = app.canvas_dialogs.active_notice().is_some_and(|n| !n.announced)
+        || (app.canvas_dialogs.active_notice().is_none() && app.canvas_dialogs.status_banner.as_deref().is_some_and(|s| !s.trim().is_empty()));
+    let live_msg =
+        if !desktop_host_owns_status_live && has_active_unannounced_status { views.center_stage.live_announcements.latest() } else { None };
+    super::canvas_view::a11y_spatial::emit_polite_live_region(ui, "center_stage_status", crate::tr(&app.locale, "a11y.live_region.status"), live_msg);
 }
 
 fn sync_sheet_find_before_stage(
@@ -570,6 +642,7 @@ fn sync_sheet_find_before_stage(
     }
 
     if is_result && let Some(rs) = doc.result_sheet(sheet_id) {
+        let _ = set_active_find_locale(sheet_id, &app.locale_preset);
         let active_tab_idx = views.results_view.active_tab_for_sheet(sheet_id, rs.tabs.len(), app.canvas_dialogs.result_view.active_tab_index);
         let req = ResultFindRequest {
             mutation_seq: app.mutation_seq(),
@@ -606,13 +679,42 @@ fn ensure_solid_stage_scrollbars(ui: &mut egui::Ui, tokens: &Tokens) {
     super::ui_kit::apply_platform_scroll_style(ui, tokens);
 }
 
-fn draw_focus_ring_if_active(ui: &egui::Ui, rect: Rect, tokens: &Tokens, focused: bool) {
-    // In single-pane mode, Light/Dark chrome stays borderless so the canvas/grid breathes without
-    // a full-viewport blue outline (Split View paints its own active-pane focus ring in
-    // `render_split_stage`). HighContrast keeps the 2 pt focus ring for structural clarity.
-    if focused && rect.is_positive() && matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
-        ui.painter().rect_stroke(rect.shrink(1.0), CornerRadius::same(2), Stroke::new(2.0, tokens.focus_ring), StrokeKind::Inside);
+fn draw_focus_ring_if_active(ui: &egui::Ui, rect: Rect, tokens: &Tokens, keyboard_focused: bool) {
+    // V2.6 / V6.4 / V6.7 / V7.3: reserve the pixel-snapped 2 pt focus ring strictly for
+    // keyboard pane focus (`F6` / `Tab`), never mouse clicks (`single_click_in_pane`).
+    if keyboard_focused && rect.is_positive() {
+        super::ui_kit::paint_focus_ring_snapped(ui.painter(), rect.shrink(1.0), CornerRadius::same(tokens.metrics.radius_sm), tokens);
     }
+}
+
+/// Commit any cell or title edit whose table is no longer drawn in its pane (another sheet was selected,
+/// the split changed, or a gallery covers it), so no hidden editor keeps an uncommitted value.
+fn sync_open_edits_to_shown_tables(
+    app: &UiApp,
+    views: &mut EguiShellViewState,
+    mode: CenterStageMode,
+    split_active: bool,
+    orientation: SplitOrientation,
+    intents: &mut PendingUiIntents,
+) {
+    let doc = app.document();
+    let (primary, secondary) = if split_active {
+        let (primary, secondary) = app.split.resolve_pane_sheets(doc);
+        if orientation == SplitOrientation::CompactSinglePane {
+            match compact_visible_slot(doc, primary.as_ref(), secondary.as_ref(), views.center_stage.focused_split_pane) {
+                SplitPaneSlot::Primary => (primary, None),
+                SplitPaneSlot::Secondary => (None, secondary),
+            }
+        } else {
+            (primary, secondary)
+        }
+    } else if matches!(mode, CenterStageMode::Welcome | CenterStageMode::Gallery) {
+        (None, None)
+    } else {
+        (doc.active_sheet_id.clone(), None)
+    };
+    views.column_grid.sync_edit_to_shown_table(app, primary.as_ref(), intents);
+    views.center_stage.secondary_column_grid.sync_edit_to_shown_table(app, secondary.as_ref(), intents);
 }
 
 fn handle_f6_split_and_note_focus(
@@ -685,10 +787,22 @@ fn handle_f6_split_and_note_focus(
     }
 
     // Standalone `render_center_stage` fallback when outer `inspect_bridge` shortcut handler wasn't run.
-    let (f6_pressed, shift_held) = ui.ctx().input(|i| (i.key_pressed(Key::F6), i.modifiers.shift));
-    if !f6_pressed || found_cycle {
+    if found_cycle {
         return;
     }
+    let (f6_pressed, shift_held) = if crate::egui_shell::ui_kit::consume_key_if_ctx(ui.ctx(), true, egui::Modifiers::SHIFT, Key::F6) {
+        (true, true)
+    } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ui.ctx(), true, egui::Modifiers::NONE, Key::F6) {
+        (true, false)
+    } else {
+        (false, false)
+    };
+    if !f6_pressed {
+        return;
+    }
+    // F6 leaves the table, so an open cell or title edit is committed first, as on any other focus change.
+    views.column_grid.commit_open_edit(app, intents);
+    views.center_stage.secondary_column_grid.commit_open_edit(app, intents);
 
     let has_notes = active_sheet_id.is_some_and(|id| !active_sheet_floating_notes(doc, id).is_empty());
     if ctx_in.focused_pane == ActiveWorkspacePane::MainCanvasOrGrid {
@@ -752,6 +866,13 @@ fn render_single_pane_mode(
     let app = rcx.app;
     let meta = &mut *rcx.meta;
     let intents = &mut *rcx.intents;
+    if mode != CenterStageMode::InfoSheet {
+        let info_state = match slot {
+            SplitPaneSlot::Primary => &mut views.info_view,
+            SplitPaneSlot::Secondary => &mut views.center_stage.secondary_info_view,
+        };
+        info_state.flush_pending_edits(app.document(), &app.locale_preset, intents);
+    }
     match mode {
         CenterStageMode::Welcome => {
             report.handled_natively = true;
@@ -766,10 +887,10 @@ fn render_single_pane_mode(
                 SplitPaneSlot::Primary => (&mut views.column_grid, "primary"),
                 SplitPaneSlot::Secondary => (&mut views.center_stage.secondary_column_grid, "secondary"),
             };
-            let grid_rep = render_data_grid_for_sheet(
+            let grid_rep = render_data_grid_for_sheet_with_profiles(
                 ui,
                 app,
-                sheet_id,
+                GridProfileTarget { sheet_id, profile_cache: Some(&mut views.column_profiles) },
                 grid_state,
                 ColumnGridRenderContext::new(ctx_in.tokens, !enabled || ctx_in.decision.blocks_egui_grid)
                     .with_pane_salt(pane_salt)
@@ -785,7 +906,7 @@ fn render_single_pane_mode(
                 SplitPaneSlot::Primary => &mut views.info_view,
                 SplitPaneSlot::Secondary => &mut views.center_stage.secondary_info_view,
             };
-            let _ = render_info_view_for_sheet(ui, app, sheet_id, info_state, ctx_in.tokens, enabled, meta, intents);
+            let _ = render_info_view_for_sheet(ui, InfoViewRenderInput { app, sheet_id, tokens: ctx_in.tokens, enabled }, info_state, meta, intents);
         }
         CenterStageMode::ResultSheet => {
             report.handled_natively = true;
@@ -1008,113 +1129,3 @@ fn render_mv_formula_bar_if_active(
 
     views.center_stage.last_formula_bar_active = true;
 }
-
-fn render_progress_modal_if_open(ui: &mut egui::Ui, app: &UiApp, views: &mut EguiShellViewState, tokens: &Tokens, meta: &mut FrameInspectMeta) {
-    let Some(snapshot) = views.progress_modal.clone() else {
-        return;
-    };
-    let screen = ui.ctx().viewport_rect();
-
-    egui::Area::new(Id::unique("center_stage.progress_modal.backdrop")).order(Order::Middle).fixed_pos(screen.min).interactable(true).show(
-        ui.ctx(),
-        |bg_ui| {
-            let (_, resp) = bg_ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Region, true, "Progress Backdrop"));
-            bg_ui.painter().rect_filled(screen, CornerRadius::ZERO, tokens.scrim);
-            meta.record_response(
-                bg_ui,
-                &resp,
-                inspect_input("modal.progress.backdrop", "region", "Progress Backdrop", None, None, true, ZLayer::ModalBackdrop),
-            );
-        },
-    );
-
-    let card_w = (screen.width() - 48.0).clamp_or_lo(240.0, 400.0);
-    let card_h = 136.0;
-    let card_rect = Rect::from_center_size(screen.center(), vec2(card_w, card_h));
-
-    egui::Area::new(Id::unique("center_stage.progress_modal.card")).order(Order::Foreground).fixed_pos(card_rect.min).interactable(true).show(
-        ui.ctx(),
-        |card_ui| {
-            card_ui.set_min_size(card_rect.size());
-            card_ui.set_max_size(card_rect.size());
-            let card_a11y = card_ui.interact(card_rect, Id::unique("center_stage.progress_modal.a11y"), Sense::hover());
-            let dlg_title = snapshot.operation_label.clone();
-            card_a11y.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Dialog, true, dlg_title.clone()));
-            let frame = egui::Frame::window(card_ui.style())
-                .fill(tokens.panel_bg)
-                .stroke(Stroke::new(1.0, tokens.border))
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(egui::Margin::same(14));
-            let inner = frame.show(card_ui, |body| {
-                body.label(RichText::new(&snapshot.operation_label).strong().size(tokens.metrics.font_ui_title_pt).color(tokens.text_primary));
-                body.add_space(4.0);
-                body.label(RichText::new(&snapshot.detail).small().color(tokens.text_muted));
-                body.add_space(10.0);
-
-                let bar_w = (card_w - 28.0).max(120.0);
-                let (bar_rect, _) = body.allocate_exact_size(vec2(bar_w, 10.0), Sense::hover());
-                let bar_r = CornerRadius::same(tokens.metrics.radius_md);
-                body.painter().rect_filled(bar_rect, bar_r, tokens.surface_bg);
-
-                if let Some(frac) = snapshot.progress_0_to_1 {
-                    let clamped = frac.clamp_or_lo(0.0, 1.0);
-                    let fill_rect = Rect::from_min_max(bar_rect.min, pos2(bar_rect.left() + bar_rect.width() * clamped, bar_rect.bottom()));
-                    body.painter().rect_filled(fill_rect, bar_r, tokens.accent);
-                    body.add_space(4.0);
-                    body.label(RichText::new(format!("{:.0}%", clamped * 100.0)).small().monospace().color(tokens.text_muted));
-                } else if tokens.reduced_motion {
-                    // V9.4 / D19: under OS reduce-motion the indeterminate bar holds still. A dimmed
-                    // full-width fill reads as "working, amount unknown" without implying a percentage.
-                    body.painter().rect_filled(bar_rect, bar_r, tokens.accent.gamma_multiply(0.35));
-                } else {
-                    // chrono-free monotonic pulse driven exclusively by egui input time.
-                    let t = body.ctx().input(|i| i.time);
-                    let phase = ((t * 0.75) % 1.0) as f32;
-                    let span = 0.28_f32;
-                    let start = (phase * (1.0 + span) - span).clamp_or_lo(0.0, 1.0 - 0.08);
-                    let end = (start + span).clamp_or_lo(start + 0.08, 1.0);
-                    let pulse_rect = Rect::from_min_max(
-                        pos2(bar_rect.left() + bar_rect.width() * start, bar_rect.top()),
-                        pos2(bar_rect.left() + bar_rect.width() * end, bar_rect.bottom()),
-                    );
-                    body.painter().rect_filled(pulse_rect, bar_r, tokens.accent);
-                    // Cap indeterminate spinner pulse to ~30 FPS rather than unbounded max-rate spinning.
-                    body.ctx().request_repaint_after(std::time::Duration::from_millis(33));
-                }
-
-                if snapshot.cancellable {
-                    body.add_space(8.0);
-                    let cancel_lbl = crate::i18n::tr(app.locale.as_str(), "btn.cancel");
-                    let cancel_resp = body.add_enabled(
-                        !snapshot.cancel_requested,
-                        crate::egui_shell::ui_kit::egui_button(body, cancel_lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
-                    );
-                    meta.record_response(
-                        body,
-                        &cancel_resp,
-                        inspect_input("modal.progress.cancel", "button", cancel_lbl, None, None, !snapshot.cancel_requested, ZLayer::ModalDialog),
-                    );
-                    if cancel_resp.clicked()
-                        && let Some(m) = views.progress_modal.as_mut()
-                    {
-                        m.cancel_requested = true;
-                    }
-                }
-            });
-            let _ = inner;
-            record_region_meta(
-                meta,
-                card_ui,
-                &card_a11y,
-                inspect_input("modal.progress.card", "dialog", &snapshot.operation_label, None, None, true, ZLayer::ModalDialog),
-            );
-        },
-    );
-}
-
-// Keep doc type imports anchored cleanly when optional features compile.
-const _: fn(&GraphSheet) -> usize = |g| g.spec.series.len();
-const _: fn(&InfoSheet) -> usize = |i| i.constants.len();
-const _: fn(&LayoutSheet) -> usize = |l| l.spec.items.len();
-const _: fn(&ResultSheet) -> usize = |r| r.tabs.len();

@@ -3,18 +3,20 @@
 
 mod inputs;
 mod results;
+mod retrodesign;
 mod sidebar;
 mod stages;
 
 use curvebook_doc::AnalysisKind;
-use curvebook_stats::power::PowerTestFamily;
+use curvebook_stats::power::{PowerSolveTarget, PowerTestFamily};
 use egui::{Context, CornerRadius, Key, Modifiers, Stroke, Ui, Vec2, scroll_area::ScrollBarVisibility};
 
 use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
+use crate::grid_view::format_localized_draft_f64;
 use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::{ControlEnablement, evaluate_dialog_button};
-use crate::power_wizard::{PowerWizardStage, PowerWizardState};
+use crate::power_wizard::{PowerEffectInputMode, PowerWizardStage, PowerWizardState, without_rounding_dust};
 
 use super::form_ctx::{FormCtx, SegmentItem};
 use super::inspect_bridge::ModalCaptureReport;
@@ -23,6 +25,7 @@ use super::ui_kit::ModalShellSpec;
 use super::unit_spinners::{ScrubUnitFieldState, ScrubUnitKind};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
+pub(crate) use inputs::apply_typed_effect_value;
 pub use inputs::sync_anova_group_means;
 pub use results::build_narrative_paragraph;
 
@@ -37,13 +40,44 @@ fn edit_power_state(pw: &PowerWizardState, intents: &mut PendingUiIntents, mutat
     intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
 }
 
-/// Three tabs rendered inside the `65%` Stage 4 results pane of `Power & Sample Size Studio`.
+/// Four tabs rendered inside the `65%` Stage 4 results pane of `Power & Sample Size Studio`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum PowerResultsSubTab {
     #[default]
     NarrativeReport,
     PowerCurve,
     SensitivityMatrix,
+    DesignAnalysis,
+}
+
+/// Render a calm, non-error next-step guidance card inside Power Studio (`SP11.1`).
+pub(super) fn render_calm_next_step_card(form: &mut FormCtx<'_>, widget_id: &str, message: &str, hint: Option<&str>) {
+    let tokens = form.tokens;
+    let m = tokens.metrics;
+    egui::Frame::NONE
+        .fill(tokens.surface_recessed)
+        .stroke(Stroke::new(m.stroke_thin_pt, tokens.border))
+        .corner_radius(CornerRadius::same(m.radius_md))
+        .inner_margin(Vec2::new(m.space_md, m.space_sm))
+        .show(form.ui, |ui| {
+            let mut card = FormCtx::modal(ui, tokens, form.meta);
+            let resp = card.ui.add(egui::Label::new(egui::RichText::new(message).color(tokens.text_primary)).wrap());
+            let ak_label = match hint {
+                Some(h) if !h.trim().is_empty() => format!("{message} {h}"),
+                _ => message.to_owned(),
+            };
+            resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, ak_label.clone()));
+            card.record_if_visible(
+                &resp,
+                crate::egui_shell::FrameInspectEntryInput::new(widget_id, "status", message).value(Some(serde_json::json!(message))),
+            );
+            if let Some(sub) = hint
+                && !sub.trim().is_empty()
+            {
+                card.ui.add_space(m.space_xs);
+                card.ui.add(egui::Label::new(egui::RichText::new(sub).small().color(tokens.text_muted)).wrap());
+            }
+        });
 }
 
 /// Persistent transient UI state for `render_power_studio_modal`.
@@ -57,6 +91,13 @@ pub struct PowerStudioEguiState {
     pub last_copied_narrative: Option<String>,
     pub narrative_copy_error: Option<String>,
     pub last_edit_result_sheet_id: Option<curvebook_doc::SheetId>,
+    pub retrodesign_x_axis_is_n: bool,
+    pub retrodesign_errors: std::collections::BTreeMap<String, String>,
+    pub retrodesign_open_generation: u64,
+    pub effect_input_errors: std::collections::BTreeMap<String, String>,
+    pub effect_input_generation: u64,
+    /// Plan shape behind the visible input rows; typed drafts and their errors belong to one shape.
+    pub last_effect_context: Option<(PowerTestFamily, PowerEffectInputMode, PowerSolveTarget, PowerWizardStage)>,
 }
 
 /// Clear transient Results sub-tab and hover state when the modal closes or commits.
@@ -67,6 +108,12 @@ pub(crate) fn reset_results_transient_state(state: &mut PowerStudioEguiState) {
     state.last_copied_narrative = None;
     state.narrative_copy_error = None;
     state.last_edit_result_sheet_id = None;
+    state.retrodesign_x_axis_is_n = false;
+    state.retrodesign_errors.clear();
+    state.retrodesign_open_generation = state.retrodesign_open_generation.wrapping_add(1);
+    state.effect_input_errors.clear();
+    state.effect_input_generation = state.effect_input_generation.wrapping_add(1);
+    state.last_effect_context = None;
 }
 
 /// Return `true` when `ActiveDialog::PowerAndSampleSize` OR `EditAnalysisParameters` (`PowerAnalysis`) is open.
@@ -101,18 +148,16 @@ pub fn render_power_studio_modal(
     // Initialize clean units for sidebar scrub fields once.
     if state.alpha_spinner.unit != ScrubUnitKind::Generic {
         state.alpha_spinner = ScrubUnitFieldState::new(ScrubUnitKind::Generic);
+        state.alpha_spinner.refuse_out_of_range = true;
     }
     if state.power_spinner.unit != ScrubUnitKind::Percent {
         state.power_spinner = ScrubUnitFieldState::new(ScrubUnitKind::Percent);
+        state.power_spinner.refuse_out_of_range = true;
     }
 
     if let ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog {
         if state.last_edit_result_sheet_id.as_ref() != Some(result_sheet_id) {
             state.last_edit_result_sheet_id = Some(result_sheet_id.clone());
-            let pw_cur = &app.canvas_dialogs.power_wizard;
-            if pw_cur.family == PowerTestFamily::TwoProportions && pw_cur.survival_log_rank {
-                edit_power_state(pw_cur, intents, |fixed| fixed.survival_log_rank = false);
-            }
         }
     } else {
         state.last_edit_result_sheet_id = None;
@@ -120,40 +165,65 @@ pub fn render_power_studio_modal(
 
     let is_edit_mode = matches!(app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. });
     let pw = &app.canvas_dialogs.power_wizard;
+    let effect_context = Some((pw.family, pw.effect_mode, pw.solve_target, pw.stage));
+    if state.last_effect_context != effect_context {
+        state.last_effect_context = effect_context;
+        state.effect_input_errors.clear();
+        state.effect_input_generation = state.effect_input_generation.wrapping_add(1);
+    }
     let locale = normalize_locale(&app.locale);
     let title = tr(locale, "w6.view.modal.power_and_sample_size");
-    let solved_summary = format_power_banner(pw);
-
-    let can_next = if is_edit_mode {
-        if pw.stage.next().is_some() && pw.can_advance().is_ok() {
-            ControlEnablement::enabled()
+    let first_effect_err = state.effect_input_errors.values().next().cloned();
+    let solved_summary = format_power_banner(pw, first_effect_err.as_deref(), &app.locale_preset);
+    let first_retro_err = state.retrodesign_errors.values().next().cloned();
+    let can_next_base = if is_edit_mode {
+        if pw.stage.next().is_none() {
+            ControlEnablement::disabled("Already on the final Stage 4 (Results).")
+        } else if let Err(reason) = pw.can_advance() {
+            ControlEnablement::disabled(reason)
         } else {
-            ControlEnablement::disabled("Complete current stage parameters before advancing.")
+            ControlEnablement::enabled()
         }
     } else {
         evaluate_dialog_button(&app.canvas_dialogs, app.document(), "next").unwrap_or_else(ControlEnablement::enabled)
+    };
+    let can_next = match first_effect_err.as_ref() {
+        Some(err) if pw.stage == PowerWizardStage::EffectSize && can_next_base.enabled => ControlEnablement::disabled(err.clone()),
+        _ => can_next_base,
     };
     let can_back = if is_edit_mode {
         if pw.stage.prev().is_some() { ControlEnablement::enabled() } else { ControlEnablement::disabled("Already on the first stage.") }
     } else {
         evaluate_dialog_button(&app.canvas_dialogs, app.document(), "back").unwrap_or_else(ControlEnablement::enabled)
     };
-    let can_create = evaluate_dialog_button(&app.canvas_dialogs, app.document(), "create").unwrap_or_else(ControlEnablement::enabled);
-    let can_ok_edit = match &pw.validation_error {
-        Some(err) => ControlEnablement::disabled(err.clone()),
-        None => ControlEnablement::enabled(),
+    let first_input_err = first_effect_err.as_ref().or(first_retro_err.as_ref());
+    let can_create_base = evaluate_dialog_button(&app.canvas_dialogs, app.document(), "create").unwrap_or_else(ControlEnablement::enabled);
+    let can_create = match first_input_err {
+        Some(err) if can_create_base.enabled => ControlEnablement::disabled(err.clone()),
+        _ => can_create_base,
+    };
+    let can_ok_edit = if let Some(prompt) = pw.awaiting_effect_prompt() {
+        ControlEnablement::disabled(prompt)
+    } else if let Some(ref err) = pw.validation_error {
+        ControlEnablement::disabled(err.clone())
+    } else if let Some(err) = first_input_err {
+        ControlEnablement::disabled(err.clone())
+    } else if pw.result.is_none() {
+        ControlEnablement::disabled("Power calculation has no valid solved result.")
+    } else {
+        ControlEnablement::enabled()
     };
 
     let wants_kb_before = ctx.egui_wants_keyboard_input();
     let capture = show_analysis_modal(
         AnalysisModalHost { ctx, tokens, meta, intents, state },
-        ModalShellSpec::analysis_dialog(ctx, "dialog.power_and_sample_size", title, 880.0, 590.0)
+        ModalShellSpec::analysis_dialog(ctx, "dialog.power_and_sample_size", title, 880.0, 670.0)
             .with_banner(Some(&solved_summary), "power.status_banner")
             .with_body_scroll(false)
             .with_footer_reserve(42.0),
-        |ui, _state, meta, intents| {
+        |ui, state, meta, intents| {
             ui.add_space(4.0);
-            render_power_stage_stepper(ui, pw, tokens, meta, intents);
+            render_power_stage_stepper(ui, pw, state, tokens, meta, intents);
         },
         |ui, state, avail_w, avail_h, meta, intents| {
             let gap = 10.0;
@@ -181,7 +251,7 @@ pub fn render_power_studio_modal(
                             ui.set_max_width(scroll_w);
                             match pw.stage {
                                 PowerWizardStage::ExperimentDesign => render_stage1_design(ui, app, pw, state, tokens, meta, intents),
-                                PowerWizardStage::EffectSize => render_stage2_effect(ui, app, pw, tokens, meta, intents),
+                                PowerWizardStage::EffectSize => render_stage2_effect(ui, app, pw, state, tokens, meta, intents),
                                 PowerWizardStage::SignificanceAndSolve => render_stage3_alpha_power(ui, app, pw, tokens, meta, intents),
                                 PowerWizardStage::Results => render_stage4_results(ui, app, pw, state, tokens, meta, intents),
                             }
@@ -212,7 +282,7 @@ pub fn render_power_studio_modal(
                                     let inner_side_w = (scroll_w - 12.0).max(100.0);
                                     ui.set_width(inner_side_w);
                                     ui.set_max_width(inner_side_w);
-                                    render_live_sidebar(ui, pw, state, tokens, meta, intents);
+                                    render_live_sidebar(ui, pw, &app.locale_preset, state, tokens, meta, intents);
                                 });
                         });
                 });
@@ -307,6 +377,7 @@ pub fn render_power_studio_modal(
                             enablement: &ControlEnablement::enabled(),
                         },
                     ) {
+                        let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ui.ctx());
                         reset_results_transient_state(footer_state);
                         if is_edit_mode {
                             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
@@ -319,28 +390,33 @@ pub fn render_power_studio_modal(
         },
     );
 
+    let can_enter_submit = if is_edit_mode {
+        can_ok_edit.enabled
+    } else if pw.stage == PowerWizardStage::Results {
+        can_create.enabled
+    } else {
+        can_next.enabled
+    };
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
+        let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         reset_results_transient_state(state);
         if is_edit_mode {
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         } else {
             intents.push(UiIntent::CommitPowerWizard { action: String::from("cancel") });
         }
-    } else if !wants_kb_before
+    } else if can_enter_submit
+        && !wants_kb_before
         && !ctx.egui_wants_keyboard_input()
         && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
     {
         if is_edit_mode {
-            if can_ok_edit.enabled {
-                reset_results_transient_state(state);
-                intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-            }
+            reset_results_transient_state(state);
+            intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
         } else if pw.stage == PowerWizardStage::Results {
-            if can_create.enabled {
-                reset_results_transient_state(state);
-                intents.push(UiIntent::CommitPowerWizard { action: String::from("create") });
-            }
-        } else if can_next.enabled {
+            reset_results_transient_state(state);
+            intents.push(UiIntent::CommitPowerWizard { action: String::from("create") });
+        } else {
             intents.push(UiIntent::CommitPowerWizard { action: String::from("next") });
         }
     }
@@ -348,15 +424,15 @@ pub fn render_power_studio_modal(
     capture
 }
 
-fn format_power_banner(pw: &PowerWizardState) -> String {
-    if let Some(res) = &pw.result {
+fn format_power_banner(pw: &PowerWizardState, refused_input: Option<&str>, preset: &crate::i18n::LocalePreset) -> String {
+    if let Some(res) = pw.result.as_ref().filter(|_| refused_input.is_none()) {
+        let pwr_str = crate::grid_view::localize_decimal_str(format!("{:.1}", res.achieved_power * 100.0), preset);
+        let eff_str = crate::grid_view::localize_decimal_str(format!("{:.3}", res.effect_size), preset);
         let mut s = format!(
-            "{}  |  N/group = {} (Total N = {})  |  Power = {:.1}%  |  Effect = {:.3}",
+            "{}  |  N/group = {} (Total N = {})  |  Power = {pwr_str}%  |  Effect = {eff_str}",
             res.family.label(),
             res.n_per_group,
-            res.total_n,
-            res.achieved_power * 100.0,
-            res.effect_size
+            res.total_n
         );
         if let Some(n2) = res.n_group2
             && n2 != res.n_per_group
@@ -364,22 +440,41 @@ fn format_power_banner(pw: &PowerWizardState) -> String {
             s.push_str(&format!(" (n₂={n2})"));
         }
         s
-    } else if let Some(err) = pw.validation_error.as_deref() {
+    } else if let Some(err) = refused_input.or(pw.validation_error.as_deref()) {
         format!("{}  |  Error: {err}", pw.family.label())
     } else {
-        format!("{}  |  α = {:.3}  |  Target Power = {:.0}%", pw.family.label(), pw.alpha, pw.target_power * 100.0)
+        let alpha_str = format_localized_draft_f64(pw.alpha, preset);
+        let power_str = format_localized_draft_f64(without_rounding_dust(pw.target_power * 100.0), preset);
+        if pw.is_awaiting_effect_size() {
+            format!("{}  |  α = {alpha_str}  |  Target Power = {power_str}%  |  Awaiting expected effect size", pw.family.label())
+        } else {
+            format!("{}  |  α = {alpha_str}  |  Target Power = {power_str}%", pw.family.label())
+        }
     }
 }
 
-fn render_power_stage_stepper(ui: &mut Ui, pw: &PowerWizardState, tokens: &Tokens, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
+fn render_power_stage_stepper(
+    ui: &mut Ui,
+    pw: &PowerWizardState,
+    state: &PowerStudioEguiState,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
     let mut form = FormCtx::modal(ui, tokens, meta);
-    let can_advance = pw.can_advance().is_ok();
     let stage_keys = ["pw.stage.1", "pw.stage.2", "pw.stage.3", "pw.stage.4"];
+    let first_effect_err = state.effect_input_errors.values().next().cloned();
     if let Some(stage) = form.segmented_row(PowerWizardStage::ALL.iter().enumerate().map(|(idx, &stage)| {
-        let en = if stage.index() <= pw.stage.index() || can_advance {
+        let en = if stage.index() <= pw.stage.index() {
             ControlEnablement::enabled()
+        } else if let Some(ref err) = first_effect_err
+            && stage.index() > PowerWizardStage::EffectSize.index()
+        {
+            ControlEnablement::disabled(err.clone())
+        } else if let Err(reason) = pw.can_step_to(stage) {
+            ControlEnablement::disabled(reason)
         } else {
-            ControlEnablement::disabled(pw.can_advance().err().unwrap_or_else(|| String::from("Complete current stage parameters first.")))
+            ControlEnablement::enabled()
         };
         SegmentItem::new(format!("power.stage.{}", idx + 1), tr(tokens.locale, stage_keys[idx]), stage, pw.stage == stage).with_enablement(en)
     })) {

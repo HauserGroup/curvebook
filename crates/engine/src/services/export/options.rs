@@ -72,6 +72,9 @@ pub struct ExportOptionsSpec {
     pub jpeg_quality: Option<u8>,
     /// Optional EMF sheet-kind restriction.
     pub emf_require_kind: Option<EmfSheetKind>,
+    /// Refuse export before writing any bytes when degradation warnings (font fallback, omitted
+    /// curves, missing images, or preflight issues) occur.
+    pub strict: bool,
 }
 
 impl ExportOptionsSpec {
@@ -104,6 +107,7 @@ impl ExportOptionsSpec {
             grayscale: false,
             jpeg_quality: None,
             emf_require_kind: None,
+            strict: false,
         }
     }
 
@@ -269,7 +273,7 @@ impl ExportOptionsSpec {
                 )
             }
         };
-        Ok(ExportArtifactRequest { target, format: artifact_format })
+        Ok(ExportArtifactRequest { target, format: artifact_format, strict: self.strict })
     }
 }
 

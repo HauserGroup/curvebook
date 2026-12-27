@@ -262,11 +262,15 @@ pub fn dagostino_pearson(values: &[f64]) -> Result<NormalityResult, MathError> {
     }
 
     // Skewness normal transform (D'Agostino 1970).
+    // Rewrite `beta2 - 3 = 36*(n - 7)*(n^2 + 2n - 5) / ((n - 2)*(n + 5)*(n + 7)*(n + 9))` and
+    // `w2 - 1 = 2*(beta2 - 3) / (sqrt(2*(beta2 - 1)) + 2)` to avoid cancellation at large `n`.
     let y = sqrt_b1 * (((nf + 1.0) * (nf + 3.0)) / (6.0 * (nf - 2.0))).sqrt();
-    let beta2 = (3.0 * (nf * nf + 27.0 * nf - 70.0) * (nf + 1.0) * (nf + 3.0)) / ((nf - 2.0) * (nf + 5.0) * (nf + 7.0) * (nf + 9.0));
-    let w2 = -1.0 + (2.0 * (beta2 - 1.0)).sqrt();
-    let delta = 1.0 / (0.5 * w2.ln()).sqrt();
-    let alpha_skew = (2.0 / (w2 - 1.0)).sqrt();
+    let den = (nf - 2.0) * (nf + 5.0) * (nf + 7.0) * (nf + 9.0);
+    let beta2_minus_3 = (36.0 * (nf - 7.0) * (nf * (nf + 2.0) - 5.0)) / den;
+    let beta2 = 3.0 + beta2_minus_3;
+    let w2_minus_1 = (2.0 * beta2_minus_3) / ((2.0 * (beta2 - 1.0)).sqrt() + 2.0);
+    let delta = 1.0 / (0.5 * w2_minus_1.ln_1p()).sqrt();
+    let alpha_skew = (2.0 / w2_minus_1).sqrt();
     let z1 = delta * (y / alpha_skew).asinh();
 
     // Kurtosis normal transform (Anscombe & Glynn 1983).
@@ -574,5 +578,31 @@ mod tests {
         let ext_res = anderson_darling(&extreme).unwrap();
         assert_close(ext_res.statistic, ref_res.statistic, 1e-10, 1e-10, "AD extreme span A*^2");
         assert_close(ext_res.p_value, ref_res.p_value, 1e-10, 1e-10, "AD extreme span p");
+    }
+
+    #[test]
+    fn dagostino_pearson_skewness_transform_matches_exact_large_n() {
+        // Verify the rationalized `w2 - 1` / `ln_1p` rewrite matches the textbook formula at
+        // moderate n and remains accurate on large samples (n = 10_000) without cancellation.
+        let mut sample = Vec::with_capacity(10_000);
+        for i in 0..10_000_usize {
+            let u = (i as f64 + 0.5) / 10_000.0;
+            // Mildly skewed deterministic sample: x = u + 0.2 * u^2.
+            sample.push(u + 0.2 * u * u);
+        }
+        let res = dagostino_pearson(&sample).unwrap();
+        assert!(res.statistic.is_finite() && res.statistic > 0.0, "K^2 = {}", res.statistic);
+        assert!(res.p_value.is_finite() && (0.0..=1.0).contains(&res.p_value), "p = {}", res.p_value);
+        // Verify exact polynomial identity beta2 - 3 = 36*(n-7)*(n^2+2n-5)/((n-2)(n+5)(n+7)(n+9))
+        // against the direct formula at small n where cancellation is negligible.
+        for &nf in &[8.0_f64, 15.0, 50.0, 200.0] {
+            let den = (nf - 2.0) * (nf + 5.0) * (nf + 7.0) * (nf + 9.0);
+            let beta2_direct = (3.0 * (nf * nf + 27.0 * nf - 70.0) * (nf + 1.0) * (nf + 3.0)) / den;
+            let beta2_m3 = (36.0 * (nf - 7.0) * (nf * (nf + 2.0) - 5.0)) / den;
+            assert_close(3.0 + beta2_m3, beta2_direct, 1e-14, 1e-14, &format!("beta2 identity @ n={nf}"));
+            let w2_m1_direct = -2.0 + (2.0 * (beta2_direct - 1.0)).sqrt();
+            let w2_m1_rat = (2.0 * beta2_m3) / ((2.0 * (2.0 + beta2_m3)).sqrt() + 2.0);
+            assert_close(w2_m1_rat, w2_m1_direct, 1e-13, 1e-13, &format!("w2 - 1 identity @ n={nf}"));
+        }
     }
 }

@@ -10,7 +10,7 @@ use super::super::form_ctx::FormCtx;
 use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, app_button, app_destructive_button, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, AppBtnRole, TrailingModalFooterSpec, app_button, app_destructive_button, modal_bounds, render_trailing_modal_footer};
 use super::{AppModalsEguiState, UnsavedChangesPromptContext, UnsavedCloseAction, WriteConflictAction, WriteConflictKind, WriteConflictPrompt};
 
 // ============================================================================
@@ -63,6 +63,11 @@ pub(super) fn render_unsaved_modal(
                     "dialog.unsaved.new_project_prompt",
                     "You have unsaved changes. Save before creating a new project?",
                 ),
+                UnsavedChangesPromptContext::InstantiateTemplate => crate::i18n::tr_or_fallback(
+                    locale,
+                    "dialog.unsaved.new_project_prompt",
+                    "You have unsaved changes. Save before replacing the current project with a template?",
+                ),
                 UnsavedChangesPromptContext::OpenExample { .. } => crate::i18n::tr_or_fallback(
                     locale,
                     "dialog.unsaved.open_example_prompt",
@@ -79,10 +84,7 @@ pub(super) fn render_unsaved_modal(
             render_trailing_modal_footer(
                 ui,
                 meta,
-                body_w,
-                &[dont_save_lbl],
-                &[cancel_lbl, save_lbl],
-                tokens,
+                TrailingModalFooterSpec { body_w, leading_labels: &[dont_save_lbl], trailing_labels: &[cancel_lbl, save_lbl], tokens },
                 intents,
                 |ui, meta, intents| {
                     if app_destructive_button(
@@ -95,6 +97,7 @@ pub(super) fn render_unsaved_modal(
                             selected: false,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
                     )
@@ -114,6 +117,7 @@ pub(super) fn render_unsaved_modal(
                             selected: false,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
                     )
@@ -131,6 +135,7 @@ pub(super) fn render_unsaved_modal(
                             selected: true,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::Primary,
                         },
                         tokens,
                     )
@@ -224,14 +229,11 @@ pub(super) fn render_write_conflict_modal(
             render_trailing_modal_footer(
                 ui,
                 meta,
-                body_w,
-                leading,
-                &[cancel_lbl, save_as_lbl],
-                tokens,
+                TrailingModalFooterSpec { body_w, leading_labels: leading, trailing_labels: &[cancel_lbl, save_as_lbl], tokens },
                 intents,
                 |ui, meta, intents| {
                     if allow_overwrite
-                        && app_button(
+                        && app_destructive_button(
                             ui,
                             meta,
                             AppBtn {
@@ -241,6 +243,7 @@ pub(super) fn render_write_conflict_modal(
                                 selected: false,
                                 enabled: true,
                                 disabled_reason: None,
+                                role: AppBtnRole::FooterSecondary,
                             },
                             tokens,
                         )
@@ -260,6 +263,7 @@ pub(super) fn render_write_conflict_modal(
                             selected: false,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
                     )
@@ -277,6 +281,7 @@ pub(super) fn render_write_conflict_modal(
                             selected: true,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::Primary,
                         },
                         tokens,
                     )
@@ -303,44 +308,6 @@ pub(super) fn render_write_conflict_modal(
 // 3. Find & Replace Modal
 // ============================================================================
 
-fn query_can_match_number_ascii(query_lower: &str) -> bool {
-    query_lower.bytes().all(|b| matches!(b, b'0'..=b'9' | b'.' | b',' | b'+' | b'-' | b'e' | b'n' | b'a' | b'i' | b'f'))
-}
-
-fn cell_matches_find_previous(
-    cell: &curvebook_doc::Cell,
-    query_cmp: &str,
-    match_case: bool,
-    match_entire_cell: bool,
-    can_match_num: bool,
-    scratch: &mut String,
-) -> bool {
-    match &cell.value {
-        curvebook_doc::CellValue::Empty => false,
-        curvebook_doc::CellValue::Number(v) => {
-            if !can_match_num {
-                return false;
-            }
-            scratch.clear();
-            let _ = std::fmt::Write::write_fmt(scratch, format_args!("{v}"));
-            if !match_case {
-                scratch.make_ascii_lowercase();
-            }
-            if match_entire_cell { scratch.as_str() == query_cmp } else { scratch.contains(query_cmp) }
-        }
-        curvebook_doc::CellValue::Text(s) => {
-            if match_case {
-                if match_entire_cell { s.as_str() == query_cmp } else { s.contains(query_cmp) }
-            } else {
-                scratch.clear();
-                scratch.push_str(s);
-                scratch.make_ascii_lowercase();
-                if match_entire_cell { scratch.as_str() == query_cmp } else { scratch.contains(query_cmp) }
-            }
-        }
-    }
-}
-
 fn push_find_previous_on_active_sheet(app: &UiApp, state: &mut AppModalsEguiState, intents: &mut PendingUiIntents) {
     let find_query = state.find_replace.find_query.as_str();
     if find_query.is_empty() {
@@ -361,8 +328,9 @@ fn push_find_previous_on_active_sheet(app: &UiApp, state: &mut AppModalsEguiStat
     let cols = ds.archetype.column_count();
     let match_case = state.find_replace.match_case;
     let match_entire_cell = state.find_replace.match_entire_cell;
-    let query_lower = find_query.to_ascii_lowercase();
-    let can_match_num = query_can_match_number_ascii(&query_lower);
+    let query_lower = find_query.to_lowercase();
+    let locale_preset = &app.locale_preset;
+    let can_match_num = crate::egui_shell::intents::query_can_match_number(&query_lower, locale_preset);
     let query_cmp: &str = if match_case { find_query } else { &query_lower };
     let x_is_generated_seq = matches!(
         &ds.archetype,
@@ -381,8 +349,7 @@ fn push_find_previous_on_active_sheet(app: &UiApp, state: &mut AppModalsEguiStat
         app.grid.active_cell_for_sheet(&ds_id).map(|ac| (ac.row, true, ac.col, ac.subcol))
     };
 
-    let mut scratch = String::with_capacity(64);
-    let mut scan_row_rev =
+    let scan_row_rev =
         |r: usize, upper_excl: Option<(usize, bool, usize, usize)>, lower_incl: Option<(usize, bool, usize, usize)>| -> Option<MatchTarget> {
             for c in (0..cols).rev() {
                 let subcols = col_subcols.get(c).copied().unwrap_or(1);
@@ -394,7 +361,9 @@ fn push_find_previous_on_active_sheet(app: &UiApp, state: &mut AppModalsEguiStat
                     let Some(cell) = ds.archetype.data_cell(curvebook_doc::CellCoord::new(r, c, s)) else {
                         continue;
                     };
-                    if cell_matches_find_previous(cell, query_cmp, match_case, match_entire_cell, can_match_num, &mut scratch) {
+                    if crate::egui_shell::intents::match_cell_for_find(cell, query_cmp, match_case, match_entire_cell, can_match_num, locale_preset)
+                        .is_some()
+                    {
                         return Some(MatchTarget::DataCell { coord: curvebook_tools::GridCellCoord::new(r, c, s) });
                     }
                 }
@@ -412,7 +381,9 @@ fn push_find_previous_on_active_sheet(app: &UiApp, state: &mut AppModalsEguiStat
                     let Some(cell) = ds.archetype.x_or_time_cell(r, xs) else {
                         continue;
                     };
-                    if cell_matches_find_previous(cell, query_cmp, match_case, match_entire_cell, can_match_num, &mut scratch) {
+                    if crate::egui_shell::intents::match_cell_for_find(cell, query_cmp, match_case, match_entire_cell, can_match_num, locale_preset)
+                        .is_some()
+                    {
                         return Some(MatchTarget::XCell { row: r, subcol: xs });
                     }
                 }
@@ -461,6 +432,8 @@ pub(super) fn render_find_replace_modal(
         intents.push(UiIntent::CloseFindReplace);
     }
 
+    let mut enter_in_query = false;
+    let mut shift_enter_in_query = false;
     let capture = show_scrolled_modal(
         ctx,
         meta,
@@ -476,9 +449,9 @@ pub(super) fn render_find_replace_modal(
             body_max_h: (max_h - 108.0).max(90.0),
             footer_separator: true,
         },
-        &mut (&mut *state, &mut *intents),
+        &mut (&mut *state, &mut *intents, &mut enter_in_query, &mut shift_enter_in_query),
         |_, _, _| {},
-        |ui, meta, (state, _)| {
+        |ui, meta, (state, _, enter_in_query, shift_enter_in_query)| {
             ui.horizontal_wrapped(|ui| {
                 ui.set_max_width(body_w);
                 ui.label(tr(locale, "find.label.find"));
@@ -488,6 +461,13 @@ pub(super) fn render_find_replace_modal(
                             .desired_width((body_w - 110.0).max(120.0)),
                     )
                 });
+                if q_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    if ui.input(|i| i.modifiers.shift) {
+                        **shift_enter_in_query = true;
+                    } else {
+                        **enter_in_query = true;
+                    }
+                }
                 FormCtx::modal(ui, tokens, meta).record_input(
                     &q_resp,
                     "find_replace.query",
@@ -541,7 +521,7 @@ pub(super) fn render_find_replace_modal(
             let s_resp = ui.label(&status_txt);
             FormCtx::modal(ui, tokens, meta).record_text(&s_resp, "find_replace.status", &status_txt);
         },
-        |ui, meta, (state, intents)| {
+        |ui, meta, (state, intents, _, _)| {
             let can_search = !state.find_replace.find_query.is_empty();
             let find_prev_lbl = tr(locale, "find.btn.previous");
             let find_lbl = tr(locale, "find.btn.next");
@@ -550,10 +530,7 @@ pub(super) fn render_find_replace_modal(
             render_trailing_modal_footer(
                 ui,
                 meta,
-                body_w,
-                &[find_prev_lbl, find_lbl],
-                &[cancel_lbl, replace_lbl],
-                tokens,
+                TrailingModalFooterSpec { body_w, leading_labels: &[find_prev_lbl, replace_lbl], trailing_labels: &[cancel_lbl, find_lbl], tokens },
                 &mut (&mut **state, &mut **intents),
                 |ui, meta, (state, intents)| {
                     if app_button(
@@ -566,6 +543,7 @@ pub(super) fn render_find_replace_modal(
                             selected: false,
                             enabled: can_search,
                             disabled_reason: (!can_search).then_some("Enter search text first"),
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
                     )
@@ -577,19 +555,20 @@ pub(super) fn render_find_replace_modal(
                         ui,
                         meta,
                         AppBtn {
-                            widget_id: "find_replace.find",
-                            label: find_lbl,
+                            widget_id: "find_replace.replace_all",
+                            label: replace_lbl,
                             command_id: None,
                             selected: false,
                             enabled: can_search,
                             disabled_reason: (!can_search).then_some("Enter search text first"),
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
                     )
                     .clicked()
                     {
                         intents.push(UiIntent::ExecuteFindReplace {
-                            replace_all: false,
+                            replace_all: true,
                             find_query: state.find_replace.find_query.clone(),
                             replace_with: state.find_replace.replace_with.clone(),
                             match_case: state.find_replace.match_case,
@@ -608,6 +587,7 @@ pub(super) fn render_find_replace_modal(
                             selected: false,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
                     )
@@ -619,19 +599,20 @@ pub(super) fn render_find_replace_modal(
                         ui,
                         meta,
                         AppBtn {
-                            widget_id: "find_replace.replace_all",
-                            label: replace_lbl,
+                            widget_id: "find_replace.find",
+                            label: find_lbl,
                             command_id: None,
                             selected: true,
                             enabled: can_search,
                             disabled_reason: (!can_search).then_some("Enter search text first"),
+                            role: AppBtnRole::Primary,
                         },
                         tokens,
                     )
                     .clicked()
                     {
                         intents.push(UiIntent::ExecuteFindReplace {
-                            replace_all: true,
+                            replace_all: false,
                             find_query: state.find_replace.find_query.clone(),
                             replace_with: state.find_replace.replace_with.clone(),
                             match_case: state.find_replace.match_case,
@@ -643,10 +624,14 @@ pub(super) fn render_find_replace_modal(
         },
     );
 
-    if !state.find_replace.find_query.is_empty() && !ctx.egui_wants_keyboard_input() {
-        if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::SHIFT, Key::Enter) {
+    if !state.find_replace.find_query.is_empty() {
+        let do_prev = shift_enter_in_query
+            || (!ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::SHIFT, Key::Enter));
+        let do_next = enter_in_query
+            || (!ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter));
+        if do_prev {
             push_find_previous_on_active_sheet(app, state, intents);
-        } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter) {
+        } else if do_next {
             intents.push(UiIntent::ExecuteFindReplace {
                 replace_all: false,
                 find_query: state.find_replace.find_query.clone(),

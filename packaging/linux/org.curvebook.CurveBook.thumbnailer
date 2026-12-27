@@ -1,0 +1,4 @@
+[Thumbnailer Entry]
+TryExec=curvebook-cli
+Exec=curvebook-cli thumbnail --size %s %i %o
+MimeType=application/vnd.curvebook.project;application/vnd.curvebook.template;application/x-prism-project;application/x-prism-xml;

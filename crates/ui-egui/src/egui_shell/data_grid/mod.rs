@@ -28,7 +28,7 @@ use crate::UiApp;
 use super::{FrameInspectMeta, LayoutMetrics, PendingUiIntents, Tokens};
 
 pub use headers::column_design_hint_tag;
-pub use inline_edit::commit_standard_inline_edit;
+pub use inline_edit::{commit_standard_inline_edit, take_active_grid_inline_edit_intents};
 pub use multi_archetype::build_duplicate_column_intent_for_col;
 pub(in crate::egui_shell) use shared::{
     LinkedRegionIssue, ScrollCellTarget, effective_column_display_decimals, format_cell_into_with_decimals, is_linked_region_broken,
@@ -39,17 +39,23 @@ pub use shortcuts::{
     resolve_grid_selection, selected_visual_subranges,
 };
 
-/// Target inside the `Column` grid currently undergoing buffered inline text editing.
+/// Target inside the data grid currently undergoing buffered inline text editing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GridInlineEditTarget {
     Cell(GridCellCoord),
     ColumnTitle { col: usize },
     RowTitle { row: usize },
+    XCell { row: usize, subcol: usize },
+    XTitle { subcol: usize },
+    SubcolumnTitle { col: usize, subcol: usize },
+    RowFactorTitle,
 }
 
 /// Local `TextEdit` draft buffered in UI state until `Enter`, `Tab`, or focus-loss commits once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GridInlineEditBuffer {
+    /// Table the edit was opened in. It is committed there, whichever sheet is active by then.
+    pub sheet_id: SheetId,
     pub target: GridInlineEditTarget,
     pub draft: String,
     pub focused_once: bool,
@@ -89,8 +95,18 @@ pub struct ColumnGridEguiState {
     pub scroll_offset_pt: Vec2,
     pub row_titles_collapsed: bool,
     pub inline_edit: Option<GridInlineEditBuffer>,
+    /// Draft of the most recently committed inline edit, exactly as typed. A host that blocks the
+    /// commit (a background run is active) reopens the editor with it.
+    pub last_committed_edit: Option<GridInlineEditBuffer>,
+    /// Whether `last_committed_edit` was committed because its table had left this pane.
+    pub(super) last_commit_off_screen: bool,
+    /// Edits whose commit was blocked and that have no open editor. Each reopens when its table is shown again.
+    pub kept_edits: Vec<GridInlineEditBuffer>,
     pub active_link_popover: Option<LinkedRegionPopover>,
     pub(super) context_menu: Option<shared::ContextMenuState>,
+    /// Monotonic epoch bumped by [`Self::clear_ephemeral_state`] so cached per-sheet
+    /// [`multi_archetype`] `aux_edit` and X-selection drafts are discarded on the next render.
+    pub(crate) aux_reset_epoch: u64,
     pub last_visible_rows: Range<usize>,
     pub last_visible_subcols: Range<usize>,
     pub ellipsized_headers: usize,
@@ -98,6 +114,9 @@ pub struct ColumnGridEguiState {
     pub last_available_rect: Rect,
     pub active_find_matches: Option<Arc<DataGridFindHighlight>>,
     pub pending_scroll_target: Option<DataGridScrollTarget>,
+    /// Fallback per-sheet column profiling cache used when [`render_data_grid`] is invoked standalone
+    /// outside [`super::EguiShellViewState`] (the shell shares `views.column_profiles`).
+    pub fallback_column_profiles: super::ColumnProfileCache,
 }
 
 impl Default for ColumnGridEguiState {
@@ -106,8 +125,12 @@ impl Default for ColumnGridEguiState {
             scroll_offset_pt: Vec2::ZERO,
             row_titles_collapsed: false,
             inline_edit: None,
+            last_committed_edit: None,
+            last_commit_off_screen: false,
+            kept_edits: Vec::new(),
             active_link_popover: None,
             context_menu: None,
+            aux_reset_epoch: 0,
             last_visible_rows: 0..0,
             last_visible_subcols: 0..0,
             ellipsized_headers: 0,
@@ -115,6 +138,7 @@ impl Default for ColumnGridEguiState {
             last_available_rect: Rect::NOTHING,
             active_find_matches: None,
             pending_scroll_target: None,
+            fallback_column_profiles: super::ColumnProfileCache::default(),
         }
     }
 }
@@ -139,6 +163,46 @@ impl ColumnGridEguiState {
     pub fn scroll_to_target(&mut self, target: DataGridScrollTarget) {
         self.pending_scroll_target = Some(target);
     }
+
+    /// Clear transient inline editors, popovers, context menus, and mark cached
+    /// [`multi_archetype`] `aux_edit` / X-selection state stale for reset.
+    pub(crate) fn clear_ephemeral_state(&mut self) {
+        self.inline_edit = None;
+        self.last_committed_edit = None;
+        self.last_commit_off_screen = false;
+        self.kept_edits.clear();
+        self.active_link_popover = None;
+        self.context_menu = None;
+        self.aux_reset_epoch = self.aux_reset_epoch.wrapping_add(1);
+    }
+}
+
+/// Resolve the active X/Time selection bounds `(r0, r1, s0, s1)` for `ds` from cached grid aux
+/// state or `app.grid.active_x_cell_for_sheet`, clamped to valid sheet dimensions (`CB-1830`).
+#[must_use]
+pub(in crate::egui_shell) fn selected_x_bounds_for_sheet(
+    ctx: &egui::Context,
+    app: &UiApp,
+    ds: &curvebook_doc::DataSheet,
+) -> Option<(usize, usize, usize, usize)> {
+    let max_row = ds.archetype.row_count().checked_sub(1)?;
+    let x_subs = match &ds.archetype {
+        TableArchetype::Xy(xy) => xy.x_cells.first().map_or(1, Vec::len).max(1),
+        TableArchetype::Survival(_) => 1,
+        _ => return None,
+    };
+    let max_sub = x_subs.saturating_sub(1);
+    for pane_salt in ["primary", "secondary"] {
+        let aux_id = egui::Id::unique(("r15_4_multi_grid_aux", pane_salt, ds.id.as_str()));
+        if let Some((r0, r1, s0, s1)) = ctx.data(|d| d.get_temp::<shared::MultiGridAuxState>(aux_id).and_then(|a| a.selected_x_bounds()))
+            && r0 <= max_row
+            && s0 <= max_sub
+        {
+            return Some((r0, r1.min(max_row), s0, s1.min(max_sub)));
+        }
+    }
+    let (xr, xs) = app.grid.active_x_cell_for_sheet(&ds.id)?;
+    (xr <= max_row && xs <= max_sub).then_some((xr, xr, xs, xs))
 }
 
 /// Per-frame layout/rendering options passed into [`render_column_grid`].
@@ -238,7 +302,15 @@ pub fn render_column_grid(
             ..ColumnGridFrameReport::default()
         };
     }
-    multi_archetype::render_multi_archetype_grid(ui, app, app.document().active_sheet_id.as_ref(), state, render_ctx, meta, intents)
+    multi_archetype::render_multi_archetype_grid(
+        ui,
+        app,
+        GridProfileTarget { sheet_id: app.document().active_sheet_id.as_ref(), profile_cache: None },
+        state,
+        render_ctx,
+        meta,
+        intents,
+    )
 }
 
 /// Render the active `DataSheet` natively for all 8 table archetypes (`Column`, `XY`, `Grouped`,
@@ -255,6 +327,12 @@ pub fn render_data_grid(
     render_data_grid_for_sheet(ui, app, app.document().active_sheet_id.as_ref(), state, render_ctx, meta, intents)
 }
 
+/// Target sheet and optional shared revision-cached column profiler passed to grid rendering (`R36.8`).
+pub struct GridProfileTarget<'a> {
+    pub sheet_id: Option<&'a SheetId>,
+    pub profile_cache: Option<&'a mut super::ColumnProfileCache>,
+}
+
 /// Render an explicit `sheet_id` `DataSheet` using the unified virtualized grid renderer (`R20.3`).
 pub fn render_data_grid_for_sheet(
     ui: &mut Ui,
@@ -265,5 +343,19 @@ pub fn render_data_grid_for_sheet(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> DataGridFrameReport {
-    multi_archetype::render_multi_archetype_grid(ui, app, sheet_id, state, render_ctx, meta, intents)
+    render_data_grid_for_sheet_with_profiles(ui, app, GridProfileTarget { sheet_id, profile_cache: None }, state, render_ctx, meta, intents)
+}
+
+/// Render an explicit `sheet_id` `DataSheet`, sharing the caller's revision-cached
+/// [`super::ColumnProfileCache`] when supplied (`R36.8`).
+pub fn render_data_grid_for_sheet_with_profiles(
+    ui: &mut Ui,
+    app: &UiApp,
+    target: GridProfileTarget<'_>,
+    state: &mut DataGridEguiState,
+    render_ctx: DataGridRenderContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) -> DataGridFrameReport {
+    multi_archetype::render_multi_archetype_grid(ui, app, target, state, render_ctx, meta, intents)
 }

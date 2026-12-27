@@ -500,3 +500,28 @@ pub(crate) fn ks_asymptotic_p(lambda: f64) -> f64 {
     }
     (2.0 * sum).clamp_or_lo(0.0, 1.0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::wilcoxon_max_achievable_coverage_percent;
+
+    #[test]
+    fn wilcoxon_max_achievable_coverage_percent_matches_exact_discrete_bound() {
+        // Exact signed-rank upper bound: 100 * (1 - 2 / 2^n) for 1 <= n <= 30.
+        let expected = [(1_usize, 0.0), (2, 50.0), (3, 75.0), (4, 87.5), (5, 93.75), (6, 96.875), (10, 100.0 * (1.0 - 2.0 / 1024.0))];
+        for (n, exp_pct) in expected {
+            let got = wilcoxon_max_achievable_coverage_percent(n);
+            assert!(got.is_some_and(|v| (v - exp_pct).abs() < 1e-12), "n={n}: got {got:?}, expected {exp_pct}");
+        }
+
+        // Upper boundary n = 30 stays strictly in (99.9999, 100.0).
+        let cov30 = wilcoxon_max_achievable_coverage_percent(30).unwrap();
+        let exp30 = 100.0 * (1.0 - 2.0 / ((1_u64 << 30) as f64));
+        assert!((cov30 - exp30).abs() < 1e-12);
+
+        // Out-of-domain sample sizes return None.
+        assert_eq!(wilcoxon_max_achievable_coverage_percent(0), None);
+        assert_eq!(wilcoxon_max_achievable_coverage_percent(31), None);
+        assert_eq!(wilcoxon_max_achievable_coverage_percent(100), None);
+    }
+}

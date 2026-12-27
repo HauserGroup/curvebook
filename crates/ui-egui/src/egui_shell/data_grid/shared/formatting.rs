@@ -2,14 +2,13 @@
 
 use std::fmt::Write as _;
 
-use curvebook_doc::{Cell, CellCoord, CellValue, DataSheet, LinkedDataRegion, ProjectDocument, ResultStatus, TableArchetype};
+use curvebook_doc::{Cell, CellCoord, CellParseMode, CellValue, DataSheet, LinkedDataRegion, ProjectDocument, ResultStatus, TableArchetype};
 use curvebook_tools::GridCellCoord;
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Align, Color32, CornerRadius, FontId, Pos2, Rect, Response, Stroke, Ui, pos2, vec2};
 use serde_json::json;
 
 use crate::UiApp;
-use crate::grid_view::format_cell_display;
 use crate::i18n::LocalePreset;
 
 use super::super::super::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
@@ -46,8 +45,21 @@ pub(in crate::egui_shell::data_grid) fn multi_text_style(
 }
 
 pub(in crate::egui_shell::data_grid) fn render_ellipsized_text(ui: &Ui, clip_rect: Rect, text: &str, style: CellTextStyle) -> (bool, Rect) {
+    render_ellipsized_text_in_layout(ui, clip_rect, clip_rect, text, style)
+}
+
+/// Paint ellipsized cell/header text inside `clip_rect`, suppressing noisy `"…"` stubs when a
+/// horizontally scrolled column is clipped to a narrow sliver (`< 24 pt`) at the viewport edge.
+pub(in crate::egui_shell::data_grid) fn render_ellipsized_text_in_layout(
+    ui: &Ui,
+    layout_rect: Rect,
+    clip_rect: Rect,
+    text: &str,
+    style: CellTextStyle,
+) -> (bool, Rect) {
+    let is_narrow_scrolled_sliver = clip_rect.width() + 1.0 < layout_rect.width() && clip_rect.width() < 24.0;
     let max_w = clip_rect.width() - CELL_PAD_X_PT * 2.0;
-    if text.is_empty() || max_w <= 1.0 || clip_rect.height() <= 2.0 {
+    if text.is_empty() || is_narrow_scrolled_sliver || max_w <= 1.0 || clip_rect.height() <= 2.0 {
         return (false, Rect::NOTHING);
     }
     let mut job = LayoutJob::single_section(
@@ -80,19 +92,22 @@ pub(in crate::egui_shell::data_grid) fn render_ellipsized_text(ui: &Ui, clip_rec
 }
 
 pub(in crate::egui_shell::data_grid) fn table_display_decimals(ctx: &egui::Context) -> Option<u8> {
-    crate::egui_shell::trailing_studio::studio_table_decimals(ctx)
+    // Session-wide table decimals must not bleed across columns or tables (`CB-1811`).
+    // Keep referencing the crate-internal reader so `trailing_studio/mod.rs` remains warning-free.
+    let _ = crate::egui_shell::trailing_studio::studio_table_decimals(ctx);
+    None
 }
 
-/// Resolve effective fixed decimal places for a grid cell, honoring per-column / X `display_decimals`
-/// before falling back to the transient Studio setting (`CB-120`).
-pub(in crate::egui_shell) fn effective_column_display_decimals(ds: &DataSheet, is_x: bool, col: usize, fallback: Option<u8>) -> Option<u8> {
+/// Resolve effective fixed decimal places for a grid cell strictly from per-column / X
+/// `display_decimals` stored on the document without leaking a session-wide fallback (`CB-1811`).
+pub(in crate::egui_shell) fn effective_column_display_decimals(ds: &DataSheet, is_x: bool, col: usize, _fallback: Option<u8>) -> Option<u8> {
     if is_x {
         return match &ds.archetype {
-            TableArchetype::Xy(xy) => xy.x_display_decimals.or(fallback),
-            _ => fallback,
+            TableArchetype::Xy(xy) => xy.x_display_decimals,
+            _ => None,
         };
     }
-    let col_dec = match &ds.archetype {
+    match &ds.archetype {
         TableArchetype::Column(t) => t.data_sets.get(col).and_then(|c| c.display_decimals),
         TableArchetype::Xy(t) => t.data_sets.get(col).and_then(|c| c.display_decimals),
         TableArchetype::Grouped(t) => t.data_sets.get(col).and_then(|c| c.display_decimals),
@@ -101,8 +116,7 @@ pub(in crate::egui_shell) fn effective_column_display_decimals(ds: &DataSheet, i
         TableArchetype::PartsOfWhole(t) => t.data_sets.get(col).and_then(|c| c.display_decimals),
         TableArchetype::MultipleVariables(t) => t.variables.get(col).and_then(|v| v.display_decimals),
         TableArchetype::Nested(_) => None,
-    };
-    col_dec.or(fallback)
+    }
 }
 
 pub(in crate::egui_shell) fn format_cell_into_with_decimals(cell: &Cell, preset: &LocalePreset, decimals: Option<u8>, out: &mut String) {
@@ -217,8 +231,16 @@ pub(in crate::egui_shell::data_grid) fn initial_edit_text_for_cell(cell: Option<
         return String::new();
     };
     match &c.value {
-        CellValue::Text(s) if s.starts_with('=') => s.clone(),
-        _ => format_cell_display(c, preset),
+        CellValue::Text(s) => s.clone(),
+        CellValue::Empty => String::new(),
+        CellValue::Number(_) => {
+            let mut out = String::new();
+            format_cell_into(c, preset, &mut out);
+            if c.excluded {
+                out.push('*');
+            }
+            out
+        }
     }
 }
 
@@ -228,12 +250,15 @@ pub(in crate::egui_shell::data_grid) struct ParsedInlineCell {
     pub(in crate::egui_shell::data_grid) excluded: bool,
 }
 
-pub(in crate::egui_shell::data_grid) fn parse_inline_cell_with_exclusion(app: &UiApp, draft: &str) -> ParsedInlineCell {
+pub(in crate::egui_shell::data_grid) fn parse_inline_cell_with_exclusion(app: &UiApp, draft: &str, mode: CellParseMode) -> ParsedInlineCell {
     let trimmed = draft.trim();
     if trimmed.is_empty() {
         return ParsedInlineCell { value: serde_json::Value::Null, excluded: false };
     }
-    if trimmed.starts_with('=') {
+    if mode == CellParseMode::LiteralText {
+        return ParsedInlineCell { value: serde_json::Value::String(draft.to_owned()), excluded: false };
+    }
+    if mode == CellParseMode::Numeric && trimmed.starts_with('=') {
         return ParsedInlineCell { value: serde_json::Value::String(trimmed.to_owned()), excluded: false };
     }
     let preset = &app.locale_preset;
@@ -243,6 +268,9 @@ pub(in crate::egui_shell::data_grid) fn parse_inline_cell_with_exclusion(app: &U
         trimmed.replace(&preset.minus_sign, "-")
     };
     let cell = curvebook_doc::Cell::parse_import_token_with_thousands(&normalized, preset.decimal_separator, preset.thousands_separator, true);
+    if mode == CellParseMode::InferredText && (cell.excluded || !matches!(cell.value, curvebook_doc::CellValue::Number(_))) {
+        return ParsedInlineCell { value: serde_json::Value::String(draft.to_owned()), excluded: false };
+    }
     match cell.value {
         curvebook_doc::CellValue::Empty => ParsedInlineCell { value: serde_json::Value::Null, excluded: cell.excluded },
         curvebook_doc::CellValue::Number(num) => ParsedInlineCell { value: json!(num), excluded: cell.excluded },
@@ -446,9 +474,11 @@ pub(in crate::egui_shell::data_grid) fn paint_exclusion_corner_marker(
         return;
     }
     let has_note = !ds.exclusion_notes.is_empty() && ds.exclusion_note(CellCoord::from(coord)).is_some();
-    let tag_color = if has_note { tokens.role_cat } else { tokens.excluded_cell_text };
-    let rt = cell_rect.right_top();
-    let tri = vec![rt, rt - vec2(7.0, 0.0), rt + vec2(0.0, 7.0)];
+    let tag_color = if has_note { tokens.warning } else { tokens.excluded_cell_text };
+    // Inset slightly from the top-right cell border so an excluded cell's dog-ear triangle never
+    // fuses visually with the bottom-right corner of an active blue selection above it.
+    let rt = cell_rect.right_top() + vec2(-1.5, 2.0);
+    let tri = vec![rt, rt - vec2(5.5, 0.0), rt + vec2(0.0, 5.5)];
     ui.painter().with_clip_rect(clipped).add(egui::Shape::convex_polygon(tri, tag_color, Stroke::NONE));
 }
 
@@ -502,4 +532,44 @@ pub(in crate::egui_shell::data_grid) fn build_data_cell_tooltip(
         });
     }
     well_line.map(|well| StructuredCellTooltip { title: well, summary: None })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::paint_exclusion_corner_marker;
+    use crate::egui_shell::Tokens;
+    use crate::theme::UiThemeMode;
+    use curvebook_doc::{CellCoord, DataSheet, SubcolumnMode, TableArchetype, XyTable};
+    use curvebook_tools::GridCellCoord;
+    use egui::{Color32, Pos2, Rect, Shape, vec2};
+
+    fn has_path_fill(shapes: &[Shape], target: Color32) -> bool {
+        shapes.iter().any(|s| match s {
+            Shape::Path(p) => p.fill == target,
+            Shape::Vec(v) => has_path_fill(v, target),
+            _ => false,
+        })
+    }
+
+    #[test]
+    fn exclusion_note_corner_marker_uses_warning_token_not_role_cat() -> Result<(), Box<dyn std::error::Error>> {
+        let mut ds = DataSheet::new("ds-excl", "Excl", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 2)?))?;
+        let coord = GridCellCoord { row: 0, col: 0, subcol: 0 };
+        ds.set_excluded_with_reason(CellCoord::from(coord), "Outlier", "Hemolyzed sample", "2026-12-15T00:00:00Z")?;
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(80.0, 24.0));
+
+        for mode in UiThemeMode::ALL {
+            let tokens = Tokens::for_mode(mode);
+            let ctx = egui::Context::default();
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(120.0, 60.0))), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                paint_exclusion_corner_marker(ui, rect, rect, &ds, coord, &tokens);
+            });
+            out.textures_delta.clear();
+            let shapes: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+            assert!(has_path_fill(&shapes, tokens.warning), "{mode:?} noted exclusion corner marker must paint tokens.warning");
+            assert!(!has_path_fill(&shapes, tokens.role_cat), "{mode:?} noted exclusion corner marker must not reuse tokens.role_cat");
+        }
+        Ok(())
+    }
 }

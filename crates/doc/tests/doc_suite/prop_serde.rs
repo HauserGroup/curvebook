@@ -78,6 +78,8 @@ fn arb_axis_scale() -> impl Strategy<Value = AxisScale> {
         Just(AxisScale::Logit(LogitDomain::Proportion)),
         Just(AxisScale::Probit),
         Just(AxisScale::Reciprocal),
+        (1e-6_f64..1e6_f64).prop_map(|linthresh| AxisScale::Symlog10 { linthresh }),
+        (1e-6_f64..1e6_f64).prop_map(|scale| AxisScale::Asinh { scale }),
     ]
 }
 
@@ -173,7 +175,12 @@ fn fixture_add_all_eight_archetype_sheets(proj: &mut ProjectDocument) -> DataShe
         .add_linked_region(LinkedDataRegion {
             id: String::from("link-ext"),
             spec: ImportLinkSpec {
-                source: LinkSource::ExternalDelimitedFile { path: String::from("data/assay.csv"), delimiter: ',', decimal_separator: '.' },
+                source: LinkSource::ExternalDelimitedFile {
+                    path: String::from("data/assay.csv"),
+                    delimiter: ',',
+                    decimal_separator: '.',
+                    relative_path: None,
+                },
                 filter: ImportFilterSpec {
                     row_window: Some((0, 10)),
                     col_window: Some((0, 3)),
@@ -197,6 +204,8 @@ fn fixture_add_all_eight_archetype_sheets(proj: &mut ProjectDocument) -> DataShe
             target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 1, 2)),
             provenance_summary: String::from("CSV import"),
             owned_cells: None,
+            source_digest: None,
+            record_source_constants: false,
         })
         .unwrap();
     proj.add_data_sheet(xy_sheet.clone()).unwrap();
@@ -346,10 +355,11 @@ fn fixture_graph_sheet(xy_sheet: &DataSheet) -> GraphSheet {
     gsheet.spec.series[0].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::ConfidenceInterval95,
         direction: ErrorBarDirection::UpperOnly,
-        dash_style: LineDashStyle::DashDotDot,
-        stroke_width_pt: 1.25,
-        cap_width_pt: 4.5,
+        dash_style: Some(LineDashStyle::DashDotDot),
+        stroke_width_pt: Some(1.25),
+        cap_width_pt: Some(4.5),
         color: Some(Rgba8::BLACK),
+        small_n: curvebook_doc::SmallNErrorBars::Show,
     });
     gsheet.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
         result_sheet_id: SheetId::new("res-sim"),
@@ -371,13 +381,11 @@ fn fixture_graph_sheet(xy_sheet: &DataSheet) -> GraphSheet {
         },
         x_column: 0,
         y_column: 1,
-        color: ColorChannelMapping::Continuous {
-            column: 1,
-            ramp: ColorRamp::Custom {
-                stops: vec![ColorStop { position: 0.0, color: Rgba8::BLACK }, ColorStop { position: 1.0, color: Rgba8::WHITE }],
-            },
-            domain_clamp: Some((0.0, 1.0)),
-        },
+        color: ColorChannelMapping::continuous(
+            1,
+            ColorRamp::Custom { stops: vec![ColorStop { position: 0.0, color: Rgba8::BLACK }, ColorStop { position: 1.0, color: Rgba8::WHITE }] },
+            Some((0.0, 1.0)),
+        ),
         size: SizeChannelMapping::Variable { column: 1, min_radius_pt: 2.0, max_radius_pt: 8.0 },
         label_column: Some(0),
         x_level_order_override: None,
@@ -393,7 +401,8 @@ fn fixture_graph_sheet(xy_sheet: &DataSheet) -> GraphSheet {
         hide_if_non_significant: true,
         stroke_width_pt: 1.0,
         font_size_pt: 9.0,
-        bracket_step_pt: 12.0,
+        bracket_step_pt: Some(12.0),
+        cells: None,
     });
     gsheet.spec.pairwise_display_mode = curvebook_doc::PairwiseDisplayMode::BracketsAndCompactLetterDisplay;
     gsheet.spec.compact_letter_display = Some(curvebook_doc::CompactLetterDisplaySpec {
@@ -402,7 +411,7 @@ fn fixture_graph_sheet(xy_sheet: &DataSheet) -> GraphSheet {
         ordering: curvebook_doc::CldOrdering::AscendingMean,
         uppercase: true,
         font_size_pt: 10.0,
-        offset_pt: 7.0,
+        offset_pt: Some(7.0),
         color: Rgba8::BLACK,
     });
     gsheet.spec.annotations.push(GraphAnnotation::TextBox {
@@ -505,7 +514,7 @@ fn fixture_extra_analysis_kinds() -> Vec<AnalysisKind> {
             compute_rmst: false,
             rmst_horizon: None,
         }),
-        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong }),
+        AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None }),
         AnalysisKind::GeneralizedLinearModel(GlmSpec {
             family: GlmFamily::Logistic,
             response_column: 0,
@@ -595,7 +604,22 @@ fn full_project_document_covers_all_eight_archetypes_specs_results_graphs_layout
 fn new_analysis_specs_compatibility_auto_titles_and_copy_traits() {
     fn assert_copy_spec<T: Copy + Clone + PartialEq + Default + serde::Serialize + for<'de> serde::Deserialize<'de>>() {}
     fn assert_clone_spec<T: Clone + PartialEq + Default + serde::Serialize + for<'de> serde::Deserialize<'de>>() {}
-    assert_copy_spec::<TwoGroupSpec>();
+    // `TwoGroupSpec` carries `Option<EquivalenceSpec>` (which holds `Option<String>` for `reason`).
+    assert_clone_spec::<TwoGroupSpec>();
+
+    // EquivalenceSpec carries optional reason, deserializes legacy JSON without reason, and unset() leaves bounds non-finite.
+    use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
+    let eq_with_reason = EquivalenceSpec {
+        lower: -1.5,
+        upper: 1.5,
+        unit: EquivalenceBoundsUnit::Raw,
+        reason: Some(String::from("Smallest clinically important change")),
+    };
+    assert_json_roundtrip(&eq_with_reason);
+    let legacy_eq: EquivalenceSpec = serde_json::from_str(r#"{"lower":-2.0,"upper":2.0,"unit":"Raw"}"#).unwrap();
+    assert_eq!(legacy_eq.reason, None);
+    let unset_eq = EquivalenceSpec::unset();
+    assert!(unset_eq.lower.is_nan() && unset_eq.upper.is_nan() && unset_eq.reason.is_none());
     assert_copy_spec::<BlandAltmanSpec>();
     // `MultipleRowTestsSpec` carries `MultiplicitySpec` (which holds `Option<Vec<(usize, usize)>>` for `selected_pairs`).
     assert_clone_spec::<MultipleRowTestsSpec>();
@@ -603,7 +627,7 @@ fn new_analysis_specs_compatibility_auto_titles_and_copy_traits() {
 
     assert_eq!(BlandAltmanSpec::default(), BlandAltmanSpec { column_a: 0, column_b: 1, percent_difference: false, xy_compare_x_vs_y: None });
     assert_eq!(PassingBablokSpec::default(), PassingBablokSpec { x_column: 0, y_column: 1 });
-    assert!(MultipleRowTestsSpec::default().assume_equal_sd);
+    assert!(!MultipleRowTestsSpec::default().assume_equal_sd);
     assert!(NonlinearFitSpec::new("four_pl").emit_residuals_tab);
 
     // MultiplicityMethod::NewmanKeuls & FisherLsd, ContingencyMethod::BarnardExact
@@ -814,7 +838,10 @@ fn legacy_json_deserializes_without_new_schema_fields() {
     assert_eq!(decoded_axis, AxisSpec::linear("Dose"));
 
     assert_eq!(serde_json::from_str::<BlandAltmanSpec>("{}").unwrap(), BlandAltmanSpec::default());
-    assert_eq!(serde_json::from_str::<MultipleRowTestsSpec>("{}").unwrap(), MultipleRowTestsSpec::default());
+    assert_eq!(
+        serde_json::from_str::<MultipleRowTestsSpec>("{}").unwrap(),
+        MultipleRowTestsSpec { assume_equal_sd: true, ..MultipleRowTestsSpec::default() }
+    );
     assert_eq!(serde_json::from_str::<PassingBablokSpec>("{}").unwrap(), PassingBablokSpec::default());
     assert_eq!(serde_json::from_str::<AdditionalTick>(r#"{"value":3.5}"#).unwrap(), AdditionalTick { value: 3.5, label: None, draw_gridline: false });
 }
@@ -850,6 +877,7 @@ fn wave20_contingency_and_two_group_seams() {
     assert_eq!(legacy_cont.method, ContingencyMethod::FisherExact);
     assert!(legacy_cont.compute_odds_and_risk_ratios);
     assert!(legacy_cont.compute_phi_and_cramers_v);
+    assert_eq!(legacy_cont.diagnostic_ci_method, curvebook_doc::DiagnosticCiMethod::Wilson);
     assert_eq!(legacy_cont.expected_proportions, None);
     assert_eq!(legacy_cont.null_proportion, None);
 
@@ -857,6 +885,7 @@ fn wave20_contingency_and_two_group_seams() {
         method: ContingencyMethod::ExactBinomial,
         compute_odds_and_risk_ratios: false,
         compute_sensitivity_specificity: false,
+        diagnostic_ci_method: curvebook_doc::DiagnosticCiMethod::ClopperPearson,
         compute_phi_and_cramers_v: false,
         expected_proportions: Some(vec![0.25, 0.75]),
         null_proportion: Some(0.5),
@@ -1284,7 +1313,12 @@ fn fa_x2_01_import_filter_spec_baseline_and_predicate_serde_and_legacy_compat() 
     dst.add_linked_region(LinkedDataRegion {
         id: String::from("lnk-1"),
         spec: ImportLinkSpec {
-            source: LinkSource::ExternalDelimitedFile { path: String::from("plate.csv"), delimiter: ',', decimal_separator: '.' },
+            source: LinkSource::ExternalDelimitedFile {
+                path: String::from("plate.csv"),
+                delimiter: ',',
+                decimal_separator: '.',
+                relative_path: None,
+            },
             filter: ImportFilterSpec {
                 baseline: Some((0, BaselineOperation::PercentChange)),
                 exclude_row_predicate: Some(String::from("A < 0")),
@@ -1295,6 +1329,8 @@ fn fa_x2_01_import_filter_spec_baseline_and_predicate_serde_and_legacy_compat() 
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 1, 0)),
         provenance_summary: String::from("CSV link"),
         owned_cells: None,
+        source_digest: None,
+        record_source_constants: false,
     })
     .unwrap();
     doc.add_data_sheet(dst).unwrap();
@@ -1318,4 +1354,56 @@ fn residual_covariance_ar1_serde_aliases_roundtrip() {
         assert_eq!(parsed, ResidualCovariance::Ar1, "alias {raw} must deserialize to Ar1");
     }
     assert_json_roundtrip(&ResidualCovariance::Ar1);
+}
+
+#[test]
+fn layout_spec_v13_compat_and_protrusion_shared_legend_roundtrip() {
+    use curvebook_doc::{GridPanelPlacement, LayoutSpec, ProtrusionGridSpec, Protrusions, SharedLegendPosition, SharedLegendSpec};
+
+    // 1. Pre-Package-D v13 LayoutSpec JSON missing `protrusion_grid` and `shared_legend` deserializes cleanly.
+    let mut ls = fixture_layout_sheet();
+    let mut v13_val = serde_json::to_value(&ls).unwrap();
+    let spec_obj = v13_val["spec"].as_object_mut().unwrap();
+    spec_obj.remove("protrusion_grid");
+    spec_obj.remove("shared_legend");
+    let decoded: LayoutSheet = serde_json::from_value(v13_val).unwrap();
+    assert!(!decoded.spec.protrusion_grid.enabled);
+    assert!(!decoded.spec.shared_legend.enabled);
+
+    // 2. Populated ProtrusionGridSpec + SharedLegendSpec round-trip cleanly.
+    ls.spec.protrusion_grid = ProtrusionGridSpec {
+        enabled: true,
+        col_gap_pt: Some(8.0),
+        row_gap_pt: Some(12.0),
+        page_margins_pt: Protrusions::new(10.0, 12.0, 14.0, 16.0),
+        default_tell_width: false,
+        default_tell_height: true,
+        tight_fit: true,
+        placements: vec![GridPanelPlacement::new("g-1", 0, 0).with_span(1, 2).with_tell(true, false)],
+    };
+    ls.spec.shared_legend = SharedLegendSpec {
+        enabled: true,
+        merge: true,
+        unique: true,
+        position: SharedLegendPosition::Bottom,
+        explicit_position_pt: Some((20.0, 30.0)),
+        bordered: true,
+        title: Some(String::from("Groups")),
+        max_cols: Some(3),
+        tell_size: true,
+    };
+    assert_json_roundtrip(&ls);
+
+    // 3. Invalid negative gutter / zero max_cols / non-finite protrusions rejected.
+    let mut bad: LayoutSpec = ls.spec.clone();
+    bad.protrusion_grid.col_gap_pt = Some(-1.0);
+    assert!(bad.validate().is_err());
+
+    let mut bad_nan = ls.spec.clone();
+    bad_nan.protrusion_grid.page_margins_pt.left = f64::NAN;
+    assert!(bad_nan.validate().is_err());
+
+    let mut bad_cols = ls.spec;
+    bad_cols.shared_legend.max_cols = Some(0);
+    assert!(bad_cols.validate().is_err());
 }

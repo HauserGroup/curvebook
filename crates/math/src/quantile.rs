@@ -14,7 +14,7 @@ use crate::{MathError, SafeClamp};
 #[must_use]
 pub fn sorted_finite(values: &[f64]) -> Vec<f64> {
     let mut out: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
-    out.sort_by(f64::total_cmp);
+    out.sort_unstable_by(f64::total_cmp);
     out
 }
 

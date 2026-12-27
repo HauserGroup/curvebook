@@ -56,13 +56,13 @@ pub(super) fn render_misc_stats_design(
             render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
         }
         AnalysisKind::MultipleRowTTests(m) => {
-            render_row_t_design(ui, rcx, spec, m);
+            render_row_t_design(ui, rcx, state, spec, m);
         }
         AnalysisKind::DescriptiveStats(d) => {
             render_descriptive_design(ui, rcx, state, spec, d);
         }
         AnalysisKind::OutlierDetection(out) => {
-            render_outlier_design(ui, doc, spec, out, tokens, rcx.meta, rcx.intents);
+            render_outlier_design(ui, rcx, spec, out);
         }
         AnalysisKind::BlandAltman(ba) => {
             let (mut form, intents) = rcx.split_form(ui);
@@ -85,7 +85,7 @@ pub(super) fn render_misc_stats_design(
             }
         }
         AnalysisKind::PValueStack(ps) => {
-            render_pvalue_stack_design(ui, doc, spec, ps, tokens, rcx.meta, rcx.intents);
+            render_pvalue_stack_design(ui, rcx, spec, ps);
         }
         AnalysisKind::LeveneTest(lt) => {
             let (mut form, intents) = rcx.split_form(ui);
@@ -127,7 +127,7 @@ pub(super) fn render_misc_stats_design(
             render_simple_logistic_design(ui, rcx, state, spec, sl);
         }
         AnalysisKind::FitSplineLowess(sp) => {
-            render_spline_lowess_design(ui, doc, spec, sp, tokens, rcx.meta, rcx.intents);
+            render_spline_lowess_design(ui, rcx, spec, sp);
         }
         AnalysisKind::AreaUnderCurve(auc) => {
             render_area_under_curve_design(ui, rcx, state, spec, auc);
@@ -160,6 +160,8 @@ pub(super) fn render_misc_stats_design(
             }
         }
         AnalysisKind::RocCurve(r) => {
+            let locale = tokens.locale;
+            let locale_preset = &app.locale_preset;
             let (mut form, intents) = rcx.split_form(ui);
             form.section_title_with_tooltip(
                 "ROC AUC Confidence Interval Estimator",
@@ -179,11 +181,36 @@ pub(super) fn render_misc_stats_design(
                     }
                 });
             }
+            form.section_title_with_tooltip(tr(locale, "roc.prespecified_cutpoint.section"), tr(locale, "roc.prespecified_cutpoint.tooltip"));
+            let session_tag = state.open_session_sheet_id.as_deref().unwrap_or("");
+            let draft_id = egui::Id::unique(("roc_prespecified_cutpoint", session_tag, state.open_generation));
+            if let Some(updated_cut) = form.optional_f64_input(
+                crate::egui_shell::form_ctx::OptionalF64Spec {
+                    widget_id: "edit.roc.prespecified_cutpoint",
+                    error_key: "edit.roc.prespecified_cutpoint",
+                    draft_id,
+                    label: tr(locale, "roc.prespecified_cutpoint.label"),
+                    hint: tr(locale, "roc.prespecified_cutpoint.hint"),
+                    width_pt: 96.0,
+                    current_value: r.prespecified_cutpoint,
+                },
+                locale_preset,
+                &mut state.numeric_field_errors,
+            ) {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::RocCurve(rc) = kind {
+                        rc.prespecified_cutpoint = updated_cut;
+                    }
+                });
+            }
+            super::linear_regression::render_numeric_field_errors(&mut form, state, &["edit.roc.prespecified_cutpoint"]);
             render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
         }
         AnalysisKind::Ancova(anc) => render_ancova_design(ui, rcx, spec, anc),
         AnalysisKind::CurveCalculus(cc) => render_curve_calculus_design(ui, rcx, state, spec, cc),
-        AnalysisKind::RowStatistics(rs) => render_row_statistics_design(ui, doc, spec, rs, tokens, rcx.meta, rcx.intents),
+        AnalysisKind::RowStatistics(rs) => {
+            render_row_statistics_design(ui, rcx, spec, rs);
+        }
         AnalysisKind::FractionOfTotal(fot) => render_fraction_of_total_design(ui, doc, spec, fot, tokens, rcx.meta, rcx.intents),
         _ => render_dataset_checklist(ui, doc, spec, tokens, rcx.meta, rcx.intents),
     }
@@ -286,7 +313,7 @@ fn render_manova_design(
         .enumerate()
         .filter(|(idx, _)| ms.group_column != Some(*idx))
         .map(|(idx, t)| SegmentItem::new(format!("edit.manova.resp.{idx}"), t.as_str(), idx, ms.response_columns.contains(&idx)));
-    if let Some(idx) = form.segmented_row(resp_items) {
+    if let Some(idx) = form.toggle_row(resp_items) {
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::Manova(m) = kind {
                 toggle_sorted_col(&mut m.response_columns, idx);
@@ -297,14 +324,13 @@ fn render_manova_design(
 
 fn render_pvalue_stack_design(
     ui: &mut Ui,
-    doc: &ProjectDocument,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     spec: &AnalysisSpec,
     ps: &curvebook_doc::PValueStackSpec,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
-    let mut form = FormCtx::modal(ui, tokens, meta);
+    let doc = rcx.app.document();
+    let locale_preset = &rcx.app.locale_preset;
+    let (mut form, intents) = rcx.split_form(ui);
     form.section_title_with_tooltip(
         "Multiplicity / FDR Correction Procedure",
         "Control family-wise error rate (Holm-Sidak, Bonferroni) or false discovery rate (Benjamini-Hochberg, Two-stage BKY) across tests.",
@@ -332,7 +358,7 @@ fn render_pvalue_stack_design(
         crate::egui_shell::FrameInspectEntryInput::new("edit.pvalue_stack.method", "combobox", method_lbl).value(Some(serde_json::json!(method_lbl))),
     );
     let thresh_lbl = if ps.method.is_fdr() { "Desired FDR Q" } else { "FWER Alpha" };
-    let thresh_val = format!("{:.3}", ps.threshold);
+    let thresh_val = crate::grid_view::localize_decimal_str(format!("{:.3}", ps.threshold), locale_preset);
     let step = form.stepper_row(StepperRowSpec::new("edit.pvalue_stack.threshold", thresh_lbl, &thresh_val));
     if step != 0 {
         edit_analysis_draft(spec, intents, |kind| {
@@ -363,7 +389,13 @@ fn render_pvalue_stack_design(
     }
 }
 
-fn render_row_t_design(ui: &mut Ui, rcx: &mut crate::egui_shell::ShellRenderCtx<'_>, spec: &AnalysisSpec, m: &curvebook_doc::MultipleRowTestsSpec) {
+fn render_row_t_design(
+    ui: &mut Ui,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
+    state: &mut StatsModalsEguiState,
+    spec: &AnalysisSpec,
+    m: &curvebook_doc::MultipleRowTestsSpec,
+) {
     let app = rcx.app;
     let tokens = rcx.tokens;
     let meta = &mut *rcx.meta;
@@ -376,14 +408,14 @@ fn render_row_t_design(ui: &mut Ui, rcx: &mut crate::egui_shell::ShellRenderCtx<
     );
     form.check_list(
         [
-            CheckItem::new("edit.row_t.paired", "Paired comparisons per row", m.paired, 0u8),
+            CheckItem::new("edit.row_t.paired", "Paired comparisons per row", m.is_paired(), 0u8),
             CheckItem::new("edit.row_t.nonparam", "Nonparametric rank test (Mann-Whitney / Wilcoxon)", m.nonparametric, 1),
         ],
         |idx| {
             edit_analysis_draft(spec, intents, |kind| {
                 if let AnalysisKind::MultipleRowTTests(mr) = kind {
                     if idx == 0 {
-                        mr.paired = !m.paired;
+                        mr.paired = !m.is_paired();
                         if !mr.paired && mr.lognormal_mode == LognormalRowTestMode::RatioPaired {
                             mr.lognormal_mode = LognormalRowTestMode::Lognormal;
                         }
@@ -397,15 +429,37 @@ fn render_row_t_design(ui: &mut Ui, rcx: &mut crate::egui_shell::ShellRenderCtx<
             });
         },
     );
-    if !m.nonparametric
-        && !m.paired
-        && form.modal_checkbox("edit.row_t.equal_sd", "Assume equal SD (pooled Student t)", m.assume_equal_sd, &ControlEnablement::enabled())
-    {
-        edit_analysis_draft(spec, intents, |kind| {
-            if let AnalysisKind::MultipleRowTTests(mr) = kind {
-                mr.assume_equal_sd = !m.assume_equal_sd;
-            }
-        });
+    if !m.nonparametric && !m.is_paired() {
+        if form.modal_checkbox("edit.row_t.equal_sd", "Assume equal SD (pooled Student t)", m.assume_equal_sd, &ControlEnablement::enabled()) {
+            edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::MultipleRowTTests(mr) = kind {
+                    mr.assume_equal_sd = !m.assume_equal_sd;
+                }
+            });
+        }
+        if form.modal_info_disclosure_with_tooltip(
+            "edit.row_t.why_welch_toggle",
+            tr(locale, "welch_default.why_title"),
+            state.two_group_why_welch_open,
+            "Explains why Welch's t-test is the default unpaired comparison instead of assuming equal variances.",
+        ) {
+            state.two_group_why_welch_open = !state.two_group_why_welch_open;
+        }
+        if state.two_group_why_welch_open {
+            let mt = form.tokens.metrics;
+            form.ui.add_space(mt.space_xs);
+            form.ui.add(
+                egui::Label::new(egui::RichText::new(tr(locale, "welch_default.why_body")).size(mt.font_ui_small_pt).color(form.tokens.text_muted))
+                    .wrap(),
+            );
+            form.ui.add_space(mt.space_xxs);
+            form.ui.add(
+                egui::Label::new(
+                    egui::RichText::new(tr(locale, "welch_default.fold_change_hint")).size(mt.font_ui_small_pt).color(form.tokens.text_muted),
+                )
+                .wrap(),
+            );
+        }
     }
     form.ui.add_space(6.0);
     form.section_title_with_tooltip(

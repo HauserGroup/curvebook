@@ -6,7 +6,7 @@ use super::annotations::{
     BracketLabelMode, CompactLetterDisplaySpec, GraphAnnotation, LegendSpec, PairwiseBracketSpec, PairwiseDisplayMode,
     deserialize_bounded_annotations,
 };
-use super::axis::{AxisSpec, CartesianOrientation, CategoricalTickSource, FramePreset, TickLabelFormat};
+use super::axis::{AspectMode, AxisSpec, CartesianOrientation, CategoricalTickSource, FramePreset, TickLabelFormat};
 use super::series::{
     ColorChannelMapping, ErrorBarSpec, GraphicalDataObject, GroupedArrangement, MultivariateGraphEncoding, MultivariatePlotMode, PointStyleOverride,
     ReplicateOverlayStyle, SeriesOffsetSpec, SeriesSpec, SizeChannelMapping, SummaryMeasure, default_gdo_for_archetype, default_marker_shape,
@@ -532,6 +532,15 @@ pub struct GraphSpec {
     /// Per-graph dismissed advisory `ChartWarning` codes (`F5.10`, `FD11`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dismissed_advisories: Vec<String>,
+    /// Plot-box aspect ratio constraint (`Auto`, `DataAspect`, or `Fixed(ratio)`).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub aspect_mode: AspectMode,
+    /// Point-count threshold above which dense scatter/marker layers are marked for selective
+    /// rasterization during vector export (`PDF`/`SVG`), keeping axes, ticks, text, and fitted
+    /// curves pure vector (`None` uses the automatic default threshold of `5,000` points under
+    /// `UnifiedV1` and stays off under `LegacyV1`; `Some(0)` explicitly disables it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rasterize_dense_scatter_threshold: Option<usize>,
 }
 
 /// Return `true` only when `archetype` is a `MultipleVariables` study-level meta-analysis table
@@ -604,6 +613,29 @@ impl GraphSpec {
         }
     }
 
+    /// Turn a Column or Grouped graph, moving the category axis and the value axis with their titles,
+    /// scales and limits to the other side of the plot. Tick-label angles belong to the side and stay.
+    ///
+    /// Graphs turned by v0.3.0 kept their axes in place. Their category labels are still on the axis
+    /// they return to, so turning such a graph back leaves the axes alone.
+    pub fn turn_to_orientation(&mut self, orientation: CartesianOrientation) {
+        if self.orientation == orientation {
+            return;
+        }
+        self.orientation = orientation;
+        if !matches!(self.kind, GraphKind::Column | GraphKind::Grouped) {
+            return;
+        }
+        let is_category = |axis: &AxisSpec| matches!(axis.tick_format, TickLabelFormat::Categorical(_));
+        let (new_category_axis, other_axis) =
+            if orientation == CartesianOrientation::Horizontal { (&self.y_axis, &self.x_axis) } else { (&self.x_axis, &self.y_axis) };
+        if is_category(new_category_axis) && !is_category(other_axis) {
+            return;
+        }
+        std::mem::swap(&mut self.x_axis, &mut self.y_axis);
+        std::mem::swap(&mut self.x_axis.tick_angle_deg, &mut self.y_axis.tick_angle_deg);
+    }
+
     /// Synthesize the canonical default [`GraphSpec`] for a newly created [`DataSheet`], honoring
     /// `TableArchetype` and `ColumnDesignHint` (`docs/implementation/data-tables-and-transforms.md` §2.2 &
     /// `docs/implementation/graphing-and-layouts.md` §2).
@@ -628,7 +660,9 @@ impl GraphSpec {
             let marker = MarkerStyle { shape, fill_color: color, stroke_color: color, ..MarkerStyle::default() };
             let gdo = default_gdo_for_archetype(&sheet.archetype, color, marker);
             let y_error_bars = match &sheet.archetype {
-                TableArchetype::Xy(_) | TableArchetype::Column(_) | TableArchetype::Grouped(_) => Some(ErrorBarSpec::default()),
+                TableArchetype::Xy(_) | TableArchetype::Column(_) | TableArchetype::Grouped(_) | TableArchetype::Nested(_) => {
+                    Some(ErrorBarSpec::default())
+                }
                 _ => None,
             };
             series.push(SeriesSpec {
@@ -644,6 +678,9 @@ impl GraphSpec {
                 bar_width_override_pt: None,
                 show_raw_data: true,
                 direct_label_offset_pt: None,
+                palette_slot: Some(idx),
+                fill_pattern: curvebook_palette::FillPattern::Solid,
+                style_overrides: super::series::SeriesStyleOverrideFlags::default(),
             });
         }
 
@@ -738,6 +775,8 @@ impl GraphSpec {
             hide_excluded_points: false,
             custom_title: false,
             dismissed_advisories: Vec::new(),
+            aspect_mode: AspectMode::Auto,
+            rasterize_dense_scatter_threshold: None,
         }
     }
 
@@ -825,6 +864,10 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             hide_excluded_points: bool,
             #[serde(default)]
             dismissed_advisories: Vec<String>,
+            #[serde(default)]
+            aspect_mode: AspectMode,
+            #[serde(default)]
+            rasterize_dense_scatter_threshold: Option<usize>,
         }
 
         let mut raw = RawGraphSpec::deserialize(deserializer)?;
@@ -864,6 +907,8 @@ impl<'de> serde::Deserialize<'de> for GraphSpec {
             figure_style: raw.figure_style,
             hide_excluded_points: raw.hide_excluded_points,
             dismissed_advisories: raw.dismissed_advisories,
+            aspect_mode: raw.aspect_mode,
+            rasterize_dense_scatter_threshold: raw.rasterize_dense_scatter_threshold,
         };
         spec.validate_geometry_and_bounds().map_err(serde::de::Error::custom)?;
         Ok(spec)

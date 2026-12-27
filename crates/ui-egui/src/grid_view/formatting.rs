@@ -7,7 +7,7 @@ use std::borrow::Borrow;
 use curvebook_doc::SubcolumnMode;
 use curvebook_doc::{
     Cell, CellCoord, CellValue, DataSheet, LinkBorderColor, LinkedDataRegion, ProjectDocument, SheetId, TableArchetype, TableKind, VariableRole,
-    VariableSource, XColumnMode, default_column_label, parse_import_number,
+    VariableSource, XColumnMode, default_column_label,
 };
 use curvebook_palette::Rgba8;
 use curvebook_tools::{GridCellCoord, GridVisibleWindow};
@@ -295,17 +295,7 @@ fn group_header_meta(arch: &TableArchetype, col: usize) -> (String, Option<Varia
 }
 
 fn archetype_column_title(arch: &TableArchetype, col: usize) -> (String, Option<VariableRoleHeader>) {
-    let title = match arch {
-        TableArchetype::Xy(t) => t.data_sets.get(col).map(|d| d.title.clone()),
-        TableArchetype::Column(t) => t.data_sets.get(col).map(|d| d.title.clone()),
-        TableArchetype::Grouped(t) => t.data_sets.get(col).map(|d| d.title.clone()),
-        TableArchetype::Contingency(t) => t.data_sets.get(col).map(|d| d.title.clone()),
-        TableArchetype::Survival(t) => t.cohorts.get(col).map(|d| d.title.clone()),
-        TableArchetype::PartsOfWhole(t) => t.data_sets.get(col).map(|d| d.title.clone()),
-        TableArchetype::MultipleVariables(t) => t.variables.get(col).map(|v| v.title.clone()),
-        TableArchetype::Nested(t) => t.groups.get(col).map(|g| g.title.clone()),
-    };
-    (title.unwrap_or_else(|| default_column_label(col)), None)
+    (arch.column_title(col).map_or_else(|| default_column_label(col), str::to_owned), None)
 }
 
 /// Return Tier-2 subcolumn header labels for group/data-set column `col` (`A:1..A:k` for `Nested`,
@@ -402,20 +392,18 @@ fn x_or_time_header_title(arch: &TableArchetype) -> Option<String> {
 }
 
 fn build_leading_row(sheet: &DataSheet, row: usize, decimal_sep: char) -> LeadingRowData {
-    let row_title = match &sheet.archetype {
-        TableArchetype::Xy(t) => t.row_titles.get(row).cloned().unwrap_or_default(),
-        TableArchetype::Column(t) => t.row_titles.get(row).cloned().unwrap_or_default(),
-        TableArchetype::Grouped(t) => t.row_titles.get(row).cloned().unwrap_or_default(),
-        TableArchetype::Contingency(t) => t.row_titles.get(row).cloned().unwrap_or_default(),
-        TableArchetype::Survival(t) => t.row_titles.get(row).cloned().unwrap_or_default(),
-        TableArchetype::PartsOfWhole(t) => t.slice_labels.get(row).cloned().unwrap_or_default(),
-        TableArchetype::MultipleVariables(t) => t.row_titles.get(row).cloned().unwrap_or_default(),
-        TableArchetype::Nested(t) => t.row_titles.get(row).cloned().unwrap_or_default(),
-    };
+    let row_title = sheet.archetype.row_title(row).unwrap_or_default().to_owned();
 
     let (x_or_time_display, x_excluded) = match &sheet.archetype {
         TableArchetype::Xy(t) => match &t.x_mode {
-            XColumnMode::GeneratedSequence { .. } => (t.x_value_at(row).map(|v| format_compact_f64(v, decimal_sep)), false),
+            XColumnMode::GeneratedSequence { .. } => {
+                if row < t.row_count() {
+                    let cell = t.materialized_x_cell_at(row);
+                    (Some(format_cell_value(&cell.value, decimal_sep)), cell.excluded)
+                } else {
+                    (None, false)
+                }
+            }
             _ => match t.x_cells.get(row).and_then(|subs| subs.first()) {
                 Some(cell) => (Some(format_cell_value(&cell.value, decimal_sep)), cell.excluded),
                 None => (None, false),
@@ -523,28 +511,8 @@ pub fn format_cell_display(cell: &Cell, preset: impl Borrow<LocalePreset>) -> St
     if cell.excluded && !base.is_empty() { format!("{base}*") } else { base }
 }
 
-fn normalize_custom_minus(raw: &str, preset_minus: &str) -> String {
-    if preset_minus.is_empty() || preset_minus == "-" || preset_minus == "\u{2212}" {
-        return raw.to_owned();
-    }
-    raw.replace(preset_minus, "-")
-}
-
-/// Parse a user-entered localized numeric string into a finite `f64`, sharing the same rules
-/// as `curvebook_doc::parse_import_number` (`CB-125`).
-///
-/// Formulas starting with `=` return `None` so callers preserve formula expressions verbatim
-/// without corrupting commas or numbers inside formulas.
-#[must_use]
-pub fn parse_localized_number_input(raw: &str, preset: impl Borrow<LocalePreset>) -> Option<f64> {
-    let preset = preset.borrow();
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.starts_with('=') {
-        return None;
-    }
-    let normalized = normalize_custom_minus(trimmed, &preset.minus_sign);
-    parse_import_number(&normalized, preset.decimal_separator, preset.thousands_separator)
-}
+use curvebook_ui_state::normalize_custom_minus;
+pub use curvebook_ui_state::parse_localized_number_input;
 
 fn format_localized_f64(value: f64, preset: &LocalePreset) -> String {
     let normalized = if value == 0.0 { 0.0 } else { value };
@@ -610,16 +578,29 @@ pub(crate) fn cell_existing_text(cell: Option<&Cell>, preset: &LocalePreset) -> 
     .unwrap_or_default()
 }
 
-pub(crate) fn parse_grid_scalar_value(final_text: &str, preset: &LocalePreset) -> Value {
+/// Parse one typed or pasted grid token under `preset` into a wire value: `null`, a number, text, or
+/// `{ "value", "excluded" }` when the token carries a trailing `*`.
+#[must_use]
+pub fn parse_grid_scalar_value(final_text: &str, preset: &LocalePreset) -> Value {
+    parse_grid_scalar_value_with_mode(final_text, preset, curvebook_doc::CellParseMode::Numeric)
+}
+
+pub(crate) fn parse_grid_scalar_value_with_mode(final_text: &str, preset: &LocalePreset, mode: curvebook_doc::CellParseMode) -> Value {
     let trimmed = final_text.trim();
     if trimmed.is_empty() {
         return Value::Null;
     }
-    if trimmed.starts_with('=') {
+    if mode == curvebook_doc::CellParseMode::LiteralText {
+        return Value::String(final_text.to_owned());
+    }
+    if mode == curvebook_doc::CellParseMode::Numeric && trimmed.starts_with('=') {
         return Value::String(trimmed.to_owned());
     }
     let normalized = normalize_custom_minus(trimmed, &preset.minus_sign);
     let cell = Cell::parse_import_token_with_thousands(&normalized, preset.decimal_separator, preset.thousands_separator, true);
+    if mode == curvebook_doc::CellParseMode::InferredText && (cell.excluded || !matches!(cell.value, CellValue::Number(_))) {
+        return Value::String(final_text.to_owned());
+    }
     match cell.value {
         CellValue::Empty => Value::Null,
         CellValue::Number(num) if cell.excluded => json!({ "value": num, "excluded": true }),
@@ -681,4 +662,24 @@ pub(crate) fn parse_x_cell_widget_id(wid: &str) -> Option<(usize, usize)> {
 pub fn grid_tr(locale: &str, key: &str, fallback: &'static str) -> &'static str {
     let canonical = crate::i18n::normalize_locale(locale);
     crate::i18n::try_tr(canonical, key).or_else(|| crate::i18n::try_tr("en", key)).unwrap_or(fallback)
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{DataSheet, SequenceProgression, SubcolumnMode, TableArchetype, XColumnMode, XyTable};
+
+    use crate::grid_view::GridViewState;
+
+    #[test]
+    fn visible_frame_materializes_generated_sequence_x_values() {
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 4).unwrap();
+        xy.x_mode = XColumnMode::GeneratedSequence { start: 10.0, step: 2.5, progression: SequenceProgression::Arithmetic };
+        let ds = DataSheet::new("ds-seq", "Seq", TableArchetype::Xy(xy)).unwrap();
+        let grid = GridViewState::default();
+        let frame = grid.visible_frame_for_sheet(&ds);
+        assert_eq!(frame.rows.len(), 4);
+        assert_eq!(frame.rows[0].leading.x_or_time_display.as_deref(), Some("10"));
+        assert_eq!(frame.rows[1].leading.x_or_time_display.as_deref(), Some("12.5"));
+        assert_eq!(frame.rows[2].leading.x_or_time_display.as_deref(), Some("15"));
+    }
 }

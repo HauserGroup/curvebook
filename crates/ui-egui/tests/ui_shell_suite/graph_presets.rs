@@ -1,14 +1,9 @@
 //! Desktop-picker vs headless `graph.setKind` preset parity, single-undo atomicity, and rejection tests (`R16.20`).
 #![forbid(unsafe_code)]
 
-use curvebook_doc::{DiagnosticPlotKind, ErrorBarMetric, ErrorCode, GraphKind, GroupedArrangement, HistogramDisplayStyle, SheetId, SummaryMeasure};
-use curvebook_engine::Session;
-use curvebook_ui_egui::UiApp;
+use crate::prelude::*;
+use curvebook_doc::{GroupedArrangement, HistogramDisplayStyle};
 use curvebook_ui_egui::control_io::host_routing::commit_active_modal_dialog;
-use serde_json::json;
-
-use crate::common::TestRes;
-use crate::helpers::{exec, gui};
 
 fn assert_r16_20_rejection_atomicity(app: &mut UiApp, headless: &mut Session) -> TestRes {
     let xy_id = SheetId::from("g-xy");
@@ -166,17 +161,20 @@ fn r16_20_desktop_picker_and_headless_set_kind_parity_undo_and_rejection() -> Te
         let _ = gui(&mut app, "ui.invoke_menu", json!({ "command_id": "ui.changeGraphType.open", "params": { "sheet_id": gid_str } }))?;
         app.canvas_dialogs.change_graph_type.selected_option_id = option_id.to_owned();
         app.canvas_dialogs.change_graph_type.summary_measure = summary;
-        app.canvas_dialogs.change_graph_type.error_bar_metric = eb;
+        app.canvas_dialogs.change_graph_type.choose_error_bar(Some(eb));
 
         let intents = app.canvas_dialogs.change_graph_type.commit_intents(app.document());
         assert_eq!(intents.len(), 1, "desktop picker for `{option_id}` must emit one atomic intent");
-        assert_eq!(intents[0].command_id, "graph.setKind");
+        // Keeping the type changes only what was picked; the result must still equal the headless preset.
+        let same_type = app.canvas_dialogs.change_graph_type.initial_option_id.as_deref() == Some(option_id);
+        let command_id = if same_type { "graph.setSeries" } else { "graph.setKind" };
+        assert_eq!(intents[0].command_id, command_id, "{option_id}");
 
         let mut preview_spec = spec_before.clone();
         assert!(app.canvas_dialogs.change_graph_type.apply_to_spec(&mut preview_spec));
 
-        let commit_out = commit_active_modal_dialog(&mut app, |_, _| Err(String::from("unexpected palette callback")))?;
-        assert_eq!(commit_out.command_id.as_deref(), Some("graph.setKind"));
+        let commit_out = commit_active_modal_dialog(&mut app)?;
+        assert_eq!(commit_out.command_id.as_deref(), Some(command_id));
 
         // Execute headless `graph.setKind` with equivalent preset parameters.
         headless.execute("graph.setKind", headless_params).map_err(|e| e.to_string())?;
@@ -213,4 +211,28 @@ fn r16_20_desktop_picker_and_headless_set_kind_parity_undo_and_rejection() -> Te
 
     // Verify rejection atomicity: invalid option_id or incompatible options leave graph & undo stack untouched.
     assert_r16_20_rejection_atomicity(&mut app, &mut headless)
+}
+
+#[test]
+fn stacked_arrangement_is_offered_for_bars_only() {
+    use curvebook_ui_egui::ViewportMetrics;
+    let mut app = UiApp::from_session(curvebook_engine::Session::new());
+    for (command, params) in [
+        ("sheet.createData", json!({ "sheet_id": "t", "title": "Grouped", "kind": "grouped", "cols": 2, "rows": 2, "replicates": 3 })),
+        ("graph.create", json!({ "sheet_id": "g", "data_sheet_id": "t", "initialized": true })),
+        ("sheet.select", json!({ "sheet_id": "g" })),
+    ] {
+        app.execute_command(command, params).unwrap();
+    }
+    app.egui_views.trailing_collapsed_rail = false;
+    let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, ViewportMetrics::new(1440.0, 1200.0, 1.0));
+    let stacked = |h: &crate::human_wf_common::EguiWfHarness| {
+        let meta = h.driver.frame_meta().find_by_widget_id("inspector.graph.arr.Stacked").expect("arrangement button").clone();
+        (meta.enabled, meta.disabled_reason)
+    };
+    assert_eq!(stacked(&h), (false, Some(String::from("Stacking adds values up, so it needs bars. Change the graph type to bars first."))));
+
+    h.app_mut().execute_command("graph.setKind", json!({ "sheet_id": "g", "kind": "grouped", "option_id": "grouped.interleaved" })).unwrap();
+    h.driver.run_settled();
+    assert_eq!(stacked(&h), (true, None));
 }

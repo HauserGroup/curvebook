@@ -1,5 +1,6 @@
 //! Reactive `Data -> Analysis -> Graph -> Layout` topological DAG and deterministic recalculation.
 
+mod fingerprint;
 mod links;
 mod recalc;
 #[cfg(test)]
@@ -7,12 +8,17 @@ mod tests;
 mod topo;
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::{DataSheet, ErrorCode, ProjectDocument, ResultStatus, SheetId, TableArchetype};
 
-pub(crate) use links::{ResolvedInternalLinkSource, find_linked_mv_header_conflict, resolve_internal_link_source};
+pub(crate) use fingerprint::RecalcFingerprintCache;
+
+pub(crate) use links::{
+    ResolvedInternalLinkSource, clear_linked_region_cells_for_relink, find_link_expansion_conflict_for_relink, find_linked_mv_header_conflict,
+    preserve_unwritten_legacy_cells_for_relink, resolve_internal_link_source,
+};
 pub use recalc::resolve_origin_info_sheet_id;
 use recalc::{RecalcSeedHints, recalculate_project_scoped, recalculate_project_scoped_with_hints};
 pub(crate) use recalc::{
@@ -31,15 +37,44 @@ pub enum LinkRefreshWarningKind {
     ExpansionConflict,
     /// Upstream [`curvebook_doc::ResultSheet`] is currently unavailable (`Failed` or `Dirty`), so linked cells were cleared.
     UpstreamResultUnavailable,
-    /// External delimited source file is missing; prior cached cells were preserved so independent branches can continue.
+    /// External source file is missing; prior cached cells were preserved so independent branches can continue.
     ExternalSourceUnavailable,
-    /// External delimited source file has not been explicitly authorized in the current session;
+    /// External source file has not been explicitly authorized in the current session;
     /// prior cached cells were preserved so persisted links stay inert until approved.
     ExternalSourceUnauthorized,
+    /// External `.xlsx` target contains formula cells without cached values; prior cached cells were retained.
+    UncachedExcelFormulas,
+    /// External `.xlsx` target (worksheet, table, or defined name) could not be found in the workbook;
+    /// prior cached cells were retained.
+    TargetNotFound,
+    /// External source file exists but could not be read or parsed; prior cached cells were retained.
+    ExternalSourceUnreadable,
+    /// The refreshed source has content worth checking (Excel error cells, dates, or no rows left).
+    SourceContent,
     /// Upstream linked sheet retained stale/conflicted/unavailable cached cells, so this dependent link retained prior values.
     UpstreamLinkStale,
     /// Migrated pre-v10 linked region had no recorded footprint; non-empty cells outside the refreshed link were preserved.
     LegacyFootprintPreserved,
+}
+
+/// Per-region dimension delta recorded when a linked region refreshes cleanly.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LinkRefreshDelta {
+    /// Data sheet owning the linked region.
+    pub target_sheet_id: SheetId,
+    /// Identifier of the refreshed linked region.
+    pub region_id: String,
+    /// Row span occupied before refresh (`0` if previously empty).
+    pub rows_before: usize,
+    /// Row span occupied after refresh.
+    pub rows_after: usize,
+    /// Column span occupied before refresh (`0` if previously empty).
+    pub cols_before: usize,
+    /// Column span occupied after refresh.
+    pub cols_after: usize,
+    /// Optional resolved worksheet/A1 range (populated for external `.xlsx` links).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved_range: Option<String>,
 }
 
 /// Non-fatal diagnostic recorded when a [`curvebook_doc::LinkedDataRegion`] could not refresh cleanly.
@@ -73,6 +108,8 @@ pub struct RecalcReport {
     pub preserved_graph_sheets: Vec<SheetId>,
     /// Non-fatal warnings for linked regions blocked by expansion conflicts or unavailable upstream results.
     pub link_warnings: Vec<LinkRefreshWarning>,
+    /// Per-region refresh dimension deltas for refreshed linked regions.
+    pub link_deltas: Vec<LinkRefreshDelta>,
 }
 
 impl RecalcReport {
@@ -179,6 +216,33 @@ pub fn recalculate_project_sanitized_with_report_cancellable(
     Ok((report, diagnostics))
 }
 
+pub(crate) fn recalculate_project_sanitized_with_report_cached(
+    doc: &mut ProjectDocument,
+    cancelled: Option<&AtomicBool>,
+    fingerprint_cache: &mut RecalcFingerprintCache,
+) -> Result<(RecalcReport, Vec<String>), EngineError> {
+    let saved_checkpoints = std::mem::take(&mut doc.checkpoints);
+    let saved_assets = std::mem::take(&mut doc.image_assets);
+    let mut working = doc.clone();
+    doc.checkpoints = saved_checkpoints;
+    doc.image_assets = saved_assets;
+    let diagnostics = curvebook_format::sanitize_circular_hooks(&mut working);
+    let mut staged_cache = fingerprint_cache.clone();
+    let (report, _) = recalculate_project_scoped_with_hints(
+        &mut working,
+        None,
+        None,
+        cancelled,
+        true,
+        RecalcSeedHints { fingerprint_cache: Some(&mut staged_cache), ..RecalcSeedHints::default() },
+    )?;
+    working.checkpoints = std::mem::take(&mut doc.checkpoints);
+    working.image_assets = std::mem::take(&mut doc.image_assets);
+    *doc = working;
+    *fingerprint_cache = staged_cache;
+    Ok((report, diagnostics))
+}
+
 /// Sanitize circular `HookSource` loops on a staged copy of `doc` and recalculate the reactive DAG atomically.
 ///
 /// If a structural data-link, self-reference, or formula cycle remains after hook sanitization,
@@ -256,12 +320,13 @@ pub fn recalculate_dirty_with_report_cancellable(
     Ok(report)
 }
 
-/// Active [`ExternalPathPolicy`] and per-session canonical path grants governing external
-/// delimited-file link refreshes during DAG recalculation.
+/// Active [`ExternalPathPolicy`], per-session canonical path grants, and optional project directory
+/// governing external delimited-file and `.xlsx` link refreshes during DAG recalculation.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ExternalLinkRefreshContext<'a> {
     pub policy: &'a ExternalPathPolicy,
     pub authorized_paths: &'a BTreeSet<PathBuf>,
+    pub project_dir: Option<&'a Path>,
 }
 
 /// Recalculate the full project DAG, optionally refreshing authorized external delimited file links
@@ -277,6 +342,23 @@ pub(crate) fn recalculate_project_with_links_report(
     caller_handles_rollback: bool,
 ) -> Result<(RecalcReport, usize), EngineError> {
     recalculate_project_scoped(doc, external_links, None, cancelled, caller_handles_rollback)
+}
+
+pub(crate) fn recalculate_project_with_links_report_cached(
+    doc: &mut ProjectDocument,
+    external_links: Option<ExternalLinkRefreshContext<'_>>,
+    cancelled: Option<&AtomicBool>,
+    caller_handles_rollback: bool,
+    fingerprint_cache: &mut RecalcFingerprintCache,
+) -> Result<(RecalcReport, usize), EngineError> {
+    recalculate_project_scoped_with_hints(
+        doc,
+        external_links,
+        None,
+        cancelled,
+        caller_handles_rollback,
+        RecalcSeedHints { fingerprint_cache: Some(fingerprint_cache), ..RecalcSeedHints::default() },
+    )
 }
 
 /// Incrementally recalculate the dirty transitive closure of `dirty_seeds` (plus any [`ResultStatus::Dirty`]
@@ -296,13 +378,13 @@ pub(crate) fn recalculate_dirty_with_links_report(
     recalculate_project_scoped(doc, external_links, Some(dirty_seeds), cancelled, caller_handles_rollback)
 }
 
-pub(crate) fn recalculate_dirty_with_links_report_evaluated_seed(
+pub(crate) fn recalculate_dirty_with_links_report_cached(
     doc: &mut ProjectDocument,
     dirty_seeds: &[SheetId],
-    already_evaluated_formula_seed: &SheetId,
     external_links: Option<ExternalLinkRefreshContext<'_>>,
     cancelled: Option<&AtomicBool>,
     caller_handles_rollback: bool,
+    fingerprint_cache: &mut RecalcFingerprintCache,
 ) -> Result<(RecalcReport, usize), EngineError> {
     recalculate_project_scoped_with_hints(
         doc,
@@ -310,7 +392,30 @@ pub(crate) fn recalculate_dirty_with_links_report_evaluated_seed(
         Some(dirty_seeds),
         cancelled,
         caller_handles_rollback,
-        RecalcSeedHints { already_evaluated_formula_seed: Some(already_evaluated_formula_seed), force_refresh_links_seed: None },
+        RecalcSeedHints { fingerprint_cache: Some(fingerprint_cache), ..RecalcSeedHints::default() },
+    )
+}
+
+pub(crate) fn recalculate_dirty_with_links_report_evaluated_seed_cached(
+    doc: &mut ProjectDocument,
+    dirty_seeds: &[SheetId],
+    already_evaluated_formula_seed: &SheetId,
+    external_links: Option<ExternalLinkRefreshContext<'_>>,
+    cancelled: Option<&AtomicBool>,
+    caller_handles_rollback: bool,
+    fingerprint_cache: &mut RecalcFingerprintCache,
+) -> Result<(RecalcReport, usize), EngineError> {
+    recalculate_project_scoped_with_hints(
+        doc,
+        external_links,
+        Some(dirty_seeds),
+        cancelled,
+        caller_handles_rollback,
+        RecalcSeedHints {
+            already_evaluated_formula_seed: Some(already_evaluated_formula_seed),
+            force_refresh_links_seed: None,
+            fingerprint_cache: Some(fingerprint_cache),
+        },
     )
 }
 
@@ -321,6 +426,7 @@ pub(crate) fn recalculate_dirty_with_links_report_force_seed_links(
     external_links: Option<ExternalLinkRefreshContext<'_>>,
     cancelled: Option<&AtomicBool>,
     caller_handles_rollback: bool,
+    fingerprint_cache: &mut RecalcFingerprintCache,
 ) -> Result<(RecalcReport, usize), EngineError> {
     recalculate_project_scoped_with_hints(
         doc,
@@ -328,7 +434,11 @@ pub(crate) fn recalculate_dirty_with_links_report_force_seed_links(
         Some(dirty_seeds),
         cancelled,
         caller_handles_rollback,
-        RecalcSeedHints { already_evaluated_formula_seed: None, force_refresh_links_seed: Some(force_refresh_links_seed) },
+        RecalcSeedHints {
+            already_evaluated_formula_seed: None,
+            force_refresh_links_seed: Some(force_refresh_links_seed),
+            fingerprint_cache: Some(fingerprint_cache),
+        },
     )
 }
 

@@ -2,7 +2,7 @@
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, DescriptiveMetricVisibility, FrequencyBinningRule, FrequencyDistributionSpec, FrequencyOutputMode, OutlierSpec,
-    ProjectDocument, RowSummaryKind, SheetId, SubcolumnAggregation,
+    QuantileEstimator, RowSummaryKind, SheetId, SubcolumnAggregation,
 };
 use curvebook_math::SafeClamp;
 use egui::Ui;
@@ -11,7 +11,6 @@ use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::{ControlEnablement, r8_subcolumn_aggregation, source_table_shape};
 
 use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec, edit_analysis_draft};
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
 
 use super::StatsModalsEguiState;
 use super::helpers::render_dataset_checklist;
@@ -19,6 +18,10 @@ use super::linear_regression::{
     NumericBounds, NumericInputSpec, OptionalNumericInputSpec, render_linear_numeric_input, render_numeric_field_errors,
     render_optional_numeric_input,
 };
+use super::outlier_method_definition;
+use super::two_group_robust::{TrimPercentFieldCtx, render_trim_percent_input};
+
+const DESC_TRIM_ERR_KEY: &str = "edit.desc.trim_percent";
 
 pub(super) fn render_descriptive_design(
     ui: &mut Ui,
@@ -148,7 +151,11 @@ pub(super) fn render_descriptive_design(
                 });
             }
             let p_lo = ((100.0 - p_hi) * 1e6).round() / 1e6;
-            row.ui.label(egui::RichText::new(format!("({p_lo}% & {p_hi}%, Type 6)")).small().color(row.tokens.text_muted));
+            let q_tag = match d.quantile_estimator {
+                QuantileEstimator::HyndmanFanType6 => "Type 6",
+                QuantileEstimator::HarrellDavis => "Harrell\u{2013}Davis",
+            };
+            row.ui.label(egui::RichText::new(format!("({p_lo}% & {p_hi}%, {q_tag})")).small().color(row.tokens.text_muted));
         });
         render_numeric_field_errors(&mut form, state, &["edit.desc.custom_pct"]);
     } else {
@@ -201,6 +208,91 @@ pub(super) fn render_descriptive_design(
             .as_ref()
             .and_then(|src| super::helpers::resolve_source_data_sheet(doc, src))
             .is_some_and(|ds| ds.archetype.primary_subcolumn_mode().is_some_and(curvebook_doc::SubcolumnMode::is_pre_summarized));
+        let robust_spread_en = if is_pre_summarized {
+            ControlEnablement::disabled(tr(locale, "stats.robust_spread.pre_summarized_disabled"))
+        } else {
+            ControlEnablement::enabled()
+        };
+        let trimmed_mean_en = if is_pre_summarized {
+            ControlEnablement::disabled(tr(locale, "stats.trimmed.pre_summarized_disabled"))
+        } else {
+            ControlEnablement::enabled()
+        };
+        let hd_quantile_en = if is_pre_summarized {
+            ControlEnablement::disabled(tr(locale, "stats.hd_quantile.pre_summarized_disabled"))
+        } else {
+            ControlEnablement::enabled()
+        };
+
+        form.check_list(
+            [
+                CheckItem::new(
+                    "edit.desc.metric.robust_spread",
+                    tr(locale, "stats.robust_spread.checkbox"),
+                    vm.robust_spread && !is_pre_summarized,
+                    true,
+                )
+                .with_enablement(robust_spread_en)
+                .with_tooltip(tr(locale, "stats.robust_spread.tooltip")),
+                CheckItem::new("edit.desc.metric.trimmed_mean", tr(locale, "stats.trimmed.checkbox"), vm.trimmed_mean && !is_pre_summarized, false)
+                    .with_enablement(trimmed_mean_en)
+                    .with_tooltip(tr(locale, "stats.trimmed.checkbox_tooltip")),
+            ],
+            |is_robust_spread| {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::DescriptiveStats(ds) = kind {
+                        if is_robust_spread {
+                            ds.visible_metrics.robust_spread = !vm.robust_spread;
+                        } else {
+                            ds.visible_metrics.trimmed_mean = !vm.trimmed_mean;
+                        }
+                    }
+                });
+            },
+        );
+        if vm.trimmed_mean && !is_pre_summarized {
+            let sid = spec.source_sheet_id.as_ref().map_or("", SheetId::as_str);
+            if let Some(next_prop) = render_trim_percent_input(
+                &mut form,
+                TrimPercentFieldCtx {
+                    widget_id: DESC_TRIM_ERR_KEY,
+                    draft_salt: "edit_desc_trim_pct",
+                    spec_id: spec.id.as_str(),
+                    source_id: sid,
+                    open_generation: state.open_generation,
+                    trim_proportion: d.trim_proportion,
+                    locale,
+                    locale_preset: &app.locale_preset,
+                },
+                &mut state.numeric_field_errors,
+            ) {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::DescriptiveStats(ds) = kind {
+                        ds.trim_proportion = next_prop;
+                    }
+                });
+            }
+        } else {
+            state.numeric_field_errors.remove(DESC_TRIM_ERR_KEY);
+        }
+
+        form.ui.add_space(form.tokens.metrics.space_xs);
+        form.section_title_with_tooltip(tr(locale, "stats.hd_quantile.section"), tr(locale, "stats.hd_quantile.section_tooltip"));
+        if let Some(qe) = form.radio_grid(
+            [
+                RadioItem::new("edit.desc.quantile.type6", tr(locale, "stats.hd_quantile.type6"), QuantileEstimator::HyndmanFanType6),
+                RadioItem::new("edit.desc.quantile.harrell_davis", tr(locale, "stats.hd_quantile.harrell_davis"), QuantileEstimator::HarrellDavis)
+                    .with_enablement(hd_quantile_en),
+            ],
+            |&cand| d.quantile_estimator == cand,
+        ) {
+            edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::DescriptiveStats(ds) = kind {
+                    ds.quantile_estimator = qe;
+                }
+            });
+        }
+
         if !is_pre_summarized {
             super::two_group::render_bootstrap_ci_controls(&mut form, state, spec, d.bootstrap_ci, "edit.desc", locale, |updated| {
                 edit_analysis_draft(spec, intents, |kind| {
@@ -213,30 +305,27 @@ pub(super) fn render_descriptive_design(
             super::two_group::clear_bootstrap_ci_state(form.ui.ctx(), state, spec, "edit.desc");
         }
     } else {
+        state.numeric_field_errors.remove(DESC_TRIM_ERR_KEY);
         super::two_group::clear_bootstrap_ci_state(form.ui.ctx(), state, spec, "edit.desc");
     }
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
 }
 
-pub(super) fn render_outlier_design(
-    ui: &mut Ui,
-    doc: &ProjectDocument,
-    spec: &AnalysisSpec,
-    out: &OutlierSpec,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
-    let mut form = FormCtx::modal(ui, tokens, meta);
+pub(super) fn render_outlier_design(ui: &mut Ui, rcx: &mut crate::egui_shell::ShellRenderCtx<'_>, spec: &AnalysisSpec, out: &OutlierSpec) {
+    let doc = rcx.app.document();
+    let locale_preset = &rcx.app.locale_preset;
+    let tokens = rcx.tokens;
+    let (mut form, intents) = rcx.split_form(ui);
     form.section_title_with_tooltip(
         "Outlier Algorithm",
         "Choose ROUT (false discovery rate Q for multiple outliers) or Grubbs (alpha for a single extreme value).",
     );
+    let locale = tokens.locale;
     let is_rout = matches!(out, OutlierSpec::Rout { .. });
     if let Some(pick_rout) = form.radio_grid(
         [
-            RadioItem::new("edit.outlier.rout", "ROUT (Robust regression + FDR Q)", true),
-            RadioItem::new("edit.outlier.grubbs", "Grubbs' ESD test (Alpha)", false),
+            RadioItem::new("edit.outlier.rout", "ROUT (Robust regression + FDR Q)", true).with_definition(outlier_method_definition(locale, true)),
+            RadioItem::new("edit.outlier.grubbs", "Grubbs' ESD test (Alpha)", false).with_definition(outlier_method_definition(locale, false)),
         ],
         |&v| is_rout == v,
     ) && pick_rout != is_rout
@@ -251,7 +340,7 @@ pub(super) fn render_outlier_design(
     }
     match out {
         OutlierSpec::Rout { fdr_q_percent } => {
-            let q_val = format!("{fdr_q_percent:.2}%");
+            let q_val = crate::grid_view::localize_decimal_str(format!("{fdr_q_percent:.2}%"), locale_preset);
             let step = form.stepper_row(StepperRowSpec::new("edit.outlier.q", "Max Desired FDR Q (%)", &q_val));
             if step != 0 {
                 edit_analysis_draft(spec, intents, |kind| {
@@ -262,7 +351,7 @@ pub(super) fn render_outlier_design(
             }
         }
         OutlierSpec::Grubbs { alpha, iterative } => {
-            let a_val = format!("{alpha:.3}");
+            let a_val = crate::grid_view::localize_decimal_str(format!("{alpha:.3}"), locale_preset);
             let step = form.stepper_row(StepperRowSpec::new("edit.outlier.alpha", "Significance Alpha", &a_val));
             if step != 0 {
                 edit_analysis_draft(spec, intents, |kind| {
@@ -495,15 +584,14 @@ pub(super) fn render_frequency_distribution_design(
 
 pub(super) fn render_row_statistics_design(
     ui: &mut Ui,
-    doc: &ProjectDocument,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     spec: &AnalysisSpec,
     rs: &curvebook_doc::RowStatisticsSpec,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
-    let locale = tokens.locale;
-    let mut form = FormCtx::modal(ui, tokens, meta);
+    let doc = rcx.app.document();
+    let locale_preset = &rcx.app.locale_preset;
+    let locale = rcx.tokens.locale;
+    let (mut form, intents) = rcx.split_form(ui);
     form.section_title_with_tooltip(
         tr(locale, "row_stats.section.summary"),
         "Choose the center and dispersion metric computed across replicates for each row.",
@@ -552,7 +640,7 @@ pub(super) fn render_row_statistics_design(
                 format!("{:.0}", rounded.round())
             } else {
                 let s = format!("{rounded:.4}");
-                s.trim_end_matches('0').trim_end_matches('.').to_owned()
+                crate::grid_view::localize_decimal_str(s.trim_end_matches('0').trim_end_matches('.').to_owned(), locale_preset)
             }
         };
         let val_text = format!("{}% ({}%–{}%)", fmt_pct(cur), fmt_pct(lo), fmt_pct(cur));

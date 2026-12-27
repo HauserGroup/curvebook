@@ -427,7 +427,7 @@ fn qol2_cbtemplate_json_float_roundtrip_and_guards() {
         f64::from_bits(1),
         1e-300_f64,
         -1.234_567_890_123_456_7e-17_f64,
-        9_007_199_254_740_993.0_f64,
+        9_007_199_254_740_992.0_f64,
         f64::MAX,
         f64::MIN,
     ];
@@ -739,4 +739,174 @@ fn r17_12_extract_roles_exclusion_notes_plate_origins_and_convert_archetype_pari
     assert_eq!(conv_xy.plate_well_origins, ext_xy.data_sheet.plate_well_origins);
     assert!(ext_xy.data_sheet.exclusion_notes.iter().any(|n| n.coord == CellCoord::new(0, 0, 0)));
     assert!(ext_xy.data_sheet.plate_well_origins.iter().any(|o| o.coord == CellCoord::new(1, 0, 1) && o.well == "H12"));
+}
+
+#[test]
+fn transpose_unlabelled_subcolumn_table_with_swap_titles_uses_default_column_labels() {
+    // blank row_titles ("") must fall back to default_column_label ("A", "B", "C") when swap_titles == true.
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
+    col.data_sets[0].cells = vec![vec![num(1.0)], vec![num(2.0)], vec![num(3.0)]].into();
+    col.data_sets[1].cells = vec![vec![num(4.0)], vec![num(5.0)], vec![num(6.0)]].into();
+    let s = sheet("col-unlabelled", TableArchetype::Column(col));
+    let out = curvebook_transform::execute_transpose(&s, true, &curvebook_transform::TransformContext::default()).unwrap();
+    let tr = as_col(&out.data_sheet);
+    let titles: Vec<&str> = tr.data_sets.iter().map(|ds| ds.title.as_str()).collect();
+    assert_eq!(titles, vec!["A", "B", "C"]);
+}
+
+#[test]
+fn pivot_tidy_to_column_propagates_x_excluded_asterisk_exclusions() {
+    // asterisk-excluded x_col tokens ("5*") must mark pivoted Column cells excluded with note.
+    let headers = vec![String::from("X"), String::from("Group"), String::from("Rep"), String::from("Val")];
+    let rows = vec![
+        vec![String::from("1"), String::from("Ctrl"), String::from("R1"), String::from("10.0")],
+        vec![String::from("5*"), String::from("Ctrl"), String::from("R2"), String::from("20.0")],
+    ];
+    for rep_col in [None, Some(2)] {
+        let mapping = TidyColumnMapping { x_col: Some(0), group_col: 1, replicate_col: rep_col, value_col: 3, excluded_col: None };
+        let out = pivot_tidy_long_to_datasheet("Tidy Col Excl", &headers, &rows, &mapping, TargetArchetypeKind::Column, '.').unwrap();
+        let col = as_col(&out);
+        assert!(!col.data_sets[0].cells[0][0].excluded);
+        assert!(col.data_sets[0].cells[1][0].excluded, "rep_col={rep_col:?}: excluded X must mark Column cell excluded");
+        assert!(
+            out.exclusion_notes.iter().any(|n| n.coord == CellCoord::new(1, 0, 0) && n.reason_tag == "asterisk-excluded"),
+            "rep_col={rep_col:?}: missing asterisk-excluded note: {:?}",
+            out.exclusion_notes
+        );
+    }
+}
+
+#[test]
+fn subject_matched_mv_pivots_account_for_omitted_excluded_observations() {
+    // mixed (active + excluded) and multi-excluded subject buckets must increment dropped_cells,
+    // mark schema_lossy, and emit a diagnostic warning.
+    use curvebook_transform::{GroupedSubcolAlign, MvPivotOptions, MvPivotPlan, execute_mv_pivot};
+
+    let mv_col = mv_sheet_roles(
+        "mv-col-excl-drop",
+        &[
+            ("Subj", VariableRole::Label, &[txt("S1"), txt("S1"), txt("S2"), txt("S2")]),
+            ("Group", VariableRole::Categorical, &[txt("A"), txt("A"), txt("A"), txt("A")]),
+            ("Val", VariableRole::Continuous, &[num(10.0), excl(99.0), excl(5.0), excl(6.0)]),
+        ],
+    );
+    let col_out = execute_mv_pivot(
+        as_mv(&mv_col),
+        MvPivotPlan::Column { group_col: 1, response_col: 2, subject_col: Some(0), row_title_col: None },
+        &MvPivotOptions::default(),
+    )
+    .unwrap();
+    // S1xA omits 1 excluded obs (co-located with active 10.0); S2xA omits 1 extra excluded obs (retaining first).
+    assert!(col_out.schema_lossy);
+    assert_eq!(col_out.dropped_cells, 2);
+    assert!(col_out.warnings.iter().any(|w| w.contains("omitted 2 excluded")), "{:?}", col_out.warnings);
+
+    let mv_grp = mv_sheet_roles(
+        "mv-grp-excl-drop",
+        &[
+            ("Row", VariableRole::Categorical, &[txt("R1"), txt("R1"), txt("R2"), txt("R2")]),
+            ("Col", VariableRole::Categorical, &[txt("C1"), txt("C1"), txt("C1"), txt("C1")]),
+            ("Subj", VariableRole::Label, &[txt("S1"), txt("S1"), txt("S1"), txt("S1")]),
+            ("Val", VariableRole::Continuous, &[num(10.0), excl(99.0), excl(5.0), excl(6.0)]),
+        ],
+    );
+    let grp_out = execute_mv_pivot(
+        as_mv(&mv_grp),
+        MvPivotPlan::Grouped { row_factor_col: 0, col_factor_col: 1, response_col: 3, subcol_align: Some(GroupedSubcolAlign::Subject(2)) },
+        &MvPivotOptions::default(),
+    )
+    .unwrap();
+    assert!(grp_out.schema_lossy);
+    assert_eq!(grp_out.dropped_cells, 2);
+    assert!(grp_out.warnings.iter().any(|w| w.contains("omitted 2 excluded")), "{:?}", grp_out.warnings);
+}
+
+#[test]
+fn grouped_duplicate_titles_tidy_x_warning_unstacked_row_titles_category_order_and_plate_collision() {
+    use crate::common::assert_approx;
+    use curvebook_doc::{GroupedTable, LevelOrderKind, LevelOrderSpec, PlateGeometry, PlateWellRole, SubcolumnMode, TableArchetype};
+    use curvebook_transform::{
+        MvPivotOptions, MvPivotPlan, PlateMapTemplate, TargetArchetypeKind, TidyColumnMapping, convert_datasheet_archetype, execute_mv_pivot,
+        map_plate_to_datasheet_with_origins, pivot_tidy_long_to_datasheet_with_warnings,
+    };
+
+    // 1. CB-1674: Grouped->MV warns and sets lossy=true when two populated columns share a title.
+    let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(1), 2, 1).unwrap();
+    g.data_sets[0].title = String::from("Drug");
+    g.data_sets[1].title = String::from("Drug");
+    g.data_sets[0].cells[0][0] = num(1.0);
+    g.data_sets[1].cells[0][0] = num(9.0);
+    let g_sheet = DataSheet::new("cb1674", "Dup", TableArchetype::Grouped(g)).unwrap();
+    assert!(convert_datasheet_archetype(&g_sheet, TargetArchetypeKind::MultipleVariables, false).is_err());
+    let (_, g_prev) = convert_datasheet_archetype(&g_sheet, TargetArchetypeKind::MultipleVariables, true).unwrap();
+    assert!(g_prev.lossy);
+    assert!(g_prev.warnings.iter().any(|w| w.contains("Drug")), "warnings={:?}", g_prev.warnings);
+
+    // 2. CB-1678: Tidy long->Column warns when x_col has multiple distinct X values per group.
+    let headers = str_vec(&["Dose", "Group", "Value"]);
+    let rows = vec![str_vec(&["1", "A", "10"]), str_vec(&["100", "A", "90"])];
+    let mapping = TidyColumnMapping { x_col: Some(0), group_col: 1, replicate_col: None, value_col: 2, excluded_col: None };
+    let (tidy_sheet, tidy_warnings) =
+        pivot_tidy_long_to_datasheet_with_warnings("TidyCol", &headers, &rows, &mapping, TargetArchetypeKind::Column, '.').unwrap();
+    assert!(tidy_warnings.iter().any(|w| w.contains("Dose") && w.contains("pooled")), "warnings={tidy_warnings:?}");
+    assert!(!tidy_sheet.floating_notes.is_empty());
+
+    // 3. CB-1679: Unstacked column pivot omits conflicting row titles across groups and warns.
+    let mv_rt = mv_sheet_roles(
+        "cb1679",
+        &[
+            ("Name", VariableRole::Label, &[txt("Alice"), txt("Bob"), txt("Carl"), txt("Dan")]),
+            ("Group", VariableRole::Categorical, &[txt("A"), txt("A"), txt("B"), txt("B")]),
+            ("Val", VariableRole::Continuous, &[num(1.0), num(2.0), num(3.0), num(4.0)]),
+        ],
+    );
+    let col_piv = execute_mv_pivot(
+        as_mv(&mv_rt),
+        MvPivotPlan::Column { group_col: 1, response_col: 2, subject_col: None, row_title_col: Some(0) },
+        &MvPivotOptions::default(),
+    )
+    .unwrap();
+    let TableArchetype::Column(col_tbl) = &col_piv.archetype else { panic!("expected Column") };
+    assert!(col_tbl.row_titles.iter().all(String::is_empty), "row_titles={:?}", col_tbl.row_titles);
+    assert!(col_piv.warnings.iter().any(|w| w.contains("differing row titles")), "warnings={:?}", col_piv.warnings);
+
+    // 4. CB-1680: MV->Grouped one-factor & summary conversions honor custom categorical level order.
+    let mut mv_ord = mv_sheet_roles(
+        "cb1680",
+        &[
+            ("Dose", VariableRole::Categorical, &[txt("High"), txt("Low"), txt("Vehicle")]),
+            ("Y", VariableRole::Continuous, &[num(30.0), num(20.0), num(10.0)]),
+        ],
+    );
+    if let TableArchetype::MultipleVariables(t) = &mut mv_ord.archetype {
+        t.variables[0].level_order = LevelOrderSpec { order: LevelOrderKind::Explicit(str_vec(&["Vehicle", "Low", "High"])), reversed: false };
+    }
+    let (grp_ord, _) = convert_datasheet_archetype(&mv_ord, TargetArchetypeKind::Grouped, false).unwrap();
+    let TableArchetype::Grouped(gt) = &grp_ord.archetype else { panic!("expected Grouped") };
+    assert_eq!(gt.row_titles, str_vec(&["Vehicle", "Low", "High"]));
+    assert_approx(gt.data_sets[0].cells[0][0].active_number().unwrap(), 10.0, 1e-12);
+    assert_approx(gt.data_sets[0].cells[2][0].active_number().unwrap(), 30.0, 1e-12);
+
+    // 5. CB-1682: Plate group "Drug" at dilutions 1 & 2 does not merge with separate group named "Drug (1)".
+    let mut wells = vec![PlateWellRole::Excluded; 96];
+    wells[0] = PlateWellRole::Treatment { group_name: String::from("Drug"), dilution_x: 1.0, replicate: 1 };
+    wells[1] = PlateWellRole::Treatment { group_name: String::from("Drug"), dilution_x: 2.0, replicate: 1 };
+    wells[2] = PlateWellRole::Treatment { group_name: String::from("Drug (1)"), dilution_x: 1.0, replicate: 1 };
+    let tpl = PlateMapTemplate { name: String::from("Plate"), geometry: PlateGeometry::Wells96, x_title: String::from("Conc"), wells };
+    let mut readings = vec![None; 96];
+    readings[0] = Some(10.0);
+    readings[1] = Some(20.0);
+    readings[2] = Some(99.0);
+    let plate_out =
+        map_plate_to_datasheet_with_origins("Plate", PlateGeometry::Wells96, &readings, &tpl, TargetArchetypeKind::Column, false).unwrap();
+    let TableArchetype::Column(pcol) = &plate_out.sheet.archetype else { panic!("expected Column") };
+    assert_eq!(
+        pcol.data_sets.len(),
+        3,
+        "Drug (1), Drug (2), and separate Drug (1) must stay 3 distinct columns: {:?}",
+        pcol.data_sets.iter().map(|d| &d.title).collect::<Vec<_>>()
+    );
+    let mut vals: Vec<f64> = pcol.data_sets.iter().map(|d| d.cells[0][0].active_number().unwrap()).collect();
+    vals.sort_by(f64::total_cmp);
+    assert_eq!(vals, vec![10.0, 20.0, 99.0]);
 }

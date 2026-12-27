@@ -23,7 +23,7 @@ use crate::search_engine::SearchRecents;
 
 pub use menu_parity::{
     InWindowMenuItemParity, InWindowMenuNode, InWindowMenuSectionParity, collect_in_window_menu_sections, effective_menu_item_enabled,
-    is_menu_item_visible, submenu_variants_for_command,
+    flatten_nodes_for_overflow, is_menu_item_visible, max_menu_nesting_depth, submenu_variants_for_command,
 };
 #[allow(unused_imports)]
 pub(crate) use right_group::viewport_command_for_titlebar_double_click;
@@ -55,6 +55,9 @@ pub struct TopChromeEguiState {
     pub search_selected_index: usize,
     pub traffic_light_inset_override_pt: Option<f32>,
     pub titlebar_double_click_override: Option<curvebook_platform::MacosTitlebarDoubleClickAction>,
+    pub(crate) alt_tap_armed: bool,
+    pub(crate) first_menu_button_id: Option<Id>,
+    pub(crate) active_in_window_menu_opener: Option<Id>,
 }
 
 impl TopChromeEguiState {
@@ -405,47 +408,54 @@ pub fn render_top_chrome(
     }
 
     let popup_ctx = Tier1PopupsInput { app, tokens, enabled, search_recents: ctx_in.search_recents };
-    if state.search_dropdown_open
-        && enabled
-        && let Some(anchor) = tier1_anchors.search_capsule
-    {
-        render_inline_search_dropdown(ui.ctx(), &popup_ctx, state, anchor, meta, intents);
-    }
-    if state.split_menu_open
-        && let Some(anchor) = tier1_anchors.split.or(state.gallery_anchor)
-    {
-        render_split_preset_popup(ui.ctx(), &popup_ctx, state, anchor, meta, intents);
-    }
-    if state.palette_gallery_open && enabled {
-        let anchor = tier1_anchors.palette_gallery.or(state.gallery_anchor);
-        if let Some(anchor) = anchor {
-            render_palette_gallery_popup(ui.ctx(), &popup_ctx, state, anchor, meta, intents);
-        } else {
-            state.palette_gallery_open = false;
-        }
-    }
-    if state.graph_type_gallery_open && enabled {
-        let anchor = tier1_anchors.graph_type_gallery.or(state.gallery_anchor);
-        if let Some(anchor) = anchor {
-            render_graph_type_gallery_popup(ui.ctx(), &popup_ctx, state, anchor, meta, intents);
-        } else {
-            state.graph_type_gallery_open = false;
-            state.graph_type_hover_option_id = None;
-        }
-    }
-    if state.overflow_menu_open
-        && let Some(anchor) = tier2_overflow.anchor
-        && !tier2_overflow.items.is_empty()
-    {
-        render_tier2_overflow_popup(ui.ctx(), &popup_ctx, state, &tier2_overflow.items, anchor, meta, intents);
-    }
-    if let Some(ref dd) = active_dropdown
-        && let Some(anchor) = tier1_anchors.dropdown_trigger
-        && state.open_dropdown_id.as_deref() == Some(dd.id.as_str())
-    {
-        render_toolbar_dropdown_popup(ui.ctx(), &popup_ctx, state, dd, anchor, meta, intents);
-    } else if !enabled {
+    if !enabled {
+        state.split_menu_open = false;
+        state.overflow_menu_open = false;
         state.open_dropdown_id = None;
+        state.search_dropdown_open = false;
+        state.palette_gallery_open = false;
+        state.graph_type_gallery_open = false;
+        state.graph_type_hover_option_id = None;
+    } else {
+        if state.search_dropdown_open
+            && let Some(anchor) = tier1_anchors.search_capsule
+        {
+            render_inline_search_dropdown(ui.ctx(), &popup_ctx, state, anchor, meta, intents);
+        }
+        if state.split_menu_open
+            && let Some(anchor) = tier1_anchors.split.or(state.gallery_anchor)
+        {
+            render_split_preset_popup(ui.ctx(), &popup_ctx, state, anchor, meta, intents);
+        }
+        if state.palette_gallery_open {
+            let anchor = tier1_anchors.palette_gallery.or(state.gallery_anchor);
+            if let Some(anchor) = anchor {
+                render_palette_gallery_popup(ui.ctx(), &popup_ctx, state, anchor, meta, intents);
+            } else {
+                state.palette_gallery_open = false;
+            }
+        }
+        if state.graph_type_gallery_open {
+            let anchor = tier1_anchors.graph_type_gallery.or(state.gallery_anchor);
+            if let Some(anchor) = anchor {
+                render_graph_type_gallery_popup(ui.ctx(), &popup_ctx, state, anchor, meta, intents);
+            } else {
+                state.graph_type_gallery_open = false;
+                state.graph_type_hover_option_id = None;
+            }
+        }
+        if state.overflow_menu_open
+            && let Some(anchor) = tier2_overflow.anchor
+            && !tier2_overflow.items.is_empty()
+        {
+            render_tier2_overflow_popup(ui.ctx(), &popup_ctx, state, &tier2_overflow.items, anchor, meta, intents);
+        }
+        if let Some(ref dd) = active_dropdown
+            && let Some(anchor) = tier1_anchors.dropdown_trigger
+            && state.open_dropdown_id.as_deref() == Some(dd.id.as_str())
+        {
+            render_toolbar_dropdown_popup(ui.ctx(), &popup_ctx, state, dd, anchor, meta, intents);
+        }
     }
 
     report.menu_popup_open = state.active_in_window_menu.is_some()

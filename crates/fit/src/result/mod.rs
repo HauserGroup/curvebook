@@ -36,8 +36,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::{AnalysisKind, AnalysisSpec, CiBound, DataSheet, ResultCell, ResultSheet};
 
-use crate::error::FitError;
-use crate::types::HookContext;
+use curvebook_fit_models::error::FitError;
+use curvebook_fit_models::types::HookContext;
+
+/// Reason shown wherever R squared is left blank because the response does not vary.
+const UNDEFINED_R_SQUARED_NOTE: &str = "R squared is undefined and left blank when Y does not vary, because there is no variation to explain.";
 
 pub(super) fn ci_bounds_cell(lower: CiBound, upper: CiBound) -> ResultCell {
     let sanitize = |bound: CiBound| match bound {
@@ -112,4 +115,10 @@ pub(super) fn bounded_suffixed_str(base: &str, suffix: &str, max_bytes: usize) -
 #[inline]
 pub(super) fn canonical_zero(x: f64) -> f64 {
     if x == 0.0 { 0.0 } else { x }
+}
+
+/// Format a diagnostic *P*-value for checklist/flag prose without emitting `"p = < 0.0001"`.
+pub(super) fn format_p_eq_or_lt(p: f64) -> String {
+    let formatted = curvebook_math::format_checklist_p_value(p);
+    if formatted.starts_with('<') { format!("p {formatted}") } else { format!("p = {formatted}") }
 }

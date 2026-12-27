@@ -3,10 +3,13 @@
 //!
 //! Layer L2 crate. Governing spec: `docs/implementation/graphing-and-layouts.md` (§3.3) and `docs/development.md` (§Fonts).
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 #![deny(clippy::indexing_slicing)]
 
 pub mod edit;
+pub mod embed;
 pub mod glyph_paths;
+pub mod inline_box;
 pub mod markup;
 pub mod metrics;
 pub mod number;
@@ -15,35 +18,42 @@ pub mod shaping;
 use std::fmt;
 
 pub use edit::{
-    SpanStyle, StyleToggle, ceil_char, floor_char, insertion_style, line_at, line_col, line_end, line_start, next_char, next_line_offset, next_word,
-    normalize, paragraph_at, prev_char, prev_line_offset, prev_word, range_has_style, replace_range, replace_range_styled, rich_len,
-    serialize_markup, slice_spans, style_at, style_range, toggle_range_style, word_at,
+    ClusterCursor, SpanStyle, StyleRun, StyleToggle, StyledTextBuffer, TextAffinity, ceil_char, floor_char, floor_cluster, insertion_style, line_at,
+    line_col, line_end, line_start, next_char, next_cluster, next_line_offset, next_word, normalize, paragraph_at, prev_char, prev_cluster,
+    prev_line_offset, prev_word, range_has_style, replace_range, replace_range_styled, rich_len, serialize_markup, slice_spans, style_at,
+    style_range, toggle_range_style, word_at,
 };
+
+pub use embed::{EmbeddedFont, FontEmbeddingPermission, embed_font_subset, font_embedding_permission, format_unicode_range};
+pub use inline_box::{InlineBox, InlineBoxLineLayout, ResolvedInlineBox, measure_rich_text_with_inline_boxes};
 
 pub use glyph_paths::{
     GlyphOutlineCmd, PositionedGlyphOutline, has_cleanroom_vector_outline, outline_rich_text, outline_rich_text_rotated_with_typography,
-    outline_rich_text_with_typography, outline_visual_rich_text_rotated_with_typography,
+    outline_rich_text_rotated_with_typography_and_ctx, outline_rich_text_with_typography, outline_rich_text_with_typography_and_ctx,
+    outline_visual_rich_text_rotated_with_typography, outline_visual_rich_text_rotated_with_typography_and_ctx,
 };
 pub use markup::{
-    BidiRun, EquationSegment, RichSpan, RichText, SpanScript, SpanSlope, SpanWeight, TexDelimiter, TextBoxAlign, TextBoxStylePatch, TextDirection,
-    apply_text_box_style_patch, contains_rtl_script, expand_template_hooks, extract_braced, extract_braced_opt_ws, is_rtl_locale,
-    lookup_greek_escape, lookup_latex_escape, lookup_math_escape, lookup_roman_operator, match_balanced_math_delimiters, parse_equation_segments,
-    parse_explicit_text_align, parse_markup, parse_tex_delimiter_token, parse_text_box_directives, reorder_visual_bidi, sanitize_metadata_text,
-    shape_bidi_runs, unwrap_outer_math_delimiters,
+    BidiRun, EquationSegment, MAX_FONT_ATTR_BYTES, RichSpan, RichText, SpanScript, SpanSlope, SpanWeight, TexDelimiter, TextBoxAlign,
+    TextBoxStylePatch, TextDirection, apply_text_box_style_patch, contains_rtl_script, expand_template_hooks, extract_braced, extract_braced_opt_ws,
+    is_rtl_locale, is_valid_font_family_attr, logical_rtl_slice, lookup_greek_escape, lookup_latex_escape, lookup_math_escape, lookup_roman_operator,
+    match_balanced_math_delimiters, parse_equation_segments, parse_explicit_text_align, parse_markup, parse_tex_delimiter_token,
+    parse_text_box_directives, reorder_visual_bidi, sanitize_font_family_attr, sanitize_metadata_text, shape_bidi_runs, unwrap_outer_math_delimiters,
 };
 pub use metrics::{
-    RICH_TEXT_LINE_HEIGHT_MULT, SfntVariationAxis, SfntVerticalMetricsEm, TextMetricsPt, TrueTypeFont, TrueTypeFontInfo, build_minimal_truetype_font,
-    char_advance_pt_with_typography, effective_span_scale, has_bundled_or_ttf_font, is_invisible_ignorable_char, measure_text_pt,
-    measure_text_pt_with_typography, parse_truetype_font_info, script_baseline_offset_pt, sfnt_variation_axes, sfnt_vertical_metrics_em,
+    RICH_TEXT_LINE_HEIGHT_MULT, SfntVariationAxis, SfntVerticalMetricsEm, TextMetricsPt, TrueTypeFont, TrueTypeFontInfo, VisualBidiSpan,
+    build_minimal_truetype_font, char_advance_pt_with_typography, effective_span_scale, font_ref_has_vector_outlines, has_bundled_or_ttf_font,
+    is_invisible_ignorable_char, measure_text_pt, measure_text_pt_with_typography, measure_text_pt_with_typography_and_ctx, parse_truetype_font_info,
+    reorder_rich_text_bidi_with_logical, script_baseline_offset_pt, sfnt_face_has_vector_outlines, sfnt_variation_axes, sfnt_vertical_metrics_em,
     strip_invisible_chars, system_cjk_font_candidates,
 };
 pub use number::{
-    LocaleNumberPolicy, format_axis_tick, format_axis_tick_fixed, format_axis_tick_series, format_axis_tick_series_with_options,
-    format_axis_ticks_with_step, format_pvalue_label, format_pvalue_label_at_alpha, shared_tick_decimals,
+    EngineeringSiOptions, LocaleNumberPolicy, format_axis_tick, format_axis_tick_fixed, format_axis_tick_series,
+    format_axis_tick_series_with_options, format_axis_tick_with_format, format_axis_tick_with_format_and_sig, format_axis_ticks_with_step,
+    format_engineering_si_with_options, format_pvalue_label, format_pvalue_label_at_alpha, shared_tick_decimals,
 };
 pub use shaping::{
     ExportFallbackEvent, ExportTypography, FontFallbackSource, FontFamilyKind, MAX_FALLBACK_SAMPLE_CHARS, MeasuredTextMetrics, ShapedGlyphRun,
-    ShapedTextLine, SystemFontSet, TextMeasurer, UiTextStyle, record_fallback_event,
+    ShapedTextLine, SystemFontSet, TextLayoutContext, TextMeasurer, UiTextStyle, record_fallback_event,
 };
 
 /// Errors produced when inspecting or validating SFNT / TrueType font binaries.
@@ -91,7 +101,13 @@ mod tests {
 
     #[test]
     fn bundled_fonts_slice_is_accessible() {
-        let _ = BUNDLED_FONTS.len();
+        if !super::has_bundled_fonts_feature() {
+            assert!(BUNDLED_FONTS.is_empty(), "cleanroom build without bundled-fonts must expose empty BUNDLED_FONTS");
+        }
+        for &(name, bytes) in BUNDLED_FONTS {
+            assert!(!name.is_empty(), "bundled font entry must have a non-empty name");
+            assert!(bytes.len() >= 12, "bundled font '{name}' must carry a valid SFNT header");
+        }
     }
 
     #[test]

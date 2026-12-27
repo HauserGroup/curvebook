@@ -4,6 +4,7 @@ use curvebook_doc::{ProjectDocument, SheetId, TableArchetype};
 use serde_json::{Map, Value, json};
 
 use crate::UiApp;
+use crate::egui_shell::data_grid::resolve_grid_selection;
 
 use super::classify::{next_locale_code, next_preview_filter_name, next_supported_locale_code, next_theme_mode_name};
 use super::sheet_targets::{
@@ -78,24 +79,27 @@ pub(crate) fn ui_command_sheet_target(command_id: &str) -> Option<SheetTargetKin
         | "ui.changeGraphType.open"
         | "ui.formatPoints.open"
         | "ui.applyStyleFrom.open"
-        | "ui.graph.updateFigureStyle"
+        | "edit.copyGraphStyle"
+        | "edit.pasteGraphStyle"
         | "ui.graph.pairwise.open"
         | "ui.graph.bubblePlot.open"
         | "ui.graph.insertModelEquation" => Some(SheetTargetKind::Graph),
-        "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" => Some(SheetTargetKind::Layout),
+        "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" | "ui.layout.distribute" => Some(SheetTargetKind::Layout),
         "ui.editParams.open"
         | "ui.result.copyMethodsReport"
         | "ui.result.inspectDiagnostics"
         | "ui.result.appendClusterColumn"
         | "ui.export.resultsCsv.open" => Some(SheetTargetKind::Result),
-        "ui.analyze.open" | "ui.grid.excludeWithReason" | "ui.table.convertArchetype.open" | "ui.graph.create.open" | "ui.export.tableCsv.open" => {
-            Some(SheetTargetKind::Data)
-        }
+        "ui.grid.excludeWithReason" => Some(SheetTargetKind::ActiveData),
+        "ui.analyze.open" | "ui.table.convertArchetype.open" | "ui.graph.create.open" | "ui.export.tableCsv.open" => Some(SheetTargetKind::Data),
         "ui.table.openFormulaBar" => Some(SheetTargetKind::MvOrData),
         "ui.clonePipeline.open" | "ui.print.open" => Some(SheetTargetKind::Any),
-        "ui.canvas.preflight" | "ui.export.figure.open" | "ui.embeddedTable.format.open" | "ui.image.format.open" | "ui.clipboard.copyForSlides" => {
-            Some(SheetTargetKind::Renderable)
-        }
+        "ui.canvas.preflight"
+        | "ui.export.figure.open"
+        | "ui.embeddedTable.format.open"
+        | "ui.image.format.open"
+        | "ui.clipboard.copyForSlides"
+        | "ui.graph.updateFigureStyle" => Some(SheetTargetKind::Renderable),
         _ => None,
     }
 }
@@ -123,7 +127,7 @@ pub(crate) fn shared_engine_to_ui_route(doc: &ProjectDocument, base_cmd: &str, v
         }
         "graph.preflightCheck" => ui_sheet("ui.canvas.preflight", SheetTargetKind::Renderable),
         "layout.setSpec" | "layout.addPanel" => ui_sheet("ui.layout.composer.open", SheetTargetKind::Layout),
-        "table.excludeCellsWithReason" => ui_sheet("ui.grid.excludeWithReason", SheetTargetKind::Data),
+        "table.excludeCellsWithReason" => ui_sheet("ui.grid.excludeWithReason", SheetTargetKind::ActiveData),
         "table.randomizeGroups" => Some((String::from("ui.table.randomizeGroups"), json!({}))),
         "table.randomSampleRows" => {
             let params = resolve_data_sheet_id(doc).map_or_else(|| json!({}), |id| json!({ "source_sheet_id": id.as_str() }));
@@ -161,6 +165,7 @@ pub(crate) fn build_shared_sheet_engine_params(doc: &ProjectDocument, command_id
         | "sheet.duplicateFamily"
         | "sheet.freeze"
         | "sheet.unfreeze"
+        | "sheet.setColorTag"
         | "sheet.select"
         | "sheet.clearOrigin"
         | "sheet.addFloatingNote" => (SheetTargetKind::Any, "sheet_id", "active"),
@@ -291,6 +296,7 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
         | "sheet.delete"
         | "sheet.freeze"
         | "sheet.unfreeze"
+        | "sheet.setColorTag"
         | "sheet.select"
         | "sheet.addFloatingNote" => {
             json!({ "sheet_id": active_sheet })
@@ -303,10 +309,10 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
         | "graph.setKind"
         | "graph.setSpec"
         | "graph.setSeries"
-        | "graph.updateFigureStyle"
         | "graph.restoreAdvisories" => {
             json!({ "sheet_id": graph_str })
         }
+        "graph.updateFigureStyle" => json!({ "sheet_id": active_render }),
         "graph.dismissAdvisory" => json!({ "sheet_id": graph_str, "code": "advisory_overplotting" }),
         "graph.setDirectLabelOffset" => json!({ "sheet_id": graph_str, "series_index": 0, "offset_pt": [0.0, 0.0] }),
         "graph.linkAxes" => json!({ "axis": "y", "sheet_ids": [graph_str] }),
@@ -322,25 +328,22 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
         "layout.applyCanvasPreset" => build_canvas_preset_params(active_layout, None, "DoubleColumn180mm"),
         "layout.addPanel" | "layout.setSpec" => json!({ "sheet_id": layout_str }),
         "table.clearCells" | "table.excludeCells" => {
-            let sheet_sid = data_str.map(SheetId::new);
-            let coords = sheet_sid
-                .as_ref()
-                .map(|sid| app.grid.selected_coords_for_sheet(sid))
-                .unwrap_or(&[])
-                .iter()
-                .map(|c| json!({ "row": c.row, "col": c.col, "subcol": c.subcol }))
-                .collect::<Vec<_>>();
-            if coords.is_empty() {
-                if let Some(c) = sheet_sid.as_ref().and_then(|sid| app.grid.active_cell_for_sheet(sid)) {
-                    json!({ "sheet_id": data_str, "cells": [{ "row": c.row, "col": c.col, "subcol": c.subcol }] })
-                } else {
-                    json!({ "sheet_id": data_str })
+            let sheet_sid = active_data_sheet_id(doc);
+            let data_str = sheet_sid.as_ref().map(SheetId::as_str);
+            let active = sheet_sid.as_ref().and_then(|sid| app.grid.active_cell_for_sheet(sid));
+            let selection = sheet_sid.as_ref().and_then(|sid| doc.data_sheet(sid)).and_then(|ds| resolve_grid_selection(app, ds));
+            match selection {
+                Some(selection) if !selection.is_single_cell() => {
+                    let (target, cells) = selection.command_target();
+                    json!({ "sheet_id": data_str, target: cells })
                 }
-            } else {
-                json!({ "sheet_id": data_str, "cells": coords })
+                _ => match active {
+                    Some(c) => json!({ "sheet_id": data_str, "cells": [{ "row": c.row, "col": c.col, "subcol": c.subcol }] }),
+                    None => json!({ "sheet_id": data_str }),
+                },
             }
         }
-        "ui.grid.excludeWithReason" => json!({ "sheet_id": active_sheet.or(data_str) }),
+        "ui.grid.excludeWithReason" => sheet_id_obj_or_empty(active_data_sheet_id(doc)),
         "table.pasteTranspose" => json!({ "sheet_id": active_data_sheet_id(doc).as_ref().map(SheetId::as_str).or(data_str) }),
         "table.sortRows" | "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" => {
             build_sort_rows_params(app, command_id, None)

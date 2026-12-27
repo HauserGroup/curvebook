@@ -17,9 +17,16 @@ An optional CLI argument sets decimal working precision (`dps >= 80`, default 80
 for reproducibility checks (e.g. comparing 80 vs 120 digits).
 """
 
+import pathlib
 import sys
 
 from mpmath import mp
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(REPO_ROOT / "crates" / "testkit" / "reference"))
+import oracle_io  # noqa: E402
+
+ORACLE_PATH = REPO_ROOT / "crates" / "fit" / "tests" / "oracles" / "fit_uncertainty.json"
 
 dps = int(sys.argv[1]) if len(sys.argv) > 1 else 80
 if dps < 80:
@@ -125,6 +132,19 @@ def poisson_log_linear_fixture():
     show("Poisson [df, dev_min, rss, ll, aicc, bic]", [df, dev_min, rss, ll, aicc, bic])
     show_matrix("Poisson Fisher Covariance [[Intercept, Slope]]", cov_fisher)
 
+    updates = {
+        "param.Intercept.est": float(intercept_hat),
+        "param.Slope.est": float(slope_hat),
+        "param.Intercept.se": float(se_intercept),
+        "param.Slope.se": float(se_slope),
+        "mu_hat": [float(v) for v in mu_hat],
+        "deviance": float(dev_min),
+        "rss": float(rss),
+        "aicc": float(aicc),
+        "bic": float(bic),
+        "cov": [[float(cov_fisher[r, c]) for c in range(2)] for r in range(2)],
+    }
+
     for conf_str, alpha_str in [("95", "0.05"), ("99", "0.01")]:
         alpha = mp.mpf(alpha_str)
         chi2_cut = chi2_1_isf(alpha)
@@ -157,6 +177,10 @@ def poisson_log_linear_fixture():
         show(f"Poisson {conf_str}% chi2_1 cutoff & dev_crit", [chi2_cut, dev_crit])
         show(f"Poisson {conf_str}% Slope profile [lo, hi, b0_lo_nuis, b0_hi_nuis]", [s_lo, s_hi, b0_at_s_lo, b0_at_s_hi])
         show(f"Poisson {conf_str}% Intercept profile [lo, hi, s_lo_nuis, s_hi_nuis]", [b0_lo, b0_hi, s_at_b0_lo, s_at_b0_hi])
+        updates[f"chi2_1_{conf_str}"] = float(chi2_cut)
+        updates[f"ci{conf_str}.Slope"] = [float(s_lo), float(s_hi)]
+        updates[f"ci{conf_str}.Intercept"] = [float(b0_lo), float(b0_hi)]
+    return updates
 
 
 def shared_weighted_gaussian_fixture():
@@ -220,8 +244,26 @@ def shared_weighted_gaussian_fixture():
         "DS0": ([mp.mpf(x) for x in [1, 4, 7, 10, 13, 16]], [1, 0]),
         "DS1": ([mp.mpf(x) for x in [-11, -9, -7, -5, -3, -1]], [0, 1]),
     }
+    updates = {
+        "df": int(df),
+        "weighted_ss": float(weighted_ss),
+        "rss": float(rss),
+        "sigma2": float(sigma2),
+        "t_crit_95": float(t_crit),
+        "theta_hat": [float(theta[i]) for i in range(k_free)],
+        "se": [float(v) for v in ses],
+        "ci_lo": [float(v) for v in ci_lo_t],
+        "ci_hi": [float(v) for v in ci_hi_t],
+        "profile_ci_lo": [float(v) for v in ci_lo_t],
+        "profile_ci_hi": [float(v) for v in ci_hi_t],
+        "y_hat_ds0": [float(v) for v in list(fitted)[: len(xs_a)]],
+        "y_hat_ds1": [float(v) for v in list(fitted)[len(xs_a) :]],
+        "cov": [[float(cov[r, c]) for c in range(k_free)] for r in range(k_free)],
+    }
+
     for ds_name, (grid_xs, ds_ind) in overlay_xs.items():
         print(f"-- Overlay bands {ds_name} --")
+        band_x, band_y, band_ci_lo, band_ci_hi, band_pi_lo, band_pi_hi = [], [], [], [], [], []
         for x in grid_xs:
             g = mp.matrix([x, mp.mpf(ds_ind[0]), mp.mpf(ds_ind[1])])
             y_pred = (g.T * theta)[0]
@@ -234,13 +276,34 @@ def shared_weighted_gaussian_fixture():
             ci_hi = y_pred + t_crit * se_mean
             pi_lo = y_pred - t_crit * se_pred
             pi_hi = y_pred + t_crit * se_pred
+            band_x.append(float(x))
+            band_y.append(float(y_pred))
+            band_ci_lo.append(float(ci_lo))
+            band_ci_hi.append(float(ci_hi))
+            band_pi_lo.append(float(pi_lo))
+            band_pi_hi.append(float(pi_hi))
             show(
                 f"  {ds_name} x={int(x)} [y_hat, ci_lo, ci_hi, pi_lo, pi_hi, se_mean, se_pred]",
                 [y_pred, ci_lo, ci_hi, pi_lo, pi_hi, se_mean, se_pred],
             )
+        pfx = ds_name.lower()
+        updates[f"{pfx}_band_x"] = band_x
+        updates[f"{pfx}_band_y"] = band_y
+        updates[f"{pfx}_band_ci_lo"] = band_ci_lo
+        updates[f"{pfx}_band_ci_hi"] = band_ci_hi
+        updates[f"{pfx}_band_pi_lo"] = band_pi_lo
+        updates[f"{pfx}_band_pi_hi"] = band_pi_hi
+    return updates
+
+
+def main():
+    print(f"mp.dps = {mp.dps}")
+    cf = oracle_io.load_case_file(ORACLE_PATH)
+    oracle_io.set_expected_many(cf, "poisson_log_linear_profile_ci", poisson_log_linear_fixture())
+    oracle_io.set_expected_many(cf, "shared_weighted_gaussian_bands", shared_weighted_gaussian_fixture())
+    oracle_io.record_versions(cf, packages=("mpmath",))
+    oracle_io.save_case_file(ORACLE_PATH, cf)
 
 
 if __name__ == "__main__":
-    print(f"mp.dps = {mp.dps}")
-    poisson_log_linear_fixture()
-    shared_weighted_gaussian_fixture()
+    main()

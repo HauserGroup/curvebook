@@ -2,9 +2,11 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+mod prelude;
 
 mod advanced_stats_workflows;
 mod ancova_multivariate_workflows;
+mod anova_commands;
 mod budgets_and_guards;
 mod cmd_data;
 mod cmd_sci;
@@ -21,15 +23,19 @@ mod engine_v9_provenance_dag;
 mod figure_and_data_export;
 mod frequency_histogram_engine;
 mod graph_and_layout;
+mod graph_defaults;
+mod group_references;
 mod import_xlsx_plate_and_warnings;
 mod metamorphic_coherence;
 mod methods_report;
+mod methods_report_session;
 mod monte_carlo_user_equations_and_diagnostics;
 mod observation_accounting;
 mod parity_wave3_workflows;
 mod path_policy_regression;
 mod project_merge_and_origins;
 mod pzfx_and_archive_export;
+mod randomization_seeds;
 mod recovery_wal_regression;
 mod registry_and_errors;
 mod sci_qol_workflows;
@@ -41,3 +47,5 @@ mod table_conversion_and_mutations;
 mod typed_command_parity;
 mod undo_and_methods_qol;
 mod wire_contract_sweeps;
+mod xlsx_link_refresh;
+mod xlsx_live_links;

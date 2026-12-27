@@ -1,12 +1,12 @@
 //! Structured Table & Selection studio surface.
 
-use curvebook_doc::{DataSheet, MAX_SUBCOLUMNS, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, TableKind};
-use curvebook_math::SafeClamp;
+use curvebook_doc::{DataSheet, MAX_SUBCOLUMNS, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, TableKind, default_column_label};
 use egui::{CornerRadius, FontId, Sense, Stroke, StrokeKind, Vec2, vec2};
 use serde_json::json;
 
 use crate::UiApp;
 use crate::dialogs_canvas::{SUMMARY_SUBCOLUMN_MODES, sheet_subcolumn_mode, subcolumn_mode_label, subcolumn_mode_slug};
+use crate::egui_shell::column_profile::{StudioCaches, render_column_profile_card};
 use crate::egui_shell::data_grid::ResolvedGridSelection;
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::ui_kit::{TooltipSpec, show_tooltip};
@@ -24,24 +24,44 @@ fn localized_selection_summary(locale: &str, selection: &ResolvedGridSelection) 
         ResolvedGridSelection::Discontiguous(coords) => match coords.as_slice() {
             [] => String::from(tr(locale, "inspector.table.no_cells_selected")),
             [only] => {
-                format!("{} {}  •  {} {}", tr(locale, "inspector.drill_back.row"), only.row + 1, tr(locale, "inspector.drill_back.col"), only.col + 1)
+                format!(
+                    "{} {} \u{00b7} {} {}",
+                    tr(locale, "inspector.drill_back.row"),
+                    only.row + 1,
+                    tr(locale, "inspector.drill_back.col"),
+                    only.col + 1
+                )
             }
             many => format!("{} {}", many.len(), tr(locale, "inspector.table.selected_cells_discontiguous")),
         },
-        ResolvedGridSelection::Ranges(ranges) => {
-            let (Some(first), Some(last)) = (ranges.first(), ranges.last()) else {
-                return String::from(tr(locale, "inspector.table.no_cells_selected"));
-            };
-            format!(
-                "{} {}..{}  •  {} {}..{}",
-                tr(locale, "welcome.field.rows"),
-                first.start.row + 1,
-                last.end.row + 1,
-                tr(locale, "inspector.table.cols"),
-                first.start.col + 1,
-                last.end.col + 1,
-            )
-        }
+        ResolvedGridSelection::Ranges(ranges) => match ranges.as_slice() {
+            [] => String::from(tr(locale, "inspector.table.no_cells_selected")),
+            [only] => {
+                let r0 = only.start.row.min(only.end.row) + 1;
+                let r1 = only.start.row.max(only.end.row) + 1;
+                let c0 = only.start.col.min(only.end.col) + 1;
+                let c1 = only.start.col.max(only.end.col) + 1;
+                let row_part = if r0 == r1 {
+                    format!("{} {r0}", tr(locale, "inspector.drill_back.row"))
+                } else {
+                    format!("{} {r0}\u{2013}{r1}", tr(locale, "welcome.field.rows"))
+                };
+                let col_part = if c0 == c1 {
+                    format!("{} {c0}", tr(locale, "inspector.drill_back.col"))
+                } else {
+                    format!("{} {c0}\u{2013}{c1}", tr(locale, "inspector.table.cols"))
+                };
+                format!("{row_part} \u{00b7} {col_part}")
+            }
+            many => {
+                let total_cells = many.iter().fold(0usize, |acc, r| {
+                    let rows = r.start.row.abs_diff(r.end.row).saturating_add(1);
+                    let cols = r.start.col.abs_diff(r.end.col).saturating_add(1);
+                    acc.saturating_add(rows.saturating_mul(cols))
+                });
+                format!("{total_cells} {}", tr(locale, "inspector.table.selected_cells_discontiguous"))
+            }
+        },
     }
 }
 
@@ -103,12 +123,80 @@ fn find_downstream_graph_for_data(doc: &ProjectDocument, ds_id: &SheetId) -> Opt
     doc.graph_sheets.iter().find(|g| &g.spec.primary_source_sheet_id == ds_id).map(|g| g.id.clone())
 }
 
+fn active_selected_data_column_for_sheet(app: &UiApp, ds: &DataSheet) -> Option<usize> {
+    let max_col = ds.archetype.column_count();
+    if let Some(active) = app.grid.active_cell_for_sheet(&ds.id)
+        && active.col < max_col
+    {
+        return Some(active.col);
+    }
+    selected_data_columns_for_sheet(app, ds).into_iter().next()
+}
+
+fn data_column_title_for_profile(ds: &DataSheet, col: usize) -> String {
+    let raw = crate::dialogs_canvas::data_column_title(ds, col).unwrap_or("");
+    if raw.trim().is_empty() { default_column_label(col) } else { raw.to_owned() }
+}
+
+fn x_column_title_for_profile(ds: &DataSheet, subcol: usize) -> String {
+    match &ds.archetype {
+        TableArchetype::Xy(xy) => {
+            if subcol >= 1 {
+                String::from("±X Error")
+            } else if xy.x_title.trim().is_empty() {
+                String::from("X")
+            } else {
+                xy.x_title.clone()
+            }
+        }
+        TableArchetype::Survival(s) => {
+            if s.time_title.trim().is_empty() {
+                String::from("Time")
+            } else {
+                s.time_title.clone()
+            }
+        }
+        _ => String::from("X"),
+    }
+}
+
+fn render_table_column_profile_section(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    ds: &DataSheet,
+    profile_cache: &mut crate::egui_shell::ColumnProfileCache,
+    tokens: &crate::egui_shell::Tokens,
+    meta: &mut FrameInspectMeta,
+) {
+    let target = if matches!(ds.archetype, TableArchetype::Xy(_) | TableArchetype::Survival(_))
+        && let Some((_, sx)) = app.grid.active_x_cell_for_sheet(&ds.id)
+    {
+        Some((true, sx, x_column_title_for_profile(ds, sx)))
+    } else {
+        active_selected_data_column_for_sheet(app, ds).map(|col| (false, col, data_column_title_for_profile(ds, col)))
+    };
+    let Some((is_x, idx, col_title)) = target else {
+        return;
+    };
+    let profile = if is_x {
+        profile_cache.x_column_profile(ds, app.mutation_seq(), idx)
+    } else {
+        profile_cache.data_column_profile(ds, app.mutation_seq(), idx)
+    };
+    let Some(profile) = profile else {
+        return;
+    };
+    ui.add_space(tokens.metrics.space_xs);
+    studio_section_header(ui, tokens, tr(tokens.locale, "inspector.table.profile.section"), None, false);
+    render_column_profile_card(ui, tokens, &col_title, &profile, meta, "inspector.table.column_profile");
+}
+
 pub(super) fn render_table_selection_studio(
     ui: &mut egui::Ui,
     rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     ds: Option<&DataSheet>,
     state: &mut TrailingStudioEguiState,
-    excluded_cache: &mut ExcludedCellCountCache,
+    caches: &mut StudioCaches<'_>,
     ctx_in: TrailingStudioContext<'_>,
 ) {
     let app = rcx.app;
@@ -141,7 +229,8 @@ pub(super) fn render_table_selection_studio(
         return;
     };
 
-    render_table_summary_and_excluded_pill(ui, app, ds, excluded_cache, tokens, meta);
+    render_table_summary_and_excluded_pill(ui, app, ds, caches.excluded, tokens, meta);
+    render_table_column_profile_section(ui, app, ds, caches.column_profiles, tokens, meta);
     render_table_display_decimals_section(ui, app, ds, state, &ctx_in, meta, intents);
 
     if let Some(current_mode) = sheet_subcolumn_mode(ds) {
@@ -155,6 +244,147 @@ pub(super) fn render_table_selection_studio(
     render_table_linked_regions_and_format_section(ui, doc, ds, &ctx_in, meta, intents);
 }
 
+fn count_localized_noun(n: usize, is_en: bool, en_singular: &str, en_plural: &str, loc_singular: &str, loc_plural: &str) -> String {
+    let noun = if is_en {
+        if n == 1 { en_singular } else { en_plural }
+    } else if n == 1 {
+        loc_singular
+    } else {
+        loc_plural
+    };
+    format!("{n} {noun}")
+}
+
+fn format_subcolumn_structure(
+    rows_lbl: &str,
+    cols: usize,
+    mode: SubcolumnMode,
+    use_column_noun_when_single: bool,
+    locale: &str,
+    is_en: bool,
+) -> String {
+    let ds_lbl =
+        count_localized_noun(cols, is_en, "data set", "data sets", tr(locale, "welcome.field.datasets"), tr(locale, "welcome.field.datasets"));
+    if let SubcolumnMode::RawReplicates(n) = mode
+        && n > 1
+    {
+        let reps_lbl = count_localized_noun(
+            n,
+            is_en,
+            "replicate",
+            "replicates",
+            tr(locale, "transform.extract.role.replicate"),
+            tr(locale, "subcol.mode.raw_replicates"),
+        );
+        format!("{rows_lbl}, {ds_lbl}, {reps_lbl}")
+    } else if mode.is_pre_summarized() {
+        let mode_lbl = subcolumn_mode_label(locale, mode).replace(" / ", "/");
+        format!("{rows_lbl}, {ds_lbl} ({mode_lbl})")
+    } else if use_column_noun_when_single {
+        let cols_lbl = count_localized_noun(cols, is_en, "column", "columns", tr(locale, "table.column"), tr(locale, "import_preview.unit.columns"));
+        format!("{rows_lbl}, {cols_lbl}")
+    } else {
+        format!("{rows_lbl}, {ds_lbl}")
+    }
+}
+
+/// Format a [`DataSheet`]'s table type and structure clearly without ambiguous `"R×C"` shorthand
+/// (`R10.65`, `V8.5`).
+///
+/// Examples:
+/// - `"XY table · 20 rows, 7 data sets, 3 replicates"`
+/// - `"XY table · 20 rows, 7 data sets (Mean/SD)"`
+/// - `"Column table · 20 rows, 7 columns"`
+#[must_use]
+pub fn format_data_sheet_structure_summary(ds: &DataSheet, locale: &str) -> String {
+    let is_en = crate::i18n::normalize_locale(locale) == "en";
+    let kind_lbl = table_kind_label(locale, ds.kind());
+    let table_word = if is_en { "table" } else { tr(locale, "import_preview.table_generic") };
+    let rows_lbl = count_localized_noun(
+        ds.archetype.row_count(),
+        is_en,
+        "row",
+        "rows",
+        tr(locale, "inspector.drill_back.row"),
+        tr(locale, "import_preview.unit.rows"),
+    );
+    let cols = ds.archetype.column_count();
+
+    let structure = match &ds.archetype {
+        TableArchetype::Xy(t) => format_subcolumn_structure(&rows_lbl, cols, t.y_subcolumn_mode, false, locale, is_en),
+        TableArchetype::Column(t) => format_subcolumn_structure(&rows_lbl, cols, t.subcolumn_mode, true, locale, is_en),
+        TableArchetype::Grouped(t) => format_subcolumn_structure(&rows_lbl, cols, t.subcolumn_mode, false, locale, is_en),
+        TableArchetype::Nested(t) => {
+            let groups_lbl = count_localized_noun(cols, is_en, "group", "groups", tr(locale, "plate.group.label"), tr(locale, "plate.group.label"));
+            let subcols = t.groups.first().map_or(0, |g| g.biological_unit_count());
+            let uniform = subcols > 1 && t.groups.iter().all(|g| g.biological_unit_count() == subcols);
+            if uniform {
+                let sub_lbl = count_localized_noun(
+                    subcols,
+                    is_en,
+                    "subcolumn",
+                    "subcolumns",
+                    tr(locale, "table.column"),
+                    tr(locale, "import_preview.unit.columns"),
+                );
+                format!("{rows_lbl}, {groups_lbl}, {sub_lbl}")
+            } else {
+                format!("{rows_lbl}, {groups_lbl}")
+            }
+        }
+        TableArchetype::Survival(_) => {
+            let cohorts_lbl =
+                count_localized_noun(cols, is_en, "cohort", "cohorts", tr(locale, "welcome.field.datasets"), tr(locale, "welcome.field.datasets"));
+            format!("{rows_lbl}, {cohorts_lbl}")
+        }
+        TableArchetype::MultipleVariables(_) => {
+            let vars_lbl =
+                count_localized_noun(cols, is_en, "variable", "variables", tr(locale, "table.column"), tr(locale, "import_preview.unit.columns"));
+            format!("{rows_lbl}, {vars_lbl}")
+        }
+        TableArchetype::Contingency(_) | TableArchetype::PartsOfWhole(_) => {
+            let cols_lbl =
+                count_localized_noun(cols, is_en, "column", "columns", tr(locale, "table.column"), tr(locale, "import_preview.unit.columns"));
+            format!("{rows_lbl}, {cols_lbl}")
+        }
+    };
+
+    format!("{kind_lbl} {table_word} \u{00b7} {structure}")
+}
+
+/// Paint a quiet, uniform metadata badge (`surface_recessed` fill, `radius_sm`, subtle hairline
+/// border, `text_primary` label) shared by table summary, excluded-cell count, and read-only mode
+/// readouts (`V1.2`, `V7.8`). Wraps gracefully when narrow so longer readouts never clip.
+fn paint_quiet_meta_badge(ui: &mut egui::Ui, tokens: &crate::egui_shell::Tokens, text: &str) -> egui::Response {
+    let m = tokens.metrics;
+    let font = FontId::proportional(m.font_ui_small_pt);
+    let pad_x = m.space_md;
+    let pad_y = (m.space_xs * 0.75).max(3.0);
+    let avail_w = ui.available_width().max(40.0);
+    let max_text_w = (avail_w - pad_x * 2.0).max(24.0);
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), egui::TextFormat::simple(font, tokens.text_primary));
+    job.wrap = egui::text::TextWrapping { max_width: max_text_w, ..Default::default() };
+    let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
+    let badge_w = (galley.size().x + pad_x * 2.0).min(avail_w);
+    let badge_h = (galley.size().y + pad_y * 2.0).max(22.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(badge_w, badge_h), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let rounding = CornerRadius::same(m.radius_sm);
+        let stroke_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.border } else { tokens.divider };
+        crate::egui_shell::ui_kit::paint_rect_snapped(
+            ui.painter(),
+            rect,
+            rounding,
+            tokens.surface_recessed,
+            Stroke::new(m.stroke_thin_pt, stroke_col),
+            StrokeKind::Inside,
+        );
+        let text_pos = egui::pos2(rect.left() + pad_x, rect.center().y - galley.size().y * 0.5);
+        ui.painter().with_clip_rect(rect.shrink2(vec2(pad_x * 0.5, 0.0))).galley(text_pos, galley, tokens.text_primary);
+    }
+    resp
+}
+
 fn render_table_summary_and_excluded_pill(
     ui: &mut egui::Ui,
     app: &UiApp,
@@ -165,55 +395,42 @@ fn render_table_summary_and_excluded_pill(
 ) {
     let locale = tokens.locale;
     let doc = app.document();
-    let arch_label = table_kind_label(locale, ds.kind());
-    let meta_text = format!("{}  ·  {} × {}", arch_label, ds.archetype.row_count(), ds.archetype.column_count());
-    egui::Frame::NONE
-        .fill(tokens.surface_recessed)
-        .corner_radius(CornerRadius::same(tokens.metrics.radius_sm))
-        .inner_margin(egui::Margin::symmetric(8, 3))
-        .show(ui, |pill_ui| {
-            pill_ui.label(egui::RichText::new(meta_text).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
-        });
-    if ds.frozen {
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new(tr(locale, "convert.subcolumns.frozen_note")).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
-    }
-
+    let meta_text = format_data_sheet_structure_summary(ds, locale);
     let excluded_count = excluded_cache.data_sheet_excluded_count(doc, app.mutation_seq(), &ds.id);
-    if excluded_count > 0 {
-        ui.add_space(4.0);
-        let m = tokens.metrics;
-        let pill_title = tr(tokens.locale, "inspector.table.excluded_cells");
-        let pill_label = format!("{pill_title}: {excluded_count}");
-        let font = FontId::proportional(m.font_ui_small_pt);
-        let galley = ui.ctx().fonts_mut(|f| f.layout_no_wrap(pill_label.clone(), font, tokens.text_primary));
-        let pad_x = m.space_sm;
-        let pad_y = (m.space_xs * 0.5).max(2.0);
-        let pill_w = (galley.size().x + pad_x * 2.0).min(ui.available_width().max(40.0));
-        let pill_h = (galley.size().y + pad_y * 2.0).max(20.0);
-        let (pill_rect, pill_resp) = ui.allocate_exact_size(vec2(pill_w, pill_h), Sense::hover());
-        let pill_a11y = pill_label.clone();
-        pill_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, pill_a11y.clone()));
-        let rounding = CornerRadius::same(((pill_h * 0.5).round() as u8).clamp_or_lo(4, 12));
-        ui.painter().rect_filled(pill_rect, rounding, tokens.surface_recessed);
-        ui.painter().rect_stroke(pill_rect, rounding, Stroke::new(m.stroke_thin_pt, tokens.border), StrokeKind::Inside);
-        let text_pos = egui::pos2(pill_rect.left() + pad_x, pill_rect.center().y - galley.size().y * 0.5);
-        ui.painter().with_clip_rect(pill_rect.shrink2(vec2(pad_x * 0.5, 0.0))).galley(text_pos, galley, tokens.text_primary);
-        let _ = show_tooltip(
-            &pill_resp,
-            tokens,
-            TooltipSpec {
-                title: pill_title,
-                shortcut: None,
-                summary: Some(tr(tokens.locale, "inspector.table.excluded_cells_tooltip")),
-                disabled_reason: None,
-            },
-        );
-        FormCtx::workspace(ui, tokens, meta).record_response(
-            &pill_resp,
-            crate::egui_shell::FrameInspectEntryInput::new("inspector.table.excluded_count_indicator", "status", &pill_label)
-                .value(Some(json!(excluded_count))),
-        );
+
+    ui.horizontal_wrapped(|row| {
+        row.spacing_mut().item_spacing = Vec2::new(tokens.metrics.space_xs, tokens.metrics.space_xs);
+        let meta_resp = paint_quiet_meta_badge(row, tokens, &meta_text);
+        let meta_a11y = meta_text.clone();
+        meta_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, meta_a11y.clone()));
+        FormCtx::workspace(row, tokens, meta)
+            .record_visible(&meta_resp, crate::egui_shell::FrameInspectEntryInput::new("inspector.table.structure_summary", "status", &meta_text));
+        if excluded_count > 0 {
+            let pill_title = tr(tokens.locale, "inspector.table.excluded_cells");
+            let pill_label = format!("{pill_title}: {excluded_count}");
+            let pill_resp = paint_quiet_meta_badge(row, tokens, &pill_label);
+            let pill_a11y = pill_label.clone();
+            pill_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, pill_a11y.clone()));
+            let _ = show_tooltip(
+                &pill_resp,
+                tokens,
+                TooltipSpec {
+                    title: pill_title,
+                    shortcut: None,
+                    summary: Some(tr(tokens.locale, "inspector.table.excluded_cells_tooltip")),
+                    disabled_reason: None,
+                },
+            );
+            FormCtx::workspace(row, tokens, meta).record_visible(
+                &pill_resp,
+                crate::egui_shell::FrameInspectEntryInput::new("inspector.table.excluded_count_indicator", "status", &pill_label)
+                    .value(Some(json!(excluded_count))),
+            );
+        }
+    });
+    if ds.frozen {
+        ui.add_space(tokens.metrics.space_xs);
+        ui.label(egui::RichText::new(tr(locale, "convert.subcolumns.frozen_note")).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
     }
 }
 
@@ -230,7 +447,9 @@ fn render_table_display_decimals_section(
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     studio_section_header(ui, tokens, tr(locale, "inspector.table.display_decimals"), None, true);
-    let shown_decimals = active_sheet_display_decimals(app, ds, state.table_decimals);
+    let shown_decimals = active_sheet_display_decimals(app, ds, None);
+    state.table_decimals = shown_decimals;
+    super::set_studio_table_decimals(ui.ctx(), None);
     let decimals_cmd_id = curvebook_engine::cmd::registry().get("table.setDisplayDecimals").map(|spec| spec.id);
     let dec_enabled = ctx_in.enabled && (!ds.frozen || decimals_cmd_id.is_none());
     let dec_disabled_reason = (ds.frozen && decimals_cmd_id.is_some()).then_some(tr(locale, "convert.subcolumns.frozen_note"));
@@ -238,7 +457,7 @@ fn render_table_display_decimals_section(
     let mut next_opt: Option<Option<u8>> = None;
     let auto_lbl = tr(locale, "axes.auto");
     let is_auto = shown_decimals.is_none();
-    let val_text = shown_decimals.map_or_else(|| auto_lbl.to_owned(), |d| d.to_string());
+    let val_text = shown_decimals.map_or_else(|| String::from("\u{2014}"), |d| d.to_string());
     let can_dec = dec_enabled && shown_decimals.is_none_or(|d| d > 0);
     let can_inc = dec_enabled && shown_decimals.is_none_or(|d| d < MAX_DISPLAY_DECIMALS);
     let dec_reason = dec_disabled_reason.or_else(|| (shown_decimals == Some(0)).then_some("Minimum 0 decimal places"));
@@ -257,7 +476,8 @@ fn render_table_display_decimals_section(
                 selected: is_auto,
                 pick_one: false,
                 enabled: dec_enabled,
-                border_override: None,
+                border: crate::egui_shell::ui_kit::ButtonBorder::None,
+                operand_highlight: None,
                 widget_id: "inspector.table.decimals.auto",
                 role: "button",
                 command_id: decimals_cmd_id,
@@ -291,7 +511,7 @@ fn render_table_display_decimals_section(
 
     if let Some(opt) = next_opt {
         state.table_decimals = opt;
-        super::set_studio_table_decimals(ui.ctx(), opt);
+        super::set_studio_table_decimals(ui.ctx(), None);
         if let Some(cmd_id) = decimals_cmd_id {
             for payload in build_set_display_decimals_payloads(app, ds, opt) {
                 intents.push_engine(cmd_id, payload);
@@ -327,7 +547,7 @@ fn render_table_selection_subset_section(
     );
     state.selected_subset_rows_summary = sel_text.clone();
     widgets::dim_name(ui, &sel_text);
-    ui.add_space(4.0);
+    ui.add_space(tokens.metrics.space_xxs);
 
     let has_selection = resolved_sel.is_some() && !ds.frozen;
     let gap = tokens.metrics.space_xs;
@@ -421,12 +641,21 @@ fn render_table_linked_regions_and_format_section(
             let up_id = reg.spec.source.upstream_sheet_id().cloned();
             let broken = crate::egui_shell::data_grid::is_linked_region_broken(doc, reg);
             let upstream_exists = up_id.as_ref().is_some_and(|sid| doc.sheet_section(sid).is_some());
-            let label = if broken {
-                format!("{}: {}", tr(locale, "inspector.table.link_broken"), reg.provenance_summary)
-            } else {
-                reg.provenance_summary.clone()
+            let short_provenance = match &reg.spec.source {
+                curvebook_doc::LinkSource::ExternalXlsx { path, .. } | curvebook_doc::LinkSource::ExternalDelimitedFile { path, .. } => {
+                    path.rsplit(['/', '\\']).find(|p| !p.is_empty()).unwrap_or(path.as_str()).to_owned()
+                }
+                _ => reg.provenance_summary.clone(),
             };
-            let tooltip = if broken { "Upstream linked sheet is missing or failed" } else { "Jump to upstream linked source sheet" };
+            let label = if broken { format!("{}: {short_provenance}", tr(locale, "inspector.table.link_broken")) } else { short_provenance };
+            let tooltip_owned = if broken {
+                format!("Upstream linked source is missing or failed: {}", reg.provenance_summary)
+            } else if up_id.is_none() {
+                reg.provenance_summary.clone()
+            } else {
+                String::from("Jump to upstream linked source sheet")
+            };
+            let tooltip = tooltip_owned.as_str();
             let disabled_reason = if !upstream_exists && up_id.is_some() {
                 Some(tr(locale, "studio.disabled.upstream_sheet_missing"))
             } else if up_id.is_none() {
@@ -506,24 +735,32 @@ fn render_subcolumn_mode_section(
     if !current_mode.is_pre_summarized() {
         if kind == TableKind::Column {
             let lbl = subcolumn_mode_label(tokens.locale, SubcolumnMode::Single);
-            let _ = studio_chip(
-                ui,
+            let col_reason = disabled_reason.or(Some(tr(tokens.locale, "studio.disabled.col_single_only")));
+            let badge_resp = paint_quiet_meta_badge(ui, tokens, lbl);
+            let a11y_lbl = lbl.to_owned();
+            badge_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::RadioButton, false, true, a11y_lbl.clone()));
+            if let Some(reason) = col_reason {
+                ui.ctx().accesskit_node_builder(badge_resp.id, |node| node.set_description(reason.to_owned()));
+            }
+            let _ = show_tooltip(
+                &badge_resp,
                 tokens,
-                meta,
-                &StudioChipSpec {
-                    label: lbl,
-                    tooltip: tr(tokens.locale, "convert.subcolumns.column_single_only"),
-                    max_w: 128.0,
-                    selected: true,
-                    pick_one: true,
-                    enabled: false,
-                    border_override: None,
-                    widget_id: "inspector.table.subcol.single",
-                    role: "radio",
-                    command_id: Some("table.setSubcolumnMode"),
-                    disabled_reason: disabled_reason.or(Some(tr(tokens.locale, "studio.disabled.col_single_only"))),
+                TooltipSpec {
+                    title: lbl,
+                    shortcut: None,
+                    summary: Some(tr(tokens.locale, "convert.subcolumns.column_single_only")),
+                    disabled_reason: col_reason,
                 },
             );
+            FormCtx::workspace(ui, tokens, meta).record_visible(
+                &badge_resp,
+                crate::egui_shell::FrameInspectEntryInput::new("inspector.table.subcol.single", "radio", lbl)
+                    .command_id(Some("table.setSubcolumnMode"))
+                    .value(Some(json!({ "selected": true })))
+                    .enabled(false)
+                    .disabled_reason(col_reason),
+            );
+            ui.add_space(tokens.metrics.space_xxs);
             widgets::dim_name(ui, tr(tokens.locale, "convert.subcolumns.column_single_only"));
         } else {
             let single_lbl = subcolumn_mode_label(tokens.locale, SubcolumnMode::Single);
@@ -640,7 +877,8 @@ fn render_subcolumn_mode_section(
                         selected: current_mode == mode,
                         pick_one: true,
                         enabled,
-                        border_override: None,
+                        border: crate::egui_shell::ui_kit::ButtonBorder::None,
+                        operand_highlight: None,
                         widget_id: &wid,
                         role: "radio",
                         command_id: Some("table.setSubcolumnMode"),
@@ -690,7 +928,8 @@ fn render_subcolumn_mode_section(
                             selected: true,
                             pick_one: false,
                             enabled,
-                            border_override: Some(tokens.link_red),
+                            border: crate::egui_shell::ui_kit::ButtonBorder::DestructiveAccent,
+                            operand_highlight: None,
                             widget_id: "inspector.table.subcol.confirm_apply",
                             role: "button",
                             command_id: Some("table.setSubcolumnMode"),
@@ -711,7 +950,8 @@ fn render_subcolumn_mode_section(
                             selected: false,
                             pick_one: false,
                             enabled: ctx_in.enabled,
-                            border_override: None,
+                            border: crate::egui_shell::ui_kit::ButtonBorder::None,
+                            operand_highlight: None,
                             widget_id: "inspector.table.subcol.confirm_cancel",
                             role: "button",
                             command_id: None,
@@ -723,5 +963,66 @@ fn render_subcolumn_mode_section(
                 });
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{CellCoord, SheetCellRange};
+
+    #[test]
+    fn localized_selection_summary_normalizes_single_and_counts_multi_ranges() {
+        let single_rev = ResolvedGridSelection::Ranges(vec![SheetCellRange {
+            start: CellCoord { row: 4, col: 3, subcol: 0 },
+            end: CellCoord { row: 1, col: 1, subcol: 0 },
+        }]);
+        assert_eq!(localized_selection_summary("en", &single_rev), "Rows 2\u{2013}5 \u{00b7} Cols 2\u{2013}4");
+
+        let multi_rev = ResolvedGridSelection::Ranges(vec![
+            SheetCellRange { start: CellCoord { row: 5, col: 2, subcol: 0 }, end: CellCoord { row: 7, col: 2, subcol: 0 } },
+            SheetCellRange { start: CellCoord { row: 1, col: 1, subcol: 0 }, end: CellCoord { row: 2, col: 1, subcol: 0 } },
+        ]);
+        let summary = localized_selection_summary("en", &multi_rev);
+        assert!(summary.starts_with("5 "), "expected 5 discontiguous cells, got {summary:?}");
+    }
+
+    #[test]
+    fn format_data_sheet_structure_summary_spells_out_type_rows_datasets_and_subcolumns() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_doc::{ColumnDesignHint, ColumnTable, GroupedTable, NestedTable, SurvivalTable, XyTable};
+
+        let xy_rep = DataSheet::new(SheetId::new("ds-xy-rep"), "Dose", TableArchetype::Xy(XyTable::new(SubcolumnMode::RawReplicates(3), 7, 20)?))?;
+        assert_eq!(format_data_sheet_structure_summary(&xy_rep, "en"), "XY table \u{00b7} 20 rows, 7 data sets, 3 replicates");
+
+        let xy_sum = DataSheet::new(SheetId::new("ds-xy-sum"), "Summary", TableArchetype::Xy(XyTable::new(SubcolumnMode::MeanSd, 7, 20)?))?;
+        assert_eq!(format_data_sheet_structure_summary(&xy_sum, "en"), "XY table \u{00b7} 20 rows, 7 data sets (Mean/SD)");
+
+        let xy_single = DataSheet::new(SheetId::new("ds-xy-1"), "Single", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 1)?))?;
+        assert_eq!(format_data_sheet_structure_summary(&xy_single, "en"), "XY table \u{00b7} 1 row, 1 data set");
+
+        let col_single =
+            DataSheet::new(SheetId::new("ds-col"), "Groups", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 7, 20)?))?;
+        assert_eq!(format_data_sheet_structure_summary(&col_single, "en"), "Column table \u{00b7} 20 rows, 7 columns");
+
+        let col_sem = DataSheet::new(
+            SheetId::new("ds-col-sem"),
+            "MeanSEM",
+            TableArchetype::Column(ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanSem, 3, 12)?),
+        )?;
+        assert_eq!(format_data_sheet_structure_summary(&col_sem, "en"), "Column table \u{00b7} 12 rows, 3 data sets (Mean/SEM)");
+
+        let grp =
+            DataSheet::new(SheetId::new("ds-grp"), "TwoWay", TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(2), 4, 6)?))?;
+        assert_eq!(format_data_sheet_structure_summary(&grp, "en"), "Grouped table \u{00b7} 6 rows, 4 data sets, 2 replicates");
+
+        let surv = DataSheet::new(SheetId::new("ds-surv"), "KM", TableArchetype::Survival(SurvivalTable::new(2, 15)?))?;
+        assert_eq!(format_data_sheet_structure_summary(&surv, "en"), "Survival table \u{00b7} 15 rows, 2 cohorts");
+
+        let nested = DataSheet::new(SheetId::new("ds-nest"), "Nested", TableArchetype::Nested(NestedTable::new(2, 3, 5)?))?;
+        assert_eq!(format_data_sheet_structure_summary(&nested, "en"), "Nested table \u{00b7} 5 rows, 2 groups, 3 subcolumns");
+
+        // Never use heavy bullet `•` (V8.5).
+        assert!(!format_data_sheet_structure_summary(&xy_rep, "en").contains('•'));
+        Ok(())
     }
 }

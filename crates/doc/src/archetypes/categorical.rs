@@ -59,7 +59,7 @@ impl ContingencyTable {
         }
         match &cell.value {
             CellValue::Empty => Ok(None),
-            CellValue::Number(v) if v.is_finite() && *v >= 0.0 && v.fract() == 0.0 && *v < 18_446_744_073_709_551_616.0 => Ok(Some(*v as u64)),
+            CellValue::Number(v) if v.is_finite() && *v >= 0.0 && v.fract() == 0.0 && *v < ((1_u128 << 64) as f64) => Ok(Some(*v as u64)),
             _ => Err(DocError::InvalidCellValue {
                 archetype: TableKind::Contingency,
                 row,
@@ -88,6 +88,35 @@ impl ContingencyTable {
         validate_cell_grid(row_count, self.data_sets.len(), 1, 0)?;
         validate_title_vec(TableKind::Contingency, &self.row_titles, row_count, "row title count does not match table row count")?;
         validate_dataset_column_grid(TableKind::Contingency, &self.data_sets, row_count, 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contingency_validate_counts_accepts_non_negative_integers_and_rejects_invalid_cells() {
+        let mut table = ContingencyTable::new(2, 2).expect("2x2 contingency table");
+        *table.data_sets[0].cell_mut(0, 0).expect("cell (0,0)") = Cell::number(0.0);
+        *table.data_sets[0].cell_mut(1, 0).expect("cell (1,0)") = Cell::number(14.0);
+        // Excluded non-integer cell is ignored by count validation.
+        let mut excluded_bad = Cell::number(-3.5);
+        excluded_bad.excluded = true;
+        *table.data_sets[1].cell_mut(0, 0).expect("cell (0,1)") = excluded_bad;
+        assert!(table.validate_counts().is_ok());
+
+        // Negative count must be rejected.
+        *table.data_sets[1].cell_mut(1, 0).expect("cell (1,1)") = Cell::number(-1.0);
+        assert!(matches!(table.validate_counts(), Err(DocError::InvalidCellValue { archetype: TableKind::Contingency, row: 1, col: 1, .. })));
+
+        // Fractional count must be rejected.
+        *table.data_sets[1].cell_mut(1, 0).expect("cell (1,1)") = Cell::number(2.5);
+        assert!(matches!(table.validate_counts(), Err(DocError::InvalidCellValue { archetype: TableKind::Contingency, row: 1, col: 1, .. })));
+
+        // Text cell must be rejected.
+        *table.data_sets[1].cell_mut(1, 0).expect("cell (1,1)") = Cell::text("abc");
+        assert!(matches!(table.validate_counts(), Err(DocError::InvalidCellValue { archetype: TableKind::Contingency, row: 1, col: 1, .. })));
     }
 }
 
@@ -202,7 +231,7 @@ impl SurvivalTable {
                     reason: "survival status code must be an integer matching event_code or censored_code",
                 });
             };
-            if code_f.fract() != 0.0 || code_f < (i64::MIN as f64) || code_f >= 9_223_372_036_854_775_808.0 {
+            if code_f.fract() != 0.0 || code_f < (i64::MIN as f64) || code_f >= ((1_u128 << 63) as f64) {
                 return Err(DocError::InvalidCellValue {
                     archetype: TableKind::Survival,
                     row,

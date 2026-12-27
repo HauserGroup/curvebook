@@ -14,19 +14,17 @@
 //! Passing & Bablok (*J Clin Chem Clin Biochem* 1983); Kaplan & Meier (1958); Breslow (1972) / Cox (1972) baseline hazard.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::prelude::*;
 use curvebook_doc::{
     AnalysisKind, BlandAltmanSpec, Cell, ColumnDesignHint, CoxTieMethod, DescriptiveSpec, LevelOrderKind, LevelOrderSpec, MultipleRowTestsSpec,
     MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, PassingBablokSpec, ResultCell, ResultTabKind, SheetId, SubcolumnMode,
     SurvivalAnalysisSpec, TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole,
 };
-use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::{norm_two_sided_isf, student_t_two_sided_p, studentized_range_sf};
 use curvebook_stats::column::qq_expected_quantiles;
 use curvebook_stats::multiplicity::{MultiplicityProcedure, adjust_benjamini_hochberg};
 use curvebook_stats::survival::{compare_survival_curves, kaplan_meier_curve};
 use curvebook_stats::two_group::{bland_altman, mann_whitney_u, paired_t_test, unpaired_t_test, welch_t_test};
-use curvebook_stats::{StatsError, run_analysis};
-use curvebook_testkit::assert_approx_eq;
 
 use crate::common::{
     cell_num, cell_p, col_sheet, col_sheet_hint, grouped_sheet, mv_cells_sheet, mv_num_sheet, obs, run_kind, scalar as scalar_by_key, spec_for,
@@ -503,6 +501,34 @@ fn multiple_row_tests_student_nonparametric_and_mv_archetypes() {
     )
     .unwrap();
     assert_eq!(tab_by_kind(&wil, ResultTabKind::MultipleComparisons).rows.len(), 3);
+
+    // nonparametric multiple-row tables report group Medians and label Hodges-Lehmann shift / pseudomedian honestly.
+    let skew_sheet = grouped_sheet(
+        "mr-np-skew",
+        SubcolumnMode::RawReplicates(5),
+        &["FeatSkew"],
+        &[("GroupA", &[&[1.0, 2.0, 3.0, 4.0, 100.0]]), ("GroupB", &[&[10.0, 11.0, 12.0, 13.0, 200.0]])],
+    );
+    for (paired, expected_hdr) in [(false, "Hodges-Lehmann shift (A - B)"), (true, "Hodges-Lehmann pseudomedian (A - B)")] {
+        let res = run_kind(
+            &skew_sheet,
+            AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
+                paired,
+                nonparametric: true,
+                assume_equal_sd: false,
+                multiplicity: MultiplicitySpec::default(),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        let tab = tab_by_kind(&res, ResultTabKind::MultipleComparisons);
+        assert!(tab.column_headers[0].starts_with("Median ("), "got {}", tab.column_headers[0]);
+        assert!(tab.column_headers[1].starts_with("Median ("), "got {}", tab.column_headers[1]);
+        assert_eq!(tab.column_headers[2], expected_hdr);
+        // Group A median = 3.0 (mean = 22.0); Group B median = 12.0 (mean = 49.2).
+        assert_approx_eq(cell_num(&tab.rows[0][0]), 3.0, 1e-12, 1e-12, "median A");
+        assert_approx_eq(cell_num(&tab.rows[0][1]), 12.0, 1e-12, 1e-12, "median B");
+    }
 }
 
 #[test]

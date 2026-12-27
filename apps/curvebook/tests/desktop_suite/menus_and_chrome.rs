@@ -638,3 +638,67 @@ fn failed_nonlinear_fit_unblocks_parameters_and_toast_stays_above_modal_and_copy
     );
     Ok(())
 }
+
+#[test]
+fn desktop_cli_ttf_override_survives_cjk_locale_switches() -> Result<(), Box<dyn std::error::Error>> {
+    let vp = ViewportMetrics::new(1024.0, 640.0, 1.0);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+        in_window_menus: true,
+        new_instance: true,
+        initial_viewport: vp,
+        ..DesktopHostConfig::default()
+    });
+    let win_id = rt.open_window(None, vp)?;
+    // Set locale to Japanese before the very first frame to reproduce `--ttf-font` + CJK startup.
+    rt.window_mut(win_id)?.app_mut().locale = String::from("ja");
+    let mut native_app = CurveBookNativeApp::new(rt, win_id, None);
+    let extra_ttf = curvebook_text::metrics::build_minimal_truetype_font();
+
+    // Measure reference glyph widths with the CLI override installed directly.
+    let ref_ctx = egui::Context::default();
+    ref_ctx.set_fonts(build_egui_font_definitions(Some(&extra_ttf)));
+    let mut expected_i = 0.0_f32;
+    let mut expected_w = 0.0_f32;
+    ref_ctx
+        .run_ui(egui::RawInput::default(), |ui| {
+            ui.ctx().fonts_mut(|f| {
+                let id = egui::FontId::proportional(13.0);
+                expected_i = f.glyph_width(&id, 'i');
+                expected_w = f.glyph_width(&id, 'W');
+            });
+        })
+        .drop_without_applying_deltas();
+    assert!(expected_i > 0.0 && expected_w > 0.0, "CLI TTF override must measure positive glyph widths");
+
+    let ctx = egui::Context::default();
+    install_desktop_font_definitions(&ctx, Some(&extra_ttf));
+    let step_and_measure = |ctx: &egui::Context, app: &mut CurveBookNativeApp| -> (f32, f32) {
+        let mut wi = 0.0_f32;
+        let mut ww = 0.0_f32;
+        let mut out = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 640.0))), ..Default::default() },
+            |ui| {
+                app.step_ui(ui);
+                ui.ctx().fonts_mut(|f| {
+                    let id = egui::FontId::proportional(13.0);
+                    wi = f.glyph_width(&id, 'i');
+                    ww = f.glyph_width(&id, 'W');
+                });
+            },
+        );
+        out.textures_delta.clear();
+        (wi, ww)
+    };
+
+    // Frame 1 with Japanese locale triggers follow_locale(Default -> Japanese): override must survive.
+    let (ja_i, ja_w) = step_and_measure(&ctx, &mut native_app);
+    assert!((ja_i - expected_i).abs() < 1e-3 && (ja_w - expected_w).abs() < 1e-3, "ja startup dropped --ttf-font: ({ja_i}, {ja_w})");
+
+    // Switching to zh-CN and back to en must also retain the override.
+    for loc in ["zh-CN", "ko", "en"] {
+        native_app.runtime_mut().window_mut(win_id)?.app_mut().locale = String::from(loc);
+        let (li, lw) = step_and_measure(&ctx, &mut native_app);
+        assert!((li - expected_i).abs() < 1e-3 && (lw - expected_w).abs() < 1e-3, "{loc} switch dropped --ttf-font: ({li}, {lw})");
+    }
+    Ok(())
+}

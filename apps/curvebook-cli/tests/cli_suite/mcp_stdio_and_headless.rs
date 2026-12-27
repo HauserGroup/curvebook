@@ -34,7 +34,9 @@ fn r73_stdio_initialize_ping_ndjson_and_content_length() -> Result<(), String> {
         (&json!("curvebook"), &json!(true), &json!(true), &json!(false))
     );
     let instr = init["instructions"].as_str().ok_or("missing initialize instructions")?;
-    assert!(instr.contains("doc_inspect") && instr.contains("list_toolsets") && instr.contains("enable_toolset"));
+    assert!(
+        instr.contains("inspect_project") && instr.contains("create_project") && instr.contains("list_toolsets") && instr.contains("enable_toolset")
+    );
     assert_eq!(child.request("ping", json!({}))?["result"], json!({}));
     assert_eq!(child.request_ndjson("ping", json!({}))?["result"], json!({}));
     Ok(())
@@ -48,14 +50,15 @@ fn r73_stdio_progressive_toolsets_and_list_changed_notification() -> Result<(), 
     let initial_tools = child.request("tools/list", json!({}))?["result"]["tools"].as_array().cloned().ok_or("tools/list missing array")?;
     let initial_names: Vec<&str> = initial_tools.iter().filter_map(|t| t["name"].as_str()).collect();
     for core in [
-        "doc_inspect",
+        "create_project",
+        "inspect_project",
         "open_file",
         "save_file",
-        "export",
+        "export_file",
         "render_preview",
-        "command_run",
-        "command_batch",
-        "command_list",
+        "run_command",
+        "run_command_batch",
+        "list_commands",
         "list_toolsets",
         "enable_toolset",
     ] {
@@ -322,13 +325,20 @@ fn r73_stdio_workdir_guard_and_structured_errors() -> Result<(), String> {
     link_doc.data_sheet_mut(&SheetId::new("linked-ds")).ok_or("missing linked-ds")?.linked_regions.push(LinkedDataRegion {
         id: String::from("link-1"),
         spec: ImportLinkSpec {
-            source: LinkSource::ExternalDelimitedFile { path: escape_csv.to_string_lossy().into_owned(), delimiter: ',', decimal_separator: '.' },
+            source: LinkSource::ExternalDelimitedFile {
+                path: escape_csv.to_string_lossy().into_owned(),
+                delimiter: ',',
+                decimal_separator: '.',
+                relative_path: None,
+            },
             filter: ImportFilterSpec::default(),
             placement: ImportPlacementSpec::default(),
         },
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
         provenance_summary: String::from("external link"),
         owned_cells: None,
+        source_digest: None,
+        record_source_constants: false,
     });
     save_project_file(&wd.child("with_external_link.curvebook"), &link_doc).map_err(|e| e.to_string())?;
 
@@ -456,7 +466,7 @@ fn stdio_workflows_1_through_4_end_to_end_compact_and_accurate() -> Result<(), S
         )?["remediation"]
             .as_str()
             .unwrap_or("")
-            .contains("command_list")
+            .contains("list_commands")
     );
     mcp.call_ok("command_run", json!({ "command_id": "table.excludeCellsWithReason", "params": { "sheet_id": "elisa-1", "coords": [{ "row": 2, "col": 1, "subcol": 1 }], "reason_tag": "pipetting_spike" } }))?;
     mcp.call_ok("command_run", json!({ "command_id": "sheet.rename", "params": { "sheet_id": "elisa-1", "title": "Clean ELISA" } }))?;
@@ -486,7 +496,7 @@ fn stdio_workflows_1_through_4_end_to_end_compact_and_accurate() -> Result<(), S
         json!({ "command_id": "stats.run", "params": { "sheet_id": "anova-1", "source_sheet_id": "col-1", "kind": "one_way_anova" } }),
     )?;
     assert_eq!(
-        mcp.call_ok("doc_inspect", json!({ "sheet_id": "anova-1", "include_cells": true, "tab_id": "anova-table" }))?.1["tabs"]
+        mcp.call_ok("doc_inspect", json!({ "sheet_id": "anova-1", "include_cells": true, "tab_id": "welch-anova" }))?.1["tabs"]
             .as_array()
             .map(Vec::len),
         Some(1)

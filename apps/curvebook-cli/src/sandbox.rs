@@ -157,4 +157,27 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn sandbox_sanitizes_and_confines_consolidated_cli_path_keys() {
+        let dir = std::env::temp_dir().join(format!("curvebook_sandbox_extra_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let guard = WorkdirGuard::new(&dir).unwrap();
+        let resolver = PathResolver::Sandboxed(guard);
+        let canonical = std::fs::canonicalize(&dir).unwrap();
+
+        for key in ["dir", "directory", "destination_path", "destinationPath", "unpacked_dir", "unpackedDir", "output_path", "outputPath"] {
+            let mut ok_params = json!({ key: "nested/out.cb" });
+            resolver.sanitize_params(&mut ok_params).unwrap();
+            assert_eq!(ok_params[key], json!(canonical.join("nested/out.cb").to_string_lossy()));
+
+            let mut escape_params = json!({ key: "../outside.cb" });
+            assert!(matches!(resolver.sanitize_params(&mut escape_params), Err(CliError::PathEscape(_))));
+
+            let mut bad_type = json!({ key: 123 });
+            assert!(matches!(resolver.sanitize_params(&mut bad_type), Err(CliError::Schema(_))));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

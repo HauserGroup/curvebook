@@ -181,13 +181,17 @@ pub(super) fn validate_sheet_and_project_budget(
     Ok(())
 }
 
-pub(super) fn projected_cloned_sheet_cells(arch: &TableArchetype, override_replicates: Option<usize>) -> Result<usize, DocError> {
-    if let Some(n) = override_replicates {
+pub(super) fn projected_cloned_sheet_cells(arch: &TableArchetype, override_subcolumns: Option<usize>) -> Result<usize, DocError> {
+    if let Some(n) = override_subcolumns {
         validate_subcolumns(n)?;
         return match arch {
             TableArchetype::Xy(t) => {
                 let rows = t.x_cells.len().max(t.data_sets.first().map_or(0, |d| d.cells.len()));
                 validate_cell_grid(rows, t.data_sets.len(), n, t.x_mode.subcolumn_count())
+            }
+            TableArchetype::Column(t) => {
+                let rows = t.data_sets.first().map_or(0, |d| d.cells.len());
+                validate_cell_grid(rows, t.data_sets.len(), n, 0)
             }
             TableArchetype::Grouped(t) => {
                 let rows = t.data_sets.first().map_or(0, |d| d.cells.len());
@@ -231,7 +235,7 @@ fn build_archetype_from_params(parsed: &CreateDataParams, existing_cells: usize)
         _ => 2,
     };
     let cols = parsed.cols.unwrap_or(default_cols);
-    let replicates = parsed.replicates.unwrap_or(if kind == TableKind::Nested { 3 } else { 1 });
+    let replicates = parsed.replicates.or((kind == TableKind::Nested).then_some(3));
 
     match kind {
         TableKind::Xy => {
@@ -249,7 +253,7 @@ fn build_archetype_from_params(parsed: &CreateDataParams, existing_cells: usize)
         TableKind::Column => {
             let mut design = parse_column_design_hint(parsed.design_hint.as_ref())?;
             let has_explicit_submode = parsed.subcolumn_mode.as_ref().is_some_and(|v| !v.is_null());
-            let submode = if has_explicit_submode || replicates != 1 {
+            let submode = if has_explicit_submode || replicates.is_some_and(|n| n != 1) {
                 parse_subcolumn_mode(parsed.subcolumn_mode.as_ref(), replicates, Some(TableKind::Column))?
             } else {
                 match design {
@@ -394,14 +398,14 @@ pub(super) fn provision_paired_info_sheet(
         if sheet_id_exists(doc, &iid) {
             return Err(EngineError::with_code(ErrorCode::AlreadyExists, format!("sheet id `{}` already exists in another section", iid.as_str())));
         }
-        let info_title = format!("{data_title} Info");
+        let info_title = crate::cmd::helpers::clip_safe_title(&format!("{data_title} Info"));
         validate_title(&info_title)?;
         let info = InfoSheet::new_preseeded(iid.clone(), info_title)?;
         reserved.insert(iid.as_str().to_owned());
         return Ok((iid, Some(info)));
     }
     let iid = next_unique_id_with_reserved(doc, &format!("info-{}", data_id.as_str()), reserved)?;
-    let info_title = format!("{data_title} Info");
+    let info_title = crate::cmd::helpers::clip_safe_title(&format!("{data_title} Info"));
     validate_title(&info_title)?;
     let info = InfoSheet::new_preseeded(iid.clone(), info_title)?;
     reserved.insert(iid.as_str().to_owned());
@@ -600,8 +604,14 @@ pub(crate) fn exec_sheet_rename(ctx: &mut Ctx<'_>, parsed: RenameSheetParams) ->
                 prev
             };
             cascaded_sheet_ids = propagate_auto_titles_on_rename(&mut ctx.session.doc, &id, &old_title, &title);
-            recalc_result =
-                Some(recalculate_dirty_with_links_and_warnings(&mut ctx.session.doc, std::slice::from_ref(&id), None, Some(ctx.cancelled))?);
+            let session = &mut *ctx.session;
+            recalc_result = Some(recalculate_dirty_with_links_and_warnings(
+                &mut session.doc,
+                std::slice::from_ref(&id),
+                None,
+                Some(ctx.cancelled),
+                &mut session.recalc_fingerprints,
+            )?);
         }
         SheetSection::Info => {
             let info = ctx
@@ -618,11 +628,25 @@ pub(crate) fn exec_sheet_rename(ctx: &mut Ctx<'_>, parsed: RenameSheetParams) ->
                     .doc
                     .result_sheet_mut(&id)
                     .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{}` not found", id.as_str())))?;
+                if rs.frozen {
+                    return Err(EngineError::from(DocError::SheetFrozen { sheet_id: id }));
+                }
                 let prev = rs.title().to_owned();
                 rs.analysis.set_custom_title(Some(title.clone()))?;
+                if let Some(ref mut ad) = rs.analyzable_data {
+                    ad.set_title(title.clone())?;
+                }
                 prev
             };
             cascaded_sheet_ids = propagate_auto_titles_on_rename(&mut ctx.session.doc, &id, &old_title, &title);
+            let session = &mut *ctx.session;
+            recalc_result = Some(recalculate_dirty_with_links_and_warnings(
+                &mut session.doc,
+                std::slice::from_ref(&id),
+                None,
+                Some(ctx.cancelled),
+                &mut session.recalc_fingerprints,
+            )?);
         }
         SheetSection::Graphs => {
             let gs = ctx
@@ -1000,6 +1024,11 @@ pub(crate) fn exec_sheet_delete(ctx: &mut Ctx<'_>, parsed: DeleteSheetParams) ->
             return Err(EngineError::from(DocError::SheetFrozen { sheet_id: ds.id.clone() }));
         }
     }
+    for rs in &ctx.session.doc.result_sheets {
+        if rs.frozen && to_delete.contains(&rs.id) {
+            return Err(EngineError::from(DocError::SheetFrozen { sheet_id: rs.id.clone() }));
+        }
+    }
 
     let deleted_any_info = to_delete.iter().any(|sid| ctx.session.doc.info_sheet(sid).is_some());
     let surviving_dependents: Vec<SheetId> = ctx
@@ -1013,9 +1042,16 @@ pub(crate) fn exec_sheet_delete(ctx: &mut Ctx<'_>, parsed: DeleteSheetParams) ->
         .filter(|sid| ctx.session.doc.upstream_dependencies(sid).iter().any(|up| to_delete.contains(up)))
         .cloned()
         .collect();
-    let deleted_ids = prune_deleted_sheets(&mut ctx.session.doc, &to_delete);
+    let session = &mut *ctx.session;
+    let (deleted_ids, prune_warnings) = prune_deleted_sheets_with_warnings(&mut session.doc, &to_delete);
     let recalc_result = if deleted_any_info || matches!(section, SheetSection::Data | SheetSection::Analyses) {
-        Some(recalculate_dirty_with_links_and_warnings(&mut ctx.session.doc, &surviving_dependents, None, Some(ctx.cancelled))?)
+        Some(recalculate_dirty_with_links_and_warnings(
+            &mut session.doc,
+            &surviving_dependents,
+            None,
+            Some(ctx.cancelled),
+            &mut session.recalc_fingerprints,
+        )?)
     } else {
         None
     };
@@ -1028,15 +1064,22 @@ pub(crate) fn exec_sheet_delete(ctx: &mut Ctx<'_>, parsed: DeleteSheetParams) ->
             "deleted_ids": deleted_ids,
         }),
     );
+    outcome.warnings.extend(prune_warnings);
     if let Some((recalc, link_warnings)) = recalc_result {
         recalc.attach_to_outcome(&mut outcome, link_warnings);
     }
     Ok(outcome)
 }
 
-fn prune_deleted_sheets(doc: &mut ProjectDocument, to_delete: &HashSet<SheetId>) -> Vec<String> {
+#[cfg(test)]
+pub(super) fn prune_deleted_sheets(doc: &mut ProjectDocument, to_delete: &HashSet<SheetId>) -> Vec<String> {
+    prune_deleted_sheets_with_warnings(doc, to_delete).0
+}
+
+pub(super) fn prune_deleted_sheets_with_warnings(doc: &mut ProjectDocument, to_delete: &HashSet<SheetId>) -> (Vec<String>, Vec<String>) {
     let mut deleted_ids: Vec<String> = to_delete.iter().map(|sid| sid.as_str().to_owned()).collect();
     deleted_ids.sort();
+    let mut warnings = Vec::new();
 
     doc.data_sheets.retain(|ds| !to_delete.contains(&ds.id));
     doc.info_sheets.retain(|info| !to_delete.contains(&info.id));
@@ -1044,6 +1087,7 @@ fn prune_deleted_sheets(doc: &mut ProjectDocument, to_delete: &HashSet<SheetId>)
     doc.graph_sheets.retain(|gs| !to_delete.contains(&gs.id));
     doc.prune_dangling_axis_link_members();
     doc.layout_sheets.retain(|ls| !to_delete.contains(&ls.id));
+    doc.legacy_unverified_links.retain(|l| !to_delete.contains(&l.sheet_id));
 
     for ds in &mut doc.data_sheets {
         if ds.info_sheet_id.as_ref().is_some_and(|iid| to_delete.contains(iid)) {
@@ -1053,10 +1097,55 @@ fn prune_deleted_sheets(doc: &mut ProjectDocument, to_delete: &HashSet<SheetId>)
     }
     sync_info_linked_data_sheets(doc, to_delete);
     for rs in &mut doc.result_sheets {
-        if let AnalysisKind::PowerAnalysis(p) = &mut rs.analysis.kind
-            && p.info_sheet_id.as_ref().is_some_and(|iid| to_delete.contains(iid))
-        {
-            p.info_sheet_id = None;
+        match &mut rs.analysis.kind {
+            AnalysisKind::PowerAnalysis(p) => {
+                if p.info_sheet_id.as_ref().is_some_and(|iid| to_delete.contains(iid)) {
+                    p.info_sheet_id = None;
+                }
+            }
+            AnalysisKind::MonteCarloSimulation(mc) => {
+                if mc.downstream_result_sheet_id.as_ref().is_some_and(|down| to_delete.contains(down)) {
+                    mc.downstream_result_sheet_id = None;
+                }
+                if mc.downstream_result_sheet_id.is_some() {
+                    let mut index_map: Vec<Option<usize>> = Vec::with_capacity(mc.tracked_scalars.len());
+                    let mut kept = Vec::with_capacity(mc.tracked_scalars.len());
+                    let mut dropped_labels = Vec::new();
+                    for scalar in std::mem::take(&mut mc.tracked_scalars) {
+                        if scalar.result_sheet_id.as_ref().is_some_and(|rid| to_delete.contains(rid)) {
+                            index_map.push(None);
+                            dropped_labels.push(scalar.label);
+                        } else {
+                            index_map.push(Some(kept.len()));
+                            kept.push(scalar);
+                        }
+                    }
+                    mc.tracked_scalars = kept;
+                    if !dropped_labels.is_empty() {
+                        let rules_before = mc.hit_rules.len();
+                        mc.hit_rules.retain_mut(|rule| match index_map.get(rule.scalar_index).copied().flatten() {
+                            Some(new_idx) => {
+                                rule.scalar_index = new_idx;
+                                true
+                            }
+                            None => false,
+                        });
+                        let dropped_rules = rules_before.saturating_sub(mc.hit_rules.len());
+                        warnings.push(format!(
+                            "removed tracked scalar(s) [{}] and {dropped_rules} hit rule(s) from simulation `{}` because their target analysis was deleted",
+                            dropped_labels.join(", "),
+                            rs.id.as_str()
+                        ));
+                    }
+                } else {
+                    for scalar in &mut mc.tracked_scalars {
+                        if scalar.result_sheet_id.as_ref().is_some_and(|rid| to_delete.contains(rid)) {
+                            scalar.result_sheet_id = None;
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
     }
     for gs in &mut doc.graph_sheets {
@@ -1082,11 +1171,22 @@ fn prune_deleted_sheets(doc: &mut ProjectDocument, to_delete: &HashSet<SheetId>)
         });
     }
     for ls in &mut doc.layout_sheets {
-        ls.spec.items.retain(|item| match item {
-            LayoutItem::LiveGraph { graph_sheet_id, .. } => !to_delete.contains(graph_sheet_id),
-            LayoutItem::LiveTable { source_sheet_id, .. } => !to_delete.contains(source_sheet_id),
-            LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => true,
+        let mut removed_item_ids: HashSet<String> = HashSet::new();
+        ls.spec.items.retain(|item| {
+            let keep = match item {
+                LayoutItem::LiveGraph { graph_sheet_id, .. } => !to_delete.contains(graph_sheet_id),
+                LayoutItem::LiveTable { source_sheet_id, .. } => !to_delete.contains(source_sheet_id),
+                LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => true,
+            };
+            if !keep {
+                removed_item_ids.insert(item.id().to_owned());
+            }
+            keep
         });
+        if !removed_item_ids.is_empty() {
+            ls.spec.protrusion_grid.placements.retain(|p| !removed_item_ids.contains(&p.item_id));
+            ls.spec.keep_own_axis_label_panel_ids.retain(|id| !removed_item_ids.contains(id));
+        }
     }
     if doc.active_sheet_id.as_ref().is_some_and(|sid| to_delete.contains(sid)) {
         doc.active_sheet_id = None;
@@ -1094,5 +1194,5 @@ fn prune_deleted_sheets(doc: &mut ProjectDocument, to_delete: &HashSet<SheetId>)
     if doc.family_anchor_sheet_id.as_ref().is_some_and(|sid| to_delete.contains(sid)) {
         doc.family_anchor_sheet_id = None;
     }
-    deleted_ids
+    (deleted_ids, warnings)
 }

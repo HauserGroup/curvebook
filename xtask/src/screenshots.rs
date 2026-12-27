@@ -149,14 +149,18 @@ fn validate_png_bytes_with_bounds(label: &str, bytes: &[u8], expected_dims: Opti
     }
     let (mut pos, mut ihdr, mut idat_bytes, mut chunk_count, mut saw_iend) = (crate::ico::PNG_SIG.len(), None, 0usize, 0usize, false);
     while pos < bytes.len() {
-        let hdr = bytes.get(pos..pos + 8).ok_or_else(|| format!("{label}: truncated PNG chunk header at offset {pos}"))?;
-        let (length, kind) = (u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize, [hdr[4], hdr[5], hdr[6], hdr[7]]);
+        let [l0, l1, l2, l3, k0, k1, k2, k3] = bytes
+            .get(pos..pos + 8)
+            .and_then(|s| <[u8; 8]>::try_from(s).ok())
+            .ok_or_else(|| format!("{label}: truncated PNG chunk header at offset {pos}"))?;
+        let (length, kind) = (u32::from_be_bytes([l0, l1, l2, l3]) as usize, [k0, k1, k2, k3]);
         pos += 8;
         let data_end = pos.checked_add(length).ok_or_else(|| format!("{label}: chunk length overflow"))?;
         let crc_end = data_end.checked_add(4).ok_or_else(|| format!("{label}: chunk CRC overflow"))?;
         let data = bytes.get(pos..data_end).ok_or_else(|| format!("{label}: truncated chunk data"))?;
-        let crc_s = bytes.get(data_end..crc_end).ok_or_else(|| format!("{label}: truncated chunk CRC"))?;
-        let (stored, computed) = (u32::from_be_bytes([crc_s[0], crc_s[1], crc_s[2], crc_s[3]]), png_chunk_crc32(kind, data));
+        let crc_bytes: [u8; 4] =
+            bytes.get(data_end..crc_end).and_then(|s| s.try_into().ok()).ok_or_else(|| format!("{label}: truncated chunk CRC"))?;
+        let (stored, computed) = (u32::from_be_bytes(crc_bytes), png_chunk_crc32(kind, data));
         if stored != computed {
             return Err(format!(
                 "{label}: CRC-32 mismatch in `{}` chunk (stored {stored:#010x}, computed {computed:#010x})",

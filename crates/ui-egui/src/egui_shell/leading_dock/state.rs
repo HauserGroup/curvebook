@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use curvebook_doc::{ProjectDocument, SheetId, SheetSection};
+use curvebook_math::SafeClamp;
 use egui::{Key, Modifiers, Pos2, Rect, Response};
 use serde_json::json;
 
@@ -100,10 +101,17 @@ pub enum NavigatorTreeNode {
     Sheet(SheetId),
 }
 
+/// Edge of the hovered navigator row where a dragged sheet will land.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DropEdge {
+    Above,
+    Below,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DragDropOutcome {
     None,
-    ReorderCandidate { section: SheetSection, target_index: usize },
+    ReorderCandidate { section: SheetSection, target_index: usize, edge: DropEdge },
     RetargetCompatible,
     RetargetIncompatible,
 }
@@ -152,6 +160,7 @@ pub(super) struct FolderHeaderSpec<'a> {
     pub(super) count: usize,
     pub(super) collapsed: bool,
     pub(super) focused: bool,
+    pub(super) show_top_divider: bool,
     pub(super) row_w: f32,
     pub(super) tokens: &'a Tokens,
     pub(super) enabled: bool,
@@ -167,6 +176,7 @@ pub(super) struct NavigatorRowSpec<'a> {
     pub(super) indent_depth: usize,
     pub(super) is_nested_parent: bool,
     pub(super) nested_collapsed: bool,
+    pub(super) show_icon: bool,
     pub(super) row_w: f32,
     pub(super) visible_ids: &'a [SheetId],
 }
@@ -233,7 +243,7 @@ pub(super) struct FamilyHoverPreviewInput<'a> {
 }
 
 pub(super) fn is_sheet_frozen(doc: &ProjectDocument, sheet_id: &SheetId) -> bool {
-    doc.data_sheet(sheet_id).is_some_and(|ds| ds.frozen)
+    doc.is_sheet_frozen(sheet_id)
 }
 
 pub(super) fn begin_inline_rename(app: &UiApp, state: &mut LeadingDockEguiState, sheet_id: SheetId) {
@@ -254,6 +264,7 @@ pub(super) struct VisibleNavNode {
     pub(super) can_collapse: bool,
     pub(super) collapsed: bool,
     pub(super) first_child: Option<NavigatorTreeNode>,
+    pub(super) is_two_line: bool,
 }
 
 pub(super) fn collect_visible_nav_nodes(ctx: Option<&egui::Context>, app: &UiApp, state: &LeadingDockEguiState) -> Vec<VisibleNavNode> {
@@ -297,6 +308,7 @@ pub(super) fn collect_visible_nav_nodes(ctx: Option<&egui::Context>, app: &UiApp
                     can_collapse: has_children,
                     collapsed,
                     first_child,
+                    is_two_line: data_entry.has_duplicate_title && data_entry.subtitle.is_some(),
                 });
                 for child in &matching_children {
                     placed.insert(child.sheet_id.clone());
@@ -309,6 +321,7 @@ pub(super) fn collect_visible_nav_nodes(ctx: Option<&egui::Context>, app: &UiApp
                             can_collapse: false,
                             collapsed: false,
                             first_child: None,
+                            is_two_line: child.has_duplicate_title && child.subtitle.is_some(),
                         });
                     }
                 }
@@ -326,6 +339,7 @@ pub(super) fn collect_visible_nav_nodes(ctx: Option<&egui::Context>, app: &UiApp
                         can_collapse: false,
                         collapsed: false,
                         first_child: None,
+                        is_two_line: entry.has_duplicate_title && entry.subtitle.is_some(),
                     });
                 }
             }
@@ -339,7 +353,14 @@ pub(super) fn collect_visible_nav_nodes(ctx: Option<&egui::Context>, app: &UiApp
         let filtered: Vec<&NavigatorEntry> = folder.entries.iter().filter(|e| entry_matches_query(e, &q)).collect();
         let collapsed = app.nav.is_section_collapsed(folder.section);
         let first_child = filtered.first().map(|e| NavigatorTreeNode::Sheet(e.sheet_id.clone()));
-        nodes.push(VisibleNavNode { node: NavigatorTreeNode::Section(folder.section), parent: None, can_collapse: true, collapsed, first_child });
+        nodes.push(VisibleNavNode {
+            node: NavigatorTreeNode::Section(folder.section),
+            parent: None,
+            can_collapse: true,
+            collapsed,
+            first_child,
+            is_two_line: false,
+        });
         if !collapsed {
             for entry in filtered {
                 nodes.push(VisibleNavNode {
@@ -348,6 +369,7 @@ pub(super) fn collect_visible_nav_nodes(ctx: Option<&egui::Context>, app: &UiApp
                     can_collapse: false,
                     collapsed: false,
                     first_child: None,
+                    is_two_line: entry.has_duplicate_title && entry.subtitle.is_some(),
                 });
             }
         }
@@ -434,11 +456,7 @@ pub(super) fn handle_navigator_keyboard(
 ) {
     let tree_item_has_egui_focus = state.last_focused_tree_item_id.is_some_and(|id| ui.ctx().memory(|m| m.has_focus(id)));
     let blocked_by_text_input = ui.ctx().egui_wants_keyboard_input() && !tree_item_has_egui_focus;
-    if !ctx_in.enabled
-        || blocked_by_text_input
-        || !(ctx_in.focused || state.nav_pointer_hovered || tree_item_has_egui_focus)
-        || visible_nodes.is_empty()
-    {
+    if !ctx_in.enabled || blocked_by_text_input || !(ctx_in.focused || tree_item_has_egui_focus) || visible_nodes.is_empty() {
         return;
     }
     let down = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::ArrowDown);
@@ -553,4 +571,107 @@ pub(super) const fn section_header_widget_id(section: SheetSection) -> &'static 
         SheetSection::Graphs => "nav.section.graphs",
         SheetSection::Layouts => "nav.section.layouts",
     }
+}
+
+/// Estimate the natural content height of the upper Project Navigator pane so the Leading Dock
+/// split can automatically hand unused vertical whitespace to `Family` without per-frame document scans.
+#[must_use]
+pub(super) fn estimate_navigator_needed_height(app: &UiApp, state: &LeadingDockEguiState, visible_nodes: &[VisibleNavNode], tokens: &Tokens) -> f32 {
+    let m = tokens.metrics;
+    let chrome_h = m.panel_header_h + m.space_xs * 2.0 + m.min_hit_target_pt + m.space_xxs;
+    let row_gap = m.space_xxs;
+    let folder_h = m.min_hit_target_pt + m.space_xxs;
+    let single_row_h = m.min_hit_target_pt + m.space_xxs;
+    let two_line_row_h = single_row_h + m.space_lg;
+    let q = state.search_draft.trim().to_lowercase();
+
+    if app.nav.nesting_mode == NavigatorNestingMode::NestedResultsUnderData {
+        let mut content_h = 0.0_f32;
+        let mut count = 0usize;
+        for node in visible_nodes {
+            if matches!(node.node, NavigatorTreeNode::Sheet(_)) {
+                content_h += if node.is_two_line { two_line_row_h } else { single_row_h };
+                count += 1;
+            }
+        }
+        if count > 1 {
+            content_h += (count - 1) as f32 * row_gap;
+        }
+        return (chrome_h + content_h).ceil();
+    }
+
+    let mut content_h = 0.0_f32;
+    let mut item_count = 0usize;
+    let mut seen_folder = false;
+    for folder in &app.nav.folders {
+        if !state.kind_chip.matches_section(folder.section) {
+            continue;
+        }
+        if seen_folder {
+            content_h += m.space_md;
+            item_count += 1;
+        }
+        seen_folder = true;
+        content_h += folder_h;
+        item_count += 1;
+        if !app.nav.is_section_collapsed(folder.section) {
+            for entry in &folder.entries {
+                if entry_matches_query(entry, &q) {
+                    content_h += if entry.has_duplicate_title && entry.subtitle.is_some() { two_line_row_h } else { single_row_h };
+                    item_count += 1;
+                }
+            }
+        }
+    }
+    if item_count > 1 {
+        content_h += (item_count - 1) as f32 * row_gap;
+    }
+    (chrome_h + content_h).ceil()
+}
+
+/// Solve the vertical height allocated to the expanded `Family` sub-pane.
+///
+/// Honors explicit `family_focused_expanded` (~70% height) and user-dragged `family_split_user_pinned`
+/// ratios; otherwise applies a content-aware auto-split that stays comfortable (`~72 pt`) on standalone
+/// single-sheet projects, fits both panes cleanly when their natural heights fit within `inner_h`, and
+/// settles to a balanced `~55 / 45` split (`42%..=48%` for `Family`) when both panes overflow.
+#[must_use]
+pub(super) fn solve_family_pane_height(
+    inner_h: f32,
+    splitter_h: f32,
+    nav_needed_h: f32,
+    family_needed_h: f32,
+    family_node_count: usize,
+    state: &LeadingDockEguiState,
+) -> f32 {
+    let avail = (inner_h - splitter_h).max(60.0);
+    let min_nav_h = 140.0_f32.min(avail * 0.5).max(60.0);
+    let compact_min_h = 72.0_f32;
+    let min_family_h = if family_node_count <= 1 { compact_min_h } else { 104.0_f32 };
+    let max_family_h = (avail - min_nav_h).max(min_family_h);
+
+    if state.family_focused_expanded {
+        let target = inner_h * 0.70;
+        return target.clamp_or_lo(min_family_h, max_family_h);
+    }
+    if state.family_split_user_pinned {
+        let pinned = inner_h * (1.0 - state.nav_split_fraction.clamp_or_lo(0.30, 0.85));
+        return pinned.clamp_or_lo(min_family_h, (avail - 116.0).max(min_family_h));
+    }
+
+    if family_node_count <= 1 {
+        return family_needed_h.clamp_or_lo(compact_min_h, max_family_h);
+    }
+    if nav_needed_h + family_needed_h <= avail {
+        return family_needed_h.clamp_or_lo(min_family_h, max_family_h);
+    }
+    if nav_needed_h < avail - (inner_h * 0.48) {
+        let nav_h = nav_needed_h.max(min_nav_h);
+        return family_needed_h.min(avail - nav_h).clamp_or_lo(min_family_h, max_family_h);
+    }
+    if family_needed_h <= inner_h * 0.42 {
+        return family_needed_h.clamp_or_lo(min_family_h, max_family_h);
+    }
+    let balanced = family_needed_h.min(inner_h * 0.48).max(inner_h * 0.42);
+    balanced.clamp_or_lo(min_family_h, max_family_h)
 }

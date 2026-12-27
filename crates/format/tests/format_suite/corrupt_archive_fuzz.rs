@@ -62,6 +62,8 @@ fn build_rich_eight_archetype_project() -> ProjectDocument {
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 1, 0)),
         provenance_summary: String::from("Imported from assay.csv"),
         owned_cells: None,
+        source_digest: None,
+        record_source_constants: false,
     });
     doc.add_data_sheet(col_sheet).unwrap();
 
@@ -109,6 +111,8 @@ fn build_rich_eight_archetype_project() -> ProjectDocument {
         target_range: SheetCellRange::default(),
         provenance_summary: String::from("Linked from data-col"),
         owned_cells: None,
+        source_digest: None,
+        record_source_constants: false,
     });
     doc.add_data_sheet(nest_sheet).unwrap();
 
@@ -127,7 +131,7 @@ fn build_rich_eight_archetype_project() -> ProjectDocument {
     res.scalars.push(ResultScalarEntry { key: String::from("EC50"), data_set_index: Some(0), value: 1.25e-8, units: Some(String::from("M")) });
     res.tabs.push(ResultTab {
         id: String::from("params"),
-        title: String::from("Best-fit values"),
+        title: String::from("Best-Fit Values"),
         kind: ResultTabKind::ParametersAndConfidenceIntervals,
         column_headers: vec![String::from("Value"), String::from("95% CI"), String::from("P value")],
         row_labels: vec![String::from("EC50")],
@@ -480,7 +484,7 @@ fn adversarial_pzfx_xml_unclosed_deep_nesting_missing_tables_and_non_finite_toke
 
     let many_nodes = "<PrismFile><A/><A/><A/><A/><A/></PrismFile>";
     for limits in [XmlLimits { max_bytes: 1024, max_depth: 32, max_nodes: 3 }, XmlLimits { max_bytes: 8, max_depth: 32, max_nodes: 100 }] {
-        assert!(matches!(parse_xml_with_limits(many_nodes, limits), Err(FormatError::XmlParse { .. })));
+        assert!(matches!(parse_xml_with_limits(many_nodes, limits), Err(FormatError::XmlLimitExceeded { .. })));
     }
 
     let empty_rep = import_pzfx_str("<PrismFile><Title>Empty Study</Title><TableSequence/></PrismFile>").unwrap();
@@ -656,7 +660,7 @@ fn hardened_import_cell_budget_and_anchor_overflow_regressions() {
             ),
         ),
     ] {
-        assert!(matches!(import_pzfx_str(&xml), Err(FormatError::XmlParse { offset: 0, .. })), "{label}");
+        assert!(matches!(import_pzfx_str(&xml), Err(FormatError::XmlLimitExceeded { offset: 0, .. })), "{label}");
     }
 
     let mut near_u32_max = build_raw_zip(&[RawZipEntry::stored(b"a", b"x")], b"");

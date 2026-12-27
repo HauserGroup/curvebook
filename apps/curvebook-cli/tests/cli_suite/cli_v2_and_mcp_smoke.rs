@@ -270,7 +270,7 @@ fn mcp_control_port_and_token_flag_validation_reject_invalid_and_unexpected_args
     let work = TempDir::new("cb_cli_mcp_tok_file")?;
     let private_dir = work.path().join("private");
     let tok_file = private_dir.join("mcp.token");
-    curvebook_platform::private_fs::write_private_secret_file(&tok_file, b"valid-mcp-token\n").map_err(|e| e.to_string())?;
+    curvebook_platform::private_fs::write_private_secret_file(&tok_file, b"valid-mcp-token-01\n").map_err(|e| e.to_string())?;
     let tok_file_str = CliHarness::path_str(&tok_file)?;
 
     let mut cases: Vec<CliCase<'_>> = [
@@ -401,10 +401,14 @@ fn live_mcp_stdio_recovers_after_oversized_content_length_request() -> TestResul
     assert_eq!(out.status.code(), Some(0), "stderr:\n{}", String::from_utf8_lossy(&out.stderr));
     let responses = parse_content_length_frames(&out.stdout)?;
     assert_eq!(responses.len(), 3);
-    assert_eq!(
-        (&responses[0]["id"], &responses[1]["id"], &responses[1]["error"]["code"], &responses[2]["id"], &responses[2]["result"]),
-        (&json!(0), &json!("huge-1"), &json!(-32600), &json!(2), &json!({}))
-    );
+    // `ping` is answered on the reader-thread fast-path, so it may overtake the queued
+    // `-32600` error from the oversized frame; verify all three responses by `id`.
+    let resp_init = responses.iter().find(|r| r["id"] == json!(0)).ok_or("missing initialize response (id=0)")?;
+    let resp_huge = responses.iter().find(|r| r["id"] == json!("huge-1")).ok_or("missing oversized frame error (id=huge-1)")?;
+    let resp_ping = responses.iter().find(|r| r["id"] == json!(2)).ok_or("missing recovery ping response (id=2)")?;
+    assert!(resp_init["result"].is_object(), "initialize should succeed: {resp_init}");
+    assert_eq!(resp_huge["error"]["code"], json!(-32600));
+    assert_eq!(resp_ping["result"], json!({}));
     Ok(())
 }
 
@@ -428,7 +432,7 @@ fn live_mcp_stdio_smoke_test_initialize_tools_prompts_resources_and_call() -> Te
     assert_eq!(responses.len(), 5);
     assert_eq!((&responses[0]["id"], &responses[0]["result"]["serverInfo"]["name"]), (&json!(1), &json!("curvebook")));
     assert_eq!(responses[1]["id"], json!(2));
-    assert!(responses[1]["result"]["tools"].as_array().ok_or("tools")?.iter().any(|t| t["name"] == json!("doc_inspect")));
+    assert!(responses[1]["result"]["tools"].as_array().ok_or("tools")?.iter().any(|t| t["name"] == json!("inspect_project")));
     assert_eq!(responses[2]["id"], json!(3));
     assert!(!responses[2]["result"]["prompts"].as_array().ok_or("prompts")?.is_empty());
     assert_eq!(responses[3]["id"], json!(4));

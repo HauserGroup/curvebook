@@ -9,7 +9,9 @@ use curvebook_palette::{ColormapId, PaletteId};
 use egui::Ui;
 
 use crate::dialogs_canvas::BubblePlotInspectorState;
-use crate::egui_shell::UiIntent;
+use crate::egui_shell::form_ctx::{FormCtx, ModalButtonSpec};
+use crate::egui_shell::{FrameInspectMeta, UiIntent};
+use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
@@ -124,8 +126,18 @@ fn step_bubble_color_column(draft: &mut BubblePlotInspectorState, forward: bool)
     };
     if is_numeric_column(draft, next_col) {
         match &draft.color_channel {
-            ColorChannelMapping::Continuous { ramp, domain_clamp, .. } => {
-                draft.color_channel = ColorChannelMapping::Continuous { column: next_col, ramp: ramp.clone(), domain_clamp: *domain_clamp };
+            ColorChannelMapping::Continuous { ramp, domain_clamp, scale, color_bins, lowclip, highclip, nan_color, center, .. } => {
+                draft.color_channel = ColorChannelMapping::Continuous {
+                    column: next_col,
+                    ramp: ramp.clone(),
+                    domain_clamp: *domain_clamp,
+                    scale: *scale,
+                    color_bins: *color_bins,
+                    lowclip: *lowclip,
+                    highclip: *highclip,
+                    nan_color: *nan_color,
+                    center: *center,
+                };
             }
             _ => draft.set_color_continuous(next_col, ColormapId::Viridis, None),
         }
@@ -178,41 +190,44 @@ fn render_bubble_mode_and_axes(
 
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label("Plot Mode:");
+        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip("Plot Mode:", tr(gctx.locale, "tooltip.graph.bubble.plot_mode"));
         let is_bubble = matches!(draft.plot_mode, MultivariatePlotMode::BubbleScatter);
         let is_cat_summary = matches!(draft.plot_mode, MultivariatePlotMode::CategoricalSummary { .. });
-        if record_button(
-            ui,
-            gctx.meta,
-            ButtonEntry {
-                widget_id: "bubble.plot_mode.bubble_scatter",
-                label: "Bubble Scatter",
-                command_id: None,
-                selected: is_bubble,
-                enabled: true,
-                disabled_reason: None,
-            },
-            gctx.tokens,
-        )
-        .clicked()
+        if FormCtx::modal(ui, gctx.tokens, gctx.meta)
+            .modal_button_with_tooltip(
+                ModalButtonSpec {
+                    widget_id: "bubble.plot_mode.bubble_scatter",
+                    label: "Bubble Scatter",
+                    command_id: None,
+                    selected: is_bubble,
+                    enabled: true,
+                    disabled_reason: None,
+                    primary: false,
+                    ranked: true,
+                },
+                tr(gctx.locale, "tooltip.graph.bubble.mode_scatter"),
+            )
+            .clicked()
         {
             draft.plot_mode = MultivariatePlotMode::BubbleScatter;
             *dirty = true;
         }
-        if record_button(
-            ui,
-            gctx.meta,
-            ButtonEntry {
-                widget_id: "bubble.plot_mode.categorical_summary",
-                label: "Categorical Summary",
-                command_id: None,
-                selected: is_cat_summary,
-                enabled: true,
-                disabled_reason: None,
-            },
-            gctx.tokens,
-        )
-        .clicked()
+        if FormCtx::modal(ui, gctx.tokens, gctx.meta)
+            .modal_button_with_tooltip(
+                ModalButtonSpec {
+                    widget_id: "bubble.plot_mode.categorical_summary",
+                    label: "Categorical Summary",
+                    command_id: None,
+                    selected: is_cat_summary,
+                    enabled: true,
+                    disabled_reason: None,
+                    primary: false,
+                    ranked: true,
+                },
+                tr(gctx.locale, "tooltip.graph.bubble.mode_categorical"),
+            )
+            .clicked()
         {
             let color = PaletteId::OkabeIto.color_at(0);
             draft.plot_mode = MultivariatePlotMode::CategoricalSummary {
@@ -327,39 +342,42 @@ fn render_bubble_color_controls(
 
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label("Color Mode:");
-        if record_button(
-            ui,
-            gctx.meta,
-            ButtonEntry {
-                widget_id: "bubble.color_mode.uniform",
-                label: "Uniform",
-                command_id: None,
-                selected: is_uniform,
-                enabled: true,
-                disabled_reason: None,
-            },
-            gctx.tokens,
-        )
-        .clicked()
+        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip("Color Mode:", tr(gctx.locale, "tooltip.graph.bubble.color_mode"));
+        if FormCtx::modal(ui, gctx.tokens, gctx.meta)
+            .modal_button_with_tooltip(
+                ModalButtonSpec {
+                    widget_id: "bubble.color_mode.uniform",
+                    label: "Uniform",
+                    command_id: None,
+                    selected: is_uniform,
+                    enabled: true,
+                    disabled_reason: None,
+                    primary: false,
+                    ranked: true,
+                },
+                tr(gctx.locale, "tooltip.graph.bubble.color_uniform"),
+            )
+            .clicked()
         {
             draft.color_channel = ColorChannelMapping::Constant(PaletteId::OkabeIto.color_at(0));
             *dirty = true;
         }
-        if record_button(
-            ui,
-            gctx.meta,
-            ButtonEntry {
-                widget_id: "bubble.color_mode.categorical",
-                label: "Categorical",
-                command_id: None,
-                selected: is_cat,
-                enabled: has_cols,
-                disabled_reason: (!has_cols).then_some("No columns available for categorical coloring"),
-            },
-            gctx.tokens,
-        )
-        .clicked()
+        if FormCtx::modal(ui, gctx.tokens, gctx.meta)
+            .modal_button_with_tooltip(
+                ModalButtonSpec {
+                    widget_id: "bubble.color_mode.categorical",
+                    label: "Categorical",
+                    command_id: None,
+                    selected: is_cat,
+                    enabled: has_cols,
+                    disabled_reason: (!has_cols).then_some("No columns available for categorical coloring"),
+                    primary: false,
+                    ranked: true,
+                },
+                tr(gctx.locale, "tooltip.graph.bubble.color_categorical"),
+            )
+            .clicked()
             && has_cols
         {
             let col = match &draft.color_channel {
@@ -371,20 +389,21 @@ fn render_bubble_color_controls(
             draft.set_color_categorical(col, PaletteId::OkabeIto);
             *dirty = true;
         }
-        if record_button(
-            ui,
-            gctx.meta,
-            ButtonEntry {
-                widget_id: "bubble.color_mode.continuous",
-                label: "Continuous",
-                command_id: None,
-                selected: is_cont,
-                enabled: has_cols,
-                disabled_reason: (!has_cols).then_some("No columns available for continuous coloring"),
-            },
-            gctx.tokens,
-        )
-        .clicked()
+        if FormCtx::modal(ui, gctx.tokens, gctx.meta)
+            .modal_button_with_tooltip(
+                ModalButtonSpec {
+                    widget_id: "bubble.color_mode.continuous",
+                    label: "Continuous",
+                    command_id: None,
+                    selected: is_cont,
+                    enabled: has_cols,
+                    disabled_reason: (!has_cols).then_some("No columns available for continuous coloring"),
+                    primary: false,
+                    ranked: true,
+                },
+                tr(gctx.locale, "tooltip.graph.bubble.color_continuous"),
+            )
+            .clicked()
             && has_cols
         {
             let col = match &draft.color_channel {
@@ -462,20 +481,21 @@ fn render_bubble_size_controls(
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
         let can_toggle_size = col_count > 0 || is_size_var;
-        if record_button(
-            ui,
-            gctx.meta,
-            ButtonEntry {
-                widget_id: "bubble.size_variable",
-                label: "Variable Size",
-                command_id: None,
-                selected: is_size_var,
-                enabled: can_toggle_size,
-                disabled_reason: (!can_toggle_size).then_some("No columns available for variable bubble sizing"),
-            },
-            gctx.tokens,
-        )
-        .clicked()
+        if FormCtx::modal(ui, gctx.tokens, gctx.meta)
+            .modal_button_with_tooltip(
+                ModalButtonSpec {
+                    widget_id: "bubble.size_variable",
+                    label: "Variable Size",
+                    command_id: None,
+                    selected: is_size_var,
+                    enabled: can_toggle_size,
+                    disabled_reason: (!can_toggle_size).then_some("No columns available for variable bubble sizing"),
+                    primary: false,
+                    ranked: true,
+                },
+                tr(gctx.locale, "tooltip.graph.bubble.size_variable"),
+            )
+            .clicked()
             && can_toggle_size
         {
             if is_size_var {
@@ -592,7 +612,8 @@ fn render_bubble_label_and_overlays(
             None => String::from("Label Column: None"),
             Some(col) => format!("Label Column: {}", col_display_name(col_names, col)),
         };
-        ui.label(label_summary);
+        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip(&label_summary, tr(gctx.locale, "tooltip.graph.bubble.label_column"));
         if record_button(
             ui,
             gctx.meta,
@@ -661,16 +682,24 @@ fn render_bubble_label_and_overlays(
     });
 
     ui.add_space(4.0);
-    if gctx.form(ui).modal_checkbox("bubble.show_convex_hulls", "Show Convex Hulls", draft.show_convex_hulls, &ControlEnablement::enabled()) {
+    let locale = gctx.locale;
+    if gctx.form(ui).modal_checkbox_with_tooltip(
+        "bubble.show_convex_hulls",
+        "Show convex hulls",
+        draft.show_convex_hulls,
+        &ControlEnablement::enabled(),
+        tr(locale, "tooltip.graph.bubble.convex_hulls"),
+    ) {
         draft.show_convex_hulls = !draft.show_convex_hulls;
         *dirty = true;
     }
 
-    if gctx.form(ui).modal_checkbox(
+    if gctx.form(ui).modal_checkbox_with_tooltip(
         "bubble.show_confidence_ellipses",
-        "Show Confidence Ellipses",
+        "Show confidence ellipses",
         draft.show_confidence_ellipses,
         &ControlEnablement::enabled(),
+        tr(locale, "tooltip.graph.bubble.confidence_ellipses"),
     ) {
         draft.show_confidence_ellipses = !draft.show_confidence_ellipses;
         *dirty = true;

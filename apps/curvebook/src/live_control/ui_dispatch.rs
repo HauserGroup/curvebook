@@ -12,12 +12,12 @@ use curvebook_ui_egui::{
 };
 use eframe::egui;
 
-use super::{LiveControlPostHook, LiveControlRequest};
+use super::{LiveControlPostHook, LiveControlRequest, LiveScreenshotPayloadInput};
 use crate::desktop_host::{ControlFrameKind, LiveControlFrameOutput, classify_control_frame};
 use crate::gui_window::CurveBookNativeApp;
 
 pub(crate) struct DeferredLiveRequest {
-    req: LiveControlRequest,
+    pub(super) req: LiveControlRequest,
     scroll_attempted: bool,
 }
 
@@ -43,7 +43,7 @@ pub(crate) enum PendingLiveUiActionKind {
 }
 
 pub(crate) struct PendingLiveUiAction {
-    req: LiveControlRequest,
+    pub(super) req: LiveControlRequest,
     request_id: serde_json::Value,
     method: String,
     kind: PendingLiveUiActionKind,
@@ -92,26 +92,18 @@ fn should_defer_to_settled_frame(req: &LiveControlRequest) -> bool {
     matches!(parsed.method.as_str(), "ui.inspect" | "ui.screenshot" | "ui.pointer_gesture" | "ui.type_text" | "ui.press_key" | "ui.switch_tab")
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn finalize_live_screenshot_payload_with_limit(
-    request_id: &serde_json::Value,
-    region_raw: &str,
-    width_px: u32,
-    height_px: u32,
-    dpi: u16,
-    png: &[u8],
-    validated_path: Option<&str>,
-    max_line_bytes: usize,
+    input: &LiveScreenshotPayloadInput<'_>,
 ) -> Result<serde_json::Value, curvebook_engine::EngineError> {
     control_bridge::finalize_screenshot_payload_with_contract(
-        region_raw,
-        width_px,
-        height_px,
-        dpi,
-        png,
-        validated_path,
-        max_line_bytes,
-        control_bridge::ScreenshotWireContract::LiveReplyEnvelope { request_id },
+        &control_bridge::ScreenshotPayloadInput {
+            region_raw: input.region_raw,
+            target: RenderTargetSpec { width_px: input.width_px, height_px: input.height_px, dpi: input.dpi },
+            png: input.png,
+            validated_path: input.validated_path,
+            max_line_bytes: input.max_line_bytes,
+        },
+        control_bridge::ScreenshotWireContract::LiveReplyEnvelope { request_id: input.request_id },
         |_, _| Ok(()),
     )
 }
@@ -190,6 +182,19 @@ impl CurveBookNativeApp {
                 );
                 continue;
             }
+            if self.has_active_background_task_on(self.active_window_id())
+                && is_request_authorized(&req)
+                && let Some(parsed) = parse_control_request_from_bytes(&req.raw_bytes)
+                && super::live_request_blocked_by_background_task(&parsed.method, &parsed.params)
+            {
+                let _ = Self::send_live_engine_error(
+                    req,
+                    parsed.id,
+                    curvebook_doc::ErrorCode::Conflict,
+                    "a background operation is still running; wait for it to finish or cancel it before modifying or saving this project",
+                );
+                continue;
+            }
             let res = self.dispatch_single_live_request(&req.raw_bytes, &req.auth, req.conn_authenticated, &mut post_hook);
             if res.as_ref().is_ok_and(|out| out.quit) {
                 quit_requested = true;
@@ -210,9 +215,11 @@ impl CurveBookNativeApp {
         post_hook: &mut Option<LiveControlPostHook>,
     ) -> Result<LiveControlFrameOutput, String> {
         let win_id = self.active_window_id();
-        Ok(self.runtime.window_mut(win_id)?.dispatch_live_control_frame_with_hook(raw_bytes, auth, conn_authenticated, |app, hook_ctx| {
+        let win = self.runtime.window_mut(win_id)?;
+        let baseline_id = win.preference_baseline_id();
+        Ok(win.dispatch_live_control_frame_with_hook(raw_bytes, auth, conn_authenticated, |app, hook_ctx| {
             if let Some(ref mut hook) = *post_hook {
-                hook(app, hook_ctx)?;
+                hook(baseline_id, app, hook_ctx)?;
             }
             Ok(())
         })?)
@@ -293,7 +300,7 @@ impl CurveBookNativeApp {
             rolled_back: false,
             request_ok,
         };
-        let _ = hook(win.app(), &hook_ctx);
+        let _ = hook(win.preference_baseline_id(), win.app(), &hook_ctx);
     }
 
     fn begin_pending_live_action(
@@ -639,16 +646,16 @@ impl CurveBookNativeApp {
                 }
             })?;
 
-        let final_payload = finalize_live_screenshot_payload_with_limit(
+        let final_payload = finalize_live_screenshot_payload_with_limit(&LiveScreenshotPayloadInput {
             request_id,
             region_raw,
-            actual_w,
-            actual_h,
+            width_px: actual_w,
+            height_px: actual_h,
             dpi,
-            &png,
-            validated_path.as_deref(),
-            MAX_CONTROL_LINE_BYTES,
-        )?;
+            png: &png,
+            validated_path: validated_path.as_deref(),
+            max_line_bytes: MAX_CONTROL_LINE_BYTES,
+        })?;
 
         if let Some(ref dest) = validated_path {
             win.app().session().write_host_file_atomic(dest, &png)?;
@@ -1197,26 +1204,6 @@ impl CurveBookNativeApp {
                 self.invoke_live_post_hook(post_hook, "ui.switch_tab", baseline, false);
                 Self::send_live_engine_err_val(deferred.req, parsed.id, err)
             }
-        }
-    }
-
-    pub(crate) fn fail_deferred_live_requests(&mut self, reason: &str) {
-        if let Some(pending) = self.live.pending_live_action.take() {
-            let _ = pending.req.reply_tx.send(Err(String::from(reason)));
-        }
-        for deferred in self.live.deferred_live_requests.drain(..) {
-            let _ = deferred.req.reply_tx.send(Err(String::from(reason)));
-        }
-    }
-
-    pub(crate) fn drain_pending_control_on_exit(&mut self) {
-        self.fail_deferred_live_requests("desktop window is closing");
-        let Some(ctrl) = self.live.live_control.take() else {
-            return;
-        };
-        ctrl.shutdown.store(true, Ordering::Release);
-        while let Ok(req) = ctrl.request_rx.try_recv() {
-            let _ = req.reply_tx.send(Err(String::from("desktop window is closing")));
         }
     }
 }

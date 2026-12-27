@@ -188,3 +188,173 @@ fn forward_version_save_commands_refuse_to_overwrite_existing_targets() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn project_open_example_loads_complete_and_starter_and_validates_inputs() {
+    let mut session = new_session("Initial");
+    let complete = exec_cmd(&mut session, "project.openExample", Caller::Mcp, json!({})).unwrap();
+    assert_eq!(complete.payload["example_id"], "dose-response-4pl");
+    assert_eq!(complete.payload["mode"], "complete");
+    assert!(!session.document().graph_sheets.is_empty());
+
+    let starter =
+        exec_cmd(&mut session, "project.openExample", Caller::Cli, json!({ "example_id": "one-way-anova-tukey", "mode": "starter" })).unwrap();
+    assert_eq!(starter.payload["example_id"], "one-way-anova-tukey");
+    assert_eq!(starter.payload["mode"], "starter");
+    assert!(!session.document().data_sheets.is_empty());
+
+    let bad_slug = exec_cmd(&mut session, "project.openExample", Caller::Mcp, json!({ "example_id": "no-such-example" })).unwrap_err();
+    assert_eq!(bad_slug.code, ErrorCode::NotFound);
+
+    let bad_mode = exec_cmd(&mut session, "project.openExample", Caller::Mcp, json!({ "mode": "invalid" })).unwrap_err();
+    assert_eq!(bad_mode.code, ErrorCode::BadInput);
+}
+
+#[test]
+fn restore_checkpoint_uses_normalize_streaming_decoder_and_save_writes_fs() {
+    // `project.save` with `{}` writes to the session's existing `file_path`, while inline `{ "return_bytes": true }` does not.
+    assert!(crate::services::command_step_writes_filesystem("project.save", &json!({})));
+    assert!(crate::services::command_step_writes_filesystem("project.save", &json!({ "path": "out.curvebook" })));
+    assert!(!crate::services::command_step_writes_filesystem("project.save", &json!({ "return_bytes": true })));
+    assert!(!crate::services::command_step_writes_filesystem("export.svg", &json!({ "sheet_id": "g1" })));
+
+    // restoring a checkpoint with a dangling `axis_link_groups` member normalizes cleanly under ValidationMode::Normalize.
+    let mut session = new_session("Checkpoint Normalize");
+    exec_cmd(&mut session, "sheet.createData", Caller::Ui, json!({ "sheet_id": "d1", "kind": "column", "cols": 2, "rows": 3 })).unwrap();
+    exec_cmd(&mut session, "graph.create", Caller::Ui, json!({ "sheet_id": "g1", "data_sheet_id": "d1" })).unwrap();
+    exec_cmd(&mut session, "project.createCheckpoint", Caller::Ui, json!({ "id": "cp-norm", "name": "Norm" })).unwrap();
+
+    let mut snap_doc = session.document().clone();
+    snap_doc.checkpoints.clear();
+    snap_doc.axis_link_groups.push(curvebook_doc::AxisLinkGroup {
+        id: String::from("alg-1"),
+        name: String::from("Linked Y"),
+        axis_slot: curvebook_doc::AxisSlot::Y,
+        members: vec![SheetId::new("g1"), SheetId::new("deleted-graph")],
+        manual_limits: None,
+    });
+    let snap_json = serde_json::to_string(&snap_doc).unwrap();
+    let mut host = session.document().clone();
+    host.checkpoints[0].snapshot_json = snap_json;
+    let mut s2 = crate::Session::from_document(host);
+    let outcome = exec_cmd(&mut s2, "project.restoreCheckpoint", Caller::Ui, json!({ "id": "cp-norm" })).unwrap();
+    assert_eq!(s2.document().axis_link_groups.len(), 1);
+    assert_eq!(s2.document().axis_link_groups[0].members, vec![SheetId::new("g1")]);
+    assert!(!outcome.warnings.is_empty(), "expected normalization warning on dangling axis_link_groups member");
+
+    // canonical `whole_f64_to_u64` accepts up to `MAX_EXACT_INT_F64` (2^53 - 1) and rejects 2^53, negatives, fractions, NaN/Inf.
+    assert_eq!(crate::cmd::analysis::whole_f64_to_u64(0.0), Some(0));
+    assert_eq!(crate::cmd::analysis::whole_f64_to_u64(crate::cmd::analysis::MAX_EXACT_INT_F64), Some(9_007_199_254_740_991));
+    assert_eq!(crate::cmd::analysis::whole_f64_to_u64(9_007_199_254_740_992.0), None);
+    assert_eq!(crate::cmd::analysis::whole_f64_to_u64(-1.0), None);
+    assert_eq!(crate::cmd::analysis::whole_f64_to_u64(1.5), None);
+    assert_eq!(crate::cmd::analysis::whole_f64_to_u64(f64::NAN), None);
+    assert_eq!(crate::cmd::analysis::whole_f64_to_u64(f64::INFINITY), None);
+
+    // fast `table.setCell` with dependents validates project-wide text-byte budget and populates `cached_cell_text_bytes`.
+    let mut s_fast = new_session("Fast Budget");
+    exec_cmd(&mut s_fast, "sheet.createData", Caller::Ui, json!({ "sheet_id": "d-fast", "kind": "column", "cols": 1, "rows": 2 })).unwrap();
+    exec_cmd(
+        &mut s_fast,
+        "table.setCells",
+        Caller::Ui,
+        json!({ "sheet_id": "d-fast", "edits": [{ "row": 0, "col": 0, "value": 1.0 }, { "row": 1, "col": 0, "value": 2.0 }] }),
+    )
+    .unwrap();
+    exec_cmd(&mut s_fast, "stats.run", Caller::Ui, json!({ "sheet_id": "r-fast", "source_sheet_id": "d-fast", "kind": "descriptive" })).unwrap();
+    exec_cmd(&mut s_fast, "table.setCell", Caller::Ui, json!({ "sheet_id": "d-fast", "row": 0, "col": 0, "value": 4.0 })).unwrap();
+    let mean = s_fast.document().result_sheet(&SheetId::new("r-fast")).unwrap().lookup_scalar("mean", Some(0)).unwrap();
+    assert!((mean - 3.0).abs() < 1e-9);
+}
+
+/// The old CSV of a deleted sheet is removed after the new project is in place, so failing to remove it must not
+/// report the save as failed or make the next save see an external change.
+#[cfg(unix)]
+#[test]
+fn unpacked_save_succeeds_with_warning_when_a_deleted_sheets_csv_cannot_be_removed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = curvebook_testkit::harness::TempDirGuard::new("unpacked_stale_csv").unwrap();
+    let project = temp.path().join("study.curvebook.d");
+    let sheets = project.join("sheets");
+    let save = |session: &mut Session| exec_cmd(session, "project.save", Caller::Cli, json!({ "path": project.to_string_lossy(), "unpacked": true }));
+    let mut session = new_session("Stale CSV");
+    for id in ["keep", "gone"] {
+        exec_cmd(&mut session, "sheet.createData", Caller::Ui, json!({ "sheet_id": id, "kind": "column", "cols": 1, "rows": 2 })).unwrap();
+    }
+    save(&mut session).unwrap();
+    exec_cmd(&mut session, "sheet.delete", Caller::Ui, json!({ "sheet_id": "gone" })).unwrap();
+
+    // Removing a file needs write access to its folder; the unchanged CSV of `keep` is not rewritten.
+    std::fs::set_permissions(&sheets, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let outcome = save(&mut session);
+    std::fs::set_permissions(&sheets, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let outcome = outcome.expect("the project itself was saved");
+    assert!(outcome.warnings.iter().any(|w| w.contains("sheets/gone.csv") && w.contains("could not be removed")), "{:?}", outcome.warnings);
+    assert!(!session.is_dirty());
+    assert!(curvebook_format::open_project_unpacked_dir(&project).unwrap().data_sheet(&SheetId::new("gone")).is_none());
+
+    exec_cmd(&mut session, "table.setCell", Caller::Ui, json!({ "sheet_id": "keep", "row": 0, "col": 0, "value": 42.0 })).unwrap();
+    let next = save(&mut session).expect("the next save must not report an external change");
+    assert!(next.warnings.is_empty(), "{:?}", next.warnings);
+}
+
+#[test]
+fn issue_647_unpacked_project_save_surfaces_folder_flush_warning() {
+    use curvebook_platform::fs::with_dir_sync_error_for_test;
+
+    let temp = curvebook_testkit::harness::TempDirGuard::new("issue_647_unpacked_flush_warn").unwrap();
+    let unpacked_plain = temp.path().join("study_plain.curvebook.d");
+    let unpacked_confined = temp.path().join("study_confined.curvebook.d");
+
+    // 1. Unconstrained path policy: a post-commit directory fsync failure must still succeed,
+    //    surface the folder-flush warning through `project.save`, clear dirty, and record fingerprint.
+    let mut session = new_session("Unpacked Flush Warning");
+    exec_cmd(&mut session, "sheet.createData", Caller::Ui, json!({ "sheet_id": "d1", "kind": "column", "cols": 1, "rows": 2 })).unwrap();
+    assert!(session.is_dirty());
+
+    let outcome = with_dir_sync_error_for_test(&unpacked_plain, std::io::ErrorKind::StorageFull, || {
+        exec_cmd(&mut session, "project.save", Caller::Cli, json!({ "path": unpacked_plain.to_string_lossy(), "unpacked": true }))
+    })
+    .expect("project.save must succeed with warning when post-commit folder fsync fails");
+    assert!(
+        outcome.warnings.iter().any(|w| w.contains("folder could not be flushed to disk")),
+        "expected folder-flush warning from project.save, got {:?}",
+        outcome.warnings
+    );
+    assert!(!session.is_dirty(), "committed unpacked save must clear dirty flag");
+    assert!(session.file_fingerprint().is_some(), "committed unpacked save must capture post-save fingerprint");
+    assert!(!unpacked_plain.join(".curvebook.tx").exists(), "transaction staging dir must be cleaned up");
+
+    // Reopening yields the committed document and a follow-up edit + save works without ModifiedExternally.
+    let reopened = curvebook_format::open_project_unpacked_dir(&unpacked_plain).expect("reopen unpacked dir");
+    assert_eq!(reopened.title, "Unpacked Flush Warning");
+    exec_cmd(&mut session, "table.setCell", Caller::Ui, json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 42.0 })).unwrap();
+    let follow_up = exec_cmd(&mut session, "project.save", Caller::Cli, json!({ "path": unpacked_plain.to_string_lossy(), "unpacked": true }))
+        .expect("subsequent save after flush warning must not fail with ModifiedExternally");
+    assert!(follow_up.warnings.is_empty(), "healthy follow-up save should emit no warnings: {:?}", follow_up.warnings);
+
+    // 2. Confined WorkdirGuard path policy: same warning propagation through `save_project_unpacked_dir_in_guarded`.
+    let mut confined_session = Session::new().with_path_policy(crate::ExternalPathPolicy::workdir(temp.path()).unwrap());
+    exec_cmd(&mut confined_session, "project.new", Caller::Mcp, json!({ "title": "Confined Unpacked" })).unwrap();
+    let confined_outcome = with_dir_sync_error_for_test(&unpacked_confined, std::io::ErrorKind::StorageFull, || {
+        exec_cmd(&mut confined_session, "project.save", Caller::Mcp, json!({ "path": "study_confined.curvebook.d", "unpacked": true }))
+    })
+    .expect("confined project.save must succeed with folder-flush warning");
+    assert!(
+        confined_outcome.warnings.iter().any(|w| w.contains("folder could not be flushed to disk")),
+        "expected folder-flush warning under WorkdirGuard, got {:?}",
+        confined_outcome.warnings
+    );
+    assert!(!confined_session.is_dirty());
+
+    // 3. Ignorable directory fsync errors (e.g. Unsupported on virtual/network FS) must NOT warn.
+    let unpacked_ignorable = temp.path().join("study_ignorable.curvebook.d");
+    let mut s3 = new_session("Ignorable Sync Error");
+    let ignorable_outcome = with_dir_sync_error_for_test(&unpacked_ignorable, std::io::ErrorKind::Unsupported, || {
+        exec_cmd(&mut s3, "project.save", Caller::Cli, json!({ "path": unpacked_ignorable.to_string_lossy(), "unpacked": true }))
+    })
+    .expect("ignorable dir sync error must succeed");
+    assert!(ignorable_outcome.warnings.is_empty(), "Unsupported dir fsync must not warn: {:?}", ignorable_outcome.warnings);
+}

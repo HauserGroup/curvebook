@@ -40,23 +40,23 @@ use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::roots::{RootOptions, brent_root};
 
 use crate::diagnostics::ProfileStep;
-use crate::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
-use crate::library::ParametricModel;
 use crate::solver::datasets::fit_single_or_shared;
 use crate::solver::irls::poisson_deviance;
 use crate::solver::layout::{
-    ObsRecord, ParamBinding, ParameterLayout, SolverEvalCtx, build_observations_with_source, check_fit_abort, is_cancelled, obs_replicate_count,
-    obs_ss_within, project_theta, uses_replicate_summary_moments,
+    ObsRecord, ParamBinding, ParameterLayout, SolverEvalCtx, build_observations_with_source, check_fit_abort, find_param_index, is_cancelled,
+    obs_replicate_count, obs_ss_within, project_theta, uses_replicate_summary_moments,
 };
 use crate::solver::lm::{compute_jacobian_subset_ordered, eval_residuals, mat_get, mat_set};
 use crate::solver::profile::{ReducedLmSpec, ReducedLmState, run_reduced_poisson_irls, run_reduced_trust_region_lm};
+use curvebook_fit_models::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
+use curvebook_fit_models::library::ParametricModel;
 
 /// Maximum number of pairwise contrasts allowed for `AllPairs` before rejecting to avoid OOM/CPU exhaustion.
 const MAX_ALL_PAIRS_CONTRASTS: usize = 2_000;
 /// Maximum number of `(pair, parameter)` contrast profile-likelihood searches before falling back to Wald CIs.
 const MAX_ALL_PAIRS_PROFILE_CONTRASTS: usize = 100;
 use crate::solver::results::{NonlinearFitResult, SolverConfig};
-use crate::types::{
+use curvebook_fit_models::types::{
     DatasetSeries, HookContext, collapse_datasets_to_row_means, collapse_datasets_to_row_means_preserving_n, filter_datasets_by_range,
 };
 
@@ -252,7 +252,9 @@ pub fn adjust_contrast_p_values(raw_p: &[Option<f64>], method: CurveContrastAdju
     match method {
         CurveContrastAdjustment::Unadjusted => {
             for (idx, p) in indexed {
-                out[idx] = Some(p.clamp_or_lo(0.0, 1.0));
+                if let Some(slot) = out.get_mut(idx) {
+                    *slot = Some(p.clamp_or_lo(0.0, 1.0));
+                }
             }
         }
         CurveContrastAdjustment::Holm => {
@@ -262,19 +264,22 @@ pub fn adjust_contrast_p_values(raw_p: &[Option<f64>], method: CurveContrastAdju
                 let factor = (m - rank0) as f64;
                 let adj = (p * factor).clamp_or_lo(0.0, 1.0);
                 running_max = running_max.max(adj);
-                out[orig_idx] = Some(running_max);
+                if let Some(slot) = out.get_mut(orig_idx) {
+                    *slot = Some(running_max);
+                }
             }
         }
         CurveContrastAdjustment::BenjaminiHochbergFdr => {
             indexed.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
             let m_f = m as f64;
             let mut running_min = 1.0_f64;
-            for rank0 in (0..m).rev() {
-                let (orig_idx, p) = indexed[rank0];
+            for (rank0, &(orig_idx, p)) in indexed.iter().enumerate().rev() {
                 let rank1 = (rank0 + 1) as f64;
                 let adj = (p * m_f / rank1).clamp_or_lo(0.0, 1.0);
                 running_min = running_min.min(adj);
-                out[orig_idx] = Some(running_min);
+                if let Some(slot) = out.get_mut(orig_idx) {
+                    *slot = Some(running_min);
+                }
             }
         }
     }
@@ -394,7 +399,7 @@ pub fn compute_curve_parameter_contrasts_cancellable(
 
     // Determine which model parameters have free per-dataset slots to contrast.
     let contrasted_param_indices: Vec<usize> = resolve_contrasted_param_indices(model, &layout, target_parameters)?;
-    let contrasted_parameters: Vec<String> = contrasted_param_indices.iter().map(|&p| param_names[p].clone()).collect();
+    let contrasted_parameters: Vec<String> = contrasted_param_indices.iter().filter_map(|&p| param_names.get(p).cloned()).collect();
 
     let theta_hat: Vec<f64> = joint_fit.parameters.iter().map(|p| p.estimate).collect();
     let extra_fixed: Vec<usize> =
@@ -439,22 +444,24 @@ pub fn compute_curve_parameter_contrasts_cancellable(
     };
 
     for &p_idx in &contrasted_param_indices {
-        let pname = &param_names[p_idx];
+        let Some(pname) = param_names.get(p_idx) else {
+            continue;
+        };
         let mut param_entries: Vec<ParameterContrastEntry> = Vec::with_capacity(family_size_per_parameter);
         let mut raw_p_values: Vec<Option<f64>> = Vec::with_capacity(family_size_per_parameter);
 
         for &(ds_a, ds_b) in &pairs {
             check_fit_abort(cancelled)?;
-            let slot_a = match layout.bindings[ds_a][p_idx] {
-                ParamBinding::Free(slot) => Some(slot),
-                ParamBinding::Fixed(_) => None,
+            let slot_a = match layout.bindings.get(ds_a).and_then(|r| r.get(p_idx)) {
+                Some(ParamBinding::Free(slot)) => Some(*slot),
+                _ => None,
             };
-            let slot_b = match layout.bindings[ds_b][p_idx] {
-                ParamBinding::Free(slot) => Some(slot),
-                ParamBinding::Fixed(_) => None,
+            let slot_b = match layout.bindings.get(ds_b).and_then(|r| r.get(p_idx)) {
+                Some(ParamBinding::Free(slot)) => Some(*slot),
+                _ => None,
             };
-            let est_a = joint_fit.datasets[ds_a].params.get(p_idx).copied().unwrap_or(f64::NAN);
-            let est_b = joint_fit.datasets[ds_b].params.get(p_idx).copied().unwrap_or(f64::NAN);
+            let est_a = joint_fit.datasets.get(ds_a).and_then(|d| d.params.get(p_idx)).copied().unwrap_or(f64::NAN);
+            let est_b = joint_fit.datasets.get(ds_b).and_then(|d| d.params.get(p_idx)).copied().unwrap_or(f64::NAN);
             let diff = if est_a.is_finite() && est_b.is_finite() { est_b - est_a } else { f64::NAN };
 
             let non_parallel_warning = if is_potency_parameter(pname) {
@@ -567,7 +574,7 @@ fn resolve_contrasted_param_indices(
     let candidate_indices: Vec<usize> = if let Some(targets) = target_parameters {
         let mut out = Vec::new();
         for req in targets {
-            let Some(idx) = param_names.iter().position(|p| p.eq_ignore_ascii_case(req)) else {
+            let Some(idx) = find_param_index(param_names, req) else {
                 return Err(FitError::InvalidParameter {
                     name: "parameter_contrasts",
                     reason: format!("Parameter `{req}` is not defined on equation `{}`", model.id()),
@@ -587,10 +594,10 @@ fn resolve_contrasted_param_indices(
     for p_idx in candidate_indices {
         let mut distinct_free_slots = Vec::new();
         for ds_row in &layout.bindings {
-            if let ParamBinding::Free(slot) = ds_row[p_idx]
-                && !distinct_free_slots.contains(&slot)
+            if let Some(ParamBinding::Free(slot)) = ds_row.get(p_idx)
+                && !distinct_free_slots.contains(slot)
             {
-                distinct_free_slots.push(slot);
+                distinct_free_slots.push(*slot);
             }
         }
         if distinct_free_slots.len() >= 2 {
@@ -624,8 +631,8 @@ struct SingleContrastCtx<'a> {
 }
 
 fn compute_single_pair_contrast(ctx: &SingleContrastCtx<'_>) -> ParameterContrastEntry {
-    let ds_a_rec = &ctx.joint_fit.datasets[ctx.ds_a];
-    let ds_b_rec = &ctx.joint_fit.datasets[ctx.ds_b];
+    let (ds_a_index, ds_a_label) = ctx.joint_fit.datasets.get(ctx.ds_a).map_or((ctx.ds_a, String::new()), |d| (d.data_set_index, d.label.clone()));
+    let (ds_b_index, ds_b_label) = ctx.joint_fit.datasets.get(ctx.ds_b).map_or((ctx.ds_b, String::new()), |d| (d.data_set_index, d.label.clone()));
     let is_log_potency = is_log10_potency_parameter(ctx.pname);
     let fold_change_ratio = if is_log_potency && ctx.diff.is_finite() {
         let r = 10.0_f64.powf(ctx.diff);
@@ -636,10 +643,10 @@ fn compute_single_pair_contrast(ctx: &SingleContrastCtx<'_>) -> ParameterContras
 
     let make_omitted = |reason: String| ParameterContrastEntry {
         parameter_name: ctx.pname.to_owned(),
-        dataset_a_index: ds_a_rec.data_set_index,
-        dataset_a_label: ds_a_rec.label.clone(),
-        dataset_b_index: ds_b_rec.data_set_index,
-        dataset_b_label: ds_b_rec.label.clone(),
+        dataset_a_index: ds_a_index,
+        dataset_a_label: ds_a_label.clone(),
+        dataset_b_index: ds_b_index,
+        dataset_b_label: ds_b_label.clone(),
         estimate_a: ctx.est_a,
         estimate_b: ctx.est_b,
         difference: ctx.diff,
@@ -672,8 +679,9 @@ fn compute_single_pair_contrast(ctx: &SingleContrastCtx<'_>) -> ParameterContras
         return make_omitted("Parameter is shared globally across both curves (difference is identically 0)".to_owned());
     }
 
-    let param_a = &ctx.joint_fit.parameters[slot_a];
-    let param_b = &ctx.joint_fit.parameters[slot_b];
+    let (Some(param_a), Some(param_b)) = (ctx.joint_fit.parameters.get(slot_a), ctx.joint_fit.parameters.get(slot_b)) else {
+        return make_omitted("Contrasted parameter index out of bounds".to_owned());
+    };
     if !ctx.report_all {
         let a_bad = param_a.notes.contains(&ParameterNote::Unstable) || param_a.notes.contains(&ParameterNote::Ambiguous);
         let b_bad = param_b.notes.contains(&ParameterNote::Unstable) || param_b.notes.contains(&ParameterNote::Ambiguous);
@@ -721,10 +729,10 @@ fn compute_single_pair_contrast(ctx: &SingleContrastCtx<'_>) -> ParameterContras
         let p_val = if ctx.diff == 0.0 { 1.0 } else { 0.0 };
         return ParameterContrastEntry {
             parameter_name: ctx.pname.to_owned(),
-            dataset_a_index: ds_a_rec.data_set_index,
-            dataset_a_label: ds_a_rec.label.clone(),
-            dataset_b_index: ds_b_rec.data_set_index,
-            dataset_b_label: ds_b_rec.label.clone(),
+            dataset_a_index: ds_a_index,
+            dataset_a_label: ds_a_label,
+            dataset_b_index: ds_b_index,
+            dataset_b_label: ds_b_label,
             estimate_a: ctx.est_a,
             estimate_b: ctx.est_b,
             difference: ctx.diff,
@@ -800,10 +808,10 @@ fn compute_single_pair_contrast(ctx: &SingleContrastCtx<'_>) -> ParameterContras
 
     ParameterContrastEntry {
         parameter_name: ctx.pname.to_owned(),
-        dataset_a_index: ds_a_rec.data_set_index,
-        dataset_a_label: ds_a_rec.label.clone(),
-        dataset_b_index: ds_b_rec.data_set_index,
-        dataset_b_label: ds_b_rec.label.clone(),
+        dataset_a_index: ds_a_index,
+        dataset_a_label: ds_a_label,
+        dataset_b_index: ds_b_index,
+        dataset_b_label: ds_b_label,
         estimate_a: ctx.est_a,
         estimate_b: ctx.est_b,
         difference: ctx.diff,
@@ -832,20 +840,22 @@ fn detect_non_parallel_warning(
 ) -> Option<String> {
     let param_names = model.param_names();
     let slope_p_idx = param_names.iter().position(|p| is_hill_slope_parameter(p))?;
-    let slot_a = match layout.bindings[ds_a][slope_p_idx] {
-        ParamBinding::Free(s) => s,
-        ParamBinding::Fixed(_) => return None,
+    let slot_a = match layout.bindings.get(ds_a).and_then(|r| r.get(slope_p_idx)) {
+        Some(ParamBinding::Free(s)) => *s,
+        _ => return None,
     };
-    let slot_b = match layout.bindings[ds_b][slope_p_idx] {
-        ParamBinding::Free(s) => s,
-        ParamBinding::Fixed(_) => return None,
+    let slot_b = match layout.bindings.get(ds_b).and_then(|r| r.get(slope_p_idx)) {
+        Some(ParamBinding::Free(s)) => *s,
+        _ => return None,
     };
     if slot_a == slot_b {
         // Shared globally -> parallel curves by construction.
         return None;
     }
-    let h_a = joint_fit.datasets[ds_a].params.get(slope_p_idx).copied()?;
-    let h_b = joint_fit.datasets[ds_b].params.get(slope_p_idx).copied()?;
+    let ds_a_rec = joint_fit.datasets.get(ds_a)?;
+    let ds_b_rec = joint_fit.datasets.get(ds_b)?;
+    let h_a = ds_a_rec.params.get(slope_p_idx).copied()?;
+    let h_b = ds_b_rec.params.get(slope_p_idx).copied()?;
     if !h_a.is_finite() || !h_b.is_finite() {
         return None;
     }
@@ -869,9 +879,9 @@ fn detect_non_parallel_warning(
     };
 
     if non_parallel {
-        let lbl_a = &joint_fit.datasets[ds_a].label;
-        let lbl_b = &joint_fit.datasets[ds_b].label;
-        let slope_name = &param_names[slope_p_idx];
+        let lbl_a = &ds_a_rec.label;
+        let lbl_b = &ds_b_rec.label;
+        let slope_name = param_names.get(slope_p_idx)?;
         Some(format!(
             "Non-parallel curves ({lbl_a} vs {lbl_b}: {slope_name} = {h_a:.3} vs {h_b:.3}): relative potency depends on response level and is not constant across the curve."
         ))
@@ -996,7 +1006,7 @@ fn compute_contrast_profile_ci(eval: SolverEvalCtx<'_>, req: &ContrastProfileReq
     };
     let other_obj_const = coupled.as_ref().map_or(0.0, |sub| sub.other_obj_const);
 
-    let base_step = (crit * se_diff).max(1e-12 * delta_hat.abs().max(1.0));
+    let base_step = (crit * se_diff).max(1e-12 * delta_hat.abs().max(f64::MIN_POSITIVE));
     let var_diff = se_diff * se_diff;
     let mut solve_at = |d: f64, seed: &[f64]| -> Option<ProfileStep> {
         if is_cancelled(cancelled) {
@@ -1049,17 +1059,19 @@ fn contrast_tangent_warm_start(
     let mut warm = theta_hat.to_vec();
     let shift = cand_delta - delta_hat;
     if var_diff > 0.0 && var_diff.is_finite() {
-        for (j, slot) in warm.iter_mut().enumerate() {
+        for (j, (slot, &th_j)) in warm.iter_mut().zip(theta_hat.iter()).enumerate() {
             let cov_jb = cov.get(j).and_then(|r| r.get(slot_b)).copied().unwrap_or(0.0);
             let cov_ja = cov.get(j).and_then(|r| r.get(slot_a)).copied().unwrap_or(0.0);
-            let extrapolated = theta_hat[j] + ((cov_jb - cov_ja) / var_diff) * shift;
+            let extrapolated = th_j + ((cov_jb - cov_ja) / var_diff) * shift;
             if extrapolated.is_finite() {
                 *slot = extrapolated;
             }
         }
     }
-    if slot_b < warm.len() && slot_a < warm.len() {
-        warm[slot_b] = warm[slot_a] + cand_delta;
+    if let Some(&va) = warm.get(slot_a)
+        && let Some(wb) = warm.get_mut(slot_b)
+    {
+        *wb = va + cand_delta;
     }
     warm
 }
@@ -1078,7 +1090,7 @@ where
     F: FnMut(f64, &[f64]) -> Option<ProfileStep>,
 {
     let target_rise = (ray.ss_crit - ray.ss_min).max(0.0);
-    let mono_tol = 1e-4 * target_rise.max(1e-12 * ray.ss_min.max(1.0));
+    let mono_tol = 1e-4 * target_rise.max(1e-12 * ray.ss_min.max(f64::MIN_POSITIVE));
     let mut prev_d = ray.delta_hat;
     let mut prev_diff = ray.ss_min - ray.ss_crit;
     let mut prev_warm = ray.theta_hat.to_vec();
@@ -1154,8 +1166,10 @@ where
             for (&wn, &wp) in br.w_neg.iter().zip(br.w_pos.iter()) {
                 interp_w.push(wn + t * (wp - wn));
             }
-            if ray.slot_b < interp_w.len() && ray.slot_a < interp_w.len() {
-                interp_w[ray.slot_b] = interp_w[ray.slot_a] + d;
+            if let Some(&va) = interp_w.get(ray.slot_a)
+                && let Some(wb) = interp_w.get_mut(ray.slot_b)
+            {
+                *wb = va + d;
             }
             match solve_at(d, &interp_w) {
                 Some(s) if s.converged && s.objective.is_finite() => s.objective - ray.ss_crit,
@@ -1174,7 +1188,7 @@ where
             if !verified.converged || !verified.objective.is_finite() {
                 return CiBound::Open;
             }
-            let scale = target_rise.max(1e-12 * ray.ss_crit.max(1.0));
+            let scale = target_rise.max(1e-12 * ray.ss_crit.max(f64::MIN_POSITIVE));
             if (verified.objective - ray.ss_crit).abs() > 1e-3 * scale {
                 return CiBound::Open;
             }
@@ -1192,14 +1206,16 @@ fn induced_contrast_bounds(
     slot_b: usize,
     delta: f64,
 ) -> Option<Vec<(Option<f64>, Option<f64>)>> {
-    let mut sub_bounds: Vec<(Option<f64>, Option<f64>)> = reduced_indices.iter().map(|&i| full_bounds[i]).collect();
-    let lb_a = match (full_bounds[slot_a].0, full_bounds[slot_b].0) {
+    let mut sub_bounds: Vec<(Option<f64>, Option<f64>)> = reduced_indices.iter().map(|&i| full_bounds.get(i).copied()).collect::<Option<_>>()?;
+    let &(lb_a_raw, ub_a_raw) = full_bounds.get(slot_a)?;
+    let &(lb_b_raw, ub_b_raw) = full_bounds.get(slot_b)?;
+    let lb_a = match (lb_a_raw, lb_b_raw) {
         (Some(la), Some(lb)) => Some(la.max(lb - delta)),
         (Some(la), None) => Some(la),
         (None, Some(lb)) => Some(lb - delta),
         (None, None) => None,
     };
-    let ub_a = match (full_bounds[slot_a].1, full_bounds[slot_b].1) {
+    let ub_a = match (ub_a_raw, ub_b_raw) {
         (Some(ua), Some(ub)) => Some(ua.min(ub - delta)),
         (Some(ua), None) => Some(ua),
         (None, Some(ub)) => Some(ub - delta),
@@ -1210,7 +1226,7 @@ fn induced_contrast_bounds(
     {
         return None;
     }
-    sub_bounds[pos_a] = (lb_a, ub_a);
+    *sub_bounds.get_mut(pos_a)? = (lb_a, ub_a);
     Some(sub_bounds)
 }
 
@@ -1243,7 +1259,7 @@ fn build_reparameterized_jacobian(
     eval_indices.extend_from_slice(reparam.reduced_indices);
     eval_indices.push(reparam.slot_b);
     let j_eval = compute_jacobian_subset_ordered(
-        SolverEvalCtx::new(eval.model, eval.layout, eval.obs, None),
+        SolverEvalCtx::new(eval.model, eval.layout, eval.obs, eval.cancelled),
         work,
         y_hat,
         reparam.full_bounds,
@@ -1268,7 +1284,7 @@ fn run_contrast_reduced_lm(
     max_iters: usize,
     require_positive_mean: bool,
 ) -> Option<ReducedLmState> {
-    let init_sub_theta: Vec<f64> = reparam.reduced_indices.iter().map(|&i| work[i]).collect();
+    let init_sub_theta: Vec<f64> = reparam.reduced_indices.iter().map(|&i| work.get(i).copied()).collect::<Option<_>>()?;
     let spec = ReducedLmSpec { init_sub_theta: &init_sub_theta, sub_bounds: reparam.sub_bounds, max_iters, require_positive_mean, rel_layout: None };
     run_reduced_trust_region_lm(
         eval,
@@ -1276,9 +1292,15 @@ fn run_contrast_reduced_lm(
         &spec,
         |sub, w| {
             for (&orig, &v) in reparam.reduced_indices.iter().zip(sub.iter()) {
-                w[orig] = v;
+                if let Some(slot) = w.get_mut(orig) {
+                    *slot = v;
+                }
             }
-            w[reparam.slot_b] = w[reparam.slot_a] + reparam.delta;
+            if let Some(&va) = w.get(reparam.slot_a)
+                && let Some(wb) = w.get_mut(reparam.slot_b)
+            {
+                *wb = va + reparam.delta;
+            }
         },
         |cur_obs, w, y_hat, sweep_ref| build_reparameterized_jacobian(eval.with_obs(cur_obs), w, y_hat, reparam, sweep_ref),
     )
@@ -1299,7 +1321,8 @@ fn solve_contrast_profile_subproblem(eval: SolverEvalCtx<'_>, seed: &[f64], targ
     let sub_bounds = induced_contrast_bounds(&full_bounds, &reduced_indices, pos_a, slot_a, slot_b, delta)?;
 
     let mut work = seed.to_vec();
-    work[slot_b] = work[slot_a] + delta;
+    let va = *work.get(slot_a)?;
+    *work.get_mut(slot_b)? = va + delta;
     if reduced_indices.is_empty() {
         let (_, _, ss) = eval_residuals(eval.model, eval.layout, eval.obs, &work)?;
         return Some(ProfileStep { objective: ss + ss_within, theta: work, converged: true });
@@ -1330,12 +1353,15 @@ fn solve_contrast_profile_subproblem_poisson(
     let sub_bounds = induced_contrast_bounds(&full_bounds, &reduced_indices, pos_a, slot_a, slot_b, delta)?;
 
     let mut work = seed.to_vec();
-    let mut sub_init: Vec<f64> = reduced_indices.iter().map(|&i| work[i]).collect();
+    let mut sub_init: Vec<f64> = reduced_indices.iter().map(|&i| work.get(i).copied()).collect::<Option<_>>()?;
     project_theta(&mut sub_init, &sub_bounds);
     for (&orig, &v) in reduced_indices.iter().zip(sub_init.iter()) {
-        work[orig] = v;
+        if let Some(slot) = work.get_mut(orig) {
+            *slot = v;
+        }
     }
-    work[slot_b] = work[slot_a] + delta;
+    let va = *work.get(slot_a)?;
+    *work.get_mut(slot_b)? = va + delta;
 
     let reparam =
         ContrastReparam { reduced_indices: &reduced_indices, pos_a, slot_a, slot_b, delta, full_bounds: &full_bounds, sub_bounds: &sub_bounds };
@@ -1347,9 +1373,15 @@ fn solve_contrast_profile_subproblem_poisson(
         None,
         |sub, w| {
             for (&orig, &v) in reduced_indices.iter().zip(sub.iter()) {
-                w[orig] = v;
+                if let Some(slot) = w.get_mut(orig) {
+                    *slot = v;
+                }
             }
-            w[slot_b] = w[slot_a] + delta;
+            if let Some(&va) = w.get(slot_a)
+                && let Some(wb) = w.get_mut(slot_b)
+            {
+                *wb = va + delta;
+            }
         },
         |cur_obs, w, y_hat, sweep_ref| build_reparameterized_jacobian(eval.with_obs(cur_obs), w, y_hat, &reparam, sweep_ref),
     )?;

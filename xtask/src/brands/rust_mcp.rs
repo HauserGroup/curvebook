@@ -31,8 +31,10 @@ pub(super) fn scan_rust(path: &str, text: &str, out: &mut Vec<BrandHit>) {
     const FMT_TOKS: &str = "table.importPrism importPrism import_prism_bytes project.exportPrism exportPrism export_prism_bytes project_export_prism ExportPrismParams run_project_export_prism <PrismFile </PrismFile> PrismXMLVersion PrismTableMeta";
     let (lines, mut lexer, mut scratch) = (text.lines().collect::<Vec<_>>(), RustLexer::new(text), TokenScratch::default());
     let (strict_ui, is_fmt) = (
-        path.starts_with("crates/ui-egui/src/") || path.starts_with("apps/"),
-        ["crates/format/", "crates/engine/", "crates/mcp/", "apps/"].iter().any(|p| path.starts_with(p)),
+        path.starts_with("crates/ui-egui/src/") || path.starts_with("crates/ui-state/src/") || path.starts_with("apps/"),
+        ["crates/format/", "crates/format-pzfx/", "crates/format-archive/", "crates/engine/", "crates/mcp/", "apps/"]
+            .iter()
+            .any(|p| path.starts_with(p)),
     );
     while !lexer.is_eof() {
         if let Some((start_line, body)) = lexer.try_read_comment() {
@@ -70,8 +72,7 @@ pub(super) fn scan_rust(path: &str, text: &str, out: &mut Vec<BrandHit>) {
                     || lit.text == "cmd.project.exportPrism"
                     || lit.text == "exportPrism",
                 xml: ["<PrismFile", "</PrismFile>", "PrismXMLVersion"].iter().any(|t| lit.text.contains(t)) || lit.text.trim() == "PrismFile",
-                it_stat: strict_ui
-                    && path == "crates/ui-egui/src/i18n.rs"
+                it_stat: (path.starts_with("crates/i18n/src/") || (strict_ui && path == "crates/ui-egui/src/i18n.rs"))
                     && lines.get(lit.start_line.saturating_sub(1)).is_some_and(|l| l.trim_start().starts_with("it:")),
                 test_op: is_format_test_container_literal(path, &lit.text),
             };
@@ -96,7 +97,8 @@ pub(super) fn scan_rust(path: &str, text: &str, out: &mut Vec<BrandHit>) {
 fn is_format_test_container_literal(path: &str, text: &str) -> bool {
     const WORDS: &str = "zip|pzfx|bytes|open |open:|write |save |to prism|finish |import |export |expected |prism json|prism:|batch schema missing";
     let is_test = path.starts_with("tests/") || path.contains("/tests/");
-    ((text.contains("import_prism_bytes") || text.contains("export_prism_bytes")) && (path.starts_with("crates/format/") || is_test))
+    ((text.contains("import_prism_bytes") || text.contains("export_prism_bytes"))
+        && (path.starts_with("crates/format/") || path.starts_with("crates/format-archive/") || is_test))
         || ((is_test || is_prism_format_module_path(path))
             && !text.contains("Prism")
             && text.contains("prism")
@@ -110,7 +112,10 @@ fn is_canonical_format_rust_ident(path: &str, ident: &str) -> bool {
     const FORBIDDEN: &str = "style theme palette logo icon ui widget dialog like clone copy competitor vendor brand title_bar";
     const REQUIRED: &str = "zip pzfx bytes import export open report manifest file path sess host res sum opened inspect container archive cleanroom synthetic merge budget json csv bad nan legacy renamed tpl batch huge test c_prism";
     if path.starts_with("crates/ui-egui/src/")
-        || (!["crates/format/", "crates/engine/", "crates/mcp/", "apps/"].iter().any(|p| path.starts_with(p))
+        || path.starts_with("crates/ui-state/src/")
+        || (!["crates/format/", "crates/format-pzfx/", "crates/format-archive/", "crates/engine/", "crates/mcp/", "apps/"]
+            .iter()
+            .any(|p| path.starts_with(p))
             && !path.starts_with("tools/interop-corpus/"))
     {
         return false;
@@ -127,7 +132,7 @@ fn is_canonical_format_rust_ident(path: &str, ident: &str) -> bool {
     }
     PFX.split_ascii_whitespace().any(|p| ident.starts_with(p))
         || ident == "c_prism"
-        || (path.starts_with("crates/format/tests/") && ident.starts_with("prism_"))
+        || ((path.starts_with("crates/format/tests/") || path.starts_with("crates/format-archive/tests/")) && ident.starts_with("prism_"))
         || toks.iter().any(|t| words_has(REQUIRED, t))
 }
 
@@ -203,7 +208,7 @@ fn scan_mcp_leaf_string(ctx: McpScanCtx<'_>, ptr: &str, text: &str, out: &mut Ve
         {
             return scan_mcp_json_value(ctx, &format!("{ptr}#json"), &inner, out);
         }
-        if ctx.called_tool == Some("export") && text.contains("<svg") {
+        if matches!(ctx.called_tool, Some("export_file" | "export")) && text.contains("<svg") {
             return out.extend(check_svg_metadata(&format!("{}:{ptr}#svg", ctx.source), text));
         }
     }
@@ -215,13 +220,13 @@ fn scan_mcp_leaf_string(ctx: McpScanCtx<'_>, ptr: &str, text: &str, out: &mut Ve
     if matches!(text, "table_import_prism" | "project_export_prism")
         && ((ctx.method == "tools/list" && ctx.entry_tool == Some(text) && top_field("name"))
             || (ctx.method == "tools/call"
-                && matches!(ctx.called_tool, Some("list_toolsets" | "command_list"))
+                && matches!(ctx.called_tool, Some("list_toolsets" | "list_commands" | "command_list"))
                 && (ptr.ends_with("/name") || ptr.ends_with("/mcp_tool"))))
     {
         return;
     }
     let pol = if ctx.method == "tools/list"
-        && matches!(ctx.entry_tool, Some("open_file" | "save_file" | "export"))
+        && matches!(ctx.entry_tool, Some("open_file" | "save_file" | "export_file" | "export"))
         && ptr.contains("/inputSchema/properties/format/enum/")
         && text == "prism"
     {
@@ -230,7 +235,7 @@ fn scan_mcp_leaf_string(ctx: McpScanCtx<'_>, ptr: &str, text: &str, out: &mut Ve
         && matches!(ctx.entry_tool, Some("table_import_prism" | "project_export_prism"))
         && top_field("description"))
         || (ctx.method == "tools/call"
-            && matches!(ctx.called_tool, Some("list_toolsets" | "command_list" | "ui_inspect"))
+            && matches!(ctx.called_tool, Some("list_toolsets" | "list_commands" | "command_list" | "ui_inspect"))
             && (ptr.ends_with("/command_id") || ptr.ends_with("/id") || ptr.ends_with("/widget_id"))
             && (matches!(text, "table.importPrism" | "project.exportPrism")
                 || text.ends_with(".table.importPrism")

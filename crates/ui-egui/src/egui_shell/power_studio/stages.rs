@@ -6,10 +6,11 @@ use egui::Ui;
 
 use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
+use crate::grid_view::format_localized_draft_f64;
 use crate::i18n::tr;
 use crate::inspect::ZLayer;
 use crate::modal_predicates::{ControlEnablement, evaluate_dialog_widget};
-use crate::power_wizard::{PowerEffectInputMode, PowerWizardStage, PowerWizardState};
+use crate::power_wizard::{PowerEffectInputMode, PowerField, PowerWizardStage, PowerWizardState, step_within, without_rounding_dust};
 
 use super::super::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpec};
 use super::super::stat_anova_modal::{ClippedTextSpec, render_clipped_text};
@@ -17,14 +18,14 @@ use super::super::stats_modals::{ModalActionButtonSpec, render_modal_action_butt
 use super::super::ui_kit::{TickSliderSpec, TickSliderStop, tick_slider};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::inputs::{
-    PilotStepperCfg, render_pilot_stepper, render_stage2_anova_inputs, render_stage2_log_rank_inputs, render_stage2_paired_t_inputs,
+    PilotRowCtx, localized_prompt, render_effect_row, render_log_rank_event_inputs, render_stage2_anova_inputs, render_stage2_paired_t_inputs,
     render_stage2_regression_inputs, sync_anova_group_means,
 };
-use super::{PowerResultsSubTab, PowerStudioEguiState, edit_power_state};
+use super::{PowerResultsSubTab, PowerStudioEguiState, edit_power_state, render_calm_next_step_card};
 
 pub(super) fn render_stage1_design(
     ui: &mut Ui,
-    _app: &UiApp,
+    app: &UiApp,
     pw: &PowerWizardState,
     state: &mut PowerStudioEguiState,
     tokens: &Tokens,
@@ -49,19 +50,10 @@ pub(super) fn render_stage1_design(
         ("chi_square", "Chi-Square Goodness / Contingency", PowerTestFamily::ChiSquare, false),
         ("simple_linear", "Simple Linear Regression Slope", PowerTestFamily::SimpleLinearRegression, false),
     ] {
-        let active = if is_surv {
-            pw.family == PowerTestFamily::LogRankSurvival || (pw.survival_log_rank && pw.family == PowerTestFamily::TwoProportions)
-        } else {
-            !pw.survival_log_rank && pw.family == fam
-        };
-        if form.modal_radio(&format!("power.family.{key}"), lbl, active, &en) {
+        if form.modal_radio(&format!("power.family.{key}"), lbl, pw.family == fam, &en) {
             let mut next = pw.clone();
             next.survival_log_rank = is_surv;
             next.set_family(fam);
-            if is_surv {
-                next.sync_survival_proportions();
-                let _ = next.recalculate();
-            }
             intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
         }
     }
@@ -96,32 +88,39 @@ pub(super) fn render_stage1_design(
         let step = form.stepper_row(StepperRowSpec::new("power.design.anova_groups", "Number of Groups (k)", &pw.anova_groups.to_string()));
         if step != 0 {
             edit_power_state(pw, intents, |next| {
-                next.anova_groups = (next.anova_groups as isize + step as isize).clamp_or_lo(2, 24) as usize;
+                next.anova_groups = step_within(Some(next.anova_groups as f64), 0.0, f64::from(step), 2.0, 24.0) as usize;
                 sync_anova_group_means(next);
             });
         }
     } else if pw.family == PowerTestFamily::ChiSquare {
         form.ui.add_space(4.0);
-        let step =
-            form.stepper_row(StepperRowSpec::new("power.design.chi2_df", "Chi-Square Degrees of Freedom (df)", &format!("{:.0}", pw.chi_square_df)));
+        let df_text = format_localized_draft_f64(pw.chi_square_df, &app.locale_preset);
+        let step = form.stepper_row(StepperRowSpec::new("power.design.chi2_df", "Chi-Square Degrees of Freedom (df)", &df_text));
         if step != 0 {
             edit_power_state(pw, intents, |next| {
-                next.chi_square_df = (next.chi_square_df + f64::from(step)).clamp_or_lo(1.0, 40.0);
+                next.chi_square_df = step_within(Some(next.chi_square_df), 0.0, f64::from(step), 1.0, 40.0);
             });
         }
     }
 
     form.ui.add_space(8.0);
+    let compute_en = if let Some(prompt) = pw.awaiting_effect_prompt() {
+        ControlEnablement::disabled(prompt)
+    } else if let Some(ref err) = pw.validation_error {
+        ControlEnablement::disabled(err.clone())
+    } else {
+        ControlEnablement::enabled()
+    };
     if render_modal_action_button(
         form.ui,
         tokens,
         form.meta,
         ModalActionButtonSpec {
             widget_id: "power.compute_defaults",
-            label: "Compute Immediately with Defaults →",
+            label: "Calculate with α/Power Defaults →",
             primary: false,
             selected: false,
-            enablement: &en,
+            enablement: &compute_en,
         },
     ) {
         let mut next = pw.clone();
@@ -137,6 +136,7 @@ pub(super) fn render_stage2_effect(
     ui: &mut Ui,
     app: &UiApp,
     pw: &PowerWizardState,
+    state: &mut PowerStudioEguiState,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -146,10 +146,31 @@ pub(super) fn render_stage2_effect(
         tr(tokens.locale, "pw.sec.effect_pilot"),
         "Enter the expected effect size directly or estimate it from pilot means, standard deviations, or proportions.",
     );
-    if let Some(use_direct) = form.segmented_row([
-        SegmentItem::new("power.effect_mode.pilot", "Pilot Data Inputs", false, pw.effect_mode != PowerEffectInputMode::Standardized),
-        SegmentItem::new("power.effect_mode.direct", "Direct Standardized Effect", true, pw.effect_mode == PowerEffectInputMode::Standardized),
-    ]) {
+    if let Some(prompt) = pw.awaiting_effect_prompt() {
+        form.ui.add_space(4.0);
+        render_calm_next_step_card(
+            &mut form,
+            "power.effect.empty_prompt",
+            localized_prompt(tokens.locale, prompt),
+            Some("Enter a value below, switch to Pilot Data Inputs, or choose a Cohen benchmark as a reference."),
+        );
+        form.ui.add_space(4.0);
+    } else if pw.solve_target == PowerSolveTarget::DetectableEffect {
+        form.ui.add_space(4.0);
+        render_calm_next_step_card(
+            &mut form,
+            "power.effect.mde_note",
+            "Solving for minimum detectable effect — no expected effect size is required.",
+            None,
+        );
+        form.ui.add_space(4.0);
+    }
+    if PowerWizardState::supports_pilot_input_mode(pw.family)
+        && let Some(use_direct) = form.segmented_row([
+            SegmentItem::new("power.effect_mode.pilot", "Pilot Data Inputs", false, pw.effect_mode != PowerEffectInputMode::Standardized),
+            SegmentItem::new("power.effect_mode.direct", "Direct Standardized Effect", true, pw.effect_mode == PowerEffectInputMode::Standardized),
+        ])
+    {
         edit_power_state(pw, intents, |next| {
             if use_direct {
                 next.effect_mode = PowerEffectInputMode::Standardized;
@@ -162,12 +183,14 @@ pub(super) fn render_stage2_effect(
                 };
                 if next.effect_mode == PowerEffectInputMode::MeansAndSd
                     && matches!(next.family, PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::TwoSamplePairedT | PowerTestFamily::OneSampleT)
+                    && let (Some(m1), Some(md)) = (next.pilot_mean1, next.mean_diff)
                 {
-                    next.pilot_mean2 = next.pilot_mean1 + next.mean_diff;
+                    next.pilot_mean2 = Some(m1 + md);
                 } else if next.family == PowerTestFamily::OneWayAnova {
                     sync_anova_group_means(next);
                 }
             }
+            next.align_effect_direction_for_tail();
         });
     }
 
@@ -181,6 +204,8 @@ pub(super) fn render_stage2_effect(
         SegmentItem::new("power.pilot.preset.medium", "Medium", "medium", false),
         SegmentItem::new("power.pilot.preset.large", "Large", "large", false),
     ]) {
+        state.effect_input_errors.clear();
+        state.effect_input_generation = state.effect_input_generation.wrapping_add(1);
         edit_power_state(pw, intents, |next| {
             let eff = match (next.family, k) {
                 (PowerTestFamily::OneWayAnova, "small") => 0.10,
@@ -196,139 +221,89 @@ pub(super) fn render_stage2_effect(
                 (_, "medium") => 0.50,
                 (_, _) => 0.80,
             };
-            next.standardized_effect = eff;
+            next.standardized_effect = Some(eff);
             next.effect_mode = PowerEffectInputMode::Standardized;
             if matches!(next.family, PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::TwoSamplePairedT | PowerTestFamily::OneSampleT) {
-                next.mean_diff = eff * next.sd.max(0.01);
-                next.pilot_mean2 = next.pilot_mean1 + next.mean_diff;
-            } else if next.family == PowerTestFamily::LogRankSurvival || (next.family == PowerTestFamily::TwoProportions && next.survival_log_rank) {
-                next.survival_hazard_ratio = match k {
+                if let Some(sd) = next.sd.filter(|v| v.is_finite() && *v > 0.0) {
+                    let mean_diff = without_rounding_dust(eff * sd);
+                    next.mean_diff = Some(mean_diff);
+                    if let Some(m1) = next.pilot_mean1 {
+                        next.pilot_mean2 = Some(m1 + mean_diff);
+                    }
+                }
+            } else if next.family == PowerTestFamily::LogRankSurvival {
+                let hazard_ratio = match k {
                     "small" => 0.82,
                     "medium" => 0.65,
                     _ => 0.48,
                 };
-                next.sync_survival_proportions();
+                next.set_field(PowerField::HazardRatio, Some(hazard_ratio));
             } else if next.family == PowerTestFamily::TwoProportions {
-                next.p1 = 0.30;
-                next.p2 = match k {
+                next.p1 = Some(0.30);
+                next.p2 = Some(match k {
                     "small" => 0.40,
                     "medium" => 0.54,
                     _ => 0.68,
-                };
+                });
                 next.effect_mode = PowerEffectInputMode::Proportions;
             } else if next.family == PowerTestFamily::SimpleLinearRegression {
-                next.r_squared = eff / (1.0 + eff);
+                next.r_squared = Some(without_rounding_dust(eff / (1.0 + eff)));
             }
+            next.align_effect_direction_for_tail();
         });
     }
 
     form.ui.add_space(6.0);
-    let _ = app;
-    let eff = pw.derived_standardized_effect().unwrap_or(pw.standardized_effect);
-    if pw.effect_mode == PowerEffectInputMode::Standardized {
-        let eff_str = format!("{:.3}", pw.standardized_effect);
-        render_pilot_stepper(
-            &mut form,
-            pw,
-            PilotStepperCfg { id_prefix: "power.pilot.std", label: pw.family.default_effect_label(), value_text: &eff_str, derive_eff: false },
-            intents,
-            |next, d| {
-                next.standardized_effect = (next.standardized_effect + f64::from(d) * 0.05).clamp_or_lo(0.05, 5.0);
-            },
-        );
-    } else {
-        match pw.family {
-            PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::OneSampleT => {
-                let md_str = format!("{:.2}", pw.mean_diff);
-                render_pilot_stepper(
-                    &mut form,
-                    pw,
-                    PilotStepperCfg {
-                        id_prefix: "power.pilot.mean_diff",
-                        label: tr(tokens.locale, "pw.pilot.mean_diff"),
-                        value_text: &md_str,
-                        derive_eff: true,
-                    },
-                    intents,
-                    |next, d| {
-                        next.mean_diff = (next.mean_diff + f64::from(d) * 0.5).max(0.05);
-                        next.pilot_mean2 = next.pilot_mean1 + next.mean_diff;
-                    },
-                );
-                let sd_str = format!("{:.2}", pw.sd);
-                render_pilot_stepper(
-                    &mut form,
-                    pw,
-                    PilotStepperCfg {
-                        id_prefix: "power.pilot.sd",
-                        label: tr(tokens.locale, "pw.pilot.common_sd"),
-                        value_text: &sd_str,
-                        derive_eff: true,
-                    },
-                    intents,
-                    |next, d| {
-                        next.sd = (next.sd + f64::from(d) * 0.5).max(0.05);
-                    },
-                );
+    let preset = &app.locale_preset;
+    let mut ctx = PilotRowCtx { pw, state, preset, intents };
+    let direct = pw.effect_mode == PowerEffectInputMode::Standardized;
+    match pw.family {
+        PowerTestFamily::TwoSampleUnpairedT if !direct => {
+            for field in [PowerField::MeanDiff, PowerField::Sd, PowerField::SdGroup2] {
+                render_effect_row(&mut form, &mut ctx, field);
             }
-            PowerTestFamily::TwoSamplePairedT => render_stage2_paired_t_inputs(&mut form, pw, intents),
-            PowerTestFamily::OneWayAnova => render_stage2_anova_inputs(&mut form, pw, intents),
-            PowerTestFamily::LogRankSurvival => render_stage2_log_rank_inputs(&mut form, pw, intents),
-            PowerTestFamily::TwoProportions if pw.survival_log_rank => render_stage2_log_rank_inputs(&mut form, pw, intents),
-            PowerTestFamily::TwoProportions => {
-                let p1_str = format!("{:.2}", pw.p1);
-                render_pilot_stepper(
-                    &mut form,
-                    pw,
-                    PilotStepperCfg { id_prefix: "power.pilot.p1", label: tr(tokens.locale, "pw.pilot.p1"), value_text: &p1_str, derive_eff: false },
-                    intents,
-                    |next, d| {
-                        next.p1 = (next.p1 + f64::from(d) * 0.05).clamp_or_lo(0.02, 0.98);
-                    },
-                );
-                let p2_str = format!("{:.2}", pw.p2);
-                render_pilot_stepper(
-                    &mut form,
-                    pw,
-                    PilotStepperCfg { id_prefix: "power.pilot.p2", label: tr(tokens.locale, "pw.pilot.p2"), value_text: &p2_str, derive_eff: false },
-                    intents,
-                    |next, d| {
-                        next.p2 = (next.p2 + f64::from(d) * 0.05).clamp_or_lo(0.02, 0.98);
-                    },
-                );
-            }
-            PowerTestFamily::SimpleLinearRegression => render_stage2_regression_inputs(&mut form, pw, intents),
-            PowerTestFamily::Correlation | PowerTestFamily::ChiSquare => {
-                let hi = if pw.family == PowerTestFamily::Correlation { 0.95 } else { 5.0 };
-                let eff_str = format!("{:.3}", pw.standardized_effect);
-                render_pilot_stepper(
-                    &mut form,
-                    pw,
-                    PilotStepperCfg {
-                        id_prefix: "power.pilot.std",
-                        label: pw.family.default_effect_label(),
-                        value_text: &eff_str,
-                        derive_eff: false,
-                    },
-                    intents,
-                    move |next, d| {
-                        next.standardized_effect = (next.standardized_effect + f64::from(d) * 0.05).clamp_or_lo(0.05, hi);
-                    },
-                );
+        }
+        PowerTestFamily::OneSampleT if !direct => {
+            render_effect_row(&mut form, &mut ctx, PowerField::MeanDiff);
+            render_effect_row(&mut form, &mut ctx, PowerField::Sd);
+        }
+        PowerTestFamily::TwoSamplePairedT if !direct => render_stage2_paired_t_inputs(&mut form, &mut ctx),
+        PowerTestFamily::OneWayAnova if !direct => render_stage2_anova_inputs(&mut form, &mut ctx),
+        PowerTestFamily::SimpleLinearRegression if !direct => render_stage2_regression_inputs(&mut form, &mut ctx),
+        PowerTestFamily::TwoProportions if !direct => {
+            render_effect_row(&mut form, &mut ctx, PowerField::P1);
+            render_effect_row(&mut form, &mut ctx, PowerField::P2);
+        }
+        PowerTestFamily::LogRankSurvival => {
+            render_effect_row(&mut form, &mut ctx, if direct { PowerField::StandardizedEffect } else { PowerField::HazardRatio });
+            render_log_rank_event_inputs(&mut form, &mut ctx);
+        }
+        _ => {
+            render_effect_row(&mut form, &mut ctx, PowerField::StandardizedEffect);
+            if pw.family == PowerTestFamily::TwoProportions && pw.solve_target == PowerSolveTarget::DetectableEffect {
+                render_effect_row(&mut form, &mut ctx, PowerField::P1);
             }
         }
     }
 
     form.ui.add_space(6.0);
+    let derived = pw.derived_standardized_effect();
+    let derived_text = match derived {
+        Some(eff) => {
+            let derived_eff_str = crate::grid_view::localize_decimal_str(format!("{eff:.3}"), preset);
+            format!("Derived Standardized {}: {derived_eff_str}", pw.family.default_effect_label())
+        }
+        None => format!("Derived Standardized {}: —", pw.family.default_effect_label()),
+    };
     render_clipped_text(
         form.ui,
         form.meta,
         ClippedTextSpec {
             widget_id: "power.effect.derived_summary",
             role: "status",
-            text: &format!("Derived Standardized {}: {eff:.3}", pw.family.default_effect_label()),
-            font_size: 12.0,
-            color: tokens.text_strong,
+            text: &derived_text,
+            font_size: tokens.metrics.font_ui_small_pt,
+            color: if derived.is_some() { tokens.text_strong } else { tokens.text_muted },
             z_layer: ZLayer::ModalDialog,
             tooltip: None,
             record_meta: true,
@@ -365,7 +340,10 @@ pub(super) fn render_stage3_alpha_power(
         ],
         |&v| pw.two_tailed == v,
     ) {
-        edit_power_state(pw, intents, |next| next.two_tailed = two_tailed);
+        edit_power_state(pw, intents, |next| {
+            next.two_tailed = two_tailed;
+            next.align_effect_direction_for_tail();
+        });
     }
 
     if !pw.two_tailed
@@ -375,7 +353,10 @@ pub(super) fn render_stage3_alpha_power(
             SegmentItem::new("power.tail.less", "H₁ < 0 (Less)", false, !pw.one_sided_greater),
         ])
     {
-        edit_power_state(pw, intents, |next| next.one_sided_greater = greater);
+        edit_power_state(pw, intents, |next| {
+            next.one_sided_greater = greater;
+            next.align_effect_direction_for_tail();
+        });
     }
 
     form.ui.add_space(6.0);
@@ -383,7 +364,7 @@ pub(super) fn render_stage3_alpha_power(
     if let Some(val) = form.segmented_row(
         [("010", 0.10), ("005", 0.05), ("001", 0.01), ("0001", 0.001)]
             .into_iter()
-            .map(|(k, val)| SegmentItem::new(format!("power.stage3.alpha.{k}"), format!("α={val}"), val, (pw.alpha - val).abs() < 1e-4)),
+            .map(|(k, val)| SegmentItem::new(format!("power.stage3.alpha.{k}"), format!("α={val}"), val, (pw.alpha - val).abs() < 1e-12)),
     ) {
         edit_power_state(pw, intents, |next| next.alpha = val);
     }
@@ -393,20 +374,22 @@ pub(super) fn render_stage3_alpha_power(
         "Target Power (1 - β)",
         "Probability of detecting the specified true effect (1 minus Type II error rate), conventionally 0.80 or 0.90.",
     );
-    let pwr_val_text = format!("{:.0}%", pw.target_power * 100.0);
+    let pwr_val_text = format!("{}%", format_localized_draft_f64(without_rounding_dust(pw.target_power * 100.0), &app.locale_preset));
     let pwr_stops = [
         TickSliderStop { value: 0.80, label: "80%", widget_id: Some("power.stage3.power.80") },
         TickSliderStop { value: 0.85, label: "85%", widget_id: Some("power.stage3.power.85") },
         TickSliderStop { value: 0.90, label: "90%", widget_id: Some("power.stage3.power.90") },
         TickSliderStop { value: 0.95, label: "95%", widget_id: Some("power.stage3.power.95") },
     ];
+    let pwr_enabled = pw.solve_target != PowerSolveTarget::Power;
+    let pwr_disabled_reason = (!pwr_enabled).then_some("Target power is solved automatically when solving for Power.");
     if let Some(val) = tick_slider(
         form.ui,
         form.tokens,
         form.meta,
         &TickSliderSpec {
             widget_id: "power.stage3.power_slider",
-            label: "Target Power (1 - β)",
+            label: "Target Power (1 \u{2212} \u{03b2})",
             value: pw.target_power,
             min: 0.50,
             max: 0.99,
@@ -415,9 +398,9 @@ pub(super) fn render_stage3_alpha_power(
             ticks: &pwr_stops,
             width: None,
             compact: false,
-            enabled: true,
-            disabled_reason: None,
-            tooltip: Some("Target statistical power (1 - β) from 50% to 99%"),
+            enabled: pwr_enabled,
+            disabled_reason: pwr_disabled_reason,
+            tooltip: Some("Target statistical power (1 \u{2212} \u{03b2}) from 50% to 99%"),
             z_layer: ZLayer::ModalDialog,
         },
     ) {

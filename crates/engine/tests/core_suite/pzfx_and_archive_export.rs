@@ -5,21 +5,14 @@
 //! - `table.importPrism` live-analysis recalculation in one undo step preserving `ResultStatus::Imported` snapshots
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::prelude::*;
 use std::fs;
 use std::path::Path;
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ColumnDesignHint, ColumnTable, ConstantValue, DataSheet, ErrorCode, ImportedSnapshotSpec, InfoSheet, ProjectDocument,
-    ResultCell, ResultProvenance, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId, TableArchetype,
-};
 use curvebook_engine::services::load_project_from_bytes;
-use curvebook_engine::{ExternalPathPolicy, Session};
 use curvebook_format::registry::DESC_PRISM;
 use curvebook_format::{ZipArchive, ZipWriter, compare_pzfx_data_layer, import_pzfx_bytes, open_project_bytes, save_project_bytes};
 use curvebook_palette::Rgba8;
-use serde_json::json;
-
-use super::common::{TempDir, decode_base64, encode_base64, err_cmd, ok_cmd, xy_sheet};
 
 fn seed_rich_project_session(dir: &TempDir) -> (Session, std::path::PathBuf) {
     let mut doc = ProjectDocument::new("Track 3B Export Study").unwrap();

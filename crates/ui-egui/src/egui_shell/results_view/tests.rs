@@ -205,7 +205,13 @@ fn r20_10_bounded_sampling_and_ci_first_layout_720_and_540_and_ellipsized_meta()
                 egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width_pt, 420.0))), ..Default::default() },
                 |ui| {
                     meta.begin_pass(ui.ctx());
-                    report = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents);
+                    report = render_results_view_for_sheet(
+                        ui,
+                        ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                        &mut rv,
+                        &mut meta,
+                        &mut intents,
+                    );
                 },
             );
             out.textures_delta.clear();
@@ -259,7 +265,13 @@ fn r20_10_bounded_sampling_and_ci_first_layout_720_and_540_and_ellipsized_meta()
         let mut out =
             ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(540.0, 420.0))), ..Default::default() }, |ui| {
                 meta.begin_pass(ui.ctx());
-                let _ = render_results_view_for_sheet(ui, &narrow_app, Some(&narrow_id), &mut rv, &tokens, true, &mut meta, &mut intents);
+                let _ = render_results_view_for_sheet(
+                    ui,
+                    ResultsViewRenderInput { app: &narrow_app, sheet_id: Some(&narrow_id), tokens: &tokens, enabled: true },
+                    &mut rv,
+                    &mut meta,
+                    &mut intents,
+                );
             });
         out.textures_delta.clear();
     }
@@ -288,7 +300,13 @@ fn r20_10_r20_13_underline_tabs_ghost_actions_subheader_and_sig_p_across_themes(
             let mut out =
                 ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))), ..Default::default() }, |ui| {
                     meta.begin_pass(ui.ctx());
-                    let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents);
+                    let _ = render_results_view_for_sheet(
+                        ui,
+                        ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                        &mut rv,
+                        &mut meta,
+                        &mut intents,
+                    );
                 });
             out.textures_delta.clear();
             shapes = out.shapes;
@@ -317,7 +335,13 @@ fn r20_10_r20_13_underline_tabs_ghost_actions_subheader_and_sig_p_across_themes(
         let mut out =
             ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))), ..Default::default() }, |ui| {
                 meta.begin_pass(ui.ctx());
-                let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents);
+                let _ = render_results_view_for_sheet(
+                    ui,
+                    ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                    &mut rv,
+                    &mut meta,
+                    &mut intents,
+                );
             });
         out.textures_delta.clear();
         let new_g = meta.find_by_widget_id("result.new_graph_from_tab").expect("PlotReadyMatrix action");
@@ -428,7 +452,13 @@ fn r20_6_ambiguous_nl_banner_renders_once_and_preserves_ext01() {
     let mut intents = PendingUiIntents::new();
     let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 480.0))), ..Default::default() }, |ui| {
         meta.begin_pass(ui.ctx());
-        let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents);
+        let _ = render_results_view_for_sheet(
+            ui,
+            ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+            &mut rv,
+            &mut meta,
+            &mut intents,
+        );
     });
     out.textures_delta.clear();
     assert!(meta.find_by_widget_id("result.ambiguity_callout").is_none(), "NL sheet must not render legacy top ambiguity_callout");
@@ -515,7 +545,13 @@ fn r20_21_results_diagnostic_headers_precision_and_signed_hougaard_tooltips() {
                 let mut meta = FrameInspectMeta::new();
                 let mut intents = PendingUiIntents::new();
                 meta.begin_pass(ui.ctx());
-                let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents);
+                let _ = render_results_view_for_sheet(
+                    ui,
+                    ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                    &mut rv,
+                    &mut meta,
+                    &mut intents,
+                );
                 if let Some(c0) = meta.find_by_widget_id("result.cell.0.0") {
                     r_prec = c0.clipped_rect;
                 }
@@ -711,7 +747,13 @@ fn r27_5_narrow_split_never_hides_pvalues_statistics_integers_or_long_ci() {
                     let mut meta = FrameInspectMeta::new();
                     let mut intents = PendingUiIntents::new();
                     meta.begin_pass(ui.ctx());
-                    let _ = render_results_view_for_sheet(ui, app, Some(&rs_id), rv, &tokens, true, &mut meta, &mut intents);
+                    let _ = render_results_view_for_sheet(
+                        ui,
+                        ResultsViewRenderInput { app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                        rv,
+                        &mut meta,
+                        &mut intents,
+                    );
                     captured_meta = meta;
                 },
             );
@@ -941,7 +983,13 @@ fn header_click_selects_column_cmd_click_toggles_discontiguous_and_manual_col_re
         let mut out =
             ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))), ..Default::default() }, |ui| {
                 meta.begin_pass(ui.ctx());
-                let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents);
+                let _ = render_results_view_for_sheet(
+                    ui,
+                    ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                    &mut rv,
+                    &mut meta,
+                    &mut intents,
+                );
             });
         out.textures_delta.clear();
     }
@@ -968,7 +1016,13 @@ fn header_click_selects_column_cmd_click_toggles_discontiguous_and_manual_col_re
         |ui| {
             meta = FrameInspectMeta::new();
             meta.begin_pass(ui.ctx());
-            let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents);
+            let _ = render_results_view_for_sheet(
+                ui,
+                ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                &mut rv,
+                &mut meta,
+                &mut intents,
+            );
         },
     );
     out.textures_delta.clear();
@@ -990,7 +1044,13 @@ fn header_click_selects_column_cmd_click_toggles_discontiguous_and_manual_col_re
         |ui| {
             meta = FrameInspectMeta::new();
             meta.begin_pass(ui.ctx());
-            let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents2);
+            let _ = render_results_view_for_sheet(
+                ui,
+                ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                &mut rv,
+                &mut meta,
+                &mut intents2,
+            );
         },
     );
     out2.textures_delta.clear();
@@ -1013,7 +1073,13 @@ fn header_click_selects_column_cmd_click_toggles_discontiguous_and_manual_col_re
             meta = FrameInspectMeta::new();
             meta.begin_pass(ui.ctx());
             let mut intents3 = PendingUiIntents::new();
-            let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents3);
+            let _ = render_results_view_for_sheet(
+                ui,
+                ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                &mut rv,
+                &mut meta,
+                &mut intents3,
+            );
         },
     );
     out3.textures_delta.clear();
@@ -1032,7 +1098,13 @@ fn header_click_selects_column_cmd_click_toggles_discontiguous_and_manual_col_re
                     meta = FrameInspectMeta::new();
                     meta.begin_pass(ui.ctx());
                     let mut intents = PendingUiIntents::new();
-                    let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents);
+                    let _ = render_results_view_for_sheet(
+                        ui,
+                        ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                        &mut rv,
+                        &mut meta,
+                        &mut intents,
+                    );
                 },
             );
             output.textures_delta.clear();
@@ -1050,7 +1122,13 @@ fn header_click_selects_column_cmd_click_toggles_discontiguous_and_manual_col_re
             meta = FrameInspectMeta::new();
             meta.begin_pass(ui.ctx());
             let mut intents5 = PendingUiIntents::new();
-            let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents5);
+            let _ = render_results_view_for_sheet(
+                ui,
+                ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                &mut rv,
+                &mut meta,
+                &mut intents5,
+            );
         });
     out5.textures_delta.clear();
     let resized_w = meta.find_by_widget_id("result.header.col.0").expect("col 0 header").unclipped_rect.width();
@@ -1062,7 +1140,13 @@ fn header_click_selects_column_cmd_click_toggles_discontiguous_and_manual_col_re
             meta = FrameInspectMeta::new();
             meta.begin_pass(ui.ctx());
             let mut intents6 = PendingUiIntents::new();
-            let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents6);
+            let _ = render_results_view_for_sheet(
+                ui,
+                ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                &mut rv,
+                &mut meta,
+                &mut intents6,
+            );
         });
     out6.textures_delta.clear();
     let reset_w = meta.find_by_widget_id("result.header.col.0").expect("col 0 header").unclipped_rect.width();
@@ -1073,4 +1157,293 @@ fn header_click_selects_column_cmd_click_toggles_discontiguous_and_manual_col_re
 fn concise_tab_labels_shorten_multiple_comparisons_prefix() {
     assert_eq!(concise_result_tab_label("Multiple comparisons: Row 1").as_ref(), "Comparisons: Row 1");
     assert_eq!(concise_result_tab_label("ANOVA table").as_ref(), "ANOVA table");
+}
+
+#[test]
+fn se_driven_rounding_in_results_view_preserves_full_precision_tooltip_and_clipboard_copy() {
+    use super::formatting::{format_result_cell_semantic_with_se, full_precision_detail_for_cell};
+    use curvebook_doc::ResultTabSeContext;
+
+    let raw_est = 1.234_567_89_f64;
+    let raw_se = 0.034_123_45_f64;
+    let raw_lo = 1.167_234_56_f64;
+    let raw_hi = 1.301_901_22_f64;
+
+    let tab = ResultTab {
+        id: String::from("params"),
+        title: String::from("Best-Fit Values"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("Best-fit value"), String::from("Std. Error"), String::from("95% CI")],
+        row_labels: vec![String::from("Slope")],
+        rows: vec![vec![
+            ResultCell::Number { value: raw_est, prefix: None, units: None },
+            ResultCell::Number { value: raw_se, prefix: None, units: None },
+            ResultCell::ConfidenceInterval { lower: CiBound::Finite(raw_lo), upper: CiBound::Finite(raw_hi) },
+        ]],
+        footnotes: Vec::new(),
+    };
+
+    let se_ctx = ResultTabSeContext::from_tab(&tab);
+    let est_disp = format_result_cell_semantic_with_se(&tab.rows[0][0], PValueFormat::FourDecimal, false, None, se_ctx.decimals_for_cell(0, 0), "en");
+    let se_disp = format_result_cell_semantic_with_se(&tab.rows[0][1], PValueFormat::FourDecimal, false, None, se_ctx.decimals_for_cell(0, 1), "en");
+    let ci_disp = format_result_cell_semantic_with_se(&tab.rows[0][2], PValueFormat::FourDecimal, false, None, se_ctx.decimals_for_cell(0, 2), "en");
+
+    assert_eq!(est_disp.text, "1.235");
+    assert_eq!(se_disp.text, "0.034");
+    assert_eq!(ci_disp.text, "[1.167, 1.302]");
+
+    // Full-precision tooltip surfaces the unrounded stored f64 value.
+    let tip = full_precision_detail_for_cell(&tab.rows[0][0], &est_disp.text, "en", &crate::i18n::LocalePreset::for_locale("en"))
+        .expect("full-precision tooltip");
+    assert!(tip.contains("1.23456789"), "expected full stored value in tooltip, got {tip}");
+
+    // Explicit user sig-fig override takes precedence over SE-driven rounding.
+    let override_disp =
+        format_result_cell_semantic_with_se(&tab.rows[0][0], PValueFormat::FourDecimal, false, Some(6), se_ctx.decimals_for_cell(0, 0), "en");
+    assert_eq!(override_disp.text, "1.23457");
+}
+
+#[test]
+fn result_visible_rows_cache_reuses_arc_and_invalidates_on_collapse_or_mutation() {
+    use std::sync::Arc;
+
+    use super::table_paint::cached_result_visible_rows;
+
+    let ctx = egui::Context::default();
+    let scope = egui::Id::unique("pane_primary");
+    let sid = SheetId::new("res-1");
+    let tab = ResultTab {
+        id: String::from("main"),
+        title: String::from("Summary"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("Value")],
+        row_labels: vec![String::from("Section A"), String::from("Row 1"), String::from("Row 2")],
+        rows: vec![
+            vec![ResultCell::Empty],
+            vec![ResultCell::Number { value: 1.0, units: None, prefix: None }],
+            vec![ResultCell::Number { value: 2.0, units: None, prefix: None }],
+        ],
+        footnotes: Vec::new(),
+    };
+    let mut state = ResultsViewEguiState::default();
+
+    let first = cached_result_visible_rows(&ctx, scope, &sid, 0, 10, &tab, &state);
+    let second = cached_result_visible_rows(&ctx, scope, &sid, 0, 10, &tab, &state);
+    assert!(Arc::ptr_eq(&first, &second), "steady frames must reuse cached Arc<ResultVisibleRows>");
+    assert_eq!(first.len(), 3);
+
+    // Collapsing via UI toggle (rev bump + set insert) invalidates cache immediately.
+    let sec_key = ResultVisibleRows::section_key(&sid, &tab, 0);
+    state.collapsed_sections.insert(sec_key.clone());
+    state.collapsed_sections_rev = state.collapsed_sections_rev.wrapping_add(1);
+    let collapsed = cached_result_visible_rows(&ctx, scope, &sid, 0, 10, &tab, &state);
+    assert!(!Arc::ptr_eq(&second, &collapsed));
+    assert_eq!(collapsed.len(), 1);
+
+    // Direct set mutation without rev bump (e.g. expand_for_raw_row) also invalidates cache.
+    state.collapsed_sections.remove(&sec_key);
+    let expanded = cached_result_visible_rows(&ctx, scope, &sid, 0, 10, &tab, &state);
+    assert!(!Arc::ptr_eq(&collapsed, &expanded));
+    assert_eq!(expanded.len(), 3);
+
+    // Mutation sequence bump invalidates cache even when collapsed state is unchanged.
+    let mutated = cached_result_visible_rows(&ctx, scope, &sid, 0, 11, &tab, &state);
+    assert!(!Arc::ptr_eq(&expanded, &mutated));
+}
+
+#[test]
+fn interactive_accesskit_gated_frame_populates_viewport_rect_and_paints_results_table() {
+    let (doc, _rs_id) = make_nl_test_sheet();
+    let app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    let mut views = crate::egui_shell::EguiShellViewState::default();
+    let mut meta = FrameInspectMeta::default();
+    let mut intents = crate::egui_shell::PendingUiIntents::default();
+
+    let ctx = egui::Context::default();
+    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("cb.interactive_accesskit_gated"), true));
+    let screen = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 800.0));
+    let raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+
+    let mut output = ctx.run_ui(raw, |ui| {
+        crate::egui_shell::inspect_bridge::render_egui_shell_frame_with_host(ui, &app, &mut views, &mut meta, &mut intents, false);
+    });
+    output.textures_delta.clear();
+
+    assert!(meta.viewport_rect.is_positive(), "meta.viewport_rect must be populated even when interactive AccessKit gating is enabled");
+    assert_eq!(meta.viewport_rect, screen);
+    assert!(!collect_text_colors(&output.shapes, "Best-fit value").is_empty(), "results table header must paint under interactive AccessKit gating");
+    assert!(!collect_text_colors(&output.shapes, "LogIC50").is_empty(), "results table row label must paint under interactive AccessKit gating");
+    assert!(!collect_text_colors(&output.shapes, "Unstable").is_empty(), "results table cell text must paint under interactive AccessKit gating");
+}
+
+#[test]
+fn cb_1286_and_cb_1332_se_context_reuses_cached_arc_and_gc_evicts_when_omitted() -> Result<(), &'static str> {
+    use std::sync::Arc;
+
+    let (doc, sid) = make_nl_test_sheet();
+    let rs = doc.result_sheet(&sid).ok_or("missing NL result sheet")?;
+    let tab = &rs.tabs[0];
+    let ctx = egui::Context::default();
+
+    let mut first = Arc::new(curvebook_doc::ResultTabSeContext::from_tab(tab));
+    let mut second = Arc::clone(&first);
+    let mut out = ctx.run_ui(egui::RawInput::default(), |_ui| {
+        first = super::table_layout::cached_result_se_context(&ctx, &sid, 0, 10, tab);
+        second = super::table_layout::cached_result_se_context(&ctx, &sid, 0, 10, tab);
+    });
+    out.textures_delta.clear();
+    assert!(Arc::ptr_eq(&first, &second), "same mutation_seq must reuse cached Arc<ResultTabSeContext>");
+
+    let mut mutated = Arc::clone(&first);
+    let mut out2 = ctx.run_ui(egui::RawInput::default(), |_ui| {
+        mutated = super::table_layout::cached_result_se_context(&ctx, &sid, 0, 11, tab);
+    });
+    out2.textures_delta.clear();
+    assert!(!Arc::ptr_eq(&first, &mutated), "mutation_seq bump must rebuild CachedResultSeContext");
+
+    // Frame N+1 omits cached_result_se_context -> EguiMemoryGc sweeps the cached entry on pass end.
+    let mut out3 = ctx.run_ui(egui::RawInput::default(), |_ui| {});
+    out3.textures_delta.clear();
+    let mut rebuilt = Arc::clone(&mutated);
+    let mut out4 = ctx.run_ui(egui::RawInput::default(), |_ui| {
+        rebuilt = super::table_layout::cached_result_se_context(&ctx, &sid, 0, 11, tab);
+    });
+    out4.textures_delta.clear();
+    assert!(!Arc::ptr_eq(&mutated, &rebuilt), "EguiMemoryGc must evict CachedResultSeContext after an omitted frame");
+    Ok(())
+}
+
+#[test]
+fn results_view_resize_handles_expose_labeled_splitter_accesskit_nodes() {
+    let (doc, _rs_id) = make_nl_test_sheet();
+    let app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    let mut views = crate::egui_shell::EguiShellViewState::default();
+    let mut meta = FrameInspectMeta::default();
+    let mut intents = crate::egui_shell::PendingUiIntents::default();
+
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 800.0));
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+        crate::egui_shell::inspect_bridge::render_egui_shell_frame_with_host(ui, &app, &mut views, &mut meta, &mut intents, false);
+    });
+    out.textures_delta.clear();
+
+    let update = out.platform_output.accesskit_update.as_ref().expect("accesskit update");
+    let splitter_labels: Vec<&str> =
+        update.nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::Splitter).filter_map(|(_, n)| n.label()).collect();
+    assert!(splitter_labels.contains(&"Resize Row Stub Column"), "missing row-stub splitter label: {splitter_labels:?}");
+    assert!(splitter_labels.iter().any(|l| l.starts_with("Resize Best-fit value Column")), "missing column splitter label: {splitter_labels:?}");
+}
+
+#[test]
+fn results_find_matches_localized_status_text_and_se_aligned_decimals() {
+    use crate::egui_shell::sheet_find_bar::find_matches_in_result_sheet_with_locale;
+
+    let (doc, sid) = make_nl_test_sheet();
+    let rs = doc.result_sheet(&sid).expect("nl result sheet");
+    // In German locale, "Unstable" renders as "Instabil" and must be found by Cmd+F.
+    let de_hits = find_matches_in_result_sheet_with_locale(rs, 0, false, "Instabil", false, true, "de");
+    assert!(!de_hits.is_empty(), "German Cmd+F must match localized 'Instabil'");
+
+    // SE-aligned decimals: Estimate = 1.23456789 with Std. Error = 0.03412345 renders as "1.235".
+    let mut se_rs = rs.clone();
+    se_rs.tabs = vec![ResultTab {
+        id: String::from("t-se"),
+        title: String::from("Best-Fit Values"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("Best-fit value"), String::from("Std. Error")],
+        row_labels: vec![String::from("Slope")],
+        rows: vec![vec![
+            ResultCell::Number { value: 1.234_567_89, prefix: None, units: None },
+            ResultCell::Number { value: 0.034_123_45, prefix: None, units: None },
+        ]],
+        footnotes: Vec::new(),
+    }]
+    .into();
+    let se_hits = find_matches_in_result_sheet_with_locale(&se_rs, 0, false, "1.235", false, true, "en");
+    assert_eq!(se_hits.len(), 1, "Cmd+F must match SE-aligned formatted decimal '1.235'");
+}
+
+#[test]
+fn diagnostic_columns_dependency_and_hougaard_format_uniformly_and_preserve_raw_values() {
+    use super::formatting::{format_result_cell_semantic_with_se, full_precision_detail_for_cell};
+    use crate::dialogs_canvas::copy_result_table_to_clipboard;
+    use curvebook_doc::ResultTabSeContext;
+
+    let tab = ResultTab {
+        id: String::from("params"),
+        title: String::from("Best-fit values"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("Best-fit value"), String::from("Std. Error"), String::from("Dependency"), String::from("Hougaard |g1|")],
+        row_labels: vec![String::from("Top"), String::from("Bottom"), String::from("LogIC50"), String::from("HillSlope")],
+        rows: vec![
+            vec![
+                ResultCell::Number { value: 98.5432, prefix: None, units: None },
+                ResultCell::Number { value: 1.23, prefix: None, units: None },
+                ResultCell::Number { value: 0.0, prefix: None, units: None },
+                ResultCell::Number { value: 1.649, prefix: None, units: None },
+            ],
+            vec![
+                ResultCell::Number { value: 4.1234, prefix: None, units: None },
+                ResultCell::Number { value: 0.45, prefix: None, units: None },
+                ResultCell::Number { value: 4.441e-16, prefix: None, units: None },
+                ResultCell::Number { value: 1.6019, prefix: None, units: None },
+            ],
+            vec![
+                ResultCell::Number { value: -6.4321, prefix: None, units: None },
+                ResultCell::Number { value: 0.082, prefix: None, units: None },
+                ResultCell::Number { value: 0.851_234_56, prefix: None, units: None },
+                ResultCell::Number { value: -4.441e-16, prefix: None, units: None },
+            ],
+            vec![
+                ResultCell::Number { value: 1.0, prefix: None, units: None },
+                ResultCell::Number { value: 0.25, prefix: None, units: None },
+                ResultCell::Number { value: 1.0, prefix: None, units: None },
+                ResultCell::Number { value: 1.5e6, prefix: None, units: None },
+            ],
+        ],
+        footnotes: Vec::new(),
+    };
+
+    let se_ctx = ResultTabSeContext::from_tab(&tab);
+    let fmt = |r: usize, c: usize, sig: Option<u8>| {
+        format_result_cell_semantic_with_se(&tab.rows[r][c], PValueFormat::FourDecimal, false, sig, se_ctx.decimals_for_cell(r, c), "en").text
+    };
+
+    // Dependency: uniform 4 decimal places (`0.0000`–`1.0000`), near-zero IEEE-754 noise snaps to `0.0000`.
+    assert_eq!(fmt(0, 2, None), "0.0000");
+    assert_eq!(fmt(1, 2, None), "0.0000");
+    assert_eq!(fmt(2, 2, None), "0.8512");
+    assert_eq!(fmt(3, 2, None), "1.0000");
+
+    // Hougaard |g1|: uniform 4 decimal places for `< 1e6`, near-zero snaps to `0.0000`, scientific for `>= 1e6`.
+    assert_eq!(fmt(0, 3, None), "1.6490");
+    assert_eq!(fmt(1, 3, None), "1.6019");
+    assert_eq!(fmt(2, 3, None), "0.0000");
+    assert_eq!(fmt(3, 3, None), "1.500e6");
+
+    // Explicit sig_figs override takes precedence over diagnostic fixed-decimal formatting.
+    assert_eq!(fmt(0, 3, Some(3)), "1.65");
+    assert_eq!(fmt(2, 2, Some(6)), "0.851235");
+
+    // Hover full-precision tooltip still exposes unrounded stored f64 values.
+    let tip = full_precision_detail_for_cell(&tab.rows[2][2], &fmt(2, 2, None), "en", &crate::i18n::LocalePreset::for_locale("en"))
+        .expect("full-precision tooltip for rounded Dependency");
+    assert!(tip.contains("0.85123456"), "expected full stored Dependency in tooltip, got {tip}");
+
+    // Stored f64 values and clipboard export remain untouched by display-only diagnostic formatting.
+    assert_eq!(tab.rows[1][2], ResultCell::Number { value: 4.441e-16, prefix: None, units: None });
+    assert_eq!(tab.rows[2][2], ResultCell::Number { value: 0.851_234_56, prefix: None, units: None });
+    let (mut doc, rs_id) = make_nl_test_sheet();
+    if let Some(rs) = doc.result_sheet_mut(&rs_id) {
+        rs.tabs = vec![tab].into();
+    }
+    let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    let copied = copy_result_table_to_clipboard(&mut app, rs_id.as_str(), true).command_result.expect("copied_text")["copied_text"]
+        .as_str()
+        .expect("string")
+        .to_owned();
+    assert!(copied.contains("4.441e-16"), "clipboard copy must remain untouched by display-only near-zero snapping: {copied}");
+    assert!(copied.contains("1.649\n"), "clipboard copy must remain untouched by display-only zero-padding: {copied}");
 }

@@ -205,8 +205,39 @@ impl XyTable {
                 let excluded = self.x_cells.get(row).and_then(|subs| subs.first()).is_some_and(|c| c.excluded);
                 match self.raw_x_value_at(row) {
                     Some(v) => Cell { value: CellValue::Number(v), excluded },
-                    None => Cell { value: CellValue::Empty, excluded: false },
+                    None => Cell { value: CellValue::Empty, excluded },
                 }
+            }
+        }
+    }
+
+    /// Audit the independent `X` row at `row`, returning `(excluded, non_numeric, has_entry)`
+    /// consistently across [`XColumnMode::Numbers`], [`XColumnMode::DateOrElapsedTime`], and
+    /// [`XColumnMode::GeneratedSequence`].
+    ///
+    /// - Under `GeneratedSequence`, `excluded` reads the exclusion carrier at `x_cells[row][0]`,
+    ///   `non_numeric` is always `false` (stale text in `x_cells` is never evaluated), and
+    ///   `has_entry` is `excluded || raw_x_value_at(row).is_some()`.
+    /// - Under `Numbers` and `DateOrElapsedTime`, all subcells in `x_cells[row]` are inspected for
+    ///   `excluded`, ignored non-numeric/non-finite content, and any non-empty or excluded entry.
+    #[must_use]
+    pub fn x_cell_audit_at(&self, row: usize) -> (bool, bool, bool) {
+        if row >= self.row_count() {
+            return (false, false, false);
+        }
+        match &self.x_mode {
+            XColumnMode::GeneratedSequence { .. } => {
+                let excluded = self.x_cells.get(row).and_then(|subs| subs.first()).is_some_and(|c| c.excluded);
+                (excluded, false, excluded || self.raw_x_value_at(row).is_some())
+            }
+            XColumnMode::Numbers { .. } | XColumnMode::DateOrElapsedTime { .. } => {
+                let Some(subs) = self.x_cells.get(row) else {
+                    return (false, false, false);
+                };
+                let excluded = subs.iter().any(|c| c.excluded);
+                let non_numeric = subs.iter().any(crate::result_builder::is_ignored_non_numeric_cell);
+                let has_entry = subs.iter().any(|c| c.excluded || !c.is_empty());
+                (excluded, non_numeric, has_entry)
             }
         }
     }
@@ -333,7 +364,11 @@ impl XyTable {
             let Some(x) = self.x_summary_at(row).ok().flatten() else {
                 continue;
             };
-            if self.y_subcolumn_mode.is_pre_summarized() {
+            if self.y_subcolumn_mode.supports_parametric_moments() {
+                if let Some(pt) = SummarizedPoint::reconstruct(self.y_subcolumn_mode, subcells).ok().flatten() {
+                    pairs.push((x, pt.mean));
+                }
+            } else if self.y_subcolumn_mode.is_pre_summarized() {
                 if let Some(mean) = subcells.first().and_then(Cell::active_number) {
                     pairs.push((x, mean));
                 }
@@ -351,7 +386,7 @@ impl XyTable {
     /// Validate rectangular row/subcolumn invariants, X-column mode, display metadata, and dimension caps.
     pub fn validate(&self) -> Result<(), DocError> {
         validate_title(&self.x_title)?;
-        self.x_mode.validate_subcolumn_only()?;
+        self.x_mode.validate()?;
         validate_subcolumn_titles(TableKind::Xy, 0, &self.x_subcolumn_titles, self.x_mode.subcolumn_count())?;
         validate_display_decimals(TableKind::Xy, 0, self.x_display_decimals)?;
         validate_table_subcolumn_mode(TableKind::Xy, self.y_subcolumn_mode)?;

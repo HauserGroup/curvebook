@@ -3,58 +3,36 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use crate::common::{
-    PNG_SIGNATURE, ShellTestState, TestRes, assert_clean_parity, ensure, make_shell_driver, png_dimensions, seed_column_doc, seed_xy_doc,
-    widget_center,
-};
-use crate::helpers::{add_init_graph, build_mv_sheet, new_shell_app, run_cmd, select_sheet_app_synced as select_sheet};
+use crate::helpers::select_sheet_app_synced as select_sheet;
 use crate::human_wf_common::workflow_run::{LiveEditExpectation, LiveEditTarget, ReferenceSpec, WorkflowRun};
 use crate::human_wf_common::{EguiWfHarness, assert_input_to_paint_budget, assert_zero_shortcut_compliance, default_viewport};
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, ColorChannelMapping, ColumnDesignHint, ColumnTable, ConstantValue, DataSheet, ErrorBarSpec, ErrorCode,
-    GraphKind, GraphSheet, GraphicalDataObject, InfoSheet, LayoutItem, LayoutSheet, LayoutSpec, MultiplicityMethod, MultivariateGraphEncoding,
-    MultivariatePlotMode, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, ProjectDocument, RectPt, ResultCell, ResultStatus, ResultTab,
-    ResultTabKind, SheetId, SizeChannelMapping, SummaryMeasure, TableArchetype, TableKind, VariableRole,
-};
-use curvebook_palette::{MarkerFillMode, MarkerShape, MarkerStyle, PaletteId};
+use crate::prelude::*;
+use curvebook_doc::{ErrorBarSpec, MultivariateGraphEncoding, MultivariatePlotMode};
+use curvebook_palette::{MarkerFillMode, MarkerShape, MarkerStyle};
 use curvebook_platform::sync::RwLock;
 use curvebook_testkit::wf_datasets;
 use curvebook_text::parse_markup;
-use curvebook_tools::GridCellCoord;
-use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, ActiveInspector};
-use curvebook_ui_egui::egui_shell::canvas_view::{CanvasViewContext, CanvasViewEguiState, render_canvas_view};
+use curvebook_ui_egui::dialogs_canvas::ActiveInspector;
 use curvebook_ui_egui::egui_shell::driver::{
-    AccessKitRoleBounds, BETA_LOCALE_CODES, EguiHumanPathDriver, EllipsisLabelInput, TextBleedPolicy, accesskit_accessible_name,
-    build_driver_font_definitions, check_role_bounds_scrollbar_non_overlap, collect_tooltip_texts_from_accesskit, render_tracked_label,
+    AccessKitRoleBounds, EllipsisLabelInput, check_role_bounds_scrollbar_non_overlap, collect_tooltip_texts_from_accesskit, render_tracked_label,
     verify_egui_frame_parity,
 };
 use curvebook_ui_egui::egui_shell::fonts::{FontDiscoveryConfig, build_egui_font_definitions_with_config};
 use curvebook_ui_egui::egui_shell::inspect_bridge::{
-    build_ui_tree_snapshot_from_egui, check_accesskit_scrollbar_non_overlap, clipped_rect_to_bounds_px, logical_pt_to_physical_px,
-    physical_px_to_logical_pt, render_egui_shell_frame, render_minimal_shell_and_about,
+    build_ui_tree_snapshot_from_egui, clipped_rect_to_bounds_px, logical_pt_to_physical_px, physical_px_to_logical_pt, render_minimal_shell_and_about,
 };
-use curvebook_ui_egui::egui_shell::rasterizer::EguiSoftwareRasterizer;
+use curvebook_ui_egui::egui_shell::ui_kit;
 use curvebook_ui_egui::egui_shell::ui_kit::{
-    self, ButtonSpec, ButtonWidth, UnderlineTabSpec, icon_button, primary_button, secondary_button, underline_tab_bar,
+    ButtonSpec, ButtonWidth, UnderlineTabSpec, icon_button, primary_button, secondary_button, underline_tab_bar,
 };
 use curvebook_ui_egui::egui_shell::widgets::{check, section_toggle};
-use curvebook_ui_egui::egui_shell::{
-    EguiShellViewState, FrameInspectEntryInput, FrameInspectMeta, GeometryStamp, LayoutMetrics, PendingUiIntents, Tokens, UiIntent, UiIntentOutcome,
-};
-use curvebook_ui_egui::i18n::{LOCALES, all_keys, is_rtl_locale, missing_translations, normalize_locale, tr, try_tr};
-use curvebook_ui_egui::inspect::{ScreenshotRegionTarget, ZLayer};
-use curvebook_ui_egui::interaction::{KeyModifiers, ViewportMetrics};
+use curvebook_ui_egui::egui_shell::{FrameInspectEntryInput, GeometryStamp, UiIntentOutcome};
+use curvebook_ui_egui::i18n::{all_keys, normalize_locale, try_tr};
 use curvebook_ui_egui::text_bridge::{DesktopTextMeasurer, TextMeasurer, UiTextStyle};
-use curvebook_ui_egui::theme::{FontBook, UiThemeMode, UiThemeSpec};
-use curvebook_ui_egui::{
-    DEFAULT_UI_SCALE, MAX_UI_SCALE, MIN_UI_SCALE, RenderTargetSpec, UiApp, dispatch_gui_action, inspect_ui_tree_for_metrics,
-    migrate_preferences_value_with_ui_scale,
-};
-use egui::{Pos2, Vec2};
+use curvebook_ui_egui::theme::FontBook;
+use curvebook_ui_egui::{DEFAULT_UI_SCALE, MAX_UI_SCALE, MIN_UI_SCALE, inspect_ui_tree_for_metrics, migrate_preferences_value_with_ui_scale};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use serde_json::json;
-use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 // ===========================================================================
@@ -892,12 +870,12 @@ fn aud_07_08_13_control_routing_batch_budget_raster_and_headless_guards() -> Res
     }
     assert!(visited.len() == 17 && visited.iter().any(|l| l == "ar") && visited.iter().any(|l| l == "he"));
     app.set_locale("en");
-    let en_edit: Vec<&str> = curated_menu_bar(&app)
-        .iter()
+    let en_edit: Vec<String> = curated_menu_bar(&app)
+        .into_iter()
         .find(|s| s.menu_key == "menu.edit")
-        .map(|s| s.flat_actions().iter().map(|i| i.localized_label).collect())
+        .map(|s| s.into_flat_actions().into_iter().map(|i| i.localized_label.into_owned()).collect())
         .unwrap_or_default();
-    assert!(en_edit.contains(&"Settings\u{2026}") && !en_edit.iter().any(|l| l.contains("Preferences") || l.contains("Settings...")));
+    assert!(en_edit.iter().any(|l| l == "Settings\u{2026}") && !en_edit.iter().any(|l| l.contains("Preferences") || l.contains("Settings...")));
     for (loc, lbl) in [("ar", "التفضيلات"), ("he", "העדפות")] {
         app.set_locale(loc);
         assert!(format!("{:?}", curated_menu_bar(&app)).contains(lbl));
@@ -1053,8 +1031,9 @@ fn aud_08_progress_modal_pointer_hover_crop_raster_and_rebound_copy_paste_guards
     assert_eq!(m1.find_by_widget_id("status.summary").ok_or("summary")?.label, "Welcome Hub");
 
     lv.launcher_open = false;
-    ctx_app.shortcuts.set_shortcut("ui.gallery.toggle", "Cmd+C")?;
-    ctx_app.shortcuts.set_shortcut("table.paste", "F8")?;
+    for (cmd, key) in [("edit.copy", "F7"), ("ui.gallery.toggle", "Cmd+C"), ("edit.paste", "F8"), ("table.paste", "F9")] {
+        ctx_app.shortcuts.set_shortcut(cmd, key)?;
+    }
     let (mut m2, mut i2) = (FrameInspectMeta::default(), PendingUiIntents::new());
     let copy_in = egui::RawInput { events: vec![egui::Event::Copy, egui::Event::Paste("99".into())], ..Default::default() };
     crate::helpers::run_egui_pass_with_ctx(&ctx, egui::vec2(1024.0, 640.0), copy_in, false, |_, ui| {
@@ -1104,10 +1083,10 @@ fn verify_column_anova(run: &mut WorkflowRun, rs_id: &SheetId) -> TestRes {
             sess.execute("analysis.run", json!({ "source_sheet_id": "ref-col", "kind": kind_val })).map(|_| ()).map_err(|e| e.to_string())
         })
         .with_reference_sheet(col_sheet)?
-        .scalar("F", None, 1e-9, 1e-9)
+        .scalar("Welch W", None, 1e-9, 1e-9)
         .scalar("P value", None, 1e-12, 1e-12)
-        .scalar("R squared", None, 1e-9, 1e-9)
-        .scalar("Eta squared", None, 1e-9, 1e-9),
+        .scalar("DFn", None, 1e-9, 1e-9)
+        .scalar("DFd", None, 1e-9, 1e-9),
     )
 }
 
@@ -1116,7 +1095,7 @@ fn pos_five_stage_workflow_run_passes_and_verifies_oracle() -> TestRes {
     let _guard = SELF_TEST_GATE.read_long_job().map_err(|e| format!("{e}"))?;
     let (mut run, ds_id, rs_id) = setup_column_anova_through_configure("WF-SELF-POS")?;
     verify_column_anova(&mut run, &rs_id)?;
-    run.live_edit(LiveEditTarget::sheet_grid_cell(ds_id, 0, 2, 0, "34.5"), LiveEditExpectation::scalar_changed(rs_id, "F", None, 0.1))?;
+    run.live_edit(LiveEditTarget::sheet_grid_cell(ds_id, 0, 2, 0, "34.5"), LiveEditExpectation::scalar_changed(rs_id, "Welch W", None, 0.1))?;
     run.finish()
 }
 
@@ -1128,16 +1107,14 @@ fn neg_deliberately_failing_live_edit_fails_and_blocks_finish() -> TestRes {
     expect_err_contains(
         run.live_edit(
             LiveEditTarget::sheet_grid_cell(ds_id.clone(), 0, 2, 0, "34.5"),
-            LiveEditExpectation::scalar_changed(rs_id.clone(), "F", None, 1e9),
+            LiveEditExpectation::scalar_changed(rs_id.clone(), "Welch W", None, 1e9),
         ),
         "to change",
         "impossible min_delta",
     )?;
-    expect_err_contains(
-        run.live_edit(LiveEditTarget::sheet_grid_cell(ds_id, 1, 2, 0, "35.0"), LiveEditExpectation::scalar_invariant(rs_id, "F", None, 1e-9, 1e-9)),
-        "invariant violated",
-        "violated invariance",
-    )?;
+    let inv = LiveEditExpectation::scalar_invariant(rs_id, "Welch W", None, 1e-9, 1e-9);
+    let res = run.live_edit(LiveEditTarget::sheet_grid_cell(ds_id, 1, 2, 0, "35.0"), inv);
+    expect_err_contains(res, "invariant violated", "violated invariance")?;
     expect_err_contains(run.finish(), "LiveEdit", "finish after failed live_edit")
 }
 
@@ -1148,7 +1125,7 @@ fn neg_failed_result_sheet_fails_finish() -> TestRes {
     verify_column_anova(&mut run, &rs_id)?;
     run.live_edit(
         LiveEditTarget::sheet_grid_cell(ds_id.clone(), 0, 2, 0, "34.5"),
-        LiveEditExpectation::scalar_changed(rs_id.clone(), "F", None, 0.1),
+        LiveEditExpectation::scalar_changed(rs_id.clone(), "Welch W", None, 0.1),
     )?;
 
     run.select_sheet(&ds_id)?;
@@ -1218,7 +1195,7 @@ fn neg_missing_or_out_of_order_stages_fail_finish() -> TestRes {
 
     let (mut r3, _, rs3) = setup_column_anova_through_configure("WF-SELF-S3")?;
     expect_err_contains(
-        r3.live_edit(LiveEditTarget::grid_cell(0, 2, 0, "34.5"), LiveEditExpectation::scalar_changed(rs3, "F", None, 0.1)),
+        r3.live_edit(LiveEditTarget::grid_cell(0, 2, 0, "34.5"), LiveEditExpectation::scalar_changed(rs3, "Welch W", None, 0.1)),
         "verify_reference",
         "skip Verify",
     )?;
@@ -1234,7 +1211,7 @@ fn neg_background_thread_panic_fails_finish() -> TestRes {
     let _guard = SELF_TEST_GATE.write_long_job().map_err(|e| format!("{e}"))?;
     let (mut run, ds_id, rs_id) = setup_column_anova_through_configure("WF-SELF-NEG-PANIC")?;
     verify_column_anova(&mut run, &rs_id)?;
-    run.live_edit(LiveEditTarget::sheet_grid_cell(ds_id, 0, 2, 0, "34.5"), LiveEditExpectation::scalar_changed(rs_id, "F", None, 0.1))?;
+    run.live_edit(LiveEditTarget::sheet_grid_cell(ds_id, 0, 2, 0, "34.5"), LiveEditExpectation::scalar_changed(rs_id, "Welch W", None, 0.1))?;
     let join = std::thread::Builder::new()
         .name("cb-canvas-raster".into())
         .spawn(|| panic!("synthetic cb-canvas-raster worker panic for R10.26 self-test"))
@@ -1421,8 +1398,9 @@ fn r10_2_and_r10_16_parity_across_views_plus_textbox_ime_clipboard_dropdown_and_
     // EditAnalysisParameters -> Multiple Comparisons -> Bonferroni.
     h.open_cmd_t().expect("open edit params");
     h.click("edit.tab.multiple_comparisons").expect("mc tab");
-    // The analysis uses no correction ("None"), which lives under More methods, so the list opens by itself.
-    assert!(h.driver.frame_meta().find_by_widget_id("edit.post_hoc.bonferroni").is_some(), "More methods must auto-open for a hidden active method");
+    // Default Welch ANOVA uses Games-Howell (primary), so expand More methods to pick Bonferroni.
+    h.click("edit.post_hoc.more_toggle").expect("open more post-hoc methods");
+    assert!(h.driver.frame_meta().find_by_widget_id("edit.post_hoc.bonferroni").is_some(), "More methods must reveal Bonferroni");
     h.assert_parity_and_layout("multiple comparisons tab").expect("mc parity");
     h.click("edit.post_hoc.bonferroni").expect("Bonferroni");
     h.click("modal.ok").expect("confirm");
@@ -1913,18 +1891,12 @@ fn open_dialog_by_index(app: &mut UiApp, doc: &ProjectDocument, idx: usize) -> (
             ("ConstantHookPicker", ActiveDialog::ConstantHookPicker { target_sheet_id: xy })
         }
         22 => {
-            if let Some(rs) = doc.result_sheet(&res_rm) {
-                app.canvas_dialogs.result_view.sync_with_result(rs);
-            }
-            ("ResultViewer", ActiveDialog::ResultViewer { result_sheet_id: res_rm })
-        }
-        23 => {
             let policy = app.session().path_policy().clone();
             app.grid.import.open_empty(&policy, true);
             ("ImportDataPreview", ActiveDialog::ImportDataPreview)
         }
-        24 => ("Cite", ActiveDialog::Cite),
-        25 => {
+        23 => ("Cite", ActiveDialog::Cite),
+        24 => {
             let preflight = curvebook_format::preflight_pzfx_export(doc);
             app.open_pzfx_export_confirm_dialog(preflight);
             if let ActiveDialog::PzfxExportConfirm { preflight } = app.canvas_dialogs.active_dialog.clone() {
@@ -1988,7 +1960,7 @@ fn r10_2_and_r10_16_and_r10_20_full_sheets_26_dialogs_tabs_and_7_inspectors_pari
     doc.add_result_sheet(curvebook_doc::ResultSheet::new(anova_spec).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
 
     let mut dlg_driver = make_shell_driver(app.clone(), metrics);
-    for idx in 0..27 {
+    for idx in 0..26 {
         dlg_driver.state_mut().app.canvas_dialogs.close_dialog();
         let (name, dialog) = open_dialog_by_index(&mut dlg_driver.state_mut().app, &doc, idx);
         dlg_driver.state_mut().app.canvas_dialogs.active_dialog = dialog;
@@ -2034,6 +2006,8 @@ fn r10_2_and_r10_16_and_r10_20_full_sheets_26_dialogs_tabs_and_7_inspectors_pari
     app.grid.import.open = false;
 
     app.canvas_dialogs.open_power_wizard();
+    app.canvas_dialogs.power_wizard.standardized_effect = Some(0.80);
+    let _ = app.canvas_dialogs.power_wizard.recalculate();
     app.canvas_dialogs.active_dialog = ActiveDialog::PowerAndSampleSize;
     verify_modal_tab_sweep(&app, metrics, &["power.stage.1", "power.stage.2", "power.stage.3", "power.stage.4"], "power_wizard")?;
     app.canvas_dialogs.close_dialog();
@@ -2143,6 +2117,8 @@ fn r10_13_b2_visual_screenshot_baselines_5_sheets_and_modal_tabs() -> TestRes {
     app.grid.import.open = false;
 
     app.canvas_dialogs.open_power_wizard();
+    app.canvas_dialogs.power_wizard.standardized_effect = Some(0.80);
+    let _ = app.canvas_dialogs.power_wizard.recalculate();
     app.canvas_dialogs.active_dialog = ActiveDialog::PowerAndSampleSize;
     verify_distinct_tab_baselines(&app, metrics, target, &["power.stage.1", "power.stage.3"], false)?;
     eprintln!("[R10.13 egui] Verified deterministic PNG chunks/CRC/distinctness across 5 sheets x 2 themes + all representative modal tabs.");

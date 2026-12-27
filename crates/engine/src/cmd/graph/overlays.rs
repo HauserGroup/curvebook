@@ -96,6 +96,8 @@ pub(crate) fn exec_graph_set_regression_overlay(ctx: &mut Ctx<'_>, params: Graph
     let id = parse_sheet_id(&params.sheet_id)?;
     let clear = params.clear.unwrap_or(false);
 
+    let clear_filter_res_id = if clear { params.result_sheet_id.as_deref().map(parse_sheet_id).transpose()? } else { None };
+
     let (overlay, eligibility) = if clear {
         (None, None)
     } else {
@@ -129,9 +131,27 @@ pub(crate) fn exec_graph_set_regression_overlay(ctx: &mut Ctx<'_>, params: Graph
             let mut updated = Vec::new();
             let mut preserved = Vec::new();
             for (idx, s) in spec.series.iter_mut().enumerate() {
+                if clear {
+                    let matches_clear_filter =
+                        clear_filter_res_id.as_ref().is_none_or(|fid| s.regression_overlay.as_ref().is_some_and(|ov| ov.result_sheet_id == *fid));
+                    if matches_clear_filter {
+                        s.regression_overlay = None;
+                        updated.push(idx);
+                    } else {
+                        preserved.push(idx);
+                    }
+                    continue;
+                }
                 let eligible = eligibility.as_ref().is_none_or(|e| e.matches_series(s));
                 if eligible {
-                    s.regression_overlay = overlay.clone();
+                    let mut next = overlay.clone();
+                    if params.shaded_ribbon.is_none()
+                        && let Some(ref mut ov) = next
+                        && let Some(ref prev) = s.regression_overlay
+                    {
+                        ov.shaded_ribbon = prev.shaded_ribbon;
+                    }
+                    s.regression_overlay = next;
                     updated.push(idx);
                 } else {
                     preserved.push(idx);
@@ -197,7 +217,15 @@ pub(crate) fn exec_graph_set_regression_overlay(ctx: &mut Ctx<'_>, params: Graph
         };
 
         if let Some(s) = spec.series.get_mut(idx) {
-            s.regression_overlay = overlay;
+            let mut next = overlay;
+            if !clear
+                && params.shaded_ribbon.is_none()
+                && let Some(ref mut ov) = next
+                && let Some(ref prev) = s.regression_overlay
+            {
+                ov.shaded_ribbon = prev.shaded_ribbon;
+            }
+            s.regression_overlay = next;
         }
         let preserved: Vec<usize> = (0..spec.series.len()).filter(|&i| i != idx).collect();
         Ok((vec![idx], preserved))
@@ -232,7 +260,7 @@ fn upsert_comparison_bracket(comparisons: &mut Vec<PairwiseBracketSpec>, candida
 pub(crate) fn exec_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, params: GraphAddComparisonBracketsParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let res_id = parse_sheet_id(&params.result_sheet_id)?;
-    let res = require_result_sheet(ctx.session.document(), &res_id)?;
+    let res = require_result_sheet(ctx.session.document(), &res_id)?.clone();
     let comparisons = res.pairwise_comparisons.clone();
     let is_factorial = matches!(res.analysis.kind, AnalysisKind::FactorialAnova(_));
 
@@ -241,11 +269,11 @@ pub(crate) fn exec_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, params: Grap
     let hide_if_non_significant = params.hide_if_non_significant.unwrap_or(false);
     let stroke_width_pt = params.stroke_width_pt.unwrap_or(0.9);
     let font_size_pt = params.font_size_pt.unwrap_or(8.5);
-    let bracket_step_pt = params.bracket_step_pt.unwrap_or(12.0);
+    let bracket_step_pt = params.bracket_step_pt;
 
     let (added, updated, total, skipped_marginal) = mutate_graph_sheet(&mut ctx.session.doc, &id, true, true, |doc, spec| {
         if params.clear_existing.unwrap_or(false) {
-            spec.comparisons.clear();
+            spec.comparisons.retain(|b| b.result_sheet_id != res_id);
         }
         let grouped_table_opt = doc.data_sheet(&spec.primary_source_sheet_id).and_then(|ds| match &ds.archetype {
             curvebook_doc::TableArchetype::Grouped(g) => Some(g),
@@ -259,8 +287,13 @@ pub(crate) fn exec_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, params: Grap
                 if ga == gb {
                     return Err(bad_input(format!("comparison bracket requires two distinct groups, got index {ga} for both")));
                 }
+                let matched_cmp = comparisons.iter().find(|c| (c.group_a == ga && c.group_b == gb) || (c.group_a == gb && c.group_b == ga));
+                if matched_cmp.is_none() {
+                    return Err(bad_input(format!("comparison pair ({ga}, {gb}) does not exist in result sheet `{res_id}`"))
+                        .with_remediation("Supply a `(group_a, group_b)` pair present in the result sheet's pairwise comparisons."));
+                }
                 if let Some(grouped) = grouped_table_opt
-                    && let Some(cmp) = comparisons.iter().find(|c| (c.group_a == ga && c.group_b == gb) || (c.group_a == gb && c.group_b == ga))
+                    && let Some(cmp) = matched_cmp
                     && !curvebook_chart::column_grouped::is_grouped_cell_comparison(grouped, &cmp.label_a, &cmp.label_b, is_factorial)
                 {
                     return Err(bad_input(format!(
@@ -281,6 +314,7 @@ pub(crate) fn exec_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, params: Grap
                         stroke_width_pt,
                         font_size_pt,
                         bracket_step_pt,
+                        cells: res.bracket_cells(ga, gb),
                     },
                 )
             }
@@ -314,6 +348,7 @@ pub(crate) fn exec_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, params: Grap
                             stroke_width_pt,
                             font_size_pt,
                             bracket_step_pt,
+                            cells: res.bracket_cells(cmp.group_a, cmp.group_b),
                         },
                     );
                     added += da;
@@ -411,7 +446,7 @@ fn apply_cld_field_updates(cld: &mut CompactLetterDisplaySpec, params: &GraphSet
             return Err(EngineError::with_code(ErrorCode::BadInput, format!("CLD `offset_pt` must be in [0, 200], got {off}"))
                 .with_details(json!({ "pointer": "/offset_pt" })));
         }
-        cld.offset_pt = off;
+        cld.offset_pt = Some(off);
     }
     if let Some(ref color_val) = params.color
         && !color_val.is_null()

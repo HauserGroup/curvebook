@@ -4,23 +4,27 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use curvebook_doc::{
-    AnalysisKind, AxisSpec, DataSheet, ErrorCode, GraphSheet, HookSource, LayoutItem, LayoutSheet, LinkSource, MAX_SHEETS_PER_PROJECT,
-    ProjectDocument, RegressionOverlaySpec, ResultSheet, SheetId, TableArchetype,
+    AxisSpec, DataSheet, ErrorCode, GraphSheet, HookSource, LayoutItem, LayoutSheet, LinkSource, MAX_SHEETS_PER_PROJECT, ProjectDocument,
+    RegressionOverlaySpec, ResultSheet, SheetId, TableArchetype,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::clone_family::{
-    TitleNaming, clone_downstream_graphs_from_slice, clone_downstream_layouts_from_slice, clone_downstream_results_from_slice,
-    graph_references_family, resolve_family_root_data_id,
+    CloneResultsOptions, TitleNaming, clone_downstream_graphs_from_slice, clone_downstream_layouts_from_slice, clone_downstream_results_from_slice,
+    copy_referenced_image_assets, graph_references_family, resolve_family_root_data_id,
 };
 use crate::cmd::Ctx;
 use crate::cmd::analysis::validate_and_resolve_spec_for_sheet;
 use crate::cmd::graph::default_series_like;
 use crate::cmd::helpers::{bad_input, parse_sheet_id};
-use crate::cmd::project::recalculate_dirty_with_links_and_warnings;
-use crate::cmd::table::convert::{ConversionColPlan, remap_analysis_spec_for_conversion, remap_graph_spec_for_conversion};
+use crate::cmd::project::{
+    collect_all_sheet_ids, collect_slice_referenced_sheet_ids, plan_external_donor_isolation_remap, recalculate_dirty_with_links_and_warnings,
+};
+use crate::cmd::table::convert::{
+    ConversionColPlan, GraphRemapContext, SourceRemapMeta, remap_analysis_spec_for_conversion, remap_graph_spec_for_conversion,
+};
 use crate::{CommandOutcome, EngineError};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -29,6 +33,10 @@ pub struct ApplyPipelineParams {
     /// Donor data sheet (or any sheet in its family) whose live pipeline will be applied.
     #[schemars(length(min = 1))]
     pub donor_sheet_id: String,
+    /// Optional external `.curvebook`, `.cbtemplate`, or `.curvebook.d/` donor file path (read-only).
+    #[schemars(length(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub donor_path: Option<String>,
     /// Single target data sheet ID (can be combined with or replaced by `target_sheet_ids`).
     #[schemars(length(min = 1))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -113,7 +121,7 @@ fn donor_has_extracted_result_data_sheets(doc: &ProjectDocument, donor_result_id
         .filter(|ds| {
             ds.linked_regions.iter().any(|r| match &r.spec.source {
                 LinkSource::InternalSheet { sheet_id, .. } => donor_result_ids.contains(sheet_id),
-                LinkSource::Clipboard | LinkSource::ExternalDelimitedFile { .. } => false,
+                LinkSource::Clipboard | LinkSource::ExternalDelimitedFile { .. } | LinkSource::ExternalXlsx { .. } => false,
             })
         })
         .map(|ds| ds.id.as_str().to_owned())
@@ -121,7 +129,7 @@ fn donor_has_extracted_result_data_sheets(doc: &ProjectDocument, donor_result_id
 }
 
 /// Resolve and deduplicate target `DataSheet` IDs from `sheet_id` and `target_sheet_ids`.
-fn resolve_target_sheet_ids(parsed: &ApplyPipelineParams, donor_data_id: &SheetId) -> Result<Vec<SheetId>, EngineError> {
+fn resolve_target_sheet_ids(parsed: &ApplyPipelineParams, donor_data_id: &SheetId, external_donor: bool) -> Result<Vec<SheetId>, EngineError> {
     let mut raw_ids: Vec<SheetId> = Vec::new();
     if let Some(ref single) = parsed.sheet_id {
         let sid = parse_sheet_id(single)?;
@@ -138,12 +146,14 @@ fn resolve_target_sheet_ids(parsed: &ApplyPipelineParams, donor_data_id: &SheetI
     if raw_ids.is_empty() {
         return Err(bad_input("at least one target `sheet_id` or `target_sheet_ids` entry is required"));
     }
-    if raw_ids.len() == 1 && raw_ids.first() == Some(donor_data_id) {
-        return Err(bad_input(format!("cannot apply donor `{}` pipeline onto itself", donor_data_id.as_str())));
-    }
-    raw_ids.retain(|id| id != donor_data_id);
-    if raw_ids.is_empty() {
-        return Err(bad_input(format!("no target data sheets remain after excluding donor `{}`", donor_data_id.as_str())));
+    if !external_donor {
+        if raw_ids.len() == 1 && raw_ids.first() == Some(donor_data_id) {
+            return Err(bad_input(format!("cannot apply donor `{}` pipeline onto itself", donor_data_id.as_str())));
+        }
+        raw_ids.retain(|id| id != donor_data_id);
+        if raw_ids.is_empty() {
+            return Err(bad_input(format!("no target data sheets remain after excluding donor `{}`", donor_data_id.as_str())));
+        }
     }
     Ok(raw_ids)
 }
@@ -245,6 +255,47 @@ fn remove_uninitialized_placeholder_graphs(doc: &mut ProjectDocument, target_dat
     removed
 }
 
+struct CollectedPipelineDonor {
+    donor_data_id: SheetId,
+    donor_ds: DataSheet,
+    donor_results: Vec<ResultSheet>,
+    donor_graphs: Vec<GraphSheet>,
+    donor_layouts: Vec<LayoutSheet>,
+    extracted_linked: Vec<String>,
+    external_warnings: Vec<String>,
+}
+
+fn collect_pipeline_donor(
+    donor_doc: &ProjectDocument,
+    raw_donor_id: &SheetId,
+    apply_analyses: bool,
+    apply_graphs: bool,
+    apply_layouts: bool,
+    external_warnings: Vec<String>,
+) -> Result<CollectedPipelineDonor, EngineError> {
+    let donor_data_id = resolve_family_root_data_id(donor_doc, raw_donor_id)?;
+    let donor_ds: DataSheet = donor_doc
+        .data_sheet(&donor_data_id)
+        .cloned()
+        .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("donor data sheet `{}` not found", donor_data_id.as_str())))?;
+    let donor_results = if apply_analyses { collect_donor_live_results(donor_doc, &donor_data_id) } else { Vec::new() };
+    let mut donor_family_map: BTreeMap<SheetId, SheetId> = BTreeMap::from([(donor_data_id.clone(), donor_data_id.clone())]);
+    if let Some(ref d_info) = donor_ds.info_sheet_id {
+        donor_family_map.insert(d_info.clone(), d_info.clone());
+    }
+    for rs in &donor_results {
+        donor_family_map.insert(rs.id.clone(), rs.id.clone());
+    }
+    let donor_graphs = if apply_graphs { collect_donor_graphs(donor_doc, &donor_family_map) } else { Vec::new() };
+    for gs in &donor_graphs {
+        donor_family_map.insert(gs.id.clone(), gs.id.clone());
+    }
+    let donor_layouts = if apply_layouts { collect_donor_layouts(donor_doc, &donor_family_map) } else { Vec::new() };
+    let donor_result_id_set: HashSet<SheetId> = donor_results.iter().map(|r| r.id.clone()).collect();
+    let extracted_linked = donor_has_extracted_result_data_sheets(donor_doc, &donor_result_id_set);
+    Ok(CollectedPipelineDonor { donor_data_id, donor_ds, donor_results, donor_graphs, donor_layouts, extracted_linked, external_warnings })
+}
+
 pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipelineParams) -> Result<CommandOutcome, EngineError> {
     let apply_analyses = parsed.apply_analyses.unwrap_or(true);
     let apply_graphs = parsed.apply_graphs.unwrap_or(true);
@@ -256,17 +307,23 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
         return Err(bad_input("at least one of `apply_analyses`, `apply_graphs`, or `apply_layouts` must be true"));
     }
 
-    let doc = &mut ctx.session.doc;
+    let external_donor = match parsed.donor_path.as_deref() {
+        Some(donor_path) => Some(ctx.session.path_policy.open_donor_document_via_policy(donor_path)?),
+        None => None,
+    };
+
+    let session = &mut *ctx.session;
+    let doc = &mut session.doc;
     let raw_donor_id = parse_sheet_id(&parsed.donor_sheet_id)?;
-    let donor_data_id = resolve_family_root_data_id(doc, &raw_donor_id)?;
-    let donor_ds: DataSheet = doc
-        .data_sheet(&donor_data_id)
-        .cloned()
-        .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("donor data sheet `{}` not found", donor_data_id.as_str())))?;
+    let CollectedPipelineDonor { donor_data_id, donor_ds, donor_results, donor_graphs, donor_layouts, extracted_linked, external_warnings } =
+        match external_donor.as_ref() {
+            Some((ext, w)) => collect_pipeline_donor(ext, &raw_donor_id, apply_analyses, apply_graphs, apply_layouts, w.clone())?,
+            None => collect_pipeline_donor(doc, &raw_donor_id, apply_analyses, apply_graphs, apply_layouts, Vec::new())?,
+        };
     let donor_kind = donor_ds.kind();
     let donor_cols = donor_ds.archetype.column_count();
 
-    let target_ids = resolve_target_sheet_ids(&parsed, &donor_data_id)?;
+    let target_ids = resolve_target_sheet_ids(&parsed, &donor_data_id, external_donor.is_some())?;
     let mut target_sheets: Vec<DataSheet> = Vec::with_capacity(target_ids.len());
     for tid in &target_ids {
         let Some(tds) = doc.data_sheet(tid) else {
@@ -283,21 +340,6 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
         }
         target_sheets.push(tds.clone());
     }
-
-    // Snapshot donor pipeline sheets once so multi-target batches never observe each other's output.
-    let donor_results = if apply_analyses { collect_donor_live_results(doc, &donor_data_id) } else { Vec::new() };
-    let mut donor_family_map: BTreeMap<SheetId, SheetId> = BTreeMap::from([(donor_data_id.clone(), donor_data_id.clone())]);
-    if let Some(ref d_info) = donor_ds.info_sheet_id {
-        donor_family_map.insert(d_info.clone(), d_info.clone());
-    }
-    for rs in &donor_results {
-        donor_family_map.insert(rs.id.clone(), rs.id.clone());
-    }
-    let donor_graphs = if apply_graphs { collect_donor_graphs(doc, &donor_family_map) } else { Vec::new() };
-    for gs in &donor_graphs {
-        donor_family_map.insert(gs.id.clone(), gs.id.clone());
-    }
-    let donor_layouts = if apply_layouts { collect_donor_layouts(doc, &donor_family_map) } else { Vec::new() };
 
     let per_target_additions = donor_results.len().saturating_add(donor_graphs.len()).saturating_add(donor_layouts.len());
     if per_target_additions == 0 {
@@ -317,9 +359,7 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
         ));
     }
 
-    let mut warnings: Vec<String> = Vec::new();
-    let donor_result_id_set: HashSet<SheetId> = donor_results.iter().map(|r| r.id.clone()).collect();
-    let extracted_linked = donor_has_extracted_result_data_sheets(doc, &donor_result_id_set);
+    let mut warnings: Vec<String> = external_warnings;
     if !extracted_linked.is_empty() {
         warnings.push(format!(
             "Donor family has extracted result table(s) ({}) linked via internal regions; extracted data tables are not automatically duplicated",
@@ -337,6 +377,16 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
         .collect();
 
     let clean_prefix = parsed.prefix.as_deref().filter(|s| !s.trim().is_empty()).map(str::trim_start);
+
+    // For external donors, copy referenced image assets (`CB-1517`) and snapshot host IDs so
+    // unmapped external references are isolated rather than binding to unrelated host sheets (`CB-1516`).
+    let host_ids_before: Option<HashSet<String>> = external_donor.as_ref().map(|_| collect_all_sheet_ids(doc));
+    let donor_referenced_ids: Option<HashSet<SheetId>> = if let Some((ext_doc, _)) = external_donor.as_ref() {
+        copy_referenced_image_assets(doc, ext_doc, &donor_graphs, &donor_layouts)?;
+        Some(collect_slice_referenced_sheet_ids(None, &donor_results, &donor_graphs, &donor_layouts))
+    } else {
+        None
+    };
 
     let mut reserved: HashSet<String> = HashSet::new();
     let mut all_dirty_seeds: Vec<SheetId> = Vec::new();
@@ -358,12 +408,30 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
             id_map.insert(d_info.clone(), t_info.clone());
         }
 
+        let mut isolation_map: Option<BTreeMap<SheetId, SheetId>> = None;
+        if let (Some(host_ids), Some(donor_refs)) = (host_ids_before.as_ref(), donor_referenced_ids.as_ref()) {
+            let mut mapped_keys: HashSet<SheetId> = id_map.keys().cloned().collect();
+            mapped_keys.extend(donor_results.iter().map(|r| r.id.clone()));
+            mapped_keys.extend(donor_graphs.iter().map(|g| g.id.clone()));
+            mapped_keys.extend(donor_layouts.iter().map(|l| l.id.clone()));
+            let mut isolation_reserved: HashSet<String> = host_ids.clone();
+            isolation_reserved.extend(reserved.iter().cloned());
+            let (iso_map, iso_warnings) = plan_external_donor_isolation_remap(host_ids, &mapped_keys, donor_refs, &mut isolation_reserved)?;
+            reserved.extend(iso_map.values().map(|id| id.as_str().to_owned()));
+            if !iso_map.is_empty() {
+                isolation_map = Some(iso_map);
+            }
+            warnings.extend(iso_warnings);
+        }
+
         let (col_plan, plan_warnings) = ConversionColPlan::between_same_kind_sheets(&donor_ds, target_ds);
+        let donor_meta = SourceRemapMeta::from_data_sheet(&donor_ds);
         warnings.extend(plan_warnings);
 
         let id_prefix = target_data_id.as_str();
         let result_ids = if apply_analyses && !donor_results.is_empty() {
-            clone_downstream_results_from_slice(doc, &donor_results, &mut id_map, &mut reserved, id_prefix, true, title_naming)?
+            let opts = CloneResultsOptions { id_prefix, clear_results: true, title_naming };
+            clone_downstream_results_from_slice(doc, &donor_results, &mut id_map, isolation_map.as_ref(), &mut reserved, opts)?
         } else {
             Vec::new()
         };
@@ -380,16 +448,13 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
             };
 
             if updated_spec.source_sheet_id.as_ref() == Some(&target_data_id) {
-                if let Err(reason) = remap_analysis_spec_for_conversion(&mut updated_spec, &target_data_id, &col_plan, &mut warnings) {
+                if let Err(reason) = remap_analysis_spec_for_conversion(&mut updated_spec, &target_data_id, &col_plan, &donor_meta, &mut warnings) {
                     return Err(bad_input(format!(
                         "cannot apply analysis `{}` to target table `{}`: {reason}",
                         updated_spec.effective_title(),
                         target_data_id.as_str()
                     ))
                     .with_remediation("Check that the target table contains all columns referenced by the donor analysis."));
-                }
-                if let AnalysisKind::BlandAltman(ref mut ba) = updated_spec.kind {
-                    ba.xy_compare_x_vs_y = None;
                 }
                 validate_and_resolve_spec_for_sheet(target_ds, &mut updated_spec, None)?;
             }
@@ -406,13 +471,15 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
 
             if let Some(rs) = doc.result_sheet_mut(&created_res_id) {
                 rs.analysis = updated_spec;
+                rs.frozen = false;
+                rs.status = curvebook_doc::ResultStatus::Dirty;
             }
             all_dirty_seeds.push(created_res_id);
         }
 
         // Track donor_graph_id -> new_graph_id so we can inspect series template metadata.
         let graph_ids = if apply_graphs && !donor_graphs.is_empty() {
-            clone_downstream_graphs_from_slice(doc, &donor_graphs, &mut id_map, &mut reserved, id_prefix, title_naming)?
+            clone_downstream_graphs_from_slice(doc, &donor_graphs, &mut id_map, isolation_map.as_ref(), &mut reserved, id_prefix, title_naming)?
         } else {
             Vec::new()
         };
@@ -426,9 +493,16 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
             let template_info = donor_graph_id.as_ref().and_then(|dgid| donor_graph_templates.get(dgid));
 
             let mut graph_hooks = Vec::new();
+            let doc_results_snapshot = if doc.graph_sheet(&created_graph_id).is_some_and(|g| !g.spec.comparisons.is_empty()) {
+                doc.result_sheets.clone()
+            } else {
+                Vec::new()
+            };
             if let Some(gs) = doc.graph_sheet_mut(&created_graph_id) {
                 gs.spec.point_overrides.clear();
-                remap_graph_spec_for_conversion(&mut gs.spec, &target_data_id, &col_plan, None, &mut warnings, &created_graph_id);
+                let graph_ctx =
+                    GraphRemapContext { converted_bounds: None, result_sheets: &doc_results_snapshot, source_row_count: donor_meta.row_count };
+                remap_graph_spec_for_conversion(&mut gs.spec, &target_data_id, &col_plan, &graph_ctx, &mut warnings, &created_graph_id);
 
                 // Extend series when the target structured table has more datasets than the donor.
                 if !matches!(target_ds.archetype, TableArchetype::MultipleVariables(_))
@@ -489,7 +563,7 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
         };
 
         let layout_ids = if apply_layouts && !donor_layouts.is_empty() {
-            clone_downstream_layouts_from_slice(doc, &donor_layouts, &id_map, &mut reserved, id_prefix, title_naming)?
+            clone_downstream_layouts_from_slice(doc, &donor_layouts, &id_map, isolation_map.as_ref(), &mut reserved, id_prefix, title_naming)?
         } else {
             Vec::new()
         };
@@ -507,24 +581,31 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
         }));
     }
 
-    let (recalc, link_warnings) = recalculate_dirty_with_links_and_warnings(doc, &all_dirty_seeds, None, Some(ctx.cancelled))?;
+    let (recalc, link_warnings) =
+        recalculate_dirty_with_links_and_warnings(doc, &all_dirty_seeds, None, Some(ctx.cancelled), &mut session.recalc_fingerprints)?;
 
     if let Some(focus_id_str) = all_created_graphs.first().or_else(|| all_created_results.first()).or_else(|| all_created_layouts.first()) {
         let focus_id = SheetId::new(focus_id_str.as_str());
         let _ = doc.select_in_navigator(&focus_id);
     }
 
+    let mut payload = json!({
+        "donor_sheet_id": donor_data_id.as_str(),
+        "target_sheet_ids": target_sheets.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        "result_sheet_ids": all_created_results,
+        "graph_sheet_ids": all_created_graphs,
+        "layout_sheet_ids": all_created_layouts,
+        "targets": target_reports,
+    });
+    if let Some(ref dp) = parsed.donor_path
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert(String::from("donor_path"), json!(dp));
+    }
     let mut outcome = CommandOutcome::mutated(
         "sheet.applyPipeline",
         format!("applied pipeline from `{}` to {} target table(s)", donor_data_id.as_str(), target_sheets.len()),
-        json!({
-            "donor_sheet_id": donor_data_id.as_str(),
-            "target_sheet_ids": target_sheets.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
-            "result_sheet_ids": all_created_results,
-            "graph_sheet_ids": all_created_graphs,
-            "layout_sheet_ids": all_created_layouts,
-            "targets": target_reports,
-        }),
+        payload,
     );
     outcome.warnings.extend(warnings);
     recalc.attach_to_outcome(&mut outcome, link_warnings);

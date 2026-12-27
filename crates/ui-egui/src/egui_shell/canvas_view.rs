@@ -1,12 +1,16 @@
 //! Native `egui` async `ChartScene` / `LayoutScene` viewport (`docs/planning/gui-layout-spec.md`
 //! §8.11A & §8.12, `R15.3`).
 
+pub(crate) mod a11y_spatial;
 mod async_raster;
 mod context_menus;
+mod distance_guides;
 mod embedded_objects;
 mod graph_overlays;
+mod guide_editor;
 mod inline_text;
 mod layout_hud;
+mod nudge;
 mod spatial_hover;
 mod state;
 mod task_bar;
@@ -31,13 +35,14 @@ pub use async_raster::{CanvasAsyncWorkerStats, canvas_async_worker_busy, canvas_
 pub(super) use async_raster::{render_gallery_scene_thumbnail, resolve_cached_scene};
 pub use graph_overlays::resolve_live_equation_tex;
 pub use layout_hud::compute_ruler_ticks;
+pub(crate) use nudge::{flush_pending_nudge, take_pending_nudge_commands};
 pub use state::{
-    ActiveUserGuideDrag, CanvasHoverReadout, CanvasPerSheetViewportState, CanvasSceneRenderSlot, ImageGestureKind, ImageTransformGestureState,
-    InlineTextBoxEditState, LayoutPanelDragState,
+    ActiveUserGuideDrag, CanvasHoverReadout, CanvasPerSheetViewportState, CanvasSceneRenderSlot, DEFAULT_SCREEN_PPI, ImageGestureKind,
+    ImageTransformGestureState, InlineTextBoxEditState, LayoutPanelDragState, actual_print_size_scale,
 };
 pub(crate) use state::{
-    apply_focused_manual_zoom, apply_focused_pinch_zoom, apply_pane_pinch_zoom, focused_canvas_view, focused_pane_sheet_and_slot,
-    reset_focused_zoom_to_fit, step_focused_manual_zoom,
+    apply_focused_actual_print_size_zoom, apply_focused_manual_zoom, apply_focused_pan, apply_focused_pinch_zoom, apply_pane_pinch_zoom,
+    focused_canvas_view, focused_pane_sheet_and_slot, reset_focused_zoom_to_fit, step_focused_manual_zoom,
 };
 pub use task_bar::{KeyedPlace, TaskBarPlace};
 
@@ -94,6 +99,7 @@ pub struct CanvasViewEguiState {
     pub last_active_paper_sheet_id: Option<SheetId>,
     pub last_paper_rect_pt: Option<Rect>,
     pub last_scene_size_pt: Option<[f64; 2]>,
+    pub last_max_pan_pt: Option<[f32; 2]>,
     /// Sheet whose pan & selection are currently materialized in `pan_pt` / `selected_*`.
     pub active_viewport_sheet: Option<SheetId>,
     /// Saved pan & selection state keyed per [`SheetId`].
@@ -109,6 +115,9 @@ pub struct CanvasViewEguiState {
     pub user_zoomed_in_session: bool,
     /// Most recent effective scene-to-viewport scale (`eff_scale`) rendered in this pane (`R29.1`).
     pub last_effective_scale: f32,
+    /// Active display density in logical points per physical inch (`96.0` default) used by
+    /// "Actual Print Size" (100% physical zoom) so 1 pt equals `1/72` physical inch on screen.
+    pub screen_ppi: f32,
     /// Active hover dwell target `(sheet_id, Some(point_index) | None for colorbar)` (`R20.21`).
     pub hover_dwell_key: Option<(SheetId, Option<usize>)>,
     /// Timestamp (`ui.time`) when the current hover dwell target started (`R20.21`).
@@ -119,10 +128,20 @@ pub struct CanvasViewEguiState {
     pub user_guides: BTreeMap<SheetId, Vec<UserGuide>>,
     /// Active drag-out or reposition gesture for a session-only ruler guide.
     pub dragging_user_guide: Option<ActiveUserGuideDrag>,
+    /// Active inline coordinate editor popover for a double-clicked session-only ruler guide.
+    pub editing_user_guide: Option<guide_editor::UserGuideEditState>,
+    /// Buffered arrow-key nudge state awaiting 350 ms debounce expiry or explicit flush.
+    pub active_nudge: Option<nudge::CanvasNudgeState>,
     /// Remembered per-sheet drag offset for the contextual floating task bar.
     pub task_bar_place: KeyedPlace,
     /// Live raster layers that move a dragged graph annotation with the pointer.
     pub annotation_drag_preview: Option<async_raster::drag_preview::AnnotationDragPreview>,
+    /// Bounded queue of `Live::Polite` AccessKit announcements for explicit canvas edits (`I9.6`, `R36.11`).
+    pub live_announcements: a11y_spatial::LiveRegionQueue,
+    /// Whether spring-loaded `Space`-drag canvas panning is currently engaged (`I4.8`, `DP4.4`, `R36.12`).
+    pub space_pan_active: bool,
+    /// Whether a primary-button drag is currently active during hold-to-engage `Space` panning.
+    pub space_pan_dragging: bool,
 }
 
 impl Default for CanvasViewEguiState {
@@ -151,6 +170,7 @@ impl Default for CanvasViewEguiState {
             last_active_paper_sheet_id: None,
             last_paper_rect_pt: None,
             last_scene_size_pt: None,
+            last_max_pan_pt: None,
             active_viewport_sheet: None,
             sheet_viewports: BTreeMap::new(),
             fit_zoom_active: true,
@@ -158,13 +178,19 @@ impl Default for CanvasViewEguiState {
             manual_zoom: 1.0,
             user_zoomed_in_session: false,
             last_effective_scale: 1.0,
+            screen_ppi: DEFAULT_SCREEN_PPI,
             hover_dwell_key: None,
             hover_dwell_started_sec: None,
             hover_dwell_card_open: false,
             user_guides: BTreeMap::new(),
             dragging_user_guide: None,
+            editing_user_guide: None,
+            active_nudge: None,
             task_bar_place: KeyedPlace::default(),
             annotation_drag_preview: None,
+            live_announcements: a11y_spatial::LiveRegionQueue::default(),
+            space_pan_active: false,
+            space_pan_dragging: false,
         }
     }
 }
@@ -220,6 +246,12 @@ impl CanvasViewEguiState {
         }
     }
 
+    /// Whether an arrow-key nudge that moved something is still waiting for its pause.
+    #[must_use]
+    pub fn has_pending_nudge(&self) -> bool {
+        self.active_nudge.as_ref().is_some_and(|n| n.accum_dx_pt.abs() > 1e-9 || n.accum_dy_pt.abs() > 1e-9)
+    }
+
     /// Reconcile selected annotation, per-sheet saved selection, inline textbox editor,
     /// active drag/resize gesture, and context-menu target after removing annotation
     /// `removed_idx` from `sheet_id`.
@@ -249,6 +281,16 @@ impl CanvasViewEguiState {
                 gesture.target_index -= 1;
             }
         }
+        if let Some(nudge) = self.active_nudge.as_mut()
+            && let nudge::CanvasNudgeTarget::GraphAnnotation { sheet_id: nudged_sheet, ann_index } = &mut nudge.target
+            && nudged_sheet == sheet_id
+        {
+            if *ann_index == removed_idx {
+                self.active_nudge = None;
+            } else if *ann_index > removed_idx {
+                *ann_index -= 1;
+            }
+        }
         if let Some((menu_sheet_id, opt_idx, _, _)) = self.graph_context_menu.as_mut()
             && menu_sheet_id == sheet_id
         {
@@ -260,6 +302,56 @@ impl CanvasViewEguiState {
                 *opt_idx = Some(idx - 1);
             }
         }
+    }
+
+    /// Reconcile selected layout panel, per-sheet saved selection, active drag/resize gesture,
+    /// active nudge target, and context-menu target after moving panel `old_index` to `new_index`
+    /// on `sheet_id` (`CB-1565`).
+    pub fn on_layout_panel_reordered(&mut self, sheet_id: &SheetId, old_index: usize, new_index: usize) {
+        if old_index == new_index {
+            return;
+        }
+        if self.active_viewport_sheet.as_ref() == Some(sheet_id) || self.active_viewport_sheet.is_none() {
+            remap_option_index_after_reorder(&mut self.selected_panel_index, old_index, new_index);
+        }
+        if let Some(vp) = self.sheet_viewports.get_mut(sheet_id) {
+            remap_option_index_after_reorder(&mut vp.selected_panel_index, old_index, new_index);
+        }
+        if let Some(gesture) = self.image_gesture.as_mut()
+            && gesture.is_layout
+            && gesture.sheet_id == *sheet_id
+        {
+            gesture.target_index = remap_index_after_reorder(gesture.target_index, old_index, new_index);
+        }
+        if let Some(nudge) = self.active_nudge.as_mut()
+            && let nudge::CanvasNudgeTarget::LayoutPanel { sheet_id: nudged_sheet, panel_index } = &mut nudge.target
+            && nudged_sheet == sheet_id
+        {
+            *panel_index = remap_index_after_reorder(*panel_index, old_index, new_index);
+        }
+        if let Some((menu_sheet_id, opt_idx, _)) = self.layout_context_menu.as_mut()
+            && menu_sheet_id == sheet_id
+        {
+            remap_option_index_after_reorder(opt_idx, old_index, new_index);
+        }
+    }
+}
+
+fn remap_index_after_reorder(idx: usize, old_idx: usize, new_idx: usize) -> usize {
+    if idx == old_idx {
+        new_idx
+    } else if old_idx < new_idx && idx > old_idx && idx <= new_idx {
+        idx - 1
+    } else if new_idx < old_idx && idx >= new_idx && idx < old_idx {
+        idx + 1
+    } else {
+        idx
+    }
+}
+
+fn remap_option_index_after_reorder(slot: &mut Option<usize>, old_idx: usize, new_idx: usize) {
+    if let Some(idx) = *slot {
+        *slot = Some(remap_index_after_reorder(idx, old_idx, new_idx));
     }
 }
 
@@ -293,10 +385,12 @@ pub struct CanvasViewFrameReport {
     pub paper_rect_pt: Option<Rect>,
     pub km_track_rect_pt: Option<Rect>,
     pub snap_guide_count: usize,
+    pub distance_guide_count: usize,
     pub tex_equation_rects_pt: Vec<Rect>,
     pub colorbar_hovered: bool,
     pub async_rendering_in_flight: bool,
     pub grid_overlay_shown: bool,
+    pub space_pan_active: bool,
 }
 
 /// Render the active `GraphSheet` or `LayoutSheet` inside `CenterStage` (`§8.11A` / `§8.12`).
@@ -340,6 +434,7 @@ pub fn render_canvas_view_for_sheet(
         return report;
     }
 
+    nudge::flush_nudge_if_sheet_changed(app, target_id, state, intents);
     sync_canvas_sheet_viewport_state(state, doc, &app.canvas_dialogs, target_id);
     if let Some(worker) = AsyncRasterWorkerHandle::try_get(ui.ctx()) {
         worker.prune_deleted_sheets(doc);
@@ -421,7 +516,10 @@ pub fn render_canvas_view_for_sheet(
 
     #[allow(clippy::cast_possible_truncation)]
     let zoom = (state.manual_zoom as f32).clamp_or_lo(MIN_ZOOM as f32, MAX_ZOOM as f32);
-    let fit_scale = ((mat_rect.width() - 28.0).max(40.0) / scene_w_pt).min((mat_rect.height() - 28.0).max(40.0) / scene_h_pt).clamp_or_lo(0.05, 4.0);
+    let pairwise_hud_clearance = graph_overlays::pairwise_hud_clearance_pt(gs_opt, doc, mat_rect);
+    let fit_scale = ((mat_rect.width() - 28.0).max(40.0) / scene_w_pt)
+        .min((mat_rect.height() - 28.0 - pairwise_hud_clearance).max(40.0) / scene_h_pt)
+        .clamp_or_lo(0.05, 4.0);
     if state.fit_zoom_active {
         state.last_fit_scale = fit_scale;
     }
@@ -432,13 +530,16 @@ pub fn render_canvas_view_for_sheet(
     state.last_effective_scale = eff_scale;
     let paper_size = vec2(scene_w_pt * eff_scale, scene_h_pt * eff_scale);
     let pan = resolve_canvas_pan(app, state, ctx_in.is_secondary_split, paper_size, mat_rect);
-    let unpanned_paper_center = mat_rect.center();
+    let unpanned_paper_center =
+        pos2(mat_rect.center().x, mat_rect.top() + pairwise_hud_clearance + (mat_rect.height() - pairwise_hud_clearance) * 0.5);
     let paper_center = unpanned_paper_center + pan;
     let paper_rect = Rect::from_center_size(paper_center, paper_size);
     report.paper_rect_pt = Some(paper_rect);
     state.last_active_paper_sheet_id = Some(target_id.clone());
     state.last_paper_rect_pt = Some(paper_rect);
     state.last_scene_size_pt = Some([f64::from(scene_w_pt), f64::from(scene_h_pt)]);
+
+    state::cancel_active_canvas_drag_on_escape(ui, ctx_in.enabled, state);
 
     if let (Some(tr_r), Some(lr_r)) = (top_ruler_rect, left_ruler_rect) {
         let ruler_dpi = if ls_opt.is_some() {
@@ -504,15 +605,23 @@ pub fn render_canvas_view_for_sheet(
         report.grid_overlay_shown = true;
     }
 
+    let pointer_pos = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()));
+    let pointer_owns_layer = |p: egui::Pos2| ui.ctx().layer_id_at(p).is_none_or(|top| top == ui.layer_id());
+    let over_canvas = pointer_pos.is_some_and(|p| mat_rect.contains(p) && pointer_owns_layer(p)) || (pointer_pos.is_none() && resp.hovered());
+    let space_pan_engaged = state::sync_space_pan_engaged(ui, app, state, ctx_in.enabled, over_canvas);
+    report.space_pan_active = space_pan_engaged;
+    let hud_ctx_in = CanvasViewContext { enabled: ctx_in.enabled && !space_pan_engaged, ..ctx_in };
+
     paint_and_interact_user_guides(
         ui,
+        app,
         &UserGuidesInput {
             painter: &clipped_painter,
             sheet_id: target_id,
             mat_rect,
             paper_rect,
             scene_size_pt: (scene_w_pt, scene_h_pt),
-            enabled: ctx_in.enabled,
+            enabled: hud_ctx_in.enabled,
             is_secondary_split: ctx_in.is_secondary_split,
             tokens,
         },
@@ -524,7 +633,17 @@ pub fn render_canvas_view_for_sheet(
     {
         render_graph_hud_overlays(
             ui,
-            GraphHudInput { painter: &clipped_painter, app, gs, scene: sc, point_index, mat_rect, paper_rect, canvas_resp: &resp, ctx_in: &ctx_in },
+            GraphHudInput {
+                painter: &clipped_painter,
+                app,
+                gs,
+                scene: sc,
+                point_index,
+                mat_rect,
+                paper_rect,
+                canvas_resp: &resp,
+                ctx_in: &hud_ctx_in,
+            },
             state,
             meta,
             intents,
@@ -542,7 +661,7 @@ pub fn render_canvas_view_for_sheet(
                 paper_rect,
                 eff_scale,
                 canvas_resp: &resp,
-                ctx_in: &ctx_in,
+                ctx_in: &hud_ctx_in,
             },
             state,
             meta,
@@ -553,9 +672,13 @@ pub fn render_canvas_view_for_sheet(
 
     async_raster::drag_preview::paint_pending_drag_overlay(&clipped_painter, state);
 
-    // Edge-scrolling during active layout/annotation drag when pointer is held near a canvas edge.
-    if ctx_in.enabled
+    let live_region_id = if ctx_in.is_secondary_split { "canvas_secondary" } else { "canvas_primary" };
+    a11y_spatial::emit_polite_live_region(ui, live_region_id, crate::tr(&app.locale, "a11y.live_region.canvas"), state.live_announcements.latest());
+
+    // Edge-scrolling during active layout/annotation drag when primary pointer is held near a canvas edge (`CB-1842`).
+    if hud_ctx_in.enabled
         && (state.layout_drag.is_some() || state.image_gesture.is_some())
+        && ui.input(|i| i.pointer.primary_down())
         && let Some(ptr) = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()))
     {
         let vp = RectPt::new(f64::from(mat_rect.left()), f64::from(mat_rect.top()), f64::from(mat_rect.width()), f64::from(mat_rect.height()));
@@ -585,7 +708,12 @@ pub fn render_canvas_view_for_sheet(
         );
     }
 
-    // Pan gesture when dragging empty canvas with middle-mouse or Pan tool
+    // Hold-to-engage Space-drag (A-B-A) panning (`I4.8`, `DP4.4`, `R36.12`): view navigation stays off Undo.
+    if space_pan_engaged {
+        state::handle_space_pan_drag(ui, &resp, state, ctx_in.is_secondary_split, intents);
+    }
+
+    // Pan gesture when dragging empty canvas with middle-mouse
     if ctx_in.enabled && resp.dragged_by(egui::PointerButton::Middle) {
         let drag_delta = resp.drag_delta();
         if drag_delta != egui::Vec2::ZERO {
@@ -593,29 +721,25 @@ pub fn render_canvas_view_for_sheet(
         }
     }
 
-    // Wheel pan / Ctrl+Meta wheel zoom / trackpad pinch zoom over canvas viewport
-    if ctx_in.enabled {
-        let pointer_pos = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()));
-        let over_canvas = pointer_pos.is_some_and(|p| mat_rect.contains(p)) || resp.hovered();
-        if over_canvas {
-            let anchor = pointer_pos.unwrap_or(unpanned_paper_center);
-            let anchor_pt = [f64::from(anchor.x - unpanned_paper_center.x), f64::from(anchor.y - unpanned_paper_center.y)];
-            let zoom_delta = ui.input(|i| i.zoom_delta());
-            if zoom_delta.is_finite() && (zoom_delta - 1.0).abs() > 1e-4 {
-                intents.push(UiIntent::CanvasPinchZoom { secondary: ctx_in.is_secondary_split, scale_delta: f64::from(zoom_delta), anchor_pt });
+    // Wheel pan / Ctrl+Meta wheel zoom / trackpad pinch zoom over canvas viewport (`I4.8`, `ID13`)
+    if ctx_in.enabled && over_canvas {
+        let anchor = pointer_pos.unwrap_or(unpanned_paper_center);
+        let anchor_pt = [f64::from(anchor.x - unpanned_paper_center.x), f64::from(anchor.y - unpanned_paper_center.y)];
+        let zoom_delta = ui.input(|i| i.zoom_delta());
+        if zoom_delta.is_finite() && (zoom_delta - 1.0).abs() > 1e-4 {
+            intents.push(UiIntent::CanvasPinchZoom { secondary: ctx_in.is_secondary_split, scale_delta: f64::from(zoom_delta), anchor_pt });
+        }
+        let (scroll_delta, mods) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers));
+        if scroll_delta != egui::Vec2::ZERO {
+            if mods.ctrl || mods.command || mods.mac_cmd {
+                let scale_delta = (f64::from(-scroll_delta.y) * 0.002).exp().clamp_or_lo(0.5, 2.0);
+                intents.push(UiIntent::CanvasPinchZoom { secondary: ctx_in.is_secondary_split, scale_delta, anchor_pt });
+            } else {
+                intents.push(UiIntent::CanvasPanDelta { secondary: ctx_in.is_secondary_split, delta_x: scroll_delta.x, delta_y: scroll_delta.y });
             }
-            let (scroll_delta, mods) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers));
-            if scroll_delta != egui::Vec2::ZERO {
-                if mods.ctrl || mods.command || mods.mac_cmd {
-                    let scale_delta = (f64::from(-scroll_delta.y) * 0.002).exp().clamp_or_lo(0.5, 2.0);
-                    intents.push(UiIntent::CanvasPinchZoom { secondary: ctx_in.is_secondary_split, scale_delta, anchor_pt });
-                } else {
-                    intents.push(UiIntent::CanvasPanDelta { secondary: ctx_in.is_secondary_split, delta_x: scroll_delta.x, delta_y: scroll_delta.y });
-                }
-                ui.input_mut(|i| {
-                    i.smooth_scroll_delta = egui::Vec2::ZERO;
-                });
-            }
+            ui.input_mut(|i| {
+                i.smooth_scroll_delta = egui::Vec2::ZERO;
+            });
         }
     }
 
@@ -636,33 +760,16 @@ pub fn render_canvas_view_for_sheet(
     report
 }
 
-fn resolve_canvas_pan(app: &UiApp, state: &mut CanvasViewEguiState, is_secondary_split: bool, paper_size: egui::Vec2, mat_rect: Rect) -> egui::Vec2 {
-    if !is_secondary_split
-        && let Some(prev_split) = state.last_split_enabled
-        && prev_split != app.split.enabled
-    {
-        #[allow(clippy::cast_possible_truncation)]
-        let shared = [app.canvas_dialogs.canvas.pan_pt.x as f32, app.canvas_dialogs.canvas.pan_pt.y as f32];
-        if app.split.enabled {
-            state.pan_pt[0] += shared[0];
-            state.pan_pt[1] += shared[1];
-        } else {
-            state.pan_pt[0] -= shared[0];
-            state.pan_pt[1] -= shared[1];
-        }
-    }
+fn resolve_canvas_pan(app: &UiApp, state: &mut CanvasViewEguiState, _is_secondary_split: bool, paper_size: egui::Vec2, mat_rect: Rect) -> egui::Vec2 {
     state.last_split_enabled = Some(app.split.enabled);
     let max_pan_x = (paper_size.x * 0.5 + mat_rect.width() * 0.5 - 32.0).max(0.0);
     let max_pan_y = (paper_size.y * 0.5 + mat_rect.height() * 0.5 - 32.0).max(0.0);
-    if app.split.enabled {
-        state.pan_pt[0] = state.pan_pt[0].clamp_or_lo(-max_pan_x, max_pan_x);
-        state.pan_pt[1] = state.pan_pt[1].clamp_or_lo(-max_pan_y, max_pan_y);
-        vec2(state.pan_pt[0], state.pan_pt[1])
-    } else {
-        #[allow(clippy::cast_possible_truncation)]
-        let raw = vec2(state.pan_pt[0] + app.canvas_dialogs.canvas.pan_pt.x as f32, state.pan_pt[1] + app.canvas_dialogs.canvas.pan_pt.y as f32);
-        vec2(raw.x.clamp_or_lo(-max_pan_x, max_pan_x), raw.y.clamp_or_lo(-max_pan_y, max_pan_y))
-    }
+    state.last_max_pan_pt = Some([max_pan_x, max_pan_y]);
+    // Pan is always stored per sheet on `state.pan_pt` (saved/restored via `sheet_viewports`) so
+    // moving one figure's view never moves other sheets (`CB-1844`).
+    state.pan_pt[0] = state.pan_pt[0].clamp_or_lo(-max_pan_x, max_pan_x);
+    state.pan_pt[1] = state.pan_pt[1].clamp_or_lo(-max_pan_y, max_pan_y);
+    vec2(state.pan_pt[0], state.pan_pt[1])
 }
 
 fn is_supported_image_extension(path: &std::path::Path) -> bool {
@@ -684,7 +791,7 @@ struct ImageDropCtx<'a> {
 fn handle_canvas_image_drop(ui: &egui::Ui, drop: &ImageDropCtx<'_>, intents: &mut PendingUiIntents) {
     let ImageDropCtx { painter, sheet_id, is_layout, mat_rect, paper_rect, scene_size_pt, tokens } = *drop;
     let pointer_pos = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()));
-    let over_canvas = pointer_pos.is_some_and(|p| mat_rect.contains(p));
+    let over_canvas = pointer_pos.is_some_and(|p| mat_rect.contains(p) && ui.ctx().layer_id_at(p).is_none_or(|top| top == ui.layer_id()));
     let hovering_image = over_canvas
         && ui.input(|i| {
             i.raw.hovered_files.iter().any(|f| f.path.as_deref().is_some_and(is_supported_image_extension) || f.mime.starts_with("image/"))
@@ -774,7 +881,10 @@ fn sync_canvas_sheet_viewport_state(
         state.manual_zoom = 1.0;
     }
     state.editing_textbox = None;
+    state.editing_user_guide = None;
     state.image_gesture = None;
+    state.space_pan_active = false;
+    state.space_pan_dragging = false;
     state.active_viewport_sheet = Some(target_id.clone());
 }
 

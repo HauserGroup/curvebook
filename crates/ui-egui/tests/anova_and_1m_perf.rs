@@ -443,7 +443,7 @@ fn run_egui_case_b_analyze_to_resultsheet(
 }
 
 fn run_egui_case_a_anova_modal_and_update(driver: &mut EguiHumanPathDriver<'_, EguiAnovaQaState>, rs_id: &SheetId) -> Result<(), String> {
-    driver.press_key("P", KeyModifiers { meta: true, alt: true, ..Default::default() })?;
+    driver.press_key("R", KeyModifiers { meta: true, shift: true, ..Default::default() })?;
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
     let d_case_a = HybridCoexistenceArbiter::evaluate(&driver.state().app, false);
     assert_eq!(d_case_a.modal_surface, HybridModalSurface::EguiOneWayAnova);
@@ -524,11 +524,30 @@ fn r15_2_egui_1m_column_ci_smoke() {
     assert!(r1.visible_cells_last > 0 && r1.visible_cells_last < 2_000, "egui grid must virtualize: {}", r1.visible_cells_last);
     assert!(r2.visible_cells_last > 0 && r2.visible_cells_last < 2_000);
     if !cfg!(debug_assertions) {
-        // Fast CI performance smoke runs in the serialized `performance` stage; the full `--release`
-        // Go/No-Go 1M-cell steady + input-to-paint gate is `r15_2_gonogo_1m_column_matched_benchmark_release`
+        // Fast CI performance smoke runs in the serialized `performance` stage (`release-perf`);
+        // enforce both the 60fps steady-frame and 50ms input-to-paint budgets (CB-1984). The full
+        // `--release` Go/No-Go p95/max gate is `r15_2_gonogo_1m_column_matched_benchmark_release`
         // (`#[ignore]`, invoked with `-- --ignored` by release validation).
-        assert!(r1.steady_frame.mean_ms <= EGUI_STEADY_BUDGET_MS);
-        assert!(r2.steady_frame.mean_ms <= EGUI_STEADY_BUDGET_MS);
+        assert!(
+            r1.steady_frame.mean_ms <= EGUI_STEADY_BUDGET_MS,
+            "egui @1.0x exceeded steady budget ({EGUI_STEADY_BUDGET_MS}ms): {:?}",
+            r1.steady_frame
+        );
+        assert!(
+            r2.steady_frame.mean_ms <= EGUI_STEADY_BUDGET_MS,
+            "egui @2.0x exceeded steady budget ({EGUI_STEADY_BUDGET_MS}ms): {:?}",
+            r2.steady_frame
+        );
+        assert!(
+            r1.input_to_paint.mean_ms <= EGUI_INPUT_BUDGET_MS,
+            "egui @1.0x exceeded input-to-paint budget ({EGUI_INPUT_BUDGET_MS}ms): {:?}",
+            r1.input_to_paint
+        );
+        assert!(
+            r2.input_to_paint.mean_ms <= EGUI_INPUT_BUDGET_MS,
+            "egui @2.0x exceeded input-to-paint budget ({EGUI_INPUT_BUDGET_MS}ms): {:?}",
+            r2.input_to_paint
+        );
     }
 }
 

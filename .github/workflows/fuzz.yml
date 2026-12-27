@@ -43,6 +43,7 @@ jobs:
           - import_csv
           - parse_xml
           - fit_dsl
+          - transform_formula
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,7 +56,7 @@ jobs:
 
       - name: Install cargo-fuzz
         timeout-minutes: 10
-        run: cargo install --locked cargo-fuzz
+        run: cargo install --locked cargo-fuzz --version 0.13.2
 
       - name: Generate seed inputs
         timeout-minutes: 10

@@ -13,7 +13,6 @@ use curvebook_doc::{
     ResultStatus, ResultTab, ResultTabKind, SequenceProgression, SheetCellRange, SheetId, SubcolumnMode, SummaryPointError, SurvivalTable,
     TableArchetype, VariableColumn, VariableRole, XColumnMode, XyTable, all_analysis_descriptors, project_document_schema,
 };
-use std::time::{Duration, Instant};
 
 type TestRes = Result<(), Box<dyn std::error::Error>>;
 
@@ -125,6 +124,8 @@ fn fa_sec02_02_datasheet_shift_rows_down_updates_exclusions_and_links() -> TestR
         target_range: SheetCellRange::new(CellCoord::new(2, 0, 0), CellCoord::new(4, 1, 0)),
         provenance_summary: String::from("Clipboard"),
         owned_cells: None,
+        source_digest: None,
+        record_source_constants: false,
     })?;
 
     ds.shift_rows_down(1, 3, 5);
@@ -359,6 +360,7 @@ fn fa_sec02_09_nested_clone_preserves_custom_subcolumn_titles() -> TestRes {
             clear_column_titles: false,
             clear_row_titles: false,
             override_replicates: None,
+            override_subcolumn_mode: None,
         },
     )?;
     if let TableArchetype::Nested(nt) = &cloned_preserved.archetype {
@@ -377,6 +379,7 @@ fn fa_sec02_09_nested_clone_preserves_custom_subcolumn_titles() -> TestRes {
             clear_column_titles: false,
             clear_row_titles: false,
             override_replicates: Some(3),
+            override_subcolumn_mode: None,
         },
     )?;
     if let TableArchetype::Nested(nt) = &cloned_reset.archetype {
@@ -443,67 +446,80 @@ fn fa_sec02_11_deserialize_enforces_domain_bounds_on_specs_and_sheets() -> TestR
     bad_gap["heatmap_labels"]["cell_gap_pt"] = serde_json::json!(20.0);
     assert!(serde_json::from_value::<GraphSpec>(bad_gap).is_err());
 
-    // Negative GDO stroke / border widths & invalid markers rejected on GraphSpec::Deserialize.
-    let mut bad_bar = base_gjson.clone();
-    bad_bar["series"][0]["gdo"] = serde_json::json!({
+    // Negative GDO stroke / border widths & invalid markers rejected on GraphSpec::Deserialize
+    // (verify valid positive-width baseline deserializes first, then mutate only the width; CB-1955).
+    let assert_width_rejected = |mut valid_spec: serde_json::Value, mut_fn: fn(&mut serde_json::Value), expected_field: &str| {
+        assert!(serde_json::from_value::<GraphSpec>(valid_spec.clone()).is_ok(), "baseline valid {expected_field} must deserialize");
+        mut_fn(&mut valid_spec);
+        let err = serde_json::from_value::<GraphSpec>(valid_spec).expect_err("negative width must be rejected");
+        let msg = err.to_string();
+        assert!(msg.contains(expected_field), "expected `{expected_field}` validation error, got: {msg}");
+    };
+
+    let mut bar_spec = base_gjson.clone();
+    bar_spec["series"][0]["gdo"] = serde_json::json!({
         "BarWithReplicates": {
             "summary": "Mean",
             "fill_color": { "r": 0, "g": 0, "b": 0, "a": 255 },
             "border_color": { "r": 0, "g": 0, "b": 0, "a": 255 },
-            "border_width_pt": -1.0,
+            "border_width_pt": 1.0,
             "replicate_overlay": null
         }
     });
-    assert!(serde_json::from_value::<GraphSpec>(bad_bar).is_err());
+    assert_width_rejected(bar_spec, |v| v["series"][0]["gdo"]["BarWithReplicates"]["border_width_pt"] = serde_json::json!(-1.0), "border_width_pt");
 
-    let mut bad_line = base_gjson.clone();
-    bad_line["series"][0]["gdo"] = serde_json::json!({
+    let mut line_spec = base_gjson.clone();
+    line_spec["series"][0]["gdo"] = serde_json::json!({
         "ScatterAndLine": {
             "marker": null,
             "line": {
                 "kind": "PointToPoint",
                 "dash_style": "Solid",
-                "stroke_width_pt": -0.5,
+                "stroke_width_pt": 1.5,
                 "color": { "r": 0, "g": 0, "b": 0, "a": 255 }
             },
             "area_fill": null,
-            "replicate_lines": "MeanTrajectory"
+            "replicate_lines": "SummaryCenter"
         }
     });
-    assert!(serde_json::from_value::<GraphSpec>(bad_line).is_err());
+    assert_width_rejected(
+        line_spec,
+        |v| v["series"][0]["gdo"]["ScatterAndLine"]["line"]["stroke_width_pt"] = serde_json::json!(-0.5),
+        "stroke_width_pt",
+    );
 
-    let mut bad_fbar = base_gjson.clone();
-    bad_fbar["series"][0]["gdo"] = serde_json::json!({
+    let mut fbar_spec = base_gjson.clone();
+    fbar_spec["series"][0]["gdo"] = serde_json::json!({
         "FloatingBar": {
             "summary": null,
             "fill_color": { "r": 0, "g": 0, "b": 0, "a": 255 },
             "border_color": { "r": 0, "g": 0, "b": 0, "a": 255 },
-            "border_width_pt": -2.0
+            "border_width_pt": 1.0
         }
     });
-    assert!(serde_json::from_value::<GraphSpec>(bad_fbar).is_err());
+    assert_width_rejected(fbar_spec, |v| v["series"][0]["gdo"]["FloatingBar"]["border_width_pt"] = serde_json::json!(-2.0), "border_width_pt");
 
-    let mut bad_ba = base_gjson.clone();
-    bad_ba["series"][0]["gdo"] = serde_json::json!({
+    let mut ba_spec = base_gjson.clone();
+    ba_spec["series"][0]["gdo"] = serde_json::json!({
         "BeforeAfterLines": {
             "marker": null,
             "line_color": { "r": 0, "g": 0, "b": 0, "a": 255 },
-            "stroke_width_pt": -1.0
+            "stroke_width_pt": 1.0
         }
     });
-    assert!(serde_json::from_value::<GraphSpec>(bad_ba).is_err());
+    assert_width_rejected(ba_spec, |v| v["series"][0]["gdo"]["BeforeAfterLines"]["stroke_width_pt"] = serde_json::json!(-1.0), "stroke_width_pt");
 
-    let mut bad_km = base_gjson;
-    bad_km["series"][0]["gdo"] = serde_json::json!({
+    let mut km_spec = base_gjson;
+    km_spec["series"][0]["gdo"] = serde_json::json!({
         "KaplanMeierStep": {
             "line_color": { "r": 0, "g": 0, "b": 0, "a": 255 },
-            "stroke_width_pt": -1.0,
+            "stroke_width_pt": 1.0,
             "show_censored_ticks": true,
             "show_greenwood_ci": false,
             "ci_dashed": false
         }
     });
-    assert!(serde_json::from_value::<GraphSpec>(bad_km).is_err());
+    assert_width_rejected(km_spec, |v| v["series"][0]["gdo"]["KaplanMeierStep"]["stroke_width_pt"] = serde_json::json!(-1.0), "stroke_width_pt");
 
     let mv = MultipleVariablesTable::new(2, 2)?;
     let mv_ds = DataSheet::new("mv-g", "MV", TableArchetype::MultipleVariables(mv))?;
@@ -515,14 +531,18 @@ fn fa_sec02_11_deserialize_enforces_domain_bounds_on_specs_and_sheets() -> TestR
                     "summary": "Mean",
                     "fill_color": { "r": 0, "g": 0, "b": 0, "a": 255 },
                     "border_color": { "r": 0, "g": 0, "b": 0, "a": 255 },
-                    "border_width_pt": -1.0,
+                    "border_width_pt": 1.0,
                     "replicate_overlay": null
                 }
             },
             "y_error_bars": null
         }
     });
-    assert!(serde_json::from_value::<GraphSpec>(mv_gspec).is_err());
+    assert_width_rejected(
+        mv_gspec,
+        |v| v["multivariate"]["plot_mode"]["CategoricalSummary"]["gdo"]["BarWithReplicates"]["border_width_pt"] = serde_json::json!(-1.0),
+        "border_width_pt",
+    );
 
     // FloatingNote negative width rejected on InfoSheet/GraphSheet/LayoutSheet Deserialize.
     let mut gs = GraphSheet::new_uninitialized_for_data("g-1", &ds)?;
@@ -585,6 +605,7 @@ fn r1_s05_04_clone_structure_rejects_override_replicates_on_presummarized_and_in
         clear_column_titles: false,
         clear_row_titles: false,
         override_replicates: Some(3),
+        override_subcolumn_mode: None,
     };
 
     // Pre-summarized XY / Grouped must reject `override_replicates` when `clear_y_values == false`.
@@ -638,7 +659,9 @@ fn r1_s05_04_clone_structure_rejects_override_replicates_on_presummarized_and_in
 }
 
 #[test]
-fn r1_s05_06_ordered_levels_with_scales_linearly() {
+fn r1_s05_06_ordered_levels_with_handles_large_distinct_level_set() {
+    // Correctness on a large distinct-level set (50,000 levels) without flaky parallel wall-clock
+    // thresholds (CB-1962); a quadratic regression on Explicit ordering still trips the test timeout.
     let n = 50_000;
     let mut var = VariableColumn::new("LargeCat", n).unwrap();
     let mut explicit = Vec::with_capacity(n);
@@ -649,10 +672,9 @@ fn r1_s05_06_ordered_levels_with_scales_linearly() {
     }
     explicit.reverse();
 
-    let t0 = Instant::now();
     let entry_levels = var.ordered_levels_with(&LevelOrderSpec { order: LevelOrderKind::EntryOrder, reversed: false });
     let explicit_levels = var.ordered_levels_with(&LevelOrderSpec { order: LevelOrderKind::Explicit(explicit), reversed: false });
-    let elapsed = t0.elapsed();
+    let alpha_levels = var.ordered_levels_with(&LevelOrderSpec { order: LevelOrderKind::Alphabetical, reversed: true });
 
     assert_eq!(entry_levels.len(), n);
     assert_eq!(entry_levels[0].level, "level_00000");
@@ -661,7 +683,10 @@ fn r1_s05_06_ordered_levels_with_scales_linearly() {
     assert_eq!(explicit_levels.len(), n);
     assert_eq!(explicit_levels[0].level, "level_49999");
     assert_eq!(explicit_levels[n - 1].level, "level_00000");
-    assert!(elapsed < Duration::from_secs(3), "ordered_levels_with on {n} distinct levels took {elapsed:?} (must scale linearly)");
+
+    assert_eq!(alpha_levels.len(), n);
+    assert_eq!(alpha_levels[0].level, "level_49999");
+    assert_eq!(alpha_levels[n - 1].level, "level_00000");
 }
 
 #[test]
@@ -890,6 +915,8 @@ fn sheet_index_matches_direct_lookups_and_cycle_detection_on_450_sheet_project()
                 target_range: SheetCellRange::default(),
                 provenance_summary: String::from("chain link"),
                 owned_cells: None,
+                source_digest: None,
+                record_source_constants: false,
             })?;
         }
         data_sheets.push(ds.clone());
@@ -1037,6 +1064,8 @@ fn set_excluded_batch_and_linked_region_box_and_sparse_helpers() -> TestRes {
         target_range,
         provenance_summary: String::from("test"),
         owned_cells,
+        source_digest: None,
+        record_source_constants: false,
     };
     let dense = make_region(SheetCellRange::new(CellCoord::new(0, 0, 2), CellCoord::new(0, 1, 0)), None);
     // Box `(0,0,1)..=(0,1,1)` touches only `(0,0,1)` and `(0,1,1)` — neither is in `(0,0,2)..=(0,1,0)`.

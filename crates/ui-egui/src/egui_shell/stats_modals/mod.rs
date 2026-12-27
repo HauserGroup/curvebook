@@ -8,13 +8,15 @@ mod curve_ops;
 mod data_generation;
 mod descriptive_outlier;
 mod factorial_mv;
+mod factorial_three_way;
 mod helpers;
 mod linear_regression;
 mod model_formula;
 mod nested_row_t;
-mod result_viewer;
 mod stat_params;
+mod term_glossary;
 mod two_group;
+mod two_group_robust;
 
 #[cfg(test)]
 mod tests;
@@ -26,12 +28,16 @@ use super::inspect_bridge::ModalCaptureReport;
 pub use analyze_picker::{render_analyze_sheet_modal, render_change_data_analyzed_modal, render_duplicate_analysis_modal};
 pub use data_generation::render_dialogs_r9_modal;
 pub(super) use helpers::{
-    AnalysisModalHost, ModalActionButtonSpec, dispatch_analysis_param_footer, render_dataset_checklist_with_title, render_modal_action_button,
-    render_mv_role_badge, render_pvalue_format_controls, render_tex_equation_preview, render_x_scale_warning_banner, resolve_source_data_sheet,
-    show_analysis_modal,
+    AnalysisModalHost, ModalActionButtonSpec, XScaleWarningBannerSpec, dispatch_analysis_param_footer, render_dataset_checklist_with_title,
+    render_modal_action_button, render_mv_role_badge, render_pvalue_format_controls, render_tex_equation_preview, render_x_scale_warning_banner,
+    resolve_source_data_sheet, show_analysis_modal,
 };
-pub use result_viewer::render_result_viewer_modal;
 pub use stat_params::{render_stat_params_modal, resolve_stat_params_banner};
+pub(in crate::egui_shell) use term_glossary::{
+    AnovaTerm, TwoGroupOptionTerm, anova_term_definition, fit_compare_definition, fit_method_definition, fit_weighting_definition,
+    multiplicity_term_definition, outlier_method_definition, render_method_reference_panel, two_group_method_definition, two_group_option_definition,
+};
+pub(in crate::egui_shell) use two_group_robust::{TrimPercentFieldCtx, render_trim_percent_input};
 
 /// Canonical sub-variant key for `saved_defaults` lookup & retention (`AUD-10-48`).
 pub(crate) fn saved_default_kind_key(kind: &curvebook_doc::AnalysisKind) -> &'static str {
@@ -88,17 +94,32 @@ fn sanitize_multiplicity_for_columns(mult: &mut curvebook_doc::MultiplicitySpec,
     }
 }
 
+/// Point the control at the first group and drop pairs: numbers that count levels of another table or
+/// group column name other groups here.
+fn reset_level_numbers(mult: &mut curvebook_doc::MultiplicitySpec) {
+    if let curvebook_doc::MultiplicityMethod::Dunnett { control_column } = &mut mult.method {
+        *control_column = 0;
+    }
+    mult.control_column = mult.control_column.map(|_| 0);
+    mult.selected_pairs = None;
+}
+
 /// Merge a saved-default [`AnalysisSpec`] onto a newly staged create spec while preserving
 /// source-sheet identity, chosen columns, equation/custom DSL, and validating retained indices
 /// against the new source table (`CB-097`).
 pub(crate) fn apply_saved_default_to_create_spec(doc: &curvebook_doc::ProjectDocument, spec: &AnalysisSpec, saved: &AnalysisSpec) -> AnalysisSpec {
     use curvebook_doc::{AnalysisKind, GlmWeightSpec, MultivariateSpec, NormalizeAnchor, SurvivalAnalysisSpec, TransformAnalysisSpec};
 
+    let source_kind = spec.source_sheet_id.as_ref().and_then(|id| doc.resolve_source_data_sheet(id)).map(curvebook_doc::DataSheet::kind);
+    if source_kind.is_some_and(|kind| spec.kind.is_compatible_with(kind) && !saved.kind.is_compatible_with(kind)) {
+        return spec.clone();
+    }
     let mut applied = saved.clone();
     applied.id = spec.id.clone();
     applied.source_sheet_id = spec.source_sheet_id.clone();
     applied.selected_data_sets.clone_from(&spec.selected_data_sets);
     applied.custom_title.clone_from(&spec.custom_title);
+    applied.level_numbering.clone_from(&spec.level_numbering);
 
     let (_, total_cols, _) = crate::modal_predicates::source_table_shape(doc, spec.source_sheet_id.as_ref());
     let active_cols: Vec<usize> = if spec.selected_data_sets.is_empty() {
@@ -128,13 +149,13 @@ pub(crate) fn apply_saved_default_to_create_spec(doc: &curvebook_doc::ProjectDoc
             a.preselected_pairs.clone_from(&f.preselected_pairs);
             a.formula.clone_from(&f.formula);
             a.three_way_rm_factors = f.three_way_rm_factors;
-            sanitize_multiplicity_for_columns(&mut a.multiplicity, &is_valid_col, fallback_col);
+            reset_level_numbers(&mut a.multiplicity);
         }
         (AnalysisKind::Ancova(a), AnalysisKind::Ancova(f)) => {
             a.response_column = f.response_column;
             a.group_column = f.group_column;
             a.covariate_columns.clone_from(&f.covariate_columns);
-            sanitize_multiplicity_for_columns(&mut a.multiplicity, &is_valid_col, fallback_col);
+            reset_level_numbers(&mut a.multiplicity);
         }
         (AnalysisKind::TwoGroupComparison(a), AnalysisKind::TwoGroupComparison(f)) => {
             a.mv_group_column = f.mv_group_column;
@@ -156,6 +177,7 @@ pub(crate) fn apply_saved_default_to_create_spec(doc: &curvebook_doc::ProjectDoc
             a.custom_dsl.clone_from(&f.custom_dsl);
             if !same_equation {
                 a.parameter_rules.clone_from(&f.parameter_rules);
+                a.relational_constraints.clone_from(&f.relational_constraints);
             }
             a.mv_group_columns.clone_from(&f.mv_group_columns);
             a.mv_x_columns.clone_from(&f.mv_x_columns);
@@ -186,7 +208,11 @@ pub(crate) fn apply_saved_default_to_create_spec(doc: &curvebook_doc::ProjectDoc
             *mv_group_column = *fg;
             mv_status_columns.clone_from(fsc);
             mv_group_columns.clone_from(fgc);
-            sanitize_multiplicity_for_columns(multiplicity, &is_valid_col, fallback_col);
+            if source_kind == Some(curvebook_doc::TableKind::MultipleVariables) {
+                reset_level_numbers(multiplicity);
+            } else {
+                sanitize_multiplicity_for_columns(multiplicity, &is_valid_col, fallback_col);
+            }
         }
         (
             AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
@@ -281,9 +307,10 @@ pub(crate) fn apply_saved_default_to_create_spec(doc: &curvebook_doc::ProjectDoc
             baseline_kind.clone_from(fbk);
         }
         (
-            AnalysisKind::Transform(TransformAnalysisSpec::RandomSample { stratify_column, .. }),
-            AnalysisKind::Transform(TransformAnalysisSpec::RandomSample { stratify_column: fs, .. }),
+            AnalysisKind::Transform(TransformAnalysisSpec::RandomSample { seed, stratify_column, .. }),
+            AnalysisKind::Transform(TransformAnalysisSpec::RandomSample { seed: fresh_seed, stratify_column: fs, .. }),
         ) => {
+            *seed = *fresh_seed;
             *stratify_column = *fs;
         }
         (
@@ -325,30 +352,87 @@ struct IncompleteRmCacheEntry {
     has_incomplete: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FactorialCellsCacheEntry {
+    mutation_seq: u64,
+    source_sheet_id: Option<curvebook_doc::SheetId>,
+    selected_data_sets: Vec<usize>,
+    three_way: bool,
+    response_column: Option<usize>,
+    multifactor_columns: Vec<usize>,
+    level_numbering: Vec<curvebook_doc::LevelNumbering>,
+    cells: std::sync::Arc<[(usize, String)]>,
+}
+
 /// Memoized stats-modal enablement predicates keyed by `(mutation_seq, source_sheet_id, ...)` (`CB-1221`).
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StatsModalPredicateCache {
-    paired_allowed: Option<(u64, Option<curvebook_doc::SheetId>, crate::modal_predicates::ControlEnablement)>,
+    paired_allowed: Option<(u64, Option<curvebook_doc::SheetId>, Vec<usize>, crate::modal_predicates::ControlEnablement)>,
     incomplete_rm: Option<IncompleteRmCacheEntry>,
     survival_groups: Option<(u64, Option<curvebook_doc::SheetId>, Option<usize>, usize)>,
+    factorial_cells: Option<FactorialCellsCacheEntry>,
 }
 
 impl StatsModalPredicateCache {
+    /// Cells of the factorial design with data, as `(index, label)` in the numbering of `preselected_pairs`.
+    pub(super) fn factorial_cells(
+        &mut self,
+        mutation_seq: u64,
+        doc: &curvebook_doc::ProjectDocument,
+        spec: &curvebook_doc::AnalysisSpec,
+        fac: &curvebook_doc::FactorialAnovaSpec,
+    ) -> std::sync::Arc<[(usize, String)]> {
+        const MAX_CELLS: usize = 256;
+        if let Some(e) = self.factorial_cells.as_ref()
+            && e.mutation_seq == mutation_seq
+            && e.source_sheet_id == spec.source_sheet_id
+            && e.selected_data_sets == spec.selected_data_sets
+            && e.three_way == fac.three_way
+            && e.response_column == fac.response_column
+            && e.multifactor_columns == fac.multifactor_columns
+            && e.level_numbering == spec.level_numbering
+        {
+            return e.cells.clone();
+        }
+        let cells: std::sync::Arc<[(usize, String)]> = spec
+            .source_sheet_id
+            .as_ref()
+            .and_then(|src| helpers::resolve_source_data_sheet(doc, src))
+            .map(|ds| curvebook_stats::anova::factorial_design_cells(&ds.archetype, &spec.selected_data_sets, fac, &spec.level_numbering, MAX_CELLS))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| (c.index, c.levels.join(" / ")))
+            .collect();
+        self.factorial_cells = Some(FactorialCellsCacheEntry {
+            mutation_seq,
+            source_sheet_id: spec.source_sheet_id.clone(),
+            selected_data_sets: spec.selected_data_sets.clone(),
+            three_way: fac.three_way,
+            response_column: fac.response_column,
+            multifactor_columns: fac.multifactor_columns.clone(),
+            level_numbering: spec.level_numbering.clone(),
+            cells: cells.clone(),
+        });
+        cells
+    }
+
     pub(super) fn paired_or_matched_allowed(
         &mut self,
         mutation_seq: u64,
         doc: &curvebook_doc::ProjectDocument,
         source_sheet_id: Option<&curvebook_doc::SheetId>,
+        selected_data_sets: &[usize],
     ) -> crate::modal_predicates::ControlEnablement {
-        if let Some((seq, sid, en)) = self.paired_allowed.as_ref()
+        if let Some((seq, sid, sel, en)) = self.paired_allowed.as_ref()
             && *seq == mutation_seq
             && sid.as_ref() == source_sheet_id
+            && sel.as_slice() == selected_data_sets
         {
             return en.clone();
         }
-        let en = crate::modal_predicates::r1_paired_or_matched_allowed(doc, source_sheet_id);
-        self.paired_allowed = Some((mutation_seq, source_sheet_id.cloned(), en.clone()));
+        let en = crate::modal_predicates::r1_paired_or_matched_allowed_for_selection(doc, source_sheet_id, selected_data_sets);
+        self.paired_allowed = Some((mutation_seq, source_sheet_id.cloned(), selected_data_sets.to_vec(), en.clone()));
         en
     }
 
@@ -381,14 +465,33 @@ impl StatsModalPredicateCache {
                 )
             }
             curvebook_doc::AnalysisKind::FactorialAnova(f) => {
-                if f.repeated_measures == curvebook_doc::RepeatedMeasuresDesign::None {
+                let any_rm = f.repeated_measures != curvebook_doc::RepeatedMeasuresDesign::None
+                    || (f.three_way && f.three_way_rm_factors.is_some_and(|flags| flags.iter().any(|&v| v)));
+                if !any_rm {
                     return false;
                 }
-                if f.mixed_effects_reml || f.residual_covariance != curvebook_doc::ResidualCovariance::CompoundSymmetry || f.three_way {
+                if spec
+                    .source_sheet_id
+                    .as_ref()
+                    .and_then(|src| helpers::resolve_source_data_sheet(doc, src))
+                    .is_some_and(|ds| matches!(ds.archetype, curvebook_doc::TableArchetype::MultipleVariables(_)))
+                {
+                    return false;
+                }
+                if f.mixed_effects_reml
+                    || f.residual_covariance != curvebook_doc::ResidualCovariance::CompoundSymmetry
+                    || (f.three_way && f.three_way_rm_factors.is_none() && f.sphericity_correction == curvebook_doc::RmSphericityCorrection::None)
+                {
                     return true;
                 }
                 f.fit_reml_on_missing
-                    && self.has_incomplete_rm_blocks(mutation_seq, doc, spec.source_sheet_id.as_ref(), &spec.selected_data_sets, f.repeated_measures)
+                    && self.has_incomplete_rm_blocks(
+                        mutation_seq,
+                        doc,
+                        spec.source_sheet_id.as_ref(),
+                        &spec.selected_data_sets,
+                        if f.three_way { curvebook_doc::RepeatedMeasuresDesign::BothFactorsMatched } else { f.repeated_measures },
+                    )
             }
             _ => false,
         }
@@ -449,6 +552,7 @@ pub struct StatsModalsEguiState {
     pub analyze_focus_requested: bool,
     pub mv_var_search: String,
     pub show_method_reference: bool,
+    pub method_reference_focus: Option<crate::egui_shell::ui_kit::MethodReferenceDrillUp>,
     pub saved_defaults: Vec<AnalysisSpec>,
     pub last_resolved_banner: String,
     pub open_session_sheet_id: Option<String>,
@@ -459,13 +563,32 @@ pub struct StatsModalsEguiState {
     pub lin_plot_max_draft: String,
     pub lin_segments_draft: String,
     pub custom_title_draft: String,
+    pub experimental_unit_draft: String,
+    pub target_estimand_draft: String,
     pub desc_prev_normality_flags: Option<(bool, bool)>,
     pub numeric_field_errors: std::collections::BTreeMap<String, String>,
+    pub two_group_more_methods_open: bool,
+    pub two_group_advanced_open: bool,
+    pub two_group_why_welch_open: bool,
+    pub stat_more_post_hoc_open: bool,
     pub(crate) dose_response_x_scale_cache: crate::egui_shell::fit_modal::DoseResponseXScaleCache,
     #[doc(hidden)]
     pub predicate_cache: StatsModalPredicateCache,
     /// Persistent One-Way ANOVA transient state (pair filter, disclosures) for the delegating wrapper.
     pub anova: crate::egui_shell::stat_anova_modal::AnovaModalEguiState,
+}
+
+impl StatsModalsEguiState {
+    /// Reset transient per-open-session disclosure and validation state when the dialog closes.
+    pub(super) fn reset_closed_session(&mut self) {
+        self.open_session_sheet_id = None;
+        self.method_reference_focus = None;
+        self.numeric_field_errors.clear();
+        self.two_group_more_methods_open = false;
+        self.two_group_why_welch_open = false;
+        self.two_group_advanced_open = false;
+        self.stat_more_post_hoc_open = false;
+    }
 }
 
 /// Compatibility alias retained for untouched sibling modules.

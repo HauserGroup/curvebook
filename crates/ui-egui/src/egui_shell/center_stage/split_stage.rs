@@ -21,6 +21,22 @@ pub(super) fn resolve_split_orientation(work_rect: Rect, metrics: &LayoutMetrics
     }
 }
 
+/// Pane drawn when the window has room for only one: the one holding the active sheet, else the focused one.
+pub(super) fn compact_visible_slot(
+    doc: &ProjectDocument,
+    primary_id: Option<&SheetId>,
+    secondary_id: Option<&SheetId>,
+    focused: SplitPaneSlot,
+) -> SplitPaneSlot {
+    if doc.active_sheet_id.as_ref() == secondary_id && primary_id != secondary_id {
+        SplitPaneSlot::Secondary
+    } else if doc.active_sheet_id.as_ref() == primary_id {
+        SplitPaneSlot::Primary
+    } else {
+        focused
+    }
+}
+
 fn resolve_effective_split_ratio(app: &UiApp, state: &mut CenterStageEguiState, current_pair: Option<&(SheetId, SheetId)>) -> f32 {
     if state.last_seen_app_split_ratio != Some(app.split.ratio) {
         if state.last_seen_app_split_ratio.is_some() && state.auto_ratio_pending_pair.as_ref() != current_pair {
@@ -95,14 +111,8 @@ pub(super) fn render_compact_split_stage(
     let doc = rcx.app.document();
     let (primary_owned, secondary_owned) = rcx.app.split.resolve_pane_sheets(doc);
     let (primary_id, secondary_id) = (primary_owned.as_ref(), secondary_owned.as_ref());
-    let show_secondary = if doc.active_sheet_id.as_ref() == secondary_id && primary_id != secondary_id {
-        true
-    } else if doc.active_sheet_id.as_ref() == primary_id {
-        false
-    } else {
-        views.center_stage.focused_split_pane == SplitPaneSlot::Secondary
-    };
-    let visible_slot = if show_secondary { SplitPaneSlot::Secondary } else { SplitPaneSlot::Primary };
+    let visible_slot = compact_visible_slot(doc, primary_id, secondary_id, views.center_stage.focused_split_pane);
+    let show_secondary = visible_slot == SplitPaneSlot::Secondary;
     let visible_sheet = if show_secondary { secondary_id } else { primary_id };
     views.center_stage.focused_split_pane = visible_slot;
     report.primary_rect_pt = Some(work_rect);
@@ -175,7 +185,7 @@ fn try_apply_data_results_initial_ratio(
         }
         return None;
     };
-    let scroll_w = ui.spacing().scroll.allocated_width().max(14.0);
+    let scroll_w = ui.spacing().scroll.allocated_width().max(crate::egui_shell::LayoutMetrics::CANONICAL.scrollbar_gutter_pt());
     let init_ratio = compute_data_results_initial_split_ratio(nat_w, work_width_pt, scroll_w, DATA_RESULTS_PADDING_PT, *results_is_primary);
     views.center_stage.split_ratio_override = Some(init_ratio as f32);
     views.center_stage.last_seen_app_split_ratio = Some(init_ratio);
@@ -466,9 +476,22 @@ fn render_compact_split_flip_header(
     let close_w = 48.0;
     let seg_w = (hdr_ui.available_width() - close_w - tokens.metrics.space_md).max(120.0);
     hdr_ui.allocate_ui(vec2(seg_w, tokens.metrics.min_hit_target_pt + tokens.metrics.space_xs), |seg_ui| {
+        let dis_reason = (!enabled).then_some(crate::i18n::tr(tokens.locale, "studio.disabled.modal_dialog_active"));
         let opts = [
-            crate::egui_shell::ui_kit::SegmentedOption { widget_id: "split.compact.primary", label: p_title, tooltip: Some(p_title), value: None },
-            crate::egui_shell::ui_kit::SegmentedOption { widget_id: "split.compact.secondary", label: s_title, tooltip: Some(s_title), value: None },
+            crate::egui_shell::ui_kit::SegmentedOption {
+                widget_id: "split.compact.primary",
+                label: p_title,
+                tooltip: Some(p_title),
+                value: None,
+                disabled_reason: dis_reason,
+            },
+            crate::egui_shell::ui_kit::SegmentedOption {
+                widget_id: "split.compact.secondary",
+                label: s_title,
+                tooltip: Some(s_title),
+                value: None,
+                disabled_reason: dis_reason,
+            },
         ];
         if let Some(chosen) =
             crate::egui_shell::ui_kit::segmented_control(seg_ui, tokens, meta, &opts, usize::from(show_secondary), enabled, ZLayer::Workspace)
@@ -490,7 +513,6 @@ fn render_compact_split_flip_header(
                 command_id: Some("ui.split.toggle"),
                 enabled,
                 accent_text_when_selected: true,
-                border_override: Some(tokens.divider),
                 width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
                     min_w: tokens.metrics.min_hit_target_pt,
                     max_w: right_ui.available_width().max(tokens.metrics.min_hit_target_pt),
@@ -886,7 +908,6 @@ fn render_split_pane_header(
                 command_id: Some("ui.split.toggle"),
                 enabled,
                 accent_text_when_selected: true,
-                border_override: Some(tokens.divider),
                 width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
                     min_w: tokens.metrics.min_hit_target_pt,
                     max_w: right_ui.available_width().max(tokens.metrics.min_hit_target_pt),
@@ -917,7 +938,6 @@ fn render_split_pane_header(
                         "Open two sheets to swap panes"
                     }),
                     accent_text_when_selected: true,
-                    border_override: Some(tokens.divider),
                     width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
                         min_w: tokens.metrics.min_hit_target_pt,
                         max_w: right_ui.available_width().max(tokens.metrics.min_hit_target_pt),
@@ -956,7 +976,6 @@ fn render_split_pane_header(
                     value: Some(json!({ "sheet_id": ds_id.as_str() })),
                     tooltip: Some(arch_tip),
                     enabled,
-                    border_override: Some(tokens.divider),
                     width: crate::egui_shell::ui_kit::ButtonWidth::FitText {
                         min_w: tokens.metrics.min_hit_target_pt,
                         max_w: right_ui.available_width().max(tokens.metrics.min_hit_target_pt),

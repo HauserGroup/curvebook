@@ -8,7 +8,9 @@
 //! Inspector toggle, with a deterministic width-collapse cascade down to `640 pt`.
 
 mod layout_fit;
-mod links;
+pub(crate) mod links;
+mod notices;
+mod perf_hud;
 mod popovers;
 mod quick_stats;
 mod widgets;
@@ -33,6 +35,8 @@ use crate::egui_shell::{EguiShellViewState, FrameInspectMeta, PendingUiIntents, 
 use crate::i18n::{is_rtl_locale, tr, tr_or_fallback};
 
 pub use self::layout_fit::{FooterCollapseState, PreviewFilterCollapse, QuickStatsVerbosity};
+pub use self::notices::{MAX_TOOLTIP_HISTORY_LINES, format_notice_history_tooltip, format_recent_notices_copy_text};
+pub use self::perf_hud::{PerfTelemetryState, perf_hud_env_enabled};
 pub use self::quick_stats::{
     QUICK_STATS_CELL_CAP, QuickStatsCache, QuickStatsSummary, compute_cached_quick_stats, compute_cached_quick_stats_for_sheet,
 };
@@ -48,6 +52,8 @@ pub struct StatusFooterEguiState {
     pub stats_popover_open: bool,
     pub pre_fit_zoom: Option<f64>,
     pub secondary_pre_fit_zoom: Option<f64>,
+    pub show_perf_telemetry: bool,
+    pub perf_hud: PerfTelemetryState,
 }
 
 /// Input context bundle for [`render_status_footer`] (`<= 7` function arguments).
@@ -84,7 +90,7 @@ fn render_footer_navigation_cluster(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> Option<Rect> {
-    let FooterNavLayout { collapse, extra_eff_w } = nav_layout;
+    let FooterNavLayout { collapse, extra_eff_w, middle_empty } = nav_layout;
     let doc = app.document();
     let locale = &ctx_in.tokens.locale;
     let is_rtl = is_rtl_locale(locale);
@@ -92,14 +98,16 @@ fn render_footer_navigation_cluster(
     let is_welcome = (app.nav.welcome.open || views.launcher_open || ctx_in.focused_sheet_id.is_none()) && !gallery_open;
 
     // 1. Back, Forward history buttons
+    let back_tip = tr(locale, "status.history.back");
+    let no_back_reason = tr(locale, "status.history.no_back");
     let back_resp = draw_footer_chip(
         ui,
         ctx_in.tokens,
         FooterChipSpec {
             label: "",
             icon: Some(if is_rtl { IconId::CaretRight } else { IconId::CaretLeft }),
-            a11y_label: Some("Previous sheet in history"),
-            tooltip: "Previous sheet in history",
+            a11y_label: Some(back_tip),
+            tooltip: back_tip,
             max_w: 24.0,
             min_w: 24.0,
             monospace: false,
@@ -109,7 +117,7 @@ fn render_footer_navigation_cluster(
             widget_id: "status.history.back",
             role: "button",
             command_id: None,
-            disabled_reason: (!ctx_in.history_can_back).then_some("no back history"),
+            disabled_reason: (!ctx_in.history_can_back).then_some(no_back_reason),
         },
         meta,
     );
@@ -117,14 +125,16 @@ fn render_footer_navigation_cluster(
         intents.push(UiIntent::HistoryBack);
     }
 
+    let fwd_tip = tr(locale, "status.history.forward");
+    let no_fwd_reason = tr(locale, "status.history.no_forward");
     let fwd_resp = draw_footer_chip(
         ui,
         ctx_in.tokens,
         FooterChipSpec {
             label: "",
             icon: Some(if is_rtl { IconId::CaretLeft } else { IconId::CaretRight }),
-            a11y_label: Some("Next sheet in history"),
-            tooltip: "Next sheet in history",
+            a11y_label: Some(fwd_tip),
+            tooltip: fwd_tip,
             max_w: 24.0,
             min_w: 24.0,
             monospace: false,
@@ -134,7 +144,7 @@ fn render_footer_navigation_cluster(
             widget_id: "status.history.forward",
             role: "button",
             command_id: None,
-            disabled_reason: (!ctx_in.history_can_forward).then_some("no forward history"),
+            disabled_reason: (!ctx_in.history_can_forward).then_some(no_fwd_reason),
         },
         meta,
     );
@@ -175,23 +185,27 @@ fn render_footer_navigation_cluster(
     // 4. Permanent Sheet selector dropdown (always shown)
     draw_footer_divider(ui, ctx_in.tokens);
     let active_label = if gallery_open {
-        String::from("Gallery ▾")
+        format!("{} ▾", tr_or_fallback(locale, "w5.gallery.status_prefix", "Gallery"))
     } else if is_welcome {
-        String::from("Welcome ▾")
+        format!("{} ▾", tr(locale, "status.welcome"))
     } else if let Some(sid) = ctx_in.focused_sheet_id {
         let title = doc_sheet_title(doc, sid).unwrap_or_else(|| sid.as_str());
         format!("{title} ▾")
     } else {
-        String::from("Sheets ▾")
+        format!("{} ▾", tr(locale, "status.sheets"))
     };
     let (switcher_min_w, switcher_max_w) = if collapse.ultra_narrow {
         (44.0, 58.0)
     } else if collapse.truncate_sheet_selector {
         (60.0, 72.0)
+    } else if middle_empty {
+        (84.0, (140.0 + extra_eff_w * 0.85).min(480.0))
     } else {
-        (84.0, (140.0 + extra_eff_w * 0.5).min(230.0))
+        (84.0, (140.0 + extra_eff_w * 0.50).min(320.0))
     };
     let any_sheet = doc_has_any_sheet(doc);
+    let switch_tip = tr(locale, "status.switch_sheet_tip");
+    let no_sheets_reason = tr(locale, "status.no_sheets_disabled");
     let sw_resp = draw_footer_chip(
         ui,
         ctx_in.tokens,
@@ -199,7 +213,7 @@ fn render_footer_navigation_cluster(
             label: &active_label,
             icon: None,
             a11y_label: None,
-            tooltip: "Switch active sheet",
+            tooltip: switch_tip,
             max_w: switcher_max_w,
             min_w: switcher_min_w,
             monospace: false,
@@ -209,7 +223,7 @@ fn render_footer_navigation_cluster(
             widget_id: "status.sheet_switcher",
             role: "button",
             command_id: Some("sheet.select"),
-            disabled_reason: (!any_sheet).then_some("project has no sheets"),
+            disabled_reason: (!any_sheet).then_some(no_sheets_reason),
         },
         meta,
     );
@@ -258,11 +272,19 @@ fn render_footer_center_readout(
         if let Some((cx, cy)) = cursor_pt {
             readout_parts.push(format!("X: {cx:.1}, Y: {cy:.1} pt"));
         }
-        let summary_text = if readout_parts.is_empty() {
-            String::new()
-        } else {
+        let has_live_readout = !readout_parts.is_empty();
+        let summary_text = if has_live_readout {
             report.cursor_readout_shown = true;
             readout_parts.join("  •  ")
+        } else if app.canvas_dialogs.rulers_visible
+            && let Some([w_pt, h_pt]) = crate::egui_shell::canvas_view::focused_canvas_view(app, views).last_scene_size_pt
+        {
+            let focused_view = crate::egui_shell::canvas_view::focused_canvas_view(app, views);
+            let fit_tag =
+                if focused_view.fit_zoom_active { tr_or_fallback(locale, "status.zoom.fit", "Fit") } else { tr(locale, "status.zoom.manual") };
+            format!("{w_pt:.0} × {h_pt:.0} pt · {fit_tag}")
+        } else {
+            String::new()
         };
         draw_footer_summary_label(
             ui,
@@ -272,7 +294,7 @@ fn render_footer_center_readout(
                 tooltip: &summary_text,
                 min_w: center_budget,
                 max_w: center_budget,
-                aligned_numerals: true,
+                aligned_numerals: has_live_readout,
                 clickable: false,
                 enabled: ctx_in.enabled,
                 widget_id: "status.summary",
@@ -290,10 +312,10 @@ fn render_footer_center_readout(
     {
         let stats = compute_cached_quick_stats_for_sheet(app, ctx_in.focused_sheet_id, &mut views.quick_stats_cache).clone();
         report.quick_stats_shown = stats.n > 0 || stats.selected_cells > 0;
-        let full_text = stats.format_telemetry(locale);
+        let full_text = stats.format_telemetry_with_preset(locale, &app.locale_preset);
         let mut text = match verbosity {
             QuickStatsVerbosity::Full => full_text.clone(),
-            QuickStatsVerbosity::Medium => stats.format_medium_telemetry(locale),
+            QuickStatsVerbosity::Medium => stats.format_medium_telemetry_with_preset(locale, &app.locale_preset),
             QuickStatsVerbosity::Minimal => stats.format_minimal_telemetry(locale),
         };
         let active_ds =
@@ -329,6 +351,9 @@ fn render_footer_center_readout(
             let next = !views.status_footer.stats_popover_open;
             close_all_footer_popovers(&mut views.status_footer);
             views.status_footer.stats_popover_open = next;
+            if !next {
+                crate::egui_shell::ui_kit::clear_popover_opener(ui.ctx(), egui::Id::unique("egui_shell.footer.stats_popover"));
+            }
         }
         return (Some(resp.rect), Some(stats));
     }
@@ -345,19 +370,11 @@ fn render_footer_center_readout(
             format!("{prefix} · {shown_lbl}: {shown}")
         }
     } else if is_welcome {
-        String::from("Welcome Hub")
-    } else if let Some(sid) = ctx_in.focused_sheet_id {
-        let focused_view = crate::egui_shell::canvas_view::focused_canvas_view(app, views);
-        if let Some([w_pt, h_pt]) = focused_view.last_scene_size_pt
-            && (doc.graph_sheet(sid).is_some() || doc.layout_sheet(sid).is_some())
-        {
-            let fit_tag = if focused_view.fit_zoom_active { "Fit" } else { "Manual" };
-            format!("{w_pt:.0} × {h_pt:.0} pt · {fit_tag}")
-        } else {
-            // The active sheet title is already displayed in `status.sheet_switcher`; avoid
-            // duplicating it in the center telemetry slot on Result/Info sheets.
-            String::new()
-        }
+        tr(locale, "status.welcome_hub").to_owned()
+    } else if ctx_in.focused_sheet_id.is_some() {
+        // The active sheet title is already displayed in `status.sheet_switcher`; avoid
+        // duplicating it in the center telemetry slot on Result/Info sheets.
+        String::new()
     } else {
         String::from(tr_or_fallback(locale, "w6.view.status.ready", "Ready"))
     };
@@ -438,8 +455,8 @@ fn render_footer_trailing_controls(
                     FooterChipSpec {
                         label: "",
                         icon: Some(IconId::Plus),
-                        a11y_label: Some("Increase gallery thumbnail size"),
-                        tooltip: "Increase gallery thumbnail size",
+                        a11y_label: Some(tr(&app.locale, "status.gallery.zoom_in")),
+                        tooltip: tr(&app.locale, "status.gallery.zoom_in"),
                         max_w: 24.0,
                         min_w: 24.0,
                         monospace: false,
@@ -449,7 +466,7 @@ fn render_footer_trailing_controls(
                         widget_id: "status.zoom.in",
                         role: "button",
                         command_id: None,
-                        disabled_reason: (cur_w >= GALLERY_MAX_ZOOM_PT - 0.5).then_some("at maximum gallery zoom"),
+                        disabled_reason: (cur_w >= GALLERY_MAX_ZOOM_PT - 0.5).then(|| tr(&app.locale, "status.gallery.zoom_max_reason")),
                     },
                     meta,
                 )
@@ -466,7 +483,7 @@ fn render_footer_trailing_controls(
                     label: &zpct,
                     icon: None,
                     a11y_label: None,
-                    tooltip: "Choose gallery zoom percentage",
+                    tooltip: tr(&app.locale, "status.gallery.zoom_menu_tip"),
                     max_w: 48.0,
                     min_w: 48.0,
                     monospace: true,
@@ -494,8 +511,8 @@ fn render_footer_trailing_controls(
                     FooterChipSpec {
                         label: "",
                         icon: Some(IconId::Minus),
-                        a11y_label: Some("Decrease gallery thumbnail size"),
-                        tooltip: "Decrease gallery thumbnail size",
+                        a11y_label: Some(tr(&app.locale, "status.gallery.zoom_out")),
+                        tooltip: tr(&app.locale, "status.gallery.zoom_out"),
                         max_w: 24.0,
                         min_w: 24.0,
                         monospace: false,
@@ -505,7 +522,7 @@ fn render_footer_trailing_controls(
                         widget_id: "status.zoom.out",
                         role: "button",
                         command_id: None,
-                        disabled_reason: (cur_w <= GALLERY_MIN_ZOOM_PT + 0.5).then_some("at minimum gallery zoom"),
+                        disabled_reason: (cur_w <= GALLERY_MIN_ZOOM_PT + 0.5).then(|| tr(&app.locale, "status.gallery.zoom_min_reason")),
                     },
                     meta,
                 )
@@ -515,7 +532,6 @@ fn render_footer_trailing_controls(
             }
         } else if flags.show_zoom {
             let focused_view = if flags.focused_secondary { &views.center_stage.secondary_canvas_view } else { &views.canvas_view };
-            let zoom = focused_view.manual_zoom;
             let eff_scale = f64::from(focused_view.last_effective_scale.max(0.05));
 
             ui.add_space(4.0);
@@ -524,10 +540,10 @@ fn render_footer_trailing_controls(
                     ui,
                     ctx_in.tokens,
                     FooterChipSpec {
-                        label: tr_or_fallback(&app.locale, "status.zoom.fit", "Fit"),
+                        label: tr(&app.locale, "status.zoom.fit"),
                         icon: None,
                         a11y_label: None,
-                        tooltip: "Fit canvas to viewport (ui.zoom.fitSheet)",
+                        tooltip: tr(&app.locale, "status.zoom.fit_tooltip"),
                         max_w: 84.0,
                         min_w: 36.0,
                         monospace: false,
@@ -553,24 +569,24 @@ fn render_footer_trailing_controls(
                     FooterChipSpec {
                         label: "",
                         icon: Some(IconId::Plus),
-                        a11y_label: Some("Zoom in"),
-                        tooltip: "Zoom in",
+                        a11y_label: Some(tr(&app.locale, "status.zoom.in")),
+                        tooltip: tr(&app.locale, "status.zoom.in"),
                         max_w: 24.0,
                         min_w: 24.0,
                         monospace: false,
                         selected: false,
-                        enabled: ctx_in.enabled && zoom < 7.99,
+                        enabled: ctx_in.enabled && eff_scale < 7.99,
                         accent_override: None,
                         widget_id: "status.zoom.in",
                         role: "button",
-                        command_id: None,
-                        disabled_reason: (zoom >= 7.99).then_some("at maximum zoom"),
+                        command_id: Some("ui.zoom.in"),
+                        disabled_reason: (eff_scale >= 7.99).then(|| tr(&app.locale, "status.zoom.max_reason")),
                     },
                     meta,
                 )
                 .clicked()
             {
-                intents.push(UiIntent::SetCanvasZoom { zoom: (zoom * 1.25).clamp_or_lo(0.1, 8.0) });
+                intents.push_ui("ui.zoom.in", json!({}));
             }
 
             let zpct = format!("{:.0}%", eff_scale * 100.0);
@@ -581,7 +597,7 @@ fn render_footer_trailing_controls(
                     label: &zpct,
                     icon: None,
                     a11y_label: None,
-                    tooltip: "Choose zoom level or Fit",
+                    tooltip: tr(&app.locale, "status.zoom.menu_tip"),
                     max_w: 48.0,
                     min_w: 48.0,
                     monospace: true,
@@ -609,24 +625,24 @@ fn render_footer_trailing_controls(
                     FooterChipSpec {
                         label: "",
                         icon: Some(IconId::Minus),
-                        a11y_label: Some("Zoom out"),
-                        tooltip: "Zoom out",
+                        a11y_label: Some(tr(&app.locale, "status.zoom.out")),
+                        tooltip: tr(&app.locale, "status.zoom.out"),
                         max_w: 24.0,
                         min_w: 24.0,
                         monospace: false,
                         selected: false,
-                        enabled: ctx_in.enabled && zoom > 0.11,
+                        enabled: ctx_in.enabled && eff_scale > 0.11,
                         accent_override: None,
                         widget_id: "status.zoom.out",
                         role: "button",
-                        command_id: None,
-                        disabled_reason: (zoom <= 0.11).then_some("at minimum zoom"),
+                        command_id: Some("ui.zoom.out"),
+                        disabled_reason: (eff_scale <= 0.11).then(|| tr(&app.locale, "status.zoom.min_reason")),
                     },
                     meta,
                 )
                 .clicked()
             {
-                intents.push(UiIntent::SetCanvasZoom { zoom: (zoom * 0.8).clamp_or_lo(0.1, 8.0) });
+                intents.push_ui("ui.zoom.out", json!({}));
             }
         }
 
@@ -647,7 +663,7 @@ fn render_footer_trailing_controls(
                     label: rulers_lbl,
                     icon: Some(IconId::Ruler),
                     a11y_label: Some(rulers_lbl),
-                    tooltip: "Toggle page rulers & margin guides",
+                    tooltip: tr(&app.locale, "status.rulers.tip"),
                     max_w: 88.0,
                     min_w: 26.0,
                     monospace: false,
@@ -674,7 +690,7 @@ fn render_footer_trailing_controls(
             let short_lbl = preview_filter_short_label(filter);
             let is_icon_only = flags.collapse.preview_filter == PreviewFilterCollapse::IconOnly;
             let lbl = if is_icon_only { "" } else { short_lbl };
-            let tip = format!("Color Vision & Print Preview: {short_lbl}");
+            let tip = tr(&app.locale, "status.preview_filter.tip").replace("{label}", short_lbl);
             let pf_resp = draw_footer_chip(
                 ui,
                 ctx_in.tokens,
@@ -702,6 +718,32 @@ fn render_footer_trailing_controls(
                 close_all_footer_popovers(&mut views.status_footer);
                 views.status_footer.preview_filter_open = next;
             }
+        }
+
+        if flags.show_perf_telemetry && !flags.collapse.hide_perf_telemetry {
+            let last_render_ms = crate::egui_shell::canvas_view::canvas_async_worker_stats(ui.ctx()).map(|st| st.last_render_ms);
+            let perf_label = views.status_footer.perf_hud.format_readout(last_render_ms);
+            let _ = draw_footer_chip(
+                ui,
+                ctx_in.tokens,
+                FooterChipSpec {
+                    label: &perf_label,
+                    icon: None,
+                    a11y_label: Some(&perf_label),
+                    tooltip: tr(&app.locale, "status.perf_hud.tip"),
+                    max_w: 248.0,
+                    min_w: 160.0,
+                    monospace: true,
+                    selected: false,
+                    enabled: ctx_in.enabled,
+                    accent_override: Some(ctx_in.tokens.text_muted),
+                    widget_id: "status.perf_telemetry",
+                    role: "text",
+                    command_id: None,
+                    disabled_reason: None,
+                },
+                meta,
+            );
         }
     });
 
@@ -764,12 +806,17 @@ pub fn render_status_footer(
             let s = footer_ui_scale(ctx_in.tokens);
             let eff_w = (total_w / s).max(80.0);
             let show_preview_filter = app.preview_filter != CanvasPreviewFilter::Normal || views.status_footer.preview_filter_open;
+            let show_perf_telemetry = views.status_footer.show_perf_telemetry || perf_hud_env_enabled();
+            if show_perf_telemetry {
+                views.status_footer.perf_hud.record_frame(std::time::Instant::now());
+            }
             let preview_label_eff_w = measure_preview_label_eff_w(ui, ctx_in.tokens, app.preview_filter);
             let collapse_inputs = FooterCollapseInputs {
                 eff_w,
                 show_rulers,
                 show_zoom,
                 show_preview_filter,
+                show_perf_telemetry,
                 has_quick_stats,
                 has_link,
                 is_graph_or_layout,
@@ -782,13 +829,29 @@ pub fn render_status_footer(
             let focused_secondary =
                 app.split.enabled && views.center_stage.focused_split_pane == crate::egui_shell::center_stage::SplitPaneSlot::Secondary;
             let fit_zoom_active = crate::egui_shell::canvas_view::focused_canvas_view(app, views).fit_zoom_active;
-            let trailing_flags = FooterTrailingFlags { collapse, gallery_open, show_zoom, show_rulers, fit_zoom_active, focused_secondary };
+            let trailing_flags =
+                FooterTrailingFlags { collapse, gallery_open, show_zoom, show_rulers, show_perf_telemetry, fit_zoom_active, focused_secondary };
             let right_budget = trailing_controls_budget_pt(ctx_in.tokens, trailing_flags, app.preview_filter, preview_label_eff_w);
+
+            let has_status_chips = !app.import_warnings.warnings.is_empty()
+                || (!app.host_draws_status_toast
+                    && (app.canvas_dialogs.figure_export_warning.is_some()
+                        || (!views.launcher_open && app.document().total_sheet_count() > 0 && app.canvas_dialogs.status_banner.is_some())));
+            let has_canvas_center_text = is_graph_or_layout && (ctx_in.hover_readout.is_some() || app.canvas_dialogs.rulers_visible);
+            let middle_empty = !has_quick_stats && !has_link && !gallery_open && !is_welcome && !has_status_chips && !has_canvas_center_text;
 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0 * s;
                 let mut anchors = FooterAnchors {
-                    sheet: render_footer_navigation_cluster(ui, app, views, ctx_in, FooterNavLayout { collapse, extra_eff_w }, meta, intents),
+                    sheet: render_footer_navigation_cluster(
+                        ui,
+                        app,
+                        views,
+                        ctx_in,
+                        FooterNavLayout { collapse, extra_eff_w, middle_empty },
+                        meta,
+                        intents,
+                    ),
                     ..Default::default()
                 };
 
@@ -902,17 +965,19 @@ pub fn render_status_footer(
                     if warn_resp.clicked() {
                         intents.push(UiIntent::DismissFigureExportWarning);
                     }
-                    warn_resp.context_menu(|menu| {
-                        let copy_msg_lbl = tr(ctx_in.tokens.locale, "status.copy_message");
-                        if menu.button(copy_msg_lbl).clicked() {
-                            menu.ctx().copy_text(warning.to_owned());
-                            menu.close();
-                        }
-                        if menu.button(tr(ctx_in.tokens.locale, "results.banner.dismiss")).clicked() {
-                            intents.push(UiIntent::DismissFigureExportWarning);
-                            menu.close();
-                        }
-                    });
+                    render_status_chip_context_menu(
+                        ui,
+                        &warn_resp,
+                        ctx_in.tokens,
+                        meta,
+                        StatusChipMenuSpec {
+                            widget_id: "status.figure_export_warning.context",
+                            enabled: ctx_in.enabled,
+                            message: warning,
+                            recent_notices: None,
+                        },
+                        || intents.push(UiIntent::DismissFigureExportWarning),
+                    );
                 }
 
                 if !app.host_draws_status_toast
@@ -923,9 +988,15 @@ pub fn render_status_footer(
                 {
                     // Surface batch/export errors and non-Welcome-hub status notices in the shared
                     // shell footer; clicking the chip dismisses it (`R0.36`, `R10.48`).
-                    let banner_tooltip = match app.canvas_dialogs.status_banner_remediation.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-                        Some(rem) => std::borrow::Cow::Owned(format!("{banner}\n{rem}")),
-                        None => std::borrow::Cow::Borrowed(banner),
+                    let banner_tooltip = format_notice_history_tooltip(
+                        banner,
+                        app.canvas_dialogs.status_banner_remediation.as_deref(),
+                        &app.canvas_dialogs.recent_status_notices,
+                    );
+                    let (banner_icon, banner_accent) = match app.canvas_dialogs.active_notice().map(|n| n.severity) {
+                        Some(crate::dialogs_canvas::NoticeSeverity::Info) => (IconId::CheckCircle, None),
+                        Some(crate::dialogs_canvas::NoticeSeverity::Warning) => (IconId::WarningTriangle, Some(ctx_in.tokens.warning)),
+                        Some(crate::dialogs_canvas::NoticeSeverity::Error) | None => (IconId::XCircle, Some(ctx_in.tokens.error)),
                     };
                     let remaining_w = ((ui.available_width() - right_budget - 8.0 * s) / s.max(0.5)).max(44.0);
                     let banner_resp = draw_footer_chip(
@@ -933,7 +1004,7 @@ pub fn render_status_footer(
                         ctx_in.tokens,
                         FooterChipSpec {
                             label: banner,
-                            icon: Some(IconId::XCircle),
+                            icon: Some(banner_icon),
                             a11y_label: None,
                             tooltip: &banner_tooltip,
                             max_w: remaining_w.min(if collapse.truncate_sheet_selector { 120.0 } else { 260.0 }),
@@ -941,7 +1012,7 @@ pub fn render_status_footer(
                             monospace: false,
                             selected: false,
                             enabled: ctx_in.enabled,
-                            accent_override: Some(ctx_in.tokens.error),
+                            accent_override: banner_accent,
                             widget_id: "status.banner_notice",
                             role: "button",
                             command_id: None,
@@ -949,21 +1020,31 @@ pub fn render_status_footer(
                         },
                         meta,
                     );
+                    ui.ctx().accesskit_node_builder(banner_resp.id, |node| {
+                        node.set_description(banner_tooltip.clone());
+                    });
                     if banner_resp.clicked() {
                         intents.push(UiIntent::DismissStatusBanner);
                     }
-                    let copy_payload = banner_tooltip.into_owned();
-                    banner_resp.context_menu(|menu| {
-                        let copy_msg_lbl = tr(ctx_in.tokens.locale, "status.copy_message");
-                        if menu.button(copy_msg_lbl).clicked() {
-                            menu.ctx().copy_text(copy_payload.clone());
-                            menu.close();
-                        }
-                        if menu.button(tr(ctx_in.tokens.locale, "results.banner.dismiss")).clicked() {
-                            intents.push(UiIntent::DismissStatusBanner);
-                            menu.close();
-                        }
-                    });
+                    let copy_payload = banner_tooltip;
+                    let recent_copy_payload = format_recent_notices_copy_text(
+                        banner,
+                        app.canvas_dialogs.status_banner_remediation.as_deref(),
+                        &app.canvas_dialogs.recent_status_notices,
+                    );
+                    render_status_chip_context_menu(
+                        ui,
+                        &banner_resp,
+                        ctx_in.tokens,
+                        meta,
+                        StatusChipMenuSpec {
+                            widget_id: "status.banner_notice.context",
+                            enabled: ctx_in.enabled,
+                            message: &copy_payload,
+                            recent_notices: Some(&recent_copy_payload),
+                        },
+                        || intents.push(UiIntent::DismissStatusBanner),
+                    );
                     if ui.available_width() > right_budget + 32.0 * s {
                         let copy_tip = tr(ctx_in.tokens.locale, "status.copy_message");
                         let copy_resp = draw_footer_chip(
@@ -979,7 +1060,7 @@ pub fn render_status_footer(
                                 monospace: false,
                                 selected: false,
                                 enabled: ctx_in.enabled,
-                                accent_override: Some(ctx_in.tokens.error),
+                                accent_override: banner_accent,
                                 widget_id: "status.banner_notice.copy",
                                 role: "button",
                                 command_id: None,
@@ -1043,4 +1124,74 @@ pub fn render_status_footer(
 
     report.footer_rect_pt = Some(resp);
     report
+}
+
+struct StatusChipMenuSpec<'a> {
+    widget_id: &'a str,
+    enabled: bool,
+    message: &'a str,
+    recent_notices: Option<&'a str>,
+}
+
+fn render_status_chip_context_menu(
+    ui: &egui::Ui,
+    chip_resp: &egui::Response,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: StatusChipMenuSpec<'_>,
+    on_dismiss: impl FnOnce(),
+) {
+    use crate::egui_shell::ui_kit::{ActionMenuEntry, ActionMenuItem, ActionMenuSpec, action_menu_popup};
+    let StatusChipMenuSpec { widget_id, enabled, message, recent_notices } = spec;
+    let state_id = egui::Id::unique(("egui_shell.footer.chip_ctx", widget_id));
+    if !enabled {
+        ui.ctx().data_mut(|d| d.remove::<egui::Pos2>(state_id));
+        return;
+    }
+    if chip_resp.secondary_clicked() {
+        let anchor = chip_resp.interact_pointer_pos().unwrap_or_else(|| chip_resp.rect.center());
+        ui.ctx().data_mut(|d| d.insert_temp(state_id, anchor));
+    } else if chip_resp.clicked() {
+        ui.ctx().data_mut(|d| d.remove::<egui::Pos2>(state_id));
+    }
+    let Some(pointer) = ui.ctx().data(|d| d.get_temp::<egui::Pos2>(state_id)) else {
+        return;
+    };
+    let copy_lbl = tr(tokens.locale, "status.copy_message");
+    let dismiss_lbl = tr(tokens.locale, "results.banner.dismiss");
+    let copy_wid = format!("{widget_id}.copy");
+    let copy_recent_wid = format!("{widget_id}.copy_recent");
+    let dismiss_wid = format!("{widget_id}.dismiss");
+    let mut entries = Vec::with_capacity(3);
+    entries.push(ActionMenuEntry::Item(ActionMenuItem::menu_item(&copy_wid, copy_lbl)));
+    let recent_idx = if recent_notices.is_some() {
+        let idx = entries.len();
+        entries.push(ActionMenuEntry::Item(ActionMenuItem::menu_item(&copy_recent_wid, tr(tokens.locale, "status.notices.copy_recent"))));
+        Some(idx)
+    } else {
+        None
+    };
+    let dismiss_idx = entries.len();
+    entries.push(ActionMenuEntry::Item(ActionMenuItem::menu_item(&dismiss_wid, dismiss_lbl)));
+    let out = action_menu_popup(ui.ctx(), tokens, Some(meta), ActionMenuSpec::context(state_id, widget_id, "Status Actions", pointer), &entries);
+    match out.clicked_entry {
+        Some(0) => {
+            ui.ctx().copy_text(message.to_owned());
+            ui.ctx().data_mut(|d| d.remove::<egui::Pos2>(state_id));
+        }
+        Some(i) if recent_idx == Some(i) => {
+            if let Some(recent) = recent_notices {
+                ui.ctx().copy_text(recent.to_owned());
+            }
+            ui.ctx().data_mut(|d| d.remove::<egui::Pos2>(state_id));
+        }
+        Some(i) if i == dismiss_idx => {
+            on_dismiss();
+            ui.ctx().data_mut(|d| d.remove::<egui::Pos2>(state_id));
+        }
+        _ if out.dismissed => {
+            ui.ctx().data_mut(|d| d.remove::<egui::Pos2>(state_id));
+        }
+        _ => {}
+    }
 }

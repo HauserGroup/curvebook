@@ -7,6 +7,8 @@ use curvebook_doc::{DocError, ErrorCategory, ErrorCode, SummaryPointError};
 use curvebook_fit::FitError;
 use curvebook_format::FormatError;
 use curvebook_math::MathError;
+use curvebook_methods_report::MethodsReportError;
+use curvebook_monte_carlo::MonteCarloExecError;
 use curvebook_pdf::PdfError;
 use curvebook_platform::PlatformError;
 use curvebook_render::RenderError;
@@ -317,6 +319,12 @@ impl From<FormatError> for EngineError {
                 Some("Verify the XML file is well-formed and not truncated."),
                 false,
             ),
+            FormatError::XmlLimitExceeded { offset, reason } => (
+                ErrorCode::ResourceLimit,
+                Some(json!({ "offset": offset, "reason": reason })),
+                Some("Reduce the XML file size, cell count, or element complexity below the import limit."),
+                false,
+            ),
             FormatError::XmlDepthExceeded { depth, max } => (ErrorCode::ResourceLimit, Some(json!({ "depth": depth, "max": max })), None, false),
             FormatError::UnsupportedFormat { reason } => (ErrorCode::UnsupportedFormat, Some(json!({ "reason": reason })), None, false),
             FormatError::InvalidPipeline { reason } => (ErrorCode::BadInput, Some(json!({ "reason": reason })), None, false),
@@ -335,6 +343,18 @@ impl From<FormatError> for EngineError {
                 ErrorCode::ResourceLimit,
                 Some(json!({ "sheet_name": sheet_name, "cell": cell })),
                 Some("Specify `cell_range` (for example `A1:D10`) to import a smaller region, or remove stray distant cells."),
+                false,
+            ),
+            FormatError::ReadOnlyTarget { path } => (
+                ErrorCode::Conflict,
+                Some(json!({ "conflict_kind": "read_only_target", "path": path })),
+                Some("Use Save As to write to a new file, or clear the read-only attribute on the target file."),
+                false,
+            ),
+            FormatError::ModifiedExternally { path } => (
+                ErrorCode::Conflict,
+                Some(json!({ "conflict_kind": "external_modification", "path": path })),
+                Some("Use Save As to save a separate copy, or retry with overwrite confirmation to replace the external changes."),
                 false,
             ),
         };
@@ -406,6 +426,12 @@ impl From<StatsError> for EngineError {
                 Some("Add more observations to meet the test sample-size requirement."),
                 false,
             ),
+            StatsError::ReferenceLevelWithoutData { level } => (
+                ErrorCode::InsufficientData,
+                Some(json!({ "level": level })),
+                Some("Restore data for that group, or choose another control group or other pairs."),
+                false,
+            ),
             StatsError::InvalidParameter { name, value } => (ErrorCode::BadInput, Some(json!({ "name": name, "value": value })), None, false),
             StatsError::DimensionMismatch { expected, actual } => {
                 (ErrorCode::BadInput, Some(json!({ "expected": expected, "actual": actual })), None, false)
@@ -453,6 +479,12 @@ impl From<FitError> for EngineError {
                 Some("Provide at least as many distinct points as fitted parameters."),
                 false,
             ),
+            FitError::InsufficientNumericColumns { required, actual } => (
+                ErrorCode::InsufficientData,
+                Some(json!({ "required": required, "actual": actual })),
+                Some("Add at least two numeric variables (one for X and one for Y) before running regression."),
+                false,
+            ),
             FitError::UnknownEquation { id } => (
                 ErrorCode::NotFound,
                 Some(json!({ "equation_id": id })),
@@ -469,7 +501,9 @@ impl From<FitError> for EngineError {
             FitError::ImpossibleWeights { reason } => {
                 (ErrorCode::BadInput, Some(json!({ "reason": reason })), Some("Switch weighting mode or remove non-positive Y values."), false)
             }
-            FitError::RequiresRawReplicates => (ErrorCode::BadInput, None, Some("Provide raw Y replicates instead of summary-only entries."), false),
+            FitError::RequiresRawReplicates { analysis } => {
+                (ErrorCode::BadInput, Some(json!({ "analysis": analysis })), Some("Provide raw Y replicates instead of summary-only entries."), false)
+            }
             FitError::UnsupportedSubcolumnMode { analysis, table_kind, mode, reason } => (
                 ErrorCode::BadInput,
                 Some(
@@ -530,6 +564,21 @@ impl From<ChartError> for EngineError {
             ChartError::CompileFailed { message } => (ErrorCode::InternalError, Some(json!({ "reason": message }))),
         };
         build_mapped_error(code, msg, details, None, false)
+    }
+}
+
+impl From<MethodsReportError> for EngineError {
+    fn from(err: MethodsReportError) -> Self {
+        let msg = err.to_string();
+        let (code, details, remediation) = match err {
+            MethodsReportError::EmptyResultId => (ErrorCode::BadInput, None, Some("Provide a non-empty result sheet identifier.")),
+            MethodsReportError::ResultSheetNotFound(sheet_id) => (
+                ErrorCode::NotFound,
+                Some(json!({ "sheet_id": sheet_id.as_str() })),
+                Some("Inspect project sheets to locate a valid result sheet ID."),
+            ),
+        };
+        build_mapped_error(code, msg, details, remediation, false)
     }
 }
 
@@ -624,6 +673,15 @@ impl From<PlatformError> for EngineError {
     }
 }
 
+impl From<MonteCarloExecError> for EngineError {
+    fn from(err: MonteCarloExecError) -> Self {
+        match err {
+            MonteCarloExecError::Cancelled(msg) => Self::with_code(ErrorCode::Cancelled, msg),
+            MonteCarloExecError::Domain(msg) => Self::with_code(ErrorCode::SolverFailed, msg),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use curvebook_doc::SheetId;
@@ -703,6 +761,8 @@ mod tests {
         assert!(e_fit_ode.retryable);
 
         assert_eq!(EngineError::from(ChartError::SheetNotFound { sheet_id: String::from("g1") }).code, ErrorCode::NotFound);
+        assert_eq!(EngineError::from(MethodsReportError::EmptyResultId).code, ErrorCode::BadInput);
+        assert_eq!(EngineError::from(MethodsReportError::ResultSheetNotFound(SheetId::new("r1"))).code, ErrorCode::NotFound);
         assert_eq!(EngineError::from(SvgError::ValidationFailed { message: String::from("bad") }).code, ErrorCode::InternalError);
         assert_eq!(EngineError::from(PdfError::EmptyDocument).code, ErrorCode::BadInput);
         assert_eq!(EngineError::from(RenderError::BufferSizeMismatch { expected: 16, actual: 8 }).code, ErrorCode::BadInput);
@@ -725,10 +785,15 @@ mod tests {
             FormatError::UnsupportedCompression { entry: String::from("document.json"), method: 93 },
             FormatError::MissingArchiveEntry { path: String::from("manifest.json") },
             FormatError::XmlParse { offset: 12, reason: String::from("unclosed tag") },
+            FormatError::XmlLimitExceeded { offset: 1024, reason: String::from("DOM heap budget exceeded") },
         ];
         for err in cases {
             let mapped = EngineError::from(err);
             assert!(mapped.remediation.as_deref().is_some_and(|r| !r.is_empty()), "expected remediation for {mapped:?}");
         }
+        assert_eq!(
+            EngineError::from(FormatError::XmlLimitExceeded { offset: 0, reason: String::from("DOM heap budget exceeded") }).code,
+            ErrorCode::ResourceLimit
+        );
     }
 }

@@ -2,17 +2,24 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use curvebook_doc::{
-    AxisSlot, FigureStyleProfile, GraphSheet, LayoutItem, LayoutSheet, MAX_IMAGE_PIXELS, ProjectDocument, SeriesSpec, SheetId, TableArchetype,
-    default_marker_shape,
-};
-use curvebook_palette::{LineDashStyle, MarkerShape, PaletteId, Rgba8};
+use curvebook_doc::{FigureStyleProfile, LayoutItem, LayoutSheet, MAX_IMAGE_PIXELS, ProjectDocument, SheetId, SizePt};
+use curvebook_palette::{LineDashStyle, MarkerShape, Rgba8};
 use curvebook_text::{ExportTypography, parse_markup};
 
+use super::layout_vocab::{apply_layout_visual_vocabulary, build_layout_visual_vocabulary, compute_grid_label_suppressions, suppression_key};
+use super::panel_order::{PanelOrder, collect_live_graph_metas, resolve_panel_order};
+pub use super::protrusions::ResolvedLayoutPanelMetrics;
+use super::protrusions::{ProtrusionCompileCtx, collect_resolved_panel_metrics, compile_protrusion_grid_layout};
+use super::shared_legend::{
+    LegendSizeLimit, compute_freeform_shared_legend_rect, emit_shared_legend_primitives, prepare_layout_shared_legend,
+    warn_if_shared_legend_overlaps_panels,
+};
+use crate::ResolvedFigureStyle;
+use crate::scales::legend_merge::PreparedSharedLegend;
 use crate::scales::parse_multiline_markup;
 use crate::scene::{
-    AxisLabelSuppression, ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PlottedPointMeta, PointPt, PositionedText, RectPt,
-    ScenePrimitive, TextAnchor,
+    ChartError, ChartScene, ChartWarning, FillPaint, LayoutCompileOverrides, Path2D, PathCmd, PlottedPointMeta, PointPt, PositionedText, RectPt,
+    ScenePrimitive, TextAnchor, check_layout_primitive_budget, with_layout_overrides,
 };
 use crate::survival_cat::{resolve_graph_text, solid_stroke};
 use crate::xy::{EmbeddedTableDrawSpec, render_styled_embedded_table_with_typography};
@@ -21,268 +28,41 @@ use crate::xy::{EmbeddedTableDrawSpec, render_styled_embedded_table_with_typogra
 // 3. Multi-Panel LayoutSheet Compilation (Gap G11)
 // ============================================================================
 
-/// Hard ceiling on total emitted scene primitives within a compiled multi-panel layout.
-pub const MAX_LAYOUT_PRIMITIVES: usize = 500_000;
+pub use crate::scene::MAX_LAYOUT_PRIMITIVES;
 
-/// Vertical tolerance in typographic points for grouping side-by-side panels into one reading-order row band (`F6.5`).
-const ROW_BAND_TOL_PT: f64 = 4.0;
-/// Horizontal tolerance in typographic points for grouping stacked panels into one grid column band (`F6.3`, `F6.6`).
-const COL_BAND_TOL_PT: f64 = 16.0;
-
-struct CompiledGraphEntry {
-    scene: Option<ChartScene>,
-    warning: Option<(&'static str, String)>,
+pub(super) struct CompiledGraphEntry {
+    pub scene: Option<ChartScene>,
+    pub warning: Option<(&'static str, String)>,
 }
 
-struct PlacedPanel {
-    panel_idx: usize,
-    row_idx: usize,
-    col_idx: usize,
-    bounds: RectPt,
-    badge: Option<String>,
-    cache_idx: Option<usize>,
-    scale: f64,
-    tx: f64,
-    ty: f64,
+pub(super) struct PlacedPanel {
+    pub panel_idx: usize,
+    pub row_idx: usize,
+    pub col_idx: usize,
+    pub bounds: RectPt,
+    pub badge: Option<String>,
+    pub badge_anchor_pt: Option<PointPt>,
+    pub cache_idx: Option<usize>,
+    pub scale: f64,
+    pub tx: f64,
+    pub ty: f64,
 }
 
-struct LiveGraphMeta<'a> {
-    item_id: &'a str,
-    graph_sheet_id: &'a SheetId,
-    bounds: RectPt,
-}
-
-fn suppression_key(s: AxisLabelSuppression) -> u8 {
-    u8::from(s.suppress_x_title)
-        | (u8::from(s.suppress_x_tick_labels) << 1)
-        | (u8::from(s.suppress_y_title) << 2)
-        | (u8::from(s.suppress_y_tick_labels) << 3)
-}
-
-/// Compute reading order (row-banded top-to-bottom, left-to-right; exact ties by stored index)
-/// and per-panel row-band indices (`F6.5`). Legacy layouts preserve stored order (`F2.11`).
-fn compute_reading_order_and_rows(bounds: &[RectPt], is_legacy: bool) -> (Vec<usize>, Vec<usize>) {
-    let n = bounds.len();
-    if n == 0 {
-        return (Vec::new(), Vec::new());
-    }
-    let mut by_top: Vec<usize> = (0..n).collect();
-    by_top.sort_by(|&a, &b| {
-        let ra = bounds.get(a).copied().unwrap_or(RectPt::new(0.0, 0.0, 0.0, 0.0));
-        let rb = bounds.get(b).copied().unwrap_or(RectPt::new(0.0, 0.0, 0.0, 0.0));
-        ra.y.total_cmp(&rb.y).then_with(|| ra.x.total_cmp(&rb.x)).then_with(|| a.cmp(&b))
-    });
-
-    let mut bands: Vec<Vec<usize>> = Vec::new();
-    let mut band_top = 0.0_f64;
-    let mut band_bottom = 0.0_f64;
-    for idx in by_top {
-        let r = bounds.get(idx).copied().unwrap_or(RectPt::new(0.0, 0.0, 0.0, 0.0));
-        if bands.is_empty() {
-            band_top = r.y;
-            band_bottom = r.bottom();
-            bands.push(vec![idx]);
-        } else if (r.y - band_top).abs() <= ROW_BAND_TOL_PT || r.y < band_bottom - 1e-6 {
-            if let Some(last) = bands.last_mut() {
-                last.push(idx);
-            }
-            band_bottom = band_bottom.max(r.bottom());
-        } else {
-            band_top = r.y;
-            band_bottom = r.bottom();
-            bands.push(vec![idx]);
-        }
-    }
-
-    let mut row_indices = vec![0usize; n];
-    let mut reading_order = Vec::with_capacity(n);
-    for (row_idx, mut band) in bands.into_iter().enumerate() {
-        band.sort_by(|&a, &b| {
-            let ra = bounds.get(a).copied().unwrap_or(RectPt::new(0.0, 0.0, 0.0, 0.0));
-            let rb = bounds.get(b).copied().unwrap_or(RectPt::new(0.0, 0.0, 0.0, 0.0));
-            ra.x.total_cmp(&rb.x).then_with(|| ra.y.total_cmp(&rb.y)).then_with(|| a.cmp(&b))
-        });
-        for idx in band {
-            if let Some(slot) = row_indices.get_mut(idx) {
-                *slot = row_idx;
-            }
-            reading_order.push(idx);
-        }
-    }
-
-    if is_legacy {
-        return ((0..n).collect(), row_indices);
-    }
-    (reading_order, row_indices)
-}
-
-/// Group panels into left-to-right column bands by `bounds.x` within [`COL_BAND_TOL_PT`].
-fn compute_column_bands(bounds: &[RectPt]) -> Vec<usize> {
-    let n = bounds.len();
-    if n == 0 {
-        return Vec::new();
-    }
-    let mut by_left: Vec<usize> = (0..n).collect();
-    by_left.sort_by(|&a, &b| {
-        let ra = bounds.get(a).copied().unwrap_or(RectPt::new(0.0, 0.0, 0.0, 0.0));
-        let rb = bounds.get(b).copied().unwrap_or(RectPt::new(0.0, 0.0, 0.0, 0.0));
-        ra.x.total_cmp(&rb.x).then_with(|| a.cmp(&b))
-    });
-
-    let mut col_indices = vec![0usize; n];
-    let mut col_idx = 0usize;
-    let mut anchor_x: Option<f64> = None;
-    for idx in by_left {
-        let x = bounds.get(idx).map_or(0.0, |r| r.x);
-        match anchor_x {
-            None => {
-                anchor_x = Some(x);
-            }
-            Some(ax) if (x - ax).abs() <= COL_BAND_TOL_PT => {}
-            Some(_) => {
-                col_idx += 1;
-                anchor_x = Some(x);
-            }
-        }
-        if let Some(slot) = col_indices.get_mut(idx) {
-            *slot = col_idx;
-        }
-    }
-    col_indices
-}
-
-/// Resolve a series's trimmed, case-sensitive label (`legend_label` if set, else dataset column title; `F6.4`).
-fn resolve_series_trimmed_label(doc: &ProjectDocument, series: &SeriesSpec) -> Option<String> {
-    if let Some(custom) = series.legend_label.as_deref() {
-        let trimmed = custom.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_owned());
-        }
-    }
-    let ds = crate::resolve_data_sheet_or_upstream(doc, &series.source_sheet_id)?;
-    let raw_title = match &ds.archetype {
-        TableArchetype::Xy(t) => t.data_sets.get(series.data_set_index).map(|c| c.title.as_str()),
-        TableArchetype::Column(t) => t.data_sets.get(series.data_set_index).map(|c| c.title.as_str()),
-        TableArchetype::Grouped(t) => t.data_sets.get(series.data_set_index).map(|c| c.title.as_str()),
-        TableArchetype::Contingency(t) => t.data_sets.get(series.data_set_index).map(|c| c.title.as_str()),
-        TableArchetype::Survival(t) => t.cohorts.get(series.data_set_index).map(|c| c.title.as_str()),
-        TableArchetype::PartsOfWhole(t) => t.data_sets.get(series.data_set_index).map(|c| c.title.as_str()),
-        TableArchetype::MultipleVariables(t) => t.variables.get(series.data_set_index).map(|v| v.title.as_str()),
-        TableArchetype::Nested(t) => t.groups.get(series.data_set_index).map(|g| g.title.as_str()),
-    }?;
-    let trimmed = raw_title.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
-}
-
-/// Build the layout-level `label -> (colour, marker)` visual vocabulary in panel reading order (`F6.4`).
-fn build_layout_visual_vocabulary(
-    doc: &ProjectDocument,
-    metas: &[LiveGraphMeta<'_>],
-    reading_order: &[usize],
-) -> HashMap<String, (Rgba8, MarkerShape)> {
-    let mut vocab: HashMap<String, (Rgba8, MarkerShape)> = HashMap::new();
-    let palette = reading_order
-        .iter()
-        .filter_map(|&idx| metas.get(idx).and_then(|m| doc.graph_sheet(m.graph_sheet_id)).map(|g| g.spec.palette))
-        .next()
-        .unwrap_or_else(PaletteId::default);
-    let mut next_slot = 0usize;
-    for &idx in reading_order {
-        let Some(meta) = metas.get(idx) else { continue };
-        let Some(gs) = doc.graph_sheet(meta.graph_sheet_id) else { continue };
-        for series in &gs.spec.series {
-            let Some(label) = resolve_series_trimmed_label(doc, series) else { continue };
-            if let std::collections::hash_map::Entry::Vacant(e) = vocab.entry(label) {
-                e.insert((palette.color_at(next_slot), default_marker_shape(next_slot)));
-                next_slot = next_slot.saturating_add(1);
-            }
-        }
-    }
-    vocab
-}
-
-/// Apply layout-level `label -> (colour, marker)` bindings onto a cloned `GraphSheet` without
-/// mutating `doc`, preserving any explicit per-series colour or marker overrides (`F6.4`, `F2.7`).
-fn apply_layout_visual_vocabulary(gs: &GraphSheet, doc: &ProjectDocument, vocab: &HashMap<String, (Rgba8, MarkerShape)>) -> GraphSheet {
-    let mut effective = gs.clone();
-    let graph_palette = effective.spec.palette;
-    for (s_idx, series) in effective.spec.series.iter_mut().enumerate() {
-        let Some(label) = resolve_series_trimmed_label(doc, series) else { continue };
-        let Some(&(vocab_color, vocab_shape)) = vocab.get(&label) else { continue };
-        let is_default_color = series.gdo.matches_palette_swatch(graph_palette.color_at(s_idx))
-            || series.gdo.matches_palette_swatch(graph_palette.color_at(series.data_set_index));
-        if is_default_color {
-            series.gdo.recolor(vocab_color);
-        }
-        let is_default_marker = series
-            .gdo
-            .marker_style()
-            .is_none_or(|m| m.shape == default_marker_shape(s_idx) || m.shape == default_marker_shape(series.data_set_index));
-        if is_default_marker {
-            series.gdo.set_marker_shape(vocab_shape);
-        }
-    }
-    effective
-}
-
-/// Compute per-panel axis label suppression flags for linked layout grids (`F6.6`).
-fn compute_grid_label_suppressions(
-    layout: &LayoutSheet,
-    doc: &ProjectDocument,
-    metas: &[LiveGraphMeta<'_>],
-    row_indices: &[usize],
-    col_indices: &[usize],
-    is_legacy: bool,
-) -> Vec<AxisLabelSuppression> {
-    let n = metas.len();
-    let mut out = vec![AxisLabelSuppression::default(); n];
-    if is_legacy || !layout.spec.share_linked_grid_labels || n < 2 {
-        return out;
-    }
-    for i in 0..n {
-        let Some(meta_i) = metas.get(i) else { continue };
-        if layout.spec.panel_keeps_own_axis_labels(meta_i.item_id) {
-            continue;
-        }
-        let row_i = row_indices.get(i).copied().unwrap_or(0);
-        let col_i = col_indices.get(i).copied().unwrap_or(0);
-        let mut sup = AxisLabelSuppression::default();
-        for j in 0..n {
-            if i == j {
-                continue;
-            }
-            let Some(meta_j) = metas.get(j) else { continue };
-            let row_j = row_indices.get(j).copied().unwrap_or(0);
-            let col_j = col_indices.get(j).copied().unwrap_or(0);
-            // Linked Y axis with a panel to the left in the same row -> drop inner Y title & tick labels.
-            if row_j == row_i && col_j < col_i && doc.graphs_share_axis_link(meta_j.graph_sheet_id, meta_i.graph_sheet_id, AxisSlot::Y) {
-                sup.suppress_y_title = true;
-                sup.suppress_y_tick_labels = true;
-            }
-            // Linked X axis with a panel below in the same column -> drop inner X title & tick labels.
-            if col_j == col_i && row_j > row_i && doc.graphs_share_axis_link(meta_j.graph_sheet_id, meta_i.graph_sheet_id, AxisSlot::X) {
-                sup.suppress_x_title = true;
-                sup.suppress_x_tick_labels = true;
-            }
-        }
-        if let Some(slot) = out.get_mut(i) {
-            *slot = sup;
-        }
-    }
-    out
-}
-
-pub(crate) fn check_layout_primitive_budget(current: usize, added: usize, context: &str) -> Result<(), ChartError> {
-    let next = current.saturating_add(added);
-    if next > MAX_LAYOUT_PRIMITIVES {
-        return Err(ChartError::ResourceLimit { message: format!("{context} primitive count {next} exceeds layout budget {MAX_LAYOUT_PRIMITIVES}") });
-    }
-    Ok(())
-}
-
-enum LayoutPaintOrder<'a> {
+pub(super) enum LayoutPaintOrder<'a> {
     Panel(usize),
-    Other(&'a LayoutItem),
+    Other(&'a LayoutItem, RectPt),
+}
+
+pub(super) fn check_out_of_bounds(scene: &mut ChartScene, item_id: &str, b: RectPt, page_w: f64, page_h: f64) {
+    if b.x < -0.5 || b.y < -0.5 || b.x + b.width > page_w + 0.5 || b.y + b.height > page_h + 0.5 {
+        scene.warnings.push(ChartWarning::new(
+            "layout_item_out_of_bounds",
+            format!(
+                "layout item '{}' ({:.1},{:.1} {:.1}x{:.1} pt) extends outside page bounds ({:.1}x{:.1} pt)",
+                item_id, b.x, b.y, b.width, b.height, page_w, page_h
+            ),
+        ));
+    }
 }
 
 /// Compile a multi-panel [`LayoutSheet`] into a unified physical-page [`ChartScene`].
@@ -290,27 +70,50 @@ pub fn compile_layout_scene(layout: &LayoutSheet, doc: &ProjectDocument) -> Resu
     compile_layout_scene_with_typography(layout, doc, ExportTypography::bundled_only())
 }
 
-fn compile_or_fetch_layout_graph<'a>(
+pub(super) struct LayoutGraphFetchCtx<'a> {
+    pub doc: &'a ProjectDocument,
+    pub visual_vocab: &'a HashMap<String, (Rgba8, MarkerShape)>,
+    pub typography: &'a ExportTypography,
+}
+
+pub(super) fn compile_or_fetch_layout_graph<'a>(
     graph_sheet_id: &'a SheetId,
     suppression: crate::scene::AxisLabelSuppression,
-    doc: &ProjectDocument,
-    visual_vocab: &HashMap<String, (Rgba8, MarkerShape)>,
-    typography: &ExportTypography,
+    canvas_override: Option<SizePt>,
+    fetch_ctx: &LayoutGraphFetchCtx<'_>,
     compiled_graphs: &mut Vec<CompiledGraphEntry>,
     graph_cache: &mut BTreeMap<(&'a SheetId, u8), usize>,
 ) -> usize {
     let cache_key = (graph_sheet_id, suppression_key(suppression));
-    if let Some(&existing) = graph_cache.get(&cache_key) {
+    if canvas_override.is_none()
+        && let Some(&existing) = graph_cache.get(&cache_key)
+    {
         return existing;
     }
-    let entry = match doc.graph_sheet(graph_sheet_id) {
+    let entry = match fetch_ctx.doc.graph_sheet(graph_sheet_id) {
         Some(gs) => {
-            let effective = if visual_vocab.is_empty() {
+            let mut effective = if fetch_ctx.visual_vocab.is_empty() && canvas_override.is_none() {
                 std::borrow::Cow::Borrowed(gs)
             } else {
-                std::borrow::Cow::Owned(apply_layout_visual_vocabulary(gs, doc, visual_vocab))
+                let mut cloned = if fetch_ctx.visual_vocab.is_empty() {
+                    gs.clone()
+                } else {
+                    apply_layout_visual_vocabulary(gs, fetch_ctx.doc, fetch_ctx.visual_vocab)
+                };
+                if let Some(sz) = canvas_override {
+                    cloned.spec.canvas_size_pt = sz;
+                }
+                std::borrow::Cow::Owned(cloned)
             };
-            match crate::compile_graph_internal(effective.as_ref(), doc, &crate::CompileOptions::default(), typography, suppression, true) {
+            let _ = &mut effective;
+            match crate::compile_graph_internal(
+                effective.as_ref(),
+                fetch_ctx.doc,
+                &crate::CompileOptions::default(),
+                fetch_ctx.typography,
+                suppression,
+                true,
+            ) {
                 Ok(compiled) => CompiledGraphEntry { scene: Some(compiled), warning: None },
                 Err(e) => CompiledGraphEntry { scene: None, warning: Some(("panel_compile_error", e.to_string())) },
             }
@@ -322,28 +125,45 @@ fn compile_or_fetch_layout_graph<'a>(
     };
     let idx = compiled_graphs.len();
     compiled_graphs.push(entry);
-    graph_cache.insert(cache_key, idx);
+    if canvas_override.is_none() {
+        graph_cache.insert(cache_key, idx);
+    }
     idx
 }
 
+/// Draw a callout in `bounds`, its solved cell or its own position; invalid `stored_pt` bounds are skipped with a warning.
 fn emit_layout_text_callout(
     scene: &mut ChartScene,
     doc: &ProjectDocument,
     markdown: &str,
-    bounds_pt: curvebook_doc::RectPt,
+    stored_pt: curvebook_doc::RectPt,
+    bounds: RectPt,
     font_size_pt: f64,
     extra_table_work: usize,
 ) -> Result<(), ChartError> {
     let expanded = resolve_graph_text(markdown, doc, None);
     let (align, explicit_size, body) = curvebook_text::parse_text_box_directives(&expanded);
-    let bounds = RectPt::from(bounds_pt);
+    if !stored_pt.x.is_finite()
+        || !stored_pt.y.is_finite()
+        || !stored_pt.width.is_finite()
+        || !stored_pt.height.is_finite()
+        || stored_pt.width < 0.0
+        || stored_pt.height < 0.0
+    {
+        scene.warnings.push(ChartWarning::new(
+            "invalid_layout_text_callout_bounds",
+            format!("skipped layout text callout with invalid bounds ({}, {}, {}, {})", stored_pt.x, stored_pt.y, stored_pt.width, stored_pt.height),
+        ));
+        return Ok(());
+    }
+    let has_clip = bounds.width > 0.0 && bounds.height > 0.0;
     let base_fs = if font_size_pt.is_finite() && font_size_pt > 0.0 { font_size_pt } else { 10.0 };
     let fs = explicit_size.unwrap_or(base_fs);
     let line_h = fs * 1.3;
     let rich_lines = parse_multiline_markup(body);
     check_layout_primitive_budget(
         scene.primitives.len().saturating_add(extra_table_work),
-        rich_lines.len().saturating_add(2),
+        rich_lines.len().saturating_add(if has_clip { 2 } else { 0 }),
         "layout text callout",
     )?;
     let (anchor_x, anchor) = match align {
@@ -351,7 +171,9 @@ fn emit_layout_text_callout(
         curvebook_text::TextBoxAlign::Center => (bounds.x + bounds.width * 0.5, TextAnchor::Middle),
         curvebook_text::TextBoxAlign::Right => (bounds.x + bounds.width, TextAnchor::End),
     };
-    scene.primitives.push(ScenePrimitive::PushClip { rect: bounds });
+    if has_clip {
+        scene.primitives.push(ScenePrimitive::PushClip { rect: bounds });
+    }
     for (line_idx, rich) in rich_lines.into_iter().enumerate() {
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich,
@@ -362,7 +184,9 @@ fn emit_layout_text_callout(
             color: Rgba8::BLACK,
         }));
     }
-    scene.primitives.push(ScenePrimitive::PopClip);
+    if has_clip {
+        scene.primitives.push(ScenePrimitive::PopClip);
+    }
     Ok(())
 }
 
@@ -372,34 +196,61 @@ pub(crate) fn compile_layout_scene_with_typography(
     doc: &ProjectDocument,
     typography: &ExportTypography,
 ) -> Result<ChartScene, ChartError> {
+    compile_layout_scene_internal(layout, doc, typography, None)
+}
+
+/// Resolve the exact drawn plot-area metrics for every [`LayoutItem::LiveGraph`] panel in `layout`,
+/// sharing the exact placement pipeline as [`compile_layout_scene`] (freeform + `align_plot_origins`,
+/// `protrusion_grid`, and `shared_legend` suppression; `CB-1721`).
+///
+/// # Errors
+/// Returns [`ChartError::InvalidSpec`] or [`ChartError::ResourceLimit`] when layout parameters are invalid.
+pub fn resolve_layout_panel_metrics(layout: &LayoutSheet, doc: &ProjectDocument) -> Result<Vec<ResolvedLayoutPanelMetrics>, ChartError> {
+    let mut metrics = Vec::new();
+    let _ = crate::scene::with_hover_meta_mode(crate::scene::HoverMetaMode::Disabled, || {
+        compile_layout_scene_internal(layout, doc, ExportTypography::bundled_only(), Some(&mut metrics))
+    })?;
+    Ok(metrics)
+}
+
+fn compile_layout_scene_internal(
+    layout: &LayoutSheet,
+    doc: &ProjectDocument,
+    typography: &ExportTypography,
+    panel_metrics_out: Option<&mut Vec<ResolvedLayoutPanelMetrics>>,
+) -> Result<ChartScene, ChartError> {
     layout.spec.validate_item_count().map_err(|err| ChartError::ResourceLimit { message: err.to_string() })?;
+    if !matches!(layout.spec.style_profile, FigureStyleProfile::LegacyV1) && layout.spec.protrusion_grid.enabled {
+        layout.spec.protrusion_grid.validate().map_err(|err| ChartError::InvalidSpec { message: err.to_string() })?;
+    }
 
     let page_pt = layout.spec.page_size_pt();
     let mut scene = ChartScene::new(layout.id.as_str(), layout.title.clone(), page_pt.width, page_pt.height, layout.spec.background_fill);
 
     let is_legacy_layout = matches!(layout.spec.style_profile, FigureStyleProfile::LegacyV1);
-    let live_graph_metas: Vec<LiveGraphMeta<'_>> = layout
-        .spec
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            LayoutItem::LiveGraph { id, graph_sheet_id, bounds_pt, .. } => {
-                Some(LiveGraphMeta { item_id: id.as_str(), graph_sheet_id, bounds: RectPt::from(*bounds_pt) })
-            }
-            _ => None,
-        })
-        .collect();
-    let panel_bounds: Vec<RectPt> = live_graph_metas.iter().map(|m| m.bounds).collect();
-    let (reading_order, row_indices) = compute_reading_order_and_rows(&panel_bounds, is_legacy_layout);
-    let col_indices = compute_column_bands(&panel_bounds);
-    let mut reading_rank_of = vec![0usize; live_graph_metas.len()];
-    for (rank, &stored_idx) in reading_order.iter().enumerate() {
-        if let Some(slot) = reading_rank_of.get_mut(stored_idx) {
-            *slot = rank;
-        }
-    }
+    let live_graph_metas = collect_live_graph_metas(layout);
+    let PanelOrder { reading_order, reading_rank_of, row_indices, col_indices, grid } = resolve_panel_order(layout, &live_graph_metas);
     let visual_vocab = if is_legacy_layout { HashMap::new() } else { build_layout_visual_vocabulary(doc, &live_graph_metas, &reading_order) };
+
+    if let Some(grid) = &grid {
+        return compile_protrusion_grid_layout(
+            layout,
+            doc,
+            &ProtrusionCompileCtx {
+                live_graph_metas: &live_graph_metas,
+                reading_order: &reading_order,
+                reading_rank_of: &reading_rank_of,
+                grid,
+                visual_vocab: &visual_vocab,
+                typography,
+            },
+            panel_metrics_out,
+        );
+    }
+
     let suppressions = compute_grid_label_suppressions(layout, doc, &live_graph_metas, &row_indices, &col_indices, is_legacy_layout);
+    let suppress_panel_legend = !is_legacy_layout && layout.spec.shared_legend.enabled;
+    let layout_ov = LayoutCompileOverrides { suppress_panel_legend, use_suppressed_protrusions: false, plot_rect_override: None };
 
     let mut compiled_graphs: Vec<CompiledGraphEntry> = Vec::new();
     let mut graph_cache: BTreeMap<(&SheetId, u8), usize> = BTreeMap::new();
@@ -407,87 +258,121 @@ pub(crate) fn compile_layout_scene_with_typography(
     let mut paint_order: Vec<LayoutPaintOrder<'_>> = Vec::with_capacity(layout.spec.items.len());
     let mut panel_counter = 0_usize;
 
-    let check_out_of_bounds = |scene: &mut ChartScene, item_id: &str, b: RectPt| {
-        if b.x < -0.5 || b.y < -0.5 || b.x + b.width > page_pt.width + 0.5 || b.y + b.height > page_pt.height + 0.5 {
-            scene.warnings.push(ChartWarning::new(
-                "layout_item_out_of_bounds",
-                format!(
-                    "layout item '{}' ({:.1},{:.1} {:.1}x{:.1} pt) extends outside page bounds ({:.1}x{:.1} pt)",
-                    item_id, b.x, b.y, b.width, b.height, page_pt.width, page_pt.height
-                ),
-            ));
-        }
-    };
-
-    for item in &layout.spec.items {
-        match item {
-            LayoutItem::LiveGraph { graph_sheet_id, bounds_pt, scale_percent, badge_override, .. } => {
-                let bounds = RectPt::from(*bounds_pt);
-                let badge_index = reading_rank_of.get(panel_counter).copied().unwrap_or(panel_counter);
-                let badge = badge_override.clone().or_else(|| layout.spec.panel_badges.badge_for(badge_index));
-                let suppression = suppressions.get(panel_counter).copied().unwrap_or_default();
-                let cache_idx = compile_or_fetch_layout_graph(
-                    graph_sheet_id,
-                    suppression,
-                    doc,
-                    &visual_vocab,
-                    typography,
-                    &mut compiled_graphs,
-                    &mut graph_cache,
-                );
-                if let Some(entry) = compiled_graphs.get(cache_idx)
-                    && let Some((code, message)) = &entry.warning
-                {
-                    scene.warnings.push(ChartWarning::new(*code, message.clone()));
+    with_layout_overrides(layout_ov, || {
+        for item in &layout.spec.items {
+            match item {
+                LayoutItem::LiveGraph { graph_sheet_id, bounds_pt, scale_percent, badge_override, .. } => {
+                    let bounds = RectPt::from(*bounds_pt);
+                    let badge_index = reading_rank_of.get(panel_counter).copied().unwrap_or(panel_counter);
+                    let badge = badge_override.clone().or_else(|| layout.spec.panel_badges.badge_for(badge_index));
+                    let suppression = suppressions.get(panel_counter).copied().unwrap_or_default();
+                    let fetch_ctx = LayoutGraphFetchCtx { doc, visual_vocab: &visual_vocab, typography };
+                    let cache_idx =
+                        compile_or_fetch_layout_graph(graph_sheet_id, suppression, None, &fetch_ctx, &mut compiled_graphs, &mut graph_cache);
+                    if let Some(entry) = compiled_graphs.get(cache_idx)
+                        && let Some((code, message)) = &entry.warning
+                    {
+                        scene.warnings.push(ChartWarning::new(*code, message.clone()));
+                    }
+                    let pct = if scale_percent.is_finite() && *scale_percent > 0.0 { *scale_percent / 100.0 } else { 1.0 };
+                    let scale = compiled_graphs.get(cache_idx).and_then(|entry| entry.scene.as_ref()).map_or(1.0, |sub| {
+                        let fit = (bounds.width / sub.width_pt.max(1.0)).min(bounds.height / sub.height_pt.max(1.0));
+                        (fit * pct).max(0.05)
+                    });
+                    let eff_bounds = compiled_graphs.get(cache_idx).and_then(|entry| entry.scene.as_ref()).map_or_else(
+                        || RectPt::new(bounds.x, bounds.y, bounds.width * pct.max(1.0), bounds.height * pct.max(1.0)),
+                        |sub| RectPt::new(bounds.x, bounds.y, (sub.width_pt * scale).max(bounds.width), (sub.height_pt * scale).max(bounds.height)),
+                    );
+                    check_out_of_bounds(&mut scene, item.id(), eff_bounds, page_pt.width, page_pt.height);
+                    let p_vec_idx = panels.len();
+                    let row_idx = row_indices.get(panel_counter).copied().unwrap_or(0);
+                    let col_idx = col_indices.get(panel_counter).copied().unwrap_or(0);
+                    panels.push(PlacedPanel {
+                        panel_idx: panel_counter,
+                        row_idx,
+                        col_idx,
+                        bounds,
+                        badge,
+                        badge_anchor_pt: None,
+                        cache_idx: Some(cache_idx),
+                        scale,
+                        tx: bounds.x,
+                        ty: bounds.y,
+                    });
+                    paint_order.push(LayoutPaintOrder::Panel(p_vec_idx));
+                    panel_counter += 1;
                 }
-                let pct = if scale_percent.is_finite() && *scale_percent > 0.0 { *scale_percent / 100.0 } else { 1.0 };
-                let scale = compiled_graphs.get(cache_idx).and_then(|entry| entry.scene.as_ref()).map_or(1.0, |sub| {
-                    let fit = (bounds.width / sub.width_pt.max(1.0)).min(bounds.height / sub.height_pt.max(1.0));
-                    (fit * pct).max(0.05)
-                });
-                let eff_bounds = compiled_graphs.get(cache_idx).and_then(|entry| entry.scene.as_ref()).map_or_else(
-                    || RectPt::new(bounds.x, bounds.y, bounds.width * pct.max(1.0), bounds.height * pct.max(1.0)),
-                    |sub| RectPt::new(bounds.x, bounds.y, (sub.width_pt * scale).max(bounds.width), (sub.height_pt * scale).max(bounds.height)),
-                );
-                check_out_of_bounds(&mut scene, item.id(), eff_bounds);
-                let p_vec_idx = panels.len();
-                let row_idx = row_indices.get(panel_counter).copied().unwrap_or(0);
-                let col_idx = col_indices.get(panel_counter).copied().unwrap_or(0);
-                panels.push(PlacedPanel {
-                    panel_idx: panel_counter,
-                    row_idx,
-                    col_idx,
-                    bounds,
-                    badge,
-                    cache_idx: Some(cache_idx),
-                    scale,
-                    tx: bounds.x,
-                    ty: bounds.y,
-                });
-                paint_order.push(LayoutPaintOrder::Panel(p_vec_idx));
-                panel_counter += 1;
-            }
-            LayoutItem::EmbeddedImage { bounds_pt, rotation_deg, crop, .. } => {
-                let bounds = RectPt::from(*bounds_pt);
-                let vis = crop.visible_rect(*bounds_pt).map_or(bounds, RectPt::from);
-                let aabb = if rotation_deg.is_finite() { rotated_cropped_aabb_pt(bounds, vis, *rotation_deg) } else { bounds };
-                check_out_of_bounds(&mut scene, item.id(), aabb);
-                paint_order.push(LayoutPaintOrder::Other(item));
-            }
-            LayoutItem::LiveTable { bounds_pt, .. } | LayoutItem::TextCallout { bounds_pt, .. } => {
-                check_out_of_bounds(&mut scene, item.id(), RectPt::from(*bounds_pt));
-                paint_order.push(LayoutPaintOrder::Other(item));
+                LayoutItem::EmbeddedImage { bounds_pt, rotation_deg, crop, .. } => {
+                    let bounds = RectPt::from(*bounds_pt);
+                    let vis = crop.visible_rect(*bounds_pt).map_or(bounds, RectPt::from);
+                    let aabb = if rotation_deg.is_finite() { rotated_cropped_aabb_pt(bounds, vis, *rotation_deg) } else { bounds };
+                    check_out_of_bounds(&mut scene, item.id(), aabb, page_pt.width, page_pt.height);
+                    paint_order.push(LayoutPaintOrder::Other(item, bounds));
+                }
+                LayoutItem::LiveTable { bounds_pt, .. } | LayoutItem::TextCallout { bounds_pt, .. } => {
+                    let bounds = RectPt::from(*bounds_pt);
+                    check_out_of_bounds(&mut scene, item.id(), bounds, page_pt.width, page_pt.height);
+                    paint_order.push(LayoutPaintOrder::Other(item, bounds));
+                }
             }
         }
-    }
+    });
 
     if layout.spec.align_plot_origins {
         let legacy_v1 = is_legacy_v1_layout(layout, doc);
         align_placed_panel_origins(&mut panels, &compiled_graphs, legacy_v1);
     }
 
-    let mut remaining_uses = vec![0_usize; compiled_graphs.len()];
-    for panel in &panels {
+    if let Some(metrics_out) = panel_metrics_out {
+        *metrics_out = collect_resolved_panel_metrics(&live_graph_metas, &panels, &compiled_graphs);
+        return Ok(scene);
+    }
+
+    let shared_legend_draw = if !is_legacy_layout && layout.spec.shared_legend.enabled {
+        prepare_layout_shared_legend(
+            layout,
+            doc,
+            &panels,
+            &compiled_graphs,
+            &reading_order,
+            &LegendSizeLimit { width_pt: (page_pt.width - 16.0).max(80.0), height_pt: Some((page_pt.height - 8.0).max(16.0)) },
+            typography,
+        )
+        .map(|(prep, lstyle)| {
+            let rect = compute_freeform_shared_legend_rect(&layout.spec.shared_legend, &prep, &panels, page_pt.width, page_pt.height);
+            warn_if_shared_legend_overlaps_panels(&mut scene, rect, &panels);
+            (prep, lstyle, rect)
+        })
+    } else {
+        None
+    };
+
+    emit_layout_contents(
+        &mut scene,
+        layout,
+        doc,
+        &mut EmitLayoutContentCtx { panels: &mut panels, compiled_graphs: &mut compiled_graphs, paint_order, shared_legend_draw, typography },
+    )?;
+    Ok(scene)
+}
+
+pub(super) struct EmitLayoutContentCtx<'a> {
+    pub panels: &'a mut [PlacedPanel],
+    pub compiled_graphs: &'a mut [CompiledGraphEntry],
+    pub paint_order: Vec<LayoutPaintOrder<'a>>,
+    pub shared_legend_draw: Option<(PreparedSharedLegend, ResolvedFigureStyle, RectPt)>,
+    pub typography: &'a ExportTypography,
+}
+
+pub(super) fn emit_layout_contents(
+    scene: &mut ChartScene,
+    layout: &LayoutSheet,
+    doc: &ProjectDocument,
+    ctx: &mut EmitLayoutContentCtx<'_>,
+) -> Result<(), ChartError> {
+    let is_legacy_layout = matches!(layout.spec.style_profile, FigureStyleProfile::LegacyV1);
+    let mut remaining_uses = vec![0_usize; ctx.compiled_graphs.len()];
+    for panel in ctx.panels.iter() {
         if let Some(idx) = panel.cache_idx
             && let Some(slot) = remaining_uses.get_mut(idx)
         {
@@ -498,10 +383,11 @@ pub(crate) fn compile_layout_scene_with_typography(
     let mut extra_table_work: usize = 0;
     let mut layout_image_pixels: u64 = 0;
     let mut image_cache = crate::image_decode::DecodedImageCache::default();
+    let paint_order = std::mem::take(&mut ctx.paint_order);
     for entry in paint_order {
         match entry {
             LayoutPaintOrder::Panel(p_idx) => {
-                let Some(panel) = panels.get(p_idx) else { continue };
+                let Some(panel) = ctx.panels.get(p_idx) else { continue };
                 let is_last_use = panel.cache_idx.is_some_and(|idx| {
                     if let Some(slot) = remaining_uses.get_mut(idx) {
                         *slot = slot.saturating_sub(1);
@@ -510,37 +396,37 @@ pub(crate) fn compile_layout_scene_with_typography(
                         false
                     }
                 });
-                let sub = panel.cache_idx.and_then(|idx| compiled_graphs.get_mut(idx)).and_then(|entry| entry.scene.as_mut());
-                emit_placed_panel(&mut scene, doc, panel, sub, is_last_use, &mut layout_image_pixels)?;
+                let sub = panel.cache_idx.and_then(|idx| ctx.compiled_graphs.get_mut(idx)).and_then(|entry| entry.scene.as_mut());
+                emit_placed_panel(scene, doc, panel, sub, is_last_use, &mut layout_image_pixels)?;
             }
-            LayoutPaintOrder::Other(LayoutItem::LiveTable { source_sheet_id, tab_id, bounds_pt, selected_rows, selected_cols, style, .. }) => {
+            LayoutPaintOrder::Other(LayoutItem::LiveTable { source_sheet_id, tab_id, selected_rows, selected_cols, style, .. }, bounds) => {
                 render_styled_embedded_table_with_typography(
-                    &mut scene,
+                    scene,
                     doc,
                     &EmbeddedTableDrawSpec {
                         sheet_id: source_sheet_id,
                         tab_id: tab_id.as_deref(),
-                        bounds: RectPt::from(*bounds_pt),
+                        bounds,
                         selected_rows: selected_rows.as_deref(),
                         selected_cols: selected_cols.as_deref(),
                         style,
                         missing_warning_code: "missing_layout_table",
                     },
                     Some(&mut extra_table_work),
-                    typography,
+                    ctx.typography,
                 )?;
             }
-            LayoutPaintOrder::Other(LayoutItem::TextCallout { markdown, bounds_pt, font_size_pt, .. }) => {
-                emit_layout_text_callout(&mut scene, doc, markdown, *bounds_pt, *font_size_pt, extra_table_work)?;
+            LayoutPaintOrder::Other(LayoutItem::TextCallout { markdown, bounds_pt, font_size_pt, .. }, bounds) => {
+                emit_layout_text_callout(scene, doc, markdown, *bounds_pt, bounds, *font_size_pt, extra_table_work)?;
             }
-            LayoutPaintOrder::Other(LayoutItem::EmbeddedImage { asset_id, bounds_pt, rotation_deg, crop, border, badge_override, .. }) => {
+            LayoutPaintOrder::Other(LayoutItem::EmbeddedImage { asset_id, rotation_deg, crop, border, badge_override, .. }, bounds) => {
                 check_layout_primitive_budget(scene.primitives.len().saturating_add(extra_table_work), 3, "layout embedded image")?;
                 crate::image_decode::emit_embedded_image_primitive_cached(
-                    &mut scene,
+                    scene,
                     doc,
                     &crate::image_decode::EmbeddedImageDrawSpec {
                         asset_id,
-                        bounds_pt: *bounds_pt,
+                        bounds_pt: curvebook_doc::RectPt::from(bounds),
                         rotation_deg: *rotation_deg,
                         crop: *crop,
                         border: *border,
@@ -551,15 +437,19 @@ pub(crate) fn compile_layout_scene_with_typography(
                     Some(&mut image_cache),
                 );
             }
-            LayoutPaintOrder::Other(LayoutItem::LiveGraph { .. }) => {}
+            LayoutPaintOrder::Other(LayoutItem::LiveGraph { .. }, _) => {}
         }
     }
 
     if !is_legacy_layout && (!layout.spec.col_labels.is_empty() || !layout.spec.row_labels.is_empty()) {
-        emit_grid_edge_labels(&mut scene, layout, doc, &panels, &compiled_graphs, page_pt.width, extra_table_work)?;
+        emit_grid_edge_labels(scene, layout, doc, ctx.panels, ctx.compiled_graphs, scene.width_pt, extra_table_work)?;
     }
 
-    Ok(scene)
+    if let Some((prep, lstyle, rect)) = ctx.shared_legend_draw.take() {
+        emit_shared_legend_primitives(scene, layout, &prep, &lstyle, rect, extra_table_work)?;
+    }
+
+    Ok(())
 }
 
 fn emit_grid_edge_labels(
@@ -655,6 +545,7 @@ fn align_placed_panel_origins(panels: &mut [PlacedPanel], compiled_graphs: &[Com
         panel.cache_idx.and_then(|idx| compiled_graphs.get(idx)).and_then(|entry| entry.scene.as_ref())
     };
     let mut col_targets: Vec<Option<f64>> = vec![None; panels.len()];
+    let mut col_scales: Vec<Option<f64>> = vec![None; panels.len()];
     for i in 0..panels.len() {
         let Some(panel_i) = panels.get(i) else { continue };
         let Some(sub_i) = sub_scene_of(panel_i) else { continue };
@@ -671,13 +562,19 @@ fn align_placed_panel_origins(panels: &mut [PlacedPanel], compiled_graphs: &[Com
             }
             let avail_right = (panel_i.bounds.right() - max_origin_x).max(8.0);
             let span_right = (sub_i.width_pt - sub_i.plot_rect_pt.x).max(1.0);
-            if let Some(panel_mut) = panels.get_mut(i) {
-                panel_mut.scale = panel_mut.scale.min(avail_right / span_right).max(0.05);
+            if let Some(scale_slot) = col_scales.get_mut(i) {
+                *scale_slot = Some(panel_i.scale.min(avail_right / span_right).max(0.05));
             }
+        }
+    }
+    for (panel, new_scale) in panels.iter_mut().zip(col_scales) {
+        if let Some(s) = new_scale {
+            panel.scale = s;
         }
     }
 
     let mut row_targets: Vec<Option<f64>> = vec![None; panels.len()];
+    let mut row_scales: Vec<Option<f64>> = vec![None; panels.len()];
     for i in 0..panels.len() {
         let Some(panel_i) = panels.get(i) else { continue };
         let Some(sub_i) = sub_scene_of(panel_i) else { continue };
@@ -695,8 +592,8 @@ fn align_placed_panel_origins(panels: &mut [PlacedPanel], compiled_graphs: &[Com
                 }
                 let avail_bot = (panel_i.bounds.bottom() - max_origin_y).max(8.0);
                 let span_bot = (sub_i.height_pt - sub_i.plot_rect_pt.y).max(1.0);
-                if let Some(panel_mut) = panels.get_mut(i) {
-                    panel_mut.scale = panel_mut.scale.min(avail_bot / span_bot).max(0.05);
+                if let Some(scale_slot) = row_scales.get_mut(i) {
+                    *scale_slot = Some(panel_i.scale.min(avail_bot / span_bot).max(0.05));
                 }
             } else {
                 // Align Cartesian plot baselines (`plot_rect_pt.bottom()`, i.e. the X-axis origin)
@@ -710,6 +607,11 @@ fn align_placed_panel_origins(panels: &mut [PlacedPanel], compiled_graphs: &[Com
                     *slot = Some(min_origin_bottom);
                 }
             }
+        }
+    }
+    for (panel, new_scale) in panels.iter_mut().zip(row_scales) {
+        if let Some(s) = new_scale {
+            panel.scale = s;
         }
     }
 
@@ -739,7 +641,7 @@ fn emit_placed_panel(
 ) -> Result<(), ChartError> {
     let badge_prims = usize::from(panel.badge.is_some());
     let content_prims = sub_scene.as_deref().map_or(1, |sub| usize::from(sub.background.is_some()).saturating_add(sub.primitives.len()));
-    let added_prims = 2_usize.saturating_add(content_prims).saturating_add(badge_prims);
+    let added_prims = 4_usize.saturating_add(content_prims).saturating_add(badge_prims);
     check_layout_primitive_budget(scene.primitives.len(), added_prims, "layout panel")?;
 
     if let Some(sub) = sub_scene.as_deref() {
@@ -752,6 +654,8 @@ fn emit_placed_panel(
     }
 
     let bounds = panel.bounds;
+    let panel_group_id = format!("panel-{}", panel.panel_idx + 1);
+    scene.push_group(panel_group_id);
     scene.primitives.push(ScenePrimitive::PushClip { rect: bounds });
 
     if let Some(sub) = sub_scene {
@@ -766,8 +670,10 @@ fn emit_placed_panel(
         if is_last_use {
             // Move primitives, raster buffers, hover metadata, and warnings in place (`CB-1163`).
             // Keep `sub.plot_rect_pt`, `width_pt`, `height_pt` intact for `emit_grid_edge_labels`.
+            let prim_base = scene.primitives.len();
             let sub_prims = std::mem::take(&mut sub.primitives);
             scene.primitives.reserve(sub_prims.len());
+            let mut skipped_any = false;
             for mut prim in sub_prims {
                 if let ScenePrimitive::RasterImage(ref img) = prim {
                     let declared_px = u64::from(img.pixel_size.0).saturating_mul(u64::from(img.pixel_size.1));
@@ -783,6 +689,7 @@ fn emit_placed_panel(
                                 img.asset_id
                             ),
                         ));
+                        skipped_any = true;
                         continue;
                     }
                     *image_pixels = next;
@@ -790,6 +697,11 @@ fn emit_placed_panel(
                 transform_primitive_in_place(&mut prim, panel.tx, panel.ty, panel.scale);
                 scene.primitives.push(prim);
             }
+            if !skipped_any {
+                append_transformed_raster_layers(scene, &sub.raster_layers, panel.panel_idx, prim_base, (panel.tx, panel.ty, panel.scale), bounds);
+            }
+            let panel_plot_rect = transform_rect(sub.plot_rect_pt, panel.tx, panel.ty, panel.scale);
+            scene.merge_panel_inlays(panel.panel_idx, panel_plot_rect, sub, (!skipped_any).then_some(prim_base), (panel.tx, panel.ty, panel.scale));
             let sub_points = std::mem::take(&mut sub.plotted_points);
             scene.plotted_points.reserve(sub_points.len());
             for mut p in sub_points {
@@ -798,11 +710,13 @@ fn emit_placed_panel(
                 scene.plotted_points.push(p);
             }
             for w in std::mem::take(&mut sub.warnings) {
-                scene.warnings.push(ChartWarning::new(w.code, format!("panel {}: {}", panel.panel_idx + 1, w.message)));
+                scene.warnings.push(ChartWarning { message: format!("panel {}: {}", panel.panel_idx + 1, w.message), ..w });
             }
             scene.custom_bracket_labels.extend(std::mem::take(&mut sub.custom_bracket_labels));
         } else {
+            let prim_base = scene.primitives.len();
             scene.primitives.reserve(sub.primitives.len());
+            let mut skipped_any = false;
             for prim in &sub.primitives {
                 if let ScenePrimitive::RasterImage(img) = prim {
                     let declared_px = u64::from(img.pixel_size.0).saturating_mul(u64::from(img.pixel_size.1));
@@ -818,12 +732,18 @@ fn emit_placed_panel(
                                 img.asset_id
                             ),
                         ));
+                        skipped_any = true;
                         continue;
                     }
                     *image_pixels = next;
                 }
                 scene.primitives.push(transform_primitive(prim, panel.tx, panel.ty, panel.scale));
             }
+            if !skipped_any {
+                append_transformed_raster_layers(scene, &sub.raster_layers, panel.panel_idx, prim_base, (panel.tx, panel.ty, panel.scale), bounds);
+            }
+            let panel_plot_rect = transform_rect(sub.plot_rect_pt, panel.tx, panel.ty, panel.scale);
+            scene.merge_panel_inlays(panel.panel_idx, panel_plot_rect, sub, (!skipped_any).then_some(prim_base), (panel.tx, panel.ty, panel.scale));
             scene.plotted_points.reserve(sub.plotted_points.len());
             for p in &sub.plotted_points {
                 scene.plotted_points.push(PlottedPointMeta {
@@ -835,7 +755,7 @@ fn emit_placed_panel(
                 });
             }
             for w in &sub.warnings {
-                scene.warnings.push(ChartWarning::new(w.code.clone(), format!("panel {}: {}", panel.panel_idx + 1, w.message)));
+                scene.warnings.push(ChartWarning { message: format!("panel {}: {}", panel.panel_idx + 1, w.message), ..w.clone() });
             }
             scene.custom_bracket_labels.extend(sub.custom_bracket_labels.iter().cloned());
         }
@@ -852,15 +772,17 @@ fn emit_placed_panel(
 
     if let Some(label) = &panel.badge {
         let layout_style = crate::resolve_layout_figure_style(doc);
+        let anchor_pt = panel.badge_anchor_pt.unwrap_or_else(|| PointPt::new(bounds.x + 4.0, bounds.y + 12.0));
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: parse_markup(&format!("<b>{label}</b>")),
-            anchor_pt: PointPt::new(bounds.x + 4.0, bounds.y + 12.0),
+            anchor_pt,
             anchor: TextAnchor::Start,
             font_size_pt: layout_style.badge_pt,
             rotation_deg: 0.0,
             color: Rgba8::BLACK,
         }));
     }
+    scene.pop_group();
     Ok(())
 }
 
@@ -870,6 +792,24 @@ fn transform_point(p: PointPt, tx: f64, ty: f64, s: f64) -> PointPt {
 
 fn transform_rect(r: RectPt, tx: f64, ty: f64, s: f64) -> RectPt {
     RectPt::new(tx + r.x * s, ty + r.y * s, r.width * s, r.height * s)
+}
+
+fn append_transformed_raster_layers(
+    scene: &mut ChartScene,
+    layers: &[crate::raster_layer::RasterLayer],
+    panel_idx: usize,
+    prim_base: usize,
+    transform: (f64, f64, f64),
+    panel_bounds: RectPt,
+) {
+    let (tx, ty, scale) = transform;
+    for layer in layers {
+        let start = prim_base.saturating_add(layer.primitive_start);
+        let end = prim_base.saturating_add(layer.primitive_end);
+        let bounds_pt = transform_rect(layer.bounds_pt, tx, ty, scale);
+        let clip = Some(layer.clip.map_or(panel_bounds, |c| crate::markers::intersect_rects(transform_rect(c, tx, ty, scale), panel_bounds)));
+        scene.push_raster_layer(format!("p{}-{}", panel_idx + 1, layer.id), start, end, bounds_pt, clip, layer.dpi);
+    }
 }
 
 fn transform_primitive_in_place(prim: &mut ScenePrimitive, tx: f64, ty: f64, s: f64) {
@@ -914,7 +854,7 @@ fn transform_primitive_in_place(prim: &mut ScenePrimitive, tx: f64, ty: f64, s: 
         ScenePrimitive::PushClip { rect } => {
             *rect = transform_rect(*rect, tx, ty, s);
         }
-        ScenePrimitive::PopClip => {}
+        ScenePrimitive::PopClip | ScenePrimitive::PushGroup { .. } | ScenePrimitive::PopGroup => {}
     }
 }
 
@@ -971,15 +911,19 @@ fn transform_primitive(prim: &ScenePrimitive, tx: f64, ty: f64, s: f64) -> Scene
             },
             rotation_deg: img.rotation_deg,
             clip: img.clip.map(|c| transform_rect(c, tx, ty, s)),
+            content_hash: img.content_hash.clone(),
         }),
         ScenePrimitive::PushClip { rect } => ScenePrimitive::PushClip { rect: transform_rect(*rect, tx, ty, s) },
         ScenePrimitive::PopClip => ScenePrimitive::PopClip,
+        ScenePrimitive::PushGroup { id } => ScenePrimitive::PushGroup { id: id.clone() },
+        ScenePrimitive::PopGroup => ScenePrimitive::PopGroup,
     }
 }
 
 /// Compute the axis-aligned bounding box in points of a cropped rectangle `vis`
 /// rotated by `rotation_deg` degrees clockwise around the center of `bounds`.
-fn rotated_cropped_aabb_pt(bounds: RectPt, vis: RectPt, rotation_deg: f64) -> RectPt {
+#[must_use]
+pub fn rotated_cropped_aabb_pt(bounds: RectPt, vis: RectPt, rotation_deg: f64) -> RectPt {
     let cx = bounds.x + 0.5 * bounds.width;
     let cy = bounds.y + 0.5 * bounds.height;
     let (sin_t, cos_t) = rotation_deg.to_radians().sin_cos();
@@ -1077,11 +1021,7 @@ mod tests {
             plot_mode: MultivariatePlotMode::BubbleScatter,
             x_column: 0,
             y_column: 1,
-            color: ColorChannelMapping::Continuous {
-                column: 2,
-                ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false },
-                domain_clamp: None,
-            },
+            color: ColorChannelMapping::continuous(2, ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, None),
             size: SizeChannelMapping::Variable { column: 3, min_radius_pt: 3.0, max_radius_pt: 12.0 },
             label_column: Some(4),
             x_level_order_override: None,
@@ -1128,7 +1068,8 @@ mod tests {
             hide_if_non_significant: false,
             stroke_width_pt: 1.0,
             font_size_pt: 8.5,
-            bracket_step_pt: 16.0,
+            bracket_step_pt: Some(16.0),
+            cells: None,
         });
         let scene = compile_graph(&gs, &doc).expect("compile");
         let typo = ExportTypography::default();
@@ -1144,5 +1085,70 @@ mod tests {
             }
         }
         assert!(checked, "expected pairwise bracket label to be emitted");
+    }
+
+    #[test]
+    fn align_placed_panel_origins_uses_read_only_pass_and_text_callout_guards_bounds() {
+        // two stacked panels in the same column where panel 0 clamps scale must still align to the exact same origin_x.
+        let mut s0 = crate::ChartScene::new("p0", "P0", 200.0, 120.0, None);
+        s0.plot_rect_pt = crate::RectPt::new(80.0, 20.0, 100.0, 80.0);
+        let mut s1 = crate::ChartScene::new("p1", "P1", 200.0, 120.0, None);
+        s1.plot_rect_pt = crate::RectPt::new(30.0, 20.0, 150.0, 80.0);
+        let compiled =
+            vec![super::CompiledGraphEntry { scene: Some(s0), warning: None }, super::CompiledGraphEntry { scene: Some(s1), warning: None }];
+        let mut panels = vec![
+            super::PlacedPanel {
+                panel_idx: 0,
+                row_idx: 0,
+                col_idx: 0,
+                bounds: crate::RectPt::new(10.0, 10.0, 160.0, 100.0),
+                badge: None,
+                badge_anchor_pt: None,
+                scale: 1.0,
+                tx: 10.0,
+                ty: 10.0,
+                cache_idx: Some(0),
+            },
+            super::PlacedPanel {
+                panel_idx: 1,
+                row_idx: 1,
+                col_idx: 0,
+                bounds: crate::RectPt::new(10.0, 120.0, 160.0, 100.0),
+                badge: None,
+                badge_anchor_pt: None,
+                scale: 1.0,
+                tx: 10.0,
+                ty: 120.0,
+                cache_idx: Some(1),
+            },
+        ];
+        super::align_placed_panel_origins(&mut panels, &compiled, false);
+        let origin_x0 = panels[0].tx + panels[0].scale * 80.0;
+        let origin_x1 = panels[1].tx + panels[1].scale * 30.0;
+        assert!((origin_x0 - origin_x1).abs() < 1e-9, "column siblings diverged: {origin_x0} vs {origin_x1}");
+
+        // zero-sized TextCallout omits zero-area PushClip; non-finite/negative bounds warn and emit zero NaN clips.
+        let doc = ProjectDocument::default();
+        let mut layout = LayoutSheet::new(SheetId::new("l-co"), "Callouts", LayoutSpec::default()).expect("layout");
+        layout.spec.items.push(LayoutItem::TextCallout {
+            id: String::from("co-zero"),
+            markdown: String::from("VisibleZero"),
+            bounds_pt: DocRectPt::new(20.0, 20.0, 0.0, 0.0),
+            font_size_pt: 10.0,
+        });
+        layout.spec.items.push(LayoutItem::TextCallout {
+            id: String::from("co-bad"),
+            markdown: String::from("BadBounds"),
+            bounds_pt: DocRectPt { x: f64::NAN, y: 20.0, width: 40.0, height: 20.0 },
+            font_size_pt: 10.0,
+        });
+        let sc = super::compile_layout_scene(&layout, &doc).expect("compile");
+        assert!(sc.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == "VisibleZero")));
+        assert!(
+            !sc.primitives
+                .iter()
+                .any(|p| matches!(p, ScenePrimitive::PushClip { rect } if rect.width <= 0.0 || rect.height <= 0.0 || !rect.x.is_finite()))
+        );
+        assert!(sc.warnings.iter().any(|w| w.code == "invalid_layout_text_callout_bounds"));
     }
 }

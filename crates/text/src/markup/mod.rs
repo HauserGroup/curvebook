@@ -8,13 +8,16 @@ mod parser;
 mod tests;
 mod textbox;
 
-pub use bidi::{BidiRun, TextDirection, contains_rtl_script, is_rtl_locale, reorder_visual_bidi, shape_bidi_runs};
+pub use bidi::{BidiRun, TextDirection, contains_rtl_script, is_rtl_locale, logical_rtl_slice, reorder_visual_bidi, shape_bidi_runs};
 pub use entities::{lookup_greek_escape, lookup_latex_escape, lookup_math_escape, lookup_roman_operator};
 pub use equation::{EquationSegment, parse_equation_segments, unwrap_outer_math_delimiters};
 pub use parser::{
     TexDelimiter, extract_braced, extract_braced_opt_ws, match_balanced_math_delimiters, parse_hex_rgba8, parse_markup, parse_tex_delimiter_token,
 };
-pub use textbox::{TextBoxAlign, TextBoxStylePatch, apply_text_box_style_patch, parse_explicit_text_align, parse_text_box_directives};
+pub use textbox::{
+    MAX_FONT_ATTR_BYTES, TextBoxAlign, TextBoxStylePatch, apply_text_box_style_patch, is_valid_font_family_attr, parse_explicit_text_align,
+    parse_text_box_directives, sanitize_font_family_attr,
+};
 
 use curvebook_palette::Rgba8;
 use serde::{Deserialize, Serialize};

@@ -394,9 +394,8 @@ fn wf27_human_multi_panel_layout_drag_snap_and_style() -> TestRes {
     // Style donor graph with non-default palette, bordered legend, and PlainBoxed frame via Graph Inspector.
     run.select_sheet(&donor_g)?;
     run.open_menu_and_click("menu.change", &[], "menu.ui.inspector.open")?;
-    run.ensure_graph_inspector_advanced("data")?;
-    run.inspector_click("inspector.graph.adv_palette")?;
-    run.click("inspector.graph.adv_palette.PaulTolVibrant")?;
+    run.inspector_click("inspector.graph.palette")?;
+    run.click("inspector.graph.palette.PaulTolVibrant")?;
     run.click("inspector.graph.tab.legends")?;
     run.inspector_click("inspector.graph.legend_border")?;
     run.click("inspector.graph.tab.axes")?;
@@ -528,6 +527,14 @@ fn wf28_human_canvas_preset_cvd_print_export_and_themes() -> TestRes {
     run.click("print.crop_marks")?;
     run.commit_modal_ok()?;
     ensure(run.app().canvas_dialogs.print.last_spool_bytes >= 100, "expected Print modal spool output")?;
+    if matches!(run.active_dialog(), curvebook_ui_egui::dialogs_canvas::ActiveDialog::Print { .. }) {
+        let status = run.app().canvas_dialogs.print.last_status.as_deref().unwrap_or("");
+        ensure(
+            status.contains("staged") && status.contains(".pdf"),
+            format!("expected staged PDF status when print modal stays open, got `{status}`"),
+        )?;
+        run.click("modal.cancel")?;
+    }
 
     run.open_menu_and_click("menu.file", &["menu.file.export"], "menu.ui.export.figure.open")?;
     run.click("export.fmt.svg")?;

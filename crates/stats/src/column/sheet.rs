@@ -16,7 +16,7 @@
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BootstrapCiMethod, BootstrapCiSpec, ChecklistItem, ChecklistStatus, DataSheet, DescriptiveMetricVisibility,
     DescriptiveSpec, OutlierSpec, PValueFormat, QuantileEstimator, ResultCell, ResultSheet, ResultTab, ResultTabKind, SubcolumnAggregation,
-    SubcolumnMode, SummarizedPoint, SummaryPointError, TableArchetype, VariableRole,
+    SubcolumnMode, SummarizedPoint, TableArchetype, VariableRole,
 };
 use curvebook_math::dist::student_t_two_sided_p;
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
@@ -24,10 +24,11 @@ use curvebook_math::{ConfidenceLevel, normalize_zero};
 
 use crate::bootstrap::{bootstrap_one_sample_harrell_davis_quantiles_sorted, bootstrap_one_sample_median, validate_bootstrap_spec};
 use crate::common::{
-    TabBuilder, append_ignored_text_checklist_and_footnote, append_small_sample_note, append_uncheckable_assumptions, checklist_item, count_cell,
-    enforce_summary_mode_matrix, init_result_sheet, is_ignored_non_numeric_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha,
-    push_opt_scalar, push_scalar, quartiles_hinge, sanitize_result_sheet_floats, sorted_finite, text_cell, try_resolve_selected_indices,
-    unpaired_observation_accounting, validate_finite_slice,
+    IndexedIntervalSummarySeries, IndexedPooledSeries, IndexedRawSeries, IndexedSpreadOnlySeries, TabBuilder,
+    append_ignored_text_checklist_and_footnote, append_small_sample_note, append_uncheckable_assumptions, checklist_item, count_cell,
+    enforce_summary_mode_matrix, extract_indexed_series_for_descriptive, extract_indexed_series_for_descriptive_with_options, init_result_sheet,
+    num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_opt_scalar, push_scalar, quartiles_hinge, sanitize_result_sheet_floats, sorted_finite,
+    text_cell, try_resolve_selected_indices, unpaired_observation_accounting, validate_finite_slice,
 };
 use crate::error::StatsError;
 
@@ -40,133 +41,6 @@ use super::wilcoxon::{one_sample_t_test, one_sample_wilcoxon};
 
 type ExtractedSeriesPair = (Vec<(String, Vec<f64>, usize)>, Vec<(String, Vec<SummarizedPoint>)>);
 
-pub(crate) struct IndexedRawSeries {
-    pub(crate) data_set_index: usize,
-    pub(crate) label: String,
-    pub(crate) values: Vec<f64>,
-    pub(crate) excluded_count: usize,
-    /// Original 0-based table row index for each active observation in `values`.
-    pub(crate) row_indices: Vec<usize>,
-}
-
-pub(crate) struct IndexedPooledSeries {
-    data_set_index: usize,
-    label: String,
-    points: Vec<SummarizedPoint>,
-}
-
-pub(crate) struct IndexedSpreadOnlySeries {
-    data_set_index: usize,
-    label: String,
-    mode: SubcolumnMode,
-    /// `(entered_mean, entered_spread)` pairs from `MeanSd` or `MeanSem` (no sample size `N`).
-    rows: Vec<(f64, Option<f64>)>,
-}
-
-pub(crate) struct IndexedIntervalSummarySeries {
-    data_set_index: usize,
-    label: String,
-    mode: SubcolumnMode,
-    /// `(center, sub1, sub2)` tuples from `MeanLowHigh` (`[Mean, -Error, +Error]`),
-    /// `UpperLowerLimits` (`[Mean, Lower, Upper]`), or `MedianIqr` (`[Median, Q1, Q3]`).
-    rows: Vec<(f64, Option<f64>, Option<f64>)>,
-}
-
-pub(crate) struct DescriptiveSeriesExtraction {
-    pub(crate) raw: Vec<IndexedRawSeries>,
-    pub(crate) pooled: Vec<IndexedPooledSeries>,
-    pub(crate) no_n_summary: Vec<IndexedSpreadOnlySeries>,
-    pub(crate) interval_summary: Vec<IndexedIntervalSummarySeries>,
-    pub(crate) ignored_non_numeric: Vec<(String, usize)>,
-    pub(crate) total_excluded_cells: usize,
-}
-
-fn count_dataset_cell_flags(data_sets: &[curvebook_doc::DataSetColumn], indices: &[usize]) -> (usize, Vec<(String, usize)>) {
-    let mut excluded = 0_usize;
-    let mut ignored = Vec::new();
-    for &idx in indices {
-        let ds = &data_sets[idx];
-        let mut non_num = 0_usize;
-        for row in &ds.cells {
-            for c in row {
-                if c.excluded {
-                    excluded += 1;
-                } else if is_ignored_non_numeric_cell(c) {
-                    non_num += 1;
-                }
-            }
-        }
-        if non_num > 0 {
-            ignored.push((ds.title.clone(), non_num));
-        }
-    }
-    (excluded, ignored)
-}
-
-fn extract_spread_only_series(
-    data_sets: &[curvebook_doc::DataSetColumn],
-    indices: &[usize],
-    mode: SubcolumnMode,
-) -> Result<Vec<IndexedSpreadOnlySeries>, StatsError> {
-    let mut out = Vec::new();
-    for &idx in indices {
-        let ds = &data_sets[idx];
-        let mut rows = Vec::new();
-        for row in &ds.cells {
-            let Some(mean) = row.first().and_then(|c| c.active_number()) else {
-                continue;
-            };
-            let spread = row.get(1).and_then(|c| c.active_number());
-            if let Some(s) = spread
-                && s < 0.0
-            {
-                return Err(StatsError::SummaryPoint(SummaryPointError::NegativeSpread { spread: s }));
-            }
-            rows.push((mean, spread));
-        }
-        if !rows.is_empty() {
-            out.push(IndexedSpreadOnlySeries { data_set_index: idx, label: ds.title.clone(), mode, rows });
-        }
-    }
-    Ok(out)
-}
-
-fn extract_interval_summary_series(
-    data_sets: &[curvebook_doc::DataSetColumn],
-    indices: &[usize],
-    mode: SubcolumnMode,
-) -> Result<Vec<IndexedIntervalSummarySeries>, StatsError> {
-    let mut out = Vec::new();
-    for &idx in indices {
-        let ds = &data_sets[idx];
-        let mut rows = Vec::new();
-        for row in &ds.cells {
-            let Some(center) = row.first().and_then(|c| c.active_number()) else {
-                continue;
-            };
-            let sub1 = row.get(1).and_then(|c| c.active_number());
-            let sub2 = row.get(2).and_then(|c| c.active_number());
-            if mode == SubcolumnMode::MeanLowHigh {
-                if let Some(down) = sub1
-                    && down < 0.0
-                {
-                    return Err(StatsError::SummaryPoint(SummaryPointError::NegativeSpread { spread: down }));
-                }
-                if let Some(up) = sub2
-                    && up < 0.0
-                {
-                    return Err(StatsError::SummaryPoint(SummaryPointError::NegativeSpread { spread: up }));
-                }
-            }
-            rows.push((center, sub1, sub2));
-        }
-        if !rows.is_empty() {
-            out.push(IndexedIntervalSummarySeries { data_set_index: idx, label: ds.title.clone(), mode, rows });
-        }
-    }
-    Ok(out)
-}
-
 /// Extract series from `DataSheet` under the configured [`SubcolumnAggregation`] mode.
 pub fn extract_series_for_descriptive(
     sheet: &DataSheet,
@@ -177,261 +51,6 @@ pub fn extract_series_for_descriptive(
     let raw_out = extracted.raw.into_iter().map(|s| (s.label, s.values, s.excluded_count)).collect();
     let pooled_out = extracted.pooled.into_iter().map(|p| (p.label, p.points)).collect();
     Ok((raw_out, pooled_out))
-}
-
-impl DescriptiveSeriesExtraction {
-    fn empty(total_excluded_cells: usize, ignored_non_numeric: Vec<(String, usize)>) -> Self {
-        Self {
-            raw: Vec::new(),
-            pooled: Vec::new(),
-            no_n_summary: Vec::new(),
-            interval_summary: Vec::new(),
-            ignored_non_numeric,
-            total_excluded_cells,
-        }
-    }
-}
-
-fn collect_single_cell_series<'a>(
-    indices: &[usize],
-    mut get_col: impl FnMut(usize) -> (&'a str, Box<dyn Iterator<Item = Option<&'a curvebook_doc::Cell>> + 'a>),
-) -> DescriptiveSeriesExtraction {
-    let mut raw = Vec::new();
-    let mut ignored = Vec::new();
-    let mut total_excluded_cells = 0_usize;
-    for &idx in indices {
-        let (title, cells) = get_col(idx);
-        let mut vals = Vec::new();
-        let mut row_indices = Vec::new();
-        let mut ex = 0_usize;
-        let mut non_num = 0_usize;
-        for (r_idx, cell_opt) in cells.enumerate() {
-            if let Some(c) = cell_opt {
-                if c.excluded {
-                    ex += 1;
-                } else if let Some(v) = c.active_number() {
-                    vals.push(v);
-                    row_indices.push(r_idx);
-                } else if is_ignored_non_numeric_cell(c) {
-                    non_num += 1;
-                }
-            }
-        }
-        total_excluded_cells += ex;
-        if non_num > 0 {
-            ignored.push((title.to_owned(), non_num));
-        }
-        if !vals.is_empty() {
-            raw.push(IndexedRawSeries { data_set_index: idx, label: title.to_owned(), values: vals, excluded_count: ex, row_indices });
-        }
-    }
-    let mut out = DescriptiveSeriesExtraction::empty(total_excluded_cells, ignored);
-    out.raw = raw;
-    out
-}
-
-fn extract_indexed_series_for_descriptive_mv(
-    t: &curvebook_doc::MultipleVariablesTable,
-    selected: &[usize],
-) -> Result<DescriptiveSeriesExtraction, StatsError> {
-    let mut indices = try_resolve_selected_indices(selected, t.variables.len())?;
-    if selected.is_empty() {
-        indices.retain(|&idx| !matches!(t.variables[idx].role, VariableRole::Categorical | VariableRole::Label));
-    }
-    Ok(collect_single_cell_series(&indices, |idx| {
-        let var = &t.variables[idx];
-        (var.title.as_str(), Box::new(var.cells.iter().map(Some)))
-    }))
-}
-
-fn extract_subcolumn_datasets_for_desc(
-    data_sets: &[curvebook_doc::DataSetColumn],
-    mode: SubcolumnMode,
-    selected: &[usize],
-    mut reconstruct_pooled: impl FnMut(usize, usize) -> Result<Option<SummarizedPoint>, SummaryPointError>,
-    extract_raw: impl FnOnce(&[usize]) -> DescriptiveSeriesExtraction,
-) -> Result<DescriptiveSeriesExtraction, StatsError> {
-    let indices = try_resolve_selected_indices(selected, data_sets.len())?;
-    if mode.supports_parametric_moments() {
-        let mut pooled = Vec::new();
-        for &idx in &indices {
-            let ds = &data_sets[idx];
-            let mut pts = Vec::new();
-            for r in 0..ds.row_count() {
-                if let Some(pt) = reconstruct_pooled(r, idx)? {
-                    pts.push(pt);
-                }
-            }
-            if !pts.is_empty() {
-                pooled.push(IndexedPooledSeries { data_set_index: idx, label: ds.title.clone(), points: pts });
-            }
-        }
-        let (total_excluded_cells, ignored_non_numeric) = count_dataset_cell_flags(data_sets, &indices);
-        let mut out = DescriptiveSeriesExtraction::empty(total_excluded_cells, ignored_non_numeric);
-        out.pooled = pooled;
-        return Ok(out);
-    }
-    if matches!(mode, SubcolumnMode::MeanSd | SubcolumnMode::MeanSem) {
-        let no_n_summary = extract_spread_only_series(data_sets, &indices, mode)?;
-        let (total_excluded_cells, ignored_non_numeric) = count_dataset_cell_flags(data_sets, &indices);
-        let mut out = DescriptiveSeriesExtraction::empty(total_excluded_cells, ignored_non_numeric);
-        out.no_n_summary = no_n_summary;
-        return Ok(out);
-    }
-    if matches!(mode, SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits | SubcolumnMode::MedianIqr) {
-        let interval_summary = extract_interval_summary_series(data_sets, &indices, mode)?;
-        let (total_excluded_cells, ignored_non_numeric) = count_dataset_cell_flags(data_sets, &indices);
-        let mut out = DescriptiveSeriesExtraction::empty(total_excluded_cells, ignored_non_numeric);
-        out.interval_summary = interval_summary;
-        return Ok(out);
-    }
-    Ok(extract_raw(&indices))
-}
-
-pub(crate) fn extract_indexed_series_for_descriptive(
-    sheet: &DataSheet,
-    selected: &[usize],
-    aggregation: SubcolumnAggregation,
-) -> Result<DescriptiveSeriesExtraction, StatsError> {
-    match &sheet.archetype {
-        TableArchetype::Column(t) => extract_subcolumn_datasets_for_desc(
-            &t.data_sets,
-            t.subcolumn_mode,
-            selected,
-            |r, idx| t.summarized_point(r, idx),
-            |indices| {
-                collect_single_cell_series(indices, |idx| {
-                    let ds = &t.data_sets[idx];
-                    (ds.title.as_str(), Box::new(ds.cells.iter().map(|row| row.first())))
-                })
-            },
-        ),
-        TableArchetype::Xy(t) => extract_subcolumn_datasets_for_desc(
-            &t.data_sets,
-            t.y_subcolumn_mode,
-            selected,
-            |r, idx| t.summarized_y_point(r, idx),
-            |indices| {
-                let (raw, total_excluded_cells, ignored_non_numeric) = aggregate_replicate_datasets(&t.data_sets, indices, aggregation);
-                let mut out = DescriptiveSeriesExtraction::empty(total_excluded_cells, ignored_non_numeric);
-                out.raw = raw;
-                out
-            },
-        ),
-        TableArchetype::Grouped(t) => extract_subcolumn_datasets_for_desc(
-            &t.data_sets,
-            t.subcolumn_mode,
-            selected,
-            |r, idx| SummarizedPoint::reconstruct(t.subcolumn_mode, &t.data_sets[idx].cells[r]),
-            |indices| {
-                let (raw, total_excluded_cells, ignored_non_numeric) = aggregate_replicate_datasets(&t.data_sets, indices, aggregation);
-                let mut out = DescriptiveSeriesExtraction::empty(total_excluded_cells, ignored_non_numeric);
-                out.raw = raw;
-                out
-            },
-        ),
-        TableArchetype::MultipleVariables(t) => extract_indexed_series_for_descriptive_mv(t, selected),
-        other => Err(StatsError::IncompatibleTable { analysis: "descriptive statistics", actual: other.kind() }),
-    }
-}
-
-fn aggregate_replicate_datasets(
-    data_sets: &[curvebook_doc::DataSetColumn],
-    indices: &[usize],
-    aggregation: SubcolumnAggregation,
-) -> (Vec<IndexedRawSeries>, usize, Vec<(String, usize)>) {
-    let mut out = Vec::new();
-    let mut total_excluded_cells = 0_usize;
-    let mut ignored = Vec::new();
-    for &idx in indices {
-        let ds = &data_sets[idx];
-        let subs = ds.subcolumn_count();
-        match aggregation {
-            SubcolumnAggregation::RowMeans => {
-                let mut vals = Vec::new();
-                let mut row_indices = Vec::new();
-                let mut ex = 0_usize;
-                let mut non_num = 0_usize;
-                for (r_idx, row) in ds.cells.iter().enumerate() {
-                    let mut row_vals = Vec::new();
-                    for c in row {
-                        if c.excluded {
-                            ex += 1;
-                        } else if let Some(v) = c.active_number() {
-                            row_vals.push(v);
-                        } else if is_ignored_non_numeric_cell(c) {
-                            non_num += 1;
-                        }
-                    }
-                    if let Ok(m) = SummaryMoments::from_slice(&row_vals) {
-                        vals.push(m.mean);
-                        row_indices.push(r_idx);
-                    }
-                }
-                total_excluded_cells += ex;
-                if non_num > 0 {
-                    ignored.push((ds.title.clone(), non_num));
-                }
-                if !vals.is_empty() {
-                    out.push(IndexedRawSeries { data_set_index: idx, label: ds.title.clone(), values: vals, excluded_count: ex, row_indices });
-                }
-            }
-            SubcolumnAggregation::PerSubcolumn => {
-                for s in 0..subs {
-                    let mut vals = Vec::new();
-                    let mut row_indices = Vec::new();
-                    let mut ex = 0_usize;
-                    let mut non_num = 0_usize;
-                    for (r_idx, row) in ds.cells.iter().enumerate() {
-                        if let Some(c) = row.get(s) {
-                            if c.excluded {
-                                ex += 1;
-                            } else if let Some(v) = c.active_number() {
-                                vals.push(v);
-                                row_indices.push(r_idx);
-                            } else if is_ignored_non_numeric_cell(c) {
-                                non_num += 1;
-                            }
-                        }
-                    }
-                    let lbl = if subs > 1 { format!("{}:{}", ds.title, s + 1) } else { ds.title.clone() };
-                    total_excluded_cells += ex;
-                    if non_num > 0 {
-                        ignored.push((lbl.clone(), non_num));
-                    }
-                    if !vals.is_empty() {
-                        out.push(IndexedRawSeries { data_set_index: idx, label: lbl, values: vals, excluded_count: ex, row_indices });
-                    }
-                }
-            }
-            SubcolumnAggregation::PooledGrandSample => {
-                let mut vals = Vec::new();
-                let mut row_indices = Vec::new();
-                let mut ex = 0_usize;
-                let mut non_num = 0_usize;
-                for (r_idx, row) in ds.cells.iter().enumerate() {
-                    for c in row {
-                        if c.excluded {
-                            ex += 1;
-                        } else if let Some(v) = c.active_number() {
-                            vals.push(v);
-                            row_indices.push(r_idx);
-                        } else if is_ignored_non_numeric_cell(c) {
-                            non_num += 1;
-                        }
-                    }
-                }
-                total_excluded_cells += ex;
-                if non_num > 0 {
-                    ignored.push((ds.title.clone(), non_num));
-                }
-                if !vals.is_empty() {
-                    out.push(IndexedRawSeries { data_set_index: idx, label: ds.title.clone(), values: vals, excluded_count: ex, row_indices });
-                }
-            }
-        }
-    }
-    (out, total_excluded_cells, ignored)
 }
 
 // ============================================================================
@@ -455,7 +74,7 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
         validate_bootstrap_spec(boot_spec)?;
     }
     let mut res = init_result_sheet(spec)?;
-    let extracted = extract_indexed_series_for_descriptive(sheet, &spec.selected_data_sets, desc.aggregation)?;
+    let extracted = extract_indexed_series_for_descriptive_with_options(sheet, &spec.selected_data_sets, desc.aggregation, desc.include_x_column)?;
     let raw_series = extracted.raw;
     let pooled_series = extracted.pooled;
     let no_n_series = extracted.no_n_summary;
@@ -559,7 +178,7 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
     }
 
     for (series, s) in raw_series.iter().zip(&summaries) {
-        let ds_idx = Some(series.data_set_index);
+        let ds_idx = (!series.is_x_column).then_some(series.data_set_index);
         push_scalar(&mut res, "N", ds_idx, s.n as f64);
         if !desc.normality_only {
             push_scalar(&mut res, "Mean", ds_idx, s.mean);
@@ -614,7 +233,7 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
             batteries.push(normality_battery_with_sorted(&series.values, sorted, conf.alpha())?);
         }
         for (series, bat) in raw_series.iter().zip(&batteries) {
-            push_normality_battery_scalars(&mut res, Some(series.data_set_index), bat);
+            push_normality_battery_scalars(&mut res, (!series.is_x_column).then_some(series.data_set_index), bat);
         }
         res.tabs.push(build_normality_tab(&summaries, &batteries, p_fmt, conf.alpha()));
         append_normality_checklist(&mut res.checklist, &summaries, &batteries, conf.alpha());
@@ -892,7 +511,7 @@ fn populate_pooled_descriptive_sheet(
     let mut pooled = Vec::with_capacity(pooled_series.len());
     for ps in pooled_series {
         let p = summarize_pre_summarized_points(&ps.label, &ps.points, conf)?;
-        let ds_idx = Some(ps.data_set_index);
+        let ds_idx = (!ps.is_x_column).then_some(ps.data_set_index);
         push_scalar(res, "Mean", ds_idx, p.mean);
         if let Some(sd) = p.sd {
             push_scalar(res, "SD", ds_idx, sd);
@@ -998,7 +617,7 @@ fn populate_spread_only_descriptive_sheet(
         let (_, median_mean, _) = quartiles_hinge(&sorted).ok_or(StatsError::EmptyInput)?;
         let moments = SummaryMoments::from_slice(&means)?;
         let single_row_spread = if s.rows.len() == 1 { s.rows[0].1 } else { None };
-        let ds_idx = Some(s.data_set_index);
+        let ds_idx = (!s.is_x_column).then_some(s.data_set_index);
         push_scalar(res, "Mean", ds_idx, moments.mean);
         if let Some(sp) = single_row_spread {
             push_scalar(res, spread_scalar_key, ds_idx, sp);
@@ -1065,7 +684,7 @@ fn summarize_interval_series(res: &mut ResultSheet, s: &IndexedIntervalSummarySe
     let sorted = sorted_finite(&centers);
     let (_, median_center, _) = quartiles_hinge(&sorted).ok_or(StatsError::EmptyInput)?;
     let moments = SummaryMoments::from_slice(&centers)?;
-    let ds_idx = Some(s.data_set_index);
+    let ds_idx = (!s.is_x_column).then_some(s.data_set_index);
 
     let (single_center, single_sub1, single_sub2, single_lower, single_upper, single_width) = if s.rows.len() == 1 {
         let (c, a, b) = s.rows[0];
@@ -1539,21 +1158,22 @@ fn append_normality_checklist(
 ) {
     for (s, b) in summaries.iter().zip(batteries.iter()) {
         if let Some(sw) = &b.shapiro_wilk {
+            let p_clause = curvebook_stats_core::common::format_checklist_p_clause("p", sw.p_value);
             if sw.p_value <= alpha {
                 checklist.push(checklist_item(
                     format!("Normality ({})", s.label),
                     ChecklistStatus::Warn,
-                    Some(format!("Shapiro-Wilk W = {:.4}, p = {:.4}", sw.statistic, sw.p_value)),
+                    Some(format!("Shapiro-Wilk W = {:.4}, {p_clause}", sw.statistic)),
                     format!(
-                        "Shapiro-Wilk W = {:.4}, p = {:.4} indicates significant departure from Gaussian normality; inspect the Normal Q-Q and Normality & Lognormality Tests tabs.",
-                        sw.statistic, sw.p_value
+                        "Shapiro-Wilk W = {:.4}, {p_clause} indicates significant departure from Gaussian normality; inspect the Normal Q-Q and Normality & Lognormality Tests tabs.",
+                        sw.statistic
                     ),
                 ));
             } else {
                 checklist.push(checklist_item(
                     format!("Normality ({})", s.label),
                     ChecklistStatus::Info,
-                    Some(format!("Shapiro-Wilk W = {:.4}, p = {:.4}", sw.statistic, sw.p_value)),
+                    Some(format!("Shapiro-Wilk W = {:.4}, {p_clause}", sw.statistic)),
                     "No violation detected by Shapiro-Wilk. Small samples can give this check low power.",
                 ));
             }

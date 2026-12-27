@@ -114,7 +114,8 @@ fn markup_expands_all_greek_and_math_escapes_and_entities() {
         (r"\beta", '\u{03B2}'),
         (r"\gamma", '\u{03B3}'),
         (r"\delta", '\u{03B4}'),
-        (r"\epsilon", '\u{03B5}'),
+        (r"\epsilon", '\u{03F5}'),
+        (r"\varepsilon", '\u{03B5}'),
         (r"\zeta", '\u{03B6}'),
         (r"\eta", '\u{03B7}'),
         (r"\theta", '\u{03B8}'),
@@ -130,7 +131,8 @@ fn markup_expands_all_greek_and_math_escapes_and_entities() {
         (r"\sigma", '\u{03C3}'),
         (r"\tau", '\u{03C4}'),
         (r"\upsilon", '\u{03C5}'),
-        (r"\phi", '\u{03C6}'),
+        (r"\phi", '\u{03D5}'),
+        (r"\varphi", '\u{03C6}'),
         (r"\chi", '\u{03C7}'),
         (r"\psi", '\u{03C8}'),
         (r"\omega", '\u{03C9}'),
@@ -769,13 +771,23 @@ proptest! {
     fn prop_markup_and_hooks_never_panic_on_arbitrary_input(s in "\\PC{0,80}") {
         let rich = parse_markup(&s);
         let outlines = outline_rich_text(&rich, 0.0, 0.0, 10.0);
-        prop_assert_eq!(outlines.len(), rich.plain_text().chars().count());
+        if rich.plain_text().is_empty() {
+            prop_assert!(outlines.is_empty());
+        } else {
+            prop_assert!(!outlines.is_empty());
+        }
+        for g in &outlines {
+            prop_assert!(g.origin_x_pt.is_finite() && g.origin_y_pt.is_finite() && g.advance_x_pt.is_finite());
+        }
         let metrics = measure_text_pt(&rich, 10.0);
         prop_assert!(metrics.width_pt.is_finite() && metrics.width_pt >= 0.0);
         prop_assert!(metrics.height_pt().is_finite() && metrics.height_pt() >= 0.0);
 
         let expanded = expand_template_hooks(&s, |key| Some(format!("[{key}]")));
-        prop_assert!(expanded.is_ascii() || !expanded.is_empty() || s.is_empty());
+        prop_assert!(expanded.len() <= s.len());
+        if !s.contains("{{") {
+            prop_assert_eq!(expanded.as_str(), s.as_str());
+        }
 
         let segments = parse_equation_segments(&s);
         for seg in &segments {

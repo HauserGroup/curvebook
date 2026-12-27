@@ -11,13 +11,14 @@ use crate::i18n::{tr, tr_or_fallback};
 
 use super::super::super::helpers::{
     StudioChipSpec, StudioCtx, StudioDropdownOption, StudioEditCtx, StudioMenuPatchSpec, StudioSegmentedOption, StudioSeriesTarget,
-    StudioSpinnerKind, StudioSpinnerRowSpec, StudioSwitchPatchSpec, studio_chip, studio_menu_patch_row, studio_section_header,
+    StudioSpinnerKind, StudioSpinnerRowSpec, StudioSwitchPatchSpec, studio_chip, studio_menu_patch_row, studio_section_header_with_tooltip,
     studio_segmented_patch_row, studio_series_spinner_row, studio_switch_patch_row, studio_two_col_row,
 };
 use super::super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::super::GraphInspectorPopup;
 use super::{
-    SeriesTarget, current_series_line, current_series_marker, push_existing_error_bar_patch, push_series_field, uniform_by, uniform_eb_direction,
+    SeriesTarget, current_series_line, current_series_marker, push_existing_error_bar_patch, push_existing_series_field, push_series_field,
+    series_supports_line, uniform_by, uniform_eb_direction,
 };
 
 fn marker_fill_label(locale: &str, mode: MarkerFillMode) -> &'static str {
@@ -99,7 +100,14 @@ pub(super) fn render_regression_overlay_controls(
         .collect();
     let any_overlay = targets.iter().any(|s| s.regression_overlay.is_some());
     if !compatible_fits.is_empty() || any_overlay {
-        studio_section_header(ui, tokens, tr(locale, "fg.regression_overlay"), None, true);
+        studio_section_header_with_tooltip(
+            ui,
+            tokens,
+            tr(locale, "fg.regression_overlay"),
+            None,
+            true,
+            tr(locale, "tooltip.studio.data.regression_overlay"),
+        );
         ui.horizontal_wrapped(|row| {
             row.spacing_mut().item_spacing = Vec2::splat(gap);
             let chip_max_w = row.available_width().max(140.0);
@@ -119,27 +127,74 @@ pub(super) fn render_regression_overlay_controls(
                         ctx_in.enabled,
                     )
                     .with_selected(selected)
-                    .with_border(Some(tokens.divider))
+                    .with_border(if selected {
+                        crate::egui_shell::ui_kit::ButtonBorder::None
+                    } else {
+                        crate::egui_shell::ui_kit::ButtonBorder::QuietHairline
+                    })
                     .with_command_id(Some("graph.setRegressionOverlay")),
                 ) {
-                    let mut payload = Map::new();
-                    payload.insert(String::from("sheet_id"), json!(gs.id.as_str()));
                     if selected {
-                        payload.insert(String::from("clear"), json!(true));
+                        // `CB-1810`: clear ONLY series using this specific fit result sheet, never
+                        // wiping unrelated fits attached to other series when "All series" is active.
+                        if apply_all {
+                            let matching_cmds: Vec<(String, Value)> = gs
+                                .spec
+                                .series
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, s)| s.regression_overlay.as_ref().is_some_and(|o| o.result_sheet_id == rs.id))
+                                .map(|(s_idx, _)| {
+                                    (
+                                        String::from("graph.setRegressionOverlay"),
+                                        json!({
+                                            "sheet_id": gs.id.as_str(),
+                                            "clear": true,
+                                            "series_index": s_idx,
+                                            "result_sheet_id": rs.id.as_str(),
+                                        }),
+                                    )
+                                })
+                                .collect();
+                            if matching_cmds.len() == 1 {
+                                if let Some((cmd, params)) = matching_cmds.into_iter().next() {
+                                    intents.push_engine(cmd, params);
+                                }
+                            } else if !matching_cmds.is_empty() {
+                                intents.push(crate::egui_shell::UiIntent::EngineCommandGroup { commands: matching_cmds });
+                            }
+                        } else {
+                            intents.push_engine(
+                                "graph.setRegressionOverlay",
+                                json!({
+                                    "sheet_id": gs.id.as_str(),
+                                    "clear": true,
+                                    "series_index": sel_idx,
+                                    "result_sheet_id": rs.id.as_str(),
+                                }),
+                            );
+                        }
                     } else {
                         let existing_ov = targets.iter().find_map(|s| s.regression_overlay.as_ref());
                         let show_ci = existing_ov.is_none_or(|o| o.show_confidence_band);
                         let show_pi = existing_ov.is_some_and(|o| o.show_prediction_band);
+                        let shaded_ribbon = existing_ov.is_some_and(|o| o.shaded_ribbon);
+                        let mut payload = Map::new();
+                        payload.insert(String::from("sheet_id"), json!(gs.id.as_str()));
                         payload.insert(String::from("result_sheet_id"), json!(rs.id.as_str()));
                         payload.insert(String::from("show_confidence_band"), json!(show_ci));
                         payload.insert(String::from("show_prediction_band"), json!(show_pi));
+                        payload.insert(String::from("shaded_ribbon"), json!(shaded_ribbon));
+                        if let Some(ov) = existing_ov {
+                            payload.insert(String::from("sample_segments"), json!(ov.sample_segments));
+                        }
+                        if apply_all {
+                            payload.insert(String::from("all_series"), json!(true));
+                        } else {
+                            payload.insert(String::from("series_index"), json!(sel_idx));
+                        }
+                        intents.push_engine("graph.setRegressionOverlay", Value::Object(payload));
                     }
-                    if apply_all {
-                        payload.insert(String::from("all_series"), json!(true));
-                    } else {
-                        payload.insert(String::from("series_index"), json!(sel_idx));
-                    }
-                    intents.push_engine("graph.setRegressionOverlay", Value::Object(payload));
                 }
             }
             if any_overlay
@@ -154,7 +209,7 @@ pub(super) fn render_regression_overlay_controls(
                         120.0,
                         ctx_in.enabled,
                     )
-                    .with_border(Some(tokens.divider))
+                    .with_border(crate::egui_shell::ui_kit::ButtonBorder::QuietHairline)
                     .with_command_id(Some("graph.setRegressionOverlay")),
                 )
             {
@@ -172,7 +227,6 @@ pub(super) fn render_regression_overlay_controls(
     }
 
     if any_overlay {
-        ui.add_space(gap);
         studio_switch_patch_row(
             ui,
             tokens,
@@ -200,28 +254,54 @@ pub(super) fn render_symbol_controls(
     let SeriesTarget { gs, series, targets, sel_idx, apply_all } = target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    let gap = tokens.metrics.space_xs;
-    let sample_marker = current_series_marker(series).or_else(|| targets.iter().find_map(current_series_marker));
+    let sample_marker = super::resolved_series_marker(app.document(), gs, series, sel_idx).or_else(|| {
+        targets.iter().enumerate().find_map(|(i, s)| {
+            let series_idx = if apply_all { i } else { sel_idx };
+            super::resolved_series_marker(app.document(), gs, s, series_idx)
+        })
+    });
     let any_marker = sample_marker.is_some();
     let marker = sample_marker.unwrap_or_default();
 
-    studio_section_header(ui, tokens, tr(locale, "inspector.graph.symbol"), None, true);
+    studio_section_header_with_tooltip(ui, tokens, tr(locale, "inspector.graph.symbol"), None, true, tr(locale, "tooltip.studio.data.symbol"));
 
     let shapes = [
-        StudioSegmentedOption::new("inspector.graph.shape.Circle", "●", MarkerShape::Circle),
-        StudioSegmentedOption::new("inspector.graph.shape.Square", "■", MarkerShape::Square),
-        StudioSegmentedOption::new("inspector.graph.shape.TriangleUp", "▲", MarkerShape::TriangleUp),
-        StudioSegmentedOption::new("inspector.graph.shape.Diamond", "◆", MarkerShape::Diamond),
+        StudioSegmentedOption::new("inspector.graph.shape.Circle", "●", MarkerShape::Circle).with_tooltip(tr(locale, "inspector.shape.circle")),
+        StudioSegmentedOption::new("inspector.graph.shape.Square", "■", MarkerShape::Square).with_tooltip(tr(locale, "inspector.shape.square")),
+        StudioSegmentedOption::new("inspector.graph.shape.TriangleUp", "▲", MarkerShape::TriangleUp)
+            .with_tooltip(tr(locale, "inspector.shape.triangle")),
+        StudioSegmentedOption::new("inspector.graph.shape.Diamond", "◆", MarkerShape::Diamond).with_tooltip(tr(locale, "inspector.shape.diamond")),
     ];
-    let uniform_shape = uniform_by(targets, |s| current_series_marker(s).map(|m| m.shape)).flatten();
-    let shape_tip = tr(locale, "studio.tip.marker_shape");
-    studio_two_col_row(ui, tokens, tr_or_fallback(locale, "fg.symbol_shape", "Shape"), ctx_in.enabled && any_marker, |right_ui, _| {
-        studio_segmented_patch_row(right_ui, &mut StudioCtx::new(tokens, meta), &shapes, uniform_shape, Some(shape_tip), ctx_in.enabled, |shape| {
-            push_series_field(gs, sel_idx, apply_all, "marker", json!({ "shape": shape }), intents);
+    let uniform_shape = {
+        let mut iter = targets.iter().enumerate().map(|(i, s)| {
+            let series_idx = if apply_all { i } else { sel_idx };
+            super::resolved_series_marker(app.document(), gs, s, series_idx).map(|m| m.shape)
         });
+        iter.next().filter(|first| iter.all(|v| v == *first)).flatten()
+    };
+    let shape_tip = tr(locale, "studio.tip.marker_shape");
+    let no_sym_reason = (ctx_in.enabled && !any_marker).then_some(tr(locale, "tooltip.studio.data.disabled.no_symbols"));
+    studio_two_col_row(ui, tokens, tr_or_fallback(locale, "fg.symbol_shape", "Shape"), ctx_in.enabled && any_marker, |right_ui, _| {
+        studio_segmented_patch_row(
+            right_ui,
+            &mut StudioCtx::new(tokens, meta),
+            &shapes,
+            uniform_shape,
+            (Some(shape_tip), no_sym_reason),
+            ctx_in.enabled && any_marker,
+            |shape| {
+                push_existing_series_field(
+                    gs,
+                    sel_idx,
+                    apply_all,
+                    "marker",
+                    json!({ "shape": shape }),
+                    |s| current_series_marker(s).is_some(),
+                    intents,
+                );
+            },
+        );
     });
-
-    ui.add_space(gap);
     studio_series_spinner_row(
         ui,
         &mut StudioEditCtx::new(app, tokens, meta, state, intents),
@@ -238,11 +318,21 @@ pub(super) fn render_symbol_controls(
             enabled: ctx_in.enabled && any_marker,
             kind: StudioSpinnerKind::LengthPt { allow_unit_switch: true },
         },
+        no_sym_reason,
         |st| &mut st.graph_inspector.symbol_size_spinner,
-        |_, size_pt, intents| push_series_field(gs, sel_idx, apply_all, "marker", json!({ "size_pt": size_pt }), intents),
+        |_, size_pt, intents| {
+            push_existing_series_field(
+                gs,
+                sel_idx,
+                apply_all,
+                "marker",
+                json!({ "size_pt": size_pt }),
+                |s| current_series_marker(s).is_some(),
+                intents,
+            );
+        },
     );
 
-    ui.add_space(gap);
     let uniform_fill = uniform_by(targets, |s| current_series_marker(s).map(|m| m.fill_mode));
     let fill_text = match uniform_fill {
         Some(Some(mode)) => marker_fill_label(locale, mode),
@@ -280,7 +370,18 @@ pub(super) fn render_symbol_controls(
             command_id: Some("graph.setSeries"),
         },
         &fill_options,
-        |mode| push_series_field(gs, sel_idx, apply_all, "marker", json!({ "fill_mode": mode }), intents),
+        no_sym_reason,
+        |mode| {
+            push_existing_series_field(
+                gs,
+                sel_idx,
+                apply_all,
+                "marker",
+                json!({ "fill_mode": mode }),
+                |s| current_series_marker(s).is_some(),
+                intents,
+            )
+        },
     );
 }
 
@@ -296,11 +397,10 @@ pub(super) fn render_line_controls(
     let SeriesTarget { gs, series, targets, sel_idx, apply_all } = target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    let gap = tokens.metrics.space_xs;
     let sample_line = current_series_line(series).or_else(|| targets.iter().find_map(current_series_line));
     let any_scatter = targets.iter().any(|s| matches!(s.gdo, GraphicalDataObject::ScatterAndLine { .. }));
 
-    studio_section_header(ui, tokens, tr(locale, "inspector.graph.line"), None, true);
+    studio_section_header_with_tooltip(ui, tokens, tr(locale, "inspector.graph.line"), None, true, tr(locale, "tooltip.studio.data.line"));
 
     if any_scatter {
         let uniform_dash = uniform_by(targets, |s| current_series_line(s).map(|(d, _)| d));
@@ -341,15 +441,24 @@ pub(super) fn render_line_controls(
                 command_id: Some("graph.setSeries"),
             },
             &options,
+            None,
             |opt| {
                 let val = opt.map_or(Value::Null, |dash| json!({ "dash_style": dash }));
                 push_series_field(gs, sel_idx, apply_all, "connecting_line", val, intents);
             },
         );
-        ui.add_space(gap);
     }
 
-    let cur_width = sample_line.map_or(1.5, |(_, w)| w);
+    let sample_line_series =
+        current_series_line(series).map(|(_, w)| (series, w)).or_else(|| targets.iter().find_map(|s| current_series_line(s).map(|(_, w)| (s, w))));
+    let fig_style = curvebook_chart::resolve_figure_style(app.document(), &gs.spec);
+    let cur_width = sample_line_series.map_or(fig_style.data_line_pt, |(s, stored_w)| {
+        let default_w = match &s.gdo {
+            GraphicalDataObject::KaplanMeierStep { .. } => 1.8,
+            _ => 1.5,
+        };
+        fig_style.resolve_data_line_pt(stored_w, default_w, s.style_overrides.line_stroke_width_pt)
+    });
     studio_series_spinner_row(
         ui,
         &mut StudioEditCtx::new(app, tokens, meta, state, intents),
@@ -366,8 +475,19 @@ pub(super) fn render_line_controls(
             enabled: ctx_in.enabled && sample_line.is_some(),
             kind: StudioSpinnerKind::LengthPt { allow_unit_switch: true },
         },
+        (ctx_in.enabled && sample_line.is_none()).then_some(tr(locale, "tooltip.studio.data.disabled.no_line")),
         |st| &mut st.graph_inspector.line_width_spinner,
-        |_, width_pt, intents| push_series_field(gs, sel_idx, apply_all, "connecting_line", json!({ "stroke_width_pt": width_pt }), intents),
+        |_, width_pt, intents| {
+            push_existing_series_field(
+                gs,
+                sel_idx,
+                apply_all,
+                "connecting_line",
+                json!({ "stroke_width_pt": width_pt }),
+                |s| series_supports_line(s) && current_series_line(s).is_some(),
+                intents,
+            );
+        },
     );
 }
 
@@ -383,11 +503,10 @@ pub(super) fn render_bar_width_controls(
     let SeriesTarget { gs, series, targets, sel_idx, apply_all } = target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    let gap = tokens.metrics.space_xs;
     let disp_w = series.bar_width_override_pt.or_else(|| targets.iter().find_map(|s| s.bar_width_override_pt)).unwrap_or(24.0);
     let all_auto = targets.iter().all(|s| s.bar_width_override_pt.is_none());
 
-    studio_section_header(ui, tokens, tr(locale, "fg.bar_width"), None, true);
+    studio_section_header_with_tooltip(ui, tokens, tr(locale, "fg.bar_width"), None, true, tr(locale, "tooltip.studio.data.bar_width"));
     studio_series_spinner_row(
         ui,
         &mut StudioEditCtx::new(app, tokens, meta, state, intents),
@@ -404,11 +523,11 @@ pub(super) fn render_bar_width_controls(
             enabled: ctx_in.enabled && !all_auto,
             kind: StudioSpinnerKind::LengthPt { allow_unit_switch: true },
         },
+        (ctx_in.enabled && all_auto).then_some(tr(locale, "tooltip.studio.data.disabled.bar_auto")),
         |st| &mut st.graph_inspector.bar_width_spinner,
         |_, width_pt, intents| push_series_field(gs, sel_idx, apply_all, "bar_width_pt", json!(width_pt), intents),
     );
 
-    ui.add_space(gap);
     studio_switch_patch_row(
         ui,
         tokens,
@@ -433,12 +552,11 @@ pub(super) fn render_error_bar_controls(
     let SeriesTarget { gs, targets, sel_idx, apply_all, .. } = target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    let gap = tokens.metrics.space_xs;
     let uniform_metric = uniform_by(targets, |s| s.y_error_bars.map(|e| e.metric));
     let any_eb = targets.iter().any(|s| s.y_error_bars.is_some());
     let metric_text = uniform_metric.map_or_else(|| tr(locale, "inspector.mixed"), |m| error_bar_metric_label(locale, m));
 
-    studio_section_header(ui, tokens, tr(locale, "w5.graph_type.error_bars"), None, true);
+    studio_section_header_with_tooltip(ui, tokens, tr(locale, "w5.graph_type.error_bars"), None, true, tr(locale, "tooltip.studio.data.error_bars"));
 
     let eb_options = [
         ("inspector.graph.eb.off", None),
@@ -473,6 +591,7 @@ pub(super) fn render_error_bar_controls(
             command_id: Some("graph.setSeries"),
         },
         &eb_options,
+        None,
         |opt| {
             let val = opt.map_or(Value::Null, |m| json!({ "metric": m }));
             push_series_field(gs, sel_idx, apply_all, "y_error_bars", val, intents);
@@ -480,7 +599,6 @@ pub(super) fn render_error_bar_controls(
     );
 
     if any_eb {
-        ui.add_space(gap);
         let dirs = [
             StudioSegmentedOption::new("inspector.graph.eb_dir.both", tr(locale, "r13.axes.dir_both"), ErrorBarDirection::Both),
             StudioSegmentedOption::new("inspector.graph.eb_dir.upper", tr(locale, "inspector.graph.eb_dir.upper"), ErrorBarDirection::UpperOnly),
@@ -489,9 +607,17 @@ pub(super) fn render_error_bar_controls(
         let uniform_dir = uniform_eb_direction(targets);
         let dir_tip = tr(locale, "studio.tip.error_bar_direction");
         studio_two_col_row(ui, tokens, tr_or_fallback(locale, "inspector.graph.eb.direction", "Direction"), ctx_in.enabled, |right_ui, _| {
-            studio_segmented_patch_row(right_ui, &mut StudioCtx::new(tokens, meta), &dirs, uniform_dir, Some(dir_tip), ctx_in.enabled, |dir| {
-                push_existing_error_bar_patch(gs, sel_idx, apply_all, json!({ "direction": dir }), intents);
-            });
+            studio_segmented_patch_row(
+                right_ui,
+                &mut StudioCtx::new(tokens, meta),
+                &dirs,
+                uniform_dir,
+                (Some(dir_tip), None),
+                ctx_in.enabled,
+                |dir| {
+                    push_existing_error_bar_patch(gs, sel_idx, apply_all, json!({ "direction": dir }), intents);
+                },
+            );
         });
     }
 }

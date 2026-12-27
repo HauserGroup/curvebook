@@ -3,16 +3,9 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use curvebook_doc::{ResultCell, ResultTab, ResultTabKind, SheetId};
-use curvebook_engine::Session;
-use curvebook_ui_egui::UiApp;
-use curvebook_ui_egui::egui_shell::driver::{EguiHumanPathDriver, check_popup_two_frame_stability};
-use curvebook_ui_egui::inspect::ZLayer;
-use curvebook_ui_egui::interaction::{KeyModifiers, PointerButton};
-use egui::{Key, Modifiers, pos2};
-use serde_json::json;
-
-use crate::common::{ShellFixture, ShellTestState, select_sheet_and_settle, widget_center};
+use crate::prelude::*;
+use curvebook_ui_egui::egui_shell::driver::check_popup_two_frame_stability;
+use curvebook_ui_egui::interaction::PointerButton;
 
 fn build_popup_matrix_app() -> UiApp {
     let mut app = ShellFixture::rich_workspace_app();

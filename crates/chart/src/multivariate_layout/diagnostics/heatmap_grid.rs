@@ -1,14 +1,20 @@
 //! Shared heatmap grid dimension capping, label measurement, tile/annotation rendering,
 //! outer border, and colorbar helpers for [`super::heatmap`] and [`super::param_corr_heatmap`].
 
-use curvebook_doc::{ColorChannelMapping, GraphSheet, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec, HeatmapRowLabelMode};
+use curvebook_doc::{
+    ColorChannelMapping, ColorScale, FigureStyleProfile, GraphSheet, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec,
+    HeatmapRowLabelMode,
+};
 use curvebook_math::SafeClamp;
 use curvebook_palette::{ColorRamp, LineDashStyle, Rgba8};
 use curvebook_text::RichText;
 
-use crate::scales::draw_colorbar;
+use crate::scales::{
+    ContinuousColorSpec, apply_diverging_center_domain, draw_colorbar, emit_non_positive_log_color_warning, evaluate_continuous_color,
+    is_diverging_ramp, sanitize_color_domain,
+};
 use crate::scene::{ChartScene, ChartWarning, FillPaint, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, TextAnchor};
-use crate::survival_cat::{normalize_domain_fraction, path_line, path_move, sanitize_range, solid_stroke, text_metrics};
+use crate::survival_cat::{path_line, path_move, solid_stroke, text_metrics};
 
 /// Maximum vector heatmap tiles emitted per compiled scene (`GAP-02-13` OOM DoS guard).
 const MAX_HEATMAP_RENDER_CELLS: usize = 25_000;
@@ -100,17 +106,44 @@ pub(super) fn spreadsheet_column_letters(mut index: usize) -> String {
     chars.into_iter().rev().collect()
 }
 
-pub(super) fn resolve_heatmap_ramp(
+pub(super) fn resolve_heatmap_color_spec(
     graph: &GraphSheet,
-    clamp_fallback: (f64, f64),
+    clamp_fallback: impl FnOnce(ColorScale) -> (f64, f64),
     default_ramp: impl FnOnce() -> (ColorRamp, f64, f64),
-) -> (ColorRamp, f64, f64) {
+    warnings: &mut Vec<ChartWarning>,
+) -> ContinuousColorSpec {
     match graph.spec.multivariate.as_ref().map(|m| &m.color) {
-        Some(ColorChannelMapping::Continuous { ramp, domain_clamp, .. }) => {
-            let (lo, hi) = domain_clamp.map_or(clamp_fallback, |(a, b)| sanitize_range(a, b, clamp_fallback));
-            (ramp.clone(), lo, hi)
+        Some(ColorChannelMapping::Continuous { ramp, domain_clamp, scale, color_bins, lowclip, highclip, nan_color, center, .. }) => {
+            let fallback = clamp_fallback(*scale);
+            let (lo, hi) = match domain_clamp {
+                Some((a, b)) => {
+                    let (ca, cb) = apply_diverging_center_domain(ramp, *scale, *center, *a, *b);
+                    sanitize_color_domain(*scale, ca, cb, fallback, warnings)
+                }
+                None => {
+                    let (ca, cb) = apply_diverging_center_domain(ramp, *scale, *center, fallback.0, fallback.1);
+                    let default_fb = if matches!(scale, ColorScale::Log10) { (1.0, 100.0) } else { (0.0, 1.0) };
+                    sanitize_color_domain(*scale, ca, cb, default_fb, warnings)
+                }
+            };
+            ContinuousColorSpec {
+                ramp: ramp.clone(),
+                dom_lo: lo,
+                dom_hi: hi,
+                scale: *scale,
+                color_bins: *color_bins,
+                lowclip: *lowclip,
+                highclip: *highclip,
+                nan_color: *nan_color,
+                center: *center,
+            }
         }
-        _ => default_ramp(),
+        _ => {
+            let (ramp, lo, hi) = default_ramp();
+            let center = (is_diverging_ramp(&ramp) && !matches!(graph.spec.figure_style.profile, FigureStyleProfile::LegacyV1)).then_some(0.0);
+            let (lo, hi) = apply_diverging_center_domain(&ramp, ColorScale::Linear, center, lo, hi);
+            ContinuousColorSpec::linear_default(ramp, lo, hi).with_center(center)
+        }
     }
 }
 
@@ -178,9 +211,7 @@ pub(super) struct HeatmapGridSpec<'a> {
     pub(super) resolved_col_labels: &'a [String],
     pub(super) row_order: &'a [usize],
     pub(super) col_order: &'a [usize],
-    pub(super) ramp: &'a ColorRamp,
-    pub(super) dom_lo: f64,
-    pub(super) dom_hi: f64,
+    pub(super) color: &'a ContinuousColorSpec,
     pub(super) lbl_spec: HeatmapLabelSpec,
     pub(super) max_gap_frac: f64,
     pub(super) cell_border_alpha: u8,
@@ -188,26 +219,42 @@ pub(super) struct HeatmapGridSpec<'a> {
 }
 
 pub(super) struct HeatmapColorbarSpec<'a> {
-    pub(super) ramp: &'a ColorRamp,
-    pub(super) dom_lo: f64,
-    pub(super) dom_hi: f64,
+    pub(super) color: &'a ContinuousColorSpec,
     pub(super) title: &'a str,
     pub(super) y_inset_pt: f64,
     pub(super) height_inset_pt: f64,
 }
 
-fn draw_heatmap_tile(scene: &mut ChartScene, tile_rect: RectPt, val_opt: Option<f64>, spec: &HeatmapGridSpec<'_>, show_cell_values: bool) {
+fn draw_heatmap_tile(
+    scene: &mut ChartScene,
+    tile_rect: RectPt,
+    val_opt: Option<f64>,
+    spec: &HeatmapGridSpec<'_>,
+    show_cell_values: bool,
+    non_positive_log_count: &mut usize,
+) {
     let cell_border = solid_stroke(Rgba8::rgba(255, 255, 255, spec.cell_border_alpha), 0.5, LineDashStyle::Solid);
-    if let Some(val) = val_opt {
-        let t = normalize_domain_fraction(val, spec.dom_lo, spec.dom_hi);
-        let fill_color = spec.ramp.sample(t);
+    let eval = val_opt.map(|val| (val, evaluate_continuous_color(val, spec.color)));
+    if let Some((_, res)) = &eval
+        && res.non_positive_log
+    {
+        *non_positive_log_count += 1;
+    }
+    let fill_opt = match &eval {
+        Some((_, res)) => res.color,
+        None => spec.color.nan_color,
+    };
+    if let Some(fill_color) = fill_opt {
         scene.primitives.push(ScenePrimitive::Path {
             path: Path2D::rect(tile_rect),
             fill: Some(FillPaint::solid(fill_color)),
             stroke: Some(cell_border),
             clip: None,
         });
-        if show_cell_values {
+        if show_cell_values
+            && let Some((val, res)) = eval
+            && !res.non_positive_log
+        {
             let font_pt = crate::clamp_f64_safe(tile_rect.width.min(tile_rect.height) * spec.cell_text.font_scale, 5.5, 9.0);
             let ink = if Rgba8::WHITE.contrast_ratio(fill_color) >= Rgba8::BLACK.contrast_ratio(fill_color) { Rgba8::WHITE } else { Rgba8::BLACK };
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
@@ -228,24 +275,6 @@ fn draw_heatmap_tile(scene: &mut ChartScene, tile_rect: RectPt, val_opt: Option<
         path_line(&mut slash, PointPt::new(tile_rect.x + tile_rect.width, tile_rect.y));
         scene.primitives.push(ScenePrimitive::Path { path: slash, fill: None, stroke: Some(missing_hatch), clip: None });
     }
-}
-
-fn truncate_heatmap_label(label: &str, max_w: f64, font_pt: f64, typography: &curvebook_text::ExportTypography) -> String {
-    if text_metrics(label, font_pt, typography).width_pt <= max_w {
-        return label.to_owned();
-    }
-    let chars: Vec<char> = label.chars().collect();
-    let (mut lo, mut hi) = (0_usize, chars.len());
-    while lo < hi {
-        let mid = lo + (hi - lo).div_ceil(2);
-        let cand: String = chars.iter().take(mid).copied().chain(std::iter::once('…')).collect();
-        if text_metrics(&cand, font_pt, typography).width_pt <= max_w {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    if lo == 0 { String::from("…") } else { chars.into_iter().take(lo).chain(std::iter::once('…')).collect() }
 }
 
 /// Render heatmap tiles, missing-value hatching, centered value annotations, row labels, and
@@ -269,6 +298,7 @@ pub(super) fn draw_heatmap_tiles_and_labels(
     let show_cell_values =
         spec.cell_text.enabled && spec.cell_text.min_tile_size.is_none_or(|(min_w, min_h)| (cell_w - gap) >= min_w && (cell_h - gap) >= min_h);
 
+    let mut non_positive_log_count = 0_usize;
     for (vis_row, &orig_row) in spec.row_order.iter().enumerate() {
         let Some(row_vals) = spec.values.get(orig_row) else { continue };
         let y = grid.y + (vis_row as f64) * cell_h;
@@ -276,7 +306,7 @@ pub(super) fn draw_heatmap_tiles_and_labels(
             let x = grid.x + (vis_col as f64) * cell_w;
             let tile_rect = RectPt::new(x + half_gap, y + half_gap, (cell_w - gap).max(1.0), (cell_h - gap).max(1.0));
             let val_opt = row_vals.get(orig_col).copied().flatten().filter(|v| v.is_finite());
-            draw_heatmap_tile(scene, tile_rect, val_opt, spec, show_cell_values);
+            draw_heatmap_tile(scene, tile_rect, val_opt, spec, show_cell_values, &mut non_positive_log_count);
         }
 
         let row_label_text = match spec.lbl_spec.row_labels {
@@ -286,7 +316,7 @@ pub(super) fn draw_heatmap_tiles_and_labels(
         };
         if let Some(raw_row_lbl) = row_label_text {
             let max_row_w = (spec.row_label_x - 2.0).max(8.0);
-            let fitted = truncate_heatmap_label(&raw_row_lbl, max_row_w, 7.5, typography);
+            let fitted = crate::scales::truncate_plain_to_width_pt(&raw_row_lbl, max_row_w, 7.5, typography);
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: RichText::plain(fitted),
                 anchor_pt: PointPt::new(spec.row_label_x, y + cell_h * 0.5 + 3.0),
@@ -320,7 +350,7 @@ pub(super) fn draw_heatmap_tiles_and_labels(
                 (PointPt::new(ax, ay), TextAnchor::End, -90.0, max_len)
             }
         };
-        let fitted = truncate_heatmap_label(lbl, max_w, 7.5, typography);
+        let fitted = crate::scales::truncate_plain_to_width_pt(lbl, max_w, 7.5, typography);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: RichText::plain(fitted),
             anchor_pt,
@@ -330,6 +360,7 @@ pub(super) fn draw_heatmap_tiles_and_labels(
             color: Rgba8::BLACK,
         }));
     }
+    emit_non_positive_log_color_warning(non_positive_log_count, &mut scene.warnings);
 
     cell_h
 }
@@ -348,9 +379,7 @@ pub(super) fn draw_heatmap_border_and_colorbar(
     });
     draw_colorbar(
         scene,
-        cb.ramp,
-        cb.dom_lo,
-        cb.dom_hi,
+        cb.color,
         cb.title,
         RectPt::new(grid.right() + 10.0, grid.y + cb.y_inset_pt, 12.0, (grid.height - cb.height_inset_pt).max(24.0)),
         style,

@@ -75,14 +75,18 @@ fn assert_scene_near(name: &str, expected: &ChartScene, actual: &ChartScene) {
     assert_f64_near(expected.height_pt, actual.height_pt, &format!("{name}.height_pt"));
     assert_eq!(expected.background, actual.background, "{name}: background mismatch");
     assert_rect_near(expected.plot_rect_pt, actual.plot_rect_pt, &format!("{name}.plot_rect_pt"));
+    let expected_prims: Vec<&ScenePrimitive> =
+        expected.primitives.iter().filter(|p| !matches!(p, ScenePrimitive::PushGroup { .. } | ScenePrimitive::PopGroup)).collect();
+    let actual_prims: Vec<&ScenePrimitive> =
+        actual.primitives.iter().filter(|p| !matches!(p, ScenePrimitive::PushGroup { .. } | ScenePrimitive::PopGroup)).collect();
     assert_eq!(
-        expected.primitives.len(),
-        actual.primitives.len(),
+        expected_prims.len(),
+        actual_prims.len(),
         "{name}: primitive count mismatch (expected {}, got {})",
-        expected.primitives.len(),
-        actual.primitives.len()
+        expected_prims.len(),
+        actual_prims.len()
     );
-    for (idx, (pa, pb)) in expected.primitives.iter().zip(&actual.primitives).enumerate() {
+    for (idx, (&pa, &pb)) in expected_prims.iter().zip(&actual_prims).enumerate() {
         let loc = format!("{name}.prim[{idx}]");
         match (pa, pb) {
             (ScenePrimitive::Text(ta), ScenePrimitive::Text(tb)) => {
@@ -135,6 +139,38 @@ fn stamp_v11_graph(gs: &mut GraphSheet) {
     gs.spec.figure_style = FigureStyle::legacy_v1();
     if gs.spec.title.is_empty() {
         gs.spec.title = gs.title.clone();
+    }
+    for (idx, s) in gs.spec.series.iter_mut().enumerate() {
+        if matches!(gs.spec.kind, GraphKind::Column | GraphKind::Grouped | GraphKind::Histogram)
+            && matches!(s.gdo, curvebook_doc::GraphicalDataObject::AlignedDotPlot { .. })
+        {
+            s.gdo = curvebook_doc::GraphicalDataObject::BarWithReplicates {
+                summary: curvebook_doc::SummaryMeasure::Mean,
+                fill_color: gs.spec.palette.color_at(idx).with_alpha(210),
+                border_color: curvebook_palette::Rgba8::BLACK,
+                border_width_pt: 1.0,
+                replicate_overlay: Some(curvebook_doc::ReplicateOverlayStyle::DeterministicBeeswarm),
+            };
+        }
+        if let Some(eb) = &mut s.y_error_bars {
+            eb.metric = curvebook_doc::ErrorBarMetric::Sd;
+        }
+    }
+    if let Some(mv) = &mut gs.spec.multivariate
+        && let MultivariatePlotMode::CategoricalSummary { gdo, y_error_bars } = &mut mv.plot_mode
+    {
+        if matches!(gdo, curvebook_doc::GraphicalDataObject::AlignedDotPlot { .. }) {
+            *gdo = curvebook_doc::GraphicalDataObject::BarWithReplicates {
+                summary: curvebook_doc::SummaryMeasure::Mean,
+                fill_color: gs.spec.palette.color_at(0).with_alpha(210),
+                border_color: curvebook_palette::Rgba8::BLACK,
+                border_width_pt: 1.0,
+                replicate_overlay: Some(curvebook_doc::ReplicateOverlayStyle::DeterministicBeeswarm),
+            };
+        }
+        if let Some(eb) = y_error_bars {
+            eb.metric = curvebook_doc::ErrorBarMetric::Sd;
+        }
     }
 }
 
@@ -261,7 +297,7 @@ fn build_representative_legacy_scenes() -> TestResult<BTreeMap<String, ChartScen
         plot_mode: MultivariatePlotMode::BubbleScatter,
         x_column: 0,
         y_column: 1,
-        color: ColorChannelMapping::Continuous { column: 3, ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, domain_clamp: None },
+        color: ColorChannelMapping::continuous(3, ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, None),
         size: SizeChannelMapping::Variable { column: 2, min_radius_pt: 2.5, max_radius_pt: 9.0 },
         label_column: None,
         x_level_order_override: None,

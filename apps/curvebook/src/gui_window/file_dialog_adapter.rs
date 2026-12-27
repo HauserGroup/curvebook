@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use curvebook_ui_egui::egui_shell::{PendingUiIntents, UiIntent};
+use curvebook_ui_egui::egui_shell::{PendingUiIntents, Tokens, UiIntent};
 use curvebook_ui_egui::{NoticeKey, NoticeSeverity, notice_key_for_command};
 use eframe::egui;
 
@@ -20,6 +20,7 @@ pub struct RfdNativeFileDialogAdapter;
 
 impl NativeFileDialogAdapter for RfdNativeFileDialogAdapter {
     fn pick(&self, request: &NativeFileDialogRequest) -> Result<Option<PathBuf>, String> {
+        let _hang_pause = crate::hang_watch::global_hang_beacon().pause_guard();
         let mut dialog = rfd::FileDialog::new();
         if !request.extensions.is_empty() && request.kind != NativeFileDialogKind::PickFolder {
             let ext_refs: Vec<&str> = request.extensions.iter().map(String::as_str).collect();
@@ -48,7 +49,9 @@ fn has_non_null_field(params: &serde_json::Value, key: &str) -> bool {
 pub(crate) fn should_bypass_native_file_picker(command_id: &str, params: &serde_json::Value) -> bool {
     match command_id {
         "project.merge" => has_non_null_field(params, "bytes_base64"),
-        "project.exportPzfx" | "project.exportPrism" => has_non_null_field(params, "path") || has_non_null_field(params, "return_bytes"),
+        "project.exportPzfx" | "project.exportPrism" => {
+            has_non_null_field(params, "path") || params.get("return_bytes").and_then(serde_json::Value::as_bool) == Some(true)
+        }
         "project.instantiateTemplate" => {
             has_non_null_field(params, "bytes_base64") || (has_non_null_field(params, "path") && !has_non_null_field(params, "new_window"))
         }
@@ -87,6 +90,7 @@ impl CurveBookNativeApp {
                 UnsavedChangesPromptContext::ImportDataOpenAsNewProject
                     | UnsavedChangesPromptContext::NewProject
                     | UnsavedChangesPromptContext::OpenExample { .. }
+                    | UnsavedChangesPromptContext::InstantiateTemplate
             )
         ) {
             if action == UnsavedCloseAction::Save {
@@ -102,6 +106,11 @@ impl CurveBookNativeApp {
                             }
                         } else if !still_dirty {
                             self.resume_unsaved_prompt_context(window_id, prompt_context);
+                        } else if matches!(prompt_context, Some(UnsavedChangesPromptContext::InstantiateTemplate))
+                            && let Ok(win) = self.runtime.window_mut(window_id)
+                        {
+                            // User cancelled the native Save As dialog; drop queued template instantiation (`CB-1864`).
+                            win.app_mut().egui_views.app_modals.pending_template_params = None;
                         }
                     }
                     Err(err) => {
@@ -228,6 +237,11 @@ impl CurveBookNativeApp {
                         }),
                     });
                 }
+                Some(UnsavedChangesPromptContext::InstantiateTemplate) => {
+                    if let Some(params) = win.app_mut().egui_views.app_modals.pending_template_params.take() {
+                        commit.push_engine("project.instantiateTemplate", params);
+                    }
+                }
                 _ => {
                     commit.push(UiIntent::CommitImportDataPreview);
                 }
@@ -284,6 +298,45 @@ impl CurveBookNativeApp {
                     self.set_window_status_banner(window_id, err);
                 }
             },
+        }
+    }
+
+    pub(super) fn apply_egui_recovery_prompt_action(
+        &mut self,
+        window_id: DesktopWindowId,
+        action: curvebook_ui_egui::egui_shell::app_modals::RecoveryPromptAction,
+    ) {
+        use curvebook_ui_egui::egui_shell::app_modals::RecoveryPromptAction;
+
+        let now_ms = crate::desktop_host::current_epoch_ms();
+        match action {
+            RecoveryPromptAction::Restore { id } => {
+                let viewport = self
+                    .runtime
+                    .window(window_id)
+                    .map(|w| w.viewport())
+                    .unwrap_or_else(|_| curvebook_ui_egui::interaction::ViewportMetrics::new(1280.0, 800.0, 1.0));
+                match self.runtime.restore_kept_recovery_work(window_id, &id, viewport, now_ms) {
+                    Ok(new_id) => {
+                        self.on_active_window_switched();
+                        self.clear_window_notice_if_key(new_id, &NoticeKey::RecoveryJournal);
+                    }
+                    Err(err) => {
+                        self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::RecoveryJournal));
+                    }
+                }
+            }
+            RecoveryPromptAction::Discard { id } => match self.runtime.discard_kept_recovery_work(window_id, &id, now_ms) {
+                Ok(()) => self.clear_window_notice_if_key(window_id, &NoticeKey::RecoveryJournal),
+                Err(err) => {
+                    self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::RecoveryJournal));
+                }
+            },
+            // Answered inside the prompt; never handed to the host.
+            RecoveryPromptAction::AskDiscard { .. } | RecoveryPromptAction::CancelDiscard => {}
+            RecoveryPromptAction::Close => {
+                self.runtime.dismiss_kept_recovery_prompt(window_id);
+            }
         }
     }
 
@@ -377,7 +430,7 @@ impl CurveBookNativeApp {
                 ));
                 break;
             }
-            if let Err(err) = self.flush_pending_studio_edit(target_window_id) {
+            if let Err(err) = self.flush_open_edits(None, target_window_id) {
                 if !drop_errors.is_empty() {
                     drop_errors.push(err);
                 }
@@ -425,22 +478,21 @@ impl CurveBookNativeApp {
         } else {
             format!("Drop to open or import: {}", hovered_names.join(", "))
         };
+        let tokens = self
+            .runtime
+            .window(self.active_window_id())
+            .ok()
+            .map_or_else(Tokens::default, |w| Tokens::from_theme_spec(&w.app().theme, &w.app().locale));
         egui::Area::new(egui::Id::unique("desktop.dnd_hover_overlay")).order(egui::Order::Foreground).interactable(false).fixed_pos(rect.min).show(
             ctx,
             |area_ui| {
                 area_ui.set_min_size(rect.size());
                 let painter = area_ui.painter();
-                painter.rect_filled(rect, 0.0, egui::Color32::from_rgba_unmultiplied(15, 23, 42, 110));
+                painter.rect_filled(rect, 0.0, tokens.scrim);
                 let card_rect = rect.shrink2(egui::vec2((rect.width() * 0.15).min(80.0), (rect.height() * 0.25).min(100.0)));
-                painter.rect_filled(card_rect, 12.0, egui::Color32::from_rgba_unmultiplied(248, 250, 252, 240));
-                painter.rect_stroke(card_rect, 12.0, egui::Stroke::new(2.0, egui::Color32::from_rgb(37, 99, 235)), egui::StrokeKind::Inside);
-                painter.text(
-                    card_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    detail,
-                    egui::FontId::proportional(15.0),
-                    egui::Color32::from_rgb(15, 23, 42),
-                );
+                painter.rect_filled(card_rect, 12.0, tokens.surface_card);
+                painter.rect_stroke(card_rect, 12.0, egui::Stroke::new(2.0, tokens.accent), egui::StrokeKind::Inside);
+                painter.text(card_rect.center(), egui::Align2::CENTER_CENTER, detail, egui::FontId::proportional(15.0), tokens.text_primary);
             },
         );
     }
@@ -477,6 +529,22 @@ mod tests {
         ] {
             assert!(should_bypass_native_file_picker(cmd, &json!({ "path": "/tmp/out.bin" })), "`{cmd}` must bypass picker when path is set");
             assert!(!should_bypass_native_file_picker(cmd, &json!({})), "`{cmd}` must open picker when path is omitted");
+        }
+    }
+
+    #[test]
+    fn pzfx_and_prism_export_bypass_picker_only_when_return_bytes_is_true_or_path_present() {
+        for cmd in ["project.exportPzfx", "project.exportPrism"] {
+            assert!(!should_bypass_native_file_picker(cmd, &json!({})), "`{cmd}` without path/return_bytes must open picker");
+            assert!(
+                !should_bypass_native_file_picker(cmd, &json!({ "return_bytes": false })),
+                "`{cmd}` with return_bytes=false and no path must open picker"
+            );
+            assert!(should_bypass_native_file_picker(cmd, &json!({ "return_bytes": true })), "`{cmd}` with return_bytes=true must bypass picker");
+            assert!(
+                should_bypass_native_file_picker(cmd, &json!({ "path": "/tmp/out.pzfx", "return_bytes": false })),
+                "`{cmd}` with explicit path must bypass picker"
+            );
         }
     }
 }

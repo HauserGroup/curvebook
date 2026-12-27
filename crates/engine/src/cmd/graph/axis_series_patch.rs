@@ -3,9 +3,9 @@
 use curvebook_doc::{
     AxisSegment, AxisSpec, ColorChannelMapping, ConnectingLineStyle, ErrorBarSpec, ErrorCode, GraphAxisScale, GraphSpec, GraphicalDataObject,
     LevelOrderSpec, LineConnectionKind, MultivariateGraphEncoding, MultivariatePlotMode, ReplicateLineMode, SeriesSpec, SizeChannelMapping,
-    SurvivalDisplayMetric,
+    SmallNErrorBars, SummaryMeasure, SurvivalDisplayMetric,
 };
-use curvebook_palette::{ColorRamp, ColormapId, LineDashStyle, MarkerStyle, PaletteId, Rgba8};
+use curvebook_palette::{ColorRamp, ColormapId, FillPattern, LineDashStyle, MarkerStyle, PaletteId, Rgba8};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -17,7 +17,7 @@ use super::helpers::{okabe_swatch, parse_rgba8};
 use crate::EngineError;
 use crate::cmd::analysis::de_present_opt;
 use crate::cmd::graph_presets::default_gdo_for_kind;
-use crate::cmd::helpers::{bad_input, de_some, deserialize_patch, parse_serde_enum, parse_sheet_id};
+use crate::cmd::helpers::{bad_input, bad_input_ptr, de_some, deserialize_patch, parse_serde_enum, parse_sheet_id};
 use crate::cmd::params::{deserialize_strict, parse_finite_f64};
 
 #[derive(Debug, Default, Deserialize)]
@@ -158,7 +158,7 @@ pub(super) fn apply_axis_updates(axis: &mut AxisSpec, val: &Value) -> Result<(),
     Ok(())
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SeriesOffsetPatch {
     #[serde(default, deserialize_with = "de_some")]
@@ -169,7 +169,7 @@ struct SeriesOffsetPatch {
     y_pt: Option<f64>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SeriesPatch {
     #[serde(default)]
@@ -214,6 +214,8 @@ pub(super) struct SeriesPatch {
     #[serde(default, deserialize_with = "de_some")]
     replicate_lines: Option<Value>,
     #[serde(default, deserialize_with = "de_some")]
+    summary_measure: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
     display_metric: Option<Value>,
     #[serde(default, deserialize_with = "de_some")]
     staircase: Option<bool>,
@@ -227,6 +229,18 @@ pub(super) struct SeriesPatch {
     ci_dashed: Option<bool>,
     #[serde(default, deserialize_with = "de_some")]
     alpha: Option<Value>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    palette_slot: Option<Option<usize>>,
+    #[serde(default, deserialize_with = "de_some")]
+    fill_pattern: Option<Value>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    direct_label_offset_pt: Option<Option<(f64, f64)>>,
+}
+
+impl SeriesPatch {
+    pub(super) fn without_summary(&self) -> Self {
+        Self { summary_measure: None, ..self.clone() }
+    }
 }
 
 pub(super) fn parse_series_patch(val: &Value, allow_slot_keys: bool) -> Result<SeriesPatch, EngineError> {
@@ -237,12 +251,14 @@ pub(super) fn parse_series_patch(val: &Value, allow_slot_keys: bool) -> Result<S
     Ok(patch)
 }
 
-pub(super) fn apply_single_series_patch(series: &mut SeriesSpec, val: &Value, allow_slot_keys: bool) -> Result<(), EngineError> {
+pub(super) fn apply_single_series_patch(series: &mut SeriesSpec, palette: PaletteId, val: &Value, allow_slot_keys: bool) -> Result<(), EngineError> {
     let patch = parse_series_patch(val, allow_slot_keys)?;
-    apply_parsed_series_patch(series, &patch)
+    apply_parsed_series_patch(series, palette, &patch)
 }
 
-pub(super) fn apply_parsed_series_patch(series: &mut SeriesSpec, patch: &SeriesPatch) -> Result<(), EngineError> {
+/// Apply a parsed series patch; `palette` is the owning graph's palette, used to recolour a series
+/// bound to a new `palette_slot` when the patch carries no explicit `color`.
+pub(super) fn apply_parsed_series_patch(series: &mut SeriesSpec, palette: PaletteId, patch: &SeriesPatch) -> Result<(), EngineError> {
     if let Some(ref src) = patch.source_sheet_id {
         series.source_sheet_id = parse_sheet_id(src)?;
     }
@@ -259,6 +275,14 @@ pub(super) fn apply_parsed_series_patch(series: &mut SeriesSpec, patch: &SeriesP
     if let Some(ref label_opt) = patch.legend_label {
         series.legend_label = label_opt.clone();
     }
+    if let Some(offset_opt) = patch.direct_label_offset_pt {
+        if let Some((dx, dy)) = offset_opt
+            && (!dx.is_finite() || !dy.is_finite())
+        {
+            return Err(bad_input_ptr("/direct_label_offset_pt", "`direct_label_offset_pt` coordinates must be finite numbers"));
+        }
+        series.direct_label_offset_pt = offset_opt;
+    }
     if let Some(ref gdo_val) = patch.gdo {
         series.gdo = deserialize_strict(gdo_val, "/gdo").map_err(|err| {
             let msg = err.to_string();
@@ -267,13 +291,23 @@ pub(super) fn apply_parsed_series_patch(series: &mut SeriesSpec, patch: &SeriesP
         })?;
     }
     if let Some(ref color_val) = patch.color {
-        recolor_gdo(&mut series.gdo, parse_rgba8(color_val)?);
+        series.set_custom_color(parse_rgba8(color_val)?);
+    }
+    if let Some(slot_opt) = patch.palette_slot {
+        match slot_opt {
+            // An explicit colour already painted the series; only record the semantic binding.
+            Some(slot) if patch.color.is_none() => series.bind_palette_slot(palette, slot),
+            _ => series.palette_slot = slot_opt,
+        }
+    }
+    if let Some(ref pat_val) = patch.fill_pattern {
+        series.fill_pattern = parse_serde_enum(pat_val, "`fill_pattern`")?;
     }
     if let Some(ref m_opt) = patch.marker {
-        apply_marker_to_gdo(&mut series.gdo, m_opt.as_ref().unwrap_or(&Value::Null))?;
+        apply_marker_to_gdo(&mut series.gdo, &mut series.style_overrides, m_opt.as_ref().unwrap_or(&Value::Null))?;
     }
     if let Some(ref l_opt) = patch.connecting_line {
-        apply_line_to_gdo(&mut series.gdo, l_opt.as_ref().unwrap_or(&Value::Null))?;
+        apply_line_to_gdo(&mut series.gdo, &mut series.style_overrides, l_opt.as_ref().unwrap_or(&Value::Null))?;
     }
     if let Some(ref eb_opt) = patch.y_error_bars {
         series.y_error_bars = patch_error_bars(series.y_error_bars, eb_opt.as_ref().unwrap_or(&Value::Null))?;
@@ -318,6 +352,13 @@ fn apply_extended_series_fields(series: &mut SeriesSpec, patch: &SeriesPatch) ->
             *replicate_lines = mode;
         }
     }
+    if let Some(ref summary_val) = patch.summary_measure {
+        let measure: SummaryMeasure = parse_serde_enum(summary_val, "`summary_measure`")?;
+        match &mut series.gdo {
+            GraphicalDataObject::BarWithReplicates { summary, .. } | GraphicalDataObject::AlignedDotPlot { summary, .. } => *summary = measure,
+            _ => return Err(bad_input_ptr("/summary_measure", "`summary_measure` applies only to bars and dot plots")),
+        }
+    }
     let parsed_dm: Option<SurvivalDisplayMetric> = patch.display_metric.as_ref().map(|v| parse_serde_enum(v, "KM `display_metric`")).transpose()?;
     let parsed_err = patch
         .error_display
@@ -348,62 +389,78 @@ fn apply_extended_series_fields(series: &mut SeriesSpec, patch: &SeriesPatch) ->
     Ok(())
 }
 
-fn recolor_gdo(gdo: &mut GraphicalDataObject, color: Rgba8) {
-    match gdo {
-        GraphicalDataObject::ScatterAndLine { marker, line, .. } => {
-            if let Some(m) = marker {
-                m.fill_color = color;
-                m.stroke_color = color;
-            }
-            if let Some(l) = line {
-                l.color = color;
-            }
-        }
-        GraphicalDataObject::BarWithReplicates { fill_color, .. }
-        | GraphicalDataObject::BoxAndWhisker { fill_color, .. }
-        | GraphicalDataObject::Violin { fill_color, .. }
-        | GraphicalDataObject::FloatingBar { fill_color, .. } => *fill_color = color,
-        GraphicalDataObject::AlignedDotPlot { marker, .. } => {
-            marker.fill_color = color;
-            marker.stroke_color = color;
-        }
-        GraphicalDataObject::BeforeAfterLines { marker, line_color, .. } => {
-            *line_color = color;
-            if let Some(m) = marker {
-                m.fill_color = color;
-                m.stroke_color = color;
-            }
-        }
-        GraphicalDataObject::KaplanMeierStep { line_color, .. } => *line_color = color,
-        GraphicalDataObject::PartsOfWhole { .. } => {}
-    }
-}
-
-fn apply_marker_to_gdo(gdo: &mut GraphicalDataObject, val: &Value) -> Result<(), EngineError> {
+fn apply_marker_to_gdo(
+    gdo: &mut GraphicalDataObject,
+    overrides: &mut curvebook_doc::SeriesStyleOverrideFlags,
+    val: &Value,
+) -> Result<(), EngineError> {
     if val.is_null() {
-        if let GraphicalDataObject::ScatterAndLine { marker, .. } | GraphicalDataObject::BeforeAfterLines { marker, .. } = gdo {
-            *marker = None;
+        match gdo {
+            GraphicalDataObject::ScatterAndLine { marker, .. }
+            | GraphicalDataObject::BeforeAfterLines { marker, .. }
+            | GraphicalDataObject::Raincloud { marker, .. } => {
+                *marker = None;
+                overrides.marker_shape = false;
+                overrides.marker_size_pt = false;
+                overrides.marker_stroke_width_pt = false;
+                return Ok(());
+            }
+            GraphicalDataObject::AlignedDotPlot { .. } => {
+                return Err(bad_input("`marker` cannot be removed on an aligned dot plot series"));
+            }
+            _ => {
+                return Err(bad_input("`marker` is not supported for this series plot type"));
+            }
         }
-        return Ok(());
     }
+    let patch: MarkerPatch = deserialize_patch(val, "`marker`")?;
+    let creates_missing_marker = patch.shape.is_some() || val.as_object().is_some_and(serde_json::Map::is_empty);
     match gdo {
         GraphicalDataObject::ScatterAndLine { marker, line, .. } => {
-            let mut style = marker.unwrap_or_else(|| {
+            if let Some(style) = marker.as_mut() {
+                apply_parsed_marker_patch(style, overrides, &patch)?;
+            } else if creates_missing_marker {
                 let base = line.map_or(Rgba8::BLACK, |l| l.color);
-                MarkerStyle { fill_color: base, stroke_color: base, ..MarkerStyle::default() }
-            });
-            apply_marker_patch(&mut style, val)?;
-            *marker = Some(style);
+                let mut style = MarkerStyle { fill_color: base, stroke_color: base, ..MarkerStyle::default() };
+                apply_parsed_marker_patch(&mut style, overrides, &patch)?;
+                *marker = Some(style);
+            } else {
+                let mut dummy = MarkerStyle::default();
+                let mut dummy_ov = curvebook_doc::SeriesStyleOverrideFlags::default();
+                apply_parsed_marker_patch(&mut dummy, &mut dummy_ov, &patch)?;
+            }
         }
         GraphicalDataObject::BeforeAfterLines { marker, line_color, .. } => {
-            let mut style = marker.unwrap_or_else(|| MarkerStyle { fill_color: *line_color, stroke_color: *line_color, ..MarkerStyle::default() });
-            apply_marker_patch(&mut style, val)?;
-            *marker = Some(style);
+            if let Some(style) = marker.as_mut() {
+                apply_parsed_marker_patch(style, overrides, &patch)?;
+            } else if creates_missing_marker {
+                let mut style = MarkerStyle { fill_color: *line_color, stroke_color: *line_color, ..MarkerStyle::default() };
+                apply_parsed_marker_patch(&mut style, overrides, &patch)?;
+                *marker = Some(style);
+            } else {
+                let mut dummy = MarkerStyle::default();
+                let mut dummy_ov = curvebook_doc::SeriesStyleOverrideFlags::default();
+                apply_parsed_marker_patch(&mut dummy, &mut dummy_ov, &patch)?;
+            }
         }
-        GraphicalDataObject::AlignedDotPlot { marker, .. } => apply_marker_patch(marker, val)?,
+        GraphicalDataObject::Raincloud { marker, fill_color, .. } => {
+            if let Some(style) = marker.as_mut() {
+                apply_parsed_marker_patch(style, overrides, &patch)?;
+            } else if creates_missing_marker {
+                let mut style = MarkerStyle { fill_color: *fill_color, stroke_color: *fill_color, ..MarkerStyle::default() };
+                apply_parsed_marker_patch(&mut style, overrides, &patch)?;
+                *marker = Some(style);
+            } else {
+                let mut dummy = MarkerStyle::default();
+                let mut dummy_ov = curvebook_doc::SeriesStyleOverrideFlags::default();
+                apply_parsed_marker_patch(&mut dummy, &mut dummy_ov, &patch)?;
+            }
+        }
+        GraphicalDataObject::AlignedDotPlot { marker, .. } => apply_parsed_marker_patch(marker, overrides, &patch)?,
         _ => {
-            let mut dummy = MarkerStyle::default();
-            apply_marker_patch(&mut dummy, val)?;
+            return Err(bad_input("`marker` is not supported for this series plot type").with_remediation(
+                "Switch the graph or series to a plot type that displays data markers (scatter, aligned dot, before-after, or raincloud).",
+            ));
         }
     }
     Ok(())
@@ -422,10 +479,11 @@ struct ConnectingLinePatch {
     color: Option<Value>,
 }
 
-fn apply_line_to_gdo(gdo: &mut GraphicalDataObject, val: &Value) -> Result<(), EngineError> {
+fn apply_line_to_gdo(gdo: &mut GraphicalDataObject, overrides: &mut curvebook_doc::SeriesStyleOverrideFlags, val: &Value) -> Result<(), EngineError> {
     if val.is_null() {
         if let GraphicalDataObject::ScatterAndLine { line, .. } = gdo {
             *line = None;
+            overrides.line_stroke_width_pt = false;
         }
         return Ok(());
     }
@@ -445,6 +503,11 @@ fn apply_line_to_gdo(gdo: &mut GraphicalDataObject, val: &Value) -> Result<(), E
     if let GraphicalDataObject::ScatterAndLine { marker, line, .. } = gdo {
         if is_none_kind {
             *line = None;
+            overrides.line_stroke_width_pt = false;
+            return Ok(());
+        }
+        let creates_missing_line = parsed_kind.is_some() || val.as_object().is_some_and(serde_json::Map::is_empty);
+        if line.is_none() && !creates_missing_line {
             return Ok(());
         }
         let mut style = line.unwrap_or_else(|| ConnectingLineStyle {
@@ -461,6 +524,7 @@ fn apply_line_to_gdo(gdo: &mut GraphicalDataObject, val: &Value) -> Result<(), E
         }
         if let Some(w) = patch.stroke_width_pt {
             style.stroke_width_pt = w;
+            overrides.line_stroke_width_pt = true;
         }
         if let Some(c) = parsed_color {
             style.color = c;
@@ -505,10 +569,14 @@ struct MarkerPatch {
     stroke_width_pt: Option<f64>,
 }
 
-fn apply_marker_patch(marker: &mut MarkerStyle, val: &Value) -> Result<(), EngineError> {
-    let patch: MarkerPatch = deserialize_patch(val, "`marker`")?;
+fn apply_parsed_marker_patch(
+    marker: &mut MarkerStyle,
+    overrides: &mut curvebook_doc::SeriesStyleOverrideFlags,
+    patch: &MarkerPatch,
+) -> Result<(), EngineError> {
     if let Some(ref shape) = patch.shape {
         marker.shape = parse_marker_shape(shape)?;
+        overrides.marker_shape = true;
     }
     if let Some(ref fill_mode) = patch.fill_mode {
         marker.fill_mode = parse_marker_fill_mode(fill_mode)?;
@@ -519,7 +587,14 @@ fn apply_marker_patch(marker: &mut MarkerStyle, val: &Value) -> Result<(), Engin
     if let Some(ref sc) = patch.stroke_color {
         marker.stroke_color = parse_rgba8(sc)?;
     }
-    apply_opt!(patch.size_pt => marker.size_pt, patch.stroke_width_pt => marker.stroke_width_pt);
+    if let Some(sz) = patch.size_pt {
+        marker.size_pt = sz;
+        overrides.marker_size_pt = true;
+    }
+    if let Some(sw) = patch.stroke_width_pt {
+        marker.stroke_width_pt = sw;
+        overrides.marker_stroke_width_pt = true;
+    }
     Ok(())
 }
 
@@ -530,14 +605,16 @@ struct ErrorBarPatch {
     metric: Option<Value>,
     #[serde(default, deserialize_with = "de_some")]
     direction: Option<Value>,
-    #[serde(default, deserialize_with = "de_some")]
-    dash_style: Option<Value>,
-    #[serde(default, deserialize_with = "de_some")]
-    stroke_width_pt: Option<f64>,
-    #[serde(default, deserialize_with = "de_some")]
-    cap_width_pt: Option<f64>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    dash_style: Option<Option<Value>>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    stroke_width_pt: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    cap_width_pt: Option<Option<f64>>,
     #[serde(default, deserialize_with = "de_present_opt")]
     color: Option<Option<Value>>,
+    #[serde(default, deserialize_with = "de_some")]
+    small_n: Option<Value>,
 }
 
 fn patch_error_bars(current: Option<ErrorBarSpec>, val: &Value) -> Result<Option<ErrorBarSpec>, EngineError> {
@@ -557,17 +634,34 @@ fn patch_error_bars(current: Option<ErrorBarSpec>, val: &Value) -> Result<Option
     if let Some(ref d) = patch.direction {
         eb.direction = parse_serde_enum(d, "error bar `direction`")?;
     }
-    if let Some(ref dash) = patch.dash_style {
-        eb.dash_style = parse_line_dash_style(dash)?;
+    if let Some(ref dash_opt) = patch.dash_style {
+        eb.dash_style = dash_opt.as_ref().map(parse_line_dash_style).transpose()?;
     }
-    apply_opt!(patch.stroke_width_pt => eb.stroke_width_pt, patch.cap_width_pt => eb.cap_width_pt);
+    if let Some(sw_opt) = patch.stroke_width_pt {
+        eb.stroke_width_pt = sw_opt;
+    }
+    if let Some(cw_opt) = patch.cap_width_pt {
+        eb.cap_width_pt = cw_opt;
+    }
     if let Some(ref c_opt) = patch.color {
         eb.color = c_opt.as_ref().map(parse_rgba8).transpose()?;
+    }
+    if let Some(ref small_n) = patch.small_n {
+        eb.small_n = parse_serde_enum(small_n, "error bar `small_n`")?;
+    } else if patch.metric.is_some() && current.and_then(|c| serde_json::to_value(c).ok()).as_ref() != Some(val) {
+        // Naming an interval is a choice; sending the stored error bar back unchanged is not.
+        eb.small_n = SmallNErrorBars::Show;
     }
     if clear_bars { Ok(None) } else { Ok(Some(eb)) }
 }
 
+/// Series for a data set the graph does not show yet, in the style of the graph's last series.
 pub(crate) fn default_series_like(spec: &GraphSpec, data_set_index: usize) -> SeriesSpec {
+    if let Some((position, last)) = spec.series.iter().enumerate().next_back() {
+        let mut series = last.styled_like_for(position, spec.palette, data_set_index);
+        series.source_sheet_id = spec.primary_source_sheet_id.clone();
+        return series;
+    }
     SeriesSpec {
         source_sheet_id: spec.primary_source_sheet_id.clone(),
         data_set_index,
@@ -581,6 +675,9 @@ pub(crate) fn default_series_like(spec: &GraphSpec, data_set_index: usize) -> Se
         bar_width_override_pt: None,
         show_raw_data: true,
         direct_label_offset_pt: None,
+        palette_slot: Some(data_set_index),
+        fill_pattern: FillPattern::Solid,
+        style_overrides: curvebook_doc::SeriesStyleOverrideFlags::default(),
     }
 }
 
@@ -692,22 +789,14 @@ fn parse_color_channel(val: &Value) -> Result<ColorChannelMapping, EngineError> 
     }
     if let Some(col) = val.as_u64() {
         let column = usize::try_from(col).map_err(|_| EngineError::with_code(ErrorCode::BadInput, "`multivariate.color` column out of range"))?;
-        return Ok(ColorChannelMapping::Continuous {
-            column,
-            ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false },
-            domain_clamp: None,
-        });
+        return Ok(ColorChannelMapping::continuous(column, ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, None));
     }
     if val.as_object().is_some_and(|o| o.contains_key("column") || o.contains_key("categorical")) {
         let short: ColorChannelShorthand = deserialize_patch(val, "`multivariate.color`")?;
         if short.categorical {
             return Ok(ColorChannelMapping::Categorical { column: short.column, palette: PaletteId::OkabeIto, level_order_override: None });
         }
-        return Ok(ColorChannelMapping::Continuous {
-            column: short.column,
-            ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false },
-            domain_clamp: None,
-        });
+        return Ok(ColorChannelMapping::continuous(short.column, ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, None));
     }
     Ok(ColorChannelMapping::Constant(parse_rgba8(val)?))
 }

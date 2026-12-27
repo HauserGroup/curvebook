@@ -51,7 +51,7 @@ fn content_length_initialize_notification_ping_and_tools_list() {
     assert_eq!(replies[1]["id"], json!(2));
     assert_eq!(replies[1]["result"], json!({}));
     assert_eq!(replies[2]["id"], json!(3));
-    assert_eq!(replies[2]["result"]["tools"].as_array().expect("tools").len(), 10);
+    assert_eq!(replies[2]["result"]["tools"].as_array().expect("tools").len(), 11);
 }
 
 #[test]
@@ -256,12 +256,7 @@ fn rv18_initialize_and_shutdown_lifecycle_guards_preserve_stateless_default() {
 fn initialize_negotiates_modern_protocol_revisions_and_advertises_server_info() {
     for version in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"] {
         let mut state = McpServerState::new();
-        let req = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": { "protocolVersion": version }
-        });
+        let req = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": version } });
         let resp = super::dispatch_json_value(req, &mut state).expect("initialize response");
         let result = &resp["result"];
         assert_eq!(result["protocolVersion"], json!(version));
@@ -269,7 +264,15 @@ fn initialize_negotiates_modern_protocol_revisions_and_advertises_server_info() 
         assert_eq!(result["serverInfo"]["title"], json!("CurveBook"));
         assert_eq!(result["serverInfo"]["websiteUrl"], json!("https://curvebook.org"));
         assert!(result["serverInfo"]["description"].as_str().is_some_and(|s| !s.is_empty()));
+        assert_eq!(result["instructions"], json!(super::SERVER_INSTRUCTIONS));
     }
+
+    // Verify `SERVER_INSTRUCTIONS` carries GUI inspection vs. screenshot guidance with live tool names.
+    for token in ["`gui`", "`ui_inspect`", "AccessKit", "`inspect_project`", "`ui_screenshot`", "`target`"] {
+        assert!(super::SERVER_INSTRUCTIONS.contains(token), "SERVER_INSTRUCTIONS missing {token}");
+    }
+    assert!(crate::GUI_TOOL_NAMES.contains(&"ui_inspect") && crate::GUI_TOOL_NAMES.contains(&"ui_screenshot"));
+    assert!(crate::list_tools().iter().any(|tool| tool.name == "inspect_project"));
 
     // Unsupported or omitted protocolVersion falls back to the latest legacy initialize revision.
     for params in [json!({ "protocolVersion": "1999-01-01" }), json!({})] {
@@ -285,12 +288,7 @@ fn initialize_negotiates_modern_protocol_revisions_and_advertises_server_info() 
 #[test]
 fn initialize_advertises_offline_icons_resources_list_changed_and_logging_capability() {
     let mut state = McpServerState::new();
-    let req = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": { "protocolVersion": "2025-11-25" }
-    });
+    let req = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-11-25" } });
     let resp = super::dispatch_json_value(req, &mut state).expect("initialize response");
     let result = &resp["result"];
     assert_eq!(result["capabilities"]["resources"]["subscribe"], json!(false));
@@ -626,15 +624,15 @@ fn serve_concurrent_bounds_frame_count_and_bytes_under_flood() {
             let _ = in_tx.send(format!("{active_req}\n").into_bytes());
             assert!(started_rx.recv_timeout(Duration::from_secs(5)).is_ok(), "active request did not start");
 
-            // Flood 20 valid frames while request 1 is blocked.
+            // Flood 20 valid queued frames while request 1 is blocked.
             for id in 2..=21 {
-                let ping = json!({ "jsonrpc": "2.0", "id": id, "method": "ping" });
-                let _ = in_tx.send(format!("{ping}\n").into_bytes());
+                let req = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list" });
+                let _ = in_tx.send(format!("{req}\n").into_bytes());
             }
             // Wait until the reader thread has pulled all 21 chunks (1 active + 20 flooded).
             assert!(wait_for_atomic_at_least(&chunks_for_sender, 21, Duration::from_secs(5)), "reader did not drain flooded chunks");
             // Send one more frame so we know the 21st chunk was fully parsed and enqueued/dropped.
-            let _ = in_tx.send(format!("{}\n", json!({ "jsonrpc": "2.0", "id": 22, "method": "ping" })).into_bytes());
+            let _ = in_tx.send(format!("{}\n", json!({ "jsonrpc": "2.0", "id": 22, "method": "tools/list" })).into_bytes());
             assert!(wait_for_atomic_at_least(&chunks_for_sender, 22, Duration::from_secs(5)));
             std::thread::sleep(Duration::from_millis(10));
 
@@ -688,8 +686,8 @@ fn serve_concurrent_bounds_frame_count_and_bytes_under_flood() {
 
             let pad = "p".repeat(160);
             for id in 2..=11 {
-                let ping = json!({ "jsonrpc": "2.0", "id": id, "method": "ping", "params": { "pad": pad } });
-                let _ = in_tx.send(format!("{ping}\n").into_bytes());
+                let req = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list", "params": { "pad": pad } });
+                let _ = in_tx.send(format!("{req}\n").into_bytes());
             }
             assert!(wait_for_atomic_at_least(&chunks_for_sender, 11, Duration::from_secs(5)));
             std::thread::sleep(Duration::from_millis(10));
@@ -786,9 +784,9 @@ fn serve_concurrent_delivers_cancellation_when_data_queue_is_full() {
         let _ = in_tx.send(format!("{active}\n").into_bytes());
         assert!(started_rx.recv_timeout(Duration::from_secs(5)).is_ok(), "active request did not start");
 
-        // Completely fill and overflow max_queued_frames = 2 with 10 ping requests.
+        // Completely fill and overflow max_queued_frames = 2 with 10 queued requests.
         for id in 100..=109 {
-            let _ = in_tx.send(format!("{}\n", json!({ "jsonrpc": "2.0", "id": id, "method": "ping" })).into_bytes());
+            let _ = in_tx.send(format!("{}\n", json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list" })).into_bytes());
         }
         assert!(wait_for_atomic_at_least(&chunks_for_sender, 11, Duration::from_secs(5)));
         std::thread::sleep(Duration::from_millis(10));
@@ -862,12 +860,14 @@ fn serve_concurrent_releases_capacity_and_exits_reader_on_dispatch_error_eof_and
 
         let replies: Vec<Value> = String::from_utf8(output).expect("utf8").lines().map(|l| serde_json::from_str(l).expect("json")).collect();
         assert_eq!(replies.len(), 5);
-        assert_eq!(replies[0]["error"]["code"], json!(ERR_PARSE_ERROR));
-        assert_eq!(replies[1]["error"]["code"], json!(ERR_INVALID_REQUEST));
-        assert_eq!(replies[2]["error"]["code"], json!(ERR_METHOD_NOT_FOUND));
-        assert_eq!(replies[3]["error"]["code"], json!(ERR_INVALID_PARAMS));
-        assert_eq!(replies[4]["id"], json!(4));
-        assert_eq!(replies[4]["result"], json!({}));
+        let ping_reply = replies.iter().find(|r| r["id"] == json!(4)).expect("ping reply id 4");
+        assert_eq!(ping_reply["result"], json!({}));
+        let err_replies: Vec<&Value> = replies.iter().filter(|r| r["id"] != json!(4)).collect();
+        assert_eq!(err_replies.len(), 4);
+        assert_eq!(err_replies[0]["error"]["code"], json!(ERR_PARSE_ERROR));
+        assert_eq!(err_replies[1]["error"]["code"], json!(ERR_INVALID_REQUEST));
+        assert_eq!(err_replies[2]["error"]["code"], json!(ERR_METHOD_NOT_FOUND));
+        assert_eq!(err_replies[3]["error"]["code"], json!(ERR_INVALID_PARAMS));
     }
 
     // 2. Failing Write (BrokenPipe) immediately clears buffered frames/bytes via RAII guard and exits reader cleanly.
@@ -896,7 +896,7 @@ fn serve_concurrent_releases_capacity_and_exits_reader_on_dispatch_error_eof_and
 
             // Buffer 4 frames + 2 overload frames while request 1 is active.
             for id in 2..=7 {
-                let _ = in_tx.send(format!("{}\n", json!({ "jsonrpc": "2.0", "id": id, "method": "ping" })).into_bytes());
+                let _ = in_tx.send(format!("{}\n", json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list" })).into_bytes());
             }
             assert!(wait_for_atomic_at_least(&chunks_for_sender, 7, Duration::from_secs(5)));
             std::thread::sleep(Duration::from_millis(10));
@@ -1302,7 +1302,8 @@ fn async_task_lifecycle_completes_commits_session_and_supports_cancel_and_confli
         "newer synchronous mutation must remain intact after task conflict"
     );
 
-    // Cooperative `tasks/cancel` acknowledges with `{}` on a known task.
+    // Cooperative `tasks/cancel` deterministically cancels an active task held at worker start (`CB-1960`).
+    let (worker_entered_rx, worker_release_tx) = state.task_registry().arm_next_worker_start_gate();
     let create_cancel = super::dispatch_json_value(
         json!({
             "jsonrpc": "2.0",
@@ -1323,6 +1324,7 @@ fn async_task_lifecycle_completes_commits_session_and_supports_cancel_and_confli
     )
     .expect("create cancel task");
     let cancel_id = create_cancel["result"]["taskId"].as_str().expect("cancel taskId").to_owned();
+    worker_entered_rx.recv_timeout(std::time::Duration::from_secs(5)).expect("cancel task worker must enter before tasks/cancel");
     let cancel_ack = super::dispatch_json_value(
         json!({
             "jsonrpc": "2.0",
@@ -1333,10 +1335,8 @@ fn async_task_lifecycle_completes_commits_session_and_supports_cancel_and_confli
         &mut state,
     )
     .expect("cancel ack");
-    let cancel_accepted = cancel_ack.get("result") == Some(&json!({}));
-    if !cancel_accepted {
-        assert_eq!(cancel_ack["error"]["code"], json!(ERR_INVALID_PARAMS), "already-terminal task must reject tasks/cancel: {cancel_ack}");
-    }
+    assert_eq!(cancel_ack.get("result"), Some(&json!({})), "in-flight task must accept tasks/cancel: {cancel_ack}");
+    let _ = worker_release_tx.send(());
 
     let mut cancel_poll = Value::Null;
     for _ in 0..200 {
@@ -1356,11 +1356,11 @@ fn async_task_lifecycle_completes_commits_session_and_supports_cancel_and_confli
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    if cancel_accepted {
-        assert_eq!(cancel_poll["result"]["status"], json!("cancelled"), "accepted cancel must never commit as completed: {cancel_poll}");
-    } else {
-        assert_eq!(cancel_poll["result"]["status"], json!("completed"), "rejected cancel must correspond to already-completed task: {cancel_poll}");
-    }
+    assert_eq!(cancel_poll["result"]["status"], json!("cancelled"), "accepted cancel must always finish cancelled: {cancel_poll}");
+    assert!(
+        state.session().document().result_sheet(&curvebook_doc::SheetId::new("cancel_t_0")).is_none(),
+        "cancelled task must not commit any result sheet into the live session"
+    );
 }
 
 #[test]
@@ -1581,9 +1581,8 @@ fn async_task_opt_in_on_file_writing_command_batch_runs_synchronously() {
 }
 
 #[test]
-fn saving_through_command_tools_invalidates_pending_session_replacement() {
+fn saving_through_command_tools_preserves_file_metadata_without_discarding_finished_tasks() {
     use std::time::{Duration, Instant};
-
     let temp = curvebook_testkit::harness::TempDirGuard::new("mcp-async-save").unwrap();
     for (tool, arguments) in [
         ("command_run", json!({ "command_id": "project.save", "params": { "path": "single.curvebook" } })),
@@ -1613,11 +1612,12 @@ fn saving_through_command_tools_invalidates_pending_session_replacement() {
         assert_eq!(save["result"]["isError"], false, "{save}");
         let saved_path = state.session().file_path().expect("saved path").to_path_buf();
         let saved_fingerprint = state.session().file_fingerprint().expect("saved fingerprint").clone();
+        // CB-1667: saving must keep finished tasks committable while preserving saved path/fingerprint.
         let polled = dispatch(&mut state, "tasks/get", json!({ "taskId": task_id }));
-        assert_eq!(polled["result"]["status"], "failed", "{polled}");
-        assert_eq!(polled["result"]["error"]["code"], "conflict");
+        assert_eq!(polled["result"]["status"], "completed", "{polled}");
+        assert!(state.session().document().data_sheets.iter().any(|s| s.id.as_str() == "task-sheet"));
         assert_eq!(state.session().file_path(), Some(saved_path.as_path()));
         assert_eq!(state.session().file_fingerprint(), Some(&saved_fingerprint));
-        assert!(!state.session().is_dirty());
+        assert!(state.session().is_dirty());
     }
 }

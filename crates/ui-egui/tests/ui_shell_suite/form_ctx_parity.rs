@@ -5,18 +5,9 @@
 //! screens (`import_wizard.rs`, `plate_editor.rs`, `manage_vars_modal.rs`, `transform_modals.rs`,
 //! `import_preview.rs`) (`R16.23`).
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ColumnDesignHint, ColumnTable, DataSheet, MultipleVariablesTable, OneWayAnovaSpec, ProjectDocument, SheetId,
-    TableArchetype, TwoGroupSpec,
-};
-use curvebook_engine::ExternalPathPolicy;
-use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
-use curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver;
-use curvebook_ui_egui::egui_shell::transform_modals::TransformModalKind;
+use crate::prelude::*;
 use curvebook_ui_egui::egui_shell::{ActionRank, FrameInspectNodeMeta};
 use curvebook_ui_egui::grid_view::ImportReshapeMode;
-
-use crate::common::{ShellTestState, TestRes, fill_col_values, make_doc_driver};
 
 fn make_parity_doc() -> ProjectDocument {
     let mut doc = ProjectDocument::new("R16.23 FormCtx Parity").expect("project");
@@ -209,7 +200,7 @@ fn two_group_modal_settled_meta_and_accesskit_parity() -> TestRes {
     driver.run_settled();
     assert_entry_contract(&driver, "edit.two_group.hypothetical", "textbox", true, None);
     assert_entry_contract(&driver, "edit.two_group.hypothetical.step.dec", "button", true, None);
-    assert_entry_contract(&driver, "edit.two_group.hypothetical.step.val", "textbox", true, None);
+    assert_entry_contract(&driver, "edit.two_group.hypothetical.step.val", "label", true, None);
     assert_entry_contract(&driver, "edit.two_group.hypothetical.step.inc", "button", true, None);
 
     // Switching to a Multiple Variables source sheet exposes MV Grp/Y segmented_row controls.
@@ -265,14 +256,14 @@ fn one_way_anova_modal_settled_meta_and_accesskit_parity() -> TestRes {
     assert_entry_contract(&driver, "edit.assume_gaussian", "checkbox", true, None);
     assert_entry_contract(&driver, "edit.paired_or_matched", "checkbox", true, None);
     assert_entry_contract(&driver, "edit.anova.lognormal", "checkbox", true, None);
-    assert_entry_contract(&driver, "edit.anova.ordinary", "button", true, None);
-    assert_entry_contract(&driver, "edit.anova.welch", "button", true, None);
-    assert_entry_contract(&driver, "edit.anova.kruskal", "button", true, None);
+    assert_entry_contract(&driver, "edit.anova.ordinary", "radio", true, None);
+    assert_entry_contract(&driver, "edit.anova.welch", "radio", true, None);
+    assert_entry_contract(&driver, "edit.anova.kruskal", "radio", true, None);
     assert_entry_contract(&driver, "edit.multiplicity_method", "combobox", true, None);
     assert_entry_contract(&driver, "edit.post_hoc.tukey", "radio", true, None);
     assert_entry_contract(&driver, "edit.post_hoc.dunn", "radio", false, None);
     assert_entry_contract(&driver, "edit.alpha.dec", "button", true, None);
-    assert_entry_contract(&driver, "edit.alpha.val", "textbox", true, None);
+    assert_entry_contract(&driver, "edit.alpha.val", "label", true, None);
     assert_entry_contract(&driver, "edit.alpha.inc", "button", true, None);
     assert_entry_contract(&driver, "edit.design.schematic", "button", true, None);
     assert_entry_contract(&driver, "edit.dataset.all", "checkbox", true, None);
@@ -287,8 +278,8 @@ fn one_way_anova_modal_settled_meta_and_accesskit_parity() -> TestRes {
     assert_entry_contract(&driver, "edit.sphericity.geisser_greenhouse", "checkbox", true, None);
     assert_entry_contract(&driver, "edit.rm.assume_sphericity", "radio", true, None);
     assert_entry_contract(&driver, "edit.rm.mixed_effects_reml", "checkbox", true, None);
-    assert_entry_contract(&driver, "edit.rm.df_kenward_roger", "button", true, None);
-    assert_entry_contract(&driver, "edit.reml.cov.cs", "button", true, None);
+    assert_entry_contract(&driver, "edit.rm.df_kenward_roger", "radio", true, None);
+    assert_entry_contract(&driver, "edit.reml.cov.cs", "radio", true, None);
     assert_entry_contract(&driver, "edit.rm.block_info", "label", true, None);
 
     // Multiple Comparisons tab
@@ -299,19 +290,27 @@ fn one_way_anova_modal_settled_meta_and_accesskit_parity() -> TestRes {
     assert_entry_contract(&driver, "edit.post_hoc.more_toggle", "button", true, None);
     driver.click_widget_id("edit.post_hoc.more_toggle")?;
     driver.run_settled();
-    assert_entry_contract(&driver, "edit.post_hoc.bonferroni", "button", true, None);
-    assert_entry_contract(&driver, "edit.mult_threshold.val", "textbox", true, None);
-    assert_entry_contract(&driver, "edit.compare_against_control", "checkbox", true, None);
-    assert_entry_contract(&driver, "edit.compare_selected_pairs", "checkbox", true, None);
-    assert_entry_contract(&driver, "edit.mult_report_ci", "checkbox", true, None);
-    if let Some(dlg_rect) = driver.state().dialog_rect_pt {
-        for _ in 0..6 {
-            if driver.frame_meta().find_by_widget_id("edit.mc.cld_status").is_some() {
-                break;
+    assert_entry_contract(&driver, "edit.post_hoc.bonferroni", "radio", true, None);
+    let scroll_to = |driver: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str| -> TestRes {
+        if let Some(dlg_rect) = driver.state().dialog_rect_pt {
+            for _ in 0..8 {
+                if driver.frame_meta().find_by_widget_id(wid).is_some() {
+                    break;
+                }
+                driver.wheel_at(dlg_rect.center(), egui::vec2(0.0, -180.0))?;
             }
-            driver.wheel_at(dlg_rect.center(), egui::vec2(0.0, -180.0))?;
         }
-    }
+        Ok(())
+    };
+    scroll_to(&mut driver, "edit.mult_threshold.val")?;
+    assert_entry_contract(&driver, "edit.mult_threshold.val", "label", true, None);
+    scroll_to(&mut driver, "edit.compare_against_control")?;
+    assert_entry_contract(&driver, "edit.compare_against_control", "checkbox", true, None);
+    scroll_to(&mut driver, "edit.compare_selected_pairs")?;
+    assert_entry_contract(&driver, "edit.compare_selected_pairs", "checkbox", true, None);
+    scroll_to(&mut driver, "edit.mult_report_ci")?;
+    assert_entry_contract(&driver, "edit.mult_report_ci", "checkbox", true, None);
+    scroll_to(&mut driver, "edit.mc.cld_status")?;
     assert_entry_contract(&driver, "edit.mc.cld_status", "label", true, None);
 
     // Options tab
@@ -319,15 +318,48 @@ fn one_way_anova_modal_settled_meta_and_accesskit_parity() -> TestRes {
     driver.run_settled();
     assert_entry_contract(&driver, "edit.conf.95", "radio", true, None);
     assert_entry_contract(&driver, "edit.compute_effect_sizes", "checkbox", true, None);
-    assert_entry_contract(&driver, "edit.pval.apa", "button", true, None);
-    assert_entry_contract(&driver, "edit.pvalue.digits.val", "textbox", false, None);
+    assert_entry_contract(&driver, "edit.pval.apa", "radio", true, None);
+    assert_entry_contract(&driver, "edit.pvalue.digits.val", "label", false, None);
 
     // Diagnostics / Residuals tab
     driver.click_widget_id("edit.tab.diagnostics")?;
     driver.run_settled();
-    assert_entry_contract(&driver, "edit.diag.qq_plot", "checkbox", true, None);
-    assert_entry_contract(&driver, "edit.diag.residuals_table", "checkbox", true, None);
+    assert_entry_contract(&driver, "edit.diag.auto_note", "status", true, None);
     assert_entry_contract(&driver, "edit.diag.schematic", "image", true, None);
     assert_entry_contract(&driver, "edit.diag.tabs_preview", "label", true, None);
+    Ok(())
+}
+
+#[test]
+fn two_group_tost_toggle_has_no_prefill_disables_ok_and_exposes_reason_field() -> TestRes {
+    let mut driver = make_doc_driver(make_parity_doc(), 1280.0, 800.0);
+    let res_id = SheetId::new("res-tg-tost-noprefill");
+    let spec =
+        AnalysisSpec::new(res_id.clone(), SheetId::new("ds-col"), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).expect("two-group spec");
+    {
+        let app = &mut driver.state_mut().app;
+        app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: res_id.clone() };
+        app.canvas_dialogs.edit_params = EditAnalysisParametersState {
+            draft: Some(spec),
+            active_tab: String::from("experimental_design"),
+            assume_gaussian: true,
+            paired_or_matched: false,
+            pending_create: true,
+            ..Default::default()
+        };
+    }
+    driver.run_settled();
+
+    // Enabling TOST equivalence must NOT prefill -0.5 / +0.5; bounds start empty, reason field appears, and OK is disabled.
+    driver.click_widget_id("edit.tg.advanced_options_toggle")?;
+    driver.click_widget_id("edit.tg.tost_enable")?;
+    driver.run_settled();
+
+    let lo_entry = driver.frame_meta().find_by_widget_id("edit.tg.tost_lower").expect("tost lower textbox");
+    let hi_entry = driver.frame_meta().find_by_widget_id("edit.tg.tost_upper").expect("tost upper textbox");
+    assert_eq!(lo_entry.value, Some(serde_json::json!("")), "TOST lower bound must start empty (no -0.5 prefill)");
+    assert_eq!(hi_entry.value, Some(serde_json::json!("")), "TOST upper bound must start empty (no +0.5 prefill)");
+    assert_entry_contract(&driver, "edit.tg.tost_reason", "textbox", true, None);
+    assert_entry_contract(&driver, "modal.ok", "button", false, Some(ActionRank::Primary));
     Ok(())
 }

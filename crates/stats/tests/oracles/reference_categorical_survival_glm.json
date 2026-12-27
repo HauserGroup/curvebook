@@ -59,7 +59,7 @@
           "expected": 0.0044021581124275826,
           "comparator": {
             "kind": "approx",
-            "abs_tol": 0.0030000000000000001,
+            "abs_tol": 0.001,
             "rel_tol": 0
           }
         },

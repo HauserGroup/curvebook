@@ -903,3 +903,7 @@ impl crate::schema::JsonSchema for PowerAnalysisSpec {
         .with_title("PowerAnalysisSpec")
     }
 }
+
+#[cfg(test)]
+#[path = "power_tests.rs"]
+mod power_tests;

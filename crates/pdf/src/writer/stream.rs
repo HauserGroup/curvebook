@@ -5,35 +5,44 @@ use curvebook_chart::{
     ChartScene, FillPaint, FillRule, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage,
     StrokePaint,
 };
-use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
-use curvebook_text::metrics::{reorder_rich_text_bidi, rich_contains_rtl, split_rich_text_lines};
+use curvebook_text::metrics::{reorder_rich_text_bidi, reorder_rich_text_bidi_with_logical, rich_contains_rtl, split_rich_text_lines};
 use curvebook_text::{
     ExportFallbackEvent, ExportTypography, GlyphOutlineCmd, PositionedGlyphOutline, RICH_TEXT_LINE_HEIGHT_MULT, RichText, SpanSlope, SpanWeight,
-    outline_visual_rich_text_rotated_with_typography, script_baseline_offset_pt,
+    TextLayoutContext, outline_visual_rich_text_rotated_with_typography_and_ctx, script_baseline_offset_pt,
 };
 
 use super::fonts::{
-    EmbeddedFaceUsage, EmbeddedPdfFonts, PdfFontId, PdfTextEncoding, PreparedPdfSegment, PreparedSpan, effective_span_font_size,
+    EmbeddedFaceUsage, EmbeddedPdfFonts, PdfFontId, PdfTextEncoding, PreparedPdfSegment, PreparedSpan, SelectableSpanSpec, effective_span_font_size,
     prepare_selectable_span, write_pdf_bytes_literal,
 };
 use super::images::PdfImageRegistry;
+use super::ocg::PdfOcgRegistry;
+use super::stream_fmt::{check_finite_pt, f2, f3, f6, validate_clip_rect, validate_path_commands, write_fill_color, write_stroke_color};
+use super::text_shaping::emit_shaped_identity_run;
 use super::{
-    PageEncodeBudgets, PageResourcesUsed, PdfColorSpace, PdfError, PdfExportOptions, check_finite_rect, checked_pdf_scalar, norm_tiny, norm_zero,
-    rect_to_pdf_box,
+    PageEncodeBudgets, PageResourcesUsed, PdfColorSpace, PdfError, PdfExportOptions, PdfVersion, check_finite_rect, checked_pdf_scalar, norm_tiny,
+    norm_zero, rect_to_pdf_box,
 };
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct PageStreamEncodeCtx<'a, 'b> {
+    pub(super) options: &'b PdfExportOptions,
+    pub(super) embedded_fonts: &'b EmbeddedPdfFonts<'b>,
+    pub(super) doc_face_usage: &'b mut [EmbeddedFaceUsage],
+    pub(super) typography: &'b ExportTypography,
+    pub(super) fallbacks: Option<&'b mut Vec<ExportFallbackEvent>>,
+    pub(super) text_ctx: &'b mut TextLayoutContext,
+    pub(super) images: &'b mut PdfImageRegistry<'a>,
+    pub(super) ocgs: &'b mut PdfOcgRegistry,
+    pub(super) budgets: &'b mut PageEncodeBudgets<'b>,
+}
+
 pub(super) fn encode_page_stream<'a, 'b>(
     scene: &'a ChartScene,
-    options: &'b PdfExportOptions,
-    embedded_fonts: &'b EmbeddedPdfFonts<'b>,
-    doc_face_usage: &'b mut [EmbeddedFaceUsage],
-    typography: &'b ExportTypography,
-    fallbacks: Option<&'b mut Vec<ExportFallbackEvent>>,
-    images: &'b mut PdfImageRegistry<'a>,
-    budgets: &'b mut PageEncodeBudgets<'b>,
+    resolved_layers: &[curvebook_render::ResolvedRasterLayer],
+    encode: PageStreamEncodeCtx<'a, 'b>,
 ) -> Result<(String, PageResourcesUsed), PdfError> {
+    let PageStreamEncodeCtx { options, embedded_fonts, doc_face_usage, typography, fallbacks, text_ctx, images, ocgs, budgets } = encode;
     let estimated_buf = scene.primitives.len().saturating_mul(96).max(1024).min(budgets.raw_stream_limit).min(1024 * 1024);
     let mut ctx = StreamCtx {
         buf: String::with_capacity(estimated_buf),
@@ -46,7 +55,9 @@ pub(super) fn encode_page_stream<'a, 'b>(
         doc_face_usage,
         typography,
         fallbacks,
+        text_ctx,
         images,
+        ocgs,
         cumulative_raw_stream_bytes: *budgets.cumulative_raw_stream_bytes,
         raw_stream_limit: budgets.raw_stream_limit,
         cumulative_stream_bytes: budgets.cumulative_stream_bytes,
@@ -55,9 +66,22 @@ pub(super) fn encode_page_stream<'a, 'b>(
         path_group_clip: None,
         path_state: PdfPathGraphicsState::default(),
     };
-    let mut clip_depth = 0usize;
+    let mut open_frames: Vec<OpenPageFrame> = Vec::new();
+    let mut ocg_stack: Vec<usize> = Vec::new();
+    let mut idx = 0_usize;
+    let mut layer_cursor = 0_usize;
 
-    for prim in &scene.primitives {
+    while let Some(prim) = scene.primitives.get(idx) {
+        if let Some(layer) = resolved_layers.get(layer_cursor)
+            && idx == layer.primitive_start
+        {
+            ctx.close_path_group();
+            ctx.emit_ephemeral_raster_image(&layer.image)?;
+            idx = layer.primitive_end;
+            layer_cursor += 1;
+            ctx.check_raw_stream_budget()?;
+            continue;
+        }
         match prim {
             ScenePrimitive::Path { path, fill, stroke, clip } => {
                 ctx.emit_path(path, *fill, *stroke, *clip)?;
@@ -73,27 +97,56 @@ pub(super) fn encode_page_stream<'a, 'b>(
             ScenePrimitive::PushClip { rect } => {
                 ctx.close_path_group();
                 ctx.push_clip(*rect)?;
-                clip_depth += 1;
+                open_frames.push(OpenPageFrame::Clip);
             }
             ScenePrimitive::PopClip => {
                 ctx.close_path_group();
-                if clip_depth > 0 {
+                if let Some(pos) = open_frames.iter().rposition(|f| matches!(f, OpenPageFrame::Clip)) {
+                    open_frames.remove(pos);
                     ctx.buf.push_str("Q\n");
-                    clip_depth -= 1;
+                }
+            }
+            ScenePrimitive::PushGroup { id } => {
+                if options.version == PdfVersion::Pdf17 {
+                    ctx.close_path_group();
+                    let parent = ocg_stack.last().copied();
+                    let ocg_idx = ctx.ocgs.register(parent, id);
+                    ctx.used.ocgs.insert(ocg_idx);
+                    let _ = writeln!(ctx.buf, "/OC /OC{ocg_idx} BDC");
+                    ocg_stack.push(ocg_idx);
+                    open_frames.push(OpenPageFrame::Ocg);
+                }
+            }
+            ScenePrimitive::PopGroup => {
+                if options.version == PdfVersion::Pdf17 && ocg_stack.pop().is_some() {
+                    ctx.close_path_group();
+                    if let Some(pos) = open_frames.iter().rposition(|f| matches!(f, OpenPageFrame::Ocg)) {
+                        open_frames.remove(pos);
+                    }
+                    ctx.buf.push_str("EMC\n");
                 }
             }
         }
         ctx.check_raw_stream_budget()?;
+        idx += 1;
     }
 
     ctx.close_path_group();
-    while clip_depth > 0 {
-        ctx.buf.push_str("Q\n");
-        clip_depth -= 1;
+    while let Some(frame) = open_frames.pop() {
+        match frame {
+            OpenPageFrame::Clip => ctx.buf.push_str("Q\n"),
+            OpenPageFrame::Ocg => ctx.buf.push_str("EMC\n"),
+        }
     }
     ctx.check_raw_stream_budget()?;
 
     Ok((ctx.buf, ctx.used))
+}
+
+#[derive(Clone, Copy)]
+enum OpenPageFrame {
+    Clip,
+    Ocg,
 }
 
 /// Tracked PDF graphics state inside an open path `q ... Q` group (`CB-1160`).
@@ -106,6 +159,7 @@ struct PdfPathGraphicsState {
     line_width_bits: Option<u64>,
     line_cap: Option<LineCap>,
     line_join: Option<LineJoin>,
+    miter_limit_set: bool,
     dash: Option<(curvebook_palette::LineDashStyle, u64)>,
 }
 
@@ -119,6 +173,7 @@ impl Default for PdfPathGraphicsState {
             line_width_bits: None,
             line_cap: None,
             line_join: None,
+            miter_limit_set: false,
             dash: None,
         }
     }
@@ -136,10 +191,12 @@ struct StreamCtx<'a, 'b> {
     typography: &'b ExportTypography,
     fallbacks: Option<&'b mut Vec<ExportFallbackEvent>>,
     images: &'b mut PdfImageRegistry<'a>,
+    ocgs: &'b mut PdfOcgRegistry,
     cumulative_raw_stream_bytes: usize,
     raw_stream_limit: usize,
     cumulative_stream_bytes: &'b mut usize,
     max_output_bytes: usize,
+    text_ctx: &'b mut TextLayoutContext,
     path_group_open: bool,
     path_group_clip: Option<RectPt>,
     path_state: PdfPathGraphicsState,
@@ -169,6 +226,16 @@ impl<'a> StreamCtx<'a, '_> {
     }
 
     fn emit_raster_image(&mut self, raster: &'a SceneRasterImage) -> Result<(), PdfError> {
+        let im_idx = self.images.register(raster, self.options, self.cumulative_stream_bytes, self.max_output_bytes)?;
+        self.emit_registered_raster_image(raster, im_idx)
+    }
+
+    fn emit_ephemeral_raster_image(&mut self, raster: &SceneRasterImage) -> Result<(), PdfError> {
+        let im_idx = self.images.register_ephemeral(raster, self.options, self.cumulative_stream_bytes, self.max_output_bytes)?;
+        self.emit_registered_raster_image(raster, im_idx)
+    }
+
+    fn emit_registered_raster_image(&mut self, raster: &SceneRasterImage, im_idx: usize) -> Result<(), PdfError> {
         let b = raster.bounds_pt;
         check_finite_rect(b, "raster image bounds")?;
         if b.width <= 0.0 || b.height <= 0.0 || !raster.rotation_deg.is_finite() {
@@ -178,13 +245,12 @@ impl<'a> StreamCtx<'a, '_> {
             return Ok(());
         };
         let vis = RectPt::from(vis_doc);
-        let im_idx = self.images.register(raster, self.options, self.cumulative_stream_bytes, self.max_output_bytes)?;
         self.used.images.insert(im_idx);
 
         self.buf.push_str("q\n");
         if let Some(c) = raster.clip {
             let [llx, lly, _, _] = validate_clip_rect(c, self.page_h, "raster image clip")?;
-            let _ = writeln!(self.buf, "{llx:.3} {lly:.3} {:.3} {:.3} re W n", norm_zero(c.width), norm_zero(c.height));
+            let _ = writeln!(self.buf, "{} {} {} {} re W n", f3(llx), f3(lly), f3(norm_zero(c.width)), f3(norm_zero(c.height)));
         }
 
         if raster.rotation_deg.abs() > 1e-9 {
@@ -192,9 +258,9 @@ impl<'a> StreamCtx<'a, '_> {
             let cy_scene = checked_pdf_scalar(b.y + 0.5 * b.height, "raster rotation center y")?;
             let cy_pdf = self.y_pdf(cy_scene)?;
             let (sin_t, cos_t) = raster.rotation_deg.to_radians().sin_cos();
-            let _ = writeln!(self.buf, "1 0 0 1 {cx:.3} {cy_pdf:.3} cm");
-            let _ = writeln!(self.buf, "{cos_t:.6} {:.6} {sin_t:.6} {cos_t:.6} 0 0 cm", norm_tiny(-sin_t));
-            let _ = writeln!(self.buf, "1 0 0 1 {:.3} {:.3} cm", norm_zero(-cx), norm_zero(-cy_pdf));
+            let _ = writeln!(self.buf, "1 0 0 1 {} {} cm", f3(cx), f3(cy_pdf));
+            let _ = writeln!(self.buf, "{} {} {} {} 0 0 cm", f6(cos_t), f6(norm_tiny(-sin_t)), f6(sin_t), f6(cos_t));
+            let _ = writeln!(self.buf, "1 0 0 1 {} {} cm", f3(norm_zero(-cx)), f3(norm_zero(-cy_pdf)));
         }
 
         let is_cropped = raster.crop.left_pt > 0.0 || raster.crop.right_pt > 0.0 || raster.crop.top_pt > 0.0 || raster.crop.bottom_pt > 0.0;
@@ -202,13 +268,13 @@ impl<'a> StreamCtx<'a, '_> {
             let [vx, vy, _, _] = rect_to_pdf_box(vis, self.page_h, "raster image crop")?;
             let vw = checked_pdf_scalar(vis.width, "raster image crop width")?;
             let vh = checked_pdf_scalar(vis.height, "raster image crop height")?;
-            let _ = writeln!(self.buf, "{vx:.3} {vy:.3} {vw:.3} {vh:.3} re W n");
+            let _ = writeln!(self.buf, "{} {} {} {} re W n", f3(vx), f3(vy), f3(vw), f3(vh));
         }
 
         let [bx, by, _, _] = rect_to_pdf_box(b, self.page_h, "raster image bounds")?;
         let bw = checked_pdf_scalar(b.width, "raster image width")?;
         let bh = checked_pdf_scalar(b.height, "raster image height")?;
-        let _ = writeln!(self.buf, "{bw:.3} 0 0 {bh:.3} {bx:.3} {by:.3} cm");
+        let _ = writeln!(self.buf, "{} 0 0 {} {} {} cm", f3(bw), f3(bh), f3(bx), f3(by));
         let _ = writeln!(self.buf, "/Im{im_idx} Do");
         self.buf.push_str("Q\n");
         Ok(())
@@ -219,7 +285,7 @@ impl<'a> StreamCtx<'a, '_> {
         self.buf.push_str("q\n");
         let w = norm_zero(rect.width);
         let h = norm_zero(rect.height);
-        let _ = writeln!(self.buf, "{llx:.3} {lly:.3} {w:.3} {h:.3} re W n");
+        let _ = writeln!(self.buf, "{} {} {} {} re W n", f3(llx), f3(lly), f3(w), f3(h));
         Ok(())
     }
 
@@ -249,7 +315,7 @@ impl<'a> StreamCtx<'a, '_> {
                 let [llx, lly, _, _] = validate_clip_rect(r, self.page_h, "path clip rect")?;
                 let w = norm_zero(r.width);
                 let h = norm_zero(r.height);
-                let _ = writeln!(self.buf, "{llx:.3} {lly:.3} {w:.3} {h:.3} re W n");
+                let _ = writeln!(self.buf, "{} {} {} {} re W n", f3(llx), f3(lly), f3(w), f3(h));
             }
             self.path_group_open = true;
             self.path_group_clip = clip;
@@ -325,8 +391,10 @@ impl<'a> StreamCtx<'a, '_> {
         let need_w = self.path_state.line_width_bits != Some(w_bits);
         let need_cap = self.path_state.line_cap != Some(st.cap);
         let need_join = self.path_state.line_join != Some(st.join);
+        // PDF defaults miter limit to 10; emit `4 M` for miter joins to match SVG and raster (`CB-1783`).
+        let need_miter = st.join == LineJoin::Miter && !self.path_state.miter_limit_set;
 
-        if need_color || need_w || need_cap || need_join {
+        if need_color || need_w || need_cap || need_join || need_miter {
             let mut wrote_any = false;
             if need_color {
                 write_stroke_color(&mut self.buf, st.color, self.color_space);
@@ -337,7 +405,7 @@ impl<'a> StreamCtx<'a, '_> {
                 if wrote_any {
                     self.buf.push(' ');
                 }
-                let _ = write!(self.buf, "{stroke_w:.3} w");
+                let _ = write!(self.buf, "{} w", f3(stroke_w));
                 self.path_state.line_width_bits = Some(w_bits);
                 wrote_any = true;
             }
@@ -365,6 +433,14 @@ impl<'a> StreamCtx<'a, '_> {
                 };
                 let _ = write!(self.buf, "{join_code} j");
                 self.path_state.line_join = Some(st.join);
+                wrote_any = true;
+            }
+            if need_miter {
+                if wrote_any {
+                    self.buf.push(' ');
+                }
+                self.buf.push_str("4 M");
+                self.path_state.miter_limit_set = true;
             }
             self.buf.push('\n');
         }
@@ -381,7 +457,7 @@ impl<'a> StreamCtx<'a, '_> {
                         self.buf.push(' ');
                     }
                     let dash_len = checked_pdf_scalar((m * st.width_pt).max(0.1), "stroke dash length")?;
-                    let _ = write!(self.buf, "{dash_len:.3}");
+                    let _ = write!(self.buf, "{}", f3(dash_len));
                 }
                 self.buf.push_str("] 0 d\n");
             }
@@ -399,7 +475,7 @@ impl<'a> StreamCtx<'a, '_> {
                     check_finite_pt(pt, "MoveTo")?;
                     let x = checked_pdf_scalar(pt.x, "MoveTo.x")?;
                     let y = self.y_pdf(pt.y)?;
-                    let _ = writeln!(self.buf, "{x:.3} {y:.3} m");
+                    let _ = writeln!(self.buf, "{} {} m", f3(x), f3(y));
                     cur = pt;
                     start = pt;
                 }
@@ -407,7 +483,7 @@ impl<'a> StreamCtx<'a, '_> {
                     check_finite_pt(pt, "LineTo")?;
                     let x = checked_pdf_scalar(pt.x, "LineTo.x")?;
                     let y = self.y_pdf(pt.y)?;
-                    let _ = writeln!(self.buf, "{x:.3} {y:.3} l");
+                    let _ = writeln!(self.buf, "{} {} l", f3(x), f3(y));
                     cur = pt;
                 }
                 PathCmd::QuadTo { control, to } => {
@@ -421,7 +497,7 @@ impl<'a> StreamCtx<'a, '_> {
                     let c2y = self.y_pdf((1.0 / 3.0) * to.y + (2.0 / 3.0) * control.y)?;
                     let tx = checked_pdf_scalar(to.x, "QuadTo.to.x")?;
                     let ty = self.y_pdf(to.y)?;
-                    let _ = writeln!(self.buf, "{c1x:.3} {c1y:.3} {c2x:.3} {c2y:.3} {tx:.3} {ty:.3} c");
+                    let _ = writeln!(self.buf, "{} {} {} {} {} {} c", f3(c1x), f3(c1y), f3(c2x), f3(c2y), f3(tx), f3(ty));
                     cur = to;
                 }
                 PathCmd::CubicTo { c1, c2, to } => {
@@ -434,7 +510,7 @@ impl<'a> StreamCtx<'a, '_> {
                     let c2y = self.y_pdf(c2.y)?;
                     let tx = checked_pdf_scalar(to.x, "CubicTo.to.x")?;
                     let ty = self.y_pdf(to.y)?;
-                    let _ = writeln!(self.buf, "{c1x:.3} {c1y:.3} {c2x:.3} {c2y:.3} {tx:.3} {ty:.3} c");
+                    let _ = writeln!(self.buf, "{} {} {} {} {} {} c", f3(c1x), f3(c1y), f3(c2x), f3(c2y), f3(tx), f3(ty));
                     cur = to;
                 }
                 PathCmd::Close => {
@@ -492,12 +568,23 @@ impl<'a> StreamCtx<'a, '_> {
             if !line_visible {
                 continue;
             }
-            let visual_line: Cow<'_, RichText> = if rich_contains_rtl(line) { Cow::Owned(reorder_rich_text_bidi(line)) } else { Cow::Borrowed(line) };
-            let prepared_spans: Vec<PreparedSpan<'_>> = visual_line
-                .spans
-                .iter()
-                .map(|span| {
-                    prepare_selectable_span(span, text.color, text.font_size_pt, self.embedded_fonts, self.typography, self.fallbacks.as_deref_mut())
+            let visual_spans;
+            let span_inputs: Vec<(&curvebook_text::RichSpan, &str, bool)> = if rich_contains_rtl(line) {
+                visual_spans = reorder_rich_text_bidi_with_logical(line);
+                visual_spans.iter().map(|vs| (&vs.span, vs.logical_text.as_str(), vs.is_rtl)).collect()
+            } else {
+                line.spans.iter().map(|s| (s, s.text.as_str(), false)).collect()
+            };
+            let prepared_spans: Vec<PreparedSpan<'_>> = span_inputs
+                .into_iter()
+                .map(|(span, logical_text, is_rtl)| {
+                    prepare_selectable_span(
+                        SelectableSpanSpec { span, logical_text, is_rtl, base_color: text.color, base_font_size_pt: text.font_size_pt },
+                        self.embedded_fonts,
+                        self.typography,
+                        self.fallbacks.as_deref_mut(),
+                        self.text_ctx,
+                    )
                 })
                 .collect();
             let line_width: f64 = prepared_spans.iter().map(|p| p.width_pt).sum();
@@ -552,7 +639,7 @@ impl<'a> StreamCtx<'a, '_> {
             state.active_stroke_color = None;
         }
         if state.active_rise.abs() > 1e-4 {
-            self.buf.push_str("0.000 Ts\n");
+            self.buf.push_str("0 Ts\n");
             state.active_rise = 0.0;
         }
         self.buf.push_str("ET\nQ\n");
@@ -603,8 +690,8 @@ impl<'a> StreamCtx<'a, '_> {
                     }
                     self.check_raw_stream_budget()?;
                 }
-                PreparedPdfSegment::Outlined { glyphs, width_pt } => {
-                    self.emit_prepared_outlined_segment(glyphs, *width_pt, span_size, state)?;
+                PreparedPdfSegment::Outlined { glyphs, actual_text, width_pt } => {
+                    self.emit_prepared_outlined_segment(glyphs, actual_text, *width_pt, state)?;
                     self.check_raw_stream_budget()?;
                 }
             }
@@ -655,7 +742,7 @@ impl<'a> StreamCtx<'a, '_> {
                 state.active_stroke_color = Some(style.color);
             }
             if (stroke_w - state.active_bold_width).abs() > 1e-4 {
-                let _ = writeln!(self.buf, "{stroke_w:.3} w 1 J 1 j");
+                let _ = writeln!(self.buf, "{} w 1 J 1 j", f3(stroke_w));
                 state.active_bold_width = stroke_w;
             }
         } else if state.active_bold_stroke {
@@ -664,14 +751,14 @@ impl<'a> StreamCtx<'a, '_> {
         }
         if (style.rise_pt - state.active_rise).abs() > 1e-4 {
             let rise = checked_pdf_scalar(style.rise_pt, "text rise")?;
-            let _ = writeln!(self.buf, "{rise:.3} Ts");
+            let _ = writeln!(self.buf, "{} Ts", f3(rise));
             state.active_rise = style.rise_pt;
         }
         let size_pt = checked_pdf_scalar(style.size_pt, "text font size")?;
         let size_key = (size_pt * 100.0).round();
         let need_tf = state.active_font.is_none_or(|(pf, ps)| pf != font || (ps - size_key).abs() > 0.5);
         if need_tf {
-            let _ = writeln!(self.buf, "/{} {size_pt:.2} Tf", font.tag());
+            let _ = writeln!(self.buf, "/{} {} Tf", font.tag(), f2(size_pt));
             state.active_font = Some((font, size_key));
         }
         match encoding {
@@ -679,16 +766,11 @@ impl<'a> StreamCtx<'a, '_> {
                 write_pdf_bytes_literal(&mut self.buf, bytes);
                 self.buf.push_str(" Tj\n");
             }
-            PdfTextEncoding::IdentityGids(gids) => {
+            PdfTextEncoding::ShapedIdentity { glyphs, trailing_adj_1000 } => {
                 let usage = embedded_face_idx
                     .and_then(|idx| self.doc_face_usage.get_mut(idx))
                     .ok_or_else(|| PdfError::InvalidScene { message: String::from("missing embedded font CID table for Type0 text run") })?;
-                self.buf.push('<');
-                for &(gid, w_1000, ch) in gids {
-                    let cid = usage.allocate(gid, w_1000, ch)?;
-                    let _ = write!(self.buf, "{cid:04X}");
-                }
-                self.buf.push_str("> Tj\n");
+                emit_shaped_identity_run(&mut self.buf, glyphs, *trailing_adj_1000, style.rise_pt, size_pt, usage)?;
             }
         }
         Ok(())
@@ -697,8 +779,8 @@ impl<'a> StreamCtx<'a, '_> {
     fn emit_prepared_outlined_segment(
         &mut self,
         glyphs: &[PositionedGlyphOutline],
+        actual_text: &str,
         width_pt: f64,
-        span_size: f64,
         state: &mut SelectableTextState,
     ) -> Result<(), PdfError> {
         // Close any active `BT ... ET` and outer alpha `q ... Q` before emitting vector glyph outlines.
@@ -712,8 +794,12 @@ impl<'a> StreamCtx<'a, '_> {
             sin_a: state.sin_a,
             page_h: self.page_h,
         };
+        let tagged = self.begin_actual_text_span(actual_text);
         for glyph in glyphs {
-            self.emit_single_outlined_glyph(glyph, state.base_color, span_size, &xform)?;
+            self.emit_single_outlined_glyph(glyph, state.base_color, &xform)?;
+        }
+        if tagged {
+            self.end_actual_text_span();
         }
         state.pen_u += width_pt;
         if !state.pen_u.is_finite() {
@@ -732,7 +818,7 @@ impl<'a> StreamCtx<'a, '_> {
         if !cos_a.is_finite() || !sin_a.is_finite() || !c.is_finite() || !d.is_finite() {
             return Err(PdfError::InvalidScene { message: String::from("non-finite PDF text matrix component") });
         }
-        let _ = writeln!(self.buf, "{cos_a:.6} {:.6} {c:.6} {d:.6} {tx:.3} {ty:.3} Tm", norm_tiny(-sin_a));
+        let _ = writeln!(self.buf, "{} {} {} {} {} {} Tm", f6(cos_a), f6(norm_tiny(-sin_a)), f6(c), f6(d), f3(tx), f3(ty));
         Ok(())
     }
 
@@ -744,14 +830,14 @@ impl<'a> StreamCtx<'a, '_> {
 
         for (line_idx, line) in lines.iter().enumerate() {
             let visual_line: Cow<'_, RichText> = if rich_contains_rtl(line) { Cow::Owned(reorder_rich_text_bidi(line)) } else { Cow::Borrowed(line) };
-            let outlines = outline_visual_rich_text_rotated_with_typography(
+            let outlines = outline_visual_rich_text_rotated_with_typography_and_ctx(
                 &visual_line,
-                0.0,
-                0.0,
+                (0.0, 0.0),
                 text.font_size_pt,
                 0.0,
                 self.typography,
                 self.fallbacks.as_deref_mut(),
+                self.text_ctx,
             );
             if outlines.is_empty() {
                 continue;
@@ -761,18 +847,41 @@ impl<'a> StreamCtx<'a, '_> {
             let v_start = (line_idx as f64) * line_step;
             let xform = TextOutlineTransform { ax: text.anchor_pt.x, ay: text.anchor_pt.y, u_start, v_start, cos_a, sin_a, page_h: self.page_h };
 
+            let logical_line: String = line.spans.iter().map(|s| s.text.as_str()).collect();
+            let tagged = self.begin_actual_text_span(&logical_line);
             for glyph in &outlines {
-                self.emit_single_outlined_glyph(glyph, text.color, text.font_size_pt, &xform)?;
+                self.emit_single_outlined_glyph(glyph, text.color, &xform)?;
+            }
+            if tagged {
+                self.end_actual_text_span();
             }
         }
         Ok(())
+    }
+
+    /// Open a PDF 1.5+ `/Span << /ActualText <FEFF...> >> BDC` marked-content span when emitting
+    /// PDF 1.7 and `text` is non-empty, so outlined or fallback glyphs copy-paste cleanly as exact
+    /// Unicode text (ISO 32000-1 §14.9.4).
+    fn begin_actual_text_span(&mut self, text: &str) -> bool {
+        if self.options.version != PdfVersion::Pdf17 || text.is_empty() {
+            return false;
+        }
+        self.buf.push_str("/Span << /ActualText <FEFF");
+        for unit in text.encode_utf16() {
+            let _ = write!(self.buf, "{unit:04X}");
+        }
+        self.buf.push_str("> >> BDC\n");
+        true
+    }
+
+    fn end_actual_text_span(&mut self) {
+        self.buf.push_str("EMC\n");
     }
 
     fn emit_single_outlined_glyph(
         &mut self,
         glyph: &PositionedGlyphOutline,
         default_color: Rgba8,
-        font_size_pt: f64,
         xform: &TextOutlineTransform,
     ) -> Result<(), PdfError> {
         if glyph.commands.is_empty() {
@@ -783,20 +892,14 @@ impl<'a> StreamCtx<'a, '_> {
             return Ok(());
         }
 
-        let has_close = glyph.commands.iter().any(|c| matches!(c, GlyphOutlineCmd::Close));
+        // All emitted glyph contours are closed filled outlines (`CB-1788`).
         self.buf.push_str("q\n");
         if color.a < 255 {
             self.used.gs_both.insert(color.a);
             let _ = writeln!(self.buf, "/GSa{:03} gs", color.a);
         }
-        if has_close {
-            write_fill_color(&mut self.buf, color, self.color_space);
-            self.buf.push('\n');
-        } else {
-            let stroke_w = checked_pdf_scalar((font_size_pt * 0.08).max(0.4), "outlined glyph stroke width")?;
-            write_stroke_color(&mut self.buf, color, self.color_space);
-            let _ = writeln!(self.buf, " {stroke_w:.3} w 1 J 1 j");
-        }
+        write_fill_color(&mut self.buf, color, self.color_space);
+        self.buf.push('\n');
 
         let mut cur_scene = PointPt::new(0.0, 0.0);
         let mut start_scene = cur_scene;
@@ -804,13 +907,13 @@ impl<'a> StreamCtx<'a, '_> {
             match *cmd {
                 GlyphOutlineCmd::MoveTo { x_pt, y_pt } => {
                     let p = xform.to_pdf(x_pt, y_pt)?;
-                    let _ = writeln!(self.buf, "{:.3} {:.3} m", norm_zero(p.x), norm_zero(p.y));
+                    let _ = writeln!(self.buf, "{} {} m", f3(norm_zero(p.x)), f3(norm_zero(p.y)));
                     cur_scene = PointPt::new(x_pt, y_pt);
                     start_scene = cur_scene;
                 }
                 GlyphOutlineCmd::LineTo { x_pt, y_pt } => {
                     let p = xform.to_pdf(x_pt, y_pt)?;
-                    let _ = writeln!(self.buf, "{:.3} {:.3} l", norm_zero(p.x), norm_zero(p.y));
+                    let _ = writeln!(self.buf, "{} {} l", f3(norm_zero(p.x)), f3(norm_zero(p.y)));
                     cur_scene = PointPt::new(x_pt, y_pt);
                 }
                 GlyphOutlineCmd::QuadTo { cx_pt, cy_pt, x_pt, y_pt } => {
@@ -823,13 +926,13 @@ impl<'a> StreamCtx<'a, '_> {
                     let p3 = xform.to_pdf(x_pt, y_pt)?;
                     let _ = writeln!(
                         self.buf,
-                        "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c",
-                        norm_zero(p1.x),
-                        norm_zero(p1.y),
-                        norm_zero(p2.x),
-                        norm_zero(p2.y),
-                        norm_zero(p3.x),
-                        norm_zero(p3.y),
+                        "{} {} {} {} {} {} c",
+                        f3(norm_zero(p1.x)),
+                        f3(norm_zero(p1.y)),
+                        f3(norm_zero(p2.x)),
+                        f3(norm_zero(p2.y)),
+                        f3(norm_zero(p3.x)),
+                        f3(norm_zero(p3.y)),
                     );
                     cur_scene = PointPt::new(x_pt, y_pt);
                 }
@@ -839,13 +942,13 @@ impl<'a> StreamCtx<'a, '_> {
                     let p3 = xform.to_pdf(x_pt, y_pt)?;
                     let _ = writeln!(
                         self.buf,
-                        "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c",
-                        norm_zero(p1.x),
-                        norm_zero(p1.y),
-                        norm_zero(p2.x),
-                        norm_zero(p2.y),
-                        norm_zero(p3.x),
-                        norm_zero(p3.y),
+                        "{} {} {} {} {} {} c",
+                        f3(norm_zero(p1.x)),
+                        f3(norm_zero(p1.y)),
+                        f3(norm_zero(p2.x)),
+                        f3(norm_zero(p2.y)),
+                        f3(norm_zero(p3.x)),
+                        f3(norm_zero(p3.y)),
                     );
                     cur_scene = PointPt::new(x_pt, y_pt);
                 }
@@ -857,7 +960,7 @@ impl<'a> StreamCtx<'a, '_> {
             self.check_raw_stream_budget()?;
         }
 
-        self.buf.push_str(if has_close { "f\nQ\n" } else { "S\nQ\n" });
+        self.buf.push_str("f\nQ\n");
         Ok(())
     }
 
@@ -889,10 +992,10 @@ impl<'a> StreamCtx<'a, '_> {
             }
             write_fill_color(&mut self.buf, ul.color, self.color_space);
             self.buf.push('\n');
-            let _ = writeln!(self.buf, "{:.3} {:.3} m", p0.x, p0.y);
-            let _ = writeln!(self.buf, "{:.3} {:.3} l", p1.x, p1.y);
-            let _ = writeln!(self.buf, "{:.3} {:.3} l", p2.x, p2.y);
-            let _ = writeln!(self.buf, "{:.3} {:.3} l", p3.x, p3.y);
+            let _ = writeln!(self.buf, "{} {} m", f3(p0.x), f3(p0.y));
+            let _ = writeln!(self.buf, "{} {} l", f3(p1.x), f3(p1.y));
+            let _ = writeln!(self.buf, "{} {} l", f3(p2.x), f3(p2.y));
+            let _ = writeln!(self.buf, "{} {} l", f3(p3.x), f3(p3.y));
             self.buf.push_str("h\nf\nQ\n");
             self.check_raw_stream_budget()?;
         }
@@ -977,93 +1080,92 @@ impl TextOutlineTransform {
     }
 }
 
-fn write_pdf_color(dst: &mut String, color: Rgba8, space: PdfColorSpace, is_stroke: bool) {
-    match space {
-        PdfColorSpace::Srgb => {
-            let r = norm_zero(f64::from(color.r) / 255.0);
-            let g = norm_zero(f64::from(color.g) / 255.0);
-            let b = norm_zero(f64::from(color.b) / 255.0);
-            let op = if is_stroke { "RG" } else { "rg" };
-            let _ = write!(dst, "{r:.3} {g:.3} {b:.3} {op}");
-        }
-        PdfColorSpace::Grayscale => {
-            let r = f64::from(color.r) / 255.0;
-            let g = f64::from(color.g) / 255.0;
-            let b = f64::from(color.b) / 255.0;
-            let luma = norm_zero((0.2126 * r + 0.7152 * g + 0.0722 * b).clamp_or_lo(0.0, 1.0));
-            let op = if is_stroke { "G" } else { "g" };
-            let _ = write!(dst, "{luma:.3} {op}");
-        }
-        PdfColorSpace::Cmyk => {
-            let cmyk = color.to_cmyk();
-            let op = if is_stroke { "K" } else { "k" };
-            let _ = write!(dst, "{:.3} {:.3} {:.3} {:.3} {op}", norm_zero(cmyk.c), norm_zero(cmyk.m), norm_zero(cmyk.y), norm_zero(cmyk.k));
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn miter_join_emits_miter_limit_4_and_outlined_glyphs_always_fill() {
+        let options = PdfExportOptions::default();
+        let typography = ExportTypography::default();
+        let embedded = EmbeddedPdfFonts::empty();
+        let mut usage = Vec::new();
+        let mut images = PdfImageRegistry::default();
+        let mut ocgs = PdfOcgRegistry::default();
+        let mut cumulative_stream_bytes = 0_usize;
+        let mut text_ctx = TextLayoutContext::default();
+        let mut ctx = StreamCtx {
+            buf: String::new(),
+            used: PageResourcesUsed::default(),
+            page_h: 100.0,
+            color_space: PdfColorSpace::Srgb,
+            outline_text: true,
+            options: &options,
+            embedded_fonts: &embedded,
+            doc_face_usage: &mut usage,
+            typography: &typography,
+            fallbacks: None,
+            images: &mut images,
+            ocgs: &mut ocgs,
+            cumulative_raw_stream_bytes: 0,
+            raw_stream_limit: 1024 * 1024,
+            cumulative_stream_bytes: &mut cumulative_stream_bytes,
+            max_output_bytes: 1024 * 1024,
+            text_ctx: &mut text_ctx,
+            path_group_open: false,
+            path_group_clip: None,
+            path_state: PdfPathGraphicsState::default(),
+        };
+        let mut path = Path2D::new();
+        path.commands.push(PathCmd::MoveTo(PointPt::new(10.0, 10.0)));
+        path.commands.push(PathCmd::LineTo(PointPt::new(20.0, 80.0)));
+        path.commands.push(PathCmd::LineTo(PointPt::new(22.0, 10.0)));
+        let miter_stroke = StrokePaint { join: LineJoin::Miter, ..StrokePaint::solid(Rgba8::BLACK, 2.0) };
+        ctx.emit_path(&path, None, Some(miter_stroke), None).expect("emit miter path");
+        ctx.close_path_group();
+        assert!(ctx.buf.contains("0 j 4 M\n"), "miter join must set PDF miter limit 4:\n{}", ctx.buf);
+
+        ctx.buf.clear();
+        let mut state = SelectableTextState {
+            anchor_pt: PointPt::new(10.0, 40.0),
+            base_color: Rgba8::BLACK,
+            font_size_pt: 20.0,
+            cos_a: 1.0,
+            sin_a: 0.0,
+            active_alpha: 255,
+            active_color: Rgba8::BLACK,
+            active_font: None,
+            active_rise: 0.0,
+            active_bold_stroke: false,
+            active_bold_width: 0.0,
+            active_stroke_color: None,
+            active_italic_slant: false,
+            pen_u: 0.0,
+            line_v: 0.0,
+            in_text_block: false,
+            pending_underlines: Vec::new(),
+        };
+        let closed_cmds = vec![
+            GlyphOutlineCmd::MoveTo { x_pt: 0.0, y_pt: 0.0 },
+            GlyphOutlineCmd::LineTo { x_pt: 5.0, y_pt: 0.0 },
+            GlyphOutlineCmd::LineTo { x_pt: 5.0, y_pt: 8.0 },
+            GlyphOutlineCmd::Close,
+        ];
+        let glyphs = vec![PositionedGlyphOutline {
+            codepoint: 'x',
+            origin_x_pt: 0.0,
+            origin_y_pt: 0.0,
+            advance_x_pt: 6.0,
+            color: None,
+            commands: closed_cmds,
+            font_cache_id: 0,
+            glyph_id: 0,
+            font_size_pt: 12.0,
+            synthetic_slant: false,
+            underlined: false,
+        }];
+        ctx.emit_prepared_outlined_segment(&glyphs, "x", 6.0, &mut state).expect("emit outlined glyph");
+        assert!(ctx.buf.contains("f\nQ\n"), "outlined glyphs must fill:\n{}", ctx.buf);
+        assert!(!ctx.buf.contains("S\nQ\n"), "outlined glyphs must not stroke:\n{}", ctx.buf);
     }
-}
-
-fn write_fill_color(dst: &mut String, color: Rgba8, space: PdfColorSpace) {
-    write_pdf_color(dst, color, space, false);
-}
-
-fn write_stroke_color(dst: &mut String, color: Rgba8, space: PdfColorSpace) {
-    write_pdf_color(dst, color, space, true);
-}
-
-fn validate_clip_rect(rect: RectPt, page_h: f64, label: &str) -> Result<[f64; 4], PdfError> {
-    check_finite_rect(rect, label)?;
-    if rect.width < 0.0 || rect.height < 0.0 {
-        return Err(PdfError::InvalidScene { message: format!("PDF {label} dimensions must be non-negative") });
-    }
-    rect_to_pdf_box(rect, page_h, label)
-}
-
-fn validate_path_commands(path: &Path2D, page_h: f64) -> Result<(), PdfError> {
-    let mut cur = PointPt::new(0.0, 0.0);
-    let mut start = cur;
-    for cmd in &path.commands {
-        match *cmd {
-            PathCmd::MoveTo(pt) => {
-                check_finite_pt(pt, "MoveTo")?;
-                let _ = checked_pdf_scalar(page_h - pt.y, "MoveTo.y")?;
-                cur = pt;
-                start = pt;
-            }
-            PathCmd::LineTo(pt) => {
-                check_finite_pt(pt, "LineTo")?;
-                let _ = checked_pdf_scalar(page_h - pt.y, "LineTo.y")?;
-                cur = pt;
-            }
-            PathCmd::QuadTo { control, to } => {
-                check_finite_pt(control, "QuadTo.control")?;
-                check_finite_pt(to, "QuadTo.to")?;
-                let _ = checked_pdf_scalar((1.0 / 3.0) * cur.x + (2.0 / 3.0) * control.x, "QuadTo.c1.x")?;
-                let _ = checked_pdf_scalar(page_h - ((1.0 / 3.0) * cur.y + (2.0 / 3.0) * control.y), "QuadTo.c1.y")?;
-                let _ = checked_pdf_scalar((1.0 / 3.0) * to.x + (2.0 / 3.0) * control.x, "QuadTo.c2.x")?;
-                let _ = checked_pdf_scalar(page_h - ((1.0 / 3.0) * to.y + (2.0 / 3.0) * control.y), "QuadTo.c2.y")?;
-                let _ = checked_pdf_scalar(page_h - to.y, "QuadTo.to.y")?;
-                cur = to;
-            }
-            PathCmd::CubicTo { c1, c2, to } => {
-                check_finite_pt(c1, "CubicTo.c1")?;
-                check_finite_pt(c2, "CubicTo.c2")?;
-                check_finite_pt(to, "CubicTo.to")?;
-                let _ = checked_pdf_scalar(page_h - c1.y, "CubicTo.c1.y")?;
-                let _ = checked_pdf_scalar(page_h - c2.y, "CubicTo.c2.y")?;
-                let _ = checked_pdf_scalar(page_h - to.y, "CubicTo.to.y")?;
-                cur = to;
-            }
-            PathCmd::Close => {
-                cur = start;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn check_finite_pt(pt: PointPt, label: &str) -> Result<(), PdfError> {
-    if !pt.x.is_finite() || !pt.y.is_finite() {
-        return Err(PdfError::InvalidScene { message: format!("non-finite coordinate in {label}") });
-    }
-    Ok(())
 }

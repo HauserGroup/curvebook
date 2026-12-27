@@ -103,7 +103,7 @@ impl RowMetrics {
 
         scratch.sorted.clear();
         scratch.sorted.extend_from_slice(values);
-        scratch.sorted.sort_by(f64::total_cmp);
+        scratch.sorted.sort_unstable_by(f64::total_cmp);
         let min = scratch.sorted.first().copied().filter(|v| v.is_finite());
         let max = scratch.sorted.last().copied().filter(|v| v.is_finite());
         let range = match (min, max) {
@@ -280,7 +280,16 @@ pub fn execute_row_statistics(
     };
 
     let tab = build_row_stats_tab(&series_list, &row_labels, spec.summary, conf, upper_p, non_pos_rows, pre_summarized_note);
-    let analyzable = build_analyzable_sheet(source, analysis, spec.summary, &selected, &series_list, &row_labels, upper_p, ctx)?;
+    let analyzable = build_analyzable_sheet(&RowStatsAnalyzableInput {
+        source,
+        analysis,
+        summary: spec.summary,
+        selected: &selected,
+        series_list: &series_list,
+        row_labels: &row_labels,
+        upper_p,
+        ctx,
+    })?;
 
     let mut sheet = ResultSheet::new(analysis.clone())?;
     sheet.status = ResultStatus::UpToDate;
@@ -393,15 +402,23 @@ fn extract_column_row_stats(
     let mut rows = Vec::with_capacity(row_count);
     let mut non_pos = 0_usize;
     let is_pre_sum = col.subcolumn_mode.is_pre_summarized();
+    let supports_parametric = col.subcolumn_mode.supports_parametric_moments();
+    let mut read_any_pre_sum = false;
     let mut scratch = RowStatsScratch { active: Vec::with_capacity(selected.len()), ..RowStatsScratch::default() };
 
     for r in 0..row_count {
         scratch.active.clear();
         for &c in selected {
             if let Some(subcells) = col.data_sets.get(c).and_then(|ds| ds.cells.get(r)) {
-                if is_pre_sum {
+                if supports_parametric {
+                    if let Some(pt) = SummarizedPoint::reconstruct(col.subcolumn_mode, subcells)? {
+                        scratch.active.push(pt.mean);
+                        read_any_pre_sum = true;
+                    }
+                } else if is_pre_sum {
                     if let Some(v) = subcells.first().and_then(Cell::active_number) {
                         scratch.active.push(v);
+                        read_any_pre_sum = true;
                     }
                 } else {
                     for cell in subcells {
@@ -421,7 +438,7 @@ fn extract_column_row_stats(
         rows.push(m);
     }
     let labels = fallback_row_labels(&col.row_titles, row_count);
-    Ok((vec![SeriesRowStats { title: String::from("Row Summary"), rows }], labels, non_pos, false))
+    Ok((vec![SeriesRowStats { title: String::from("Row Summary"), rows }], labels, non_pos, read_any_pre_sum))
 }
 
 fn extract_mv_row_stats(
@@ -697,17 +714,19 @@ fn metrics_to_subcells(m: &RowMetrics, summary: RowSummaryKind) -> Vec<Cell> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_analyzable_sheet(
-    source: &DataSheet,
-    analysis: &AnalysisSpec,
+struct RowStatsAnalyzableInput<'a> {
+    source: &'a DataSheet,
+    analysis: &'a AnalysisSpec,
     summary: RowSummaryKind,
-    selected: &[usize],
-    series_list: &[SeriesRowStats],
-    row_labels: &[String],
+    selected: &'a [usize],
+    series_list: &'a [SeriesRowStats],
+    row_labels: &'a [String],
     upper_p: f64,
-    ctx: &TransformContext<'_>,
-) -> Result<DataSheet, TransformError> {
+    ctx: &'a TransformContext<'a>,
+}
+
+fn build_analyzable_sheet(input: &RowStatsAnalyzableInput<'_>) -> Result<DataSheet, TransformError> {
+    let RowStatsAnalyzableInput { source, analysis, summary, selected, series_list, row_labels, upper_p, ctx } = *input;
     let data_id = ctx.output_id.clone().unwrap_or_else(|| bounded_suffixed_str(analysis.id.as_str(), "-row-stats", MAX_SHEET_ID_BYTES));
     let data_title =
         ctx.output_title.clone().unwrap_or_else(|| bounded_suffixed_str(analysis.effective_title(), " (Row Statistics)", MAX_TITLE_BYTES));
@@ -793,4 +812,39 @@ fn build_mv_row_stats_archetype(
     }
     let mv = MultipleVariablesTable { row_titles: row_labels.to_vec(), row_titles_expanded: !row_labels.is_empty(), variables };
     Ok(TableArchetype::MultipleVariables(mv))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::execute_row_statistics;
+    use crate::error::TransformError;
+    use crate::ops::TransformContext;
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, RowStatisticsSpec, RowSummaryKind, SubcolumnMode, TableArchetype,
+    };
+
+    #[test]
+    fn column_row_stats_validates_parametric_summary_and_emits_pre_summarized_note() {
+        // pre-summarized ColumnTable must validate via SummarizedPoint::reconstruct and emit footnote.
+        let mut bad_col = ColumnTable::new_with_subcolumns(ColumnDesignHint::default(), SubcolumnMode::MeanSdN, 2, 2).unwrap();
+        bad_col.data_sets[0].cells[0] = vec![Cell::number(10.0), Cell::number(-1.0), Cell::number(3.0)];
+        bad_col.data_sets[1].cells[0] = vec![Cell::number(12.0), Cell::number(1.0), Cell::number(3.0)];
+        let bad_sheet = DataSheet::new("col-rs-bad", "Bad", TableArchetype::Column(bad_col)).unwrap();
+        let spec = RowStatisticsSpec { summary: RowSummaryKind::MeanSd, upper_percentile: None };
+        let an_bad = AnalysisSpec::new("an-rs-bad", bad_sheet.id.clone(), AnalysisKind::RowStatistics(spec.clone())).unwrap();
+        let err = execute_row_statistics(&bad_sheet, &an_bad, &spec, &TransformContext::default()).unwrap_err();
+        assert!(matches!(err, TransformError::SummaryPoint(_)), "expected SummaryPoint error, got {err:?}");
+
+        let mut ok_col = ColumnTable::new_with_subcolumns(ColumnDesignHint::default(), SubcolumnMode::MeanSdN, 2, 2).unwrap();
+        ok_col.data_sets[0].cells[0] = vec![Cell::number(10.0), Cell::number(1.0), Cell::number(3.0)];
+        ok_col.data_sets[1].cells[0] = vec![Cell::number(14.0), Cell::number(2.0), Cell::number(3.0)];
+        let ok_sheet = DataSheet::new("col-rs-ok", "Ok", TableArchetype::Column(ok_col)).unwrap();
+        let an_ok = AnalysisSpec::new("an-rs-ok", ok_sheet.id.clone(), AnalysisKind::RowStatistics(spec.clone())).unwrap();
+        let res = execute_row_statistics(&ok_sheet, &an_ok, &spec, &TransformContext::default()).unwrap();
+        assert!(
+            res.tabs[0].footnotes.iter().any(|f| f.contains("pre-summarized")),
+            "expected pre-summarized provenance footnote, got {:?}",
+            res.tabs[0].footnotes
+        );
+    }
 }

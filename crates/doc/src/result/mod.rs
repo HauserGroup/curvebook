@@ -4,10 +4,14 @@
 //! (`docs/architecture.md`, `docs/implementation/statistics-implementation.md` §6, `docs/implementation/curve-fitting-implementation.md` §2).
 
 mod accounting;
+mod comparison_cells;
 mod error_code;
 mod scope;
+#[cfg(test)]
+mod validate_tests;
 
 pub use accounting::{ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting};
+pub use comparison_cells::ComparisonCell;
 pub use error_code::{ErrorCategory, ErrorCode};
 pub use scope::{analysis_uses_xy_x, analyzed_column_indices, count_excluded_cells_scoped, resolve_result_excluded_cell_count};
 
@@ -20,6 +24,15 @@ use crate::links::DataSheet;
 
 /// Maximum number of [`ResultTab`] tables allowed on a single [`ResultSheet`].
 pub const MAX_RESULT_TABS: usize = 256;
+
+/// Maximum number of rows (or row labels) allowed in a single [`ResultTab`].
+pub const MAX_RESULT_TAB_ROWS: usize = crate::error::MAX_ROWS;
+
+/// Maximum number of column headers allowed in a single [`ResultTab`].
+pub const MAX_RESULT_TAB_COLUMNS: usize = 4_096;
+
+/// Maximum number of footnotes allowed on a single [`ResultTab`].
+pub const MAX_RESULT_TAB_FOOTNOTES: usize = 1_024;
 
 /// Maximum number of [`ResultScalarEntry`] items allowed on a single [`ResultSheet`].
 pub const MAX_RESULT_SCALARS: usize = 100_000;
@@ -93,6 +106,8 @@ pub enum ResultStatus {
     Imported,
     /// Preserved read-only imported snapshot whose upstream source table was edited or removed after import; cached tabs remain inspectable as a stale snapshot.
     ImportedStale,
+    /// Frozen computed result snapshot whose upstream source table or dependency was edited or removed while frozen; cached outputs remain inspectable until unfrozen.
+    FrozenStale,
     /// Most recent recalculation failed; [`ResultSheet::lookup_scalar`] returns `None` while failed so stale values never propagate through hooks.
     Failed {
         /// Machine-readable failure classification.
@@ -512,8 +527,11 @@ pub struct ResultSheet {
     pub id: SheetId,
     /// Persisted [`AnalysisSpec`] configuration that produced (or will produce) this result sheet.
     pub analysis: AnalysisSpec,
-    /// Current reactive recalculation state (`Dirty`, `UpToDate`, `Imported`, `ImportedStale`, or `Failed`).
+    /// Current reactive recalculation state (`Dirty`, `UpToDate`, `Imported`, `ImportedStale`, `FrozenStale`, or `Failed`).
     pub status: ResultStatus,
+    /// When `true`, pauses reactive DAG recalculation and locks this result sheet as a read-only snapshot (`R34.14`).
+    #[serde(default)]
+    pub frozen: bool,
     /// Whether this result was computed natively by CurveBook or preserved as an imported read-only snapshot.
     #[serde(default)]
     pub provenance: ResultProvenance,
@@ -526,6 +544,10 @@ pub struct ResultSheet {
     pub scalars: Vec<ResultScalarEntry>,
     /// Pairwise comparison records consumed by live significance brackets and compact letter displays on graphs.
     pub pairwise_comparisons: Vec<PairwiseComparisonRecord>,
+    /// Source-table cell of each group number in `pairwise_comparisons` that stands for one cell of a
+    /// Grouped table; empty for other comparisons.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comparison_cells: Vec<ComparisonCell>,
     /// Sampled regression, survival, or ROC curves with optional confidence/prediction bands for graph overlays.
     pub fitted_curves: crate::SharedVec<FittedCurveOverlay>,
     /// Source observations excluded by ROUT when fitting the curves in this result.
@@ -562,11 +584,13 @@ impl ResultSheet {
             id: analysis.id.clone(),
             analysis,
             status,
+            frozen: false,
             provenance,
             analyzable_data: None,
             tabs: crate::SharedVec::new(),
             scalars: Vec::new(),
             pairwise_comparisons: Vec::new(),
+            comparison_cells: Vec::new(),
             fitted_curves: crate::SharedVec::new(),
             eliminated_outliers: Vec::new(),
             checklist: Vec::new(),
@@ -606,11 +630,13 @@ impl ResultSheet {
             id: _,
             analysis: _,
             status: _,
+            frozen: _,
             provenance: _,
             analyzable_data,
             tabs,
             scalars,
             pairwise_comparisons,
+            comparison_cells,
             fitted_curves,
             eliminated_outliers,
             checklist,
@@ -626,6 +652,7 @@ impl ResultSheet {
         tabs.clear();
         scalars.clear();
         pairwise_comparisons.clear();
+        comparison_cells.clear();
         fitted_curves.clear();
         eliminated_outliers.clear();
         checklist.clear();
@@ -635,21 +662,19 @@ impl ResultSheet {
         bootstrap_distributions.clear();
     }
 
-    /// Look up attached diagnostic metadata for `(tab_id, row, col)` if present.
+    /// Look up attached diagnostic metadata for `(tab_id, row, col)` if present in `O(log D)` time.
     ///
-    /// Uses `O(log D)` binary search when `cell_details` is sorted (via [`Self::sort_cell_details`])
-    /// and falls back to a linear scan if a caller pushed entries without sorting.
+    /// Requires `cell_details` to be sorted by `(tab_id, row, col)` via [`Self::sort_cell_details`],
+    /// which deserialization and engine recalculation maintain automatically.
     #[must_use]
     pub fn cell_detail(&self, tab_id: &str, row: usize, col: usize) -> Option<&ResultCellDetail> {
         if self.cell_details.is_empty() {
             return None;
         }
-        if let Ok(idx) =
-            self.cell_details.binary_search_by(|d| d.tab_id.as_str().cmp(tab_id).then_with(|| d.row.cmp(&row)).then_with(|| d.col.cmp(&col)))
-        {
-            return self.cell_details.get(idx);
-        }
-        self.cell_details.iter().find(|d| d.tab_id == tab_id && d.row == row && d.col == col)
+        self.cell_details
+            .binary_search_by(|d| d.tab_id.as_str().cmp(tab_id).then_with(|| d.row.cmp(&row)).then_with(|| d.col.cmp(&col)))
+            .ok()
+            .and_then(|idx| self.cell_details.get(idx))
     }
 
     /// Construct an imported read-only [`ResultSheet`] with [`ResultStatus::Imported`] and [`ResultProvenance::Imported`].
@@ -672,6 +697,17 @@ impl ResultSheet {
         Ok(sheet)
     }
 
+    /// Return the optional navigator color tag assigned to this result sheet.
+    #[must_use]
+    pub const fn color_tag(&self) -> Option<Rgba8> {
+        self.color_tag
+    }
+
+    /// Assign or clear the navigator color tag for this result sheet.
+    pub fn set_color_tag(&mut self, color: Option<Rgba8>) {
+        self.color_tag = color;
+    }
+
     /// Return `true` when this result sheet is an imported read-only snapshot (whether fresh or stale).
     #[must_use]
     pub const fn is_imported(&self) -> bool {
@@ -687,11 +723,18 @@ impl ResultSheet {
         !self.provenance.is_imported() && matches!(self.status, ResultStatus::UpToDate)
     }
 
+    /// Return `true` when this result sheet holds natively computed outputs usable by downstream
+    /// readers (either [`ResultStatus::UpToDate`] or a frozen snapshot in [`ResultStatus::FrozenStale`]).
+    #[must_use]
+    pub const fn is_computed_readable(&self) -> bool {
+        !self.provenance.is_imported() && matches!(self.status, ResultStatus::UpToDate | ResultStatus::FrozenStale)
+    }
+
     /// Return `true` when this result sheet carries displayable output tables, overlays, or comparisons
-    /// (`UpToDate`, `Imported`, or `ImportedStale`).
+    /// (`UpToDate`, `FrozenStale`, `Imported`, or `ImportedStale`).
     #[must_use]
     pub const fn has_displayable_output(&self) -> bool {
-        matches!(self.status, ResultStatus::UpToDate | ResultStatus::Imported | ResultStatus::ImportedStale)
+        matches!(self.status, ResultStatus::UpToDate | ResultStatus::FrozenStale | ResultStatus::Imported | ResultStatus::ImportedStale)
     }
 
     /// Validate result sheet identifier bounds, analysis spec, provenance invariants, finite numeric outputs, origin metadata, and floating notes.
@@ -712,6 +755,9 @@ impl ResultSheet {
         } else {
             if matches!(self.status, ResultStatus::Imported | ResultStatus::ImportedStale) {
                 return Err(DocError::InvalidResultSheet { reason: "computed result sheet cannot have Imported or ImportedStale status" });
+            }
+            if matches!(self.status, ResultStatus::FrozenStale) && !self.frozen {
+                return Err(DocError::InvalidResultSheet { reason: "FrozenStale status requires ResultSheet::frozen == true" });
             }
             if matches!(self.analysis.kind, AnalysisKind::ImportedSnapshot(_)) {
                 return Err(DocError::InvalidResultSheet { reason: "ImportedSnapshot analysis requires Imported result provenance" });
@@ -737,6 +783,22 @@ impl ResultSheet {
         for tab in &self.tabs {
             validate_title(&tab.id)?;
             validate_title(&tab.title)?;
+            if tab.rows.len() > MAX_RESULT_TAB_ROWS {
+                return Err(DocError::TooManyRows { count: tab.rows.len(), max: MAX_RESULT_TAB_ROWS });
+            }
+            if tab.column_headers.len() > MAX_RESULT_TAB_COLUMNS {
+                return Err(DocError::TooManyDataSets { count: tab.column_headers.len(), max: MAX_RESULT_TAB_COLUMNS });
+            }
+            if tab.row_labels.len() > MAX_RESULT_TAB_ROWS {
+                return Err(DocError::TooManyRows { count: tab.row_labels.len(), max: MAX_RESULT_TAB_ROWS });
+            }
+            if tab.footnotes.len() > MAX_RESULT_TAB_FOOTNOTES {
+                return Err(DocError::TooManyCells { count: tab.footnotes.len(), max: MAX_RESULT_TAB_FOOTNOTES });
+            }
+            let rectangular_cells = tab.rows.len().checked_mul(tab.column_headers.len());
+            if rectangular_cells.is_none_or(|n| n > crate::error::MAX_RESULT_TAB_CELLS) {
+                return Err(DocError::TooManyCells { count: rectangular_cells.unwrap_or(usize::MAX), max: crate::error::MAX_RESULT_TAB_CELLS });
+            }
             total_tab_text_bytes = total_tab_text_bytes.saturating_add(tab.id.len()).saturating_add(tab.title.len());
             for header in &tab.column_headers {
                 validate_title(header)?;
@@ -894,11 +956,11 @@ impl ResultSheet {
 
     /// Resolve a hooked scalar by case-insensitive parameter key and optional dataset index.
     ///
-    /// Returns `None` for non-[`ResultStatus::UpToDate`] or imported result sheets so imported
+    /// Returns `None` for non-readable (`Dirty`/`Failed`) or imported result sheets so imported
     /// snapshots never leak into live constant hooks or downstream computations.
     #[must_use]
     pub fn lookup_scalar(&self, key: &str, data_set_index: Option<usize>) -> Option<f64> {
-        if !self.is_computed_up_to_date() {
+        if !self.is_computed_readable() {
             return None;
         }
         let needle = key.trim();
@@ -910,24 +972,24 @@ impl ResultSheet {
     }
 
     /// Complete-case pairing counts recorded by a paired analysis, or `None` when this result is not
-    /// up to date or its analysis records no pairing (see [`PairedObservationAccounting`]).
+    /// readable or its analysis records no pairing (see [`PairedObservationAccounting`]).
     #[must_use]
     pub fn paired_observation_accounting(&self) -> Option<PairedObservationAccounting> {
         PairedObservationAccounting::from_result(self)
     }
 
     /// Structured observation accounting recorded by this analysis, or `None` when this result is
-    /// not computed and up to date (see [`ObservationAccounting`]).
+    /// not computed and readable (see [`ObservationAccounting`]).
     #[must_use]
     pub fn observation_accounting(&self) -> Option<&ObservationAccounting> {
-        self.observation_accounting.as_ref().filter(|_| self.is_computed_up_to_date())
+        self.observation_accounting.as_ref().filter(|_| self.is_computed_readable())
     }
 
     /// Structured runtime *P*-value calculation method recorded by this analysis, or `None` when
-    /// this result is not computed and up to date or uses a fixed method (see [`RuntimePValueMethod`]).
+    /// this result is not computed and readable or uses a fixed method (see [`RuntimePValueMethod`]).
     #[must_use]
     pub fn runtime_p_value_method(&self) -> Option<&RuntimePValueMethod> {
-        self.p_value_method.as_ref().filter(|_| self.is_computed_up_to_date())
+        self.p_value_method.as_ref().filter(|_| self.is_computed_readable())
     }
 }
 
@@ -937,11 +999,15 @@ pub(crate) struct RawResultSheet {
     analysis: AnalysisSpec,
     status: ResultStatus,
     #[serde(default)]
+    frozen: bool,
+    #[serde(default)]
     provenance: ResultProvenance,
     analyzable_data: Option<crate::links::RawDataSheet>,
     tabs: Vec<ResultTab>,
     scalars: Vec<ResultScalarEntry>,
     pairwise_comparisons: Vec<PairwiseComparisonRecord>,
+    #[serde(default)]
+    comparison_cells: Vec<ComparisonCell>,
     fitted_curves: Vec<FittedCurveOverlay>,
     #[serde(default)]
     eliminated_outliers: Vec<crate::SourceCellId>,
@@ -966,11 +1032,13 @@ impl ResultSheet {
             id: raw.id,
             analysis: raw.analysis,
             status: raw.status,
+            frozen: raw.frozen,
             provenance: raw.provenance,
             analyzable_data: raw.analyzable_data.map(crate::DataSheet::from_raw),
             tabs: raw.tabs.into(),
             scalars: raw.scalars,
             pairwise_comparisons: raw.pairwise_comparisons,
+            comparison_cells: raw.comparison_cells,
             fitted_curves: raw.fitted_curves.into(),
             eliminated_outliers: raw.eliminated_outliers,
             checklist: raw.checklist,
@@ -989,8 +1057,11 @@ impl ResultSheet {
 
 impl_validated_sheet_deserialize!(ResultSheet, RawResultSheet);
 
-/// Re-exported canonical significant-digits formatter from [`curvebook_math`].
+mod rounding;
+
+/// Re-exported canonical significant-digits and SE-driven display formatters from [`curvebook_math`] and `rounding`.
 pub use curvebook_math::format_significant_digits;
+pub use rounding::{ResultTabSeContext, format_ci_bounds_with_se, format_estimate_with_se, format_with_decimal_places, se_decimal_places};
 
 #[cfg(test)]
 mod tests {

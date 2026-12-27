@@ -77,16 +77,11 @@ fn fa_sec08_03_one_site_hill_and_allosteric_sigmoidal_normalized_no_nan() {
             ("underflow", 1e-30, [100.0, 1.0, 20.0], 0.0, 1e-12, 1e-12),
             ("c/kd inf", 1e200, [100.0, 1e-200, 0.05], 100.0, 1e-12, 1e-12),
             ("c/kd tiny", 1e-200, [100.0, 1e200, 0.05], 1e-18, 1e-6, 1e-24),
+            ("neg h overflow", 1e-30, [100.0, 1.0, -20.0], 100.0, 1e-12, 1e-12),
         ] {
             assert_approx_eq(model.eval(&[x], &p, 0).unwrap(), exp, atol, rtol, &format!("{label} {tag}"));
         }
-        for (x, p) in [
-            (f64::NAN, [100.0, 1.0, 1.0]),
-            (1.0, [100.0, 1.0, f64::NAN]),
-            (1.0, [f64::NAN, 1.0, 1.0]),
-            (0.0, [100.0, 1.0, -1.0]),
-            (1e-30, [100.0, 1.0, -20.0]),
-        ] {
+        for (x, p) in [(f64::NAN, [100.0, 1.0, 1.0]), (1.0, [100.0, 1.0, f64::NAN]), (1.0, [f64::NAN, 1.0, 1.0]), (0.0, [100.0, 1.0, -1.0])] {
             assert_eq!(model.eval(&[x], &p, 0), None);
         }
     }
