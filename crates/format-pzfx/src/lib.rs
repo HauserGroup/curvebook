@@ -5,7 +5,7 @@
 //!
 //! Submodules:
 //! - [`import`]: Full `.pzfx` XML importer supporting encoding detection, XSLT-wrapped documents,
-//!   opaque `<Template>` body skipping up to 128 MiB, `<Table>` / `<HugeTable>` / `<Table1024>`,
+//!   opaque `<Template>` body skipping up to 256 MiB, `<Table>` / `<HugeTable>` / `<Table1024>`,
 //!   `ExtTableType` (`Nested` / `MultipleVariables`), v9 2-subcolumn `MeanSd` / `MeanSem` modes,
 //!   `<SubColumnTitles>`, `Decimals`, per-table `<Info>` links, sequence ordering & selection,
 //!   colour tags, rich text, and Symbol-font decoding.

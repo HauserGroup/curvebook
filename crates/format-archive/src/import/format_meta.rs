@@ -15,6 +15,7 @@ use crate::schema_meta::{RawSheetAlignTarget, RawSheetAlignment};
 
 use super::MAX_PROJECT_CELLS;
 use super::external::{ExternalBuildInput, OffsetSubcolMapping, parse_x_cell};
+use super::layout_checks::table_label;
 
 /// Assemble optional [`TableFormatMetadata`] for an imported `.prism` [`curvebook_doc::DataSheet`].
 pub(super) fn build_external_format_metadata(
@@ -406,7 +407,10 @@ pub(super) fn resolve_x_layout(
         }
     }
     let fmt = sheet_meta.table.x_data_set_format.as_deref().or_else(|| x_set.and_then(|s| s.format.as_deref())).unwrap_or("y_single").trim();
-    Some(match fmt.to_ascii_lowercase().as_str() {
+    // CSV columns the X dataset declares; 0 when it says nothing.
+    let declared = x_set.map_or(0, |s| s.replicates.len());
+    let numbers = |cols: usize, subcolumn_mode| (cols, XColumnMode::Numbers { subcolumn_mode });
+    let (x_cols, x_mode) = match fmt.to_ascii_lowercase().as_str() {
         "series" => {
             let rep = x_set.and_then(|s| s.replicates.first());
             let start = rep.and_then(|r| r.start_value).unwrap_or_else(|| {
@@ -432,7 +436,13 @@ pub(super) fn resolve_x_layout(
                 x_set.and_then(|s| s.date_time_units.clone()).or_else(|| sheet_meta.date_time_units.clone()).unwrap_or_else(|| String::from("Time"));
             (1, XColumnMode::DateOrElapsedTime { unit_label })
         }
-        "y_errorbar" => (2, XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSd }),
+        "y_single" => numbers(1, SubcolumnMode::Single),
+        // CV formats store the SD, as they do for Y.
+        "y_errorbar" | "y_sd" | "y_cv" => numbers(2, SubcolumnMode::MeanSd),
+        "y_se" => numbers(2, SubcolumnMode::MeanSem),
+        "y_sd_n" | "y_cv_n" => numbers(3, SubcolumnMode::MeanSdN),
+        "y_se_n" => numbers(3, SubcolumnMode::MeanSemN),
+        "y_replicates" if declared > 1 => numbers(declared, SubcolumnMode::RawReplicates(declared)),
         "date" => {
             let unit_label =
                 x_set.and_then(|s| s.date_time_units.clone()).or_else(|| sheet_meta.date_time_units.clone()).unwrap_or_else(|| String::from("Date"));
@@ -443,6 +453,30 @@ pub(super) fn resolve_x_layout(
                 x_set.and_then(|s| s.date_time_units.clone()).or_else(|| sheet_meta.date_time_units.clone()).unwrap_or_else(|| String::from("Date"));
             (2, XColumnMode::DateOrElapsedTime { unit_label })
         }
-        _ => (1, XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }),
-    })
+        _ if declared == 1 => numbers(1, SubcolumnMode::Single),
+        _ => {
+            warnings.push(ImportWarning::new(
+                ImportWarningKind::UnsupportedTableType,
+                sheet_uid,
+                format!(
+                    "X data format `{fmt}` on {} does not say how many columns hold X, so the Y columns cannot be located; skipping table",
+                    table_label(sheet_meta, sheet_uid)
+                ),
+            ));
+            return None;
+        }
+    };
+    // A series keeps its values in the dataset file, not in the CSV.
+    if x_cols > 0 && declared > 0 && declared != x_cols {
+        warnings.push(ImportWarning::new(
+            ImportWarningKind::UnsupportedTableType,
+            sheet_uid,
+            format!(
+                "X dataset on {} declares {declared} column(s) but format `{fmt}` uses {x_cols}, so the Y columns cannot be located; skipping table",
+                table_label(sheet_meta, sheet_uid)
+            ),
+        ));
+        return None;
+    }
+    Some((x_cols, x_mode))
 }

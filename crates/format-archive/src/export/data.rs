@@ -18,7 +18,9 @@ use super::format_meta::{
     resolve_y_format_attrs,
 };
 use super::richtext::encode_rich_text_value;
-use super::xy_x::{ExportedXyXRow, compute_cv_sd, convert_xy_x_row, elapsed_milliseconds, format_elapsed_hms, x_is_date_text, xy_x_export_width};
+use super::xy_x::{
+    ExportedXyXRow, XConversionLosses, compute_cv_sd, convert_xy_x_row, elapsed_milliseconds, format_elapsed_hms, x_is_date_text, xy_x_export_width,
+};
 pub(super) use super::xy_x::{normalize_datetime_unit, requires_numeric_elapsed_x};
 use super::{ExportCtx, SCHEMA_DATA_SET};
 
@@ -455,7 +457,9 @@ fn write_dataset_cols_csv_row(
                             csv.write_field("", false);
                         }
                     }
-                    _ => write_cell_opt(csv, row.get(1), csv_opts),
+                    // A %CV without a mean must not pass for an SD; text says what it is.
+                    (None, Some(_)) => csv.write_field("", false),
+                    (_, None) => write_cell_opt(csv, row.get(1), csv_opts),
                 }
                 write_cell_opt(csv, row.get(2), csv_opts);
             }
@@ -789,10 +793,13 @@ fn write_xy_x_dataset(
         }
         XColumnMode::Numbers { subcolumn_mode } => {
             let (fmt, emit_subs) = xy_x_export_width(*subcolumn_mode);
+            let mut losses = XConversionLosses::default();
             let mut exported_cols: Vec<Vec<Cell>> = vec![Vec::with_capacity(row_count); emit_subs];
             for r in 0..row_count {
                 let row = xy.x_cells.get(r).map(Vec::as_slice).unwrap_or(&[]);
-                match convert_xy_x_row(*subcolumn_mode, row) {
+                let exported_row = convert_xy_x_row(*subcolumn_mode, row);
+                losses.record(*subcolumn_mode, row, &exported_row);
+                match exported_row {
                     ExportedXyXRow::Single(c0) => {
                         if let Some(col0) = exported_cols.first_mut() {
                             col0.push(c0);
@@ -808,6 +815,7 @@ fn write_xy_x_dataset(
                     }
                 }
             }
+            ctx.warnings.extend(losses.messages(sheet_id).map(|msg| ImportWarning::new(ImportWarningKind::CoercedValue, sheet_id, msg)));
             let shared_dec = exported_cols
                 .iter()
                 .filter_map(|col| resolve_explicit_or_inferred_decimals(xy.x_display_decimals, || infer_decimals_from_cells(col.iter(), csv_opts)))
@@ -861,6 +869,8 @@ fn write_dataset_columns_json(
             warned_zero_cv: false,
             warned_overflow: false,
             missing_center_limit_rows: 0,
+            text_limit_cells: 0,
+            missing_mean_cv_rows: 0,
             clamped_limit_rows: 0,
             need_infer: col.display_decimals.is_none(),
         };
@@ -888,8 +898,28 @@ fn write_dataset_columns_json(
                 ImportWarningKind::CoercedValue,
                 sheet_id,
                 format!(
-                    "column `{}` on `{sheet_id}` had {} row(s) with limit values but no central value; limits could not be converted to offsets and were left empty",
+                    "column `{}` on `{sheet_id}` had {} row(s) with limit values but no central value that is a number; limits could not be converted to offsets and were left empty",
                     col.title, acc.missing_center_limit_rows
+                ),
+            ));
+        }
+        if acc.text_limit_cells > 0 {
+            ctx.warnings.push(ImportWarning::new(
+                ImportWarningKind::CoercedValue,
+                sheet_id,
+                format!(
+                    "column `{}` on `{sheet_id}` had {} limit cell(s) with text, which has no offset from the central value; they were left empty",
+                    col.title, acc.text_limit_cells
+                ),
+            ));
+        }
+        if acc.missing_mean_cv_rows > 0 {
+            ctx.warnings.push(ImportWarning::new(
+                ImportWarningKind::CoercedValue,
+                sheet_id,
+                format!(
+                    "column `{}` on `{sheet_id}` had {} row(s) with a %CV but no mean that is a number; the SD could not be calculated and was left empty",
+                    col.title, acc.missing_mean_cv_rows
                 ),
             ));
         }
@@ -968,6 +998,8 @@ struct YMetaAccumulator {
     warned_zero_cv: bool,
     warned_overflow: bool,
     missing_center_limit_rows: usize,
+    text_limit_cells: usize,
+    missing_mean_cv_rows: usize,
     clamped_limit_rows: usize,
     need_infer: bool,
 }
@@ -1002,7 +1034,8 @@ fn inspect_y_row_for_meta(row: &[Cell], subs: usize, transform: ExportSubcolTran
                         record_float_frac(max_frac, 1, sd, csv_opts, need_infer);
                     }
                 }
-                _ => record_cell_frac(max_frac, 1, row.get(1), csv_opts, need_infer),
+                (None, Some(_)) => acc.missing_mean_cv_rows = acc.missing_mean_cv_rows.saturating_add(1),
+                (_, None) => record_cell_frac(max_frac, 1, row.get(1), csv_opts, need_infer),
             }
             record_cell_frac(max_frac, 2, row.get(2), csv_opts, need_infer);
         }
@@ -1014,6 +1047,8 @@ fn inspect_y_row_for_meta(row: &[Cell], subs: usize, transform: ExportSubcolTran
             if center.is_none() && (lower.is_some() || upper.is_some()) {
                 acc.missing_center_limit_rows = acc.missing_center_limit_rows.saturating_add(1);
             }
+            let text_limits = row.iter().skip(1).take(2).filter(|c| matches!(c.value, CellValue::Text(_))).count();
+            acc.text_limit_cells = acc.text_limit_cells.saturating_add(text_limits);
             let mut clamped = false;
             if let (Some(m), Some(u)) = (center, upper) {
                 if u < m {

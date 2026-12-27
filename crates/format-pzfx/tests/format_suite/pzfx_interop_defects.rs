@@ -543,3 +543,82 @@ fn single_replicate_parts_of_whole_and_unbalanced_nested_tables_import_without_f
     let report = import_pzfx_str(&contradicting).unwrap();
     assert!(report.warnings.iter().any(|w| w.message.contains("contradicts")), "{:?}", report.warnings);
 }
+
+/// Import one low/high (or limits) column and return its first row, its titles and all warnings.
+fn import_error_column(y_format: &str, subs: &[(&str, &str)]) -> (Vec<CellValue>, Vec<String>, Vec<String>) {
+    let body: String = subs.iter().map(|(title, v)| format!("<Subcolumn><Title>{title}</Title><d>{v}</d></Subcolumn>")).collect();
+    let xml = PzfxXmlBuilder::new()
+        .table(
+            Tbl::new("t", "TwoWay").y_format(y_format).raw_child(format!("<YColumn Subcolumns=\"{}\"><Title>A</Title>{body}</YColumn>", subs.len())),
+        )
+        .build();
+    let report = import_pzfx_str(&xml).unwrap();
+    let TableArchetype::Grouped(t) = &report.document.data_sheets[0].archetype else { panic!("expected Grouped") };
+    let row = t.data_sets[0].cells[0].iter().map(|c| c.value.clone()).collect();
+    (row, t.data_sets[0].subcolumn_titles.clone(), report.warnings.iter().map(|w| w.message.clone()).collect())
+}
+
+#[test]
+fn one_sided_and_reversed_error_titles_reach_the_matching_side() {
+    use CellValue::{Empty, Number};
+    let n = Number;
+    // (format, subcolumns as (title, value), expected [center, lower, upper], text a warning must hold)
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], [CellValue; 3], Option<&'a str>);
+    let cases: &[Case<'_>] = &[
+        ("low-high", &[("Mean", "10"), ("+Error", "3")], [n(10.0), Empty, n(3.0)], Some("lower error left empty")),
+        ("low-high", &[("Mean", "10"), ("-Error", "2")], [n(10.0), n(2.0), Empty], Some("upper error left empty")),
+        ("low-high", &[("Mean", "10"), ("-Error", "2"), ("+Error", "3")], [n(10.0), n(2.0), n(3.0)], None),
+        ("low-high", &[("Mean", "10"), ("+Error", "3"), ("-Error", "2")], [n(10.0), n(2.0), n(3.0)], Some("reordered")),
+        ("low-high", &[("Mean", "10"), ("+Error", "3"), ("", "2")], [n(10.0), n(2.0), n(3.0)], Some("reordered")),
+        ("low-high", &[("Mean", "10"), ("", "3"), ("-Error", "2")], [n(10.0), n(2.0), n(3.0)], Some("reordered")),
+        // A hyphen inside a name says nothing about the side.
+        ("low-high", &[("Mean", "10"), ("", "2"), ("Anti-X", "3")], [n(10.0), n(2.0), n(3.0)], None),
+        ("upper-lower-limits", &[("Mean", "10"), ("Upper", "13")], [n(10.0), Empty, n(13.0)], Some("lower limit left empty")),
+        ("upper-lower-limits", &[("Mean", "10"), ("Lower", "8")], [n(10.0), n(8.0), Empty], Some("upper limit left empty")),
+        ("upper-lower-limits", &[("Mean", "10"), ("", "13"), ("", "8")], [n(10.0), n(8.0), n(13.0)], None),
+        ("upper-lower-limits", &[("Mean", "10"), ("Lower", "8"), ("", "13")], [n(10.0), n(8.0), n(13.0)], None),
+        ("upper-lower-limits", &[("Mean", "10"), ("", "8"), ("Upper", "13")], [n(10.0), n(8.0), n(13.0)], None),
+        ("median-iqr", &[("Median", "10"), ("Upper", "13"), ("Lower", "8")], [n(10.0), n(8.0), n(13.0)], Some("reordered")),
+        ("median-iqr", &[("Median", "10"), ("Upper", "13")], [n(10.0), Empty, n(13.0)], Some("lower quartile left empty")),
+    ];
+    for (format, subs, expected, warning) in cases {
+        let (row, titles, warnings) = import_error_column(format, subs);
+        assert_eq!(row, expected.to_vec(), "{format} {subs:?}");
+        for (slot, value) in row.iter().enumerate() {
+            let source = subs.iter().find(|(_, v)| matches!(value, Number(x) if *v == x.to_string()));
+            assert_eq!(titles.get(slot).map_or("", String::as_str), source.map_or("", |(t, _)| t), "{format} {subs:?} title {slot}");
+        }
+        match warning {
+            Some(text) => assert!(warnings.iter().any(|m| m.contains(text)), "{format} {subs:?}: {warnings:?}"),
+            None => assert!(!warnings.iter().any(|m| m.contains("left empty") || m.contains("reordered")), "{format} {subs:?}: {warnings:?}"),
+        }
+    }
+}
+
+#[test]
+fn dotted_numbers_in_a_date_column_without_display_dates_are_reported() {
+    let import = |x_format: &str, advanced: &str| {
+        let xml = PzfxXmlBuilder::new()
+            .table(
+                Tbl::new("t", "XY")
+                    .x_format(x_format)
+                    .x_single(Some("Day"), &["9.10", "1.02", "12"])
+                    .raw_child(advanced)
+                    .y_single(Some("Y"), &["1", "2", "3"]),
+            )
+            .build();
+        let report = import_pzfx_str(&xml).unwrap();
+        let TableArchetype::Xy(xy) = &report.document.data_sheets[0].archetype else { panic!("expected XY") };
+        assert_eq!(xy.x_cells[0][0].value, CellValue::Number(9.1));
+        report.warnings.into_iter().map(|w| w.message).filter(|m| m.contains("day.month")).collect::<Vec<_>>()
+    };
+    let messages = import("date", "");
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(messages[0].contains("read 2 ") && messages[0].contains("`9.10`"), "{messages:?}");
+    // Elapsed numbers beside their display dates are the normal layout, and elapsed times are decimals.
+    let shown = r#"<XAdvancedColumn Version="1" Subcolumns="1"><Subcolumn><d>9-Oct</d><d>1-Feb</d><d>12-Mar</d></Subcolumn></XAdvancedColumn>"#;
+    assert!(import("date", shown).is_empty());
+    assert!(import("time", "").is_empty());
+    let blank = r#"<XAdvancedColumn Version="1" Subcolumns="1"><Subcolumn><d/><d/><d/></Subcolumn></XAdvancedColumn>"#;
+    assert_eq!(import("date", blank).len(), 1, "blank display dates settle nothing");
+}

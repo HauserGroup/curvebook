@@ -11,6 +11,7 @@ use curvebook_doc::{
 use super::format_meta::{
     build_external_format_metadata, estimate_csv_dataset_stride, label_unitless_clock_times, parse_external_table_csv, resolve_x_layout,
 };
+use super::layout_checks::{warn_replicate_count_mismatch, warn_x_values};
 use crate::schema::{
     ArchiveIdIndex, ExternalDataSetJson, ExternalDataSheetJson, ExternalDocumentIndex, ExternalInfoSheetJson, ExternalSubColumnTitlesJson, IdLookup,
     parse_strict_iso8601_date, resolve_sheet_title,
@@ -182,7 +183,9 @@ pub(super) fn import_external_data_sheet(
     };
     let csv_text = std::str::from_utf8(&csv_bytes)
         .map_err(|err| FormatError::InvalidZip { reason: format!("table CSV `{csv_path}` is not valid UTF-8: {err}") })?;
-    let csv_opts = CsvOptions { header_rows: 0, has_row_titles: false, parse_asterisk_exclusions: false, ..CsvOptions::csv() };
+    // Blank fields mark missing values here, so words such as `NA` are text that must be kept.
+    let csv_opts =
+        CsvOptions { header_rows: 0, has_row_titles: false, parse_asterisk_exclusions: false, missing_sentinels: Vec::new(), ..CsvOptions::csv() };
     let records = parse_external_table_csv(csv_text, &csv_opts)?;
 
     // Resolve row titles, X dataset, Y datasets, and optional subcolumn titles by whole-stem ID.
@@ -664,6 +667,8 @@ fn build_external_archetype(inp: &ExternalBuildInput<'_>, warnings: &mut Vec<Imp
         TableArchetype::Xy(ref mut xy) if x_csv_cols == 0 => apply_generated_x_excluded_flags(xy, inp.x_set),
         _ => {}
     }
+    warn_replicate_count_mismatch(inp, warnings);
+    warn_x_values(inp, &arch, warnings);
     Ok(arch)
 }
 
@@ -830,37 +835,21 @@ fn extract_standard_normalized_datasets(
         let mut subcolumns = vec![Vec::with_capacity(inp.records.len()); subcol_count];
 
         for (r, rec) in inp.records.iter().enumerate() {
-            if use_swap_3 {
-                // `.prism` `[0: Y, 1: +Err, 2: -Err]` -> CurveBook `[0: Mean, 1: -Err, 2: +Err]`
-                let c_mean = parse_dataset_cell(rec, csv_col_base, r, 0, ds_meta, false, inp.csv_opts);
-                let c_plus = parse_dataset_cell(rec, csv_col_base + 1, r, 1, ds_meta, false, inp.csv_opts);
-                let c_minus = parse_dataset_cell(rec, csv_col_base + 2, r, 2, ds_meta, false, inp.csv_opts);
-                if let Some(s0) = subcolumns.get_mut(0) {
-                    s0.push(c_mean);
-                }
-                if let Some(s1) = subcolumns.get_mut(1) {
-                    s1.push(c_minus);
-                }
-                if let Some(s2) = subcolumns.get_mut(2) {
-                    s2.push(c_plus);
-                }
-            } else if use_dup_2 {
-                let c_mean = parse_dataset_cell(rec, csv_col_base, r, 0, ds_meta, false, inp.csv_opts);
-                let c_err = parse_dataset_cell(rec, csv_col_base + 1, r, 1, ds_meta, false, inp.csv_opts);
-                if let Some(s0) = subcolumns.get_mut(0) {
-                    s0.push(c_mean);
-                }
-                if let Some(s1) = subcolumns.get_mut(1) {
-                    s1.push(c_err.clone());
-                }
-                if let Some(s2) = subcolumns.get_mut(2) {
-                    s2.push(c_err);
-                }
-            } else {
-                for (s, subcol) in subcolumns.iter_mut().enumerate() {
-                    let cell = parse_dataset_cell(rec, csv_col_base + s, r, s, ds_meta, is_text_mode, inp.csv_opts);
-                    subcol.push(cell);
-                }
+            for (s, subcol) in subcolumns.iter_mut().enumerate() {
+                let source = match s {
+                    // `.prism` `[0: Y, 1: +Err, 2: -Err]` -> CurveBook `[0: Mean, 1: -Err, 2: +Err]`
+                    1 if use_swap_3 => 2,
+                    2 if use_swap_3 => 1,
+                    // One shared error fills both sides.
+                    2 if use_dup_2 => 1,
+                    other => other,
+                };
+                // Columns past `ds_width` belong to the next data set.
+                subcol.push(if source < ds_width {
+                    parse_dataset_cell(rec, csv_col_base + source, r, source, ds_meta, is_text_mode, inp.csv_opts)
+                } else {
+                    Cell::empty()
+                });
             }
         }
         csv_col_base = csv_col_base.saturating_add(ds_width);

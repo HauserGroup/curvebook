@@ -260,6 +260,7 @@ pub(crate) fn is_pzfx_numeric_looking_text(s: &str) -> bool {
             | crate::import::PzfxTokenClass::DotNumber(_)
             | crate::import::PzfxTokenClass::CommaNumber(_)
             | crate::import::PzfxTokenClass::AmbiguousThreeDigitComma { .. }
+            | crate::import::PzfxTokenClass::AmbiguousThreeDigitDot { .. }
     )
 }
 
