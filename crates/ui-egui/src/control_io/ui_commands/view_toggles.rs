@@ -90,6 +90,7 @@ fn workspace_layout_json(preset_name: &str, prefs: crate::WorkspaceLayoutPrefere
     map.insert(String::from("trailing_collapsed_rail"), json!(prefs.trailing_collapsed_rail));
     map.insert(String::from("leading_width_pt"), json!(prefs.leading_width_pt));
     map.insert(String::from("trailing_width_pt"), json!(prefs.trailing_width_pt));
+    map.insert(String::from("nav_split_fraction"), json!(prefs.nav_split_fraction));
     Value::Object(map)
 }
 

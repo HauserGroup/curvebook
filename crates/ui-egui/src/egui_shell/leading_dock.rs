@@ -1,5 +1,5 @@
 //! Leading Dock: collapsible Project Navigator (`240 pt -> 36 pt` rail, `Cmd/Ctrl+Shift+N`) +
-//! Scoped Linked Sheets Pane (`~65% / ~35%` split, `Cmd/Ctrl+Shift+L`)
+//! Scoped Linked Sheets pane (`68% / 32%` steady user-controlled split, `Cmd/Ctrl+Shift+L`)
 //! (`docs/implementation/gui-layout-spec.md` §4, `R15.3`).
 
 mod context_menu;
@@ -38,11 +38,10 @@ pub use tree_rows::data_sheet_table_kind_icon;
 
 use context_menu::render_navigator_context_menu;
 use drag_drop::finalize_drag_state;
-use family_pane::{estimate_family_needed_height, render_family_collapsed_strip, render_family_pane};
+use family_pane::{render_family_collapsed_strip, render_family_pane};
 use state::{
     NavFrameSignals, NavigatorTreeCtx, RailIconButtonSpec, RailIconKind, VisibleNavNode, begin_inline_rename, clear_inline_rename,
-    collect_visible_nav_nodes, estimate_navigator_needed_height, handle_navigator_keyboard, is_sheet_frozen, solve_family_pane_height,
-    sync_navigator_selection,
+    collect_visible_nav_nodes, handle_navigator_keyboard, is_sheet_frozen, solve_nav_split_heights, sync_navigator_selection,
 };
 use tree_rows::{render_clipped_label, render_folder_navigator_tree, render_nested_navigator_tree};
 
@@ -53,7 +52,6 @@ pub struct LeadingDockEguiState {
     pub last_synced_query: String,
     pub kind_chip: NavigatorKindChip,
     pub nav_split_fraction: f32,
-    pub family_split_user_pinned: bool,
     pub selected_sheet_ids: BTreeSet<SheetId>,
     pub selection_anchor_sheet_id: Option<SheetId>,
     pub last_synced_active_sheet_id: Option<SheetId>,
@@ -79,8 +77,7 @@ impl Default for LeadingDockEguiState {
             search_draft: String::new(),
             last_synced_query: String::new(),
             kind_chip: NavigatorKindChip::All,
-            nav_split_fraction: 0.65,
-            family_split_user_pinned: false,
+            nav_split_fraction: crate::workspace_prefs::DEFAULT_NAV_SPLIT_FRACTION,
             selected_sheet_ids: BTreeSet::new(),
             selection_anchor_sheet_id: None,
             last_synced_active_sheet_id: None,
@@ -174,7 +171,6 @@ pub fn render_leading_dock(
         let mut signals = NavFrameSignals::default();
         let full_rect = ui.available_rect_before_wrap();
         let inner_h = full_rect.height().max(120.0);
-        state.nav_split_fraction = state.nav_split_fraction.clamp_or_lo(0.30, 0.85);
         if state.last_synced_query != app.nav.search_query {
             state.search_draft = app.nav.search_query.clone();
             state.last_synced_query = app.nav.search_query.clone();
@@ -185,14 +181,11 @@ pub fn render_leading_dock(
         let family_bar_h =
             tokens.metrics.stroke_thin_pt + tokens.metrics.space_xxs * 2.0 + tokens.metrics.min_hit_target_pt + tokens.metrics.space_xs;
         let splitter_h = if show_family_body { tokens.metrics.splitter_visual_w } else { 0.0 };
-        let family_h = if show_family_body {
-            let nav_needed_h = estimate_navigator_needed_height(app, state, &visible_nodes, tokens);
-            let family_needed_h = estimate_family_needed_height(app, tokens);
-            solve_family_pane_height(inner_h, splitter_h, nav_needed_h, family_needed_h, app.nav.family_nodes.len(), state)
+        let (nav_h, family_h) = if show_family_body {
+            solve_nav_split_heights(inner_h, splitter_h, state.nav_split_fraction)
         } else {
-            family_bar_h
+            ((inner_h - family_bar_h).max(60.0), family_bar_h)
         };
-        let nav_h = (inner_h - family_h - splitter_h).max(60.0);
 
         let nav_rect = Rect::from_min_size(full_rect.min, Vec2::new(full_rect.width(), nav_h));
         report.navigator_rect_pt = Some(nav_rect);
@@ -224,16 +217,17 @@ pub fn render_leading_dock(
             );
             if ctx_in.enabled {
                 if split_resp.double_clicked() {
-                    state.family_split_user_pinned = false;
+                    intents.push(UiIntent::SyncNavSplitFraction { fraction: crate::workspace_prefs::DEFAULT_NAV_SPLIT_FRACTION });
                 } else if split_resp.dragged()
+                    && split_resp.drag_delta().y.abs() > 0.01
                     && let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos())
                 {
-                    let frac = ((pos.y - full_rect.top()) / inner_h.max(1.0)).clamp_or_lo(0.30, 0.85);
-                    state.nav_split_fraction = frac;
-                    state.family_split_user_pinned = true;
+                    let frac = crate::workspace_prefs::clamp_nav_split_fraction((pos.y - full_rect.top() - splitter_h * 0.5) / inner_h.max(1.0));
+                    intents.push(UiIntent::SyncNavSplitFraction { fraction: frac });
                 }
             }
             let effective_frac = (nav_h / inner_h.max(1.0)).clamp_or_lo(0.0, 1.0);
+            let saved_frac = crate::workspace_prefs::clamp_nav_split_fraction(state.nav_split_fraction);
             meta.record_response(
                 ui,
                 &split_resp,
@@ -244,7 +238,7 @@ pub fn render_leading_dock(
                     command_id: None,
                     value: Some(json!({
                         "fraction": effective_frac,
-                        "user_pinned": state.family_split_user_pinned,
+                        "saved_fraction": saved_frac,
                     })),
                     enabled: ctx_in.enabled,
                     disabled_reason: None,

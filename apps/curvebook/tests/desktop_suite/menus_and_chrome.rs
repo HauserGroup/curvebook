@@ -702,3 +702,169 @@ fn desktop_cli_ttf_override_survives_cjk_locale_switches() -> Result<(), Box<dyn
     }
     Ok(())
 }
+
+#[test]
+fn linked_sheets_divider_persists_on_drag_end_preserves_preset_and_survives_restart() -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use curvebook_ui_egui::{
+        DEFAULT_NAV_SPLIT_FRACTION, WorkspacePreset, extract_workspace_layout_from_preferences_extra, write_workspace_layout_to_preferences_extra,
+    };
+
+    // 1. Legacy preferences without `nav_split_fraction` load cleanly and default to 0.68.
+    let legacy_extra: serde_json::Map<String, serde_json::Value> = serde_json::from_value(json!({
+        "workspace_layout": { "family_open": true, "leading_collapsed_rail": false }
+    }))?;
+    let legacy_loaded =
+        extract_workspace_layout_from_preferences_extra(&legacy_extra).map_err(std::io::Error::other)?.ok_or("expected legacy workspace_layout")?;
+    assert_eq!(legacy_loaded.nav_split_fraction, None);
+    assert!((legacy_loaded.effective_nav_split_fraction() - DEFAULT_NAV_SPLIT_FRACTION).abs() < 1e-6);
+
+    // 2. Drive live `CurveBookNativeApp` drag on `nav.splitter` and count persist hook calls.
+    let vp = ViewportMetrics::new(1440.0, 900.0, 1.0);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig { in_window_menus: true, initial_viewport: vp, ..DesktopHostConfig::default() });
+    let win_id = rt.open_window(None, vp)?;
+    {
+        let app = rt.window_mut(win_id)?.app_mut();
+        app.execute_command(
+            "sheet.createData",
+            json!({ "sheet_id": "ds-1", "title": "Dose", "kind": "xy", "cols": 1, "rows": 4, "auto_graph": true, "graph_sheet_id": "gs-1", "auto_info": false }),
+        )?;
+        app.nav.welcome.open = false;
+        app.egui_views.launcher_open = false;
+        app.family_open = true;
+        app.sync_views();
+    }
+
+    let save_count = Arc::new(AtomicUsize::new(0));
+    let saved_extra = Arc::new(curvebook_platform::sync::Mutex::named("test_nav_split_prefs", serde_json::Map::new()));
+    let hook_count = Arc::clone(&save_count);
+    let hook_extra = Arc::clone(&saved_extra);
+    rt.set_preferences_persist_hook(move |app| {
+        hook_count.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut guard) = hook_extra.lock() {
+            write_workspace_layout_to_preferences_extra(&mut guard, app.workspace_layout_preferences());
+        }
+    });
+
+    let ctx = egui::Context::default();
+    install_desktop_font_definitions(&ctx, None);
+    let mut native = CurveBookNativeApp::new(rt, win_id, None).with_interactive_accesskit_gating(false);
+    let mut sim_time = 0.0_f64;
+    let mut step = |native: &mut CurveBookNativeApp, events: Vec<egui::Event>, size: egui::Vec2| {
+        sim_time += 0.016;
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            time: Some(sim_time),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| native.step_ui(ui));
+        out.textures_delta.clear();
+    };
+    let size = egui::vec2(1440.0, 900.0);
+    step(&mut native, Vec::new(), size);
+    step(&mut native, Vec::new(), size);
+
+    let split_center = native.inspect_meta().find_by_widget_id("nav.splitter").ok_or("missing nav.splitter in live window")?.clipped_rect.center();
+    let baseline_saves = save_count.load(Ordering::SeqCst);
+    assert_eq!(native.runtime().window(win_id)?.app().active_workspace_preset(), Some(WorkspacePreset::Default));
+
+    // Press and drag across multiple frames while holding pointer down -> 0 saves during drag!
+    step(&mut native, vec![egui::Event::PointerMoved(split_center)], size);
+    step(
+        &mut native,
+        vec![egui::Event::PointerButton { pos: split_center, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }],
+        size,
+    );
+    let mid = egui::pos2(split_center.x, split_center.y - 60.0);
+    let end = egui::pos2(split_center.x, split_center.y - 120.0);
+    step(&mut native, vec![egui::Event::PointerMoved(mid)], size);
+    step(&mut native, vec![egui::Event::PointerMoved(end)], size);
+    assert_eq!(save_count.load(Ordering::SeqCst), baseline_saves, "dragging nav.splitter must NOT persist preferences on every frame during drag");
+
+    // Release pointer -> persists ONCE on drag end!
+    step(
+        &mut native,
+        vec![egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }],
+        size,
+    );
+    step(&mut native, Vec::new(), size);
+    assert_eq!(save_count.load(Ordering::SeqCst), baseline_saves + 1, "releasing nav.splitter drag must persist preferences exactly once");
+
+    let dragged_frac = native.runtime().window(win_id)?.app().egui_views.leading_dock.nav_split_fraction;
+    assert!((0.30..DEFAULT_NAV_SPLIT_FRACTION - 0.10).contains(&dragged_frac), "dragged_frac={dragged_frac}");
+    assert_eq!(
+        native.runtime().window(win_id)?.app().active_workspace_preset(),
+        Some(WorkspacePreset::Default),
+        "dragging divider must save cleanly without clearing the active preset checkmark"
+    );
+
+    // 3. Saved split survives restart (hydrate fresh UiApp from saved preferences JSON).
+    let saved_snapshot = saved_extra.lock().map_err(|_| "mutex poisoned")?.clone();
+    let persisted =
+        extract_workspace_layout_from_preferences_extra(&saved_snapshot).map_err(std::io::Error::other)?.ok_or("expected saved workspace_layout")?;
+    let mut relaunched = curvebook_ui_egui::UiApp::new();
+    relaunched.apply_workspace_layout_preferences(persisted);
+    assert!(
+        (relaunched.egui_views.leading_dock.nav_split_fraction - dragged_frac).abs() < 0.002,
+        "relaunched nav_split_fraction ({}) must match dragged ({dragged_frac})",
+        relaunched.egui_views.leading_dock.nav_split_fraction
+    );
+    assert_eq!(relaunched.active_workspace_preset(), Some(WorkspacePreset::Default));
+
+    // 4. Temporary small-window clamp does not overwrite saved split or trigger a save.
+    let saves_before_resize = save_count.load(Ordering::SeqCst);
+    step(&mut native, Vec::new(), egui::vec2(1440.0, 440.0));
+    step(&mut native, Vec::new(), egui::vec2(1440.0, 440.0));
+    assert_eq!(save_count.load(Ordering::SeqCst), saves_before_resize, "temporary clamp must not persist a mutated split");
+    assert!(
+        (native.runtime().window(win_id)?.app().egui_views.leading_dock.nav_split_fraction - dragged_frac).abs() < 1e-4,
+        "temporary small-window clamp must not overwrite saved nav_split_fraction"
+    );
+
+    // 5. Double-clicking `nav.splitter` resets to 0.68 and persists the reset.
+    step(&mut native, Vec::new(), size);
+    let current_split_center =
+        native.inspect_meta().find_by_widget_id("nav.splitter").ok_or("missing nav.splitter after resize")?.clipped_rect.center();
+    let saves_before_dclick = save_count.load(Ordering::SeqCst);
+    for _ in 0..2 {
+        step(
+            &mut native,
+            vec![
+                egui::Event::PointerMoved(current_split_center),
+                egui::Event::PointerButton {
+                    pos: current_split_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            size,
+        );
+        step(
+            &mut native,
+            vec![egui::Event::PointerButton {
+                pos: current_split_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            size,
+        );
+    }
+    step(&mut native, Vec::new(), size);
+    assert!(
+        (native.runtime().window(win_id)?.app().egui_views.leading_dock.nav_split_fraction - DEFAULT_NAV_SPLIT_FRACTION).abs() < 1e-4,
+        "double-clicking nav.splitter must reset nav_split_fraction to 0.68"
+    );
+    assert_eq!(save_count.load(Ordering::SeqCst), saves_before_dclick + 1, "double-click reset must persist preferences once");
+    assert!(
+        saved_extra.lock().map_err(|_| "mutex poisoned")?.get("workspace_layout").is_none(),
+        "resetting back to default 0.68 omits default workspace_layout from preferences"
+    );
+    Ok(())
+}

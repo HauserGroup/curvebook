@@ -170,6 +170,9 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
             let clamped = pane_spec(SidePaneId::Inspector).clamp_width(width_pt);
             app.egui_views.trailing_width_pt = Some(clamped);
         }
+        UiIntent::SyncNavSplitFraction { fraction } => {
+            app.egui_views.leading_dock.nav_split_fraction = crate::workspace_prefs::clamp_nav_split_fraction(fraction);
+        }
         UiIntent::ToggleLeadingCollapsedRail => {
             if !app.nav.navigator_open {
                 app.nav.navigator_open = true;

@@ -174,22 +174,6 @@ fn estimate_family_scroll_content_height(app: &UiApp, tokens: &Tokens) -> f32 {
     (rows_h + extra_h + bottom_pad).ceil()
 }
 
-/// Estimate the natural content height of the expanded Linked sheets sub-pane so the Leading Dock
-/// auto-split fits all linked sheets cleanly when vertical space allows and stays comfortable on
-/// standalone single-sheet projects (`R10.65`, `R31.9`).
-#[must_use]
-pub(super) fn estimate_family_needed_height(app: &UiApp, tokens: &Tokens) -> f32 {
-    let m = tokens.metrics;
-    let header_h = family_header_height(tokens);
-    let has_scope = resolve_scoped_sheet_id(app, app.document()).is_some();
-    let scope_h = if has_scope { family_scope_line_height(tokens) + m.space_xxs } else { 0.0 };
-    let chrome_h = m.stroke_thin_pt + m.space_xxs + header_h + scope_h;
-    if app.nav.family_nodes.is_empty() {
-        return (chrome_h + m.line_height_ui_small_pt + m.space_lg).ceil();
-    }
-    (chrome_h + estimate_family_scroll_content_height(app, tokens)).ceil()
-}
-
 fn render_family_header(
     ui: &mut egui::Ui,
     app: &UiApp,

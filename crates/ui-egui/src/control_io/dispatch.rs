@@ -874,6 +874,7 @@ fn handle_ui_state(app: &mut UiApp) -> Value {
         "trailing_collapsed_rail": layout_prefs.trailing_collapsed_rail,
         "leading_width_pt": layout_prefs.leading_width_pt,
         "trailing_width_pt": layout_prefs.trailing_width_pt,
+        "nav_split_fraction": layout_prefs.nav_split_fraction,
         "gallery_open": app.nav.gallery.open,
         "active_pane": active_pane_name(app.nav.active_pane),
         "rulers_visible": app.canvas_dialogs.rulers_visible,
