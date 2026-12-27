@@ -409,12 +409,16 @@ fn handle_ui_layout_composer_open(app: &mut UiApp, params: &Value) -> Result<Val
         }
     }
 
+    if let Some(ls) = app.document().layout_sheet(&target_lid).cloned() {
+        app.canvas_dialogs.page_layout.sync_from_layout(&ls);
+    }
     app.brushed_cell = None;
     app.brushed_points.clear();
     app.nav.inspector_open = true;
     app.egui_views.trailing_collapsed_rail = false;
     app.egui_views.trailing_studio.layout.section_page_open = true;
     app.nav.active_pane = ActiveWorkspacePane::Inspector;
+    app.canvas_dialogs.active_inspector = ActiveInspector::PageLayout;
 
     Ok(json!({
         "inspector_open": true,
