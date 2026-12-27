@@ -25,6 +25,7 @@ mod level_numbering;
 mod multiplicity;
 mod power;
 mod regression;
+mod survival_defaults;
 mod transforms;
 mod validate;
 
