@@ -369,6 +369,74 @@ impl FactorialAnovaSpec {
             || matches!(self.three_way_rm_factors, Some([true, _, _] | [_, true, _] | [_, _, true]))
     }
 
+    /// Return `true` when the settings name a control group or selected pairs by level number.
+    #[must_use]
+    pub const fn names_levels(&self) -> bool {
+        self.multiplicity.effective_control_column().is_some() || self.multiplicity.selected_pairs.is_some()
+    }
+
+    /// These settings with three-way analysis of a Grouped table switched on or off, naming the same
+    /// rows and table cells as before.
+    ///
+    /// `rows` and `columns` are the table size and `selected` its analysed columns (empty for all).
+    /// Returns `None` when a control, pair or cell has no equivalent in the other design, such as a
+    /// control column when the columns become two crossed factors.
+    #[must_use]
+    pub fn with_three_way(&self, three_way: bool, rows: usize, columns: usize, selected: &[usize]) -> Option<Self> {
+        let mut next = self.clone();
+        next.three_way = three_way;
+        if three_way == self.three_way {
+            return Some(next);
+        }
+        let (row_factor, new_row_factor) = if three_way { (0, 2) } else { (2, 0) };
+        next.control_factor = match self.control_factor {
+            Some(factor) if factor == row_factor => Some(new_row_factor),
+            _ if self.names_levels() => return None,
+            _ => None,
+        };
+        let analysed: Vec<usize> = if selected.is_empty() { (0..columns).collect() } else { selected.to_vec() };
+        if !self.preselected_pairs.is_empty() && analysed.len() != 4 {
+            return None;
+        }
+        let convert = |cell: usize| -> Option<usize> {
+            if three_way {
+                let position = analysed.iter().position(|&c| Some(c) == cell.checked_rem(columns))?;
+                position.checked_mul(rows)?.checked_add(cell.checked_div(columns)?)
+            } else {
+                let column = *analysed.get(cell.checked_div(rows)?)?;
+                cell.checked_rem(rows)?.checked_mul(columns)?.checked_add(column)
+            }
+        };
+        for (a, b) in &mut next.preselected_pairs {
+            (*a, *b) = (convert(*a)?, convert(*b)?);
+        }
+        Some(next)
+    }
+
+    /// These settings with other factor columns of a Multiple Variables table, naming the same levels
+    /// as before.
+    ///
+    /// Returns `None` when the factor of the control or selected pairs is dropped, or when
+    /// preselected cells would belong to another design.
+    #[must_use]
+    pub fn with_factor_columns(&self, factors: Vec<usize>) -> Option<Self> {
+        let mut next = self.clone();
+        if factors != self.multifactor_columns {
+            if !self.preselected_pairs.is_empty() {
+                return None;
+            }
+            if let Some(factor) = self.control_factor {
+                let moved = self.multifactor_columns.get(factor).and_then(|column| factors.iter().position(|c| c == column));
+                if moved.is_none() && self.names_levels() {
+                    return None;
+                }
+                next.control_factor = moved;
+            }
+            next.multifactor_columns = factors;
+        }
+        Some(next)
+    }
+
     /// Update [`Self::repeated_measures`] while applying the new-analysis Greenhouse–Geisser
     /// sphericity default (`SP4.4`): sets [`RmSphericityCorrection::GreenhouseGeisser`] when a new
     /// analysis transitions from non-RM to RM without an explicit correction, clears back to

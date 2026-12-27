@@ -325,8 +325,10 @@ fn evaluate_data_sheet_node(working: &mut ProjectDocument, ds_idx: usize, ctx: &
 
     let before_active = crate::cmd::helpers::snapshot_active_series_lengths(working, &sheet_id);
     let info_sheet_id = ds.info_sheet_id.clone();
+    let preselected = crate::cmd::table::convert::PreselectedCells::capture(working, &sheet_id);
     let (refreshed, retained_stale) =
         refresh_data_sheet_links(working, ds_idx, ctx.report, ctx.dirty_closure, ctx.stale_upstream, ctx.external_links, ctx.cancelled)?;
+    crate::cmd::table::convert::PreselectedCells::follow_size_change(preselected, working, &sheet_id);
     if retained_stale {
         ctx.stale_upstream.insert(sheet_id.clone());
     }
@@ -625,6 +627,12 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
         return Ok(RecomputeOutcome::Stale);
     }
 
+    // Move stored group numbers to the groups they were chosen for before anything reads them.
+    crate::group_refs::settle_result(doc, res_idx);
+    let Some(existing) = doc.result_sheets.get(res_idx) else {
+        return Ok(RecomputeOutcome::Failed);
+    };
+
     let Some(source_id) = existing.analysis.source_sheet_id.as_ref() else {
         ctx.invalidate_fingerprint(&existing_id);
         if let Some(target) = doc.result_sheets.get_mut(res_idx) {
@@ -773,6 +781,7 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
                 let message = augment_xy_non_numeric_x_error(source_ds, code, message);
                 computed.scalars.clear();
                 computed.pairwise_comparisons.clear();
+                computed.comparison_cells.clear();
                 computed.fitted_curves.clear();
                 computed.bootstrap_distributions.clear();
                 computed.analyzable_data = None;

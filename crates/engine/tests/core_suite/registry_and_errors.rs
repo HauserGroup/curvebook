@@ -354,13 +354,17 @@ fn exhaustive_error_mappings_cover_all_nine_domain_enums() {
         StatsError::IncompatibleAnalysisSpec { expected: "t_test" },
         StatsError::ZeroVariance { context: "col" },
         StatsError::MissingColumn { index: 5 },
+        StatsError::ReferenceLevelWithoutData { level: String::from("Vehicle") },
         StatsError::NotConverged { algorithm: "reml" },
         StatsError::SummaryPoint(SummaryPointError::MissingSampleSize),
         StatsError::Math(MathError::DomainError { name: "x", value: -1.0 }),
         StatsError::Doc(DocError::SheetNotFound { sheet_id: SheetId::new("d1") }),
     ] {
         let code = match &err {
-            StatsError::EmptyInput | StatsError::InsufficientSampleSize { .. } | StatsError::ZeroVariance { .. } => ErrorCode::InsufficientData,
+            StatsError::EmptyInput
+            | StatsError::InsufficientSampleSize { .. }
+            | StatsError::ZeroVariance { .. }
+            | StatsError::ReferenceLevelWithoutData { .. } => ErrorCode::InsufficientData,
             StatsError::InvalidParameter { .. }
             | StatsError::DimensionMismatch { .. }
             | StatsError::RequiresRawReplicates

@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{CommandOutcome, EngineError, ErrorCode, ExternalPathPolicy, dag};
 
+use super::super::convert::PreselectedCells;
 use super::super::{
     BaselineInput, CellRangeInput, ImportFilterSchema, PlacementFields, ensure_insert_rows_does_not_split_linked_regions,
     ensure_mv_edit_preserves_calculated, ensure_range_outside_linked_regions, parse_import_filter_val, remap_after_insert_rows,
@@ -452,6 +453,7 @@ pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<C
     };
 
     // `Session::execute` rolls back the full document on any error (`CB-1648`).
+    let preselected = PreselectedCells::capture(doc, &target_id);
     let report = apply_pipeline_with_split_info(doc, target_idx, info_idx, &spec, &payload, &opts)?;
     if let Some(old_ds) = prev_ds.as_ref()
         && report.rows_placed > 0
@@ -507,6 +509,7 @@ pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<C
         extra_warnings.extend(remap_after_insert_rows(doc, &target_id, spec.placement.anchor.row, report.rows_placed, existing_rows_before)?);
     }
 
+    PreselectedCells::follow_size_change(preselected, doc, &target_id);
     let mut dirty_seeds = vec![target_id.clone()];
     if info_idx.is_some()
         && let Some(ref iid) = info_id

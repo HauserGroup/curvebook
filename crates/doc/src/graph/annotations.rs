@@ -141,6 +141,16 @@ pub enum BracketLabelMode {
     Custom(String),
 }
 
+/// Cell of a Grouped source table that takes part in a comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComparedCell {
+    /// Zero-based table row.
+    pub row: usize,
+    /// Zero-based data set column.
+    pub column: usize,
+}
+
 /// Live pairwise comparison bracket hooked to an upstream statistical `ResultSheet`.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PairwiseBracketSpec {
@@ -164,6 +174,11 @@ pub struct PairwiseBracketSpec {
     /// `None` inherits the graph figure style `spacing.xl_pt` role.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bracket_step_pt: Option<f64>,
+    /// Table cells of `group_a` and `group_b` when the comparison is between two cells of a Grouped
+    /// table. They decide which groups are compared; `group_a` and `group_b` follow them, because
+    /// group numbers change with the rows and columns that hold data. `None` for other comparisons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cells: Option<[ComparedCell; 2]>,
 }
 
 /// Geometric shape primitive for canvas callout regions (`docs/implementation/graphing-and-layouts.md`).

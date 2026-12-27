@@ -148,6 +148,35 @@
             }
           ]
         },
+        "level_numbering": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "columns": {
+                "items": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "levels": {
+                "items": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "columns",
+              "levels"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
         "p_value_format": {
           "oneOf": [
             {
@@ -2348,6 +2377,41 @@
               "type": "null"
             }
           ]
+        },
+        "comparison_cells": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "cell": {
+                "additionalProperties": false,
+                "properties": {
+                  "column": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "row": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "row",
+                  "column"
+                ],
+                "type": "object"
+              },
+              "group": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "group",
+              "cell"
+            ],
+            "type": "object"
+          },
+          "type": "array"
         },
         "eliminated_outliers": {
           "items": {

@@ -19,6 +19,7 @@ mod error;
 pub use error::EngineError;
 pub mod examples;
 pub use examples::{EXAMPLE_PROJECTS, ExampleOpenMode, ExampleProjectId, ExampleProjectSpec, build_example_session, build_example_session_with_mode};
+mod group_refs;
 pub mod guard;
 pub use curvebook_methods_report as methods_report;
 pub mod monte_carlo;
@@ -317,7 +318,11 @@ fn invoke_typed_command(
     guard::run_guarded(command_id, || {
         curvebook_chart::scales::with_file_hook_path(file_path.as_deref(), || {
             let mut ctx = cmd::Ctx { session, caller, cancelled };
-            command.execute(&mut ctx)
+            let outcome = command.execute(&mut ctx)?;
+            if outcome.mutated {
+                group_refs::settle_after_command(&mut ctx.session.doc);
+            }
+            Ok(outcome)
         })
     })
 }
@@ -353,6 +358,7 @@ impl Session {
     #[must_use]
     pub fn from_document(mut document: ProjectDocument) -> Self {
         let _ = curvebook_format::sanitize_circular_hooks(&mut document);
+        group_refs::settle_loaded_document(&mut document);
         let empty_baseline = document.data_sheets.is_empty()
             && document.info_sheets.is_empty()
             && document.result_sheets.is_empty()

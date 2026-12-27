@@ -426,6 +426,12 @@ impl From<StatsError> for EngineError {
                 Some("Add more observations to meet the test sample-size requirement."),
                 false,
             ),
+            StatsError::ReferenceLevelWithoutData { level } => (
+                ErrorCode::InsufficientData,
+                Some(json!({ "level": level })),
+                Some("Restore data for that group, or choose another control group or other pairs."),
+                false,
+            ),
             StatsError::InvalidParameter { name, value } => (ErrorCode::BadInput, Some(json!({ "name": name, "value": value })), None, false),
             StatsError::DimensionMismatch { expected, actual } => {
                 (ErrorCode::BadInput, Some(json!({ "expected": expected, "actual": actual })), None, false)

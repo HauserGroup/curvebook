@@ -596,6 +596,7 @@ fn hash_single_sheet_payload(doc: &ProjectDocument, sheet_id: &SheetId) -> u64 {
         let _ = serde_json::to_writer(&mut w, &rs.tabs);
         let _ = serde_json::to_writer(&mut w, &rs.fitted_curves);
         let _ = serde_json::to_writer(&mut w, &rs.pairwise_comparisons);
+        let _ = serde_json::to_writer(&mut w, &rs.comparison_cells);
         let _ = serde_json::to_writer(&mut w, &rs.analyzable_data);
     } else if let Some(gs) = doc.graph_sheet(sheet_id) {
         w.write_tag(4);

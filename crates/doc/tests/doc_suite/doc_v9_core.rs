@@ -438,6 +438,7 @@ fn section_10_2_consolidated_remap_updates_every_sheet_id_field_and_inline_hook(
         stroke_width_pt: 0.75,
         font_size_pt: 8.5,
         bracket_step_pt: Some(12.0),
+        cells: None,
     });
     gspec.compact_letter_display = Some(CompactLetterDisplaySpec::new(old_res_pow.clone()));
     gspec.annotations.push(GraphAnnotation::EmbeddedResultTable {
@@ -587,6 +588,7 @@ fn w3a_doc_remapping_validation_and_legacy_waffle_compat() {
         stroke_width_pt: 1.0,
         font_size_pt: 10.0,
         bracket_step_pt: Some(12.0),
+        cells: None,
     });
     assert_eq!(gspec.inline_hooks().len(), 3, "inline_hooks must detect ticks, thresholds, and custom brackets");
     doc.add_graph_sheet(GraphSheet {

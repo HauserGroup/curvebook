@@ -68,6 +68,11 @@ pub enum StatsError {
         /// Zero-based column/dataset index requested by the caller or spec.
         index: usize,
     },
+    /// A control group, selected pair or preselected cell names a group that has no usable data.
+    ReferenceLevelWithoutData {
+        /// Name of the group as shown in the table.
+        level: String,
+    },
     /// Iterative optimization (e.g. REML, IRLS logistic/Poisson, Cox NR) failed to reach convergence tolerance.
     NotConverged {
         /// Name of the iterative algorithm that failed to converge.
@@ -109,6 +114,9 @@ impl fmt::Display for StatsError {
             }
             Self::MissingColumn { index } => {
                 write!(f, "requested column index {index} does not exist")
+            }
+            Self::ReferenceLevelWithoutData { level } => {
+                write!(f, "the comparisons refer to group `{level}`, which has no data in this analysis")
             }
             Self::NotConverged { algorithm } => {
                 write!(f, "iterative algorithm `{algorithm}` failed to converge")

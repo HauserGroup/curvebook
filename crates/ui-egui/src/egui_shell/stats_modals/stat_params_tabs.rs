@@ -241,7 +241,12 @@ pub(super) const fn is_secondary_stat_post_hoc_method(method: MultiplicityMethod
     )
 }
 
-fn apply_stat_multiplicity_method(spec: &curvebook_doc::AnalysisSpec, method: MultiplicityMethod, intents: &mut PendingUiIntents) {
+fn apply_stat_multiplicity_method(
+    spec: &curvebook_doc::AnalysisSpec,
+    method: MultiplicityMethod,
+    control_factor: Option<usize>,
+    intents: &mut PendingUiIntents,
+) {
     let clear_pairs = !curvebook_doc::MultiplicitySpec::supports_selected_pairs(method);
     let clear_ctrl = matches!(method, MultiplicityMethod::Dunnett { .. }) || !curvebook_doc::MultiplicitySpec::supports_control_column(method);
     edit_analysis_draft(spec, intents, |kind| {
@@ -262,84 +267,74 @@ fn apply_stat_multiplicity_method(spec: &curvebook_doc::AnalysisSpec, method: Mu
                 mult.selected_pairs = None;
             }
         }
+        if let AnalysisKind::FactorialAnova(f) = kind
+            && matches!(method, MultiplicityMethod::Dunnett { .. })
+        {
+            f.control_factor = control_factor;
+        }
     });
+}
+
+/// Factor that the control of a factorial `spec` belongs to, and the levels with data of every factor.
+pub(in super::super) fn factorial_control_levels(
+    doc: &ProjectDocument,
+    spec: &curvebook_doc::AnalysisSpec,
+    fac: &curvebook_doc::FactorialAnovaSpec,
+) -> (Option<usize>, Vec<Vec<(usize, String)>>) {
+    let Some(ds) = spec.source_sheet_id.as_ref().and_then(|src| super::super::helpers::resolve_source_data_sheet(doc, src)) else {
+        return (None, Vec::new());
+    };
+    let levels = curvebook_stats::anova::factorial_factor_levels(&ds.archetype, &spec.selected_data_sets, fac, &spec.level_numbering);
+    let resolve = || curvebook_stats::anova::resolve_reference_factor(&ds.archetype, &spec.selected_data_sets, fac);
+    let factor = fac.control_factor.or_else(resolve).or_else(|| levels.iter().position(|l| l.len() >= 2));
+    (factor.filter(|&f| f < levels.len()), levels)
 }
 
 /// Resolve `(card_title, Vec<(index, label)>)` for the Dunnett control picker (`CB-1895`).
 ///
-/// For MV ANCOVA, `control_column` indexes 0-based group levels in order of appearance across
-/// active complete rows (matching `curvebook_stats::anova::ancova`). For MV Factorial ANOVA,
-/// `control_column` indexes levels of the target factor in `ordered_levels_with(&v.level_order)`
-/// order (matching `curvebook_stats::anova::sheet::factorial`).
+/// The numbers and names come from the numbering that the analysis itself uses, so the name shown
+/// is the group that is compared.
 pub(in super::super) fn dunnett_control_options(doc: &ProjectDocument, spec: &curvebook_doc::AnalysisSpec) -> (String, Vec<(usize, String)>) {
     let source_ds = spec.source_sheet_id.as_ref().and_then(|src| super::super::helpers::resolve_source_data_sheet(doc, src));
+    let numbering = source_ds.and_then(|ds| match (&spec.kind, &ds.archetype) {
+        (AnalysisKind::Ancova(anc), TableArchetype::MultipleVariables(_)) => curvebook_stats::anova::ancova_level_numbering(ds, spec, anc),
+        (AnalysisKind::Survival(survival), TableArchetype::MultipleVariables(_)) => {
+            curvebook_stats::survival::kaplan_meier_level_numbering(ds, spec, survival)
+        }
+        _ => None,
+    });
+    if let Some(current) = numbering {
+        // The stored numbering also names a chosen group that has since lost its data.
+        let shown = spec.level_numbering.first().filter(|stored| stored.columns == current.columns).unwrap_or(&current);
+        let titles = column_titles_for_draft(doc, spec.source_sheet_id.as_ref());
+        let factor: Vec<&str> = current.columns.iter().filter_map(|&c| titles.get(c).map(String::as_str)).collect();
+        return (format!("Dunnett Control Group ({})", factor.join(" / ")), shown.labels().into_iter().enumerate().collect());
+    }
     match (&spec.kind, source_ds.map(|ds| &ds.archetype)) {
-        (AnalysisKind::Ancova(anc), Some(TableArchetype::MultipleVariables(mv))) => {
-            if let Some(g_var) = mv.variables.get(anc.group_column) {
-                let y_var = mv.variables.get(anc.response_column);
-                let mut seen = std::collections::BTreeSet::new();
-                let mut levels = Vec::new();
-                for r in 0..mv.row_count() {
-                    let y_ok = y_var.is_none_or(|y| y.cells.get(r).and_then(curvebook_doc::Cell::active_number).is_some());
-                    let covs_ok = anc
-                        .covariate_columns
-                        .iter()
-                        .all(|&c| mv.variables.get(c).is_some_and(|v| v.cells.get(r).and_then(curvebook_doc::Cell::active_number).is_some()));
-                    if !y_ok || !covs_ok {
-                        continue;
+        (AnalysisKind::FactorialAnova(fac), Some(archetype)) => {
+            let (factor, levels) = factorial_control_levels(doc, spec, fac);
+            if let Some(factor) = factor {
+                let title = match archetype {
+                    TableArchetype::MultipleVariables(mv) => {
+                        fac.multifactor_columns.get(factor).and_then(|&c| mv.variables.get(c)).map(|v| format!("Dunnett Control Level ({})", v.title))
                     }
-                    let Some(cell) = g_var.cells.get(r) else {
-                        continue;
-                    };
-                    if cell.excluded {
-                        continue;
-                    }
-                    let label = match &cell.value {
-                        curvebook_doc::CellValue::Text(s) => {
-                            let t = s.trim();
-                            if t.is_empty() { continue } else { t.to_owned() }
-                        }
-                        curvebook_doc::CellValue::Number(v) if v.is_finite() => v.to_string(),
-                        _ => continue,
-                    };
-                    if seen.insert(label.clone()) {
-                        levels.push(label);
-                    }
-                }
-                if levels.is_empty() {
-                    for s in g_var.ordered_levels_with(&curvebook_doc::LevelOrderSpec::default()) {
-                        levels.push(s.level);
-                    }
-                }
-                return (format!("Dunnett Control Group ({})", g_var.title), levels.into_iter().enumerate().collect());
+                    _ => None,
+                };
+                return (title.unwrap_or_else(|| String::from("Dunnett Control Level")), levels.into_iter().nth(factor).unwrap_or_default());
             }
         }
-        (AnalysisKind::FactorialAnova(fac), Some(TableArchetype::MultipleVariables(mv))) if !fac.multifactor_columns.is_empty() => {
-            let factor_vars: Vec<_> = fac.multifactor_columns.iter().filter_map(|&c| mv.variables.get(c)).collect();
-            let target_var = fac
-                .control_factor
-                .and_then(|tf| factor_vars.get(tf).copied())
-                .or_else(|| factor_vars.iter().copied().find(|v| v.ordered_levels_with(&v.level_order).len() >= 2))
-                .or_else(|| factor_vars.first().copied());
-            if let Some(v) = target_var {
-                let levels: Vec<(usize, String)> = v.ordered_levels_with(&v.level_order).into_iter().enumerate().map(|(i, s)| (i, s.level)).collect();
-                if !levels.is_empty() {
-                    return (format!("Dunnett Control Level ({})", v.title), levels);
-                }
-            }
+        (AnalysisKind::Ancova(_), Some(TableArchetype::Xy(xy))) => {
+            // The groups are the analysed data sets, counted in selection order.
+            let selected: Vec<usize> =
+                if spec.selected_data_sets.is_empty() { (0..xy.data_sets.len()).collect() } else { spec.selected_data_sets.clone() };
+            let options = selected.iter().filter_map(|&c| xy.data_sets.get(c)).map(|d| d.title.clone()).enumerate().collect();
+            return (String::from("Dunnett Control Group Column"), options);
         }
         _ => {}
     }
     let titles = column_titles_for_draft(doc, spec.source_sheet_id.as_ref());
-    let options = titles
-        .into_iter()
-        .enumerate()
-        .filter(|(ci, _)| {
-            spec.selected_data_sets.is_empty()
-                || matches!(spec.kind, AnalysisKind::Ancova(_) | AnalysisKind::FactorialAnova(_))
-                || spec.selected_data_sets.contains(ci)
-        })
-        .collect();
+    let options =
+        titles.into_iter().enumerate().filter(|(ci, _)| spec.selected_data_sets.is_empty() || spec.selected_data_sets.contains(ci)).collect();
     (String::from("Dunnett Control Group Column"), options)
 }
 
@@ -366,8 +361,14 @@ pub(super) fn render_stat_multiplicity_tab(
     };
     let is_row_t = matches!(spec.kind, AnalysisKind::MultipleRowTTests(_));
     let (ctrl_card_title, ctrl_options) = dunnett_control_options(app.document(), spec);
+    let (control_factor, factor_levels) = match &spec.kind {
+        AnalysisKind::FactorialAnova(f) => factorial_control_levels(app.document(), spec, f),
+        _ => (None, Vec::new()),
+    };
     let default_ctrl_col = match cur {
         MultiplicityMethod::Dunnett { control_column } => control_column,
+        // These count factor levels or analysed data sets, not table columns.
+        _ if matches!(spec.kind, AnalysisKind::Ancova(_) | AnalysisKind::FactorialAnova(_)) => ctrl_options.first().map_or(0, |(idx, _)| *idx),
         _ => {
             let cand = spec.selected_data_sets.first().copied().unwrap_or(ep.control_column);
             if ctrl_options.iter().any(|(idx, _)| *idx == cand) { cand } else { ctrl_options.first().map_or(0, |(idx, _)| *idx) }
@@ -412,7 +413,7 @@ pub(super) fn render_stat_multiplicity_tab(
                 .with_definition(multiplicity_term_definition(locale, method))
         });
         if let Some(method) = form.radio_grid(primary_items, method_eq) {
-            apply_stat_multiplicity_method(spec, method, intents);
+            apply_stat_multiplicity_method(spec, method, control_factor, intents);
         }
 
         form.ui.add_space(m.space_xs);
@@ -447,7 +448,7 @@ pub(super) fn render_stat_multiplicity_tab(
                     .with_definition(multiplicity_term_definition(locale, method))
             });
             if let Some(method) = form.radio_grid(fwer_items, method_eq) {
-                apply_stat_multiplicity_method(spec, method, intents);
+                apply_stat_multiplicity_method(spec, method, control_factor, intents);
             }
 
             form.disclosure_subgroup_title(
@@ -468,7 +469,7 @@ pub(super) fn render_stat_multiplicity_tab(
                     .with_definition(multiplicity_term_definition(locale, method))
             });
             if let Some(method) = form.radio_grid(other_items, method_eq) {
-                apply_stat_multiplicity_method(spec, method, intents);
+                apply_stat_multiplicity_method(spec, method, control_factor, intents);
             }
         }
     });
@@ -479,6 +480,28 @@ pub(super) fn render_stat_multiplicity_tab(
         ui.add_space(m.space_lg);
         crate::egui_shell::ui_kit::settings_card(ui, tokens, Some(ctrl_card_title.as_str()), |ui| {
             let mut form = FormCtx::modal(ui, tokens, meta);
+            if let AnalysisKind::FactorialAnova(f) = &spec.kind {
+                let names = super::super::factorial_three_way::factorial_factor_names(app.document(), spec, f, tokens.locale);
+                let picked = form.segmented_row(names.iter().zip(&factor_levels).enumerate().map(|(factor, (name, levels))| {
+                    SegmentItem::new(
+                        format!("edit.post_hoc.control_factor.{factor}"),
+                        name.as_str(),
+                        (factor, levels),
+                        control_factor == Some(factor),
+                    )
+                }));
+                if let Some((factor, levels)) = picked
+                    && let Some(&(first, _)) = levels.first()
+                    && control_factor != Some(factor)
+                {
+                    edit_analysis_draft(spec, intents, |kind| {
+                        if let AnalysisKind::FactorialAnova(f) = kind {
+                            f.control_factor = Some(factor);
+                            f.multiplicity.method = MultiplicityMethod::Dunnett { control_column: first };
+                        }
+                    });
+                }
+            }
             if let Some(ci) = form.segmented_row(
                 ctrl_options
                     .iter()
@@ -487,7 +510,10 @@ pub(super) fn render_stat_multiplicity_tab(
                 let updated = MultiplicityMethod::Dunnett { control_column: ci };
                 edit_analysis_draft(spec, intents, |kind| match kind {
                     AnalysisKind::Ancova(a) => a.multiplicity.method = updated,
-                    AnalysisKind::FactorialAnova(f) => f.multiplicity.method = updated,
+                    AnalysisKind::FactorialAnova(f) => {
+                        f.control_factor = control_factor;
+                        f.multiplicity.method = updated;
+                    }
                     AnalysisKind::NestedComparison(n) => n.multiplicity.method = updated,
                     AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => multiplicity.method = updated,
                     _ => {}

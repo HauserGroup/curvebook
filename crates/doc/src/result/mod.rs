@@ -4,12 +4,14 @@
 //! (`docs/architecture.md`, `docs/implementation/statistics-implementation.md` §6, `docs/implementation/curve-fitting-implementation.md` §2).
 
 mod accounting;
+mod comparison_cells;
 mod error_code;
 mod scope;
 #[cfg(test)]
 mod validate_tests;
 
 pub use accounting::{ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting};
+pub use comparison_cells::ComparisonCell;
 pub use error_code::{ErrorCategory, ErrorCode};
 pub use scope::{analysis_uses_xy_x, analyzed_column_indices, count_excluded_cells_scoped, resolve_result_excluded_cell_count};
 
@@ -542,6 +544,10 @@ pub struct ResultSheet {
     pub scalars: Vec<ResultScalarEntry>,
     /// Pairwise comparison records consumed by live significance brackets and compact letter displays on graphs.
     pub pairwise_comparisons: Vec<PairwiseComparisonRecord>,
+    /// Source-table cell of each group number in `pairwise_comparisons` that stands for one cell of a
+    /// Grouped table; empty for other comparisons.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comparison_cells: Vec<ComparisonCell>,
     /// Sampled regression, survival, or ROC curves with optional confidence/prediction bands for graph overlays.
     pub fitted_curves: crate::SharedVec<FittedCurveOverlay>,
     /// Source observations excluded by ROUT when fitting the curves in this result.
@@ -584,6 +590,7 @@ impl ResultSheet {
             tabs: crate::SharedVec::new(),
             scalars: Vec::new(),
             pairwise_comparisons: Vec::new(),
+            comparison_cells: Vec::new(),
             fitted_curves: crate::SharedVec::new(),
             eliminated_outliers: Vec::new(),
             checklist: Vec::new(),
@@ -629,6 +636,7 @@ impl ResultSheet {
             tabs,
             scalars,
             pairwise_comparisons,
+            comparison_cells,
             fitted_curves,
             eliminated_outliers,
             checklist,
@@ -644,6 +652,7 @@ impl ResultSheet {
         tabs.clear();
         scalars.clear();
         pairwise_comparisons.clear();
+        comparison_cells.clear();
         fitted_curves.clear();
         eliminated_outliers.clear();
         checklist.clear();
@@ -997,6 +1006,8 @@ pub(crate) struct RawResultSheet {
     tabs: Vec<ResultTab>,
     scalars: Vec<ResultScalarEntry>,
     pairwise_comparisons: Vec<PairwiseComparisonRecord>,
+    #[serde(default)]
+    comparison_cells: Vec<ComparisonCell>,
     fitted_curves: Vec<FittedCurveOverlay>,
     #[serde(default)]
     eliminated_outliers: Vec<crate::SourceCellId>,
@@ -1027,6 +1038,7 @@ impl ResultSheet {
             tabs: raw.tabs.into(),
             scalars: raw.scalars,
             pairwise_comparisons: raw.pairwise_comparisons,
+            comparison_cells: raw.comparison_cells,
             fitted_curves: raw.fitted_curves.into(),
             eliminated_outliers: raw.eliminated_outliers,
             checklist: raw.checklist,

@@ -212,6 +212,10 @@ pub(super) fn render_stat_mv_data_tab(
                                         let _ = toggle_sorted_col(&mut a.covariate_columns, idx);
                                     }
                                 }
+                                if a.group_column != anc.group_column {
+                                    // The control and pairs were levels of the previous group column.
+                                    super::reset_level_numbers(&mut a.multiplicity);
+                                }
                             }
                         });
                     }

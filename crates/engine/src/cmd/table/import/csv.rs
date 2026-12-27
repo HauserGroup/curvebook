@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::{CommandOutcome, EngineError, ErrorCode, ExternalPathPolicy, dag};
 
+use super::super::convert::PreselectedCells;
 use super::super::{
     ImportFilterSchema, PlacementFields, ensure_insert_rows_does_not_split_linked_regions, ensure_mv_edit_preserves_calculated,
     ensure_range_outside_linked_regions, parse_import_filter_val, parse_table_kind, remap_after_insert_rows, resolve_decimal_char, resolve_delimiter,
@@ -563,6 +564,7 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
     let (primary_id, primary_title, before_active) = if targets_existing {
         let before = snapshot_active_series_lengths(doc, &id);
         dirty_seeds.push(id.clone());
+        let preselected = PreselectedCells::capture(doc, &id);
         let (updated_info, warns) = import_into_existing_sheet(
             doc,
             &id,
@@ -577,6 +579,7 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
                 policy: &policy,
             },
         )?;
+        PreselectedCells::follow_size_change(preselected, doc, &id);
         import_warnings.extend(warns);
         if let Some(info_id) = updated_info {
             dirty_seeds.push(info_id.clone());

@@ -12,14 +12,15 @@ mod mv;
 mod reml;
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ChecklistStatus, DataSheet, FactorialAnovaSpec, FactorialComparisonFamilyMode, MultiplicityMethod,
-    ObservationAccountingKind, RepeatedMeasuresDesign, ResultCell, ResultSheet, ResultTab, ResultTabKind, SumOfSquaresType, TableArchetype,
+    AnalysisKind, AnalysisSpec, ChecklistStatus, ComparedCell, ComparisonCell, DataSheet, FactorialAnovaSpec, FactorialComparisonFamilyMode,
+    MultiplicityMethod, ObservationAccountingKind, RepeatedMeasuresDesign, ResultCell, ResultSheet, ResultTab, ResultTabKind, SumOfSquaresType,
+    TableArchetype,
 };
 
 use curvebook_math::ConfidenceLevel;
 
 use crate::effect_sizes::populate_factorial_partial_eta_cis;
-use crate::factorial::finalize_term_p_values;
+use crate::factorial::{FactorialObservations, finalize_term_p_values};
 use crate::posthoc::{FactorialMultiplicityOpts, FactorialPostHocContext, run_factorial_multiplicity_with_options};
 use crate::results::FactorialAnovaResult;
 use curvebook_stats_core::common::{
@@ -29,7 +30,9 @@ use curvebook_stats_core::common::{
 };
 use curvebook_stats_core::error::StatsError;
 
-pub use cells::{FactorialCell, factorial_design_cells};
+pub use cells::{
+    FactorialCell, factorial_design_cells, factorial_factor_levels, factorial_level_numbering, reference_factors, resolve_reference_factor,
+};
 use grouped::{GroupedFactorialOutcome, append_spearman_heteroscedasticity, build_consolidated_data_tab, run_grouped_factorial};
 use mv::run_multifactor_mv;
 pub(crate) use reml::push_reml_df_scalars;
@@ -141,6 +144,18 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
     let p_fmt = spec.p_value_format;
     let confidence = spec.confidence_level;
 
+    let resolved_kind;
+    let fac_spec = if let TableArchetype::MultipleVariables(mv) = &sheet.archetype
+        && fac_spec.multiplicity.method != MultiplicityMethod::None
+    {
+        let current = factorial_level_numbering(mv, fac_spec);
+        resolved_kind = curvebook_doc::resolve_level_references(&AnalysisKind::FactorialAnova(fac_spec.clone()), &spec.level_numbering, &current)
+            .map_err(|level| StatsError::ReferenceLevelWithoutData { level })?;
+        if let AnalysisKind::FactorialAnova(resolved) = &resolved_kind { resolved } else { fac_spec }
+    } else {
+        fac_spec
+    };
+
     let outcome = match &sheet.archetype {
         TableArchetype::Grouped(grouped) => run_grouped_factorial(grouped, &mut out, &spec.selected_data_sets, fac_spec, p_fmt, confidence.alpha())?,
         TableArchetype::MultipleVariables(mv) => {
@@ -200,6 +215,13 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
         }
     };
 
+    // A stored factor whose requested level has no data is an error that names the level; it never
+    // moves the comparison to another level or factor.
+    let missing_level = |factor: usize, raw_idx: usize, name: &'static str| -> StatsError {
+        cells::source_level_name(&sheet.archetype, &spec.selected_data_sets, fac_spec, factor, raw_idx)
+            .map_or(StatsError::InvalidParameter { name, value: raw_idx as f64 }, |level| StatsError::ReferenceLevelWithoutData { level })
+    };
+
     let mut effective_mult = fac_spec.multiplicity.clone();
     let mut effective_control_factor = fac_spec.control_factor;
     match curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(&effective_mult)? {
@@ -209,8 +231,7 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
                 if target_f >= obs.factor_levels.len() {
                     return Err(StatsError::InvalidParameter { name: "control_factor", value: target_f as f64 });
                 }
-                let pos =
-                    find_source_pos(target_f, raw_ctrl).ok_or(StatsError::InvalidParameter { name: "control_column", value: raw_ctrl as f64 })?;
+                let pos = find_source_pos(target_f, raw_ctrl).ok_or_else(|| missing_level(target_f, raw_ctrl, "control_column"))?;
                 effective_mult = effective_mult.with_control_column(pos);
             } else {
                 let (target_f, pos) = (0..obs.factor_levels.len())
@@ -224,6 +245,9 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
             if let Some(target_f) = fac_spec.control_factor {
                 if target_f >= obs.factor_levels.len() {
                     return Err(StatsError::InvalidParameter { name: "control_factor", value: target_f as f64 });
+                }
+                if let Some(missing) = raw_pairs.iter().flat_map(|&(a, b)| [a, b]).find(|&idx| find_source_pos(target_f, idx).is_none()) {
+                    return Err(missing_level(target_f, missing, "selected_pairs"));
                 }
                 let remapped = curvebook_stats_core::multiplicity::resolve_selected_pair_positions(raw_pairs, |idx| find_source_pos(target_f, idx))?;
                 effective_mult = effective_mult.with_selected_pairs(remapped);
@@ -250,7 +274,13 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
         && fac_spec.comparison_family_mode == FactorialComparisonFamilyMode::PreselectedPairs
         && !fac_spec.preselected_pairs.is_empty()
     {
-        remap_preselected_cell_pairs(&fac_spec.preselected_pairs, &source_factor_radices, &obs.factor_levels, &factor_source_indices)?
+        remap_preselected_cell_pairs(
+            &fac_spec.preselected_pairs,
+            &source_factor_radices,
+            &obs.factor_levels,
+            &factor_source_indices,
+            |factor, idx| missing_level(factor, idx, "preselected_pairs"),
+        )?
     } else {
         fac_spec.preselected_pairs.clone()
     };
@@ -270,6 +300,8 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
             confidence,
         },
     )?;
+
+    name_compared_cells(&mut out, &sheet.archetype, &obs, &factor_source_indices, fac_spec);
 
     out.checklist.push(checklist_item(
         "Cell balance & sums of squares",
@@ -313,11 +345,44 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
     Ok(out)
 }
 
+/// Give each compared cell of a two-way Grouped table its source row and column.
+///
+/// The post-hoc routines leave positions among the levels with data in `comparison_cells`; other
+/// designs have no single table cell per group.
+fn name_compared_cells(
+    out: &mut ResultSheet,
+    archetype: &TableArchetype,
+    obs: &FactorialObservations,
+    factor_source_indices: &[Option<Vec<usize>>],
+    fac_spec: &FactorialAnovaSpec,
+) {
+    let positions = std::mem::take(&mut out.comparison_cells);
+    let [Some(rows), Some(columns)] = factor_source_indices else {
+        return;
+    };
+    if fac_spec.three_way || !matches!(archetype, TableArchetype::Grouped(_)) {
+        return;
+    }
+    let source = |row: usize, column: usize| Some(ComparedCell { row: *rows.get(row)?, column: *columns.get(column)? });
+    if fac_spec.comparison_family_mode == FactorialComparisonFamilyMode::Standard {
+        out.comparison_cells =
+            positions.into_iter().filter_map(|c| Some(ComparisonCell { group: c.group, cell: source(c.cell.row, c.cell.column)? })).collect();
+        return;
+    }
+    let n_columns = obs.factor_levels.get(1).map_or(0, Vec::len);
+    let groups: std::collections::BTreeSet<usize> = out.pairwise_comparisons.iter().flat_map(|p| [p.group_a, p.group_b]).collect();
+    out.comparison_cells = groups
+        .into_iter()
+        .filter_map(|group| Some(ComparisonCell { group, cell: source(group.checked_div(n_columns)?, group.checked_rem(n_columns)?)? }))
+        .collect();
+}
+
 fn remap_preselected_cell_pairs(
     raw_pairs: &[(usize, usize)],
     source_radices: &[usize],
     compacted_levels: &[Vec<String>],
     factor_source_indices: &[Option<Vec<usize>>],
+    missing_level: impl Fn(usize, usize) -> StatsError,
 ) -> Result<Vec<(usize, usize)>, StatsError> {
     let n_factors = compacted_levels.len();
     if source_radices.len() != n_factors {
@@ -346,10 +411,7 @@ fn remap_preselected_cell_pairs(
         for f in 0..n_factors {
             let orig_coord = coords[f];
             let new_coord = if let Some(Some(src_indices)) = factor_source_indices.get(f) {
-                src_indices
-                    .iter()
-                    .position(|&idx| idx == orig_coord)
-                    .ok_or(StatsError::InvalidParameter { name: "preselected_pairs", value: flat as f64 })?
+                src_indices.iter().position(|&idx| idx == orig_coord).ok_or_else(|| missing_level(f, orig_coord))?
             } else if orig_coord < compacted_radices[f] {
                 orig_coord
             } else {

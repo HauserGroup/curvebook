@@ -765,6 +765,7 @@ fn fa_sec14_01_pairwise_clear_all_multi_bracket_and_style_edits_persist() {
         stroke_width_pt: 0.9,
         font_size_pt: 9.0,
         bracket_step_pt: Some(12.0),
+        cells: None,
     });
     pw_single.brackets_dirty = true;
     assert_eq!(pw_single.commit_intents()[0].command_id, "graph.addComparisonBrackets");

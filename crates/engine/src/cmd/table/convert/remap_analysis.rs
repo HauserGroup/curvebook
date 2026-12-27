@@ -100,6 +100,9 @@ pub(crate) fn remap_analysis_spec_for_conversion(
         }
     }
     remap_analysis_kind_columns(&mut spec.kind, plan, source_meta, selected_is_empty, &mut err);
+    for column in spec.level_numbering.iter_mut().flat_map(|n| &mut n.columns) {
+        plan.map_one_or_oob(column, "level numbering column", &mut err);
+    }
     if let Some(reason) = err {
         spec.selected_data_sets = vec![plan.oob_index()];
         return Err(reason);
@@ -409,7 +412,11 @@ fn remap_analysis_kind_columns(
             plan.map_one_or_oob(&mut spec.response_column, "Ancova response_column", err);
             plan.map_one_or_oob(&mut spec.group_column, "Ancova group_column", err);
             spec.covariate_columns = plan.map_col_list_or_oob(&spec.covariate_columns, "Ancova covariate_columns", err);
-            // `spec.multiplicity` indices refer to factor levels of `group_column`, not table columns.
+            // On an XY table the groups are the analysed data sets; without a selection their numbers are
+            // table columns. On a Multiple Variables table they are levels of `group_column`.
+            if plan.target_table_kind == TableKind::Xy && selected_is_empty {
+                remap_multiplicity_columns(&mut spec.multiplicity, "Ancova multiplicity columns", plan, err);
+            }
         }
         AnalysisKind::MultipleRowTTests(spec) => {
             remap_multiplicity_columns(&mut spec.multiplicity, "MultipleRowTTests multiplicity columns", plan, err);

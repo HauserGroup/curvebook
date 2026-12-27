@@ -771,6 +771,25 @@ pub fn r_factorial_three_way_analyze_allowed(
     }
 }
 
+/// Settings of a factorial analysis with three-way analysis switched, naming the same control group
+/// and compared cells; `None` when these have no equivalent in the other design.
+#[must_use]
+pub fn three_way_toggled(
+    doc: &ProjectDocument,
+    spec: &curvebook_doc::AnalysisSpec,
+    f: &curvebook_doc::FactorialAnovaSpec,
+) -> Option<curvebook_doc::FactorialAnovaSpec> {
+    let mut pinned = f.clone();
+    let Some(ds) = resolve_data_sheet(doc, spec.source_sheet_id.as_ref()).filter(|ds| matches!(ds.archetype, TableArchetype::Grouped(_))) else {
+        pinned.three_way = !f.three_way;
+        return Some(pinned);
+    };
+    if pinned.names_levels() && pinned.control_factor.is_none() {
+        pinned.control_factor = curvebook_stats::anova::resolve_reference_factor(&ds.archetype, &spec.selected_data_sets, f);
+    }
+    pinned.with_three_way(!f.three_way, ds.archetype.row_count(), ds.archetype.column_count(), &spec.selected_data_sets)
+}
+
 /// Enablement predicate for `edit.fac.three_way` inside `Parameters: Factorial / Multifactor ANOVA`.
 #[must_use]
 pub fn r_factorial_three_way_edit_allowed(
@@ -781,6 +800,9 @@ pub fn r_factorial_three_way_edit_allowed(
     let Some(ds) = resolve_data_sheet(doc, spec.source_sheet_id.as_ref()) else {
         return ControlEnablement::disabled("Three-way ANOVA requires a compatible source data table.");
     };
+    if three_way_toggled(doc, spec, f).is_none() {
+        return ControlEnablement::disabled(curvebook_i18n::tr("en", "stat_params.fac.reference_blocks_change"));
+    }
     match &ds.archetype {
         TableArchetype::Grouped(grp) => {
             let selected_count = if spec.selected_data_sets.is_empty() {

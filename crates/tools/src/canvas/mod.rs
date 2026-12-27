@@ -326,6 +326,7 @@ impl CanvasToolState {
             stroke_width_pt: 1.0,
             font_size_pt: 9.0,
             bracket_step_pt: Some(step_pt),
+            cells: None,
         };
         Some(build_add_comparison_brackets_intent(sheet_id, &spec))
     }
@@ -381,6 +382,7 @@ impl CanvasToolState {
                 stroke_width_pt: 1.0,
                 font_size_pt: 9.0,
                 bracket_step_pt: None,
+                cells: None,
             };
             return Some(build_add_comparison_brackets_intent(&graph.id, &spec));
         }

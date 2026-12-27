@@ -461,16 +461,19 @@ fn grouped_insert_column_preserves_dunnett_row_control_preselected_pairs_and_bra
     }
     assert!(dunnett_rs.pairwise_comparisons.iter().all(|c| c.label_a.contains("Low") || c.label_b.contains("Low")));
 
-    // CB-1554: All 3 brackets survive and remap from (0,1),(2,3),(4,5) -> (1,2),(4,5),(7,8).
-    let brackets: Vec<(usize, usize)> =
-        s.document().graph_sheet(&SheetId::new("gr-1")).unwrap().spec.comparisons.iter().map(|c| (c.group_a, c.group_b)).collect();
-    assert_eq!(brackets, vec![(1, 2), (4, 5), (7, 8)]);
+    // CB-1554: All 3 brackets survive. The blank column takes no part in the analysis, so its groups keep
+    // their numbers until the column has data.
+    let brackets = |s: &Session| -> Vec<(usize, usize)> {
+        s.document().graph_sheet(&SheetId::new("gr-1")).unwrap().spec.comparisons.iter().map(|c| (c.group_a, c.group_b)).collect()
+    };
+    assert_eq!(brackets(&s), vec![(0, 1), (2, 3), (4, 5)]);
 
     // Fill the new column 0 so all 3 columns are active.
     for (r, v) in [(0, 20.0), (1, 25.0), (2, 30.0)] {
         ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "g1", "row": r, "col": 0, "subcol": 0, "value": v }));
         ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "g1", "row": r, "col": 0, "subcol": 1, "value": v + 0.5 }));
     }
+    assert_eq!(brackets(&s), vec![(1, 2), (4, 5), (7, 8)]);
 
     // CB-1641: preselected pair is now (1, 4) and compares Vehicle:C1 vs Low:C1.
     let pre_rs = s.document().result_sheet(&SheetId::new("res-pre")).unwrap();
@@ -490,7 +493,7 @@ fn grouped_insert_column_preserves_dunnett_row_control_preselected_pairs_and_bra
 
     // CB-1554: remapped brackets match recomputed cell comparison records.
     let cell_pairs = &s.document().result_sheet(&SheetId::new("res-cells")).unwrap().pairwise_comparisons;
-    for (a, b) in brackets {
+    for (a, b) in brackets(&s) {
         assert!(
             cell_pairs.iter().any(|p| (p.group_a == a && p.group_b == b) || (p.group_a == b && p.group_b == a)),
             "bracket ({a}, {b}) must match a recomputed comparison record"

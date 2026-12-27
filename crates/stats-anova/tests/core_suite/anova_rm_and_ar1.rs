@@ -323,7 +323,7 @@ fn w1b_three_way_rm_posthoc_strata_factorial_multiplicity_remapping_and_duncan_o
     .unwrap();
     let t_pr = tab_by_id(&r_pre_remap, "multiple-comparisons-preselected");
     assert_eq!(t_pr.row_labels, vec!["R1:C0 vs. R2:C2"]);
-    // PreselectedPairs referencing dropped BlankR0 (flat 0) returns InvalidParameter.
+    // PreselectedPairs referencing dropped BlankR0 (flat 0) names the row without data.
     assert!(matches!(
         run_kind(
             &sh_blank,
@@ -334,7 +334,7 @@ fn w1b_three_way_rm_posthoc_strata_factorial_multiplicity_remapping_and_duncan_o
                 ..Default::default()
             })
         ),
-        Err(StatsError::InvalidParameter { name: "preselected_pairs", .. })
+        Err(StatsError::ReferenceLevelWithoutData { level }) if level == "BlankR0"
     ));
 }
 #[test]
@@ -951,7 +951,7 @@ fn three_way_rm_anova_populates_error_strata_and_stratum_partial_eta_cis() {
 fn assert_cells_are_numbered_like_the_analysis(sheet: &DataSheet, spec: &FactorialAnovaSpec, expected_cells: usize) {
     use curvebook_doc::FactorialComparisonFamilyMode;
 
-    let cells = curvebook_stats_anova::factorial_design_cells(&sheet.archetype, &[], spec, 256);
+    let cells = curvebook_stats_anova::factorial_design_cells(&sheet.archetype, &[], spec, &[], 256);
     assert_eq!(cells.len(), expected_cells, "{}", sheet.id);
     let first = &cells[0];
     for other in &cells[1..] {

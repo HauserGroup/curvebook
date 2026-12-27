@@ -22,9 +22,9 @@ use image::{DynamicImage, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
 use crate::common::{
     TempDir, TempWorkspace, add_graph_with_spec, add_result, apply_style_flags, assert_bad_input, assert_bad_inputs, assert_bad_ptr_named,
     assert_cmd_bad_ptr_matrix, assert_cmd_err_matrix, assert_err_cases, assert_err_code, assert_err_matrix, assert_err_named,
-    assert_sheet_bad_inputs, assert_sheet_err_matrix, col_sheet, decode_base64, ds, encode_base64, err_cmd, fill_to_cap, grouped_rep_sheet, gs, ls,
-    mk_graph, mv_sheet, num_cells, ok_cmd, redo, rs, run_analysis, run_cmds, run_wire_as_typed, save_and_reopen, session_with, set_cell, set_kind,
-    undo, xy_sheet,
+    assert_sheet_bad_inputs, assert_sheet_err_matrix, bracket, col_sheet, decode_base64, ds, encode_base64, err_cmd, fill_to_cap, grouped_rep_sheet,
+    gs, ls, mk_graph, mv_sheet, num_cells, ok_cmd, redo, rs, run_analysis, run_cmds, run_wire_as_typed, save_and_reopen, session_with, set_cell,
+    set_kind, undo, xy_sheet,
 };
 use crate::prelude::*;
 
@@ -794,17 +794,7 @@ fn rv61_sheet_delete_checks_and_prunes_result_backed_graph_overlays_and_annotati
         show_prediction_band: false,
         shaded_ribbon: false,
     });
-    gspec.comparisons.push(PairwiseBracketSpec {
-        result_sheet_id: SheetId::new("res-anova"),
-        group_a: 0,
-        group_b: 1,
-        style: BracketStyle::Square,
-        label_mode: BracketLabelMode::SummaryStars,
-        hide_if_non_significant: false,
-        stroke_width_pt: 1.0,
-        font_size_pt: 9.0,
-        bracket_step_pt: Some(14.0),
-    });
+    gspec.comparisons.push(PairwiseBracketSpec { font_size_pt: 9.0, ..bracket("res-anova", 0, 1) });
     gspec.compact_letter_display = Some(CompactLetterDisplaySpec::new("res-anova"));
     gspec.pairwise_display_mode = PairwiseDisplayMode::BracketsAndCompactLetterDisplay;
     gspec.annotations = vec![
@@ -2341,17 +2331,8 @@ fn comparison_brackets_dedup_two_way_simple_effects_and_retarget_warnings() {
     assert_eq!(bracket_spans.iter().filter(|&&(x0, _)| x0 > mid_x).count(), 3);
 
     let mut manual_graph = gs(&s2, "g-int").clone();
-    manual_graph.spec.comparisons = vec![PairwiseBracketSpec {
-        result_sheet_id: SheetId::new("res-2w"),
-        group_a: 2,
-        group_b: 3,
-        style: BracketStyle::Square,
-        label_mode: BracketLabelMode::NumericPOrQ,
-        hide_if_non_significant: false,
-        stroke_width_pt: 1.0,
-        font_size_pt: 8.5,
-        bracket_step_pt: Some(12.0),
-    }];
+    manual_graph.spec.comparisons =
+        vec![PairwiseBracketSpec { label_mode: BracketLabelMode::NumericPOrQ, bracket_step_pt: Some(12.0), ..bracket("res-2w", 2, 3) }];
     let manual_scene = compile_graph(&manual_graph, s2.document()).unwrap();
     assert!(
         manual_scene.warnings.iter().any(|w| w.code == "marginal_comparison_bracket_skipped")

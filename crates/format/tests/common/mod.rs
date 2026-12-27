@@ -206,6 +206,7 @@ pub fn bracket_spec(result_id: &str) -> PairwiseBracketSpec {
         stroke_width_pt: 1.0,
         font_size_pt: 10.0,
         bracket_step_pt: Some(12.0),
+        cells: None,
     }
 }
 

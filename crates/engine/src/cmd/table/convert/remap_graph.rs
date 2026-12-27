@@ -277,6 +277,17 @@ fn remap_graph_comparisons_and_equations_for_conversion(
 
     let mut kept_comparisons = Vec::with_capacity(spec.comparisons.len());
     for mut cmp in std::mem::take(&mut spec.comparisons) {
+        if let Some(cells) = cmp.cells.as_mut() {
+            let moved = cells.iter_mut().try_for_each(|c| {
+                c.column = plan.map_one(c.column, "graph comparison cell")?;
+                Ok::<(), String>(())
+            });
+            match moved {
+                Ok(()) => kept_comparisons.push(cmp),
+                Err(reason) => warnings.push(format!("Graph `{graph_id}` dropped comparison bracket: {reason}")),
+            }
+            continue;
+        }
         let mapped = if plan.target_table_kind == TableKind::Grouped {
             let rs = result_sheets.iter().find(|r| r.id == cmp.result_sheet_id);
             (

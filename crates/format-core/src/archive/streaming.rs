@@ -7,8 +7,8 @@ mod dom_budget;
 use std::collections::{HashMap, HashSet};
 
 use curvebook_doc::{
-    AnalysisSpec, CURRENT_SCHEMA_VERSION, CellExclusionNote, ChecklistItem, DataSheet, DocError, FittedCurveOverlay, FloatingNote, GraphSheet,
-    ImageMimeKind, InfoSheet, LayoutSheet, LegacyLinkRef, LinkedDataRegion, MAX_LINKED_REGIONS_PER_SHEET, MAX_PROJECT_IMAGE_ASSET_BYTES,
+    AnalysisSpec, CURRENT_SCHEMA_VERSION, CellExclusionNote, ChecklistItem, ComparisonCell, DataSheet, DocError, FittedCurveOverlay, FloatingNote,
+    GraphSheet, ImageMimeKind, InfoSheet, LayoutSheet, LegacyLinkRef, LinkedDataRegion, MAX_LINKED_REGIONS_PER_SHEET, MAX_PROJECT_IMAGE_ASSET_BYTES,
     MAX_PROJECT_IMAGE_ASSETS, MAX_RESULT_TAB_CELLS, MAX_ROWS, MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, NamedCheckpoint, ObservationAccounting,
     PairwiseComparisonRecord, PlateCellOrigin, ProjectDocument, ProjectImageAsset, ResultBootstrapDistribution, ResultCellDetail, ResultProvenance,
     ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, SheetId, SheetOrigin, SourceCellId, TableArchetype, ValidationMode,
@@ -1233,6 +1233,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
                 let mut tabs: Option<Vec<ResultTab>> = None;
                 let mut scalars: Option<Vec<ResultScalarEntry>> = None;
                 let mut pairwise_comparisons: Option<Vec<PairwiseComparisonRecord>> = None;
+                let mut comparison_cells: Option<Vec<ComparisonCell>> = None;
                 let mut fitted_curves: Option<Vec<FittedCurveOverlay>> = None;
                 let mut eliminated_outliers: Option<Vec<SourceCellId>> = None;
                 let mut checklist: Option<Vec<ChecklistItem>> = None;
@@ -1264,6 +1265,9 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
                         "pairwise_comparisons" => {
                             pairwise_comparisons =
                                 Some(map.next_value_seed(BoundedTypedSeed::<Vec<PairwiseComparisonRecord>>::new(self.0, 500_000, 1_000_000))?);
+                        }
+                        "comparison_cells" => {
+                            comparison_cells = Some(map.next_value_seed(BoundedTypedSeed::<Vec<ComparisonCell>>::new(self.0, 500_000, 1_000_000))?);
                         }
                         "fitted_curves" => {
                             fitted_curves =
@@ -1317,6 +1321,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentResultSheetSeed<'_> {
                     tabs: tabs.ok_or_else(|| serde::de::Error::missing_field("tabs"))?.into(),
                     scalars: scalars.ok_or_else(|| serde::de::Error::missing_field("scalars"))?,
                     pairwise_comparisons: pairwise_comparisons.ok_or_else(|| serde::de::Error::missing_field("pairwise_comparisons"))?,
+                    comparison_cells: comparison_cells.unwrap_or_default(),
                     fitted_curves: fitted_curves.ok_or_else(|| serde::de::Error::missing_field("fitted_curves"))?.into(),
                     eliminated_outliers: eliminated_outliers.unwrap_or_default(),
                     checklist: checklist.ok_or_else(|| serde::de::Error::missing_field("checklist"))?,

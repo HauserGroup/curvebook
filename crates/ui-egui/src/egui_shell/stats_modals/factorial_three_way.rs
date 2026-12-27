@@ -8,6 +8,7 @@ use crate::UiApp;
 use crate::dialogs_canvas::AnalyzeDialogState;
 use crate::egui_shell::form_ctx::{FormCtx, edit_analysis_draft};
 use crate::egui_shell::{AnalyzePickerIntent, FrameInspectEntryInput, PendingUiIntents, UiIntent};
+use crate::i18n::tr;
 use crate::modal_predicates::{ControlEnablement, r_factorial_three_way_edit_allowed, r1_sphericity_or_reml_control, r1b_sphericity_correction};
 
 use super::helpers::resolve_source_data_sheet;
@@ -126,7 +127,11 @@ pub(super) fn render_factorial_three_way_design_controls(
     };
     match &ds.archetype {
         TableArchetype::Grouped(grp) => {
-            let tw_en = r_factorial_three_way_edit_allowed(doc, spec, f);
+            let tw_en = if crate::modal_predicates::three_way_toggled(doc, spec, f).is_none() {
+                ControlEnablement::disabled(tr(form.tokens.locale, "stat_params.fac.reference_blocks_change"))
+            } else {
+                r_factorial_three_way_edit_allowed(doc, spec, f)
+            };
             let toggled = form.modal_checkbox_with_tooltip(
                 "edit.fac.three_way",
                 "Three-way ANOVA (2 \u{00d7} 2 column factors \u{00d7} row factor)",
@@ -136,8 +141,12 @@ pub(super) fn render_factorial_three_way_design_controls(
             );
             if toggled {
                 let enable = !f.three_way;
+                let converted = crate::modal_predicates::three_way_toggled(doc, spec, f);
                 edit_analysis_draft(spec, intents, |kind| {
                     if let AnalysisKind::FactorialAnova(fa) = kind {
+                        if let Some(converted) = converted {
+                            *fa = converted;
+                        }
                         if enable {
                             fa.three_way = true;
                             fa.max_interaction_order = fa.max_interaction_order.max(3);
@@ -202,6 +211,21 @@ pub(super) fn render_factorial_three_way_design_controls(
             }
         }
         _ => {}
+    }
+}
+
+/// Names of the factors of a factorial design, in factor order.
+pub(super) fn factorial_factor_names(doc: &ProjectDocument, spec: &AnalysisSpec, f: &FactorialAnovaSpec, locale: &str) -> Vec<String> {
+    match spec.source_sheet_id.as_ref().and_then(|src| resolve_source_data_sheet(doc, src)).map(|ds| &ds.archetype) {
+        Some(TableArchetype::Grouped(grouped)) if !f.three_way => {
+            let title = grouped.row_factor_title.trim();
+            let rows = if title.is_empty() { tr(locale, "transform.extract.role.row_factor") } else { title };
+            vec![rows.to_owned(), tr(locale, "transform.extract.role.column_factor").to_owned()]
+        }
+        Some(TableArchetype::MultipleVariables(mv)) => {
+            f.multifactor_columns.iter().filter_map(|&c| mv.variables.get(c)).map(|v| v.title.clone()).collect()
+        }
+        _ => three_way_factor_names(doc, spec, f).0.to_vec(),
     }
 }
 

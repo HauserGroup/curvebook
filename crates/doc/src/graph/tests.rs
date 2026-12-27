@@ -355,6 +355,7 @@ fn populated_valid_graph_spec() -> GraphSpec {
         stroke_width_pt: 1.0,
         font_size_pt: 9.0,
         bracket_step_pt: Some(6.0),
+        cells: None,
     });
     spec.compact_letter_display = Some(CompactLetterDisplaySpec {
         result_sheet_id: SheetId::new("res_cld"),
@@ -1029,6 +1030,7 @@ fn graph_spec_validate_bounds_annotations_labels_stops_and_domain_clamp() {
         stroke_width_pt: 1.0,
         font_size_pt: 8.0,
         bracket_step_pt: Some(4.0),
+        cells: None,
     });
     assert!(matches!(bad_bracket.validate(), Err(crate::DocError::TitleTooLong { .. })));
 }

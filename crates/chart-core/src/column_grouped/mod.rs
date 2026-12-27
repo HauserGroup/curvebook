@@ -90,6 +90,8 @@ struct CategorySlotItem {
 #[doc(hidden)]
 #[derive(Debug, Clone)]
 pub struct RenderedSlotBound {
+    /// Table cell drawn in this slot of a Grouped graph.
+    pub cell: Option<curvebook_doc::ComparedCell>,
     pub group_key: usize,
     pub label: String,
     pub alt_label: String,
@@ -416,6 +418,7 @@ fn render_non_connector_items(
                     slot_bounds.push((
                         idx,
                         RenderedSlotBound {
+                            cell: item.row_index.map(|row| curvebook_doc::ComparedCell { row, column: item.col_index }),
                             group_key: item.group_key,
                             label: item.match_label.clone(),
                             alt_label: item.alt_label.clone(),

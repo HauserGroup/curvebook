@@ -323,7 +323,8 @@ pub fn load_project_from_path_with_xlsx_sheets(
 }
 
 /// Normalize deprecated or legacy-inconsistent analysis settings on loaded documents, returning
-/// user-facing warnings describing every normalized result sheet.
+/// user-facing warnings describing every normalized result sheet. Bare group numbers from older
+/// versions are given the groups they had there.
 pub fn normalize_loaded_document(doc: &mut ProjectDocument) -> Vec<String> {
     let mut warnings = Vec::new();
     for rs in &mut doc.result_sheets {
@@ -349,6 +350,7 @@ pub fn normalize_loaded_document(doc: &mut ProjectDocument) -> Vec<String> {
             }
         }
     }
+    crate::group_refs::settle_loaded_document(doc);
     warnings
 }
 
@@ -562,6 +564,8 @@ fn fallback_promoted_result_sheet(rs: &mut ResultSheet, pref: &PromotedAnalysisR
     rs.tabs = pref.fallback.tabs.clone().into();
     rs.scalars = pref.fallback.scalars.clone();
     rs.pairwise_comparisons.clear();
+    rs.comparison_cells.clear();
+    rs.analysis.level_numbering.clear();
     rs.fitted_curves.clear();
     rs.eliminated_outliers.clear();
     rs.checklist.clear();

@@ -267,7 +267,13 @@ pub(crate) fn exec_recode_levels(ctx: &mut Ctx<'_>, p: RecodeLevelsParams) -> Re
                     }
                 }
             }
-            let updated_reference_levels = recode_analysis_reference_levels(&mut doc.result_sheets, id, col_idx, &pairs);
+            let mut updated_reference_levels = 0_usize;
+            for (sheet_id, column) in super::convert::columns_showing_variable(doc, id, col_idx) {
+                for rs in doc.result_sheets.iter_mut().filter(|rs| rs.analysis.source_sheet_id.as_ref() == Some(&sheet_id)) {
+                    rs.analysis.level_numbering.iter_mut().for_each(|n| n.rename_levels(column, &pairs));
+                }
+                updated_reference_levels += recode_analysis_reference_levels(&mut doc.result_sheets, &sheet_id, column, &pairs);
+            }
             Ok((col_idx, recoded_count, updated_reference_levels, updated_formula_literals))
         })?;
     Ok(recalc.outcome(
@@ -438,13 +444,11 @@ pub(crate) fn exec_set_categorical_order(ctx: &mut Ctx<'_>, p: SetCategoricalOrd
     let levels_given = explicit_spec.is_some();
     let raw_id = p.sheet_id.clone();
     let (id, (col_idx, applied_levels), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
-        let (col_idx, old_levels, applied_levels, col_level_counts_before) = {
+        let (col_idx, applied_levels) = {
             let ds = require_unfrozen_data_sheet_mut(doc, id)?;
             let mv = ds_mv_table_mut(ds)?;
             let col_idx = resolve_mv_variable_index(mv, p.col.as_ref(), p.title.as_deref())?;
-            let col_level_counts_before: Vec<usize> = mv.variables.iter().map(|v| v.ordered_levels().len()).collect();
             let var = mv.variables.get_mut(col_idx).ok_or_else(|| bad_input(format!("variable column {col_idx} out of range")))?;
-            let old_levels: Vec<String> = var.ordered_levels().into_iter().map(|s| s.level).collect();
 
             let observed_levels: Vec<String> = var.ordered_levels_with(&LevelOrderSpec::default()).into_iter().map(|s| s.level).collect();
             let observed_set: std::collections::HashSet<&str> = observed_levels.iter().map(String::as_str).collect();
@@ -505,9 +509,8 @@ pub(crate) fn exec_set_categorical_order(ctx: &mut Ctx<'_>, p: SetCategoricalOrd
             };
 
             let applied_levels: Vec<String> = var.ordered_levels().into_iter().map(|s| s.level).collect();
-            (col_idx, old_levels, applied_levels, col_level_counts_before)
+            (col_idx, applied_levels)
         };
-        super::convert::remap_mv_categorical_level_order_dependents(doc, id, col_idx, &old_levels, &applied_levels, &col_level_counts_before);
         Ok((col_idx, applied_levels))
     })?;
     Ok(recalc.outcome(

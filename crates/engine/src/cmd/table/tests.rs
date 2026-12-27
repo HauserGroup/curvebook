@@ -348,6 +348,7 @@ fn wave13_table_fast_pivot_undo_csv_replace_unicode_and_calc_shadow() -> Result<
             stroke_width_pt: 1.0,
             font_size_pt: 9.0,
             bracket_step_pt: Some(12.0),
+            cells: None,
         });
         gs.spec.annotations.push(curvebook_doc::GraphAnnotation::ModelEquation {
             result_sheet_id: SheetId::new("res-cmp"),

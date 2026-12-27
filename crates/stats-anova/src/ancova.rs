@@ -23,8 +23,9 @@ use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AncovaSpec, Cell, ChecklistStatus, DataSheet, MultiplicityMethod, MultiplicitySpec, ObservationAccounting,
-    ObservationAccountingKind, PValueFormat, ResultCell, ResultSheet, ResultTabKind, SubcolumnMode, SumOfSquaresType, TableArchetype,
+    AnalysisKind, AnalysisSpec, AncovaSpec, Cell, ChecklistStatus, DataSheet, LevelNumbering, MultiplicityMethod, MultiplicitySpec,
+    ObservationAccounting, ObservationAccountingKind, PValueFormat, ResultCell, ResultSheet, ResultTabKind, SubcolumnMode, SumOfSquaresType,
+    TableArchetype,
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::{f_sf, student_t_two_sided_p};
@@ -616,6 +617,17 @@ fn compute_homogeneity_of_slopes(ctx: &HomogeneityOfSlopesCtx<'_>) -> Result<(Op
     ))
 }
 
+/// Groups of an ANCOVA on a Multiple Variables table in the order that its control group and selected
+/// pairs count them; `None` for other tables or when no groups can be read.
+#[must_use]
+pub fn ancova_level_numbering(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: &AncovaSpec) -> Option<LevelNumbering> {
+    if !matches!(sheet.archetype, TableArchetype::MultipleVariables(_)) {
+        return None;
+    }
+    let extraction = extract_ancova_observations(sheet, spec, ancova_spec).ok()?;
+    Some(LevelNumbering::single(ancova_spec.group_column, extraction.observations.group_levels))
+}
+
 struct AncovaExtraction {
     observations: AncovaObservations,
     accounting: ObservationAccounting,
@@ -824,6 +836,16 @@ fn extract_ancova_observations(sheet: &DataSheet, spec: &AnalysisSpec, ancova_sp
 pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: &AncovaSpec) -> Result<ResultSheet, StatsError> {
     enforce_summary_mode_matrix(sheet, &AnalysisKind::Ancova(ancova_spec.clone()))?;
     let AncovaExtraction { observations: obs, accounting, ignored_non_numeric } = extract_ancova_observations(sheet, spec, ancova_spec)?;
+    let resolved_kind;
+    let ancova_spec =
+        if matches!(sheet.archetype, TableArchetype::MultipleVariables(_)) && ancova_spec.multiplicity.method != MultiplicityMethod::None {
+            let current = [LevelNumbering::single(ancova_spec.group_column, obs.group_levels.clone())];
+            resolved_kind = curvebook_doc::resolve_level_references(&AnalysisKind::Ancova(ancova_spec.clone()), &spec.level_numbering, &current)
+                .map_err(|level| StatsError::ReferenceLevelWithoutData { level })?;
+            if let AnalysisKind::Ancova(resolved) = &resolved_kind { resolved } else { ancova_spec }
+        } else {
+            ancova_spec
+        };
     let res =
         fit_general_ancova(&obs, ancova_spec.ss_type, ancova_spec.test_homogeneity_of_slopes, &ancova_spec.multiplicity, spec.confidence_level)?;
 

@@ -682,6 +682,7 @@ fn figure_style_group3_and_group4_roles_produce_measurable_scene_changes() {
             stroke_width_pt: 1.0,
             font_size_pt: 8.5,
             bracket_step_pt: None,
+            cells: None,
         },
         PairwiseBracketSpec {
             result_sheet_id: SheetId::new("res-pw"),
@@ -693,6 +694,7 @@ fn figure_style_group3_and_group4_roles_produce_measurable_scene_changes() {
             stroke_width_pt: 1.0,
             font_size_pt: 8.5,
             bracket_step_pt: None,
+            cells: None,
         },
     ];
     let col_base = compile_guarded(col_doc.clone(), gs_col.clone());

@@ -4,7 +4,7 @@ use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
 use curvebook_doc::{
-    AnalysisKind, BracketLabelMode, BracketStyle, GraphSheet, GraphSpec, GroupedArrangement, GroupedTable, PairwiseBracketSpec,
+    AnalysisKind, BracketLabelMode, BracketStyle, ComparedCell, GraphSheet, GraphSpec, GroupedArrangement, GroupedTable, PairwiseBracketSpec,
     PairwiseComparisonRecord, PairwiseDisplayMode, ProjectDocument, ResultSheet, ResultStatus,
 };
 use curvebook_palette::Rgba8;
@@ -30,6 +30,8 @@ pub struct CldSlotMeta<'a> {
 #[derive(Debug, Clone, Copy)]
 struct SlotIdentity<'a> {
     group_key: usize,
+    /// Table cell drawn in this slot of a Grouped graph.
+    cell: Option<ComparedCell>,
     match_label: &'a str,
     alt_label: &'a str,
     row_label: Option<&'a str>,
@@ -86,13 +88,14 @@ pub(super) fn count_active_brackets(graph: &GraphSheet, doc: &ProjectDocument, i
             {
                 return false;
             }
-            let rec_opt = res_opt.and_then(|res| find_comparison_record(&res.pairwise_comparisons, b.group_a, b.group_b));
+            let rec_opt = res_opt.and_then(|res| find_bracket_record(res, b));
             if b.hide_if_non_significant && !rec_opt.is_some_and(|rec| rec.significant) {
                 return false;
             }
             if !items.is_empty() {
                 let Ok((pos_a, pos_b)) = resolve_bracket_slot_indices(items, b, res_opt, rec_opt, |it| SlotIdentity {
                     group_key: it.group_key,
+                    cell: it.row_index.map(|row| ComparedCell { row, column: it.col_index }),
                     match_label: it.match_label.as_str(),
                     alt_label: it.alt_label.as_str(),
                     row_label: it.row_label.as_deref(),
@@ -233,6 +236,11 @@ fn resolve_bracket_slot_indices<T>(
     let is_grouped = slice.iter().any(|it| meta(it).row_label.is_some());
     let prefer_row_colon_col = res_opt.is_some_and(|r| matches!(r.analysis.kind, AnalysisKind::FactorialAnova(_)));
 
+    if is_grouped && let Some(cells) = spec.cells {
+        let [a, b] = cells.map(|cell| slice.iter().position(|it| meta(it).cell == Some(cell)));
+        return a.zip(b).ok_or(BracketSlotMiss::MissingGroup);
+    }
+
     if let Some(rec) = rec_opt {
         if is_grouped {
             return find_grouped_cell_pair(slice, &rec.label_a, &rec.label_b, prefer_row_colon_col, |it| {
@@ -322,6 +330,12 @@ pub(super) fn find_matched_index<T>(
     slice.iter().enumerate().find(|(_, item)| meta(item).0 == group_idx).map(|(pos, _)| pos)
 }
 
+/// Comparison that `bracket` marks in `result`, following its table cells when it has them.
+fn find_bracket_record<'a>(result: &'a ResultSheet, bracket: &PairwiseBracketSpec) -> Option<&'a PairwiseComparisonRecord> {
+    let (a, b) = result.bracket_groups(bracket)?;
+    find_comparison_record(&result.pairwise_comparisons, a, b)
+}
+
 fn find_comparison_record(records: &[PairwiseComparisonRecord], a: usize, b: usize) -> Option<&PairwiseComparisonRecord> {
     records.iter().find(|r| (r.group_a == a && r.group_b == b) || (r.group_a == b && r.group_b == a))
 }
@@ -384,6 +398,7 @@ fn collect_cld_means_override(res: &ResultSheet, slot_metas: &[CldSlotMeta<'_>])
         } else {
             find_ungrouped_slot_for_record(slot_metas, idx, lbl.as_str(), &|m| SlotIdentity {
                 group_key: m.group_key,
+                cell: None,
                 match_label: m.match_label,
                 alt_label: m.alt_label,
                 row_label: m.row_label,
@@ -417,6 +432,7 @@ fn match_cld_assignments_to_slots(
         } else {
             find_ungrouped_slot_for_record(slot_metas, assign.group_index, assign.label.as_str(), &|m| SlotIdentity {
                 group_key: m.group_key,
+                cell: None,
                 match_label: m.match_label,
                 alt_label: m.alt_label,
                 row_label: m.row_label,
@@ -1071,7 +1087,7 @@ pub(super) fn resolve_brackets(
             ));
             continue;
         }
-        let rec_opt = res_opt.and_then(|res| find_comparison_record(&res.pairwise_comparisons, spec.group_a, spec.group_b));
+        let rec_opt = res_opt.and_then(|res| find_bracket_record(res, spec));
 
         if spec.hide_if_non_significant {
             let Some(rec) = rec_opt else {
@@ -1087,6 +1103,7 @@ pub(super) fn resolve_brackets(
         };
         let (idx_a, idx_b) = match resolve_bracket_slot_indices(bounds, spec, res_opt, rec_opt, |b| SlotIdentity {
             group_key: b.group_key,
+            cell: b.cell,
             match_label: b.label.as_str(),
             alt_label: b.alt_label.as_str(),
             row_label: b.row_label.as_deref(),
