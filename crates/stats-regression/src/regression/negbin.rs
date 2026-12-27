@@ -62,7 +62,7 @@ fn nb2_log_lik_at_theta(y_counts: &[f64], mus: &[f64], ln_fact: &[f64], theta: f
     let lg_th = curvebook_math::special::ln_gamma(theta).ok()?;
     let mut acc = NeumaierSum::new();
     for ((&yr, &mur), &lnf) in y_counts.iter().zip(mus.iter()).zip(ln_fact.iter()) {
-        if !mur.is_finite() || mur <= 0.0 {
+        if !mur.is_finite() || mur < 0.0 || (mur == 0.0 && yr > 0.0) {
             return None;
         }
         let term = if yr <= 64.0 && yr.fract() == 0.0 {
@@ -98,7 +98,7 @@ fn nb2_theta_score_and_info(y_counts: &[f64], mus: &[f64], theta: f64) -> Option
     let mut score_acc = NeumaierSum::new();
     let mut info_acc = NeumaierSum::new();
     for (&yr, &mur) in y_counts.iter().zip(mus.iter()) {
-        if !mur.is_finite() || mur <= 0.0 {
+        if !mur.is_finite() || mur < 0.0 || (mur == 0.0 && yr > 0.0) {
             return None;
         }
         let (dpsi, dtrig) = if yr <= 64.0 && yr.fract() == 0.0 {
@@ -287,7 +287,7 @@ fn eval_negbin_half_dev(z_mat: &DenseMatrix, y_counts: &[f64], theta: f64, b: &[
         for (c, &bc) in b.iter().enumerate() {
             eta += z_mat.get(r, c).unwrap_or(0.0) * bc;
         }
-        if !eta.is_finite() || eta > 700.0 || eta < -700.0 {
+        if !eta.is_finite() || eta > 700.0 {
             return None;
         }
         let mu = eta.exp();
@@ -555,7 +555,7 @@ pub(super) fn multiple_negbin_regression_with_options(
     // Fisher information & Pearson chi-square at final (mu, theta).
     let (info_weights, pearson_chi2) = negbin_fisher_weights_and_pearson_chi2(y_counts, &mus, theta_hat, poisson_limit_reached);
     let info_z_mat = accumulate_weighted_xtx(&z_mat, &info_weights)?;
-    let cov_z = invert_glm_fisher_information(&info_z_mat, &diag_null_z, 1e-8)?;
+    let cov_z = invert_glm_fisher_information(&info_z_mat, &diag_null_z, true)?;
     let cov_canonical = transform_cov_from_standardized(&cov_z, &means, &scales, has_const_intercept)?;
 
     let df_resid = (n - p) as f64;

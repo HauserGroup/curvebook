@@ -13,6 +13,7 @@ use crate::cmd::helpers::{bad_input, next_unique_sheet_id, parse_serde_enum, par
 use crate::cmd::params::{deserialize_strict, json_finite_f64};
 use crate::{EngineError, ExternalPathPolicy};
 
+use super::column_roles::{NamedColumns, assign_columns_from_selection};
 use super::{
     AnalysisDomain, CommonAnalysisMetadata, RunAnalysisParams, compare_groups, descriptive, insert_common_metadata_into_map, parse_u64_json_value,
     parse_usize_json_value, regression_fit, survival_multivariate,
@@ -154,6 +155,10 @@ pub(super) fn build_analysis_spec(
         spec
     };
 
+    if let Some(source_ds) = spec.source_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)) {
+        validate_selected_data_sets_for_sheet(source_ds, &spec)?;
+        assign_columns_from_selection(source_ds, &mut spec, NamedColumns::new(combined, None))?;
+    }
     let explicit_empty_selection = parsed.selected_data_sets.as_ref().is_some_and(Vec::is_empty);
     finalize_built_analysis_spec(doc, &mut spec, explicit_empty_selection)?;
     Ok(spec)
@@ -518,7 +523,35 @@ pub(super) fn persist_default_mv_columns(source_ds: &DataSheet, spec: &mut Analy
                 spec.selected_data_sets = numeric_cols;
             }
         }
-        _ => {}
+        // These read the selection as given, or name their columns themselves (`column_roles`).
+        AnalysisKind::Transform(_)
+        | AnalysisKind::DescriptiveStats(_)
+        | AnalysisKind::OutlierDetection(_)
+        | AnalysisKind::MultipleRowTTests(_)
+        | AnalysisKind::OneWayAnova(_)
+        | AnalysisKind::NestedComparison(_)
+        | AnalysisKind::Contingency(_)
+        | AnalysisKind::RocCurve(_)
+        | AnalysisKind::FitSplineLowess(_)
+        | AnalysisKind::PowerAnalysis(_)
+        | AnalysisKind::SimpleLogisticRegression(_)
+        | AnalysisKind::LeveneTest(_)
+        | AnalysisKind::AreaUnderCurve(_)
+        | AnalysisKind::ImportedSnapshot(_)
+        | AnalysisKind::RowStatistics(_)
+        | AnalysisKind::FractionOfTotal(_)
+        | AnalysisKind::CurveCalculus(_)
+        | AnalysisKind::MonteCarloSimulation(_)
+        | AnalysisKind::FrequencyDistribution(_)
+        | AnalysisKind::BlandAltman(_)
+        | AnalysisKind::PassingBablok(_)
+        | AnalysisKind::GeneralizedLinearModel(_)
+        | AnalysisKind::Ancova(_)
+        | AnalysisKind::FactorialAnova(_)
+        | AnalysisKind::CochranMantelHaenszel(_)
+        | AnalysisKind::PValueStack(_)
+        | AnalysisKind::Manova(_)
+        | AnalysisKind::CompetingRisks(_) => {}
     }
 }
 

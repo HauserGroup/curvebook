@@ -21,7 +21,7 @@ use crate::solver::datasets::{fit_independent_datasets, fit_single_or_shared};
 use crate::solver::identifiability;
 use crate::solver::identifiability::Assessment;
 use crate::solver::inference::{
-    compute_adj_r_squared, compute_r_squared, compute_rmse, rout_detect_outliers_mb2006, unscaled_cov_for_stable_subspace,
+    compute_adj_r_squared, compute_r_squared, compute_rmse, rout_detect_outliers_mb2006, total_sum_of_squares, unscaled_cov_for_stable_subspace,
     unscaled_cov_from_diag_or_j, wald_ci_bounds,
 };
 use crate::solver::irls::{fit_cauchy_irls, fit_cauchy_predicted_y_irls, fit_poisson_irls, fit_predicted_y_irls};
@@ -246,12 +246,7 @@ pub(in crate::solver) fn fit_plot_function_only(
             }
         }
         let ds_ss = ds_rss.total();
-        let dtss = if ds_y_vals.len() > 1 {
-            let ym = ds_y_vals.iter().sum::<f64>() / (ds_y_vals.len() as f64);
-            ds_y_vals.iter().map(|v| (v - ym) * (v - ym)).sum()
-        } else {
-            0.0
-        };
+        let dtss = total_sum_of_squares(ds_y_vals.iter().map(|&y| (y, 1.0, 0.0)));
         let ds_r2 = compute_r_squared(ds_ss, dtss, ds_y_vals.len());
         let mut k_eff_d = 0.0_f64;
         let mut seen_d = vec![false; k_free];
@@ -353,12 +348,7 @@ pub(in crate::solver) fn fit_plot_function_only(
             rsd
         };
     }
-    let tss = if y_vals_all.len() > 1 {
-        let ym = y_vals_all.iter().sum::<f64>() / (y_vals_all.len() as f64);
-        y_vals_all.iter().map(|v| (v - ym) * (v - ym)).sum()
-    } else {
-        0.0
-    };
+    let tss = total_sum_of_squares(y_vals_all.iter().map(|&y| (y, 1.0, 0.0)));
     let r_squared = compute_r_squared(raw_rss, tss, y_vals_all.len());
     let adj_r_squared = compute_adj_r_squared(r_squared, total_obs, df);
     let rmse = compute_rmse(raw_rss, total_obs);

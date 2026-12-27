@@ -170,6 +170,20 @@ impl AnalyzeDialogState {
                 *stratify_column = self.sample_stratify_column;
                 *proportional_allocation = self.sample_proportional;
             }
+            AnalysisKind::BlandAltman(ba) => {
+                if let Some((a, b)) = self.ticked_method_pair() {
+                    (ba.column_a, ba.column_b) = (a, b);
+                }
+            }
+            AnalysisKind::PassingBablok(pb) => {
+                // Column 0 of an XY table is X, and Y data set `i` is column `i + 1`.
+                let is_xy = self.source_table_kind == Some(TableKind::Xy);
+                if let Some((x, y)) = self.ticked_method_pair() {
+                    (pb.x_column, pb.y_column) = if is_xy { (x + 1, y + 1) } else { (x, y) };
+                } else if let (true, &[y]) = (is_xy, self.selected_data_sets.as_slice()) {
+                    (pb.x_column, pb.y_column) = (0, y + 1);
+                }
+            }
             AnalysisKind::PValueStack(ps) => {
                 ps.method = self.pvalue_stack_method;
                 ps.threshold = self.pvalue_stack_threshold;
@@ -178,6 +192,15 @@ impl AnalyzeDialogState {
             _ => {}
         }
         Some(kind)
+    }
+
+    /// The two methods to compare: the first two ticked columns that can hold measurements.
+    fn ticked_method_pair(&self) -> Option<(usize, usize)> {
+        let is_words = |col: usize| {
+            self.variable_candidates.iter().any(|v| v.col_index == col && matches!(v.role, VariableRole::Label | VariableRole::Categorical))
+        };
+        let mut cols = self.selected_data_sets.iter().copied().filter(|&c| !is_words(c));
+        Some((cols.next()?, cols.next()?))
     }
 
     fn populate_nonlinear_kind(&self, fit: &mut NonlinearFitSpec) {
@@ -411,6 +434,34 @@ mod tests {
         assert_eq!(dlg.mv_corr.pcr_outcome_column, None);
         let kind = dlg.build_analysis_kind().expect("pca kind");
         assert!(matches!(kind, AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column: None, .. })));
+    }
+
+    #[test]
+    fn method_comparisons_use_the_ticked_columns() {
+        let mut mv = MultipleVariablesTable::new(4, 5).expect("mv");
+        mv.variables[1].lock_role(VariableRole::Categorical);
+        let ds = DataSheet::new("mv-1", "MV", TableArchetype::MultipleVariables(mv)).expect("ds");
+        let mut dlg = AnalyzeDialogState::default();
+        dlg.open_for_data_sheet(&ds);
+        dlg.toggle_variable(0);
+        dlg.select_catalog_entry("stats.bland_altman");
+        let pair = |dlg: &AnalyzeDialogState| match dlg.build_analysis_kind() {
+            Some(AnalysisKind::BlandAltman(ba)) => (ba.column_a, ba.column_b),
+            Some(AnalysisKind::PassingBablok(pb)) => (pb.x_column, pb.y_column),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(pair(&dlg), (2, 3), "column 0 is not ticked and column 1 holds words");
+        dlg.select_catalog_entry("stats.passing_bablok");
+        assert_eq!(pair(&dlg), (2, 3));
+
+        // On an XY table Passing-Bablok counts X as column 0.
+        let mut xy = AnalyzeDialogState { source_table_kind: Some(TableKind::Xy), selected_data_sets: vec![1, 2], ..Default::default() };
+        xy.select_catalog_entry("stats.passing_bablok");
+        assert_eq!(pair(&xy), (2, 3));
+        xy.selected_data_sets = vec![1];
+        assert_eq!(pair(&xy), (0, 2));
+        xy.selected_data_sets = Vec::new();
+        assert_eq!(pair(&xy), (0, 1));
     }
 
     #[test]

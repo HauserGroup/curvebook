@@ -39,6 +39,9 @@ use curvebook_doc::{AnalysisKind, AnalysisSpec, CiBound, DataSheet, ResultCell, 
 use curvebook_fit_models::error::FitError;
 use curvebook_fit_models::types::HookContext;
 
+/// Reason shown wherever R squared is left blank because the response does not vary.
+const UNDEFINED_R_SQUARED_NOTE: &str = "R squared is undefined and left blank when Y does not vary, because there is no variation to explain.";
+
 pub(super) fn ci_bounds_cell(lower: CiBound, upper: CiBound) -> ResultCell {
     let sanitize = |bound: CiBound| match bound {
         CiBound::Finite(v) if v.is_finite() => CiBound::Finite(v),

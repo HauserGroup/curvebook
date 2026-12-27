@@ -21,6 +21,7 @@ use crate::diagnostics::{
     RoutDetectionResult, RunsTestResult, anderson_darling_test_at_alpha, combine_runs_tests, dagostino_pearson_test_at_alpha,
     homoscedasticity_spearman_test, lilliefors_ks_test_at_alpha, rout_detect_outliers_core, shapiro_wilk_test_at_alpha,
 };
+use crate::linear::varies_only_by_rounding;
 use crate::solver::irls::compute_unscaled_cov;
 use crate::solver::layout::ObsRecord;
 use crate::solver::lm::{mat_get, mat_set};
@@ -196,6 +197,26 @@ pub(in crate::solver) fn predicted_y_neg_log_weight_sum(obs: &[ObsRecord]) -> Op
     }
     let total = acc.total();
     total.is_finite().then_some(total)
+}
+
+/// Total sum of squares around the replicate-weighted mean of `(y, replicates, within-replicate SS)`
+/// records. Values that differ only by rounding error contribute no between-row variation.
+pub(in crate::solver) fn total_sum_of_squares(records: impl Iterator<Item = (f64, f64, f64)> + Clone) -> f64 {
+    let (mut n, mut sum) = (0.0_f64, NeumaierSum::new());
+    for (y, reps, _) in records.clone() {
+        n += reps;
+        sum.add(reps * y);
+    }
+    let mean = sum.total() / n;
+    let constant = varies_only_by_rounding(records.clone().map(|(y, _, _)| y));
+    let mut acc = NeumaierSum::new();
+    for (y, reps, ss_within) in records {
+        if !constant {
+            acc.add(reps * (y - mean) * (y - mean));
+        }
+        acc.add(ss_within);
+    }
+    acc.total()
 }
 
 /// Unweighted coefficient of determination `R^2 = 1 - rss / tss` (`NaN` when `tss <= 0` or `n <= 1`).

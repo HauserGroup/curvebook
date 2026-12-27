@@ -30,6 +30,7 @@
 //!   `doi:10.1017/CBO9780511973420`.
 
 mod design;
+pub(crate) mod eta_step;
 mod linear;
 mod logistic;
 mod negbin;

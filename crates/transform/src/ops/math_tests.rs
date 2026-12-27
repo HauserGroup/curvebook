@@ -369,3 +369,30 @@ fn d1_concentration_to_log_m_oracles_uncertainty_and_degenerates() {
         assert!(matches!(delta(&deg_sheet, bad_op), Err(TransformError::InvalidSpec { .. })), "bad_factor={bad_factor}");
     }
 }
+
+/// A first-order slope says nothing about offsets around a stationary point or across a pole, so
+/// mean with low and high offsets is blanked with a warning, as mean with SD is.
+#[test]
+fn delta_method_blanks_low_high_offsets_at_a_stationary_point_or_across_a_pole() {
+    let row = |v: &[f64]| th::xy_sheet("mlh", SubcolumnMode::MeanLowHigh, &[1.0], &[vec![th::nums(v)]]);
+    for (op, cells, mean_out, reason) in [
+        (MathTransformPreset::Square, [0.0, 1.0, 2.0], 0.0, "stationary turning point"),
+        (MathTransformPreset::Reciprocal, [1.0, 2.0, 3.0], 1.0, "discontinuity"),
+        (MathTransformPreset::Reciprocal, [-1.0, 0.5, 1.0], -1.0, "discontinuity"),
+    ] {
+        let out = delta(&row(&cells), Op::Preset(op)).unwrap();
+        let (r, w) = (th::into_xy(out.data_sheet).data_sets[0].cells[0].clone(), format!("{:?}", out.warnings));
+        assert_eq!(
+            (r[0].value.clone(), r[1].value.clone(), r[2].value.clone()),
+            (CellValue::Number(mean_out), CellValue::Empty, CellValue::Empty),
+            "{op:?}"
+        );
+        assert!(w.contains(reason), "{op:?}: {w}");
+    }
+    // Zero offsets are exact, and offsets clear of the pole keep the exact slope |-1/4| (sides swap).
+    let exact = delta(&row(&[0.0, 0.0, 0.0]), Op::Preset(MathTransformPreset::Square)).unwrap();
+    assert!(exact.warnings.is_empty(), "{:?}", exact.warnings);
+    let clear = delta(&row(&[2.0, 1.0, 0.5]), Op::Preset(MathTransformPreset::Reciprocal)).unwrap();
+    let r = th::into_xy(clear.data_sheet).data_sets[0].cells[0].clone();
+    assert_eq!((r[1].active_number(), r[2].active_number()), (Some(0.125), Some(0.25)));
+}

@@ -321,7 +321,7 @@ pub struct SimpleLinearResult {
     pub ci_slope: (f64, f64),
     /// Two-sided `t(df_residual)` confidence interval `(lower, upper)` for `intercept` (`(Y0, Y0)` when `X0 == 0`).
     pub ci_intercept: (f64, f64),
-    /// Coefficient of determination $R^2 \in [0, 1]$ (`1 - rss / ss_total`; computed relative to mean or `Y0` when constrained per Draper & Smith 1998).
+    /// Coefficient of determination $R^2 \in [0, 1]$ (`1 - rss / ss_total`; computed relative to mean or `Y0` when constrained per Draper & Smith 1998). `NaN` when `Y` does not vary, because there is no variation to explain.
     pub r_squared: f64,
     /// Signed Pearson correlation $r = \mathrm{sign}(\text{slope})\sqrt{R^2}$ (`NaN` when constrained or zero total variance).
     pub r: f64,
@@ -604,7 +604,7 @@ pub(crate) fn fit_linear_points(
     let ci_slope = (fit.slope - t_crit * fit.se_slope, fit.slope + t_crit * fit.se_slope);
     let ci_intercept = (fit.intercept - t_crit * fit.se_intercept, fit.intercept + t_crit * fit.se_intercept);
 
-    let r_squared = if fit.s_yy > 0.0 { (1.0 - fit.rss / fit.s_yy).clamp_or_lo(0.0, 1.0) } else { 1.0 };
+    let r_squared = if fit.s_yy > 0.0 { (1.0 - fit.rss / fit.s_yy).clamp_or_lo(0.0, 1.0) } else { f64::NAN };
     let r = if !is_constrained && fit.s_xx > 0.0 && fit.s_yy > 0.0 {
         ((fit.s_xy / fit.s_xx.sqrt()) / fit.s_yy.sqrt()).clamp_or_lo(-1.0, 1.0)
     } else {
@@ -785,6 +785,13 @@ struct LinearMoments {
     x_mean: f64,
 }
 
+/// Whether `ys` differ by no more than rounding error, so that they hold no variation to explain.
+/// Matches the constant-response rule of the multiple linear regression.
+pub(crate) fn varies_only_by_rounding(ys: impl Iterator<Item = f64>) -> bool {
+    let (lo, hi) = ys.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), y| (lo.min(y), hi.max(y)));
+    hi - lo <= 16.0 * f64::EPSILON * lo.abs().max(hi.abs())
+}
+
 fn fit_with_intercept(xs: &[f64], ys: &[f64], ns: &[f64], n_total: usize, ss_within: f64) -> Result<LinearMoments, FitError> {
     let nf = n_total as f64;
     let mut sum_x = NeumaierSum::new();
@@ -794,7 +801,9 @@ fn fit_with_intercept(xs: &[f64], ys: &[f64], ns: &[f64], n_total: usize, ss_wit
         sum_y.add(w * y);
     }
     let x_mean = sum_x.total() / nf;
-    let y_mean = sum_y.total() / nf;
+    // A mean of equal values can round to a neighbour, which would leave false variation behind.
+    let constant = varies_only_by_rounding(ys.iter().copied());
+    let y_mean = if constant { ys.first().copied().unwrap_or(f64::NAN) } else { sum_y.total() / nf };
 
     let mut dx_acc = NeumaierSum::new();
     let mut dy_acc = NeumaierSum::new();
@@ -818,7 +827,8 @@ fn fit_with_intercept(xs: &[f64], ys: &[f64], ns: &[f64], n_total: usize, ss_wit
     if s_xx <= 0.0 || !s_xx.is_finite() {
         return Err(FitError::InvalidParameter { name: "x", reason: String::from("predictor X has zero variance") });
     }
-    let s_yy = (syy_acc.total() - (dy_tot * dy_tot) / nf).max(0.0) + ss_within;
+    let s_yy_between = if constant { 0.0 } else { (syy_acc.total() - (dy_tot * dy_tot) / nf).max(0.0) };
+    let s_yy = s_yy_between + ss_within;
     let s_xy = xy_acc.total() - (dx_tot * dy_tot) / nf;
     let slope = s_xy / s_xx;
     let intercept = y_mean - slope * x_mean;

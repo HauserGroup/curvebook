@@ -34,8 +34,8 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ChecklistItem, ChecklistStatus, DataSheet, FractionDenominator, MonteCarloHitOp, MonteCarloHitRule, MonteCarloSpec,
-    OneWayMethod, ProjectDocument, RepeatedMeasuresDesign, ResultSheet, ResultStatus, SheetId, TableArchetype, TransformAnalysisSpec,
+    AnalysisKind, AnalysisSpec, BaselineKind, ChecklistItem, ChecklistStatus, DataSheet, FractionDenominator, MonteCarloHitOp, MonteCarloHitRule,
+    MonteCarloSpec, OneWayMethod, ProjectDocument, RepeatedMeasuresDesign, ResultSheet, ResultStatus, SheetId, TableArchetype, TransformAnalysisSpec,
 };
 use curvebook_transform::{TransformContext, TransformError, execute_analysis_transform_cancellable};
 use serde::{Deserialize, Serialize};
@@ -618,8 +618,12 @@ fn infer_bootstrap_design_context(doc: &ProjectDocument, chain_ids: &[SheetId]) 
                     grouped_rm = combine_rm_designs(grouped_rm, RepeatedMeasuresDesign::ColumnFactorMatched);
                 }
             }
-            AnalysisKind::Transform(_)
-            | AnalysisKind::DescriptiveStats(_)
+            AnalysisKind::Transform(transform) => {
+                if transform_combines_row(transform) {
+                    column_paired = true;
+                }
+            }
+            AnalysisKind::DescriptiveStats(_)
             | AnalysisKind::OutlierDetection(_)
             | AnalysisKind::NestedComparison(_)
             | AnalysisKind::Contingency(_)
@@ -642,6 +646,30 @@ fn infer_bootstrap_design_context(doc: &ProjectDocument, chain_ids: &[SheetId]) 
         }
     }
     BootstrapDesignContext { column_paired, grouped_rm }
+}
+
+/// `true` when an output cell depends on several columns of one row, so the columns of a row belong together.
+const fn transform_combines_row(transform: &TransformAnalysisSpec) -> bool {
+    match transform {
+        TransformAnalysisSpec::RemoveBaseline { baseline_kind, .. } => match baseline_kind {
+            None | Some(BaselineKind::ColumnsRowWise(_) | BaselineKind::PairedEveryOtherColumn) => true,
+            // One value per column, or one for the whole table, whatever the row.
+            Some(
+                BaselineKind::ColumnsMean(_)
+                | BaselineKind::Constant(_)
+                | BaselineKind::RowRangeMean { .. }
+                | BaselineKind::FirstAndLastLinear { .. }
+                | BaselineKind::OlsLinearWithX { .. },
+            ) => false,
+        },
+        // A row filter, a derived column, a stratum or a transposed row reads the other columns of the row.
+        TransformAnalysisSpec::SelectAndTransform { .. } | TransformAnalysisSpec::Transpose { .. } => true,
+        TransformAnalysisSpec::RandomSample { stratify_column, .. } => stratify_column.is_some(),
+        TransformAnalysisSpec::Math { .. }
+        | TransformAnalysisSpec::Normalize { .. }
+        | TransformAnalysisSpec::PruneRows { .. }
+        | TransformAnalysisSpec::Simulate { .. } => false,
+    }
 }
 
 const fn combine_rm_designs(a: RepeatedMeasuresDesign, b: RepeatedMeasuresDesign) -> RepeatedMeasuresDesign {

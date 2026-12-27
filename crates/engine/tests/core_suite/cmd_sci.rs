@@ -855,3 +855,136 @@ fn layout_spec_unit_orientation_and_image_crop_regressions() {
         assert!((bounds_pt.width - bounds_pt.height).abs() < 1e-4);
     }
 }
+
+/// Six columns with unrelated values. `Arm`, `Site` and `Status` hold two levels each.
+fn column_choice_sheet(id: &str) -> DataSheet {
+    let nums = |v: &[f64]| v.iter().map(|&x| Cell::number(x)).collect::<Vec<_>>();
+    let words = |v: &[&str]| v.iter().map(|&x| Cell::text(x)).collect::<Vec<_>>();
+    let n = 16_usize;
+    let wave = |a: f64, b: f64| (0..n).map(|i| a + b * ((i * 7 + 3) % n) as f64 + ((i * i) % 5) as f64).collect::<Vec<_>>();
+    let event: Vec<f64> = (0..n).map(|i| f64::from(u8::from(i % 3 != 0))).collect();
+    let arm: Vec<&str> = (0..n).map(|i| if i % 2 == 0 { "ctl" } else { "drug" }).collect();
+    let site: Vec<&str> = (0..n).map(|i| if (i / 2) % 2 == 0 { "north" } else { "south" }).collect();
+    let status: Vec<&str> = (0..n).map(|i| if (i * 5) % 7 < 3 { "well" } else { "ill" }).collect();
+    mv_sheet(
+        id,
+        "Column choice",
+        &[],
+        &[
+            ("V0", None, &nums(&wave(100.0, 0.7))),
+            ("V1", None, &nums(&wave(10.0, -0.4))),
+            ("V2", None, &nums(&(0..n).map(|i| 20.0 + ((i * 11) % 13) as f64).collect::<Vec<_>>())),
+            ("V3", None, &nums(&(0..n).map(|i| 5.0 + ((i * 3) % 11) as f64).collect::<Vec<_>>())),
+            ("Event", None, &nums(&event)),
+            ("Arm", Some(VariableRole::Categorical), &words(&arm)),
+            ("Site", Some(VariableRole::Categorical), &words(&site)),
+            ("Status", Some(VariableRole::Categorical), &words(&status)),
+        ],
+    )
+}
+
+/// `selected` must analyse the same columns as naming them with `columns`, on creation and on a later change.
+fn assert_selection_names_columns(session: &mut Session, source: &str, kind: &str, first: &[usize], selected: &[usize], columns: &Value) {
+    let mut named = json!({ "sheet_id": "named", "source_sheet_id": source, "kind": kind, "overwrite": true });
+    named.as_object_mut().unwrap().extend(columns.as_object().unwrap().clone());
+    ok_cmd(session, "stats.run", named);
+    let run =
+        |sel: &[usize]| json!({ "sheet_id": "by-selection", "source_sheet_id": source, "kind": kind, "selected_data_sets": sel, "overwrite": true });
+    ok_cmd(session, "stats.run", run(selected));
+    let expected = (rs(session, "named").analysis.kind.clone(), rs(session, "named").scalars.clone());
+    let actual = (rs(session, "by-selection").analysis.kind.clone(), rs(session, "by-selection").scalars.clone());
+    assert_eq!(actual, expected, "{kind} on `{source}` created with {selected:?}");
+
+    ok_cmd(session, "stats.run", run(first));
+    assert_ne!(rs(session, "by-selection").analysis.kind, expected.0, "{kind}: {first:?} must choose other columns");
+    ok_cmd(session, "analysis.updateParams", json!({ "sheet_id": "by-selection", "selected_data_sets": selected }));
+    let updated = (rs(session, "by-selection").analysis.kind.clone(), rs(session, "by-selection").scalars.clone());
+    assert_eq!(updated, expected, "{kind} on `{source}` changed from {first:?} to {selected:?}");
+    for id in ["named", "by-selection"] {
+        ok_cmd(session, "sheet.delete", json!({ "sheet_id": id }));
+    }
+}
+
+#[test]
+fn a_selection_decides_which_columns_an_analysis_uses() {
+    let v: [&[f64]; 4] = [
+        &[101.0, 108.0, 103.0, 107.0, 105.0, 102.0],
+        &[10.0, 12.0, 15.0, 11.0, 14.0, 13.0],
+        &[11.5, 12.5, 16.0, 11.0, 15.5, 13.0],
+        &[3.0, 9.0, 4.0, 8.0, 5.0, 6.0],
+    ];
+    let cols = [("V0", v[0]), ("V1", v[1]), ("V2", v[2]), ("V3", v[3])];
+    let mut session = session_with(
+        "Column choice",
+        vec![
+            column_choice_sheet("mv"),
+            col_sheet("col", "Methods", &cols),
+            xy_sheet("xy", "Methods XY", "Dose", &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &cols),
+        ],
+    );
+    let mut check = |source: &str, kind: &str, first: &[usize], selected: &[usize], columns: Value| {
+        assert_selection_names_columns(&mut session, source, kind, first, selected, &columns);
+    };
+    for source in ["mv", "col", "xy"] {
+        check(source, "bland_altman", &[1, 2], &[2, 3], json!({ "column_a": 2, "column_b": 3 }));
+    }
+    for source in ["mv", "col"] {
+        check(source, "passing_bablok", &[1, 2], &[2, 3], json!({ "x_column": 2, "y_column": 3 }));
+    }
+    // On an XY table column 0 is X, so Y data set `i` is column `i + 1`.
+    check("xy", "passing_bablok", &[1, 2], &[2, 3], json!({ "x_column": 3, "y_column": 4 }));
+    check("xy", "passing_bablok", &[1, 2], &[2], json!({ "x_column": 0, "y_column": 3 }));
+    check("xy", "multiple_linear", &[1], &[2], json!({ "response_column": 2 }));
+    check("mv", "multiple_linear", &[1, 3], &[2, 3], json!({ "response_column": 2, "predictor_columns": [3] }));
+    check("mv", "multiple_logistic", &[4, 2], &[4, 1, 3], json!({ "response_column": 4, "predictor_columns": [1, 3] }));
+    check("mv", "multiple_poisson", &[4, 2], &[4, 1], json!({ "response_column": 4, "predictor_columns": [1] }));
+    check("mv", "cox", &[3, 4, 2], &[3, 4, 1], json!({ "time_column": 3, "status_column": 4, "predictor_columns": [1] }));
+    check("mv", "ancova", &[2, 5, 3], &[1, 5, 3], json!({ "response_column": 1, "group_column": 5, "covariate_columns": [3] }));
+    check("mv", "two_way_anova", &[5, 6, 2], &[1, 6, 5], json!({ "multifactor_columns": [6, 5], "response_column": 1 }));
+    check("mv", "cmh", &[5, 6, 7], &[7, 5, 6], json!({ "exposure_column": 7, "outcome_column": 5, "stratum_column": 6 }));
+}
+
+#[test]
+fn a_selection_that_does_not_fit_the_analysis_is_refused() {
+    let mut session = session_with("Column choice", vec![column_choice_sheet("mv")]);
+    for (kind, selected) in [
+        ("bland_altman", vec![1, 2, 3]),
+        ("passing_bablok", vec![1]),
+        ("multiple_linear", vec![2]),
+        ("cox", vec![3, 4]),
+        ("ancova", vec![2, 5]),
+        ("two_way_anova", vec![1, 2, 5]),
+        ("cmh", vec![5, 6]),
+    ] {
+        let err = assert_bad_input(&mut session, "stats.run", json!({ "source_sheet_id": "mv", "kind": kind, "selected_data_sets": selected }));
+        assert!(err.message().contains("`selected_data_sets`"), "{kind}: {}", err.message());
+    }
+    assert!(session.document().result_sheets.is_empty());
+}
+
+#[test]
+fn columns_named_beside_a_selection_keep_their_part() {
+    let mut session = session_with("Column choice", vec![column_choice_sheet("mv")]);
+    ok_cmd(
+        &mut session,
+        "stats.run",
+        json!({ "sheet_id": "r", "source_sheet_id": "mv", "kind": "multiple_linear", "selected_data_sets": [1, 2, 3], "response_column": 2 }),
+    );
+    let glm_columns = |s: &Session| match &rs(s, "r").analysis.kind {
+        AnalysisKind::GeneralizedLinearModel(glm) => (glm.response_column, glm.predictor_columns.clone()),
+        other => panic!("expected a linear model, got {other:?}"),
+    };
+    assert_eq!(glm_columns(&session), (2, vec![1, 3]));
+
+    // The dialog that changes the source lists ticked columns in table order: the response must stay the response.
+    let retarget = |sel: &[usize]| json!({ "sheet_id": "r", "source_sheet_id": "mv", "selected_data_sets": sel });
+    ok_cmd(&mut session, "analysis.retargetData", retarget(&[0, 1, 2]));
+    assert_eq!(glm_columns(&session), (2, vec![1]));
+    assert_bad_input(&mut session, "analysis.retargetData", retarget(&[0, 1]));
+    assert_eq!(glm_columns(&session), (2, vec![1]));
+
+    // A full kind object states its own columns.
+    let kind = rs(&session, "r").analysis.kind.clone();
+    ok_cmd(&mut session, "analysis.updateParams", json!({ "sheet_id": "r", "kind": kind, "selected_data_sets": [0, 1, 2, 3] }));
+    assert_eq!(glm_columns(&session), (2, vec![1]));
+}

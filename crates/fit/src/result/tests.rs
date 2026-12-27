@@ -1333,3 +1333,24 @@ fn result_tab_titles_follow_title_case_i6_2() {
     let dem_res = execute_analysis(&dem_spec, &sheet, &HookContext::default()).unwrap();
     assert_eq!(tab_title(&dem_res, "deming_summary"), Some("Deming (Model II) Linear Regression"));
 }
+
+/// A flat response leaves R squared blank with its reason in linear and nonlinear fits alike.
+#[test]
+fn constant_response_leaves_r_squared_blank_and_says_why() {
+    let mut sheet = DataSheet::new("xy", "Flat", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 6).unwrap())).unwrap();
+    for row in 0..6 {
+        sheet.set_x_or_time_cell(row, 0, Cell::number((row + 1) as f64)).unwrap();
+        sheet.set_cell(CellCoord::new(row, 0, 0), Cell::number(0.1)).unwrap();
+    }
+    for kind in [
+        AnalysisKind::LinearRegression(LinearRegressionSpec::default()),
+        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("straight_line"))),
+    ] {
+        let result = execute_analysis(&AnalysisSpec::new("fit", "xy", kind).unwrap(), &sheet, &HookContext::default()).unwrap();
+        assert_eq!(result.lookup_scalar("R2", Some(0)).or(result.lookup_scalar("R2", None)), None);
+        let tab = result.tabs.iter().find(|t| t.row_labels.iter().any(|l| l == "R squared")).unwrap();
+        let row = tab.row_labels.iter().position(|l| l == "R squared").unwrap();
+        assert_eq!(tab.rows[row][0], ResultCell::Empty);
+        assert!(tab.footnotes.iter().any(|n| n == super::UNDEFINED_R_SQUARED_NOTE), "{:?}", tab.footnotes);
+    }
+}
