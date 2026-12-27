@@ -1192,7 +1192,7 @@ pub(super) fn prune_deleted_sheets_with_warnings(doc: &mut ProjectDocument, to_d
         doc.active_sheet_id = None;
     }
     if doc.family_anchor_sheet_id.as_ref().is_some_and(|sid| to_delete.contains(sid)) {
-        doc.family_anchor_sheet_id = None;
+        doc.family_anchor_sheet_id = doc.active_sheet_id.clone();
     }
     (deleted_ids, warnings)
 }

@@ -22,5 +22,6 @@ mod human_wf_graph_layout_export_controls;
 mod human_wf_import_export;
 mod human_wf_robust_retrodesign_contrasts;
 mod human_wf_user_equations_and_options;
+mod linked_sheets_scope;
 mod workflow_run_failure_png;
 mod xlsx_live_link_wf;

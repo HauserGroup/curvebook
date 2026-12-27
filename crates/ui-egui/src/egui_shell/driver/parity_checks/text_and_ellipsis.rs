@@ -404,7 +404,7 @@ pub fn is_user_content_widget(widget_id: &str) -> bool {
         "nav.sheet.",
         "nav.item.",
         "nav.row.",
-        "family.info_cue",
+        "family.scope.target",
         "status.sheet",
         "status.banner_notice",
         "status.figure_export_warning",

@@ -386,21 +386,27 @@ fn navigator_five_folders_nesting_transitive_bold_badges_and_family_anchor() {
     assert_eq!(nav.filtered_entries().iter().map(|e| e.sheet_id.as_str()).collect::<Vec<_>>(), ["g1"]);
     nav.set_search_query("", session.document());
 
-    // Stable-anchor Family pane behavior: single-click keeps anchor, double-click shifts anchor.
-    nav.click_navigator_entry(session.document(), &SheetId::from("d1")).expect("anchor d1");
+    // Stable-scope Linked sheets behavior (§3.1): single- or double-clicking any row (including Data)
+    // keeps `family_anchor_sheet_id` stable; only Navigator selection (or `Use current sheet`) re-scopes.
+    nav.click_navigator_entry(session.document(), &SheetId::from("d1")).expect("scope d1");
     drain(&mut nav, &mut session);
     assert_eq!(nav.family_anchor_sheet_id, Some(SheetId::from("d1")));
-    assert!(nav.family_nodes.iter().any(|n| n.sheet_id == SheetId::from("d1") && n.relation == FamilyRelation::Anchor));
+    assert!(!nav.family_nodes.iter().any(|n| n.sheet_id == SheetId::from("d1")), "scoped sheet must be excluded from list");
     assert!(nav.family_nodes.iter().any(|n| n.sheet_id == SheetId::from("lay-1") && n.relation == FamilyRelation::Downstream));
-    for target in ["r-desc", "g1"] {
-        nav.click_family_entry(session.document(), &SheetId::from(target), false).expect("single-click");
+    for (target, dbl) in [("r-desc", false), ("g1", false), ("r-norm", true)] {
+        nav.click_family_entry(session.document(), &SheetId::from(target), dbl).expect("family click");
         drain(&mut nav, &mut session);
         assert_eq!((&session.document().active_sheet_id, &nav.family_anchor_sheet_id), (&Some(SheetId::from(target)), &Some(SheetId::from("d1"))));
     }
-    nav.click_family_entry(session.document(), &SheetId::from("r-norm"), true).expect("double-click");
+    nav.click_navigator_entry(session.document(), &SheetId::from("r-norm")).expect("re-scope via navigator");
     drain(&mut nav, &mut session);
     assert_eq!(nav.family_anchor_sheet_id, Some(SheetId::from("r-norm")));
+    assert!(!nav.family_nodes.iter().any(|n| n.sheet_id == SheetId::from("r-norm")));
     assert!(nav.family_nodes.iter().any(|n| n.sheet_id == SheetId::from("d1") && n.relation == FamilyRelation::Upstream));
+    // Clicking upstream Data sheet in Linked sheets must ALSO keep scope stable (`r-norm`).
+    nav.click_family_entry(session.document(), &SheetId::from("d1"), false).expect("family click on Data");
+    drain(&mut nav, &mut session);
+    assert_eq!((&session.document().active_sheet_id, &nav.family_anchor_sheet_id), (&Some(SheetId::from("d1")), &Some(SheetId::from("r-norm"))));
 }
 
 #[test]
@@ -600,6 +606,9 @@ fn emitted_intents_round_trip_through_ui_app_execute_command() {
     let info_id = app.document().data_sheet(&xy_id).expect("xy").info_sheet_id.clone().expect("info id");
     nav.click_family_entry(app.document(), &info_id, true).expect("family double-click");
     exec_intent(&mut app, nav.pending_intents.pop().expect("double-click intent"));
+    assert_eq!((app.document().active_sheet_id.as_ref(), &app.document().family_anchor_sheet_id), (Some(&info_id), &Some(xy_id.clone())));
+    nav.click_navigator_entry(app.document(), &info_id).expect("re-scope via navigator");
+    exec_intent(&mut app, nav.pending_intents.pop().expect("navigator intent"));
     assert_eq!(app.document().family_anchor_sheet_id, Some(info_id));
     nav.click_navigator_entry(app.document(), &xy_id).expect("re-anchor");
     exec_intent(&mut app, nav.pending_intents.pop().expect("back intent"));

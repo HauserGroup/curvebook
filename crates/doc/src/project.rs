@@ -372,7 +372,7 @@ impl ProjectDocument {
             && self.sheet_section(anchor).is_none()
         {
             warnings.push(format!("cleared dangling family_anchor_sheet_id `{}` referencing missing sheet", anchor.as_str()));
-            self.family_anchor_sheet_id = None;
+            self.family_anchor_sheet_id = self.active_sheet_id.clone();
         }
         warnings
     }

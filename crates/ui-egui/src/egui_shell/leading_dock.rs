@@ -1,10 +1,9 @@
 //! Leading Dock: collapsible Project Navigator (`240 pt -> 36 pt` rail, `Cmd/Ctrl+Shift+N`) +
-//! Scoped Family Lineage Tree (`~65% / ~35%` split, `Cmd/Ctrl+Shift+F`, `>= 450 ms` hover preview)
-//! (`docs/planning/gui-layout-spec.md` §4, `R15.3`).
+//! Scoped Linked Sheets Pane (`~65% / ~35%` split, `Cmd/Ctrl+Shift+L`)
+//! (`docs/implementation/gui-layout-spec.md` §4, `R15.3`).
 
 mod context_menu;
 mod drag_drop;
-mod family_info_cue;
 mod family_pane;
 mod section_headers;
 mod state;
@@ -39,11 +38,11 @@ pub use tree_rows::data_sheet_table_kind_icon;
 
 use context_menu::render_navigator_context_menu;
 use drag_drop::finalize_drag_state;
-use family_pane::{estimate_family_needed_height, render_family_collapsed_strip, render_family_pane, update_family_hover_preview_timer};
+use family_pane::{estimate_family_needed_height, render_family_collapsed_strip, render_family_pane};
 use state::{
-    FamilyHoverPreviewInput, NavFrameSignals, NavigatorTreeCtx, RailIconButtonSpec, RailIconKind, VisibleNavNode, begin_inline_rename,
-    clear_inline_rename, collect_visible_nav_nodes, estimate_navigator_needed_height, handle_navigator_keyboard, is_sheet_frozen,
-    solve_family_pane_height, sync_navigator_selection,
+    NavFrameSignals, NavigatorTreeCtx, RailIconButtonSpec, RailIconKind, VisibleNavNode, begin_inline_rename, clear_inline_rename,
+    collect_visible_nav_nodes, estimate_navigator_needed_height, handle_navigator_keyboard, is_sheet_frozen, solve_family_pane_height,
+    sync_navigator_selection,
 };
 use tree_rows::{render_clipped_label, render_folder_navigator_tree, render_nested_navigator_tree};
 
@@ -55,7 +54,6 @@ pub struct LeadingDockEguiState {
     pub kind_chip: NavigatorKindChip,
     pub nav_split_fraction: f32,
     pub family_split_user_pinned: bool,
-    pub family_focused_expanded: bool,
     pub selected_sheet_ids: BTreeSet<SheetId>,
     pub selection_anchor_sheet_id: Option<SheetId>,
     pub last_synced_active_sheet_id: Option<SheetId>,
@@ -68,10 +66,6 @@ pub struct LeadingDockEguiState {
     pub rename_initial_title: String,
     pub rename_just_started: bool,
     pub dragging_sheet_id: Option<SheetId>,
-    pub hover_preview_sheet_id: Option<SheetId>,
-    /// Monotonic `egui` frame clock (`ctx.input(|i| i.time)`) when hover started (`>= 0.45 s` triggers preview).
-    pub hover_started_sec: Option<f64>,
-    pub hover_preview_active: bool,
     pub nav_pointer_hovered: bool,
     pub scroll_to_sheet: Option<SheetId>,
     pub scroll_to_section: Option<SheetSection>,
@@ -87,7 +81,6 @@ impl Default for LeadingDockEguiState {
             kind_chip: NavigatorKindChip::All,
             nav_split_fraction: 0.65,
             family_split_user_pinned: false,
-            family_focused_expanded: false,
             selected_sheet_ids: BTreeSet::new(),
             selection_anchor_sheet_id: None,
             last_synced_active_sheet_id: None,
@@ -100,9 +93,6 @@ impl Default for LeadingDockEguiState {
             rename_initial_title: String::new(),
             rename_just_started: false,
             dragging_sheet_id: None,
-            hover_preview_sheet_id: None,
-            hover_started_sec: None,
-            hover_preview_active: false,
             nav_pointer_hovered: false,
             scroll_to_sheet: None,
             scroll_to_section: None,
@@ -128,7 +118,6 @@ pub struct LeadingDockFrameReport {
     pub navigator_rect_pt: Option<Rect>,
     pub family_rect_pt: Option<Rect>,
     pub splitter_rect_pt: Option<Rect>,
-    pub hover_preview_rect_pt: Option<Rect>,
 }
 
 /// Render the Leading Dock (`240 pt -> 36 pt` collapsed rail) containing `Navigator` and `Family`.
@@ -169,7 +158,6 @@ pub fn render_leading_dock(
         })
         .inner_margin(if ctx_in.layout.leading_collapsed_to_rail { egui::Margin::same(4) } else { egui::Margin::ZERO });
 
-    let mut hovered_family_this_frame = None;
     let panel_builder =
         if ctx_in.layout.rtl_mirrored { egui::Panel::right("egui_shell.leading_dock") } else { egui::Panel::left("egui_shell.leading_dock") };
     let panel_resp = panel_builder.exact_size(w).resizable(false).frame(dock_frame).show(ui, |ui| {
@@ -195,7 +183,7 @@ pub fn render_leading_dock(
 
         let show_family_body = ctx_in.layout.family_visible && app.family_open && inner_h >= 220.0;
         let family_bar_h =
-            tokens.metrics.stroke_thin_pt + tokens.metrics.space_xs * 2.0 + tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs;
+            tokens.metrics.stroke_thin_pt + tokens.metrics.space_xxs * 2.0 + tokens.metrics.min_hit_target_pt + tokens.metrics.space_xs;
         let splitter_h = if show_family_body { tokens.metrics.splitter_visual_w } else { 0.0 };
         let family_h = if show_family_body {
             let nav_needed_h = estimate_navigator_needed_height(app, state, &visible_nodes, tokens);
@@ -237,14 +225,12 @@ pub fn render_leading_dock(
             if ctx_in.enabled {
                 if split_resp.double_clicked() {
                     state.family_split_user_pinned = false;
-                    state.family_focused_expanded = false;
                 } else if split_resp.dragged()
                     && let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos())
                 {
                     let frac = ((pos.y - full_rect.top()) / inner_h.max(1.0)).clamp_or_lo(0.30, 0.85);
                     state.nav_split_fraction = frac;
                     state.family_split_user_pinned = true;
-                    state.family_focused_expanded = false;
                 }
             }
             let effective_frac = (nav_h / inner_h.max(1.0)).clamp_or_lo(0.0, 1.0);
@@ -259,7 +245,6 @@ pub fn render_leading_dock(
                     value: Some(json!({
                         "fraction": effective_frac,
                         "user_pinned": state.family_split_user_pinned,
-                        "focused_expanded": state.family_focused_expanded,
                     })),
                     enabled: ctx_in.enabled,
                     disabled_reason: None,
@@ -273,42 +258,26 @@ pub fn render_leading_dock(
             report.family_rect_pt = Some(fam_rect);
             let mut fam_ui = ui.new_child(egui::UiBuilder::new().max_rect(fam_rect).layout(Layout::top_down(Align::Min)));
             fam_ui.set_clip_rect(fam_rect);
-            render_family_pane(&mut fam_ui, app, state, &ctx_in, &mut signals, meta, intents);
+            render_family_pane(&mut fam_ui, app, &ctx_in, meta, intents);
         } else {
             let fam_bar_rect = Rect::from_min_size(Pos2::new(full_rect.left(), nav_rect.bottom()), Vec2::new(full_rect.width(), family_bar_h));
             report.family_rect_pt = Some(fam_bar_rect);
             let mut fam_bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(fam_bar_rect).layout(Layout::top_down(Align::Min)));
             fam_bar_ui.set_clip_rect(fam_bar_rect);
-            render_family_collapsed_strip(&mut fam_bar_ui, app, state, &ctx_in, meta, intents);
+            render_family_collapsed_strip(&mut fam_bar_ui, app, &ctx_in, meta, intents);
         }
 
         // Advance parent UI cursor cleanly over allocated dock body.
         let _ = ui.allocate_rect(full_rect, Sense::hover());
 
         finalize_drag_state(ui, app, ctx_in.enabled, state, &signals, intents);
-        hovered_family_this_frame = signals.any_row_hovered_family;
     });
 
     report.dock_rect_pt = Some(panel_resp.response.rect);
     if ctx_in.layout.leading_collapsed_to_rail {
         report.navigator_rect_pt = Some(panel_resp.response.rect);
-    } else {
-        update_family_hover_preview_timer(
-            ui,
-            app,
-            state,
-            FamilyHoverPreviewInput {
-                hovered_family: hovered_family_this_frame,
-                tokens,
-                dock_rect: panel_resp.response.rect,
-                rtl_mirrored: ctx_in.layout.rtl_mirrored,
-            },
-            meta,
-            &mut report,
-        );
-        if ctx_in.layout.leading_visible && ctx_in.layout.leading_splitter_w_pt > 0.5 {
-            render_leading_dock_splitter(ui, app, ctx_in, meta, intents);
-        }
+    } else if ctx_in.layout.leading_visible && ctx_in.layout.leading_splitter_w_pt > 0.5 {
+        render_leading_dock_splitter(ui, app, ctx_in, meta, intents);
     }
     if !ctx_in.enabled {
         state.context_menu = None;

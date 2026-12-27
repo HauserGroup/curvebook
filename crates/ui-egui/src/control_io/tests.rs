@@ -1264,14 +1264,23 @@ fn workspace_presets_family_navigation_axes_and_ui_diagnostics_routing() -> Resu
         assert_eq!(app.active_workspace_preset(), Some(expected_preset));
     }
 
-    // 2. Family navigation commands move between source and downstream sheets and select the family in Navigator.
+    // 2. Family navigation commands move between source and downstream sheets without changing scope,
+    //    and select the scoped family in Navigator.
     app.execute_command("sheet.select", json!({ "sheet_id": "rs-f" }))?;
     super::dispatch_ui_command_as_ui(&mut app, "ui.family.goToSource", &json!({}))?;
     assert_eq!(app.document().active_sheet_id.as_ref().map(|s| s.as_str()), Some("ds-f"));
+    assert_eq!(app.document().family_anchor_sheet_id.as_ref().map(|s| s.as_str()), Some("rs-f"));
 
     super::dispatch_ui_command_as_ui(&mut app, "ui.family.goToDownstream", &json!({}))?;
     assert_ne!(app.document().active_sheet_id.as_ref().map(|s| s.as_str()), Some("ds-f"));
+    assert_eq!(app.document().family_anchor_sheet_id.as_ref().map(|s| s.as_str()), Some("rs-f"));
 
+    // Scoped on rs-f: family is {ds-f, rs-f} (2 sheets).
+    super::dispatch_ui_command_as_ui(&mut app, "ui.family.selectInNavigator", &json!({}))?;
+    assert_eq!(app.egui_views.leading_dock.selected_sheet_ids.len(), 2);
+
+    // Re-scoping on ds-f includes all 3 sheets ({ds-f, rs-f, gs-f}).
+    app.execute_command("sheet.select", json!({ "sheet_id": "ds-f", "mode": "navigator" }))?;
     super::dispatch_ui_command_as_ui(&mut app, "ui.family.selectInNavigator", &json!({}))?;
     assert_eq!(app.egui_views.leading_dock.selected_sheet_ids.len(), 3);
 
