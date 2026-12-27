@@ -254,6 +254,9 @@ Resolved visualisation questions settled during drafting. Decisions start at 1; 
 
 | # | Question | Decision | Rules |
 |---|---|---|---|
+| 1 | Should non-bar (position-encoded) plots force a zero Y-axis baseline? | Enforce zero (`0` linear; `1` log ratio) strictly on length and area encodings (bars, shaded areas). Do **not** force zero on position-only encodings (scatter, line, dot, strip, box): autorange cleanly to the data—since many lab measurements (pH, temperature, membrane potential, `logIC50`) have no natural zero—while offering a one-click "Include zero" toggle and enforcing shared scales across small multiples. | `VP3.1`, `VP6.1`, `F4.4`, `F5.3` |
+| 2 | Open *corecue* vs. solid scatter markers under overlap, and redundant colour + shape encoding? | Density- and structure-dependent: keep filled (or lightly translucent) circles as the small-*n* default and switch/nudge to open circles (or alpha/binning) under heavy overplotting. Retain redundant colour + shape on multi-series XY/curve plots for greyscale print and CVD resilience (revising `F2.5` toward more perceptually distinct shapes than close polygons), while keeping single-variable group/strip plots as uniform circles where position already separates groups. | `VP5.4`, `F2.5`, `F4.7`, `F5.10` |
+| 3 | Lightly tinted fills vs. minimalist outlines for boxplots, histograms, and densities? | Classified as `figure-design.md` house style rather than a `VP*` philosophy rule (`§2` low-consequence test). Prefer high-luminance, low-chroma tinted fills with crisp darker outlines so distributions stay anchored on white figure paper while overlaid raw observations (`VP1.1`) and medians remain pre-attentively on top; keep an outline-only preset available. | `VP5.3`, `figure-design.md` |
 
 ---
 
