@@ -423,7 +423,8 @@ pub fn default_km_multiplicity_for_sheet(
 /// (`SP8.4`), while leaving 1- or 2-cohort survival analyses unadjusted (`None`).
 #[must_use]
 pub fn default_analysis_kind_for_sheet(id: &str, sheet: &curvebook_doc::DataSheet, selected_data_sets: &[usize]) -> Option<AnalysisKind> {
-    let mut kind = default_analysis_kind_for_table(id, Some(sheet.kind()))?;
+    let is_matched = matches!(&sheet.archetype, curvebook_doc::TableArchetype::Column(col) if col.is_matched());
+    let mut kind = default_analysis_kind_for_table(id, Some(sheet.kind()), is_matched)?;
     if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, mv_group_column, mv_group_columns, .. }) = &mut kind {
         multiplicity.method = default_km_multiplicity_for_sheet(sheet, selected_data_sets, *mv_group_column, mv_group_columns);
     }
