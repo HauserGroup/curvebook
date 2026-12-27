@@ -235,13 +235,15 @@ pub(super) fn parse_delimiter_char(raw: &str) -> Result<char, EngineError> {
     }
 }
 
-pub(super) fn resolve_delimiter(delimiter: Option<&str>, sample_text: &str) -> Result<char, EngineError> {
+/// Resolve the column delimiter, detecting it around an explicitly requested decimal separator.
+pub(super) fn resolve_delimiter(delimiter: Option<&str>, decimal: Option<&str>, sample_text: &str) -> Result<char, EngineError> {
     if let Some(raw) = delimiter
         && !raw.eq_ignore_ascii_case("auto")
     {
         return parse_delimiter_char(raw);
     }
-    Ok(CsvOptions::detect(sample_text).delimiter)
+    let decimal_comma = decimal.is_some_and(|raw| matches!(raw.trim().to_ascii_lowercase().as_str(), "," | "comma"));
+    Ok(CsvOptions::detect_delimiter_for_decimal(sample_text, if decimal_comma { ',' } else { '.' }))
 }
 
 pub(super) fn resolve_decimal_char(

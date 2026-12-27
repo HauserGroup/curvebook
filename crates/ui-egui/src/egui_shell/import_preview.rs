@@ -540,7 +540,7 @@ fn render_source_options_row(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
                 (';', "import_preview.delim.semicolon", tr(locale, "import_preview.delim.semicolon")),
             ];
             if let Some(ch) = render_inline_radios(row, tokens, meta, sh.st.delimiter, &delims) {
-                sh.st.to_mut().delimiter = ch;
+                sh.st.to_mut().choose_delimiter(ch);
                 sh.dirty = true;
             }
             row.label(RichText::new(tr(locale, "import_preview.decimal")).strong().color(tokens.text_primary));
@@ -549,7 +549,7 @@ fn render_source_options_row(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
                 (',', "import_preview.dec.comma", tr(locale, "import_preview.dec.comma")),
             ];
             if let Some(ch) = render_inline_radios(row, tokens, meta, sh.st.decimal_separator, &decs) {
-                sh.st.to_mut().decimal_separator = ch;
+                sh.st.to_mut().choose_decimal_separator(ch);
                 sh.dirty = true;
             }
         }
@@ -570,7 +570,7 @@ fn render_headers_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Pre
             (3usize, "import_preview.header_rows.3", tr(locale, "import_preview.header_3_rows")),
         ];
         if let Some(n) = render_inline_radios(row, tokens, meta, sh.st.header_rows, &hdrs) {
-            sh.st.to_mut().header_rows = n;
+            sh.st.to_mut().choose_header_rows(n);
             sh.dirty = true;
         }
         let rt_lbl = tr(locale, "import_preview.opt.row_titles");

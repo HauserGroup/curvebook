@@ -370,7 +370,7 @@ pub(super) fn build_paste_link_spec(
             let raw_bytes = policy.read_binary_file(path, "external link file", MAX_CSV_FILE_BYTES)?;
             let source_digest = super::provenance::short_sha256_hex(&raw_bytes);
             let preview_text = curvebook_format::decode_delimited_text_bytes(&raw_bytes, "external link file")?;
-            let delimiter = resolve_delimiter(p.delimiter.as_deref(), &preview_text)?;
+            let delimiter = resolve_delimiter(p.delimiter.as_deref(), p.decimal_separator.as_deref(), &preview_text)?;
             let decimal_separator =
                 resolve_decimal_char(p.decimal_separator.as_deref(), p.normalize_decimal.unwrap_or(false), &preview_text, delimiter)?;
             let mut src = LinkSource::ExternalDelimitedFile { path: path.to_owned(), relative_path: None, delimiter, decimal_separator };

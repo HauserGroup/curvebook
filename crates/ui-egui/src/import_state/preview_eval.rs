@@ -16,8 +16,8 @@ use super::preview_infer::{
     datasheet_to_preview_table, extract_xlsx_preview_grid_from_sheet, format_import_warning_line, infer_delimited_table_kind, transpose_string_matrix,
 };
 use super::{
-    ImportOriginKind, ImportState, PreparedDelimitedImport, SpreadsheetFileKind, SpreadsheetPreviewSnapshot, SpreadsheetReshapeKind,
-    SpreadsheetRowFilterMode,
+    ImportOriginKind, ImportState, PreparedDelimitedImport, SpreadsheetFileKind, SpreadsheetPreviewSnapshot, SpreadsheetPreviewTable,
+    SpreadsheetReshapeKind, SpreadsheetRowFilterMode,
 };
 
 impl ImportState {
@@ -662,15 +662,7 @@ impl ImportState {
 
         let preset = LocalePreset::for_locale("en");
         let has_rt_col = table.headers.first().is_some_and(|h| h == "Row Title");
-        let start_col = if has_rt_col {
-            1
-        } else {
-            let max_cols = table.rows.iter().map(Vec::len).max().unwrap_or(0);
-            let col0_all_non_numeric = max_cols > 1
-                && table.rows.iter().all(|r| r.first().is_none_or(|c| parse_plate_cell_opt(c, &preset).is_none()))
-                && table.rows.iter().any(|r| r.get(1..).is_some_and(|rest| rest.iter().any(|c| parse_plate_cell_opt(c, &preset).is_some())));
-            usize::from(col0_all_non_numeric)
-        };
+        let start_col = if has_rt_col { 1 } else { usize::from(first_column_holds_row_labels(&table, &preset)) };
 
         // Strip a leading plate column-number header row (e.g. `1, 2, ..., 12` or `1..=24`) when
         // present in `table.rows`, without dropping numeric row A of a headerless plate (`CB-1820`).
@@ -704,6 +696,28 @@ impl ImportState {
         }
         Some((vals, is_384))
     }
+}
+
+/// Decide whether the first column of a plate block labels its rows (`A`..`H`) rather than holding
+/// the wells of plate column 1, which may all be blank or hold a reader message such as `OVRFLW`.
+fn first_column_holds_row_labels(table: &SpreadsheetPreviewTable, preset: &LocalePreset) -> bool {
+    let is_number = |cell: &String| parse_plate_cell_opt(cell, preset).is_some();
+    let width = table.rows.iter().map(Vec::len).max().unwrap_or(0);
+    if table.rows.iter().any(|r| r.first().is_some_and(is_number)) || !table.rows.iter().any(|r| r.iter().skip(1).any(is_number)) {
+        return false;
+    }
+    // One column more than a 96-well or 384-well plate (with at most one row of column numbers).
+    if width == 25 || (width == 13 && table.rows.len() <= 9) {
+        return true;
+    }
+    let mut labels = table.rows.iter().filter_map(|r| r.first()).map(|c| c.trim()).filter(|c| !c.is_empty());
+    let Some(first) = labels.next() else {
+        // A blank column is a label column only when the column numbers start after it.
+        let titled_from_second = table.headers.get(1).is_some_and(|h| h.trim() == "1") && table.headers.get(2).is_none_or(|h| h.trim() == "2");
+        return titled_from_second || is_leading_plate_col_number_row(&table.rows, 1);
+    };
+    let is_row_letter = first.len() == 1 && first.bytes().all(|b| b.is_ascii_alphabetic());
+    is_row_letter || table.rows.len() == 1 || labels.any(|label| label != first)
 }
 
 /// Detect a leading unstripped plate column-number header row (`1..=N`, `2 <= N <= 24`).

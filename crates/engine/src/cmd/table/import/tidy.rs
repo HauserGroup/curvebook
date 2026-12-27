@@ -161,7 +161,7 @@ pub(super) fn extract_tidy_data(p: &ImportTidyLongParams, policy: &ExternalPathP
             .with_remediation("Supply `rows`, inline `csv` text, or a file `path`."));
     };
 
-    let delimiter = resolve_delimiter(p.delimiter.as_deref(), &text)?;
+    let delimiter = resolve_delimiter(p.delimiter.as_deref(), p.decimal_sep.as_deref(), &text)?;
     let decimal_sep = match explicit_dec {
         Some(c) => c,
         None => resolve_decimal_char(p.decimal_sep.as_deref(), p.normalize_decimal.unwrap_or(false), &text, delimiter)?,

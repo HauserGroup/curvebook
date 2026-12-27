@@ -176,6 +176,37 @@ impl CsvOptions {
         opts
     }
 
+    /// Detect the column delimiter of `input` when its decimal separator is already known.
+    ///
+    /// Under a decimal comma, `1,5` is one number, so a comma is the delimiter only when it cannot be
+    /// the decimal mark (`1,2,3`), when decimal commas are quoted (`"1,5","2,5"`), or when a `sep=`
+    /// line says so. A single column of numbers has no delimiter and reports a tab.
+    #[must_use]
+    pub fn detect_delimiter_for_decimal(input: &str, decimal_separator: char) -> char {
+        let detected = Self::detect(input).delimiter;
+        let sample = input.strip_prefix('\u{FEFF}').unwrap_or(input);
+        if detected != ',' || decimal_separator != ',' || strip_sep_directive(sample).0.is_some() {
+            return detected;
+        }
+        let has_decimal_comma = |delim: char| {
+            collect_detection_tokens(sample, delim).iter().any(|tok| tok.contains(',') && parse_import_number(tok, ',', Some('.')).is_some())
+        };
+        if has_decimal_comma(',') {
+            return ',';
+        }
+        let lines = detect_sample_lines(sample);
+        let count = |delim: char| lines.iter().map(|line| count_unquoted_char(line, delim, '"')).sum::<usize>();
+        let alternative = if count(';') > count('\t') { ';' } else { '\t' };
+        if has_decimal_comma(alternative) { alternative } else { ',' }
+    }
+
+    /// Infer the decimal separator of `input` when its column delimiter is already known.
+    #[must_use]
+    pub fn detect_decimal_for_delimiter(input: &str, delimiter: char) -> char {
+        let sample = input.strip_prefix('\u{FEFF}').unwrap_or(input);
+        infer_number_separators(collect_detection_tokens(sample, delimiter).iter().map(String::as_str), delimiter).0
+    }
+
     /// Detect decimal and thousands separators for tab-delimited (`\t`) text.
     #[must_use]
     pub fn detect_tsv(input: &str) -> Self {

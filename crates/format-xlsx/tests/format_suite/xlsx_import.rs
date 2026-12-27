@@ -1084,3 +1084,26 @@ fn xlsx_colon_titles_date_headers_hidden_rows_and_error_cell_kind_inference() ->
     assert!(rep_he.warnings.iter().any(|w| w.message.contains("1 hidden row(s)")), "expected hidden-row warning, got {:?}", rep_he.warnings);
     Ok(())
 }
+
+#[test]
+fn superscript_and_subscript_digits_stay_text_instead_of_joining_the_number() {
+    const SST: &str = r#"<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>A</t></si><si><t>B</t></si><si><r><t>10</t></r><r><rPr><vertAlign val="superscript"/></rPr><t>3</t></r></si><si><r><t>5,2</t></r><r><rPr><vertAlign val="subscript"></vertAlign></rPr><t>2</t></r></si><si><r><t>H</t></r><r><rPr><vertAlign val="subscript"/></rPr><t>2</t></r><r><t>O</t></r></si><si><r><t>10</t></r><r><rPr><b/><vertAlign val="baseline"/></rPr><t>3</t></r><r><rPr><vertAlign val="superscript"/></rPr><t xml:space="preserve"> </t></r></si></sst>"#;
+    const SHEET: &str = r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row><row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2" t="s"><v>3</v></c></row><row r="3"><c r="A3" t="s"><v>4</v></c><c r="B3" t="inlineStr"><is><r><t>5.2</t></r><r><rPr><vertAlign val="superscript"/></rPr><t>*</t></r></is></c></row><row r="4"><c r="A4" t="s"><v>5</v></c><c r="B4" t="inlineStr"><is><t>7</t></is></c></row></sheetData></worksheet>"#;
+    let report = import_xlsx_bytes(&xlsx_with_parts(Some(SST), SHEET)).unwrap();
+    let ds = &report.document.data_sheets[0];
+    let cell = |row, col| ds.archetype.data_cell(CellCoord::new(row, col, 0)).cloned().unwrap();
+    assert_eq!(cell(0, 0), Cell::text("10<sup>3</sup>"));
+    assert_eq!(cell(0, 1), Cell::text("5,2<sub>2</sub>"));
+    assert_eq!(cell(1, 1), Cell::text("5.2<sup>*</sup>"));
+    // Text that cannot be mistaken for a number, and runs without script formatting, are unchanged.
+    assert_eq!(cell(1, 0), Cell::text("H2O"));
+    assert_eq!(cell(2, 0), Cell::text("103 "));
+    assert_eq!(cell(2, 1), Cell::text("7"));
+    let messages: Vec<&str> = of_kind(&report.warnings, ImportWarningKind::CoercedValue).iter().map(|w| w.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "worksheet `Data` kept 3 cell(s) with superscript/subscript formatting as text instead of parsing concatenated digits as a number (first: A2)"
+        ]
+    );
+}

@@ -11,15 +11,16 @@ use curvebook_format_core::error::{FormatError, ImportWarning, ImportWarningKind
 use curvebook_format_core::xml::{MAX_XML_DEPTH, decode_xml_entities};
 
 use super::merge::collect_overlapping_merge_anchors;
+use super::script_runs::ScriptRuns;
 use super::styles::{XlsxDateFormatKind, XlsxStyles};
 use super::{
     EXCEL_1904_TO_1900_DAY_OFFSET, MAX_IMPORT_TEXT_BYTES, MAX_MERGED_RANGES_PER_SHEET, MAX_XLSX_SPARSE_COL, MAX_XLSX_SPARSE_ROW, MergeRange,
-    ParsedWorksheet, XlsxCellType, XlsxSheetInfo,
+    ParsedWorksheet, SharedStrings, XlsxCellType, XlsxSheetInfo,
 };
 
 pub(super) struct WorksheetParseConfig<'a> {
     pub(super) sheet_name: &'a str,
-    pub(super) shared_strings: &'a [String],
+    pub(super) shared_strings: &'a SharedStrings,
     pub(super) styles: &'a XlsxStyles,
     pub(super) date_1904: bool,
     pub(super) parsed_range: Option<MergeRange>,
@@ -94,6 +95,11 @@ impl<'a> WorksheetParser<'a> {
                         }
                         "rPh" if parser.phonetic_depth > 0 => {
                             parser.phonetic_depth -= 1;
+                        }
+                        "r" => {
+                            if let Some(cell) = parser.active_cell.as_mut() {
+                                cell.runs.end_run();
+                            }
                         }
                         "c" => {
                             parser.capture_tag = CaptureTag::None;
@@ -191,6 +197,7 @@ impl<'a> WorksheetParser<'a> {
                 }
                 self.capture_tag = CaptureTag::InlineText;
             }
+            "vertAlign" => self.read_vert_align(start, offset)?,
             "mergeCell" if depth <= MAX_XML_DEPTH => {
                 record_merge_cell(start, offset, &mut self.ws)?;
             }
@@ -224,12 +231,20 @@ impl<'a> WorksheetParser<'a> {
                     cell.saw_inline = true;
                 }
             }
+            "vertAlign" => self.read_vert_align(start, offset)?,
             "mergeCell" => {
                 record_merge_cell(start, offset, &mut self.ws)?;
             }
             _ => {}
         }
         Ok(())
+    }
+
+    fn read_vert_align(&mut self, start: &BytesStart<'_>, offset: usize) -> Result<(), FormatError> {
+        match self.active_cell.as_mut() {
+            Some(cell) if self.phonetic_depth == 0 => cell.runs.read_vert_align(start, offset),
+            _ => Ok(()),
+        }
     }
 
     fn commit_cell(&mut self, state: ActiveCellState, offset: usize) -> Result<(), FormatError> {
@@ -245,6 +260,7 @@ impl<'a> WorksheetParser<'a> {
             return Ok(());
         }
         let mut precharged_text_bytes = false;
+        let mut scripted_number = false;
         let mut date_time_kind: Option<XlsxDateFormatKind> = None;
         let (cell, has_stored_cache) = match state.cell_type {
             XlsxCellType::SharedString => {
@@ -259,17 +275,18 @@ impl<'a> WorksheetParser<'a> {
                             offset,
                             reason: format!("invalid shared string index `{idx_raw}` in cell {}", state.coord_label()),
                         })?;
-                        let text = shared_strings.get(idx).ok_or_else(|| FormatError::XmlParse {
+                        let text = shared_strings.strings.get(idx).ok_or_else(|| FormatError::XmlParse {
                             offset,
                             reason: format!(
                                 "shared string index {idx} out of bounds (table len {}) in cell {}",
-                                shared_strings.len(),
+                                shared_strings.strings.len(),
                                 state.coord_label()
                             ),
                         })?;
                         // Charge cumulative workbook text bytes BEFORE cloning to prevent shared-string OOM amplification.
                         reserve_text_bytes(cumulative_text_bytes, text.len(), "workbook")?;
                         precharged_text_bytes = true;
+                        scripted_number = shared_strings.scripted_numbers.contains(&idx);
                         (Cell::text(text.clone()), true)
                     }
                 }
@@ -278,7 +295,9 @@ impl<'a> WorksheetParser<'a> {
                 if !state.saw_inline {
                     (Cell::empty(), false)
                 } else {
-                    (Cell::text(decode_ooxml_escapes(&state.inline_buf)), true)
+                    let (text, is_scripted_number) = state.inline_text();
+                    scripted_number = is_scripted_number;
+                    (Cell::text(text), true)
                 }
             }
             XlsxCellType::FormulaString => {
@@ -374,6 +393,9 @@ impl<'a> WorksheetParser<'a> {
             }
         };
 
+        if in_range && scripted_number {
+            ws.scripted_number_cells.record(cumulative_text_bytes, || state.coord_label())?;
+        }
         if in_range && state.has_formula {
             if has_stored_cache {
                 ws.cached_formula_cells = ws.cached_formula_cells.saturating_add(1);
@@ -451,6 +473,8 @@ struct ActiveCellState {
     ignore_payload: bool,
     value_buf: String,
     inline_buf: String,
+    /// Superscript and subscript runs of `inline_buf`.
+    runs: ScriptRuns,
     saw_value: bool,
     saw_inline: bool,
 }
@@ -505,6 +529,14 @@ fn parse_row_attr(start: &BytesStart<'_>, guess: usize, offset: usize) -> Result
 }
 
 impl ActiveCellState {
+    /// Decoded inline-string text, and whether it is a number kept as superscript or subscript markup.
+    fn inline_text(&self) -> (String, bool) {
+        match self.runs.scripted_number_markup(&self.inline_buf) {
+            Some(markup) => (markup, true),
+            None => (decode_ooxml_escapes(&self.inline_buf), false),
+        }
+    }
+
     fn coord_label(&self) -> String {
         if self.has_explicit_ref {
             format_a1_coord(self.row, self.col)
@@ -588,6 +620,7 @@ fn begin_cell(
         ignore_payload,
         value_buf: String::new(),
         inline_buf: String::new(),
+        runs: ScriptRuns::default(),
         saw_value: false,
         saw_inline: false,
     })
@@ -717,7 +750,9 @@ fn append_captured_text(
         }
         CaptureTag::InlineText if phonetic_depth == 0 => {
             check_cell_capture_budget(cell, capture_tag, cell.inline_buf.len(), text.len(), cumulative_text_bytes)?;
+            let start = cell.inline_buf.len();
             cell.inline_buf.push_str(text);
+            cell.runs.note_text(start, cell.inline_buf.len());
             Ok(())
         }
         CaptureTag::InlineText => Ok(()),
@@ -748,7 +783,9 @@ fn append_captured_entity(
             let wrapped = format!("&{entity_name};");
             let decoded = decode_xml_entities(&wrapped, offset)?;
             check_cell_capture_budget(cell, capture_tag, cell.inline_buf.len(), decoded.len(), cumulative_text_bytes)?;
+            let start = cell.inline_buf.len();
             cell.inline_buf.push_str(&decoded);
+            cell.runs.note_text(start, cell.inline_buf.len());
             Ok(())
         }
         CaptureTag::InlineText => Ok(()),
@@ -864,6 +901,17 @@ pub(super) fn emit_worksheet_warnings(
             format!(
                 "worksheet `{sheet_name}` had {} non-finite/non-numeric value(s) kept as text (first: {sample})",
                 ws.coerced_numeric_cells.count()
+            ),
+        ));
+    }
+    if !ws.scripted_number_cells.is_empty() {
+        let sample = ws.scripted_number_cells.first().unwrap_or_default();
+        warnings.push(ImportWarning::new(
+            ImportWarningKind::CoercedValue,
+            sheet_name,
+            format!(
+                "worksheet `{sheet_name}` kept {} cell(s) with superscript/subscript formatting as text instead of parsing concatenated digits as a number (first: {sample})",
+                ws.scripted_number_cells.count()
             ),
         ));
     }
