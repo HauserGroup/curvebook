@@ -246,5 +246,9 @@
     <circle cx="514.75" cy="878.4" r="3.6" fill="#182c3b" stroke="#182c3b" stroke-width="1.6" stroke-miterlimit="10"/>
     <circle cx="537.667" cy="874.667" r="3.6" fill="#182c3b" stroke="#182c3b" stroke-width="1.6" stroke-miterlimit="10"/>
     <circle cx="629.333" cy="844.8" r="3.6" fill="#182c3b" stroke="#182c3b" stroke-width="1.6" stroke-miterlimit="10"/>
+    <text transform="matrix(0 -1 1 0 24 134)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#39566e" text-anchor="middle"><tspan x="0" y="0">Response (a.u.)</tspan></text>
+    <text transform="matrix(0 -1 1 0 24 374)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#39566e" text-anchor="middle"><tspan x="0" y="0">Response (a.u.)</tspan></text>
+    <text transform="matrix(0 -1 1 0 404 134)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#39566e" text-anchor="middle"><tspan x="0" y="0">Response (a.u.)</tspan></text>
+    <text transform="matrix(0 -1 1 0 404 374)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="14" fill="#39566e" text-anchor="middle"><tspan x="0" y="0">Response (a.u.)</tspan></text>
   </g>
 </svg>

@@ -2,7 +2,7 @@
 
 > [!CAUTION]
 > **DRAFT — DO NOT REFERENCE AS POLICY.**
-> Final draft for review. Agents and contributors MUST NOT cite them as binding rules or implement changes solely on their authority. The [existing specifications](#4-where-the-rules-live) remain in force.
+> Draft for review. Agents and contributors MUST NOT cite these proposals as binding rules or implement changes solely on their authority. The [existing specifications](#4-where-the-rules-live) remain in force.
 
 ## 1. The philosophy
 
@@ -20,7 +20,7 @@ Draw one point per dish. Connect the three points from each day and identify eac
 
 **For publication**, readers need to judge the comparison from a static figure and its caption. Show the observations and uncertainty that bear on the question, including an inconclusive result. Explain any omission that changes how the figure reads. A reader cannot hover over a printed point to discover that it was excluded.
 
-Restyling an exploratory graph for publication MUST preserve its source selection, analysis and links to results. Changing which observations contribute is a separate, recorded decision (VP8).
+The first graph should already use legible type, restrained guides and a clear visual hierarchy. Preparing it for publication changes the presentation while preserving the analysis (VP8.2).
 
 ### What a CurveBook figure should look like
 
@@ -32,7 +32,11 @@ Restyling an exploratory graph for publication MUST preserve its source selectio
 
 ## 2. When CurveBook takes a position
 
-CurveBook takes a position when a choice materially affects what readers infer and the evidence supports a default. When the best answer depends on the scientific question, explain the alternatives. A bar representing an amount needs its baseline. A time series may need a narrower range to reveal a change of practical importance.
+Apply the [Design Philosophy’s test for taking a position](design-philosophy.md#2-taking-a-position-and-showing-our-work). Where informed scientists could reasonably disagree, explain why CurveBook favours one default and when another choice serves the question better.
+
+- **Correctness.** CurveBook is responsible for every value, label and relationship it generates. A change of scale leaves the fitted result intact. A hidden observation still counts if it entered the fit.
+- **Scientific defaults.** New graphs start from the study design and the question. A bar showing an amount starts at zero. A scientist who narrows its axis gets a dismissible warning about the lost baseline and a suggestion to use dots (F5.10). Preserve deliberate choices and saved figures (F2.11).
+- **Presentation.** Authors control the final appearance and interpretation. Figure Design sets the starting type, spacing and strokes. A style change cannot turn an SD into a CI.
 
 ### What should change when the data change?
 
@@ -46,22 +50,22 @@ These checks apply [Kindlmann & Scheidegger’s framework](visualisation-philoso
 
 ### What belongs in the specification?
 
-Correctness applies throughout. A figure MUST account for omitted observations, preserve the meaning of the analysis and label quantities accurately. Routine choices about type, spacing and strokes belong in Figure Design. The [evidence ledger](visualisation-philosophy-sources.md) records the grounds for each position and [CurveBook’s own choices](visualisation-philosophy-sources.md#curvebooks-own-choices).
+Use VP1.3 for agreement with the analysis, VP8.1 for omissions and VP8.2 for the record of what changed. The [evidence ledger](visualisation-philosophy-sources.md) records the grounds for each position and [CurveBook’s own choices](visualisation-philosophy-sources.md#curvebooks-own-choices).
 
 ## 3. Principles
 
-Each `VP` identifier is stable. Retired requirements keep their numbers. Following RFC 2119 and RFC 8174, **MUST** marks a proposed requirement, **SHOULD** a default with defensible exceptions and **MAY** an option. Each check is a proposed review task. The [verification plan](visualisation-philosophy-issues.md#verification-plan) covers the individual requirements. [Four worked comparisons](#5-worked-comparisons) illustrate the choices.
+Each `VP` identifier is stable. Retired requirements keep their numbers. Following RFC 2119 and RFC 8174, **MUST** marks a proposed requirement, **SHOULD** a default with defensible exceptions and **MAY** an option. These obligations apply to CurveBook. A default governs new figures. An override changes the presentation while the requirements for generated content still apply. Checks compare outputs with known inputs. The [verification plan](visualisation-philosophy-issues.md#verification-plan) covers the individual requirements. [Four worked comparisons](#5-worked-comparisons) illustrate the choices.
 
 ### VP1 Show the data and the study design
 
 A reader should be able to tell what a point represents and which observations contribute independent information.
 
 - **VP1.1 Show individual observations.** For continuous group data, new graphs SHOULD start with individual points, a mean crossbar and a 95 % CI, subject to the small-group and pairing defaults (SP2.2, VP4.1, VP1.2). If points overlap, spread them along the category axis. When marks overlap too densely to count, show density or counts and retain access to observations. Give *n* for each group so a smooth outline cannot disguise unequal sample sizes. For summary-only inputs, identify the supplied summaries.
-- **VP1.2 Show the relationships that matter.** Paired observations SHOULD stay linked. Show unmatched observations separately and identify which pairs entered the analysis. Repeated measurements SHOULD show individual trajectories where legible. Break observed lines at missing, excluded or hidden measurements (F4.9). Where the schedule is known, distinguish a missed visit from a longer planned interval. In nested studies, distinguish measurements within each unit from the unit summaries. State what counts towards *n*.
+- **VP1.2 Show the relationships that matter.** Paired observations SHOULD stay linked. Show unmatched observations separately and identify which pairs entered the analysis. Repeated measurements SHOULD show individual trajectories where legible. Break observed lines at missing, excluded or hidden measurements (F4.9). Where the schedule is known, distinguish a missed visit from a longer planned interval. In nested studies, unit summaries SHOULD stand out against the measurements within each unit. Identify the unit of allocation and the independent replication for the comparison where known. In the six-day example, each dish receives a treatment. Each drug has six independent within-day differences from control.
 - **VP1.3 Match the estimate to the analysis.** A plotted estimate and its interval MUST refer to the same quantity. For paired data, the median of the observed changes can describe the sample. When a Wilcoxon signed-rank analysis reports a Hodges–Lehmann estimate and interval, label them separately and state the symmetry assumption (SP8.3). Fitted curves SHOULD show the supporting observations where available.
-- **VP1.4 Use a table for exact values.** Use prose or a table when the reader needs a few precise numbers. Even four values can warrant a chart when the reader needs to compare their shares quickly.
+- **VP1.4 Use a table for exact values.** CurveBook SHOULD favour prose or a table when the reader needs a few precise numbers. Even four values can warrant a chart when the reader needs to compare their shares quickly.
 
-**Check.** For three independent cultures with 100 cells each, can a reader tell that *n* is three and see which cells belong to which culture?
+**Check.** For three independent cultures with 100 cells each, verify three prominent unit summaries, *n* = 3 and the assignment of all 300 cells.
 
 [Evidence on group summaries](visualisation-philosophy-sources.md#weissgerber-milic-winham--garovic-2015) · [Nested designs](visualisation-philosophy-sources.md#lord-velle-mullins--fritz-laylin-2020) · [Proportion comparisons](visualisation-philosophy-sources.md#spence--lewandowsky-1991)
 
@@ -72,11 +76,11 @@ Start with what the scientist wants to compare. The table tells us which measure
 The same dose–response table can support several views. To compare responses at each dose, plot the responses and their differences. To compare potency, show the model’s relative potency estimate and interval (SP6.4). To check the fit, show residuals. The vertical gap between two curves cannot answer all three questions.
 
 - **VP2.1 Align the values being compared.** Readers generally compare magnitudes more precisely by position on a shared scale than by angle or area. Prefer aligned dots or bars for comparisons across categories. When a bubble’s size represents a quantity, its area MUST be proportional to that quantity. Pie charts can help readers compare combined shares of a single total. CurveBook’s donut default for parts-of-whole tables is a house choice (Figure Design §11, decision 3).
-- **VP2.2 Plot the gap between curves.** A constant vertical gap can appear narrower where the curves are steep. When the gap is the result of interest, show it directly against a zero line.
-- **VP2.3 Preserve meaningful order.** Keep ordered factors in their natural sequence. For a ranking task, sort categories by the relevant measure. For repeated panels, choose one order for the comparison and keep it throughout.
-- **VP2.4 Split a view when comparisons compete.** Use aligned panels if another variable obscures the main comparison. A fourth variable is a reason to check readability. Avoid perspective effects that distort magnitudes.
+- **VP2.2 Plot the gap between curves.** A constant vertical gap can appear narrower where the curves are steep. When the gap is the result of interest, the graph SHOULD show it directly against a zero line.
+- **VP2.3 Preserve meaningful order.** Ordered factors SHOULD retain their natural sequence. For a ranking task, sort categories by the relevant measure. For repeated panels, choose one order for the comparison and keep it throughout.
+- **VP2.4 Split a view when comparisons compete.** Each panel SHOULD give one comparison priority. Use aligned panels if another variable obscures that comparison. A fourth variable is a reason to check readability. Avoid perspective effects that distort magnitudes.
 
-**Check.** If the two curves rise together and stay five units apart, can a reader recover the constant difference?
+**Check.** For two rising curves five units apart, verify a horizontal difference line at +5 when subtracting the lower from the upper curve.
 
 [Evidence on perceptual accuracy](visualisation-philosophy-sources.md#cleveland--mcgill-1984) · [Grouping](visualisation-philosophy-sources.md#franconeri-padilla-shah-zacks--hullman-2021) · [Linked views](visualisation-philosophy-sources.md#gelman--unwin-2013)
 
@@ -84,8 +88,8 @@ The same dose–response table can support several views. To compare responses a
 
 The meaning of the mark determines which distances matter.
 
-- **VP3.1 Keep the baseline visible.** Linear bars and filled areas that show amounts MUST extend to zero. A range bar or interval shows two endpoints and MUST preserve both. Position plots MAY use a narrower range. Show the limits clearly and use common ranges for comparable panels.
-- **VP3.2 Make ratios and units legible.** Positive ratios SHOULD use a logarithmic scale with the original values labelled. A ratio bar on that scale MUST start at one. Use dots for amounts spanning orders of magnitude. Show a zero dose separately on a broken log axis and retain its exact value in the analysis (SP6.7).
+- **VP3.1 Keep the baseline visible.** Linear bars and filled areas that show amounts SHOULD extend to zero. Warn when an override hides the baseline. A range bar or interval shows two endpoints and MUST preserve both. Position plots MAY use a narrower range. Show the limits clearly and use common ranges for comparable panels. In the [truncation experiment](visualisation-philosophy-sources.md#correll-bertini--franconeri-2020), narrowing the axis increased perceived severity for both bars and lines. The study found no statistically significant difference between chart types.
+- **VP3.2 Make ratios and units legible.** Positive ratios SHOULD use a logarithmic scale with the original values labelled. For a known ratio, a bar on that scale SHOULD start at one. A logarithmic axis alone gives no evidence that the quantity is a ratio. Use dots for amounts spanning orders of magnitude. Show a zero dose separately on a broken log axis and retain its exact value in the analysis (SP6.7).
 - **VP3.3 Distinguish calculation from display.** Changing the display scale MUST preserve the observations used, the estimate and its interval. If calculation uses transformed data, name the transformation and identify the units of the reported result.
 - **VP3.4 Preserve relevant geometry.** Where equality or distance is the comparison, equal increments on both axes SHOULD occupy equal distances on the page. On comparable linear axes, a square plotting area achieves this only when both spans are equal. Elsewhere choose a frame that keeps the relevant variation legible.
 
@@ -97,12 +101,12 @@ The meaning of the mark determines which distances matter.
 
 How much observations vary and how precisely an effect is estimated are different questions. Readers should be able to tell which one a mark answers.
 
-- **VP4.1 Name the interval.** The figure or legend MUST identify the quantity, interval type, level where applicable, independent sample size *n* and experimental unit. On a new group graph, each group with three or fewer independent units SHOULD default to points and a mean or median mark without an error bar. This display choice leaves uncertainty on inferential results intact. Preserve explicit choices and saved figures (SP2.2). Technical repeats alone cannot establish uncertainty across independent experiments. On survival plots, show the number at risk over time so readers can judge the support for the tail (SP1.1).
+- **VP4.1 Name the interval.** The figure, legend or accompanying caption MUST name the quantity, interval type and level where applicable. Give the independent sample size *n* and experimental unit where relevant. Mark missing design information as unspecified (VP6.4). On a new group graph, each group with three or fewer independent units SHOULD default to points and a mean or median mark without an error bar. This display choice leaves uncertainty on inferential results intact. Preserve explicit choices and saved figures (SP2.2). Technical repeats alone cannot establish uncertainty across independent experiments. On survival plots, show the number at risk over time so readers can judge the support for the tail (SP1.1).
 - **VP4.2 Show what varies.** A mean can be estimated precisely even when individual outcomes vary widely. Pair its CI with observations or a distribution where available. To show what a new observation might be, use an appropriate prediction interval if the analysis provides one. A CI for the mean MUST NOT stand in for that interval. Preserve asymmetric limits and identify unavailable uncertainty (SP1.1).
-- **VP4.3 Show the comparison itself.** For a specified contrast, show its estimate and valid interval directly. State the direction of comparison and mark the reference value, usually zero for a difference or one for a ratio. State whether intervals are marginal or simultaneous where relevant. Readers should never have to infer a treatment difference from the overlap of separate group intervals (SP1.4, SP8.6).
-- **VP4.4 Offer checks suited to the model.** For a fitted curve, show where measurements support the fit. Include appropriate diagnostics alongside the analysis, such as residuals against fitted values when checking for systematic departures.
+- **VP4.3 Show the comparison itself.** For a specified contrast, a new inferential figure SHOULD show the estimate and its interval alongside the observations where available. If an interval is unavailable, give the reason from the analysis. State the direction of comparison and mark the reference value, usually zero for a difference or one for a ratio. State whether intervals are marginal or simultaneous where relevant. Separate group intervals cannot replace the contrast interval. For a tested contrast, give the numeric *P* value with the estimate, identifying any adjustment. Keep stars, brackets and letter displays opt-in. Name the test and α when using them. Retain the full comparison family in the results regardless of significance (SP1.4, SP7.4, SP8.6).
+- **VP4.4 Offer checks suited to the model.** For a fitted curve, show where measurements support the fit. The analysis SHOULD offer appropriate diagnostics, such as residuals against fitted values when checking for systematic departures.
 
-**Check.** With three matched pairs, can readers distinguish the default descriptive graph from the estimated paired effect and its uncertainty?
+**Check.** For three matched pairs, check that the descriptive graph links the pairs and omits default group error bars. Compare the paired estimate and any valid interval with the analysis.
 
 [Evidence on error bars](visualisation-philosophy-sources.md#cumming-fidler--vaux-2007) · [Judging individual outcomes](visualisation-philosophy-sources.md#hofman-goldstein--hullman-2020) · [Estimation graphics](visualisation-philosophy-sources.md#ho-tumkaya-aryal-choi--claridge-chang-2019) · [Model checks](visualisation-philosophy-sources.md#hullman--gelman-2021)
 
@@ -110,12 +114,12 @@ How much observations vary and how precisely an effect is estimated are differen
 
 A reader should be able to follow a series or interpret a scale at publication size, including in greyscale.
 
-- **VP5.1 Match colour to the data.** Give unordered groups comparable prominence. Sequential maps need a consistent progression in lightness. Diverging maps need a meaningful reference, with lightness changing monotonically along each arm and balanced across the two arms. Show the colour scale and distinguish missing values. Follow V10.1 and F4.10–F4.13 for specific palettes and direction.
-- **VP5.2 Check the actual marks.** Inspect the final figure in greyscale and under simulated colour-vision deficiencies. Where hue carries a distinction that would disappear, add labels, shape, line pattern or position. For a diverging map, give readers a way to recover which side of the reference a value occupies.
-- **VP5.3 Give the comparison visual priority.** Keep guides quiet enough to follow the data. A line joining matched observations can itself carry the main result.
-- **VP5.4 Adapt markers to crowding.** Use simple filled points for small groups. Where marks overlap, consider open symbols, transparency or binning. Use distinct marker shapes for series that share the same space. Groups already separated by position can use the same shape.
+- **VP5.1 Match colour to the data.** Give unordered groups comparable prominence. Sequential maps SHOULD progress consistently in lightness. F4.10 puts lighter colours at the high end by convention. On white paper, darker colours can suggest greater amounts. Preserve the current direction of built-in maps. If the author reverses a scale, update the key. Diverging maps need a meaningful reference, with lightness changing monotonically along each arm and balanced across the two arms. Show the colour scale and distinguish missing values. Follow V10.1 and F4.10–F4.13 for specific palettes and direction.
+- **VP5.2 Check the actual marks.** Essential group distinctions SHOULD survive loss of hue. Inspect the final figure in greyscale and under simulated colour-vision deficiencies. Where hue carries a distinction that would disappear, add labels, shape, line pattern or position. For a diverging map, give readers a way to recover which side of the reference a value occupies.
+- **VP5.3 Give the comparison visual priority.** Guides SHOULD leave the main comparison easy to follow. A line joining matched observations can itself carry the main result.
+- **VP5.4 Adapt markers to crowding.** Small groups SHOULD start with simple filled points. Where marks overlap, consider open symbols, transparency or binning. Use distinct marker shapes for series that share the same space. Groups already separated by position can use the same shape.
 
-**Check.** Print a multi-series figure in greyscale at column width. Can a reader trace each series through a crossing?
+**Check.** Print a multi-series figure in greyscale at column width. Trace each series through a crossing using its labels or line pattern.
 
 [Evidence on colour maps](visualisation-philosophy-sources.md#crameri-shephard--heron-2020) · [Palette design](visualisation-philosophy-sources.md#zeileis-hornik--murrell-2009) · [Marker decisions](visualisation-philosophy-sources.md#decision-log)
 
@@ -124,11 +128,11 @@ A reader should be able to follow a series or interpret a scale at publication s
 Readers carry what they learn in one panel to the next. Make that expectation reliable.
 
 - **VP6.1 Share comparable scales.** Panels comparing the same quantity in the same units SHOULD share a range, transformation and plotting span. Flag different ranges clearly. Keep group order, colours and symbols consistent even when panels show different quantities.
-- **VP6.2 Provide reference marks that help.** Consider light gridlines for comparisons across panels or an identity line for two measurements of the same quantity. Keep guides sparse enough to follow a curve.
-- **VP6.3 Label where readers look.** Place labels beside marks when space allows. Otherwise order the legend to match the display. For long category names, consider turning the plot horizontally. Check legibility at final size.
-- **VP6.4 Make the chart and caption agree.** Put a cue where a reader needs it. In [example d](#5-worked-comparisons), the line changes at the last measured time and the caption explains why. Generated annotations SHOULD identify units, comparison direction, sample sizes and uncertainty. They MUST leave scientific interpretation to the author.
+- **VP6.2 Provide reference marks that help.** Figures MAY use light gridlines for comparisons across panels or an identity line for two measurements of the same quantity. Keep guides sparse enough to follow a curve.
+- **VP6.3 Label where readers look.** Labels SHOULD sit beside marks when space allows. Otherwise order the legend to match the display. For long category names, consider turning the plot horizontally. Check legibility at final size.
+- **VP6.4 Make the chart and caption agree.** Put a cue where a reader needs it. In [example d](#5-worked-comparisons), the line changes at the last measured time and the caption explains why. CurveBook MUST supply factual caption text from the figure and its linked results (VP8.4). Mark unknown essentials as “unspecified”. Never infer independence from the table layout. The scientist owns the final caption and interpretation. Distinguish author edits from generated text.
 
-**Check.** If the order of group means reverses in the second panel, can readers still find the same treatment in the same place?
+**Check.** Reverse the rank of the group means in the second panel. Verify that treatment positions and symbols stay fixed.
 
 [Evidence on panels and labels](visualisation-philosophy-sources.md#wilke-2019) · [Reference grids](visualisation-philosophy-sources.md#cleveland-1993) · [Charts and captions](visualisation-philosophy-sources.md#kim-setlur--agrawala-2021)
 
@@ -136,11 +140,11 @@ Readers carry what they learn in one panel to the next. Make that expectation re
 
 The graph, its accessible description and the exported figure should agree about what was observed, what entered the analysis and what was estimated.
 
-- **VP7.1 Preserve the figure specification.** Record the data selection, transformations, mappings, scales and placement settings separately from styling. Recompiling with the same inputs, version, fonts and settings SHOULD reproduce the layout and point placement. Check raster pixels only under fixed rendering conditions.
+- **VP7.1 Preserve the figure specification.** Record the data selection, transformations, mappings, scales and placement settings separately from styling. With the same inputs, version, fonts and settings, jitter and beeswarm placement MUST repeat exactly (F4.2). The rest of the layout SHOULD also reproduce. Check raster pixels only under fixed rendering conditions.
 - **VP7.2 Explain consequential defaults.** Make choices such as histogram bin width visible in data units. Keep design advice brief and dismissible. A warning that a value could not be drawn MUST remain distinguishable from optional styling advice (F4.3, F5.10).
 - **VP7.3 Let readers explore the same evidence.** Provide a short description of the chart, its scales and the main numerical comparisons, with a table for exact values. In interactive views, screen-reader users SHOULD be able to move from the overview to a series, group or observation and return without losing their place. Keep exclusions and transformations consistent across views. Explain an empty result. Generated text MUST avoid causal claims.
 
-**Check.** Using a screen reader, find the largest response gap in example c, inspect both responses there and return to the overview. Can you recover the dose, the two values and the sign of the difference?
+**Check.** Using a screen reader, find the largest response gap in example c, inspect both responses there and return to the overview. Verify 60 % minus 35 % at 4 nM, a gap of +25 percentage points.
 
 [Evidence on accessible descriptions](visualisation-philosophy-sources.md#lundgard--satyanarayan-2022) · [Screen-reader navigation](visualisation-philosophy-sources.md#zong-et-al-2022) · [Repeatability](visualisation-philosophy-sources.md#wilke-2019) · [Defaults](visualisation-philosophy-sources.md#wickham-2010)
 
@@ -149,15 +153,17 @@ The graph, its accessible description and the exported figure should agree about
 A reader should be able to tell what was measured, what entered each analysis and what the figure shows. Those sets can differ. An excluded point may still be visible, and a value that cannot be drawn may still contribute to a fit.
 
 - **VP8.1 Account for omissions.** Distinguish missing measurements, exclusions and filters from values clipped by the frame or outside a scale’s domain. The figure or caption MUST account for differences that affect interpretation, giving counts and reasons where known. Preserve a reported bound such as “below 2 ng/mL”. A substituted value such as zero or half the limit MUST NOT appear as a measurement.
-- **VP8.2 Trace derived quantities to their source.** A generated summary, curve or label MUST remain traceable to its source observations or supplied summaries, transformations and analysis where applicable. Identify the reference for normalisation and say whether it affected the calculation or only the display. Distinguish author annotations from generated results (F4.6).
-- **VP8.3 Distinguish observation from inference.** Readers MUST be able to distinguish measurements from fitted, interpolated, extrapolated and simulated values. Keep gaps in the observed series even when an analysis supplies imputed values. Label those estimates separately. Show the range used to fit a curve and mark any extension beyond it. Where support is sparse, keep the contributing observations visible. A smoothed distribution SHOULD respect known bounds, such as the interval from zero to one for a proportion.
+- **VP8.2 Trace derived quantities to their source.** A generated summary, curve or label MUST remain traceable to its source observations or supplied summaries, transformations and analysis where applicable. Restyling MUST preserve the selection, analysis and links to results. Record a change of selection separately. Start with original measurement units where meaningful. Use derived units when the question concerns a derived quantity. Identify the reference for normalisation and say whether it affected the calculation or only the display. Distinguish author annotations from generated results (F4.6).
+- **VP8.3 Distinguish observation from inference.** Readers MUST be able to distinguish measurements from fitted, interpolated, extrapolated and simulated values. Keep gaps in the observed series even when an analysis supplies imputed values. Label those estimates separately. A new fitted curve SHOULD stop at the extremes of the predictor values used in the fit. Make extension opt-in and distinguish it at the boundary, normally with a dashed line. Flag an extrapolated midpoint or poorly supported plateau separately (SP6.3). Where support is sparse, keep the contributing observations visible. A smoothed distribution SHOULD respect known bounds, such as the interval from zero to one for a proportion.
 - **VP8.4 Carry essential context into export.** Together, the exported figure and its caption MUST identify the comparison, units, relevant sample sizes, any uncertainty shown and consequential omissions or transformations. Preserve the same information in accessible descriptions. Keep the full record of individual exclusions and settings in the project or methods report. If the status of a mark changes how it should be read, the exported figure MUST signal that status at the mark. The caption explains the signal.
 
-**Check.** Ten responses were recorded. Two were excluded and hidden. Three of the eight used in the fit are non-positive and cannot appear on the log response axis. Can someone reading only the exported figure and caption explain why five points are visible, eight entered the fit and ten were recorded?
+**Check.** Ten responses were recorded. Two were excluded and hidden. Three of the eight used in the fit are non-positive and cannot appear on the log response axis. Check the exported figure and caption for five visible points, eight fitted observations, ten records and both reasons for omission.
 
 [Missing values](visualisation-philosophy-sources.md#song--szafir-2019) · [Detection limits](visualisation-philosophy-sources.md#helsel-2006) · [Grounds for VP8](visualisation-philosophy-sources.md#curvebooks-own-choices)
 
 ## 4. Where the rules live
+
+This draft proposes what the figure should communicate and why. The specifications below remain authoritative in their respective areas. Resolve conflicts in the owning specification before adopting a change. For example, F4.5 currently permits the methods report alone to explain error bars. VP8.4 proposes a stronger export requirement.
 
 - [Statistical Philosophy](statistical-philosophy.md) defines the scientific quantities and reporting obligations.
 - [Figure Design](figure-design.md) and [Design Language §10](design-language.md#10-figures-and-data-colour) specify drawing, colour and verification.
@@ -167,7 +173,7 @@ A reader should be able to tell what was measured, what entered each analysis an
 
 ## 5. Worked comparisons
 
-Each row asks one question of the same data in two views. The values are synthetic. Responses in **a**, **b** and **d** use arbitrary units. These examples illustrate how to read a display. They make no inferential claims.
+Each row compares two views of the same data. The left panels illustrate what a display can hide. In d, only the right panel marks the extrapolation. The values are synthetic. Responses in **a**, **b** and **d** use arbitrary units (a.u.). These examples illustrate how to read a display. They make no inferential claims.
 
 ![Four pairs of plots. Equal means conceal distinct distributions. Linking by day reveals consistent increases. The largest dose-specific gap is at 4 nM. A dashed line marks extrapolation beyond 8 hours.](images/visualisation-comparisons.svg)
 
@@ -186,3 +192,17 @@ Each row asks one question of the same data in two views. The values are synthet
 | 16 | 95 | 85 | 10 |
 
 **d. Where do measurements end?** The responses at 1, 2, 3, 4 and 8 hours are 5, 4, 9, 10 and 18. The least-squares line has intercept 2 and slope 2 units per hour. Adding the observations reveals the four-hour gap before the last measurement. The solid line ends at 8 hours. The dashed extension reaches 26 at 12 hours, a prediction beyond the observed time range (VP4.4, VP6.4, VP8.3).
+
+## 6. Deviations from the proposed principles
+
+These entries compare the draft with the reviewed snapshot of `main` at `1dbb1d0c8`. They record implementation gaps and checks still needed. An unverified feature remains an open question. The [issue log](visualisation-philosophy-issues.md#open-questions) tracks the decisions separately.
+
+| ID | Proposal and issue | Current position | What would close the gap |
+|---|---|---|---|
+| VPD1 | VP4.1, VP6.4, VP8.4 · 9, 17 | Layouts accept author text and result links. SPD11 records that the experimental unit is unavailable. F4.5 permits a methods-only explanation. | Generate a caption for a nested example. Verify the unit, counts and interval against the study record, then remove the unit and verify “unspecified”. |
+| VPD2 | VP7.3, VP8.4 · 10, 17 | Table navigation alone leaves the exported figure without a verified equivalent description. | Recover the dose and signed gap in c from the accessible export without opening the project. |
+| VPD3 | VP1.2, VP8.1 · 14 | A blank cell alone cannot encode a reported bound or an expected visit. No complete path from input to figure was identified for either. | Round-trip two distinct detection limits and a missed visit. Keep all three distinct from measured values and unscheduled times. |
+| VPD4 | VP3.1, VP3.2 · 5 | The renderer anchors bars to 10 on a 10–60 axis and to the lower limit on log axes. It cannot infer a ratio from the scale. | Check zero for new amount bars, one for declared log ratios, both endpoints for ranges and a warning on a clipped baseline. |
+| VPD5 | VP4.4, VP8.3 · 16 | An extended fit has no verified automatic change of style at the data boundary. | In d, stop at 8 h by default. On extension, distinguish the segment to 12 h on screen and in print. |
+| VPD6 | VP1.2, VP4.3 · 6 | The group default in F4.1 describes observations and group summaries. A linked contrast view has yet to be verified as the inferential default. | In b, show both within-day estimates and valid intervals when analysed. Leave the descriptive view free of inferred results. |
+| VPD7 | VP7.3, VP8.1–VP8.4 · 15, 17 | The methods report, figure and accessible output have separate reporting obligations. Agreement after filtering and restyling remains unverified. | Reconcile the ten, eight and five counts in the VP8 check across all outputs. Verify that only the project or methods report needs the complete exclusion history. |
