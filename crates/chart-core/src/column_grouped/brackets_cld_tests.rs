@@ -249,8 +249,8 @@ fn a_bracket_with_table_cells_is_drawn_over_those_cells() {
             style: BracketStyle::Square,
             label_mode: BracketLabelMode::NumericPOrQ,
             hide_if_non_significant: false,
-            stroke_width_pt: 1.0,
-            font_size_pt: 8.0,
+            stroke_width_pt: 1.0, // design-token-exempt: unit test fixture
+            font_size_pt: 8.0,    // design-token-exempt: unit test fixture
             bracket_step_pt: None,
             cells,
         }];
