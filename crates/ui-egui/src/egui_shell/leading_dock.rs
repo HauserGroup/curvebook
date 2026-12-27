@@ -202,7 +202,7 @@ pub fn render_leading_dock(
             let split_sense = if ctx_in.enabled { Sense::click_and_drag() } else { Sense::hover() };
             let split_resp = ui.interact(split_hit, ui.scope_id().with("nav_family_splitter"), split_sense);
             let split_enabled = ctx_in.enabled;
-            split_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Splitter, split_enabled, "Navigator / Family Split"));
+            split_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Splitter, split_enabled, "Navigator / Linked sheets split"));
             if ctx_in.enabled && (split_resp.hovered() || split_resp.dragged()) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
             }
@@ -234,7 +234,7 @@ pub fn render_leading_dock(
                 FrameInspectEntryInput {
                     widget_id: "nav.splitter",
                     role: "separator",
-                    label: "Navigator / Family Split",
+                    label: "Navigator / Linked sheets split",
                     command_id: None,
                     value: Some(json!({
                         "fraction": effective_frac,
@@ -414,7 +414,7 @@ fn rail_command_tooltip(app: &UiApp, command_id: Option<&str>) -> (Option<String
     let sc = app.shortcuts.active_combo(cid).filter(|combo| !combo.trim().is_empty()).map(format_shortcut_for_platform);
     let summary = match cid {
         "ui.navigator.toggle" => Some("Expand or collapse the Project Navigator pane"),
-        "ui.family.toggle" => Some("Toggle the active sheet's Family lineage pane"),
+        "ui.family.toggle" => Some("Show or hide the Linked sheets pane"),
         _ => None,
     };
     (sc, summary)

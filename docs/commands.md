@@ -224,7 +224,7 @@ Registered commands: 143
 
 - **Effects:** `MUTATES_DOCUMENT | MAY_DISCARD_DATA`
 - **Menu:** `Edit/Delete Sheet`
-- **Summary:** Delete a sheet and optionally cascade to its dependent family.
+- **Summary:** Delete a sheet and optionally cascade to its dependent linked sheets.
 - **Beginner note:** Removes a sheet from the project, blocking deletion on frozen sheets or when `cascade: false` with active dependents.
 - **Parameters:** `cascade` (boolean|null), `sheet_id*` (string)
 
@@ -244,12 +244,12 @@ Registered commands: 143
 - **Beginner note:** Creates an independent copy of one Data, Info, Result, Graph, or Layout sheet.
 - **Parameters:** `frozen` (boolean|null), `new_sheet_id` (string|null), `sheet_id*` (string), `title` (string|null)
 
-### `sheet.duplicateFamily` — Duplicate Family
+### `sheet.duplicateFamily` — Duplicate with Linked Sheets
 
 - **Effects:** `MUTATES_DOCUMENT`
-- **Menu:** `Insert/Duplicate Family`
+- **Menu:** `Insert/Duplicate with Linked Sheets`
 - **Summary:** Duplicate a data sheet together with its paired info, analyses, graphs, and layouts.
-- **Beginner note:** Clones a complete linked family of sheets so all formulas, analyses, and figures remain wired to the copied table.
+- **Beginner note:** Clones a sheet together with its linked sheets so all formulas, analyses, and figures remain wired to the copied table.
 - **Parameters:** `clear_data` (boolean|null), `new_sheet_id` (string|null), `prefix` (string|null), `sheet_id*` (string), `title` (string|null)
 
 ### `sheet.extractResultTab` — Extract Result Tab
@@ -288,8 +288,8 @@ Registered commands: 143
 
 - **Effects:** `CHANGES_UI_STATE | IDEMPOTENT`
 - **Menu:** `View/Select Sheet`
-- **Summary:** Select the active sheet in the navigator or family pane.
-- **Beginner note:** Focuses a sheet in the navigator (`mode: "navigator"`) or sub-sheet family view (`mode: "family"`).
+- **Summary:** Select the active sheet in the Navigator or Linked sheets pane.
+- **Beginner note:** Focuses a sheet in the navigator (`mode: "navigator"`) or Linked sheets pane (`mode: "family"`).
 - **Parameters:** `mode` (string|null), `sheet_id*` (string)
 
 ### `sheet.setColorTag` — Highlight Sheet

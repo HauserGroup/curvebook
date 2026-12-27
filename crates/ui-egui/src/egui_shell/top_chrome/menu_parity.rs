@@ -112,8 +112,8 @@ pub(super) fn render_tier1_menu_bar(
         let all_menus_w: f32 = sections
             .iter()
             .map(|sec| {
-                let (galley, _) = layout_single_line_job(ui.painter(), &sec.title, 96.0, tokens.text_primary, menu_font_pt);
-                (galley.size().x + 14.0).clamp_or_lo(32.0, 108.0) + 4.0
+                let (galley, _) = layout_single_line_job(ui.painter(), &sec.title, 160.0, tokens.text_primary, menu_font_pt);
+                (galley.size().x + 14.0).clamp_or_lo(32.0, 174.0) + 4.0
             })
             .sum();
         let title_reserve = if total_w >= all_menus_w + desired_title_w + 8.0 { desired_title_w } else { 0.0 };
@@ -155,8 +155,8 @@ pub(super) fn render_inline_menu_bar(
     let mut measured_widths = Vec::with_capacity(sections.len());
     let menu_font_pt = tokens.metrics.font_ui_body_pt;
     for sec in sections {
-        let (galley, _) = layout_single_line_job(ui.painter(), &sec.title, 96.0, tokens.text_primary, menu_font_pt);
-        measured_widths.push((galley.size().x + 14.0).clamp_or_lo(32.0, 108.0));
+        let (galley, _) = layout_single_line_job(ui.painter(), &sec.title, 160.0, tokens.text_primary, menu_font_pt);
+        measured_widths.push((galley.size().x + 14.0).clamp_or_lo(32.0, 174.0));
     }
     for (idx, w) in measured_widths.iter().enumerate() {
         let has_more_after = idx + 1 < sections.len();

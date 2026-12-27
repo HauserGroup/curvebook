@@ -300,7 +300,7 @@ fn build_shortcuts_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) 
             (
                 "F6 / Shift+F6",
                 "Workspace",
-                "Cycle keyboard focus forward or backward between Navigator, main sheet/canvas, Family Strip, and Format Inspector.",
+                "Cycle keyboard focus forward or backward between Navigator, Linked sheets, main sheet/canvas, and Format Inspector.",
             ),
             ("Tab / Shift+Tab", "Grids & dialogs", "Move to the next or previous cell or interactive dialog control."),
             ("Arrow keys", "Data & result grids", "Move the active cell selection across rows and columns."),

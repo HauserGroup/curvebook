@@ -1005,7 +1005,7 @@ fn localize_menu_segment(locale: &str, segment: &str) -> &'static str {
         "Analyze" => crate::i18n::tr(locale, "menu.analyze"),
         "Change" => crate::i18n::tr(locale, "menu.change"),
         "Arrange" => crate::i18n::tr(locale, "menu.arrange"),
-        "Family" => crate::i18n::tr(locale, "menu.family"),
+        "Family" | "Linked Sheets" => crate::i18n::tr(locale, "menu.family"),
         "Window" => crate::i18n::tr(locale, "menu.window"),
         "Help" => crate::i18n::tr(locale, "menu.help"),
         "Export" => crate::i18n::tr(locale, "menu.file.export"),

@@ -50,7 +50,7 @@ pub(super) fn open_link_popover(state: &mut ColumnGridEguiState, reg: &LinkedDat
     } else if reg.spec.source.is_external() {
         tr(locale, "linked_region.prompt.external")
     } else {
-        grid_tr(locale, "w5.grid_core.linked_read_only_prompt", "Linked region is read-only. Go to source or unlink to edit.")
+        grid_tr(locale, "w5.grid_core.linked_read_only_prompt", "Linked data region is read-only. Go to source or unlink to edit.")
     };
     let msg = if reg.provenance_summary.is_empty() { prompt.to_owned() } else { format!("{}\n{}", reg.provenance_summary, prompt) };
     state.active_link_popover =
@@ -65,7 +65,7 @@ pub(super) fn render_link_provenance_strip(ui: &mut Ui, mctx: &MultiGridCtx<'_>,
         ui.painter().rect_filled(strip_rect, CornerRadius::ZERO, tokens.panel_bg);
         ui.painter().rect_stroke(strip_rect, CornerRadius::ZERO, Stroke::new(1.0, tokens.border), StrokeKind::Inside);
 
-        let badge_lbl = grid_tr(mctx.locale, "w5.grid_core.linked_badge", "Linked");
+        let badge_lbl = grid_tr(mctx.locale, "w5.grid_core.linked_badge", "Linked data");
         let mut cursor_x = strip_rect.left() + 6.0;
         for (idx, reg) in mctx.ds.linked_regions.iter().enumerate() {
             let rem = strip_rect.right() - cursor_x;

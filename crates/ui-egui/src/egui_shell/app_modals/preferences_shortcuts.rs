@@ -66,7 +66,7 @@ fn shortcut_category_key(command_id: &str) -> (u8, &'static str) {
             "Analyze" | "Analysis" => return (5, "menu.analyze"),
             "Graph" | "Change" => return (6, "menu.graph"),
             "Arrange" | "Layout" => return (7, "menu.arrange"),
-            "Family" => return (8, "menu.family"),
+            "Family" | "Linked Sheets" => return (8, "menu.family"),
             "Window" => return (9, "menu.window"),
             "Help" => return (10, "menu.help"),
             _ => {}
