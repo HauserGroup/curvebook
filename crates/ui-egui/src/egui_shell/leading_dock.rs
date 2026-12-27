@@ -4,7 +4,9 @@
 
 mod context_menu;
 mod drag_drop;
+mod family_keyboard;
 mod family_pane;
+mod family_summary;
 mod section_headers;
 mod state;
 #[cfg(test)]
@@ -29,15 +31,18 @@ use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiInten
 use crate::inspect::ZLayer;
 use crate::menus::format_shortcut_for_platform;
 use crate::tr;
-use crate::workspace_nav::NavigatorNestingMode;
+use crate::workspace_nav::{ActiveWorkspacePane, NavigatorNestingMode};
 
 pub(super) use context_menu::build_delete_confirm_state;
 pub(crate) use context_menu::render_navigator_delete_confirm_modal;
-pub use state::{NavigatorContextMenuState, NavigatorDeleteConfirmState, NavigatorKindChip, NavigatorTreeNode, collect_visible_sheet_ids};
+pub use state::{
+    FamilyFocusTarget, NavigatorContextMenuState, NavigatorDeleteConfirmState, NavigatorKindChip, NavigatorTreeNode, collect_visible_sheet_ids,
+};
 pub use tree_rows::data_sheet_table_kind_icon;
 
 use context_menu::render_navigator_context_menu;
 use drag_drop::finalize_drag_state;
+use family_keyboard::begin_family_inline_rename;
 use family_pane::{render_family_collapsed_strip, render_family_pane};
 use state::{
     NavFrameSignals, NavigatorTreeCtx, RailIconButtonSpec, RailIconKind, VisibleNavNode, begin_inline_rename, clear_inline_rename,
@@ -59,10 +64,17 @@ pub struct LeadingDockEguiState {
     pub focus_cursor_parent: Option<NavigatorTreeNode>,
     pub keyboard_focus_sync_pending: bool,
     pub last_focused_tree_item_id: Option<egui::Id>,
+    pub family_focus_cursor: Option<FamilyFocusTarget>,
+    pub family_keyboard_focus_sync_pending: bool,
+    pub last_focused_family_item_id: Option<egui::Id>,
+    pub family_scroll_to_sheet: Option<SheetId>,
     pub renaming_sheet_id: Option<SheetId>,
     pub rename_draft: String,
     pub rename_initial_title: String,
     pub rename_just_started: bool,
+    pub rename_reveal_pending: bool,
+    pub rename_return_pane: Option<ActiveWorkspacePane>,
+    pub rename_return_family_target: Option<FamilyFocusTarget>,
     pub dragging_sheet_id: Option<SheetId>,
     pub nav_pointer_hovered: bool,
     pub scroll_to_sheet: Option<SheetId>,
@@ -85,10 +97,17 @@ impl Default for LeadingDockEguiState {
             focus_cursor_parent: None,
             keyboard_focus_sync_pending: false,
             last_focused_tree_item_id: None,
+            family_focus_cursor: None,
+            family_keyboard_focus_sync_pending: false,
+            last_focused_family_item_id: None,
+            family_scroll_to_sheet: None,
             renaming_sheet_id: None,
             rename_draft: String::new(),
             rename_initial_title: String::new(),
             rename_just_started: false,
+            rename_reveal_pending: false,
+            rename_return_pane: None,
+            rename_return_family_target: None,
             dragging_sheet_id: None,
             nav_pointer_hovered: false,
             scroll_to_sheet: None,
@@ -106,6 +125,7 @@ pub struct LeadingDockContext<'a> {
     pub layout: ResponsiveShellLayout,
     pub enabled: bool,
     pub focused: bool,
+    pub family_focused: bool,
 }
 
 /// Per-frame geometry report emitted by [`render_leading_dock`].
@@ -134,6 +154,14 @@ pub fn render_leading_dock(
     {
         ui.ctx().memory_mut(|m| m.surrender_focus(id));
         state.last_focused_tree_item_id = None;
+    }
+    if !ctx_in.family_focused
+        && !state.family_keyboard_focus_sync_pending
+        && let Some(id) = state.last_focused_family_item_id
+        && ui.ctx().memory(|m| m.has_focus(id))
+    {
+        ui.ctx().memory_mut(|m| m.surrender_focus(id));
+        state.last_focused_family_item_id = None;
     }
     sync_navigator_selection(app, state, intents);
     if ctx_in.enabled {
@@ -252,7 +280,7 @@ pub fn render_leading_dock(
             report.family_rect_pt = Some(fam_rect);
             let mut fam_ui = ui.new_child(egui::UiBuilder::new().max_rect(fam_rect).layout(Layout::top_down(Align::Min)));
             fam_ui.set_clip_rect(fam_rect);
-            render_family_pane(&mut fam_ui, app, &ctx_in, meta, intents);
+            render_family_pane(&mut fam_ui, app, state, &ctx_in, meta, intents);
         } else {
             let fam_bar_rect = Rect::from_min_size(Pos2::new(full_rect.left(), nav_rect.bottom()), Vec2::new(full_rect.width(), family_bar_h));
             report.family_rect_pt = Some(fam_bar_rect);
@@ -297,34 +325,55 @@ fn handle_leading_dock_shortcuts(
 
     let on_result_sheet = crate::interaction::resolve_result_sheet_for_shortcut(app, true).is_some();
     let tree_item_has_focus = state.last_focused_tree_item_id.is_some_and(|id| ui.ctx().memory(|m| m.has_focus(id)));
-    let can_rename = !ctx_in.layout.leading_collapsed_to_rail && (ctx_in.focused || tree_item_has_focus) && state.renaming_sheet_id.is_none();
+    let family_item_has_focus = state.last_focused_family_item_id.is_some_and(|id| ui.ctx().memory(|m| m.has_focus(id)));
+    let nav_rename_target = if !ctx_in.layout.leading_collapsed_to_rail && (ctx_in.focused || tree_item_has_focus) {
+        match state.focus_cursor.as_ref() {
+            Some(NavigatorTreeNode::Sheet(id)) => Some(id.clone()),
+            _ => app.document().active_sheet_id.clone(),
+        }
+    } else {
+        None
+    };
+    let family_rename_target = if !ctx_in.layout.leading_collapsed_to_rail && (ctx_in.family_focused || family_item_has_focus) {
+        match state.family_focus_cursor.as_ref() {
+            Some(FamilyFocusTarget::Row(id)) => Some(id.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let rename_from_family = family_rename_target.is_some();
+    let rename_target = family_rename_target.or(nav_rename_target).filter(|id| !is_sheet_frozen(app.document(), id));
+    let can_rename = rename_target.is_some() && state.renaming_sheet_id.is_none();
 
+    let mut trigger_rename = false;
     while let Some(m) = consume_matching_shortcut(ui.ctx(), app, on_result_sheet, |cmd| match cmd {
         "ui.navigator.toggle" | "ui.family.toggle" => true,
-        "sheet.rename" => can_rename && app.document().active_sheet_id.as_ref().is_some_and(|id| !is_sheet_frozen(app.document(), id)),
+        "sheet.rename" => can_rename,
         _ => false,
     }) {
         match m.command_id.as_str() {
             "ui.navigator.toggle" => intents.push(UiIntent::ToggleLeadingCollapsedRail),
             "ui.family.toggle" => intents.push_ui("ui.family.toggle", json!({})),
-            "sheet.rename" => {
-                if let Some(active_id) = app.document().active_sheet_id.clone() {
-                    begin_inline_rename(app, state, active_id);
-                }
-            }
+            "sheet.rename" => trigger_rename = true,
             _ => {}
         }
     }
 
     let f2_fallback_allowed = can_rename
-        && app.document().active_sheet_id.as_ref().is_some_and(|id| !is_sheet_frozen(app.document(), id))
+        && !trigger_rename
         && app.shortcuts.active_combo("sheet.rename").is_none_or(str::is_empty)
         && !has_registered_shortcut(app, on_result_sheet, Key::F2, Modifiers::NONE);
-    if f2_fallback_allowed
-        && crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::F2)
-        && let Some(active_id) = app.document().active_sheet_id.clone()
-    {
-        begin_inline_rename(app, state, active_id);
+    if f2_fallback_allowed && crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::F2) {
+        trigger_rename = true;
+    }
+    if trigger_rename && let Some(target_id) = rename_target {
+        if rename_from_family {
+            begin_family_inline_rename(ui, app, state, target_id, intents);
+        } else {
+            begin_inline_rename(app, state, target_id);
+            state.rename_return_pane = Some(ActiveWorkspacePane::Navigator);
+        }
     }
 }
 
@@ -735,7 +784,8 @@ fn render_navigator_pane(
             NavigatorTreeNode::Section(_) => None,
         })
         .collect();
-    if let Some(renaming_id) = state.renaming_sheet_id.as_ref()
+    if !state.rename_reveal_pending
+        && let Some(renaming_id) = state.renaming_sheet_id.as_ref()
         && !visible_ids.iter().any(|id| id == renaming_id)
     {
         clear_inline_rename(state);

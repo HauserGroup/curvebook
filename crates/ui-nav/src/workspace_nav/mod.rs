@@ -170,6 +170,12 @@ pub struct FamilyPaneNode {
     pub is_anchor: bool,
     pub is_frozen: bool,
     pub is_dirty: bool,
+    #[serde(default)]
+    pub color_tag: Option<Rgba8>,
+    #[serde(default)]
+    pub link_colors: Vec<LinkBorderColor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<SheetOrigin>,
 }
 
 /// Active keyboard focus pane cycled with `F6` / `Shift+F6`.
@@ -1012,6 +1018,9 @@ impl WorkspaceNavState {
                     is_anchor: false,
                     is_frozen: entry.is_frozen,
                     is_dirty: entry.is_dirty,
+                    color_tag: entry.color_tag,
+                    link_colors: entry.link_colors.clone(),
+                    origin: entry.origin.clone(),
                 });
             }
         }

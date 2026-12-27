@@ -141,7 +141,7 @@ fn r20_21_navigator_family_multi_source_tooltips_and_actionable_disabled_reasons
                     ui,
                     &app,
                     st,
-                    LeadingDockContext { tokens: &tokens, layout, enabled, focused: true },
+                    LeadingDockContext { tokens: &tokens, layout, enabled, focused: true, family_focused: false },
                     &mut meta,
                     &mut intents,
                 );
@@ -229,7 +229,7 @@ fn r29_7_navigator_group_headers_render_as_section_larger_than_small() {
             ui,
             &app,
             &mut state,
-            LeadingDockContext { tokens: &tokens, layout, enabled: true, focused: true },
+            LeadingDockContext { tokens: &tokens, layout, enabled: true, focused: true, family_focused: false },
             &mut meta,
             &mut intents,
         );
@@ -486,7 +486,7 @@ fn cb_1327_family_row_skips_tooltip_popup_when_unhovered_and_builds_hover_summar
                 ui,
                 &app,
                 &mut state,
-                LeadingDockContext { tokens: &tokens, layout, enabled: true, focused: true },
+                LeadingDockContext { tokens: &tokens, layout, enabled: true, focused: true, family_focused: false },
                 &mut meta,
                 &mut intents,
             );
@@ -589,7 +589,7 @@ fn cb_1889_navigator_keyboard_ignores_hover_without_focus() -> Result<(), Box<dy
         host_draws_menu_bar: false,
         is_rtl: false,
     });
-    let dock_ctx = LeadingDockContext { tokens: &tokens, layout, enabled: true, focused: false };
+    let dock_ctx = LeadingDockContext { tokens: &tokens, layout, enabled: true, focused: false, family_focused: false };
     let mut intents = PendingUiIntents::default();
     let ctx = egui::Context::default();
     let mut raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))), ..Default::default() };

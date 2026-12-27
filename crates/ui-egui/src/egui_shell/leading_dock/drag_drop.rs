@@ -136,6 +136,7 @@ pub(super) fn handle_navigator_row_interaction(
             is_frozen: entry.is_frozen,
             origin_source_label: entry.origin.as_ref().map(|o| o.source_label.clone()),
             anchor,
+            from_linked_sheets: false,
         });
     }
     if resp.double_clicked() && !entry.is_frozen {

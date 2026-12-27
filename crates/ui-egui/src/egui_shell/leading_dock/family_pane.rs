@@ -3,106 +3,36 @@
 
 use std::collections::BTreeSet;
 
-use curvebook_doc::{ConstantValue, InfoSheet, LayoutItem, ProjectDocument, ResultStatus, SheetId, SheetSection};
+use curvebook_doc::{ProjectDocument, SheetId, SheetSection};
 use egui::{CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use serde_json::json;
 
 use crate::UiApp;
 use crate::egui_shell::icons::{ICON_TEXT_PT, IconId, IconPalette, IconWeight, ToolbarIconInk, paint_icon_at, paint_icon_with_palette};
 use crate::egui_shell::ui_kit::{TooltipSpec, show_domain_tooltip, show_tooltip};
-use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, doc_sheet_title};
+use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, doc_sheet_title};
 use crate::inspect::ZLayer;
 use crate::tr;
-use crate::workspace_nav::{FamilyPaneNode, FamilyRelation};
+use crate::workspace_nav::{ActiveWorkspacePane, FamilyPaneNode, FamilyRelation};
 
-use super::LeadingDockContext;
+use super::family_keyboard::{
+    FamilyKeyboardCtx, build_family_focus_targets, consume_shift_f10, focus_family_item, handle_family_keyboard, open_family_context_menu,
+    sync_family_item_keyboard_focus,
+};
+pub(super) use super::family_summary::build_sheet_hover_summary;
+use super::family_summary::{
+    InfoRowSummary, build_sheet_hover_summary_with_sources, compute_active_chain, direct_upstream_sources, section_rank, summarize_info_sheet,
+};
 use super::section_headers::draw_disclosure_triangle;
-use super::tree_rows::{NavIconTone, NavSheetIconSpec, allocate_visible_slot, paint_nav_sheet_icon};
+use super::state::FamilyFocusTarget;
+use super::tree_rows::{
+    NavIconTone, NavSheetIconSpec, RowBadgesSpec, allocate_visible_slot, compute_badge_strip_width_for, paint_nav_sheet_icon, paint_row_badges_for,
+};
+use super::{LeadingDockContext, LeadingDockEguiState};
 
 /// Minimum width (in logical points) reserved for the scoped sheet `<Title>` before the
 /// `Use current sheet` control switches from a text button to an icon button (`§4.1`).
 const MIN_SCOPE_TITLE_WIDTH_PT: f32 = 80.0;
-
-/// Maximum number of constants / note lines included in an Info row hover tooltip.
-const MAX_INFO_TOOLTIP_CONSTANTS: usize = 12;
-const MAX_INFO_TOOLTIP_NOTE_LINES: usize = 12;
-const MAX_INFO_TOOLTIP_CHARS: usize = 600;
-
-/// Concise snippet + full tooltip text derived from an [`InfoSheet`] for its single Linked sheets row (`§4.3`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct InfoRowSummary {
-    snippet: String,
-    full_text: String,
-}
-
-fn format_constant_value(value: &ConstantValue) -> Option<String> {
-    let text = value.display_text();
-    let trimmed = text.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
-}
-
-fn first_meaningful_note_line(notes: &str) -> Option<String> {
-    for raw_line in notes.lines() {
-        let stripped = raw_line.trim().trim_start_matches(['#', '-', '*', '>', ' ']).trim();
-        if !stripped.is_empty() {
-            return Some(stripped.to_owned());
-        }
-    }
-    None
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    let mut out = String::new();
-    for (idx, ch) in text.chars().enumerate() {
-        if idx >= max_chars {
-            out.push('\u{2026}');
-            break;
-        }
-        out.push(ch);
-    }
-    out
-}
-
-fn summarize_info_sheet(info: &InfoSheet) -> Option<InfoRowSummary> {
-    let mut populated_constants = Vec::new();
-    for c in &info.constants {
-        if let Some(val_str) = format_constant_value(&c.value) {
-            let entry = match c.units.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
-                Some(units) => format!("{}: {val_str} {units}", c.name.trim()),
-                None => format!("{}: {val_str}", c.name.trim()),
-            };
-            populated_constants.push(entry);
-        }
-    }
-    let note_line = first_meaningful_note_line(&info.notes_markdown);
-    if populated_constants.is_empty() && note_line.is_none() {
-        return None;
-    }
-
-    let snippet =
-        if let Some(ref line) = note_line { line.clone() } else { populated_constants.iter().take(2).cloned().collect::<Vec<_>>().join(" · ") };
-
-    let mut lines = Vec::new();
-    for entry in populated_constants.iter().take(MAX_INFO_TOOLTIP_CONSTANTS) {
-        lines.push(entry.clone());
-    }
-    let note_lines: Vec<String> = info
-        .notes_markdown
-        .lines()
-        .map(|l| l.trim().trim_start_matches(['#', '-', '*', '>', ' ']).trim())
-        .filter(|l| !l.is_empty())
-        .take(MAX_INFO_TOOLTIP_NOTE_LINES)
-        .map(str::to_owned)
-        .collect();
-    if !note_lines.is_empty() {
-        if !lines.is_empty() {
-            lines.push(String::new());
-        }
-        lines.extend(note_lines);
-    }
-    let full_text = truncate_chars(&lines.join("\n"), MAX_INFO_TOOLTIP_CHARS);
-    Some(InfoRowSummary { snippet, full_text })
-}
 
 const fn family_header_height(tokens: &Tokens) -> f32 {
     tokens.metrics.min_hit_target_pt + tokens.metrics.space_xs
@@ -310,6 +240,7 @@ fn render_family_scope_line(
     ui: &mut egui::Ui,
     app: &UiApp,
     scoped_id: &SheetId,
+    state: &mut LeadingDockEguiState,
     ctx_in: &LeadingDockContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -376,9 +307,12 @@ fn render_family_scope_line(
 
         let mut target_resp =
             ui.interact(target_rect, ui.make_persistent_id("family_scope_target_btn"), if enabled { Sense::click() } else { Sense::hover() });
+        sync_family_item_keyboard_focus(ui, &target_resp, &FamilyFocusTarget::ScopeTarget, enabled, state);
         if enabled {
             target_resp = target_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         }
+        let target_kbd_focused =
+            enabled && (target_resp.has_focus() || (ctx_in.family_focused && state.family_focus_cursor == Some(FamilyFocusTarget::ScopeTarget)));
         crate::egui_shell::ui_kit::paint_interactive_chrome(
             ui,
             target_rect,
@@ -386,7 +320,7 @@ fn render_family_scope_line(
             crate::egui_shell::ui_kit::InteractiveChromeSpec {
                 radius: CornerRadius::same(tokens.metrics.radius_md),
                 base_bg: egui::Color32::TRANSPARENT,
-                base_border: None,
+                base_border: target_kbd_focused.then_some(tokens.focus_ring),
                 hovered: enabled && target_resp.hovered(),
                 selected: false,
                 pressed: enabled && target_resp.is_pointer_button_down_on(),
@@ -415,6 +349,7 @@ fn render_family_scope_line(
                     "sheet_id": scoped_id.as_str(),
                     "is_button": true,
                     "title": scoped_title,
+                    "focused": target_kbd_focused,
                 })),
                 enabled,
                 disabled_reason,
@@ -424,7 +359,10 @@ fn render_family_scope_line(
             },
         );
         if target_resp.clicked() && enabled {
+            state.family_focus_cursor = Some(FamilyFocusTarget::ScopeTarget);
+            focus_family_item(ui, &target_resp, state);
             intents.push_engine("sheet.select", json!({ "sheet_id": scoped_id.as_str(), "mode": "family" }));
+            intents.push(UiIntent::SetFocusPane { pane: ActiveWorkspacePane::FamilyStrip });
         }
 
         if let Some(suffix_galley) = suffix_galley {
@@ -435,9 +373,12 @@ fn render_family_scope_line(
 
         let mut use_resp =
             ui.interact(use_btn_rect, ui.make_persistent_id("family_scope_use_current"), if enabled { Sense::click() } else { Sense::hover() });
+        sync_family_item_keyboard_focus(ui, &use_resp, &FamilyFocusTarget::UseCurrent, enabled, state);
         if enabled {
             use_resp = use_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         }
+        let use_kbd_focused =
+            enabled && (use_resp.has_focus() || (ctx_in.family_focused && state.family_focus_cursor == Some(FamilyFocusTarget::UseCurrent)));
         crate::egui_shell::ui_kit::paint_interactive_chrome(
             ui,
             use_btn_rect,
@@ -445,7 +386,7 @@ fn render_family_scope_line(
             crate::egui_shell::ui_kit::InteractiveChromeSpec {
                 radius: CornerRadius::same(tokens.metrics.radius_md),
                 base_bg: egui::Color32::TRANSPARENT,
-                base_border: None,
+                base_border: use_kbd_focused.then_some(tokens.focus_ring),
                 hovered: enabled && use_resp.hovered(),
                 selected: false,
                 pressed: enabled && use_resp.is_pointer_button_down_on(),
@@ -482,6 +423,7 @@ fn render_family_scope_line(
                 value: Some(json!({
                     "sheet_id": active_id.as_str(),
                     "icon_only": use_icon_btn,
+                    "focused": use_kbd_focused,
                 })),
                 enabled,
                 disabled_reason,
@@ -491,7 +433,10 @@ fn render_family_scope_line(
             },
         );
         if use_resp.clicked() && enabled {
+            state.family_focus_cursor = Some(FamilyFocusTarget::UseCurrent);
+            focus_family_item(ui, &use_resp, state);
             intents.push_engine("sheet.select", json!({ "sheet_id": active_id.as_str(), "mode": "navigator" }));
+            intents.push(UiIntent::SetFocusPane { pane: ActiveWorkspacePane::FamilyStrip });
         }
     } else {
         let title_avail_w = (inner_right - title_left - suffix_w).max(tokens.metrics.space_xl);
@@ -563,7 +508,7 @@ pub(super) fn render_family_collapsed_strip(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FamilyGroupKind {
+pub(super) enum FamilyGroupKind {
     Upstream,
     Downstream,
 }
@@ -608,6 +553,7 @@ fn group_family_nodes(nodes: &[FamilyPaneNode]) -> Vec<(FamilyGroupKind, Vec<&Fa
 pub(super) fn render_family_pane(
     ui: &mut egui::Ui,
     app: &UiApp,
+    state: &mut LeadingDockEguiState,
     ctx_in: &LeadingDockContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -623,12 +569,17 @@ pub(super) fn render_family_pane(
     ui.add_space(tokens.metrics.space_xxs);
     render_family_header(ui, app, ctx_in, false, meta, intents);
 
-    if let Some(scoped_id) = resolve_scoped_sheet_id(app, doc) {
-        render_family_scope_line(ui, app, scoped_id, ctx_in, meta, intents);
+    let scoped_id = resolve_scoped_sheet_id(app, doc);
+    let active_other = scoped_id.and_then(|sid| doc.active_sheet_id.as_ref().filter(|aid| *aid != sid && doc.sheet_section(aid).is_some()));
+    let groups = group_family_nodes(&app.nav.family_nodes);
+    let focus_targets = build_family_focus_targets(active_other.is_some(), &groups);
+    handle_family_keyboard(ui, FamilyKeyboardCtx { app, dock: ctx_in, scoped_id, active_other, targets: &focus_targets }, state, intents);
+
+    if let Some(scoped_id) = scoped_id {
+        render_family_scope_line(ui, app, scoped_id, state, ctx_in, meta, intents);
         ui.add_space(tokens.metrics.space_xxs);
     }
 
-    let groups = group_family_nodes(&app.nav.family_nodes);
     if groups.is_empty() {
         ui.horizontal(|ui| {
             ui.add_space(pad_x + tokens.metrics.space_xs);
@@ -659,7 +610,8 @@ pub(super) fn render_family_pane(
                         row_idx += 1;
                         render_family_node_row(
                             ui,
-                            FamilyNodeRowCtx { app, doc, tokens, enabled, row_w, group_kind: *group_kind, node, idx, active_chain: &active_chain },
+                            FamilyNodeRowCtx { app, doc, dock: ctx_in, row_w, group_kind: *group_kind, node, idx, active_chain: &active_chain },
+                            state,
                             meta,
                             intents,
                         );
@@ -704,8 +656,7 @@ fn render_family_group_heading(ui: &mut egui::Ui, group_kind: FamilyGroupKind, a
 struct FamilyNodeRowCtx<'a> {
     app: &'a UiApp,
     doc: &'a ProjectDocument,
-    tokens: &'a Tokens,
-    enabled: bool,
+    dock: &'a LeadingDockContext<'a>,
     row_w: f32,
     group_kind: FamilyGroupKind,
     node: &'a FamilyPaneNode,
@@ -713,19 +664,33 @@ struct FamilyNodeRowCtx<'a> {
     active_chain: &'a BTreeSet<SheetId>,
 }
 
-fn paint_family_row_background(ui: &egui::Ui, rect: Rect, is_active: bool, hovered: bool, enabled: bool, tokens: &Tokens) {
+fn paint_family_row_background(ui: &egui::Ui, rect: Rect, is_active: bool, kbd_focused: bool, hovered: bool, enabled: bool, tokens: &Tokens) {
     // Mark open sheet with `selection_unemphasized_bg` (`V2.7`), NEVER `active_bg` or a leading accent bar.
     let row_radius = CornerRadius::same(tokens.metrics.radius_md);
     if is_active {
         let fill = if enabled && hovered { tokens.hover_bg } else { tokens.selection_unemphasized_bg };
-        let stroke = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+        let stroke = if kbd_focused {
+            Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring)
+        } else if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
             Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border)
         } else {
             Stroke::NONE
         };
         crate::egui_shell::ui_kit::paint_rect_snapped(ui.painter(), rect, row_radius, fill, stroke, StrokeKind::Inside);
-    } else if enabled {
-        crate::egui_shell::widgets::paint_hover_row(ui, rect, row_radius, hovered, false, tokens);
+    } else {
+        if enabled {
+            crate::egui_shell::widgets::paint_hover_row(ui, rect, row_radius, hovered, false, tokens);
+        }
+        if kbd_focused {
+            crate::egui_shell::ui_kit::paint_rect_snapped(
+                ui.painter(),
+                rect,
+                row_radius,
+                egui::Color32::TRANSPARENT,
+                Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring),
+                StrokeKind::Inside,
+            );
+        }
     }
 }
 
@@ -754,6 +719,15 @@ fn build_family_row_tooltip_summary(
             fam_summary = format!("{fam_summary} • {sources_phrase}");
         }
     }
+    if let Some(orig) = node.origin.as_ref() {
+        let origin_tip = format!("{} {} ({})", tr(locale, "nav.origin_badge_prefix"), orig.source_label, orig.source_format);
+        if fam_summary.is_empty() {
+            fam_summary = origin_tip;
+        } else {
+            fam_summary.push('\n');
+            fam_summary.push_str(&origin_tip);
+        }
+    }
     if node.is_active {
         let current_lbl = tr(locale, "nav.family.current_sheet");
         fam_summary = if fam_summary.is_empty() { current_lbl.to_owned() } else { format!("{current_lbl} • {fam_summary}") };
@@ -761,7 +735,7 @@ fn build_family_row_tooltip_summary(
     fam_summary
 }
 
-fn emit_family_row_click(doc: &ProjectDocument, clicked_id: &SheetId, intents: &mut PendingUiIntents) {
+pub(super) fn emit_family_row_click(doc: &ProjectDocument, clicked_id: &SheetId, intents: &mut PendingUiIntents) {
     // If the document has no stored scope (`family_anchor_sheet_id == None`) while a valid open
     // sheet exists, pin that open sheet as the scope first so the list stays stable after the
     // first row click (`§3.2`).
@@ -787,8 +761,26 @@ fn format_family_row_a11y_label(node: &FamilyPaneNode, info_summary: Option<&Inf
     }
 }
 
-fn render_family_node_row(ui: &mut egui::Ui, ctx: FamilyNodeRowCtx<'_>, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
-    let FamilyNodeRowCtx { app, doc, tokens, enabled, row_w, group_kind, node, idx, active_chain } = ctx;
+fn family_row_badges_spec(node: &FamilyPaneNode) -> RowBadgesSpec {
+    RowBadgesSpec {
+        color_tag: node.color_tag,
+        has_origin: node.origin.is_some(),
+        is_dirty: node.is_dirty,
+        is_frozen: node.is_frozen,
+        has_link_colors: !node.link_colors.is_empty(),
+    }
+}
+
+fn render_family_node_row(
+    ui: &mut egui::Ui,
+    ctx: FamilyNodeRowCtx<'_>,
+    state: &mut LeadingDockEguiState,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let FamilyNodeRowCtx { app, doc, dock: ctx_in, row_w, group_kind, node, idx, active_chain } = ctx;
+    let tokens = ctx_in.tokens;
+    let enabled = ctx_in.enabled;
     let info_summary = if node.section == SheetSection::Info { doc.info_sheet(&node.sheet_id).and_then(summarize_info_sheet) } else { None };
     let second_line: Option<String> = if let Some(ref info) = info_summary {
         Some(info.snippet.clone())
@@ -799,12 +791,23 @@ fn render_family_node_row(ui: &mut egui::Ui, ctx: FamilyNodeRowCtx<'_>, meta: &m
     };
     let show_sub = second_line.is_some();
     let row_h = if show_sub { family_two_line_row_height(tokens) } else { family_single_row_height(tokens) };
+    if state.family_scroll_to_sheet.as_ref() == Some(&node.sheet_id) {
+        let predicted = Rect::from_min_size(ui.cursor().min, Vec2::new(row_w, row_h));
+        ui.scroll_to_rect(predicted, Some(egui::Align::Center));
+        if !ui.ctx().will_discard() {
+            state.family_scroll_to_sheet = None;
+            ui.ctx().request_repaint();
+        }
+    }
     let Some((rect, mut resp)) = allocate_visible_slot(ui, Vec2::new(row_w, row_h), if enabled { Sense::click() } else { Sense::hover() }) else {
         return;
     };
+    let row_target = FamilyFocusTarget::Row(node.sheet_id.clone());
+    sync_family_item_keyboard_focus(ui, &resp, &row_target, enabled, state);
+    let kbd_focused = enabled && (resp.has_focus() || (ctx_in.family_focused && state.family_focus_cursor.as_ref() == Some(&row_target)));
     let in_chain = node.is_active || active_chain.contains(&node.sheet_id);
 
-    paint_family_row_background(ui, rect, node.is_active, resp.hovered(), enabled, tokens);
+    paint_family_row_background(ui, rect, node.is_active, kbd_focused, resp.hovered(), enabled, tokens);
 
     let line1_y = if show_sub { rect.top() + tokens.metrics.space_lg } else { rect.center().y };
     if node.is_active {
@@ -823,12 +826,19 @@ fn render_family_node_row(ui: &mut egui::Ui, ctx: FamilyNodeRowCtx<'_>, meta: &m
         NavSheetIconSpec { section: node.section, sheet_id: &node.sheet_id, enabled, tone: icon_tone },
     );
 
+    let badges_spec = family_row_badges_spec(node);
+    let status_badge_w = compute_badge_strip_width_for(badges_spec);
     let upstream_sources = direct_upstream_sources(doc, &node.sheet_id);
     let source_count = upstream_sources.len();
     let dep_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
     let badge_fg = if enabled { tokens.text_muted } else { tokens.text_disabled };
     let badge_galley = (source_count > 1).then(|| ui.painter().layout_no_wrap(format!("{source_count}\u{2192}"), dep_font, badge_fg));
-    let badge_reserve = badge_galley.as_ref().map_or(tokens.metrics.space_xs, |g| g.size().x + tokens.metrics.space_xs);
+    let badge_reserve = match (status_badge_w > 0.0, &badge_galley) {
+        (true, Some(g)) => 4.0 + status_badge_w + tokens.metrics.space_xxs + g.size().x + tokens.metrics.space_xs,
+        (true, None) => 4.0 + status_badge_w + tokens.metrics.space_xs,
+        (false, Some(g)) => g.size().x + tokens.metrics.space_xs,
+        (false, None) => tokens.metrics.space_xs,
+    };
 
     let text_x = icon_rect.right() + tokens.metrics.space_xxs;
     let max_text_w = (rect.right() - text_x - badge_reserve).max(tokens.metrics.space_xl);
@@ -854,13 +864,21 @@ fn render_family_node_row(ui: &mut egui::Ui, ctx: FamilyNodeRowCtx<'_>, meta: &m
         fg,
     );
 
+    if status_badge_w > 0.0 {
+        paint_row_badges_for(ui.painter(), rect, line1_y, badges_spec, tokens);
+    }
     if let Some(badge_galley) = badge_galley {
         let badge_y = if show_sub {
             line1_y - badge_galley.size().y * 0.5
         } else {
             crate::egui_shell::ui_kit::centered_singleline_text_y(ui.painter(), rect, &badge_galley)
         };
-        ui.painter().galley(Pos2::new(rect.right() - badge_galley.size().x - 1.0, badge_y), badge_galley, badge_fg);
+        let badge_x = if status_badge_w > 0.0 {
+            rect.right() - 4.0 - status_badge_w - tokens.metrics.space_xxs - badge_galley.size().x
+        } else {
+            rect.right() - badge_galley.size().x - 1.0
+        };
+        ui.painter().galley(Pos2::new(badge_x, badge_y), badge_galley, badge_fg);
     }
 
     if let Some(ref sub_text) = second_line {
@@ -894,8 +912,19 @@ fn render_family_node_row(ui: &mut egui::Ui, ctx: FamilyNodeRowCtx<'_>, meta: &m
         resp = show_domain_tooltip(&resp, tokens, &node.title, elided, fam_spec);
     }
 
+    if enabled && resp.secondary_clicked() {
+        let anchor = ui.ctx().input(|i| i.pointer.interact_pos()).unwrap_or(rect.center());
+        state.family_focus_cursor = Some(row_target.clone());
+        open_family_context_menu(state, node, anchor);
+    } else if enabled && kbd_focused && state.context_menu.is_none() && state.renaming_sheet_id.is_none() && consume_shift_f10(ui, true) {
+        open_family_context_menu(state, node, rect.center());
+    }
+
     if resp.clicked() && enabled {
+        state.family_focus_cursor = Some(row_target);
+        focus_family_item(ui, &resp, state);
         emit_family_row_click(doc, &node.sheet_id, intents);
+        intents.push(UiIntent::SetFocusPane { pane: ActiveWorkspacePane::FamilyStrip });
     }
 
     let wid = format!("family.node.{}", node.sheet_id.as_str());
@@ -919,6 +948,13 @@ fn render_family_node_row(ui: &mut egui::Ui, ctx: FamilyNodeRowCtx<'_>, meta: &m
                 "primary_selected": false,
                 "relation": group_kind.as_str(),
                 "source_count": source_count,
+                "has_badges": status_badge_w > 0.0,
+                "is_dirty": node.is_dirty,
+                "is_frozen": node.is_frozen,
+                "has_color_tag": node.color_tag.is_some(),
+                "has_origin": node.origin.is_some(),
+                "has_link_colors": !node.link_colors.is_empty(),
+                "focused": kbd_focused,
                 "title_max_w_pt": max_text_w,
                 "row_h": row_h,
             })),
@@ -929,165 +965,4 @@ fn render_family_node_row(ui: &mut egui::Ui, ctx: FamilyNodeRowCtx<'_>, meta: &m
             full_label: elided.then_some(a11y_lbl.as_str()),
         },
     );
-}
-
-const fn section_rank(s: SheetSection) -> u8 {
-    match s {
-        SheetSection::Data => 0,
-        SheetSection::Info => 1,
-        SheetSection::Analyses => 2,
-        SheetSection::Graphs => 3,
-        SheetSection::Layouts => 4,
-    }
-}
-
-fn compute_active_chain(doc: &ProjectDocument) -> BTreeSet<SheetId> {
-    let mut chain = BTreeSet::new();
-    let Some(active) = doc.active_sheet_id.clone() else {
-        return chain;
-    };
-    chain.insert(active.clone());
-    if let Some(res) = doc.result_sheet(&active)
-        && let Some(src) = &res.analysis.source_sheet_id
-    {
-        chain.insert(src.clone());
-    }
-    if let Some(graph) = doc.graph_sheet(&active) {
-        for s in &graph.spec.series {
-            chain.insert(s.source_sheet_id.clone());
-        }
-    }
-    if let Some(layout) = doc.layout_sheet(&active) {
-        for item in &layout.spec.items {
-            match item {
-                LayoutItem::LiveGraph { graph_sheet_id, .. } => {
-                    chain.insert(graph_sheet_id.clone());
-                }
-                LayoutItem::LiveTable { source_sheet_id, .. } => {
-                    chain.insert(source_sheet_id.clone());
-                }
-                LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => {}
-            }
-        }
-    }
-    chain
-}
-
-fn push_unique_source_title(doc: &ProjectDocument, sheet_id: &SheetId, seen: &mut BTreeSet<SheetId>, out: &mut Vec<String>) {
-    if seen.insert(sheet_id.clone()) {
-        out.push(doc_sheet_title(doc, sheet_id).unwrap_or(sheet_id.as_str()).to_owned());
-    }
-}
-
-fn result_status_label(res: &curvebook_doc::ResultSheet, locale: &str) -> &'static str {
-    match &res.status {
-        ResultStatus::UpToDate if res.frozen => tr(locale, "nav.status.frozen_snapshot"),
-        ResultStatus::UpToDate => tr(locale, "nav.status.up_to_date"),
-        ResultStatus::Dirty => tr(locale, "nav.status.dirty_pending"),
-        ResultStatus::Imported => tr(locale, "status.link.imported"),
-        ResultStatus::ImportedStale => tr(locale, "status.link.imported_stale"),
-        ResultStatus::FrozenStale => tr(locale, "nav.status.frozen_stale"),
-        ResultStatus::Failed { .. } => tr(locale, "status.link.error"),
-    }
-}
-
-pub(super) fn build_sheet_hover_summary(doc: &ProjectDocument, sheet_id: &SheetId, fallback_sub: Option<&str>, locale: &str) -> String {
-    build_sheet_hover_summary_with_sources(doc, sheet_id, fallback_sub, locale, None)
-}
-
-fn build_sheet_hover_summary_with_sources(
-    doc: &ProjectDocument,
-    sheet_id: &SheetId,
-    fallback_sub: Option<&str>,
-    locale: &str,
-    upstream_sources: Option<&[SheetId]>,
-) -> String {
-    if let Some(ds) = doc.data_sheet(sheet_id) {
-        let mut base = crate::egui_shell::trailing_studio::format_data_sheet_structure_summary(ds, locale);
-        if ds.frozen {
-            base = format!("{base} \u{00b7} {}", tr(locale, "nav.frozen_badge"));
-        }
-        let mut seen = BTreeSet::new();
-        let mut linked_srcs = Vec::new();
-        for reg in &ds.linked_regions {
-            if let Some(up_id) = reg.spec.source.upstream_sheet_id() {
-                push_unique_source_title(doc, up_id, &mut seen, &mut linked_srcs);
-            }
-        }
-        return if linked_srcs.is_empty() { base } else { format!("{base} \u{00b7} Sources ({}): {}", linked_srcs.len(), linked_srcs.join(", ")) };
-    }
-    if let Some(info) = doc.info_sheet(sheet_id) {
-        if let Some(summary) = summarize_info_sheet(info) {
-            return format!("Info • {}", summary.snippet);
-        }
-        return format!("Info • {} constants", info.constants.len());
-    }
-    if let Some(rs) = doc.result_sheet(sheet_id) {
-        let status = result_status_label(rs, locale);
-        if let Some(src_id) = rs.analysis.source_sheet_id.as_ref() {
-            let src_title = doc_sheet_title(doc, src_id).unwrap_or(src_id.as_str());
-            return format!("{} • {status} • Source: {src_title}", tr(locale, "nav.result"));
-        }
-        return format!("{} • {status}", tr(locale, "nav.result"));
-    }
-    let resolve_source_titles = || -> Vec<String> {
-        let owned;
-        let ids = match upstream_sources {
-            Some(ids) => ids,
-            None => {
-                owned = direct_upstream_sources(doc, sheet_id);
-                &owned
-            }
-        };
-        ids.iter().map(|id| doc_sheet_title(doc, id).unwrap_or(id.as_str()).to_owned()).collect()
-    };
-    if let Some(gs) = doc.graph_sheet(sheet_id) {
-        let kind_lbl = crate::workspace_nav::graph_kind_label(&gs.spec);
-        let srcs = resolve_source_titles();
-        return if srcs.is_empty() {
-            format!("Graph ({kind_lbl}) • {} series", gs.spec.series.len())
-        } else {
-            format!("Graph ({kind_lbl}) • Sources ({}): {}", srcs.len(), srcs.join(", "))
-        };
-    }
-    if let Some(ls) = doc.layout_sheet(sheet_id) {
-        let srcs = resolve_source_titles();
-        return if srcs.is_empty() {
-            format!("Page Layout • {} panels", ls.spec.items.len())
-        } else {
-            format!("Page Layout ({} panels) • Sources ({}): {}", ls.spec.items.len(), srcs.len(), srcs.join(", "))
-        };
-    }
-    fallback_sub.map(str::trim).unwrap_or("").to_owned()
-}
-
-/// Unique direct upstream source sheets feeding `sheet_id` (ordered by pipeline stage and title),
-/// used identically by Linked sheets multi-source badges and hover summaries so source counts stay honest (`#2.3`).
-pub(super) fn direct_upstream_sources(doc: &ProjectDocument, sheet_id: &SheetId) -> Vec<SheetId> {
-    let mut raw: Vec<SheetId> = if let Some(ds) = doc.data_sheet(sheet_id) {
-        let mut seen = BTreeSet::new();
-        let mut linked = Vec::new();
-        for reg in &ds.linked_regions {
-            if let Some(up_id) = reg.spec.source.upstream_sheet_id()
-                && up_id != sheet_id
-                && doc.sheet_section(up_id).is_some()
-                && seen.insert(up_id.clone())
-            {
-                linked.push(up_id.clone());
-            }
-        }
-        linked
-    } else if doc.info_sheet(sheet_id).is_some() {
-        Vec::new()
-    } else {
-        doc.upstream_dependencies(sheet_id).into_iter().filter(|id| id != sheet_id && doc.sheet_section(id).is_some()).collect()
-    };
-    raw.sort_by(|a, b| {
-        let ra = doc.sheet_section(a).map_or(u8::MAX, section_rank);
-        let rb = doc.sheet_section(b).map_or(u8::MAX, section_rank);
-        let ta = doc_sheet_title(doc, a).unwrap_or(a.as_str());
-        let tb = doc_sheet_title(doc, b).unwrap_or(b.as_str());
-        ra.cmp(&rb).then(ta.cmp(tb)).then(a.cmp(b))
-    });
-    raw
 }

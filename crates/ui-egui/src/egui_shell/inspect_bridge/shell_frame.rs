@@ -259,7 +259,13 @@ pub fn render_egui_shell_frame_with_host(
         ui,
         app,
         &mut views.leading_dock,
-        LeadingDockContext { tokens: &tokens, layout, enabled, focused: app.nav.active_pane == ActiveWorkspacePane::Navigator },
+        LeadingDockContext {
+            tokens: &tokens,
+            layout,
+            enabled,
+            focused: app.nav.active_pane == ActiveWorkspacePane::Navigator,
+            family_focused: app.nav.active_pane == ActiveWorkspacePane::FamilyStrip,
+        },
         meta,
         intents,
     );
