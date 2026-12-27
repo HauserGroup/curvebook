@@ -21,7 +21,7 @@ use super::canvas_modals::{
 };
 use super::change_graph_type::{flatten_path_subpaths, get_or_compile_preview, triangulate_polygon_ear_clip};
 use super::helpers::convert_committed_length_to_pt;
-use super::page_layout::{arrange_layout_grid_oriented, next_unique_callout_id, oriented_page_size_pt};
+use super::page_layout::next_unique_callout_id;
 use super::{GraphModalEguiState, GraphTypeFamily, evaluate_graph_modal_button, render_graph_modal, reset_graph_modal_on_close};
 
 fn build_xy_app() -> (UiApp, SheetId, SheetId) {
@@ -92,8 +92,6 @@ fn aud_10_53_54_layout_preview_triangulation_and_bubble_invariants() {
     let callout =
         LayoutItem::TextCallout { id: "callout-2".into(), markdown: "x".into(), bounds_pt: RectPt::new(0.0, 0.0, 50.0, 20.0), font_size_pt: 10.0 };
     assert_eq!(next_unique_callout_id(&[callout]), "callout-3");
-    let land = oriented_page_size_pt(JournalWidthPreset::A4Portrait, PageOrientation::Landscape);
-    assert!(land.width > land.height);
     let mut pl = PageLayoutComposerState {
         preset: JournalWidthPreset::A4Portrait,
         orientation: PageOrientation::Landscape,
@@ -101,7 +99,9 @@ fn aud_10_53_54_layout_preview_triangulation_and_bubble_invariants() {
         cols: 2,
         ..Default::default()
     };
-    arrange_layout_grid_oriented(&mut pl, &[SheetId::new("g-1"), SheetId::new("g-2")], 24.0, 12.0);
+    let land = pl.to_layout_spec().page_size_pt();
+    assert!(land.width > land.height);
+    pl.arrange_grid(&[SheetId::new("g-1"), SheetId::new("g-2")], 24.0, 12.0);
     assert!(matches!(&pl.items[1], LayoutItem::LiveGraph { bounds_pt, .. } if bounds_pt.x + bounds_pt.width > 650.0));
 
     let mut st = GraphModalEguiState {

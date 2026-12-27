@@ -53,7 +53,7 @@ pub use graph_overlays::{
 pub use graph_type::{ChangeGraphTypeState, GRAPH_TYPE_OPTIONS, GraphTypeOption, ThumbnailGlyphKind, active_graph_type_option_id};
 pub use layout_export::{
     CsvExportOptionsState, CsvExportTargetKind, DocxMethodsScopeChoice, ExportDocxState, ExportFigureFormat, ExportFigureState, ExportPptxState,
-    OoxmlVectorMode, PageLayoutComposerState, PptxSlideSizeChoice,
+    OoxmlVectorMode, PAGE_PRESETS, PageLayoutComposerState, PptxSlideSizeChoice,
 };
 pub use notices::{MAX_RECENT_NOTICES, NoticeKey, NoticeSeverity, StatusNotice, next_notice_event_id, notice_key_for_command};
 pub use print_dialog::PrintDialogState;

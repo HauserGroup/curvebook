@@ -950,3 +950,34 @@ fn protrusion_grid_panel_letters_follow_grid_cells_not_stored_bounds() -> TestRe
     assert_eq!(curvebook_chart::multivariate_layout::layout_panel_badges(&layout), [Some(String::from("B")), Some(String::from("A"))]);
     Ok(())
 }
+
+#[test]
+fn text_callout_is_drawn_in_its_solved_grid_cell() -> TestResult {
+    let mut doc = ProjectDocument::default();
+    let (d, g, _) = make_xy_panel_doc("callout", &["A1"], 1.0, false)?;
+    doc.add_data_sheet(d)?;
+    doc.add_graph_sheet(g.clone())?;
+    let callout_x = |placements: Vec<GridPanelPlacement>| -> Result<Option<f64>, Box<dyn std::error::Error>> {
+        let mut spec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
+        spec.items = vec![
+            live_graph("graph", &g, DocRectPt::new(10.0, 10.0, 200.0, 150.0)),
+            LayoutItem::TextCallout {
+                id: String::from("note"),
+                markdown: String::from("CALLOUT"),
+                bounds_pt: DocRectPt::new(0.0, 0.0, 100.0, 40.0),
+                font_size_pt: 9.0,
+            },
+        ];
+        spec.protrusion_grid = grid_spec(placements);
+        let scene = compile_layout(&LayoutSheet::new(SheetId::new("lay-callout"), "Callout", spec)?, &doc)?;
+        Ok(scene.primitives.iter().find_map(|p| match p {
+            ScenePrimitive::Text(t) if t.rich.plain_text().contains("CALLOUT") => Some(t.anchor_pt.x),
+            _ => None,
+        }))
+    };
+    let placed = callout_x(vec![GridPanelPlacement::new("graph", 0, 0), GridPanelPlacement::new("note", 0, 1)])?.ok_or("no callout")?;
+    assert!(placed > 200.0, "callout must be drawn right of the 200 pt wide panel, got x = {placed}");
+    // Without a cell the callout stays where it was put.
+    assert_eq!(callout_x(vec![GridPanelPlacement::new("graph", 0, 0)])?, Some(0.0));
+    Ok(())
+}

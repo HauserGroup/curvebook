@@ -528,3 +528,35 @@ fn page_layout_composer_dropdown_segmented_stepper_and_accesskit() -> TestRes {
     }
     Ok(())
 }
+
+#[test]
+fn page_layout_dialog_names_the_page_size_it_will_keep() -> TestRes {
+    let base = ShellFixture::rich_workspace_app();
+    let ls_id = SheetId::try_new("ls-fig").map_err(|e| e.to_string())?;
+    for (width, height, unit, expected) in [
+        (183.0, 125.0, "mm", "Double column (183 mm)"),
+        (89.0, 89.0, "mm", "Single column (89 mm)"),
+        (8.5, 11.0, "in", "US Letter Portrait"),
+        (29.7, 21.0, "cm", "A4 Landscape"),
+        (123.0, 97.5, "mm", "Custom (123 × 97.5 mm)"),
+    ] {
+        let mut app = base.clone();
+        app.execute_command("layout.setSpec", serde_json::json!({ "sheet_id": "ls-fig", "width": width, "height": height, "unit": unit }))
+            .map_err(|e| e.to_string())?;
+        let before = app.document().clone();
+        assert!(app.canvas_dialogs.open_page_layout_composer(&before, &ls_id));
+        let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+        let mut drv = crate::common::make_shell_driver_with_state(
+            ShellTestState::new(app).with_commit_all().with_merge_passes(),
+            ViewportMetrics::new(1280.0, 800.0, 1.0),
+            tokens,
+        );
+        let entry = drv.frame_meta().find_by_widget_id("layout.journal_width_preset").ok_or("missing layout.journal_width_preset")?;
+        assert_eq!(entry.value, Some(serde_json::json!(expected)));
+        assert!(!entry.ellipsized, "{expected}");
+        drv.click_widget_id("modal.ok")?;
+        let app = &drv.state().app;
+        assert_eq!(app.document().layout_sheet(&ls_id).map(|l| &l.spec), before.layout_sheet(&ls_id).map(|l| &l.spec), "{expected}");
+    }
+    Ok(())
+}
