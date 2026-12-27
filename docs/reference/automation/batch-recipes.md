@@ -30,7 +30,7 @@ Save the four-arm `Cytokine Dose Screen` table as `cytokine.csv` and run `anova-
       "params": {
         "sheet_id": "anova-tukey",
         "source_sheet_id": "data-1",
-        "kind": "one_way_anova",
+        "kind": "ordinary_one_way_anova",
         "multiplicity": "tukey",
         "title": "One-way ANOVA (Tukey)"
       }
@@ -40,7 +40,7 @@ Save the four-arm `Cytokine Dose Screen` table as `cytokine.csv` and run `anova-
       "params": {
         "sheet_id": "anova-dunnett",
         "source_sheet_id": "data-1",
-        "kind": "one_way_anova",
+        "kind": "ordinary_one_way_anova",
         "multiplicity": "dunnett",
         "title": "One-way ANOVA (Dunnett vs Vehicle)"
       }
@@ -126,6 +126,8 @@ Save the four-arm `Cytokine Dose Screen` table as `cytokine.csv` and run `anova-
 curvebook-cli batch anova-workflow.json --workdir . --json
 ```
 
+`one_way_anova` runs Welch's ANOVA, which replaces Tukey with Games–Howell. For equal-variance ANOVA with Tukey or Dunnett comparisons, use `ordinary_one_way_anova` as above. The reply names the test in `method` and the comparisons that ran in `executed_multiplicity_method`, and warns when they differ from the requested `multiplicity`.
+
 ---
 
 ## Dose-response 4PL/5PL curve fit with ROUT and interpolation {#dose-response}
@@ -142,7 +144,8 @@ Save the `Inhibitor Dose-Response` table (with log10 concentrations in the X col
       "path": "dose-response.csv",
       "sheet": "data-1",
       "kind": "xy",
-      "subcolumn_mode": "raw_replicates"
+      "subcolumn_mode": "raw_replicates",
+      "replicates": 3
     }
   ],
   "commands": [
@@ -181,6 +184,7 @@ Save the `Inhibitor Dose-Response` table (with log10 concentrations in the X col
       "params": {
         "sheet_id": "graph-ic50",
         "result_sheet_id": "fit-4pl-rout",
+        "all_series": true,
         "show_confidence_band": true
       }
     },
@@ -211,6 +215,8 @@ Save the `Inhibitor Dose-Response` table (with log10 concentrations in the X col
 ```sh
 curvebook-cli batch dose-response-workflow.json --workdir . --json
 ```
+
+Set `replicates` to the number of replicate columns per compound. Columns are grouped in order, so `3` reads six Y columns as two compounds in triplicate.
 
 For agonist curves, substitute `"log_agonist_vs_response_4pl"` for the 4PL `equation_id` (`"log_agonist_vs_response_5pl"` handles both rising and falling 5PL curves via the sign of `HillSlope`).
 
@@ -313,7 +319,8 @@ With `dose-response.csv` (`Inhibitor Dose-Response`) and `endpoint-efficacy.csv`
       "path": "dose-response.csv",
       "sheet": "data-dose",
       "kind": "xy",
-      "subcolumn_mode": "raw_replicates"
+      "subcolumn_mode": "raw_replicates",
+      "replicates": 3
     },
     {
       "path": "endpoint-efficacy.csv",
@@ -336,7 +343,7 @@ With `dose-response.csv` (`Inhibitor Dose-Response`) and `endpoint-efficacy.csv`
       "params": {
         "sheet_id": "res-anova",
         "source_sheet_id": "data-efficacy",
-        "kind": "one_way_anova",
+        "kind": "ordinary_one_way_anova",
         "multiplicity": "tukey"
       }
     },
@@ -354,6 +361,7 @@ With `dose-response.csv` (`Inhibitor Dose-Response`) and `endpoint-efficacy.csv`
       "params": {
         "sheet_id": "graph-panel-a",
         "result_sheet_id": "res-4pl",
+        "all_series": true,
         "show_confidence_band": true
       }
     },
@@ -398,7 +406,7 @@ With `dose-response.csv` (`Inhibitor Dose-Response`) and `endpoint-efficacy.csv`
         "sheet_id": "layout-fig1",
         "kind": "graph",
         "graph_sheet_id": "graph-panel-b",
-        "bounds_pt": [262, 24, 232, 190]
+        "bounds_pt": [261, 24, 232, 190]
       }
     },
     {

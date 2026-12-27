@@ -235,7 +235,7 @@ fn build_archetype_from_params(parsed: &CreateDataParams, existing_cells: usize)
         _ => 2,
     };
     let cols = parsed.cols.unwrap_or(default_cols);
-    let replicates = parsed.replicates.unwrap_or(if kind == TableKind::Nested { 3 } else { 1 });
+    let replicates = parsed.replicates.or((kind == TableKind::Nested).then_some(3));
 
     match kind {
         TableKind::Xy => {
@@ -253,7 +253,7 @@ fn build_archetype_from_params(parsed: &CreateDataParams, existing_cells: usize)
         TableKind::Column => {
             let mut design = parse_column_design_hint(parsed.design_hint.as_ref())?;
             let has_explicit_submode = parsed.subcolumn_mode.as_ref().is_some_and(|v| !v.is_null());
-            let submode = if has_explicit_submode || replicates != 1 {
+            let submode = if has_explicit_submode || replicates.is_some_and(|n| n != 1) {
                 parse_subcolumn_mode(parsed.subcolumn_mode.as_ref(), replicates, Some(TableKind::Column))?
             } else {
                 match design {

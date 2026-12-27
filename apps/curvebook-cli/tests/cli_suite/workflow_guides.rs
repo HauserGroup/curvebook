@@ -1,7 +1,10 @@
 //! Example workflow guides: runs the CLI steps from Guide 1 and executes the exact
 //! `curvebook.batch.v1` workflow manifests linked from Guides 2–5 under
 //! `docs/reference/workflows/` (collected in `docs/reference/automation/batch-recipes.md`),
-//! verifying key analytical and export outputs.
+//! verifying the executed method, the numbers each guide promises, and the export outputs.
+//! Each recipe runs once with its guide's own table (read from the page) and, where a smaller
+//! table covers more behaviour (outliers, unknowns, three arms), once with that table too.
+//! Expected statistics come from R (`aov`, `TukeyHSD`, `oneway.test`, `nls`, `survival`).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
@@ -69,13 +72,28 @@ fn extract_section_json_fence(rel_md: &str, section_anchor: &str) -> String {
     json_body.to_owned()
 }
 
+/// The example table of a workflow guide (first table under `{#dataset}`), as CSV.
+fn guide_table_csv(rel_md: &str) -> String {
+    let md = fs::read_to_string(repo_root().join(rel_md)).unwrap_or_else(|e| panic!("read {rel_md}: {e}"));
+    let (_, section) = md.split_once("{#dataset}").unwrap_or_else(|| panic!("{rel_md}: missing dataset section"));
+    let rows = section.lines().skip_while(|l| !l.starts_with('|')).take_while(|l| l.starts_with('|'));
+    let mut csv = String::new();
+    for (_, row) in rows.enumerate().filter(|(i, _)| *i != 1) {
+        let cells: Vec<String> = row.trim().trim_matches('|').split('|').map(|c| c.trim().replace('\u{2212}', "-")).collect();
+        csv.push_str(&cells.join(","));
+        csv.push('\n');
+    }
+    assert!(csv.lines().count() > 3, "{rel_md}: no example table found");
+    csv
+}
+
 struct GuideBatchCase {
     label: &'static str,
-    inputs: &'static [(&'static str, &'static str)],
+    inputs: Vec<(&'static str, String)>,
     doc_md: &'static str,
     recipe_anchor: &'static str,
     manifest_name: &'static str,
-    verify: fn(&Path),
+    verify: fn(&Path, &serde_json::Value),
 }
 
 fn run_guide_batch(case: &GuideBatchCase) {
@@ -83,12 +101,41 @@ fn run_guide_batch(case: &GuideBatchCase) {
     let expected_link = format!("batch-recipes.md#{}", case.recipe_anchor.trim_matches(&['{', '}', '#'][..]));
     assert!(guide_md.contains(&expected_link), "{} missing link to {expected_link}", case.doc_md);
     let tmp = TempDir::new(case.label).unwrap();
-    for (filename, content) in case.inputs {
+    for (filename, content) in &case.inputs {
         fs::write(tmp.child(filename), content).unwrap();
     }
     fs::write(tmp.child(case.manifest_name), extract_section_json_fence(BATCH_RECIPES_MD, case.recipe_anchor)).unwrap();
-    run_cli_in(tmp.path(), &["batch", case.manifest_name, "--workdir", ".", "--json"]).unwrap();
-    (case.verify)(tmp.path());
+    let out = run_cli_in(tmp.path(), &["batch", case.manifest_name, "--workdir", ".", "--json"]).unwrap();
+    let reply: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    (case.verify)(tmp.path(), &reply);
+}
+
+/// The `result` payload of the first batch step running `cmd` whose sheet is `sheet_id`.
+fn step_result<'a>(reply: &'a serde_json::Value, cmd: &str, sheet_id: &str) -> &'a serde_json::Value {
+    reply["results"]
+        .as_array()
+        .and_then(|steps| steps.iter().find(|s| s["cmd"] == cmd && s["result"]["sheet_id"] == sheet_id))
+        .map_or_else(|| panic!("no `{cmd}` step for `{sheet_id}` in {reply}"), |s| &s["result"])
+}
+
+fn assert_ordinary_anova_with_tukey(reply: &serde_json::Value, sheet_id: &str) {
+    let step = step_result(reply, "stats.run", sheet_id);
+    assert_eq!(step["method"], "OrdinaryAnova", "{step}");
+    assert_eq!(step["executed_multiplicity_method"], "TukeyHsd", "{step}");
+}
+
+fn read_json(path: &Path) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn assert_close(actual: f64, expected: f64, tolerance: f64, what: &str) {
+    assert!((actual - expected).abs() <= tolerance, "{what}: got {actual}, expected {expected}");
+}
+
+/// Data sets of `sheet_id` whose fitted curve is drawn on the graph.
+fn drawn_curves(doc: &curvebook_doc::ProjectDocument, graph_id: &str) -> Vec<bool> {
+    let graph = doc.graph_sheets.iter().find(|g| g.id.as_str() == graph_id).unwrap();
+    graph.spec.series.iter().map(|s| s.regression_overlay.is_some()).collect()
 }
 
 fn scalar_value(val: &serde_json::Value, predicate: impl Fn(&str) -> bool) -> Option<f64> {
@@ -110,11 +157,12 @@ fn pairwise_entry<'a>(val: &'a serde_json::Value, a: &str, b: &str) -> Option<&'
 fn r12_2_guide2_one_way_anova_tukey_and_exports() {
     run_guide_batch(&GuideBatchCase {
         label: "guide2_anova",
-        inputs: &[("cytokine.csv", CYTOKINE_CSV)],
+        inputs: vec![("cytokine.csv", CYTOKINE_CSV.to_owned())],
         doc_md: "docs/reference/workflows/one-way-anova-tukey-export.md",
         recipe_anchor: "{#one-way-anova}",
         manifest_name: "anova-workflow.json",
-        verify: |dir| {
+        verify: |dir, reply| {
+            assert_ordinary_anova_with_tukey(reply, "anova-tukey");
             let csv = fs::read_to_string(dir.join("anova-tukey-results.csv")).unwrap();
             assert!(
                 csv.contains("Vehicle") && csv.contains("Low Dose") && csv.contains("High Dose") && csv.contains("Tukey"),
@@ -123,12 +171,10 @@ fn r12_2_guide2_one_way_anova_tukey_and_exports() {
             let json_text = fs::read_to_string(dir.join("anova-tukey-results.json")).unwrap();
             let val: serde_json::Value = serde_json::from_str(&json_text).unwrap();
             assert_eq!(val["status"], serde_json::json!("UpToDate"), "ANOVA result must be UpToDate");
-            let omnibus_w = scalar_value(&val, |k| k == "Welch W" || k == "F")
-                .unwrap_or_else(|| panic!("missing omnibus F/Welch W scalar in {}", val["scalars"]));
-            assert!(omnibus_w > 400.0 && omnibus_w < 650.0, "expected omnibus W/F near 468.71, got {omnibus_w}");
-            let omnibus_p = scalar_value(&val, |k| k == "P value" || k == "Welch P value")
-                .unwrap_or_else(|| panic!("missing omnibus P scalar in {}", val["scalars"]));
-            assert!(omnibus_p < 1e-8, "expected omnibus P < 1e-8, got {omnibus_p}");
+            let omnibus_f = scalar_value(&val, |k| k == "F").unwrap_or_else(|| panic!("missing F scalar in {}", val["scalars"]));
+            assert_close(omnibus_f, 574.700_32, 1e-4, "F");
+            let omnibus_p = scalar_value(&val, |k| k == "P value").unwrap_or_else(|| panic!("missing P scalar in {}", val["scalars"]));
+            assert_close(omnibus_p / 6.6821e-15, 1.0, 1e-3, "P / P(R)");
             for (a, b, expected_diff) in
                 [("Vehicle", "Low Dose", 4.666_667_f64), ("Vehicle", "High Dose", 14.4_f64), ("Low Dose", "High Dose", 9.733_333_f64)]
             {
@@ -157,11 +203,11 @@ fn r12_2_guide2_one_way_anova_tukey_and_exports() {
 fn r12_2_guide3_dose_response_4pl_5pl_rout_ec50() {
     run_guide_batch(&GuideBatchCase {
         label: "guide3_dose_response",
-        inputs: &[("dose-response.csv", DOSE_RESPONSE_CSV)],
+        inputs: vec![("dose-response.csv", DOSE_RESPONSE_CSV.to_owned())],
         doc_md: "docs/reference/workflows/dose-response-curve-ec50.md",
         recipe_anchor: "{#dose-response}",
         manifest_name: "dose-response-workflow.json",
-        verify: |dir| {
+        verify: |dir, _| {
             let json_text = fs::read_to_string(dir.join("ic50-fit.json")).unwrap();
             let val: serde_json::Value = serde_json::from_str(&json_text).unwrap();
             assert_eq!(val["status"], serde_json::json!("UpToDate"), "fit result must be UpToDate");
@@ -181,12 +227,12 @@ fn r12_2_guide3_dose_response_4pl_5pl_rout_ec50() {
                 "ROUT must flag the 98.5 spike at X=-7: {}",
                 val["eliminated_outliers"]
             );
-            let interp_tab = val["tabs"]
-                .as_array()
-                .expect("fit JSON tabs array")
-                .iter()
-                .find(|t| t["id"].as_str() == Some("nonlinear_interpolated") || t["title"].as_str() == Some("Interpolated unknowns"))
-                .expect("missing Interpolated unknowns tab");
+            let tab = |id: &str| {
+                let tabs = val["tabs"].as_array().expect("fit JSON tabs array");
+                tabs.iter().find(|t| t["id"] == id).unwrap_or_else(|| panic!("missing `{id}` tab"))
+            };
+            assert_eq!(tab("nonlinear_interpolated_mean_x")["rows"].as_array().map(Vec::len), Some(2), "one row per unknown");
+            let interp_tab = tab("nonlinear_interpolated_replicates");
             let interp_rows = interp_tab["rows"].as_array().expect("interpolated rows");
             assert_eq!(interp_rows.len(), 4);
             for (idx, row) in interp_rows.iter().enumerate() {
@@ -214,11 +260,11 @@ fn r12_2_guide3_dose_response_4pl_5pl_rout_ec50() {
 fn r12_2_guide4_kaplan_meier_survival_log_rank_and_hr() {
     run_guide_batch(&GuideBatchCase {
         label: "guide4_survival",
-        inputs: &[("survival-cohort.csv", SURVIVAL_CSV)],
+        inputs: vec![("survival-cohort.csv", SURVIVAL_CSV.to_owned())],
         doc_md: "docs/reference/workflows/kaplan-meier-survival-log-rank.md",
         recipe_anchor: "{#kaplan-meier}",
         manifest_name: "survival-workflow.json",
-        verify: |dir| {
+        verify: |dir, _| {
             let csv = fs::read_to_string(dir.join("km-survival.csv")).unwrap();
             assert!(
                 csv.contains("Control") && csv.contains("Drug A") && csv.contains("Combination") && csv.contains("Log-rank"),
@@ -256,11 +302,12 @@ fn r12_2_guide4_kaplan_meier_survival_log_rank_and_hr() {
 fn r12_2_guide5_publication_figure_two_panel_layout() {
     run_guide_batch(&GuideBatchCase {
         label: "guide5_figure",
-        inputs: &[("endpoint-efficacy.csv", CYTOKINE_CSV), ("dose-response.csv", DOSE_RESPONSE_CSV)],
+        inputs: vec![("endpoint-efficacy.csv", CYTOKINE_CSV.to_owned()), ("dose-response.csv", DOSE_RESPONSE_CSV.to_owned())],
         doc_md: "docs/reference/workflows/make-a-publication-figure.md",
         recipe_anchor: "{#publication-figure}",
         manifest_name: "publication-figure.json",
-        verify: |dir| {
+        verify: |dir, reply| {
+            assert_ordinary_anova_with_tukey(reply, "res-anova");
             let svg = fs::read_to_string(dir.join("figure-1.svg")).unwrap();
             assert!(svg.contains("<svg") && svg.contains("</svg>") && svg.len() > 2_000, "figure-1.svg unexpectedly tiny ({} bytes)", svg.len());
             let pdf = fs::read(dir.join("figure-1.pdf")).unwrap();
@@ -274,6 +321,109 @@ fn r12_2_guide5_publication_figure_two_panel_layout() {
             assert_eq!(opened.data_sheets.len(), 2);
             assert_eq!(opened.graph_sheets.len(), 2);
             assert_eq!(opened.layout_sheets.len(), 1);
+        },
+    });
+}
+
+const ANOVA_GUIDE: &str = "docs/reference/workflows/one-way-anova-tukey-export.md";
+const DOSE_GUIDE: &str = "docs/reference/workflows/dose-response-curve-ec50.md";
+const SURVIVAL_GUIDE: &str = "docs/reference/workflows/kaplan-meier-survival-log-rank.md";
+const FIGURE_GUIDE: &str = "docs/reference/workflows/make-a-publication-figure.md";
+
+#[test]
+fn anova_recipe_gives_the_guides_numbers_on_the_guides_table() {
+    run_guide_batch(&GuideBatchCase {
+        label: "guide_table_anova",
+        inputs: vec![("cytokine.csv", guide_table_csv(ANOVA_GUIDE))],
+        doc_md: ANOVA_GUIDE,
+        recipe_anchor: "{#one-way-anova}",
+        manifest_name: "anova-workflow.json",
+        verify: |dir, reply| {
+            assert_ordinary_anova_with_tukey(reply, "anova-tukey");
+            let tukey = read_json(&dir.join("anova-tukey-results.json"));
+            assert_close(scalar_value(&tukey, |k| k == "F").unwrap(), 599.94, 0.01, "F");
+            assert_close(scalar_value(&tukey, |k| k == "Eta squared").unwrap(), 0.98901, 1e-5, "eta squared");
+            let pairs = tukey["pairwise_comparisons"].as_array().unwrap();
+            assert_eq!(pairs.len(), 6);
+            assert!(pairs.iter().all(|p| p["raw_p_or_q"].as_f64().unwrap() < 1e-4), "{pairs:?}");
+            let nearest = pairwise_entry(&tukey, "Vehicle", "Low (1 uM)").unwrap();
+            assert_close(nearest["raw_p_or_q"].as_f64().unwrap(), 1.452e-5, 1e-8, "Vehicle vs Low");
+
+            let dunnett = step_result(reply, "stats.run", "anova-dunnett");
+            assert_eq!(dunnett["method"], "OrdinaryAnova");
+            assert_eq!(dunnett["executed_multiplicity_method"], serde_json::json!({ "Dunnett": { "control_column": 0 } }));
+            let welch = step_result(reply, "stats.run", "anova-welch");
+            assert_eq!((&welch["method"], &welch["executed_multiplicity_method"]), (&"WelchAnova".into(), &"GamesHowell".into()));
+            assert_close(scalar_value(&serde_json::json!({ "scalars": welch["scalar_entries"] }), |k| k == "Welch W").unwrap(), 581.18, 0.01, "W");
+            let doc = curvebook_format::open_project_file(&dir.join("anova-study.curvebook")).unwrap();
+            let games_howell = &doc.result_sheets.iter().find(|r| r.id.as_str() == "anova-welch").unwrap().pairwise_comparisons;
+            assert_close(games_howell[0].raw_p_or_q, 0.001_114_05, 1e-7, "Games-Howell, Vehicle vs Low");
+            assert!(games_howell.len() == 6 && games_howell[1..].iter().all(|p| p.raw_p_or_q < 1e-4));
+            assert!(reply.get("warnings").is_none(), "{}", reply["warnings"]);
+        },
+    });
+}
+
+#[test]
+fn dose_response_recipe_fits_and_draws_both_compounds_of_the_guides_table() {
+    run_guide_batch(&GuideBatchCase {
+        label: "guide_table_dose",
+        inputs: vec![("dose-response.csv", guide_table_csv(DOSE_GUIDE))],
+        doc_md: DOSE_GUIDE,
+        recipe_anchor: "{#dose-response}",
+        manifest_name: "dose-response-workflow.json",
+        verify: |dir, reply| {
+            assert_eq!(step_result(reply, "fit.run", "fit-4pl-rout")["fitted_curves_count"], 2, "one curve per compound");
+            let fit = read_json(&dir.join("ic50-fit.json"));
+            let log_ic50: Vec<f64> = fit["scalars"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|s| s["key"] == "LogIC50" && !s["data_set_index"].is_null())
+                .map(|s| s["value"].as_f64().unwrap())
+                .collect();
+            assert_eq!(log_ic50.len(), 2, "{log_ic50:?}");
+            assert_close(log_ic50[0], -8.200_899, 1e-3, "Compound A LogIC50");
+            assert_close(log_ic50[1], -7.100_383, 1e-3, "Compound B LogIC50");
+            let doc = curvebook_format::open_project_file(&dir.join("dose-response.curvebook")).unwrap();
+            assert_eq!(drawn_curves(&doc, "graph-ic50"), [true, true]);
+        },
+    });
+}
+
+#[test]
+fn survival_recipe_gives_the_guides_numbers_on_the_guides_table() {
+    run_guide_batch(&GuideBatchCase {
+        label: "guide_table_survival",
+        inputs: vec![("survival-cohort.csv", guide_table_csv(SURVIVAL_GUIDE))],
+        doc_md: SURVIVAL_GUIDE,
+        recipe_anchor: "{#kaplan-meier}",
+        manifest_name: "survival-workflow.json",
+        verify: |dir, _| {
+            let km = read_json(&dir.join("km-survival.json"));
+            assert_close(scalar_value(&km, |k| k == "Median survival (Control)").unwrap(), 22.0, 0.0, "Control median");
+            assert_close(scalar_value(&km, |k| k == "Median survival (Treatment)").unwrap(), 60.0, 0.0, "Treatment median");
+            assert_close(scalar_value(&km, |k| k == "Log-rank P value").unwrap(), 0.000_759_552_7, 1e-9, "log-rank P");
+        },
+    });
+}
+
+#[test]
+fn publication_figure_recipe_passes_preflight_on_the_guides_tables() {
+    run_guide_batch(&GuideBatchCase {
+        label: "guide_table_figure",
+        inputs: vec![("endpoint-efficacy.csv", guide_table_csv(FIGURE_GUIDE)), ("dose-response.csv", guide_table_csv(DOSE_GUIDE))],
+        doc_md: FIGURE_GUIDE,
+        recipe_anchor: "{#publication-figure}",
+        manifest_name: "publication-figure.json",
+        verify: |dir, reply| {
+            assert_ordinary_anova_with_tukey(reply, "res-anova");
+            assert_eq!(step_result(reply, "fit.run", "res-4pl")["fitted_curves_count"], 2);
+            let preflight = step_result(reply, "graph.preflightCheck", "layout-fig1");
+            assert_eq!(preflight["passed"], true, "{preflight}");
+            assert!(reply.get("warnings").is_none(), "{}", reply["warnings"]);
+            let doc = curvebook_format::open_project_file(&dir.join("figure-1.curvebook")).unwrap();
+            assert_eq!(drawn_curves(&doc, "graph-panel-a"), [true, true]);
         },
     });
 }

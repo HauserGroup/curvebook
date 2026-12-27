@@ -1370,3 +1370,33 @@ fn drawn_only_curve_reports_automatic_start_values_recorded_by_the_run() {
             .unwrap();
     assert!(text.contains("Vmax: set to 60") && text.contains("Km: automatic start value (") && km.is_finite(), "{text}");
 }
+
+#[test]
+fn raw_replicates_without_a_count_is_refused_instead_of_read_as_separate_data_sets() {
+    let csv = "Dose,A (Y1),A (Y2),B (Y1),B (Y2)\n1,10,11,20,21\n2,12,13,22,23\n";
+    for (mode, archetype) in [("raw_replicates", "xy"), ("replicates", "xy"), ("raw", "grouped")] {
+        let mut s = Session::new();
+        let params = json!({ "sheet_id": "t", "archetype": archetype, "csv": csv, "subcolumn_mode": mode });
+        let err = err_cmd(&mut s, "table.importCsv", params);
+        assert_eq!((err.code, &err.details.as_ref().unwrap()["pointer"]), (ErrorCode::BadInput, &json!("/replicates")), "{mode}: {err}");
+        assert!(err.remediation.as_deref().unwrap().contains("RawReplicates"), "{err:?}");
+        assert!(s.document().data_sheets.is_empty());
+    }
+    let mut s = Session::new();
+    ok_cmd(&mut s, "table.importCsv", json!({ "sheet_id": "n", "archetype": "xy", "csv": csv, "subcolumn_mode": "raw_replicates", "replicates": 2 }));
+    ok_cmd(&mut s, "table.importCsv", json!({ "sheet_id": "o", "archetype": "xy", "csv": csv, "subcolumn_mode": { "RawReplicates": 2 } }));
+    ok_cmd(
+        &mut s,
+        "table.importCsv",
+        json!({ "sheet_id": "one", "archetype": "xy", "csv": csv, "subcolumn_mode": "raw_replicates", "replicates": 1 }),
+    );
+    let data_sets = |id: &str| s.document().data_sheet(&SheetId::new(id)).unwrap().archetype.data_set_columns().map_or(0, <[_]>::len);
+    assert_eq!((data_sets("n"), data_sets("o"), data_sets("one")), (2, 2, 4));
+
+    let mode_err = err_cmd(&mut s, "table.setSubcolumnMode", json!({ "sheet_id": "n", "subcolumn_mode": "raw_replicates", "allow_lossy": true }));
+    assert_eq!(mode_err.details.as_ref().unwrap()["pointer"], "/replicates", "{mode_err}");
+    let create_err = err_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "c", "title": "C", "kind": "xy", "subcolumn_mode": "raw_replicates" }));
+    assert_eq!(create_err.details.as_ref().unwrap()["pointer"], "/replicates", "{create_err}");
+    let clone_err = err_cmd(&mut s, "sheet.clonePipeline", json!({ "sheet_id": "n", "override_subcolumn_mode": "raw_replicates" }));
+    assert_eq!(clone_err.details.as_ref().unwrap()["pointer"], "/override_replicates", "{clone_err}");
+}

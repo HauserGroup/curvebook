@@ -30,6 +30,8 @@ const MAX_BATCH_COMMANDS: u64 = 2_000;
 const MAX_BATCH_EXPORTS: u64 = 500;
 const MIN_BATCH_RASTER_DPI: i64 = 18;
 const MAX_BATCH_RASTER_DPI: i64 = 2_400;
+/// Same limit as [`curvebook_doc::MAX_SUBCOLUMNS`].
+const MAX_BATCH_INPUT_REPLICATES: i64 = 512;
 /// Maximum batch raster export width/height in pixels (`CB-1365`).
 ///
 /// Derived from the L1 shared [`MAX_IMAGE_DIM_PX`] ceiling (`16,384 px`, matching
@@ -174,6 +176,7 @@ pub const BATCH_MANIFEST_INPUT_KEYS: &[&str] = &[
     "tableKind",
     "subcolumn_mode",
     "subcolumnMode",
+    "replicates",
     "delimiter",
     "decimal_separator",
     "decimalSeparator",
@@ -281,7 +284,10 @@ fn batch_root_property_schema(key: &str) -> Option<SchemaNode> {
 pub fn batch_v1_schema() -> serde_json::Value {
     let input_props: Vec<(&str, SchemaNode)> = BATCH_MANIFEST_INPUT_KEYS
         .iter()
-        .map(|&key| (key, nullable_schema(string_schema().with_min_length(1).with_max_length(MAX_MANIFEST_PATH_CHARS))))
+        .map(|&key| match key {
+            "replicates" => (key, nullable_schema(integer_schema().with_minimum_i64(1).with_maximum_i64(MAX_BATCH_INPUT_REPLICATES))),
+            _ => (key, nullable_schema(string_schema().with_min_length(1).with_max_length(MAX_MANIFEST_PATH_CHARS))),
+        })
         .collect();
     let mut batch_input = object_schema(input_props, &[], false).with_title("BatchInput");
     batch_input.any_of = non_null_string_any_of(&["csv", "tsv", "path", "file"], false);

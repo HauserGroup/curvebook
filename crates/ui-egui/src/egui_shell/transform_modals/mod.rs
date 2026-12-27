@@ -295,7 +295,7 @@ fn sync_standalone_transform_state(kind: TransformModalKind, state: &mut Transfo
     state.synced_standalone_key = Some(key);
     reset_transform_draft_fields(state);
     if kind == TransformModalKind::RandomSample {
-        state.random_sample.seed_draft = curvebook_platform::random_js_safe_seed().unwrap_or(1).to_string();
+        state.random_sample.seed_draft = crate::fresh_seed::fresh_random_seed().map_or_else(|_| String::new(), |seed| seed.to_string());
     }
 }
 

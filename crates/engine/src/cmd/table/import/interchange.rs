@@ -451,7 +451,7 @@ pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result
     let has_header = effective_header_rows > 0;
     let header_rows = effective_header_rows;
     let table_kind = p.archetype.as_deref().map(parse_table_kind).transpose()?;
-    let subcolumn_mode = parse_subcolumn_mode(p.subcolumn_mode.as_ref(), 1, table_kind)?;
+    let subcolumn_mode = parse_subcolumn_mode(p.subcolumn_mode.as_ref(), None, table_kind)?;
     let title = p.title.map(|t| t.trim().to_owned()).or_else(|| {
         p.path.as_deref().and_then(|raw_path| {
             std::path::Path::new(raw_path).file_stem().and_then(|s| s.to_str()).filter(|s| !s.trim().is_empty()).map(str::to_owned)

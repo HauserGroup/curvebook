@@ -104,6 +104,9 @@ pub(super) fn load_manifest_inputs(
         if let Some(mode) = &input.subcolumn_mode {
             params.insert(String::from("subcolumn_mode"), Value::String(mode.clone()));
         }
+        if let Some(replicates) = input.replicates {
+            params.insert(String::from("replicates"), Value::from(replicates));
+        }
         if let Some(delim) = &input.delimiter {
             params.insert(String::from("delimiter"), Value::String(delim.clone()));
         }

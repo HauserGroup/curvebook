@@ -129,7 +129,7 @@ fn parse_optional_resolved_path(obj: &Map<String, Value>, key: &str, resolver: &
     Ok(Some(resolver.resolve(raw)?))
 }
 
-fn parse_manifest_inputs(val: Option<&Value>, resolver: &PathResolver) -> Result<Vec<BatchInputSpec>, CliError> {
+pub(super) fn parse_manifest_inputs(val: Option<&Value>, resolver: &PathResolver) -> Result<Vec<BatchInputSpec>, CliError> {
     let Some(val) = val else {
         return Ok(Vec::new());
     };
@@ -160,6 +160,7 @@ fn parse_manifest_inputs(val: Option<&Value>, resolver: &PathResolver) -> Result
             sheet: opt_obj_str(obj, &["sheet", "sheet_id", "sheetId"], &context)?.map(str::to_owned),
             kind: opt_obj_str(obj, &["kind", "table_kind", "tableKind"], &context)?.map(str::to_owned),
             subcolumn_mode: opt_obj_str(obj, &["subcolumn_mode", "subcolumnMode"], &context)?.map(str::to_owned),
+            replicates: parse_input_replicates(&context, obj.get("replicates"))?,
             delimiter: opt_obj_str(obj, &["delimiter"], &context)?.map(str::to_owned),
             decimal_separator: opt_obj_str(obj, &["decimal_separator", "decimalSeparator"], &context)?.map(str::to_owned),
         });
@@ -357,6 +358,17 @@ fn parse_export_dpi(idx: usize, val: Option<&Value>) -> Result<Option<u16>, CliE
         }
         Some(_) => Err(CliError::Schema(format!("manifest `exports[{idx}].dpi` must be an integer"))),
     }
+}
+
+fn parse_input_replicates(context: &str, val: Option<&Value>) -> Result<Option<usize>, CliError> {
+    let Some(val) = val.filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    val.as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| (1..=curvebook_doc::MAX_SUBCOLUMNS).contains(n))
+        .map(Some)
+        .ok_or_else(|| CliError::Schema(format!("{context}.replicates must be a whole number from 1 to {}", curvebook_doc::MAX_SUBCOLUMNS)))
 }
 
 fn parse_export_tab_index(idx: usize, val: Option<&Value>) -> Result<Option<usize>, CliError> {

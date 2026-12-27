@@ -923,7 +923,11 @@ fn all_seven_workflow_prompts_list_render_validate_and_cite_valid_commands() {
     }
 
     let valid_cases: Vec<(&str, Value, &[&str])> = vec![
-        ("dose_response_curve_fit", json!({ "sheet_id": "xy-1", "response_type": "agonist" }), &["log_agonist_vs_response_4pl", "fit.run"]),
+        (
+            "dose_response_curve_fit",
+            json!({ "sheet_id": "xy-1", "response_type": "agonist" }),
+            &["log_agonist_vs_response_4pl", "fit.run", "\"all_series\":true"],
+        ),
         ("choose_two_group_test", json!({ "sheet_id": "col-1", "paired": "true", "parametric": "true" }), &["Paired Student's t-test", "stats.run"]),
         (
             "publication_figure_checklist",
@@ -931,6 +935,7 @@ fn all_seven_workflow_prompts_list_render_validate_and_cite_valid_commands() {
             &["jpg", "jpeg_quality", "graph.preflightCheck"],
         ),
         ("publication_figure_checklist", json!({ "graph_sheet_id": "graph-2", "target_format": "emf" }), &["emf", "EMF", "graph.preflightCheck"]),
+        ("anova_multiple_comparisons", json!({}), &["\"kind\":\"ordinary_one_way_anova\""]),
         (
             "anova_multiple_comparisons",
             json!({ "sheet_id": "col-anova", "design": "welch", "show_cld": "true" }),
@@ -955,7 +960,7 @@ fn all_seven_workflow_prompts_list_render_validate_and_cite_valid_commands() {
         (
             "microplate_dose_response",
             json!({ "plate_path": "assay96.csv", "response_type": "antagonist" }),
-            &["assay96.csv", "table.importPlateMap", "log_inhibitor_vs_response_4pl", "fit.run"],
+            &["assay96.csv", "table.importPlateMap", "log_inhibitor_vs_response_4pl", "fit.run", "\"all_series\":true"],
         ),
         (
             "import_and_audit_legacy_file",

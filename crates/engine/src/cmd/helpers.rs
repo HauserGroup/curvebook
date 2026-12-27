@@ -874,9 +874,10 @@ pub(super) fn deserialize_patch<T: DeserializeOwned>(val: &Value, context: &str)
 /// for all other archetypes).
 ///
 /// # Errors
-/// Returns [`EngineError`] with [`ErrorCode::BadInput`] if the mode string/object is invalid or
-/// `replicates == 0` is supplied for a raw replicate mode.
-pub(crate) fn parse_subcolumn_mode(raw: Option<&Value>, replicates: usize, kind: Option<TableKind>) -> Result<SubcolumnMode, EngineError> {
+/// Returns [`EngineError`] with [`ErrorCode::BadInput`] if the mode string/object is invalid,
+/// `replicates == 0` is supplied for a raw replicate mode, or a table that can hold replicate
+/// subcolumns is asked for raw replicates without saying how many (`replicates: None`).
+pub(crate) fn parse_subcolumn_mode(raw: Option<&Value>, replicates: Option<usize>, kind: Option<TableKind>) -> Result<SubcolumnMode, EngineError> {
     let resolve_raw = |reps: usize| -> Result<SubcolumnMode, EngineError> {
         if reps == 0 {
             return Err(bad_input("`replicates` must be at least 1"));
@@ -892,6 +893,7 @@ pub(crate) fn parse_subcolumn_mode(raw: Option<&Value>, replicates: usize, kind:
     };
 
     let Some(val) = raw.filter(|v| !v.is_null()) else {
+        let replicates = replicates.unwrap_or(1);
         if replicates == 0 {
             return Err(bad_input("`replicates` must be at least 1"));
         }
@@ -906,7 +908,14 @@ pub(crate) fn parse_subcolumn_mode(raw: Option<&Value>, replicates: usize, kind:
         let norm: String = s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
         return match norm.as_str() {
             "single" => Ok(SubcolumnMode::Single),
-            "raw" | "rawreplicates" | "replicate" | "replicates" => resolve_raw(replicates),
+            "raw" | "rawreplicates" | "replicate" | "replicates" => match replicates {
+                Some(reps) => resolve_raw(reps),
+                None if kind.is_none_or(|k| k.allows_subcolumn_mode(SubcolumnMode::RawReplicates(2))) => {
+                    Err(bad_input_ptr("/replicates", format!("subcolumn mode `{s}` needs the number of replicates per data set"))
+                        .with_remediation(r#"Add the count, for example `"replicates": 3`, or pass `"subcolumn_mode": {"RawReplicates": 3}`."#))
+                }
+                None => resolve_raw(1),
+            },
             "meansd" => Ok(SubcolumnMode::MeanSd),
             "meansem" => Ok(SubcolumnMode::MeanSem),
             "meansdn" => Ok(SubcolumnMode::MeanSdN),

@@ -504,3 +504,20 @@ fn parse_runner_args_supports_posix_double_dash_separator() {
 
     assert!(super::parse_runner_args(&args(&["-manifest.json"]), usage).is_err());
 }
+
+#[test]
+fn manifest_inputs_accept_a_replicate_count_and_refuse_other_values() {
+    let dir = std::env::current_dir().unwrap();
+    let resolver = PathResolver::Sandboxed(WorkdirGuard::new(&dir).unwrap());
+    let parse = |replicates: serde_json::Value| {
+        super::manifest::parse_manifest_inputs(Some(&json!([{ "csv": "a.csv", "kind": "xy", "replicates": replicates }])), &resolver)
+    };
+    assert_eq!(parse(json!(3)).unwrap()[0].replicates, Some(3));
+    assert_eq!(parse(json!(null)).unwrap()[0].replicates, None);
+    for bad in [json!(0), json!(2.5), json!("3"), json!(-1), json!(curvebook_doc::MAX_SUBCOLUMNS + 1)] {
+        let Err(CliError::Schema(msg)) = parse(bad.clone()) else { panic!("{bad} must be a schema error") };
+        assert!(msg.contains("inputs[0]`.replicates"), "{msg}");
+    }
+    let schema = curvebook_format::schemas::batch_v1_schema().to_string();
+    assert!(schema.contains(&format!("\"maximum\":{}", curvebook_doc::MAX_SUBCOLUMNS)), "the published limit matches the parser");
+}

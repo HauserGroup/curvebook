@@ -306,7 +306,7 @@ fn build_dose_response_prompt(args: &Map<String, Value>) -> Result<PromptGetResu
          2. If concentrations are linear, run `transform.run` with log10 transform on X before fitting.\n\
          3. Run `fit.run` via `run_command` (or `enable_toolset` group `'analysis'`) with `{{\"sheet_id\":\"fit-1\",\"source_sheet_id\":\"{sheet_id}\",\"equation_id\":\"{equation}\",\"method\":\"rout\",\"identify_unstable_parameters\":true}}` (use `\"method\":\"least_squares\"` for standard OLS or `\"method\":\"rout\"` for automatic ROUT outlier exclusion + OLS refit).\n\
          4. Inspect compact diagnostics via `inspect_project` (`{{\"sheet_id\":\"fit-1\",\"include_cells\":true,\"tab_id\":\"nonlinear_parameters\"}}`) or read `result://fit-1?include_curves=false` (omit dense curve sample arrays) to check `LogEC50`/`LogIC50`, HillSlope, R2, outlier flags, and diagnostic `checklist` warnings.\n\
-         5. Overlay the fitted curve on the linked graph via `graph.setRegressionOverlay` and visually verify with `render_preview`."
+         5. Overlay the fitted curves on the linked graph via `graph.setRegressionOverlay` (`\"all_series\":true` draws one curve per fitted data set) and visually verify with `render_preview`."
     );
 
     Ok(PromptGetResult {
@@ -396,7 +396,7 @@ fn build_anova_prompt(args: &Map<String, Value>) -> Result<PromptGetResult, Stri
             "Two-way factorial ANOVA on a Grouped table (inspect main effects, interaction F/P values, and simple-effects or cell-mean comparisons).",
         ),
         _ => (
-            "one_way_anova",
+            "ordinary_one_way_anova",
             "Ordinary one-way ANOVA (verify homoscedasticity and residual normality; pair with Tukey, Dunnett, or Holm-Sidak post-hoc comparisons).",
         ),
     };
@@ -467,7 +467,7 @@ fn build_microplate_dose_response_prompt(args: &Map<String, Value>) -> Result<Pr
          3. Confirm X concentrations are log10-transformed (if linear, run `transform.run` with log10 transform on X).\n\
          4. Fit a 4PL model via `fit.run` (`{{\"sheet_id\":\"fit-plate\",\"source_sheet_id\":\"xy-plate\",\"equation_id\":\"{equation}\",\"method\":\"rout\",\"identify_unstable_parameters\":true}}`).\n\
          5. Inspect `inspect_project` (`{{\"sheet_id\":\"fit-plate\",\"include_cells\":true,\"tab_id\":\"nonlinear_parameters\"}}`) or `result://fit-plate?include_curves=false` for LogEC50/LogIC50, 95% profile CIs, HillSlope, R2, ROUT outlier masks, and exact diagnostic checklist items.\n\
-         6. Overlay the fitted curve via `graph.setRegressionOverlay` and verify the figure with `render_preview`."
+         6. Overlay the fitted curves via `graph.setRegressionOverlay` (`\"all_series\":true` draws one curve per fitted data set) and verify the figure with `render_preview`."
     );
 
     Ok(PromptGetResult {
