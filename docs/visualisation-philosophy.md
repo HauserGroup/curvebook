@@ -2,17 +2,17 @@
 
 > [!CAUTION]
 > **DRAFT — DO NOT REFERENCE AS POLICY.**
-> These proposals are under review. Agents and contributors MUST NOT cite them as binding rules or implement changes solely on their authority. The [existing specifications](#4-where-the-rules-live) remain in force.
+> Final draft for review. Agents and contributors MUST NOT cite them as binding rules or implement changes solely on their authority. The [existing specifications](#4-where-the-rules-live) remain in force.
 
 ## 1. The philosophy
 
 > **Opinionated, and we show our work.** CurveBook makes deliberate choices about statistics, figures and the interface. It makes consequential defaults visible, gives scientists defensible alternatives, shows how results were produced, and states both the reasons and evidence limits behind its design decisions.
 
-A scientific figure should let a reader answer three questions. **What was measured? Which comparison matters? How much uncertainty surrounds it?** The answers should survive a change of scale, a smaller printed page or a switch to a screen reader.
+**Readers should be able to trace a scientific comparison back to the observations that support it.** What was measured? Which observations belong together? How much uncertainty surrounds the result? A figure should let readers answer those questions on screen, on paper and through a screen reader.
 
 Consider the experiment in [Statistical Philosophy §1.1](statistical-philosophy.md#11-what-statistics-means-here). On each of six days, a scientist randomly assigns one dish to control, one to Drug 1 and one to Drug 2. Suppose the baseline shifts from day to day. Three group means can hide a consistent treatment effect.
 
-Draw one point per dish. Connect the three points from each day and explain the pairing in the legend. In a second panel, show each drug’s estimated difference from control averaged over the six days, with its 95 % confidence interval (CI). A reader can now see whether the changes run in the same direction, how large they are and how precisely the experiment estimates them. The accessible description should convey those same comparisons.
+Draw one point per dish. Connect the three points from each day and identify each line as one day in the legend. In a second panel, show each drug’s estimated difference from control averaged over the six days, with its 95 % confidence interval (CI). A reader can now see whether the changes run in the same direction, how large they are and how precisely the experiment estimates them. The accessible description should convey those same comparisons.
 
 ### From exploration to publication
 
@@ -20,7 +20,7 @@ Draw one point per dish. Connect the three points from each day and explain the 
 
 **For publication**, readers need to judge the comparison from a static figure and its caption. Show the observations and uncertainty that bear on the question, including an inconclusive result. Explain any omission that changes how the figure reads. A reader cannot hover over a printed point to discover that it was excluded.
 
-Restyling an exploratory graph for publication SHOULD preserve its source selection, analysis and links to results. Changing which observations contribute is a separate, recorded decision (VP8).
+Restyling an exploratory graph for publication MUST preserve its source selection, analysis and links to results. Changing which observations contribute is a separate, recorded decision (VP8).
 
 ### What a CurveBook figure should look like
 
@@ -32,9 +32,19 @@ Restyling an exploratory graph for publication SHOULD preserve its source select
 
 ## 2. When CurveBook takes a position
 
-Take a position when a plausible alternative would change what readers infer and the evidence gives us grounds to prefer one choice. Explain which task the evidence covers. When the best choice depends on the scientific question, offer alternatives and make their consequences visible.
+CurveBook takes a position when a choice materially affects what readers infer and the evidence supports a default. When the best answer depends on the scientific question, explain the alternatives. A bar representing an amount needs its baseline. A time series may need a narrower range to reveal a change of practical importance.
 
-For example, the length of a bar showing an amount needs its baseline. A time series can show an important change more clearly with a narrower range, but that range can also exaggerate the apparent change. The scientist needs to see the limits and be able to change them.
+### What should change when the data change?
+
+For a given question, test a figure by changing one thing at a time. In the six-day experiment, the question is whether each drug’s response exceeds its same-day control.
+
+1. **Keep the evidence fixed.** Shuffle the rows while retaining day and treatment identifiers. The same dishes should remain linked and the estimated differences should stay put.
+2. **Change the evidence.** Exchange the day assignments of two unequal Drug 1 responses. The group mean stays fixed, but the paired differences change. A view of the means alone would conceal that change.
+3. **Check the direction and size.** Add one response unit to every Drug 1 value. Each Drug 1 minus control difference should increase by exactly one unit. Drug 2 minus control should stay fixed.
+
+These checks apply [Kindlmann & Scheidegger’s framework](visualisation-philosophy-sources.md#kindlmann--scheidegger-2014) to a particular comparison. Row order matters when it defines the pairing or sequence. In that case, reordering rows can change the evidence.
+
+### What belongs in the specification?
 
 Correctness applies throughout. A figure MUST account for omitted observations, preserve the meaning of the analysis and label quantities accurately. Routine choices about type, spacing and strokes belong in Figure Design. The [evidence ledger](visualisation-philosophy-sources.md) records the grounds for each position and [CurveBook’s own choices](visualisation-philosophy-sources.md#curvebooks-own-choices).
 
@@ -47,7 +57,7 @@ Each `VP` identifier is stable. Retired requirements keep their numbers. Followi
 A reader should be able to tell what a point represents and which observations contribute independent information.
 
 - **VP1.1 Show individual observations.** For continuous group data, new graphs SHOULD start with individual points, a mean crossbar and a 95 % CI, subject to the small-group and pairing defaults (SP2.2, VP4.1, VP1.2). If points overlap, spread them along the category axis. When marks overlap too densely to count, show density or counts and retain access to observations. Give *n* for each group so a smooth outline cannot disguise unequal sample sizes. For summary-only inputs, identify the supplied summaries.
-- **VP1.2 Show the relationships that matter.** Paired observations SHOULD stay linked. Show unmatched observations separately and identify which pairs entered the analysis. Repeated measurements SHOULD show individual trajectories where legible. Break observed lines at missing, excluded or hidden measurements (F4.9). In nested studies, distinguish measurements within each unit from the unit summaries. State what counts towards *n*.
+- **VP1.2 Show the relationships that matter.** Paired observations SHOULD stay linked. Show unmatched observations separately and identify which pairs entered the analysis. Repeated measurements SHOULD show individual trajectories where legible. Break observed lines at missing, excluded or hidden measurements (F4.9). Where the schedule is known, distinguish a missed visit from a longer planned interval. In nested studies, distinguish measurements within each unit from the unit summaries. State what counts towards *n*.
 - **VP1.3 Match the estimate to the analysis.** A plotted estimate and its interval MUST refer to the same quantity. For paired data, the median of the observed changes can describe the sample. When a Wilcoxon signed-rank analysis reports a Hodges–Lehmann estimate and interval, label them separately and state the symmetry assumption (SP8.3). Fitted curves SHOULD show the supporting observations where available.
 - **VP1.4 Use a table for exact values.** Use prose or a table when the reader needs a few precise numbers. Even four values can warrant a chart when the reader needs to compare their shares quickly.
 
@@ -88,13 +98,13 @@ The meaning of the mark determines which distances matter.
 How much observations vary and how precisely an effect is estimated are different questions. Readers should be able to tell which one a mark answers.
 
 - **VP4.1 Name the interval.** The figure or legend MUST identify the quantity, interval type, level where applicable, independent sample size *n* and experimental unit. On a new group graph, each group with three or fewer independent units SHOULD default to points and a mean or median mark without an error bar. This display choice leaves uncertainty on inferential results intact. Preserve explicit choices and saved figures (SP2.2). Technical repeats alone cannot establish uncertainty across independent experiments. On survival plots, show the number at risk over time so readers can judge the support for the tail (SP1.1).
-- **VP4.2 Keep uncertainty in context.** Where data are available, pair group intervals with points or a view of the distribution. Preserve the reported limits, including asymmetric limits. For an estimate without underlying observations, show the estimate, its uncertainty and what it summarises. Say when uncertainty is unavailable (SP1.1).
+- **VP4.2 Show what varies.** A mean can be estimated precisely even when individual outcomes vary widely. Pair its CI with observations or a distribution where available. To show what a new observation might be, use an appropriate prediction interval if the analysis provides one. A CI for the mean MUST NOT stand in for that interval. Preserve asymmetric limits and identify unavailable uncertainty (SP1.1).
 - **VP4.3 Show the comparison itself.** For a specified contrast, show its estimate and valid interval directly. State the direction of comparison and mark the reference value, usually zero for a difference or one for a ratio. State whether intervals are marginal or simultaneous where relevant. Readers should never have to infer a treatment difference from the overlap of separate group intervals (SP1.4, SP8.6).
 - **VP4.4 Offer checks suited to the model.** For a fitted curve, show where measurements support the fit. Include appropriate diagnostics alongside the analysis, such as residuals against fitted values when checking for systematic departures.
 
 **Check.** With three matched pairs, can readers distinguish the default descriptive graph from the estimated paired effect and its uncertainty?
 
-[Evidence on error bars](visualisation-philosophy-sources.md#cumming-fidler--vaux-2007) · [Estimation graphics](visualisation-philosophy-sources.md#ho-tumkaya-aryal-choi--claridge-chang-2019) · [Model checks](visualisation-philosophy-sources.md#hullman--gelman-2021)
+[Evidence on error bars](visualisation-philosophy-sources.md#cumming-fidler--vaux-2007) · [Judging individual outcomes](visualisation-philosophy-sources.md#hofman-goldstein--hullman-2020) · [Estimation graphics](visualisation-philosophy-sources.md#ho-tumkaya-aryal-choi--claridge-chang-2019) · [Model checks](visualisation-philosophy-sources.md#hullman--gelman-2021)
 
 ### VP5 Make colour and emphasis carry meaning
 
@@ -116,11 +126,11 @@ Readers carry what they learn in one panel to the next. Make that expectation re
 - **VP6.1 Share comparable scales.** Panels comparing the same quantity in the same units SHOULD share a range, transformation and plotting span. Flag different ranges clearly. Keep group order, colours and symbols consistent even when panels show different quantities.
 - **VP6.2 Provide reference marks that help.** Consider light gridlines for comparisons across panels or an identity line for two measurements of the same quantity. Keep guides sparse enough to follow a curve.
 - **VP6.3 Label where readers look.** Place labels beside marks when space allows. Otherwise order the legend to match the display. For long category names, consider turning the plot horizontally. Check legibility at final size.
-- **VP6.4 Explain how to read the figure.** Generated annotations should identify units, comparison direction, relevant sample sizes and uncertainty. They MUST leave scientific interpretation to the author.
+- **VP6.4 Make the chart and caption agree.** Put a cue where a reader needs it. In [example d](#5-worked-comparisons), the line changes at the last measured time and the caption explains why. Generated annotations SHOULD identify units, comparison direction, sample sizes and uncertainty. They MUST leave scientific interpretation to the author.
 
 **Check.** If the order of group means reverses in the second panel, can readers still find the same treatment in the same place?
 
-[Evidence on panels and labels](visualisation-philosophy-sources.md#wilke-2019) · [Reference grids](visualisation-philosophy-sources.md#cleveland-1993)
+[Evidence on panels and labels](visualisation-philosophy-sources.md#wilke-2019) · [Reference grids](visualisation-philosophy-sources.md#cleveland-1993) · [Charts and captions](visualisation-philosophy-sources.md#kim-setlur--agrawala-2021)
 
 ### VP7 Preserve meaning across outputs
 
@@ -128,24 +138,24 @@ The graph, its accessible description and the exported figure should agree about
 
 - **VP7.1 Preserve the figure specification.** Record the data selection, transformations, mappings, scales and placement settings separately from styling. Recompiling with the same inputs, version, fonts and settings SHOULD reproduce the layout and point placement. Check raster pixels only under fixed rendering conditions.
 - **VP7.2 Explain consequential defaults.** Make choices such as histogram bin width visible in data units. Keep design advice brief and dismissible. A warning that a value could not be drawn MUST remain distinguishable from optional styling advice (F4.3, F5.10).
-- **VP7.3 Describe the same data.** Provide the chart structure and relevant numerical comparisons in text, with access to a table. Use the selections, groups and transformations that produced each plotted result. Distinguish visible exclusions from observations used in the estimate. If no values remain, explain why the plot is empty and omit numerical summaries. Let readers choose detail and authors add context. Generated text MUST avoid causal claims.
+- **VP7.3 Let readers explore the same evidence.** Provide a short description of the chart, its scales and the main numerical comparisons, with a table for exact values. In interactive views, screen-reader users SHOULD be able to move from the overview to a series, group or observation and return without losing their place. Keep exclusions and transformations consistent across views. Explain an empty result. Generated text MUST avoid causal claims.
 
-**Check.** Exclude the largest observation but keep its mark visible. Does the description identify the excluded point and report the same estimate, interval and *n* as the analysis?
+**Check.** Using a screen reader, find the largest response gap in example c, inspect both responses there and return to the overview. Can you recover the dose, the two values and the sign of the difference?
 
-[Evidence on accessible descriptions](visualisation-philosophy-sources.md#lundgard--satyanarayan-2022) · [Repeatability](visualisation-philosophy-sources.md#wilke-2019) · [Defaults](visualisation-philosophy-sources.md#wickham-2010)
+[Evidence on accessible descriptions](visualisation-philosophy-sources.md#lundgard--satyanarayan-2022) · [Screen-reader navigation](visualisation-philosophy-sources.md#zong-et-al-2022) · [Repeatability](visualisation-philosophy-sources.md#wilke-2019) · [Defaults](visualisation-philosophy-sources.md#wickham-2010)
 
 ### VP8 Preserve the relationship between data, analysis and display
 
 A reader should be able to tell what was measured, what entered each analysis and what the figure shows. Those sets can differ. An excluded point may still be visible, and a value that cannot be drawn may still contribute to a fit.
 
-- **VP8.1 Account for omissions.** Distinguish missing measurements, exclusions and filters from values clipped by the frame or outside a scale’s domain. The figure or caption MUST account for differences that affect interpretation, giving counts and reasons where known. Preserve a reported bound such as “below 2 ng/mL”. A result below the detection limit MUST NOT be drawn as an observed zero.
+- **VP8.1 Account for omissions.** Distinguish missing measurements, exclusions and filters from values clipped by the frame or outside a scale’s domain. The figure or caption MUST account for differences that affect interpretation, giving counts and reasons where known. Preserve a reported bound such as “below 2 ng/mL”. A substituted value such as zero or half the limit MUST NOT appear as a measurement.
 - **VP8.2 Trace derived quantities to their source.** A generated summary, curve or label MUST remain traceable to its source observations or supplied summaries, transformations and analysis where applicable. Identify the reference for normalisation and say whether it affected the calculation or only the display. Distinguish author annotations from generated results (F4.6).
-- **VP8.3 Distinguish observation from inference.** Readers MUST be able to distinguish measurements from fitted, interpolated, extrapolated and simulated values. Show the range of observations used to fit a curve and mark any extension beyond it. Where support is sparse, keep the contributing observations visible. A smoothed distribution SHOULD respect known bounds, such as the interval from zero to one for a proportion.
-- **VP8.4 Carry essential context into export.** Together, the exported figure and its caption MUST identify the comparison, units, relevant sample sizes, any uncertainty shown and consequential omissions or transformations. Preserve the same information in accessible descriptions. Keep the full record of individual exclusions and settings in the project or methods report. A tooltip or an on-screen warning alone cannot carry essential context.
+- **VP8.3 Distinguish observation from inference.** Readers MUST be able to distinguish measurements from fitted, interpolated, extrapolated and simulated values. Keep gaps in the observed series even when an analysis supplies imputed values. Label those estimates separately. Show the range used to fit a curve and mark any extension beyond it. Where support is sparse, keep the contributing observations visible. A smoothed distribution SHOULD respect known bounds, such as the interval from zero to one for a proportion.
+- **VP8.4 Carry essential context into export.** Together, the exported figure and its caption MUST identify the comparison, units, relevant sample sizes, any uncertainty shown and consequential omissions or transformations. Preserve the same information in accessible descriptions. Keep the full record of individual exclusions and settings in the project or methods report. If the status of a mark changes how it should be read, the exported figure MUST signal that status at the mark. The caption explains the signal.
 
 **Check.** Ten responses were recorded. Two were excluded and hidden. Three of the eight used in the fit are non-positive and cannot appear on the log response axis. Can someone reading only the exported figure and caption explain why five points are visible, eight entered the fit and ten were recorded?
 
-[Statistical provenance](statistical-philosophy.md#sp5-nothing-happens-to-the-data-unless-the-user-does-it) · [Figure integrity](figure-design.md#4-honest-defaults) · [Grounds for VP8](visualisation-philosophy-sources.md#curvebooks-own-choices)
+[Missing values](visualisation-philosophy-sources.md#song--szafir-2019) · [Detection limits](visualisation-philosophy-sources.md#helsel-2006) · [Grounds for VP8](visualisation-philosophy-sources.md#curvebooks-own-choices)
 
 ## 4. Where the rules live
 
@@ -165,6 +175,14 @@ Each row asks one question of the same data in two views. The values are synthet
 
 **b. Does each drug exceed its same-day control?** In day order the controls are 5, 8, 11, 14, 17 and 20. Drug 1 adds 2 on odd days and 3 on even days. Drug 2 adds 4 and 5 respectively. The three groups overlap, yet both differences are positive on all six days. Each line connects three dishes measured on one day. An inferential figure would also show the estimated contrasts and their intervals (VP1.2, VP4.3).
 
-**c. Where is the response gap largest?** At 1, 2, 4, 8 and 16 nM, A gives 15, 30, 60, 80 and 95 % and B gives 5, 15, 35, 65 and 85 %. Subtraction at the measured doses gives 10, 15, 25, 15 and 10 percentage points. The largest observed gap is at 4 nM. Lines connect sampled doses. Estimating relative potency would require a separate estimate from a fitted model (VP2.2, VP3.2).
+**c. Where is the response gap largest?** The largest observed gap is at 4 nM. A exceeds B by 25 percentage points there. Lines connect sampled doses. Estimating relative potency would require a separate estimate from a fitted model (VP2.2, VP3.2).
 
-**d. Where do measurements end?** The responses at 1, 2, 3, 4 and 8 hours are 5, 4, 9, 10 and 18. The least-squares line has intercept 2 and slope 2 units per hour. Adding the observations reveals the four-hour gap before the last measurement. The dashed extension reaches 26 at 12 hours, a prediction beyond the observed time range (VP4.4, VP8.3).
+| Dose (nM) | Response A (%) | Response B (%) | A minus B (percentage points) |
+|---:|---:|---:|---:|
+| 1 | 15 | 5 | 10 |
+| 2 | 30 | 15 | 15 |
+| 4 | 60 | 35 | 25 |
+| 8 | 80 | 65 | 15 |
+| 16 | 95 | 85 | 10 |
+
+**d. Where do measurements end?** The responses at 1, 2, 3, 4 and 8 hours are 5, 4, 9, 10 and 18. The least-squares line has intercept 2 and slope 2 units per hour. Adding the observations reveals the four-hour gap before the last measurement. The solid line ends at 8 hours. The dashed extension reaches 26 at 12 hours, a prediction beyond the observed time range (VP4.4, VP6.4, VP8.3).

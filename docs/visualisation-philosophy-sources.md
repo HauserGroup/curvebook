@@ -30,6 +30,8 @@
 
 ## Versions read
 
+Coverage for the six additions in the final draft records selected passages reviewed in the supplied copies. PDF page numbers start at the first page of each file.
+
 | Key | Source kind | Version read | Coverage |
 |---|---|---|---|
 | Bateman et al. 2010 | Controlled lab & eye-tracking study ($n = 20$ total; $n = 10$ per recall arm) comparing 14 embellished vs. plain charts | Conference paper, *CHI 2010* (pp. 2573–2582), "Useful Junk? The Effects of Visual Embellishment on Comprehension and Memorability of Charts", <https://doi.org/10.1145/1753326.1753716>. Read in full apart from the reference list. **Verdict 1** (sharpens `VP5` on the limits of bare minimalism and the "false objectivity" of plain charts). | pp. 2573–2582 (Figs. 1–10) |
@@ -43,20 +45,26 @@
 | Franconeri et al. 2021 | Integrative narrative review (perception, graph comprehension, cognition, uncertainty & risk) | Journal version, *Psychological Science in the Public Interest* 22(3), "The Science of Visual Data Communication: What Works", <https://doi.org/10.1177/15291006211051956>. Read in full apart from the reference list. **Verdict 4** (cognitive foundations) + **Verdict 3** (`Ideas reported` for `figure-design.md`). | pp. 110–161 (Figs. 1–27, Box 1) |
 | Gelman & Unwin 2013 | Conceptual essay & case-study critique (statistical graphics vs. Infovis) | Journal version, *Journal of Computational and Graphical Statistics* 22(1), "Infovis and Statistical Graphics: Different Goals, Different Looks", <https://doi.org/10.1080/10618600.2012.761137>. Read in full apart from the reference list. **Verdict 4** (sharpens `VP1.3` and `VP2.4` foundations) + **Verdict 3** (`Ideas reported`). | pp. 2–28 (Figs. 1–10) |
 | Heer & Bostock 2010 | 4 crowdsourced graphical-perception experiments on Mechanical Turk (186 participants) | Conference paper, *CHI 2010* (pp. 203–212), "Crowdsourcing Graphical Perception: Using Mechanical Turk to Assess Visualization Design", <https://doi.org/10.1145/1753326.1753357>. Read perception experiments in full (pp. 1–7); MTurk platform/cost analysis (pp. 7–10) out of scope. **Verdict 1** (strengthens `VP2.1`, `VP5.3`, and `VP6.2`) + **Verdict 3** (`Ideas reported` for `figure-design.md`). | pp. 1–7 (Figs. 1–11) |
+| Helsel 2006 | Simulation and worked examples | Chemosphere 65, *Fabricating data: How substituting values for nondetects can ruin results, and what can be done about it*. <https://doi.org/10.1016/j.chemosphere.2006.04.051>. **Verdict 1** for VP8.1. | pp. 2434–2439, especially Fig. 1 |
 | Ho et al. 2019 | Correspondence & software introduction with worked conceptual demonstration (Gardner–Altman / Cumming estimation graphics) | Journal version, *Nature Methods* 16: 565–566, "Moving beyond *P* values: data analysis with estimation graphics", <https://doi.org/10.1038/s41592-019-0470-3>. Read in full apart from the reference list and reporting summary. **Verdict 1** (strengthens `VP4.3`; resolves incoming referral) + **Verdict 3** (`Ideas reported` for `figure-design.md`). | pp. 565–566 (Fig. 1) |
+| Hofman, Goldstein & Hullman 2020 | Two experiments on readers’ judgments | CHI 2020, *How Visualizing Inferential Uncertainty Can Mislead Readers About Treatment Effects in Scientific Results*. <https://doi.org/10.1145/3313831.3376454>. **Verdict 1** for VP4.2. | PDF pp. 1–2, 5, 7–10 |
 | Hullman & Gelman 2021 | Conceptual & theoretical synthesis (graphical inference & interactive EDA software design) | Journal version, *Harvard Data Science Review* 3(3), "Designing for interactive exploratory data analysis requires theories of graphical inference", <https://doi.org/10.1162/99608f92.3ab8a587>. Read in full apart from the reference list. **Verdict 4** (completes the `VP4.4` graphical-inference bridge) + **Verdict 3** (`Ideas reported`). | pp. 1–28 (Figs. 1–8) |
 | Kale, Kay & Hullman 2021 | Preregistered MTurk mixed-design experiment ($n = 622$ quantitative; $n = 442$ qualitative strategy coding) | Preprint of *IEEE Transactions on Visualization and Computer Graphics* 27(2): 272–282, "Visual Reasoning Strategies for Effect Size Judgments and Decisions", <https://doi.org/10.1109/TVCG.2020.3030335>. Read in full apart from the reference list. **Verdict 1** (sharpens `VP4.2` on the visual-distance heuristic, sticky means, and estimation-vs-decision decoupling). | pp. 1–9 (Figs. 1–9, Table 1) |
+| Kim, Setlur & Agrawala 2021 | Crowdsourced line-chart study | *Towards Understanding How Readers Integrate Charts and Captions: A Case Study with Line Charts*. <https://arxiv.org/abs/2101.08235v1>. **Verdict 1** for VP6.4 and VP8.4. | arXiv v1 pp. 1, 6–10 |
+| Kindlmann & Scheidegger 2014 | Theoretical framework and worked examples | *An Algebraic Process for Visualization Design*. <https://doi.org/10.1109/TVCG.2014.2346325>. **Verdict 4** for §2. Both supplied files represent the same article. | Accepted manuscript pp. 1–5, 8–9 |
 | Lord et al. 2020 | Pedagogical viewpoint & worked simulated hierarchical-data demonstrations | Journal version, *Journal of Cell Biology* 219(6): e202001064, "SuperPlots: Communicating reproducibility and variability in cell biology", <https://doi.org/10.1083/jcb.202001064>. Read main text (pp. 1–5) and Fig. S1; third-party software tutorials (Figs. S2–S5) out of scope. **Verdict 1** (strengthens `VP1.2`; resolves incoming referral) + **Verdict 3** (`Ideas reported` for `figure-design.md`). | pp. 1–5 (Fig. 1, Fig. S1) |
 | Lu et al. 2026 (preprint) | Unreviewed bioRxiv preprint & software paper (simulated multi-group estimation-graphic demonstrations + 70-paper proportion audit) | bioRxiv preprint (posted 2026-03-06, **not peer-reviewed**), "Getting over ANOVA: Estimation graphics for multi-group comparisons", <https://doi.org/10.64898/2026.01.26.701654>. Read in full apart from the reference list. **Verdict 3** (`Ideas reported` only; not cited as `VP*` authority). | pp. 1–16 (Figs. 1–4, Supp. Notes 1–7, Supp. Table 4) |
 | Lundgard & Satyanarayan 2022 | Grounded-theory semantic model (2,147 sentences / 582 descriptions) + mixed-methods evaluation (30 blind, 90 sighted participants; 3,600 rankings) | Author arXiv version of *IEEE Transactions on Visualization and Computer Graphics* 28(1): 1073–1083, "Accessible Visualization via Natural Language Descriptions: A Four-Level Model of Semantic Content", <https://doi.org/10.1109/TVCG.2021.3114770>. Read in full apart from the reference list. **Verdict 4** (adds the `VP7.3` accessible non-visual equivalent foundation) + **Verdict 3** (`Ideas reported`). | arXiv pp. 1–9 (Figs. 1–2, Tables 1–4) |
 | Munzner 2009 | Conceptual design-and-validation framework (four nested layers & level-matched validation) | Journal version, *IEEE Transactions on Visualization and Computer Graphics* 15(6), "A Nested Model for Visualization Design and Validation", <https://doi.org/10.1109/TVCG.2009.111>. Read in full apart from the reference list. **Verdict 4** (strengthens the `VP` checks with nested design & validation discipline) + **Verdict 3** (`Ideas reported`). | pp. 921–928 (Figs. 1–8) |
 | Padilla, Kay & Hullman 2022 | Theoretical synthesis & empirical review (uncertainty visualisation design space & cognitive theories) | Prepress version of Ch. 22 in W. Piegorsch, R. Levine, H. Zhang & T. Lee (Eds.), *Computational Statistics in Data Science* (pp. 405–421), Wiley, "Uncertainty Visualization". Read in full apart from the bibliography. **Verdict 4** (completes the `VP4.2` uncertainty-perception foundation) + **Verdict 3** (`Ideas reported` for `figure-design.md`). | prepress pp. 1–12 (Figs. 22.1–22.5, Table 22.1) |
+| Song & Szafir 2019 | Two crowdsourced time-series experiments | *Where’s My Data? Evaluating Visualizations with Missing Data*. <https://doi.org/10.1109/TVCG.2018.2864914>. **Verdict 1** for VP1.2 and VP8.1. | Accepted manuscript pp. 1–2, 4–9 |
 | Spence & Lewandowsky 1991 | 4 timed forced-choice lab experiments ($n = 30, 10, 10, 11$ undergraduates) comparing pies, bars, divided bars, and tables | Journal version, *Applied Cognitive Psychology* 5(1): 61–77, "Displaying Proportions and Percentages", <https://doi.org/10.1002/acp.2350050106>. Read in full apart from the reference list. **Verdict 1** (sharpens `VP1.4` on small tables vs. charts and grounds `VP2`'s part-of-a-whole concession). | pp. 61–77 (Figs. 1–5) |
 | Tufte 2001 | Craft manifesto, historical critique & small publication-practice surveys | Book, 2nd ed. (5th printing, Aug 2007), *The Visual Display of Quantitative Information*, Graphics Press, Cheshire, CT. Read in full apart from acknowledgments and index. **Verdict 4** (craft & editorial foundation) + **Verdict 3** (`Ideas reported` for `figure-design.md`). | pp. 9–191 (Intro, Ch. 1–9, Epilogue) |
 | Weissgerber et al. 2015 | Systematic review of published physiology practice ($n = 703$ original articles) + worked visual demonstrations | Journal version, *PLOS Biology* 13(4): e1002128, "Beyond Bar and Line Graphs: Time for a New Data Presentation Paradigm", <https://doi.org/10.1371/journal.pbio.1002128>. Read in full apart from the reference list. **Verdict 1** (strengthens the `VP1` small-*n* & paired-design foundation; resolves incoming referral) + **Verdict 3** (`Ideas reported`). | pp. 1–7 (Figs. 1–3, S2 Fig) |
 | Wickham 2010 | Conceptual & software-architecture paper (layered grammar of graphics) | Journal version, *Journal of Computational and Graphical Statistics* 19(1), "A Layered Grammar of Graphics", <https://doi.org/10.1198/jcgs.2009.07098>. Read in full apart from the reference list. **Verdict 4** (adds the `VP3.3` and `VP7.2` structural grammar & graphical linting foundation) + **Verdict 3** (`Ideas reported`). | pp. 3–28 (Figs. 1–19, Tables 1–7) |
 | Wilke 2019 | Practitioner's scientific-figure handbook with visual demonstrations & selective empirical citations | Online edition, *Fundamentals of Data Visualization*, O'Reilly Media, <https://clauswilke.com/dataviz/>. Read Preface + Ch. 1–4, 6–14, 16–29 (skipping Ch. 5 visual directory, Ch. 15 geospatial, Ch. 30 bibliography, technical notes, and references). **Verdict 4** (completes `§1`–`§2` broad-stroke foundation) + **Verdict 3** (`Ideas reported` for `figure-design.md`, `design-language.md`, `ROADMAP.md`). | Preface; Ch. 1–4, 6–14, 16–29 |
 | Zeileis, Hornik & Murrell 2009 | Methodological & computational colour-space framework (HCL palettes for statistical graphics) | Preprint of *Computational Statistics & Data Analysis* 53(9): 3259–3270, "Escaping RGBland: Selecting Colors for Statistical Graphics", <https://doi.org/10.1016/j.csda.2008.11.033>. Read in full apart from the reference list. **Verdict 4** (adds perceptual HCL colour foundation to `VP5.1`) + **Verdict 3** (`Ideas reported` for `design-language.md` §10 & `figure-design.md`). | preprint pp. 1–15 (Figs. 1–8) |
+| Zong et al. 2022 | Co-design and evaluation with 13 blind or visually impaired participants | EuroVis 2022, *Rich Screen Reader Experiences for Accessible Data Visualization*. [Author copy](https://vis.mit.edu/pubs/rich-screen-reader-vis-experiences/). **Verdict 1** for VP7.3. | PDF pp. 1, 3–10 |
 
 ---
 
@@ -200,6 +208,15 @@
 
 ---
 
+## Helsel (2006)
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `VP8.1` | pp. 2436–2438, Fig. 1 | Helsel applies two detection limits to simulated measurements. Substituting fractions of those limits can change estimates of spread, slopes and group differences. This is evidence about analysis. The paper does not compare graphical symbols. | stated |
+| `VP8.1` | Application to CurveBook | Preserve the reported bound and its direction. If a method uses a replacement value, distinguish that calculated input from the observation. | ours |
+
+---
+
 ## Ho, Tumkaya, Aryal, Choi & Claridge-Chang (2019)
 
 | Used in | Locator | Claim | Kind |
@@ -207,6 +224,15 @@
 | `VP4.3` | pp. 565–566 (PDF pp. 1–2), Fig. 1 | *Evidence boundary:* Two-page *Nature Methods* Correspondence and software introduction with worked conceptual demonstrations; reports no controlled reader-comprehension experiments. | stated |
 | `VP4.3`, `Ideas reported` | p. 565 (PDF p. 1), Fig. 1a–e | Contrasts bar-chart-plus-asterisk, box plot, and scatter-plus-SD views against the **Gardner–Altman estimation graphic** (Fig. 1e): raw observations shown as beeswarms on the primary axis paired with an aligned difference axis ($\Delta = T - C$) displaying the effect size, its 95% CI, and the full bootstrapped sampling-error curve. | stated; figure |
 | `VP4.3`, `Ideas reported` | pp. 565–566 (PDF pp. 1–2) | Lists five visual-statistical advantages over NHST plots: (1) full sampling-error curve resists dichotomous accept/reject thinking; (2) aligned difference axis makes the comparison transparent; (3) separates effect magnitude from precision (unlike a single *P* value); (4) bootstrapping handles skewed/small samples; and (5) centres reasoning on effect magnitude ("how much?"), extending via Cumming-style panels to paired, multi-group, and shared-control designs. | stated |
+
+---
+
+## Hofman, Goldstein & Hullman (2020)
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `VP4.2` | Experiments 1–2, PDF pp. 5, 7–10, Figs. 3, 7 | Participants judging individual outcomes from intervals for means underestimated variability and overstated the chance of a better outcome. Rescaling helped less than displaying outcome variability. The tasks concerned lay readers and did not test CurveBook’s points-plus-CI default. | stated |
+| `VP4.2` | Application to CurveBook | Identify the target of an interval. Keep the CI for an estimate and show outcome variation when readers need to judge individuals. A prediction interval needs a suitable model. | ours |
 
 ---
 
@@ -229,6 +255,24 @@
 | `VP4.2` | §§4.1–4.2, p. 6 | Adding explicit mean lines to 95% intervals, HOPs, densities, and quantile dotplots produced small, mostly negligible shifts in probability-of-superiority estimation (~0.8 pp worse at low variance; 1.0–1.5 pp *better* at high variance for densities/intervals) and mild negative shifts in utility-optimal decision thresholds (~1.7–2.1 pp on average, reversing by variance and improving quantile dotplots at low variance). | stated; figure |
 | `VP4.2` | §§4.3–4.4, pp. 6–8, Figs. 5–6 | Perceptual accuracy on magnitude estimation decoupled from decision quality: quantile dotplots yielded the lowest probability-of-superiority error (8.6 pp vs. 12.4 pp densities, 14.0 pp HOPs, 14.8 pp intervals), whereas densities without means supported the least biased utility-optimal decisions across variance levels. | stated; figure |
 | `VP4.2` | §§5.1–5.2, 6, pp. 7–9, Table 1 | Of the 442 participants whose strategies were coded, 275 (62 %) used visual distance alone. Including mean-difference strategies, 357 (80.8 %) judged the gap without accounting for variance. Only 35 (8 %) judged distance relative to variance. Furthermore, 29% (129/442) switched strategies mid-task, and means acted as a "sticky" cue (31% switched when means were added vs. 10% when removed; 66% of mean-reliant participants kept mentally estimating means after removal). | stated; figure |
+
+---
+
+## Kim, Setlur & Agrawala (2021)
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `VP6.4`, `VP8.4` | pp. 6–9, Figs. 6–7 | When captions drew attention to a less prominent feature, readers often reported a more prominent chart feature instead. External information in a caption could shift attention. The study measured takeaways from line charts, not recognition of exclusion warnings. | stated |
+| `VP6.4`, `VP8.4` | Application to CurveBook | Put a cue at a mark whose status changes its interpretation. Use the caption to explain the cue. Review the chart and caption together. | ours |
+
+---
+
+## Kindlmann & Scheidegger (2014)
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `§2`, `VP2.3`, `VP3.3` | PDF pp. 2–5, Table 1, and pp. 8–9 | The framework separates changes of representation, distinct data that a display conflates, and whether a visible change corresponds to the underlying change. The task determines which differences matter. These are design criteria, not measured error rates. | stated |
+| `§2`, `VP2.3`, `VP3.3` | Application to CurveBook | For a fixed comparison, vary storage order, then vary a scientifically relevant relationship. Verify stable identity in the first case and a legible change in the second. Incidental point offsets may differ. | ours |
 
 ---
 
@@ -272,6 +316,15 @@
 | `VP4.2` | §22.1, prepress pp. 1–3, Fig. 22.1 | Distinguishes aleatoric, epistemic, and ontological uncertainty, and organises quantified uncertainty displays into graphical annotations of distributional properties (intervals/ratios vs. distributions), visual encoding channels (fuzziness, location, arrangement, size, transparency, value-suppressing palettes), and hybrid displays (contour boxplots, density + interval plots). | stated; figure |
 | `VP4.2`, `Ideas reported` | §22.2, prepress pp. 3–11, Figs. 22.2–22.5, Table 22.1 | Synthesises four converging cognitive theories: (1) **Frequency framing** (ratios like 1-in-10 beat percentages; countable-grid icon arrays showing both numerator and denominator reduce denominator neglect, and quantile dotplots lower variance in probability estimates); (2) **Attribute substitution / deterministic construal error** (viewers substitute deterministic readings for static error bars even with keys/training, whereas animated HOPs at ~400–500 ms/frame prevent fixation); (3) **Visual boundaries = cognitive categories** (hard borders on error bars, bars, and cones turn continuous uncertainty into binary inside/outside categories; hybrid density + 50%/95% credible intervals beat either alone after practice, p. 10); and (4) **Visual semiotics & value-suppressing encodings** (blur/transparency/greying evoke uncertainty and inhibit false precision when uncertainty is high, at the expense of exact value lookup). | stated; figure |
 | `VP4.2`, `Ideas reported` | §22.3, prepress p. 12 | No one-size-fits-all uncertainty display exists; whenever a designer shows an interval (such as an error bar), pair it with a more representative distributional view (scatterplot, violin, gradient, ensemble, quantile dotplot, or HOP) so viewers do not collapse continuous data into binary categories. | stated |
+
+---
+
+## Song & Szafir (2019)
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `VP1.2`, `VP8.1` | PDF pp. 5–9, Figs. 4–7 | Encoding and imputation affected perceived quality and judgments of averages and trends. Highlighting imputed points could improve perceived quality. Confidence and accuracy depended on the task and how imputed values were counted. | stated |
+| `VP1.2`, `VP8.1` | Application to CurveBook | Retain F4.9 gaps in observed trajectories. Make a missed visit distinguishable from an irregular schedule. If estimates are supplied, identify them separately. Reader confidence cannot justify imputation. | ours |
 
 ---
 
@@ -357,6 +410,15 @@
 
 ---
 
+## Zong et al. (2022)
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| `VP7.3` | PDF pp. 5–10, Fig. 2 and Table 1 | Structure, navigation and description jointly shape access. Participants used reference points to regain orientation. They rated the multi-view prototype harder to use than the table. The study involved interactive web prototypes. | stated |
+| `VP7.3` | Application to CurveBook | Keep the table available. Let readers move from an overview to a group or observation and return with their place intact. Static exports need a readable equivalent, without assuming interactive navigation. | ours |
+
+---
+
 ## Incoming referrals from Design & Statistical philosophies
 
 Papers already read during the [Statistical Philosophy](statistical-philosophy-sources.md) or [Design Philosophy](design-philosophy-sources.md) passes that had figure/encoding claims routed to `figure-design.md` or Visualisation Philosophy. Re-triage each into `Versions read` and claim tables here when ready to adopt it into `VP*` principles.
@@ -375,13 +437,15 @@ Papers already read during the [Statistical Philosophy](statistical-philosophy-s
 
 ## Decision log
 
-Resolved visualisation questions settled during drafting. Decisions start at 1; never reuse retired IDs.
+Positions proposed during drafting. Decisions start at 1; never reuse retired IDs.
 
 | # | Question | Decision | Rules |
 |---|---|---|---|
 | 1 | Should all position plots include zero? | Keep the zero baseline for linear amounts and the reference of one for log-ratio bars. Preserve both endpoints of ranges. Let position plots use a narrower span when needed. Make the limits clear and share scales across comparable panels. [Correll, Bertini & Franconeri (2020)](#correll-bertini--franconeri-2020) found that truncating line and bar plots affected perceived severity. A control to include zero remains an interface proposal. | `VP3.1`, `VP3.2`, `VP6.1`, `F3.5`, `F4.4`, `F5.3` |
 | 2 | Open *corecue* vs. solid scatter markers under overlap, and redundant colour + shape encoding? | Density- and structure-dependent: keep filled (or lightly translucent) circles as the small-*n* default and switch/nudge to open circles (or alpha/binning) under heavy overplotting. Retain redundant colour + shape on multi-series XY/curve plots for greyscale print and CVD resilience (the specific shapes for `F2.5` remain open), while keeping single-variable group/strip plots as uniform circles where position already separates groups. | `VP5.4`, `F2.5`, `F4.7`, `F5.10` |
 | 3 | Lightly tinted fills vs. minimalist outlines for boxplots, histograms, and densities? | Classified as `figure-design.md` house style rather than a `VP*` philosophy rule. Prefer high-luminance, low-chroma tinted fills with crisp darker outlines so distributions stay anchored on white figure paper while overlaid raw observations (`VP1.1`) and medians remain pre-attentively on top; keep an outline-only preset available. | `VP5.3`, `figure-design.md` |
+| 4 | When can a caption carry a qualification? | A visual cue identifies the affected marks. The caption explains the qualification and gives counts or methods. A project retains the audit trail. See [Kim et al.](#kim-setlur--agrawala-2021) for the limits of caption emphasis. | VP6.4, VP8.4 |
+| 5 | Should gaps be filled to make trends easier to read? | Keep observed lines broken. Distinguish an expected but missing visit from an interval with no scheduled visit. Display an imputed series only when supplied or explicitly calculated. See [Song & Szafir](#song--szafir-2019). | VP1.2, VP8.1, VP8.3 |
 
 ---
 
