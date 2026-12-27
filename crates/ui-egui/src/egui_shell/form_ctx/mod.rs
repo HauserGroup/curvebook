@@ -43,6 +43,8 @@ pub(super) enum NumericBounds {
     StrictlyPositive,
     OpenRange(f64, f64),
     HalfOpenRange(f64, f64),
+    /// `lo < value <= hi`.
+    LeftOpenRange(f64, f64),
     ClosedRange(f64, f64),
 }
 
@@ -50,9 +52,6 @@ fn clean_validation_field_label(label: &str) -> &str {
     label.trim().trim_end_matches([':', '：', ' '])
 }
 
-fn localized_numeric_error_half_open_range(locale: &str, lo: &str, hi: &str) -> String {
-    tr(locale, "numeric_error.half_open_range").replace("{lo}", lo).replace("{hi}", hi)
-}
 fn attach_text_input_a11y(ui: &Ui, resp: &Response, label_id: Option<Id>, fallback_label: &str) {
     if let Some(lid) = label_id {
         let _ = resp.clone().labelled_by(lid);
@@ -78,6 +77,7 @@ impl NumericBounds {
             Self::StrictlyPositive => value > 0.0,
             Self::OpenRange(lo, hi) => value > lo && value < hi,
             Self::HalfOpenRange(lo, hi) => value >= lo && value < hi,
+            Self::LeftOpenRange(lo, hi) => value > lo && value <= hi,
             Self::ClosedRange(lo, hi) => value >= lo && value <= hi,
         }
     }
@@ -101,26 +101,27 @@ impl NumericBounds {
         if self.contains_f64(parsed) {
             return Ok(parsed);
         }
-        match self {
-            Self::AnyFinite => Ok(parsed),
-            Self::NonNegative => Err(with_label(tr(&locale_preset.locale, "numeric_error.non_negative").to_owned())),
-            Self::StrictlyPositive => Err(with_label(tr(&locale_preset.locale, "numeric_error.positive").to_owned())),
-            Self::OpenRange(lo, hi) => {
-                let lo_s = format_localized_draft_f64(lo, locale_preset);
-                let hi_s = format_localized_draft_f64(hi, locale_preset);
-                Err(with_label(tr(&locale_preset.locale, "numeric_error.open_range").replace("{lo}", &lo_s).replace("{hi}", &hi_s)))
-            }
-            Self::HalfOpenRange(lo, hi) => {
-                let lo_s = format_localized_draft_f64(lo, locale_preset);
-                let hi_s = format_localized_draft_f64(hi, locale_preset);
-                Err(with_label(localized_numeric_error_half_open_range(&locale_preset.locale, &lo_s, &hi_s)))
-            }
-            Self::ClosedRange(lo, hi) => {
-                let lo_s = format_localized_draft_f64(lo, locale_preset);
-                let hi_s = format_localized_draft_f64(hi, locale_preset);
-                Err(with_label(tr(&locale_preset.locale, "numeric_error.closed_range").replace("{lo}", &lo_s).replace("{hi}", &hi_s)))
-            }
-        }
+        Err(self.range_message(locale_preset, clean_label))
+    }
+
+    /// Localized statement of the values this bound accepts, prefixed with `label` when it is not blank.
+    pub fn range_message(self, locale_preset: &LocalePreset, label: &str) -> String {
+        let locale = &locale_preset.locale;
+        let with_limits = |key: &str, lo: f64, hi: f64| {
+            tr(locale, key)
+                .replace("{lo}", &format_localized_draft_f64(lo, locale_preset))
+                .replace("{hi}", &format_localized_draft_f64(hi, locale_preset))
+        };
+        let body = match self {
+            Self::AnyFinite => tr(locale, "numeric_error.empty").to_owned(),
+            Self::NonNegative => tr(locale, "numeric_error.non_negative").to_owned(),
+            Self::StrictlyPositive => tr(locale, "numeric_error.positive").to_owned(),
+            Self::OpenRange(lo, hi) => with_limits("numeric_error.open_range", lo, hi),
+            Self::HalfOpenRange(lo, hi) => with_limits("numeric_error.half_open_range", lo, hi),
+            Self::LeftOpenRange(lo, hi) => with_limits("numeric_error.left_open_range", lo, hi),
+            Self::ClosedRange(lo, hi) => with_limits("numeric_error.closed_range", lo, hi),
+        };
+        if label.is_empty() { body } else { format!("{label}: {body}") }
     }
 }
 

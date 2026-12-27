@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "generator": "crates/stats-power/tests/reference/planning_scenarios.R",
+  "notes": "Two-sided alpha 0.05 and power 0.80 unless solved for.",
+  "versions": { "R": "4.6.1" },
+  "cases": [
+    {
+      "id": "logrank_n_hr05_p04",
+      "kind": "tool",
+      "source": "R 4.6.1 pnorm power of Schoenfeld (1983), one rejection tail, with qexp/pexp event probabilities, inverted by uniroot",
+      "inputs": { "hr": 0.5, "p1": 0.4 },
+      "assertions": [
+        { "name": "continuous_n", "expected": 104.48562718656579, "comparator": { "kind": "abs", "tol": 1e-6 } }
+      ]
+    },
+    {
+      "id": "logrank_n_hr08_p04",
+      "kind": "tool",
+      "source": "R 4.6.1 pnorm power of Schoenfeld (1983), one rejection tail, with qexp/pexp event probabilities, inverted by uniroot",
+      "inputs": { "hr": 0.8, "p1": 0.4 },
+      "assertions": [
+        { "name": "continuous_n", "expected": 857.31379655974877, "comparator": { "kind": "abs", "tol": 1e-6 } }
+      ]
+    },
+    {
+      "id": "logrank_n_hr05_p002",
+      "kind": "tool",
+      "source": "R 4.6.1 pnorm power of Schoenfeld (1983), one rejection tail, with qexp/pexp event probabilities, inverted by uniroot",
+      "inputs": { "hr": 0.5, "p1": 0.02 },
+      "assertions": [
+        { "name": "continuous_n", "expected": 2174.5277274887858, "comparator": { "kind": "abs", "tol": 1e-6 } }
+      ]
+    },
+    {
+      "id": "logrank_detectable_n100_p04",
+      "kind": "tool",
+      "source": "R 4.6.1 pnorm/qnorm power with qexp/pexp event probabilities, inverted by uniroot",
+      "inputs": { "n_per_group": 100, "p1": 0.4 },
+      "assertions": [
+        { "name": "hazard_ratio", "expected": 0.49141951992630317, "comparator": { "kind": "abs", "tol": 1e-9 } }
+      ]
+    },
+    {
+      "id": "logrank_power_66_events_hr05",
+      "kind": "tool",
+      "source": "R 4.6.1 pnorm/qnorm power with qexp/pexp event probabilities, inverted by uniroot",
+      "inputs": { "events": 66, "hr": 0.5 },
+      "assertions": [
+        { "name": "power", "expected": 0.80389500555230342, "comparator": { "kind": "abs", "tol": 1e-12 } }
+      ]
+    },
+    {
+      "id": "paired_n_uncorrelated",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::power.t.test(type = paired, strict = TRUE, sd = sqrt(2^2 + 2^2))",
+      "inputs": { "mean_diff": 1, "sd": 2, "correlation": 0 },
+      "assertions": [
+        { "name": "continuous_n", "expected": 64.737882657904422, "comparator": { "kind": "abs", "tol": 1e-6 } }
+      ]
+    },
+    {
+      "id": "two_proportions_detectable_n50_p05",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::power.prop.test(n = 50, p1 = 0.5, power = 0.8, strict = TRUE)",
+      "inputs": { "n_per_group": 50, "p1": 0.5 },
+      "assertions": [
+        { "name": "p2", "expected": 0.76683004982892944, "comparator": { "kind": "abs", "tol": 1e-7 } }
+      ]
+    }
+  ]
+}

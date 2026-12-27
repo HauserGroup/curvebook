@@ -11,7 +11,9 @@ use serde_json::json;
 
 use crate::i18n::{LocalePreset, tr};
 use crate::inspect::ZLayer;
+use crate::power_wizard::without_rounding_dust;
 
+use super::form_ctx::NumericBounds;
 use super::icons::{ICON_INLINE_PT, IconId, IconWeight, paint_icon_at};
 use super::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
 
@@ -202,33 +204,33 @@ fn render_scrub_text_editor(ui: &mut Ui, ctx: &ScrubFrameCtx<'_>, state: &mut Sc
         let was_dirty = state.draft_text != state.opened_draft_text;
         state.opened_draft_text.clear();
         if was_dirty {
-            let relative_pct = (state.unit != ScrubUnitKind::Percent)
-                .then(|| parse_relative_percent_draft(&state.draft_text, state.drag_anchor_value, preset, bounds.min_val, bounds.max_val))
-                .flatten();
-            let mut parsed_ok = false;
-            if let Some(finalized) = relative_pct {
+            let (typed_min, typed_max) = if state.refuse_out_of_range { (f64::MIN, f64::MAX) } else { (bounds.min_val, bounds.max_val) };
+            let typed = (state.unit != ScrubUnitKind::Percent)
+                .then(|| parse_relative_percent_draft(&state.draft_text, state.drag_anchor_value, preset, typed_min, typed_max))
+                .flatten()
+                .or_else(|| {
+                    let (parsed_val, typed_unit) = parse_scrub_text_input(&state.draft_text, state.unit, preset)?;
+                    let converted = match typed_unit {
+                        Some(u) if u.is_length() && state.unit.is_length() => u.convert(parsed_val, state.unit),
+                        _ => parsed_val,
+                    };
+                    converted.is_finite().then(|| converted.clamp_or_lo(typed_min, typed_max))
+                });
+            let (range_min, range_max) = (cfg.min.min(cfg.max), cfg.max.max(cfg.min));
+            let out_of_range = typed.is_some_and(|v| v < range_min || v > range_max);
+            let parsed_ok = typed.is_some() && !out_of_range;
+            if let Some(finalized) = typed.filter(|_| parsed_ok) {
                 state.drag_current_value = finalized;
                 state.last_committed_value = Some(finalized);
                 out.committed_value = Some(finalized);
-                parsed_ok = true;
-            } else if let Some((parsed_val, typed_unit)) = parse_scrub_text_input(&state.draft_text, state.unit, preset) {
-                let converted = match typed_unit {
-                    Some(u) if u.is_length() && state.unit.is_length() => u.convert(parsed_val, state.unit),
-                    _ => parsed_val,
-                };
-                if converted.is_finite() {
-                    let finalized = converted.clamp_or_lo(bounds.min_val, bounds.max_val);
-                    state.drag_current_value = finalized;
-                    state.last_committed_value = Some(finalized);
-                    out.committed_value = Some(finalized);
-                    parsed_ok = true;
-                }
             }
             if parsed_ok || state.draft_text.trim().is_empty() {
                 clear_scrub_invalid_error(ui.ctx(), cfg.widget_id);
             } else {
                 let raw = state.draft_text.trim();
-                let err_msg = if clean_lbl.is_empty() {
+                let err_msg = if out_of_range {
+                    NumericBounds::ClosedRange(range_min, range_max).range_message(preset, clean_lbl)
+                } else if clean_lbl.is_empty() {
                     tr(tokens.locale, "scrub.err.invalid_value").replace("{value}", raw)
                 } else {
                     // Fill the label first: `raw` is user text and may itself contain `{name}`.
@@ -672,13 +674,22 @@ pub fn render_scrub_unit_field(
     let m = tokens.metrics;
     let row_h = m.min_hit_target_pt;
     let gap = m.space_xs;
-    let min_val = cfg.min.min(cfg.max);
-    let max_val = cfg.max.max(cfg.min);
+    let (mut min_val, mut max_val) = (cfg.min.min(cfg.max), cfg.max.max(cfg.min));
+    if state.refuse_out_of_range && value_in_unit.is_finite() {
+        // A stored value beyond the range is kept, and steps and drags start from it.
+        min_val = min_val.min(value_in_unit);
+        max_val = max_val.max(value_in_unit);
+    }
     let clamped_in = if value_in_unit.is_finite() { value_in_unit.clamp_or_lo(min_val, max_val) } else { min_val };
     state.sync_external(clamped_in);
 
     let preset = LocalePreset::for_locale(tokens.locale);
-    let decimals = cfg.decimals.min(6);
+    let decimals = if state.refuse_out_of_range {
+        let exact = without_rounding_dust(value_in_unit).to_string().split_once('.').map_or(0, |(_, frac)| frac.len());
+        cfg.decimals.max(exact).min(12)
+    } else {
+        cfg.decimals.min(6)
+    };
     let mut committed_value: Option<f64> = None;
     let mut pending_step_value: Option<f64> = None;
     let mut step_cancelled = false;

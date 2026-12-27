@@ -8,14 +8,15 @@ mod sidebar;
 mod stages;
 
 use curvebook_doc::AnalysisKind;
-use curvebook_stats::power::PowerTestFamily;
+use curvebook_stats::power::{PowerSolveTarget, PowerTestFamily};
 use egui::{Context, CornerRadius, Key, Modifiers, Stroke, Ui, Vec2, scroll_area::ScrollBarVisibility};
 
 use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
+use crate::grid_view::format_localized_draft_f64;
 use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::{ControlEnablement, evaluate_dialog_button};
-use crate::power_wizard::{PowerEffectInputMode, PowerWizardStage, PowerWizardState};
+use crate::power_wizard::{PowerEffectInputMode, PowerWizardStage, PowerWizardState, without_rounding_dust};
 
 use super::form_ctx::{FormCtx, SegmentItem};
 use super::inspect_bridge::ModalCaptureReport;
@@ -24,6 +25,7 @@ use super::ui_kit::ModalShellSpec;
 use super::unit_spinners::{ScrubUnitFieldState, ScrubUnitKind};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
+pub(crate) use inputs::apply_typed_effect_value;
 pub use inputs::sync_anova_group_means;
 pub use results::build_narrative_paragraph;
 
@@ -94,8 +96,8 @@ pub struct PowerStudioEguiState {
     pub retrodesign_open_generation: u64,
     pub effect_input_errors: std::collections::BTreeMap<String, String>,
     pub effect_input_generation: u64,
-    pub last_effect_family: Option<PowerTestFamily>,
-    pub last_effect_mode: Option<PowerEffectInputMode>,
+    /// Plan shape behind the visible input rows; typed drafts and their errors belong to one shape.
+    pub last_effect_context: Option<(PowerTestFamily, PowerEffectInputMode, PowerSolveTarget, PowerWizardStage)>,
 }
 
 /// Clear transient Results sub-tab and hover state when the modal closes or commits.
@@ -111,8 +113,7 @@ pub(crate) fn reset_results_transient_state(state: &mut PowerStudioEguiState) {
     state.retrodesign_open_generation = state.retrodesign_open_generation.wrapping_add(1);
     state.effect_input_errors.clear();
     state.effect_input_generation = state.effect_input_generation.wrapping_add(1);
-    state.last_effect_family = None;
-    state.last_effect_mode = None;
+    state.last_effect_context = None;
 }
 
 /// Return `true` when `ActiveDialog::PowerAndSampleSize` OR `EditAnalysisParameters` (`PowerAnalysis`) is open.
@@ -147,18 +148,16 @@ pub fn render_power_studio_modal(
     // Initialize clean units for sidebar scrub fields once.
     if state.alpha_spinner.unit != ScrubUnitKind::Generic {
         state.alpha_spinner = ScrubUnitFieldState::new(ScrubUnitKind::Generic);
+        state.alpha_spinner.refuse_out_of_range = true;
     }
     if state.power_spinner.unit != ScrubUnitKind::Percent {
         state.power_spinner = ScrubUnitFieldState::new(ScrubUnitKind::Percent);
+        state.power_spinner.refuse_out_of_range = true;
     }
 
     if let ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog {
         if state.last_edit_result_sheet_id.as_ref() != Some(result_sheet_id) {
             state.last_edit_result_sheet_id = Some(result_sheet_id.clone());
-            let pw_cur = &app.canvas_dialogs.power_wizard;
-            if pw_cur.family == PowerTestFamily::TwoProportions && pw_cur.survival_log_rank {
-                edit_power_state(pw_cur, intents, |fixed| fixed.survival_log_rank = false);
-            }
         }
     } else {
         state.last_edit_result_sheet_id = None;
@@ -166,17 +165,16 @@ pub fn render_power_studio_modal(
 
     let is_edit_mode = matches!(app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. });
     let pw = &app.canvas_dialogs.power_wizard;
-    if state.last_effect_family != Some(pw.family) || state.last_effect_mode != Some(pw.effect_mode) {
-        state.last_effect_family = Some(pw.family);
-        state.last_effect_mode = Some(pw.effect_mode);
+    let effect_context = Some((pw.family, pw.effect_mode, pw.solve_target, pw.stage));
+    if state.last_effect_context != effect_context {
+        state.last_effect_context = effect_context;
         state.effect_input_errors.clear();
         state.effect_input_generation = state.effect_input_generation.wrapping_add(1);
     }
     let locale = normalize_locale(&app.locale);
     let title = tr(locale, "w6.view.modal.power_and_sample_size");
-    let solved_summary = format_power_banner(pw, &app.locale_preset);
-
     let first_effect_err = state.effect_input_errors.values().next().cloned();
+    let solved_summary = format_power_banner(pw, first_effect_err.as_deref(), &app.locale_preset);
     let first_retro_err = state.retrodesign_errors.values().next().cloned();
     let can_next_base = if is_edit_mode {
         if pw.stage.next().is_none() {
@@ -426,8 +424,8 @@ pub fn render_power_studio_modal(
     capture
 }
 
-fn format_power_banner(pw: &PowerWizardState, preset: &crate::i18n::LocalePreset) -> String {
-    if let Some(res) = &pw.result {
+fn format_power_banner(pw: &PowerWizardState, refused_input: Option<&str>, preset: &crate::i18n::LocalePreset) -> String {
+    if let Some(res) = pw.result.as_ref().filter(|_| refused_input.is_none()) {
         let pwr_str = crate::grid_view::localize_decimal_str(format!("{:.1}", res.achieved_power * 100.0), preset);
         let eff_str = crate::grid_view::localize_decimal_str(format!("{:.3}", res.effect_size), preset);
         let mut s = format!(
@@ -442,14 +440,15 @@ fn format_power_banner(pw: &PowerWizardState, preset: &crate::i18n::LocalePreset
             s.push_str(&format!(" (n₂={n2})"));
         }
         s
-    } else if let Some(err) = pw.validation_error.as_deref() {
+    } else if let Some(err) = refused_input.or(pw.validation_error.as_deref()) {
         format!("{}  |  Error: {err}", pw.family.label())
     } else {
-        let alpha_str = crate::grid_view::localize_decimal_str(format!("{:.3}", pw.alpha), preset);
+        let alpha_str = format_localized_draft_f64(pw.alpha, preset);
+        let power_str = format_localized_draft_f64(without_rounding_dust(pw.target_power * 100.0), preset);
         if pw.is_awaiting_effect_size() {
-            format!("{}  |  α = {alpha_str}  |  Target Power = {:.0}%  |  Awaiting expected effect size", pw.family.label(), pw.target_power * 100.0)
+            format!("{}  |  α = {alpha_str}  |  Target Power = {power_str}%  |  Awaiting expected effect size", pw.family.label())
         } else {
-            format!("{}  |  α = {alpha_str}  |  Target Power = {:.0}%", pw.family.label(), pw.target_power * 100.0)
+            format!("{}  |  α = {alpha_str}  |  Target Power = {power_str}%", pw.family.label())
         }
     }
 }

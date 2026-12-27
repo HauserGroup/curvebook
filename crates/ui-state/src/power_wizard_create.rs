@@ -80,8 +80,9 @@ impl PowerWizardState {
         exec("table.setXCells", json!({ "sheet_id": &data_id_str, "values": x_values }))?;
         exec("table.setCells", json!({ "sheet_id": &data_id_str, "rows": y_rows }))?;
 
+        let planned_events = self.to_doc_spec(None).target_events;
         if let Some(ref info_id) = info_id_str {
-            populate_power_info_sheet(exec, info_id, res)?;
+            populate_power_info_sheet(exec, info_id, res, planned_events)?;
         }
         if let Some(ref graph_id) = graph_id_str {
             configure_power_graph_sheet(exec, graph_id, res)?;
@@ -129,14 +130,17 @@ fn populate_power_info_sheet(
     exec: &mut dyn FnMut(&str, Value) -> Result<curvebook_engine::CommandOutcome, EngineError>,
     info_id: &str,
     res: &PowerAnalysisResult,
+    planned_events: Option<f64>,
 ) -> Result<(), EngineError> {
     let power_label = res.planned_power_label();
+    // Recalculation reads this constant back, and a plan fixes either its events or its subjects.
+    let planned_size = planned_events.map_or(("N per group", res.n_per_group as f64), |events| ("Target Events", events));
     let entries = [
         ("Test Family", json!(res.family.label()), "text"),
         ("Solve Target", json!(solve_target_label(res.solve_target)), "text"),
         ("Alpha", json!(res.alpha), "number"),
         ("Effect Size", json!(res.effect_size), "number"),
-        ("N per group", json!(res.n_per_group as f64), "number"),
+        (planned_size.0, json!(planned_size.1), "number"),
         ("Total N", json!(res.total_n as f64), "number"),
         (power_label.as_str(), json!(res.achieved_power), "number"),
         ("Critical Value", json!(res.critical_value), "number"),
@@ -144,7 +148,7 @@ fn populate_power_info_sheet(
     for (name, value, kind) in entries {
         exec("info.setConstant", json!({ "sheet_id": info_id, "name": name, "value": value, "kind": kind }))?;
     }
-    if let Some(n2) = res.n_group2 {
+    if let Some(n2) = res.n_group2.filter(|_| planned_events.is_none()) {
         exec("info.setConstant", json!({ "sheet_id": info_id, "name": "N group 2", "value": n2 as f64, "kind": "number" }))?;
     }
     let sensitivity_summary: Vec<String> = res

@@ -1,48 +1,110 @@
 //! Family-specific blank-by-default effect-size numeric + stepper inputs and ANOVA group-mean
 //! synchronization for `power_studio` (`SP11.1`).
 
+use std::borrow::Cow;
+
 use curvebook_math::SafeClamp;
-use curvebook_stats::power::PowerTestFamily;
+use curvebook_stats::power::{PowerSolveTarget, PowerTestFamily};
 use egui::{CornerRadius, CursorIcon, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use serde_json::json;
 
-use crate::grid_view::{localize_decimal_str, parse_localized_number_input};
+use crate::grid_view::format_localized_draft_f64;
 use crate::i18n::{LocalePreset, tr};
-use crate::power_wizard::{PowerEffectInputMode, PowerWizardState};
+use crate::power_wizard::{
+    POWER_ENTER_CORRELATION_PROMPT, POWER_ENTER_EVENT_PROB_PROMPT, PowerEffectInputMode, PowerField, PowerFieldDomain, PowerWizardState,
+};
 
-use super::super::form_ctx::{FormCtx, SegmentItem};
+use super::super::form_ctx::{FormCtx, NumericBounds, SegmentItem};
 use super::super::ui_kit::{self, TooltipSpec};
 use super::super::{FrameInspectEntryInput, PendingUiIntents};
 use super::{PowerStudioEguiState, edit_power_state};
 
 /// Synchronize `pw.group_means` length with `pw.anova_groups` without fabricating default means.
 pub fn sync_anova_group_means(pw: &mut PowerWizardState) {
-    let k = pw.anova_groups.clamp_or_lo(2, 24);
-    pw.anova_groups = k;
-    if pw.group_means.len() > k {
-        pw.group_means.truncate(k);
-    } else if pw.group_means.len() < k {
-        pw.group_means.resize(k, None);
-    }
+    pw.fit_group_means();
     if pw.family == PowerTestFamily::OneWayAnova && pw.effect_mode == PowerEffectInputMode::MeansAndSd {
         pw.standardized_effect = pw.derived_standardized_effect();
     }
 }
 
-pub(super) struct PilotNumericCfg<'a> {
-    pub(super) id_prefix: &'a str,
-    pub(super) label: &'a str,
-    pub(super) value: Option<f64>,
-    pub(super) decimals: usize,
-    pub(super) hint: &'a str,
-    pub(super) derive_eff: bool,
+/// Localized form of a guidance prompt from [`PowerWizardState::awaiting_effect_prompt`].
+pub(super) fn localized_prompt(locale: &str, prompt: &'static str) -> &'static str {
+    match prompt {
+        POWER_ENTER_EVENT_PROB_PROMPT => tr(locale, "pw.prompt.event_prob"),
+        POWER_ENTER_CORRELATION_PROMPT => tr(locale, "pw.prompt.correlation"),
+        other => other,
+    }
 }
 
-fn format_opt_f64(value: Option<f64>, decimals: usize, preset: &LocalePreset) -> String {
-    match value.filter(|v| v.is_finite()) {
-        Some(v) => localize_decimal_str(format!("{v:.decimals$}"), preset),
-        None => String::new(),
+fn field_label(pw: &PowerWizardState, field: PowerField, locale: &str) -> Cow<'static, str> {
+    let key = match field {
+        PowerField::StandardizedEffect => return Cow::Borrowed(pw.family.default_effect_label()),
+        PowerField::GroupMean(idx) => return Cow::Owned(format!("Group {} Mean", idx + 1)),
+        PowerField::MeanDiff if pw.family == PowerTestFamily::TwoSamplePairedT => "pw.pilot.paired_diff",
+        PowerField::MeanDiff => "pw.pilot.mean_diff",
+        PowerField::Sd if pw.family == PowerTestFamily::OneWayAnova => "pw.pilot.within_group_sd",
+        PowerField::Sd if pw.sd_group2.is_some() && pw.family != PowerTestFamily::OneSampleT => "pw.pilot.sd1",
+        PowerField::Sd if pw.family == PowerTestFamily::TwoSamplePairedT => "pw.pilot.per_cond_sd",
+        PowerField::Sd => "pw.pilot.common_sd",
+        PowerField::SdGroup2 => "pw.pilot.sd2",
+        PowerField::PairedSdDiff => "pw.pilot.paired_sdd",
+        PowerField::Correlation => "pw.pilot.within_corr",
+        PowerField::P1 => "pw.pilot.p1",
+        PowerField::P2 => "pw.pilot.p2",
+        PowerField::RSquared => "pw.pilot.r2",
+        PowerField::Slope => "pw.pilot.slope",
+        PowerField::SigmaX => "pw.pilot.pred_sd",
+        PowerField::SigmaEps => "pw.pilot.resid_sd",
+        PowerField::HazardRatio => "pw.pilot.hr",
+        PowerField::EventProb => "pw.pilot.evprob",
+        PowerField::EventProbGroup2 => "pw.pilot.evprob2",
+        PowerField::TargetEvents => "pw.pilot.events",
+    };
+    Cow::Borrowed(tr(locale, key))
+}
+
+const fn field_hint(field: PowerField) -> &'static str {
+    match field {
+        PowerField::StandardizedEffect => "Value",
+        PowerField::MeanDiff => "Δ",
+        PowerField::Sd | PowerField::PairedSdDiff => "SD",
+        PowerField::Correlation => "r",
+        PowerField::GroupMean(_) => "Mean",
+        PowerField::P1 => "p₁",
+        PowerField::P2 => "p₂",
+        PowerField::RSquared => "R²",
+        PowerField::Slope => "β₁",
+        PowerField::SigmaX => "σ_x",
+        PowerField::SigmaEps => "σ_ε",
+        PowerField::HazardRatio => "HR",
+        PowerField::SdGroup2 | PowerField::EventProb | PowerField::EventProbGroup2 | PowerField::TargetEvents => "Optional",
     }
+}
+
+impl From<PowerFieldDomain> for NumericBounds {
+    fn from(domain: PowerFieldDomain) -> Self {
+        match domain {
+            PowerFieldDomain::AnyFinite => Self::AnyFinite,
+            PowerFieldDomain::NonNegative => Self::NonNegative,
+            PowerFieldDomain::Positive => Self::StrictlyPositive,
+            PowerFieldDomain::Open(lo, hi) => Self::OpenRange(lo, hi),
+            PowerFieldDomain::ClosedOpen(lo, hi) => Self::HalfOpenRange(lo, hi),
+            PowerFieldDomain::OpenClosed(lo, hi) => Self::LeftOpenRange(lo, hi),
+            PowerFieldDomain::Closed(lo, hi) => Self::ClosedRange(lo, hi),
+        }
+    }
+}
+
+/// Store typed text in `field` exactly, or blank the field and return the reason it was refused.
+pub(crate) fn apply_typed_effect_value(pw: &mut PowerWizardState, field: PowerField, raw: &str, preset: &LocalePreset) -> Result<(), String> {
+    if raw.trim().is_empty() {
+        pw.set_field(field, None);
+        return Ok(());
+    }
+    let label = field_label(pw, field, &preset.locale);
+    let parsed = NumericBounds::from(field.domain(pw)).validate_draft(raw, preset, &label);
+    pw.set_field(field, parsed.as_ref().ok().copied());
+    parsed.map(|_| ())
 }
 
 pub(super) struct PilotRowCtx<'a> {
@@ -56,13 +118,7 @@ pub(super) struct PilotRowCtx<'a> {
 ///
 /// Blank inputs map cleanly to `None` (`PowerEffectSpec::Unspecified`, never an error); invalid
 /// non-numeric text records a per-field error in `state.effect_input_errors`.
-pub(super) fn render_pilot_numeric_row(
-    form: &mut FormCtx<'_>,
-    ctx: &mut PilotRowCtx<'_>,
-    cfg: PilotNumericCfg<'_>,
-    on_set: impl FnOnce(&mut PowerWizardState, Option<f64>),
-    on_step: impl FnOnce(&mut PowerWizardState, i32),
-) {
+pub(super) fn render_effect_row(form: &mut FormCtx<'_>, ctx: &mut PilotRowCtx<'_>, field: PowerField) {
     let pw = ctx.pw;
     let state = &mut *ctx.state;
     let preset = ctx.preset;
@@ -81,11 +137,13 @@ pub(super) fn render_pilot_numeric_row(
         return;
     }
 
-    let draft_id = Id::unique(("power_pilot_draft", state.effect_input_generation, cfg.id_prefix));
-    let canonical = format_opt_f64(cfg.value, cfg.decimals, preset);
+    let prefix = field.widget_prefix();
+    let label = field_label(pw, field, form.tokens.locale);
+    let draft_id = Id::unique(("power_pilot_draft", state.effect_input_generation, prefix.as_str()));
+    let canonical = pw.field_value(field).filter(|v| v.is_finite()).map_or_else(String::new, |v| format_localized_draft_f64(v, preset));
     crate::egui_shell::keep_alive_temp::<String>(form.ui.ctx(), draft_id);
     let mut draft: String = form.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| canonical.clone());
-    let has_err = state.effect_input_errors.contains_key(cfg.id_prefix);
+    let has_err = state.effect_input_errors.contains_key(&prefix);
 
     let mut delta: i8 = 0;
     let mut text_changed = false;
@@ -99,22 +157,16 @@ pub(super) fn render_pilot_numeric_row(
         } else {
             (row.ui.available_width() - controls_w - gap).max(60.0)
         };
-        let (lbl_galley, lbl_elided) = ui_kit::elided_galley(
-            row.ui.painter(),
-            cfg.label,
-            FontId::proportional(m.font_ui_body_pt),
-            row.tokens.text_primary,
-            lbl_w.max(24.0),
-            false,
-        );
+        let (lbl_galley, lbl_elided) =
+            ui_kit::elided_galley(row.ui.painter(), &label, FontId::proportional(m.font_ui_body_pt), row.tokens.text_primary, lbl_w.max(24.0), false);
         let (lbl_rect, lbl_resp) = row.ui.allocate_exact_size(Vec2::new(lbl_w, row_h), ui_kit::static_text_sense(row.ui).union(Sense::hover()));
         let lbl_pos = Pos2::new(lbl_rect.left(), ui_kit::centered_singleline_text_y(row.ui.painter(), lbl_rect, &lbl_galley));
         ui_kit::paint_static_text(row.ui, &lbl_resp, lbl_pos, lbl_galley, row.tokens.text_primary);
-        let clean_label = cfg.label.trim().trim_end_matches([':', '：', ' ']);
+        let clean_label = label.trim().trim_end_matches([':', '：', ' ']);
         let a11y_lbl = clean_label.to_owned();
         lbl_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, a11y_lbl.clone()));
-        if lbl_elided && !cfg.label.trim().is_empty() {
-            let _ = ui_kit::show_tooltip_with_mode(&lbl_resp, row.tokens, TooltipSpec::new(cfg.label), tip_mode);
+        if lbl_elided && !label.trim().is_empty() {
+            let _ = ui_kit::show_tooltip_with_mode(&lbl_resp, row.tokens, TooltipSpec::new(&label), tip_mode);
         }
 
         row.ui.spacing_mut().item_spacing.x = m.space_xs;
@@ -131,7 +183,7 @@ pub(super) fn render_pilot_numeric_row(
         paint_step_btn(row.ui, row.tokens, dec_rect, &dec_resp, "\u{2212}");
         let dec_a11y = dec_name.clone();
         dec_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, dec_a11y.clone()));
-        let dec_wid = format!("{}.dec", cfg.id_prefix);
+        let dec_wid = format!("{}.dec", prefix);
         ui_kit::record_widget(row.ui, row.meta, &dec_resp, ui_kit::WidgetMetaSpec::new(&dec_wid, "button", &dec_name, row.z_layer));
         if dec_resp.clicked() {
             delta = -1;
@@ -139,10 +191,10 @@ pub(super) fn render_pilot_numeric_row(
 
         // Editable blank-by-default numeric textbox
         let te_resp = ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-            ui.add_sized(Vec2::new(input_w, row_h), ui_kit::singleline_text_edit(&mut draft).id(draft_id).hint_text(cfg.hint))
+            ui.add_sized(Vec2::new(input_w, row_h), ui_kit::singleline_text_edit(&mut draft).id(draft_id).hint_text(field_hint(field)))
         });
         let _ = te_resp.clone().labelled_by(lbl_resp.id);
-        let input_wid = format!("{}.input", cfg.id_prefix);
+        let input_wid = format!("{}.input", prefix);
         row.record_visible(&te_resp, FrameInspectEntryInput::new(&input_wid, "textbox", clean_label).value(Some(json!(draft))));
         text_changed = te_resp.changed();
         has_focus = te_resp.has_focus();
@@ -153,7 +205,7 @@ pub(super) fn render_pilot_numeric_row(
         paint_step_btn(row.ui, row.tokens, inc_rect, &inc_resp, "+");
         let inc_a11y = inc_name.clone();
         inc_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, inc_a11y.clone()));
-        let inc_wid = format!("{}.inc", cfg.id_prefix);
+        let inc_wid = format!("{}.inc", prefix);
         ui_kit::record_widget(row.ui, row.meta, &inc_resp, ui_kit::WidgetMetaSpec::new(&inc_wid, "button", &inc_name, row.z_layer));
         if inc_resp.clicked() {
             delta = 1;
@@ -161,45 +213,27 @@ pub(super) fn render_pilot_numeric_row(
     });
 
     if delta != 0 {
-        state.effect_input_errors.remove(cfg.id_prefix);
+        state.effect_input_errors.remove(&prefix);
         form.ui.ctx().data_mut(|d| d.remove::<String>(draft_id));
-        edit_power_state(pw, intents, |next| {
-            on_step(next, i32::from(delta));
-            if cfg.derive_eff {
-                next.standardized_effect = next.derived_standardized_effect();
-            }
-        });
+        edit_power_state(pw, intents, |next| next.step_field(field, i32::from(delta)));
     } else if text_changed {
         form.ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft.clone()));
-        let trimmed = draft.trim();
-        if trimmed.is_empty() {
-            state.effect_input_errors.remove(cfg.id_prefix);
-            edit_power_state(pw, intents, |next| {
-                on_set(next, None);
-                if cfg.derive_eff {
-                    next.standardized_effect = next.derived_standardized_effect();
-                }
-            });
-        } else if let Some(parsed) = parse_localized_number_input(trimmed, preset).filter(|v| v.is_finite()) {
-            state.effect_input_errors.remove(cfg.id_prefix);
-            edit_power_state(pw, intents, |next| {
-                on_set(next, Some(parsed));
-                if cfg.derive_eff {
-                    next.standardized_effect = next.derived_standardized_effect();
-                }
-            });
-        } else {
-            let clean_label = cfg.label.trim().trim_end_matches([':', '：', ' ']);
-            let body = tr(&preset.locale, "numeric_error.invalid").replace("{value}", trimmed);
-            let msg = if clean_label.is_empty() { body } else { format!("{clean_label}: {body}") };
-            state.effect_input_errors.insert(cfg.id_prefix.to_owned(), msg);
+        let mut outcome = Ok(());
+        edit_power_state(pw, intents, |next| outcome = apply_typed_effect_value(next, field, &draft, preset));
+        match outcome {
+            Ok(()) => {
+                state.effect_input_errors.remove(&prefix);
+            }
+            Err(reason) => {
+                state.effect_input_errors.insert(prefix.clone(), reason);
+            }
         }
     } else if !has_focus && !has_err && draft != canonical {
         form.ui.ctx().data_mut(|d| d.insert_temp(draft_id, canonical));
     }
 
-    if let Some(err) = state.effect_input_errors.get(cfg.id_prefix) {
-        form.inline_field_error(&format!("{}.error", cfg.id_prefix), err);
+    if let Some(err) = state.effect_input_errors.get(&prefix) {
+        form.inline_field_error(&format!("{}.error", prefix), err);
     }
 }
 
@@ -236,89 +270,30 @@ fn paint_step_btn(ui: &egui::Ui, tokens: &super::super::Tokens, rect: Rect, resp
     }
 }
 
-pub(super) fn render_stage2_log_rank_inputs(
-    form: &mut FormCtx<'_>,
-    pw: &PowerWizardState,
-    state: &mut PowerStudioEguiState,
-    preset: &LocalePreset,
-    intents: &mut PendingUiIntents,
-) {
-    let mut ctx = PilotRowCtx { pw, state, preset, intents };
-    render_pilot_numeric_row(
-        form,
-        &mut ctx,
-        PilotNumericCfg {
-            id_prefix: "power.pilot.hr",
-            label: tr(form.tokens.locale, "pw.pilot.hr"),
-            value: pw.survival_hazard_ratio,
-            decimals: 2,
-            hint: "HR",
-            derive_eff: false,
-        },
-        |next, val| {
-            next.survival_hazard_ratio = val.map(|v| v.clamp_or_lo(0.10, 5.0));
-            next.sync_survival_proportions();
-        },
-        |next, d| {
-            let base = next.survival_hazard_ratio.unwrap_or(1.0);
-            next.survival_hazard_ratio = Some((base + f64::from(d) * 0.05).clamp_or_lo(0.10, 5.0));
-            next.sync_survival_proportions();
-        },
-    );
-    render_pilot_numeric_row(
-        form,
-        &mut ctx,
-        PilotNumericCfg {
-            id_prefix: "power.pilot.evprob",
-            label: tr(form.tokens.locale, "pw.pilot.evprob"),
-            value: pw.survival_event_prob_set.then_some(pw.survival_event_prob).flatten(),
-            decimals: 2,
-            hint: "Optional",
-            derive_eff: false,
-        },
-        |next, val| match val {
-            Some(v) => {
-                next.survival_event_prob_set = true;
-                next.survival_event_prob = Some(v.clamp_or_lo(0.05, 0.95));
-                next.sync_survival_proportions();
-            }
-            None => {
-                next.survival_event_prob_set = false;
-                next.survival_event_prob = None;
-                next.survival_event_prob_group2 = None;
-            }
-        },
-        |next, d| {
-            next.survival_event_prob_set = true;
-            let base = next.survival_event_prob.unwrap_or(0.0);
-            next.survival_event_prob = Some((base + f64::from(d) * 0.05).clamp_or_lo(0.05, 0.95));
-            next.sync_survival_proportions();
-        },
-    );
+/// Event probabilities, events-only mode, and a planned number of events; shown in both input modes.
+pub(super) fn render_log_rank_event_inputs(form: &mut FormCtx<'_>, ctx: &mut PilotRowCtx<'_>) {
+    render_effect_row(form, ctx, PowerField::EventProb);
+    render_effect_row(form, ctx, PowerField::EventProbGroup2);
+    let pw = ctx.pw;
     if form.modal_checkbox(
         "power.pilot.evprob.events_only",
         "Events-only mode (do not convert required events to total subjects)",
         !pw.survival_event_prob_set,
         &crate::modal_predicates::ControlEnablement::enabled(),
     ) {
-        edit_power_state(pw, ctx.intents, |next| {
-            next.survival_event_prob_set = !next.survival_event_prob_set;
-            if next.survival_event_prob_set {
-                next.sync_survival_proportions();
-            } else {
-                next.survival_event_prob_group2 = None;
-            }
-        });
+        for field in [PowerField::EventProb, PowerField::EventProbGroup2] {
+            ctx.state.effect_input_errors.remove(&field.widget_prefix());
+        }
+        ctx.state.effect_input_generation = ctx.state.effect_input_generation.wrapping_add(1);
+        edit_power_state(pw, ctx.intents, |next| next.survival_event_prob_set = !next.survival_event_prob_set);
+    }
+    if pw.solve_target != PowerSolveTarget::SampleSize {
+        render_effect_row(form, ctx, PowerField::TargetEvents);
     }
 }
 
-pub(super) fn render_stage2_paired_t_inputs(
-    form: &mut FormCtx<'_>,
-    pw: &PowerWizardState,
-    state: &mut PowerStudioEguiState,
-    preset: &LocalePreset,
-    intents: &mut PendingUiIntents,
-) {
+pub(super) fn render_stage2_paired_t_inputs(form: &mut FormCtx<'_>, ctx: &mut PilotRowCtx<'_>) {
+    let pw = ctx.pw;
     if let Some(mode) = form.segmented_row([
         SegmentItem::new(
             "power.effect_mode.means_and_sd",
@@ -333,7 +308,7 @@ pub(super) fn render_stage2_paired_t_inputs(
             pw.effect_mode == PowerEffectInputMode::PairedDiffDirect,
         ),
     ]) {
-        edit_power_state(pw, intents, |next| {
+        edit_power_state(pw, ctx.intents, |next| {
             next.effect_mode = mode;
             if mode == PowerEffectInputMode::MeansAndSd
                 && let (Some(m1), Some(md)) = (next.pilot_mean1, next.mean_diff)
@@ -342,163 +317,37 @@ pub(super) fn render_stage2_paired_t_inputs(
             }
         });
     }
-    let locale = form.tokens.locale;
-    let one_sided_less = !pw.two_tailed && !pw.one_sided_greater && pw.family.supports_one_sided();
-    let mut ctx = PilotRowCtx { pw, state, preset, intents };
-    render_pilot_numeric_row(
-        form,
-        &mut ctx,
-        PilotNumericCfg {
-            id_prefix: "power.pilot.mean_diff",
-            label: tr(locale, "pw.pilot.paired_diff"),
-            value: pw.mean_diff,
-            decimals: 2,
-            hint: "Δ",
-            derive_eff: true,
-        },
-        |next, val| {
-            next.mean_diff = val;
-            if let (Some(m1), Some(md)) = (next.pilot_mean1, next.mean_diff) {
-                next.pilot_mean2 = Some(m1 + md);
-            }
-        },
-        move |next, d| {
-            let raw = next.mean_diff.unwrap_or(0.0) + f64::from(d) * 0.5;
-            next.mean_diff = Some(if one_sided_less { raw.min(-0.05) } else { raw.max(0.05) });
-            if let (Some(m1), Some(md)) = (next.pilot_mean1, next.mean_diff) {
-                next.pilot_mean2 = Some(m1 + md);
-            }
-        },
-    );
+    render_effect_row(form, ctx, PowerField::MeanDiff);
     if pw.effect_mode == PowerEffectInputMode::PairedDiffDirect {
-        render_pilot_numeric_row(
-            form,
-            &mut ctx,
-            PilotNumericCfg {
-                id_prefix: "power.pilot.paired_sd",
-                label: tr(locale, "pw.pilot.paired_sdd"),
-                value: pw.paired_sd_diff,
-                decimals: 2,
-                hint: "SD",
-                derive_eff: true,
-            },
-            |next, val| next.paired_sd_diff = val,
-            |next, d| {
-                let raw = next.paired_sd_diff.unwrap_or(0.0) + f64::from(d) * 0.5;
-                next.paired_sd_diff = Some(raw.max(0.05));
-            },
-        );
+        render_effect_row(form, ctx, PowerField::PairedSdDiff);
     } else {
-        render_pilot_numeric_row(
-            form,
-            &mut ctx,
-            PilotNumericCfg {
-                id_prefix: "power.pilot.sd",
-                label: tr(locale, "pw.pilot.per_cond_sd"),
-                value: pw.sd,
-                decimals: 2,
-                hint: "SD",
-                derive_eff: true,
-            },
-            |next, val| next.sd = val,
-            |next, d| {
-                let raw = next.sd.unwrap_or(0.0) + f64::from(d) * 0.5;
-                next.sd = Some(raw.max(0.05));
-            },
-        );
-        render_pilot_numeric_row(
-            form,
-            &mut ctx,
-            PilotNumericCfg {
-                id_prefix: "power.pilot.corr",
-                label: tr(locale, "pw.pilot.within_corr"),
-                value: pw.within_pair_correlation,
-                decimals: 2,
-                hint: "r",
-                derive_eff: true,
-            },
-            |next, val| next.within_pair_correlation = val.map(|v| v.clamp_or_lo(-0.90, 0.95)),
-            |next, d| {
-                let raw = next.within_pair_correlation.unwrap_or(0.0) + f64::from(d) * 0.05;
-                next.within_pair_correlation = Some(raw.clamp_or_lo(-0.90, 0.95));
-            },
-        );
+        for field in [PowerField::Sd, PowerField::SdGroup2, PowerField::Correlation] {
+            render_effect_row(form, ctx, field);
+        }
     }
 }
 
-pub(super) fn render_stage2_anova_inputs(
-    form: &mut FormCtx<'_>,
-    pw: &PowerWizardState,
-    state: &mut PowerStudioEguiState,
-    preset: &LocalePreset,
-    intents: &mut PendingUiIntents,
-) {
-    let k = pw.anova_groups.clamp_or_lo(2, 24);
-    let mut cur_means = pw.group_means.clone();
-    cur_means.resize(k, None);
-    let mut ctx = PilotRowCtx { pw, state, preset, intents };
+pub(super) fn render_stage2_anova_inputs(form: &mut FormCtx<'_>, ctx: &mut PilotRowCtx<'_>) {
+    let k = ctx.pw.group_means.len();
     let render_group_rows = |sub: &mut FormCtx<'_>, ctx: &mut PilotRowCtx<'_>| {
-        for (g_idx, &g_val) in cur_means.iter().take(k).enumerate() {
-            let pid = format!("power.pilot.group_{g_idx}");
-            let lbl = format!("Group {} Mean", g_idx + 1);
-            let means_set = cur_means.clone();
-            let means_step = cur_means.clone();
-            render_pilot_numeric_row(
-                sub,
-                ctx,
-                PilotNumericCfg { id_prefix: &pid, label: &lbl, value: g_val, decimals: 2, hint: "Mean", derive_eff: true },
-                |next, val| {
-                    next.group_means = means_set;
-                    if let Some(slot) = next.group_means.get_mut(g_idx) {
-                        *slot = val;
-                    }
-                    next.effect_mode = PowerEffectInputMode::MeansAndSd;
-                },
-                |next, d| {
-                    next.group_means = means_step;
-                    if let Some(slot) = next.group_means.get_mut(g_idx) {
-                        *slot = Some(slot.unwrap_or(0.0) + f64::from(d) * 0.5);
-                    }
-                    next.effect_mode = PowerEffectInputMode::MeansAndSd;
-                },
-            );
+        for idx in 0..k {
+            render_effect_row(sub, ctx, PowerField::GroupMean(idx));
         }
     };
     if k > 8 {
         let tokens = form.tokens;
         egui::ScrollArea::vertical().id_salt("power.anova.groups_scroll").max_height(220.0).auto_shrink([false, true]).show(form.ui, |ui| {
             let mut scroll_form = FormCtx::modal(ui, tokens, form.meta);
-            render_group_rows(&mut scroll_form, &mut ctx);
+            render_group_rows(&mut scroll_form, ctx);
         });
     } else {
-        render_group_rows(form, &mut ctx);
+        render_group_rows(form, ctx);
     }
-    render_pilot_numeric_row(
-        form,
-        &mut ctx,
-        PilotNumericCfg {
-            id_prefix: "power.pilot.sd",
-            label: tr(form.tokens.locale, "pw.pilot.within_group_sd"),
-            value: pw.sd,
-            decimals: 2,
-            hint: "SD",
-            derive_eff: true,
-        },
-        |next, val| next.sd = val,
-        |next, d| {
-            let raw = next.sd.unwrap_or(0.0) + f64::from(d) * 0.5;
-            next.sd = Some(raw.max(0.05));
-        },
-    );
+    render_effect_row(form, ctx, PowerField::Sd);
 }
 
-pub(super) fn render_stage2_regression_inputs(
-    form: &mut FormCtx<'_>,
-    pw: &PowerWizardState,
-    state: &mut PowerStudioEguiState,
-    preset: &LocalePreset,
-    intents: &mut PendingUiIntents,
-) {
+pub(super) fn render_stage2_regression_inputs(form: &mut FormCtx<'_>, ctx: &mut PilotRowCtx<'_>) {
+    let pw = ctx.pw;
     if let Some(mode) = form.segmented_row([
         SegmentItem::new(
             "power.effect_mode.slope",
@@ -513,92 +362,13 @@ pub(super) fn render_stage2_regression_inputs(
             pw.effect_mode == PowerEffectInputMode::RegressionRSquared,
         ),
     ]) {
-        edit_power_state(pw, intents, |next| next.effect_mode = mode);
+        edit_power_state(pw, ctx.intents, |next| next.effect_mode = mode);
     }
-    let locale = form.tokens.locale;
-    let mut ctx = PilotRowCtx { pw, state, preset, intents };
     if pw.effect_mode == PowerEffectInputMode::RegressionRSquared {
-        render_pilot_numeric_row(
-            form,
-            &mut ctx,
-            PilotNumericCfg {
-                id_prefix: "power.pilot.r2",
-                label: tr(locale, "pw.pilot.r2"),
-                value: pw.r_squared,
-                decimals: 3,
-                hint: "R²",
-                derive_eff: true,
-            },
-            |next, val| next.r_squared = val.map(|v| v.clamp_or_lo(0.001, 0.999)),
-            |next, d| {
-                let raw = next.r_squared.unwrap_or(0.0) + f64::from(d) * 0.05;
-                next.r_squared = Some(raw.clamp_or_lo(0.01, 0.95));
-            },
-        );
-        return;
+        render_effect_row(form, ctx, PowerField::RSquared);
+    } else {
+        for field in [PowerField::Slope, PowerField::SigmaX, PowerField::SigmaEps] {
+            render_effect_row(form, ctx, field);
+        }
     }
-    let one_sided_less = !pw.two_tailed && !pw.one_sided_greater && pw.family.supports_one_sided();
-    render_pilot_numeric_row(
-        form,
-        &mut ctx,
-        PilotNumericCfg {
-            id_prefix: "power.pilot.beta1",
-            label: tr(locale, "pw.pilot.slope"),
-            value: pw.beta1,
-            decimals: 2,
-            hint: "β₁",
-            derive_eff: true,
-        },
-        |next, val| {
-            next.beta1 = val;
-            next.effect_mode = PowerEffectInputMode::RegressionSlope;
-        },
-        move |next, d| {
-            let raw = next.beta1.unwrap_or(0.0) + f64::from(d) * 0.2;
-            next.beta1 = Some(if one_sided_less { raw.min(-0.05) } else { raw.max(0.05) });
-            next.effect_mode = PowerEffectInputMode::RegressionSlope;
-        },
-    );
-    render_pilot_numeric_row(
-        form,
-        &mut ctx,
-        PilotNumericCfg {
-            id_prefix: "power.pilot.sigma_x",
-            label: tr(locale, "pw.pilot.pred_sd"),
-            value: pw.sigma_x,
-            decimals: 2,
-            hint: "σ_x",
-            derive_eff: true,
-        },
-        |next, val| {
-            next.sigma_x = val;
-            next.effect_mode = PowerEffectInputMode::RegressionSlope;
-        },
-        |next, d| {
-            let raw = next.sigma_x.unwrap_or(0.0) + f64::from(d) * 0.25;
-            next.sigma_x = Some(raw.max(0.05));
-            next.effect_mode = PowerEffectInputMode::RegressionSlope;
-        },
-    );
-    render_pilot_numeric_row(
-        form,
-        &mut ctx,
-        PilotNumericCfg {
-            id_prefix: "power.pilot.sigma_eps",
-            label: tr(locale, "pw.pilot.resid_sd"),
-            value: pw.sigma_eps,
-            decimals: 2,
-            hint: "σ_ε",
-            derive_eff: true,
-        },
-        |next, val| {
-            next.sigma_eps = val;
-            next.effect_mode = PowerEffectInputMode::RegressionSlope;
-        },
-        |next, d| {
-            let raw = next.sigma_eps.unwrap_or(0.0) + f64::from(d) * 0.25;
-            next.sigma_eps = Some(raw.max(0.05));
-            next.effect_mode = PowerEffectInputMode::RegressionSlope;
-        },
-    );
 }

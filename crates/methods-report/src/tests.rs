@@ -1394,3 +1394,18 @@ fn drawn_only_curve_reports_the_values_it_was_drawn_with() -> Result<(), Box<dyn
     }
     Ok(())
 }
+
+#[test]
+fn a_detectable_effect_plan_does_not_report_a_difference_that_was_not_entered() {
+    let text = |mean_diff| {
+        describe_power_analysis_spec(&curvebook_doc::PowerAnalysisSpec {
+            solve_target: curvebook_doc::PowerSolveTarget::DetectableEffect,
+            sample_size: Some(26.0),
+            effect: curvebook_doc::PowerEffectSpec::MeanDiffAndSd { mean_diff, sd: 2.0, sd_group2: Some(4.0), within_pair_correlation: None },
+            ..Default::default()
+        })
+    };
+    let blank = text(0.0);
+    assert!(!blank.contains("mean difference") && blank.contains("SD = 2, group 2 SD = 4"), "{blank}");
+    assert!(text(1.0).contains("mean difference = 1, SD = 2"));
+}

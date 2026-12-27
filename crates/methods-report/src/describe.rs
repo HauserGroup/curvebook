@@ -854,11 +854,19 @@ fn describe_power_analysis_spec_base(spec: &PowerAnalysisSpec) -> String {
         | PowerTestFamily::OneSampleT
         | PowerTestFamily::SimpleLinearRegression => String::from(spec.family.label()),
     };
+    // A detectable-effect plan solves for the difference, so zero there means that none was entered.
+    let assumed = |name: &str, value: f64| {
+        if spec.solve_target == curvebook_doc::PowerSolveTarget::DetectableEffect && value == 0.0 {
+            String::new()
+        } else {
+            format!("{name} = {}, ", format_exact_float(value))
+        }
+    };
     let effect_desc = match &spec.effect {
         PowerEffectSpec::Unspecified => String::from("effect size solved or left unspecified"),
         PowerEffectSpec::Standardized(d) => format!("standardized {} = {}", spec.family.default_effect_label(), format_exact_float(*d)),
         PowerEffectSpec::MeanDiffAndSd { mean_diff, sd, sd_group2, within_pair_correlation } => {
-            let mut extra = format!("mean difference = {}, SD = {}", format_exact_float(*mean_diff), format_exact_float(*sd));
+            let mut extra = format!("{}SD = {}", assumed("mean difference", *mean_diff), format_exact_float(*sd));
             if let Some(sd2) = sd_group2 {
                 let _ = write!(extra, ", group 2 SD = {}", format_exact_float(*sd2));
             }
@@ -868,7 +876,7 @@ fn describe_power_analysis_spec_base(spec: &PowerAnalysisSpec) -> String {
             extra
         }
         PowerEffectSpec::PairedDiff { mean_diff, sd_diff } => {
-            format!("paired mean difference = {}, SD of differences = {}", format_exact_float(*mean_diff), format_exact_float(*sd_diff))
+            format!("{}SD of differences = {}", assumed("paired mean difference", *mean_diff), format_exact_float(*sd_diff))
         }
         PowerEffectSpec::GroupMeansAndSd { means, within_sd } => {
             format!("{} group means with within-group SD = {}", means.len(), format_exact_float(*within_sd))
@@ -881,8 +889,8 @@ fn describe_power_analysis_spec_base(spec: &PowerAnalysisSpec) -> String {
         }
         PowerEffectSpec::RSquared(r2) => format!("R^2 = {}", format_exact_float(*r2)),
         PowerEffectSpec::RegressionSlope { beta1, sigma_x, sigma_eps } => format!(
-            "slope beta1 = {}, sigma_X = {}, residual sigma_eps = {}",
-            format_exact_float(*beta1),
+            "{}sigma_X = {}, residual sigma_eps = {}",
+            assumed("slope beta1", *beta1),
             format_exact_float(*sigma_x),
             format_exact_float(*sigma_eps)
         ),

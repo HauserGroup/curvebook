@@ -108,6 +108,9 @@ pub struct ScrubUnitFieldState {
     pub drag_current_value: f64,
     pub drag_accum_dx_pt: f32,
     pub last_committed_value: Option<f64>,
+    /// Opt-in: refuse typed values outside the range with a message instead of moving them to its
+    /// edge, and show and step from the model value even when it lies outside the range.
+    pub refuse_out_of_range: bool,
 }
 
 impl Default for ScrubUnitFieldState {
@@ -131,6 +134,7 @@ impl ScrubUnitFieldState {
             drag_current_value: 0.0,
             drag_accum_dx_pt: 0.0,
             last_committed_value: None,
+            refuse_out_of_range: false,
         }
     }
 
