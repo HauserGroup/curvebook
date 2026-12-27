@@ -564,7 +564,10 @@ fn pdf_bundled_font_shapes_combining_mark_and_tabular_ticks_selectably() {
     let stream = String::from_utf8(parsed.page_content_streams()[0].2.clone()).expect("UTF-8 stream");
     let decoded = parsed.decode_page_text(0);
 
-    assert!(decoded.contains("Value x\u{0304} VA To|"), "bundled Liberation Sans must keep x\\u0304 selectable:\n{decoded}");
+    // Liberation Sans GPOS mark positioning shifts `\u{0304}` vertically via a `Ts` rise/restore
+    // transition (same as the synthetic-font test above), so `decode_page_text` splits the run at `Ts`.
+    assert!(decoded.contains("Value x|\u{0304}| VA To|"), "bundled Liberation Sans must keep x\\u0304 selectable:\n{decoded}");
+    assert!(stream.contains(" Ts\n") && stream.contains("0 Ts\n"), "expected GPOS mark Ts rise & restore:\n{stream}");
     assert!(decoded.contains("0123456789|"), "tabular ticks must round-trip via /ToUnicode:\n{decoded}");
     assert!(!stream.contains(" m\n"), "bundled Liberation Sans covers x\\u0304 without outline fallback:\n{stream}");
     let cid_id =
