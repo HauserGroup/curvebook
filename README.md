@@ -33,7 +33,7 @@
 </p>
 
 > [!NOTE]
-> **Pre-1.0 release (`v0.3.0`).** Ready for everyday lab work. If a result looks wrong, a file will not open, or something is unclear, please [open an issue](https://github.com/HauserGroup/curvebook/issues) with a screenshot or small example file.
+> **Pre-1.0 release (`v0.4.0`).** Ready for everyday lab work. If a result looks wrong, a file will not open, or something is unclear, please [open an issue](https://github.com/HauserGroup/curvebook/issues) with a screenshot or small example file.
 
 ## A look around
 
