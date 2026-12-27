@@ -19,7 +19,7 @@ use crate::solver::identifiability::Assessment;
 use crate::solver::inference::{
     ResidualDiagnosticsBundle, compute_adj_r_squared, compute_adj_r_squared_with_df, compute_poisson_gof, compute_r_squared,
     compute_residual_diagnostics, compute_rmse, compute_studentized_residuals, compute_weighted_gof, information_criteria_from_poisson_ll,
-    poisson_information_criteria, poisson_log_likelihood_from_obs, predicted_y_neg_log_weight_sum,
+    poisson_information_criteria, poisson_log_likelihood_from_obs, predicted_y_neg_log_weight_sum, total_sum_of_squares,
 };
 use crate::solver::irls::{fit_cauchy_irls, fit_cauchy_predicted_y_irls, fit_poisson_irls, fit_predicted_y_irls};
 use crate::solver::layout::{
@@ -212,18 +212,7 @@ pub(in crate::solver) fn fit_single_or_shared(
     let unc_identifiability = finalized.identifiability;
     let assembled = finalized.assembled;
 
-    let mut y_mean_acc = NeumaierSum::new();
-    for rec in &obs {
-        y_mean_acc.add((rec.rep_n as f64) * rec.point.y);
-    }
-    let y_mean = y_mean_acc.total() / (n_obs as f64);
-    let mut tss_acc = NeumaierSum::new();
-    for rec in &obs {
-        let d = rec.point.y - y_mean;
-        tss_acc.add((rec.rep_n as f64) * d * d);
-        tss_acc.add(rec.raw_ss_within);
-    }
-    let tss = tss_acc.total();
+    let tss = total_sum_of_squares(obs.iter().map(|rec| (rec.point.y, rec.rep_n as f64, rec.raw_ss_within)));
     let is_robust = config.method == FitMethod::RobustCauchy;
     let inference_availability = if is_robust { InferenceAvailability::NotApplicableInRobustMode } else { InferenceAvailability::Available };
     let is_poisson = config.method == FitMethod::PoissonDeviance;
@@ -964,7 +953,6 @@ pub(in crate::solver) fn fit_independent_datasets(
     let mut max_iterations = 0_usize;
     let mut total_weighted_ss = NeumaierSum::new();
     let mut total_raw_rss = NeumaierSum::new();
-    let mut total_y_sum = NeumaierSum::new();
     let mut n_obs = 0_usize;
     let mut pooled_k_free = 0_usize;
 
@@ -1041,7 +1029,6 @@ pub(in crate::solver) fn fit_independent_datasets(
                 all_y_hat.push(yh);
                 all_raw_residuals.push(res);
                 all_moments.push((obs_mom.1, obs_mom.3));
-                total_y_sum.add((obs_mom.1 as f64) * pt.y);
                 n_obs += obs_mom.1;
             }
         }
@@ -1088,14 +1075,7 @@ pub(in crate::solver) fn fit_independent_datasets(
     let weighted_ss = if n_obs > 0 { total_weighted_ss.total() } else { f64::NAN };
     let pool_k = if any_converged { pooled_k_free } else { k_free };
     let df = n_obs.saturating_sub(pool_k);
-    let y_mean = if n_obs > 0 { total_y_sum.total() / (n_obs as f64) } else { 0.0 };
-    let mut tss_acc = NeumaierSum::new();
-    for (pt, &(rep_n, ss_w)) in all_points.iter().zip(all_moments.iter()) {
-        let d = pt.y - y_mean;
-        tss_acc.add((rep_n as f64) * d * d);
-        tss_acc.add(ss_w);
-    }
-    let tss = tss_acc.total();
+    let tss = total_sum_of_squares(all_points.iter().zip(all_moments.iter()).map(|(pt, &(rep_n, ss_w))| (pt.y, rep_n as f64, ss_w)));
     let is_poisson = config.method == FitMethod::PoissonDeviance;
     let r_squared = if n_obs > 0 { compute_r_squared(raw_rss, tss, n_obs) } else { f64::NAN };
     let adj_r_squared = if n_obs > 0 { compute_adj_r_squared(r_squared, n_obs, df) } else { f64::NAN };

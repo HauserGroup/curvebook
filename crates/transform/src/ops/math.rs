@@ -988,6 +988,27 @@ impl MathTransformState<'_> {
         self.apply_eval_result_to_cell(cell, res, loc.row_idx, loc.col_title);
     }
 
+    /// Slope `g'(mean)` for scaling the spread from `lo` to `hi` around `mean`, or the reason why a
+    /// first-order approximation says nothing about that interval (Casella & Berger 2002, §5.5.4).
+    fn delta_method_slope(&mut self, op: &CompiledOp, (lo, mean, hi): (f64, f64, f64), loc: RowTransformLoc<'_>) -> DeltaSlope {
+        let Some(slope) = op.derivative(mean, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter) else {
+            return DeltaSlope::OutsideDomain;
+        };
+        if hi <= lo {
+            return DeltaSlope::Usable(slope);
+        }
+        if slope == 0.0 {
+            return match op.transform_interval(lo, hi, Some(mean), loc, self.info, &mut self.rng_counter) {
+                IntervalImage::Bounded { lo, hi, .. } if hi == lo => DeltaSlope::Usable(0.0),
+                _ => DeltaSlope::Invalid("first-order delta method is degenerate at a stationary turning point; spread blanked"),
+            };
+        }
+        if matches!(op, CompiledOp::Preset(MathTransformPreset::Reciprocal) | CompiledOp::HanesWoolfY) && lo <= 0.0 && hi >= 0.0 {
+            return DeltaSlope::Invalid("spread interval crosses a transform discontinuity; spread blanked");
+        }
+        DeltaSlope::Usable(slope)
+    }
+
     fn transform_parametric_summary(
         &mut self,
         row_cells: &mut [Cell],
@@ -1037,47 +1058,16 @@ impl MathTransformState<'_> {
         let mut spread_warned = false;
         let abs_spread_out = match err_mode {
             ErrorPropagationMode::FirstOrderDeltaMethod => {
-                let deriv = op.derivative(mean_in, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter);
-                if abs_spread_in > 0.0 && deriv == Some(0.0) {
-                    match op.transform_interval(
-                        mean_in - abs_spread_in,
-                        mean_in + abs_spread_in,
-                        Some(mean_in),
-                        loc,
-                        self.info,
-                        &mut self.rng_counter,
-                    ) {
-                        IntervalImage::Bounded { lo, hi, .. } if hi == lo => Some(0.0),
-                        _ => {
-                            if !spread_excluded {
-                                self.warnings.push_cell(
-                                    loc.row_idx,
-                                    loc.col_title,
-                                    "first-order delta method is degenerate at a stationary turning point; spread blanked",
-                                    || String::from("first-order delta method is degenerate at a stationary turning point; spread blanked"),
-                                );
-                                spread_warned = true;
-                            }
-                            None
+                match self.delta_method_slope(op, (mean_in - abs_spread_in, mean_in, mean_in + abs_spread_in), loc) {
+                    DeltaSlope::Usable(d) => Some(d.abs() * abs_spread_in),
+                    DeltaSlope::OutsideDomain => None,
+                    DeltaSlope::Invalid(reason) => {
+                        if !spread_excluded {
+                            self.warnings.push_cell(loc.row_idx, loc.col_title, reason, || String::from(reason));
+                            spread_warned = true;
                         }
+                        None
                     }
-                } else if abs_spread_in > 0.0
-                    && matches!(op, CompiledOp::Preset(MathTransformPreset::Reciprocal) | CompiledOp::HanesWoolfY)
-                    && mean_in - abs_spread_in <= 0.0
-                    && mean_in + abs_spread_in >= 0.0
-                {
-                    if !spread_excluded {
-                        self.warnings.push_cell(
-                            loc.row_idx,
-                            loc.col_title,
-                            "spread interval crosses a transform discontinuity; spread blanked",
-                            || String::from("spread interval crosses a transform discontinuity; spread blanked"),
-                        );
-                        spread_warned = true;
-                    }
-                    None
-                } else {
-                    deriv.map(|d| d.abs() * abs_spread_in)
                 }
             }
             ErrorPropagationMode::ReplicateEndpoints => {
@@ -1170,7 +1160,20 @@ impl MathTransformState<'_> {
         let high_excluded = c2.excluded;
         match err_mode {
             ErrorPropagationMode::FirstOrderDeltaMethod => {
-                let deriv = op.derivative(mean_in, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter);
+                let lo_in = low_in.map_or(mean_in, |d| mean_in - d);
+                let hi_in = high_in.map_or(mean_in, |u| mean_in + u);
+                let deriv = match self.delta_method_slope(op, (lo_in, mean_in, hi_in), loc) {
+                    DeltaSlope::Usable(d) => Some(d),
+                    DeltaSlope::OutsideDomain => None,
+                    DeltaSlope::Invalid(reason) => {
+                        c1.value = CellValue::Empty;
+                        c2.value = CellValue::Empty;
+                        if (!low_excluded && low_in.is_some()) || (!high_excluded && high_in.is_some()) {
+                            self.warnings.push_cell(loc.row_idx, loc.col_title, reason, || String::from(reason));
+                        }
+                        return false;
+                    }
+                };
                 let reverses = deriv.is_some_and(|d| d < 0.0);
                 let slope = deriv.map(f64::abs);
                 let out_lo = match (low_in, slope) {
@@ -1372,6 +1375,15 @@ impl MathTransformState<'_> {
         };
         should_swap && swap_error_bound_cells(row_cells)
     }
+}
+
+/// Outcome of [`MathTransformState::delta_method_slope`].
+enum DeltaSlope {
+    Usable(f64),
+    /// The mean lies where the transform has no derivative.
+    OutsideDomain,
+    /// The slope exists but does not describe the spread; holds the warning to show.
+    Invalid(&'static str),
 }
 
 fn apply_interchange_xy(out: &mut DataSheet, selected: &[usize]) -> Result<(), TransformError> {

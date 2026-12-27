@@ -23,7 +23,7 @@ use curvebook_math::format_adaptive_scalar;
 use curvebook_math::sum::NeumaierSum;
 
 use super::auc::append_auc_scalars_and_tab;
-use super::{ci_bounds_cell, format_p_eq_or_lt, format_percent_label};
+use super::{UNDEFINED_R_SQUARED_NOTE, ci_bounds_cell, format_p_eq_or_lt, format_percent_label};
 use crate::linear::{
     DemingOptions, DemingRepeatabilityEstimate, InverseIntervalSet, SimpleLinearOptions, SimpleLinearResult, compare_linear_lines_at_alpha,
     deming_regression, deming_regression_from_duplicate_pairs, fit_linear_points, linear_grid, prepare_linear_points, resolve_linear_grid_bounds,
@@ -36,7 +36,9 @@ use curvebook_fit_models::types::{
 fn record_linear_fit_scalars_and_checklist(result: &mut ResultSheet, data_set_index: usize, label: &str, fit: &SimpleLinearResult) {
     result.scalars.push(ResultScalarEntry { key: "Slope".to_owned(), data_set_index: Some(data_set_index), value: fit.slope, units: None });
     result.scalars.push(ResultScalarEntry { key: "YIntercept".to_owned(), data_set_index: Some(data_set_index), value: fit.intercept, units: None });
-    result.scalars.push(ResultScalarEntry { key: "R2".to_owned(), data_set_index: Some(data_set_index), value: fit.r_squared, units: None });
+    if fit.r_squared.is_finite() {
+        result.scalars.push(ResultScalarEntry { key: "R2".to_owned(), data_set_index: Some(data_set_index), value: fit.r_squared, units: None });
+    }
     if let Some(x_int) = fit.x_intercept {
         result.scalars.push(ResultScalarEntry { key: "XIntercept".to_owned(), data_set_index: Some(data_set_index), value: x_int, units: None });
     }
@@ -219,6 +221,9 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
     }
     if x_filter.is_some() {
         append_linear_observation_counts(&mut summary_tab, fits.iter().map(|(_, _, f, _)| [f.n, f.n_excluded_by_range, f.df_residual]));
+    }
+    if fits.iter().any(|(_, _, f, _)| f.r_squared.is_nan()) {
+        summary_tab.push_footnote(UNDEFINED_R_SQUARED_NOTE);
     }
     if lin_spec.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
         summary_tab.push_footnote("Replicates within each row were collapsed to unweighted row means (1 observation per row).");

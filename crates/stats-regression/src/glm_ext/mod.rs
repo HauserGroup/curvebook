@@ -44,6 +44,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod diagnostics_oos;
 
+use crate::regression::eta_step::EtaStepLimit;
 use crate::regression::{LinearRegressionCoreSpec, LinearTermEstimate, MultipleLinearResult, solve_linear_regression_core};
 use curvebook_stats_core::error::{CancellableStatsError, StatsError};
 use curvebook_stats_core::primitives::regression::solve_profile_ci_bound;
@@ -708,6 +709,7 @@ where
     }
     let grad_tol = 1e-7 * (n as f64).max(1.0) * y_scale;
     let conv_grad_tol = 1e-10 * y_scale;
+    let mut step_limit = EtaStepLimit::new(8.0);
     for _ in 0..80 {
         if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
             return None;
@@ -737,7 +739,7 @@ where
         if max_eta < 1e-11 && max_step < 1e-11 {
             return Some(ll_curr);
         }
-        let mut scale = if max_eta > 8.0 { 8.0 / max_eta } else { 1.0 };
+        let mut scale = step_limit.initial_scale(max_eta);
         let mut accepted = false;
         for _ in 0..24 {
             let cand: Vec<f64> = b_warm.iter().zip(step.iter()).map(|(&b, &s)| b + scale * s).collect();
@@ -749,6 +751,7 @@ where
                 ll_curr = ll_c;
                 means = m_c;
                 accepted = true;
+                step_limit.accepted(max_eta, scale);
                 if delta < 1e-12 && max_eta * scale < 1e-9 {
                     return Some(ll_curr);
                 }
@@ -974,7 +977,7 @@ fn eval_negbin_offset_ll_into(
         for (j, &bj) in b_rest.iter().enumerate().take(q) {
             eta += x_rest.get(r, j).unwrap_or(0.0) * bj;
         }
-        if !eta.is_finite() || eta > 700.0 || eta < -700.0 {
+        if !eta.is_finite() || eta > 700.0 {
             return None;
         }
         let mu = eta.exp();

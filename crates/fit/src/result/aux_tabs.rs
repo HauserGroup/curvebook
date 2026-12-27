@@ -21,7 +21,7 @@ use super::tabs::{
 use super::{bounded_suffixed_str, ci_bounds_cell, format_percent_label};
 use crate::solver::{
     ContrastCiMethod, CurveParameterContrastReport, FittedDatasetResult, InterpolatedUnknown, ModelComparisonOutcome, ModelComparisonQuestionResult,
-    NonlinearFitResult, ordered_nested_roles,
+    NonlinearFitResult, dataset_title_values, ordered_nested_roles,
 };
 use curvebook_fit_models::types::DatasetSeries;
 
@@ -388,7 +388,7 @@ struct ParamSummaryRow {
 
 fn collect_parameter_summary_rows(
     fit: &NonlinearFitResult,
-    datasets: &[DatasetSeries],
+    title_xs: &HashMap<usize, f64>,
     target_param: &str,
     nl_spec: &NonlinearFitSpec,
 ) -> Vec<ParamSummaryRow> {
@@ -426,7 +426,7 @@ fn collect_parameter_summary_rows(
     };
     for (idx, ds_res) in fit.datasets.iter().enumerate() {
         let label = ds_names.get(&ds_res.data_set_index).cloned().unwrap_or_else(|| ds_res.label.clone());
-        let title_x = datasets.iter().find(|d| d.data_set_index == ds_res.data_set_index).and_then(|d| d.column_title_value);
+        let title_x = title_xs.get(&ds_res.data_set_index).copied();
         if !ds_res.is_converged_or_ambiguous() {
             let raw_est = find_param_entry(ds_res.data_set_index, false).map_or(f64::NAN, |p| p.estimate);
             rows_data.push(ParamSummaryRow {
@@ -497,7 +497,7 @@ fn collect_parameter_summary_rows(
 }
 
 /// Emit an analyzable parameter summary `ResultTab` and companion `analyzable_data` (`XyTable`
-/// when all dataset column titles parse to finite numeric values, `ColumnTable` otherwise; §2.5.3).
+/// when all dataset column titles hold numbers on one unit scale, `ColumnTable` otherwise; §2.5.3).
 pub(super) fn append_parameter_summary_tab_and_data(
     result: &mut ResultSheet,
     fit: &NonlinearFitResult,
@@ -506,26 +506,31 @@ pub(super) fn append_parameter_summary_tab_and_data(
     show_se: bool,
     nl_spec: &NonlinearFitSpec,
 ) {
-    let rows_data = collect_parameter_summary_rows(fit, datasets, target_param, nl_spec);
+    let fitted: Vec<&DatasetSeries> =
+        fit.datasets.iter().filter_map(|res| datasets.iter().find(|d| d.data_set_index == res.data_set_index)).collect();
+    let (title_xs, x_unit, unit_note) = match dataset_title_values(&fitted) {
+        Ok(Some((values, unit))) => (fitted.iter().map(|d| d.data_set_index).zip(values).collect(), unit, None),
+        Ok(None) => (HashMap::new(), None, None),
+        Err(err) => (HashMap::new(), None, Some(format!("The column titles give no common X scale, so the columns are shown by name: {err}"))),
+    };
+    let rows_data = collect_parameter_summary_rows(fit, &title_xs, target_param, nl_spec);
     if rows_data.is_empty() {
         return;
     }
 
     let has_numeric_x = rows_data.iter().all(|row| row.title_x.is_some_and(f64::is_finite));
-    let mut tab =
-        if has_numeric_x && show_se {
-            TabBuilder::new("nonlinear_parameter_summary", format!("Parameter Summary ({target_param})"), ResultTabKind::DescriptiveSummary)
-                .headers(["X (Column Title)", target_param, "Std. Error", "Confidence Interval"])
-        } else if has_numeric_x {
-            TabBuilder::new("nonlinear_parameter_summary", format!("Parameter Summary ({target_param})"), ResultTabKind::DescriptiveSummary)
-                .headers(["X (Column Title)", target_param, "Confidence Interval"])
-        } else if show_se {
-            TabBuilder::new("nonlinear_parameter_summary", format!("Parameter Summary ({target_param})"), ResultTabKind::DescriptiveSummary)
-                .headers([target_param, "Std. Error", "Confidence Interval"])
-        } else {
-            TabBuilder::new("nonlinear_parameter_summary", format!("Parameter Summary ({target_param})"), ResultTabKind::DescriptiveSummary)
-                .headers([target_param, "Confidence Interval"])
-        };
+    let mut headers = Vec::with_capacity(4);
+    if has_numeric_x {
+        headers.push(x_unit.as_ref().map_or_else(|| "X (Column Title)".to_owned(), |unit| format!("X (Column Title, {unit})")));
+    }
+    headers.push(target_param.to_owned());
+    if show_se {
+        headers.push("Std. Error".to_owned());
+    }
+    headers.push("Confidence Interval".to_owned());
+    let mut tab = TabBuilder::new("nonlinear_parameter_summary", format!("Parameter Summary ({target_param})"), ResultTabKind::DescriptiveSummary)
+        .headers(headers)
+        .footnotes(unit_note);
 
     for (r_idx, row) in rows_data.iter().enumerate() {
         let (val_cell, se_cell, ci_cell) = if let Some(nc_lbl) = row.not_converged_label {
@@ -579,7 +584,7 @@ pub(super) fn append_parameter_summary_tab_and_data(
     let sheet_title = bounded_suffixed_str(&format!("Parameter Summary ({target_param})"), "", curvebook_doc::MAX_TITLE_BYTES);
     if has_numeric_x {
         if let Ok(mut xy) = XyTable::new(SubcolumnMode::Single, 1, rows_data.len()) {
-            xy.x_title = "Column Title X".to_owned();
+            xy.x_title = x_unit.as_ref().map_or_else(|| "Column Title X".to_owned(), |unit| format!("Column Title X ({unit})"));
             if let Some(ds) = xy.data_sets.first_mut() {
                 ds.title = target_param.to_owned();
             }

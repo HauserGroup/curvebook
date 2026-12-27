@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{
-    ColumnTitleNumericHook, ParameterRule, ParameterScope, RelationalConstraint, RelationalConstraintOp, parse_column_title_numeric_hook_with_unit,
-    resolve_column_title_hooks,
+    ColumnTitleHookError, ColumnTitleNumericHook, ParameterRule, ParameterScope, RelationalConstraint, RelationalConstraintOp,
+    parse_column_title_numeric_hook_with_unit, resolve_column_title_hooks,
 };
 use curvebook_math::linalg::DenseMatrix;
 
@@ -1226,7 +1226,24 @@ fn parse_dataset_title_hook(ds: &DatasetSeries) -> Option<ColumnTitleNumericHook
         }
         return Some(hook);
     }
-    ds.column_title_value.filter(|v| v.is_finite()).map(|value| ColumnTitleNumericHook { value, unit: None })
+    let value = ds.column_title_value.filter(|v| v.is_finite())?;
+    // A grouped series is labelled "level | level"; its value comes from one of those parts, which may name a unit.
+    let part = ds.label.split(" | ").filter_map(|part| parse_column_title_numeric_hook_with_unit(part).ok()).find(|hook| hook.value == value);
+    Some(part.unwrap_or(ColumnTitleNumericHook { value, unit: None }))
+}
+
+/// Title values on a common scale, and the unit of that scale when the titles name one.
+pub(crate) type TitleValues = (Vec<f64>, Option<String>);
+
+/// The number in every data set title on one common unit scale, with that unit when the titles name one.
+/// `Ok(None)` when some title holds no number.
+///
+/// # Errors
+/// Returns [`ColumnTitleHookError`] when the titles use units that cannot be converted into each other.
+pub(crate) fn dataset_title_values(datasets: &[&DatasetSeries]) -> Result<Option<TitleValues>, ColumnTitleHookError> {
+    let parsed: Option<Vec<(&str, ColumnTitleNumericHook)>> =
+        datasets.iter().map(|ds| parse_dataset_title_hook(ds).map(|hook| (ds.label.as_str(), hook))).collect();
+    parsed.map(|hooks| resolve_column_title_hooks(&hooks)).transpose()
 }
 
 fn resolve_dataset_column_title_constants(datasets: &[DatasetSeries], pname: &str) -> Result<Vec<f64>, FitError> {

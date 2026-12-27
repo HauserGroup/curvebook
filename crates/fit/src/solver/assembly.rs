@@ -10,7 +10,7 @@ use curvebook_math::sum::NeumaierSum;
 
 use crate::diagnostics::{CovarianceDiagnostics, compute_rsdr, runs_test_at_alpha};
 use crate::solver::curves::{CurveOverlayContext, InterpolateCtx, build_curve_overlay, interpolate_x_from_y, interpolate_y_from_x, inverse_targets};
-use crate::solver::inference::compute_r_squared;
+use crate::solver::inference::{compute_r_squared, total_sum_of_squares};
 use crate::solver::irls::poisson_deviance;
 use crate::solver::layout::{ObsRecord, ParamBinding, ParameterLayout, dsl_budget_error};
 use crate::solver::lm::{LmRunOutput, fd_step_size};
@@ -453,7 +453,6 @@ pub(in crate::solver) fn assemble_dataset_results(
         let mut ds_rss = NeumaierSum::new();
         let mut ds_y_vals: Vec<(f64, usize, f64)> = Vec::new();
         let mut ds_n = 0_usize;
-        let mut ds_y_sum = NeumaierSum::new();
         let mut scalar_x = true;
         let mut x_min = f64::INFINITY;
         let mut x_max = f64::NEG_INFINITY;
@@ -479,23 +478,11 @@ pub(in crate::solver) fn assemble_dataset_results(
                 ds_rss.add(w_rep * r * r);
                 ds_rss.add(rec.raw_ss_within);
                 ds_n += rec.rep_n;
-                ds_y_sum.add(w_rep * rec.point.y);
                 ds_y_vals.push((rec.point.y, rec.rep_n, rec.raw_ss_within));
             }
         }
         let ds_ss = ds_rss.total();
-        let dtss = if ds_n > 1 {
-            let m = ds_y_sum.total() / (ds_n as f64);
-            let mut dtss_acc = NeumaierSum::new();
-            for &(v, rep_n, ss_w) in &ds_y_vals {
-                let d = v - m;
-                dtss_acc.add((rep_n as f64) * d * d);
-                dtss_acc.add(ss_w);
-            }
-            dtss_acc.total()
-        } else {
-            0.0
-        };
+        let dtss = total_sum_of_squares(ds_y_vals.iter().map(|&(y, rep_n, ss_w)| (y, rep_n as f64, ss_w)));
         let ds_r2 = compute_r_squared(ds_ss, dtss, ds_n);
         let is_robust = cfg.solver.method == FitMethod::RobustCauchy;
         let inference_availability = if is_robust { InferenceAvailability::NotApplicableInRobustMode } else { InferenceAvailability::Available };

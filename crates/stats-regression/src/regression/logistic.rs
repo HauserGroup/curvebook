@@ -13,6 +13,7 @@ use curvebook_math::dist::{chi2_sf, norm_two_sided_isf, norm_two_sided_p, studen
 use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares, svd};
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 
+use super::eta_step::EtaStepLimit;
 use super::{GlmFitOpts, GlmTermEstimate, MultipleLogisticResult};
 use crate::glm_ext::{
     HosmerLemeshowBin, accumulate_weighted_xtx, compute_glm_sandwich_cov, compute_hosmer_lemeshow_bins, profile_ci_logistic_cancellable,
@@ -330,6 +331,7 @@ fn run_logistic_irls_solver(
     let mut converged = false;
     let mut cholesky_failed = false;
     let mut separated = false;
+    let mut step_limit = EtaStepLimit::new(10.0);
 
     for _iter in 0..max_iters {
         let ridge_opt = (ridge > 0.0).then_some((ridge, &*beta, penalize_from));
@@ -353,7 +355,7 @@ fn run_logistic_irls_solver(
         }
         // Damp steps in linear-predictor (`eta`) space rather than coefficient space so correlated
         // predictors with large finite standardized slopes still take full Newton steps.
-        let mut scale = if max_eta_jump > 10.0 { 10.0 / max_eta_jump } else { 1.0 };
+        let mut scale = step_limit.initial_scale(max_eta_jump);
         let mut accepted = false;
         let ll_tol = 1.0e-10 * ll_curr.abs().max(1.0);
         for _ in 0..20 {
@@ -366,6 +368,7 @@ fn run_logistic_irls_solver(
                 resids = r_cand;
                 weights = w_cand;
                 accepted = true;
+                step_limit.accepted(max_eta_jump, scale);
                 let beta_scale = beta.iter().map(|v| v.abs()).fold(1.0_f64, f64::max);
                 if delta < 1.0e-9 * ll_curr.abs().max(1.0) && max_eta_jump * scale < 1.0e-7 && max_step * scale < 1.0e-7 * beta_scale {
                     converged = true;
@@ -524,7 +527,7 @@ pub(super) fn multiple_logistic_regression_with_options(
     // and back-transform Cov(beta) = J I_z^{-1} J^T so shifted predictors never fail conditioning.
     let (ll_unpen, probs_final, _resids_final, weights_final) = eval_logistic_ll(&z_mat, y_binary, &beta_z, 0.0, usize::from(has_const_intercept));
     let info_z_mat = accumulate_weighted_xtx(&z_mat, &weights_final)?;
-    let cov_z = invert_glm_fisher_information(&info_z_mat, &diag_null_z, 1e-8)?;
+    let cov_z = invert_glm_fisher_information(&info_z_mat, &diag_null_z, converged)?;
     let cov_canonical = transform_cov_from_standardized(&cov_z, &means, &scales, has_const_intercept)?;
     let (cov_z_effective, cov_effective) = if dispersion_mode == GlmDispersionMode::RobustSandwich {
         let score_res: Vec<f64> = y_binary.iter().zip(probs_final.iter()).map(|(&y, &pr)| y - pr).collect();
@@ -707,8 +710,11 @@ pub(super) fn fisher_null_diagonal(x: &DenseMatrix, w_null: f64) -> Vec<f64> {
 
 /// Invert the observed/expected GLM Fisher information matrix `I(beta) = X^T W X` (McCullagh &
 /// Nelder 1989, §2.5), returning [`curvebook_math::MathError::SingularMatrix`] whenever `I(beta)`
-/// is rank-deficient or suffers Fisher-weight collapse relative to the intercept-only baseline.
-pub(super) fn invert_glm_fisher_information(info_mat: &DenseMatrix, diag_null: &[f64], diag_floor_ratio: f64) -> Result<DenseMatrix, StatsError> {
+/// is rank-deficient or, for a fit that did not converge, suffers Fisher-weight collapse relative to
+/// the intercept-only baseline. A converged maximum can have little information per predictor when
+/// one row dominates its variance, so only its pivots are checked.
+pub(super) fn invert_glm_fisher_information(info_mat: &DenseMatrix, diag_null: &[f64], converged: bool) -> Result<DenseMatrix, StatsError> {
+    let diag_floor_ratio = if converged { 0.0 } else { 1e-8 };
     let p = info_mat.nrows();
     if let Ok(chol) = cholesky(info_mat) {
         let well_conditioned = (0..p).all(|j| {

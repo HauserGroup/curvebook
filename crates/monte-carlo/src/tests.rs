@@ -814,3 +814,28 @@ fn retained_flagged_fits_are_counted_in_overview_scalars_and_checklist() {
         "checklist must warn when retained flagged fits > 0"
     );
 }
+
+#[test]
+fn only_transforms_that_combine_a_row_keep_the_columns_of_a_row_together() {
+    let baseline = |baseline_kind| TransformAnalysisSpec::RemoveBaseline {
+        baseline_columns: vec![0],
+        operation: curvebook_doc::BaselineOperation::Difference,
+        baseline_kind,
+        retain_unselected_columns: false,
+    };
+    let sample = |stratify_column| TransformAnalysisSpec::RandomSample { seed: 1, sample_size: 4, stratify_column, proportional_allocation: false };
+    for (transform, combines) in [
+        (baseline(None), true),
+        (baseline(Some(BaselineKind::ColumnsRowWise(vec![0]))), true),
+        (baseline(Some(BaselineKind::PairedEveryOtherColumn)), true),
+        (baseline(Some(BaselineKind::ColumnsMean(vec![0]))), false),
+        (baseline(Some(BaselineKind::Constant(2.0))), false),
+        (baseline(Some(BaselineKind::RowRangeMean { start_row: 0, end_row: 1 })), false),
+        (TransformAnalysisSpec::Transpose { swap_row_and_column_titles: true }, true),
+        (sample(Some(0)), true),
+        (sample(None), false),
+        (TransformAnalysisSpec::PruneRows { every_k_rows: 2, average_window: true }, false),
+    ] {
+        assert_eq!(transform_combines_row(&transform), combines, "{transform:?}");
+    }
+}

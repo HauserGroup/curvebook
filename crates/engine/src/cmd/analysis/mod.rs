@@ -1,5 +1,6 @@
 //! Scientific transform, statistical test, curve fit, and result reporting/export commands.
 
+mod column_roles;
 mod compare_groups;
 mod descriptive;
 mod regression_fit;
@@ -34,6 +35,10 @@ pub(crate) use regression_fit::{
     exec_fit_save_user_equation,
 };
 
+use column_roles::{
+    NamedColumns, assign_columns_from_selection, clear_unexplicit_mv_columns_on_selection_change, highest_stored_mv_column,
+    keep_columns_within_selection,
+};
 use spec_build::{
     KeyValidationMode, apply_bool_opt_checked, apply_enum_field, apply_opt_enum_field, apply_usize_field, is_mv_numeric_var, opt_bool_checked,
     opt_f64_checked, opt_str_checked,
@@ -782,9 +787,13 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
     // CB-1685: clear inherited auto-populated MV columns when `selected_data_sets` changes on a partial update,
     // but preserve MV columns explicitly provided inside a full `kind` object (e.g. GUI Edit Parameters modals).
     if explicit_sel && !kind_is_explicit_object && source_kind == curvebook_doc::TableKind::MultipleVariables {
-        clear_unexplicit_mv_columns_on_selection_change(&mut next_kind, &combined, cleaned_patch_val.as_ref());
+        clear_unexplicit_mv_columns_on_selection_change(&mut next_kind, NamedColumns::new(&combined, cleaned_patch_val.as_ref()));
     }
     updated.update_kind(next_kind);
+    if explicit_sel {
+        spec_build::validate_selected_data_sets_for_sheet(source_ds_initial, &updated)?;
+        assign_columns_from_selection(source_ds_initial, &mut updated, NamedColumns::new(&combined, cleaned_patch_val.as_ref()))?;
+    }
     let patch = cleaned_patch_val.as_ref().unwrap_or(&Value::Null);
     let given = (!kind_replaced).then(|| crate::group_refs::GivenReferences::from_params(&[&combined, patch]));
     crate::group_refs::follow_parameter_change(source_ds_initial, &previous, &mut updated, given)?;
@@ -933,13 +942,17 @@ pub(crate) fn exec_analysis_retarget_data(ctx: &mut Ctx<'_>, parsed: RetargetDat
     if new_table_kind == curvebook_doc::TableKind::MultipleVariables {
         let missing_column = highest_stored_mv_column(&updated.kind).is_some_and(|c| c >= new_source_ds.archetype.column_count());
         if selection_changed || missing_column {
-            clear_unexplicit_mv_columns_on_selection_change(&mut updated.kind, &Value::Null, None);
+            clear_unexplicit_mv_columns_on_selection_change(&mut updated.kind, NamedColumns::new(&Value::Null, None));
         }
         if missing_column && !selection_changed {
             reset_notice = Some(format!(
                 "`{new_source}` has fewer columns than the previous table, so the column settings of `{id}` were reset to its defaults"
             ));
         }
+    }
+    if selection_changed {
+        spec_build::validate_selected_data_sets_for_sheet(new_source_ds, &updated)?;
+        keep_columns_within_selection(new_source_ds, &mut updated)?;
     }
     validate_and_resolve_spec_for_sheet(new_source_ds, &mut updated, (source_changed || selection_changed).then_some(explicit_empty_retarget))?;
     if let Some(res) = doc.result_sheet_mut(&id) {
@@ -967,78 +980,6 @@ pub(crate) fn exec_analysis_retarget_data(ctx: &mut Ctx<'_>, parsed: RetargetDat
         }
     }
     Ok(outcome)
-}
-
-fn clear_unexplicit_mv_columns_on_selection_change(kind: &mut AnalysisKind, combined: &Value, patch: Option<&Value>) {
-    let has_explicit = |keys: &[&str]| keys.iter().any(|k| combined.get(*k).is_some() || patch.is_some_and(|p| p.get(*k).is_some()));
-    match kind {
-        AnalysisKind::TwoGroupComparison(tg) => {
-            if !has_explicit(&["mv_group_column", "group_column"]) {
-                tg.mv_group_column = None;
-            }
-            if !has_explicit(&["mv_response_column", "response_column"]) {
-                tg.mv_response_column = None;
-            }
-        }
-        AnalysisKind::NonlinearRegression(nl) => {
-            if !has_explicit(&["mv_x_columns", "x_columns", "x_column"]) {
-                nl.mv_x_columns.clear();
-            }
-            if !has_explicit(&["mv_y_column", "y_column"]) {
-                nl.mv_y_column = None;
-            }
-            if !has_explicit(&["mv_y_columns", "y_columns"]) {
-                nl.mv_y_columns.clear();
-            }
-            if !has_explicit(&["mv_group_columns", "group_columns", "group_column"]) {
-                nl.mv_group_columns.clear();
-            }
-        }
-        AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier {
-            mv_time_column,
-            mv_status_column,
-            mv_status_columns,
-            mv_group_column,
-            mv_group_columns,
-            ..
-        }) => {
-            if !has_explicit(&["mv_time_column", "time_column"]) {
-                *mv_time_column = None;
-            }
-            if !has_explicit(&["mv_status_column", "status_column"]) {
-                *mv_status_column = None;
-            }
-            if !has_explicit(&["mv_status_columns", "status_columns"]) {
-                mv_status_columns.clear();
-            }
-            if !has_explicit(&["mv_group_column", "group_column"]) {
-                *mv_group_column = None;
-            }
-            if !has_explicit(&["mv_group_columns", "group_columns"]) {
-                mv_group_columns.clear();
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Highest column index among the settings [`clear_unexplicit_mv_columns_on_selection_change`] resets.
-fn highest_stored_mv_column(kind: &AnalysisKind) -> Option<usize> {
-    match kind {
-        AnalysisKind::TwoGroupComparison(tg) => tg.mv_group_column.max(tg.mv_response_column),
-        AnalysisKind::NonlinearRegression(nl) => {
-            nl.mv_x_columns.iter().chain(&nl.mv_y_column).chain(&nl.mv_y_columns).chain(&nl.mv_group_columns).copied().max()
-        }
-        AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier {
-            mv_time_column,
-            mv_status_column,
-            mv_status_columns,
-            mv_group_column,
-            mv_group_columns,
-            ..
-        }) => mv_time_column.iter().chain(mv_status_column).chain(mv_status_columns).chain(mv_group_column).chain(mv_group_columns).copied().max(),
-        _ => None,
-    }
 }
 
 fn map_analysis_failure_code(code: ErrorCode, message: &str) -> ErrorCode {

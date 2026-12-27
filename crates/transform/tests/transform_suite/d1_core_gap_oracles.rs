@@ -218,7 +218,7 @@ fn d1_oracle_lineweaver_burk_exact_and_noisy_match_r_4_5_2() {
     let xy_n = xy_single("xy-lb-noisy", &s_lb, &[&v_lb]);
     let rs_n = execute_analysis_transform(
         &xy_n,
-        &AnalysisSpec::new(SheetId::new("res-lbn"), xy_n.id.clone(), lb_kind).unwrap(),
+        &AnalysisSpec::new(SheetId::new("res-lbn"), xy_n.id.clone(), lb_kind.clone()).unwrap(),
         &TransformContext::default(),
     )
     .unwrap();
@@ -237,6 +237,13 @@ fn d1_oracle_lineweaver_burk_exact_and_noisy_match_r_4_5_2() {
             ("r_squared", rs_n.lookup_scalar("Lineweaver-Burk R squared", Some(0)).unwrap().into()),
         ],
     );
+
+    // 3. A constant rate leaves nothing for 1/S to explain, so R squared (1 - SSE/SST = 0/0) is undefined.
+    let flat = xy_single("xy-lb-flat", &[1.0, 2.0, 4.0, 8.0], &[&[0.1; 4]]);
+    let spec = AnalysisSpec::new(SheetId::new("res-lbf"), flat.id.clone(), lb_kind).unwrap();
+    let rs_f = execute_analysis_transform(&flat, &spec, &TransformContext::default()).unwrap();
+    assert_eq!(rs_f.lookup_scalar("Lineweaver-Burk R squared", Some(0)), None);
+    assert_approx_eq(rs_f.lookup_scalar("Apparent Vmax", Some(0)).unwrap(), 0.1, 1e-14, 1e-14, "flat Vmax");
 }
 
 #[test]

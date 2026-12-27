@@ -25,7 +25,7 @@ use curvebook_stats_regression::glm_ext::{
     LinearRegressionOptions, compute_logistic_diagnostics, compute_poisson_diagnostics, multiple_linear_regression_weighted, predict_linear_oos,
     predict_logistic_oos, predict_poisson_oos, profile_ci_logistic, profile_ci_poisson,
 };
-use curvebook_stats_regression::regression::multiple_poisson_regression;
+use curvebook_stats_regression::regression::{multiple_logistic_regression, multiple_negbin_regression, multiple_poisson_regression};
 use curvebook_stats_regression::{StatsError, run_regression_analysis as run_analysis};
 use curvebook_testkit::assert_approx_eq;
 use curvebook_testkit::oracle::{Case, CaseFile};
@@ -1275,4 +1275,51 @@ fn issue_647_glm_nested_1e9_offset_and_single_level_no_intercept_sheet() {
     // oracle: exact analytical line y = 3 + 2 * x on x = 1..6.
     assert_approx_eq(cell_num(&params.rows[0][0]), 3.0, 1e-10, 1e-10, "constant from 1-level G");
     assert_approx_eq(cell_num(&params.rows[1][0]), 2.0, 1e-10, 1e-10, "slope of X");
+}
+
+/// One X value far from the rest puts linear predictors in the hundreds or thousands at the
+/// maximum. The fit must still reach it and report it as converged.
+#[test]
+fn glm_fits_reach_the_maximum_when_one_x_value_lies_far_from_the_rest() {
+    let file = "crates/stats-regression/tests/oracles/distant_predictor_glm.json";
+    let oracles = CaseFile::from_json_str(file, include_str!("../oracles/distant_predictor_glm.json")).expect("valid case file");
+    for case in &oracles.cases {
+        let x = case.input_f64_vec(file, "x").unwrap();
+        let y = case.input_f64_vec(file, "y").unwrap();
+        let design = DenseMatrix::from_fn(x.len(), 2, |r, c| if c == 0 { 1.0 } else { x[r] }).unwrap();
+        let names = [String::from("Intercept"), String::from("x")];
+        let cl = ConfidenceLevel::default();
+        let (converged, terms, ll, theta) = match case.setting_str(file, "family").unwrap() {
+            "logistic" => {
+                let r = multiple_logistic_regression(&design, &y, &names, false, cl).unwrap();
+                assert!(!r.separation_detected, "{}", case.id);
+                (r.converged, r.terms, r.log_lik_model, None)
+            }
+            "poisson" => {
+                let r = multiple_poisson_regression(&design, &y, &names, false, cl).unwrap();
+                (r.converged, r.terms, r.log_lik_model, None)
+            }
+            _ => {
+                let r = multiple_negbin_regression(&design, &y, &names, false, cl).unwrap();
+                (r.converged, r.terms, r.log_lik_model, Some(r.theta))
+            }
+        };
+        assert!(converged, "{} did not converge", case.id);
+        oracles.assert_assertion(&case.id, "beta", terms.iter().map(|t| t.beta).collect::<Vec<f64>>());
+        oracles.assert_assertion(&case.id, "se", terms.iter().map(|t| t.se).collect::<Vec<f64>>());
+        oracles.assert_assertion(&case.id, "log_likelihood", ll);
+        if let Some(theta) = theta {
+            oracles.assert_assertion(&case.id, "theta", theta);
+        }
+    }
+}
+
+/// The longer steps must not hide separation: no finite maximum exists here (Albert & Anderson 1984).
+#[test]
+fn separated_logistic_data_with_a_far_x_value_is_still_reported_as_separated() {
+    let x = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 10_000.0];
+    let y = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    let design = DenseMatrix::from_fn(x.len(), 2, |r, c| if c == 0 { 1.0 } else { x[r] }).unwrap();
+    let r = multiple_logistic_regression(&design, &y, &[String::from("Intercept"), String::from("x")], false, ConfidenceLevel::default()).unwrap();
+    assert!(r.separation_detected && !r.converged);
 }

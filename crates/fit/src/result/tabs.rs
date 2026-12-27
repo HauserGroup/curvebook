@@ -11,7 +11,7 @@ use curvebook_doc::{
 };
 use curvebook_math::PValueFormat;
 
-use super::ci_bounds_cell;
+use super::{UNDEFINED_R_SQUARED_NOTE, ci_bounds_cell};
 use crate::diagnostics::{HomoscedasticityResult, NormalityTestResult, RunsTestResult};
 use crate::solver::{FitFlagOutcome, FittedDatasetResult, FittedParameterSummary, NonlinearFitResult, PoissonNonlinearGof};
 use curvebook_fit_models::error::{FitError, FitIdentifiability, FitStatus, ParameterNote};
@@ -718,6 +718,18 @@ impl<'a> GofColumnView<'a> {
     fn converged_cell(&self, f: impl FnOnce(&Self) -> ResultCell) -> ResultCell {
         if self.converged_or_ambiguous { f(self) } else { ResultCell::Empty }
     }
+
+    /// The fit succeeded but Y has no variation for the curve to explain.
+    const fn has_undefined_r_squared(&self) -> bool {
+        self.converged_or_ambiguous && self.n_obs > 1 && self.rss.is_finite() && self.r_squared.is_nan()
+    }
+}
+
+fn push_r_squared_row(gof: &mut TabBuilder, cols: &[GofColumnView<'_>]) {
+    gof.push_row("R squared", cols.iter().map(|c| c.converged_cell(|c| num_cell(c.r_squared))));
+    if cols.iter().any(|c| c.has_undefined_r_squared()) {
+        gof.push_footnote(UNDEFINED_R_SQUARED_NOTE);
+    }
 }
 
 pub(super) fn append_nonlinear_gof_tab(
@@ -781,7 +793,7 @@ pub(super) fn append_nonlinear_gof_tab(
             })
         }),
     );
-    gof.push_row("R squared", cols.iter().map(|c| c.converged_cell(|c| num_cell(c.r_squared))));
+    push_r_squared_row(&mut gof, &cols);
     gof.push_row("Sum of Squares (RSS)", cols.iter().map(|c| c.converged_cell(|c| num_cell(c.rss))));
     gof.push_row("Sy.x", cols.iter().map(|c| c.converged_cell(|c| if is_robust { na_cell() } else { num_cell(c.sy_x) })));
     if is_robust && cols.iter().any(|c| c.converged_or_ambiguous && c.rsdr.is_some_and(f64::is_finite)) {

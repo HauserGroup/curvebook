@@ -7,7 +7,7 @@ pub use curvebook_doc::enforce_summary_mode_matrix;
 use curvebook_doc::{
     Cell, CellValue, DataSetColumn, DataSheet, HookSource, InfoSheet, ObservationAccounting, ObservationAccountingKind, ResultSheet, ResultStatus,
     SheetId, SummaryModeRefusalReason, TableArchetype, TableKind, VariableColumn, VariableRole, is_ignored_non_numeric_cell,
-    parse_column_title_numeric_hook, record_omitted_row_reason,
+    parse_column_title_numeric_hook, parse_column_title_numeric_hook_with_unit, record_omitted_row_reason, resolve_column_title_hooks,
 };
 
 use crate::error::FitError;
@@ -802,18 +802,35 @@ fn populate_xy_column(
     Ok(())
 }
 
+/// Read the X of each row without one from its title, converting titles with units to the first unit named
+/// (`"100 nM"`, `"1 uM"` -> 100 and 1000). A title without a unit is taken as already on that scale.
+fn fill_row_xs_from_titles(titles: &[String], xs: &mut [Option<f64>]) -> Result<(), FitError> {
+    let mut with_unit = Vec::new();
+    for (row, (x, title)) in xs.iter_mut().zip(titles).enumerate().filter(|(_, (x, _))| x.is_none()) {
+        if let Ok(hook) = parse_column_title_numeric_hook_with_unit(title) {
+            *x = Some(hook.value);
+            if resolve_column_title_hooks(&[(title, hook.clone())]).is_ok_and(|(_, unit)| unit.is_some()) {
+                with_unit.push((row, (title.as_str(), hook)));
+            }
+        }
+    }
+    let (rows, hooks): (Vec<usize>, Vec<_>) = with_unit.into_iter().unzip();
+    let (values, _) = resolve_column_title_hooks(&hooks)
+        .map_err(|err| FitError::HookResolutionError { message: format!("the row titles give no common X scale: {err}") })?;
+    for (row, value) in rows.into_iter().zip(values) {
+        if let Some(x) = xs.get_mut(row) {
+            *x = Some(value);
+        }
+    }
+    Ok(())
+}
+
 fn extract_from_grouped_with_accounting(g: &curvebook_doc::GroupedTable, selected_data_sets: &[usize]) -> Result<ExtractedFitData, FitError> {
     let indices = resolve_selected_indices(g.data_sets.len(), selected_data_sets)?;
     let row_count = g.row_count();
-    let resolved_row_xs: Vec<Option<f64>> = (0..row_count)
-        .map(|row| {
-            g.row_numeric_spacing
-                .as_ref()
-                .and_then(|v| v.get(row).copied().flatten())
-                .filter(|v| v.is_finite())
-                .or_else(|| g.row_titles.get(row).and_then(|t| parse_leading_number(t)))
-        })
-        .collect();
+    let mut resolved_row_xs: Vec<Option<f64>> =
+        (0..row_count).map(|row| g.row_numeric_spacing.as_ref().and_then(|v| v.get(row).copied().flatten()).filter(|v| v.is_finite())).collect();
+    fill_row_xs_from_titles(&g.row_titles, &mut resolved_row_xs)?;
     let has_any_numeric_row_x = resolved_row_xs.iter().any(Option::is_some);
     let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Regression, 0);
     let mut ignored_non_numeric = Vec::new();

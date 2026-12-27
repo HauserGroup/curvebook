@@ -358,14 +358,15 @@ fn append_lineweaver_burk_diagnostics(sheet: &mut ResultSheet, selected_data_set
                     let b = if y_scale == 0.0 { 0.0 } else { (sxy_v / sxx_v) * (y_scale / x_scale) };
                     let a = my - b * mx;
                     let r2 = if y_scale == 0.0 || syy_v <= 0.0 {
-                        1.0
+                        // Constant 1/Y: there is no variation to explain.
+                        None
                     } else {
                         let r = sxy_v / (sxx_v.sqrt() * syy_v.sqrt());
-                        (r * r).clamp_or_lo(0.0, 1.0)
+                        Some((r * r).clamp_or_lo(0.0, 1.0))
                     };
                     let vmax = (a.is_finite() && a != 0.0).then(|| 1.0 / a).filter(|v| v.is_finite());
                     let km = (a.is_finite() && a != 0.0 && b.is_finite()).then(|| b / a).filter(|v| v.is_finite());
-                    (b.is_finite().then_some(b), a.is_finite().then_some(a), Some(r2), vmax, km)
+                    (b.is_finite().then_some(b), a.is_finite().then_some(a), r2, vmax, km)
                 } else {
                     (None, None, None, None, None)
                 }

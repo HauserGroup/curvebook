@@ -204,3 +204,24 @@ fn grouped_extraction_omits_non_numeric_rows_when_numeric_titles_exist_and_falls
     assert_eq!(xs_ord, vec![0.0, 1.0, 2.0]);
     assert_eq!(extracted_ord.accounting.omitted_non_numeric, 0);
 }
+
+#[test]
+fn grouped_row_titles_with_different_units_share_one_x_scale() {
+    let xs = |titles: [&str; 3]| {
+        let mut table = curvebook_doc::GroupedTable::new(curvebook_doc::SubcolumnMode::RawReplicates(1), 1, 3).unwrap();
+        for (r, title) in titles.iter().enumerate() {
+            table.row_titles[r] = (*title).to_owned();
+            table.data_sets[0].cells[r][0] = Cell::number(1.0 + r as f64);
+        }
+        let sheet = DataSheet::new(SheetId::new("g"), "Doses", TableArchetype::Grouped(table)).unwrap();
+        extract_datasets_from_sheet(&sheet, &[]).map(|sets| sets[0].points.iter().map(|p| p.x[0]).collect::<Vec<_>>())
+    };
+    let near = |got: Vec<f64>, want: [f64; 3]| {
+        assert!(got.len() == 3 && got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 1e-12 * w), "{got:?} is not {want:?}");
+    };
+    near(xs(["0 nM", "100 nM", "1 uM"]).unwrap(), [0.0, 100.0, 1000.0]);
+    near(xs(["0", "10", "20"]).unwrap(), [0.0, 10.0, 20.0]);
+    near(xs(["10 nM", "20", "30 nM"]).unwrap(), [10.0, 20.0, 30.0]);
+    let err = xs(["1 nM", "10 nM", "1 mg"]).unwrap_err();
+    assert!(matches!(&err, FitError::HookResolutionError { message } if message.contains("`1 mg`")), "{err}");
+}

@@ -1,6 +1,8 @@
 use curvebook_doc::CiBound;
 
-use super::{InverseIntervalSet, InverseQuadraticContext, fit_deming_core, solve_inverse_quadratic};
+use super::{
+    DataPoint, InverseIntervalSet, InverseQuadraticContext, SimpleLinearOptions, fit_deming_core, simple_linear_regression, solve_inverse_quadratic,
+};
 
 #[test]
 fn solve_inverse_quadratic_exact_g_eq_1_and_extreme_regimes() {
@@ -98,4 +100,24 @@ fn solve_inverse_g_gt_1_overflow_fallback_returns_finite_two_rays() {
     let expected_hi = (-2.0 + 6.0_f64.sqrt()) * 1e154;
     assert!((left_upper - expected_lo).abs() <= 1e-12 * expected_lo.abs(), "lo={left_upper:e}, exp={expected_lo:e}");
     assert!((right_lower - expected_hi).abs() <= 1e-12 * expected_hi.abs(), "hi={right_lower:e}, exp={expected_hi:e}");
+}
+
+/// Without variation in Y there is nothing to explain, so R squared is undefined (R `summary.lm`
+/// divides 0 by 0 here), the slope is zero, and the test finds nothing.
+#[test]
+fn constant_response_has_undefined_r_squared_and_no_slope() {
+    for value in [0.1, 0.7, 7.4, 98.6, -0.1, 1e-9] {
+        for n in [3_usize, 6, 7, 11] {
+            let points: Vec<DataPoint> = (0..n).map(|i| DataPoint::xy((i + 1) as f64, value)).collect();
+            let fit = simple_linear_regression(&points, &SimpleLinearOptions::default()).unwrap();
+            assert!(fit.r_squared.is_nan(), "{value} n={n}: {}", fit.r_squared);
+            assert_eq!((fit.ss_total, fit.f_stat, fit.p_value), (0.0, 0.0, 1.0), "{value} n={n}");
+            assert_eq!((fit.slope, fit.intercept, fit.rss), (0.0, value, 0.0), "{value} n={n}");
+        }
+    }
+    // A line forced through (0, 0) is judged against zero, so a constant 0.1 does vary from it.
+    let points: Vec<DataPoint> = (1..=6).map(|i| DataPoint::xy(f64::from(i), 0.1)).collect();
+    let origin = SimpleLinearOptions { force_through_origin: true, ..Default::default() };
+    // oracle: 1 - RSS / sum(y^2) = (sum x)^2 / (n * sum x^2) = 441 / 546, exact
+    assert!((simple_linear_regression(&points, &origin).unwrap().r_squared - 441.0 / 546.0).abs() < 1e-12);
 }
