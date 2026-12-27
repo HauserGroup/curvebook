@@ -101,7 +101,10 @@ Any axis can be split into 1 to 3 contiguous range segments, each with its own `
 
 ## Color palettes, colormaps and CVD preview {#palettes-and-cvd}
 
-- **Qualitative scientific palettes:** Okabe–Ito (default 8-color palette safe for color-vision deficiency), Paul Tol Bright, Paul Tol Muted, Paul Tol High Contrast, Paul Tol Vibrant, ColorBrewer Set2, ColorBrewer Dark2, and Monochrome Print. Switch palettes from **Palette** on the toolbar or the **Data** tab of the Graph Inspector.
+- **Curvebook (default for new graphs):** Indigo, coral, forest, honey, sky, plum, teal, and olive. The colors are adapted from Paul Tol's Muted scheme and were chosen in simulations to stay distinct with color-vision deficiency.
+- **Curvebook bright:** A vivid set in matching order, for slides and posters.
+- **Dark outlines:** Both Curvebook palettes draw a dark outline around points, and a thin dark edge along solid lines in light colors such as honey and sky, so they stay visible on white paper. Dashed lines have no edge. Graphs you already saved keep their palette.
+- **Other qualitative palettes:** Okabe–Ito, Paul Tol Bright, Paul Tol Muted, Paul Tol High Contrast, Paul Tol Vibrant, ColorBrewer Set2, ColorBrewer Dark2, and Monochrome Print. Switch palettes from **Palette** on the toolbar or the **Data** tab of the Graph Inspector.
 - **Continuous colormaps:** Viridis, Cividis, Plasma, Batlow, Lipari, Bam, Berlin, Diverging Blue–Red, PuOr, and Grayscale, interpolated perceptually in Oklab (custom ramps accept up to 256 stops; discrete sampling up to 4,096 samples).
 - **Live CVD and grayscale preview:** **View › Color Vision Preview** applies the Machado (2009) deuteranopia, protanopia, and tritanopia matrices and a grayscale print preview on screen without altering stored figure colors or exports.
 

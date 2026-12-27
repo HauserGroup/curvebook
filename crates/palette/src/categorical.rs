@@ -3,10 +3,41 @@
 //! - Paul Tol (2021), *Colour Schemes*, SRON/EPS/TN/09-002 (Bright, Muted, High-Contrast, Vibrant).
 //! - Cynthia A. Brewer, Mark Harrower & The Pennsylvania State University, *ColorBrewer 2.0*
 //!   (`Set2`, `Dark2`, Apache-2.0 Licence).
+//! - Curvebook and Curvebook bright, the house palettes: Curvebook adapts Paul Tol's Muted scheme and
+//!   Curvebook bright follows the light/dark structure of Okabe & Ito (2008).
 //! - Publication monochrome grayscale steps for print journals.
 
 use crate::cvd::{CvdKind, simulate_cvd};
 use crate::space::Rgba8;
+
+/// Dark navy ink drawn around marks in the house colours (see [`is_house_colour`]).
+pub const CURVEBOOK_INK: Rgba8 = Rgba8::rgb(0x17, 0x19, 0x2A);
+
+/// Curvebook, the default palette: 8 colours adapted from Paul Tol's Muted scheme
+/// (SRON/EPS/TN/09-002), in series order.
+pub const CURVEBOOK: &[Rgba8] = &[
+    Rgba8::rgb(0x3A, 0x15, 0x9B), // indigo
+    Rgba8::rgb(0xEA, 0x62, 0x70), // coral
+    Rgba8::rgb(0x05, 0x66, 0x35), // forest
+    Rgba8::rgb(0xED, 0xC1, 0x53), // honey
+    Rgba8::rgb(0x4F, 0xC1, 0xEE), // sky
+    Rgba8::rgb(0x70, 0x12, 0x52), // plum
+    Rgba8::rgb(0x0F, 0xA3, 0x9F), // teal
+    Rgba8::rgb(0x83, 0x7E, 0x11), // olive
+];
+
+/// Curvebook bright: 8 vivid colours for slides and posters, matched slot by slot to [`CURVEBOOK`]
+/// except slot 7, which is ink.
+pub const CURVEBOOK_BRIGHT: &[Rgba8] = &[
+    Rgba8::rgb(0x38, 0x3C, 0xBA), // cobalt
+    Rgba8::rgb(0xF1, 0x30, 0x0B), // hot red
+    Rgba8::rgb(0x22, 0x8E, 0x71), // emerald
+    Rgba8::rgb(0xF4, 0xA1, 0x25), // marigold
+    Rgba8::rgb(0x70, 0xCD, 0xE9), // aqua
+    Rgba8::rgb(0xBA, 0x61, 0xD3), // orchid
+    CURVEBOOK_INK,
+    Rgba8::rgb(0xE9, 0xF4, 0x65), // citron
+];
 
 // Named Okabe–Ito (2008) universal-design colour swatches.
 pub const OKABE_ITO_BLUE: Rgba8 = Rgba8::rgb(0x00, 0x72, 0xB2);
@@ -111,10 +142,20 @@ pub const MONOCHROME_PRINT: &[Rgba8] = &[
     Rgba8::rgb(0xD1, 0xD1, 0xD1),
 ];
 
+/// Whether `color` (ignoring opacity) is a [`CURVEBOOK`] or [`CURVEBOOK_BRIGHT`] swatch. Figures
+/// outline marks in these colours with [`CURVEBOOK_INK`] and edge the faint ones when drawn as lines.
+#[must_use]
+pub fn is_house_colour(color: Rgba8) -> bool {
+    let opaque = color.with_alpha(255);
+    CURVEBOOK.contains(&opaque) || CURVEBOOK_BRIGHT.contains(&opaque)
+}
+
 /// Identifier for built-in qualitative scientific colour palettes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum PaletteId {
     #[default]
+    Curvebook,
+    CurvebookBright,
     OkabeIto,
     PaulTolBright,
     PaulTolMuted,
@@ -126,7 +167,9 @@ pub enum PaletteId {
 }
 
 impl PaletteId {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
+        Self::Curvebook,
+        Self::CurvebookBright,
         Self::OkabeIto,
         Self::PaulTolBright,
         Self::PaulTolMuted,
@@ -141,6 +184,8 @@ impl PaletteId {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Curvebook => "Curvebook",
+            Self::CurvebookBright => "Curvebook bright",
             Self::OkabeIto => "Okabe-Ito (Colorblind-Safe)",
             Self::PaulTolBright => "Paul Tol Bright",
             Self::PaulTolMuted => "Paul Tol Muted",
@@ -156,6 +201,8 @@ impl PaletteId {
     #[must_use]
     pub const fn swatches(self) -> &'static [Rgba8] {
         match self {
+            Self::Curvebook => CURVEBOOK,
+            Self::CurvebookBright => CURVEBOOK_BRIGHT,
             Self::OkabeIto => OKABE_ITO,
             Self::PaulTolBright => PAUL_TOL_BRIGHT,
             Self::PaulTolMuted => PAUL_TOL_MUTED,

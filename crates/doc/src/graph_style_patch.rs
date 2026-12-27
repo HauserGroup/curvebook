@@ -121,6 +121,10 @@ impl AxisStyleSnapshot {
     }
 }
 
+const fn palette_before_schema_17() -> PaletteId {
+    PaletteId::OkabeIto
+}
+
 /// Typed, serde-serializable visual style snapshot extracted from a [`GraphSpec`].
 ///
 /// Captures visual formatting only (palette, background fill, optional canvas dimensions,
@@ -130,8 +134,9 @@ impl AxisStyleSnapshot {
 /// data ranges, regression overlays, or annotations.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GraphStyleSnapshot {
-    /// Categorical color palette applied to palette-bound series.
-    #[serde(default)]
+    /// Categorical color palette applied to palette-bound series. A missing field means Okabe–Ito,
+    /// the default when such snapshots were written.
+    #[serde(default = "palette_before_schema_17")]
     pub palette: PaletteId,
     /// Optional solid canvas background fill color (`None` = transparent).
     #[serde(default, skip_serializing_if = "Option::is_none")]

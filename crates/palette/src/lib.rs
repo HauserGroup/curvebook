@@ -25,9 +25,9 @@ pub mod space;
 pub mod style;
 
 pub use categorical::{
-    COLORBREWER_DARK2, COLORBREWER_SET2, CategoricalPalette, MONOCHROME_PRINT, OKABE_ITO, OKABE_ITO_BLACK, OKABE_ITO_BLUE, OKABE_ITO_BLUISH_GREEN,
-    OKABE_ITO_ORANGE, OKABE_ITO_REDDISH_PURPLE, OKABE_ITO_SKY_BLUE, OKABE_ITO_VERMILION, OKABE_ITO_YELLOW, PAUL_TOL_BRIGHT, PAUL_TOL_HIGH_CONTRAST,
-    PAUL_TOL_MUTED, PAUL_TOL_VIBRANT, PaletteId,
+    COLORBREWER_DARK2, COLORBREWER_SET2, CURVEBOOK, CURVEBOOK_BRIGHT, CURVEBOOK_INK, CategoricalPalette, MONOCHROME_PRINT, OKABE_ITO,
+    OKABE_ITO_BLACK, OKABE_ITO_BLUE, OKABE_ITO_BLUISH_GREEN, OKABE_ITO_ORANGE, OKABE_ITO_REDDISH_PURPLE, OKABE_ITO_SKY_BLUE, OKABE_ITO_VERMILION,
+    OKABE_ITO_YELLOW, PAUL_TOL_BRIGHT, PAUL_TOL_HIGH_CONTRAST, PAUL_TOL_MUTED, PAUL_TOL_VIBRANT, PaletteId, is_house_colour,
 };
 pub use colormap::{
     BAM_STOPS, BATLOW_STOPS, BERLIN_STOPS, CIVIDIS_STOPS, ColorRamp, ColorRampError, ColorStop, ColormapId, ColormapKind, DIVERGING_BLUE_RED_STOPS,
@@ -118,6 +118,27 @@ mod tests {
             assert_eq!(id.color_at(0), id.color_at(desc.swatches.len()));
             assert_eq!(desc.color_at(2), id.color_at(2));
         }
+    }
+
+    #[test]
+    fn house_palettes_stay_distinct_for_every_reader_and_open_with_strong_lines() {
+        use super::{CURVEBOOK_INK, is_house_colour};
+
+        assert_eq!(PaletteId::default(), PaletteId::Curvebook);
+        for id in [PaletteId::Curvebook, PaletteId::CurvebookBright] {
+            let palette = id.descriptor();
+            assert_eq!(palette.swatches.len(), 8);
+            assert!(palette.swatches.iter().all(|&c| is_house_colour(c)));
+            // The first three series are readable as thin lines on white paper without an ink edge.
+            assert!(palette.swatches.iter().take(3).all(|c| c.meets_wcag_aa_large(Rgba8::WHITE)), "{id:?}");
+            for kind in [CvdKind::Protanopia, CvdKind::Deuteranopia, CvdKind::Tritanopia] {
+                let distance = palette.simulate_cvd(kind, 1.0).min_pairwise_oklab_distance();
+                let okabe_ito = PaletteId::OkabeIto.descriptor().simulate_cvd(kind, 1.0).min_pairwise_oklab_distance();
+                assert!(distance >= 0.099 && distance > okabe_ito, "{id:?} under {kind:?}: {distance} against {okabe_ito}");
+            }
+        }
+        assert!(CURVEBOOK_INK.meets_wcag_aaa(Rgba8::WHITE));
+        assert!(!PaletteId::OkabeIto.swatches().iter().any(|&c| is_house_colour(c)));
     }
 
     #[test]

@@ -40,7 +40,7 @@ fn build_archive_zip_from_doc_json(doc_json: &serde_json::Value, schema_version:
 
 #[test]
 fn v14_to_v15_migration_roundtrips_and_v16_is_refused_with_unsupported_schema_version() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 16);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 17);
 
     let mut doc = ProjectDocument::new("V14 Study").unwrap();
     doc.add_data_sheet(col_sheet("ds-1", "Assay", &[1.0, 2.0, 3.0])).unwrap();
@@ -69,12 +69,12 @@ fn v14_to_v15_migration_roundtrips_and_v16_is_refused_with_unsupported_schema_ve
 }
 
 #[test]
-fn v15_to_v16_migration_and_concentration_to_log_m_roundtrip_with_v17_refusal() {
+fn v15_to_v16_migration_and_concentration_to_log_m_roundtrip() {
     use curvebook_doc::{
         AnalysisKind, AnalysisSpec, AsymmetricCiTransformPolicy, ErrorPropagationMode, MathTransformPreset, ResultSheet, TransformAnalysisSpec,
     };
 
-    assert_eq!(CURRENT_SCHEMA_VERSION, 16);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 17);
 
     // 1. Migrate a schema-v15 project archive forward to v16 without loss.
     let mut v15_doc = ProjectDocument::new("V15 Concentration Study").unwrap();
@@ -83,11 +83,11 @@ fn v15_to_v16_migration_and_concentration_to_log_m_roundtrip_with_v17_refusal() 
     v15_json["schema_version"] = json!(15);
 
     let migrated = migrate_document_json(v15_json.clone(), 15).expect("migrate v15 -> v16");
-    assert_eq!(migrated["schema_version"], json!(16));
+    assert_eq!(migrated["schema_version"], json!(17));
 
     let v15_zip = build_archive_zip_from_doc_json(&v15_json, 15);
     let reopened_v15 = open_project_bytes(&v15_zip).expect("open v15 archive");
-    assert_eq!(reopened_v15.schema_version, 16);
+    assert_eq!(reopened_v15.schema_version, 17);
     assert_eq!(reopened_v15.data_sheets.len(), 1);
 
     // 2. Round-trip schema-v16 `MathTransformPreset::ConcentrationToLogM` through archive save/reopen.
@@ -110,7 +110,7 @@ fn v15_to_v16_migration_and_concentration_to_log_m_roundtrip_with_v17_refusal() 
     v16_doc.result_sheets.push(ResultSheet::new(spec).unwrap());
     let bytes = save_project_bytes(&v16_doc).expect("save v16 project");
     let reopened_v16 = open_project_bytes(&bytes).expect("reopen v16 project");
-    assert_eq!(reopened_v16.schema_version, 16);
+    assert_eq!(reopened_v16.schema_version, 17);
     assert!(matches!(
         &reopened_v16.result_sheets[0].analysis.kind,
         AnalysisKind::Transform(TransformAnalysisSpec::Math {
@@ -119,12 +119,32 @@ fn v15_to_v16_migration_and_concentration_to_log_m_roundtrip_with_v17_refusal() 
             ..
         }) if (*molar_unit_factor - 1e-6).abs() < 1e-18 && (*sub - 1e-12).abs() < 1e-24
     ));
+}
 
-    // 3. Reject non-finite `molar_unit_factor` on `ConcentrationToLogM` and refuse schema v17 cleanly.
-    let mut v17_json = v15_json;
-    v17_json["schema_version"] = json!(17);
-    let v17_zip = build_archive_zip_from_doc_json(&v17_json, 17);
-    assert!(matches!(open_project_bytes(&v17_zip), Err(FormatError::UnsupportedSchemaVersion { version: 17, max_supported: 16 })));
+#[test]
+fn v16_graphs_keep_their_palette_and_curvebook_palettes_roundtrip() {
+    use curvebook_doc::{GraphSheet, SheetId};
+    use curvebook_palette::PaletteId;
+
+    let sheet = col_sheet("ds-1", "Response", &[1.0, 2.0]);
+    let mut graph = GraphSheet::new_uninitialized_for_data(SheetId::new("g-1"), &sheet).unwrap();
+    assert_eq!(graph.spec.palette, PaletteId::Curvebook, "new graphs use the house palette");
+    graph.spec.set_palette(PaletteId::OkabeIto);
+    let mut doc = ProjectDocument::new("Palettes").unwrap();
+    doc.add_data_sheet(sheet).unwrap();
+    doc.add_graph_sheet(graph).unwrap();
+
+    let mut v16_json = serde_json::to_value(&doc).unwrap();
+    v16_json["schema_version"] = json!(16);
+    let reopened = open_project_bytes(&build_archive_zip_from_doc_json(&v16_json, 16)).expect("open v16 archive");
+    assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
+    assert_eq!(reopened.graph_sheets[0].spec, doc.graph_sheets[0].spec, "a saved Okabe-Ito graph is unchanged");
+
+    for palette in [PaletteId::Curvebook, PaletteId::CurvebookBright] {
+        doc.graph_sheets[0].spec.set_palette(palette);
+        let reopened = open_project_bytes(&save_project_bytes(&doc).unwrap()).unwrap();
+        assert_eq!(reopened.graph_sheets[0].spec, doc.graph_sheets[0].spec);
+    }
 }
 
 #[test]

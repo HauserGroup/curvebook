@@ -20,6 +20,7 @@ use super::{SeriesTarget, uniform_rgb};
 
 pub(in crate::egui_shell) fn common_palette_label(locale: &str, pal: PaletteId) -> &'static str {
     match pal {
+        PaletteId::Curvebook | PaletteId::CurvebookBright => pal.label(),
         PaletteId::OkabeIto => "Okabe-Ito",
         PaletteId::PaulTolBright => "Tol Bright",
         PaletteId::PaulTolMuted => "Tol Muted",
@@ -32,6 +33,7 @@ pub(in crate::egui_shell) fn common_palette_label(locale: &str, pal: PaletteId) 
 
 fn advanced_palette_label(locale: &str, pal: PaletteId) -> &'static str {
     match pal {
+        PaletteId::Curvebook | PaletteId::CurvebookBright => pal.label(),
         PaletteId::OkabeIto => tr(locale, "inspector.palette.okabe_ito_cvd"),
         PaletteId::PaulTolBright => "Paul Tol Bright",
         PaletteId::PaulTolMuted => "Paul Tol Muted",
@@ -126,6 +128,23 @@ fn human_series_color_name(locale: &str, c: Rgba8) -> String {
         (0, 0, 0) => tr(locale, "inspector.color.black").to_owned(),
         (119, 119, 119) | (128, 128, 128) => tr(locale, "inspector.color.gray").to_owned(),
         (255, 255, 255) => String::from("White"),
+        // Curvebook and Curvebook bright
+        (58, 21, 155) => String::from("Indigo"),
+        (234, 98, 112) => String::from("Coral"),
+        (5, 102, 53) => String::from("Forest"),
+        (237, 193, 83) => String::from("Honey"),
+        (79, 193, 238) => String::from("Sky"),
+        (112, 18, 82) => String::from("Plum"),
+        (15, 163, 159) => String::from("Teal"),
+        (131, 126, 17) => String::from("Olive"),
+        (56, 60, 186) => String::from("Cobalt"),
+        (241, 48, 11) => String::from("Hot Red"),
+        (34, 142, 113) => String::from("Emerald"),
+        (244, 161, 37) => String::from("Marigold"),
+        (112, 205, 233) => String::from("Aqua"),
+        (186, 97, 211) => String::from("Orchid"),
+        (23, 25, 42) => String::from("Ink"),
+        (233, 244, 101) => String::from("Citron"),
         // Okabe-Ito
         (0, 114, 178) => String::from("Blue"),
         (213, 94, 0) => String::from("Vermilion"),

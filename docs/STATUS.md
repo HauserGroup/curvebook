@@ -27,7 +27,7 @@ Summarizes what works in CurveBook today, the gates verifying it, and current li
 | Checklist | Scope covered |
 |---|---|
 | [`evidence/overview.md`](evidence/overview.md) | Capability overview, methodology, and workspace crate evidence |
-| [`file-formats.md`](file-formats.md) | `.curvebook` (`v16`), `.curvebook.d/`, `.cbtemplate`, `.cbplate`, WAL journal, CSV/TSV, `.xlsx`, `.prism`/`.pzfx`, `project.merge` |
+| [`file-formats.md`](file-formats.md) | `.curvebook` (`v17`), `.curvebook.d/`, `.cbtemplate`, `.cbplate`, WAL journal, CSV/TSV, `.xlsx`, `.prism`/`.pzfx`, `project.merge` |
 | [`evidence/interop-format-notes.md`](evidence/interop-format-notes.md) | `R22` / `R25.1` clean-room `.pzfx`/`.prism` corpus verification, format observations, verified live-recompute analysis designs, and writer conformance boundary |
 | [`evidence/user-interface.md`](evidence/user-interface.md) | Human-operable `egui 0.38` desktop shell (`EguiHumanPathDriver`, `65 / 65` five-stage `human_wf_*.rs`), `1M`-cell grid, synced `UI_COMMANDS` |
 | [`gui-workflows.md`](gui-workflows.md) | Five-stage human-path completion contract (`WF-01`–`WF-65`), `ui.inspect`, opt-in `7`-tool `gui` MCP toolset, `R1`–`R10` modal predicates |

@@ -144,7 +144,7 @@ fn step_bubble_color_column(draft: &mut BubblePlotInspectorState, forward: bool)
     } else {
         let palette = match &draft.color_channel {
             ColorChannelMapping::Categorical { palette, .. } => *palette,
-            _ => PaletteId::OkabeIto,
+            _ => PaletteId::default(),
         };
         draft.set_color_categorical(next_col, palette);
     }
@@ -229,7 +229,7 @@ fn render_bubble_mode_and_axes(
             )
             .clicked()
         {
-            let color = PaletteId::OkabeIto.color_at(0);
+            let color = PaletteId::default().color_at(0);
             draft.plot_mode = MultivariatePlotMode::CategoricalSummary {
                 gdo: GraphicalDataObject::BoxAndWhisker {
                     whiskers: WhiskerMethod::Tukey1_5Iqr,
@@ -360,7 +360,7 @@ fn render_bubble_color_controls(
             )
             .clicked()
         {
-            draft.color_channel = ColorChannelMapping::Constant(PaletteId::OkabeIto.color_at(0));
+            draft.color_channel = ColorChannelMapping::Constant(PaletteId::default().color_at(0));
             *dirty = true;
         }
         if FormCtx::modal(ui, gctx.tokens, gctx.meta)
@@ -386,7 +386,7 @@ fn render_bubble_color_controls(
                     draft.available_columns.iter().position(|c| !matches!(c.role, VariableRole::Continuous | VariableRole::Calculated)).unwrap_or(0)
                 }
             };
-            draft.set_color_categorical(col, PaletteId::OkabeIto);
+            draft.set_color_categorical(col, PaletteId::default());
             *dirty = true;
         }
         if FormCtx::modal(ui, gctx.tokens, gctx.meta)

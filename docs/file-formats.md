@@ -110,6 +110,11 @@ Schema v16 (`CURRENT_SCHEMA_VERSION = 16`, `migrate_v15_to_v16`, additive) adds:
 - `ErrorBarSpec::small_n` (`SmallNErrorBars`): `Omit` (the app's default error bar, not drawn for groups of 3 or fewer values) or `Show` (chosen by the user, always drawn). A missing field reads as `BeforeSchema16`, which draws the graph as the release that saved it did, and it stays missing when the project is saved again.
 
 Projects saved under `v0` through `v15` migrate forward cleanly (`v15 -> v16`), while older `v15` binaries refuse `v16` archives cleanly with `FormatError::UnsupportedSchemaVersion`.
+
+Schema v17 (`CURRENT_SCHEMA_VERSION = 17`, `migrate_v16_to_v17`, additive) adds:
+- `PaletteId::Curvebook` (the default for new graphs) and `PaletteId::CurvebookBright`. Saved graphs always name their palette, so none changes colour. A `GraphStyleSnapshot` without `palette` still means `OkabeIto`.
+
+Projects saved under `v0` through `v16` migrate forward cleanly (`v16 -> v17`), while older `v16` binaries refuse `v17` archives cleanly with `FormatError::UnsupportedSchemaVersion`.
 `ops.journal` `v2` (paired with `curvebook.batch.v1` normalization via `normalize_batch_manifest_v1`) upgrades retired command parameter spellings from `v1` records after validating CRC32 over the raw `v1` `(seq, command_json)` payload and recomputing the in-memory CRC32 for the canonicalized `v2` `command_json`. New `ops.journal` appends write `format_version = 2` with canonical `snake_case` parameters.
 
 ## 2. Forward & Backward Compatibility Policy
