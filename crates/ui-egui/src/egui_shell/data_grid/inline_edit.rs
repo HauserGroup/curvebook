@@ -1,7 +1,7 @@
 //! Unified buffered single-commit inline text editors and commit intent dispatch for all 8 data
 //! grid archetypes.
 
-use curvebook_doc::DataSheet;
+use curvebook_doc::{DataSheet, SheetId};
 use curvebook_tools::GridCellCoord;
 use egui::{CornerRadius, FontFamily, FontId, Id, Key, Modifiers, Rect, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
 use serde_json::json;
@@ -15,7 +15,7 @@ use super::shared::{
     parse_inline_cell_with_exclusion, pending_commit_key, pressed_key_event_modifiers, push_select_x_if_needed, record_meta_if_enabled,
 };
 use super::shortcuts::{extract_multiline_or_tab_x_input, push_x_cell_text_paste_intents, step_cell_horiz};
-use super::{DataGridScrollTarget, GridInlineEditBuffer, GridInlineEditTarget};
+use super::{ColumnGridEguiState, DataGridScrollTarget, GridInlineEditBuffer, GridInlineEditTarget};
 
 /// Commit any currently open inline edit on `fstate` before replacing it so a scrolled-away or
 /// interrupted edit never silently drops its draft (`CB-1825`).
@@ -30,6 +30,7 @@ pub(super) fn flush_open_inline_edits(mctx: &MultiGridCtx<'_>, fstate: &mut Mult
 fn commit_and_remember_draft(mctx: &MultiGridCtx<'_>, fstate: &mut MultiGridFrameState<'_>, edit: &GridInlineEditBuffer) {
     commit_standard_inline_edit_with_aux(mctx.app, mctx.ds, Some(fstate.aux), edit.target, edit.draft.clone(), fstate.intents);
     fstate.state.last_committed_edit = Some(edit.clone());
+    fstate.state.last_commit_off_screen = false;
 }
 
 /// Scroll position that shows the edited cell or title, or `None` when no scrolling can show it.
@@ -72,15 +73,16 @@ pub(super) fn begin_inline_edit(
     target: GridInlineEditTarget,
     initial: String,
 ) {
-    flush_open_inline_edits(mctx, fstate);
+    // Forget older commits, but not the one made here for an editor this edit replaces.
     fstate.state.last_committed_edit = None;
+    flush_open_inline_edits(mctx, fstate);
     let scroll_offset = fstate.state.scroll_offset_pt;
     if !rect_for_standard_target(mctx.geom, scroll_offset, &target).is_some_and(|r| r.is_positive())
         && let Some(scroll_to) = scroll_target_for_standard(mctx.geom, scroll_offset, &target)
     {
         fstate.state.scroll_to_target(scroll_to);
     }
-    fstate.state.inline_edit = Some(GridInlineEditBuffer { target, draft: initial, focused_once: false });
+    fstate.state.inline_edit = Some(GridInlineEditBuffer { sheet_id: mctx.ds.id.clone(), target, draft: initial, focused_once: false });
     ui.ctx().request_repaint();
 }
 
@@ -97,27 +99,79 @@ pub fn take_active_grid_inline_edit_intents(app: &mut UiApp, ctx: Option<&egui::
             intents.push_engine(intent.command_id, intent.params);
         }
     }
-    if let Some(ds) = app.document().active_sheet_id.as_ref().and_then(|id| app.document().data_sheet(id)).cloned() {
-        if let Some(edit) = app.egui_views.column_grid.inline_edit.take() {
-            commit_standard_inline_edit(app, &ds, edit.target, edit.draft, &mut intents);
-            if let Some(egui_ctx) = ctx {
-                egui_ctx.data_mut(|d| d.remove::<bool>(pending_commit_key(&ds.id)));
-            }
+    let views = &mut app.egui_views;
+    let mut edits = views.column_grid.take_open_and_kept_edits();
+    edits.extend(views.center_stage.secondary_column_grid.take_open_and_kept_edits());
+    for edit in edits {
+        if let Some(egui_ctx) = ctx {
+            egui_ctx.data_mut(|d| d.remove::<PendingCommit>(pending_commit_key(&edit.sheet_id)));
         }
-    } else {
-        app.egui_views.column_grid.inline_edit = None;
-    }
-    if let Some(sec_ds) = app.split.secondary_sheet_id.as_ref().and_then(|id| app.document().data_sheet(id)).cloned() {
-        if let Some(edit) = app.egui_views.center_stage.secondary_column_grid.inline_edit.take() {
-            commit_standard_inline_edit(app, &sec_ds, edit.target, edit.draft, &mut intents);
-            if let Some(egui_ctx) = ctx {
-                egui_ctx.data_mut(|d| d.remove::<bool>(pending_commit_key(&sec_ds.id)));
-            }
-        }
-    } else {
-        app.egui_views.center_stage.secondary_column_grid.inline_edit = None;
+        commit_edit_to_own_table(app, &edit, &mut intents);
     }
     intents
+}
+
+/// Emit the commit of `edit` for the table it was opened in. A table that no longer exists takes no commit.
+fn commit_edit_to_own_table(app: &UiApp, edit: &GridInlineEditBuffer, intents: &mut PendingUiIntents) {
+    if let Some(ds) = app.document().data_sheet(&edit.sheet_id) {
+        commit_standard_inline_edit(app, ds, edit.target, edit.draft.clone(), intents);
+    }
+}
+
+impl ColumnGridEguiState {
+    /// Kept edits first, then the open one, so the newest entry for a cell is committed last.
+    fn take_open_and_kept_edits(&mut self) -> Vec<GridInlineEditBuffer> {
+        let mut edits = std::mem::take(&mut self.kept_edits);
+        edits.extend(self.inline_edit.take());
+        edits
+    }
+
+    /// Commit and close the open editor, if any.
+    pub(in crate::egui_shell) fn commit_open_edit(&mut self, app: &UiApp, intents: &mut PendingUiIntents) {
+        if let Some(edit) = self.inline_edit.take() {
+            commit_edit_to_own_table(app, &edit, intents);
+            self.last_committed_edit = Some(edit);
+            self.last_commit_off_screen = false;
+        }
+    }
+
+    /// Match the editor to `shown`, the table this pane draws (`None` when it draws no table): an edit
+    /// of any other table is committed to its own table, and an edit kept for `shown` reopens.
+    pub(in crate::egui_shell) fn sync_edit_to_shown_table(&mut self, app: &UiApp, shown: Option<&SheetId>, intents: &mut PendingUiIntents) {
+        if self.inline_edit.as_ref().is_some_and(|e| Some(&e.sheet_id) != shown) {
+            self.commit_open_edit(app, intents);
+            self.last_commit_off_screen = true;
+        }
+        if self.inline_edit.is_none()
+            && let Some(pos) = self.kept_edits.iter().position(|e| Some(&e.sheet_id) == shown)
+        {
+            self.inline_edit = Some(self.kept_edits.remove(pos));
+        }
+    }
+
+    /// Bring back the edit that was open `before_frame` after the host refused its commit: in its editor,
+    /// or among [`Self::kept_edits`] when its table left the pane or another editor has opened since.
+    /// The draft is the one committed during the frame when the grid recorded it.
+    pub fn restore_blocked_edit(&mut self, before_frame: Option<GridInlineEditBuffer>) -> bool {
+        let committed = self.last_committed_edit.take();
+        let off_screen = std::mem::take(&mut self.last_commit_off_screen);
+        let Some(mut edit) = before_frame else { return false };
+        let committed = committed.filter(|c| c.target == edit.target && c.sheet_id == edit.sheet_id);
+        if self.inline_edit.is_some() && committed.is_none() {
+            return false;
+        }
+        if let Some(committed) = committed {
+            edit.draft = committed.draft;
+        }
+        edit.focused_once = false;
+        if off_screen || self.inline_edit.is_some() {
+            self.kept_edits.retain(|e| e.target != edit.target || e.sheet_id != edit.sheet_id);
+            self.kept_edits.push(edit);
+        } else {
+            self.inline_edit = Some(edit);
+        }
+        true
+    }
 }
 
 fn put_styled_inline_text_edit(
@@ -172,6 +226,14 @@ struct InlineEditShellSpec<'a> {
     suppress_loss_commit: bool,
 }
 
+/// Commit requested in a layout pass that egui then discarded. The repeated pass sees no key events,
+/// so the Enter or Tab that moves the selection is carried over with it.
+#[derive(Debug, Clone, Copy, Default)]
+struct PendingCommit {
+    enter: Option<Modifiers>,
+    tab: Option<Modifiers>,
+}
+
 enum InlineEditOutcome {
     Cancel,
     Commit { enter: Option<Modifiers>, tab: Option<Modifiers>, retry_discard: bool },
@@ -187,7 +249,7 @@ fn run_inline_editor_shell(
 ) -> InlineEditOutcome {
     if !spec.first_frame && pressed_key_event_modifiers(ui, Key::Escape).is_some() {
         let _ = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::Escape);
-        ui.data_mut(|d| d.remove::<bool>(spec.pending_key));
+        ui.data_mut(|d| d.remove::<PendingCommit>(spec.pending_key));
         ui.memory_mut(|m| m.surrender_focus(spec.te_id));
         ui.ctx().request_repaint();
         return InlineEditOutcome::Cancel;
@@ -225,8 +287,8 @@ fn run_inline_editor_shell(
         );
     }
     let lost = resp.lost_focus() && !spec.first_frame && !spec.suppress_loss_commit;
-    let discard_retry = ui.data(|d| d.get_temp::<bool>(spec.pending_key).unwrap_or(false));
-    if discard_retry || enter.is_some() || tab.is_some() || lost {
+    let carried = ui.data(|d| d.get_temp::<PendingCommit>(spec.pending_key));
+    if carried.is_some() || enter.is_some() || tab.is_some() || lost {
         if enter.is_some() {
             let _ = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::Enter);
             let _ = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::SHIFT, Key::Enter);
@@ -234,11 +296,13 @@ fn run_inline_editor_shell(
             let _ = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::Tab);
             let _ = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::SHIFT, Key::Tab);
         }
+        let PendingCommit { enter: carried_enter, tab: carried_tab } = carried.unwrap_or_default();
+        let (enter, tab) = (enter.or(carried_enter), tab.or(carried_tab));
         let retry_discard = ui.ctx().will_discard();
         if retry_discard {
-            crate::egui_shell::insert_temp_gc(ui.ctx(), spec.pending_key, true);
+            crate::egui_shell::insert_temp_gc(ui.ctx(), spec.pending_key, PendingCommit { enter, tab });
         } else {
-            ui.data_mut(|d| d.remove::<bool>(spec.pending_key));
+            ui.data_mut(|d| d.remove::<PendingCommit>(spec.pending_key));
             ui.memory_mut(|m| m.surrender_focus(spec.te_id));
             ui.ctx().request_repaint();
         }
@@ -268,7 +332,7 @@ fn render_standard_inline_editor(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &
             // Commit and close when the edited cell scrolls out of view so it neither blocks grid
             // shortcuts nor loses its draft when another cell is edited (`CB-1825`).
             commit_and_remember_draft(mctx, fstate, &edit);
-            ui.data_mut(|d| d.remove::<bool>(pending_key));
+            ui.data_mut(|d| d.remove::<PendingCommit>(pending_key));
             ui.memory_mut(|m| m.surrender_focus(te_id));
             ui.ctx().request_repaint();
         }
@@ -281,7 +345,7 @@ fn render_standard_inline_editor(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &
     {
         edit.draft = multi_text;
         commit_and_remember_draft(mctx, fstate, &edit);
-        ui.data_mut(|d| d.remove::<bool>(pending_key));
+        ui.data_mut(|d| d.remove::<PendingCommit>(pending_key));
         return true;
     }
     let uses_aux_loss_guard = matches!(
@@ -814,6 +878,64 @@ mod tests {
                 let remembered = state.last_committed_edit.clone().expect("ColumnTitle commit must remember draft");
                 assert_eq!(remembered.target, before_commit.expect("before").target);
                 assert_eq!(remembered.draft, "Fluorescence");
+            }
+        }
+    }
+
+    #[test]
+    fn enter_and_tab_still_move_the_selection_when_the_commit_pass_is_repeated() {
+        for (key, target, expected) in [
+            (Key::Enter, GridInlineEditTarget::Cell(GridCellCoord::new(0, 0, 0)), "cell 1,0,0"),
+            (Key::Tab, GridInlineEditTarget::Cell(GridCellCoord::new(0, 0, 0)), "cell 0,1,0"),
+            (Key::Enter, GridInlineEditTarget::XCell { row: 0, subcol: 0 }, "x 1,0"),
+            (Key::Tab, GridInlineEditTarget::XCell { row: 0, subcol: 0 }, "cell 0,0,0"),
+        ] {
+            for discard in [false, true] {
+                let mut doc = curvebook_doc::ProjectDocument::new("Repeat").expect("doc");
+                let id = SheetId::new("xy");
+                let xy = XyTable::new(SubcolumnMode::Single, 2, 4).expect("xy table");
+                doc.add_data_sheet(DataSheet::new(id.clone(), "XY", TableArchetype::Xy(xy)).expect("sheet")).expect("add");
+                let app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+                let ctx = egui::Context::default();
+                let mut state = ColumnGridEguiState {
+                    inline_edit: Some(GridInlineEditBuffer { sheet_id: id.clone(), target, draft: String::from("7"), focused_once: false }),
+                    ..ColumnGridEguiState::default()
+                };
+                let mut frame = |events: Vec<egui::Event>, discard: bool| {
+                    let mut intents = PendingUiIntents::default();
+                    let mut first_pass = true;
+                    let raw =
+                        egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 400.0))), events, ..Default::default() };
+                    let output = ctx.run_ui(raw, |ui| {
+                        if std::mem::take(&mut first_pass) && discard {
+                            ui.ctx().request_discard("repeat this pass");
+                        }
+                        let tokens = super::super::super::Tokens::default();
+                        let _ = super::super::render_data_grid_for_sheet(
+                            ui,
+                            &app,
+                            Some(&id),
+                            &mut state,
+                            super::super::ColumnGridRenderContext::new(&tokens, false),
+                            &mut super::super::super::FrameInspectMeta::default(),
+                            &mut intents,
+                        );
+                    });
+                    output.drop_without_applying_deltas();
+                    intents
+                };
+                for _ in 0..3 {
+                    let _ = frame(Vec::new(), false);
+                }
+                let press = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+                let intents = frame(vec![press], discard);
+                let commits = intents.intents().iter().filter(|i| matches!(i, UiIntent::EngineCommand { .. })).count();
+                let moved = intents.intents().iter().rev().find_map(|i| match i {
+                    UiIntent::SelectGridCell { coord, .. } => Some(format!("cell {},{},{}", coord.row, coord.col, coord.subcol)),
+                    UiIntent::SelectXCell { row, subcol, .. } => Some(format!("x {row},{subcol}")),
+                    _ => None,
+                });
+                assert_eq!((commits, moved.as_deref()), (1, Some(expected)), "{key:?} {target:?} discard={discard}");
             }
         }
     }

@@ -247,8 +247,8 @@ impl ManageVarsModalEguiState {
     /// Stage the active variable's title/unit draft, or cancel its staged entry if cleared or
     /// typed back to the variable's current live title.
     fn sync_staged_title_unit_draft(&mut self, key: (SheetId, usize), live_title: Option<&str>) {
-        let combined = combine_title_and_unit(&self.title_draft, &self.unit_draft);
-        if self.title_draft.trim().is_empty() || combined.is_empty() || live_title.map(str::trim) == Some(combined.as_str()) {
+        let unchanged = live_title.is_some_and(|live| title_unit_draft_matches(live, &self.title_draft, &self.unit_draft));
+        if self.title_draft.trim().is_empty() || unchanged {
             self.staged_title_unit_drafts.remove(&key);
         } else {
             self.staged_title_unit_drafts.insert(key, (self.title_draft.clone(), self.unit_draft.clone()));
@@ -305,7 +305,7 @@ pub(super) fn build_manage_vars_ok_commands(app: &UiApp) -> Vec<(String, serde_j
             continue;
         }
         let next_title = combine_title_and_unit(title_draft, unit_draft);
-        if !next_title.is_empty() && mv.variables.get(*staged_col).is_some_and(|v| v.title != next_title) {
+        if mv.variables.get(*staged_col).is_some_and(|v| v.title != next_title && !title_unit_draft_matches(&v.title, title_draft, unit_draft)) {
             cmds.push((String::from("table.setTitles"), json!({ "sheet_id": ds.id.as_str(), "col": staged_col, "title": next_title })));
         }
     }
@@ -345,6 +345,13 @@ fn split_title_and_unit(raw: &str) -> (String, String) {
         return (name.trim().to_owned(), unit.trim().to_owned());
     }
     (trimmed.to_owned(), String::new())
+}
+
+/// Whether the name and unit fields still say what `live` shows in them, so spacing and empty brackets the
+/// fields cannot show are left alone.
+fn title_unit_draft_matches(live: &str, title_draft: &str, unit_draft: &str) -> bool {
+    let (name, unit) = split_title_and_unit(live);
+    name == title_draft.trim() && unit == unit_draft.trim()
 }
 
 fn combine_title_and_unit(name: &str, unit: &str) -> String {
@@ -792,7 +799,7 @@ fn render_detail_metadata_and_role_section(
         if ar.clicked() {
             let next_title = combine_title_and_unit(&state.title_draft, &state.unit_draft);
             state.staged_title_unit_drafts.remove(&(ds.id.clone(), col));
-            if !next_title.is_empty() {
+            if !next_title.is_empty() && !title_unit_draft_matches(&var.title, &state.title_draft, &state.unit_draft) {
                 intents.push_exec(curvebook_engine::EngineCommand::TableSetTitles(curvebook_engine::cmd::table::SetTitlesParams {
                     sheet_id: ds.id.as_str().to_owned(),
                     x_title: None,

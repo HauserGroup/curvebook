@@ -238,8 +238,6 @@ pub(super) fn open_col_header_context_menu(fstate: &mut MultiGridFrameState<'_>,
 pub(super) struct MultiGridAuxState {
     pub(super) sheet_id: Option<SheetId>,
     pub(super) reset_epoch: u64,
-    #[cfg(test)]
-    pub(super) test_aux_edit_seeded: bool,
     pub(super) selected_x_cell: Option<(usize, usize)>,
     pub(super) selected_x_anchor: Option<(usize, usize)>,
     pub(super) last_app_x_cell: Option<(usize, usize)>,

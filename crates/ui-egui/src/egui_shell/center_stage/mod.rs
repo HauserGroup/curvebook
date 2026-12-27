@@ -57,7 +57,7 @@ use bottom_banner::{BottomBannerSpec, detect_bottom_banner, measure_bottom_banne
 #[cfg(test)]
 use floating_notes::next_floating_note_color;
 use floating_notes::{FloatingNotesSpec, active_sheet_floating_notes, collect_visible_floating_notes, render_floating_notes_overlay};
-use split_stage::{render_split_stage, resolve_split_orientation};
+use split_stage::{compact_visible_slot, render_split_stage, resolve_split_orientation};
 
 const MIN_SPLIT_RATIO: f32 = 0.15;
 const MAX_SPLIT_RATIO: f32 = 0.85;
@@ -441,6 +441,7 @@ pub fn render_center_stage(
     if had_pane_cycle_intent || kbd_focus_nav {
         views.center_stage.keyboard_focus_visible = true;
     }
+    sync_open_edits_to_shown_tables(app, views, mode, split_active, split_orientation, intents);
     let mut rcx = super::ShellRenderCtx::new(app, ctx_in.tokens, meta, intents, ZLayer::Workspace);
     handle_f6_split_and_note_focus(ui, &mut rcx, views, &ctx_in, split_active, split_orientation, active_sheet_id.as_ref());
     let sheet_find_sync = sync_sheet_find_before_stage(ui.ctx(), rcx.app, views, mode, active_sheet_id.as_ref(), rcx.intents);
@@ -686,6 +687,36 @@ fn draw_focus_ring_if_active(ui: &egui::Ui, rect: Rect, tokens: &Tokens, keyboar
     }
 }
 
+/// Commit any cell or title edit whose table is no longer drawn in its pane (another sheet was selected,
+/// the split changed, or a gallery covers it), so no hidden editor keeps an uncommitted value.
+fn sync_open_edits_to_shown_tables(
+    app: &UiApp,
+    views: &mut EguiShellViewState,
+    mode: CenterStageMode,
+    split_active: bool,
+    orientation: SplitOrientation,
+    intents: &mut PendingUiIntents,
+) {
+    let doc = app.document();
+    let (primary, secondary) = if split_active {
+        let (primary, secondary) = app.split.resolve_pane_sheets(doc);
+        if orientation == SplitOrientation::CompactSinglePane {
+            match compact_visible_slot(doc, primary.as_ref(), secondary.as_ref(), views.center_stage.focused_split_pane) {
+                SplitPaneSlot::Primary => (primary, None),
+                SplitPaneSlot::Secondary => (None, secondary),
+            }
+        } else {
+            (primary, secondary)
+        }
+    } else if matches!(mode, CenterStageMode::Welcome | CenterStageMode::Gallery) {
+        (None, None)
+    } else {
+        (doc.active_sheet_id.clone(), None)
+    };
+    views.column_grid.sync_edit_to_shown_table(app, primary.as_ref(), intents);
+    views.center_stage.secondary_column_grid.sync_edit_to_shown_table(app, secondary.as_ref(), intents);
+}
+
 fn handle_f6_split_and_note_focus(
     ui: &egui::Ui,
     rcx: &mut super::ShellRenderCtx<'_>,
@@ -769,6 +800,9 @@ fn handle_f6_split_and_note_focus(
     if !f6_pressed {
         return;
     }
+    // F6 leaves the table, so an open cell or title edit is committed first, as on any other focus change.
+    views.column_grid.commit_open_edit(app, intents);
+    views.center_stage.secondary_column_grid.commit_open_edit(app, intents);
 
     let has_notes = active_sheet_id.is_some_and(|id| !active_sheet_floating_notes(doc, id).is_empty());
     if ctx_in.focused_pane == ActiveWorkspacePane::MainCanvasOrGrid {

@@ -62,6 +62,9 @@ pub(super) fn dispatch_ui_canvas_preflight(app: &mut UiApp, params: &Value) -> R
 
 pub(super) fn dispatch_ui_grid_exclude_with_reason(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
     let doc = app.document();
+    if resolve_sheet_id_param(params)?.is_none() && doc.active_sheet_id.as_ref().is_none_or(|id| doc.data_sheet(id).is_none()) {
+        return Err(crate::menus::tooltips::command_disabled_reason_for_app(app, "ui.grid.excludeWithReason").into());
+    }
     let sheet_id = resolve_target_data_id(doc, params)?;
     let ds = doc.data_sheet(&sheet_id).ok_or_else(|| format!("data sheet `{}` not found", sheet_id.as_str()))?;
     if app.grid.active_x_cell_for_sheet(&sheet_id).is_some() {

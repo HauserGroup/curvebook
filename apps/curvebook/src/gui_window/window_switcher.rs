@@ -58,7 +58,7 @@ impl CurveBookNativeApp {
         }
         if let Some(target_id) = close_target {
             self.lifecycle.quit_in_progress = false;
-            if self.flush_pending_studio_edit(target_id).is_err() {
+            if self.flush_open_edits(Some(ctx), target_id).is_err() {
                 ctx.request_repaint();
                 return;
             }

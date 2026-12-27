@@ -906,17 +906,21 @@ fn desktop_paste_uses_top_left_of_multicell_selection_and_save_flushes_grid_edit
     {
         let win = native.runtime_mut().window_mut(win_id)?;
         win.app_mut().egui_views.column_grid.inline_edit = Some(curvebook_ui_egui::egui_shell::data_grid::GridInlineEditBuffer {
+            sheet_id: SheetId::new("ds-p"),
             target: curvebook_ui_egui::egui_shell::data_grid::GridInlineEditTarget::Cell(CellCoord::new(0, 0, 0).into()),
             draft: String::from("777"),
             focused_once: true,
         });
     }
+    let dialogs = Arc::new(StubNativeFileDialogAdapter::new());
+    native.runtime_mut().set_file_dialog_adapter(dialogs.clone());
     let mut h = NativeHarness::new(native);
     h.settle(1);
     let _ = h.key_down(egui::Key::S, egui::Modifiers { command: true, ..Default::default() });
     let ds_after = h.ui_app(win_id)?.document().data_sheet(&SheetId::new("ds-p")).ok_or("missing ds")?;
     assert_eq!(ds_after.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()), Some(777.0));
     assert!(h.ui_app(win_id)?.egui_views.column_grid.inline_edit.is_none());
+    assert!(!dialogs.requests().is_empty(), "Save must ask where to save the untitled project");
     Ok(())
 }
 

@@ -14,3 +14,4 @@ mod import_export;
 mod live_control_bridge;
 mod menus_and_chrome;
 mod recovery_wiring;
+mod split_view_cell_edits;

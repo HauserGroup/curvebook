@@ -363,6 +363,7 @@ fn background_blocked_inline_edit_keeps_editor_open_with_draft_and_explains_not_
     {
         let win = app.runtime.window_mut(win_id).map_err(|e| e.to_string())?;
         win.app_mut().egui_views.column_grid.inline_edit = Some(GridInlineEditBuffer {
+            sheet_id: curvebook_doc::SheetId::new("ds-bg-edit"),
             target: GridInlineEditTarget::Cell(GridCellCoord::new(0, 0, 0)),
             draft: String::from("99.5"),
             focused_once: true,
@@ -408,6 +409,7 @@ fn background_blocked_cell_entry_comes_back_exactly_as_typed() -> Result<(), Str
         let win = app.runtime.window_mut(win_id).map_err(|e| e.to_string())?;
         win.app_mut().locale_preset = curvebook_ui_egui::LocalePreset::for_locale("de");
         win.app_mut().egui_views.column_grid.inline_edit = Some(GridInlineEditBuffer {
+            sheet_id: curvebook_doc::SheetId::new("ds-de"),
             target: GridInlineEditTarget::Cell(GridCellCoord::new(0, 0, 0)),
             draft: String::from("1,234*"),
             focused_once: true,
@@ -441,6 +443,7 @@ fn opening_and_saving_preferences_during_a_run_leaves_the_document_and_open_edit
     app.background.active = Some(task);
     let win = app.runtime.window_mut(win_id).map_err(|e| e.to_string())?;
     win.app_mut().egui_views.column_grid.inline_edit = Some(GridInlineEditBuffer {
+        sheet_id: curvebook_doc::SheetId::new("ds-run"),
         target: GridInlineEditTarget::Cell(GridCellCoord::new(0, 0, 0)),
         draft: String::from("7.5"),
         focused_once: true,
@@ -532,5 +535,95 @@ fn instantiate_template_save_as_on_dirty_untitled_window_saves_and_resumes_cb186
         assert!(win.app().egui_views.app_modals.pending_template_params.is_none());
     }
     let _ = std::fs::remove_dir_all(&tmp_dir);
+    Ok(())
+}
+
+/// Native app showing XY table `A` of tables `A` and `B`, with an editor open in `A` and a run in progress.
+fn app_editing_during_a_run(
+    target: curvebook_ui_egui::egui_shell::data_grid::GridInlineEditTarget,
+) -> Result<(CurveBookNativeApp, crate::desktop_host::DesktopWindowId, egui::Context, Box<dyn std::any::Any>), String> {
+    let mut session = Session::new();
+    for id in ["A", "B"] {
+        let params = json!({ "sheet_id": id, "kind": "xy", "cols": 1, "rows": 4, "auto_graph": false });
+        session.execute("sheet.createData", params).map_err(|e| e.to_string())?;
+    }
+    session.execute("sheet.select", json!({ "sheet_id": "A" })).map_err(|e| e.to_string())?;
+    let (mut app, win_id) = native_app_with_session(session)?;
+    let ctx = egui::Context::default();
+    let views = &mut app.runtime.window_mut(win_id).map_err(|e| e.to_string())?.app_mut().egui_views;
+    views.launcher_open = false;
+    views.column_grid.inline_edit = Some(curvebook_ui_egui::egui_shell::data_grid::GridInlineEditBuffer {
+        sheet_id: curvebook_doc::SheetId::new("A"),
+        target,
+        draft: String::from("7.5"),
+        focused_once: false,
+    });
+    app.runtime.window_mut(win_id).map_err(|e| e.to_string())?.app_mut().nav.welcome.open = false;
+    frame(&mut app, &ctx, Vec::new());
+    frame(&mut app, &ctx, Vec::new());
+    let (task, keep) = super::super::background_task::test_dummy_active_task(win_id);
+    app.background.active = Some(task);
+    Ok((app, win_id, ctx, keep))
+}
+
+fn frame(app: &mut CurveBookNativeApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+    let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0)));
+    ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| app.step_ui(ui)).textures_delta.clear();
+}
+
+#[test]
+fn edit_blocked_by_a_run_is_kept_for_its_table_when_another_table_is_opened() -> Result<(), String> {
+    use curvebook_doc::{CellCoord, SheetId};
+    use curvebook_ui_egui::egui_shell::data_grid::GridInlineEditTarget;
+
+    let target = GridInlineEditTarget::Cell(curvebook_ui_egui::GridCellCoord::new(0, 0, 0));
+    let (mut app, win_id, ctx, _keep) = app_editing_during_a_run(target)?;
+    let select = |app: &mut CurveBookNativeApp, id: &str| {
+        app.live.pending_intents.push_engine("sheet.select", json!({ "sheet_id": id }));
+        for _ in 0..4 {
+            frame(app, &ctx, Vec::new());
+        }
+    };
+    let first_cell = |app: &CurveBookNativeApp, id: &str| -> Result<Option<f64>, String> {
+        let doc = app.runtime.window(win_id).map_err(|e| e.to_string())?.app().document();
+        Ok(doc.data_sheet(&SheetId::new(id)).ok_or("missing table")?.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.active_number()))
+    };
+
+    select(&mut app, "B");
+    let grid = &app.runtime.window(win_id).map_err(|e| e.to_string())?.app().egui_views.column_grid;
+    assert!(grid.inline_edit.is_none(), "no editor may appear over the other table");
+    assert_eq!(grid.kept_edits.iter().map(|e| (e.sheet_id.as_str(), e.draft.as_str())).collect::<Vec<_>>(), [("A", "7.5")]);
+    assert_eq!((first_cell(&app, "A")?, first_cell(&app, "B")?), (None, None));
+
+    select(&mut app, "A");
+    let grid = &app.runtime.window(win_id).map_err(|e| e.to_string())?.app().egui_views.column_grid;
+    assert_eq!(grid.inline_edit.as_ref().map(|e| e.draft.as_str()), Some("7.5"), "the editor must reopen with its table");
+    assert!(grid.kept_edits.is_empty());
+
+    // Kept again, then written to its own table by the first command after the run.
+    select(&mut app, "B");
+    app.background.active = None;
+    app.flush_open_edits(Some(&ctx), win_id)?;
+    assert_eq!((first_cell(&app, "A")?, first_cell(&app, "B")?), (Some(7.5), None));
+    Ok(())
+}
+
+#[test]
+fn enter_or_tab_in_a_blocked_edit_leaves_the_selection_on_the_reopened_cell() -> Result<(), String> {
+    use curvebook_ui_egui::egui_shell::data_grid::GridInlineEditTarget;
+
+    let a = curvebook_doc::SheetId::new("A");
+    for key in [egui::Key::Enter, egui::Key::Tab] {
+        let target = GridInlineEditTarget::XCell { row: 1, subcol: 0 };
+        let (mut app, win_id, ctx, _keep) = app_editing_during_a_run(target)?;
+        app.runtime.window_mut(win_id).map_err(|e| e.to_string())?.app_mut().grid.select_x_cell_for_sheet(&a, 1, 0);
+        frame(&mut app, &ctx, Vec::new());
+        let press = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        frame(&mut app, &ctx, vec![press]);
+        frame(&mut app, &ctx, Vec::new());
+        let ui = app.runtime.window(win_id).map_err(|e| e.to_string())?.app();
+        assert_eq!(ui.egui_views.column_grid.inline_edit.as_ref().map(|e| (e.target, e.draft.as_str())), Some((target, "7.5")), "{key:?}");
+        assert_eq!(ui.grid.active_x_cell_for_sheet(&a), Some((1, 0)), "{key:?}");
+    }
     Ok(())
 }

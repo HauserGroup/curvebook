@@ -20,7 +20,7 @@ use super::context_params::{
 };
 use super::sheet_targets::{
     active_data_sheet_id, resolve_any_sheet_id, resolve_data_sheet_id, resolve_graph_sheet_id, resolve_info_sheet_id, resolve_layout_sheet_id,
-    resolve_mv_sheet_id, resolve_renderable_sheet_id, resolve_result_sheet_id, resolve_xy_or_data_sheet_id, sheet_id_obj_or_empty,
+    resolve_mv_sheet_id, resolve_renderable_sheet_id, resolve_result_sheet_id, sheet_id_obj_or_empty,
 };
 
 /// Interactive dialog, wizard, or inline editor opened directly on [`UiApp`] when a menu/shortcut
@@ -304,8 +304,20 @@ fn first_editable_col_idx(ds: &curvebook_doc::DataSheet) -> usize {
     0
 }
 
-pub(crate) fn build_table_exclude_cells_params(app: &UiApp, doc: &ProjectDocument) -> Result<Value, String> {
-    let id = resolve_data_sheet_id(doc).ok_or_else(|| String::from("no data sheet available for `table.excludeCells`"))?;
+/// The data table on screen that a cell command acts on. A table that is not shown is never a target, because the
+/// user could not see which cells change.
+fn shown_table_for_cell_command(app: &UiApp, doc: &ProjectDocument, cmd: &str) -> Result<SheetId, String> {
+    active_data_sheet_id(doc)
+        .filter(|id| !doc.is_sheet_frozen(id))
+        .ok_or_else(|| crate::menus::tooltips::command_disabled_reason_for_app(app, cmd).to_owned())
+}
+
+fn no_cells_selected_reason(app: &UiApp) -> String {
+    crate::i18n::tr(&app.locale, "studio.disabled.select_cells_first").to_owned()
+}
+
+fn build_table_exclude_cells_params(app: &UiApp, doc: &ProjectDocument) -> Result<Value, String> {
+    let id = shown_table_for_cell_command(app, doc, "table.excludeCells")?;
     let ds = doc.data_sheet(&id).ok_or_else(|| format!("data sheet `{id}` not found"))?;
     let total_rows = ds.archetype.row_count();
     let total_cols = ds.archetype.column_count();
@@ -319,13 +331,6 @@ pub(crate) fn build_table_exclude_cells_params(app: &UiApp, doc: &ProjectDocumen
         let cur_excl = ds.x_or_time_cell(row, x_subcol).is_some_and(|c| c.excluded);
         return Ok(json!({ "sheet_id": id.as_str(), "target": "x", "row": row, "subcol": x_subcol, "excluded": !cur_excl }));
     }
-    let fallback_col = first_editable_col_idx(ds).min(total_cols - 1);
-    let active = app.grid.active_cell_for_sheet(&id).unwrap_or_default();
-    let row = active.row.min(total_rows - 1);
-    let col = if active.col < total_cols { active.col } else { fallback_col };
-    let max_subcol = crate::grid_view::data_set_subcolumn_count(&ds.archetype, col).saturating_sub(1);
-    let subcol = active.subcol.min(max_subcol);
-
     if let Some(selection) = resolve_grid_selection(app, ds)
         && let Some(first) = selection.first_coord()
     {
@@ -333,16 +338,15 @@ pub(crate) fn build_table_exclude_cells_params(app: &UiApp, doc: &ProjectDocumen
         let (target, cells) = selection.command_target();
         return Ok(json!({ "sheet_id": id.as_str(), target: cells, "excluded": next_excl }));
     }
-    let next_excl = !ds.cell(CellCoord::new(row, col, subcol)).is_some_and(|c| c.excluded);
-    Ok(json!({ "sheet_id": id.as_str(), "row": row, "col": col, "subcol": subcol, "excluded": next_excl }))
+    Err(no_cells_selected_reason(app))
 }
 
-fn build_table_context_params(app: &UiApp, doc: &ProjectDocument, cmd: &str) -> Result<Value, String> {
+pub(crate) fn build_table_context_params(app: &UiApp, doc: &ProjectDocument, cmd: &str) -> Result<Value, String> {
     if cmd == "table.excludeCells" {
         return build_table_exclude_cells_params(app, doc);
     }
     if cmd == "table.setXCells" {
-        let id = resolve_xy_or_data_sheet_id(doc).ok_or_else(|| format!("no data sheet available for `{cmd}`"))?;
+        let id = shown_table_for_cell_command(app, doc, cmd)?;
         let ds = doc.data_sheet(&id).ok_or_else(|| format!("data sheet `{id}` not found"))?;
         let row_limit = ds.archetype.row_count().max(1);
         let (raw_row, subcol) = app.grid.active_x_cell_for_sheet(&id).unwrap_or((0, 0));
@@ -351,7 +355,7 @@ fn build_table_context_params(app: &UiApp, doc: &ProjectDocument, cmd: &str) -> 
         return Ok(json!({ "sheet_id": id.as_str(), "row": row, "subcol": subcol, "value": existing }));
     }
 
-    let id = resolve_data_sheet_id(doc).ok_or_else(|| format!("no data sheet available for `{cmd}`"))?;
+    let id = shown_table_for_cell_command(app, doc, cmd)?;
     let ds = doc.data_sheet(&id).ok_or_else(|| format!("data sheet `{id}` not found"))?;
     let total_rows = ds.archetype.row_count();
     let total_cols = ds.archetype.column_count();
@@ -381,7 +385,7 @@ fn build_table_context_params(app: &UiApp, doc: &ProjectDocument, cmd: &str) -> 
                 let (target, cells) = selection.command_target();
                 Ok(json!({ "sheet_id": id.as_str(), target: cells }))
             } else {
-                Ok(json!({ "sheet_id": id.as_str(), "row": row, "col": col, "subcol": subcol }))
+                Err(no_cells_selected_reason(app))
             }
         }
         _ => Ok(json!({ "sheet_id": id.as_str() })),
@@ -714,5 +718,77 @@ mod tests {
         assert!(ds.cell(CellCoord::new(0, 0, 0)).is_some_and(|c| c.excluded), "row 0 must be excluded");
         assert!(!ds.cell(CellCoord::new(1, 0, 0)).is_some_and(|c| c.excluded), "unselected row 1 must NOT be excluded");
         assert!(ds.cell(CellCoord::new(2, 0, 0)).is_some_and(|c| c.excluded), "row 2 must be excluded");
+    }
+
+    #[test]
+    fn cell_commands_act_only_on_a_table_that_is_shown_and_selected() {
+        use crate::control_io::host_routing::contextual_command_params;
+        use crate::egui_shell::UiIntent;
+        use crate::menus::tooltips::{command_disabled_reason_for_app, command_tooltip};
+        use serde_json::json;
+
+        let mut app = UiApp::new();
+        for (cmd, params) in [
+            ("sheet.createData", json!({ "sheet_id": "d", "kind": "column", "cols": 2, "rows": 3, "auto_graph": false })),
+            ("table.setCell", json!({ "sheet_id": "d", "row": 1, "col": 0, "subcol": 0, "value": 5.0 })),
+            ("graph.create", json!({ "sheet_id": "g", "data_sheet_id": "d" })),
+        ] {
+            app.execute_command(cmd, params).expect("setup");
+        }
+        let d = SheetId::new("d");
+        let commands = ["table.excludeCells", "table.clearCells", "table.duplicateColumn", "table.setCell", "table.setXCells"];
+        let ui_exclude = "ui.grid.excludeWithReason";
+        for selected in [false, true] {
+            if selected {
+                app.grid.select_single_for_sheet(&d, GridCellCoord::new(1, 0, 0));
+            } else {
+                app.grid.clear_selection();
+            }
+            app.execute_command("sheet.select", json!({ "sheet_id": "g" })).expect("show graph");
+            let reason = command_disabled_reason_for_app(&app, "ui.table.clear");
+            for cmd in commands {
+                assert_eq!(command_tooltip(&app, cmd).map(|t| t.enabled), Some(false), "{cmd}");
+                assert_eq!(command_disabled_reason_for_app(&app, cmd), reason, "{cmd}");
+                assert_eq!(resolve_host_command_route(&app, None, cmd), Err(reason.to_owned()), "{cmd}");
+            }
+            for cmd in ["table.excludeCells", "table.clearCells", ui_exclude] {
+                assert!(!contextual_command_params(&app, cmd).to_string().contains("\"d\""), "{cmd}");
+            }
+            assert_eq!(command_tooltip(&app, ui_exclude).map(|t| t.enabled), Some(false));
+            assert_eq!(command_disabled_reason_for_app(&app, ui_exclude), reason);
+            let seq = app.mutation_seq();
+            assert!(crate::dispatch_ui_command(&mut app, ui_exclude, &json!({ "commit": true })).is_err());
+            for (cmd, is_ui) in
+                [("table.excludeCells", false), ("table.clearCells", false), ("table.excludeCellsWithReason", false), (ui_exclude, true)]
+            {
+                let route = crate::egui_shell::command_palette::resolve_shell_command_route(&app, cmd, is_ui);
+                let mut intents = crate::egui_shell::PendingUiIntents::new();
+                match route {
+                    Some(crate::egui_shell::command_palette::PaletteCommandRoute::EngineCommand { command_id, params }) => {
+                        intents.push(UiIntent::EngineCommand { command_id, params });
+                    }
+                    Some(crate::egui_shell::command_palette::PaletteCommandRoute::UiCommand { command_id, params }) => {
+                        intents.push_ui(command_id, params)
+                    }
+                    _ => {}
+                }
+                let _ = intents.commit_all_if_settled(&mut app, false);
+            }
+            assert_eq!(app.mutation_seq(), seq, "nothing may change while the table is hidden");
+            assert!(!matches!(app.canvas_dialogs.active_dialog, crate::ActiveDialog::ExcludeWithReason { .. }));
+
+            app.execute_command("sheet.select", json!({ "sheet_id": "d" })).expect("show table");
+            assert_eq!(command_tooltip(&app, "table.excludeCells").map(|t| t.enabled), Some(true));
+            let route = resolve_host_command_route(&app, None, "table.excludeCells");
+            if selected {
+                let Ok(HostCommandRoute::EngineCommand { engine_command_id, params }) = route else { panic!("{route:?}") };
+                app.execute_command(&engine_command_id, params).expect("exclude");
+                let ds = app.document().data_sheet(&d).expect("d");
+                assert!(ds.cell(CellCoord::new(1, 0, 0)).is_some_and(|c| c.excluded));
+                assert!(!ds.cell(CellCoord::new(0, 0, 0)).is_some_and(|c| c.excluded));
+            } else {
+                assert_eq!(route, Err(super::no_cells_selected_reason(&app)));
+            }
+        }
     }
 }

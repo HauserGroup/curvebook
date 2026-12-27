@@ -428,7 +428,7 @@ impl CurveBookNativeApp {
                 ));
                 break;
             }
-            if let Err(err) = self.flush_pending_studio_edit(target_window_id) {
+            if let Err(err) = self.flush_open_edits(None, target_window_id) {
                 if !drop_errors.is_empty() {
                     drop_errors.push(err);
                 }

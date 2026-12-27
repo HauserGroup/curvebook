@@ -870,7 +870,7 @@ impl super::CurveBookNativeApp {
             let mut failed = 0usize;
             let mut unrecovered_dirty = 0usize;
             for win_id in self.runtime.window_ids() {
-                if self.flush_pending_studio_edit(win_id).is_err() {
+                if self.flush_open_edits(None, win_id).is_err() {
                     failed += 1;
                 }
                 if let Ok(win) = self.runtime.window_mut(win_id)

@@ -132,6 +132,7 @@ mod reset_ephemeral_tests {
         let mut app = UiApp::new();
         let sid = SheetId::new("data-1");
         let cell_buf = |txt: &str| egui_shell::data_grid::GridInlineEditBuffer {
+            sheet_id: SheetId::new("data-1"),
             target: egui_shell::data_grid::GridInlineEditTarget::ColumnTitle { col: 0 },
             draft: String::from(txt),
             focused_once: true,
@@ -156,8 +157,8 @@ mod reset_ephemeral_tests {
         assert!(app.egui_views.canvas_view.graph_context_menu.is_none());
         assert!(app.egui_views.canvas_view.layout_context_menu.is_none());
 
-        // cached multi-archetype `aux_edit` (X-cell inline editor) must also clear
-        // across both primary and secondary panes on reset even if the next project reuses the same SheetId.
+        // An X-cell editor must not survive into the next project in either pane, even if that project has a
+        // table with the same id.
         let xy = curvebook_doc::XyTable::new(curvebook_doc::SubcolumnMode::Single, 1, 2).unwrap();
         let mut xy_doc = curvebook_doc::ProjectDocument::new("Aux Reset").unwrap();
         let xy_id = SheetId::new("xy-aux-reset");
@@ -166,10 +167,15 @@ mod reset_ephemeral_tests {
         let mut xy_app = UiApp::from_session(curvebook_engine::Session::from_document(xy_doc));
 
         let ctx = egui::Context::default();
-        egui_shell::data_grid::seed_aux_x_edit_for_test(&ctx, "primary", &xy_id, "42.5");
-        egui_shell::data_grid::seed_aux_x_edit_for_test(&ctx, "secondary", &xy_id, "99.5");
-        assert!(egui_shell::data_grid::has_aux_edit_for_test(&ctx, "primary", &xy_id));
-        assert!(egui_shell::data_grid::has_aux_edit_for_test(&ctx, "secondary", &xy_id));
+        let x_buf = |txt: &str| egui_shell::data_grid::GridInlineEditBuffer {
+            sheet_id: xy_id.clone(),
+            target: egui_shell::data_grid::GridInlineEditTarget::XCell { row: 0, subcol: 0 },
+            draft: String::from(txt),
+            focused_once: true,
+        };
+        xy_app.egui_views.column_grid.inline_edit = Some(x_buf("42.5"));
+        xy_app.egui_views.center_stage.secondary_column_grid.inline_edit = Some(x_buf("99.5"));
+        xy_app.egui_views.column_grid.kept_edits.push(x_buf("7.5"));
 
         xy_app.reset_ephemeral_project_state();
         assert_eq!(xy_app.egui_views.column_grid.aux_reset_epoch, 1);
@@ -210,7 +216,8 @@ mod reset_ephemeral_tests {
             },
         );
         output.drop_without_applying_deltas();
-        assert!(!egui_shell::data_grid::has_aux_edit_for_test(&ctx, "primary", &xy_id));
-        assert!(!egui_shell::data_grid::has_aux_edit_for_test(&ctx, "secondary", &xy_id));
+        assert!(primary_state.inline_edit.is_none() && secondary_state.inline_edit.is_none());
+        assert!(primary_state.kept_edits.is_empty() && secondary_state.kept_edits.is_empty());
+        assert!(intents.is_empty(), "an edit of the closed project must not reach the next one: {:?}", intents.intents());
     }
 }

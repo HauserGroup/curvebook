@@ -145,7 +145,15 @@ pub(crate) fn can_add_floating_note(doc: &curvebook_doc::ProjectDocument) -> boo
 
 pub(crate) fn engine_command_ui_enabled(doc: &curvebook_doc::ProjectDocument, command_id: &str) -> bool {
     match command_id {
-        "table.paste" | "table.pasteTranspose" => doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen),
+        "table.paste"
+        | "table.pasteTranspose"
+        | "table.setCell"
+        | "table.setCells"
+        | "table.setXCells"
+        | "table.clearCells"
+        | "table.excludeCells"
+        | "table.excludeCellsWithReason"
+        | "table.duplicateColumn" => doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen),
         "sheet.freeze" => doc
             .active_sheet_id
             .as_ref()
@@ -395,7 +403,6 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
         }
         "ui.table.convertArchetype.open"
         | "ui.table.randomSampleRows"
-        | "ui.grid.excludeWithReason"
         | "ui.graph.create.open"
         | "ui.brush.point"
         | "ui.view.rowTitles.toggle"
@@ -408,7 +415,7 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
         "ui.layout.bringToFront" | "ui.layout.bringForward" | "ui.layout.sendBackward" | "ui.layout.sendToBack" => {
             doc.active_sheet_id.as_ref().and_then(|id| doc.layout_sheet(id)).is_some_and(|ls| ls.spec.items.len() >= 2)
         }
-        "ui.table.clear" | "ui.table.insertColumnOrRows.open" => {
+        "ui.table.clear" | "ui.grid.excludeWithReason" | "ui.table.insertColumnOrRows.open" => {
             doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen)
         }
         "ui.table.decimalFormat.open" => doc.active_sheet_id.as_ref().is_some_and(|id| {
@@ -587,7 +594,19 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
                 i18n::tr(loc, "tooltip.disabled.need_paste_target")
             }
         }
-        "edit.cut" | "table.paste" | "table.pasteTranspose" | "ui.table.clear" | "ui.table.insertColumnOrRows.open" => {
+        "edit.cut"
+        | "table.paste"
+        | "table.pasteTranspose"
+        | "table.setCell"
+        | "table.setCells"
+        | "table.setXCells"
+        | "table.clearCells"
+        | "table.excludeCells"
+        | "table.excludeCellsWithReason"
+        | "table.duplicateColumn"
+        | "ui.grid.excludeWithReason"
+        | "ui.table.clear"
+        | "ui.table.insertColumnOrRows.open" => {
             if doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| ds.frozen) {
                 i18n::tr(loc, "tooltip.disabled.sheet_frozen")
             } else {
