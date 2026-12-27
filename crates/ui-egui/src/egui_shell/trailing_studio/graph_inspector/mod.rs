@@ -505,6 +505,17 @@ pub(in crate::egui_shell::trailing_studio) fn resolve_volcano_fc_cutoffs_for_tes
 }
 
 #[cfg(test)]
+pub(in crate::egui_shell::trailing_studio) fn restore_or_build_display_gdo_for_test(
+    sheet_id: &SheetId,
+    series_index: usize,
+    series: &curvebook_doc::SeriesSpec,
+    target_bar: bool,
+    state: &mut TrailingStudioEguiState,
+) -> GraphicalDataObject {
+    data_tab::restore_or_build_display_gdo(sheet_id, series_index, series, target_bar, state)
+}
+
+#[cfg(test)]
 pub(in crate::egui_shell::trailing_studio) fn restore_or_default_marker_patch_for_test(
     sheet_id: &SheetId,
     series_index: usize,

@@ -9,7 +9,7 @@
 use curvebook_doc::{
     ConnectingLineStyle, DiagnosticPlotKind, ErrorBarMetric, ErrorBarSpec, GraphKind, GraphSpec, GraphicalDataObject, GroupedArrangement,
     HistogramDisplayStyle, LineConnectionKind, PartsOfWholeLayout, ReplicateLineMode, ReplicateOverlayStyle, SmallNErrorBars, SummaryMeasure,
-    SurvivalDisplayMetric, TableKind, WhiskerMethod,
+    SurvivalDisplayMetric, TableKind, WhiskerMethod, default_marker_shape,
 };
 use curvebook_palette::{LineDashStyle, MarkerStyle, Rgba8};
 use serde_json::{Map, Value, json};
@@ -587,10 +587,11 @@ impl GraphPreset {
         effective_arrangement != Some(GroupedArrangement::Stacked)
     }
 
-    /// Build the default [`GraphicalDataObject`] for one series using `color` and `options`.
+    /// Build the default [`GraphicalDataObject`] for the series in zero-based palette slot `slot`, which
+    /// also picks its marker shape (`F2.5`), using `color` and `options`.
     #[must_use]
-    pub fn build_gdo(&self, color: Rgba8, options: &GraphPresetOptions) -> GraphicalDataObject {
-        let marker = MarkerStyle { fill_color: color, stroke_color: color, ..MarkerStyle::default() };
+    pub fn build_gdo(&self, slot: usize, color: Rgba8, options: &GraphPresetOptions) -> GraphicalDataObject {
+        let marker = MarkerStyle { shape: default_marker_shape(slot), fill_color: color, stroke_color: color, ..MarkerStyle::default() };
         let summary = options.summary_measure.unwrap_or(SummaryMeasure::Mean);
         match self.gdo {
             GraphPresetGdo::ScatterPoints => GraphicalDataObject::ScatterAndLine {
@@ -919,17 +920,17 @@ fn apply_graph_preset_inner(
 
     for (idx, series) in spec.series.iter_mut().enumerate() {
         let color = spec.palette.color_at(idx);
-        series.gdo = preset.build_gdo(color, options);
+        series.gdo = preset.build_gdo(idx, color, options);
         series.y_error_bars = resolved_y_error_bars;
         series.palette_slot = Some(idx);
         series.style_overrides = curvebook_doc::SeriesStyleOverrideFlags::default();
     }
 }
 
-/// Build the default [`GraphicalDataObject`] for a standalone [`GraphKind`] and palette color.
+/// Build the default [`GraphicalDataObject`] for a standalone [`GraphKind`], palette slot, and palette color.
 #[must_use]
-pub fn default_gdo_for_kind(kind: GraphKind, color: Rgba8) -> GraphicalDataObject {
-    default_preset_for_kind(kind).build_gdo(color, &GraphPresetOptions::default())
+pub fn default_gdo_for_kind(kind: GraphKind, slot: usize, color: Rgba8) -> GraphicalDataObject {
+    default_preset_for_kind(kind).build_gdo(slot, color, &GraphPresetOptions::default())
 }
 
 #[cfg(test)]

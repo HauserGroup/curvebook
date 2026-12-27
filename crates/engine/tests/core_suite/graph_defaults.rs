@@ -2,6 +2,7 @@
 //! What a new graph looks like, and which edits count as the user's own choice of style.
 
 use crate::prelude::*;
+use curvebook_palette::MarkerShape;
 
 fn session() -> Session {
     let mut s = Session::new();
@@ -226,4 +227,59 @@ fn turning_a_graph_with_a_linked_axis_is_refused() {
     assert_eq!(err.details.as_ref().and_then(|d| d.get("pointer")), Some(&json!("/orientation")));
     assert!(err.message().contains("y axis is linked"), "{}", err.message());
     assert_eq!(*spec(&s, "g1"), before);
+}
+
+fn marker_shapes(spec: &GraphSpec) -> Vec<Option<MarkerShape>> {
+    spec.series.iter().map(|x| x.gdo.marker_style().map(|m| m.shape)).collect()
+}
+
+fn session_with_seven_series() -> Session {
+    let mut s = Session::new();
+    for kind in ["xy", "column"] {
+        ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": kind, "kind": kind, "cols": 7, "rows": 4 }));
+    }
+    s
+}
+
+/// The shape cycle of `F2.5`, spelled out so this does not restate the code under test.
+const SEVEN_SHAPES: [Option<MarkerShape>; 7] = [
+    Some(MarkerShape::Circle),
+    Some(MarkerShape::Square),
+    Some(MarkerShape::TriangleUp),
+    Some(MarkerShape::TriangleDown),
+    Some(MarkerShape::Diamond),
+    Some(MarkerShape::Hexagon),
+    Some(MarkerShape::Circle),
+];
+
+#[test]
+fn every_graph_type_with_markers_gives_each_series_its_own_shape() {
+    for (table, option_id) in
+        [("xy", "xy.scatter"), ("xy", "xy.scatter_line"), ("column", "col.aligned_dot"), ("column", "col.raincloud"), ("column", "col.before_after")]
+    {
+        let mut s = session_with_seven_series();
+        ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "created", "data_sheet_id": table, "option_id": option_id }));
+        assert_eq!(marker_shapes(spec(&s, "created")), SEVEN_SHAPES, "graph.create `{option_id}`");
+
+        ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "changed", "data_sheet_id": table }));
+        ok_cmd(&mut s, "graph.setKind", json!({ "sheet_id": "changed", "kind": table, "option_id": option_id }));
+        assert_eq!(marker_shapes(spec(&s, "changed")), SEVEN_SHAPES, "graph.setKind `{option_id}`");
+        assert!(spec(&s, "changed").series.iter().all(|x| !x.style_overrides.marker_shape), "`{option_id}` must not pin shapes as user choices");
+    }
+}
+
+#[test]
+fn showing_hidden_markers_again_keeps_each_series_shape() {
+    for (table, option_id) in [("xy", "xy.scatter_line"), ("column", "col.raincloud"), ("column", "col.before_after")] {
+        let mut s = session_with_seven_series();
+        ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "g", "data_sheet_id": table, "option_id": option_id }));
+        for idx in 0..7 {
+            ok_cmd(&mut s, "graph.setSeries", json!({ "sheet_id": "g", "series_index": idx, "marker": null }));
+        }
+        assert_eq!(marker_shapes(spec(&s, "g")), [None; 7], "`{option_id}` hidden");
+        for idx in 0..7 {
+            ok_cmd(&mut s, "graph.setSeries", json!({ "sheet_id": "g", "series_index": idx, "marker": {} }));
+        }
+        assert_eq!(marker_shapes(spec(&s, "g")), SEVEN_SHAPES, "`{option_id}` shown again");
+    }
 }
