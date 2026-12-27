@@ -3226,7 +3226,7 @@ fn r27_8_pick_one_reclick_noop_and_no_undo_step() -> TestRes {
     assert_eq!(drv.state().app.mutation_seq(), seq_before, "re-clicking selected Scatter / Line must be a no-op");
     assert_eq!(gs(&drv, "g-xy-40")?.spec.series[0].gdo, gdo_before);
 
-    click_all_inspector(&mut drv, &["inspector.graph.palette", "inspector.graph.palette.OkabeIto"])?;
+    click_all_inspector(&mut drv, &["inspector.graph.palette", "inspector.graph.palette.Curvebook"])?;
     assert_eq!(drv.state().app.mutation_seq(), seq_before, "re-clicking active palette card must not overwrite custom series colors");
     assert_eq!(gs(&drv, "g-xy-40")?.spec.series[0].gdo, gdo_before);
 

@@ -129,7 +129,7 @@ fn human_series_color_name(locale: &str, c: Rgba8) -> String {
         (119, 119, 119) | (128, 128, 128) => tr(locale, "inspector.color.gray").to_owned(),
         (255, 255, 255) => String::from("White"),
         // Curvebook and Curvebook bright
-        (58, 21, 155) => String::from("Indigo"),
+        (58, 21, 155) => tr(locale, "inspector.color.indigo").to_owned(),
         (234, 98, 112) => String::from("Coral"),
         (5, 102, 53) => String::from("Forest"),
         (237, 193, 83) => String::from("Honey"),

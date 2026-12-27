@@ -107,7 +107,7 @@ fn palette_slot_binding_switches_to_monochrome_print_with_hatch_encoding() {
         };
     }
     // Bind series 0 semantically to slot 3 (instead of positional index 0) and leave series 1 custom.
-    gs.spec.series[0].bind_palette_slot(PaletteId::OkabeIto, 3);
+    gs.spec.series[0].bind_palette_slot(gs.spec.palette, 3);
     let custom = Rgba8::rgb(17, 99, 200);
     gs.spec.series[1].set_custom_color(custom);
 
@@ -488,7 +488,7 @@ fn raincloud_draws_points_with_series_marker_shape_and_fill() {
 
     let (doc, _id) = column_doc(&[("GroupA", &[1.0, 2.0, 2.5, 3.0, 4.0, 5.0])]);
     let mut gs = make_graph("g-rc-marker", &doc.data_sheets[0]);
-    let cloud_fill = PaletteId::OkabeIto.color_at(0).with_alpha(180);
+    let cloud_fill = gs.spec.palette.color_at(0).with_alpha(180);
     let point_fill = Rgba8::rgb(204, 121, 167);
     gs.spec.series[0].gdo = GraphicalDataObject::Raincloud {
         fill_color: cloud_fill,

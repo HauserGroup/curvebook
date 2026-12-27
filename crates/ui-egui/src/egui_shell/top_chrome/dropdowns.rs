@@ -463,7 +463,7 @@ pub(super) fn render_palette_gallery_popup(
         })
         .collect();
 
-    let card_w = m.min_toolbar_target_pt * 3.0 + m.space_md;
+    let card_w = m.min_toolbar_target_pt * 3.0 + m.space_xl + m.space_md;
     let card_h = m.action_strip_h - m.space_xs;
     let out = popover_gallery(
         ctx,

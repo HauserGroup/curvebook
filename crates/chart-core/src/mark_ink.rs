@@ -14,7 +14,7 @@ const EDGE_PT: f64 = 0.5;
 fn edge_for_line(stroke: &StrokePaint, paper: Rgba8) -> Option<StrokePaint> {
     let solid = stroke.dash == LineDashStyle::Solid;
     let faint = solid && stroke.color.a == 255 && is_house_colour(stroke.color) && !stroke.color.meets_wcag_aa_large(paper);
-    (faint && stroke.width_pt > 0.0).then(|| StrokePaint { color: CURVEBOOK_INK, width_pt: stroke.width_pt + 2.0 * EDGE_PT, ..*stroke })
+    (faint && stroke.width_pt > 0.0).then_some(StrokePaint { color: CURVEBOOK_INK, width_pt: stroke.width_pt + 2.0 * EDGE_PT, ..*stroke })
 }
 
 /// Outline house-coloured marks and edge faint house-coloured lines, leaving user annotations alone.
@@ -129,7 +129,7 @@ mod tests {
         apply_mark_ink(&mut s);
         assert_eq!(strokes(&s), [CURVEBOOK_INK, honey, CURVEBOOK_INK, honey, CURVEBOOK_INK, honey, honey]);
         assert_eq!(s.raster_layers[0].primitive_range(), 2..6);
-        assert_eq!(s.inlay_primitive_spans, [0..2]);
+        assert_eq!(s.inlay_primitive_spans, std::slice::from_ref(&(0..2)));
         assert_eq!(s.annotation_spans[0].primitives, 6..7);
     }
 }
