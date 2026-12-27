@@ -24,6 +24,9 @@ pub(super) const MOLAR_UNITS: &[(&str, &str, &str, f64)] = &[
     ("pm", "pM", "pM (10\u{207b}\u{00b9}\u{00b2} M)", 1e-12),
 ];
 
+/// Example zero-dose substitute for each entry of [`MOLAR_UNITS`]; every one is 1 pM.
+const ZERO_X_EXAMPLES: [&str; 5] = ["1e-12", "1e-9", "1e-6", "1e-3", "1"];
+
 fn match_molar_unit_idx(factor: f64) -> Option<usize> {
     if !factor.is_finite() || factor <= 0.0 {
         return None;
@@ -45,6 +48,69 @@ pub(super) fn is_log_x_transform(preset: Option<MathTransformPreset>) -> bool {
     )
 }
 
+/// Whether the dialog shows the substitute for X = 0: where a zero X would be lost (logarithms, 1/X
+/// and the kinetics presets), and wherever a saved analysis already uses one.
+pub(super) fn zero_x_field_shown(x: Option<MathTransformPreset>, pharmacology: Option<PharmacologyTransformPreset>, saved: Option<f64>) -> bool {
+    is_log_x_transform(x) || x == Some(MathTransformPreset::Reciprocal) || pharmacology.is_some() || saved.is_some()
+}
+
+/// Substitute for X = 0 that confirming the dialog stores. Text that still shows `saved` returns it
+/// unchanged, so confirming without an edit never alters or rejects a saved value.
+pub(super) fn zero_x_substitute_to_store(raw: &str, saved: Option<f64>, locale_preset: &LocalePreset) -> Result<Option<f64>, String> {
+    if saved.is_some_and(|v| format_localized_draft_f64(v, locale_preset) == raw) {
+        return Ok(saved);
+    }
+    parse_zero_x_substitute(raw, locale_preset)
+}
+
+/// `zero_x_substitute` stored in an open analysis draft.
+pub(super) const fn saved_zero_x_substitute(draft: Option<&AnalysisSpec>) -> Option<f64> {
+    match draft {
+        Some(AnalysisSpec { kind: AnalysisKind::Transform(TransformAnalysisSpec::Math { zero_x_substitute, .. }), .. }) => *zero_x_substitute,
+        _ => None,
+    }
+}
+
+/// Whether the shown Constant-K operation and text still describe `saved`, so nothing needs rewriting.
+pub(super) fn constant_k_unchanged(saved: Option<MathTransformPreset>, op: ConstantKOp, raw_k: &str, locale_preset: &LocalePreset) -> bool {
+    saved
+        .and_then(ConstantKOp::infer_from_preset)
+        .is_some_and(|(saved_op, k)| saved_op == op && format_localized_draft_f64(k, locale_preset) == raw_k)
+}
+
+/// Factor to molar when `preset` converts a concentration.
+fn concentration_unit(preset: Option<MathTransformPreset>) -> Option<f64> {
+    match preset {
+        Some(
+            MathTransformPreset::ConcentrationToLogM { molar_unit_factor } | MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor },
+        ) => Some(molar_unit_factor),
+        _ => None,
+    }
+}
+
+/// Field label naming the unit of the substitute, and a placeholder whose example fits that unit.
+pub(super) fn zero_x_label_and_placeholder(x: Option<MathTransformPreset>) -> (String, String) {
+    let unit_idx = concentration_unit(x).and_then(match_molar_unit_idx);
+    let label = unit_idx
+        .and_then(|i| MOLAR_UNITS.get(i))
+        .map_or_else(|| String::from("Substitute for X = 0:"), |unit| format!("Substitute for X = 0 ({}):", unit.1));
+    let placeholder =
+        unit_idx.and_then(|i| ZERO_X_EXAMPLES.get(i)).map_or_else(|| String::from("Optional"), |example| format!("Optional, e.g. {example}"));
+    (label, placeholder)
+}
+
+/// Preview of a zero X: the substitute, its unit, and the value after the X transform.
+pub(super) fn zero_x_preview(substitute: f64, x: Option<MathTransformPreset>, locale_preset: &LocalePreset) -> String {
+    let unit = concentration_unit(x).and_then(format_molar_unit_symbol).map_or_else(String::new, |symbol| format!(" {symbol}"));
+    let mut out = format!("X=0 \u{2192} {}{unit}", format_localized_draft_f64(substitute, locale_preset));
+    if let Some(preset) = x {
+        let result = curvebook_transform::math_preset_value(preset, substitute).filter(|v| v.is_finite());
+        let shown = result.map_or_else(|| String::from("blank"), |v| format_localized_draft_f64((v * 1e4).round() / 1e4, locale_preset));
+        out.push_str(&format!(" \u{2192} {shown}"));
+    }
+    out
+}
+
 /// Parse optional `zero_x_substitute` input (blank -> `Ok(None)`, non-blank -> finite `> 0`).
 pub(super) fn parse_zero_x_substitute(raw: &str, locale_preset: &LocalePreset) -> Result<Option<f64>, String> {
     let trimmed = raw.trim();
@@ -52,7 +118,7 @@ pub(super) fn parse_zero_x_substitute(raw: &str, locale_preset: &LocalePreset) -
         return Ok(None);
     }
     parse_localized_number_input(trimmed, locale_preset).filter(|v| v.is_finite() && *v > 0.0).map(Some).ok_or_else(|| {
-        format!("Substitute for X = 0 (`{trimmed}`) must be a strictly positive finite number (> 0); enter a value such as 1e-12 or leave blank.")
+        format!("Substitute for X = 0 (`{trimmed}`) must be a number above 0 in the units of the X column; enter a value or leave blank.")
     })
 }
 
@@ -91,8 +157,10 @@ pub(super) fn build_linear_scale_for_k(op: ConstantKOp, raw_k: &str, locale_pres
         ConstantKOp::Add => Ok(MathTransformPreset::LinearScale { slope: 1.0, intercept: k }),
         ConstantKOp::Multiply => Ok(MathTransformPreset::LinearScale { slope: k, intercept: 0.0 }),
         ConstantKOp::Divide => {
-            if k.abs() <= f64::EPSILON {
+            if k == 0.0 {
                 Err(String::from("Constant K cannot be 0 when dividing (Y / K)."))
+            } else if !(1.0 / k).is_finite() {
+                Err(format!("Constant K `{trimmed}` is too small to divide by."))
             } else {
                 Ok(MathTransformPreset::LinearScale { slope: 1.0 / k, intercept: 0.0 })
             }
@@ -210,20 +278,20 @@ pub(super) fn render_transform_values_body(form: &mut FormCtx<'_>, cx: &mut Tran
         render_pharmacology_section(form, cur_pharm, from_edit, cx.state, draft_spec.as_mut(), cx.intents);
     }
 
-    let (effective_x, interchange_checked) = render_x_transform_section(form, cx, (cur_x, cur_interchange), draft_spec.as_mut());
+    let (effective_x, interchange_checked) = render_x_transform_section(form, cx, (cur_x, cur_pharm, cur_interchange), draft_spec.as_mut());
     render_y_transform_section(form, cx, (active_k_op, cur_y), draft_spec.as_mut());
     if cx.state.values.hook_picker_open {
         form.ui.add_space(tokens.metrics.space_xs);
         render_inline_hook_picker(form.ui, cx, form.tokens, form.meta);
     }
 
-    render_error_prop_and_preview(form, cx, (effective_x, cur_y, cur_ep, interchange_checked), draft_spec.as_mut());
+    render_error_prop_and_preview(form, cx, (effective_x, cur_pharm, cur_y, cur_ep, interchange_checked), draft_spec.as_mut());
 }
 
 fn render_x_transform_section(
     form: &mut FormCtx<'_>,
     cx: &mut TransformModalCtx<'_>,
-    (cur_x, cur_interchange): (Option<MathTransformPreset>, bool),
+    (cur_x, cur_pharm, cur_interchange): (Option<MathTransformPreset>, Option<PharmacologyTransformPreset>, bool),
     mut draft_spec: Option<&mut AnalysisSpec>,
 ) -> (Option<MathTransformPreset>, bool) {
     let app = cx.app;
@@ -259,7 +327,7 @@ fn render_x_transform_section(
             XChoiceKind::ConcNegLogM => Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: factor }),
         };
         effective_x = next_x;
-        let next_zero_sub = if is_log_x_transform(next_x) {
+        let next_zero_sub = if zero_x_field_shown(next_x, cur_pharm, None) {
             parse_zero_x_substitute(&state.values.zero_x_substitute_draft, &app.locale_preset).ok()
         } else {
             Some(None)
@@ -312,16 +380,18 @@ fn render_x_transform_section(
         });
     }
 
-    // Optional zero-X substitute before logarithmic X transforms.
-    if is_log_x_transform(effective_x) {
+    // Optional substitute for X = 0.
+    let saved_zero = if from_edit { saved_zero_x_substitute(draft_spec.as_deref()) } else { None };
+    if zero_x_field_shown(effective_x, cur_pharm, saved_zero) {
+        let (label, placeholder) = zero_x_label_and_placeholder(effective_x);
         form.horizontal_wrapped(|row| {
-            row.ui.label("Substitute for X = 0:");
+            row.ui.label(label);
             let zr = modal_text_field(
                 row,
                 "edit.transform.zero_x_substitute",
-                "Substitute for X = 0 before log transform",
+                "Substitute for X = 0, in the units of the X column",
                 &mut state.values.zero_x_substitute_draft,
-                Some("Optional, e.g. 1e-12"),
+                Some(&placeholder),
                 140.0,
             );
             if zr.changed()
@@ -362,7 +432,7 @@ fn render_x_transform_section(
         effective_x = next;
         if from_edit {
             apply_math_patch(draft_spec.as_deref_mut(), Some(next), None, None, intents);
-            if !is_log_x_transform(next) {
+            if !zero_x_field_shown(next, cur_pharm, None) {
                 apply_math_extra_patch(draft_spec, Some(None), None, intents);
             }
         } else {
@@ -457,7 +527,13 @@ fn render_y_transform_section(
 fn render_error_prop_and_preview(
     form: &mut FormCtx<'_>,
     cx: &mut TransformModalCtx<'_>,
-    (cur_x, cur_y, cur_ep, interchange_checked): (Option<MathTransformPreset>, Option<MathTransformPreset>, ErrorPropagationMode, bool),
+    (cur_x, cur_pharm, cur_y, cur_ep, interchange_checked): (
+        Option<MathTransformPreset>,
+        Option<PharmacologyTransformPreset>,
+        Option<MathTransformPreset>,
+        ErrorPropagationMode,
+        bool,
+    ),
     mut draft_spec: Option<&mut AnalysisSpec>,
 ) {
     let tokens = form.tokens;
@@ -467,6 +543,7 @@ fn render_error_prop_and_preview(
     let state = &mut *cx.state;
     let intents = &mut *cx.intents;
     form.ui.add_space(tokens.metrics.space_xs);
+    let saved_zero = if from_edit { saved_zero_x_substitute(draft_spec.as_deref()) } else { None };
     form.ui.label("Error Propagation:");
     let ep_items = [
         RadioItem::new("edit.transform.error_propagation.asymmetric", "Asymmetric Endpoints", ErrorPropagationMode::ReplicateEndpoints),
@@ -493,8 +570,11 @@ fn render_error_prop_and_preview(
     }
 
     let k_err = validate_transform_k(state.values.selected_k_op, &state.values.constant_k_draft, locale_preset);
-    let zero_sub_res =
-        if is_log_x_transform(cur_x) { parse_zero_x_substitute(&state.values.zero_x_substitute_draft, locale_preset) } else { Ok(None) };
+    let zero_sub_res = if zero_x_field_shown(cur_x, cur_pharm, saved_zero) {
+        zero_x_substitute_to_store(&state.values.zero_x_substitute_draft, saved_zero, locale_preset)
+    } else {
+        Ok(None)
+    };
     state.validation_error = k_err.or_else(|| zero_sub_res.as_ref().err().cloned());
 
     let y_preview = match (state.values.selected_k_op, cur_y) {
@@ -504,7 +584,7 @@ fn render_error_prop_and_preview(
     };
     let mut extras = String::new();
     if let Ok(Some(sub)) = zero_sub_res {
-        extras.push_str(&format!(" | X=0 \u{2192} {}", format_localized_draft_f64(sub, locale_preset)));
+        extras.push_str(&format!(" | {}", zero_x_preview(sub, cur_x, locale_preset)));
     }
     if interchange_checked {
         extras.push_str(" | Swap X/Y");
@@ -547,9 +627,9 @@ fn format_math_transform_preset(preset: MathTransformPreset, locale_preset: &Loc
         MathTransformPreset::LinearScale { slope, intercept } => {
             let s = format_localized_draft_f64(slope, locale_preset);
             let b = format_localized_draft_f64(intercept, locale_preset);
-            if intercept.abs() < f64::EPSILON {
+            if intercept == 0.0 {
                 format!("{s} \u{00d7} u")
-            } else if (slope - 1.0).abs() < f64::EPSILON {
+            } else if slope == 1.0 {
                 format!("u + {b}")
             } else {
                 format!("{s} \u{00d7} u + {b}")

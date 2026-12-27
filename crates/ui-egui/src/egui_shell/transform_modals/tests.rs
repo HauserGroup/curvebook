@@ -1254,3 +1254,100 @@ fn transform_modals_accesskit_inspect_and_screenshot_parity() {
         ],
     );
 }
+
+fn math_spec(
+    x_transform: Option<MathTransformPreset>,
+    y_transform: Option<MathTransformPreset>,
+    pharmacology_preset: Option<PharmacologyTransformPreset>,
+    zero_x_substitute: Option<f64>,
+) -> AnalysisSpec {
+    AnalysisSpec::new(
+        "an-math",
+        "xy-1",
+        AnalysisKind::Transform(TransformAnalysisSpec::Math {
+            x_transform,
+            y_transform,
+            error_propagation: ErrorPropagationMode::default(),
+            pharmacology_preset,
+            interchange_xy: false,
+            zero_x_substitute,
+            asymmetric_ci_policy: AsymmetricCiTransformPolicy::default(),
+        }),
+    )
+    .expect("valid math spec")
+}
+
+#[test]
+fn confirming_a_saved_math_transform_without_an_edit_keeps_every_setting() {
+    use curvebook_doc::{Cell, DataSheet, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, XyTable};
+    use curvebook_engine::Session;
+
+    use super::TransformModalKind;
+    use crate::UiApp;
+    use crate::dialogs_canvas::ActiveDialog;
+    use crate::i18n::LocalePreset;
+
+    let linear = |slope: f64, intercept: f64| Some(MathTransformPreset::LinearScale { slope, intercept });
+    let reciprocal = Some(MathTransformPreset::Reciprocal);
+    let specs = [
+        math_spec(reciprocal, None, None, Some(0.001)),
+        math_spec(None, None, Some(PharmacologyTransformPreset::LineweaverBurk), Some(0.001)),
+        math_spec(None, Some(MathTransformPreset::Log10), None, Some(0.001)),
+        math_spec(Some(MathTransformPreset::Exp10), None, None, Some(-3.0)),
+        math_spec(Some(MathTransformPreset::Log10), None, None, Some(1.25e-7)),
+        math_spec(None, linear(1.0, 5e-13), None, None),
+        math_spec(None, linear(1.0 + 1e-13, 0.0), None, None),
+        math_spec(None, linear(1.0 / 49.0, 0.0), None, None),
+        math_spec(None, linear(5e-324, 0.0), None, None),
+    ];
+    for locale in [LocalePreset::period_comma("en"), LocalePreset::comma_semicolon("de")] {
+        for spec in &specs {
+            let mut doc = ProjectDocument::new("Round trip").unwrap();
+            let mut xy = XyTable::new(SubcolumnMode::Single, 1, 2).unwrap();
+            for (r, x) in [0.0, 1.0].into_iter().enumerate() {
+                xy.set_x_cell(r, Cell::number(x)).unwrap();
+                xy.data_sets[0].cells[r][0] = Cell::number(2.0);
+            }
+            doc.add_data_sheet(DataSheet::new("xy-1", "Doses", TableArchetype::Xy(xy)).unwrap()).unwrap();
+            let mut app = UiApp::from_session(Session::from_document(doc));
+            app.locale_preset = locale.clone();
+            app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("rs-1") };
+            app.canvas_dialogs.edit_params.draft = Some(spec.clone());
+            let ds = app.document().data_sheets[0].clone();
+            let mut state = TransformModalsEguiState::default();
+            sync_transform_edit_state(&app, &mut state);
+            let mut intents = PendingUiIntents::default();
+            let confirmed = commit_edit_transform_draft_if_needed(&app, Some(&ds), TransformModalKind::TransformValues, &mut state, &mut intents);
+            assert!(confirmed, "{:?}: {:?}", spec.kind, state.validation_error);
+            for intent in intents.intents() {
+                if let UiIntent::SetEditParamsDraft { spec: stored } = intent {
+                    assert_eq!(stored.kind, spec.kind);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn zero_x_substitute_names_its_unit_and_previews_the_transformed_value() {
+    use super::transform_values::{zero_x_label_and_placeholder, zero_x_preview};
+    use crate::i18n::LocalePreset;
+
+    let locale = LocalePreset::period_comma("en");
+    for (factor, label, example) in [
+        (1.0, "Substitute for X = 0 (M):", "Optional, e.g. 1e-12"),
+        (1e-3, "Substitute for X = 0 (mM):", "Optional, e.g. 1e-9"),
+        (1e-6, "Substitute for X = 0 (\u{b5}M):", "Optional, e.g. 1e-6"),
+        (1e-9, "Substitute for X = 0 (nM):", "Optional, e.g. 1e-3"),
+        (1e-12, "Substitute for X = 0 (pM):", "Optional, e.g. 1"),
+    ] {
+        let preset = Some(MathTransformPreset::ConcentrationToLogM { molar_unit_factor: factor });
+        assert_eq!(zero_x_label_and_placeholder(preset), (label.to_owned(), example.to_owned()));
+        let substitute: f64 = example.trim_start_matches("Optional, e.g. ").parse().unwrap();
+        let preview = zero_x_preview(substitute, preset, &locale);
+        assert!(preview.ends_with("\u{2192} -12"), "{preview}");
+    }
+    let log10 = Some(MathTransformPreset::Log10);
+    assert_eq!(zero_x_label_and_placeholder(log10), (String::from("Substitute for X = 0:"), String::from("Optional")));
+    assert_eq!(zero_x_preview(0.001, log10, &locale), "X=0 \u{2192} 0.001 \u{2192} -3");
+}

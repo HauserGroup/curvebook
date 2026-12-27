@@ -104,7 +104,14 @@ pub struct MathTransformOptions {
 
 #[path = "math_presets.rs"]
 mod presets;
-use self::presets::{CompiledOp, IntervalImage, MathColumnEnv};
+
+/// Value that a transform with `preset` stores for `v`, or `None` outside its domain
+/// (Zar 2010 for the logit, probit and angular transformations).
+#[must_use]
+pub fn math_preset_value(preset: MathTransformPreset, v: f64) -> Option<f64> {
+    presets::eval_preset(preset, v)
+}
+use self::presets::{CompiledOp, IntervalImage, MathColumnEnv, transformed_axis_title};
 
 /// Apply a single [`MathTransformOp`] to Y (and optionally X) columns.
 pub fn execute_math_op(
@@ -240,6 +247,7 @@ pub(crate) fn execute_math_transform_with_options_alpha(
                         }));
                     }
                 }
+                retitle_axis(&mut srv.time_title, cx);
             }
             _ => {}
         }
@@ -288,6 +296,13 @@ fn materialize_xy_x_cells(xy: &mut curvebook_doc::XyTable) -> SubcolumnMode {
             xy.x_subcolumn_titles.clear();
             SubcolumnMode::Single
         }
+    }
+}
+
+/// Rename an axis after a built-in transform. A user formula keeps the title, because its result has no known name.
+fn retitle_axis(title: &mut String, op: &CompiledOp) {
+    if let CompiledOp::Preset(preset) = op {
+        *title = crate::ops::bounded_suffixed_str("", &transformed_axis_title(title, *preset), curvebook_doc::MAX_TITLE_BYTES);
     }
 }
 
@@ -418,9 +433,6 @@ impl MathTransformState<'_> {
             PharmacologyTransformPreset::LineweaverBurk => {
                 let recip = CompiledOp::Preset(MathTransformPreset::Reciprocal);
                 self.transform_xy_x_axis(xy, &recip)?;
-                let orig_x = xy.x_title.trim();
-                let recip_x = if orig_x.is_empty() { String::from("1 / X") } else { format!("1 / {orig_x}") };
-                xy.x_title = crate::ops::bounded_suffixed_str("", &recip_x, curvebook_doc::MAX_TITLE_BYTES);
                 let swapped = self.transform_archetype_y(&mut out.archetype, selected, &recip, &x_before, &[])?;
                 remap_sheet_swapped_coords(out, &swapped);
                 Ok(false)
@@ -559,7 +571,14 @@ impl MathTransformState<'_> {
         }
     }
 
+    /// Transform the X values and rename the axis after the quantity it now holds.
     fn transform_xy_x_axis(&mut self, xy: &mut curvebook_doc::XyTable, op: &CompiledOp) -> Result<(), TransformError> {
+        self.transform_xy_x_values(xy, op)?;
+        retitle_axis(&mut xy.x_title, op);
+        Ok(())
+    }
+
+    fn transform_xy_x_values(&mut self, xy: &mut curvebook_doc::XyTable, op: &CompiledOp) -> Result<(), TransformError> {
         let sub_mode = materialize_xy_x_cells(xy);
         let x_title = if xy.x_title.trim().is_empty() { String::from("X") } else { xy.x_title.trim().to_owned() };
         if self.ci_policy == AsymmetricCiTransformPolicy::AsymmetricEndpoints && sub_mode.supports_parametric_moments() {

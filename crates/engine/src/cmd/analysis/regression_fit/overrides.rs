@@ -99,10 +99,15 @@ fn default_dose_response_equation_for_sheet(source_ds: Option<&DataSheet>) -> &'
     }
 }
 
-pub(in crate::cmd::analysis) fn default_transform_math() -> AnalysisKind {
+/// Math transform for a request that names only the shorthand. Y becomes log10(Y) only when the
+/// request asks for nothing else: a request that transforms X, applies a pharmacology preset, or
+/// swaps the axes leaves Y alone.
+pub(in crate::cmd::analysis) fn default_transform_math(params: &Value) -> AnalysisKind {
+    let asks_for = |key: &str| params.get(key).is_some_and(|v| !v.is_null() && v != &Value::Bool(false));
+    let other_change = ["x_transform", "pharmacology_preset", "interchange_xy"].into_iter().any(asks_for);
     AnalysisKind::Transform(TransformAnalysisSpec::Math {
         x_transform: None,
-        y_transform: Some(MathTransformPreset::Log10),
+        y_transform: (!other_change).then_some(MathTransformPreset::Log10),
         error_propagation: ErrorPropagationMode::ReplicateEndpoints,
         pharmacology_preset: None,
         interchange_xy: false,
@@ -111,9 +116,9 @@ pub(in crate::cmd::analysis) fn default_transform_math() -> AnalysisKind {
     })
 }
 
-pub(in crate::cmd::analysis) fn resolve_transform_shorthand(name: &str) -> Option<AnalysisKind> {
+pub(in crate::cmd::analysis) fn resolve_transform_shorthand(name: &str, params: &Value) -> Option<AnalysisKind> {
     let tr = match name {
-        "math" | "transform.math" | "math_transform" => return Some(default_transform_math()),
+        "math" | "transform.math" | "math_transform" => return Some(default_transform_math(params)),
         "normalize" | "transform.normalize" => TransformAnalysisSpec::Normalize {
             zero_anchor: NormalizeAnchor::ColumnMin,
             hundred_anchor: NormalizeAnchor::ColumnMax,

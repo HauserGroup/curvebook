@@ -526,3 +526,30 @@ fn wave13_analysis_validation_multiplicity_param_rules_and_shorthand_regressions
         panic!("expected SimpleLogistic");
     }
 }
+
+#[test]
+fn math_transform_shorthand_takes_log_of_y_only_when_nothing_else_is_requested() {
+    let y = [1.0, 2.0, 5.0, 9.0, 3.0];
+    let logged = y.map(f64::log10);
+    let run = |params: Value| -> Vec<f64> {
+        let mut sess = session_with("Doses", vec![xy_sheet("doses", "Doses", "Dose (uM)", &[0.01, 0.1, 1.0, 10.0, 100.0], &[("Response", &y)])]);
+        let mut params = params;
+        params["source_sheet_id"] = json!("doses");
+        let out = sess.execute("transform.run", params).expect("transform.run");
+        let id = SheetId::new(out.payload["sheet_id"].as_str().expect("sheet_id"));
+        let sheet = sess.document().result_sheet(&id).and_then(|r| r.analyzable_data.clone()).expect("analyzable data");
+        let TableArchetype::Xy(xy) = &sheet.archetype else { panic!("expected XY output") };
+        xy.data_sets[0].cells.iter().map(|row| row[0].active_number().expect("Y value")).collect()
+    };
+    for (params, expected) in [
+        (json!({ "kind": "math", "x_transform": "log10" }), y),
+        (json!({ "x_transform": "log10" }), y),
+        (json!({ "kind": "math", "x_transform": { "ConcentrationToLogM": { "molar_unit_factor": 1e-6 } } }), y),
+        (json!({ "kind": "math", "x_transform": "log10", "y_transform": "log10" }), logged),
+        (json!({ "kind": "math" }), logged),
+        (json!({ "kind": "math", "x_transform": null }), logged),
+        (json!({ "kind": "math", "interchange_xy": true }), [0.01, 0.1, 1.0, 10.0, 100.0]),
+    ] {
+        assert_eq!(run(params.clone()), expected, "{params}");
+    }
+}

@@ -10,7 +10,9 @@ pub mod select;
 pub mod transpose;
 
 pub use fraction_of_total::{clopper_pearson_ci, execute_fraction_of_total, wilson_score_ci};
-pub use math::{MathTransformOp, MathTransformOptions, execute_math_op, execute_math_transform, execute_math_transform_with_options};
+pub use math::{
+    MathTransformOp, MathTransformOptions, execute_math_op, execute_math_transform, execute_math_transform_with_options, math_preset_value,
+};
 pub use normalize_baseline::{
     BaselineKind, execute_normalize, execute_remove_baseline, execute_remove_baseline_kind, execute_remove_baseline_with_options,
 };

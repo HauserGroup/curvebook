@@ -662,7 +662,7 @@ fn infer_default_kind(
         return regression_fit::resolve_fit_shorthand("nonlinear", params, Some(source_ds), path_policy);
     }
     match domain {
-        AnalysisDomain::TransformOnly => Ok(regression_fit::default_transform_math()),
+        AnalysisDomain::TransformOnly => Ok(regression_fit::default_transform_math(params)),
         AnalysisDomain::FitOnly => regression_fit::resolve_fit_shorthand("nonlinear", params, Some(source_ds), path_policy),
         AnalysisDomain::StatsOnly | AnalysisDomain::Any => match source_ds.kind() {
             TableKind::Xy => regression_fit::resolve_fit_shorthand("nonlinear", params, Some(source_ds), path_policy),
@@ -686,13 +686,7 @@ pub(super) fn resolve_kind_shorthand(
     source_ds: Option<&DataSheet>,
     path_policy: &ExternalPathPolicy,
 ) -> Result<AnalysisKind, EngineError> {
-    if let Some(mut kind) = regression_fit::resolve_transform_shorthand(name) {
-        if let AnalysisKind::Transform(TransformAnalysisSpec::Math { ref mut y_transform, .. }) = kind
-            && params.get("pharmacology_preset").is_some_and(|v| !v.is_null())
-            && params.get("y_transform").is_none()
-        {
-            *y_transform = None;
-        }
+    if let Some(mut kind) = regression_fit::resolve_transform_shorthand(name, params) {
         if let AnalysisKind::Transform(TransformAnalysisSpec::RandomSample { ref mut seed, .. }) = kind
             && params.get("seed").is_none_or(Value::is_null)
         {

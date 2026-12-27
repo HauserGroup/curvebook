@@ -264,3 +264,41 @@ fn execute_analysis_transform_dispatches_curve_and_spline_analyses() {
     let cancelled = AtomicBool::new(true);
     assert_eq!(execute_analysis_transform_cancellable(&sheet, &calc_an, &ctx, Some(&cancelled)), Err(TransformError::Cancelled));
 }
+
+#[test]
+fn x_axis_title_names_the_transformed_quantity() {
+    use curvebook_doc::{ErrorPropagationMode, MathTransformPreset as Preset, TransformAnalysisSpec};
+    let long = "D".repeat(curvebook_doc::MAX_TITLE_BYTES);
+    let log_m = Some(Preset::ConcentrationToLogM { molar_unit_factor: 1e-6 });
+    for (title, preset, expected) in [
+        ("Dose (uM)", log_m, "log10[Dose (M)]"),
+        ("Dose (\u{b5}M)", log_m, "log10[Dose (M)]"),
+        ("Agonist (R) (nM)", log_m, "log10[Agonist (R) (M)]"),
+        ("Dose", log_m, "log10[Dose (M)]"),
+        ("", log_m, "log10[M]"),
+        ("Dose (nM)", Some(Preset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-9 }), "-log10[Dose (M)]"),
+        ("Dose (uM)", Some(Preset::Log10), "log10(Dose (uM))"),
+        ("Dose", Some(Preset::Reciprocal), "1 / Dose"),
+        ("Dose (uM)", None, "Dose (uM)"),
+        (long.as_str(), Some(Preset::Ln), ""),
+    ] {
+        let mut source = xy_single("xy-title", &[0.01, 1.0, 10.0], &[&[1.0, 2.0, 3.0]]);
+        let TableArchetype::Xy(xy) = &mut source.archetype else { panic!("expected XY") };
+        xy.x_title = title.to_owned();
+        let spec = TransformAnalysisSpec::Math {
+            x_transform: preset,
+            y_transform: None,
+            error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
+            pharmacology_preset: None,
+            interchange_xy: false,
+            zero_x_substitute: None,
+            asymmetric_ci_policy: Default::default(),
+        };
+        let out = curvebook_transform::execute_transform(&source, &spec, &TransformContext::default()).unwrap();
+        let TableArchetype::Xy(xy) = &out.data_sheet.archetype else { panic!("expected XY") };
+        assert!(xy.x_title.len() <= curvebook_doc::MAX_TITLE_BYTES);
+        if !expected.is_empty() {
+            assert_eq!(xy.x_title, expected);
+        }
+    }
+}

@@ -41,8 +41,9 @@ use random_sample::{existing_saved_random_sample_seed, render_random_sample_body
 use remove_baseline::{render_remove_baseline_body, sync_remove_baseline_from_spec, validate_and_build_remove_baseline_spec};
 use simulate::{push_simulate_draft, render_simulate_body, validate_and_build_simulate_spec};
 use transform_values::{
-    apply_math_extra_patch, apply_math_patch, build_linear_scale_for_k, interchange_xy_enablement, is_log_x_transform, parse_math_slug,
-    parse_zero_x_substitute, render_inline_hook_picker, render_transform_values_body,
+    apply_math_extra_patch, apply_math_patch, build_linear_scale_for_k, constant_k_unchanged, interchange_xy_enablement, parse_math_slug,
+    parse_zero_x_substitute, render_inline_hook_picker, render_transform_values_body, saved_zero_x_substitute, zero_x_field_shown,
+    zero_x_substitute_to_store,
 };
 use transpose::render_transpose_body;
 
@@ -514,12 +515,15 @@ fn commit_edit_transform_draft_if_needed(
     match kind {
         TransformModalKind::TransformValues => {
             let mut draft_spec = app.canvas_dialogs.edit_params.draft.clone();
-            let cur_x = match draft_spec.as_ref().map(|d| &d.kind) {
-                Some(AnalysisKind::Transform(TransformAnalysisSpec::Math { x_transform, .. })) => *x_transform,
-                _ => None,
+            let (cur_x, cur_y, cur_pharm) = match draft_spec.as_ref().map(|d| &d.kind) {
+                Some(AnalysisKind::Transform(TransformAnalysisSpec::Math { x_transform, y_transform, pharmacology_preset, .. })) => {
+                    (*x_transform, *y_transform, *pharmacology_preset)
+                }
+                _ => (None, None, None),
             };
-            let zero_sub = if is_log_x_transform(cur_x) {
-                match parse_zero_x_substitute(&state.values.zero_x_substitute_draft, &app.locale_preset) {
+            let saved_zero = saved_zero_x_substitute(draft_spec.as_ref());
+            let zero_sub = if zero_x_field_shown(cur_x, cur_pharm, saved_zero) {
+                match zero_x_substitute_to_store(&state.values.zero_x_substitute_draft, saved_zero, &app.locale_preset) {
                     Ok(v) => v,
                     Err(err) => {
                         state.validation_error = Some(err);
@@ -533,16 +537,14 @@ fn commit_edit_transform_draft_if_needed(
             let allow_interchange = interchange_xy_enablement(ds, &selected_cols).enabled;
             let next_interchange = allow_interchange && state.values.interchange_xy;
             // Do not re-apply a stale Constant-K Y transform when a pharmacology kinetics preset is active (`CB-1915`).
-            let has_pharm = matches!(
-                draft_spec.as_ref().map(|d| &d.kind),
-                Some(AnalysisKind::Transform(TransformAnalysisSpec::Math { pharmacology_preset: Some(_), .. }))
-            );
-            if has_pharm {
+            if cur_pharm.is_some() {
                 state.values.selected_k_op = None;
                 apply_math_extra_patch(draft_spec.as_mut(), Some(zero_sub), Some(next_interchange), intents);
                 return true;
             }
-            if let Some(k_op) = state.values.selected_k_op {
+            if let Some(k_op) = state.values.selected_k_op
+                && !constant_k_unchanged(cur_y, k_op, &state.values.constant_k_draft, &app.locale_preset)
+            {
                 match build_linear_scale_for_k(k_op, &state.values.constant_k_draft, &app.locale_preset) {
                     Ok(linear) => {
                         apply_math_patch(draft_spec.as_mut(), None, Some(Some(linear)), None, intents);
@@ -675,7 +677,7 @@ fn build_standalone_transform_params(
                     }
                 }
             };
-            let zero_x_substitute = if is_log_x_transform(x_transform) {
+            let zero_x_substitute = if zero_x_field_shown(x_transform, state.values.standalone_pharmacology_preset, None) {
                 parse_zero_x_substitute(&state.values.zero_x_substitute_draft, &app.locale_preset)?
             } else {
                 None
