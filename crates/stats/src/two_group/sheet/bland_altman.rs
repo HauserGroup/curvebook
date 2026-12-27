@@ -136,7 +136,7 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
     let proc_eff = MultiplicityProcedure::from(mr.multiplicity.method);
     crate::multiplicity::validate_raw_p_procedure(proc_eff)?;
 
-    let effective_paired = mr.paired || mr.lognormal_mode == LognormalRowTestMode::RatioPaired;
+    let effective_paired = mr.is_paired();
     let is_lognormal_mode = mr.lognormal_mode != LognormalRowTestMode::None;
     let inputs = extract_multiple_row_inputs(sheet, spec, effective_paired)?;
     let (lbl_a, lbl_b, row_labels, group_a_rows, group_b_rows) = (inputs.label_a, inputs.label_b, inputs.row_labels, inputs.rows_a, inputs.rows_b);
@@ -832,7 +832,7 @@ struct SingleRowOutcome {
 
 fn run_single_row_comparison(ra: &[f64], rb: &[f64], mr: &MultipleRowTestsSpec, conf: ConfidenceLevel) -> Result<SingleRowOutcome, StatsError> {
     if mr.lognormal_mode != LognormalRowTestMode::None {
-        let effective_paired = mr.paired || mr.lognormal_mode == LognormalRowTestMode::RatioPaired;
+        let effective_paired = mr.is_paired();
         if effective_paired {
             let (out, ratio_ci, gm_a, gm_b) = ratio_paired_t_test_core_with_arm_means(ra, rb, AlternativeHypothesis::TwoSided, conf)?;
             return Ok(SingleRowOutcome {

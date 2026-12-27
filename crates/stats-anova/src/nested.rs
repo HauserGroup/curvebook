@@ -12,7 +12,7 @@ use curvebook_math::dist::f_sf;
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 
-use crate::effect_sizes::{f_ratio_p, pow2_ss_scale};
+use crate::effect_sizes::{constant_response, f_ratio_p, pow2_ss_scale};
 use crate::factorial::checked_dense_vec;
 use crate::reml::{RemlContrastCore, fit_random_intercept_reml_with_method_and_core};
 use crate::results::NestedAnovaResult;
@@ -94,6 +94,14 @@ pub(crate) fn nested_one_way_anova_with_reml_status(
         }
         group_sums.push(g_acc.total());
         group_n.push(g_n);
+    }
+
+    // A response that varies only by rounding is analysed as exactly zero around its level.
+    let constant = constant_response(&subcluster_data.iter().flat_map(|(_, reps)| reps.iter().copied()).collect::<Vec<f64>>());
+    if constant.is_some() {
+        subcluster_data.iter_mut().for_each(|(_, reps)| reps.fill(0.0));
+        group_sums.fill(0.0);
+        grand_sum = NeumaierSum::new();
     }
 
     let n_subclusters = subcluster_data.len();
@@ -181,7 +189,11 @@ pub(crate) fn nested_one_way_anova_with_reml_status(
     let mse = (mse_s * scale) * scale;
 
     let x_mat = DenseMatrix::from_row_major(total_obs, g_count, x_data)?;
-    let (reml, core) = fit_random_intercept_reml_with_method_and_core(&x_mat, &y_vec, &cluster_ids, &[("Group", 1, g_count - 1)], df_method)?;
+    let (reml, mut core) = fit_random_intercept_reml_with_method_and_core(&x_mat, &y_vec, &cluster_ids, &[("Group", 1, g_count - 1)], df_method)?;
+
+    if let Some(level) = constant {
+        core.restore_intercept(level);
+    }
 
     let f_g = reml.fixed_terms.first().and_then(|t| t.f_statistic).unwrap_or(if mss_s > 0.0 {
         msg_s / mss_s

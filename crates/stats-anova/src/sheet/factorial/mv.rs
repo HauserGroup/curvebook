@@ -19,6 +19,7 @@ use curvebook_stats_core::common::{checklist_item, is_ignored_non_numeric_cell, 
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::formula_design::resolve_factorial_formula_subsets;
 
+use super::formula::require_full_three_way_formula;
 use super::grouped::{GroupedFactorialOutcome, push_rm_three_way_sphericity_outputs};
 
 fn is_subject_like_title(title: &str) -> bool {
@@ -151,11 +152,7 @@ fn fit_mv_three_way_rm_outcome(out: &mut ResultSheet, ctx: MvThreeWayRmCtx<'_>) 
             }
         }
     }
-    if fac_spec.formula.is_some() {
-        return Err(StatsError::IncompatibleAnalysisSpec {
-            expected: "full factorial model (formula = None) for classical balanced three-way RM ANOVA on MultipleVariablesTable",
-        });
-    }
+    require_full_three_way_formula(fac_spec, &fac_spec.multifactor_columns)?;
     let (rm3, rm3_post_hoc) = fit_rm_three_way_anova_with_posthoc(
         &subject_data,
         [data.factor_names[0].as_str(), data.factor_names[1].as_str(), data.factor_names[2].as_str()],
@@ -170,7 +167,7 @@ fn fit_mv_three_way_rm_outcome(out: &mut ResultSheet, ctx: MvThreeWayRmCtx<'_>) 
     };
     let estimator_desc = format!("Classical balanced three-way RM ANOVA ({corr_lbl}; subject ID: {subj_col_title})");
     let mut est_note = format!("Estimator: {estimator_desc}.");
-    if fac_spec.max_interaction_order < 3 {
+    if fac_spec.formula.is_none() && fac_spec.max_interaction_order < 3 {
         let order_msg = format!(
             "Classical balanced three-way RM ANOVA fits the full three-way factorial model including the three-way interaction (requested max_interaction_order = {} was overridden).",
             fac_spec.max_interaction_order

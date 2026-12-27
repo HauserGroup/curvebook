@@ -671,6 +671,11 @@ pub(crate) fn run_factorial_multiplicity_with_options(
         });
     }
     let family_target = resolve_factorial_family_target(obs, mult_spec, control_factor)?;
+    if let (FactorialPostHocContext::Reml(model), Some(target)) = (post_hoc, &family_target)
+        && !model.subsets.iter().any(|subset| subset.contains(&target.factor()))
+    {
+        return Err(StatsError::IncompatibleAnalysisSpec { expected: "planned or control comparisons of a factor that is in the model formula" });
+    }
     if !result.df_residual.is_finite() || result.df_residual < 1.0 || !result.ms_residual.is_finite() || result.ms_residual < 0.0 {
         return Ok(());
     }

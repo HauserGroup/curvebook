@@ -71,7 +71,7 @@ impl AnalysisCatalogItem {
             return false;
         }
         if desc.has_method_specific_table_rules {
-            return default_analysis_kind_for_table(self.id, Some(table_kind)).is_some_and(|kind| kind.is_compatible_with(table_kind));
+            return default_analysis_kind_for_table(self.id, Some(table_kind), false).is_some_and(|kind| kind.is_compatible_with(table_kind));
         }
         true
     }
@@ -405,11 +405,15 @@ pub fn catalog_item_by_id(id: &str) -> Option<&'static AnalysisCatalogItem> {
 
 /// Default [`AnalysisKind`] for catalog entry `id` opened on a `table_kind` source.
 ///
-/// Matches [`default_analysis_kind_for_id`] except where the table allows only some methods: on a
-/// Grouped table one-way ANOVA is the run-blocked comparison, which needs repeated measures.
+/// Matches [`default_analysis_kind_for_id`] except where the table decides the method: matched
+/// columns (`is_matched`) are compared by a matched test, and on a Grouped table one-way ANOVA is the
+/// run-blocked comparison, which needs repeated measures.
 #[must_use]
-pub fn default_analysis_kind_for_table(id: &str, table_kind: Option<TableKind>) -> Option<AnalysisKind> {
-    if id == "stats.one_way_anova" && table_kind == Some(TableKind::Grouped) {
+pub fn default_analysis_kind_for_table(id: &str, table_kind: Option<TableKind>, is_matched: bool) -> Option<AnalysisKind> {
+    if id == "stats.two_group" && is_matched {
+        return Some(AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: curvebook_doc::TwoGroupMethod::PairedT, ..TwoGroupSpec::default() }));
+    }
+    if id == "stats.one_way_anova" && (is_matched || table_kind == Some(TableKind::Grouped)) {
         return Some(AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })));
     }
     default_analysis_kind_for_id(id)

@@ -14,6 +14,7 @@ use curvebook_math::linalg::matrix::MAX_MATRIX_ELEMENTS;
 use curvebook_math::linalg::{DenseMatrix, solve_linear_least_squares, sym_eigen};
 use curvebook_math::sum::SummaryMoments;
 
+use crate::effect_sizes::{constant_response, partial_eta_squared};
 use crate::reml::symmetrize_dense;
 use crate::results::{FactorialAnovaResult, FactorialAnovaTerm};
 use curvebook_stats_core::common::validate_finite_slice;
@@ -95,6 +96,41 @@ pub(crate) fn plan_factorial_design_subsets(
     let mut subsets: Vec<Vec<usize>> = Vec::with_capacity(total_terms);
     for ord in 1..=order_cap {
         collect_index_combinations(n_factors, ord, 0, &mut Vec::new(), &mut subsets);
+    }
+    Ok((subsets, total_cols))
+}
+
+/// Check the size of a design holding exactly `subsets`, before its columns are built.
+///
+/// Returns the terms and the column count including the intercept.
+pub(crate) fn plan_explicit_design_subsets(
+    n_obs: usize,
+    level_counts: &[usize],
+    subsets: Vec<Vec<usize>>,
+) -> Result<(Vec<Vec<usize>>, usize), StatsError> {
+    if subsets.is_empty() {
+        return Err(StatsError::EmptyInput);
+    }
+    let mut total_cols = 1_usize;
+    for sub in &subsets {
+        let mut sub_cols = 1_usize;
+        for &f in sub {
+            let n_lvl = *level_counts.get(f).ok_or(StatsError::MissingColumn { index: f })?;
+            sub_cols = sub_cols
+                .checked_mul(n_lvl.saturating_sub(1))
+                .ok_or(StatsError::InvalidParameter { name: "factorial_design_columns", value: f64::INFINITY })?;
+        }
+        total_cols =
+            total_cols.checked_add(sub_cols).ok_or(StatsError::InvalidParameter { name: "factorial_design_columns", value: f64::INFINITY })?;
+        if total_cols > MAX_FACTORIAL_DESIGN_COLS {
+            return Err(StatsError::InvalidParameter { name: "factorial_design_columns", value: total_cols as f64 });
+        }
+    }
+    let total_elems = n_obs
+        .checked_mul(total_cols)
+        .ok_or(StatsError::Math(curvebook_math::MathError::InvalidParameter { name: "matrix_elements", value: f64::INFINITY }))?;
+    if total_elems > MAX_MATRIX_ELEMENTS {
+        return Err(StatsError::Math(curvebook_math::MathError::InvalidParameter { name: "matrix_elements", value: total_elems as f64 }));
     }
     Ok((subsets, total_cols))
 }
@@ -238,34 +274,9 @@ pub(crate) fn fit_factorial_anova_with_model_and_subsets(
 
     // Pre-check interaction term/column/element bounds before expanding factor combinations.
     let level_counts: Vec<usize> = data.factor_levels.iter().map(Vec::len).collect();
-    let (subsets, expected_cols) = if let Some(custom_subsets) = explicit_subsets {
-        if custom_subsets.is_empty() {
-            return Err(StatsError::EmptyInput);
-        }
-        let mut total_cols = 1_usize;
-        for sub in &custom_subsets {
-            let mut sub_cols = 1_usize;
-            for &f in sub {
-                let n_lvl = *level_counts.get(f).ok_or(StatsError::MissingColumn { index: f })?;
-                sub_cols = sub_cols
-                    .checked_mul(n_lvl.saturating_sub(1))
-                    .ok_or(StatsError::InvalidParameter { name: "factorial_design_columns", value: f64::INFINITY })?;
-            }
-            total_cols =
-                total_cols.checked_add(sub_cols).ok_or(StatsError::InvalidParameter { name: "factorial_design_columns", value: f64::INFINITY })?;
-            if total_cols > MAX_FACTORIAL_DESIGN_COLS {
-                return Err(StatsError::InvalidParameter { name: "factorial_design_columns", value: total_cols as f64 });
-            }
-        }
-        let total_elems = n_obs
-            .checked_mul(total_cols)
-            .ok_or(StatsError::Math(curvebook_math::MathError::InvalidParameter { name: "matrix_elements", value: f64::INFINITY }))?;
-        if total_elems > MAX_MATRIX_ELEMENTS {
-            return Err(StatsError::Math(curvebook_math::MathError::InvalidParameter { name: "matrix_elements", value: total_elems as f64 }));
-        }
-        (custom_subsets, total_cols)
-    } else {
-        plan_factorial_design_subsets(n_obs, &level_counts, max_interaction_order)?
+    let (subsets, expected_cols) = match explicit_subsets {
+        Some(custom_subsets) => plan_explicit_design_subsets(n_obs, &level_counts, custom_subsets)?,
+        None => plan_factorial_design_subsets(n_obs, &level_counts, max_interaction_order)?,
     };
 
     // Build sum-to-zero effect coding (+1 / -1) for each factor (needed for valid Type III partial SS!).
@@ -286,10 +297,19 @@ pub(crate) fn fit_factorial_anova_with_model_and_subsets(
 
     let total_cols = cols.len();
     let full_x = columns_to_matrix(&cols, n_obs)?;
-    let (y_scale, y_m2) = y_moments.scaled_m2();
-    let y_mean = y_moments.mean;
+    // A response that varies only by rounding is fitted as exactly zero around its value, so every
+    // sum of squares is 0 and every F is 0 instead of a ratio of rounding errors.
+    let constant = constant_response(&y);
+    let (y_scale, y_m2) = if constant.is_some() { (1.0, 0.0) } else { y_moments.scaled_m2() };
+    let y_mean = constant.unwrap_or(y_moments.mean);
     let rescale_y = y_scale != 1.0 || y_m2 == 0.0;
-    let y_work: Vec<f64> = if rescale_y { y.iter().map(|&v| (v - y_mean) / y_scale).collect() } else { y };
+    let y_work: Vec<f64> = if constant.is_some() {
+        vec![0.0; n_obs]
+    } else if rescale_y {
+        y.iter().map(|&v| (v - y_mean) / y_scale).collect()
+    } else {
+        y
+    };
     let (full_sol, _) = solve_linear_least_squares(&full_x, &y_work)?;
     let ss_resid_s = full_sol.rss.max(0.0);
     let df_resid = full_sol.df_residual as f64;
@@ -363,7 +383,10 @@ pub(crate) fn fit_factorial_anova_with_model_and_subsets(
     };
     finalize_term_p_values(&mut res)?;
     let (cov_unscaled, row_proj) = build_xtx_pinv_and_proj(&full_x)?;
-    let cell_stats = build_cell_stats_map(&data.rows)?;
+    let mut cell_stats = build_cell_stats_map(&data.rows)?;
+    if constant.is_some() {
+        cell_stats.values_mut().for_each(|cell| cell.sd_unbiased = 0.0);
+    }
     let model = OlsPostHocModel {
         factor_levels: data.factor_levels.clone(),
         factor_basis,
@@ -418,9 +441,9 @@ fn build_factorial_term_scaled(
         f_statistic: Some(f_val),
         p_value: None,
         den_df: None,
-        partial_eta_squared: Some(if ss_s + ss_resid_s > 0.0 { ss_s / (ss_s + ss_resid_s) } else { 0.0 }),
+        partial_eta_squared: partial_eta_squared(ss_s, ss_resid_s, ss_total_s),
         partial_eta_squared_ci: None,
-        eta_squared: Some(if ss_total_s > 0.0 { ss_s / ss_total_s } else { 0.0 }),
+        eta_squared: (ss_total_s > 0.0).then(|| ss_s / ss_total_s),
     })
 }
 

@@ -34,9 +34,8 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ChecklistItem, ChecklistStatus, DataSheet, FractionDenominator, LognormalRowTestMode, MonteCarloHitOp,
-    MonteCarloHitRule, MonteCarloSpec, OneWayMethod, ProjectDocument, RepeatedMeasuresDesign, ResultSheet, ResultStatus, SheetId, TableArchetype,
-    TransformAnalysisSpec,
+    AnalysisKind, AnalysisSpec, ChecklistItem, ChecklistStatus, DataSheet, FractionDenominator, MonteCarloHitOp, MonteCarloHitRule, MonteCarloSpec,
+    OneWayMethod, ProjectDocument, RepeatedMeasuresDesign, ResultSheet, ResultStatus, SheetId, TableArchetype, TransformAnalysisSpec,
 };
 use curvebook_transform::{TransformContext, TransformError, execute_analysis_transform_cancellable};
 use serde::{Deserialize, Serialize};
@@ -615,7 +614,7 @@ fn infer_bootstrap_design_context(doc: &ProjectDocument, chain_ids: &[SheetId]) 
                 // On Column tables each row is a separate feature/timepoint split across columns,
                 // so resampling columns independently would scramble rows across features.
                 column_paired = true;
-                if mr.paired || mr.lognormal_mode == LognormalRowTestMode::RatioPaired {
+                if mr.is_paired() {
                     grouped_rm = combine_rm_designs(grouped_rm, RepeatedMeasuresDesign::ColumnFactorMatched);
                 }
             }

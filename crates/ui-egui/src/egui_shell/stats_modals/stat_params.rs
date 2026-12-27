@@ -1097,7 +1097,7 @@ fn render_stat_rm_tab(
     if let AnalysisKind::FactorialAnova(f) = &spec.kind {
         let (fac_reml_ctrl_en, sph_en) = super::factorial_mv::factorial_rm_enablements(app.document(), spec, f, reml_active);
         if f.three_way {
-            super::factorial_mv::render_factorial_three_way_rm_controls(&mut form, app.document(), spec, f, intents);
+            super::factorial_mv::render_factorial_three_way_rm_controls(&mut form, app.document(), spec, f, ep.pending_create, intents);
         } else {
             form.section_title_with_tooltip(
                 "Repeated-Measures Matching Axis",
@@ -1143,7 +1143,7 @@ fn render_stat_rm_tab(
         ) {
             edit_analysis_draft(spec, intents, |kind| {
                 if let AnalysisKind::FactorialAnova(fa) = kind {
-                    fa.sphericity_correction = corr;
+                    fa.set_sphericity_correction(corr);
                 }
             });
         }

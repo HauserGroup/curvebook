@@ -679,6 +679,15 @@ pub struct MultipleRowTestsSpec {
     pub lognormal_mode: LognormalRowTestMode,
 }
 
+impl MultipleRowTestsSpec {
+    /// Whether each row compares matched pairs. The ratio-paired mode is paired whatever
+    /// [`Self::paired`] says.
+    #[must_use]
+    pub const fn is_paired(&self) -> bool {
+        self.paired || matches!(self.lognormal_mode, LognormalRowTestMode::RatioPaired)
+    }
+}
+
 impl Default for MultipleRowTestsSpec {
     fn default() -> Self {
         Self {

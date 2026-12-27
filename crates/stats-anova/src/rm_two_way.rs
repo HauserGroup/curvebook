@@ -18,7 +18,7 @@ use curvebook_doc::{RepeatedMeasuresDesign, SumOfSquaresType};
 use curvebook_math::dist::f_sf;
 use curvebook_math::sum::NeumaierSum;
 
-use crate::effect_sizes::{clamp_ss_roundoff, f_ratio_p};
+use crate::effect_sizes::{clamp_ss_roundoff, constant_response, f_ratio_p, partial_eta_squared, settled_constant_blocks};
 use crate::one_way::{compute_sphericity_from_cov_contrast, helmert_contrast_matrix, kronecker_dense, pooled_within_group_cov, unit_row_vector};
 use crate::results::{
     FactorialAnovaResult, FactorialAnovaTerm, RmSphericityCorrection, RmThreeWayAnovaResult, RmTwoWayAnovaResult, RmTwoWaySphericities,
@@ -163,6 +163,8 @@ pub(crate) fn fit_rm_two_way_anova_with_posthoc(
     correction: RmSphericityCorrection,
     include_interaction: bool,
 ) -> Result<(RmTwoWayAnovaResult, RmBalancedPostHocModel), StatsError> {
+    let settled = settled_constant_blocks(subject_data);
+    let subject_data = settled.as_ref();
     let s_count = subject_data.len();
     if s_count < 2 {
         return Err(StatsError::InsufficientSampleSize { context: "RM two-way subjects", required: 2, actual: s_count });
@@ -321,9 +323,9 @@ pub(crate) fn fit_rm_two_way_anova_with_posthoc(
                 f_statistic: Some(f),
                 p_value: Some(p),
                 den_df: Some(e_df),
-                partial_eta_squared: Some(if ss + e_ss > 0.0 { ss / (ss + e_ss) } else { 0.0 }),
+                partial_eta_squared: partial_eta_squared(ss, e_ss, ss_total),
                 partial_eta_squared_ci: None,
-                eta_squared: Some(if ss_total > 0.0 { ss / ss_total } else { 0.0 }),
+                eta_squared: (ss_total > 0.0).then(|| ss / ss_total),
             })
         };
 
@@ -625,6 +627,8 @@ pub(crate) fn fit_rm_two_way_split_plot_with_posthoc(
             expected: "split-plot repeated-measures design (RowFactorMatched or ColumnFactorMatched)",
         });
     }
+    let settled = settled_constant_blocks(groups);
+    let groups = settled.as_ref();
     let stats = validate_and_summarize_split_plot(groups)?;
     let gf = stats.g_count as f64;
     let wf = stats.w_count as f64;
@@ -694,9 +698,9 @@ pub(crate) fn fit_rm_two_way_split_plot_with_posthoc(
                 f_statistic: Some(f),
                 p_value: Some(p),
                 den_df: Some(e_df),
-                partial_eta_squared: Some(if ss + e_ss > 0.0 { ss / (ss + e_ss) } else { 0.0 }),
+                partial_eta_squared: partial_eta_squared(ss, e_ss, ss_total),
                 partial_eta_squared_ci: None,
-                eta_squared: Some(if ss_total > 0.0 { ss / ss_total } else { 0.0 }),
+                eta_squared: (ss_total > 0.0).then(|| ss / ss_total),
             })
         };
 
@@ -949,6 +953,14 @@ pub(crate) fn fit_rm_three_way_anova_with_posthoc(
 ) -> Result<(RmThreeWayAnovaResult, RmThreeWayPostHocModel), StatsError> {
     let (dims, gm, data_max_abs, total_n) = validate_three_way_subject_data(subject_data)?;
     let [s_count, a, b, c] = dims;
+    let settled;
+    let subject_data = match constant_response(&subject_data.iter().flatten().flatten().flatten().copied().collect::<Vec<f64>>()) {
+        Some(y) => {
+            settled = vec![vec![vec![vec![y; c]; b]; a]; s_count];
+            settled.as_slice()
+        }
+        None => subject_data,
+    };
     let ss_mask = compute_three_way_lattice_ss(subject_data, dims, gm, data_max_abs, total_n);
     let ss_total: f64 = ss_mask.iter().skip(1).sum();
 
@@ -1026,9 +1038,9 @@ pub(crate) fn fit_rm_three_way_anova_with_posthoc(
             f_statistic: Some(f_val),
             p_value: Some(p_val),
             den_df: Some(e_df),
-            partial_eta_squared: Some(if ss_eff + e_ss > 0.0 { ss_eff / (ss_eff + e_ss) } else { 0.0 }),
+            partial_eta_squared: partial_eta_squared(ss_eff, e_ss, ss_total),
             partial_eta_squared_ci: None,
-            eta_squared: Some(if ss_total > 0.0 { ss_eff / ss_total } else { 0.0 }),
+            eta_squared: (ss_total > 0.0).then(|| ss_eff / ss_total),
         });
         term_error_dfs.push(e_df);
         term_error_ss.push(e_ss);

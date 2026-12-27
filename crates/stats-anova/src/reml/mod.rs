@@ -28,6 +28,8 @@
 //!   effects from restricted maximum likelihood. *Computational Statistics & Data Analysis*
 //!   53(7):2583–2595. doi:10.1016/j.csda.2008.12.013
 
+use std::borrow::Cow;
+
 use curvebook_doc::MixedModelDfMethod;
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::f_sf;
@@ -689,6 +691,22 @@ pub(crate) struct RemlContrastCore {
     pub(crate) y_scale: f64,
     pub(crate) col_map: Vec<Option<usize>>,
     pub(crate) df_method: MixedModelDfMethod,
+}
+
+impl RemlContrastCore {
+    /// Move the intercept (design column 0, always kept) back by the level that [`reml_response`]
+    /// took off.
+    pub(crate) fn restore_intercept(&mut self, level: f64) {
+        if let Some(b0) = self.beta.first_mut() {
+            *b0 += level / self.y_scale;
+        }
+    }
+}
+
+/// Response passed to a REML fit: exactly zero when it is constant at `level`, so that no Wald *F*
+/// divides one rounding error by another.
+pub(crate) fn reml_response(y: &[f64], constant_level: Option<f64>) -> Cow<'_, [f64]> {
+    if constant_level.is_some() { Cow::Owned(vec![0.0; y.len()]) } else { Cow::Borrowed(y) }
 }
 
 fn unestimable_wald_term(name: &str) -> FactorialAnovaTerm {

@@ -349,7 +349,7 @@ pub struct FactorialAnovaSpec {
     /// When `true`, runs Spearman rank heteroscedasticity testing of `|residual|` vs predicted values.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub heteroscedasticity_test: bool,
-    /// Optional explicit selective-term [`ModelFormulaSpec`] overriding `max_interaction_order` on `MultipleVariables` factorial ANOVA.
+    /// Optional explicit selective-term [`ModelFormulaSpec`] overriding `max_interaction_order`. Classical repeated-measures ANOVA fits only the full model; other formulas need REML.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub formula: Option<ModelFormulaSpec>,
     /// Optional explicit three-way repeated-measures flags `[factor_0, factor_1, factor_2]` (`[factor1_rm, factor2_rm, row_rm]` on `GroupedTable`; matching `multifactor_columns[0..3]` on `MultipleVariablesTable`) covering all 8 three-way RM topologies.
@@ -366,7 +366,7 @@ impl FactorialAnovaSpec {
     #[must_use]
     pub const fn has_repeated_measures(&self) -> bool {
         !matches!(self.repeated_measures, RepeatedMeasuresDesign::None)
-            || matches!(self.three_way_rm_factors, Some([true, _, _] | [_, true, _] | [_, _, true]))
+            || (self.three_way && matches!(self.three_way_rm_factors, Some([true, _, _] | [_, true, _] | [_, _, true])))
     }
 
     /// Return `true` when the settings name a control group or selected pairs by level number.
@@ -437,17 +437,107 @@ impl FactorialAnovaSpec {
         Some(next)
     }
 
-    /// Update [`Self::repeated_measures`] while applying the new-analysis Greenhouse–Geisser
-    /// sphericity default (`SP4.4`): sets [`RmSphericityCorrection::GreenhouseGeisser`] when a new
-    /// analysis transitions from non-RM to RM without an explicit correction, clears back to
-    /// [`RmSphericityCorrection::None`] when RM returns to non-RM, and preserves existing choices
-    /// when editing saved analyses or switching between RM axes.
-    pub const fn set_repeated_measures_design(&mut self, design: RepeatedMeasuresDesign, is_new_analysis: bool) {
+    /// Matched factors of a three-way design in factor order: `[factor 1, factor 2, row factor]` on a
+    /// Grouped table, the three factor columns on a Multiple Variables table.
+    #[must_use]
+    pub const fn effective_three_way_rm_factors(&self) -> [bool; 3] {
+        if let Some(flags) = self.three_way_rm_factors {
+            return flags;
+        }
+        match self.repeated_measures {
+            RepeatedMeasuresDesign::None => [false, false, false],
+            RepeatedMeasuresDesign::RowFactorMatched => [false, false, true],
+            RepeatedMeasuresDesign::ColumnFactorMatched => [true, true, false],
+            RepeatedMeasuresDesign::BothFactorsMatched => [true, true, true],
+        }
+    }
+
+    /// Choose the matched axis of the design. A three-way design records the matched factors too.
+    ///
+    /// A new analysis that becomes matched starts with the Greenhouse–Geisser correction (`SP4.4`).
+    /// A design that is no longer matched has no correction. Otherwise the correction is kept, so
+    /// editing a saved analysis or moving to another axis does not change it.
+    pub fn set_repeated_measures_design(&mut self, design: RepeatedMeasuresDesign, is_new_analysis: bool) {
         let was_rm = self.has_repeated_measures();
         self.repeated_measures = design;
+        self.three_way_rm_factors = None;
+        self.settle_matching(was_rm, is_new_analysis);
+    }
+
+    /// Matched axis of a Grouped table that is closest to three-way `flags`.
+    const fn matched_axis(flags: [bool; 3]) -> RepeatedMeasuresDesign {
+        match flags {
+            [false, false, false] => RepeatedMeasuresDesign::None,
+            [false, false, true] => RepeatedMeasuresDesign::RowFactorMatched,
+            [_, _, false] => RepeatedMeasuresDesign::ColumnFactorMatched,
+            [_, _, true] => RepeatedMeasuresDesign::BothFactorsMatched,
+        }
+    }
+
+    /// Choose the matched factors of a three-way design, with the same correction rules as
+    /// [`Self::set_repeated_measures_design`].
+    pub fn set_three_way_rm_factors(&mut self, flags: [bool; 3], is_new_analysis: bool) {
+        let was_rm = self.has_repeated_measures();
+        self.repeated_measures = Self::matched_axis(flags);
+        self.three_way_rm_factors = Some(flags);
+        self.settle_matching(was_rm, is_new_analysis);
+    }
+
+    /// Switch three-way analysis on or off, carrying the matching over to the other design.
+    pub fn set_three_way(&mut self, three_way: bool, is_new_analysis: bool) {
+        if three_way == self.three_way {
+            return;
+        }
+        let was_rm = self.has_repeated_measures();
+        self.three_way = three_way;
+        if three_way {
+            self.max_interaction_order = self.max_interaction_order.max(3);
+        } else if self.multifactor_columns.is_empty() {
+            self.repeated_measures = Self::matched_axis(self.effective_three_way_rm_factors());
+        }
+        self.three_way_rm_factors = None;
+        self.settle_matching(was_rm, is_new_analysis);
+    }
+
+    /// Change the sphericity correction without changing how the model is fitted.
+    ///
+    /// Classical three-way repeated-measures ANOVA runs when a correction is set or the matched
+    /// factors are listed, so they are listed before the correction is removed.
+    pub fn set_sphericity_correction(&mut self, correction: RmSphericityCorrection) {
+        if correction == RmSphericityCorrection::None && self.sphericity_correction != RmSphericityCorrection::None {
+            self.record_three_way_rm_factors();
+        }
+        self.sphericity_correction = correction;
+    }
+
+    /// List the matched factors of a matched three-way design explicitly.
+    pub fn record_three_way_rm_factors(&mut self) {
+        let flags = self.effective_three_way_rm_factors();
+        if self.three_way && flags.contains(&true) {
+            self.three_way_rm_factors = Some(flags);
+        }
+    }
+
+    /// Bring the axis, the three-way flags and the correction in step after a change of design.
+    fn settle_matching(&mut self, was_rm: bool, is_new_analysis: bool) {
+        if self.three_way {
+            self.record_three_way_rm_factors();
+            if !self.multifactor_columns.is_empty() && self.has_repeated_measures() {
+                // A Multiple Variables table matches subjects by its Label column and is always
+                // fitted by classical ANOVA, so only the flags describe its design.
+                self.repeated_measures = RepeatedMeasuresDesign::None;
+                self.mixed_effects_reml = false;
+                self.residual_covariance = ResidualCovariance::CompoundSymmetry;
+            }
+            if self.three_way_rm_factors == Some([false; 3]) {
+                self.three_way_rm_factors = None;
+            }
+        } else {
+            self.three_way_rm_factors = None;
+        }
         if !self.has_repeated_measures() {
             self.sphericity_correction = RmSphericityCorrection::None;
-        } else if is_new_analysis && !was_rm && matches!(self.sphericity_correction, RmSphericityCorrection::None) {
+        } else if is_new_analysis && !was_rm && self.sphericity_correction == RmSphericityCorrection::None {
             self.sphericity_correction = RmSphericityCorrection::GreenhouseGeisser;
         }
     }

@@ -25,6 +25,7 @@ use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::formula_design::resolve_factorial_formula_subsets;
 use curvebook_stats_core::primitives::correlation::spearman_correlation;
 
+use super::formula::{classical_rm_interaction_order, require_full_three_way_formula};
 use super::reml::{RmGroupedRemlCtx, compact_binary_levels, run_rm_grouped_reml};
 
 pub(crate) struct GroupedFactorialOutcome {
@@ -364,21 +365,6 @@ pub(super) fn push_rm_three_way_sphericity_outputs(
     Ok((row_count > 0).then(|| tab.build()))
 }
 
-/// Resolve three-way within-subject flags in canonical `[factor_0, factor_1, factor_2]` axis order:
-/// - `GroupedTable`: `[Factor A (factor_1), Factor B (factor_2), Row factor]` matching `factor_names`.
-/// - `MultipleVariablesTable`: `[multifactor_columns[0], multifactor_columns[1], multifactor_columns[2]]`.
-pub(super) fn effective_three_way_rm_factors(fac_spec: &FactorialAnovaSpec) -> [bool; 3] {
-    if let Some(flags) = fac_spec.three_way_rm_factors {
-        return flags;
-    }
-    match fac_spec.repeated_measures {
-        RepeatedMeasuresDesign::None => [false, false, false],
-        RepeatedMeasuresDesign::RowFactorMatched => [false, false, true],
-        RepeatedMeasuresDesign::ColumnFactorMatched => [true, true, false],
-        RepeatedMeasuresDesign::BothFactorsMatched => [true, true, true],
-    }
-}
-
 pub(super) fn active_grouped_rows(grouped: &curvebook_doc::GroupedTable, selected_cols: &[usize]) -> Vec<usize> {
     (0..grouped.row_count()).filter(|&r| selected_cols.iter().any(|&c| !grouped.active_replicates(r, c).is_empty())).collect()
 }
@@ -575,7 +561,7 @@ pub(crate) fn run_grouped_factorial(
     // Three-way 2 x 2 x K path (supports all 8 RM factor combinations; classical balanced RM with
     // per-stratum sphericity when complete and not forced to REML, or mixed-effects REML otherwise).
     if fac_spec.three_way && selected_cols.len() == 4 {
-        let rm_flags = effective_three_way_rm_factors(fac_spec);
+        let rm_flags = fac_spec.effective_three_way_rm_factors();
         let any_rm = rm_flags.iter().any(|&v| v);
         if any_rm {
             let active_subs = active_grouped_subs(grouped, &active_rows, &selected_cols, n_subs);
@@ -603,12 +589,8 @@ pub(crate) fn run_grouped_factorial(
                 && active_subs.len() >= 2;
             if use_classical_balanced_rm {
                 // CB-1615: Classical balanced three-way RM ANOVA always fits the full three-way model.
-                // Reject explicit selective formulas and clearly disclose when max_interaction_order < 3.
-                if fac_spec.formula.is_some() {
-                    return Err(StatsError::IncompatibleAnalysisSpec {
-                        expected: "full factorial model (formula = None) for classical balanced three-way RM ANOVA",
-                    });
-                }
+                // Refuse other formulas and clearly disclose when max_interaction_order < 3.
+                require_full_three_way_formula(fac_spec, &[])?;
                 let grouping = grouped.three_way_grouping.as_ref();
                 let f1_name = grouping.map_or_else(|| String::from("Factor A"), |g| g.factor_1_name.clone());
                 let f2_name = grouping.map_or_else(|| String::from("Factor B"), |g| g.factor_2_name.clone());
@@ -652,7 +634,7 @@ pub(crate) fn run_grouped_factorial(
                 };
                 let estimator_desc = format!("Classical balanced three-way RM ANOVA ({corr_lbl})");
                 let mut est_note = format!("Estimator: {estimator_desc}.");
-                if fac_spec.max_interaction_order < 3 {
+                if fac_spec.formula.is_none() && fac_spec.max_interaction_order < 3 {
                     let order_msg = format!(
                         "Classical balanced three-way RM ANOVA fits the full three-way factorial model including the three-way interaction (requested max_interaction_order = {} was overridden; enable mixed-effects REML to fit a reduced interaction order).",
                         fac_spec.max_interaction_order
@@ -834,7 +816,7 @@ pub(crate) fn run_grouped_factorial(
             );
         }
 
-        let include_interaction = fac_spec.max_interaction_order >= 2;
+        let include_interaction = classical_rm_interaction_order(fac_spec, 2, &[])? >= 2;
         let matched_blocks = split_groups.as_ref().map_or(active_subs.len(), |grps| grps.iter().map(Vec::len).sum());
         let (rm_res, rm_post_hoc, obs) = if let Some(groups) = split_groups {
             let mut obs = Vec::new();

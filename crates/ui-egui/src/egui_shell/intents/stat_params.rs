@@ -206,8 +206,7 @@ fn toggle_dataset_index(app: &mut UiApp, idx: usize) {
         && f.multifactor_columns.is_empty()
         && effective_cols != 4
     {
-        f.three_way = false;
-        f.three_way_rm_factors = None;
+        f.set_three_way(false, false);
     }
 }
 

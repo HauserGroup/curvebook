@@ -320,7 +320,7 @@ pub(crate) fn append_nested_multiplicity(
             };
             let var_trend = est.diff * est.diff * sum_c2 / kf;
             let var_total = var_fixed + res.variance_subclusters + res.variance_error;
-            let r_squared = if var_total > 0.0 { (var_trend / var_total).clamp_or_lo(0.0, 1.0) } else { 0.0 };
+            let r_squared = if var_total > 0.0 { (var_trend / var_total).clamp_or_lo(0.0, 1.0) } else { f64::NAN };
 
             push_scalar(out, "Linear trend F", None, f_tr);
             push_scalar(out, "Linear trend P", None, p_tr);

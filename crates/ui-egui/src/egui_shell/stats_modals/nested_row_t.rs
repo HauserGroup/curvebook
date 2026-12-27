@@ -408,14 +408,14 @@ fn render_row_t_design(
     );
     form.check_list(
         [
-            CheckItem::new("edit.row_t.paired", "Paired comparisons per row", m.paired, 0u8),
+            CheckItem::new("edit.row_t.paired", "Paired comparisons per row", m.is_paired(), 0u8),
             CheckItem::new("edit.row_t.nonparam", "Nonparametric rank test (Mann-Whitney / Wilcoxon)", m.nonparametric, 1),
         ],
         |idx| {
             edit_analysis_draft(spec, intents, |kind| {
                 if let AnalysisKind::MultipleRowTTests(mr) = kind {
                     if idx == 0 {
-                        mr.paired = !m.paired;
+                        mr.paired = !m.is_paired();
                         if !mr.paired && mr.lognormal_mode == LognormalRowTestMode::RatioPaired {
                             mr.lognormal_mode = LognormalRowTestMode::Lognormal;
                         }
@@ -429,7 +429,7 @@ fn render_row_t_design(
             });
         },
     );
-    if !m.nonparametric && !m.paired {
+    if !m.nonparametric && !m.is_paired() {
         if form.modal_checkbox("edit.row_t.equal_sd", "Assume equal SD (pooled Student t)", m.assume_equal_sd, &ControlEnablement::enabled()) {
             edit_analysis_draft(spec, intents, |kind| {
                 if let AnalysisKind::MultipleRowTTests(mr) = kind {

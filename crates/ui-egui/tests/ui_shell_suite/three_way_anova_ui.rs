@@ -247,6 +247,72 @@ fn three_way_anova_auto_seed_toggle_off_and_disabled_guards() -> BoxRes {
     Ok(())
 }
 
+fn draft_factorial(drv: &EguiHumanPathDriver<'static, ShellTestState>) -> Result<FactorialAnovaSpec, Box<dyn std::error::Error>> {
+    match drv.state().app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind) {
+        Some(AnalysisKind::FactorialAnova(f)) => Ok(f.clone()),
+        other => Err(format!("expected FactorialAnova, got {other:?}").into()),
+    }
+}
+
+/// Every control that matches or unmatches a three-way design keeps the correction in step, on both
+/// kinds of table and in either order of ticking.
+#[test]
+fn three_way_matching_controls_set_and_clear_the_sphericity_correction() -> BoxRes {
+    let mut doc = ProjectDocument::new("Three-way matching")?;
+    let grouped = SheetId::new("grp");
+    doc.add_data_sheet(make_grouped_four_col_sheet("grp", false)?)?;
+    let mut table = MultipleVariablesTable::new(4, 8)?;
+    for (c, title) in ["Strain", "Treatment", "Cohort"].into_iter().enumerate() {
+        table.variables[c].title = String::from(title);
+        table.variables[c].role = VariableRole::Categorical;
+    }
+    table.variables[3].role = VariableRole::Continuous;
+    let mv = SheetId::new("mv");
+    doc.add_data_sheet(DataSheet::new(mv.clone(), "MV", TableArchetype::MultipleVariables(table))?)?;
+    let mut drv = make_commit_driver(UiApp::from_session(Session::from_document(doc)));
+
+    for (sheet, axis) in [(&grouped, RepeatedMeasuresDesign::RowFactorMatched), (&mv, RepeatedMeasuresDesign::None)] {
+        let snapshot = drv.state().app.document().clone();
+        assert!(drv.state_mut().app.canvas_dialogs.open_analyze_dialog(&snapshot, sheet));
+        sync_app_to_driver(&mut drv);
+        set_textbox(&mut drv, "analyze.search", "Factorial")?;
+        drv.click_widget_id("analyze.entry.stats.factorial_anova")?;
+        drv.click_widget_id("analyze.factorial.three_way")?;
+        drv.click_widget_id("modal.ok")?;
+        let unmatched = draft_factorial(&drv)?;
+        assert_eq!((unmatched.three_way, unmatched.has_repeated_measures()), (true, false));
+
+        drv.click_widget_id("edit.paired_or_matched")?;
+        let matched = draft_factorial(&drv)?;
+        assert_eq!(matched.three_way_rm_factors, Some([false, false, true]));
+        assert_eq!((matched.repeated_measures, matched.sphericity_correction), (axis, RmSphericityCorrection::GreenhouseGeisser), "{sheet:?}");
+        drv.click_widget_id("edit.paired_or_matched")?;
+        assert_eq!(draft_factorial(&drv)?, unmatched, "{sheet:?}");
+        drv.click_widget_id("edit.paired_or_matched")?;
+        drv.click_widget_id("edit.tab.repeated_measures")?;
+        drv.click_widget_id("edit.fac.rm3.0")?;
+        assert_eq!(draft_factorial(&drv)?.three_way_rm_factors, Some([true, false, true]));
+        drv.click_widget_id("edit.fac.rm3.0")?;
+        drv.click_widget_id("edit.fac.rm3.2")?;
+        assert_eq!(draft_factorial(&drv)?, unmatched, "{sheet:?}");
+        drv.click_widget_id("modal.cancel")?;
+    }
+
+    // Matched first, three-way second.
+    let snapshot = drv.state().app.document().clone();
+    assert!(drv.state_mut().app.canvas_dialogs.open_analyze_dialog(&snapshot, &grouped));
+    sync_app_to_driver(&mut drv);
+    set_textbox(&mut drv, "analyze.search", "Factorial")?;
+    drv.click_widget_id("analyze.entry.stats.factorial_anova")?;
+    drv.click_widget_id("modal.ok")?;
+    drv.click_widget_id("edit.paired_or_matched")?;
+    drv.click_widget_id("edit.fac.three_way")?;
+    let f = draft_factorial(&drv)?;
+    assert_eq!((f.three_way, f.three_way_rm_factors), (true, Some([false, false, true])));
+    assert_eq!(f.sphericity_correction, RmSphericityCorrection::GreenhouseGeisser);
+    Ok(())
+}
+
 #[test]
 fn three_way_anova_accesskit_and_visual_capture() -> BoxRes {
     let mut doc = ProjectDocument::new("Three-Way Visual QA")?;

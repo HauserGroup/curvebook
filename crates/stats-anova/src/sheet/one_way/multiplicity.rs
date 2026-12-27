@@ -352,7 +352,7 @@ pub(super) fn append_rm_subject_linear_trend(
         (0.0, 1.0)
     };
     let ss_trend = nf * moments.mean * moments.mean * sum_c2;
-    let r_squared = if ss_total > 0.0 { (ss_trend / ss_total).clamp_or_lo(0.0, 1.0) } else { 0.0 };
+    let r_squared = if ss_total > 0.0 { (ss_trend / ss_total).clamp_or_lo(0.0, 1.0) } else { f64::NAN };
     push_scalar(out, "Linear trend F", None, f_stat);
     push_scalar(out, "Linear trend P", None, p_val);
     out.tabs.push(

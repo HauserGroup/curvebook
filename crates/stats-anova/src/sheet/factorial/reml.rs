@@ -13,9 +13,10 @@ use curvebook_math::SafeClamp;
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::sum::SummaryMoments;
 
+use crate::effect_sizes::constant_response;
 use crate::factorial::{FactorialObservations, build_xtx_pinv_and_proj};
 use crate::posthoc::{FactorialPostHocContext, RemlContrastModel};
-use crate::reml::RemlContrastCore;
+use crate::reml::{RemlContrastCore, reml_response};
 use crate::results::{FactorialAnovaResult, FactorialAnovaTerm};
 use crate::sheet::one_way::{
     RemlEffectDesign, RemlFitDesignRef, build_reml_effect_design, emit_ar1_rm_reml, emit_multi_vc_rm_reml_with_policy,
@@ -24,7 +25,8 @@ use crate::sheet::one_way::{
 use curvebook_stats_core::common::{checklist_item, push_scalar};
 use curvebook_stats_core::error::StatsError;
 
-use super::grouped::{GroupedFactorialOutcome, effective_three_way_rm_factors, grouped_row_levels_for, scan_grouped_rm_cell_accounting};
+use super::formula::rm_formula_terms;
+use super::grouped::{GroupedFactorialOutcome, grouped_row_levels_for, scan_grouped_rm_cell_accounting};
 
 pub(super) fn compact_binary_levels(levels: &[String], observed: &[bool; 2]) -> (Vec<String>, [usize; 2]) {
     let mut out = Vec::new();
@@ -77,7 +79,7 @@ fn fit_three_way_cs_reml(
 ) -> Result<(Vec<FactorialAnovaTerm>, f64, f64, f64, RemlContrastCore), StatsError> {
     let ThreeWayCsRemlCtx { x_mat, y_vec, obs_cells, subj_ids, factor_names, factor_levels, term_slices, fac_spec, p_fmt, alpha } = *ctx;
     let vc_policy = fac_spec.reml_zero_variance_policy;
-    let rm_flags = effective_three_way_rm_factors(fac_spec);
+    let rm_flags = fac_spec.effective_three_way_rm_factors();
     let dims3 = [factor_levels[0].len().max(1), factor_levels[1].len().max(1), factor_levels[2].len().max(1)];
     let bet_axes: Vec<usize> = (0..3).filter(|&f| !rm_flags[f]).collect();
     let wth_axes: Vec<usize> = (0..3).filter(|&f| rm_flags[f]).collect();
@@ -163,7 +165,7 @@ fn resolve_unstructured_rm_clusters(ctx: &UnstructuredClusterCtx<'_>) -> Result<
         factor_levels,
     } = *ctx;
     if is_three_way {
-        let rm_flags = effective_three_way_rm_factors(fac_spec);
+        let rm_flags = fac_spec.effective_three_way_rm_factors();
         let bet_axes: Vec<usize> = (0..3).filter(|&f| !rm_flags[f]).collect();
         let wth_axes: Vec<usize> = (0..3).filter(|&f| rm_flags[f]).collect();
         if wth_axes.is_empty() {
@@ -368,11 +370,13 @@ pub(crate) fn run_rm_grouped_reml(
         return Err(StatsError::EmptyInput);
     }
     let RemlEffectDesign { x_mat, subsets, factor_basis, terms: term_ranges, observed_cells } =
-        build_reml_effect_design(&obs_cells, &factor_names, &factor_levels, max_order)?;
+        build_reml_effect_design(&obs_cells, &factor_names, &factor_levels, max_order, rm_formula_terms(fac_spec, factor_names.len(), &[])?)?;
     let p_total = x_mat.ncols();
     let term_slices: Vec<(&str, usize, usize)> = term_ranges.iter().map(|(n, s, l)| (n.as_str(), *s, *l)).collect();
 
-    let (fixed_terms, sigma2_e, df_residual, reml_core, estimator_desc) = match fac_spec.residual_covariance {
+    let constant = constant_response(&y_vec);
+    let y_fit = reml_response(&y_vec, constant);
+    let (fixed_terms, sigma2_e, df_residual, mut reml_core, estimator_desc) = match fac_spec.residual_covariance {
         ResidualCovariance::Unstructured => {
             let UnstructuredClusterSpec { cluster_ids, tp_ids, tp_labels } = resolve_unstructured_rm_clusters(&UnstructuredClusterCtx {
                 is_three_way,
@@ -391,7 +395,7 @@ pub(crate) fn run_rm_grouped_reml(
                 out,
                 &RemlFitDesignRef {
                     x_mat: &x_mat,
-                    y_vec: &y_vec,
+                    y_vec: &y_fit,
                     cluster_ids: &cluster_ids,
                     term_slices: &term_slices,
                     df_method: fac_spec.df_method,
@@ -440,7 +444,7 @@ pub(crate) fn run_rm_grouped_reml(
             // Flattening two or more within-subject factors into a 1D index makes lag-1 pairs
             // depend on arbitrary column order.
             let multi_within = if is_three_way {
-                effective_three_way_rm_factors(fac_spec).iter().filter(|&&f| f).count() > 1
+                fac_spec.effective_three_way_rm_factors().iter().filter(|&&f| f).count() > 1
             } else {
                 fac_spec.repeated_measures == RepeatedMeasuresDesign::BothFactorsMatched
             };
@@ -474,7 +478,7 @@ pub(crate) fn run_rm_grouped_reml(
                 out,
                 &RemlFitDesignRef {
                     x_mat: &x_mat,
-                    y_vec: &y_vec,
+                    y_vec: &y_fit,
                     cluster_ids: &cluster_ids,
                     term_slices: &term_slices,
                     df_method: fac_spec.df_method,
@@ -502,7 +506,7 @@ pub(crate) fn run_rm_grouped_reml(
                     out,
                     &ThreeWayCsRemlCtx {
                         x_mat: &x_mat,
-                        y_vec: &y_vec,
+                        y_vec: &y_fit,
                         obs_cells: &obs_cells,
                         subj_ids: &subj_ids,
                         factor_names: &factor_names,
@@ -525,13 +529,13 @@ pub(crate) fn run_rm_grouped_reml(
                             (sr_name.as_str(), sr_title.as_str(), subj_row_ids.as_slice()),
                             (sc_name.as_str(), sc_title.as_str(), subj_col_ids.as_slice()),
                         ];
-                        emit_multi_vc_rm_reml_with_policy(out, &x_mat, &y_vec, &strata, &term_slices, fac_spec.df_method, vc_policy)?
+                        emit_multi_vc_rm_reml_with_policy(out, &x_mat, &y_fit, &strata, &term_slices, fac_spec.df_method, vc_policy)?
                     }
                     RepeatedMeasuresDesign::ColumnFactorMatched => emit_random_intercept_reml_with_policy(
                         out,
                         &RemlFitDesignRef {
                             x_mat: &x_mat,
-                            y_vec: &y_vec,
+                            y_vec: &y_fit,
                             cluster_ids: &subj_row_ids,
                             term_slices: &term_slices,
                             df_method: fac_spec.df_method,
@@ -544,7 +548,7 @@ pub(crate) fn run_rm_grouped_reml(
                         out,
                         &RemlFitDesignRef {
                             x_mat: &x_mat,
-                            y_vec: &y_vec,
+                            y_vec: &y_fit,
                             cluster_ids: &subj_col_ids,
                             term_slices: &term_slices,
                             df_method: fac_spec.df_method,
@@ -591,6 +595,9 @@ pub(crate) fn run_rm_grouped_reml(
         }
     };
 
+    if let Some(level) = constant {
+        reml_core.restore_intercept(level);
+    }
     let ym = SummaryMoments::from_slice(&y_vec)?;
     // CB-1616: Determine balance from actual cell counts (not only missing-cell flags) so unequal
     // group sizes (e.g. 3 subjects in one group vs 5 in another) are accurately flagged unbalanced.
@@ -608,7 +615,7 @@ pub(crate) fn run_rm_grouped_reml(
         df_residual,
         ms_residual: sigma2_e,
         error_strata: Vec::new(),
-        ss_total: ym.css,
+        ss_total: if constant.is_some() { 0.0 } else { ym.css },
         df_total: (n_obs - 1) as f64,
         total_n: n_obs,
         unbalanced,

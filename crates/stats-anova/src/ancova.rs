@@ -34,7 +34,7 @@ use curvebook_math::linalg::{DenseMatrix, solve_linear_least_squares, svd};
 use curvebook_math::sum::{NeumaierSum, SummaryMoments, scaled_sum_squares};
 use serde::{Deserialize, Serialize};
 
-use crate::effect_sizes::compute_anova_effect_sizes_for_n;
+use crate::effect_sizes::{CONSTANT_RESPONSE_NOTE, compute_anova_effect_sizes_for_n, constant_response};
 use crate::factorial::checked_dense_vec;
 use crate::posthoc::{ContrastEstimate, ContrastFamilyEval, collect_factor_pairs, compare_contrast_family};
 use curvebook_stats_core::common::{
@@ -304,8 +304,12 @@ pub fn fit_general_ancova(
         cov_scales.push(rms);
     }
 
-    let y_moments = SummaryMoments::from_slice(&y_vec)?;
-    let ss_total = y_moments.css.max(0.0);
+    // A response that varies only by rounding is fitted as exactly zero; its level is added back to
+    // the group means below. Every F is then 0 instead of a ratio of rounding errors.
+    let constant = constant_response(&y_vec);
+    let level = constant.unwrap_or(0.0);
+    let y_fit: Vec<f64> = if constant.is_some() { vec![0.0; n] } else { y_vec.clone() };
+    let ss_total = if constant.is_some() { 0.0 } else { SummaryMoments::from_slice(&y_vec)?.css.max(0.0) };
     let df_total = (n - 1) as f64;
 
     // Build cell-means + standardized centered-covariate additive design matrix Z_add (n x (k + q)).
@@ -317,7 +321,7 @@ pub fn fit_general_ancova(
         }
     }
     let z_add = DenseMatrix::from_row_major(n, p_add, z_add_data)?;
-    let (sol_add, xtx_inv) = solve_linear_least_squares(&z_add, &y_vec)?;
+    let (sol_add, xtx_inv) = solve_linear_least_squares(&z_add, &y_fit)?;
     if sol_add.rank < p_add || !xtx_inv.all_finite() {
         return Err(StatsError::Math(curvebook_math::MathError::SingularMatrix { rank: sol_add.rank, expected_rank: p_add }));
     }
@@ -332,8 +336,8 @@ pub fn fit_general_ancova(
             yhat.add(z_add.get(i, j).unwrap_or(0.0) * theta[j]);
         }
         let yh = yhat.total();
-        let r = y_vec[i] - yh;
-        fitted.push(yh);
+        let r = y_fit[i] - yh;
+        fitted.push(yh + level);
         residuals.push(r);
         sse_sum.add(r * r);
     }
@@ -341,8 +345,8 @@ pub fn fit_general_ancova(
     let df_error = (n - p_add) as f64;
     let ms_error = ss_error / df_error;
 
-    let r_squared = if ss_total > 0.0 { (1.0 - ss_error / ss_total).clamp_or_lo(0.0, 1.0) } else { 0.0 };
-    let adjusted_r_squared = if ss_total > 0.0 && df_error > 0.0 { 1.0 - (1.0 - r_squared) * (df_total / df_error) } else { 0.0 };
+    let r_squared = if ss_total > 0.0 { (1.0 - ss_error / ss_total).clamp_or_lo(0.0, 1.0) } else { f64::NAN };
+    let adjusted_r_squared = if ss_total > 0.0 && df_error > 0.0 { 1.0 - (1.0 - r_squared) * (df_total / df_error) } else { f64::NAN };
 
     // Reduced model without Group (intercept + all standardized covariates) supplies Group SS for both Type III and Type I.
     let mut z_no_group_data = checked_dense_vec(n, 1 + q)?;
@@ -353,9 +357,9 @@ pub fn fit_general_ancova(
         }
     }
     let z_no_group = DenseMatrix::from_row_major(n, 1 + q, z_no_group_data)?;
-    let sse_no_group = ols_sse(&z_no_group, &y_vec)?;
+    let sse_no_group = ols_sse(&z_no_group, &y_fit)?;
     let ss_group = (sse_no_group - ss_error).max(0.0);
-    let group_term = build_term_row(obs.group_name.clone(), ss_group, (k - 1) as f64, ss_error, df_error, ms_error, n)?;
+    let mut group_term = build_term_row(obs.group_name.clone(), ss_group, (k - 1) as f64, ss_error, df_error, ms_error, n)?;
 
     // Covariate sums of squares (Type III marginal vs Type I sequential).
     let mut covariate_terms = Vec::with_capacity(q);
@@ -379,11 +383,17 @@ pub fn fit_general_ancova(
                     }
                 }
                 let z_seq = DenseMatrix::from_row_major(n, cols_j, z_seq_data)?;
-                let cur_sse = ols_sse(&z_seq, &y_vec)?;
+                let cur_sse = ols_sse(&z_seq, &y_fit)?;
                 let ss_j = (prev_sse - cur_sse).max(0.0);
                 prev_sse = cur_sse;
                 covariate_terms.push(build_term_row(name.clone(), ss_j, 1.0, ss_error, df_error, ms_error, n)?);
             }
+        }
+    }
+
+    if constant.is_some() {
+        for term in std::iter::once(&mut group_term).chain(&mut covariate_terms) {
+            (term.partial_eta_squared, term.partial_omega_squared) = (f64::NAN, f64::NAN);
         }
     }
 
@@ -392,11 +402,11 @@ pub fn fit_general_ancova(
     // Adjusted group means (EMMs) at grand covariate means (invariant to covariate scaling).
     let mut adjusted_means = Vec::with_capacity(k);
     for (g, label) in obs.group_levels.iter().enumerate() {
-        let est = theta[g];
+        let est = theta[g] + level;
         let var_g = (ms_error * xtx_inv.get(g, g).unwrap_or(0.0)).max(0.0);
         let se = var_g.sqrt();
         let ci = (est - t_crit * se, est + t_crit * se);
-        let unadj = group_y_sums[g].total() / (group_counts[g] as f64);
+        let unadj = constant.unwrap_or_else(|| group_y_sums[g].total() / (group_counts[g] as f64));
         adjusted_means.push(AncovaAdjustedMean {
             group_index: g,
             label: label.clone(),
@@ -440,7 +450,7 @@ pub fn fit_general_ancova(
             obs,
             cov_means: &cov_means,
             cov_scales: &cov_scales,
-            y_vec: &y_vec,
+            y_vec: &y_fit,
             k,
             q,
             p_add,
@@ -938,15 +948,18 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
         .partial_eta_squared_ci
         .map(|(lo, hi)| format!(" Group partial eta^2 {}% CI: [{lo:.4}, {hi:.4}].", spec.confidence_level.percent()))
         .unwrap_or_default();
+    let r_squared_note =
+        if res.r_squared.is_finite() { format!("R^2 = {:.4}, Adjusted R^2 = {:.4}, ", res.r_squared, res.adjusted_r_squared) } else { String::new() };
     ancova_tab.footnotes.push(format!(
-        "Additive ANCOVA model: {} ~ {} + {}; R^2 = {:.4}, Adjusted R^2 = {:.4}, Residual SD = {}.{eff_ci_note}",
+        "Additive ANCOVA model: {} ~ {} + {}; {r_squared_note}Residual SD = {}.{eff_ci_note}",
         obs.response_name,
         obs.group_name,
         obs.covariate_names.join(" + "),
-        res.r_squared,
-        res.adjusted_r_squared,
         format_adaptive_scalar(res.ms_error.sqrt(), 4)
     ));
+    if !res.r_squared.is_finite() {
+        ancova_tab.footnotes.push(String::from(CONSTANT_RESPONSE_NOTE));
+    }
     out.tabs.push(ancova_tab);
 
     // 2. Adjusted Group Means (EMMs) tab.

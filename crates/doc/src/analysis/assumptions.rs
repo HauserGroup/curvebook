@@ -140,7 +140,7 @@ pub fn test_assumptions_for_kind(kind: &AnalysisKind) -> Option<TestAssumptionsS
             } else {
                 "Per-row normal errors allowing unequal group variances (Welch), adjusted across the tested row family."
             },
-            uncheckable_assumptions: if spec.paired { UNCHECKABLE_PAIRED_OR_RM } else { UNCHECKABLE_INDEPENDENT_GROUPS },
+            uncheckable_assumptions: if spec.is_paired() { UNCHECKABLE_PAIRED_OR_RM } else { UNCHECKABLE_INDEPENDENT_GROUPS },
         }),
         AnalysisKind::Contingency(spec) => Some(contingency_assumptions(spec.method)),
         AnalysisKind::CochranMantelHaenszel(_) => Some(TestAssumptionsSpec {
@@ -716,7 +716,7 @@ fn collect_default_rationale_ids(
             }
         }
         AnalysisKind::MultipleRowTTests(spec) => {
-            if !spec.paired && !spec.nonparametric && !spec.assume_equal_sd {
+            if !spec.is_paired() && !spec.nonparametric && !spec.assume_equal_sd {
                 ids.push("welch_unpaired");
             }
             ids.push("numeric_p_values");

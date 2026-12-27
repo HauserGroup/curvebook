@@ -68,7 +68,11 @@ impl AnalyzeDialogState {
             }
             TableArchetype::Grouped(grp) => {
                 self.equation_id = String::from("log_agonist_vs_response_4pl");
-                self.factorial_three_way = grp.three_way_grouping.is_some();
+                self.factorial_three_way = grp.three_way_grouping.is_some() && grp.data_sets.len() == 4;
+            }
+            TableArchetype::Column(col) => {
+                self.equation_id = String::from("log_agonist_vs_response_4pl");
+                self.source_is_matched = col.is_matched();
             }
             _ => {
                 self.equation_id = String::from("log_agonist_vs_response_4pl");
