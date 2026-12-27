@@ -96,10 +96,10 @@ impl EqualizeScalingDialogState {
     /// Populate available live graph panels on `layout` and reset mode defaults.
     pub fn open_for_layout(&mut self, doc: &ProjectDocument, layout: &LayoutSheet) {
         *self = Self { layout_sheet_id: Some(layout.id.clone()), ..Self::default() };
-        for (lg_idx, item) in layout.spec.items.iter().filter(|it| matches!(it, LayoutItem::LiveGraph { .. })).enumerate() {
-            if let LayoutItem::LiveGraph { id, graph_sheet_id, badge_override, .. } = item {
+        let badges = curvebook_chart::multivariate_layout::layout_panel_badges(layout);
+        for (item, effective_badge) in layout.spec.items.iter().zip(badges) {
+            if let LayoutItem::LiveGraph { id, graph_sheet_id, .. } = item {
                 let title = doc.graph_sheet(graph_sheet_id).map_or_else(|| graph_sheet_id.as_str().to_owned(), |g| g.title.clone());
-                let effective_badge = badge_override.clone().or_else(|| layout.spec.panel_badges.badge_for(lg_idx));
                 let display = match effective_badge {
                     Some(b) if !b.is_empty() => format!("{b}: {title}"),
                     _ => title,

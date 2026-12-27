@@ -1,10 +1,10 @@
 //! `Page Layout Composer` modal body (`gui-layout-spec.md` §8.12).
 
-use curvebook_doc::{JournalWidthPreset, LayoutItem, LayoutSpec, PageOrientation, PanelBadgeStyle, RectPt, SheetId, SizePt};
+use curvebook_doc::{JournalWidthPreset, LayoutItem, PageOrientation, PanelBadgeStyle, PhysicalUnit, RectPt, SheetId};
 use egui::Ui;
 use serde_json::json;
 
-use crate::dialogs_canvas::PageLayoutComposerState;
+use crate::dialogs_canvas::{PAGE_PRESETS, PageLayoutComposerState};
 use crate::egui_shell::form_ctx::{FormCtx, ModalButtonSpec, SegmentItem, StepperRowSpec};
 use crate::egui_shell::ui_kit::{
     ButtonRole, TooltipMode, TooltipSpec, centered_singleline_text_y, egui_button, settings_card, show_tooltip_with_mode,
@@ -40,46 +40,42 @@ pub(super) fn next_unique_callout_id(items: &[LayoutItem]) -> String {
     }
 }
 
-/// Compute orientation-aware page dimensions in points for `preset` and `orientation` (`AUD-10-53`).
-pub(super) fn oriented_page_size_pt(preset: JournalWidthPreset, orientation: PageOrientation) -> SizePt {
-    let mut spec = LayoutSpec::from_preset(preset);
-    spec.orientation = orientation;
-    let raw = spec.page_size_pt();
-    match orientation {
-        PageOrientation::Portrait if raw.width > raw.height => SizePt::new(raw.height, raw.width),
-        PageOrientation::Landscape if raw.height > raw.width => SizePt::new(raw.height, raw.width),
-        _ => raw,
+/// Widget id and label of a page-size preset in the dropdown.
+fn page_preset_option(locale: &str, preset: JournalWidthPreset) -> (&'static str, &'static str) {
+    match preset {
+        JournalWidthPreset::SingleColumn85Mm => ("layout.journal_width_preset.SingleColumn85Mm", tr(locale, "export.journal_width.single_85mm")),
+        JournalWidthPreset::SingleColumn89Mm => ("layout.journal_width_preset.SingleColumn89Mm", tr(locale, "export.journal_width.single_89mm")),
+        JournalWidthPreset::OneAndHalfColumn120Mm => {
+            ("layout.journal_width_preset.OneAndHalfColumn120Mm", tr(locale, "export.journal_width.one_half_120mm"))
+        }
+        JournalWidthPreset::OneAndHalfColumn136Mm => {
+            ("layout.journal_width_preset.OneAndHalfColumn136Mm", tr(locale, "export.journal_width.one_half_136mm"))
+        }
+        JournalWidthPreset::DoubleColumn174Mm => ("layout.journal_width_preset.DoubleColumn174Mm", tr(locale, "export.journal_width.double_174mm")),
+        JournalWidthPreset::DoubleColumn183Mm => ("layout.journal_width_preset.DoubleColumn183Mm", tr(locale, "export.journal_width.double_183mm")),
+        JournalWidthPreset::A4Portrait => ("layout.journal_width_preset.A4Portrait", tr(locale, "export.journal_width.a4_portrait")),
+        JournalWidthPreset::A4Landscape => ("layout.journal_width_preset.A4Landscape", tr(locale, "export.journal_width.a4_landscape")),
+        JournalWidthPreset::LetterPortrait => ("layout.journal_width_preset.LetterPortrait", tr(locale, "export.journal_width.letter_portrait")),
+        JournalWidthPreset::LetterLandscape => ("layout.journal_width_preset.LetterLandscape", tr(locale, "export.journal_width.letter_landscape")),
     }
 }
 
-/// Arrange `graph_ids` across `rows x cols` using the orientation-aware page size (`AUD-10-53`).
-pub(super) fn arrange_layout_grid_oriented(draft: &mut PageLayoutComposerState, graph_ids: &[SheetId], margin_pt: f64, gutter_pt: f64) {
-    let page = oriented_page_size_pt(draft.preset, draft.orientation);
-    let rows = usize::from(draft.rows.max(1));
-    let cols = usize::from(draft.cols.max(1));
-    let margin = if margin_pt.is_finite() { margin_pt.max(0.0) } else { 14.0 };
-    let gutter = if gutter_pt.is_finite() { gutter_pt.max(0.0) } else { 10.0 };
-    let usable_w = (page.width - 2.0 * margin - gutter * ((cols.saturating_sub(1)) as f64)).max(24.0);
-    let usable_h = (page.height - 2.0 * margin - gutter * ((rows.saturating_sub(1)) as f64)).max(24.0);
-    let cell_w = usable_w / (cols as f64);
-    let cell_h = usable_h / (rows as f64);
-
-    draft.items.retain(|item| !matches!(item, LayoutItem::LiveGraph { .. }));
-    draft.rescale_items_to_page(page, page);
-    for (idx, gid) in graph_ids.iter().take(rows * cols).enumerate() {
-        let r = idx / cols;
-        let c = idx % cols;
-        let x = margin + (c as f64) * (cell_w + gutter);
-        let y = margin + (r as f64) * (cell_h + gutter);
-        let badge = draft.panel_badges.badge_for(idx);
-        draft.items.push(LayoutItem::LiveGraph {
-            id: format!("panel-{}", idx + 1),
-            graph_sheet_id: gid.clone(),
-            bounds_pt: RectPt::new(x, y, cell_w, cell_h),
-            scale_percent: 100.0,
-            badge_override: badge,
-        });
+/// Name of the page the dialog will keep: a preset, or "Custom" with the page size.
+fn page_size_label(draft: &PageLayoutComposerState, gctx: &GraphModalCtx<'_>) -> String {
+    if let Some(preset) = draft.matching_preset() {
+        return page_preset_option(gctx.locale, preset).1.to_owned();
     }
+    let spec = draft.to_layout_spec();
+    let page = spec.page_size_pt();
+    let tenths = |pt: f64| (spec.unit.from_points(pt) * 10.0).round() / 10.0;
+    let unit = match spec.unit {
+        PhysicalUnit::Millimeters => "mm",
+        PhysicalUnit::Centimeters => "cm",
+        PhysicalUnit::Inches => "in",
+        PhysicalUnit::Points => "pt",
+    };
+    let size = crate::grid_view::localize_decimal_str(format!("{} × {} {unit}", tenths(page.width), tenths(page.height)), &gctx.app.locale_preset);
+    format!("{} ({size})", tr(gctx.locale, "export.journal_width.custom"))
 }
 
 fn render_layout_two_col_row<R>(
@@ -127,33 +123,21 @@ pub(super) fn render_page_layout_body(ui: &mut Ui, state: &mut GraphModalEguiSta
     let locale = gctx.locale;
 
     settings_card(ui, tokens, None, |ui| {
-        let preset_options: [(&str, &str, JournalWidthPreset); 5] = [
-            ("layout.journal_width_preset.SingleColumn85Mm", tr(locale, "export.journal_width.single_85mm"), JournalWidthPreset::SingleColumn85Mm),
-            (
-                "layout.journal_width_preset.OneAndHalfColumn120Mm",
-                tr(locale, "export.journal_width.one_half_120mm"),
-                JournalWidthPreset::OneAndHalfColumn120Mm,
-            ),
-            ("layout.journal_width_preset.DoubleColumn174Mm", tr(locale, "export.journal_width.double_174mm"), JournalWidthPreset::DoubleColumn174Mm),
-            ("layout.journal_width_preset.A4Portrait", tr(locale, "export.journal_width.a4_portrait"), JournalWidthPreset::A4Portrait),
-            ("layout.journal_width_preset.A4Landscape", tr(locale, "export.journal_width.a4_landscape"), JournalWidthPreset::A4Landscape),
-        ];
         let preset_lbl = tr(locale, "export.journal_width");
         let preset_tip = tr(locale, "tooltip.graph.layout.preset");
-        let selected_preset_lbl = preset_options
-            .iter()
-            .find(|(_, _, p)| *p == draft.preset)
-            .map_or_else(|| tr(locale, "export.journal_width.single_85mm"), |(_, lbl, _)| *lbl);
+        let current_preset = draft.matching_preset();
+        let selected_preset_lbl = page_size_label(&draft, gctx);
         let mut picked_preset: Option<JournalWidthPreset> = None;
         let mut popup_items: Vec<(&'static str, &'static str, egui::Response, bool)> = Vec::new();
         render_layout_two_col_row(ui, tokens, preset_lbl, Some(preset_tip), |ctrl_ui, ctrl_w| {
-            let dd = dropdown("layout.journal_width_preset", selected_preset_lbl)
+            let dd = dropdown("layout.journal_width_preset", selected_preset_lbl.as_str())
                 .width(ctrl_w)
                 .emphasized_border(true)
                 .accessible_name(preset_lbl)
                 .show_ui(ctrl_ui, |pop_ui| {
-                    for &(wid, lbl, preset) in &preset_options {
-                        let is_sel = draft.preset == preset;
+                    for preset in PAGE_PRESETS {
+                        let (wid, lbl) = page_preset_option(locale, preset);
+                        let is_sel = current_preset == Some(preset);
                         let resp = pop_ui.add_sized(
                             egui::Vec2::new(pop_ui.available_width().max(120.0), tokens.metrics.min_hit_target_pt),
                             egui_button(pop_ui, lbl, ButtonRole::Toggle, is_sel),
@@ -312,7 +296,7 @@ fn render_grid_and_orientation_row(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, dr
             .clicked()
         {
             let gids: Vec<SheetId> = gctx.app.document().graph_sheets.iter().map(|g| g.id.clone()).collect();
-            arrange_layout_grid_oriented(draft, &gids, 24.0, 12.0);
+            draft.arrange_grid(&gids, 24.0, 12.0);
             *dirty = true;
         }
         let orient_lbl = match draft.orientation {

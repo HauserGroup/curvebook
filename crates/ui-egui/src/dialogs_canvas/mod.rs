@@ -21,7 +21,7 @@ pub use curvebook_ui_state::dialogs_canvas::{
     DoseResponseXScale, DuplicateChoice, EditAnalysisParametersState, EqualizeScalingDialogState, ExcludeWithReasonDialogState, ExportDocxState,
     ExportFigureFormat, ExportFigureState, ExportPptxState, FormatEmbeddedTableDialogState, FormatImageDialogState, FormatSelectedPointsState,
     GRAPH_TYPE_OPTIONS, GraphTypeOption, HookTargetKind, InsertModelEquationDialogState, MAX_RECENT_NOTICES, MvCorrelationOptions, NoticeKey,
-    NoticeSeverity, OoxmlVectorMode, PageLayoutComposerState, PairwiseComparisonsState, PptxSlideSizeChoice, PrintDialogState,
+    NoticeSeverity, OoxmlVectorMode, PAGE_PRESETS, PageLayoutComposerState, PairwiseComparisonsState, PptxSlideSizeChoice, PrintDialogState,
     RandomSampleRowsDialogState, RandomizationSchemeKind, RandomizeGroupsDialogState, RemediationKind, ResultSheetViewState, RetargetCandidate,
     SUMMARY_SUBCOLUMN_MODES, SimDistKind, SimulateDistributionsDialogState, SimulatedDistColumnDraft, SplitWorkspaceState, StatusNotice,
     ThumbnailGlyphKind, TwoGroupSubmethodMemory, VariableCandidate, VariableRoleFilter, active_graph_type_option_id, analyze_search_matches,

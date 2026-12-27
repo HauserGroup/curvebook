@@ -1,11 +1,9 @@
 //! Multi-panel `Page Layout Composer` and `Export Figure` dialog state machines.
 
 use curvebook_doc::{
-    EmbeddedTableStyle, FigureStyleProfile, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, PageOrientation, PanelBadgeStyle, PhysicalUnit,
-    RectPt, SheetId,
+    EmbeddedTableStyle, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, PageOrientation, PanelBadgeStyle, PhysicalUnit, RectPt, SheetId,
 };
 use curvebook_math::SafeClamp;
-use curvebook_palette::Rgba8;
 use curvebook_render::TiffCompression;
 
 use curvebook_tools::ToolCommandIntent;
@@ -20,6 +18,7 @@ const fn default_composer_gutter_pt() -> f64 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PageLayoutComposerState {
     pub layout_sheet_id: Option<SheetId>,
+    /// Page size used until a layout is loaded; [`Self::matching_preset`] names the current page.
     pub preset: JournalWidthPreset,
     pub orientation: PageOrientation,
     pub rows: u8,
@@ -38,16 +37,13 @@ pub struct PageLayoutComposerState {
     pub page_height: Option<f64>,
     #[serde(default)]
     pub page_unit: Option<PhysicalUnit>,
+    /// Layout the dialog was opened on. Settings without a control here come from it, and only
+    /// differences from it are written back.
     #[serde(default)]
-    pub has_synced_background_fill: bool,
+    pub source: Option<LayoutSpec>,
+    /// Whether the panels were rearranged into the `rows x cols` grid since the layout was loaded.
     #[serde(default)]
-    pub background_fill: Option<Rgba8>,
-    #[serde(default)]
-    pub style_profile: Option<FigureStyleProfile>,
-    #[serde(default)]
-    pub share_linked_grid_labels: Option<bool>,
-    #[serde(default)]
-    pub preset_dirty: bool,
+    pub arranged: bool,
 }
 
 impl Default for PageLayoutComposerState {
@@ -67,11 +63,8 @@ impl Default for PageLayoutComposerState {
             page_width: None,
             page_height: None,
             page_unit: None,
-            has_synced_background_fill: false,
-            background_fill: Some(Rgba8::WHITE),
-            style_profile: None,
-            share_linked_grid_labels: None,
-            preset_dirty: false,
+            source: None,
+            arranged: false,
         }
     }
 }
@@ -81,9 +74,7 @@ impl PageLayoutComposerState {
     pub fn sync_from_layout(&mut self, layout: &LayoutSheet) {
         self.layout_sheet_id = Some(layout.id.clone());
         self.orientation = layout.spec.orientation;
-        let (rows, cols) = layout.spec.grid_template.unwrap_or((1, 2));
-        self.rows = rows.max(1);
-        self.cols = cols.max(1);
+        (self.rows, self.cols) = displayed_grid(&layout.spec);
         self.row_gutter_pt = layout.spec.row_gutter_pt;
         self.col_gutter_pt = layout.spec.col_gutter_pt;
         self.align_plot_origins = layout.spec.align_plot_origins;
@@ -92,12 +83,9 @@ impl PageLayoutComposerState {
         self.page_width = Some(layout.spec.width);
         self.page_height = Some(layout.spec.height);
         self.page_unit = Some(layout.spec.unit);
-        self.has_synced_background_fill = true;
-        self.background_fill = layout.spec.background_fill;
-        self.style_profile = Some(layout.spec.style_profile);
-        self.share_linked_grid_labels = Some(layout.spec.share_linked_grid_labels);
-        self.preset_dirty = false;
-        if let Some(matched) = detect_matching_preset(&layout.spec) {
+        self.source = Some(layout.spec.clone());
+        self.arranged = false;
+        if let Some(matched) = self.matching_preset() {
             self.preset = matched;
         }
     }
@@ -111,7 +99,6 @@ impl PageLayoutComposerState {
         self.page_width = Some(derived.width);
         self.page_height = Some(derived.height);
         self.page_unit = Some(derived.unit);
-        self.preset_dirty = true;
         let new_page = self.to_layout_spec().page_size_pt();
         self.rescale_items_to_page(old_page, new_page);
     }
@@ -154,7 +141,19 @@ impl PageLayoutComposerState {
         }
     }
 
+    /// Preset whose page equals the page this dialog will keep, or `None` for a custom size.
+    #[must_use]
+    pub fn matching_preset(&self) -> Option<JournalWidthPreset> {
+        let page = self.to_layout_spec().page_size_pt();
+        PAGE_PRESETS.into_iter().find(|&preset| {
+            let cand = LayoutSpec::from_preset(preset).page_size_pt();
+            (cand.width - page.width).abs() < 0.01 && (cand.height - page.height).abs() < 0.01
+        })
+    }
+
     /// Place `graph_ids` neatly across `rows x cols` slots inside the current page dimensions.
+    ///
+    /// A graph already on the page keeps its item id, so per-panel settings stay with it.
     pub fn arrange_grid(&mut self, graph_ids: &[SheetId], margin_pt: f64, gutter_pt: f64) {
         let page = self.to_layout_spec().page_size_pt();
         let rows = usize::from(self.rows.max(1));
@@ -166,7 +165,11 @@ impl PageLayoutComposerState {
         let cell_w = usable_w / (cols as f64);
         let cell_h = usable_h / (rows as f64);
 
-        self.items.retain(|item| !matches!(item, LayoutItem::LiveGraph { .. }));
+        let mut used_ids: std::collections::HashSet<String> = self.items.iter().map(|item| item.id().to_owned()).collect();
+        let (mut previous, kept): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.items).into_iter().partition(|i| matches!(i, LayoutItem::LiveGraph { .. }));
+        self.items = kept;
+        self.arranged = true;
         self.rescale_items_to_page(page, page);
         for (idx, gid) in graph_ids.iter().take(rows * cols).enumerate() {
             let r = idx / cols;
@@ -174,8 +177,20 @@ impl PageLayoutComposerState {
             let x = margin + (c as f64) * (cell_w + gutter);
             let y = margin + (r as f64) * (cell_h + gutter);
             let badge = self.panel_badges.badge_for(idx);
+            let on_page = previous.iter().position(|i| matches!(i, LayoutItem::LiveGraph { graph_sheet_id, .. } if graph_sheet_id == gid));
+            let id = on_page.map_or_else(
+                || {
+                    let mut n = idx + 1;
+                    while used_ids.contains(&format!("panel-{n}")) {
+                        n += 1;
+                    }
+                    format!("panel-{n}")
+                },
+                |pos| previous.remove(pos).id().to_owned(),
+            );
+            used_ids.insert(id.clone());
             self.items.push(LayoutItem::LiveGraph {
-                id: format!("panel-{}", idx + 1),
+                id,
                 graph_sheet_id: gid.clone(),
                 bounds_pt: RectPt::new(x, y, cell_w, cell_h),
                 scale_percent: 100.0,
@@ -205,78 +220,116 @@ impl PageLayoutComposerState {
         self.items.push(LayoutItem::TextCallout { id: format!("callout-{next}"), markdown, bounds_pt, font_size_pt: size });
     }
 
-    /// Materialize a full [`LayoutSpec`].
+    /// Materialize the full [`LayoutSpec`] this dialog describes, starting from the loaded layout.
     #[must_use]
     pub fn to_layout_spec(&self) -> LayoutSpec {
-        let mut spec = LayoutSpec::from_preset(self.preset);
-        if !self.preset_dirty
-            && let (Some(width), Some(height), Some(unit)) = (self.page_width, self.page_height, self.page_unit)
-            && width.is_finite()
-            && height.is_finite()
-            && width > 0.0
-            && height > 0.0
-        {
-            spec.width = width;
-            spec.height = height;
-            spec.unit = unit;
-        }
-        if self.has_synced_background_fill {
-            spec.background_fill = self.background_fill;
-        }
-        if let Some(style_profile) = self.style_profile {
-            spec.style_profile = style_profile;
-        }
-        if let Some(share_linked_grid_labels) = self.share_linked_grid_labels {
-            spec.share_linked_grid_labels = share_linked_grid_labels;
+        let mut spec = self.source.clone().unwrap_or_else(|| LayoutSpec::from_preset(self.preset));
+        if let (Some(width), Some(height), Some(unit)) = (self.page_width, self.page_height, self.page_unit) {
+            (spec.width, spec.height, spec.unit) = (width, height, unit);
         }
         spec.orientation = self.orientation;
-        spec.grid_template = Some((self.rows.max(1), self.cols.max(1)));
+        let grid = (self.rows.max(1), self.cols.max(1));
+        // A freeform layout stays freeform unless the user picks a grid.
+        if self.source.is_none() || self.arranged || grid != displayed_grid(&spec) {
+            spec.grid_template = Some(grid);
+        }
         spec.row_gutter_pt = self.row_gutter_pt;
         spec.col_gutter_pt = self.col_gutter_pt;
         spec.align_plot_origins = self.align_plot_origins;
         spec.panel_badges = self.panel_badges;
         spec.items = self.items.clone();
+        if self.arranged && spec.protrusion_grid.enabled {
+            // Explicit cells override panel positions, so earlier ones would undo the arrangement.
+            let items = &spec.items;
+            spec.protrusion_grid.placements.retain(|p| items.iter().any(|i| i.id() == p.item_id && !matches!(i, LayoutItem::LiveGraph { .. })));
+        }
         spec
     }
 
-    /// Emit `layout.setSpec` and `layout.alignOrigins` intents.
+    /// Emit `layout.setSpec` with the settings that differ from the loaded layout, and
+    /// `layout.alignOrigins` when alignment was switched on or panels moved. Empty without an edit.
     #[must_use]
     pub fn commit_intents(&self) -> Vec<ToolCommandIntent> {
         let Some(id) = &self.layout_sheet_id else {
             return Vec::new();
         };
-        let mut out = vec![ToolCommandIntent::new(
-            "layout.setSpec",
-            json!({
-                "sheet_id": id.as_str(),
-                "spec": self.to_layout_spec(),
-            }),
-        )];
-        if self.align_plot_origins {
+        let spec = self.to_layout_spec();
+        let (patch, align) = match &self.source {
+            None => (json!(spec), spec.align_plot_origins),
+            Some(source) => (
+                changed_settings(source, &spec),
+                spec.align_plot_origins && (!source.align_plot_origins || live_graph_bounds(source) != live_graph_bounds(&spec)),
+            ),
+        };
+        let mut out = Vec::new();
+        if patch.as_object().is_none_or(|p| !p.is_empty()) {
+            out.push(ToolCommandIntent::new("layout.setSpec", json!({ "sheet_id": id.as_str(), "spec": patch })));
+        }
+        if align {
             out.push(ToolCommandIntent::new("layout.alignOrigins", json!({ "sheet_id": id.as_str() })));
         }
         out
     }
 }
 
-fn detect_matching_preset(spec: &LayoutSpec) -> Option<JournalWidthPreset> {
-    const PRESETS: [JournalWidthPreset; 10] = [
-        JournalWidthPreset::SingleColumn85Mm,
-        JournalWidthPreset::SingleColumn89Mm,
-        JournalWidthPreset::OneAndHalfColumn120Mm,
-        JournalWidthPreset::OneAndHalfColumn136Mm,
-        JournalWidthPreset::DoubleColumn174Mm,
-        JournalWidthPreset::DoubleColumn183Mm,
-        JournalWidthPreset::LetterPortrait,
-        JournalWidthPreset::LetterLandscape,
-        JournalWidthPreset::A4Portrait,
-        JournalWidthPreset::A4Landscape,
-    ];
-    PRESETS.into_iter().find(|&preset| {
-        let cand = LayoutSpec::from_preset(preset);
-        cand.unit == spec.unit && (cand.width - spec.width).abs() < 1e-6 && (cand.height - spec.height).abs() < 1e-6
-    })
+/// Grid shown in the dialog for `spec`; a freeform layout shows `1 x 2`.
+fn displayed_grid(spec: &LayoutSpec) -> (u8, u8) {
+    let (rows, cols) = spec.grid_template.unwrap_or((1, 2));
+    (rows.max(1), cols.max(1))
 }
+
+fn live_graph_bounds(spec: &LayoutSpec) -> Vec<(&str, RectPt)> {
+    spec.items.iter().filter(|i| matches!(i, LayoutItem::LiveGraph { .. })).map(|i| (i.id(), i.bounds_pt())).collect()
+}
+
+/// Partial `layout.setSpec` patch holding the settings this dialog can edit that differ between the two specs.
+fn changed_settings(before: &LayoutSpec, after: &LayoutSpec) -> serde_json::Value {
+    let mut patch = serde_json::Map::new();
+    let mut put = |key: &str, value: serde_json::Value| {
+        patch.insert(key.to_owned(), value);
+    };
+    if (before.width, before.height, before.unit, before.orientation) != (after.width, after.height, after.unit, after.orientation) {
+        // Sent together: the engine derives the missing ones from a partial page size.
+        put("width", json!(after.width));
+        put("height", json!(after.height));
+        put("unit", json!(after.unit));
+        put("orientation", json!(after.orientation));
+    }
+    if before.grid_template != after.grid_template {
+        put("grid_template", json!(after.grid_template));
+    }
+    if (before.row_gutter_pt, before.col_gutter_pt) != (after.row_gutter_pt, after.col_gutter_pt) {
+        put("row_gutter_pt", json!(after.row_gutter_pt));
+        put("col_gutter_pt", json!(after.col_gutter_pt));
+    }
+    if before.align_plot_origins != after.align_plot_origins {
+        put("align_plot_origins", json!(after.align_plot_origins));
+    }
+    if before.panel_badges != after.panel_badges {
+        put("panel_badges", json!(after.panel_badges));
+    }
+    if before.items != after.items {
+        put("items", json!(after.items));
+    }
+    if before.protrusion_grid != after.protrusion_grid {
+        put("protrusion_grid", json!(after.protrusion_grid));
+    }
+    serde_json::Value::Object(patch)
+}
+
+/// Page sizes offered by the Page Layout dialog.
+pub const PAGE_PRESETS: [JournalWidthPreset; 10] = [
+    JournalWidthPreset::SingleColumn85Mm,
+    JournalWidthPreset::SingleColumn89Mm,
+    JournalWidthPreset::OneAndHalfColumn120Mm,
+    JournalWidthPreset::OneAndHalfColumn136Mm,
+    JournalWidthPreset::DoubleColumn174Mm,
+    JournalWidthPreset::DoubleColumn183Mm,
+    JournalWidthPreset::A4Portrait,
+    JournalWidthPreset::A4Landscape,
+    JournalWidthPreset::LetterPortrait,
+    JournalWidthPreset::LetterLandscape,
+];
 
 /// Output format for [`ExportFigureState`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -331,6 +384,10 @@ pub struct ExportFigureState {
     /// Whether width, height or a journal preset was set since the size was last seeded from a sheet.
     #[serde(skip)]
     pub size_chosen: bool,
+    /// Physical size asked for before the pixel limits applied, as `(width, height)` in
+    /// micro-inches, so a later DPI change can return to it.
+    #[serde(skip)]
+    pub requested_size_uin: Option<(u64, u64)>,
 }
 
 impl Default for ExportFigureState {
@@ -347,12 +404,15 @@ impl Default for ExportFigureState {
             open_folder_after_export: false,
             dimension_clamp_note: None,
             size_chosen: false,
+            requested_size_uin: None,
         }
     }
 }
 
 const EXPORT_MIN_PX: f64 = 16.0;
 const EXPORT_MAX_PX: f64 = 9600.0;
+const EXPORT_MAX_TOTAL_PX: f64 = curvebook_render::MAX_RASTER_PIXELS as f64;
+const MICRO_INCHES_PER_INCH: f64 = 1_000_000.0;
 
 fn clamp_export_dimensions(raw_w: f64, raw_h: f64, preserve_aspect: bool) -> (u32, u32, Option<String>) {
     let mut w = if raw_w.is_finite() { raw_w } else { 1800.0 };
@@ -377,8 +437,13 @@ fn clamp_export_dimensions(raw_w: f64, raw_h: f64, preserve_aspect: bool) -> (u3
             clamped_lo = true;
         }
     }
-    let w_clamped = w.round().clamp_or_lo(EXPORT_MIN_PX, EXPORT_MAX_PX) as u32;
-    let h_clamped = h.round().clamp_or_lo(EXPORT_MIN_PX, EXPORT_MAX_PX) as u32;
+    let w_side = w.round().clamp_or_lo(EXPORT_MIN_PX, EXPORT_MAX_PX);
+    let h_side = h.round().clamp_or_lo(EXPORT_MIN_PX, EXPORT_MAX_PX);
+    let over_budget = w_side * h_side > EXPORT_MAX_TOTAL_PX;
+    // Round down so the product cannot creep back over the renderer's budget.
+    let area_scale = if over_budget { (EXPORT_MAX_TOTAL_PX / (w_side * h_side)).sqrt() } else { 1.0 };
+    let w_clamped = (w_side * area_scale).floor() as u32;
+    let h_clamped = (h_side * area_scale).floor() as u32;
     if !preserve_aspect {
         if raw_w.round() > EXPORT_MAX_PX || raw_h.round() > EXPORT_MAX_PX {
             clamped_hi = true;
@@ -387,7 +452,12 @@ fn clamp_export_dimensions(raw_w: f64, raw_h: f64, preserve_aspect: bool) -> (u3
             clamped_lo = true;
         }
     }
-    let note = if clamped_hi {
+    let note = if over_budget {
+        Some(format!(
+            "Export dimensions scaled to {w_clamped} x {h_clamped} px to stay within the {} megapixel limit.",
+            (EXPORT_MAX_TOTAL_PX / 1e6).floor()
+        ))
+    } else if clamped_hi {
         Some(format!("Export dimensions scaled to {w_clamped} x {h_clamped} px to stay within the {} px limit.", EXPORT_MAX_PX as u32))
     } else if clamped_lo {
         Some(format!("Export dimensions scaled to {w_clamped} x {h_clamped} px to stay above the {} px minimum.", EXPORT_MIN_PX as u32))
@@ -425,10 +495,7 @@ impl ExportFigureState {
         let dpi_f = f64::from(self.dpi.max(72));
         let raw_w = (sz.width / 72.0) * dpi_f;
         let raw_h = (sz.height / 72.0) * dpi_f;
-        let (w, h, note) = clamp_export_dimensions(raw_w, raw_h, true);
-        self.width_px = w;
-        self.height_px = h;
-        self.dimension_clamp_note = note;
+        self.apply_requested_px(raw_w, raw_h, true);
         self.size_chosen = false;
     }
 
@@ -455,25 +522,49 @@ impl ExportFigureState {
         (out.width_px, out.height_px)
     }
 
+    /// Store a requested pixel size after limiting it, remembering the physical size it stands for.
+    fn apply_requested_px(&mut self, raw_w: f64, raw_h: f64, preserve_aspect: bool) {
+        (self.width_px, self.height_px, self.dimension_clamp_note) = clamp_export_dimensions(raw_w, raw_h, preserve_aspect);
+        let dpi = f64::from(self.dpi.max(72));
+        let to_uin = |px: f64| (px / dpi * MICRO_INCHES_PER_INCH).round() as u64;
+        self.requested_size_uin = Some((to_uin(raw_w), to_uin(raw_h)));
+    }
+
+    /// Unrounded pixel size to rescale from: the requested size when it still explains the current
+    /// pixels, otherwise the pixels themselves.
+    fn requested_px(&self) -> (f64, f64) {
+        let current = (f64::from(self.width_px), f64::from(self.height_px));
+        let Some((w_uin, h_uin)) = self.requested_size_uin else {
+            return current;
+        };
+        let dpi = f64::from(self.dpi.max(72));
+        let (w, h) = (w_uin as f64 / MICRO_INCHES_PER_INCH * dpi, h_uin as f64 / MICRO_INCHES_PER_INCH * dpi);
+        let explains = [true, false].into_iter().any(|aspect| {
+            let (cw, ch, _) = clamp_export_dimensions(w, h, aspect);
+            cw.abs_diff(self.width_px) <= 1 && ch.abs_diff(self.height_px) <= 1
+        });
+        if explains { (w, h) } else { current }
+    }
+
     /// Update `dpi` and, when displaying physical units (`mm`/`in`), rescale pixel dimensions
-    /// proportionally while updating `dimension_clamp_note`.
+    /// from the requested physical size while updating `dimension_clamp_note`.
     pub fn set_dpi_rescaling_physical(&mut self, new_dpi: u16, aspect_ratio: f64) {
         let old_dpi = f64::from(self.dpi.max(72));
         let clamped_dpi = new_dpi.clamp_or_lo(72, 2400);
-        if self.unit != "px" && clamped_dpi != self.dpi {
-            let scale = f64::from(clamped_dpi) / old_dpi;
-            let raw_w = f64::from(self.width_px) * scale;
-            let raw_h = if self.lock_aspect_ratio && aspect_ratio.is_finite() && aspect_ratio > 0.0 {
-                raw_w / aspect_ratio
-            } else {
-                f64::from(self.height_px) * scale
-            };
-            let (w, h, note) = clamp_export_dimensions(raw_w, raw_h, self.lock_aspect_ratio);
-            self.width_px = w;
-            self.height_px = h;
-            self.dimension_clamp_note = note;
+        if clamped_dpi == self.dpi {
+            return;
         }
+        let (old_w, old_h) = self.requested_px();
         self.dpi = clamped_dpi;
+        if self.unit == "px" {
+            // The pixel count is the chosen size here, so no physical size is remembered.
+            self.requested_size_uin = None;
+            return;
+        }
+        let scale = f64::from(clamped_dpi) / old_dpi;
+        let raw_w = old_w * scale;
+        let raw_h = if self.lock_aspect_ratio && aspect_ratio.is_finite() && aspect_ratio > 0.0 { raw_w / aspect_ratio } else { old_h * scale };
+        self.apply_requested_px(raw_w, raw_h, self.lock_aspect_ratio);
     }
 
     /// Update `width_px` from an unclamped pixel target and, when `lock_aspect_ratio` is active,
@@ -482,15 +573,9 @@ impl ExportFigureState {
         self.size_chosen = true;
         if self.lock_aspect_ratio && aspect_ratio.is_finite() && aspect_ratio > 0.0 {
             let raw_h = raw_width_px / aspect_ratio;
-            let (w, h, note) = clamp_export_dimensions(raw_width_px, raw_h, true);
-            self.width_px = w;
-            self.height_px = h;
-            self.dimension_clamp_note = note;
+            self.apply_requested_px(raw_width_px, raw_h, true);
         } else {
-            let (w, h, note) = clamp_export_dimensions(raw_width_px, f64::from(self.height_px), false);
-            self.width_px = w;
-            self.height_px = h;
-            self.dimension_clamp_note = note;
+            self.apply_requested_px(raw_width_px, f64::from(self.height_px), false);
         }
     }
 
@@ -500,15 +585,9 @@ impl ExportFigureState {
         self.size_chosen = true;
         if self.lock_aspect_ratio && aspect_ratio.is_finite() && aspect_ratio > 0.0 {
             let raw_w = raw_height_px * aspect_ratio;
-            let (w, h, note) = clamp_export_dimensions(raw_w, raw_height_px, true);
-            self.width_px = w;
-            self.height_px = h;
-            self.dimension_clamp_note = note;
+            self.apply_requested_px(raw_w, raw_height_px, true);
         } else {
-            let (w, h, note) = clamp_export_dimensions(f64::from(self.width_px), raw_height_px, false);
-            self.width_px = w;
-            self.height_px = h;
-            self.dimension_clamp_note = note;
+            self.apply_requested_px(f64::from(self.width_px), raw_height_px, false);
         }
     }
 
@@ -894,51 +973,4 @@ impl ExportDocxState {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn composer_preserves_style_profile_and_share_linked_grid_labels() {
-        let mut spec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
-        spec.style_profile = FigureStyleProfile::LegacyV1;
-        spec.share_linked_grid_labels = false;
-        let layout = LayoutSheet::new(SheetId::new("lay-1"), "Legacy Layout", spec).expect("layout");
-
-        let mut composer = PageLayoutComposerState::default();
-        composer.sync_from_layout(&layout);
-        let out = composer.to_layout_spec();
-        assert_eq!(out.style_profile, FigureStyleProfile::LegacyV1);
-        assert!(!out.share_linked_grid_labels);
-    }
-
-    #[test]
-    fn cb_1866_export_dimensions_clamp_proportionally_and_surface_note() {
-        let mut doc = curvebook_doc::ProjectDocument::new("Export Aspect").expect("doc");
-        let col = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 2, 3).expect("col");
-        let ds = curvebook_doc::DataSheet::new("d-1", "Data", curvebook_doc::TableArchetype::Column(col)).expect("ds");
-        let mut gs = curvebook_doc::GraphSheet::new_uninitialized_for_data("g-1", &ds).expect("gs");
-        // 6 in x 4 in canvas (432 pt x 288 pt, aspect 3:2) at 2400 DPI -> raw 14400 x 9600 px.
-        gs.spec.canvas_size_pt = curvebook_doc::SizePt::new(432.0, 288.0);
-        let gid = gs.id.clone();
-        doc.add_data_sheet(ds).expect("add ds");
-        doc.add_graph_sheet(gs).expect("add gs");
-
-        let mut st = ExportFigureState { dpi: 2400, ..ExportFigureState::default() };
-        st.seed_from_sheet(&doc, &gid);
-        assert_eq!(st.width_px, 9600);
-        assert_eq!(st.height_px, 6400, "aspect ratio 3:2 must be preserved when clamping at 9600 px");
-        assert!(st.dimension_clamp_note.is_some());
-
-        // Dropping DPI to 300 clears the clamp note and restores exact 1800 x 1200 px.
-        st.dpi = 300;
-        st.seed_from_sheet(&doc, &gid);
-        assert_eq!((st.width_px, st.height_px), (1800, 1200));
-        assert!(st.dimension_clamp_note.is_none());
-
-        // Setting locked height above limit scales both sides proportionally.
-        st.set_height_preserving_aspect(8000, 1.5);
-        assert_eq!(st.width_px, 9600);
-        assert_eq!(st.height_px, 6400);
-        assert!(st.dimension_clamp_note.is_some());
-    }
-}
+mod tests;

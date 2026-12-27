@@ -131,30 +131,31 @@ pub(super) fn compile_or_fetch_layout_graph<'a>(
     idx
 }
 
+/// Draw a callout in `bounds`, its solved cell or its own position; invalid `stored_pt` bounds are skipped with a warning.
 fn emit_layout_text_callout(
     scene: &mut ChartScene,
     doc: &ProjectDocument,
     markdown: &str,
-    bounds_pt: curvebook_doc::RectPt,
+    stored_pt: curvebook_doc::RectPt,
+    bounds: RectPt,
     font_size_pt: f64,
     extra_table_work: usize,
 ) -> Result<(), ChartError> {
     let expanded = resolve_graph_text(markdown, doc, None);
     let (align, explicit_size, body) = curvebook_text::parse_text_box_directives(&expanded);
-    if !bounds_pt.x.is_finite()
-        || !bounds_pt.y.is_finite()
-        || !bounds_pt.width.is_finite()
-        || !bounds_pt.height.is_finite()
-        || bounds_pt.width < 0.0
-        || bounds_pt.height < 0.0
+    if !stored_pt.x.is_finite()
+        || !stored_pt.y.is_finite()
+        || !stored_pt.width.is_finite()
+        || !stored_pt.height.is_finite()
+        || stored_pt.width < 0.0
+        || stored_pt.height < 0.0
     {
         scene.warnings.push(ChartWarning::new(
             "invalid_layout_text_callout_bounds",
-            format!("skipped layout text callout with invalid bounds ({}, {}, {}, {})", bounds_pt.x, bounds_pt.y, bounds_pt.width, bounds_pt.height),
+            format!("skipped layout text callout with invalid bounds ({}, {}, {}, {})", stored_pt.x, stored_pt.y, stored_pt.width, stored_pt.height),
         ));
         return Ok(());
     }
-    let bounds = RectPt::from(bounds_pt);
     let has_clip = bounds.width > 0.0 && bounds.height > 0.0;
     let base_fs = if font_size_pt.is_finite() && font_size_pt > 0.0 { font_size_pt } else { 10.0 };
     let fs = explicit_size.unwrap_or(base_fs);
@@ -415,8 +416,8 @@ pub(super) fn emit_layout_contents(
                     ctx.typography,
                 )?;
             }
-            LayoutPaintOrder::Other(LayoutItem::TextCallout { markdown, bounds_pt, font_size_pt, .. }, _) => {
-                emit_layout_text_callout(scene, doc, markdown, *bounds_pt, *font_size_pt, extra_table_work)?;
+            LayoutPaintOrder::Other(LayoutItem::TextCallout { markdown, bounds_pt, font_size_pt, .. }, bounds) => {
+                emit_layout_text_callout(scene, doc, markdown, *bounds_pt, bounds, *font_size_pt, extra_table_work)?;
             }
             LayoutPaintOrder::Other(LayoutItem::EmbeddedImage { asset_id, rotation_deg, crop, border, badge_override, .. }, bounds) => {
                 check_layout_primitive_budget(scene.primitives.len().saturating_add(extra_table_work), 3, "layout embedded image")?;
