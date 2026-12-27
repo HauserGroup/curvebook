@@ -469,16 +469,11 @@ fn quick_analysis_preset_for_sheet(ds: &curvebook_doc::DataSheet) -> &'static st
     match ds.kind() {
         curvebook_doc::TableKind::Xy => "linear_regression",
         curvebook_doc::TableKind::Column => {
+            let is_paired = matches!(&ds.archetype, curvebook_doc::TableArchetype::Column(t) if t.is_matched());
             if ds.archetype.column_count() == 2 {
-                let is_paired = matches!(
-                    &ds.archetype,
-                    curvebook_doc::TableArchetype::Column(t)
-                        if t.design_hint == curvebook_doc::ColumnDesignHint::PairedRepeatedMeasures
-                            && t.subcolumn_mode == curvebook_doc::SubcolumnMode::Single
-                );
                 if is_paired { "paired_t" } else { "welch_t" }
             } else if ds.archetype.column_count() >= 3 {
-                "one_way_anova"
+                if is_paired { "rm_one_way_anova" } else { "one_way_anova" }
             } else {
                 "descriptive_stats"
             }
@@ -586,5 +581,29 @@ mod tests {
         };
         let (_, font_size_pt, _) = curvebook_text::parse_text_box_directives(markdown);
         assert!(font_size_pt.is_some_and(|pt| pt > 12.0), "larger text on 12pt figure must exceed 12pt, got {font_size_pt:?} ({markdown})");
+    }
+
+    /// The menu entry and shortcut (no preset) follow the design the table is marked with.
+    #[test]
+    fn quick_analysis_runs_matched_tests_on_matched_columns() {
+        use curvebook_doc::OneWayMethod;
+
+        for (hint, columns, expected) in [
+            (ColumnDesignHint::PairedRepeatedMeasures, 3, OneWayMethod::RepeatedMeasures { geisser_greenhouse: true }),
+            (ColumnDesignHint::UnpairedReplicates, 3, OneWayMethod::WelchAnova),
+        ] {
+            let mut doc = ProjectDocument::new("Quick").unwrap();
+            let mut col = ColumnTable::new(hint, columns, 5).unwrap();
+            for (c, data_set) in col.data_sets.iter_mut().enumerate() {
+                for (r, row) in data_set.cells.iter_mut().enumerate() {
+                    row[0] = curvebook_doc::Cell::number((r * 10 + c * 2 + (r * c) % 3) as f64);
+                }
+            }
+            doc.add_data_sheet(DataSheet::new("d1", "Data", TableArchetype::Column(col)).unwrap()).unwrap();
+            let mut app = UiApp::from_session(Session::from_document(doc));
+            dispatch_ui_analyze_quick(&mut app, &json!({ "sheet_id": "d1" })).unwrap();
+            let AnalysisKind::OneWayAnova(spec) = &app.document().result_sheets[0].analysis.kind else { panic!("one-way ANOVA expected") };
+            assert_eq!(spec.method, expected);
+        }
     }
 }

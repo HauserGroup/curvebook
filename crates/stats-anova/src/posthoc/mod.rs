@@ -166,11 +166,12 @@ pub(crate) fn factorial_design_vector(total_cols: usize, subsets: &[Vec<usize>],
     for sub in subsets {
         let mut prod = vec![1.0_f64];
         for &f_idx in sub {
-            let b_row = &factor_basis[f_idx][cell[f_idx]];
-            if b_row.is_empty() {
+            // A factor with a single observed level has no contrast columns, so terms with it are
+            // left out here as they are from the fitted design.
+            let Some(b_row) = factor_basis.get(f_idx).zip(cell.get(f_idx)).and_then(|(basis, &lvl)| basis.get(lvl)).filter(|b| !b.is_empty()) else {
                 prod.clear();
                 break;
-            }
+            };
             let mut next = Vec::with_capacity(prod.len() * b_row.len());
             for &pv in &prod {
                 for &bv in b_row {
@@ -701,13 +702,16 @@ impl RmThreeWayPostHocModel {
             return Ok(None);
         }
         let c_vec: Vec<f64> = w_a.iter().zip(w_b.iter()).map(|(&a, &b)| a - b).collect();
+        // Contrast weights sum to zero, so measuring from one cell mean changes nothing but rounding,
+        // and equal cell means give a difference of exactly zero.
+        let origin = self.cell_means[0][0][0];
         let mut diff = 0.0_f64;
         for a in 0..la {
             for b in 0..lb {
                 for c in 0..lc {
                     let w = c_vec[self.flat_idx(a, b, c)];
                     if w != 0.0 {
-                        diff += w * self.cell_means[a][b][c];
+                        diff += w * (self.cell_means[a][b][c] - origin);
                     }
                 }
             }
@@ -786,7 +790,7 @@ impl RmThreeWayPostHocModel {
                     }
                     let w = c_vec[self.flat_idx(coord[0], coord[1], coord[2])];
                     if w != 0.0 {
-                        score += w * self.subject_data[s][coord[0]][coord[1]][coord[2]];
+                        score += w * (self.subject_data[s][coord[0]][coord[1]][coord[2]] - origin);
                     }
                 }
                 subj_scores.push(score);
@@ -931,7 +935,8 @@ impl RemlContrastModel {
 
     pub(crate) fn eval_weight_vecs(&self, wa_orig: &[f64], wb_orig: &[f64]) -> Result<Option<ContrastEstimate>, StatsError> {
         let l_orig: Vec<f64> = wa_orig.iter().zip(wb_orig.iter()).map(|(&a, &b)| a - b).collect();
-        if !is_vec_estimable(&self.row_proj, &l_orig)? {
+        // All-zero weights mean that the model formula leaves out every term with the compared factor.
+        if l_orig.iter().all(|&w| w == 0.0) || !is_vec_estimable(&self.row_proj, &l_orig)? {
             return Ok(None);
         }
         let l = self.map_to_eff(&l_orig);

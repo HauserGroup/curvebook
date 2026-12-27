@@ -6,7 +6,9 @@ use curvebook_doc::{
 use curvebook_math::format_adaptive_scalar;
 use curvebook_math::linalg::DenseMatrix;
 
-use crate::factorial::{columns_to_matrix, kronecker_term_columns, plan_factorial_design_subsets, sum_contrast_vectors};
+use crate::factorial::{
+    columns_to_matrix, kronecker_term_columns, plan_explicit_design_subsets, plan_factorial_design_subsets, sum_contrast_vectors,
+};
 use crate::reml::{
     Ar1RemlSpec, RemlContrastCore, cluster_ids_to_g_matrix, fit_ar1_rm_reml_with_options_and_core, fit_multi_vc_reml_with_policy_and_core,
     fit_random_intercept_reml_with_policy_and_core, reml_full_log_lik,
@@ -533,15 +535,20 @@ pub(crate) struct RemlEffectDesign {
     pub(crate) observed_cells: BTreeSet<Vec<usize>>,
 }
 
+/// Sum-to-zero design of every term up to `max_interaction_order`, or of exactly `explicit_subsets`.
 pub(crate) fn build_reml_effect_design(
     obs_cells: &[Vec<usize>],
     factor_names: &[String],
     factor_levels: &[Vec<String>],
     max_interaction_order: usize,
+    explicit_subsets: Option<Vec<Vec<usize>>>,
 ) -> Result<RemlEffectDesign, StatsError> {
     let n_obs = obs_cells.len();
     let level_counts: Vec<usize> = factor_levels.iter().map(Vec::len).collect();
-    let (subsets, expected_cols) = plan_factorial_design_subsets(n_obs, &level_counts, max_interaction_order)?;
+    let (subsets, expected_cols) = match explicit_subsets {
+        Some(terms) => plan_explicit_design_subsets(n_obs, &level_counts, terms)?,
+        None => plan_factorial_design_subsets(n_obs, &level_counts, max_interaction_order)?,
+    };
     let factor_basis: Vec<Vec<Vec<f64>>> = factor_levels.iter().map(|levels| sum_contrast_vectors(levels.len())).collect();
     let obs_dummy: Vec<(Vec<usize>, f64)> = obs_cells.iter().map(|c| (c.clone(), 0.0)).collect();
     let mut cols: Vec<Vec<f64>> = Vec::with_capacity(expected_cols);

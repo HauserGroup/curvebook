@@ -7,6 +7,7 @@
 //! - Searle, S. R. (1987). *Linear Models for Unbalanced Data*. Wiley.
 
 mod cells;
+mod formula;
 mod grouped;
 mod mv;
 mod reml;
@@ -19,7 +20,7 @@ use curvebook_doc::{
 
 use curvebook_math::ConfidenceLevel;
 
-use crate::effect_sizes::populate_factorial_partial_eta_cis;
+use crate::effect_sizes::{CONSTANT_RESPONSE_NOTE, constant_response, populate_factorial_partial_eta_cis};
 use crate::factorial::{FactorialObservations, finalize_term_p_values};
 use crate::posthoc::{FactorialMultiplicityOpts, FactorialPostHocContext, run_factorial_multiplicity_with_options};
 use crate::results::FactorialAnovaResult;
@@ -33,6 +34,7 @@ use curvebook_stats_core::error::StatsError;
 pub use cells::{
     FactorialCell, factorial_design_cells, factorial_factor_levels, factorial_level_numbering, reference_factors, resolve_reference_factor,
 };
+pub use formula::classical_rm_fits_requested_terms;
 use grouped::{GroupedFactorialOutcome, append_spearman_heteroscedasticity, build_consolidated_data_tab, run_grouped_factorial};
 use mv::run_multifactor_mv;
 pub(crate) use reml::push_reml_df_scalars;
@@ -196,7 +198,11 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
     if !is_reml_table && fac_spec.compute_effect_sizes {
         populate_factorial_partial_eta_cis(&mut result, confidence);
     }
-    out.tabs.push(build_factorial_main_tab(&result, fac_spec, is_reml_table, estimator_note, p_fmt, confidence));
+    let mut main_tab = build_factorial_main_tab(&result, fac_spec, is_reml_table, estimator_note, p_fmt, confidence);
+    if constant_response(&obs.rows.iter().map(|&(_, y)| y).collect::<Vec<f64>>()).is_some() {
+        main_tab.footnotes.push(String::from(CONSTANT_RESPONSE_NOTE));
+    }
+    out.tabs.push(main_tab);
     out.tabs.extend(aux_tabs);
 
     if fac_spec.emit_consolidated_data_tab {
@@ -222,15 +228,21 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
             .map_or(StatsError::InvalidParameter { name, value: raw_idx as f64 }, |level| StatsError::ReferenceLevelWithoutData { level })
     };
 
+    let require_comparable_factor = |factor: usize| -> Result<(), StatsError> {
+        let levels = obs.factor_levels.get(factor).ok_or(StatsError::InvalidParameter { name: "control_factor", value: factor as f64 })?;
+        if levels.len() < 2 {
+            return Err(StatsError::InsufficientSampleSize { context: "control factor levels", required: 2, actual: levels.len() });
+        }
+        Ok(())
+    };
+
     let mut effective_mult = fac_spec.multiplicity.clone();
     let mut effective_control_factor = fac_spec.control_factor;
     match curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(&effective_mult)? {
         curvebook_stats_core::multiplicity::MultiplicityFamilySelection::AllPairs => {}
         curvebook_stats_core::multiplicity::MultiplicityFamilySelection::ControlVsAll(raw_ctrl) => {
             if let Some(target_f) = fac_spec.control_factor {
-                if target_f >= obs.factor_levels.len() {
-                    return Err(StatsError::InvalidParameter { name: "control_factor", value: target_f as f64 });
-                }
+                require_comparable_factor(target_f)?;
                 let pos = find_source_pos(target_f, raw_ctrl).ok_or_else(|| missing_level(target_f, raw_ctrl, "control_column"))?;
                 effective_mult = effective_mult.with_control_column(pos);
             } else {
@@ -243,9 +255,7 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
         }
         curvebook_stats_core::multiplicity::MultiplicityFamilySelection::SelectedPairs(raw_pairs) => {
             if let Some(target_f) = fac_spec.control_factor {
-                if target_f >= obs.factor_levels.len() {
-                    return Err(StatsError::InvalidParameter { name: "control_factor", value: target_f as f64 });
-                }
+                require_comparable_factor(target_f)?;
                 if let Some(missing) = raw_pairs.iter().flat_map(|&(a, b)| [a, b]).find(|&idx| find_source_pos(target_f, idx).is_none()) {
                     return Err(missing_level(target_f, missing, "selected_pairs"));
                 }

@@ -758,12 +758,13 @@ pub fn r_factorial_three_way_analyze_allowed(
             }
         }
         TableArchetype::MultipleVariables(mv) => {
-            let non_label = mv.variables.iter().filter(|v| !matches!(v.role, VariableRole::Label)).count();
-            if non_label >= 3 {
+            let is_ticked = |c: usize| selected_data_sets.is_empty() || selected_data_sets.contains(&c);
+            let factors = mv.variables.iter().enumerate().filter(|&(c, v)| v.role == VariableRole::Categorical && is_ticked(c)).count();
+            if factors >= 3 {
                 ControlEnablement::enabled()
             } else {
                 ControlEnablement::disabled(format!(
-                    "Three-way ANOVA on a Multiple Variables table requires at least 3 non-label columns (currently {non_label} available)."
+                    "Three-way ANOVA on a Multiple Variables table requires 3 selected categorical columns (currently {factors} selected)."
                 ))
             }
         }

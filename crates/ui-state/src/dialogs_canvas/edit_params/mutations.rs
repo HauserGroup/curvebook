@@ -171,23 +171,10 @@ impl EditAnalysisParametersState {
                 t.method = this.two_group_memory.resolve(this.assume_gaussian, matched, Some(t.method));
                 crate::modal_predicates::sanitize_two_group_method_options(t);
             }
-            AnalysisKind::FactorialAnova(f) => {
-                if matched {
-                    if f.three_way && !f.multifactor_columns.is_empty() {
-                        f.set_repeated_measures_design(RepeatedMeasuresDesign::None, this.pending_create);
-                        if f.three_way_rm_factors.is_none() {
-                            f.three_way_rm_factors = Some([false, false, true]);
-                        }
-                    } else {
-                        f.set_repeated_measures_design(RepeatedMeasuresDesign::RowFactorMatched, this.pending_create);
-                        if f.three_way && f.three_way_rm_factors.is_none() {
-                            f.three_way_rm_factors = Some([false, false, true]);
-                        }
-                    }
-                } else {
-                    f.set_repeated_measures_design(RepeatedMeasuresDesign::None, this.pending_create);
-                    f.three_way_rm_factors = None;
-                }
+            // Already as asked: keep the matched axes of the analysis.
+            AnalysisKind::FactorialAnova(f) if matched != f.has_repeated_measures() => {
+                let design = if matched { RepeatedMeasuresDesign::RowFactorMatched } else { RepeatedMeasuresDesign::None };
+                f.set_repeated_measures_design(design, this.pending_create);
             }
             _ => {}
         });
@@ -834,5 +821,50 @@ mod tests {
             panic!("expected OneWayAnova");
         };
         assert!((conf_spec.multiplicity.threshold - 0.01).abs() < 1e-9);
+    }
+
+    #[test]
+    fn matched_toggle_sets_and_clears_the_whole_three_way_design() {
+        use curvebook_doc::{FactorialAnovaSpec, RmSphericityCorrection as Sph};
+
+        let open = |spec: FactorialAnovaSpec, new: bool| {
+            let rs = ResultSheet::new(AnalysisSpec::new("r", "d-1", AnalysisKind::FactorialAnova(spec)).expect("spec")).expect("rs");
+            let mut ep = EditAnalysisParametersState::default();
+            ep.open_for_result(&rs);
+            ep.pending_create = new;
+            ep
+        };
+        let factorial = |ep: &EditAnalysisParametersState| match ep.draft.as_ref().map(|d| &d.kind) {
+            Some(AnalysisKind::FactorialAnova(f)) => f.clone(),
+            other => panic!("expected FactorialAnova, got {other:?}"),
+        };
+        for columns in [vec![], vec![0, 1, 2]] {
+            let unmatched =
+                FactorialAnovaSpec { three_way: true, max_interaction_order: 3, multifactor_columns: columns, ..FactorialAnovaSpec::default() };
+            for (new, correction) in [(true, Sph::GreenhouseGeisser), (false, Sph::None)] {
+                let mut ep = open(unmatched.clone(), new);
+                ep.set_paired_or_matched(true);
+                let on = factorial(&ep);
+                assert_eq!((on.three_way_rm_factors, on.sphericity_correction), (Some([false, false, true]), correction), "{on:?}");
+                ep.set_paired_or_matched(false);
+                assert_eq!(factorial(&ep), unmatched);
+            }
+
+            // A saved design is untouched when it is opened, or asked to be what it already is.
+            let mut saved = unmatched.clone();
+            saved.set_three_way_rm_factors([true, false, true], false);
+            saved.sphericity_correction = Sph::HuynhFeldt;
+            let mut ep = open(saved.clone(), false);
+            assert!(ep.paired_or_matched);
+            assert_eq!(factorial(&ep), saved);
+            ep.set_paired_or_matched(true);
+            assert_eq!(factorial(&ep), saved);
+            // Saved by an earlier version without flags: also untouched.
+            let legacy =
+                FactorialAnovaSpec { repeated_measures: RepeatedMeasuresDesign::BothFactorsMatched, multifactor_columns: vec![], ..unmatched };
+            let mut ep = open(legacy.clone(), false);
+            ep.set_paired_or_matched(true);
+            assert_eq!(factorial(&ep), legacy);
+        }
     }
 }

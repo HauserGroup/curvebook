@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
+mod constant_response;
 
 mod anova_core;
 mod anova_reml_df_ar1;
@@ -12,5 +13,6 @@ mod anova_strata_and_lsmeans;
 mod d1_ancova_duncan_oracles;
 mod fwer_defaults_and_labels;
 mod run_blocked_and_singular_reml;
+mod selective_formula;
 mod trimmed_yuen_posthoc;
 mod welch_first_defaults;

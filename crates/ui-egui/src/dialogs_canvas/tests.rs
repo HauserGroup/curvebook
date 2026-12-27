@@ -815,7 +815,7 @@ mod aud09_remediation_tests {
             let default_kind = default_analysis_kind_for_id(item.id).expect("default kind for catalog entry");
             assert_eq!(default_kind.id(), item.kind_id, "kind_id mismatch for `{}`", item.id);
             for tk in TableKind::ALL {
-                let table_kind_default = default_analysis_kind_for_table(item.id, Some(tk)).expect("table default for catalog entry");
+                let table_kind_default = default_analysis_kind_for_table(item.id, Some(tk), false).expect("table default for catalog entry");
                 assert_eq!(table_kind_default.id(), item.kind_id, "table default kind_id mismatch for `{}` on {tk:?}", item.id);
                 assert_eq!(
                     item.is_compatible_with(tk),

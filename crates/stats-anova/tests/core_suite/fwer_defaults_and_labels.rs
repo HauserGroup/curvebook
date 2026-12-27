@@ -2,11 +2,13 @@
 //! and interval/family labels (`SP8.6`, `SPD17`).
 
 use curvebook_doc::{
-    AnalysisKind, IntervalCoverage, MultipleRowTestsSpec, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, PValueStackSpec,
+    AnalysisKind, Cell, FactorialAnovaSpec, FactorialComparisonFamilyMode, IntervalCoverage, MultipleRowTestsSpec, MultiplicityMethod,
+    MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, PValueStackSpec, ResultSheet, VariableRole,
 };
-use curvebook_stats_anova::run_one_way_anova;
+use curvebook_stats_anova::{factorial_family_mode_is_supported, run_one_way_anova};
+use curvebook_stats_core::StatsError;
 
-use crate::common::{col_sheet, run_kind, tab_by_id};
+use crate::common::{assert_all_sheet_numbers_finite, assert_close, col_sheet, mv_cells_sheet, run_kind, scalar, scalar_opt, tab_by_id};
 
 #[test]
 fn sp8_4_follow_up_defaults_by_variance_model_and_question() {
@@ -581,4 +583,81 @@ fn analysis_defaults_row_tests_one_way_effect_sizes_and_rationales() {
     .map(|r| r.id)
     .collect();
     assert!(!fac_rm_none_ids.contains(&"greenhouse_geisser_sphericity"));
+}
+
+/// A chosen factor with one level holding data has no effect to estimate. It is left out of the
+/// post-hoc contrasts, as it is from the fitted model, so factor A gives its one-way results.
+#[test]
+fn factor_with_a_single_observed_level_is_left_out_of_post_hoc_comparisons() {
+    let y = [4.0, 5.0, 6.5, 7.0, 8.0, 9.5, 12.0, 11.0, 13.5];
+    let text = |f: &dyn Fn(usize) -> &'static str| -> Vec<Cell> { (0..9).map(|i| Cell::text(f(i))).collect() };
+    let factor = Some(VariableRole::Categorical);
+    let (a, one) = (text(&|i| ["A0", "A1", "A2"][i / 3]), text(&|_| "only"));
+    let sheet = mv_cells_sheet("one-level", &[("Y", Some(VariableRole::Continuous), &y.map(Cell::number)), ("A", factor, &a), ("One", factor, &one)]);
+    let one_way_sheet = col_sheet("one-way", &[("A0", &y[..3]), ("A1", &y[3..6]), ("A2", &y[6..])]);
+    let run = |columns: &[usize], mult: MultiplicitySpec, control_factor: Option<usize>, mode: FactorialComparisonFamilyMode| {
+        let spec = FactorialAnovaSpec {
+            response_column: Some(0),
+            multifactor_columns: columns.to_vec(),
+            multiplicity: mult,
+            control_factor,
+            comparison_family_mode: mode,
+            ..FactorialAnovaSpec::default()
+        };
+        run_kind(&sheet, AnalysisKind::FactorialAnova(spec))
+    };
+    let methods = [
+        MultiplicityMethod::None,
+        MultiplicityMethod::TukeyHsd,
+        MultiplicityMethod::Dunnett { control_column: 0 },
+        MultiplicityMethod::Bonferroni,
+        MultiplicityMethod::HolmSidak,
+        MultiplicityMethod::GamesHowell,
+    ];
+    for method in methods {
+        let mult = MultiplicitySpec { method, ..MultiplicitySpec::default() };
+        let one_way = run_kind(
+            &one_way_sheet,
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec { multiplicity: mult.clone(), ..OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova) }),
+        )
+        .unwrap();
+        for columns in [[1, 2], [2, 1]] {
+            for control_factor in [None, Some(usize::from(columns[0] == 2))] {
+                let label = format!("{method:?} columns={columns:?} control_factor={control_factor:?}");
+                let res =
+                    run(&columns, mult.clone(), control_factor, FactorialComparisonFamilyMode::Standard).unwrap_or_else(|e| panic!("{label}: {e}"));
+                assert_close(scalar(&res, "A: F"), scalar(&one_way, "F"), 1e-10, &label);
+                assert!(scalar_opt(&res, "One: F", None).is_none(), "{label}: a one-level factor has no F");
+                let pairs =
+                    |r: &ResultSheet| -> Vec<(Option<f64>, f64)> { r.pairwise_comparisons.iter().map(|p| (p.estimate_diff, p.raw_p_or_q)).collect() };
+                let (got, expected) = (pairs(&res), pairs(&one_way));
+                // `None` lists no pairs in a factorial ANOVA and unadjusted ones in a one-way ANOVA.
+                assert_eq!(got.is_empty(), method == MultiplicityMethod::None, "{label}");
+                // Marginal comparisons of A, then A within the only level of the other factor.
+                for family in got.chunks(expected.len()) {
+                    assert_eq!(family.len(), expected.len(), "{label}");
+                    for (&(d, p), &(ed, ep)) in family.iter().zip(&expected) {
+                        assert_close(d.unwrap().abs(), ed.unwrap().abs(), 1e-10, &label);
+                        assert_close(p, ep, 1e-6, &label);
+                    }
+                }
+            }
+        }
+        for mode in [
+            FactorialComparisonFamilyMode::CellsDifferingByOneFactor,
+            FactorialComparisonFamilyMode::PerSliceFamilies,
+            FactorialComparisonFamilyMode::TwoFactorFamilies,
+            FactorialComparisonFamilyMode::SingleGrandFamily,
+        ] {
+            if !factorial_family_mode_is_supported(mode, &mult) {
+                continue;
+            }
+            let res = run(&[1, 2], mult.clone(), None, mode).unwrap_or_else(|e| panic!("{method:?} {mode:?}: {e}"));
+            assert_all_sheet_numbers_finite(&res, &format!("{method:?} {mode:?}"));
+        }
+    }
+    // The one-level factor holds no second level to compare a control with.
+    let dunnett = MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 0 }, ..MultiplicitySpec::default() };
+    let err = run(&[1, 2], dunnett, Some(1), FactorialComparisonFamilyMode::Standard).unwrap_err();
+    assert!(matches!(err, StatsError::InsufficientSampleSize { context: "control factor levels", required: 2, actual: 1 }), "{err:?}");
 }

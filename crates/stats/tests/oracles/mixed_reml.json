@@ -4563,6 +4563,1198 @@
           }
         }
       ]
+    },
+    {
+      "id": "selective_formula_three_way_balanced_aov",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::aov(y ~ A + B + C + A:C + Error(subject)), complete 2x2x3 split plot",
+      "inputs": {
+        "grid": [
+          [
+            [
+              23.0321,
+              26.1816,
+              28.8704
+            ],
+            [
+              17.9364,
+              21.5687,
+              22.9444
+            ],
+            [
+              29.0022,
+              34.4595,
+              39.6467
+            ],
+            [
+              15.8327,
+              21.2345,
+              27.073
+            ]
+          ],
+          [
+            [
+              17.4298,
+              20.081,
+              25.2134
+            ],
+            [
+              14.9865,
+              18.6131,
+              20.4417
+            ],
+            [
+              28.3633,
+              31.2354,
+              35.8566
+            ],
+            [
+              15.4142,
+              19.9441,
+              26.0109
+            ]
+          ],
+          [
+            [
+              22.4867,
+              23.8358,
+              27.1156
+            ],
+            [
+              12.1584,
+              14.6118,
+              16.0175
+            ],
+            [
+              24.2345,
+              28.3376,
+              33.621
+            ],
+            [
+              16.7254,
+              23.2862,
+              27.7153
+            ]
+          ],
+          [
+            [
+              23.3082,
+              26.5692,
+              28.8356
+            ],
+            [
+              16.1434,
+              17.9904,
+              20.1032
+            ],
+            [
+              25.9034,
+              29.6669,
+              33.7543
+            ],
+            [
+              12.2167,
+              17.0602,
+              22.7469
+            ]
+          ]
+        ]
+      },
+      "settings": {
+        "three_way": true,
+        "repeated_measures": "row_factor_matched",
+        "formula": "A + B + C + A:C"
+      },
+      "assertions": [
+        {
+          "name": "a_f",
+          "expected": 12.70854232893367,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "a_df",
+          "expected": 13,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "a_p",
+          "expected": 0.003456351252450265,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "b_f",
+          "expected": 43.271133337246766,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "b_df",
+          "expected": 13,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "b_p",
+          "expected": 1.774570540454597e-05,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "c_f",
+          "expected": 355.91452098628196,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "c_df",
+          "expected": 28,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "c_p",
+          "expected": 1.237009916909608e-20,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "ac_f",
+          "expected": 33.05243928848302,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "ac_df",
+          "expected": 28,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "ac_p",
+          "expected": 4.2622851153815604e-08,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 1e-05
+          }
+        }
+      ]
+    },
+    {
+      "id": "selective_formula_three_way_missing_lme",
+      "kind": "tool",
+      "source": "R 4.6.1 nlme::lme(y ~ A + B + C + A:C, random = ~1 | subject) variance components, log-likelihood and marginal Wald F, with KR97 F and df",
+      "inputs": {
+        "grid": [
+          [
+            [
+              23.0321,
+              26.1816,
+              28.8704
+            ],
+            [
+              17.9364,
+              21.5687,
+              22.9444
+            ],
+            [
+              29.0022,
+              34.4595,
+              39.6467
+            ],
+            [
+              15.8327,
+              21.2345,
+              27.073
+            ]
+          ],
+          [
+            [
+              17.4298,
+              20.081,
+              25.2134
+            ],
+            [
+              14.9865,
+              18.6131,
+              null
+            ],
+            [
+              28.3633,
+              31.2354,
+              35.8566
+            ],
+            [
+              15.4142,
+              19.9441,
+              26.0109
+            ]
+          ],
+          [
+            [
+              22.4867,
+              23.8358,
+              27.1156
+            ],
+            [
+              12.1584,
+              14.6118,
+              16.0175
+            ],
+            [
+              24.2345,
+              28.3376,
+              33.621
+            ],
+            [
+              16.7254,
+              23.2862,
+              27.7153
+            ]
+          ],
+          [
+            [
+              23.3082,
+              26.5692,
+              28.8356
+            ],
+            [
+              16.1434,
+              17.9904,
+              20.1032
+            ],
+            [
+              null,
+              29.6669,
+              33.7543
+            ],
+            [
+              12.2167,
+              17.0602,
+              22.7469
+            ]
+          ]
+        ]
+      },
+      "settings": {
+        "three_way": true,
+        "repeated_measures": "row_factor_matched",
+        "formula": "A + B + C + A:C"
+      },
+      "assertions": [
+        {
+          "name": "full_log_lik",
+          "expected": -80.98355562712663,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "sigma2_subject",
+          "expected": 6.830092541921951,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "sigma2_residual",
+          "expected": 0.6252261456952423,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "a_wald_f",
+          "expected": 12.13696248862081,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 0.0002
+          }
+        },
+        {
+          "name": "b_wald_f",
+          "expected": 41.95456203451895,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 0.0002
+          }
+        },
+        {
+          "name": "c_wald_f",
+          "expected": 339.8719135783601,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 0.0002
+          }
+        },
+        {
+          "name": "ac_wald_f",
+          "expected": 32.89993925255443,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 0.0002
+          }
+        },
+        {
+          "name": "a_kr_f",
+          "expected": 12.136817430563372,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 0.0002
+          }
+        },
+        {
+          "name": "a_kr_df",
+          "expected": 12.99958183063824,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 0.0002
+          }
+        },
+        {
+          "name": "a_kr_p",
+          "expected": 0.004037792635186913,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "b_kr_f",
+          "expected": 41.954060603681135,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 0.0002
+          }
+        },
+        {
+          "name": "b_kr_df",
+          "expected": 12.999581830638242,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 0.0002
+          }
+        },
+        {
+          "name": "b_kr_p",
+          "expected": 2.0765178653560128e-05,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "c_kr_f",
+          "expected": 339.68552928258975,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 0.0002
+          }
+        },
+        {
+          "name": "c_kr_df",
+          "expected": 26.04448701994469,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 0.0002
+          }
+        },
+        {
+          "name": "c_kr_p",
+          "expected": 2.201158088471109e-19,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "ac_kr_f",
+          "expected": 32.87906741184441,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 0.0002
+          }
+        },
+        {
+          "name": "ac_kr_df",
+          "expected": 26.047746280208905,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 0.0002
+          }
+        },
+        {
+          "name": "ac_kr_p",
+          "expected": 7.492632727907429e-08,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 0.001
+          }
+        }
+      ]
+    },
+    {
+      "id": "selective_formula_three_way_missing_unstructured_gls",
+      "kind": "tool",
+      "source": "R 4.6.1 nlme::gls corSymm + varIdent fit, with KR97 F and df",
+      "inputs": {
+        "grid": [
+          [
+            [
+              23.0321,
+              26.1816,
+              28.8704
+            ],
+            [
+              17.9364,
+              21.5687,
+              22.9444
+            ],
+            [
+              29.0022,
+              34.4595,
+              39.6467
+            ],
+            [
+              15.8327,
+              21.2345,
+              27.073
+            ]
+          ],
+          [
+            [
+              17.4298,
+              20.081,
+              25.2134
+            ],
+            [
+              14.9865,
+              18.6131,
+              null
+            ],
+            [
+              28.3633,
+              31.2354,
+              35.8566
+            ],
+            [
+              15.4142,
+              19.9441,
+              26.0109
+            ]
+          ],
+          [
+            [
+              22.4867,
+              23.8358,
+              27.1156
+            ],
+            [
+              12.1584,
+              14.6118,
+              16.0175
+            ],
+            [
+              24.2345,
+              28.3376,
+              33.621
+            ],
+            [
+              16.7254,
+              23.2862,
+              27.7153
+            ]
+          ],
+          [
+            [
+              23.3082,
+              26.5692,
+              28.8356
+            ],
+            [
+              16.1434,
+              17.9904,
+              20.1032
+            ],
+            [
+              null,
+              29.6669,
+              33.7543
+            ],
+            [
+              12.2167,
+              17.0602,
+              22.7469
+            ]
+          ]
+        ]
+      },
+      "settings": {
+        "three_way": true,
+        "repeated_measures": "row_factor_matched",
+        "formula": "A + B + C + A:C",
+        "covariance": "unstructured"
+      },
+      "assertions": [
+        {
+          "name": "full_log_lik",
+          "expected": -77.20310732868427,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "a_kr_f",
+          "expected": 12.079540173330034,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "a_kr_df",
+          "expected": 13.121266835777735,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "a_kr_p",
+          "expected": 0.0040501531861045995,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 0.005
+          }
+        },
+        {
+          "name": "b_kr_f",
+          "expected": 62.665094769029025,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "b_kr_df",
+          "expected": 12.780243775988444,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "b_kr_p",
+          "expected": 2.8008053170986256e-06,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 0.005
+          }
+        },
+        {
+          "name": "c_kr_f",
+          "expected": 221.2204961540438,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "c_kr_df",
+          "expected": 12.540334691801508,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "c_kr_p",
+          "expected": 1.6615657080907076e-10,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 0.005
+          }
+        },
+        {
+          "name": "ac_kr_f",
+          "expected": 20.64800722904717,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "ac_kr_df",
+          "expected": 12.541485951917839,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "ac_kr_p",
+          "expected": 0.00010771491653431168,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 0.005
+          }
+        }
+      ]
+    },
+    {
+      "id": "selective_formula_three_way_missing_ar1_gls",
+      "kind": "tool",
+      "source": "R 4.6.1 nlme::gls corAR1 fit and marginal Wald F",
+      "inputs": {
+        "grid": [
+          [
+            [
+              23.0321,
+              26.1816,
+              28.8704
+            ],
+            [
+              17.9364,
+              21.5687,
+              22.9444
+            ],
+            [
+              29.0022,
+              34.4595,
+              39.6467
+            ],
+            [
+              15.8327,
+              21.2345,
+              27.073
+            ]
+          ],
+          [
+            [
+              17.4298,
+              20.081,
+              25.2134
+            ],
+            [
+              14.9865,
+              18.6131,
+              null
+            ],
+            [
+              28.3633,
+              31.2354,
+              35.8566
+            ],
+            [
+              15.4142,
+              19.9441,
+              26.0109
+            ]
+          ],
+          [
+            [
+              22.4867,
+              23.8358,
+              27.1156
+            ],
+            [
+              12.1584,
+              14.6118,
+              16.0175
+            ],
+            [
+              24.2345,
+              28.3376,
+              33.621
+            ],
+            [
+              16.7254,
+              23.2862,
+              27.7153
+            ]
+          ],
+          [
+            [
+              23.3082,
+              26.5692,
+              28.8356
+            ],
+            [
+              16.1434,
+              17.9904,
+              20.1032
+            ],
+            [
+              null,
+              29.6669,
+              33.7543
+            ],
+            [
+              12.2167,
+              17.0602,
+              22.7469
+            ]
+          ]
+        ]
+      },
+      "settings": {
+        "three_way": true,
+        "repeated_measures": "row_factor_matched",
+        "formula": "A + B + C + A:C",
+        "covariance": "ar1"
+      },
+      "assertions": [
+        {
+          "name": "full_log_lik",
+          "expected": -79.53626853689357,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 1e-05
+          }
+        },
+        {
+          "name": "a_wald_f",
+          "expected": 13.149173537984893,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 0.0005
+          }
+        },
+        {
+          "name": "b_wald_f",
+          "expected": 47.27188058162628,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 0.0005
+          }
+        },
+        {
+          "name": "c_wald_f",
+          "expected": 222.28931761658797,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 0.0005
+          }
+        },
+        {
+          "name": "ac_wald_f",
+          "expected": 20.590248897366173,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-05,
+            "rel_tol": 0.0005
+          }
+        }
+      ]
+    },
+    {
+      "id": "selective_formula_three_way_both_matched_missing",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::optim multi-stratum REML, with KR97 F and df",
+      "inputs": {
+        "grid": [
+          [
+            [
+              16.92,
+              18.3602,
+              23.6879
+            ],
+            [
+              11.3935,
+              12.9154,
+              14.674
+            ],
+            [
+              21.1499,
+              24.9756,
+              null
+            ],
+            [
+              18.6939,
+              22.7535,
+              28.1073
+            ]
+          ],
+          [
+            [
+              15.6432,
+              18.4454,
+              25.1337
+            ],
+            [
+              10.6218,
+              11.8531,
+              16.8192
+            ],
+            [
+              18.9141,
+              25.436,
+              32.008
+            ],
+            [
+              18.3193,
+              23.0788,
+              28.5433
+            ]
+          ],
+          [
+            [
+              20.5139,
+              21.2541,
+              26.8844
+            ],
+            [
+              14.0286,
+              null,
+              18.1492
+            ],
+            [
+              23.6995,
+              25.9707,
+              31.1525
+            ],
+            [
+              19.3956,
+              20.0019,
+              28.688
+            ]
+          ],
+          [
+            [
+              12.9297,
+              14.8166,
+              16.6393
+            ],
+            [
+              9.8128,
+              11.3597,
+              12.2192
+            ],
+            [
+              20.4947,
+              24.8722,
+              28.4321
+            ],
+            [
+              16.6024,
+              23.0644,
+              26.9585
+            ]
+          ],
+          [
+            [
+              11.7466,
+              13.9697,
+              16.7769
+            ],
+            [
+              11.1308,
+              13.2638,
+              13.9137
+            ],
+            [
+              16.1815,
+              22.9875,
+              27.3009
+            ],
+            [
+              null,
+              24.3865,
+              27.9729
+            ]
+          ]
+        ]
+      },
+      "settings": {
+        "three_way": true,
+        "repeated_measures": "both_factors_matched",
+        "formula": "A + B + C + A:C"
+      },
+      "assertions": [
+        {
+          "name": "full_log_lik",
+          "expected": -110.0468623790774,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.001,
+            "rel_tol": 0.0001
+          }
+        },
+        {
+          "name": "a_kr_f",
+          "expected": 115.27009474383584,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "a_kr_df",
+          "expected": 3.9932121482095138,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "a_kr_p",
+          "expected": 0.000430430192256798,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 0.005
+          }
+        },
+        {
+          "name": "b_kr_f",
+          "expected": 11.899933957810626,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "b_kr_df",
+          "expected": 4.001183219011268,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "b_kr_p",
+          "expected": 0.026051051879949848,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 0.005
+          }
+        },
+        {
+          "name": "c_kr_f",
+          "expected": 58.020277960114655,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "c_kr_df",
+          "expected": 7.98646515129556,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "c_kr_p",
+          "expected": 1.7515165671678874e-05,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 0.005
+          }
+        },
+        {
+          "name": "ac_kr_f",
+          "expected": 36.3081008183947,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "ac_kr_df",
+          "expected": 7.570821923539182,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0.0001,
+            "rel_tol": 0.001
+          }
+        },
+        {
+          "name": "ac_kr_p",
+          "expected": 0.00013185638340590443,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 0.005
+          }
+        }
+      ]
+    },
+    {
+      "id": "selective_formula_two_way_time_only_aov",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::aov(y ~ time + Error(subject)), complete 3x2 split plot",
+      "inputs": {
+        "grid": [
+          [
+            [
+              23.0321,
+              26.1816,
+              28.8704
+            ],
+            [
+              17.9364,
+              21.5687,
+              22.9444
+            ]
+          ],
+          [
+            [
+              17.4298,
+              20.081,
+              25.2134
+            ],
+            [
+              14.9865,
+              18.6131,
+              20.4417
+            ]
+          ],
+          [
+            [
+              22.4867,
+              23.8358,
+              27.1156
+            ],
+            [
+              12.1584,
+              14.6118,
+              16.0175
+            ]
+          ],
+          [
+            [
+              23.3082,
+              26.5692,
+              28.8356
+            ],
+            [
+              16.1434,
+              17.9904,
+              20.1032
+            ]
+          ]
+        ]
+      },
+      "settings": {
+        "repeated_measures": "row_factor_matched",
+        "formula": "time"
+      },
+      "assertions": [
+        {
+          "name": "time_f",
+          "expected": 87.81122283736339,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "time_df",
+          "expected": 14,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-06,
+            "rel_tol": 1e-06
+          }
+        },
+        {
+          "name": "time_p",
+          "expected": 1.1958261447470882e-08,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 0,
+            "rel_tol": 1e-05
+          }
+        }
+      ]
     }
   ]
 }

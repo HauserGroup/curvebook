@@ -50,7 +50,7 @@ pub(super) fn render_factorial_anova_design(
     if form.modal_checkbox("edit.paired_or_matched", tr(tokens.locale, "stat_params.label.paired_matched"), ep.paired_or_matched, &paired_en) {
         intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.paired_or_matched") });
     }
-    super::factorial_three_way::render_factorial_three_way_design_controls(&mut form, doc, spec, f, intents);
+    super::factorial_three_way::render_factorial_three_way_design_controls(&mut form, doc, spec, f, ep.pending_create, intents);
     form.ui.add_space(4.0);
     form.section_title_with_tooltip(
         "Factorial & Sum of Squares Structure",
@@ -125,8 +125,7 @@ pub(super) fn render_factorial_anova_design(
                                 fa.response_column = Some(idx);
                                 set_factor_columns(fa, &pinned, f.multifactor_columns.iter().copied().filter(|&c| c != idx).collect());
                                 if fa.three_way && fa.multifactor_columns.len() != 3 {
-                                    fa.three_way = false;
-                                    fa.three_way_rm_factors = None;
+                                    fa.set_three_way(false, false);
                                 }
                             }
                         });
@@ -143,8 +142,7 @@ pub(super) fn render_factorial_anova_design(
                                 toggle_sorted_col(&mut factors, idx);
                                 set_factor_columns(fa, &pinned, factors);
                                 if fa.three_way && fa.multifactor_columns.len() != 3 {
-                                    fa.three_way = false;
-                                    fa.three_way_rm_factors = None;
+                                    fa.set_three_way(false, false);
                                 }
                             }
                         });

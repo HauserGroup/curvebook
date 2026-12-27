@@ -148,6 +148,9 @@ pub enum DoseResponseXScale {
 pub struct AnalyzeDialogState {
     pub source_sheet_id: Option<SheetId>,
     pub source_table_kind: Option<TableKind>,
+    /// Whether the source is a Column table whose rows are matched subjects.
+    #[serde(default)]
+    pub source_is_matched: bool,
     #[serde(default)]
     pub extracted_result_tab_id: Option<String>,
     pub search_query: String,
@@ -357,6 +360,7 @@ impl Default for AnalyzeDialogState {
         Self {
             source_sheet_id: None,
             source_table_kind: None,
+            source_is_matched: false,
             extracted_result_tab_id: None,
             search_query: String::new(),
             category_filter: None,

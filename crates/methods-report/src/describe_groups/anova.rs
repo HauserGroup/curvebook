@@ -3,7 +3,7 @@
 use curvebook_doc::{
     AncovaSpec, Cell, ChecklistStatus, DataSheet, FactorialAnovaSpec, FactorialComparisonFamilyMode, MixedModelDfMethod, MultiplicityMethod,
     MultiplicitySpec, NestedAnalysisSpec, OneWayAnovaSpec, OneWayMethod, RemlZeroVariancePolicy, RepeatedMeasuresDesign, ResidualCovariance,
-    ResultSheet, ResultStatus, RmSphericityCorrection, RuntimePValueMethod, SumOfSquaresType, TableArchetype,
+    ResultCell, ResultSheet, ResultStatus, RmSphericityCorrection, RuntimePValueMethod, SumOfSquaresType, TableArchetype,
 };
 
 use super::super::{
@@ -20,6 +20,9 @@ enum RmEstimator {
     UnstructuredReml,
     Ar1Reml,
 }
+
+/// Stated instead of the effect sizes when a computed result leaves them blank.
+const UNDEFINED_EFFECT_SIZES: &str = " Effect sizes are undefined and not reported, because the response does not vary.";
 
 fn resolve_one_way_rm_estimator(s: &OneWayAnovaSpec, res: &ResultSheet) -> RmEstimator {
     if !matches!(s.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. }) {
@@ -156,15 +159,37 @@ pub(crate) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, sou
         }
     };
 
+    let has_scalar = |key: &str| !res.is_computed_readable() || res.scalars.iter().any(|sc| sc.key == key);
     match s.method {
         OneWayMethod::OrdinaryAnova | OneWayMethod::LognormalOrdinary if s.compute_effect_sizes => {
-            runs.push(plain(" Variance-explained effect sizes (eta-squared, partial eta-squared, omega-squared, and Cohen's f) were computed."));
+            runs.push(plain(if has_scalar("Eta squared") {
+                " Variance-explained effect sizes (eta-squared, partial eta-squared, omega-squared, and Cohen's f) were computed."
+            } else {
+                UNDEFINED_EFFECT_SIZES
+            }));
+        }
+        OneWayMethod::WelchAnova | OneWayMethod::BrownForsytheAndWelch | OneWayMethod::LognormalWelch | OneWayMethod::LognormalWelchBf
+            if res.tabs.iter().any(|t| t.id == "effect-sizes") =>
+        {
+            runs.push(plain(match (has_scalar("Eta squared"), s.method) {
+                (false, _) => UNDEFINED_EFFECT_SIZES,
+                (true, OneWayMethod::LognormalWelch | OneWayMethod::LognormalWelchBf) => {
+                    " Eta-squared, omega-squared and Cohen's f are descriptive: they come from the classical one-way sums of squares of the log-transformed values, not from the unequal-variance test."
+                }
+                (true, _) => {
+                    " Eta-squared, omega-squared and Cohen's f are descriptive: they come from the classical one-way sums of squares, not from the unequal-variance test."
+                }
+            }));
         }
         OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } => {
             let rm_est = resolve_one_way_rm_estimator(s, res);
             let is_reml = matches!(rm_est, RmEstimator::CompoundSymmetryReml | RmEstimator::UnstructuredReml | RmEstimator::Ar1Reml);
             if !is_reml || s.compute_effect_sizes {
-                runs.push(plain(" Variance-explained effect size (partial eta-squared) was computed."));
+                runs.push(plain(if has_scalar("Partial eta squared") {
+                    " Variance-explained effect size (partial eta-squared) was computed."
+                } else {
+                    UNDEFINED_EFFECT_SIZES
+                }));
             }
         }
         OneWayMethod::OrdinaryAnova
@@ -619,15 +644,12 @@ fn resolve_factorial_rm_estimator(s: &FactorialAnovaSpec, res: &ResultSheet, sou
 
 pub(crate) fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     let design_label = if !s.multifactor_columns.is_empty() {
-        format!("multifactor {}-way general linear model (up to order-{} interactions)", s.multifactor_columns.len(), s.max_interaction_order)
+        let order = if s.formula.is_none() { format!(" (up to order-{} interactions)", s.max_interaction_order) } else { String::new() };
+        format!("multifactor {}-way general linear model{order}", s.multifactor_columns.len())
     } else if s.three_way {
         String::from("three-way factorial ANOVA")
     } else {
         String::from("two-way factorial ANOVA")
-    };
-    let ss_label = match s.ss_type {
-        SumOfSquaresType::TypeI => "Type I (sequential)",
-        SumOfSquaresType::TypeIII => "Type III (partial / marginal)",
     };
     let mv_three_way_rm = is_mv_three_way_rm(s);
     let rm_label = if mv_three_way_rm {
@@ -642,6 +664,12 @@ pub(crate) fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet
     };
     let df_lbl = df_method_label(s.df_method);
     let rm_estimator = resolve_factorial_rm_estimator(s, res, source_ds);
+    let is_reml = matches!(rm_estimator, RmEstimator::UnstructuredReml | RmEstimator::CompoundSymmetryReml | RmEstimator::Ar1Reml);
+    let ss_label = match s.ss_type {
+        // REML fits test every term adjusted for all others, whatever type is requested.
+        SumOfSquaresType::TypeI if !is_reml => "Type I (sequential)",
+        SumOfSquaresType::TypeI | SumOfSquaresType::TypeIII => "Type III (partial / marginal)",
+    };
     let reml_text = match rm_estimator {
         RmEstimator::None => String::new(),
         RmEstimator::Ar1Reml => format!(
@@ -695,9 +723,7 @@ pub(crate) fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet
             flags[0], flags[1], flags[2]
         )));
     }
-    if s.formula.is_some() {
-        runs.push(plain(" An explicit selective-term model formula controlled included main effects and interactions."));
-    }
+    append_fitted_terms(&mut runs, s, res);
     match s.comparison_family_mode {
         FactorialComparisonFamilyMode::Standard => {}
         FactorialComparisonFamilyMode::CellsDifferingByOneFactor => {
@@ -729,9 +755,15 @@ pub(crate) fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet
         }
     }
     if s.compute_effect_sizes {
-        let is_reml = matches!(rm_estimator, RmEstimator::UnstructuredReml | RmEstimator::CompoundSymmetryReml | RmEstimator::Ar1Reml);
-        runs.push(plain(if is_reml {
-            " Partial eta-squared effect sizes were calculated (total eta-squared is omitted for REML mixed-effects fits)."
+        let eta_cell = |t: &curvebook_doc::ResultTab| {
+            let col = t.column_headers.iter().position(|h| h == "Partial eta squared")?;
+            Some(t.rows.iter().any(|row| matches!(row.get(col), Some(ResultCell::Number { .. }))))
+        };
+        let undefined = res.is_computed_readable() && res.tabs.iter().find_map(eta_cell) == Some(false);
+        runs.push(plain(if undefined {
+            UNDEFINED_EFFECT_SIZES
+        } else if is_reml {
+            " Effect sizes are not reported for REML mixed-effects fits."
         } else {
             " Partial eta-squared and eta-squared effect sizes were calculated."
         }));
@@ -757,6 +789,26 @@ pub(crate) fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet
         }
     }
     para(runs)
+}
+
+/// Name the terms of the fitted model when they are not simply all main effects and interactions.
+fn append_fitted_terms(runs: &mut Vec<TextRun>, s: &FactorialAnovaSpec, res: &ResultSheet) {
+    let reduced_order = s.multifactor_columns.is_empty() && s.max_interaction_order < if s.three_way { 3 } else { 2 };
+    if s.formula.is_none() && !reduced_order {
+        return;
+    }
+    let terms: Vec<String> = if res.is_computed_readable() {
+        res.scalars.iter().filter_map(|sc| sc.key.strip_suffix(": F")).map(String::from).collect()
+    } else {
+        Vec::new()
+    };
+    if !terms.is_empty() {
+        runs.push(plain(" The fitted model contained only these terms: "));
+        push_code_list(runs, terms);
+        runs.push(plain("."));
+    } else if s.formula.is_some() {
+        runs.push(plain(" An explicit model formula selects the main effects and interactions in the model."));
+    }
 }
 
 fn extract_executed_factorial_control_target(res: &ResultSheet) -> Option<(usize, String)> {

@@ -617,11 +617,28 @@ pub fn lag1_autocorrelation(values: &[f64]) -> Result<f64, MathError> {
     Ok((acc.total() / css_s).clamp_or_lo(-1.0, 1.0))
 }
 
+/// Whether finite `values` differ by no more than the rounding error of the largest one, so that
+/// they hold no variation to explain (also true for an empty slice; false when any value is not finite).
+///
+/// Storing or adding `n` equal values leaves each within a few units in the last place of the
+/// largest magnitude (Higham, 2002, *Accuracy and Stability of Numerical Algorithms*, 2nd ed., SIAM,
+/// ch. 4). A range of at most `16 * f64::EPSILON * max|y|` bounds the total sum of squares by
+/// `n * (16 * f64::EPSILON * max|y|)^2`. The bound is relative, so small values (nanomolar data) and
+/// small steps on a large baseline still count as variation.
+#[must_use]
+pub fn varies_only_by_rounding(values: &[f64]) -> bool {
+    if values.iter().any(|v| !v.is_finite()) {
+        return false;
+    }
+    let (lo, hi) = values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    values.is_empty() || hi - lo <= 16.0 * f64::EPSILON * lo.abs().max(hi.abs())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         NeumaierSum, SummaryMoments, covariance, dot, lag1_autocorrelation, pearson_r, sample_sd, scaled_norm2, scaled_pooled_sd, scaled_sum_squares,
-        sum, sum_iter,
+        sum, sum_iter, varies_only_by_rounding,
     };
     use crate::error::MathError;
 
@@ -881,6 +898,25 @@ mod tests {
         let (sn, ssqn) = scaled_sum_squares([f64::INFINITY, f64::NAN]);
         assert!(sn.is_nan() && ssqn.is_nan());
         assert_eq!(scaled_sum_squares([1.0, f64::NEG_INFINITY]), (f64::INFINITY, 1.0));
+    }
+
+    #[test]
+    fn varies_only_by_rounding_separates_rounding_noise_from_small_real_steps() {
+        for y in [0.0, 0.1, 0.7, 7.4, 98.6, -7.4, 1e300, 1e-300, f64::from_bits(1)] {
+            assert!(varies_only_by_rounding(&[y; 7]), "{y:e}");
+        }
+        assert!(varies_only_by_rounding(&[0.3, 0.1 + 0.2, 0.3]));
+        assert!(varies_only_by_rounding(&[]));
+        // Real variation: small steps on a large baseline, nanomolar data, a sign change and subnormals.
+        assert!(!varies_only_by_rounding(&[1e6, 1e6 + 1e-3]));
+        assert!(!varies_only_by_rounding(&[1.0, 1.0 + 17.0 * f64::EPSILON]));
+        assert!(!varies_only_by_rounding(&[1e-9, 1.1e-9]));
+        assert!(!varies_only_by_rounding(&[-1e-12, 1e-12]));
+        assert!(!varies_only_by_rounding(&[0.0, f64::from_bits(1)]));
+        assert!(!varies_only_by_rounding(&[-f64::MAX, f64::MAX]));
+        for bad in [f64::NAN, f64::INFINITY] {
+            assert!(!varies_only_by_rounding(&[1.0, bad]));
+        }
     }
 
     #[test]

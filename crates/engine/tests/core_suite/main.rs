@@ -6,6 +6,7 @@ mod prelude;
 
 mod advanced_stats_workflows;
 mod ancova_multivariate_workflows;
+mod anova_commands;
 mod budgets_and_guards;
 mod cmd_data;
 mod cmd_sci;

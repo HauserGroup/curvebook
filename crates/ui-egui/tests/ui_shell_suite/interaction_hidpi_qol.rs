@@ -840,6 +840,31 @@ fn sp8_3_sp10_4_why_default_drawer_and_no_banner_for_stated_null() {
 }
 
 #[test]
+fn quick_anova_button_follows_the_matched_design_of_the_table() {
+    use curvebook_doc::OneWayMethod;
+
+    for (hint, expected) in [
+        (ColumnDesignHint::PairedRepeatedMeasures, OneWayMethod::RepeatedMeasures { geisser_greenhouse: true }),
+        (ColumnDesignHint::UnpairedReplicates, OneWayMethod::WelchAnova),
+    ] {
+        let mut col = ColumnTable::new(hint, 3, 5).unwrap();
+        for (c, values) in [[10.0, 20.0, 30.0, 40.0, 50.0], [11.0, 21.0, 32.0, 41.0, 51.0], [13.0, 22.0, 33.0, 44.0, 52.0]].iter().enumerate() {
+            for (r, v) in values.iter().enumerate() {
+                col.data_sets[c].cells[r][0] = Cell::number(*v);
+            }
+        }
+        let mut doc = ProjectDocument::new("Quick ANOVA").unwrap();
+        doc.add_data_sheet(DataSheet::new("col-3", "Three", TableArchetype::Column(col)).unwrap()).unwrap();
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        app.execute_command("sheet.select", json!({ "sheet_id": "col-3" })).unwrap();
+        let mut h = crate::human_wf_common::EguiWfHarness::from_app(app, ViewportMetrics::new(1440.0, 900.0, 1.0));
+        h.click("toolbar.quick_analyze.one_way_anova").unwrap();
+        let kind = &h.app().document().result_sheets.last().expect("quick ANOVA result").analysis.kind;
+        assert!(matches!(kind, AnalysisKind::OneWayAnova(s) if s.method == expected), "expected {expected:?}, got {kind:?}");
+    }
+}
+
+#[test]
 fn quick_analyze_two_col_welch_and_row_tests_and_rm_gg_why_default_gui() {
     use curvebook_doc::{GroupedTable, SubcolumnMode, TwoGroupMethod};
 

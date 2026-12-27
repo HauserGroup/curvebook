@@ -41,6 +41,12 @@ validated_serde_struct! {
 }
 
 impl ColumnTable {
+    /// Whether each row holds one subject measured in every column, as raw values.
+    #[must_use]
+    pub fn is_matched(&self) -> bool {
+        self.design_hint == ColumnDesignHint::PairedRepeatedMeasures && self.subcolumn_mode == SubcolumnMode::Single
+    }
+
     /// Construct a `ColumnTable` whose subcolumn mode is chosen from `design_hint` (`Single` for raw designs, `MeanSdN` for `PrecomputedError`).
     pub fn new(design_hint: ColumnDesignHint, data_set_count: usize, row_count: usize) -> Result<Self, DocError> {
         let subcolumn_mode = match design_hint {

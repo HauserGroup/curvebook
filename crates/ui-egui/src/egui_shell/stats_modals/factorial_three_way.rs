@@ -1,7 +1,7 @@
 //! Three-Way ANOVA (`2 × 2 × R` Grouped and 3-factor Multiple Variables) controls for
 //! `Analyze Data...`, `Parameters: Factorial / Multifactor ANOVA` Design tab, and Repeated Measures tab.
 
-use curvebook_doc::{AnalysisKind, AnalysisSpec, FactorialAnovaSpec, ProjectDocument, RepeatedMeasuresDesign, ResidualCovariance, TableArchetype};
+use curvebook_doc::{AnalysisKind, AnalysisSpec, FactorialAnovaSpec, ProjectDocument, ResidualCovariance, TableArchetype};
 use egui::{Label, RichText};
 
 use crate::UiApp;
@@ -13,37 +13,10 @@ use crate::modal_predicates::{ControlEnablement, r_factorial_three_way_edit_allo
 
 use super::helpers::resolve_source_data_sheet;
 
-/// Resolve three-way within-subject flags in canonical `[factor_0, factor_1, factor_2]` axis order,
-/// matching `curvebook_stats_anova::sheet::factorial::grouped::effective_three_way_rm_factors`.
-#[must_use]
-pub(super) fn effective_three_way_rm_flags(f: &FactorialAnovaSpec) -> [bool; 3] {
-    if let Some(flags) = f.three_way_rm_factors {
-        return flags;
-    }
-    match f.repeated_measures {
-        RepeatedMeasuresDesign::None => [false, false, false],
-        RepeatedMeasuresDesign::RowFactorMatched => [false, false, true],
-        RepeatedMeasuresDesign::ColumnFactorMatched => [true, true, false],
-        RepeatedMeasuresDesign::BothFactorsMatched => [true, true, true],
-    }
-}
-
-/// Map three-way RM flags `[factor_1, factor_2, row]` on a `GroupedTable` onto the matching coarse
-/// [`RepeatedMeasuresDesign`] so tab enablement, banners, and legacy predicates stay synchronized.
-#[must_use]
-fn sync_grouped_repeated_measures_from_three_way(flags: [bool; 3]) -> RepeatedMeasuresDesign {
-    match flags {
-        [false, false, false] => RepeatedMeasuresDesign::None,
-        [false, false, true] => RepeatedMeasuresDesign::RowFactorMatched,
-        [true, false, false] | [false, true, false] | [true, true, false] => RepeatedMeasuresDesign::ColumnFactorMatched,
-        [true, false, true] | [false, true, true] | [true, true, true] => RepeatedMeasuresDesign::BothFactorsMatched,
-    }
-}
-
 /// Whether repeated measures is currently active on a [`FactorialAnovaSpec`] (2-way or 3-way).
 #[must_use]
 pub(super) fn factorial_rm_is_active(f: &FactorialAnovaSpec) -> bool {
-    f.repeated_measures != RepeatedMeasuresDesign::None || (f.three_way && f.three_way_rm_factors.is_some_and(|flags| flags.iter().any(|&v| v)))
+    f.has_repeated_measures()
 }
 
 /// Compute `(reml_controls_enablement, sphericity_enablement)` for the Factorial RM tab.
@@ -120,6 +93,7 @@ pub(super) fn render_factorial_three_way_design_controls(
     doc: &ProjectDocument,
     spec: &AnalysisSpec,
     f: &FactorialAnovaSpec,
+    is_new: bool,
     intents: &mut PendingUiIntents,
 ) {
     let Some(ds) = spec.source_sheet_id.as_ref().and_then(|src| resolve_source_data_sheet(doc, src)) else {
@@ -145,15 +119,9 @@ pub(super) fn render_factorial_three_way_design_controls(
                 edit_analysis_draft(spec, intents, |kind| {
                     if let AnalysisKind::FactorialAnova(fa) = kind {
                         if let Some(converted) = converted {
-                            *fa = converted;
+                            *fa = FactorialAnovaSpec { three_way: fa.three_way, ..converted };
                         }
-                        if enable {
-                            fa.three_way = true;
-                            fa.max_interaction_order = fa.max_interaction_order.max(3);
-                        } else {
-                            fa.three_way = false;
-                            fa.three_way_rm_factors = None;
-                        }
+                        fa.set_three_way(enable, is_new);
                     }
                 });
             }
@@ -183,13 +151,7 @@ pub(super) fn render_factorial_three_way_design_controls(
                 let enable = !f.three_way;
                 edit_analysis_draft(spec, intents, |kind| {
                     if let AnalysisKind::FactorialAnova(fa) = kind {
-                        if enable {
-                            fa.three_way = true;
-                            fa.max_interaction_order = fa.max_interaction_order.max(3);
-                        } else {
-                            fa.three_way = false;
-                            fa.three_way_rm_factors = None;
-                        }
+                        fa.set_three_way(enable, is_new);
                     }
                 });
             }
@@ -261,9 +223,10 @@ pub(super) fn render_factorial_three_way_rm_controls(
     doc: &ProjectDocument,
     spec: &AnalysisSpec,
     f: &FactorialAnovaSpec,
+    is_new: bool,
     intents: &mut PendingUiIntents,
 ) {
-    let flags = effective_three_way_rm_flags(f);
+    let flags = f.effective_three_way_rm_factors();
     let (names, is_mv) = three_way_factor_names(doc, spec, f);
     form.section_title_with_tooltip(
         "Repeated-Measures Factors (Three-Way)",
@@ -277,17 +240,9 @@ pub(super) fn render_factorial_three_way_rm_controls(
         if form.modal_checkbox_with_tooltip(&wid, &lbl, flags[idx], &en, &tip) {
             let mut next = flags;
             next[idx] = !next[idx];
-            let any_rm = next.iter().any(|&v| v);
             edit_analysis_draft(spec, intents, |kind| {
                 if let AnalysisKind::FactorialAnova(fa) = kind {
-                    fa.three_way_rm_factors = any_rm.then_some(next);
-                    if is_mv {
-                        fa.repeated_measures = RepeatedMeasuresDesign::None;
-                        fa.mixed_effects_reml = false;
-                        fa.residual_covariance = ResidualCovariance::CompoundSymmetry;
-                    } else {
-                        fa.repeated_measures = sync_grouped_repeated_measures_from_three_way(next);
-                    }
+                    fa.set_three_way_rm_factors(next, is_new);
                 }
             });
         }

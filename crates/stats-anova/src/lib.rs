@@ -147,8 +147,8 @@ pub use results::{
 pub use rm_two_way::{fit_rm_three_way_anova, fit_rm_two_way_anova, fit_rm_two_way_anova_with_sphericity, fit_rm_two_way_split_plot_anova};
 pub use run_blocked::{RunBlockInput, RunBlockedComparisonResult, RunBlockedContrast, run_blocked_comparison};
 pub use sheet::factorial::{
-    FactorialCell, factorial_design_cells, factorial_factor_levels, factorial_level_numbering, grouped_rm_has_incomplete_subjects, reference_factors,
-    resolve_reference_factor, run_factorial_anova,
+    FactorialCell, classical_rm_fits_requested_terms, factorial_design_cells, factorial_factor_levels, factorial_level_numbering,
+    grouped_rm_has_incomplete_subjects, reference_factors, resolve_reference_factor, run_factorial_anova,
 };
 pub use sheet::nested::run_nested_analysis;
 pub use sheet::one_way::run_one_way_anova;

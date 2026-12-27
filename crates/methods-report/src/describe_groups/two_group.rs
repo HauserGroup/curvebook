@@ -391,7 +391,7 @@ pub(crate) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds:
 }
 
 pub(crate) fn describe_multiple_row_tests(s: &MultipleRowTestsSpec, res: &ResultSheet) -> Vec<ReportBlock> {
-    let effective_paired = s.paired || s.lognormal_mode == LognormalRowTestMode::RatioPaired;
+    let effective_paired = s.is_paired();
     let family = match (s.lognormal_mode, effective_paired, s.nonparametric, s.assume_equal_sd) {
         (LognormalRowTestMode::RatioPaired, _, _, _) => {
             "ratio paired t-tests on natural-logarithm-transformed positive pairs (reporting geometric mean ratios)"

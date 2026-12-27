@@ -144,6 +144,7 @@ pub fn run_blocked_comparison(
         return Err(StatsError::InsufficientSampleSize { context: "complete runs for run-blocked comparison", required: 2, actual: n_runs });
     }
 
+    crate::effect_sizes::settle_constant_rows(&mut run_cell_means);
     let anova = rm_one_way_anova(&run_cell_means)?;
     let n_runs_f = n_runs as f64;
     let se_block = (2.0 * anova.ms_residual / n_runs_f).sqrt();

@@ -98,7 +98,7 @@ pub(crate) fn extract_one_way_inputs(
     let ignored_non_numeric: Vec<(String, usize)> =
         cols.iter().filter(|c| c.non_numeric_count > 0).map(|c| (c.label.clone(), c.non_numeric_count)).collect();
     let is_lognormal = matches!(method, OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelch | OneWayMethod::LognormalWelchBf);
-    let raw_slices: Vec<Vec<f64>> = if is_lognormal {
+    let mut raw_slices: Vec<Vec<f64>> = if is_lognormal {
         let mut out_logs = Vec::with_capacity(cols.len());
         for c in &cols {
             out_logs.push(validate_and_ln_transform(&c.values, "lognormal_x")?);
@@ -107,6 +107,9 @@ pub(crate) fn extract_one_way_inputs(
     } else {
         cols.iter().map(|c| c.values.clone()).collect()
     };
+    if !matches!(method, OneWayMethod::KruskalWallis) {
+        crate::effect_sizes::settle_constant_rows(&mut raw_slices);
+    }
     let paired: Vec<(&str, &[f64])> = cols.iter().zip(raw_slices.iter()).map(|(c, v)| (c.label.as_str(), v.as_slice())).collect();
     if matches!(method, OneWayMethod::KruskalWallis | OneWayMethod::TrimmedMeansAnova) {
         if cols.len() < 2 {
@@ -277,12 +280,12 @@ pub(crate) fn build_one_way_tab(res: &OneWayAnovaResult, include_effect: bool, c
         row_resid.extend(vec![ResultCell::Empty; 6]);
         row_total.extend(vec![ResultCell::Empty; 6]);
     }
-    TabBuilder::new("anova-table", "ANOVA summary", ResultTabKind::AnovaTable)
+    let tab = TabBuilder::new("anova-table", "ANOVA summary", ResultTabKind::AnovaTable)
         .headers(headers)
         .row("Treatment (between columns)", row_treat)
         .row("Residual (within columns)", row_resid)
-        .row("Total", row_total)
-        .build()
+        .row("Total", row_total);
+    if res.ss_total > 0.0 { tab.build() } else { tab.footnote(crate::effect_sizes::CONSTANT_RESPONSE_NOTE).build() }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -304,7 +307,7 @@ pub(crate) fn append_one_way_multiplicity(
     let _ = curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(mult)?;
     if mult.method == MultiplicityMethod::LinearTrend {
         let trend = linear_trend_test(inputs, ms_within, df_within)?;
-        let r_squared = if ss_total > 0.0 { (trend.ss_trend / ss_total).clamp_or_lo(0.0, 1.0) } else { trend.r_squared };
+        let r_squared = if ss_total > 0.0 { (trend.ss_trend / ss_total).clamp_or_lo(0.0, 1.0) } else { f64::NAN };
         push_scalar(out, "Linear trend F", None, trend.f_statistic);
         push_scalar(out, "Linear trend P", None, trend.p_value);
         out.tabs.push(

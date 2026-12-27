@@ -20,6 +20,7 @@ use super::tabs::{
     spec_selected_from_sheet,
 };
 use super::{RmOneWayScan, scan_rm_one_way_column_table};
+use crate::effect_sizes::{CONSTANT_RESPONSE_NOTE, constant_response, settle_constant_rows};
 use crate::factorial::build_xtx_pinv_and_proj;
 use crate::nonparametric::friedman_test;
 use crate::one_way::rm_one_way_anova;
@@ -27,6 +28,7 @@ use crate::posthoc::{
     ContrastFamilyEval, RemlContrastModel, collect_factor_pairs, compare_contrast_family, factorial_design_vector,
     push_pairwise_outputs_with_footnote,
 };
+use crate::reml::reml_response;
 use crate::run_blocked::{RunBlockInput, run_blocked_comparison};
 use curvebook_stats_core::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, append_small_sample_note,
@@ -66,17 +68,14 @@ pub(crate) fn run_rm_one_way_reml(
     let factor_levels = vec![cond_labels.clone()];
     let obs_cells: Vec<Vec<usize>> = scan.cond_ids.iter().map(|&c| vec![c]).collect();
     let RemlEffectDesign { x_mat, subsets, factor_basis, terms: term_ranges, observed_cells } =
-        build_reml_effect_design(&obs_cells, &factor_names, &factor_levels, 1)?;
+        build_reml_effect_design(&obs_cells, &factor_names, &factor_levels, 1, None)?;
     let term_slices: Vec<(&str, usize, usize)> = term_ranges.iter().map(|(n, s, l)| (n.as_str(), *s, *l)).collect();
 
-    let reml_design = RemlFitDesignRef {
-        x_mat: &x_mat,
-        y_vec: &scan.y_vec,
-        cluster_ids: &scan.subj_ids,
-        term_slices: &term_slices,
-        df_method: anova_spec.df_method,
-    };
-    let (fixed_terms, sigma2_e, df_resid, reml_core, model_desc, is_non_reml_fallback) = match anova_spec.residual_covariance {
+    let constant = constant_response(&scan.y_vec);
+    let y_fit = reml_response(&scan.y_vec, constant);
+    let reml_design =
+        RemlFitDesignRef { x_mat: &x_mat, y_vec: &y_fit, cluster_ids: &scan.subj_ids, term_slices: &term_slices, df_method: anova_spec.df_method };
+    let (mut fixed_terms, sigma2_e, df_resid, mut reml_core, model_desc, is_non_reml_fallback) = match anova_spec.residual_covariance {
         ResidualCovariance::Unstructured => {
             let (terms, ms_e, df_r, core, non_reml) = emit_unstructured_rm_reml(out, &reml_design, &scan.cond_ids, &cond_labels)?;
             let desc = if non_reml {
@@ -96,6 +95,9 @@ pub(crate) fn run_rm_one_way_reml(
         }
     };
 
+    if constant.is_some() {
+        fixed_terms.iter_mut().for_each(|term| term.partial_eta_squared = None);
+    }
     let trt_term = fixed_terms.first().ok_or(StatsError::EmptyInput)?;
     let denom_df = if is_non_reml_fallback {
         trt_term.den_df.unwrap_or(df_resid)
@@ -142,6 +144,12 @@ pub(crate) fn run_rm_one_way_reml(
         }
     }
 
+    if let Some(level) = constant {
+        reml_core.restore_intercept(level);
+        if let Some(tab) = out.tabs.last_mut() {
+            tab.footnotes.push(String::from(CONSTANT_RESPONSE_NOTE));
+        }
+    }
     let (_, row_proj) = build_xtx_pinv_and_proj(&x_mat)?;
     let reml_model = RemlContrastModel {
         factor_levels: vec![k],
@@ -329,6 +337,7 @@ pub(crate) fn run_rm_one_way_anova_sheet(
         if scan.y_vec.is_empty() {
             return Err(StatsError::EmptyInput);
         }
+        settle_constant_rows(&mut scan.blocks);
         if scan.incomplete_rows > 0 || anova_spec.mixed_effects_reml || anova_spec.residual_covariance != ResidualCovariance::CompoundSymmetry {
             return run_rm_one_way_reml(col_tab, out, &indices, &scan, anova_spec, confidence, p_fmt);
         }
@@ -417,7 +426,7 @@ pub(crate) fn run_rm_one_way_anova_sheet(
                     "Lognormal RM one-way ANOVA evaluated on natural-log-transformed strictly positive observations ln(Y); pairwise contrasts are back-transformed to geometric mean ratios (A / B).",
                 );
             }
-            push_rm_sphericity_footnote(&mut rm_tab, sph_corr, &rm);
+            push_rm_table_footnotes(&mut rm_tab, sph_corr, &rm);
             out.tabs.push(rm_tab.build());
 
             // Group summaries from complete blocks for multiplicity.
@@ -676,8 +685,8 @@ fn run_grouped_run_blocked_anova_sheet(
             rb.n_runs,
             rb.contributing_runs.join(", ")
         ));
-    // CB-1536: Disclose which sphericity correction drives the headline P value scalar.
-    push_rm_sphericity_footnote(&mut rm_tab, sph_corr, &rb.anova);
+    // CB-1536: Disclose which sphericity correction drives the headline P value scalar, and a constant response.
+    push_rm_table_footnotes(&mut rm_tab, sph_corr, &rb.anova);
     out.tabs.push(rm_tab.build());
 
     // CB-1610: Honor the user's requested multiplicity correction on within-run contrasts
@@ -829,7 +838,7 @@ fn run_grouped_run_blocked_anova_sheet(
     Ok(out.clone())
 }
 
-fn push_rm_sphericity_footnote(rm_tab: &mut TabBuilder, sph_corr: RmSphericityCorrection, rm: &crate::results::RmOneWayAnovaResult) {
+fn push_rm_table_footnotes(rm_tab: &mut TabBuilder, sph_corr: RmSphericityCorrection, rm: &crate::results::RmOneWayAnovaResult) {
     match sph_corr {
         RmSphericityCorrection::GreenhouseGeisser => {
             let df1 = (rm.df_treatment * rm.sphericity.greenhouse_geisser_eps).max(1.0);
@@ -848,6 +857,9 @@ fn push_rm_sphericity_footnote(rm_tab: &mut TabBuilder, sph_corr: RmSphericityCo
             ));
         }
         RmSphericityCorrection::None => {}
+    }
+    if rm.ss_total <= 0.0 {
+        rm_tab.push_footnote(CONSTANT_RESPONSE_NOTE);
     }
 }
 

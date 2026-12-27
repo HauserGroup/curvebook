@@ -1159,8 +1159,8 @@ fn factorial_rm_estimator_and_effect_sizes() {
     let rep_u = rep_txt(session.document(), "res-rm-un");
     assert!(
         rep_u.contains("unstructured residual covariance matrix")
-            && rep_u.contains("Partial eta-squared effect sizes were calculated")
-            && !rep_u.contains("Partial eta-squared and eta-squared")
+            && rep_u.contains("Effect sizes are not reported for REML mixed-effects fits")
+            && !rep_u.contains("artial eta-squared")
             && !rep_u.contains("omega-squared")
     );
 
@@ -1170,8 +1170,8 @@ fn factorial_rm_estimator_and_effect_sizes() {
         rep_r.contains("compound-symmetry")
             && rep_r.contains("REML")
             && !rep_r.contains("classical balanced")
-            && rep_r.contains("Partial eta-squared effect sizes were calculated")
-            && !rep_r.contains("Partial eta-squared and eta-squared")
+            && rep_r.contains("Effect sizes are not reported for REML mixed-effects fits")
+            && !rep_r.contains("artial eta-squared")
             && !rep_r.contains("omega-squared")
     );
 
@@ -1191,8 +1191,8 @@ fn factorial_rm_estimator_and_effect_sizes() {
     assert!(
         rep_ar1.contains("AR(1)")
             && rep_ar1.contains("REML")
-            && rep_ar1.contains("Partial eta-squared effect sizes were calculated")
-            && !rep_ar1.contains("Partial eta-squared and eta-squared")
+            && rep_ar1.contains("Effect sizes are not reported for REML mixed-effects fits")
+            && !rep_ar1.contains("artial eta-squared")
     );
 }
 

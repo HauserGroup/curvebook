@@ -21,11 +21,11 @@ pub(super) fn validate_multiple_row_tests_spec(source_ds: &DataSheet, spec: &Ana
         return Ok(());
     };
     match &source_ds.archetype {
-        TableArchetype::Grouped(g) => validate_grouped_or_xy_row_tests("Grouped", g.data_sets.len(), &spec.selected_data_sets, mr.paired),
-        TableArchetype::Xy(xy) => validate_grouped_or_xy_row_tests("XY", xy.data_sets.len(), &spec.selected_data_sets, mr.paired),
+        TableArchetype::Grouped(g) => validate_grouped_or_xy_row_tests("Grouped", g.data_sets.len(), &spec.selected_data_sets, mr.is_paired()),
+        TableArchetype::Xy(xy) => validate_grouped_or_xy_row_tests("XY", xy.data_sets.len(), &spec.selected_data_sets, mr.is_paired()),
         TableArchetype::Column(col) => {
             let count = if spec.selected_data_sets.is_empty() { col.data_sets.len() } else { spec.selected_data_sets.len() };
-            if mr.paired && !count.is_multiple_of(2) {
+            if mr.is_paired() && !count.is_multiple_of(2) {
                 return Err(bad_input(format!("paired row-wise tests on Column tables require an even number of selected columns (got {count})")));
             }
             Ok(())
@@ -36,7 +36,7 @@ pub(super) fn validate_multiple_row_tests_spec(source_ds: &DataSheet, spec: &Ana
             } else {
                 spec.selected_data_sets.iter().filter(|&&i| mv.variables.get(i).is_some_and(super::is_mv_numeric_var)).count()
             };
-            if mr.paired && !count.is_multiple_of(2) {
+            if mr.is_paired() && !count.is_multiple_of(2) {
                 return Err(bad_input(format!(
                     "paired row-wise tests on Multiple Variables tables require an even number of numeric columns (got {count})"
                 )));
@@ -730,6 +730,44 @@ fn two_group_kind(method: TwoGroupMethod) -> AnalysisKind {
     AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, ..TwoGroupSpec::default() })
 }
 
+/// Analysis of a Column table when a command names none: matched columns get a matched test.
+pub(super) fn default_column_kind(col: &curvebook_doc::ColumnTable) -> AnalysisKind {
+    AnalysisKind::OneWayAnova(if col.is_matched() {
+        default_one_way_anova(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })
+    } else {
+        OneWayAnovaSpec::default()
+    })
+}
+
+/// Tell the caller when a test compared the matched columns of a table as independent groups.
+pub(super) fn matched_table_warning(doc: &curvebook_doc::ProjectDocument, res: &curvebook_doc::ResultSheet) -> Option<String> {
+    let source = res.analysis.source_sheet_id.as_ref().and_then(|id| doc.data_sheet(id))?;
+    if !matches!(&source.archetype, TableArchetype::Column(col) if col.is_matched()) || !res.is_computed_readable() {
+        return None;
+    }
+    let matched_test = match &res.analysis.kind {
+        AnalysisKind::OneWayAnova(spec) => match spec.method {
+            OneWayMethod::OrdinaryAnova | OneWayMethod::WelchAnova | OneWayMethod::BrownForsytheAndWelch | OneWayMethod::TrimmedMeansAnova => {
+                "rm_one_way_anova"
+            }
+            OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelch | OneWayMethod::LognormalWelchBf => "lognormal_rm_anova",
+            OneWayMethod::KruskalWallis => "friedman",
+            OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } | OneWayMethod::Friedman => return None,
+        },
+        AnalysisKind::TwoGroupComparison(spec) => match spec.method {
+            TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT => "paired_t",
+            TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT => "ratio_paired_t",
+            TwoGroupMethod::YuenT => "paired_yuen_t",
+            TwoGroupMethod::MannWhitneyU | TwoGroupMethod::BrunnerMunzel | TwoGroupMethod::KolmogorovSmirnov => "wilcoxon",
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(format!(
+        "this table is marked as matched, but this test compares its columns as independent groups; {matched_test} compares matched columns"
+    ))
+}
+
 pub(super) fn default_one_way_anova(method: OneWayMethod) -> OneWayAnovaSpec {
     OneWayAnovaSpec::for_method(method)
 }
@@ -744,19 +782,45 @@ pub(super) fn default_factorial_anova(three_way: bool) -> FactorialAnovaSpec {
     }
 }
 
-/// Apply the new-analysis Greenhouse–Geisser sphericity default for factorial repeated-measures
-/// commands without altering explicit choices or silently adding GG to existing saved analyses.
-pub(super) fn apply_factorial_rm_sphericity_default(kind: &mut AnalysisKind, is_new_shorthand: bool, explicit_sphericity: bool) {
+/// Which repeated-measures settings of a factorial command were written out by the caller.
+#[derive(Clone, Copy)]
+pub(super) struct GivenRmSettings {
+    /// The command names the analysis, so new-analysis defaults apply.
+    pub(super) new_analysis: bool,
+    pub(super) sphericity: bool,
+    pub(super) reml: bool,
+}
+
+/// Complete the repeated-measures settings of a factorial command (`SP4.4`).
+///
+/// A new analysis uses classical ANOVA with the Greenhouse–Geisser correction when that model has
+/// exactly the requested terms, and mixed-effects REML otherwise. The sphericity setting alone never
+/// chooses the estimator: asking for no correction gives uncorrected classical ANOVA. An update keeps
+/// the estimator of `previous` and never adds a correction.
+pub(super) fn apply_factorial_rm_defaults(kind: &mut AnalysisKind, previous: Option<&AnalysisKind>, given: GivenRmSettings) {
     let AnalysisKind::FactorialAnova(spec) = kind else {
         return;
     };
-    if explicit_sphericity {
+    if !spec.has_repeated_measures() {
+        if !given.sphericity {
+            spec.sphericity_correction = RmSphericityCorrection::None;
+        }
         return;
     }
-    if !spec.has_repeated_measures() {
-        spec.sphericity_correction = RmSphericityCorrection::None;
-    } else if is_new_shorthand && spec.sphericity_correction == RmSphericityCorrection::None {
-        spec.sphericity_correction = RmSphericityCorrection::GreenhouseGeisser;
+    let uncorrected = spec.sphericity_correction == RmSphericityCorrection::None;
+    if given.new_analysis {
+        if uncorrected && !given.reml && spec.multifactor_columns.is_empty() && !curvebook_stats::anova::classical_rm_fits_requested_terms(spec) {
+            spec.mixed_effects_reml = true;
+        } else if uncorrected && !given.sphericity {
+            spec.sphericity_correction = RmSphericityCorrection::GreenhouseGeisser;
+        } else if uncorrected {
+            spec.record_three_way_rm_factors();
+        }
+    } else if uncorrected
+        && let Some(AnalysisKind::FactorialAnova(before)) = previous
+        && before.sphericity_correction != RmSphericityCorrection::None
+    {
+        spec.record_three_way_rm_factors();
     }
 }
 

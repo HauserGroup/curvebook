@@ -17,7 +17,7 @@ impl AnalyzeDialogState {
     #[must_use]
     pub fn build_analysis_kind(&self) -> Option<AnalysisKind> {
         let id = self.selected_entry_id.as_deref()?;
-        let mut kind = default_analysis_kind_for_table(id, self.source_table_kind)?;
+        let mut kind = default_analysis_kind_for_table(id, self.source_table_kind, self.source_is_matched)?;
         let response_col = self.variable_candidates.iter().find(|v| v.is_response).map(|v| v.col_index);
         let predictor_cols: Vec<usize> = self
             .variable_candidates
@@ -101,11 +101,7 @@ impl AnalyzeDialogState {
             AnalysisKind::GeneralizedLinearModel(glm) => self.populate_glm_kind(glm, response_col, &predictor_cols),
             AnalysisKind::Survival(surv) => self.populate_survival_kind(surv, response_col, &predictor_cols),
             AnalysisKind::FactorialAnova(fac) => {
-                fac.three_way = self.factorial_three_way;
-                if fac.three_way {
-                    fac.max_interaction_order = fac.max_interaction_order.max(3);
-                }
-                fac.set_repeated_measures_design(self.factorial_repeated_measures, true);
+                fac.set_three_way(self.factorial_three_way, true);
                 fac.residual_covariance = self.factorial_residual_covariance;
                 fac.ss_type = self.factorial_ss_type;
                 fac.multiplicity.method = self.factorial_multiplicity;
@@ -130,6 +126,7 @@ impl AnalyzeDialogState {
                     fac.multifactor_columns = predictor_cols;
                     fac.response_column = response_col;
                 }
+                fac.set_repeated_measures_design(self.factorial_repeated_measures, true);
             }
             AnalysisKind::Multivariate(MultivariateSpec::Clustering { k_means_k, distance, linkage, k_sweep_max, .. }) => {
                 *k_means_k = self.cluster_k_means_k;
@@ -462,5 +459,55 @@ mod tests {
         az.source_table_kind = Some(TableKind::Column);
         let kind = az.build_analysis_kind().expect("one-way kind");
         assert!(matches!(&kind, AnalysisKind::OneWayAnova(s) if s.method == OneWayMethod::WelchAnova), "{kind:?}");
+    }
+
+    #[test]
+    fn matched_column_table_opens_matched_tests_by_default() {
+        use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, OneWayMethod, TableArchetype, TwoGroupMethod};
+
+        for (hint, matched) in [(ColumnDesignHint::PairedRepeatedMeasures, true), (ColumnDesignHint::UnpairedReplicates, false)] {
+            let sheet = DataSheet::new("d", "D", TableArchetype::Column(ColumnTable::new(hint, 3, 6).expect("table"))).expect("sheet");
+            let mut az = AnalyzeDialogState::default();
+            az.open_for_data_sheet(&sheet);
+            az.select_catalog_entry("stats.one_way_anova");
+            let Some(AnalysisKind::OneWayAnova(one_way)) = az.build_analysis_kind() else { panic!("one-way kind") };
+            let expected = if matched { OneWayMethod::RepeatedMeasures { geisser_greenhouse: true } } else { OneWayMethod::WelchAnova };
+            assert_eq!(one_way.method, expected);
+            az.select_catalog_entry("stats.two_group");
+            let Some(AnalysisKind::TwoGroupComparison(two_group)) = az.build_analysis_kind() else { panic!("two-group kind") };
+            assert_eq!(two_group.method, if matched { TwoGroupMethod::PairedT } else { TwoGroupMethod::WelchT });
+        }
+    }
+
+    #[test]
+    fn three_way_anova_is_offered_only_for_three_ticked_factors_or_four_columns() {
+        use crate::modal_predicates::r_factorial_three_way_analyze_allowed;
+        use curvebook_doc::{DataSheet, GroupedTable, MultipleVariablesTable, SubcolumnMode, TableArchetype, ThreeWayColumnGrouping};
+
+        let mut doc = ProjectDocument::new("three-way").expect("doc");
+        let mut mv = MultipleVariablesTable::new(5, 4).expect("table");
+        let roles =
+            [VariableRole::Categorical, VariableRole::Categorical, VariableRole::Categorical, VariableRole::Continuous, VariableRole::Continuous];
+        for (variable, role) in mv.variables.iter_mut().zip(roles) {
+            variable.role = role;
+        }
+        doc.add_data_sheet(DataSheet::new("mv", "MV", TableArchetype::MultipleVariables(mv)).expect("sheet")).expect("added");
+        let mv_id = SheetId::new("mv");
+        let offered = |ticked: &[usize]| r_factorial_three_way_analyze_allowed(&doc, Some(&mv_id), ticked).enabled;
+        assert!(offered(&[]) && offered(&[0, 1, 2, 3]));
+        assert!(!offered(&[0, 1, 3]) && !offered(&[0, 1, 3, 4]), "the response and other numbers are not factors");
+
+        for (columns, ticked) in [(4, true), (3, false)] {
+            let mut grouped = GroupedTable::new(SubcolumnMode::RawReplicates(2), columns, 2).expect("table");
+            grouped.three_way_grouping = Some(ThreeWayColumnGrouping {
+                factor_1_name: String::from("Drug"),
+                factor_1_levels: [String::from("a"), String::from("b")],
+                factor_2_name: String::from("Dose"),
+                factor_2_levels: [String::from("c"), String::from("d")],
+            });
+            let mut az = AnalyzeDialogState::default();
+            az.open_for_data_sheet(&DataSheet::new("g", "G", TableArchetype::Grouped(grouped)).expect("sheet"));
+            assert_eq!(az.factorial_three_way, ticked, "{columns} columns");
+        }
     }
 }

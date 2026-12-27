@@ -640,8 +640,13 @@ fn parse_analysis_kind(
     };
     apply_kind_patch_and_overrides(&mut kind, params)?;
     if !kind_is_explicit_object {
-        let explicit_sph = params.get("sphericity_correction").is_some_and(|v| !v.is_null());
-        compare_groups::apply_factorial_rm_sphericity_default(&mut kind, true, explicit_sph);
+        let is_given = |key: &str| params.get(key).is_some_and(|v| !v.is_null());
+        let given = compare_groups::GivenRmSettings {
+            new_analysis: true,
+            sphericity: is_given("sphericity_correction"),
+            reml: is_given("mixed_effects_reml"),
+        };
+        compare_groups::apply_factorial_rm_defaults(&mut kind, None, given);
     }
     validate_map_keys_for_kind(&kind, extra, KeyValidationMode::Create, "parameter")?;
     Ok(kind)
@@ -661,7 +666,10 @@ fn infer_default_kind(
         AnalysisDomain::FitOnly => regression_fit::resolve_fit_shorthand("nonlinear", params, Some(source_ds), path_policy),
         AnalysisDomain::StatsOnly | AnalysisDomain::Any => match source_ds.kind() {
             TableKind::Xy => regression_fit::resolve_fit_shorthand("nonlinear", params, Some(source_ds), path_policy),
-            TableKind::Column => Ok(AnalysisKind::OneWayAnova(curvebook_doc::OneWayAnovaSpec::default())),
+            TableKind::Column => Ok(match &source_ds.archetype {
+                curvebook_doc::TableArchetype::Column(col) => compare_groups::default_column_kind(col),
+                _ => AnalysisKind::OneWayAnova(curvebook_doc::OneWayAnovaSpec::default()),
+            }),
             TableKind::Grouped => Ok(AnalysisKind::FactorialAnova(compare_groups::default_factorial_anova(false))),
             TableKind::Contingency => Ok(AnalysisKind::Contingency(ContingencySpec::default())),
             TableKind::Survival => Ok(AnalysisKind::Survival(survival_multivariate::default_km_survival())),

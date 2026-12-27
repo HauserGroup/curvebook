@@ -20,10 +20,12 @@
 //! - Brown, M. B., & Forsythe, A. B. (1974a). Robust tests for the equality of variances. *Journal
 //!   of the American Statistical Association* 69(346):364–367. doi:10.1080/01621459.1974.10482955
 
+use std::borrow::Cow;
+
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::{chi2_sf, f_sf, noncentral_f_ci};
-use curvebook_math::sum::{NeumaierSum, SummaryMoments};
+use curvebook_math::sum::{NeumaierSum, SummaryMoments, varies_only_by_rounding};
 
 use crate::results::{AnovaEffectSizes, FactorialAnovaResult, VarianceHomogeneityResult};
 use curvebook_stats_core::common::validate_finite_slice;
@@ -50,6 +52,39 @@ pub(crate) fn clamp_ss_roundoff(ss: f64, data_max_abs: f64, obs_count: usize) ->
     let roundoff_amp = 64.0 * f64::EPSILON * data_max_abs;
     let tol = roundoff_amp * roundoff_amp * (obs_count.max(1) as f64);
     if ss_clean <= tol { 0.0 } else { ss_clean }
+}
+
+/// The repeated value of a response that varies only by rounding error
+/// ([`varies_only_by_rounding`]), or `None` when it holds real variation.
+///
+/// Such a response has a total sum of squares of zero. As in multiple linear regression and one-way
+/// ANOVA, every *F* is then 0 with *P* = 1, and shares of the total variation (0 / 0) are undefined.
+pub(crate) fn constant_response(ys: &[f64]) -> Option<f64> {
+    ys.first().copied().filter(|_| varies_only_by_rounding(ys))
+}
+
+/// Give every value of a constant response (see [`constant_response`]) exactly the same bits, so that
+/// group means and contrasts differ by exactly zero.
+pub(crate) fn settle_constant_rows(rows: &mut [Vec<f64>]) {
+    if let Some(y) = constant_response(&rows.concat()) {
+        rows.iter_mut().for_each(|row| row.fill(y));
+    }
+}
+
+/// [`settle_constant_rows`] for borrowed `[subject][row][col]` blocks.
+pub(crate) fn settled_constant_blocks(blocks: &[Vec<Vec<f64>>]) -> Cow<'_, [Vec<Vec<f64>>]> {
+    match constant_response(&blocks.iter().flatten().flatten().copied().collect::<Vec<f64>>()) {
+        Some(y) => Cow::Owned(blocks.iter().map(|block| block.iter().map(|row| vec![y; row.len()]).collect()).collect()),
+        None => Cow::Borrowed(blocks),
+    }
+}
+
+/// Reason shown wherever effect sizes are blank because the response does not vary.
+pub(crate) const CONSTANT_RESPONSE_NOTE: &str = "The response does not vary, so every F is 0 with P = 1. R squared and effect sizes are undefined and left blank, because there is no variation to explain.";
+
+/// Partial eta squared, undefined when the response has no variation at all.
+pub(crate) fn partial_eta_squared(ss_effect: f64, ss_error: f64, ss_total: f64) -> Option<f64> {
+    (ss_total > 0.0).then(|| if ss_effect + ss_error > 0.0 { ss_effect / (ss_effect + ss_error) } else { 0.0 })
 }
 
 pub(crate) fn f_ratio_p(ms_num: f64, ms_den: f64, df1: f64, df2: f64) -> Result<(f64, f64), StatsError> {
@@ -97,7 +132,10 @@ fn normalize_and_compute_point_effect_sizes(
         return None;
     }
     let scale = ss_effect.abs().max(ss_error.abs()).max(ss_total.abs());
-    let (se_n, sr_n, st_n) = if scale > 0.0 { (ss_effect / scale, ss_error / scale, ss_total / scale) } else { (0.0, 0.0, 0.0) };
+    if scale <= 0.0 {
+        return None; // No variation at all: every share of it is 0 / 0.
+    }
+    let (se_n, sr_n, st_n) = (ss_effect / scale, ss_error / scale, ss_total / scale);
     let ms_error = if df_error > 0.0 { sr_n / df_error } else { 0.0 };
     let eta2 = if st_n > 0.0 { (se_n / st_n).clamp_or_lo(0.0, 1.0) } else { 0.0 };
     let partial_denom = se_n + sr_n;

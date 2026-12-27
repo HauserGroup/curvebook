@@ -67,7 +67,7 @@ pub use quantile::{
 pub use rng::DeterministicRng;
 pub use rout::{RoutCoreResult, compute_rsdr, rout_detect_outliers_core};
 pub use special::with_math_work_budget;
-pub use sum::{scaled_norm2, scaled_pooled_sd, scaled_sum_squares};
+pub use sum::{scaled_norm2, scaled_pooled_sd, scaled_sum_squares, varies_only_by_rounding};
 
 /// Canonicalize IEEE 754 negative zero (`-0.0`) to positive zero (`+0.0`), preserving `+0.0`,
 /// all non-zero finite and infinite values, and `NaN` bit-for-bit without epsilon snapping.

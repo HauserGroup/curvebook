@@ -25,7 +25,9 @@ use curvebook_math::dist::{chi2_sf, f_sf};
 use curvebook_math::linalg::{DenseMatrix, sym_eigen};
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 
-use crate::effect_sizes::{clamp_ss_roundoff, compute_anova_effect_sizes, f_ratio_p, pow2_ss_scale, variance_homogeneity_tests};
+use crate::effect_sizes::{
+    clamp_ss_roundoff, compute_anova_effect_sizes, constant_response, f_ratio_p, partial_eta_squared, pow2_ss_scale, variance_homogeneity_tests,
+};
 use crate::factorial::checked_dense_vec;
 use crate::reml::symmetrize_dense;
 use crate::results::{
@@ -112,8 +114,9 @@ pub(crate) fn ordinary_one_way_anova_slices(groups: &[&[f64]], confidence: Confi
         ss_between_acc.add((n_i as f64) * diff * diff);
     }
 
-    let ss_between_s = ss_between_acc.total().max(0.0);
-    let ss_within_s = ss_within_acc.total().max(0.0);
+    let constant = constant_response(&groups.concat()).is_some();
+    let ss_between_s = if constant { 0.0 } else { ss_between_acc.total().max(0.0) };
+    let ss_within_s = if constant { 0.0 } else { ss_within_acc.total().max(0.0) };
     let ss_total_s = ss_between_s + ss_within_s;
 
     let df_between = (groups.len() - 1) as f64;
@@ -124,7 +127,7 @@ pub(crate) fn ordinary_one_way_anova_slices(groups: &[&[f64]], confidence: Confi
     let ms_within_s = ss_within_s / df_within;
     let (f_stat, p_val) = f_ratio_p(ms_between_s, ms_within_s, df_between, df_within)?;
 
-    let r_squared = if ss_total_s > 0.0 { ss_between_s / ss_total_s } else { 0.0 };
+    let r_squared = if ss_total_s > 0.0 { ss_between_s / ss_total_s } else { f64::NAN };
     let effect_sizes = compute_anova_effect_sizes(ss_between_s, ss_within_s, ss_total_s, df_between, df_within, confidence);
 
     let ss_between = (ss_between_s * scale) * scale;
@@ -208,7 +211,8 @@ pub fn ordinary_one_way_from_summary(groups: &[GroupComparisonInput], confidence
     if !ssb_raw.is_finite() || !ssw_raw.is_finite() || !sst_raw.is_finite() {
         return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "sum_of_squares", value: sst_raw }));
     }
-    let ssb = ssb_raw.max(0.0);
+    let constant = groups.iter().all(|g| g.sd == 0.0) && constant_response(&groups.iter().map(|g| g.mean).collect::<Vec<f64>>()).is_some();
+    let ssb = if constant { 0.0 } else { ssb_raw.max(0.0) };
     let ssw = ssw_raw.max(0.0);
     let sst = ssb + ssw;
     let dfb = (groups.len() - 1) as f64;
@@ -248,7 +252,7 @@ pub fn ordinary_one_way_from_summary(groups: &[GroupComparisonInput], confidence
         ms_within: msw,
         f_statistic: f_stat,
         p_value: p_val,
-        r_squared: if sst > 0.0 { ssb / sst } else { 0.0 },
+        r_squared: if sst > 0.0 { ssb / sst } else { f64::NAN },
         variance_tests: VarianceHomogeneityResult {
             bartlett_chi2: f64::NAN,
             bartlett_df: dfb,
@@ -535,7 +539,7 @@ pub fn rm_one_way_anova(blocks: &[Vec<f64>]) -> Result<RmOneWayAnovaResult, Stat
     let p_gg = f_sf(f_treat, gg_df1, gg_df2)?;
     let p_hf = f_sf(f_treat, hf_df1, hf_df2)?;
 
-    let partial_eta2 = if sst_s + ssr_s > 0.0 { sst_s / (sst_s + ssr_s) } else { 0.0 };
+    let partial_eta2 = partial_eta_squared(sst_s, ssr_s, sst_s + sss_s + ssr_s).unwrap_or(f64::NAN);
 
     let sst = (sst_s * scale) * scale;
     let sss = (sss_s * scale) * scale;

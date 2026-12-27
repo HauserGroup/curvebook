@@ -502,6 +502,7 @@ fn recalculate_and_summarize_result(
     let failure_notice = handle_result_status_for_outcome(res, allow_failed)?;
     let mut payload = result_summary_payload(res, recalculated);
     let mut warnings = regression_fit::result_outcome_warnings(res);
+    warnings.extend(compare_groups::matched_table_warning(doc, res));
     warnings.extend(link_warnings);
     attach_analysis_failure_metadata(&mut payload, &mut warnings, failure_notice.as_deref());
     let failed = failure_notice.is_some();
@@ -767,10 +768,15 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
     }
     let kind_is_explicit_object = parsed.kind.as_ref().is_some_and(Value::is_object);
     if !kind_is_explicit_object {
-        let is_new_shorthand = parsed.kind.is_some();
-        let explicit_sph = combined.get("sphericity_correction").is_some_and(|v| !v.is_null())
-            || cleaned_patch_val.as_ref().is_some_and(|p| p.get("sphericity_correction").is_some_and(|v| !v.is_null()));
-        compare_groups::apply_factorial_rm_sphericity_default(&mut next_kind, is_new_shorthand, explicit_sph);
+        let is_given = |key: &str| {
+            [Some(&combined), cleaned_patch_val.as_ref()].into_iter().flatten().any(|params| params.get(key).is_some_and(|v| !v.is_null()))
+        };
+        let given = compare_groups::GivenRmSettings {
+            new_analysis: parsed.kind.is_some(),
+            sphericity: is_given("sphericity_correction"),
+            reml: is_given("mixed_effects_reml"),
+        };
+        compare_groups::apply_factorial_rm_defaults(&mut next_kind, Some(&updated.kind), given);
     }
     regression_fit::reconcile_updated_nonlinear_equation_id(&mut next_kind, explicit_eq_id_patch, explicit_custom_dsl_patch, &path_policy);
     // CB-1685: clear inherited auto-populated MV columns when `selected_data_sets` changes on a partial update,

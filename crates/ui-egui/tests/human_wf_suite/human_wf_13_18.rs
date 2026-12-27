@@ -73,12 +73,12 @@ fn wf13_human_rm_anova_sphericity_gg_and_hf() -> TestRes {
     }
     let rs_id = run.run_analyze_entry("One-Way", "analyze.entry.stats.one_way_anova")?;
 
-    // Explicitly switch to RM ANOVA + Geisser-Greenhouse correction via Cmd+T -> Repeated Measures tab,
+    // The matched table gives RM ANOVA with the Geisser-Greenhouse correction. In Cmd+T -> Repeated Measures tab,
     // verify Assume Sphericity toggle (`geisser_greenhouse: false`) and back to GG (`true`), and verify both
     // Greenhouse-Geisser and Huynh-Feldt epsilon scalars and adjusted P-values (`G-G P`, `H-F P`).
     run.select_sheet(&rs_id)?;
     run.open_cmd_t()?;
-    run.click("edit.paired_or_matched")?;
+    ensure(widget_value_bool(&run, "edit.paired_or_matched")?, "WF-13 a matched table must start with a matched design")?;
     run.click("edit.tab.repeated_measures")?;
     ensure(widget_enabled(&run, "edit.sphericity.geisser_greenhouse")?, "WF-13 GG checkbox must be enabled")?;
     ensure(widget_enabled(&run, "edit.rm.assume_sphericity")?, "WF-13 Assume Sphericity radio must be enabled")?;
@@ -162,6 +162,10 @@ fn wf14_human_friedman_diagnostics_banner_and_cmd_t() -> TestRes {
     }
     let rs_id = run.run_analyze_entry("One-Way", "analyze.entry.stats.one_way_anova")?;
     run.select_sheet(&rs_id)?;
+    // The matched table starts with a matched test; switch to the independent-groups test.
+    run.open_cmd_t()?;
+    run.click("edit.paired_or_matched")?;
+    run.commit_modal_ok()?;
 
     // Verify AssumptionDiagnosticBanner is emitted and QOL-7 auto-remediation is deprecated/disabled.
     {

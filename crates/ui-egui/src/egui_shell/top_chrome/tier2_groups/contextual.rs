@@ -43,12 +43,7 @@ fn quick_analysis_shortcuts_for_sheet(ds: &DataSheet, locale: &str) -> Vec<(&'st
             ]
         }
         TableKind::Column => {
-            let is_paired = matches!(
-                &ds.archetype,
-                TableArchetype::Column(t)
-                    if t.design_hint == curvebook_doc::ColumnDesignHint::PairedRepeatedMeasures
-                        && t.subcolumn_mode == curvebook_doc::SubcolumnMode::Single
-            );
+            let is_paired = matches!(&ds.archetype, TableArchetype::Column(t) if t.is_matched());
             if ds.archetype.column_count() == 2 {
                 let (t_label, t_preset) =
                     if is_paired { (tr(locale, "toolbar.quick.paired_t"), "paired_t") } else { (tr(locale, "toolbar.quick.unpaired_t"), "welch_t") };
@@ -57,8 +52,9 @@ fn quick_analysis_shortcuts_for_sheet(ds: &DataSheet, locale: &str) -> Vec<(&'st
                     ("descriptive", tr(locale, "toolbar.quick.desc"), "descriptive_stats", IconId::Histogram),
                 ]
             } else if ds.archetype.column_count() >= 3 {
+                let preset = if is_paired { "rm_one_way_anova" } else { "one_way_anova" };
                 vec![
-                    ("one_way_anova", tr(locale, "toolbar.quick.anova"), "one_way_anova", IconId::BarChart),
+                    ("one_way_anova", tr(locale, "toolbar.quick.anova"), preset, IconId::BarChart),
                     ("descriptive", tr(locale, "toolbar.quick.desc"), "descriptive_stats", IconId::Histogram),
                 ]
             } else {
