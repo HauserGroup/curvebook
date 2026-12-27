@@ -235,7 +235,7 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
     {
         let sample = policy.read_delimited_text_file(path, "relinked file", MAX_CSV_FILE_BYTES)?;
         if p.delimiter.is_some() {
-            *delimiter = resolve_delimiter(p.delimiter.as_deref(), &sample)?;
+            *delimiter = resolve_delimiter(p.delimiter.as_deref(), p.decimal_separator.as_deref(), &sample)?;
         }
         if p.decimal_separator.is_some() {
             *decimal_separator = resolve_decimal_char(p.decimal_separator.as_deref(), false, &sample, *delimiter)?;

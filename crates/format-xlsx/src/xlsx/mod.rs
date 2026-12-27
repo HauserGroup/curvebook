@@ -5,6 +5,7 @@
 
 mod builder;
 mod merge;
+mod script_runs;
 mod styles;
 mod targets;
 #[cfg(test)]
@@ -31,6 +32,7 @@ use curvebook_format_core::zip::{ZipIndex, ZipLimits, sanitize_zip_path};
 use self::builder::{AssembleDatasheetSpec, assemble_datasheet};
 use self::builder::{WorksheetBuildContext, build_datasheets_from_worksheet, clamp_title, effective_subcolumn_mode};
 use self::merge::{expand_merged_cells, merge_anchor_range_for_import, parse_a1_cell_range};
+use self::script_runs::ScriptRuns;
 use self::styles::{XlsxDateFormatKind, load_xlsx_styles};
 pub use self::targets::{
     XlsxDefinedNameInfo, XlsxExtractOptions, XlsxExtractedGrid, XlsxTableInfo, XlsxWorkbookTargets, extract_xlsx_typed_grid, inspect_xlsx_targets,
@@ -397,6 +399,8 @@ pub(super) struct ParsedWorksheet {
     pub(super) error_cells: BoundedDiagnosticCounter<1>,
     error_cell_coords: HashSet<(usize, usize)>,
     coerced_numeric_cells: BoundedDiagnosticCounter<1>,
+    /// Numbers with superscript or subscript digits, kept as marked-up text.
+    scripted_number_cells: BoundedDiagnosticCounter<1>,
     date_time_cells: Vec<(usize, usize, XlsxDateFormatKind)>,
     hidden_data_rows: BTreeSet<usize>,
 }
@@ -872,18 +876,26 @@ fn select_target_sheets<'a>(
     Ok(out)
 }
 
-pub(super) fn load_shared_strings(index: &mut ZipIndex<'_>, shared_strings_path: Option<&str>) -> Result<Vec<String>, FormatError> {
+/// Decoded shared-string table of a workbook.
+#[derive(Debug, Default)]
+pub(super) struct SharedStrings {
+    strings: Vec<String>,
+    /// Indices whose text is a number with superscript or subscript digits, stored as markup.
+    scripted_numbers: HashSet<usize>,
+}
+
+pub(super) fn load_shared_strings(index: &mut ZipIndex<'_>, shared_strings_path: Option<&str>) -> Result<SharedStrings, FormatError> {
     let Some(path) = shared_strings_path else {
-        return Ok(Vec::new());
+        return Ok(SharedStrings::default());
     };
     let Some(bytes) = read_zip_entry(index, path)? else {
-        return Ok(Vec::new());
+        return Ok(SharedStrings::default());
     };
     let xml = decode_xml_entry(&bytes, path)?;
     parse_shared_strings_xml(&xml)
 }
 
-fn parse_shared_strings_xml(xml: &str) -> Result<Vec<String>, FormatError> {
+fn parse_shared_strings_xml(xml: &str) -> Result<SharedStrings, FormatError> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().check_end_names = true;
     let mut depth = 0_usize;
@@ -892,7 +904,9 @@ fn parse_shared_strings_xml(xml: &str) -> Result<Vec<String>, FormatError> {
     let mut phonetic_depth = 0_usize;
     let mut in_text = false;
     let mut current = String::new();
+    let mut runs = ScriptRuns::default();
     let mut strings = Vec::new();
+    let mut scripted_numbers = HashSet::new();
     let mut total_text_bytes = 0_usize;
 
     loop {
@@ -912,6 +926,7 @@ fn parse_shared_strings_xml(xml: &str) -> Result<Vec<String>, FormatError> {
                         }
                         in_si = true;
                         current.clear();
+                        runs.clear();
                     }
                     "rPh" if in_si => {
                         phonetic_depth = phonetic_depth.saturating_add(1);
@@ -919,6 +934,7 @@ fn parse_shared_strings_xml(xml: &str) -> Result<Vec<String>, FormatError> {
                     "t" if in_si && phonetic_depth == 0 => {
                         in_text = true;
                     }
+                    "vertAlign" if in_si && phonetic_depth == 0 => runs.read_vert_align(&start, offset)?,
                     _ => {}
                 }
             }
@@ -932,6 +948,8 @@ fn parse_shared_strings_xml(xml: &str) -> Result<Vec<String>, FormatError> {
                         return Err(FormatError::ZipBomb { reason: format!("sharedStrings count exceeds maximum of {MAX_SHARED_STRINGS}") });
                     }
                     strings.push(String::new());
+                } else if in_si && phonetic_depth == 0 && start.local_name().as_ref() == "vertAlign" {
+                    runs.read_vert_align(&start, offset)?;
                 }
             }
             Event::End(end) => {
@@ -946,8 +964,14 @@ fn parse_shared_strings_xml(xml: &str) -> Result<Vec<String>, FormatError> {
                     "rPh" if phonetic_depth > 0 => {
                         phonetic_depth -= 1;
                     }
+                    "r" if in_si => runs.end_run(),
                     "si" if in_si && depth == 2 => {
-                        let decoded = decode_ooxml_escapes(&current);
+                        let decoded = if let Some(markup) = runs.scripted_number_markup(&current) {
+                            scripted_numbers.insert(strings.len());
+                            markup
+                        } else {
+                            decode_ooxml_escapes(&current)
+                        };
                         total_text_bytes = total_text_bytes.saturating_add(decoded.len());
                         if total_text_bytes > MAX_XML_BYTES {
                             return Err(FormatError::ZipBomb { reason: format!("sharedStrings decoded text exceeds {MAX_XML_BYTES} byte limit") });
@@ -961,13 +985,19 @@ fn parse_shared_strings_xml(xml: &str) -> Result<Vec<String>, FormatError> {
                 depth -= 1;
             }
             Event::Text(text) if in_text => {
+                let start = current.len();
                 current.push_str(text.as_ref());
+                runs.note_text(start, current.len());
             }
             Event::CData(cdata) if in_text => {
+                let start = current.len();
                 current.push_str(cdata.as_ref());
+                runs.note_text(start, current.len());
             }
             Event::GeneralRef(entity) if in_text => {
+                let start = current.len();
                 append_entity(&mut current, entity.as_ref(), offset)?;
+                runs.note_text(start, current.len());
             }
             Event::DocType(_) => {
                 return Err(FormatError::XmlParse { offset, reason: String::from("DOCTYPE declarations are forbidden in XLSX XML") });
@@ -988,5 +1018,5 @@ fn parse_shared_strings_xml(xml: &str) -> Result<Vec<String>, FormatError> {
         });
     }
 
-    Ok(strings)
+    Ok(SharedStrings { strings, scripted_numbers })
 }

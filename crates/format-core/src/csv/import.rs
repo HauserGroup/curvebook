@@ -7,7 +7,7 @@ use curvebook_doc::{
     MAX_SUBCOLUMNS, SheetId, SubcolumnMode, TableKind, scan_delimited, validate_title,
 };
 
-use crate::error::{FormatError, ImportWarning};
+use crate::error::{FormatError, ImportWarning, ImportWarningKind};
 use crate::import_common::{
     TabularGridSource, TabularMatchFilterSpec, TabularSplitSpec, assemble_tabular_datasheet, build_preamble_info_if_present,
     filter_tabular_rows_by_match, split_tabular_rows_by_column, strip_known_subcolumn_suffix,
@@ -282,6 +282,13 @@ pub fn import_csv_sheets_with_filter(
     let max_raw_cols = scanned.max_raw_cols_in_active;
 
     let mut warnings = Vec::new();
+    if parse_opts.delimiter == ',' && parse_opts.decimal_separator == ',' && CsvOptions::detect_delimiter_for_decimal(effective_input, ',') != ',' {
+        warnings.push(ImportWarning::new(
+            ImportWarningKind::CoercedValue,
+            base_title.as_str(),
+            "comma is both the column delimiter and the decimal separator, so values such as `1,5` were split into two columns; choose another delimiter if they are decimal numbers",
+        ));
+    }
     let mut used_ids: HashSet<String> = HashSet::new();
     let info_sheet = if capture_preamble && !scanned.skipped_rows.is_empty() {
         build_preamble_info_if_present(

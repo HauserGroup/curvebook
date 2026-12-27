@@ -357,7 +357,7 @@ fn sparse_map_budget_rejects_before_exceeding_cap_and_allows_boundary_overwrites
         &xml_ok,
         &WorksheetParseConfig {
             sheet_name: "Boundary",
-            shared_strings: &[],
+            shared_strings: &SharedStrings::default(),
             styles: &styles,
             date_1904: false,
             parsed_range: None,
@@ -383,7 +383,7 @@ fn sparse_map_budget_rejects_before_exceeding_cap_and_allows_boundary_overwrites
         &xml_over,
         &WorksheetParseConfig {
             sheet_name: "Hostile",
-            shared_strings: &[],
+            shared_strings: &SharedStrings::default(),
             styles: &styles,
             date_1904: false,
             parsed_range: None,
@@ -406,7 +406,7 @@ fn sparse_map_budget_rejects_before_exceeding_cap_and_allows_boundary_overwrites
         merge_xml,
         &WorksheetParseConfig {
             sheet_name: "Merge",
-            shared_strings: &[],
+            shared_strings: &SharedStrings::default(),
             styles: &empty_styles,
             date_1904: false,
             parsed_range: None,
@@ -451,7 +451,7 @@ fn small_cell_range_drops_out_of_range_cells_and_preserves_overlapping_merge_anc
         &ws_xml,
         &WorksheetParseConfig {
             sheet_name: "Big",
-            shared_strings: &[],
+            shared_strings: &SharedStrings::default(),
             styles: &empty_styles,
             date_1904: false,
             parsed_range: Some(mr_a1_b2),
@@ -470,7 +470,7 @@ fn small_cell_range_drops_out_of_range_cells_and_preserves_overlapping_merge_anc
         &ws_xml,
         &WorksheetParseConfig {
             sheet_name: "Big",
-            shared_strings: &[],
+            shared_strings: &SharedStrings::default(),
             styles: &empty_styles,
             date_1904: false,
             parsed_range: Some(mr_b6_c7),
@@ -487,7 +487,7 @@ fn small_cell_range_drops_out_of_range_cells_and_preserves_overlapping_merge_anc
         &ws_xml,
         &WorksheetParseConfig {
             sheet_name: "Big",
-            shared_strings: &[],
+            shared_strings: &SharedStrings::default(),
             styles: &empty_styles,
             date_1904: false,
             parsed_range: Some(mr_b6_c7),
@@ -558,7 +558,7 @@ fn xlsx_worksheet_ignores_out_of_range_payload_and_enforces_incremental_text_bud
     let mut used = MAX_IMPORT_TEXT_BYTES - 16;
     let cfg = WorksheetParseConfig {
         sheet_name: "S1",
-        shared_strings: &[],
+        shared_strings: &SharedStrings::default(),
         styles: &styles,
         date_1904: false,
         parsed_range: mr,

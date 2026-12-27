@@ -653,3 +653,25 @@ fn multi_sheet_xlsx_source_constants_relink_range_and_header_rows_zero() {
         .expect_err("conflicting xlsx_target + xlsx_cell_range must fail");
     assert_eq!(conflict.code, ErrorCode::BadInput);
 }
+
+#[test]
+fn superscript_number_is_the_same_text_with_a_warning_on_import_and_refresh() {
+    // Closes the plain run the fixture opens, so the cell reads 10 with a superscript 3.
+    const TEN_CUBED: &str = r#"10</t><r><rPr><vertAlign val="superscript"/></rPr><t>3</t></r><t>"#;
+    let rows: Rows<'_> = &[&["A", "B"], &[TEN_CUBED, "1"], &["7", "2"]];
+    let mut linked = Linked::new("xlsx-superscript", &Workbook { sheets: vec![("S", rows)], ..Workbook::default() });
+    let id = linked.import(json!({}));
+    let imported = linked.arch(&id);
+    assert_eq!(imported.data_cell(CellCoord::new(0, 0, 0)), Some(&Cell::text("10<sup>3</sup>")));
+    linked.refresh();
+    assert_eq!(linked.arch(&id), imported, "unchanged workbook");
+
+    linked.rewrite("S", &[&["A", "B"], &[TEN_CUBED, "1"], &["7", "2"], &["8", "3"]]);
+    let out = linked.refresh();
+    let refreshed = linked.arch(&id);
+    assert_eq!(refreshed.row_count(), 3);
+    for (row, col) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        assert_eq!(refreshed.data_cell(CellCoord::new(row, col, 0)), imported.data_cell(CellCoord::new(row, col, 0)), "cell {row},{col}");
+    }
+    assert!(out.warnings.iter().any(|w| w.contains("kept 1 cell(s) with superscript/subscript formatting as text")), "{:?}", out.warnings);
+}

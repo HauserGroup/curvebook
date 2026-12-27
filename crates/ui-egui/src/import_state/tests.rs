@@ -550,3 +550,110 @@ fn switching_xlsx_worksheet_updates_auto_header_rows_cb1832() {
     st.select_single_worksheet(0);
     assert_eq!((st.detected_header_rows, st.header_rows), (1, 2), "explicit user header_rows override must be preserved");
 }
+
+fn plate_csv(rows: usize, cols: usize, lead: impl Fn(usize) -> Option<String>, well: impl Fn(usize, usize) -> String) -> String {
+    let mut out = String::new();
+    for r in 0..rows {
+        let cells: Vec<String> = lead(r).into_iter().chain((0..cols).map(|c| well(r, c))).collect();
+        out.push_str(&cells.join(","));
+        out.push('\n');
+    }
+    out
+}
+
+fn editor_plate(raw_text: String, header_rows: usize) -> (Vec<Option<f64>>, bool) {
+    let st = ImportState { file_kind: SpreadsheetFileKind::Csv, delimiter: ',', raw_text, header_rows, ..ImportState::default() };
+    st.extract_plate_values_for_editor().expect("plate")
+}
+
+#[test]
+fn plate_editor_keeps_wells_in_place_when_plate_column_one_is_blank() {
+    let value = |r: usize, c: usize| ((r + 1) * 100 + c + 1).to_string();
+    let blank_first = |r: usize, c: usize| if c == 0 { String::new() } else { value(r, c) };
+    let letter = |r: usize| Some(char::from(b'A' + u8::try_from(r).unwrap()).to_string());
+    let blank = |_: usize| Some(String::new());
+    let expected: Vec<Option<f64>> = (0..96).map(|i| (i % 12 != 0).then(|| ((i / 12 + 1) * 100 + i % 12 + 1) as f64)).collect();
+
+    assert_eq!(editor_plate(plate_csv(8, 12, |_| None, blank_first), 0), (expected.clone(), false), "unlabelled plate");
+    assert_eq!(editor_plate(plate_csv(8, 12, letter, blank_first), 0), (expected.clone(), false), "row letters");
+    let numbered = (1..=12).map(|c| c.to_string()).collect::<Vec<_>>().join(",");
+    let body = plate_csv(8, 12, |_| None, blank_first);
+    assert_eq!(editor_plate(format!("{numbered}\n{body}"), 1), (expected.clone(), false), "column numbers as titles");
+    assert_eq!(editor_plate(format!("{numbered}\n{body}"), 0), (expected.clone(), false), "column numbers as data");
+    // The same reader message in every well of column 1 is not a set of row titles.
+    let overflow = |r: usize, c: usize| if c == 0 { String::from("OVRFLW") } else { value(r, c) };
+    assert_eq!(editor_plate(plate_csv(8, 12, |_| None, overflow), 0), (expected.clone(), false), "text wells");
+    // A blank label column makes the block one column wider than the plate.
+    assert_eq!(editor_plate(plate_csv(8, 12, blank, blank_first), 0), (expected.clone(), false), "blank label column");
+    let narrow = format!(",1,2,3\n{}", plate_csv(8, 3, blank, value));
+    let (vals, _) = editor_plate(narrow.clone(), 0);
+    assert_eq!((vals[0], vals[2], vals[3], vals[12]), (Some(101.0), Some(103.0), None, Some(201.0)), "blank corner, numbers as data");
+    let (vals, _) = editor_plate(narrow, 1);
+    assert_eq!((vals[0], vals[2], vals[3], vals[12]), (Some(101.0), Some(103.0), None, Some(201.0)), "blank corner, numbers as titles");
+
+    let (vals, is_384) = editor_plate(plate_csv(16, 24, |_| None, blank_first), 0);
+    assert!(is_384);
+    assert_eq!((vals[0], vals[1], vals[24], vals[25]), (None, Some(102.0), None, Some(202.0)), "384-well plate");
+
+    let comma_decimals = plate_csv(8, 12, |_| None, |r, c| if c == 0 { String::new() } else { format!("{}.5", value(r, c)) });
+    let mut st = ImportState { raw_text: comma_decimals.replace(',', ";").replace('.', ","), ..ImportState::default() };
+    st.redetect_pasted_or_typed_format();
+    assert_eq!((st.delimiter, st.decimal_separator, st.header_rows), (';', ',', 0));
+    let (vals, _) = st.extract_plate_values_for_editor().expect("plate");
+    assert_eq!((vals[0], vals[1], vals[12], vals[13]), (None, Some(102.5), None, Some(202.5)), "decimal commas");
+}
+
+/// First preview column as text, and the column count.
+fn preview_first_column(st: &ImportState) -> (Vec<String>, usize) {
+    let table = st.compute_preview().table.expect("preview table");
+    (table.rows.iter().map(|r| r[0].clone()).collect(), table.total_cols)
+}
+
+#[test]
+fn choosing_a_decimal_comma_frees_the_comma_from_the_detected_delimiter() {
+    let single = (vec![String::from("1.5"), String::from("2.5"), String::from("3.5")], 1);
+    let mut st = ImportState { raw_text: String::from("1,5\n2,5\n3,5"), ..ImportState::default() };
+    st.redetect_pasted_or_typed_format();
+    assert_eq!((st.delimiter, st.decimal_separator), (',', '.'));
+    st.choose_decimal_separator(',');
+    assert_eq!((st.delimiter, st.decimal_separator, st.header_rows), ('\t', ',', 0));
+    assert_eq!(preview_first_column(&st), single);
+    // Back to a decimal point: the comma separates columns again.
+    st.choose_decimal_separator('.');
+    assert_eq!((st.delimiter, st.decimal_separator), (',', '.'));
+
+    // Choosing before the text arrives gives the same result, typed or pasted with the button.
+    let mut typed = ImportState::default();
+    typed.choose_decimal_separator(',');
+    let mut pasted = typed.clone();
+    typed.raw_text = String::from("1,5\n2,5\n3,5");
+    typed.redetect_pasted_or_typed_format();
+    pasted.apply_pasted_clipboard_text(String::from("1,5\n2,5\n3,5"));
+    assert_eq!(preview_first_column(&typed), single);
+    assert_eq!(preview_first_column(&pasted), single);
+
+    // Choosing the tab delimiter alone shows that the comma is the decimal mark.
+    let mut tab = ImportState { raw_text: String::from("1,5\n2,5\n3,5"), ..ImportState::default() };
+    tab.redetect_pasted_or_typed_format();
+    tab.choose_delimiter('\t');
+    assert_eq!((tab.delimiter, tab.decimal_separator), ('\t', ','));
+    assert_eq!(preview_first_column(&tab), single);
+
+    // A detected decimal comma does not outlive the text it was detected in.
+    let mut next = ImportState::default();
+    next.apply_pasted_clipboard_text(String::from("1,5;2,5\n3,5;4,5"));
+    assert_eq!((next.delimiter, next.decimal_separator), (';', ','));
+    next.apply_pasted_clipboard_text(String::from("1.5\n2.5"));
+    assert_eq!(next.decimal_separator, '.');
+    assert_eq!(preview_first_column(&next).0, ["1.5", "2.5"]);
+}
+
+#[test]
+fn chosen_separators_survive_the_paste_button() {
+    let mut st = ImportState::default();
+    st.choose_delimiter(';');
+    st.choose_decimal_separator(',');
+    st.choose_header_rows(0);
+    st.apply_pasted_clipboard_text(String::from("a,b\n1.5,2.5"));
+    assert_eq!((st.delimiter, st.decimal_separator, st.header_rows), (';', ',', 0));
+}

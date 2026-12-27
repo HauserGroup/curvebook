@@ -881,7 +881,7 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
         let opts = ImportPipelineOptions::default();
 
         let report = if let Some(text) = p.text.as_deref() {
-            let delimiter = resolve_delimiter(p.delimiter.as_deref(), text)?;
+            let delimiter = resolve_delimiter(p.delimiter.as_deref(), p.decimal_separator.as_deref(), text)?;
             let decimal_separator = resolve_decimal_char(p.decimal_separator.as_deref(), p.normalize_decimal.unwrap_or(false), text, delimiter)?;
             let payload = ImportSourcePayload::DelimitedText { text, delimiter, decimal_separator };
             apply_paste_payload(ds, &spec, payload, &opts, other_project_cells)?

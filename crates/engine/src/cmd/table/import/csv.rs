@@ -519,7 +519,7 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
             .with_remediation("Provide a CSV/TSV file `path` or inline `csv` text."));
     };
 
-    let delimiter = resolve_delimiter(p.delimiter.as_deref(), &text)?;
+    let delimiter = resolve_delimiter(p.delimiter.as_deref(), p.decimal_separator.as_deref(), &text)?;
     let decimal_separator = resolve_decimal_char(p.decimal_separator.as_deref(), p.normalize_decimal.unwrap_or(false), &text, delimiter)?;
     let mut csv_opts = build_csv_options(delimiter, decimal_separator);
     let (inferred_dec, inferred_thousands) = crate::cmd::table::schema::infer_number_separators_for_delimiter(&text, delimiter);

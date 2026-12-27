@@ -17,54 +17,46 @@ impl ImportState {
         self.revision = self.revision.wrapping_add(1);
     }
 
-    /// Load pasted delimited clipboard text into the wizard and auto-detect delimiter, decimal
-    /// separator, and header rows so pure-numeric pastes do not consume row 0 as headers (`CB-1924`).
+    /// Load pasted delimited clipboard text into the wizard and auto-detect every delimiter,
+    /// decimal separator, and header option the user (or an applied preset) has not chosen.
     pub fn apply_pasted_clipboard_text(&mut self, text: String) {
-        let detected = CsvOptions::detect(&text);
-        self.delimiter = detected.delimiter;
-        self.delimiter_chosen = false;
-        self.decimal_separator = detected.decimal_separator;
-        self.decimal_separator_chosen = false;
-        let detected_hdr = detect_delimited_header_rows(&text, &detected);
-        self.set_header_rows(detected_hdr);
-        self.detected_header_rows = detected_hdr;
-        self.header_rows_chosen = false;
         self.raw_text = text;
+        self.redetect_pasted_or_typed_format();
         self.touch();
     }
 
-    /// Record an explicit delimiter choice from the wizard UI and re-evaluate headers.
+    /// Record an explicit delimiter choice, then re-detect the decimal separator (unless chosen)
+    /// and the headers around it.
     pub fn choose_delimiter(&mut self, delim: char) {
         self.delimiter = delim;
         self.delimiter_chosen = true;
-        self.redetect_header_rows();
+        self.redetect_pasted_or_typed_format();
     }
 
-    /// Record an explicit decimal separator choice from the wizard UI and re-evaluate headers.
+    /// Record an explicit decimal separator choice, then re-detect the delimiter (unless chosen)
+    /// and the headers around it, so a decimal comma is not also the detected column delimiter.
     pub fn choose_decimal_separator(&mut self, sep: char) {
         self.decimal_separator = sep;
         self.decimal_separator_chosen = true;
-        self.redetect_header_rows();
+        self.redetect_pasted_or_typed_format();
     }
 
-    /// Auto-detect delimiter and decimal separator for keyboard-pasted or typed source text
-    /// whenever a delimiter cue is present and the user has not explicitly picked those options,
-    /// then refresh header detection.
+    /// Auto-detect the delimiter (when the text has a delimiter cue) and the decimal separator of the
+    /// loaded text around the options already chosen, then refresh header detection.
     pub fn redetect_pasted_or_typed_format(&mut self) {
-        let has_delim_cue = self.raw_text.contains(['\t', ',', ';']) || self.raw_text.trim_start_matches('\u{FEFF}').starts_with("sep=");
-        if has_delim_cue && (!self.delimiter_chosen || !self.decimal_separator_chosen) {
-            let detected = CsvOptions::detect(&self.raw_text);
-            if !self.delimiter_chosen {
-                self.delimiter = detected.delimiter;
-            }
-            if !self.decimal_separator_chosen {
-                self.decimal_separator = if self.delimiter == detected.delimiter {
-                    detected.decimal_separator
-                } else if self.delimiter == ',' {
-                    '.'
-                } else {
-                    detected.decimal_separator
-                };
+        if !self.raw_text.is_empty() {
+            let has_delim_cue = self.raw_text.contains(['\t', ',', ';']) || self.raw_text.trim_start_matches('\u{FEFF}').starts_with("sep=");
+            // A `.tsv` file is tab-delimited by definition.
+            let detect_delimiter = has_delim_cue && !self.delimiter_chosen && self.file_kind != SpreadsheetFileKind::Tsv;
+            match (detect_delimiter, self.decimal_separator_chosen) {
+                (true, true) => self.delimiter = CsvOptions::detect_delimiter_for_decimal(&self.raw_text, self.decimal_separator),
+                (true, false) => {
+                    let detected = CsvOptions::detect(&self.raw_text);
+                    self.delimiter = detected.delimiter;
+                    self.decimal_separator = detected.decimal_separator;
+                }
+                (false, false) => self.decimal_separator = CsvOptions::detect_decimal_for_delimiter(&self.raw_text, self.delimiter),
+                (false, true) => {}
             }
         }
         self.redetect_header_rows();

@@ -1124,3 +1124,34 @@ fn correcting_a_text_typo_returns_an_inferred_column_to_continuous() {
     set(&mut session, 3, "007");
     assert_eq!(first_variable(&session).cells[3].value, CellValue::Text(String::from("007")));
 }
+
+#[test]
+fn requested_decimal_comma_is_not_also_detected_as_the_column_delimiter() {
+    let import = |csv: &str, extra: Value| {
+        let mut params = json!({ "csv": csv, "title": "T", "archetype": "column", "header_rows": 0 });
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let mut s = Session::new();
+        let out = s.execute("table.importCsv", params).expect("import");
+        let ds = &s.document().data_sheets[0].archetype;
+        let grid: Vec<Vec<Cell>> =
+            (0..ds.row_count()).map(|r| (0..ds.column_count()).map(|c| ds.data_cell(CellCoord::new(r, c, 0)).cloned().unwrap()).collect()).collect();
+        (grid, out.warnings.join("\n"))
+    };
+    let n = Cell::number;
+    let clash = "comma is both the column delimiter and the decimal separator";
+
+    let (grid, warnings) = import("1,5\n2,5\n3,5", json!({ "decimal_separator": "," }));
+    assert_eq!(grid, [[n(1.5)], [n(2.5)], [n(3.5)]]);
+    assert!(!warnings.contains(clash), "{warnings}");
+    // Dot decimals, and commas that cannot be decimal marks, still separate columns.
+    assert_eq!(import("1.5,2\n3.5,4", json!({ "decimal_separator": "." })).0, [[n(1.5), n(2.0)], [n(3.5), n(4.0)]]);
+    assert_eq!(import("1,2,3\n4,5,6", json!({ "decimal_separator": "," })).0, [[n(1.0), n(2.0), n(3.0)], [n(4.0), n(5.0), n(6.0)]]);
+    // Quoted decimal commas leave the comma free to separate columns.
+    let (grid, warnings) = import("\"1,5\",\"2,5\"\n\"3,5\",\"4,5\"", json!({ "decimal_separator": "," }));
+    assert_eq!(grid, [[n(1.5), n(2.5)], [n(3.5), n(4.5)]]);
+    assert!(!warnings.contains(clash), "{warnings}");
+    // An explicit clash is obeyed, and reported.
+    let (grid, warnings) = import("1,5\n2,5", json!({ "decimal_separator": ",", "delimiter": "," }));
+    assert_eq!(grid, [[n(1.0), n(5.0)], [n(2.0), n(5.0)]]);
+    assert!(warnings.contains(clash), "{warnings}");
+}
