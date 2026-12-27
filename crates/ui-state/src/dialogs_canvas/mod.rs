@@ -754,6 +754,7 @@ impl<P> CanvasDialogState<P> {
 
     /// Open standalone 4-stage Power & Sample Size Wizard (`WF-15`, `R8.7`).
     pub fn open_power_wizard(&mut self) {
+        self.power_wizard.forget_loaded_spec();
         let _ = self.power_wizard.recalculate();
         self.active_dialog = ActiveDialog::PowerAndSampleSize;
     }

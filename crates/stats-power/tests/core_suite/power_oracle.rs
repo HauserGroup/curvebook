@@ -592,3 +592,36 @@ fn retrodesign_power_family_scoping() {
     let anova = solve_power(&PowerAnalysisRequest::one_way_anova(3, 0.25, 0.05, 0.80).with_assumed_true_effect(0.2)).unwrap();
     assert!(matches!(anova.design_analysis, Some(DesignAnalysisOutcome::NotApplicable { family: PowerTestFamily::OneWayAnova })));
 }
+
+#[test]
+fn oracle_complete_study_plans() {
+    let oracles = CaseFile::from_json_str("planning_scenarios.json", include_str!("../oracles/planning_scenarios.json")).unwrap();
+    let hazard = |hazard_ratio, event_prob_group1| PowerEffectSpec::HazardRatio { hazard_ratio, event_prob_group1, event_prob_group2: None };
+    let log_rank = PowerAnalysisRequest::new(PowerTestFamily::LogRankSurvival);
+
+    for (case, hr, p1) in [("logrank_n_hr05_p04", 0.5, 0.4), ("logrank_n_hr08_p04", 0.8, 0.4), ("logrank_n_hr05_p002", 0.5, 0.02)] {
+        let res = solve_power(&log_rank.clone().with_effect(hazard(hr, Some(p1)))).unwrap();
+        oracles.assert_case(case, &[("continuous_n", res.continuous_n.into())]);
+    }
+
+    let detectable = log_rank.clone().with_target(PowerSolveTarget::DetectableEffect).with_sample_size(100.0);
+    let res = solve_power(&detectable.with_survival_event_probs(Some(0.4), None)).unwrap();
+    oracles.assert_case("logrank_detectable_n100_p04", &[("hazard_ratio", res.effect_size.into())]);
+
+    let events = log_rank.with_target(PowerSolveTarget::Power).with_target_events(66.0).with_effect(hazard(0.5, None));
+    oracles.assert_case("logrank_power_66_events_hr05", &[("power", solve_power(&events).unwrap().achieved_power.into())]);
+
+    let paired = PowerAnalysisRequest::new(PowerTestFamily::TwoSamplePairedT).with_effect(PowerEffectSpec::MeanDiffAndSd {
+        mean_diff: 1.0,
+        sd: 2.0,
+        sd_group2: None,
+        within_pair_correlation: None,
+    });
+    oracles.assert_case("paired_n_uncorrelated", &[("continuous_n", solve_power(&paired).unwrap().continuous_n.into())]);
+
+    let proportions = PowerAnalysisRequest::new(PowerTestFamily::TwoProportions)
+        .with_target(PowerSolveTarget::DetectableEffect)
+        .with_sample_size(50.0)
+        .with_effect(PowerEffectSpec::BaselineProportion { p1: 0.5 });
+    oracles.assert_case("two_proportions_detectable_n50_p05", &[("p2", solve_power(&proportions).unwrap().implied_p2.unwrap().into())]);
+}
