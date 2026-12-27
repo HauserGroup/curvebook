@@ -1,5 +1,5 @@
 //! End-to-end engine compatibility upgrade tests across every archived release fixture
-//! (`alpha.1`..`alpha.4` and `T1C-4` edge variants) plus load-time normalization of legacy
+//! (`alpha.1`..`alpha.4`, `v0.3.0` and `T1C-4` edge variants) plus load-time normalization of legacy
 //! `MultipleRowTTests` `Dunnett` / `control_column` specs (`T1D-6`).
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
@@ -16,16 +16,18 @@ const ALPHA3_COMPAT_BYTES: &[u8] = include_bytes!("../../../format/tests/fixture
 const ALPHA3_UNTRIMMED_NOTE_BYTES: &[u8] = include_bytes!("../../../format/tests/fixtures/compat/alpha.3/untrimmed-note-id.curvebook");
 const ALPHA3_LONG_CP_BYTES: &[u8] = include_bytes!("../../../format/tests/fixtures/compat/alpha.3/long-checkpoint-id.curvebook");
 const ALPHA4_COMPAT_BYTES: &[u8] = include_bytes!("../../../format/tests/fixtures/compat/alpha.4/project.curvebook");
+const V030_COMPAT_BYTES: &[u8] = include_bytes!("../../../format/tests/fixtures/compat/v0.3.0/project.curvebook");
 
 #[test]
 fn compat_fixtures_open_noop_update_params_save_and_reopen_with_parity() {
-    let fixtures: [(&str, &[u8], bool); 6] = [
+    let fixtures: [(&str, &[u8], bool); 7] = [
         ("alpha.1/project.curvebook", ALPHA1_COMPAT_BYTES, false),
         ("alpha.2/project.curvebook", ALPHA2_COMPAT_BYTES, false),
         ("alpha.3/project.curvebook", ALPHA3_COMPAT_BYTES, false),
         ("alpha.3/untrimmed-note-id.curvebook", ALPHA3_UNTRIMMED_NOTE_BYTES, true),
         ("alpha.3/long-checkpoint-id.curvebook", ALPHA3_LONG_CP_BYTES, true),
         ("alpha.4/project.curvebook", ALPHA4_COMPAT_BYTES, false),
+        ("v0.3.0/project.curvebook", V030_COMPAT_BYTES, false),
     ];
 
     for (idx, (label, bytes, expect_open_warnings)) in fixtures.into_iter().enumerate() {

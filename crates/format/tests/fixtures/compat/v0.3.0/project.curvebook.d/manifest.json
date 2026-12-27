@@ -1,0 +1,72 @@
+{
+  "format": "curvebook-archive",
+  "schema_version": 14,
+  "kind": "Project",
+  "title": "Untitled Project",
+  "document_crc32": 3039549676,
+  "sheets": [
+    {
+      "id": "col1",
+      "section": "Data",
+      "title": "Group response",
+      "csv_path": "sheets/col1.csv",
+      "crc32": 4146007232
+    },
+    {
+      "id": "xy1",
+      "section": "Data",
+      "title": "Dose response",
+      "csv_path": "sheets/xy1.csv",
+      "crc32": 436979883
+    },
+    {
+      "id": "grp1",
+      "section": "Data",
+      "title": "Two factors",
+      "csv_path": "sheets/grp1.csv",
+      "crc32": 1214772681
+    },
+    {
+      "id": "res-anova",
+      "section": "Analyses",
+      "title": "Welch's ANOVA",
+      "csv_path": null,
+      "crc32": null
+    },
+    {
+      "id": "res-fit",
+      "section": "Analyses",
+      "title": "Nonlinear regression (log(agonist) vs. response — 4PL)",
+      "csv_path": null,
+      "crc32": null
+    },
+    {
+      "id": "res-two-way",
+      "section": "Analyses",
+      "title": "Two-way ANOVA",
+      "csv_path": null,
+      "crc32": null
+    },
+    {
+      "id": "g-col",
+      "section": "Graphs",
+      "title": "",
+      "csv_path": null,
+      "crc32": null
+    },
+    {
+      "id": "g-xy",
+      "section": "Graphs",
+      "title": "",
+      "csv_path": null,
+      "crc32": null
+    },
+    {
+      "id": "g-grp",
+      "section": "Graphs",
+      "title": "",
+      "csv_path": null,
+      "crc32": null
+    }
+  ]
+}

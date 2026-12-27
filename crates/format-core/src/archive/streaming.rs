@@ -20,7 +20,7 @@ use crate::error::FormatError;
 pub use self::dom_budget::{BoundedJsonOutcome, parse_bounded_json_outcome};
 use self::dom_budget::{BoundedValueSeed, BoundedValueVisitor, JsonDomBudget};
 use super::io::clamp_peek_schema_version;
-use super::migration::{migrate_document_json, migrate_v8_streamed_data_sheets};
+use super::migration::{FIRST_TYPED_COMPATIBLE_SCHEMA_VERSION, migrate_document_json, migrate_v8_streamed_data_sheets};
 use super::validation::{MAX_CHECKPOINTS_PER_PROJECT, validate_post_parse_document};
 use super::{ASSETS_DIR, AssetManifestEntry};
 
@@ -1699,26 +1699,36 @@ pub(super) fn parse_and_migrate_document_with_mode(
     }
     if doc_version == CURRENT_SCHEMA_VERSION && has_explicit_version {
         let doc = parse_current_document(doc_bytes, mode, &mut warnings)?;
-        Ok((doc, warnings, true))
-    } else {
-        let streamed = match parse_streamed_document_outcome_with_mode(doc_bytes, mode) {
-            StreamedDocumentOutcome::Parsed(doc) => *doc,
-            StreamedDocumentOutcome::NonObject => {
-                return Err(FormatError::Json(String::from("expected ProjectDocument JSON object")));
-            }
-            StreamedDocumentOutcome::BudgetExceeded(err) | StreamedDocumentOutcome::DataError(err) | StreamedDocumentOutcome::SyntaxOrType(err) => {
-                return Err(err);
-            }
-        };
-        warnings.extend(streamed.warnings);
-        let waffle_count = count_legacy_waffle_layouts_in_json(&streamed.meta_doc);
-        if waffle_count > 0 {
-            warnings.push(format!("normalized {waffle_count} legacy `Waffle10x10` Parts-of-Whole series to `Donut` layout"));
-        }
-        let migrated_value = migrate_document_json(streamed.meta_doc, doc_version)?;
-        let doc = finalize_and_migrate_streamed_document(migrated_value, streamed.heavy, doc_version, mode, &mut warnings)?;
-        Ok((doc, warnings, false))
+        return Ok((doc, warnings, true));
     }
+    // Reading these versions as typed data keeps the documented size limits; the JSON tree below has a much
+    // smaller memory budget. Files that leave out fields fall through to the migration steps, which add them.
+    if doc_version >= FIRST_TYPED_COMPATIBLE_SCHEMA_VERSION && has_explicit_version {
+        let mut typed_warnings = Vec::new();
+        if let Ok(mut doc) = parse_current_document(doc_bytes, mode, &mut typed_warnings) {
+            for rs in &mut doc.result_sheets {
+                rs.analysis.id = rs.id.clone();
+            }
+            return Ok((doc, typed_warnings, true));
+        }
+    }
+    let streamed = match parse_streamed_document_outcome_with_mode(doc_bytes, mode) {
+        StreamedDocumentOutcome::Parsed(doc) => *doc,
+        StreamedDocumentOutcome::NonObject => {
+            return Err(FormatError::Json(String::from("expected ProjectDocument JSON object")));
+        }
+        StreamedDocumentOutcome::BudgetExceeded(err) | StreamedDocumentOutcome::DataError(err) | StreamedDocumentOutcome::SyntaxOrType(err) => {
+            return Err(err);
+        }
+    };
+    warnings.extend(streamed.warnings);
+    let waffle_count = count_legacy_waffle_layouts_in_json(&streamed.meta_doc);
+    if waffle_count > 0 {
+        warnings.push(format!("normalized {waffle_count} legacy `Waffle10x10` Parts-of-Whole series to `Donut` layout"));
+    }
+    let migrated_value = migrate_document_json(streamed.meta_doc, doc_version)?;
+    let doc = finalize_and_migrate_streamed_document(migrated_value, streamed.heavy, doc_version, mode, &mut warnings)?;
+    Ok((doc, warnings, false))
 }
 
 pub(super) fn hydrate_archive_image_assets(

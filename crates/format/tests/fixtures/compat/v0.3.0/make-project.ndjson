@@ -1,0 +1,21 @@
+# Builds project.curvebook, project.curvebook.d and project.cbtemplate in this folder with the v0.3.0 CLI.
+# Rebuild only from the v0.3.0 tag; a file saved by any later build defeats the purpose of the fixture:
+#   curvebook-cli run make-project.ndjson --workdir .
+# Data are invented round numbers.
+{"cmd": "sheet.createData", "params": {"sheet_id": "col1", "title": "Group response", "kind": "column", "cols": 3, "rows": 4}}
+{"cmd": "table.setCells", "params": {"sheet_id": "col1", "edits": [{"row": 0, "col": 0, "value": 9.0}, {"row": 1, "col": 0, "value": 10.0}, {"row": 2, "col": 0, "value": 11.0}, {"row": 3, "col": 0, "value": 10.0}, {"row": 0, "col": 1, "value": 13.0}, {"row": 1, "col": 1, "value": 14.0}, {"row": 2, "col": 1, "value": 15.0}, {"row": 3, "col": 1, "value": 14.0}, {"row": 0, "col": 2, "value": 21.0}, {"row": 1, "col": 2, "value": 22.0}, {"row": 2, "col": 2, "value": 23.0}, {"row": 3, "col": 2, "value": 22.0}]}}
+{"cmd": "stats.run", "params": {"sheet_id": "res-anova", "source_sheet_id": "col1", "kind": "one_way_anova"}}
+{"cmd": "graph.create", "params": {"sheet_id": "g-col", "data_sheet_id": "col1", "kind": "column"}}
+{"cmd": "sheet.createData", "params": {"sheet_id": "xy1", "title": "Dose response", "kind": "xy", "cols": 1, "rows": 6}}
+{"cmd": "table.setXCells", "params": {"sheet_id": "xy1", "values": [-9.0, -8.0, -7.0, -6.0, -5.0, -4.0]}}
+{"cmd": "table.setCells", "params": {"sheet_id": "xy1", "edits": [{"row": 0, "col": 0, "value": 0.8}, {"row": 1, "col": 0, "value": 2.6}, {"row": 2, "col": 0, "value": 25.1}, {"row": 3, "col": 0, "value": 74.9}, {"row": 4, "col": 0, "value": 97.4}, {"row": 5, "col": 0, "value": 99.2}]}}
+{"cmd": "fit.run", "params": {"sheet_id": "res-fit", "source_sheet_id": "xy1", "kind": "nonlinear"}}
+{"cmd": "graph.create", "params": {"sheet_id": "g-xy", "data_sheet_id": "xy1", "kind": "xy"}}
+{"cmd": "sheet.createData", "params": {"sheet_id": "grp1", "title": "Two factors", "kind": "grouped", "cols": 2, "rows": 3, "replicates": 3}}
+{"cmd": "table.setCells", "params": {"sheet_id": "grp1", "edits": [{"row": 0, "col": 0, "subcol": 0, "value": 10.0}, {"row": 0, "col": 0, "subcol": 1, "value": 11.0}, {"row": 0, "col": 0, "subcol": 2, "value": 12.0}, {"row": 0, "col": 1, "subcol": 0, "value": 14.0}, {"row": 0, "col": 1, "subcol": 1, "value": 15.0}, {"row": 0, "col": 1, "subcol": 2, "value": 17.0}, {"row": 1, "col": 0, "subcol": 0, "value": 20.0}, {"row": 1, "col": 0, "subcol": 1, "value": 22.0}, {"row": 1, "col": 0, "subcol": 2, "value": 21.0}, {"row": 1, "col": 1, "subcol": 0, "value": 30.0}, {"row": 1, "col": 1, "subcol": 1, "value": 33.0}, {"row": 1, "col": 1, "subcol": 2, "value": 31.0}, {"row": 2, "col": 0, "subcol": 0, "value": 15.0}, {"row": 2, "col": 0, "subcol": 1, "value": 16.0}, {"row": 2, "col": 0, "subcol": 2, "value": 18.0}, {"row": 2, "col": 1, "subcol": 0, "value": 19.0}, {"row": 2, "col": 1, "subcol": 1, "value": 20.0}, {"row": 2, "col": 1, "subcol": 2, "value": 22.0}]}}
+{"cmd": "stats.run", "params": {"sheet_id": "res-two-way", "source_sheet_id": "grp1", "kind": "two_way_anova"}}
+{"cmd": "graph.create", "params": {"sheet_id": "g-grp", "data_sheet_id": "grp1"}}
+{"cmd": "project.createCheckpoint", "params": {"name": "Before review", "id": "cp-1", "note": "Fixture checkpoint"}}
+{"cmd": "project.save", "params": {"path": "project.curvebook"}}
+{"cmd": "project.save", "params": {"path": "project.curvebook.d", "unpacked": true}}
+{"cmd": "project.saveTemplate", "params": {"path": "project.cbtemplate"}}

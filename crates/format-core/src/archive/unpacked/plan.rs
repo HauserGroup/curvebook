@@ -476,7 +476,10 @@ where
     if failures.is_empty() { Ok(()) } else { Err(failures) }
 }
 
-pub(super) fn prune_stale_unpacked_files(root: &ConfinedDir, prior_paths: &[String], expected_paths: &HashSet<String>) -> Result<(), FormatError> {
+/// Remove files of deleted sheets and images. Runs after the new project is in place and nothing refers to these
+/// files any more, so a file that cannot be removed is a warning, not an error.
+pub(super) fn prune_stale_unpacked_files(root: &ConfinedDir, prior_paths: &[String], expected_paths: &HashSet<String>) -> Vec<String> {
+    let mut warnings = Vec::new();
     for rel in prior_paths {
         if expected_paths.contains(rel) || !validate_tracked_subpath(rel) {
             continue;
@@ -484,8 +487,9 @@ pub(super) fn prune_stale_unpacked_files(root: &ConfinedDir, prior_paths: &[Stri
         if let Ok(Some(meta)) = root.symlink_metadata_if_exists(Path::new(rel))
             && !meta.is_symlink
             && meta.is_file
+            && let Err(err) = root.remove_file(Path::new(rel))
         {
-            root.remove_file(Path::new(rel)).map_err(|e| map_confined_err(e, rel))?;
+            warnings.push(format!("The project was saved, but `{rel}`, which it no longer uses, could not be removed: {err}"));
         }
     }
 
@@ -500,5 +504,5 @@ pub(super) fn prune_stale_unpacked_files(root: &ConfinedDir, prior_paths: &[Stri
             let _ = root.remove_dir(Path::new(subdir));
         }
     }
-    Ok(())
+    warnings
 }
