@@ -463,9 +463,12 @@ fn r1_s09_05_end_and_middle_anchor_offsets_match_text_crate_widths() {
         let (tm_x, _) = extract_first_tm_xy(&stream).expect("Tm missing");
         let unkerned_w: f64 =
             label.chars().map(|ch| curvebook_text::metrics::char_advance_pt(ch, 10.0, SpanWeight::Regular, curvebook_text::SpanSlope::Upright)).sum();
-        let expected = 300.0 - unkerned_w;
-        assert!((tm_x - expected).abs() < 0.02, "label={label:?}: pdf tm_x={tm_x:.3} expected={expected:.3}");
         let kerned_w = measure_text_pt(&rich, 10.0).width_pt;
+        // Embedded TrueType faces emit `harfrust` `TJ` kerning matching `measure_text_pt`;
+        // Core-14 single-byte fallback emits unkerned `Tj`.
+        let expected_w = if curvebook_text::ExportTypography::global_default().has_primary_face() { kerned_w } else { unkerned_w };
+        let expected = 300.0 - expected_w;
+        assert!((tm_x - expected).abs() < 0.02, "label={label:?}: pdf tm_x={tm_x:.3} expected={expected:.3}");
         assert!(kerned_w <= unkerned_w + 0.02, "kerned width ({kerned_w:.3}) must not exceed unkerned sum ({unkerned_w:.3})");
     }
 

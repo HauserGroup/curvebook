@@ -9,6 +9,9 @@ use skrifa::MetadataProvider;
 use skrifa::raw::TableProvider;
 use skrifa::raw::collections::IntSet;
 use skrifa::raw::tables::glyf::Glyph;
+use skrifa::raw::tables::gpos::{CursivePos, MarkBasePos, MarkLigPos, MarkMarkPos, PairPos, PositionSubtables, SinglePos, ValueRecord};
+use skrifa::raw::tables::gsub::{AlternateSubst, LigatureSubst, ReverseChainSingleSubst, SingleSubst, SubstitutionSubtables};
+use skrifa::raw::tables::layout::{ChainedSequenceContext, CoverageTable, SequenceContext};
 use skrifa::raw::types::{GlyphId, Tag};
 
 const CMAP_TAG: Tag = Tag::new(b"cmap");
@@ -19,9 +22,11 @@ const CFF2_TAG: Tag = Tag::new(b"CFF2");
 const GLYF_TAG: Tag = Tag::new(b"glyf");
 const LOCA_TAG: Tag = Tag::new(b"loca");
 const POST_TAG: Tag = Tag::new(b"post");
-
-/// Tables that decide kerning, ligatures and mark placement. They refer to glyphs by number.
-const LAYOUT_TAGS: [Tag; 5] = [Tag::new(b"GSUB"), Tag::new(b"GPOS"), Tag::new(b"GDEF"), Tag::new(b"BASE"), Tag::new(b"kern")];
+const GSUB_TAG: Tag = Tag::new(b"GSUB");
+const GPOS_TAG: Tag = Tag::new(b"GPOS");
+const GDEF_TAG: Tag = Tag::new(b"GDEF");
+const BASE_TAG: Tag = Tag::new(b"BASE");
+const KERN_TAG: Tag = Tag::new(b"kern");
 
 /// Tables copied unchanged by [`subset_keeping_layout`].
 const KEPT_TAGS: [Tag; 10] = [
@@ -126,8 +131,9 @@ pub fn embed_font_subset(sfnt_bytes: &[u8], face_index: u32, chars: &[char]) -> 
             if chars.is_empty() {
                 return whole();
             }
-            let has_layout = LAYOUT_TAGS.iter().any(|&tag| font.table_data(tag).is_some());
-            let subset = match (has_layout, cff) {
+            let initial_keep = mapped_glyph_set(&font, chars);
+            let needs_layout = layout_affects_glyphs(&font, &initial_keep);
+            let subset = match (needs_layout, cff) {
                 (false, _) => subset_sfnt(sfnt_bytes, face_index, &font, chars),
                 (true, false) => subset_keeping_layout(&font, chars).map(|data| (data, false)),
                 (true, true) => None,
@@ -183,6 +189,449 @@ fn collect_tables<'a>(font: &skrifa::FontRef<'a>) -> Vec<(Tag, Cow<'a, [u8]>)> {
         .collect()
 }
 
+fn mapped_glyph_set(font: &skrifa::FontRef<'_>, chars: &[char]) -> IntSet<GlyphId> {
+    let charmap = font.charmap();
+    let num_glyphs = font.maxp().ok().map(|m| m.num_glyphs()).unwrap_or(0);
+    let mut keep: IntSet<GlyphId> = IntSet::empty();
+    let _ = keep.insert(GlyphId::NOTDEF);
+    for &ch in chars {
+        if let Some(gid) = charmap.map(ch) {
+            let raw = gid.to_u32();
+            if raw != 0 && (num_glyphs == 0 || raw < u32::from(num_glyphs)) {
+                let _ = keep.insert(gid);
+            }
+        }
+    }
+    keep
+}
+
+fn coverage_intersects(cov: &CoverageTable<'_>, keep: &IntSet<GlyphId>) -> bool {
+    cov.iter().any(|gid| keep.contains(gid))
+}
+
+fn value_record_nonzero(vr: &ValueRecord<'_>) -> bool {
+    vr.x_placement().unwrap_or(0) != 0
+        || vr.y_placement().unwrap_or(0) != 0
+        || vr.x_advance().unwrap_or(0) != 0
+        || vr.y_advance().unwrap_or(0) != 0
+        || vr.x_placement_device().is_some()
+        || vr.y_placement_device().is_some()
+        || vr.x_advance_device().is_some()
+        || vr.y_advance_device().is_some()
+}
+
+fn gsub_affects_glyphs(font: &skrifa::FontRef<'_>, keep: &IntSet<GlyphId>) -> bool {
+    if font.table_data(GSUB_TAG).is_none() {
+        return false;
+    }
+    let Ok(gsub) = font.gsub() else {
+        return true;
+    };
+    let Ok(lookups) = gsub.lookup_list() else {
+        return true;
+    };
+    for lookup in lookups.lookups().iter() {
+        let Ok(lookup) = lookup else {
+            return true;
+        };
+        let Ok(subtables) = lookup.subtables() else {
+            return true;
+        };
+        match subtables {
+            SubstitutionSubtables::Single(subs) => {
+                for sub in subs.iter() {
+                    let Ok(sub) = sub else {
+                        return true;
+                    };
+                    let hit = match sub {
+                        SingleSubst::Format1(f1) => f1.coverage().ok().is_none_or(|cov| coverage_intersects(&cov, keep)),
+                        SingleSubst::Format2(f2) => f2.coverage().ok().is_none_or(|cov| coverage_intersects(&cov, keep)),
+                        _ => true,
+                    };
+                    if hit {
+                        return true;
+                    }
+                }
+            }
+            SubstitutionSubtables::Multiple(subs) => {
+                for sub in subs.iter() {
+                    let Ok(sub) = sub else {
+                        return true;
+                    };
+                    let Ok(cov) = sub.coverage() else {
+                        return true;
+                    };
+                    if coverage_intersects(&cov, keep) {
+                        return true;
+                    }
+                }
+            }
+            SubstitutionSubtables::Alternate(subs) => {
+                for sub in subs.iter() {
+                    let Ok(sub) = sub else {
+                        return true;
+                    };
+                    let hit = match sub {
+                        AlternateSubst::Format1(f1) => f1.coverage().ok().is_none_or(|cov| coverage_intersects(&cov, keep)),
+                        _ => true,
+                    };
+                    if hit {
+                        return true;
+                    }
+                }
+            }
+            SubstitutionSubtables::Ligature(subs) => {
+                for sub in subs.iter() {
+                    let Ok(sub) = sub else {
+                        return true;
+                    };
+                    let hit = match sub {
+                        LigatureSubst::Format1(f1) => f1.coverage().ok().is_none_or(|cov| coverage_intersects(&cov, keep)),
+                        _ => true,
+                    };
+                    if hit {
+                        return true;
+                    }
+                }
+            }
+            SubstitutionSubtables::Contextual(subs) => {
+                for sub in subs.iter() {
+                    let Ok(sub) = sub else {
+                        return true;
+                    };
+                    if seq_context_affects_glyphs(&sub, keep) {
+                        return true;
+                    }
+                }
+            }
+            SubstitutionSubtables::ChainContextual(subs) => {
+                for sub in subs.iter() {
+                    let Ok(sub) = sub else {
+                        return true;
+                    };
+                    if chain_context_affects_glyphs(&sub, keep) {
+                        return true;
+                    }
+                }
+            }
+            SubstitutionSubtables::Reverse(subs) => {
+                for sub in subs.iter() {
+                    let Ok(sub) = sub else {
+                        return true;
+                    };
+                    let hit = match sub {
+                        ReverseChainSingleSubst::Format1(f1) => f1.coverage().ok().is_none_or(|cov| coverage_intersects(&cov, keep)),
+                        _ => true,
+                    };
+                    if hit {
+                        return true;
+                    }
+                }
+            }
+            SubstitutionSubtables::EmptyExtension => {}
+        }
+    }
+    false
+}
+
+fn seq_context_affects_glyphs(sub: &SequenceContext<'_>, keep: &IntSet<GlyphId>) -> bool {
+    match sub {
+        SequenceContext::Format1(f1) => f1.coverage().ok().is_none_or(|cov| coverage_intersects(&cov, keep)),
+        SequenceContext::Format2(f2) => f2.coverage().ok().is_none_or(|cov| coverage_intersects(&cov, keep)),
+        SequenceContext::Format3(f3) => {
+            let covs = f3.coverages();
+            if covs.is_empty() {
+                return false;
+            }
+            covs.iter().all(|c| c.ok().is_none_or(|cov| coverage_intersects(&cov, keep)))
+        }
+        _ => true,
+    }
+}
+
+fn chain_context_affects_glyphs(sub: &ChainedSequenceContext<'_>, keep: &IntSet<GlyphId>) -> bool {
+    match sub {
+        ChainedSequenceContext::Format1(f1) => f1.coverage().ok().is_none_or(|cov| coverage_intersects(&cov, keep)),
+        ChainedSequenceContext::Format2(f2) => f2.coverage().ok().is_none_or(|cov| coverage_intersects(&cov, keep)),
+        ChainedSequenceContext::Format3(f3) => {
+            let inputs = f3.input_coverages();
+            if inputs.is_empty() {
+                return false;
+            }
+            inputs.iter().all(|c| c.ok().is_none_or(|cov| coverage_intersects(&cov, keep)))
+        }
+        _ => true,
+    }
+}
+
+fn pair_pos_affects_glyphs(sub: &PairPos<'_>, keep: &IntSet<GlyphId>) -> bool {
+    match sub {
+        PairPos::Format1(f1) => {
+            let Ok(cov) = f1.coverage() else {
+                return true;
+            };
+            let sets = f1.pair_sets();
+            for (idx, g1) in cov.iter().enumerate() {
+                if !keep.contains(g1) {
+                    continue;
+                }
+                let Ok(pair_set) = sets.get(idx) else {
+                    return true;
+                };
+                for rec in pair_set.pair_value_records().iter() {
+                    let Ok(rec) = rec else {
+                        return true;
+                    };
+                    if keep.contains(GlyphId::from(rec.second_glyph()))
+                        && (value_record_nonzero(rec.value_record1()) || value_record_nonzero(rec.value_record2()))
+                    {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        PairPos::Format2(f2) => {
+            let Ok(cov) = f2.coverage() else {
+                return true;
+            };
+            if !coverage_intersects(&cov, keep) {
+                return false;
+            }
+            let (Ok(cd1), Ok(cd2)) = (f2.class_def1(), f2.class_def2()) else {
+                return true;
+            };
+            let c1_recs = f2.class1_records();
+            let mut classes1 = BTreeSet::new();
+            let mut classes2 = BTreeSet::new();
+            for gid in keep.iter() {
+                let (Ok(c1), Ok(c2)) = (usize::try_from(cd1.get(gid)), usize::try_from(cd2.get(gid))) else {
+                    return true;
+                };
+                if cov.get(gid).is_some() {
+                    classes1.insert(c1);
+                }
+                classes2.insert(c2);
+            }
+            for c1 in classes1 {
+                let Ok(row) = c1_recs.get(c1) else {
+                    return true;
+                };
+                let c2_recs = row.class2_records();
+                for &c2 in &classes2 {
+                    let Ok(cell) = c2_recs.get(c2) else {
+                        return true;
+                    };
+                    if value_record_nonzero(cell.value_record1()) || value_record_nonzero(cell.value_record2()) {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        _ => true,
+    }
+}
+
+fn gpos_affects_glyphs(font: &skrifa::FontRef<'_>, keep: &IntSet<GlyphId>) -> bool {
+    if font.table_data(GPOS_TAG).is_none() {
+        return false;
+    }
+    let Ok(gpos) = font.gpos() else {
+        return true;
+    };
+    let Ok(lookups) = gpos.lookup_list() else {
+        return true;
+    };
+    for lookup in lookups.lookups().iter() {
+        let Ok(lookup) = lookup else {
+            return true;
+        };
+        let Ok(subtables) = lookup.subtables() else {
+            return true;
+        };
+        match subtables {
+            PositionSubtables::Single(subs) => {
+                for sub in subs.iter() {
+                    let Ok(sub) = sub else {
+                        return true;
+                    };
+                    let hit = match sub {
+                        SinglePos::Format1(f1) => f1.coverage().ok().is_none_or(|cov| coverage_intersects(&cov, keep)),
+                        SinglePos::Format2(f2) => f2.coverage().ok().is_none_or(|cov| coverage_intersects(&cov, keep)),
+                        _ => true,
+                    };
+                    if hit {
+                        return true;
+                    }
+                }
+            }
+            PositionSubtables::Pair(subs) => {
+                for sub in subs.iter() {
+                    let Ok(sub) = sub else {
+                        return true;
+                    };
+                    if pair_pos_affects_glyphs(&sub, keep) {
+                        return true;
+                    }
+                }
+            }
+            PositionSubtables::Cursive(subs) => {
+                for sub in subs.iter() {
+                    let Ok(sub) = sub else {
+                        return true;
+                    };
+                    let hit = match sub {
+                        CursivePos::Format1(f1) => f1.coverage().ok().is_none_or(|cov| coverage_intersects(&cov, keep)),
+                        _ => true,
+                    };
+                    if hit {
+                        return true;
+                    }
+                }
+            }
+            PositionSubtables::MarkToBase(subs) => {
+                for sub in subs.iter() {
+                    let Ok(sub) = sub else {
+                        return true;
+                    };
+                    let hit = match sub {
+                        MarkBasePos::Format1(f1) => {
+                            let (Ok(mc), Ok(bc)) = (f1.mark_coverage(), f1.base_coverage()) else {
+                                return true;
+                            };
+                            coverage_intersects(&mc, keep) && coverage_intersects(&bc, keep)
+                        }
+                        _ => true,
+                    };
+                    if hit {
+                        return true;
+                    }
+                }
+            }
+            PositionSubtables::MarkToLig(subs) => {
+                for sub in subs.iter() {
+                    let Ok(sub) = sub else {
+                        return true;
+                    };
+                    let hit = match sub {
+                        MarkLigPos::Format1(f1) => {
+                            let (Ok(mc), Ok(lc)) = (f1.mark_coverage(), f1.ligature_coverage()) else {
+                                return true;
+                            };
+                            coverage_intersects(&mc, keep) && coverage_intersects(&lc, keep)
+                        }
+                        _ => true,
+                    };
+                    if hit {
+                        return true;
+                    }
+                }
+            }
+            PositionSubtables::MarkToMark(subs) => {
+                for sub in subs.iter() {
+                    let Ok(sub) = sub else {
+                        return true;
+                    };
+                    let hit = match sub {
+                        MarkMarkPos::Format1(f1) => {
+                            let (Ok(m1), Ok(m2)) = (f1.mark1_coverage(), f1.mark2_coverage()) else {
+                                return true;
+                            };
+                            coverage_intersects(&m1, keep) && coverage_intersects(&m2, keep)
+                        }
+                        _ => true,
+                    };
+                    if hit {
+                        return true;
+                    }
+                }
+            }
+            PositionSubtables::Contextual(subs) => {
+                for sub in subs.iter() {
+                    let Ok(sub) = sub else {
+                        return true;
+                    };
+                    if seq_context_affects_glyphs(&sub, keep) {
+                        return true;
+                    }
+                }
+            }
+            PositionSubtables::ChainContextual(subs) => {
+                for sub in subs.iter() {
+                    let Ok(sub) = sub else {
+                        return true;
+                    };
+                    if chain_context_affects_glyphs(&sub, keep) {
+                        return true;
+                    }
+                }
+            }
+            PositionSubtables::EmptyExtension => {}
+        }
+    }
+    false
+}
+
+fn read_u16_be(bytes: &[u8], off: usize) -> Option<u16> {
+    let s = bytes.get(off..off.checked_add(2)?)?;
+    Some(u16::from_be_bytes([*s.first()?, *s.get(1)?]))
+}
+
+fn kern_affects_glyphs(font: &skrifa::FontRef<'_>, keep: &IntSet<GlyphId>) -> bool {
+    let Some(data) = font.table_data(KERN_TAG) else {
+        return false;
+    };
+    let bytes = data.as_bytes();
+    let (Some(version), Some(n_tables)) = (read_u16_be(bytes, 0), read_u16_be(bytes, 2)) else {
+        return true;
+    };
+    if version != 0 {
+        return true;
+    }
+    let mut off = 4usize;
+    for _ in 0..n_tables {
+        let (Some(sub_ver), Some(sub_len), Some(cov)) = (read_u16_be(bytes, off), read_u16_be(bytes, off + 2), read_u16_be(bytes, off + 4)) else {
+            return true;
+        };
+        let Some(sub_end) = off.checked_add(usize::from(sub_len)) else {
+            return true;
+        };
+        let format = cov >> 8;
+        if sub_ver != 0 || format != 0 || sub_end > bytes.len() || sub_len < 14 {
+            return true;
+        }
+        let Some(n_pairs) = read_u16_be(bytes, off + 6) else {
+            return true;
+        };
+        let pairs_start = off + 14;
+        let Some(pairs_bytes) = usize::from(n_pairs).checked_mul(6) else {
+            return true;
+        };
+        let Some(pairs_end) = pairs_start.checked_add(pairs_bytes) else {
+            return true;
+        };
+        if pairs_end > sub_end {
+            return true;
+        }
+        for i in 0..usize::from(n_pairs) {
+            let p = pairs_start + i * 6;
+            let (Some(left), Some(right), Some(val)) = (read_u16_be(bytes, p), read_u16_be(bytes, p + 2), read_u16_be(bytes, p + 4)) else {
+                return true;
+            };
+            if val != 0 && keep.contains(GlyphId::from(left)) && keep.contains(GlyphId::from(right)) {
+                return true;
+            }
+        }
+        off = sub_end;
+    }
+    false
+}
+
+fn layout_affects_glyphs(font: &skrifa::FontRef<'_>, keep: &IntSet<GlyphId>) -> bool {
+    font.table_data(BASE_TAG).is_some() || gsub_affects_glyphs(font, keep) || gpos_affects_glyphs(font, keep) || kern_affects_glyphs(font, keep)
+}
+
 /// Subset a TrueType face without renumbering its glyphs, so that its layout tables stay valid.
 ///
 /// Every glyph that a substitution or a composite outline can reach from `chars` keeps its outline;
@@ -206,7 +655,7 @@ fn subset_keeping_layout(font: &skrifa::FontRef<'_>, chars: &[char]) -> Option<V
     let mut keep: IntSet<GlyphId> = IntSet::empty();
     let _ = keep.insert(GlyphId::NOTDEF);
     keep.extend(map.iter().map(|&(_, gid)| GlyphId::from(gid)));
-    if font.table_data(Tag::new(b"GSUB")).is_some() {
+    if font.table_data(GSUB_TAG).is_some() {
         font.gsub().ok()?.closure_glyphs_with_num_glyphs(&IntSet::all(), &mut keep, u32::from(num_glyphs)).ok()?;
     }
     let mut pending: Vec<GlyphId> = keep.iter().collect();
@@ -218,9 +667,9 @@ fn subset_keeping_layout(font: &skrifa::FontRef<'_>, chars: &[char]) -> Option<V
 
     let outlines = font.table_data(GLYF_TAG)?.as_bytes();
     let mut new_glyf: Vec<u8> = Vec::new();
-    let mut new_loca: Vec<u8> = Vec::with_capacity((usize::from(num_glyphs) + 1) * 4);
+    let mut offsets: Vec<u32> = Vec::with_capacity(usize::from(num_glyphs) + 1);
     for gid in 0..num_glyphs {
-        new_loca.extend_from_slice(&u32::try_from(new_glyf.len()).ok()?.to_be_bytes());
+        offsets.push(u32::try_from(new_glyf.len()).ok()?);
         if keep.contains(GlyphId::from(gid)) {
             let idx = usize::from(gid);
             let (start, end) = (usize::try_from(loca.get_raw(idx)?).ok()?, usize::try_from(loca.get_raw(idx + 1)?).ok()?);
@@ -228,12 +677,37 @@ fn subset_keeping_layout(font: &skrifa::FontRef<'_>, chars: &[char]) -> Option<V
             new_glyf.resize(new_glyf.len().next_multiple_of(4), 0);
         }
     }
-    new_loca.extend_from_slice(&u32::try_from(new_glyf.len()).ok()?.to_be_bytes());
+    offsets.push(u32::try_from(new_glyf.len()).ok()?);
+
+    let short_loca = new_glyf.len() <= 131_070;
+    let index_to_loc_format: i16 = if short_loca { 0 } else { 1 };
+    let mut new_loca: Vec<u8> = Vec::with_capacity(offsets.len() * if short_loca { 2 } else { 4 });
+    for off in offsets {
+        if short_loca {
+            let half = u16::try_from(off / 2).ok()?;
+            new_loca.extend_from_slice(&half.to_be_bytes());
+        } else {
+            new_loca.extend_from_slice(&off.to_be_bytes());
+        }
+    }
 
     let mut head = font.table_data(HEAD_TAG)?.as_bytes().to_vec();
-    head.get_mut(50..52)?.copy_from_slice(&1i16.to_be_bytes()); // indexToLocFormat: 32-bit offsets
-    let mut tables: Vec<(Tag, Cow<'_, [u8]>)> =
-        KEPT_TAGS.iter().chain(&LAYOUT_TAGS).filter_map(|&tag| font.table_data(tag).map(|data| (tag, Cow::Borrowed(data.as_bytes())))).collect();
+    head.get_mut(50..52)?.copy_from_slice(&index_to_loc_format.to_be_bytes());
+    let keep_gsub = gsub_affects_glyphs(font, &keep);
+    let keep_gpos = gpos_affects_glyphs(font, &keep);
+    let keep_gdef = keep_gsub || keep_gpos;
+    let keep_base = font.table_data(BASE_TAG).is_some();
+    let keep_kern = kern_affects_glyphs(font, &keep);
+    let mut tables: Vec<(Tag, Cow<'_, [u8]>)> = KEPT_TAGS
+        .iter()
+        .copied()
+        .chain(keep_gsub.then_some(GSUB_TAG))
+        .chain(keep_gpos.then_some(GPOS_TAG))
+        .chain(keep_gdef.then_some(GDEF_TAG))
+        .chain(keep_base.then_some(BASE_TAG))
+        .chain(keep_kern.then_some(KERN_TAG))
+        .filter_map(|tag| font.table_data(tag).map(|data| (tag, Cow::Borrowed(data.as_bytes()))))
+        .collect();
     tables.push((HEAD_TAG, Cow::Owned(head)));
     tables.push((GLYF_TAG, Cow::Owned(new_glyf)));
     tables.push((LOCA_TAG, Cow::Owned(new_loca)));
@@ -542,10 +1016,19 @@ mod tests {
         let sub = embed_font_subset(&whole, 0, &['1']).expect("subset");
         assert_eq!(sfnt_checksum(&sub.data), 0xB1B0_AFBA);
         let font = skrifa::FontRef::new(&sub.data).expect("font");
+        assert_eq!(font.head().expect("head").index_to_loc_format(), 0, "compact layout subset should use 16-bit loca");
         let (loca, glyf) = (font.loca(None).expect("loca"), font.glyf().expect("glyf"));
         let outlined: Vec<u32> = (0..5).filter(|&g| loca.get(g.into(), &glyf).expect("entry").glyph().is_some()).collect();
         assert_eq!(outlined, vec![0, 3, 4], "only .notdef, `1` and its tabular form");
         assert!(font.charmap().map('A').is_none());
+
+        // When no layout lookup or kern pair applies to the requested chars, use compact renumbering subset.
+        let inert = embed_font_subset(&whole, 0, &['A']).expect("inert layout subset");
+        assert!(inert.subset);
+        assert_eq!(sfnt_checksum(&inert.data), 0xB1B0_AFBA);
+        let inert_font = skrifa::FontRef::new(&inert.data).expect("inert font");
+        assert!(inert_font.charmap().map('A').is_some());
+        assert!(inert_font.maxp().expect("maxp").num_glyphs() <= 3, "inert layout tables should allow full renumbering subset");
     }
 
     /// Give every glyph of a font without outlines the same triangle.
