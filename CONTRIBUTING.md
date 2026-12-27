@@ -138,7 +138,7 @@ When folders are reorganized, update this table and the slice list in [`audit_re
 
 ## 5. AI Coding Agents
 
-AI assistants working in this repository must read [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md) (which pulls in [docs/pitfalls.md](docs/pitfalls.md)) before making edits, respect non-overlapping crate ownership (`CARGO_TARGET_DIR` isolation for parallel agents), and never invent unimplemented abstractions in docs or skip failed checks.
+AI assistants working in this repository must read [AGENTS.md](AGENTS.md) and [docs/pitfalls.md](docs/pitfalls.md) before making edits, respect non-overlapping crate ownership (`CARGO_TARGET_DIR` isolation for parallel agents), and never invent unimplemented abstractions in docs or skip failed checks.
 
 ---
 
