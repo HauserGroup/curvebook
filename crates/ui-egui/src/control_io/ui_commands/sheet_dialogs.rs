@@ -202,7 +202,7 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
         a.canvas_dialogs.open_equalize_scaling(d, sid)
     }),
     SheetDialogSpec::custom("ui.table.randomizeGroups", "RandomizeGroups", SheetDialogTarget::None, |a, d, _, _| {
-        let seed = curvebook_platform::random_js_safe_seed().unwrap_or(1);
+        let seed = crate::fresh_seed::fresh_random_seed()?;
         a.canvas_dialogs.open_randomize_groups_with_seed(d, seed);
         a.egui_views.stats_modals.numeric_field_errors.remove("rand_groups.seed");
         a.egui_views.stats_modals.open_generation = a.egui_views.stats_modals.open_generation.wrapping_add(1);
@@ -213,15 +213,13 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
         "subject_count": a.canvas_dialogs.randomize_groups.subject_count,
         "seed": a.canvas_dialogs.randomize_groups.seed,
     })),
-    SheetDialogSpec::sheet("ui.table.randomSampleRows", "RandomSampleRows", SheetDialogTarget::DataSource, |a, d, sid| {
-        let seed = curvebook_platform::random_js_safe_seed().unwrap_or(1);
-        if a.canvas_dialogs.open_random_sample_rows_with_seed(d, Some(sid), seed) {
-            a.egui_views.stats_modals.numeric_field_errors.remove("rand_sample.seed");
-            a.egui_views.stats_modals.open_generation = a.egui_views.stats_modals.open_generation.wrapping_add(1);
-            true
-        } else {
-            false
-        }
+    SheetDialogSpec::custom("ui.table.randomSampleRows", "RandomSampleRows", SheetDialogTarget::DataSource, |a, d, id, _| {
+        let seed = crate::fresh_seed::fresh_random_seed()?;
+        let opened = id.is_some() && a.canvas_dialogs.open_random_sample_rows_with_seed(d, id, seed);
+        require_open_ok(opened, SheetDialogTarget::DataSource, id)?;
+        a.egui_views.stats_modals.numeric_field_errors.remove("rand_sample.seed");
+        a.egui_views.stats_modals.open_generation = a.egui_views.stats_modals.open_generation.wrapping_add(1);
+        Ok(())
     })
     .extra(|a| json!({
         "sample_size": a.canvas_dialogs.random_sample_rows.sample_size,

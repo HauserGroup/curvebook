@@ -14,6 +14,7 @@ pub mod control_io;
 pub mod dialogs_canvas;
 pub mod egui_shell;
 pub(crate) use curvebook_ui_os::font_discovery;
+mod fresh_seed;
 pub mod grid_view;
 mod headless_render;
 pub mod i18n;

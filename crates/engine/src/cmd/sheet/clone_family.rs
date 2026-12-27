@@ -1009,7 +1009,13 @@ pub(crate) fn exec_sheet_clone_pipeline(ctx: &mut Ctx<'_>, parsed: ClonePipeline
             .map(DataSheet::kind)
     };
     let override_subcolumn_mode = match parsed.override_subcolumn_mode.as_ref() {
-        Some(v) if !v.is_null() => Some(parse_subcolumn_mode(Some(v), parsed.override_replicates.unwrap_or(1), source_kind)?),
+        Some(v) if !v.is_null() => Some(parse_subcolumn_mode(Some(v), parsed.override_replicates, source_kind).map_err(|mut err| {
+            if err.details == Some(json!({ "pointer": "/replicates" })) {
+                err.details = Some(json!({ "pointer": "/override_replicates" }));
+                err.remediation = Some(String::from(r#"Add the count, for example `"override_replicates": 3`, or pass `{"RawReplicates": 3}`."#));
+            }
+            err
+        })?),
         _ => None,
     };
     let req = FamilyCloneOptions {

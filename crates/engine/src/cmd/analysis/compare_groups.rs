@@ -3,7 +3,8 @@
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, AncovaSpec, CmhSpec, ContingencyMethod, ContingencySpec, DataSheet, FactorialAnovaSpec, KappaWeighting, LeveneCenter,
     LeveneTestSpec, MultipleRowTestsSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, NestedAnalysisSpec, OneWayAnovaSpec,
-    OneWayMethod, RepeatedMeasuresDesign, RmSphericityCorrection, SumOfSquaresType, TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole,
+    OneWayMethod, RepeatedMeasuresDesign, ResultSheet, RmSphericityCorrection, SumOfSquaresType, SurvivalAnalysisSpec, TableArchetype,
+    TwoGroupMethod, TwoGroupSpec, VariableRole,
 };
 use serde_json::Value;
 
@@ -864,4 +865,32 @@ fn parse_opt_expected_proportions(val: &Value) -> Result<Option<Vec<f64>>, Engin
         return Err(bad_input("`expected_proportions` must have positive sum"));
     }
     Ok(Some(out))
+}
+
+/// The requested multiple-comparisons method and the one that ran, or `None` when the result holds
+/// no multiple comparisons.
+pub(super) fn multiplicity_methods(res: &ResultSheet) -> Option<(MultiplicityMethod, MultiplicityMethod)> {
+    if res.pairwise_comparisons.is_empty() {
+        return None;
+    }
+    match &res.analysis.kind {
+        AnalysisKind::OneWayAnova(spec) => Some((spec.multiplicity.method, curvebook_stats::anova::executed_one_way_multiplicity_method(spec))),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
+            Some((multiplicity.method, curvebook_stats::survival::executed_survival_multiplicity_method(multiplicity)))
+        }
+        // These refuse a method they cannot run, so the requested one is the one that ran.
+        AnalysisKind::Ancova(spec) => Some((spec.multiplicity.method, spec.multiplicity.method)),
+        AnalysisKind::FactorialAnova(spec) => Some((spec.multiplicity.method, spec.multiplicity.method)),
+        AnalysisKind::NestedComparison(spec) => Some((spec.multiplicity.method, spec.multiplicity.method)),
+        AnalysisKind::MultipleRowTTests(spec) => Some((spec.multiplicity.method, spec.multiplicity.method)),
+        _ => None,
+    }
+}
+
+/// Tell the caller when an analysis replaced the requested multiple-comparisons method.
+pub(super) fn replaced_multiplicity_warning(res: &ResultSheet) -> Option<String> {
+    let (requested, executed) = multiplicity_methods(res).filter(|(requested, executed)| requested != executed)?;
+    let name = |method: MultiplicityMethod| format!("{method:?}").split(' ').next().unwrap_or_default().to_owned();
+    let used = if executed == MultiplicityMethod::None { String::from("no adjustment") } else { name(executed) };
+    Some(format!("multiple comparisons used {used}: this test does not support the requested {}", name(requested)))
 }

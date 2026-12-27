@@ -62,6 +62,7 @@ pub(super) struct BatchInputSpec {
     pub(super) sheet: Option<String>,
     pub(super) kind: Option<String>,
     pub(super) subcolumn_mode: Option<String>,
+    pub(super) replicates: Option<usize>,
     pub(super) delimiter: Option<String>,
     pub(super) decimal_separator: Option<String>,
 }

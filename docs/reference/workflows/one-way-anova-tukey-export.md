@@ -56,9 +56,9 @@ This guide uses the built-in **Cytokine Dose Screen** Column table (cytokine rel
 
 1. With the results sheet open, choose **Analyze › Change Analysis Parameters…** (`Cmd/Ctrl+Shift+R`).
 2. On **Experimental Design**, click **Ordinary** (for equal variances). CurveBook switches **Multiple Comparisons** to **Tukey HSD** automatically.
-3. Click **OK**. (Enable **Effect sizes** on **Options** as well if you want *R*², η², and ω².)
+3. Click **OK**.
 
-**You should see:** ordinary one-way ANOVA (*F* = 599.94, *P* < 0.0001; *R*² = 0.989 with effect sizes) and a **Multiple comparisons** tab with mean differences, 95% confidence intervals, and Tukey-adjusted *P* values for every pair (all six pairs *P* < 0.0001).
+**You should see:** ordinary one-way ANOVA (*F* = 599.94, *P* < 0.0001; *R*² = 0.989) and a **Multiple comparisons** tab with mean differences, 95% confidence intervals, and Tukey-adjusted *P* values for every pair (all six pairs *P* < 0.0001).
 
 ### 4. Check assumptions and switch tests if needed {#anova-switch}
 

@@ -1351,3 +1351,15 @@ fn zero_x_substitute_names_its_unit_and_previews_the_transformed_value() {
     assert_eq!(zero_x_label_and_placeholder(log10), (String::from("Substitute for X = 0:"), String::from("Optional")));
     assert_eq!(zero_x_preview(0.001, log10, &locale), "X=0 \u{2192} 0.001 \u{2192} -3");
 }
+
+#[test]
+fn row_sample_dialog_leaves_the_seed_empty_when_the_random_source_fails() {
+    use super::TransformModalKind;
+
+    let mut state = TransformModalsEguiState::default();
+    crate::fresh_seed::tests::RANDOM_SOURCE_FAILS.set(true);
+    super::sync_standalone_transform_state(TransformModalKind::RandomSample, &mut state);
+    assert_eq!(state.random_sample.seed_draft, "", "the user must type a seed; none may be made up");
+    let err = super::random_sample::validate_and_build_random_sample_spec(None, &state, None).unwrap_err();
+    assert!(err.contains("RNG seed must be a whole number"), "{err}");
+}

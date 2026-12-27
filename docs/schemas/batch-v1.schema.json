@@ -465,6 +465,14 @@
             "null"
           ]
         },
+        "replicates": {
+          "maximum": 512,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "sheet": {
           "maxLength": 4096,
           "minLength": 1,

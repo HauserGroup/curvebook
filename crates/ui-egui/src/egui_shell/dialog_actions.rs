@@ -485,7 +485,7 @@ fn stage_pending_analysis_create(app: &mut UiApp, pending_extract: Option<(Sheet
     if let AnalysisKind::Transform(curvebook_doc::TransformAnalysisSpec::RandomSample { ref mut seed, .. }) = kind
         && app.canvas_dialogs.analyze.sample_seed.is_none()
     {
-        *seed = curvebook_platform::random_js_safe_seed().unwrap_or(1);
+        *seed = crate::fresh_seed::fresh_random_seed()?;
     }
     let seed_id = SheetId::try_new("pending-analysis").map_err(|e| EngineError::with_code(ErrorCode::InternalError, e.to_string()))?;
     let mut spec = AnalysisSpec::new(seed_id, src_id, kind).map_err(|e| bad_input(e.to_string()))?;
@@ -730,7 +730,7 @@ fn execute_analyze_intent_atomically(
             && app.canvas_dialogs.analyze.sample_seed.is_none()
             && let Some(seed_slot) = intent.params.pointer_mut("/kind/Transform/RandomSample/seed")
         {
-            *seed_slot = json!(curvebook_platform::random_js_safe_seed().unwrap_or(1));
+            *seed_slot = json!(crate::fresh_seed::fresh_random_seed()?);
         }
         let is_create_cmd = matches!(intent.command_id.as_str(), "analysis.run" | "fit.run" | "analysis.add");
         if matches!(intent.command_id.as_str(), "analysis.run" | "analysis.updateParams" | "fit.run" | "stats.run" | "transform.run" | "analysis.add")

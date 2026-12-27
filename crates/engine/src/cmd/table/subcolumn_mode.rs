@@ -330,8 +330,7 @@ pub(crate) fn exec_set_subcolumn_mode(ctx: &mut Ctx<'_>, p: SetSubcolumnModePara
         .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("data sheet `{}` not found", sheet_id.as_str())))?;
 
     let (kind, current_mode, data_sets, x_subs, x_slots) = current_mode_and_datasets(target_ds)?;
-    let replicates = p.replicates.unwrap_or(1);
-    let target_mode = parse_subcolumn_mode(p.subcolumn_mode.as_ref(), replicates, Some(kind))?;
+    let target_mode = parse_subcolumn_mode(p.subcolumn_mode.as_ref(), p.replicates, Some(kind))?;
 
     target_mode.validate()?;
     if !kind.allows_subcolumn_mode(target_mode) {

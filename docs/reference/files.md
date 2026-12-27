@@ -36,7 +36,7 @@ A `.curvebook` file is a standard ZIP archive written with deterministic entry o
 Archive structure and safety limits:
 
 - **Manifest metadata:** `manifest.json` records the archive format tag, schema version, project kind and title, document CRC-32, and per-sheet and per-asset descriptors.
-- **Hard size and path caps:** Saving, reopening, and importing projects enforce caps of 128 MiB compressed size, 4,096 ZIP entries, and 256 MiB per-entry and total uncompressed bytes. Pretty-printed 2-space `document.json` is written up to 64 MiB per entry or 128 MiB total, switching to compact schema-v13 JSON above that threshold. Generic ZIP imports cap reads at 64 MiB per entry and 128 MiB cumulative bytes. Strict path checks reject `..` traversal, absolute paths, and symlink escapes.
+- **Hard size and path caps:** Saving, reopening, and importing projects enforce caps of 128 MiB compressed size, 4,096 ZIP entries, and 256 MiB per-entry and total uncompressed bytes. Pretty-printed 2-space `document.json` is written up to 64 MiB per entry or 128 MiB total, switching to compact JSON above that threshold. Generic ZIP imports cap reads at 64 MiB per entry and 128 MiB cumulative bytes. Strict path checks reject `..` traversal, absolute paths, and symlink escapes.
 - **Atomic writes:** Every save writes a temporary file, syncs it to disk, and renames it into place atomically.
 
 ### `.curvebook.d/` unpacked project directory {#unpacked-dir}

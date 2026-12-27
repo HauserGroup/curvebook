@@ -509,6 +509,7 @@ fn recalculate_and_summarize_result(
     let mut warnings = regression_fit::result_outcome_warnings(res);
     warnings.extend(compare_groups::matched_table_warning(doc, res));
     warnings.extend(link_warnings);
+    warnings.extend(compare_groups::replaced_multiplicity_warning(res));
     attach_analysis_failure_metadata(&mut payload, &mut warnings, failure_notice.as_deref());
     let failed = failure_notice.is_some();
     let summary_graph_param = if !failed
@@ -1077,6 +1078,9 @@ fn result_summary_payload(res: &ResultSheet, recalculated: usize) -> Value {
                 obj.insert(String::from("seed"), json!(seed));
             }
             _ => {}
+        }
+        if let Some((_, executed)) = compare_groups::multiplicity_methods(res) {
+            obj.insert(String::from("executed_multiplicity_method"), json!(executed));
         }
     }
     if let AnalysisKind::NonlinearRegression(nl) = &res.analysis.kind

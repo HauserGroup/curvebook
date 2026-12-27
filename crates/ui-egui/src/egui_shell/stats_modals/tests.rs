@@ -1062,3 +1062,48 @@ fn choosing_another_ancova_group_column_starts_from_its_first_level() {
     // Another response leaves the groups and the control alone.
     assert_eq!(edited("edit.ancova.resp.3"), (1, MultiplicityMethod::Dunnett { control_column: 2 }));
 }
+
+#[test]
+fn saved_fit_default_keeps_the_new_tables_equation_and_columns() {
+    use curvebook_doc::{FitMethod, NonlinearFitSpec};
+
+    let (doc, mv_id) = make_mv_doc(&["V0", "V1", "V2", "V3"]);
+    let mut saved_fit = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+    (saved_fit.method, saved_fit.mv_x_columns, saved_fit.mv_y_column) = (FitMethod::RobustCauchy, vec![0], Some(1));
+    let mut new_fit = NonlinearFitSpec::new("exponential_one_phase_decay");
+    (new_fit.mv_x_columns, new_fit.mv_y_column) = (vec![2], Some(3));
+    let saved = AnalysisSpec::new("saved-nl", "mv-other", AnalysisKind::NonlinearRegression(Box::new(saved_fit))).unwrap();
+    let draft = AnalysisSpec::new("pending-nl", mv_id, AnalysisKind::NonlinearRegression(Box::new(new_fit))).unwrap();
+
+    let applied = super::apply_saved_default_to_create_spec(&doc, &draft, &saved);
+    assert_eq!((&applied.id, &applied.source_sheet_id), (&draft.id, &draft.source_sheet_id));
+    let AnalysisKind::NonlinearRegression(nl) = &applied.kind else { panic!("expected NonlinearRegression") };
+    assert_eq!(nl.method, FitMethod::RobustCauchy, "the saved setting applies");
+    assert_eq!(nl.equation_id, "exponential_one_phase_decay");
+    assert_eq!((nl.mv_x_columns.as_slice(), nl.mv_y_column), ([2].as_slice(), Some(3)));
+}
+
+#[test]
+fn saved_dunnett_default_moves_its_control_to_the_first_analyzed_column() {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec};
+
+    let mut doc = ProjectDocument::new("ANOVA Default").unwrap();
+    let table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 3).unwrap();
+    doc.add_data_sheet(DataSheet::new("col-anova", "Cols", TableArchetype::Column(table)).unwrap()).unwrap();
+    let saved_multiplicity =
+        MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 0 }, threshold: 0.01, ..MultiplicitySpec::default() };
+    let saved = AnalysisSpec::new(
+        "saved-anova",
+        "col-other",
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec { multiplicity: saved_multiplicity, ..OneWayAnovaSpec::default() }),
+    )
+    .unwrap();
+    let mut draft = AnalysisSpec::new("pending-anova", "col-anova", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap();
+    draft.selected_data_sets = vec![1, 2];
+
+    let applied = super::apply_saved_default_to_create_spec(&doc, &draft, &saved);
+    assert_eq!(applied.selected_data_sets, vec![1, 2]);
+    let AnalysisKind::OneWayAnova(an) = &applied.kind else { panic!("expected OneWayAnova") };
+    assert_eq!(an.multiplicity.threshold, 0.01, "the saved setting applies");
+    assert_eq!(an.multiplicity.method, MultiplicityMethod::Dunnett { control_column: 1 });
+}

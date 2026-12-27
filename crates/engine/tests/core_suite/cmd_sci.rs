@@ -988,3 +988,22 @@ fn columns_named_beside_a_selection_keep_their_part() {
     ok_cmd(&mut session, "analysis.updateParams", json!({ "sheet_id": "r", "kind": kind, "selected_data_sets": [0, 1, 2, 3] }));
     assert_eq!(glm_columns(&session), (2, vec![1]));
 }
+
+#[test]
+fn stats_run_reply_names_the_multiple_comparisons_that_ran() {
+    let mut s = session_with("Executed method", vec![anova_col("col-1", 0.0), sample_survival_sheet("surv")]);
+    for (id, kind, requested, executed) in [
+        ("welch", "one_way_anova", "TukeyHsd", "GamesHowell"),
+        ("ordinary", "ordinary_one_way_anova", "TukeyHsd", "TukeyHsd"),
+        ("ranks", "kruskal_wallis", "TukeyHsd", "DunnRankSum"),
+    ] {
+        let out = ok_cmd(&mut s, "stats.run", json!({ "sheet_id": id, "source_sheet_id": "col-1", "kind": kind, "multiplicity": "tukey" }));
+        assert_eq!(out.payload["multiplicity"]["method"], requested, "{kind}: the request is still echoed");
+        assert_eq!(out.payload["executed_multiplicity_method"], executed, "{kind}");
+        let told = out.warnings.iter().any(|w| w.contains(executed) && w.contains(requested));
+        assert_eq!(told, requested != executed, "{kind}: {:?}", out.warnings);
+    }
+    // Two arms have one comparison, so no multiple-comparisons method ran.
+    let km = ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "km", "source_sheet_id": "surv", "kind": "survival", "multiplicity": "tukey" }));
+    assert!(km.payload.get("executed_multiplicity_method").is_none(), "{}", km.payload);
+}

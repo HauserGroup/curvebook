@@ -517,7 +517,7 @@ fn canonical_ui_mcp_and_cli_callers_emit_zero_warnings() -> Result<(), String> {
 
     let mcp_batch = call_tool(&mut mcp, "command_batch", json!({
         "atomic": true,
-        "commands": [{ "command_id": "table.paste", "params": { "sheet_id": "col1", "text": "10\t20\n11\t22\n12\t24" } }, { "command_id": "stats.run", "params": { "sheet_id": "anova1", "source_sheet_id": "col1", "kind": "one_way_anova", "multiplicity": "tukey", "alpha": 0.05 } }]
+        "commands": [{ "command_id": "table.paste", "params": { "sheet_id": "col1", "text": "10\t20\n11\t22\n12\t24" } }, { "command_id": "stats.run", "params": { "sheet_id": "anova1", "source_sheet_id": "col1", "kind": "ordinary_one_way_anova", "multiplicity": "tukey", "alpha": 0.05 } }]
     })).map_err(|e| e.to_string())?;
     assert!(!mcp_batch.is_error);
     assert!(
