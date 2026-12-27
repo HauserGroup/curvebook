@@ -1,6 +1,7 @@
 use curvebook_doc::{
-    Cell, CellValue, ChecklistStatus, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, ObservationAccounting, ObservationAccountingKind,
-    PValueFormat, PairwiseComparisonRecord, ResultCell, ResultSheet, ResultTabKind, SurvivalObservation, SurvivalStatus, VariableRole,
+    Cell, CellValue, ChecklistStatus, LevelNumbering, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, ObservationAccounting,
+    ObservationAccountingKind, PValueFormat, PairwiseComparisonRecord, ResultCell, ResultSheet, ResultTabKind, SurvivalObservation, SurvivalStatus,
+    VariableRole,
 };
 use curvebook_math::ConfidenceLevel;
 
@@ -103,32 +104,32 @@ pub(super) struct MvKmExtraction {
     pub(super) accounting: ObservationAccounting,
     pub(super) ignored_non_numeric: Vec<(String, usize)>,
     pub(super) multi_status: bool,
+    /// Cohorts in the order that the control group and selected pairs count them; `None` without a group column.
+    pub(super) numbering: Option<LevelNumbering>,
 }
 
-fn build_composite_group_levels(mv: &MultipleVariablesTable, group_cols: &[usize]) -> Vec<String> {
-    let mut acc: Vec<String> = Vec::new();
-    for (idx, &gc) in group_cols.iter().enumerate() {
+/// Every combination of included levels of `group_cols`, one name per column.
+fn build_composite_group_levels(mv: &MultipleVariablesTable, group_cols: &[usize]) -> Vec<Vec<String>> {
+    let mut acc: Vec<Vec<String>> = vec![Vec::new()];
+    for &gc in group_cols {
         let lvls: Vec<String> = mv.variables[gc].ordered_levels().into_iter().filter(|l| l.included_count > 0).map(|l| l.level).collect();
-        if lvls.is_empty() {
-            return Vec::new();
-        }
-        if idx == 0 {
-            acc = lvls;
-        } else {
-            let mut next = Vec::with_capacity(acc.len() * lvls.len());
-            for a in &acc {
-                for b in &lvls {
-                    next.push(format!("{a} / {b}"));
-                }
-            }
-            acc = next;
-        }
+        acc = acc
+            .iter()
+            .flat_map(|names| {
+                lvls.iter().map(move |level| {
+                    let mut next = names.clone();
+                    next.push(level.clone());
+                    next
+                })
+            })
+            .collect();
     }
     acc
 }
 
 struct SingleStatusKmResult {
-    cohorts: Vec<(String, Vec<SurvivalObservation>)>,
+    /// `(position in the group levels, label, observations)`.
+    cohorts: Vec<(Option<usize>, String, Vec<SurvivalObservation>)>,
     omitted_rows: Vec<(usize, (bool, bool, bool))>,
     status_non_num: usize,
     status_excluded: usize,
@@ -199,10 +200,10 @@ fn collect_mv_km_for_status(mv: &MultipleVariablesTable, ctx: &MvKmStatusCollect
                 }
             }
         }
-        for (lvl, obs) in levels.iter().zip(buckets) {
+        for (pos, (lvl, obs)) in levels.iter().zip(buckets).enumerate() {
             if !obs.is_empty() {
                 let lbl = if multi_status { format!("{}: {lvl}", status_var.title) } else { lvl.clone() };
-                cohorts.push((lbl, obs));
+                cohorts.push((Some(pos), lbl, obs));
             }
         }
     } else {
@@ -244,7 +245,7 @@ fn collect_mv_km_for_status(mv: &MultipleVariablesTable, ctx: &MvKmStatusCollect
             } else {
                 time_var.title.clone()
             };
-            cohorts.push((lbl, obs));
+            cohorts.push((None, lbl, obs));
         }
     }
     Ok(SingleStatusKmResult { cohorts, omitted_rows, status_non_num, status_excluded })
@@ -342,7 +343,8 @@ pub(super) fn extract_mv_km_cohorts(mv: &MultipleVariablesTable, spec: &MvKmSpec
         Vec::new()
     };
 
-    let levels = if group_cols.is_empty() { Vec::new() } else { build_composite_group_levels(mv, &group_cols) };
+    let level_names = if group_cols.is_empty() { Vec::new() } else { build_composite_group_levels(mv, &group_cols) };
+    let levels: Vec<String> = level_names.iter().map(|names| names.join(" / ")).collect();
     if !group_cols.is_empty() && levels.is_empty() {
         return Err(StatsError::EmptyInput);
     }
@@ -351,6 +353,7 @@ pub(super) fn extract_mv_km_cohorts(mv: &MultipleVariablesTable, spec: &MvKmSpec
     let multi_status = status_cols.len() > 1;
     let mut all_cohorts: Vec<(usize, String, Vec<SurvivalObservation>)> = Vec::new();
     let mut endpoint_tags: Vec<Option<(usize, String)>> = Vec::new();
+    let mut cohort_names: Vec<Vec<String>> = Vec::new();
     let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Survival, 0);
     let mut ignored_non_numeric: Vec<(String, usize)> = Vec::new();
 
@@ -386,7 +389,7 @@ pub(super) fn extract_mv_km_cohorts(mv: &MultipleVariablesTable, spec: &MvKmSpec
     // Deduplicate per-row omission reasons across status columns so multi-status extraction
     // counts each skipped subject row at most once rather than multiplying by `status_cols.len()`.
     let mut omitted_by_row: std::collections::BTreeMap<usize, (bool, bool, bool)> = std::collections::BTreeMap::new();
-    for &status_col in &status_cols {
+    for (endpoint, &status_col) in status_cols.iter().enumerate() {
         let res = collect_mv_km_for_status(
             mv,
             &MvKmStatusCollectCtx {
@@ -408,7 +411,14 @@ pub(super) fn extract_mv_km_cohorts(mv: &MultipleVariablesTable, spec: &MvKmSpec
             entry.2 |= inv;
         }
         let ep_title = mv.variables[status_col].title.clone();
-        for (lbl, obs) in res.cohorts {
+        for (level, lbl, obs) in res.cohorts {
+            if let Some(names) = level.and_then(|pos| level_names.get(pos)) {
+                let mut names = names.clone();
+                if multi_status {
+                    names.push(format!("endpoint {}", endpoint + 1));
+                }
+                cohort_names.push(names);
+            }
             let idx = all_cohorts.len();
             all_cohorts.push((idx, lbl, obs));
             endpoint_tags.push(multi_status.then(|| (status_col, ep_title.clone())));
@@ -425,7 +435,8 @@ pub(super) fn extract_mv_km_cohorts(mv: &MultipleVariablesTable, spec: &MvKmSpec
     if all_cohorts.is_empty() {
         return Err(StatsError::EmptyInput);
     }
-    Ok(MvKmExtraction { cohorts: all_cohorts, endpoint_tags, accounting, ignored_non_numeric, multi_status })
+    let numbering = (!group_cols.is_empty()).then_some(LevelNumbering { columns: group_cols, levels: cohort_names });
+    Ok(MvKmExtraction { cohorts: all_cohorts, endpoint_tags, accounting, ignored_non_numeric, multi_status, numbering })
 }
 
 pub(super) fn partition_km_comparison_endpoints(

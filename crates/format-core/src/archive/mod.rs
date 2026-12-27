@@ -607,6 +607,9 @@ pub fn strip_project_data_for_template(doc: &ProjectDocument) -> Result<ProjectD
         res.tabs.clear();
         res.scalars.clear();
         res.pairwise_comparisons.clear();
+        res.comparison_cells.clear();
+        // Level names are data; the numbers alone say which control or pairs were chosen.
+        res.analysis.level_numbering.clear();
         res.fitted_curves.clear();
         res.eliminated_outliers.clear();
         res.bootstrap_distributions.clear();

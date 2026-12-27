@@ -554,6 +554,7 @@ fn build_v9_provenance_fixture() -> ProjectDocument {
         stroke_width_pt: 0.75,
         font_size_pt: 8.5,
         bracket_step_pt: Some(12.0),
+        cells: None,
     });
     gspec.compact_letter_display = Some(CompactLetterDisplaySpec::new("imp-fit"));
     gspec.annotations.push(GraphAnnotation::EmbeddedResultTable {

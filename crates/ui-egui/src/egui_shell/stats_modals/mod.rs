@@ -94,6 +94,16 @@ fn sanitize_multiplicity_for_columns(mult: &mut curvebook_doc::MultiplicitySpec,
     }
 }
 
+/// Point the control at the first group and drop pairs: numbers that count levels of another table or
+/// group column name other groups here.
+fn reset_level_numbers(mult: &mut curvebook_doc::MultiplicitySpec) {
+    if let curvebook_doc::MultiplicityMethod::Dunnett { control_column } = &mut mult.method {
+        *control_column = 0;
+    }
+    mult.control_column = mult.control_column.map(|_| 0);
+    mult.selected_pairs = None;
+}
+
 /// Merge a saved-default [`AnalysisSpec`] onto a newly staged create spec while preserving
 /// source-sheet identity, chosen columns, equation/custom DSL, and validating retained indices
 /// against the new source table (`CB-097`).
@@ -109,6 +119,7 @@ pub(crate) fn apply_saved_default_to_create_spec(doc: &curvebook_doc::ProjectDoc
     applied.source_sheet_id = spec.source_sheet_id.clone();
     applied.selected_data_sets.clone_from(&spec.selected_data_sets);
     applied.custom_title.clone_from(&spec.custom_title);
+    applied.level_numbering.clone_from(&spec.level_numbering);
 
     let (_, total_cols, _) = crate::modal_predicates::source_table_shape(doc, spec.source_sheet_id.as_ref());
     let active_cols: Vec<usize> = if spec.selected_data_sets.is_empty() {
@@ -138,13 +149,13 @@ pub(crate) fn apply_saved_default_to_create_spec(doc: &curvebook_doc::ProjectDoc
             a.preselected_pairs.clone_from(&f.preselected_pairs);
             a.formula.clone_from(&f.formula);
             a.three_way_rm_factors = f.three_way_rm_factors;
-            sanitize_multiplicity_for_columns(&mut a.multiplicity, &is_valid_col, fallback_col);
+            reset_level_numbers(&mut a.multiplicity);
         }
         (AnalysisKind::Ancova(a), AnalysisKind::Ancova(f)) => {
             a.response_column = f.response_column;
             a.group_column = f.group_column;
             a.covariate_columns.clone_from(&f.covariate_columns);
-            sanitize_multiplicity_for_columns(&mut a.multiplicity, &is_valid_col, fallback_col);
+            reset_level_numbers(&mut a.multiplicity);
         }
         (AnalysisKind::TwoGroupComparison(a), AnalysisKind::TwoGroupComparison(f)) => {
             a.mv_group_column = f.mv_group_column;
@@ -197,7 +208,11 @@ pub(crate) fn apply_saved_default_to_create_spec(doc: &curvebook_doc::ProjectDoc
             *mv_group_column = *fg;
             mv_status_columns.clone_from(fsc);
             mv_group_columns.clone_from(fgc);
-            sanitize_multiplicity_for_columns(multiplicity, &is_valid_col, fallback_col);
+            if source_kind == Some(curvebook_doc::TableKind::MultipleVariables) {
+                reset_level_numbers(multiplicity);
+            } else {
+                sanitize_multiplicity_for_columns(multiplicity, &is_valid_col, fallback_col);
+            }
         }
         (
             AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
@@ -345,6 +360,7 @@ struct FactorialCellsCacheEntry {
     three_way: bool,
     response_column: Option<usize>,
     multifactor_columns: Vec<usize>,
+    level_numbering: Vec<curvebook_doc::LevelNumbering>,
     cells: std::sync::Arc<[(usize, String)]>,
 }
 
@@ -375,6 +391,7 @@ impl StatsModalPredicateCache {
             && e.three_way == fac.three_way
             && e.response_column == fac.response_column
             && e.multifactor_columns == fac.multifactor_columns
+            && e.level_numbering == spec.level_numbering
         {
             return e.cells.clone();
         }
@@ -382,7 +399,7 @@ impl StatsModalPredicateCache {
             .source_sheet_id
             .as_ref()
             .and_then(|src| helpers::resolve_source_data_sheet(doc, src))
-            .map(|ds| curvebook_stats::anova::factorial_design_cells(&ds.archetype, &spec.selected_data_sets, fac, MAX_CELLS))
+            .map(|ds| curvebook_stats::anova::factorial_design_cells(&ds.archetype, &spec.selected_data_sets, fac, &spec.level_numbering, MAX_CELLS))
             .unwrap_or_default()
             .into_iter()
             .map(|c| (c.index, c.levels.join(" / ")))
@@ -394,6 +411,7 @@ impl StatsModalPredicateCache {
             three_way: fac.three_way,
             response_column: fac.response_column,
             multifactor_columns: fac.multifactor_columns.clone(),
+            level_numbering: spec.level_numbering.clone(),
             cells: cells.clone(),
         });
         cells

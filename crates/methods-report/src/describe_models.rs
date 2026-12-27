@@ -301,7 +301,7 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
             if res.is_computed_readable() && !res.tabs.iter().any(|t| t.id == "survival-pairwise") {
                 runs.push(plain(" Fewer than three active cohorts were analyzed, so pairwise log-rank post-hoc comparisons were not computed."));
             } else {
-                runs.extend(describe_survival_pairwise_runs(multiplicity, source_ds));
+                runs.extend(describe_survival_pairwise_runs(multiplicity, source_ds, res.analysis.level_numbering.first()));
             }
             para(runs)
         }
@@ -390,7 +390,11 @@ fn append_survival_scoped_adjustment(runs: &mut Vec<TextRun>, mult: &Multiplicit
     }
 }
 
-pub(super) fn describe_survival_pairwise_runs(mult: &MultiplicitySpec, source_ds: Option<&DataSheet>) -> Vec<TextRun> {
+pub(super) fn describe_survival_pairwise_runs(
+    mult: &MultiplicitySpec,
+    source_ds: Option<&DataSheet>,
+    cohorts: Option<&curvebook_doc::LevelNumbering>,
+) -> Vec<TextRun> {
     let thresh = format_exact_float(mult.threshold);
     let mut runs = vec![plain(" For "), math_pm(">= 3", "\\ge 3"), plain(" cohorts, ")];
     if let Some(pairs) = mult.selected_pairs.as_deref() {
@@ -399,7 +403,14 @@ pub(super) fn describe_survival_pairwise_runs(mult: &MultiplicitySpec, source_ds
         return runs;
     }
     if let Some(control_column) = mult.effective_control_column() {
-        push_labeled_code(&mut runs, "pairwise log-rank comparisons against control cohort ", column_title_at(source_ds, control_column), "");
+        // Cohorts are levels on a Multiple Variables table and columns on a Survival table.
+        let is_mv = matches!(source_ds.map(|ds| &ds.archetype), Some(curvebook_doc::TableArchetype::MultipleVariables(_)));
+        let control = match cohorts.and_then(|n| n.label(control_column)) {
+            Some(label) => label,
+            None if is_mv => format!("Group {}", control_column + 1),
+            None => column_title_at(source_ds, control_column),
+        };
+        push_labeled_code(&mut runs, "pairwise log-rank comparisons against control cohort ", control, "");
         append_survival_scoped_adjustment(&mut runs, mult, &thresh);
         return runs;
     }

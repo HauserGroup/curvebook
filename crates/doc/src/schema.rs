@@ -8,13 +8,13 @@
 use std::collections::BTreeMap;
 
 use crate::TableKind;
-use crate::analysis::PowerAnalysisSpec;
+use crate::analysis::{LevelNumbering, PowerAnalysisSpec};
 use crate::error::{CURRENT_SCHEMA_VERSION, MAX_SHEET_ID_BYTES, MAX_SHEETS_PER_PROJECT, MAX_TITLE_BYTES};
 use crate::ids::{SheetId, SheetOrigin};
 use crate::image::MAX_PROJECT_IMAGE_ASSETS;
 use crate::layout::MAX_LAYOUT_ITEMS;
 use crate::project::{NamedCheckpoint, ProjectDocument, SheetFolderKind};
-use crate::result::{ChecklistItem, ChecklistStatus, ErrorCategory, ErrorCode, RemediationKind, ResultProvenance, ResultStatus};
+use crate::result::{ChecklistItem, ChecklistStatus, ComparisonCell, ErrorCategory, ErrorCode, RemediationKind, ResultProvenance, ResultStatus};
 
 /// Canonical JSON Schema Draft 2020-12 dialect URI.
 pub const DRAFT_2020_12_SCHEMA_URI: &str = "https://json-schema.org/draft/2020-12/schema";
@@ -864,6 +864,7 @@ fn analysis_spec_schema() -> SchemaNode {
             ("experimental_unit", nullable_schema(title_string_schema())),
             ("target_estimand", nullable_schema(title_string_schema())),
             ("study_intent", nullable_schema(enum_schema(&["PreSpecified", "Exploratory"]))),
+            ("level_numbering", array_schema(LevelNumbering::schema())),
             ("kind", kind_schema),
         ],
         &["id", "source_sheet_id", "selected_data_sets", "auto_title", "custom_title", "confidence_level", "p_value_format", "kind"],
@@ -1189,6 +1190,7 @@ fn result_sheet_schema() -> SchemaNode {
             ("tabs", array_schema(ref_schema("ResultTab"))),
             ("scalars", array_schema(ref_schema("ResultScalarEntry"))),
             ("pairwise_comparisons", array_schema(ref_schema("PairwiseComparisonRecord"))),
+            ("comparison_cells", array_schema(ComparisonCell::schema())),
             ("fitted_curves", array_schema(ref_schema("FittedCurveOverlay"))),
             ("eliminated_outliers", array_schema(ref_schema("SourceCellId"))),
             ("checklist", array_schema(ref_schema(ChecklistItem::schema_name()))),

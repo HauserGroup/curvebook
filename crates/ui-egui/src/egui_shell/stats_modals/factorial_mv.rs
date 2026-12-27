@@ -102,15 +102,28 @@ pub(super) fn render_factorial_anova_design(
         let meta = &mut *form.meta;
         egui::Grid::new("edit_fac_mv_grid").num_columns(3).spacing([8.0, 4.0]).show(form.ui, |grid_ui| {
             let mut grid_form = FormCtx::modal(grid_ui, tokens, meta);
+            // A factor column stays while the control group or pairs are levels of it.
+            let locked = f
+                .control_factor
+                .or_else(|| curvebook_stats::anova::resolve_reference_factor(&ds.archetype, &spec.selected_data_sets, f))
+                .filter(|_| f.names_levels());
+            let pinned =
+                curvebook_doc::FactorialAnovaSpec { control_factor: locked.or(f.control_factor), preselected_pairs: Vec::new(), ..f.clone() };
             for (idx, var) in mv.variables.iter().enumerate() {
+                let is_locked = locked.and_then(|factor| f.multifactor_columns.get(factor)) == Some(&idx);
+                let change_en = if is_locked {
+                    ControlEnablement::disabled(tr(tokens.locale, "stat_params.fac.reference_blocks_change"))
+                } else {
+                    ControlEnablement::enabled()
+                };
                 grid_form.horizontal(|row| {
                     render_mv_role_badge(row.ui, row.tokens, var.role, var.role_inferred);
                     row.ui.label(&var.title);
-                    if row.modal_seg_btn(&format!("edit.fac.resp.{idx}"), "Y", f.response_column == Some(idx), &ControlEnablement::enabled()) {
+                    if row.modal_seg_btn(&format!("edit.fac.resp.{idx}"), "Y", f.response_column == Some(idx), &change_en) {
                         edit_analysis_draft(spec, intents, |kind| {
                             if let AnalysisKind::FactorialAnova(fa) = kind {
                                 fa.response_column = Some(idx);
-                                fa.multifactor_columns.retain(|&c| c != idx);
+                                set_factor_columns(fa, &pinned, f.multifactor_columns.iter().copied().filter(|&c| c != idx).collect());
                                 if fa.three_way && fa.multifactor_columns.len() != 3 {
                                     fa.three_way = false;
                                     fa.three_way_rm_factors = None;
@@ -121,12 +134,14 @@ pub(super) fn render_factorial_anova_design(
                     let fac_en = if f.response_column == Some(idx) {
                         ControlEnablement::disabled("Outcome column cannot also be a factor.")
                     } else {
-                        ControlEnablement::enabled()
+                        change_en
                     };
                     if row.modal_seg_btn(&format!("edit.fac.col.{idx}"), "Fac", f.multifactor_columns.contains(&idx), &fac_en) {
                         edit_analysis_draft(spec, intents, |kind| {
                             if let AnalysisKind::FactorialAnova(fa) = kind {
-                                toggle_sorted_col(&mut fa.multifactor_columns, idx);
+                                let mut factors = f.multifactor_columns.clone();
+                                toggle_sorted_col(&mut factors, idx);
+                                set_factor_columns(fa, &pinned, factors);
                                 if fa.three_way && fa.multifactor_columns.len() != 3 {
                                     fa.three_way = false;
                                     fa.three_way_rm_factors = None;
@@ -143,6 +158,20 @@ pub(super) fn render_factorial_anova_design(
     }
     form.ui.add_space(6.0);
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
+}
+
+/// Give `fa` other factor columns, keeping the control or pairs of `pinned` on their factor.
+///
+/// Preselected cells belong to the previous design and are cleared.
+fn set_factor_columns(fa: &mut FactorialAnovaSpec, pinned: &FactorialAnovaSpec, factors: Vec<usize>) {
+    if factors == fa.multifactor_columns {
+        return;
+    }
+    if let Some(moved) = pinned.with_factor_columns(factors) {
+        fa.multifactor_columns = moved.multifactor_columns;
+        fa.control_factor = moved.control_factor;
+        fa.preselected_pairs.clear();
+    }
 }
 
 /// Render the `fit_reml_on_missing` toggle inside the Factorial ANOVA Repeated-Measures tab (`R34.13`).

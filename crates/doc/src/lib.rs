@@ -111,6 +111,7 @@ pub use analysis::{
     result_used_mixed_effects_reml, statistical_default_rationale, summary_mode_matrix_rows, summary_mode_row_for_spec, summary_mode_support,
     test_assumptions_for_kind, test_assumptions_for_result,
 };
+pub use analysis::{LevelNumbering, has_level_references, resolve_level_references, settle_level_references};
 pub use archetypes::{
     CategoricalLevelSummary, CellCoord, ColumnDesignHint, ColumnTable, ContingencyTable, DataSetColumn, GroupedTable, LevelOrderKind, LevelOrderSpec,
     MAX_CALCULATED_FORMULA_BYTES, MultipleVariablesTable, NestedGroupColumn, NestedTable, PartsOfWholeTable, SequenceProgression, SliceFraction,
@@ -141,15 +142,15 @@ pub use figure_style::{
 pub use graph::{
     AdditionalTick, AnnotationShapeKind, ApplyStyleOutcome, AreaFillSpec, AspectMode, AxisScale, AxisSegment, AxisSpec, AxisThreshold,
     BracketLabelMode, BracketStyle, BreakOrnament, CartesianOrientation, CategoricalTickSource, CldOrdering, ColorChannelMapping, ColorScale,
-    CompactLetterDisplaySpec, ConnectingLineStyle, DiagnosticPlotKind, EmbeddedTableStyle, EquationDisplayMode, ErrorBarDirection, ErrorBarMetric,
-    ErrorBarSpec, EstimationComparisonMode, EstimationEffectSize, EstimationPlotSpec, FillPattern, FramePreset, GraphAnnotation, GraphAxisScale,
-    GraphKind, GraphSheet, GraphSpec, GraphicalDataObject, GroupedArrangement, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec,
-    HeatmapRowLabelMode, HistogramBinAlignment, HistogramDisplayStyle, HistogramMultiSeriesMode, HistogramSpec, LegendMode, LegendSpec,
-    LineConnectionKind, LogitDomain, MAX_VOLCANO_AUTO_LABELS, MAX_VOLCANO_PINNED_LABEL_BYTES, MAX_VOLCANO_PINNED_LABELS, MultivariateGraphEncoding,
-    MultivariatePlotMode, PairwiseBracketSpec, PairwiseDisplayMode, PartsOfWholeLayout, PointStyleOverride, RegressionOverlaySpec, ReplicateLineMode,
-    ReplicateOverlayStyle, SeriesOffsetSpec, SeriesSpec, SeriesStyleOverrideFlags, SizeChannelMapping, StyleCopyGroups, SummaryMeasure,
-    SurvivalDisplayMetric, TickDirection, TickLabelFormat, VolcanoLabelMode, VolcanoLabelRank, VolcanoNsRenderMode, VolcanoSpec, WhiskerMethod,
-    default_marker_shape,
+    CompactLetterDisplaySpec, ComparedCell, ConnectingLineStyle, DiagnosticPlotKind, EmbeddedTableStyle, EquationDisplayMode, ErrorBarDirection,
+    ErrorBarMetric, ErrorBarSpec, EstimationComparisonMode, EstimationEffectSize, EstimationPlotSpec, FillPattern, FramePreset, GraphAnnotation,
+    GraphAxisScale, GraphKind, GraphSheet, GraphSpec, GraphicalDataObject, GroupedArrangement, HeatmapColumnLabelAngle, HeatmapColumnLabelMode,
+    HeatmapLabelSpec, HeatmapRowLabelMode, HistogramBinAlignment, HistogramDisplayStyle, HistogramMultiSeriesMode, HistogramSpec, LegendMode,
+    LegendSpec, LineConnectionKind, LogitDomain, MAX_VOLCANO_AUTO_LABELS, MAX_VOLCANO_PINNED_LABEL_BYTES, MAX_VOLCANO_PINNED_LABELS,
+    MultivariateGraphEncoding, MultivariatePlotMode, PairwiseBracketSpec, PairwiseDisplayMode, PartsOfWholeLayout, PointStyleOverride,
+    RegressionOverlaySpec, ReplicateLineMode, ReplicateOverlayStyle, SeriesOffsetSpec, SeriesSpec, SeriesStyleOverrideFlags, SizeChannelMapping,
+    StyleCopyGroups, SummaryMeasure, SurvivalDisplayMetric, TickDirection, TickLabelFormat, VolcanoLabelMode, VolcanoLabelRank, VolcanoNsRenderMode,
+    VolcanoSpec, WhiskerMethod, default_marker_shape,
 };
 pub use graph_style_patch::{AxisStyleSnapshot, GraphStyleSnapshot};
 pub use ids::{
@@ -187,12 +188,12 @@ pub use remap::{
     remap_graph_spec_references, remap_inline_hook_tokens, remap_layout_spec_references,
 };
 pub use result::{
-    ChecklistItem, ChecklistStatus, CiBound, CurveSamplePoint, ErrorCategory, ErrorCode, FittedCurveOverlay, MAX_BOOTSTRAP_DENSITY_POINTS,
-    MAX_RESULT_BOOTSTRAP_DISTRIBUTIONS, ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting, PairwiseComparisonRecord,
-    RemediationKind, ResultBootstrapDistribution, ResultCell, ResultCellDetail, ResultProvenance, ResultScalarEntry, ResultSheet, ResultStatus,
-    ResultTab, ResultTabKind, ResultTabSeContext, RuntimePValueMethod, analysis_uses_xy_x, analyzed_column_indices, count_excluded_cells_scoped,
-    format_ci_bounds_with_se, format_estimate_with_se, format_significant_digits, format_with_decimal_places, resolve_result_excluded_cell_count,
-    se_decimal_places,
+    ChecklistItem, ChecklistStatus, CiBound, ComparisonCell, CurveSamplePoint, ErrorCategory, ErrorCode, FittedCurveOverlay,
+    MAX_BOOTSTRAP_DENSITY_POINTS, MAX_RESULT_BOOTSTRAP_DISTRIBUTIONS, ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting,
+    PairwiseComparisonRecord, RemediationKind, ResultBootstrapDistribution, ResultCell, ResultCellDetail, ResultProvenance, ResultScalarEntry,
+    ResultSheet, ResultStatus, ResultTab, ResultTabKind, ResultTabSeContext, RuntimePValueMethod, analysis_uses_xy_x, analyzed_column_indices,
+    count_excluded_cells_scoped, format_ci_bounds_with_se, format_estimate_with_se, format_significant_digits, format_with_decimal_places,
+    resolve_result_excluded_cell_count, se_decimal_places,
 };
 pub use result_builder::{
     KvTabBuilder, SummaryModeViolation, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote,

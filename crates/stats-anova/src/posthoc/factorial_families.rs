@@ -15,6 +15,19 @@ use crate::results::FactorialAnovaResult;
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::multiplicity::{MultiplicityProcedure, PairwiseComparisonDetail};
 
+/// Note which level of factors 0 and 1 each simple-effect group number stands for.
+pub(super) fn record_simple_effect_cells(
+    out: &mut ResultSheet,
+    cfg: &SimpleEffectsSpec<'_>,
+    cond_level: usize,
+    groups: impl IntoIterator<Item = (usize, usize)>,
+) {
+    for (group, target_level) in groups {
+        let (row, column) = if cfg.target_factor == 0 { (target_level, cond_level) } else { (cond_level, target_level) };
+        out.comparison_cells.push(curvebook_doc::ComparisonCell { group, cell: curvebook_doc::ComparedCell { row, column } });
+    }
+}
+
 fn format_cell_label(obs: &FactorialObservations, cell: &[usize]) -> String {
     cell.iter()
         .enumerate()

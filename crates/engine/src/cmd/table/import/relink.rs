@@ -10,6 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::super::convert::PreselectedCells;
 use crate::cmd::Ctx;
 use crate::cmd::helpers::{
     ensure_sheet_not_frozen, parse_sheet_id, prune_shortened_series_overrides, require_data_sheet, snapshot_active_series_lengths,
@@ -343,9 +344,11 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
     };
 
     // `Session::execute` rolls back the full document on any error (`CB-1648`).
+    let preselected = PreselectedCells::capture(doc, &sheet_id);
     if let Some(slot) = doc.data_sheets.get_mut(ds_idx) {
         *slot = staged_ds;
     }
+    PreselectedCells::follow_size_change(preselected, doc, &sheet_id);
     validate_project_cell_budget(doc)?;
     if is_legacy_unverified {
         doc.legacy_unverified_links.retain(|l| !(l.sheet_id == sheet_id && l.region_id == old_region.id));

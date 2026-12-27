@@ -1069,6 +1069,7 @@ mod tests {
             stroke_width_pt: 1.0,
             font_size_pt: 8.5,
             bracket_step_pt: Some(16.0),
+            cells: None,
         });
         let scene = compile_graph(&gs, &doc).expect("compile");
         let typo = ExportTypography::default();

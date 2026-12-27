@@ -156,11 +156,13 @@ fn cell_text_bytes(cell: &Cell) -> usize {
 /// (in-place cell delta followed by dirty-closure recalc seeded with `sheet_id`).
 ///
 /// Returns `Ok(None)` whenever the mutation must use the full general path (row auto-expansion,
-/// linked regions, calculated variables, active graph point overrides on this sheet, or
+/// linked regions, calculated variables, graph brackets on table cells, active graph point overrides on this sheet, or
 /// non-finite values whose structured error format expects full validation).
 pub(crate) fn prepare_fast_set_cell_typed(doc: &ProjectDocument, p: &SetCellParams) -> Result<Option<FastSetCellPrep>, EngineError> {
     let sheet_id = parse_sheet_id(&p.sheet_id)?;
-    if crate::cmd::helpers::doc_has_point_overrides_for_sheet(doc, &sheet_id) {
+    // A recalculation can renumber the groups of brackets, which the cell delta does not record.
+    let has_cell_brackets = doc.graph_sheets.iter().any(|gs| gs.spec.comparisons.iter().any(|b| b.cells.is_some()));
+    if has_cell_brackets || crate::cmd::helpers::doc_has_point_overrides_for_sheet(doc, &sheet_id) {
         return Ok(None);
     }
     let coord = p.coord.resolve()?;
@@ -330,7 +332,9 @@ fn mutate_doc_data_sheet_and_recalc_inner<T>(
     let (doc, fingerprints) = (&mut ctx.session.doc, &mut ctx.session.recalc_fingerprints);
     let before_active = prune_overrides.then(|| snapshot_active_series_lengths(doc, &id));
     let _ = require_unfrozen_data_sheet_mut(doc, &id)?;
+    let preselected = super::convert::PreselectedCells::capture(doc, &id);
     let out = f(doc, &id)?;
+    super::convert::PreselectedCells::follow_size_change(preselected, doc, &id);
     let (report, refreshed_links) = if formulas_already_evaluated {
         crate::dag::recalculate_dirty_with_links_report_evaluated_seed_cached(
             doc,

@@ -926,3 +926,139 @@ fn saved_one_way_default_does_not_override_repeated_measures_on_a_grouped_table(
     let applied = super::apply_saved_default_to_create_spec(&doc, &draft, &rm_default);
     assert_eq!(applied.kind, rm_default.kind);
 }
+
+/// Click `widget` on `tab` of the parameters dialog for `spec` and return the edited draft with the
+/// dialog as it was before the click.
+fn click_in_parameters(
+    doc: &ProjectDocument,
+    spec: &AnalysisSpec,
+    tab: &str,
+    widget: &str,
+) -> (Option<AnalysisSpec>, super::super::FrameInspectMeta) {
+    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+    use super::{StatsModalsEguiState, render_stat_params_modal};
+    use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
+
+    let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc.clone()));
+    app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: spec.id.clone() };
+    app.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(spec.clone()), ..Default::default() };
+    let (ctx, tokens, mut state) = (egui::Context::default(), Tokens::default(), StatsModalsEguiState::default());
+    let frame = |state: &mut StatsModalsEguiState, events: Vec<egui::Event>| {
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0)));
+        let (mut meta, mut intents) = (FrameInspectMeta::default(), PendingUiIntents::default());
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
+            let _ = render_stat_params_modal(ui.ctx(), &app, state, &tokens, &mut meta, &mut intents);
+        });
+        out.textures_delta.clear();
+        (meta, intents)
+    };
+    let _ = frame(&mut state, Vec::new());
+    state.active_tab = tab.to_owned();
+    let _ = frame(&mut state, Vec::new());
+    let (meta, _) = frame(&mut state, Vec::new());
+    let pos = meta.find_by_widget_id(widget).unwrap_or_else(|| panic!("`{widget}` is not shown")).clipped_rect.center();
+    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let _ = frame(&mut state, vec![egui::Event::PointerMoved(pos), button(true)]);
+    let (_, intents) = frame(&mut state, vec![button(false)]);
+    let draft = intents.intents().iter().find_map(|intent| match intent {
+        UiIntent::SetEditParamsDraft { spec } => Some((**spec).clone()),
+        _ => None,
+    });
+    (draft, meta)
+}
+
+#[test]
+fn the_grouped_control_picker_names_the_group_that_is_compared() {
+    use curvebook_doc::{Cell, GroupedTable, MultiplicityMethod, SubcolumnMode};
+
+    let mut grouped = GroupedTable::new(SubcolumnMode::RawReplicates(2), 4, 3).unwrap();
+    grouped.row_titles = vec![String::from("Low"), String::from("Mid"), String::from("High")];
+    for (col, data_set) in grouped.data_sets.iter_mut().enumerate() {
+        data_set.title = format!("Drug {}", col + 1);
+        for row in 0..3 {
+            for sub in 0..2 {
+                data_set.cells[row][sub] = Cell::number((3 * row + 2 * col) as f64 + 0.3 * sub as f64 + 0.1 * (row * col) as f64);
+            }
+        }
+    }
+    let sheet = DataSheet::new("grp-1", "Doses", TableArchetype::Grouped(grouped)).unwrap();
+    let mut doc = ProjectDocument::new("Control").unwrap();
+    doc.add_data_sheet(sheet.clone()).unwrap();
+    let mut fac = FactorialAnovaSpec::default();
+    fac.multiplicity.method = MultiplicityMethod::Dunnett { control_column: 1 };
+    let spec = AnalysisSpec::new("res-fac", "grp-1", AnalysisKind::FactorialAnova(fac)).unwrap();
+
+    let names = |spec: &AnalysisSpec| super::stat_params::dunnett_control_options(&doc, spec).1.into_iter().map(|(_, name)| name).collect::<Vec<_>>();
+    let compared = |spec: &AnalysisSpec| {
+        let AnalysisKind::FactorialAnova(f) = &spec.kind else { panic!("expected a factorial analysis") };
+        let MultiplicityMethod::Dunnett { control_column } = f.multiplicity.method else { panic!("expected Dunnett") };
+        let shown = super::stat_params::dunnett_control_options(&doc, spec).1.into_iter().find(|(i, _)| *i == control_column).unwrap().1;
+        let result = curvebook_stats::run_analysis(&sheet, spec).unwrap();
+        assert!(result.pairwise_comparisons.iter().all(|c| c.label_a.ends_with(&shown) || c.label_b.ends_with(&shown)), "{shown}");
+        shown
+    };
+    // A bare number means the row, as in the analysis.
+    assert_eq!(names(&spec), ["Low", "Mid", "High"]);
+    assert_eq!(compared(&spec), "Mid");
+
+    let tab = "multiple_comparisons";
+    let (columns, _) = click_in_parameters(&doc, &spec, tab, "edit.post_hoc.control_factor.1");
+    let columns = columns.expect("the column factor can be chosen");
+    assert_eq!(names(&columns), ["Drug 1", "Drug 2", "Drug 3", "Drug 4"]);
+    let (drug_2, _) = click_in_parameters(&doc, &columns, tab, "edit.post_hoc.control_col.1");
+    assert_eq!(compared(&drug_2.expect("a control column can be chosen")), "Drug 2");
+}
+
+#[test]
+fn three_way_analysis_cannot_be_switched_while_a_control_column_is_chosen() {
+    use curvebook_doc::{Cell, FactorialComparisonFamilyMode, GroupedTable, MultiplicityMethod, SubcolumnMode};
+
+    let mut grouped = GroupedTable::new(SubcolumnMode::RawReplicates(2), 4, 3).unwrap();
+    for data_set in &mut grouped.data_sets {
+        for row in &mut data_set.cells {
+            *row = vec![Cell::number(1.0), Cell::number(2.0)];
+        }
+    }
+    let mut doc = ProjectDocument::new("Three-way").unwrap();
+    doc.add_data_sheet(DataSheet::new("grp-1", "Doses", TableArchetype::Grouped(grouped)).unwrap()).unwrap();
+    let draft = |fac: FactorialAnovaSpec| AnalysisSpec::new("res-fac", "grp-1", AnalysisKind::FactorialAnova(fac)).unwrap();
+
+    let mut control = FactorialAnovaSpec { control_factor: Some(1), ..Default::default() };
+    control.multiplicity.method = MultiplicityMethod::Dunnett { control_column: 2 };
+    let (edited, meta) = click_in_parameters(&doc, &draft(control), "design", "edit.fac.three_way");
+    assert!(edited.is_none(), "{edited:?}");
+    let reason = meta.find_by_widget_id("edit.fac.three_way").and_then(|e| e.disabled_reason.clone());
+    assert_eq!(reason.as_deref(), Some(crate::i18n::tr("en", "stat_params.fac.reference_blocks_change")));
+
+    // Cells (row 1, column 1) and (row 1, column 2) keep their place.
+    let mut cells = FactorialAnovaSpec {
+        comparison_family_mode: FactorialComparisonFamilyMode::PreselectedPairs,
+        preselected_pairs: vec![(0, 1)],
+        ..Default::default()
+    };
+    cells.multiplicity.method = MultiplicityMethod::Bonferroni;
+    let (edited, _) = click_in_parameters(&doc, &draft(cells.clone()), "design", "edit.fac.three_way");
+    let AnalysisKind::FactorialAnova(three_way) = edited.expect("three-way can be switched on").kind else { panic!("expected a factorial analysis") };
+    assert_eq!((three_way.three_way, three_way.preselected_pairs.as_slice()), (true, [(0, 3)].as_slice()));
+}
+
+#[test]
+fn choosing_another_ancova_group_column_starts_from_its_first_level() {
+    use curvebook_doc::{AncovaSpec, MultipleVariablesTable, MultiplicityMethod};
+
+    let mv = MultipleVariablesTable::new(4, 4).unwrap();
+    let mut doc = ProjectDocument::new("Groups").unwrap();
+    doc.add_data_sheet(DataSheet::new("mv-1", "Trial", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+    let mut ancova = AncovaSpec { response_column: 0, group_column: 1, covariate_columns: vec![2], ..Default::default() };
+    ancova.multiplicity.method = MultiplicityMethod::Dunnett { control_column: 2 };
+    let spec = AnalysisSpec::new("res-anc", "mv-1", AnalysisKind::Ancova(ancova)).unwrap();
+    let edited = |widget: &str| {
+        let AnalysisKind::Ancova(a) = click_in_parameters(&doc, &spec, "design", widget).0.expect("an edited draft").kind else {
+            panic!("expected ANCOVA");
+        };
+        (a.group_column, a.multiplicity.method)
+    };
+    assert_eq!(edited("edit.ancova.group.3"), (3, MultiplicityMethod::Dunnett { control_column: 0 }));
+    // Another response leaves the groups and the control alone.
+    assert_eq!(edited("edit.ancova.resp.3"), (1, MultiplicityMethod::Dunnett { control_column: 2 }));
+}

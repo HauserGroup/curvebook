@@ -164,6 +164,7 @@ fn bracket_endpoints_align_with_named_bar_centers_and_stars_reflect_effective_al
             stroke_width_pt: 1.0,
             font_size_pt: 8.5,
             bracket_step_pt: Some(14.0),
+            cells: None,
         },
         PairwiseBracketSpec {
             result_sheet_id: SheetId::new("r-anova"),
@@ -175,6 +176,7 @@ fn bracket_endpoints_align_with_named_bar_centers_and_stars_reflect_effective_al
             stroke_width_pt: 1.0,
             font_size_pt: 8.5,
             bracket_step_pt: Some(14.0),
+            cells: None,
         },
     ];
 
@@ -336,6 +338,7 @@ fn bracket_endpoints_align_with_named_bar_centers_and_stars_reflect_effective_al
         stroke_width_pt: 1.0,
         font_size_pt: 8.5,
         bracket_step_pt: Some(14.0),
+        cells: None,
     });
     let scene_grp = compile_graph(&gs_grp, &doc_grp)?;
     assert_all_primitives_finite(&scene_grp);

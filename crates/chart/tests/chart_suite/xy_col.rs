@@ -581,53 +581,26 @@ fn live_pairwise_brackets_auto_stacked_and_formatted_from_anova_results() {
 
     let mut graph = GraphSheet::new_uninitialized_for_data("g-anova", doc.data_sheet(&SheetId::new("d-anova")).unwrap()).unwrap();
     graph.spec.frame_preset = FramePreset::OpenL;
+    let bracket = |group_a, group_b, style, label_mode| PairwiseBracketSpec {
+        result_sheet_id: SheetId::new("res-anova"),
+        group_a,
+        group_b,
+        style,
+        label_mode,
+        hide_if_non_significant: true,
+        stroke_width_pt: 1.0,
+        font_size_pt: 8.5,
+        bracket_step_pt: Some(14.0),
+        cells: None,
+    };
+    let overall = bracket(0, 3, BracketStyle::CurlyBrace, BracketLabelMode::Custom(String::from("Overall **")));
     graph.spec.comparisons = vec![
         // ns pair with hide_if_non_significant = true (should be omitted!)
-        PairwiseBracketSpec {
-            result_sheet_id: SheetId::new("res-anova"),
-            group_a: 0,
-            group_b: 1,
-            style: BracketStyle::FlatLine,
-            label_mode: BracketLabelMode::SummaryStars,
-            hide_if_non_significant: true,
-            stroke_width_pt: 1.0,
-            font_size_pt: 8.5,
-            bracket_step_pt: Some(14.0),
-        },
+        bracket(0, 1, BracketStyle::FlatLine, BracketLabelMode::SummaryStars),
         // Significant overlapping comparisons spanning [0..2], [2..3], and outer [0..3]
-        PairwiseBracketSpec {
-            result_sheet_id: SheetId::new("res-anova"),
-            group_a: 0,
-            group_b: 2,
-            style: BracketStyle::Square,
-            label_mode: BracketLabelMode::NumericPOrQ,
-            hide_if_non_significant: true,
-            stroke_width_pt: 1.0,
-            font_size_pt: 8.5,
-            bracket_step_pt: Some(14.0),
-        },
-        PairwiseBracketSpec {
-            result_sheet_id: SheetId::new("res-anova"),
-            group_a: 2,
-            group_b: 3,
-            style: BracketStyle::HalfTick,
-            label_mode: BracketLabelMode::SummaryStars,
-            hide_if_non_significant: true,
-            stroke_width_pt: 1.0,
-            font_size_pt: 8.5,
-            bracket_step_pt: Some(14.0),
-        },
-        PairwiseBracketSpec {
-            result_sheet_id: SheetId::new("res-anova"),
-            group_a: 0,
-            group_b: 3,
-            style: BracketStyle::CurlyBrace,
-            label_mode: BracketLabelMode::Custom(String::from("Overall **")),
-            hide_if_non_significant: false,
-            stroke_width_pt: 1.1,
-            font_size_pt: 8.5,
-            bracket_step_pt: Some(14.0),
-        },
+        bracket(0, 2, BracketStyle::Square, BracketLabelMode::NumericPOrQ),
+        bracket(2, 3, BracketStyle::HalfTick, BracketLabelMode::SummaryStars),
+        PairwiseBracketSpec { hide_if_non_significant: false, stroke_width_pt: 1.1, ..overall },
     ];
     graph.spec.annotations.push(GraphAnnotation::TextBox {
         bounds_pt: curvebook_doc::RectPt::new(60.0, 38.0, 90.0, 20.0),
@@ -1078,6 +1051,7 @@ fn fa_sec09_07_horizontal_column_and_grouped_before_after() -> TestResult {
             stroke_width_pt: 1.0,
             font_size_pt: 9.0,
             bracket_step_pt: Some(14.0),
+            cells: None,
         }];
         for (idx, s) in gs.spec.series.iter_mut().enumerate() {
             s.gdo = gdo.clone();
@@ -1406,6 +1380,7 @@ fn build_three_group_bracket_doc(status: ResultStatus) -> TestRes<(ProjectDocume
         stroke_width_pt: 1.0,
         font_size_pt: 8.0,
         bracket_step_pt: Some(14.0),
+        cells: None,
     });
 
     let mut doc = make_doc("Brackets")?;
@@ -2728,6 +2703,7 @@ fn cb_160_significance_stars_respect_analysis_confidence_level() -> TestResult {
         stroke_width_pt: 1.0,
         font_size_pt: 8.5,
         bracket_step_pt: Some(14.0),
+        cells: None,
     }];
 
     // At 95% confidence (alpha = 0.05), p = 0.03 -> "*".

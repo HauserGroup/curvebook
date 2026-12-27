@@ -310,7 +310,7 @@ impl PairwiseComparisonsState {
             }
             let duplicate = self.brackets.iter().any(|b| {
                 &b.result_sheet_id == res_id
-                    && ((b.group_a == cmp.group_a && b.group_b == cmp.group_b) || (b.group_a == cmp.group_b && b.group_b == cmp.group_a))
+                    && res.bracket_groups(b).is_some_and(|groups| groups == (cmp.group_a, cmp.group_b) || groups == (cmp.group_b, cmp.group_a))
             });
             if duplicate {
                 continue;
@@ -325,6 +325,7 @@ impl PairwiseComparisonsState {
                 stroke_width_pt: 1.0,
                 font_size_pt: 9.0,
                 bracket_step_pt: None,
+                cells: res.bracket_cells(cmp.group_a, cmp.group_b),
             });
             added += 1;
         }

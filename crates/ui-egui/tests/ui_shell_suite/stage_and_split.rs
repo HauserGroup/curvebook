@@ -929,19 +929,18 @@ fn canvas_view_async_raster_hover_pairwise_cld_km_tex_layout_drilldown() -> BoxR
                 font_size_pt: 11.0,
                 bordered: true,
             });
-            doc.graph_sheets[0].spec.comparisons = (0..7)
-                .map(|i| PairwiseBracketSpec {
-                    result_sheet_id: SheetId::new("res-1"),
-                    group_a: 0,
-                    group_b: (i % 2) + 1,
-                    style: Default::default(),
-                    label_mode: Default::default(),
-                    hide_if_non_significant: false,
-                    stroke_width_pt: 1.0,
-                    font_size_pt: 9.0,
-                    bracket_step_pt: Some(10.0),
-                })
-                .collect();
+            doc.graph_sheets[0].spec.comparisons = Vec::from_iter((0..7).map(|i| PairwiseBracketSpec {
+                result_sheet_id: SheetId::new("res-1"),
+                group_a: 0,
+                group_b: (i % 2) + 1,
+                style: Default::default(),
+                label_mode: Default::default(),
+                hide_if_non_significant: false,
+                stroke_width_pt: 1.0,
+                font_size_pt: 9.0,
+                bracket_step_pt: Some(10.0),
+                cells: None,
+            }));
         })
         .with_active_sheet("g-1")
         .into_app();

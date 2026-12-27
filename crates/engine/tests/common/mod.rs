@@ -263,6 +263,22 @@ pub fn col_sheet_opts(id: &str, title: &str, hint: ColumnDesignHint, cols: &[(&s
     harness::column_sheet_opts(id, title, hint, cols).expect("col opts DataSheet")
 }
 
+/// Bracket with a star label between two groups of result `result`.
+pub fn bracket(result: &str, group_a: usize, group_b: usize) -> curvebook_doc::PairwiseBracketSpec {
+    curvebook_doc::PairwiseBracketSpec {
+        result_sheet_id: SheetId::new(result),
+        group_a,
+        group_b,
+        style: curvebook_doc::BracketStyle::Square,
+        label_mode: curvebook_doc::BracketLabelMode::SummaryStars,
+        hide_if_non_significant: false,
+        stroke_width_pt: 1.0,
+        font_size_pt: 8.5,
+        bracket_step_pt: Some(14.0),
+        cells: None,
+    }
+}
+
 pub fn xy_sheet(id: &str, title: &str, x_title: &str, xs: &[f64], ys: &[(&str, &[f64])]) -> DataSheet {
     harness::xy_sheet(id, title, x_title, xs, ys).expect("xy DataSheet")
 }

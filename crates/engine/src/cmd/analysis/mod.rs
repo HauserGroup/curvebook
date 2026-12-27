@@ -718,6 +718,8 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
     let source_sheet_id = updated.source_sheet_id.clone().ok_or_else(|| bad_input(format!("result sheet `{id}` has no upstream source_sheet_id")))?;
     let source_ds_initial = require_analyzable_data_sheet(doc, &source_sheet_id)?;
     let source_kind = source_ds_initial.kind();
+    crate::group_refs::settle_analysis(source_ds_initial, &mut updated);
+    let previous = updated.clone();
 
     let combined = update_params_to_value(&parsed);
     let explicit_empty_selection = parsed.selected_data_sets.as_ref().is_some_and(Vec::is_empty);
@@ -777,6 +779,9 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
         clear_unexplicit_mv_columns_on_selection_change(&mut next_kind, &combined, cleaned_patch_val.as_ref());
     }
     updated.update_kind(next_kind);
+    let patch = cleaned_patch_val.as_ref().unwrap_or(&Value::Null);
+    let given = (!kind_replaced).then(|| crate::group_refs::GivenReferences::from_params(&[&combined, patch]));
+    crate::group_refs::follow_parameter_change(source_ds_initial, &previous, &mut updated, given)?;
     if let AnalysisKind::PValueStack(ref mut ps) = updated.kind {
         if explicit_sel && !explicit_col && !updated.selected_data_sets.is_empty() {
             ps.column = None;

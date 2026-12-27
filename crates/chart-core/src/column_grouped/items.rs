@@ -286,6 +286,7 @@ pub(super) fn render_before_after_connectors_oriented(
         if let Some((_, cat_pt)) = traj_ctx.axes.x.map_value(item.x_pos) {
             let ext = ext_per_slot.get(slot_idx).copied().unwrap_or(if is_horizontal { clip.x } else { clip.bottom() });
             out_bounds.push(RenderedSlotBound {
+                cell: item.row_index.map(|row| curvebook_doc::ComparedCell { row, column: item.col_index }),
                 group_key: item.group_key,
                 label: item.match_label.clone(),
                 alt_label: item.alt_label.clone(),

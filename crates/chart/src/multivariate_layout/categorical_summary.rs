@@ -601,6 +601,7 @@ pub(super) fn compile_categorical_summary(
         );
         let top_y_pt = y_axis.map_value(top_data_val).map_or(r.y, |(_, py)| crate::clamp_f64_safe(py, r.y, r.bottom()));
         slot_bounds.push(crate::column_grouped::RenderedSlotBound {
+            cell: None,
             group_key: idx,
             label: level_label.clone(),
             alt_label: level_label.clone(),

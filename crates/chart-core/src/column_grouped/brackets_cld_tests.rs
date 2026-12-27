@@ -57,6 +57,7 @@ fn six_bracket_unified_v1_vertical_legs_never_intersect_lower_labels() {
             stroke_width_pt: 0.0, // design-token-exempt: unit test fixture
             font_size_pt: 0.0,    // design-token-exempt: unit test fixture
             bracket_step_pt: Some(14.0),
+            cells: None,
         });
     }
 
@@ -198,4 +199,73 @@ fn factorial_anova_cld_places_letters_on_exact_row_colon_col_bar_for_symmetric_n
         "Factorial ANOVA CLD letter 'a' for A:B (row A, col B) must be placed in left half (< {mid_x:.1}), got x={:.1}",
         letter_a.x
     );
+}
+
+#[test]
+fn a_bracket_with_table_cells_is_drawn_over_those_cells() {
+    use curvebook_doc::{ComparedCell, ComparisonCell, FactorialAnovaSpec, GraphKind, GroupedTable, SubcolumnMode};
+
+    // Both rows have the same title, so labels cannot tell the cells apart.
+    let mut table = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 2).expect("grouped table");
+    table.row_titles = vec![String::from("Dose"), String::from("Dose")];
+    for col in 0..2 {
+        table.data_sets[col].title = format!("C{}", col + 1);
+        for row in 0..2 {
+            table.data_sets[col].cells[row] = vec![Cell::number(10.0 + col as f64), Cell::number(11.0 + col as f64)];
+        }
+    }
+    let ds_id = SheetId::new("d");
+    let mut doc = ProjectDocument::new("Cells").expect("doc");
+    doc.add_data_sheet(DataSheet::new(ds_id.clone(), "Cells", TableArchetype::Grouped(table)).expect("ds")).expect("add ds");
+    let rs_id = SheetId::new("r");
+    let mut rs =
+        ResultSheet::new(AnalysisSpec::new(rs_id.clone(), ds_id.clone(), AnalysisKind::FactorialAnova(FactorialAnovaSpec::default())).expect("spec"))
+            .expect("rs");
+    rs.status = ResultStatus::UpToDate;
+    for (row, p) in [(0, 0.011), (1, 0.022)] {
+        let first = 4 + 2 * row;
+        rs.pairwise_comparisons.push(PairwiseComparisonRecord {
+            group_a: first,
+            group_b: first + 1,
+            label_a: String::from("Dose | C1"),
+            label_b: String::from("Dose | C2"),
+            raw_p_or_q: p,
+            significant: true,
+            is_fdr_q: false,
+            estimate_diff: Some(1.0),
+        });
+        rs.comparison_cells.extend((0..2).map(|column| ComparisonCell { group: first + column, cell: ComparedCell { row, column } }));
+    }
+    doc.add_result_sheet(rs).expect("add rs");
+
+    let label_of = |cells: Option<[ComparedCell; 2]>| -> Vec<(String, f64)> {
+        let mut graph = GraphSheet::new_uninitialized_for_data("g", doc.data_sheet(&ds_id).expect("ds")).expect("graph");
+        graph.spec.kind = GraphKind::Grouped;
+        // The group numbers are out of date on purpose: they are those of the first row.
+        graph.spec.comparisons = vec![PairwiseBracketSpec {
+            result_sheet_id: rs_id.clone(),
+            group_a: 4,
+            group_b: 5,
+            style: BracketStyle::Square,
+            label_mode: BracketLabelMode::NumericPOrQ,
+            hide_if_non_significant: false,
+            stroke_width_pt: 1.0, // design-token-exempt: unit test fixture
+            font_size_pt: 8.0,    // design-token-exempt: unit test fixture
+            bracket_step_pt: None,
+            cells,
+        }];
+        let scene = compile_graph(&graph, &doc).expect("compile");
+        let text = |p: &ScenePrimitive| match p {
+            ScenePrimitive::Text(t) if t.rich.plain_text().starts_with("P ") => Some((t.rich.plain_text(), t.anchor_pt.x)),
+            _ => None,
+        };
+        scene.primitives.iter().filter_map(text).collect()
+    };
+    let cells = |row| Some([ComparedCell { row, column: 0 }, ComparedCell { row, column: 1 }]);
+    let (first, second) = (label_of(cells(0)), label_of(cells(1)));
+    assert_eq!((first.len(), second.len()), (1, 1), "{first:?} {second:?}");
+    assert!(first[0].0.contains("0.011") && second[0].0.contains("0.022"), "{first:?} {second:?}");
+    assert!(second[0].1 > first[0].1 + 20.0, "the second row is drawn to the right: {first:?} {second:?}");
+    // A cell that was not compared is not replaced by another pair.
+    assert!(label_of(Some([ComparedCell { row: 0, column: 0 }, ComparedCell { row: 1, column: 1 }])).is_empty());
 }

@@ -847,6 +847,7 @@ mod tests {
             stroke_width_pt: 1.0,
             font_size_pt: 9.0,
             bracket_step_pt: None,
+            cells: None,
         }
     }
 

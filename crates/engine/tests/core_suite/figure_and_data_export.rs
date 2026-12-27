@@ -292,6 +292,7 @@ mod export_interop_suite {
             stroke_width_pt,
             font_size_pt: 8.5,
             bracket_step_pt: Some(14.0),
+            cells: None,
         };
         g_col.spec.comparisons = vec![
             bracket(0, 2, BracketStyle::Square, BracketLabelMode::NumericPOrQ, true, 1.0),

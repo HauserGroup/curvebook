@@ -66,6 +66,7 @@ fn stacked_grouped_guards_intra_stack_brackets_and_clamps_inter_stack_brackets()
             stroke_width_pt: 1.0,
             font_size_pt: 8.5,
             bracket_step_pt: Some(14.0),
+            cells: None,
         },
         // Inter-stack (Day 1 vs Day 2 across distinct X positions): placed cleanly above stack summit inside canvas.
         PairwiseBracketSpec {
@@ -78,6 +79,7 @@ fn stacked_grouped_guards_intra_stack_brackets_and_clamps_inter_stack_brackets()
             stroke_width_pt: 1.0,
             font_size_pt: 8.5,
             bracket_step_pt: Some(14.0),
+            cells: None,
         },
     ];
 
@@ -214,6 +216,7 @@ fn cld_display_modes_avoid_bracket_and_title_collisions_across_bar_and_box() {
         stroke_width_pt: 1.0,
         font_size_pt: 8.5,
         bracket_step_pt: Some(14.0),
+        cells: None,
     }];
 
     let mut doc = ProjectDocument::default();
@@ -671,6 +674,7 @@ mod brackets_cld_tests {
                 stroke_width_pt: 0.0,
                 font_size_pt: 0.0,
                 bracket_step_pt: Some(14.0),
+                cells: None,
             });
         }
 
@@ -851,6 +855,7 @@ fn cb_1735_cb_1739_cb_1741_cb_1744_cb_1745_brackets_stale_spacing_whiskers_and_n
             stroke_width_pt: 0.9,
             font_size_pt: 8.0,
             bracket_step_pt: None,
+            cells: None,
         });
     }
     let sc_dup = crate::compile_graph(&gs_dup, &doc).expect("compile dup");

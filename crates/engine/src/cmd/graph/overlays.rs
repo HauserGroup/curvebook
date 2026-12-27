@@ -260,7 +260,7 @@ fn upsert_comparison_bracket(comparisons: &mut Vec<PairwiseBracketSpec>, candida
 pub(crate) fn exec_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, params: GraphAddComparisonBracketsParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let res_id = parse_sheet_id(&params.result_sheet_id)?;
-    let res = require_result_sheet(ctx.session.document(), &res_id)?;
+    let res = require_result_sheet(ctx.session.document(), &res_id)?.clone();
     let comparisons = res.pairwise_comparisons.clone();
     let is_factorial = matches!(res.analysis.kind, AnalysisKind::FactorialAnova(_));
 
@@ -314,6 +314,7 @@ pub(crate) fn exec_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, params: Grap
                         stroke_width_pt,
                         font_size_pt,
                         bracket_step_pt,
+                        cells: res.bracket_cells(ga, gb),
                     },
                 )
             }
@@ -347,6 +348,7 @@ pub(crate) fn exec_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, params: Grap
                             stroke_width_pt,
                             font_size_pt,
                             bracket_step_pt,
+                            cells: res.bracket_cells(cmp.group_a, cmp.group_b),
                         },
                     );
                     added += da;

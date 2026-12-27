@@ -7,8 +7,9 @@ mod cox_sheet;
 mod km_sheet;
 
 use curvebook_doc::{
-    AnalysisSpec, ChecklistStatus, CurveSamplePoint, DataSheet, FittedCurveOverlay, ObservationAccounting, ObservationAccountingKind, ResultCell,
-    ResultSheet, ResultTabKind, SurvivalAnalysisSpec, SurvivalObservation, SurvivalOtherValuePolicy, TableArchetype,
+    AnalysisKind, AnalysisSpec, ChecklistStatus, CurveSamplePoint, DataSheet, FittedCurveOverlay, LevelNumbering, ObservationAccounting,
+    ObservationAccountingKind, ResultCell, ResultSheet, ResultTabKind, SurvivalAnalysisSpec, SurvivalObservation, SurvivalOtherValuePolicy,
+    TableArchetype,
 };
 use curvebook_math::dist::norm_two_sided_isf;
 
@@ -178,6 +179,42 @@ fn extract_survival_table_cohorts_with_accounting(
     Ok(SurvivalTableExtraction { cohorts: list, accounting, ignored_non_numeric })
 }
 
+fn mv_km_spec<'a>(selected: &'a [usize], surv_spec: &'a SurvivalAnalysisSpec) -> Result<MvKmSpec<'a>, StatsError> {
+    let SurvivalAnalysisSpec::KaplanMeier {
+        mv_time_column,
+        mv_status_column,
+        mv_group_column,
+        event_code,
+        censored_code,
+        treat_other_as,
+        mv_status_columns,
+        mv_group_columns,
+        ..
+    } = surv_spec
+    else {
+        return Err(StatsError::IncompatibleAnalysisSpec { expected: "KaplanMeier" });
+    };
+    Ok(MvKmSpec {
+        selected,
+        mv_time_column: *mv_time_column,
+        mv_status_column: *mv_status_column,
+        mv_group_column: *mv_group_column,
+        mv_status_columns,
+        mv_group_columns,
+        status_coding: SurvivalStatusCoding { event_code: *event_code, censored_code: *censored_code, treat_other_as: *treat_other_as },
+    })
+}
+
+/// Cohorts of a Kaplan-Meier analysis on a Multiple Variables table in the order that its control
+/// group and selected pairs count them; `None` for other tables or when no cohorts can be read.
+#[must_use]
+pub fn kaplan_meier_level_numbering(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: &SurvivalAnalysisSpec) -> Option<LevelNumbering> {
+    let TableArchetype::MultipleVariables(mv) = &sheet.archetype else {
+        return None;
+    };
+    extract_mv_km_cohorts(mv, &mv_km_spec(&spec.selected_data_sets, surv_spec).ok()?).ok()?.numbering
+}
+
 /// Execute a [`SurvivalAnalysisSpec`] against a `Survival` or `MultipleVariables` [`DataSheet`].
 ///
 /// # Edge cases (Kaplan–Meier)
@@ -199,19 +236,16 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
             trend_test,
             asymmetrical_greenwood_ci,
             multiplicity,
-            mv_time_column,
-            mv_status_column,
-            mv_group_column,
             event_code,
             censored_code,
             treat_other_as,
             ratio_median_ci,
-            mv_status_columns,
-            mv_group_columns,
             compute_rmst,
             rmst_horizon,
+            ..
         } => {
             type TaggedKmCohort = (usize, String, Vec<SurvivalObservation>, Option<(usize, String)>);
+            let mut resolved_kind = None;
             let (mut cohorts, mut accounting, ignored_non_numeric, multi_status) = match &sheet.archetype {
                 TableArchetype::Survival(table) => {
                     let indices = try_resolve_selected_indices(&spec.selected_data_sets, table.cohorts.len())?;
@@ -223,22 +257,16 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
                     (tagged, ext.accounting, ext.ignored_non_numeric, false)
                 }
                 TableArchetype::MultipleVariables(mv) => {
-                    let mv_ext = extract_mv_km_cohorts(
-                        mv,
-                        &MvKmSpec {
-                            selected: &spec.selected_data_sets,
-                            mv_time_column: *mv_time_column,
-                            mv_status_column: *mv_status_column,
-                            mv_group_column: *mv_group_column,
-                            mv_status_columns,
-                            mv_group_columns,
-                            status_coding: SurvivalStatusCoding {
-                                event_code: *event_code,
-                                censored_code: *censored_code,
-                                treat_other_as: *treat_other_as,
-                            },
-                        },
-                    )?;
+                    let mv_ext = extract_mv_km_cohorts(mv, &mv_km_spec(&spec.selected_data_sets, surv_spec)?)?;
+                    if let Some(numbering) = &mv_ext.numbering {
+                        let resolved = curvebook_doc::resolve_level_references(
+                            &AnalysisKind::Survival(surv_spec.clone()),
+                            &spec.level_numbering,
+                            std::slice::from_ref(numbering),
+                        )
+                        .map_err(|level| StatsError::ReferenceLevelWithoutData { level })?;
+                        resolved_kind = Some(resolved);
+                    }
                     let tagged: Vec<TaggedKmCohort> =
                         mv_ext.cohorts.into_iter().zip(mv_ext.endpoint_tags).map(|((i, l, o), ep)| (i, l, o, ep)).collect();
                     (tagged, mv_ext.accounting, mv_ext.ignored_non_numeric, mv_ext.multi_status)
@@ -246,6 +274,11 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
                 other => {
                     return Err(StatsError::IncompatibleTable { analysis: "Kaplan-Meier survival", actual: other.kind() });
                 }
+            };
+
+            let multiplicity = match &resolved_kind {
+                Some(AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. })) => multiplicity,
+                _ => multiplicity,
             };
 
             // Cohorts whose cells are all blank or excluded carry no information; drop them so a

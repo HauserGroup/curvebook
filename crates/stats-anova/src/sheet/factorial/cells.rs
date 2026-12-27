@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use curvebook_doc::{FactorialAnovaSpec, GroupedTable, MultipleVariablesTable, TableArchetype};
+use curvebook_doc::{FactorialAnovaSpec, GroupedTable, LevelNumbering, MultipleVariablesTable, MultiplicityMethod, TableArchetype};
 
 use super::grouped::{active_grouped_cols, active_grouped_rows, grouped_row_levels_for};
 
@@ -36,15 +36,119 @@ fn flat_cell_index(radices: &[usize], coords: &[usize]) -> Option<usize> {
     radices.iter().zip(coords).try_fold(0_usize, |acc, (&radix, &c)| if c < radix { acc.checked_mul(radix)?.checked_add(c) } else { None })
 }
 
+/// Factor levels of a Multiple Variables design as `control_column`, `selected_pairs` and
+/// `preselected_pairs` count them, one entry per factor.
+#[must_use]
+pub fn factorial_level_numbering(mv: &MultipleVariablesTable, fac_spec: &FactorialAnovaSpec) -> Vec<LevelNumbering> {
+    fac_spec
+        .multifactor_columns
+        .iter()
+        .filter_map(|&c| mv.variables.get(c).map(|v| (c, v)))
+        .map(|(c, v)| LevelNumbering::single(c, v.ordered_levels_with(&v.level_order).into_iter().map(|s| s.level).collect()))
+        .collect()
+}
+
 /// List the cells of a factorial design that hold data, at most `limit`, in index order.
 ///
-/// Returns an empty list when the table and `fac_spec` do not describe a factorial design.
+/// `numbering` is the numbering stored with the analysis ([`curvebook_doc::AnalysisSpec::level_numbering`]);
+/// an empty one stands for the current levels of the table. Returns an empty list when the table and
+/// `fac_spec` do not describe a factorial design.
 #[must_use]
-pub fn factorial_design_cells(archetype: &TableArchetype, selected: &[usize], fac_spec: &FactorialAnovaSpec, limit: usize) -> Vec<FactorialCell> {
+pub fn factorial_design_cells(
+    archetype: &TableArchetype,
+    selected: &[usize],
+    fac_spec: &FactorialAnovaSpec,
+    numbering: &[LevelNumbering],
+    limit: usize,
+) -> Vec<FactorialCell> {
     match archetype {
         TableArchetype::Grouped(grouped) => grouped_cells(grouped, selected, fac_spec.three_way, limit),
-        TableArchetype::MultipleVariables(mv) => multiple_variables_cells(mv, fac_spec, limit),
+        TableArchetype::MultipleVariables(mv) => multiple_variables_cells(mv, fac_spec, numbering, limit),
         _ => Vec::new(),
+    }
+}
+
+/// Factor that a control group or selected pairs without a stored
+/// [`FactorialAnovaSpec::control_factor`] refer to: the first factor with at least two levels that
+/// has data for every requested number.
+///
+/// Returns `None` when the design has no such factor or the comparisons name no group.
+#[must_use]
+pub fn resolve_reference_factor(archetype: &TableArchetype, selected: &[usize], fac_spec: &FactorialAnovaSpec) -> Option<usize> {
+    reference_factors(archetype, selected, fac_spec).first().copied()
+}
+
+/// All factors with at least two levels that have data for every number requested by the control
+/// group or selected pairs of `fac_spec`, in factor order.
+#[must_use]
+pub fn reference_factors(archetype: &TableArchetype, selected: &[usize], fac_spec: &FactorialAnovaSpec) -> Vec<usize> {
+    let mult = &fac_spec.multiplicity;
+    let requested: Vec<usize> = match (mult.method, mult.effective_control_column(), &mult.selected_pairs) {
+        (MultiplicityMethod::Dunnett { control_column }, _, _) => vec![control_column],
+        (_, Some(control), _) => vec![control],
+        (_, None, Some(pairs)) if !pairs.is_empty() => pairs.iter().flat_map(|&(a, b)| [a, b]).collect(),
+        _ => return Vec::new(),
+    };
+    let is_requested = |levels: &Vec<(usize, String)>| requested.iter().all(|index| levels.iter().any(|(i, _)| i == index));
+    let factors = factorial_factor_levels(archetype, selected, fac_spec, &[]);
+    factors.iter().enumerate().filter(|(_, levels)| levels.len() >= 2 && is_requested(levels)).map(|(factor, _)| factor).collect()
+}
+
+/// Levels with data of each factor, as `(number, name)` in the numbering of `control_column` and
+/// `selected_pairs`. `numbering` is as in [`factorial_design_cells`].
+#[must_use]
+pub fn factorial_factor_levels(
+    archetype: &TableArchetype,
+    selected: &[usize],
+    fac_spec: &FactorialAnovaSpec,
+    numbering: &[LevelNumbering],
+) -> Vec<Vec<(usize, String)>> {
+    let radices = match archetype {
+        TableArchetype::Grouped(grouped) => grouped_cell_radices(grouped, fac_spec.three_way),
+        TableArchetype::MultipleVariables(mv) => mv_level_names(mv, fac_spec, numbering).iter().map(Vec::len).collect(),
+        _ => return Vec::new(),
+    };
+    let mut observed: Vec<BTreeMap<usize, String>> = vec![BTreeMap::new(); radices.len()];
+    for cell in factorial_design_cells(archetype, selected, fac_spec, numbering, usize::MAX) {
+        let mut rest = cell.index;
+        for ((levels, &radix), name) in observed.iter_mut().zip(&radices).zip(cell.levels).rev() {
+            if let (Some(level), Some(outer)) = (rest.checked_rem(radix), rest.checked_div(radix)) {
+                levels.entry(level).or_insert(name);
+                rest = outer;
+            }
+        }
+    }
+    observed.into_iter().map(|levels| levels.into_iter().collect()).collect()
+}
+
+/// Name of level `index` of factor `factor` in the source table, whether or not it holds data.
+pub(super) fn source_level_name(
+    archetype: &TableArchetype,
+    selected: &[usize],
+    fac_spec: &FactorialAnovaSpec,
+    factor: usize,
+    index: usize,
+) -> Option<String> {
+    match archetype {
+        TableArchetype::Grouped(grouped) => {
+            let row_name = || (index < grouped.row_count()).then(|| grouped_row_levels_for(grouped, &[index]).pop()).flatten();
+            match (fac_spec.three_way, factor) {
+                (false, 0) | (true, 2) => row_name(),
+                (false, 1) => grouped.data_sets.get(index).filter(|_| selected.is_empty() || selected.contains(&index)).map(|d| {
+                    let title = d.title.trim();
+                    if title.is_empty() { format!("Column {}", index + 1) } else { title.to_owned() }
+                }),
+                (true, 0 | 1) => {
+                    let (levels, prefix) = grouped.three_way_grouping.as_ref().map_or((None, if factor == 0 { "A" } else { "B" }), |g| {
+                        (Some(if factor == 0 { &g.factor_1_levels } else { &g.factor_2_levels }), "")
+                    });
+                    (index < 2).then(|| levels.and_then(|l| l.get(index).cloned()).unwrap_or_else(|| format!("{prefix}{}", index + 1)))
+                }
+                _ => None,
+            }
+        }
+        TableArchetype::MultipleVariables(mv) => factorial_level_numbering(mv, fac_spec).get(factor).and_then(|n| n.label(index)),
+        _ => None,
     }
 }
 
@@ -96,7 +200,19 @@ fn grouped_cells(grouped: &GroupedTable, selected: &[usize], three_way: bool, li
     out
 }
 
-fn multiple_variables_cells(mv: &MultipleVariablesTable, fac_spec: &FactorialAnovaSpec, limit: usize) -> Vec<FactorialCell> {
+/// Level names per factor in the stored numbering, or in the current one when none applies.
+fn mv_level_names(mv: &MultipleVariablesTable, fac_spec: &FactorialAnovaSpec, numbering: &[LevelNumbering]) -> Vec<Vec<String>> {
+    let current = factorial_level_numbering(mv, fac_spec);
+    let stored_applies = numbering.len() == current.len() && numbering.iter().zip(&current).all(|(a, b)| a.columns == b.columns);
+    if stored_applies { numbering } else { &current }.iter().map(LevelNumbering::labels).collect()
+}
+
+fn multiple_variables_cells(
+    mv: &MultipleVariablesTable,
+    fac_spec: &FactorialAnovaSpec,
+    numbering: &[LevelNumbering],
+    limit: usize,
+) -> Vec<FactorialCell> {
     let Some(response) = fac_spec.response_column.and_then(|c| mv.variables.get(c)) else {
         return Vec::new();
     };
@@ -106,7 +222,7 @@ fn multiple_variables_cells(mv: &MultipleVariablesTable, fac_spec: &FactorialAno
     if factors.is_empty() {
         return Vec::new();
     }
-    let levels: Vec<Vec<String>> = factors.iter().map(|v| v.ordered_levels_with(&v.level_order).into_iter().map(|s| s.level).collect()).collect();
+    let levels = mv_level_names(mv, fac_spec, numbering);
     let radices: Vec<usize> = levels.iter().map(Vec::len).collect();
     let mut seen: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     for r in 0..mv.row_count() {

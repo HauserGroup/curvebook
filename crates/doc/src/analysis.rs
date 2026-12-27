@@ -21,6 +21,7 @@ mod biostats;
 mod biostats_anova;
 mod formula;
 mod hook_parser;
+mod level_numbering;
 mod multiplicity;
 mod power;
 mod regression;
@@ -32,6 +33,7 @@ pub use biostats::*;
 pub use biostats_anova::*;
 pub use formula::*;
 pub use hook_parser::*;
+pub use level_numbering::*;
 pub use multiplicity::*;
 pub use power::*;
 pub use regression::*;
@@ -679,6 +681,10 @@ pub struct AnalysisSpec {
     /// Optional scientist-declared study intent (`PreSpecified` or `Exploratory`), unset (`None`) by default (`SP8.5`, `SPD11`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub study_intent: Option<StudyIntent>,
+    /// Groups counted by the level numbers in `kind` (control, selected pairs, preselected cells) of an
+    /// analysis on a Multiple Variables table; empty when `kind` stores no such number.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub level_numbering: Vec<LevelNumbering>,
     /// Concrete statistical, regression, or transformation payload.
     pub kind: AnalysisKind,
 }
@@ -701,6 +707,7 @@ impl AnalysisSpec {
             experimental_unit: None,
             target_estimand: None,
             study_intent: None,
+            level_numbering: Vec::new(),
             kind,
         };
         spec.validate_structural()?;
@@ -727,6 +734,7 @@ impl AnalysisSpec {
             experimental_unit: None,
             target_estimand: None,
             study_intent: None,
+            level_numbering: Vec::new(),
             kind,
         };
         spec.validate_structural()?;
@@ -905,6 +913,8 @@ impl<'de> serde::Deserialize<'de> for AnalysisSpec {
             target_estimand: Option<String>,
             #[serde(default)]
             study_intent: Option<StudyIntent>,
+            #[serde(default)]
+            level_numbering: Vec<LevelNumbering>,
             kind: AnalysisKind,
         }
 
@@ -921,6 +931,7 @@ impl<'de> serde::Deserialize<'de> for AnalysisSpec {
             experimental_unit: raw.experimental_unit,
             target_estimand: raw.target_estimand,
             study_intent: raw.study_intent,
+            level_numbering: raw.level_numbering,
             kind: raw.kind,
         };
         spec.validate_structural().map_err(serde::de::Error::custom)?;

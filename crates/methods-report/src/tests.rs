@@ -136,7 +136,7 @@ fn build_fixture_corpus() -> Result<String, Box<dyn std::error::Error>> {
             let blocks = vec![
                 ReportBlock::Paragraph(describe_multiplicity_runs(&spec, ci)),
                 ReportBlock::Paragraph(describe_dunn_multiplicity_runs(&spec, ds_ref, "rank-sum")),
-                ReportBlock::Paragraph(describe_survival_pairwise_runs(&spec, ds_ref)),
+                ReportBlock::Paragraph(describe_survival_pairwise_runs(&spec, ds_ref, None)),
                 {
                     let mut welch = Vec::new();
                     append_welch_posthoc_runs(&mut welch, &spec, res_ref, ds_ref, ci);

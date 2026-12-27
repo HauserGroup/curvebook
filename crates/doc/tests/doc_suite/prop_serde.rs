@@ -401,6 +401,7 @@ fn fixture_graph_sheet(xy_sheet: &DataSheet) -> GraphSheet {
         stroke_width_pt: 1.0,
         font_size_pt: 9.0,
         bracket_step_pt: Some(12.0),
+        cells: None,
     });
     gsheet.spec.pairwise_display_mode = curvebook_doc::PairwiseDisplayMode::BracketsAndCompactLetterDisplay;
     gsheet.spec.compact_letter_display = Some(curvebook_doc::CompactLetterDisplaySpec {

@@ -24,7 +24,7 @@ use self::remap_analysis::analysis_references_sheet;
 pub(crate) use self::remap_analysis::{SourceRemapMeta, remap_analysis_spec_for_conversion};
 use self::remap_graph::{ConvertedSheetBounds, graph_references_sheet};
 pub(crate) use self::remap_graph::{GraphRemapContext, remap_graph_spec_for_conversion};
-pub(crate) use self::remap_rows::{RowMap, remap_dependents_for_row_edit, remap_mv_categorical_level_order_dependents};
+pub(crate) use self::remap_rows::{PreselectedCells, RowMap, remap_dependents_for_row_edit};
 use super::super::Ctx;
 use super::super::helpers::{bad_input, ensure_sheet_not_frozen, parse_sheet_id};
 use super::super::project::recalculate_dirty_with_links_and_warnings;
@@ -247,6 +247,40 @@ fn transform_output_source_columns(spec: &AnalysisSpec, total_input_cols: usize)
     }
 }
 
+/// Every table column that shows variable `column` of `root`: the column itself, and its copies in
+/// transformed Multiple Variables tables that recalculate from it.
+pub(crate) fn columns_showing_variable(doc: &ProjectDocument, root: &SheetId, column: usize) -> Vec<(SheetId, usize)> {
+    let mut found = vec![(root.clone(), column)];
+    let mut next = 0;
+    while let Some((sheet_id, column)) = found.get(next).cloned() {
+        next += 1;
+        let Some(width) = crate::dag::resolve_source_table(doc, &sheet_id).ok().map(|ds| ds.archetype.column_count()) else {
+            continue;
+        };
+        for rs in doc.result_sheets.iter().filter(|rs| !rs.is_imported() && !rs.frozen && rs.analysis.source_sheet_id.as_ref() == Some(&sheet_id)) {
+            if rs.analyzable_data.as_ref().is_none_or(|ds| ds.kind() != TableKind::MultipleVariables) {
+                continue;
+            }
+            let sources = match &rs.analysis.kind {
+                AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { row_title_column, subject_column, .. }) => {
+                    let selected = &rs.analysis.selected_data_sets;
+                    let mut columns: Vec<usize> = if selected.is_empty() { (0..width).collect() } else { selected.clone() };
+                    columns.retain(|&c| Some(c) != *row_title_column && Some(c) != *subject_column);
+                    Some(columns)
+                }
+                _ => transform_output_source_columns(&rs.analysis, width),
+            };
+            for (output, _) in sources.into_iter().flatten().enumerate().filter(|(_, source)| *source == column) {
+                let copy = (rs.id.clone(), output);
+                if !found.contains(&copy) {
+                    found.push(copy);
+                }
+            }
+        }
+    }
+    found
+}
+
 fn derive_transform_output_col_plan(
     old_spec: &AnalysisSpec,
     new_spec: &AnalysisSpec,
@@ -312,6 +346,9 @@ fn remap_result_and_graph_dependents(
             let old_spec_opt = is_direct_child.then(|| rs.analysis.clone());
             if analysis_references_sheet(&rs.analysis, &curr_id) {
                 let _ = remap_analysis_spec_for_conversion(&mut rs.analysis, &curr_id, &curr_plan, &curr_meta, &mut warnings);
+            }
+            if is_direct_child {
+                rs.comparison_cells.retain_mut(|c| curr_plan.map_one(c.cell.column, "compared cell").map(|column| c.cell.column = column).is_ok());
             }
             for outlier in &mut rs.eliminated_outliers {
                 if outlier.sheet_id == curr_id

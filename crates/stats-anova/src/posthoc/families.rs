@@ -7,6 +7,7 @@ use curvebook_math::dist::{
     StudentizedRangeCache, dunnett_two_sided_crit_loadings, dunnett_two_sided_p_loadings, f_isf, f_sf, student_t_two_sided_isf, student_t_two_sided_p,
 };
 
+use super::factorial_families::record_simple_effect_cells;
 use super::{ContrastEstimate, FactorialPostHocContext, NamedSliceContrast, dot_slice};
 use crate::factorial::FactorialObservations;
 use curvebook_stats_core::error::StatsError;
@@ -1067,6 +1068,7 @@ pub(crate) fn run_simple_effects_for_pair(
                 let id_a = *next_group_id;
                 let id_b = *next_group_id + 1;
                 *next_group_id += 2;
+                record_simple_effect_cells(out, cfg, c_idx, [(id_a, idx_a), (id_b, idx_b)]);
                 items.push(TwoLvlItem {
                     id_a,
                     id_b,
@@ -1118,6 +1120,7 @@ pub(crate) fn run_simple_effects_for_pair(
     for (c_idx, cond_label) in cond_levels.iter().enumerate() {
         let base_id = *next_group_id;
         *next_group_id += k_t;
+        record_simple_effect_cells(out, cfg, c_idx, (0..k_t).map(|i| (base_id + i, i)));
         let slice_levels: Vec<(usize, String)> =
             target_levels.iter().enumerate().map(|(i, l)| (base_id + i, format!("{cond_label} | {l}"))).collect();
         let pairs =

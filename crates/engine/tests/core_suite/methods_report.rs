@@ -2408,7 +2408,7 @@ fn methods_report_predicted_y_irls_withholds_likelihood_criteria_and_respects_di
 
 #[test]
 fn custom_bracket_labels_reported_verbatim_as_typed_text_in_methods_report() {
-    use curvebook_doc::{BracketLabelMode, BracketStyle, GraphSheet, PairwiseBracketSpec};
+    use curvebook_doc::{BracketLabelMode, GraphSheet, PairwiseBracketSpec};
 
     let ds = col_sheet("col-br-mr", "BracketMethods", &[("Ctrl", &[10.0, 12.0, 11.0]), ("Drug", &[20.0, 22.0, 21.0])]);
     let mut session = session_with("Bracket Provenance", vec![ds.clone()]);
@@ -2417,15 +2417,8 @@ fn custom_bracket_labels_reported_verbatim_as_typed_text_in_methods_report() {
     let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-br-mr"), &ds).unwrap();
     gs.title = String::from("Dose Response");
     gs.spec.comparisons.push(PairwiseBracketSpec {
-        result_sheet_id: SheetId::new("res-tt-br"),
-        group_a: 0,
-        group_b: 1,
-        style: BracketStyle::Square,
         label_mode: BracketLabelMode::Custom(String::from("Pilot p < 0.01 (typed)")),
-        hide_if_non_significant: false,
-        stroke_width_pt: 1.0,
-        font_size_pt: 8.5,
-        bracket_step_pt: Some(14.0),
+        ..super::common::bracket("res-tt-br", 0, 1)
     });
     let mut doc = session.document().clone();
     doc.add_graph_sheet(gs).unwrap();

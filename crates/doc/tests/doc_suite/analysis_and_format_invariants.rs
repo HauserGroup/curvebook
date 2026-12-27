@@ -316,6 +316,7 @@ fn axis_graph_and_layout_validate_reject_nonfinite_floats() -> Result<(), DocErr
         stroke_width_pt: 1.0,
         font_size_pt: 10.0,
         bracket_step_pt: Some(f64::NEG_INFINITY),
+        cells: None,
     });
     assert!(g.spec.validate().is_err());
 

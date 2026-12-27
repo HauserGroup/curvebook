@@ -1,11 +1,11 @@
-//! Shared row-edit and categorical-level-order remapping for dependent analyses and graphs
-//! (`CB-1640`, `CB-1642`, `CB-1643`).
+//! Shared row-edit remapping for dependent analyses and graphs
+//! (`CB-1640`, `CB-1642`).
 
 use std::collections::{HashSet, VecDeque};
 
 use curvebook_doc::{
-    AnalysisKind, BaselineKind, ErrorCode, FactorialComparisonFamilyMode, MultiplicityMethod, MultiplicitySpec, ProjectDocument, ResultSheet,
-    SheetId, SurvivalAnalysisSpec, TableKind, TransformAnalysisSpec,
+    AnalysisKind, BaselineKind, ComparedCell, ErrorCode, MAX_SHEET_CELLS, MultiplicityMethod, MultiplicitySpec, ProjectDocument, ResultSheet,
+    SheetId, TableKind, TransformAnalysisSpec,
 };
 
 use crate::EngineError;
@@ -127,32 +127,6 @@ fn remap_multiplicity_indices(mult: &mut MultiplicitySpec, map_idx: impl Fn(usiz
     }
 }
 
-fn unflatten_mixed_radix(radices: &[usize], mut flat: usize) -> Option<Vec<usize>> {
-    let total: usize = radices.iter().try_fold(1_usize, |acc, &r| acc.checked_mul(r))?;
-    if flat >= total {
-        return None;
-    }
-    let mut coords = vec![0_usize; radices.len()];
-    for pos in (0..radices.len()).rev() {
-        let r = *radices.get(pos)?;
-        if r == 0 {
-            return None;
-        }
-        if let Some(slot) = coords.get_mut(pos) {
-            *slot = flat % r;
-        }
-        flat /= r;
-    }
-    Some(coords)
-}
-
-fn flatten_mixed_radix(radices: &[usize], coords: &[usize]) -> Option<usize> {
-    if radices.len() != coords.len() {
-        return None;
-    }
-    radices.iter().zip(coords).try_fold(0_usize, |acc, (&r, &c)| if c < r { acc.checked_mul(r)?.checked_add(c) } else { None })
-}
-
 fn transform_preserves_row_indices(rs: &ResultSheet) -> bool {
     match &rs.analysis.kind {
         AnalysisKind::Transform(spec) => match spec {
@@ -223,64 +197,91 @@ pub(crate) fn validate_row_edit_preserves_analysis_windows(
     Ok(())
 }
 
-fn remap_grouped_graph_comparisons_for_row_edit(doc: &mut ProjectDocument, target_sheet_id: &SheetId, col_count: usize, row_map: &RowMap) {
-    let old_rows = row_map.old_row_count();
-    let new_rows = row_map.new_row_count();
-    if col_count == 0 {
-        return;
-    }
-    let factorial_modes: Vec<(SheetId, bool, FactorialComparisonFamilyMode)> = doc
-        .result_sheets
-        .iter()
-        .filter_map(|rs| match &rs.analysis.kind {
-            AnalysisKind::FactorialAnova(fac) if fac.multifactor_columns.is_empty() && fac.response_column.is_none() => {
-                Some((rs.id.clone(), fac.three_way, fac.comparison_family_mode))
-            }
-            _ => None,
-        })
-        .collect();
-
-    for gs in &mut doc.graph_sheets {
-        if gs.spec.primary_source_sheet_id != *target_sheet_id || gs.spec.comparisons.is_empty() {
-            continue;
+/// Move the table cells named by brackets and results on `target_sheet_id` with their rows.
+///
+/// A frozen result keeps its numbers but still names cells of the live table, so it moves too.
+fn remap_compared_cells_for_row_edit(doc: &mut ProjectDocument, target_sheet_id: &SheetId, row_map: &RowMap) {
+    let move_cell = |cell: &mut ComparedCell| {
+        if let Some(row) = row_map.map_row(cell.row) {
+            cell.row = row;
         }
-        for cmp in &mut gs.spec.comparisons {
-            let Some(&(_, three_way, mode)) = factorial_modes.iter().find(|(rid, _, _)| *rid == cmp.result_sheet_id) else {
+    };
+    for gs in doc.graph_sheets.iter_mut().filter(|gs| gs.spec.primary_source_sheet_id == *target_sheet_id) {
+        gs.spec.comparisons.iter_mut().filter_map(|b| b.cells.as_mut()).flatten().for_each(move_cell);
+    }
+    for rs in doc.result_sheets.iter_mut().filter(|rs| rs.analysis.source_sheet_id.as_ref() == Some(target_sheet_id)) {
+        rs.comparison_cells.iter_mut().for_each(|c| move_cell(&mut c.cell));
+    }
+}
+
+/// Preselected cell pairs of the factorial results built on `root_sheet_id` or on copies that keep
+/// its shape, before an edit.
+pub(crate) struct PreselectedCells {
+    shape: (usize, usize),
+    pairs: Vec<(SheetId, Vec<(usize, usize)>)>,
+}
+
+impl PreselectedCells {
+    pub(crate) fn capture(doc: &ProjectDocument, root_sheet_id: &SheetId) -> Option<Self> {
+        let archetype = &doc.data_sheet(root_sheet_id).filter(|ds| ds.kind() == TableKind::Grouped)?.archetype;
+        let shape = (archetype.row_count(), archetype.column_count());
+        let pairs: Vec<_> = doc
+            .result_sheets
+            .iter()
+            .filter(|rs| !rs.is_imported() && follows_shape_of(doc, rs, root_sheet_id))
+            .filter_map(|rs| match &rs.analysis.kind {
+                AnalysisKind::FactorialAnova(spec) if !spec.preselected_pairs.is_empty() => Some((rs.id.clone(), spec.preselected_pairs.clone())),
+                _ => None,
+            })
+            .collect();
+        (!pairs.is_empty()).then_some(Self { shape, pairs })
+    }
+
+    /// Renumber the pairs for a table that grew or shrank at its end. Pairs already moved by the edit are
+    /// left alone. A cell that is gone gets a number that no table has, so the analysis fails instead of
+    /// comparing another cell.
+    pub(crate) fn follow_size_change(before_edit: Option<Self>, doc: &mut ProjectDocument, root_sheet_id: &SheetId) {
+        let Some(Self { shape, pairs }) = before_edit else {
+            return;
+        };
+        let Some(new_shape) = doc.data_sheet(root_sheet_id).map(|ds| (ds.archetype.row_count(), ds.archetype.column_count())) else {
+            return;
+        };
+        for (id, before) in pairs {
+            let Some(AnalysisKind::FactorialAnova(spec)) = doc.result_sheets.iter_mut().find(|rs| rs.id == id).map(|rs| &mut rs.analysis.kind) else {
                 continue;
             };
-            let map_idx = |idx: usize| -> Option<usize> {
-                if three_way {
-                    if old_rows == 0 {
-                        return None;
-                    }
-                    if mode == FactorialComparisonFamilyMode::Standard {
-                        return Some(idx);
-                    }
-                    let ab = idx / old_rows;
-                    let row = idx % old_rows;
-                    let new_row = row_map.map_row(row)?;
-                    ab.checked_mul(new_rows)?.checked_add(new_row)
-                } else if mode == FactorialComparisonFamilyMode::Standard {
-                    if idx < old_rows {
-                        row_map.map_row(idx)
-                    } else if idx < old_rows.saturating_add(col_count) {
-                        new_rows.checked_add(idx.saturating_sub(old_rows))
-                    } else {
-                        Some(idx)
-                    }
-                } else {
-                    let row = idx / col_count;
-                    let col = idx % col_count;
-                    let new_row = row_map.map_row(row)?;
-                    new_row.checked_mul(col_count)?.checked_add(col)
+            let (old_width, new_width) = if spec.three_way { (shape.0, new_shape.0) } else { (shape.1, new_shape.1) };
+            if spec.preselected_pairs != before || new_width == old_width {
+                continue;
+            }
+            for cell in spec.preselected_pairs.iter_mut().flat_map(|(a, b)| [a, b]) {
+                if let (Some(outer), Some(inner)) = (cell.checked_div(old_width), cell.checked_rem(old_width)) {
+                    let moved = outer.checked_mul(new_width).and_then(|base| base.checked_add(inner));
+                    *cell = moved.filter(|_| inner < new_width).unwrap_or(MAX_SHEET_CELLS);
                 }
-            };
-            if let (Some(na), Some(nb)) = (map_idx(cmp.group_a), map_idx(cmp.group_b)) {
-                cmp.group_a = na;
-                cmp.group_b = nb;
             }
         }
     }
+}
+
+/// `rs` reads `root_sheet_id` directly or through transformed copies with the same rows.
+fn follows_shape_of(doc: &ProjectDocument, rs: &ResultSheet, root_sheet_id: &SheetId) -> bool {
+    let mut visited: HashSet<&SheetId> = HashSet::new();
+    let mut source = rs.analysis.source_sheet_id.as_ref();
+    while let Some(id) = source {
+        if id == root_sheet_id {
+            return true;
+        }
+        if !visited.insert(id) {
+            return false;
+        }
+        source = doc
+            .result_sheet(id)
+            .filter(|parent| !parent.frozen && transform_preserves_row_indices(parent))
+            .and_then(|parent| parent.analysis.source_sheet_id.as_ref());
+    }
+    false
 }
 
 fn remap_eliminated_outlier_rows(rs: &mut ResultSheet, sheet_id: &SheetId, row_map: &RowMap) {
@@ -317,7 +318,7 @@ pub(crate) fn remap_dependents_for_row_edit(
             RowMap::Permute { inv_perm } => remap_point_overrides_on_permute_rows(doc, &curr_id, inv_perm),
         }
         if curr_kind == TableKind::Grouped {
-            remap_grouped_graph_comparisons_for_row_edit(doc, &curr_id, curr_cols, row_map);
+            remap_compared_cells_for_row_edit(doc, &curr_id, row_map);
         }
 
         let mut next_transforms: Vec<(SheetId, TableKind, usize)> = Vec::new();
@@ -454,75 +455,4 @@ pub(crate) fn remap_dependents_for_row_edit(
         }
     }
     Ok(())
-}
-
-/// Remap categorical level indices stored in dependent MultipleVariables analyses (`FactorialAnova`
-/// multiplicity & `preselected_pairs`, `Ancova` multiplicity, `KaplanMeier` multiplicity) after
-/// `table.setCategoricalOrder` reorders `col_idx`'s levels from `old_levels` to `new_levels`
-/// (`CB-1643`).
-pub(crate) fn remap_mv_categorical_level_order_dependents(
-    doc: &mut ProjectDocument,
-    sheet_id: &SheetId,
-    col_idx: usize,
-    old_levels: &[String],
-    new_levels: &[String],
-    col_level_counts_before: &[usize],
-) {
-    if old_levels == new_levels || old_levels.is_empty() {
-        return;
-    }
-    let level_map: Vec<Option<usize>> = old_levels.iter().map(|lbl| new_levels.iter().position(|n| n == lbl)).collect();
-    let map_lvl = |old_idx: usize| -> Option<usize> { level_map.get(old_idx).copied().flatten() };
-
-    for rs in &mut doc.result_sheets {
-        if rs.is_imported() || rs.analysis.source_sheet_id.as_ref() != Some(sheet_id) {
-            continue;
-        }
-        match &mut rs.analysis.kind {
-            AnalysisKind::FactorialAnova(spec) => {
-                let Some(factor_pos) = spec.multifactor_columns.iter().position(|&c| c == col_idx) else {
-                    continue;
-                };
-                let old_radices: Vec<usize> = spec
-                    .multifactor_columns
-                    .iter()
-                    .map(|&c| if c == col_idx { old_levels.len() } else { col_level_counts_before.get(c).copied().unwrap_or(0) })
-                    .collect();
-                let mut new_radices = old_radices.clone();
-                if let Some(slot) = new_radices.get_mut(factor_pos) {
-                    *slot = new_levels.len();
-                }
-                let target_f = resolve_factorial_multiplicity_target_factor(&spec.multiplicity, spec.control_factor, &old_radices);
-                if target_f == Some(factor_pos) {
-                    remap_multiplicity_indices(&mut spec.multiplicity, map_lvl);
-                }
-                if !spec.preselected_pairs.is_empty() {
-                    let remap_flat = |flat: usize| -> Option<usize> {
-                        let mut coords = unflatten_mixed_radix(&old_radices, flat)?;
-                        let cur = *coords.get(factor_pos)?;
-                        let mapped = map_lvl(cur)?;
-                        if let Some(slot) = coords.get_mut(factor_pos) {
-                            *slot = mapped;
-                        }
-                        flatten_mixed_radix(&new_radices, &coords)
-                    };
-                    for (a, b) in &mut spec.preselected_pairs {
-                        if let (Some(na), Some(nb)) = (remap_flat(*a), remap_flat(*b)) {
-                            *a = na;
-                            *b = nb;
-                        }
-                    }
-                }
-            }
-            AnalysisKind::Ancova(spec) => {
-                if spec.group_column == col_idx {
-                    remap_multiplicity_indices(&mut spec.multiplicity, map_lvl);
-                }
-            }
-            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { mv_group_column, multiplicity, .. }) if *mv_group_column == Some(col_idx) => {
-                remap_multiplicity_indices(multiplicity, map_lvl);
-            }
-            _ => {}
-        }
-    }
 }

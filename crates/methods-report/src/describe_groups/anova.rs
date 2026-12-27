@@ -395,6 +395,9 @@ fn ancova_cell_category_label(cell: &Cell) -> Option<String> {
 }
 
 fn ancova_group_levels(s: &AncovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<String> {
+    if let Some(numbering) = res.analysis.level_numbering.first() {
+        return numbering.labels();
+    }
     if let Some(tab) = res.tabs.iter().find(|t| t.id == "ancova-adjusted-means")
         && !tab.row_labels.is_empty()
     {
@@ -741,9 +744,9 @@ pub(crate) fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet
         if !s.multifactor_columns.is_empty()
             && let Some(TableArchetype::MultipleVariables(mv)) = source_ds.map(|ds| &ds.archetype)
         {
-            append_mv_factorial_control_clause(&mut runs, s, mv);
+            append_mv_factorial_control_clause(&mut runs, s, mv, &res.analysis.level_numbering);
         } else if let Some(ctrl_idx) = s.multiplicity.effective_control_column() {
-            append_grouped_factorial_control_clause(&mut runs, s.control_factor, ctrl_idx, res, source_ds);
+            append_grouped_factorial_control_clause(&mut runs, s, ctrl_idx, res, source_ds);
         } else if let Some(pairs) = s.multiplicity.selected_pairs.as_deref() {
             let factor_desc = match s.control_factor {
                 Some(0) => "row-factor",
@@ -795,7 +798,7 @@ fn extract_executed_factorial_control_target(res: &ResultSheet) -> Option<(usize
 
 fn append_grouped_factorial_control_clause(
     runs: &mut Vec<TextRun>,
-    control_factor: Option<usize>,
+    s: &FactorialAnovaSpec,
     ctrl_idx: usize,
     res: &ResultSheet,
     source_ds: Option<&DataSheet>,
@@ -803,7 +806,7 @@ fn append_grouped_factorial_control_clause(
     // CB-1555: Prefer the exact resolved factor & control label recorded on the computed result
     // sheet (after dropping blank rows and applying 3-way factor order). When uncomputed and
     // `control_factor` is `None`, emit no clause rather than guessing from raw table dimensions.
-    let is_three_way = matches!(source_ds.map(|ds| &ds.archetype), Some(TableArchetype::Grouped(g)) if g.three_way_grouping.is_some());
+    let is_three_way = s.three_way;
     if let Some((target_f, ctrl_lbl)) = extract_executed_factorial_control_target(res) {
         if is_three_way {
             match target_f {
@@ -820,7 +823,7 @@ fn append_grouped_factorial_control_clause(
         return;
     }
 
-    match control_factor {
+    match s.control_factor {
         Some(0) if !is_three_way => {
             let ctrl_lbl = match source_ds.map(|ds| &ds.archetype) {
                 Some(TableArchetype::Grouped(g)) => {
@@ -838,11 +841,21 @@ fn append_grouped_factorial_control_clause(
     }
 }
 
-fn append_mv_factorial_control_clause(runs: &mut Vec<TextRun>, s: &FactorialAnovaSpec, mv: &curvebook_doc::MultipleVariablesTable) {
+fn append_mv_factorial_control_clause(
+    runs: &mut Vec<TextRun>,
+    s: &FactorialAnovaSpec,
+    mv: &curvebook_doc::MultipleVariablesTable,
+    numbering: &[curvebook_doc::LevelNumbering],
+) {
     let factor_levels: Vec<Vec<String>> = s
         .multifactor_columns
         .iter()
-        .map(|&col_idx| {
+        .enumerate()
+        .map(|(factor, &col_idx)| {
+            // The stored numbers count the stored numbering.
+            if let Some(stored) = numbering.get(factor).filter(|n| n.columns == [col_idx]) {
+                return stored.labels();
+            }
             mv.variables
                 .get(col_idx)
                 .map(|var| var.ordered_levels_with(&var.level_order).into_iter().map(|lv| lv.level).collect())
