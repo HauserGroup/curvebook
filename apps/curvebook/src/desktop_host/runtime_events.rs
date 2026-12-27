@@ -27,6 +27,7 @@ use super::file_ops::{
     drop_import_mode_command_for_path, interchange_import_command_for_extension, is_unpacked_project_target, open_import_mode_prompt_if_needed,
     session_from_loaded_project,
 };
+use super::kept_recovery::dir_snapshot_holds_work;
 use super::recovery::{
     BoxedJournalBackend, DEFAULT_RECOVERY_LOCK_TTL_MS, SeededJournalOpenSpec, abort_journal_lease_best_effort, allocate_fresh_isolated_journal_dir,
     claim_isolated_journal_dir, clean_native_archive_path, current_epoch_ms, dir_has_active_lease, dir_has_unrecovered_crash,
@@ -316,7 +317,10 @@ impl DesktopHostRuntime {
         let already_open = self.windows.values().any(|win| win.recovery_dir.as_deref().is_some_and(|p| paths_equal(p, &candidate)));
         let preserve_existing_crash = has_doc && dir_has_unrecovered_crash(&candidate, now_epoch_ms);
         let active_lease = dir_has_active_lease(&candidate, now_epoch_ms);
-        if already_open || preserve_existing_crash || active_lease {
+        // Only an empty first window shows the work kept in its folder (the recovery root). Any
+        // other window leaves kept work alone for the recovery prompt.
+        let takes_over_kept_work = (has_doc || candidate != root) && dir_snapshot_holds_work(&candidate);
+        if already_open || preserve_existing_crash || active_lease || takes_over_kept_work {
             return allocate_fresh_isolated_journal_dir(root, id, now_epoch_ms);
         }
         Ok(candidate)
@@ -499,7 +503,7 @@ impl DesktopHostRuntime {
     pub(super) fn install_window_session(
         &mut self,
         id: DesktopWindowId,
-        session: Session,
+        mut session: Session,
         viewport: ViewportMetrics,
         recovery: Option<(PathBuf, CrashRecoveryJournal<DirectoryJournalBackend>, Option<RecoveryReport>)>,
     ) -> Result<DesktopWindowId, DesktopHostError> {
@@ -507,6 +511,14 @@ impl DesktopHostRuntime {
 
         static NEXT_PREF_BASELINE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let pref_baseline_id = NEXT_PREF_BASELINE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
+        // A session replayed from a recovery folder (it carries a report) starts empty, so any content
+        // came from a snapshot or log left behind by a crash or an exit that did not ask: it is unsaved.
+        let recovered_unsaved_checkpoint =
+            matches!(&recovery, Some((_, _, Some(_)))) && session_has_document(&session) && session.file_path().is_none();
+        if recovered_unsaved_checkpoint {
+            session.mark_unsaved();
+        }
 
         let mut app = UiApp::from_session(session);
         if let Some(opener) = self.url_opener.as_ref() {
@@ -557,8 +569,6 @@ impl DesktopHostRuntime {
             win.focused = false;
         }
         self.focused_window = Some(id);
-
-        let recovered_unsaved_checkpoint = recovered_from_crash && session_has_document(app.session()) && app.session().file_path().is_none();
 
         let initial_checkpoint_seq = if recovery_journal.is_some() && !recovered_from_crash { Some(app.mutation_seq()) } else { None };
 

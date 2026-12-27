@@ -1042,14 +1042,18 @@ impl DesktopWindowSession {
         Ok(output)
     }
 
-    /// Flush the recovery journal cleanly while preserving the recovery snapshot (used for
-    /// process-level shutdown paths such as `finish_exit` and `--headless-once` WAL healing).
-    /// An isolated `instance-*` directory is removed only when nothing in it is unsaved.
+    /// Finish the recovery journal on process-level shutdown paths that do not ask the user
+    /// (such as `finish_exit` and `--headless-once` WAL healing).
+    ///
+    /// Unsaved work is kept as a snapshot plus a record that marks it unsaved for the next launch.
+    /// A window with nothing unsaved leaves no snapshot, so whatever is found later is unsaved work.
     pub(super) fn close_journal_cleanly(&mut self) -> Result<(), DesktopHostError> {
-        let is_clean = !self.has_unsaved_changes();
+        if !self.has_unsaved_changes() || self.app.document().total_sheet_count() == 0 {
+            return self.discard_journal_on_window_close();
+        }
         if let Some(journal) = self.recovery_journal.take() {
             let owner_id = journal.lease().owner_id.clone();
-            if !is_clean && let Some(dir) = self.recovery_dir.as_deref() {
+            if let Some(dir) = self.recovery_dir.as_deref() {
                 super::kept_recovery::write_kept_recovery_metadata_best_effort(dir, &owner_id, self.app.session());
             }
             let _backend = self
@@ -1057,10 +1061,6 @@ impl DesktopWindowSession {
                 .session_mut()
                 .close_journal_cleanly(journal)
                 .map_err(|err| DesktopHostError::RecoveryJournal(format!("failed to close recovery journal cleanly: {err}")))?;
-            if is_clean && let Some(dir) = self.recovery_dir.as_deref() {
-                super::kept_recovery::remove_kept_recovery_metadata_best_effort(dir);
-                cleanup_isolated_instance_dir_best_effort(dir);
-            }
         }
         self.last_checkpoint_mutation_seq = None;
         self.deferred_journal_seed = false;
@@ -1069,7 +1069,7 @@ impl DesktopWindowSession {
     }
 
     /// Discard recovery WAL and snapshot on an intentional user window close (both clean window
-    /// closes and forced "Don't Save" discards) so discarded edits or closed windows never
+    /// closes and forced "Don't Save" discards) or a shutdown with nothing unsaved, so discarded edits or closed windows never
     /// resurrect into a later empty window (`CB-1964`). Unclean exits (crashes) bypass this method
     /// and keep the snapshot + WAL intact for recovery.
     pub(super) fn discard_journal_on_window_close(&mut self) -> Result<(), DesktopHostError> {

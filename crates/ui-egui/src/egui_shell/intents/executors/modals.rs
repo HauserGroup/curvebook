@@ -778,11 +778,20 @@ fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentO
             }
         }
         UiIntent::ResolveRecoveryPrompt { action } => {
-            if app.egui_views.app_modals.recovery_prompt.is_some() {
-                if matches!(action, crate::egui_shell::app_modals::RecoveryPromptAction::Close) {
-                    app.egui_views.app_modals.recovery_prompt = None;
+            use crate::egui_shell::app_modals::RecoveryPromptAction;
+            let modals = &mut app.egui_views.app_modals;
+            if let Some(prompt) = modals.recovery_prompt.as_mut() {
+                match action {
+                    RecoveryPromptAction::AskDiscard { id } => prompt.pending_discard_id = Some(id),
+                    RecoveryPromptAction::CancelDiscard => prompt.pending_discard_id = None,
+                    RecoveryPromptAction::Close => {
+                        modals.recovery_prompt = None;
+                        modals.pending_recovery_prompt_action = Some(action);
+                    }
+                    RecoveryPromptAction::Discard { .. } | RecoveryPromptAction::Restore { .. } => {
+                        modals.pending_recovery_prompt_action = Some(action);
+                    }
                 }
-                app.egui_views.app_modals.pending_recovery_prompt_action = Some(action);
             }
         }
         UiIntent::OpenFindReplace { initial_query } => {

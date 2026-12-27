@@ -267,6 +267,7 @@ fn issue_647_recovery_prompt_modal_accesskit_i18n_and_render() -> TestRes {
             source_file_name: Some(String::from("ic50_plate4.curvebook")),
             sheet_count: Some(3),
             unreadable: false,
+            newer_version: false,
         },
         LeftBehindRecoveryItem {
             id: String::from("instance-41001-win-2"),
@@ -274,6 +275,7 @@ fn issue_647_recovery_prompt_modal_accesskit_i18n_and_render() -> TestRes {
             source_file_name: None,
             sheet_count: Some(1),
             unreadable: false,
+            newer_version: false,
         },
         LeftBehindRecoveryItem {
             id: String::from("instance-41002-win-1"),
@@ -281,6 +283,7 @@ fn issue_647_recovery_prompt_modal_accesskit_i18n_and_render() -> TestRes {
             source_file_name: None,
             sheet_count: None,
             unreadable: true,
+            newer_version: false,
         },
     ];
 
@@ -384,6 +387,59 @@ fn issue_647_recovery_prompt_modal_accesskit_i18n_and_render() -> TestRes {
             );
             assert!(driver.state().app.egui_views.app_modals.recovery_prompt.is_none(), "Escape must close recovery prompt modal");
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn recovery_prompt_discard_asks_in_the_row_and_enter_or_escape_never_deletes() -> TestRes {
+    use curvebook_ui_egui::egui_shell::app_modals::{LeftBehindRecoveryItem, RecoveryPromptAction};
+
+    let item = |id: &str, title: &str| LeftBehindRecoveryItem {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        source_file_name: None,
+        sheet_count: Some(2),
+        unreadable: false,
+        newer_version: false,
+    };
+    for locale in ["en", "de", "ar"] {
+        let mut app = UiApp::new();
+        app.egui_views.app_modals.open_recovery_prompt(vec![item("primary", "Dose-Response Assay"), item("win-2", "Kinetics")]);
+        let mut driver = ShellFixture::driver_for_locale(app, locale, 1.0, 1280.0, 800.0);
+        driver.run_settled();
+        let prompt_state = |driver: &EguiHumanPathDriver<'static, ShellTestState>| {
+            let modals = &driver.state().app.egui_views.app_modals;
+            (modals.recovery_prompt.as_ref().and_then(|p| p.pending_discard_id.clone()), modals.pending_recovery_prompt_action.clone())
+        };
+
+        driver.click_widget_id("recovery_prompt.discard.0")?;
+        driver.run_settled();
+        assert_eq!(prompt_state(&driver), (Some(String::from("primary")), None));
+        assert!(settled_widget(&driver, "recovery_prompt.discard_question.0")?.label.contains("Dose-Response Assay"));
+        assert!(driver.frame_meta().find_by_widget_id("recovery_prompt.discard_confirm.1").is_none());
+        let parity = curvebook_ui_egui::egui_shell::driver::verify_egui_frame_parity(
+            driver.accesskit_tree(),
+            driver.frame_meta(),
+            &[],
+            driver.viewport_rect(),
+            TextBleedPolicy::AllowVerticalScrollClip,
+        );
+        assert!(parity.is_clean(), "[{locale}] confirmation frame parity failed: {parity:?}");
+
+        let _ = driver.press_key("Enter", KeyModifiers::default());
+        driver.run_settled();
+        assert_eq!(prompt_state(&driver).1, None, "Enter must not confirm the deletion");
+        let _ = driver.press_key("Escape", KeyModifiers::default());
+        driver.run_settled();
+        assert_eq!(prompt_state(&driver), (None, None), "Escape withdraws the question first");
+        assert!(driver.state().app.egui_views.app_modals.recovery_prompt.is_some());
+
+        driver.click_widget_id("recovery_prompt.discard.1")?;
+        driver.run_settled();
+        driver.click_widget_id("recovery_prompt.discard_confirm.1")?;
+        driver.run_settled();
+        assert_eq!(prompt_state(&driver).1, Some(RecoveryPromptAction::Discard { id: String::from("win-2") }));
     }
     Ok(())
 }

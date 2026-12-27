@@ -333,7 +333,8 @@ pub(super) fn cleanup_isolated_instance_dir_best_effort(dir: &Path) {
 /// Attach a crash-recovery journal to an already-loaded `session` without replaying any untrusted
 /// prior WAL commands (`AUD-06-12`, `AUD-13-01`).
 ///
-/// If `candidate_dir` turns out to hold a raced stale crash journal, the new lease is released and
+/// If `candidate_dir` turns out to hold a raced stale crash journal or a snapshot of unsaved work
+/// kept by a forced exit, the new lease is released and
 /// any evicted stale lock lease is restored so `recover_stale_journals` can still reclaim it, and a
 /// fresh isolated directory is allocated under `root` instead.
 ///
@@ -410,8 +411,12 @@ pub(super) fn open_fresh_journal_for_seeded_session_with_options(
         }
     };
 
-    let had_prior_crash = report.recovered_from_stale_lock.is_some() || !report.recovered_commands.is_empty();
-    let (final_dir, mut final_journal) = if had_prior_crash {
+    // Work left behind by a crash or by an exit that did not ask is never overwritten. The snapshot is
+    // checked while holding the lease, so no other instance can add one in between.
+    let holds_prior_work = report.recovered_from_stale_lock.is_some()
+        || !report.recovered_commands.is_empty()
+        || super::kept_recovery::dir_snapshot_holds_work(&candidate_dir_owned);
+    let (final_dir, mut final_journal) = if holds_prior_work {
         let evicted_stale = report.recovered_from_stale_lock.clone();
         abort_journal_lease_best_effort(journal);
         if let Some(ref stale_lease) = evicted_stale {
@@ -427,8 +432,7 @@ pub(super) fn open_fresh_journal_for_seeded_session_with_options(
 
     let clean_archive = allow_archive_byte_reuse.then(|| clean_native_archive_path(session)).flatten();
     // Only defer snapshot seeding on a snapshot-free directory when on-disk archive reuse is
-    // permitted; if a prior session left a snapshot behind in this directory,
-    // overwrite it now so it cannot resurrect.
+    // permitted; a snapshot still here holds no work (checked above), so overwrite it now.
     let did_defer = defer_clean_native_snapshot && clean_archive.is_some() && !final_dir.join(curvebook_format::SNAPSHOT_FILE_NAME).exists();
     if !did_defer {
         // For clean native `.curvebook` opens with no load-time normalization, reuse the verified,
@@ -543,6 +547,45 @@ pub fn dir_has_kept_recovery_snapshot(candidate: &Path) -> bool {
     std::fs::symlink_metadata(&snap_path).is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_file())
 }
 
+/// Create the recovery root so that other accounts cannot read the unsaved work inside it.
+///
+/// A new folder is private to the user. An existing one loses read access for the group or for
+/// others wherever they cannot write: that access came from the default file mode, whereas a folder
+/// that the group can write to is shared on purpose (a portable folder, for example). Tightening is
+/// best effort, because the folder may belong to another account or lie on a drive without modes.
+///
+/// # Errors
+/// Returns the I/O error if the folder cannot be created.
+pub fn ensure_private_recovery_root(root: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        if let Some(parent) = root.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        match std::fs::DirBuilder::new().mode(0o700).create(root) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && root.is_dir() => {}
+            Err(err) => return Err(err),
+        }
+        let mode = std::fs::metadata(root)?.permissions().mode() & 0o7777;
+        let mut wanted = mode;
+        for class in [0o070, 0o007] {
+            if mode & class & 0o022 == 0 {
+                wanted &= !class;
+            }
+        }
+        if wanted != mode {
+            let _ = std::fs::set_permissions(root, std::fs::Permissions::from_mode(wanted));
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(root)
+    }
+}
+
 /// Allocate a fresh, collision-free isolated recovery directory under `root` without
 /// touching any active lease, unrecovered crash journal, or left-behind forced-exit snapshot.
 ///
@@ -556,6 +599,7 @@ pub fn allocate_fresh_isolated_journal_dir(root: &Path, window_id: DesktopWindow
             break candidate;
         }
     };
+    ensure_private_recovery_root(root).map_err(|err| DesktopHostError::io(format!("failed to create recovery dir `{}`", root.display()), err))?;
     std::fs::create_dir_all(&chosen).map_err(|err| DesktopHostError::io(format!("failed to create recovery dir `{}`", chosen.display()), err))?;
     Ok(chosen)
 }
@@ -584,7 +628,8 @@ pub fn claim_isolated_journal_dir(
     };
 
     if !new_instance || !dir_occupies_journal(&base_candidate, now_epoch_ms) {
-        std::fs::create_dir_all(&base_candidate)
+        ensure_private_recovery_root(root)
+            .and_then(|()| std::fs::create_dir_all(&base_candidate))
             .map_err(|err| DesktopHostError::io(format!("failed to create recovery dir `{}`", base_candidate.display()), err))?;
         return Ok(base_candidate);
     }

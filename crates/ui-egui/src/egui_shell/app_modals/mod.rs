@@ -342,12 +342,12 @@ impl AppModalsEguiState {
         self.write_conflict_prompt = Some(prompt);
     }
 
-    /// Open the left-behind recovery prompt modal listing unsaved items from closed separate instances.
+    /// Open the recovery prompt modal listing left-behind unsaved items.
     pub fn open_recovery_prompt(&mut self, items: Vec<LeftBehindRecoveryItem>) {
         if items.is_empty() {
             self.recovery_prompt = None;
         } else {
-            self.recovery_prompt = Some(RecoveryPromptState { items });
+            self.recovery_prompt = Some(RecoveryPromptState { items, pending_discard_id: None });
         }
     }
 
@@ -355,6 +355,9 @@ impl AppModalsEguiState {
     pub fn remove_recovery_prompt_item(&mut self, id: &str) {
         if let Some(prompt) = self.recovery_prompt.as_mut() {
             prompt.items.retain(|item| item.id != id);
+            if prompt.pending_discard_id.as_deref() == Some(id) {
+                prompt.pending_discard_id = None;
+            }
             if prompt.items.is_empty() {
                 self.recovery_prompt = None;
             }
