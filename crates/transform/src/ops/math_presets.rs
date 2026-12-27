@@ -60,6 +60,41 @@ pub(super) fn eval_preset(preset: MathTransformPreset, v: f64) -> Option<f64> {
     }
 }
 
+/// `title` without a trailing molar unit in parentheses: `Dose (uM)` gives `Dose`.
+fn without_molar_unit(title: &str) -> &str {
+    title
+        .strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once('('))
+        .filter(|(_, unit)| matches!(unit.trim(), "M" | "mM" | "uM" | "\u{b5}M" | "\u{3bc}M" | "nM" | "pM"))
+        .map_or(title, |(name, _)| name.trim_end())
+}
+
+/// Axis title naming the quantity that `preset` produces from an axis titled `title`.
+pub(super) fn transformed_axis_title(title: &str, preset: MathTransformPreset) -> String {
+    let trimmed = title.trim();
+    let t = if trimmed.is_empty() { "X" } else { trimmed };
+    let molar = || match without_molar_unit(trimmed) {
+        "" => String::from("log10[M]"),
+        name => format!("log10[{name} (M)]"),
+    };
+    match preset {
+        MathTransformPreset::Ln => format!("ln({t})"),
+        MathTransformPreset::Log10 => format!("log10({t})"),
+        MathTransformPreset::Log2 => format!("log2({t})"),
+        MathTransformPreset::Exp10 => format!("10^({t})"),
+        MathTransformPreset::Exp => format!("exp({t})"),
+        MathTransformPreset::Reciprocal => format!("1 / {t}"),
+        MathTransformPreset::Sqrt => format!("sqrt({t})"),
+        MathTransformPreset::Square => format!("({t})^2"),
+        MathTransformPreset::Logit => format!("logit({t})"),
+        MathTransformPreset::Probit => format!("probit({t})"),
+        MathTransformPreset::ArcsinSqrt => format!("arcsin(sqrt({t}))"),
+        MathTransformPreset::LinearScale { slope, intercept } => format!("{slope} \u{d7} ({t}) + {intercept}"),
+        MathTransformPreset::ConcentrationToLogM { .. } => molar(),
+        MathTransformPreset::ConcentrationToNegativeLogM { .. } => format!("-{}", molar()),
+    }
+}
+
 pub(super) fn eval_preset_derivative(preset: MathTransformPreset, v: f64) -> Option<f64> {
     match preset {
         MathTransformPreset::Ln => (v > 0.0).then(|| 1.0 / v),

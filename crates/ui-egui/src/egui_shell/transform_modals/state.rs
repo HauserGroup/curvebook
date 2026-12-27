@@ -53,11 +53,12 @@ impl ConstantKOp {
         let MathTransformPreset::LinearScale { slope, intercept } = preset else {
             return None;
         };
-        if (slope - 1.0).abs() < 1e-12 && intercept.abs() >= 1e-12 {
+        // Exact comparisons: a picomolar constant is a real constant, not rounding dust.
+        if slope == 1.0 && intercept != 0.0 {
             Some((Self::Add, intercept))
-        } else if intercept.abs() < 1e-12 && slope > 0.0 && slope < 1.0 {
+        } else if intercept == 0.0 && slope > 0.0 && slope < 1.0 && (1.0 / slope).is_finite() {
             Some((Self::Divide, 1.0 / slope))
-        } else if intercept.abs() < 1e-12 {
+        } else if intercept == 0.0 {
             Some((Self::Multiply, slope))
         } else {
             None

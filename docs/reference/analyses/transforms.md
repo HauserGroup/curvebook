@@ -41,7 +41,7 @@ Each run produces a linked derived data table that feeds downstream analyses and
 
 - **Commands:** Run [`analysis.run`](../../commands.md) or `transform.run` with `kind` set to `math` (preferred), `transform`, `normalize`, `remove_baseline`, `baseline`, `transpose`, `prune`, `prune_rows`, `select`, `select_and_transform`, `simulate`, or `random_sample`.
 - **Key options:**
-  - `math`: `x_transform`, `y_transform`, `pharmacology_preset` (`lineweaver_burk`, `eadie_hofstee`, `hanes_woolf`, `scatchard`), `error_propagation` (`replicate_endpoints` or `first_order_delta`).
+  - `math`: `x_transform`, `y_transform`, `pharmacology_preset` (`lineweaver_burk`, `eadie_hofstee`, `hanes_woolf`, `scatchard`), `error_propagation` (`replicate_endpoints` or `first_order_delta`), `interchange_xy`, `zero_x_substitute` (in the units of the X column, applied before `x_transform`). Y changes only if you set `y_transform`; a request that sets none of `x_transform`, `y_transform`, `pharmacology_preset`, or `interchange_xy` takes log10 of Y.
   - `normalize`: `zero_anchor`, `hundred_anchor`, `output_percent`, `per_data_set`.
   - `remove_baseline`: `baseline_columns`, `baseline_kind`, `operation` (`difference`/`subtract`, `ratio`/`divide`, `percent_change`, `fractional_change`).
   - `transpose` / `prune_rows` / `select_and_transform`: `swap_row_and_column_titles`, `every_k_rows`, `average_window`, `filter_formula`, `target_archetype`, `derived_columns`.
