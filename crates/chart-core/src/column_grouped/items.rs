@@ -16,9 +16,9 @@ use curvebook_palette::{FillPattern, LineDashStyle, MarkerShape, MarkerStyle, Rg
 use curvebook_stats::common::quartiles_hinge;
 
 use super::summary_bars::{
-    SegmentedBoxWhiskerCfg, SegmentedViolinContourCfg, emit_center_crossbar, emit_patterned_violin_contour, emit_segmented_box_and_whiskers,
-    emit_segmented_violin_contours, emit_solid_violin_contour, maybe_warn_violin_tails_clamped, render_floating_bar_item_oriented,
-    resolve_summary_and_eb,
+    MAX_REPLICATE_MARKERS, SegmentedBoxWhiskerCfg, SegmentedViolinContourCfg, emit_center_crossbar, emit_patterned_violin_contour,
+    emit_segmented_box_and_whiskers, emit_segmented_violin_contours, emit_solid_violin_contour, maybe_warn_violin_tails_clamped, omission_hides_bar,
+    render_floating_bar_item_oriented, resolve_summary_and_eb, subsample_sorted_indices, warn_hidden_points,
 };
 use super::{CategorySlotItem, ConnectorAxes, ExtractedKind, RawObs, RenderedSlotBound, SlotGeom, StackAccum, raw_values, sorted_finite_obs};
 use crate::hatching::{HatchMetrics, emit_patterned_rect};
@@ -396,7 +396,11 @@ fn render_bar_item_oriented(
     let mut extent_pt = tip_pv;
     let border = (border_width_pt > 0.0).then(|| StrokePaint::solid(border_color, border_width_pt));
     let mut any_span = false;
-    for span in val_axis.map_interval(base_data, tip_data) {
+    let hide_bar = omission_hides_bar(item, active_eb);
+    if hide_bar && let Some((seg_idx, pv)) = val_axis.map_value(tip_data) {
+        emit_center_crossbar(scene, cx, pv, bar_w_pt, is_horizontal, val_axis.segment_clip_rect(clip, seg_idx));
+    }
+    for span in val_axis.map_interval(base_data, tip_data).into_iter().filter(|_| !hide_bar) {
         let seg_clip = val_axis.segment_clip_rect(clip, span.segment_index);
         let v0 = span.start_pt.min(span.end_pt);
         let v1 = span.start_pt.max(span.end_pt);
@@ -1238,27 +1242,12 @@ fn push_col_point_meta(scene: &mut ChartScene, center_pt: PointPt, marker_size_p
     });
 }
 
-const MAX_REPLICATE_MARKERS: usize = 4_096;
-
-fn subsample_sorted_indices(pts_v: &[f64], cap: usize) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..pts_v.len()).collect();
-    order.sort_by(|&a, &b| match (pts_v.get(a), pts_v.get(b)) {
-        (Some(va), Some(vb)) => va.total_cmp(vb).then_with(|| a.cmp(&b)),
-        _ => a.cmp(&b),
-    });
-    if order.len() <= cap || cap < 2 {
-        return order.into_iter().take(cap).collect();
-    }
-    let last = (order.len() - 1) as u64;
-    let denom = (cap - 1) as u64;
-    (0..cap).filter_map(|i| order.get(((i as u64 * last) / denom) as usize).copied()).collect()
-}
-
 #[doc(hidden)]
 pub fn emit_replicate_dots_oriented(scene: &mut ChartScene, obs: &[RawObs], ctx: &ReplicateDotCtx<'_>) -> Option<f64> {
     let clip = scene.plot_rect_pt;
     let mut mapped: Vec<(f64, &RawObs, MarkerStyle)> = Vec::with_capacity(obs.len());
     let mut pts_v: Vec<f64> = Vec::with_capacity(obs.len());
+    let mut hidden: Vec<f64> = Vec::new();
     let mut max_dot_r = (ctx.marker.size_pt * 0.5).max(1.2);
     for o in obs {
         let resolved = if let Some(series_index) = ctx.override_series_index {
@@ -1273,8 +1262,11 @@ pub fn emit_replicate_dots_oriented(scene: &mut ChartScene, obs: &[RawObs], ctx:
             max_dot_r = max_dot_r.max(resolved.size_pt * 0.5);
             mapped.push((pv, o, resolved));
             pts_v.push(pv);
+        } else {
+            hidden.push(o.value);
         }
     }
+    warn_hidden_points(&mut scene.warnings, ctx, &hidden);
     if mapped.is_empty() {
         return None;
     }

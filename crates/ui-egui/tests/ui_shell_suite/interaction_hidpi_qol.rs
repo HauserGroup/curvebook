@@ -837,6 +837,13 @@ fn sp8_3_sp10_4_why_default_drawer_and_no_banner_for_stated_null() {
     assert!(h.driver.frame_meta().find_by_widget_id("inspector.graph.why_default_copy.points_with_95_ci_graph").is_none());
     h.click("inspector.graph.why_default_toggle").unwrap();
     assert!(h.driver.frame_meta().find_by_widget_id("inspector.graph.why_default_copy.points_with_95_ci_graph").is_some());
+
+    // With one group cut to three values its interval is not drawn, so the sentence about the figure goes away.
+    for r in 3..8 {
+        h.app_mut().execute_command("table.setCell", json!({ "sheet_id": "c1", "col": 1, "row": r, "value": null })).unwrap();
+    }
+    h.driver.run_settled();
+    assert!(h.driver.frame_meta().find_by_widget_id("inspector.graph.why_default_toggle").is_none());
 }
 
 #[test]

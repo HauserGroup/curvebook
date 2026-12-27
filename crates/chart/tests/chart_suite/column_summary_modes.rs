@@ -925,3 +925,157 @@ fn aligned_dot_plot_default_covers_column_grouped_nested_small_n_beeswarm_and_sa
     assert!(filled_bar_rects(&sc_nest).is_empty(), "new Nested default graph must draw dots only (no bars)");
     assert_eq!(count_error_bar_groups(&sc_nest), 1, "Nested default must emit 95% CI only for n=4 units (omit n=3 units)");
 }
+
+fn three_and_five_replicates_doc() -> (ProjectDocument, GraphSpec) {
+    let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5).unwrap();
+    table.data_sets[0].title = String::from("Five");
+    table.data_sets[1].title = String::from("Three");
+    for (row, v) in [10.0, 11.0, 12.0, 13.0, 14.0].into_iter().enumerate() {
+        table.data_sets[0].cells[row][0] = Cell::number(v);
+    }
+    for (row, v) in [20.0, 22.0, 24.0].into_iter().enumerate() {
+        table.data_sets[1].cells[row][0] = Cell::number(v);
+    }
+    let mut doc = ProjectDocument::new("Replicates").unwrap();
+    doc.add_data_sheet(DataSheet::new("reps", "Replicates", TableArchetype::Column(table)).unwrap()).unwrap();
+    let spec = GraphSpec::default_for_data_sheet(&doc.data_sheets[0]);
+    (doc, spec)
+}
+
+fn graph_of(spec: GraphSpec) -> GraphSheet {
+    GraphSheet { id: SheetId::new("g"), title: String::from("G"), initialized: true, spec, floating_notes: Vec::new(), color_tag: None, origin: None }
+}
+
+fn count_error_bars(scene: &curvebook_chart::ChartScene) -> usize {
+    scene.primitives.iter().filter(|p| matches!(p, ScenePrimitive::PushGroup { id } if id == "error-bars")).count()
+}
+
+fn text_starting_with(scene: &curvebook_chart::ChartScene, start: &str) -> Option<String> {
+    scene.primitives.iter().find_map(|p| match p {
+        ScenePrimitive::Text(t) if t.rich.plain_text().starts_with(start) => Some(t.rich.plain_text()),
+        _ => None,
+    })
+}
+
+fn use_bars(spec: &mut GraphSpec) {
+    for (idx, s) in spec.series.iter_mut().enumerate() {
+        s.gdo = GraphicalDataObject::BarWithReplicates {
+            summary: SummaryMeasure::Mean,
+            fill_color: spec.palette.color_at(idx).with_alpha(210),
+            border_color: Rgba8::BLACK,
+            border_width_pt: 1.0,
+            replicate_overlay: Some(curvebook_doc::ReplicateOverlayStyle::DeterministicBeeswarm),
+        };
+    }
+}
+
+#[test]
+fn bars_saved_without_a_small_n_choice_are_drawn_as_points_and_mean_line() {
+    let (doc, mut spec) = three_and_five_replicates_doc();
+    use_bars(&mut spec);
+    // The stored form of the default error bar in files written before schema v16.
+    let stored: ErrorBarSpec = serde_json::from_value(serde_json::json!({
+        "metric": "ConfidenceInterval95", "direction": "Both", "color": null
+    }))
+    .unwrap();
+    for s in &mut spec.series {
+        s.y_error_bars = Some(stored);
+    }
+    let scene = compile_graph(&graph_of(spec.clone()), &doc).unwrap();
+    assert_eq!(filled_bar_rects(&scene).len(), 1, "the bar of the n = 3 group had no fill in saved figures");
+    assert_eq!(count_error_bars(&scene), 1);
+    assert_eq!(text_starting_with(&scene, "Error bars").as_deref(), Some("Error bars: 95% CI"), "the saved caption stays as it was");
+
+    // The stored form survives another save, and a new graph keeps both fills.
+    assert_eq!(serde_json::to_value(stored).unwrap().get("small_n"), None);
+    for s in &mut spec.series {
+        s.y_error_bars = Some(ErrorBarSpec::default());
+    }
+    assert_eq!(filled_bar_rects(&compile_graph(&graph_of(spec), &doc).unwrap()).len(), 2);
+}
+
+#[test]
+fn chosen_interval_is_drawn_at_small_n_and_default_omission_is_stated() {
+    let (doc, spec) = three_and_five_replicates_doc();
+    let scene = compile_graph(&graph_of(spec.clone()), &doc).unwrap();
+    assert_eq!(count_error_bars(&scene), 1);
+    assert_eq!(text_starting_with(&scene, "Error bars").as_deref(), Some("Error bars: 95% CI (not drawn for 1 group with n \u{2264} 3)"));
+    let notices: Vec<_> = scene.warnings.iter().filter(|w| w.code == "small_n_error_bar_omitted").collect();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].severity, curvebook_chart::ChartWarningSeverity::Notice);
+    assert!(notices[0].message.contains("n \u{2264} 3: Three (n = 3)."), "{}", notices[0].message);
+    assert!(!notices[0].message.contains("Five"), "{}", notices[0].message);
+
+    // Restyling the default interval does not turn it into a chosen one.
+    let mut coloured = spec.clone();
+    for s in &mut coloured.series {
+        s.y_error_bars = Some(ErrorBarSpec { color: Some(Rgba8::rgb(200, 0, 0)), ..ErrorBarSpec::default() });
+    }
+    assert_eq!(count_error_bars(&compile_graph(&graph_of(coloured), &doc).unwrap()), 1);
+
+    let mut chosen = spec;
+    for s in &mut chosen.series {
+        s.y_error_bars = Some(ErrorBarSpec { small_n: curvebook_doc::SmallNErrorBars::Show, ..ErrorBarSpec::default() });
+    }
+    let scene = compile_graph(&graph_of(chosen), &doc).unwrap();
+    assert_eq!(count_error_bars(&scene), 2, "a 95% CI the user asked for is drawn at n = 3");
+    assert_eq!(text_starting_with(&scene, "Error bars").as_deref(), Some("Error bars: 95% CI"));
+    assert!(scene.warnings.iter().all(|w| w.code != "small_n_error_bar_omitted"), "{:?}", scene.warnings);
+}
+
+#[test]
+fn caption_names_no_interval_that_every_group_of_a_series_lost() {
+    let (doc, mut spec) = three_and_five_replicates_doc();
+    spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
+    let scene = compile_graph(&graph_of(spec), &doc).unwrap();
+    assert_eq!(text_starting_with(&scene, "Error bars").as_deref(), Some("Error bars: SD"));
+    assert!(scene.warnings.iter().any(|w| w.code == "small_n_error_bar_omitted"));
+}
+
+#[test]
+fn stacked_arrangement_accumulates_the_value_axis_for_bars_only() {
+    use curvebook_doc::{GroupedArrangement, GroupedTable};
+    let mut table = GroupedTable::new(SubcolumnMode::RawReplicates(4), 2, 1).unwrap();
+    for c in 0..2 {
+        for (s, v) in [98.0, 99.0, 101.0, 102.0].into_iter().enumerate() {
+            table.data_sets[c].cells[0][s] = Cell::number(v);
+        }
+    }
+    let mut doc = ProjectDocument::new("Stack").unwrap();
+    doc.add_data_sheet(DataSheet::new("grp", "Grp", TableArchetype::Grouped(table)).unwrap()).unwrap();
+    let mut spec = GraphSpec::default_for_data_sheet(&doc.data_sheets[0]);
+    spec.grouped_arrangement = GroupedArrangement::Stacked;
+    let dots = compile_graph(&graph_of(spec.clone()), &doc).unwrap();
+    let (_, dots_max) = dots.resolved_y_domain.unwrap();
+    assert!(dots_max < 125.0, "points near 100 must not be given room for a total of 200, got {dots_max}");
+    assert!(dots.warnings.iter().any(|w| w.code == "stacked_requires_bars"), "{:?}", dots.warnings);
+
+    use_bars(&mut spec);
+    let bars = compile_graph(&graph_of(spec), &doc).unwrap();
+    let (_, bars_max) = bars.resolved_y_domain.unwrap();
+    assert!(bars_max >= 200.0, "stacked bars reach 200, got {bars_max}");
+    assert!(bars.warnings.iter().all(|w| w.code != "stacked_requires_bars"));
+}
+
+#[test]
+fn log_axis_reports_points_at_or_below_zero() {
+    let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap();
+    table.data_sets[0].title = String::from("Below");
+    table.data_sets[1].title = String::from("Mixed");
+    for (row, (a, b)) in [(-1.0, 0.0), (-2.0, 2.0), (-3.0, 3.0), (-4.0, 4.0)].into_iter().enumerate() {
+        table.data_sets[0].cells[row][0] = Cell::number(a);
+        table.data_sets[1].cells[row][0] = Cell::number(b);
+    }
+    let mut doc = ProjectDocument::new("Log").unwrap();
+    doc.add_data_sheet(DataSheet::new("log", "Log", TableArchetype::Column(table)).unwrap()).unwrap();
+    let mut spec = GraphSpec::default_for_data_sheet(&doc.data_sheets[0]);
+    for seg in &mut spec.y_axis.segments {
+        seg.scale = curvebook_math::AxisScale::Log10;
+    }
+    let scene = compile_graph(&graph_of(spec), &doc).unwrap();
+    assert_eq!(scene.plotted_points.len(), 3);
+    let messages: Vec<&str> = scene.warnings.iter().filter(|w| w.code == "non_positive_on_log_axis").map(|w| w.message.as_str()).collect();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(messages[0].starts_with("4 points in 'Below'"), "{messages:?}");
+    assert!(messages[1].starts_with("1 point in 'Mixed'"), "{messages:?}");
+}

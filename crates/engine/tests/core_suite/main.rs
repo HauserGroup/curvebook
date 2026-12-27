@@ -23,6 +23,7 @@ mod engine_v9_provenance_dag;
 mod figure_and_data_export;
 mod frequency_histogram_engine;
 mod graph_and_layout;
+mod graph_defaults;
 mod group_references;
 mod import_xlsx_plate_and_warnings;
 mod metamorphic_coherence;

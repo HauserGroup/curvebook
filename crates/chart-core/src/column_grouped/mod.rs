@@ -5,12 +5,12 @@ mod brackets_cld;
 mod items;
 pub(crate) mod nested;
 mod raincloud;
-mod summary_bars;
+pub(crate) mod summary_bars;
 
 use curvebook_doc::{
     AxisSpec, CartesianOrientation, CategoricalTickSource, ColumnTable, ErrorBarMetric, ErrorBarSpec, GraphSheet, GraphicalDataObject,
-    GroupedArrangement, GroupedTable, PairwiseDisplayMode, ProjectDocument, ReplicateOverlayStyle, SheetId, SubcolumnMode, SummaryMeasure,
-    TableArchetype, TickLabelFormat,
+    GroupedArrangement, GroupedTable, PairwiseDisplayMode, ProjectDocument, ReplicateOverlayStyle, SheetId, SmallNErrorBars, SubcolumnMode,
+    SummaryMeasure, TableArchetype, TickLabelFormat,
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_palette::{FillPattern, Rgba8};
@@ -845,7 +845,8 @@ fn resolve_series_style(graph: &GraphSheet, col_idx: usize, group_count: usize) 
         gdo,
         fill_pattern: crate::hatching::resolve_fill_pattern(FillPattern::Solid, graph.spec.palette, col_idx, group_count, legacy_v1),
         style_overrides: curvebook_doc::SeriesStyleOverrideFlags::default(),
-        y_error_bars: Some(ErrorBarSpec::default()),
+        // Only files whose graph lists no series get here, so they keep the look they were saved with.
+        y_error_bars: Some(ErrorBarSpec { small_n: SmallNErrorBars::BeforeSchema16, ..ErrorBarSpec::default() }),
         default_color: palette_color,
         bind_to_right_y2: false,
         bar_width_override_pt: None,
@@ -1205,6 +1206,13 @@ fn extract_grouped_items(
         }
         GroupedArrangement::Stacked | GroupedArrangement::Superimposed => {
             let stack_for_row = matches!(arrangement, GroupedArrangement::Stacked);
+            let is_bar = |c| matches!(resolve_series_style(graph, c, ncols).gdo, GraphicalDataObject::BarWithReplicates { .. });
+            if stack_for_row && !(0..ncols).all(is_bar) {
+                warnings.push(ChartWarning::new(
+                    "stacked_requires_bars",
+                    "only bars can be stacked; the other series are drawn at their own values on top of each other",
+                ));
+            }
             for (r, &cx) in numeric_rows.iter().enumerate().take(nrows) {
                 let row_label = grouped_row_tick_label(table, cat_axis, r);
                 if matches!(cat_axis.tick_format, TickLabelFormat::Categorical(_)) || table.row_numeric_spacing.is_none() {
@@ -1359,6 +1367,8 @@ fn collect_domain_values(
     let mut stack_neg: Vec<f64> = Vec::new();
 
     for it in &mut *items {
+        // Only bars are drawn on top of each other; points and boxes keep their own values.
+        let stack_group = it.stack_group.filter(|_| matches!(it.gdo, GraphicalDataObject::BarWithReplicates { .. }));
         x_vals.push(it.x_pos - 0.6 * it.slot_width_data);
         x_vals.push(it.x_pos + 0.6 * it.slot_width_data);
         let target_y = if it.bind_to_right_y2 { &mut y2_vals } else { &mut y_vals };
@@ -1374,7 +1384,7 @@ fn collect_domain_values(
 
         match &it.payload {
             ExtractedKind::PreSummarized { center, lower, upper, .. } => {
-                if let Some(sg) = it.stack_group {
+                if let Some(sg) = stack_group {
                     record_stack_extents(*center, *lower, *upper, sg, &mut stack_pos, &mut stack_neg, target_y);
                 } else {
                     target_y.push(*center);
@@ -1424,7 +1434,7 @@ fn collect_domain_values(
                 if let Some(center) = compute_central_tendency(&vals, summary, warnings) {
                     let (lo, hi) = summary_bars::effective_raw_error_bars_for_graph(it, vals.len(), graph)
                         .map_or((center, center), |eb| compute_raw_error_bounds(&vals, center, summary, eb.metric, 0.05, warnings));
-                    if let Some(sg) = it.stack_group {
+                    if let Some(sg) = stack_group {
                         record_stack_extents(center, lo, hi, sg, &mut stack_pos, &mut stack_neg, target_y);
                     } else {
                         target_y.push(lo);

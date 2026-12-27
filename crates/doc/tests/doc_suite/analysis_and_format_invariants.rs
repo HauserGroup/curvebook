@@ -205,6 +205,7 @@ fn sample_error_bars() -> ErrorBarSpec {
         stroke_width_pt: Some(1.0),
         cap_width_pt: Some(4.0),
         color: None,
+        small_n: Default::default(),
     }
 }
 

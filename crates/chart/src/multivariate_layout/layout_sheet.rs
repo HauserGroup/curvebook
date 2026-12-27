@@ -710,7 +710,7 @@ fn emit_placed_panel(
                 scene.plotted_points.push(p);
             }
             for w in std::mem::take(&mut sub.warnings) {
-                scene.warnings.push(ChartWarning::new(w.code, format!("panel {}: {}", panel.panel_idx + 1, w.message)));
+                scene.warnings.push(ChartWarning { message: format!("panel {}: {}", panel.panel_idx + 1, w.message), ..w });
             }
             scene.custom_bracket_labels.extend(std::mem::take(&mut sub.custom_bracket_labels));
         } else {
@@ -755,7 +755,7 @@ fn emit_placed_panel(
                 });
             }
             for w in &sub.warnings {
-                scene.warnings.push(ChartWarning::new(w.code.clone(), format!("panel {}: {}", panel.panel_idx + 1, w.message)));
+                scene.warnings.push(ChartWarning { message: format!("panel {}: {}", panel.panel_idx + 1, w.message), ..w.clone() });
             }
             scene.custom_bracket_labels.extend(sub.custom_bracket_labels.iter().cloned());
         }

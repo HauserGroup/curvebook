@@ -182,6 +182,35 @@ fn nested_graph_unit_summary_omits_small_n_default_bar_and_95ci() -> TestResult 
         "UnifiedV1 small-n explicit bar graph must disclose bars while omitting 95% CI error bars: `{summary}`"
     );
     assert!(summary.contains("points are unit means"), "expected point unit-mean note: `{summary}`");
+
+    // A figure saved before the small-n choice was stored has no filled bar here, and says so.
+    for s in &mut gs.spec.series {
+        s.y_error_bars = Some(ErrorBarSpec { small_n: Default::default(), ..ErrorBarSpec::default() });
+    }
+    assert_eq!(nested_graph_unit_summary(&gs, &nested).as_deref(), Some("n = 3 mice/group; points are unit means"));
+    Ok(())
+}
+
+#[test]
+fn nested_caption_names_the_drawn_centre_and_the_groups_without_interval() -> TestResult {
+    let mut nested = NestedTable::new(2, 4, 1)?;
+    for (g, units) in [4, 3].into_iter().enumerate() {
+        for b in 0..units {
+            nested.groups[g].cells[0][b] = Cell::number(10.0 + b as f64);
+        }
+    }
+    let ds = DataSheet::new(SheetId::new("ds-centre"), "Centre", TableArchetype::Nested(nested.clone()))?;
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-centre"), &ds)?;
+    for s in &mut gs.spec.series {
+        if let GraphicalDataObject::AlignedDotPlot { summary, .. } = &mut s.gdo {
+            *summary = SummaryMeasure::Median;
+        }
+    }
+    let caption = nested_graph_unit_summary(&gs, &nested).expect("caption");
+    assert!(
+        caption.ends_with("points are unit means; error bars show 95% CI of the median of unit means (not drawn for 1 group with n \u{2264} 3)"),
+        "{caption}"
+    );
     Ok(())
 }
 

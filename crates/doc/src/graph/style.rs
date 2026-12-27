@@ -347,6 +347,29 @@ impl SeriesSpec {
         recolor_gdo(&mut self.gdo, palette.color_at(slot));
     }
 
+    /// Style a new series for `data_set_index` like this one: same graph type, summary, error bars and
+    /// visibility, in the next palette colour. A custom colour is kept. Bindings that belong to this
+    /// series alone (label, offsets, right axis, fitted curve) are not copied.
+    #[must_use]
+    pub fn styled_like_for(&self, position: usize, palette: PaletteId, data_set_index: usize) -> Self {
+        let mut new = Self {
+            data_set_index,
+            legend_label: None,
+            bind_to_right_y2: false,
+            regression_overlay: None,
+            offset: super::series::SeriesOffsetSpec::default(),
+            direct_label_offset_pt: None,
+            ..self.clone()
+        };
+        if series_bound_palette_slot(self, palette, position).is_some() {
+            new.bind_palette_slot(palette, data_set_index);
+        }
+        if self.gdo.marker_style().is_some_and(|m| m.shape == default_marker_shape(self.data_set_index)) {
+            new.gdo.set_marker_shape(default_marker_shape(data_set_index));
+        }
+        new
+    }
+
     /// Apply an explicit custom colour to this series, detaching any semantic [`SeriesSpec::palette_slot`] binding.
     pub fn set_custom_color(&mut self, color: Rgba8) {
         self.palette_slot = None;

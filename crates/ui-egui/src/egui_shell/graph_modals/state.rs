@@ -80,6 +80,8 @@ pub(super) struct GraphTypePreviewCache {
     pub(super) selected_option_id: String,
     pub(super) summary_measure: SummaryMeasure,
     pub(super) error_bar_metric: ErrorBarMetric,
+    /// `(enabled, picked by the user)`; both change what the preview draws.
+    pub(super) error_bar_choice: (bool, bool),
     pub(super) survival_metric: SurvivalDisplayMetric,
     pub(super) survival_staircase: bool,
     pub(super) survival_error_display: Option<ErrorBarMetric>,

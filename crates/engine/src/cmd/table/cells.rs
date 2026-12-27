@@ -1,9 +1,9 @@
 //! Data-table cell mutation, X-cell mutation, paste/transpose, and CSV export commands.
 
 use curvebook_doc::{
-    Cell, CellCoord, CellParseMode, CellValue, DataSheet, DocError, GraphKind, GraphSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource,
-    MAX_PROJECT_CELLS, MAX_SHEET_CELLS, PlacementMode, ProjectDocument, SheetCellRange, SheetId, TableArchetype, TableKind, VariableSource,
-    XColumnMode, validate_project_cells,
+    Cell, CellCoord, CellParseMode, CellValue, DataSheet, DocError, ImportLinkSpec, ImportPlacementSpec, LinkSource, MAX_PROJECT_CELLS,
+    MAX_SHEET_CELLS, PlacementMode, ProjectDocument, SheetCellRange, SheetId, TableArchetype, TableKind, VariableSource, XColumnMode,
+    validate_project_cells,
 };
 use curvebook_format::{CsvOptions, export_datasheet_to_csv_with_neutralization, try_export_result_sheet_tidy_csv_with_warnings_and_neutralization};
 use curvebook_transform::{ImportPipelineOptions, ImportPipelineReport, ImportSourcePayload, apply_import_link_pipeline};
@@ -911,19 +911,8 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
 
         ds.linked_regions.truncate(existing_links);
         let new_cols = ds.archetype.column_count();
-        let new_series_to_append: Option<Vec<_>> = (spec.placement.mode == PlacementMode::AppendColumns && new_cols > old_cols)
-            .then(|| GraphSpec::default_for_data_sheet(ds).series.get(old_cols..new_cols).map(<[_]>::to_vec))
-            .flatten();
-        if let Some(new_series) = new_series_to_append {
-            for g in &mut doc.graph_sheets {
-                if g.spec.primary_source_sheet_id == *id
-                    && matches!(g.spec.kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped | GraphKind::Survival)
-                    && g.spec.series.len() == old_cols
-                    && g.spec.series.iter().enumerate().all(|(i, s)| s.data_set_index == i)
-                {
-                    g.spec.series.extend(new_series.iter().cloned());
-                }
-            }
+        if spec.placement.mode == PlacementMode::AppendColumns && new_cols > old_cols {
+            super::structure::extend_matching_graph_series(doc, id, old_cols, new_cols, None);
         }
         let remap_warnings =
             if spec.placement.mode == PlacementMode::InsertRows && spec.placement.anchor.row < existing_rows_before && report.rows_placed > 0 {

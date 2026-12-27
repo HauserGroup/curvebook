@@ -644,7 +644,7 @@ pub(crate) fn exec_insert_column(ctx: &mut Ctx<'_>, p: InsertColumnParams) -> Re
                 remap_after_insert_columns(doc, id, table_kind, insert_idx, existing_cols, &source_meta)?
             } else {
                 let warnings = convert::remap_dependents_on_insert_column(doc, id, table_kind, insert_idx, existing_cols, &source_meta);
-                extend_matching_graph_series(doc, id, existing_cols, next_cols);
+                extend_matching_graph_series(doc, id, existing_cols, next_cols, None);
                 warnings
             };
             Ok((insert_idx, title, next_cols, remap_warnings))
@@ -783,7 +783,7 @@ pub(crate) fn exec_duplicate_column(ctx: &mut Ctx<'_>, p: DuplicateColumnParams)
             }
 
             let remap_warnings = convert::remap_dependents_on_insert_column(doc, id, table_kind, existing_cols, existing_cols, &source_meta);
-            extend_matching_graph_series(doc, id, existing_cols, next_cols);
+            extend_matching_graph_series(doc, id, existing_cols, next_cols, Some(src_col));
             Ok((existing_cols, title, next_cols, remap_warnings))
         })?;
     Ok(recalc.outcome_with_warnings(
@@ -800,29 +800,23 @@ pub(crate) fn exec_duplicate_column(ctx: &mut Ctx<'_>, p: DuplicateColumnParams)
     ))
 }
 
-fn extend_matching_graph_series(doc: &mut ProjectDocument, id: &SheetId, existing_cols: usize, next_cols: usize) {
-    let has_matching = doc.graph_sheets.iter().any(|g| {
-        g.spec.primary_source_sheet_id == *id
-            && matches!(g.spec.kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped | GraphKind::Survival)
-            && g.spec.series.len() == existing_cols
-            && g.spec.series.iter().enumerate().all(|(i, s)| s.source_sheet_id == *id && s.data_set_index == i)
-    });
-    if !has_matching {
-        return;
-    }
-    let Some(default_spec) = doc.data_sheet(id).map(GraphSpec::default_for_data_sheet) else {
-        return;
-    };
-    let Some(new_series) = default_spec.series.get(existing_cols..next_cols) else {
-        return;
-    };
+/// Give graphs that show every one of the first `existing_cols` data sets of table `id` a series for
+/// each new data set, styled like the series of `template`, or like the last one.
+pub(super) fn extend_matching_graph_series(doc: &mut ProjectDocument, id: &SheetId, existing_cols: usize, next_cols: usize, template: Option<usize>) {
+    let default_series = doc.data_sheet(id).map(|ds| GraphSpec::default_for_data_sheet(ds).series).unwrap_or_default();
     for g in &mut doc.graph_sheets {
-        if g.spec.primary_source_sheet_id == *id
+        let shows_all = g.spec.primary_source_sheet_id == *id
             && matches!(g.spec.kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped | GraphKind::Survival)
             && g.spec.series.len() == existing_cols
-            && g.spec.series.iter().enumerate().all(|(i, s)| s.source_sheet_id == *id && s.data_set_index == i)
-        {
-            g.spec.series.extend(new_series.iter().cloned());
+            && g.spec.series.iter().enumerate().all(|(i, s)| s.source_sheet_id == *id && s.data_set_index == i);
+        if !shows_all {
+            continue;
         }
+        let position = template.filter(|t| *t < existing_cols).or(existing_cols.checked_sub(1));
+        let new_series: Vec<_> = match position.and_then(|p| g.spec.series.get(p).map(|s| (p, s))) {
+            Some((p, sample)) => (existing_cols..next_cols).map(|col| sample.styled_like_for(p, g.spec.palette, col)).collect(),
+            None => default_series.get(existing_cols..next_cols).map(<[_]>::to_vec).unwrap_or_default(),
+        };
+        g.spec.series.extend(new_series);
     }
 }

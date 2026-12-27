@@ -337,6 +337,7 @@ fn populated_valid_graph_spec() -> GraphSpec {
         stroke_width_pt: Some(1.0),
         cap_width_pt: Some(4.0),
         color: None,
+        small_n: Default::default(),
     });
     spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
         result_sheet_id: SheetId::new("res_1"),
@@ -720,6 +721,7 @@ fn graph_spec_validate_geometry_and_bounds_multi_clause_single_faults() {
         stroke_width_pt: Some(1.0),
         cap_width_pt: Some(3.0),
         color: None,
+        small_n: Default::default(),
     };
     let mut mv_ok = base.clone();
     mv_ok.multivariate = Some(make_mv(SizeChannelMapping::Variable { column: 2, min_radius_pt: 2.0, max_radius_pt: 6.0 }, Some(ok_eb)));
@@ -1095,16 +1097,78 @@ fn default_group_graphs_use_aligned_dot_plot_while_contingency_and_paired_keep_d
     for s in &paired_spec.series {
         assert!(matches!(s.gdo, GraphicalDataObject::BeforeAfterLines { .. }), "new Paired Column graph must keep BeforeAfterLines, got {:?}", s.gdo);
     }
+}
 
-    // 6. Default graph rationale (`points_with_95_ci_graph`) surfaces on new Column/Grouped/Nested graphs only.
-    assert_eq!(crate::default_rationales_for_graph(&col_spec).iter().map(|r| r.id).collect::<Vec<_>>(), vec!["points_with_95_ci_graph"]);
-    assert_eq!(crate::default_rationales_for_graph(&grp_spec).iter().map(|r| r.id).collect::<Vec<_>>(), vec!["points_with_95_ci_graph"]);
-    assert_eq!(crate::default_rationales_for_graph(&nest_spec).iter().map(|r| r.id).collect::<Vec<_>>(), vec!["points_with_95_ci_graph"]);
-    assert!(crate::default_rationales_for_graph(&cont_spec).is_empty());
-    assert!(crate::default_rationales_for_graph(&paired_spec).is_empty());
-    let mut sd_spec = col_spec;
-    for s in &mut sd_spec.series {
-        s.y_error_bars = Some(super::ErrorBarSpec { metric: ErrorBarMetric::Sd, ..super::ErrorBarSpec::default() });
+#[test]
+fn points_with_ci_rationale_is_offered_only_when_every_group_draws_its_interval() {
+    use super::{ErrorBarMetric, ErrorBarSpec, GraphKind, GraphicalDataObject, SmallNErrorBars, SummaryMeasure};
+    use crate::{Cell, GroupedTable, NestedTable, SubcolumnMode};
+
+    let value = |i: usize| Cell::number(f64::from(u32::try_from(i).expect("small")) + 1.0);
+    let column = |n: usize| {
+        let mut table = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, n).expect("col");
+        for ds in &mut table.data_sets {
+            (0..n).for_each(|r| ds.cells[r][0] = value(r));
+        }
+        DataSheet::new(SheetId::new("t"), "T", TableArchetype::Column(table)).expect("ds")
+    };
+    let ids = |spec: &GraphSpec, ds: &DataSheet| crate::default_rationales_for_graph(spec, Some(ds)).iter().map(|r| r.id).collect::<Vec<_>>();
+    let with = |change: &dyn Fn(&mut super::SeriesSpec)| {
+        let mut spec = GraphSpec::default_for_data_sheet(&column(5));
+        spec.series.iter_mut().for_each(change);
+        spec
+    };
+
+    let five = column(5);
+    let spec = GraphSpec::default_for_data_sheet(&five);
+    assert_eq!(ids(&spec, &five), ["points_with_95_ci_graph"]);
+    assert!(crate::default_rationales_for_graph(&spec, None).is_empty(), "no table, nothing to describe");
+
+    let three = column(3);
+    assert!(ids(&spec, &three).is_empty(), "the default interval is not drawn at n = 3");
+    let shown = with(&|s| s.y_error_bars = Some(ErrorBarSpec { small_n: SmallNErrorBars::Show, ..ErrorBarSpec::default() }));
+    assert_eq!(ids(&shown, &three), ["points_with_95_ci_graph"]);
+
+    let empty =
+        DataSheet::new(SheetId::new("t"), "T", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5).expect("col")))
+            .expect("ds");
+    assert!(ids(&spec, &empty).is_empty(), "no data drawn yet");
+
+    let sd = with(&|s| s.y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() }));
+    assert!(ids(&sd, &five).is_empty());
+    let median = with(&|s| {
+        if let GraphicalDataObject::AlignedDotPlot { summary, .. } = &mut s.gdo {
+            *summary = SummaryMeasure::Median;
+        }
+    });
+    assert!(ids(&median, &five).is_empty(), "the sentence says group means");
+    let no_line = with(&|s| {
+        if let GraphicalDataObject::AlignedDotPlot { show_crossbar, .. } = &mut s.gdo {
+            *show_crossbar = false;
+        }
+    });
+    assert!(ids(&no_line, &five).is_empty());
+
+    let mut grouped = GroupedTable::new(SubcolumnMode::RawReplicates(4), 2, 1).expect("grp");
+    for ds in &mut grouped.data_sets {
+        (0..4).for_each(|c| ds.cells[0][c] = value(c));
     }
-    assert!(crate::default_rationales_for_graph(&sd_spec).is_empty());
+    let grouped = DataSheet::new(SheetId::new("t"), "T", TableArchetype::Grouped(grouped)).expect("ds");
+    assert_eq!(ids(&GraphSpec::default_for_data_sheet(&grouped), &grouped), ["points_with_95_ci_graph"]);
+
+    let mut summary = GroupedTable::new(SubcolumnMode::MeanSdN, 2, 1).expect("grp");
+    for ds in &mut summary.data_sets {
+        ds.cells[0] = vec![Cell::number(5.0), Cell::number(1.0), Cell::number(6.0)];
+    }
+    let summary = DataSheet::new(SheetId::new("t"), "T", TableArchetype::Grouped(summary)).expect("ds");
+    assert!(ids(&GraphSpec::default_for_data_sheet(&summary), &summary).is_empty(), "entered means have no individual points");
+
+    let mut nested = NestedTable::new(2, 4, 2).expect("nest");
+    for group in &mut nested.groups {
+        (0..4).for_each(|unit| group.cells[0][unit] = value(unit));
+    }
+    let nested = DataSheet::new(SheetId::new("t"), "T", TableArchetype::Nested(nested)).expect("ds");
+    let nested_spec = GraphSpec::default_for_data_sheet(&nested);
+    assert_eq!(nested_spec.kind, GraphKind::Column);
+    assert_eq!(ids(&nested_spec, &nested), ["unit_means_with_95_ci_graph"]);
 }

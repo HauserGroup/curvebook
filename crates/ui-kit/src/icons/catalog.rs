@@ -366,6 +366,7 @@ define_thumbnail_registry! {
     Violin => ("violin", "violin.svg"),
     Raincloud => ("raincloud", "raincloud.svg"),
     AlignedDot => ("aligned_dot", "aligned_dot.svg"),
+    GroupedAlignedDot => ("grouped_aligned_dot", "grouped_aligned_dot.svg"),
     GroupedInterleaved => ("grouped_interleaved", "grouped_interleaved.svg"),
     StackedBar => ("stacked_bar", "stacked_bar.svg"),
     GroupedSuperimposed => ("grouped_superimposed", "grouped_superimposed.svg"),

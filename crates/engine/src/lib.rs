@@ -11,7 +11,7 @@
 pub mod cmd;
 pub use cmd::graph_presets::{
     GRAPH_PRESETS, GraphPreset, GraphPresetErrorBars, GraphPresetGdo, GraphPresetOptions, HistogramPresetDefaults, apply_graph_preset,
-    default_preset_for_kind, find_graph_preset, validate_graph_preset_options,
+    default_preset_for_kind, default_preset_for_source, find_graph_preset, validate_graph_preset_options,
 };
 pub use cmd::{Caller, EngineCommand};
 pub mod dag;

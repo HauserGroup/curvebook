@@ -14,6 +14,7 @@ pub enum ThumbnailGlyphKind {
     Violin,
     Raincloud,
     AlignedDot,
+    GroupedAlignedDot,
     GroupedInterleaved,
     StackedBar,
     GroupedSuperimposed,
