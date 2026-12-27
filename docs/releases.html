@@ -94,8 +94,9 @@
           <nav class="toc" aria-label="On this page">
             <p class="toc-title">On this page</p>
             <ul>
-              <li><a href="#v0-3-0">v0.3.0 (Current release)</a></li>
-              <li><a href="#v0-2-0">v0.2.0 (Previous release)</a></li>
+              <li><a href="#v0-4-0">v0.4.0 (Current release)</a></li>
+              <li><a href="#v0-3-0">v0.3.0 (Previous release)</a></li>
+              <li><a href="#v0-2-0">v0.2.0 (Earlier release)</a></li>
               <li><a href="#v0-1-0-beta-5">v0.1.0-beta.5 (Earlier release)</a></li>
               <li><a href="#v0-1-0-beta-4">v0.1.0-beta.4 (Earlier release)</a></li>
               <li><a href="#v0-1-0-beta-3">v0.1.0-beta.3 (Earlier release; includes beta.2 hotfix notes)</a></li>
@@ -106,8 +107,106 @@
 
         <hr>
 
+        <section id="v0-4-0" aria-labelledby="v0-4-0-title" tabindex="-1">
+          <p class="eyebrow">Current release · 2026-12-27</p>
+          <h2 id="v0-4-0-title">CurveBook v0.4.0</h2>
+          <p>CurveBook 0.4.0 adds live Excel links, reusable custom equations, faster figure layout, and three-way repeated-measures ANOVA in the dialogs, alongside a broad round of statistical, import, and crash-recovery fixes.</p>
+
+          <h3>Action needed</h3>
+          <ul>
+            <li><strong>Project files saved by 0.4.0 use schema v16:</strong> Live links to Excel workbooks, table formatting kept from <code>.prism</code> files and <code>.pzfx</code> files, file-name placeholders, the log<sub>10</sub>[M] transform, stable group references, and the small-group error-bar setting are saved in a newer project format. CurveBook 0.4.0 opens every earlier <code>.curvebook</code> file, while CurveBook 0.3.0 and older refuse to open v16 files so they cannot drop these settings without warning. Update shared lab installations, or keep a backup copy before sharing project files with people on 0.3.0. See <a href="manual/latest/files.html">Files, import and export</a>.</li>
+            <li><strong>Control tokens you choose yourself must be at least 16 bytes long:</strong> If you set <code>CURVEBOOK_CONTROL_TOKEN</code> or use <code>--control-token-file</code> with a shorter token, replace it with a longer random one in both the app and the client. Tokens that CurveBook generates are not affected. See <a href="manual/latest/automation/control-and-batch.html">Control and batch</a>.</li>
+            <li><strong>Some new analyses and graphs start with other settings:</strong> The same steps can now give other <em>P</em> values, graphs, or samples than in 0.3.0. Saved analyses and graphs keep their settings. To repeat earlier work exactly, set the old choice yourself:
+              <ul>
+                <li><strong>Multiple row <em>t</em> tests</strong> use Welch’s test instead of assuming equal SDs. See <a href="manual/latest/analyses.html">Analyses</a>.</li>
+                <li><strong>Factorial repeated-measures ANOVA</strong> applies the Greenhouse–Geisser correction. Choose <strong>Assume sphericity (unadjusted df)</strong> for uncorrected results. See <a href="manual/latest/analyses/grouped.html">Grouped analyses</a>.</li>
+                <li><strong>Matched columns</strong> are compared with repeated-measures ANOVA by the quick ANOVA button, the Analyze dialog, and <code>stats.run</code> without <code>kind</code>. A test you name still runs, with a warning if it ignores the matching. See <a href="manual/latest/analyses/column.html">Column analyses</a>.</li>
+                <li><strong>One-way ANOVA</strong> reports effect sizes. See <a href="manual/latest/analyses/column.html">Column analyses</a>.</li>
+                <li><strong>New graphs of groups</strong> show every point with the mean and its 95% confidence interval. See <a href="manual/latest/graphs.html">Graphs and export</a>.</li>
+                <li><strong>Random allocation and random row samples</strong> draw a new seed each time instead of a fixed one. Scripts that must repeat need an explicit <code>seed</code>.</li>
+                <li><strong>The power wizard</strong> starts without an effect size, so you must enter the effect that matters to you.</li>
+              </ul>
+            </li>
+            <li><strong>A lone <code>1,000</code> in a <code>.pzfx</code> file is read as 1, with a warning:</strong> If nothing else in the file shows which decimal mark it uses, a comma followed by three digits is now a decimal comma. Check the import warnings, and correct the affected cells if the commas separate thousands. See <a href="manual/latest/files.html">Files, import and export</a>.</li>
+            <li><strong>Scripts must say how many replicates a table has:</strong> <code>subcolumn_mode</code> set to <code>raw_replicates</code> without <code>replicates</code> used to turn every replicate column into its own data set. It is now refused. Add <code>"replicates": 3</code> (or your own number); batch manifests accept it on each input. See <a href="manual/latest/automation/control-and-batch.html">Control and batch</a>.</li>
+            <li><strong>Selected columns now decide what is analysed:</strong> Bland–Altman, Passing–Bablok, multiple regression, Cox, ANCOVA, multifactor ANOVA and Cochran–Mantel–Haenszel analyses used to ignore <code>selected_data_sets</code> when it named other columns than the default ones. They now use those columns in the order given, and refuse a selection that does not fit. Check scripts that pass it. See <a href="manual/latest/automation/control-and-batch.html">Control and batch</a>.</li>
+            <li><strong><code>transform.run</code> changes only what you name:</strong> With <code>kind: "math"</code> and only an X transform, Y was also converted to log<sub>10</sub>. Add <code>"y_transform": "log10"</code> if your script relied on that. See <a href="manual/latest/analyses/transforms.html">Transforms</a>.</li>
+          </ul>
+
+          <h3>Highlights</h3>
+          <ul>
+            <li><strong>Live links to Excel workbooks:</strong> Link a data table to a named table, a named range, or a cell range in an <code>.xlsx</code> file, and refresh it when the workbook changes. CurveBook warns you about formula cells that have no saved value. See <a href="manual/latest/files.html">Files, import and export</a>.</li>
+            <li><strong>Your own equations, saved for reuse:</strong> Save, copy, and delete your own equations while setting up a nonlinear fit, and add constraints that relate one parameter to another. See <a href="manual/latest/fitting.html">Curve fitting</a>.</li>
+            <li><strong>Faster figure layout:</strong> Nudge objects with the arrow keys, duplicate them with <code>Alt</code>+drag, copy a graph’s style and paste it onto another graph, and space layout panels evenly. See <a href="manual/latest/graphs.html">Graphs and export</a>.</li>
+            <li><strong>Redesigned keyboard shortcut settings:</strong> Search, filter, and change shortcuts in one list. See <a href="manual/latest/settings.html">Settings</a>.</li>
+            <li><strong>Three-way and repeated-measures ANOVA in the dialogs:</strong> Set up a three-way design, choose which factors are repeated, and choose the sphericity correction, including Huynh–Feldt. See <a href="manual/latest/analyses/grouped.html">Grouped analyses</a>.</li>
+            <li><strong>Unsaved work offered again after a forced exit:</strong> If a separate CurveBook window is forced to close with unsaved changes, the next start lists that work so you can restore or discard it.</li>
+          </ul>
+
+          <h3>Improvements</h3>
+          <ul>
+            <li><strong>Concentrations to log<sub>10</sub>[M] in one step:</strong> A new transform converts M, mM, µM, nM, or pM to the log molar values that dose-response fits expect. See <a href="manual/latest/analyses/transforms.html">Transforms</a>.</li>
+            <li><strong>Reuse analyses and styles from other files:</strong> Apply an analysis pipeline or a graph style from a recent project or another <code>.curvebook</code> file. See <a href="manual/latest/graphs.html">Graphs and export</a>.</li>
+            <li><strong>Check a finished study’s design:</strong> The power tools can report how often a significant result would have the wrong sign, and by how much it would exaggerate an effect you assume, with a graph.</li>
+            <li><strong>More intervals for scripts:</strong> Linear regression can draw Working–Hotelling simultaneous bands (<code>working_hotelling_bands</code>), and 2×2 tables can give exact Clopper–Pearson intervals for sensitivity and specificity (<code>diagnostic_ci_method</code>).</li>
+            <li><strong>Scripts see which multiple-comparisons method ran:</strong> The reply to <code>stats.run</code> now includes <code>executed_multiplicity_method</code>, and a warning when it differs from the method you asked for, such as Games–Howell instead of Tukey under Welch’s ANOVA. See <a href="manual/latest/automation/batch-recipes.html">Batch recipes</a>.</li>
+            <li><strong>Clearer MCP tool names:</strong> The core tools have new names. The old names still work.</li>
+            <li><strong>More analysis options in the dialogs:</strong> Survival, factorial ANOVA, principal component, and clustering dialogs now offer settings that previously needed a script. See <a href="manual/latest/analyses.html">Analyses</a>.</li>
+            <li><strong>More detail kept from <code>.prism</code> files and <code>.pzfx</code> files:</strong> Imports keep analysis notes, layouts, number formats, underlined and coloured text, and info-sheet alerts. See <a href="manual/latest/files.html">Files, import and export</a>.</li>
+            <li><strong>Paste onto graphs from the menu:</strong> <strong>Edit › Paste</strong> places a copied picture or result table on the open graph or layout instead of in the data table. See <a href="manual/latest/using-the-app.html">Using the app</a>.</li>
+          </ul>
+
+          <h3>Fixes</h3>
+          <p>Corrected results, by analysis. Recalculate a saved analysis to get the corrected values:</p>
+          <ul>
+            <li><strong>Linear and multiple regression:</strong> A response that never varies no longer gives <em>R</em><sup>2</sup> = 1 and <em>P</em> = 0. Prediction intervals for new rows now use the weights of a weighted fit; before, they were too narrow.</li>
+            <li><strong>Count and logistic regression:</strong> Logistic, Poisson, and negative binomial regression reach the right answer when one X value lies far from the rest. Poisson regression handles a group with only zero counts, and models without an intercept are no longer wrongly reported as separated.</li>
+            <li><strong>Curve fitting:</strong> Fixing or bounding a parameter no longer changes another one whose name differs only in upper or lower case, such as <code>K</code> and <code>k</code>. Constants read from column titles take their units into account. Intervals for interpolated unknowns are no longer too narrow when you fit row means, and setting a start value no longer stops a parameter from being shared.</li>
+            <li><strong>Comparisons with a control:</strong> In curve comparisons and Dunnett’s test, the control you pick is the control that is used. In ANCOVA, factorial ANOVA, and Kaplan–Meier analyses, control groups and chosen pairs stay on the same groups when you sort, add, exclude, or rename data.</li>
+            <li><strong>Repeated-measures ANOVA:</strong> Factorial designs fit exactly the terms in <code>formula</code>; before, the full model was fitted. AR(1) covariance is refused when two factors are repeated, because the result depended on column order. When unstructured covariance cannot be fitted, the results name the fallback that ran and use fewer degrees of freedom.</li>
+            <li><strong>Responses that never vary:</strong> ANOVA and ANCOVA give <em>F</em> = 0 and <em>P</em> = 1, and leave <em>R</em><sup>2</sup> and effect sizes blank with the reason. ANCOVA could give <em>P</em> = 0. Simple linear regression also leaves <em>R</em><sup>2</sup> blank instead of giving 1.</li>
+            <li><strong>Factorial comparisons:</strong> Comparisons no longer fail when one factor has only one level with data.</li>
+            <li><strong>ANOVA explanations:</strong> Ratio-paired row tests are described as paired tests. The methods text says where effect sizes beside Welch’s ANOVA come from, and no longer claims effect sizes for mixed-effects (REML) fits.</li>
+            <li><strong>MANOVA and clustering:</strong> A variable that never varies no longer gives a significant result. <em>k</em>-means keeps the best of several random starts, so some groupings change.</li>
+            <li><strong>Survival:</strong> Two Cox models are compared with a <em>P</em> value only when one contains the other.</li>
+            <li><strong>Method comparison and 2×2 tables:</strong> Passing–Bablok no longer reports bias when its interval is unbounded, and Baptista–Pike odds-ratio intervals are no longer too short in rare tables.</li>
+            <li><strong>Monte Carlo and bootstrap:</strong> Resampling keeps the rows of a principal component analysis together, skips blank rows, and refuses fractions or percentages where counts are needed.</li>
+            <li><strong>Transforms:</strong> Transformed confidence limits always contain the estimate, or are left out with a warning. The delta method leaves an error bar blank, with a warning, where it cannot give one.</li>
+            <li><strong>Labels:</strong> Unadjusted <em>P</em> values after Kruskal–Wallis or Friedman tests are no longer called adjusted.</li>
+            <li><strong>Parameter summaries:</strong> Doses read from column titles, such as <code>10 nM</code> and <code>1 µM</code>, are converted to one unit before they are tabulated or plotted.</li>
+            <li><strong>Survival power:</strong> Sample size and detectable effect for the log-rank test always use the hazard ratio shown. Plans saved with a number of events, or with standard deviations, keep them when you edit them. Detectable effects for two proportions can be calculated.</li>
+          </ul>
+          <p>Other fixes:</p>
+          <ul>
+            <li><strong>Example scripts:</strong> The published recipes for one-way ANOVA, dose-response, and the two-panel figure now run the tests that their guides describe and draw every curve. The MCP prompt for ordinary ANOVA no longer runs Welch’s ANOVA, and the MCP dose-response prompts draw every curve. See <a href="manual/latest/automation/batch-recipes.html">Batch recipes</a>.</li>
+            <li><strong>Random seeds:</strong> If the computer cannot supply a random seed, the randomization and sampling dialogs say so instead of using seed 1.</li>
+            <li><strong>Keyboard and dialogs:</strong> Moving through the Command Palette with <code>Tab</code> no longer skips items, and typing in the shortcut search box no longer changes a shortcut.</li>
+            <li><strong>Saving while you type:</strong> <code>Cmd/Ctrl+S</code> and the other file shortcuts work while a cell is being edited. <strong>Exclude Cells</strong> no longer changes a table that is not shown, and <strong>Manage Variables</strong> no longer rewrites titles you did not touch.</li>
+            <li><strong>Recovered work:</strong> If CurveBook is closed without asking, for example at logout, the next start shows the work as unsaved. On macOS and Linux, other accounts can no longer read recovery files.</li>
+            <li><strong>Folder projects:</strong> A project saved while an old sheet file is locked is reported as saved, with a warning that names the file.</li>
+            <li><strong>Excel superscripts:</strong> A cell such as 10<sup>3</sup> is imported as formatted text with a warning, not as 103.</li>
+            <li><strong><code>.pzfx</code> files:</strong> In a file with decimal commas, <code>1.234</code> is read as 1234, not 1.234. An unclear reading gives a warning that names the column. An error column titled "+Error" is read as the upper error, and date columns with values such as <code>9.10</code> warn that they were read as numbers.</li>
+            <li><strong><code>.prism</code> files:</strong> Replicates or errors in X no longer end up in the Y columns, an error value is no longer taken from the next data set, and text such as <code>NA</code> is kept. Values that cannot be imported or exported are reported, including end dates in survival tables, and a %CV is no longer exported as an SD.</li>
+            <li><strong>Page Layout:</strong> Confirming the dialog no longer removes a shared legend, the spacing grid, or row and column labels. Exports larger than CurveBook can draw are limited, with a note. Text callouts in the grid are drawn in their cell, and <strong>Equalize Scaling</strong> letters panels as they stand on the page.</li>
+            <li><strong>Group graphs:</strong> A 95% confidence interval you ask for is drawn even with three values per group. Turning a graph moves axis titles and scales with their axes. Points that a log axis cannot show are reported.</li>
+            <li><strong>Transform titles:</strong> A converted X column is titled after the new quantity, and very small constants are no longer lost when you confirm a saved transform.</li>
+          </ul>
+
+          <h3>Known issues</h3>
+          <ul>
+            <li><strong>FreeBSD scope:</strong> The FreeBSD <code>x86_64</code> archive provides <code>curvebook-cli</code> and the MCP server without the desktop GUI. Workaround: none yet (Tier 2 CLI-only target). See <a href="manual/latest/troubleshooting.html#known-issues">Troubleshooting</a>.</li>
+          </ul>
+
+          <div class="action-row">
+            <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/tag/v0.4.0">View v0.4.0 assets on GitHub <span aria-hidden="true">↗</span></a>
+            <a class="button secondary" href="manual/latest/get-started.html#verifying-downloads">Install and verify downloads <span aria-hidden="true">→</span></a>
+          </div>
+        </section>
+
+        <hr>
+
         <section id="v0-3-0" aria-labelledby="v0-3-0-title" tabindex="-1">
-          <p class="eyebrow">Current release · 2026-12-21</p>
+          <p class="eyebrow">Previous release · 2026-12-21</p>
           <h2 id="v0-3-0-title">CurveBook v0.3.0</h2>
           <p>CurveBook 0.3.0 upgrades publication graphing, desktop ergonomics, rendering performance, and numerical accuracy across the board—adding raincloud plots, bi-symmetric axes, frozen result sheets, a faster canvas and unified toolbar, redesigned Help and About dialogs, and cancellation-free curve-fitting math.</p>
 
@@ -152,7 +251,7 @@
         <hr>
 
         <section id="v0-2-0" aria-labelledby="v0-2-0-title" tabindex="-1">
-          <p class="eyebrow">Previous release · 2026-12-16</p>
+          <p class="eyebrow">Earlier release · 2026-12-16</p>
           <h2 id="v0-2-0-title">CurveBook v0.2.0</h2>
           <p>CurveBook’s first 0.2 release brings honest statistical defaults and study provenance, higher-fidelity supersampled publication exports with searchable PDF text, cancellable background computations, embedded project thumbnails, split read/write AI-assistant permissions, and major desktop reliability improvements.</p>
 
