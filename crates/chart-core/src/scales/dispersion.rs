@@ -4,15 +4,15 @@
 //! states what those marks represent while keeping `LegacyV1` scenes untouched (`F2.11`).
 
 use curvebook_doc::{
-    ErrorBarMetric, FigureStyleProfile, GraphKind, GraphSpec, GraphicalDataObject, MultivariatePlotMode, ProjectDocument, SubcolumnMode,
-    SummaryMeasure, TableArchetype, WhiskerMethod, XColumnMode,
+    ErrorBarMetric, ErrorBarSpec, FigureStyleProfile, GraphKind, GraphSpec, GraphicalDataObject, GroupedArrangement, MultivariatePlotMode,
+    ProjectDocument, SMALL_N_ERROR_BAR_LIMIT, SeriesSpec, SmallNErrorBars, SubcolumnMode, SummaryMeasure, TableArchetype, WhiskerMethod, XColumnMode,
 };
 use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
 use curvebook_text::{ExportTypography, RichText, measure_text_pt_with_typography, metrics::split_rich_text_lines, parse_markup};
 
 use crate::figure_style::ResolvedFigureStyle;
-use crate::scene::{ChartScene, PointPt, PositionedText, ScenePrimitive, TextAnchor};
+use crate::scene::{ChartScene, ChartWarning, PointPt, PositionedText, ScenePrimitive, TextAnchor};
 
 const DISPERSION_SUBTITLE_COLOR: Rgba8 = Rgba8::rgb(82, 88, 98);
 const MIN_SUBTITLE_FONT_PT: f64 = 5.5;
@@ -101,6 +101,144 @@ fn nested_series_emits_distribution(graph: &GraphSpec, nested: &curvebook_doc::N
     })
 }
 
+/// Whether the app leaves the interval `eb` of `series` out of a group of `n` values (`F4.1`).
+fn omits_interval_at(graph: &GraphSpec, series: &SeriesSpec, eb: &ErrorBarSpec, n: usize) -> bool {
+    let legacy_v1 = matches!(graph.figure_style.profile, FigureStyleProfile::LegacyV1);
+    if graph.kind == GraphKind::Xy {
+        return !legacy_v1 && eb.is_omitted_at(n);
+    }
+    let stacked = graph.kind == GraphKind::Grouped && graph.grouped_arrangement == GroupedArrangement::Stacked;
+    crate::column_grouped::summary_bars::should_omit_default_small_n_error_bar(&series.gdo, eb, n, stacked, legacy_v1)
+}
+
+/// Data sets drawn in the style of `graph.series[series_idx]`. Group graphs draw data sets without a
+/// series of their own like the first one.
+fn styled_data_sets(graph: &GraphSpec, table: &TableArchetype, series_idx: usize) -> Vec<usize> {
+    let Some(series) = graph.series.get(series_idx) else {
+        return Vec::new();
+    };
+    let count = match table {
+        TableArchetype::Column(t) => t.data_sets.len(),
+        TableArchetype::Grouped(t) => t.data_sets.len(),
+        TableArchetype::Nested(t) => t.groups.len(),
+        _ => 0,
+    };
+    let mut out = vec![series.data_set_index];
+    if series_idx == 0 {
+        out.extend((0..count).filter(|i| graph.series.iter().all(|s| s.data_set_index != *i)));
+    }
+    out
+}
+
+/// One group whose interval the app left out because it has few values.
+struct SmallNOmission {
+    label: String,
+    n: usize,
+    /// The figure was saved before schema v16, so its caption stays as it was.
+    before_schema_16: bool,
+}
+
+fn series_small_n_omissions(graph: &GraphSpec, doc: &ProjectDocument, series_idx: usize) -> (Vec<SmallNOmission>, usize) {
+    let mut omitted = Vec::new();
+    let mut drawn = 0;
+    let Some(series) = graph.series.get(series_idx) else {
+        return (omitted, drawn);
+    };
+    let (Some(eb), Some(ds)) = (series.y_error_bars, crate::resolve_data_sheet_or_upstream(doc, &series.source_sheet_id)) else {
+        return (omitted, drawn);
+    };
+    for index in styled_data_sets(graph, &ds.archetype, series_idx) {
+        let (title, rows): (&str, &[String]) = match &ds.archetype {
+            TableArchetype::Column(t) => (t.data_sets.get(index).map_or("", |d| d.title.as_str()), &[]),
+            TableArchetype::Grouped(t) => (t.data_sets.get(index).map_or("", |d| d.title.as_str()), &t.row_titles),
+            TableArchetype::Nested(t) => (t.groups.get(index).map_or("", |g| g.title.as_str()), &[]),
+            TableArchetype::Xy(t) => (t.data_sets.get(index).map_or("", |d| d.title.as_str()), &[]),
+            _ => continue,
+        };
+        let by_row = matches!(ds.archetype, TableArchetype::Grouped(_) | TableArchetype::Xy(_));
+        for (row, n) in ds.archetype.raw_group_sizes(index).unwrap_or_default().into_iter().enumerate().filter(|&(_, n)| n > 0) {
+            if !omits_interval_at(graph, series, &eb, n) {
+                drawn += usize::from(n > 1);
+                continue;
+            }
+            let title = if title.trim().is_empty() { format!("column {}", index + 1) } else { title.to_owned() };
+            let label = match rows.get(row).filter(|r| !r.trim().is_empty()) {
+                Some(row_title) => format!("{title}, {row_title}"),
+                None if by_row => format!("{title}, row {}", row + 1),
+                None => title,
+            };
+            omitted.push(SmallNOmission { label, n, before_schema_16: eb.small_n == SmallNErrorBars::BeforeSchema16 });
+        }
+    }
+    (omitted, drawn)
+}
+
+/// Groups without an interval in a figure that draws one for others, and so looks uneven.
+fn small_n_omissions(graph: &GraphSpec, doc: &ProjectDocument) -> Vec<SmallNOmission> {
+    if !matches!(graph.kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped) {
+        return Vec::new();
+    }
+    let per_series: Vec<_> = (0..graph.series.len())
+        .filter(|&i| graph.series.get(i).is_some_and(|s| s.show_raw_data) && series_can_draw_y_error_bars(graph, doc, i))
+        .map(|i| series_small_n_omissions(graph, doc, i))
+        .collect();
+    if per_series.iter().all(|(_, drawn)| *drawn == 0) {
+        return Vec::new();
+    }
+    per_series.into_iter().flat_map(|(omitted, _)| omitted).collect()
+}
+
+fn series_can_draw_y_error_bars(graph: &GraphSpec, doc: &ProjectDocument, series_idx: usize) -> bool {
+    let table = graph.series.get(series_idx).and_then(|s| crate::resolve_data_sheet_or_upstream(doc, &s.source_sheet_id)).map(|d| &d.archetype);
+    match table {
+        Some(TableArchetype::Xy(t)) => t.y_subcolumn_mode.subcolumn_count() > 1,
+        Some(TableArchetype::Grouped(t)) => t.subcolumn_mode.subcolumn_count() > 1,
+        Some(TableArchetype::Column(_) | TableArchetype::Nested(_)) | None => true,
+        _ => false,
+    }
+}
+
+/// `"not drawn for 2 groups with n ≤ 3"`.
+pub(crate) fn small_n_not_drawn(count: usize, noun: &str) -> String {
+    format!("not drawn for {count} {noun}{} with n \u{2264} {SMALL_N_ERROR_BAR_LIMIT}", if count == 1 { "" } else { "s" })
+}
+
+/// Text to add after the error-bar labels `error_bars` when the app left the interval out of some
+/// groups, such as `" (not drawn for 2 groups with n ≤ 3)"`; empty when there is nothing to say.
+#[must_use]
+pub fn small_n_omission_note(graph: &GraphSpec, doc: &ProjectDocument, error_bars: &[&str]) -> String {
+    const CI_LABEL: &str = "95% CI";
+    if !error_bars.contains(&CI_LABEL) {
+        return String::new();
+    }
+    let count = small_n_omissions(graph, doc).iter().filter(|o| !o.before_schema_16).count();
+    if count == 0 {
+        return String::new();
+    }
+    let subject = if error_bars.len() > 1 { "95% CI " } else { "" };
+    format!(" ({subject}{})", small_n_not_drawn(count, if graph.kind == GraphKind::Xy { "point" } else { "group" }))
+}
+
+/// Name the groups that have no error bar because the app left it out (`F4.1`).
+fn small_n_omission_notice(graph: &GraphSpec, doc: &ProjectDocument) -> Option<ChartWarning> {
+    const MAX_NAMED: usize = 6;
+    let omitted = small_n_omissions(graph, doc);
+    if omitted.is_empty() {
+        return None;
+    }
+    let mut names: Vec<String> = omitted.iter().take(MAX_NAMED).map(|o| format!("{} (n = {})", o.label, o.n)).collect();
+    if omitted.len() > MAX_NAMED {
+        names.push(format!("and {} more", omitted.len() - MAX_NAMED));
+    }
+    Some(ChartWarning::notice(
+        "small_n_error_bar_omitted",
+        format!(
+            "the default 95% CI is not drawn at n \u{2264} {SMALL_N_ERROR_BAR_LIMIT}: {}. Choose an error bar for the series to draw one.",
+            names.join("; ")
+        ),
+    ))
+}
+
 /// Collect deduplicated active error-bar and whisker labels for `graph` (`F4.5`).
 #[must_use]
 pub fn collect_graph_dispersion_labels(graph: &GraphSpec, doc: &ProjectDocument) -> (Vec<&'static str>, Vec<&'static str>) {
@@ -141,12 +279,9 @@ pub fn collect_graph_dispersion_labels(graph: &GraphSpec, doc: &ProjectDocument)
                     | GraphicalDataObject::AlignedDotPlot { .. }
                     | GraphicalDataObject::ScatterAndLine { .. }
                     | GraphicalDataObject::FloatingBar { .. } => {
-                        let can_draw_y_err = match ds.map(|d| &d.archetype) {
-                            Some(TableArchetype::Xy(t)) => t.y_subcolumn_mode.subcolumn_count() > 1,
-                            Some(TableArchetype::Grouped(t)) => t.subcolumn_mode.subcolumn_count() > 1,
-                            Some(TableArchetype::Column(_) | TableArchetype::Nested(_)) | None => true,
-                            _ => false,
-                        };
+                        // A series that has every interval left out shows none to label.
+                        let can_draw_y_err = series_can_draw_y_error_bars(graph, doc, s_idx)
+                            && !matches!(series_small_n_omissions(graph, doc, s_idx), (omitted, 0) if !omitted.is_empty());
                         if can_draw_y_err && let Some(eb) = series.y_error_bars {
                             push_unique_str(
                                 &mut error_bars,
@@ -207,11 +342,16 @@ pub fn collect_graph_dispersion_labels(graph: &GraphSpec, doc: &ProjectDocument)
 #[must_use]
 pub fn dispersion_caption_for_graph(graph: &GraphSpec, doc: &ProjectDocument) -> Option<String> {
     let (error_bars, whiskers) = collect_graph_dispersion_labels(graph, doc);
+    dispersion_caption(graph, doc, &error_bars, &whiskers)
+}
+
+fn dispersion_caption(graph: &GraphSpec, doc: &ProjectDocument, error_bars: &[&str], whiskers: &[&str]) -> Option<String> {
+    let note = small_n_omission_note(graph, doc, error_bars);
     match (error_bars.is_empty(), whiskers.is_empty()) {
         (true, true) => None,
-        (false, true) => Some(format!("Error bars: {}", error_bars.join(", "))),
+        (false, true) => Some(format!("Error bars: {}{note}", error_bars.join(", "))),
         (true, false) => Some(format!("Whiskers: {}", whiskers.join(", "))),
-        (false, false) => Some(format!("Error bars: {}; whiskers: {}", error_bars.join(", "), whiskers.join(", "))),
+        (false, false) => Some(format!("Error bars: {}{note}; whiskers: {}", error_bars.join(", "), whiskers.join(", "))),
     }
 }
 
@@ -240,12 +380,7 @@ fn dispersion_subtitle_layout(
     if !error_bars.is_empty() && graph.kind != GraphKind::Survival && !scene_has_emitted_error_bars(scene) {
         error_bars.clear();
     }
-    let caption = match (error_bars.is_empty(), whiskers.is_empty()) {
-        (true, true) => return None,
-        (false, true) => format!("Error bars: {}", error_bars.join(", ")),
-        (true, false) => format!("Whiskers: {}", whiskers.join(", ")),
-        (false, false) => format!("Error bars: {}; whiskers: {}", error_bars.join(", "), whiskers.join(", ")),
-    };
+    let caption = dispersion_caption(graph, doc, &error_bars, &whiskers)?;
 
     let rich = RichText::plain(&caption);
     let base_font_pt = style.dense_pt.max(MIN_SUBTITLE_FONT_PT);
@@ -296,6 +431,7 @@ pub fn emit_dispersion_subtitle(
     typography: &ExportTypography,
     scene: &mut ChartScene,
 ) {
+    scene.warnings.extend(small_n_omission_notice(graph, doc));
     let Some(DispersionSubtitleLayout { rich, font_size_pt, measured_w, baseline_y }) =
         dispersion_subtitle_layout(graph, doc, style, typography, scene)
     else {

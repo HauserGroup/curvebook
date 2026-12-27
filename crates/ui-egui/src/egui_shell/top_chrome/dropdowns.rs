@@ -401,7 +401,7 @@ pub(super) fn render_graph_type_gallery_popup(
         {
             let mut cgt = ChangeGraphTypeState::default();
             cgt.open_for_graph(gs, input.app.document());
-            cgt.selected_option_id = opt.id.to_owned();
+            cgt.select_option(opt.id);
             for intent in cgt.commit_intents(input.app.document()) {
                 intents.push_engine(&intent.command_id, intent.params);
             }

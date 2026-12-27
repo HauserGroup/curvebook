@@ -1,30 +1,37 @@
 //! Default group-graph error-bar presentation helpers (`F4.1`, `SP2.2`).
 
-use curvebook_doc::{ErrorBarSpec, GraphicalDataObject, SummaryMeasure};
+use curvebook_doc::{ErrorBarSpec, GraphicalDataObject, SmallNErrorBars, SummaryMeasure};
 use curvebook_palette::{FillPattern, Rgba8};
 
 use super::items::{emit_clipped_domain_warning, oriented_pt, oriented_span_rect};
-use super::{CategorySlotItem, ExtractedKind, RawObs, SlotGeom, raw_values};
+use super::{CategorySlotItem, ExtractedKind, RawObs, ReplicateDotCtx, SlotGeom, raw_values};
 use crate::hatching::{HatchMetrics, emit_patterned_path, emit_patterned_rect};
 use crate::scene::{ChartScene, ChartWarning, FillPaint, Path2D, PointPt, RectPt, ScenePrimitive, StrokePaint};
-use crate::xy::{SegmentedAxis, compute_central_tendency, compute_raw_error_bounds};
+use crate::xy::{SegmentedAxis, compute_central_tendency, compute_raw_error_bounds, is_log_like};
 
 pub(super) type SummaryEb<'a> = (f64, f64, f64, Vec<RawObs>, Option<&'a ErrorBarSpec>);
 
-/// Omit the default 95% CI error bar at `n <= 3` in the default group-graph view (`F4.1`, `SP2.2`),
+/// Omit the app-chosen 95% CI error bar at `n <= 3` in the default group-graph view (`F4.1`, `SP2.2`),
 /// without overriding user-chosen error bars or saved `LegacyV1` figures.
-pub(super) fn should_omit_default_small_n_error_bar(
+pub(crate) fn should_omit_default_small_n_error_bar(
     gdo: &GraphicalDataObject,
     eb: &ErrorBarSpec,
     n: usize,
     has_stack_group: bool,
     legacy_v1: bool,
 ) -> bool {
+    let is_stacked =
+        has_stack_group && (eb.small_n == SmallNErrorBars::BeforeSchema16 || matches!(gdo, GraphicalDataObject::BarWithReplicates { .. }));
     !legacy_v1
-        && n <= 3
-        && !has_stack_group
-        && *eb == ErrorBarSpec::default()
+        && !is_stacked
+        && eb.is_omitted_at(n)
         && matches!(gdo, GraphicalDataObject::BarWithReplicates { replicate_overlay: Some(_), .. } | GraphicalDataObject::AlignedDotPlot { .. })
+}
+
+/// Bars saved before schema v16 lose their fill together with the omitted interval, so that such a
+/// figure keeps the look it was saved with.
+pub(super) fn omission_hides_bar(item: &CategorySlotItem, active_eb: Option<&ErrorBarSpec>) -> bool {
+    active_eb.is_none() && item.y_error_bars.is_some_and(|eb| eb.small_n == SmallNErrorBars::BeforeSchema16)
 }
 
 pub(super) fn effective_raw_error_bars(item: &CategorySlotItem, n: usize, legacy_v1: bool) -> Option<&ErrorBarSpec> {
@@ -68,6 +75,46 @@ pub(super) fn emit_center_crossbar(scene: &mut ChartScene, cx: f64, pv: f64, wid
         stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.5)),
         clip: Some(clip),
     });
+}
+
+pub(super) const MAX_REPLICATE_MARKERS: usize = 4_096;
+
+pub(super) fn subsample_sorted_indices(pts_v: &[f64], cap: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..pts_v.len()).collect();
+    order.sort_by(|&a, &b| match (pts_v.get(a), pts_v.get(b)) {
+        (Some(va), Some(vb)) => va.total_cmp(vb).then_with(|| a.cmp(&b)),
+        _ => a.cmp(&b),
+    });
+    if order.len() <= cap || cap < 2 {
+        return order.into_iter().take(cap).collect();
+    }
+    let last = (order.len() - 1) as u64;
+    let denom = (cap - 1) as u64;
+    (0..cap).filter_map(|i| order.get(((i as u64 * last) / denom) as usize).copied()).collect()
+}
+
+/// Report values that [`super::emit_replicate_dots_oriented`] could not place on the value axis.
+pub(super) fn warn_hidden_points(warnings: &mut Vec<ChartWarning>, ctx: &ReplicateDotCtx<'_>, hidden: &[f64]) {
+    let on_log_axis = ctx.val_axis.segments.iter().any(|s| is_log_like(s.scale));
+    let non_positive = if on_log_axis { hidden.iter().filter(|v| **v <= 0.0).count() } else { 0 };
+    let points = |k: usize| if k == 1 { String::from("1 point") } else { format!("{k} points") };
+    if non_positive > 0 {
+        warnings.push(ChartWarning::new(
+            "non_positive_on_log_axis",
+            format!(
+                "{} in '{}' at zero or below cannot be drawn on the log axis; any summary drawn for the group still includes them",
+                points(non_positive),
+                ctx.series_label
+            ),
+        ));
+    }
+    let off_scale = hidden.len() - non_positive;
+    if off_scale > 0 {
+        warnings.push(ChartWarning::new(
+            "axis_segment_out_of_range",
+            format!("{} in '{}' hidden outside axis range", points(off_scale), ctx.series_label),
+        ));
+    }
 }
 
 /// Orientation-parameterized floating-bar configuration shared across column, grouped, and

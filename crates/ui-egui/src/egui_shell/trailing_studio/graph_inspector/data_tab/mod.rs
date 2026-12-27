@@ -463,7 +463,7 @@ pub(super) fn render_data_tab(
         }
 
         // Discreet `"Why this default?"` disclosure for group graphs using individual points + 95% CI (`SP4.1`, `SP10.4`).
-        let graph_rationales = curvebook_doc::default_rationales_for_graph(&gs.spec);
+        let graph_rationales = cached_graph_rationales(ui.ctx(), app, gs);
         if !graph_rationales.is_empty() {
             ui.add_space(tokens.metrics.space_xs);
             let panel_w = ui.available_width().max(120.0);
@@ -686,6 +686,22 @@ fn render_series_selector(
         });
 }
 
+/// Rationales for `gs`, recomputed only after an edit because they count the values of its table.
+fn cached_graph_rationales(ctx: &egui::Context, app: &UiApp, gs: &GraphSheet) -> Vec<&'static curvebook_doc::StatisticalDefaultRationale> {
+    type Cached = (u64, Vec<&'static curvebook_doc::StatisticalDefaultRationale>);
+    let cache_id = egui::Id::unique(("inspector_graph_rationales", gs.id.as_str()));
+    let seq = app.mutation_seq();
+    if let Some((cached_seq, cached)) = ctx.data(|d| d.get_temp::<Cached>(cache_id))
+        && cached_seq == seq
+    {
+        return cached;
+    }
+    let source = app.document().resolve_source_data_sheet(&gs.spec.primary_source_sheet_id);
+    let rationales = curvebook_doc::default_rationales_for_graph(&gs.spec, source);
+    ctx.data_mut(|d| d.insert_temp::<Cached>(cache_id, (seq, rationales.clone())));
+    rationales
+}
+
 fn render_grouped_arrangement_grid(
     ui: &mut egui::Ui,
     gs: &GraphSheet,
@@ -703,17 +719,20 @@ fn render_grouped_arrangement_grid(
         (GroupedArrangement::Stacked, tr(locale, "inspector.graph.arr.stacked")),
         (GroupedArrangement::Superimposed, tr(locale, "inspector.graph.arr.superimposed")),
     ];
+    let all_bars = gs.spec.series.iter().all(|s| matches!(s.gdo, GraphicalDataObject::BarWithReplicates { .. }));
     for pair in options.chunks(2) {
         ui.horizontal(|row| {
             row.spacing_mut().item_spacing.x = gap;
             for &(arr, lbl) in pair {
+                let available = all_bars || arr != GroupedArrangement::Stacked;
                 let wid = format!("inspector.graph.arr.{arr:?}");
                 if studio_sized_button(
                     row,
                     tokens,
                     meta,
                     cell_w,
-                    &StudioButtonSpec::new(&wid, lbl, tr(locale, "studio.tip.grouped_arrangement"), ctx_in.enabled)
+                    &StudioButtonSpec::new(&wid, lbl, tr(locale, "studio.tip.grouped_arrangement"), ctx_in.enabled && available)
+                        .with_disabled_reason((!available).then(|| tr(locale, "inspector.graph.arr.stacked_needs_bars")))
                         .with_selected(gs.spec.grouped_arrangement == arr)
                         .with_pick_one(true)
                         .with_command_id(Some("graph.setSpec")),

@@ -898,14 +898,12 @@ fn wf64_human_population_pyramid_horizontal_stacked_and_unsigned_ticks() -> Test
     run.scroll_inspector_to("inspector.graph.bar_border_width_pt")?;
     set_scrub_field_wf(&mut run, "inspector.graph.bar_border_width_pt", 56.0, "0.5")?;
 
-    // Set unsigned X ticks (`|x| Abs`) confirming categorical guard.
+    // Set unsigned X ticks (`|x| Abs`). The values run along X now, so there are no category labels to guard.
     run.click("inspector.graph.tab.axes")?;
     run.inspector_click("inspector.graph.axes.target.X")?;
     run.ensure_graph_inspector_advanced("axes")?;
     run.inspector_click("inspector.graph.axes.tick_format")?;
     run.click("inspector.graph.axes.tick_format.abs_decimal")?;
-    run.inspector_click("inspector.graph.axes.guard.confirm_checkbox")?;
-    run.inspector_click("inspector.graph.axes.guard.confirm_btn")?;
 
     {
         let gs = run.document().graph_sheet(&gs_id).ok_or("WF-64 missing graph")?;

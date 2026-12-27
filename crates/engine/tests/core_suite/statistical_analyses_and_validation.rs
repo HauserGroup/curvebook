@@ -930,11 +930,11 @@ fn fa_x2_05_column_presummarized_pooling_and_validation_parity_across_doc_stats_
         };
         g.spec.series[0].y_error_bars = Some(ErrorBarSpec {
             metric: ErrorBarMetric::ConfidenceInterval95,
-            direction: ErrorBarDirection::Both,
             dash_style: Some(curvebook_palette::LineDashStyle::Solid),
             stroke_width_pt: Some(1.0),
             cap_width_pt: Some(4.0),
-            color: None,
+            small_n: Default::default(),
+            ..ErrorBarSpec::default()
         });
         compile_graph(&g, &doc).unwrap()
     };

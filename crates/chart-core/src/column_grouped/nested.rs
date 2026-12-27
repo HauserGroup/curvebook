@@ -1,13 +1,15 @@
 //! Nested-table unit-mean extraction and generated unit-count summary captions (`R24.8`, `R33.7`, `SP2.3`).
 
 use curvebook_doc::{
-    CategoricalTickSource, ErrorBarMetric, GraphSheet, GraphicalDataObject, NestedGroupColumn, NestedTable, SheetId, SummaryMeasure, TickLabelFormat,
+    CategoricalTickSource, ErrorBarMetric, GraphSheet, GraphicalDataObject, NestedGroupColumn, NestedTable, SheetId, SmallNErrorBars, SummaryMeasure,
+    TickLabelFormat,
 };
 use curvebook_math::sum::SummaryMoments;
 use curvebook_palette::{MarkerStyle, Rgba8};
 use curvebook_text::{ExportTypography, RichText};
 
 use super::{CategorySlotItem, ExtractedKind, RawObs, category_axis, resolve_series_style};
+use crate::scales::dispersion::small_n_not_drawn;
 use crate::scene::{ChartScene, ChartWarning, PointPt, PositionedText, ScenePrimitive, SourceCellId, TextAnchor};
 
 /// Minimum number of experimental (biological) units required to draw a unit-level
@@ -16,9 +18,7 @@ pub(crate) const NESTED_DISTRIBUTION_MIN_UNITS: usize = 5;
 
 /// Count biological units in `group` that contain at least one active numeric value.
 pub(crate) fn nested_group_active_unit_count(group: &NestedGroupColumn) -> usize {
-    (0..group.biological_unit_count())
-        .filter(|&b| group.cells.iter().any(|row| row.get(b).and_then(curvebook_doc::Cell::active_number).is_some()))
-        .count()
+    group.active_unit_count()
 }
 
 /// Vertical bottom margin (in pt) reserved for the generated nested unit-count caption line.
@@ -36,6 +36,14 @@ pub(super) const fn error_bar_metric_label(metric: ErrorBarMetric) -> &'static s
         ErrorBarMetric::InterquartileRange => "IQR",
         ErrorBarMetric::Range => "Range",
         ErrorBarMetric::ExplicitSubcolumns => "Explicit",
+    }
+}
+
+const fn centre_label(summary: SummaryMeasure) -> &'static str {
+    match summary {
+        SummaryMeasure::Mean => "mean",
+        SummaryMeasure::Median => "median",
+        SummaryMeasure::GeometricMean => "geometric mean",
     }
 }
 
@@ -304,6 +312,8 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
     let mut has_dist_fallback = false;
     let mut single_unit_omitted_err = false;
     let mut err_metrics: Vec<ErrorBarMetric> = Vec::new();
+    let mut centres: Vec<&str> = Vec::new();
+    let mut small_n_omitted = 0_usize;
 
     for (g_idx, group) in table.groups.iter().enumerate() {
         let n_units = nested_group_active_unit_count(group);
@@ -316,6 +326,7 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
         let style = resolve_series_style(graph, g_idx, table.groups.len());
         let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
         let mut effective_err = style.y_error_bars;
+        let mut hides_bar = false;
         let is_distribution_gdo = matches!(
             style.gdo,
             GraphicalDataObject::BoxAndWhisker { .. } | GraphicalDataObject::Violin { .. } | GraphicalDataObject::Raincloud { .. }
@@ -331,11 +342,19 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
             .as_ref()
             .is_some_and(|eb| super::summary_bars::should_omit_default_small_n_error_bar(&style.gdo, eb, n_units, false, legacy_v1))
         {
+            // A bar saved before schema v16 is drawn without its fill here, so it shows points only.
+            hides_bar = effective_err.is_some_and(|eb| eb.small_n == SmallNErrorBars::BeforeSchema16);
+            small_n_omitted += usize::from(!hides_bar);
             effective_err = None;
+        }
+        if let GraphicalDataObject::BarWithReplicates { summary, .. } | GraphicalDataObject::AlignedDotPlot { summary, .. } = style.gdo
+            && !centres.contains(&centre_label(summary))
+        {
+            centres.push(centre_label(summary));
         }
         match style.gdo {
             GraphicalDataObject::BarWithReplicates { replicate_overlay, .. } => {
-                shows_bars = true;
+                shows_bars |= !hides_bar;
                 if replicate_overlay.is_some() {
                     shows_points = true;
                 }
@@ -385,20 +404,28 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
     // Groups may carry different error bars, so name every type in use (`CB-2021`).
     let err_labels = (!err_metrics.is_empty()).then(|| join_with_or(&err_metrics.iter().map(|&m| error_bar_metric_label(m)).collect::<Vec<_>>()));
 
+    let not_drawn = match small_n_omitted {
+        0 => String::new(),
+        k => format!(" ({})", small_n_not_drawn(k, "group")),
+    };
+    // Summaries other than the mean are named; "unit means" alone would misstate them.
+    let centre =
+        if centres.iter().all(|c| *c == "mean") { String::from("unit means") } else { format!("the {} of unit means", join_with_or(&centres)) };
+
     let mut parts = vec![head];
     if shows_points {
         parts.push(String::from("points are unit means"));
     }
     if shows_bars {
         if let Some(labels) = &err_labels {
-            parts.push(format!("bars show {labels} of unit means"));
+            parts.push(format!("bars show {labels} of {centre}{not_drawn}"));
         } else if single_unit_omitted_err {
-            parts.push(String::from("bars show unit means (inferential error bars omitted for n = 1)"));
+            parts.push(format!("bars show {centre} (inferential error bars omitted for n = 1)"));
         } else {
-            parts.push(String::from("bars show unit means"));
+            parts.push(format!("bars show {centre}"));
         }
     } else if let Some(labels) = &err_labels {
-        parts.push(format!("error bars show {labels} of unit means"));
+        parts.push(format!("error bars show {labels} of {centre}{not_drawn}"));
     } else if single_unit_omitted_err {
         parts.push(String::from("inferential error bars omitted for n = 1"));
     } else if shows_distributions {

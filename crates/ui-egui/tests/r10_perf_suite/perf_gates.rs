@@ -145,6 +145,7 @@ fn build_large_mv_categorical_app(rows: usize, levels: usize) -> Result<UiApp, S
                 stroke_width_pt: Some(1.0),
                 cap_width_pt: Some(4.0),
                 color: None,
+                small_n: Default::default(),
             }),
         },
         x_column: 0,

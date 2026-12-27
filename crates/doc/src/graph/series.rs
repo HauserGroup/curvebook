@@ -300,6 +300,32 @@ pub enum ErrorBarDirection {
     LowerOnly,
 }
 
+/// Largest group size at which an error bar the app chose by itself is left out (`F4.1`).
+pub const SMALL_N_ERROR_BAR_LIMIT: usize = 3;
+
+/// What a 95% CI error bar does in a group of [`SMALL_N_ERROR_BAR_LIMIT`] or fewer values (`F4.1`).
+///
+/// Records who chose the interval, so that asking for the default interval is not mistaken for
+/// leaving it alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum SmallNErrorBars {
+    /// Specs that do not state a choice, which is every spec written before schema v16. An error bar
+    /// with all-default settings is left out, and a bar that loses it is drawn as points and a mean
+    /// line without its fill, as those versions drew it.
+    #[default]
+    BeforeSchema16,
+    /// The app chose the interval: leave it out and keep everything else, a bar's fill included.
+    Omit,
+    /// The user chose the interval: always draw it.
+    Show,
+}
+
+impl SmallNErrorBars {
+    const fn is_before_schema_16(&self) -> bool {
+        matches!(self, Self::BeforeSchema16)
+    }
+}
+
 /// Vertical or horizontal error-bar styling (supporting solid, dashed, and dotted strokes).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ErrorBarSpec {
@@ -320,9 +346,26 @@ pub struct ErrorBarSpec {
     pub cap_width_pt: Option<f64>,
     /// Explicit error-bar color override; `None` defaults to black.
     pub color: Option<Rgba8>,
+    /// Whether a 95% CI is drawn in very small groups. Absent in files older than schema v16.
+    #[serde(default, skip_serializing_if = "SmallNErrorBars::is_before_schema_16")]
+    pub small_n: SmallNErrorBars,
+}
+
+impl ErrorBarSpec {
+    /// Whether this error bar is left out of a group of `n` raw values (`F4.1`).
+    #[must_use]
+    pub fn is_omitted_at(&self, n: usize) -> bool {
+        n <= SMALL_N_ERROR_BAR_LIMIT
+            && match self.small_n {
+                SmallNErrorBars::BeforeSchema16 => *self == Self { small_n: SmallNErrorBars::BeforeSchema16, ..Self::default() },
+                SmallNErrorBars::Omit => self.metric == ErrorBarMetric::ConfidenceInterval95,
+                SmallNErrorBars::Show => false,
+            }
+    }
 }
 
 impl Default for ErrorBarSpec {
+    /// The error bar the app gives a new graph.
     fn default() -> Self {
         Self {
             metric: ErrorBarMetric::ConfidenceInterval95,
@@ -331,6 +374,7 @@ impl Default for ErrorBarSpec {
             stroke_width_pt: None,
             cap_width_pt: None,
             color: None,
+            small_n: SmallNErrorBars::Omit,
         }
     }
 }

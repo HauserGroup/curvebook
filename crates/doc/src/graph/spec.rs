@@ -613,6 +613,29 @@ impl GraphSpec {
         }
     }
 
+    /// Turn a Column or Grouped graph, moving the category axis and the value axis with their titles,
+    /// scales and limits to the other side of the plot. Tick-label angles belong to the side and stay.
+    ///
+    /// Graphs turned by v0.3.0 kept their axes in place. Their category labels are still on the axis
+    /// they return to, so turning such a graph back leaves the axes alone.
+    pub fn turn_to_orientation(&mut self, orientation: CartesianOrientation) {
+        if self.orientation == orientation {
+            return;
+        }
+        self.orientation = orientation;
+        if !matches!(self.kind, GraphKind::Column | GraphKind::Grouped) {
+            return;
+        }
+        let is_category = |axis: &AxisSpec| matches!(axis.tick_format, TickLabelFormat::Categorical(_));
+        let (new_category_axis, other_axis) =
+            if orientation == CartesianOrientation::Horizontal { (&self.y_axis, &self.x_axis) } else { (&self.x_axis, &self.y_axis) };
+        if is_category(new_category_axis) && !is_category(other_axis) {
+            return;
+        }
+        std::mem::swap(&mut self.x_axis, &mut self.y_axis);
+        std::mem::swap(&mut self.x_axis.tick_angle_deg, &mut self.y_axis.tick_angle_deg);
+    }
+
     /// Synthesize the canonical default [`GraphSpec`] for a newly created [`DataSheet`], honoring
     /// `TableArchetype` and `ColumnDesignHint` (`docs/implementation/data-tables-and-transforms.md` §2.2 &
     /// `docs/implementation/graphing-and-layouts.md` §2).

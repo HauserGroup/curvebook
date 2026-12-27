@@ -582,6 +582,13 @@ pub const ALL_STATISTICAL_DEFAULT_RATIONALES: &[StatisticalDefaultRationale] = &
         reviewer_sentence: "Group figures display individual experimental-unit observations alongside group means and 95% confidence intervals rather than dynamite bars (Weissgerber et al., 2015).",
     },
     StatisticalDefaultRationale {
+        id: "unit_means_with_95_ci_graph",
+        title: "Unit means with 95% CI on nested group graphs",
+        brief_rationale: "Showing one point per experimental unit, with the mean of the unit means and its 95% confidence interval, keeps technical replicates from passing as independent observations (Lazic et al., 2018) and shows the sample size that bar-only charts hide (Weissgerber et al., 2015).",
+        when_it_applies: "Applies to group graphs of nested tables, where technical replicates are averaged within each experimental unit first.",
+        reviewer_sentence: "Group figures display one mean per experimental unit alongside the mean of the unit means and its 95% confidence interval; technical replicates were averaged within each unit.",
+    },
+    StatisticalDefaultRationale {
         id: "reml_kenward_roger",
         title: "REML with Kenward-Roger degrees of freedom",
         brief_rationale: "Restricted maximum likelihood (REML) gives unbiased variance-component estimates, and Kenward-Roger denominator degrees of freedom avoid anti-conservative P values in small-sample repeated-measures and mixed models (Kenward & Roger, 1997).",
@@ -771,17 +778,37 @@ pub fn default_rationales_for_result(result: &ResultSheet) -> Vec<&'static Stati
         .collect()
 }
 
-/// Return the statistical default rationales relevant to a group graph's styling (`SP2.2`, `SP4.1`,
-/// `SP10.4`), surfacing the `points_with_95_ci_graph` rationale when a Column or Grouped graph displays
-/// individual data points (`AlignedDotPlot`) with 95% confidence interval error bars.
+/// Return the statistical default rationale for a group graph of the table `source` (`SP2.2`, `SP4.1`,
+/// `SP10.4`), or nothing when its sentence would misdescribe the figure.
+///
+/// The sentence is meant to be copied into a manuscript, so every group must show its raw values (or
+/// unit means), the arithmetic mean as a line, and a 95% CI that is really drawn.
 #[must_use]
-pub fn default_rationales_for_graph(spec: &crate::GraphSpec) -> Vec<&'static StatisticalDefaultRationale> {
+pub fn default_rationales_for_graph(spec: &crate::GraphSpec, source: Option<&crate::DataSheet>) -> Vec<&'static StatisticalDefaultRationale> {
+    let Some(table) = source.map(|s| &s.archetype) else {
+        return Vec::new();
+    };
     if !matches!(spec.kind, crate::GraphKind::Column | crate::GraphKind::Grouped) {
         return Vec::new();
     }
-    let uses_points_with_95_ci = spec.series.iter().any(|s| {
-        matches!(s.gdo, crate::GraphicalDataObject::AlignedDotPlot { .. })
-            && s.y_error_bars.is_some_and(|eb| eb.metric == crate::ErrorBarMetric::ConfidenceInterval95)
-    });
-    if uses_points_with_95_ci { statistical_default_rationale("points_with_95_ci_graph").into_iter().collect() } else { Vec::new() }
+    let keeps_small_n = spec.figure_style.profile == crate::FigureStyleProfile::LegacyV1;
+    let mut intervals = 0_usize;
+    for series in &spec.series {
+        let shows_mean_and_points =
+            matches!(series.gdo, crate::GraphicalDataObject::AlignedDotPlot { summary: crate::SummaryMeasure::Mean, show_crossbar: true, .. });
+        let (true, Some(eb), Some(sizes)) = (shows_mean_and_points, series.y_error_bars, table.raw_group_sizes(series.data_set_index)) else {
+            return Vec::new();
+        };
+        for n in sizes.into_iter().filter(|n| *n > 0) {
+            if n < 2 || eb.metric != crate::ErrorBarMetric::ConfidenceInterval95 || (!keeps_small_n && eb.is_omitted_at(n)) {
+                return Vec::new();
+            }
+            intervals += 1;
+        }
+    }
+    if intervals == 0 {
+        return Vec::new();
+    }
+    let id = if matches!(table, crate::TableArchetype::Nested(_)) { "unit_means_with_95_ci_graph" } else { "points_with_95_ci_graph" };
+    statistical_default_rationale(id).into_iter().collect()
 }

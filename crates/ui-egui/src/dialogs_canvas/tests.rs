@@ -1436,7 +1436,8 @@ mod aud09_remediation_tests {
 
             let intents = cgt.commit_intents(sess.document());
             assert_eq!(intents.len(), 1, "{option_id} must emit exactly one intent (no setSpec/setSeries follow-ups)");
-            assert_eq!(intents[0].command_id, "graph.setKind");
+            let same_type = cgt.initial_option_id.as_deref() == Some(option_id);
+            assert_eq!(intents[0].command_id, if same_type { "graph.setSeries" } else { "graph.setKind" }, "{option_id}");
             sess.execute(&intents[0].command_id, intents[0].params.clone()).unwrap();
             assert_eq!(sess.document().graph_sheet(&sid).unwrap().spec, preview_spec, "preview vs engine mismatch for {option_id}");
         }

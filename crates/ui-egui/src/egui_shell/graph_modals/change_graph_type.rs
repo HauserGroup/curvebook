@@ -95,14 +95,7 @@ pub(super) fn render_change_graph_type_body(ui: &mut Ui, state: &mut GraphModalE
                 let compatible = draft.source_table_kind.is_none_or(|k| opt.compatible_tables.contains(&k));
                 let resp = render_graph_type_card(ui, gctx, opt, card_w, selected, compatible);
                 if resp.clicked() && !selected {
-                    let prev_supports_eb = curvebook_engine::cmd::graph_presets::find_graph_preset(&draft.selected_option_id)
-                        .is_some_and(|p| p.supports_error_bars_for(p.graph_kind, p.grouped_arrangement));
-                    let next_supports_eb = curvebook_engine::cmd::graph_presets::find_graph_preset(opt.id)
-                        .is_some_and(|p| p.supports_error_bars_for(p.graph_kind, p.grouped_arrangement));
-                    draft.selected_option_id = opt.id.to_owned();
-                    if !prev_supports_eb && next_supports_eb && !draft.error_bar_enabled {
-                        draft.error_bar_enabled = true;
-                    }
+                    draft.select_option(opt.id);
                     dirty = true;
                 }
             }
@@ -276,8 +269,7 @@ fn render_cgt_summary_and_error_bars(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, 
             )
             .clicked()
         {
-            draft.error_bar_enabled = false;
-            draft.initial_error_bar_metric = Some(draft.error_bar_metric);
+            draft.choose_error_bar(None);
             *dirty = true;
         }
         for (slug, lbl, metric, tip_key) in [
@@ -303,8 +295,7 @@ fn render_cgt_summary_and_error_bars(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, 
                 )
                 .clicked()
             {
-                draft.error_bar_enabled = true;
-                draft.error_bar_metric = metric;
+                draft.choose_error_bar(Some(metric));
                 *dirty = true;
             }
         }
@@ -537,6 +528,7 @@ pub(super) fn get_or_compile_preview<'a>(
             && c.selected_option_id == cgt.selected_option_id
             && c.summary_measure == cgt.summary_measure
             && c.error_bar_metric == cgt.error_bar_metric
+            && c.error_bar_choice == (cgt.error_bar_enabled, cgt.error_bar_chosen)
             && c.survival_metric == cgt.survival_metric
             && c.survival_staircase == cgt.survival_staircase
             && c.survival_error_display == cgt.survival_error_display
@@ -555,6 +547,7 @@ pub(super) fn get_or_compile_preview<'a>(
             selected_option_id: cgt.selected_option_id.clone(),
             summary_measure: cgt.summary_measure,
             error_bar_metric: cgt.error_bar_metric,
+            error_bar_choice: (cgt.error_bar_enabled, cgt.error_bar_chosen),
             survival_metric: cgt.survival_metric,
             survival_staircase: cgt.survival_staircase,
             survival_error_display: cgt.survival_error_display,
@@ -939,6 +932,7 @@ mod tests {
                 selected_option_id: String::from("xy_scatter"),
                 summary_measure: SummaryMeasure::Mean,
                 error_bar_metric: ErrorBarMetric::Sd,
+                error_bar_choice: (true, false),
                 survival_metric: Default::default(),
                 survival_staircase: Default::default(),
                 survival_error_display: Default::default(),

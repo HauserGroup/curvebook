@@ -5,8 +5,9 @@
 //! this module supplies only thumbnail glyphs, display labels/subtitles, and modal state.
 
 use curvebook_doc::{
-    ColumnDesignHint, DataSheet, DiagnosticPlotKind, ErrorBarMetric, GraphKind, GraphSheet, GraphSpec, GraphicalDataObject, GroupedArrangement,
-    HistogramDisplayStyle, PartsOfWholeLayout, ProjectDocument, SheetId, SummaryMeasure, SurvivalDisplayMetric, TableArchetype, TableKind,
+    ColumnDesignHint, DataSheet, DiagnosticPlotKind, ErrorBarMetric, ErrorBarSpec, GraphKind, GraphSheet, GraphSpec, GraphicalDataObject,
+    GroupedArrangement, HistogramDisplayStyle, PartsOfWholeLayout, ProjectDocument, SeriesSpec, SheetId, SmallNErrorBars, SummaryMeasure,
+    SurvivalDisplayMetric, TableArchetype, TableKind,
 };
 use curvebook_engine::cmd::graph_presets::{GraphPreset, GraphPresetOptions, apply_graph_preset, find_graph_preset, presets as engine_presets};
 use curvebook_tools::ToolCommandIntent;
@@ -92,6 +93,12 @@ pub const GRAPH_TYPE_OPTIONS: &[GraphTypeOption] = &[
         "Cumulative Frequency Curve",
         "Empirical cumulative distribution curve across uniform bins",
         ThumbnailGlyphKind::CumulativeFrequency,
+    ),
+    ui_option(
+        &engine_presets::GROUPED_ALIGNED_DOT,
+        "Grouped Dot Plot + Crossbar",
+        "Individual points across Row Factor levels with Mean/Median line and error bars",
+        ThumbnailGlyphKind::GroupedAlignedDot,
     ),
     ui_option(
         &engine_presets::GROUPED_INTERLEAVED,
@@ -231,6 +238,15 @@ pub struct ChangeGraphTypeState {
     pub initial_survival_staircase: Option<bool>,
     #[serde(default)]
     pub initial_survival_error_display: Option<Option<ErrorBarMetric>>,
+    #[serde(default)]
+    pub initial_grouped_arrangement: Option<GroupedArrangement>,
+    /// The graph opened with no error bar or with the 95% CI the app put there, so an untouched
+    /// choice is not passed on as the user's.
+    #[serde(default = "default_true_flag")]
+    pub initial_error_bar_is_default: bool,
+    /// The user picked the error bar in this dialog, even if it is the one already shown.
+    #[serde(default)]
+    pub error_bar_chosen: bool,
 }
 
 impl Default for ChangeGraphTypeState {
@@ -254,6 +270,9 @@ impl Default for ChangeGraphTypeState {
             initial_survival_metric: None,
             initial_survival_staircase: None,
             initial_survival_error_display: None,
+            initial_grouped_arrangement: None,
+            initial_error_bar_is_default: true,
+            error_bar_chosen: false,
         }
     }
 }
@@ -286,6 +305,7 @@ pub fn active_graph_type_option_id(gs: &GraphSheet) -> &'static str {
                 }
             }
         }
+        GraphKind::Grouped if matches!(first_gdo, Some(GraphicalDataObject::AlignedDotPlot { .. })) => "grouped.aligned_dot",
         GraphKind::Grouped => match gs.spec.grouped_arrangement {
             GroupedArrangement::Stacked => "grouped.stacked",
             GroupedArrangement::Superimposed => "grouped.superimposed",
@@ -347,24 +367,93 @@ impl ChangeGraphTypeState {
         let Some(ref init_opt) = self.initial_option_id else {
             return false;
         };
-        let init_eb =
-            self.initial_error_bar_enabled.unwrap_or(true).then(|| self.initial_error_bar_metric.unwrap_or(ErrorBarMetric::ConfidenceInterval95));
         *init_opt == self.selected_option_id
             && self.initial_summary_measure == Some(self.summary_measure)
-            && init_eb == self.effective_error_bar_metric()
+            && self.initial_effective_error_bar() == self.effective_error_bar_metric()
+            && !self.asks_for_shown_default_interval()
             && self.initial_survival_metric == Some(self.survival_metric)
             && self.initial_survival_staircase == Some(self.survival_staircase)
             && self.initial_survival_error_display == Some(self.survival_error_display)
     }
 
+    /// The user clicked the 95% CI that the app had already put on the graph.
+    fn asks_for_shown_default_interval(&self) -> bool {
+        self.error_bar_chosen && self.initial_error_bar_is_default && self.effective_error_bar_metric() == Some(ErrorBarMetric::ConfidenceInterval95)
+    }
+
+    /// Select the card `option_id`, turning error bars on when the graph type before it had none to show.
+    pub fn select_option(&mut self, option_id: &str) {
+        let supports_eb = |id: &str| find_graph_preset(id).is_some_and(|p| p.supports_error_bars_for(p.graph_kind, p.grouped_arrangement));
+        if !supports_eb(&self.selected_option_id) && supports_eb(option_id) {
+            self.error_bar_enabled = true;
+        }
+        self.selected_option_id = option_id.to_owned();
+    }
+
+    /// Record the error bar the user picked; `None` removes it.
+    pub fn choose_error_bar(&mut self, metric: Option<ErrorBarMetric>) {
+        match metric {
+            Some(metric) => {
+                self.error_bar_enabled = true;
+                self.error_bar_metric = metric;
+            }
+            None => {
+                self.error_bar_enabled = false;
+                self.initial_error_bar_metric = Some(self.error_bar_metric);
+            }
+        }
+        self.error_bar_chosen = true;
+    }
+
+    fn initial_effective_error_bar(&self) -> Option<ErrorBarMetric> {
+        self.initial_error_bar_enabled.unwrap_or(true).then(|| self.initial_error_bar_metric.unwrap_or(ErrorBarMetric::ConfidenceInterval95))
+    }
+
+    fn keeps_graph_type(&self) -> bool {
+        self.initial_option_id.as_deref() == Some(self.selected_option_id.as_str())
+    }
+
+    /// Series fields to change when the graph type stays, so that everything else on the series is
+    /// left alone. `None` when another type was picked or nothing was changed.
+    fn in_place_series_patch(&self) -> Option<Map<String, Value>> {
+        let preset = find_graph_preset(&self.selected_option_id)?;
+        if !self.keeps_graph_type() || self.is_unchanged() {
+            return None;
+        }
+        let mut patch = Map::new();
+        if preset.supports_summary_measure && self.initial_summary_measure != Some(self.summary_measure) {
+            patch.insert(String::from("summary_measure"), json!(self.summary_measure));
+        }
+        let arrangement = self.initial_grouped_arrangement.or(preset.grouped_arrangement);
+        let picked_bars = self.error_bar_chosen || self.initial_effective_error_bar() != self.effective_error_bar_metric();
+        if picked_bars && preset.supports_error_bars_for(preset.resolve_kind(None, self.source_table_kind), arrangement) {
+            let bars = self.effective_error_bar_metric().map_or(Value::Null, |metric| json!({ "metric": metric }));
+            patch.insert(String::from("y_error_bars"), bars);
+        }
+        if preset.supports_survival_options {
+            patch.insert(String::from("display_metric"), json!(self.survival_metric));
+            patch.insert(String::from("staircase"), json!(self.survival_staircase));
+            patch.insert(String::from("error_display"), json!(self.survival_error_display));
+            let shows_ci = self.survival_error_display == Some(ErrorBarMetric::ConfidenceInterval95);
+            patch.insert(String::from("show_greenwood_ci"), json!(shows_ci));
+        }
+        (!patch.is_empty()).then_some(patch)
+    }
+
     fn preset_options(&self, preset: &GraphPreset, resolved_kind: GraphKind, include_series_overrides: bool) -> GraphPresetOptions {
         let supports_eb = preset.supports_error_bars_for(resolved_kind, preset.grouped_arrangement);
+        let error_bar_metric = match self.effective_error_bar_metric() {
+            Some(ErrorBarMetric::ConfidenceInterval95) if self.initial_error_bar_is_default && !self.error_bar_chosen => None,
+            metric => Some(metric),
+        };
+        // Confirming the type a graph already has must not rearrange it.
+        let kept_arrangement = self.initial_grouped_arrangement.filter(|_| self.keeps_graph_type() && preset.grouped_arrangement.is_some());
         GraphPresetOptions {
-            grouped_arrangement: preset.grouped_arrangement,
+            grouped_arrangement: kept_arrangement.or(preset.grouped_arrangement),
             histogram_display_style: preset.histogram.map(|h| h.display_style),
             histogram_cumulative: preset.histogram.map(|h| h.cumulative),
             summary_measure: (include_series_overrides && preset.supports_summary_measure).then_some(self.summary_measure),
-            error_bar_metric: (include_series_overrides && supports_eb).then_some(self.effective_error_bar_metric()),
+            error_bar_metric: if include_series_overrides && supports_eb { error_bar_metric } else { None },
             survival_metric: (include_series_overrides && preset.supports_survival_options).then_some(self.survival_metric),
             survival_staircase: (include_series_overrides && preset.supports_survival_options).then_some(self.survival_staircase),
             survival_error_display: (include_series_overrides && preset.supports_survival_options).then_some(self.survival_error_display),
@@ -392,7 +481,12 @@ impl ChangeGraphTypeState {
                 _ => None,
             })
             .unwrap_or(SummaryMeasure::Mean);
-        let existing_eb = graph.spec.series.iter().find_map(|s| s.y_error_bars.as_ref().map(|eb| eb.metric));
+        let shown_eb = graph.spec.series.iter().find_map(|s| s.y_error_bars);
+        self.initial_error_bar_is_default =
+            shown_eb.is_none_or(|eb| eb.metric == ErrorBarMetric::ConfidenceInterval95 && eb.small_n != SmallNErrorBars::Show);
+        self.error_bar_chosen = false;
+        self.initial_grouped_arrangement = Some(graph.spec.grouped_arrangement);
+        let existing_eb = shown_eb.map(|eb| eb.metric);
         self.error_bar_enabled = existing_eb.is_some();
         self.error_bar_metric = existing_eb.unwrap_or(ErrorBarMetric::ConfidenceInterval95);
         if let Some((metric, staircase, err_disp)) = graph.spec.series.iter().find_map(|s| match s.gdo {
@@ -442,20 +536,57 @@ impl ChangeGraphTypeState {
             return false;
         };
         let kind = preset.resolve_kind(None, self.source_table_kind);
-        let reset_series = !(self.was_initialized && self.is_unchanged());
+        if let Some(patch) = self.in_place_series_patch() {
+            for series in &mut spec.series {
+                self.patch_series_in_place(series, &patch);
+            }
+            return true;
+        }
+        let reset_series = !self.keeps_graph_type();
         let options = self.preset_options(preset, kind, reset_series);
         apply_graph_preset(spec, preset, kind, &options, reset_series);
         true
     }
 
-    /// Emit one atomic `graph.setKind` command intent applying preset kind, arrangement, histogram
+    /// Preview of what `graph.setSeries` does with `patch`.
+    fn patch_series_in_place(&self, series: &mut SeriesSpec, patch: &Map<String, Value>) {
+        match &mut series.gdo {
+            GraphicalDataObject::BarWithReplicates { summary, .. } | GraphicalDataObject::AlignedDotPlot { summary, .. }
+                if patch.contains_key("summary_measure") =>
+            {
+                *summary = self.summary_measure;
+            }
+            GraphicalDataObject::KaplanMeierStep { display_metric, staircase, error_display, show_greenwood_ci, .. } => {
+                *display_metric = self.survival_metric;
+                *staircase = self.survival_staircase;
+                *error_display = self.survival_error_display;
+                *show_greenwood_ci = self.survival_error_display == Some(ErrorBarMetric::ConfidenceInterval95);
+            }
+            _ => {}
+        }
+        if patch.contains_key("y_error_bars") {
+            series.y_error_bars = self.effective_error_bar_metric().map(|metric| ErrorBarSpec {
+                metric,
+                small_n: SmallNErrorBars::Show,
+                ..series.y_error_bars.unwrap_or_default()
+            });
+        }
+    }
+
+    /// Emit one atomic command: `graph.setSeries` when the type stays and only its summary, error bar
+    /// or survival options changed, otherwise `graph.setKind` applying preset kind, arrangement, histogram
     /// style, summary measure, error bar metric, and survival options in a single engine operation.
     #[must_use]
     pub fn commit_intent_for_doc(&self, doc: Option<&ProjectDocument>) -> Option<ToolCommandIntent> {
         let id = self.graph_sheet_id.as_ref()?;
         let preset = find_graph_preset(&self.selected_option_id)?;
         let kind = preset.resolve_kind(None, self.effective_source_table_kind(doc));
-        let reset_series = !(self.was_initialized && self.is_unchanged());
+        if let Some(mut params) = self.in_place_series_patch() {
+            params.insert(String::from("sheet_id"), Value::String(id.as_str().to_owned()));
+            params.insert(String::from("all_series"), Value::Bool(true));
+            return Some(ToolCommandIntent::new("graph.setSeries", Value::Object(params)));
+        }
+        let reset_series = !self.keeps_graph_type();
         let options = self.preset_options(preset, kind, reset_series);
         let mut params = Map::new();
         params.insert(String::from("sheet_id"), Value::String(id.as_str().to_owned()));
@@ -484,6 +615,7 @@ impl ChangeGraphTypeState {
 mod tests {
     use super::*;
     use curvebook_doc::{AnalysisKind, AnalysisSpec, ColumnTable, ResultSheet, TransformAnalysisSpec};
+    use curvebook_engine::Session;
 
     #[test]
     fn open_for_graph_preserves_active_preset_and_resolves_result_sheet_source() {
@@ -630,5 +762,91 @@ mod tests {
         let mut preview = xy.spec.clone();
         assert!(st.apply_to_spec(&mut preview));
         assert!(preview.series.iter().all(|s| s.y_error_bars.is_none()));
+    }
+
+    fn grouped_session(change: impl FnOnce(&mut GraphSheet)) -> (Session, SheetId) {
+        let table = curvebook_doc::GroupedTable::new(curvebook_doc::SubcolumnMode::RawReplicates(5), 2, 2).expect("grouped");
+        let ds = DataSheet::new("d", "Grouped", TableArchetype::Grouped(table)).expect("ds");
+        let mut gs = GraphSheet::new_uninitialized_for_data("g", &ds).expect("gs");
+        change(&mut gs);
+        let id = gs.id.clone();
+        let mut doc = ProjectDocument::new("Grouped").expect("doc");
+        doc.data_sheets.push(ds);
+        doc.graph_sheets.push(gs);
+        (Session::from_document(doc), id)
+    }
+
+    /// Confirm the dialog after `edit`, and return the saved graph once the preview is known to match it.
+    fn confirm(session: &mut Session, id: &SheetId, edit: impl FnOnce(&mut ChangeGraphTypeState)) -> GraphSpec {
+        let mut state = ChangeGraphTypeState::default();
+        state.open_for_graph(session.document().graph_sheet(id).expect("graph"), session.document());
+        edit(&mut state);
+        let mut preview = session.document().graph_sheet(id).expect("graph").spec.clone();
+        assert!(state.apply_to_spec(&mut preview));
+        let intents = state.commit_intents(session.document());
+        assert_eq!(intents.len(), 1);
+        session.execute(&intents[0].command_id, intents[0].params.clone()).expect("commit");
+        let graph = session.document().graph_sheet(id).expect("graph");
+        assert!(graph.initialized);
+        assert_eq!(graph.spec, preview, "preview and saved graph differ");
+        preview
+    }
+
+    #[test]
+    fn confirming_a_grouped_dot_plot_unchanged_leaves_it_alone() {
+        for initialized in [false, true] {
+            for arrangement in [GroupedArrangement::Interleaved, GroupedArrangement::Superimposed, GroupedArrangement::Stacked] {
+                let (mut session, id) = grouped_session(|gs| {
+                    gs.initialized = initialized;
+                    gs.spec.grouped_arrangement = arrangement;
+                });
+                let before = session.document().graph_sheet(&id).expect("graph").clone();
+                assert_eq!(active_graph_type_option_id(&before), "grouped.aligned_dot");
+                assert_eq!(confirm(&mut session, &id, |_| {}), before.spec);
+            }
+        }
+    }
+
+    #[test]
+    fn editing_only_the_error_bar_or_summary_keeps_the_rest_of_the_series() {
+        let (mut session, id) = grouped_session(|gs| {
+            gs.spec.series[1].set_custom_color(curvebook_palette::Rgba8::rgb(170, 51, 0));
+            gs.spec.series[1].y_error_bars = Some(ErrorBarSpec { stroke_width_pt: Some(2.5), ..ErrorBarSpec::default() });
+        });
+        let mut want = session.document().graph_sheet(&id).expect("graph").spec.clone();
+
+        for series in &mut want.series {
+            let bars = series.y_error_bars.as_mut().expect("bars");
+            (bars.metric, bars.small_n) = (ErrorBarMetric::Sem, SmallNErrorBars::Show);
+        }
+        assert_eq!(confirm(&mut session, &id, |state| state.choose_error_bar(Some(ErrorBarMetric::Sem))), want);
+
+        for series in &mut want.series {
+            let GraphicalDataObject::AlignedDotPlot { summary, .. } = &mut series.gdo else { panic!("expected dots, got {:?}", series.gdo) };
+            *summary = SummaryMeasure::Median;
+        }
+        assert_eq!(confirm(&mut session, &id, |state| state.summary_measure = SummaryMeasure::Median), want);
+
+        want.series.iter_mut().for_each(|s| s.y_error_bars = None);
+        assert_eq!(confirm(&mut session, &id, |state| state.choose_error_bar(None)), want);
+    }
+
+    #[test]
+    fn only_an_error_bar_picked_in_the_dialog_counts_as_chosen() {
+        let small_n = |spec: &GraphSpec| spec.series.iter().map(|s| s.y_error_bars.map(|eb| eb.small_n)).collect::<Vec<_>>();
+        let (mut session, id) = grouped_session(|gs| gs.initialized = true);
+
+        let bars = confirm(&mut session, &id, |state| state.select_option("grouped.interleaved"));
+        assert!(bars.series.iter().all(|s| matches!(s.gdo, GraphicalDataObject::BarWithReplicates { .. })));
+        assert_eq!(small_n(&bars), [Some(SmallNErrorBars::Omit); 2]);
+        let dots = confirm(&mut session, &id, |state| state.select_option("grouped.aligned_dot"));
+        assert!(dots.series.iter().all(|s| matches!(s.gdo, GraphicalDataObject::AlignedDotPlot { .. })));
+        assert_eq!(small_n(&dots), [Some(SmallNErrorBars::Omit); 2]);
+
+        let ci = Some(ErrorBarMetric::ConfidenceInterval95);
+        let picked = confirm(&mut session, &id, |state| state.choose_error_bar(ci));
+        assert_eq!(small_n(&picked), [Some(SmallNErrorBars::Show); 2]);
+        let kept = confirm(&mut session, &id, |state| state.select_option("grouped.superimposed"));
+        assert_eq!(small_n(&kept), [Some(SmallNErrorBars::Show); 2], "the choice survives a change of type");
     }
 }

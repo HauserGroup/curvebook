@@ -3,7 +3,7 @@
 use curvebook_doc::{
     AxisSegment, AxisSpec, ColorChannelMapping, ConnectingLineStyle, ErrorBarSpec, ErrorCode, GraphAxisScale, GraphSpec, GraphicalDataObject,
     LevelOrderSpec, LineConnectionKind, MultivariateGraphEncoding, MultivariatePlotMode, ReplicateLineMode, SeriesSpec, SizeChannelMapping,
-    SurvivalDisplayMetric,
+    SmallNErrorBars, SummaryMeasure, SurvivalDisplayMetric,
 };
 use curvebook_palette::{ColorRamp, ColormapId, FillPattern, LineDashStyle, MarkerStyle, PaletteId, Rgba8};
 use serde::Deserialize;
@@ -158,7 +158,7 @@ pub(super) fn apply_axis_updates(axis: &mut AxisSpec, val: &Value) -> Result<(),
     Ok(())
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SeriesOffsetPatch {
     #[serde(default, deserialize_with = "de_some")]
@@ -169,7 +169,7 @@ struct SeriesOffsetPatch {
     y_pt: Option<f64>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SeriesPatch {
     #[serde(default)]
@@ -214,6 +214,8 @@ pub(super) struct SeriesPatch {
     #[serde(default, deserialize_with = "de_some")]
     replicate_lines: Option<Value>,
     #[serde(default, deserialize_with = "de_some")]
+    summary_measure: Option<Value>,
+    #[serde(default, deserialize_with = "de_some")]
     display_metric: Option<Value>,
     #[serde(default, deserialize_with = "de_some")]
     staircase: Option<bool>,
@@ -233,6 +235,12 @@ pub(super) struct SeriesPatch {
     fill_pattern: Option<Value>,
     #[serde(default, deserialize_with = "de_present_opt")]
     direct_label_offset_pt: Option<Option<(f64, f64)>>,
+}
+
+impl SeriesPatch {
+    pub(super) fn without_summary(&self) -> Self {
+        Self { summary_measure: None, ..self.clone() }
+    }
 }
 
 pub(super) fn parse_series_patch(val: &Value, allow_slot_keys: bool) -> Result<SeriesPatch, EngineError> {
@@ -342,6 +350,13 @@ fn apply_extended_series_fields(series: &mut SeriesSpec, patch: &SeriesPatch) ->
         let mode: ReplicateLineMode = parse_serde_enum(rl_val, "`replicate_lines`")?;
         if let GraphicalDataObject::ScatterAndLine { replicate_lines, .. } = &mut series.gdo {
             *replicate_lines = mode;
+        }
+    }
+    if let Some(ref summary_val) = patch.summary_measure {
+        let measure: SummaryMeasure = parse_serde_enum(summary_val, "`summary_measure`")?;
+        match &mut series.gdo {
+            GraphicalDataObject::BarWithReplicates { summary, .. } | GraphicalDataObject::AlignedDotPlot { summary, .. } => *summary = measure,
+            _ => return Err(bad_input_ptr("/summary_measure", "`summary_measure` applies only to bars and dot plots")),
         }
     }
     let parsed_dm: Option<SurvivalDisplayMetric> = patch.display_metric.as_ref().map(|v| parse_serde_enum(v, "KM `display_metric`")).transpose()?;
@@ -598,6 +613,8 @@ struct ErrorBarPatch {
     cap_width_pt: Option<Option<f64>>,
     #[serde(default, deserialize_with = "de_present_opt")]
     color: Option<Option<Value>>,
+    #[serde(default, deserialize_with = "de_some")]
+    small_n: Option<Value>,
 }
 
 fn patch_error_bars(current: Option<ErrorBarSpec>, val: &Value) -> Result<Option<ErrorBarSpec>, EngineError> {
@@ -629,10 +646,22 @@ fn patch_error_bars(current: Option<ErrorBarSpec>, val: &Value) -> Result<Option
     if let Some(ref c_opt) = patch.color {
         eb.color = c_opt.as_ref().map(parse_rgba8).transpose()?;
     }
+    if let Some(ref small_n) = patch.small_n {
+        eb.small_n = parse_serde_enum(small_n, "error bar `small_n`")?;
+    } else if patch.metric.is_some() && current.and_then(|c| serde_json::to_value(c).ok()).as_ref() != Some(val) {
+        // Naming an interval is a choice; sending the stored error bar back unchanged is not.
+        eb.small_n = SmallNErrorBars::Show;
+    }
     if clear_bars { Ok(None) } else { Ok(Some(eb)) }
 }
 
+/// Series for a data set the graph does not show yet, in the style of the graph's last series.
 pub(crate) fn default_series_like(spec: &GraphSpec, data_set_index: usize) -> SeriesSpec {
+    if let Some((position, last)) = spec.series.iter().enumerate().next_back() {
+        let mut series = last.styled_like_for(position, spec.palette, data_set_index);
+        series.source_sheet_id = spec.primary_source_sheet_id.clone();
+        return series;
+    }
     SeriesSpec {
         source_sheet_id: spec.primary_source_sheet_id.clone(),
         data_set_index,

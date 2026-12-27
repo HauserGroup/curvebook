@@ -94,11 +94,11 @@ fn slice_0_xy_dose_response_replicates_and_4pl_overlay() {
     spec.y_axis.title = String::from("Activity ({{info:Compound}}, %)");
     spec.series[0].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::ConfidenceInterval95,
-        direction: ErrorBarDirection::Both,
         dash_style: Some(LineDashStyle::Solid),
         stroke_width_pt: Some(1.0),
         cap_width_pt: Some(5.0),
-        color: None,
+        small_n: Default::default(),
+        ..ErrorBarSpec::default()
     });
     spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
         result_sheet_id: SheetId::new("fit-1"),
@@ -176,19 +176,18 @@ fn xy_summary_error_bars_student_t_explicit_horizontal_and_directions() {
     graph.spec.y_axis.segments[0].max = Some(50.0);
     graph.spec.series[0].x_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::Sem,
-        direction: ErrorBarDirection::Both,
         dash_style: Some(LineDashStyle::Solid),
         stroke_width_pt: Some(1.0),
         cap_width_pt: Some(4.0),
-        color: None,
+        ..ErrorBarSpec::default()
     });
     graph.spec.series[0].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::ConfidenceInterval95,
-        direction: ErrorBarDirection::Both,
         dash_style: Some(LineDashStyle::Solid),
         stroke_width_pt: Some(1.1),
         cap_width_pt: Some(6.0),
-        color: None,
+        small_n: Default::default(),
+        ..ErrorBarSpec::default()
     });
     graph.spec.series[1].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::Sd,
@@ -196,7 +195,7 @@ fn xy_summary_error_bars_student_t_explicit_horizontal_and_directions() {
         dash_style: Some(LineDashStyle::Dashed),
         stroke_width_pt: Some(1.1),
         cap_width_pt: Some(5.0),
-        color: None,
+        ..ErrorBarSpec::default()
     });
     graph.spec.series[2].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::InterquartileRange,
@@ -204,7 +203,7 @@ fn xy_summary_error_bars_student_t_explicit_horizontal_and_directions() {
         dash_style: Some(LineDashStyle::Dotted),
         stroke_width_pt: Some(1.1),
         cap_width_pt: Some(4.0),
-        color: None,
+        ..ErrorBarSpec::default()
     });
 
     let scene = compile_graph(&graph, &doc).unwrap();
@@ -2102,11 +2101,12 @@ fn sec09_02_categorical_summary_student_t_ci_and_insufficient_n_warning() -> Tes
             },
             y_error_bars: Some(ErrorBarSpec {
                 metric: ErrorBarMetric::ConfidenceInterval95,
-                direction: ErrorBarDirection::Both,
                 dash_style: Some(LineDashStyle::Solid),
                 stroke_width_pt: Some(1.4),
                 cap_width_pt: Some(8.0),
                 color: Some(eb_color),
+                small_n: Default::default(),
+                ..ErrorBarSpec::default()
             }),
         },
         0,
@@ -2214,11 +2214,11 @@ fn sec09_02_categorical_summary_geom_mean_capless_log_clamp_before_after_and_ove
         },
         Some(ErrorBarSpec {
             metric: ErrorBarMetric::Sd,
-            direction: ErrorBarDirection::Both,
             dash_style: Some(LineDashStyle::Solid),
             stroke_width_pt: Some(1.5),
             cap_width_pt: Some(0.0),
             color: Some(log_eb_color),
+            ..ErrorBarSpec::default()
         }),
     )?;
     gs_log.spec.y_axis = log10_axis("Conc");
@@ -2362,11 +2362,11 @@ fn xy_hidden_point_override_omits_marker_error_bars_and_line_vertex() -> TestRes
     };
     gs.spec.series[0].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::Sd,
-        direction: ErrorBarDirection::Both,
         dash_style: Some(LineDashStyle::Solid),
         stroke_width_pt: Some(1.2),
         cap_width_pt: Some(8.0),
         color: Some(eb_color),
+        ..ErrorBarSpec::default()
     });
 
     let mut doc = ProjectDocument::default();
@@ -2562,11 +2562,11 @@ fn cb_108_geometric_mean_sd_and_median_ci_error_bars() -> TestResult {
     };
     gs_geo.spec.series[0].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::Sd,
-        direction: ErrorBarDirection::Both,
         dash_style: Some(LineDashStyle::Solid),
         stroke_width_pt: Some(1.5),
         cap_width_pt: Some(6.0),
         color: Some(Rgba8::rgb(20, 20, 20)),
+        ..ErrorBarSpec::default()
     });
     let mut doc_geo = ProjectDocument::default();
     doc_geo.add_data_sheet(ds_geo)?;
@@ -2635,11 +2635,11 @@ fn cb_108_geometric_mean_sd_and_median_ci_error_bars() -> TestResult {
     };
     gs_ci.spec.series[0].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::ConfidenceInterval95,
-        direction: ErrorBarDirection::Both,
         dash_style: Some(LineDashStyle::Solid),
         stroke_width_pt: Some(1.5),
         cap_width_pt: Some(6.0),
         color: Some(Rgba8::rgb(25, 25, 25)),
+        ..ErrorBarSpec::default()
     });
     let mut doc_med = ProjectDocument::default();
     doc_med.add_data_sheet(ds_med)?;
@@ -2654,11 +2654,11 @@ fn cb_108_geometric_mean_sd_and_median_ci_error_bars() -> TestResult {
 
     gs_ci.spec.series[0].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::Sd,
-        direction: ErrorBarDirection::Both,
         dash_style: Some(LineDashStyle::Solid),
         stroke_width_pt: Some(1.5),
         cap_width_pt: Some(6.0),
         color: Some(Rgba8::rgb(25, 25, 25)),
+        ..ErrorBarSpec::default()
     });
     let sc_incompat = compile_graph(&gs_ci, &doc_med)?;
     assert!(sc_incompat.warnings.iter().any(|w| w.code == "incompatible_summary_error_bar"));
@@ -2743,11 +2743,11 @@ fn cb_109_presummarized_parametric_iqr_range_and_summary_warnings() -> TestResul
     };
     gs.spec.series[0].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::InterquartileRange,
-        direction: ErrorBarDirection::Both,
         dash_style: Some(LineDashStyle::Solid),
         stroke_width_pt: Some(1.5),
         cap_width_pt: Some(6.0),
         color: Some(Rgba8::rgb(22, 22, 22)),
+        ..ErrorBarSpec::default()
     });
     let mut doc = ProjectDocument::default();
     doc.add_data_sheet(ds)?;

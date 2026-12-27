@@ -359,6 +359,7 @@ fn fixture_graph_sheet(xy_sheet: &DataSheet) -> GraphSheet {
         stroke_width_pt: Some(1.25),
         cap_width_pt: Some(4.5),
         color: Some(Rgba8::BLACK),
+        small_n: curvebook_doc::SmallNErrorBars::Show,
     });
     gsheet.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
         result_sheet_id: SheetId::new("res-sim"),

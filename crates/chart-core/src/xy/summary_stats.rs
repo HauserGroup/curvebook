@@ -36,10 +36,10 @@ pub fn compute_central_tendency(values: &[f64], summary: SummaryMeasure, warning
     }
 }
 
-/// Omit the default 95% CI error bar at `n <= 3` on raw-replicate XY rows (`F4.1`, `R24.11`),
+/// Omit the app-chosen 95% CI error bar at `n <= 3` on raw-replicate XY rows (`F4.1`, `R24.11`),
 /// without overriding explicit user-chosen error bars or saved `LegacyV1` figures.
 pub(super) fn should_omit_default_xy_small_n_error_bar(eb: &ErrorBarSpec, n: usize, legacy_v1: bool) -> bool {
-    !legacy_v1 && n <= 3 && *eb == ErrorBarSpec::default()
+    !legacy_v1 && eb.is_omitted_at(n)
 }
 
 /// Summarize either pre-summarized subcolumns or raw replicates into `(center, lower_bound, upper_bound)`.

@@ -91,6 +91,21 @@ pub enum TableArchetype {
 }
 
 impl TableArchetype {
+    /// Number of raw values behind each summary a graph draws for data set `index`: one entry for a
+    /// column, one per row for grouped and XY tables, and the number of experimental units for a
+    /// nested group. `None` when the table stores entered summaries or has no such data set.
+    #[must_use]
+    pub fn raw_group_sizes(&self, index: usize) -> Option<Vec<usize>> {
+        let active = |cells: &[crate::Cell]| cells.iter().filter(|c| c.active_number().is_some()).count();
+        match self {
+            Self::Column(t) if !t.subcolumn_mode.is_pre_summarized() => Some(vec![t.data_sets.get(index)?.cells.iter().map(|row| active(row)).sum()]),
+            Self::Grouped(t) if !t.subcolumn_mode.is_pre_summarized() => Some(t.data_sets.get(index)?.cells.iter().map(|row| active(row)).collect()),
+            Self::Xy(t) if !t.y_subcolumn_mode.is_pre_summarized() => Some(t.data_sets.get(index)?.cells.iter().map(|row| active(row)).collect()),
+            Self::Nested(t) => Some(vec![t.groups.get(index)?.active_unit_count()]),
+            _ => None,
+        }
+    }
+
     /// Discriminant [`TableKind`] for this archetype.
     #[must_use]
     pub const fn kind(&self) -> TableKind {
