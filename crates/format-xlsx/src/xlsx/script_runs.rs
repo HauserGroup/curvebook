@@ -3,7 +3,7 @@
 //! Joining the runs of `10` + superscript `3` would read as the number 103, so such a cell is kept
 //! as marked-up text instead.
 
-use curvebook_doc::parse_numeric_text_cell;
+use curvebook_doc::{parse_numeric_text_cell, strip_asterisk_exclusion};
 use curvebook_format_core::error::FormatError;
 use curvebook_format_core::richtext::push_escaped_markup_text;
 use quick_xml::events::BytesStart;
@@ -127,10 +127,11 @@ impl ScriptRuns {
 }
 
 /// True for standalone decimal/scientific numeric literals whose magnitude may underflow or
-/// overflow `f64` (e.g. `1e-999`, `-1e-999`, `1,5e-999`, `1e400`, `−2.5E+500`).
+/// overflow `f64` (e.g. `1e-999`, `-1e-999`, `1,5e-999`, `1,000.5e-999`, `*1e-999`, `1e400`,
+/// `−2.5E+500`).
 fn is_scientific_number_literal(trimmed: &str) -> bool {
-    let body = trimmed.strip_prefix(['-', '+', '\u{2212}']).unwrap_or(trimmed);
-    let core = body.strip_suffix('*').unwrap_or(body);
+    let (unstarred, _) = strip_asterisk_exclusion(trimmed);
+    let core = unstarred.strip_prefix(['-', '+', '\u{2212}']).unwrap_or(unstarred).trim_start();
     let Some(exp_idx) = core.find(['e', 'E']) else {
         return false;
     };
@@ -144,9 +145,44 @@ fn is_scientific_number_literal(trimmed: &str) -> bool {
     if exp_digits.is_empty() || !exp_digits.bytes().all(|b| b.is_ascii_digit()) {
         return false;
     }
-    let sep_count = mantissa.bytes().filter(|&b| b == b'.' || b == b',').count();
-    !mantissa.is_empty()
-        && sep_count <= 1
-        && mantissa.bytes().any(|b| b.is_ascii_digit())
-        && mantissa.bytes().all(|b| b.is_ascii_digit() || b == b'.' || b == b',')
+    is_valid_scientific_mantissa(mantissa)
+}
+
+/// True if `int_part` consists of ASCII digits optionally grouped by `sep` in 3-digit groups
+/// (e.g. `"1,000"`, `"12,345,678"`, or `"1000"`).
+fn is_grouped_integer(int_part: &str, sep: char) -> bool {
+    let mut groups = int_part.split(sep);
+    let Some(first) = groups.next() else {
+        return false;
+    };
+    if first.is_empty() || !first.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let Some(second) = groups.next() else {
+        return true;
+    };
+    if first.len() > 3 || second.len() != 3 || !second.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    groups.all(|g| g.len() == 3 && g.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn is_valid_scientific_mantissa(mantissa: &str) -> bool {
+    if mantissa.is_empty()
+        || !mantissa.bytes().any(|b| b.is_ascii_digit())
+        || !mantissa.bytes().all(|b| b.is_ascii_digit() || b == b'.' || b == b',')
+    {
+        return false;
+    }
+    if mantissa.bytes().filter(|&b| b == b'.' || b == b',').count() <= 1 {
+        return true;
+    }
+    // Check US (`1,000.5` / `1,000,000`) or EU (`1.000,5` / `1.000.000`) thousands grouping.
+    for (dec, grp) in [('.', ','), (',', '.')] {
+        let (int_part, frac_part) = mantissa.split_once(dec).unwrap_or((mantissa, ""));
+        if is_grouped_integer(int_part, grp) && frac_part.bytes().all(|b| b.is_ascii_digit()) {
+            return true;
+        }
+    }
+    false
 }

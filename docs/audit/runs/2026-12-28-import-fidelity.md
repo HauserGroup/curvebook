@@ -1,7 +1,7 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 5 of 6, Round 2 fixes landing (`F36` committed; `F30`/`F34` awaiting commit; `F28`/`F31`–`F33`/`F35`/`F37`–`F40` in progress) · updated 21:10 · deadline 00:08
-**So far:** guard proven (8 of 8 known bugs) · 40 found, 29 fixed
+**Now:** step 5 of 6, Round 2 fixes landing (`F36`/`F40` committed; `F30`/`F34` holding for `F35`; `F28`/`F31`–`F33`/`F37`–`F39` in progress) · updated 21:11 · deadline 00:08
+**So far:** guard proven (8 of 8 known bugs) · 40 found, 30 fixed
 **Decisions for you:** 1. Does any real third-party `.prism` fixture emit lone `["EXCLUDED"]` on a numeric `VariableDataSet` cell without `"NUMERIC"`? (CurveBook's own exporter uses lone `["EXCLUDED"]` for excluded numeric-looking text, so F15 uses sequential last-write-wins.)
 
 ## Log
@@ -53,6 +53,7 @@
 - 21:08 `reviewer-2` (#126) reviewed `git diff c27092dda..HEAD` (zero `AGENTS.md` compliance violations, zero second-import tests) and found **F36–F40**; fixes dispatched to `archive-fix-2` (`F36`), `ui-fix-2` (`F28`/`F31`–`F33`/`F37`/`F39`), `format-guard` (`F38`), and `xlsx-fix-2` (`F40`).
 - 21:10 `archive-fix-2` (#133) fixed **F36** in `crates/format-archive/src/schema_meta.rs` (720 LOC ≤ 1,200) with red-first evidence (`left: [(0, 2)]`, `right: [(0, 4)]`): refcounted `active: BTreeMap<usize, (bool, usize)>`. `clippy --all-targets -- -D warnings` exit 0; `curvebook-format-archive`: 9 unit + 92 `format_suite` passed.
 - 21:10 `engine-fix-2` (#135) reported fixes for **F30** and **F34** (awaiting next commit batch).
+- 21:11 `xlsx-fix-2` (#140) fixed **F40** in `crates/format-xlsx/src/xlsx/script_runs.rs` (188 LOC) + `prop_import_fidelity.rs` (1,326 LOC) with red-first evidence (`expected 1,000.5e-999<sup>a</sup>, got Text("1,000.5e-999a")`). `clippy --all-targets -- -D warnings` exit 0; `curvebook-format-xlsx`: 18 unit + 39 `format_suite` passed.
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
@@ -300,8 +301,8 @@
 - Detected by: `reviewer-2` (#126).
 
 ### F40: `.xlsx` `is_scientific_number_literal` misses thousands-grouped and `*`-prefixed underflow/overflow literals
-- Severity: P3 · State: open (assigned to `xlsx-fix-2`)
-- Location: `crates/format-xlsx/src/xlsx/script_runs.rs:131-152`
+- Severity: P3 · State: fixed (`strip_asterisk_exclusion` + `is_grouped_integer`/`is_valid_scientific_mantissa` accepting strict 3-digit US/EU grouping while keeping `H2O`/`m2`/`Table 1` and malformed groupings silent; red-first verified with `import_fidelity_guard_grouped_and_starred_scientific_scripts`, 57/57 `format-xlsx` tests pass, clippy clean)
+- Location: `crates/format-xlsx/src/xlsx/script_runs.rs:131-188` (188 LOC)
 - What the user sees: `1,000.5e-999` + superscript `a` and `*1e-999` + superscript `a` silently strip script markup with zero warning.
 - Detected by: `reviewer-2` (#126).
 

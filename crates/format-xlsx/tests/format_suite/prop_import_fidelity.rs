@@ -454,7 +454,21 @@ fn arb_scientific_script_case() -> impl Strategy<Value = Vec<ScriptPart>> {
     // Number followed by superscript exponent or footnote marker that doesn't parse as a plain number when joined.
     // (Plain chemical formulas like H2O are excluded because existing unit test explicitly preserves `"H2O"`.)
     (
-        prop::sample::select(vec!["10", "12.5", "2.4", "1e-999", "-1e-999", "1e400", "1,5e-999", "\u{2212}2.5E+500"]),
+        prop::sample::select(vec![
+            "10",
+            "12.5",
+            "2.4",
+            "1e-999",
+            "-1e-999",
+            "1e400",
+            "1,5e-999",
+            "1,000.5e-999",
+            "1.000,5e-999",
+            "*1e-999",
+            "*-1e-999",
+            "1e-999*",
+            "\u{2212}2.5E+500",
+        ]),
         prop::sample::select(vec!["-3", "\u{2212}3", "a", "\u{2020}", "1,a"]),
     )
         .prop_map(|(base, sup)| vec![ScriptPart::plain(base), ScriptPart::sup(sup)])
@@ -1226,4 +1240,87 @@ proptest! {
             coerced[0]
         );
     }
+}
+
+/// Thousands-grouped (`1,000.5e-999`, `1.000,5e-999`) and `*`-prefixed (`*1e-999`, `*-1e-999`)
+/// underflow/overflow scientific literals followed by script markup must keep their `<sup>`/`<sub>`
+/// tags and emit a `CoercedValue` warning, while non-numeric prose/units (`H<sub>2</sub>O`,
+/// `m<sup>2</sup>`, `"Table 1<sup>a</sup>"`) and malformed thousands grouping stay flattened with
+/// zero warnings (`F40`).
+#[test]
+fn import_fidelity_guard_grouped_and_starred_scientific_scripts() {
+    let positive_cases: &[(&str, &str, &str)] = &[
+        ("1,000.5e-999", "a", "superscript"),
+        ("1.000,5e-999", "a", "superscript"),
+        ("1,000,000e400", "a", "superscript"),
+        ("1.000.000E+500", "a", "superscript"),
+        ("*1e-999", "a", "superscript"),
+        ("*-1e-999", "a", "superscript"),
+        ("1e-999*", "a", "superscript"),
+        ("*1,000.5e-999", "a", "superscript"),
+        ("1,000.5e-999*", "a", "superscript"),
+        ("-1,000.5E+500", "1", "subscript"),
+    ];
+
+    for use_shared_string in [false, true] {
+        let mut wb = XlsxBuilder::new("GroupedSci");
+        wb.add_row(1, false, vec![(0, true, RawCell::InlineString(String::from("Val")))]);
+        for (idx, &(base, script_text, kind)) in positive_cases.iter().enumerate() {
+            let p2 = if kind == "superscript" { ScriptPart::sup(script_text) } else { ScriptPart::sub(script_text) };
+            wb.add_row(idx + 2, false, vec![(0, true, RawCell::RichScript { parts: vec![ScriptPart::plain(base), p2], use_shared_string })]);
+        }
+        let report = import_xlsx_bytes_with_options(
+            &wb.finish(),
+            &XlsxImportOptions { table_kind: Some(TableKind::MultipleVariables), ..XlsxImportOptions::default() },
+        )
+        .expect("import grouped/starred scientific scripts");
+        let ds = &report.document.data_sheets[0];
+        for (idx, &(base, script_text, kind)) in positive_cases.iter().enumerate() {
+            let tag = if kind == "superscript" { "sup" } else { "sub" };
+            let expected = format!("{base}<{tag}>{script_text}</{tag}>");
+            let got = ds.archetype.data_cell(CellCoord::new(idx, 0, 0)).expect("script cell");
+            assert_eq!(got, &Cell::text(&expected), "shared={use_shared_string} row={idx}: expected `{expected}`, got {got:?}");
+        }
+        assert!(
+            has_warning_matching(&report.warnings, |w| {
+                w.kind == ImportWarningKind::CoercedValue
+                    && w.message.contains(&format!("kept {} cell(s) with superscript/subscript", positive_cases.len()))
+            }),
+            "shared={use_shared_string}: expected superscript/subscript warning for all {} cells, got {:?}",
+            positive_cases.len(),
+            report.warnings
+        );
+    }
+
+    type ScriptRunSpec = (&'static str, Option<&'static str>);
+    let negative_cases: &[(&[ScriptRunSpec], &str)] = &[
+        (&[("H", None), ("2", Some("subscript")), ("O", None)], "H2O"),
+        (&[("m", None), ("2", Some("superscript"))], "m2"),
+        (&[("Table 1", None), ("a", Some("superscript"))], "Table 1a"),
+        (&[("1,2.3e-999", None), ("a", Some("superscript"))], "1,2.3e-999a"),
+        (&[("1,2345.6e-999", None), ("a", Some("superscript"))], "1,2345.6e-999a"),
+        (&[("1234,567.8e-999", None), ("a", Some("superscript"))], "1234,567.8e-999a"),
+        (&[("1,000.5.6e-999", None), ("a", Some("superscript"))], "1,000.5.6e-999a"),
+        (&[("1,,000.5e-999", None), ("a", Some("superscript"))], "1,,000.5e-999a"),
+        (&[("1,000,5e-999", None), ("a", Some("superscript"))], "1,000,5e-999a"),
+        (&[("1.2.3e-999", None), ("a", Some("superscript"))], "1.2.3e-999a"),
+    ];
+
+    let mut wb = XlsxBuilder::new("SilentNeg");
+    wb.add_row(1, false, vec![(0, true, RawCell::InlineString(String::from("Label")))]);
+    for (idx, &(spec, _)) in negative_cases.iter().enumerate() {
+        let parts = spec.iter().map(|&(t, script)| ScriptPart { text: t.to_owned(), script }).collect();
+        wb.add_row(idx + 2, false, vec![(0, true, RawCell::RichScript { parts, use_shared_string: idx % 2 == 0 })]);
+    }
+    let report = import_xlsx_bytes_with_options(
+        &wb.finish(),
+        &XlsxImportOptions { table_kind: Some(TableKind::MultipleVariables), ..XlsxImportOptions::default() },
+    )
+    .expect("import negative script cases");
+    let ds = &report.document.data_sheets[0];
+    for (idx, &(_, expected_plain)) in negative_cases.iter().enumerate() {
+        let got = ds.archetype.data_cell(CellCoord::new(idx, 0, 0)).expect("negative cell");
+        assert_eq!(got, &Cell::text(expected_plain), "row={idx}: expected silent plain `{expected_plain}`, got {got:?}");
+    }
+    assert!(report.warnings.is_empty(), "negative cases must emit zero warnings, got {:?}", report.warnings);
 }
