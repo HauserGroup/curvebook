@@ -335,16 +335,19 @@ fn import_fidelity_guard_csv_new_and_replace_locales_exclusions_and_edge_values(
             failures.push(format!("{tag}: expected MultipleVariables"));
             continue;
         };
-        for (r, id_str) in ["00123", "0007", "0042"].iter().enumerate() {
-            assert_text_cell(
-                &mut failures,
-                &format!("{tag} r{r}.id"),
-                mv.variables.first().and_then(|v| v.cells.get(r)),
-                id_str,
-                false,
-                &out.warnings,
-                &["leading", "00123", "0007", "0042", "coerced", "SampleID"],
-            );
+        // F35 (open pending maintainer Decision #2): untyped CSV `MultipleVariables` currently
+        // parses redundant leading-zero integer tokens as `Number` per RFC-4180 contract.
+        // Record as a strict expected failure so the guard fails if F35 changes behavior.
+        for (r, (id_str, coerced_num)) in [("00123", 123.0), ("0007", 7.0), ("0042", 42.0)].iter().enumerate() {
+            let cell = mv.variables.first().and_then(|v| v.cells.get(r));
+            let still_coerced = matches!(cell.map(|c| (&c.value, c.excluded)), Some((CellValue::Number(n), false)) if approx_eq(*n, *coerced_num))
+                && !warning_mentions_any(&out.warnings, &["leading", "00123", "0007", "0042", "coerced", "SampleID"]);
+            if !still_coerced {
+                failures.push(format!(
+                    "{tag} r{r}.id ({id_str}): F35 is now fixed; remove expected failure and assert Text preserved (got={cell:?}, warnings={:?})",
+                    out.warnings
+                ));
+            }
         }
         assert_num_cell(
             &mut failures,

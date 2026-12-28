@@ -56,6 +56,7 @@
 - 21:11 `xlsx-fix-2` (#140) fixed **F40** in `crates/format-xlsx/src/xlsx/script_runs.rs` (188 LOC) + `prop_import_fidelity.rs` (1,326 LOC) with red-first evidence (`expected 1,000.5e-999<sup>a</sup>, got Text("1,000.5e-999a")`). `clippy --all-targets -- -D warnings` exit 0; `curvebook-format-xlsx`: 18 unit + 39 `format_suite` passed.
 - 21:12 `engine-fix-2` (#135, #142) fixed **F30** (`csv.rs` 852 LOC, red-first: `expected warning naming dropped header row 1 of 2, got warnings=[]`) and **F34** (`tidy.rs` 350 LOC, red-first: `JSON replicate 1.5 with decimal_sep=',': Text("1.5") != Number(1.5)`). `clippy --lib -- -D warnings` exit 0; `cmd::table::import`: 6/6 passed. Audited **F35** and flagged as **Decisions for you #2** (conflicts with explicit RFC-4180 contract in `xlsx_and_delimited.rs:458-470` and `data_ingestion_locale_matrix.rs:1122-1126`; no code modified for F35).
 - 21:13 `format-guard` (#144) fixed **F38** in `crates/format-core/src/csv/decimal_comma.rs` (128 LOC, extracted from `import.rs` now 1,140 LOC; `mod.rs` +1) + `crates/format/tests/format_suite/import_fidelity_guard.rs` (1,297 LOC) with red-first evidence (`"Time,Y\n\"0:01\",1,5\n" emitted no decimal-comma warning: []`). `clippy --all-targets -- -D warnings` exit 0 (after clearing `clippy::indexing_slicing`); `format-core` 79/79 passed; `import_fidelity_guard_csv_` 6/6 passed.
+- 21:13 `format-guard` (#150) recorded **F35** as a strict expected failure in `crates/engine/tests/core_suite/import_fidelity_guard.rs` (1,394 LOC; fails loudly if F35 changes). `curvebook-engine --test core_suite import_fidelity_guard_`: **6/6 passed** in 0.01s.
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
@@ -273,7 +274,7 @@
 - Detected by: `blind-searcher-2` (#116).
 
 ### F35: `table.importCsv` targeting `MultipleVariables` strips leading zeros from text IDs
-- Severity: P2 · State: left (maintainer decision #2 — existing RFC-4180 contract in `crates/format/tests/format_suite/xlsx_and_delimited.rs:458-470` explicitly asserts `"007"` parses as `Number(7.0)` unless `role: "categorical"` is set per `data_ingestion_locale_matrix.rs:1122-1126`; shared rule lives in `crates/format-core/src/import_common.rs:628-645`)
+- Severity: P2 · State: left (maintainer decision #2 — existing RFC-4180 contract in `crates/format/tests/format_suite/xlsx_and_delimited.rs:458-470` explicitly asserts `"007"` parses as `Number(7.0)` unless `role: "categorical"` is set per `data_ingestion_locale_matrix.rs:1122-1126`; shared rule lives in `crates/format-core/src/import_common.rs:628-645`; recorded as a strict expected failure in `crates/engine/tests/core_suite/import_fidelity_guard.rs` (1,394 LOC) that fails with `"F35 is now fixed; remove expected failure and assert Text preserved"` if behavior changes)
 - Location: `crates/format-core/src/import_common.rs:628-645`, `table.importCsv` (`MultipleVariables`, both `replace: false` and `replace: true`)
 - What the user sees: `"SampleID,Value\n00123,12.5\n0007,25.0\n0042,37.5*\n"` coerces `"00123"` -> `Number(123.0)`, `"0007"` -> `Number(7.0)`, `"0042"` -> `Number(42.0)` with `warnings: []`.
 - Detected by: `engine-guard` (#124, `import_fidelity_guard_csv_new_and_replace_locales_exclusions_and_edge_values`, seed `0xc1f020260001`).
