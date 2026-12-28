@@ -129,7 +129,7 @@ pub fn render_transform_modal(
     let dlg_w = (vp.width() - 24.0).clamp_or_lo(320.0, 620.0);
     let dlg_h = (vp.height() - 24.0).clamp_or_lo(240.0, 640.0);
 
-    let wants_kb_before = ctx.egui_wants_keyboard_input();
+    let enter_guard = super::ui_kit::ModalEnterGuard::capture(ctx);
     let source_sheet = resolve_source_sheet(app, state, from_edit);
     let inner_w = (dlg_w - 24.0).max(280.0);
     let body_h = (dlg_h - 92.0).max(110.0);
@@ -212,12 +212,7 @@ pub fn render_transform_modal(
                 intents.push(UiIntent::CloseTransformModal);
             }
         }
-    } else if !wants_kb_before
-        && !ctx.egui_wants_keyboard_input()
-        && !state.values.hook_picker_open
-        && state.validation_error.is_none()
-        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
-    {
+    } else if enter_guard.consume_submit_enter(ctx, !state.values.hook_picker_open && state.validation_error.is_none()) {
         trigger_transform_ok(app, source_sheet, from_edit, effective_kind, state, intents);
     }
 

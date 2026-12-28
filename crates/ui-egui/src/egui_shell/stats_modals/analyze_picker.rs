@@ -1,15 +1,12 @@
 //! `Analyze Data...`, `DuplicateAnalysisPrompt`, and `Change Data Analyzed...` modals (§8.7).
 
-use curvebook_doc::{DataSheet, PValueStackMethod, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, TableKind, VariableRole};
+use curvebook_doc::{PValueStackMethod, ProjectDocument, SheetId, TableArchetype, VariableRole};
 use curvebook_math::SafeClamp;
 use egui::{Context, Id, Key, Modifiers, Ui, Vec2};
 use serde_json::json;
 
 use crate::UiApp;
-use crate::dialogs_canvas::{
-    ActiveDialog, AnalysisCatalogItem, AnalyzeDialogState, DoseResponseXScale, DuplicateChoice, VariableRoleFilter, catalog_item_by_id,
-    subcolumn_mode_label,
-};
+use crate::dialogs_canvas::{ActiveDialog, AnalysisCatalogItem, AnalyzeDialogState, DoseResponseXScale, VariableRoleFilter, catalog_item_by_id};
 use crate::egui_shell::AnalyzePickerIntent;
 use crate::i18n::{analysis_summary, analysis_title, normalize_locale, table_kind_label, tr};
 use crate::inspect::ZLayer;
@@ -19,6 +16,9 @@ use crate::egui_shell::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpe
 use crate::egui_shell::inspect_bridge::ModalCaptureReport;
 use crate::egui_shell::stat_anova_modal::{ClippedTextSpec, column_titles_for_draft, render_clipped_text};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+
+#[cfg(test)]
+pub(super) use super::analyze_retarget::{format_retarget_candidate_label, format_table_structure_summary};
 
 use super::StatsModalsEguiState;
 use super::helpers::{
@@ -40,8 +40,9 @@ pub fn render_analyze_sheet_modal(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> ModalCaptureReport {
+    let focus_key = Id::unique("analyze_modal.init_focus_state");
     let ActiveDialog::AnalyzeSheet { .. } = &app.canvas_dialogs.active_dialog else {
-        ctx.data_mut(|d| d.remove::<bool>(Id::unique("analyze_modal.init_focus")));
+        ctx.data_mut(|d| d.remove::<(u64, u64)>(focus_key));
         return ModalCaptureReport::default();
     };
     let az = &app.canvas_dialogs.analyze;
@@ -60,18 +61,64 @@ pub fn render_analyze_sheet_modal(
         format!("{src_name}  |  {count_text}")
     };
 
-    let focus_key = Id::unique("analyze_modal.init_focus");
-    if !ctx.data(|d| d.get_temp::<bool>(focus_key)).unwrap_or(false) {
-        ctx.data_mut(|d| d.insert_temp(focus_key, true));
+    let pass_nr = ctx.cumulative_pass_nr();
+    let reopened = match ctx.data(|d| d.get_temp::<(u64, u64)>(focus_key)) {
+        Some((prev_gen, prev_pass)) => prev_gen != az.open_generation || pass_nr.saturating_sub(prev_pass) > 2,
+        None => true,
+    };
+    ctx.data_mut(|d| d.insert_temp(focus_key, (az.open_generation, pass_nr)));
+    if reopened {
         state.analyze_focus_requested = true;
         state.analyze_query_draft = az.search_query.clone();
-    } else if state.analyze_query_draft != az.search_query && !ctx.egui_wants_keyboard_input() {
+    } else if state.analyze_query_draft != az.search_query && !crate::egui_shell::ui_kit::is_text_edit_focused(ctx) {
         state.analyze_query_draft = az.search_query.clone();
     }
 
     let ok_en = evaluate_dialog_button(&app.canvas_dialogs, doc, "ok").unwrap_or_else(ControlEnablement::enabled);
     let validation_error = az.validation_error();
-    let wants_kb_before = ctx.egui_wants_keyboard_input();
+    let enter_guard = crate::egui_shell::ui_kit::ModalEnterGuard::capture(ctx);
+    let search_id = Id::unique("analyze.search.input");
+    let search_focused_before = ctx.memory(|m| m.focused()) == Some(search_id);
+
+    // ArrowDown / ArrowUp step cleanly through visible enabled entries even while focus is in `analyze.search` (`F2`, `I9.1`).
+    let visible_entries = visible_analyze_entries_in_display_order(az);
+    let mut arrow_stepped_entry: Option<String> = None;
+    if !egui::Popup::is_any_open(ctx) {
+        let step_dir: Option<isize> = if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::ArrowDown) {
+            Some(1)
+        } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::ArrowUp) {
+            Some(-1)
+        } else {
+            None
+        };
+        if let Some(dir) = step_dir {
+            let enabled_ids: Vec<&'static str> = visible_entries
+                .iter()
+                .filter(|item| {
+                    crate::modal_predicates::evaluate_dialog_widget(&app.canvas_dialogs, doc, &format!("analyze.entry.{}", item.id)).enabled
+                })
+                .map(|item| item.id)
+                .collect();
+            if !enabled_ids.is_empty() {
+                let next_idx = match az.selected_entry_id.as_deref().and_then(|sel| enabled_ids.iter().position(|&id| id == sel)) {
+                    Some(cur) => (cur as isize + dir).rem_euclid(enabled_ids.len() as isize) as usize,
+                    None if dir > 0 => 0,
+                    None => enabled_ids.len() - 1,
+                };
+                if let Some(&next_id) = enabled_ids.get(next_idx) {
+                    arrow_stepped_entry = Some(next_id.to_owned());
+                    intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SelectCatalogEntry { entry_id: next_id.to_owned() }));
+                    if search_focused_before {
+                        ctx.memory_mut(|m| m.surrender_focus(search_id));
+                    }
+                    ctx.request_repaint();
+                }
+            }
+        }
+    }
+
+    let mut search_enter_submit = false;
+    let search_enter_key_pressed = search_focused_before && ctx.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.any());
 
     let capture = show_analysis_modal(
         AnalysisModalHost { ctx, tokens, meta, intents, state },
@@ -129,7 +176,6 @@ pub fn render_analyze_sheet_modal(
                 let clear_lbl = tr(locale, "gallery.clear_selection");
                 let clear_w = 88.0;
                 let edit_w = (row.ui.available_width() - clear_w - tokens.metrics.space_md).max(120.0);
-                let search_id = Id::unique("analyze.search.input");
                 let search_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
                     ui.add_sized(
                         Vec2::new(edit_w, tokens.metrics.min_hit_target_pt),
@@ -146,6 +192,14 @@ pub fn render_analyze_sheet_modal(
                 }
                 if search_resp.changed() {
                     intents.push(UiIntent::SetAnalyzeQuery { query: state.analyze_query_draft.clone() });
+                }
+                if search_enter_key_pressed
+                    && search_resp.lost_focus()
+                    && !state.analyze_query_draft.trim().is_empty()
+                    && !visible_entries.is_empty()
+                    && ok_en.enabled
+                {
+                    search_enter_submit = true;
                 }
                 row.record_response(
                     &search_resp,
@@ -210,17 +264,14 @@ pub fn render_analyze_sheet_modal(
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-    } else if !wants_kb_before
-        && !ctx.egui_wants_keyboard_input()
-        && ok_en.enabled
-        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
-    {
+    } else if arrow_stepped_entry.is_none() && (search_enter_submit || enter_guard.consume_submit_enter(ctx, ok_en.enabled)) {
+        let _ = crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter);
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
     capture
 }
 
-fn render_ok_cancel_footer(
+pub(super) fn render_ok_cancel_footer(
     ui: &mut Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
@@ -304,13 +355,36 @@ pub(super) const SEARCH_ALIAS_RULES: &[(&[&str], &[&str])] = &[
     (&["t-test", "ttest", "mann-whitney"], &["stats.two_group"]),
 ];
 
-pub(super) fn search_alias_entry_ids(query_lc: &str) -> &'static [&'static str] {
+pub(crate) fn search_alias_entry_ids(query_lc: &str) -> &'static [&'static str] {
     for &(triggers, ids) in SEARCH_ALIAS_RULES {
         if triggers.iter().any(|t| query_lc.contains(t)) {
             return ids;
         }
     }
     &[]
+}
+
+fn visible_analyze_entries_in_display_order(az: &AnalyzeDialogState) -> Vec<&'static AnalysisCatalogItem> {
+    if !az.search_query.trim().is_empty() {
+        let q_lc = az.search_query.trim().to_ascii_lowercase();
+        return az.visible_search_matches_with_aliases(search_alias_entry_ids(&q_lc));
+    }
+    let curated = az.curated_entries();
+    let extra = az.additional_compatible_entries();
+    let expanded = az.show_all_analyses
+        || az.selected_entry_id.as_deref().is_some_and(|sel| !curated.iter().any(|c| c.id == sel) && extra.iter().any(|e| e.id == sel));
+    let mut visible = curated;
+    if expanded {
+        let mut grouped: [Vec<&'static AnalysisCatalogItem>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+        for &item in &extra {
+            let (rank, _) = analyze_category_rank(item.id);
+            grouped[rank].push(item);
+        }
+        for items in grouped {
+            visible.extend(items);
+        }
+    }
+    visible
 }
 
 fn render_analyze_entries_pane(
@@ -329,15 +403,8 @@ fn render_analyze_entries_pane(
             tr(locale, "analyze.section.matching"),
             "Compatible analyses matching your search query for the selected data table.",
         );
-        let mut matches = az.ordered_matching_entries();
         let q_lc = az.search_query.trim().to_ascii_lowercase();
-        for &alias_id in search_alias_entry_ids(&q_lc) {
-            if !matches.iter().any(|m| m.id == alias_id)
-                && let Some(item) = catalog_item_by_id(alias_id)
-            {
-                matches.insert(0, item);
-            }
-        }
+        let matches = az.visible_search_matches_with_aliases(search_alias_entry_ids(&q_lc));
         if matches.is_empty() {
             let msg = az.empty_feedback().unwrap_or_else(|| String::from("No analyses match."));
             render_clipped_text(
@@ -966,224 +1033,5 @@ fn render_analyze_entry_specific_options(
     }
     if matches!(az.selected_entry_id.as_deref(), Some("stats.factorial_anova" | "two_way_anova")) {
         super::factorial_three_way::render_analyze_factorial_options(form, app, az, intents);
-    }
-}
-
-/// Render `DuplicateAnalysisPrompt` disambiguation modal.
-pub fn render_duplicate_analysis_modal(
-    ctx: &Context,
-    app: &UiApp,
-    state: &mut StatsModalsEguiState,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) -> ModalCaptureReport {
-    let ActiveDialog::DuplicateAnalysisPrompt { existing_result_ids, .. } = &app.canvas_dialogs.active_dialog else {
-        return ModalCaptureReport::default();
-    };
-    let locale = normalize_locale(&app.locale);
-    let az = &app.canvas_dialogs.analyze;
-    let doc = app.document();
-
-    let capture = show_analysis_modal(
-        AnalysisModalHost { ctx, tokens, meta, intents, state },
-        ModalShellSpec::analysis_dialog(ctx, "dialog.duplicate_analysis", tr(locale, "w6.view.modal.analysis_already_exists"), 520.0, 380.0)
-            .with_banner(Some("An analysis of this type already exists on this source sheet."), "analyze_picker.dup.banner")
-            .with_footer_reserve(40.0),
-        |_, _, _, _| {},
-        |ui, _state, _w, _h, meta, intents| {
-            let mut form = FormCtx::modal(ui, tokens, meta);
-            let is_create = az.duplicate_choice == DuplicateChoice::CreateNew;
-            if let Some(choice) = form.radio_grid(
-                [
-                    RadioItem::new("analyze_picker.dup.create_new", "Create a new result sheet", DuplicateChoice::CreateNew),
-                    RadioItem::new(
-                        "analyze_picker.dup.modify_existing",
-                        "Modify existing analysis parameters & results",
-                        DuplicateChoice::ModifyExisting,
-                    ),
-                ],
-                |&c| az.duplicate_choice == c,
-            ) {
-                intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetDuplicateChoice { choice }));
-            }
-
-            if !is_create && !existing_result_ids.is_empty() {
-                form.ui.add_space(tokens.metrics.space_sm);
-                form.section_title(tr(locale, "analyze_picker.dup.choose_existing"));
-                let selected_id = az.duplicate_target_id.as_deref().or_else(|| existing_result_ids.first().map(SheetId::as_str)).unwrap_or("");
-                let labels = crate::dialogs_canvas::format_duplicate_result_labels(doc, existing_result_ids);
-                let en = ControlEnablement::enabled();
-                for (idx, (rid, lbl)) in existing_result_ids.iter().zip(labels.iter()).enumerate() {
-                    if form.modal_radio(&format!("analyze_picker.dup.target.{idx}"), lbl, selected_id == rid.as_str(), &en) {
-                        intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetDuplicateTarget { target_id: rid.as_str().to_owned() }));
-                    }
-                }
-            }
-        },
-        |ui, _state, meta, intents| {
-            render_ok_cancel_footer(ui, tokens, meta, locale, &ControlEnablement::enabled(), intents);
-        },
-    );
-
-    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
-        let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
-        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-    } else if !ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter) {
-        intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-    }
-    capture
-}
-
-/// Render `Change Data Analyzed...` retargeting modal.
-pub fn render_change_data_analyzed_modal(
-    ctx: &Context,
-    app: &UiApp,
-    state: &mut StatsModalsEguiState,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) -> ModalCaptureReport {
-    let ActiveDialog::ChangeDataAnalyzed { result_sheet_id } = &app.canvas_dialogs.active_dialog else {
-        return ModalCaptureReport::default();
-    };
-    let cd = &app.canvas_dialogs.change_data;
-    let doc = app.document();
-    let rs_title = doc.result_sheet(result_sheet_id).map_or("Result", |rs| rs.title());
-    let subtitle = format!("Retargeting `{rs_title}` ({} candidate tables)", cd.candidates.len());
-    let ok_en = cd
-        .selected_target_id
-        .as_ref()
-        .map(|_| ControlEnablement::enabled())
-        .unwrap_or_else(|| ControlEnablement::disabled("Select a compatible source data table."));
-    let locale = normalize_locale(&app.locale);
-
-    let capture = show_analysis_modal(
-        AnalysisModalHost { ctx, tokens, meta, intents, state },
-        ModalShellSpec::analysis_dialog(ctx, "dialog.change_data_analyzed", tr(locale, "btn.change_data_analyzed"), 620.0, 480.0)
-            .with_banner(Some(&subtitle), "change_data.status_banner")
-            .with_footer_reserve(40.0),
-        |_, _, _, _| {},
-        |ui, _state, _w, _h, meta, intents| {
-            let mut form = FormCtx::modal(ui, tokens, meta);
-            form.section_title_with_tooltip(
-                "Compatible Source Data Tables",
-                "Choose a compatible data table to feed this analysis. Incompatible table types are shown grayed out with the reason.",
-            );
-            if cd.candidates.is_empty() {
-                render_clipped_text(
-                    form.ui,
-                    form.meta,
-                    ClippedTextSpec {
-                        widget_id: "change_data.empty",
-                        role: "status",
-                        text: "No data tables available in document.",
-                        font_size: tokens.metrics.font_ui_small_pt,
-                        color: tokens.text_muted,
-                        z_layer: ZLayer::ModalDialog,
-                        tooltip: None,
-                        record_meta: true,
-                    },
-                );
-            } else {
-                for (idx, cand) in cd.candidates.iter().enumerate() {
-                    let selected = cd.selected_target_id.as_ref() == Some(&cand.sheet_id);
-                    let en = if cand.compatible {
-                        ControlEnablement::enabled()
-                    } else {
-                        ControlEnablement::disabled(cand.incompatible_reason.as_deref().unwrap_or("Incompatible table format"))
-                    };
-                    let lbl = format_retarget_candidate_label(doc, &cand.sheet_id, &cand.title, cand.table_kind, locale);
-                    if form.modal_radio(&format!("change_data.candidate.{idx}"), &lbl, selected, &en) {
-                        intents.push(UiIntent::SelectRetargetSource { target_data_sheet_id: cand.sheet_id.clone() });
-                    }
-                }
-            }
-
-            if let Some(target_id) = &cd.selected_target_id {
-                let titles = column_titles_for_draft(doc, Some(target_id));
-                if !titles.is_empty() {
-                    let en = ControlEnablement::enabled();
-                    form.ui.add_space(8.0);
-                    form.section_title_with_tooltip(
-                        "Columns Included After Retargeting",
-                        "Choose which columns from the new source table will be included once this analysis is retargeted.",
-                    );
-                    if form.modal_checkbox_with_tooltip(
-                        "change_data.col.all",
-                        "All Columns",
-                        cd.selected_data_sets.is_empty(),
-                        &en,
-                        "Include every column in the retargeted table, and automatically include new columns added later.",
-                    ) {
-                        intents.push(UiIntent::SetRetargetSelectedDatasets { cols: Vec::new() });
-                    }
-                    for (ci, col_name) in titles.iter().enumerate() {
-                        let on = cd.selected_data_sets.is_empty() || cd.selected_data_sets.contains(&ci);
-                        if form.modal_checkbox(&format!("change_data.col.{ci}"), col_name, on, &en) {
-                            let mut next = if cd.selected_data_sets.is_empty() { (0..titles.len()).collect() } else { cd.selected_data_sets.clone() };
-                            if let Some(pos) = next.iter().position(|&c| c == ci) {
-                                if next.len() > 1 {
-                                    next.remove(pos);
-                                }
-                            } else {
-                                next.push(ci);
-                                next.sort_unstable();
-                                next.dedup();
-                            }
-                            if !titles.is_empty() && next.len() == titles.len() {
-                                next.clear();
-                            }
-                            intents.push(UiIntent::SetRetargetSelectedDatasets { cols: next });
-                        }
-                    }
-                }
-            }
-        },
-        |ui, _state, meta, intents| {
-            render_ok_cancel_footer(ui, tokens, meta, locale, &ok_en, intents);
-        },
-    );
-
-    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
-        let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
-        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-    } else if !ctx.egui_wants_keyboard_input()
-        && ok_en.enabled
-        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
-    {
-        intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-    }
-    capture
-}
-
-/// Format a spelled-out, localized table structure summary (`"XY table · 20 rows, 7 data sets, 3 replicates"`).
-pub(super) fn format_table_structure_summary(ds: &DataSheet, locale: &str) -> String {
-    let (rows, cols) = (ds.archetype.row_count(), ds.archetype.column_count());
-    let (k, t_word, r_word) = (table_kind_label(locale, ds.kind()), tr(locale, "table.dim.table"), tr(locale, "import_preview.unit.rows"));
-    let col_unit = match &ds.archetype {
-        TableArchetype::Xy(_) | TableArchetype::Grouped(_) | TableArchetype::PartsOfWhole(_) => tr(locale, "table.dim.data_sets"),
-        TableArchetype::Column(_) | TableArchetype::Contingency(_) => tr(locale, "import_preview.unit.columns"),
-        TableArchetype::Survival(_) => tr(locale, "table.dim.cohorts"),
-        TableArchetype::MultipleVariables(_) => tr(locale, "table.dim.variables"),
-        TableArchetype::Nested(_) => tr(locale, "table.dim.groups"),
-    };
-    let tail = match (&ds.archetype, ds.archetype.primary_subcolumn_mode()) {
-        (_, Some(SubcolumnMode::RawReplicates(n))) if n > 1 => format!(", {n} {}", tr(locale, "table.dim.replicates")),
-        (_, Some(SubcolumnMode::Single | SubcolumnMode::RawReplicates(_))) => String::new(),
-        (_, Some(summary)) => format!(" ({})", subcolumn_mode_label(locale, summary)),
-        (TableArchetype::Nested(nt), None) => {
-            let n = nt.groups.iter().map(|g| g.subcolumn_titles.len()).max().unwrap_or(0);
-            if n > 1 { format!(", {n} {}", tr(locale, "table.dim.subcolumns")) } else { String::new() }
-        }
-        (_, None) => String::new(),
-    };
-    format!("{k} {t_word} \u{00b7} {rows} {r_word}, {cols} {col_unit}{tail}")
-}
-
-pub(super) fn format_retarget_candidate_label(doc: &ProjectDocument, sheet_id: &SheetId, title: &str, kind: TableKind, locale: &str) -> String {
-    match doc.data_sheet(sheet_id) {
-        Some(ds) => format!("{title} \u{2014} {}", format_table_structure_summary(ds, locale)),
-        None => format!("{title} \u{2014} {} {}", table_kind_label(locale, kind), tr(locale, "table.dim.table")),
     }
 }

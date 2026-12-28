@@ -334,6 +334,8 @@ pub struct WelcomeHubEguiState {
     pub pending_open_prior_notice_id: Option<u64>,
     /// Whether the armed open/import dispatch came from `welcome.btn.open_template_file` (routes errors to `template_error`).
     pub pending_open_is_template: bool,
+    /// One-shot keyboard focus request into the Welcome Hub's starting control (initial launch, `Ctrl+N`, or `F6`).
+    pub focus_requested: bool,
 }
 
 /// Per-frame layout report returned by [`render_welcome_hub`].
@@ -531,6 +533,7 @@ struct WelcomeFooterCtx<'a> {
     enabled: bool,
     cancel_visible: bool,
     z_layer: ZLayer,
+    enter_guard: super::ui_kit::ModalEnterGuard,
     meta: &'a mut FrameInspectMeta,
     intents: &'a mut PendingUiIntents,
 }
@@ -668,6 +671,8 @@ pub fn render_welcome_hub(
 
     let card_z = if empty_project { ZLayer::FloatingOverlay } else { ZLayer::ModalDialog };
     let card_enabled = enabled && !state.clone_options_open;
+    let enter_guard = super::ui_kit::ModalEnterGuard::capture(ui.ctx());
+    hero_recent::prepare_welcome_focus_target(ui.ctx(), state, card_enabled);
 
     let mut card_ui = ui.new_child(egui::UiBuilder::new().max_rect(card_rect).layout(Layout::top_down(Align::Min)));
     card_ui.set_clip_rect(card_rect);
@@ -744,8 +749,11 @@ pub fn render_welcome_hub(
 
     let mut footer_ui = card_ui.new_child(egui::UiBuilder::new().max_rect(footer_rect).layout(Layout::top_down(Align::Min)));
     footer_ui.set_clip_rect(footer_rect);
-    let mut footer_cx = WelcomeFooterCtx { app, state, tokens, enabled: card_enabled, cancel_visible, z_layer: card_z, meta, intents };
+    let mut footer_cx = WelcomeFooterCtx { app, state, tokens, enabled: card_enabled, cancel_visible, z_layer: card_z, enter_guard, meta, intents };
     render_card_footer(&mut footer_ui, &mut footer_cx);
+    if !ui.ctx().will_discard() && hero_recent::finish_welcome_focus_target(ui.ctx()) {
+        state.focus_requested = false;
+    }
 
     if state.clone_options_open {
         report.clone_modal_rect_pt = render_clone_options_submodal(ui, app, state, tokens, enabled, meta);
@@ -918,6 +926,9 @@ fn render_glyph_row_button(
     }
     let a11y_label = spec.label.to_owned();
     let (enabled, selected, a11y_role) = (spec.enabled, spec.selected, spec.a11y_role);
+    if enabled {
+        hero_recent::apply_welcome_focus_and_enter_hint(ui.ctx(), &resp, spec.widget_id, a11y_role == egui::Role::RadioButton && selected);
+    }
     resp.widget_info(move || egui::WidgetInfo::selected(a11y_role, enabled, selected, a11y_label.clone()));
     meta.record_response(
         ui,
@@ -1025,7 +1036,7 @@ fn render_pill_button_inner(
         Some((full_path, _)) => json!({ "selected": spec.selected, "path": full_path }),
         None => json!({ "selected": spec.selected }),
     };
-    let (_, clicked) = super::ui_kit::toggle_button(
+    let (resp, clicked) = super::ui_kit::toggle_button(
         ui,
         tokens,
         Some(meta),
@@ -1051,6 +1062,14 @@ fn render_pill_button_inner(
             ..super::ui_kit::ButtonSpec::new(spec.label)
         },
     );
+    if spec.enabled
+        && spec.a11y_role == egui::Role::RadioButton
+        && spec.selected
+        && let Some(ref r) = resp
+        && r.has_focus()
+    {
+        super::ui_kit::mark_modal_enter_passthrough_focus(ui.ctx(), r.id);
+    }
     clicked
 }
 
@@ -1122,52 +1141,7 @@ fn render_check_toggle(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspe
 }
 
 fn render_int_stepper(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: StepperSpec<'_, i64>) -> i64 {
-    let StepperSpec { widget_id, label, value, range, enabled, z_layer } = spec;
-    let mut out = value.clamp_or_lo(*range.start(), *range.end());
-    let slot = Vec2::new(ui.available_width().max(40.0), 26.0);
-    if !rect_visible_in_clip(ui, slot) {
-        ui.allocate_space(slot);
-        return out;
-    }
-    let (dec_id, inc_id) = (format!("{widget_id}.dec"), format!("{widget_id}.inc"));
-    let off = (!enabled).then_some("Enable the option above to edit");
-    let dec_reason = off.or_else(|| (out <= *range.start()).then_some("Already at minimum value"));
-    let inc_reason = off.or_else(|| (out >= *range.end()).then_some("Already at maximum value"));
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let lbl_w = (ui.available_width() - 96.0).max(40.0);
-        super::ui_kit::plain_clipped_label(ui, label, lbl_w, 22.0, FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_primary, false);
-        let can_dec = enabled && out > *range.start();
-        let dec_spec = ActionButtonSpec {
-            max_w: 24.0,
-            primary: false,
-            enabled: can_dec,
-            label: "-",
-            widget_id: &dec_id,
-            command_id: None,
-            disabled_reason: dec_reason,
-            z_layer,
-        };
-        if render_action_button(ui, tokens, meta, dec_spec) && can_dec {
-            out -= 1;
-        }
-        render_plain_clipped_label_w(ui, &out.to_string(), 32.0, FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_strong);
-        let can_inc = enabled && out < *range.end();
-        let inc_spec = ActionButtonSpec {
-            max_w: 24.0,
-            primary: false,
-            enabled: can_inc,
-            label: "+",
-            widget_id: &inc_id,
-            command_id: None,
-            disabled_reason: inc_reason,
-            z_layer,
-        };
-        if render_action_button(ui, tokens, meta, inc_spec) && can_inc {
-            out += 1;
-        }
-    });
-    out
+    hero_recent::render_int_stepper_accessible(ui, tokens, meta, spec)
 }
 
 fn render_clipped_text_label(

@@ -458,7 +458,11 @@ fn km_draft_multiplicity_snapshot(spec: &curvebook_doc::AnalysisSpec) -> Option<
 
 fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutcome, EngineError> {
     match intent {
-        UiIntent::SetAnalyzeQuery { query } => app.canvas_dialogs.analyze.search_query = query,
+        UiIntent::SetAnalyzeQuery { query } => {
+            let q_lc = query.trim().to_ascii_lowercase();
+            let aliases = crate::egui_shell::stats_modals::search_alias_entry_ids(&q_lc);
+            app.canvas_dialogs.analyze.set_search_query_with_aliases(query, aliases);
+        }
         UiIntent::SetAnalyzeSelectedDatasets { cols } => {
             app.canvas_dialogs.analyze.selected_data_sets = cols;
             if let Some(src_id) = app.canvas_dialogs.analyze.source_sheet_id.clone()

@@ -442,6 +442,14 @@ pub fn render_center_stage(
         views.center_stage.keyboard_focus_visible = true;
     }
     sync_open_edits_to_shown_tables(app, views, mode, split_active, split_orientation, intents);
+    if mode == CenterStageMode::Welcome
+        && stage_enabled
+        && (had_pane_cycle_intent
+            || crate::egui_shell::ui_kit::consume_key_if_ctx(ui.ctx(), true, egui::Modifiers::NONE, Key::F6)
+            || crate::egui_shell::ui_kit::consume_key_if_ctx(ui.ctx(), true, egui::Modifiers::SHIFT, Key::F6))
+    {
+        views.welcome_hub.focus_requested = true;
+    }
     let mut rcx = super::ShellRenderCtx::new(app, ctx_in.tokens, meta, intents, ZLayer::Workspace);
     handle_f6_split_and_note_focus(ui, &mut rcx, views, &ctx_in, split_active, split_orientation, active_sheet_id.as_ref());
     let sheet_find_sync = sync_sheet_find_before_stage(ui.ctx(), rcx.app, views, mode, active_sheet_id.as_ref(), rcx.intents);

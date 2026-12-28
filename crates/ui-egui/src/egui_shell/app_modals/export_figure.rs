@@ -173,7 +173,7 @@ pub(super) fn render_export_modal(
     }
 
     let close_lbl = tr(locale, "btn.close");
-    let wants_kb_before = ctx.egui_wants_keyboard_input();
+    let enter_guard = crate::egui_shell::ui_kit::ModalEnterGuard::capture(ctx);
     let (capture, close_clicked) = show_scrolled_modal_with_close(
         ModalFrameCtx { ctx, tokens, meta },
         ScrolledModalCfg {
@@ -304,11 +304,7 @@ pub(super) fn render_export_modal(
     let ef = &app.canvas_dialogs.export_figure;
     let is_vector = ef.format.is_vector();
     let can_export = target_valid && (is_vector || (ef.width_px > 0 && ef.height_px > 0 && ef.dpi > 0));
-    if can_export
-        && !wants_kb_before
-        && !ctx.egui_wants_keyboard_input()
-        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
-    {
+    if enter_guard.consume_submit_enter(ctx, can_export) {
         emit_export_figure_commits(app, state, &sheet_id, &selected_renderables, intents);
     }
 

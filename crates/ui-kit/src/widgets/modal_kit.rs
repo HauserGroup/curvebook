@@ -154,30 +154,29 @@ pub struct TabButtonSpec<'a> {
 /// Paint a horizontal underline tab button (used by the Results tab strip).
 pub fn underline_tab_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: TabButtonSpec<'_>) -> (Response, bool) {
     let TabButtonSpec { widget_id, label, full_label, width_pt, height_pt, selected, enabled, value } = spec;
+    let eff_enabled = enabled && ui.is_enabled();
+    let disabled_reason = (!eff_enabled).then_some("modal dialog is active");
     let desired = egui::vec2(width_pt.max(tokens.metrics.min_hit_target_pt), height_pt.max(tokens.metrics.min_hit_target_pt));
-    let (rect, mut resp) = ui.allocate_exact_size(desired, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
-    resp = if enabled && !selected { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
-    let hovered = enabled && resp.hovered();
-    let pressed = enabled && !selected && resp.is_pointer_button_down_on();
-    if ui.is_rect_visible(rect) {
-        let bg = if pressed {
-            tokens.pressed_bg
-        } else if hovered {
-            tokens.hover_bg
-        } else {
-            Color32::TRANSPARENT
+    let (rect, mut resp) = ui.allocate_exact_size(desired, if eff_enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    resp =
+        if eff_enabled && !selected { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
+    let hovered = eff_enabled && resp.hovered();
+    let pressed = eff_enabled && !selected && resp.is_pointer_button_down_on();
+    let visible = ui.is_rect_visible(rect);
+    if visible {
+        let bg = match (pressed, hovered) {
+            (true, _) => tokens.pressed_bg,
+            (false, true) => tokens.hover_bg,
+            _ => Color32::TRANSPARENT,
         };
         if bg != Color32::TRANSPARENT {
             paint_rect_snapped(ui.painter(), rect, CornerRadius::same(tokens.metrics.radius_sm), bg, Stroke::NONE, StrokeKind::Inside);
         }
-        let text_color = if !enabled {
-            tokens.text_disabled
-        } else if selected {
-            tokens.text_strong
-        } else if hovered {
-            tokens.text_primary
-        } else {
-            tokens.text_muted
+        let text_color = match (eff_enabled, selected, hovered) {
+            (false, _, _) => tokens.text_disabled,
+            (true, true, _) => tokens.text_strong,
+            (true, false, true) => tokens.text_primary,
+            (true, false, false) => tokens.text_muted,
         };
         let font_id = if selected && crate::font_roles::has_bold_font(ui.ctx()) {
             FontId::new(tokens.metrics.font_ui_body_pt, egui::FontFamily::Name(crate::font_roles::BOLD_FONT_FAMILY.into()))
@@ -185,25 +184,23 @@ pub fn underline_tab_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspec
             FontId::proportional(tokens.metrics.font_ui_body_pt)
         };
         let pad_x = tokens.metrics.space_md;
-        let max_text_w = (rect.width() - pad_x * 2.0).max(8.0);
-        let (galley, elided) = elided_galley(ui.painter(), label, font_id, text_color, max_text_w, false);
-        let text_pos = egui::Pos2::new(rect.left() + pad_x, super::centered_singleline_text_y(ui.painter(), rect, &galley));
-        ui.painter().galley(text_pos, galley, text_color);
+        let (galley, elided) = elided_galley(ui.painter(), label, font_id, text_color, (rect.width() - pad_x * 2.0).max(8.0), false);
+        ui.painter().galley(egui::Pos2::new(rect.left() + pad_x, super::centered_singleline_text_y(ui.painter(), rect, &galley)), galley, text_color);
         if selected {
-            let line_h = tokens.metrics.stroke_focus_pt;
             let bar_rect = egui::Rect::from_min_max(
-                egui::Pos2::new(rect.left() + pad_x * 0.5, rect.bottom() - line_h),
+                egui::Pos2::new(rect.left() + pad_x * 0.5, rect.bottom() - tokens.metrics.stroke_focus_pt),
                 egui::Pos2::new(rect.right() - pad_x * 0.5, rect.bottom()),
             );
             paint_rect_snapped(ui.painter(), bar_rect, CornerRadius::ZERO, tokens.accent, Stroke::NONE, StrokeKind::Inside);
         }
-        if enabled && resp.has_focus() {
+        if eff_enabled && resp.has_focus() {
             paint_focus_ring_snapped(ui.painter(), rect, CornerRadius::same(tokens.metrics.radius_sm), tokens);
         }
-        if elided || label != full_label {
+        if let Some(reason) = disabled_reason {
+            resp = show_tooltip(&resp, tokens, TooltipSpec::new(full_label).with_disabled_reason(reason));
+        } else if elided || label != full_label {
             resp = show_tooltip(&resp, tokens, TooltipSpec::new(full_label));
         }
-        resp.widget_info(|| WidgetInfo::selected(Role::Tab, enabled, selected, full_label));
         record_if_visible(
             ui,
             &resp,
@@ -214,17 +211,19 @@ pub fn underline_tab_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspec
                 label,
                 command_id: None,
                 value: Some(value.unwrap_or_else(|| json!({ "selected": selected }))),
-                enabled,
-                disabled_reason: None,
+                enabled: eff_enabled,
+                disabled_reason,
                 z_layer: ZLayer::Workspace,
                 ellipsized: elided,
                 full_label: elided.then_some(full_label),
             },
         );
-    } else {
-        resp.widget_info(|| WidgetInfo::selected(Role::Tab, enabled, selected, full_label));
     }
-    let clicked = enabled && resp.clicked();
+    resp.widget_info(|| WidgetInfo::selected(Role::Tab, eff_enabled, selected, full_label));
+    if let Some(reason) = disabled_reason {
+        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(reason.to_owned()));
+    }
+    let clicked = eff_enabled && resp.clicked();
     (resp, clicked)
 }
 

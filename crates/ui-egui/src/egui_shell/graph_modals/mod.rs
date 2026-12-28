@@ -89,7 +89,7 @@ fn handle_post_modal_keys(
     gctx: &mut GraphModalCtx<'_>,
     state: &mut GraphModalEguiState,
     spinner_editing_before: bool,
-    wants_kb_before: bool,
+    enter_guard: super::ui_kit::ModalEnterGuard,
 ) {
     if !spinner_editing_before && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Escape) {
         reset_graph_modal_on_close(state);
@@ -98,11 +98,7 @@ fn handle_post_modal_keys(
         return;
     }
 
-    if !wants_kb_before
-        && !ctx.egui_wants_keyboard_input()
-        && evaluate_graph_modal_button(gctx.app, state, "ok").0
-        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Enter)
-    {
+    if enter_guard.consume_submit_enter(ctx, evaluate_graph_modal_button(gctx.app, state, "ok").0) {
         let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         gctx.intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
@@ -142,7 +138,7 @@ pub fn render_graph_modal(
     let body_w = (inner_w - 28.0).max(200.0);
 
     let spinner_editing_before = state.any_spinner_editing();
-    let wants_kb_before = ctx.egui_wants_keyboard_input();
+    let enter_guard = super::ui_kit::ModalEnterGuard::capture(ctx);
     let footer_h = if inner_w < 460.0 { 68.0 } else { 42.0 };
     let body_h = (max_h - 46.0 - footer_h).max(110.0);
 
@@ -179,7 +175,7 @@ pub fn render_graph_modal(
         let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
     }
     let mut gctx = GraphModalCtx { app, tokens, locale, meta, intents, body_w };
-    handle_post_modal_keys(ctx, &mut gctx, state, spinner_editing_before, wants_kb_before);
+    handle_post_modal_keys(ctx, &mut gctx, state, spinner_editing_before, enter_guard);
     out.capture
 }
 

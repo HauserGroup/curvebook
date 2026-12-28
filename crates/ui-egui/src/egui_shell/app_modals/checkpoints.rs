@@ -32,7 +32,7 @@ pub(super) fn render_checkpoints_modal(
     let mut name_draft = app.canvas_dialogs.checkpoints.name_draft.clone();
     let mut note_draft = app.canvas_dialogs.checkpoints.note_draft.clone();
     let doc = app.document();
-    let wants_kb_before = ctx.egui_wants_keyboard_input();
+    let enter_guard = crate::egui_shell::ui_kit::ModalEnterGuard::capture(ctx);
 
     let capture = show_scrolled_modal(
         ctx,
@@ -249,11 +249,7 @@ pub(super) fn render_checkpoints_modal(
         },
     );
 
-    if !app.canvas_dialogs.checkpoints.name_draft.trim().is_empty()
-        && !wants_kb_before
-        && !ctx.egui_wants_keyboard_input()
-        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
-    {
+    if enter_guard.consume_submit_enter(ctx, !app.canvas_dialogs.checkpoints.name_draft.trim().is_empty()) {
         state.checkpoint_pending_restore_id = None;
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }

@@ -34,7 +34,8 @@ impl AnalyzeDialogState {
     fn reset_for_open(&mut self) {
         let equation_id =
             if self.equation_id.is_empty() { String::from("log_agonist_vs_response_4pl") } else { std::mem::take(&mut self.equation_id) };
-        *self = Self { equation_id, ..Self::default() };
+        let open_generation = self.open_generation.wrapping_add(1);
+        *self = Self { equation_id, open_generation, ..Self::default() };
     }
 
     /// Seed Descriptive Statistics fields from a saved user default [`curvebook_doc::DescriptiveSpec`].
@@ -291,6 +292,41 @@ impl AnalyzeDialogState {
     #[must_use]
     pub fn compatible_entries(&self) -> Vec<&'static AnalysisCatalogItem> {
         ANALYSIS_CATALOG.iter().filter(|item| self.item_matches(item, &self.search_query)).collect()
+    }
+
+    /// Update `search_query` and, whenever a non-empty query filters out `selected_entry_id`,
+    /// auto-select the first visible compatible match so `Enter` / `OK` launches the matched
+    /// analysis instead of a hidden prior selection (`F2`, `I9.1`).
+    pub fn set_search_query_with_aliases(&mut self, query: String, alias_ids: &[&str]) {
+        self.search_query = query;
+        if self.search_query.trim().is_empty() {
+            return;
+        }
+        let matches = self.visible_search_matches_with_aliases(alias_ids);
+        if matches.is_empty() {
+            return;
+        }
+        let current_visible = self.selected_entry_id.as_deref().is_some_and(|sel| matches.iter().any(|item| item.id == sel));
+        if !current_visible
+            && let Some(first) = matches.iter().copied().find(|item| self.item_is_table_compatible(item)).or_else(|| matches.first().copied())
+        {
+            self.select_catalog_entry(first.id);
+        }
+    }
+
+    /// Ordered matching entries for a non-empty `search_query`, prepending any explicit UI alias
+    /// matches not already present.
+    #[must_use]
+    pub fn visible_search_matches_with_aliases(&self, alias_ids: &[&str]) -> Vec<&'static AnalysisCatalogItem> {
+        let mut matches = self.ordered_matching_entries();
+        for &alias_id in alias_ids {
+            if !matches.iter().any(|m| m.id == alias_id)
+                && let Some(item) = catalog_item_by_id(alias_id)
+            {
+                matches.insert(0, item);
+            }
+        }
+        matches
     }
 
     /// Compatible entries matching the active search query.

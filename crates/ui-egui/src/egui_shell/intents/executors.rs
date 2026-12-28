@@ -94,6 +94,25 @@ pub(crate) fn finish_engine_intent_side_effects(
         app.nav.gallery.open = false;
         app.nav.welcome.open = false;
         app.egui_views.launcher_open = false;
+        if command_id == "sheet.createData" {
+            let initial_cell_kind = app.session.document().data_sheet(&created_id).map(|ds| {
+                let has_editable_x = matches!(
+                    &ds.archetype,
+                    curvebook_doc::TableArchetype::Xy(xy) if !matches!(xy.x_mode, curvebook_doc::XColumnMode::GeneratedSequence { .. })
+                ) || matches!(&ds.archetype, curvebook_doc::TableArchetype::Survival(_));
+                (has_editable_x, ds.archetype.row_count(), ds.archetype.column_count())
+            });
+            if let Some((has_editable_x, rows, cols)) = initial_cell_kind {
+                app.nav.active_pane = crate::workspace_nav::ActiveWorkspacePane::MainCanvasOrGrid;
+                if has_editable_x && rows > 0 {
+                    app.grid.select_x_cell_for_sheet(&created_id, 0, 0);
+                    app.focus_widget_id = Some(String::from("grid.xcell.0.0"));
+                } else if rows > 0 && cols > 0 {
+                    app.grid.select_single_for_sheet(&created_id, curvebook_tools::GridCellCoord::new(0, 0, 0));
+                    app.focus_widget_id = Some(String::from("grid.cell.0.0.0"));
+                }
+            }
+        }
         let doc = app.session.document();
         app.shell.canvas_dialogs.on_sheet_selected_with_auto_modal(doc, &created_id, false);
     }

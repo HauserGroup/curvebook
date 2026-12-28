@@ -591,6 +591,15 @@ impl<P> CanvasDialogState<P> {
         self.figure_export_warning = None;
     }
 
+    /// Clear the current notice when it is an uncopied error notice (used after a valid sheet is
+    /// created/selected or a subsequent user command succeeds, `F8a`). Notices where the user
+    /// clicked Copy remain visible so an unrelated commit does not reset their `Copied` state.
+    pub fn clear_stale_error_notice(&mut self) {
+        if self.notice.as_ref().is_some_and(|n| n.severity == NoticeSeverity::Error && !n.copied) {
+            self.clear_notice();
+        }
+    }
+
     /// Clear the current notice only when its retry-clearing key matches `key` (`R10.58`).
     pub fn clear_notice_if_key(&mut self, key: &NoticeKey) -> bool {
         if self.notice.as_ref().and_then(|n| n.key.as_ref()) == Some(key) {
@@ -729,6 +738,9 @@ impl<P> CanvasDialogState<P> {
     /// Synchronize inspector state when selecting `sheet_id`, optionally auto-opening
     /// [`ActiveDialog::ChangeGraphType`] on first-time visits to uninitialized graphs.
     pub fn on_sheet_selected_with_auto_modal(&mut self, doc: &ProjectDocument, sheet_id: &SheetId, open_uninitialized_graph_chooser: bool) {
+        if doc.sheet_section(sheet_id).is_some() {
+            self.clear_stale_error_notice();
+        }
         if let Some(gs) = doc.graph_sheet(sheet_id) {
             self.pairwise.sync_from_graph(gs, doc);
             self.bubble_plot.sync_from_graph(gs, doc);

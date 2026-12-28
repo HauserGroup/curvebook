@@ -991,9 +991,12 @@ fn render_palette_rows(
             _ => None,
         };
         let reason = (!item.enabled).then(|| disabled_reason_for_item(app, item));
-        let ak_label = item.title.clone();
-        resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, item.enabled, is_selected, ak_label.clone()));
-        let ak_desc = match (reason, item.subtitle.is_empty()) {
+        let include_subtitle_in_name = matches!(item.action, UnifiedSearchAction::ActivateSheet(_) | UnifiedSearchAction::JumpToColumn { .. })
+            && !item.subtitle.trim().is_empty();
+        let ak_label = if include_subtitle_in_name { format!("{} — {}", item.title, item.subtitle) } else { item.title.clone() };
+        let ak_label_for_info = ak_label.clone();
+        resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, item.enabled, is_selected, ak_label_for_info.clone()));
+        let ak_desc = match (reason, item.subtitle.is_empty() || include_subtitle_in_name) {
             (Some(rsn), false) => Some(format!("{} — {rsn}", item.subtitle)),
             (Some(rsn), true) => Some(rsn.to_owned()),
             (None, false) => Some(item.subtitle.clone()),
@@ -1005,20 +1008,21 @@ fn render_palette_rows(
             });
         }
         let wid = format!("palette.item.{idx}");
+        let inspect_label = if include_subtitle_in_name { ak_label.as_str() } else { item.title.as_str() };
         meta.record_ranked_response(
             ui,
             &resp,
             FrameInspectEntryInput {
                 widget_id: &wid,
                 role: "button",
-                label: &item.title,
+                label: inspect_label,
                 command_id: command_id_opt,
                 value: row_paint.subtitle_visible.then(|| json!(item.subtitle)),
                 enabled: item.enabled,
                 disabled_reason: reason,
                 z_layer: ZLayer::ModalDialog,
                 ellipsized: row_paint.title_ellipsized,
-                full_label: row_paint.title_ellipsized.then_some(item.title.as_str()),
+                full_label: row_paint.title_ellipsized.then_some(inspect_label),
             },
             crate::egui_shell::ActionRank::Secondary,
         );

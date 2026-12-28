@@ -303,6 +303,9 @@ pub struct AnalyzeDialogState {
     pub response_before_pcr: Option<ResponseChoice>,
     #[serde(skip)]
     pub force_create_new_once: bool,
+    /// Monotonic counter incremented on every open so the UI reliably re-arms initial search focus.
+    #[serde(skip)]
+    pub open_generation: u64,
     #[serde(default)]
     pub collapsed_categories: Vec<String>,
     #[serde(default)]
@@ -444,6 +447,7 @@ impl Default for AnalyzeDialogState {
             explicit_response_column: None,
             response_before_pcr: None,
             force_create_new_once: false,
+            open_generation: 0,
             collapsed_categories: Vec::new(),
             duplicate_choice: DuplicateChoice::CreateNew,
             duplicate_target_id: None,

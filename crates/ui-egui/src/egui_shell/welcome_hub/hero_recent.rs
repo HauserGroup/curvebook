@@ -10,10 +10,182 @@ use super::gallery::{
 };
 use super::recent_summary::{format_recent_status_badge, format_recent_summary_line, resolve_recent_card_data};
 use super::{
-    ActionButtonSpec, LabelSpec, TextEditSpec, WelcomeFooterCtx, WelcomeHubEguiState, WelcomeImportSource, WelcomeLeftMode, WelcomeMiddleCtx,
-    begin_pending_open, clear_pending_open, render_action_button, render_clipped_text_edit, render_clipped_text_label, render_glyph_row_button,
-    render_pill_button, render_recent_pill_button, render_wrapped_status_text, show_welcome_scroll,
+    ActionButtonSpec, LabelSpec, StepperSpec, TextEditSpec, WelcomeFooterCtx, WelcomeHubEguiState, WelcomeImportSource, WelcomeLeftMode,
+    WelcomeMiddleCtx, begin_pending_open, clear_pending_open, rect_visible_in_clip, render_action_button, render_clipped_text_edit,
+    render_clipped_text_label, render_glyph_row_button, render_pill_button, render_plain_clipped_label_w, render_recent_pill_button,
+    render_wrapped_status_text, show_welcome_scroll,
 };
+
+const WELCOME_LAST_ACTIVE_PASS_KEY: &str = "welcome_hub.last_active_pass";
+const WELCOME_FOCUS_TARGET_KEY: &str = "welcome_hub.focus_target_req";
+const WELCOME_FOCUS_CLAIMED_KEY: &str = "welcome_hub.focus_claimed";
+
+pub(super) fn prepare_welcome_focus_target(ctx: &egui::Context, state: &mut WelcomeHubEguiState, card_enabled: bool) {
+    let pass_nr = ctx.cumulative_pass_nr();
+    let pass_key = egui::Id::unique(WELCOME_LAST_ACTIVE_PASS_KEY);
+    let reopened = ctx.data(|d| d.get_temp::<u64>(pass_key)).is_none_or(|prev| pass_nr.saturating_sub(prev) > 2);
+    ctx.data_mut(|d| {
+        d.insert_temp(pass_key, pass_nr);
+        d.remove::<bool>(egui::Id::unique(WELCOME_FOCUS_CLAIMED_KEY));
+    });
+    if reopened {
+        state.focus_requested = true;
+    }
+    let target = if card_enabled && state.focus_requested {
+        Some(match state.left_mode {
+            WelcomeLeftMode::NewTableArchetype(arch) => arch.widget_id(),
+            WelcomeLeftMode::OpenFile => "welcome.action.open_existing",
+            WelcomeLeftMode::ImportData => "welcome.mode.import",
+            WelcomeLeftMode::OpenExample | WelcomeLeftMode::SampleData => "welcome.mode.sample_data",
+            WelcomeLeftMode::StarterTemplates | WelcomeLeftMode::ClonePipeline => "welcome.mode.reuse",
+        })
+    } else {
+        None
+    };
+    let req_key = egui::Id::unique(WELCOME_FOCUS_TARGET_KEY);
+    ctx.data_mut(|d| {
+        if let Some(wid) = target {
+            d.insert_temp(req_key, wid);
+        } else {
+            d.remove::<&'static str>(req_key);
+        }
+    });
+}
+
+pub(super) fn apply_welcome_focus_and_enter_hint(ctx: &egui::Context, resp: &egui::Response, widget_id: &str, passthrough_enter: bool) {
+    let req_key = egui::Id::unique(WELCOME_FOCUS_TARGET_KEY);
+    if ctx.data(|d| d.get_temp::<&'static str>(req_key)) == Some(widget_id) {
+        resp.request_focus();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(WELCOME_FOCUS_CLAIMED_KEY), true));
+    }
+    if passthrough_enter && resp.has_focus() {
+        super::super::ui_kit::mark_modal_enter_passthrough_focus(ctx, resp.id);
+    }
+}
+
+pub(super) fn finish_welcome_focus_target(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| {
+        d.remove::<&'static str>(egui::Id::unique(WELCOME_FOCUS_TARGET_KEY));
+        let claimed = d.get_temp::<bool>(egui::Id::unique(WELCOME_FOCUS_CLAIMED_KEY)).unwrap_or(false);
+        d.remove::<bool>(egui::Id::unique(WELCOME_FOCUS_CLAIMED_KEY));
+        claimed
+    })
+}
+
+pub(super) fn render_int_stepper_accessible(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: StepperSpec<'_, i64>) -> i64 {
+    let StepperSpec { widget_id, label, value, range, enabled, z_layer } = spec;
+    let mut out = value.clamp_or_lo(*range.start(), *range.end());
+    let slot = Vec2::new(ui.available_width().max(40.0), 26.0);
+    if !rect_visible_in_clip(ui, slot) {
+        ui.allocate_space(slot);
+        return out;
+    }
+    let clean_label = label.trim().trim_end_matches(':').trim();
+    let locale = tokens.locale;
+    let dec_name = if clean_label.is_empty() {
+        tr(locale, "a11y.stepper.decrease").to_owned()
+    } else {
+        tr(locale, "a11y.stepper.decrease_named").replace("{name}", clean_label)
+    };
+    let inc_name = if clean_label.is_empty() {
+        tr(locale, "a11y.stepper.increase").to_owned()
+    } else {
+        tr(locale, "a11y.stepper.increase_named").replace("{name}", clean_label)
+    };
+    let (dec_id, inc_id) = (format!("{widget_id}.dec"), format!("{widget_id}.inc"));
+    let off = (!enabled).then_some("Enable the option above to edit");
+    let dec_reason = off.or_else(|| (out <= *range.start()).then_some("Already at minimum value"));
+    let inc_reason = off.or_else(|| (out >= *range.end()).then_some("Already at maximum value"));
+    let tooltip_mode =
+        if z_layer == ZLayer::ModalDialog { super::super::ui_kit::TooltipMode::ModalAlwaysOpen } else { super::super::ui_kit::TooltipMode::Standard };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let lbl_w = (ui.available_width() - 96.0).max(40.0);
+        super::super::ui_kit::plain_clipped_label(
+            ui,
+            label,
+            lbl_w,
+            22.0,
+            FontId::proportional(tokens.metrics.font_ui_body_pt),
+            tokens.text_primary,
+            false,
+        );
+        let can_dec = enabled && out > *range.start();
+        let (dec_resp, dec_clicked) = super::super::ui_kit::button(
+            ui,
+            tokens,
+            None,
+            super::super::ui_kit::ButtonRole::Secondary,
+            super::super::ui_kit::ButtonSpec {
+                widget_id: &dec_id,
+                width: super::super::ui_kit::ButtonWidth::Fixed(24.0),
+                height: 26.0,
+                font_size: tokens.metrics.font_ui_body_pt,
+                enabled: can_dec,
+                disabled_reason: (!can_dec).then(|| dec_reason.unwrap_or("unavailable")),
+                z_layer,
+                tooltip_mode,
+                tooltip_title: Some(&dec_name),
+                a11y_label_override: Some(&dec_name),
+                skip_offscreen: true,
+                ..super::super::ui_kit::ButtonSpec::new("-")
+            },
+        );
+        if let Some(ref dec_r) = dec_resp {
+            super::super::ui_kit::record_widget(
+                ui,
+                meta,
+                dec_r,
+                super::super::ui_kit::WidgetMetaSpec {
+                    enabled: can_dec,
+                    disabled_reason: (!can_dec).then(|| dec_reason.unwrap_or("unavailable")),
+                    ..super::super::ui_kit::WidgetMetaSpec::new(&dec_id, "button", &dec_name, z_layer)
+                },
+            );
+        }
+        if dec_clicked && can_dec {
+            out -= 1;
+        }
+        render_plain_clipped_label_w(ui, &out.to_string(), 32.0, FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_strong);
+        let can_inc = enabled && out < *range.end();
+        let (inc_resp, inc_clicked) = super::super::ui_kit::button(
+            ui,
+            tokens,
+            None,
+            super::super::ui_kit::ButtonRole::Secondary,
+            super::super::ui_kit::ButtonSpec {
+                widget_id: &inc_id,
+                width: super::super::ui_kit::ButtonWidth::Fixed(24.0),
+                height: 26.0,
+                font_size: tokens.metrics.font_ui_body_pt,
+                enabled: can_inc,
+                disabled_reason: (!can_inc).then(|| inc_reason.unwrap_or("unavailable")),
+                z_layer,
+                tooltip_mode,
+                tooltip_title: Some(&inc_name),
+                a11y_label_override: Some(&inc_name),
+                skip_offscreen: true,
+                ..super::super::ui_kit::ButtonSpec::new("+")
+            },
+        );
+        if let Some(ref inc_r) = inc_resp {
+            super::super::ui_kit::record_widget(
+                ui,
+                meta,
+                inc_r,
+                super::super::ui_kit::WidgetMetaSpec {
+                    enabled: can_inc,
+                    disabled_reason: (!can_inc).then(|| inc_reason.unwrap_or("unavailable")),
+                    ..super::super::ui_kit::WidgetMetaSpec::new(&inc_id, "button", &inc_name, z_layer)
+                },
+            );
+        }
+        if inc_clicked && can_inc {
+            out += 1;
+        }
+    });
+    out
+}
 use crate::UiApp;
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::inspect::ZLayer;
@@ -576,6 +748,8 @@ pub(super) fn render_card_footer(ui: &mut egui::Ui, cx: &mut WelcomeFooterCtx<'_
         }
     };
 
+    let enter_guard = cx.enter_guard;
+    let mut primary_clicked = false;
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         let cancel_reserve = if cancel_visible { 92.0 + tokens.metrics.space_md } else { 0.0 };
         let avail_for_cta = (ui.available_width() - cancel_reserve).max(48.0);
@@ -596,6 +770,7 @@ pub(super) fn render_card_footer(ui: &mut egui::Ui, cx: &mut WelcomeFooterCtx<'_
             },
         ) && cta_enabled
         {
+            primary_clicked = true;
             dispatch_welcome_primary_action(app, state, ui.ctx().cumulative_frame_nr(), intents);
         }
         if cancel_visible {
@@ -621,6 +796,9 @@ pub(super) fn render_card_footer(ui: &mut egui::Ui, cx: &mut WelcomeFooterCtx<'_
             }
         }
     });
+    if !primary_clicked && cta_enabled && enter_guard.consume_submit_enter(ui.ctx(), cta_enabled) {
+        dispatch_welcome_primary_action(app, state, ui.ctx().cumulative_frame_nr(), intents);
+    }
 }
 
 pub(super) fn dispatch_welcome_primary_action(app: &UiApp, state: &mut WelcomeHubEguiState, frame_nr: u64, intents: &mut PendingUiIntents) {

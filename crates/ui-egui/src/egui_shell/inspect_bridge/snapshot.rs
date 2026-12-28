@@ -833,6 +833,7 @@ fn build_ui_tree_snapshot_inner(input: UiTreeSnapshotInput<'_>) -> UiTreeSnapsho
         let mut seen_tabs: HashSet<String> = combined.iter().map(|n| n.widget_id.clone()).collect();
         if let Some(rs) = doc.active_sheet_id.as_ref().and_then(|id| doc.result_sheet(id)) {
             let active_idx = if rs.tabs.is_empty() { 0 } else { app.canvas_dialogs.result_view.active_tab_index.min(rs.tabs.len() - 1) };
+            let modal_active = dialog.is_some();
             for (idx, tab) in rs.tabs.iter().enumerate() {
                 let wid = format!("result.tab.{}", tab.id);
                 if seen_tabs.insert(wid.clone()) {
@@ -843,8 +844,8 @@ fn build_ui_tree_snapshot_inner(input: UiTreeSnapshotInput<'_>) -> UiTreeSnapsho
                         label: tab.title.clone(),
                         command_id: None,
                         value: Some(json!({ "selected": idx == active_idx, "index": idx, "tab_id": tab.id })),
-                        enabled: true,
-                        disabled_reason: None,
+                        enabled: !modal_active,
+                        disabled_reason: modal_active.then(|| String::from("modal dialog is active")),
                         bounds,
                     });
                 }
