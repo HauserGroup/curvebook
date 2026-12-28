@@ -1,7 +1,7 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 5 of 6, Round 2 (`reviewer-2`, `engine-guard`, fixing `F28`–`F34`) · updated 21:05 · deadline 00:08
-**So far:** guard proven (8 of 8 known bugs) · 34 found, 27 fixed
+**Now:** step 5 of 6, Round 2 (`reviewer-2`, `engine-guard`, fixing `F28`, `F30`–`F34`) · updated 21:07 · deadline 00:08
+**So far:** guard proven (8 of 8 known bugs) · 34 found, 28 fixed
 **Decisions for you:** 1. Does any real third-party `.prism` fixture emit lone `["EXCLUDED"]` on a numeric `VariableDataSet` cell without `"NUMERIC"`? (CurveBook's own exporter uses lone `["EXCLUDED"]` for excluded numeric-looking text, so F15 uses sequential last-write-wins.)
 
 ## Log
@@ -48,6 +48,7 @@
 - 20:50 `plate-guard` (#101) fixed **F26** in `crates/ui-egui/` (`commit/mod.rs` 379 LOC, `commit/paste.rs` 607 LOC, `wizard_stages/preview.rs` 801 LOC, `import_state/tests.rs` 781 LOC) with red-first evidence (`Reshape commit must record engine/format import warnings onto app.import_warnings (got empty)` and lossy `Empty/excluded:false`, `Empty`, `Text("foo*")/excluded:false`). `clippy --lib --test ui_shell_suite -- -D warnings` exit 0; `import_state import_wizard`: 35/35 passed; `import_fidelity_guard_plate_`: 7/7 passed. All 27 findings fixed; running `cargo xtask ci quick` next.
 - 21:02 `format-guard` (#110) fixed `cargo fmt --all`, 11 `xtask brands` hits, and 2 `xtask layers` LOC splits (`import_fidelity_guard_rng.rs` 140 LOC, `format-pzfx/src/import/mod.rs` 1,149 LOC), committed as `26381d99a`. All 13 `ci quick` policy checks passed (`fmt`, `assets`, `brands`, `cleanroom`, `design-tokens`, `i18n`, `ui-commands`, `commands`, `schemas`, `layers`, `secrets`, `licenses`, `telemetry`); `ci quick` exited 1 solely because `actionlint`/`shellcheck` are not installed locally (no workflow/script files modified). Post-cleanup clippy & guard tests passed (`format` 10/10, `format-archive` 7/7, `format-pzfx` 15/15).
 - 21:05 Started Round 2 (`reviewer-2`, `blind-searcher-2`, `engine-guard`). `blind-searcher-2` (#116) found **7 concrete violations (F28–F34)** on higher-level import surfaces; `transform-fix-2` is fixing `F29`, `engine-fix-2` is fixing `F30`/`F34`, and `F28`/`F31`/`F32`/`F33` are queued for `ui-egui` after `reviewer-2` reports.
+- 21:07 `transform-fix-2` (#121) fixed **F29** in `crates/transform/src/tidy.rs` (1,177 LOC ≤ 1,200) with red-first evidence (`Number(1.0) != Text("001")`). Replaced `parse_finite_with_decimal_sep` with `parse_replicate_number` (`build_replicate_slot_map` + `pivot_tidy_to_mv`) and guarded `parse_exclusion_flag` via `parse_import_number`. `clippy --all-targets -- -D warnings` exit 0; `curvebook-transform`: 107 unit + 184 `transform_suite` + 1 doc-test passed. (Noted untouched raw `parse::<f64>()` sites: `plate.rs:1123`, `archetype_convert/col_grouped_xy.rs:241`.)
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
@@ -229,8 +230,8 @@
 - Detected by: `blind-searcher-2` (#116).
 
 ### F29: Tidy-to-`MultipleVariables` pivot silently coerces `replicate_col` IDs to numbers
-- Severity: P1 · State: open (assigned to `transform-fix-2`)
-- Location: `crates/transform/src/tidy.rs:456-463,789-797`
+- Severity: P1 · State: fixed (`parse_replicate_number` + `count_significant_digits` applied in both `pivot_tidy_to_mv` and `build_replicate_slot_map`; rejects leading zeros, `>15` sig digits, opposite-locale/mixed separators, ambiguous 3-digit single-comma tokens, and nonzero underflow via `parse_import_number`; `parse_exclusion_flag` also switched to `parse_import_number`; red-first verified: `Number(1.0) != Text("001")`, 292/292 `transform` tests pass, clippy clean)
+- Location: `crates/transform/src/tidy.rs:275,456-463,793,869` (1,177 LOC ≤ 1,200)
 - What the user sees: `pivot_tidy_to_mv` calls `parse_finite_with_decimal_sep` and unconditionally stores `Cell::number(n)`, stripping leading zeros (`"001"` -> `1.0`), losing precision on `>53`-bit IDs (`"00012345678901234567"`), and coercing `"1,000"` -> `1.0` / `"1.2"` -> `1.2` under `decimal_sep = ','` with zero warning.
 - Detected by: `blind-searcher-2` (#116).
 
