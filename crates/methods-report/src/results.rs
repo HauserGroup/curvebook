@@ -5,7 +5,9 @@ use curvebook_doc::{
     ResultTabKind, ResultTabSeContext, SurvivalAnalysisSpec, format_with_decimal_places,
 };
 
-use super::{ReportBlock, TableBlock, TextRun, bold, bullet_kv, code, column_title_at, effective_report_alpha, format_stat_value, math_pm, plain};
+use super::{
+    ReportBlock, TableBlock, TextRun, bold, bullet_kv, code, dataset_or_curve_label, effective_report_alpha, format_stat_value, math_pm, plain,
+};
 
 // ---------------------------------------------------------------------------
 // Results & Diagnostics Sections (Verbatim Read-Out from ResultSheet)
@@ -23,7 +25,7 @@ pub(super) fn append_results_section(blocks: &mut Vec<ReportBlock>, doc: &Projec
         let shown_scalars = res.scalars.len().min(MAX_REPORT_SCALARS);
         let mut scalar_bullets = Vec::with_capacity(shown_scalars + usize::from(res.scalars.len() > shown_scalars));
         for entry in res.scalars.iter().take(shown_scalars) {
-            let ds_suffix = entry.data_set_index.map_or_else(String::new, |idx| format!(" [{}]", column_title_at(source_ds, idx)));
+            let ds_suffix = entry.data_set_index.map_or_else(String::new, |idx| format!(" [{}]", dataset_or_curve_label(res, source_ds, idx)));
             let units_suffix = entry.units.as_ref().map_or_else(String::new, |u| format!(" {u}"));
             scalar_bullets
                 .push(bullet_kv(&format!("{}{ds_suffix}", entry.key), [plain(format!("{}{units_suffix}", format_stat_value(entry.value)))]));

@@ -230,6 +230,9 @@ impl EditAnalysisParametersState {
         let Some(spec) = self.draft.as_ref() else {
             return Vec::new();
         };
+        if let Some(cohort_count) = mv_km_cohort_count(doc, spec) {
+            return (0..cohort_count).collect();
+        }
         let (_, total_cols, _) = crate::modal_predicates::source_table_shape(doc, spec.source_sheet_id.as_ref());
         let restrict_by_selected = matches!(
             spec.kind,
@@ -258,6 +261,12 @@ impl EditAnalysisParametersState {
             _ => return None,
         };
         let ctrl = mult.effective_control_column()?;
+        if let Some(cohort_count) = mv_km_cohort_count(doc, spec) {
+            if cohort_count > 0 && ctrl >= cohort_count {
+                return Some(format!("Control cohort {} is out of range for the source table.", ctrl + 1));
+            }
+            return None;
+        }
         if matches!(
             spec.kind,
             AnalysisKind::OneWayAnova(_) | AnalysisKind::NestedComparison(_) | AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { .. })
@@ -272,4 +281,33 @@ impl EditAnalysisParametersState {
         }
         None
     }
+}
+
+fn mv_km_cohort_count(doc: &ProjectDocument, spec: &AnalysisSpec) -> Option<usize> {
+    let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { mv_group_column, mv_group_columns, .. }) = &spec.kind else {
+        return None;
+    };
+    let ds = spec.source_sheet_id.as_ref().and_then(|id| doc.resolve_source_data_sheet(id))?;
+    let curvebook_doc::TableArchetype::MultipleVariables(mv) = &ds.archetype else {
+        return None;
+    };
+    if let Some(numbering) = spec.level_numbering.first()
+        && !numbering.levels.is_empty()
+    {
+        return Some(numbering.levels.len());
+    }
+    let group_cols: Vec<usize> = if !mv_group_columns.is_empty() {
+        mv_group_columns.clone()
+    } else if let Some(gc) = mv_group_column {
+        vec![*gc]
+    } else {
+        return None;
+    };
+    let mut product = 1usize;
+    for col in group_cols {
+        let var = mv.variables.get(col)?;
+        let n = var.ordered_levels().len();
+        product = product.saturating_mul(n.max(1));
+    }
+    Some(product)
 }

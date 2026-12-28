@@ -121,6 +121,48 @@ pub fn factorial_factor_levels(
     observed.into_iter().map(|levels| levels.into_iter().collect()).collect()
 }
 
+/// Resolve the human-readable label (e.g. `"Topaz / Carla"`) for a factorial cell index `flat_idx`,
+/// even when the cell's group currently holds no active data.
+#[must_use]
+pub fn factorial_cell_label(
+    archetype: &TableArchetype,
+    selected: &[usize],
+    fac_spec: &FactorialAnovaSpec,
+    numbering: &[LevelNumbering],
+    flat_idx: usize,
+) -> Option<String> {
+    let radices = match archetype {
+        TableArchetype::Grouped(grouped) => grouped_cell_radices(grouped, fac_spec.three_way),
+        TableArchetype::MultipleVariables(mv) => mv_level_names(mv, fac_spec, numbering).iter().map(Vec::len).collect(),
+        _ => return None,
+    };
+    if radices.is_empty() || radices.contains(&0) {
+        return None;
+    }
+    let mv_names = match archetype {
+        TableArchetype::MultipleVariables(mv) => Some(mv_level_names(mv, fac_spec, numbering)),
+        _ => None,
+    };
+    let mut rest = flat_idx;
+    let mut parts = vec![String::new(); radices.len()];
+    for (factor, &radix) in radices.iter().enumerate().rev() {
+        let level = rest % radix;
+        rest /= radix;
+        let name = if let Some(ref names) = mv_names {
+            names.get(factor).and_then(|v| v.get(level)).cloned()?
+        } else {
+            source_level_name(archetype, selected, fac_spec, factor, level)?
+        };
+        if let Some(slot) = parts.get_mut(factor) {
+            *slot = name;
+        }
+    }
+    if rest != 0 {
+        return None;
+    }
+    Some(parts.join(" / "))
+}
+
 /// Name of level `index` of factor `factor` in the source table, whether or not it holds data.
 pub(super) fn source_level_name(
     archetype: &TableArchetype,

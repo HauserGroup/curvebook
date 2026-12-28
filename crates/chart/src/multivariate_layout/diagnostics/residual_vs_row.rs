@@ -149,7 +149,7 @@ fn extract_residual_vs_row_points(graph: &GraphSheet, doc: &ProjectDocument, war
     let Some(ds) = resolve_source_data_sheet_checked(graph, doc, warnings) else {
         return (Vec::new(), String::from("Residual"));
     };
-    let ds_idx = graph.spec.series.first().map_or(0, |s| s.data_set_index);
+    let ds_idx = super::resolve_diagnostic_dataset_index(graph, doc, None);
     match &ds.archetype {
         TableArchetype::Xy(xy) => {
             let pairs = active_xy_pairs_with_sources(&ds.id, xy, ds_idx);

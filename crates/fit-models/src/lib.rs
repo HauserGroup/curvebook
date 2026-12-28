@@ -29,3 +29,29 @@ pub use types::{
     enforce_summary_mode_matrix, extract_datasets_from_sheet, extract_datasets_from_sheet_multi, extract_datasets_from_sheet_with_options,
     filter_datasets_by_range,
 };
+
+/// Extract raw `(response_slot, group_level_tokens)` curve keys for a `MultipleVariables` fit in
+/// exact curve-index order without joining level names into a delimited label.
+pub fn extract_mv_curve_keys(
+    sheet: &curvebook_doc::DataSheet,
+    group_columns: &[usize],
+    x_columns: &[usize],
+    y_columns: &[usize],
+) -> Result<Vec<(usize, Vec<String>)>, FitError> {
+    let curvebook_doc::TableArchetype::MultipleVariables(mv) = &sheet.archetype else {
+        return Err(FitError::IncompatibleTable { kind: sheet.archetype.kind() });
+    };
+    if mv.variables.len() < 2 {
+        return Err(FitError::InsufficientNumericColumns {
+            required: 2,
+            actual: mv.variables.iter().filter(|v| types::is_mv_numeric_role(v)).count(),
+        });
+    }
+    let types::MvResolvedColumns { x_cols, y_cols, group_cols } = types::resolve_mv_columns_multi(mv, &[], group_columns, x_columns, y_columns)?;
+    let mut acc = curvebook_doc::ObservationAccounting::new(curvebook_doc::ObservationAccountingKind::Regression, 0);
+    let entries = types::collect_sorted_mv_group_entries(mv, &x_cols, &y_cols, &group_cols, false, &mut acc);
+    if entries.is_empty() {
+        return Err(FitError::EmptyInput);
+    }
+    Ok(entries.into_iter().map(|e| (y_cols.iter().position(|&c| c == e.y_col).unwrap_or(0), e.tokens)).collect())
+}

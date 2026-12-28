@@ -544,12 +544,19 @@ pub(super) fn format_hook_source_with_doc(doc: Option<&ProjectDocument>, hook: &
             format!("info constant '{constant_name}' {} paired info sheet", if doc.is_some() { "from" } else { "on" })
         }
         HookSource::ResultScalar { result_sheet_id, parameter_key, data_set_index } => {
-            let src = match doc {
-                Some(d) => d.result_sheet(result_sheet_id).map_or("upstream analysis", ResultSheet::title),
-                None => result_sheet_id.as_str(),
-            };
+            let res_opt = doc.and_then(|d| d.result_sheet(result_sheet_id));
+            let src = res_opt.map_or_else(|| if doc.is_some() { "upstream analysis" } else { result_sheet_id.as_str() }, ResultSheet::title);
             match data_set_index {
-                Some(idx) => format!("fitted scalar '{parameter_key}' (dataset {}) from '{src}'", idx + 1),
+                Some(idx) => {
+                    let lbl = res_opt.map_or_else(
+                        || format!("dataset {}", idx + 1),
+                        |r| {
+                            let sds = r.analysis.source_sheet_id.as_ref().and_then(|sid| doc.and_then(|d| d.resolve_source_data_sheet(sid)));
+                            super::dataset_or_curve_label(r, sds, *idx)
+                        },
+                    );
+                    format!("fitted scalar '{parameter_key}' ({lbl}) from '{src}'")
+                }
                 None => format!("fitted scalar '{parameter_key}' from '{src}'"),
             }
         }
@@ -1037,7 +1044,10 @@ fn describe_parameter_contrasts_runs(s: &NonlinearFitSpec, res: &ResultSheet, ma
     let ci_pct = format_exact_float(res.analysis.confidence_level.percent());
     let family_text = match eff_spec.family {
         CurveContrastFamily::AllPairs => "all curve pairs".to_owned(),
-        CurveContrastFamily::VsControl { control_dataset_index } => format!("each curve versus control dataset {}", control_dataset_index + 1),
+        CurveContrastFamily::VsControl { control_dataset_index } => {
+            let ctrl_lbl = super::dataset_or_curve_label(res, None, control_dataset_index);
+            format!("each curve versus control {ctrl_lbl}")
+        }
     };
     let mult_text = match eff_spec.adjustment {
         CurveContrastAdjustment::Holm => format!("Holm-Bonferroni step-down FWER adjustment (alpha = {})", format_exact_float(alpha)),

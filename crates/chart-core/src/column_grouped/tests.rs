@@ -415,14 +415,14 @@ fn column_nested_and_contingency_legends_fall_back_to_data_set_titles() {
     col_gs.spec.series[1].legend_label = None;
     col_gs.spec.series[2].legend_label = Some(String::from("Custom Override"));
 
-    let col_items = super::build_legend_items(&col_gs, &col_ds);
+    let col_items = super::build_legend_items(&col_gs, &col_ds, None);
     let col_labels: Vec<&str> = col_items.iter().map(|it| it.label.as_str()).collect();
     assert_eq!(col_labels, vec!["Vehicle", "Drug X", "Custom Override"]);
 
     // Out-of-bounds data_set_index falls back to "Group N".
     let mut oob_gs = col_gs.clone();
     oob_gs.spec.series[1].data_set_index = 99;
-    let oob_items = super::build_legend_items(&oob_gs, &col_ds);
+    let oob_items = super::build_legend_items(&oob_gs, &col_ds, None);
     assert_eq!(oob_items[1].label, "Group 2");
 
     // End-to-end compile_graph check: rendered scene contains column titles, not "Group 1"/"Group 2".
@@ -452,7 +452,7 @@ fn column_nested_and_contingency_legends_fall_back_to_data_set_titles() {
     for s in &mut nested_gs.spec.series {
         s.legend_label = None;
     }
-    let nested_labels: Vec<String> = super::build_legend_items(&nested_gs, &nested_ds).into_iter().map(|it| it.label).collect();
+    let nested_labels: Vec<String> = super::build_legend_items(&nested_gs, &nested_ds, None).into_iter().map(|it| it.label).collect();
     assert_eq!(nested_labels, vec!["Wildtype", "Knockout"]);
 
     // 3. Contingency graph: falls back to ContingencyTable data_sets title.
@@ -464,7 +464,7 @@ fn column_nested_and_contingency_legends_fall_back_to_data_set_titles() {
     for s in &mut cont_gs.spec.series {
         s.legend_label = None;
     }
-    let cont_labels: Vec<String> = super::build_legend_items(&cont_gs, &cont_ds).into_iter().map(|it| it.label).collect();
+    let cont_labels: Vec<String> = super::build_legend_items(&cont_gs, &cont_ds, None).into_iter().map(|it| it.label).collect();
     assert_eq!(cont_labels, vec!["Responder", "Non-responder"]);
 }
 
@@ -964,8 +964,36 @@ fn categorical_legend_shows_no_line_for_marker_and_line_series() {
                 area_fill: None,
             };
         }
-        let entries = super::build_legend_items(&gs, &ds);
+        let entries = super::build_legend_items(&gs, &ds, None);
         assert_eq!(entries.len(), 2);
         assert!(entries.iter().all(|e| e.dash_style.is_none()), "{entries:?}");
     }
+}
+
+#[test]
+fn two_table_column_graph_legend_uses_each_series_own_source_table_titles() {
+    let mut c1 = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2).expect("c1");
+    c1.data_sets[0].title = String::from("Alfa");
+    c1.data_sets[1].title = String::from("Bravo");
+    let ds1 = DataSheet::new("t1", "Table 1", TableArchetype::Column(c1)).expect("ds1");
+
+    let mut c2 = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2).expect("c2");
+    c2.data_sets[0].title = String::from("E1");
+    c2.data_sets[1].title = String::from("E2");
+    let ds2 = DataSheet::new("t2", "Table 2", TableArchetype::Column(c2)).expect("ds2");
+
+    let mut doc = ProjectDocument::new("Two Tables").expect("doc");
+    doc.add_data_sheet(ds1.clone()).expect("add ds1");
+    doc.add_data_sheet(ds2).expect("add ds2");
+
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-two"), &ds1).expect("gs");
+    for idx in [0, 1] {
+        let mut s = gs.spec.series[0].clone();
+        s.source_sheet_id = SheetId::new("t2");
+        s.data_set_index = idx;
+        gs.spec.series.push(s);
+    }
+
+    let labels: Vec<String> = super::build_legend_items(&gs, &ds1, Some(&doc)).into_iter().map(|e| e.label).collect();
+    assert_eq!(labels, vec!["Alfa", "Bravo", "E1", "E2"]);
 }

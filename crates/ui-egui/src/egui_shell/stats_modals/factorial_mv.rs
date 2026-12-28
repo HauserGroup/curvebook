@@ -355,8 +355,18 @@ pub(super) fn render_factorial_comparison_family_controls(
         }
         render_numeric_field_errors(&mut form, state, &["edit.fac.comparison_family_mode"]);
         if is_preselected {
+            let source_ds = spec.source_sheet_id.as_ref().and_then(|id| app.document().resolve_source_data_sheet(id));
             let label_for_cell = |flat_idx: usize| -> String {
-                cell_labels.iter().find(|(ci, _)| *ci == flat_idx).map(|(_, lbl)| lbl.clone()).unwrap_or_else(|| format!("Cell {}", flat_idx + 1))
+                cell_labels
+                    .iter()
+                    .find(|(ci, _)| *ci == flat_idx)
+                    .map(|(_, lbl)| lbl.clone())
+                    .or_else(|| {
+                        source_ds.and_then(|ds| {
+                            curvebook_stats::anova::factorial_cell_label(&ds.archetype, &spec.selected_data_sets, f, &spec.level_numbering, flat_idx)
+                        })
+                    })
+                    .unwrap_or_else(|| format!("Cell {}", flat_idx + 1))
             };
             form.ui.add_space(m.space_sm);
             form.section_title_with_tooltip(tr(locale, "stat_params.fac.preselected_title"), tr(locale, "stat_params.fac.family_mode_tooltip"));

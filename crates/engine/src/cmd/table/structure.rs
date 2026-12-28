@@ -269,22 +269,75 @@ fn remap_after_insert_columns(
     Ok(convert::remap_dependents_on_insert_column(doc, target_sheet_id, table_kind, insert_idx, existing_cols, source_meta))
 }
 
+fn result_link_dataset_col_offset(
+    doc: &ProjectDocument,
+    source_sheet_id: &SheetId,
+    target_result_id: &SheetId,
+    kind: InternalLinkKind,
+    tab_id: Option<&str>,
+) -> Option<usize> {
+    let rs = doc.result_sheet(target_result_id)?;
+    if rs.frozen || rs.analysis.source_sheet_id.as_ref() != Some(source_sheet_id) {
+        return None;
+    }
+    match kind {
+        InternalLinkKind::DataSheet => None,
+        InternalLinkKind::AnalyzableResultSheet => rs.analyzable_data.as_ref().map(|_| 0),
+        InternalLinkKind::TerminalResultSheet => {
+            let src_ds = doc.data_sheet(source_sheet_id)?;
+            let src_titles: Vec<&str> = match &src_ds.archetype {
+                TableArchetype::Column(t) => t.data_sets.iter().map(|d| d.title.trim()).collect(),
+                TableArchetype::Grouped(t) => t.data_sets.iter().map(|d| d.title.trim()).collect(),
+                TableArchetype::Xy(t) => t.data_sets.iter().map(|d| d.title.trim()).collect(),
+                TableArchetype::Contingency(t) => t.data_sets.iter().map(|d| d.title.trim()).collect(),
+                _ => return None,
+            };
+            if src_titles.is_empty() || !rs.analysis.selected_data_sets.is_empty() {
+                return None;
+            }
+            let tab = match tab_id {
+                Some(tid) => rs.tabs.iter().find(|t| t.id == tid)?,
+                None => rs.tabs.first()?,
+            };
+            // Match source dataset titles against tab column headers (offset 0 or 1 for leading label col).
+            for offset in [0_usize, 1] {
+                if tab.column_headers.len() >= offset + src_titles.len()
+                    && src_titles
+                        .iter()
+                        .enumerate()
+                        .all(|(i, &st)| !st.is_empty() && tab.column_headers.get(offset + i).is_some_and(|h| h.trim() == st))
+                {
+                    return Some(offset);
+                }
+            }
+            None
+        }
+    }
+}
+
 fn validate_outbound_live_links_on_insert_column(doc: &ProjectDocument, source_sheet_id: &SheetId, insert_idx: usize) -> Result<(), EngineError> {
     for other in &doc.data_sheets {
         for region in &other.linked_regions {
-            if let LinkSource::InternalSheet { sheet_id, kind: InternalLinkKind::DataSheet, range, .. } = &region.spec.source
-                && *sheet_id == *source_sheet_id
-            {
+            if let LinkSource::InternalSheet { sheet_id, kind, tab_id, range } = &region.spec.source {
+                let effective_insert = if *kind == InternalLinkKind::DataSheet && *sheet_id == *source_sheet_id {
+                    Some(insert_idx)
+                } else {
+                    result_link_dataset_col_offset(doc, source_sheet_id, sheet_id, *kind, tab_id.as_deref())
+                        .map(|offset| insert_idx.saturating_add(offset))
+                };
+                let Some(eff_idx) = effective_insert else {
+                    continue;
+                };
                 let min_col = range.start.col.min(range.end.col);
                 let max_col = range.start.col.max(range.end.col);
-                if min_col < insert_idx && insert_idx <= max_col {
+                if min_col < eff_idx && eff_idx <= max_col {
                     return Err(bad_input(format!(
                         "cannot insert a column inside the middle of live linked source range `{}` on sheet `{}`",
                         region.id, other.id
                     ))
                     .with_remediation("Insert the column before or after the linked source range, or unlink the dependent range first."));
                 }
-                if other.frozen && min_col >= insert_idx {
+                if other.frozen && min_col >= eff_idx {
                     return Err(EngineError::from(DocError::SheetFrozen { sheet_id: other.id.clone() }));
                 }
             }
@@ -294,15 +347,31 @@ fn validate_outbound_live_links_on_insert_column(doc: &ProjectDocument, source_s
 }
 
 fn shift_outbound_live_links_on_insert_column(doc: &mut ProjectDocument, source_sheet_id: &SheetId, insert_idx: usize) {
-    for other in &mut doc.data_sheets {
-        for region in &mut other.linked_regions {
-            if let LinkSource::InternalSheet { sheet_id, kind: InternalLinkKind::DataSheet, range, .. } = &mut region.spec.source
-                && *sheet_id == *source_sheet_id
-                && range.start.col.min(range.end.col) >= insert_idx
-            {
-                range.start.col = range.start.col.saturating_add(1);
-                range.end.col = range.end.col.saturating_add(1);
+    let mut shifts: Vec<(usize, usize, usize)> = Vec::new();
+    for (ds_i, other) in doc.data_sheets.iter().enumerate() {
+        for (reg_i, region) in other.linked_regions.iter().enumerate() {
+            if let LinkSource::InternalSheet { sheet_id, kind, tab_id, range } = &region.spec.source {
+                let effective_insert = if *kind == InternalLinkKind::DataSheet && *sheet_id == *source_sheet_id {
+                    Some(insert_idx)
+                } else {
+                    result_link_dataset_col_offset(doc, source_sheet_id, sheet_id, *kind, tab_id.as_deref())
+                        .map(|offset| insert_idx.saturating_add(offset))
+                };
+                if let Some(eff_idx) = effective_insert
+                    && range.start.col.min(range.end.col) >= eff_idx
+                {
+                    shifts.push((ds_i, reg_i, 1));
+                }
             }
+        }
+    }
+    for (ds_i, reg_i, delta) in shifts {
+        if let Some(other) = doc.data_sheets.get_mut(ds_i)
+            && let Some(region) = other.linked_regions.get_mut(reg_i)
+            && let LinkSource::InternalSheet { range, .. } = &mut region.spec.source
+        {
+            range.start.col = range.start.col.saturating_add(delta);
+            range.end.col = range.end.col.saturating_add(delta);
         }
     }
 }

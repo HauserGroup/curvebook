@@ -1010,6 +1010,46 @@ pub(crate) fn column_title_at(source_ds: Option<&DataSheet>, col_idx: usize) -> 
     }
 }
 
+pub(crate) fn passing_bablok_column_title(source_ds: Option<&DataSheet>, col_idx: usize) -> String {
+    if let Some(ds) = source_ds
+        && let curvebook_doc::TableArchetype::Xy(xy) = &ds.archetype
+    {
+        if col_idx == 0 {
+            let t = xy.x_title.trim();
+            return if t.is_empty() { String::from("X") } else { t.to_owned() };
+        }
+        return match xy.data_sets.get(col_idx - 1).map(|d| d.title.trim()) {
+            Some(t) if !t.is_empty() => t.to_owned(),
+            _ => format!("Y{col_idx}"),
+        };
+    }
+    column_title_at(source_ds, col_idx)
+}
+
+pub(crate) fn dataset_or_curve_label(res: &ResultSheet, source_ds: Option<&DataSheet>, idx: usize) -> String {
+    if let Some(numbering) = res.analysis.level_numbering.first().filter(|n| !n.levels.is_empty()) {
+        if let Some(label) = numbering.label(idx)
+            && !label.trim().is_empty()
+        {
+            return label;
+        }
+        return format!("Group {}", idx + 1);
+    }
+    let is_mv_grouped = source_ds.is_some_and(|ds| matches!(ds.archetype, curvebook_doc::TableArchetype::MultipleVariables(_)))
+        && match &res.analysis.kind {
+            AnalysisKind::NonlinearRegression(nl) => !nl.mv_group_columns.is_empty() || nl.mv_y_columns.len() > 1,
+            AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier { mv_group_column, mv_group_columns, .. }) => {
+                mv_group_column.is_some() || !mv_group_columns.is_empty()
+            }
+            AnalysisKind::CompetingRisks(cr) => cr.group_column.is_some(),
+            _ => false,
+        };
+    if is_mv_grouped {
+        return format!("Group {}", idx + 1);
+    }
+    column_title_at(source_ds, idx)
+}
+
 pub(crate) fn p_format_label(fmt: PValueFormat) -> String {
     match fmt {
         PValueFormat::FourDecimal => String::from("0.0001 style (4 decimals)"),

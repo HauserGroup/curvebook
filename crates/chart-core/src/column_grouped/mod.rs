@@ -508,7 +508,7 @@ pub fn compile_column_or_grouped_graph_with_typography(
         bracket_top_margin_pt(active_bracket_est, legacy_v1, scene.height_pt)
             + if resolved_cld.is_some() { cld_reserved_top_margin_pt(&graph.spec) } else { 0.0 }
     };
-    let legend_items = primary_opt.map(|primary| build_legend_items(graph, primary)).unwrap_or_default();
+    let legend_items = primary_opt.map(|primary| build_legend_items(graph, primary, Some(doc))).unwrap_or_default();
     let info_id = primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
     let legend_reserve = crate::scales::auto_legend_reserve(
         &graph.spec.legend,
@@ -1488,7 +1488,7 @@ fn categorical_legend_entry(label: String, gdo: &GraphicalDataObject, palette_co
     crate::scales::annotations::entry_from_gdo(label, &drawn, palette_color)
 }
 
-fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet) -> Vec<crate::scales::LegendEntry> {
+fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet, doc: Option<&ProjectDocument>) -> Vec<crate::scales::LegendEntry> {
     if !matches!(sheet.archetype, TableArchetype::Grouped(_)) && graph.spec.series.len() <= 1 {
         return Vec::new();
     }
@@ -1500,7 +1500,7 @@ fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet) -> V
             .iter()
             .enumerate()
             .filter_map(|(c, ds)| {
-                let series_spec = graph.spec.series.iter().find(|s| s.data_set_index == c);
+                let series_spec = graph.spec.series.iter().find(|s| s.source_sheet_id == sheet.id && s.data_set_index == c);
                 if let Some(ss) = series_spec
                     && ((!ss.show_raw_data && ss.regression_overlay.is_none()) || ss.legend_label.as_ref().is_some_and(|l| l.trim().is_empty()))
                 {
@@ -1527,11 +1527,14 @@ fn build_legend_items(graph: &GraphSheet, sheet: &curvebook_doc::DataSheet) -> V
             if (!s.show_raw_data && s.regression_overlay.is_none()) || s.legend_label.as_ref().is_some_and(|l| l.trim().is_empty()) {
                 return None;
             }
+            let series_sheet = doc.and_then(|d| d.resolve_source_data_sheet(&s.source_sheet_id)).unwrap_or(sheet);
             let label = s
                 .legend_label
                 .clone()
                 .or_else(|| {
-                    crate::scales::annotations::data_set_title(&sheet.archetype, s.data_set_index).filter(|t| !t.trim().is_empty()).map(str::to_owned)
+                    crate::scales::annotations::data_set_title(&series_sheet.archetype, s.data_set_index)
+                        .filter(|t| !t.trim().is_empty())
+                        .map(str::to_owned)
                 })
                 .unwrap_or_else(|| format!("Group {}", idx + 1));
             if label.trim().is_empty() {

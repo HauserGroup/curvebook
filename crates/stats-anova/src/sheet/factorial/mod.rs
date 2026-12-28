@@ -32,7 +32,8 @@ use curvebook_stats_core::common::{
 use curvebook_stats_core::error::StatsError;
 
 pub use cells::{
-    FactorialCell, factorial_design_cells, factorial_factor_levels, factorial_level_numbering, reference_factors, resolve_reference_factor,
+    FactorialCell, factorial_cell_label, factorial_design_cells, factorial_factor_levels, factorial_level_numbering, reference_factors,
+    resolve_reference_factor,
 };
 pub use formula::classical_rm_fits_requested_terms;
 use grouped::{GroupedFactorialOutcome, append_spearman_heteroscedasticity, build_consolidated_data_tab, run_grouped_factorial};

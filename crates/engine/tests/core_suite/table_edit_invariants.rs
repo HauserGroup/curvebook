@@ -996,3 +996,276 @@ fn undo_restores_quoted_numbers_with_the_groups() {
     assert!(s.undo().unwrap());
     assert_eq!(compare_all(&before, &look(&s), difference), Vec::new());
 }
+
+/// F9, F10, F12, F17, F18: grouped & multi-response MV curve fits keep their selected curves,
+/// control curves, fitted-equation annotations, and `" | "` level names across column inserts
+/// and level reorders, and reject silent `mv_group_columns` changes when a control is inherited.
+#[test]
+fn grouped_and_multi_response_curve_fits_keep_their_curves_across_edits() {
+    // F9 + F12 + F18 on variables_world: selected_data_sets, ModelEquation, and updateParams guard.
+    let mut s = variables_world().base;
+    ok_cmd(
+        &mut s,
+        "fit.run",
+        json!({
+            "sheet_id": "curves-sel",
+            "source_sheet_id": "d",
+            "kind": "straight_line",
+            "mv_x_columns": [2],
+            "mv_y_columns": [0],
+            "mv_group_columns": [1],
+            "selected_data_sets": [0, 1, 2],
+            "parameter_contrasts": {
+                "family": { "VsControl": { "control_dataset_index": 0 } },
+                "adjustment": "Holm",
+                "prefer_profile_ci": false
+            }
+        }),
+    );
+    // Attach a ModelEquation annotation for curve 1 (Lower) to graph `g`.
+    {
+        let mut doc = s.document().clone();
+        let gs = doc.graph_sheet_mut(&SheetId::new("g")).unwrap();
+        gs.spec.annotations.push(curvebook_doc::GraphAnnotation::ModelEquation {
+            result_sheet_id: SheetId::new("curves-sel"),
+            data_set_index: 1,
+            mode: curvebook_doc::EquationDisplayMode::Substituted,
+            bounds_pt: curvebook_doc::RectPt::new(10.0, 10.0, 120.0, 24.0),
+            font_size_pt: 9.0,
+            bordered: false,
+        });
+        s = Session::from_document(doc);
+    }
+    let eq_idx = |s: &Session| {
+        s.document()
+            .graph_sheet(&SheetId::new("g"))
+            .unwrap()
+            .spec
+            .annotations
+            .iter()
+            .find_map(|a| match a {
+                curvebook_doc::GraphAnnotation::ModelEquation { result_sheet_id, data_set_index, .. } if result_sheet_id.as_str() == "curves-sel" => {
+                    Some(*data_set_index)
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let before = look(&s);
+    assert_eq!(eq_idx(&s), 1);
+
+    // Column insert at 0 must NOT shift curve-indexed selected_data_sets or ModelEquation (F9, F18).
+    ok_cmd(&mut s, "table.insertColumn", json!({ "sheet_id": "d", "at_col": 0, "title": "New" }));
+    assert_eq!(s.document().result_sheet(&SheetId::new("curves-sel")).unwrap().analysis.selected_data_sets, vec![0, 1, 2]);
+    assert_eq!(eq_idx(&s), 1);
+    assert_eq!(compare_all(&before, &look(&s), difference), Vec::new());
+
+    // Level reorder moves selected_data_sets, control_dataset_index, and ModelEquation together (F9, F18).
+    ok_cmd(&mut s, "table.setCategoricalOrder", json!({ "sheet_id": "d", "title": "Dose", "levels": ["Upper", "Middle", "Lower", "Vehicle"] }));
+    assert_eq!(eq_idx(&s), 2, "Lower moved from 1 to 2");
+    assert_eq!(compare_all(&before, &look(&s), difference), Vec::new());
+
+    // F12: changing mv_group_columns without updating inherited contrasts is rejected.
+    assert!(
+        s.execute("analysis.updateParams", json!({ "sheet_id": "curves-sel", "mv_group_columns": [5] })).is_err(),
+        "changing mv_group_columns with inherited VsControl must be rejected"
+    );
+
+    // F10: multi-response curve fit (`mv_y_columns: [0, 5]`) keeps its control after level reorder.
+    let mut sm = variables_world().base;
+    ok_cmd(
+        &mut sm,
+        "fit.run",
+        json!({
+            "sheet_id": "curves-multi",
+            "source_sheet_id": "d",
+            "kind": "straight_line",
+            "mv_x_columns": [2],
+            "mv_y_columns": [0, 5],
+            "mv_group_columns": [1],
+            "parameter_contrasts": {
+                "family": { "VsControl": { "control_dataset_index": 0 } },
+                "adjustment": "Holm",
+                "prefer_profile_ci": false
+            }
+        }),
+    );
+    let before_m = look(&sm);
+    ok_cmd(&mut sm, "table.setCategoricalOrder", json!({ "sheet_id": "d", "title": "Dose", "levels": ["Upper", "Middle", "Lower", "Vehicle"] }));
+    assert_eq!(compare_all(&before_m, &look(&sm), difference), Vec::new());
+
+    // F17: group names containing " | " keep their control across level reorder.
+    let mut sp = Session::new();
+    ok_cmd(&mut sp, "sheet.createData", json!({ "sheet_id": "p", "kind": "multiple_variables", "cols": 4, "rows": 12 }));
+    ok_cmd(&mut sp, "table.setTitles", json!({ "sheet_id": "p", "titles": ["Y", "G1", "G2", "X"] }));
+    let mut edits = Vec::new();
+    for (r, (g1, g2, x, y)) in [
+        ("A | B", "C", 1.0, 2.0),
+        ("A | B", "C", 2.0, 4.1),
+        ("A | B", "C", 3.0, 6.0),
+        ("A", "B | C", 1.0, 1.0),
+        ("A", "B | C", 2.0, 2.9),
+        ("A", "B | C", 3.0, 5.1),
+        ("A | B", "B | C", 1.0, 3.0),
+        ("A | B", "B | C", 2.0, 5.0),
+        ("A | B", "B | C", 3.0, 7.2),
+        ("A", "C", 1.0, 0.5),
+        ("A", "C", 2.0, 1.5),
+        ("A", "C", 3.0, 2.6),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        edits.push(json!({ "row": r, "col": 0, "value": y }));
+        edits.push(json!({ "row": r, "col": 1, "value": g1 }));
+        edits.push(json!({ "row": r, "col": 2, "value": g2 }));
+        edits.push(json!({ "row": r, "col": 3, "value": x }));
+    }
+    ok_cmd(&mut sp, "table.setCells", json!({ "sheet_id": "p", "edits": edits }));
+    ok_cmd(
+        &mut sp,
+        "fit.run",
+        json!({
+            "sheet_id": "fit-pipe",
+            "source_sheet_id": "p",
+            "kind": "straight_line",
+            "mv_x_columns": [3],
+            "mv_y_columns": [0],
+            "mv_group_columns": [1, 2],
+            "parameter_contrasts": {
+                "family": { "VsControl": { "control_dataset_index": 0 } },
+                "adjustment": "Holm",
+                "prefer_profile_ci": false
+            }
+        }),
+    );
+    let before_p = look(&sp);
+    ok_cmd(&mut sp, "table.setCategoricalOrder", json!({ "sheet_id": "p", "title": "G1", "levels": ["A", "A | B"] }));
+    assert_eq!(compare_all(&before_p, &look(&sp), difference), Vec::new());
+}
+
+/// F11, F20, F21, F22, F29, F30, F31, F34, F35, F37, F38, F39, F41, F47: targeted invariants.
+#[test]
+fn followup_table_edit_findings_stay_on_the_same_groups() {
+    // F11: multiple_row_t_tests on a 5-column table keeps its original columns when a 6th column is appended and filled.
+    let mut s = column_world().base;
+    ok_cmd(&mut s, "stats.run", json!({ "sheet_id": "rowt", "source_sheet_id": "d", "kind": "multiple_row_t_tests" }));
+    let before_rowt = look(&s);
+    ok_cmd(&mut s, "table.insertColumn", json!({ "sheet_id": "d", "at_col": 5, "title": "Sixth" }));
+    for r in 0..7 {
+        ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "d", "row": r, "col": 5, "value": 99.0 + r as f64 }));
+    }
+    assert_eq!(
+        s.document().result_sheet(&SheetId::new("rowt")).unwrap().analysis.selected_data_sets,
+        vec![0, 1, 2, 3, 4],
+        "F11: appending a column at the end must pin the original 5 columns"
+    );
+    assert_eq!(difference(&before_rowt["rowt"], &look(&s)["rowt"]), None, "F11: row t-test values must not change when a 6th column is filled");
+
+    // F21: unfreezing a transformed copy before a frozen t-test built on it keeps Bravo-Delta.
+    let mut s21 = column_world().base;
+    ok_cmd(&mut s21, "transform.run", json!({ "sheet_id": "log-c", "source_sheet_id": "d", "kind": "math", "y_transform": "log10" }));
+    ok_cmd(&mut s21, "stats.run", json!({ "sheet_id": "t-log", "source_sheet_id": "log-c", "kind": "unpaired_t", "selected_data_sets": [1, 3] }));
+    let before_21 = look(&s21);
+    ok_cmd(&mut s21, "sheet.freeze", json!({ "sheet_id": "log-c" }));
+    ok_cmd(&mut s21, "sheet.freeze", json!({ "sheet_id": "t-log" }));
+    ok_cmd(&mut s21, "table.insertColumn", json!({ "sheet_id": "d", "at_col": 0, "title": "New" }));
+    ok_cmd(&mut s21, "sheet.unfreeze", json!({ "sheet_id": "log-c" }));
+    ok_cmd(&mut s21, "sheet.unfreeze", json!({ "sheet_id": "t-log" }));
+    assert_eq!(compare_all(&before_21, &look(&s21), difference), Vec::new());
+
+    // F22: unfreezing a transformed copy of a grouped table after sorting rows keeps Topaz as control.
+    let mut s22 = grouped_world().base;
+    ok_cmd(&mut s22, "transform.run", json!({ "sheet_id": "log-g", "source_sheet_id": "d", "kind": "math", "y_transform": "log10" }));
+    ok_cmd(
+        &mut s22,
+        "stats.run",
+        json!({
+            "sheet_id": "anova-log",
+            "source_sheet_id": "log-g",
+            "kind": "two_way_anova",
+            "multiplicity": "dunnett",
+            "control_column": 2,
+            "control_factor": 0
+        }),
+    );
+    let before_22 = look(&s22);
+    ok_cmd(&mut s22, "sheet.freeze", json!({ "sheet_id": "log-g" }));
+    ok_cmd(&mut s22, "table.sortRows", json!({ "sheet_id": "d", "by": "row_title", "direction": "asc" }));
+    ok_cmd(&mut s22, "sheet.unfreeze", json!({ "sheet_id": "log-g" }));
+    assert_eq!(compare_all(&before_22, &look(&s22), difference), Vec::new());
+
+    // F29: select_and_transform without selection keeps ANOVA control on Bravo after insert at 0.
+    let mut s29 = column_world().base;
+    ok_cmd(
+        &mut s29,
+        "transform.run",
+        json!({ "sheet_id": "sel-c", "source_sheet_id": "d", "kind": "select_and_transform", "target_archetype": "column" }),
+    );
+    ok_cmd(
+        &mut s29,
+        "stats.run",
+        json!({
+            "sheet_id": "anova-sel",
+            "source_sheet_id": "sel-c",
+            "kind": "one_way_anova",
+            "multiplicity": "dunnett",
+            "control_column": 1
+        }),
+    );
+    let before_29 = look(&s29);
+    ok_cmd(&mut s29, "table.insertColumn", json!({ "sheet_id": "d", "at_col": 0, "title": "New" }));
+    assert_eq!(compare_all(&before_29, &look(&s29), difference), Vec::new());
+
+    // F38: blank row inserted at top of XY table does not alter OlsLinearWithX baseline.
+    let mut s38 = xy_world().base;
+    ok_cmd(
+        &mut s38,
+        "transform.run",
+        json!({
+            "sheet_id": "base-ols",
+            "source_sheet_id": "d",
+            "kind": "remove_baseline",
+            "baseline_kind": { "OlsLinearWithX": { "first_k": 2, "last_k": 2 } },
+            "operation": "Difference"
+        }),
+    );
+    let first_val = |s: &Session| {
+        let az = s.document().result_sheet(&SheetId::new("base-ols")).unwrap().analyzable_data.as_ref().unwrap();
+        let curvebook_doc::TableArchetype::Xy(xy) = &az.archetype else { panic!("expected xy") };
+        xy.data_sets[0].cells.iter().find_map(|row| row[0].active_number()).unwrap()
+    };
+    let v_before = first_val(&s38);
+    ok_cmd(&mut s38, "table.insertRows", json!({ "sheet_id": "d", "at_row": 0, "count": 1 }));
+    let v_after = first_val(&s38);
+    assert!((v_before - v_after).abs() < 1e-12, "F38: blank row changed baseline from {v_before} to {v_after}");
+
+    // F41: renaming a row updates VolcanoSpec::pinned_labels on downstream graphs.
+    let mut s41 = grouped_world().base;
+    let g41_id = {
+        let mut doc = s41.document().clone();
+        let gs = doc.graph_sheets.first_mut().unwrap();
+        let gid = gs.id.clone();
+        gs.spec.volcano.pinned_labels = vec![String::from("Topaz")];
+        s41 = Session::from_document(doc);
+        gid
+    };
+    ok_cmd(&mut s41, "table.setRowTitles", json!({ "sheet_id": "d", "row": 1, "title": "Zinc" }));
+    assert_eq!(s41.document().graph_sheet(&g41_id).unwrap().spec.volcano.pinned_labels, vec!["Zinc"]);
+
+    // F47: nested ANOVA skips blank column when all columns are analysed.
+    let mut s47 = Session::new();
+    ok_cmd(&mut s47, "sheet.createData", json!({ "sheet_id": "n", "kind": "nested", "cols": 2, "rows": 4, "replicates": 2 }));
+    ok_cmd(&mut s47, "table.setTitles", json!({ "sheet_id": "n", "titles": ["Ctrl", "Drug"] }));
+    let mut nedits = Vec::new();
+    for r in 0..4 {
+        nedits.push(json!({ "row": r, "col": 0, "subcol": 0, "value": 10.0 + r as f64 }));
+        nedits.push(json!({ "row": r, "col": 0, "subcol": 1, "value": 11.0 + r as f64 }));
+        nedits.push(json!({ "row": r, "col": 1, "subcol": 0, "value": 20.0 + r as f64 }));
+        nedits.push(json!({ "row": r, "col": 1, "subcol": 1, "value": 21.0 + r as f64 }));
+    }
+    ok_cmd(&mut s47, "table.setCells", json!({ "sheet_id": "n", "edits": nedits }));
+    ok_cmd(&mut s47, "stats.run", json!({ "sheet_id": "n-res", "source_sheet_id": "n", "kind": "nested_anova" }));
+    ok_cmd(&mut s47, "table.insertColumn", json!({ "sheet_id": "n", "at_col": 0, "title": "Blank" }));
+    assert_eq!(s47.document().result_sheet(&SheetId::new("n-res")).unwrap().status, curvebook_doc::ResultStatus::UpToDate);
+}

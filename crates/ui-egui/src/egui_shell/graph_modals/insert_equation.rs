@@ -20,7 +20,22 @@ fn dataset_choices_for_result(doc: &ProjectDocument, result_id: &SheetId) -> Vec
         return Vec::new();
     };
     let source_ds = res.analysis.source_sheet_id.as_ref().and_then(|src| doc.resolve_source_data_sheet(src));
-    let mut indices: Vec<usize> = if !res.analysis.selected_data_sets.is_empty() {
+    let curve_numbering = res.analysis.level_numbering.first().filter(|n| !n.levels.is_empty());
+    let is_mv_grouped = matches!(
+        &res.analysis.kind,
+        curvebook_doc::AnalysisKind::NonlinearRegression(nl)
+            if (!nl.mv_group_columns.is_empty() || nl.mv_y_columns.len() > 1)
+                && source_ds.is_some_and(|ds| matches!(ds.archetype, curvebook_doc::TableArchetype::MultipleVariables(_)))
+    );
+    let mut indices: Vec<usize> = if is_mv_grouped || curve_numbering.is_some() {
+        let mut idx: Vec<usize> = res.fitted_curves.iter().map(|c| c.data_set_index).collect();
+        if idx.is_empty()
+            && let Some(numbering) = curve_numbering
+        {
+            idx.extend(0..numbering.levels.len());
+        }
+        idx
+    } else if !res.analysis.selected_data_sets.is_empty() {
         res.analysis.selected_data_sets.clone()
     } else if let Some(ds) = source_ds {
         (0..ds.archetype.column_count()).collect()
@@ -39,11 +54,16 @@ fn dataset_choices_for_result(doc: &ProjectDocument, result_id: &SheetId) -> Vec
     indices
         .into_iter()
         .map(|idx| {
-            let label = source_ds
-                .and_then(|ds| data_column_title(ds, idx))
-                .map(str::trim)
+            let label = curve_numbering
+                .and_then(|n| n.label(idx))
+                .map(|s| s.trim().to_owned())
                 .filter(|t| !t.is_empty())
-                .map_or_else(|| format!("Data set {}", idx + 1), str::to_owned);
+                .or_else(|| {
+                    (!is_mv_grouped)
+                        .then(|| source_ds.and_then(|ds| data_column_title(ds, idx)).map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned))
+                        .flatten()
+                })
+                .unwrap_or_else(|| if is_mv_grouped { format!("Curve {}", idx + 1) } else { format!("Data set {}", idx + 1) });
             (idx, label)
         })
         .collect()

@@ -90,7 +90,10 @@ pub(crate) fn nested_one_way_anova_with_reml_status(
             }
         }
         if g_n == 0 {
-            return Err(StatsError::EmptyInput);
+            let title = group.title.trim();
+            return Err(StatsError::ReferenceLevelWithoutData {
+                level: if title.is_empty() { format!("Column {}", orig_g_idx + 1) } else { title.to_owned() },
+            });
         }
         group_sums.push(g_acc.total());
         group_n.push(g_n);

@@ -66,7 +66,15 @@ pub fn run_nested_analysis(sheet: &DataSheet, spec: &AnalysisSpec, nested_spec: 
     let p_fmt = spec.p_value_format;
     let alpha = spec.confidence_level.alpha();
 
-    let selected_groups = try_resolve_selected_indices(&spec.selected_data_sets, nested.groups.len())?;
+    let mut selected_groups = try_resolve_selected_indices(&spec.selected_data_sets, nested.groups.len())?;
+    if spec.selected_data_sets.is_empty() {
+        selected_groups.retain(|&g_idx| {
+            nested
+                .groups
+                .get(g_idx)
+                .is_some_and(|g| (0..g.biological_unit_count()).any(|b_idx| !nested.active_technical_replicates(g_idx, b_idx).is_empty()))
+        });
+    }
     let (res, reml_core, reml_converged, reml_at_boundary) =
         nested_one_way_anova_with_reml_status(nested, &selected_groups, nested_spec.two_group_t_test, nested_spec.df_method)?;
     let mut ignored_non_numeric = Vec::new();

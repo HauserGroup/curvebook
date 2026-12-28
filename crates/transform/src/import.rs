@@ -228,6 +228,17 @@ pub fn apply_import_link_pipeline(
         || spec.filter.row_match.is_some()
         || (matches!(payload, ImportSourcePayload::DelimitedText { .. }) && (promote_first_row_header || promote_post_transpose_header));
     let decimal_separator = source_decimal_separator(&spec.source, &payload);
+    let unstack_level_order: Option<Vec<String>> = spec.filter.unstack_group_column.and_then(|group_col| {
+        let (ImportSourcePayload::InternalData(sheet) | ImportSourcePayload::InternalDataWithoutTitles(sheet)) = payload else { return None };
+        let TableArchetype::MultipleVariables(mv) = &sheet.archetype else { return None };
+        let range_start = match &spec.source {
+            LinkSource::InternalSheet { range, .. } => range.start.col.min(range.end.col),
+            _ => 0,
+        };
+        let src_col = range_start.saturating_add(spec.filter.col_window.map_or(0, |(s, _)| s)).saturating_add(group_col);
+        let levels: Vec<String> = mv.variables.get(src_col)?.ordered_levels().into_iter().map(|l| l.level).collect();
+        (!levels.is_empty()).then_some(levels)
+    });
     let ExtractedStage1 { grid: mut raw_grid, raw_fields, col_headers: mut header_row, mut row_headers, warnings: stage1_warnings } =
         extract_stage1(&spec.source, &spec.filter, payload, retain_raw)?;
     clear_blank_source_lines(&mut raw_grid, if wraps_source_lines { &raw_fields } else { &[] });
@@ -244,6 +255,7 @@ pub fn apply_import_link_pipeline(
         promote_post_transpose_header,
         has_titled_rows,
         decimal_separator,
+        unstack_level_order: unstack_level_order.as_deref(),
     };
     let mut shaped = apply_stage2_filter(raw_grid, raw_fields, &mut header_row, &mut row_headers, &stage2_ctx)?;
 
@@ -729,6 +741,7 @@ struct Stage2TargetContext<'a> {
     promote_post_transpose_header: bool,
     has_titled_rows: bool,
     decimal_separator: char,
+    unstack_level_order: Option<&'a [String]>,
 }
 
 fn apply_stage2_filter(
@@ -812,7 +825,7 @@ fn apply_stage2_filter(
     }
 
     if let Some(group_col) = filter.unstack_group_column {
-        let (unstacked, hdr) = unstack_grid_by_group(&grid, group_col)?;
+        let (unstacked, hdr) = unstack_grid_by_group(&grid, group_col, ctx.unstack_level_order)?;
         grid = unstacked;
         raw_fields.clear();
         *header_row = hdr;
@@ -1117,7 +1130,11 @@ fn cell_display_trimmed(cell: &Cell) -> String {
     }
 }
 
-fn unstack_grid_by_group(grid: &[Vec<Cell>], group_col: usize) -> Result<(Vec<Vec<Cell>>, Vec<Cell>), TransformError> {
+fn unstack_grid_by_group(
+    grid: &[Vec<Cell>],
+    group_col: usize,
+    preferred_level_order: Option<&[String]>,
+) -> Result<(Vec<Vec<Cell>>, Vec<Cell>), TransformError> {
     let non_blank: Vec<&Vec<Cell>> = grid.iter().filter(|row| !row.iter().all(Cell::is_empty)).collect();
     let max_width = non_blank.iter().map(|r| r.len()).max().unwrap_or(0);
     if !non_blank.is_empty() && max_width > 2 {
@@ -1159,6 +1176,11 @@ fn unstack_grid_by_group(grid: &[Vec<Cell>], group_col: usize) -> Result<(Vec<Ve
             group_order.push(key.clone());
         }
         buckets.entry(key).or_default().push(val_cell);
+    }
+
+    if let Some(pref) = preferred_level_order {
+        let rank = |k: &str| pref.iter().position(|lvl| lvl == k).unwrap_or(usize::MAX);
+        group_order.sort_by_key(|k| rank(k));
     }
 
     let max_rows = buckets.values().map(Vec::len).max().unwrap_or(0);
