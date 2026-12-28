@@ -284,10 +284,8 @@ pub fn fit_general_ancova(
         y_vec.push(y);
     }
 
-    if let Some(min_cnt) = group_counts.iter().copied().min()
-        && min_cnt == 0
-    {
-        return Err(StatsError::InsufficientSampleSize { context: "ANCOVA observations per group", required: 1, actual: 0 });
+    if let Some(level) = group_counts.iter().position(|&count| count == 0).and_then(|g| obs.group_levels.get(g)) {
+        return Err(StatsError::ReferenceLevelWithoutData { level: level.clone() });
     }
 
     let nf = n as f64;

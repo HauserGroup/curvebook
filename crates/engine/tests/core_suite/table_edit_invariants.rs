@@ -36,6 +36,8 @@ enum Effect {
     Layout,
     /// A new row with values: numbers change and names are added, but none is lost.
     FilledRow,
+    /// A copy of a column: names are added, but none is lost.
+    CopiedColumn,
     /// Leaves out the data of a group and brings it back: meanwhile nothing new is compared.
     ExcludeAndRestore,
 }
@@ -55,6 +57,15 @@ fn exclude(axis: &str, at: usize) -> Edit {
 
 fn filled_row(at: usize) -> Edit {
     Edit { command: "table.insertRows", params: json!({ "sheet_id": "d", "at_row": at, "count": 1 }), renames: Vec::new(), effect: Effect::FilledRow }
+}
+
+fn copied_column(col: usize) -> Edit {
+    Edit {
+        command: "table.duplicateColumn",
+        params: json!({ "sheet_id": "d", "col": col, "title": "Copy" }),
+        renames: Vec::new(),
+        effect: Effect::CopiedColumn,
+    }
 }
 
 /// Repeatable values without ties or exact patterns.
@@ -118,6 +129,7 @@ fn layout_edits(rows: usize, cols: usize, sorts: &[Value]) -> Vec<Edit> {
         .collect();
     out.extend((0..=rows).map(|row| edit("table.insertRows", json!({ "sheet_id": "d", "at_row": row, "count": 1 + row % 2 }))));
     out.extend((0..=cols).map(|col| edit("table.insertColumn", json!({ "sheet_id": "d", "at_col": col, "title": "New" }))));
+    out.extend((0..cols).map(copied_column));
     out
 }
 
@@ -174,6 +186,42 @@ fn column_world() -> World {
     edits.push(rename("table.setGroupTitles", json!({ "sheet_id": "d", "title": "Zulu" }), "Bravo", "Zulu"));
     edits.extend([exclude("col", 1), exclude("col", 3), filled_row(7)]);
     World { name: "column", base: s, edits }
+}
+
+/// Two columns and analyses that take both without naming them.
+fn pair_world() -> World {
+    let mut s = table("column", &["Alfa", "Bravo"], 9, 1);
+    fill(&mut s, 9, 2, 1, |r, c, k| json!(value(r, [2, 0][c], k)));
+    let kinds = ["unpaired_t", "welch_t", "paired_t", "mann_whitney", "wilcoxon", "bland_altman", "passing_bablok", "roc", "one_way_anova", "descriptive_stats"];
+    let analyses: Vec<(&str, Value)> = kinds.iter().map(|kind| (*kind, json!({ "kind": kind }))).collect();
+    run_all(&mut s, "stats.run", &analyses);
+    graph(&mut s, "g", "column", Some(("unpaired_t", 0)));
+    let mut edits = layout_edits(9, 2, &by_column(&[0]));
+    edits.push(rename("table.setGroupTitles", json!({ "sheet_id": "d", "title": "Zulu" }), "Bravo", "Zulu"));
+    World { name: "pair", base: s, edits }
+}
+
+/// X with one or two Y columns and analyses that take them without naming them.
+fn small_xy_world(name: &'static str, titles: &[&str]) -> World {
+    let cols = titles.len();
+    let mut s = table("xy", titles, 9, 1);
+    ok_cmd(&mut s, "table.setXCells", json!({ "sheet_id": "d", "start_row": 0, "values": [11, 12, 13, 14, 15, 16, 17, 18, 19] }));
+    fill(&mut s, 9, cols, 1, |r, c, k| json!(value(r, [2, 0][c], k) + r as f64 * [0.4, 1.0][c]));
+    run_all(
+        &mut s,
+        "stats.run",
+        &[
+            ("bland", json!({ "kind": "bland_altman" })),
+            ("passing", json!({ "kind": "passing_bablok" })),
+            ("passing-last", json!({ "kind": "passing_bablok", "x_column": 0, "y_column": cols })),
+            ("correlation", json!({ "kind": "correlation_matrix" })),
+        ],
+    );
+    run_all(&mut s, "fit.run", &[("line", json!({ "kind": "linear" })), ("curve", json!({ "kind": "quadratic" }))]);
+    graph(&mut s, "g", "xy", None);
+    let mut edits = layout_edits(9, cols, &[json!({ "by": "x", "direction": "desc" })]);
+    edits.push(rename("table.setGroupTitles", json!({ "sheet_id": "d", "title": "Zulu" }), "Alfa", "Zulu"));
+    World { name, base: s, edits }
 }
 
 fn grouped_world() -> World {
@@ -387,7 +435,9 @@ fn contingency_world() -> World {
             ("chi", json!({ "kind": "chi_square" })),
         ],
     );
-    let edits = layout_edits(2, 2, &[json!({ "by": "row_title", "direction": "asc" }), json!({ "by": "row_title", "direction": "desc" })]);
+    let mut edits = layout_edits(2, 2, &[json!({ "by": "row_title", "direction": "asc" }), json!({ "by": "row_title", "direction": "desc" })]);
+    // A third column turns Fisher's exact test into a simulation, whose P value varies with the row order.
+    edits.retain(|e| e.effect != Effect::CopiedColumn);
     World { name: "contingency", base: s, edits }
 }
 
@@ -419,8 +469,8 @@ fn result_facts(doc: &ProjectDocument, res: &ResultSheet) -> Seen {
     // The numbers of survival curves count groups, and their keys already name the group.
     let by_column = source.filter(|_| !matches!(res.analysis.kind, AnalysisKind::Survival(_)));
     for entry in &res.scalars {
-        // Durbin-Watson is about the order of the rows.
-        if entry.key.starts_with("Durbin") {
+        // Durbin-Watson is about the order of the rows, and the trend test gives an empty level its own score.
+        if entry.key.starts_with("Durbin") || entry.key.starts_with("Cochran-Armitage") {
             continue;
         }
         let column = by_column.zip(entry.data_set_index).map(|(sheet, col)| column_name(doc, sheet, col));
@@ -530,7 +580,8 @@ fn difference(before: &Seen, after: &Seen) -> Option<String> {
                 (!same).then(|| format!("{name}: {old:?} became {new:?}"))
             })
         }
-        (Seen::Facts(_), Seen::Failed(message)) => Some(format!("now fails: {message}")),
+        // A failure is a correct answer when it names the blank column.
+        (Seen::Facts(_), Seen::Failed(message)) => (!message.contains("New")).then(|| format!("now fails: {message}")),
         _ => None,
     }
 }
@@ -601,7 +652,7 @@ fn lost_comparisons(before: &Seen, after: &Seen) -> Option<String> {
             let named = |k: &&String| k.starts_with("P: ") || k.starts_with("bracket ") || k.starts_with("series ");
             let lost: Vec<&String> = before.keys().filter(named).filter(|k| !after.contains_key(*k)).collect();
             let now: Vec<&String> = after.keys().filter(named).filter(|k| !before.contains_key(*k)).collect();
-            (!lost.is_empty()).then(|| format!("with one more row it lost {:?}, gained {:?}", &lost[..lost.len().min(4)], &now[..now.len().min(4)]))
+            (!lost.is_empty()).then(|| format!("with more data it lost {:?}, gained {:?}", &lost[..lost.len().min(4)], &now[..now.len().min(4)]))
         }
         _ => difference(before, after),
     }
@@ -629,7 +680,7 @@ fn check(world: &World, edits: &[Edit]) -> Vec<(String, String)> {
             expected = renamed(&expected, &e.renames);
         }
         let now = look(&s);
-        if e.effect == Effect::FilledRow {
+        if matches!(e.effect, Effect::FilledRow | Effect::CopiedColumn) {
             wrong.extend(compare_all(&expected, &now, lost_comparisons));
             expected = now;
         } else {
@@ -644,7 +695,9 @@ fn check(world: &World, edits: &[Edit]) -> Vec<(String, String)> {
 }
 
 /// Every single edit, then random sequences. Reports the first case for each result or graph.
-fn guard(world: &World) {
+///
+/// `known` lists open findings as `(result, finding)`. Each must still show, so that a fix removes it here.
+fn guard(world: &World, known: &[(&str, &str)]) {
     let mut sequences: Vec<Vec<Edit>> = world.edits.iter().map(|e| vec![e.clone()]).collect();
     let mut state = 0x9E37_79B9_u64;
     for _ in 0..SEQUENCES {
@@ -661,41 +714,60 @@ fn guard(world: &World) {
         }
     }
     println!("{}: {} edit sequences on {} results and graphs", world.name, sequences.len(), look(&world.base).len());
+    for (id, finding) in known {
+        assert!(first.remove(*id).is_some(), "{} / {id}: {finding} no longer shows; remove it from the known findings", world.name);
+    }
     let report: Vec<String> = first.iter().map(|(id, (count, problem))| format!("{} / {id} ({count} cases): {problem}", world.name)).collect();
     assert!(report.is_empty(), "{} results or graphs changed their meaning:\n{}", report.len(), report.join("\n"));
 }
 
 #[test]
 fn layout_edits_keep_what_a_column_table_compares() {
-    guard(&column_world());
+    guard(&column_world(), &[]);
+}
+
+#[test]
+fn layout_edits_keep_what_a_pair_table_compares() {
+    guard(&pair_world(), &[]);
+}
+
+#[test]
+fn layout_edits_keep_what_a_small_xy_table_compares() {
+    guard(&small_xy_world("one Y", &["Alfa"]), &[("bland", "F5: Bland-Altman of X against a Y column that is no longer the first fails")]);
+}
+
+#[test]
+fn layout_edits_keep_what_a_two_y_table_compares() {
+    guard(&small_xy_world("two Y", &["Alfa", "Bravo"]), &[]);
 }
 
 #[test]
 fn layout_edits_keep_what_a_grouped_table_compares() {
-    guard(&grouped_world());
+    // Findings are described in docs/audit/runs/2026-12-28-table-edits.md.
+    guard(&grouped_world(), &[("three-way", "F6: a fifth column fails without a clear reason")]);
 }
 
 #[test]
 fn layout_edits_keep_what_a_wide_table_compares() {
-    guard(&wide_world());
+    guard(&wide_world(), &[]);
 }
 
 #[test]
 fn layout_edits_keep_what_a_variables_table_compares() {
-    guard(&variables_world());
+    guard(&variables_world(), &[]);
 }
 
 #[test]
 fn layout_edits_keep_what_a_xy_table_compares() {
-    guard(&xy_world());
+    guard(&xy_world(), &[]);
 }
 
 #[test]
 fn layout_edits_keep_what_a_survival_table_compares() {
-    guard(&survival_world());
+    guard(&survival_world(), &[]);
 }
 
 #[test]
 fn layout_edits_keep_what_a_contingency_table_compares() {
-    guard(&contingency_world());
+    guard(&contingency_world(), &[]);
 }

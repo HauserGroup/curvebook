@@ -309,6 +309,11 @@ pub(crate) fn scalar_value_or_fallback(scalars: &[curvebook_doc::ResultScalarEnt
     scalars.iter().find(|s| s.key == key).map_or(fallback, |s| s.value)
 }
 
+/// Whether a data set has at least one number that is not excluded.
+pub(crate) fn data_set_has_value(data_set: &curvebook_doc::DataSetColumn) -> bool {
+    data_set.cells.iter().flatten().any(|cell| cell.active_number().is_some())
+}
+
 pub(crate) fn run_rm_one_way_anova_sheet(
     sheet: &DataSheet,
     out: &mut ResultSheet,
@@ -326,7 +331,12 @@ pub(crate) fn run_rm_one_way_anova_sheet(
     if col_tab.subcolumn_mode.is_pre_summarized() {
         return Err(StatsError::RequiresRawReplicates);
     }
-    let indices = try_resolve_selected_indices(&spec_selected_from_sheet(out), col_tab.data_sets.len())?;
+    let selected = spec_selected_from_sheet(out);
+    let mut indices = try_resolve_selected_indices(&selected, col_tab.data_sets.len())?;
+    if selected.is_empty() {
+        // As in ordinary one-way ANOVA, analysing every data set skips those without a value.
+        indices.retain(|&c| data_set_has_value(&col_tab.data_sets[c]));
+    }
     let mut scan = scan_rm_one_way_column_table(col_tab, &indices);
     let is_lognormal = matches!(anova_spec.method, OneWayMethod::LognormalRepeatedMeasures { .. });
     if is_lognormal {
