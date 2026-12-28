@@ -1175,4 +1175,44 @@ proptest! {
             surv_rep.warnings
         );
     }
+
+    #[test]
+    fn import_fidelity_guard_csv_underflow_and_exact_zeros(
+        bad_tok in prop_oneof![
+            Just("1e-999"),
+            Just("-1e-999"),
+            Just("1.5e-999"),
+            Just("1e-324"),
+            Just("1e-400"),
+        ],
+        zero_tok in prop_oneof![
+            Just("0"),
+            Just("0.0"),
+            Just("-0"),
+            Just("-0.0"),
+            Just("0e5"),
+            Just("0e-999"),
+            Just("0.0E+999"),
+        ],
+        use_euro in any::<bool>(),
+    ) {
+        let dec = if use_euro { ',' } else { '.' };
+        let delim = if use_euro { ';' } else { ',' };
+        let bad_local = if use_euro { bad_tok.replace('.', ",") } else { bad_tok.to_owned() };
+        let zero_local = if use_euro { zero_tok.replace('.', ",") } else { zero_tok.to_owned() };
+        let subnormal_local = "5e-324";
+        let csv = format!("Bad{delim}Zero{delim}Sub\n{bad_local}{delim}{zero_local}{delim}{subnormal_local}\n");
+        let opts = CsvOptions { delimiter: delim, decimal_separator: dec, header_rows: 1, ..CsvOptions::csv() };
+        let sheet = import_csv_to_datasheet("uf", "Underflow", &csv, TableKind::Column, SubcolumnMode::Single, &opts)
+            .map_err(|e| TestCaseError::fail(format!("csv underflow import failed: {e}")))?;
+        let TableArchetype::Column(tbl) = &sheet.archetype else {
+            return Err(TestCaseError::fail("expected ColumnTable"));
+        };
+        let c_bad = tbl.data_sets[0].cell(0, 0).cloned().unwrap_or_else(Cell::empty);
+        assert_cell_matches(&c_bad, &Cell::text(bad_local), "underflowing scientific CSV cell must stay verbatim text")?;
+        let c_zero = tbl.data_sets[1].cell(0, 0).cloned().unwrap_or_else(Cell::empty);
+        prop_assert!(matches!(c_zero.value, CellValue::Number(v) if v == 0.0), "exact zero `{}` mismatch: {:?}", zero_tok, c_zero);
+        let c_sub = tbl.data_sets[2].cell(0, 0).cloned().unwrap_or_else(Cell::empty);
+        prop_assert!(matches!(c_sub.value, CellValue::Number(v) if v == 5e-324), "subnormal 5e-324 mismatch: {:?}", c_sub);
+    }
 }

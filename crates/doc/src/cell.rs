@@ -264,6 +264,24 @@ pub fn strip_asterisk_exclusion(raw: &str) -> (&str, bool) {
     }
 }
 
+/// Parse an ASCII decimal or scientific token, rejecting non-finite overflow and nonzero
+/// IEEE-754 underflow (e.g. `"1e-999"`, `"-1e-999"`, `"1e-324"`) while keeping exact zeros
+/// (`"0"`, `"-0.0"`, `"0e-999"`) and representable subnormals (`"5e-324"`).
+fn parse_finite_no_underflow(raw_ascii: &str) -> Option<f64> {
+    let num = raw_ascii.parse::<f64>().ok()?;
+    if !num.is_finite() {
+        return None;
+    }
+    if num == 0.0 {
+        let body = raw_ascii.strip_prefix(['-', '+']).unwrap_or(raw_ascii);
+        let mantissa = body.split(['e', 'E']).next().unwrap_or(body);
+        if mantissa.bytes().any(|b| matches!(b, b'1'..=b'9')) {
+            return None;
+        }
+    }
+    Some(num)
+}
+
 /// Parse a numeric token respecting explicit decimal separator (`.` or `,`), optional thousands
 /// grouping separator, Unicode minus (`\u{2212}`), and scientific notation (`e`/`E`).
 #[must_use]
@@ -275,7 +293,7 @@ pub fn parse_import_number(raw: &str, decimal_separator: char, thousands_separat
 
     let allow_dot = decimal_separator == '.';
     if trimmed.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'e' | b'E') || (allow_dot && b == b'.')) {
-        return trimmed.parse::<f64>().ok().filter(|n| n.is_finite());
+        return parse_finite_no_underflow(trimmed);
     }
 
     let (neg, body) = split_numeric_sign(trimmed)?;
@@ -296,8 +314,7 @@ pub fn parse_import_number(raw: &str, decimal_separator: char, thousands_separat
         assembled.push_str(&exp);
     }
 
-    let num = assembled.parse::<f64>().ok()?;
-    num.is_finite().then_some(num)
+    parse_finite_no_underflow(&assembled)
 }
 
 /// Parse a literal text cell into `(finite_number, starred_exclusion)` without coercing
@@ -1024,6 +1041,20 @@ mod parse_import_number_tests {
         // Slow path: Unicode minus & thousands grouping
         assert_eq!(parse_import_number("\u{2212}1,234.5", '.', Some(',')), Some(-1234.5));
         assert_eq!(parse_import_number("- 42.5", '.', None), Some(-42.5));
+
+        // Nonzero scientific underflow must return None (never silently collapse to 0.0)
+        for bad in ["1e-999", "-1e-999", "1.5e-999", "1e-324", "1e-400", "\u{2212}1e-999"] {
+            assert_eq!(parse_import_number(bad, '.', None), None, "expected None for underflow {bad:?}");
+        }
+        assert_eq!(parse_import_number("1,5e-999", ',', Some('.')), None);
+        assert_eq!(parse_import_number("1,0e-999", ',', Some('.')), None);
+
+        // Exact zeros and representable subnormals must remain Some(...)
+        for zero in ["0", "0.0", "-0", "-0.0", "0e5", "0e-999", "0.0E+999"] {
+            assert!(parse_import_number(zero, '.', None).is_some_and(|v| v == 0.0), "expected Some(0.0) for {zero:?}");
+        }
+        assert!(parse_import_number("0,0e999", ',', Some('.')).is_some_and(|v| v == 0.0));
+        assert_eq!(parse_import_number("5e-324", '.', None), Some(5e-324));
     }
 
     #[test]

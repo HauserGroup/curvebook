@@ -1,7 +1,7 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 4 of 6, F1–F10 fixed (10 of 11 fixed); fixing F11 and waiting on `plate-guard` · updated 20:26 · deadline 00:08
-**So far:** guard proven (7 of 8 known bugs caught, `format-archive` proved on `4b41010df`) · 11 found, 10 fixed
+**Now:** step 4 of 6, F1–F11 fixed (11 of 14 fixed); fixing F12–F14 and proving `CB-2115` · updated 20:29 · deadline 00:08
+**So far:** guard proven (7 of 8 known bugs caught; `CB-2115` proof in progress) · 14 found, 11 fixed
 **Decisions for you:** none
 
 ## Log
@@ -30,6 +30,8 @@
 - 20:26 `format-guard` read-only underflow audit found **F11 (P2)**: shared `parse_import_number` (`crates/doc/src/cell.rs:270-300`) silently underflows `"1e-999"`, `"-1e-999"`, `"1,5e-999"`, `"1e-324"` to `Some(0.0)`/`Some(-0.0)` (CSV/TSV, external `.prism` CSV, and `parse_numeric_text_cell`). `preamble.rs` and HMS parser are safe. `format-guard` is fixing F11 next.
 - 20:26 `xlsx-guard` guarded and fixed **F9** in `crates/format-xlsx/src/xlsx/worksheet.rs` (1,143 LOC) + `prop_import_fidelity.rs` (1,236 LOC) with red-first evidence (`bad=1e-999: Number(0.0) != Text("1e-999")`). `cargo test --locked -p curvebook-format-xlsx`: 18 unit passed, 38 `format_suite` passed (9/9 `import_fidelity_guard_*`); `clippy --all-targets -- -D warnings` exit 0.
 - 20:26 `archive-guard` fixed **F7** and **F8** in `crates/format-archive/` (`schema_richtext.rs`, `schema_meta.rs`, `import/external.rs`, `analyses/import.rs`, `analyses/transform_cache.rs`, and clippy cleanup in `tests/format_suite/import_fidelity_guard.rs` at 1,475 LOC). `cargo clippy --all-targets -- -D warnings` exit 0; `cargo test --locked -p curvebook-format-archive`: 8 unit passed, 92 `format_suite` passed (7/7 `import_fidelity_guard_*`, including `embedded_pzfx_and_roundtrip_fidelity`).
+- 20:29 `plate-guard` added 7 `CB-2115` plate-well import-fidelity guard tests in `crates/ui-egui/tests/ui_shell_suite/import_fidelity_plate.rs` (608 LOC, registered in `main.rs`, 0 warnings). Running `cargo test --locked -p curvebook-ui-egui --test ui_shell_suite import_fidelity_guard_plate_` gave 2 passed, 5 failed in 0.24s (build 1m 06s). Found **F12 (P1)**, **F13 (P1)**, and **F14 (P1)**; `prover` is proving `CB-2115` on `5a9cbe622` and `plate-guard` is fixing F12–F14.
+- 20:29 `format-guard` fixed **F11** at the shared seam `crates/doc/src/cell.rs` (`parse_import_number`, 1,081 LOC) + `crates/format/tests/format_suite/import_fidelity_guard.rs` (1,218 LOC) with red-first evidence (`(Number(0.0), Text("1e-999"))`). `cargo test --locked -p curvebook-doc -p curvebook-format-core`: `doc` 124 unit + 113 `doc_suite` + 1 doc-test passed, `format-core` 79 unit passed; `cargo test --locked -p curvebook-format --test format_suite import_fidelity_guard_`: 9/9 passed; `clippy --all-targets -- -D warnings` exit 0.
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
@@ -102,9 +104,28 @@
 - Detected by: `import_fidelity_guard_numeric_underflow_and_exact_zeros` (red-first: `bad=1e-999: Number(0.0) != Text("1e-999")`).
 
 ### F11: Shared `parse_import_number` silently underflows nonzero scientific tokens to `Some(0.0)`
-- Severity: P2 · State: open
+- Severity: P2 · State: fixed (added `parse_finite_no_underflow` to both ASCII fast path and normalized path of `parse_import_number`; rejects non-finite overflow and nonzero underflow while keeping exact zeros and `5e-324`; red-first verified, 9/9 `curvebook-format` guards and full `doc`/`format-core` suites pass, clippy clean)
 - Location: `crates/doc/src/cell.rs:270-300` (`parse_import_number`)
 - What the user sees: CSV/TSV cells (via `format-core/src/csv/mod.rs:493,523`) and callers of `parse_import_number` / `parse_numeric_text_cell` silently collapse `"1e-999"`, `"-1e-999"`, `"1,5e-999"`, and `"1e-324"` to `Some(0.0)`/`Some(-0.0)` because both the ASCII fast path and normalized path check only `is_finite()`.
-- Detected by: `format-guard` read-only audit; `format-guard` is fixing F11 at the shared seam next.
+- Detected by: `import_fidelity_guard_csv_underflow_and_exact_zeros` (red-first: `(Number(0.0), Text("1e-999"))`).
+
+### F12: `preview_mv_table` silently drops `row_titles` when `has_row_titles = true`
+- Severity: P1 · State: open
+- Location: `crates/ui-egui/src/import_state/preview_infer.rs:175`
+- What the user sees: When `has_row_titles = true` and a table is inferred as `MultipleVariables`, `preview_mv_table` drops the `"Row Title"` column (`total_cols=12 != expected 13`, `has_rt_col` becomes `false`), causing column header `1,2` to import as well `A1=1.0, A2=2.0` and shifting `B2=2002.0` down to `C2`.
+- Smallest case: `",1,2\n1,SAT,\n2,SAT,2002\n"` (`has_row_titles=true, header_rows=0`).
+- Detected by: `import_fidelity_guard_plate_preview_preserves_row_titles_with_text_wells`, `import_fidelity_guard_plate_random_delimited_previews_preserve_alignment`, `import_fidelity_guard_plate_random_delimited_plates_preserve_well_coordinates`.
+
+### F13: Mixed reader flags in column 1 of an unlabelled plate shift every well left by 1
+- Severity: P1 · State: open
+- Location: `crates/ui-egui/src/import_state/preview_eval.rs:720` (`first_column_holds_row_labels`)
+- What the user sees: An unlabelled 96-well plate with header `1,2,...,12` and mixed reader flags (`OVRFLW`, `SAT`, `ND`, `LOW`, ...) in column 1 shifts every well left by 1 (`A1` gets `102.0` instead of staying empty). `first_column_holds_row_labels` returns `labels.any(|label| label != first)` even when `width == 12` and headers start at `"1"`.
+- Detected by: `import_fidelity_guard_plate_mixed_reader_flags_keep_unlabelled_wells_in_place`.
+
+### F14: Numeric-like row labels (`1..8`) with `"Row,1..12"` header promote 96-well plate to 384-well
+- Severity: P1 · State: open
+- Location: `crates/ui-egui/src/import_state/preview_eval.rs:706`
+- What the user sees: A 13-column plate with explicit `"Row,1,2,...,12"` header (`header_rows=1, has_row_titles=false`) and numeric-like row labels `1..8` is promoted to 384-well and places row label `"1"` into well `A1`.
+- Detected by: `import_fidelity_guard_plate_numeric_row_labels_with_row_header_not_shifted`.
 
 ## Final report
