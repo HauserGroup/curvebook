@@ -1,7 +1,31 @@
-//! Header suffix normalization shared by import-layout propagation.
+//! Header suffix normalization and cell-title helpers shared by import-layout propagation.
 //!
 //! Mirrors `curvebook_format_core::import_common::strip_known_subcolumn_suffix` because
 //! `curvebook-transform` does not depend on `curvebook-format-core`.
+
+use curvebook_doc::{Cell, CellValue};
+
+pub(super) fn raw_header_token_to_cell(raw: &str) -> Cell {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() { Cell::empty() } else { Cell::text(trimmed.to_owned()) }
+}
+
+pub(super) fn header_cell_title(cell: &Cell) -> Option<String> {
+    if cell.excluded {
+        return None;
+    }
+    match &cell.value {
+        CellValue::Text(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }
+        CellValue::Number(v) if v.is_finite() => {
+            let norm = if *v == 0.0 { 0.0 } else { *v };
+            Some(format!("{norm}"))
+        }
+        _ => None,
+    }
+}
 
 /// Strip a trailing `:suffix` from a column header only when `suffix` matches a known
 /// CurveBook / scientific subcolumn label (e.g. `Control:Y1` -> `Control`, `Dose:Mean` -> `Dose`),
