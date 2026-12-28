@@ -84,7 +84,7 @@ Listed under **Parked** in [`ROADMAP.md`](ROADMAP.md#parked).
 
 | Feature | Users get | IDs | Roadmap |
 |---|---|---|---|
-| One-click sensitivity comparison | Side-by-side with/without exclusions, parametric vs. rank-based, or fit weightings | `SP5.4` | `R26.12` |
+| Exclusion sensitivity comparison | Side-by-side with vs. without manual exclusions (holding model and estimand fixed), plus factual exclusion-sensitivity prose in Methods Reports | `SP5.4` | `R26.12` |
 | Design analysis in Power Studio | Power, Type S error, and exaggeration for an external effect under one stated model (headless done) | `SP11.1` | `R26.19` |
 
 ---
@@ -98,7 +98,7 @@ Parked so the waves above stay shippable; any item can be pulled forward later. 
 | Robust & nonparametric methods | Common-language effect size; Hedges' *g*<sub>av</sub> / Glass's Δ (trimmed means, Yuen's test, robust spread, and shift function are headless in `R26.13`–`R26.14`, desktop wiring in `R26.19`) |
 | Pharmacology & clinical workflows | GPCR ligand bias (`R26.18`); native nondetects (`SPA27`); per-subject summary-measure extractor; E-value for relative risk; Model II regression; transform-both-sides and benchmark dose |
 | Graphs | SuperPlot preset; estimation plot as suggested graph; equivalence plot; compatibility curves; cumulative-event survival plots and tail curtailment; contingency probability plots |
-| Reporting & planning | ARRIVE 2.0 checklist and imported randomisation/power records; nested-design power planning; dose-grid assessment across plausible curve shapes; proportion credible interval; JZS large-*n* coverage |
+| Reporting & planning | ARRIVE 2.0 checklist and imported randomisation/power records; user-chosen one-step alternative-model sensitivity view (Decision 4); nested-design power planning; dose-grid assessment across plausible curve shapes; proportion credible interval; JZS large-*n* coverage |
 | Public website | Publishing [`drafts/statistical-philosophy/statement.md`](drafts/statistical-philosophy/statement.md) |
 
 ## Verification
