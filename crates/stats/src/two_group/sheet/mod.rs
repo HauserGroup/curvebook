@@ -40,6 +40,7 @@
 
 mod bland_altman;
 mod extract;
+mod one_sample;
 mod populate;
 mod populate_nonparametric;
 mod tost;
@@ -86,6 +87,10 @@ use crate::error::StatsError;
 use crate::lognormal::{lognormal_welch_t_test_with_alternative, one_sample_ratio_t_test_with_alternative, validate_and_ln_transform};
 
 use extract::{MvTwoGroupExtraction, extract_two_group_wide_columns, resolve_mv_one_sample_selection, resolve_mv_two_group_inputs};
+use one_sample::{
+    run_multi_column_one_sample_ratio_t, run_multi_column_one_sample_t, run_multi_column_one_sample_wilcoxon,
+    run_multi_column_presummarized_one_sample_t,
+};
 use populate::{
     append_paired_normality_checklist, append_unpaired_normality_checklist, append_yuen_bootstrap_tab, populate_one_sample_ratio_t_sheet,
     populate_one_sample_t_sheet_impl, populate_paired_t_sheet, populate_paired_yuen_sheet, populate_shift_function_sheet, populate_unpaired_t_sheet,
@@ -369,8 +374,14 @@ fn run_pre_summarized_two_group(
     match tg.method {
         TwoGroupMethod::OneSampleT { hypothetical } => {
             let indices = try_resolve_selected_indices(&spec.selected_data_sets, col_tab.data_sets.len())?;
-            if !spec.selected_data_sets.is_empty() && indices.len() != 1 {
-                return Err(StatsError::InvalidParameter { name: "selected_data_sets", value: indices.len() as f64 }.into());
+            if !spec.selected_data_sets.is_empty() && indices.len() >= 2 {
+                let mut groups = Vec::with_capacity(indices.len());
+                for &idx in &indices {
+                    let (label, mean, sd, n) = extract_pre_summarized_group(col_tab, idx, conf)?;
+                    groups.push((idx, label, mean, sd, n));
+                }
+                run_multi_column_presummarized_one_sample_t(res, &groups, hypothetical, tg, alternative, bf_prior_r, fmt)?;
+                return Ok(());
             }
             let &first_idx = indices.first().ok_or(StatsError::EmptyInput)?;
             let (label, mean, sd, n) = extract_pre_summarized_group(col_tab, first_idx, conf)?;
@@ -468,6 +479,10 @@ fn run_two_group_analysis_inner(
         TwoGroupMethod::OneSampleT { hypothetical } => {
             let sel = resolve_mv_one_sample_selection(sheet, &spec.selected_data_sets, tg.mv_response_column)?;
             let cols = extract_numeric_columns(sheet, &sel)?;
+            if cols.len() >= 2 {
+                run_multi_column_one_sample_t(&mut res, &cols, hypothetical, tg, alternative, bf_prior_r, fmt)?;
+                return Ok(res);
+            }
             let first = cols.first().ok_or(StatsError::EmptyInput)?;
             let out = one_sample_t_test_with_alternative(&first.values, hypothetical, alternative, conf)?;
             populate_one_sample_t_sheet_impl(&mut res, &first.label, Some(&first.values), &out, fmt);
@@ -486,6 +501,10 @@ fn run_two_group_analysis_inner(
         TwoGroupMethod::OneSampleWilcoxon { hypothetical } => {
             let sel = resolve_mv_one_sample_selection(sheet, &spec.selected_data_sets, tg.mv_response_column)?;
             let cols = extract_numeric_columns(sheet, &sel)?;
+            if cols.len() >= 2 {
+                run_multi_column_one_sample_wilcoxon(&mut res, &cols, hypothetical, tg, alternative, fmt)?;
+                return Ok(res);
+            }
             let first = cols.first().ok_or(StatsError::EmptyInput)?;
             let out = crate::column::one_sample_wilcoxon_with_alternative(&first.values, hypothetical, alternative, conf)?;
             populate_one_sample_w_sheet(&mut res, &first.label, &out, fmt);
@@ -498,6 +517,10 @@ fn run_two_group_analysis_inner(
         TwoGroupMethod::OneSampleRatioT { hypothetical } => {
             let sel = resolve_mv_one_sample_selection(sheet, &spec.selected_data_sets, tg.mv_response_column)?;
             let cols = extract_numeric_columns(sheet, &sel)?;
+            if cols.len() >= 2 {
+                run_multi_column_one_sample_ratio_t(&mut res, &cols, hypothetical, tg, alternative, bf_prior_r, fmt)?;
+                return Ok(res);
+            }
             let first = cols.first().ok_or(StatsError::EmptyInput)?;
             let out = one_sample_ratio_t_test_with_alternative(&first.values, hypothetical, alternative, conf)?;
             populate_one_sample_ratio_t_sheet(&mut res, &first.label, &first.values, &out, alternative, fmt);

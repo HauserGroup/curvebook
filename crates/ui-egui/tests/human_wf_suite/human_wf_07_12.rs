@@ -979,6 +979,7 @@ fn wf12_human_two_way_anova_interaction_and_grouped_guard() -> TestRes {
     run.open_cmd_t()?;
     run.click("edit.fac.ss_type_i")?;
     run.click("edit.tab.multiple_comparisons")?;
+    run.click("edit.fac.question.all_pairs")?;
     run.click("edit.post_hoc.more_toggle")?;
     run.click("edit.post_hoc.sidak")?;
     run.commit_modal_ok()?;

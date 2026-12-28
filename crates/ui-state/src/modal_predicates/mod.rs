@@ -324,6 +324,9 @@ pub fn sanitize_two_group_method_options(spec: &mut curvebook_doc::TwoGroupSpec)
     if !curvebook_stats::two_group::two_group_method_supports_bootstrap_ci(spec.method) {
         spec.bootstrap_ci = None;
     }
+    if !spec.method.is_one_sample() {
+        spec.multiplicity = curvebook_doc::MultiplicitySpec::default();
+    }
 }
 
 /// R3: Control-group contrast -> control-column picker enablement (`Dunnett` recommended).

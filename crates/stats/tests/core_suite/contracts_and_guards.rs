@@ -205,10 +205,9 @@ fn audit_32_unified_selected_data_sets_validation_matrix() {
         }
     }
     for method in [TwoGroupMethod::OneSampleT { hypothetical: 0.0 }, TwoGroupMethod::OneSampleWilcoxon { hypothetical: 0.0 }] {
-        assert!(matches!(
-            run_kind_sel(&c3, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, ..Default::default() }), vec![0, 1]),
-            Err(StatsError::InvalidParameter { name: "selected_data_sets", .. })
-        ));
+        // Multi-column one-sample tests analyze every explicitly selected column (zero silent truncation).
+        let multi = run_kind_sel(&c3, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, ..Default::default() }), vec![0, 1]).unwrap();
+        assert_eq!(multi.tabs[0].column_headers, vec!["A", "B"]);
         assert!(run_kind_sel(&c3, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, ..Default::default() }), vec![1]).is_ok());
     }
     let pre3 =
@@ -217,14 +216,13 @@ fn audit_32_unified_selected_data_sets_validation_matrix() {
         run_kind_sel(&pre3, AnalysisKind::TwoGroupComparison(TwoGroupSpec::default()), vec![0, 1, 2]),
         Err(StatsError::InvalidParameter { name: "selected_data_sets", .. })
     ));
-    assert!(matches!(
-        run_kind_sel(
-            &pre3,
-            AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::OneSampleT { hypothetical: 0.0 }, ..Default::default() }),
-            vec![0, 1]
-        ),
-        Err(StatsError::InvalidParameter { name: "selected_data_sets", .. })
-    ));
+    let pre_multi = run_kind_sel(
+        &pre3,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::OneSampleT { hypothetical: 0.0 }, ..Default::default() }),
+        vec![0, 1],
+    )
+    .unwrap();
+    assert_eq!(pre_multi.tabs[0].column_headers, vec!["A", "B"]);
 
     let col_bin = col_sheet("cbin", &[("C0", &[1.0, 0.0, 1.0, 0.0]), ("C1", &[1.0, 1.0, 1.0, 1.0, 1.0, 0.0])]);
     let bin_k =
@@ -333,7 +331,9 @@ fn audit_66_mv_label_and_categorical_role_isolation() {
         ],
     );
     let os_k = AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::OneSampleT { hypothetical: 0.0 }, ..Default::default() });
-    assert!(matches!(run_kind_sel(&mv_lbl, os_k.clone(), vec![0, 1, 2]), Err(StatsError::InvalidParameter { name: "selected_data_sets", .. })));
+    // Explicit MV selection including Label + two numeric columns skips Label and analyzes both A1 and A2.
+    let os_multi_mv = run_kind_sel(&mv_lbl, os_k.clone(), vec![0, 1, 2]).unwrap();
+    assert_eq!(tab_by_id(&os_multi_mv, "one-sample-t").column_headers, vec!["A1", "A2"]);
     assert!(matches!(run_kind_sel(&mv_lbl, os_k.clone(), vec![0]), Err(StatsError::InvalidParameter { name: "selected_data_sets", .. })));
     assert_close(
         cell_num(row_cell(tab_by_id(&run_kind_sel(&mv_lbl, os_k, vec![0, 1]).unwrap(), "one-sample-t"), "Sample mean", 0)),

@@ -93,6 +93,7 @@ pub(crate) fn maybe_emit_simple_effects_interaction_note(
 }
 
 enum FactorialFamilyTarget {
+    AllPairs { factor: usize },
     Control { factor: usize, control: usize },
     SelectedPairs { factor: usize, pairs: Vec<(usize, usize)> },
 }
@@ -100,12 +101,25 @@ enum FactorialFamilyTarget {
 impl FactorialFamilyTarget {
     const fn factor(&self) -> usize {
         match self {
-            Self::Control { factor, .. } | Self::SelectedPairs { factor, .. } => *factor,
+            Self::AllPairs { factor } | Self::Control { factor, .. } | Self::SelectedPairs { factor, .. } => *factor,
         }
+    }
+
+    const fn is_subset_target(&self) -> bool {
+        matches!(self, Self::Control { .. } | Self::SelectedPairs { .. })
     }
 
     fn pair_indices(&self, k_var: usize) -> Vec<(usize, usize)> {
         match self {
+            Self::AllPairs { .. } => {
+                let mut pairs = Vec::with_capacity(k_var.saturating_mul(k_var.saturating_sub(1)) / 2);
+                for a in 0..k_var {
+                    for b in (a + 1)..k_var {
+                        pairs.push((a, b));
+                    }
+                }
+                pairs
+            }
             Self::Control { control, .. } => (0..k_var).filter(|&tr| tr != *control).map(|tr| (tr, *control)).collect(),
             Self::SelectedPairs { pairs, .. } => pairs.clone(),
         }
@@ -116,9 +130,21 @@ fn resolve_factorial_family_target(
     obs: &FactorialObservations,
     mult_spec: &MultiplicitySpec,
     control_factor: Option<usize>,
+    all_pairs_factor: Option<usize>,
 ) -> Result<Option<FactorialFamilyTarget>, StatsError> {
     match curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(mult_spec)? {
-        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::AllPairs => Ok(None),
+        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::AllPairs => match all_pairs_factor {
+            Some(f) => {
+                let Some(levels) = obs.factor_levels.get(f) else {
+                    return Err(StatsError::InvalidParameter { name: "all_pairs_factor", value: f as f64 });
+                };
+                if levels.len() < 2 {
+                    return Err(StatsError::InvalidParameter { name: "all_pairs_factor", value: f as f64 });
+                }
+                Ok(Some(FactorialFamilyTarget::AllPairs { factor: f }))
+            }
+            None => Ok(None),
+        },
         curvebook_stats_core::multiplicity::MultiplicityFamilySelection::ControlVsAll(control_column) => {
             let target_f = match control_factor {
                 Some(f) => {
@@ -391,6 +417,7 @@ fn swap_standard_multiplicity_outputs(out: &mut ResultSheet, start_tabs: usize, 
 pub(crate) struct FactorialMultiplicityOpts<'a> {
     pub(crate) mult_spec: &'a MultiplicitySpec,
     pub(crate) control_factor: Option<usize>,
+    pub(crate) all_pairs_factor: Option<usize>,
     pub(crate) family_mode: FactorialComparisonFamilyMode,
     pub(crate) preselected_pairs: &'a [(usize, usize)],
     pub(crate) swap_direction: bool,
@@ -750,6 +777,10 @@ fn run_factor_slice_families(
         let n_slices = eval.slice_meta.n_slices;
         let f_name = obs.factor_names.get(target_f).map_or("Factor", String::as_str);
         let note = match (per_slice, target) {
+            (false, FactorialFamilyTarget::AllPairs { .. }) => format!(
+                "Multiplicity adjusted across the single family of {} all-pairwise simple-effect comparisons varying {f_name}.",
+                eval.details.len()
+            ),
             (false, FactorialFamilyTarget::Control { control, .. }) => {
                 let ctrl_lbl = obs.factor_levels[target_f].get(*control).map_or("control", String::as_str);
                 format!(
@@ -762,6 +793,9 @@ fn run_factor_slice_families(
                 eval.details.len(),
                 pairs.len()
             ),
+            (true, FactorialFamilyTarget::AllPairs { .. }) => {
+                format!("Each slice of {} levels of {f_name} is adjusted independently as its own comparison family ({n_slices} slices).", k_var)
+            }
             (true, FactorialFamilyTarget::Control { control, .. }) => {
                 let ctrl_lbl = obs.factor_levels[target_f].get(*control).map_or("control", String::as_str);
                 format!(
@@ -876,6 +910,7 @@ pub(crate) fn run_factorial_multiplicity_with_options(
     let FactorialMultiplicityOpts {
         mult_spec,
         control_factor,
+        all_pairs_factor,
         family_mode,
         preselected_pairs,
         swap_direction,
@@ -901,7 +936,15 @@ pub(crate) fn run_factorial_multiplicity_with_options(
             expected: "post-hoc procedure compatible with a mixed-effects REML factorial fit (None, TukeyHsd, NewmanKeuls, Dunnett, Bonferroni, Sidak, HolmSidak, FisherLsd, or FDR); Games-Howell, Tamhane's T2 and Dunnett's T3 need separate group variances",
         });
     }
-    let family_target = resolve_factorial_family_target(obs, mult_spec, control_factor)?;
+    let effective_all_pairs_factor = if matches!(
+        family_mode,
+        FactorialComparisonFamilyMode::Standard | FactorialComparisonFamilyMode::TwoFactorFamilies | FactorialComparisonFamilyMode::PerSliceFamilies
+    ) {
+        all_pairs_factor
+    } else {
+        None
+    };
+    let family_target = resolve_factorial_family_target(obs, mult_spec, control_factor, effective_all_pairs_factor)?;
     if let (FactorialPostHocContext::Reml(model), Some(target)) = (post_hoc, &family_target)
         && !model.subsets.iter().any(|subset| subset.contains(&target.factor()))
     {
@@ -922,7 +965,7 @@ pub(crate) fn run_factorial_multiplicity_with_options(
             Ok(())
         }
         FactorialComparisonFamilyMode::CellsDifferingByOneFactor => {
-            if family_target.is_some() {
+            if family_target.as_ref().is_some_and(FactorialFamilyTarget::is_subset_target) {
                 return Err(StatsError::IncompatibleAnalysisSpec {
                     expected: "Standard, PerSliceFamilies, or TwoFactorFamilies comparison_family_mode for control-vs-all or selected-pairs factorial comparisons",
                 });
@@ -930,7 +973,7 @@ pub(crate) fn run_factorial_multiplicity_with_options(
             run_one_factor_diff_posthoc(out, obs, post_hoc, mult_spec, swap_direction, p_fmt, confidence)
         }
         FactorialComparisonFamilyMode::SingleGrandFamily => {
-            if family_target.is_some() {
+            if family_target.as_ref().is_some_and(FactorialFamilyTarget::is_subset_target) {
                 return Err(StatsError::IncompatibleAnalysisSpec {
                     expected: "Standard, PerSliceFamilies, or TwoFactorFamilies comparison_family_mode for control-vs-all or selected-pairs factorial comparisons",
                 });
@@ -954,7 +997,7 @@ pub(crate) fn run_factorial_multiplicity_with_options(
             p_fmt,
         ),
         FactorialComparisonFamilyMode::PreselectedPairs => {
-            if family_target.is_some() {
+            if family_target.as_ref().is_some_and(FactorialFamilyTarget::is_subset_target) {
                 return Err(StatsError::IncompatibleAnalysisSpec {
                     expected: "Standard, PerSliceFamilies, or TwoFactorFamilies comparison_family_mode for control-vs-all or selected-pairs factorial comparisons",
                 });
@@ -1047,6 +1090,9 @@ fn run_factorial_multiplicity_standard(
             && obs.factor_levels.len() >= 2
         {
             match target {
+                FactorialFamilyTarget::AllPairs { .. } => {
+                    notes.push(format!("All-pairwise comparisons target {f_name}."));
+                }
                 FactorialFamilyTarget::Control { control, .. } => {
                     let ctrl_lbl = levels.get(*control).map_or("control", String::as_str);
                     let label = if matches!(mult_spec.method, MultiplicityMethod::Dunnett { .. }) {

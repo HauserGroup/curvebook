@@ -724,24 +724,8 @@ pub(crate) fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet
         )));
     }
     append_fitted_terms(&mut runs, s, res);
-    match s.comparison_family_mode {
-        FactorialComparisonFamilyMode::Standard => {}
-        FactorialComparisonFamilyMode::CellsDifferingByOneFactor => {
-            runs.push(plain(" Post-hoc comparisons restricted contrasts to cell means differing in one factor level."));
-        }
-        FactorialComparisonFamilyMode::PerSliceFamilies => {
-            runs.push(plain(" Post-hoc multiplicity correction partitioned comparisons into per-slice simple-effect families."));
-        }
-        FactorialComparisonFamilyMode::TwoFactorFamilies => {
-            runs.push(plain(" Post-hoc multiplicity correction partitioned comparisons into two-factor marginal families."));
-        }
-        FactorialComparisonFamilyMode::SingleGrandFamily => {
-            runs.push(plain(" Post-hoc multiplicity correction pooled all contrasts into a single grand family."));
-        }
-        FactorialComparisonFamilyMode::PreselectedPairs => {
-            runs.push(plain(format!(" Post-hoc comparisons evaluated {} preselected cell pair(s).", s.preselected_pairs.len())));
-        }
-    }
+    let mode_uses_factor_target = factorial_mode_uses_factor_target(s.comparison_family_mode);
+    append_factorial_family_mode_run(&mut runs, s, mode_uses_factor_target);
     for (enabled, msg) in [
         (s.swap_direction, " Pairwise contrast direction was reversed (B - A)."),
         (
@@ -768,27 +752,79 @@ pub(crate) fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet
             " Partial eta-squared and eta-squared effect sizes were calculated."
         }));
     }
+    append_factorial_posthoc_runs(&mut runs, s, res, source_ds, mode_uses_factor_target);
+    para(runs)
+}
+
+const fn factorial_mode_uses_factor_target(mode: FactorialComparisonFamilyMode) -> bool {
+    matches!(
+        mode,
+        FactorialComparisonFamilyMode::Standard | FactorialComparisonFamilyMode::TwoFactorFamilies | FactorialComparisonFamilyMode::PerSliceFamilies
+    )
+}
+
+fn append_factorial_family_mode_run(runs: &mut Vec<TextRun>, s: &FactorialAnovaSpec, mode_uses_factor_target: bool) {
+    let has_single_target_factor = s.multiplicity.method != MultiplicityMethod::None
+        && mode_uses_factor_target
+        && (s.multiplicity.effective_control_column().is_some() || s.multiplicity.selected_pairs.is_some() || s.all_pairs_factor.is_some());
+    match s.comparison_family_mode {
+        FactorialComparisonFamilyMode::Standard => {}
+        FactorialComparisonFamilyMode::CellsDifferingByOneFactor => {
+            runs.push(plain(" Post-hoc comparisons restricted contrasts to cell means differing in one factor level."));
+        }
+        FactorialComparisonFamilyMode::PerSliceFamilies => {
+            runs.push(plain(" Post-hoc multiplicity correction partitioned comparisons into per-slice simple-effect families."));
+        }
+        FactorialComparisonFamilyMode::TwoFactorFamilies => {
+            if has_single_target_factor {
+                runs.push(plain(" Post-hoc multiplicity correction pooled simple-effect comparisons for the targeted factor into a single family."));
+            } else {
+                runs.push(plain(" Post-hoc multiplicity correction partitioned comparisons into two-factor marginal families."));
+            }
+        }
+        FactorialComparisonFamilyMode::SingleGrandFamily => {
+            runs.push(plain(" Post-hoc multiplicity correction pooled all contrasts into a single grand family."));
+        }
+        FactorialComparisonFamilyMode::PreselectedPairs => {
+            runs.push(plain(format!(" Post-hoc comparisons evaluated {} preselected cell pair(s).", s.preselected_pairs.len())));
+        }
+    }
+}
+
+fn append_factorial_posthoc_runs(
+    runs: &mut Vec<TextRun>,
+    s: &FactorialAnovaSpec,
+    res: &ResultSheet,
+    source_ds: Option<&DataSheet>,
+    mode_uses_factor_target: bool,
+) {
     runs.push(plain(" "));
     if s.multiplicity.method == MultiplicityMethod::None {
         runs.push(plain("Post-hoc pairwise comparisons were not requested (none computed)."));
-    } else {
-        runs.extend(describe_multiplicity_runs(&s.multiplicity, result_has_posthoc_ci(res)));
-        if !s.multifactor_columns.is_empty()
-            && let Some(TableArchetype::MultipleVariables(mv)) = source_ds.map(|ds| &ds.archetype)
-        {
-            append_mv_factorial_control_clause(&mut runs, s, mv, &res.analysis.level_numbering);
-        } else if let Some(ctrl_idx) = s.multiplicity.effective_control_column() {
-            append_grouped_factorial_control_clause(&mut runs, s, ctrl_idx, res, source_ds);
-        } else if let Some(pairs) = s.multiplicity.selected_pairs.as_deref() {
-            let factor_desc = match s.control_factor {
-                Some(0) => "row-factor",
-                Some(1) => "column-factor",
-                _ => "factor",
-            };
-            runs.push(plain(format!(" Planned pairwise comparisons evaluated {} selected {factor_desc} pair(s).", pairs.len())));
-        }
+        return;
     }
-    para(runs)
+    runs.extend(describe_multiplicity_runs(&s.multiplicity, result_has_posthoc_ci(res)));
+    if !mode_uses_factor_target {
+        return;
+    }
+    if !s.multifactor_columns.is_empty()
+        && let Some(TableArchetype::MultipleVariables(mv)) = source_ds.map(|ds| &ds.archetype)
+    {
+        append_mv_factorial_control_clause(runs, s, mv, &res.analysis.level_numbering);
+    } else if let Some(ctrl_idx) = s.multiplicity.effective_control_column() {
+        append_grouped_factorial_control_clause(runs, s, ctrl_idx, res, source_ds);
+    } else if let Some(pairs) = s.multiplicity.selected_pairs.as_deref() {
+        let is_three_way =
+            s.three_way || matches!(source_ds.map(|ds| &ds.archetype), Some(TableArchetype::Grouped(g)) if g.three_way_grouping.is_some());
+        let factor_desc = match (is_three_way, s.control_factor) {
+            (false, Some(0)) | (true, Some(2)) => "row-factor",
+            (false, Some(1)) => "column-factor",
+            _ => "factor",
+        };
+        runs.push(plain(format!(" Planned pairwise comparisons evaluated {} selected {factor_desc} pair(s).", pairs.len())));
+    } else if let Some(target_f) = s.all_pairs_factor {
+        append_grouped_factorial_all_pairs_target_clause(runs, s, target_f, source_ds);
+    }
 }
 
 /// Name the terms of the fitted model when they are not simply all main effects and interactions.
@@ -893,6 +929,40 @@ fn append_grouped_factorial_control_clause(
     }
 }
 
+fn append_grouped_factorial_all_pairs_target_clause(runs: &mut Vec<TextRun>, s: &FactorialAnovaSpec, target_f: usize, source_ds: Option<&DataSheet>) {
+    let is_three_way = s.three_way || matches!(source_ds.map(|ds| &ds.archetype), Some(TableArchetype::Grouped(g)) if g.three_way_grouping.is_some());
+    let prefix = if s.comparison_family_mode == FactorialComparisonFamilyMode::Standard {
+        " All-pairwise marginal-mean comparisons targeted"
+    } else {
+        " Simple-effect comparisons targeted"
+    };
+    let factor_desc: String = if is_three_way {
+        match (target_f, source_ds.map(|ds| &ds.archetype)) {
+            (0, Some(TableArchetype::Grouped(g))) => g
+                .three_way_grouping
+                .as_ref()
+                .map(|t| t.factor_1_name.trim())
+                .filter(|n| !n.is_empty())
+                .map_or_else(|| String::from("Factor A"), str::to_owned),
+            (1, Some(TableArchetype::Grouped(g))) => g
+                .three_way_grouping
+                .as_ref()
+                .map(|t| t.factor_2_name.trim())
+                .filter(|n| !n.is_empty())
+                .map_or_else(|| String::from("Factor B"), str::to_owned),
+            (2, _) => String::from("the row factor"),
+            _ => String::from("the selected factor"),
+        }
+    } else {
+        match target_f {
+            0 => String::from("the row factor"),
+            1 => String::from("the column factor"),
+            _ => String::from("the selected factor"),
+        }
+    };
+    runs.push(plain(format!("{prefix} {factor_desc} (factor {}).", target_f + 1)));
+}
+
 fn append_mv_factorial_control_clause(
     runs: &mut Vec<TextRun>,
     s: &FactorialAnovaSpec,
@@ -944,6 +1014,18 @@ fn append_mv_factorial_control_clause(
             pairs,
             |idx| levels.and_then(|lv| lv.get(idx)).cloned().unwrap_or_else(|| format!("Level {}", idx + 1)),
         );
+    } else if let Some(target_f) = s.all_pairs_factor {
+        let prefix = if s.comparison_family_mode == FactorialComparisonFamilyMode::Standard {
+            " All-pairwise marginal-mean comparisons targeted"
+        } else {
+            " Simple-effect comparisons targeted"
+        };
+        if let Some(title) = s.multifactor_columns.get(target_f).and_then(|&c| mv.variables.get(c)).map(|v| v.title.trim()).filter(|t| !t.is_empty())
+        {
+            push_labeled_code(runs, &format!("{prefix} factor "), title.to_owned(), &format!(" (factor {}).", target_f + 1));
+        } else {
+            runs.push(plain(format!("{prefix} factor {}.", target_f + 1)));
+        }
     }
 }
 

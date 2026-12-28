@@ -986,6 +986,15 @@ const NORMALITY_TEST_ROW: SummaryModeMatrixRow = SummaryModeMatrixRow {
     cells: SummaryModeRowCells::all(SummaryModeSupport::Refused(SummaryModeRefusalReason::RequiresRawReplicates)),
 };
 
+const PER_SUBJECT_AUC_ROW: SummaryModeMatrixRow = SummaryModeMatrixRow {
+    procedure: SummaryModeProcedure::AreaUnderCurve,
+    analysis_kind_id: AnalysisKindId::AreaUnderCurve,
+    label: "Per-subject area under the curve (AUC)",
+    table_kinds: XY_ONLY,
+    reference_citation: "Matthews et al. (1990); Yeh & Kwan (1978) (requires longitudinal raw replicate subcolumns)",
+    cells: SummaryModeRowCells::all(SummaryModeSupport::Refused(SummaryModeRefusalReason::RequiresRawReplicates)),
+};
+
 /// Look up the canonical [`SummaryModeMatrixRow`] governing `kind` on `table_kind`, if `kind`
 /// accepts `table_kind` and `table_kind` supports summary subcolumn modes.
 #[must_use]
@@ -994,6 +1003,11 @@ pub const fn summary_mode_row_for_spec(kind: &AnalysisKind, table_kind: TableKin
         && matches!(table_kind, TableKind::Column | TableKind::Xy | TableKind::Grouped)
     {
         return Some(&NORMALITY_TEST_ROW);
+    }
+    if matches!(kind, AnalysisKind::AreaUnderCurve(auc) if matches!(auc.replicate_mode, Some(super::AucReplicateMode::PerSubject)))
+        && matches!(table_kind, TableKind::Xy)
+    {
+        return Some(&PER_SUBJECT_AUC_ROW);
     }
     match SummaryModeProcedure::from_analysis_kind(kind, table_kind) {
         Some(proc_id) => Some(proc_id.row()),

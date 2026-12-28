@@ -77,6 +77,7 @@ fn kind_first_non_finite_float(kind: &AnalysisKind) -> Option<String> {
                         .and_then(|eq| non_finite(eq.lower, at("equivalence.lower")).or_else(|| non_finite(eq.upper, at("equivalence.upper"))))
                 })
                 .or_else(|| t.bayes_factor.and_then(|bf| non_finite(bf.prior_scale_r, at("bayes_factor.prior_scale_r"))))
+                .or_else(|| non_finite(t.multiplicity.threshold, at("multiplicity.threshold")))
         }
         AnalysisKind::MultipleRowTTests(s) => non_finite(s.multiplicity.threshold, at("multiplicity.threshold")),
         AnalysisKind::OneWayAnova(s) => {

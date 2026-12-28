@@ -976,3 +976,54 @@ fn welch_anova_effect_size_footnote_gates_ci_claim_on_executed_intervals() {
         assert!(!note.contains("with confidence intervals"), "{method:?} must not falsely claim pairwise CIs: {note}");
     }
 }
+
+#[test]
+fn saved_two_way_anova_all_pairs_ignores_leftover_control_factor() {
+    use curvebook_doc::{
+        Cell, DataSheet, FactorialAnovaSpec, FactorialComparisonFamilyMode, GroupedTable, MultiplicityMethod, MultiplicitySpec, SubcolumnMode,
+        TableArchetype,
+    };
+
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 3, 2).unwrap();
+    grp.row_titles = vec!["Low".into(), "High".into()];
+    for c in 0..3 {
+        grp.data_sets[c].title = format!("Col{c}");
+        for r in 0..2 {
+            for s in 0..3 {
+                grp.data_sets[c].cells[r][s] = Cell::number(10.0 + (r as f64) * 4.0 + (c as f64) * 3.0 + (s as f64) * 0.5);
+            }
+        }
+    }
+    let sheet = DataSheet::new("grp-saved-all-pairs", "TwoWay", TableArchetype::Grouped(grp)).unwrap();
+
+    // Legacy saved 2-way ANOVA with Tukey all-pairs and leftover `control_factor: Some(1)` (and `all_pairs_factor: None`)
+    // MUST still compare BOTH factors (identical to `control_factor: None`).
+    let baseline_std = FactorialAnovaSpec {
+        multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+        comparison_family_mode: FactorialComparisonFamilyMode::Standard,
+        control_factor: None,
+        all_pairs_factor: None,
+        ..FactorialAnovaSpec::default()
+    };
+    let legacy_std = FactorialAnovaSpec { control_factor: Some(1), ..baseline_std.clone() };
+    let res_base = run_kind(&sheet, AnalysisKind::FactorialAnova(baseline_std)).unwrap();
+    let res_legacy = run_kind(&sheet, AnalysisKind::FactorialAnova(legacy_std)).unwrap();
+    assert_eq!(res_legacy.pairwise_comparisons.len(), res_base.pairwise_comparisons.len());
+    assert!(
+        res_legacy.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-a")
+            && res_legacy.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-b"),
+        "legacy leftover control_factor on all-pairs must keep both factors' post-hoc tabs"
+    );
+
+    // Explicit `all_pairs_factor: Some(1)` scopes exclusively to factor 1.
+    let scoped_std = FactorialAnovaSpec {
+        multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+        comparison_family_mode: FactorialComparisonFamilyMode::Standard,
+        control_factor: None,
+        all_pairs_factor: Some(1),
+        ..FactorialAnovaSpec::default()
+    };
+    let res_scoped = run_kind(&sheet, AnalysisKind::FactorialAnova(scoped_std)).unwrap();
+    assert!(!res_scoped.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-a"));
+    assert!(res_scoped.tabs.iter().any(|t| t.id == "multiple-comparisons-factor-b"));
+}

@@ -419,6 +419,7 @@ fn wf_human_factorial_anova_family_mode_preselected_and_reml_missing() -> TestRe
     run.click("edit.fac.rm.row")?;
     run.click("edit.fac.fit_reml_on_missing")?;
     run.click("edit.tab.multiple_comparisons")?;
+    run.click("edit.fac.question.all_pairs")?;
     run.click("edit.post_hoc.tukey")?;
     run.click("edit.fac.comparison_family_mode")?;
     run.click("edit.fac.family.preselected")?;

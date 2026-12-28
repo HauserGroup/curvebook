@@ -293,6 +293,21 @@ pub(in crate::cmd::analysis) fn apply_regression_fit_overrides(kind: &mut Analys
             {
                 spec.baseline = parse_auc_baseline_value(b_val)?;
             }
+            let has_indep = norm.get("independent_time_points").is_some_and(|v| !v.is_null());
+            let has_mode = norm.get("replicate_mode").is_some_and(|v| !v.is_null());
+            if has_mode {
+                let mut parsed_mode = curvebook_doc::AucReplicateMode::default();
+                apply_enum_field(norm, "replicate_mode", &mut parsed_mode, "`replicate_mode`")?;
+                if let Some(indep) = crate::cmd::analysis::opt_bool_checked(norm, "independent_time_points")? {
+                    let expected_indep = matches!(parsed_mode, curvebook_doc::AucReplicateMode::IndependentCohortsBailer);
+                    if indep != expected_indep {
+                        return Err(bad_input(format!("`independent_time_points: {indep}` conflicts with `replicate_mode: {parsed_mode:?}`")));
+                    }
+                }
+                spec.set_replicate_mode(parsed_mode);
+            } else if norm.get("replicate_mode").is_some_and(Value::is_null) || has_indep {
+                spec.replicate_mode = None;
+            }
         }
         AnalysisKind::CurveCalculus(spec) => {
             if let Some(op_val) = norm.get("operation")

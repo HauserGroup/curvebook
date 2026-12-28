@@ -19,6 +19,8 @@ pub use summary_matrix::*;
 mod assumptions;
 mod biostats;
 mod biostats_anova;
+mod biostats_auc;
+mod biostats_multivariate;
 mod formula;
 mod hook_parser;
 mod level_numbering;
@@ -32,6 +34,8 @@ mod validate;
 pub use assumptions::*;
 pub use biostats::*;
 pub use biostats_anova::*;
+pub use biostats_auc::*;
+pub use biostats_multivariate::*;
 pub use formula::*;
 pub use hook_parser::*;
 pub use level_numbering::*;
@@ -613,6 +617,7 @@ impl AnalysisKind {
     #[must_use]
     pub fn multiplicity_spec(&self) -> Option<&MultiplicitySpec> {
         match self {
+            Self::TwoGroupComparison(s) if s.method.is_one_sample() => Some(&s.multiplicity),
             Self::OneWayAnova(s) => Some(&s.multiplicity),
             Self::FactorialAnova(s) => Some(&s.multiplicity),
             Self::Ancova(s) => Some(&s.multiplicity),

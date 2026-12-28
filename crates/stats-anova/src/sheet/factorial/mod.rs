@@ -310,6 +310,7 @@ pub fn run_factorial_anova(sheet: &DataSheet, spec: &AnalysisSpec, fac_spec: &Fa
         &FactorialMultiplicityOpts {
             mult_spec: &effective_mult,
             control_factor: effective_control_factor,
+            all_pairs_factor: fac_spec.all_pairs_factor,
             family_mode: fac_spec.comparison_family_mode,
             preselected_pairs: &effective_preselected_pairs,
             swap_direction: fac_spec.swap_direction,

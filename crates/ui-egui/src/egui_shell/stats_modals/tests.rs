@@ -884,7 +884,7 @@ fn cb_1895_cb_1896_dunnett_lists_mv_group_levels_and_formula_preview_reflects_cu
         AnalysisKind::Ancova(AncovaSpec { response_column: 0, group_column: 1, covariate_columns: vec![2], ..Default::default() }),
     )
     .unwrap();
-    let (title, opts) = dunnett_control_options(&doc, &anc_spec);
+    let (title, opts) = dunnett_control_options(&doc, &anc_spec, "en");
     assert!(title.contains("Group"), "expected group title, got {title}");
     assert_eq!(opts, vec![(0, String::from("Vehicle")), (1, String::from("Low")), (2, String::from("High"))]);
 
@@ -988,11 +988,12 @@ fn the_grouped_control_picker_names_the_group_that_is_compared() {
     fac.multiplicity.method = MultiplicityMethod::Dunnett { control_column: 1 };
     let spec = AnalysisSpec::new("res-fac", "grp-1", AnalysisKind::FactorialAnova(fac)).unwrap();
 
-    let names = |spec: &AnalysisSpec| super::stat_params::dunnett_control_options(&doc, spec).1.into_iter().map(|(_, name)| name).collect::<Vec<_>>();
+    let names =
+        |spec: &AnalysisSpec| super::stat_params::dunnett_control_options(&doc, spec, "en").1.into_iter().map(|(_, name)| name).collect::<Vec<_>>();
     let compared = |spec: &AnalysisSpec| {
         let AnalysisKind::FactorialAnova(f) = &spec.kind else { panic!("expected a factorial analysis") };
         let MultiplicityMethod::Dunnett { control_column } = f.multiplicity.method else { panic!("expected Dunnett") };
-        let shown = super::stat_params::dunnett_control_options(&doc, spec).1.into_iter().find(|(i, _)| *i == control_column).unwrap().1;
+        let shown = super::stat_params::dunnett_control_options(&doc, spec, "en").1.into_iter().find(|(i, _)| *i == control_column).unwrap().1;
         let result = curvebook_stats::run_analysis(&sheet, spec).unwrap();
         assert!(result.pairwise_comparisons.iter().all(|c| c.label_a.ends_with(&shown) || c.label_b.ends_with(&shown)), "{shown}");
         shown

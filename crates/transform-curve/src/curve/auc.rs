@@ -10,9 +10,9 @@
 
 use curvebook_doc::error::MAX_SHEET_ID_BYTES;
 use curvebook_doc::{
-    AnalysisSpec, AreaUnderCurveSpec, AucBaseline, Cell, ChecklistItem, ChecklistStatus, DataSheet, MAX_TITLE_BYTES, MultipleVariablesTable,
-    ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SubcolumnMode, SummarizedPoint, TableArchetype,
-    VariableColumn, VariableRole, XColumnMode, XyTable,
+    AnalysisSpec, AreaUnderCurveSpec, AucBaseline, AucReplicateMode, Cell, ChecklistItem, ChecklistStatus, DataSheet, MAX_TITLE_BYTES,
+    MultipleVariablesTable, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SubcolumnMode, SummarizedPoint,
+    TableArchetype, VariableColumn, VariableRole, XColumnMode, XyTable,
 };
 use curvebook_math::{SafeClamp, normalize_zero, sum};
 
@@ -80,7 +80,7 @@ impl From<&AreaUnderCurveSpec> for AucWindowOptions {
             baseline: spec.baseline,
             x_min: spec.x_min,
             x_max: spec.x_max,
-            compute_bailer_se: spec.independent_time_points,
+            compute_bailer_se: spec.effective_replicate_mode() == AucReplicateMode::IndependentCohortsBailer,
             min_peak_height: spec.min_peak_height,
             min_area_fraction: spec.min_area_fraction,
         }
@@ -200,6 +200,9 @@ pub fn execute_area_under_curve(source: &DataSheet, analysis: &AnalysisSpec, spe
     let TableArchetype::Xy(xy) = &source.archetype else {
         return Err(TransformError::IncompatibleTable { operation: "Area Under the Curve", kind: source.kind() });
     };
+    if spec.effective_replicate_mode() == AucReplicateMode::PerSubject {
+        return super::auc_per_subject::execute_per_subject_auc(xy, analysis, spec);
+    }
     let window_opts = AucWindowOptions::from(spec);
     validate_window_options(&window_opts)?;
 
@@ -392,12 +395,12 @@ fn collect_replicate_auc_points(
     Ok(out)
 }
 
-fn boundary_tol(bound: f64, span: f64) -> f64 {
+pub(super) fn boundary_tol(bound: f64, span: f64) -> f64 {
     let scale = if span.is_finite() { bound.abs().max(span.abs()) } else { bound.abs() };
     1e-12 * scale
 }
 
-fn validate_window_options(opts: &AucWindowOptions) -> Result<(), TransformError> {
+pub(super) fn validate_window_options(opts: &AucWindowOptions) -> Result<(), TransformError> {
     if let AucBaseline::Fixed { value } = opts.baseline
         && !value.is_finite()
     {
@@ -429,8 +432,8 @@ fn validate_window_options(opts: &AucWindowOptions) -> Result<(), TransformError
     Ok(())
 }
 
-struct WindowedAucInternal {
-    result: WindowedAucResult,
+pub(super) struct WindowedAucInternal {
+    pub(super) result: WindowedAucResult,
     first_contrib_idx: usize,
     last_contrib_idx: usize,
 }
@@ -498,7 +501,7 @@ fn resolve_window_bounds(pts: &mut [CurvePoint], x_min: Option<f64>, x_max: Opti
     Ok((start_x, end_x))
 }
 
-fn compute_windowed_auc_on_knots(mut pts: Vec<CurvePoint>, opts: &AucWindowOptions) -> Result<WindowedAucInternal, String> {
+pub(super) fn compute_windowed_auc_on_knots(mut pts: Vec<CurvePoint>, opts: &AucWindowOptions) -> Result<WindowedAucInternal, String> {
     if pts.len() < 2 {
         return Err(String::from("AUC requires at least 2 distinct finite X points"));
     }
@@ -768,7 +771,7 @@ struct SeriesAucOutcome {
     outcome: Result<EvaluatedSeriesAuc, String>,
 }
 
-fn count_non_numeric_x_rows(xy: &XyTable) -> usize {
+pub(super) fn count_non_numeric_x_rows(xy: &XyTable) -> usize {
     if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }) {
         return 0;
     }
@@ -916,10 +919,10 @@ fn build_auc_summary_tab(outcomes: &[SeriesAucOutcome], spec: &AreaUnderCurveSpe
             "First-point baseline Y(Start X) resolved on each series's clipped curve (linearly interpolated when Start X lies between knots).",
         ),
     };
-    let se_note = if spec.independent_time_points {
+    let se_note = if spec.effective_replicate_mode() == AucReplicateMode::IndependentCohortsBailer {
         "Net Area SE uses Bailer (1988) analytical propagation assuming independent time-point estimates; blank if any contributing knot lacks a finite point SE (for example n = 1)."
     } else {
-        "Net Area SE is blank because independent_time_points is false (Bailer 1988 requires independent time-point cohorts)."
+        "Net Area SE is blank because replicate_mode is RowMeanOnly (Bailer 1988 requires independent time-point cohorts)."
     };
 
     ResultTab {
@@ -1078,7 +1081,7 @@ fn build_auc_analyzable_sheet(analysis: &AnalysisSpec, outcomes: &[SeriesAucOutc
 fn build_auc_checklist(outcomes: &[SeriesAucOutcome], spec: &AreaUnderCurveSpec, non_numeric_x_rows: usize) -> Vec<ChecklistItem> {
     let mut items = Vec::new();
 
-    if !spec.independent_time_points {
+    if spec.effective_replicate_mode() != AucReplicateMode::IndependentCohortsBailer {
         items.push(ChecklistItem {
             assumption: String::from("Time-point independence (Bailer SE)"),
             status: ChecklistStatus::Info,

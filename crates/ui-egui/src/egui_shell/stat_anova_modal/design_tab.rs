@@ -278,7 +278,17 @@ fn render_design_right_pane(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>, reml_
     );
     let source_sheet_id = rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
     let selected_sets = rc.ep.draft.as_ref().map_or(&[][..], |d| d.selected_data_sets.as_slice());
-    super::super::stats_modals::render_dataset_checklist_with_title(form, rc.doc, source_sheet_id, selected_sets, false, intents);
+    let one_sample_explicit =
+        rc.ep.draft.as_ref().is_some_and(|d| matches!(&d.kind, curvebook_doc::AnalysisKind::TwoGroupComparison(tg) if tg.method.is_one_sample()));
+    super::super::stats_modals::render_dataset_checklist_with_title(
+        form,
+        rc.doc,
+        source_sheet_id,
+        selected_sets,
+        false,
+        one_sample_explicit,
+        intents,
+    );
 }
 
 fn draw_experimental_design_schematic(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>, reml_active: bool, intents: &mut PendingUiIntents) {

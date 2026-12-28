@@ -113,6 +113,9 @@ Projects saved under `v0` through `v15` migrate forward cleanly (`v15 -> v16`), 
 
 Schema v17 (`CURRENT_SCHEMA_VERSION = 17`, `migrate_v16_to_v17`, additive) adds:
 - `PaletteId::Curvebook` (the default for new graphs) and `PaletteId::CurvebookBright`. Saved graphs always name their palette, so none changes colour. A `GraphStyleSnapshot` without `palette` still means `OkabeIto`.
+- One-sample multiplicity (`TwoGroupSpec::multiplicity: MultiplicitySpec`, defaulting to `MultiplicityMethod::None` for legacy files omitting the field; new multi-column one-sample analyses default to `HolmBonferroni`).
+- Opt-in factorial all-pairs factor scoping (`FactorialAnovaSpec::all_pairs_factor: Option<usize>`, ignored when `None` so legacy saved projects retain full multi-factor post-hoc coverage).
+- Per-subject AUC replicate mode (`AreaUnderCurveSpec::replicate_mode: Option<AucReplicateMode>` alongside `AucBaseline`, falling back to legacy `independent_time_points` when omitted so saved projects never shift silently).
 
 Projects saved under `v0` through `v16` migrate forward cleanly (`v16 -> v17`), while older `v16` binaries refuse `v17` archives cleanly with `FormatError::UnsupportedSchemaVersion`.
 `ops.journal` `v2` (paired with `curvebook.batch.v1` normalization via `normalize_batch_manifest_v1`) upgrades retired command parameter spellings from `v1` records after validating CRC32 over the raw `v1` `(seq, command_json)` payload and recomputing the in-memory CRC32 for the canonicalized `v2` `command_json`. New `ops.journal` appends write `format_version = 2` with canonical `snake_case` parameters.

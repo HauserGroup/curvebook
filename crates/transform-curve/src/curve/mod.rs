@@ -13,6 +13,7 @@
 //!   `doi:10.1080/01621459.1979.10481038`.
 
 mod auc;
+mod auc_per_subject;
 mod calculus;
 mod smooth;
 

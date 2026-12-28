@@ -504,7 +504,11 @@ fn resolve_stat_params_banner_inner(
                 (None, Some(hi)) => format!("X <= {hi}"),
                 (None, None) => String::from("Full X range"),
             };
-            let se = if auc.independent_time_points { ", Bailer SE (indep.)" } else { "" };
+            let se = match auc.effective_replicate_mode() {
+                curvebook_doc::AucReplicateMode::RowMeanOnly => "",
+                curvebook_doc::AucReplicateMode::IndependentCohortsBailer => ", Bailer SE (indep.)",
+                curvebook_doc::AucReplicateMode::PerSubject => ", Per-subject (Matthews 1990)",
+            };
             (String::from("Parameters: Area Under the Curve (AUC)"), format!("{base}, {window}{se}"))
         }
         AnalysisKind::LeveneTest(lt) => {
@@ -700,7 +704,8 @@ pub fn render_stat_params_modal(
             AnalysisKind::TwoGroupComparison(tg) => {
                 state.two_group_more_methods_open = super::two_group::is_specialist_two_group_method(tg.method);
                 state.two_group_advanced_open = super::two_group::count_two_group_advanced_modifications(tg) > 0;
-                state.stat_more_post_hoc_open = false;
+                state.stat_more_post_hoc_open =
+                    tg.method.is_one_sample() && super::two_group_robust::is_secondary_one_sample_multiplicity_method(tg.multiplicity.method);
             }
             AnalysisKind::Ancova(a) => {
                 state.two_group_more_methods_open = false;

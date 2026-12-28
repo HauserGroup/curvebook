@@ -148,8 +148,9 @@ fn migrate_v15_to_v16(value: &mut serde_json::Value) -> Result<(), FormatError> 
     Ok(())
 }
 
-/// v17 adds the `Curvebook` and `CurvebookBright` palettes. Saved graphs always name their palette,
-/// so they keep it.
+/// v17 adds the `Curvebook` and `CurvebookBright` palettes plus optional `TwoGroupSpec::multiplicity`,
+/// `FactorialAnovaSpec::all_pairs_factor`, and `AreaUnderCurveSpec::replicate_mode` fields. Saved
+/// graphs always name their palette, and omitted v17 analysis fields keep legacy defaults.
 fn migrate_v16_to_v17(value: &mut serde_json::Value) -> Result<(), FormatError> {
     if let Some(obj) = value.as_object_mut() {
         obj.insert(String::from("schema_version"), serde_json::Value::from(17_u32));
