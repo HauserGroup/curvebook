@@ -278,7 +278,7 @@ fn normal_qq_plot_consumes_normal_qq_tab_and_residuals_tab() -> TestResult {
         col.data_sets[1].cells[r][0] = Cell::number(v1);
     }
     let ds = DataSheet::new(SheetId::new("col-qq"), "Groups", TableArchetype::Column(col))?;
-    let desc_spec = DescriptiveSpec::default();
+    let desc_spec = DescriptiveSpec { run_normality_battery: true, ..DescriptiveSpec::default() };
     let mut an_spec = AnalysisSpec::new(SheetId::new("desc-res"), ds.id.clone(), AnalysisKind::DescriptiveStats(desc_spec.clone()))?;
     an_spec.selected_data_sets = vec![0, 1];
     let desc_res = run_descriptive_analysis(&ds, &an_spec, &desc_spec)?;

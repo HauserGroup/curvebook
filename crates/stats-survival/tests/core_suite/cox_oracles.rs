@@ -297,8 +297,8 @@ fn oracle_km_median_ratio_reverse_km_custom_codes_and_multi_mv_stratification() 
     let cid_km = "km_median_and_ratio";
     let sum_tab = tab_by_id(&res_km, "km-summary");
     for (r, med_k, ci_k) in [(0, "ctrl_median", "ctrl_ci95"), (1, "drug_median", "drug_ci95")] {
-        oracles.assert_assertion(cid_km, med_k, cell_num(&sum_tab.rows[r][3]));
-        let (lo, hi) = cell_ci_finite(&sum_tab.rows[r][4]);
+        oracles.assert_assertion(cid_km, med_k, cell_num(&sum_tab.rows[r][4]));
+        let (lo, hi) = cell_ci_finite(&sum_tab.rows[r][5]);
         oracles.assert_assertion(cid_km, ci_k, vec![lo, hi]);
     }
     assert_case_scalars(
@@ -332,8 +332,8 @@ fn oracle_km_median_ratio_reverse_km_custom_codes_and_multi_mv_stratification() 
         vec![],
     );
     let rev_sum = tab_by_id(&res_rev_all, "km-summary");
-    oracles.assert_assertion(cid_rev, "overall_median", cell_num(&rev_sum.rows[0][3]));
-    let ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Open } = rev_sum.rows[0][4] else {
+    oracles.assert_assertion(cid_rev, "overall_median", cell_num(&rev_sum.rows[0][4]));
+    let ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Open } = rev_sum.rows[0][5] else {
         panic!("expected open upper CI for overall reverse KM");
     };
     oracles.assert_assertion(cid_rev, "overall_ci95_lo", lo);
@@ -353,14 +353,14 @@ fn oracle_km_median_ratio_reverse_km_custom_codes_and_multi_mv_stratification() 
         vec![],
     );
     let rev_arm_sum = tab_by_id(&res_rev_arms, "km-summary");
-    oracles.assert_assertion(cid_rev, "ctrl_median", cell_num(&rev_arm_sum.rows[0][3]));
-    let ResultCell::ConfidenceInterval { lower: CiBound::Finite(clo), upper: CiBound::Open } = rev_arm_sum.rows[0][4] else {
-        panic!("rev KM ctrl_ci95 mismatch: {:?}", rev_arm_sum.rows[0][4]);
+    oracles.assert_assertion(cid_rev, "ctrl_median", cell_num(&rev_arm_sum.rows[0][4]));
+    let ResultCell::ConfidenceInterval { lower: CiBound::Finite(clo), upper: CiBound::Open } = rev_arm_sum.rows[0][5] else {
+        panic!("rev KM ctrl_ci95 mismatch: {:?}", rev_arm_sum.rows[0][5]);
     };
     oracles.assert_assertion(cid_rev, "ctrl_ci95_lo", clo);
-    oracles.assert_assertion(cid_rev, "drug_median", cell_num(&rev_arm_sum.rows[1][3]));
-    let ResultCell::ConfidenceInterval { lower: CiBound::Finite(dlo), upper: CiBound::Open } = rev_arm_sum.rows[1][4] else {
-        panic!("rev KM drug_ci95 mismatch: {:?}", rev_arm_sum.rows[1][4]);
+    oracles.assert_assertion(cid_rev, "drug_median", cell_num(&rev_arm_sum.rows[1][4]));
+    let ResultCell::ConfidenceInterval { lower: CiBound::Finite(dlo), upper: CiBound::Open } = rev_arm_sum.rows[1][5] else {
+        panic!("rev KM drug_ci95 mismatch: {:?}", rev_arm_sum.rows[1][5]);
     };
     oracles.assert_assertion(cid_rev, "drug_ci95_lo", dlo);
 
@@ -374,7 +374,7 @@ fn oracle_km_median_ratio_reverse_km_custom_codes_and_multi_mv_stratification() 
     let surv_tab = survival_sheet("rev-surv-tab", &[("All", &pairs)]);
     let res_rev_st =
         run_km_oracle(&surv_tab, false, false, false, None, None, None, Some((0.0, 1.0)), SurvivalOtherValuePolicy::Exclude, false, vec![], vec![]);
-    oracles.assert_assertion(cid_rev, "overall_median", cell_num(&tab_by_id(&res_rev_st, "km-summary").rows[0][3]));
+    oracles.assert_assertion(cid_rev, "overall_median", cell_num(&tab_by_id(&res_rev_st, "km-summary").rows[0][4]));
 
     // 5C. SurvivalOtherValuePolicy (Exclude / Censor / Event) + multi-status & multi-group MV KM.
     let cid_multi = "mv_km_multi_status_strata";
@@ -406,9 +406,10 @@ fn oracle_km_median_ratio_reverse_km_custom_codes_and_multi_mv_stratification() 
     ] {
         let r_pol = run_km_oracle(&sh_multi, false, false, false, Some(0), Some(1), None, Some((1.0, 0.0)), policy, false, vec![], vec![]);
         let st = tab_by_id(&r_pol, "km-summary");
-        assert_approx_eq(cell_num(&st.rows[0][0]), exp_n, 1e-12, 1e-12, "policy N");
-        assert_approx_eq(cell_num(&st.rows[0][1]), exp_ev, 1e-12, 1e-12, "policy events");
-        assert_approx_eq(cell_num(&st.rows[0][2]), exp_cens, 1e-12, 1e-12, "policy censored");
+        assert_eq!(st.rows[0][0], ResultCell::Text(format!("{} / {}", exp_ev as usize, exp_n as usize)));
+        assert_approx_eq(cell_num(&st.rows[0][1]), exp_n, 1e-12, 1e-12, "policy N");
+        assert_approx_eq(cell_num(&st.rows[0][2]), exp_ev, 1e-12, 1e-12, "policy events");
+        assert_approx_eq(cell_num(&st.rows[0][3]), exp_cens, 1e-12, 1e-12, "policy censored");
     }
 
     // Multi-status (OS + PFS) x Multi-group (Arm x Stage) => 8 strata; R 4.5.2 survival::survdiff oracles.

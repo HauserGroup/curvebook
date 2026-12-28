@@ -272,7 +272,7 @@ pub struct AnalyzeDialogState {
     pub descriptive_aggregation: SubcolumnAggregation,
     #[serde(default)]
     pub descriptive_custom_upper_percentile: Option<f64>,
-    #[serde(default = "default_true_flag")]
+    #[serde(default)]
     pub descriptive_run_normality_battery: bool,
     #[serde(default)]
     pub descriptive_visible_metrics: curvebook_doc::DescriptiveMetricVisibility,
@@ -425,7 +425,7 @@ impl Default for AnalyzeDialogState {
             sample_proportional: true,
             descriptive_aggregation: SubcolumnAggregation::RowMeans,
             descriptive_custom_upper_percentile: None,
-            descriptive_run_normality_battery: true,
+            descriptive_run_normality_battery: false,
             descriptive_visible_metrics: curvebook_doc::DescriptiveMetricVisibility::default(),
             descriptive_significant_digits: None,
             descriptive_save_as_default: false,

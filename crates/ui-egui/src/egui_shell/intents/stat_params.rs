@@ -46,7 +46,14 @@ pub(super) fn apply_analyze_picker_intent(app: &mut UiApp, intent: AnalyzePicker
         AnalyzePickerIntent::SetMvRoleFilter { filter } => {
             app.canvas_dialogs.analyze.role_filter = filter;
         }
-        AnalyzePickerIntent::ToggleMvVar { col } => app.canvas_dialogs.analyze.toggle_variable(col),
+        AnalyzePickerIntent::ToggleMvVar { col } => {
+            app.canvas_dialogs.analyze.toggle_variable(col);
+            if let Some(src_id) = app.canvas_dialogs.analyze.source_sheet_id.clone()
+                && let Some(ds) = app.session.document().resolve_source_data_sheet(&src_id).cloned()
+            {
+                app.canvas_dialogs.analyze.sync_km_default_multiplicity(&ds);
+            }
+        }
         AnalyzePickerIntent::SetOutlierMethod { method } => app.canvas_dialogs.analyze.outlier_method = method,
         AnalyzePickerIntent::StepOutlierParam { delta } => {
             let an = &mut app.canvas_dialogs.analyze;
@@ -107,6 +114,7 @@ pub(super) fn apply_stat_params_intent(app: &mut UiApp, intent: StatParamsIntent
             if let Some(spec) = &mut app.canvas_dialogs.edit_params.draft {
                 spec.selected_data_sets.clear();
             }
+            app.shell.canvas_dialogs.edit_params.sync_pending_km_default_multiplicity(app.session.document());
         }
         StatParamsIntent::ToggleDataset { idx } => toggle_dataset_index(app, idx),
         StatParamsIntent::ToggleSchematic => handle_schematic_toggle(app)?,
@@ -208,6 +216,7 @@ fn toggle_dataset_index(app: &mut UiApp, idx: usize) {
     {
         f.set_three_way(false, false);
     }
+    app.shell.canvas_dialogs.edit_params.sync_pending_km_default_multiplicity(app.session.document());
 }
 
 fn handle_schematic_toggle(app: &mut UiApp) -> Result<(), EngineError> {

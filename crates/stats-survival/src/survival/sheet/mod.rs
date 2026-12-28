@@ -329,8 +329,9 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
                 endpoint_tags.push(ep_tag);
             }
 
-            // Median survival summary tab.
+            // Median survival summary tab (prominent per-cohort Events / N first; SP1.1, SP8.3).
             let mut m_tab = TabBuilder::new("km-summary", "Kaplan-Meier cohort summary", ResultTabKind::MainSummary).headers([
+                String::from("Events / N"),
                 String::from("N total"),
                 String::from("Events"),
                 String::from("Censored"),
@@ -347,7 +348,14 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
                 };
                 m_tab.push_row(
                     km.label.clone(),
-                    [count_cell(km.n_total), count_cell(km.n_events), count_cell(km.n_censored), opt_num_cell(km.median_survival), med_ci],
+                    [
+                        text_cell(format!("{} / {}", km.n_events, km.n_total)),
+                        count_cell(km.n_total),
+                        count_cell(km.n_events),
+                        count_cell(km.n_censored),
+                        opt_num_cell(km.median_survival),
+                        med_ci,
+                    ],
                 );
             }
             out.tabs.push(m_tab.build());

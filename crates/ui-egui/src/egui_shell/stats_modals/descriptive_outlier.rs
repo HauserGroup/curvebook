@@ -162,6 +162,11 @@ pub(super) fn render_descriptive_design(
         state.numeric_field_errors.remove("edit.desc.custom_pct");
     }
 
+    if d.normality_only {
+        form.ui.add_space(form.tokens.metrics.space_xs);
+        form.ui.label(egui::RichText::new(tr(locale, "desc.normality_only_hint")).small().color(form.tokens.text_muted));
+    }
+
     if !d.normality_only {
         form.ui.add_space(6.0);
         form.section_title_with_tooltip(

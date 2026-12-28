@@ -6,4 +6,5 @@ mod common;
 mod competing_risks;
 mod cox_oracles;
 mod cox_result_sheets;
+mod km_presentation;
 mod survival;

@@ -403,6 +403,34 @@ pub fn catalog_item_by_id(id: &str) -> Option<&'static AnalysisCatalogItem> {
     ANALYSIS_CATALOG.iter().find(|item| item.id == id)
 }
 
+/// Default pairwise multiplicity method for a new Kaplan–Meier analysis on `sheet`:
+/// [`curvebook_doc::MultiplicityMethod::HolmBonferroni`] when `>= 3` cohorts are analyzed (`SP8.4`),
+/// and [`curvebook_doc::MultiplicityMethod::None`] for 1 or 2 cohorts.
+#[must_use]
+pub fn default_km_multiplicity_for_sheet(
+    sheet: &curvebook_doc::DataSheet,
+    selected_data_sets: &[usize],
+    mv_group_column: Option<usize>,
+    mv_group_columns: &[usize],
+) -> curvebook_doc::MultiplicityMethod {
+    SurvivalAnalysisSpec::default_km_multiplicity_method(sheet, selected_data_sets, mv_group_column, mv_group_columns, true)
+}
+
+/// Default [`AnalysisKind`] for catalog entry `id` opened on `sheet` with `selected_data_sets`.
+///
+/// Extends [`default_analysis_kind_for_table`] with sheet-dependent defaults such as
+/// Holm–Bonferroni pairwise multiplicity for Kaplan–Meier survival analyses with `>= 3` cohorts
+/// (`SP8.4`), while leaving 1- or 2-cohort survival analyses unadjusted (`None`).
+#[must_use]
+pub fn default_analysis_kind_for_sheet(id: &str, sheet: &curvebook_doc::DataSheet, selected_data_sets: &[usize]) -> Option<AnalysisKind> {
+    let is_matched = matches!(&sheet.archetype, curvebook_doc::TableArchetype::Column(col) if col.is_matched());
+    let mut kind = default_analysis_kind_for_table(id, Some(sheet.kind()), is_matched)?;
+    if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, mv_group_column, mv_group_columns, .. }) = &mut kind {
+        multiplicity.method = default_km_multiplicity_for_sheet(sheet, selected_data_sets, *mv_group_column, mv_group_columns);
+    }
+    Some(kind)
+}
+
 /// Default [`AnalysisKind`] for catalog entry `id` opened on a `table_kind` source.
 ///
 /// Matches [`default_analysis_kind_for_id`] except where the table decides the method: matched

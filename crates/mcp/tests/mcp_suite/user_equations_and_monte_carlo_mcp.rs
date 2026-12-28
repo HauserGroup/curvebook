@@ -364,3 +364,105 @@ fn mcp_executes_r23_analyses_unlink_and_chained_monte_carlo() -> Result<(), Stri
     assert!((hits + not_hits - 15.0).abs() < 1e-9);
     Ok(())
 }
+
+#[test]
+fn mcp_descriptive_normality_and_km_defaults_match_engine_parity() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{AnalysisKind, MultiplicityMethod, SheetId, SurvivalAnalysisSpec};
+
+    let mut state = McpServerState::new();
+    call_ok(&mut state, "command_run", json!({ "command_id": "project.new", "params": { "title": "MCP Wave A1 Parity" } }))?;
+    call_ok(
+        &mut state,
+        "command_run",
+        json!({
+            "command_id": "sheet.createData",
+            "params": { "sheet_id": "col-a1", "title": "Assay", "kind": "column", "cols": 2, "rows": 5 }
+        }),
+    )?;
+    for r in 0..5 {
+        call_ok(
+            &mut state,
+            "command_run",
+            json!({ "command_id": "table.setCell", "params": { "sheet_id": "col-a1", "row": r, "col": 0, "value": 1.0 + r as f64 } }),
+        )?;
+        call_ok(
+            &mut state,
+            "command_run",
+            json!({ "command_id": "table.setCell", "params": { "sheet_id": "col-a1", "row": r, "col": 1, "value": 2.0 + r as f64 } }),
+        )?;
+    }
+
+    // 1. MCP `descriptive` defaults run_normality_battery = false; `normality` enables battery + Q-Q + SP7.3 n<8 note.
+    call_ok(
+        &mut state,
+        "command_run",
+        json!({ "command_id": "stats.run", "params": { "sheet_id": "r-desc", "source_sheet_id": "col-a1", "kind": "descriptive" } }),
+    )?;
+    call_ok(
+        &mut state,
+        "command_run",
+        json!({ "command_id": "stats.run", "params": { "sheet_id": "r-norm", "source_sheet_id": "col-a1", "kind": "normality" } }),
+    )?;
+    {
+        let doc = state.session().document();
+        let rd = doc.result_sheet(&SheetId::new("r-desc")).ok_or("r-desc missing")?;
+        assert!(matches!(&rd.analysis.kind, AnalysisKind::DescriptiveStats(d) if !d.run_normality_battery));
+        assert!(rd.tabs.iter().all(|t| t.id != "normality"));
+        let rn = doc.result_sheet(&SheetId::new("r-norm")).ok_or("r-norm missing")?;
+        assert!(matches!(&rn.analysis.kind, AnalysisKind::DescriptiveStats(d) if d.run_normality_battery && d.normality_only && d.emit_qq_tabs));
+        assert_eq!(rn.tabs[0].id, "normal-qq");
+        assert!(rn.checklist.iter().any(|c| c.assumption == "Normality test power (n < 8)"));
+    }
+
+    // 2. MCP KM: 3-cohort defaults to HolmBonferroni; explicit none overrides; 2-cohort subset defaults to None.
+    call_ok(
+        &mut state,
+        "command_run",
+        json!({ "command_id": "sheet.createData", "params": { "sheet_id": "surv-a1", "title": "Surv3", "kind": "survival", "cols": 3, "rows": 9 } }),
+    )?;
+    for (r, (t, c, ev)) in
+        [(2.0, 0, 1.0), (5.0, 0, 1.0), (8.0, 0, 0.0), (3.0, 1, 1.0), (7.0, 1, 1.0), (10.0, 1, 0.0), (4.0, 2, 1.0), (9.0, 2, 1.0), (14.0, 2, 0.0)]
+            .into_iter()
+            .enumerate()
+    {
+        call_ok(
+            &mut state,
+            "command_run",
+            json!({ "command_id": "table.setXCells", "params": { "sheet_id": "surv-a1", "edits": [{ "row": r, "value": t }] } }),
+        )?;
+        call_ok(
+            &mut state,
+            "command_run",
+            json!({ "command_id": "table.setCell", "params": { "sheet_id": "surv-a1", "row": r, "col": c, "value": ev } }),
+        )?;
+    }
+    call_ok(
+        &mut state,
+        "command_run",
+        json!({ "command_id": "stats.run", "params": { "sheet_id": "km-3", "source_sheet_id": "surv-a1", "kind": "kaplan_meier" } }),
+    )?;
+    call_ok(
+        &mut state,
+        "command_run",
+        json!({ "command_id": "stats.run", "params": { "sheet_id": "km-3-none", "source_sheet_id": "surv-a1", "kind": "kaplan_meier", "multiplicity": "none" } }),
+    )?;
+    call_ok(
+        &mut state,
+        "command_run",
+        json!({ "command_id": "stats.run", "params": { "sheet_id": "km-2", "source_sheet_id": "surv-a1", "kind": "kaplan_meier", "selected_data_sets": [0, 1] } }),
+    )?;
+    let doc = state.session().document();
+    assert!(matches!(
+        &doc.result_sheet(&SheetId::new("km-3")).ok_or("km-3")?.analysis.kind,
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) if multiplicity.method == MultiplicityMethod::HolmBonferroni
+    ));
+    assert!(matches!(
+        &doc.result_sheet(&SheetId::new("km-3-none")).ok_or("km-3-none")?.analysis.kind,
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) if multiplicity.method == MultiplicityMethod::None
+    ));
+    assert!(matches!(
+        &doc.result_sheet(&SheetId::new("km-2")).ok_or("km-2")?.analysis.kind,
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) if multiplicity.method == MultiplicityMethod::None
+    ));
+    Ok(())
+}

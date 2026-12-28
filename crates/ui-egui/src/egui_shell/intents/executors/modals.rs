@@ -432,11 +432,40 @@ fn sync_edit_params_from_power_wizard(app: &mut UiApp) {
     }
 }
 
+struct KmDraftMultiplicitySnapshot {
+    method: curvebook_doc::MultiplicityMethod,
+    mv_group_column: Option<usize>,
+    mv_group_columns: Vec<usize>,
+    selected_data_sets: Vec<usize>,
+}
+
+fn km_draft_multiplicity_snapshot(spec: &curvebook_doc::AnalysisSpec) -> Option<KmDraftMultiplicitySnapshot> {
+    match &spec.kind {
+        curvebook_doc::AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier {
+            multiplicity,
+            mv_group_column,
+            mv_group_columns,
+            ..
+        }) => Some(KmDraftMultiplicitySnapshot {
+            method: multiplicity.method,
+            mv_group_column: *mv_group_column,
+            mv_group_columns: mv_group_columns.clone(),
+            selected_data_sets: spec.selected_data_sets.clone(),
+        }),
+        _ => None,
+    }
+}
+
 fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutcome, EngineError> {
     match intent {
         UiIntent::SetAnalyzeQuery { query } => app.canvas_dialogs.analyze.search_query = query,
         UiIntent::SetAnalyzeSelectedDatasets { cols } => {
             app.canvas_dialogs.analyze.selected_data_sets = cols;
+            if let Some(src_id) = app.canvas_dialogs.analyze.source_sheet_id.clone()
+                && let Some(ds) = app.session.document().resolve_source_data_sheet(&src_id).cloned()
+            {
+                app.canvas_dialogs.analyze.sync_km_default_multiplicity(&ds);
+            }
             if app.canvas_dialogs.analyze.factorial_three_way
                 && !crate::modal_predicates::evaluate_dialog_widget(&app.canvas_dialogs, app.document(), "analyze.factorial.three_way").enabled
             {
@@ -444,8 +473,20 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
             }
         }
         UiIntent::SetEditParamsDraft { spec } => {
+            let prev_km = app.canvas_dialogs.edit_params.draft.as_ref().and_then(km_draft_multiplicity_snapshot);
+            let next_km = km_draft_multiplicity_snapshot(&spec);
             app.canvas_dialogs.edit_params.draft = Some(*spec);
             app.canvas_dialogs.edit_params.sync_rule_flags_from_kind();
+            if let (Some(prev), Some(next)) = (prev_km, next_km) {
+                if prev.method != next.method {
+                    app.canvas_dialogs.edit_params.km_multiplicity_explicit = true;
+                } else if prev.mv_group_column != next.mv_group_column
+                    || prev.mv_group_columns != next.mv_group_columns
+                    || prev.selected_data_sets != next.selected_data_sets
+                {
+                    app.shell.canvas_dialogs.edit_params.sync_pending_km_default_multiplicity(app.session.document());
+                }
+            }
         }
         UiIntent::SetEditParamsActiveTab { tab } => {
             app.canvas_dialogs.edit_params.active_tab = tab;

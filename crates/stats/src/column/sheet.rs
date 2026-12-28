@@ -2,6 +2,14 @@
 //! and outlier analyses.
 //!
 //! References:
+//! - Royston, P. (1995). Remark AS R94: A remark on Algorithm AS 181: The W-test for normality.
+//!   *Applied Statistics*, 44(4), 547-551. `doi:10.2307/2986146`.
+//! - Rochon, J., Gondan, M., & Kieser, M. (2012). To test or not to test: Preliminary assessment
+//!   of normality when comparing two independent samples. *BMC Medical Research Methodology*, 12,
+//!   81. `doi:10.1186/1471-2288-12-81`.
+//! - Razali, N. M., & Wah, Y. B. (2011). Power comparisons of Shapiro-Wilk, Kolmogorov-Smirnov,
+//!   Lilliefors and Anderson-Darling tests. *Journal of Statistical Modeling and Analytics*, 2(1),
+//!   21-33.
 //! - Yeh, K. C., & Kwan, K. C. (1978). A comparison of numerical integrating algorithms by
 //!   trapezoidal, Lagrange, and spline approximation. *Journal of Pharmacokinetics and
 //!   Biopharmaceutics*, 6(1), 79-98. `doi:10.1007/bf01066064`.
@@ -227,34 +235,12 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
         }
     }
 
-    if desc.run_normality_battery || desc.normality_only {
-        let mut batteries = Vec::with_capacity(raw_series.len());
-        for (series, sorted) in raw_series.iter().zip(&sorted_series) {
-            batteries.push(normality_battery_with_sorted(&series.values, sorted, conf.alpha())?);
-        }
-        for (series, bat) in raw_series.iter().zip(&batteries) {
-            push_normality_battery_scalars(&mut res, (!series.is_x_column).then_some(series.data_set_index), bat);
-        }
-        res.tabs.push(build_normality_tab(&summaries, &batteries, p_fmt, conf.alpha()));
-        append_normality_checklist(&mut res.checklist, &summaries, &batteries, conf.alpha());
-    }
+    append_normality_and_qq_tabs(&mut res, &raw_series, &sorted_series, &summaries, desc, conf, p_fmt)?;
 
     if !desc.normality_only
         && let Some(mu0) = desc.hypothetical_value
     {
         append_one_sample_tab(&mut res, &raw_series, mu0, conf, p_fmt)?;
-    }
-
-    let want_normal_qq = desc.run_normality_battery || desc.normality_only || desc.emit_qq_tabs;
-    let want_lognormal_qq = desc.emit_qq_tabs || desc.normality_only;
-    if want_normal_qq || want_lognormal_qq {
-        let qq_series = compute_shared_qq_series(&raw_series, &sorted_series, want_normal_qq)?;
-        if want_normal_qq && let Some(qq_tab) = build_normal_qq_tab(&qq_series) {
-            res.tabs.push(qq_tab);
-        }
-        if want_lognormal_qq && let Some(ln_qq_tab) = build_lognormal_qq_tab(&qq_series) {
-            res.tabs.push(ln_qq_tab);
-        }
     }
 
     if !desc.normality_only {
@@ -1036,7 +1022,7 @@ fn finite_ratio_cell(val: Option<f64>) -> ResultCell {
     match val {
         Some(v) if v.is_finite() => num_cell(v),
         Some(v) if v.is_infinite() && v.is_sign_positive() => text_cell("> 1e308"),
-        _ => ResultCell::Empty,
+        _ => text_cell("\u{2014}"),
     }
 }
 
@@ -1122,32 +1108,88 @@ fn push_normality_battery_scalars(res: &mut ResultSheet, ds_idx: Option<usize>, 
     push_opt_scalar(res, "PLognormal", ds_idx, bat.prob_lognormal);
 }
 
+fn append_normality_and_qq_tabs(
+    res: &mut ResultSheet,
+    raw_series: &[IndexedRawSeries],
+    sorted_series: &[Vec<f64>],
+    summaries: &[DescriptiveSummary],
+    desc: &DescriptiveSpec,
+    conf: ConfidenceLevel,
+    p_fmt: PValueFormat,
+) -> Result<(), StatsError> {
+    let want_normal_qq = desc.run_normality_battery || desc.normality_only || desc.emit_qq_tabs;
+    let want_lognormal_qq = desc.emit_qq_tabs || desc.normality_only;
+    let (normal_qq, lognormal_qq) = if want_normal_qq || want_lognormal_qq {
+        let qq_series = compute_shared_qq_series(raw_series, sorted_series, want_normal_qq)?;
+        (want_normal_qq.then(|| build_normal_qq_tab(&qq_series)).flatten(), want_lognormal_qq.then(|| build_lognormal_qq_tab(&qq_series)).flatten())
+    } else {
+        (None, None)
+    };
+
+    if desc.normality_only
+        && let Some(qq_tab) = normal_qq.as_ref()
+    {
+        res.tabs.push(qq_tab.clone());
+    }
+    if desc.run_normality_battery || desc.normality_only {
+        let mut batteries = Vec::with_capacity(raw_series.len());
+        for (series, sorted) in raw_series.iter().zip(sorted_series) {
+            batteries.push(normality_battery_with_sorted(&series.values, sorted, conf.alpha())?);
+        }
+        for (series, bat) in raw_series.iter().zip(&batteries) {
+            push_normality_battery_scalars(res, (!series.is_x_column).then_some(series.data_set_index), bat);
+        }
+        res.tabs.push(build_normality_tab(summaries, &batteries, p_fmt, conf.alpha()));
+        append_normality_checklist(&mut res.checklist, summaries, &batteries, conf.alpha());
+    }
+    if !desc.normality_only
+        && let Some(qq_tab) = normal_qq
+    {
+        res.tabs.push(qq_tab);
+    }
+    if let Some(ln_qq_tab) = lognormal_qq {
+        res.tabs.push(ln_qq_tab);
+    }
+    Ok(())
+}
+
 fn build_normality_tab(summaries: &[DescriptiveSummary], batteries: &[NormalityBatteryResult], p_fmt: PValueFormat, alpha: f64) -> ResultTab {
     type OutcomeAccessor = fn(&NormalityBatteryResult) -> Option<&NormalityTestOutcome>;
     const TESTS: &[(&str, &str, OutcomeAccessor)] = &[
-        ("D'Agostino-Pearson K2", "D'Agostino-Pearson P", |b| b.dagostino_pearson.as_ref()),
         ("Shapiro-Wilk W", "Shapiro-Wilk P", |b| b.shapiro_wilk.as_ref()),
-        ("Anderson-Darling A2*", "Anderson-Darling P", |b| b.anderson_darling.as_ref()),
-        ("Kolmogorov-Smirnov D", "Kolmogorov-Smirnov P", |b| b.kolmogorov_smirnov.as_ref()),
-        ("Lognormal D'Agostino-Pearson K2", "Lognormal D'Agostino-Pearson P", |b| b.lognormal_dagostino_pearson.as_ref()),
         ("Lognormal Shapiro-Wilk W", "Lognormal Shapiro-Wilk P", |b| b.lognormal_shapiro_wilk.as_ref()),
+        ("Anderson-Darling A2*", "Anderson-Darling P", |b| b.anderson_darling.as_ref()),
+        ("D'Agostino-Pearson K2", "D'Agostino-Pearson P", |b| b.dagostino_pearson.as_ref()),
+        ("Kolmogorov-Smirnov D", "Kolmogorov-Smirnov P", |b| b.kolmogorov_smirnov.as_ref()),
         ("Lognormal Anderson-Darling A2*", "Lognormal Anderson-Darling P", |b| b.lognormal_anderson_darling.as_ref()),
+        ("Lognormal D'Agostino-Pearson K2", "Lognormal D'Agostino-Pearson P", |b| b.lognormal_dagostino_pearson.as_ref()),
         ("Lognormal Kolmogorov-Smirnov D", "Lognormal Kolmogorov-Smirnov P", |b| b.lognormal_kolmogorov_smirnov.as_ref()),
     ];
     let mut tab = TabBuilder::new("normality", "Normality & Lognormality Tests", ResultTabKind::Diagnostics)
-        .headers(summaries.iter().map(|s| s.label.as_str()))
-        .row("Number of impossible (<=0)", batteries.iter().map(|b| count_cell(b.n_impossible_nonpositive)));
+        .headers(summaries.iter().map(|s| s.label.as_str()));
+    let dash = || text_cell("\u{2014}");
     for &(stat_lbl, p_lbl, get) in TESTS {
-        tab.push_row(stat_lbl, batteries.iter().map(|b| get(b).map_or(ResultCell::Empty, |o| num_cell(o.statistic))))
-            .push_row(p_lbl, batteries.iter().map(|b| get(b).map_or(ResultCell::Empty, |o| p_cell_at_alpha(o.p_value, p_fmt, alpha))));
+        tab.push_row(stat_lbl, batteries.iter().map(|b| get(b).map_or_else(dash, |o| num_cell(o.statistic))))
+            .push_row(p_lbl, batteries.iter().map(|b| get(b).map_or_else(dash, |o| p_cell_at_alpha(o.p_value, p_fmt, alpha))));
     }
-    tab.row("Normal vs. Lognormal log-LR", batteries.iter().map(|b| opt_num_cell(b.normal_vs_lognormal_log_lr)))
-        .row("Likelihood ratio (Normal/Lognormal)", batteries.iter().map(|b| finite_ratio_cell(b.normal_vs_lognormal_lr)))
-        .row("Likelihood ratio (Lognormal/Normal)", batteries.iter().map(|b| finite_ratio_cell(b.lognormal_vs_normal_lr)))
-        .row("P(Normal)", batteries.iter().map(|b| opt_num_cell(b.prob_normal)))
-        .row("P(Lognormal)", batteries.iter().map(|b| opt_num_cell(b.prob_lognormal)))
-        .row("Preferred distribution", batteries.iter().map(|b| b.preferred_distribution.map_or(ResultCell::Empty, |p| text_cell(p.label()))))
-        .build()
+    tab.push_row("Number of impossible (<=0)", batteries.iter().map(|b| count_cell(b.n_impossible_nonpositive)))
+        .push_row("Normal vs. Lognormal log-LR", batteries.iter().map(|b| b.normal_vs_lognormal_log_lr.map_or_else(dash, num_cell)))
+        .push_row("Likelihood ratio (Normal/Lognormal)", batteries.iter().map(|b| finite_ratio_cell(b.normal_vs_lognormal_lr)))
+        .push_row("Likelihood ratio (Lognormal/Normal)", batteries.iter().map(|b| finite_ratio_cell(b.lognormal_vs_normal_lr)))
+        .push_row("P(Normal)", batteries.iter().map(|b| b.prob_normal.map_or_else(dash, num_cell)))
+        .push_row("P(Lognormal)", batteries.iter().map(|b| b.prob_lognormal.map_or_else(dash, num_cell)))
+        .push_row("Preferred distribution", batteries.iter().map(|b| b.preferred_distribution.map_or_else(dash, |p| text_cell(p.label()))))
+        .push_footnote(
+            "Shapiro-Wilk W (Royston 1995; 3 <= n <= 5000) is presented as the primary headline normality test; Anderson-Darling A2*, D'Agostino-Pearson K2 (n >= 8), and Kolmogorov-Smirnov (Lilliefors) remain accessible as secondary tests.",
+        );
+    let small_groups: Vec<String> = summaries.iter().filter(|s| s.n < 8).map(|s| format!("{} (n = {})", s.label, s.n)).collect();
+    if !small_groups.is_empty() {
+        tab.push_footnote(format!(
+            "Low-power note (n < 8 for {}): formal normality tests have very low power to detect departures from Gaussianity at small sample sizes (and D'Agostino-Pearson requires n >= 8); a non-rejecting P value does not confirm normality (Rochon et al. 2012; Razali & Wah 2011). Inspect the Q-Q output alongside study-design context.",
+            small_groups.join(", ")
+        ));
+    }
+    tab.build()
 }
 
 fn append_normality_checklist(
@@ -1156,6 +1198,18 @@ fn append_normality_checklist(
     batteries: &[NormalityBatteryResult],
     alpha: f64,
 ) {
+    let small_groups: Vec<(String, usize)> = summaries.iter().filter(|s| s.n < 8).map(|s| (s.label.clone(), s.n)).collect();
+    if let Some(min_n) = small_groups.iter().map(|(_, n)| *n).min() {
+        let group_list = small_groups.iter().map(|(lbl, n)| format!("{lbl} (n = {n})")).collect::<Vec<_>>().join(", ");
+        checklist.push(checklist_item(
+            "Normality test power (n < 8)",
+            ChecklistStatus::Info,
+            Some(format!("min n = {min_n} ({} group(s) with n < 8)", small_groups.len())),
+            format!(
+                "One or more groups have n < 8 ({group_list}). Formal normality tests have very low power at small sample sizes (and D'Agostino-Pearson requires n >= 8); a non-rejecting P value does not confirm normality (Rochon et al. 2012; Razali & Wah 2011). Inspect the Q-Q output alongside study-design context."
+            ),
+        ));
+    }
     for (s, b) in summaries.iter().zip(batteries.iter()) {
         if let Some(sw) = &b.shapiro_wilk {
             let p_clause = curvebook_stats_core::common::format_checklist_p_clause("p", sw.p_value);
@@ -1165,7 +1219,7 @@ fn append_normality_checklist(
                     ChecklistStatus::Warn,
                     Some(format!("Shapiro-Wilk W = {:.4}, {p_clause}", sw.statistic)),
                     format!(
-                        "Shapiro-Wilk W = {:.4}, {p_clause} indicates significant departure from Gaussian normality; inspect the Normal Q-Q and Normality & Lognormality Tests tabs.",
+                        "Shapiro-Wilk W = {:.4}, {p_clause} indicates departure from Gaussian normality; inspect the Normal Q-Q and Normality & Lognormality Tests tabs.",
                         sw.statistic
                     ),
                 ));
@@ -1174,7 +1228,7 @@ fn append_normality_checklist(
                     format!("Normality ({})", s.label),
                     ChecklistStatus::Info,
                     Some(format!("Shapiro-Wilk W = {:.4}, {p_clause}", sw.statistic)),
-                    "No violation detected by Shapiro-Wilk. Small samples can give this check low power.",
+                    "No violation detected by Shapiro-Wilk. A non-rejecting test does not confirm normality; small samples give low power.",
                 ));
             }
         }

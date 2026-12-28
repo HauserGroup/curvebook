@@ -31,7 +31,8 @@ use crate::power_wizard::PowerWizardState;
 
 pub use analysis_catalog::{
     ADVERTISED_ANALYZE_SEARCH_EXAMPLES, ANALYSIS_CATALOG, AnalysisCatalogItem, AnalysisCategory, analyze_search_matches, catalog_item_by_id,
-    curated_entry_ids_for_table_kind, default_analysis_kind_for_id, default_analysis_kind_for_table, normalize_analyze_search_text,
+    curated_entry_ids_for_table_kind, default_analysis_kind_for_id, default_analysis_kind_for_sheet, default_analysis_kind_for_table,
+    default_km_multiplicity_for_sheet, normalize_analyze_search_text,
 };
 pub use analyze_dialog::{
     AnalyzeDialogState, AnalyzeDuplicateChoice, DoseResponseXScale, DuplicateChoice, VariableCandidate, VariableRoleFilter,

@@ -87,6 +87,10 @@ pub struct EditAnalysisParametersState {
     /// `true` when `EditAnalysisParameters` stages an uncommitted first-run analysis (`analysis.run`).
     #[serde(default)]
     pub pending_create: bool,
+    /// `true` once the user explicitly edits Kaplan–Meier pairwise multiplicity in this modal
+    /// session so subsequent cohort/dataset selection changes preserve their choice.
+    #[serde(default)]
+    pub km_multiplicity_explicit: bool,
     /// Optional deferred `(source_result_sheet_id, tab_id)` extraction (`sheet.extractResultTab`)
     /// executed atomically before `analysis.run` on commit.
     #[serde(default)]
@@ -135,6 +139,7 @@ impl Default for EditAnalysisParametersState {
             synced_diag_homoscedasticity: None,
             synced_diag_influence: None,
             pending_create: false,
+            km_multiplicity_explicit: false,
             pending_extract: None,
         }
     }

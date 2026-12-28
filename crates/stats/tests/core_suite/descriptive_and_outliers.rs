@@ -784,7 +784,9 @@ fn descriptive_moments_finite_guards_grubbs_stringent_alpha_and_levene_checklist
     assert!(lev_metric.contains("< 0.0001"), "Levene checklist should show < 0.0001: {lev_metric}");
 
     let non_norm_sh = col_sheet("non-norm", &[("Skew", &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 100.0, 10_000.0])]);
-    let desc_res = run_kind(&non_norm_sh, AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("desc sheet");
+    let desc_res =
+        run_kind(&non_norm_sh, AnalysisKind::DescriptiveStats(DescriptiveSpec { run_normality_battery: true, ..DescriptiveSpec::default() }))
+            .expect("desc sheet");
     let norm_chk = desc_res.checklist.iter().find(|c| c.assumption.starts_with("Normality")).expect("normality checklist");
     let norm_metric = norm_chk.diagnostic_metric.as_deref().expect("normality metric");
     assert!(!norm_metric.contains("0.0000"), "Normality checklist must not collapse small p to 0.0000: {norm_metric}");
@@ -853,4 +855,54 @@ fn xy_descriptive_stats_include_x_column_toggle_and_non_xy_invariance() {
         run_kind(&col_sh, AnalysisKind::DescriptiveStats(DescriptiveSpec { include_x_column: true, ..DescriptiveSpec::default() })).unwrap();
     assert_eq!(tab_by_id(&rs_col_f, "desc-summary").column_headers, tab_by_id(&rs_col_t, "desc-summary").column_headers);
     assert_eq!(rs_col_f.scalars, rs_col_t.scalars);
+}
+
+#[test]
+fn descriptive_default_omits_normality_while_standalone_normality_leads_with_qq_shapiro_and_small_n_note() {
+    use curvebook_doc::ChecklistStatus;
+
+    let sh_large = col_sheet(
+        "col-norm-large",
+        &[("Ctrl", &[1.2, 1.8, 2.5, 3.9, 6.2, 10.5, 18.0, 31.0, 40.0]), ("Drug", &[2.1, 3.0, 4.4, 6.8, 10.2, 16.5, 25.0, 42.0, 55.0])],
+    );
+
+    // 1. Default DescriptiveStats does not run the normality battery or emit Q-Q tabs.
+    let desc_res = run_kind(&sh_large, AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
+    assert!(desc_res.tabs.iter().any(|t| t.id == "desc-summary"));
+    assert!(desc_res.tabs.iter().all(|t| t.id != "normality" && t.id != "normal-qq" && t.id != "lognormal-qq"));
+    assert!(desc_res.scalars.iter().all(|s| s.key != "ShapiroWilkW" && s.key != "DAgostinoPearsonK2"));
+
+    // 2. Standalone stats.normality leads cleanly with Normal Q-Q tab + Shapiro-Wilk as primary rows.
+    let norm_spec = DescriptiveSpec { run_normality_battery: true, normality_only: true, emit_qq_tabs: true, ..DescriptiveSpec::default() };
+    let norm_large = run_kind(&sh_large, AnalysisKind::DescriptiveStats(norm_spec.clone())).unwrap();
+    assert_eq!(norm_large.tabs[0].id, "normal-qq", "standalone normality must lead with Q-Q output");
+    assert_eq!(norm_large.tabs[1].id, "normality", "normality tests tab must follow Q-Q output");
+    let norm_tab = &norm_large.tabs[1];
+    assert_eq!(norm_tab.row_labels[0], "Shapiro-Wilk W", "Shapiro-Wilk W must be the headline primary test");
+    assert_eq!(norm_tab.row_labels[1], "Shapiro-Wilk P");
+    for secondary in ["Anderson-Darling A2*", "D'Agostino-Pearson K2", "Kolmogorov-Smirnov D"] {
+        assert!(norm_tab.row_labels.iter().any(|l| l == secondary), "secondary test `{secondary}` must remain accessible");
+    }
+    assert!(
+        norm_large.checklist.iter().all(|c| c.assumption != "Normality test power (n < 8)"),
+        "n >= 8 groups must not trigger the n < 8 low-power note"
+    );
+
+    // 3. Groups with n < 8 (including n = 5 and n = 2) run without blocking and emit SP7.3 Info low-power note.
+    let sh_small = col_sheet(
+        "col-norm-small",
+        &[("Tiny2", &[2.0, 4.0]), ("Small5", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("Ok9", &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0])],
+    );
+    let norm_small = run_kind(&sh_small, AnalysisKind::DescriptiveStats(norm_spec)).unwrap();
+    assert_eq!(norm_small.tabs[0].id, "normal-qq");
+    let small_chk = norm_small.checklist.iter().find(|c| c.assumption == "Normality test power (n < 8)").expect("SP7.3 n < 8 checklist item");
+    assert_eq!(small_chk.status, ChecklistStatus::Info, "low-power note must be non-blocking Info");
+    assert!(small_chk.explanation.contains("Tiny2 (n = 2)") && small_chk.explanation.contains("Small5 (n = 5)"));
+    assert!(small_chk.explanation.contains("does not confirm normality"));
+    let small_tab = tab_by_id(&norm_small, "normality");
+    assert!(small_tab.footnotes.iter().any(|f| f.contains("Low-power note (n < 8")));
+    // Unavailable normality cells on small n render explicit em-dash text rather than Empty
+    // (preventing all-Empty rows from being rendered as collapsible section headers).
+    assert_eq!(row_cell(small_tab, "Anderson-Darling A2*", 0), &ResultCell::Text(String::from("\u{2014}")));
+    assert_eq!(row_cell(small_tab, "D'Agostino-Pearson K2", 1), &ResultCell::Text(String::from("\u{2014}")));
 }

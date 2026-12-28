@@ -1,0 +1,139 @@
+use curvebook_doc::{
+    AnalysisKind, Cell, ChecklistStatus, DataSheet, MultiplicitySpec, ResultCell, SheetId, SurvivalAnalysisSpec, SurvivalTable, TableArchetype,
+};
+
+use crate::common::{cell_num, run_kind, tab_by_id};
+
+fn survival_sheet(id: &str, arms: &[(&str, &[(f64, bool)])]) -> DataSheet {
+    let total_rows: usize = arms.iter().map(|(_, obs)| obs.len()).sum();
+    let mut t = SurvivalTable::new(arms.len(), total_rows.max(1)).expect("survival table");
+    let mut row = 0_usize;
+    for (c, (title, obs)) in arms.iter().enumerate() {
+        t.cohorts[c].title = (*title).to_owned();
+        for &(time, event) in *obs {
+            t.times[row] = Cell::number(time);
+            t.cohorts[c].cells[row][0] = Cell::number(if event { 1.0 } else { 0.0 });
+            row += 1;
+        }
+    }
+    DataSheet::new(SheetId::new(id), id, TableArchetype::Survival(t)).expect("survival sheet")
+}
+
+fn km_default_kind() -> AnalysisKind {
+    AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+        log_rank_mantel_cox: true,
+        gehan_breslow_wilcoxon: false,
+        trend_test: false,
+        asymmetrical_greenwood_ci: true,
+        multiplicity: MultiplicitySpec::default(),
+        mv_time_column: None,
+        mv_status_column: None,
+        mv_group_column: None,
+        event_code: None,
+        censored_code: None,
+        treat_other_as: Default::default(),
+        ratio_median_ci: false,
+        mv_status_columns: Vec::new(),
+        mv_group_columns: Vec::new(),
+        compute_rmst: false,
+        rmst_horizon: None,
+    })
+}
+
+#[test]
+fn km_summary_surfaces_events_over_n_and_two_cohort_hr_leads_with_mantel_haenszel() {
+    // Moderate separation where Mantel-Haenszel and Pike O/E log-rank agree within 1.5x.
+    let sheet = survival_sheet(
+        "km-agreeing-hr",
+        &[
+            ("Vehicle", &[(2.0, true), (4.0, true), (6.0, false), (8.0, true), (10.0, true), (12.0, false)]),
+            ("Drug", &[(3.0, true), (5.0, false), (7.0, true), (9.0, true), (11.0, false), (14.0, true)]),
+        ],
+    );
+    let res = run_kind(&sheet, km_default_kind()).expect("km result");
+
+    // 1. km-summary surfaces per-cohort `Events / N` as the leading column.
+    let sum = tab_by_id(&res, "km-summary");
+    assert_eq!(sum.column_headers[0], "Events / N");
+    assert_eq!(sum.rows[0][0], ResultCell::Text(String::from("4 / 6")));
+    assert_eq!(sum.rows[1][0], ResultCell::Text(String::from("4 / 6")));
+    assert_eq!(cell_num(&sum.rows[0][1]), 6.0);
+    assert_eq!(cell_num(&sum.rows[0][2]), 4.0);
+
+    // 2. Hazard ratio tab leads with Mantel-Haenszel and labels O/E and Peto as approximations.
+    let hr_tab = tab_by_id(&res, "hazard-ratio");
+    assert_eq!(
+        hr_tab.column_headers,
+        vec!["Hazard ratio", "95% CI", "Median survival (A)", "95% CI (Median A)", "Median survival (B)", "95% CI (Median B)"]
+    );
+    assert_eq!(hr_tab.row_labels, vec!["Mantel-Haenszel", "Log-rank (O/E approx.)", "Peto one-step (approx.)"]);
+    let mh = res.lookup_scalar("Hazard ratio (Mantel-Haenszel)", None).expect("MH scalar");
+    let lr = res.lookup_scalar("Hazard ratio (log-rank)", None).expect("LR scalar");
+    let peto = res.lookup_scalar("Hazard ratio (Peto one-step)", None).expect("Peto scalar");
+    assert!((cell_num(&hr_tab.rows[0][0]) - mh).abs() < 1e-12);
+    assert!((cell_num(&hr_tab.rows[1][0]) - lr).abs() < 1e-12);
+    assert!((cell_num(&hr_tab.rows[2][0]) - peto).abs() < 1e-12);
+
+    // 3. Agreeing HRs (ratio <= 1.5) emit NO estimator-divergence checklist note.
+    let ratio = if mh >= lr { mh / lr } else { lr / mh };
+    assert!(ratio <= 1.5, "expected agreeing HRs <= 1.5, got {ratio}");
+    assert!(
+        res.checklist.iter().all(|c| !c.assumption.contains("Hazard ratio estimator divergence")),
+        "agreeing HRs must not emit divergence note: {:?}",
+        res.checklist
+    );
+}
+
+#[test]
+fn two_cohort_hr_divergence_note_emits_only_when_mh_and_oe_exceed_one_point_five_fold() {
+    // Strongly separated hazards: Arm A fails almost immediately while Arm B survives much longer,
+    // causing Pike O/E HR to attenuate relative to Mantel-Haenszel HR (ratio > 1.5).
+    let mut arm_a = Vec::new();
+    let mut arm_b = Vec::new();
+    for i in 1..=20 {
+        arm_a.push((i as f64, true));
+    }
+    for i in 1..=20 {
+        arm_b.push((18.0 + (i as f64) * 2.0, true));
+    }
+    let sheet = survival_sheet("km-diverging-hr", &[("HighRisk", &arm_a), ("LowRisk", &arm_b)]);
+    let res = run_kind(&sheet, km_default_kind()).expect("km diverging result");
+
+    let mh = res.lookup_scalar("Hazard ratio (Mantel-Haenszel)", None).expect("MH scalar");
+    let lr = res.lookup_scalar("Hazard ratio (log-rank)", None).expect("LR scalar");
+    assert!(mh.is_finite() && mh > 0.0 && lr.is_finite() && lr > 0.0);
+    let ratio = if mh >= lr { mh / lr } else { lr / mh };
+    assert!(ratio > 1.5, "fixture must trigger > 1.5x HR divergence; got mh={mh}, lr={lr}, ratio={ratio}");
+
+    let item =
+        res.checklist.iter().find(|c| c.assumption == "Hazard ratio estimator divergence").expect("diverging HRs must emit Info checklist note");
+    assert_eq!(item.status, ChecklistStatus::Info);
+    assert!(item.explanation.contains("Pike 1972"));
+    assert!(item.explanation.contains("Mantel & Haenszel 1959"));
+    assert!(item.explanation.contains("Royston & Parmar 2013"));
+    assert!(
+        !item.explanation.contains("Cox") && !item.explanation.contains("Pair with"),
+        "divergence note must stay factual and non-prescriptive (SP3.3/SP10.2): {}",
+        item.explanation
+    );
+    let hr_tab = tab_by_id(&res, "hazard-ratio");
+    assert!(hr_tab.footnotes.iter().any(|f| f.contains("Pike 1972") && f.contains("Royston & Parmar 2013")));
+
+    // Zero-event arm (non-estimable MH/LR): must NOT emit divergence note or fail, unavailable
+    // Mantel-Haenszel HR/CI cells render em-dash rather than blank Empty cells, and hr_tab
+    // explains why Mantel-Haenszel was omitted (SP10.3).
+    let zero_ev = survival_sheet(
+        "km-zero-ev",
+        &[("Events", &[(1.0, true), (2.0, true), (3.0, true)]), ("Censored", &[(4.0, false), (5.0, false), (6.0, false)])],
+    );
+    let res_zero = run_kind(&zero_ev, km_default_kind()).expect("zero-event arm runs cleanly");
+    assert!(res_zero.checklist.iter().all(|c| !c.assumption.contains("Hazard ratio estimator divergence")));
+    let zero_hr = tab_by_id(&res_zero, "hazard-ratio");
+    assert_eq!(zero_hr.rows[0][0], ResultCell::Text(String::from("\u{2014}")));
+    assert_eq!(zero_hr.rows[0][1], ResultCell::Text(String::from("\u{2014}")));
+    assert!(
+        zero_hr.footnotes.iter().any(|f| f.contains("Mantel-Haenszel hazard ratio and confidence interval are omitted")),
+        "omitted MH HR must carry an explanatory footnote (SP10.3): {:?}",
+        zero_hr.footnotes
+    );
+}

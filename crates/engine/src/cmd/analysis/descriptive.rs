@@ -737,9 +737,12 @@ pub(super) fn is_key_allowed_for_descriptive(kind: &AnalysisKind, key: &str, des
 pub(super) fn resolve_descriptive_shorthand(name: &str) -> Option<AnalysisKind> {
     let kind = match name {
         "descriptive" | "descriptive_stats" | "column_stats" => AnalysisKind::DescriptiveStats(DescriptiveSpec::default()),
-        "normality" | "normality_lognormality" | "lognormality" => {
-            AnalysisKind::DescriptiveStats(DescriptiveSpec { normality_only: true, ..DescriptiveSpec::default() })
-        }
+        "normality" | "normality_lognormality" | "lognormality" => AnalysisKind::DescriptiveStats(DescriptiveSpec {
+            run_normality_battery: true,
+            normality_only: true,
+            emit_qq_tabs: true,
+            ..DescriptiveSpec::default()
+        }),
         "outliers" | "outlier" | "rout" => AnalysisKind::OutlierDetection(OutlierSpec::Rout { fdr_q_percent: 1.0 }),
         "grubbs" => AnalysisKind::OutlierDetection(OutlierSpec::Grubbs { alpha: 0.05, iterative: false }),
         "bland_altman" | "stats.bland_altman" => AnalysisKind::BlandAltman(BlandAltmanSpec::default()),
