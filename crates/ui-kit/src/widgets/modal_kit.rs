@@ -648,12 +648,10 @@ where
             if spec.post_header_space > 0.0 {
                 ui.add_space(spec.post_header_space);
             }
-            let m = tokens.metrics;
-            let sep_h = if spec.footer_separator { m.space_xs * 2.0 + m.stroke_thin_pt + ui.spacing().item_spacing.y * 2.0 } else { 0.0 };
             match spec.scroll_mode {
                 ModalScrollMode::None => {
                     if spec.footer_reserve_pt > 0.0 {
-                        let body_h = (ui.available_height() - spec.footer_reserve_pt - sep_h - 4.0).max(72.0);
+                        let body_h = (ui.available_height() - spec.footer_reserve_pt - 6.0).max(72.0);
                         ui.allocate_ui(Vec2::new(inner_w, body_h), |ui| {
                             ui.set_width(inner_w);
                             ui.set_max_width(inner_w);
@@ -668,7 +666,7 @@ where
                     let header_h = (ui.cursor().top() - content_top).max(0.0);
                     let max_avail =
                         if !spec.fill_scroll_height && spec.max_size.y > 0.0 { (spec.max_size.y - header_h).max(0.0) } else { ui.available_height() };
-                    let body_h = spec.scroll_max_height.unwrap_or_else(|| (max_avail - spec.footer_reserve_pt - sep_h - 4.0).max(72.0));
+                    let body_h = spec.scroll_max_height.unwrap_or_else(|| (max_avail - spec.footer_reserve_pt - 6.0).max(72.0));
                     let scroll_w = (inner_w - gutter_pt.max(0.0)).max(160.0);
                     let _ = spec.muted_scroll_visuals;
                     let saved_scroll = super::apply_muted_scroll_visuals(ui, tokens);
