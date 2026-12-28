@@ -562,7 +562,7 @@ fn render_error_prop_and_preview(
         ErrorPropagationMode,
         bool,
     ),
-    mut draft_spec: Option<&mut AnalysisSpec>,
+    draft_spec: Option<&mut AnalysisSpec>,
 ) {
     let tokens = form.tokens;
     let from_edit = cx.from_edit;

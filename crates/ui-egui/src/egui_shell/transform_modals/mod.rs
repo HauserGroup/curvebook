@@ -41,9 +41,9 @@ use random_sample::{existing_saved_random_sample_seed, render_random_sample_body
 use remove_baseline::{render_remove_baseline_body, sync_remove_baseline_from_spec, validate_and_build_remove_baseline_spec};
 use simulate::{push_simulate_draft, render_simulate_body, validate_and_build_simulate_spec};
 use transform_values::{
-    apply_math_extra_patch, apply_math_patch, build_linear_scale_for_k, constant_k_unchanged, interchange_xy_enablement, is_log_x_transform,
-    is_specialist_y_transform, parse_math_slug, parse_zero_x_substitute, render_inline_hook_picker, render_transform_values_body,
-    saved_zero_x_substitute, zero_x_field_shown, zero_x_substitute_to_store,
+    apply_math_extra_patch, apply_math_patch, build_linear_scale_for_k, constant_k_unchanged, interchange_xy_enablement, is_specialist_y_transform,
+    parse_math_slug, parse_zero_x_substitute, render_inline_hook_picker, render_transform_values_body, saved_zero_x_substitute, zero_x_field_shown,
+    zero_x_substitute_to_store,
 };
 use transpose::render_transpose_body;
 
