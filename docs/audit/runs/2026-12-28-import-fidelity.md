@@ -1,7 +1,7 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 4 of 6 complete, moving to step 5 (independent review + blind search + `ci quick`) · updated 20:33 · deadline 00:08
-**So far:** guard proven (8 of 8 known bugs) · 14 found, 14 fixed
+**Now:** step 5 of 6, acting on `reviewer` (`F15`–`F19`, `F16` committed) and `blind-searcher` (`F20`–`F26`, reproducing/fixing) · updated 20:39 · deadline 00:08
+**So far:** guard proven (8 of 8 known bugs) · 26 found, 15 fixed (committed; `F15`/`F17`/`F18` fixes awaiting commit)
 **Decisions for you:** none
 
 ## Log
@@ -34,6 +34,11 @@
 - 20:29 `format-guard` fixed **F11** at the shared seam `crates/doc/src/cell.rs` (`parse_import_number`, 1,081 LOC) + `crates/format/tests/format_suite/import_fidelity_guard.rs` (1,218 LOC) with red-first evidence (`(Number(0.0), Text("1e-999"))`). `cargo test --locked -p curvebook-doc -p curvebook-format-core`: `doc` 124 unit + 113 `doc_suite` + 1 doc-test passed, `format-core` 79 unit passed; `cargo test --locked -p curvebook-format --test format_suite import_fidelity_guard_`: 9/9 passed; `clippy --all-targets -- -D warnings` exit 0.
 - 20:30 `prover` proved **CB-2115** on `.cb-worktrees/proof-2026-12-28-5a9` (`5a9cbe622`, zero adaptations): `CARGO_TARGET_DIR=/tmp/cb-run-2026-12-28-proof-5a9 CARGO_INCREMENTAL=0 cargo test --locked -p curvebook-ui-egui --test ui_shell_suite import_fidelity_guard_plate_ -- --nocapture` -> `running 7 tests` · `FAILED. 1 passed; 6 failed; 0 ignored; 0 measured; 753 filtered out; finished in 0.07s` (compile ~2m18s, exit `101`). Isolating test `import_fidelity_guard_plate_reader_flags_and_blank_col1_matrix` (passed on today's code) failed: ``matrix 8x12 Csv None AllBlank: well coordinate mismatch (["A1: got=Some(1002.0) want=None", "A2: got=Some(1003.0) want=Some(1002.0)", ...])``. **All 8 of 8 known bugs in `docs/audit/classes.md` are now proven caught.** (`plate-guard` is verifying F12–F14 fixes.)
 - 20:33 `plate-guard` fixed **F12**, **F13**, and **F14** in `crates/ui-egui/src/import_state/` (`preview_infer.rs` 406 LOC, `preview_eval.rs` 808 LOC) + clippy cleanup in `import_fidelity_plate.rs` (602 LOC). `cargo test --locked -p curvebook-ui-egui --lib import_state`: 23/23 passed; `import_separators`: 2/2 passed; `clippy --lib --test ui_shell_suite -- -D warnings` exit 0; `import_fidelity_guard_plate_`: 7/7 passed in 0.05s. Step 4 complete (14/14 fixed); moving to Step 5.
+- 20:34 `format-guard` consolidated verification of `curvebook-format` on `c27092dda`: 12 unit + 253 `format_suite` (9/9 `import_fidelity_guard_*`) passed; `clippy --all-targets -- -D warnings` exit 0.
+- 20:36 `reviewer` adversarial audit of `git diff origin/main` found **F15–F19** (zero `AGENTS.md` hard-rule violations; `format-pzfx/tests/proptest-regressions/import_fidelity_guard.txt` confirmed valid).
+- 20:37 `blind-searcher` (staying strictly blind) found **7 real violations (F20–F26)** across `engine`, `transform`, `format-pzfx`, and `ui-egui`; `transform-fix`, `engine-fix`, `pzfx-guard`, `archive-guard`, `xlsx-guard`, `plate-guard`, and `format-guard` are reproducing/fixing them.
+- 20:39 `format-guard` fixed **F16** in `crates/format-core/src/csv/import.rs` (1,191 LOC): `clippy --all-targets -- -D warnings` exit 0, 79/79 `format-core` tests passed.
+- 20:39 `archive-guard` (#79) and `xlsx-guard` (#80) reported fixes for **F15/F18 (`format-archive`)** and **F17 (`format-xlsx`)** (awaiting next commit batch).
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
@@ -129,5 +134,77 @@
 - Location: `crates/ui-egui/src/import_state/preview_eval.rs:706`
 - What the user sees: A 13-column plate with explicit `"Row,1,2,...,12"` header (`header_rows=1, has_row_titles=false`) and numeric-like row labels `1..8` is promoted to 384-well and places row label `"1"` into well `A1`.
 - Detected by: `import_fidelity_guard_plate_numeric_row_labels_with_row_header_not_shifted`.
+
+### F15: `.prism` `VariableDataSet` `cellAttributes` `subtract_row_sets` regression and disjoint lone flags
+- Severity: P1 · State: open (fix reported in #79, awaiting commit)
+- Location: `crates/format-archive/src/schema_meta.rs:303-338`
+- What the user sees: Because `subtract_row_sets` unconditionally lets any `explicit_numeric` interval beat any `non_numeric` interval regardless of entry order, `[{"rows":"0~4","attributes":["NUMERIC"]},{"rows":"2","attributes":[]}]` silently flips row 2 (`"123"`) to `Number(123.0)`. Conversely, a lone non-overlapping `{"rows":"2","attributes":["EXCLUDED"]}` (no `NUMERIC` entry) silently flips row 2 (`"12.5"`) to `Text("12.5")`.
+- Detected by: `reviewer` (#68).
+
+### F16: CSV `detect_decimal_comma_split_columns` missed Unicode minus, mixed quoted, and headerless splits
+- Severity: P2 · State: fixed (`is_decimal_comma_fragment` now strips `['-', '+', '\u{2212}']`; mixed quoted + unquoted rows count quoted numeric cells via `parse_import_number`; headerless rows warn when all non-empty rows are even-length unquoted numeric pairs; 79/79 `format-core` tests pass, clippy clean)
+- Location: `crates/format-core/src/csv/import.rs:866-901` (1,191 LOC)
+- Smallest cases: `"1,5,2,5\n3,5,4,5\n"` (`header_rows: 0`); `"A,B\n\u{2212}1,5,\u{2212}2,5\n"`; `"A,B\n\"1,5\",2,5\n"`.
+- Detected by: `reviewer` (#68).
+
+### F17: `.xlsx` `scripted_number_markup` flattens underflowing/overflowing scientific bases (`F5` × `F11`)
+- Severity: P2 · State: open (fix reported in #80, awaiting commit)
+- Location: `crates/format-xlsx/src/xlsx/script_runs.rs:75-101`
+- What the user sees: After `F11`, `parse_numeric_text_cell("1e-999")` and `"1e400"` return `None`, so `1e-999<sup>a</sup>` and `1e400<sup>a</sup>` flatten to `"1e-999a"` / `"1e400a"` with zero warning. (Non-standalone prose/units like `"10 mg<sup>b</sup>"` also flatten by existing contract.)
+- Detected by: `reviewer` (#68).
+
+### F18: Sibling `parse::<f64>()` underflow gaps and `parse_external_cell_token` dropping `excluded`
+- Severity: P2 · State: open (`format-archive` part reported in #79 awaiting commit; `ui-egui` part assigned to `plate-guard`)
+- Locations: `crates/format-archive/src/import/external.rs:698-706`, `crates/ui-egui/src/import_state/preview_eval.rs:802,805` (`parse_plate_cell_opt`), `crates/ui-egui/src/import_state/commit/preview.rs:501` (`parse_row_predicate_threshold`), `crates/format-archive/src/analyses/transform_cache.rs:122`
+- What the user sees: Under comma-decimal locale, `parse_plate_cell_opt("1e-999")` hits bare `.parse::<f64>()` and returns `Some(0.0)`; `parse_row_predicate_threshold("1e-999")` silently returns `Some(0.0)`; `parse_external_cell_token` discarded `cell.excluded` when returning `Cell::text(...)`.
+- Detected by: `reviewer` (#68).
+
+### F19: `headers_are_sequential_1_to_n` ignores row-width mismatches
+- Severity: P3 · State: open (assigned to `plate-guard`)
+- Location: `crates/ui-egui/src/import_state/preview_eval.rs:715-724`
+- What the user sees: When `table.headers` is `["1",..,"12"]` (len 12) while data rows have 13 cols (`["A","101",..,"112"]`), `"A"` is treated as well `A1` and every well shifts right by 1; conversely `["Row","1",..,"12"]` with 12-col rows returns `true`.
+- Detected by: `reviewer` (#68).
+
+### F20: `table.importCsv` (`replace: true`, no `filter`, `extract_preamble_info: false`) drops all warnings and skips decimal-comma-split detection
+- Severity: P1 · State: open (reproducing/fixing in `engine-fix`)
+- Location: `crates/engine/src/cmd/table/import/csv.rs:293-312`, `crates/format-core/src/csv/import.rs:634-645`
+- What the user sees: `import_csv_to_datasheet` discards warnings and `table.importCsv` hardcodes `warnings = Vec::new()`. `5.3*`/`n/d*` on `MultipleVariables` become active text with `warnings: []`, and `A,B\n1,5,2,5\n` splits into 4 columns with no warning.
+- Detected by: `blind-searcher` (#73).
+
+### F21: `table.importCsv` suppresses all `CoercedValue` warnings when `convert_x_time_unit` is set
+- Severity: P1 · State: open (reproducing/fixing in `engine-fix`)
+- Location: `crates/engine/src/cmd/table/import/csv.rs:305-309,651-656`
+- What the user sees: `.filter(|w| convert_unit.is_none() || w.kind != ImportWarningKind::CoercedValue)` drops unrelated warnings such as decimal-comma-split `CoercedValue` on `"Time,Y\n0:01,1,5\n0:02,2,5\n"`.
+- Detected by: `blind-searcher` (#73).
+
+### F22: Live `.xlsx` link with `has_row_titles: true` and `row_match: { column: 0, drop_column: true }` double-removes column 0
+- Severity: P1 · State: open (reproducing/fixing in `transform-fix`)
+- Location: `crates/transform/src/import.rs:777-796`
+- What the user sees: Row `["BatchA", 10, 20]` loses `Control` header and shifts data left (`row_titles = ["10"]`, `Control = 20`) with no warning.
+- Detected by: `blind-searcher` (#73).
+
+### F23: Live `.xlsx` links (`import_layout: true`) unconditionally truncate column headers at `:`
+- Severity: P1 · State: open (reproducing/fixing in `transform-fix`)
+- Location: `crates/transform/src/import.rs:1615-1627` (`validate_propagated_headers`)
+- What the user sees: Headers `["Dilution 1:10", "Dilution 1:10", "Dilution 1:100", "Dilution 1:100"]` are both truncated to `"Dilution 1"` with no warning instead of using `strip_known_subcolumn_suffix`.
+- Detected by: `blind-searcher` (#73).
+
+### F24: `pivot_tidy_long_to_datasheet` silently drops `excluded` on `*`-marked missing tokens
+- Severity: P2 · State: open (reproducing/fixing in `transform-fix`)
+- Location: `crates/transform/src/tidy.rs:247-258`
+- What the user sees: `NA*`, `*`, `N/A*`, `NULL*`, `NaN*` become `Cell { value: Empty, excluded: false }` with no warning (unlike `crates/doc/src/delimited.rs:581-589`).
+- Detected by: `blind-searcher` (#73).
+
+### F25: `.pzfx` `MultipleVariables` coerces `MVType="Label"`/`"Categorical"` leading-zero IDs to numbers
+- Severity: P2 · State: open (reproducing/fixing in `pzfx-guard`)
+- Location: `crates/format-pzfx/src/import/mod.rs:958-965`, `crates/format-pzfx/src/import/cell_parse.rs:592-625`
+- What the user sees: `"007"` and `"0012"` under `MVType="Label"` lose leading zeros and import as `Number(7.0)` / `Number(12.0)` with no warning.
+- Detected by: `blind-searcher` (#73).
+
+### F26: UI wizard/reshape commits drop `outcome.warnings` and re-serialize cells lossily
+- Severity: P2 · State: open
+- Location: `crates/ui-egui/src/import_state/commit/mod.rs:218-355`, `commit/paste.rs:442-455`, `egui_shell/import_wizard/wizard_stages/preview.rs:726-749`
+- What the user sees: `ImportCommitMode::Wizard` and `ImportCommitMode::Reshape` never call `record_import_warnings*`; excluded empty cells serialize as `""`, unquoted `"NA"` re-parses as `Empty`, and excluded `"foo*"` loses its literal `*`.
+- Detected by: `blind-searcher` (#73).
 
 ## Final report
