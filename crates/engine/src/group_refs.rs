@@ -10,8 +10,8 @@
 //! the project is opened.
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ComparedCell, DataSheet, ErrorCode, FactorialAnovaSpec, LevelNumbering, MultiplicitySpec, ProjectDocument,
-    ResultSheet, SheetId, SurvivalAnalysisSpec, TableArchetype, TableKind, has_level_references, settle_level_references,
+    AnalysisKind, AnalysisSpec, ComparedCell, DataSheet, ErrorCode, FactorialAnovaSpec, LevelNumbering, MultiplicitySpec, NonlinearFitSpec,
+    ProjectDocument, ResultSheet, SheetId, SurvivalAnalysisSpec, TableArchetype, TableKind, has_level_references, settle_level_references,
 };
 
 use crate::EngineError;
@@ -29,8 +29,26 @@ fn current_level_numbering(source: &DataSheet, analysis: &AnalysisSpec) -> Optio
         AnalysisKind::Survival(spec @ SurvivalAnalysisSpec::KaplanMeier { .. }) => {
             curvebook_stats::survival::kaplan_meier_level_numbering(source, analysis, spec).map(|n| vec![n])
         }
+        AnalysisKind::NonlinearRegression(spec) => curve_level_numbering(source, spec).map(|n| vec![n]),
         _ => None,
     }
+}
+
+/// Groups behind the curves of a fit with one response; `None` when a curve is not one group.
+fn curve_level_numbering(source: &DataSheet, spec: &NonlinearFitSpec) -> Option<LevelNumbering> {
+    let responses: Vec<usize> = if spec.mv_y_columns.is_empty() { spec.mv_y_column.into_iter().collect() } else { spec.mv_y_columns.clone() };
+    if responses.len() != 1 {
+        return None;
+    }
+    let curves = curvebook_fit::extract_datasets_from_sheet_multi(source, &[], &spec.mv_group_columns, &spec.mv_x_columns, &responses).ok()?;
+    // Curves are numbered in order, and a label joins one level per group column.
+    let level_names = |label: &str| -> Option<Vec<String>> {
+        let names: Vec<String> =
+            if spec.mv_group_columns.len() == 1 { vec![label.to_owned()] } else { label.split(" | ").map(str::to_owned).collect() };
+        (names.len() == spec.mv_group_columns.len()).then_some(names)
+    };
+    let levels = curves.iter().map(|curve| level_names(&curve.label)).collect::<Option<Vec<_>>>()?;
+    Some(LevelNumbering { columns: spec.mv_group_columns.clone(), levels })
 }
 
 /// Store the factor and the level names behind the group numbers of `analysis`, and move the numbers

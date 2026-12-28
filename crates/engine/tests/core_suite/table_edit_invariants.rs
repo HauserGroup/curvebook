@@ -165,7 +165,10 @@ fn column_world() -> World {
         "transform.run",
         &[
             ("log", json!({ "kind": "math", "y_transform": "log10" })),
-            ("norm", json!({ "kind": "normalize", "zero_anchor": { "FixedValue": 0.0 }, "hundred_anchor": { "ControlColumnMean": { "column": 3 } } })),
+            (
+                "norm",
+                json!({ "kind": "normalize", "zero_anchor": { "FixedValue": 0.0 }, "hundred_anchor": { "ControlColumnMean": { "column": 3 } } }),
+            ),
             ("base", json!({ "kind": "remove_baseline", "baseline_columns": [1], "operation": "difference" })),
             ("part", json!({ "kind": "select_and_transform", "target_archetype": "Column", "selected_data_sets": [4, 1, 3] })),
         ],
@@ -192,13 +195,34 @@ fn column_world() -> World {
 fn pair_world() -> World {
     let mut s = table("column", &["Alfa", "Bravo"], 9, 1);
     fill(&mut s, 9, 2, 1, |r, c, k| json!(value(r, [2, 0][c], k)));
-    let kinds = ["unpaired_t", "welch_t", "paired_t", "mann_whitney", "wilcoxon", "bland_altman", "passing_bablok", "roc", "one_way_anova", "descriptive_stats"];
+    let kinds = [
+        "unpaired_t",
+        "welch_t",
+        "paired_t",
+        "mann_whitney",
+        "wilcoxon",
+        "bland_altman",
+        "passing_bablok",
+        "roc",
+        "one_way_anova",
+        "descriptive_stats",
+    ];
     let analyses: Vec<(&str, Value)> = kinds.iter().map(|kind| (*kind, json!({ "kind": kind }))).collect();
     run_all(&mut s, "stats.run", &analyses);
     graph(&mut s, "g", "column", Some(("unpaired_t", 0)));
     let mut edits = layout_edits(9, 2, &by_column(&[0]));
     edits.push(rename("table.setGroupTitles", json!({ "sheet_id": "d", "title": "Zulu" }), "Bravo", "Zulu"));
     World { name: "pair", base: s, edits }
+}
+
+/// Row t tests that compare the first two data sets with replicates, or two halves of single columns.
+fn row_test_world(kind: &'static str, titles: &[&str], replicates: usize) -> World {
+    let cols = titles.len();
+    let mut s = table(kind, titles, 4, replicates);
+    ok_cmd(&mut s, "table.setRowTitles", json!({ "sheet_id": "d", "titles": ["Quartz", "Topaz", "Beryl", "Mica"] }));
+    fill(&mut s, 4, cols, replicates, |r, c, k| json!(value(r, [2, 0, 3, 1][c], k)));
+    run_all(&mut s, "stats.run", &[("rows", json!({ "kind": "multiple_row_t_tests" }))]);
+    World { name: kind, base: s, edits: layout_edits(4, cols, &[]) }
 }
 
 /// X with one or two Y columns and analyses that take them without naming them.
@@ -241,7 +265,9 @@ fn grouped_world() -> World {
             ("tukey", two_way(json!({ "multiplicity": "tukey" }))),
             (
                 "cells",
-                two_way(json!({ "multiplicity": "bonferroni", "comparison_family_mode": "preselected_pairs", "preselected_pairs": [[1, 6], [4, 15]] })),
+                two_way(
+                    json!({ "multiplicity": "bonferroni", "comparison_family_mode": "preselected_pairs", "preselected_pairs": [[1, 6], [4, 15]] }),
+                ),
             ),
             (
                 "three-way",
@@ -338,12 +364,36 @@ fn variables_world() -> World {
             ("km-pairs", km(json!({ "mv_group_column": 1, "selected_pairs": [[0, 2], [1, 3]] }))),
             ("km-composite", km(json!({ "mv_group_columns": [1, 4], "control_column": 0 }))),
             ("site-t", json!({ "kind": "unpaired_t", "mv_group_column": 4, "mv_response_column": 0 })),
-            ("glm", json!({ "kind": "glm", "family": "linear", "response_column": 0, "predictor_columns": [1, 2], "reference_levels": [[1, "Vehicle"]] })),
+            (
+                "glm",
+                json!({ "kind": "glm", "family": "linear", "response_column": 0, "predictor_columns": [1, 2], "reference_levels": [[1, "Vehicle"]] }),
+            ),
             ("glm-default", json!({ "kind": "glm", "family": "linear", "response_column": 0, "predictor_columns": [1, 2] })),
-            ("cox", json!({ "kind": "cox_ph", "time_column": 0, "status_column": 3, "predictor_columns": [1, 2], "reference_levels": [[1, "Vehicle"]] })),
+            (
+                "cox",
+                json!({ "kind": "cox_ph", "time_column": 0, "status_column": 3, "predictor_columns": [1, 2], "reference_levels": [[1, "Vehicle"]] }),
+            ),
             ("manova", json!({ "kind": "manova", "group_column": 1, "response_columns": [0, 2, 5] })),
             ("desc", json!({ "kind": "descriptive_stats", "selected_data_sets": [2] })),
             ("bland", json!({ "kind": "bland_altman", "column_a": 2, "column_b": 5 })),
+        ],
+    );
+    let fit = |extra: Value| {
+        let mut out = json!({ "kind": "straight_line", "mv_group_columns": [1], "mv_x_columns": [2], "mv_y_column": 0 });
+        out.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        out
+    };
+    run_all(
+        &mut s,
+        "fit.run",
+        &[
+            (
+                "curves",
+                fit(
+                    json!({ "parameter_contrasts": { "family": { "VsControl": { "control_dataset_index": 0 } }, "adjustment": "Holm", "prefer_profile_ci": false } }),
+                ),
+            ),
+            ("curve-constants", fit(json!({ "parameter_rules": [{ "name": "Slope", "scope": { "PerDatasetConstant": [[0, 0.1], [2, 0.4]] } }] }))),
         ],
     );
     let mut edits = layout_edits(0, 6, &by_column(&[0, 1, 2]));
@@ -357,7 +407,12 @@ fn variables_world() -> World {
     edits.push(edit("table.setCategoricalOrder", json!({ "sheet_id": "d", "title": "Site", "levels": ["South", "North"] })));
     edits.push(rename("table.recodeLevels", json!({ "sheet_id": "d", "title": "Dose", "mappings": { "Vehicle": "Zulu" } }), "Vehicle", "Zulu"));
     edits.push(rename("table.recodeLevels", json!({ "sheet_id": "d", "title": "Dose", "mappings": { "Middle": "Amber" } }), "Middle", "Amber"));
-    edits.push(edit("table.excludeCells", json!({ "sheet_id": "d", "row": 0, "col": 5, "excluded": false })));
+    edits.extend(["Vehicle", "Middle"].map(|level| Edit {
+        command: "table.excludeCells",
+        params: json!({ "level": level }),
+        renames: Vec::new(),
+        effect: Effect::ExcludeAndRestore,
+    }));
     World { name: "variables", base: s, edits }
 }
 
@@ -381,7 +436,10 @@ fn xy_world() -> World {
         "transform.run",
         &[
             ("log", json!({ "kind": "math", "y_transform": "log10" })),
-            ("norm", json!({ "kind": "normalize", "zero_anchor": { "FixedValue": 0.0 }, "hundred_anchor": { "ControlColumnMean": { "column": 3 } } })),
+            (
+                "norm",
+                json!({ "kind": "normalize", "zero_anchor": { "FixedValue": 0.0 }, "hundred_anchor": { "ControlColumnMean": { "column": 3 } } }),
+            ),
             ("base", json!({ "kind": "remove_baseline", "baseline_columns": [2], "operation": "difference" })),
         ],
     );
@@ -466,11 +524,19 @@ fn result_facts(doc: &ProjectDocument, res: &ResultSheet) -> Seen {
         facts.entry(format!("P: {a} and {b}")).or_default().push(c.raw_p_or_q);
     }
     let source = res.analysis.source_sheet_id.as_ref();
-    // The numbers of survival curves count groups, and their keys already name the group.
-    let by_column = source.filter(|_| !matches!(res.analysis.kind, AnalysisKind::Survival(_)));
+    for label in res.tabs.iter().filter(|tab| tab.id == "curve_parameter_contrasts").flat_map(|tab| &tab.row_labels) {
+        facts.insert(format!("contrast {label}"), Vec::new());
+    }
+    // These numbers count groups, not columns.
+    let by_column = source.filter(|_| match &res.analysis.kind {
+        AnalysisKind::Survival(_) => false,
+        AnalysisKind::NonlinearRegression(fit) => fit.mv_group_columns.is_empty(),
+        _ => true,
+    });
     for entry in &res.scalars {
         // Durbin-Watson is about the order of the rows, and the trend test gives an empty level its own score.
-        if entry.key.starts_with("Durbin") || entry.key.starts_with("Cochran-Armitage") {
+        // The leading contrast is whichever comes first.
+        if ["Durbin", "Cochran-Armitage", "contrast_leading"].iter().any(|prefix| entry.key.starts_with(prefix)) {
             continue;
         }
         let column = by_column.zip(entry.data_set_index).map(|(sheet, col)| column_name(doc, sheet, col));
@@ -479,7 +545,9 @@ fn result_facts(doc: &ProjectDocument, res: &ResultSheet) -> Seen {
         }
         let of = column.map_or_else(String::new, |name| format!(" of {name}"));
         // Reordered levels may turn a sign around; the comparisons above check the direction.
-        facts.entry(format!("{}{of}", entry.key)).or_default().push(entry.value.abs());
+        // `[DS2]` is the position of a curve.
+        let key = entry.key.split(" [DS").next().unwrap_or_default();
+        facts.entry(format!("{key}{of}")).or_default().push(entry.value.abs());
     }
     if let Some(data) = &res.analyzable_data {
         for col in 0..data.archetype.column_count() {
@@ -519,7 +587,10 @@ fn graph_facts(doc: &ProjectDocument, graph: &GraphSheet) -> Seen {
         }
         let pair = BTreeSet::from([bracket.group_a, bracket.group_b]);
         let named = res.pairwise_comparisons.iter().find(|c| BTreeSet::from([c.group_a, c.group_b]) == pair);
-        let names = named.map_or_else(|| String::from("nothing"), |c| BTreeSet::from([c.label_a.as_str(), c.label_b.as_str()]).into_iter().collect::<Vec<_>>().join(" and "));
+        let names = named.map_or_else(
+            || String::from("nothing"),
+            |c| BTreeSet::from([c.label_a.as_str(), c.label_b.as_str()]).into_iter().collect::<Vec<_>>().join(" and "),
+        );
         facts.insert(format!("bracket over {names}"), named.map(|c| c.raw_p_or_q).into_iter().collect());
     }
     Seen::Facts(facts)
@@ -623,6 +694,17 @@ fn apply(s: &mut Session, e: &Edit) -> bool {
 fn set_excluded(s: &mut Session, params: &Value, excluded: bool) {
     let table = &ds(s, "d").archetype;
     let (rows, cols) = (table.row_count(), table.column_count());
+    if let Some(level) = params.get("level").and_then(Value::as_str) {
+        // All responses of one dose; both columns are found by name because edits move them.
+        let named = |name: &str| (0..cols).find(|col| table.column_title(*col) == Some(name)).unwrap();
+        let (response, dose) = (named("Response"), named("Dose"));
+        let holds = |row: &usize| cell_val(s, "d", *row, dose, 0).is_some_and(|c| c.value == CellValue::Text(level.to_owned()));
+        let cells: Vec<Value> = (0..rows).filter(holds).map(|row| json!({ "row": row, "col": response })).collect();
+        if !cells.is_empty() {
+            ok_cmd(s, "table.excludeCells", json!({ "sheet_id": "d", "cells": cells, "excluded": excluded }));
+        }
+        return;
+    }
     let line = |axis: &str| params.get(axis).and_then(Value::as_u64).map(|at| at as usize);
     let (rows, cols) = match (line("row"), line("col")) {
         (Some(row), _) => (row..row + 1, 0..cols),
@@ -630,7 +712,8 @@ fn set_excluded(s: &mut Session, params: &Value, excluded: bool) {
         _ => (0..0, 0..0),
     };
     let reps = subcolumns(s);
-    let cells: Vec<Value> = rows.flat_map(|row| cols.clone().flat_map(move |col| (0..reps).map(move |rep| json!({ "row": row, "col": col, "subcol": rep })))).collect();
+    let cells: Vec<Value> =
+        rows.flat_map(|row| cols.clone().flat_map(move |col| (0..reps).map(move |rep| json!({ "row": row, "col": col, "subcol": rep })))).collect();
     ok_cmd(s, "table.excludeCells", json!({ "sheet_id": "d", "cells": cells, "excluded": excluded }));
 }
 
@@ -641,7 +724,7 @@ fn subcolumns(s: &Session) -> usize {
 /// Comparisons in `after` that `before` did not have.
 fn new_comparisons(before: &Seen, after: &Seen) -> Option<String> {
     let (Seen::Facts(before), Seen::Facts(after)) = (before, after) else { return None };
-    let gained: Vec<&String> = after.keys().filter(|k| k.starts_with("P: ") && !before.contains_key(*k)).collect();
+    let gained: Vec<&String> = after.keys().filter(|k| (k.starts_with("P: ") || k.starts_with("contrast ")) && !before.contains_key(*k)).collect();
     (!gained.is_empty()).then(|| format!("without that data it compares {:?}", &gained[..gained.len().min(4)]))
 }
 
@@ -649,7 +732,7 @@ fn new_comparisons(before: &Seen, after: &Seen) -> Option<String> {
 fn lost_comparisons(before: &Seen, after: &Seen) -> Option<String> {
     match (before, after) {
         (Seen::Facts(before), Seen::Facts(after)) => {
-            let named = |k: &&String| k.starts_with("P: ") || k.starts_with("bracket ") || k.starts_with("series ");
+            let named = |k: &&String| k.starts_with("P: ") || k.starts_with("contrast ") || k.starts_with("bracket ") || k.starts_with("series ");
             let lost: Vec<&String> = before.keys().filter(named).filter(|k| !after.contains_key(*k)).collect();
             let now: Vec<&String> = after.keys().filter(named).filter(|k| !before.contains_key(*k)).collect();
             (!lost.is_empty()).then(|| format!("with more data it lost {:?}, gained {:?}", &lost[..lost.len().min(4)], &now[..now.len().min(4)]))
@@ -729,6 +812,12 @@ fn layout_edits_keep_what_a_column_table_compares() {
 #[test]
 fn layout_edits_keep_what_a_pair_table_compares() {
     guard(&pair_world(), &[]);
+}
+
+#[test]
+fn layout_edits_keep_what_row_tests_compare() {
+    guard(&row_test_world("grouped", &["Alfa", "Bravo"], 3), &[]);
+    guard(&row_test_world("column", &["Alfa", "Bravo", "Carla", "Delta"], 1), &[]);
 }
 
 #[test]

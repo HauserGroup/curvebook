@@ -132,8 +132,8 @@ const fn two_group_method_is_one_sample(method: curvebook_doc::TwoGroupMethod) -
     }
 }
 
-/// When a wide `TwoGroupComparison` or ROC curve has an empty `selected_data_sets` (which implicitly selects
-/// the first 1 or 2 data columns) and a column edit shifts those columns, materialize the mapped
+/// When a wide `TwoGroupComparison`, ROC curve or set of row t tests has an empty `selected_data_sets`
+/// (which implicitly selects the first columns, or splits all columns into two halves) and a column edit shifts those columns, materialize the mapped
 /// column indices so the analysis keeps comparing the original groups (`CB-1644`).
 fn materialize_shifted_first_columns(spec: &mut AnalysisSpec, plan: &ConversionColPlan, source_meta: &SourceRemapMeta) -> bool {
     if !spec.selected_data_sets.is_empty() || plan.x_injected_at_col0 {
@@ -144,10 +144,16 @@ fn materialize_shifted_first_columns(spec: &mut AnalysisSpec, plan: &ConversionC
             if two_group_method_is_one_sample(tg.method) { 1 } else { 2 }
         }
         AnalysisKind::RocCurve(_) => 2,
+        // Tables with replicates compare the first two data sets; other tables compare two halves of all columns.
+        AnalysisKind::MultipleRowTTests(_) => match plan.target_table_kind {
+            TableKind::Grouped | TableKind::Xy => 2,
+            TableKind::MultipleVariables => source_meta.mv_numeric_cols.len(),
+            _ => plan.cols.len(),
+        },
         _ => return false,
     };
     let default_cols: Vec<usize> = match plan.target_table_kind {
-        TableKind::Column => {
+        TableKind::Column | TableKind::Grouped | TableKind::Xy => {
             if plan.cols.len() < required {
                 return false;
             }
@@ -544,6 +550,10 @@ fn remap_analysis_kind_columns(
             nl.mv_x_columns = plan.map_col_list_or_oob(&nl.mv_x_columns, "NonlinearRegression mv_x_columns", err);
             plan.map_opt_or_oob(&mut nl.mv_y_column, "NonlinearRegression mv_y_column", err);
             nl.mv_y_columns = plan.map_col_list_or_oob(&nl.mv_y_columns, "NonlinearRegression mv_y_columns", err);
+            // With group columns the curves are levels, which follow their names (see `group_refs`).
+            if plan.target_table_kind == TableKind::MultipleVariables && !nl.mv_group_columns.is_empty() {
+                return;
+            }
             for rule in &mut nl.parameter_rules {
                 if let ParameterScope::PerDatasetConstant(pairs) = &mut rule.scope {
                     for (col, _) in pairs.iter_mut() {

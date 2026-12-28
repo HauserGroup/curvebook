@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::result_builder::append_observation_accounting_checklist;
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ChecklistItem, ChecklistStatus, CurveParameterContrastSpec, DataSheet, ErrorCode, FitMethod, ModelComparisonQuestion,
-    NonlinearFitSpec, ObservationAccounting, OutlierHandling, ParameterScope, ReplicateFitMode, ResultScalarEntry, ResultSheet, ResultStatus,
-    SourceCellId,
+    AnalysisKind, AnalysisSpec, ChecklistItem, ChecklistStatus, CurveContrastFamily, CurveParameterContrastSpec, DataSheet, ErrorCode, FitMethod,
+    ModelComparisonQuestion, NonlinearFitSpec, ObservationAccounting, OutlierHandling, ParameterScope, ReplicateFitMode, ResultScalarEntry,
+    ResultSheet, ResultStatus, SourceCellId,
 };
 use curvebook_math::PValueFormat;
 
@@ -34,6 +34,15 @@ use curvebook_fit_models::types::{
     DatasetSeries, HookContext, collapse_datasets_to_row_means, collapse_datasets_to_row_means_preserving_n, enforce_summary_mode_matrix,
     extract_fit_data, filter_datasets_by_range,
 };
+
+/// Name of the control group of `contrasts` when none of `datasets` is its curve.
+fn absent_control_group(spec: &AnalysisSpec, contrasts: &CurveParameterContrastSpec, datasets: &[DatasetSeries]) -> Option<String> {
+    let CurveContrastFamily::VsControl { control_dataset_index } = contrasts.family else {
+        return None;
+    };
+    let absent = datasets.iter().all(|d| d.data_set_index != control_dataset_index);
+    spec.level_numbering.first().filter(|_| absent)?.label(control_dataset_index)
+}
 
 /// Resolve a model from [`NonlinearFitSpec`] (`custom_dsl` first if present, else `equation_id`
 /// built-in library).
@@ -271,6 +280,8 @@ pub fn execute_nonlinear_analysis_cancellable(
             Err(FitError::Cancelled) => return Err(FitError::Cancelled),
             Err(FitError::InvalidParameter { name: "parameter_contrasts", reason }) => {
                 if nl_spec.parameter_contrasts.is_some() {
+                    let reason = absent_control_group(spec, &contrast_spec, &datasets)
+                        .map_or(reason, |group| format!("the control group `{group}` has no data in this analysis"));
                     result.checklist.push(ChecklistItem {
                         assumption: "Parameter contrasts".to_owned(),
                         status: ChecklistStatus::Violated,
