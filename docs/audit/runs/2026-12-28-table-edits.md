@@ -1,7 +1,7 @@
 # 2026-12-28 · table-edits
 
-**Now:** step 4 of 6, searching without fixing · updated 12:10 · deadline 13:07 (extended by the user)
-**So far:** guard proven (7 of 7 known bugs) · 24 found, 5 fixed, 19 open
+**Now:** step 4 of 6, searching without fixing · updated 12:19 · deadline 13:07 (extended by the user)
+**So far:** guard proven (7 of 7 known bugs) · 26 found, 5 fixed, 21 open
 **Decisions for you:** 1. F5 · 2. F6 · 3. trend test and blank levels (see Findings)
 
 ## Log
@@ -24,6 +24,9 @@
 - 12:00 More probes: F18 to F24 found. F15 lowered from P1 to P3, because the bracket is never drawn. Not faults after a closer look: Kaplan-Meier and Mantel-Haenszel ratios that become 1/ratio when two levels swap, and changed "of <column>" labels that came from the probe itself.
 - 12:10 The guard run with 150 random sequences of 8 edits per table, not 12 of 4 (about 2,000 sequences, 8 minutes), found no new fault. Its one failure came from the test itself: a copied blank column later received one value, and a group of one cannot be compared.
 - 12:10 Saving, merging, templates and duplicating keep every group. Applying a pipeline does not always: F25. The finished guard is running again on the two old commits.
+- 12:14 The finished guard on the old commits: 9 of 11 tests fail on `2b4a344b1` and 9 of 11 on `a15b25938`. It still catches 7 of 7 known bugs.
+- 12:16 F26 and F27 found on pivoted copies. Bubble graphs, calculated columns, PCA, GLM, excluded outliers and histograms stay on the right columns.
+- 12:19 At the user's request, two agents search at the same time until 12:47: one the engine and drawing code, one the interface, reports and exports.
 
 ## Findings
 
@@ -98,5 +101,11 @@ P1, `convert/`. Table conversion is not named in the rule of this class, so this
 
 ### F25: "Apply Pipeline From" matches columns by position, except on variables tables
 P2, `crates/engine/src/cmd/table/convert/col_plan.rs`, `between_same_kind_sheets`. A code comment says this is intended. If the target has one more column at the front, a control named Bravo becomes Alfa, a t test of Bravo and Delta becomes Alfa and Carla, and nothing says so. Variables tables are matched by title and come out right. State: open; see the decisions.
+
+### F26: Chosen cell pairs on a pivoted copy move when the row levels are reordered
+P1. Smallest case: `select_and_transform` to a grouped table (Site by Dose), two-way ANOVA on it with `preselected_pairs` [[0, 5], [2, 7]]. Reordering the levels of Site replaces "North:Vehicle and South:Lower" by "North:Lower and South:Vehicle", without a warning. Reordering Dose, the columns, is right. State: open, not in the guard.
+
+### F27: Merging two groups makes analyses of a pivoted copy compare other groups
+P1. Smallest case: `select_and_transform` to a column table by Dose, t test of Vehicle and Middle. `table.recodeLevels` of Lower to Middle makes it compare Vehicle with Upper, and a bracket on the copy's graph moves in the same way, without a warning. Merging changes the groups themselves, so the rule of this class does not name it, but Middle still exists. State: open, not in the guard.
 
 ## Final report
