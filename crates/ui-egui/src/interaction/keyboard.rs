@@ -701,7 +701,14 @@ mod tests {
     use curvebook_tools::GridCellCoord;
 
     use super::{KeyModifiers, ViewportMetrics, handle_key_down};
-    use crate::UiApp;
+    use crate::{StubPlatformClipboardAdapter, UiApp};
+
+    /// The stand-in clipboard starts empty, so a paste uses `last_clipboard_text`, never the clipboard of the computer.
+    fn app_with_own_clipboard(doc: curvebook_doc::ProjectDocument) -> UiApp {
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        app.set_clipboard_adapter(std::sync::Arc::new(StubPlatformClipboardAdapter::new()));
+        app
+    }
 
     fn two_sheet_split_app() -> UiApp {
         let mut t1 = ColumnTable::new(ColumnDesignHint::default(), 1, 2).unwrap();
@@ -713,7 +720,7 @@ mod tests {
         let mut doc = curvebook_doc::ProjectDocument::new("split-test").unwrap();
         doc.data_sheets = vec![ds1, ds2];
         doc.active_sheet_id = Some(SheetId::from("ds-primary"));
-        let mut app = UiApp::from_session(Session::from_document(doc));
+        let mut app = app_with_own_clipboard(doc);
         app.split.enabled = true;
         app.split.primary_sheet_id = Some(SheetId::from("ds-primary"));
         app.split.secondary_sheet_id = Some(SheetId::from("ds-secondary"));
@@ -749,7 +756,7 @@ mod tests {
         // If secondary sheet is frozen, paste must NOT fall back to mutating the primary sheet.
         let mut doc = app.document().clone();
         doc.data_sheets[1].frozen = true;
-        let mut frozen_app = UiApp::from_session(Session::from_document(doc));
+        let mut frozen_app = app_with_own_clipboard(doc);
         frozen_app.split.enabled = true;
         frozen_app.split.primary_sheet_id = Some(SheetId::from("ds-primary"));
         frozen_app.split.secondary_sheet_id = Some(SheetId::from("ds-secondary"));
