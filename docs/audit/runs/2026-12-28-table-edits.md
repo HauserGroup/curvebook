@@ -1,7 +1,7 @@
 # 2026-12-28 · table-edits
 
-**Now:** step 4 of 6, searching without fixing · updated 12:22 · deadline 13:07 (extended by the user)
-**So far:** guard proven (7 of 7 known bugs) · 26 found, 5 fixed, 21 open
+**Now:** step 4 of 6, searching without fixing · updated 12:36 · deadline 13:07 (extended by the user)
+**So far:** guard proven (7 of 7 known bugs) · 47 found, 5 fixed, 42 open
 **Decisions for you:** 1. F5 · 2. F6 · 3. trend test and blank levels (see Findings)
 
 ## Log
@@ -29,6 +29,7 @@
 - 12:19 At the user's request, two agents search at the same time until 12:47: one the engine and drawing code, one the interface, reports and exports.
 - 12:20 The same probes on `main` (`86dfa7eb3`) and on the fixed code: 88 wrong results become 64. None is new, so no open finding comes from the fixes.
 - 12:22 Checked the entry above one by one, and its wording is corrected: the probes report 88 *differences* on `main` and 64 on the fixed code, some of them harmless, such as inverted ratios. All 64 also occur on `main`; 62 are identical, and two are the curve fit of F9, which now goes wrong in another way.
+- 12:36 Both agents finished before 12:35. After removing duplicates, their reports give 21 new findings, F28 to F48. The engine findings F28 to F39 were reproduced with separate probes, with the same output on `main`. For the others, the click tests were run again or the printed output and the code were checked, as each entry says.
 
 ## Findings
 
@@ -69,7 +70,7 @@ P2, `analysis.updateParams`. A fit by Dose with Vehicle as control becomes a fit
 P3. The contrasts disappear, and only the checklist says why. Found by the reviewer, reproduced. State: open; see the decisions.
 
 ### F14: An excluded control column is reported by number only
-P3. One-way ANOVA, repeated-measures ANOVA and Friedman fail with "invalid parameter `control_column` = 1". The failure is right, but the message does not name the column. A group with a single value gives "invalid parameter `group_n` = 1", which names nothing either. Found by the reviewer, reproduced. State: open.
+P3. One-way ANOVA, repeated-measures ANOVA and Friedman fail with "invalid parameter `control_column` = 1". The failure is right, but the message does not name the column. A group with a single value gives "invalid parameter `group_n` = 1", which names nothing either. The same holds for reference levels of GLM and Cox (`reference_levels` = 1), planned pairs (`selected_pairs` = 3), Kaplan-Meier, ROC and normalisation (seen by an agent). Found by the reviewer, reproduced. State: open.
 
 ### F15: A bracket stored on a graph of a variables table points at other groups when a column is inserted
 P3, `crates/engine/src/cmd/table/convert/remap_graph.rs`. The bracket stores level numbers, which the edit renumbers as columns: "Middle and Vehicle" becomes "Upper and Vehicle". First recorded as P1, corrected at 12:00: such a graph never draws the bracket ("target group not plotted"), so no wrong figure results today. State: open.
@@ -102,12 +103,86 @@ P2, `spec_build.rs` (`persist_default_mv_columns` stores the default columns for
 P1, `convert/`. Table conversion is not named in the rule of this class, so this may belong to another one. XY to variables table: a regression of Bravo and Delta on X becomes a regression of Delta on Bravo (slope 0.81 instead of 1.66 and 1.35). Column to XY: an ANOVA on a selection of columns gets Echo as control instead of Bravo. Neither result is marked as failed. State: open.
 
 ### F25: "Apply Pipeline From" matches columns by position, except on variables tables
-P2, `crates/engine/src/cmd/table/convert/col_plan.rs`, `between_same_kind_sheets`. A code comment says this is intended. If the target has one more column at the front, a control named Bravo becomes Alfa, a t test of Bravo and Delta becomes Alfa and Carla, and nothing says so. Variables tables are matched by title and come out right. State: open; see the decisions.
+P2, `crates/engine/src/cmd/table/convert/col_plan.rs`, `between_same_kind_sheets`. A code comment says this is intended. If the target has one more column at the front, a control named Bravo becomes Alfa, a t test of Bravo and Delta becomes Alfa and Carla, and nothing says so. Variables tables are matched by title and come out right. `table.importCsv` with `replace` over an existing table does the same: with a new first column in the file, control Bravo becomes Alfa. State: open; see the decisions.
 
 ### F26: Chosen cell pairs on a pivoted copy move when the row levels are reordered
 P1. Smallest case: `select_and_transform` to a grouped table (Site by Dose), two-way ANOVA on it with `preselected_pairs` [[0, 5], [2, 7]]. Reordering the levels of Site replaces "North:Vehicle and South:Lower" by "North:Lower and South:Vehicle", without a warning. Reordering Dose, the columns, is right. State: open, not in the guard.
 
 ### F27: Merging two groups makes analyses of a pivoted copy compare other groups
 P1. Smallest case: `select_and_transform` to a column table by Dose, t test of Vehicle and Middle. `table.recodeLevels` of Lower to Middle makes it compare Vehicle with Upper, and a bracket on the copy's graph moves in the same way, without a warning. Merging changes the groups themselves, so the rule of this class does not name it, but Middle still exists. State: open, not in the guard.
+
+F28 to F48 were found by two agents that searched at the same time. Unless an entry says otherwise, each was reproduced with a separate probe and occurs in the same way on `main`. All are open and none is in the guard. "Column table" means Alfa, Bravo, Carla, Delta; "insert at 0" means a new first column.
+
+### F28: A number quoted from a result switches to another group
+P1, `remap_analysis.rs` (`hook_references_sheet` handles only column titles) and `remap_graph.rs`. This covers `{{result:…}}` in graph text, fixed fit parameters and normalisation values taken from another result. Smallest case: the text "Bravo mean {{result:ds:1:mean}}" is drawn as "Bravo mean 14.5433"; after an insert at 0 as "Bravo mean 18.1576", which is Alfa's mean. A fit of Delta with Bravo's slope (1.7380) then uses Alfa's (1.1521). A level reorder does the same to curves by group. After an insert at 1 the graph shows the raw `{{result:ds:1:mean}}`.
+
+### F29: Analyses of a selected copy compare other groups when a column is inserted
+P1, `convert/mod.rs`, `transform_output_source_columns`. Smallest case: `select_and_transform` to a column table without a selection, one-way ANOVA with Bravo as control. Insert at 0: Alfa is the control. The command warns only that analyses "could not be automatically remapped", not that the control changed.
+
+### F30: Analyses of an extracted result table switch column
+P1, probably `convert/mod.rs`, `remap_result_and_graph_dependents`. Smallest case: extract the summary of descriptive statistics, describe its column Bravo, insert at 0 and fill the new column. The mean goes from 8.910 to 10.035, which is Alfa's.
+
+### F31: A linked cell of a result table shows another group
+P1, `structure.rs`, `shift_outbound_live_links_on_insert_column` (follows only links to the edited table itself). Smallest case: a cell linked to Bravo's mean shows 14.543; after an insert at 0 and filling it, 17.980, which is Alfa's.
+
+### F32: Sorting a table changes which rows a linked part of it shows
+P1, `sort_rows.rs`. Smallest case: a table linked to the rows Quartz and Topaz. After a sort by row title, its row "Quartz" holds Agate's values (Alfa 15.990 becomes 19.765), without a warning.
+
+### F33: A linked table split by group changes the order of its groups after a sort
+P1, function not traced. Smallest case: a variables table linked with `unstack_group_column` into columns A to D, one-way ANOVA with A as control. Sorting the source in descending order puts Upper in A, where Vehicle was: B against A goes from 3.254 to -2.674.
+
+### F34: Renaming a level brings excluded rows back into a linked table
+P1, `multivariate.rs`, `exec_recode_levels`. Smallest case: a link with the filter `[Dose] == "Middle"` for rows to leave out. Renaming Middle to Amber takes N from 24 to 32, without a warning.
+
+### F35: Formulas in a copy of a copy do not follow renames
+P1, `multivariate.rs` and `titles.rs` (only direct copies are updated). A filter `[Dose] != "Middle"` in the second copy lets Middle back in once it is renamed (N 24 becomes 32). After the names Age and Weight are swapped, `[Weight] * 2` uses the other column (mean 137.7 becomes 81.7).
+
+### F36: Residual plots show the first column of the result, whichever it is
+P1, probably `crates/chart/src/multivariate_layout/diagnostics`. After an insert at 0, the residual plot of a linear regression is empty; once the new column is filled, it shows that column instead of Alfa. Without any edit, a regression of Bravo alone draws the same plot as one of all columns, and by the agent's count these are Alfa's residuals. Q-Q plots do the same (seen by the agent only).
+
+### F37: Colours and legend names on a graph of a result move to another group
+P1, `convert/mod.rs`, `remap_result_and_graph_dependents`. Smallest case: a graph made from a Kaplan-Meier result, with the second curve (Bravo) renamed "MY SECOND" in the legend. After an insert at 0, Alfa's curve has that name. A graph made from the data table stays right.
+
+### F38: A blank row changes a baseline taken from the first and last rows
+P1, function not traced. Smallest case: XY table, `remove_baseline` with `OlsLinearWithX` over the first 2 and last 2 rows. A blank row inserted at the top counts as one of them: Alfa's first value goes from -0.653 to -0.080, without a warning.
+
+### F39: A result table placed on a graph shows another comparison
+P2, `remap_graph.rs`. It stores the row number. Smallest case: Tukey's test with the row "Bravo vs. Delta" on a graph (adjusted *P* 0.3693). After an insert at 0 and filling it, the graph shows "Alfa vs. Bravo" (0.0197). P2 because the label changes too.
+
+### F40: A graph of two tables names the second table's groups after the first
+P2, function not traced. The legend for the columns E1 to E4 of a second table reads Alfa, Bravo, Carla, Delta, even before any edit; an insert shifts it once more. Evidence: the agent's printed drawing; not repeated separately.
+
+### F41: A pinned label on a volcano plot disappears when its row is renamed
+P3, function not traced. The pinned label "Topaz" is not drawn after the row becomes Zinc, and nothing says so. Evidence: the agent's printed drawing; not repeated separately.
+
+### F42: A formula typed before a column is inserted overwrites measured data
+P1, `crates/ui-egui/src/egui_shell/trailing_studio/mv_formula.rs`. Steps in the app: variables table, "+ New" in the inspector, type `[Response] * 2`, then insert a column before Dose. The button "Add Calculated Column" now reads "Apply Formula", and clicking it replaces the measured column Weight by the formula. One undo brings it back. Repeated by running the agent's click test again.
+
+### F43: The Passing-Bablok dialog names the wrong columns
+P1, `crates/ui-egui/src/egui_shell/stats_modals/nested_row_t.rs`. The chips count from the first Y column, the settings from X. For an analysis of X against Alfa the dialog shows "Ref X: Alfa" and "Method Y: Bravo" as chosen, even before any edit; after an insert at 0, "Ref X: New". Choosing "Ref X: Alfa" then compares New with Alfa. Repeated by running the agent's click test again.
+
+### F44: The methods report puts column names at the wrong numbers
+P2, `crates/methods-report/src/results.rs` and `describe_models.rs`. For a fit by group it says "Slope [Response]" for Vehicle's slope and, after an insert at 0, "Slope [New]". Kaplan-Meier medians are named in the same way. For Passing-Bablok it says "Bravo against Alfa" for X against Alfa. Wrong even before any edit.
+
+### F45: Curves of a fit by group are offered under table column names
+P2, `crates/ui-egui/src/egui_shell/graph_modals/insert_equation.rs`. Insert Model Equation offers Response, Dose and Age for the curves Vehicle, Lower and Middle. The footnote and the report name the control only as "dataset index 0" and "dataset 1".
+
+### F46: The Kaplan-Meier dialog cannot be confirmed after a level reorder
+P2, `crates/ui-state/src/dialogs_canvas/edit_params/state_sync.rs`, `dunnett_control_error`. It compares a group number with the number of columns. With 8 groups on 6 columns, OK is disabled with "Control column 7 is out of range for the source table." The analysis itself is right. Evidence: the agent's printed output and the code.
+
+### F47: Nested ANOVA fails on a blank column without naming it
+P3, probably `crates/stats-anova/src/nested.rs`. Same message as in F2, "input dataset contains no valid observations"; the fix of F2 did not include it. Evidence: the agent's printed output.
+
+### F48: The dialog shows a chosen pair as a number when its group is excluded
+P3, `crates/ui-egui/src/egui_shell/stats_modals/factorial_mv.rs`. "Topaz / Carla" becomes "Cell 7". Evidence: the agent's printed output.
+
+### Seen, but not counted as faults
+- Glass's Delta uses the first group's SD, so a level reorder changes its value (-0.223 becomes 0.245). The result names the group.
+- An estimation plot always compares with the first filled column, so a new first column becomes the reference. The axis names it.
+- Normalising to the first or last row uses another row after a sort, without a warning.
+
+### Suspected, not proven
+- The picker for numbers from results, and the controls for role, level order and recoding beside the formula, seem to use the same stored positions as F42 and F45.
+- Simulation means and plotted distributions take numbers in the same way as F28.
 
 ## Final report
