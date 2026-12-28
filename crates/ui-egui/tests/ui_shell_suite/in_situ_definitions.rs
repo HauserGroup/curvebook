@@ -332,15 +332,7 @@ fn stat_params_multiplicity_and_anova_in_situ_definitions() -> TestRes {
         "experimental_design",
         true,
     );
-    for id in [
-        "edit.anova.welch",
-        "edit.anova.ordinary",
-        "edit.anova.rm",
-        "edit.anova.kruskal",
-        "edit.anova.friedman",
-        "edit.post_hoc.tukey",
-        "edit.post_hoc.dunn",
-    ] {
+    for id in ["edit.anova.welch", "edit.anova.ordinary", "edit.anova.rm", "edit.anova.kruskal", "edit.anova.friedman"] {
         assert_trigger_scent_and_a11y(&mut anova_drv, id);
     }
     audit_dialog_inspect_sec91(&anova_drv.state().app, "anova_design_rest");

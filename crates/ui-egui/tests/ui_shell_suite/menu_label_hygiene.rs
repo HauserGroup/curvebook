@@ -23,6 +23,7 @@ const FORBIDDEN_ASCII_EPONYMS: &[(&str, &str)] = &[
     ("Geisser-Greenhouse", "Greenhouse\u{2013}Geisser"),
     ("Geisser\u{2013}Greenhouse", "Greenhouse\u{2013}Geisser"),
     ("Greenhouse-Geisser", "Greenhouse\u{2013}Geisser"),
+    ("Cox-Snell", "Cox\u{2013}Snell"),
 ];
 
 const TITLE_CASE_MINOR_WORDS: &[&str] =
@@ -383,6 +384,134 @@ fn linked_sheets_narrow_menu_bar_fit_and_accesskit() -> Result<(), String> {
                     .map_err(|e| format!("write png `{loc}`: {e}"))?;
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn anova_and_survival_result_tab_titles_satisfy_i6_2_and_i6_5() -> Result<(), String> {
+    use curvebook_doc::{AnalysisKind, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod};
+
+    let mut session = Session::new();
+
+    // 1. Column table for One-Way ANOVA variants (Welch+Games-Howell, Ordinary+Tukey, Kruskal-Wallis+Dunn, Friedman).
+    let col_id = SheetId::new("col-titles");
+    session
+        .execute("sheet.createData", json!({ "sheet_id": "col-titles", "title": "ANOVA Titles", "kind": "column", "cols": 3, "rows": 6 }))
+        .map_err(|e| e.to_string())?;
+    for (c, vals) in
+        [[10.0, 11.0, 12.0, 13.0, 14.0, 15.0], [20.0, 21.0, 22.0, 23.0, 24.0, 25.0], [31.0, 33.0, 35.0, 37.0, 39.0, 41.0]].into_iter().enumerate()
+    {
+        for (r, v) in vals.into_iter().enumerate() {
+            session.execute("table.setCell", json!({ "sheet_id": "col-titles", "col": c, "row": r, "value": v })).map_err(|e| e.to_string())?;
+        }
+    }
+
+    let mut checked_sheets: Vec<(&str, Vec<String>)> = Vec::new();
+    let run_anova = |sess: &mut Session, id: &str, spec: OneWayAnovaSpec| -> Result<Vec<String>, String> {
+        let kind = serde_json::to_value(AnalysisKind::OneWayAnova(spec)).map_err(|e| e.to_string())?;
+        sess.execute("analysis.run", json!({ "sheet_id": id, "source_sheet_id": col_id.as_str(), "kind": kind })).map_err(|e| e.to_string())?;
+        let rs = sess.document().result_sheet(&SheetId::new(id)).ok_or_else(|| format!("missing {id}"))?;
+        Ok(rs.tabs.iter().map(|t| t.title.clone()).collect())
+    };
+
+    let welch_tabs = run_anova(
+        &mut session,
+        "res-welch",
+        OneWayAnovaSpec {
+            method: OneWayMethod::WelchAnova,
+            compute_effect_sizes: true,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::GamesHowell, ..Default::default() },
+            ..Default::default()
+        },
+    )?;
+    // Option A (#667): omnibus eta²/omega² Effect Sizes tab is omitted under Welch's ANOVA.
+    assert!(!welch_tabs.iter().any(|t| t == "Effect Sizes"), "unexpected `Effect Sizes` tab under Welch ANOVA: {welch_tabs:?}");
+    assert!(welch_tabs.iter().any(|t| t == "Test for Homogeneity of Variances"), "got {welch_tabs:?}");
+    assert!(welch_tabs.iter().any(|t| t == "Multiple Comparisons (Games\u{2013}Howell)"), "got {welch_tabs:?}");
+    checked_sheets.push(("welch_anova", welch_tabs));
+
+    checked_sheets.push((
+        "ordinary_anova",
+        run_anova(
+            &mut session,
+            "res-ord",
+            OneWayAnovaSpec {
+                method: OneWayMethod::OrdinaryAnova,
+                multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..Default::default() },
+                ..Default::default()
+            },
+        )?,
+    ));
+    checked_sheets.push((
+        "kruskal_wallis",
+        run_anova(
+            &mut session,
+            "res-kw",
+            OneWayAnovaSpec {
+                method: OneWayMethod::KruskalWallis,
+                multiplicity: MultiplicitySpec { method: MultiplicityMethod::DunnRankSum, ..Default::default() },
+                ..Default::default()
+            },
+        )?,
+    ));
+    checked_sheets.push((
+        "friedman",
+        run_anova(
+            &mut session,
+            "res-fr",
+            OneWayAnovaSpec {
+                method: OneWayMethod::Friedman,
+                multiplicity: MultiplicitySpec { method: MultiplicityMethod::DunnRankSum, ..Default::default() },
+                ..Default::default()
+            },
+        )?,
+    ));
+
+    // 2. Survival table for Kaplan–Meier (2 cohorts with curve comparison & hazard ratio).
+    session
+        .execute("sheet.createData", json!({ "sheet_id": "surv-titles", "title": "Survival Titles", "kind": "survival", "cols": 2, "rows": 8 }))
+        .map_err(|e| e.to_string())?;
+    let km_rows: [(f64, Option<f64>, Option<f64>); 8] = [
+        (2.0, Some(1.0), None),
+        (4.0, Some(1.0), None),
+        (6.0, Some(0.0), None),
+        (8.0, Some(1.0), None),
+        (5.0, None, Some(1.0)),
+        (10.0, None, Some(0.0)),
+        (14.0, None, Some(1.0)),
+        (18.0, None, Some(1.0)),
+    ];
+    for (r, (t, a, b)) in km_rows.into_iter().enumerate() {
+        session.execute("table.setXCells", json!({ "sheet_id": "surv-titles", "row": r, "value": t })).map_err(|e| e.to_string())?;
+        if let Some(v) = a {
+            session.execute("table.setCell", json!({ "sheet_id": "surv-titles", "col": 0, "row": r, "value": v })).map_err(|e| e.to_string())?;
+        }
+        if let Some(v) = b {
+            session.execute("table.setCell", json!({ "sheet_id": "surv-titles", "col": 1, "row": r, "value": v })).map_err(|e| e.to_string())?;
+        }
+    }
+    session
+        .execute("analysis.run", json!({ "sheet_id": "res-km", "source_sheet_id": "surv-titles", "kind": "survival" }))
+        .map_err(|e| e.to_string())?;
+    let km_tabs: Vec<String> =
+        session.document().result_sheet(&SheetId::new("res-km")).ok_or("missing res-km")?.tabs.iter().map(|t| t.title.clone()).collect();
+    assert!(km_tabs.iter().any(|t| t == "Kaplan\u{2013}Meier Cohort Summary"), "got {km_tabs:?}");
+    assert!(km_tabs.iter().any(|t| t == "Survival Schedule & Number at Risk"), "got {km_tabs:?}");
+    assert!(km_tabs.iter().any(|t| t == "Comparison of Survival Curves"), "got {km_tabs:?}");
+    assert!(km_tabs.iter().any(|t| t == "Hazard Ratio"), "got {km_tabs:?}");
+    checked_sheets.push(("kaplan_meier", km_tabs));
+
+    let mut errors = Vec::new();
+    for (sheet_kind, titles) in checked_sheets {
+        for title in titles {
+            if let Err(err) = validate_title_case_and_eponyms(&format!("result tab in `{sheet_kind}`"), &title) {
+                errors.push(err);
+            }
+        }
+    }
+    if !errors.is_empty() {
+        return Err(format!("ANOVA/Survival tab title hygiene violations ({}):\n{}", errors.len(), errors.join("\n")));
     }
     Ok(())
 }

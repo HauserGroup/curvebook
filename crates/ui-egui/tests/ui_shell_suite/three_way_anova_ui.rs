@@ -111,7 +111,7 @@ fn three_way_anova_grouped_picker_design_and_rm_end_to_end() -> BoxRes {
     assert!(fac.three_way);
     assert_eq!(fac.three_way_rm_factors, Some([false, true, true]));
     assert_eq!(fac.sphericity_correction, RmSphericityCorrection::GreenhouseGeisser);
-    assert!(rs.tabs.iter().any(|t| t.title.contains("Three-way ANOVA")), "tabs={:?}", rs.tabs.iter().map(|t| &t.title).collect::<Vec<_>>());
+    assert!(rs.tabs.iter().any(|t| t.title.contains("Three-Way ANOVA")), "tabs={:?}", rs.tabs.iter().map(|t| &t.title).collect::<Vec<_>>());
     assert!(rs.tabs.iter().any(|t| t.id == "rm-sphericity"), "expected three-way RM sphericity tab");
     Ok(())
 }

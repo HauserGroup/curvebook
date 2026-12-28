@@ -489,10 +489,11 @@ fn run_egui_case_a_anova_modal_and_update(driver: &mut EguiHumanPathDriver<'_, E
     driver.click_widget_id("edit.compare_against_control")?;
     driver.click_widget_id("edit.tab.experimental_design")?;
 
-    // R2: Uncheck Assume Gaussian -> Kruskal-Wallis banner + disabled Tukey with tooltip.
+    // R2: Uncheck Assume Gaussian -> Kruskal-Wallis banner + disabled Tukey with tooltip on Multiple Comparisons tab.
     driver.click_widget_id("edit.assume_gaussian")?;
     assert!(!driver.state().app.canvas_dialogs.edit_params.assume_gaussian);
     assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Kruskal\u{2013}Wallis"));
+    driver.click_widget_id("edit.tab.multiple_comparisons")?;
     let tukey = driver.frame_meta().find_by_widget_id("edit.post_hoc.tukey").ok_or("missing edit.post_hoc.tukey")?.clone();
     assert!(!tukey.enabled);
     driver.hover_widget_id("edit.post_hoc.tukey")?;

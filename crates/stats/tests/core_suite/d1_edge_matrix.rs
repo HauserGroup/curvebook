@@ -347,7 +347,7 @@ fn edge_02b_grouped_rm_missing_cell_fallback_and_sparse_cluster_reml() {
         res_sheet
             .tabs
             .iter()
-            .any(|t| t.title == "Mixed-effects REML variance components" && t.kind == ResultTabKind::ParametersAndConfidenceIntervals)
+            .any(|t| t.title == "Mixed-Effects REML Variance Components" && t.kind == ResultTabKind::ParametersAndConfidenceIntervals)
     );
     assert!(res_sheet.checklist.iter().any(|c| c.assumption.contains("REML") && c.explanation.contains("instead of listwise deletion")));
 

@@ -473,7 +473,7 @@ pub(super) fn append_km_rmst_tab(
         group_results.push(kaplan_meier_rmst_group(km, tau, confidence)?);
     }
 
-    let mut rmst_tab = TabBuilder::new("km-rmst", "Restricted mean survival time (RMST)", ResultTabKind::ParametersAndConfidenceIntervals).headers([
+    let mut rmst_tab = TabBuilder::new("km-rmst", "Restricted Mean Survival Time (RMST)", ResultTabKind::ParametersAndConfidenceIntervals).headers([
         String::from("Estimate"),
         String::from("SE"),
         format!("{}% CI", confidence.percent()),
@@ -687,11 +687,11 @@ pub(super) fn append_km_endpoint_comparisons(
     let KmComparisonOpts { log_rank_mantel_cox, gehan_breslow_wilcoxon, trend_test, ratio_median_ci, multiplicity } = *opts;
     let KmFormatOpts { p_fmt, confidence } = fmt;
     let mut cmp_tab =
-        TabBuilder::new("curve-comparison", "Comparison of survival curves", ResultTabKind::ModelComparison).headers(["Chi-square", "df", "P value"]);
+        TabBuilder::new("curve-comparison", "Comparison of Survival Curves", ResultTabKind::ModelComparison).headers(["Chi-square", "df", "P value"]);
     let mut cmp_count = 0_usize;
     let mut non_estimable_tests = Vec::new();
 
-    let mut hr_tab = TabBuilder::new("hazard-ratio", "Hazard ratio", ResultTabKind::ParametersAndConfidenceIntervals).headers([
+    let mut hr_tab = TabBuilder::new("hazard-ratio", "Hazard Ratio", ResultTabKind::ParametersAndConfidenceIntervals).headers([
         String::from("Hazard ratio"),
         format!("{}% CI", confidence.percent()),
         String::from("Median survival (A)"),
@@ -701,7 +701,7 @@ pub(super) fn append_km_endpoint_comparisons(
     ]);
     let mut hr_rows = 0_usize;
 
-    let mut mr_tab = TabBuilder::new("km-median-ratio", "Ratio of median survival times", ResultTabKind::ParametersAndConfidenceIntervals)
+    let mut mr_tab = TabBuilder::new("km-median-ratio", "Ratio of Median Survival Times", ResultTabKind::ParametersAndConfidenceIntervals)
         .headers([String::from("Ratio"), format!("{}% CI", confidence.percent())]);
     let mut mr_rows = 0_usize;
 
@@ -722,7 +722,7 @@ pub(super) fn append_km_endpoint_comparisons(
     if out.analysis.show_significance_stars {
         pw_headers.push(String::from("Significant"));
     }
-    let mut pw_tab = TabBuilder::new("survival-pairwise", "Pairwise survival comparisons", ResultTabKind::MultipleComparisons).headers(pw_headers);
+    let mut pw_tab = TabBuilder::new("survival-pairwise", "Pairwise Survival Comparisons", ResultTabKind::MultipleComparisons).headers(pw_headers);
     let mut pw_rows = 0_usize;
     let mut pw_non_estimable = Vec::new();
     let mut pw_notes = Vec::new();

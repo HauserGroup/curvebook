@@ -400,7 +400,7 @@ fn audit_fa_sec06_03_malformed_factorial_three_way_and_zero_residual_rm() {
         }),
     )
     .unwrap();
-    assert_eq!(tab_by_id(&r3w, "factorial-anova").title, "Three-way ANOVA");
+    assert_eq!(tab_by_id(&r3w, "factorial-anova").title, "Three-Way ANOVA");
     assert!(r3w.tabs.iter().any(|t| t.id == "mixed-reml"));
 
     // Linear trend R^2 in [0, 1] across one-way, RM, and Nested (RV-92).
