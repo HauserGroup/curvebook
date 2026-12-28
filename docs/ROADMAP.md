@@ -141,7 +141,6 @@ Resolves the last remaining unconfirmed `.pzfx` asymmetric error-bar wire-order 
 
 ## Design Philosophy follow-ups (R36)
 
-<<<<<<< HEAD
 ### R36.13 Dialog method lists, active-choice disclosure headers, and redundant cycle-button cleanup
 Owner: method-lists · Status: in progress — claimed: method-lists, 2026-12-26, branch feature/R36.13-dialog-method-lists · Was: dialog hygiene follow-up 2026-12-26 · Depends on: none · Gate: post-Beta (non-blocking)
 
