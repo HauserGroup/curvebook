@@ -360,3 +360,102 @@ fn linked_sheets_pr4_f2_rename_focus_return_and_shift_f10_context_menu() -> BoxR
     assert!(menu_file_has_focus(&driver), "Bare F10 must still focus menu bar");
     Ok(())
 }
+
+#[test]
+fn navigator_reveals_and_highlights_below_the_fold_open_result_and_auto_expands_collapsed_results() -> BoxRes {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, DescriptiveSpec, ResultSheet};
+
+    fn shape_has_fill_in_rect(shape: &Shape, target: Rect, color: egui::Color32) -> bool {
+        match shape {
+            Shape::Rect(r) => r.fill == color && r.rect.intersect(target).area() > 16.0,
+            Shape::Vec(children) => children.iter().any(|c| shape_has_fill_in_rect(c, target, color)),
+            _ => false,
+        }
+    }
+
+    let mut doc = ProjectDocument::new("TallNavigatorResultReveal")?;
+    for i in 0..12 {
+        let t = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4)?;
+        doc.data_sheets.push(DataSheet::new(SheetId::new(format!("data-{i}")), format!("Dataset {i}"), TableArchetype::Column(t))?);
+    }
+    for i in 0..8 {
+        let mut rs = ResultSheet::new(AnalysisSpec::new(format!("res-{i}"), "data-0", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()))?)?;
+        rs.analysis.custom_title = Some(format!("Descriptive Result {i}"));
+        doc.result_sheets.push(rs);
+    }
+    doc.active_sheet_id = Some(SheetId::from("res-7"));
+    doc.family_anchor_sheet_id = Some(SheetId::from("res-7"));
+
+    // 1. Initial open with below-the-fold Result active while Results folder is collapsed:
+    //    Navigator must auto-expand Results, retry scroll until fully inside the clip rect,
+    //    paint primary selection highlight, and render Linked sheets cleanly below the divider.
+    let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    app.nav.welcome.open = false;
+    app.egui_views.launcher_open = false;
+    app.nav.navigator_open = true;
+    app.nav.inspector_open = false;
+    app.family_open = true;
+    app.nav.set_section_collapsed(SheetSection::Analyses, true);
+    app.sync_views();
+
+    let mut driver = ShellFixture::driver_at(app, 1440.0, 720.0);
+    assert!(
+        !driver.state().app.nav.is_section_collapsed(SheetSection::Analyses),
+        "opening with an active Result sheet must auto-expand a collapsed Results folder"
+    );
+    assert_eq!(driver.state().views.leading_dock.scroll_to_sheet, None, "scroll_to_sheet must clear once target row is in view");
+
+    let nav_rect = driver.frame_meta().find_by_widget_id("nav.panel_header").ok_or("missing nav.panel_header")?.clipped_rect;
+    let fam_hdr = driver.frame_meta().find_by_widget_id("family.header.toggle").ok_or("missing family.header.toggle")?.clone();
+    assert!(fam_hdr.label.starts_with("Linked sheets"), "bottom pane header must render `Linked sheets`, not legacy `Family`: `{}`", fam_hdr.label);
+    assert!(fam_hdr.clipped_rect.top() > nav_rect.bottom() + 100.0, "Linked sheets pane must sit cleanly at the bottom of the dock");
+
+    let row_7 =
+        driver.frame_meta().find_by_widget_id("nav.sheet.res-7").ok_or("active Result row nav.sheet.res-7 must be scrolled into view")?.clone();
+    assert!(
+        row_7.clipped_rect.top() >= nav_rect.bottom() - 1.0 && row_7.clipped_rect.bottom() <= fam_hdr.clipped_rect.top() + 1.0,
+        "nav.sheet.res-7 ({:?}) must sit fully inside the Navigator scroll viewport [top={}, bottom={}]",
+        row_7.clipped_rect,
+        nav_rect.bottom(),
+        fam_hdr.clipped_rect.top()
+    );
+    assert!(
+        row_7.clipped_rect.height() >= 25.0,
+        "nav.sheet.res-7 must be fully visible, not half-clipped (height={:.1})",
+        row_7.clipped_rect.height()
+    );
+    assert_eq!(row_7.value.as_ref().and_then(|v| v.get("active")).and_then(serde_json::Value::as_bool), Some(true));
+    assert_eq!(row_7.value.as_ref().and_then(|v| v.get("selected")).and_then(serde_json::Value::as_bool), Some(true));
+
+    let tokens = Tokens::for_mode(UiThemeMode::Light);
+    let has_active_bg = driver.clipped_shapes().iter().any(|cs| shape_has_fill_in_rect(&cs.shape, row_7.clipped_rect, tokens.active_bg));
+    assert!(has_active_bg, "active Result row must paint primary active_bg highlight");
+    let ak_tree = driver.accesskit_tree().ok_or("missing AccessKit tree")?;
+    let ak_row_7 = ak_tree.nodes.iter().find(|(id, _)| *id == row_7.accesskit_id).map(|(_, n)| n).ok_or("missing AccessKit node for res-7")?;
+    assert_eq!(ak_row_7.role(), egui::accesskit::Role::TreeItem);
+    assert_eq!(ak_row_7.is_selected(), Some(true), "active Result row must expose AccessKit selected=true");
+
+    // 2. Switch back to top Data sheet, collapse Results again, then select another below-the-fold
+    //    Result (`res-6`): folder must re-expand and scroll `res-6` fully into view.
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "data-0", "mode": "navigator" }))?;
+    driver.state_mut().app.sync_views();
+    driver.run_settled();
+    driver.state_mut().app.nav.set_section_collapsed(SheetSection::Analyses, true);
+    driver.run_settled();
+    assert!(driver.state().app.nav.is_section_collapsed(SheetSection::Analyses));
+
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "res-6", "mode": "navigator" }))?;
+    driver.state_mut().app.sync_views();
+    driver.run_settled();
+    assert!(!driver.state().app.nav.is_section_collapsed(SheetSection::Analyses), "selecting a Result must auto-expand collapsed Results folder");
+    let row_6 = driver.frame_meta().find_by_widget_id("nav.sheet.res-6").ok_or("nav.sheet.res-6 must be scrolled into view")?.clone();
+    assert!(
+        row_6.clipped_rect.height() >= 25.0 && row_6.clipped_rect.bottom() <= fam_hdr.clipped_rect.top() + 1.0,
+        "nav.sheet.res-6 ({:?}) must be fully visible above Linked sheets header ({:.1})",
+        row_6.clipped_rect,
+        fam_hdr.clipped_rect.top()
+    );
+    assert_eq!(row_6.value.as_ref().and_then(|v| v.get("active")).and_then(serde_json::Value::as_bool), Some(true));
+    assert_eq!(driver.state().views.leading_dock.scroll_to_sheet, None);
+    Ok(())
+}

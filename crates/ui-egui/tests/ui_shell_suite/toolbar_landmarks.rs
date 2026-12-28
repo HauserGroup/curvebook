@@ -639,3 +639,34 @@ fn right_global_leading_divider_anchors_export_when_open_and_collapses_to_single
     assert!(saw_collapsed, "narrow sweep must exercise at least one collapsed-gap single-divider case");
     Ok(())
 }
+
+#[test]
+fn toolbar_analyze_keeps_exact_xy_coordinates_across_data_result_and_graph_sheets() -> TestRes {
+    let base = ShellFixture::rich_workspace_app();
+    let sheet_contexts: &[(&str, &str)] =
+        &[("DataStructured", "ds-xy"), ("DataMultipleVariables", "ds-mv"), ("ResultSheet", "rs-anova"), ("GraphSheet", "gs-xy")];
+
+    for locale in ["en", "de"] {
+        for &(vw, vh) in &[(1440.0_f64, 900.0_f64), (1280.0_f64, 800.0_f64)] {
+            let mut baseline_analyze: Option<Rect> = None;
+            let mut baseline_analyze_opts: Option<Rect> = None;
+            for &(ctx_name, sheet_id) in sheet_contexts {
+                let tag = format!("analyze_xy {ctx_name} {locale} {vw}x{vh}");
+                let app = app_for_context(&base, Some(sheet_id), false)?;
+                let driver = ShellFixture::driver_for_locale(app, locale, 1.0, vw, vh);
+                assert_clean_parity_and_a11y(&driver, &tag)?;
+
+                let analyze_rect = widget_rect(&driver, "toolbar.analyze")?;
+                let analyze_opts_rect = widget_rect(&driver, "toolbar.analyze.options")?;
+                if let (Some(exp), Some(exp_opts)) = (baseline_analyze, baseline_analyze_opts) {
+                    assert_rect_x_invariant(analyze_rect, exp, &format!("[{tag}] toolbar.analyze"))?;
+                    assert_rect_x_invariant(analyze_opts_rect, exp_opts, &format!("[{tag}] toolbar.analyze.options"))?;
+                } else {
+                    baseline_analyze = Some(analyze_rect);
+                    baseline_analyze_opts = Some(analyze_opts_rect);
+                }
+            }
+        }
+    }
+    Ok(())
+}

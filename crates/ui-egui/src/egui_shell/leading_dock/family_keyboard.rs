@@ -170,7 +170,7 @@ pub(super) fn reveal_sheet_in_navigator(
         intents.push(UiIntent::SetNavigatorSearch { query: String::new() });
     }
 
-    state.scroll_to_sheet = Some(sheet_id.clone());
+    state.request_scroll_to_sheet(sheet_id.clone());
     state.focus_cursor = Some(NavigatorTreeNode::Sheet(sheet_id));
     state.focus_cursor_parent = None;
     state.keyboard_focus_sync_pending = true;

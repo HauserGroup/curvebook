@@ -645,11 +645,23 @@ fn render_navigator_row(
     let indent_px = (indent_depth.min(4) as f32) * 10.0;
 
     if state.scroll_to_sheet.as_ref() == Some(&entry.sheet_id) {
+        const MAX_SCROLL_TO_SHEET_RETRIES: u8 = 3;
         let predicted = Rect::from_min_size(ui.cursor().min, Vec2::new(row_w, row_h));
-        ui.scroll_to_rect(predicted, Some(egui::Align::Center));
-        if !ui.ctx().will_discard() {
-            state.scroll_to_sheet = None;
-            ui.ctx().request_repaint();
+        let clip = ui.clip_rect();
+        let fully_visible = predicted.top() >= clip.top() - 1.0 && predicted.bottom() <= clip.bottom() + 1.0;
+        if fully_visible {
+            if !ui.ctx().will_discard() {
+                state.clear_scroll_to_sheet();
+            }
+        } else {
+            ui.scroll_to_rect(predicted, Some(egui::Align::Center));
+            if !ui.ctx().will_discard() {
+                state.scroll_to_sheet_retries = state.scroll_to_sheet_retries.saturating_add(1);
+                if state.scroll_to_sheet_retries >= MAX_SCROLL_TO_SHEET_RETRIES {
+                    state.clear_scroll_to_sheet();
+                }
+                ui.ctx().request_repaint();
+            }
         }
     }
 
@@ -791,9 +803,12 @@ fn render_navigator_row(
     let a11y_lbl = title.to_owned();
     let is_selected = entry.is_active || state.selected_sheet_ids.contains(&entry.sheet_id);
     resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::TreeItem, enabled, is_selected, a11y_lbl.clone()));
-    if is_nested_parent {
-        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(!nested_collapsed));
-    }
+    ui.ctx().accesskit_node_builder(resp.id, |node| {
+        node.set_selected(is_selected);
+        if is_nested_parent {
+            node.set_expanded(!nested_collapsed);
+        }
+    });
     let mut row_value = json!({
         "sheet_id": entry.sheet_id.as_str(),
         "selected": is_selected,

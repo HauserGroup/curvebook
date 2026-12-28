@@ -343,7 +343,7 @@ pub(crate) fn execute_family_select_in_navigator(app: &mut UiApp, explicit_sheet
     app.egui_views.leading_dock.selected_sheet_ids = family_ids.iter().cloned().collect();
     app.egui_views.leading_dock.selection_anchor_sheet_id = Some(target_id.clone());
     app.egui_views.leading_dock.last_synced_active_sheet_id = active_sheet_id;
-    app.egui_views.leading_dock.scroll_to_sheet = Some(target_id.clone());
+    app.egui_views.leading_dock.request_scroll_to_sheet(target_id.clone());
     app.nav.active_pane = ActiveWorkspacePane::Navigator;
     app.sync_views();
 
