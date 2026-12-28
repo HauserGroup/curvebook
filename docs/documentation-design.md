@@ -66,12 +66,12 @@ The manual exists so a scientist can get a correct result and trust it. Every ru
 
   *Check: review.*
 - **W12 Screenshots.**
-  - Crop to the region the text refers to, and place the image next to that text.
-  - Capture in the `Light` theme, English locale, at the default window size.
+  - Show the actual desktop application window (`1440×900`, `Light` theme, English locale, with real app chrome such as the menu bar, toolbar, Navigator, and active sheet or dialog) rather than floating cutouts, and place each image next to the step or section it illustrates.
+  - Only use a zoomed crop when a full-window screenshot cannot legibly show a tiny detail.
   - Re-capture when the interface shown changes.
-  - Decorative whole-window images are not used.
+  - Every screenshot must earn its place by showing a concrete state the reader should recognize.
 
-  *Check: review.*
+  *Check: gate `cargo xtask screenshots --check` (dimensions and integrity); review.*
 
 ---
 
@@ -88,7 +88,7 @@ A tutorial is a lesson, not a tour: the reader learns by doing one real task and
 | **T5 Give checkable expected values.** | State the numbers the reader should see, rounded, taken from an engine run of the exact page dataset. | Merrill 2002 |
 | **T6 Plan one problem to notice and fix.** | Build a realistic snag into the data (an outlier, for example) and let the reader find and fix it with an ordinary feature. | van der Meij & Carroll 1995 |
 | **T7 Explain only at the moment of need.** | One or two sentences of "why" beside the step that needs it; link to explanation pages for more. | Carroll 1990; Diátaxis *Tutorials* |
-| **T8 Show only what the step needs.** | Follow W12; one cropped image per step that needs one. | Chandler & Sweller 1991; Clark & Mayer 2016 |
+| **T8 Show the real app at each key state.** | Follow W12; place a full-window app screenshot beside each step that benefits from a visual checkpoint, so the reader sees where controls live in the actual interface rather than isolated cutouts. | Chandler & Sweller 1991; Clark & Mayer 2016 |
 | **T9 Close the loop.** | End with a short "What you learned" list and "Where next" links to how-to and reference pages. | Merrill 2002 |
 | **T10 Teach only verified paths.** | Every GUI step MUST be covered by a passing five-stage `WorkflowRun` test. Name the test in an HTML comment directly above the first step it covers, with the step range (`<!-- Verified GUI path (steps 1–7): <test name> -->`). Expected values (T5) come from the same engine that test checks against, recorded in an HTML comment ([pitfall #6](pitfalls.md#6-treating-semantic-agent-harness-tests-as-proof-of-human-gui-parity)). | CurveBook rule |
 | **T11 Walk it through as a newcomer.** | Before a release, step through the page as someone who has never used CurveBook. At each step ask the two walkthrough questions in [`interface-design.md` §13](interface-design.md#13-cognitive-walkthrough-streamlined), and also check the page has already said everything the step needs. Fix every gap. | Spencer 2000; Carroll 1990 |

@@ -411,6 +411,7 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
     // Summaries other than the mean are named; "unit means" alone would misstate them.
     let centre =
         if centres.iter().all(|c| *c == "mean") { String::from("unit means") } else { format!("the {} of unit means", join_with_or(&centres)) };
+    let bar_centre = if centres.iter().all(|c| *c == "mean") { String::from("mean of unit means") } else { centre.clone() };
 
     let mut parts = vec![head];
     if shows_points {
@@ -420,9 +421,9 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
         if let Some(labels) = &err_labels {
             parts.push(format!("bars show {labels} of {centre}{not_drawn}"));
         } else if single_unit_omitted_err {
-            parts.push(format!("bars show {centre} (inferential error bars omitted for n = 1)"));
+            parts.push(format!("bars show {bar_centre} (inferential error bars omitted for n = 1)"));
         } else {
-            parts.push(format!("bars show {centre}"));
+            parts.push(format!("bars show {bar_centre}"));
         }
     } else if let Some(labels) = &err_labels {
         parts.push(format!("error bars show {labels} of {centre}{not_drawn}"));

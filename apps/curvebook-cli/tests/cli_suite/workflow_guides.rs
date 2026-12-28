@@ -346,7 +346,7 @@ fn anova_recipe_gives_the_guides_numbers_on_the_guides_table() {
             let pairs = tukey["pairwise_comparisons"].as_array().unwrap();
             assert_eq!(pairs.len(), 6);
             assert!(pairs.iter().all(|p| p["raw_p_or_q"].as_f64().unwrap() < 1e-4), "{pairs:?}");
-            let nearest = pairwise_entry(&tukey, "Vehicle", "Low (1 uM)").unwrap();
+            let nearest = pairwise_entry(&tukey, "Vehicle", "Low (1 µM)").unwrap();
             assert_close(nearest["raw_p_or_q"].as_f64().unwrap(), 1.452e-5, 1e-8, "Vehicle vs Low");
 
             let dunnett = step_result(reply, "stats.run", "anova-dunnett");

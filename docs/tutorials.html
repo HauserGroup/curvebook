@@ -59,7 +59,25 @@
 
         <section id="summary" aria-labelledby="page-title" tabindex="-1">
           <h1 id="page-title">Tutorials and example datasets</h1>
-          <p class="lead">Open any workflow from <strong>Welcome to CurveBook › Open Example</strong>. Pick <strong>Starter Data Only</strong> to follow the steps yourself, or <strong>Finished Example</strong> to inspect the completed analysis and edit cells live. New to the app? Start with <a href="manual/latest/desktop-gui.html">Your first curve fit</a>.</p>
+          <p class="lead">Learn CurveBook by running real lab experiments from raw data to publication figures. Every workflow pairs a built-in project (<strong>Welcome to CurveBook › Open Example</strong>) with step-by-step instructions and checkable results. Open <strong>Starter Data Only</strong> to work through the steps yourself, or open <strong>Finished Example</strong> to inspect the completed analysis live.</p>
+        </section>
+
+        <hr>
+
+        <section id="start-here" aria-labelledby="start-here-title" tabindex="-1">
+          <h2 id="start-here-title">Start here</h2>
+          <div class="section-grid">
+            <article class="section-card">
+              <img src="images/tutorial-step5-fitted-graph.png" width="1440" height="900" loading="lazy" alt="Full CurveBook desktop window showing the fitted 4PL agonist dose-response curve and Project Navigator">
+              <h3><a href="manual/latest/desktop-gui.html">Your first curve fit in the desktop app</a></h3>
+              <p>A 15-minute beginner walkthrough: create an XY table, fit a 4PL curve, exclude a pipetting outlier, and export a vector PDF figure.</p>
+            </article>
+            <article class="section-card">
+              <img src="images/workspace-split-fit.png" width="1440" height="900" loading="lazy" alt="CurveBook split workspace showing an XY data table beside a linked fitted curve">
+              <h3><a href="manual/latest/workflows/convert-pzfx-files-to-csv.html">Convert .pzfx and .prism files to CSV</a></h3>
+              <p>Import existing .pzfx or .prism files offline, review import warnings, and export clean CSV or TSV tables with exclusions preserved.</p>
+            </article>
+          </div>
         </section>
 
         <hr>
@@ -68,14 +86,14 @@
           <h2 id="fitting-title">Curve fitting &amp; regression</h2>
           <div class="section-grid">
             <article class="section-card">
-              <img src="images/workflows/wf-dose-response-4pl-figure.png" width="920" height="560" loading="lazy" alt="Fitted 4PL inhibition curves for two compounds with 95% confidence ribbons">
+              <img src="images/workflows/wf-dose-response-4pl-figure.png" width="1440" height="900" loading="lazy" alt="CurveBook desktop window showing fitted 4PL inhibition curves for two compounds with 95% confidence ribbons">
               <h3><a href="manual/latest/workflows/dose-response-curve-ec50.html">Dose-response 4PL &amp; EC50</a></h3>
-              <p>Fit four-parameter logistic curves, compare 4PL and 5PL, interpolate unknowns, and flag ROUT outliers.</p>
+              <p>Fit four-parameter logistic curves, compare 4PL against 5PL, interpolate unknowns, and flag ROUT outliers.</p>
             </article>
             <article class="section-card">
-              <img src="images/workflows/wf-linear-regression-equation-figure.png" width="920" height="560" loading="lazy" alt="Linear regression calibration curve with 95% confidence band and live equation box">
+              <img src="images/workflows/wf-linear-regression-equation-figure.png" width="1440" height="900" loading="lazy" alt="CurveBook desktop window showing a linear regression calibration curve with 95% confidence band and live equation box">
               <h3><a href="manual/latest/workflows/linear-regression-equation.html">Linear regression &amp; live equation</a></h3>
-              <p>Fit a linear protein standard curve with confidence bands and a live best-fit equation annotation.</p>
+              <p>Fit an OLS protein standard curve with confidence bands and a live best-fit equation annotation that updates on edits.</p>
             </article>
           </div>
         </section>
@@ -86,24 +104,24 @@
           <h2 id="groups-title">Group, factorial &amp; nested comparisons</h2>
           <div class="section-grid">
             <article class="section-card">
-              <img src="images/workflows/wf-one-way-anova-tukey-figure.png" width="920" height="560" loading="lazy" alt="Four-arm column bar-with-points graph with Tukey significance brackets">
+              <img src="images/workflows/wf-one-way-anova-tukey-figure.png" width="1440" height="900" loading="lazy" alt="CurveBook desktop window showing a four-arm column graph with Tukey significance brackets">
               <h3><a href="manual/latest/workflows/one-way-anova-tukey-export.html">One-way ANOVA &amp; Tukey brackets</a></h3>
-              <p>Compare treatment arms with Tukey, Dunnett, Welch, or Kruskal–Wallis tests and add brackets or group comparison letters.</p>
+              <p>Compare treatment arms with Welch, ordinary Tukey, Dunnett, or Kruskal–Wallis tests and add live brackets or CLD letters.</p>
             </article>
             <article class="section-card">
-              <img src="images/workflows/wf-two-group-comparison-figure.png" width="920" height="560" loading="lazy" alt="Two-group Control versus Treated column bar-with-points graph">
+              <img src="images/workflows/wf-two-group-comparison-figure.png" width="1440" height="900" loading="lazy" alt="CurveBook desktop window showing a two-group Control versus Treated comparison graph">
               <h3><a href="manual/latest/workflows/two-group-comparisons.html">Two-group <em>t</em>-test &amp; Mann–Whitney</a></h3>
-              <p>Run Welch's <em>t</em>-test with effect sizes, compare against a nonparametric Mann–Whitney test, and analyze paired cohorts.</p>
+              <p>Run Welch's <em>t</em>-test with Hedges' <em>g</em> effect sizes, check outlier sensitivity with Mann–Whitney, and analyze paired cohorts.</p>
             </article>
             <article class="section-card">
-              <img src="images/workflows/wf-two-way-anova-interaction-figure.png" width="920" height="560" loading="lazy" alt="Grouped interleaved bar chart crossing three time points with two genotypes">
+              <img src="images/workflows/wf-two-way-anova-interaction-figure.png" width="1440" height="900" loading="lazy" alt="CurveBook desktop window showing a grouped time-course graph crossing three time points with two genotypes">
               <h3><a href="manual/latest/workflows/two-way-anova-interaction.html">Two-way ANOVA &amp; interaction plots</a></h3>
               <p>Test main effects and interactions on replicated grouped tables with Šídák multiple comparisons.</p>
             </article>
             <article class="section-card">
-              <img src="images/workflows/wf-nested-t-test-figure.png" width="920" height="560" loading="lazy" alt="Nested plot separating biological subjects and technical replicate reads">
+              <img src="images/workflows/wf-nested-t-test-figure.png" width="1440" height="900" loading="lazy" alt="CurveBook desktop window showing a nested plot separating biological subjects and technical replicate reads">
               <h3><a href="manual/latest/workflows/nested-t-test-pseudoreplication.html">Nested <em>t</em>-test &amp; pseudoreplication</a></h3>
-              <p>Separate biological subjects from technical replicates using a mixed-effects model that avoids pseudoreplication.</p>
+              <p>Separate biological subjects from technical replicates using a REML mixed-effects model that avoids pseudoreplication.</p>
             </article>
           </div>
         </section>
@@ -114,12 +132,12 @@
           <h2 id="clinical-title">Survival &amp; clinical diagnostics</h2>
           <div class="section-grid">
             <article class="section-card">
-              <img src="images/workflows/wf-kaplan-meier-survival-figure.png" width="920" height="560" loading="lazy" alt="Kaplan-Meier step survival curves with X-axis-coupled number-at-risk table">
+              <img src="images/workflows/wf-kaplan-meier-survival-figure.png" width="1440" height="900" loading="lazy" alt="CurveBook desktop window showing Kaplan–Meier step survival curves with an aligned number-at-risk table">
               <h3><a href="manual/latest/workflows/kaplan-meier-survival-log-rank.html">Kaplan–Meier survival &amp; log-rank</a></h3>
-              <p>Estimate survival medians, Mantel–Cox log-rank tests, hazard ratios, and an aligned number-at-risk table.</p>
+              <p>Estimate survival medians, Mantel–Cox log-rank and Gehan–Breslow–Wilcoxon tests, hazard ratios, and a number-at-risk table.</p>
             </article>
             <article class="section-card">
-              <img src="images/workflows/wf-contingency-and-roc-figure.png" width="920" height="560" loading="lazy" alt="Diagnostic ROC curve plotting sensitivity against 100% minus specificity">
+              <img src="images/workflows/wf-contingency-and-roc-figure.png" width="1440" height="900" loading="lazy" alt="CurveBook desktop window showing a diagnostic ROC curve with AUC 0.96">
               <h3><a href="manual/latest/workflows/contingency-and-roc-curve.html">Contingency 2×2 &amp; ROC curves</a></h3>
               <p>Compute Fisher's exact test, Baptista–Pike odds ratios, DeLong ROC AUC, and optimal Youden cutoffs.</p>
             </article>
@@ -132,14 +150,14 @@
           <h2 id="tidy-title">Tidy data, formulas &amp; publication figures</h2>
           <div class="section-grid">
             <article class="section-card">
-              <img src="images/workflows/wf-qpcr-tidy-calculated-figure.png" width="920" height="560" loading="lazy" alt="Categorical summary graph of qPCR relative fold change by group">
+              <img src="images/workflows/wf-qpcr-tidy-calculated-figure.png" width="1440" height="900" loading="lazy" alt="CurveBook desktop window showing a categorical summary graph of qPCR relative fold change by group">
               <h3><a href="manual/latest/workflows/qpcr-tidy-calculated-variables.html">Tidy qPCR ΔΔCt &amp; formulas</a></h3>
-              <p>Calculate fold change with formula-bar Calculated Variables and run a direct Welch's <em>t</em>-test without reshaping.</p>
+              <p>Calculate relative fold change with formula-bar Calculated Variables and run a direct Welch's <em>t</em>-test without reshaping.</p>
             </article>
             <article class="section-card">
-              <img src="images/workflows/wf-publication-figure-layout-figure.png" width="920" height="560" loading="lazy" alt="Two-panel publication layout combining a 4PL curve and an efficacy bar graph">
+              <img src="images/workflows/wf-publication-figure-layout-figure.png" width="1440" height="900" loading="lazy" alt="CurveBook desktop window showing a two-panel publication layout combining a 4PL curve and an efficacy graph">
               <h3><a href="manual/latest/workflows/make-a-publication-figure.html">Multi-panel publication figure</a></h3>
-              <p>Apply colorblind-safe palettes, align multi-panel layouts, check print readiness, and export vector SVG or PDF.</p>
+              <p>Apply colorblind-safe palettes, align multi-panel layouts, run preflight checks, and export vector SVG or PDF.</p>
             </article>
           </div>
         </section>

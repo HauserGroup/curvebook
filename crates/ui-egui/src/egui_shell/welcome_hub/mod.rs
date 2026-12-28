@@ -669,7 +669,7 @@ pub fn render_welcome_hub(
     let pad_x = if stage_rect.width() < 640.0 { 6.0 } else { 16.0 };
     let pad_y = if stage_rect.height() < 360.0 { 6.0 } else { 14.0 };
     let card_w = (stage_rect.width() - pad_x * 2.0).clamp_or_lo(240.0_f32.min(stage_rect.width()), 880.0);
-    let card_h = (stage_rect.height() - pad_y * 2.0).clamp_or_lo(220.0_f32.min(stage_rect.height()), 540.0);
+    let card_h = (stage_rect.height() - pad_y * 2.0).clamp_or_lo(220.0_f32.min(stage_rect.height()), 640.0);
     let card_rect = Rect::from_center_size(stage_rect.center(), Vec2::new(card_w, card_h));
     report.card_rect_pt = Some(card_rect);
 
