@@ -646,7 +646,8 @@ proptest! {
         let lo = if matches!(fmt, AsymFmt::LowHigh) { f64::from(lower_val) / 10.0 } else { c - f64::from(lower_val) / 10.0 };
         let hi = if matches!(fmt, AsymFmt::LowHigh) { f64::from(upper_val) / 10.0 } else { c + f64::from(upper_val) / 10.0 };
         let (ex_c, ex_lo, ex_hi) = (ex_flags[0], ex_flags[1], ex_flags[2]);
-        let (wire_subs, exp_slots, exp_titles): (Vec<(&str, f64, bool)>, [Option<(f64, bool)>; 3], [&str; 3]) = match layout_idx {
+        type AsymCase<'a> = (Vec<(&'a str, f64, bool)>, [Option<(f64, bool)>; 3], [&'a str; 3]);
+        let (wire_subs, exp_slots, exp_titles): AsymCase<'_> = match layout_idx {
             0 => match title_kind {
                 0 => (vec![("Center", c, ex_c), (low_title, lo, ex_lo), (high_title, hi, ex_hi)], [Some((c, ex_c)), Some((lo, ex_lo)), Some((hi, ex_hi))], ["Center", low_title, high_title]),
                 1 => (vec![("Center", c, ex_c), (low_title, lo, ex_lo), ("", hi, ex_hi)], [Some((c, ex_c)), Some((lo, ex_lo)), Some((hi, ex_hi))], ["Center", low_title, ""]),
@@ -709,6 +710,7 @@ proptest! {
         rows in 1_usize..=5,
         start_dates in prop::collection::vec(arb_iso_date(), 5),
         end_dates in prop::collection::vec(arb_iso_date(), 5),
+        start_excl in prop::collection::vec(any::<bool>(), 5),
         end_excl in prop::collection::vec(any::<bool>(), 5),
         y_vals in prop::collection::vec(-1000_i32..=1000, 5),
         include_adv_end in any::<bool>(),
@@ -717,7 +719,7 @@ proptest! {
         for r in 0..rows {
             x0.push_str(&format!("<d>{}</d>", r * 7));
             x1.push_str(&format!("<d>{}</d>", r * 7 + 3));
-            a0.push_str(&format!("<d>{}</d>", start_dates[r]));
+            a0.push_str(&fmt_d_elem(&start_dates[r], start_excl[r].then_some("1")));
             if include_adv_end {
                 a1.push_str(&fmt_d_elem(&end_dates[r], end_excl[r].then_some("1")));
             }
@@ -746,6 +748,14 @@ proptest! {
         }
         let fm = ds.format_metadata.as_ref().expect("format_metadata");
         prop_assert_eq!(&fm.x_time_display.as_ref().expect("x_time_display").formatted_labels, &start_dates[..rows]);
+        if start_excl[..rows].iter().any(|&e| e) {
+            prop_assert!(
+                has_warning(&report.warnings, None, Some("se"), "XAdvancedColumn")
+                    && has_warning(&report.warnings, None, Some("se"), "excluded"),
+                "dropped Excluded=\"1\" on XAdvancedColumn start dates must warn: {:?}",
+                report.warnings
+            );
+        }
         if include_adv_end {
             prop_assert_eq!(fm.x_error_cells.len(), rows);
             for r in 0..rows {
@@ -923,12 +933,40 @@ proptest! {
     #[test]
     fn import_fidelity_guard_non_finite_and_malformed_tokens_preserve_and_warn(
         token in prop::sample::select(vec![
-            "NaN", "Inf", "-Inf", "infinity", "1e999", "1e-999",
+            "NaN", "Inf", "-Inf", "infinity", "1e999", "1e-999", "-1e-999", "1,5e-999", "1e-324",
+            "0e-999", "5e-324",
             "12,34.5", "1,2,3", "1.2.3", "1 234,56", "1 234.56",
             "1\u{00a0}234,56", "NA", "#N/A", "NULL", ".",
         ]),
         ex_attr in any::<bool>(),
+        in_info in any::<bool>(),
     ) {
+        let is_exact_zero = token == "0e-999";
+        let is_min_subnormal = token == "5e-324";
+        let is_underflow = matches!(token, "1e-999" | "-1e-999" | "1,5e-999" | "1e-324");
+        if in_info {
+            let xml = wrap_pzfx(&format!(
+                "<InfoSequence><Ref ID=\"nf\"/></InfoSequence>\
+                 <Info ID=\"nf\"><Title>SpecialInfo</Title><Constant><Name>V</Name><Value>{token}</Value></Constant></Info><TableSequence/>"
+            ));
+            let report = import_ok(&xml);
+            match &report.document.info_sheets[0].constants[0].value {
+                ConstantValue::Text(t) => {
+                    prop_assert_eq!(t, token, "info token altered");
+                    if is_underflow || matches!(token, "1e999" | "12,34.5" | "1,2,3" | "1.2.3") {
+                        prop_assert!(has_any_warning(&report.warnings, "nf"), "info kept `{token}` as text without warning: {:?}", report.warnings);
+                    }
+                }
+                ConstantValue::Number(v) => {
+                    prop_assert!(is_exact_zero || is_min_subnormal, "info token `{token}` became unexpected Number({v})");
+                    if is_exact_zero { prop_assert_eq!(*v, 0.0); }
+                    if is_min_subnormal { prop_assert_eq!(*v, 5e-324); }
+                    prop_assert!(report.warnings.is_empty(), "exact `{token}` warned unexpectedly: {:?}", report.warnings);
+                }
+                other => prop_assert!(false, "unexpected info value for `{}`: {:?}", token, other),
+            }
+            return Ok(());
+        }
         let xml = wrap_pzfx(&format!(
             "<TableSequence><Ref ID=\"nf\"/></TableSequence>\
              <Table ID=\"nf\" TableType=\"OneWay\"><Title>SpecialTokens</Title>\
@@ -945,7 +983,15 @@ proptest! {
                 prop_assert!(has_any_warning(&report.warnings, "nf"), "kept `{token}` as text without warning: {:?}", report.warnings);
             }
             CellValue::Number(v) => {
-                prop_assert!(token != "1e-999" || has_any_warning(&report.warnings, "nf"), "`1e-999` silently underflowed to Number({v}): {:?}", report.warnings);
+                prop_assert!(!is_underflow, "`{token}` silently underflowed to Number({v}): {:?}", report.warnings);
+                if is_exact_zero {
+                    prop_assert_eq!(*v, 0.0);
+                    prop_assert!(report.warnings.is_empty(), "`0e-999` warned unexpectedly: {:?}", report.warnings);
+                }
+                if is_min_subnormal {
+                    prop_assert_eq!(*v, 5e-324);
+                    prop_assert!(report.warnings.is_empty(), "`5e-324` warned unexpectedly: {:?}", report.warnings);
+                }
             }
             CellValue::Empty => prop_assert!(false, "token `{token}` silently became Empty"),
         }

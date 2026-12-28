@@ -286,6 +286,15 @@ fn is_grouped_thousands(part: &str, sep: char, min_groups_after_first: usize) ->
     tail_count >= min_groups_after_first
 }
 
+fn mantissa_is_exact_zero(mantissa: &str) -> bool {
+    mantissa.bytes().all(|b| b == b'0' || b == b'.' || b == b',')
+}
+
+/// Parse `s` as a finite `f64`, rejecting nonzero inputs that underflow to `0.0` (e.g. `1e-999`).
+fn parse_finite_no_underflow(s: &str, exact_zero: bool) -> Option<f64> {
+    s.parse::<f64>().ok().filter(|v| v.is_finite() && (*v != 0.0 || exact_zero))
+}
+
 fn parse_finite_assembled(sign: &str, int_digits: &str, frac_digits: Option<&str>, exp_suffix: &str) -> Option<f64> {
     let cap = sign
         .len()
@@ -300,7 +309,8 @@ fn parse_finite_assembled(sign: &str, int_digits: &str, frac_digits: Option<&str
         buf.push_str(frac);
     }
     buf.push_str(exp_suffix);
-    buf.parse::<f64>().ok().filter(|v| v.is_finite())
+    let exact_zero = int_digits.bytes().all(|b| b == b'0') && frac_digits.is_none_or(|f| f.bytes().all(|b| b == b'0'));
+    parse_finite_no_underflow(&buf, exact_zero)
 }
 
 fn classify_mixed_dot_and_comma(sign: &str, mantissa: &str, exp_suffix: &str, dots: usize, commas: usize) -> PzfxTokenClass {
@@ -347,7 +357,7 @@ fn classify_single_comma(sign: &str, mantissa: &str, exp_suffix: &str) -> PzfxTo
 }
 
 fn classify_single_dot(trimmed: &str, sign: &str, mantissa: &str, exp_suffix: &str) -> PzfxTokenClass {
-    let Some(as_decimal) = trimmed.parse::<f64>().ok().filter(|v| v.is_finite()) else {
+    let Some(as_decimal) = parse_finite_no_underflow(trimmed, mantissa_is_exact_zero(mantissa)) else {
         return PzfxTokenClass::MalformedNumeric;
     };
     if exp_suffix.is_empty()
@@ -378,7 +388,8 @@ pub(crate) fn classify_pzfx_numeric_token(raw: &str) -> PzfxTokenClass {
     let dots = mantissa.bytes().filter(|&b| b == b'.').count();
     let commas = mantissa.bytes().filter(|&b| b == b',').count();
     match (commas, dots) {
-        (0, 0) => trimmed.parse::<f64>().ok().filter(|v| v.is_finite()).map_or(PzfxTokenClass::MalformedNumeric, PzfxTokenClass::NeutralNumber),
+        (0, 0) => parse_finite_no_underflow(trimmed, mantissa_is_exact_zero(mantissa))
+            .map_or(PzfxTokenClass::MalformedNumeric, PzfxTokenClass::NeutralNumber),
         (0, 1) => classify_single_dot(trimmed, sign, mantissa, exp_suffix),
         (0, _) => {
             if exp_suffix.is_empty() && is_grouped_thousands(mantissa, '.', 2) {
@@ -705,6 +716,30 @@ fn extract_subcolumn_cells_with_stats(sub_el: &XmlElement, opts: CellParseOption
     let mut stats = SubcolumnNumericStats::default();
     let cells = sub_el.children_named("d").map(|d_el| parse_pzfx_cell_with_context(d_el, sub_opts, ctx, &mut stats)).collect();
     (cells, stats)
+}
+
+pub(super) fn warn_x_advanced_excluded_start_dates(
+    adv_el: &XmlElement,
+    table_id: &str,
+    row_count: usize,
+    warnings: &mut Vec<ImportWarning>,
+) {
+    let col_excl = element_is_excluded(adv_el);
+    let dropped = if let Some(sub_el) = adv_el.children_named("Subcolumn").next() {
+        let sub_excl = col_excl || element_is_excluded(sub_el);
+        sub_el.children_named("d").take(row_count).filter(|d_el| sub_excl || element_is_excluded(d_el)).count()
+    } else {
+        adv_el.children_named("d").take(row_count).filter(|d_el| col_excl || element_is_excluded(d_el)).count()
+    };
+    if dropped > 0 {
+        warnings.push(ImportWarning::new(
+            ImportWarningKind::CoercedValue,
+            table_id,
+            format!(
+                "table `{table_id}` XAdvancedColumn had {dropped} excluded start-date/display cell(s); exclusion flag cannot be stored on display labels and was dropped"
+            ),
+        ));
+    }
 }
 
 pub(super) fn extract_raw_subcolumn_strings(col_el: &XmlElement) -> Vec<Vec<String>> {

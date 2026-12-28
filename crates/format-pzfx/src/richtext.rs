@@ -282,6 +282,10 @@ pub(crate) fn pzfx_element_has_nonempty_script(el: &XmlElement) -> bool {
     element_has_nonempty_script_rec(el, false, 0)
 }
 
+fn font_element_script_attrs(el: &XmlElement) -> (bool, bool) {
+    (attr_ci_is_truthy(el, "super") || attr_ci_is_truthy(el, "superscript"), attr_ci_is_truthy(el, "sub") || attr_ci_is_truthy(el, "subscript"))
+}
+
 fn element_has_nonempty_script_rec(el: &XmlElement, in_script: bool, depth: usize) -> bool {
     if depth >= MAX_RICHTEXT_DEPTH {
         return false;
@@ -295,7 +299,11 @@ fn element_has_nonempty_script_rec(el: &XmlElement, in_script: bool, depth: usiz
             }
             XmlNode::Element(child) => {
                 let local = child.local_name();
-                let child_in_script = in_script || local.eq_ignore_ascii_case("sup") || local.eq_ignore_ascii_case("sub");
+                let is_font_script = local.eq_ignore_ascii_case("font") && {
+                    let (is_sup, is_sub) = font_element_script_attrs(child);
+                    is_sup || is_sub
+                };
+                let child_in_script = in_script || local.eq_ignore_ascii_case("sup") || local.eq_ignore_ascii_case("sub") || is_font_script;
                 if element_has_nonempty_script_rec(child, child_in_script, depth + 1) {
                     return true;
                 }
@@ -473,13 +481,14 @@ fn apply_font_element_attrs(el: &XmlElement, ctx: &mut FontContext, open_tags: &
         open_tags.push(Cow::Borrowed("<u>"));
         close_tags.push(Cow::Borrowed("</u>"));
     }
-    if (attr_ci_is_truthy(el, "super") || attr_ci_is_truthy(el, "superscript")) && !ctx.superscript {
+    let (has_super, has_sub) = font_element_script_attrs(el);
+    if has_super && !ctx.superscript {
         ctx.superscript = true;
         ctx.subscript = false;
         open_tags.push(Cow::Borrowed("<sup>"));
         close_tags.push(Cow::Borrowed("</sup>"));
     }
-    if (attr_ci_is_truthy(el, "sub") || attr_ci_is_truthy(el, "subscript")) && !ctx.subscript {
+    if has_sub && !ctx.subscript {
         ctx.subscript = true;
         ctx.superscript = false;
         open_tags.push(Cow::Borrowed("<sub>"));

@@ -1,7 +1,7 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 4 of 6, F4–F6 fixed (3 of 8 fixed); fixing F1–F3, F7–F8 and waiting on `plate-guard` · updated 20:23 · deadline 00:08
-**So far:** guard proven (7 of 8 known bugs caught, `format-archive` proved on `4b41010df`) · 8 found, 3 fixed
+**Now:** step 4 of 6, F1–F2, F4–F6, F10 fixed (6 of 10 fixed); fixing F3, F7–F9 and waiting on `plate-guard` · updated 20:24 · deadline 00:08
+**So far:** guard proven (7 of 8 known bugs caught, `format-archive` proved on `4b41010df`) · 10 found, 6 fixed
 **Decisions for you:** none
 
 ## Log
@@ -24,24 +24,29 @@
 - 20:23 `archive-guard` built 7 deterministic generative tests (`SplitMix64` seed `0x2026_1228_A4C7_1F0D`) in `crates/format-archive/tests/format_suite/import_fidelity_guard.rs` (1,437 LOC, registered in `main.rs`, 0 warnings). Running `cargo test --locked -p curvebook-format-archive --test format_suite import_fidelity_guard_` gave 3 passed, 4 failed in 0.02s (build 4.93s): reproduced F1 & F2 (external `.prism` CSV) and found **F7 (P1)** and **F8 (P2)**.
 - 20:23 `prover` proved `curvebook-format-archive` on `.cb-worktrees/proof-2026-12-28-4b4` (`4b41010df`, zero adaptations): `running 7 tests` · `FAILED. 1 passed; 6 failed; 0 ignored; 0 measured; 76 filtered out; finished in 0.01s` — caught **CB-2039** (`x_mode mismatch`), **CB-2043/CB-2044** `.prism` path (`got Number(2.35), expected Empty`), **CB-2038** survival date warning (`expected text time warning, got []`), dotted-date warning, and reproduced F1 & F8.
 - 20:23 `xlsx-guard` fixed **F4**, **F5**, and **F6** in `crates/format-xlsx/` (`targets.rs`, `script_runs.rs`, `worksheet.rs`, plus `type_complexity` alias cleanup in `prop_import_fidelity.rs`). Full `cargo test --locked -p curvebook-format-xlsx`: 18 unit passed, 37 `format_suite` passed (8/8 `import_fidelity_guard_*`); `clippy --all-targets -- -D warnings` exit 0, repeat guard 8 passed in 0.04s.
+- 20:24 `xlsx-guard` read-only check found **F9 (P2)**: `XlsxCellType::Numeric` in `crates/format-xlsx/src/xlsx/worksheet.rs:365-385` silently underflows `"1e-999"`/`"-1e-999"` to `Cell::number(0.0)`/`-0.0` with zero warning (`t="s"`, `t="inlineStr"`, `t="str"`, and preamble constants are safe). `xlsx-guard` is fixing F9 next.
+- 20:24 `pzfx-guard` fixed **F1**, **F2**, and **F10** (`XAdvancedColumn` subcolumn 0 / column / cell `Excluded="1"` silently dropped on start dates in `parse_x_advanced_time_display`) in `crates/format-pzfx/` (`richtext.rs`, `import/cell_parse.rs`, `import/mod.rs`, `tests/format_suite/import_fidelity_guard.rs`). Full `cargo test --locked -p curvebook-format-pzfx`: 14 unit passed, 71 `format_suite` passed; `clippy --all-targets -- -D warnings` exit 0, repeat guard 14/14 passed in 0.01s.
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
-- Severity: P1 · State: open
+- Severity: P1 · State: fixed (shared `font_element_script_attrs` wired into both `element_has_nonempty_script_rec` and `apply_font_element_attrs`; 14/14 guard tests pass, clippy clean)
 - Location: `crates/format-pzfx/src/richtext.rs` (`element_has_nonempty_script_rec`)
 - What the user sees: A cell or `<Info>` constant like `1<Font Super="1">0</Font>` is silently imported as `Number(10)` with no warning instead of preserving superscript/subscript separation (sibling of known `.pzfx` superscript bug). `element_has_nonempty_script_rec` only checks `<SUP>`/`<SUB>` tags and ignores `<Font Super="1">`/`Superscript`/`Sub`/`Subscript` attributes even though `apply_font_element_attrs` renders them as `<sup>`/`<sub>`.
 - Smallest case: `base_int = 1, base_frac = None, script_val = "0", tag_idx = 2, in_info = false` -> `cell 1<Font Super="1">0</Font> glued into Number(10) (glued=Some(10.0)); warnings=[]`.
 - Detected by: `import_fidelity_guard_script_numbers_never_concatenate`.
 
 ### F2: `.pzfx` nonzero floating-point underflow silently imports as `0`
-- Severity: P2 · State: open
-- Location: `crates/format-pzfx/src/import/cell_parse.rs` (`parse_finite_assembled` / `classify_pzfx_numeric_token`)
+- Severity: P2 · State: fixed (`mantissa_is_exact_zero` + `parse_finite_no_underflow` applied across all 3 numeric-parse sites in `cell_parse.rs` and `<Info>` constants in `import/mod.rs`; rejects `1e-999`, `-1e-999`, `1,5e-999`, `1e-324` as `MalformedNumeric` with `CoercedValue` warning while preserving `0`, `-0.0`, `0e-999`, and `5e-324`)
+- Location: `crates/format-pzfx/src/import/cell_parse.rs` (`parse_finite_assembled` / `classify_pzfx_numeric_token`), `crates/format-pzfx/src/import/mod.rs`
 - What the user sees: A token like `1e-999` is silently imported as `Number(0)` with no warning, whereas overflow (`1e999`) warns and preserves the value as text. The parser filters only `v.is_finite()`.
 - Smallest case: `token = "1e-999", ex_attr = false` -> `` `1e-999` silently underflowed to Number(0): [] ``.
 - Detected by: `import_fidelity_guard_non_finite_and_malformed_tokens_preserve_and_warn`.
 
-### Unasserted lead (from `pzfx-guard` inspection)
-- `parse_x_advanced_time_display` calls `extract_raw_subcolumn_strings` for start dates, dropping `Excluded="1"` on `XAdvancedColumn` subcolumn 0. Not yet reproduced by an active guard assertion.
+### F10: `.pzfx` `XAdvancedColumn` subcolumn 0 / column / cell `Excluded="1"` silently dropped on start dates
+- Severity: P2 · State: fixed (`warn_x_advanced_excluded_start_dates` wired into `parse_x_advanced_time_display`, emitting `CoercedValue` warning naming `XAdvancedColumn`, count, and dropped exclusion flag; guard extended in `startenddate_preserves_both_dates_and_exclusions`)
+- Location: `crates/format-pzfx/src/import/mod.rs` (`parse_x_advanced_time_display`), `crates/format-pzfx/src/import/cell_parse.rs`
+- What the user sees: `Excluded="1"` on `<XAdvancedColumn>`, subcolumn 0, or `<d Excluded="1">` start-date entries was discarded silently because `extract_raw_subcolumn_strings` returns plain `Vec<Vec<String>>` and `XTimeDisplayFormat` stores only formatted labels.
+- Note: Promoted from `pzfx-guard` inspection lead; isolated red-first test hit a transient compile error in `curvebook-format-core` while `format-guard` was mid-edit, so red-first was confirmed by code path and passes now in the full suite.
 
 ### F3: CSV `delimiter=','` + `decimal_separator=','` silently splits decimal-comma numbers into extra columns
 - Severity: P1 · State: open
@@ -84,5 +89,11 @@
 - What the user sees: Nonzero underflowing scientific strings like `1e-999` silently collapse to `Number(0.0)` with zero warning in both `.prism` `<Info>` constants and external `.prism` CSV cells. `is_lossless_info_number_text` only checks `is_finite`, leading `+`/`0`, and `sig_digits <= 15`.
 - Smallest case: `seed=0x20261228a4c71f0d: info constant 1e-999 silently underflowed to Number(0.0) with warnings []` (and external `.prism` CSV: `1e-999 silently underflowed to Number(0.0) with warnings []`).
 - Detected by: `import_fidelity_guard_external_rich_text_headers_notes_and_info`, `import_fidelity_guard_external_csv_special_tokens`.
+
+### F9: `.xlsx` `XlsxCellType::Numeric` silently underflows `"1e-999"` / `"-1e-999"` to `Number(0.0)` / `-0.0`
+- Severity: P2 · State: open
+- Location: `crates/format-xlsx/src/xlsx/worksheet.rs:365-385`
+- What the user sees: In `XlsxCellType::Numeric` (`t` omitted or `t="n"`), `raw.parse::<f64>()` returns `Ok(0.0)`/`Ok(-0.0)` for `"1e-999"`/`"-1e-999"`, passing `v.is_finite()` and skipping `ws.coerced_numeric_cells` with zero warning (sibling of F2 and F8). String cells (`t="s"`, `t="inlineStr"`, `t="str"`) and preamble constants are safe.
+- Detected by: `xlsx-guard` read-only audit; `xlsx-guard` is adding a guard test and fixing next.
 
 ## Final report

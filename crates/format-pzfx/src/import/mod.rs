@@ -55,7 +55,7 @@ use cell_parse::{
     CellParseOptions, DecimalEvidence, DocImportContext, EvFormatRole, LoneCommaReading, NumericParseScope, SeparatorGuess, SubcolumnNumericStats,
     TableDecimalEvidence, TableNumericStatsView, allowed_y_subcolumns_for_kind, classify_ev_format, collect_document_import_context,
     collect_info_decimal_evidence, element_is_excluded, emit_table_numeric_cell_warnings, extract_labeled_subcolumns, extract_raw_subcolumn_strings,
-    parse_decimals_attr, parse_pzfx_scalar_f64,
+    parse_decimals_attr, parse_pzfx_scalar_f64, warn_x_advanced_excluded_start_dates,
 };
 #[allow(unused_imports)]
 pub(crate) use cell_parse::{PzfxTokenClass, classify_pzfx_numeric_token};
@@ -524,6 +524,9 @@ fn parse_info_element(
             }
             ConstantValue::Number(num.value)
         } else {
+            if classify_pzfx_numeric_token(val_trimmed) == PzfxTokenClass::MalformedNumeric {
+                warnings.push(ImportWarning::new(ImportWarningKind::CoercedValue, id.as_str(), format!("info sheet `{id}` constant `{name}` kept malformed, overflowing, or underflowing numeric `{val_trimmed}` as text")));
+            }
             ConstantValue::Text(val_markup.trim().to_owned())
         };
         constants.push((name, value, units));
@@ -1072,15 +1075,10 @@ fn parse_x_advanced_time_display(
         .filter(|s| !s.is_empty())
         .map(|raw| clamp_title(raw, table_id, warnings));
     let mut raw_subs = extract_raw_subcolumn_strings(adv_el).into_iter();
+    warn_x_advanced_excluded_start_dates(adv_el, table_id, row_count, warnings);
     let mut formatted_labels = raw_subs
         .next()
-        .map(|raw_col| {
-            raw_col
-                .into_iter()
-                .take(row_count)
-                .map(|raw| clamp_title(raw.trim(), &format!("table `{table_id}` XAdvancedColumn"), warnings))
-                .collect::<Vec<String>>()
-        })
+        .map(|raw_col| raw_col.into_iter().take(row_count).map(|raw| clamp_title(raw.trim(), &format!("table `{table_id}` XAdvancedColumn"), warnings)).collect::<Vec<String>>())
         .unwrap_or_default();
     if formatted_labels.iter().all(|s| s.is_empty()) {
         formatted_labels.clear();
