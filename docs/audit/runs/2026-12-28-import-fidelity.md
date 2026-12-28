@@ -1,7 +1,7 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 5 of 6, all 27 findings fixed, running `cargo xtask ci quick` · updated 20:50 · deadline 00:08
-**So far:** guard proven (8 of 8 known bugs) · 27 found, 27 fixed
+**Now:** step 5 of 6, Round 2 (`reviewer-2`, `engine-guard`, fixing `F28`–`F34`) · updated 21:05 · deadline 00:08
+**So far:** guard proven (8 of 8 known bugs) · 34 found, 27 fixed
 **Decisions for you:** 1. Does any real third-party `.prism` fixture emit lone `["EXCLUDED"]` on a numeric `VariableDataSet` cell without `"NUMERIC"`? (CurveBook's own exporter uses lone `["EXCLUDED"]` for excluded numeric-looking text, so F15 uses sequential last-write-wins.)
 
 ## Log
@@ -46,6 +46,8 @@
 - 20:43 `engine-fix` (#92) fixed **F20** and **F21** in `crates/engine/src/cmd/table/import/csv.rs` (706 LOC, down from 713) + `tests/core_suite/data_ingestion_locale_matrix.rs` (1,283 LOC): `replace: true` now routes through `import_csv_sheets_with_filter`, and `is_xy_temporal_x_warning` replaces the blanket `CoercedValue` filter. Red-first verified F20 (`expected dropped asterisk exclusion warning on replace: true import, got: []`); discovered **F27 (P2)** on the 2-column `"Time,Y\n0:01,1,5\n0:02,2,5\n"` fixture (`format-core/src/csv/import.rs:885-895`), now with `format-guard`. Sibling audit clean (minor note: `interchange.rs:521` `keep_link` does not append `extracted.warnings` after `import_xlsx_bytes_with_options`). `clippy --lib --test core_suite -- -D warnings` exit 0; `37 passed` in `core_suite`.
 - 20:46 `format-guard` (#96) fixed **F27** in `crates/format-core/src/csv/import.rs` (1,193 LOC ≤ 1,200) + `crates/format/tests/format_suite/import_fidelity_guard.rs` (1,255 LOC) with red-first evidence (`split decimal-comma row "Time,Y\n0:01,1,1\n" emitted no warning`). `clippy --all-targets -- -D warnings` exit 0; `curvebook-format-core` 79/79 passed; `import_fidelity_guard_csv_` 5/5 passed.
 - 20:50 `plate-guard` (#101) fixed **F26** in `crates/ui-egui/` (`commit/mod.rs` 379 LOC, `commit/paste.rs` 607 LOC, `wizard_stages/preview.rs` 801 LOC, `import_state/tests.rs` 781 LOC) with red-first evidence (`Reshape commit must record engine/format import warnings onto app.import_warnings (got empty)` and lossy `Empty/excluded:false`, `Empty`, `Text("foo*")/excluded:false`). `clippy --lib --test ui_shell_suite -- -D warnings` exit 0; `import_state import_wizard`: 35/35 passed; `import_fidelity_guard_plate_`: 7/7 passed. All 27 findings fixed; running `cargo xtask ci quick` next.
+- 21:02 `format-guard` (#110) fixed `cargo fmt --all`, 11 `xtask brands` hits, and 2 `xtask layers` LOC splits (`import_fidelity_guard_rng.rs` 140 LOC, `format-pzfx/src/import/mod.rs` 1,149 LOC), committed as `26381d99a`. All 13 `ci quick` policy checks passed (`fmt`, `assets`, `brands`, `cleanroom`, `design-tokens`, `i18n`, `ui-commands`, `commands`, `schemas`, `layers`, `secrets`, `licenses`, `telemetry`); `ci quick` exited 1 solely because `actionlint`/`shellcheck` are not installed locally (no workflow/script files modified). Post-cleanup clippy & guard tests passed (`format` 10/10, `format-archive` 7/7, `format-pzfx` 15/15).
+- 21:05 Started Round 2 (`reviewer-2`, `blind-searcher-2`, `engine-guard`). `blind-searcher-2` (#116) found **7 concrete violations (F28–F34)** on higher-level import surfaces; `transform-fix-2` is fixing `F29`, `engine-fix-2` is fixing `F30`/`F34`, and `F28`/`F31`/`F32`/`F33` are queued for `ui-egui` after `reviewer-2` reports.
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
@@ -219,5 +221,47 @@
 - Location: `crates/format-core/src/csv/import.rs:885-895` (1,193 LOC)
 - What the user sees: `"Time,Y\n0:01,1,5\n0:02,2,5\n"` with `delimiter: ','`, `decimal_separator: ','`, `header_rows: 1` emits zero warning because `"0:01"` is non-numeric so `unquoted + quoted == 2 == header_cols` despite `row.len() == 3 > header_cols == 2`.
 - Detected by: `engine-fix` (#92) verifying `blind-searcher`'s 2-column F21 repro.
+
+### F28: UI reshape/paste commit silently drops exclusion flags when `parse_asterisk_exclusions == false`
+- Severity: P1 · State: open (queued for `ui-egui` after `reviewer-2`)
+- Location: `crates/ui-egui/src/import_state/commit/paste.rs:150,219,492-520`
+- What the user sees: Cells marked `excluded = true` in preview by `exclude_predicate`, `filter_pattern`, or upstream `excluded: true` serialize without `*` or `[excluded]:` when `preserve_asterisk == false`, committing silently as active (`excluded: false`) with zero warning.
+- Detected by: `blind-searcher-2` (#116).
+
+### F29: Tidy-to-`MultipleVariables` pivot silently coerces `replicate_col` IDs to numbers
+- Severity: P1 · State: open (assigned to `transform-fix-2`)
+- Location: `crates/transform/src/tidy.rs:456-463,789-797`
+- What the user sees: `pivot_tidy_to_mv` calls `parse_finite_with_decimal_sep` and unconditionally stores `Cell::number(n)`, stripping leading zeros (`"001"` -> `1.0`), losing precision on `>53`-bit IDs (`"00012345678901234567"`), and coercing `"1,000"` -> `1.0` / `"1.2"` -> `1.2` under `decimal_sep = ','` with zero warning.
+- Detected by: `blind-searcher-2` (#116).
+
+### F30: Existing-sheet `table.importCsv` drops top `header_rows - 1` rows for `header_rows >= 2`
+- Severity: P2 · State: open (assigned to `engine-fix-2`)
+- Location: `crates/engine/src/cmd/table/import/csv.rs:185-202,253-262,402-408`
+- What the user sees: `configure_header_placement_for_pipeline` shifts `row_window` by `header_rows.saturating_sub(1)` instead of merging rows on `replace: true, link: true` or `replace: false`, silently dropping row 0 (`GroupA`/`GroupB`) with zero warning.
+- Detected by: `blind-searcher-2` (#116).
+
+### F31: Tidy pivot fast path routes `header_rows >= 2` into `table.importTidyLong` (hardcoded `header_rows: 1`)
+- Severity: P2 · State: open (queued for `ui-egui` after `reviewer-2`)
+- Location: `crates/ui-egui/src/import_state/commit/paste.rs:48-69`, `crates/engine/src/cmd/table/import/tidy.rs:158`
+- What the user sees: `is_fast_path_tidy_pivot` checks `state.header_rows > 0` instead of `== 1` (and ignores `x_col`/`replicate_col`/`excluded_col` text buffers), importing header row 1 as a data row with zero warning.
+- Detected by: `blind-searcher-2` (#116).
+
+### F32: `filter.missing_sentinels` and `filter.filter_pattern` silently cleared on non-live CSV/paste commits
+- Severity: P2 · State: open (queued for `ui-egui` after `reviewer-2`)
+- Location: `crates/ui-egui/src/import_state/command_params.rs:193-196,226-229`, `commit/mod.rs:182-186`, `commit/paste.rs:321-323`, `preview_eval.rs:124-148`
+- What the user sees: Commit builders clear `missing_sentinels` and `filter_pattern` before `table.importCsv`/`table.paste`, and `preview_eval.rs` ignores custom sentinels (`"BDL"` stays text, pattern-matched cells stay active) with zero warning.
+- Detected by: `blind-searcher-2` (#116).
+
+### F33: Silent filter drops and preview-vs-commit mismatches in reshape/tidy preview
+- Severity: P2 · State: open (queued for `ui-egui` after `reviewer-2`)
+- Location: `crates/ui-egui/src/import_state/commit/preview.rs:232-238,269-272,314-399`
+- What the user sees: Misspelled/missing `x_col`/`replicate_col`/`excluded_col` silently become `None`; `compute_tidy_pivot_preview` clears `col_window`/`unstack_group_column`; `apply_filter_and_placement_to_grid` omits `row_match` and wraps blank lines instead of dropping them. Zero warning emitted.
+- Detected by: `blind-searcher-2` (#116).
+
+### F34: JSON numbers in `table.importTidyLong` `rows` formatted with `.` even when `decimal_sep: ","`
+- Severity: P3 · State: open (assigned to `engine-fix-2`)
+- Location: `crates/engine/src/cmd/table/import/tidy.rs:95-106,133-139`
+- What the user sees: `json_scalar_to_string` emits `"1.5"` / `"1.234"`, which `pivot_tidy_long_to_datasheet_with_warnings` parses under `decimal_sep = ','`, turning `1.5` into `Text("1.5")` and `1.234` into `Number(1234.0)` with zero warning.
+- Detected by: `blind-searcher-2` (#116).
 
 ## Final report
