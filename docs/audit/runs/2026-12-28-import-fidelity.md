@@ -1,8 +1,8 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 5 of 6, Round 2 fixes landing (`F36`/`F40` committed; `F30`/`F34` holding for `F35`; `F28`/`F31`–`F33`/`F37`–`F39` in progress) · updated 21:11 · deadline 00:08
-**So far:** guard proven (8 of 8 known bugs) · 40 found, 30 fixed
-**Decisions for you:** 1. Does any real third-party `.prism` fixture emit lone `["EXCLUDED"]` on a numeric `VariableDataSet` cell without `"NUMERIC"`? (CurveBook's own exporter uses lone `["EXCLUDED"]` for excluded numeric-looking text, so F15 uses sequential last-write-wins.)
+**Now:** step 5 of 6, Round 2 (`F30`/`F34` committed, `F35` left for decision #2, `F38` awaiting commit, `ui-fix-2` finishing) · updated 21:12 · deadline 00:08
+**So far:** guard proven (8 of 8 known bugs) · 40 found, 32 fixed, 1 left (decision)
+**Decisions for you:** 1. Does any real third-party `.prism` fixture emit lone `["EXCLUDED"]` on a numeric `VariableDataSet` cell without `"NUMERIC"`? (CurveBook's own exporter uses lone `["EXCLUDED"]` for excluded numeric-looking text, so F15 uses sequential last-write-wins.) 2. Should untyped CSV/XLSX `MultipleVariables` columns with redundant leading-zero integer tokens (e.g. `"00123"`, `"0007"`, `"0042"`) infer `Categorical`/`Label` or emit a warning, or keep RFC-4180 numeric parsing per `xlsx_and_delimited.rs:458`? (`F35`)
 
 ## Log
 - 20:10 Started (`2026-12-28 20:10:05 CET`, established run start `2026-12-28 20:08:48 CET`, deadline `2026-12-29 00:08:48 CET`; `date -d '+4 hours'` = `2026-12-29 00:10:05 CET`).
@@ -54,6 +54,8 @@
 - 21:10 `archive-fix-2` (#133) fixed **F36** in `crates/format-archive/src/schema_meta.rs` (720 LOC ≤ 1,200) with red-first evidence (`left: [(0, 2)]`, `right: [(0, 4)]`): refcounted `active: BTreeMap<usize, (bool, usize)>`. `clippy --all-targets -- -D warnings` exit 0; `curvebook-format-archive`: 9 unit + 92 `format_suite` passed.
 - 21:10 `engine-fix-2` (#135) reported fixes for **F30** and **F34** (awaiting next commit batch).
 - 21:11 `xlsx-fix-2` (#140) fixed **F40** in `crates/format-xlsx/src/xlsx/script_runs.rs` (188 LOC) + `prop_import_fidelity.rs` (1,326 LOC) with red-first evidence (`expected 1,000.5e-999<sup>a</sup>, got Text("1,000.5e-999a")`). `clippy --all-targets -- -D warnings` exit 0; `curvebook-format-xlsx`: 18 unit + 39 `format_suite` passed.
+- 21:12 `engine-fix-2` (#135, #142) fixed **F30** (`csv.rs` 852 LOC, red-first: `expected warning naming dropped header row 1 of 2, got warnings=[]`) and **F34** (`tidy.rs` 350 LOC, red-first: `JSON replicate 1.5 with decimal_sep=',': Text("1.5") != Number(1.5)`). `clippy --lib -- -D warnings` exit 0; `cmd::table::import`: 6/6 passed. Audited **F35** and flagged as **Decisions for you #2** (conflicts with explicit RFC-4180 contract in `xlsx_and_delimited.rs:458-470` and `data_ingestion_locale_matrix.rs:1122-1126`; no code modified for F35).
+- 21:12 `format-guard` (#144) reported fix for **F38** (awaiting next commit batch).
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
@@ -241,8 +243,8 @@
 - Detected by: `blind-searcher-2` (#116).
 
 ### F30: Existing-sheet `table.importCsv` drops top `header_rows - 1` rows for `header_rows >= 2`
-- Severity: P2 · State: open (assigned to `engine-fix-2`)
-- Location: `crates/engine/src/cmd/table/import/csv.rs:185-202,253-262,402-408`
+- Severity: P2 · State: fixed (`format_dropped_header_rows_warning` added in `csv.rs`; emits `IgnoredSection` warning naming dropped count and 1-based row number(s) across both `replace: true, link: true` and `replace: false` since `LinkSource::ExternalDelimitedFile` / `ImportPlacementSpec` support a single header row; red-first verified, 6/6 `cmd::table::import` pass, clippy clean)
+- Location: `crates/engine/src/cmd/table/import/csv.rs:185-202,253-262,402-408` (852 LOC)
 - What the user sees: `configure_header_placement_for_pipeline` shifts `row_window` by `header_rows.saturating_sub(1)` instead of merging rows on `replace: true, link: true` or `replace: false`, silently dropping row 0 (`GroupA`/`GroupB`) with zero warning.
 - Detected by: `blind-searcher-2` (#116).
 
@@ -265,14 +267,14 @@
 - Detected by: `blind-searcher-2` (#116).
 
 ### F34: JSON numbers in `table.importTidyLong` `rows` formatted with `.` even when `decimal_sep: ","`
-- Severity: P3 · State: open (assigned to `engine-fix-2`)
-- Location: `crates/engine/src/cmd/table/import/tidy.rs:95-106,133-139`
+- Severity: P3 · State: fixed (`json_scalar_to_string(val, decimal_sep)` now formats JSON `Value::Number` scalars using `decimal_sep` while leaving `Value::String` scalars untouched; red-first verified on `MultipleVariables` `replicate_col` (`Text("1.5") != Number(1.5)`), 6/6 `cmd::table::import` pass, clippy clean)
+- Location: `crates/engine/src/cmd/table/import/tidy.rs:95-106,133-139` (350 LOC)
 - What the user sees: `json_scalar_to_string` emits `"1.5"` / `"1.234"`, which `pivot_tidy_long_to_datasheet_with_warnings` parses under `decimal_sep = ','`, turning `1.5` into `Text("1.5")` and `1.234` into `Number(1234.0)` with zero warning.
 - Detected by: `blind-searcher-2` (#116).
 
 ### F35: `table.importCsv` targeting `MultipleVariables` strips leading zeros from text IDs
-- Severity: P2 · State: open
-- Location: `table.importCsv` (`MultipleVariables`, both `replace: false` and `replace: true`)
+- Severity: P2 · State: left (maintainer decision #2 — existing RFC-4180 contract in `crates/format/tests/format_suite/xlsx_and_delimited.rs:458-470` explicitly asserts `"007"` parses as `Number(7.0)` unless `role: "categorical"` is set per `data_ingestion_locale_matrix.rs:1122-1126`; shared rule lives in `crates/format-core/src/import_common.rs:628-645`)
+- Location: `crates/format-core/src/import_common.rs:628-645`, `table.importCsv` (`MultipleVariables`, both `replace: false` and `replace: true`)
 - What the user sees: `"SampleID,Value\n00123,12.5\n0007,25.0\n0042,37.5*\n"` coerces `"00123"` -> `Number(123.0)`, `"0007"` -> `Number(7.0)`, `"0042"` -> `Number(42.0)` with `warnings: []`.
 - Detected by: `engine-guard` (#124, `import_fidelity_guard_csv_new_and_replace_locales_exclusions_and_edge_values`, seed `0xc1f020260001`).
 
