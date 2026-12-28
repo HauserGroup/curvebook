@@ -1,8 +1,9 @@
-//! R32.3 cross-platform figure-export parity harness (`generate` and `compare`).
+//! R32.3 cross-platform figure-export parity harness (`generate`, `compare`, and `verify-ooxml`).
 //!
 //! Usage:
 //! - `cargo run --locked -p curvebook-engine --example export_parity -- generate --out-dir <DIR> [--allow-font-free]`
 //! - `cargo run --locked -p curvebook-engine --example export_parity -- compare --baseline <DIR> --candidate <DIR> --os-label <LABEL> [--require-pdf-tools] [--report <JSON>] [--summary-md <MD>]`
+//! - `cargo run --locked -p curvebook-engine --example export_parity -- verify-ooxml --dir <DIR> [--require-tools] [--report <JSON>] [--summary-md <MD>] [--render-dir <DIR>]`
 
 pub mod compare_emf;
 pub mod compare_ooxml;
@@ -11,6 +12,7 @@ pub mod compare_raster;
 pub mod compare_svg;
 pub mod fixtures;
 pub mod manifest;
+pub mod qa_ooxml;
 pub mod sha256;
 
 use std::collections::BTreeMap;
@@ -40,6 +42,13 @@ enum CliCommand {
         report_json: Option<PathBuf>,
         summary_md: Option<PathBuf>,
     },
+    VerifyOoxml {
+        dir: PathBuf,
+        require_tools: bool,
+        report_json: Option<PathBuf>,
+        summary_md: Option<PathBuf>,
+        render_dir: Option<PathBuf>,
+    },
 }
 
 fn next_arg(args: &[String], idx: &mut usize, flag: &str) -> Result<String, String> {
@@ -48,7 +57,7 @@ fn next_arg(args: &[String], idx: &mut usize, flag: &str) -> Result<String, Stri
 }
 
 fn parse_cli(args: &[String]) -> Result<CliCommand, String> {
-    let sub = args.get(1).map(String::as_str).ok_or_else(|| String::from("expected subcommand `generate` or `compare`"))?;
+    let sub = args.get(1).map(String::as_str).ok_or_else(|| String::from("expected subcommand `generate`, `compare`, or `verify-ooxml`"))?;
 
     match sub {
         "generate" => {
@@ -97,7 +106,28 @@ fn parse_cli(args: &[String]) -> Result<CliCommand, String> {
                 summary_md,
             })
         }
-        other => Err(format!("unknown subcommand '{other}' (expected `generate` or `compare`)")),
+        "verify-ooxml" => {
+            let mut dir: Option<PathBuf> = None;
+            let mut require_tools = false;
+            let mut report_json: Option<PathBuf> = None;
+            let mut summary_md: Option<PathBuf> = None;
+            let mut render_dir: Option<PathBuf> = None;
+            let mut i = 2usize;
+            while i < args.len() {
+                let flag = args.get(i).map(String::as_str).unwrap_or("");
+                match flag {
+                    "--dir" => dir = Some(PathBuf::from(next_arg(args, &mut i, "--dir")?)),
+                    "--require-tools" => require_tools = true,
+                    "--report" => report_json = Some(PathBuf::from(next_arg(args, &mut i, "--report")?)),
+                    "--summary-md" => summary_md = Some(PathBuf::from(next_arg(args, &mut i, "--summary-md")?)),
+                    "--render-dir" => render_dir = Some(PathBuf::from(next_arg(args, &mut i, "--render-dir")?)),
+                    other => return Err(format!("unknown argument for `verify-ooxml`: {other}")),
+                }
+                i += 1;
+            }
+            Ok(CliCommand::VerifyOoxml { dir: dir.ok_or("`verify-ooxml` requires --dir <DIR>")?, require_tools, report_json, summary_md, render_dir })
+        }
+        other => Err(format!("unknown subcommand '{other}' (expected `generate`, `compare`, or `verify-ooxml`)")),
     }
 }
 
@@ -339,6 +369,26 @@ fn main() -> ExitCode {
             match run_compare(&baseline, &candidate, &os_label, require_pdf_tools, report_json.as_deref(), summary_md.as_deref()) {
                 Ok(true) => ExitCode::SUCCESS,
                 Ok(false) => ExitCode::FAILURE,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        CliCommand::VerifyOoxml { dir, require_tools, report_json, summary_md, render_dir } => {
+            match qa_ooxml::run_verify_ooxml_with_report(&dir, require_tools, report_json.as_deref(), summary_md.as_deref(), render_dir.as_deref()) {
+                Ok(report) => {
+                    println!("{}", report.to_markdown());
+                    if !report.passed {
+                        for entry in report.entries.iter().filter(|e| !e.passed) {
+                            if let Some(err) = &entry.error {
+                                eprintln!("OOXML QA FAILURE: {err}");
+                            }
+                        }
+                        return ExitCode::FAILURE;
+                    }
+                    ExitCode::SUCCESS
+                }
                 Err(e) => {
                     eprintln!("error: {e}");
                     ExitCode::FAILURE

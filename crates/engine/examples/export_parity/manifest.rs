@@ -15,6 +15,8 @@ pub struct ManifestEntry {
     pub relative_path: String,
     pub sha256: String,
     pub size_bytes: u64,
+    #[serde(default)]
+    pub page_count: usize,
     pub warnings: Vec<WarningRecord>,
 }
 
