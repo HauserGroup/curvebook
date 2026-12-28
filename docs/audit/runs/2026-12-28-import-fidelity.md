@@ -1,7 +1,7 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 5 of 6, Round 2 (`F30`/`F34` committed, `F35` left for decision #2, `F38` awaiting commit, `ui-fix-2` finishing) · updated 21:12 · deadline 00:08
-**So far:** guard proven (8 of 8 known bugs) · 40 found, 32 fixed, 1 left (decision)
+**Now:** step 5 of 6, Round 2 (`F38` committed, `F35` strict xfail pending Decision #2, `ui-fix-2` finishing) · updated 21:13 · deadline 00:08
+**So far:** guard proven (8 of 8 known bugs) · 40 found, 33 fixed, 1 left (decision)
 **Decisions for you:** 1. Does any real third-party `.prism` fixture emit lone `["EXCLUDED"]` on a numeric `VariableDataSet` cell without `"NUMERIC"`? (CurveBook's own exporter uses lone `["EXCLUDED"]` for excluded numeric-looking text, so F15 uses sequential last-write-wins.) 2. Should untyped CSV/XLSX `MultipleVariables` columns with redundant leading-zero integer tokens (e.g. `"00123"`, `"0007"`, `"0042"`) infer `Categorical`/`Label` or emit a warning, or keep RFC-4180 numeric parsing per `xlsx_and_delimited.rs:458`? (`F35`)
 
 ## Log
@@ -55,7 +55,7 @@
 - 21:10 `engine-fix-2` (#135) reported fixes for **F30** and **F34** (awaiting next commit batch).
 - 21:11 `xlsx-fix-2` (#140) fixed **F40** in `crates/format-xlsx/src/xlsx/script_runs.rs` (188 LOC) + `prop_import_fidelity.rs` (1,326 LOC) with red-first evidence (`expected 1,000.5e-999<sup>a</sup>, got Text("1,000.5e-999a")`). `clippy --all-targets -- -D warnings` exit 0; `curvebook-format-xlsx`: 18 unit + 39 `format_suite` passed.
 - 21:12 `engine-fix-2` (#135, #142) fixed **F30** (`csv.rs` 852 LOC, red-first: `expected warning naming dropped header row 1 of 2, got warnings=[]`) and **F34** (`tidy.rs` 350 LOC, red-first: `JSON replicate 1.5 with decimal_sep=',': Text("1.5") != Number(1.5)`). `clippy --lib -- -D warnings` exit 0; `cmd::table::import`: 6/6 passed. Audited **F35** and flagged as **Decisions for you #2** (conflicts with explicit RFC-4180 contract in `xlsx_and_delimited.rs:458-470` and `data_ingestion_locale_matrix.rs:1122-1126`; no code modified for F35).
-- 21:12 `format-guard` (#144) reported fix for **F38** (awaiting next commit batch).
+- 21:13 `format-guard` (#144) fixed **F38** in `crates/format-core/src/csv/decimal_comma.rs` (128 LOC, extracted from `import.rs` now 1,140 LOC; `mod.rs` +1) + `crates/format/tests/format_suite/import_fidelity_guard.rs` (1,297 LOC) with red-first evidence (`"Time,Y\n\"0:01\",1,5\n" emitted no decimal-comma warning: []`). `clippy --all-targets -- -D warnings` exit 0 (after clearing `clippy::indexing_slicing`); `format-core` 79/79 passed; `import_fidelity_guard_csv_` 6/6 passed.
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
@@ -291,8 +291,8 @@
 - Detected by: `reviewer-2` (#126).
 
 ### F38: `detect_decimal_comma_split_columns` misses quoted leading label, mid-row label, empty X, headerless label/missing/quoted, and thousands-dot + note
-- Severity: P2 · State: open (assigned to `format-guard`)
-- Location: `crates/format-core/src/csv/import.rs:868-896`
+- Severity: P2 · State: fixed (extracted `crates/format-core/src/csv/decimal_comma.rs` (128 LOC) covering all 5 patterns while keeping negatives silent; red-first verified with `import_fidelity_guard_csv_decimal_comma_extended_patterns`, 79/79 `format-core` and 6/6 `import_fidelity_guard_csv_` pass, clippy clean)
+- Location: `crates/format-core/src/csv/decimal_comma.rs` (128 LOC), `crates/format-core/src/csv/import.rs` (1,140 LOC)
 - Smallest cases: `"Time,Y\n\"0:01\",1,5\n"`, `"X,Label,Y\n1,Ctrl,2,5\n"`, `"X,Y\n,1,5\n"`, `"Ctrl,1,5\n"`, `"1,5,2,5\n3,5,NA\n"`, `"1,5,2,5\n\"3,5\",4,5\n"`, `"A,B\n1.000,5,note\n"`.
 - Detected by: `reviewer-2` (#126).
 

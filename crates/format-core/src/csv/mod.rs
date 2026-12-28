@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+mod decimal_comma;
 mod export;
 mod import;
 

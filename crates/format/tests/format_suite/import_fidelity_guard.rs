@@ -1250,3 +1250,48 @@ proptest! {
         );
     }
 }
+
+#[test]
+fn import_fidelity_guard_csv_decimal_comma_extended_patterns() {
+    let run = |csv: &str, header_rows: usize| {
+        let opts = CsvOptions { delimiter: ',', decimal_separator: ',', header_rows, ..CsvOptions::csv() };
+        let spec = CsvFilteredImportSpec {
+            target_kind: TableKind::Column,
+            subcolumn_mode: SubcolumnMode::Single,
+            opts: &opts,
+            filter: &ImportFilterSpec::default(),
+            split_by_column: None,
+            extract_preamble_info: false,
+        };
+        import_csv_sheets_with_filter("f38", "ExtendedSplit", csv, &spec).unwrap().warnings
+    };
+    let positives = [
+        ("Time,Y\n\"0:01\",1,5\n", 1),
+        ("Group,Y\n\"Ctrl\",1,5\n", 1),
+        ("X,Label,Y\n1,Ctrl,2,5\n", 1),
+        ("X,Y\n,1,5\n", 1),
+        ("Ctrl,1,5\n", 0),
+        ("1,5,2,5\n3,5,NA\n", 0),
+        ("1,5,2,5\n\"3,5\",4,5\n", 0),
+        ("A,B\n1.000,5,note\n", 1),
+    ];
+    for (csv, h) in positives {
+        let ws = run(csv, h);
+        assert!(
+            warn_mentions(&ws, "delimiter") && warn_mentions(&ws, "decimal separator"),
+            "F38 positive {csv:?} (h={h}) emitted no decimal-comma warning: {ws:?}"
+        );
+    }
+    let negatives = [
+        ("A,B\n1,2,note\n3,4,\n", 1),
+        ("Time,Y\n0:01,\"1,5\"\n", 1),
+        ("A,B,C\n1,2,3\n", 1),
+        ("A,B\n\"1,5\",\"2,5\"\n", 1),
+        ("1,2,3\n4,5,6\n", 0),
+        ("\"1,5\",\"2,5\"\n\"3,5\",\"4,5\"\n", 0),
+    ];
+    for (csv, h) in negatives {
+        let ws = run(csv, h);
+        assert!(!warn_mentions(&ws, "delimiter"), "F38 negative {csv:?} (h={h}) emitted unexpected warning: {ws:?}");
+    }
+}

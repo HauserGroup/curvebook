@@ -13,6 +13,7 @@ use crate::import_common::{
     filter_tabular_rows_by_match, split_tabular_rows_by_column, strip_known_subcolumn_suffix,
 };
 
+use super::decimal_comma::detect_decimal_comma_split_columns;
 use super::{
     CsvOptions, MAX_IMPORT_CELLS, ParsedCsvField, collect_xy_temporal_x_warnings, map_csv_scan_error, parse_csv_field_cell,
     parse_csv_field_cell_with_mode, parse_delimited_records_with_quotes_and_limits, strip_csv_formula_guard_str, strip_sep_directive,
@@ -861,59 +862,6 @@ pub fn collapse_merged_header_rows(rows: &[Vec<String>]) -> Vec<String> {
             out
         }
     }
-}
-
-/// Returns `Some(max_data_cols)` when `delimiter == ','` and `decimal_separator == ','` appear to
-/// have split unquoted decimal-comma numbers (header overflow, mixed quoted, Unicode minus, or headerless pairs).
-fn detect_decimal_comma_split_columns(header_cols: usize, data_rows: &[Vec<ParsedCsvField>]) -> Option<usize> {
-    if header_cols == 0 {
-        let mut max_cols = 0_usize;
-        for row in data_rows.iter().filter(|r| r.iter().any(|f| !f.text.trim().is_empty())) {
-            if row.len() < 2 || !row.len().is_multiple_of(2) {
-                return None;
-            }
-            if row.iter().enumerate().any(|(i, f)| {
-                let t = f.text.trim();
-                f.quoted || !is_decimal_comma_fragment(t) || (i % 2 == 1 && t.starts_with(['-', '+', '\u{2212}']))
-            }) {
-                return None;
-            }
-            max_cols = max_cols.max(row.len());
-        }
-        return (max_cols > 0).then_some(max_cols);
-    }
-    data_rows
-        .iter()
-        .filter(|row| row.len() > header_cols)
-        .filter(|row| {
-            let unquoted = row.iter().filter(|f| !f.quoted && is_decimal_comma_fragment(f.text.trim())).count();
-            let quoted = row.iter().filter(|f| f.quoted && curvebook_doc::parse_import_number(f.text.trim(), ',', Some('.')).is_some()).count();
-            let leading_labels =
-                row.iter().take_while(|f| !f.quoted && !f.text.trim().is_empty() && !is_decimal_comma_fragment(f.text.trim())).count();
-            unquoted >= 2 && leading_labels + unquoted + quoted > header_cols
-        })
-        .map(Vec::len)
-        .max()
-}
-
-fn is_decimal_comma_fragment(raw: &str) -> bool {
-    let core = raw.strip_suffix('*').unwrap_or(raw);
-    let core = core.strip_prefix(['-', '+', '\u{2212}']).unwrap_or(core).trim_start();
-    if core.is_empty() {
-        return false;
-    }
-    let mant = match core.find(['e', 'E']) {
-        Some(idx) => {
-            let exp = core.get(idx + 1..).unwrap_or("");
-            let exp = exp.strip_prefix(['-', '+', '\u{2212}']).unwrap_or(exp);
-            if exp.is_empty() || !exp.bytes().all(|b| b.is_ascii_digit()) {
-                return false;
-            }
-            core.get(..idx).unwrap_or("")
-        }
-        None => core,
-    };
-    !mant.is_empty() && mant.bytes().all(|b| b.is_ascii_digit())
 }
 
 #[cfg(test)]
