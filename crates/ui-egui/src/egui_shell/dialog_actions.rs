@@ -1308,9 +1308,6 @@ fn try_toggle_edit_params_click(app: &mut UiApp, wid: &str) -> Result<Option<Val
             let next = !ep.welch_correction;
             app.canvas_dialogs.edit_params.set_welch_correction(next).map_err(disabled_err)?;
         }
-        "edit.cluster.k_means_auto" => {
-            app.canvas_dialogs.edit_params.toggle_k_means_auto();
-        }
         "edit.post_hoc.tukey" | "edit.post_hoc.dunnett" | "edit.post_hoc.dunn" | "edit.post_hoc.scheffe" => {
             let method = match wid {
                 "edit.post_hoc.tukey" => MultiplicityMethod::TukeyHsd,
@@ -1462,8 +1459,9 @@ mod tests {
         assert!(app.canvas_dialogs.open_edit_parameters(&doc, &cl_id));
         let snap_cl = inspect_dialog(&app);
         for id in [
-            "edit.cluster.k_means_auto",
-            "edit.cluster.k_sweep_max.inc",
+            "edit.cluster.k_means_k.dec",
+            "edit.cluster.k_means_k.inc",
+            "edit.cluster.advanced_toggle",
             "edit.cluster.dist.cosine",
             "edit.cluster.link.single",
             "edit.cluster.link.wpgma",
@@ -1472,16 +1470,9 @@ mod tests {
         ] {
             assert!(dialog_node(&snap_cl, id).is_some(), "missing cluster control {id}");
         }
-        try_toggle_edit_params_click(&mut app, "edit.cluster.k_means_auto").map_err(|e| e.to_string())?;
-        assert!(matches!(
-            app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind),
-            Some(AnalysisKind::Multivariate(MultivariateSpec::Clustering { k_means_k: Some(3), .. }))
-        ));
-        try_toggle_edit_params_click(&mut app, "edit.cluster.k_means_auto").map_err(|e| e.to_string())?;
-        assert!(matches!(
-            app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind),
-            Some(AnalysisKind::Multivariate(MultivariateSpec::Clustering { k_means_k: None, .. }))
-        ));
+        assert!(dialog_node(&snap_cl, "edit.cluster.k_means_auto").is_none(), "duplicate k_means_auto checkbox must be removed");
+        assert!(dialog_node(&snap_cl, "edit.cluster.k_sweep_max.inc").is_none(), "k_sweep_max must start collapsed under Advanced");
+        assert_eq!(try_toggle_edit_params_click(&mut app, "edit.cluster.k_means_auto").map_err(|e| e.to_string())?, None);
         app.canvas_dialogs.close_dialog();
 
         let fit = app

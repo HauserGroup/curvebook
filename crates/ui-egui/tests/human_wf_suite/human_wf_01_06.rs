@@ -709,6 +709,7 @@ fn wf05_human_transform_pca_and_clustering_pipeline() -> TestRes {
     run.click("edit.cluster.dist.manhattan")?;
     run.click("edit.cluster.link.complete")?;
     run.click("edit.cluster.k_means_k.dec")?;
+    run.click("edit.cluster.advanced_toggle")?;
     run.click("edit.cluster.k_sweep_max.inc")?;
     run.commit_modal_ok()?;
 

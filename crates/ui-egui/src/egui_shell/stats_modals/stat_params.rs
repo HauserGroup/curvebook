@@ -19,12 +19,13 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, StatParamsIntent, To
 
 use super::StatsModalsEguiState;
 use super::contingency::{ContingencyDesignCtx, render_contingency_design};
-use super::factorial_mv::{MultivariateDesignCtx, render_factorial_anova_design, render_multivariate_design_controls};
+use super::factorial_mv::render_factorial_anova_design;
 use super::helpers::{
     AnalysisModalHost, contingency_method_label, df_method_label, dispatch_analysis_param_footer, method_reference_text, multiplicity_short_label,
     render_cov_structure_picker, render_df_method_picker, render_formula_bar, resolve_source_data_sheet, show_analysis_modal,
 };
 use super::model_formula::{build_live_symbolic_formula, render_stat_mv_data_tab, render_survival_design};
+use super::mv_design::{MultivariateDesignCtx, render_multivariate_design_controls};
 use super::nested_row_t::render_misc_stats_design;
 use super::two_group::render_two_group_design;
 use crate::egui_shell::inspect_bridge::ModalCaptureReport;
@@ -700,7 +701,7 @@ pub fn render_stat_params_modal(
         state.custom_title_draft = effective_spec.custom_title.as_deref().unwrap_or("").to_owned();
         state.experimental_unit_draft = effective_spec.experimental_unit.as_deref().unwrap_or("").to_owned();
         state.target_estimand_draft = effective_spec.target_estimand.as_deref().unwrap_or("").to_owned();
-        state.init_disclosures_for_kind(&effective_spec.kind);
+        state.init_disclosures_for_kind(&effective_spec.kind, ep.mv_corr.pcr_outcome_column);
     } else {
         if !tabs.iter().any(|t| t.slug == state.active_tab) || !evaluate_edit_params_tab(ep, &state.active_tab).enabled {
             state.active_tab = first_enabled_tab.to_owned();
