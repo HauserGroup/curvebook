@@ -432,43 +432,20 @@ pub(super) fn append_nonlinear_parameter_tab(result: &mut ResultSheet, fit: &Non
         }
     }
 
-    let param_footnote = build_nonlinear_parameter_footnote(fit, nl_spec, is_robust, show_se, sig_figs);
-    let active_constraints = summarize_active_constraints(nl_spec);
-    let boundary_hits = collect_boundary_hits(fit);
-    let mut tab = tab.footnote(param_footnote);
-    if !active_constraints.is_empty() || !boundary_hits.is_empty() {
-        let mut parts = Vec::new();
-        if !active_constraints.is_empty() {
-            parts.push(format!("Active constraints: {}", active_constraints.clauses.join("; ")));
-        }
-        if !boundary_hits.is_empty() {
-            let hit_desc: Vec<String> = boundary_hits.iter().map(|h| format!("{} (at {})", h.display_label, h.bound_kind_phrase())).collect();
-            parts.push(format!("Boundary reached: {}", hit_desc.join(", ")));
-        }
-        tab = tab.footnote(format!("{}.", parts.join(". ")));
+    for note in build_nonlinear_parameter_footnotes(fit, nl_spec, is_robust, show_se, sig_figs) {
+        tab.push_footnote(note);
     }
     result.tabs.push(tab.build());
     append_nonlinear_derived_tab(result, fit, &ds_names, show_se, is_robust);
 }
 
-fn build_nonlinear_parameter_footnote(
+fn build_nonlinear_parameter_footnotes(
     fit: &NonlinearFitResult,
     nl_spec: &NonlinearFitSpec,
     is_robust: bool,
     show_se: bool,
     sig_figs: Option<u8>,
-) -> String {
-    let sy_x_str = if is_robust {
-        fit.rsdr.filter(|v| v.is_finite()).map_or_else(
-            || "Not applicable (NotApplicableInRobustMode)".to_owned(),
-            |rsdr| format!("Not applicable (NotApplicableInRobustMode); RSDR = {}", fmt_fit_scalar(rsdr, sig_figs)),
-        )
-    } else if fit.rsd.is_finite() {
-        fmt_fit_scalar(fit.rsd, sig_figs)
-    } else {
-        "N/A (DF = 0)".to_owned()
-    };
-
+) -> Vec<String> {
     let status_part = if let Some(conv_summary) = dataset_convergence_summary(fit) {
         if fit.has_partial_independent_convergence() {
             format!("Status: Partial convergence ({conv_summary})")
@@ -479,22 +456,50 @@ fn build_nonlinear_parameter_footnote(
         format!("Status: {:?}", fit.status)
     };
     let r2_str = if fit.r_squared.is_finite() { fmt_fit_scalar(fit.r_squared, sig_figs) } else { String::from("N/A") };
+    let sy_x_str = if is_robust {
+        String::from("Not applicable (NotApplicableInRobustMode)")
+    } else if fit.rsd.is_finite() {
+        fmt_fit_scalar(fit.rsd, sig_figs)
+    } else {
+        String::from("N/A (DF = 0)")
+    };
     let rss_str = if fit.rss.is_finite() { fmt_fit_scalar(fit.rss, sig_figs) } else { String::from("N/A") };
-    let mut param_footnote =
-        format!("{status_part}; Iterations = {}; DF = {}; R² = {}; Sy.x = {}; RSS = {}", fit.iterations, fit.df, r2_str, sy_x_str, rss_str);
+
+    let mut metrics = vec![status_part, format!("R\u{00b2} = {r2_str}"), format!("DF = {}", fit.df), format!("Sy.x = {sy_x_str}")];
+    if is_robust && let Some(rsdr) = fit.rsdr.filter(|v| v.is_finite()) {
+        metrics.push(format!("RSDR = {}", fmt_fit_scalar(rsdr, sig_figs)));
+    }
+    metrics.push(format!("RSS = {rss_str}"));
+    metrics.push(format!("Iterations = {}", fit.iterations));
     if nonlinear_uses_weighted_objective(fit, nl_spec) && fit.weighted_ss.is_finite() {
         let obj_lbl = if fit.fit_method == curvebook_doc::FitMethod::PoissonDeviance { "Poisson Deviance" } else { "Weighted SS" };
-        param_footnote.push_str(&format!("; {obj_lbl} = {}", fmt_fit_scalar(fit.weighted_ss, sig_figs)));
+        metrics.push(format!("{obj_lbl} = {}", fmt_fit_scalar(fit.weighted_ss, sig_figs)));
     }
+    let mut summary_note = metrics.join(" \u{00b7} ");
     if fit.has_partial_independent_convergence() {
-        param_footnote.push_str(" (summary statistics pooled over converged datasets only)");
+        summary_note.push_str(" (summary statistics pooled over converged datasets only)");
     }
+
+    let mut notes = vec![summary_note];
     if !show_se && !is_robust {
-        param_footnote.push_str(
-            "; asymptotic SEs omitted under profile-likelihood CIs (enable \"Show Std. Error column\" under Output \u{203a} Advanced in Parameters or switch to Wald CIs to display)",
-        );
+        notes.push(String::from(
+            "Asymptotic SEs omitted under profile-likelihood CIs (enable \"Show Std. Error column\" under Output \u{203a} Advanced in Parameters or switch to Wald CIs to display).",
+        ));
     }
-    param_footnote
+    let active_constraints = summarize_active_constraints(nl_spec);
+    let boundary_hits = collect_boundary_hits(fit);
+    if !active_constraints.is_empty() || !boundary_hits.is_empty() {
+        let mut parts = Vec::new();
+        if !active_constraints.is_empty() {
+            parts.push(format!("Active constraints: {}", active_constraints.clauses.join("; ")));
+        }
+        if !boundary_hits.is_empty() {
+            let hit_desc: Vec<String> = boundary_hits.iter().map(|h| format!("{} (at {})", h.display_label, h.bound_kind_phrase())).collect();
+            parts.push(format!("Boundary reached: {}", hit_desc.join(", ")));
+        }
+        notes.push(format!("{}.", parts.join(". ")));
+    }
+    notes
 }
 
 pub(super) fn append_nonlinear_derived_tab(

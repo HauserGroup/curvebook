@@ -1360,3 +1360,22 @@ fn v6_3_default_buttons_have_no_resting_border_in_light_and_dark() {
         Stroke::new(hc.metrics.stroke_thin_pt, hc.button_border)
     );
 }
+
+#[test]
+fn inline_banner_action_secondary_quiet_hairline_has_resting_fill_border_and_selected_cue() {
+    for mode in UiThemeMode::ALL {
+        let t = Tokens::for_mode(mode);
+        let (rest_bg, rest_stroke) = role_colors(&t, ButtonRole::Secondary, false, true, false, false, ButtonBorder::QuietHairline);
+        assert_eq!(rest_bg, t.button_bg, "{mode:?} resting inline/banner fill");
+        let expected_rest_stroke = if matches!(mode, UiThemeMode::HighContrast) { t.button_border } else { t.divider };
+        assert_eq!(rest_stroke, Stroke::new(t.metrics.stroke_thin_pt, expected_rest_stroke), "{mode:?} resting inline/banner border");
+
+        let (sel_bg, sel_stroke) = role_colors(&t, ButtonRole::Secondary, true, true, false, false, ButtonBorder::QuietHairline);
+        assert_eq!(sel_bg, t.active_bg, "{mode:?} selected inline/banner fill");
+        assert_eq!(sel_stroke, Stroke::new(t.metrics.stroke_thin_pt, t.accent), "{mode:?} selected inline/banner border");
+
+        let (dis_bg, dis_stroke) = role_colors(&t, ButtonRole::Secondary, false, false, false, false, ButtonBorder::QuietHairline);
+        assert_eq!(dis_bg, t.panel_bg, "{mode:?} disabled inline/banner fill");
+        assert_eq!(dis_stroke, Stroke::new(t.metrics.stroke_thin_pt, t.divider), "{mode:?} disabled inline/banner border");
+    }
+}

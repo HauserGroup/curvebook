@@ -111,7 +111,16 @@ fn role_stroke(tokens: &Tokens, role: ButtonRole, selected: bool, hovered: bool,
         }
     };
     match border {
-        ButtonBorder::QuietHairline => Stroke::new(thin, if high_contrast && (hovered || pressed) { tokens.hover_border } else { tokens.divider }),
+        ButtonBorder::QuietHairline => Stroke::new(
+            thin,
+            if selected {
+                if hovered && !pressed { tokens.accent_hover } else { tokens.accent }
+            } else if high_contrast {
+                if hovered || pressed { tokens.hover_border } else { tokens.button_border }
+            } else {
+                tokens.divider
+            },
+        ),
         ButtonBorder::HighContrastOnly => {
             if high_contrast {
                 Stroke::new(thin, interactive_hc_color(tokens.button_border))
@@ -175,7 +184,12 @@ pub fn role_colors(
                 }
             }
             ButtonRole::Primary | ButtonRole::Secondary | ButtonRole::DestructiveSecondary => {
-                (tokens.panel_bg, control_stroke(tokens, false, false, false))
+                let stroke = if border == ButtonBorder::QuietHairline {
+                    Stroke::new(thin, tokens.divider)
+                } else {
+                    control_stroke(tokens, false, false, false)
+                };
+                (tokens.panel_bg, stroke)
             }
         };
     }
@@ -207,6 +221,10 @@ pub fn role_colors(
         ButtonRole::Secondary => {
             if pressed {
                 tokens.pressed_bg
+            } else if selected && hovered {
+                tokens.hover_bg
+            } else if selected {
+                tokens.active_bg
             } else if hovered {
                 tokens.hover_bg
             } else {
@@ -775,6 +793,7 @@ pub struct StyledEguiButton<'a> {
     inner: egui::Button<'a>,
     role: ButtonRole,
     selected: bool,
+    border: ButtonBorder,
     rest_bg_override: Option<Color32>,
 }
 
@@ -794,6 +813,12 @@ impl<'a> StyledEguiButton<'a> {
     #[must_use]
     pub fn shortcut_text(mut self, shortcut_text: impl Into<egui::WidgetText>) -> Self {
         self.inner = self.inner.shortcut_text(shortcut_text);
+        self
+    }
+
+    #[must_use]
+    pub const fn border(mut self, border: ButtonBorder) -> Self {
+        self.border = border;
         self
     }
 
@@ -817,11 +842,11 @@ fn role_fg_color(tokens: &Tokens, role: ButtonRole, selected: bool, hovered: boo
 impl egui::Widget for StyledEguiButton<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let t = Tokens::get(ui.ctx());
-        let (default_rest_bg, rest_stroke) = role_colors(&t, self.role, self.selected, true, false, false, ButtonBorder::None);
+        let (default_rest_bg, rest_stroke) = role_colors(&t, self.role, self.selected, true, false, false, self.border);
         let rest_bg = self.rest_bg_override.unwrap_or(default_rest_bg);
-        let (hover_bg, hover_stroke) = role_colors(&t, self.role, self.selected, true, true, false, ButtonBorder::None);
-        let (active_bg, active_stroke) = role_colors(&t, self.role, self.selected, true, true, true, ButtonBorder::None);
-        let (disabled_bg, disabled_stroke) = role_colors(&t, self.role, self.selected, false, false, false, ButtonBorder::None);
+        let (hover_bg, hover_stroke) = role_colors(&t, self.role, self.selected, true, true, false, self.border);
+        let (active_bg, active_stroke) = role_colors(&t, self.role, self.selected, true, true, true, self.border);
+        let (disabled_bg, disabled_stroke) = role_colors(&t, self.role, self.selected, false, false, false, self.border);
         let rest_fg = role_fg_color(&t, self.role, self.selected, false);
         let hover_fg = role_fg_color(&t, self.role, self.selected, true);
 
@@ -862,5 +887,5 @@ impl egui::Widget for StyledEguiButton<'_> {
 /// Canonical `egui::Button` styled from [`Tokens`] and [`ButtonRole`] for inline `ui.add_enabled`
 /// and `MenuBar` `.shortcut_text()` contexts (`docs/design-language.md` V6.3, §7).
 pub fn egui_button<'a>(_ui: &Ui, text: impl Into<egui::WidgetText>, role: ButtonRole, selected: bool) -> StyledEguiButton<'a> {
-    StyledEguiButton { inner: egui::Button::new(text), role, selected, rest_bg_override: None }
+    StyledEguiButton { inner: egui::Button::new(text), role, selected, border: ButtonBorder::None, rest_bg_override: None }
 }

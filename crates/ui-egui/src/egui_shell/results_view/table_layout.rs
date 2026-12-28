@@ -436,14 +436,20 @@ pub(super) fn compute_or_reuse_table_layout(
         }
     }
 
+    let mut preferred_ws = natural_ws.clone();
     if let Some(stub_override) = manual_row_stub_width {
-        resolved_ws[0] = stub_override.clamp_or_lo(60.0, 600.0);
+        let clamped = stub_override.clamp_or_lo(60.0, 600.0);
+        resolved_ws[0] = clamped;
+        preferred_ws[0] = clamped;
     }
     for c_idx in 0..num_cols {
         if let Some(&col_override) = manual_col_widths.get(&(rs.id.clone(), active_tab_idx, c_idx)) {
-            resolved_ws[1 + c_idx] = col_override.clamp_or_lo(48.0, 600.0);
+            let clamped = col_override.clamp_or_lo(48.0, 600.0);
+            resolved_ws[1 + c_idx] = clamped;
+            preferred_ws[1 + c_idx] = clamped;
         }
     }
+    let preferred_table_width_pt: f32 = preferred_ws.iter().sum();
 
     let row_stub_w = resolved_ws[0];
     let col_widths = resolved_ws[1..].to_vec();
@@ -473,7 +479,45 @@ pub(super) fn compute_or_reuse_table_layout(
         col_x_offsets: col_x_offsets.clone(),
         total_w,
         natural_table_width_pt,
+        preferred_table_width_pt,
     };
     crate::egui_shell::insert_temp_gc(ui.ctx(), cache_id, cached_layout);
     (row_stub_w, col_widths, col_x_offsets, total_w, natural_table_width_pt)
+}
+
+/// Resolve the content-preferred table width (sum of natural column widths with manual overrides
+/// applied, before viewport slack expansion or narrow shrinking) for sizing the Results Tier-1 card.
+pub(super) fn estimate_result_table_preferred_width_pt(
+    ui: &egui::Ui,
+    input: &TableLayoutInput<'_>,
+    observed_numeric_widths: &mut Option<ObservedNumericColWidths>,
+) -> f32 {
+    let font_size_q = (input.tokens.metrics.font_ui_body_pt * 10.0).round() as i32;
+    let sig_figs = input.rs.analysis.kind.output_significant_digits();
+    let p_fmt = input.rs.analysis.p_value_format;
+    let locale = input.app.locale.as_str();
+    let vis_bucket = input.vis_row_start / 64;
+    let cache_id = Id::unique(("cb_results_col_layout", input.rs.id.as_str(), input.active_tab_idx));
+    if let Some(c) = ui.ctx().data(|d| d.get_temp::<CachedResultTableLayout>(cache_id))
+        && c.sheet_id == input.rs.id
+        && c.tab_idx == input.active_tab_idx
+        && c.mutation_seq == input.app.mutation_seq()
+        && c.row_count == input.tab.rows.len()
+        && c.col_count == input.num_cols
+        && c.vis_bucket == vis_bucket
+        && c.font_size_q == font_size_q
+        && c.p_fmt == p_fmt
+        && c.sig_figs == sig_figs
+        && c.locale == locale
+        && c.manual_col_widths_rev == input.manual_col_widths_rev
+        && observed_numeric_widths.as_ref().is_none_or(|o| {
+            c.col_widths.iter().zip(o.col_floors.iter()).enumerate().all(|(col_idx, (&w, &floor))| {
+                input.manual_col_widths.contains_key(&(input.rs.id.clone(), input.active_tab_idx, col_idx)) || w + 0.5 >= floor
+            })
+        })
+    {
+        return c.preferred_table_width_pt;
+    }
+    let _ = compute_or_reuse_table_layout(ui, input, observed_numeric_widths);
+    ui.ctx().data(|d| d.get_temp::<CachedResultTableLayout>(cache_id)).map_or(input.avail_w, |c| c.preferred_table_width_pt)
 }

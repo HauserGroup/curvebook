@@ -103,6 +103,7 @@ pub struct CachedResultTableLayout {
     pub col_x_offsets: Vec<f32>,
     pub total_w: f32,
     pub natural_table_width_pt: f32,
+    pub preferred_table_width_pt: f32,
 }
 
 /// High-water observed numeric/CI column widths for a specific `(sheet, tab, formatting)` tuple (`R27.5`).
@@ -356,6 +357,7 @@ impl ResultsViewEguiState {
 pub struct ResultsViewFrameReport {
     pub header_rect_pt: Option<Rect>,
     pub body_rect_pt: Option<Rect>,
+    pub card_rect_pt: Option<Rect>,
     pub scrollbar_rect_pt: Option<Rect>,
     pub active_tab_index: usize,
     pub active_tab_category: Option<ResultTabCategory>,

@@ -537,7 +537,7 @@ mod fit_report_clarity_and_null_diag {
         }
 
         let ptab = find_tab(&rs_indep, "nonlinear_parameters");
-        assert_eq!(ptab.footnotes.len(), 1);
+        assert!(ptab.footnotes.len() == 2 && ptab.footnotes[1].starts_with("Asymptotic SEs omitted"), "{:?}", ptab.footnotes);
         let footnote = &ptab.footnotes[0];
         assert!(footnote.contains("R² = "), "footnote must use Unicode R²: {footnote}");
         assert!(!footnote.contains("R2 ="), "footnote must not use ASCII R2: {footnote}");

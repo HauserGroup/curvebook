@@ -1435,3 +1435,43 @@ fn nonlinear_ci_header_identifiability_path_and_constraint_disclosure() {
     assert!(int_res.checklist.iter().any(|c| c.assumption == "Active parameter constraints" && c.status == curvebook_doc::ChecklistStatus::Info));
     assert!(int_res.checklist.iter().all(|c| c.assumption != "Constraint boundary reached"));
 }
+
+#[test]
+fn nonlinear_parameter_footnotes_split_key_metrics_from_se_omission_note() {
+    let std_xs = [-9.0, -8.0, -7.0, -6.5, -6.0, -5.5, -5.0, -4.0];
+    let xy = XyTable::new(SubcolumnMode::Single, 1, std_xs.len()).unwrap();
+    let mut sheet = DataSheet::new("dose-4pl", "4PL Standard Curve", TableArchetype::Xy(xy)).unwrap();
+    for (r, &lx) in std_xs.iter().enumerate() {
+        sheet.set_x_or_time_cell(r, 0, Cell::number(lx)).unwrap();
+        sheet.set_cell(CellCoord::new(r, 0, 0), Cell::number(hill_4pl(lx, 5.0, 100.0, -6.0, 1.15))).unwrap();
+    }
+
+    // 1. Default profile-likelihood CI without explicit SE column emits two scannable footnotes.
+    let spec_profile = make_4pl_spec("fit-fn-profile", false);
+    let res_profile = execute_analysis(&spec_profile, &sheet, &HookContext::default()).unwrap();
+    let ptab = res_profile.tabs.iter().find(|t| t.id == "nonlinear_parameters").unwrap();
+    assert_eq!(ptab.footnotes.len(), 2, "expected split metrics + SE omission footnotes: {:?}", ptab.footnotes);
+
+    let metrics_line = &ptab.footnotes[0];
+    let expected_order = ["Status: ", "R\u{00b2} = ", "DF = ", "Sy.x = ", "RSS = ", "Iterations = "];
+    let positions: Vec<usize> = expected_order
+        .iter()
+        .map(|tok| metrics_line.find(tok).unwrap_or_else(|| panic!("missing `{tok}` in metrics footnote: {metrics_line}")))
+        .collect();
+    assert!(positions.windows(2).all(|w| w[0] < w[1]), "key metrics must appear in scannable order: {metrics_line}");
+    assert!(metrics_line.contains(" \u{00b7} "), "metrics footnote must use middle-dot separators: {metrics_line}");
+    assert!(!metrics_line.contains("Asymptotic SEs omitted"), "SE explanation must be a separate footnote: {metrics_line}");
+
+    assert_eq!(
+        ptab.footnotes[1],
+        "Asymptotic SEs omitted under profile-likelihood CIs (enable \"Show Std. Error column\" under Output \u{203a} Advanced in Parameters or switch to Wald CIs to display)."
+    );
+
+    // 2. Wald CIs (or explicit show_standard_errors) omit the second SE-omission footnote.
+    let mut nl_wald = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+    nl_wald.profile_likelihood_ci = false;
+    let spec_wald = AnalysisSpec::new("fit-fn-wald", "dose-4pl", AnalysisKind::NonlinearRegression(Box::new(nl_wald))).unwrap();
+    let res_wald = execute_analysis(&spec_wald, &sheet, &HookContext::default()).unwrap();
+    let wtab = res_wald.tabs.iter().find(|t| t.id == "nonlinear_parameters").unwrap();
+    assert_eq!(wtab.footnotes.len(), 1, "Wald CI fit must not emit SE-omission footnote: {:?}", wtab.footnotes);
+}
