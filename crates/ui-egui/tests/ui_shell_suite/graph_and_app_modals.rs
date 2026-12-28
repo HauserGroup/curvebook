@@ -386,7 +386,6 @@ fn preferences_5_categories_beta_locales_and_shortcut_conflict_guard() -> BoxRes
 
     assert_eq!(BETA_ACTIVE_LOCALES.len(), 15);
     assert!(driver.frame_meta().find_by_widget_id("prefs.locale.en").is_some(), "missing en");
-    driver.click_widget_id("prefs.language.draft_toggle")?;
     for &loc in BETA_ACTIVE_LOCALES {
         assert!(!is_rtl_locale(loc) && driver.frame_meta().find_by_widget_id(&format!("prefs.locale.{loc}")).is_some(), "missing {loc}");
     }
@@ -1366,10 +1365,7 @@ fn fa_sec18_05_preferences_cancel_and_escape_restore_all_5_categories() -> TestR
         &["prefs.general.nav_nested", "edit.tab.prefs.appearance", "prefs.appearance.theme.dark", "prefs.appearance.cvd.deuteranopia"],
     )?;
     push_intent(&mut driver, UiIntent::SetUiScale(1.5));
-    click_seq(
-        &mut driver,
-        &["edit.tab.prefs.language", "prefs.language.draft_toggle", "prefs.locale.de", "edit.tab.prefs.keyboard_shortcuts", "prefs.shortcuts.search"],
-    )?;
+    click_seq(&mut driver, &["edit.tab.prefs.language", "prefs.locale.de", "edit.tab.prefs.keyboard_shortcuts", "prefs.shortcuts.search"])?;
     driver.type_text("Save")?;
     driver.click_widget_id("prefs.shortcuts.row.project.save")?;
     driver.state_mut().views.app_modals.preferences.shortcut_combo_draft = String::from("Ctrl+Alt+Q");

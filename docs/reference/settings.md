@@ -68,19 +68,17 @@ You can assign custom keyboard shortcuts to desktop commands:
 
 ---
 
-## UI locales and Beta translation status (`[Draft]`) {#locales}
+## UI locales and translation coverage {#locales}
 
-Every active Beta UI locale has complete UI string coverage with no missing keys:
+English (`en`) is the canonical source locale; all other active desktop languages are machine-translated and fall back to English for newly added strings:
 
-| Region or group | Locale codes | Script direction | Beta review status |
+| Region or group | Locale codes | Script direction | Desktop status |
 |---|---|---|---|
-| English | `en` | LTR | Primary reviewed source (`English (en)`) |
-| Spanish, Danish | `es`, `da` | LTR | Native-speaker reviewed (`Español (es)`, `Dansk (da)`) |
-| Scientific (broad) | `de`, `fr`, `ja`, `ko`, `pt-BR`, `zh-CN`, `zh-TW` | LTR | Marked `[Draft]` until native scientific review |
-| European (additional) | `it`, `nl`, `pl`, `ru`, `tr` | LTR | Marked `[Draft]` until native scientific review |
-| Right-to-left (RTL) | `ar`, `he` | RTL | Catalog and PDF/SVG BiDi ready; excluded from the Beta desktop locale picker |
+| English | `en` | LTR | Canonical source (`English (en)`) |
+| Scientific (broad) | `de`, `es`, `fr`, `ja`, `ko`, `pt-BR`, `zh-CN`, `zh-TW` | LTR | Machine-translated with English fallback |
+| European (additional) | `da`, `it`, `nl`, `pl`, `ru`, `tr` | LTR | Machine-translated with English fallback |
+| Right-to-left (RTL) | `ar`, `he` | RTL | Catalog and PDF/SVG BiDi ready; excluded from the desktop locale picker |
 
-- **`[Draft]` indicator:** Unreviewed non-English entries in **View › Language** end with `[Draft]` (`<Autonym> (<code>) [Draft]`) to show that the translation was machine-drafted and awaits native scientific review. Reviewed locales (`en`, `es`, `da`) omit `[Draft]`.
 - **Locale normalization:** Regional variants map to supported tags (for example `en-US` → `en`, `zh-Hans` → `zh-CN`, `zh-Hant` → `zh-TW`, `pt` → `pt-BR`).
 
 ---

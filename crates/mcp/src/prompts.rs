@@ -513,7 +513,7 @@ mod tests {
             assert!(text.contains(MULTILINGUAL_RESPONSE_GUIDANCE.trim()), "prompt {} must include multilingual response guidance", prompt.name);
         }
         assert!(find_prompt("nonexistent_prompt").is_none());
-        for token in ["`ui.locale.set`", "`csv_options`", "`delimiter`", "`decimal_separator`", "`[Draft]`"] {
+        for token in ["`ui.locale.set`", "`csv_options`", "`delimiter`", "`decimal_separator`", "non-English"] {
             assert!(crate::SERVER_INSTRUCTIONS.contains(token), "SERVER_INSTRUCTIONS missing {token}");
         }
     }

@@ -89,7 +89,7 @@ impl AuditAllowlist {
         for ls in &doc.layout_sheets {
             dynamic_names.insert(ls.title.clone());
         }
-        // Native language autonyms and picker rows (`English (en)`, `Deutsch (de) [Draft]`, ...),
+        // Native language autonyms and picker rows (`English (en)`, `Deutsch (de)`, ...),
         // plus the test-only pseudo locale's own picker label.
         dynamic_names.insert(locale_picker_label(PSEUDO_LOCALE));
         for &loc in BETA_ACTIVE_LOCALES {

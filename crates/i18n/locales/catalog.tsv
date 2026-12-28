@@ -2059,8 +2059,7 @@ menu.insert.new_graph	New Graph	Neues Diagramm	Nuevo gráfico	Nouveau graphique	
 menu.insert.new_info_sheet	New Info Sheet	Neues Infoblatt	Nueva hoja de información	Nouvelle feuille d'info	新規情報シート	새 정보 시트	Nova folha de informações	新建信息表	新增資訊工作表	Nuovo foglio informazioni	Nieuw infoblad	Nowy arkusz informacji	Новый лист сведений	Yeni Bilgi Sayfası	Nyt infoark	ورقة معلومات جديدة	גיליון מידע חדש
 menu.insert.new_layout	New Page Layout	Neues Seitenlayout	Nuevo diseño de página	Nouvelle mise en page	新規ページレイアウト	새 페이지 레이아웃	Novo layout de página	新建页面布局	新增頁面版面	Nuovo layout di pagina	Nieuwe pagina-indeling	Nowy układ strony	Новый макет страницы	Yeni Sayfa Düzeni	Nyt sidelayout	تخطيط صفحة جديد	פריסת עמוד חדשה
 menu.insert.object	Insert Object	Objekt einfügen	Insertar objeto	Insérer un objet	オブジェクトを挿入	개체 삽입	Inserir objeto	插入对象	插入物件	Inserisci oggetto	Object invoegen	Wstaw obiekt	Вставить объект	Nesne Ekle	Indsæt objekt	إدراج كائن	הוסף אובייקט
-menu.insert.simulate_distributions	Simulate Distributions…	Verteilungen simulieren…	Simular distribuciones…	Simuler des distributions…	分布をシミュレーション…	분포 시뮬레이션…	Simular distribuições…	模拟分布…	模擬分佈…	Simula distribuzioni…	Verdelingen simuleren…	Symuluj rozkłady…	Моделировать распределения…	Dağılımları Simüle Et…	Simulér fordelinger…	محاكاة التوزيعات…	הדמיית התפלגויות…
-menu.locale.draft_languages	Draft languages
+menu.insert.simulate_distributions	Simulate Distributions…	Verteilungen simulieren…	Simular distribuciones…	Simuler des distributions…	分布をシミュレーション…	분포 시뮬레이션…	Simular distribuições…	模拟分布…	模擬分佈…	Simula distribuzioni…	Verdelingen simuleren…	Symuluj rozkłady…	Моделировать распределения…	Dağımları Simüle Et…	Simulér fordelinger…	محاكاة التوزيعات…	הדמיית התפלגויות…
 menu.section.analysis	Analysis	Analyse	Análisis	Analyse	解析	분석	Análise	分析	分析	Analisi	Analyse	Analiza	Анализ	Analiz	Analyse	التحليل	ניתוח
 menu.section.appearance	Appearance	Darstellung	Apariencia	Apparence	外観	모양	Aparência	外观	外觀	Aspetto	Weergave	Wygląd	Оформление	Görünüm	Udseende	المظهر	מראה
 menu.section.canvas	Canvas	Zeichenfläche	Lienzo	Canevas	キャンバス	캔버스	Tela	画布	畫布	Area di lavoro	Canvas	Płótno	Холст	Tuval	Lærred	لوحة الرسم	קנבס
@@ -2353,9 +2352,8 @@ prefs.general.nav_separate	5-Folder Project Tree
 prefs.general.tree_desc	Choose whether results appear in their own folder or nested beneath their source data table.
 prefs.general.tree_heading	Project Navigator Organization	Projekt-Navigator-Struktur	Organización del navegador de proyecto	Organisation du navigateur de projet	プロジェクトナビゲーターの構成	프로젝트 탐색기 구성	Organização do navegador do projeto	项目导航栏结构	專案導覽列結構	Organizzazione navigatore progetto	Projectnavigator-indeling	Układ nawigatora projektu	Организация навигатора проекта	Proje Gezgini Düzeni	Organisering af projektnavigator	تنظيم متصفح المشروع	ארגון נווט הפרויקט
 prefs.general.workspace_heading	Workspace
-prefs.language.draft_languages	Draft languages
-prefs.language.draft_languages_note	Draft translations are unreviewed and fall back to English for new strings.
 prefs.language.heading	Application Language	Anwendungssprache	Idioma de la aplicación	Langue de l'application	アプリケーション言語	응용 프로그램 언어	Idioma do aplicativo	应用语言	應用程式語言	Lingua dell'applicazione	Programmataal	Język aplikacji	Язык приложения	Uygulama Dili	Programsprog	لغة التطبيق	שפת היישום
+prefs.language.machine_translated_note	Non-English languages are machine-translated and fall back to English for new strings.
 prefs.language.region_heading	Language & Region
 prefs.language.regional_preset	Regional format preset
 prefs.language.regional_preset_desc	Number and decimal formatting follows the active language preset.
