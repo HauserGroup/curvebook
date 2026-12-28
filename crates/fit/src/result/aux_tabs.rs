@@ -519,6 +519,7 @@ pub(super) fn append_parameter_summary_tab_and_data(
     }
 
     let has_numeric_x = rows_data.iter().all(|row| row.title_x.is_some_and(f64::is_finite));
+    let ci_header = format!("{}% Confidence Interval", super::format_percent_label(result.analysis.confidence_level.percent()));
     let mut headers = Vec::with_capacity(4);
     if has_numeric_x {
         headers.push(x_unit.as_ref().map_or_else(|| "X (Column Title)".to_owned(), |unit| format!("X (Column Title, {unit})")));
@@ -527,7 +528,7 @@ pub(super) fn append_parameter_summary_tab_and_data(
     if show_se {
         headers.push("Std. Error".to_owned());
     }
-    headers.push("Confidence Interval".to_owned());
+    headers.push(ci_header);
     let mut tab = TabBuilder::new("nonlinear_parameter_summary", format!("Parameter Summary ({target_param})"), ResultTabKind::DescriptiveSummary)
         .headers(headers)
         .footnotes(unit_note);

@@ -24,6 +24,7 @@ mod dialogs_canvas;
 mod duplicate_controls;
 mod external_links;
 mod feedback_github_issue;
+mod fit_constraints_and_layout;
 mod fixtures;
 mod form_ctx_parity;
 mod frame_budget_bench;

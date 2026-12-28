@@ -15,6 +15,7 @@ use std::sync::OnceLock;
 
 use curvebook_doc::{AnalysisKind, NonlinearFitSpec, ProjectDocument, SheetId, TableArchetype};
 use curvebook_fit::{EquationCatalogEntry, EquationCategory, list_builtin_equations};
+use curvebook_math::SafeClamp;
 use egui::{Context, Key, Modifiers, Stroke, Vec2};
 
 use crate::UiApp;
@@ -40,8 +41,8 @@ pub(crate) use user_equations::apply_fit_user_equation_intent;
 use compare::{FitCompareTabCtx, render_fit_compare_tab};
 use constrain_initial::{render_fit_constrain_tab, render_fit_initial_tab};
 use helpers::{
-    FitSyncCtx, clear_fit_parameter_drafts, compute_fit_alerts, edit_fit_draft, resolve_fit_source_sheet, resolve_parameter_names,
-    sync_fit_modal_state, sync_summary_parameter_for_fit,
+    FitSyncCtx, clear_fit_parameter_drafts, compute_fit_alerts, count_tab_modifications, edit_fit_draft, format_active_constraints_banner_clause,
+    resolve_fit_source_sheet, resolve_parameter_names, sync_fit_modal_state, sync_summary_parameter_for_fit,
 };
 use model_data::{FitModelTabCtx, render_fit_data_tab, render_fit_model_tab};
 use output::render_fit_output_tab;
@@ -376,9 +377,14 @@ pub fn render_fit_modal(
         curvebook_doc::FitMethod::RobustCauchy => String::from("Robust (Cauchy)"),
         curvebook_doc::FitMethod::RoutOutlierElimination { fdr_q_percent } => format!("ROUT (Q = {fdr_q_percent:.2}%)"),
     };
-    let banner = format!("{eq_label}  |  {method_label}  |  {} CI", if nl.profile_likelihood_ci { "Profile-likelihood" } else { "Wald-t" });
-    let param_names = resolve_parameter_names(nl, &state.dsl_compile_cache);
+    let locale = normalize_locale(&app.locale);
     let locale_preset = &app.locale_preset;
+    let base_banner = format!("{eq_label}  |  {method_label}  |  {} CI", if nl.profile_likelihood_ci { "Profile-likelihood" } else { "Wald-t" });
+    let banner = match format_active_constraints_banner_clause(nl, locale, locale_preset) {
+        Some(clause) => format!("{base_banner}  |  {clause}"),
+        None => base_banner,
+    };
+    let param_names = resolve_parameter_names(nl, &state.dsl_compile_cache);
     let (alerts, blocking_error) = compute_fit_alerts(nl, &param_names, state, locale_preset);
     let log_x_warning = if nl.custom_dsl.is_none()
         && let Some(src) = spec.source_sheet_id.as_ref()
@@ -396,24 +402,33 @@ pub fn render_fit_modal(
         None
     };
     let commit_en = blocking_error.as_deref().map_or_else(ControlEnablement::enabled, ControlEnablement::disabled);
-    let locale = normalize_locale(&app.locale);
     let is_create = app.canvas_dialogs.edit_params.pending_create || doc.result_sheet(result_sheet_id).is_none();
-    let compact_footer = (ctx.content_rect().width() - 48.0).min(796.0) < 640.0;
+    let viewport = ctx.content_rect();
+    let modal_max_h = (viewport.height() - 32.0).clamp_or_lo(240.0, 640.0);
+    let compact_footer = (viewport.width() - 56.0).min(788.0) < 360.0;
     let wants_kb_before = ctx.egui_wants_keyboard_input();
 
     let capture = show_analysis_modal(
         AnalysisModalHost { ctx, tokens, meta, intents, state },
-        ModalShellSpec::analysis_dialog(ctx, "dialog.nonlinear_fit", tr(locale, "fit.modal.title"), 820.0, 640.0)
+        ModalShellSpec::analysis_dialog(ctx, "dialog.nonlinear_fit", tr(locale, "fit.modal.title"), 820.0, modal_max_h)
             .with_banner(Some(&banner), "edit.resolved_test_banner")
             .with_body_scroll(false)
             .with_footer_reserve(if compact_footer { 78.0 } else { 42.0 }),
         |ui, state, meta, intents| {
             ui.add_space(tokens.metrics.space_xs);
             let tab_ids: Vec<String> = tabs.iter().map(|tab| format!("fit.tab.{}", tab.slug())).collect();
-            let tab_specs: Vec<super::ui_kit::ModalUnderlineTabSpec<'_>> = tabs
+            let tab_labels: Vec<String> = tabs
                 .iter()
-                .zip(tab_ids.iter())
-                .map(|(&tab, wid)| super::ui_kit::ModalUnderlineTabSpec::new(wid.as_str(), tab.localized_label(locale)))
+                .map(|&tab| {
+                    let base = tab.localized_label(locale);
+                    let modified = count_tab_modifications(tab, spec, nl);
+                    if modified > 0 { format!("{base} ({modified})") } else { base.to_owned() }
+                })
+                .collect();
+            let tab_specs: Vec<super::ui_kit::ModalUnderlineTabSpec<'_>> = tab_ids
+                .iter()
+                .zip(tab_labels.iter())
+                .map(|(wid, lbl)| super::ui_kit::ModalUnderlineTabSpec::new(wid.as_str(), lbl.as_str()))
                 .collect();
             let current_idx = tabs.iter().position(|&t| t == state.active_tab).unwrap_or(0);
             if let Some(next_idx) = super::ui_kit::modal_underline_tab_bar(ui, tokens, meta, &tab_specs, current_idx, ZLayer::ModalDialog)

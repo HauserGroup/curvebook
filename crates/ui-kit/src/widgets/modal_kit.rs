@@ -440,7 +440,7 @@ impl<'a> ModalShellSpec<'a> {
     pub fn analysis_dialog(ctx: &Context, widget_id: &'a str, title: &'a str, max_width_pt: f32, max_height_pt: f32) -> Self {
         let screen = ctx.content_rect();
         let modal_w = (screen.width() - 24.0).clamp_or_lo(280.0, max_width_pt);
-        let modal_h = (screen.height() - 24.0).clamp_or_lo(240.0, max_height_pt);
+        let modal_h = (screen.height() - 32.0).clamp_or_lo(240.0, max_height_pt);
         let inner_w = (modal_w - 24.0).max(240.0);
         let inner_h = (modal_h - 24.0).max(180.0);
         let mut spec = Self::new(egui::Id::unique(("analysis_dialog", widget_id)), widget_id, title);
@@ -648,7 +648,6 @@ where
             if spec.post_header_space > 0.0 {
                 ui.add_space(spec.post_header_space);
             }
-
             match spec.scroll_mode {
                 ModalScrollMode::None => {
                     if spec.footer_reserve_pt > 0.0 {
@@ -1112,9 +1111,7 @@ pub fn render_analysis_param_footer(
     let method_ref_lbl = tr(spec.locale, "dialog.analysis.method_ref");
     let apply_lbl = tr(spec.locale, "btn.apply");
     let primary_lbl = tr(spec.locale, if spec.is_create_mode { "dialog.analysis.run_analysis" } else { "btn.ok" });
-
     let mut action = AnalysisParamFooterAction::None;
-
     let gap = ui.spacing().item_spacing.x;
     let measure_btn = |lbl: &str, primary: bool| -> f32 {
         let min_w: f32 = if primary { 92.0 } else { 66.0 };
@@ -1161,7 +1158,7 @@ pub fn render_analysis_param_footer(
         selected: false,
         enablement: &spec.ok_enablement,
     };
-    if avail_w < 640.0 || needed_w + 16.0 > avail_w {
+    if needed_w + 8.0 > avail_w {
         ui.horizontal_wrapped(|ui| {
             if spec.show_method_reference && render_analysis_footer_button(ui, tokens, meta, method_ref_btn()) {
                 action = AnalysisParamFooterAction::ToggleMethodReference;

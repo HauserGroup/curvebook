@@ -617,7 +617,7 @@ B8\tInhibitorB\t1e-3\t0.8";
     let (param_tab_idx, log_ic50_row, best_col) = {
         let rs = run.document().result_sheet(&fit_id).ok_or("missing fit_id")?;
         let (ti, r, c) = find_row_col_in_tab(rs, "nonlinear_parameters", "LogIC50 [InhibitorA]", "Best-fit value")?;
-        let (_, ci_col) = find_col_in_tab(rs, "nonlinear_parameters", "Confidence Interval")?;
+        let (_, ci_col) = find_col_in_tab(rs, "nonlinear_parameters", "95% Confidence Interval")?;
         let ci_cell = &rs.tabs[ti].rows[r][ci_col];
         ensure(!matches!(ci_cell, curvebook_doc::ResultCell::Empty), format!("expected populated IC50 CI cell, got {ci_cell:?}"))?;
         (ti, r, c)
