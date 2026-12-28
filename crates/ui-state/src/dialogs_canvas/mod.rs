@@ -591,10 +591,11 @@ impl<P> CanvasDialogState<P> {
         self.figure_export_warning = None;
     }
 
-    /// Clear the current notice when it is an error notice (used after a valid sheet is
-    /// created/selected or a subsequent user command succeeds, `F8a`).
+    /// Clear the current notice when it is an uncopied error notice (used after a valid sheet is
+    /// created/selected or a subsequent user command succeeds, `F8a`). Notices where the user
+    /// clicked Copy remain visible so an unrelated commit does not reset their `Copied` state.
     pub fn clear_stale_error_notice(&mut self) {
-        if self.notice.as_ref().is_some_and(|n| n.severity == NoticeSeverity::Error) {
+        if self.notice.as_ref().is_some_and(|n| n.severity == NoticeSeverity::Error && !n.copied) {
             self.clear_notice();
         }
     }
