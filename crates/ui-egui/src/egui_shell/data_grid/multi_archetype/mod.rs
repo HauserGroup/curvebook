@@ -99,20 +99,23 @@ pub(super) fn render_multi_archetype_grid(
         app.grid.anchor_cell_for_sheet(&ds.id),
         app.grid.selected_coords_for_sheet(&ds.id).len(),
     ));
-    let app_x_cell = app.grid.active_x_cell_for_sheet(&ds.id);
-    if app_x_cell != aux.last_app_x_cell {
-        if let Some(cell) = app_x_cell {
-            if aux.selected_x_cell != Some(cell) {
+    let app_x_range = app.grid.active_x_range_for_sheet(&ds.id);
+    if app_x_range != aux.last_app_x_range {
+        if let Some((anchor, cell)) = app_x_range {
+            if anchor != cell {
+                aux.selected_x_anchor = Some(anchor);
+                aux.selected_x_cell = Some(cell);
+            } else if aux.selected_x_cell != Some(cell) {
                 aux.set_single_x(cell);
             }
         } else {
             aux.clear_x_selection();
         }
-        aux.last_app_x_cell = app_x_cell;
+        aux.last_app_x_range = app_x_range;
     }
     if cur_app_y_sel != aux.last_app_y_selection {
         aux.last_app_y_selection = cur_app_y_sel;
-        if app.grid.active_cell_for_sheet(&ds.id).is_some() && app_x_cell.is_none() {
+        if app.grid.active_cell_for_sheet(&ds.id).is_some() && app_x_range.is_none() {
             aux.clear_x_selection();
         }
     }

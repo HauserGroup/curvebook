@@ -207,8 +207,10 @@ pub(in crate::egui_shell) fn selected_x_bounds_for_sheet(
             return Some((r0, r1.min(max_row), s0, s1.min(max_sub)));
         }
     }
-    let (xr, xs) = app.grid.active_x_cell_for_sheet(&ds.id)?;
-    (xr <= max_row && xs <= max_sub).then_some((xr, xr, xs, xs))
+    let ((ar, asub), (xr, xs)) = app.grid.active_x_range_for_sheet(&ds.id)?;
+    let (r0, r1) = (ar.min(xr), ar.max(xr));
+    let (s0, s1) = (asub.min(xs), asub.max(xs));
+    (r0 <= max_row && s0 <= max_sub).then_some((r0, r1.min(max_row), s0, s1.min(max_sub)))
 }
 
 /// Per-frame layout/rendering options passed into [`render_column_grid`].

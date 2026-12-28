@@ -25,7 +25,7 @@ use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
 #[path = "manage_vars_levels.rs"]
 mod levels;
 
-use levels::{MvBtnMeta, MvFieldMeta, record_mv_btn, record_mv_input, render_levels_inspector};
+use levels::{MvBtnMeta, MvFieldMeta, OrderedLevelsCacheEntry, record_mv_btn, record_mv_input, render_levels_inspector};
 
 /// Filter tabs exposed in the `Manage Variables...` upper master list (`gui-layout-spec.md` §8.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -88,7 +88,7 @@ pub struct ManageVarsModalEguiState {
     pub session_mutation_seq: Option<u64>,
     pub staged_title_unit_drafts: std::collections::BTreeMap<(SheetId, usize), (String, String)>,
     pub staged_level_renames: std::collections::BTreeMap<(SheetId, usize), Vec<(String, String)>>,
-    ordered_levels_cache: Option<(SheetId, u64, usize, std::sync::Arc<Vec<CategoricalLevelSummary>>)>,
+    ordered_levels_cache: Option<OrderedLevelsCacheEntry>,
     missing_counts_cache: Option<(SheetId, u64, std::sync::Arc<Vec<usize>>)>,
     recode_preview_cache: Option<RecodePreviewCacheEntry>,
 }
@@ -116,21 +116,20 @@ fn cached_missing_counts(state: &mut ManageVarsModalEguiState, sheet: ManageVars
     counts
 }
 
+fn cached_ordered_levels_with_blanks(
+    state: &mut ManageVarsModalEguiState,
+    sheet: ManageVarsSheetCtx<'_>,
+    var: &VariableColumn,
+) -> (std::sync::Arc<Vec<CategoricalLevelSummary>>, usize) {
+    OrderedLevelsCacheEntry::get_or_compute(&mut state.ordered_levels_cache, sheet, var)
+}
+
 fn cached_ordered_levels(
     state: &mut ManageVarsModalEguiState,
     sheet: ManageVarsSheetCtx<'_>,
     var: &VariableColumn,
 ) -> std::sync::Arc<Vec<CategoricalLevelSummary>> {
-    if let Some((sid, seq, c, lvls)) = state.ordered_levels_cache.as_ref()
-        && *sid == sheet.ds.id
-        && *seq == sheet.mutation_seq
-        && *c == sheet.col
-    {
-        return std::sync::Arc::clone(lvls);
-    }
-    let lvls = std::sync::Arc::new(var.ordered_levels());
-    state.ordered_levels_cache = Some((sheet.ds.id.clone(), sheet.mutation_seq, sheet.col, std::sync::Arc::clone(&lvls)));
-    lvls
+    cached_ordered_levels_with_blanks(state, sheet, var).0
 }
 
 fn preview_recode_from_levels(levels: &[CategoricalLevelSummary], mappings: &[(String, String)]) -> (usize, usize) {
@@ -945,8 +944,8 @@ fn render_detail_level_ordering_section(
     });
 
     ui.add_space(if tight_h { tokens.metrics.space_xxs } else { tokens.metrics.space_xs });
-    let live_levels = cached_ordered_levels(state, sheet, var);
-    render_levels_inspector(ui, sheet, &live_levels, state, meta, intents);
+    let (live_levels, blank_count) = cached_ordered_levels_with_blanks(state, sheet, var);
+    render_levels_inspector(ui, sheet, &live_levels, blank_count, state, meta, intents);
 }
 
 fn render_detail_bulk_recode_section(

@@ -202,7 +202,17 @@ pub fn command_tooltip(app: &UiApp, command_id: &str) -> Option<CommandTooltip> 
         });
     }
     UI_COMMANDS.iter().find(|spec| spec.id == command_id).map(|spec| {
-        let shortcut = app.shortcuts.active_combo(spec.id).unwrap_or(spec.shortcut).to_owned();
+        let shortcut = app
+            .shortcuts
+            .active_combo(spec.id)
+            .filter(|s| !s.is_empty())
+            .or_else(|| match spec.id {
+                "ui.select.row" => app.shortcuts.active_combo("table.selectRow"),
+                "ui.select.column" => app.shortcuts.active_combo("table.selectCol"),
+                _ => None,
+            })
+            .unwrap_or(spec.shortcut)
+            .to_owned();
         let (_bucket, menu_path) = ui_command_menu_info(spec.id);
         CommandTooltip {
             command_id: spec.id,
@@ -316,6 +326,11 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.image.format.open" => ("menu.change", "Change/Format Image"),
         "ui.clipboard.copyForSlides" => ("menu.edit", "Edit/Copy for Slides & Documents"),
         "ui.table.clear" => ("menu.edit", "Edit/Clear"),
+        "ui.select.all" => ("menu.edit", "Edit/Select/Select All"),
+        "ui.select.row" => ("menu.edit", "Edit/Select/Select Row"),
+        "ui.select.column" => ("menu.edit", "Edit/Select/Select Column"),
+        "ui.select.xColumn" => ("menu.edit", "Edit/Select/Select X Column"),
+        "ui.select.excludedCells" => ("menu.edit", "Edit/Select/Select Excluded Cells"),
         "ui.links.refreshExternal" => ("menu.edit", "Edit/Linked Data/Refresh External Links"),
         "ui.links.authorizeExternal" => ("menu.edit", "Edit/Linked Data/Authorize External Links"),
         "ui.links.relinkExternal" => ("menu.edit", "Edit/Linked Data/Relink External Source"),
@@ -435,6 +450,17 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
         }
         "ui.table.clear" | "ui.grid.excludeWithReason" | "ui.table.insertColumnOrRows.open" | "ui.table.fillSeries.open" => {
             doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen)
+        }
+        "ui.select.all" | "ui.select.row" | "ui.select.column" => doc
+            .active_sheet_id
+            .as_ref()
+            .and_then(|id| doc.data_sheet(id))
+            .is_some_and(|ds| ds.archetype.row_count() > 0 && ds.archetype.column_count() > 0),
+        "ui.select.xColumn" => doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| {
+            matches!(ds.archetype, curvebook_doc::TableArchetype::Xy(_) | curvebook_doc::TableArchetype::Survival(_)) && ds.archetype.row_count() > 0
+        }),
+        "ui.select.excludedCells" => {
+            doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| ds.archetype.excluded_cell_count() > 0)
         }
         "ui.table.decimalFormat.open" => doc.active_sheet_id.as_ref().is_some_and(|id| {
             doc.data_sheet(id).is_some_and(|ds| !ds.frozen && !matches!(ds.archetype, curvebook_doc::TableArchetype::Nested(_)))
@@ -672,6 +698,21 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         | "ui.table.sortRowsDesc"
         | "ui.table.sortByRowTitles"
         | "ui.table.reverseRows" => sort_rows_disabled_reason_tr(doc, loc),
+        "ui.select.all" | "ui.select.row" | "ui.select.column" => match doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)) {
+            None => i18n::tr(loc, "tooltip.disabled.need_data_table"),
+            Some(_) => i18n::tr(loc, "tooltip.disabled.table_empty"),
+        },
+        "ui.select.xColumn" => match doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)) {
+            None => i18n::tr(loc, "tooltip.disabled.need_data_table"),
+            Some(ds) if !matches!(ds.archetype, curvebook_doc::TableArchetype::Xy(_) | curvebook_doc::TableArchetype::Survival(_)) => {
+                i18n::tr(loc, "tooltip.disabled.need_xy_or_survival")
+            }
+            Some(_) => i18n::tr(loc, "tooltip.disabled.table_empty"),
+        },
+        "ui.select.excludedCells" => match doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)) {
+            None => i18n::tr(loc, "tooltip.disabled.need_data_table"),
+            Some(_) => i18n::tr(loc, "tooltip.disabled.no_excluded_cells"),
+        },
         "ui.analyze.open" | "ui.analyze.quick" => i18n::tr(loc, "nav.disabled_need_data"),
         "ui.embeddedTable.format.open" => i18n::tr(loc, "tooltip.disabled.need_embedded_table"),
         "ui.image.format.open" => i18n::tr(loc, "tooltip.disabled.need_embedded_image"),

@@ -610,22 +610,138 @@ pub(crate) fn parse_grid_scalar_value_with_mode(final_text: &str, preset: &Local
     }
 }
 
+fn is_missing_sentinel_token(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let check = |s: &str| {
+        s.eq_ignore_ascii_case("na")
+            || s.eq_ignore_ascii_case("n/a")
+            || s.eq_ignore_ascii_case("nan")
+            || s.eq_ignore_ascii_case("null")
+            || matches!(s, "-" | "." | "\u{2014}" | "\u{2013}")
+    };
+    if check(trimmed) {
+        return true;
+    }
+    let (core, starred) = curvebook_doc::strip_asterisk_exclusion(trimmed);
+    starred && (core.is_empty() || check(core))
+}
+
+fn token_is_numeric_or_excluded_number(raw: &str, decimal_separator: char) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let normalized = trimmed.replace('\u{2212}', "-");
+    let dec = if decimal_separator == ',' { ',' } else { '.' };
+    let thousands = if dec == ',' { Some('.') } else { Some(',') };
+    let parsed_plain = Cell::parse_import_token(&normalized, dec, true);
+    if matches!(parsed_plain.value, CellValue::Number(_)) {
+        return true;
+    }
+    let parsed_grouped = Cell::parse_import_token_with_thousands(&normalized, dec, thousands, true);
+    matches!(parsed_grouped.value, CellValue::Number(_))
+}
+
+/// Decide whether `Edit › Paste Transpose` should activate `promote_post_transpose_header` so
+/// column 0 of a row-oriented clipboard block (e.g. `"Control\t1.2\t1.4\nDrug\t3.1\t3.5"`)
+/// populates destination column titles cleanly.
+///
+/// Returns `true` ONLY when:
+/// 1. `anchor.row == 0`,
+/// 2. every non-empty token in column 0 is non-numeric and NOT an excluded number (`45.6*`) or
+///    missing-value sentinel (`NA`, `N/A`, `NaN`, `NULL`, `-`, `.`) — with at least one non-empty
+///    text header token present in column 0, AND
+/// 3. at least one remaining column (`col >= 1`) contains numeric data.
+#[must_use]
+pub fn should_propagate_transposed_headers(raw_text: &str, anchor: GridCellCoord, delimiter: char, decimal_separator: char) -> bool {
+    if anchor.row != 0 {
+        return false;
+    }
+    let clean = raw_text.strip_prefix('\u{FEFF}').unwrap_or(raw_text).replace('\0', "");
+    if clean.trim().is_empty() {
+        return false;
+    }
+    let opts = curvebook_doc::DelimitedScanOptions { delimiter, quote_char: Some('"') };
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut cur_row: Vec<String> = Vec::new();
+    let scan_res = curvebook_doc::scan_delimited(&clean, opts, |field| {
+        cur_row.push(field.text);
+        if field.end_of_record {
+            if cur_row.iter().any(|tok| !tok.trim().is_empty()) {
+                rows.push(std::mem::take(&mut cur_row));
+            } else {
+                cur_row.clear();
+            }
+        }
+        Ok::<(), std::convert::Infallible>(())
+    });
+    if scan_res.is_err() {
+        return false;
+    }
+    if cur_row.iter().any(|tok| !tok.trim().is_empty()) {
+        rows.push(cur_row);
+    }
+    if rows.is_empty() {
+        return false;
+    }
+
+    let mut saw_header_token = false;
+    let mut saw_numeric_in_remaining = false;
+    for row in &rows {
+        if let Some(col0) = row.first() {
+            let trimmed = col0.trim();
+            if !trimmed.is_empty() {
+                if is_missing_sentinel_token(trimmed) || token_is_numeric_or_excluded_number(trimmed, decimal_separator) {
+                    return false;
+                }
+                saw_header_token = true;
+            }
+        }
+        if !saw_numeric_in_remaining {
+            for tok in row.iter().skip(1) {
+                if token_is_numeric_or_excluded_number(tok, decimal_separator) {
+                    saw_numeric_in_remaining = true;
+                    break;
+                }
+            }
+        }
+    }
+    saw_header_token && saw_numeric_in_remaining
+}
+
 /// Build `table.paste` / `table.pasteTranspose` parameters honoring the active locale's decimal
 /// separator and defaulting tab-free clipboard pastes (such as period-decimal thousands-grouped
 /// single columns `1,234\n2,345`) to single-column `\t` rather than comma splitting (`CB-125`, `CB-126`).
 pub(crate) fn build_grid_paste_params(sheet_id: &SheetId, raw_text: &str, anchor: GridCellCoord, preset: &LocalePreset) -> Value {
+    build_grid_paste_params_with_transpose(sheet_id, raw_text, anchor, preset, false)
+}
+
+/// Build `table.paste` / `table.pasteTranspose` parameters, enabling `propagate_title_header`
+/// automatically when `transpose == true` and [`should_propagate_transposed_headers`] detects a
+/// row-oriented labeled table pasted at row 0.
+pub(crate) fn build_grid_paste_params_with_transpose(
+    sheet_id: &SheetId,
+    raw_text: &str,
+    anchor: GridCellCoord,
+    preset: &LocalePreset,
+    transpose: bool,
+) -> Value {
     let clean_clip = raw_text.strip_prefix('\u{FEFF}').unwrap_or(raw_text).replace('\0', "");
     let dec = if preset.decimal_separator == ',' { ',' } else { '.' };
-    let delim = if dec == ',' && !clean_clip.contains('\t') && clean_clip.contains(';') { ";" } else { "\t" };
+    let delim_char = if dec == ',' && !clean_clip.contains('\t') && clean_clip.contains(';') { ';' } else { '\t' };
+    let propagate_title_header = transpose && should_propagate_transposed_headers(&clean_clip, anchor, delim_char, dec);
     json!({
         "sheet_id": sheet_id.as_str(),
         "text": clean_clip,
         "start_row": anchor.row,
         "start_col": anchor.col,
         "start_subcol": anchor.subcol,
-        "delimiter": delim,
+        "delimiter": delim_char.to_string(),
         "decimal_separator": dec.to_string(),
-        "propagate_title_header": false,
+        "propagate_title_header": propagate_title_header,
     })
 }
 
@@ -681,5 +797,52 @@ mod tests {
         assert_eq!(frame.rows[0].leading.x_or_time_display.as_deref(), Some("10"));
         assert_eq!(frame.rows[1].leading.x_or_time_display.as_deref(), Some("12.5"));
         assert_eq!(frame.rows[2].leading.x_or_time_display.as_deref(), Some("15"));
+    }
+
+    #[test]
+    fn should_propagate_transposed_headers_handles_lab_tables_and_edge_cases() {
+        use super::should_propagate_transposed_headers;
+        use curvebook_tools::GridCellCoord;
+
+        let r0 = GridCellCoord::new(0, 0, 0);
+        let r0_col2 = GridCellCoord::new(0, 2, 0);
+        let r1 = GridCellCoord::new(1, 0, 0);
+
+        // Positive cases: row-oriented lab tables at row 0.
+        assert!(should_propagate_transposed_headers("Control\t1.2\t1.4\nDrug\t3.1\t3.5", r0, '\t', '.'));
+        assert!(should_propagate_transposed_headers("Control\t1.2\t1.4\nDrug\t3.1\t3.5", r0_col2, '\t', '.'));
+        // Comma decimals & semicolon delimiter.
+        assert!(should_propagate_transposed_headers("Kontrolle;1,2;1,4\nWirkstoff;3,1;3,5", r0, ';', ','));
+        assert!(should_propagate_transposed_headers("Kontrolle\t1,25\t2,5\nWirkstoff\t3,75\t4,0", r0, '\t', ','));
+        // Scientific notation and excluded numeric data in remaining columns.
+        assert!(should_propagate_transposed_headers("Vehicle\t1.2e-3\t4.5E+2\nInhibitor\t3.1*\tNA", r0, '\t', '.'));
+        // Partially empty column 0 (one blank row label, one text label) still valid when non-empty col0 tokens are text.
+        assert!(should_propagate_transposed_headers("Control\t1.2\t1.4\n\t3.1\t3.5", r0, '\t', '.'));
+
+        // Negative cases: anchor.row > 0.
+        assert!(!should_propagate_transposed_headers("Control\t1.2\t1.4\nDrug\t3.1\t3.5", r1, '\t', '.'));
+        // All-numeric matrix.
+        assert!(!should_propagate_transposed_headers("1.0\t2.0\t3.0\n4.0\t5.0\t6.0", r0, '\t', '.'));
+        // Comma-decimal numeric column 0.
+        assert!(!should_propagate_transposed_headers("1,25\t2,5\n3,75\t4,0", r0, '\t', ','));
+        // Scientific notation in column 0.
+        assert!(!should_propagate_transposed_headers("1e-5\t2.0\n1e-4\t3.0", r0, '\t', '.'));
+        // Excluded numbers in column 0 MUST NOT be treated as text headers.
+        assert!(!should_propagate_transposed_headers("45.6*\t1.2\nDrug\t3.5", r0, '\t', '.'));
+        assert!(!should_propagate_transposed_headers("*45.6\t1.2\n*12.3\t3.5", r0, '\t', '.'));
+        assert!(!should_propagate_transposed_headers("12,5*\t1,2\nDrug\t3,5", r0, '\t', ','));
+        // Missing sentinels in column 0 MUST NOT be treated as text headers.
+        for sentinel in ["NA", "na", "N/A", "n/a", "NaN", "NULL", "-", ".", "\u{2014}", "NA*"] {
+            let text = format!("{sentinel}\t1.2\t1.4\nDrug\t3.1\t3.5");
+            assert!(!should_propagate_transposed_headers(&text, r0, '\t', '.'), "sentinel `{sentinel}` must not count as text header");
+        }
+        // Pure text with no numeric data in remaining columns.
+        assert!(!should_propagate_transposed_headers("Control\tMale\nDrug\tFemale", r0, '\t', '.'));
+        // Single-column paste (no remaining columns).
+        assert!(!should_propagate_transposed_headers("Control\nDrug", r0, '\t', '.'));
+        // Empty column 0 everywhere.
+        assert!(!should_propagate_transposed_headers("\t1.2\t1.4\n\t3.1\t3.5", r0, '\t', '.'));
+        // Empty text.
+        assert!(!should_propagate_transposed_headers("   \n  ", r0, '\t', '.'));
     }
 }

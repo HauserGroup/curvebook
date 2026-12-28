@@ -1,7 +1,7 @@
 //! Categorical level ordering, drag/button reordering, reference pinning, inline rename/merge,
 //! and accessible modal widget recording helpers for [`super::render_manage_variables_modal`].
 
-use curvebook_doc::{CategoricalLevelSummary, LevelOrderKind, LevelOrderSpec};
+use curvebook_doc::{CategoricalLevelSummary, LevelOrderKind, LevelOrderSpec, SheetId, VariableColumn};
 use egui::{Rect, RichText, Stroke, Ui, vec2};
 
 use crate::i18n::tr;
@@ -10,6 +10,41 @@ use super::super::form_ctx::FormCtx;
 use super::super::ui_kit::choice_pill;
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::{ManageVarsModalEguiState, ManageVarsSheetCtx};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct OrderedLevelsCacheEntry {
+    pub sheet_id: SheetId,
+    pub mutation_seq: u64,
+    pub col: usize,
+    pub levels: std::sync::Arc<Vec<CategoricalLevelSummary>>,
+    pub blank_count: usize,
+}
+
+impl OrderedLevelsCacheEntry {
+    pub(super) fn get_or_compute(
+        slot: &mut Option<Self>,
+        sheet: ManageVarsSheetCtx<'_>,
+        var: &VariableColumn,
+    ) -> (std::sync::Arc<Vec<CategoricalLevelSummary>>, usize) {
+        if let Some(entry) = slot.as_ref()
+            && entry.sheet_id == sheet.ds.id
+            && entry.mutation_seq == sheet.mutation_seq
+            && entry.col == sheet.col
+        {
+            return (std::sync::Arc::clone(&entry.levels), entry.blank_count);
+        }
+        let levels = std::sync::Arc::new(var.ordered_levels());
+        let blank_count = var.cells.iter().filter(|cell| cell.value.categorical_token().is_none()).count();
+        *slot = Some(Self {
+            sheet_id: sheet.ds.id.clone(),
+            mutation_seq: sheet.mutation_seq,
+            col: sheet.col,
+            levels: std::sync::Arc::clone(&levels),
+            blank_count,
+        });
+        (levels, blank_count)
+    }
+}
 
 pub(super) struct MvFieldMeta<'a> {
     pub wid: &'a str,
@@ -64,10 +99,64 @@ pub(super) fn record_mv_btn(ui: &mut Ui, resp: &egui::Response, tokens: &Tokens,
     );
 }
 
+pub(super) fn format_levels_footer(locale: &str, unique_levels: usize, blank_count: usize) -> String {
+    let levels_part = if unique_levels == 1 {
+        tr(locale, "mv.vars.levels_footer_one").replace("{count}", "1")
+    } else {
+        tr(locale, "mv.vars.levels_footer_many").replace("{count}", &unique_levels.to_string())
+    };
+    if blank_count > 0 {
+        tr(locale, "mv.vars.levels_footer_with_blank").replace("{levels}", &levels_part).replace("{blank}", &blank_count.to_string())
+    } else {
+        levels_part
+    }
+}
+
+fn render_blank_level_row(ui: &mut Ui, tokens: &Tokens, blank_count: usize, meta: &mut FrameInspectMeta) {
+    if blank_count == 0 {
+        return;
+    }
+    let blank_tag = tr(tokens.locale, "mv.vars.level_blank");
+    let count_txt = tr(tokens.locale, "mv.vars.blank_count").replace("{count}", &blank_count.to_string());
+    let full_label = format!("{blank_tag} · {count_txt}");
+    let frame_resp =
+        egui::Frame::new().fill(tokens.panel_bg).stroke(Stroke::new(1.0, tokens.divider)).corner_radius(4.0).inner_margin(vec2(6.0, 3.0)).show(
+            ui,
+            |row| {
+                row.horizontal(|h| {
+                    h.label(RichText::new(blank_tag).italics().color(tokens.text_muted));
+                    h.label(RichText::new(&count_txt).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
+                });
+            },
+        );
+    let blank_resp = ui.interact(frame_resp.response.rect, ui.make_persistent_id("mv_formula.vars.level_blank"), egui::Sense::hover());
+    let ak_lbl = full_label.clone();
+    blank_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, ak_lbl.clone()));
+    FormCtx::modal(ui, tokens, meta).record_modal(&blank_resp, "mv_formula.vars.level_blank", "label", &full_label, Some(full_label.clone()), true);
+}
+
+fn render_levels_footer(ui: &mut Ui, tokens: &Tokens, unique_levels: usize, blank_count: usize, meta: &mut FrameInspectMeta) {
+    let footer_txt = format_levels_footer(tokens.locale, unique_levels, blank_count);
+    ui.add_space(2.0);
+    let label_resp = ui.label(RichText::new(&footer_txt).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
+    let footer_resp = ui.interact(label_resp.rect, ui.make_persistent_id("mv_formula.vars.levels_footer"), egui::Sense::hover());
+    let ak_lbl = footer_txt.clone();
+    footer_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, ak_lbl.clone()));
+    FormCtx::modal(ui, tokens, meta).record_modal(
+        &footer_resp,
+        "mv_formula.vars.levels_footer",
+        "label",
+        &footer_txt,
+        Some(footer_txt.clone()),
+        true,
+    );
+}
+
 pub(super) fn render_levels_inspector(
     ui: &mut Ui,
     sheet: ManageVarsSheetCtx<'_>,
     levels: &[CategoricalLevelSummary],
+    blank_count: usize,
     state: &mut ManageVarsModalEguiState,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -119,6 +208,8 @@ pub(super) fn render_levels_inspector(
 
     if levels.is_empty() {
         ui.label(RichText::new("No categorical levels in this variable.").color(tokens.text_muted));
+        render_blank_level_row(ui, tokens, blank_count, meta);
+        render_levels_footer(ui, tokens, 0, blank_count, meta);
         return;
     }
 
@@ -241,6 +332,8 @@ pub(super) fn render_levels_inspector(
     } else {
         render_level_rows(ui, 0..levels.len());
     }
+    render_blank_level_row(ui, tokens, blank_count, meta);
+    render_levels_footer(ui, tokens, levels.len(), blank_count, meta);
 
     if let Some(idx) = sel_idx
         && let Some(item) = levels.get(idx)

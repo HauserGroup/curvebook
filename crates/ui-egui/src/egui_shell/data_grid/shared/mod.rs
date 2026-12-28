@@ -242,7 +242,7 @@ pub(super) struct MultiGridAuxState {
     pub(super) reset_epoch: u64,
     pub(super) selected_x_cell: Option<(usize, usize)>,
     pub(super) selected_x_anchor: Option<(usize, usize)>,
-    pub(super) last_app_x_cell: Option<(usize, usize)>,
+    pub(super) last_app_x_range: Option<((usize, usize), (usize, usize))>,
     pub(super) last_app_y_selection: Option<(Option<GridCellCoord>, Option<GridCellCoord>, usize)>,
     pub(super) active_role_menu_col: Option<usize>,
     pub(super) suppress_loss_commit_once: bool,

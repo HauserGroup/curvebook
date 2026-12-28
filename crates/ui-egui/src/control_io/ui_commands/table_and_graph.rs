@@ -875,6 +875,136 @@ pub(super) fn dispatch_ui_layout_distribute(app: &mut UiApp, params: &Value) -> 
     Ok(out.payload)
 }
 
+fn resolve_active_or_explicit_data_sheet_for_select(
+    app: &UiApp,
+    params: &Value,
+    command_id: &str,
+) -> Result<curvebook_doc::DataSheet, ControlCallError> {
+    let explicit = resolve_sheet_id_param(params)?;
+    let doc = app.document();
+    let sheet_id = match explicit {
+        Some(id) => id,
+        None => doc.active_sheet_id.clone().filter(|id| doc.data_sheet(id).is_some()).ok_or_else(|| {
+            ControlCallError::from(EngineError::with_code(
+                ErrorCode::Conflict,
+                crate::menus::tooltips::command_disabled_reason_for_app(app, command_id),
+            ))
+        })?,
+    };
+    doc.data_sheet(&sheet_id)
+        .cloned()
+        .ok_or_else(|| ControlCallError::from(EngineError::with_code(ErrorCode::NotFound, format!("data sheet `{}` not found", sheet_id.as_str()))))
+}
+
+pub(super) fn dispatch_ui_select_all(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    let ds = resolve_active_or_explicit_data_sheet_for_select(app, params, "ui.select.all")?;
+    let selected_count = app.grid.select_all_data_cells(&ds);
+    if selected_count == 0 {
+        return Err(ControlCallError::from(EngineError::with_code(
+            ErrorCode::Conflict,
+            crate::menus::tooltips::command_disabled_reason_for_app(app, "ui.select.all"),
+        )));
+    }
+    app.nav.active_pane = crate::workspace_nav::ActiveWorkspacePane::MainCanvasOrGrid;
+    app.focus_widget_id = Some(String::from("grid.cell.0.0.0"));
+    app.sync_brush_from_grid_selection(&ds.id);
+    Ok(json!({
+        "sheet_id": ds.id.as_str(),
+        "selected_count": selected_count,
+        "rows": ds.archetype.row_count(),
+        "cols": ds.archetype.column_count(),
+    }))
+}
+
+pub(super) fn dispatch_ui_select_row(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    let ds = resolve_active_or_explicit_data_sheet_for_select(app, params, "ui.select.row")?;
+    let row_override = opt_usize_param(params, &["row"])?;
+    let Some(row) = app.grid.select_active_row(&ds, row_override) else {
+        return Err(ControlCallError::from(EngineError::with_code(
+            ErrorCode::Conflict,
+            crate::menus::tooltips::command_disabled_reason_for_app(app, "ui.select.row"),
+        )));
+    };
+    app.nav.active_pane = crate::workspace_nav::ActiveWorkspacePane::MainCanvasOrGrid;
+    app.focus_widget_id = Some(format!("grid.cell.{row}.0.0"));
+    app.sync_brush_from_grid_selection(&ds.id);
+    Ok(json!({ "sheet_id": ds.id.as_str(), "row": row }))
+}
+
+pub(super) fn dispatch_ui_select_column(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    let ds = resolve_active_or_explicit_data_sheet_for_select(app, params, "ui.select.column")?;
+    let col_override = opt_usize_param(params, &["col", "column"])?;
+    let subcol_override = opt_usize_param(params, &["subcol"])?;
+    let Some(outcome) = app.grid.select_active_column(&ds, col_override, subcol_override) else {
+        return Err(ControlCallError::from(EngineError::with_code(
+            ErrorCode::Conflict,
+            crate::menus::tooltips::command_disabled_reason_for_app(app, "ui.select.column"),
+        )));
+    };
+    app.nav.active_pane = crate::workspace_nav::ActiveWorkspacePane::MainCanvasOrGrid;
+    match outcome {
+        crate::grid_view::SelectColumnOutcome::DataColumn { col, subcol, row_count } => {
+            app.focus_widget_id = Some(format!("grid.cell.0.{col}.{subcol}"));
+            app.sync_brush_from_grid_selection(&ds.id);
+            Ok(json!({ "sheet_id": ds.id.as_str(), "col": col, "subcol": subcol, "rows": row_count }))
+        }
+        crate::grid_view::SelectColumnOutcome::XColumn { subcol_start, subcol_end, row_count } => {
+            app.focus_widget_id = Some(format!("grid.xcell.0.{subcol_start}"));
+            Ok(json!({ "sheet_id": ds.id.as_str(), "x_column": true, "subcol_start": subcol_start, "subcol_end": subcol_end, "rows": row_count }))
+        }
+    }
+}
+
+pub(super) fn dispatch_ui_select_x_column(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    let ds = resolve_active_or_explicit_data_sheet_for_select(app, params, "ui.select.xColumn")?;
+    let Some((subcol_start, subcol_end, row_count)) = app.grid.select_x_column(&ds) else {
+        let reason = if !matches!(ds.archetype, TableArchetype::Xy(_) | TableArchetype::Survival(_)) {
+            crate::i18n::tr(&app.locale, "tooltip.disabled.need_xy_or_survival")
+        } else {
+            crate::i18n::tr(&app.locale, "tooltip.disabled.table_empty")
+        };
+        return Err(ControlCallError::from(EngineError::with_code(ErrorCode::Conflict, reason)));
+    };
+    app.nav.active_pane = crate::workspace_nav::ActiveWorkspacePane::MainCanvasOrGrid;
+    app.focus_widget_id = Some(format!("grid.xcell.0.{subcol_start}"));
+    Ok(json!({
+        "sheet_id": ds.id.as_str(),
+        "x_column": true,
+        "subcol_start": subcol_start,
+        "subcol_end": subcol_end,
+        "rows": row_count,
+    }))
+}
+
+pub(super) fn dispatch_ui_select_excluded_cells(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    let ds = resolve_active_or_explicit_data_sheet_for_select(app, params, "ui.select.excludedCells")?;
+    match app.grid.select_excluded_cells(&ds) {
+        crate::grid_view::SelectExcludedOutcome::None => Err(ControlCallError::from(EngineError::with_code(
+            ErrorCode::Conflict,
+            crate::i18n::tr(&app.locale, "tooltip.disabled.no_excluded_cells"),
+        ))),
+        crate::grid_view::SelectExcludedOutcome::DataCells { selected_count, first } => {
+            app.nav.active_pane = crate::workspace_nav::ActiveWorkspacePane::MainCanvasOrGrid;
+            app.focus_widget_id = Some(format!("grid.cell.{}.{}.{}", first.row, first.col, first.subcol));
+            app.egui_views.column_grid.scroll_to_cell(first.row, first.col, first.subcol);
+            app.sync_brush_from_grid_selection(&ds.id);
+            Ok(json!({ "sheet_id": ds.id.as_str(), "selected_count": selected_count, "x_only": false }))
+        }
+        crate::grid_view::SelectExcludedOutcome::XCells { row_start, row_end, subcol, selected_count } => {
+            app.nav.active_pane = crate::workspace_nav::ActiveWorkspacePane::MainCanvasOrGrid;
+            app.focus_widget_id = Some(format!("grid.xcell.{row_start}.{subcol}"));
+            Ok(json!({
+                "sheet_id": ds.id.as_str(),
+                "selected_count": selected_count,
+                "x_only": true,
+                "row_start": row_start,
+                "row_end": row_end,
+                "subcol": subcol,
+            }))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use curvebook_doc::{

@@ -353,6 +353,14 @@ fn build_edit_menu(app: &UiApp) -> CuratedMenuSection {
 
     nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.data_exclusions")));
     push_action(&mut nodes, app, "ui.sheet.find", Some("menu.edit.find_in_sheet"));
+    let mut select_children = Vec::new();
+    push_action(&mut select_children, app, "ui.select.all", None);
+    push_action(&mut select_children, app, "ui.select.row", None);
+    push_action(&mut select_children, app, "ui.select.column", None);
+    select_children.push(CuratedMenuNode::Separator);
+    push_action(&mut select_children, app, "ui.select.xColumn", None);
+    push_action(&mut select_children, app, "ui.select.excludedCells", None);
+    nodes.push(submenu_node("menu.edit.select", "menu.edit.select", app, select_children));
     let mut sort_children = Vec::new();
     push_action(&mut sort_children, app, "ui.table.sortRowsAsc", None);
     push_action(&mut sort_children, app, "ui.table.sortRowsDesc", None);

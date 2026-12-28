@@ -454,15 +454,26 @@ impl DesktopHostRuntime {
             return Self::paste_text_into_active_x_cell(win, window_id, &sheet_id, xr, xs, &clean_paste, os_note);
         }
 
-        let anchor = start_coord
-            .or_else(|| win.app.grid.paste_anchor_for_sheet(&sheet_id))
-            .map_or_else(|| json!({ "row": 0, "col": 0, "subcol": 0 }), |c| json!({ "row": c.row, "col": c.col, "subcol": c.subcol }));
+        let anchor_coord = start_coord.or_else(|| win.app.grid.paste_anchor_for_sheet(&sheet_id)).unwrap_or_else(|| GridCellCoord::new(0, 0, 0));
+        let anchor = json!({ "row": anchor_coord.row, "col": anchor_coord.col, "subcol": anchor_coord.subcol });
         let dec_char = win.app.locale_preset.decimal_separator;
+        let inferred_delim = if dec_char == ',' && !clean_paste.contains('\t') && clean_paste.contains(';') {
+            ';'
+        } else if clean_paste.contains('\t') || (dec_char == ',' && clean_paste.lines().all(|line| line.matches(',').count() <= 1)) {
+            '\t'
+        } else if dec_char != ',' && clean_paste.contains(',') {
+            ','
+        } else {
+            '\t'
+        };
+        let propagate_title_header =
+            transpose && curvebook_ui_egui::grid_view::should_propagate_transposed_headers(&clean_paste, anchor_coord, inferred_delim, dec_char);
         let mut params = json!({
             "sheet_id": sheet_id.as_str(),
             "text": clean_paste,
             "decimal_separator": if dec_char == ',' { "," } else { "auto" },
             "anchor": anchor,
+            "propagate_title_header": propagate_title_header,
         });
         if dec_char == ','
             && !clean_paste.contains(';')
