@@ -257,7 +257,7 @@ The recorded baseline lives in [`evidence/user-interface.md`](evidence/user-inte
 
 ### 11.4 Complexity review (U13)
 
-Walk through both tasks before and after the change. For example, when adding a fit equation, check how a scientist finds it and whether fitting a familiar curve now takes more searching or setup. Record any added effort and the reason for it in the existing **Usability** review (§11.2).
+Walk through both tasks before and after the change. For example, when adding a fit equation, check how a scientist finds it and whether fitting a familiar curve now takes more searching or setup. Record any added effort and the reason for it in the existing **Usability** review (§11.2). In a whole-app baseline audit, compare paired routine and specialist tasks against the U9 baseline (§11.3); **Transfer** and **Disruption** apply when evaluating a proposed change.
 
 | Question | What to check |
 |---|---|
@@ -267,11 +267,11 @@ Walk through both tasks before and after the change. For example, when adding a 
 | **Integration** | Can an existing command, group or workflow accommodate the capability? |
 | **Impact** | What extra scanning, decisions or interruptions face someone who never uses it? |
 | **Simplification** | Which steps or controls can we consolidate or remove? |
-| **Discoverability** | How will a first-time user find it and recognise any modified settings? |
-| **Familiarity** | Would an experienced scientist find common commands where they first look? |
-| **Transfer** | Which familiar terms, action sequences and shortcuts still work as expected? |
+| **Discoverability** | How will a first-time user find it? How will a returning user recognise modified settings in a collapsed group, inactive tab or reopened sheet? |
+| **Familiarity** | Are common commands placed where returning CurveBook users and scientists following familiar bench conventions look first? |
+| **Transfer** | After this change, which existing terms, action sequences and shortcuts are preserved without regression, and which change behaviour? |
 | **Disruption** | What benefit justifies any extra navigation or relearning? |
-| **Scientific integrity** | Can the scientist still see consequential assumptions, exclusions and warnings in time to act and reconstruct how the result was obtained? |
+| **Scientific integrity** | Can the scientist still see consequential assumptions, exclusions, warnings, constraints and non-default settings in time to act and reconstruct how the result was obtained? |
 
 *Rationale (CurveBook convention).* A smaller toolbar can force repeated searches. Judge the effort of completing each task, including the cost of relearning it. *Check by review.*
 
