@@ -1,7 +1,7 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 4 of 6, F1–F11 fixed (11 of 14 fixed); fixing F12–F14 and proving `CB-2115` · updated 20:29 · deadline 00:08
-**So far:** guard proven (7 of 8 known bugs caught; `CB-2115` proof in progress) · 14 found, 11 fixed
+**Now:** step 4 of 6, 8 of 8 known bugs proven, F1–F11 fixed; F12–F14 fixes verifying · updated 20:30 · deadline 00:08
+**So far:** guard proven (8 of 8 known bugs) · 14 found, 11 fixed
 **Decisions for you:** none
 
 ## Log
@@ -32,6 +32,7 @@
 - 20:26 `archive-guard` fixed **F7** and **F8** in `crates/format-archive/` (`schema_richtext.rs`, `schema_meta.rs`, `import/external.rs`, `analyses/import.rs`, `analyses/transform_cache.rs`, and clippy cleanup in `tests/format_suite/import_fidelity_guard.rs` at 1,475 LOC). `cargo clippy --all-targets -- -D warnings` exit 0; `cargo test --locked -p curvebook-format-archive`: 8 unit passed, 92 `format_suite` passed (7/7 `import_fidelity_guard_*`, including `embedded_pzfx_and_roundtrip_fidelity`).
 - 20:29 `plate-guard` added 7 `CB-2115` plate-well import-fidelity guard tests in `crates/ui-egui/tests/ui_shell_suite/import_fidelity_plate.rs` (608 LOC, registered in `main.rs`, 0 warnings). Running `cargo test --locked -p curvebook-ui-egui --test ui_shell_suite import_fidelity_guard_plate_` gave 2 passed, 5 failed in 0.24s (build 1m 06s). Found **F12 (P1)**, **F13 (P1)**, and **F14 (P1)**; `prover` is proving `CB-2115` on `5a9cbe622` and `plate-guard` is fixing F12–F14.
 - 20:29 `format-guard` fixed **F11** at the shared seam `crates/doc/src/cell.rs` (`parse_import_number`, 1,081 LOC) + `crates/format/tests/format_suite/import_fidelity_guard.rs` (1,218 LOC) with red-first evidence (`(Number(0.0), Text("1e-999"))`). `cargo test --locked -p curvebook-doc -p curvebook-format-core`: `doc` 124 unit + 113 `doc_suite` + 1 doc-test passed, `format-core` 79 unit passed; `cargo test --locked -p curvebook-format --test format_suite import_fidelity_guard_`: 9/9 passed; `clippy --all-targets -- -D warnings` exit 0.
+- 20:30 `prover` proved **CB-2115** on `.cb-worktrees/proof-2026-12-28-5a9` (`5a9cbe622`, zero adaptations): `CARGO_TARGET_DIR=/tmp/cb-run-2026-12-28-proof-5a9 CARGO_INCREMENTAL=0 cargo test --locked -p curvebook-ui-egui --test ui_shell_suite import_fidelity_guard_plate_ -- --nocapture` -> `running 7 tests` · `FAILED. 1 passed; 6 failed; 0 ignored; 0 measured; 753 filtered out; finished in 0.07s` (compile ~2m18s, exit `101`). Isolating test `import_fidelity_guard_plate_reader_flags_and_blank_col1_matrix` (passed on today's code) failed: ``matrix 8x12 Csv None AllBlank: well coordinate mismatch (["A1: got=Some(1002.0) want=None", "A2: got=Some(1003.0) want=Some(1002.0)", ...])``. **All 8 of 8 known bugs in `docs/audit/classes.md` are now proven caught.** (`plate-guard` is verifying F12–F14 fixes.)
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
