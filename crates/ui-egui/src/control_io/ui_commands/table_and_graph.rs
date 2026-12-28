@@ -26,6 +26,109 @@ pub(super) fn dispatch_ui_sort_rows(app: &mut UiApp, command_id: &str, params: &
     Ok(outcome.payload)
 }
 
+pub(super) fn dispatch_ui_reverse_rows(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    let sheet_id = match resolve_sheet_id_param(params).map_err(ControlCallError::from)? {
+        Some(id) => id,
+        None => {
+            if let Some(reason) = crate::menus::tooltips::sort_rows_disabled_reason(app.document()) {
+                return Err(ControlCallError::from(EngineError::with_code(ErrorCode::Conflict, reason)));
+            }
+            resolve_target_data_id(app.document(), params).map_err(ControlCallError::from)?
+        }
+    };
+    let mut payload = serde_json::Map::new();
+    payload.insert(String::from("sheet_id"), json!(sheet_id.as_str()));
+    if let Some(start_row) = opt_usize_param(params, &["start_row", "row_start"]).map_err(ControlCallError::from)? {
+        payload.insert(String::from("start_row"), json!(start_row));
+    }
+    if let Some(end_row) = opt_usize_param(params, &["end_row", "row_end"]).map_err(ControlCallError::from)? {
+        payload.insert(String::from("end_row"), json!(end_row));
+    }
+    let outcome = app.execute_session_ui_cmd("table.reverseRows", Value::Object(payload))?;
+    app.sync_views();
+    Ok(outcome.payload)
+}
+
+pub(super) fn dispatch_ui_delete_rows(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    let doc = app.document();
+    let sheet_id = match resolve_sheet_id_param(params).map_err(ControlCallError::from)? {
+        Some(id) => id,
+        None => doc
+            .active_sheet_id
+            .clone()
+            .filter(|id| doc.data_sheet(id).is_some())
+            .ok_or_else(|| ControlCallError::from(crate::menus::tooltips::command_disabled_reason_for_app(app, "ui.table.deleteRows")))?,
+    };
+    let ds = doc.data_sheet(&sheet_id).ok_or_else(|| format!("data sheet `{}` not found", sheet_id.as_str()))?;
+    let mut payload = serde_json::Map::new();
+    payload.insert(String::from("sheet_id"), json!(sheet_id.as_str()));
+    if let Some(raw_rows) = params.get("rows") {
+        payload.insert(String::from("rows"), raw_rows.clone());
+    } else if let Some(start_row) = opt_usize_param(params, &["start_row"]).map_err(ControlCallError::from)? {
+        payload.insert(String::from("start_row"), json!(start_row));
+        if let Some(count) = opt_usize_param(params, &["count"]).map_err(ControlCallError::from)? {
+            payload.insert(String::from("count"), json!(count));
+        }
+    } else {
+        let mut selected_rows: Vec<usize> = app.grid.all_selected_coords(ds).into_iter().map(|c| c.row).collect();
+        if selected_rows.is_empty()
+            && let Some((xr, _)) = app.grid.active_x_cell_for_sheet(&sheet_id)
+        {
+            selected_rows.push(xr);
+        }
+        if selected_rows.is_empty()
+            && let Some(active) = app.grid.active_cell_for_sheet(&sheet_id)
+        {
+            selected_rows.push(active.row);
+        }
+        selected_rows.sort_unstable();
+        selected_rows.dedup();
+        if selected_rows.is_empty() {
+            return Err(ControlCallError::from(crate::i18n::tr(&app.locale, "studio.disabled.select_cells_first")));
+        }
+        payload.insert(String::from("rows"), json!(selected_rows));
+    }
+    let outcome = app.execute_session_ui_cmd("table.deleteRows", Value::Object(payload))?;
+    app.sync_views();
+    Ok(outcome.payload)
+}
+
+pub(super) fn dispatch_ui_delete_columns(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    let doc = app.document();
+    let sheet_id = match resolve_sheet_id_param(params).map_err(ControlCallError::from)? {
+        Some(id) => id,
+        None => doc
+            .active_sheet_id
+            .clone()
+            .filter(|id| doc.data_sheet(id).is_some())
+            .ok_or_else(|| ControlCallError::from(crate::menus::tooltips::command_disabled_reason_for_app(app, "ui.table.deleteColumns")))?,
+    };
+    let ds = doc.data_sheet(&sheet_id).ok_or_else(|| format!("data sheet `{}` not found", sheet_id.as_str()))?;
+    let mut payload = serde_json::Map::new();
+    payload.insert(String::from("sheet_id"), json!(sheet_id.as_str()));
+    if let Some(raw_cols) = params.get("cols") {
+        payload.insert(String::from("cols"), raw_cols.clone());
+    } else if let Some(col) = opt_usize_param(params, &["col"]).map_err(ControlCallError::from)? {
+        payload.insert(String::from("col"), json!(col));
+    } else {
+        let mut selected_cols: Vec<usize> = app.grid.all_selected_coords(ds).into_iter().map(|c| c.col).collect();
+        if selected_cols.is_empty()
+            && let Some(active) = app.grid.active_cell_for_sheet(&sheet_id)
+        {
+            selected_cols.push(active.col);
+        }
+        selected_cols.sort_unstable();
+        selected_cols.dedup();
+        if selected_cols.is_empty() {
+            return Err(ControlCallError::from(crate::i18n::tr(&app.locale, "studio.disabled.select_cells_first")));
+        }
+        payload.insert(String::from("cols"), json!(selected_cols));
+    }
+    let outcome = app.execute_session_ui_cmd("table.deleteColumns", Value::Object(payload))?;
+    app.sync_views();
+    Ok(outcome.payload)
+}
+
 pub(super) fn dispatch_ui_canvas_apply_preset(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
     let sheet_id = resolve_renderable_sheet_id(app.document(), params)?;
     let preset_raw = opt_non_empty_str_param(params, &["preset"])?.ok_or_else(|| String::from("missing required `preset` string parameter"))?;

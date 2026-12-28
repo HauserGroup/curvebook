@@ -929,6 +929,62 @@ pub(super) fn dispatch_ui_insert_col_or_rows_open(app: &mut UiApp, params: &Valu
     Ok(json!({ "dialog": "InsertColumnOrRows", "sheet_id": sheet_id.as_str() }))
 }
 
+pub(super) fn dispatch_ui_fill_series_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
+    let locale = app.locale.clone();
+    let (sheet_id, modal) = {
+        let doc = app.session.document();
+        let sheet_id = match resolve_sheet_id_param(params).map_err(UiError::InvalidParam)? {
+            Some(id) => id,
+            None => {
+                match doc.active_sheet_id.clone().filter(|id| doc.data_sheet(id).is_some()).or_else(|| doc.data_sheets.first().map(|s| s.id.clone()))
+                {
+                    Some(id) => id,
+                    None => return Ok(json!({ "applied": false, "reason": "no data sheet available" })),
+                }
+            }
+        };
+        let ds = doc.data_sheet(&sheet_id).ok_or_else(|| UiError::NotFound(format!("data sheet `{}` not found", sheet_id.as_str())))?;
+        let active_cell = app.shell.grid.active_cell_for_sheet(&sheet_id);
+        let active_x = app.shell.grid.active_x_cell_for_sheet(&sheet_id);
+        let explicit_col = params.get("col").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok());
+        let explicit_subcol = params.get("subcol").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok());
+        let preferred_target = match params.get("target").and_then(Value::as_str).map(str::to_ascii_lowercase).as_deref() {
+            Some("x_column" | "x" | "time") => Some(curvebook_engine::cmd::table::FillSeriesTarget::XColumn { subcol: explicit_subcol }),
+            Some("row_titles" | "row_title") => Some(curvebook_engine::cmd::table::FillSeriesTarget::RowTitles),
+            Some("data_column" | "column" | "data") => Some(curvebook_engine::cmd::table::FillSeriesTarget::DataColumn {
+                col: explicit_col.or_else(|| active_cell.map(|c| c.col)).unwrap_or(0),
+                subcol: explicit_subcol,
+            }),
+            _ => {
+                if let Some(col) = explicit_col {
+                    Some(curvebook_engine::cmd::table::FillSeriesTarget::DataColumn { col, subcol: explicit_subcol })
+                } else if let Some((_, sc)) = active_x {
+                    Some(curvebook_engine::cmd::table::FillSeriesTarget::XColumn { subcol: Some(sc) })
+                } else {
+                    active_cell.map(|c| curvebook_engine::cmd::table::FillSeriesTarget::DataColumn { col: c.col, subcol: Some(c.subcol) })
+                }
+            }
+        };
+        let start_row = params
+            .get("start_row")
+            .and_then(Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .or_else(|| active_cell.map(|c| c.row))
+            .or_else(|| active_x.map(|(r, _)| r))
+            .unwrap_or(0);
+        let default_count = params
+            .get("count")
+            .and_then(Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or_else(|| ds.archetype.row_count().saturating_sub(start_row).max(5));
+        let modal = crate::egui_shell::app_modals::build_fill_series_modal(doc, &sheet_id, preferred_target, start_row, default_count, &locale)
+            .ok_or_else(|| UiError::NotFound(format!("data sheet `{}` not found", sheet_id.as_str())))?;
+        (sheet_id, modal)
+    };
+    open_shell_action_modal(app, modal);
+    Ok(json!({ "dialog": "FillSeries", "sheet_id": sheet_id.as_str() }))
+}
+
 #[cfg(test)]
 mod tests {
     use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, GraphSheet, ProjectDocument, SheetId, TableArchetype};

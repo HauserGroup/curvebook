@@ -3,6 +3,7 @@
 mod col_plan;
 mod impact;
 mod remap_analysis;
+mod remap_delete_col;
 mod remap_graph;
 mod remap_results;
 mod remap_rows;
@@ -23,6 +24,7 @@ pub(crate) use self::col_plan::ConversionColPlan;
 use self::impact::{ConversionImpact, build_enriched_conversion_preview, plan_conversion_impacts, preserve_mappable_incoming_links};
 use self::remap_analysis::analysis_references_sheet;
 pub(crate) use self::remap_analysis::{SourceRemapMeta, remap_analysis_spec_for_conversion};
+use self::remap_delete_col::remap_analysis_spec_for_delete_columns;
 use self::remap_graph::{ConvertedSheetBounds, graph_references_sheet};
 pub(crate) use self::remap_graph::{GraphRemapContext, remap_embedded_result_table_rows, remap_graph_spec_for_conversion};
 use self::remap_results::{moved_number, numbers_values_by_column, renumber_frozen_result};
@@ -335,6 +337,48 @@ pub(super) fn remap_result_and_graph_dependents(
     source_meta: &SourceRemapMeta,
     converted_sheet_override: Option<&DataSheet>,
 ) -> Vec<String> {
+    remap_result_and_graph_dependents_impl(doc, target_sheet_id, plan, source_meta, converted_sheet_override, false)
+}
+
+pub(super) fn remap_result_and_graph_dependents_for_delete(
+    doc: &mut ProjectDocument,
+    target_sheet_id: &SheetId,
+    plan: &ConversionColPlan,
+    source_meta: &SourceRemapMeta,
+    converted_sheet_override: Option<&DataSheet>,
+) -> Vec<String> {
+    remap_result_and_graph_dependents_impl(doc, target_sheet_id, plan, source_meta, converted_sheet_override, true)
+}
+
+fn remap_result_outliers_for_col_plan(rs: &mut curvebook_doc::ResultSheet, curr_id: &SheetId, curr_plan: &ConversionColPlan, delete_mode: bool) {
+    if delete_mode {
+        rs.eliminated_outliers.retain_mut(|outlier| {
+            if outlier.sheet_id != *curr_id {
+                return true;
+            }
+            let Ok(new_c) = curr_plan.map_one(outlier.col, "outlier reference") else { return false };
+            outlier.col = new_c;
+            true
+        });
+    } else {
+        for outlier in &mut rs.eliminated_outliers {
+            if outlier.sheet_id == *curr_id
+                && let Ok(new_c) = curr_plan.map_one(outlier.col, "outlier reference")
+            {
+                outlier.col = new_c;
+            }
+        }
+    }
+}
+
+fn remap_result_and_graph_dependents_impl(
+    doc: &mut ProjectDocument,
+    target_sheet_id: &SheetId,
+    plan: &ConversionColPlan,
+    source_meta: &SourceRemapMeta,
+    converted_sheet_override: Option<&DataSheet>,
+    delete_mode: bool,
+) -> Vec<String> {
     let mut warnings = Vec::new();
     let initial_bounds = converted_sheet_override.or_else(|| doc.data_sheet(target_sheet_id)).map(ConvertedSheetBounds::from_data_sheet);
     let mut visited: HashSet<SheetId> = HashSet::from([target_sheet_id.clone()]);
@@ -354,7 +398,11 @@ pub(super) fn remap_result_and_graph_dependents(
             let is_direct_child = rs.analysis.source_sheet_id.as_ref() == Some(&curr_id);
             let old_spec_opt = is_direct_child.then(|| rs.analysis.clone());
             if analysis_references_sheet(&rs.analysis, &curr_id) {
-                let _ = remap_analysis_spec_for_conversion(&mut rs.analysis, &curr_id, &curr_plan, &curr_meta, &mut warnings);
+                if delete_mode {
+                    remap_analysis_spec_for_delete_columns(&mut rs.analysis, &curr_id, &curr_plan, &curr_meta, &mut warnings);
+                } else {
+                    let _ = remap_analysis_spec_for_conversion(&mut rs.analysis, &curr_id, &curr_plan, &curr_meta, &mut warnings);
+                }
             }
             if is_direct_child {
                 rs.comparison_cells.retain_mut(|c| curr_plan.map_one(c.cell.column, "compared cell").map(|column| c.cell.column = column).is_ok());
@@ -370,13 +418,7 @@ pub(super) fn remap_result_and_graph_dependents(
                     renumber_frozen_result(rs, &curr_plan, by_column, curr_meta.row_count);
                 }
             }
-            for outlier in &mut rs.eliminated_outliers {
-                if outlier.sheet_id == curr_id
-                    && let Ok(new_c) = curr_plan.map_one(outlier.col, "outlier reference")
-                {
-                    outlier.col = new_c;
-                }
-            }
+            remap_result_outliers_for_col_plan(rs, &curr_id, &curr_plan, delete_mode);
             // A frozen result's settings follow the live source above, because unfreezing recalculates with
             // them. Its table stays as it is, so nothing built on that table may move; unfreezing does that.
             if let Some(old_spec) = old_spec_opt
@@ -410,11 +452,30 @@ pub(super) fn remap_result_and_graph_dependents(
             // Remap graph series directly plotted from a non-transform result sheet (F37).
             if doc.result_sheet(id).is_some_and(|rs| !rs.frozen && rs.analyzable_data.is_none()) {
                 for gs in &mut doc.graph_sheets {
-                    for s in &mut gs.spec.series {
-                        if s.source_sheet_id == *id
-                            && let Ok(mapped) = curr_plan.map_one(s.data_set_index, "result graph series data_set_index")
-                        {
-                            s.data_set_index = mapped;
+                    if delete_mode {
+                        let gid = gs.id.clone();
+                        gs.spec.series.retain_mut(|s| {
+                            if s.source_sheet_id != *id {
+                                return true;
+                            }
+                            match curr_plan.map_one(s.data_set_index, "result graph series data_set_index") {
+                                Ok(mapped) => {
+                                    s.data_set_index = mapped;
+                                    true
+                                }
+                                Err(reason) => {
+                                    warnings.push(format!("Graph `{gid}` dropped result series binding: {reason}"));
+                                    false
+                                }
+                            }
+                        });
+                    } else {
+                        for s in &mut gs.spec.series {
+                            if s.source_sheet_id == *id
+                                && let Ok(mapped) = curr_plan.map_one(s.data_set_index, "result graph series data_set_index")
+                            {
+                                s.data_set_index = mapped;
+                            }
                         }
                     }
                 }
@@ -644,6 +705,41 @@ pub(crate) fn remap_dependents_on_insert_column(
         converted_col_count: existing_cols.saturating_add(1),
     };
     remap_result_and_graph_dependents(doc, target_sheet_id, &plan, source_meta, None)
+}
+
+/// Remap analysis specifications (explicit `selected_data_sets`, analysis-specific column
+/// references, column-title hooks, and eliminated-outlier column coordinates) and graph
+/// specifications (`series`, `point_overrides`, comparisons, and `multivariate` encodings) when
+/// strictly ascending `deleted_cols_sorted` are deleted from `existing_cols` on `target_sheet_id`,
+/// shifting surviving indices down, dropping/warning on direct references to deleted columns, and
+/// propagating through downstream transform chains with zero dangling indices (`Pitfall #18`).
+pub(crate) fn remap_dependents_on_delete_column(
+    doc: &mut ProjectDocument,
+    target_sheet_id: &SheetId,
+    table_kind: TableKind,
+    deleted_cols_sorted: &[usize],
+    existing_cols: usize,
+    source_meta: &SourceRemapMeta,
+) -> Vec<String> {
+    if deleted_cols_sorted.is_empty() || deleted_cols_sorted.len() >= existing_cols {
+        return Vec::new();
+    }
+    let remaining_cols = existing_cols.saturating_sub(deleted_cols_sorted.len());
+    let cols = (0..existing_cols)
+        .map(|c| match deleted_cols_sorted.binary_search(&c) {
+            Ok(_) => ColMapTarget::Unmappable,
+            Err(before) => ColMapTarget::Exact(c.saturating_sub(before)),
+        })
+        .collect();
+    let plan = ConversionColPlan {
+        cols,
+        x_injected_at_col0: false,
+        preserves_cell_shape: true,
+        transposes_row_subcol: false,
+        target_table_kind: table_kind,
+        converted_col_count: remaining_cols,
+    };
+    remap_result_and_graph_dependents_impl(doc, target_sheet_id, &plan, source_meta, None, true)
 }
 
 fn apply_conversion_dependents(doc: &mut ProjectDocument, target_sheet_id: &SheetId, old_ds: &DataSheet, impact: &ConversionImpact) {

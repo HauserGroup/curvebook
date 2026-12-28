@@ -684,6 +684,128 @@ impl DataSheet {
         Ok(())
     }
 
+    /// Delete the strictly ascending, deduplicated row indices in `deleted_rows_sorted` across
+    /// both the table archetype and sheet-level row-indexed metadata (`exclusion_notes`,
+    /// `plate_well_origins`, `format_metadata`, and `linked_regions`).
+    ///
+    /// Returns `Ok(true)` if an [`XyTable`](crate::XyTable) materialized a generated X sequence
+    /// into explicit `Numbers` so surviving `(X, Y)` pairs stay aligned.
+    pub fn delete_rows(&mut self, deleted_rows_sorted: &[usize]) -> Result<bool, DocError> {
+        self.ensure_mutable()?;
+        if deleted_rows_sorted.is_empty() {
+            return Ok(false);
+        }
+        let old_rows = self.archetype.row_count();
+        let materialized_x = self.archetype.delete_rows(deleted_rows_sorted)?;
+        let map_row = |r: usize| -> Option<usize> {
+            match deleted_rows_sorted.binary_search(&r) {
+                Ok(_) => None,
+                Err(before) => Some(r.saturating_sub(before)),
+            }
+        };
+        if !self.exclusion_notes.is_empty() {
+            self.exclusion_notes.retain_mut(|note| {
+                let Some(nr) = map_row(note.coord.row) else { return false };
+                note.coord.row = nr;
+                true
+            });
+            self.exclusion_notes.sort_by_key(|n| n.coord);
+        }
+        if !self.plate_well_origins.is_empty() {
+            self.plate_well_origins.retain_mut(|origin| {
+                let Some(nr) = map_row(origin.coord.row) else { return false };
+                origin.coord.row = nr;
+                true
+            });
+            self.plate_well_origins.sort_by_key(|o| o.coord);
+        }
+        let kept_rows: Vec<usize> = (0..old_rows).filter(|r| deleted_rows_sorted.binary_search(r).is_err()).collect();
+        let (rows, cols) = (self.archetype.row_count(), self.archetype.column_count());
+        self.update_format_metadata(|fmt| {
+            fmt.select_rows(&kept_rows);
+            fmt.fit_to_table(rows, cols);
+        });
+        for region in &mut self.linked_regions {
+            if let Some(nr) = map_row(region.target_range.start.row) {
+                region.target_range.start.row = nr;
+            }
+            if let Some(nr) = map_row(region.target_range.end.row) {
+                region.target_range.end.row = nr;
+            }
+            if let Some(nr) = map_row(region.spec.placement.anchor.row) {
+                region.spec.placement.anchor.row = nr;
+            }
+            if let Some(coords) = &mut region.owned_cells {
+                coords.retain_mut(|coord| {
+                    let Some(nr) = map_row(coord.row) else { return false };
+                    coord.row = nr;
+                    true
+                });
+            }
+        }
+        Ok(materialized_x)
+    }
+
+    /// Delete the strictly ascending, deduplicated column indices in `deleted_cols_sorted` across
+    /// both the table archetype and sheet-level column-indexed metadata (`exclusion_notes`,
+    /// `plate_well_origins`, `format_metadata`, and `linked_regions`).
+    ///
+    /// Returns `Ok(true)` if a [`GroupedTable::three_way_grouping`](crate::GroupedTable::three_way_grouping)
+    /// was cleared because the table no longer has 4 columns.
+    pub fn delete_columns(&mut self, deleted_cols_sorted: &[usize]) -> Result<bool, DocError> {
+        self.ensure_mutable()?;
+        if deleted_cols_sorted.is_empty() {
+            return Ok(false);
+        }
+        let cleared_three_way = self.archetype.delete_columns(deleted_cols_sorted)?;
+        let map_col = |c: usize| -> Option<usize> {
+            match deleted_cols_sorted.binary_search(&c) {
+                Ok(_) => None,
+                Err(before) => Some(c.saturating_sub(before)),
+            }
+        };
+        if !self.exclusion_notes.is_empty() {
+            self.exclusion_notes.retain_mut(|note| {
+                let Some(nc) = map_col(note.coord.col) else { return false };
+                note.coord.col = nc;
+                true
+            });
+            self.exclusion_notes.sort_by_key(|n| n.coord);
+        }
+        if !self.plate_well_origins.is_empty() {
+            self.plate_well_origins.retain_mut(|origin| {
+                let Some(nc) = map_col(origin.coord.col) else { return false };
+                origin.coord.col = nc;
+                true
+            });
+            self.plate_well_origins.sort_by_key(|o| o.coord);
+        }
+        let (rows, cols) = (self.archetype.row_count(), self.archetype.column_count());
+        self.update_format_metadata(|fmt| {
+            fmt.map_columns(map_col);
+            fmt.fit_to_table(rows, cols);
+        });
+        for region in &mut self.linked_regions {
+            if let Some(nc) = map_col(region.target_range.start.col) {
+                region.target_range.start.col = nc;
+            }
+            if let Some(nc) = map_col(region.target_range.end.col) {
+                region.target_range.end.col = nc;
+            }
+            if let Some(nc) = map_col(region.spec.placement.anchor.col) {
+                region.spec.placement.anchor.col = nc;
+            }
+            if let Some(coords) = &mut region.owned_cells {
+                coords.retain_mut(|coord| {
+                    let Some(nc) = map_col(coord.col) else { return false };
+                    coord.col = nc;
+                    true
+                });
+            }
+        }
+        Ok(cleared_three_way)
+    }
+
     /// Extract a 2D slice of cells `[row][flat_subcol]` across inclusive `range` (`start ..= end`),
     /// clamped safely against sheet dimensions and preserving raw values and `excluded` masks
     /// losslessly for cross-table `Paste Link`.

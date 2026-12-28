@@ -9,10 +9,12 @@ use crate::scan_util::sync_generated_file;
 
 const SRC_REL: &str = "crates/ui-egui/src/menus/ui_commands.rs";
 /// Re-exports replaced by the source of the module they name, in order (the first contains the second).
-const INLINED_MODULES: [(&str, &str); 2] = [
+const INLINED_MODULES: [(&str, &str); 3] = [
     ("pub use super::ui_command_spec::{ActionRank, HeadlessReach, UiCommandSpec};", "crates/ui-egui/src/menus/ui_command_spec.rs"),
     ("pub use curvebook_ui_kit::ActionRank;", "crates/ui-kit/src/action_rank.rs"),
+    ("use super::ui_commands_extended::UI_COMMANDS_EXTENDED;", "crates/ui-egui/src/menus/ui_commands_extended.rs"),
 ];
+const STRIPPED_INLINED_IMPORTS: &[&str] = &["use super::ui_command_spec::{ActionRank, HeadlessReach, UiCommandSpec};"];
 const DST_REL: &str = "crates/mcp/src/ui_catalog.rs";
 
 const HEADER: &str = "\
@@ -31,7 +33,11 @@ pub fn run(root: &Path, check: bool) -> Result<(), String> {
             return Err(format!("{SRC_REL}: expected `{reexport}` to inline `{module_rel}`"));
         }
         let module_src = std::fs::read_to_string(root.join(module_rel)).map_err(|e| format!("{module_rel}: {e}"))?;
-        src = src.replace(reexport, strip_leading_inner_doc(&module_src).trim_end());
+        let mut body = strip_leading_inner_doc(&module_src).trim_end().to_owned();
+        for import in STRIPPED_INLINED_IMPORTS {
+            body = body.replace(import, "");
+        }
+        src = src.replace(reexport, body.trim());
     }
     let raw = render_catalog(&src)?;
     let formatted = rustfmt(root, &raw)?;

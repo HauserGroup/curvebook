@@ -21,6 +21,7 @@ use super::external_links::{
     AuthorizeExternalLinksState, RelinkExternalSourceState, emit_authorize_external_links_commit, emit_relink_external_source_commit,
     render_authorize_external_links_body, render_relink_external_source_body,
 };
+use super::fill_series::{FillSeriesModalState, clear_fill_series_ephemeral_state, emit_fill_series_commit, render_fill_series_body};
 use super::help_modals::{render_help_links_body, render_user_manual_body};
 use super::helpers::{AppBtn, AppBtnRole, TrailingModalFooterSpec, app_button, modal_bounds, render_trailing_modal_footer};
 
@@ -62,6 +63,7 @@ pub enum ShellActionModal {
     HelpLinks,
     AuthorizeExternalLinks(AuthorizeExternalLinksState),
     RelinkExternalSource(RelinkExternalSourceState),
+    FillSeries(FillSeriesModalState),
 }
 
 /// Target state for `Change › Decimal Format…`.
@@ -333,6 +335,7 @@ pub(crate) fn render_shell_action_modal(
     let cancel_lbl = tr(locale, "btn.cancel");
     let commit_lbl = match &dialog {
         ShellActionModal::InsertColumnOrRows { .. } => tr(locale, "btn.insert"),
+        ShellActionModal::FillSeries(_) => tr(locale, "dialog.fill_series.btn_fill"),
         ShellActionModal::AuthorizeExternalLinks(_) => {
             crate::i18n::tr_or_fallback(locale, "dialog.external_links.btn_authorize_refresh", "Authorize & Refresh")
         }
@@ -358,6 +361,7 @@ pub(crate) fn render_shell_action_modal(
             crate::i18n::tr_or_fallback(locale, "dialog.external_links.relink_title", "Relink External Source").to_owned(),
             520.0,
         ),
+        ShellActionModal::FillSeries(_) => ("dialog.table.fill_series", tr(locale, "dialog.fill_series.title").to_owned(), 440.0),
     };
     let title: &str = &title_owned;
     let (inner_w, max_h, body_w) = modal_bounds(ctx, preferred_w);
@@ -365,6 +369,8 @@ pub(crate) fn render_shell_action_modal(
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
         if matches!(dialog, ShellActionModal::HelpLinks) {
             super::help_modals::clear_help_links_ephemeral_state(ctx);
+        } else if matches!(dialog, ShellActionModal::FillSeries(_)) {
+            clear_fill_series_ephemeral_state(ctx);
         }
         intents.push(UiIntent::CloseShellActionModal);
         return ModalCaptureReport::default();
@@ -451,6 +457,7 @@ pub(crate) fn render_shell_action_modal(
                 }
                 ShellActionModal::AuthorizeExternalLinks(st) => render_authorize_external_links_body(ui, tokens, locale, st),
                 ShellActionModal::RelinkExternalSource(st) => render_relink_external_source_body(ui, app, tokens, meta, locale, st),
+                ShellActionModal::FillSeries(st) => render_fill_series_body(ui, app, tokens, meta, locale, st),
             };
         },
         |ui, meta, (dialog_ref, close_ref, keep_ref, can_commit_ref, enter_ref, intents)| {
@@ -494,9 +501,10 @@ pub(crate) fn render_shell_action_modal(
                         ShellActionModal::InsertColumnOrRows { .. } => "Column title exceeds the maximum allowed length",
                         ShellActionModal::AuthorizeExternalLinks(_) => "No unauthorized external links to approve",
                         ShellActionModal::RelinkExternalSource(_) => "Enter a source file path and target before relinking",
-                        ShellActionModal::DecimalFormat(_) | ShellActionModal::UserManual { .. } | ShellActionModal::HelpLinks => {
-                            "Enter valid values before continuing"
-                        }
+                        ShellActionModal::DecimalFormat(_)
+                        | ShellActionModal::FillSeries(_)
+                        | ShellActionModal::UserManual { .. }
+                        | ShellActionModal::HelpLinks => "Enter valid values before continuing",
                     });
                     if app_button(
                         ui,
@@ -538,6 +546,8 @@ pub(crate) fn render_shell_action_modal(
     if out.backdrop_clicked || out.close_x_clicked || close_now || !keep_open {
         if matches!(dialog, ShellActionModal::HelpLinks) {
             super::help_modals::clear_help_links_ephemeral_state(ctx);
+        } else if matches!(dialog, ShellActionModal::FillSeries(_)) {
+            clear_fill_series_ephemeral_state(ctx);
         }
         intents.push(UiIntent::CloseShellActionModal);
     } else {
@@ -1128,6 +1138,7 @@ fn emit_shell_action_commit(dialog: &ShellActionModal, doc: &ProjectDocument, in
         }
         ShellActionModal::AuthorizeExternalLinks(st) => emit_authorize_external_links_commit(st, intents),
         ShellActionModal::RelinkExternalSource(st) => emit_relink_external_source_commit(st, intents),
+        ShellActionModal::FillSeries(st) => emit_fill_series_commit(st, intents),
         ShellActionModal::UserManual { .. } | ShellActionModal::HelpLinks => {}
     }
 }

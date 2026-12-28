@@ -188,6 +188,7 @@ pub fn is_read_only_ui_command(command_id: &str) -> bool {
             | "ui.table.decimalFormat.open"
             | "ui.table.recodeLevels.open"
             | "ui.table.insertColumnOrRows.open"
+            | "ui.table.fillSeries.open"
             | "ui.graph.linkConstant.open"
             | "ui.graph.goToSourceData"
             | "ui.links.authorizeExternal"

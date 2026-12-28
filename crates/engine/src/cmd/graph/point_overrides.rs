@@ -378,3 +378,36 @@ pub(crate) fn remap_point_overrides_on_permute_rows(doc: &mut ProjectDocument, s
         }
     }
 }
+
+/// Remap `PointStyleOverride::point_index` on all graphs targeting `sheet_id` after deleting the
+/// strictly ascending row indices in `deleted_rows_sorted`, dropping overrides on deleted rows and
+/// shifting surviving overrides upward.
+pub(crate) fn remap_point_overrides_on_delete_rows(doc: &mut ProjectDocument, sheet_id: &SheetId, deleted_rows_sorted: &[usize]) {
+    if deleted_rows_sorted.is_empty() {
+        return;
+    }
+    for gs in &mut doc.graph_sheets {
+        if gs.spec.point_overrides.is_empty() {
+            continue;
+        }
+        let series_list = gs.spec.series.clone();
+        let primary_is_sheet = &gs.spec.primary_source_sheet_id == sheet_id;
+        gs.spec.point_overrides.retain_mut(|ov| {
+            let targets_sheet = if !series_list.is_empty() {
+                series_list.get(ov.series_index).is_some_and(|s| s.source_sheet_id == *sheet_id)
+            } else {
+                primary_is_sheet
+            };
+            if !targets_sheet {
+                return true;
+            }
+            match deleted_rows_sorted.binary_search(&ov.point_index) {
+                Ok(_) => false,
+                Err(before) => {
+                    ov.point_index = ov.point_index.saturating_sub(before);
+                    true
+                }
+            }
+        });
+    }
+}

@@ -2,9 +2,11 @@
 
 mod cells;
 pub mod convert;
+mod delete_rows_cols;
 mod exclude_clear;
 pub mod import;
 mod multivariate;
+mod reverse_fill;
 mod schema;
 pub mod simulate;
 mod sort_rows;
@@ -24,6 +26,8 @@ pub(crate) use cells::{
     fast_set_cell_outcome_with_recalc, prepare_fast_set_cell_typed,
 };
 pub use convert::ConvertArchetypeParams;
+pub use delete_rows_cols::{DeleteColumnsParams, DeleteRowsParams};
+pub(crate) use delete_rows_cols::{exec_delete_columns, exec_delete_rows};
 pub use exclude_clear::{
     ClearCellsParams, ExcludeCellCoordItem, ExcludeCellsParams, ExcludeCellsWithReasonParams, ExclusionAuditReportParams, FlatRangeBounds,
     TupleOrObjCoord,
@@ -40,6 +44,8 @@ pub use multivariate::{
 pub(crate) use multivariate::{
     exec_recode_levels, exec_set_calculated_variable, exec_set_categorical_order, exec_set_variable_role, exec_unlink_calculated_variable,
 };
+pub use reverse_fill::{FillSeriesParams, FillSeriesProgression, FillSeriesTarget, ReverseRowsParams, compute_fill_series_values};
+pub(crate) use reverse_fill::{exec_fill_series, exec_reverse_rows};
 pub use schema::{BaselineInput, CellPayloadFields, CellRangeInput, ColRef, ColumnEqualsFilterSchema, CoordInput, FlexibleCoordInput};
 pub(super) use schema::{ImportFilterSchema, validate_project_cell_budget, validate_project_cell_budget_after_change};
 use schema::{

@@ -101,6 +101,10 @@ fn resolve_palette_dialog_engine_route(doc: &ProjectDocument, command_id: &str) 
         })),
         "table.pasteTranspose" => Some(PaletteCommandRoute::DirectIntent(UiIntent::GridPasteTransposeFromClipboard { start_coord: None })),
         "table.sortRows" => Some(PaletteCommandRoute::UiCommand { command_id: String::from("ui.table.sortRowsAsc"), params: json!({}) }),
+        "table.reverseRows" => Some(PaletteCommandRoute::UiCommand { command_id: String::from("ui.table.reverseRows"), params: json!({}) }),
+        "table.deleteRows" => Some(PaletteCommandRoute::UiCommand { command_id: String::from("ui.table.deleteRows"), params: json!({}) }),
+        "table.deleteColumns" => Some(PaletteCommandRoute::UiCommand { command_id: String::from("ui.table.deleteColumns"), params: json!({}) }),
+        "table.fillSeries" => Some(PaletteCommandRoute::UiCommand { command_id: String::from("ui.table.fillSeries.open"), params: json!({}) }),
         "table.pasteLink" => Some(PaletteCommandRoute::DirectIntent(UiIntent::OpenImportWizard {
             origin: ImportOriginKind::Clipboard,
             is_live_link: true,

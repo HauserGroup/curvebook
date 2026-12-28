@@ -249,6 +249,10 @@ fn resolve_table_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str) -> Re
             HostCommandRoute::engine(base_cmd, build_table_context_params(app, doc, base_cmd)?)
         }
         "table.insertRows" | "table.insertColumn" => HostCommandRoute::ui_sheet("ui.table.insertColumnOrRows.open", resolve_data_sheet_id(doc)),
+        "table.fillSeries" => HostCommandRoute::ui_sheet("ui.table.fillSeries.open", resolve_data_sheet_id(doc)),
+        "table.deleteRows" => HostCommandRoute::ui_sheet("ui.table.deleteRows", active_data_sheet_id(doc)),
+        "table.deleteColumns" => HostCommandRoute::ui_sheet("ui.table.deleteColumns", active_data_sheet_id(doc)),
+        "table.reverseRows" => HostCommandRoute::ui_sheet("ui.table.reverseRows", active_data_sheet_id(doc)),
         "table.unlinkCalculatedVariable" => HostCommandRoute::dialog(HostDialogOpener::CommandPalette, resolve_mv_sheet_id(doc), Some(base_cmd)),
         "table.setVariableRole" | "table.recodeLevels" | "table.setCategoricalOrder" => {
             HostCommandRoute::dialog(HostDialogOpener::VariablesDialog, resolve_mv_sheet_id(doc), None)
