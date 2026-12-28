@@ -1,6 +1,6 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 6 of 6, committing final verification fixes and handing over · updated 21:48 · deadline 00:08
+**Now:** complete (step 6 of 6) · ended 21:49 · deadline 00:08
 **So far:** guard proven (8 of 8 known bugs) · 40 found, 38 fixed, 1 reconciled (F22), 1 left (F35, Decision #2)
 **Decisions for you:** 1. Does any real third-party `.prism` fixture emit lone `["EXCLUDED"]` on a numeric `VariableDataSet` cell without `"NUMERIC"`? (CurveBook's own exporter uses lone `["EXCLUDED"]` for excluded numeric-looking text, so F15 uses sequential last-write-wins.) 2. Should untyped CSV/XLSX `MultipleVariables` columns with redundant leading-zero integer tokens (e.g. `"00123"`, `"0007"`, `"0042"`) infer `Categorical`/`Label` or emit a warning, or keep RFC-4180 numeric parsing per `xlsx_and_delimited.rs:458`? (`F35`)
 
@@ -59,6 +59,7 @@
 - 21:13 `format-guard` (#150) recorded **F35** as a strict expected failure in `crates/engine/tests/core_suite/import_fidelity_guard.rs` (1,394 LOC; fails loudly if F35 changes). `curvebook-engine --test core_suite import_fidelity_guard_`: **6/6 passed** in 0.01s.
 - 21:18 `ui-fix-2` (#153) fixed **F28**, **F31**, **F32**, **F33**, **F37** (noting `F37c`: kept `first_col_is_x = false` on `table.paste` into existing `Xy`, confirmed by `transform/src/import.rs:280`), and **F39** in `crates/ui-egui/src/import_state/` (`command_params.rs` 267, `commit/mod.rs` 414, `commit/paste.rs` 708, `commit/preview.rs` 675, `preview_eval.rs` 845, `tests.rs` 1,124 LOC) with red-first evidence for all 6. `clippy` 0 warnings; `ui-egui` lib: 40/40 passed; `import_fidelity_guard_plate_`: 7/7 passed.
 - 21:47 `format-guard` (#162, #167) ran full final verification and fixed 4 items found by it: (1) `xtask brands` hit at `crates/engine/tests/core_suite/import_fidelity_guard.rs:1157` (`import_fidelity_guard_prism_archive` -> `import_fidelity_guard_archive`); (2) **F22** reconciled to `main`'s `first import == refresh` parity contract (`ColumnEqualsFilter::drop_column` defaults to `true`, guarded by `xlsx_link_refresh::row_match_counts_the_row_title_column_on_refresh`); (3) **F23** `Nested` header fix in `crates/transform/src/import.rs:1666-1685` (preserving `G1`/`G2` group titles for `G1:a`/`G1:b` while keeping `Grouped` `Dilution 1:10`/`Dilution 1:100`); (4) `xtask layers` `[lint-policy]` fix in `crates/ui-egui/src/import_state/commit/paste.rs:423` (replaced `#[allow(clippy::too_many_arguments)]` with `PostParseRestore`). Final verification: **3,335 passed; 0 failed** (`doc` 238, `format` 267, `format-archive` 101, `format-core` 79, `format-pzfx` 86, `format-xlsx` 57, `transform` 292, `engine` 785, `ui-egui` 1,430 + 6 ignored), `clippy` 0 warnings, all 13 `ci quick` policy checks passed (`actionlint`/`shellcheck`/`cargo-deny` not installed locally).
+- 21:49 Step 6 complete: committed final fixes (`c7d1819b2`), marked `import-fidelity` as `guarded` in `docs/audit/classes.md` (`7dba122d0`), removed proof worktrees and `/tmp/cb-run-2026-12-28*`, updated draft PR #716, and wrote final report.
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
@@ -312,3 +313,18 @@
 - Detected by: `reviewer-2` (#126).
 
 ## Final report
+
+```text
+IMPROVEMENT RUN 2026-12-28 · class import-fidelity
+Started / deadline / ended: 2026-12-28 20:10:05 CET (established 20:08:48 CET) / 2026-12-29 00:08:48 CET / 2026-12-28 21:49:25 CET
+Result: Built 6 ground-truth import-fidelity guard suites proving 8/8 known historical bugs on old commits, found 40 violations across parsers, transforms, engine commands, and UI preview/commit (38 fixed, F22 reconciled to main parity, F35 left as strict expected failure pending Decision #2), and left the worktree clean and passing 3,335 tests with 0 clippy warnings.
+Guard: import_fidelity_guard_* across curvebook-format-pzfx (15 tests, 0.02s), curvebook-format-xlsx (10 tests, 0.06s), curvebook-format (11 tests, 0.05s), curvebook-format-archive (7 tests, 0.02s), curvebook-ui-egui (7 plate tests, 0.05s), curvebook-engine (6 Session::execute tests, 0.01s) · 56 guard tests total (proptest 48–256 cases/property + SplitMix64 deterministic suites) · <1s total exec
+Proof on old code: 8 of 8 known bugs caught (zero adaptations to guards) · missed: none (CB-1753 on 2b4a344b1, CB-2115 & CB-2116 on 5a9cbe622, CB-2037/CB-2038/CB-2039/CB-2043/CB-2044 on 4b41010df)
+Found today: 40 (15 P1, 21 P2, 4 P3) · fixed 38 (plus 1 reconciled: F22 reverted to main's first-import == refresh parity contract) · left 1 (F35, strict expected failure pending Decision #2)
+Blind search: Round 1 found 7 violations (F20–F26: table.importCsv dropped warnings/CoercedValue filter, live .xlsx row_match/colon headers, tidy NA* exclusion, .pzfx MVType=Label leading zeros, UI wizard/reshape dropped warnings & lossy serialization); Round 2 found 7 violations (F28–F34: parse_asterisk_exclusions=false dropped exclusions, tidy replicate_col ID coercion, multi-row header drops on existing-sheet CSV, fast-path header_rows>=2, ignored missing_sentinels/filter_pattern, preview-vs-commit mismatches, JSON numbers in importTidyLong with decimal_sep=','). All fixed except F22 (reconciled to main parity).
+Checks: cargo test across 9 crates: 3,335 passed; 0 failed (doc 124+113+1, format 12+255, format-archive 9+92, format-core 79, format-pzfx 14+72, format-xlsx 18+39, transform 107+184+1, engine 160+625, ui-egui 631+799 with 6 ignored); cargo clippy -- -D warnings: 0 warnings across all 9 crates; cargo xtask ci quick: all 13 policy checks passed (fmt, assets, brands, cleanroom, design-tokens, i18n, ui-commands, commands, schemas, layers, secrets, licenses parity, telemetry); not run locally: actionlint, shellcheck, and cargo-deny (not installed in PATH; no workflow/script/dependency files modified)
+Pull request: https://github.com/HauserGroup/curvebook/pull/716 (draft)
+Decisions for you: 1. F15: Does any real third-party .prism fixture emit lone ["EXCLUDED"] on a numeric VariableDataSet cell without "NUMERIC"? (Currently sequential last-write-wins matching CurveBook's exporter.) 2. F35: Should untyped CSV/XLSX MultipleVariables columns with redundant leading-zero integer tokens ("00123", "0007") infer Categorical/Label or emit a warning, or keep RFC-4180 numeric parsing per xlsx_and_delimited.rs:458?
+Not done: F35 left as strict expected failure pending Decision #2; minor non-blocking follow-ups noted in log (hoist strip_known_subcolumn_suffix into curvebook-doc, interchange.rs:521 keep_link extracted.warnings, transform raw parse::<f64>() sites plate.rs:1123 and col_grouped_xy.rs:241, format-core import_csv_to_datasheet* warning-less signatures); CI workflows (actionlint/shellcheck/cargo-deny) will run on GitHub.
+Next class: untouched-dialogs
+```
