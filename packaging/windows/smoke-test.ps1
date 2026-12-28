@@ -165,7 +165,7 @@ function Invoke-WindowIdleSmoke {
   try {
     $env:CI = 'true'
     $env:CURVEBOOK_CONFIG_DIR = $cfgDir
-    $proc = Start-Process -FilePath $GuiExe -ArgumentList @('--portable-dir', $portableDir, '--control', "$port", '--window', $ProjectPath) `
+    $proc = Start-Process -FilePath $GuiExe -ArgumentList @('--portable-dir', "`"$portableDir`"", '--control', "$port", '--window', "`"$ProjectPath`"") `
       -PassThru -NoNewWindow -RedirectStandardOutput $outFile -RedirectStandardError $errFile
 
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
@@ -324,7 +324,7 @@ try {
   $savedNoPrefs2 = [Environment]::GetEnvironmentVariable('CURVEBOOK_NO_PREFS')
   try {
     $env:CURVEBOOK_NO_PREFS = '1'
-    Invoke-GuiExe -FilePath $guiExe -ArgumentList @('--headless-once', $smokeProject) -Label 'curvebook.exe --headless-once <smoke.curvebook>'
+    Invoke-GuiExe -FilePath $guiExe -ArgumentList @('--headless-once', "`"$smokeProject`"") -Label 'curvebook.exe --headless-once <smoke.curvebook>'
   } finally {
     [Environment]::SetEnvironmentVariable('CURVEBOOK_NO_PREFS', $savedNoPrefs2)
   }
