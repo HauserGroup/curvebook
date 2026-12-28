@@ -21,8 +21,10 @@ use crate::egui_shell::{PendingUiIntents, UiIntent};
 
 use super::StatsModalsEguiState;
 use super::helpers::{render_dataset_checklist, render_mv_role_badge, resolve_source_data_sheet};
+pub(super) use super::two_group_robust::is_specialist_two_group_method;
 use super::two_group_robust::{
     TWO_GROUP_TRIM_ERR_KEY, alternative_selector_labels, render_one_sample_multiplicity_controls, render_yuen_and_shift_controls,
+    specialist_two_group_method_label,
 };
 use super::{TwoGroupOptionTerm, two_group_method_definition, two_group_option_definition};
 
@@ -69,20 +71,6 @@ const fn uses_explicit_alternative_selector(method: TwoGroupMethod) -> bool {
             | TwoGroupMethod::OneSampleT { .. }
             | TwoGroupMethod::OneSampleRatioT { .. }
             | TwoGroupMethod::OneSampleWilcoxon { .. }
-    )
-}
-
-/// Return `true` when `method` is staged inside the collapsed "More methods" disclosure (`I5.6`).
-#[must_use]
-pub(super) const fn is_specialist_two_group_method(method: TwoGroupMethod) -> bool {
-    !matches!(
-        method,
-        TwoGroupMethod::WelchT
-            | TwoGroupMethod::UnpairedT
-            | TwoGroupMethod::PairedT
-            | TwoGroupMethod::MannWhitneyU
-            | TwoGroupMethod::WilcoxonSignedRank
-            | TwoGroupMethod::OneSampleT { .. }
     )
 }
 
@@ -204,12 +192,12 @@ fn render_two_group_design_and_methods_card(
         apply_two_group_method_selection(state, ep, spec, method, intents);
     }
 
-    let specialist_modified = usize::from(is_specialist_two_group_method(t.method));
-    if form.modal_disclosure_with_tooltip(
+    let active_specialist = specialist_two_group_method_label(locale, t.method);
+    if form.modal_method_disclosure_with_tooltip(
         "edit.tg.more_methods_toggle",
         tr(locale, "stat_params.post_hoc.more_methods"),
         state.two_group_more_methods_open,
-        specialist_modified,
+        active_specialist,
         "Show lognormal/ratio t-tests and specialist nonparametric rank or distribution comparisons.",
     ) {
         state.two_group_more_methods_open = !state.two_group_more_methods_open;

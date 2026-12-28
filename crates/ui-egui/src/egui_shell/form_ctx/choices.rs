@@ -321,6 +321,14 @@ fn segmented_labels_fit_single_row(ui: &Ui, tokens: &Tokens, items: &[SegmentIte
     total_small <= inner_w + 0.5
 }
 
+/// Collapsed-state badge for [`FormCtx::modal_disclosure_inner`].
+enum DisclosureBadge<'a> {
+    /// Multi-option independent settings disclosure (`"{label} ({n} modified)"` when `n > 0`).
+    ModifiedCount(usize),
+    /// Single-select specialist method disclosure (`"{label}: {choice}"` when `Some(choice)`).
+    ActiveChoice(Option<&'a str>),
+}
+
 impl FormCtx<'_> {
     /// Render a self-recording modal checkbox row.
     pub fn modal_checkbox(&mut self, widget_id: &str, label: &str, checked: bool, enablement: &ControlEnablement) -> bool {
@@ -429,17 +437,44 @@ impl FormCtx<'_> {
     /// modal dialogs with an explicit domain hover tooltip (`R31.10`), recording `FrameInspectMeta`
     /// with `expanded` and `modified` state. Returns `true` when clicked.
     pub fn modal_disclosure_with_tooltip(&mut self, widget_id: &str, label: &str, open: bool, modified_count: usize, tooltip: &str) -> bool {
-        self.modal_disclosure_inner(widget_id, "button", label, open, modified_count, tooltip)
+        self.modal_disclosure_inner(widget_id, "button", label, open, DisclosureBadge::ModifiedCount(modified_count), tooltip)
+    }
+
+    /// Render a full-width chevron disclosure header (`>` / `v`) for a collapsed single-select
+    /// specialist method list (`I5.6`, `R36.13`). When `!open` and `active_choice` is `Some(choice)`,
+    /// the header names the active specialist choice via localized `form.disclosure.active_label`
+    /// (`"{label}: {choice}"`) instead of a generic `"(1 modified)"` count.
+    pub fn modal_method_disclosure_with_tooltip(
+        &mut self,
+        widget_id: &str,
+        label: &str,
+        open: bool,
+        active_choice: Option<&str>,
+        tooltip: &str,
+    ) -> bool {
+        self.modal_disclosure_inner(widget_id, "button", label, open, DisclosureBadge::ActiveChoice(active_choice), tooltip)
     }
 
     /// Render a full-width informational chevron disclosure header (`>` / `v`, `V8.3`) using the
     /// exact same visual geometry and AccessKit `Role::DisclosureTriangle` as
     /// [`Self::modal_disclosure_with_tooltip`], recording `FrameInspectMeta` with `role: "disclosure"`.
     pub fn modal_info_disclosure_with_tooltip(&mut self, widget_id: &str, label: &str, open: bool, tooltip: &str) -> bool {
-        self.modal_disclosure_inner(widget_id, "disclosure", label, open, 0, tooltip)
+        self.modal_disclosure_inner(widget_id, "disclosure", label, open, DisclosureBadge::ModifiedCount(0), tooltip)
     }
 
-    fn modal_disclosure_inner(&mut self, widget_id: &str, inspect_role: &str, label: &str, open: bool, modified_count: usize, tooltip: &str) -> bool {
+    fn modal_disclosure_inner(
+        &mut self,
+        widget_id: &str,
+        inspect_role: &str,
+        label: &str,
+        open: bool,
+        badge: DisclosureBadge<'_>,
+        tooltip: &str,
+    ) -> bool {
+        let (modified_count, active_choice) = match badge {
+            DisclosureBadge::ModifiedCount(n) => (n, None),
+            DisclosureBadge::ActiveChoice(choice) => (usize::from(choice.is_some()), choice),
+        };
         let tooltip = Some(tooltip);
         let m = self.tokens.metrics;
         self.ui.add_space(m.space_xs);
@@ -454,12 +489,18 @@ impl FormCtx<'_> {
         }
         let (rect, resp) = self.ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
         let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-        let display_label: Cow<'_, str> = if !open && modified_count > 0 {
-            Cow::Owned(
-                crate::i18n::tr(self.tokens.locale, "form.disclosure.modified_label")
-                    .replace("{label}", label)
-                    .replace("{n}", &modified_count.to_string()),
-            )
+        let display_label: Cow<'_, str> = if !open {
+            if let Some(choice) = active_choice {
+                Cow::Owned(crate::i18n::tr(self.tokens.locale, "form.disclosure.active_label").replace("{label}", label).replace("{choice}", choice))
+            } else if modified_count > 0 {
+                Cow::Owned(
+                    crate::i18n::tr(self.tokens.locale, "form.disclosure.modified_label")
+                        .replace("{label}", label)
+                        .replace("{n}", &modified_count.to_string()),
+                )
+            } else {
+                Cow::Borrowed(label)
+            }
         } else {
             Cow::Borrowed(label)
         };
@@ -526,11 +567,13 @@ impl FormCtx<'_> {
             }
             let _ = ui_kit::show_tooltip_with_mode(&resp, self.tokens, spec, self.tooltip_mode());
         }
+        let value = match active_choice {
+            Some(choice) => json!({ "expanded": open, "modified": modified_count, "active_choice": choice }),
+            None => json!({ "expanded": open, "modified": modified_count }),
+        };
         self.record_modal_entry(
             &resp,
-            FrameInspectEntryInput::new(widget_id, inspect_role, &display_label)
-                .value(Some(json!({ "expanded": open, "modified": modified_count })))
-                .ellipsized(ellipsized),
+            FrameInspectEntryInput::new(widget_id, inspect_role, &display_label).value(Some(value)).ellipsized(ellipsized),
         );
         resp.clicked()
     }

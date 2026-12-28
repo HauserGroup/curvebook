@@ -573,6 +573,7 @@ pub struct StatsModalsEguiState {
     pub two_group_advanced_open: bool,
     pub two_group_why_welch_open: bool,
     pub stat_more_post_hoc_open: bool,
+    pub contingency_more_methods_open: bool,
     pub(crate) dose_response_x_scale_cache: crate::egui_shell::fit_modal::DoseResponseXScaleCache,
     #[doc(hidden)]
     pub predicate_cache: StatsModalPredicateCache,
@@ -581,15 +582,21 @@ pub struct StatsModalsEguiState {
 }
 
 impl StatsModalsEguiState {
+    /// Reset all progressive-disclosure flags to collapsed prior to applying active-specialist auto-open rules.
+    pub(super) fn reset_disclosures(&mut self) {
+        self.two_group_more_methods_open = false;
+        self.two_group_why_welch_open = false;
+        self.two_group_advanced_open = false;
+        self.stat_more_post_hoc_open = false;
+        self.contingency_more_methods_open = false;
+    }
+
     /// Reset transient per-open-session disclosure and validation state when the dialog closes.
     pub(super) fn reset_closed_session(&mut self) {
         self.open_session_sheet_id = None;
         self.method_reference_focus = None;
         self.numeric_field_errors.clear();
-        self.two_group_more_methods_open = false;
-        self.two_group_why_welch_open = false;
-        self.two_group_advanced_open = false;
-        self.stat_more_post_hoc_open = false;
+        self.reset_disclosures();
     }
 }
 

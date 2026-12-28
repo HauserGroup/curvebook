@@ -880,7 +880,8 @@ fn verify_locale_labels_and_scripts() -> Result<(), String> {
 
 fn verify_non_latin_catalog_keys() -> Result<(), String> {
     for key in all_keys() {
-        if matches!(key, "table.xy" | "w5.grid_core.n_col" | "w5.grid_core.x_col" | "w5.grid_core.row_number_header") {
+        if matches!(key, "form.disclosure.active_label" | "table.xy" | "w5.grid_core.n_col" | "w5.grid_core.x_col" | "w5.grid_core.row_number_header")
+        {
             continue;
         }
         if let Some(ru) = try_tr("ru", key)

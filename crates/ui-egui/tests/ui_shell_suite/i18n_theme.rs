@@ -144,7 +144,8 @@ fn all_locales_are_complete_and_genuinely_translated() {
     let has_he = |s: &str| s.chars().any(|c| ('\u{0590}'..='\u{05FF}').contains(&c));
     assert!(has_cyr(locale_display_name("ru")) && has_ar(locale_display_name("ar")) && has_he(locale_display_name("he")));
     for &key in &keys {
-        if matches!(key, "table.xy" | "w5.grid_core.n_col" | "w5.grid_core.x_col" | "w5.grid_core.row_number_header") {
+        if matches!(key, "form.disclosure.active_label" | "table.xy" | "w5.grid_core.n_col" | "w5.grid_core.x_col" | "w5.grid_core.row_number_header")
+        {
             continue;
         }
         assert!(try_tr("ru", key).is_none_or(has_cyr), "ru:{key}");
@@ -1111,10 +1112,31 @@ fn cb_1321_preferences_general_and_disclosure_modified_count_are_localized() {
     let mut drv2 = crate::common::make_default_driver(app2);
     drv2.run_settled();
     let more_hdr = drv2.frame_meta().find_by_widget_id("edit.post_hoc.more_toggle").expect("missing more_toggle");
-    assert!(
-        more_hdr.label.contains("1 geändert") && !more_hdr.label.contains("modified"),
-        "CB-1321: collapsed disclosure modified suffix must be localized in de, got `{}`",
+    assert_eq!(
+        more_hdr.label, "Weitere Methoden: Hommel",
+        "CB-1321/R36.13: collapsed single-select method disclosure must show localized active-choice label in de, got `{}`",
         more_hdr.label
+    );
+
+    // Multi-option Advanced disclosure must still use the localized "(1 geändert)" modified badge in de.
+    let mut app3 = UiApp::new();
+    app3.set_locale("de");
+    app3.execute_command("sheet.createData", serde_json::json!({ "sheet_id": "ds-tg", "kind": "column", "cols": 2, "rows": 4 }))
+        .expect("create data");
+    let tg = curvebook_doc::TwoGroupSpec { bootstrap_ci: Some(curvebook_doc::BootstrapCiSpec::default()), ..Default::default() };
+    let tg_spec = AnalysisSpec::new(SheetId::new("res-tg"), SheetId::new("ds-tg"), AnalysisKind::TwoGroupComparison(tg)).expect("tg spec");
+    app3.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-tg") };
+    app3.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(tg_spec), pending_create: true, ..Default::default() };
+    let mut drv3 = crate::common::make_default_driver(app3);
+    drv3.run_settled();
+    // Auto-opened because bootstrap_ci is enabled; collapse to inspect the "(1 geändert)" badge.
+    drv3.click_widget_id("edit.tg.advanced_options_toggle").expect("collapse Advanced");
+    drv3.run_settled();
+    let adv_hdr = drv3.frame_meta().find_by_widget_id("edit.tg.advanced_options_toggle").expect("missing advanced_options_toggle");
+    assert!(
+        adv_hdr.label.contains("1 geändert") && !adv_hdr.label.contains("modified"),
+        "CB-1321: collapsed multi-option Advanced disclosure modified suffix must stay localized in de, got `{}`",
+        adv_hdr.label
     );
 }
 

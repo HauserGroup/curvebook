@@ -41,7 +41,7 @@ fn post_hoc_method_key(method: MultiplicityMethod) -> &'static str {
     }
 }
 
-pub(super) fn post_hoc_banner_name(locale: &str, method: MultiplicityMethod) -> &'static str {
+pub(in crate::egui_shell) fn post_hoc_banner_name(locale: &str, method: MultiplicityMethod) -> &'static str {
     tr(locale, post_hoc_method_key(method))
 }
 

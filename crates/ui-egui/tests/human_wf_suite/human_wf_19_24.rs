@@ -303,8 +303,9 @@ fn wf20_human_roc_curve_and_cochran_armitage_trend() -> TestRes {
     let trend_rs_id = run.run_analyze_entry("Contingency", "analyze.entry.stats.contingency")?;
     run.select_sheet(&trend_rs_id)?;
     run.open_cmd_t()?;
-    ensure(widget_enabled(&run, "edit.cont.trend")?, "R5: edit.cont.trend must be enabled for 2x3 ordered table")?;
     ensure(!widget_enabled(&run, "edit.cont.or_rr")?, "R5: edit.cont.or_rr must be disabled for 2x3 table")?;
+    run.click("edit.cont.more_methods_toggle")?;
+    ensure(widget_enabled(&run, "edit.cont.trend")?, "R5: edit.cont.trend must be enabled for 2x3 ordered table")?;
     run.click("edit.cont.trend")?;
     run.commit_modal_ok()?;
     {

@@ -21,9 +21,30 @@ pub(super) struct ContingencyDesignCtx<'a> {
     pub(super) c: &'a curvebook_doc::ContingencySpec,
 }
 
+/// Return `true` when `method` is staged inside the collapsed "More methods" disclosure (`I5.6`, `R36.13`).
+#[must_use]
+pub(super) const fn is_specialist_contingency_method(method: ContingencyMethod) -> bool {
+    !matches!(method, ContingencyMethod::FisherExact | ContingencyMethod::PearsonChiSquare { .. } | ContingencyMethod::McNemarPaired)
+}
+
+/// Return the display label of an active specialist contingency method for the collapsed
+/// `"More methods: <choice>"` disclosure header (`I5.6`, `R36.13`).
+fn specialist_contingency_method_label(method: ContingencyMethod) -> Option<&'static str> {
+    match method {
+        ContingencyMethod::LikelihoodRatioG2 => Some("Likelihood Ratio G\u{00b2}"),
+        ContingencyMethod::BarnardExact => Some("Barnard's exact test"),
+        ContingencyMethod::CochranArmitageTrend => Some("Cochran\u{2013}Armitage trend"),
+        ContingencyMethod::ExactBinomial => Some("Exact Binomial test"),
+        ContingencyMethod::CohenKappa { .. } => Some("Cohen's Kappa"),
+        ContingencyMethod::FleissKappa => Some("Fleiss' Kappa"),
+        ContingencyMethod::FisherExact | ContingencyMethod::PearsonChiSquare { .. } | ContingencyMethod::McNemarPaired => None,
+    }
+}
+
 pub(super) fn render_contingency_design(
     ui: &mut Ui,
     cx: ContingencyDesignCtx<'_>,
+    more_methods_open: &mut bool,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -32,6 +53,7 @@ pub(super) fn render_contingency_design(
     let (rows, cols, _) = source_table_shape(doc, spec.source_sheet_id.as_ref());
     let two_by_two_en = r5_contingency_2x2_effect_sizes(rows, cols);
     let trend_en = r5_contingency_cochran_armitage_trend(rows, cols);
+    let locale = tokens.locale;
     let mut form = FormCtx::modal(ui, tokens, meta);
 
     form.section_title_with_tooltip(
@@ -42,44 +64,94 @@ pub(super) fn render_contingency_design(
         ContingencyMethod::CohenKappa { weighting } => weighting,
         _ => KappaWeighting::Unweighted,
     };
+    let is_selected = |m: &ContingencyMethod| match (c.method, *m) {
+        (ContingencyMethod::CohenKappa { .. }, ContingencyMethod::CohenKappa { .. }) => true,
+        _ => c.method == *m,
+    };
+    let mut picked_method = None;
     if let Some(method) = form.radio_grid(
         [
             RadioItem::new("edit.cont.fisher", "Fisher's exact test", ContingencyMethod::FisherExact),
             RadioItem::new("edit.cont.chisq", "Pearson Chi-square", ContingencyMethod::PearsonChiSquare { yates_continuity: false }),
             RadioItem::new("edit.cont.yates", "Chi-square + Yates", ContingencyMethod::PearsonChiSquare { yates_continuity: true })
                 .with_enablement(two_by_two_en.clone()),
-            RadioItem::new("edit.cont.g2", "Likelihood Ratio G²", ContingencyMethod::LikelihoodRatioG2),
-            RadioItem::new("edit.cont.barnard", "Barnard's exact test", ContingencyMethod::BarnardExact).with_enablement(two_by_two_en.clone()),
-            RadioItem::new("edit.cont.trend", "Cochran-Armitage trend", ContingencyMethod::CochranArmitageTrend).with_enablement(trend_en),
             RadioItem::new("edit.cont.mcnemar", "McNemar's paired test", ContingencyMethod::McNemarPaired).with_enablement(two_by_two_en.clone()),
-            RadioItem::new("edit.cont.kappa", "Cohen's Kappa", ContingencyMethod::CohenKappa { weighting: cur_kappa_weighting }),
-            RadioItem::new("edit.cont.fleiss_kappa", "Fleiss' Kappa", ContingencyMethod::FleissKappa),
-            RadioItem::new("edit.cont.exact_binomial", "Exact Binomial test", ContingencyMethod::ExactBinomial),
         ],
-        |m| match (c.method, *m) {
-            (ContingencyMethod::CohenKappa { .. }, ContingencyMethod::CohenKappa { .. }) => true,
-            _ => c.method == *m,
-        },
+        is_selected,
     ) {
-        edit_analysis_draft(spec, intents, |kind| {
-            if let AnalysisKind::Contingency(cg) = kind {
-                cg.method = method;
+        picked_method = Some(method);
+    }
+
+    if form.modal_method_disclosure_with_tooltip(
+        "edit.cont.more_methods_toggle",
+        tr(locale, "stat_params.post_hoc.more_methods"),
+        *more_methods_open,
+        specialist_contingency_method_label(c.method),
+        "Show likelihood ratio, Barnard's exact, Cochran\u{2013}Armitage trend, exact binomial, and inter-rater agreement tests.",
+    ) {
+        *more_methods_open = !*more_methods_open;
+    }
+    if *more_methods_open {
+        let card_tokens = form.tokens;
+        let card_meta = &mut *form.meta;
+        crate::egui_shell::ui_kit::settings_card(form.ui, card_tokens, None, |ui| {
+            let mut sub = FormCtx::modal(ui, card_tokens, card_meta);
+            sub.disclosure_subgroup_title(
+                "Other tests",
+                Some("Likelihood ratio G\u{00b2}, unconditional Barnard's exact, ordered trend, and exact binomial tests."),
+                true,
+            );
+            if let Some(method) = sub.radio_two_col(
+                [
+                    RadioItem::new("edit.cont.g2", "Likelihood Ratio G\u{00b2}", ContingencyMethod::LikelihoodRatioG2),
+                    RadioItem::new("edit.cont.barnard", "Barnard's exact test", ContingencyMethod::BarnardExact)
+                        .with_enablement(two_by_two_en.clone()),
+                    RadioItem::new("edit.cont.trend", "Cochran\u{2013}Armitage trend", ContingencyMethod::CochranArmitageTrend)
+                        .with_enablement(trend_en),
+                    RadioItem::new("edit.cont.exact_binomial", "Exact Binomial test", ContingencyMethod::ExactBinomial),
+                ],
+                is_selected,
+            ) {
+                picked_method = Some(method);
+            }
+
+            sub.disclosure_subgroup_title(
+                "Agreement",
+                Some("Inter-rater agreement statistics for square contingency tables and multiple raters."),
+                false,
+            );
+            if let Some(method) = sub.radio_two_col(
+                [
+                    RadioItem::new("edit.cont.kappa", "Cohen's Kappa", ContingencyMethod::CohenKappa { weighting: cur_kappa_weighting }),
+                    RadioItem::new("edit.cont.fleiss_kappa", "Fleiss' Kappa", ContingencyMethod::FleissKappa),
+                ],
+                is_selected,
+            ) {
+                picked_method = Some(method);
+            }
+            if let ContingencyMethod::CohenKappa { weighting } = c.method {
+                sub.horizontal_wrapped(|row| {
+                    row.ui.label(egui::RichText::new("Kappa Weighting:").small().color(row.tokens.text_muted));
+                    if let Some(w) = row.segmented_row([
+                        SegmentItem::new(
+                            "edit.cont.kappa.unweighted",
+                            "Unweighted",
+                            KappaWeighting::Unweighted,
+                            weighting == KappaWeighting::Unweighted,
+                        ),
+                        SegmentItem::new("edit.cont.kappa.linear", "Linear", KappaWeighting::Linear, weighting == KappaWeighting::Linear),
+                        SegmentItem::new("edit.cont.kappa.quadratic", "Quadratic", KappaWeighting::Quadratic, weighting == KappaWeighting::Quadratic),
+                    ]) {
+                        picked_method = Some(ContingencyMethod::CohenKappa { weighting: w });
+                    }
+                });
             }
         });
     }
-    if let ContingencyMethod::CohenKappa { weighting } = c.method {
-        form.horizontal_wrapped(|row| {
-            row.ui.label(egui::RichText::new("Kappa Weighting:").small().color(row.tokens.text_muted));
-            if let Some(w) = row.segmented_row([
-                SegmentItem::new("edit.cont.kappa.unweighted", "Unweighted", KappaWeighting::Unweighted, weighting == KappaWeighting::Unweighted),
-                SegmentItem::new("edit.cont.kappa.linear", "Linear", KappaWeighting::Linear, weighting == KappaWeighting::Linear),
-                SegmentItem::new("edit.cont.kappa.quadratic", "Quadratic", KappaWeighting::Quadratic, weighting == KappaWeighting::Quadratic),
-            ]) {
-                edit_analysis_draft(spec, intents, |kind| {
-                    if let AnalysisKind::Contingency(cg) = kind {
-                        cg.method = ContingencyMethod::CohenKappa { weighting: w };
-                    }
-                });
+    if let Some(method) = picked_method {
+        edit_analysis_draft(spec, intents, |kind| {
+            if let AnalysisKind::Contingency(cg) = kind {
+                cg.method = method;
             }
         });
     }

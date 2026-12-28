@@ -5,7 +5,7 @@
 
 use crate::prelude::*;
 
-use curvebook_doc::MultipleRowTestsSpec;
+use curvebook_doc::{ContingencyMethod, ErrorPropagationMode, MathTransformPreset, MultipleRowTestsSpec};
 use curvebook_ui_egui::dialogs_canvas::ExportFigureFormat;
 use curvebook_ui_egui::egui_shell::ActionRank;
 use curvebook_ui_egui::egui_shell::app_modals::{WriteConflictKind, WriteConflictPrompt};
@@ -253,7 +253,7 @@ fn two_group_modal_enforces_i5_6_to_i5_9_no_wrapping_clouds_and_specialist_stagi
         dlg_rect.height()
     );
 
-    // Expand More methods -> select Brunner-Munzel -> collapse -> verify "(1 modified)" badge.
+    // Expand More methods -> select Brunner-Munzel -> collapse -> verify named active-choice header.
     driver.click_widget_id("edit.tg.more_methods_toggle")?;
     driver.run_settled();
     assert!(driver.frame_meta().find_by_widget_id("edit.tg.brunner_munzel").is_some());
@@ -262,7 +262,11 @@ fn two_group_modal_enforces_i5_6_to_i5_9_no_wrapping_clouds_and_specialist_stagi
     driver.click_widget_id("edit.tg.more_methods_toggle")?;
     driver.run_settled();
     let more_hdr = driver.frame_meta().find_by_widget_id("edit.tg.more_methods_toggle").ok_or("missing more_methods_toggle")?;
-    assert!(more_hdr.label.contains("(1 modified)"), "I5.6: collapsed disclosure must display (1 modified) badge, got `{}`", more_hdr.label);
+    assert_eq!(
+        more_hdr.label, "More methods: Brunner-Munzel",
+        "I5.6: collapsed single-select disclosure must name active specialist method, got `{}`",
+        more_hdr.label
+    );
 
     // Expand Advanced -> verify disabled TOST & Bayes factor expose I5.9 reasons under Brunner-Munzel.
     scroll_modal_until_visible(&mut driver, "edit.tg.advanced_options_toggle");
@@ -317,7 +321,7 @@ fn stat_params_multiplicity_enforces_i5_6_to_i5_9_and_no_wrapping_clouds() -> Te
     assert_disabled_reason_in_meta_and_accesskit(&driver, "edit.post_hoc.tukey");
     assert_disabled_reason_in_meta_and_accesskit(&driver, "edit.post_hoc.dunnett");
 
-    // Expand More methods -> select Hommel -> collapse -> verify "(1 modified)" badge.
+    // Expand More methods -> select Hommel -> collapse -> verify named active-choice header.
     driver.click_widget_id("edit.post_hoc.more_toggle")?;
     driver.run_settled();
     assert!(driver.frame_meta().find_by_widget_id("edit.post_hoc.hommel").is_some());
@@ -326,7 +330,7 @@ fn stat_params_multiplicity_enforces_i5_6_to_i5_9_and_no_wrapping_clouds() -> Te
     driver.click_widget_id("edit.post_hoc.more_toggle")?;
     driver.run_settled();
     let toggle = driver.frame_meta().find_by_widget_id("edit.post_hoc.more_toggle").ok_or("missing edit.post_hoc.more_toggle")?;
-    assert!(toggle.label.contains("(1 modified)"), "I5.6: collapsed More methods must display (1 modified), got `{}`", toggle.label);
+    assert_eq!(toggle.label, "More methods: Hommel", "I5.6: collapsed More methods must name active specialist method, got `{}`", toggle.label);
 
     // Also verify Factorial ANOVA multiplicity tab passes §9.1 audit.
     let fac_id = SheetId::new("res-fac-hygiene");
@@ -542,12 +546,16 @@ fn one_way_anova_enforces_v7_4_segmented_caps_and_titled_more_methods() -> TestR
     let max_fwer_bottom = sec_fwer.iter().map(Rect::bottom).fold(0.0_f32, f32::max);
     assert!(sec_fdr[0].top() > max_fwer_bottom + 8.0, "I5.8: Adaptive FDR sub-group must be separated from Classical/Range FWER");
 
-    // Select Scheffe and collapse -> verify "(1 modified)" badge.
+    // Select Scheffe and collapse -> verify named active-choice header.
     driver.click_widget_id("edit.post_hoc.scheffe")?;
     driver.click_widget_id("edit.post_hoc.more_toggle")?;
     driver.run_settled();
     let more_hdr = driver.frame_meta().find_by_widget_id("edit.post_hoc.more_toggle").ok_or("missing edit.post_hoc.more_toggle")?;
-    assert!(more_hdr.label.contains("(1 modified)"), "I5.6: collapsed More methods must keep (1 modified) badge, got `{}`", more_hdr.label);
+    assert_eq!(
+        more_hdr.label, "More methods: Scheff\u{00e9}",
+        "I5.6: collapsed More methods must name active specialist method, got `{}`",
+        more_hdr.label
+    );
 
     audit_dialog_inspect_sec91(&driver.state().app, "one_way_anova");
     Ok(())
@@ -1313,5 +1321,169 @@ fn manage_variables_ok_leaves_unusual_untouched_titles_alone() -> TestRes {
     set_textbox(&mut driver, "mv_formula.vars.unit_input", "ng")?;
     driver.click_widget_id("modal.ok")?;
     assert_eq!(current(&driver)?[1], "Dose (ng)");
+    Ok(())
+}
+
+#[test]
+fn contingency_method_disclosure_auto_opens_never_mutates_and_fits_de_640x420() -> TestRes {
+    let mut doc = seed_dialog_hygiene_doc();
+    let mut ct = ContingencyTable::new(2, 2).map_err(err_str)?;
+    for (r, (a, b)) in [(12.0, 4.0), (5.0, 14.0)].into_iter().enumerate() {
+        (ct.data_sets[0].cells[r][0], ct.data_sets[1].cells[r][0]) = (Cell::number(a), Cell::number(b));
+    }
+    doc.add_data_sheet(DataSheet::new("ds-cont", "2x2", TableArchetype::Contingency(ct)).map_err(err_str)?).map_err(err_str)?;
+    let saved_barnard = make_result_sheet(
+        "res-cont-barnard",
+        "ds-cont",
+        None,
+        AnalysisKind::Contingency(ContingencySpec { method: ContingencyMethod::BarnardExact, ..Default::default() }),
+    )?;
+    doc.add_result_sheet(saved_barnard).map_err(err_str)?;
+
+    let mut driver = make_doc_driver(doc.clone(), 1280.0, 800.0);
+    let cont_spec = AnalysisSpec::new(SheetId::new("res-cont-new"), SheetId::new("ds-cont"), AnalysisKind::Contingency(ContingencySpec::default()))
+        .map_err(err_str)?;
+    {
+        let app = &mut driver.state_mut().app;
+        app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-cont-new") };
+        app.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(cont_spec), pending_create: true, ..Default::default() };
+    }
+    driver.run_settled();
+    assert_present(&driver, &["edit.cont.fisher", "edit.cont.chisq", "edit.cont.yates", "edit.cont.mcnemar"], "primary contingency methods");
+    for id in ["edit.cont.g2", "edit.cont.barnard", "edit.cont.trend", "edit.cont.exact_binomial", "edit.cont.kappa", "edit.cont.fleiss_kappa"] {
+        assert!(driver.frame_meta().find_by_widget_id(id).is_none(), "specialist contingency `{id}` must start collapsed");
+    }
+
+    // Pitfall 36: opening and closing the disclosure must never mutate the draft.
+    let draft_before = driver.state().app.canvas_dialogs.edit_params.draft.clone();
+    driver.click_widget_id("edit.cont.more_methods_toggle")?;
+    assert_eq!(driver.state().app.canvas_dialogs.edit_params.draft, draft_before, "opening contingency disclosure must not mutate draft");
+    let g2_rect = driver.frame_meta().find_by_widget_id("edit.cont.g2").ok_or("missing g2")?.clipped_rect;
+    let kappa_rect = driver.frame_meta().find_by_widget_id("edit.cont.kappa").ok_or("missing kappa")?.clipped_rect;
+    assert!(kappa_rect.top() > g2_rect.bottom() + 8.0, "I5.8: Agreement sub-group must sit below Other tests");
+    driver.click_widget_id("edit.cont.more_methods_toggle")?;
+    assert_eq!(driver.state().app.canvas_dialogs.edit_params.draft, draft_before, "closing contingency disclosure must not mutate draft");
+
+    // Closed vs open active-choice header label for Barnard's exact test.
+    click_seq(&mut driver, &["edit.cont.more_methods_toggle", "edit.cont.barnard", "edit.cont.more_methods_toggle"])?;
+    assert_eq!(widget_label(&driver, "edit.cont.more_methods_toggle")?, "More methods: Barnard's exact test");
+    driver.click_widget_id("edit.cont.more_methods_toggle")?;
+    assert_eq!(widget_label(&driver, "edit.cont.more_methods_toggle")?, "More methods");
+
+    // Reopening a saved specialist Contingency analysis auto-opens More methods, and German fits at 640x420.
+    let mut app_reopen = app_from_doc(doc);
+    app_reopen.set_locale("de");
+    let snap_reopen = app_reopen.document().clone();
+    app_reopen.canvas_dialogs.open_edit_parameters(&snap_reopen, &SheetId::new("res-cont-barnard"));
+    let mut drv_de = ShellFixture::driver_at(app_reopen, 640.0, 420.0);
+    drv_de.run_settled();
+    assert!(drv_de.frame_meta().find_by_widget_id("edit.cont.barnard").is_some(), "saved BarnardExact must auto-open More methods");
+    drv_de.click_widget_id("edit.cont.more_methods_toggle")?;
+    let hdr_de = drv_de.frame_meta().find_by_widget_id("edit.cont.more_methods_toggle").ok_or("missing de contingency toggle")?;
+    assert_eq!(hdr_de.label, "Weitere Methoden: Barnard's exact test");
+    assert!(!hdr_de.ellipsized && hdr_de.clipped_rect.right() <= 640.0, "de contingency header must fit at 640x420: {:?}", hdr_de.clipped_rect);
+    audit_dialog_inspect_sec91(&drv_de.state().app, "contingency_de_640x420");
+    Ok(())
+}
+
+#[test]
+fn transform_y_method_disclosure_and_cycle_button_removal_auto_open_never_mutate_and_fit_de_640x420() -> TestRes {
+    let mut doc = seed_dialog_hygiene_doc();
+    let math_spec = |y_transform| {
+        AnalysisKind::Transform(TransformAnalysisSpec::Math {
+            x_transform: None,
+            y_transform,
+            error_propagation: ErrorPropagationMode::ReplicateEndpoints,
+            pharmacology_preset: None,
+            interchange_xy: false,
+            zero_x_substitute: None,
+            asymmetric_ci_policy: Default::default(),
+        })
+    };
+    doc.add_result_sheet(make_result_sheet("res-tr-sqrt", "ds-xy", None, math_spec(Some(MathTransformPreset::Sqrt)))?).map_err(err_str)?;
+    doc.add_result_sheet(make_result_sheet(
+        "res-tr-addk",
+        "ds-xy",
+        None,
+        math_spec(Some(MathTransformPreset::LinearScale { slope: 1.0, intercept: 5.0 })),
+    )?)
+    .map_err(err_str)?;
+
+    // Standalone Transform Values: 6 primary Y visible, 5 specialist collapsed, redundant Cycle/Toggle buttons removed.
+    let mut app_tr = app_from_doc(doc.clone());
+    app_tr.egui_views.transform_modals.open_kind = Some(TransformModalKind::TransformValues);
+    app_tr.egui_views.transform_modals.target_sheet_id = Some(SheetId::new("ds-xy"));
+    let drv_tr = make_commit_driver(app_tr);
+    assert_present(
+        &drv_tr,
+        &[
+            "edit.transform.y_transform.none",
+            "edit.transform.y_transform.log10",
+            "edit.transform.y_transform.ln",
+            "edit.transform.y_transform.log2",
+            "edit.transform.y_transform.multiply_k",
+            "edit.transform.y_transform.divide_k",
+            "edit.transform.hook_k",
+        ],
+        "primary Transform Values controls",
+    );
+    for removed in ["edit.transform.x_transform", "edit.transform.y_transform", "edit.transform.error_propagation"] {
+        assert!(drv_tr.frame_meta().find_by_widget_id(removed).is_none(), "redundant Cycle/Toggle `{removed}` must be removed");
+    }
+    for hidden in [
+        "edit.transform.y_transform.exp10",
+        "edit.transform.y_transform.reciprocal",
+        "edit.transform.y_transform.sqrt",
+        "edit.transform.y_transform.logit",
+        "edit.transform.y_transform.affine_k",
+    ] {
+        assert!(drv_tr.frame_meta().find_by_widget_id(hidden).is_none(), "specialist Y `{hidden}` must start collapsed");
+    }
+
+    // Reopening saved specialist Y transforms auto-opens, toggling emits zero draft edits, and German fits at 640x420.
+    let mut app_tr_edit = app_from_doc(doc.clone());
+    let snap_sqrt = app_tr_edit.document().clone();
+    app_tr_edit.canvas_dialogs.open_edit_parameters(&snap_sqrt, &SheetId::new("res-tr-sqrt"));
+    let mut drv_tr_edit = make_commit_driver(app_tr_edit);
+    assert!(drv_tr_edit.frame_meta().find_by_widget_id("edit.transform.y_transform.sqrt").is_some(), "saved sqrt(Y) must auto-open");
+    let tr_draft_before = drv_tr_edit.state().app.canvas_dialogs.edit_params.draft.clone();
+    drv_tr_edit.click_widget_id("edit.transform.y_more_toggle")?;
+    assert_eq!(drv_tr_edit.state().app.canvas_dialogs.edit_params.draft, tr_draft_before, "closing Y more disclosure must not mutate draft");
+    assert_eq!(widget_label(&drv_tr_edit, "edit.transform.y_more_toggle")?, "More transforms: sqrt(Y)");
+    drv_tr_edit.click_widget_id("edit.transform.y_more_toggle")?;
+    assert_eq!(drv_tr_edit.state().app.canvas_dialogs.edit_params.draft, tr_draft_before, "opening Y more disclosure must not mutate draft");
+    assert_eq!(widget_label(&drv_tr_edit, "edit.transform.y_more_toggle")?, "More transforms");
+
+    let mut app_addk = app_from_doc(doc.clone());
+    app_addk.set_locale("de");
+    let snap_addk = app_addk.document().clone();
+    app_addk.canvas_dialogs.open_edit_parameters(&snap_addk, &SheetId::new("res-tr-addk"));
+    let mut drv_addk_de = ShellFixture::driver_at(app_addk, 640.0, 420.0);
+    drv_addk_de.run_settled();
+    assert!(drv_addk_de.state().views.transform_modals.values.y_more_open, "saved Y + K must auto-open More transforms");
+    scroll_modal_until_visible(&mut drv_addk_de, "edit.transform.y_transform.affine_k");
+    assert!(
+        drv_addk_de.frame_meta().find_by_widget_id("edit.transform.y_transform.affine_k").is_some(),
+        "saved Y + K radio must be visible when scrolled"
+    );
+    scroll_modal_until_visible(&mut drv_addk_de, "edit.transform.y_more_toggle");
+    drv_addk_de.click_widget_id("edit.transform.y_more_toggle")?;
+    let y_hdr_de = drv_addk_de.frame_meta().find_by_widget_id("edit.transform.y_more_toggle").ok_or("missing de y_more_toggle")?;
+    assert_eq!(y_hdr_de.label, "Weitere Transformationen: Y + K");
+    assert!(!y_hdr_de.ellipsized && y_hdr_de.clipped_rect.right() <= 640.0, "de Y header must fit at 640x420: {:?}", y_hdr_de.clipped_rect);
+    audit_dialog_inspect_sec91(&drv_addk_de.state().app, "transform_values_y_de_640x420");
+
+    // Remove Baseline & Extract/Rearrange: redundant Cycle buttons absent while radio controls remain.
+    for (kind, removed_id, radio_id) in [
+        (TransformModalKind::RemoveBaseline, "edit.transform.baseline_operation", "edit.transform.baseline_operation.ratio"),
+        (TransformModalKind::ExtractAndRearrange, "edit.transform.target_archetype", "edit.transform.target_archetype.column"),
+    ] {
+        let mut app_rm = app_from_doc(doc.clone());
+        app_rm.egui_views.transform_modals.open_kind = Some(kind);
+        app_rm.egui_views.transform_modals.target_sheet_id = Some(SheetId::new("ds-anova"));
+        let drv_rm = make_commit_driver(app_rm);
+        assert!(drv_rm.frame_meta().find_by_widget_id(removed_id).is_none(), "redundant Cycle `{removed_id}` must be removed");
+        assert!(drv_rm.frame_meta().find_by_widget_id(radio_id).is_some(), "radio `{radio_id}` must remain present");
+    }
     Ok(())
 }
