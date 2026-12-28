@@ -1,7 +1,7 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 2/3 of 6, `format`, `format-pzfx`, `format-xlsx` guards built (6 open findings); `archive-guard` building and `prover` proving old commits · updated 20:17 · deadline 00:08
-**So far:** 3 of 4 guards built (proof in progress) · 6 found, 0 fixed
+**Now:** step 3/4 of 6, 7 of 8 known bugs proven, opening draft PR and starting fixes for F1–F6 · updated 20:21 · deadline 00:08
+**So far:** guard proven (7 of 8 known bugs caught, zero adaptations; `CB-2115` guard in progress) · 6 found, 0 fixed
 **Decisions for you:** none
 
 ## Log
@@ -12,6 +12,14 @@
 - 20:16 `pzfx-guard` added 14 `proptest!` properties in `crates/format-pzfx/tests/format_suite/import_fidelity_guard.rs` (1080 LOC, registered in `main.rs`, 0 warnings). Running `cargo test --locked -p curvebook-format-pzfx --test format_suite import_fidelity_guard_` gave 12 passed, 2 failed in 0.01s (compile 2.84s). Found F1 (P1) and F2 (P2); noted unasserted lead in `parse_x_advanced_time_display` (`extract_raw_subcolumn_strings` dropping `Excluded="1"` on `XAdvancedColumn` subcolumn 0).
 - 20:17 `format-guard` added 8 `proptest!` properties in `crates/format/tests/format_suite/import_fidelity_guard.rs` (1178 LOC, registered in `main.rs`, 0 warnings). Running `cargo test --locked -p curvebook-format --test format_suite import_fidelity_guard_` gave 7 passed, 1 failed in 0.05s (compile 12.14s). Found F3 (P1).
 - 20:17 `xlsx-guard` added 8 `proptest!` properties in `crates/format-xlsx/tests/format_suite/prop_import_fidelity.rs` (1168 LOC, registered in `main.rs`, 0 warnings). Running `cargo test --locked -p curvebook-format-xlsx --test format_suite import_fidelity_guard_` gave 5 passed, 3 failed in 0.01s (cold build 47.29s, repeat 1.88s). Found F4 (P1), F5 (P2), and F6 (P3).
+- 20:21 Step 3 proof (`prover`, zero adaptations to guards) caught 7 of 8 known bugs:
+  - `2b4a344b1` · `curvebook-format-pzfx`: `running 14 tests` · `FAILED. 6 passed; 8 failed; 0 ignored; 0 measured; 43 filtered out; finished in 0.01s` — **CB-1753 CAUGHT** (`import_fidelity_guard_script_numbers_never_concatenate`: ``cell `1<SUP>0</SUP>` glued into Number(10) (glued=Some(10.0)); warnings=[]``).
+  - `5a9cbe622` · `curvebook-format-xlsx`: `running 8 tests` · `FAILED. 4 passed; 4 failed; 0 ignored; 0 measured; 28 filtered out; finished in 0.01s` — **CB-2116 CAUGHT** (`import_fidelity_guard_rich_text_numeric_scripts`: ``numeric-risk script must keep markup `<sup>1</sup>10`, got `110` (joined `110`)``).
+  - `4b41010df` · `curvebook-format-pzfx`: `running 14 tests` · `FAILED. 6 passed; 8 failed; 0 ignored; 0 measured; 47 filtered out; finished in 0.01s` — **CB-2037 CAUGHT** (`sep=comma r=0 raw='1.177': expected 1177.0, got 1.177`), **CB-2043 / CB-2044 CAUGHT** (`.pzfx` path: `expected -0.1, got 10.1`, `col1 slot 1: expected -0.1, got 4.1`, `X err median-iqr rev=true slot 1: expected -0.1, got 5.1`).
+  - `4b41010df` · `curvebook-format`: `running 8 tests` · `FAILED. 4 passed; 4 failed; 0 ignored; 0 measured; 242 filtered out; finished in 0.02s` — **CB-2037 CAUGHT** (`grouped token '1.000' (neighbor '2,5') imported as 1 (expected 1000) without warning: []`), **CB-2038 CAUGHT** (`survival date_se must warn about dropped end dates: []`), **CB-2039 CAUGHT** (`prism Y(r=0, s=0, x_fmt=y_sd, y_fmt=y_single, missing_x=false): numeric mismatch actual=0.1 expected=-49.7`).
+  - **CB-2115** is `untested-crate` (lives in `crates/ui-egui/src/import_state/preview_eval.rs`, fixed in `4b41010df`); `plate-guard` is adding a `ui-egui` guard and `archive-guard` is adding the `.prism` guard in `crates/format-archive`.
+  - Exact fix commits located: `CB-1753` -> `1ddf3b12d`; `CB-2115`/`CB-2116` -> `4b41010df`; `CB-2037`/`CB-2038`/`CB-2039`/`CB-2043`/`CB-2044` -> `a15b25938`. Also noted `series_x_and_dotted_date_x` caught missing `day.month` warning on `2b4`/`4b4` (passes on `main`). F1–F6 all reproduced on old commits.
+- 20:21 Starting Step 4 (fixing F1–F6) while `plate-guard` and `archive-guard` finish; opening draft PR after push.
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
