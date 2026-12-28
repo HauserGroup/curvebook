@@ -1,7 +1,7 @@
 # 2026-12-28 · table-edits
 
-**Now:** step 4 of 6, searching without fixing · updated 11:55 · deadline 13:07 (extended by the user)
-**So far:** guard proven (7 of 7 known bugs) · 16 found, 5 fixed, 11 open
+**Now:** step 4 of 6, searching without fixing · updated 11:59 · deadline 13:07 (extended by the user)
+**So far:** guard proven (7 of 7 known bugs) · 23 found, 5 fixed, 18 open
 **Decisions for you:** 1. F5 · 2. F6 · 3. trend test and blank levels (see Findings)
 
 ## Log
@@ -20,6 +20,8 @@
 - 11:49 The user added one hour (new deadline 13:07) and asked for findings only, no more fixes. Two fixes that had just been started were set aside, not committed.
 - 11:50 Quick CI restarted on `16a7df3c3`, because files had been edited while it ran.
 - 11:52 Probes run in a separate worktree at `16a7df3c3`. They reproduce all six of the reviewer's cases (F9 to F14) and show F15 to F17. Undo restored every result after every edit, and highlighted points stayed on their values on seven table types.
+- 11:56 Quick CI passed on `16a7df3c3`: 1,617 tests, all passed, 352 s. This includes the whole guard, so F8 is confirmed.
+- 12:00 More probes: F18 to F24 found. F15 lowered from P1 to P3, because the bracket is never drawn. Not faults after a closer look: Kaplan-Meier and Mantel-Haenszel ratios that become 1/ratio when two levels swap, and changed "of <column>" labels that came from the probe itself.
 
 ## Findings
 
@@ -62,13 +64,34 @@ P3. The contrasts disappear, and only the checklist says why. Found by the revie
 ### F14: An excluded control column is reported by number only
 P3. One-way ANOVA, repeated-measures ANOVA and Friedman fail with "invalid parameter `control_column` = 1". The failure is right, but the message does not name the column. Found by the reviewer, reproduced. State: open.
 
-### F15: Significance brackets on a graph of a variables table move to other groups when a column is inserted
-P1, `crates/engine/src/cmd/table/convert/remap_graph.rs`. The bracket stores level numbers, which the edit renumbers as columns. Smallest case: column graph of a variables table, bracket "Middle and Vehicle" from ANCOVA or Kaplan-Meier, `table.insertColumn` at 1: the bracket now spans "Upper and Vehicle". Inserting at 0, or any bracket from a two-way ANOVA or a t test, leaves a bracket that matches no comparison. State: open, not in the guard.
+### F15: A bracket stored on a graph of a variables table points at other groups when a column is inserted
+P3, `crates/engine/src/cmd/table/convert/remap_graph.rs`. The bracket stores level numbers, which the edit renumbers as columns: "Middle and Vehicle" becomes "Upper and Vehicle". First recorded as P1, corrected at 12:00: such a graph never draws the bracket ("target group not plotted"), so no wrong figure results today. State: open.
 
 ### F16: Analyses of a transposed copy compare other groups after the rows are sorted
 P1. The rows of the source are the columns of the copy, and the edit does not renumber them. Smallest case: one-way ANOVA on a `transpose` result with Topaz as control; `table.sortRows` by row title makes Mica the control. Inserting a row at the top does the same. The command only warns that settings "could not be automatically remapped", and does not say which analysis changed. State: open, not in the guard.
 
 ### F17: Group names that contain " | " break the numbering of curve fits by two group columns
 P1, rare. With levels "A | B" and "A" in one column and "B | C" and "C" in the other, reordering the levels changes the control of the fit. Kaplan-Meier and two-way ANOVA on the same table are right. Suspected by the reviewer, proven here. State: open, not in the guard.
+
+### F18: A fitted equation shown on a graph switches to another group's curve
+P1, `remap_graph.rs`. For a curve fit by group, the equation stores the curve number, which the edit renumbers as a column, and level reorders do not move it. Smallest case: equation of Lower (`data_set_index` 1), drawn as "Y = -0.0043 X + 15.19". After `table.insertColumn` at 0 the graph draws Middle's "Y = -0.0102 X + 13.03"; after a level reorder, Vehicle's. State: open, not in the guard.
+
+### F19: A graph shows the *P* value of another pair when its result is frozen and a column is inserted
+P1, `remap_graph.rs`. The bracket follows its columns, but the frozen result keeps the old numbers, and the *P* value is looked up by number. Smallest case: column table, frozen one-way ANOVA with Bravo as control, bracket Bravo-Delta (*P* = 0.3590). After `table.insertColumn` at 2 the graph draws "P = 0.0001" over Bravo-Delta, which is the value for Bravo-Echo. With a frozen Tukey result, a bracket with *P* < 0.0001 shows 0.3930. The only warning is that the result is outdated. Inserting at 0 can also remove the bracket. Grouped tables are right. State: open, not in the guard.
+
+### F20: A Monte Carlo result follows another column when one is inserted
+P1, `remap_analysis.rs`. `tracked_scalars[].data_set_index` is never renumbered. Smallest case: XY table, regression on a random sample, tracked value "Bravo slope" with the rule "greater than 2". After `table.insertColumn` at 0 it measures Alfa, still under the name "Bravo slope", and the hit rate goes from 100% to 0%. Inserting at 1 makes it fail instead. Suspected by the blind searcher, proven here. State: open, not in the guard.
+
+### F21: Unfreezing a transformed copy before the analyses built on it makes them compare other columns
+P1, `convert/mod.rs`. Smallest case: freeze a log copy and the t test on it (Bravo-Delta), insert a column at 0, unfreeze the copy, then the t test: it compares Alfa with Carla, without a warning. Unfreezing in the other order, or freezing only one of them, is right. State: open, not in the guard.
+
+### F22: Unfreezing a transformed copy after the rows were sorted changes the control row
+P1, `convert/mod.rs`. Smallest case: two-way ANOVA on a log copy of a grouped table with Topaz as control. Freeze the copy, sort the table by row title, unfreeze the copy: Mica is the control, without a warning. The code says that rows "have no identity to match, so they are only reported", but it reports only formatted points on graphs. State: open, not in the guard.
+
+### F23: MANOVA and stratified tables without chosen columns take in a new column
+P2, `spec_build.rs` (`persist_default_mv_columns` stores the default columns for other analyses, not for these). MANOVA of three numeric columns includes a fourth as soon as it is filled (Pillai's trace 1.129 becomes 1.148) and fails for as long as a blank column exists anywhere. A Mantel-Haenszel test uses a new text column filled in first place as its exposure: *P* goes from 1.00 to 0.27. Competing risks fails while the first column is blank, but recovers. State: open; it was listed as a known gap.
+
+### F24: Converting a table can change what an analysis compares
+P1, `convert/`. Table conversion is not named in the rule of this class, so this may belong to another one. XY to variables table: a regression of Bravo and Delta on X becomes a regression of Delta on Bravo (slope 0.81 instead of 1.66 and 1.35). Column to XY: an ANOVA on a selection of columns gets Echo as control instead of Bravo. Neither result is marked as failed. State: open.
 
 ## Final report
