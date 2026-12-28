@@ -363,12 +363,11 @@ Compare visual changes against these persisted `2.0×` desktop baselines to prev
 
 Binding rules the app does not yet meet. Close an entry by fixing the app (or changing the rule) and deleting the row in the same pull request.
 
-`D1`–`D4` were closed on `feature/desktop-visual-overhaul` (`R10.60`, `R10.61`, `R10.62b`), `D5`–`D14` opened by the `R29` design rules were closed across `R29`, and `D15` (Flexoki chrome migration) was closed in `ThemeSeeds`/`DerivedUiPalette`.
+`D1`–`D4` were closed on `feature/desktop-visual-overhaul` (`R10.60`, `R10.61`, `R10.62b`), `D5`–`D14` opened by the `R29` design rules were closed across `R29`, `D15` (Flexoki chrome migration) was closed in `ThemeSeeds`/`DerivedUiPalette`, and `D22` (Navigator folder icons and distinct `Linked sheets` sub-pane) was closed in `R10.65`.
 
 | ID | Rule(s) | Gap | Closed by |
 |---|---|---|---|
 | `D18` | V7.7 | Toolbar band overflow/sizing needs a hard non-wrapping guarantee verified visually across narrow and wide viewports so the band never wraps onto an extra row. | `R31` toolbar polish |
-| `D22` | `V8.6` | Single-type Navigator folders still repeat category icons on child rows and style `Family` identically to sheet folders. | `R10.65` |
 
 ---
 

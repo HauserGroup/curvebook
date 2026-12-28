@@ -22,11 +22,11 @@ Active tracks grouped by horizon.
 
 | Track | Open items | Depends on | Horizon |
 |---|---|---|---|
-| **1.0 stability & RC soak** | [`R14.9`](#r149-10-stability-freeze-desktop-triage-and-release-candidate-soak-10-gate) | Everyday desktop triage (`R10.65`, `R34.6`–`R34.8`) | **1.0 gate** |
+| **1.0 stability & RC soak** | [`R14.9`](#r149-10-stability-freeze-desktop-triage-and-release-candidate-soak-10-gate) | Everyday desktop triage (`R34.6`–`R34.8`) | **1.0 gate** |
 | **1.0 cross-OS desktop QA** | [`R10.24`](#r1024-cross-os-release-candidate-desktop-qa-10-gate) (absorbs `R10.13`) | `1.0.0-rc.1` signed installers on macOS, Windows 11, Linux | **1.0 gate** |
 | **Legal & copyright (administrative)** | [`R12.20`](#r1220-website-privacy-contact-and-institutional-copyright-confirmation) (website privacy contact done; institutional/copyright confirmation separate) | Written institutional / copyright confirmation | Ongoing (administrative track) |
 | **Spec-vs-code gap closure** | [`R34.6`](#r346-wire-headless-transform-simulation-and-welcome-hub-controls-into-the-desktop-gui)–[`R34.8`](#r348-complete-data-table-structure-info-sheet-creation-and-live-link-ux), [`R34.15`](#r3415-linear-replicatefitmode-contingency-ratios-and-safe-archive-live-recompute) (partial) | Independent (`R34.1`–`R34.5`, `R34.9`–`R34.14`, `R34.16` done) | Triage everyday items before `1.0` |
-| **Desktop polish & analysis UX** | [`R10.65`](#r1065-gui-polish-backlog-from-the-screenshot-loop) (GUI polish inbox), [`R30.9`](#r309-macos-finder-open-file-delegate-binding-blocked-upstream), [`R31.9`](#r319-contextual-text-toolbar-scientific-text-formatting--toolbarspec-sync), [`R26.12`](#r2612-one-click-sensitivity-comparison-does-the-conclusion-hold) | Independent (`R30.9` blocked on safe `winit`/`eframe` hook) | `R10.65` triage before `1.0`; rest post-`1.0` |
+| **Desktop polish & analysis UX** | [`R30.9`](#r309-macos-finder-open-file-delegate-binding-blocked-upstream), [`R31.9`](#r319-contextual-text-toolbar-scientific-text-formatting--toolbarspec-sync), [`R26.12`](#r2612-one-click-sensitivity-comparison-does-the-conclusion-hold) | Independent (`R30.9` blocked on safe `winit`/`eframe` hook; `R10.65` done) | Post-`1.0` (non-blocking) |
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout) | `R17.7`, `R17.9`, `R17.12`, `R10.33` done | Post-`1.0` (non-blocking) |
 | **Curve comparison & independent-run pooling** | [`R26.17`](#r2617-two-stage-comparison-of-independent-experiment-curves) | Builds on `crates/fit` global fitting | Post-`1.0` (non-blocking) |
 | **GPCR pharmacology** | [`R26.18`](#r2618-gpcr-ligand-bias-workflow-iuphar-review-32) | Builds on `crates/fit` operational models; pairs with `R26.17` | Post-`1.0` (non-blocking) |
@@ -45,7 +45,7 @@ Owner: maintainers · Status: todo · Was: 1.0 readiness review 2026-12-28 · De
 
 **Pre-1.0 vs. `1.x` compatibility policy:** Breaking `.curvebook` schema bumps (forward-migrated by newer versions, refused by older versions) and analysis/visual default refinements remain **likely throughout `0.x`** as remaining desktop features land. Starting at `v1.0.0-rc.1` / `v1.0.0`, CurveBook commits to a **stable `1.x` contract**: every `1.x` release opens all earlier `.curvebook` files, avoids gratuitous schema bumps so collaborators on different `1.x` patch/minor versions can share files cleanly, and never silently changes saved analysis defaults.
 
-- [ ] **Triage everyday desktop gaps:** Close or explicitly defer to `1.x` the remaining user-visible rough edges in [`gui-polish-inbox.md`](gui-polish-inbox.md) (`R10.65`) and everyday desktop-GUI gaps in `R34.6`–`R34.8` (especially basic table edits such as `Delete Rows/Columns`, `Reverse Row Order`, `Create/Fill Series`, `Insert › New Info…`, and core fit/stats parameter pickers). Document `R30.9` (macOS Finder double-click) as a known `1.0` limitation unless upstream `winit`/`eframe` lands a safe hook first.
+- [ ] **Triage everyday desktop gaps:** Close or explicitly defer to `1.x` the remaining everyday desktop-GUI gaps in `R34.6`–`R34.8` (especially basic table edits such as `Delete Rows/Columns`, `Reverse Row Order`, `Create/Fill Series`, `Insert › New Info…`, and core fit/stats parameter pickers; `R10.65` GUI polish inbox is done). Document `R30.9` (macOS Finder double-click) as a known `1.0` limitation unless upstream `winit`/`eframe` lands a safe hook first.
 - [ ] **Freeze schema and analysis defaults (`v1.0.0-rc.1`):** Cut `v1.0.0-rc.1` with no further breaking `.curvebook` schema bumps or statistical/visual default flips during the RC window, and publish the `1.x` stability commitment in the release notes and user manual.
 - [ ] **Real-world RC soak:** Run `v1.0.0-rc.1` (and any bugfix-only `rc.N` spins) with real lab workflows and external user feedback for at least two weeks with zero open P0/P1 data-loss, crash, or numerical-correctness regressions before tagging `v1.0.0`.
 
@@ -173,9 +173,9 @@ The safe startup file queue, URL parser, and warm-launch routing seam landed in 
 - [ ] Bind native macOS `application:openFile:` / `openURLs:` events to the existing `R30.4` intake queue once upstream `winit` / `eframe` exposes a safe hook, and verify cold-launch and warm-launch Finder double-click on a signed macOS bundle.
 
 ### R10.65 GUI polish backlog from the screenshot loop
-Owner: maintainers · Status: in progress (umbrella; each fix is its own PR ending in `(R10.65)`) · Was: GUI polish loop 2026-12-05; Design Philosophy pass 2026-12-13–15 · Depends on: none · Gate: none (post-Beta) · Est. note: 2–6 h per finding
+Owner: maintainers · Status: done — #378, #392–#396, #503, #504, #513, #515, #603, #718, #719, #721 · Was: GUI polish loop 2026-12-05; Design Philosophy pass 2026-12-13–15 · Depends on: none · Gate: none (post-Beta)
 
-Rough edges in the live GUI and screenshots (layout, styling, labels, controls, navigation; not statistics) are captured and ticked off in the [GUI polish inbox](gui-polish-inbox.md), which keeps fixed findings as the record. Landed so far: #378, #392, #393, #394, #395, #396, #503, #504, #513, #515, #603.
+All screenshot-loop and Design Philosophy polish items landed (final 14 items in #718, #719, and #721); the working `docs/gui-polish-inbox.md` backlog is retired and preserved in git history.
 
 ### R31.9 Contextual `Text` toolbar, scientific text formatting & toolbar/spec sync
 Owner: open · Status: todo · Was: desktop shell sanity check 2026-12-11 · Depends on: none · Gate: post-Beta (non-blocking)

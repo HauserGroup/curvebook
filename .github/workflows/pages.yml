@@ -33,7 +33,6 @@ on:
       - "!docs/localization.md"
       - "!docs/documentation-design.md"
       - "!docs/gui-workflows.md"
-      - "!docs/gui-polish-inbox.md"
       - "!docs/file-formats.md"
       - "!docs/licences.md"
       - "xtask/src/docs_site/**"
