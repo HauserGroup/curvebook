@@ -18,7 +18,7 @@ use crate::cmd::helpers::{bad_input, bad_input_ptr, parse_serde_enum, parse_serd
 use crate::cmd::params::deserialize_strict;
 use crate::{CommandOutcome, EngineError};
 
-const fn is_xy_overlay_compatible_kind(kind: &AnalysisKind) -> bool {
+pub(super) const fn is_xy_overlay_compatible_kind(kind: &AnalysisKind) -> bool {
     matches!(
         kind,
         AnalysisKind::LinearRegression(_)

@@ -297,10 +297,15 @@ pub fn compile_xy_graph_with_options_and_typography(
     Ok(())
 }
 
-fn xy_series_shows_in_legend(spec: &SeriesSpec, data: &ExtractedXySeries) -> bool {
+fn xy_series_shows_in_legend(graph_spec: &GraphSpec, spec: &SeriesSpec, data: &ExtractedXySeries) -> bool {
     let draws_anything = spec.show_raw_data || data.fitted_overlay.is_some() || data.direct_distribution.is_some();
     let explicit_empty = spec.legend_label.as_ref().is_some_and(|s| s.trim().is_empty());
-    draws_anything && !explicit_empty && !data.label.trim().is_empty()
+    let lone_default_placeholder = !matches!(graph_spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1)
+        && graph_spec.series.len() == 1
+        && graph_spec.legend.position_pt.is_none()
+        && spec.legend_label.is_none()
+        && matches!(data.label.trim(), "" | "A");
+    draws_anything && !explicit_empty && !lone_default_placeholder && !data.label.trim().is_empty()
 }
 
 fn collect_xy_direct_label_candidates(
@@ -313,7 +318,7 @@ fn collect_xy_direct_label_candidates(
 ) -> Option<Vec<crate::scales::direct_labels::DirectLabelCandidate>> {
     let mut candidates = Vec::new();
     for (series_spec, data) in spec.series.iter().zip(extracted.iter()) {
-        if !xy_series_shows_in_legend(series_spec, data) {
+        if !xy_series_shows_in_legend(spec, series_spec, data) {
             continue;
         }
         let has_line = series_spec.show_raw_data && matches!(series_spec.gdo, GraphicalDataObject::ScatterAndLine { line: Some(_), .. });
@@ -376,7 +381,7 @@ fn collect_xy_direct_label_candidates(
 
 fn collect_xy_legend_labels(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -> Vec<String> {
     let mut labels: Vec<String> =
-        spec.series.iter().zip(extracted.iter()).filter(|(s, d)| xy_series_shows_in_legend(s, d)).map(|(_, d)| d.label.clone()).collect();
+        spec.series.iter().zip(extracted.iter()).filter(|(s, d)| xy_series_shows_in_legend(spec, s, d)).map(|(_, d)| d.label.clone()).collect();
     for d in extracted {
         let auto_shades = d
             .fitted_overlay
@@ -399,7 +404,7 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries], styl
     let legacy_v1 = matches!(spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let series_count = spec.series.len();
     for (idx, (series_spec, data)) in spec.series.iter().zip(extracted.iter()).enumerate() {
-        if !xy_series_shows_in_legend(series_spec, data) {
+        if !xy_series_shows_in_legend(spec, series_spec, data) {
             continue;
         }
         let dist_meta =

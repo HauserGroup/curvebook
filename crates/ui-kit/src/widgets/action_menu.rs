@@ -376,7 +376,7 @@ fn solve_action_menu_layout(ctx: &Context, tokens: &Tokens, spec: &ActionMenuSpe
 
     let max_inner_h = (effective_max_outer_h - frame_pad).floor().max(row_h);
     let needs_scroll = natural_inner_h > max_inner_h + 0.5;
-    let scroll_reserve = if needs_scroll { m.scrollbar_width_pt + m.space_sm } else { 0.0 };
+    let scroll_reserve = if needs_scroll { m.scrollbar_gutter_pt() } else { 0.0 };
 
     let viewport_max_outer_w = (viewport.width() - m.space_xl).max(64.0);
     let max_outer_w = viewport_max_outer_w.min(spec.max_w).max(64.0);

@@ -341,3 +341,64 @@ fn too_many_colors_ignores_shared_group_colors_and_repel_moves_labels_off_obstac
         with_obs[0]
     );
 }
+
+#[test]
+fn single_unnamed_default_xy_series_suppresses_placeholder_a_legend() {
+    // 1. Single default-titled ("A") XY data set suppresses the redundant placeholder legend.
+    let mut doc = ProjectDocument::default();
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 4).expect("xy table");
+    assert_eq!(xy.data_sets[0].title, "A");
+    for row in 0..4 {
+        xy.x_cells[row][0] = Cell::number((row as f64) + 1.0);
+        xy.data_sets[0].cells[row][0] = Cell::number(((row as f64) + 1.0) * 10.0);
+    }
+    let data = DataSheet::new(SheetId::new("xy-lone-a"), "Lone A", TableArchetype::Xy(xy)).expect("ds");
+    let graph = GraphSheet::new_uninitialized_for_data(SheetId::new("g-lone-a"), &data).expect("graph");
+    doc.add_data_sheet(data).expect("add data");
+    doc.add_graph_sheet(graph.clone()).expect("add graph");
+
+    let suppressed = compile_graph(&graph, &doc).expect("compile lone A");
+    assert!(suppressed.legend_entries.is_empty(), "lone default 'A' XY series should omit placeholder legend: {:?}", suppressed.legend_entries);
+
+    // 2. Explicit `legend_label` on a lone series preserves the legend even if the text is "A".
+    let mut explicit_label_graph = graph.clone();
+    explicit_label_graph.spec.series[0].legend_label = Some(String::from("A"));
+    let with_explicit_label = compile_graph(&explicit_label_graph, &doc).expect("compile explicit label");
+    assert_eq!(with_explicit_label.legend_entries.len(), 1);
+    assert_eq!(with_explicit_label.legend_entries[0].label, "A");
+
+    // 3. Explicitly positioned legend preserves the legend entry.
+    let mut positioned_graph = graph.clone();
+    positioned_graph.spec.legend.position_pt = Some((140.0, 40.0));
+    let with_pos = compile_graph(&positioned_graph, &doc).expect("compile positioned legend");
+    assert_eq!(with_pos.legend_entries.len(), 1);
+    assert_eq!(with_pos.legend_entries[0].label, "A");
+
+    // 4. Single named XY data set preserves its legend entry.
+    let mut named_doc = doc.clone();
+    if let TableArchetype::Xy(xy_mut) = &mut named_doc.data_sheet_mut(&SheetId::new("xy-lone-a")).expect("mut ds").archetype {
+        xy_mut.data_sets[0].title = String::from("Compound A");
+    }
+    let with_name = compile_graph(&graph, &named_doc).expect("compile named series");
+    assert_eq!(with_name.legend_entries.len(), 1);
+    assert_eq!(with_name.legend_entries[0].label, "Compound A");
+
+    // 5. Multi-series XY graph with default names ("A", "B") preserves both legend entries.
+    let mut multi_doc = ProjectDocument::default();
+    let mut xy_multi = XyTable::new(SubcolumnMode::Single, 2, 4).expect("xy multi");
+    assert_eq!(xy_multi.data_sets[0].title, "A");
+    assert_eq!(xy_multi.data_sets[1].title, "B");
+    for row in 0..4 {
+        xy_multi.x_cells[row][0] = Cell::number((row as f64) + 1.0);
+        xy_multi.data_sets[0].cells[row][0] = Cell::number((row as f64) * 5.0);
+        xy_multi.data_sets[1].cells[row][0] = Cell::number((row as f64) * 8.0);
+    }
+    let multi_data = DataSheet::new(SheetId::new("xy-ab"), "Two Sets", TableArchetype::Xy(xy_multi)).expect("ds");
+    let multi_graph = GraphSheet::new_uninitialized_for_data(SheetId::new("g-ab"), &multi_data).expect("graph");
+    multi_doc.add_data_sheet(multi_data).expect("add data");
+    multi_doc.add_graph_sheet(multi_graph.clone()).expect("add graph");
+    let multi_scene = compile_graph(&multi_graph, &multi_doc).expect("compile multi A/B");
+    assert_eq!(multi_scene.legend_entries.len(), 2);
+    assert_eq!(multi_scene.legend_entries[0].label, "A");
+    assert_eq!(multi_scene.legend_entries[1].label, "B");
+}

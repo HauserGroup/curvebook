@@ -2,7 +2,8 @@
 
 use curvebook_doc::{
     AdditionalTick, AnalysisKind, AxisLinkGroup, AxisSlot, AxisSpec, CartesianOrientation, DocError, ErrorCode, GraphKind, GraphSheet, GraphSpec,
-    GraphicalDataObject, HistogramDisplayStyle, HistogramSpec, MAX_AXIS_LINK_GROUPS, MAX_SHEETS_PER_PROJECT, ProjectDocument, SeriesSpec, SheetId,
+    GraphicalDataObject, HistogramDisplayStyle, HistogramSpec, MAX_AXIS_LINK_GROUPS, MAX_SHEETS_PER_PROJECT, ProjectDocument, RegressionOverlaySpec,
+    ResultStatus, SeriesSpec, SheetId,
 };
 use serde_json::{Value, json};
 
@@ -117,6 +118,42 @@ const fn is_group_graph(kind: GraphKind) -> bool {
     matches!(kind, GraphKind::Column | GraphKind::Grouped)
 }
 
+/// Attach the latest up-to-date compatible regression fit overlay for `data_id` onto an XY graph's
+/// matching series, clearing straight point-to-point connecting lines so they do not fight the fitted curve.
+fn auto_attach_xy_regression_overlay(doc: &ProjectDocument, data_id: &SheetId, spec: &mut GraphSpec) {
+    if spec.kind != GraphKind::Xy {
+        return;
+    }
+    let Some(latest_fit) = doc.result_sheets.iter().rev().find(|rs| {
+        rs.status == ResultStatus::UpToDate
+            && rs.analysis.source_sheet_id.as_ref() == Some(data_id)
+            && super::overlays::is_xy_overlay_compatible_kind(&rs.analysis.kind)
+            && rs.fitted_curves.iter().any(|fc| !fc.equation_id.eq_ignore_ascii_case("ROC"))
+    }) else {
+        return;
+    };
+    for series in &mut spec.series {
+        if series.regression_overlay.is_some() || series.source_sheet_id != *data_id {
+            continue;
+        }
+        let has_curve =
+            latest_fit.fitted_curves.iter().any(|fc| !fc.equation_id.eq_ignore_ascii_case("ROC") && fc.data_set_index == series.data_set_index);
+        if !has_curve {
+            continue;
+        }
+        series.regression_overlay = Some(RegressionOverlaySpec {
+            result_sheet_id: latest_fit.id.clone(),
+            sample_segments: 256,
+            show_confidence_band: false,
+            show_prediction_band: false,
+            shaded_ribbon: false,
+        });
+        if let GraphicalDataObject::ScatterAndLine { line, .. } = &mut series.gdo {
+            *line = None;
+        }
+    }
+}
+
 pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) -> Result<CommandOutcome, EngineError> {
     let doc = &mut ctx.session.doc;
 
@@ -216,6 +253,9 @@ pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) ->
             let mut single_series = proto_series.clone();
             single_series.source_sheet_id = data_id.clone();
             graph.spec.series = vec![single_series];
+            if option_id.is_none() {
+                auto_attach_xy_regression_overlay(doc, &data_id, &mut graph.spec);
+            }
             if let Some(ref y_title) = params.y_axis_title {
                 graph.spec.y_axis.title = y_title.clone();
             }
@@ -314,6 +354,9 @@ pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) ->
         graph.initialized = params.initialized.unwrap_or(true);
     } else if let Some(init) = params.initialized {
         graph.initialized = init;
+    }
+    if option_id.is_none() {
+        auto_attach_xy_regression_overlay(doc, &data_id, &mut graph.spec);
     }
     if let Some(ref y_title) = params.y_axis_title {
         graph.spec.y_axis.title = y_title.clone();

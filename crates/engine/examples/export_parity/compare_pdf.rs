@@ -92,6 +92,19 @@ fn parse_w_array(dict: &str) -> Option<String> {
     Some(rest.get(..end)?.trim().to_owned())
 }
 
+fn parse_direct_stream_length(dict: &str) -> Option<usize> {
+    let idx = dict.find("/Length ")?;
+    let rest = dict.get(idx + "/Length ".len()..)?.trim_start();
+    let digits_end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+    if digits_end == 0 {
+        return None;
+    }
+    if rest.get(digits_end..)?.trim_start().starts_with("0 R") {
+        return None;
+    }
+    rest.get(..digits_end)?.parse::<usize>().ok()
+}
+
 fn parse_pdf_objects(bytes: &[u8]) -> Result<BTreeMap<u32, PdfObject>, String> {
     let mut objects = BTreeMap::new();
     let mut pos = 0usize;
@@ -130,13 +143,29 @@ fn parse_pdf_objects(bytes: &[u8]) -> Result<BTreeMap<u32, PdfObject>, String> {
             } else if body.get(s_start) == Some(&b'\n') {
                 s_start += 1;
             }
-            let s_end = find_subslice(body.get(s_start..).unwrap_or(&[]), b"endstream").map_or(body.len(), |r| s_start + r);
-            let mut raw_stream = body.get(s_start..s_end).unwrap_or(&[]);
-            if raw_stream.ends_with(b"\r\n") {
-                raw_stream = raw_stream.get(..raw_stream.len() - 2).unwrap_or(raw_stream);
-            } else if raw_stream.ends_with(b"\n") {
-                raw_stream = raw_stream.get(..raw_stream.len() - 1).unwrap_or(raw_stream);
-            }
+            let exact_stream = parse_direct_stream_length(&dict).and_then(|exact_len| {
+                let abs_start = body_start.checked_add(s_start)?;
+                let abs_end = abs_start.checked_add(exact_len)?;
+                let slice = bytes.get(abs_start..abs_end)?;
+                let trailer = bytes.get(abs_end..)?;
+                let valid_end = trailer.starts_with(b"endstream") || trailer.starts_with(b"\nendstream") || trailer.starts_with(b"\r\nendstream");
+                valid_end.then_some((slice, abs_end))
+            });
+            let raw_stream = if let Some((exact_slice, abs_end)) = exact_stream {
+                if let Some(after_rel) = find_subslice(bytes.get(abs_end..).unwrap_or(&[]), b"endobj") {
+                    pos = abs_end + after_rel + b"endobj".len();
+                }
+                exact_slice
+            } else {
+                let s_end = find_subslice(body.get(s_start..).unwrap_or(&[]), b"endstream").map_or(body.len(), |r| s_start + r);
+                let mut fallback = body.get(s_start..s_end).unwrap_or(&[]);
+                if fallback.ends_with(b"\r\n") {
+                    fallback = fallback.get(..fallback.len() - 2).unwrap_or(fallback);
+                } else if fallback.ends_with(b"\n") {
+                    fallback = fallback.get(..fallback.len() - 1).unwrap_or(fallback);
+                }
+                fallback
+            };
 
             let compressed = raw_stream.to_vec();
             let decompressed = if dict.contains("/FlateDecode") {
