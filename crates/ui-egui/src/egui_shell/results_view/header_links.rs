@@ -18,7 +18,7 @@ use crate::i18n::tr_or_fallback;
 use crate::inspect::ZLayer;
 use crate::tr;
 
-use super::ghost_action_button;
+use super::inline_action_button;
 use super::state::{HorizontalLineReadout, ResultsViewEguiState};
 
 /// Resolve the ordered, deduplicated source sheets feeding `rs`.
@@ -190,7 +190,7 @@ fn render_result_link_button(
     let mut ellipsized = false;
     ui.scope_builder(egui::UiBuilder::new().max_rect(slot_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
         ui.set_clip_rect(spec.left_rect);
-        let (resp, was_clicked) = ghost_action_button(ui, rcx, spec.widget_id, spec.label, spec.command_id, spec.picker_open, spec.enabled);
+        let (resp, was_clicked) = inline_action_button(ui, rcx, spec.widget_id, spec.label, spec.command_id, spec.picker_open, spec.enabled);
         ellipsized = rcx.meta.entries.last().is_some_and(|e| e.widget_id == spec.widget_id && e.ellipsized);
         resp_opt = Some(resp);
         clicked = was_clicked;
@@ -415,7 +415,7 @@ fn render_result_bar_right_action(
     let right_inner_rect = Rect::from_min_max(pos2((right_rect.right() - right_inner_w).max(right_rect.left()), right_rect.top()), right_rect.max);
     ui.scope_builder(egui::UiBuilder::new().max_rect(right_inner_rect).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
         ui.set_clip_rect(right_rect);
-        let (_, clicked) = ghost_action_button(ui, rcx, widget_id, label, Some(tip_cmd), false, enabled);
+        let (_, clicked) = inline_action_button(ui, rcx, widget_id, label, Some(tip_cmd), false, enabled);
         if clicked {
             if is_engine {
                 rcx.intents.push_engine(cmd_id, payload);
@@ -477,7 +477,7 @@ pub(super) fn render_result_links_and_tab_bar(
     }
 
     let m = tokens.metrics;
-    let bar_h = m.min_toolbar_target_pt.max(m.min_hit_target_pt);
+    let bar_h = (m.min_hit_target_pt + m.space_md).max(m.min_toolbar_target_pt);
     let bar_rect = ui.allocate_space(vec2(ui.available_width().max(1.0), bar_h)).1;
     ui.painter().rect_filled(bar_rect, CornerRadius::ZERO, tokens.header_bg);
     ui.painter().line_segment(
