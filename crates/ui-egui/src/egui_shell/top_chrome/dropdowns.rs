@@ -313,6 +313,39 @@ fn resolve_graph_type_gallery_options(app: &UiApp) -> Option<(SheetId, &'static 
     Some((gs.id.clone(), active_id, options))
 }
 
+fn graph_type_gallery_caption(locale: &str, opt: &GraphTypeOption) -> &'static str {
+    match opt.id {
+        "xy.scatter" => "XY Scatter",
+        "xy.scatter_line" => "Points + Line",
+        "col.bar_replicates" => tr(locale, "inspector.graph.display.bar_replicates"),
+        "col.before_after" => tr(locale, "nav.graph_kind.before_after"),
+        "col.box_whisker" => "Box & Whiskers",
+        "col.violin" => "Violin Plot",
+        "col.raincloud" => "Raincloud",
+        "col.aligned_dot" | "grouped.aligned_dot" => "Dot + Crossbar",
+        "hist.bars" => tr(locale, "nav.graph_kind.histogram"),
+        "hist.cumulative" => "Cumulative",
+        "grouped.interleaved" => tr(locale, "inspector.graph.arr.interleaved"),
+        "grouped.stacked" => tr(locale, "inspector.graph.arr.stacked"),
+        "grouped.superimposed" => tr(locale, "inspector.graph.arr.superimposed"),
+        "survival.km" => "Kaplan-Meier",
+        "parts.donut" => "Donut / Pie",
+        "mv.bubble" => "Bubble Plot",
+        "diag.heatmap" => "Heatmap",
+        "diag.volcano" => tr(locale, "inspector.graph.volcano_title"),
+        "diag.bland_altman" => "Bland-Altman",
+        "diag.roc" => "ROC Curve",
+        "diag.forest" => "Forest Plot",
+        "diag.residual" => "Residuals",
+        "diag.normal_qq" => "Normal Q-Q",
+        "diag.lognormal_qq" => "Lognormal Q-Q",
+        "diag.dendrogram" => "Dendrogram",
+        "diag.pca_biplot" => "PCA Biplot",
+        "diag.estimation_plot" => "Estimation Plot",
+        _ => opt.label,
+    }
+}
+
 pub(super) fn render_graph_type_gallery_popup(
     ctx: &egui::Context,
     input: &Tier1PopupsInput<'_>,
@@ -335,23 +368,34 @@ pub(super) fn render_graph_type_gallery_popup(
     let items: Vec<GalleryItemSpec<'_>> = shown
         .iter()
         .zip(wids.iter())
-        .map(|(opt, wid)| GalleryItemSpec {
-            widget_id: wid.as_str(),
-            accessible_name: opt.label,
-            caption: Some(opt.label),
-            tooltip: Some(opt.subtitle),
-            selected: opt.id == preview_id,
-            enabled: input.enabled,
-            disabled_reason: modal_reason(input.enabled),
-            command_id: Some("graph.setKind"),
-            value: Some(json!({ "sheet_id": gs_id.as_str(), "option_id": opt.id })),
+        .map(|(opt, wid)| {
+            let caption = graph_type_gallery_caption(locale, opt);
+            GalleryItemSpec {
+                widget_id: wid.as_str(),
+                accessible_name: opt.label,
+                caption: Some(caption),
+                tooltip: Some(opt.subtitle),
+                selected: opt.id == preview_id,
+                enabled: input.enabled,
+                disabled_reason: modal_reason(input.enabled),
+                command_id: Some("graph.setKind"),
+                value: Some(json!({ "sheet_id": gs_id.as_str(), "option_id": opt.id, "caption": caption })),
+            }
         })
         .collect();
 
+    let painter = ctx.debug_painter();
+    let caption_font = egui::FontId::proportional(m.font_ui_small_pt);
+    let max_caption_w = items
+        .iter()
+        .filter_map(|item| item.caption)
+        .map(|cap| painter.layout_no_wrap(cap.to_owned(), caption_font.clone(), tokens.text_primary).size().x.ceil())
+        .fold(0.0_f32, f32::max);
     let more_label = tr(locale, "toolbar.more_ellipsis");
-    let more_w = measure_gallery_more_width(&ctx.debug_painter(), tokens, more_label);
-    let card_w = m.min_toolbar_target_pt * 3.0 + m.space_md;
-    let card_h = m.action_strip_h - m.space_xs;
+    let more_w = measure_gallery_more_width(&painter, tokens, more_label);
+    let min_card_w = m.min_toolbar_target_pt * 4.0 + m.space_xs;
+    let card_w = min_card_w.max(max_caption_w + m.space_xs * 2.0 + m.space_xxs);
+    let card_h = m.action_strip_h + m.space_xs;
     let out = popover_gallery(
         ctx,
         tokens,

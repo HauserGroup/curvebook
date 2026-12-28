@@ -203,7 +203,7 @@ pub(super) fn clear_inline_rename(state: &mut LeadingDockEguiState) {
     state.rename_return_family_target = None;
 }
 
-pub(super) fn sync_navigator_selection(app: &UiApp, state: &mut LeadingDockEguiState, intents: &mut PendingUiIntents) {
+pub(super) fn sync_navigator_selection(ctx: &egui::Context, app: &UiApp, state: &mut LeadingDockEguiState, intents: &mut PendingUiIntents) {
     let doc = app.document();
     state.selected_sheet_ids.retain(|id| doc_sheet_title(doc, id).is_some());
     if let Some(renaming_id) = state.renaming_sheet_id.as_ref()
@@ -226,19 +226,53 @@ pub(super) fn sync_navigator_selection(app: &UiApp, state: &mut LeadingDockEguiS
         state.selected_sheet_ids.clear();
         if let Some(active) = &doc.active_sheet_id {
             state.selected_sheet_ids.insert(active.clone());
-            for upstream_id in doc.upstream_dependencies(active) {
-                if app.nav.is_nested_parent_collapsed(&upstream_id) {
-                    intents.push(UiIntent::SetNavigatorNestedParentCollapsed { sheet_id: upstream_id, collapsed: false });
-                }
-            }
+            state.request_scroll_to_sheet(active.clone());
+        } else {
+            state.clear_scroll_to_sheet();
         }
         state.selection_anchor_sheet_id = doc.active_sheet_id.clone();
         state.focus_cursor = doc.active_sheet_id.clone().map(NavigatorTreeNode::Sheet);
-        state.scroll_to_sheet = doc.active_sheet_id.clone();
     } else if state.focus_cursor.is_none()
         && let Some(active) = &doc.active_sheet_id
     {
         state.focus_cursor = Some(NavigatorTreeNode::Sheet(active.clone()));
+    }
+
+    // Ensure a pending reveal (`scroll_to_sheet`) expands any collapsed containing section or
+    // nested ancestor on every pass (surviving egui's multi-pass discard on Frame 1) and requests
+    // a follow-up frame so `render_navigator_row` can scroll once the section expands.
+    // Clear the pending reveal if the target sheet was deleted or is hidden by the active kind
+    // filter or search query so it can never stay stuck or fight manual folder collapses.
+    if let Some(target_id) = state.scroll_to_sheet.clone() {
+        let active_query = if state.last_synced_query != app.nav.search_query {
+            app.nav.search_query.trim().to_lowercase()
+        } else {
+            state.search_draft.trim().to_lowercase()
+        };
+        let target_section = doc.sheet_section(&target_id);
+        let hidden_by_kind = target_section.is_some_and(|sec| !state.kind_chip.matches_section(sec));
+        let hidden_by_search =
+            !active_query.is_empty() && !app.nav.all_entries.iter().any(|e| e.sheet_id == target_id && entry_matches_query(e, &active_query));
+        if target_section.is_none() || hidden_by_kind || hidden_by_search {
+            state.clear_scroll_to_sheet();
+        } else {
+            let mut expanded_ancestor = false;
+            if let Some(section) = target_section
+                && app.nav.is_section_collapsed(section)
+            {
+                intents.push(UiIntent::SetNavigatorSectionCollapsed { section, collapsed: false });
+                expanded_ancestor = true;
+            }
+            for upstream_id in doc.upstream_dependencies(&target_id) {
+                if app.nav.is_nested_parent_collapsed(&upstream_id) {
+                    intents.push(UiIntent::SetNavigatorNestedParentCollapsed { sheet_id: upstream_id, collapsed: false });
+                    expanded_ancestor = true;
+                }
+            }
+            if expanded_ancestor {
+                ctx.request_repaint();
+            }
+        }
     }
 }
 
@@ -433,7 +467,7 @@ pub(super) fn move_navigator_cursor(
     ui.ctx().request_repaint();
     match target {
         NavigatorTreeNode::Sheet(id) => {
-            state.scroll_to_sheet = Some(id.clone());
+            state.request_scroll_to_sheet(id.clone());
             intents.push_engine("sheet.select", json!({ "sheet_id": id.as_str(), "mode": "navigator" }));
         }
         NavigatorTreeNode::Section(section) => {

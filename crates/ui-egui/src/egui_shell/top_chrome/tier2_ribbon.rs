@@ -291,7 +291,11 @@ fn render_captioned_group_box(
         let body_h = m.toolbar_grid_body_h_pt();
         let width = measured.width_for(mode);
         let rows_w = measure_group_body_width(tokens, group);
-        ui.allocate_ui_with_layout(Vec2::new(width, full_h), egui::Layout::top_down(egui::Align::Center), |ui| {
+        // Keep `Analysis` (`toolbar.analyze`) left-aligned inside its group box so the 1×2 Graph
+        // Analysis group never shifts `toolbar.analyze` horizontally relative to 3×2 Data/Result
+        // sheets when the `"Analysis"` caption exceeds the single split-column width (`DP2.2`, `V4.8`).
+        let body_align = if group.id == CaptionedGroupId::Analysis { egui::Align::Min } else { egui::Align::Center };
+        ui.allocate_ui_with_layout(Vec2::new(width, full_h), egui::Layout::top_down(body_align), |ui| {
             ui.spacing_mut().item_spacing.y = m.space_xs;
             render_group_caption_row(ui, rcx.tokens, group, width, rcx.meta);
             ui.allocate_ui_with_layout(Vec2::new(rows_w, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {

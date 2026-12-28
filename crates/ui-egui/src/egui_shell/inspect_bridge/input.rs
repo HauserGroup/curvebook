@@ -761,7 +761,7 @@ pub fn ensure_widget_scrolled_into_view_state(app: &mut UiApp, metrics: Viewport
         if app.nav.folders.iter().any(|f| f.entries.iter().any(|e| e.sheet_id == sid)) {
             app.nav.navigator_open = true;
             app.nav.expand_ancestors_for_sheet(&sid);
-            app.egui_views.leading_dock.scroll_to_sheet = Some(sid);
+            app.egui_views.leading_dock.request_scroll_to_sheet(sid);
             return true;
         }
     }

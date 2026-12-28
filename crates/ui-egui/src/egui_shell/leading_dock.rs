@@ -78,6 +78,7 @@ pub struct LeadingDockEguiState {
     pub dragging_sheet_id: Option<SheetId>,
     pub nav_pointer_hovered: bool,
     pub scroll_to_sheet: Option<SheetId>,
+    pub scroll_to_sheet_retries: u8,
     pub scroll_to_section: Option<SheetSection>,
     pub context_menu: Option<NavigatorContextMenuState>,
     pub delete_confirm: Option<NavigatorDeleteConfirmState>,
@@ -111,10 +112,25 @@ impl Default for LeadingDockEguiState {
             dragging_sheet_id: None,
             nav_pointer_hovered: false,
             scroll_to_sheet: None,
+            scroll_to_sheet_retries: 0,
             scroll_to_section: None,
             context_menu: None,
             delete_confirm: None,
         }
+    }
+}
+
+impl LeadingDockEguiState {
+    /// Request scrolling the Navigator tree until `sheet_id` is fully inside the viewport.
+    pub fn request_scroll_to_sheet(&mut self, sheet_id: SheetId) {
+        self.scroll_to_sheet = Some(sheet_id);
+        self.scroll_to_sheet_retries = 0;
+    }
+
+    /// Clear any pending Navigator scroll-to-sheet request and reset its retry budget.
+    pub fn clear_scroll_to_sheet(&mut self) {
+        self.scroll_to_sheet = None;
+        self.scroll_to_sheet_retries = 0;
     }
 }
 
@@ -163,7 +179,7 @@ pub fn render_leading_dock(
         ui.ctx().memory_mut(|m| m.surrender_focus(id));
         state.last_focused_family_item_id = None;
     }
-    sync_navigator_selection(app, state, intents);
+    sync_navigator_selection(ui.ctx(), app, state, intents);
     if ctx_in.enabled {
         handle_leading_dock_shortcuts(ui, app, state, &ctx_in, intents);
     }

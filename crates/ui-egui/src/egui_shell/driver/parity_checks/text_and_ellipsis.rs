@@ -419,7 +419,6 @@ pub fn is_user_content_widget(widget_id: &str) -> bool {
         "grid.col_hdr.",
         "grid.col_title.",
         "grid.link_badge.",
-        "toolbar.graph_type.card.",
         "inspector.graph.overlay.attach.",
         "inspector.mv.insert_var.",
         "info.const.",
