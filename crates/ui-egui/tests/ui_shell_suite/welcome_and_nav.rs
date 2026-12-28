@@ -224,7 +224,7 @@ fn welcome_hub_creates_all_eight_archetypes_with_conditional_schemas_single_comm
             TableKind::Xy,
         ),
         ("welcome.arch.column", &["welcome.section.col_design"], &["welcome.design.paired"], TableKind::Column),
-        ("welcome.arch.grouped", &[], &["welcome.subcol.mean_sem_n"], TableKind::Grouped),
+        ("welcome.arch.grouped", &[], &["welcome.subcol.summary_toggle", "welcome.subcol.mean_sem_n"], TableKind::Grouped),
         ("welcome.arch.contingency", &[], &[], TableKind::Contingency),
         (
             "welcome.arch.survival",

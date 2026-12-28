@@ -78,6 +78,7 @@ pub(super) fn dispatch_ui_result_inspect_diagnostics(app: &mut UiApp, params: &V
 
         let requested_tab = opt_non_empty_str_param(params, &["tab_id"])?;
         let requested_tab_index = opt_usize_param(params, &["tab_index"])?;
+        let preserve_tab = opt_bool_param(params, &["preserve_tab"])? == Some(true);
         let mut detail_tab_ids: Vec<String> = banner.as_ref().map(|b| b.detail_tab_ids.clone()).unwrap_or_else(|| {
             rs.tabs
                 .iter()
@@ -107,7 +108,7 @@ pub(super) fn dispatch_ui_result_inspect_diagnostics(app: &mut UiApp, params: &V
                 return Err(format!("tab_index {idx} out of range (sheet has {} tabs)", rs.tabs.len()));
             }
             app.shell.canvas_dialogs.result_view.select_tab(idx, rs.tabs.len());
-        } else if let Some(first_detail) = detail_tab_ids.first() {
+        } else if !preserve_tab && let Some(first_detail) = detail_tab_ids.first() {
             let _ = app.shell.canvas_dialogs.result_view.select_tab_by_id(rs, first_detail);
         }
         let active_tab_id = app.shell.canvas_dialogs.result_view.active_tab(rs).map(|t| t.id.clone());

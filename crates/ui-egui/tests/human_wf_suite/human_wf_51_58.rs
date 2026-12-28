@@ -590,7 +590,11 @@ fn wf53_human_kaplan_meier_display_modes_and_column_exclude_hr() -> TestRes {
 fn wf54_human_dual_axis_nudged_bars_alpha_lines_and_selective_decay_fit() -> TestRes {
     let mut run = WorkflowRun::start("WF-54");
     let fx = wf54_dual_axis_mean_sd_n_xy();
-    let sid = run.create_table_via_welcome("welcome.arch.xy", fx.title, &["welcome.subcol.mean_sd_n", "welcome.stepper.cols.dec"])?;
+    let sid = run.create_table_via_welcome(
+        "welcome.arch.xy",
+        fx.title,
+        &["welcome.subcol.summary_toggle", "welcome.subcol.mean_sd_n", "welcome.stepper.cols.dec"],
+    )?;
     for (c, &title) in fx.series_titles.iter().enumerate() {
         run.enter_column_title(c, title)?;
     }

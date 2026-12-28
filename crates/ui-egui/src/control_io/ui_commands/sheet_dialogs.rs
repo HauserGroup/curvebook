@@ -194,10 +194,6 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
     SheetDialogSpec::sheet("ui.graph.pairwise.open", "PairwiseComparisons", SheetDialogTarget::Graph, |a, d, sid| {
         a.canvas_dialogs.open_pairwise_comparisons(d, sid)
     }),
-    SheetDialogSpec::sheet("ui.layout.composer.open", "PageLayoutComposer", SheetDialogTarget::Layout, |a, d, sid| {
-        let _ = a.canvas_dialogs.open_page_layout_composer(d, sid);
-        true
-    }),
     SheetDialogSpec::sheet("ui.layout.equalizeScaling.open", "EqualizeScaling", SheetDialogTarget::Layout, |a, d, sid| {
         a.canvas_dialogs.open_equalize_scaling(d, sid)
     }),

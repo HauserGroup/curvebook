@@ -473,3 +473,57 @@ fn three_way_grouped_anova_modal_exposes_all_three_target_factors() {
         AnalysisKind::FactorialAnova(f) if f.all_pairs_factor.is_none() && f.control_factor.is_none()
     ));
 }
+
+#[test]
+fn welcome_xy_dimensions_above_fold_and_summary_formats_untruncated() {
+    for &(w, h) in &[(1440.0_f64, 900.0_f64), (1280.0, 800.0)] {
+        let mut app = UiApp::new();
+        app.sync_views();
+        let mut driver = make_shell_driver(app, ViewportMetrics::new(w, h, 1.0));
+        driver.click_widget_id("welcome.arch.xy").unwrap();
+        driver.run_settled();
+
+        // Core XY controls AND Dimensions steppers fit above the fold without scrolling.
+        for wid in [
+            "welcome.x_mode.numbers",
+            "welcome.x_mode.numbers_error",
+            "welcome.x_mode.more_toggle",
+            "welcome.subcol.single",
+            "welcome.subcol.raw",
+            "welcome.subcol.summary_toggle",
+            "welcome.section.dimensions",
+            "welcome.stepper.cols.dec",
+            "welcome.stepper.cols.inc",
+            "welcome.stepper.rows.dec",
+            "welcome.stepper.rows.inc",
+        ] {
+            let entry = driver
+                .frame_meta()
+                .find_by_widget_id(wid)
+                .unwrap_or_else(|| panic!("{w}x{h}: `{wid}` must be visible above the fold on XY Welcome without scrolling"));
+            assert!(entry.clipped_rect.height() >= 14.0, "{w}x{h}: `{wid}` clipped off bottom of Welcome card: {:?}", entry.clipped_rect);
+        }
+
+        // Pre-aggregated summary Y formats start collapsed and expand without truncating Mean / Lower / Upper.
+        assert!(driver.frame_meta().find_by_widget_id("welcome.subcol.upper_lower").is_none());
+        driver.click_widget_id("welcome.subcol.summary_toggle").unwrap();
+        driver.run_settled();
+
+        // Scroll middle pane slightly if needed after expanding 6 summary rows and verify zero truncation.
+        if driver.frame_meta().find_by_widget_id("welcome.subcol.upper_lower").is_none() {
+            let pt = driver.frame_meta().find_by_widget_id("welcome.subcol.summary_toggle").unwrap().clipped_rect.center();
+            for _ in 0..4 {
+                driver.wheel_at(pt, egui::Vec2::new(0.0, -120.0)).unwrap();
+                if driver.frame_meta().find_by_widget_id("welcome.subcol.upper_lower").is_some() {
+                    break;
+                }
+            }
+        }
+        let upper_lower = driver
+            .frame_meta()
+            .find_by_widget_id("welcome.subcol.upper_lower")
+            .unwrap_or_else(|| panic!("{w}x{h}: expanded summary formats must expose welcome.subcol.upper_lower"));
+        assert!(!upper_lower.ellipsized, "{w}x{h}: `Mean / Lower / Upper` must not truncate");
+        assert_eq!(upper_lower.label, "Mean / Lower / Upper");
+    }
+}

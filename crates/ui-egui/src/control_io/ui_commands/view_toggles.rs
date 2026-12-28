@@ -377,6 +377,56 @@ fn handle_ui_inspector_open_axes(app: &mut UiApp, params: &Value) -> Result<Valu
     open_graph_inspector_impl(app, sheet_id.as_ref(), Some("axes"), axis_raw, None)
 }
 
+fn handle_ui_layout_composer_open(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+    let explicit_id = opt_non_empty_str_param(params, &["sheet_id", "layout_sheet_id"])?.map(SheetId::new);
+    let target_lid = {
+        let doc = app.document();
+        if let Some(sid) = explicit_id {
+            if doc.layout_sheet(&sid).is_none() {
+                return Err(format!("layout sheet `{sid}` not found"));
+            }
+            sid
+        } else if let Some(active) = doc.active_sheet_id.as_ref().filter(|id| doc.layout_sheet(id).is_some()) {
+            active.clone()
+        } else if let Some(insp) = app.split.effective_inspector_target(doc).filter(|id| doc.layout_sheet(id).is_some()) {
+            insp.clone()
+        } else if let Some(first) = doc.layout_sheets.first() {
+            first.id.clone()
+        } else {
+            return Err(String::from("no layout sheet available to inspect"));
+        }
+    };
+
+    if app.document().active_sheet_id.as_ref() != Some(&target_lid) {
+        if app.shell.split.enabled && (app.shell.split.inspector_pinned || app.shell.split.contains_sheet(&target_lid)) {
+            app.shell.split.inspector_pinned = true;
+            app.shell.split.inspector_target_sheet_id = Some(target_lid.clone());
+            app.shell.split.sync_pin_invariants(app.session.document());
+        } else {
+            let prev_active = app.document().active_sheet_id.clone();
+            app.execute_session_ui_cmd("sheet.select", json!({ "sheet_id": target_lid.as_str() })).map_err(|err| err.to_string())?;
+            app.sync_split_after_sheet_select(prev_active.as_ref());
+        }
+    }
+
+    if let Some(ls) = app.document().layout_sheet(&target_lid).cloned() {
+        app.canvas_dialogs.page_layout.sync_from_layout(&ls);
+    }
+    app.brushed_cell = None;
+    app.brushed_points.clear();
+    app.nav.inspector_open = true;
+    app.egui_views.trailing_collapsed_rail = false;
+    app.egui_views.trailing_studio.layout.section_page_open = true;
+    app.nav.active_pane = ActiveWorkspacePane::Inspector;
+    app.canvas_dialogs.active_inspector = ActiveInspector::PageLayout;
+
+    Ok(json!({
+        "inspector_open": true,
+        "surface": "PageLayoutComposer",
+        "sheet_id": target_lid.as_str(),
+    }))
+}
+
 fn step_canvas_zoom(app: &mut UiApp, factor: f64) -> Result<Value, String> {
     let next = crate::egui_shell::canvas_view::step_focused_manual_zoom(app, factor);
     Ok(json!({ "zoom": next, "fit": false }))
@@ -387,6 +437,7 @@ const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
     ("ui.inspector.toggle", |a, _| Ok(json!({ "inspector_open": a.toggle_inspector_pane() }))),
     ("ui.inspector.open", handle_ui_inspector_open),
     ("ui.inspector.openAxes", handle_ui_inspector_open_axes),
+    ("ui.layout.composer.open", handle_ui_layout_composer_open),
     ("ui.family.toggle", |a, _| Ok(json!({ "family_open": execute_family_toggle(a) }))),
     ("ui.zoom.in", |a, _| step_canvas_zoom(a, 1.25)),
     ("ui.zoom.out", |a, _| step_canvas_zoom(a, 1.0 / 1.25)),

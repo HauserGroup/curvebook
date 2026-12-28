@@ -171,6 +171,7 @@ fn layout_arrange_wires_protrusion_grid_and_shared_legend() -> TestRes {
 
     scroll_inspector_to(&mut driver, "inspector.layout.col_gutter")?;
     assert!(driver.frame_meta().find_by_widget_id("inspector.layout.col_gutter").is_some());
+    scroll_inspector_to(&mut driver, "inspector.layout.row_gutter")?;
     assert!(driver.frame_meta().find_by_widget_id("inspector.layout.row_gutter").is_some());
 
     scroll_inspector_to(&mut driver, "inspector.layout.protrusion_grid.enabled")?;

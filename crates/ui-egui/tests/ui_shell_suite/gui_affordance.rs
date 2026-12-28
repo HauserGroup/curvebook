@@ -560,3 +560,57 @@ fn page_layout_dialog_names_the_page_size_it_will_keep() -> TestRes {
     }
     Ok(())
 }
+
+#[test]
+fn export_figure_pdf_dims_disabled_journal_width_dropdown() -> TestRes {
+    fn collect_text_colors_in_rect(shape: &Shape, rect: Rect, out: &mut Vec<egui::Color32>) {
+        match shape {
+            Shape::Text(t) => {
+                if rect.expand(1.0).contains(t.visual_bounding_rect().center()) {
+                    for sec in &t.galley.job.sections {
+                        let col = if sec.format.color == egui::Color32::PLACEHOLDER { t.fallback_color } else { sec.format.color };
+                        out.push(col);
+                    }
+                }
+            }
+            Shape::Vec(children) => {
+                for child in children {
+                    collect_text_colors_in_rect(child, rect, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let base = ShellFixture::rich_workspace_app();
+    for mode in [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast] {
+        let mut app = base.clone();
+        app.theme = UiThemeSpec::for_mode(mode);
+        app.execute_command("sheet.select", json!({ "sheet_id": "gs-xy" })).map_err(|e| e.to_string())?;
+        curvebook_ui_egui::dispatch_ui_command(&mut app, "ui.export.figure.open", &json!({ "sheet_id": "gs-xy" }))?;
+        let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+        let mut drv = crate::common::make_shell_driver_with_state(
+            ShellTestState::new(app).with_commit_all().with_merge_passes(),
+            ViewportMetrics::new(1440.0, 900.0, 1.0),
+            tokens,
+        );
+
+        drv.click_widget_id("export.fmt.pdf")?;
+        let jw = drv.frame_meta().find_by_widget_id("export.journal_width").ok_or("missing export.journal_width")?;
+        assert!(!jw.enabled, "{mode:?}: export.journal_width must be disabled for PDF");
+        assert!(jw.disabled_reason.is_some(), "{mode:?}: disabled export.journal_width must expose disabled_reason");
+
+        let mut colors = Vec::new();
+        for cs in drv.clipped_shapes() {
+            collect_text_colors_in_rect(&cs.shape, jw.clipped_rect, &mut colors);
+        }
+        assert!(!colors.is_empty(), "{mode:?}: expected painted text inside export.journal_width");
+        assert!(
+            colors.iter().all(|&c| c == tokens.text_disabled),
+            "{mode:?}: disabled export.journal_width must paint in text_disabled ({:?}), got {:?}",
+            tokens.text_disabled,
+            colors
+        );
+    }
+    Ok(())
+}

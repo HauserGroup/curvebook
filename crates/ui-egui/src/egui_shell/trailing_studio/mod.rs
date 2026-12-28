@@ -349,6 +349,7 @@ pub struct PageLayoutStudioState {
     /// within the Inspector control budget; clicking the header or inserting a panel latches `Some`.
     pub section_insert_open: Option<bool>,
     pub panel_size_draft: Option<LayoutPanelSizeDraft>,
+    pub preset_menu_open: Option<()>,
 }
 
 impl Default for PageLayoutStudioState {
@@ -362,6 +363,7 @@ impl Default for PageLayoutStudioState {
             section_arrange_open: true,
             section_insert_open: None,
             panel_size_draft: None,
+            preset_menu_open: None,
         }
     }
 }

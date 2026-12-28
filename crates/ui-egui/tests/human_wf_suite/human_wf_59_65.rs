@@ -761,7 +761,7 @@ fn wf63_human_forest_plot_upper_lower_limits_and_null_reference_line() -> TestRe
     let sid = run.create_table_via_welcome(
         "welcome.arch.grouped",
         fx.title,
-        &["welcome.subcol.upper_lower", "welcome.stepper.cols.dec", "welcome.stepper.cols.dec"],
+        &["welcome.subcol.summary_toggle", "welcome.subcol.upper_lower", "welcome.stepper.cols.dec", "welcome.stepper.cols.dec"],
     )?;
 
     for (r, &study) in fx.study_titles.iter().enumerate() {
@@ -1488,23 +1488,31 @@ fn r29_9_human_action_strip_no_jumps_and_disabled_reasons() -> TestRes {
     run.click("grid.xcell.1.0")?;
     assert_toolbar_rects_unchanged(&data_base, &snapshot_toolbar_rects(&run), "select X row 1")?;
 
-    // Stage 3: Run linear regression via GUI -> ResultSheet keeps non-applicable Append Cluster disabled with reason tooltip;
-    // GraphSheet selection keeps strip fixed too.
+    // Stage 3: Run linear regression via GUI -> non-clustering ResultSheet omits specialist Append Cluster;
+    // GraphSheet selection keeps strip fixed and disabled Freeze exposes a specific structural reason tooltip (I5.9).
     let fit_id = run.run_analyze_entry("linear", "analyze.entry.fit.linear")?;
-    let append_cluster = run
-        .frame_meta()
-        .find_by_widget_id("toolbar.append_cluster")
-        .ok_or_else(|| String::from("I4.7: ResultSheet must keep toolbar.append_cluster visible"))?
-        .clone();
-    ensure(!append_cluster.enabled, "toolbar.append_cluster must be disabled on linear regression ResultSheet")?;
-    run.hover("toolbar.append_cluster")?;
-    let cluster_tips = run.visible_tooltip_texts();
-    ensure(!cluster_tips.is_empty(), "disabled toolbar.append_cluster must expose a reason tooltip")?;
+    ensure(
+        run.frame_meta().find_by_widget_id("toolbar.append_cluster").is_none(),
+        "F6: non-clustering ResultSheet must not show permanently disabled toolbar.append_cluster",
+    )?;
     let result_base = snapshot_toolbar_rects(&run);
     run.press_egui_key(Key::ArrowDown, Modifiers::NONE)?;
     assert_toolbar_rects_unchanged(&result_base, &snapshot_toolbar_rects(&run), "ResultSheet key navigation")?;
 
     run.select_sheet(&graph_id)?;
+    let sheet_freeze = run
+        .frame_meta()
+        .find_by_widget_id("toolbar.sheet_freeze")
+        .ok_or_else(|| String::from("I4.7: GraphSheet must keep toolbar.sheet_freeze visible"))?
+        .clone();
+    ensure(!sheet_freeze.enabled, "toolbar.sheet_freeze must be disabled on GraphSheet")?;
+    ensure(
+        sheet_freeze.disabled_reason.as_deref() == Some("Graph and layout sheets cannot be frozen"),
+        "disabled toolbar.sheet_freeze on GraphSheet must state specific structural reason",
+    )?;
+    run.hover("toolbar.sheet_freeze")?;
+    let freeze_tips = run.visible_tooltip_texts();
+    ensure(!freeze_tips.is_empty(), "disabled toolbar.sheet_freeze must expose a reason tooltip")?;
     let graph_base = snapshot_toolbar_rects(&run);
     run.click("canvas.viewport")?;
     assert_toolbar_rects_unchanged(&graph_base, &snapshot_toolbar_rects(&run), "GraphSheet canvas click")?;

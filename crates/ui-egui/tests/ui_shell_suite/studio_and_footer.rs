@@ -528,10 +528,9 @@ fn studio_resolves_all_seven_context_surfaces_and_commits_each_domain() -> TestR
     driver.state_mut().app.clear_brush();
     select_sheet(&mut driver, "layout-1")?;
     assert_eq!(resolve_studio_surface(&driver.state().app), StudioContextSurface::PageLayoutComposer);
-    for (wid, expected_w) in
-        [("inspector.layout.preset.85mm", 85.0_f64), ("inspector.layout.preset.114mm", 114.0), ("inspector.layout.preset.174mm", 174.0)]
-    {
-        inspector_click(&mut driver, wid)?;
+    for (wid, expected_w) in [("85mm", 85.0_f64), ("114mm", 114.0), ("174mm", 174.0)] {
+        inspector_click(&mut driver, "inspector.layout.preset")?;
+        driver.click_widget_id(&format!("inspector.layout.preset.{wid}"))?;
         let spec = layout_spec(&driver.state().app, "layout-1")?;
         assert!((spec.width - expected_w).abs() < 0.05 && spec.unit == PhysicalUnit::Millimeters, "{wid}: got {} {:?}", spec.width, spec.unit);
     }

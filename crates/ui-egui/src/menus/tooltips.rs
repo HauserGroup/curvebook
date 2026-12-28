@@ -627,6 +627,13 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
                 i18n::tr(loc, "tooltip.disabled.need_sheet")
             }
         }
+        "sheet.freeze" => match doc.active_sheet_id.as_ref() {
+            Some(id) if doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some() => "Graph and layout sheets cannot be frozen",
+            Some(id) if doc.info_sheet(id).is_some() => "Info sheets cannot be frozen",
+            Some(id) if doc.is_sheet_frozen(id) => i18n::tr(loc, "tooltip.disabled.sheet_frozen"),
+            _ => "Select a data or result sheet to freeze",
+        },
+        "sheet.unfreeze" => "Active sheet is not frozen",
         "sheet.setColorTag" => i18n::tr(loc, "tooltip.disabled.need_sheet"),
         "table.sortRows" | "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" => sort_rows_disabled_reason_tr(doc, loc),
         "ui.analyze.open" | "ui.analyze.quick" => i18n::tr(loc, "nav.disabled_need_data"),
