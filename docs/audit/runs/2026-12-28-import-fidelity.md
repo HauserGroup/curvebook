@@ -1,7 +1,7 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 4 of 6, F1–F2, F4–F6, F10 fixed (6 of 10 fixed); fixing F3, F7–F9 and waiting on `plate-guard` · updated 20:24 · deadline 00:08
-**So far:** guard proven (7 of 8 known bugs caught, `format-archive` proved on `4b41010df`) · 10 found, 6 fixed
+**Now:** step 4 of 6, F1–F6, F10 fixed (7 of 10 fixed); fixing F7–F9 and waiting on `plate-guard` · updated 20:25 · deadline 00:08
+**So far:** guard proven (7 of 8 known bugs caught, `format-archive` proved on `4b41010df`) · 10 found, 7 fixed
 **Decisions for you:** none
 
 ## Log
@@ -26,6 +26,7 @@
 - 20:23 `xlsx-guard` fixed **F4**, **F5**, and **F6** in `crates/format-xlsx/` (`targets.rs`, `script_runs.rs`, `worksheet.rs`, plus `type_complexity` alias cleanup in `prop_import_fidelity.rs`). Full `cargo test --locked -p curvebook-format-xlsx`: 18 unit passed, 37 `format_suite` passed (8/8 `import_fidelity_guard_*`); `clippy --all-targets -- -D warnings` exit 0, repeat guard 8 passed in 0.04s.
 - 20:24 `xlsx-guard` read-only check found **F9 (P2)**: `XlsxCellType::Numeric` in `crates/format-xlsx/src/xlsx/worksheet.rs:365-385` silently underflows `"1e-999"`/`"-1e-999"` to `Cell::number(0.0)`/`-0.0` with zero warning (`t="s"`, `t="inlineStr"`, `t="str"`, and preamble constants are safe). `xlsx-guard` is fixing F9 next.
 - 20:24 `pzfx-guard` fixed **F1**, **F2**, and **F10** (`XAdvancedColumn` subcolumn 0 / column / cell `Excluded="1"` silently dropped on start dates in `parse_x_advanced_time_display`) in `crates/format-pzfx/` (`richtext.rs`, `import/cell_parse.rs`, `import/mod.rs`, `tests/format_suite/import_fidelity_guard.rs`). Full `cargo test --locked -p curvebook-format-pzfx`: 14 unit passed, 71 `format_suite` passed; `clippy --all-targets -- -D warnings` exit 0, repeat guard 14/14 passed in 0.01s.
+- 20:25 `format-guard` fixed **F3** in `crates/format-core/src/csv/import.rs` (1169 LOC, `detect_decimal_comma_split_columns` + `is_decimal_comma_fragment` + unit test). `cargo test --locked -p curvebook-format-core`: 79 passed; `cargo test --locked -p curvebook-format --test format_suite import_fidelity_guard_csv_`: 3 passed; `clippy --all-targets -- -D warnings` exit 0. Noted sibling API limitation: `import_csv_to_datasheet*` return `Result<DataSheet, FormatError>` with no warning channel.
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
@@ -49,10 +50,11 @@
 - Note: Promoted from `pzfx-guard` inspection lead; isolated red-first test hit a transient compile error in `curvebook-format-core` while `format-guard` was mid-edit, so red-first was confirmed by code path and passes now in the full suite.
 
 ### F3: CSV `delimiter=','` + `decimal_separator=','` silently splits decimal-comma numbers into extra columns
-- Severity: P1 · State: open
+- Severity: P1 · State: fixed (`detect_decimal_comma_split_columns` + `is_decimal_comma_fragment` emit `CoercedValue` naming delimiter/decimal collision and header vs data column counts when `delimiter == ',' && decimal_separator == ','` and an unquoted numeric row overflows `header_cols`, without false positives on quoted decimals or matching column counts; 79/79 `format-core` tests and 3/3 `import_fidelity_guard_csv_` pass, clippy clean)
 - Location: `crates/format-core/src/csv/import.rs:285`
 - What the user sees: When importing a CSV with comma delimiter and comma decimal separator (and no `;` or `\t` in the file), unquoted decimal-comma numbers are silently split into extra columns with zero warning. The collision warning only fires when `CsvOptions::detect_delimiter_for_decimal(effective_input, ',') != ','`.
 - Smallest case: `vals = [(1, 1), (1, 1)]` (CSV `"A,B\n1,1,2,2\n1,1,2,2"`, `delimiter: ','`, `decimal_separator: ','`, `header_rows: 1`) -> `comma delimiter + decimal comma split 4 columns with no warning: []`.
+- Sibling audit note: `import_csv_sheets_with_filter` is the sole CSV importer in `format-core` carrying `warnings: Vec<ImportWarning>`. `import_csv_to_datasheet`, `import_csv_to_datasheet_with_x_mode`, and `import_csv_to_datasheet_with_budget` return `Result<DataSheet, FormatError>` with no warning channel (changing their public signature would be a breaking API decision).
 - Detected by: `import_fidelity_guard_csv_filtered_decimal_comma_conflict`.
 
 ### F4: `.xlsx` `extract_xlsx_typed_grid` silently shifts `date1904="1"` date serials by +1462 days

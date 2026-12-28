@@ -282,13 +282,6 @@ pub fn import_csv_sheets_with_filter(
     let max_raw_cols = scanned.max_raw_cols_in_active;
 
     let mut warnings = Vec::new();
-    if parse_opts.delimiter == ',' && parse_opts.decimal_separator == ',' && CsvOptions::detect_delimiter_for_decimal(effective_input, ',') != ',' {
-        warnings.push(ImportWarning::new(
-            ImportWarningKind::CoercedValue,
-            base_title.as_str(),
-            "comma is both the column delimiter and the decimal separator, so values such as `1,5` were split into two columns; choose another delimiter if they are decimal numbers",
-        ));
-    }
     let mut used_ids: HashSet<String> = HashSet::new();
     let info_sheet = if capture_preamble && !scanned.skipped_rows.is_empty() {
         build_preamble_info_if_present(
@@ -315,7 +308,27 @@ pub fn import_csv_sheets_with_filter(
 
     let header_count = parse_opts.header_rows.min(active_rows.len());
     let headers = collapse_delimited_headers(active_rows.get(..header_count).unwrap_or(&[]));
-    let total_cols = headers.len().max(active_rows.get(header_count..).unwrap_or(&[]).iter().map(Vec::len).max().unwrap_or(0));
+    let data_rows_slice = active_rows.get(header_count..).unwrap_or(&[]);
+    let total_cols = headers.len().max(data_rows_slice.iter().map(Vec::len).max().unwrap_or(0));
+
+    if parse_opts.delimiter == ',' && parse_opts.decimal_separator == ',' {
+        let header_cols = if header_count > 0 { headers.len() } else { 0 };
+        if CsvOptions::detect_delimiter_for_decimal(effective_input, ',') != ',' {
+            warnings.push(ImportWarning::new(
+                ImportWarningKind::CoercedValue,
+                base_title.as_str(),
+                "comma is both the column delimiter and the decimal separator, so values such as `1,5` were split into two columns; choose another delimiter if they are decimal numbers",
+            ));
+        } else if let Some(max_data_cols) = detect_decimal_comma_split_columns(header_cols, data_rows_slice) {
+            warnings.push(ImportWarning::new(
+                ImportWarningKind::CoercedValue,
+                base_title.as_str(),
+                format!(
+                    "comma is both the column delimiter and the decimal separator: header has {header_cols} column(s) while unquoted numeric fields span {max_data_cols} column(s), so values such as `1,5` may have been split; choose another delimiter or quote decimal values"
+                ),
+            ));
+        }
+    }
 
     if let Some(raw_disc_col) = split_by_column {
         let disc_col = raw_disc_col
@@ -847,6 +860,46 @@ pub fn collapse_merged_header_rows(rows: &[Vec<String>]) -> Vec<String> {
     }
 }
 
+/// Returns `Some(max_data_cols)` when `delimiter == ','` and `decimal_separator == ','` appear to
+/// have split unquoted decimal-comma numbers beyond `header_cols` without triggering the `;`/`\t`
+/// delimiter-switch heuristic.
+fn detect_decimal_comma_split_columns(header_cols: usize, data_rows: &[Vec<ParsedCsvField>]) -> Option<usize> {
+    if header_cols == 0 {
+        return None;
+    }
+    let mut max_split_cols: Option<usize> = None;
+    for row in data_rows {
+        if row.len() <= header_cols {
+            continue;
+        }
+        let unquoted_numeric = row.iter().filter(|f| !f.quoted && is_decimal_comma_fragment(f.text.trim())).count();
+        if unquoted_numeric > header_cols {
+            max_split_cols = Some(max_split_cols.map_or(row.len(), |prev| prev.max(row.len())));
+        }
+    }
+    max_split_cols
+}
+
+fn is_decimal_comma_fragment(raw: &str) -> bool {
+    let core = raw.strip_suffix('*').unwrap_or(raw);
+    let core = core.strip_prefix(['-', '+']).unwrap_or(core);
+    if core.is_empty() {
+        return false;
+    }
+    let mant = match core.find(['e', 'E']) {
+        Some(idx) => {
+            let exp = core.get(idx + 1..).unwrap_or("");
+            let exp = exp.strip_prefix(['-', '+']).unwrap_or(exp);
+            if exp.is_empty() || !exp.bytes().all(|b| b.is_ascii_digit()) {
+                return false;
+            }
+            core.get(..idx).unwrap_or("")
+        }
+        None => core,
+    };
+    !mant.is_empty() && mant.bytes().all(|b| b.is_ascii_digit())
+}
+
 #[cfg(test)]
 mod tests {
     use curvebook_doc::{CellValue, ImportFilterSpec, MAX_DATA_SETS, SubcolumnMode, TableArchetype, TableKind};
@@ -1080,5 +1133,37 @@ mod tests {
             assert_eq!(import((1, 3), preamble), (String::from("Resp"), vec![10.0, 20.0]));
         }
         assert_eq!(import((0, 3), false), (String::from("Resp"), vec![10.0, 20.0]));
+    }
+
+    #[test]
+    fn decimal_comma_split_warning_fires_only_on_unquoted_overflow_numeric_rows() {
+        let import_warnings = |csv: &str| {
+            let opts = CsvOptions { delimiter: ',', decimal_separator: ',', header_rows: 1, ..CsvOptions::csv() };
+            let filter = ImportFilterSpec::default();
+            let spec = CsvFilteredImportSpec {
+                target_kind: TableKind::Column,
+                subcolumn_mode: SubcolumnMode::Single,
+                opts: &opts,
+                filter: &filter,
+                split_by_column: None,
+                extract_preamble_info: false,
+            };
+            import_csv_sheets_with_filter("dc", "CommaConflict", csv, &spec).unwrap().warnings
+        };
+
+        // Positive cases: unquoted decimal-comma numbers split wider than header.
+        for bad in ["A,B\n1,1,2,2\n1,1,2,2\n", "A,B\n-1,5,2,75\n", "A\n1,5\n2,5\n", "A,B\n1,5e-2,2,3E+4\n"] {
+            let ws = import_warnings(bad);
+            assert!(
+                ws.iter().any(|w| w.message.contains("delimiter") && w.message.contains("decimal separator")),
+                "expected warning for {bad:?}, got {ws:?}"
+            );
+        }
+
+        // Negative cases: quoted decimals, matching 3-column widths (cannot be decimal comma), and extra non-numeric note column stay silent.
+        for ok in ["A,B\n\"1,5\",\"2,5\"\n\"3,5\",\"4,5\"\n", "A,B,C\n1,2,3\n4,5,6\n", "A,B\n1,2,note\n3,4,\n"] {
+            let ws = import_warnings(ok);
+            assert!(ws.is_empty(), "unexpected warning for valid CSV {ok:?}: {ws:?}");
+        }
     }
 }
