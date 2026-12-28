@@ -543,12 +543,22 @@ enum AsymFmt {
 
 impl AsymFmt {
     fn attr(self) -> &'static str {
-        match self { Self::LowHigh => "low-high", Self::UpperLowerLimits => "upper-lower-limits", Self::MedianIqr => "median-iqr" }
+        match self {
+            Self::LowHigh => "low-high",
+            Self::UpperLowerLimits => "upper-lower-limits",
+            Self::MedianIqr => "median-iqr",
+        }
     }
     fn mode(self) -> SubcolumnMode {
-        match self { Self::LowHigh => SubcolumnMode::MeanLowHigh, Self::UpperLowerLimits => SubcolumnMode::UpperLowerLimits, Self::MedianIqr => SubcolumnMode::MedianIqr }
+        match self {
+            Self::LowHigh => SubcolumnMode::MeanLowHigh,
+            Self::UpperLowerLimits => SubcolumnMode::UpperLowerLimits,
+            Self::MedianIqr => SubcolumnMode::MedianIqr,
+        }
     }
-    fn default_upper_first(self) -> bool { matches!(self, Self::UpperLowerLimits) }
+    fn default_upper_first(self) -> bool {
+        matches!(self, Self::UpperLowerLimits)
+    }
     fn title_pairs(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::LowHigh => &[("-Error", "+Error"), ("Low", "High"), ("Lower Err", "Upper Err"), ("Minus", "Plus"), ("Min", "Max")],
@@ -559,9 +569,19 @@ impl AsymFmt {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum TitlePlacement { InlineSubcolumn, TableShared, PerColumnOwnSet }
+enum TitlePlacement {
+    InlineSubcolumn,
+    TableShared,
+    PerColumnOwnSet,
+}
 
-fn check_dataset_asym_row(ds: &DataSetColumn, row: usize, exp: [Option<(f64, bool)>; 3], exp_titles: [&str; 3], ctx: &str) -> Result<(), TestCaseError> {
+fn check_dataset_asym_row(
+    ds: &DataSetColumn,
+    row: usize,
+    exp: [Option<(f64, bool)>; 3],
+    exp_titles: [&str; 3],
+    ctx: &str,
+) -> Result<(), TestCaseError> {
     for (slot, (exp_cell, exp_title)) in exp.into_iter().zip(exp_titles).enumerate() {
         let actual = ds.cell(row, slot).unwrap();
         match exp_cell {
@@ -578,14 +598,32 @@ fn check_dataset_asym_row(ds: &DataSetColumn, row: usize, exp: [Option<(f64, boo
             }
         }
         if !exp_title.is_empty() {
-            prop_assert_eq!(ds.subcolumn_titles.get(slot).map_or("", String::as_str), exp_title, "{} slot {}: titles={:?}", ctx, slot, ds.subcolumn_titles);
+            prop_assert_eq!(
+                ds.subcolumn_titles.get(slot).map_or("", String::as_str),
+                exp_title,
+                "{} slot {}: titles={:?}",
+                ctx,
+                slot,
+                ds.subcolumn_titles
+            );
         }
     }
     Ok(())
 }
 
-fn run_asym_check(fmt: AsymFmt, archetype_idx: u8, placement: TitlePlacement, wire_subs: &[(&str, f64, bool)], exp_slots: [Option<(f64, bool)>; 3], exp_titles: [&str; 3]) -> Result<(), TestCaseError> {
-    let table_type = match archetype_idx { 0 => "XY", 1 => "OneWay", _ => "TwoWay" };
+fn run_asym_check(
+    fmt: AsymFmt,
+    archetype_idx: u8,
+    placement: TitlePlacement,
+    wire_subs: &[(&str, f64, bool)],
+    exp_slots: [Option<(f64, bool)>; 3],
+    exp_titles: [&str; 3],
+) -> Result<(), TestCaseError> {
+    let table_type = match archetype_idx {
+        0 => "XY",
+        1 => "OneWay",
+        _ => "TwoWay",
+    };
     let mut inner = String::new();
     if matches!(placement, TitlePlacement::TableShared | TitlePlacement::PerColumnOwnSet) {
         let own = usize::from(matches!(placement, TitlePlacement::PerColumnOwnSet));
@@ -600,7 +638,11 @@ fn run_asym_check(fmt: AsymFmt, archetype_idx: u8, placement: TitlePlacement, wi
     }
     inner.push_str(&format!("<YColumn Subcolumns=\"{}\"><Title>A</Title>", wire_subs.len()));
     for &(t, v, ex) in wire_subs {
-        let title_xml = if matches!(placement, TitlePlacement::InlineSubcolumn) && !t.is_empty() { format!("<Title>{}</Title>", xml_escape(t)) } else { String::new() };
+        let title_xml = if matches!(placement, TitlePlacement::InlineSubcolumn) && !t.is_empty() {
+            format!("<Title>{}</Title>", xml_escape(t))
+        } else {
+            String::new()
+        };
         inner.push_str(&format!("<Subcolumn>{title_xml}{}</Subcolumn>", fmt_d_elem(&v.to_string(), ex.then_some("1"))));
     }
     inner.push_str("</YColumn>");
@@ -611,15 +653,31 @@ fn run_asym_check(fmt: AsymFmt, archetype_idx: u8, placement: TitlePlacement, wi
     ));
     let report = import_ok(&xml);
     let ds = match &report.document.data_sheets[0].archetype {
-        TableArchetype::Xy(t) => { prop_assert_eq!(t.y_subcolumn_mode, fmt.mode()); &t.data_sets[0] }
-        TableArchetype::Column(t) => { prop_assert_eq!(t.subcolumn_mode, fmt.mode()); &t.data_sets[0] }
-        TableArchetype::Grouped(t) => { prop_assert_eq!(t.subcolumn_mode, fmt.mode()); &t.data_sets[0] }
-        other => { prop_assert!(false, "unexpected archetype: {:?}", other); return Ok(()); }
+        TableArchetype::Xy(t) => {
+            prop_assert_eq!(t.y_subcolumn_mode, fmt.mode());
+            &t.data_sets[0]
+        }
+        TableArchetype::Column(t) => {
+            prop_assert_eq!(t.subcolumn_mode, fmt.mode());
+            &t.data_sets[0]
+        }
+        TableArchetype::Grouped(t) => {
+            prop_assert_eq!(t.subcolumn_mode, fmt.mode());
+            &t.data_sets[0]
+        }
+        other => {
+            prop_assert!(false, "unexpected archetype: {:?}", other);
+            return Ok(());
+        }
     };
     let ctx = format!("{table_type} {} {placement:?} wire={wire_subs:?}", fmt.attr());
     check_dataset_asym_row(ds, 0, exp_slots, exp_titles, &ctx)?;
     if wire_subs.len() == 2 {
-        prop_assert!(has_warning(&report.warnings, Some(ImportWarningKind::MissingMetadata), Some("asym"), "left empty"), "{ctx}: missing warning: {:?}", report.warnings);
+        prop_assert!(
+            has_warning(&report.warnings, Some(ImportWarningKind::MissingMetadata), Some("asym"), "left empty"),
+            "{ctx}: missing warning: {:?}",
+            report.warnings
+        );
     }
     Ok(())
 }

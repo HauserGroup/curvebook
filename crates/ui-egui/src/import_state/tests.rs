@@ -755,12 +755,8 @@ fn f26_serialization_preserves_excluded_empty_na_and_starred_text() {
     mv.variables[1].cells[0] = curvebook_doc::Cell::text("NA");
     mv.variables[2].cells[0] = curvebook_doc::Cell::excluded_text("foo*");
     mv.variables[3].cells[0] = curvebook_doc::Cell::excluded_text("NA");
-    let expected = [
-        mv.variables[0].cells[0].clone(),
-        mv.variables[1].cells[0].clone(),
-        mv.variables[2].cells[0].clone(),
-        mv.variables[3].cells[0].clone(),
-    ];
+    let expected =
+        [mv.variables[0].cells[0].clone(), mv.variables[1].cells[0].clone(), mv.variables[2].cells[0].clone(), mv.variables[3].cells[0].clone()];
     let src_id = curvebook_doc::SheetId::new("src-f26");
     let ds = DataSheet::new(src_id.clone(), "SrcF26", TableArchetype::MultipleVariables(mv)).expect("ds");
     let mut doc = app.document().clone();

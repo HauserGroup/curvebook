@@ -1685,9 +1685,8 @@ fn validate_propagated_headers(
     let is_group_header = subcolumns_at_column(arch, 0) > 1 || matches!(arch, TableArchetype::Nested(_));
     let mut titles = Vec::with_capacity(header_col_limit.min(header_row.len()));
     for hdr in header_row.iter().take(header_col_limit) {
-        let title_opt = header_cell_title(hdr).map(|title| {
-            if import_layout && is_group_header { headers::strip_known_subcolumn_suffix(&title).trim().to_owned() } else { title }
-        });
+        let title_opt = header_cell_title(hdr)
+            .map(|title| if import_layout && is_group_header { headers::strip_known_subcolumn_suffix(&title).trim().to_owned() } else { title });
         if let Some(ref title) = title_opt {
             validate_title(title)?;
         }

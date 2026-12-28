@@ -363,9 +363,7 @@ fn resolve_last_write_wins_text_rows(mut events: Vec<(usize, bool, usize, bool)>
     let mut prev_pos = 0_usize;
     let mut idx = 0_usize;
     while let Some(&(pos, _, _, _)) = events.get(idx) {
-        if prev_pos < pos
-            && active.last_key_value().is_some_and(|(_, &is_num)| !is_num)
-        {
+        if prev_pos < pos && active.last_key_value().is_some_and(|(_, &is_num)| !is_num) {
             text_intervals.push((prev_pos, pos - 1));
         }
         while let Some(&(ev_pos, is_start, order, is_num)) = events.get(idx) {

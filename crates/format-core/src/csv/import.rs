@@ -1165,9 +1165,8 @@ mod tests {
             };
             import_csv_sheets_with_filter("dc", "CommaConflict", csv, &spec).unwrap().warnings
         };
-        let warns = |ws: &[crate::error::ImportWarning]| {
-            ws.iter().any(|w| w.message.contains("delimiter") && w.message.contains("decimal separator"))
-        };
+        let warns =
+            |ws: &[crate::error::ImportWarning]| ws.iter().any(|w| w.message.contains("delimiter") && w.message.contains("decimal separator"));
         for (csv, h) in [
             ("A,B\n1,1,2,2\n1,1,2,2\n", 1),
             ("A,B\n-1,5,2,75\n", 1),

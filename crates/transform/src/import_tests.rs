@@ -717,7 +717,11 @@ fn xlsx_row_match_with_row_titles_drops_only_matched_column() {
         has_row_titles,
         fill_merged_cells: false,
     };
-    let rows = vec![vec![Cell::text("Control"), Cell::text("Treated")], vec![Cell::number(10.0), Cell::number(20.0)], vec![Cell::number(30.0), Cell::number(40.0)]];
+    let rows = vec![
+        vec![Cell::text("Control"), Cell::text("Treated")],
+        vec![Cell::number(10.0), Cell::number(20.0)],
+        vec![Cell::number(30.0), Cell::number(40.0)],
+    ];
     let row_titles = vec![String::from("BatchA"), String::from("BatchB")];
 
     // Case 1: has_row_titles: true + row_match on column 0 with drop_column: true removes column 0 once.
@@ -809,7 +813,8 @@ fn xlsx_import_layout_preserves_domain_colons_and_strips_known_subcolumn_suffixe
     };
 
     // Domain colons such as "Dilution 1:10" / "Dilution 1:100" must be preserved verbatim.
-    let mut grp_dil = DataSheet::new("grp-dil", "Grouped", TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 1).unwrap())).unwrap();
+    let mut grp_dil =
+        DataSheet::new("grp-dil", "Grouped", TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 1).unwrap())).unwrap();
     let rows_dil = vec![
         vec![Cell::text("Dilution 1:10"), Cell::text("Dilution 1:10"), Cell::text("Dilution 1:100"), Cell::text("Dilution 1:100")],
         vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0), Cell::number(4.0)],
@@ -826,7 +831,8 @@ fn xlsx_import_layout_preserves_domain_colons_and_strips_known_subcolumn_suffixe
     assert_eq!(gd.data_sets.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(), vec!["Dilution 1:10", "Dilution 1:100"]);
 
     // Known subcolumn suffixes such as ":Y1", ":Mean", ":Rep 1", ":SEM" are still stripped cleanly.
-    let mut grp_suf = DataSheet::new("grp-suf", "Grouped", TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 1).unwrap())).unwrap();
+    let mut grp_suf =
+        DataSheet::new("grp-suf", "Grouped", TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 1).unwrap())).unwrap();
     let rows_suf = vec![
         vec![Cell::text("Control:Y1"), Cell::text("Control:Y2"), Cell::text("Dose : Mean"), Cell::text("Dose:SEM")],
         vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0), Cell::number(4.0)],

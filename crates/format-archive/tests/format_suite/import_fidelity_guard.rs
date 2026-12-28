@@ -19,148 +19,8 @@ use curvebook_format_archive::{export_prism_bytes, import_prism_bytes};
 use curvebook_format_core::error::ImportWarning;
 use serde_json::{Value, json};
 
+use super::import_fidelity_guard_rng::{DEFAULT_SEED, Rng, encode_row_ranges};
 use crate::common::{ExternalArchiveZipBuilder, build_zip_entries};
-
-const DEFAULT_SEED: u64 = 0x2026_1228_A4C7_1F0D;
-
-// Deterministically seeded SplitMix64 PRNG (zero external dev-dependencies).
-
-#[derive(Clone)]
-struct Rng(u64);
-
-impl Rng {
-    fn new(seed: u64) -> Self {
-        Self(seed)
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    fn range(&mut self, upper: usize) -> usize {
-        assert!(upper > 0);
-        (self.next_u64() as usize) % upper
-    }
-
-    fn bool(&mut self, numerator: usize, denominator: usize) -> bool {
-        self.range(denominator) < numerator
-    }
-
-    fn choose<'a, T>(&mut self, items: &'a [T]) -> &'a T {
-        &items[self.range(items.len())]
-    }
-
-    /// Generate a finite non-trivial numeric value alongside its canonical CSV token.
-    fn number_and_token(&mut self) -> (f64, String) {
-        match self.range(6) {
-            0 => {
-                let v = (self.range(19_999) as i64 - 9_999) as f64;
-                (v, format!("{v:.0}"))
-            }
-            1 => {
-                let whole = self.range(500) as i64 - 250;
-                let frac = self.range(9_999) + 1;
-                let s = format!("{whole}.{frac:04}");
-                let v: f64 = s.parse().unwrap();
-                (v, s)
-            }
-            2 => {
-                let mant = ((self.range(900) + 100) as f64) / 100.0;
-                let exp = self.range(17) as i32 - 8;
-                let sign = if self.bool(1, 2) { "-" } else { "" };
-                let s = format!("{sign}{mant:.2}e{exp}");
-                let v: f64 = s.parse().unwrap();
-                (v, s)
-            }
-            3 => {
-                let v = 10.0_f64.powi(-(self.range(4) as i32 + 1)) * ((self.range(99) + 1) as f64);
-                let s = format!("{v:.6}");
-                let parsed: f64 = s.parse().unwrap();
-                (parsed, s)
-            }
-            4 => {
-                // Keep exact subnormals / extreme finite values inside representable range.
-                const EXTREMES: &[(f64, &str)] =
-                    &[(5e-324, "5e-324"), (2.225_073_858_507_201_4e-308, "2.2250738585072014e-308"), (1e150, "1e150"), (-1e150, "-1e150")];
-                let (v, s) = *self.choose(EXTREMES);
-                (v, s.to_owned())
-            }
-            _ => {
-                // Avoid collisions with other subcolumns by encoding a high-precision fraction.
-                let base = (self.range(9_000) + 1_000) as f64 / 100.0;
-                let tweak = (self.range(999) + 1) as f64 * 0.0001;
-                let s = format!("{:.4}", base + tweak);
-                let v: f64 = s.parse().unwrap();
-                (v, s)
-            }
-        }
-    }
-
-    fn distinct_positive_numbers(&mut self, count: usize) -> Vec<(f64, String)> {
-        let mut out = Vec::with_capacity(count);
-        for i in 0..count {
-            let v = (i as f64) * 3.25 + ((self.range(200) + 1) as f64) / 100.0 + 1.0;
-            let s = format!("{v:.2}");
-            let parsed: f64 = s.parse().unwrap();
-            out.push((parsed, s));
-        }
-        out
-    }
-
-    fn iso_date(&mut self) -> String {
-        let year = 2018 + self.range(10);
-        let month = 1 + self.range(12);
-        let max_day = match month {
-            2 => 28,
-            4 | 6 | 9 | 11 => 30,
-            _ => 31,
-        };
-        let day = 1 + self.range(max_day);
-        format!("{year:04}-{month:02}-{day:02}")
-    }
-
-    fn hms(&mut self) -> (String, f64) {
-        let h = self.range(48);
-        let m = self.range(60);
-        let s = self.range(60);
-        let total_secs = (h as f64) * 3_600.0 + (m as f64) * 60.0 + (s as f64);
-        (format!("{h:02}:{m:02}:{s:02}"), total_secs)
-    }
-
-    fn row_exclusions(&mut self, rows: usize) -> (BTreeSet<usize>, String) {
-        let mut set = BTreeSet::new();
-        for r in 0..rows {
-            if self.bool(1, 3) {
-                set.insert(r);
-            }
-        }
-        (set.clone(), encode_row_ranges(&set))
-    }
-}
-
-fn encode_row_ranges(rows: &BTreeSet<usize>) -> String {
-    let mut parts = Vec::new();
-    let mut iter = rows.iter().copied();
-    let Some(mut start) = iter.next() else {
-        return String::new();
-    };
-    let mut end = start;
-    for r in iter {
-        if r == end + 1 {
-            end = r;
-        } else {
-            parts.push(if start == end { format!("{start}") } else { format!("{start}~{end}") });
-            start = r;
-            end = r;
-        }
-    }
-    parts.push(if start == end { format!("{start}") } else { format!("{start}~{end}") });
-    parts.join(",")
-}
 
 #[derive(Clone, Debug)]
 enum ExpectedCell {
@@ -323,9 +183,15 @@ fn import_fidelity_guard_external_xy_x_layouts_and_placement() {
                     }
                     let (tok, exp) = match kind {
                         "num" if rng.bool(1, 8) => (String::new(), ExpectedCell::Empty),
-                        "num" => { let (v, t) = rng.number_and_token(); (t, ExpectedCell::Number(v)) }
+                        "num" => {
+                            let (v, t) = rng.number_and_token();
+                            (t, ExpectedCell::Number(v))
+                        }
                         "date" | "date_se" if s == 1 && rng.bool(1, 4) => (String::new(), ExpectedCell::Empty),
-                        "date" | "date_se" => { let d = rng.iso_date(); (d.clone(), ExpectedCell::Text(d)) }
+                        "date" | "date_se" => {
+                            let d = rng.iso_date();
+                            (d.clone(), ExpectedCell::Text(d))
+                        }
                         "hms_unit" | "hms_unitless" => {
                             let (tok, secs) = rng.hms();
                             let denom = if kind == "hms_unitless" { 3_600.0 } else { unit_seconds(unit) };
@@ -334,7 +200,11 @@ fn import_fidelity_guard_external_xy_x_layouts_and_placement() {
                         _ => panic!("unexpected x kind {kind}"),
                     };
                     if kind == "date_se" || (kind == "hms_unit" && x_cols == 2) {
-                        if s == 0 { x_expected[0].push(exp); } else { x_err_expected.push(exp); }
+                        if s == 0 {
+                            x_expected[0].push(exp);
+                        } else {
+                            x_err_expected.push(exp);
+                        }
                     } else {
                         x_expected[s].push(exp);
                     }
@@ -351,9 +221,20 @@ fn import_fidelity_guard_external_xy_x_layouts_and_placement() {
             y_excl.push(ex);
             for _r in 0..rows {
                 match rng.range(10) {
-                    0 => { y_tokens[c].push(String::new()); y_expected[c].push(ExpectedCell::Empty); }
-                    1 => { let w = *rng.choose(MISSING_WORDS); y_tokens[c].push(w.to_owned()); y_expected[c].push(ExpectedCell::Text(w.to_owned())); }
-                    _ => { let (v, t) = rng.number_and_token(); y_tokens[c].push(t); y_expected[c].push(ExpectedCell::Number(v)); }
+                    0 => {
+                        y_tokens[c].push(String::new());
+                        y_expected[c].push(ExpectedCell::Empty);
+                    }
+                    1 => {
+                        let w = *rng.choose(MISSING_WORDS);
+                        y_tokens[c].push(w.to_owned());
+                        y_expected[c].push(ExpectedCell::Text(w.to_owned()));
+                    }
+                    _ => {
+                        let (v, t) = rng.number_and_token();
+                        y_tokens[c].push(t);
+                        y_expected[c].push(ExpectedCell::Number(v));
+                    }
                 }
             }
         }
@@ -361,19 +242,32 @@ fn import_fidelity_guard_external_xy_x_layouts_and_placement() {
         let mut csv = String::new();
         for r in 0..rows {
             let mut fields = Vec::new();
-            if has_rt { fields.push(csv_escape(&rt_vals[r])); }
-            for x_col in &x_tokens { fields.push(csv_escape(&x_col[r])); }
-            for y_col in &y_tokens { fields.push(csv_escape(&y_col[r])); }
+            if has_rt {
+                fields.push(csv_escape(&rt_vals[r]));
+            }
+            for x_col in &x_tokens {
+                fields.push(csv_escape(&x_col[r]));
+            }
+            for y_col in &y_tokens {
+                fields.push(csv_escape(&y_col[r]));
+            }
             csv.push_str(&fields.join(","));
             csv.push('\n');
         }
         let y_uids: Vec<String> = (0..y_count).map(|c| format!("ds-y{c}")).collect();
-        let mut table = json!({ "uid": "t-1", "format": "xy", "dataFormat": "y_single", "xDataSet": "ds-x", "xDataSetFormat": x_fmt, "dataSets": y_uids });
-        if has_rt { table.as_object_mut().unwrap().insert(String::from("rowTitlesDataSet"), json!("ds-rt")); }
+        let mut table =
+            json!({ "uid": "t-1", "format": "xy", "dataFormat": "y_single", "xDataSet": "ds-x", "xDataSetFormat": x_fmt, "dataSets": y_uids });
+        if has_rt {
+            table.as_object_mut().unwrap().insert(String::from("rowTitlesDataSet"), json!("ds-rt"));
+        }
         let mut sheet_json = json!({ "uid": "d-1", "title": "XY Guard", "table": table });
-        if kind == "hms_unit" { sheet_json.as_object_mut().unwrap().insert(String::from("dateTimeConversion"), json!({ "units": unit })); }
+        if kind == "hms_unit" {
+            sheet_json.as_object_mut().unwrap().insert(String::from("dateTimeConversion"), json!({ "units": unit }));
+        }
         let mut builder = ExternalArchiveZipBuilder::new("XY Guard").data_sheet_custom("d-1", sheet_json, Some(("t-1", csv.as_bytes())));
-        if has_rt { builder = builder.str_dataset("ds-rt", "Row"); }
+        if has_rt {
+            builder = builder.str_dataset("ds-rt", "Row");
+        }
         let x_json = match kind {
             "series" => {
                 let mut rep = json!({ "valueType": "real", "startValue": start, "interval": step });
@@ -412,7 +306,23 @@ fn import_fidelity_guard_external_xy_x_layouts_and_placement() {
         let TableArchetype::Xy(xy) = &ds.archetype else { panic!("{ctx_head}: expected Xy") };
 
         assert_eq!(xy.x_mode, expected_xy_x_mode(x_fmt, kind, x_cols, unit, start, step), "{ctx_head}: x_mode mismatch");
-        assert_xy_case_cells(ds, xy, x_fmt, kind, x_cols, rows, has_rt, &rt_vals, &x_expected, &x_err_expected, &x_excl, &y_expected, &y_excl, &rep.warnings, &ctx_head);
+        assert_xy_case_cells(
+            ds,
+            xy,
+            x_fmt,
+            kind,
+            x_cols,
+            rows,
+            has_rt,
+            &rt_vals,
+            &x_expected,
+            &x_err_expected,
+            &x_excl,
+            &y_expected,
+            &y_excl,
+            &rep.warnings,
+            &ctx_head,
+        );
     }
     assert_ambiguous_and_missing_x();
 }
@@ -625,8 +535,14 @@ fn import_fidelity_guard_external_error_subcolumns_and_exclusions() {
         let mut csv = String::new();
         for r in 0..rows {
             let mut fields = Vec::new();
-            if format == "xy" { fields.push(format!("{r}")); }
-            for c in 0..ds_count { for s in 0..ds_reps[c] { fields.push(raw_vals[c][s][r].1.clone()); } }
+            if format == "xy" {
+                fields.push(format!("{r}"));
+            }
+            for c in 0..ds_count {
+                for s in 0..ds_reps[c] {
+                    fields.push(raw_vals[c][s][r].1.clone());
+                }
+            }
             csv.push_str(&fields.join(","));
             csv.push('\n');
         }
@@ -636,11 +552,17 @@ fn import_fidelity_guard_external_error_subcolumns_and_exclusions() {
             table.as_object_mut().unwrap().insert(String::from("xDataSet"), json!("ds-x"));
             table.as_object_mut().unwrap().insert(String::from("xDataSetFormat"), json!("y_single"));
         }
-        if include_subcol_titles { table.as_object_mut().unwrap().insert(String::from("subcolumnTitlesDataSet"), json!("ds-sub")); }
+        if include_subcol_titles {
+            table.as_object_mut().unwrap().insert(String::from("subcolumnTitlesDataSet"), json!("ds-sub"));
+        }
         let mut sheet_json = json!({ "uid": "d-1", "title": "Err Guard", "table": table });
-        if use_own_titles { sheet_json.as_object_mut().unwrap().insert(String::from("flags"), json!(["DATASETS_USES_OWN_TITLES"])); }
+        if use_own_titles {
+            sheet_json.as_object_mut().unwrap().insert(String::from("flags"), json!(["DATASETS_USES_OWN_TITLES"]));
+        }
         let mut builder = ExternalArchiveZipBuilder::new("Err Guard").data_sheet_custom("d-1", sheet_json, Some(("t-1", csv.as_bytes())));
-        if format == "xy" { builder = builder.dataset("ds-x", "X", &["real"]); }
+        if format == "xy" {
+            builder = builder.dataset("ds-x", "X", &["real"]);
+        }
         for c in 0..ds_count {
             let vts = vec!["real"; ds_reps[c]];
             builder = builder.dataset_json(&y_uids[c], dataset_json_with_attrs(&ds_titles[c], &vts, &raw_excl[c], None));
@@ -667,7 +589,20 @@ fn import_fidelity_guard_external_error_subcolumns_and_exclusions() {
             warning_messages(&rep.warnings)
         );
 
-        assert_error_subcolumns_datasets(sets, data_format, &ds_reps, target_subs, rows, &ds_titles, &raw_vals, &raw_excl, include_subcol_titles, use_own_titles, &raw_sub_titles, &ctx_head);
+        assert_error_subcolumns_datasets(
+            sets,
+            data_format,
+            &ds_reps,
+            target_subs,
+            rows,
+            &ds_titles,
+            &raw_vals,
+            &raw_excl,
+            include_subcol_titles,
+            use_own_titles,
+            &raw_sub_titles,
+            &ctx_head,
+        );
     }
     check_mismatched_replicate_cases(&mut rng);
 }
@@ -707,7 +642,15 @@ fn assert_error_subcolumns_datasets(
         if include_subcol_titles && (use_own_titles || c == 0 || ds_reps[c] >= target_subs) {
             let expected_titles: Vec<String> = (0..target_subs)
                 .map(|s| {
-                    let src = if swap_3 { match s { 1 => 2, 2 => 1, other => other } } else { s };
+                    let src = if swap_3 {
+                        match s {
+                            1 => 2,
+                            2 => 1,
+                            other => other,
+                        }
+                    } else {
+                        s
+                    };
                     if src < ds_reps[c] { raw_sub_titles[c][src].clone() } else { String::new() }
                 })
                 .collect();
@@ -736,13 +679,21 @@ fn check_mismatched_replicate_cases(rng: &mut Rng) {
         for c in 0..2 {
             let distinct = rng.distinct_positive_numbers(rows * reps_pair[c]);
             let mut ds_v = vec![Vec::with_capacity(rows); reps_pair[c]];
-            for r in 0..rows { for s in 0..reps_pair[c] { ds_v[s].push(distinct[r * reps_pair[c] + s].clone()); } }
+            for r in 0..rows {
+                for s in 0..reps_pair[c] {
+                    ds_v[s].push(distinct[r * reps_pair[c] + s].clone());
+                }
+            }
             vals.push(ds_v);
         }
         let mut csv = String::new();
         for r in 0..rows {
             let mut fields = Vec::new();
-            for c in 0..2 { for s in 0..reps_pair[c] { fields.push(vals[c][s][r].1.clone()); } }
+            for c in 0..2 {
+                for s in 0..reps_pair[c] {
+                    fields.push(vals[c][s][r].1.clone());
+                }
+            }
             csv.push_str(&fields.join(","));
             csv.push('\n');
         }
@@ -757,7 +708,11 @@ fn check_mismatched_replicate_cases(rng: &mut Rng) {
         for c in 0..2 {
             for r in 0..rows {
                 for s in 0..target_subs {
-                    let src = match s { 1 if swap_3 => 2, 2 if swap_3 => 1, other => other };
+                    let src = match s {
+                        1 if swap_3 => 2,
+                        2 if swap_3 => 1,
+                        other => other,
+                    };
                     let expected = if src < reps_pair[c] { ExpectedCell::Number(vals[c][src][r].0) } else { ExpectedCell::Empty };
                     assert_cell_value_eq(&sets[c].cells[r][s].value, &expected, 1e-12, &format!("{ctx_head} ds[{c}][{r}][{s}]"));
                 }
@@ -1006,7 +961,6 @@ fn check_archetype_x_drops(rng: &mut Rng) {
             );
         }
     }
-
 }
 
 fn check_multiple_variables_numeric_attrs(rng: &mut Rng) {
@@ -1401,7 +1355,7 @@ fn import_fidelity_guard_embedded_pzfx_and_roundtrip_fidelity() {
         let (num_v, num_tok) = rng.number_and_token();
         let pzfx = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
-<GraphPadPrismFile PrismXMLVersion="5.00">
+<PrismFile PrismXMLVersion="5.00">
   <Table ID="Table0" TableType="OneWay" YFormat="none">
     <Title>Embedded {case_idx}</Title>
     <YColumn Width="81" Decimals="2" Subcolumns="1">
@@ -1413,7 +1367,7 @@ fn import_fidelity_guard_embedded_pzfx_and_roundtrip_fidelity() {
       </Subcolumn>
     </YColumn>
   </Table>
-</GraphPadPrismFile>"#
+</PrismFile>"#
         );
         let zip = build_zip_entries(&[("embedded.pzfx", pzfx.as_bytes())]);
         let rep = import_prism_bytes(&zip).unwrap();

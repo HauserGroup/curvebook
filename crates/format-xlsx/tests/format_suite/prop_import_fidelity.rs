@@ -7,13 +7,9 @@
 //! against a second import).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::float_cmp, clippy::panic)]
 
-use curvebook_doc::{
-    Cell, CellCoord, CellValue, DataSheet, SubcolumnMode, TableArchetype, TableKind, XlsxLinkTarget,
-};
+use curvebook_doc::{Cell, CellCoord, CellValue, DataSheet, SubcolumnMode, TableArchetype, TableKind, XlsxLinkTarget};
 use curvebook_format_core::{ImportWarning, ImportWarningKind, ZipWriter};
-use curvebook_format_xlsx::{
-    XlsxExtractOptions, XlsxImportOptions, extract_xlsx_typed_grid, import_xlsx_bytes_with_options,
-};
+use curvebook_format_xlsx::{XlsxExtractOptions, XlsxImportOptions, extract_xlsx_typed_grid, import_xlsx_bytes_with_options};
 use proptest::prelude::*;
 use proptest::test_runner::Config as ProptestConfig;
 
@@ -31,17 +27,31 @@ enum RawCell {
     Number(f64),
     SharedString(String),
     InlineString(String),
-    FormulaString { formula: String, cached: String },
-    FormulaNumber { formula: String, cached: Option<f64> },
+    FormulaString {
+        formula: String,
+        cached: String,
+    },
+    FormulaNumber {
+        formula: String,
+        cached: Option<f64>,
+    },
     /// Numeric formula with explicit empty/blank `<v>` tag instead of omitting `<v>`.
-    FormulaBlankCache { formula: String, blank_xml: &'static str },
+    FormulaBlankCache {
+        formula: String,
+        blank_xml: &'static str,
+    },
     /// Shared formula continuation `<f t="shared" si="0"/>` without cached value.
     FormulaSharedUncached,
     UntypedTextInNumeric(String),
-    Boolean { raw: &'static str },
+    Boolean {
+        raw: &'static str,
+    },
     Error(&'static str),
     IsoDate(String),
-    DateSerial { value: f64, style_idx: usize },
+    DateSerial {
+        value: f64,
+        style_idx: usize,
+    },
     RichScript {
         parts: Vec<ScriptPart>,
         use_shared_string: bool,
@@ -168,9 +178,7 @@ impl XlsxBuilder {
                     let space_attr = if needs_xml_preserve(&part.text) { r#" xml:space="preserve""# } else { "" };
                     match part.script {
                         Some(val) => {
-                            runs.push_str(&format!(
-                                r#"<r><rPr><vertAlign val="{val}"/></rPr><t{space_attr}>{escaped}</t></r>"#
-                            ));
+                            runs.push_str(&format!(r#"<r><rPr><vertAlign val="{val}"/></rPr><t{space_attr}>{escaped}</t></r>"#));
                         }
                         None => {
                             runs.push_str(&format!("<r><t{space_attr}>{escaped}</t></r>"));
@@ -208,9 +216,7 @@ impl XlsxBuilder {
             let inner: String = self
                 .defined_names
                 .iter()
-                .map(|(name, formula)| {
-                    format!(r#"<definedName name="{}">{}</definedName>"#, xml_escape(name), xml_escape(formula))
-                })
+                .map(|(name, formula)| format!(r#"<definedName name="{}">{}</definedName>"#, xml_escape(name), xml_escape(formula)))
                 .collect();
             format!("<definedNames>{inner}</definedNames>")
         };
@@ -238,11 +244,7 @@ impl XlsxBuilder {
             sheet_data.push_str(&format!(r#"<row r="{row_1based}"{hidden_attr}>"#));
             for slot in cells.iter().flatten() {
                 let (col_0based, explicit_ref, body) = slot;
-                let ref_attr = if *explicit_ref {
-                    format!(r#" r="{}{row_1based}""#, col_label(*col_0based))
-                } else {
-                    String::new()
-                };
+                let ref_attr = if *explicit_ref { format!(r#" r="{}{row_1based}""#, col_label(*col_0based)) } else { String::new() };
                 if body.is_empty() {
                     sheet_data.push_str(&format!(r#"<c{ref_attr}/>"#));
                 } else if body.starts_with('<') {
@@ -260,11 +262,7 @@ impl XlsxBuilder {
             let inner: String = self.merges.iter().map(|m| format!(r#"<mergeCell ref="{m}"/>"#)).collect();
             format!(r#"<mergeCells count="{}">{inner}</mergeCells>"#, self.merges.len())
         };
-        let table_parts_xml = if self.table_part.is_some() {
-            r#"<tableParts count="1"><tablePart r:id="rIdT1"/></tableParts>"#
-        } else {
-            ""
-        };
+        let table_parts_xml = if self.table_part.is_some() { r#"<tableParts count="1"><tablePart r:id="rIdT1"/></tableParts>"# } else { "" };
         let ws = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetData>{sheet_data}</sheetData>{merges_xml}{table_parts_xml}</worksheet>"#
         );
@@ -420,12 +418,7 @@ fn arb_locale_string() -> impl Strategy<Value = String> {
 
 fn arb_header(idx: usize) -> impl Strategy<Value = String> {
     let base = format!("Col{idx}");
-    prop_oneof![
-        Just(base),
-        Just(format!("Group_{idx}")),
-        Just(format!("Dilution 1:{}", (idx + 1) * 10)),
-        Just(format!("A & B {idx}")),
-    ]
+    prop_oneof![Just(base), Just(format!("Group_{idx}")), Just(format!("Dilution 1:{}", (idx + 1) * 10)), Just(format!("A & B {idx}")),]
 }
 
 fn arb_numeric_or_sparse_cell() -> impl Strategy<Value = (RawCell, Cell)> {

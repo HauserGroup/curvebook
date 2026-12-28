@@ -8,9 +8,8 @@
 
 use std::collections::BTreeMap;
 
-use curvebook_doc::{
-    Cell, CellValue, PlateGeometry, PlateWellRole, SubcolumnMode, TableArchetype, TableKind, XColumnMode,
-};
+use curvebook_doc::ImportFilterSpec;
+use curvebook_doc::{Cell, CellValue, PlateGeometry, PlateWellRole, SubcolumnMode, TableArchetype, TableKind, XColumnMode};
 use curvebook_format::plate::parse_cbplate_json_with_warnings;
 use curvebook_format::prism::import_prism_bytes;
 use curvebook_format::pzfx::import_pzfx_str;
@@ -19,7 +18,6 @@ use curvebook_format::{
     CsvFilteredImportSpec, CsvOptions, FormatRegistry, ImportOptions, ImportWarning, ImportWarningKind, decode_delimited_text_bytes,
     import_csv_sheets_with_filter, import_csv_to_datasheet, import_csv_to_datasheet_with_x_mode,
 };
-use curvebook_doc::ImportFilterSpec;
 use proptest::prelude::*;
 use serde_json::json;
 
@@ -212,9 +210,8 @@ fn build_xlsx_bytes(sheet_name: &str, shared_strings: &[String], rows_xml: &str)
             ("xl/worksheets/sheet1.xml", &sheet),
         ])
     } else {
-        let mut sst = String::from(
-            r#"<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
-        );
+        let mut sst =
+            String::from(r#"<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#);
         for si in shared_strings {
             sst.push_str("<si>");
             sst.push_str(si);
@@ -688,7 +685,7 @@ proptest! {
         if has_rt {
             table_json["rowTitlesDataSet"] = json!("ds-rt");
         }
-        let mut builder = ExternalArchiveZipBuilder::new("GuardPrism")
+        let mut builder = ExternalArchiveZipBuilder::new("GuardArchive")
             .data_sheet_custom(
                 "d-1",
                 json!({
@@ -749,7 +746,7 @@ proptest! {
                 assert_cell_matches(
                     &actual,
                     &exp_y[r][s],
-                    &format!("prism Y(r={r}, s={s}, x_fmt={x_fmt}, y_fmt={y_fmt}, missing_x={missing_x_json})"),
+                    &format!(".prism Y(r={r}, s={s}, x_fmt={x_fmt}, y_fmt={y_fmt}, missing_x={missing_x_json})"),
                 )?;
             }
         }
@@ -796,10 +793,10 @@ proptest! {
                         prop_assert!(approx_eq(actual_x, expected_x), "series X({}) mismatch: actual={} expected={}", r, actual_x, expected_x);
                     }
                 } else {
-                    assert_cell_matches(&x0, &exp_x0[r], &format!("prism X0(r={r}, x_fmt={x_fmt})"))?;
+                    assert_cell_matches(&x0, &exp_x0[r], &format!(".prism X0(r={r}, x_fmt={x_fmt})"))?;
                     if matches!(x_kind, 1 | 2) {
                         let x1 = xy.x_cells.get(r).and_then(|row| row.get(1)).cloned().unwrap_or_else(Cell::empty);
-                        assert_cell_matches(&x1, &exp_x1[r], &format!("prism X1(r={r}, x_fmt={x_fmt})"))?;
+                        assert_cell_matches(&x1, &exp_x1[r], &format!(".prism X1(r={r}, x_fmt={x_fmt})"))?;
                     }
                 }
             }
@@ -807,7 +804,7 @@ proptest! {
                 let fm = ds.format_metadata.as_ref().ok_or_else(|| TestCaseError::fail("date_se lost format_metadata (CB-2038)"))?;
                 prop_assert_eq!(fm.x_error_cells.len(), rows, "date_se end-date count mismatch (CB-2038)");
                 for r in 0..rows {
-                    assert_cell_matches(&fm.x_error_cells[r], &exp_x1[r], &format!("prism date_se end_date(r={r})"))?;
+                    assert_cell_matches(&fm.x_error_cells[r], &exp_x1[r], &format!(".prism date_se end_date(r={r})"))?;
                 }
                 prop_assert!(
                     warn_mentions(&rep.warnings, "date_se"),
@@ -825,7 +822,7 @@ proptest! {
 
         // FormatRegistry must preserve the exact document and warnings.
         let reg = FormatRegistry::default_registry();
-        let warned = reg.import_document_bytes("prism", &zip, &ImportOptions::default()).unwrap();
+        let warned = reg.import_document_bytes(curvebook_format::registry::DESC_PRISM.id, &zip, &ImportOptions::default()).unwrap();
         let (reg_doc, reg_warnings) = warned.into_parts();
         prop_assert_eq!(&reg_doc.data_sheets, &rep.document.data_sheets);
         prop_assert_eq!(reg_warnings.len(), rep.warnings.len());
@@ -1142,7 +1139,7 @@ proptest! {
             .data_sheet_custom("d-1", json!({ "uid": "d-1", "title": "Data", "table": t }), Some(("t-1", csv.as_bytes())))
             .json_entry("data/sets/ds-y.json", json!({ "title": "Y", "replicates": [{ "valueType": "real" }] }))
             .build();
-        let rep = import_prism_bytes(&zip).map_err(|e| TestCaseError::fail(format!("prism missing-x failed: {e}")))?;
+        let rep = import_prism_bytes(&zip).map_err(|e| TestCaseError::fail(format!(".prism missing-x failed: {e}")))?;
         prop_assert!(rep.document.data_sheets.is_empty(), "missing X without format must skip table, got {:?}", rep.document.data_sheets);
         prop_assert!(warn_mentions(&rep.warnings, "ds-gone"), "missing X warning must name ds-gone: {:?}", rep.warnings);
 
@@ -1168,7 +1165,7 @@ proptest! {
             .json_entry("data/sets/ds-sx.json", json!({ "title": "Time", "replicates": [{ "valueType": "date" }, { "valueType": "date" }] }))
             .json_entry("data/sets/ds-sy.json", json!({ "title": "Cohort", "replicates": [{ "valueType": "int" }] }))
             .build();
-        let surv_rep = import_prism_bytes(&surv_zip).map_err(|e| TestCaseError::fail(format!("prism survival failed: {e}")))?;
+        let surv_rep = import_prism_bytes(&surv_zip).map_err(|e| TestCaseError::fail(format!(".prism survival failed: {e}")))?;
         prop_assert!(
             warn_mentions(&surv_rep.warnings, "end date"),
             "survival date_se must warn about dropped end dates: {:?}",

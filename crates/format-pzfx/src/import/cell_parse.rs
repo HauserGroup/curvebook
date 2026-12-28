@@ -1,9 +1,9 @@
-use curvebook_doc::{Cell, CellValue, SubcolumnMode, TableKind, XColumnMode};
+use curvebook_doc::{Cell, CellValue, SubcolumnMode, TableKind, XColumnMode, XTimeDisplayFormat};
 use curvebook_format_core::error::{ImportWarning, ImportWarningKind};
 use curvebook_format_core::xml::XmlElement;
 
 use crate::export::{is_curvebook_created_label, is_legacy_curvebook_created_label};
-use crate::richtext::{pzfx_element_has_nonempty_script, pzfx_element_to_markup, pzfx_element_to_plain_text};
+use crate::richtext::{attr_ci, pzfx_element_has_nonempty_script, pzfx_element_to_markup, pzfx_element_to_plain_text};
 
 use super::sheet_id::{clamp_title, is_truthy_attr};
 use super::summary_format::{detect_decimal_separator_attr, extract_element_title, table_attr_or_x_prop};
@@ -722,12 +722,7 @@ fn extract_subcolumn_cells_with_stats(sub_el: &XmlElement, opts: CellParseOption
     (cells, stats)
 }
 
-pub(super) fn warn_x_advanced_excluded_start_dates(
-    adv_el: &XmlElement,
-    table_id: &str,
-    row_count: usize,
-    warnings: &mut Vec<ImportWarning>,
-) {
+pub(super) fn warn_x_advanced_excluded_start_dates(adv_el: &XmlElement, table_id: &str, row_count: usize, warnings: &mut Vec<ImportWarning>) {
     let col_excl = element_is_excluded(adv_el);
     let dropped = if let Some(sub_el) = adv_el.children_named("Subcolumn").next() {
         let sub_excl = col_excl || element_is_excluded(sub_el);
@@ -944,4 +939,67 @@ pub(super) fn emit_table_numeric_cell_warnings(warnings: &mut Vec<ImportWarning>
             ),
         ));
     }
+}
+
+/// A finite number written exactly as CurveBook writes it, so reading it as a number loses nothing.
+fn canonical_number(raw: &str) -> Option<f64> {
+    raw.parse::<f64>().ok().filter(|v| v.is_finite() && v.to_string() == raw)
+}
+
+pub(super) fn parse_x_advanced_time_display(
+    table_el: &XmlElement,
+    adv_el: &XmlElement,
+    table_id: &str,
+    row_count: usize,
+    warnings: &mut Vec<ImportWarning>,
+) -> (Option<XTimeDisplayFormat>, Option<Vec<Cell>>) {
+    let title = extract_element_title(adv_el).map(|raw| clamp_title(&raw, table_id, warnings)).filter(|s| !s.is_empty());
+    let display_decimals = super::parse_display_decimals_u8(adv_el);
+    let format_hint = attr_ci(adv_el, "xformat")
+        .or_else(|| attr_ci(adv_el, "format"))
+        .or_else(|| attr_ci(table_el, "xformat"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw| clamp_title(raw, table_id, warnings));
+    let mut raw_subs = extract_raw_subcolumn_strings(adv_el).into_iter();
+    warn_x_advanced_excluded_start_dates(adv_el, table_id, row_count, warnings);
+    let mut formatted_labels = raw_subs
+        .next()
+        .map(|raw_col| {
+            raw_col
+                .into_iter()
+                .take(row_count)
+                .map(|raw| clamp_title(raw.trim(), &format!("table `{table_id}` XAdvancedColumn"), warnings))
+                .collect::<Vec<String>>()
+        })
+        .unwrap_or_default();
+    if formatted_labels.iter().all(|s| s.is_empty()) {
+        formatted_labels.clear();
+    }
+    // Beside real dates, entries such as `9.10` are dates too; beside plain numbers they are numbers.
+    let first_is_numeric = !formatted_labels.is_empty() && formatted_labels.iter().all(|s| s.is_empty() || canonical_number(s).is_some());
+    let end_dates = adv_el.children_named("Subcolumn").nth(1).and_then(|sub_el| {
+        let sub_excluded = element_is_excluded(sub_el);
+        let mut cells: Vec<Cell> = sub_el
+            .children_named("d")
+            .take(row_count)
+            .map(|d_el| {
+                let s = clamp_title(pzfx_element_to_markup(d_el).trim(), &format!("table `{table_id}` XAdvancedColumn"), warnings);
+                let number = canonical_number(&s).filter(|_| first_is_numeric);
+                let value = match number {
+                    Some(v) => CellValue::Number(v),
+                    None if s.is_empty() => CellValue::Empty,
+                    None => CellValue::Text(s),
+                };
+                Cell { value, excluded: sub_excluded || element_is_excluded(d_el) }
+            })
+            .collect();
+        if cells.iter().all(|c| c.is_empty() && !c.excluded) {
+            return None;
+        }
+        cells.resize(row_count, Cell::empty());
+        Some(cells)
+    });
+    let td = XTimeDisplayFormat { title, display_decimals, format_hint, formatted_labels };
+    ((!td.is_empty()).then_some(td), end_dates)
 }

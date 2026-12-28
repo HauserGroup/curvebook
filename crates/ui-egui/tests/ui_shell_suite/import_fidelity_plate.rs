@@ -327,9 +327,8 @@ fn assert_preview_preserves_alignment(case: &PlateCase, context: &str) {
         for c in 0..shown_data_cols {
             let cell_text = row[c + col_offset].trim();
             if let Some(want) = exp_plate[r * pcols + c] {
-                let got: f64 = cell_text
-                    .parse()
-                    .unwrap_or_else(|e| panic!("{context}: row {r} col {c} expected {want}, got text {cell_text:?} ({e})"));
+                let got: f64 =
+                    cell_text.parse().unwrap_or_else(|e| panic!("{context}: row {r} col {c} expected {want}, got text {cell_text:?} ({e})"));
                 assert!((got - want).abs() < 1e-9, "{context}: preview cell ({r},{c}) got {got} want {want}");
             } else if c == 0 {
                 if let Col0Mode::UniformFlag(flag) = case.col0 {

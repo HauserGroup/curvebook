@@ -660,9 +660,8 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
             doc.add_info_sheet(info)?;
             sync_info_linked_data_sheets(doc, &HashSet::new());
         }
-        import_warnings.extend(
-            multi.warnings.iter().filter(|w| convert_unit.is_none() || !is_xy_temporal_x_warning(w)).map(format_import_warning_text),
-        );
+        import_warnings
+            .extend(multi.warnings.iter().filter(|w| convert_unit.is_none() || !is_xy_temporal_x_warning(w)).map(format_import_warning_text));
         (primary.0, primary.1, None)
     };
 
