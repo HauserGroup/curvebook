@@ -15,6 +15,7 @@ use super::remap_rows::resolve_factorial_multiplicity_target_factor;
 pub(crate) struct SourceRemapMeta {
     pub(crate) row_count: Option<usize>,
     pub(crate) mv_numeric_cols: Vec<usize>,
+    pub(crate) is_xy: bool,
 }
 
 impl SourceRemapMeta {
@@ -28,7 +29,7 @@ impl SourceRemapMeta {
                 .collect(),
             _ => Vec::new(),
         };
-        Self { row_count: Some(ds.archetype.row_count()), mv_numeric_cols }
+        Self { row_count: Some(ds.archetype.row_count()), mv_numeric_cols, is_xy: ds.kind() == TableKind::Xy }
     }
 }
 
@@ -82,8 +83,8 @@ pub(crate) fn remap_analysis_spec_for_conversion(
         ));
     }
     let selected_is_empty = spec.selected_data_sets.is_empty();
-    let materialized_two_group_default = materialize_shifted_two_group_defaults(spec, plan, source_meta);
-    if !materialized_two_group_default {
+    let materialized_first_columns = materialize_shifted_first_columns(spec, plan, source_meta);
+    if !materialized_first_columns {
         match plan.map_selected_data_sets(&spec.selected_data_sets) {
             Ok((new_sel, sel_note)) => {
                 spec.selected_data_sets = new_sel;
@@ -110,7 +111,7 @@ pub(crate) fn remap_analysis_spec_for_conversion(
     Ok(())
 }
 
-const fn two_group_method_is_one_sample(method: curvebook_doc::TwoGroupMethod) -> bool {
+pub(super) const fn two_group_method_is_one_sample(method: curvebook_doc::TwoGroupMethod) -> bool {
     use curvebook_doc::TwoGroupMethod;
     match method {
         TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::OneSampleRatioT { .. } => true,
@@ -131,22 +132,28 @@ const fn two_group_method_is_one_sample(method: curvebook_doc::TwoGroupMethod) -
     }
 }
 
-/// When a wide `TwoGroupComparison` has an empty `selected_data_sets` (which implicitly selects
-/// the first 1 or 2 data columns) and a column edit shifts those columns, materialize the mapped
-/// column indices so the test keeps comparing the original groups (`CB-1644`).
-fn materialize_shifted_two_group_defaults(spec: &mut AnalysisSpec, plan: &ConversionColPlan, source_meta: &SourceRemapMeta) -> bool {
+/// When a wide `TwoGroupComparison`, ROC curve or set of row t tests has an empty `selected_data_sets`
+/// (which implicitly selects the first columns, or splits all columns into two halves) and a column edit shifts those columns, materialize the mapped
+/// column indices so the analysis keeps comparing the original groups (`CB-1644`).
+fn materialize_shifted_first_columns(spec: &mut AnalysisSpec, plan: &ConversionColPlan, source_meta: &SourceRemapMeta) -> bool {
     if !spec.selected_data_sets.is_empty() || plan.x_injected_at_col0 {
         return false;
     }
-    let AnalysisKind::TwoGroupComparison(tg) = &spec.kind else {
-        return false;
+    let required = match &spec.kind {
+        AnalysisKind::TwoGroupComparison(tg) if tg.mv_group_column.is_none() && tg.mv_response_column.is_none() => {
+            if two_group_method_is_one_sample(tg.method) { 1 } else { 2 }
+        }
+        AnalysisKind::RocCurve(_) => 2,
+        // Tables with replicates compare the first two data sets; other tables compare two halves of all columns.
+        AnalysisKind::MultipleRowTTests(_) => match plan.target_table_kind {
+            TableKind::Grouped | TableKind::Xy => 2,
+            TableKind::MultipleVariables => source_meta.mv_numeric_cols.len(),
+            _ => plan.cols.len(),
+        },
+        _ => return false,
     };
-    if tg.mv_group_column.is_some() || tg.mv_response_column.is_some() {
-        return false;
-    }
-    let required = if two_group_method_is_one_sample(tg.method) { 1 } else { 2 };
     let default_cols: Vec<usize> = match plan.target_table_kind {
-        TableKind::Column => {
+        TableKind::Column | TableKind::Grouped | TableKind::Xy => {
             if plan.cols.len() < required {
                 return false;
             }
@@ -160,7 +167,7 @@ fn materialize_shifted_two_group_defaults(spec: &mut AnalysisSpec, plan: &Conver
         }
         _ => return false,
     };
-    let Ok(mapped) = plan.map_col_list(&default_cols, "TwoGroupComparison default columns") else {
+    let Ok(mapped) = plan.map_col_list(&default_cols, "default columns") else {
         return false;
     };
     if mapped != default_cols && mapped.len() == required {
@@ -398,6 +405,26 @@ fn remap_multivariate_kind_columns(spec: &mut MultivariateSpec, plan: &Conversio
     }
 }
 
+/// Renumber a column that counts the X column of an XY table as 0 and data set `i` as `i + 1`.
+/// Other tables have no such X column, so there the number is the data set itself.
+fn map_x_then_y_column(column: &mut usize, plan: &ConversionColPlan, source_meta: &SourceRemapMeta, role_desc: &str, err: &mut Option<String>) {
+    let to_xy = plan.target_table_kind == TableKind::Xy;
+    let data_set = if source_meta.is_xy { column.checked_sub(1) } else { Some(*column) };
+    match data_set {
+        // X stays X, or becomes the first column of a table without X.
+        None if to_xy || plan.x_injected_at_col0 => {}
+        Some(i) if to_xy && matches!(plan.cols.get(i), Some(ColMapTarget::MovedToX)) => *column = 0,
+        Some(mut i) => {
+            plan.map_one_or_oob(&mut i, role_desc, err);
+            *column = i.saturating_add(usize::from(to_xy));
+        }
+        None => {
+            *column = plan.oob_index();
+            err.get_or_insert_with(|| format!("{role_desc} (X) cannot be mapped after conversion"));
+        }
+    }
+}
+
 fn remap_analysis_kind_columns(
     kind: &mut AnalysisKind,
     plan: &ConversionColPlan,
@@ -428,13 +455,18 @@ fn remap_analysis_kind_columns(
             plan.map_opt_or_oob(&mut spec.mv_group_column, "mv_group_column", err);
             plan.map_opt_or_oob(&mut spec.mv_response_column, "mv_response_column", err);
         }
+        // X against the first Y column has the fixed numbers 0 and 1, which hold while that column stays first.
+        AnalysisKind::BlandAltman(spec)
+            if spec.xy_compare_x_vs_y == Some(true)
+                && plan.target_table_kind == TableKind::Xy
+                && matches!(plan.cols.first(), Some(ColMapTarget::Exact(0))) => {}
         AnalysisKind::BlandAltman(spec) => {
             plan.map_one_or_oob(&mut spec.column_a, "BlandAltman column_a", err);
             plan.map_one_or_oob(&mut spec.column_b, "BlandAltman column_b", err);
         }
         AnalysisKind::PassingBablok(spec) => {
-            plan.map_one_or_oob(&mut spec.x_column, "PassingBablok x_column", err);
-            plan.map_one_or_oob(&mut spec.y_column, "PassingBablok y_column", err);
+            map_x_then_y_column(&mut spec.x_column, plan, source_meta, "PassingBablok x_column", err);
+            map_x_then_y_column(&mut spec.y_column, plan, source_meta, "PassingBablok y_column", err);
         }
         AnalysisKind::PValueStack(spec) => plan.map_opt_or_oob(&mut spec.column, "PValueStack column", err),
         AnalysisKind::FactorialAnova(spec) => {
@@ -518,6 +550,10 @@ fn remap_analysis_kind_columns(
             nl.mv_x_columns = plan.map_col_list_or_oob(&nl.mv_x_columns, "NonlinearRegression mv_x_columns", err);
             plan.map_opt_or_oob(&mut nl.mv_y_column, "NonlinearRegression mv_y_column", err);
             nl.mv_y_columns = plan.map_col_list_or_oob(&nl.mv_y_columns, "NonlinearRegression mv_y_columns", err);
+            // With group columns the curves are levels, which follow their names (see `group_refs`).
+            if plan.target_table_kind == TableKind::MultipleVariables && !nl.mv_group_columns.is_empty() {
+                return;
+            }
             for rule in &mut nl.parameter_rules {
                 if let ParameterScope::PerDatasetConstant(pairs) = &mut rule.scope {
                     for (col, _) in pairs.iter_mut() {

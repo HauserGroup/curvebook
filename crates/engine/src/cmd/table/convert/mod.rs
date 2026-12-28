@@ -4,13 +4,14 @@ mod col_plan;
 mod impact;
 mod remap_analysis;
 mod remap_graph;
+mod remap_results;
 mod remap_rows;
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BaselineKind, DataSetColumn, DataSheet, DocError, InternalLinkKind, LinkSource, LinkedDataRegion, ProjectDocument,
-    SheetId, TableArchetype, TableKind, TransformAnalysisSpec,
+    SheetId, TableArchetype, TableKind, TransformAnalysisSpec, renumber_result_quotes,
 };
 use curvebook_transform::{convert_datasheet_archetype, preview_datasheet_conversion};
 use schemars::JsonSchema;
@@ -24,6 +25,7 @@ use self::remap_analysis::analysis_references_sheet;
 pub(crate) use self::remap_analysis::{SourceRemapMeta, remap_analysis_spec_for_conversion};
 use self::remap_graph::{ConvertedSheetBounds, graph_references_sheet};
 pub(crate) use self::remap_graph::{GraphRemapContext, remap_graph_spec_for_conversion};
+use self::remap_results::{moved_number, numbers_values_by_column, renumber_frozen_result};
 pub(crate) use self::remap_rows::{PreselectedCells, RowMap, remap_dependents_for_row_edit};
 use super::super::Ctx;
 use super::super::helpers::{bad_input, ensure_sheet_not_frozen, parse_sheet_id};
@@ -336,6 +338,7 @@ fn remap_result_and_graph_dependents(
     while let Some((curr_id, curr_plan, curr_meta, curr_bounds)) = queue.pop_front() {
         let mut next_children: Vec<(SheetId, ConversionColPlan, SourceRemapMeta, Option<ConvertedSheetBounds>)> = Vec::new();
         let mut unmappable_children: Vec<SheetId> = Vec::new();
+        let mut renumbered_results: Vec<SheetId> = Vec::new();
         let curr_non_identity = !is_identity_col_plan(&curr_plan);
 
         for rs in &mut doc.result_sheets {
@@ -349,6 +352,17 @@ fn remap_result_and_graph_dependents(
             }
             if is_direct_child {
                 rs.comparison_cells.retain_mut(|c| curr_plan.map_one(c.cell.column, "compared cell").map(|column| c.cell.column = column).is_ok());
+            }
+            // A conversion that turns a column into X leaves a frozen result, and what quotes it, untouched.
+            let renumbers = curr_non_identity && (!rs.frozen || curr_plan.keeps_comparison_brackets());
+            if let Some(old_spec) = old_spec_opt.as_ref().filter(|_| renumbers) {
+                let by_column = numbers_values_by_column(old_spec, &curr_plan, &curr_meta);
+                if by_column {
+                    renumbered_results.push(rs.id.clone());
+                }
+                if rs.frozen {
+                    renumber_frozen_result(rs, &curr_plan, by_column, curr_meta.row_count);
+                }
             }
             for outlier in &mut rs.eliminated_outliers {
                 if outlier.sheet_id == curr_id
@@ -375,6 +389,10 @@ fn remap_result_and_graph_dependents(
                     unmappable_children.push(rs.id.clone());
                 }
             }
+        }
+
+        for id in &renumbered_results {
+            renumber_result_quotes(doc, id, |number| moved_number(&curr_plan, number));
         }
 
         let graph_ctx =

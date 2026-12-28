@@ -4,11 +4,11 @@
 //! Used both by external archive import sanitization and by project-merge collision renumbering
 //! so every `SheetId`-bearing field in the document model is handled in one canonical place.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::analysis::AnalysisKind;
 use crate::graph::{GraphAnnotation, GraphSheet, GraphSpec};
-use crate::ids::{FloatingNote, HookSource, ParsedHookToken, SheetId, parse_hook_token_borrowed};
+use crate::ids::{FloatingNote, HookSource, ParsedHookToken, SheetId, extract_template_hooks, parse_hook_token_borrowed};
 use crate::layout::{LayoutItem, LayoutSheet, LayoutSpec};
 use crate::links::{DataSheet, LinkSource};
 use crate::project::ProjectDocument;
@@ -307,6 +307,91 @@ fn rewrite_hook_token(raw_inner: &str, remap: &BTreeMap<SheetId, SheetId>) -> Op
         }
     }
     None
+}
+
+/// Split the curve number off a key such as `Slope [DS2]`, counting from zero.
+fn split_curve_suffix(key: &str) -> Option<(&str, usize)> {
+    let (name, number) = key.trim().strip_suffix(']')?.rsplit_once(" [DS")?;
+    Some((name, number.parse::<usize>().ok()?.checked_sub(1)?))
+}
+
+/// Move the data-set number of a result value, and the same number inside a key such as `Slope [DS2]`.
+pub fn renumber_scalar_reference(key: &mut String, data_set_index: &mut Option<usize>, mut to: impl FnMut(usize) -> usize) {
+    if let Some(number) = data_set_index {
+        *number = to(*number);
+    }
+    if let Some((name, number)) = split_curve_suffix(key) {
+        *key = format!("{name} [DS{}]", to(number).saturating_add(1));
+    }
+}
+
+/// Data-set numbers that texts and analysis settings use to quote values of result `id`.
+#[must_use]
+pub fn quoted_data_set_numbers(doc: &ProjectDocument, id: &SheetId) -> BTreeSet<usize> {
+    let mut numbers = BTreeSet::new();
+    let mut add = |hooks: Vec<HookSource>| {
+        for hook in hooks {
+            if let HookSource::ResultScalar { result_sheet_id, parameter_key, data_set_index } = hook
+                && result_sheet_id == *id
+            {
+                numbers.extend(data_set_index);
+                numbers.extend(split_curve_suffix(&parameter_key).map(|(_, number)| number));
+            }
+        }
+    };
+    let data_notes = doc.data_sheets.iter().map(|s| &s.floating_notes);
+    let info_notes = doc.info_sheets.iter().map(|s| &s.floating_notes);
+    let result_notes = doc.result_sheets.iter().map(|s| &s.floating_notes);
+    let graph_notes = doc.graph_sheets.iter().map(|s| &s.floating_notes);
+    let layout_notes = doc.layout_sheets.iter().map(|s| &s.floating_notes);
+    for note in data_notes.chain(info_notes).chain(result_notes).chain(graph_notes).chain(layout_notes).flatten() {
+        add(extract_template_hooks(&note.body_markdown));
+    }
+    doc.info_sheets.iter().for_each(|s| add(extract_template_hooks(&s.notes_markdown)));
+    doc.graph_sheets.iter().for_each(|s| add(s.spec.inline_hooks()));
+    doc.layout_sheets.iter().for_each(|s| add(s.spec.inline_hooks()));
+    doc.result_sheets.iter().for_each(|s| add(s.analysis.kind.hooked_sources()));
+    numbers
+}
+
+/// Move the data-set numbers that texts and analysis settings use to quote values of result `id`.
+pub fn renumber_result_quotes(doc: &mut ProjectDocument, id: &SheetId, to: impl Fn(usize) -> usize) {
+    let in_text = |text: &mut String| {
+        rewrite_inline_hooks(text, |raw_inner| match parse_hook_token_borrowed(raw_inner) {
+            Some(ParsedHookToken::ResultScalar { sheet, mut data_set_index, param }) if sheet == id.as_str() => {
+                let mut key = param.to_owned();
+                renumber_scalar_reference(&mut key, &mut data_set_index, &to);
+                let number = data_set_index.map(|n| format!("{n}:")).unwrap_or_default();
+                Some(format!("{{{{result:{id}:{number}{key}}}}}"))
+            }
+            _ => None,
+        });
+    };
+    for ds in &mut doc.data_sheets {
+        visit_floating_notes_mut(&mut ds.floating_notes, in_text);
+    }
+    for info in &mut doc.info_sheets {
+        in_text(&mut info.notes_markdown);
+        visit_floating_notes_mut(&mut info.floating_notes, in_text);
+    }
+    for rs in &mut doc.result_sheets {
+        visit_floating_notes_mut(&mut rs.floating_notes, in_text);
+        rs.analysis.kind.visit_hooks_mut(|hook| {
+            if let HookSource::ResultScalar { result_sheet_id, parameter_key, data_set_index } = hook
+                && result_sheet_id == id
+            {
+                renumber_scalar_reference(parameter_key, data_set_index, &to);
+            }
+        });
+    }
+    for gs in &mut doc.graph_sheets {
+        gs.spec.visit_text_fields_mut(in_text);
+        visit_floating_notes_mut(&mut gs.floating_notes, in_text);
+    }
+    for ls in &mut doc.layout_sheets {
+        visit_layout_spec_text_fields_mut(&mut ls.spec, in_text);
+        visit_floating_notes_mut(&mut ls.floating_notes, in_text);
+    }
 }
 
 fn pin_unscoped_info_tokens(text: &mut String, default_info_id: &SheetId) {

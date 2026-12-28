@@ -6,7 +6,7 @@ States: `open` (no guard yet), `guarded` (guard on `main`), `partial` (guard on 
 
 | Class | State | Rule |
 |---|---|---|
-| [table-edits](#table-edits) | `open` | Editing a table's layout never changes which groups an analysis or graph compares |
+| [table-edits](#table-edits) | `partial` | Editing a table's layout never changes which groups an analysis or graph compares |
 | [import-fidelity](#import-fidelity) | `open` | Every value in a file is imported unchanged, or the user is told |
 | [untouched-dialogs](#untouched-dialogs) | `open` | Confirming a dialog without an edit changes nothing |
 | [same-everywhere](#same-everywhere) | `open` | The same request gives the same result from every entry point |
@@ -23,7 +23,9 @@ After a sort, an inserted or appended row, an inserted column, a level reorder, 
 | `CB-1640` sorting or inserting rows · `CB-1641` inserting a column in a grouped table · `CB-1642` the same through a transformed copy · `CB-1643` reordering levels | `2b4a344b1` |
 | `CB-2106` ANCOVA control · `CB-2107` control that switches between row and column · `CB-2118` brackets in grouped bars | `a15b25938` |
 
-**Extend:** `crates/engine/tests/core_suite/session_invariant_fuzzer.rs`. It already runs random command sequences, but none of its steps sorts rows, inserts rows or columns, or reorders levels. `group_references.rs` in the same folder has fixed cases and helpers that read group names. The fuzzer file is close to the size limit, so put new code in a sibling module.
+**Guard:** `crates/engine/tests/core_suite/table_edit_invariants.rs` ([run of 2026-12-28](runs/2026-12-28-table-edits.md)). It applies every single layout edit, then random sequences, to tables that carry many analyses, and compares everything by name. Add a new analysis or setting to one of its tables. `group_references.rs` in the same folder has fixed cases.
+
+**Known gaps:** open findings of that run that the guard does not cover: curve fits by group with selected curves, several responses or an equation on a graph (F9, F10, F17, F18), row t tests after appended columns (F11), transposed copies (F16), unfrozen copies (F21, F22), Monte Carlo tracked results (F20), settings left empty in MANOVA and stratified tables (F23), table conversion (F24), applied pipelines (F25), pivoted, selected and extracted copies (F26, F27, F29, F30), numbers quoted from fits by group with several responses (rest of F28), linked tables (F31 to F34), formulas in a copy of a copy (F35), what graphs of results draw (F36, F37, F39, F40, F41), baselines from rows (F38), and dialogs and the methods report (F43 to F48). Templates, merged projects and duplicated families were probed once and were right, but the guard does not cover them.
 
 ## import-fidelity
 

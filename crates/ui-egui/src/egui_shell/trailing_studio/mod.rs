@@ -256,6 +256,10 @@ pub struct MvFormulaStudioState {
     pub draft_dirty: bool,
     pub prev_selected_col: usize,
     pub saved_new_calc_draft: Option<(String, String)>,
+    /// Variable titles of `synced_sheet` when it was last shown; the column numbers above count these.
+    pub synced_titles: Vec<String>,
+    /// Title of the new calculated column that was just applied.
+    pub added_title: Option<String>,
     eval_cache: Option<mv_formula::MvFormulaEvalCache>,
 }
 
@@ -278,6 +282,8 @@ impl Default for MvFormulaStudioState {
             draft_dirty: false,
             prev_selected_col: 0,
             saved_new_calc_draft: None,
+            synced_titles: Vec::new(),
+            added_title: None,
             eval_cache: None,
         }
     }

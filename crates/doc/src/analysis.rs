@@ -688,7 +688,8 @@ pub struct AnalysisSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub study_intent: Option<StudyIntent>,
     /// Groups counted by the level numbers in `kind` (control, selected pairs, preselected cells) of an
-    /// analysis on a Multiple Variables table; empty when `kind` stores no such number.
+    /// analysis on a Multiple Variables table, or by a text that quotes one of its values; empty when there
+    /// is no such number.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub level_numbering: Vec<LevelNumbering>,
     /// Concrete statistical, regression, or transformation payload.

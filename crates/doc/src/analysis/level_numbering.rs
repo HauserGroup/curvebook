@@ -5,7 +5,7 @@
 //! are reordered or a value is excluded. [`LevelNumbering`] records which level each number stood
 //! for, so the numbers can be moved to the same levels in the current data.
 
-use super::{AnalysisKind, MultiplicityMethod, MultiplicitySpec, SurvivalAnalysisSpec};
+use super::{AnalysisKind, CurveContrastFamily, MultiplicityMethod, MultiplicitySpec, NonlinearFitSpec, ParameterScope, SurvivalAnalysisSpec};
 use crate::schema::{SchemaNode, array_schema, integer_schema, object_schema, string_schema};
 
 /// The groups that stored level numbers count, in counting order.
@@ -135,6 +135,20 @@ fn visit_multiplicity(mult: &mut MultiplicitySpec, scope: ReferenceScope, visit:
     }
 }
 
+/// Visit the control curve and the curves with a fixed parameter value.
+fn visit_curve_references(spec: &mut NonlinearFitSpec, visit: &mut dyn FnMut(&mut usize)) {
+    if let Some(contrasts) = &mut spec.parameter_contrasts
+        && let CurveContrastFamily::VsControl { control_dataset_index } = &mut contrasts.family
+    {
+        visit(control_dataset_index);
+    }
+    for rule in &mut spec.parameter_rules {
+        if let ParameterScope::PerDatasetConstant(constants) = &mut rule.scope {
+            constants.iter_mut().for_each(|(curve, _)| visit(curve));
+        }
+    }
+}
+
 /// Visit every stored number that counts levels of a Multiple Variables table.
 fn visit_level_references(kind: &mut AnalysisKind, visit: &mut dyn FnMut(ReferenceScope, &mut usize)) {
     match kind {
@@ -151,6 +165,9 @@ fn visit_level_references(kind: &mut AnalysisKind, visit: &mut dyn FnMut(Referen
         AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
             visit_multiplicity(multiplicity, ReferenceScope::Cell, visit);
         }
+        AnalysisKind::NonlinearRegression(spec) if !spec.mv_group_columns.is_empty() => {
+            visit_curve_references(spec, &mut |index| visit(ReferenceScope::Entry(0), index));
+        }
         _ => {}
     }
 }
@@ -163,6 +180,11 @@ pub fn has_level_references(kind: &AnalysisKind) -> bool {
         AnalysisKind::FactorialAnova(spec) => has_family(&spec.multiplicity) || !spec.preselected_pairs.is_empty(),
         AnalysisKind::Ancova(spec) => has_family(&spec.multiplicity),
         AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => has_family(multiplicity),
+        AnalysisKind::NonlinearRegression(spec) => {
+            !spec.mv_group_columns.is_empty()
+                && (spec.parameter_contrasts.as_ref().is_some_and(|c| matches!(c.family, CurveContrastFamily::VsControl { .. }))
+                    || spec.parameter_rules.iter().any(|rule| matches!(rule.scope, ParameterScope::PerDatasetConstant(_))))
+        }
         _ => false,
     }
 }

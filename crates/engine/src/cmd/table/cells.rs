@@ -160,9 +160,9 @@ fn cell_text_bytes(cell: &Cell) -> usize {
 /// non-finite values whose structured error format expects full validation).
 pub(crate) fn prepare_fast_set_cell_typed(doc: &ProjectDocument, p: &SetCellParams) -> Result<Option<FastSetCellPrep>, EngineError> {
     let sheet_id = parse_sheet_id(&p.sheet_id)?;
-    // A recalculation can renumber the groups of brackets, which the cell delta does not record.
+    // A recalculation can renumber the groups of brackets and quoted values, which the cell delta does not record.
     let has_cell_brackets = doc.graph_sheets.iter().any(|gs| gs.spec.comparisons.iter().any(|b| b.cells.is_some()));
-    if has_cell_brackets || crate::cmd::helpers::doc_has_point_overrides_for_sheet(doc, &sheet_id) {
+    if has_cell_brackets || crate::group_refs::has_quoted_levels(doc) || crate::cmd::helpers::doc_has_point_overrides_for_sheet(doc, &sheet_id) {
         return Ok(None);
     }
     let coord = p.coord.resolve()?;
