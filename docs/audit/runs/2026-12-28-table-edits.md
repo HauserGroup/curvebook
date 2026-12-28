@@ -1,6 +1,6 @@
 # 2026-12-28 · table-edits
 
-**Now:** step 4 of 6, searching without fixing · updated 12:20 · deadline 13:07 (extended by the user)
+**Now:** step 4 of 6, searching without fixing · updated 12:22 · deadline 13:07 (extended by the user)
 **So far:** guard proven (7 of 7 known bugs) · 26 found, 5 fixed, 21 open
 **Decisions for you:** 1. F5 · 2. F6 · 3. trend test and blank levels (see Findings)
 
@@ -28,6 +28,7 @@
 - 12:16 F26 and F27 found on pivoted copies. Bubble graphs, calculated columns, PCA, GLM, excluded outliers and histograms stay on the right columns.
 - 12:19 At the user's request, two agents search at the same time until 12:47: one the engine and drawing code, one the interface, reports and exports.
 - 12:20 The same probes on `main` (`86dfa7eb3`) and on the fixed code: 88 wrong results become 64. None is new, so no open finding comes from the fixes.
+- 12:22 Checked the entry above one by one, and its wording is corrected: the probes report 88 *differences* on `main` and 64 on the fixed code, some of them harmless, such as inverted ratios. All 64 also occur on `main`; 62 are identical, and two are the curve fit of F9, which now goes wrong in another way.
 
 ## Findings
 

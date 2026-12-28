@@ -25,7 +25,7 @@ After a sort, an inserted or appended row, an inserted column, a level reorder, 
 
 **Guard:** `crates/engine/tests/core_suite/table_edit_invariants.rs` ([run of 2026-12-28](runs/2026-12-28-table-edits.md)). It applies every single layout edit, then random sequences, to tables that carry many analyses, and compares everything by name. Add a new analysis or setting to one of its tables. `group_references.rs` in the same folder has fixed cases.
 
-**Known gaps:** open findings of that run that the guard does not cover: curve fits by group with selected curves, several responses or an equation on a graph (F9, F10, F17, F18), row t tests after appended columns (F11), transposed copies (F16), frozen results (F19, F21, F22), Monte Carlo tracked results (F20), and settings left empty in MANOVA and stratified tables (F23). Not examined: layouts, templates and merged projects.
+**Known gaps:** open findings of that run that the guard does not cover: curve fits by group with selected curves, several responses or an equation on a graph (F9, F10, F17, F18), row t tests after appended columns (F11), transposed copies (F16), frozen results (F19, F21, F22), Monte Carlo tracked results (F20), settings left empty in MANOVA and stratified tables (F23), table conversion (F24), applied pipelines (F25), and pivoted copies (F26, F27). Templates, merged projects and duplicated families were probed once and were right, but the guard does not cover them.
 
 ## import-fidelity
 
