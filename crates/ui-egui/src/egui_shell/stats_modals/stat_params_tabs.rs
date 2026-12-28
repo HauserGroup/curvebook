@@ -354,6 +354,11 @@ pub(in super::super) fn dunnett_control_options(
                     TableArchetype::MultipleVariables(mv) => {
                         fac.multifactor_columns.get(factor).and_then(|&c| mv.variables.get(c)).map(|v| format!("Dunnett Control Level ({})", v.title))
                     }
+                    TableArchetype::Grouped(_) if fac.three_way => {
+                        let factors = crate::egui_shell::stats_modals::factorial_question::factorial_factor_metadata(doc, spec, fac, locale);
+                        factors.iter().find(|(idx, _, _)| *idx == factor).map(|(_, lbl, _)| format!("Control Level ({lbl})"))
+                    }
+                    TableArchetype::Grouped(_) if factor == 0 => Some(format!("Control Level ({})", tr(locale, "stat_params.fac.row_factor"))),
                     _ => None,
                 };
                 return (title.unwrap_or_else(|| String::from("Dunnett Control Level")), levels.into_iter().nth(factor).unwrap_or_default());
@@ -365,36 +370,6 @@ pub(in super::super) fn dunnett_control_options(
                 if spec.selected_data_sets.is_empty() { (0..xy.data_sets.len()).collect() } else { spec.selected_data_sets.clone() };
             let options = selected.iter().filter_map(|&c| xy.data_sets.get(c)).map(|d| d.title.clone()).enumerate().collect();
             return (String::from("Dunnett Control Group Column"), options);
-        }
-        (AnalysisKind::FactorialAnova(fac), Some(TableArchetype::Grouped(_))) if fac.three_way => {
-            let factors = crate::egui_shell::stats_modals::factorial_question::factorial_factor_metadata(doc, spec, fac, locale);
-            let target = fac
-                .control_factor
-                .and_then(|tf| factors.iter().find(|(idx, _, _)| *idx == tf))
-                .or_else(|| factors.iter().find(|(_, _, lv)| lv.len() >= 2))
-                .or_else(|| factors.first());
-            if let Some((_, lbl, levels)) = target
-                && !levels.is_empty()
-            {
-                return (format!("Control Level ({lbl})"), levels.iter().cloned().enumerate().collect());
-            }
-        }
-        (AnalysisKind::FactorialAnova(fac), Some(TableArchetype::Grouped(g))) if !fac.three_way && fac.control_factor == Some(0) => {
-            let levels: Vec<(usize, String)> = (0..g.row_count())
-                .map(|r| {
-                    let lbl = g
-                        .row_titles
-                        .get(r)
-                        .map(String::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map_or_else(|| format!("Row {}", r + 1), str::to_owned);
-                    (r, lbl)
-                })
-                .collect();
-            if !levels.is_empty() {
-                return (format!("Control Level ({})", tr(locale, "stat_params.fac.row_factor")), levels);
-            }
         }
         _ => {}
     }

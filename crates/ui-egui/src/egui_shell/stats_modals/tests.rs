@@ -988,11 +988,12 @@ fn the_grouped_control_picker_names_the_group_that_is_compared() {
     fac.multiplicity.method = MultiplicityMethod::Dunnett { control_column: 1 };
     let spec = AnalysisSpec::new("res-fac", "grp-1", AnalysisKind::FactorialAnova(fac)).unwrap();
 
-    let names = |spec: &AnalysisSpec| super::stat_params::dunnett_control_options(&doc, spec).1.into_iter().map(|(_, name)| name).collect::<Vec<_>>();
+    let names =
+        |spec: &AnalysisSpec| super::stat_params::dunnett_control_options(&doc, spec, "en").1.into_iter().map(|(_, name)| name).collect::<Vec<_>>();
     let compared = |spec: &AnalysisSpec| {
         let AnalysisKind::FactorialAnova(f) = &spec.kind else { panic!("expected a factorial analysis") };
         let MultiplicityMethod::Dunnett { control_column } = f.multiplicity.method else { panic!("expected Dunnett") };
-        let shown = super::stat_params::dunnett_control_options(&doc, spec).1.into_iter().find(|(i, _)| *i == control_column).unwrap().1;
+        let shown = super::stat_params::dunnett_control_options(&doc, spec, "en").1.into_iter().find(|(i, _)| *i == control_column).unwrap().1;
         let result = curvebook_stats::run_analysis(&sheet, spec).unwrap();
         assert!(result.pairwise_comparisons.iter().all(|c| c.label_a.ends_with(&shown) || c.label_b.ends_with(&shown)), "{shown}");
         shown
