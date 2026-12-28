@@ -49,7 +49,7 @@ pub(super) fn compute_reshape_preview(app: &UiApp, state: &ImportState) -> Resha
         header_rows,
         has_row_titles: state.has_row_titles,
         parse_asterisk_exclusions: state.filter.parse_asterisk_exclusions,
-        missing_sentinels: Vec::new(),
+        missing_sentinels: state.filter.missing_sentinels.clone(),
     };
     let mut records = match parse_delimited_records(&clean, &opts) {
         Ok(r) => r,
@@ -106,7 +106,14 @@ pub(super) fn compute_reshape_preview(app: &UiApp, state: &ImportState) -> Resha
                 } else {
                     curvebook_doc::CellParseMode::Numeric
                 };
-                Cell::parse_import_token_with_mode(tok, eff_dec, thousands_sep, state.filter.parse_asterisk_exclusions, mode)
+                crate::import_state::preview_eval::parse_preview_cell_with_sentinels(
+                    tok,
+                    eff_dec,
+                    thousands_sep,
+                    state.filter.parse_asterisk_exclusions,
+                    &state.filter.missing_sentinels,
+                    mode,
+                )
             })
             .collect();
         raw_data_rows.push(raw_cols);
@@ -183,15 +190,17 @@ fn restore_tidy_asterisk_cells(grid: &mut [Vec<Cell>], originals: &[String]) {
 fn compute_tidy_pivot_preview(app: &UiApp, state: &ImportState, mut records: Vec<Vec<String>>) -> ReshapePreviewGrid {
     let st = &app.grid.import_reshape;
     let headers = if state.header_rows > 0 {
-        if records.len() < 2 {
+        let hdr_n = state.header_rows.min(records.len());
+        if records.len() <= hdr_n {
             return ReshapePreviewGrid {
                 headers: records.first().cloned().unwrap_or_default(),
                 row_labels: Vec::new(),
                 rows: Vec::new(),
-                validation_error: Some(String::from("Tidy CSV needs a header row and at least 1 data row.")),
+                validation_error: Some(String::from("Tidy CSV needs header row(s) and at least 1 data row.")),
             };
         }
-        records.remove(0)
+        let raw_hdr: Vec<Vec<String>> = records.drain(..hdr_n).collect();
+        if raw_hdr.len() > 1 { collapse_merged_header_rows(&raw_hdr) } else { raw_hdr.into_iter().next().unwrap_or_default() }
     } else {
         let col_count = records.iter().map(Vec::len).max().unwrap_or(0);
         if records.is_empty() || col_count == 0 {
@@ -223,12 +232,32 @@ fn compute_tidy_pivot_preview(app: &UiApp, state: &ImportState, mut records: Vec
         };
     };
 
+    let resolve_opt_col = |label: &str, name: &str| -> Result<Option<usize>, String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        find_col(trimmed).map(Some).ok_or_else(|| format!("{label} column `{trimmed}` not found in headers."))
+    };
+    let x_col = match resolve_opt_col("X", &x_name) {
+        Ok(c) => c,
+        Err(msg) => return ReshapePreviewGrid { headers, row_labels: Vec::new(), rows: Vec::new(), validation_error: Some(msg) },
+    };
+    let replicate_col = match resolve_opt_col("Replicate", &rep_name) {
+        Ok(c) => c,
+        Err(msg) => return ReshapePreviewGrid { headers, row_labels: Vec::new(), rows: Vec::new(), validation_error: Some(msg) },
+    };
+    let excluded_col = match resolve_opt_col("Excluded", &excl_name) {
+        Ok(c) => c,
+        Err(msg) => return ReshapePreviewGrid { headers, row_labels: Vec::new(), rows: Vec::new(), validation_error: Some(msg) },
+    };
+
     let mapping = curvebook_transform::TidyColumnMapping {
-        x_col: (!x_name.trim().is_empty()).then(|| find_col(&x_name)).flatten(),
+        x_col,
         group_col,
-        replicate_col: (!rep_name.trim().is_empty()).then(|| find_col(&rep_name)).flatten(),
+        replicate_col,
         value_col,
-        excluded_col: (!excl_name.trim().is_empty()).then(|| find_col(&excl_name)).flatten(),
+        excluded_col,
     };
     let target = match st.target_kind {
         TableKind::Column => TargetArchetypeKind::Column,
@@ -255,9 +284,7 @@ fn compute_tidy_pivot_preview(app: &UiApp, state: &ImportState, mut records: Vec
                 restore_tidy_asterisk_cells(&mut grid, &asterisk_originals);
                 let mut post_state = state.clone();
                 post_state.filter.row_window = None;
-                post_state.filter.col_window = None;
                 post_state.filter.decimate_every_k = None;
-                post_state.filter.unstack_group_column = None;
                 match apply_filter_and_placement_to_grid(hdrs, r_labels, grid, &post_state, &app.locale_preset) {
                     Ok((hdrs, r_labels, rows)) => ReshapePreviewGrid { headers: hdrs, row_labels: r_labels, rows, validation_error: None },
                     Err(err) => ReshapePreviewGrid { headers, row_labels: Vec::new(), rows: Vec::new(), validation_error: Some(err) },
@@ -342,6 +369,35 @@ fn apply_filter_and_placement_to_grid(
             row_labels.clear();
         }
     }
+    if let Some(rm) = &filter.row_match {
+        let target = rm.equals.trim();
+        let mut kept_rows = Vec::with_capacity(grid.len());
+        let mut kept_labels = Vec::with_capacity(row_labels.len());
+        for (r_idx, mut row) in grid.into_iter().enumerate() {
+            let matched = row.get(rm.column).is_some_and(|cell| {
+                let s = match &cell.value {
+                    CellValue::Empty => String::new(),
+                    CellValue::Number(v) => format!("{v}"),
+                    CellValue::Text(t) => t.clone(),
+                };
+                s.trim() == target
+            });
+            if matched {
+                if rm.drop_column && rm.column < row.len() {
+                    row.remove(rm.column);
+                }
+                kept_rows.push(row);
+                if let Some(lbl) = row_labels.get(r_idx) {
+                    kept_labels.push(lbl.clone());
+                }
+            }
+        }
+        if rm.drop_column && rm.column < headers.len() {
+            headers.remove(rm.column);
+        }
+        grid = kept_rows;
+        row_labels = kept_labels;
+    }
     if let Some((c0, c1)) = filter.col_window {
         for row in &mut grid {
             if c0 < row.len() {
@@ -394,6 +450,7 @@ fn apply_filter_and_placement_to_grid(
     }
 
     let pat = state.filter_pattern.trim().to_ascii_lowercase();
+    let spec_pat = state.filter.filter_pattern.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase);
     let effective_col_count = grid.iter().map(Vec::len).max().unwrap_or(0).max(headers.len());
     let pred = parse_simple_row_predicate(&state.exclude_predicate, &headers, effective_col_count, preset)?;
     for row in &mut grid {
@@ -402,9 +459,9 @@ fn apply_filter_and_placement_to_grid(
             if row_matches_pred && !cell.is_empty() {
                 cell.excluded = true;
             }
-            if !pat.is_empty() {
+            if !pat.is_empty() || spec_pat.is_some() {
                 let disp = format_cell_display(cell, preset).to_ascii_lowercase();
-                if disp.contains(&pat) {
+                if (!pat.is_empty() && disp.contains(&pat)) || spec_pat.as_deref().is_some_and(|sp| disp.contains(sp)) {
                     cell.excluded = true;
                 }
             }
@@ -427,8 +484,7 @@ fn apply_filter_and_placement_to_grid(
         if flat_len > curvebook_doc::MAX_SHEET_CELLS {
             return Err(format!("wrapped grid ({flat_len} cells) exceeds maximum of {} cells", curvebook_doc::MAX_SHEET_CELLS));
         }
-        let flat: Vec<Cell> = grid.into_iter().flatten().collect();
-        grid = flat.chunks(state.row_wrap_width).map(<[Cell]>::to_vec).collect();
+        grid = curvebook_transform::wrap_grid_rows_preserving_interior_blanks(grid, state.row_wrap_width, Cell::is_empty);
         headers = (0..state.row_wrap_width).map(default_column_label).collect();
         row_labels.clear();
     }

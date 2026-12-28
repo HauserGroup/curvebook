@@ -1,7 +1,7 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 5 of 6, Round 2 (`F38` committed, `F35` strict xfail pending Decision #2, `ui-fix-2` finishing) · updated 21:13 · deadline 00:08
-**So far:** guard proven (8 of 8 known bugs) · 40 found, 33 fixed, 1 left (decision)
+**Now:** step 5 of 6, all 39 actionable findings fixed (1 left for Decision #2), running final verification · updated 21:18 · deadline 00:08
+**So far:** guard proven (8 of 8 known bugs) · 40 found, 39 fixed, 1 left (Decision #2)
 **Decisions for you:** 1. Does any real third-party `.prism` fixture emit lone `["EXCLUDED"]` on a numeric `VariableDataSet` cell without `"NUMERIC"`? (CurveBook's own exporter uses lone `["EXCLUDED"]` for excluded numeric-looking text, so F15 uses sequential last-write-wins.) 2. Should untyped CSV/XLSX `MultipleVariables` columns with redundant leading-zero integer tokens (e.g. `"00123"`, `"0007"`, `"0042"`) infer `Categorical`/`Label` or emit a warning, or keep RFC-4180 numeric parsing per `xlsx_and_delimited.rs:458`? (`F35`)
 
 ## Log
@@ -57,6 +57,7 @@
 - 21:12 `engine-fix-2` (#135, #142) fixed **F30** (`csv.rs` 852 LOC, red-first: `expected warning naming dropped header row 1 of 2, got warnings=[]`) and **F34** (`tidy.rs` 350 LOC, red-first: `JSON replicate 1.5 with decimal_sep=',': Text("1.5") != Number(1.5)`). `clippy --lib -- -D warnings` exit 0; `cmd::table::import`: 6/6 passed. Audited **F35** and flagged as **Decisions for you #2** (conflicts with explicit RFC-4180 contract in `xlsx_and_delimited.rs:458-470` and `data_ingestion_locale_matrix.rs:1122-1126`; no code modified for F35).
 - 21:13 `format-guard` (#144) fixed **F38** in `crates/format-core/src/csv/decimal_comma.rs` (128 LOC, extracted from `import.rs` now 1,140 LOC; `mod.rs` +1) + `crates/format/tests/format_suite/import_fidelity_guard.rs` (1,297 LOC) with red-first evidence (`"Time,Y\n\"0:01\",1,5\n" emitted no decimal-comma warning: []`). `clippy --all-targets -- -D warnings` exit 0 (after clearing `clippy::indexing_slicing`); `format-core` 79/79 passed; `import_fidelity_guard_csv_` 6/6 passed.
 - 21:13 `format-guard` (#150) recorded **F35** as a strict expected failure in `crates/engine/tests/core_suite/import_fidelity_guard.rs` (1,394 LOC; fails loudly if F35 changes). `curvebook-engine --test core_suite import_fidelity_guard_`: **6/6 passed** in 0.01s.
+- 21:18 `ui-fix-2` (#153) fixed **F28**, **F31**, **F32**, **F33**, **F37** (noting `F37c`: kept `first_col_is_x = false` on `table.paste` into existing `Xy`, confirmed by `transform/src/import.rs:280`), and **F39** in `crates/ui-egui/src/import_state/` (`command_params.rs` 267, `commit/mod.rs` 414, `commit/paste.rs` 708, `commit/preview.rs` 675, `preview_eval.rs` 845, `tests.rs` 1,124 LOC) with red-first evidence for all 6. `clippy` 0 warnings; `ui-egui` lib: 40/40 passed; `import_fidelity_guard_plate_`: 7/7 passed.
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
@@ -232,8 +233,8 @@
 - Detected by: `engine-fix` (#92) verifying `blind-searcher`'s 2-column F21 repro.
 
 ### F28: UI reshape/paste commit silently drops exclusion flags when `parse_asterisk_exclusions == false`
-- Severity: P1 · State: open (queued for `ui-egui` after `reviewer-2`)
-- Location: `crates/ui-egui/src/import_state/commit/paste.rs:150,219,492-520`
+- Severity: P1 · State: fixed (passed `filter.parse_asterisk_exclusions` to `table.paste`/`table.importCsv` and generalized `restore_unexcluded_asterisk_cells` -> `restore_post_parse_cells` restoring `excluded: true` via `table.excludeCells` while keeping active `"foo*"` active; red-first verified, 40/40 lib tests pass, clippy clean)
+- Location: `crates/ui-egui/src/import_state/commit/paste.rs:150,219,492-520` (708 LOC)
 - What the user sees: Cells marked `excluded = true` in preview by `exclude_predicate`, `filter_pattern`, or upstream `excluded: true` serialize without `*` or `[excluded]:` when `preserve_asterisk == false`, committing silently as active (`excluded: false`) with zero warning.
 - Detected by: `blind-searcher-2` (#116).
 
@@ -250,20 +251,20 @@
 - Detected by: `blind-searcher-2` (#116).
 
 ### F31: Tidy pivot fast path routes `header_rows >= 2` into `table.importTidyLong` (hardcoded `header_rows: 1`)
-- Severity: P2 · State: open (queued for `ui-egui` after `reviewer-2`)
-- Location: `crates/ui-egui/src/import_state/commit/paste.rs:48-69`, `crates/engine/src/cmd/table/import/tidy.rs:158`
+- Severity: P2 · State: fixed (`is_fast_path_tidy_pivot` now requires `state.header_rows == 1`, empty `missing_sentinels`/`row_match`/`filter.filter_pattern`, and matching `x_col`/`replicate_col`/`excluded_col` buffers; `compute_tidy_pivot_preview` merges `header_rows > 1` via `collapse_merged_header_rows`; red-first verified, 40/40 lib tests pass, clippy clean)
+- Location: `crates/ui-egui/src/import_state/commit/paste.rs:48-69` (708 LOC), `commit/preview.rs` (675 LOC)
 - What the user sees: `is_fast_path_tidy_pivot` checks `state.header_rows > 0` instead of `== 1` (and ignores `x_col`/`replicate_col`/`excluded_col` text buffers), importing header row 1 as a data row with zero warning.
 - Detected by: `blind-searcher-2` (#116).
 
 ### F32: `filter.missing_sentinels` and `filter.filter_pattern` silently cleared on non-live CSV/paste commits
-- Severity: P2 · State: open (queued for `ui-egui` after `reviewer-2`)
-- Location: `crates/ui-egui/src/import_state/command_params.rs:193-196,226-229`, `commit/mod.rs:182-186`, `commit/paste.rs:321-323`, `preview_eval.rs:124-148`
+- Severity: P2 · State: fixed (`parse_preview_cell_with_sentinels` honors custom `missing_sentinels` in both `try_preview_grid` and `compute_reshape_preview`; `apply_filter_and_placement_to_grid` combines both `filter_pattern` fields; `ignored_non_live_filter_warnings` warns explicitly on non-live commits that cannot honor them; red-first verified, 40/40 lib tests pass, clippy clean)
+- Location: `crates/ui-egui/src/import_state/command_params.rs` (267 LOC), `commit/mod.rs` (414 LOC), `commit/paste.rs` (708 LOC), `commit/preview.rs` (675 LOC), `preview_eval.rs` (845 LOC)
 - What the user sees: Commit builders clear `missing_sentinels` and `filter_pattern` before `table.importCsv`/`table.paste`, and `preview_eval.rs` ignores custom sentinels (`"BDL"` stays text, pattern-matched cells stay active) with zero warning.
 - Detected by: `blind-searcher-2` (#116).
 
 ### F33: Silent filter drops and preview-vs-commit mismatches in reshape/tidy preview
-- Severity: P2 · State: open (queued for `ui-egui` after `reviewer-2`)
-- Location: `crates/ui-egui/src/import_state/commit/preview.rs:232-238,269-272,314-399`
+- Severity: P2 · State: fixed (misspelled/missing `x_col`/`replicate_col`/`excluded_col` now set `validation_error`; `compute_tidy_pivot_preview` preserves `col_window` and `unstack_group_column`; `apply_filter_and_placement_to_grid` applies `state.filter.row_match` and uses `wrap_grid_rows_preserving_interior_blanks`; red-first verified, 40/40 lib tests pass, clippy clean)
+- Location: `crates/ui-egui/src/import_state/commit/preview.rs:232-238,269-272,314-399` (675 LOC)
 - What the user sees: Misspelled/missing `x_col`/`replicate_col`/`excluded_col` silently become `None`; `compute_tidy_pivot_preview` clears `col_window`/`unstack_group_column`; `apply_filter_and_placement_to_grid` omits `row_match` and wraps blank lines instead of dropping them. Zero warning emitted.
 - Detected by: `blind-searcher-2` (#116).
 
@@ -286,9 +287,9 @@
 - Detected by: `reviewer-2` (#126).
 
 ### F37: `encode_delimited_cell_field` / `restore_unexcluded_asterisk_cells` whitespace, formula-guard, `Xy` col 0, and `NaN`/`Inf` edges
-- Severity: P2 · State: open (assigned to `ui-fix-2`)
-- Location: `crates/ui-egui/src/import_state/commit/paste.rs:197,491-527`, `commit/mod.rs:248-378`, `command_params.rs:158-193`
-- What the user sees: Leading/trailing whitespace cells (`" NA "`, `" * "`, `" foo* "`, `" foo "`) are unquoted and trimmed/coerced; leading formula-guard apostrophes (`"'=1+1"`) are stripped; `restore_unexcluded_asterisk_cells` hardcodes `first_col_is_x = false` on `table.paste` into existing `Xy`; `Number(NaN|Inf)` serializes as `""`.
+- Severity: P2 · State: fixed (quoted leading/trailing whitespace `t != t.trim()`; restored leading formula-guard apostrophes post-`table.importCsv` with `parse_asterisk_exclusion: false`; serialized non-finite `Number(NaN|Inf|-Inf)` as quoted text with explicit `ImportWarningItem`; added warning on `split_by_column` when `parse_asterisk_exclusions == false`; **F37c**: confirmed `first_col_is_x = false` is correct on `table.paste` into existing `Xy` because `transform/src/import.rs:280` sets `key_width = 0` when `import_layout == false`; red-first verified, 40/40 lib tests pass, clippy clean)
+- Location: `crates/ui-egui/src/import_state/commit/paste.rs:197,491-527` (708 LOC), `commit/mod.rs:248-378` (414 LOC), `command_params.rs:158-193` (267 LOC)
+- What the user sees: Leading/trailing whitespace cells (`" NA "`, `" * "`, `" foo* "`, `" foo "`) are unquoted and trimmed/coerced; leading formula-guard apostrophes (`"'=1+1"`) are stripped; `Number(NaN|Inf)` serializes as `""`.
 - Detected by: `reviewer-2` (#126).
 
 ### F38: `detect_decimal_comma_split_columns` misses quoted leading label, mid-row label, empty X, headerless label/missing/quoted, and thousands-dot + note
@@ -298,8 +299,8 @@
 - Detected by: `reviewer-2` (#126).
 
 ### F39: `first_column_holds_row_labels` still misaligns two width-mismatch plate shapes
-- Severity: P2 · State: open (assigned to `ui-fix-2`)
-- Location: `crates/ui-egui/src/import_state/preview_eval.rs:708-745`
+- Severity: P2 · State: fixed (`header_has_label_col && width + 1 == headers.len()` returns `false` and `headers_are_sequential_1_to_n && width == headers.len() + 1` returns `true`; red-first verified, 40/40 lib and 7/7 plate guard tests pass, clippy clean)
+- Location: `crates/ui-egui/src/import_state/preview_eval.rs:708-745` (845 LOC)
 - What the user sees: `headers = ["1",..,"12"]` (len 12) + width-13 rows with numeric row labels `["1", 101..112]` returns `false` (shifts right); `headers = ["Row","1",..,"12"]` (len 13) + width-12 rows with `"OVRFLW"` in col 0 returns `true` (drops well col 1).
 - Detected by: `reviewer-2` (#126).
 

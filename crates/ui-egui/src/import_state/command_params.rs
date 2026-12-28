@@ -1,10 +1,29 @@
 //! Engine command parameter builders and live-link specification synthesis for [`ImportState`].
 
-use curvebook_doc::{ColumnEqualsFilter, ImportLinkSpec, InternalLinkKind, LinkBorderColor, LinkSource, ProjectDocument, SheetId};
+use curvebook_doc::{ColumnEqualsFilter, ImportFilterSpec, ImportLinkSpec, InternalLinkKind, LinkBorderColor, LinkSource, ProjectDocument, SheetId};
 use curvebook_tools::ToolCommandIntent;
 use serde_json::{Value, json};
 
 use super::{ImportOriginKind, ImportState, SpreadsheetImportDestination};
+
+/// Return explicit user-visible warnings naming any non-live filter fields that engine commands
+/// (`table.importCsv` / `table.paste`) cannot apply directly.
+pub(super) fn ignored_non_live_filter_warnings(filter: &ImportFilterSpec) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let sentinels: Vec<&str> = filter.missing_sentinels.iter().map(String::as_str).filter(|s| !s.trim().is_empty()).collect();
+    if !sentinels.is_empty() {
+        warnings.push(format!(
+            "Non-live import command does not accept custom filter.missing_sentinels ({}); use a live link or pre-processed preview to apply them.",
+            sentinels.join(", ")
+        ));
+    }
+    if let Some(pat) = filter.filter_pattern.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        warnings.push(format!(
+            "Non-live import command does not accept filter.filter_pattern (`{pat}`); use a live link or pre-processed preview to apply it."
+        ));
+    }
+    warnings
+}
 
 impl ImportState {
     /// Build the [`LinkSource`] corresponding to Stage 1 settings.

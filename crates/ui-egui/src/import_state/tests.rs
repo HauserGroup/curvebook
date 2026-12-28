@@ -702,6 +702,30 @@ fn first_column_holds_row_labels_respects_row_width_mismatches() {
     row13.extend((101..=112).map(|v| v.to_string()));
     tbl_narrow.rows = vec![row13];
     assert!(preview_eval::first_column_holds_row_labels(&tbl_narrow, &en));
+
+    // F39a: headers 1..=12 (len 12) + width-13 rows with numeric row label "1" must return true.
+    let mut row13_num = vec![String::from("1")];
+    row13_num.extend((101..=112).map(|v| v.to_string()));
+    let tbl_wider_num = SpreadsheetPreviewTable {
+        headers: (1..=12).map(|c| c.to_string()).collect(),
+        rows: vec![row13_num],
+        total_rows: 1,
+        total_cols: 13,
+        ..SpreadsheetPreviewTable::default()
+    };
+    assert!(preview_eval::first_column_holds_row_labels(&tbl_wider_num, &en));
+
+    // F39b: headers ["Row", 1..=12] (len 13) + width-12 rows with "OVRFLW" in col 0 must return false.
+    let mut row12_ovr = vec![String::from("OVRFLW")];
+    row12_ovr.extend((102..=112).map(|v| v.to_string()));
+    let tbl_narrow_ovr = SpreadsheetPreviewTable {
+        headers: std::iter::once(String::from("Row")).chain((1..=12).map(|c| c.to_string())).collect(),
+        rows: vec![row12_ovr],
+        total_rows: 1,
+        total_cols: 12,
+        ..SpreadsheetPreviewTable::default()
+    };
+    assert!(!preview_eval::first_column_holds_row_labels(&tbl_narrow_ovr, &en));
 }
 
 #[test]
@@ -722,14 +746,20 @@ fn f26_wizard_and_reshape_commits_record_import_warnings() {
         target_existing_sheet: false,
         ..ImportState::default()
     };
-    commit_import(&mut app, ImportCommitMode::Reshape).expect("reshape commit succeeds with warning");
-    assert!(
-        !app.import_warnings.warnings.is_empty(),
-        "Reshape commit must record engine/format import warnings onto app.import_warnings (got empty)"
-    );
+    let res = commit_import(&mut app, ImportCommitMode::Reshape);
     let _ = std::fs::remove_dir_all(&dir);
+    res.expect("reshape commit succeeds with warning");
+    assert_eq!(app.import_warnings.command_id, "table.importCsv");
+    assert!(!app.import_warnings.warnings.is_empty(), "Reshape commit must record engine/format import warnings");
+    assert!(
+        app.import_warnings.warnings.iter().any(|w| w.message.to_ascii_lowercase().contains("column")
+            || w.message.to_ascii_lowercase().contains("comma")
+            || w.message.to_ascii_lowercase().contains("decimal")),
+        "expected decimal-comma/column mismatch warning, got {:?}",
+        app.import_warnings.warnings
+    );
 
-    // Wizard split-by-column commit must also record warnings.
+    // Wizard split-by-column commit must also record warnings with message/source metadata.
     let mut wiz_app = UiApp::new();
     wiz_app.grid.import = ImportState {
         origin_kind: ImportOriginKind::Clipboard,
@@ -741,9 +771,14 @@ fn f26_wizard_and_reshape_commits_record_import_warnings() {
         ..ImportState::default()
     };
     commit_import(&mut wiz_app, ImportCommitMode::Wizard).expect("wizard split commit succeeds with warning");
+    assert_eq!(wiz_app.import_warnings.command_id, "table.importCsv");
+    assert!(!wiz_app.import_warnings.warnings.is_empty(), "Wizard commit must record engine/format import warnings");
     assert!(
-        !wiz_app.import_warnings.warnings.is_empty(),
-        "Wizard commit must record engine/format import warnings onto app.import_warnings (got empty)"
+        wiz_app.import_warnings.warnings.iter().any(|w| w.message.to_ascii_lowercase().contains("column")
+            || w.message.to_ascii_lowercase().contains("comma")
+            || w.message.to_ascii_lowercase().contains("decimal")),
+        "expected decimal-comma/column mismatch warning, got {:?}",
+        wiz_app.import_warnings.warnings
     );
 }
 
@@ -774,4 +809,316 @@ fn f26_serialization_preserves_excluded_empty_na_and_starred_text() {
     let out_ds = app.document().data_sheet(&curvebook_doc::SheetId::new(new_sid)).expect("out ds");
     let actual: Vec<_> = (0..4).map(|c| out_ds.cell(CellCoord::new(0, c, 0)).cloned().unwrap_or_default()).collect();
     assert_eq!(actual, expected, "reshape TSV round-trip lost fidelity");
+}
+
+#[test]
+fn f28_parse_asterisk_false_preserves_excluded_cells_and_active_stars() {
+    use curvebook_doc::Cell;
+    // Build a MultipleVariables sheet with already-excluded cells and active starred literal text.
+    let mut mv = curvebook_doc::MultipleVariablesTable::new(5, 1).expect("mv");
+    mv.variables[0].cells[0] = Cell { value: curvebook_doc::CellValue::Empty, excluded: true };
+    mv.variables[1].cells[0] = Cell::excluded_number(20.0);
+    mv.variables[2].cells[0] = Cell::excluded_text("bad");
+    mv.variables[3].cells[0] = Cell::excluded_text("foo*");
+    mv.variables[4].cells[0] = Cell::text("foo*");
+    let expected: Vec<Cell> = (0..5).map(|c| mv.variables[c].cells[0].clone()).collect();
+    let src_id = curvebook_doc::SheetId::new("src-f28");
+    let ds = DataSheet::new(src_id.clone(), "SrcF28", TableArchetype::MultipleVariables(mv)).expect("ds");
+    let mut doc = UiApp::new().document().clone();
+    doc.add_data_sheet(ds).expect("add src");
+    let mut dst_mv = curvebook_doc::MultipleVariablesTable::new(5, 1).expect("dst mv");
+    for (i, v) in dst_mv.variables.iter_mut().enumerate() {
+        v.title = format!("V{i}");
+    }
+    let dst_id = curvebook_doc::SheetId::new("dst-f28");
+    doc.add_data_sheet(DataSheet::new(dst_id.clone(), "DstF28", TableArchetype::MultipleVariables(dst_mv)).expect("dst")).expect("add dst");
+
+    // 1. New sheet (`table.importCsv`) path.
+    let mut app_new = UiApp::from_session(curvebook_engine::Session::from_document(doc.clone()));
+    app_new.grid.import = ImportState {
+        origin_kind: ImportOriginKind::InternalDataSheet,
+        source_sheet_id: Some(src_id.clone()),
+        target_existing_sheet: false,
+        ..ImportState::default()
+    };
+    app_new.grid.import.filter.parse_asterisk_exclusions = false;
+    app_new.grid.import_reshape.target_kind = TableKind::MultipleVariables;
+    let payload = commit_import(&mut app_new, ImportCommitMode::Reshape).expect("new sheet commit");
+    let new_sid = payload["sheet_id"].as_str().expect("sheet_id");
+    let out_new = app_new.document().data_sheet(&curvebook_doc::SheetId::new(new_sid)).expect("out new");
+    let actual_new: Vec<_> = (0..5).map(|c| out_new.cell(CellCoord::new(0, c, 0)).cloned().unwrap_or_default()).collect();
+    assert_eq!(actual_new, expected, "new-sheet commit with parse_asterisk_exclusions=false must preserve excluded flags and active stars");
+
+    // 2. Existing sheet (`table.paste`) path.
+    let mut app_exist = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    app_exist.grid.import = ImportState {
+        origin_kind: ImportOriginKind::InternalDataSheet,
+        source_sheet_id: Some(src_id),
+        target_sheet_id: Some(dst_id.clone()),
+        target_existing_sheet: true,
+        ..ImportState::default()
+    };
+    app_exist.grid.import.filter.parse_asterisk_exclusions = false;
+    commit_import(&mut app_exist, ImportCommitMode::Reshape).expect("existing sheet paste");
+    let out_exist = app_exist.document().data_sheet(&dst_id).expect("out exist");
+    let actual_exist: Vec<_> = (0..5).map(|c| out_exist.cell(CellCoord::new(0, c, 0)).cloned().unwrap_or_default()).collect();
+    assert_eq!(actual_exist, expected, "existing-sheet paste with parse_asterisk_exclusions=false must preserve excluded flags and active stars");
+}
+
+#[test]
+fn f37_whitespace_formula_guards_non_finite_and_delim_comma_roundtrip() {
+    use curvebook_doc::Cell;
+    // Direct delimiter/decimal coverage (`delim=','`, `dec=','`, `preserve_asterisk=false`).
+    let row = vec![
+        Cell::text(" NA "),
+        Cell::text(" * "),
+        Cell::text(" foo* "),
+        Cell::text("   "),
+        Cell::text(" foo "),
+        Cell::text("'=1+1"),
+        Cell::text("'+x"),
+        Cell::text("'-x"),
+        Cell::text("'@x"),
+        Cell::text("'\tx"),
+        Cell::text("'\rx"),
+        Cell::number(1.5),
+    ];
+    let serialized = commit::serialize_delimited_rows(std::slice::from_ref(&row), ',', ',', false);
+    for expected_quoted in ["\" NA \"", "\" * \"", "\" foo* \"", "\"   \"", "\" foo \""] {
+        assert!(serialized.contains(expected_quoted), "expected {expected_quoted} to be quoted in {serialized:?}");
+    }
+    assert!(serialized.contains("\"1,5\""), "decimal comma number must be quoted when delim=',': {serialized:?}");
+
+    // Full Reshape new-sheet (`table.importCsv`) round-trip of whitespace-padded and formula-guard cells.
+    let mut mv = curvebook_doc::MultipleVariablesTable::new(11, 1).expect("mv");
+    let expected: Vec<Cell> = row[..11].to_vec();
+    for (i, c) in expected.iter().enumerate() {
+        mv.variables[i].cells[0] = c.clone();
+    }
+    let src_id = curvebook_doc::SheetId::new("src-f37");
+    let mut doc = UiApp::new().document().clone();
+    doc.add_data_sheet(DataSheet::new(src_id.clone(), "SrcF37", TableArchetype::MultipleVariables(mv)).expect("ds")).expect("add");
+    let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    app.grid.import = ImportState {
+        origin_kind: ImportOriginKind::InternalDataSheet,
+        source_sheet_id: Some(src_id),
+        target_existing_sheet: false,
+        ..ImportState::default()
+    };
+    app.grid.import_reshape.target_kind = TableKind::MultipleVariables;
+    let payload = commit_import(&mut app, ImportCommitMode::Reshape).expect("commit f37");
+    let out_sid = payload["sheet_id"].as_str().expect("sheet_id");
+    let out_ds = app.document().data_sheet(&curvebook_doc::SheetId::new(out_sid)).expect("out ds");
+    let actual: Vec<_> = (0..11).map(|c| out_ds.cell(CellCoord::new(0, c, 0)).cloned().unwrap_or_default()).collect();
+    assert_eq!(actual, expected, "whitespace-padded and formula-guard cells must round-trip losslessly via table.importCsv");
+
+    // Non-finite numbers serialize as quoted text rather than silently dropping to empty.
+    // Note: `Cell::number` sanitizes NaN/Inf to `Empty`, so construct raw `CellValue::Number` directly.
+    let nf = vec![
+        Cell { value: curvebook_doc::CellValue::Number(f64::NAN), excluded: false },
+        Cell { value: curvebook_doc::CellValue::Number(f64::INFINITY), excluded: false },
+        Cell { value: curvebook_doc::CellValue::Number(f64::NEG_INFINITY), excluded: false },
+    ];
+    let nf_ser = commit::serialize_delimited_rows(&[nf], '\t', '.', false);
+    assert!(nf_ser.contains("\"NaN\"") && nf_ser.contains("\"Inf\"") && nf_ser.contains("\"-Inf\""), "non-finite serialization: {nf_ser:?}");
+
+    // `table.paste` onto an existing `Xy` sheet keeps `import_layout = false`, so col 0 targets
+    // data col 0 (Y) — NOT X — when restoring active `"foo*"` and excluded cells.
+    let mut xy_doc = UiApp::new().document().clone();
+    let src_xy_mv = curvebook_doc::MultipleVariablesTable::new(2, 1).expect("src mv");
+    let mut src_xy_mv = src_xy_mv;
+    src_xy_mv.variables[0].title = String::from("Y1");
+    src_xy_mv.variables[1].title = String::from("Y2");
+    src_xy_mv.variables[0].cells[0] = Cell::text("foo*");
+    src_xy_mv.variables[1].cells[0] = Cell::excluded_number(20.0);
+    let src_xy_id = curvebook_doc::SheetId::new("src-xy-f37");
+    xy_doc.add_data_sheet(DataSheet::new(src_xy_id.clone(), "SrcXY", TableArchetype::MultipleVariables(src_xy_mv)).expect("src")).expect("add");
+    let mut xy_table = curvebook_doc::XyTable::new(curvebook_doc::SubcolumnMode::Single, 2, 1).expect("xy");
+    xy_table.x_cells[0][0] = Cell::number(1.0);
+    let dst_xy_id = curvebook_doc::SheetId::new("dst-xy-f37");
+    xy_doc.add_data_sheet(DataSheet::new(dst_xy_id.clone(), "DstXY", TableArchetype::Xy(xy_table)).expect("dst")).expect("add");
+    let mut xy_app = UiApp::from_session(curvebook_engine::Session::from_document(xy_doc));
+    xy_app.grid.import = ImportState {
+        origin_kind: ImportOriginKind::InternalDataSheet,
+        source_sheet_id: Some(src_xy_id),
+        target_sheet_id: Some(dst_xy_id.clone()),
+        target_existing_sheet: true,
+        ..ImportState::default()
+    };
+    xy_app.grid.import.filter.parse_asterisk_exclusions = false;
+    xy_app.grid.import_reshape.target_kind = TableKind::Xy;
+    commit_import(&mut xy_app, ImportCommitMode::Reshape).expect("paste into existing Xy");
+    let out_xy = xy_app.document().data_sheet(&dst_xy_id).expect("out xy");
+    assert_eq!(out_xy.x_or_time_cell(0, 0).cloned(), Some(Cell::number(1.0)), "X col 0 must not be overwritten by data restore");
+    assert_eq!(out_xy.cell(CellCoord::new(0, 0, 0)).cloned(), Some(Cell::text("foo*")), "active foo* must stay in Y col 0");
+    assert_eq!(out_xy.cell(CellCoord::new(0, 1, 0)).cloned(), Some(Cell::excluded_number(20.0)), "excluded 20.0 must stay excluded in Y col 1");
+}
+
+#[test]
+fn f31_tidy_pivot_fast_path_rejects_multi_header_and_aux_col_buffers() {
+    let mut app = UiApp::new();
+    app.grid.import = ImportState {
+        origin_kind: ImportOriginKind::Reshape,
+        header_rows: 2,
+        target_existing_sheet: false,
+        ..ImportState::default()
+    };
+    app.grid.import_reshape = ImportReshapeState {
+        mode: ImportReshapeMode::TidyLongPivot,
+        target_kind: TableKind::Column,
+        tidy_csv: String::from("Group,Value\nSubGroup,SubVal\nCtrl,10\nCtrl,20\n"),
+        tidy_delimiter: ',',
+        decimal_separator: '.',
+        group_col: String::from("Group"),
+        value_col: String::from("Value"),
+        ..ImportReshapeState::default()
+    };
+    // With `header_rows=2`, fast path must NOT route to `table.importTidyLong` (which treats row 1 as data).
+    let err = commit_import(&mut app, ImportCommitMode::Reshape).expect_err("unmerged header names must fail instead of importing row 1 as data");
+    assert!(err.to_string().contains("not found in headers"), "unexpected error: {err}");
+
+    // Matching the merged header names (`Group - SubGroup`, `Value - SubVal`) imports only `Ctrl`.
+    app.grid.import_reshape.group_col = String::from("Group - SubGroup");
+    app.grid.import_reshape.value_col = String::from("Value - SubVal");
+    let payload = commit_import(&mut app, ImportCommitMode::Reshape).expect("header_rows=2 tidy pivot with merged header names");
+    let sid = payload["sheet_id"].as_str().expect("sheet_id");
+    let ds = app.document().data_sheet(&curvebook_doc::SheetId::new(sid)).expect("ds");
+    let col_titles: Vec<String> = match &ds.archetype {
+        TableArchetype::Column(t) => t.data_sets.iter().map(|c| c.title.clone()).collect(),
+        other => panic!("expected Column, got {other:?}"),
+    };
+    assert_eq!(col_titles, vec!["Ctrl"], "header row 1 ('SubGroup') must not be imported as a data group");
+    assert_eq!(ds.archetype.row_count(), 2);
+
+    // Non-empty excluded_col text buffer must not route to fast-path (which ignores the unsynced buffer).
+    let mut app_buf = UiApp::new();
+    app_buf.grid.import = ImportState { origin_kind: ImportOriginKind::Reshape, header_rows: 1, ..ImportState::default() };
+    app_buf.grid.import_reshape = ImportReshapeState {
+        mode: ImportReshapeMode::TidyLongPivot,
+        target_kind: TableKind::Column,
+        tidy_csv: String::from("Group,Value,Excl\nCtrl,10,false\nCtrl,99,true\n"),
+        tidy_delimiter: ',',
+        decimal_separator: '.',
+        group_col: String::from("Group"),
+        value_col: String::from("Value"),
+        excluded_col: None,
+        ..ImportReshapeState::default()
+    };
+    app_buf.interaction.text_field_buffers.insert(
+        String::from("import_paste.input.excluded_col"),
+        crate::interaction::TextFieldEditState::new("Excl", false),
+    );
+    let payload2 = commit_import(&mut app_buf, ImportCommitMode::Reshape).expect("tidy pivot with excluded_col buffer");
+    let sid2 = payload2["sheet_id"].as_str().expect("sheet_id");
+    let ds2 = app_buf.document().data_sheet(&curvebook_doc::SheetId::new(sid2)).expect("ds2");
+    assert!(ds2.cell(CellCoord::new(1, 0, 0)).expect("row 1").excluded, "excluded_col buffer must mark 99 as excluded");
+}
+
+#[test]
+fn f32_missing_sentinels_preview_and_non_live_warnings() {
+    let mut st = ImportState {
+        origin_kind: ImportOriginKind::Clipboard,
+        file_kind: SpreadsheetFileKind::Csv,
+        delimiter: ',',
+        header_rows: 0,
+        raw_text: String::from("1,BDL,3\n"),
+        ..ImportState::default()
+    };
+    st.filter.missing_sentinels = vec![String::from("BDL")];
+    let grid = st.try_preview_grid(None).expect("preview grid");
+    assert!(grid[0][1].is_empty(), "custom missing_sentinel 'BDL' must parse as empty in try_preview_grid, got {:?}", grid[0][1]);
+
+    // Non-live external CSV commit with missing_sentinels/filter_pattern must emit explicit warning, never drop silently.
+    let dir = std::env::temp_dir().join(format!("cb_f32_warn_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let csv_path = dir.join("f32.csv");
+    std::fs::write(&csv_path, "A,B\n1,BDL\n").expect("write");
+    let mut app = UiApp::new();
+    app.grid.import = ImportState {
+        origin_kind: ImportOriginKind::ExternalDelimitedFile,
+        file_path: csv_path.to_string_lossy().into_owned(),
+        delimiter: ',',
+        header_rows: 1,
+        target_existing_sheet: false,
+        ..ImportState::default()
+    };
+    app.grid.import.filter.missing_sentinels = vec![String::from("BDL")];
+    app.grid.import.filter.filter_pattern = Some(String::from("outlier"));
+    let res = commit_import(&mut app, ImportCommitMode::Reshape);
+    let _ = std::fs::remove_dir_all(&dir);
+    res.expect("non-live commit");
+    let msgs: Vec<&str> = app.import_warnings.warnings.iter().map(|w| w.message.as_str()).collect();
+    assert!(
+        msgs.iter().any(|m| m.contains("missing_sentinels")) && msgs.iter().any(|m| m.contains("filter_pattern")),
+        "expected explicit warnings naming ignored missing_sentinels and filter_pattern, got {msgs:?}"
+    );
+}
+
+#[test]
+fn f33_tidy_preview_validates_aux_cols_keeps_col_window_and_applies_row_match_and_blank_wrap() {
+    let mut app = UiApp::new();
+    app.grid.import = ImportState { origin_kind: ImportOriginKind::Reshape, header_rows: 1, ..ImportState::default() };
+    app.grid.import_reshape = ImportReshapeState {
+        mode: ImportReshapeMode::TidyLongPivot,
+        target_kind: TableKind::Column,
+        tidy_csv: String::from("Group,Value,Excl\nA,10,false\nB,20,true\n"),
+        tidy_delimiter: ',',
+        decimal_separator: '.',
+        group_col: String::from("Group"),
+        value_col: String::from("Value"),
+        excluded_col: Some(String::from("TypoExcl")),
+        ..ImportReshapeState::default()
+    };
+    let err = commit_import(&mut app, ImportCommitMode::Reshape).expect_err("misspelled excluded_col must fail");
+    assert!(err.to_string().contains("TypoExcl"), "error should name missing column: {err}");
+
+    // Tidy pivot with col_window=(1, 1) keeps only second group column (`B`).
+    app.grid.import_reshape.excluded_col = Some(String::from("Excl"));
+    app.grid.import.filter.col_window = Some((1, 1));
+    let payload = commit_import(&mut app, ImportCommitMode::Reshape).expect("tidy pivot col_window");
+    let sid = payload["sheet_id"].as_str().expect("sheet_id");
+    let ds = app.document().data_sheet(&curvebook_doc::SheetId::new(sid)).expect("ds");
+    let titles: Vec<String> = match &ds.archetype {
+        TableArchetype::Column(t) => t.data_sets.iter().map(|c| c.title.clone()).collect(),
+        other => panic!("expected Column, got {other:?}"),
+    };
+    assert_eq!(titles, vec!["B"], "col_window must be applied to tidy pivot preview/commit");
+
+    // Non-tidy preview honors state.filter.row_match.
+    let mut app_rm = UiApp::new();
+    app_rm.grid.import = ImportState {
+        origin_kind: ImportOriginKind::Clipboard,
+        delimiter: ',',
+        header_rows: 1,
+        raw_text: String::from("Grp,Val\nA,10\nB,20\nA,30\n"),
+        ..ImportState::default()
+    };
+    app_rm.grid.import.filter.row_match = Some(curvebook_doc::ColumnEqualsFilter { column: 0, equals: String::from("A"), drop_column: true });
+    app_rm.grid.import_reshape.target_kind = TableKind::Column;
+    let payload_rm = commit_import(&mut app_rm, ImportCommitMode::Reshape).expect("row_match commit");
+    let sid_rm = payload_rm["sheet_id"].as_str().expect("sheet_id");
+    let ds_rm = app_rm.document().data_sheet(&curvebook_doc::SheetId::new(sid_rm)).expect("ds_rm");
+    assert_eq!(ds_rm.archetype.row_count(), 2);
+    assert_eq!(ds_rm.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.value.finite_f64()), Some(10.0));
+    assert_eq!(ds_rm.cell(CellCoord::new(1, 0, 0)).and_then(|c| c.value.finite_f64()), Some(30.0));
+
+    // row_wrap_width drops completely blank lines while preserving interior empty cells.
+    let mut app_wrap = UiApp::new();
+    app_wrap.grid.import = ImportState {
+        origin_kind: ImportOriginKind::Clipboard,
+        delimiter: ',',
+        header_rows: 0,
+        row_wrap_width: 2,
+        raw_text: String::from("1,,3,4\n\n5,6\n"),
+        ..ImportState::default()
+    };
+    app_wrap.grid.import_reshape.target_kind = TableKind::Column;
+    let payload_w = commit_import(&mut app_wrap, ImportCommitMode::Reshape).expect("row_wrap commit");
+    let sid_w = payload_w["sheet_id"].as_str().expect("sheet_id");
+    let ds_w = app_wrap.document().data_sheet(&curvebook_doc::SheetId::new(sid_w)).expect("ds_w");
+    assert_eq!(ds_w.archetype.row_count(), 3, "blank source line must be dropped before wrapping");
+    assert_eq!(ds_w.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.value.finite_f64()), Some(1.0));
+    assert!(ds_w.cell(CellCoord::new(0, 1, 0)).is_none_or(|c| c.is_empty()), "interior empty cell must remain empty");
+    assert_eq!(ds_w.cell(CellCoord::new(1, 0, 0)).and_then(|c| c.value.finite_f64()), Some(3.0));
+    assert_eq!(ds_w.cell(CellCoord::new(2, 1, 0)).and_then(|c| c.value.finite_f64()), Some(6.0));
 }

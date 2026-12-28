@@ -7,8 +7,9 @@ use serde_json::{Value, json};
 use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
 
+use super::super::command_params::ignored_non_live_filter_warnings;
 use super::super::{ImportOriginKind, ImportReshapeMode, ImportState, canonical_encoding_id, sync_text_buffers_into_state};
-use super::import_source_label;
+use super::{append_import_warnings, import_source_label};
 use super::preview::{ReshapePreviewGrid, compute_reshape_preview, live_row_predicate};
 
 /// Execute the configured `ImportReshape` / programmatic paste operation via unified [`ImportState`].
@@ -53,19 +54,28 @@ fn is_fast_path_tidy_pivot(app: &UiApp, state: &ImportState) -> bool {
         && state.filter.row_window.is_none()
         && state.filter.col_window.is_none()
         && state.filter.decimate_every_k.is_none_or(|k| k <= 1)
+        && state.filter.row_match.is_none()
+        && state.filter.missing_sentinels.is_empty()
+        && state.filter.filter_pattern.as_deref().is_none_or(|p| p.trim().is_empty())
         && state.filter_pattern.trim().is_empty()
         && state.exclude_predicate.trim().is_empty()
         && !state.placement.transpose
         && state.filter.unstack_group_column.is_none()
         && !state.has_row_titles
         && !state.placement.skip_contiguous_blanks
-        && state.header_rows > 0
+        && state.header_rows == 1
         && state.filter.parse_asterisk_exclusions
         && canonical_encoding_id(&state.encoding) == "utf-8"
         && !state.target_existing_sheet
         && effective_source_text(app, state) == st.tidy_csv
         && effective_text(app, "import_paste.input.group_col", &st.group_col) == st.group_col
         && effective_text(app, "import_paste.input.value_col", &st.value_col) == st.value_col
+        && effective_text(app, "import_paste.input.x_col", st.x_col.as_deref().unwrap_or("")).trim()
+            == st.x_col.as_deref().unwrap_or("").trim()
+        && effective_text(app, "import_paste.input.replicate_col", st.replicate_col.as_deref().unwrap_or("")).trim()
+            == st.replicate_col.as_deref().unwrap_or("").trim()
+        && effective_text(app, "import_paste.input.excluded_col", st.excluded_col.as_deref().unwrap_or("")).trim()
+            == st.excluded_col.as_deref().unwrap_or("").trim()
 }
 
 fn placement_mode_wire_name(mode: PlacementMode) -> &'static str {
@@ -156,6 +166,7 @@ fn execute_reshape_or_paste_commit(app: &mut UiApp, state: &ImportState) -> Resu
     if state.target_existing_sheet {
         let target_id = resolve_existing_target_sheet(app, state)?;
         let has_header = state.has_header_row();
+        let non_finite_count = count_non_finite_cells(&preview.rows);
         let tsv = serialize_preview_as_tsv(&preview, has_header, state.filter.parse_asterisk_exclusions);
         if tsv.trim().is_empty() {
             return Err(String::from("no data rows available to paste after filtering"));
@@ -176,6 +187,9 @@ fn execute_reshape_or_paste_commit(app: &mut UiApp, state: &ImportState) -> Resu
                         "propagate_title_header": has_header,
                         "skip_contiguous_blanks": false,
                         "transpose": false,
+                        "filter": {
+                            "parse_asterisk_exclusions": state.filter.parse_asterisk_exclusions,
+                        },
                     }),
                 )
                 .map_err(|e| e.to_string())?;
@@ -185,20 +199,32 @@ fn execute_reshape_or_paste_commit(app: &mut UiApp, state: &ImportState) -> Resu
                 .and_then(Value::as_u64)
                 .and_then(|r| usize::try_from(r).ok())
                 .unwrap_or(state.placement.anchor.row);
+            let placed_start_col = out
+                .payload
+                .pointer("/target_range/start/col")
+                .and_then(Value::as_u64)
+                .and_then(|c| usize::try_from(c).ok())
+                .unwrap_or(state.placement.anchor.col);
+            let placed_start_sub = out
+                .payload
+                .pointer("/target_range/start/subcol")
+                .and_then(Value::as_u64)
+                .and_then(|s| usize::try_from(s).ok())
+                .unwrap_or(state.placement.anchor.subcol);
+            // `table.paste` leaves `import_layout = false`, so leading columns always target data
+            // columns (`first_col_is_x = false`), even when pasting onto an existing `Xy` sheet.
             if !state.filter.parse_asterisk_exclusions {
-                let placed_start_col = out
-                    .payload
-                    .pointer("/target_range/start/col")
-                    .and_then(Value::as_u64)
-                    .and_then(|c| usize::try_from(c).ok())
-                    .unwrap_or(state.placement.anchor.col);
-                let placed_start_sub = out
-                    .payload
-                    .pointer("/target_range/start/subcol")
-                    .and_then(Value::as_u64)
-                    .and_then(|s| usize::try_from(s).ok())
-                    .unwrap_or(state.placement.anchor.subcol);
-                restore_unexcluded_asterisk_cells(a, target_id.as_str(), &preview.rows, placed_start_row, placed_start_col, placed_start_sub, false)?;
+                restore_post_parse_cells(
+                    a,
+                    target_id.as_str(),
+                    &preview.rows,
+                    placed_start_row,
+                    placed_start_col,
+                    placed_start_sub,
+                    false,
+                    true,
+                    false,
+                )?;
             }
             if (state.has_row_titles
                 || state.placement.transpose
@@ -231,9 +257,13 @@ fn execute_reshape_or_paste_commit(app: &mut UiApp, state: &ImportState) -> Resu
             Ok::<_, String>(out)
         })?;
         app.record_import_warnings_with_modal("table.paste", &source_label, &out, false);
+        if non_finite_count > 0 {
+            append_import_warnings(app, "table.paste", &source_label, &[non_finite_warning(non_finite_count)]);
+        }
         return Ok(out.payload);
     }
 
+    let non_finite_count = count_non_finite_cells(&preview.rows);
     let csv_text = serialize_preview_as_csv_with_headers(&preview, state.filter.parse_asterisk_exclusions);
     if csv_text.trim().is_empty() {
         return Err(String::from("no rows available to import"));
@@ -259,19 +289,33 @@ fn execute_reshape_or_paste_commit(app: &mut UiApp, state: &ImportState) -> Resu
                     "has_header": true,
                     "header_rows": 1,
                     "has_row_titles": !preview.row_labels.is_empty(),
+                    "filter": {
+                        "parse_asterisk_exclusions": state.filter.parse_asterisk_exclusions,
+                    },
                 }),
             )
             .map_err(|e| e.to_string())?;
         let new_sid = out.payload.get("sheet_id").and_then(Value::as_str);
-        if !state.filter.parse_asterisk_exclusions
-            && let Some(sid) = new_sid
-        {
-            restore_unexcluded_asterisk_cells(a, sid, &preview.rows, 0, 0, 0, target_kind == TableKind::Xy)?;
+        if let Some(sid) = new_sid {
+            restore_post_parse_cells(
+                a,
+                sid,
+                &preview.rows,
+                0,
+                0,
+                0,
+                target_kind == TableKind::Xy,
+                !state.filter.parse_asterisk_exclusions,
+                true,
+            )?;
         }
         maybe_append_provenance_to_info(a, state, new_sid)?;
         Ok::<_, String>(out)
     })?;
     app.record_import_warnings_with_modal("table.importCsv", &source_label, &out, false);
+    if non_finite_count > 0 {
+        append_import_warnings(app, "table.importCsv", &source_label, &[non_finite_warning(non_finite_count)]);
+    }
     Ok(out.payload)
 }
 
@@ -339,6 +383,7 @@ fn commit_external_csv_non_live(app: &mut UiApp, state: &ImportState, path: &str
     params.insert(String::from("has_header"), json!(state.has_header_row()));
     params.insert(String::from("header_rows"), json!(state.header_rows));
     params.insert(String::from("has_row_titles"), json!(state.has_row_titles));
+    let extra_filter_warnings = ignored_non_live_filter_warnings(&state.filter);
     let target_id_opt = if state.target_existing_sheet {
         let target_id = resolve_existing_target_sheet(app, state)?;
         let mut csv_filter = state.filter.clone();
@@ -370,10 +415,24 @@ fn commit_external_csv_non_live(app: &mut UiApp, state: &ImportState, path: &str
         Ok::<_, String>(out)
     })?;
     app.record_import_warnings_with_modal("table.importCsv", path.trim(), &out, false);
+    append_import_warnings(app, "table.importCsv", path.trim(), &extra_filter_warnings);
     Ok(out.payload)
 }
 
-fn restore_unexcluded_asterisk_cells(
+fn has_formula_guard_prefix(text: &str) -> bool {
+    text.strip_prefix('\'').is_some_and(|rest| rest.starts_with(['=', '+', '-', '@', '\t', '\r']))
+}
+
+fn count_non_finite_cells(rows: &[Vec<Cell>]) -> usize {
+    rows.iter().flatten().filter(|c| matches!(c.value, CellValue::Number(v) if !v.is_finite())).count()
+}
+
+fn non_finite_warning(count: usize) -> String {
+    format!("{count} non-finite numeric cell(s) (NaN/Inf) were preserved as text labels because data tables store only finite numbers.")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn restore_post_parse_cells(
     app: &mut UiApp,
     sheet_id: &str,
     rows: &[Vec<Cell>],
@@ -381,6 +440,8 @@ fn restore_unexcluded_asterisk_cells(
     start_col: usize,
     start_subcol: usize,
     first_col_is_x: bool,
+    restore_exclusions: bool,
+    preserve_formula_guards: bool,
 ) -> Result<(), String> {
     let ds_opt = app.document().data_sheet(&SheetId::new(sheet_id)).cloned();
     let x_subs = if first_col_is_x {
@@ -394,35 +455,53 @@ fn restore_unexcluded_asterisk_cells(
     let base_flat = ds_opt.as_ref().map_or(start_col, |ds| crate::grid_view::flat_index_for_coord(&ds.archetype, start_col, start_subcol));
     let mut cell_edits = Vec::new();
     let mut x_edits = Vec::new();
+    let mut excl_x_coords = Vec::new();
+    let mut excl_data_coords = Vec::new();
     for (r_off, row) in rows.iter().enumerate() {
+        let target_row = start_row + r_off;
         for (c_off, cell) in row.iter().enumerate() {
-            if !cell.excluded
-                && let CellValue::Text(s) = &cell.value
-                && (s.starts_with('*') || s.ends_with('*'))
-            {
-                let target_row = start_row + r_off;
-                if first_col_is_x && c_off < x_subs {
+            let is_x = first_col_is_x && c_off < x_subs;
+            let (target_col, target_subcol) = if is_x {
+                (0, c_off)
+            } else {
+                let data_c_off = c_off.saturating_sub(x_subs);
+                ds_opt
+                    .as_ref()
+                    .and_then(|ds| crate::grid_view::resolve_flat_coord(&ds.archetype, base_flat + data_c_off))
+                    .unwrap_or((start_col + data_c_off, start_subcol))
+            };
+            let needs_text_restore = match &cell.value {
+                CellValue::Text(s) => {
+                    (restore_exclusions && !cell.excluded && (s.starts_with('*') || s.ends_with('*')))
+                        || (preserve_formula_guards && has_formula_guard_prefix(s))
+                }
+                _ => false,
+            };
+            if needs_text_restore && let CellValue::Text(s) = &cell.value {
+                if is_x {
                     x_edits.push(json!({
                         "row": target_row,
-                        "subcol": c_off,
+                        "subcol": target_subcol,
                         "value": s,
-                        "excluded": false,
+                        "excluded": cell.excluded,
                         "parse_asterisk_exclusion": false,
                     }));
                 } else {
-                    let data_c_off = c_off.saturating_sub(x_subs);
-                    let (target_col, target_subcol) = ds_opt
-                        .as_ref()
-                        .and_then(|ds| crate::grid_view::resolve_flat_coord(&ds.archetype, base_flat + data_c_off))
-                        .unwrap_or((start_col + data_c_off, start_subcol));
                     cell_edits.push(json!({
                         "row": target_row,
                         "col": target_col,
                         "subcol": target_subcol,
                         "value": s,
-                        "excluded": false,
+                        "excluded": cell.excluded,
                         "parse_asterisk_exclusion": false,
                     }));
+                }
+            }
+            if restore_exclusions && cell.excluded {
+                if is_x {
+                    excl_x_coords.push(json!({ "row": target_row, "subcol": target_subcol }));
+                } else {
+                    excl_data_coords.push(json!({ "row": target_row, "col": target_col, "subcol": target_subcol }));
                 }
             }
         }
@@ -432,6 +511,14 @@ fn restore_unexcluded_asterisk_cells(
     }
     if !cell_edits.is_empty() {
         app.execute_command("table.setCells", json!({ "sheet_id": sheet_id, "edits": cell_edits })).map_err(|e| e.to_string())?;
+    }
+    if !excl_x_coords.is_empty() {
+        app.execute_command("table.excludeCells", json!({ "sheet_id": sheet_id, "target": "x", "excluded": true, "cells": excl_x_coords }))
+            .map_err(|e| e.to_string())?;
+    }
+    if !excl_data_coords.is_empty() {
+        app.execute_command("table.excludeCells", json!({ "sheet_id": sheet_id, "target": "data", "excluded": true, "cells": excl_data_coords }))
+            .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -508,13 +595,27 @@ fn encode_delimited_cell_field(cell: &Cell, delim: char, decimal_sep: char, pres
             }
             encode_delimited_text_field(&s, delim)
         }
-        CellValue::Number(_) => String::new(),
+        CellValue::Number(v) => {
+            let label = if v.is_nan() {
+                "NaN"
+            } else if v.is_sign_positive() {
+                "Inf"
+            } else {
+                "-Inf"
+            };
+            if preserve_asterisk && cell.excluded {
+                quote_delimited_field(&curvebook_doc::encode_quoted_excluded_text(label))
+            } else {
+                quote_delimited_field(label)
+            }
+        }
         CellValue::Text(t) => {
             if preserve_asterisk && cell.excluded {
                 quote_delimited_field(&curvebook_doc::encode_quoted_excluded_text(t))
             } else if preserve_asterisk && let Some(escaped) = curvebook_doc::escape_quoted_active_text(t) {
                 quote_delimited_field(&escaped)
-            } else if curvebook_doc::is_delimited_missing_sentinel(t, &curvebook_doc::default_missing_sentinels())
+            } else if t != t.trim()
+                || curvebook_doc::is_delimited_missing_sentinel(t, &curvebook_doc::default_missing_sentinels())
                 || (preserve_asterisk && (t == "*" || t.starts_with('*') || t.ends_with('*')))
                 || needs_delimited_quoting(t, delim)
             {
