@@ -1,7 +1,7 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 5 of 6, fixing remaining review/blind findings (`F18` ui-egui, `F19`–`F24`, `F26`) · updated 20:39 · deadline 00:08
-**So far:** guard proven (8 of 8 known bugs) · 26 found, 18 fixed
+**Now:** step 5 of 6, fixing remaining blind-search findings (`F20`–`F24`, `F26`) · updated 20:41 · deadline 00:08
+**So far:** guard proven (8 of 8 known bugs) · 26 found, 20 fixed
 **Decisions for you:** 1. Does any real third-party `.prism` fixture emit lone `["EXCLUDED"]` on a numeric `VariableDataSet` cell without `"NUMERIC"`? (CurveBook's own exporter uses lone `["EXCLUDED"]` for excluded numeric-looking text, so F15 uses sequential last-write-wins.)
 
 ## Log
@@ -41,6 +41,7 @@
 - 20:39 `archive-guard` (#79) and `xlsx-guard` (#80) reported fixes for **F15/F18 (`format-archive`)** and **F17 (`format-xlsx`)** (awaiting next commit batch).
 - 20:39 `archive-guard` (#79) verification: `clippy --all-targets -- -D warnings` exit 0, `curvebook-format-archive` 8 unit + 92 `format_suite` passed (7/7 guards). `xlsx-guard` (#80) verification (red-first `1e-999<sup>-3</sup>` flattened to `1e-999-3`): `clippy --all-targets -- -D warnings` exit 0, `curvebook-format-xlsx` 18 unit + 38 `format_suite` passed (9/9 guards).
 - 20:39 `pzfx-guard` (#82) fixed **F25** with red-first evidence (`Number(1.0)` vs `Text("01")` on `MVType=Label`): `preserve_leading_zeros` in `cell_parse.rs` (947 LOC) + `import/mod.rs` (1,198 LOC) + `import_fidelity_guard_mv_leading_zero_ids_preserved_as_text` (1,153 LOC). `clippy --all-targets -- -D warnings` exit 0, `curvebook-format-pzfx` 14 unit + 72 `format_suite` passed (15/15 guards).
+- 20:41 `plate-guard` (#85) fixed **F18 (`ui-egui` half)** and **F19** in `crates/ui-egui/` (`preview_eval.rs` 811 LOC, `commit/preview.rs` 619 LOC, `import_state/tests.rs` 705 LOC). `clippy --lib --test ui_shell_suite -- -D warnings` exit 0; `import_state`: 26/26 passed; `import_fidelity_guard_plate_`: 7/7 passed.
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
@@ -156,14 +157,14 @@
 - Detected by: `reviewer` (#68).
 
 ### F18: Sibling `parse::<f64>()` underflow gaps and `parse_external_cell_token` dropping `excluded`
-- Severity: P2 · State: open (`external.rs` half fixed: `parse_external_cell_token` now preserves `cell.excluded`, and `transform_cache.rs:122` intentionally keeps unrepresentable entries as `None`; `ui-egui` half assigned to `plate-guard`)
+- Severity: P2 · State: fixed (`external.rs` preserves `cell.excluded`; `parse_plate_cell_opt` and `parse_row_predicate_threshold` now reuse `curvebook_doc::parse_import_number`; `transform_cache.rs:122` intentionally keeps unrepresentable cache entries as `None`; unit tests + 26/26 `import_state` pass, clippy clean)
 - Locations: `crates/format-archive/src/import/external.rs:698-706`, `crates/ui-egui/src/import_state/preview_eval.rs:802,805` (`parse_plate_cell_opt`), `crates/ui-egui/src/import_state/commit/preview.rs:501` (`parse_row_predicate_threshold`), `crates/format-archive/src/analyses/transform_cache.rs:122`
 - What the user sees: Under comma-decimal locale, `parse_plate_cell_opt("1e-999")` hits bare `.parse::<f64>()` and returns `Some(0.0)`; `parse_row_predicate_threshold("1e-999")` silently returns `Some(0.0)`; `parse_external_cell_token` discarded `cell.excluded` when returning `Cell::text(...)`.
 - Detected by: `reviewer` (#68).
 
 ### F19: `headers_are_sequential_1_to_n` ignores row-width mismatches
-- Severity: P3 · State: open (assigned to `plate-guard`)
-- Location: `crates/ui-egui/src/import_state/preview_eval.rs:715-724`
+- Severity: P3 · State: fixed (`first_column_holds_row_labels` now requires `width == table.headers.len()` in both `labeled_after_col0` and `headers_are_sequential_1_to_n(&table.headers)`; unit test `first_column_holds_row_labels_respects_row_width_mismatches` + 7/7 plate guards pass, clippy clean)
+- Location: `crates/ui-egui/src/import_state/preview_eval.rs:715-724` (811 LOC)
 - What the user sees: When `table.headers` is `["1",..,"12"]` (len 12) while data rows have 13 cols (`["A","101",..,"112"]`), `"A"` is treated as well `A1` and every well shifts right by 1; conversely `["Row","1",..,"12"]` with 12-col rows returns `true`.
 - Detected by: `reviewer` (#68).
 

@@ -657,3 +657,49 @@ fn chosen_separators_survive_the_paste_button() {
     st.apply_pasted_clipboard_text(String::from("a,b\n1.5,2.5"));
     assert_eq!((st.delimiter, st.decimal_separator, st.header_rows), (';', ',', 0));
 }
+
+#[test]
+fn plate_cell_opt_rejects_nonzero_scientific_underflow_across_locales() {
+    let en = LocalePreset::period_comma("en");
+    let de = LocalePreset::comma_semicolon("de");
+    for preset in [&en, &de] {
+        assert_eq!(parse_plate_cell_opt("1e-999", preset), None);
+        assert_eq!(parse_plate_cell_opt("-1e-999", preset), None);
+        assert_eq!(parse_plate_cell_opt("0", preset), Some(0.0));
+        assert_eq!(parse_plate_cell_opt("0e-999", preset), Some(0.0));
+        assert_eq!(parse_plate_cell_opt("5e-324", preset), Some(5e-324));
+    }
+    assert_eq!(parse_plate_cell_opt("1,234e-999", &en), None);
+}
+
+#[test]
+fn first_column_holds_row_labels_respects_row_width_mismatches() {
+    let en = LocalePreset::period_comma("en");
+    // Missing row-label header cell: headers 1..=12 (len 12) while rows carry label + 12 wells (width 13).
+    let mut row_wider = vec![String::from("A")];
+    row_wider.extend((101..=112).map(|v| v.to_string()));
+    let tbl_wider = SpreadsheetPreviewTable {
+        headers: (1..=12).map(|c| c.to_string()).collect(),
+        rows: vec![row_wider],
+        total_rows: 1,
+        total_cols: 13,
+        ..SpreadsheetPreviewTable::default()
+    };
+    assert!(preview_eval::first_column_holds_row_labels(&tbl_wider, &en));
+
+    // Header has leading "Row" (len 13) while rows carry only 12 numeric wells (width 12).
+    let mut tbl_narrow = SpreadsheetPreviewTable {
+        headers: std::iter::once(String::from("Row")).chain((1..=12).map(|c| c.to_string())).collect(),
+        rows: vec![(101..=112).map(|v| v.to_string()).collect()],
+        total_rows: 1,
+        total_cols: 13,
+        ..SpreadsheetPreviewTable::default()
+    };
+    assert!(!preview_eval::first_column_holds_row_labels(&tbl_narrow, &en));
+
+    // Matching 13-col header + 13-col rows with numeric row label still strips the label column.
+    let mut row13 = vec![String::from("1")];
+    row13.extend((101..=112).map(|v| v.to_string()));
+    tbl_narrow.rows = vec![row13];
+    assert!(preview_eval::first_column_holds_row_labels(&tbl_narrow, &en));
+}

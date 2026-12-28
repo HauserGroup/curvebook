@@ -498,7 +498,7 @@ fn split_row_predicate(raw: &str) -> Option<(&str, &'static str, &str)> {
 
 fn parse_row_predicate_threshold(raw: &str, preset: &LocalePreset) -> Option<f64> {
     // Keep existing formula literals stable where the decimal point is also a locale grouping separator.
-    raw.parse::<f64>().ok().or_else(|| crate::grid_view::parse_localized_number_input(raw, preset)).filter(|v| v.is_finite())
+    curvebook_doc::parse_import_number(raw, '.', None).or_else(|| crate::grid_view::parse_localized_number_input(raw, preset))
 }
 
 pub(super) fn live_row_predicate(raw: &str, preset: &LocalePreset) -> Option<String> {
@@ -601,6 +601,19 @@ mod tests {
             assert_eq!(sheet.linked_regions.len(), 1);
             let linked_mask: Vec<_> = (0..2).map(|row| sheet.cell(CellCoord::new(row, 0, 0)).expect("linked cell").excluded).collect();
             assert_eq!(linked_mask, preview_mask, "{locale} {predicate}");
+        }
+    }
+
+    #[test]
+    fn row_predicate_threshold_rejects_nonzero_scientific_underflow() {
+        let en = LocalePreset::period_comma("en");
+        let de = LocalePreset::comma_semicolon("de");
+        for preset in [&en, &de] {
+            assert_eq!(parse_row_predicate_threshold("1e-999", preset), None);
+            assert_eq!(parse_row_predicate_threshold("-1e-999", preset), None);
+            assert_eq!(parse_row_predicate_threshold("0", preset), Some(0.0));
+            assert_eq!(parse_row_predicate_threshold("0e-999", preset), Some(0.0));
+            assert_eq!(parse_row_predicate_threshold("5e-324", preset), Some(5e-324));
         }
     }
 }
