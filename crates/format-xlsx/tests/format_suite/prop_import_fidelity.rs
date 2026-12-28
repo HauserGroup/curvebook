@@ -92,13 +92,16 @@ impl ScriptPart {
     }
 }
 
+type EncodedCell = (usize, bool, String);
+type EncodedRow = (usize, bool, Vec<Option<EncodedCell>>);
+
 #[derive(Debug, Default)]
 struct XlsxBuilder {
     sheet_name: String,
     date_1904: bool,
     styles_xml: Option<String>,
     shared_strings: Vec<String>,
-    rows: Vec<(usize, bool, Vec<Option<(usize, bool, String)>>)>,
+    rows: Vec<EncodedRow>,
     merges: Vec<String>,
     table_part: Option<(String, String, String, usize, usize)>,
     defined_names: Vec<(String, String)>,

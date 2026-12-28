@@ -1,7 +1,7 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 3/4 of 6, 7 of 8 known bugs proven, opening draft PR and starting fixes for F1–F6 · updated 20:21 · deadline 00:08
-**So far:** guard proven (7 of 8 known bugs caught, zero adaptations; `CB-2115` guard in progress) · 6 found, 0 fixed
+**Now:** step 4 of 6, F4–F6 fixed (3 of 8 fixed); fixing F1–F3, F7–F8 and waiting on `plate-guard` · updated 20:23 · deadline 00:08
+**So far:** guard proven (7 of 8 known bugs caught, `format-archive` proved on `4b41010df`) · 8 found, 3 fixed
 **Decisions for you:** none
 
 ## Log
@@ -20,6 +20,10 @@
   - **CB-2115** is `untested-crate` (lives in `crates/ui-egui/src/import_state/preview_eval.rs`, fixed in `4b41010df`); `plate-guard` is adding a `ui-egui` guard and `archive-guard` is adding the `.prism` guard in `crates/format-archive`.
   - Exact fix commits located: `CB-1753` -> `1ddf3b12d`; `CB-2115`/`CB-2116` -> `4b41010df`; `CB-2037`/`CB-2038`/`CB-2039`/`CB-2043`/`CB-2044` -> `a15b25938`. Also noted `series_x_and_dotted_date_x` caught missing `day.month` warning on `2b4`/`4b4` (passes on `main`). F1–F6 all reproduced on old commits.
 - 20:21 Starting Step 4 (fixing F1–F6) while `plate-guard` and `archive-guard` finish; opening draft PR after push.
+- 20:23 Opened draft PR #716 (`https://github.com/HauserGroup/curvebook/pull/716`).
+- 20:23 `archive-guard` built 7 deterministic generative tests (`SplitMix64` seed `0x2026_1228_A4C7_1F0D`) in `crates/format-archive/tests/format_suite/import_fidelity_guard.rs` (1,437 LOC, registered in `main.rs`, 0 warnings). Running `cargo test --locked -p curvebook-format-archive --test format_suite import_fidelity_guard_` gave 3 passed, 4 failed in 0.02s (build 4.93s): reproduced F1 & F2 (external `.prism` CSV) and found **F7 (P1)** and **F8 (P2)**.
+- 20:23 `prover` proved `curvebook-format-archive` on `.cb-worktrees/proof-2026-12-28-4b4` (`4b41010df`, zero adaptations): `running 7 tests` · `FAILED. 1 passed; 6 failed; 0 ignored; 0 measured; 76 filtered out; finished in 0.01s` — caught **CB-2039** (`x_mode mismatch`), **CB-2043/CB-2044** `.prism` path (`got Number(2.35), expected Empty`), **CB-2038** survival date warning (`expected text time warning, got []`), dotted-date warning, and reproduced F1 & F8.
+- 20:23 `xlsx-guard` fixed **F4**, **F5**, and **F6** in `crates/format-xlsx/` (`targets.rs`, `script_runs.rs`, `worksheet.rs`, plus `type_complexity` alias cleanup in `prop_import_fidelity.rs`). Full `cargo test --locked -p curvebook-format-xlsx`: 18 unit passed, 37 `format_suite` passed (8/8 `import_fidelity_guard_*`); `clippy --all-targets -- -D warnings` exit 0, repeat guard 8 passed in 0.04s.
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
@@ -47,24 +51,38 @@
 - Detected by: `import_fidelity_guard_csv_filtered_decimal_comma_conflict`.
 
 ### F4: `.xlsx` `extract_xlsx_typed_grid` silently shifts `date1904="1"` date serials by +1462 days
-- Severity: P1 · State: open
+- Severity: P1 · State: fixed (`extract_xlsx_typed_grid` now calls `emit_date_time_column_warning` before `has_row_titles` strips col 0; 8/8 `import_fidelity_guard_*` pass, clippy clean)
 - Location: `crates/format-xlsx/src/xlsx/targets.rs` (`extract_xlsx_typed_grid`)
 - What the user sees: Importing a workbook with `date1904="1"` through `extract_xlsx_typed_grid` silently shifts date serials by +1462 days with no warning because `emit_date_time_column_warning` is never called on that path.
 - Smallest case: `date_1904 = true, include_totals = false, uncached = false, date_serial = 40000, num_val = 0.0` -> `shifted date serial 40000 -> 41462 (+1462 days) with NO ImportWarning!`.
 - Detected by: `import_fidelity_guard_typed_grid_targets`.
 
 ### F5: `.xlsx` rich-text script runs silently flatten non-numeric scripts on numbers
-- Severity: P2 · State: open
+- Severity: P2 · State: fixed (`scripted_number_markup` preserves `<sup>`/`<sub>` and warns when either joined text or any non-blank unscripted segment parses as a number, keeping plain text like `H2O` unchanged)
 - Location: `crates/format-xlsx/src/xlsx/script_runs.rs`
 - What the user sees: Rich-text cells with non-numeric superscripts/subscripts on numbers (e.g., `10` + superscript `-3`, `2.4` + superscript `a`) are silently flattened into plain text like `"10-3"` or `"2.4a"` with no warning. `script_runs.rs` only preserves `<sup>`/`<sub>` and warns when `parse_numeric_text_cell` accepts the joined text.
 - Smallest case: `10` + `<vertAlign val="superscript"/>` `"-3"` (`shared=false`, A2) flattened to `"10-3"` with `warnings: []` (also reproduced for `10<sup>†</sup>`, `10<sup>−3</sup>`, `12.5<sup>-3</sup>`, `10<sup>1,a</sup>`, `2.4<sup>a</sup>`).
 - Detected by: `import_fidelity_guard_rich_text_scientific_scripts`.
 
 ### F6: `.xlsx` time-only header cells convert raw serials without an `ImportWarning`
-- Severity: P3 · State: open
+- Severity: P3 · State: fixed (`emit_date_time_column_warning` now tracks `header_time_cols` and emits `CoercedValue` naming the formatted Excel time header cells; no existing test conflicted)
 - Location: `crates/format-xlsx/src/xlsx/worksheet.rs` (`emit_date_time_column_warning`)
 - What the user sees: Time-only formatted header cells convert raw numeric serials (e.g. `0` -> `00:00`, `0.2778125` -> `06:40:03`) without emitting an `ImportWarning` naming the change. `emit_date_time_column_warning` omits `XlsxDateFormatKind::TimeOnly` for header cells.
 - Smallest case: `date_1904 = false, date_serial = 40000, time_seconds = 0, header_is_time = true` -> `time-only header converted raw serial 0 -> 00:00 with NO ImportWarning naming it!`.
 - Detected by: `import_fidelity_guard_dates_times_and_epochs`.
+
+### F7: `.prism` `VariableDataSet` `cellAttributes` without `"NUMERIC"` silently flip numeric cells to `Text`
+- Severity: P1 · State: open
+- Location: `crates/format-archive/src/schema_meta.rs:304` (`parse_external_replicate`)
+- What the user sees: Any `cellAttributes` entry lacking `"NUMERIC"` (e.g., `EXCLUDED`, `SCI_NOTATION`, `BOLD`, `SECTION_TITLE`) silently flips a `commonAttributes: ["NUMERIC"]` `VariableDataSet` cell from `Number` to `Text` with zero warning, even when another entry explicitly marks those rows `"NUMERIC"`.
+- Smallest case: `seed=0x20261228a4c71f0d mv_case=0 rows=5 v0_attrs=[Object {"attributes": Array [String("EXCLUDED")], "rows": String("1,3")}, Object {"attributes": Array [String("NUMERIC")], "rows": String("0~4")}] v0[1]: value kind mismatch: got Text("35.4968"), expected Number(35.4968)`.
+- Detected by: `import_fidelity_guard_external_all_archetypes_and_x_drops`.
+
+### F8: `.prism` `<Info>` constants and external CSV silently underflow `1e-999` to `Number(0.0)`
+- Severity: P2 · State: open
+- Location: `crates/format-archive/src/import/external.rs:1132-1145` (`is_lossless_info_number_text`) and external `.prism` CSV cell parsing
+- What the user sees: Nonzero underflowing scientific strings like `1e-999` silently collapse to `Number(0.0)` with zero warning in both `.prism` `<Info>` constants and external `.prism` CSV cells. `is_lossless_info_number_text` only checks `is_finite`, leading `+`/`0`, and `sig_digits <= 15`.
+- Smallest case: `seed=0x20261228a4c71f0d: info constant 1e-999 silently underflowed to Number(0.0) with warnings []` (and external `.prism` CSV: `1e-999 silently underflowed to Number(0.0) with warnings []`).
+- Detected by: `import_fidelity_guard_external_rich_text_headers_notes_and_info`, `import_fidelity_guard_external_csv_special_tokens`.
 
 ## Final report
