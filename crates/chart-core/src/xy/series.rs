@@ -300,7 +300,8 @@ pub fn compile_xy_graph_with_options_and_typography(
 fn xy_series_shows_in_legend(graph_spec: &GraphSpec, spec: &SeriesSpec, data: &ExtractedXySeries) -> bool {
     let draws_anything = spec.show_raw_data || data.fitted_overlay.is_some() || data.direct_distribution.is_some();
     let explicit_empty = spec.legend_label.as_ref().is_some_and(|s| s.trim().is_empty());
-    let lone_default_placeholder = graph_spec.series.len() == 1
+    let lone_default_placeholder = !matches!(graph_spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1)
+        && graph_spec.series.len() == 1
         && graph_spec.legend.position_pt.is_none()
         && spec.legend_label.is_none()
         && matches!(data.label.trim(), "" | "A");
