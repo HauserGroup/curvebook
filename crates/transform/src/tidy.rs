@@ -250,7 +250,7 @@ fn strip_tidy_asterisk(raw: &str) -> (&str, bool) {
 fn parse_tidy_cell(raw: &str, decimal_sep: char) -> Cell {
     let (core, excluded) = strip_tidy_asterisk(raw);
     if is_missing_token(core) {
-        return Cell::empty();
+        return Cell { value: CellValue::Empty, excluded };
     }
     let mut cell = Cell::parse_import_token(core, decimal_sep, false);
     if excluded {
@@ -1031,5 +1031,30 @@ mod tidy_pivot_tests {
         let h = ["X", "Group", "Val"];
         assert_eq!(th::into_grp(pivot(&h, &rows, None, K::Grouped).unwrap()).row_titles, vec!["1", "2", "10", "(Missing)"]);
         assert_eq!(th::into_xy(pivot(&h, &rows, None, K::Xy).unwrap()).row_count(), 3);
+    }
+
+    #[test]
+    fn starred_missing_value_tokens_preserve_excluded_flag() {
+        use curvebook_doc::{Cell, CellCoord, CellValue};
+
+        let map = TidyColumnMapping { x_col: None, group_col: 0, replicate_col: None, value_col: 1, excluded_col: None };
+        let rows: Vec<Vec<String>> =
+            [("Ctrl", "10"), ("Ctrl", "NA*"), ("Ctrl", "*"), ("Ctrl", "N/A*"), ("Ctrl", "NULL*"), ("Ctrl", "NaN*"), ("Ctrl", "NA")]
+                .into_iter()
+                .map(|(g, v)| strs(&[g, v]))
+                .collect();
+        let sheet = pivot_tidy_long_to_datasheet("Tidy", &strs(&["Group", "Value"]), &rows, &map, K::Column, '.').unwrap();
+        assert_eq!(sheet.cell(CellCoord::new(0, 0, 0)).unwrap(), &Cell::number(10.0));
+        for r in 1..=5 {
+            assert_eq!(
+                sheet.cell(CellCoord::new(r, 0, 0)).unwrap(),
+                &Cell { value: CellValue::Empty, excluded: true },
+                "row {r} ({})",
+                rows[r][1]
+            );
+            assert!(sheet.exclusion_note(CellCoord::new(r, 0, 0)).is_some(), "row {r} should have exclusion note");
+        }
+        assert_eq!(sheet.cell(CellCoord::new(6, 0, 0)).unwrap(), &Cell::empty());
+        assert!(sheet.exclusion_note(CellCoord::new(6, 0, 0)).is_none());
     }
 }

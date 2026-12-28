@@ -1,7 +1,7 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 5 of 6, fixing remaining blind-search findings (`F20`–`F24`, `F26`) · updated 20:41 · deadline 00:08
-**So far:** guard proven (8 of 8 known bugs) · 26 found, 20 fixed
+**Now:** step 5 of 6, fixing last 3 blind-search findings (`F20`–`F21`, `F26`) · updated 20:42 · deadline 00:08
+**So far:** guard proven (8 of 8 known bugs) · 26 found, 23 fixed
 **Decisions for you:** 1. Does any real third-party `.prism` fixture emit lone `["EXCLUDED"]` on a numeric `VariableDataSet` cell without `"NUMERIC"`? (CurveBook's own exporter uses lone `["EXCLUDED"]` for excluded numeric-looking text, so F15 uses sequential last-write-wins.)
 
 ## Log
@@ -42,6 +42,7 @@
 - 20:39 `archive-guard` (#79) verification: `clippy --all-targets -- -D warnings` exit 0, `curvebook-format-archive` 8 unit + 92 `format_suite` passed (7/7 guards). `xlsx-guard` (#80) verification (red-first `1e-999<sup>-3</sup>` flattened to `1e-999-3`): `clippy --all-targets -- -D warnings` exit 0, `curvebook-format-xlsx` 18 unit + 38 `format_suite` passed (9/9 guards).
 - 20:39 `pzfx-guard` (#82) fixed **F25** with red-first evidence (`Number(1.0)` vs `Text("01")` on `MVType=Label`): `preserve_leading_zeros` in `cell_parse.rs` (947 LOC) + `import/mod.rs` (1,198 LOC) + `import_fidelity_guard_mv_leading_zero_ids_preserved_as_text` (1,153 LOC). `clippy --all-targets -- -D warnings` exit 0, `curvebook-format-pzfx` 14 unit + 72 `format_suite` passed (15/15 guards).
 - 20:41 `plate-guard` (#85) fixed **F18 (`ui-egui` half)** and **F19** in `crates/ui-egui/` (`preview_eval.rs` 811 LOC, `commit/preview.rs` 619 LOC, `import_state/tests.rs` 705 LOC). `clippy --lib --test ui_shell_suite -- -D warnings` exit 0; `import_state`: 26/26 passed; `import_fidelity_guard_plate_`: 7/7 passed.
+- 20:42 `transform-fix` (#87) fixed **F22**, **F23**, and **F24** in `crates/transform/` (`import.rs` 1,718 LOC ≤ 1,743 cap, `import/headers.rs` 64 LOC, `import_tests.rs` 842 LOC, `tidy.rs` 1,060 LOC) with red-first evidence (all 3 failed red: `["Treated", "B"] != ["Control", "Treated"]`, `["Dilution 1", "Dilution 1"] != ["Dilution 1:10", "Dilution 1:100"]`, `Empty/excluded:false != Empty/excluded:true`). `clippy --all-targets -- -D warnings` exit 0; `curvebook-transform`: 106 unit + 184 `transform_suite` + 1 doc-test passed.
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
@@ -181,20 +182,20 @@
 - Detected by: `blind-searcher` (#73).
 
 ### F22: Live `.xlsx` link with `has_row_titles: true` and `row_match: { column: 0, drop_column: true }` double-removes column 0
-- Severity: P1 · State: open (reproducing/fixing in `transform-fix`)
-- Location: `crates/transform/src/import.rs:777-796`
+- Severity: P1 · State: fixed (`prepended_row_titles` skips post-match `remove(0)` when nothing was prepended or when `row_match.drop_column && row_match.column == 0`; red-first verified: `["Treated", "B"] != ["Control", "Treated"]`; 291/291 `transform` tests pass, clippy clean)
+- Location: `crates/transform/src/import.rs:777-796` (1,718 LOC ≤ 1,743 baseline cap)
 - What the user sees: Row `["BatchA", 10, 20]` loses `Control` header and shifts data left (`row_titles = ["10"]`, `Control = 20`) with no warning.
 - Detected by: `blind-searcher` (#73).
 
 ### F23: Live `.xlsx` links (`import_layout: true`) unconditionally truncate column headers at `:`
-- Severity: P1 · State: open (reproducing/fixing in `transform-fix`)
-- Location: `crates/transform/src/import.rs:1615-1627` (`validate_propagated_headers`)
+- Severity: P1 · State: fixed (`validate_propagated_headers` now uses `headers::strip_known_subcolumn_suffix` mirroring `format_core::import_common::strip_known_subcolumn_suffix`; red-first verified: `["Dilution 1", "Dilution 1"] != ["Dilution 1:10", "Dilution 1:100"]`; 291/291 `transform` tests pass, clippy clean; follow-up note: hoist helper into `curvebook-doc` to deduplicate)
+- Location: `crates/transform/src/import.rs:1615-1627`, `crates/transform/src/import/headers.rs` (64 LOC)
 - What the user sees: Headers `["Dilution 1:10", "Dilution 1:10", "Dilution 1:100", "Dilution 1:100"]` are both truncated to `"Dilution 1"` with no warning instead of using `strip_known_subcolumn_suffix`.
 - Detected by: `blind-searcher` (#73).
 
 ### F24: `pivot_tidy_long_to_datasheet` silently drops `excluded` on `*`-marked missing tokens
-- Severity: P2 · State: open (reproducing/fixing in `transform-fix`)
-- Location: `crates/transform/src/tidy.rs:247-258`
+- Severity: P2 · State: fixed (`parse_tidy_cell` now returns `Cell { value: CellValue::Empty, excluded }` matching `crates/doc/src/delimited.rs:581-589`; red-first verified: `row 1 (NA*): excluded: false != true`; 291/291 `transform` tests pass, clippy clean)
+- Location: `crates/transform/src/tidy.rs:247-258` (1,060 LOC)
 - What the user sees: `NA*`, `*`, `N/A*`, `NULL*`, `NaN*` become `Cell { value: Empty, excluded: false }` with no warning (unlike `crates/doc/src/delimited.rs:581-589`).
 - Detected by: `blind-searcher` (#73).
 

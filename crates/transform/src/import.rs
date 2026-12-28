@@ -15,6 +15,7 @@ use crate::error::TransformError;
 use crate::formula::{FormulaContext, FormulaValue, ScalarEnv, eval_column_expr, parse_formula};
 
 mod growth;
+mod headers;
 pub(crate) use growth::validate_cell_budget;
 use growth::{check_transform_cell_budget, ensure_sheet_columns, ensure_sheet_rows};
 
@@ -790,7 +791,8 @@ fn apply_stage2_filter(
 
     if let Some(ref row_match) = filter.row_match {
         // `row_match.column` counts the raw source columns, so the row-title column takes part in the match.
-        if ctx.has_titled_rows && !row_headers.is_empty() {
+        let prepended_row_titles = ctx.has_titled_rows && !row_headers.is_empty();
+        if prepended_row_titles {
             for (row, title) in grid.iter_mut().zip(std::mem::take(row_headers)) {
                 row.insert(0, title);
             }
@@ -799,7 +801,7 @@ fn apply_stage2_filter(
             }
         }
         (grid, raw_fields) = apply_stage2_row_match(grid, raw_fields, row_match, header_row, row_headers)?;
-        if ctx.has_titled_rows {
+        if prepended_row_titles && !(row_match.drop_column && row_match.column == 0) {
             *row_headers = grid.iter_mut().map(|row| if row.is_empty() { Cell::empty() } else { row.remove(0) }).collect();
             if !header_row.is_empty() {
                 header_row.remove(0);
@@ -1684,7 +1686,7 @@ fn validate_propagated_headers(
     let mut titles = Vec::with_capacity(header_col_limit.min(header_row.len()));
     for hdr in header_row.iter().take(header_col_limit) {
         let title_opt = header_cell_title(hdr).map(|title| {
-            if import_layout && is_group_header { title.rsplit_once(':').map_or(title.clone(), |(base, _)| base.trim().to_owned()) } else { title }
+            if import_layout && is_group_header { headers::strip_known_subcolumn_suffix(&title).trim().to_owned() } else { title }
         });
         if let Some(ref title) = title_opt {
             validate_title(title)?;
