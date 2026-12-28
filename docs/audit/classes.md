@@ -7,7 +7,7 @@ States: `open` (no guard yet), `guarded` (guard on `main`), `partial` (guard on 
 | Class | State | Rule |
 |---|---|---|
 | [table-edits](#table-edits) | `partial` | Editing a table's layout never changes which groups an analysis or graph compares |
-| [import-fidelity](#import-fidelity) | `open` | Every value in a file is imported unchanged, or the user is told |
+| [import-fidelity](#import-fidelity) | `guarded` | Every value in a file is imported unchanged, or the user is told |
 | [untouched-dialogs](#untouched-dialogs) | `open` | Confirming a dialog without an edit changes nothing |
 | [same-everywhere](#same-everywhere) | `open` | The same request gives the same result from every entry point |
 | [honest-methods](#honest-methods) | `open` | The methods text describes the calculation that ran |
