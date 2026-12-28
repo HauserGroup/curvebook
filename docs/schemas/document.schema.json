@@ -333,6 +333,43 @@
       "properties": {
         "segments": {
           "items": {
+            "additionalProperties": true,
+            "properties": {
+              "auto_log_minor_ticks": {
+                "type": "boolean"
+              },
+              "length_share": {
+                "type": "number"
+              },
+              "major_tick_interval": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "max": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "min": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "minor_ticks_per_interval": {
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "zero_dose_anchor": {
+                "description": "Reserves segment 0 as a dynamic linear zero-dose anchor beside a logarithmic segment 1 so exact X = 0 values can be plotted.",
+                "type": "boolean"
+              }
+            },
+            "title": "AxisSegment",
             "type": "object"
           },
           "maxItems": 3,

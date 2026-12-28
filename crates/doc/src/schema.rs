@@ -971,14 +971,7 @@ fn axis_spec_schema() -> SchemaNode {
     object_schema(
         vec![
             ("title", title_string_schema()),
-            (
-                "segments",
-                SchemaNode {
-                    min_items: Some(1),
-                    max_items: Some(3),
-                    ..array_schema(SchemaNode { schema_type: Some(SchemaTypeSpec::Single(SchemaType::Object)), ..SchemaNode::default() })
-                },
-            ),
+            ("segments", SchemaNode { min_items: Some(1), max_items: Some(3), ..array_schema(crate::graph::axis_segment_schema()) }),
             ("stroke_width_pt", number_schema().with_minimum_f64(0.0)),
         ],
         &["title", "segments", "stroke_width_pt"],

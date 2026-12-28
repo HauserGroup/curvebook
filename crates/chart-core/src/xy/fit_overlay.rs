@@ -205,6 +205,20 @@ pub(super) fn render_fitted_curve_overlay(
 }
 
 fn resample_curve_for_x_segment(src: &[CurveSamplePoint], seg_x: &ResolvedSegment, target_n: usize) -> Vec<CurveSamplePoint> {
+    if seg_x.zero_dose_anchor {
+        // Render the fitted curve strictly at x = 0.0 as a short horizontal baseline stub
+        // across [0.0, domain_max] without extrapolating into negative x < 0 (`R33.21`).
+        let Some(p0) = interpolate_curve_sample(src, 0.0, false) else {
+            return Vec::new();
+        };
+        let stub_hi = seg_x.domain_min.max(seg_x.domain_max);
+        if !stub_hi.is_finite() || stub_hi <= 0.0 {
+            return Vec::new();
+        }
+        let start = CurveSamplePoint { x: 0.0, ..p0 };
+        let end = CurveSamplePoint { x: stub_hi, ..p0 };
+        return vec![start, end];
+    }
     let Some(first_x) = src.first().map(|p| p.x) else {
         return Vec::new();
     };
@@ -259,7 +273,7 @@ fn resample_curve_for_x_segment(src: &[CurveSamplePoint], seg_x: &ResolvedSegmen
     }
 
     let n = target_n.max(2);
-    let use_log_interp = is_log_like(seg_x.scale) && src.iter().all(|p| p.x > 0.0);
+    let use_log_interp = is_log_like(seg_x.scale);
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
         let frac = (i as f64) / ((n - 1) as f64);

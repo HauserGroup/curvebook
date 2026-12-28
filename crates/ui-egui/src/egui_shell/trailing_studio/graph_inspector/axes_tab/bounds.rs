@@ -293,6 +293,8 @@ pub(super) fn render_axes_bounds_controls(
         && state.graph_inspector.axis_max_draft.trim().is_empty()
         && seg.min.is_none()
         && seg.max.is_none();
+    let bounds_enabled = ctx_in.enabled && !seg.zero_dose_anchor;
+    let anchor_disabled_reason = (ctx_in.enabled && seg.zero_dose_anchor).then_some(tr(locale, "studio.disabled.zero_dose_anchor_auto"));
     let mut auto_toggled = false;
     ui.horizontal(|row| {
         row.spacing_mut().item_spacing.x = tokens.metrics.space_sm;
@@ -301,8 +303,9 @@ pub(super) fn render_axes_bounds_controls(
             row,
             tokens,
             meta,
-            &StudioChipSpec::new("inspector.graph.axes.auto", auto_lbl, tr(locale, "studio.tip.axis_auto_range"), 64.0, ctx_in.enabled)
+            &StudioChipSpec::new("inspector.graph.axes.auto", auto_lbl, tr(locale, "studio.tip.axis_auto_range"), 64.0, bounds_enabled)
                 .with_selected(is_auto)
+                .with_disabled_reason(anchor_disabled_reason)
                 .with_border(if is_auto {
                     crate::egui_shell::ui_kit::ButtonBorder::None
                 } else {
@@ -356,7 +359,7 @@ pub(super) fn render_axes_bounds_controls(
                 inline_prefix: Some(tr(locale, "axes.max")),
             },
             width: 58.0,
-            enabled: ctx_in.enabled,
+            enabled: bounds_enabled,
             track_events: !auto_toggled,
             error_widget_id: "inspector.graph.axes.bounds_error",
         },

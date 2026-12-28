@@ -283,3 +283,63 @@ fn showing_hidden_markers_again_keeps_each_series_shape() {
         assert_eq!(marker_shapes(spec(&s, "g")), SEVEN_SHAPES, "`{option_id}` shown again");
     }
 }
+
+#[test]
+fn graph_set_axes_wires_zero_dose_anchor_segments_shorthand_and_validation() {
+    use curvebook_doc::{AxisSpec, BreakOrnament, GraphAxisScale};
+
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "xy", "kind": "xy", "cols": 1, "rows": 5 }));
+    ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "g", "data_sheet_id": "xy", "initialized": true }));
+
+    // 1. Set X axis to Log10, then enable zero_dose_anchor via top-level shorthand.
+    ok_cmd(&mut s, "graph.setAxes", json!({ "sheet_id": "g", "axis": "x", "scale": "Log10" }));
+    ok_cmd(&mut s, "graph.setAxes", json!({ "sheet_id": "g", "axis": "x", "zero_dose_anchor": true }));
+    let x_ax = &spec(&s, "g").x_axis;
+    assert_eq!(x_ax.segments.len(), 2);
+    assert!(x_ax.segments[0].zero_dose_anchor);
+    assert_eq!(x_ax.segments[0].scale, GraphAxisScale::Linear);
+    assert_eq!(x_ax.segments[1].scale, GraphAxisScale::Log10);
+    assert_eq!(x_ax.break_ornament, BreakOrnament::DoubleSlash);
+
+    // 2. Disable via top-level shorthand collapses cleanly back to single Log10 segment.
+    ok_cmd(&mut s, "graph.setAxes", json!({ "sheet_id": "g", "axis": "x", "zero_dose_anchor": false }));
+    let x_ax_off = &spec(&s, "g").x_axis;
+    assert_eq!(x_ax_off.segments.len(), 1);
+    assert!(!x_ax_off.segments[0].zero_dose_anchor);
+    assert_eq!(x_ax_off.segments[0].scale, GraphAxisScale::Log10);
+
+    // 3. Apply full serialized AxisSpec::broken_log10_with_zero and then revert via serialized 1-segment Log10 AxisSpec
+    //    (where `zero_dose_anchor: false` is omitted by serde `skip_serializing_if`).
+    let broken = AxisSpec::broken_log10_with_zero("Dose (M)");
+    ok_cmd(&mut s, "graph.setAxes", json!({ "sheet_id": "g", "x_axis": broken }));
+    assert!(spec(&s, "g").x_axis.segments[0].zero_dose_anchor);
+
+    let mut plain_log = AxisSpec::linear("Dose (M)");
+    plain_log.segments[0].scale = GraphAxisScale::Log10;
+    ok_cmd(&mut s, "graph.setAxes", json!({ "sheet_id": "g", "x_axis": plain_log }));
+    assert_eq!(spec(&s, "g").x_axis.segments.len(), 1);
+    assert!(!spec(&s, "g").x_axis.segments[0].zero_dose_anchor);
+
+    // 4. Reject invalid zero_dose_anchor placements (e.g. single linear segment or explicit min/max on anchor).
+    let err_single = s
+        .execute("graph.setAxes", json!({ "sheet_id": "g", "x_axis": { "segments": [{ "scale": "Linear", "zero_dose_anchor": true }] } }))
+        .expect_err("single-segment zero_dose_anchor must fail");
+    assert_eq!(err_single.code, ErrorCode::BadInput);
+
+    let err_bounds = s
+        .execute(
+            "graph.setAxes",
+            json!({
+                "sheet_id": "g",
+                "x_axis": {
+                    "segments": [
+                        { "scale": "Linear", "min": -1.0, "max": 1.0, "zero_dose_anchor": true },
+                        { "scale": "Log10" }
+                    ]
+                }
+            }),
+        )
+        .expect_err("explicit bounds on zero_dose_anchor must fail");
+    assert_eq!(err_bounds.code, ErrorCode::BadInput);
+}

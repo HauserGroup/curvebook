@@ -358,6 +358,89 @@ fn render_broken_axis_segments(
         &format!("{} ({})", tr(locale, "inspector.axes.broken_segments"), axis_batch.axis.segments.len()),
         tr(locale, "tooltip.studio.axes.broken_segments"),
     );
+
+    // One-click "Show 0 on broken axis" toggle for logarithmic X axes (`R33.21`).
+    let has_zero_anchor = axis_batch.axis.segments.first().is_some_and(|s| s.zero_dose_anchor);
+    let x_has_log_scale =
+        axis_batch.axis.segments.iter().any(|s| matches!(s.scale, GraphAxisScale::Log10 | GraphAxisScale::Log2 | GraphAxisScale::Ln));
+    if target == 0 && (x_has_log_scale || has_zero_anchor) {
+        studio_switch_patch_row(
+            ui,
+            tokens,
+            meta,
+            &StudioSwitchPatchSpec::new(
+                "inspector.graph.axes.zero_dose_anchor",
+                tr(locale, "inspector.axes.show_zero_on_broken_axis"),
+                has_zero_anchor,
+                ctx_in.enabled,
+            )
+            .with_tooltip(tr(locale, "tooltip.studio.axes.zero_dose_anchor")),
+            |next| {
+                let mut next_axis = axis_batch.axis.clone();
+                if next {
+                    let is_log = |s: &AxisSegment| matches!(s.scale, GraphAxisScale::Log10 | GraphAxisScale::Log2 | GraphAxisScale::Ln);
+                    let anchor_seg =
+                        AxisSegment { scale: GraphAxisScale::Linear, length_share: 0.12, zero_dose_anchor: true, ..AxisSegment::default() };
+                    if next_axis.segments.len() == 1 {
+                        let mut log_seg = next_axis
+                            .segments
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| AxisSegment { scale: GraphAxisScale::Log10, ..AxisSegment::default() });
+                        log_seg.zero_dose_anchor = false;
+                        log_seg.length_share = 0.88;
+                        next_axis.segments = vec![anchor_seg, log_seg];
+                    } else if next_axis.segments.get(1).is_some_and(is_log) {
+                        if let Some(seg0) = next_axis.segments.first_mut() {
+                            *seg0 = anchor_seg;
+                        }
+                        if next_axis.segments.len() == 2
+                            && let Some(seg1) = next_axis.segments.get_mut(1)
+                        {
+                            seg1.zero_dose_anchor = false;
+                            seg1.length_share = 0.88;
+                        }
+                    } else if let Some(log_pos) = next_axis.segments.iter().position(is_log)
+                        && let Some(found_log) = next_axis.segments.get(log_pos).cloned()
+                    {
+                        let mut log_seg = found_log;
+                        log_seg.zero_dose_anchor = false;
+                        if next_axis.segments.len() == 2
+                            && log_pos == 0
+                            && let Some(mut tail) = next_axis.segments.get(1).cloned()
+                        {
+                            tail.zero_dose_anchor = false;
+                            log_seg.length_share = 0.44;
+                            tail.length_share = 0.44;
+                            next_axis.segments = vec![anchor_seg, log_seg, tail];
+                        } else {
+                            log_seg.length_share = 0.88;
+                            next_axis.segments = vec![anchor_seg, log_seg];
+                        }
+                    }
+                    next_axis.break_ornament = BreakOrnament::DoubleSlash;
+                    if next_axis.validate().is_ok() {
+                        axis_batch.stage(next_axis);
+                        *pending_seg_switch = Some(1);
+                    }
+                } else if next_axis.segments.first().is_some_and(|s| s.zero_dose_anchor) && next_axis.segments.len() >= 2 {
+                    next_axis.segments.remove(0);
+                    if next_axis.segments.len() == 1
+                        && let Some(only) = next_axis.segments.first_mut()
+                    {
+                        only.zero_dose_anchor = false;
+                        only.length_share = 1.0;
+                    }
+                    if next_axis.validate().is_ok() {
+                        axis_batch.stage(next_axis);
+                        *pending_seg_switch = Some(0);
+                    }
+                }
+            },
+        );
+        ui.add_space(gap);
+    }
+
     if axis_batch.axis.segments.len() >= 2 {
         let seg_labels: Vec<(String, String)> = (0..axis_batch.axis.segments.len())
             .map(|idx| (format!("inspector.graph.axes.segment.select.{idx}"), format!("{} {}", tr(locale, "inspector.axes.seg_short"), idx + 1)))
@@ -418,6 +501,11 @@ fn render_broken_axis_segments(
     ) {
         let mut next_axis = axis_batch.axis.clone();
         next_axis.segments.pop();
+        if next_axis.segments.len() == 1
+            && let Some(only) = next_axis.segments.first_mut()
+        {
+            only.zero_dose_anchor = false;
+        }
         let new_max = next_axis.segments.len().saturating_sub(1);
         if state.graph_inspector.axes_selected_segment > new_max {
             state.graph_inspector.axes_selected_segment = new_max;

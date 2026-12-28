@@ -42,6 +42,15 @@ pub(super) fn resolve_all_segment_domains(
         return vec![domain];
     }
 
+    if n >= 2
+        && let (Some(seg0), Some(seg1)) = (raw_segments.first(), raw_segments.get(1))
+        && seg0.zero_dose_anchor
+        && seg0.scale == AxisScale::Linear
+        && is_log_like_scale(seg1.scale)
+    {
+        return resolve_zero_dose_anchor_domains(raw_segments, shares, source, axis_title, legacy_v1_axis_mode, warnings);
+    }
+
     let mut exp_mins = Vec::with_capacity(n);
     let mut exp_maxs = Vec::with_capacity(n);
     for seg in raw_segments {
@@ -72,6 +81,69 @@ pub(super) fn resolve_all_segment_domains(
         prev_hi = Some(domain.1);
         out.push(domain);
     }
+    out
+}
+
+/// Resolve a broken axis whose `segments[0]` has `zero_dose_anchor == true` and `segments[1]` is
+/// log-like (`R33.21`).
+///
+/// Resolves segments `1..` strictly from positive active values (`v > 0.0`) so `X = 0` never
+/// corrupts the logarithmic decade bounds, then sets segment `0` dynamically to `[-h, +h]` with
+/// `h = 0.1 * min_pos_x.min(log_lo)` (fallback `0.5` when no positive values exist).
+fn resolve_zero_dose_anchor_domains(
+    raw_segments: &[AxisSegment],
+    shares: &[f64],
+    source: DomainResolveSource<'_>,
+    axis_title: &str,
+    legacy_v1_axis_mode: bool,
+    warnings: &mut Vec<ChartWarning>,
+) -> Vec<(f64, f64)> {
+    let tail_segments = raw_segments.get(1..).unwrap_or(&[]);
+    let tail_shares = shares.get(1..).unwrap_or(&[]);
+    let (tail_domains, min_pos_x) = match source {
+        DomainResolveSource::Samples { data_values, include_zero_if_linear, top_headroom_frac, autolimit_margin } => {
+            let pos_vals: Vec<f64> = data_values.iter().copied().filter(|&v| v.is_finite() && v > 0.0).collect();
+            let min_pos = pos_vals.iter().copied().fold(f64::INFINITY, f64::min);
+            let pos_source = DomainResolveSource::Samples { data_values: &pos_vals, include_zero_if_linear, top_headroom_frac, autolimit_margin };
+            let resolved_tail = resolve_all_segment_domains(tail_segments, tail_shares, pos_source, axis_title, legacy_v1_axis_mode, warnings);
+            (resolved_tail, min_pos)
+        }
+        DomainResolveSource::Bounds { data_bounds, autolimit_margin } => {
+            let (pos_bounds, min_pos) = match data_bounds {
+                Some((d_lo, d_hi)) if d_lo.is_finite() && d_hi.is_finite() => {
+                    let lo = d_lo.min(d_hi);
+                    let hi = d_lo.max(d_hi);
+                    if lo > 0.0 {
+                        (Some((lo, hi)), lo)
+                    } else if hi > 0.0 {
+                        (Some((hi * 0.01, hi)), f64::INFINITY)
+                    } else {
+                        (None, f64::INFINITY)
+                    }
+                }
+                _ => (None, f64::INFINITY),
+            };
+            let pos_source = DomainResolveSource::Bounds { data_bounds: pos_bounds, autolimit_margin };
+            let resolved_tail = resolve_all_segment_domains(tail_segments, tail_shares, pos_source, axis_title, legacy_v1_axis_mode, warnings);
+            (resolved_tail, min_pos)
+        }
+    };
+
+    let log_lo = tail_domains.first().map_or(f64::INFINITY, |(lo, hi)| lo.min(*hi));
+    let h = if min_pos_x.is_finite() && min_pos_x > 0.0 {
+        let base = if log_lo.is_finite() && log_lo > 0.0 { min_pos_x.min(log_lo) } else { min_pos_x };
+        let scaled = 0.1 * base;
+        if scaled.is_finite() && scaled > 0.0 { scaled } else { 0.5 }
+    } else if log_lo.is_finite() && log_lo > 0.0 && log_lo <= 0.5 {
+        let scaled = 0.1 * log_lo;
+        if scaled.is_finite() && scaled > 0.0 { scaled } else { 0.5 }
+    } else {
+        0.5
+    };
+
+    let mut out = Vec::with_capacity(raw_segments.len());
+    out.push((-h, h));
+    out.extend(tail_domains);
     out
 }
 

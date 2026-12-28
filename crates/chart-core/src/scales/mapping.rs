@@ -14,6 +14,7 @@ use crate::scene::ChartWarning;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ScaleDiagnostics {
     pub non_positive_log_skipped: usize,
+    pub zero_log_skipped: usize,
     pub log_error_bars_clamped: usize,
     pub out_of_domain_logit_skipped: usize,
     pub out_of_domain_probit_skipped: usize,
@@ -29,6 +30,7 @@ impl ScaleDiagnostics {
     #[must_use]
     pub const fn is_clean(&self) -> bool {
         self.non_positive_log_skipped == 0
+            && self.zero_log_skipped == 0
             && self.log_error_bars_clamped == 0
             && self.out_of_domain_logit_skipped == 0
             && self.out_of_domain_probit_skipped == 0
@@ -46,7 +48,12 @@ impl ScaleDiagnostics {
             return;
         }
         match scale {
-            AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln => self.non_positive_log_skipped += 1,
+            AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln => {
+                self.non_positive_log_skipped += 1;
+                if value == 0.0 {
+                    self.zero_log_skipped += 1;
+                }
+            }
             AxisScale::Logit(_) => self.out_of_domain_logit_skipped += 1,
             AxisScale::Probit => self.out_of_domain_probit_skipped += 1,
             AxisScale::Reciprocal => self.zero_reciprocal_skipped += 1,
@@ -57,10 +64,15 @@ impl ScaleDiagnostics {
     /// Flush non-zero anomaly counters as structured [`ChartWarning`] entries into `warnings`.
     pub fn emit_warnings(&self, axis_label: &str, warnings: &mut Vec<ChartWarning>) {
         if self.non_positive_log_skipped > 0 {
-            warnings.push(ChartWarning::new(
-                "non_positive_on_log_axis",
-                format!("skipped {} non-positive value(s) on log axis '{axis_label}'", self.non_positive_log_skipped),
-            ));
+            let msg = if self.zero_log_skipped > 0 && axis_label.eq_ignore_ascii_case("X") {
+                format!(
+                    "skipped {} non-positive value(s) on log axis '{axis_label}' ({} exact X = 0 value(s) omitted; enable a broken zero-dose axis to display dose 0)",
+                    self.non_positive_log_skipped, self.zero_log_skipped
+                )
+            } else {
+                format!("skipped {} non-positive value(s) on log axis '{axis_label}'", self.non_positive_log_skipped)
+            };
+            warnings.push(ChartWarning::new("non_positive_on_log_axis", msg));
         }
         if self.log_error_bars_clamped > 0 {
             warnings.push(ChartWarning::new(

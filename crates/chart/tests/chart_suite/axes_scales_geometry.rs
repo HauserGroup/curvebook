@@ -609,3 +609,235 @@ fn xy_small_n_replicate_markers_binary_search_emits_all_replicates_accurately() 
     assert_eq!(scene.overplotting_mitigated_points.len(), n_rows * 2, "all small-n replicate markers should be marked overplotting-mitigated");
     Ok(())
 }
+
+#[test]
+fn zero_dose_anchor_dynamic_bounds_ticks_and_non_anchor_preservation() -> TestResult {
+    use curvebook_doc::{AxisSegment, AxisSpec, TickLabelFormat};
+
+    // 1. Dynamic bounds with exact X = 0 + nanomolar doses [1e-9 .. 1e-4].
+    let spec = AxisSpec::broken_log10_with_zero("Dose (M)");
+    let mut warnings = Vec::new();
+    let axis = ResolvedAxis::resolve_from_samples(
+        &spec,
+        AxisOrientation::Horizontal,
+        (60.0, 460.0),
+        &[0.0, 1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4],
+        false,
+        0.0,
+        &mut warnings,
+    );
+    assert_eq!(axis.segments.len(), 2);
+    assert!(axis.segments[0].zero_dose_anchor);
+    assert!(!axis.segments[1].zero_dose_anchor);
+    assert!((axis.segments[1].domain_min - 1e-9).abs() < 1e-20, "seg1 min={:e}", axis.segments[1].domain_min);
+    assert!((axis.segments[1].domain_max - 1e-4).abs() < 1e-16, "seg1 max={:e}", axis.segments[1].domain_max);
+    assert!((axis.segments[0].domain_min + 1e-10).abs() < 1e-22, "seg0 min={:e}", axis.segments[0].domain_min);
+    assert!((axis.segments[0].domain_max - 1e-10).abs() < 1e-22, "seg0 max={:e}", axis.segments[0].domain_max);
+    let m0 = axis.map_value(0.0).expect("x = 0 must map to segment 0");
+    assert_eq!(m0.segment_index, 0);
+    let expected_mid = 0.5 * (axis.segments[0].span_start_pt + axis.segments[0].span_end_pt);
+    assert!((m0.coord_pt - expected_mid).abs() < 1e-9);
+    for &dose in &[1e-9, 1e-8, 1e-6, 1e-4] {
+        assert_eq!(axis.map_value(dose).expect("positive dose maps").segment_index, 1);
+    }
+
+    // 2. Adding a smaller positive concentration (1e-12) dynamically shrinks segment 0 so 1e-12 lands in segment 1.
+    let axis_pico = ResolvedAxis::resolve_from_samples(
+        &spec,
+        AxisOrientation::Horizontal,
+        (60.0, 460.0),
+        &[0.0, 1e-12, 1e-9, 1e-6, 1e-4],
+        false,
+        0.0,
+        &mut warnings,
+    );
+    assert!((axis_pico.segments[1].domain_min - 1e-12).abs() < 1e-24);
+    assert!((axis_pico.segments[0].domain_max - 1e-13).abs() < 1e-25);
+    assert_eq!(axis_pico.map_value(1e-12).expect("1e-12 maps").segment_index, 1, "1e-12 must never land in segment 0");
+    assert_eq!(axis_pico.map_value(0.0).expect("0 maps").segment_index, 0);
+
+    // 3. Fallback when no positive values exist: segment 0 is [-0.5, +0.5].
+    let axis_only_zero = ResolvedAxis::resolve_from_samples(&spec, AxisOrientation::Horizontal, (60.0, 460.0), &[0.0], false, 0.0, &mut warnings);
+    assert!((axis_only_zero.segments[0].domain_min + 0.5).abs() < 1e-12);
+    assert!((axis_only_zero.segments[0].domain_max - 0.5).abs() < 1e-12);
+
+    // 4. Existing non-anchor broken axes (zero_dose_anchor == false) stay untouched.
+    let mut non_anchor = AxisSpec::linear("Legacy Broken");
+    non_anchor.segments = vec![
+        AxisSegment { scale: AxisScale::Linear, min: Some(0.0), max: Some(5.0), length_share: 0.3, ..AxisSegment::default() },
+        AxisSegment { scale: AxisScale::Log10, min: Some(10.0), max: Some(1000.0), length_share: 0.7, ..AxisSegment::default() },
+    ];
+    let resolved_non_anchor =
+        ResolvedAxis::resolve_from_samples(&non_anchor, AxisOrientation::Horizontal, (60.0, 460.0), &[0.0, 2.0, 100.0], false, 0.0, &mut warnings);
+    assert!(!resolved_non_anchor.segments[0].zero_dose_anchor);
+    assert_eq!(resolved_non_anchor.segments[0].domain_min, 0.0);
+    assert_eq!(resolved_non_anchor.segments[0].domain_max, 5.0);
+    assert_eq!(resolved_non_anchor.segments[1].domain_min, 10.0);
+    assert_eq!(resolved_non_anchor.segments[1].domain_max, 1000.0);
+
+    // 5. Strictly ONE major tick at 0.0 labelled "0" and ZERO minor ticks across spans & tick formats.
+    let policy = LocaleNumberPolicy::default();
+    for &(span_start, span_end) in &[(40.0, 90.0), (40.0, 640.0)] {
+        let zoomed = ResolvedAxis::resolve_from_samples(
+            &spec,
+            AxisOrientation::Horizontal,
+            (span_start, span_end),
+            &[0.0, 1e-9, 1e-4],
+            false,
+            0.0,
+            &mut warnings,
+        );
+        for fmt in [
+            TickLabelFormat::Decimal,
+            TickLabelFormat::PowerOfTenSuperscript,
+            TickLabelFormat::ScientificE,
+            TickLabelFormat::Antilog,
+            TickLabelFormat::EngineeringSi,
+        ] {
+            let ticks = compute_axis_ticks_with_warnings(
+                &zoomed,
+                TickComputeConfig { tick_format: fmt, policy: &policy, auto_log_minor_ticks: true, categorical_ticks: None },
+                &mut warnings,
+            );
+            let seg0_ticks: Vec<_> = ticks.iter().filter(|t| t.segment_index == 0).collect();
+            assert_eq!(seg0_ticks.len(), 1, "format={fmt:?}: expected strictly 1 tick on zero_dose_anchor segment, got {seg0_ticks:?}");
+            assert_eq!(seg0_ticks[0].kind, TickKind::Major);
+            assert_eq!(seg0_ticks[0].value, 0.0);
+            assert_eq!(seg0_ticks[0].label.as_ref().map(|r| r.plain_text()).as_deref(), Some("0"), "format={fmt:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn zero_dose_anchor_xy_compile_curve_stub_and_log_warning() -> TestResult {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, AxisSpec, Cell, CurveSamplePoint, DataSheet, FittedCurveOverlay, GraphKind, GraphSheet, NonlinearFitSpec,
+        ProjectDocument, RegressionOverlaySpec, ResultSheet, ResultStatus, SheetId, SubcolumnMode, TableArchetype, XyTable,
+    };
+
+    let doses = [0.0_f64, 1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4];
+    let bottom = 5.0_f64;
+    let top = 100.0_f64;
+    let ec50 = 1e-6_f64;
+    let hill = 1.2_f64;
+    let eval_4pl = |x: f64| if x == 0.0 { bottom } else { bottom + (top - bottom) / (1.0 + (ec50 / x).powf(hill)) };
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, doses.len())?;
+    xy.data_sets[0].title = String::from("Agonist");
+    for (r, &x) in doses.iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(eval_4pl(x));
+    }
+    let ds = DataSheet::new(SheetId::new("ds-dose"), "Dose", TableArchetype::Xy(xy))?;
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+
+    // Build a fitted curve overlay that includes x = 0.0 + bridge + log samples across [5e-10, 1e-4].
+    let mut curve_pts = vec![CurveSamplePoint { x: 0.0, y: bottom, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None }];
+    for j in 1..=4 {
+        let x = (0.5e-9) * (j as f64) / 5.0;
+        curve_pts.push(CurveSamplePoint { x, y: eval_4pl(x), ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None });
+    }
+    let lo_ln = (0.5e-9_f64).ln();
+    let hi_ln = (1e-4_f64).ln();
+    for k in 0..160 {
+        let frac = (k as f64) / 159.0;
+        let x = (lo_ln + frac * (hi_ln - lo_ln)).exp();
+        curve_pts.push(CurveSamplePoint { x, y: eval_4pl(x), ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None });
+    }
+    let mut res = ResultSheet::new(AnalysisSpec::new(
+        "res-4pl",
+        "ds-dose",
+        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("agonist_vs_response_4pl"))),
+    )?)?;
+    res.status = ResultStatus::UpToDate;
+    res.fitted_curves.push(FittedCurveOverlay {
+        data_set_index: 0,
+        equation_id: String::from("agonist_vs_response_4pl"),
+        converged: true,
+        ambiguous: false,
+        points: curve_pts,
+    });
+    doc.add_result_sheet(res)?;
+
+    // Plain Log10 X axis without zero_dose_anchor omits X = 0 with extended `non_positive_on_log_axis` warning.
+    let mut g_plain_log = GraphSheet::new_uninitialized_for_data(SheetId::new("g-plain-log"), &ds)?;
+    g_plain_log.spec.kind = GraphKind::Xy;
+    g_plain_log.spec.x_axis.segments[0].scale = AxisScale::Log10;
+    g_plain_log.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+        result_sheet_id: SheetId::new("res-4pl"),
+        sample_segments: 256,
+        show_confidence_band: false,
+        show_prediction_band: false,
+        shaded_ribbon: true,
+    });
+    let sc_plain = compile_graph(&g_plain_log, &doc)?;
+    let log_warns: Vec<&str> = sc_plain.warnings.iter().filter(|w| w.code == "non_positive_on_log_axis").map(|w| w.message.as_str()).collect();
+    assert_eq!(log_warns.len(), 1, "expected 1 non_positive_on_log_axis warning, got {:?}", sc_plain.warnings);
+    assert!(
+        log_warns[0].contains("X = 0") && log_warns[0].contains("broken zero-dose axis"),
+        "expected extended zero-dose guidance in warning, got: {}",
+        log_warns[0]
+    );
+    assert_eq!(sc_plain.plotted_points.len(), doses.len() - 1, "X = 0 omitted on plain Log10 axis");
+
+    // Non-X log axes (e.g. Log10 Y) with zero values must NOT emit the "X = 0 / broken zero-dose axis" suffix.
+    let mut y_diag = ScaleDiagnostics::default();
+    let log_map = AxisMapping { min: 1.0, max: 100.0, scale: AxisScale::Log10 };
+    assert!(log_map.map_value_tracked(0.0, 20.0, 220.0, &mut y_diag).is_none());
+    let mut y_warns = Vec::new();
+    y_diag.emit_warnings("Y", &mut y_warns);
+    assert_eq!(y_warns.len(), 1);
+    assert_eq!(y_warns[0].code, "non_positive_on_log_axis");
+    assert!(
+        !y_warns[0].message.contains("X = 0") && !y_warns[0].message.contains("broken zero-dose axis"),
+        "Log-Y warning must not mention X = 0: {}",
+        y_warns[0].message
+    );
+    let mut x_warns = Vec::new();
+    y_diag.emit_warnings("X", &mut x_warns);
+    assert_eq!(x_warns.len(), 1);
+    assert!(x_warns[0].message.contains("X = 0") && x_warns[0].message.contains("broken zero-dose axis"));
+
+    // Broken zero_dose_anchor Log10 X axis plots ALL 7 points (including exact X = 0), emits zero
+    // non_positive_on_log_axis warnings, and renders the curve baseline stub strictly on [x(0), break_edge].
+    let mut g_broken = g_plain_log.clone();
+    g_broken.id = SheetId::new("g-broken-zero");
+    g_broken.spec.x_axis = AxisSpec::broken_log10_with_zero("Dose (M)");
+    let sc_broken = compile_graph(&g_broken, &doc)?;
+    assert!(
+        !sc_broken.warnings.iter().any(|w| w.code == "non_positive_on_log_axis"),
+        "zero_dose_anchor must not emit non_positive_on_log_axis: {:?}",
+        sc_broken.warnings
+    );
+    assert_eq!(sc_broken.plotted_points.len(), doses.len(), "all 7 points including exact X = 0 must be plotted");
+
+    // Locate x = 0 plotted point and verify no curve-overlay path inside segment 0 extends to x < x0_pt.
+    let zero_pt = sc_broken.plotted_points.iter().find(|p| p.source_cell.row == 0).expect("row 0 (X = 0) plotted point");
+    let seg0_curve_paths: Vec<_> = sc_broken
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: Some(_) } if path.commands.len() == 2 => {
+                match (path.commands.first(), path.commands.get(1)) {
+                    (Some(curvebook_chart::PathCmd::MoveTo(a)), Some(curvebook_chart::PathCmd::LineTo(b)))
+                        if (a.y - b.y).abs() < 1e-3
+                            && (a.y - zero_pt.center_pt.y).abs() < 1.5
+                            && a.x <= zero_pt.center_pt.x + 1.0
+                            && b.x > a.x + 1.0 =>
+                    {
+                        Some((*a, *b))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!seg0_curve_paths.is_empty(), "expected horizontal y(0) curve stub in segment 0");
+    for (a, b) in seg0_curve_paths {
+        assert!(a.x >= zero_pt.center_pt.x - 1e-3, "curve stub must not extrapolate left into x < 0: start={} vs x(0)={}", a.x, zero_pt.center_pt.x);
+        assert!(b.x > a.x, "curve stub must extend cleanly rightward from x(0) toward break edge");
+    }
+    Ok(())
+}
