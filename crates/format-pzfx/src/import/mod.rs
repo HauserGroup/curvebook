@@ -712,8 +712,13 @@ fn parse_table_element(
         spec.fill_missing_titles(&mut parsed_y, subcolumn_mode.subcolumn_count());
     }
     let limits_lower_first = doc_ctx.legacy_curvebook_layout && legacy_limits_are_lower_first(parsed_y.iter().map(|col| col.subcolumns.as_slice()));
-    let y_err_meta =
-        ErrorSubcolumnMeta { mode: subcolumn_mode, is_plus_minus: y_resolution.is_plus_minus, is_no_n: y_resolution.is_no_n, limits_lower_first };
+    let y_err_meta = ErrorSubcolumnMeta {
+        mode: subcolumn_mode,
+        is_plus_minus: y_resolution.is_plus_minus,
+        is_no_n: y_resolution.is_no_n,
+        limits_lower_first,
+        written_by_curvebook: doc_ctx.written_by_curvebook,
+    };
     let upper_limit_first: Vec<bool> = parsed_y
         .iter_mut()
         .map(|col| normalize_error_subcolumns(&mut col.subcolumns, &mut col.sub_titles, y_err_meta, (id.as_str(), &col.title), warnings))
@@ -885,20 +890,12 @@ fn parse_table_x_column<'a>(
         },
         warnings,
     )?;
+    let x_err_meta = ErrorSubcolumnMeta::from_x(&x_resolution, legacy_curvebook_layout, num_ctx.written_by_curvebook, &x_cols);
     let x_mode = x_resolution.mode;
     let x_title = explicit_x_title.unwrap_or_else(|| match &x_mode {
         XColumnMode::DateOrElapsedTime { unit_label } => unit_label.clone(),
         _ => String::from("X"),
     });
-    let x_err_meta = ErrorSubcolumnMeta {
-        mode: match x_mode {
-            XColumnMode::Numbers { subcolumn_mode } => subcolumn_mode,
-            _ => SubcolumnMode::Single,
-        },
-        is_plus_minus: x_resolution.is_plus_minus,
-        is_no_n: x_resolution.is_no_n,
-        limits_lower_first: legacy_curvebook_layout && legacy_limits_are_lower_first(std::iter::once(x_cols.as_slice())),
-    };
     normalize_error_subcolumns(&mut x_cols, &mut x_sub_titles, x_err_meta, (table_id, &x_title), warnings);
 
     Ok(ParsedXColumn {
