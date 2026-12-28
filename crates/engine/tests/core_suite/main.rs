@@ -46,6 +46,7 @@ mod session_invariant_fuzzer;
 mod stat_oracle_smoke;
 mod statistical_analyses_and_validation;
 mod table_conversion_and_mutations;
+mod table_edit_invariants;
 mod typed_command_parity;
 mod undo_and_methods_qol;
 mod wire_contract_sweeps;

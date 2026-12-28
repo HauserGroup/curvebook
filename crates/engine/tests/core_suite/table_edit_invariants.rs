@@ -1,0 +1,701 @@
+//! Editing a table's layout never changes which groups an analysis or graph compares.
+//!
+//! Sorting, blank rows and columns, reordered levels and renames change no data. Every named
+//! comparison, reported number and graph series must therefore be the same afterwards.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::prelude::*;
+
+/// Random edit sequences per table, on top of every single edit.
+const SEQUENCES: usize = 12;
+const SEQUENCE_LENGTH: usize = 4;
+
+/// One table, the analyses and graphs built on it, and the edits that leave its data alone.
+struct World {
+    name: &'static str,
+    base: Session,
+    edits: Vec<Edit>,
+}
+
+#[derive(Clone)]
+struct Edit {
+    command: &'static str,
+    params: Value,
+    /// The names that the edit changes, old to new. `col` of a title change follows the old name.
+    renames: Vec<(&'static str, &'static str)>,
+    effect: Effect,
+}
+
+/// What an edit does to the data, and so what must stay the same.
+#[derive(Clone, Copy, PartialEq)]
+enum Effect {
+    /// Nothing: every name and number stays.
+    Layout,
+    /// A new row with values: numbers change and names are added, but none is lost.
+    FilledRow,
+    /// Leaves out the data of a group and brings it back: meanwhile nothing new is compared.
+    ExcludeAndRestore,
+}
+
+fn edit(command: &'static str, params: Value) -> Edit {
+    Edit { command, params, renames: Vec::new(), effect: Effect::Layout }
+}
+
+fn rename(command: &'static str, params: Value, old: &'static str, new: &'static str) -> Edit {
+    Edit { command, params, renames: vec![(old, new)], effect: Effect::Layout }
+}
+
+/// Exclude every value of row or column `at` of table `d`, then include it again.
+fn exclude(axis: &str, at: usize) -> Edit {
+    Edit { command: "table.excludeCells", params: json!({ axis: at }), renames: Vec::new(), effect: Effect::ExcludeAndRestore }
+}
+
+fn filled_row(at: usize) -> Edit {
+    Edit { command: "table.insertRows", params: json!({ "sheet_id": "d", "at_row": at, "count": 1 }), renames: Vec::new(), effect: Effect::FilledRow }
+}
+
+/// Repeatable values without ties or exact patterns.
+fn value(row: usize, col: usize, rep: usize) -> f64 {
+    let wobble = ((row * 37 + col * 101 + rep * 59 + row * col * 13) % 97) as f64 / 97.0;
+    12.0 + 1.9 * col as f64 + 0.6 * row as f64 + 2.3 * wobble
+}
+
+fn table(kind: &str, titles: &[&str], rows: usize, replicates: usize) -> Session {
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "d", "kind": kind, "cols": titles.len(), "rows": rows, "replicates": replicates }));
+    ok_cmd(&mut s, "table.setGroupTitles", json!({ "sheet_id": "d", "titles": titles }));
+    s
+}
+
+fn fill(s: &mut Session, rows: usize, cols: usize, replicates: usize, cell: impl Fn(usize, usize, usize) -> Value) {
+    let mut edits = Vec::new();
+    for row in 0..rows {
+        for col in 0..cols {
+            for rep in 0..replicates {
+                edits.push(json!({ "row": row, "col": col, "subcol": rep, "value": cell(row, col, rep) }));
+            }
+        }
+    }
+    ok_cmd(s, "table.setCells", json!({ "sheet_id": "d", "edits": edits }));
+}
+
+/// Run `command` for each `(id, params)`, on table `d` unless the parameters name another source.
+fn run_all(s: &mut Session, command: &str, analyses: &[(&str, Value)]) {
+    let mut broken = Vec::new();
+    for (id, params) in analyses {
+        let mut all = json!({ "sheet_id": id, "source_sheet_id": "d" });
+        all.as_object_mut().unwrap().extend(params.as_object().unwrap().clone());
+        if let Err(err) = s.execute(command, all) {
+            broken.push(format!("{id}: {err}"));
+        }
+    }
+    assert!(broken.is_empty(), "these must work before any edit:\n{}", broken.join("\n"));
+}
+
+/// Graph of table `d` with a bracket over comparison number `nth` of `result`.
+fn graph(s: &mut Session, id: &str, kind: &str, bracket: Option<(&str, usize)>) {
+    ok_cmd(s, "graph.create", json!({ "sheet_id": id, "data_sheet_id": "d", "kind": kind }));
+    if let Some((result, nth)) = bracket {
+        let cells = |label: &str| kind != "grouped_bar" || label.contains(" | ") || label.contains(':');
+        let pair = rs(s, result).pairwise_comparisons.iter().filter(|c| cells(&c.label_a)).nth(nth).unwrap();
+        let (a, b) = (pair.group_a, pair.group_b);
+        ok_cmd(s, "graph.addComparisonBrackets", json!({ "sheet_id": id, "result_sheet_id": result, "group_a": a, "group_b": b }));
+    }
+}
+
+/// Blank rows and columns at every position, and every sort that `sorts` lists.
+fn layout_edits(rows: usize, cols: usize, sorts: &[Value]) -> Vec<Edit> {
+    let mut out: Vec<Edit> = sorts
+        .iter()
+        .map(|sort| {
+            let mut params = json!({ "sheet_id": "d" });
+            params.as_object_mut().unwrap().extend(sort.as_object().unwrap().clone());
+            edit("table.sortRows", params)
+        })
+        .collect();
+    out.extend((0..=rows).map(|row| edit("table.insertRows", json!({ "sheet_id": "d", "at_row": row, "count": 1 + row % 2 }))));
+    out.extend((0..=cols).map(|col| edit("table.insertColumn", json!({ "sheet_id": "d", "at_col": col, "title": "New" }))));
+    out
+}
+
+fn by_column(cols: &[usize]) -> Vec<Value> {
+    cols.iter().flat_map(|col| ["asc", "desc"].map(|direction| json!({ "col": col, "direction": direction }))).collect()
+}
+
+fn column_world() -> World {
+    let mut s = table("column", &["Alfa", "Bravo", "Carla", "Delta", "Echo"], 7, 1);
+    fill(&mut s, 7, 5, 1, |r, c, k| json!(value(r, [2, 0, 4, 1, 3][c], k)));
+    let control = |column: usize| json!({ "kind": "one_way_anova", "multiplicity": "bonferroni", "control_column": column });
+    run_all(
+        &mut s,
+        "stats.run",
+        &[
+            ("control", control(1)),
+            // Dunnett's integral is slow, so the other controls use Bonferroni; both store the control the same way.
+            ("dunnett-part", json!({ "kind": "one_way_anova", "multiplicity": "dunnett", "control_column": 3, "selected_data_sets": [0, 3, 4] })),
+            ("tukey", json!({ "kind": "one_way_anova", "multiplicity": "tukey" })),
+            ("pairs", json!({ "kind": "one_way_anova", "multiplicity": "bonferroni", "selected_pairs": [[0, 3], [2, 4]] })),
+            ("dunn", json!({ "kind": "kruskal_wallis", "multiplicity": "dunn", "control_column": 2 })),
+            ("rm", json!({ "kind": "rm_one_way_anova", "multiplicity": "bonferroni", "control_column": 3 })),
+            ("friedman", json!({ "kind": "friedman", "multiplicity": "dunn", "control_column": 3 })),
+            ("t", json!({ "kind": "unpaired_t", "selected_data_sets": [1, 3] })),
+            ("paired", json!({ "kind": "paired_t", "selected_data_sets": [2, 4] })),
+            ("desc", json!({ "kind": "descriptive_stats", "selected_data_sets": [2] })),
+            ("bland", json!({ "kind": "bland_altman", "column_a": 1, "column_b": 3 })),
+            ("roc", json!({ "kind": "roc", "selected_data_sets": [1, 4] })),
+        ],
+    );
+    run_all(
+        &mut s,
+        "transform.run",
+        &[
+            ("log", json!({ "kind": "math", "y_transform": "log10" })),
+            ("norm", json!({ "kind": "normalize", "zero_anchor": { "FixedValue": 0.0 }, "hundred_anchor": { "ControlColumnMean": { "column": 3 } } })),
+            ("base", json!({ "kind": "remove_baseline", "baseline_columns": [1], "operation": "difference" })),
+            ("part", json!({ "kind": "select_and_transform", "target_archetype": "Column", "selected_data_sets": [4, 1, 3] })),
+        ],
+    );
+    run_all(
+        &mut s,
+        "stats.run",
+        &[
+            ("log-control", json!({ "source_sheet_id": "log", "kind": "one_way_anova", "multiplicity": "bonferroni", "control_column": 1 })),
+            ("log-t", json!({ "source_sheet_id": "log", "kind": "unpaired_t", "selected_data_sets": [1, 3] })),
+            ("norm-t", json!({ "source_sheet_id": "norm", "kind": "unpaired_t", "selected_data_sets": [1, 4] })),
+            ("part-control", json!({ "source_sheet_id": "part", "kind": "one_way_anova", "multiplicity": "bonferroni", "control_column": 1 })),
+        ],
+    );
+    graph(&mut s, "g-control", "column", Some(("control", 2)));
+    graph(&mut s, "g-tukey", "column", Some(("tukey", 4)));
+    let mut edits = layout_edits(7, 5, &by_column(&[0, 3]));
+    edits.push(rename("table.setGroupTitles", json!({ "sheet_id": "d", "title": "Zulu" }), "Bravo", "Zulu"));
+    edits.extend([exclude("col", 1), exclude("col", 3), filled_row(7)]);
+    World { name: "column", base: s, edits }
+}
+
+fn grouped_world() -> World {
+    let mut s = table("grouped", &["Alfa", "Bravo", "Carla", "Delta"], 4, 3);
+    ok_cmd(&mut s, "table.setRowTitles", json!({ "sheet_id": "d", "titles": ["Quartz", "Topaz", "Beryl", "Mica"] }));
+    fill(&mut s, 4, 4, 3, |r, c, k| json!(value([1, 3, 0, 2][r], [2, 0, 3, 1][c], k)));
+    let two_way = |extra: Value| {
+        let mut out = json!({ "kind": "two_way_anova" });
+        out.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        out
+    };
+    run_all(
+        &mut s,
+        "stats.run",
+        &[
+            ("row-control", two_way(json!({ "multiplicity": "bonferroni", "control_column": 1 }))),
+            ("tukey", two_way(json!({ "multiplicity": "tukey" }))),
+            (
+                "cells",
+                two_way(json!({ "multiplicity": "bonferroni", "comparison_family_mode": "preselected_pairs", "preselected_pairs": [[1, 6], [4, 15]] })),
+            ),
+            (
+                "three-way",
+                json!({ "kind": "three_way_anova", "multiplicity": "bonferroni", "comparison_family_mode": "preselected_pairs", "preselected_pairs": [[1, 11]] }),
+            ),
+            ("desc", json!({ "kind": "descriptive_stats", "selected_data_sets": [2] })),
+            ("rows", json!({ "kind": "multiple_row_t_tests", "selected_data_sets": [1, 3] })),
+        ],
+    );
+    run_all(&mut s, "transform.run", &[("log", json!({ "kind": "math", "y_transform": "log10" }))]);
+    run_all(
+        &mut s,
+        "stats.run",
+        &[
+            ("log-control", json!({ "source_sheet_id": "log", "kind": "two_way_anova", "multiplicity": "bonferroni", "control_column": 1 })),
+            ("log-tukey", json!({ "source_sheet_id": "log", "kind": "two_way_anova", "multiplicity": "tukey" })),
+        ],
+    );
+    graph(&mut s, "g-tukey", "grouped_bar", Some(("tukey", 7)));
+    let mut edits = layout_edits(4, 4, &[json!({ "by": "row_title", "direction": "asc" }), json!({ "by": "row_title", "direction": "desc" })]);
+    edits.push(rename("table.setGroupTitles", json!({ "sheet_id": "d", "title": "Zulu" }), "Bravo", "Zulu"));
+    edits.extend([exclude("row", 1), exclude("col", 1), filled_row(0), filled_row(4)]);
+    World { name: "grouped", base: s, edits }
+}
+
+/// Fewer rows than columns, so that a control number names a column until rows are added.
+fn wide_world() -> World {
+    let mut s = table("grouped", &["Alfa", "Bravo", "Carla", "Delta"], 2, 3);
+    ok_cmd(&mut s, "table.setRowTitles", json!({ "sheet_id": "d", "titles": ["Quartz", "Beryl"] }));
+    fill(&mut s, 2, 4, 3, |r, c, k| json!(value(r, [2, 0, 3, 1][c], k)));
+    run_all(&mut s, "transform.run", &[("log", json!({ "kind": "math", "y_transform": "log10" }))]);
+    run_all(
+        &mut s,
+        "stats.run",
+        &[
+            ("last", json!({ "kind": "two_way_anova", "multiplicity": "bonferroni", "control_column": 3 })),
+            ("third", json!({ "kind": "two_way_anova", "multiplicity": "bonferroni", "control_column": 2 })),
+            ("log-last", json!({ "source_sheet_id": "log", "kind": "two_way_anova", "multiplicity": "bonferroni", "control_column": 3 })),
+            ("tukey", json!({ "kind": "two_way_anova", "multiplicity": "tukey" })),
+        ],
+    );
+    graph(&mut s, "g-tukey", "grouped_bar", Some(("tukey", 3)));
+    let mut edits = layout_edits(2, 4, &[json!({ "by": "row_title", "direction": "asc" })]);
+    edits.extend([exclude("row", 1), exclude("col", 3), filled_row(0), filled_row(1), filled_row(2)]);
+    World { name: "wide", base: s, edits }
+}
+
+/// Response, Dose (4 levels), Age, Event, Site (2 levels), Weight.
+fn variables_world() -> World {
+    let rows = 32;
+    let mut s = table("multiple_variables", &["Response", "Dose", "Age", "Event", "Site", "Weight"], rows, 1);
+    let doses = ["Vehicle", "Lower", "Middle", "Upper"];
+    let mut edits = Vec::new();
+    for row in 0..rows {
+        let dose = row % 4;
+        let noise = |k: usize| ((row * 53 + k * 31 + row * row * 7) % 89) as f64 / 89.0;
+        let cells = [
+            json!(10.0 + [0.0, 4.0, 1.5, 6.0][dose] + 3.0 * noise(1)),
+            json!(doses[dose]),
+            json!(30.0 + 25.0 * noise(2)),
+            json!(i32::from(noise(3) > 0.25)),
+            json!(["North", "South"][(row / 4) % 2]),
+            json!(60.0 + 20.0 * noise(4)),
+        ];
+        edits.extend(cells.into_iter().enumerate().map(|(col, value)| json!({ "row": row, "col": col, "value": value })));
+    }
+    ok_cmd(&mut s, "table.setCells", json!({ "sheet_id": "d", "edits": edits }));
+    let km = |extra: Value| {
+        let mut out = json!({ "kind": "kaplan_meier", "mv_time_column": 0, "mv_status_column": 3, "multiplicity": "bonferroni" });
+        out.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        out
+    };
+    let ancova = |extra: Value| {
+        let mut out = json!({ "kind": "ancova", "response_column": 0, "group_column": 1, "covariate_columns": [2] });
+        out.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        out
+    };
+    run_all(
+        &mut s,
+        "stats.run",
+        &[
+            ("ancova", ancova(json!({ "multiplicity": "bonferroni", "control_column": 0 }))),
+            ("ancova-pairs", ancova(json!({ "multiplicity": "bonferroni", "selected_pairs": [[0, 2], [1, 3]] }))),
+            (
+                "factorial",
+                json!({ "kind": "two_way_anova", "multifactor_columns": [1, 4], "response_column": 0, "multiplicity": "bonferroni", "control_column": 0 }),
+            ),
+            (
+                "factorial-cells",
+                json!({ "kind": "two_way_anova", "multifactor_columns": [1, 4], "response_column": 0, "multiplicity": "bonferroni",
+                        "comparison_family_mode": "preselected_pairs", "preselected_pairs": [[0, 5], [3, 6]] }),
+            ),
+            ("km", km(json!({ "mv_group_column": 1, "control_column": 0 }))),
+            ("km-pairs", km(json!({ "mv_group_column": 1, "selected_pairs": [[0, 2], [1, 3]] }))),
+            ("km-composite", km(json!({ "mv_group_columns": [1, 4], "control_column": 0 }))),
+            ("site-t", json!({ "kind": "unpaired_t", "mv_group_column": 4, "mv_response_column": 0 })),
+            ("glm", json!({ "kind": "glm", "family": "linear", "response_column": 0, "predictor_columns": [1, 2], "reference_levels": [[1, "Vehicle"]] })),
+            ("glm-default", json!({ "kind": "glm", "family": "linear", "response_column": 0, "predictor_columns": [1, 2] })),
+            ("cox", json!({ "kind": "cox_ph", "time_column": 0, "status_column": 3, "predictor_columns": [1, 2], "reference_levels": [[1, "Vehicle"]] })),
+            ("manova", json!({ "kind": "manova", "group_column": 1, "response_columns": [0, 2, 5] })),
+            ("desc", json!({ "kind": "descriptive_stats", "selected_data_sets": [2] })),
+            ("bland", json!({ "kind": "bland_altman", "column_a": 2, "column_b": 5 })),
+        ],
+    );
+    let mut edits = layout_edits(0, 6, &by_column(&[0, 1, 2]));
+    edits.extend([1, 17, 32].map(|row| edit("table.insertRows", json!({ "sheet_id": "d", "at_row": row, "count": 1 }))));
+    for order in ["alphabetical", "entry_order"] {
+        edits.push(edit("table.setCategoricalOrder", json!({ "sheet_id": "d", "title": "Dose", "order": order })));
+    }
+    for levels in [["Upper", "Vehicle", "Middle", "Lower"], ["Lower", "Middle", "Upper", "Vehicle"]] {
+        edits.push(edit("table.setCategoricalOrder", json!({ "sheet_id": "d", "title": "Dose", "levels": levels })));
+    }
+    edits.push(edit("table.setCategoricalOrder", json!({ "sheet_id": "d", "title": "Site", "levels": ["South", "North"] })));
+    edits.push(rename("table.recodeLevels", json!({ "sheet_id": "d", "title": "Dose", "mappings": { "Vehicle": "Zulu" } }), "Vehicle", "Zulu"));
+    edits.push(rename("table.recodeLevels", json!({ "sheet_id": "d", "title": "Dose", "mappings": { "Middle": "Amber" } }), "Middle", "Amber"));
+    edits.push(edit("table.excludeCells", json!({ "sheet_id": "d", "row": 0, "col": 5, "excluded": false })));
+    World { name: "variables", base: s, edits }
+}
+
+fn xy_world() -> World {
+    let mut s = table("xy", &["Alfa", "Bravo", "Carla", "Delta"], 8, 1);
+    ok_cmd(&mut s, "table.setXCells", json!({ "sheet_id": "d", "start_row": 0, "values": [1, 2, 3, 4, 5, 6, 7, 8] }));
+    fill(&mut s, 8, 4, 1, |r, c, k| json!(value(r, [2, 0, 3, 1][c], k) + r as f64 * [0.4, 1.0, 0.2, 0.7][c]));
+    run_all(&mut s, "fit.run", &[("line", json!({ "kind": "linear", "selected_data_sets": [1, 3] })), ("lines", json!({ "kind": "linear" }))]);
+    run_all(
+        &mut s,
+        "stats.run",
+        &[
+            ("ancova", json!({ "kind": "ancova", "multiplicity": "bonferroni", "control_column": 1 })),
+            ("desc", json!({ "kind": "descriptive_stats", "selected_data_sets": [3] })),
+            ("bland", json!({ "kind": "bland_altman", "column_a": 1, "column_b": 3 })),
+            ("passing", json!({ "kind": "passing_bablok", "x_column": 0, "y_column": 2 })),
+        ],
+    );
+    run_all(
+        &mut s,
+        "transform.run",
+        &[
+            ("log", json!({ "kind": "math", "y_transform": "log10" })),
+            ("norm", json!({ "kind": "normalize", "zero_anchor": { "FixedValue": 0.0 }, "hundred_anchor": { "ControlColumnMean": { "column": 3 } } })),
+            ("base", json!({ "kind": "remove_baseline", "baseline_columns": [2], "operation": "difference" })),
+        ],
+    );
+    run_all(&mut s, "fit.run", &[("log-line", json!({ "source_sheet_id": "log", "kind": "linear", "selected_data_sets": [2] }))]);
+    graph(&mut s, "g", "xy", None);
+    ok_cmd(&mut s, "graph.setRegressionOverlay", json!({ "sheet_id": "g", "series_index": 3, "result_sheet_id": "line", "data_set_index": 3 }));
+    let mut edits = layout_edits(8, 4, &[json!({ "by": "x", "direction": "desc" }), json!({ "col": 2, "direction": "asc" })]);
+    edits.push(rename("table.setGroupTitles", json!({ "sheet_id": "d", "title": "Zulu" }), "Bravo", "Zulu"));
+    edits.extend([exclude("col", 1), exclude("col", 3)]);
+    World { name: "xy", base: s, edits }
+}
+
+fn survival_world() -> World {
+    let mut s = table("survival", &["Alfa", "Bravo", "Carla", "Delta"], 24, 1);
+    let times: Vec<f64> = (0..24).map(|r| value(r, r % 4, 0)).collect();
+    ok_cmd(&mut s, "table.setXCells", json!({ "sheet_id": "d", "start_row": 0, "values": times }));
+    let events: Vec<Value> = (0..24).map(|r| json!({ "row": r, "col": r % 4, "value": i32::from(r % 5 != 4) })).collect();
+    ok_cmd(&mut s, "table.setCells", json!({ "sheet_id": "d", "edits": events }));
+    let km = |extra: Value| {
+        let mut out = json!({ "kind": "kaplan_meier", "multiplicity": "bonferroni" });
+        out.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        out
+    };
+    run_all(
+        &mut s,
+        "stats.run",
+        &[
+            ("km", km(json!({ "control_column": 1 }))),
+            ("km-pairs", km(json!({ "selected_pairs": [[0, 2], [1, 3]] }))),
+            ("km-part", km(json!({ "selected_data_sets": [1, 2, 3], "control_column": 2 }))),
+            ("km-two", json!({ "kind": "kaplan_meier", "selected_data_sets": [1, 3] })),
+        ],
+    );
+    graph(&mut s, "g", "survival", None);
+    let mut edits = layout_edits(5, 4, &[json!({ "by": "x", "direction": "desc" }), json!({ "by": "x", "direction": "asc" })]);
+    edits.push(rename("table.setGroupTitles", json!({ "sheet_id": "d", "title": "Zulu" }), "Bravo", "Zulu"));
+    edits.push(exclude("col", 1));
+    World { name: "survival", base: s, edits }
+}
+
+fn contingency_world() -> World {
+    let mut s = table("contingency", &["Sick", "Well"], 2, 1);
+    ok_cmd(&mut s, "table.setRowTitles", json!({ "sheet_id": "d", "titles": ["Quartz", "Beryl"] }));
+    fill(&mut s, 2, 2, 1, |r, c, _| json!([[12, 30], [25, 14]][r][c]));
+    run_all(
+        &mut s,
+        "stats.run",
+        &[
+            ("fisher", json!({ "kind": "fisher_exact" })),
+            ("nnt", json!({ "kind": "fisher_exact", "nnt_treatment_row": 1, "nnt_outcome_column": 0 })),
+            ("chi", json!({ "kind": "chi_square" })),
+        ],
+    );
+    let edits = layout_edits(2, 2, &[json!({ "by": "row_title", "direction": "asc" }), json!({ "by": "row_title", "direction": "desc" })]);
+    World { name: "contingency", base: s, edits }
+}
+
+/// What a reader learns from one result or graph: names with their numbers, never positions.
+#[derive(Clone, Debug, PartialEq)]
+enum Seen {
+    /// Text that must be equal, with numbers that must agree within rounding.
+    Facts(BTreeMap<String, Vec<f64>>),
+    Failed(String),
+}
+
+fn column_name(doc: &ProjectDocument, sheet: &SheetId, col: usize) -> String {
+    let data = doc.data_sheet(sheet).or_else(|| doc.result_sheet(sheet).and_then(|r| r.analyzable_data.as_ref()));
+    data.and_then(|d| d.archetype.column_title(col)).map_or_else(|| format!("missing column {col}"), str::to_owned)
+}
+
+fn result_facts(doc: &ProjectDocument, res: &ResultSheet) -> Seen {
+    if let ResultStatus::Failed { message, .. } = &res.status {
+        return Seen::Failed(message.clone());
+    }
+    let mut facts: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    for c in &res.pairwise_comparisons {
+        // Reordered levels may swap the two sides, which only turns the sign around.
+        let (a, b, sign) = if c.label_a <= c.label_b { (&c.label_a, &c.label_b, 1.0) } else { (&c.label_b, &c.label_a, -1.0) };
+        facts.entry(format!("difference: {a} minus {b}")).or_default().push(sign * c.estimate_diff.unwrap_or(f64::NAN));
+        facts.entry(format!("P: {a} and {b}")).or_default().push(c.raw_p_or_q);
+    }
+    let source = res.analysis.source_sheet_id.as_ref();
+    // The numbers of survival curves count groups, and their keys already name the group.
+    let by_column = source.filter(|_| !matches!(res.analysis.kind, AnalysisKind::Survival(_)));
+    for entry in &res.scalars {
+        // Durbin-Watson is about the order of the rows.
+        if entry.key.starts_with("Durbin") {
+            continue;
+        }
+        let column = by_column.zip(entry.data_set_index).map(|(sheet, col)| column_name(doc, sheet, col));
+        if column.as_deref() == Some("New") {
+            continue;
+        }
+        let of = column.map_or_else(String::new, |name| format!(" of {name}"));
+        // Reordered levels may turn a sign around; the comparisons above check the direction.
+        facts.entry(format!("{}{of}", entry.key)).or_default().push(entry.value.abs());
+    }
+    if let Some(data) = &res.analyzable_data {
+        for col in 0..data.archetype.column_count() {
+            let mut values = Vec::new();
+            for row in 0..data.archetype.row_count() {
+                for rep in 0..3 {
+                    values.extend(data.cell(CellCoord::new(row, col, rep)).and_then(|cell| cell.active_number()));
+                }
+            }
+            if !values.is_empty() {
+                facts.insert(format!("column {}", column_name(doc, &res.id, col)), values);
+            }
+        }
+    }
+    for values in facts.values_mut() {
+        values.sort_by(f64::total_cmp);
+    }
+    Seen::Facts(facts)
+}
+
+fn graph_facts(doc: &ProjectDocument, graph: &GraphSheet) -> Seen {
+    let mut facts = BTreeMap::new();
+    for series in &graph.spec.series {
+        let name = column_name(doc, &series.source_sheet_id, series.data_set_index);
+        if let Some(overlay) = &series.regression_overlay {
+            facts.insert(format!("{name} shows the fit of {}", overlay.result_sheet_id), Vec::new());
+        }
+        if name != "New" {
+            facts.insert(format!("series {name}"), Vec::new());
+        }
+    }
+    for bracket in &graph.spec.comparisons {
+        let Some(res) = doc.result_sheet(&bracket.result_sheet_id) else { continue };
+        if matches!(res.status, ResultStatus::Failed { .. }) {
+            facts.insert(String::from("bracket on a failed result"), Vec::new());
+            continue;
+        }
+        let pair = BTreeSet::from([bracket.group_a, bracket.group_b]);
+        let named = res.pairwise_comparisons.iter().find(|c| BTreeSet::from([c.group_a, c.group_b]) == pair);
+        let names = named.map_or_else(|| String::from("nothing"), |c| BTreeSet::from([c.label_a.as_str(), c.label_b.as_str()]).into_iter().collect::<Vec<_>>().join(" and "));
+        facts.insert(format!("bracket over {names}"), named.map(|c| c.raw_p_or_q).into_iter().collect());
+    }
+    Seen::Facts(facts)
+}
+
+fn look(s: &Session) -> BTreeMap<String, Seen> {
+    let doc = s.document();
+    let results = doc.result_sheets.iter().map(|r| (r.id.to_string(), result_facts(doc, r)));
+    let graphs = doc.graph_sheets.iter().map(|g| (g.id.to_string(), graph_facts(doc, g)));
+    results.chain(graphs).collect()
+}
+
+/// `seen` with the names that an edit gave.
+fn renamed(seen: &BTreeMap<String, Seen>, renames: &[(&str, &str)]) -> BTreeMap<String, Seen> {
+    let mut out = seen.clone();
+    for (old, new) in renames {
+        for facts in out.values_mut() {
+            let Seen::Facts(map) = facts else { continue };
+            let mut moved: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+            for (name, values) in std::mem::take(map) {
+                let mut name = name.replace(old, new);
+                let mut values = values;
+                // The two sides of a comparison are named in alphabetical order.
+                for (prefix, between) in [("difference: ", " minus "), ("P: ", " and "), ("bracket over ", " and ")] {
+                    let pair = name.strip_prefix(prefix).and_then(|pair| pair.split_once(between)).map(|(a, b)| (a.to_owned(), b.to_owned()));
+                    if let Some((a, b)) = pair.filter(|(a, b)| a > b) {
+                        name = format!("{prefix}{b}{between}{a}");
+                        if prefix == "difference: " {
+                            values.iter_mut().for_each(|v| *v = -*v);
+                        }
+                    }
+                }
+                values.sort_by(f64::total_cmp);
+                moved.insert(name, values);
+            }
+            *map = moved;
+        }
+    }
+    out
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a.is_nan() && b.is_nan()) || a == b || (a - b).abs() <= 1e-6 * a.abs().max(b.abs()).max(1e-3)
+}
+
+/// The first difference between two looks at one result, or `None`.
+fn difference(before: &Seen, after: &Seen) -> Option<String> {
+    match (before, after) {
+        (Seen::Facts(before), Seen::Facts(after)) => {
+            let missing: Vec<&String> = before.keys().filter(|k| !after.contains_key(*k)).collect();
+            let extra: Vec<&String> = after.keys().filter(|k| !before.contains_key(*k)).collect();
+            if !missing.is_empty() || !extra.is_empty() {
+                return Some(format!("lost {:?}, gained {:?}", &missing[..missing.len().min(4)], &extra[..extra.len().min(4)]));
+            }
+            before.iter().find_map(|(name, old)| {
+                let new = &after[name];
+                let same = old.len() == new.len() && old.iter().zip(new).all(|(a, b)| close(*a, *b));
+                (!same).then(|| format!("{name}: {old:?} became {new:?}"))
+            })
+        }
+        (Seen::Facts(_), Seen::Failed(message)) => Some(format!("now fails: {message}")),
+        _ => None,
+    }
+}
+
+fn describe(edits: &[Edit]) -> String {
+    edits.iter().map(|e| format!("{} {}", e.command, e.params)).collect::<Vec<_>>().join("; ")
+}
+
+/// Apply one edit. A refused edit changes nothing, which is also a correct answer.
+fn apply(s: &mut Session, e: &Edit) -> bool {
+    let mut params = e.params.clone();
+    if let ("table.setGroupTitles", [(old, _)]) = (e.command, e.renames.as_slice()) {
+        let table = &ds(s, "d").archetype;
+        let Some(col) = (0..table.column_count()).find(|col| table.column_title(*col) == Some(*old)) else { return false };
+        params["col"] = json!(col);
+    }
+    if s.execute(e.command, params).is_err() {
+        return false;
+    }
+    if e.effect == Effect::FilledRow {
+        let row = e.params["at_row"].as_u64().unwrap() as usize;
+        let table = &ds(s, "d").archetype;
+        // Untitled rows are named by position, so the new row needs a name of its own.
+        let mut titles: Vec<String> = table.row_titles().to_vec();
+        titles.resize(table.row_count(), String::new());
+        titles[row] = format!("Extra {}", table.row_count());
+        let reps = subcolumns(s);
+        let cells: Vec<Value> = (0..table.column_count())
+            .filter(|col| table.column_title(*col) != Some("New"))
+            .flat_map(|col| (0..reps).map(move |rep| json!({ "row": row, "col": col, "subcol": rep, "value": 3.0 + value(row + 5, col, rep) })))
+            .collect();
+        ok_cmd(s, "table.setRowTitles", json!({ "sheet_id": "d", "titles": titles }));
+        ok_cmd(s, "table.setCells", json!({ "sheet_id": "d", "edits": cells }));
+    }
+    true
+}
+
+/// Exclude or include all values of the row or column that `params` names.
+fn set_excluded(s: &mut Session, params: &Value, excluded: bool) {
+    let table = &ds(s, "d").archetype;
+    let (rows, cols) = (table.row_count(), table.column_count());
+    let line = |axis: &str| params.get(axis).and_then(Value::as_u64).map(|at| at as usize);
+    let (rows, cols) = match (line("row"), line("col")) {
+        (Some(row), _) => (row..row + 1, 0..cols),
+        (_, Some(col)) => (0..rows, col..col + 1),
+        _ => (0..0, 0..0),
+    };
+    let reps = subcolumns(s);
+    let cells: Vec<Value> = rows.flat_map(|row| cols.clone().flat_map(move |col| (0..reps).map(move |rep| json!({ "row": row, "col": col, "subcol": rep })))).collect();
+    ok_cmd(s, "table.excludeCells", json!({ "sheet_id": "d", "cells": cells, "excluded": excluded }));
+}
+
+fn subcolumns(s: &Session) -> usize {
+    (0..3).filter(|rep| ds(s, "d").cell(CellCoord::new(0, 0, *rep)).is_some()).count()
+}
+
+/// Comparisons in `after` that `before` did not have.
+fn new_comparisons(before: &Seen, after: &Seen) -> Option<String> {
+    let (Seen::Facts(before), Seen::Facts(after)) = (before, after) else { return None };
+    let gained: Vec<&String> = after.keys().filter(|k| k.starts_with("P: ") && !before.contains_key(*k)).collect();
+    (!gained.is_empty()).then(|| format!("without that data it compares {:?}", &gained[..gained.len().min(4)]))
+}
+
+/// Comparisons and brackets in `before` that `after` lost, or a failure.
+fn lost_comparisons(before: &Seen, after: &Seen) -> Option<String> {
+    match (before, after) {
+        (Seen::Facts(before), Seen::Facts(after)) => {
+            let named = |k: &&String| k.starts_with("P: ") || k.starts_with("bracket ") || k.starts_with("series ");
+            let lost: Vec<&String> = before.keys().filter(named).filter(|k| !after.contains_key(*k)).collect();
+            let now: Vec<&String> = after.keys().filter(named).filter(|k| !before.contains_key(*k)).collect();
+            (!lost.is_empty()).then(|| format!("with one more row it lost {:?}, gained {:?}", &lost[..lost.len().min(4)], &now[..now.len().min(4)]))
+        }
+        _ => difference(before, after),
+    }
+}
+
+fn compare_all(before: &BTreeMap<String, Seen>, after: &BTreeMap<String, Seen>, by: fn(&Seen, &Seen) -> Option<String>) -> Vec<(String, String)> {
+    let compare = |(id, before): (&String, &Seen)| {
+        let problem = after.get(id).map_or_else(|| Some(String::from("is gone")), |after| by(before, after))?;
+        Some((id.clone(), problem))
+    };
+    before.iter().filter_map(compare).collect()
+}
+
+/// Apply `edits` in order and list every result or graph that no longer says the same.
+fn check(world: &World, edits: &[Edit]) -> Vec<(String, String)> {
+    let mut s = Session::from_document(world.base.document().clone());
+    let mut expected = look(&s);
+    for (step, e) in edits.iter().enumerate() {
+        let mut wrong = Vec::new();
+        if e.effect == Effect::ExcludeAndRestore {
+            set_excluded(&mut s, &e.params, true);
+            wrong = compare_all(&expected, &look(&s), new_comparisons);
+            set_excluded(&mut s, &e.params, false);
+        } else if apply(&mut s, e) {
+            expected = renamed(&expected, &e.renames);
+        }
+        let now = look(&s);
+        if e.effect == Effect::FilledRow {
+            wrong.extend(compare_all(&expected, &now, lost_comparisons));
+            expected = now;
+        } else {
+            wrong.extend(compare_all(&expected, &now, difference));
+        }
+        if !wrong.is_empty() {
+            let steps = describe(&edits[..=step]);
+            return wrong.into_iter().map(|(id, problem)| (id, format!("{steps} -> {problem}"))).collect();
+        }
+    }
+    Vec::new()
+}
+
+/// Every single edit, then random sequences. Reports the first case for each result or graph.
+fn guard(world: &World) {
+    let mut sequences: Vec<Vec<Edit>> = world.edits.iter().map(|e| vec![e.clone()]).collect();
+    let mut state = 0x9E37_79B9_u64;
+    for _ in 0..SEQUENCES {
+        let sequence = (0..SEQUENCE_LENGTH).map(|_| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            world.edits[(state >> 33) as usize % world.edits.len()].clone()
+        });
+        sequences.push(sequence.collect());
+    }
+    let mut first: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    for sequence in &sequences {
+        for (id, problem) in check(world, sequence) {
+            first.entry(id).or_insert((0, problem)).0 += 1;
+        }
+    }
+    println!("{}: {} edit sequences on {} results and graphs", world.name, sequences.len(), look(&world.base).len());
+    let report: Vec<String> = first.iter().map(|(id, (count, problem))| format!("{} / {id} ({count} cases): {problem}", world.name)).collect();
+    assert!(report.is_empty(), "{} results or graphs changed their meaning:\n{}", report.len(), report.join("\n"));
+}
+
+#[test]
+fn layout_edits_keep_what_a_column_table_compares() {
+    guard(&column_world());
+}
+
+#[test]
+fn layout_edits_keep_what_a_grouped_table_compares() {
+    guard(&grouped_world());
+}
+
+#[test]
+fn layout_edits_keep_what_a_wide_table_compares() {
+    guard(&wide_world());
+}
+
+#[test]
+fn layout_edits_keep_what_a_variables_table_compares() {
+    guard(&variables_world());
+}
+
+#[test]
+fn layout_edits_keep_what_a_xy_table_compares() {
+    guard(&xy_world());
+}
+
+#[test]
+fn layout_edits_keep_what_a_survival_table_compares() {
+    guard(&survival_world());
+}
+
+#[test]
+fn layout_edits_keep_what_a_contingency_table_compares() {
+    guard(&contingency_world());
+}
