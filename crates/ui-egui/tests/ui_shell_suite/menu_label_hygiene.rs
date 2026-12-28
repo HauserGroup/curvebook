@@ -425,7 +425,8 @@ fn anova_and_survival_result_tab_titles_satisfy_i6_2_and_i6_5() -> Result<(), St
             ..Default::default()
         },
     )?;
-    assert!(welch_tabs.iter().any(|t| t == "Effect Sizes"), "expected `Effect Sizes`, got {welch_tabs:?}");
+    // Option A (#667): omnibus eta²/omega² Effect Sizes tab is omitted under Welch's ANOVA.
+    assert!(!welch_tabs.iter().any(|t| t == "Effect Sizes"), "unexpected `Effect Sizes` tab under Welch ANOVA: {welch_tabs:?}");
     assert!(welch_tabs.iter().any(|t| t == "Test for Homogeneity of Variances"), "got {welch_tabs:?}");
     assert!(welch_tabs.iter().any(|t| t == "Multiple Comparisons (Games\u{2013}Howell)"), "got {welch_tabs:?}");
     checked_sheets.push(("welch_anova", welch_tabs));

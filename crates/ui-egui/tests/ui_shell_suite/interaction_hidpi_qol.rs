@@ -1122,7 +1122,8 @@ fn anova_and_survival_polish_visual_and_accesskit_audit() -> Result<(), Box<dyn 
     assert!(anova_snap.find_widget("result.diagnostic_banner").is_none());
     let anova_rs = app.document().result_sheet(&SheetId::new("res-anova-5")).ok_or("missing res-anova-5")?;
     let anova_titles: Vec<&str> = anova_rs.tabs.iter().map(|t| t.title.as_str()).collect();
-    assert!(anova_titles.contains(&"Effect Sizes"), "tabs={anova_titles:?}");
+    // Option A (#667): omnibus eta²/omega² Effect Sizes tab is omitted under Welch's ANOVA.
+    assert!(!anova_titles.contains(&"Effect Sizes"), "unexpected `Effect Sizes` tab under Welch ANOVA: {anova_titles:?}");
     assert!(anova_titles.contains(&"Test for Homogeneity of Variances"), "tabs={anova_titles:?}");
     assert!(anova_titles.contains(&"Multiple Comparisons (Games\u{2013}Howell)"), "tabs={anova_titles:?}");
 
