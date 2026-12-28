@@ -1123,4 +1123,31 @@ proptest! {
         check_dataset_asym_row(&g.data_sets[0], 0, [Some((c0f, ex_flags[0])), Some((lo0, ex_flags[1])), Some((hi0, ex_flags[2]))], ["M0", lo_t, hi_t], "col0")?;
         check_dataset_asym_row(&g.data_sets[1], 0, [Some((c1f, ex_flags[3])), Some((lo1, ex_flags[4])), Some((hi1, ex_flags[5]))], ["M1", lo_t, hi_t], "col1")?;
     }
+
+    #[test]
+    fn import_fidelity_guard_mv_leading_zero_ids_preserved_as_text(
+        mv_type in prop::sample::select(vec!["Label", "Categorical"]),
+        zeros in 1_usize..=3,
+        digits in 1_u32..=999,
+        excl in any::<bool>(),
+    ) {
+        let id_str = format!("{}{digits}", "0".repeat(zeros));
+        let d_el = fmt_d_elem(&id_str, excl.then_some("1"));
+        let xml = wrap_pzfx(&format!(
+            "<TableSequence><Ref ID=\"mv_lz\"/></TableSequence>\
+             <Table ID=\"mv_lz\" TableType=\"MultipleVariables\"><Title>IDs</Title>\
+             <YColumn Subcolumns=\"1\" MVType=\"{mv_type}\"><Title>SampleID</Title>\
+             <Subcolumn>{d_el}<d>0</d><d>7</d></Subcolumn></YColumn></Table>"
+        ));
+        let report = import_ok(&xml);
+        let TableArchetype::MultipleVariables(ref mv) = report.document.data_sheets[0].archetype else {
+            prop_assert!(false, "expected MultipleVariables");
+            return Ok(());
+        };
+        let c0 = &mv.variables[0].cells[0];
+        prop_assert_eq!(c0.excluded, excl, "exclusion mismatch for `{}`", id_str);
+        prop_assert_eq!(&c0.value, &CellValue::Text(id_str.clone()), "MVType={} coerced leading-zero `{}`", mv_type, id_str);
+        prop_assert_eq!(&mv.variables[0].cells[1].value, &CellValue::Number(0.0));
+        prop_assert_eq!(&mv.variables[0].cells[2].value, &CellValue::Number(7.0));
+    }
 }

@@ -76,7 +76,9 @@ impl ScriptRuns {
             let decoded = decode_ooxml_escapes(text);
             let trimmed = decoded.trim();
             !trimmed.is_empty()
-                && (parse_numeric_text_cell(trimmed, '.', Some(',')).is_some() || parse_numeric_text_cell(trimmed, ',', Some('.')).is_some())
+                && (parse_numeric_text_cell(trimmed, '.', Some(',')).is_some()
+                    || parse_numeric_text_cell(trimmed, ',', Some('.')).is_some()
+                    || is_scientific_number_literal(trimmed))
         };
         let mut has_numeric_base = is_numeric(raw);
         if !has_numeric_base {
@@ -122,4 +124,29 @@ impl ScriptRuns {
         push_part(&mut out, pos, raw.len(), false);
         Some(out)
     }
+}
+
+/// True for standalone decimal/scientific numeric literals whose magnitude may underflow or
+/// overflow `f64` (e.g. `1e-999`, `-1e-999`, `1,5e-999`, `1e400`, `−2.5E+500`).
+fn is_scientific_number_literal(trimmed: &str) -> bool {
+    let body = trimmed.strip_prefix(['-', '+', '\u{2212}']).unwrap_or(trimmed);
+    let core = body.strip_suffix('*').unwrap_or(body);
+    let Some(exp_idx) = core.find(['e', 'E']) else {
+        return false;
+    };
+    let Some(mantissa) = core.get(..exp_idx) else {
+        return false;
+    };
+    let Some(exp_raw) = core.get(exp_idx + 1..) else {
+        return false;
+    };
+    let exp_digits = exp_raw.strip_prefix(['-', '+', '\u{2212}']).unwrap_or(exp_raw);
+    if exp_digits.is_empty() || !exp_digits.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let sep_count = mantissa.bytes().filter(|&b| b == b'.' || b == b',').count();
+    !mantissa.is_empty()
+        && sep_count <= 1
+        && mantissa.bytes().any(|b| b.is_ascii_digit())
+        && mantissa.bytes().all(|b| b.is_ascii_digit() || b == b'.' || b == b',')
 }

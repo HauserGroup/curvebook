@@ -23,11 +23,12 @@ pub(super) enum EvFormatRole {
 pub(super) struct CellParseOptions {
     pub(super) ev_role: EvFormatRole,
     pub(super) column_excluded: bool,
+    pub(super) preserve_leading_zeros: bool,
 }
 
 impl Default for CellParseOptions {
     fn default() -> Self {
-        Self { ev_role: EvFormatRole::Unspecified, column_excluded: false }
+        Self { ev_role: EvFormatRole::Unspecified, column_excluded: false, preserve_leading_zeros: false }
     }
 }
 
@@ -664,6 +665,9 @@ fn parse_pzfx_cell_with_context(d_el: &XmlElement, opts: CellParseOptions, ctx: 
         if !matches!(token_class, PzfxTokenClass::Empty | PzfxTokenClass::PlainText) {
             stats.script_numeric_kept_as_text = stats.script_numeric_kept_as_text.saturating_add(1);
         }
+        return Cell { value: CellValue::Text(pzfx_element_to_markup(d_el)), excluded: attr_excluded };
+    }
+    if opts.preserve_leading_zeros && super::has_redundant_leading_zero(candidate) {
         return Cell { value: CellValue::Text(pzfx_element_to_markup(d_el)), excluded: attr_excluded };
     }
     match token_class {

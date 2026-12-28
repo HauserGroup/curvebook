@@ -461,7 +461,7 @@ fn arb_scientific_script_case() -> impl Strategy<Value = Vec<ScriptPart>> {
     // Number followed by superscript exponent or footnote marker that doesn't parse as a plain number when joined.
     // (Plain chemical formulas like H2O are excluded because existing unit test explicitly preserves `"H2O"`.)
     (
-        prop::sample::select(vec!["10", "12.5", "2.4"]),
+        prop::sample::select(vec!["10", "12.5", "2.4", "1e-999", "-1e-999", "1e400", "1,5e-999", "\u{2212}2.5E+500"]),
         prop::sample::select(vec!["-3", "\u{2212}3", "a", "\u{2020}", "1,a"]),
     )
         .prop_map(|(base, sup)| vec![ScriptPart::plain(base), ScriptPart::sup(sup)])

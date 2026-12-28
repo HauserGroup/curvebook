@@ -683,7 +683,7 @@ fn parse_table_element(
         .attr("YFormat")
         .filter(|s| !s.trim().is_empty())
         .or_else(|| (ev_role == EvFormatRole::SubcolumnModeFallback).then(|| table_el.attr("EVFormat")).flatten());
-    let cell_opts = CellParseOptions { ev_role, column_excluded: false };
+    let cell_opts = CellParseOptions { ev_role, column_excluded: false, preserve_leading_zeros: false };
 
     let row_titles_el = table_el.first_child("RowTitlesColumn");
     let row_factor_title = row_titles_el.and_then(extract_element_title).map(|raw| clamp_title(&raw, id.as_str(), warnings));
@@ -957,7 +957,7 @@ fn parse_table_y_columns(
         let display_decimals = parse_display_decimals_u8(y_el);
         let scientific = is_truthy_attr(attr_ci(y_el, "scientific"));
         let mv_type = parse_mv_type_attr(y_el);
-        let y_opts = CellParseOptions { column_excluded: element_is_excluded(y_el), ..cell_opts };
+        let y_opts = CellParseOptions { column_excluded: element_is_excluded(y_el), preserve_leading_zeros: matches!(mv_type, Some(VariableRole::Label | VariableRole::Categorical)), ..cell_opts };
         let col_ev = y_evs.get(c_idx).copied().unwrap_or_default();
         let (sub_titles, subcolumns, sub_stats) = extract_labeled_subcolumns(y_el, col_ev, table_id, warnings, y_opts, num_ctx);
         parsed_y.push(ParsedYColumn {

@@ -700,7 +700,7 @@ fn parse_external_cell_token(raw: &str, csv_opts: &CsvOptions) -> Cell {
     if let CellValue::Number(num) = cell.value
         && crate::schema_richtext::is_nonzero_underflow_token(raw, num)
     {
-        return Cell::text(raw.trim());
+        return Cell { value: CellValue::Text(raw.trim().to_owned()), excluded: cell.excluded };
     }
     cell
 }

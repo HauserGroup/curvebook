@@ -1,8 +1,8 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 5 of 6, acting on `reviewer` (`F15`–`F19`, `F16` committed) and `blind-searcher` (`F20`–`F26`, reproducing/fixing) · updated 20:39 · deadline 00:08
-**So far:** guard proven (8 of 8 known bugs) · 26 found, 15 fixed (committed; `F15`/`F17`/`F18` fixes awaiting commit)
-**Decisions for you:** none
+**Now:** step 5 of 6, fixing remaining review/blind findings (`F18` ui-egui, `F19`–`F24`, `F26`) · updated 20:39 · deadline 00:08
+**So far:** guard proven (8 of 8 known bugs) · 26 found, 18 fixed
+**Decisions for you:** 1. Does any real third-party `.prism` fixture emit lone `["EXCLUDED"]` on a numeric `VariableDataSet` cell without `"NUMERIC"`? (CurveBook's own exporter uses lone `["EXCLUDED"]` for excluded numeric-looking text, so F15 uses sequential last-write-wins.)
 
 ## Log
 - 20:10 Started (`2026-12-28 20:10:05 CET`, established run start `2026-12-28 20:08:48 CET`, deadline `2026-12-29 00:08:48 CET`; `date -d '+4 hours'` = `2026-12-29 00:10:05 CET`).
@@ -39,6 +39,8 @@
 - 20:37 `blind-searcher` (staying strictly blind) found **7 real violations (F20–F26)** across `engine`, `transform`, `format-pzfx`, and `ui-egui`; `transform-fix`, `engine-fix`, `pzfx-guard`, `archive-guard`, `xlsx-guard`, `plate-guard`, and `format-guard` are reproducing/fixing them.
 - 20:39 `format-guard` fixed **F16** in `crates/format-core/src/csv/import.rs` (1,191 LOC): `clippy --all-targets -- -D warnings` exit 0, 79/79 `format-core` tests passed.
 - 20:39 `archive-guard` (#79) and `xlsx-guard` (#80) reported fixes for **F15/F18 (`format-archive`)** and **F17 (`format-xlsx`)** (awaiting next commit batch).
+- 20:39 `archive-guard` (#79) verification: `clippy --all-targets -- -D warnings` exit 0, `curvebook-format-archive` 8 unit + 92 `format_suite` passed (7/7 guards). `xlsx-guard` (#80) verification (red-first `1e-999<sup>-3</sup>` flattened to `1e-999-3`): `clippy --all-targets -- -D warnings` exit 0, `curvebook-format-xlsx` 18 unit + 38 `format_suite` passed (9/9 guards).
+- 20:39 `pzfx-guard` (#82) fixed **F25** with red-first evidence (`Number(1.0)` vs `Text("01")` on `MVType=Label`): `preserve_leading_zeros` in `cell_parse.rs` (947 LOC) + `import/mod.rs` (1,198 LOC) + `import_fidelity_guard_mv_leading_zero_ids_preserved_as_text` (1,153 LOC). `clippy --all-targets -- -D warnings` exit 0, `curvebook-format-pzfx` 14 unit + 72 `format_suite` passed (15/15 guards).
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
@@ -136,8 +138,8 @@
 - Detected by: `import_fidelity_guard_plate_numeric_row_labels_with_row_header_not_shifted`.
 
 ### F15: `.prism` `VariableDataSet` `cellAttributes` `subtract_row_sets` regression and disjoint lone flags
-- Severity: P1 · State: open (fix reported in #79, awaiting commit)
-- Location: `crates/format-archive/src/schema_meta.rs:303-338`
+- Severity: P1 · State: fixed (replaced `subtract_row_sets` with `O(R log R)` last-write-wins sweep line `resolve_last_write_wins_text_rows`; matches CurveBook's exporter wire contract where lone `["EXCLUDED"]` encodes excluded numeric-looking text and `["NUMERIC","EXCLUDED"]` encodes excluded numbers; overlapping later `[]` stays text and later `["NUMERIC"]` stays numeric; 100/100 `format-archive` tests pass, clippy clean; see **Decisions for you** #1)
+- Location: `crates/format-archive/src/schema_meta.rs:303-338` (678 LOC)
 - What the user sees: Because `subtract_row_sets` unconditionally lets any `explicit_numeric` interval beat any `non_numeric` interval regardless of entry order, `[{"rows":"0~4","attributes":["NUMERIC"]},{"rows":"2","attributes":[]}]` silently flips row 2 (`"123"`) to `Number(123.0)`. Conversely, a lone non-overlapping `{"rows":"2","attributes":["EXCLUDED"]}` (no `NUMERIC` entry) silently flips row 2 (`"12.5"`) to `Text("12.5")`.
 - Detected by: `reviewer` (#68).
 
@@ -148,13 +150,13 @@
 - Detected by: `reviewer` (#68).
 
 ### F17: `.xlsx` `scripted_number_markup` flattens underflowing/overflowing scientific bases (`F5` × `F11`)
-- Severity: P2 · State: open (fix reported in #80, awaiting commit)
-- Location: `crates/format-xlsx/src/xlsx/script_runs.rs:75-101`
-- What the user sees: After `F11`, `parse_numeric_text_cell("1e-999")` and `"1e400"` return `None`, so `1e-999<sup>a</sup>` and `1e400<sup>a</sup>` flatten to `"1e-999a"` / `"1e400a"` with zero warning. (Non-standalone prose/units like `"10 mg<sup>b</sup>"` also flatten by existing contract.)
+- Severity: P2 · State: fixed (added `is_scientific_number_literal` in `script_runs.rs` covering `1e-999`, `-1e-999`, `1,5e-999`, `1e400`, `−2.5E+500`; non-standalone prose/units left unchanged per existing `H2O` contract; red-first verified, 9/9 guards and 56/56 `format-xlsx` tests pass, clippy clean)
+- Location: `crates/format-xlsx/src/xlsx/script_runs.rs:75-101` (152 LOC)
+- What the user sees: After `F11`, `parse_numeric_text_cell("1e-999")` and `"1e400"` return `None`, so `1e-999<sup>a</sup>` and `1e400<sup>a</sup>` flatten to `"1e-999a"` / `"1e400a"` with zero warning.
 - Detected by: `reviewer` (#68).
 
 ### F18: Sibling `parse::<f64>()` underflow gaps and `parse_external_cell_token` dropping `excluded`
-- Severity: P2 · State: open (`format-archive` part reported in #79 awaiting commit; `ui-egui` part assigned to `plate-guard`)
+- Severity: P2 · State: open (`external.rs` half fixed: `parse_external_cell_token` now preserves `cell.excluded`, and `transform_cache.rs:122` intentionally keeps unrepresentable entries as `None`; `ui-egui` half assigned to `plate-guard`)
 - Locations: `crates/format-archive/src/import/external.rs:698-706`, `crates/ui-egui/src/import_state/preview_eval.rs:802,805` (`parse_plate_cell_opt`), `crates/ui-egui/src/import_state/commit/preview.rs:501` (`parse_row_predicate_threshold`), `crates/format-archive/src/analyses/transform_cache.rs:122`
 - What the user sees: Under comma-decimal locale, `parse_plate_cell_opt("1e-999")` hits bare `.parse::<f64>()` and returns `Some(0.0)`; `parse_row_predicate_threshold("1e-999")` silently returns `Some(0.0)`; `parse_external_cell_token` discarded `cell.excluded` when returning `Cell::text(...)`.
 - Detected by: `reviewer` (#68).
@@ -196,8 +198,8 @@
 - Detected by: `blind-searcher` (#73).
 
 ### F25: `.pzfx` `MultipleVariables` coerces `MVType="Label"`/`"Categorical"` leading-zero IDs to numbers
-- Severity: P2 · State: open (reproducing/fixing in `pzfx-guard`)
-- Location: `crates/format-pzfx/src/import/mod.rs:958-965`, `crates/format-pzfx/src/import/cell_parse.rs:592-625`
+- Severity: P2 · State: fixed (`preserve_leading_zeros` in `CellParseOptions`, enabled for `VariableRole::Label | VariableRole::Categorical`, reuses `has_redundant_leading_zero`; red-first verified with `import_fidelity_guard_mv_leading_zero_ids_preserved_as_text`, 15/15 guards and 86/86 `format-pzfx` tests pass, clippy clean)
+- Location: `crates/format-pzfx/src/import/mod.rs:958-965` (1,198 LOC), `crates/format-pzfx/src/import/cell_parse.rs:592-625` (947 LOC)
 - What the user sees: `"007"` and `"0012"` under `MVType="Label"` lose leading zeros and import as `Number(7.0)` / `Number(12.0)` with no warning.
 - Detected by: `blind-searcher` (#73).
 

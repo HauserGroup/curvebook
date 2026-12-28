@@ -280,15 +280,14 @@ pub(crate) fn parse_external_replicate(
     let common_sci_notation = common_attrs.is_some_and(|attrs| has_cell_attribute(attrs, "SCI_NOTATION"));
     let common_section_title = common_attrs.is_some_and(|attrs| has_cell_attribute(attrs, "SECTION_TITLE"));
 
-    let mut non_numeric_intervals: Vec<(usize, usize)> = Vec::new();
-    let mut explicit_numeric_intervals: Vec<(usize, usize)> = Vec::new();
+    let mut numeric_override_events: Vec<(usize, bool, usize, bool)> = Vec::new();
     let mut excluded_intervals: Vec<(usize, usize)> = Vec::new();
     let mut censored_intervals: Vec<(usize, usize)> = Vec::new();
     let mut sci_intervals: Vec<(usize, usize)> = Vec::new();
     let mut section_title_intervals: Vec<(usize, usize)> = Vec::new();
 
     if let Some(cell_attrs) = obj.get("cellAttributes").and_then(Value::as_array) {
-        for entry in cell_attrs {
+        for (order, entry) in cell_attrs.iter().enumerate() {
             let Some(eobj) = entry.as_object() else {
                 continue;
             };
@@ -301,11 +300,9 @@ pub(crate) fn parse_external_replicate(
             let is_excluded = has_cell_attribute(attrs, "EXCLUDED");
             let is_censored = has_cell_attribute(attrs, "CENSORED");
             let has_numeric = has_cell_attribute(attrs, "NUMERIC");
-            let is_non_numeric = numeric_by_default && !has_numeric;
-            let is_explicit_numeric = numeric_by_default && has_numeric;
             let is_sci = has_cell_attribute(attrs, "SCI_NOTATION");
             let is_section_title = has_cell_attribute(attrs, "SECTION_TITLE");
-            if is_excluded || is_censored || is_non_numeric || is_explicit_numeric || is_sci || is_section_title {
+            if is_excluded || is_censored || numeric_by_default || is_sci || is_section_title {
                 let parsed = parse_bounded_index_intervals(rows_str, MAX_ROWS, remaining_attr_ranges, strict_budget)?;
                 if is_excluded {
                     excluded_intervals.extend_from_slice(&parsed);
@@ -313,11 +310,11 @@ pub(crate) fn parse_external_replicate(
                 if is_censored {
                     censored_intervals.extend_from_slice(&parsed);
                 }
-                if is_non_numeric {
-                    non_numeric_intervals.extend_from_slice(&parsed);
-                }
-                if is_explicit_numeric {
-                    explicit_numeric_intervals.extend_from_slice(&parsed);
+                if numeric_by_default {
+                    for &(start, end) in &parsed {
+                        numeric_override_events.push((start, true, order, has_numeric));
+                        numeric_override_events.push((end.saturating_add(1), false, order, has_numeric));
+                    }
                 }
                 if is_sci {
                     sci_intervals.extend_from_slice(&parsed);
@@ -329,13 +326,7 @@ pub(crate) fn parse_external_replicate(
         }
     }
 
-    let text_rows = if non_numeric_intervals.is_empty() {
-        RowIndexSet::default()
-    } else if explicit_numeric_intervals.is_empty() {
-        RowIndexSet::from_ranges(non_numeric_intervals)
-    } else {
-        subtract_row_sets(&RowIndexSet::from_ranges(non_numeric_intervals), &RowIndexSet::from_ranges(explicit_numeric_intervals))
-    };
+    let text_rows = resolve_last_write_wins_text_rows(numeric_override_events);
 
     let cell_alignments = parse_replicate_cell_alignments(obj.get("cellAlignments"), remaining_attr_ranges, strict_budget)?;
 
@@ -359,36 +350,38 @@ fn has_cell_attribute(attrs: &[Value], name: &str) -> bool {
     attrs.iter().any(|attribute| attribute.as_str().is_some_and(|value| value.eq_ignore_ascii_case(name)))
 }
 
-/// Subtract sorted, disjoint inclusive row intervals in `exclude` from `include` in `O(N + M)` time.
-fn subtract_row_sets(include: &RowIndexSet, exclude: &RowIndexSet) -> RowIndexSet {
-    let exc = exclude.ranges();
-    let mut out = Vec::with_capacity(include.ranges().len());
-    let mut j = 0_usize;
-    for &(mut start, end) in include.ranges() {
-        let mut exhausted = false;
-        while let Some(&(es, ee)) = exc.get(j) {
-            if ee < start {
-                j += 1;
-                continue;
-            }
-            if es > end {
-                break;
-            }
-            if es > start {
-                out.push((start, es - 1));
-            }
-            if ee >= end {
-                exhausted = true;
-                break;
-            }
-            start = ee + 1;
-            j += 1;
-        }
-        if !exhausted {
-            out.push((start, end));
-        }
+/// Resolve per-row text overrides for a `VariableDataSet` numeric-default replicate in `O(R log R)`
+/// time using entry-order last-write-wins: rows whose latest active `cellAttributes` entry lacks
+/// `"NUMERIC"` are marked as text overrides.
+fn resolve_last_write_wins_text_rows(mut events: Vec<(usize, bool, usize, bool)>) -> RowIndexSet {
+    if events.is_empty() {
+        return RowIndexSet::default();
     }
-    RowIndexSet::from_ranges(out)
+    events.sort_unstable_by_key(|&(pos, is_start, order, _)| (pos, is_start, order));
+    let mut active: BTreeMap<usize, bool> = BTreeMap::new();
+    let mut text_intervals: Vec<(usize, usize)> = Vec::new();
+    let mut prev_pos = 0_usize;
+    let mut idx = 0_usize;
+    while let Some(&(pos, _, _, _)) = events.get(idx) {
+        if prev_pos < pos
+            && active.last_key_value().is_some_and(|(_, &is_num)| !is_num)
+        {
+            text_intervals.push((prev_pos, pos - 1));
+        }
+        while let Some(&(ev_pos, is_start, order, is_num)) = events.get(idx) {
+            if ev_pos != pos {
+                break;
+            }
+            if is_start {
+                active.insert(order, is_num);
+            } else {
+                active.remove(&order);
+            }
+            idx += 1;
+        }
+        prev_pos = pos;
+    }
+    RowIndexSet::from_ranges(text_intervals)
 }
 
 fn consume_alignment_range(remaining_attr_ranges: &mut usize, strict_budget: bool, span: (usize, usize)) -> Result<Vec<(usize, usize)>, FormatError> {
@@ -657,17 +650,29 @@ mod tests {
         let rep = parse_external_replicate(&rep_json, &mut remaining, true, true).unwrap().unwrap();
         assert_eq!(rep.excluded_rows.ranges(), &[(1, 1), (3, 3)]);
         assert_eq!(rep.text_rows.ranges(), &[(2, 2)]);
-        // Disjoint non-NUMERIC entries (e.g. CurveBook exporter convention) stay text.
+        // Disjoint non-NUMERIC entries (CurveBook exporter convention) stay text.
         let disjoint = json!({
             "valueType": "real",
             "commonAttributes": ["NUMERIC"],
             "cellAttributes": [
                 { "rows": "0~1", "attributes": [] },
-                { "rows": "2", "attributes": ["EXCLUDED"] }
+                { "rows": "2", "attributes": ["EXCLUDED"] },
+                { "rows": "3", "attributes": ["NUMERIC", "EXCLUDED"] }
             ]
         });
         let rep_d = parse_external_replicate(&disjoint, &mut remaining, true, true).unwrap().unwrap();
         assert_eq!(rep_d.text_rows.ranges(), &[(0, 2)]);
-        assert_eq!(rep_d.excluded_rows.ranges(), &[(2, 2)]);
+        assert_eq!(rep_d.excluded_rows.ranges(), &[(2, 3)]);
+        // Later empty-attribute override beats an earlier NUMERIC span (F15 regression).
+        let later_text = json!({
+            "valueType": "real",
+            "commonAttributes": ["NUMERIC"],
+            "cellAttributes": [
+                { "rows": "0~4", "attributes": ["NUMERIC"] },
+                { "rows": "2", "attributes": [] }
+            ]
+        });
+        let rep_l = parse_external_replicate(&later_text, &mut remaining, true, true).unwrap().unwrap();
+        assert_eq!(rep_l.text_rows.ranges(), &[(2, 2)]);
     }
 }
