@@ -1,7 +1,7 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 5 of 6, Round 2 (`engine-guard` built, `reviewer-2` done, fixing `F28`, `F30`–`F40`) · updated 21:08 · deadline 00:08
-**So far:** guard proven (8 of 8 known bugs) · 40 found, 28 fixed
+**Now:** step 5 of 6, Round 2 fixes landing (`F36` committed; `F30`/`F34` awaiting commit; `F28`/`F31`–`F33`/`F35`/`F37`–`F40` in progress) · updated 21:10 · deadline 00:08
+**So far:** guard proven (8 of 8 known bugs) · 40 found, 29 fixed
 **Decisions for you:** 1. Does any real third-party `.prism` fixture emit lone `["EXCLUDED"]` on a numeric `VariableDataSet` cell without `"NUMERIC"`? (CurveBook's own exporter uses lone `["EXCLUDED"]` for excluded numeric-looking text, so F15 uses sequential last-write-wins.)
 
 ## Log
@@ -51,6 +51,8 @@
 - 21:07 `transform-fix-2` (#121) fixed **F29** in `crates/transform/src/tidy.rs` (1,177 LOC ≤ 1,200) with red-first evidence (`Number(1.0) != Text("001")`). Replaced `parse_finite_with_decimal_sep` with `parse_replicate_number` (`build_replicate_slot_map` + `pivot_tidy_to_mv`) and guarded `parse_exclusion_flag` via `parse_import_number`. `clippy --all-targets -- -D warnings` exit 0; `curvebook-transform`: 107 unit + 184 `transform_suite` + 1 doc-test passed. (Noted untouched raw `parse::<f64>()` sites: `plate.rs:1123`, `archetype_convert/col_grouped_xy.rs:241`.)
 - 21:08 `engine-guard` (#124) built end-to-end `Session::execute` import-fidelity guard in `crates/engine/tests/core_suite/import_fidelity_guard.rs` (1,391 LOC, registered in `main.rs`, 0 clippy warnings, 0 bare brand words). `cargo test --locked -p curvebook-engine --test core_suite import_fidelity_guard_`: 5 passed, 1 failed in 0.01s — caught **F35 (P2)** (`table.importCsv` targeting `MultipleVariables` silently strips leading zeros from `"00123"`, `"0007"`, `"0042"`).
 - 21:08 `reviewer-2` (#126) reviewed `git diff c27092dda..HEAD` (zero `AGENTS.md` compliance violations, zero second-import tests) and found **F36–F40**; fixes dispatched to `archive-fix-2` (`F36`), `ui-fix-2` (`F28`/`F31`–`F33`/`F37`/`F39`), `format-guard` (`F38`), and `xlsx-fix-2` (`F40`).
+- 21:10 `archive-fix-2` (#133) fixed **F36** in `crates/format-archive/src/schema_meta.rs` (720 LOC ≤ 1,200) with red-first evidence (`left: [(0, 2)]`, `right: [(0, 4)]`): refcounted `active: BTreeMap<usize, (bool, usize)>`. `clippy --all-targets -- -D warnings` exit 0; `curvebook-format-archive`: 9 unit + 92 `format_suite` passed.
+- 21:10 `engine-fix-2` (#135) reported fixes for **F30** and **F34** (awaiting next commit batch).
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
@@ -274,8 +276,8 @@
 - Detected by: `engine-guard` (#124, `import_fidelity_guard_csv_new_and_replace_locales_exclusions_and_edge_values`, seed `0xc1f020260001`).
 
 ### F36: `resolve_last_write_wins_text_rows` drops overlapping spans within the same `cellAttributes` entry
-- Severity: P1 · State: open (assigned to `archive-fix-2`)
-- Location: `crates/format-archive/src/schema_meta.rs:356-383`
+- Severity: P1 · State: fixed (`active` changed to `BTreeMap<usize, (bool, usize)>` refcounting active spans per `order`; red-first verified with `overlapping_comma_separated_spans_in_same_cell_attributes_entry_preserve_outer_override` (`[(0, 2)] != [(0, 4)]`), 101/101 `format-archive` tests pass, clippy clean)
+- Location: `crates/format-archive/src/schema_meta.rs:356-388` (720 LOC)
 - What the user sees: `active: BTreeMap<usize, bool>` is keyed only by `order` without refcounting/span ID, so `{"rows":"0~4, 2","attributes":[]}` silently drops rows 3–4's text override (and reverse for `["NUMERIC"]`).
 - Detected by: `reviewer-2` (#126).
 

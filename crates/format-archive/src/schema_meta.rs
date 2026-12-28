@@ -358,12 +358,12 @@ fn resolve_last_write_wins_text_rows(mut events: Vec<(usize, bool, usize, bool)>
         return RowIndexSet::default();
     }
     events.sort_unstable_by_key(|&(pos, is_start, order, _)| (pos, is_start, order));
-    let mut active: BTreeMap<usize, bool> = BTreeMap::new();
+    let mut active: BTreeMap<usize, (bool, usize)> = BTreeMap::new();
     let mut text_intervals: Vec<(usize, usize)> = Vec::new();
     let mut prev_pos = 0_usize;
     let mut idx = 0_usize;
     while let Some(&(pos, _, _, _)) = events.get(idx) {
-        if prev_pos < pos && active.last_key_value().is_some_and(|(_, &is_num)| !is_num) {
+        if prev_pos < pos && active.last_key_value().is_some_and(|(_, &(is_num, _))| !is_num) {
             text_intervals.push((prev_pos, pos - 1));
         }
         while let Some(&(ev_pos, is_start, order, is_num)) = events.get(idx) {
@@ -371,9 +371,14 @@ fn resolve_last_write_wins_text_rows(mut events: Vec<(usize, bool, usize, bool)>
                 break;
             }
             if is_start {
-                active.insert(order, is_num);
-            } else {
-                active.remove(&order);
+                let entry = active.entry(order).or_insert((is_num, 0));
+                entry.0 = is_num;
+                entry.1 = entry.1.saturating_add(1);
+            } else if let Some(entry) = active.get_mut(&order) {
+                entry.1 = entry.1.saturating_sub(1);
+                if entry.1 == 0 {
+                    active.remove(&order);
+                }
             }
             idx += 1;
         }
@@ -672,5 +677,44 @@ mod tests {
         });
         let rep_l = parse_external_replicate(&later_text, &mut remaining, true, true).unwrap().unwrap();
         assert_eq!(rep_l.text_rows.ranges(), &[(2, 2)]);
+    }
+
+    #[test]
+    fn overlapping_comma_separated_spans_in_same_cell_attributes_entry_preserve_outer_override() {
+        let mut remaining = 64;
+        // Overlapping non-NUMERIC spans in a single entry must keep rows 0..=4 as text.
+        let text_overlap = json!({
+            "valueType": "real",
+            "commonAttributes": ["NUMERIC"],
+            "cellAttributes": [
+                { "rows": "0~4, 2", "attributes": [] }
+            ]
+        });
+        let rep_text = parse_external_replicate(&text_overlap, &mut remaining, true, true).unwrap().unwrap();
+        assert_eq!(rep_text.text_rows.ranges(), &[(0, 4)]);
+
+        // Reverse: later overlapping NUMERIC entry must override all of rows 0..=4 back to numeric.
+        let numeric_overlap = json!({
+            "valueType": "real",
+            "commonAttributes": ["NUMERIC"],
+            "cellAttributes": [
+                { "rows": "0~4", "attributes": [] },
+                { "rows": "0~4, 2", "attributes": ["NUMERIC"] }
+            ]
+        });
+        let rep_num = parse_external_replicate(&numeric_overlap, &mut remaining, true, true).unwrap().unwrap();
+        assert_eq!(rep_num.text_rows.ranges(), &[]);
+
+        // Triple overlap / exact duplicate span in same entry.
+        let duplicate_span = json!({
+            "valueType": "real",
+            "commonAttributes": ["NUMERIC"],
+            "cellAttributes": [
+                { "rows": "0~6, 2~4, 2", "attributes": [] },
+                { "rows": "3, 3", "attributes": ["NUMERIC"] }
+            ]
+        });
+        let rep_dup = parse_external_replicate(&duplicate_span, &mut remaining, true, true).unwrap().unwrap();
+        assert_eq!(rep_dup.text_rows.ranges(), &[(0, 2), (4, 6)]);
     }
 }
