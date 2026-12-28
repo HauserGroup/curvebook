@@ -698,12 +698,32 @@ impl ImportState {
     }
 }
 
+/// Check whether `headers` is an exact sequential plate column-number list (`1..=N`, `2 <= N <= 24`).
+fn headers_are_sequential_1_to_n(headers: &[String]) -> bool {
+    (2..=24).contains(&headers.len()) && headers.iter().enumerate().all(|(i, h)| h.trim().parse::<usize>().ok() == Some(i + 1))
+}
+
 /// Decide whether the first column of a plate block labels its rows (`A`..`H`) rather than holding
-/// the wells of plate column 1, which may all be blank or hold a reader message such as `OVRFLW`.
+/// the wells of plate column 1, which may all be blank or hold reader messages such as `OVRFLW`.
 fn first_column_holds_row_labels(table: &SpreadsheetPreviewTable, preset: &LocalePreset) -> bool {
     let is_number = |cell: &String| parse_plate_cell_opt(cell, preset).is_some();
+    if !table.rows.iter().any(|r| r.iter().skip(1).any(is_number)) {
+        return false;
+    }
+    // Explicit column headers starting at index 1 (`["Row", "1", "2", ...]`) always mark column 0
+    // as row labels — even when those labels are numeric (`"1".."8"`).
+    let labeled_after_col0 = table.headers.first().is_some_and(|h| h.trim().parse::<usize>().ok() != Some(1))
+        && table.headers.get(1..).is_some_and(headers_are_sequential_1_to_n);
+    if labeled_after_col0 {
+        return true;
+    }
+    // Explicit column headers starting at index 0 (`["1", "2", ...]`) always mark column 0 as
+    // plate column 1 — even when column 0 holds mixed reader flags such as `OVRFLW`/`SAT`/`ND`.
+    if headers_are_sequential_1_to_n(&table.headers) {
+        return false;
+    }
     let width = table.rows.iter().map(Vec::len).max().unwrap_or(0);
-    if table.rows.iter().any(|r| r.first().is_some_and(is_number)) || !table.rows.iter().any(|r| r.iter().skip(1).any(is_number)) {
+    if table.rows.iter().any(|r| r.first().is_some_and(is_number)) {
         return false;
     }
     // One column more than a 96-well or 384-well plate (with at most one row of column numbers).

@@ -177,10 +177,18 @@ fn preview_survival_table(t: &curvebook_doc::SurvivalTable, shown_rows: usize, p
 }
 
 fn preview_mv_table(t: &curvebook_doc::MultipleVariablesTable, shown_rows: usize, preset: &LocalePreset) -> (Vec<String>, Vec<Vec<String>>) {
-    let headers: Vec<String> = t.variables.iter().map(|v| v.title.clone()).collect();
+    let has_rt = t.row_titles_expanded || t.row_titles.iter().any(|s| !s.trim().is_empty());
+    let mut headers = Vec::with_capacity(t.variables.len() + usize::from(has_rt));
+    if has_rt {
+        headers.push(String::from("Row Title"));
+    }
+    headers.extend(t.variables.iter().map(|v| v.title.clone()));
     let mut rows = Vec::with_capacity(shown_rows);
     for r in 0..shown_rows {
         let mut row = Vec::with_capacity(headers.len());
+        if has_rt {
+            row.push(t.row_titles.get(r).cloned().unwrap_or_default());
+        }
         for var in &t.variables {
             row.push(var.cells.get(r).map_or_else(String::new, |c| format_cell_display(c, preset)));
         }

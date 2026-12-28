@@ -1,7 +1,7 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 4 of 6, 8 of 8 known bugs proven, F1–F11 fixed; F12–F14 fixes verifying · updated 20:30 · deadline 00:08
-**So far:** guard proven (8 of 8 known bugs) · 14 found, 11 fixed
+**Now:** step 4 of 6 complete, moving to step 5 (independent review + blind search + `ci quick`) · updated 20:33 · deadline 00:08
+**So far:** guard proven (8 of 8 known bugs) · 14 found, 14 fixed
 **Decisions for you:** none
 
 ## Log
@@ -33,6 +33,7 @@
 - 20:29 `plate-guard` added 7 `CB-2115` plate-well import-fidelity guard tests in `crates/ui-egui/tests/ui_shell_suite/import_fidelity_plate.rs` (608 LOC, registered in `main.rs`, 0 warnings). Running `cargo test --locked -p curvebook-ui-egui --test ui_shell_suite import_fidelity_guard_plate_` gave 2 passed, 5 failed in 0.24s (build 1m 06s). Found **F12 (P1)**, **F13 (P1)**, and **F14 (P1)**; `prover` is proving `CB-2115` on `5a9cbe622` and `plate-guard` is fixing F12–F14.
 - 20:29 `format-guard` fixed **F11** at the shared seam `crates/doc/src/cell.rs` (`parse_import_number`, 1,081 LOC) + `crates/format/tests/format_suite/import_fidelity_guard.rs` (1,218 LOC) with red-first evidence (`(Number(0.0), Text("1e-999"))`). `cargo test --locked -p curvebook-doc -p curvebook-format-core`: `doc` 124 unit + 113 `doc_suite` + 1 doc-test passed, `format-core` 79 unit passed; `cargo test --locked -p curvebook-format --test format_suite import_fidelity_guard_`: 9/9 passed; `clippy --all-targets -- -D warnings` exit 0.
 - 20:30 `prover` proved **CB-2115** on `.cb-worktrees/proof-2026-12-28-5a9` (`5a9cbe622`, zero adaptations): `CARGO_TARGET_DIR=/tmp/cb-run-2026-12-28-proof-5a9 CARGO_INCREMENTAL=0 cargo test --locked -p curvebook-ui-egui --test ui_shell_suite import_fidelity_guard_plate_ -- --nocapture` -> `running 7 tests` · `FAILED. 1 passed; 6 failed; 0 ignored; 0 measured; 753 filtered out; finished in 0.07s` (compile ~2m18s, exit `101`). Isolating test `import_fidelity_guard_plate_reader_flags_and_blank_col1_matrix` (passed on today's code) failed: ``matrix 8x12 Csv None AllBlank: well coordinate mismatch (["A1: got=Some(1002.0) want=None", "A2: got=Some(1003.0) want=Some(1002.0)", ...])``. **All 8 of 8 known bugs in `docs/audit/classes.md` are now proven caught.** (`plate-guard` is verifying F12–F14 fixes.)
+- 20:33 `plate-guard` fixed **F12**, **F13**, and **F14** in `crates/ui-egui/src/import_state/` (`preview_infer.rs` 406 LOC, `preview_eval.rs` 808 LOC) + clippy cleanup in `import_fidelity_plate.rs` (602 LOC). `cargo test --locked -p curvebook-ui-egui --lib import_state`: 23/23 passed; `import_separators`: 2/2 passed; `clippy --lib --test ui_shell_suite -- -D warnings` exit 0; `import_fidelity_guard_plate_`: 7/7 passed in 0.05s. Step 4 complete (14/14 fixed); moving to Step 5.
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
@@ -111,20 +112,20 @@
 - Detected by: `import_fidelity_guard_csv_underflow_and_exact_zeros` (red-first: `(Number(0.0), Text("1e-999"))`).
 
 ### F12: `preview_mv_table` silently drops `row_titles` when `has_row_titles = true`
-- Severity: P1 · State: open
+- Severity: P1 · State: fixed (`preview_mv_table` now emits `"Row Title"` header and prepends `t.row_titles[r]` when `t.row_titles_expanded || t.row_titles.iter().any(|s| !s.trim().is_empty())`, matching `preview_xy_table`/`preview_survival_table`/`preview_nested_table`; 7/7 plate guard tests pass, clippy clean)
 - Location: `crates/ui-egui/src/import_state/preview_infer.rs:175`
 - What the user sees: When `has_row_titles = true` and a table is inferred as `MultipleVariables`, `preview_mv_table` drops the `"Row Title"` column (`total_cols=12 != expected 13`, `has_rt_col` becomes `false`), causing column header `1,2` to import as well `A1=1.0, A2=2.0` and shifting `B2=2002.0` down to `C2`.
 - Smallest case: `",1,2\n1,SAT,\n2,SAT,2002\n"` (`has_row_titles=true, header_rows=0`).
 - Detected by: `import_fidelity_guard_plate_preview_preserves_row_titles_with_text_wells`, `import_fidelity_guard_plate_random_delimited_previews_preserve_alignment`, `import_fidelity_guard_plate_random_delimited_plates_preserve_well_coordinates`.
 
 ### F13: Mixed reader flags in column 1 of an unlabelled plate shift every well left by 1
-- Severity: P1 · State: open
+- Severity: P1 · State: fixed (`headers_are_sequential_1_to_n(headers)` in `first_column_holds_row_labels` returns `false` when explicit headers start at index 0 with `1..=N` even if col 0 holds mixed reader flags like `OVRFLW`/`SAT`/`ND`/`LOW`; 7/7 plate guard tests pass, clippy clean)
 - Location: `crates/ui-egui/src/import_state/preview_eval.rs:720` (`first_column_holds_row_labels`)
 - What the user sees: An unlabelled 96-well plate with header `1,2,...,12` and mixed reader flags (`OVRFLW`, `SAT`, `ND`, `LOW`, ...) in column 1 shifts every well left by 1 (`A1` gets `102.0` instead of staying empty). `first_column_holds_row_labels` returns `labels.any(|label| label != first)` even when `width == 12` and headers start at `"1"`.
 - Detected by: `import_fidelity_guard_plate_mixed_reader_flags_keep_unlabelled_wells_in_place`.
 
 ### F14: Numeric-like row labels (`1..8`) with `"Row,1..12"` header promote 96-well plate to 384-well
-- Severity: P1 · State: open
+- Severity: P1 · State: fixed (`headers_are_sequential_1_to_n(headers)` in `first_column_holds_row_labels` returns `true` when explicit headers start at index 1 like `["Row", "1", "2", ...]` even when col 0 holds numeric-like row labels `1..8`/`1..16`; 7/7 plate guard tests pass, clippy clean)
 - Location: `crates/ui-egui/src/import_state/preview_eval.rs:706`
 - What the user sees: A 13-column plate with explicit `"Row,1,2,...,12"` header (`header_rows=1, has_row_titles=false`) and numeric-like row labels `1..8` is promoted to 384-well and places row label `"1"` into well `A1`.
 - Detected by: `import_fidelity_guard_plate_numeric_row_labels_with_row_header_not_shifted`.

@@ -397,18 +397,12 @@ fn arb_plate_case() -> impl Strategy<Value = PlateCase> {
         //   an unlabelled plate whose column 1 happens to be blank.
         // - Without a row-label column, unstripped `1..=N` data headers are only unambiguous on
         //   full-height plates (8 rows + header = 9, or 16 rows + header = 17).
-        let header = if raw_label == RowLabelMode::EmptyWithColHeaders
-            && !matches!(raw_header, HeaderMode::SequentialAsHeader | HeaderMode::SequentialAsData)
-        {
-            HeaderMode::SequentialAsHeader
-        } else if raw_label == RowLabelMode::None
-            && raw_header == HeaderMode::SequentialAsData
-            && !((rows == PLATE_96_ROWS && cols <= PLATE_96_COLS) || (rows == PLATE_384_ROWS && cols <= PLATE_384_COLS))
-        {
-            HeaderMode::SequentialAsHeader
-        } else {
-            raw_header
-        };
+        let needs_seq_header = (raw_label == RowLabelMode::EmptyWithColHeaders
+            && !matches!(raw_header, HeaderMode::SequentialAsHeader | HeaderMode::SequentialAsData))
+            || (raw_label == RowLabelMode::None
+                && raw_header == HeaderMode::SequentialAsData
+                && !((rows == PLATE_96_ROWS && cols <= PLATE_96_COLS) || (rows == PLATE_384_ROWS && cols <= PLATE_384_COLS)));
+        let header = if needs_seq_header { HeaderMode::SequentialAsHeader } else { raw_header };
         let len = rows * cols;
         prop::collection::vec(prop::bool::weighted(0.75), len).prop_map(move |mut present| {
             // Ensure at least one numeric well sits strictly after column 1 so blank/flag col 0
