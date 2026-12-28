@@ -26,7 +26,7 @@ use curvebook_ui_egui::egui_shell::trailing_studio::GraphStudioTab;
 use curvebook_ui_egui::egui_shell::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field};
 use curvebook_ui_egui::egui_shell::widgets::dropdown;
 use curvebook_ui_egui::egui_shell::{FrameInspectEntryInput, color32_to_rgba8, rgba8_to_color32};
-use curvebook_ui_egui::i18n::{BETA_ACTIVE_LOCALES, is_draft_translation_locale, locale_display_name, locale_picker_label};
+use curvebook_ui_egui::i18n::{BETA_ACTIVE_LOCALES, locale_display_name, locale_picker_label};
 use curvebook_ui_egui::os_integration::{OsAdapterAvailability, OsAdapterStatus, PlatformClipboardAdapter};
 use curvebook_ui_egui::search_engine::{SearchRecents, UnifiedSearchAction, UnifiedSearchItem, UnifiedSearchKind, query_unified};
 use curvebook_ui_egui::theme::wcag_contrast_ratio;
@@ -71,11 +71,6 @@ fn assert_clean_section_9_4(driver: &EguiHumanPathDriver<'_, ShellTestState>, la
 }
 
 fn scan_locale_picker_labels<S>(driver: &mut EguiHumanPathDriver<'_, S>) -> Result<BTreeMap<usize, String>, String> {
-    if let Some(toggle) = driver.frame_meta().find_by_widget_id("popup.menu.ui.locale.set.draft_toggle")
-        && toggle.value == Some(json!(false))
-    {
-        driver.click_widget_id("popup.menu.ui.locale.set.draft_toggle")?;
-    }
     let mut seen = BTreeMap::new();
     for step in 0..=4 {
         for idx in 0..LOCALES.len() {
@@ -2423,7 +2418,7 @@ fn r15_4_r10_23_egui_drag_select_clipboard_bundle_language_draft_and_wave4_grids
     assert_eq!(seen.len(), BETA_ACTIVE_LOCALES.len(), "in-window picker must list exactly the Beta-active locales: {seen:?}");
     for (idx, &loc) in BETA_ACTIVE_LOCALES.iter().enumerate() {
         let lbl = seen.get(&idx).ok_or("missing locale entry")?;
-        assert!(lbl == &locale_picker_label(loc) && lbl.contains("[Draft]") == is_draft_translation_locale(loc));
+        assert!(lbl == &locale_picker_label(loc) && !lbl.contains("[Draft]"));
     }
     driver.wheel_at(widget_center(&driver, "popup.menu.ui.locale.set")?, egui::vec2(0.0, 400.0))?;
     driver.click_widget_id("popup.menu.ui.locale.set.opt.1")?;
@@ -3261,7 +3256,7 @@ fn r10_23_graph_and_layout_cmd_ctrl_c_vector_clipboard_bundle_human_path() -> Te
 }
 
 #[test]
-fn r10_23_language_picker_marks_non_english_locales_as_draft_human_path() -> TestRes {
+fn r10_23_language_picker_lists_active_locales_human_path() -> TestRes {
     let mut h = EguiWfHarness::from_app(build_r10_23_workspace(), default_viewport());
     let initial_png = h.screenshot_png(ScreenshotRegionTarget::FullWindow)?;
     let open_lang_menu = |h: &mut EguiWfHarness| -> TestRes {
@@ -3270,19 +3265,15 @@ fn r10_23_language_picker_marks_non_english_locales_as_draft_human_path() -> Tes
     };
     open_lang_menu(&mut h)?;
     let seen_labels = scan_locale_picker_labels(&mut h.driver)?;
-    assert_eq!(
-        (seen_labels.len(), seen_labels.get(&0).map(String::as_str), is_draft_translation_locale("en")),
-        (BETA_ACTIVE_LOCALES.len(), Some("English (en)"), false)
-    );
+    assert_eq!((seen_labels.len(), seen_labels.get(&0).map(String::as_str)), (BETA_ACTIVE_LOCALES.len(), Some("English (en)")));
     for &deferred in LOCALES.iter().filter(|loc| !BETA_ACTIVE_LOCALES.contains(loc)) {
         assert!(
             !seen_labels.values().any(|lbl| lbl == &locale_picker_label(deferred)),
-            "deferred locale `{deferred}` must not appear in the Beta picker"
+            "deferred locale `{deferred}` must not appear in the desktop picker"
         );
     }
     for (idx, &loc) in BETA_ACTIVE_LOCALES.iter().enumerate().skip(1) {
-        let suffix = if is_draft_translation_locale(loc) { " [Draft]" } else { "" };
-        let expected = format!("{} ({loc}){suffix}", locale_display_name(loc));
+        let expected = format!("{} ({loc})", locale_display_name(loc));
         assert!(locale_picker_label(loc) == expected && seen_labels.get(&idx) == Some(&expected));
     }
     let (last_idx, &last_loc) = BETA_ACTIVE_LOCALES.iter().enumerate().next_back().ok_or("empty BETA_ACTIVE_LOCALES")?;

@@ -661,6 +661,48 @@ pub(super) struct ErrorSubcolumnMeta {
     pub(super) is_no_n: bool,
     /// The file already stores limits as `[Center, Lower, Upper]`; see [`legacy_limits_are_lower_first`].
     pub(super) limits_lower_first: bool,
+    /// CurveBook wrote this file, so untitled `low-high` subcolumns are known to be `[Mean, -Error, +Error]`.
+    pub(super) written_by_curvebook: bool,
+}
+
+impl ErrorSubcolumnMeta {
+    pub(super) fn from_x(res: &XModeResolution, legacy_layout: bool, written_by_curvebook: bool, cols: &[Vec<Cell>]) -> Self {
+        let mode = match res.mode {
+            XColumnMode::Numbers { subcolumn_mode } => subcolumn_mode,
+            _ => SubcolumnMode::Single,
+        };
+        let limits_lower_first = legacy_layout && legacy_limits_are_lower_first(std::iter::once(cols));
+        Self { mode, is_plus_minus: res.is_plus_minus, is_no_n: res.is_no_n, limits_lower_first, written_by_curvebook }
+    }
+}
+
+fn has_asymmetric_error_cells(subcolumns: &[Vec<Cell>]) -> bool {
+    let [_, first, second, ..] = subcolumns else { return false };
+    let empty = Cell::empty();
+    (0..first.len().max(second.len())).any(|row| first.get(row).unwrap_or(&empty) != second.get(row).unwrap_or(&empty))
+}
+
+fn warn_ambiguous_low_high_order(
+    subcolumns: &[Vec<Cell>],
+    sides: (Option<bool>, Option<bool>),
+    meta: ErrorSubcolumnMeta,
+    location: (&str, &str),
+    warnings: &mut Vec<ImportWarning>,
+) {
+    if meta.mode != SubcolumnMode::MeanLowHigh || meta.written_by_curvebook || subcolumns.len() < 3 {
+        return;
+    }
+    if sides == (Some(false), Some(true)) || !has_asymmetric_error_cells(subcolumns) {
+        return;
+    }
+    let (table_id, col_label) = location;
+    warnings.push(ImportWarning::new(
+        ImportWarningKind::MissingMetadata,
+        table_id,
+        format!(
+            "table `{table_id}` column `{col_label}` uses `low-high` without +/- subcolumn titles; assumed [-Error, +Error] order — verify asymmetric error bars"
+        ),
+    ));
 }
 
 /// Whether the limits of a file exported by an older CurveBook release are stored lower-first.
@@ -735,6 +777,9 @@ pub(super) fn normalize_error_subcolumns(
         sub_titles.resize(sub_titles.len().max(3), None);
     }
     let reorder_low_high = titled_upper_first && (s2 == Some(false) || non_empty_count == 2);
+    if !reorder_low_high && non_empty_count >= 3 {
+        warn_ambiguous_low_high_order(subcolumns, (s1, s2), meta, location, warnings);
+    }
     if !limits_upper_first && !reorder_low_high || subcolumns.len() < 3 {
         return limits_upper_first;
     }

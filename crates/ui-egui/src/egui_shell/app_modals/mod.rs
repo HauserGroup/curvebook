@@ -183,9 +183,6 @@ pub struct PreferencesModalState {
     pub staged_shortcuts: Option<ShortcutRegistry>,
     /// Live preference values captured when `Preferences` opens so `Cancel` / `Escape` restores them.
     pub initial_snapshot: Option<PreferencesSnapshot>,
-    /// Explicit user toggle override for the "Draft languages" disclosure in Preferences › Language
-    /// (`None` defaults to expanded only when the active locale is a draft locale).
-    pub draft_languages_open: Option<bool>,
 }
 
 impl Default for PreferencesModalState {
@@ -201,7 +198,6 @@ impl Default for PreferencesModalState {
             shortcut_capture_armed: false,
             staged_shortcuts: None,
             initial_snapshot: None,
-            draft_languages_open: None,
         }
     }
 }
@@ -331,7 +327,6 @@ impl AppModalsEguiState {
         if let Some(cat) = category {
             self.preferences.active_category = cat;
         }
-        self.preferences.draft_languages_open = None;
         self.preferences.reset_scale_spinner();
         self.preferences.begin_shortcut_session(shortcuts);
         self.preferences_open = true;

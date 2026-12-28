@@ -5,7 +5,7 @@ use curvebook_palette::CanvasPreviewFilter;
 use egui::{Context, Key, Ui};
 
 use crate::UiApp;
-use crate::i18n::{BETA_ACTIVE_LOCALES, is_draft_translation_locale, is_rtl_locale, locale_display_name, locale_picker_label, normalize_locale, tr};
+use crate::i18n::{BETA_ACTIVE_LOCALES, is_rtl_locale, locale_display_name, locale_picker_label, normalize_locale, tr};
 use crate::modal_predicates::ControlEnablement;
 use crate::theme::UiThemeMode;
 use crate::workspace_nav::NavigatorNestingMode;
@@ -123,7 +123,7 @@ pub(super) fn render_preferences_modal(
             match state.preferences.active_category {
                 PreferencesCategory::General => render_prefs_general(ui, app, locale, body_w, tokens, meta, intents),
                 PreferencesCategory::Appearance => render_prefs_appearance(ui, prefs_ctx, state, meta, intents),
-                PreferencesCategory::Language => render_prefs_language(ui, locale, body_w, state, tokens, meta, intents),
+                PreferencesCategory::Language => render_prefs_language(ui, locale, body_w, tokens, meta, intents),
                 PreferencesCategory::KeyboardShortcuts => {
                     render_prefs_shortcuts(ui, ShortcutsTabCtx { app, locale, body_w, body_max_h, tokens }, state, meta, intents)
                 }
@@ -480,15 +480,7 @@ fn render_prefs_appearance(
     ui.label(egui::RichText::new(font_book_summary).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
 }
 
-fn render_prefs_language(
-    ui: &mut Ui,
-    locale: &str,
-    body_w: f32,
-    state: &mut AppModalsEguiState,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
+fn render_prefs_language(ui: &mut Ui, locale: &str, body_w: f32, tokens: &Tokens, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
     settings_card(ui, tokens, Some(tr(locale, "prefs.language.heading")), |ui| {
         ui.add(
             egui::Label::new(
@@ -498,72 +490,45 @@ fn render_prefs_language(
         );
         ui.add_space(tokens.metrics.space_md);
 
-        let en_display = locale_picker_label("en");
-        let en_selected = locale == "en";
-        if app_button(
-            ui,
-            meta,
-            AppBtn {
-                widget_id: "prefs.locale.en",
-                label: &en_display,
-                command_id: None,
-                selected: en_selected,
-                enabled: true,
-                disabled_reason: None,
-                role: AppBtnRole::Toggle,
-            },
-            tokens,
-        )
-        .clicked()
-            && !en_selected
-        {
-            intents.push(UiIntent::SetLocale(String::from("en")));
-        }
-
-        ui.add_space(tokens.metrics.space_md);
-        let draft_open = state.preferences.draft_languages_open.unwrap_or_else(|| is_draft_translation_locale(locale));
-        let draft_label = tr(locale, "prefs.language.draft_languages");
-        let draft_note = tr(locale, "prefs.language.draft_languages_note");
-        if FormCtx::modal(ui, tokens, meta).modal_disclosure_with_tooltip("prefs.language.draft_toggle", draft_label, draft_open, 0, draft_note) {
-            state.preferences.draft_languages_open = Some(!draft_open);
-        }
-
-        if draft_open {
-            ui.add_space(tokens.metrics.space_xs);
-            ui.add(egui::Label::new(egui::RichText::new(draft_note).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted)).wrap());
-            ui.add_space(tokens.metrics.space_sm);
-
-            // Display the 14 non-RTL draft locales (`BETA_ACTIVE_LOCALES` excluding `"en"`).
-            ui.horizontal_wrapped(|ui| {
-                ui.set_max_width((body_w - tokens.metrics.space_xl * 2.0).max(160.0));
-                for &code in BETA_ACTIVE_LOCALES.iter().skip(1) {
-                    if is_rtl_locale(code) {
-                        continue;
-                    }
-                    let display = locale_picker_label(code);
-                    let selected = locale == code;
-                    if app_button(
-                        ui,
-                        meta,
-                        AppBtn {
-                            widget_id: &format!("prefs.locale.{code}"),
-                            label: &display,
-                            command_id: None,
-                            selected,
-                            enabled: true,
-                            disabled_reason: None,
-                            role: AppBtnRole::Toggle,
-                        },
-                        tokens,
-                    )
-                    .clicked()
-                        && !selected
-                    {
-                        intents.push(UiIntent::SetLocale(code.to_owned()));
-                    }
+        ui.horizontal_wrapped(|ui| {
+            ui.set_max_width((body_w - tokens.metrics.space_xl * 2.0).max(160.0));
+            for &code in BETA_ACTIVE_LOCALES {
+                if is_rtl_locale(code) {
+                    continue;
                 }
-            });
-        }
+                let display = locale_picker_label(code);
+                let selected = locale == code;
+                if app_button(
+                    ui,
+                    meta,
+                    AppBtn {
+                        widget_id: &format!("prefs.locale.{code}"),
+                        label: &display,
+                        command_id: None,
+                        selected,
+                        enabled: true,
+                        disabled_reason: None,
+                        role: AppBtnRole::Toggle,
+                    },
+                    tokens,
+                )
+                .clicked()
+                    && !selected
+                {
+                    intents.push(UiIntent::SetLocale(code.to_owned()));
+                }
+            }
+        });
+
+        ui.add_space(tokens.metrics.space_sm);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(tr(locale, "prefs.language.machine_translated_note"))
+                    .size(tokens.metrics.font_ui_small_pt)
+                    .color(tokens.text_muted),
+            )
+            .wrap(),
+        );
     });
 }
 
