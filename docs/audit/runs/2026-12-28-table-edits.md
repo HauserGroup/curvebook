@@ -1,8 +1,8 @@
 # 2026-12-28 · table-edits
 
-**Now:** step 4 of 6, searching without fixing · updated 12:36 · deadline 13:07 (extended by the user)
+**Now:** ended 12:38 · deadline was 13:07 (extended by the user)
 **So far:** guard proven (7 of 7 known bugs) · 47 found, 5 fixed, 42 open
-**Decisions for you:** 1. F5 · 2. F6 · 3. trend test and blank levels (see Findings)
+**Decisions for you:** nine, in the final report
 
 ## Log
 - 11:07 Started, 1 hour. `main` (`86dfa7eb3`) is green. No earlier runs are open.
@@ -30,6 +30,7 @@
 - 12:20 The same probes on `main` (`86dfa7eb3`) and on the fixed code: 88 wrong results become 64. None is new, so no open finding comes from the fixes.
 - 12:22 Checked the entry above one by one, and its wording is corrected: the probes report 88 *differences* on `main` and 64 on the fixed code, some of them harmless, such as inverted ratios. All 64 also occur on `main`; 62 are identical, and two are the curve fit of F9, which now goes wrong in another way.
 - 12:36 Both agents finished before 12:35. After removing duplicates, their reports give 21 new findings, F28 to F48. The engine findings F28 to F39 were reproduced with separate probes, with the same output on `main`. For the others, the click tests were run again or the printed output and the code were checked, as each entry says.
+- 12:38 Draft pull request completed; the extra worktrees and build folders of this run are removed. No code has changed since quick CI passed, so it was not repeated. Ended.
 
 ## Findings
 
@@ -186,3 +187,27 @@ P3, `crates/ui-egui/src/egui_shell/stats_modals/factorial_mv.rs`. "Topaz / Carla
 - Simulation means and plotted distributions take numbers in the same way as F28.
 
 ## Final report
+
+```text
+IMPROVEMENT RUN 2026-12-28 · class table-edits
+Started / deadline / ended: 11:07 / 13:07 (first 12:07, extended by the user) / 12:38
+Result: Editing a table's layout can still silently change what is compared: 5 faults are fixed, 42 are recorded and open.
+Guard: layout_edits_keep_what_* in table_edit_invariants.rs (11 tests) · every single edit and 12 random sequences of 4 per table · 33 s
+Proof on old code: 7 of 7 known bugs caught · missed: none
+Found today: 47, by severity P1 30, P2 8, P3 9 · fixed 5 · left 42
+Blind search: 3 violations in 6 minutes (F3, F7, F8), all fixed. Two later agents added F28 to F48.
+Checks: cargo xtask ci quick: passed, 1,617 tests, 352 s, on the last code change (16a7df3c3). Not run: hosted CI, the full local CI, tests of dependent crates, R and NIST comparisons, a check of the fixes by hand in the app.
+Pull request: https://github.com/HauserGroup/curvebook/pull/707 (draft, based on docs/improve-goal)
+Decisions for you:
+  1. Which open findings first? Suggested: F19, F28, F42.
+  2. F5: may Bland-Altman compare X with a Y column that is not the first?
+  3. F6: should three-way ANOVA skip a blank fifth column, or only say so clearly?
+  4. Trend test: should a blank level still take up a place in the scores, as now?
+  5. F13: if the control curve is excluded, should the fit fail, or only drop the contrasts, as now?
+  6. Repeated-measures ANOVA and Friedman now skip blank columns, like one-way ANOVA. Keep that?
+  7. F23: should MANOVA and stratified tables store their default columns?
+  8. F24: does table conversion belong to this class?
+  9. F25: should pipelines and imports match columns by title instead of position?
+Not done: the 42 open findings; two started fixes (F9 in part, F11) were dropped when the run became findings only. F40, F41 and F46 to F48 were not reproduced separately. Page layouts were not searched, and two suspicions remain.
+Next class: import-fidelity
+```
