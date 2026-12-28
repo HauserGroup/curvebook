@@ -1,7 +1,7 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 5 of 6, Round 2 (`reviewer-2`, `engine-guard`, fixing `F28`, `F30`–`F34`) · updated 21:07 · deadline 00:08
-**So far:** guard proven (8 of 8 known bugs) · 34 found, 28 fixed
+**Now:** step 5 of 6, Round 2 (`engine-guard` built, `reviewer-2` done, fixing `F28`, `F30`–`F40`) · updated 21:08 · deadline 00:08
+**So far:** guard proven (8 of 8 known bugs) · 40 found, 28 fixed
 **Decisions for you:** 1. Does any real third-party `.prism` fixture emit lone `["EXCLUDED"]` on a numeric `VariableDataSet` cell without `"NUMERIC"`? (CurveBook's own exporter uses lone `["EXCLUDED"]` for excluded numeric-looking text, so F15 uses sequential last-write-wins.)
 
 ## Log
@@ -49,6 +49,8 @@
 - 21:02 `format-guard` (#110) fixed `cargo fmt --all`, 11 `xtask brands` hits, and 2 `xtask layers` LOC splits (`import_fidelity_guard_rng.rs` 140 LOC, `format-pzfx/src/import/mod.rs` 1,149 LOC), committed as `26381d99a`. All 13 `ci quick` policy checks passed (`fmt`, `assets`, `brands`, `cleanroom`, `design-tokens`, `i18n`, `ui-commands`, `commands`, `schemas`, `layers`, `secrets`, `licenses`, `telemetry`); `ci quick` exited 1 solely because `actionlint`/`shellcheck` are not installed locally (no workflow/script files modified). Post-cleanup clippy & guard tests passed (`format` 10/10, `format-archive` 7/7, `format-pzfx` 15/15).
 - 21:05 Started Round 2 (`reviewer-2`, `blind-searcher-2`, `engine-guard`). `blind-searcher-2` (#116) found **7 concrete violations (F28–F34)** on higher-level import surfaces; `transform-fix-2` is fixing `F29`, `engine-fix-2` is fixing `F30`/`F34`, and `F28`/`F31`/`F32`/`F33` are queued for `ui-egui` after `reviewer-2` reports.
 - 21:07 `transform-fix-2` (#121) fixed **F29** in `crates/transform/src/tidy.rs` (1,177 LOC ≤ 1,200) with red-first evidence (`Number(1.0) != Text("001")`). Replaced `parse_finite_with_decimal_sep` with `parse_replicate_number` (`build_replicate_slot_map` + `pivot_tidy_to_mv`) and guarded `parse_exclusion_flag` via `parse_import_number`. `clippy --all-targets -- -D warnings` exit 0; `curvebook-transform`: 107 unit + 184 `transform_suite` + 1 doc-test passed. (Noted untouched raw `parse::<f64>()` sites: `plate.rs:1123`, `archetype_convert/col_grouped_xy.rs:241`.)
+- 21:08 `engine-guard` (#124) built end-to-end `Session::execute` import-fidelity guard in `crates/engine/tests/core_suite/import_fidelity_guard.rs` (1,391 LOC, registered in `main.rs`, 0 clippy warnings, 0 bare brand words). `cargo test --locked -p curvebook-engine --test core_suite import_fidelity_guard_`: 5 passed, 1 failed in 0.01s — caught **F35 (P2)** (`table.importCsv` targeting `MultipleVariables` silently strips leading zeros from `"00123"`, `"0007"`, `"0042"`).
+- 21:08 `reviewer-2` (#126) reviewed `git diff c27092dda..HEAD` (zero `AGENTS.md` compliance violations, zero second-import tests) and found **F36–F40**; fixes dispatched to `archive-fix-2` (`F36`), `ui-fix-2` (`F28`/`F31`–`F33`/`F37`/`F39`), `format-guard` (`F38`), and `xlsx-fix-2` (`F40`).
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
@@ -264,5 +266,41 @@
 - Location: `crates/engine/src/cmd/table/import/tidy.rs:95-106,133-139`
 - What the user sees: `json_scalar_to_string` emits `"1.5"` / `"1.234"`, which `pivot_tidy_long_to_datasheet_with_warnings` parses under `decimal_sep = ','`, turning `1.5` into `Text("1.5")` and `1.234` into `Number(1234.0)` with zero warning.
 - Detected by: `blind-searcher-2` (#116).
+
+### F35: `table.importCsv` targeting `MultipleVariables` strips leading zeros from text IDs
+- Severity: P2 · State: open
+- Location: `table.importCsv` (`MultipleVariables`, both `replace: false` and `replace: true`)
+- What the user sees: `"SampleID,Value\n00123,12.5\n0007,25.0\n0042,37.5*\n"` coerces `"00123"` -> `Number(123.0)`, `"0007"` -> `Number(7.0)`, `"0042"` -> `Number(42.0)` with `warnings: []`.
+- Detected by: `engine-guard` (#124, `import_fidelity_guard_csv_new_and_replace_locales_exclusions_and_edge_values`, seed `0xc1f020260001`).
+
+### F36: `resolve_last_write_wins_text_rows` drops overlapping spans within the same `cellAttributes` entry
+- Severity: P1 · State: open (assigned to `archive-fix-2`)
+- Location: `crates/format-archive/src/schema_meta.rs:356-383`
+- What the user sees: `active: BTreeMap<usize, bool>` is keyed only by `order` without refcounting/span ID, so `{"rows":"0~4, 2","attributes":[]}` silently drops rows 3–4's text override (and reverse for `["NUMERIC"]`).
+- Detected by: `reviewer-2` (#126).
+
+### F37: `encode_delimited_cell_field` / `restore_unexcluded_asterisk_cells` whitespace, formula-guard, `Xy` col 0, and `NaN`/`Inf` edges
+- Severity: P2 · State: open (assigned to `ui-fix-2`)
+- Location: `crates/ui-egui/src/import_state/commit/paste.rs:197,491-527`, `commit/mod.rs:248-378`, `command_params.rs:158-193`
+- What the user sees: Leading/trailing whitespace cells (`" NA "`, `" * "`, `" foo* "`, `" foo "`) are unquoted and trimmed/coerced; leading formula-guard apostrophes (`"'=1+1"`) are stripped; `restore_unexcluded_asterisk_cells` hardcodes `first_col_is_x = false` on `table.paste` into existing `Xy`; `Number(NaN|Inf)` serializes as `""`.
+- Detected by: `reviewer-2` (#126).
+
+### F38: `detect_decimal_comma_split_columns` misses quoted leading label, mid-row label, empty X, headerless label/missing/quoted, and thousands-dot + note
+- Severity: P2 · State: open (assigned to `format-guard`)
+- Location: `crates/format-core/src/csv/import.rs:868-896`
+- Smallest cases: `"Time,Y\n\"0:01\",1,5\n"`, `"X,Label,Y\n1,Ctrl,2,5\n"`, `"X,Y\n,1,5\n"`, `"Ctrl,1,5\n"`, `"1,5,2,5\n3,5,NA\n"`, `"1,5,2,5\n\"3,5\",4,5\n"`, `"A,B\n1.000,5,note\n"`.
+- Detected by: `reviewer-2` (#126).
+
+### F39: `first_column_holds_row_labels` still misaligns two width-mismatch plate shapes
+- Severity: P2 · State: open (assigned to `ui-fix-2`)
+- Location: `crates/ui-egui/src/import_state/preview_eval.rs:708-745`
+- What the user sees: `headers = ["1",..,"12"]` (len 12) + width-13 rows with numeric row labels `["1", 101..112]` returns `false` (shifts right); `headers = ["Row","1",..,"12"]` (len 13) + width-12 rows with `"OVRFLW"` in col 0 returns `true` (drops well col 1).
+- Detected by: `reviewer-2` (#126).
+
+### F40: `.xlsx` `is_scientific_number_literal` misses thousands-grouped and `*`-prefixed underflow/overflow literals
+- Severity: P3 · State: open (assigned to `xlsx-fix-2`)
+- Location: `crates/format-xlsx/src/xlsx/script_runs.rs:131-152`
+- What the user sees: `1,000.5e-999` + superscript `a` and `*1e-999` + superscript `a` silently strip script markup with zero warning.
+- Detected by: `reviewer-2` (#126).
 
 ## Final report
