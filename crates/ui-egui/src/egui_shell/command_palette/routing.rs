@@ -127,6 +127,12 @@ fn resolve_palette_sheet_engine_route(doc: &ProjectDocument, command_id: &str) -
     if command_id == "sheet.delete" {
         return doc.active_sheet_id.clone().map(|sheet_id| PaletteCommandRoute::DirectIntent(UiIntent::RequestDeleteSheet { sheet_id }));
     }
+    if command_id == "info.create" {
+        return Some(PaletteCommandRoute::EngineCommand {
+            command_id: String::from("info.create"),
+            params: crate::control_io::host_routing::default_info_create_params(doc),
+        });
+    }
     if let Ok(Some(params)) = build_shared_sheet_engine_params(doc, command_id, false) {
         return Some(PaletteCommandRoute::EngineCommand { command_id: command_id.to_owned(), params });
     }
@@ -151,6 +157,7 @@ fn is_palette_hidden_engine_command(command_id: &str) -> bool {
             | "table.setGroupTitles"
             | "table.setTitles"
             | "table.setSubcolumnTitles"
+            | "info.linkToDataSheet"
             | "info.setNote"
             | "info.setConstant"
             | "info.removeConstant"

@@ -21,7 +21,7 @@ mod refs;
 
 pub use refs::{InfoHookReference, InfoSheetRefIndex, count_constant_hook_references};
 pub(crate) use refs::{build_info_sheet_ref_index, is_valid_iso_date, resolve_hook_preview_with_file};
-use refs::{render_file_and_linked_sources_summary, render_formatted_markdown_preview};
+use refs::{render_file_and_linked_sources_summary, render_formatted_markdown_preview, render_paired_data_table_row};
 
 const DEFAULT_SPLIT_RATIO: f32 = 0.38;
 const MIN_SPLIT_RATIO: f32 = 0.24;
@@ -417,6 +417,8 @@ fn render_constants_pane(
             });
         });
 
+        ui.add_space(4.0);
+        render_paired_data_table_row(ui, doc, info, tokens, enabled, meta, intents);
         ui.add_space(4.0);
         // Column header strip
         let hdr_rect = ui.allocate_space(vec2(ui.available_width().max(1.0), 22.0)).1;

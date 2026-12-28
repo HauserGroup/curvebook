@@ -552,6 +552,22 @@ pub(crate) fn dispatch_ui_table_clear(app: &mut UiApp, params: &Value) -> Result
     }
 }
 
+pub(super) fn dispatch_ui_info_create(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+    let mut payload = match params {
+        Value::Object(map) => map.clone(),
+        Value::Null => serde_json::Map::new(),
+        _ => return Err(String::from("`ui.info.create` params must be a JSON object")),
+    };
+    if !payload.contains_key("linked_data_sheet_id")
+        && let Some(default_obj) = crate::control_io::host_routing::default_info_create_params(app.document()).as_object()
+        && let Some(ds_id) = default_obj.get("linked_data_sheet_id")
+    {
+        payload.insert(String::from("linked_data_sheet_id"), ds_id.clone());
+    }
+    let out = app.execute_command("info.create", Value::Object(payload)).map_err(|e| e.message().to_owned())?;
+    Ok(out.payload)
+}
+
 pub(super) fn dispatch_ui_info_remove_constant(app: &mut UiApp, params: &Value) -> Result<Value, String> {
     let explicit_sheet = resolve_sheet_id_param(params)?;
     let explicit_name = opt_non_empty_str_param(params, &["name"])?;

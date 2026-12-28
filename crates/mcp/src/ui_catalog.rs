@@ -379,6 +379,16 @@ pub(super) const UI_COMMANDS_EXTENDED: &[UiCommandSpec] = &[
         headless: HeadlessReach::Engine(&["table.recodeLevels"]),
     },
     UiCommandSpec {
+        id: "ui.info.create",
+        label: "New Info Sheet",
+        shortcut: "",
+        params_doc: "{\"sheet_id\":\"optional InfoSheetId\",\"title\":\"optional string\",\"linked_data_sheet_id\":\"optional DataSheetId\",\"preseeded\":\"optional bool\"}",
+        summary: "Create a new Info sheet for experiment metadata and hookable constants.",
+        beginner: "Creates a new Info sheet paired with the active unpaired data table, or standalone if none is active.",
+        rank: ActionRank::Secondary,
+        headless: HeadlessReach::Engine(&["info.create"]),
+    },
+    UiCommandSpec {
         id: "ui.info.removeConstant",
         label: "Remove Constant",
         shortcut: "",

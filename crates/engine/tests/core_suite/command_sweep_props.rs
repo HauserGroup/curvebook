@@ -231,6 +231,8 @@ fn sweep_valid_info_analysis_and_graph_commands(s: &mut Session, covered: &mut B
         s,
         covered,
         &[
+            ("info.create", json!({ "sheet_id": "info-sweep", "title": "Sweep Info", "preseeded": true, "select": false })),
+            ("info.linkToDataSheet", json!({ "data_sheet_id": "pval-1", "info_sheet_id": "info-sweep" })),
             ("info.setNote", json!({ "sheet_id": info_id, "text": "Baseline experimental log" })),
             ("info.setConstant", json!({ "sheet_id": info_id, "name": "TempC", "value": 37.0 })),
             ("info.removeConstant", json!({ "sheet_id": info_id, "name": "TempC" })),

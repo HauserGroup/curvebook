@@ -96,6 +96,7 @@ pub(super) fn lookup_ui_command_handler(command_id: &str) -> Option<UiCommandHan
         "ui.sheet.rename.open" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_sheet_rename_open(app, p))),
         "ui.table.decimalFormat.open" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_decimal_format_open(app, p))),
         "ui.table.recodeLevels.open" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_recode_levels_open(app, p))),
+        "ui.info.create" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_info_create(app, p))),
         "ui.info.removeConstant" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_info_remove_constant(app, p))),
         "ui.graph.compactLetterDisplay" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_compact_letter_display(app, p))),
         "ui.layout.bringToFront" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_layout_order(app, p, "bring_to_front"))),

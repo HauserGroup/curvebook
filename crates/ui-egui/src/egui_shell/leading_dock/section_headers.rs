@@ -47,16 +47,13 @@ fn resolve_section_header_action<'a>(app: &'a UiApp, section: SheetSection, enab
     let doc = app.document();
     let locale = &app.locale;
     match section {
-        SheetSection::Info => {
-            let ok = !doc.info_sheets.is_empty();
-            Some(SectionHeaderAction {
-                widget_id: "nav.new.info",
-                label: tr(locale, "nav.duplicate_first_info"),
-                command_id: "sheet.duplicate",
-                enabled: enabled && ok,
-                disabled_reason: (!ok).then(|| tr(locale, "nav.disabled_need_info")),
-            })
-        }
+        SheetSection::Info => Some(SectionHeaderAction {
+            widget_id: "nav.new.info",
+            label: tr(locale, "menu.insert.new_info_sheet"),
+            command_id: "info.create",
+            enabled,
+            disabled_reason: None,
+        }),
         SheetSection::Graphs => {
             let ok = !doc.data_sheets.is_empty();
             Some(SectionHeaderAction {
@@ -275,9 +272,7 @@ pub(super) fn render_folder_header(
         if btn_resp.clicked() && action.enabled {
             match section {
                 SheetSection::Info => {
-                    if let Some(first_info) = doc.info_sheets.first() {
-                        intents.push_engine("sheet.duplicate", json!({ "sheet_id": first_info.id.as_str() }));
-                    }
+                    intents.push_engine("info.create", crate::control_io::host_routing::default_info_create_params(doc));
                 }
                 SheetSection::Graphs => {
                     let active_ds = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id));

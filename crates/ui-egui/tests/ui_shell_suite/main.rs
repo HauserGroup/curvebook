@@ -41,6 +41,7 @@ mod i18n_theme;
 mod import_fidelity_plate;
 mod import_separators;
 mod in_situ_definitions;
+mod info_sheet_creation_ui;
 mod inspector_alignment;
 mod interaction_hidpi_qol;
 mod keyboard_route_and_modal_enter;

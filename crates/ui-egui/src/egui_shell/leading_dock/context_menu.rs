@@ -30,6 +30,7 @@ enum NavCtxAction {
     ClearOriginSource,
     Analyze,
     NewGraph,
+    NewInfo,
     ConvertArchetype,
     EditParams,
     Rerun,
@@ -113,7 +114,12 @@ fn push_nav_section_ctx_entries<'a>(
             );
             push(ActionMenuItem::menu_item("nav.ctx.print", tr(locale, "cmd.ui.print.open")).command_id(Some("ui.print.open")), NavCtxAction::Print);
         }
-        SheetSection::Info => {}
+        SheetSection::Info => {
+            push(
+                ActionMenuItem::menu_item("nav.ctx.new_info", tr(locale, "menu.insert.new_info_sheet")).command_id(Some("info.create")),
+                NavCtxAction::NewInfo,
+            );
+        }
     }
 }
 
@@ -450,11 +456,9 @@ pub(super) fn render_navigator_context_menu(
         actions.push(Some(NavCtxAction::ClearOriginSource));
     }
 
-    if !matches!(menu.section, SheetSection::Info) {
-        entries.push(ActionMenuEntry::Separator);
-        actions.push(None);
-        push_nav_section_ctx_entries(locale, &menu, frozen_reason, &mut entries, &mut actions);
-    }
+    entries.push(ActionMenuEntry::Separator);
+    actions.push(None);
+    push_nav_section_ctx_entries(locale, &menu, frozen_reason, &mut entries, &mut actions);
 
     entries.push(ActionMenuEntry::Separator);
     actions.push(None);
@@ -506,6 +510,9 @@ pub(super) fn render_navigator_context_menu(
             }
             NavCtxAction::Analyze => intents.push_ui("ui.analyze.open", json!({ "sheet_id": sid })),
             NavCtxAction::NewGraph => intents.push_engine("graph.create", json!({ "data_sheet_id": sid })),
+            NavCtxAction::NewInfo => {
+                intents.push_engine("info.create", crate::control_io::host_routing::default_info_create_params(doc));
+            }
             NavCtxAction::ConvertArchetype => intents.push_ui("ui.table.convertArchetype.open", json!({ "sheet_id": sid })),
             NavCtxAction::EditParams => intents.push_ui("ui.editParams.open", json!({ "sheet_id": sid })),
             NavCtxAction::Rerun => intents.push_engine("analysis.run", json!({ "sheet_id": sid, "allow_failed": true })),

@@ -18,7 +18,7 @@ pub(crate) use command_routes::build_table_context_params;
 pub use command_routes::{HostCommandRoute, HostDialogOpener, match_routed_host_shortcut, open_host_dialog, resolve_host_command_route};
 pub(crate) use context_params::{
     build_brush_point_params, build_brush_point_params_for_doc, build_canvas_preset_params, build_shared_sheet_engine_params,
-    cycling_ui_command_params, shared_engine_to_ui_route, sort_rows_has_explicit_scope, ui_command_sheet_target,
+    cycling_ui_command_params, default_info_create_params, shared_engine_to_ui_route, sort_rows_has_explicit_scope, ui_command_sheet_target,
 };
 pub use context_params::{build_sort_rows_params, contextual_command_params};
 pub use modal_commit::commit_active_modal_dialog;
