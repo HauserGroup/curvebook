@@ -1,0 +1,315 @@
+//! Non-nonlinear regression, curve calculus, spline/LOWESS, AUC, linear/Deming, simple logistic,
+//! and theoretical distribution plot narratives.
+
+use curvebook_doc::{
+    AreaUnderCurveSpec, AucBaseline, CurveCalculusOp, CurveCalculusSpec, DistributionTailShade, LinearRegressionSpec, ReplicateFitMode, ResultSheet,
+    SimpleLogisticSpec, SplineLowessMethod, SplineLowessSpec, TheoreticalDistributionFamily, TheoreticalDistributionSpec,
+};
+
+use super::super::{ReportBlock, format_exact_float, plain, plain_para};
+use super::opt_bound_str;
+
+pub(crate) fn describe_curve_calculus(s: &CurveCalculusSpec) -> Vec<ReportBlock> {
+    let op_desc = match s.operation {
+        CurveCalculusOp::FirstDerivative => {
+            String::from("first numerical differentiation (dY/dX) using centered/endpoint finite differences along sorted X coordinates")
+        }
+        CurveCalculusOp::SecondDerivative => String::from("second numerical differentiation (d^2Y/dX^2) along sorted X coordinates"),
+        CurveCalculusOp::CumulativeIntegral { baseline } => {
+            format!("cumulative trapezoidal integration above horizontal baseline Y = {} along sorted X coordinates", format_exact_float(baseline))
+        }
+        CurveCalculusOp::SmoothSavitzkyGolay { window, order } => {
+            format!("Savitzky-Golay (1964) local polynomial smoothing (window = {window} points, polynomial order = {order})")
+        }
+        CurveCalculusOp::SmoothMovingAverage { window } => format!("centered unweighted moving-average smoothing (window = {window} points)"),
+        CurveCalculusOp::SmoothLowess { span, robustness_iters } => format!(
+            "Cleveland (1979) LOWESS local linear smoothing (span fraction = {}, {} Tukey bisquare robustness iteration(s))",
+            format_exact_float(span),
+            robustness_iters
+        ),
+    };
+    vec![ReportBlock::Paragraph(vec![plain(format!(
+        "XY curve calculus applied {op_desc} independently to each selected series, exposing an analyzable output table for downstream analyses."
+    ))])]
+}
+
+pub(crate) fn describe_spline_lowess(s: &SplineLowessSpec) -> Vec<ReportBlock> {
+    let method_text = match s.method {
+        SplineLowessMethod::NaturalCubicSpline => String::from(
+            "A natural cubic spline (de Boor 1978; C^2 piecewise cubic with zero endpoint second derivatives S''(X_min) = S''(X_max) = 0) was fitted through the sorted distinct (X, mean Y) knots.",
+        ),
+        SplineLowessMethod::AkimaSubspline => String::from(
+            "An Akima subspline (Akima 1970; C^1 piecewise cubic using five-point secant slope weighting to suppress overshoot around sharp transitions) was fitted through the sorted distinct (X, mean Y) knots.",
+        ),
+        SplineLowessMethod::SmoothingSpline => {
+            let param = if let Some(df) = s.smoothing_df {
+                format!(" with target effective degrees of freedom df = {df:.3}")
+            } else if let Some(knots) = s.smoothing_knots {
+                format!(" parameterized by {knots} effective knots")
+            } else {
+                String::from(" with automatic effective degrees of freedom")
+            };
+            format!(
+                "A penalized cubic smoothing spline (Reinsch 1967; Hutchinson & de Hoog 1985) minimizing weighted RSS plus curvature penalty was fitted{param}."
+            )
+        }
+        SplineLowessMethod::Lowess => {
+            let frac = s.effective_lowess_fraction();
+            let preset_note = if s.lowess_fraction.is_some() {
+                format!("custom span fraction f = {frac:.3}")
+            } else {
+                format!("{} preset (f = {frac:.2})", s.lowess_preset.label())
+            };
+            format!(
+                "Cleveland (1979) LOWESS tricube-weighted local linear regression was fitted using the {preset_note} and {} Tukey bisquare robustness pass(es), enforcing at least 4 * N sampled polyline vertices.",
+                s.lowess_robustness_iters
+            )
+        }
+        SplineLowessMethod::PointToPoint => String::from(
+            "A dense data-space piecewise-linear point-to-point curve was resampled onto polyline vertices (preserving linear data-space trajectories on logarithmic axes).",
+        ),
+    };
+    let mut extras = Vec::new();
+    extras.push(format!("Curve overlay resolution was configured to {} vertices.", s.segment_count));
+    if s.emit_curve_coordinates_tab {
+        extras.push(String::from("Sampled (X, Y) curve coordinates were emitted as an auxiliary result tab."));
+    }
+    if s.interpolate_unknowns {
+        extras.push(String::from(
+            "Nonparametric standard-curve interpolation evaluated S(X) for (X, blank Y) rows and solved S(X) = Y for (blank X, Y) rows.",
+        ));
+    }
+    vec![ReportBlock::Paragraph(vec![plain(format!("{method_text} {}", extras.join(" ")))])]
+}
+
+pub(crate) fn describe_area_under_curve(s: &AreaUnderCurveSpec, res: &ResultSheet) -> Vec<ReportBlock> {
+    let baseline_text = match s.baseline {
+        AucBaseline::Fixed { value } => format!("a fixed horizontal reference baseline at Y = {}", format_exact_float(value)),
+        AucBaseline::FirstPoint => String::from(
+            "a per-series first-point baseline evaluated at the start of the active integration window (linearly interpolated when clipped)",
+        ),
+    };
+    let window_text = match (s.x_min, s.x_max) {
+        (Some(lo), Some(hi)) => format!(
+            "partial integration window [{}, {}] with exact linear interpolation at clipped boundaries",
+            format_exact_float(lo),
+            format_exact_float(hi)
+        ),
+        (Some(lo), None) => format!(
+            "one-sided integration window starting at X = {} (linearly interpolated when between sampled knots) through each series's final finite X",
+            format_exact_float(lo)
+        ),
+        (None, Some(hi)) => format!(
+            "one-sided integration window from each series's first finite X through X = {} (linearly interpolated when between sampled knots)",
+            format_exact_float(hi)
+        ),
+        (None, None) => String::from("the full observed finite X span of each series"),
+    };
+    let conf_pct = format_exact_float(res.analysis.confidence_level.percent());
+    let mode_text = match s.effective_replicate_mode() {
+        curvebook_doc::AucReplicateMode::IndependentCohortsBailer => String::from(
+            "Replicate time-point means were integrated across rows; because independent time-point cohorts/subjects were declared, analytical Bailer (1988) standard errors of signed net AUC were computed from exact linear-functional knot weights whenever every contributing knot carried a finite point SE (n >= 2).",
+        ),
+        curvebook_doc::AucReplicateMode::RowMeanOnly => String::from(
+            "Replicate time-point means were integrated across rows without a Bailer (1988) net-area standard error (row-mean-only mode), because longitudinal/repeated-measures time points violate the independent-cohort assumption.",
+        ),
+        curvebook_doc::AucReplicateMode::PerSubject => {
+            let mut extra = String::new();
+            if res.is_computed_readable() {
+                let omitted_total: usize = res.scalars.iter().filter(|sc| sc.key == "OmittedSubjects").map(|sc| sc.value.round() as usize).sum();
+                let bridged_total: usize =
+                    res.scalars.iter().filter(|sc| sc.key == "BridgedMissingTimepoints").map(|sc| sc.value.round() as usize).sum();
+                if omitted_total > 0 {
+                    extra.push_str(&format!(
+                        " Across the analyzed datasets, {omitted_total} subject(s) missing the integration endpoints were excluded from the comparable summaries."
+                    ));
+                }
+                if bridged_total > 0 {
+                    extra.push_str(&format!(
+                        " A total of {bridged_total} interior missing timepoint(s) were linearly bridged between adjacent active observations."
+                    ));
+                }
+            }
+            format!(
+                "Each replicate subcolumn was integrated independently as an individual longitudinal subject trajectory (Matthews et al., 1990), summarizing each dataset by subject count, mean net AUC, between-subject SD, SEM, and exact Student-t {conf_pct}% confidence interval while linearly bridging interior missing timepoints and excluding subjects missing the integration endpoints.{extra}"
+            )
+        }
+    };
+    let mut peak_filters = Vec::new();
+    if s.min_peak_height > 0.0 {
+        peak_filters.push(format!("minimum height above baseline >= {}", format_exact_float(s.min_peak_height)));
+    }
+    if s.min_area_fraction > 0.0 {
+        peak_filters.push(format!("minimum positive area fraction >= {}", format_exact_float(s.min_area_fraction)));
+    }
+    let peak_text = if s.effective_replicate_mode() == curvebook_doc::AucReplicateMode::PerSubject {
+        String::from("Per-subject net AUCs were emitted as an analyzable Column output for downstream group comparisons.")
+    } else if peak_filters.is_empty() {
+        String::from("All baseline-crossing peaks within the effective integration window were retained.")
+    } else {
+        format!("Peaks within the effective integration window were filtered by {}.", peak_filters.join(" and "))
+    };
+    vec![ReportBlock::Paragraph(vec![plain(format!(
+        "Area under the curve (AUC) was computed by the linear trapezoidal rule (Yeh & Kwan 1978) over {window_text}, using {baseline_text} and linear bridging across interior missing or excluded observations. {mode_text} {peak_text}"
+    ))])]
+}
+
+#[derive(Default)]
+struct DemingRepeatabilityParams {
+    sd_x: Option<f64>,
+    sd_y: Option<f64>,
+    lambda: Option<f64>,
+}
+
+pub(crate) fn describe_linear_regression(s: &LinearRegressionSpec, res: &ResultSheet) -> Vec<ReportBlock> {
+    let range = s.x_range_filter.filter(|(lo, hi)| lo.is_some() || hi.is_some()).map_or_else(String::new, |(lo, hi)| {
+        format!(" The fit included observations within X bounds [{}, {}].", opt_bound_str(lo), opt_bound_str(hi))
+    });
+    let plot_bounds = match (s.plot_x_min, s.plot_x_max) {
+        (Some(lo), Some(hi)) => format!(" The fitted curve was plotted over custom X bounds [{lo}, {hi}]."),
+        (Some(lo), None) => format!(" The fitted curve was plotted starting at custom X bound {lo}."),
+        (None, Some(hi)) => format!(" The fitted curve was plotted up to custom X bound {hi}."),
+        (None, None) => String::new(),
+    };
+    if s.deming_model_ii {
+        let error_desc = if s.deming_error_from_duplicates {
+            let base = "with measurement-error SDs estimated from duplicate replicate pairs via Dahlberg's repeatability formula (Dahlberg 1940; Linnet 1990; Bland & Altman 1996";
+            if res.is_computed_readable() {
+                // CB-1531: Group repeatability scalars by data_set_index so multi-dataset Deming
+                // fits never attribute the first dataset's SD_X, SD_Y, and lambda to all datasets.
+                let mut per_ds: std::collections::BTreeMap<Option<usize>, DemingRepeatabilityParams> = std::collections::BTreeMap::new();
+                for sc in &res.scalars {
+                    match sc.key.as_str() {
+                        "DemingRepeatabilitySdX" => per_ds.entry(sc.data_set_index).or_default().sd_x = Some(sc.value),
+                        "DemingRepeatabilitySdY" => per_ds.entry(sc.data_set_index).or_default().sd_y = Some(sc.value),
+                        "DemingLambda" => per_ds.entry(sc.data_set_index).or_default().lambda = Some(sc.value),
+                        _ => {}
+                    }
+                }
+                let complete: Vec<(Option<usize>, f64, f64, f64)> =
+                    per_ds.into_iter().filter_map(|(ds_idx, p)| Some((ds_idx, p.sd_x?, p.sd_y?, p.lambda?))).collect();
+                match complete.as_slice() {
+                    [(_, sx, sy, l)] => format!(
+                        "{base}; SD_X = {}, SD_Y = {}, lambda = {})",
+                        format_exact_float(*sx),
+                        format_exact_float(*sy),
+                        format_exact_float(*l)
+                    ),
+                    many if many.len() >= 2 && many.len() <= 4 => {
+                        let parts: Vec<String> = many
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (ds_idx, sx, sy, l))| {
+                                let label = ds_idx.map_or_else(|| format!("data set {}", i + 1), |idx| format!("data set {}", idx + 1));
+                                format!(
+                                    "{label}: SD_X = {}, SD_Y = {}, lambda = {}",
+                                    format_exact_float(*sx),
+                                    format_exact_float(*sy),
+                                    format_exact_float(*l)
+                                )
+                            })
+                            .collect();
+                        format!("{base}; per data set: {})", parts.join("; "))
+                    }
+                    many if many.len() > 4 => format!("{base}; estimated separately per data set—see results table for SD_X, SD_Y, and lambda)"),
+                    _ => format!("{base})"),
+                }
+            } else {
+                format!("{base})")
+            }
+        } else {
+            match s.deming_error {
+                curvebook_doc::DemingErrorSpec::EqualError => String::from("assuming equal X and Y error variances (lambda = 1)"),
+                curvebook_doc::DemingErrorSpec::StandardDeviations { sd_x, sd_y } => {
+                    format!("with specified error SDs (SD_X = {sd_x}, SD_Y = {sd_y})")
+                }
+                curvebook_doc::DemingErrorSpec::VarianceRatio { lambda } => format!("with error variance ratio lambda = {lambda}"),
+            }
+        };
+        let extend_str = if s.extend_line_to_x_intercept { " Enabled outputs: fitted line extended to X-intercept." } else { "" };
+        return vec![ReportBlock::Paragraph(vec![plain(format!(
+            "Model II Deming linear regression was fitted {error_desc} to account for measurement error in both X and Y variables, with standard errors and confidence intervals computed by leave-one-out jackknife resampling.{extend_str}{range}{plot_bounds}"
+        ))])];
+    }
+    let constraint = match s.effective_fixed_point() {
+        Some((0.0, 0.0)) => String::from("constrained through the origin (Y = Slope * X)"),
+        Some((x0, y0)) => format!("constrained through fixed point ({x0}, {y0}) (Y - {y0} = Slope * (X - {x0}))"),
+        None => String::from("with free Y-intercept (Y = Slope * X + YIntercept)"),
+    };
+    let cb_label =
+        if s.working_hotelling_bands { "Working-Hotelling (1929) simultaneous confidence bands" } else { "pointwise Student-t confidence bands" };
+    let extras: Vec<&str> = [
+        (s.confidence_bands, cb_label),
+        (s.prediction_bands, "prediction bands"),
+        (s.interpolate_unknowns, "standard-curve inverse/forward unknown interpolation"),
+        (s.standard_addition, "standard-addition unknown concentration (-X-intercept) with Fieller CI"),
+        (s.extend_line_to_x_intercept, "fitted line extended to X-intercept"),
+    ]
+    .into_iter()
+    .filter_map(|(enabled, label)| enabled.then_some(label))
+    .collect();
+    let replicate_mode = if s.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
+        " Replicates within each row were collapsed to unweighted row means (1 observation per row)."
+    } else {
+        ""
+    };
+    let extra_str = if extras.is_empty() { String::new() } else { format!(" Enabled outputs: {}.", extras.join(", ")) };
+    vec![ReportBlock::Paragraph(vec![plain(format!(
+        "Ordinary least-squares simple linear regression was fitted {constraint}, including a runs test for departure from linearity and ANCOVA comparison of slopes and intercepts when multiple datasets are present.{replicate_mode}{extra_str}{range}{plot_bounds}"
+    ))])]
+}
+
+pub(crate) fn describe_simple_logistic(s: &SimpleLogisticSpec) -> Vec<ReportBlock> {
+    let mut extras = Vec::new();
+    if s.confidence_bands {
+        extras.push("sigmoid probability confidence bands");
+    }
+    if s.emit_row_classification {
+        extras.push("row-level classification and automatic prediction for blank-Y rows");
+    }
+    let extra_str = if extras.is_empty() { String::new() } else { format!(" Enabled outputs: {}.", extras.join(", ")) };
+    let range_str = match (s.plot_x_min, s.plot_x_max) {
+        (Some(lo), Some(hi)) => format!(" The fitted sigmoid curve was evaluated over X in [{lo}, {hi}]."),
+        (Some(lo), None) => format!(" The fitted sigmoid curve started at X = {lo}."),
+        (None, Some(hi)) => format!(" The fitted sigmoid curve ended at X = {hi}."),
+        (None, None) => String::new(),
+    };
+    vec![ReportBlock::Paragraph(vec![plain(format!(
+        "Standalone simple binary logistic regression (logit P(Y=1 | X) = beta_0 + beta_1 * X) was fitted by Newton-Raphson / Fisher scoring IRLS maximum likelihood on single-subcolumn XY data with Y in {{0, 1}}. Parameter inference included asymptotic standard errors, Wald Z-tests, likelihood-ratio G^2 test against the intercept-only null, asymmetrical profile-likelihood confidence intervals (including odds ratios and X at 50%), deviance, AICc, Tjur's R^2, Cox-Snell R^2, DeLong ROC AUC, classification at cutoff {}, and explicit collinearity / separation diagnostics (Hosmer, Lemeshow & Sturdivant 2013; Tjur 2009; Heinze & Schemper 2002).{extra_str}{range_str}",
+        s.classification_cutoff
+    ))])]
+}
+
+pub(in crate::describe_regression) fn describe_theoretical_distribution_plot(dist: &TheoreticalDistributionSpec) -> Vec<ReportBlock> {
+    let fam_lbl = match dist.family {
+        TheoreticalDistributionFamily::Normal => "Normal (Gaussian)",
+        TheoreticalDistributionFamily::StudentT => "Student's t",
+        TheoreticalDistributionFamily::FisherF => "Fisher-Snedecor F",
+        TheoreticalDistributionFamily::ChiSquare => "Chi-square",
+        TheoreticalDistributionFamily::Binomial => "Binomial",
+        TheoreticalDistributionFamily::Poisson => "Poisson",
+    };
+    let mode_lbl = if dist.cumulative {
+        "cumulative distribution function (CDF)"
+    } else if matches!(dist.family, TheoreticalDistributionFamily::Binomial | TheoreticalDistributionFamily::Poisson) {
+        "probability mass function (PMF)"
+    } else {
+        "probability density function (PDF)"
+    };
+    let params_str: Vec<String> = dist.parameters.iter().map(|&p| format_exact_float(p)).collect();
+    let shade_note = match dist.tail_shade {
+        DistributionTailShade::None => String::new(),
+        DistributionTailShade::LowerTail { cutoff } => format!(" Shaded lower tail X <= {}.", format_exact_float(cutoff)),
+        DistributionTailShade::UpperTail { cutoff } => format!(" Shaded upper tail X >= {}.", format_exact_float(cutoff)),
+        DistributionTailShade::TwoTailed { lower, upper } => {
+            format!(" Shaded outer tails X <= {} and X >= {}.", format_exact_float(lower), format_exact_float(upper))
+        }
+        DistributionTailShade::Between { lower, upper } => {
+            format!(" Shaded central interval [{}, {}].", format_exact_float(lower), format_exact_float(upper))
+        }
+    };
+    plain_para(format!(
+        "Theoretical {fam_lbl} {mode_lbl} was evaluated across a deterministic grid (parameters: [{}]), emitting an analyzable coordinate table and summary scalars.{shade_note}",
+        params_str.join(", ")
+    ))
+}

@@ -18,6 +18,7 @@ mod checklist;
 mod linear;
 mod nonlinear;
 mod scale_checks;
+mod sebaugh;
 mod tabs;
 #[cfg(test)]
 mod tests;
@@ -31,6 +32,7 @@ pub use scale_checks::{
     detect_raw_non_log10_x_scale, is_log_x_equation_id, log_x_counterpart_equation_id, non_log_counterpart_equation_id,
     suggested_default_dose_response_equation,
 };
+pub use sebaugh::{EffectiveDoseDefinition, SEBAUGH_K, deduplicate_active_x_values, effective_dose_definition, sebaugh_relative_4pl_bend_points};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

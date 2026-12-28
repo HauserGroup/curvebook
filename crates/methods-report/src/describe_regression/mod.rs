@@ -1,0 +1,572 @@
+//! Regression, curve calculus, smoothing, AUC, nonlinear fitting, and equation formula narratives.
+
+mod curves;
+mod plot_only;
+mod rules;
+
+use curvebook_doc::{
+    ConvergenceStrictness, CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec, FitMethod, ModelComparisonQuestion,
+    NonlinearFitSpec, OutlierHandling, ProjectDocument, ReplicateFitMode, ResultSheet, ResultStatus, WeightingScheme, WeightingSource,
+};
+use curvebook_fit::result::{EffectiveDoseDefinition, effective_dose_definition};
+use curvebook_fit::{get_builtin_model, resolve_model_from_spec};
+
+use self::curves::describe_theoretical_distribution_plot;
+pub(super) use self::curves::{
+    describe_area_under_curve, describe_curve_calculus, describe_linear_regression, describe_simple_logistic, describe_spline_lowess,
+};
+use self::plot_only::describe_plot_function_only;
+pub(super) use self::rules::format_hook_source_with_doc;
+use self::rules::{
+    append_nonlinear_identifiability_and_flags, describe_bounded_rule_runs, describe_fixed_or_shared_rule_runs,
+    describe_model_comparison_question_manuscript, fixed_or_shared_heading, is_fixed_parameter_scope, partition_parameter_rules, push_rule_sentence,
+    split_fixed_and_bounded_rules,
+};
+use super::render::{escape_latex_inline_text, escape_latex_math_mode};
+use super::{ReportBlock, TextRun, bold, bullet_kv, code, format_exact_float, math_pm, math_same, pct_math, plain};
+pub(super) use crate::describe_model_comparison::{
+    alt_equation_name, describe_model_comparison_question_runs, model_comparison_method_label, runtime_model_comparison_override,
+};
+
+fn append_nonlinear_method_runs(runs: &mut Vec<TextRun>, s: &NonlinearFitSpec, manuscript: bool) {
+    let outlier_handling = s.effective_outlier_handling();
+    let ls_fit_noun = if manuscript { "the fit" } else { "the least-squares fit" };
+    match s.method {
+        FitMethod::LeastSquares => {
+            runs.push(plain(if manuscript {
+                "Parameters were estimated by trust-region Levenberg-Marquardt nonlinear regression"
+            } else {
+                "Parameters were estimated by trust-region Levenberg-Marquardt nonlinear regression (with Nelder-Mead simplex warm-start)"
+            }));
+            if outlier_handling == OutlierHandling::IdentifyAndCountOnly {
+                runs.push(plain(format!(
+                    "; ROUT outlier detection (Q = 1%) identified and counted outliers without excluding them from {ls_fit_noun}"
+                )));
+            } else if outlier_handling == OutlierHandling::Eliminate {
+                let prep = if manuscript { "prior to" } else { "before" };
+                runs.push(plain(format!("; ROUT outlier detection (Q = 1%) identified and excluded outliers {prep} least-squares refitting")));
+            }
+        }
+        FitMethod::PoissonDeviance => {
+            runs.push(plain("Parameters were estimated by maximum-likelihood Poisson deviance iteratively reweighted least squares (IRLS)"));
+        }
+        FitMethod::RobustCauchy => {
+            runs.push(plain(
+                "Parameters were estimated by robust nonlinear regression using Cauchy-loss IRLS weighting to down-weight extreme residuals",
+            ));
+        }
+        FitMethod::RoutOutlierElimination { fdr_q_percent } => {
+            let q_str = format_exact_float(fdr_q_percent);
+            let (lead, tail) = if outlier_handling == OutlierHandling::IdentifyAndCountOnly {
+                (
+                    format!(
+                        "Outliers were identified and counted (retained in {ls_fit_noun}) using the ROUT method (robust Cauchy fit, RSDR scale, Benjamini-Hochberg FDR control at "
+                    ),
+                    ")",
+                )
+            } else {
+                (
+                    String::from(
+                        "Outliers were identified and excluded using the ROUT method (robust Cauchy fit, RSDR scale, Benjamini-Hochberg FDR control at ",
+                    ),
+                    if manuscript {
+                        "), followed by least-squares refitting on the retained observations"
+                    } else {
+                        "), followed by ordinary/weighted least-squares refitting on the retained observations"
+                    },
+                )
+            };
+            runs.extend([plain(lead), math_pm(format!("Q = {q_str}%"), format!("Q = {q_str}\\%")), plain(tail)]);
+        }
+    }
+}
+
+fn append_nonlinear_ci_runs(runs: &mut Vec<TextRun>, s: &NonlinearFitSpec, conf_percent: f64, manuscript: bool) {
+    if s.method == FitMethod::RobustCauchy {
+        runs.push(plain(if manuscript {
+            " Robust Cauchy regression reported best-fit parameter estimates, residuals, and RSDR without least-squares standard errors or confidence intervals."
+        } else {
+            " In Robust (Cauchy) regression mode, least-squares standard errors, parameter confidence intervals, covariance matrices, confidence/prediction bands, AICc/BIC, and Extra-SS F / AICc / LRT model comparisons are not applicable (NotApplicableInRobustMode); best-fit parameter estimates, residuals, and RSDR are reported."
+        }));
+        return;
+    }
+    let conf_pct = format_exact_float(conf_percent);
+    if s.profile_likelihood_ci {
+        runs.extend([
+            plain(" Asymmetrical "),
+            pct_math(&conf_pct),
+            plain(if manuscript {
+                " confidence intervals were computed by Venzon-Moolgavkar profile-likelihood root finding."
+            } else {
+                " confidence intervals were computed by Venzon-Moolgavkar profile-likelihood root finding (supporting open/unbounded bounds on flat likelihood plateaus)."
+            }),
+        ]);
+    } else {
+        runs.extend([
+            plain(" Symmetric asymptotic "),
+            pct_math(&conf_pct),
+            plain(" confidence intervals were computed from the Jacobian covariance matrix and Student's t critical value."),
+        ]);
+    }
+}
+
+fn append_rout_post_selection_runs(runs: &mut Vec<TextRun>, s: &NonlinearFitSpec, res: &ResultSheet) {
+    if s.effective_outlier_handling() == OutlierHandling::Eliminate && res.is_computed_readable() && !res.eliminated_outliers.is_empty() {
+        runs.push(plain(
+            " Because ROUT excluded observations selected from the same residuals, post-selection standard errors and confidence intervals are conditional on the retained data and may understate uncertainty.",
+        ));
+    }
+}
+
+fn append_effective_dose_definition_runs(runs: &mut Vec<TextRun>, s: &NonlinearFitSpec) {
+    if s.custom_dsl.as_deref().is_some_and(|d| !d.trim().is_empty()) {
+        return;
+    }
+    let Some(def) = effective_dose_definition(&s.equation_id) else {
+        return;
+    };
+    let text = match def {
+        EffectiveDoseDefinition::Relative { label: "ECF" } => String::from(
+            " The fitted ECF is a relative effective concentration defined at F% of the span between the fitted Bottom and Top asymptotes, rather than an absolute IC50 at a fixed 50% control response (Sebaugh 2011).",
+        ),
+        EffectiveDoseDefinition::Relative { label } => format!(
+            " The fitted {label} is a relative {label} defined as the midpoint between the fitted Bottom and Top asymptotes, rather than an absolute IC50 at a fixed 50% control response (Sebaugh 2011)."
+        ),
+        EffectiveDoseDefinition::AbsoluteIc50 => String::from(
+            " The fitted IC50 is an absolute IC50 defined as the concentration producing the fixed 50% control response halfway between the configured 0% (Control0) and 100% (Control100) controls, rather than a relative IC50 between the fitted Bottom and Top asymptotes (Sebaugh 2011).",
+        ),
+        EffectiveDoseDefinition::Normalized { label } => format!(
+            " The fitted {label} is defined at Y = 50 on the fixed 0-100 normalized scale (Bottom = 0, Top = 100), distinct from a free-asymptote relative {label} between fitted Bottom and Top asymptotes (Sebaugh 2011)."
+        ),
+    };
+    runs.push(plain(text));
+}
+
+fn spec_uses_predicted_y_irls(s: &NonlinearFitSpec) -> bool {
+    s.weighting_source == WeightingSource::PredictedY
+        && matches!(s.weighting, WeightingScheme::RelativeSquare | WeightingScheme::Relative | WeightingScheme::GeneralPowerY(_))
+        && matches!(s.method, FitMethod::LeastSquares | FitMethod::RoutOutlierElimination { .. })
+}
+
+fn result_withheld_likelihood_criteria_in_predicted_y_irls(s: &NonlinearFitSpec, res: &ResultSheet) -> bool {
+    if !res.is_computed_readable() {
+        return false;
+    }
+    if res
+        .checklist
+        .iter()
+        .any(|c| c.diagnostic_metric.as_deref().is_some_and(|m| m == "WithheldInPredictedYIrls" || m == "NotApplicableInPredictedYIrls"))
+    {
+        return true;
+    }
+    if spec_uses_predicted_y_irls(s) {
+        let has_numeric_ic = res.tabs.iter().find(|t| t.id == "nonlinear_gof").is_some_and(|gof| {
+            gof.row_labels
+                .iter()
+                .zip(&gof.rows)
+                .any(|(lbl, row)| (lbl == "AICc" || lbl == "BIC") && row.iter().any(|cell| matches!(cell, curvebook_doc::ResultCell::Number { .. })))
+        });
+        return !has_numeric_ic;
+    }
+    false
+}
+
+pub(super) fn describe_nonlinear_regression_manuscript(doc: &ProjectDocument, s: &NonlinearFitSpec, res: &ResultSheet) -> Vec<ReportBlock> {
+    if let Some(dist_spec) = &s.plot_distribution {
+        return describe_theoretical_distribution_plot(dist_spec);
+    }
+    if s.plot_function_only {
+        return describe_plot_function_only(Some(doc), s, res);
+    }
+    let mut blocks = Vec::new();
+    let withheld_py_irls = result_withheld_likelihood_criteria_in_predicted_y_irls(s, res);
+    let (model_name, model_params, formula_plain, formula_latex) = resolve_equation_description(s);
+    let mut fit_runs = vec![
+        plain(format!("Data were fitted to the {model_name} model (")),
+        math_pm(formula_plain, formula_latex),
+        plain(if model_params.is_empty() { String::from(").") } else { format!("; parameters: {}).", model_params.join(", ")) }),
+    ];
+    append_effective_dose_definition_runs(&mut fit_runs, s);
+    fit_runs.push(plain(" "));
+    append_nonlinear_method_runs(&mut fit_runs, s, true);
+    fit_runs.push(plain(". "));
+    fit_runs.extend(describe_weighting_runs(s.weighting, s.weighting_source));
+    if withheld_py_irls {
+        fit_runs.push(plain(
+            " Because fixed-weight IRLS does not maximize the prediction-dependent Gaussian log-likelihood, Gaussian likelihood criteria (AICc, BIC, and LRT) were withheld while GLS parameter standard errors and confidence intervals were retained.",
+        ));
+    }
+    if s.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
+        fit_runs.push(plain(" Replicates within each row were collapsed to unweighted row means (1 observation per row)."));
+    }
+    append_nonlinear_ci_runs(&mut fit_runs, s, res.analysis.confidence_level.percent(), true);
+    append_rout_post_selection_runs(&mut fit_runs, s, res);
+    blocks.push(ReportBlock::Paragraph(fit_runs));
+
+    let mut details = Vec::new();
+    let push_sep = |dst: &mut Vec<TextRun>| {
+        if !dst.is_empty() {
+            dst.push(plain(" "));
+        }
+    };
+    if !s.parameter_rules.is_empty() {
+        let part = partition_parameter_rules(&s.parameter_rules, &model_params);
+        let (fixed_or_shared, bounded) = split_fixed_and_bounded_rules(&part.applied);
+        if !fixed_or_shared.is_empty() {
+            push_rule_sentence(&mut details, fixed_or_shared_heading(&fixed_or_shared), &fixed_or_shared, |cname, rule| {
+                describe_fixed_or_shared_rule_runs(Some(doc), cname, rule)
+            });
+        }
+        if !bounded.is_empty() {
+            push_sep(&mut details);
+            push_rule_sentence(&mut details, "Box-constrained parameter estimation", &bounded, |cname, rule| {
+                describe_bounded_rule_runs(true, cname, rule)
+            });
+        }
+    }
+    if let Some((method, question)) = s.effective_comparison()
+        && s.method != FitMethod::RobustCauchy
+    {
+        push_sep(&mut details);
+        if withheld_py_irls {
+            details.push(plain(
+                "Model comparison was withheld because fixed-weight Predicted-Y IRLS does not maximize the prediction-dependent Gaussian log-likelihood and uses model-dependent weights.",
+            ));
+        } else if let Some(override_runs) = runtime_model_comparison_override(res, true) {
+            details.extend(override_runs);
+        } else {
+            details.extend(describe_model_comparison_question_manuscript(method, &question));
+        }
+    }
+    if let Some((x_lo, x_hi)) = s.x_range_filter {
+        push_sep(&mut details);
+        details.push(plain(format!("Observations were restricted to X in [{}, {}].", opt_bound_str(x_lo), opt_bound_str(x_hi))));
+    }
+    if let Some((y_lo, y_hi)) = s.y_range_filter {
+        push_sep(&mut details);
+        details.push(plain(format!("Observations were restricted to Y in [{}, {}].", opt_bound_str(y_lo), opt_bound_str(y_hi))));
+    }
+    if let Some(contrast_runs) = describe_parameter_contrasts_runs(s, res, true) {
+        push_sep(&mut details);
+        details.extend(contrast_runs);
+    }
+    let checks: Vec<&str> = [
+        (s.replicates_lack_of_fit_test && s.method != FitMethod::RobustCauchy, "replicates lack-of-fit F-test"),
+        (s.normality_of_residuals, "residual normality testing (D'Agostino-Pearson, Shapiro-Wilk, Anderson-Darling, Lilliefors KS)"),
+        (s.homoscedasticity_test, "Spearman homoscedasticity testing"),
+    ]
+    .into_iter()
+    .filter_map(|(on, lbl)| on.then_some(lbl))
+    .collect();
+    if !checks.is_empty() {
+        push_sep(&mut details);
+        details.push(plain(format!("Model adequacy was evaluated with {}.", checks.join(", "))));
+    }
+    if !details.is_empty() {
+        blocks.push(ReportBlock::Paragraph(details));
+    }
+    blocks
+}
+
+pub(super) fn describe_nonlinear_regression(s: &NonlinearFitSpec, res: &ResultSheet) -> Vec<ReportBlock> {
+    if let Some(dist_spec) = &s.plot_distribution {
+        return describe_theoretical_distribution_plot(dist_spec);
+    }
+    if s.plot_function_only {
+        return describe_plot_function_only(None, s, res);
+    }
+    let mut blocks = Vec::new();
+
+    // 1. Model identity, mathematical equation formula, and effective-dose definition (SP6.2)
+    let (model_name, model_params, formula_plain, formula_latex) = resolve_equation_description(s);
+    let mut model_runs = bullet_kv(
+        "Model and equation",
+        [
+            plain(format!("{model_name} (")),
+            code(display_equation_id(s)),
+            plain("). Equation: "),
+            math_pm(formula_plain, formula_latex),
+            plain(if model_params.is_empty() { String::new() } else { format!("; parameters: {}.", model_params.join(", ")) }),
+        ],
+    );
+    append_effective_dose_definition_runs(&mut model_runs, s);
+    blocks.push(ReportBlock::Paragraph(model_runs));
+
+    // 2. Objective function, ROUT outlier settings, weighting, and iterations
+    let withheld_py_irls = result_withheld_likelihood_criteria_in_predicted_y_irls(s, res);
+    let mut obj_runs = Vec::new();
+    append_nonlinear_method_runs(&mut obj_runs, s, false);
+    let strictness_note = match s.convergence_strictness {
+        ConvergenceStrictness::Default => "",
+        ConvergenceStrictness::Quick => ", convergence strictness = Quick (2 consecutive iterations < 0.01% SS change)",
+        ConvergenceStrictness::Medium => ", convergence strictness = Medium (5 consecutive iterations < 0.0001% SS change)",
+        ConvergenceStrictness::Strict => ", convergence strictness = Strict (5 consecutive iterations < 1e-8% SS change)",
+    };
+    obj_runs.push(plain(format!(" (maximum iterations = {}{strictness_note}). ", s.clamped_max_iters())));
+    obj_runs.extend(describe_weighting_runs(s.weighting, s.weighting_source));
+    if withheld_py_irls {
+        obj_runs.push(plain(
+            " Because fixed-weight Predicted-Y IRLS does not maximize the prediction-dependent Gaussian log-likelihood, Gaussian likelihood criteria (AICc, BIC, and LRT) were withheld (WithheldInPredictedYIrls) while GLS parameter standard errors and confidence intervals remain reported.",
+        ));
+    }
+    if s.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
+        obj_runs.push(plain(" Replicates within each row were collapsed to unweighted row means (1 observation per row)."));
+    }
+    if s.emit_cleaned_data_tab {
+        obj_runs.push(plain(" An analyzable Cleaned Data table excluding ROUT-identified outliers was emitted."));
+    }
+    append_nonlinear_ci_runs(&mut obj_runs, s, res.analysis.confidence_level.percent(), false);
+    append_rout_post_selection_runs(&mut obj_runs, s, res);
+    blocks.push(ReportBlock::Paragraph(obj_runs));
+
+    // 3. Fixed/shared parameters and box-constrained estimation (SP6.2)
+    if !s.parameter_rules.is_empty() {
+        let part = partition_parameter_rules(&s.parameter_rules, &model_params);
+        let (fixed_or_shared, bounded) = split_fixed_and_bounded_rules(&part.applied);
+        if !fixed_or_shared.is_empty() {
+            let rule_bullets: Vec<Vec<TextRun>> =
+                fixed_or_shared.iter().map(|&(cname, r)| describe_fixed_or_shared_rule_runs(None, cname, r)).collect();
+            blocks.push(ReportBlock::Paragraph(vec![bold(format!("{}:", fixed_or_shared_heading(&fixed_or_shared)))]));
+            blocks.push(ReportBlock::Bullets(rule_bullets));
+        }
+        if !bounded.is_empty() {
+            let bound_bullets: Vec<Vec<TextRun>> = bounded.iter().map(|&(cname, r)| describe_bounded_rule_runs(false, cname, r)).collect();
+            blocks.push(ReportBlock::Paragraph(vec![bold("Box-constrained parameter estimation:")]));
+            blocks.push(ReportBlock::Bullets(bound_bullets));
+        }
+        if part.ignored_unknown > 0 || part.ignored_duplicate > 0 {
+            let status_note = if matches!(res.status, ResultStatus::Failed { .. }) {
+                format!(
+                    "Parameter-rule validation rejected {} unrecognized and {} duplicate parameter rule(s).",
+                    part.ignored_unknown, part.ignored_duplicate
+                )
+            } else {
+                format!(
+                    "Ignored {} unrecognized and {} superseded duplicate parameter rule(s) (case-insensitive first match per model parameter applies).",
+                    part.ignored_unknown, part.ignored_duplicate
+                )
+            };
+            blocks.push(ReportBlock::Paragraph(vec![plain(status_note)]));
+        }
+    }
+
+    // 4. Model comparison and residual / range diagnostics
+    let mut extras = Vec::new();
+    append_nonlinear_identifiability_and_flags(s, &mut extras);
+    if let Some((method, question)) = s.effective_comparison() {
+        if s.method == FitMethod::RobustCauchy {
+            extras.push(vec![plain(
+                "Model comparison was marked Not applicable (NotApplicableInRobustMode) because Robust (Cauchy) regression does not support least-squares F, AICc, or likelihood-ratio tests.",
+            )]);
+        } else if withheld_py_irls {
+            extras.push(vec![plain(
+                "Model comparison was withheld (NotApplicableInPredictedYIrls) because fixed-weight Predicted-Y IRLS does not maximize the prediction-dependent Gaussian log-likelihood and uses model-dependent weights; F, AICc, and likelihood-ratio comparisons were not computed.",
+            )]);
+        } else if let Some(override_runs) = runtime_model_comparison_override(res, false) {
+            extras.push(override_runs);
+        } else {
+            extras.push(describe_model_comparison_question_runs(method, &question, s.prefer_well_defined_fit));
+        }
+    }
+    if let Some(contrast_runs) = describe_parameter_contrasts_runs(s, res, false) {
+        extras.push(contrast_runs);
+    }
+    if let Some((x_lo, x_hi)) = s.x_range_filter {
+        extras.push(vec![plain(format!("X range filter: [{} , {}].", opt_bound_str(x_lo), opt_bound_str(x_hi)))]);
+    }
+    if let Some((y_lo, y_hi)) = s.y_range_filter {
+        extras.push(vec![plain(format!("Y range filter: [{} , {}].", opt_bound_str(y_lo), opt_bound_str(y_hi)))]);
+    }
+    let mut checks: Vec<&str> = [
+        (s.replicates_lack_of_fit_test && s.method != FitMethod::RobustCauchy, "replicates lack-of-fit F-test"),
+        (s.normality_of_residuals, "residual normality battery (D'Agostino-Pearson, Shapiro-Wilk, Anderson-Darling, Lilliefors KS)"),
+        (s.homoscedasticity_test, "Spearman homoscedasticity test"),
+    ]
+    .into_iter()
+    .filter_map(|(on, lbl)| on.then_some(lbl))
+    .collect();
+    if s.interpolate_unknowns {
+        checks.push(if s.method == FitMethod::RobustCauchy {
+            "unknown point interpolation via Brent root finding (confidence intervals not applicable in Robust mode)"
+        } else {
+            "unknown interpolation via Brent root finding"
+        });
+    }
+    if !checks.is_empty() {
+        extras.push(vec![plain(format!("Diagnostic checks enabled: {}.", checks.join("; ")))]);
+    }
+    if !extras.is_empty() {
+        blocks.push(ReportBlock::Bullets(extras));
+    }
+
+    blocks
+}
+
+fn describe_weighting_runs(weighting: WeightingScheme, source: WeightingSource) -> Vec<TextRun> {
+    let predicted = source == WeightingSource::PredictedY;
+    let weighted = |lead: &str, m: TextRun, tail: &str| vec![plain(lead), m, plain(tail)];
+    match weighting {
+        WeightingScheme::None => vec![plain("Equal weighting (unweighted, assuming uniform residual SD) was used.")],
+        WeightingScheme::RelativeSquare if predicted => weighted(
+            "Observations were weighted by fixed-weight curve-predicted IRLS ",
+            math_pm("1 / Y_curve^2", "1 / \\hat{Y}^2"),
+            " (Carroll & Ruppert 1988; starting from an unweighted pass).",
+        ),
+        WeightingScheme::RelativeSquare => {
+            weighted("Observations were weighted by ", math_same("1 / Y^2"), " (minimizing relative squared residuals for constant %CV scatter).")
+        }
+        WeightingScheme::Relative if predicted => weighted(
+            "Observations were weighted by fixed-weight curve-predicted IRLS ",
+            math_pm("1 / |Y_curve|", "1 / |\\hat{Y}|"),
+            " (Carroll & Ruppert 1988; starting from an unweighted pass).",
+        ),
+        WeightingScheme::Relative => {
+            weighted("Observations were weighted by ", math_same("1 / |Y|"), " (Poisson-like variance proportional to |Y|).")
+        }
+        WeightingScheme::GeneralPowerY(k) if predicted => {
+            let ks = format_exact_float(k);
+            weighted(
+                "Observations were weighted by fixed-weight curve-predicted IRLS ",
+                math_pm(format!("1 / |Y_curve|^{ks}"), format!("1 / |\\hat{{Y}}|^{{{ks}}}")),
+                " (Carroll & Ruppert 1988).",
+            )
+        }
+        WeightingScheme::GeneralPowerY(k) => {
+            let ks = format_exact_float(k);
+            weighted("Observations were weighted by ", math_pm(format!("1 / |Y|^{ks}"), format!("1 / |Y|^{{{ks}}}")), ".")
+        }
+        WeightingScheme::InverseX => weighted("Observations were weighted by ", math_same("1 / |X|"), "."),
+        WeightingScheme::InverseX2 => weighted("Observations were weighted by ", math_same("1 / X^2"), "."),
+        WeightingScheme::ObservedSd => weighted(
+            "Each row mean was weighted as a single observation by ",
+            math_pm("1 / SD^2", "1 / \\mathrm{SD}^2"),
+            " from observed within-row scatter (replicate count N is not applied as an additional multiplier).",
+        ),
+    }
+}
+
+fn describe_parameter_contrasts_runs(s: &NonlinearFitSpec, res: &ResultSheet, manuscript: bool) -> Option<Vec<TextRun>> {
+    let is_curve_comp = matches!(
+        s.effective_comparison(),
+        Some((_, ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { .. } | ModelComparisonQuestion::SingleGlobalCurveVsSeparate))
+    );
+    let has_runtime_tab = res.is_computed_readable() && res.tabs.iter().any(|t| t.id == "curve_parameter_contrasts");
+    if s.parameter_contrasts.is_none() && !has_runtime_tab && !is_curve_comp {
+        return None;
+    }
+
+    let eff_spec = s
+        .parameter_contrasts
+        .clone()
+        .unwrap_or_else(|| CurveParameterContrastSpec { prefer_profile_ci: s.profile_likelihood_ci, ..CurveParameterContrastSpec::default() });
+    let alpha = res.analysis.confidence_level.alpha();
+    let ci_pct = format_exact_float(res.analysis.confidence_level.percent());
+    let family_text = match eff_spec.family {
+        CurveContrastFamily::AllPairs => "all curve pairs".to_owned(),
+        CurveContrastFamily::VsControl { control_dataset_index } => {
+            let ctrl_lbl = super::dataset_or_curve_label(res, None, control_dataset_index);
+            format!("each curve versus control {ctrl_lbl}")
+        }
+    };
+    let mult_text = match eff_spec.adjustment {
+        CurveContrastAdjustment::Holm => format!("Holm-Bonferroni step-down FWER adjustment (alpha = {})", format_exact_float(alpha)),
+        CurveContrastAdjustment::BenjaminiHochbergFdr => {
+            format!("Benjamini-Hochberg step-up FDR adjustment (Q = {})", format_exact_float(alpha))
+        }
+        CurveContrastAdjustment::Unadjusted => format!("no multiplicity adjustment (per-comparison alpha = {})", format_exact_float(alpha)),
+    };
+
+    if has_runtime_tab {
+        let scalar_usize = |key: &str| -> usize {
+            res.scalars.iter().find(|sc| sc.key == key).map(|sc| sc.value).filter(|v| v.is_finite() && *v >= 0.0).map_or(0, |v| {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                {
+                    v.round() as usize
+                }
+            })
+        };
+        let m = scalar_usize("contrast_family_size");
+        let df = scalar_usize("contrast_joint_df");
+        let prof_n = scalar_usize("contrast_profile_ci_count");
+        let wald_n = scalar_usize("contrast_wald_ci_count");
+        let omit_n = scalar_usize("contrast_omitted_ci_count");
+
+        let ci_exec_desc = match (prof_n > 0, wald_n > 0, omit_n > 0) {
+            (true, false, false) => format!("{ci_pct}% reparameterized profile-likelihood confidence intervals from the joint global fit"),
+            (false, true, false) => {
+                if eff_spec.prefer_profile_ci {
+                    format!("{ci_pct}% joint-covariance Wald confidence intervals from the joint global fit (fallback from profile likelihood)")
+                } else {
+                    format!("{ci_pct}% joint-covariance Wald confidence intervals from the joint global fit")
+                }
+            }
+            (true, true, false) => format!(
+                "{ci_pct}% reparameterized profile-likelihood confidence intervals ({prof_n} contrast(s)) with joint-covariance Wald fallback ({wald_n} contrast(s)) from the joint global fit"
+            ),
+            (false, false, true) => {
+                format!("omitted confidence intervals ({omit_n} contrast(s) unidentifiable, ambiguous, singular, or under Robust regression)")
+            }
+            _ => format!(
+                "{ci_pct}% confidence intervals from the joint global fit ({prof_n} profile likelihood, {wald_n} joint-covariance Wald fallback, {omit_n} omitted)"
+            ),
+        };
+
+        let msg = if manuscript {
+            format!(
+                "Direct curve parameter contrasts (Delta = theta_B - theta_A) were estimated from the joint global fit (df = {df}) across {family_text} (family size m = {m} per parameter), reporting {ci_exec_desc} with {mult_text}."
+            )
+        } else {
+            format!(
+                "Direct parameter contrasts (joint global fit, df = {df}): {family_text} (family size m = {m} per parameter); executed CI method: {ci_exec_desc}; multiplicity: {mult_text}."
+            )
+        };
+        return Some(vec![plain(msg)]);
+    }
+
+    // Spec-based fallback only when ResultSheet is Dirty / Imported or contrasts were skipped.
+    let requested_ci = if eff_spec.prefer_profile_ci {
+        "reparameterized profile-likelihood CIs (with joint-covariance Wald fallback)"
+    } else {
+        "joint-covariance Wald CIs"
+    };
+    let msg = format!("Configured direct curve parameter contrasts across {family_text} using {requested_ci} and {mult_text}.");
+    Some(vec![plain(msg)])
+}
+
+fn display_equation_id(s: &NonlinearFitSpec) -> &str {
+    if s.custom_dsl.as_deref().is_some_and(|d| !d.trim().is_empty()) && get_builtin_model(&s.equation_id).is_some() {
+        "custom_dsl"
+    } else {
+        s.equation_id.as_str()
+    }
+}
+
+fn resolve_equation_description(s: &NonlinearFitSpec) -> (String, Vec<String>, String, String) {
+    if let Some(dsl) = s.custom_dsl.as_deref().filter(|d| !d.trim().is_empty()) {
+        let compiled_params = resolve_model_from_spec(s).ok().map(|m| m.param_names().to_vec());
+        let trimmed_id = s.equation_id.trim();
+        let model_name = if trimmed_id.is_empty() || trimmed_id.eq_ignore_ascii_case("custom_dsl") || get_builtin_model(trimmed_id).is_some() {
+            String::from("Custom equation")
+        } else {
+            format!("Custom equation ({trimmed_id})")
+        };
+        let params = compiled_params.unwrap_or_default();
+        return (model_name, params, dsl.to_owned(), format!("\\mbox{{{}}}", escape_latex_inline_text(dsl)));
+    }
+
+    let model = get_builtin_model(&s.equation_id);
+    let canonical_id = model.as_ref().map_or(s.equation_id.as_str(), |m| m.id());
+    let name = model.as_ref().map_or_else(|| s.equation_id.clone(), |m| m.name().to_owned());
+    let params = model.as_ref().map_or_else(Vec::new, |m| m.param_names().to_vec());
+
+    let (plain_eq, tex_eq) = curvebook_fit::builtin_equation_formula(canonical_id).and_then(|f| f.display_pair()).unwrap_or_else(|| {
+        let sig = if params.is_empty() { String::from("Y = f(X; theta)") } else { format!("Y = f(X; {})", params.join(", ")) };
+        let tex_sig = escape_latex_math_mode(&sig);
+        (sig, format!("\\mathrm{{{tex_sig}}}"))
+    });
+    (name, params, plain_eq, tex_eq)
+}
+
+fn opt_bound_str(bound: Option<f64>) -> String {
+    bound.map_or_else(|| String::from("unbounded"), format_exact_float)
+}
