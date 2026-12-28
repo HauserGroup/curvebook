@@ -1,5 +1,7 @@
 # CurveBook Audit Ledger
 
+To improve CurveBook in a time-limited run instead of a full audit, see [GOAL.md](GOAL.md).
+
 Append-only ledger for verified code-audit findings. Once findings are remediated, distill recurring classes into [docs/pitfalls.md](../pitfalls.md) and [docs/pitfalls-engineering.md](../pitfalls-engineering.md) and reset this ledger.
 
 ## Rules
