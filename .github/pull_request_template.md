@@ -13,7 +13,7 @@
 
 ## Usability
 
-<!-- Required when this PR adds or changes a dialog, menu, analysis flow, shortcut, or user-facing message (docs/interface-design.md §9.1 & §11.2): which of U1–U12 and I-rules (including I9 accessibility checks) it affects, how it meets them, and any Cognitive Dimensions or walkthrough risk. Otherwise write "Not applicable". -->
+<!-- Required when this PR adds or changes a dialog, menu, analysis flow, shortcut, or user-facing message (docs/interface-design.md §9.1 & §11.2): which of U1–U13 and I-rules (including I9 accessibility checks) it affects, how it meets them, and any Cognitive Dimensions or walkthrough risk. Otherwise write "Not applicable". -->
 
 ## Not verified
 
