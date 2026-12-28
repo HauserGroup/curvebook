@@ -1168,4 +1168,69 @@ proptest! {
             );
         }
     }
+
+    /// `XlsxCellType::Numeric` must never silently underflow nonzero scientific notation (e.g.
+    /// `"1e-999"`, `"-1e-999"`, `"1e-324"`) to `0.0`: keep it verbatim as text with a
+    /// `CoercedValue` warning, while exact zeros (`"0"`, `"-0.0"`, `"0e5"`, `"0.0e-999"`) and
+    /// representable subnormals (`"5e-324"`) remain `Cell::number` with zero warnings (`F9`).
+    #[test]
+    fn import_fidelity_guard_numeric_underflow_and_exact_zeros(
+        bad_tok in prop::sample::select(vec!["1e-999", "-1e-999", "1.5e-999", "1e-324", "1e-400", "1e999", "-1e999", "NaN", "Inf"]),
+        zero_tok in prop::sample::select(vec!["0", "0.0", "-0", "-0.0", "0e5", "0.0e-999", "0E+999"]),
+        use_subnormal in any::<bool>(),
+    ) {
+        let mut wb = XlsxBuilder::new("Underflow");
+        wb.add_row(
+            1,
+            false,
+            vec![
+                (0, true, RawCell::InlineString(String::from("Bad"))),
+                (1, true, RawCell::InlineString(String::from("Zero"))),
+                (2, true, RawCell::InlineString(String::from("Sub"))),
+                (3, true, RawCell::InlineString(String::from("Str"))),
+            ],
+        );
+        let sub_tok = if use_subnormal { "5e-324" } else { "2.2250738585072014e-308" };
+        wb.add_row(
+            2,
+            false,
+            vec![
+                (0, true, RawCell::UntypedTextInNumeric(String::from(bad_tok))),
+                (1, true, RawCell::UntypedTextInNumeric(String::from(zero_tok))),
+                (2, true, RawCell::UntypedTextInNumeric(String::from(sub_tok))),
+                (3, true, RawCell::InlineString(String::from(bad_tok))),
+            ],
+        );
+
+        let bytes = wb.finish();
+        let report = import_xlsx_bytes_with_options(
+            &bytes,
+            &XlsxImportOptions { table_kind: Some(TableKind::MultipleVariables), ..XlsxImportOptions::default() },
+        )
+        .expect("import underflow workbook");
+        let ds = &report.document.data_sheets[0];
+
+        assert_cell_eq(ds.archetype.data_cell(CellCoord::new(0, 0, 0)).unwrap(), &Cell::text(bad_tok), &format!("bad={bad_tok}"));
+        assert_num_eq(ds.archetype.data_cell(CellCoord::new(0, 1, 0)).unwrap(), 0.0, &format!("zero={zero_tok}"));
+        let expected_sub = sub_tok.parse::<f64>().unwrap();
+        assert_num_eq(ds.archetype.data_cell(CellCoord::new(0, 2, 0)).unwrap(), expected_sub, &format!("sub={sub_tok}"));
+        assert_cell_eq(ds.archetype.data_cell(CellCoord::new(0, 3, 0)).unwrap(), &Cell::text(bad_tok), &format!("str={bad_tok}"));
+
+        let coerced: Vec<&ImportWarning> = report
+            .warnings
+            .iter()
+            .filter(|w| w.kind == ImportWarningKind::CoercedValue && w.message.contains("non-finite/non-numeric"))
+            .collect();
+        assert_eq!(
+            coerced.len(),
+            1,
+            "expected exactly 1 coerced numeric warning for `{bad_tok}` (and none for `{zero_tok}` / `{sub_tok}`), got {:?}",
+            report.warnings
+        );
+        assert!(
+            coerced[0].message.contains("1 non-finite/non-numeric") && coerced[0].message.contains("A2"),
+            "warning must report count 1 and cell A2 for `{bad_tok}`, got {:?}",
+            coerced[0]
+        );
+    }
 }

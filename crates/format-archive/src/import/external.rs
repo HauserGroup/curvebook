@@ -695,8 +695,18 @@ fn apply_generated_x_excluded_flags(xy: &mut curvebook_doc::XyTable, x_set: Opti
     }
 }
 
+fn parse_external_cell_token(raw: &str, csv_opts: &CsvOptions) -> Cell {
+    let cell = parse_cell_token(raw, csv_opts);
+    if let CellValue::Number(num) = cell.value
+        && crate::schema_richtext::is_nonzero_underflow_token(raw, num)
+    {
+        return Cell::text(raw.trim());
+    }
+    cell
+}
+
 pub(super) fn parse_x_cell(raw: &str, r: usize, s: usize, elapsed_unit: Option<&str>, inp: &ExternalBuildInput<'_>) -> Cell {
-    let mut cell = parse_cell_token(raw, inp.csv_opts);
+    let mut cell = parse_external_cell_token(raw, inp.csv_opts);
     if let Some(unit_label) = elapsed_unit
         && let CellValue::Text(ref text) = cell.value
         && let Some(parsed) = crate::schema::parse_elapsed_hms_to_unit(text, unit_label)
@@ -978,7 +988,7 @@ fn parse_dataset_cell(
         let trimmed = raw.unwrap_or_default().trim();
         if trimmed.is_empty() { Cell::empty() } else { Cell::text(trimmed) }
     } else {
-        parse_cell_token(raw.unwrap_or_default(), csv_opts)
+        parse_external_cell_token(raw.unwrap_or_default(), csv_opts)
     };
     if rep.is_some_and(|rep| rep.excluded_rows.contains(&row_idx)) {
         cell.excluded = true;
@@ -1127,6 +1137,10 @@ fn is_lossless_info_number_text(trimmed: &str, num: f64) -> bool {
     let int_part = mantissa.split('.').next().unwrap_or(mantissa);
     // Preserve leading-zero identifiers such as `"00451"` or `"-007"` as text (`CB-1768`).
     if int_part.len() > 1 && int_part.starts_with('0') {
+        return false;
+    }
+    // Preserve nonzero scientific underflow (e.g. `"1e-999"` -> `0.0`) as text.
+    if crate::schema_richtext::is_nonzero_underflow_token(trimmed, num) {
         return false;
     }
     // Preserve long digit identifiers (> 15 significant digits) where `f64` rounds away digits.

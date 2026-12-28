@@ -280,7 +280,8 @@ pub(crate) fn parse_external_replicate(
     let common_sci_notation = common_attrs.is_some_and(|attrs| has_cell_attribute(attrs, "SCI_NOTATION"));
     let common_section_title = common_attrs.is_some_and(|attrs| has_cell_attribute(attrs, "SECTION_TITLE"));
 
-    let mut text_intervals = Vec::new();
+    let mut non_numeric_intervals: Vec<(usize, usize)> = Vec::new();
+    let mut explicit_numeric_intervals: Vec<(usize, usize)> = Vec::new();
     let mut excluded_intervals: Vec<(usize, usize)> = Vec::new();
     let mut censored_intervals: Vec<(usize, usize)> = Vec::new();
     let mut sci_intervals: Vec<(usize, usize)> = Vec::new();
@@ -299,10 +300,12 @@ pub(crate) fn parse_external_replicate(
             };
             let is_excluded = has_cell_attribute(attrs, "EXCLUDED");
             let is_censored = has_cell_attribute(attrs, "CENSORED");
-            let is_text = numeric_by_default && !has_cell_attribute(attrs, "NUMERIC");
+            let has_numeric = has_cell_attribute(attrs, "NUMERIC");
+            let is_non_numeric = numeric_by_default && !has_numeric;
+            let is_explicit_numeric = numeric_by_default && has_numeric;
             let is_sci = has_cell_attribute(attrs, "SCI_NOTATION");
             let is_section_title = has_cell_attribute(attrs, "SECTION_TITLE");
-            if is_excluded || is_censored || is_text || is_sci || is_section_title {
+            if is_excluded || is_censored || is_non_numeric || is_explicit_numeric || is_sci || is_section_title {
                 let parsed = parse_bounded_index_intervals(rows_str, MAX_ROWS, remaining_attr_ranges, strict_budget)?;
                 if is_excluded {
                     excluded_intervals.extend_from_slice(&parsed);
@@ -310,8 +313,11 @@ pub(crate) fn parse_external_replicate(
                 if is_censored {
                     censored_intervals.extend_from_slice(&parsed);
                 }
-                if is_text {
-                    text_intervals.extend_from_slice(&parsed);
+                if is_non_numeric {
+                    non_numeric_intervals.extend_from_slice(&parsed);
+                }
+                if is_explicit_numeric {
+                    explicit_numeric_intervals.extend_from_slice(&parsed);
                 }
                 if is_sci {
                     sci_intervals.extend_from_slice(&parsed);
@@ -323,6 +329,14 @@ pub(crate) fn parse_external_replicate(
         }
     }
 
+    let text_rows = if non_numeric_intervals.is_empty() {
+        RowIndexSet::default()
+    } else if explicit_numeric_intervals.is_empty() {
+        RowIndexSet::from_ranges(non_numeric_intervals)
+    } else {
+        subtract_row_sets(&RowIndexSet::from_ranges(non_numeric_intervals), &RowIndexSet::from_ranges(explicit_numeric_intervals))
+    };
+
     let cell_alignments = parse_replicate_cell_alignments(obj.get("cellAlignments"), remaining_attr_ranges, strict_budget)?;
 
     Ok(Some(ExternalReplicate {
@@ -332,7 +346,7 @@ pub(crate) fn parse_external_replicate(
         interval,
         excluded_rows: RowIndexSet::from_ranges(excluded_intervals),
         censored_rows: RowIndexSet::from_ranges(censored_intervals),
-        text_rows: RowIndexSet::from_ranges(text_intervals),
+        text_rows,
         common_sci_notation,
         common_section_title,
         sci_notation_rows: RowIndexSet::from_ranges(sci_intervals),
@@ -343,6 +357,38 @@ pub(crate) fn parse_external_replicate(
 
 fn has_cell_attribute(attrs: &[Value], name: &str) -> bool {
     attrs.iter().any(|attribute| attribute.as_str().is_some_and(|value| value.eq_ignore_ascii_case(name)))
+}
+
+/// Subtract sorted, disjoint inclusive row intervals in `exclude` from `include` in `O(N + M)` time.
+fn subtract_row_sets(include: &RowIndexSet, exclude: &RowIndexSet) -> RowIndexSet {
+    let exc = exclude.ranges();
+    let mut out = Vec::with_capacity(include.ranges().len());
+    let mut j = 0_usize;
+    for &(mut start, end) in include.ranges() {
+        let mut exhausted = false;
+        while let Some(&(es, ee)) = exc.get(j) {
+            if ee < start {
+                j += 1;
+                continue;
+            }
+            if es > end {
+                break;
+            }
+            if es > start {
+                out.push((start, es - 1));
+            }
+            if ee >= end {
+                exhausted = true;
+                break;
+            }
+            start = ee + 1;
+            j += 1;
+        }
+        if !exhausted {
+            out.push((start, end));
+        }
+    }
+    RowIndexSet::from_ranges(out)
 }
 
 fn consume_alignment_range(remaining_attr_ranges: &mut usize, strict_budget: bool, span: (usize, usize)) -> Result<Vec<(usize, usize)>, FormatError> {
@@ -594,5 +640,34 @@ mod tests {
         let partial = parse_replicate_cell_alignments(Some(&rep), &mut non_strict, false).unwrap();
         assert_eq!(partial.len(), 1);
         assert_eq!(non_strict, 0);
+    }
+
+    #[test]
+    fn variable_numeric_default_excludes_rows_explicitly_marked_numeric_in_another_entry() {
+        let rep_json = json!({
+            "valueType": "real",
+            "commonAttributes": ["NUMERIC"],
+            "cellAttributes": [
+                { "rows": "1,3", "attributes": ["EXCLUDED"] },
+                { "rows": "0~1,3~4", "attributes": ["NUMERIC"] },
+                { "rows": "2", "attributes": ["BOLD"] }
+            ]
+        });
+        let mut remaining = 64;
+        let rep = parse_external_replicate(&rep_json, &mut remaining, true, true).unwrap().unwrap();
+        assert_eq!(rep.excluded_rows.ranges(), &[(1, 1), (3, 3)]);
+        assert_eq!(rep.text_rows.ranges(), &[(2, 2)]);
+        // Disjoint non-NUMERIC entries (e.g. CurveBook exporter convention) stay text.
+        let disjoint = json!({
+            "valueType": "real",
+            "commonAttributes": ["NUMERIC"],
+            "cellAttributes": [
+                { "rows": "0~1", "attributes": [] },
+                { "rows": "2", "attributes": ["EXCLUDED"] }
+            ]
+        });
+        let rep_d = parse_external_replicate(&disjoint, &mut remaining, true, true).unwrap().unwrap();
+        assert_eq!(rep_d.text_rows.ranges(), &[(0, 2)]);
+        assert_eq!(rep_d.excluded_rows.ranges(), &[(2, 2)]);
     }
 }

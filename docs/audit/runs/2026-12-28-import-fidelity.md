@@ -1,7 +1,7 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 4 of 6, F1–F6, F10 fixed (7 of 10 fixed); fixing F7–F9 and waiting on `plate-guard` · updated 20:25 · deadline 00:08
-**So far:** guard proven (7 of 8 known bugs caught, `format-archive` proved on `4b41010df`) · 10 found, 7 fixed
+**Now:** step 4 of 6, F1–F10 fixed (10 of 11 fixed); fixing F11 and waiting on `plate-guard` · updated 20:26 · deadline 00:08
+**So far:** guard proven (7 of 8 known bugs caught, `format-archive` proved on `4b41010df`) · 11 found, 10 fixed
 **Decisions for you:** none
 
 ## Log
@@ -27,6 +27,9 @@
 - 20:24 `xlsx-guard` read-only check found **F9 (P2)**: `XlsxCellType::Numeric` in `crates/format-xlsx/src/xlsx/worksheet.rs:365-385` silently underflows `"1e-999"`/`"-1e-999"` to `Cell::number(0.0)`/`-0.0` with zero warning (`t="s"`, `t="inlineStr"`, `t="str"`, and preamble constants are safe). `xlsx-guard` is fixing F9 next.
 - 20:24 `pzfx-guard` fixed **F1**, **F2**, and **F10** (`XAdvancedColumn` subcolumn 0 / column / cell `Excluded="1"` silently dropped on start dates in `parse_x_advanced_time_display`) in `crates/format-pzfx/` (`richtext.rs`, `import/cell_parse.rs`, `import/mod.rs`, `tests/format_suite/import_fidelity_guard.rs`). Full `cargo test --locked -p curvebook-format-pzfx`: 14 unit passed, 71 `format_suite` passed; `clippy --all-targets -- -D warnings` exit 0, repeat guard 14/14 passed in 0.01s.
 - 20:25 `format-guard` fixed **F3** in `crates/format-core/src/csv/import.rs` (1169 LOC, `detect_decimal_comma_split_columns` + `is_decimal_comma_fragment` + unit test). `cargo test --locked -p curvebook-format-core`: 79 passed; `cargo test --locked -p curvebook-format --test format_suite import_fidelity_guard_csv_`: 3 passed; `clippy --all-targets -- -D warnings` exit 0. Noted sibling API limitation: `import_csv_to_datasheet*` return `Result<DataSheet, FormatError>` with no warning channel.
+- 20:26 `format-guard` read-only underflow audit found **F11 (P2)**: shared `parse_import_number` (`crates/doc/src/cell.rs:270-300`) silently underflows `"1e-999"`, `"-1e-999"`, `"1,5e-999"`, `"1e-324"` to `Some(0.0)`/`Some(-0.0)` (CSV/TSV, external `.prism` CSV, and `parse_numeric_text_cell`). `preamble.rs` and HMS parser are safe. `format-guard` is fixing F11 next.
+- 20:26 `xlsx-guard` guarded and fixed **F9** in `crates/format-xlsx/src/xlsx/worksheet.rs` (1,143 LOC) + `prop_import_fidelity.rs` (1,236 LOC) with red-first evidence (`bad=1e-999: Number(0.0) != Text("1e-999")`). `cargo test --locked -p curvebook-format-xlsx`: 18 unit passed, 38 `format_suite` passed (9/9 `import_fidelity_guard_*`); `clippy --all-targets -- -D warnings` exit 0.
+- 20:26 `archive-guard` fixed **F7** and **F8** in `crates/format-archive/` (`schema_richtext.rs`, `schema_meta.rs`, `import/external.rs`, `analyses/import.rs`, `analyses/transform_cache.rs`, and clippy cleanup in `tests/format_suite/import_fidelity_guard.rs` at 1,475 LOC). `cargo clippy --all-targets -- -D warnings` exit 0; `cargo test --locked -p curvebook-format-archive`: 8 unit passed, 92 `format_suite` passed (7/7 `import_fidelity_guard_*`, including `embedded_pzfx_and_roundtrip_fidelity`).
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
@@ -79,23 +82,29 @@
 - Detected by: `import_fidelity_guard_dates_times_and_epochs`.
 
 ### F7: `.prism` `VariableDataSet` `cellAttributes` without `"NUMERIC"` silently flip numeric cells to `Text`
-- Severity: P1 · State: open
+- Severity: P1 · State: fixed (`parse_external_replicate` now tracks `explicit_numeric_intervals` and computes `text_rows = subtract_row_sets(non_numeric, explicit_numeric)` in `O(N + M)` so overlapping non-`NUMERIC` entries like `EXCLUDED` keep explicitly numeric rows as `Number` while disjoint text overrides stay `Text`; unit test + 7/7 guard tests pass, clippy clean)
 - Location: `crates/format-archive/src/schema_meta.rs:304` (`parse_external_replicate`)
 - What the user sees: Any `cellAttributes` entry lacking `"NUMERIC"` (e.g., `EXCLUDED`, `SCI_NOTATION`, `BOLD`, `SECTION_TITLE`) silently flips a `commonAttributes: ["NUMERIC"]` `VariableDataSet` cell from `Number` to `Text` with zero warning, even when another entry explicitly marks those rows `"NUMERIC"`.
 - Smallest case: `seed=0x20261228a4c71f0d mv_case=0 rows=5 v0_attrs=[Object {"attributes": Array [String("EXCLUDED")], "rows": String("1,3")}, Object {"attributes": Array [String("NUMERIC")], "rows": String("0~4")}] v0[1]: value kind mismatch: got Text("35.4968"), expected Number(35.4968)`.
 - Detected by: `import_fidelity_guard_external_all_archetypes_and_x_drops`.
 
 ### F8: `.prism` `<Info>` constants and external CSV silently underflow `1e-999` to `Number(0.0)`
-- Severity: P2 · State: open
-- Location: `crates/format-archive/src/import/external.rs:1132-1145` (`is_lossless_info_number_text`) and external `.prism` CSV cell parsing
+- Severity: P2 · State: fixed (added shared `is_nonzero_underflow_token` in `schema_richtext.rs` and guarded `is_lossless_info_number_text`, `parse_external_cell_token`, `analyses/import.rs::parse_result_cell_token`, and `analyses/transform_cache.rs::parse_opt_f64`; 92/92 `format_suite` and 8/8 unit pass, clippy clean)
+- Location: `crates/format-archive/src/import/external.rs:1132-1145` (`is_lossless_info_number_text`), `crates/format-archive/src/schema_richtext.rs`, `crates/format-archive/src/analyses/{import,transform_cache}.rs`
 - What the user sees: Nonzero underflowing scientific strings like `1e-999` silently collapse to `Number(0.0)` with zero warning in both `.prism` `<Info>` constants and external `.prism` CSV cells. `is_lossless_info_number_text` only checks `is_finite`, leading `+`/`0`, and `sig_digits <= 15`.
 - Smallest case: `seed=0x20261228a4c71f0d: info constant 1e-999 silently underflowed to Number(0.0) with warnings []` (and external `.prism` CSV: `1e-999 silently underflowed to Number(0.0) with warnings []`).
 - Detected by: `import_fidelity_guard_external_rich_text_headers_notes_and_info`, `import_fidelity_guard_external_csv_special_tokens`.
 
 ### F9: `.xlsx` `XlsxCellType::Numeric` silently underflows `"1e-999"` / `"-1e-999"` to `Number(0.0)` / `-0.0`
-- Severity: P2 · State: open
+- Severity: P2 · State: fixed (added `parse_finite_no_underflow` in `worksheet.rs`, keeping exact zeros and subnormals like `5e-324` as `Cell::number` while keeping nonzero underflow verbatim as `Cell::text` with `CoercedValue` warning; red-first verified with `import_fidelity_guard_numeric_underflow_and_exact_zeros`, 9/9 guard tests and 38/38 `format_suite` pass, clippy clean)
 - Location: `crates/format-xlsx/src/xlsx/worksheet.rs:365-385`
 - What the user sees: In `XlsxCellType::Numeric` (`t` omitted or `t="n"`), `raw.parse::<f64>()` returns `Ok(0.0)`/`Ok(-0.0)` for `"1e-999"`/`"-1e-999"`, passing `v.is_finite()` and skipping `ws.coerced_numeric_cells` with zero warning (sibling of F2 and F8). String cells (`t="s"`, `t="inlineStr"`, `t="str"`) and preamble constants are safe.
-- Detected by: `xlsx-guard` read-only audit; `xlsx-guard` is adding a guard test and fixing next.
+- Detected by: `import_fidelity_guard_numeric_underflow_and_exact_zeros` (red-first: `bad=1e-999: Number(0.0) != Text("1e-999")`).
+
+### F11: Shared `parse_import_number` silently underflows nonzero scientific tokens to `Some(0.0)`
+- Severity: P2 · State: open
+- Location: `crates/doc/src/cell.rs:270-300` (`parse_import_number`)
+- What the user sees: CSV/TSV cells (via `format-core/src/csv/mod.rs:493,523`) and callers of `parse_import_number` / `parse_numeric_text_cell` silently collapse `"1e-999"`, `"-1e-999"`, `"1,5e-999"`, and `"1e-324"` to `Some(0.0)`/`Some(-0.0)` because both the ASCII fast path and normalized path check only `is_finite()`.
+- Detected by: `format-guard` read-only audit; `format-guard` is fixing F11 at the shared seam next.
 
 ## Final report

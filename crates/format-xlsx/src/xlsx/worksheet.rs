@@ -362,9 +362,7 @@ impl<'a> WorksheetParser<'a> {
                     let raw = state.value_buf.trim();
                     if raw.is_empty() {
                         (Cell::empty(), false)
-                    } else if let Ok(v) = raw.parse::<f64>()
-                        && v.is_finite()
-                    {
+                    } else if let Some(v) = parse_finite_no_underflow(raw) {
                         let date_kind = state.style_idx.and_then(|s| styles.xf_date_kinds.get(s).copied().flatten()).map(|dk| match dk {
                             XlsxDateFormatKind::LocaleDateOrTime => {
                                 if v.abs() >= 1.0 {
@@ -453,6 +451,24 @@ pub(super) fn parse_worksheet_xml(
     cumulative_text_bytes: &mut usize,
 ) -> Result<ParsedWorksheet, FormatError> {
     WorksheetParser::parse(xml, cfg, cumulative_text_bytes)
+}
+
+/// Parse a finite `f64`, rejecting nonzero tokens that silently underflow to `0.0` (e.g. `1e-999`).
+fn parse_finite_no_underflow(raw: &str) -> Option<f64> {
+    let v = raw.parse::<f64>().ok()?;
+    if !v.is_finite() {
+        return None;
+    }
+    if v == 0.0 {
+        let mantissa = match raw.find(['e', 'E']) {
+            Some(idx) => raw.get(..idx).unwrap_or(""),
+            None => raw,
+        };
+        if mantissa.bytes().any(|b| matches!(b, b'1'..=b'9')) {
+            return None;
+        }
+    }
+    Some(v)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
