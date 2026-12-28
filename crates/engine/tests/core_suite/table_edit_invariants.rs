@@ -117,6 +117,16 @@ fn graph(s: &mut Session, id: &str, kind: &str, bracket: Option<(&str, usize)>) 
     }
 }
 
+/// Text on graph `id` that quotes one number of a result, such as `Carla mean {{result:desc:2:mean}}`.
+fn quote(s: &mut Session, id: &str, text: &str) {
+    ok_cmd(s, "graph.addAnnotation", json!({ "sheet_id": id, "kind": "text", "text": text, "x_pt": 40, "y_pt": 40 }));
+}
+
+/// A parameter fixed to a number of another result.
+fn quoted_scalar(result: &str, key: &str, number: usize) -> Value {
+    json!({ "ResultScalar": { "result_sheet_id": result, "parameter_key": key, "data_set_index": number } })
+}
+
 /// Blank rows and columns at every position, and every sort that `sorts` lists.
 fn layout_edits(rows: usize, cols: usize, sorts: &[Value]) -> Vec<Edit> {
     let mut out: Vec<Edit> = sorts
@@ -171,6 +181,10 @@ fn column_world() -> World {
             ),
             ("base", json!({ "kind": "remove_baseline", "baseline_columns": [1], "operation": "difference" })),
             ("part", json!({ "kind": "select_and_transform", "target_archetype": "Column", "selected_data_sets": [4, 1, 3] })),
+            (
+                "norm-quoted",
+                json!({ "kind": "normalize", "zero_anchor": { "FixedValue": 0.0 }, "hundred_anchor": { "Hooked": quoted_scalar("desc", "mean", 2) } }),
+            ),
         ],
     );
     run_all(
@@ -180,11 +194,14 @@ fn column_world() -> World {
             ("log-control", json!({ "source_sheet_id": "log", "kind": "one_way_anova", "multiplicity": "bonferroni", "control_column": 1 })),
             ("log-t", json!({ "source_sheet_id": "log", "kind": "unpaired_t", "selected_data_sets": [1, 3] })),
             ("norm-t", json!({ "source_sheet_id": "norm", "kind": "unpaired_t", "selected_data_sets": [1, 4] })),
+            ("log-desc", json!({ "source_sheet_id": "log", "kind": "descriptive_stats", "selected_data_sets": [1, 3] })),
             ("part-control", json!({ "source_sheet_id": "part", "kind": "one_way_anova", "multiplicity": "bonferroni", "control_column": 1 })),
         ],
     );
     graph(&mut s, "g-control", "column", Some(("control", 2)));
     graph(&mut s, "g-tukey", "column", Some(("tukey", 4)));
+    quote(&mut s, "g-control", "Carla mean {{result:desc:2:mean}}");
+    quote(&mut s, "g-control", "Delta log mean {{result:log-desc:3:mean}}");
     let mut edits = layout_edits(7, 5, &by_column(&[0, 3]));
     edits.push(rename("table.setGroupTitles", json!({ "sheet_id": "d", "title": "Zulu" }), "Bravo", "Zulu"));
     edits.extend([exclude("col", 1), exclude("col", 3), filled_row(7)]);
@@ -393,9 +410,24 @@ fn variables_world() -> World {
                     json!({ "parameter_contrasts": { "family": { "VsControl": { "control_dataset_index": 0 } }, "adjustment": "Holm", "prefer_profile_ci": false } }),
                 ),
             ),
+            ("curves-plain", fit(json!({}))),
             ("curve-constants", fit(json!({ "parameter_rules": [{ "name": "Slope", "scope": { "PerDatasetConstant": [[0, 0.1], [2, 0.4]] } }] }))),
         ],
     );
+    run_all(
+        &mut s,
+        "stats.run",
+        &[
+            ("risks", json!({ "kind": "competing_risks", "time_column": 0, "status_column": 3, "group_column": 1 })),
+            ("site-yuen", json!({ "kind": "yuen_t", "mv_group_column": 4, "mv_response_column": 0 })),
+        ],
+    );
+    graph(&mut s, "g", "column", None);
+    quote(&mut s, "g", "Age mean {{result:desc:2:mean}}");
+    quote(&mut s, "g", "Vehicle slope {{result:curves-plain:0:Slope}}");
+    quote(&mut s, "g", "Middle slope {{result:curves:2:Slope}}");
+    quote(&mut s, "g", "Lower events {{result:risks:1:Primary events}}");
+    quote(&mut s, "g", "South trimmed mean {{result:site-yuen:1:TrimmedMean}}");
     let mut edits = layout_edits(0, 6, &by_column(&[0, 1, 2]));
     edits.extend([1, 17, 32].map(|row| edit("table.insertRows", json!({ "sheet_id": "d", "at_row": row, "count": 1 }))));
     for order in ["alphabetical", "entry_order"] {
@@ -443,8 +475,20 @@ fn xy_world() -> World {
             ("base", json!({ "kind": "remove_baseline", "baseline_columns": [2], "operation": "difference" })),
         ],
     );
-    run_all(&mut s, "fit.run", &[("log-line", json!({ "source_sheet_id": "log", "kind": "linear", "selected_data_sets": [2] }))]);
+    let fixed_slope = json!([{ "name": "Slope", "scope": { "HookedConstant": quoted_scalar("line", "Slope", 1) } }]);
+    run_all(
+        &mut s,
+        "fit.run",
+        &[
+            ("log-line", json!({ "source_sheet_id": "log", "kind": "linear", "selected_data_sets": [2] })),
+            ("curves", json!({ "kind": "straight_line" })),
+            ("quoted-slope", json!({ "kind": "straight_line", "selected_data_sets": [3], "parameter_rules": fixed_slope })),
+        ],
+    );
     graph(&mut s, "g", "xy", None);
+    quote(&mut s, "g", "Delta slope {{result:line:3:Slope}}");
+    quote(&mut s, "g", "Carla log slope {{result:log-line:2:Slope}}");
+    quote(&mut s, "g", "Bravo curve slope {{result:curves:1:Slope [DS2]}}");
     ok_cmd(&mut s, "graph.setRegressionOverlay", json!({ "sheet_id": "g", "series_index": 3, "result_sheet_id": "line", "data_set_index": 3 }));
     let mut edits = layout_edits(8, 4, &[json!({ "by": "x", "direction": "desc" }), json!({ "col": 2, "direction": "asc" })]);
     edits.push(rename("table.setGroupTitles", json!({ "sheet_id": "d", "title": "Zulu" }), "Bravo", "Zulu"));
@@ -529,7 +573,8 @@ fn result_facts(doc: &ProjectDocument, res: &ResultSheet) -> Seen {
     }
     // These numbers count groups, not columns.
     let by_column = source.filter(|_| match &res.analysis.kind {
-        AnalysisKind::Survival(_) => false,
+        AnalysisKind::Survival(_) | AnalysisKind::CompetingRisks(_) => false,
+        AnalysisKind::TwoGroupComparison(two) => two.mv_group_column.is_none(),
         AnalysisKind::NonlinearRegression(fit) => fit.mv_group_columns.is_empty(),
         _ => true,
     });
@@ -537,6 +582,10 @@ fn result_facts(doc: &ProjectDocument, res: &ResultSheet) -> Seen {
         // Durbin-Watson is about the order of the rows, and the trend test gives an empty level its own score.
         // The leading contrast is whichever comes first.
         if ["Durbin", "Cochran-Armitage", "contrast_leading"].iter().any(|prefix| entry.key.starts_with(prefix)) {
+            continue;
+        }
+        // Turning the two groups around swaps the limits of their difference.
+        if by_column.is_none() && ["CILower", "CIUpper"].contains(&entry.key.as_str()) {
             continue;
         }
         let column = by_column.zip(entry.data_set_index).map(|(sheet, col)| column_name(doc, sheet, col));
@@ -593,7 +642,19 @@ fn graph_facts(doc: &ProjectDocument, graph: &GraphSheet) -> Seen {
         );
         facts.insert(format!("bracket over {names}"), named.map(|c| c.raw_p_or_q).into_iter().collect());
     }
+    for annotation in &graph.spec.annotations {
+        let GraphAnnotation::TextBox { markdown, .. } = annotation else { continue };
+        let name = markdown.split("{{").next().unwrap_or_default().trim();
+        facts.insert(format!("text {name}"), extract_template_hooks(markdown).iter().filter_map(|hook| quoted_value(doc, hook)).collect());
+    }
     Seen::Facts(facts)
+}
+
+/// The number that `hook` quotes.
+fn quoted_value(doc: &ProjectDocument, hook: &HookSource) -> Option<f64> {
+    let HookSource::ResultScalar { result_sheet_id, parameter_key, data_set_index } = hook else { return None };
+    let scalars = &doc.result_sheet(result_sheet_id)?.scalars;
+    scalars.iter().find(|s| s.key.eq_ignore_ascii_case(parameter_key) && s.data_set_index == *data_set_index).map(|s| s.value)
 }
 
 fn look(s: &Session) -> BTreeMap<String, Seen> {
@@ -611,7 +672,8 @@ fn renamed(seen: &BTreeMap<String, Seen>, renames: &[(&str, &str)]) -> BTreeMap<
             let Seen::Facts(map) = facts else { continue };
             let mut moved: BTreeMap<String, Vec<f64>> = BTreeMap::new();
             for (name, values) in std::mem::take(map) {
-                let mut name = name.replace(old, new);
+                // The words of a graph text are the user's own.
+                let mut name = if name.starts_with("text ") { name } else { name.replace(old, new) };
                 let mut values = values;
                 // The two sides of a comparison are named in alphabetical order.
                 for (prefix, between) in [("difference: ", " minus "), ("P: ", " and "), ("bracket over ", " and ")] {
@@ -732,7 +794,9 @@ fn new_comparisons(before: &Seen, after: &Seen) -> Option<String> {
 fn lost_comparisons(before: &Seen, after: &Seen) -> Option<String> {
     match (before, after) {
         (Seen::Facts(before), Seen::Facts(after)) => {
-            let named = |k: &&String| k.starts_with("P: ") || k.starts_with("contrast ") || k.starts_with("bracket ") || k.starts_with("series ");
+            let named = |k: &&String| {
+                k.starts_with("text ") || k.starts_with("P: ") || k.starts_with("contrast ") || k.starts_with("bracket ") || k.starts_with("series ")
+            };
             let lost: Vec<&String> = before.keys().filter(named).filter(|k| !after.contains_key(*k)).collect();
             let now: Vec<&String> = after.keys().filter(named).filter(|k| !before.contains_key(*k)).collect();
             (!lost.is_empty()).then(|| format!("with more data it lost {:?}, gained {:?}", &lost[..lost.len().min(4)], &now[..now.len().min(4)]))
@@ -859,4 +923,76 @@ fn layout_edits_keep_what_a_survival_table_compares() {
 #[test]
 fn layout_edits_keep_what_a_contingency_table_compares() {
     guard(&contingency_world(), &[]);
+}
+
+/// Frozen results keep their numbers under the same names, and so do graphs that show them.
+#[test]
+fn layout_edits_keep_what_frozen_results_say() {
+    let mut wrong = Vec::new();
+    for (world, frozen) in [
+        (column_world(), &["control", "tukey", "dunn", "t", "desc"][..]),
+        (xy_world(), &["line", "lines", "curves", "desc"][..]),
+        (survival_world(), &["km", "km-pairs"][..]),
+        (variables_world(), &["desc", "curves-plain", "curves", "risks", "site-yuen"][..]),
+    ] {
+        let mut base = Session::from_document(world.base.document().clone());
+        for id in frozen {
+            ok_cmd(&mut base, "sheet.freeze", json!({ "sheet_id": id }));
+        }
+        let before = look(&base);
+        // A frozen result keeps the old names of columns and levels.
+        for e in world.edits.iter().filter(|e| e.effect == Effect::Layout && e.renames.is_empty()) {
+            let mut s = Session::from_document(base.document().clone());
+            if !apply(&mut s, e) {
+                continue;
+            }
+            for (when, unfreeze) in [("frozen", false), ("unfrozen", true)] {
+                for id in frozen.iter().filter(|_| unfreeze) {
+                    ok_cmd(&mut s, "sheet.unfreeze", json!({ "sheet_id": id }));
+                }
+                let problems = compare_all(&before, &look(&s), difference);
+                wrong.extend(
+                    problems
+                        .into_iter()
+                        .map(|(id, problem)| format!("{} / {id} {when}: {} -> {problem}", world.name, describe(std::slice::from_ref(e)))),
+                );
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} changes:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// The bracket is drawn with the P value of the groups it was placed on.
+#[test]
+fn a_bracket_on_a_frozen_result_is_drawn_with_its_own_p_value() {
+    let drawn = |s: &mut Session| {
+        let out = s.execute("graph.exportSvg", json!({ "sheet_id": "g-control" })).unwrap();
+        out.payload["svg"].as_str().unwrap().matches("0.3590").count()
+    };
+    let mut s = column_world().base;
+    ok_cmd(&mut s, "sheet.freeze", json!({ "sheet_id": "control" }));
+    assert_eq!(drawn(&mut s), 1, "Bravo and Delta");
+    ok_cmd(&mut s, "table.insertColumn", json!({ "sheet_id": "d", "at_col": 2, "title": "New" }));
+    assert_eq!(drawn(&mut s), 1, "Bravo and Delta after the insert");
+}
+
+/// Undo brings back the quotes and the data together, also after a one-cell edit that reorders groups.
+#[test]
+fn undo_restores_quoted_numbers_with_the_groups() {
+    let mut s = variables_world().base;
+    ok_cmd(&mut s, "table.setCategoricalOrder", json!({ "sheet_id": "d", "title": "Dose", "order": "entry_order" }));
+    let before = look(&s);
+    let quoted = |s: &Session| {
+        let graph = s.document().graph_sheet(&SheetId::new("g")).unwrap();
+        graph.spec.inline_hooks().into_iter().find_map(|hook| match hook {
+            HookSource::ResultScalar { result_sheet_id, data_set_index, .. } if result_sheet_id.as_str() == "curves-plain" => data_set_index,
+            _ => None,
+        })
+    };
+    assert_eq!(quoted(&s), Some(0));
+    // The first row moves from Vehicle to Upper. The order is then Upper, Lower, Middle, Vehicle.
+    ok_cmd(&mut s, "table.setCell", json!({ "sheet_id": "d", "row": 0, "col": 1, "value": "Upper" }));
+    assert_eq!(quoted(&s), Some(3));
+    assert!(s.undo().unwrap());
+    assert_eq!(compare_all(&before, &look(&s), difference), Vec::new());
 }

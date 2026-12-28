@@ -823,6 +823,12 @@ fn extract_cr_survival_groups(
     Ok(CrExtraction { groups, omitted_rows, ignored_non_numeric, accounting, code_substitution_note })
 }
 
+/// Group names of a Multiple Variables table in the order that their values are numbered.
+#[must_use]
+pub fn mv_group_labels(mv: &curvebook_doc::MultipleVariablesTable, selected: &[usize], cr_spec: &CompetingRisksSpec) -> Option<Vec<String>> {
+    Some(extract_cr_mv_groups(mv, selected, cr_spec).ok()?.groups.into_iter().map(|g| g.label).collect())
+}
+
 fn extract_cr_mv_groups(
     mv: &curvebook_doc::MultipleVariablesTable,
     selected: &[usize],

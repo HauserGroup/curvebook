@@ -262,6 +262,23 @@ fn map_grouped_comparison_index(
     }
 }
 
+/// New group numbers of a compared pair of result `rs`.
+pub(super) fn map_comparison_groups(
+    (a, b): (usize, usize),
+    plan: &ConversionColPlan,
+    rs: Option<&ResultSheet>,
+    source_row_count: Option<usize>,
+) -> Result<(usize, usize), String> {
+    let map = |group: usize, role: &str| {
+        if plan.target_table_kind == TableKind::Grouped {
+            map_grouped_comparison_index(group, plan, rs, source_row_count, role)
+        } else {
+            plan.map_one(group, role)
+        }
+    };
+    Ok((map(a, "graph comparison group_a")?, map(b, "graph comparison group_b")?))
+}
+
 fn remap_graph_comparisons_and_equations_for_conversion(
     spec: &mut GraphSpec,
     plan: &ConversionColPlan,
@@ -270,8 +287,7 @@ fn remap_graph_comparisons_and_equations_for_conversion(
     warnings: &mut Vec<String>,
     graph_id: &SheetId,
 ) {
-    let x_boundary_changed = plan.x_injected_at_col0 || plan.cols.iter().any(|c| matches!(c, ColMapTarget::MovedToX));
-    if x_boundary_changed || !plan.preserves_cell_shape {
+    if !plan.keeps_comparison_brackets() {
         return;
     }
 
@@ -288,22 +304,13 @@ fn remap_graph_comparisons_and_equations_for_conversion(
             }
             continue;
         }
-        let mapped = if plan.target_table_kind == TableKind::Grouped {
-            let rs = result_sheets.iter().find(|r| r.id == cmp.result_sheet_id);
-            (
-                map_grouped_comparison_index(cmp.group_a, plan, rs, source_row_count, "graph comparison group_a"),
-                map_grouped_comparison_index(cmp.group_b, plan, rs, source_row_count, "graph comparison group_b"),
-            )
-        } else {
-            (plan.map_one(cmp.group_a, "graph comparison group_a"), plan.map_one(cmp.group_b, "graph comparison group_b"))
-        };
-        match mapped {
-            (Ok(ga), Ok(gb)) => {
-                cmp.group_a = ga;
-                cmp.group_b = gb;
+        let rs = result_sheets.iter().find(|r| r.id == cmp.result_sheet_id);
+        match map_comparison_groups((cmp.group_a, cmp.group_b), plan, rs, source_row_count) {
+            Ok(groups) => {
+                (cmp.group_a, cmp.group_b) = groups;
                 kept_comparisons.push(cmp);
             }
-            (Err(reason), _) | (_, Err(reason)) => {
+            Err(reason) => {
                 warnings.push(format!("Graph `{graph_id}` dropped comparison bracket: {reason}"));
             }
         }

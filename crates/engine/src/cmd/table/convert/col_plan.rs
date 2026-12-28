@@ -589,6 +589,11 @@ impl ConversionColPlan {
         }
     }
 
+    /// Whether comparison brackets keep their meaning: no column became X or was split up.
+    pub(super) fn keeps_comparison_brackets(&self) -> bool {
+        self.preserves_cell_shape && !self.x_injected_at_col0 && !self.cols.iter().any(|c| matches!(c, ColMapTarget::MovedToX))
+    }
+
     pub(super) const fn oob_index(&self) -> usize {
         self.converted_col_count.saturating_add(1)
     }

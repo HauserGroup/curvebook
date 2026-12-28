@@ -111,7 +111,7 @@ pub(crate) fn remap_analysis_spec_for_conversion(
     Ok(())
 }
 
-const fn two_group_method_is_one_sample(method: curvebook_doc::TwoGroupMethod) -> bool {
+pub(super) const fn two_group_method_is_one_sample(method: curvebook_doc::TwoGroupMethod) -> bool {
     use curvebook_doc::TwoGroupMethod;
     match method {
         TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::OneSampleRatioT { .. } => true,

@@ -184,8 +184,9 @@ pub use project::{
 };
 pub use project_checks::MAX_LINKED_REGIONS_PER_SHEET;
 pub use remap::{
-    pin_unscoped_info_hooks_in_document, remap_analysis_kind_references, remap_document_sheet_ids, remap_document_sheet_references,
-    remap_graph_spec_references, remap_inline_hook_tokens, remap_layout_spec_references,
+    pin_unscoped_info_hooks_in_document, quoted_data_set_numbers, remap_analysis_kind_references, remap_document_sheet_ids,
+    remap_document_sheet_references, remap_graph_spec_references, remap_inline_hook_tokens, remap_layout_spec_references, renumber_result_quotes,
+    renumber_scalar_reference,
 };
 pub use result::{
     ChecklistItem, ChecklistStatus, CiBound, ComparisonCell, CurveSamplePoint, ErrorCategory, ErrorCode, FittedCurveOverlay,
