@@ -119,7 +119,7 @@ pub fn load_cached_transform_table(
         if token.is_empty() {
             return None;
         }
-        token.parse::<f64>().ok().filter(|v| v.is_finite())
+        token.parse::<f64>().ok().filter(|&v| v.is_finite() && !crate::schema_richtext::is_nonzero_underflow_token(token, v))
     };
 
     let x_values = if x_width > 0 {

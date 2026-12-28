@@ -79,3 +79,17 @@ pub fn parse_archive_color(raw: &str) -> Option<Rgba8> {
         _ => None,
     })
 }
+
+/// Return `true` when `raw` parsed to `0.0` (or `-0.0`) despite containing a nonzero mantissa digit
+/// (scientific underflow such as `"1e-999"` or `"-2.5e-400"`). Exact zeros (`"0"`, `"-0"`, `"0e5"`)
+/// return `false`.
+#[must_use]
+pub(crate) fn is_nonzero_underflow_token(raw: &str, num: f64) -> bool {
+    if num != 0.0 {
+        return false;
+    }
+    let trimmed = raw.trim();
+    let body = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
+    let mantissa = body.split(['e', 'E']).next().unwrap_or(body);
+    mantissa.bytes().any(|b| b.is_ascii_digit() && b != b'0')
+}

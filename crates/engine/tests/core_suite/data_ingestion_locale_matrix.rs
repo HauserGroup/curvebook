@@ -1155,3 +1155,129 @@ fn requested_decimal_comma_is_not_also_detected_as_the_column_delimiter() {
     assert_eq!(grid, [[n(1.0), n(5.0)], [n(2.0), n(5.0)]]);
     assert!(warnings.contains(clash), "{warnings}");
 }
+
+#[test]
+fn csv_import_replace_preserves_dropped_exclusion_and_decimal_comma_warnings() {
+    // Repro A (F20): replacing an existing MultipleVariables sheet drops the CoercedValue warning
+    // about trailing-asterisk exclusions imported as active literal text.
+    let mut s = Session::new();
+    ok_cmd(&mut s, "sheet.createData", json!({ "sheet_id": "mv-rep", "kind": "multiple_variables", "cols": 1, "rows": 2 }));
+    let rep_mv = ok_cmd(
+        &mut s,
+        "table.importCsv",
+        json!({
+            "sheet_id": "mv-rep",
+            "replace": true,
+            "archetype": "multiple_variables",
+            "has_header": true,
+            "csv": "Reading\n5.1\n5.3*\nn/d*\n"
+        }),
+    );
+    assert!(
+        rep_mv.warnings.iter().any(|w| w.contains("trailing-asterisk") && w.contains("2")),
+        "expected dropped asterisk exclusion warning on replace: true import, got: {:?}",
+        rep_mv.warnings
+    );
+    let mv_arch = &s.document().data_sheet(&SheetId::new("mv-rep")).unwrap().archetype;
+    assert_eq!(mv_arch.data_cell(CellCoord::new(1, 0, 0)), Some(&Cell::text("5.3*")));
+    assert_eq!(mv_arch.data_cell(CellCoord::new(2, 0, 0)), Some(&Cell::text("n/d*")));
+
+    // Repro B (F20): replacing an existing sheet with delimiter="," and decimal_separator=","
+    // skips decimal-comma-split detection and emits no warning.
+    let mut s2 = Session::new();
+    ok_cmd(&mut s2, "sheet.createData", json!({ "sheet_id": "col-rep", "kind": "column", "cols": 2, "rows": 1 }));
+    let rep_dec = ok_cmd(
+        &mut s2,
+        "table.importCsv",
+        json!({
+            "sheet_id": "col-rep",
+            "replace": true,
+            "archetype": "column",
+            "has_header": true,
+            "delimiter": ",",
+            "decimal_separator": ",",
+            "csv": "A,B\n1,5,2,5\n"
+        }),
+    );
+    assert!(
+        rep_dec.warnings.iter().any(|w| w.contains("comma is both the column delimiter and the decimal separator")),
+        "expected decimal-comma clash warning on replace: true import, got: {:?}",
+        rep_dec.warnings
+    );
+    assert_eq!(s2.document().data_sheet(&SheetId::new("col-rep")).unwrap().archetype.column_count(), 4);
+}
+
+#[test]
+fn csv_import_convert_x_time_unit_preserves_unrelated_coerced_value_warnings() {
+    // Use 3 header columns with 4 unquoted numeric fragments per row so format-core emits the
+    // decimal-comma-split CoercedValue warning alongside the elapsed-time X warning (note:
+    // 2-column "Time,Y\n0:01,1,5\n" is currently missed by format-core's
+    // detect_decimal_comma_split_columns because 0:01 is non-numeric so 2 fragments !> 2 headers).
+    let csv = "Time,Y,Z\n0:01,1,5,2,5\n2024-01-05,3,5,4,5\n";
+
+    // New-sheet path (F21).
+    let mut s = Session::new();
+    let out = ok_cmd(
+        &mut s,
+        "table.importCsv",
+        json!({
+            "sheet_id": "xy-new",
+            "archetype": "xy",
+            "has_header": true,
+            "convert_x_time_unit": "seconds",
+            "delimiter": ",",
+            "decimal_separator": ",",
+            "csv": csv
+        }),
+    );
+    assert!(
+        out.warnings.iter().all(|w| !w.contains("elapsed-time")),
+        "converted elapsed-time warning should still be suppressed: {:?}",
+        out.warnings
+    );
+    assert_eq!(
+        out.warnings.iter().filter(|w| w.contains("date text")).count(),
+        1,
+        "remaining date-text warning should be emitted exactly once: {:?}",
+        out.warnings
+    );
+    assert!(
+        out.warnings.iter().any(|w| w.contains("comma is both the column delimiter and the decimal separator")),
+        "expected decimal-comma clash warning to survive convert_x_time_unit (new sheet), got: {:?}",
+        out.warnings
+    );
+
+    // Replace existing sheet path without filter (F20 + F21).
+    let mut s2 = Session::new();
+    ok_cmd(&mut s2, "sheet.createData", json!({ "sheet_id": "xy-rep", "kind": "xy", "cols": 1, "rows": 1 }));
+    let rep_out = ok_cmd(
+        &mut s2,
+        "table.importCsv",
+        json!({
+            "sheet_id": "xy-rep",
+            "replace": true,
+            "archetype": "xy",
+            "has_header": true,
+            "convert_x_time_unit": "seconds",
+            "delimiter": ",",
+            "decimal_separator": ",",
+            "csv": csv
+        }),
+    );
+    assert!(
+        rep_out.warnings.iter().all(|w| !w.contains("elapsed-time")),
+        "converted elapsed-time warning should still be suppressed on replace: {:?}",
+        rep_out.warnings
+    );
+    assert_eq!(
+        rep_out.warnings.iter().filter(|w| w.contains("date text")).count(),
+        1,
+        "remaining date-text warning should be emitted exactly once on replace: {:?}",
+        rep_out.warnings
+    );
+    assert!(
+        rep_out.warnings.iter().any(|w| w.contains("comma is both the column delimiter and the decimal separator")),
+        "expected decimal-comma clash warning to survive convert_x_time_unit (replace), got: {:?}",
+        rep_out.warnings
+    );
+}

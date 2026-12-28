@@ -15,6 +15,7 @@ use crate::error::TransformError;
 use crate::formula::{FormulaContext, FormulaValue, ScalarEnv, eval_column_expr, parse_formula};
 
 mod growth;
+mod headers;
 pub(crate) use growth::validate_cell_budget;
 use growth::{check_transform_cell_budget, ensure_sheet_columns, ensure_sheet_rows};
 
@@ -159,7 +160,7 @@ fn place_row_keys(arch: &mut TableArchetype, start_row: usize, row_keys: Vec<Vec
         start_row.checked_add(row_keys.len()).ok_or_else(|| TransformError::InvalidSpec { message: String::from("target row offset overflow") })?;
     ensure_sheet_rows(arch, end_row)?;
     write_row_keys(arch, start_row, row_keys);
-    if let Some(title) = title.and_then(header_cell_title) {
+    if let Some(title) = title.and_then(headers::header_cell_title) {
         validate_title(&title)?;
         match arch {
             TableArchetype::Xy(t) => t.x_title = title,
@@ -779,7 +780,7 @@ fn apply_stage2_filter(
     if ctx.promote_first_row_header && header_row.is_empty() && !grid.is_empty() {
         let parsed_hdr = grid.remove(0);
         *header_row = if !raw_fields.is_empty() {
-            raw_fields.remove(0).into_iter().map(|(raw, _)| raw_header_token_to_cell(&raw)).collect()
+            raw_fields.remove(0).into_iter().map(|(raw, _)| headers::raw_header_token_to_cell(&raw)).collect()
         } else {
             parsed_hdr
         };
@@ -790,7 +791,8 @@ fn apply_stage2_filter(
 
     if let Some(ref row_match) = filter.row_match {
         // `row_match.column` counts the raw source columns, so the row-title column takes part in the match.
-        if ctx.has_titled_rows && !row_headers.is_empty() {
+        let prepended_row_titles = ctx.has_titled_rows && !row_headers.is_empty();
+        if prepended_row_titles {
             for (row, title) in grid.iter_mut().zip(std::mem::take(row_headers)) {
                 row.insert(0, title);
             }
@@ -799,7 +801,7 @@ fn apply_stage2_filter(
             }
         }
         (grid, raw_fields) = apply_stage2_row_match(grid, raw_fields, row_match, header_row, row_headers)?;
-        if ctx.has_titled_rows {
+        if prepended_row_titles {
             *row_headers = grid.iter_mut().map(|row| if row.is_empty() { Cell::empty() } else { row.remove(0) }).collect();
             if !header_row.is_empty() {
                 header_row.remove(0);
@@ -847,7 +849,7 @@ fn apply_stage2_filter(
     }
 
     if ctx.promote_post_transpose_header && header_row.is_empty() && !raw_fields.is_empty() && row_headers.is_empty() {
-        *row_headers = raw_fields.iter().map(|r| r.first().map_or_else(Cell::empty, |(raw, _)| raw_header_token_to_cell(raw))).collect();
+        *row_headers = raw_fields.iter().map(|r| r.first().map_or_else(Cell::empty, |(raw, _)| headers::raw_header_token_to_cell(raw))).collect();
     }
 
     if ctx.needs_literal_reparse && !raw_fields.is_empty() {
@@ -1669,11 +1671,6 @@ fn set_column_title_if_possible(arch: &mut TableArchetype, col: usize, title: &s
     }
 }
 
-fn raw_header_token_to_cell(raw: &str) -> Cell {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() { Cell::empty() } else { Cell::text(trimmed.to_owned()) }
-}
-
 fn validate_propagated_headers(
     header_row: &[Cell],
     header_col_limit: usize,
@@ -1683,8 +1680,25 @@ fn validate_propagated_headers(
     let is_group_header = subcolumns_at_column(arch, 0) > 1 || matches!(arch, TableArchetype::Nested(_));
     let mut titles = Vec::with_capacity(header_col_limit.min(header_row.len()));
     for hdr in header_row.iter().take(header_col_limit) {
-        let title_opt = header_cell_title(hdr).map(|title| {
-            if import_layout && is_group_header { title.rsplit_once(':').map_or(title.clone(), |(base, _)| base.trim().to_owned()) } else { title }
+        let title_opt = headers::header_cell_title(hdr).map(|title| {
+            if !import_layout || !is_group_header {
+                return title;
+            }
+            if let TableArchetype::Nested(nested) = arch
+                && let Some((base, _)) = title.rsplit_once(':')
+            {
+                let base_t = base.trim();
+                let group_shares_prefix = nested.groups.iter().any(|g| {
+                    g.subcolumn_titles.len() >= 2
+                        && g.subcolumn_titles.iter().any(|s| s == &title)
+                        && g.subcolumn_titles.iter().any(|s| s != &title)
+                        && g.subcolumn_titles.iter().all(|s| s.rsplit_once(':').is_some_and(|(b, _)| b.trim() == base_t))
+                });
+                if group_shares_prefix {
+                    return base_t.to_owned();
+                }
+            }
+            headers::strip_known_subcolumn_suffix(&title).trim().to_owned()
         });
         if let Some(ref title) = title_opt {
             validate_title(title)?;
@@ -1692,23 +1706,6 @@ fn validate_propagated_headers(
         titles.push(title_opt);
     }
     Ok(titles)
-}
-
-fn header_cell_title(cell: &Cell) -> Option<String> {
-    if cell.excluded {
-        return None;
-    }
-    match &cell.value {
-        CellValue::Text(s) => {
-            let trimmed = s.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_owned())
-        }
-        CellValue::Number(v) if v.is_finite() => {
-            let norm = if *v == 0.0 { 0.0 } else { *v };
-            Some(format!("{norm}"))
-        }
-        _ => None,
-    }
 }
 
 fn next_unique_link_id(existing: &[LinkedDataRegion]) -> String {

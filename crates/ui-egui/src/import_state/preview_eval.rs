@@ -143,11 +143,13 @@ impl ImportState {
                     out_rows.push(
                         row.iter()
                             .map(|tok| {
-                                Cell::parse_import_token_with_thousands(
+                                parse_preview_cell_with_sentinels(
                                     tok,
                                     resolved_sep.decimal_separator,
                                     resolved_sep.thousands_separator,
                                     self.filter.parse_asterisk_exclusions,
+                                    &self.filter.missing_sentinels,
+                                    curvebook_doc::CellParseMode::Numeric,
                                 )
                             })
                             .collect(),
@@ -698,12 +700,46 @@ impl ImportState {
     }
 }
 
+/// Check whether `headers` is an exact sequential plate column-number list (`1..=N`, `2 <= N <= 24`).
+fn headers_are_sequential_1_to_n(headers: &[String]) -> bool {
+    (2..=24).contains(&headers.len()) && headers.iter().enumerate().all(|(i, h)| h.trim().parse::<usize>().ok() == Some(i + 1))
+}
+
 /// Decide whether the first column of a plate block labels its rows (`A`..`H`) rather than holding
-/// the wells of plate column 1, which may all be blank or hold a reader message such as `OVRFLW`.
-fn first_column_holds_row_labels(table: &SpreadsheetPreviewTable, preset: &LocalePreset) -> bool {
+/// the wells of plate column 1, which may all be blank or hold reader messages such as `OVRFLW`.
+pub(super) fn first_column_holds_row_labels(table: &SpreadsheetPreviewTable, preset: &LocalePreset) -> bool {
     let is_number = |cell: &String| parse_plate_cell_opt(cell, preset).is_some();
+    if !table.rows.iter().any(|r| r.iter().skip(1).any(is_number)) {
+        return false;
+    }
     let width = table.rows.iter().map(Vec::len).max().unwrap_or(0);
-    if table.rows.iter().any(|r| r.first().is_some_and(is_number)) || !table.rows.iter().any(|r| r.iter().skip(1).any(is_number)) {
+    // Explicit column headers starting at index 1 (`["Row", "1", "2", ...]`) mark column 0 as
+    // row labels when data rows include that leading label column (`width == headers.len()`),
+    // even when those labels are numeric (`"1".."8"`). Conversely, when rows are one column
+    // narrower (`width + 1 == headers.len()`), the label column is absent and col 0 is well 1.
+    let header_has_label_col = table.headers.first().is_some_and(|h| h.trim().parse::<usize>().ok() != Some(1))
+        && table.headers.get(1..).is_some_and(headers_are_sequential_1_to_n);
+    if header_has_label_col {
+        if width == table.headers.len() {
+            return true;
+        }
+        if width + 1 == table.headers.len() {
+            return false;
+        }
+    }
+    // Explicit column headers starting at index 0 (`["1", "2", ...]`) mark column 0 as plate
+    // column 1 when row width matches the header count — even when column 0 holds mixed reader
+    // flags such as `OVRFLW`/`SAT`/`ND`. When rows are one column wider (`width == headers.len() + 1`),
+    // an unlabelled leading row-label column is present even when those labels are numeric (`"1".."8"`).
+    if headers_are_sequential_1_to_n(&table.headers) {
+        if width == table.headers.len() {
+            return false;
+        }
+        if width == table.headers.len() + 1 {
+            return true;
+        }
+    }
+    if table.rows.iter().any(|r| r.first().is_some_and(is_number)) {
         return false;
     }
     // One column more than a 96-well or 384-well plate (with at most one row of column numbers).
@@ -770,6 +806,27 @@ fn is_english_thousands_grouped(t: &str) -> bool {
     saw_group
 }
 
+pub(super) fn parse_preview_cell_with_sentinels(
+    tok: &str,
+    decimal_sep: char,
+    thousands_sep: Option<char>,
+    parse_asterisk: bool,
+    missing_sentinels: &[String],
+    mode: curvebook_doc::CellParseMode,
+) -> Cell {
+    if mode == curvebook_doc::CellParseMode::Numeric && !missing_sentinels.is_empty() {
+        let trimmed = tok.trim();
+        let (core, excluded) = if parse_asterisk { curvebook_doc::strip_asterisk_exclusion(trimmed) } else { (trimmed, false) };
+        if curvebook_doc::is_delimited_missing_sentinel(trimmed, missing_sentinels) {
+            return Cell::empty();
+        }
+        if !core.is_empty() && curvebook_doc::is_delimited_missing_sentinel(core, missing_sentinels) {
+            return Cell { value: CellValue::Empty, excluded };
+        }
+    }
+    Cell::parse_import_token_with_mode(tok, decimal_sep, thousands_sep, parse_asterisk, mode)
+}
+
 pub(super) fn parse_plate_cell_opt(raw: &str, preset: &LocalePreset) -> Option<f64> {
     let t = raw.trim();
     if t.is_empty() {
@@ -779,10 +836,10 @@ pub(super) fn parse_plate_cell_opt(raw: &str, preset: &LocalePreset) -> Option<f
         return Some(v);
     }
     if preset.decimal_separator == '.' && is_english_thousands_grouped(t) {
-        return t.replace(',', "").parse::<f64>().ok().filter(|v| v.is_finite());
+        return curvebook_doc::parse_import_number(t, '.', Some(','));
     }
     if preset.decimal_separator == ',' && !t.contains(',') {
-        return t.parse::<f64>().ok().filter(|v| v.is_finite());
+        return curvebook_doc::parse_import_number(t, '.', None);
     }
     None
 }

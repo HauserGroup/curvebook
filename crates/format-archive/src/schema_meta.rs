@@ -280,14 +280,14 @@ pub(crate) fn parse_external_replicate(
     let common_sci_notation = common_attrs.is_some_and(|attrs| has_cell_attribute(attrs, "SCI_NOTATION"));
     let common_section_title = common_attrs.is_some_and(|attrs| has_cell_attribute(attrs, "SECTION_TITLE"));
 
-    let mut text_intervals = Vec::new();
+    let mut numeric_override_events: Vec<(usize, bool, usize, bool)> = Vec::new();
     let mut excluded_intervals: Vec<(usize, usize)> = Vec::new();
     let mut censored_intervals: Vec<(usize, usize)> = Vec::new();
     let mut sci_intervals: Vec<(usize, usize)> = Vec::new();
     let mut section_title_intervals: Vec<(usize, usize)> = Vec::new();
 
     if let Some(cell_attrs) = obj.get("cellAttributes").and_then(Value::as_array) {
-        for entry in cell_attrs {
+        for (order, entry) in cell_attrs.iter().enumerate() {
             let Some(eobj) = entry.as_object() else {
                 continue;
             };
@@ -299,10 +299,10 @@ pub(crate) fn parse_external_replicate(
             };
             let is_excluded = has_cell_attribute(attrs, "EXCLUDED");
             let is_censored = has_cell_attribute(attrs, "CENSORED");
-            let is_text = numeric_by_default && !has_cell_attribute(attrs, "NUMERIC");
+            let has_numeric = has_cell_attribute(attrs, "NUMERIC");
             let is_sci = has_cell_attribute(attrs, "SCI_NOTATION");
             let is_section_title = has_cell_attribute(attrs, "SECTION_TITLE");
-            if is_excluded || is_censored || is_text || is_sci || is_section_title {
+            if is_excluded || is_censored || numeric_by_default || is_sci || is_section_title {
                 let parsed = parse_bounded_index_intervals(rows_str, MAX_ROWS, remaining_attr_ranges, strict_budget)?;
                 if is_excluded {
                     excluded_intervals.extend_from_slice(&parsed);
@@ -310,8 +310,11 @@ pub(crate) fn parse_external_replicate(
                 if is_censored {
                     censored_intervals.extend_from_slice(&parsed);
                 }
-                if is_text {
-                    text_intervals.extend_from_slice(&parsed);
+                if numeric_by_default {
+                    for &(start, end) in &parsed {
+                        numeric_override_events.push((start, true, order, has_numeric));
+                        numeric_override_events.push((end.saturating_add(1), false, order, has_numeric));
+                    }
                 }
                 if is_sci {
                     sci_intervals.extend_from_slice(&parsed);
@@ -323,6 +326,8 @@ pub(crate) fn parse_external_replicate(
         }
     }
 
+    let text_rows = resolve_last_write_wins_text_rows(numeric_override_events);
+
     let cell_alignments = parse_replicate_cell_alignments(obj.get("cellAlignments"), remaining_attr_ranges, strict_budget)?;
 
     Ok(Some(ExternalReplicate {
@@ -332,7 +337,7 @@ pub(crate) fn parse_external_replicate(
         interval,
         excluded_rows: RowIndexSet::from_ranges(excluded_intervals),
         censored_rows: RowIndexSet::from_ranges(censored_intervals),
-        text_rows: RowIndexSet::from_ranges(text_intervals),
+        text_rows,
         common_sci_notation,
         common_section_title,
         sci_notation_rows: RowIndexSet::from_ranges(sci_intervals),
@@ -343,6 +348,43 @@ pub(crate) fn parse_external_replicate(
 
 fn has_cell_attribute(attrs: &[Value], name: &str) -> bool {
     attrs.iter().any(|attribute| attribute.as_str().is_some_and(|value| value.eq_ignore_ascii_case(name)))
+}
+
+/// Resolve per-row text overrides for a `VariableDataSet` numeric-default replicate in `O(R log R)`
+/// time using entry-order last-write-wins: rows whose latest active `cellAttributes` entry lacks
+/// `"NUMERIC"` are marked as text overrides.
+fn resolve_last_write_wins_text_rows(mut events: Vec<(usize, bool, usize, bool)>) -> RowIndexSet {
+    if events.is_empty() {
+        return RowIndexSet::default();
+    }
+    events.sort_unstable_by_key(|&(pos, is_start, order, _)| (pos, is_start, order));
+    let mut active: BTreeMap<usize, (bool, usize)> = BTreeMap::new();
+    let mut text_intervals: Vec<(usize, usize)> = Vec::new();
+    let mut prev_pos = 0_usize;
+    let mut idx = 0_usize;
+    while let Some(&(pos, _, _, _)) = events.get(idx) {
+        if prev_pos < pos && active.last_key_value().is_some_and(|(_, &(is_num, _))| !is_num) {
+            text_intervals.push((prev_pos, pos - 1));
+        }
+        while let Some(&(ev_pos, is_start, order, is_num)) = events.get(idx) {
+            if ev_pos != pos {
+                break;
+            }
+            if is_start {
+                let entry = active.entry(order).or_insert((is_num, 0));
+                entry.0 = is_num;
+                entry.1 = entry.1.saturating_add(1);
+            } else if let Some(entry) = active.get_mut(&order) {
+                entry.1 = entry.1.saturating_sub(1);
+                if entry.1 == 0 {
+                    active.remove(&order);
+                }
+            }
+            idx += 1;
+        }
+        prev_pos = pos;
+    }
+    RowIndexSet::from_ranges(text_intervals)
 }
 
 fn consume_alignment_range(remaining_attr_ranges: &mut usize, strict_budget: bool, span: (usize, usize)) -> Result<Vec<(usize, usize)>, FormatError> {
@@ -594,5 +636,85 @@ mod tests {
         let partial = parse_replicate_cell_alignments(Some(&rep), &mut non_strict, false).unwrap();
         assert_eq!(partial.len(), 1);
         assert_eq!(non_strict, 0);
+    }
+
+    #[test]
+    fn variable_numeric_default_excludes_rows_explicitly_marked_numeric_in_another_entry() {
+        let rep_json = json!({
+            "valueType": "real",
+            "commonAttributes": ["NUMERIC"],
+            "cellAttributes": [
+                { "rows": "1,3", "attributes": ["EXCLUDED"] },
+                { "rows": "0~1,3~4", "attributes": ["NUMERIC"] },
+                { "rows": "2", "attributes": ["BOLD"] }
+            ]
+        });
+        let mut remaining = 64;
+        let rep = parse_external_replicate(&rep_json, &mut remaining, true, true).unwrap().unwrap();
+        assert_eq!(rep.excluded_rows.ranges(), &[(1, 1), (3, 3)]);
+        assert_eq!(rep.text_rows.ranges(), &[(2, 2)]);
+        // Disjoint non-NUMERIC entries (CurveBook exporter convention) stay text.
+        let disjoint = json!({
+            "valueType": "real",
+            "commonAttributes": ["NUMERIC"],
+            "cellAttributes": [
+                { "rows": "0~1", "attributes": [] },
+                { "rows": "2", "attributes": ["EXCLUDED"] },
+                { "rows": "3", "attributes": ["NUMERIC", "EXCLUDED"] }
+            ]
+        });
+        let rep_d = parse_external_replicate(&disjoint, &mut remaining, true, true).unwrap().unwrap();
+        assert_eq!(rep_d.text_rows.ranges(), &[(0, 2)]);
+        assert_eq!(rep_d.excluded_rows.ranges(), &[(2, 3)]);
+        // Later empty-attribute override beats an earlier NUMERIC span (F15 regression).
+        let later_text = json!({
+            "valueType": "real",
+            "commonAttributes": ["NUMERIC"],
+            "cellAttributes": [
+                { "rows": "0~4", "attributes": ["NUMERIC"] },
+                { "rows": "2", "attributes": [] }
+            ]
+        });
+        let rep_l = parse_external_replicate(&later_text, &mut remaining, true, true).unwrap().unwrap();
+        assert_eq!(rep_l.text_rows.ranges(), &[(2, 2)]);
+    }
+
+    #[test]
+    fn overlapping_comma_separated_spans_in_same_cell_attributes_entry_preserve_outer_override() {
+        let mut remaining = 64;
+        // Overlapping non-NUMERIC spans in a single entry must keep rows 0..=4 as text.
+        let text_overlap = json!({
+            "valueType": "real",
+            "commonAttributes": ["NUMERIC"],
+            "cellAttributes": [
+                { "rows": "0~4, 2", "attributes": [] }
+            ]
+        });
+        let rep_text = parse_external_replicate(&text_overlap, &mut remaining, true, true).unwrap().unwrap();
+        assert_eq!(rep_text.text_rows.ranges(), &[(0, 4)]);
+
+        // Reverse: later overlapping NUMERIC entry must override all of rows 0..=4 back to numeric.
+        let numeric_overlap = json!({
+            "valueType": "real",
+            "commonAttributes": ["NUMERIC"],
+            "cellAttributes": [
+                { "rows": "0~4", "attributes": [] },
+                { "rows": "0~4, 2", "attributes": ["NUMERIC"] }
+            ]
+        });
+        let rep_num = parse_external_replicate(&numeric_overlap, &mut remaining, true, true).unwrap().unwrap();
+        assert_eq!(rep_num.text_rows.ranges(), &[]);
+
+        // Triple overlap / exact duplicate span in same entry.
+        let duplicate_span = json!({
+            "valueType": "real",
+            "commonAttributes": ["NUMERIC"],
+            "cellAttributes": [
+                { "rows": "0~6, 2~4, 2", "attributes": [] },
+                { "rows": "3, 3", "attributes": ["NUMERIC"] }
+            ]
+        });
+        let rep_dup = parse_external_replicate(&duplicate_span, &mut remaining, true, true).unwrap().unwrap();
+        assert_eq!(rep_dup.text_rows.ranges(), &[(0, 2), (4, 6)]);
     }
 }

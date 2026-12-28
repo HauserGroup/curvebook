@@ -19,6 +19,37 @@ use super::{ImportOriginKind, SpreadsheetFileKind, SpreadsheetImportDestination,
 
 pub(crate) use extract::{extract_datasheet_grid, extract_resultsheet_grid};
 pub use paste::commit_import_paste_dialog;
+pub(crate) use paste::serialize_delimited_rows;
+
+pub(super) fn import_source_label(state: &super::ImportState) -> String {
+    if !state.file_name.trim().is_empty() {
+        state.file_name.clone()
+    } else if !state.file_path.trim().is_empty() {
+        state.file_path.clone()
+    } else {
+        String::from("clipboard")
+    }
+}
+
+pub(super) fn append_import_warnings(app: &mut UiApp, command_id: &str, source_label: &str, extra: &[String]) {
+    if extra.is_empty() {
+        return;
+    }
+    if app.import_warnings.warnings.is_empty() {
+        app.import_warnings.source_label = source_label.to_owned();
+        app.import_warnings.command_id = command_id.to_owned();
+    }
+    for msg in extra {
+        let trimmed = msg.trim();
+        if !trimmed.is_empty() {
+            app.import_warnings.warnings.push(crate::shell_state::ImportWarningItem {
+                kind: String::from("warning"),
+                source: source_label.to_owned(),
+                message: trimmed.to_owned(),
+            });
+        }
+    }
+}
 
 /// Which import surface is committing the unified [`super::ImportState`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -74,9 +105,9 @@ pub fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiIntentOutc
         return Err(EngineError::with_code(ErrorCode::BadInput, "choose a .xlsx, .csv, or .tsv file before importing"));
     }
     let merge = st.destination == SpreadsheetImportDestination::AddToCurrentProject;
-    let source_label = if !st.file_name.trim().is_empty() { st.file_name.clone() } else { st.file_path.clone() };
+    let source_label = import_source_label(&st);
 
-    let (command_id, outcome) = match st.file_kind {
+    let (command_id, outcome, extra_warnings) = match st.file_kind {
         SpreadsheetFileKind::Xlsx => {
             let is_named = matches!(st.xlsx_target_mode, super::XlsxTargetMode::Table | super::XlsxTargetMode::DefinedName);
             if !is_named && !st.xlsx_sheets.is_empty() && st.selected_xlsx_sheet_names().is_empty() {
@@ -90,7 +121,7 @@ pub fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiIntentOutc
                 app.session_mut().set_file_path(None, false);
             }
             select_first_imported_sheet(app, &out.payload);
-            (String::from("table.importXlsx"), out)
+            (String::from("table.importXlsx"), out, Vec::new())
         }
         SpreadsheetFileKind::Csv | SpreadsheetFileKind::Tsv => {
             let prepared = st.prepare_delimited_for_import().map_err(|msg| EngineError::with_code(ErrorCode::BadInput, msg))?;
@@ -107,7 +138,7 @@ pub fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiIntentOutc
                         discard_unsaved: None,
                     }))?;
                 }
-                let (cmd_id, out) = if use_live_link {
+                let (cmd_id, out, extra_warnings) = if use_live_link {
                     let created = a.execute_session_typed_cmd(curvebook_engine::EngineCommand::SheetCreateData(
                         curvebook_engine::cmd::sheet::CreateDataParams {
                             kind: Some(archetype_str.to_owned()),
@@ -158,7 +189,7 @@ pub fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiIntentOutc
                         sheet_id: target_id.as_str().to_owned(),
                         mode: None,
                     }));
-                    (String::from("table.pasteLink"), out)
+                    (String::from("table.pasteLink"), out, Vec::new())
                 } else {
                     let mut csv_params = curvebook_engine::cmd::table::ImportCsvParams {
                         title: Some(title.clone()),
@@ -179,6 +210,7 @@ pub fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiIntentOutc
                         csv_params.csv = Some(prepared.csv_text.clone());
                     }
                     let mut csv_filter = prepared.filter.clone();
+                    let extra_filter_warnings = super::command_params::ignored_non_live_filter_warnings(&csv_filter);
                     csv_filter.missing_sentinels.clear();
                     csv_filter.filter_pattern = None;
                     if csv_filter != ImportFilterSpec::default() {
@@ -186,14 +218,15 @@ pub fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiIntentOutc
                     }
                     let out = a.execute_session_typed_cmd(curvebook_engine::EngineCommand::TableImportCsv(csv_params))?;
                     select_first_imported_sheet(a, &out.payload);
-                    (String::from("table.importCsv"), out)
+                    (String::from("table.importCsv"), out, extra_filter_warnings)
                 };
-                Ok::<_, EngineError>((cmd_id, out))
+                Ok::<_, EngineError>((cmd_id, out, extra_warnings))
             })?
         }
     };
 
     app.record_import_warnings_with_modal(&command_id, &source_label, &outcome, false);
+    append_import_warnings(app, &command_id, &source_label, &extra_warnings);
     app.canvas_dialogs.active_dialog = ActiveDialog::None;
     app.nav.welcome.open = false;
     app.sync_views();
@@ -235,6 +268,7 @@ fn commit_wizard(app: &mut UiApp) -> Result<Value, EngineError> {
 }
 
 fn commit_wizard_inner(app: &mut UiApp) -> Result<Value, EngineError> {
+    let source_label = import_source_label(&app.grid.import);
     if app.grid.import.origin_kind == ImportOriginKind::XlsxWorkbook {
         if !app.grid.import.xlsx_sheets.is_empty() && app.grid.import.selected_xlsx_sheet_names().is_empty() {
             return Err(EngineError::with_code(ErrorCode::BadInput, "select at least one worksheet before importing the .xlsx workbook"));
@@ -243,6 +277,7 @@ fn commit_wizard_inner(app: &mut UiApp) -> Result<Value, EngineError> {
             return Err(EngineError::with_code(ErrorCode::BadInput, "choose an .xlsx file path or load workbook bytes before importing"));
         };
         let outcome = app.execute_command("table.importXlsx", params)?;
+        app.record_import_warnings_with_modal("table.importXlsx", &source_label, &outcome, false);
         app.egui_views.import_wizard.wizard.pending_commit = None;
         app.grid.import.close_wizard();
         return Ok(
@@ -256,7 +291,15 @@ fn commit_wizard_inner(app: &mut UiApp) -> Result<Value, EngineError> {
         let Some(params) = app.grid.import.build_csv_import_params("Imported Data") else {
             return Err(EngineError::with_code(ErrorCode::BadInput, "enter delimited text or a CSV file path before splitting by column"));
         };
+        let mut extra_warnings = super::command_params::ignored_non_live_filter_warnings(&app.grid.import.filter);
+        if !app.grid.import.filter.parse_asterisk_exclusions {
+            extra_warnings.push(String::from(
+                "split_by_column import with parse_asterisk_exclusions=false cannot post-restore pre-excluded cells across split sheets.",
+            ));
+        }
         let outcome = app.execute_command("table.importCsv", params)?;
+        app.record_import_warnings_with_modal("table.importCsv", &source_label, &outcome, false);
+        append_import_warnings(app, "table.importCsv", &source_label, &extra_warnings);
         app.egui_views.import_wizard.wizard.pending_commit = None;
         app.grid.import.close_wizard();
         return Ok(
@@ -358,6 +401,10 @@ fn commit_wizard_inner(app: &mut UiApp) -> Result<Value, EngineError> {
         Ok::<(String, curvebook_engine::CommandOutcome), EngineError>((primary_cmd, primary_outcome))
     })?;
 
+    let extra_warnings =
+        if result.0 == "table.pasteLink" { Vec::new() } else { super::command_params::ignored_non_live_filter_warnings(&app.grid.import.filter) };
+    app.record_import_warnings_with_modal(&result.0, &source_label, &result.1, false);
+    append_import_warnings(app, &result.0, &source_label, &extra_warnings);
     app.egui_views.import_wizard.wizard.pending_commit = None;
     app.grid.import.close_wizard();
     Ok(json!({ "action": "ok", "command_id": result.0, "closed": true, "mutated": result.1.mutated, "payload": result.1.payload }))

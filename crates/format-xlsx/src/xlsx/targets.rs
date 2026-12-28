@@ -11,7 +11,7 @@ use curvebook_format_core::zip::{ZipIndex, ZipLimits};
 use super::builder::{cell_as_label, extract_xlsx_headers_window};
 use super::merge::{expand_merged_cells, merge_anchor_range_for_import, parse_a1_cell_range};
 use super::styles::load_xlsx_styles;
-use super::worksheet::{WorksheetParseConfig, emit_worksheet_warnings, parse_worksheet_xml};
+use super::worksheet::{DateTimeWarningWindow, WorksheetParseConfig, emit_date_time_column_warning, emit_worksheet_warnings, parse_worksheet_xml};
 use super::{
     MAX_XLSX_SPARSE_MAP_BYTES, MergeRange, WorkbookManifest, XlsxSheetInfo, decode_xml_entry, load_shared_strings, parse_rels_xml,
     parse_workbook_manifest, read_zip_entry, workbook_dir, workbook_rels_path,
@@ -444,6 +444,20 @@ pub fn extract_xlsx_typed_grid(bytes: &[u8], target: &XlsxLinkTarget, opts: &Xls
     let remaining_rows = total_rows.saturating_sub(skipped);
     let header_count = effective_header_rows.min(remaining_rows);
     let mut headers = extract_xlsx_headers_window(&parsed, row_lo + skipped, col_lo, header_count, total_cols, &mut cumulative_text_bytes)?;
+    emit_date_time_column_warning(
+        sheet_info,
+        &parsed,
+        DateTimeWarningWindow {
+            date_1904: manifest.date_1904,
+            header_row_lo: row_lo.saturating_add(skipped),
+            data_row_lo: row_lo.saturating_add(skipped).saturating_add(header_count),
+            data_row_hi: row_lo.saturating_add(total_rows),
+            col_lo,
+            total_cols,
+        },
+        &headers,
+        &mut warnings,
+    );
 
     let data_start_rel = skipped + header_count;
     let data_row_count = total_rows.saturating_sub(data_start_rel);

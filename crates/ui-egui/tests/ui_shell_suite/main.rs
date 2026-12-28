@@ -38,6 +38,7 @@ mod gui_sanity_sweeps;
 mod helpers;
 mod i18n_hidpi_a11y;
 mod i18n_theme;
+mod import_fidelity_plate;
 mod import_separators;
 mod in_situ_definitions;
 mod inspector_alignment;

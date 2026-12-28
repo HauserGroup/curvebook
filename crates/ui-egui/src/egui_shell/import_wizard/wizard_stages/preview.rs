@@ -5,7 +5,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use curvebook_doc::{Cell, CellValue, ImportFilterSpec, SheetCellRange, SheetId, resolve_delimited_number_separators};
-use curvebook_format::{CsvOptions, collapse_merged_header_rows, write_delimited_records};
+use curvebook_format::{CsvOptions, collapse_merged_header_rows};
 use curvebook_math::SafeClamp;
 use egui::{Context, RichText, Stroke, Ui, vec2};
 
@@ -726,38 +726,8 @@ fn reshape_block_grid(grid: Vec<Vec<Cell>>, state: &ImportWizardPipelineDraft) -
     Ok(out)
 }
 
-fn format_cell_for_import_text(cell: &Cell, decimal_sep: char, preserve_asterisk: bool) -> String {
-    let mut s = match &cell.value {
-        CellValue::Empty => return String::new(),
-        CellValue::Number(v) if v.is_finite() => {
-            let n = if *v == 0.0 { 0.0 } else { *v };
-            let raw = format!("{n}");
-            if decimal_sep != '.' { raw.replace('.', &decimal_sep.to_string()) } else { raw }
-        }
-        CellValue::Number(_) => return String::new(),
-        CellValue::Text(t) => t.clone(),
-    };
-    if preserve_asterisk && cell.excluded && !s.ends_with('*') {
-        s.push('*');
-    }
-    s
-}
-
 pub(super) fn serialize_grid_for_import(grid: &[Vec<Cell>], delimiter: char, decimal_sep: char, preserve_asterisk: bool) -> String {
-    let delim = if delimiter == '\0' { '\t' } else { delimiter };
-    let opts = CsvOptions {
-        delimiter: delim,
-        quote_char: '"',
-        decimal_separator: decimal_sep,
-        thousands_separator: None,
-        header_rows: 0,
-        has_row_titles: false,
-        parse_asterisk_exclusions: preserve_asterisk,
-        missing_sentinels: Vec::new(),
-    };
-    let rows: Vec<Vec<String>> =
-        grid.iter().map(|row| row.iter().map(|c| format_cell_for_import_text(c, decimal_sep, preserve_asterisk)).collect()).collect();
-    write_delimited_records(&rows, &opts)
+    crate::import_state::commit::serialize_delimited_rows(grid, delimiter, decimal_sep, preserve_asterisk)
 }
 
 fn unstack_wizard_grid(

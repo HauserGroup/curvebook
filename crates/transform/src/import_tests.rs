@@ -703,3 +703,149 @@ fn wrapping_rows_keeps_missing_values_and_drops_only_blank_lines() {
     let lines = ["1", "2", "", "4", "5", "6", ""].map(|v| vec![v]).to_vec();
     assert_eq!(super::wrap_grid_rows_preserving_interior_blanks(lines, 3, |s| s.is_empty()), vec![vec!["1", "2", ""], vec!["4", "5", "6"]]);
 }
+
+#[test]
+fn xlsx_row_match_with_row_titles_drops_only_matched_column() {
+    use curvebook_doc::XlsxLinkTarget;
+
+    let xlsx_src = |has_row_titles| LinkSource::ExternalXlsx {
+        path: String::from("batches.xlsx"),
+        relative_path: None,
+        target: XlsxLinkTarget::WorksheetRange { sheet_name: String::from("Sheet1"), cell_range: None },
+        skip_rows: 0,
+        header_rows: 1,
+        has_row_titles,
+        fill_merged_cells: false,
+    };
+    let rows = vec![
+        vec![Cell::text("Control"), Cell::text("Treated")],
+        vec![Cell::number(10.0), Cell::number(20.0)],
+        vec![Cell::number(30.0), Cell::number(40.0)],
+    ];
+    let row_titles = vec![String::from("BatchA"), String::from("BatchB")];
+
+    // Case 1: has_row_titles: true + row_match on column 0 with drop_column: true matches first
+    // import parity (xlsx_link_refresh::row_match_counts_the_row_title_column_on_refresh): col 0
+    // is dropped first, then the next column becomes row titles.
+    let mut dst_drop0 = col_dst("xlsx-rm-drop0", 1, 1);
+    let spec_drop0 = ImportLinkSpec {
+        source: xlsx_src(true),
+        filter: Ifs { row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("BatchA"), drop_column: true }), ..Default::default() },
+        placement: Ips { propagate_title_header: true, ..Default::default() },
+    };
+    let payload = ImportSourcePayload::WorkbookGrid { rows: &rows, row_titles: &row_titles, has_header_row: true };
+    apply_import_link_pipeline(&mut dst_drop0, &spec_drop0, payload.clone(), &ImportPipelineOptions::default(), None).unwrap();
+    let col0 = th::as_col(&dst_drop0);
+    assert_eq!(col0.data_sets.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(), vec!["Treated"]);
+    assert_eq!(col0.row_titles, vec!["10"]);
+    assert_eq!(dst_drop0.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::number(20.0));
+
+    // Case 2: has_row_titles: true + row_match on column 0 with drop_column: false keeps row title and data intact.
+    let mut dst_keep0 = col_dst("xlsx-rm-keep0", 2, 1);
+    let spec_keep0 = ImportLinkSpec {
+        source: xlsx_src(true),
+        filter: Ifs { row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("BatchA"), drop_column: false }), ..Default::default() },
+        placement: Ips { propagate_title_header: true, ..Default::default() },
+    };
+    apply_import_link_pipeline(&mut dst_keep0, &spec_keep0, payload.clone(), &ImportPipelineOptions::default(), None).unwrap();
+    let col_k = th::as_col(&dst_keep0);
+    assert_eq!(col_k.data_sets.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(), vec!["Control", "Treated"]);
+    assert_eq!(col_k.row_titles, vec!["BatchA"]);
+    assert_eq!(dst_keep0.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::number(10.0));
+    assert_eq!(dst_keep0.cell(Cc::new(0, 1, 0)).unwrap(), &Cell::number(20.0));
+
+    // Case 3: has_row_titles: true + row_match on non-0 column (col 1 = Control) drops Control and preserves row title.
+    let mut dst_drop1 = col_dst("xlsx-rm-drop1", 1, 1);
+    let spec_drop1 = ImportLinkSpec {
+        source: xlsx_src(true),
+        filter: Ifs { row_match: Some(ColumnEqualsFilter { column: 1, equals: String::from("30"), drop_column: true }), ..Default::default() },
+        placement: Ips { propagate_title_header: true, ..Default::default() },
+    };
+    apply_import_link_pipeline(&mut dst_drop1, &spec_drop1, payload, &ImportPipelineOptions::default(), None).unwrap();
+    let col_d1 = th::as_col(&dst_drop1);
+    assert_eq!(col_d1.data_sets.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(), vec!["Treated"]);
+    assert_eq!(col_d1.row_titles, vec!["BatchB"]);
+    assert_eq!(dst_drop1.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::number(40.0));
+
+    // Case 4: has_row_titles: true when WorkbookGrid has empty row_titles must not remove column 0.
+    let mut dst_empty_titles = col_dst("xlsx-rm-empty-titles", 2, 1);
+    let spec_empty_titles = ImportLinkSpec {
+        source: xlsx_src(true),
+        filter: Ifs { row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("10"), drop_column: false }), ..Default::default() },
+        placement: Ips { propagate_title_header: true, ..Default::default() },
+    };
+    let empty_titles_payload = ImportSourcePayload::WorkbookGrid { rows: &rows, row_titles: &[], has_header_row: true };
+    apply_import_link_pipeline(&mut dst_empty_titles, &spec_empty_titles, empty_titles_payload, &ImportPipelineOptions::default(), None).unwrap();
+    let col_et = th::as_col(&dst_empty_titles);
+    assert_eq!(col_et.data_sets.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(), vec!["Control", "Treated"]);
+    assert_eq!(dst_empty_titles.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::number(10.0));
+    assert_eq!(dst_empty_titles.cell(Cc::new(0, 1, 0)).unwrap(), &Cell::number(20.0));
+
+    // Case 5: has_row_titles: false + row_match on column 0 with drop_column: true still removes column 0 once.
+    let mut dst_no_titles = col_dst("xlsx-rm-no-titles", 1, 1);
+    let spec_no_titles = ImportLinkSpec {
+        source: xlsx_src(false),
+        filter: Ifs { row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("10"), drop_column: true }), ..Default::default() },
+        placement: Ips { propagate_title_header: true, ..Default::default() },
+    };
+    let no_titles_payload = ImportSourcePayload::WorkbookGrid { rows: &rows, row_titles: &[], has_header_row: true };
+    apply_import_link_pipeline(&mut dst_no_titles, &spec_no_titles, no_titles_payload, &ImportPipelineOptions::default(), None).unwrap();
+    let col_nt = th::as_col(&dst_no_titles);
+    assert_eq!(col_nt.data_sets.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(), vec!["Treated"]);
+    assert_eq!(dst_no_titles.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::number(20.0));
+}
+
+#[test]
+fn xlsx_import_layout_preserves_domain_colons_and_strips_known_subcolumn_suffixes() {
+    use curvebook_doc::XlsxLinkTarget;
+
+    let spec = ImportLinkSpec {
+        source: LinkSource::ExternalXlsx {
+            path: String::from("dilutions.xlsx"),
+            relative_path: None,
+            target: XlsxLinkTarget::WorksheetRange { sheet_name: String::from("Sheet1"), cell_range: None },
+            skip_rows: 0,
+            header_rows: 1,
+            has_row_titles: false,
+            fill_merged_cells: false,
+        },
+        filter: Ifs::default(),
+        placement: Ips { propagate_title_header: true, import_layout: true, ..Default::default() },
+    };
+
+    // Domain colons such as "Dilution 1:10" / "Dilution 1:100" must be preserved verbatim.
+    let mut grp_dil =
+        DataSheet::new("grp-dil", "Grouped", TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 1).unwrap())).unwrap();
+    let rows_dil = vec![
+        vec![Cell::text("Dilution 1:10"), Cell::text("Dilution 1:10"), Cell::text("Dilution 1:100"), Cell::text("Dilution 1:100")],
+        vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0), Cell::number(4.0)],
+    ];
+    apply_import_link_pipeline(
+        &mut grp_dil,
+        &spec,
+        ImportSourcePayload::WorkbookGrid { rows: &rows_dil, row_titles: &[], has_header_row: true },
+        &ImportPipelineOptions::default(),
+        None,
+    )
+    .unwrap();
+    let TableArchetype::Grouped(gd) = &grp_dil.archetype else { panic!("expected Grouped") };
+    assert_eq!(gd.data_sets.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(), vec!["Dilution 1:10", "Dilution 1:100"]);
+
+    // Known subcolumn suffixes such as ":Y1", ":Mean", ":Rep 1", ":SEM" are still stripped cleanly.
+    let mut grp_suf =
+        DataSheet::new("grp-suf", "Grouped", TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 1).unwrap())).unwrap();
+    let rows_suf = vec![
+        vec![Cell::text("Control:Y1"), Cell::text("Control:Y2"), Cell::text("Dose : Mean"), Cell::text("Dose:SEM")],
+        vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0), Cell::number(4.0)],
+    ];
+    apply_import_link_pipeline(
+        &mut grp_suf,
+        &spec,
+        ImportSourcePayload::WorkbookGrid { rows: &rows_suf, row_titles: &[], has_header_row: true },
+        &ImportPipelineOptions::default(),
+        None,
+    )
+    .unwrap();
+    let TableArchetype::Grouped(gs) = &grp_suf.archetype else { panic!("expected Grouped") };
+    assert_eq!(gs.data_sets.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(), vec!["Control", "Dose"]);
+}

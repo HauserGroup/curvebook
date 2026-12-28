@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use curvebook_doc::{
     Cell, CellCoord, CellExclusionNote, CellValue, ColumnDesignHint, ColumnTable, DataSheet, DocError, FloatingNote, GroupedTable, MAX_DATA_SETS,
-    MAX_ROWS, MAX_SUBCOLUMNS, MultipleVariablesTable, RectPt, SubcolumnMode, TableArchetype, TableKind, XColumnMode, XyTable, validate_data_sets,
-    validate_rows, validate_subcolumns, validate_title,
+    MAX_ROWS, MAX_SUBCOLUMNS, MultipleVariablesTable, RectPt, SubcolumnMode, TableArchetype, TableKind, XColumnMode, XyTable, parse_import_number,
+    validate_data_sets, validate_rows, validate_subcolumns, validate_title,
 };
 use curvebook_math::normalize_zero;
 use serde::{Deserialize, Serialize};
@@ -250,7 +250,7 @@ fn strip_tidy_asterisk(raw: &str) -> (&str, bool) {
 fn parse_tidy_cell(raw: &str, decimal_sep: char) -> Cell {
     let (core, excluded) = strip_tidy_asterisk(raw);
     if is_missing_token(core) {
-        return Cell::empty();
+        return Cell { value: CellValue::Empty, excluded };
     }
     let mut cell = Cell::parse_import_token(core, decimal_sep, false);
     if excluded {
@@ -272,7 +272,7 @@ fn parse_exclusion_flag(flag: &str, row_idx: usize) -> Option<String> {
     {
         return None;
     }
-    if trimmed.replace(',', ".").parse::<f64>().is_ok_and(|v| v == 0.0) {
+    if parse_import_number(trimmed, '.', None).is_some_and(|v| v == 0.0) || parse_import_number(trimmed, ',', None).is_some_and(|v| v == 0.0) {
         return None;
     }
     if trimmed == "1"
@@ -451,13 +451,65 @@ fn pivot_tidy_to_column(
     Ok(sheet)
 }
 
-fn parse_finite_with_decimal_sep(s: &str, decimal_sep: char) -> Option<f64> {
+fn count_significant_digits(int_part: &str, frac_part: Option<&str>) -> usize {
+    let int_trimmed = int_part.trim_start_matches('0');
+    if !int_trimmed.is_empty() {
+        int_trimmed.len().saturating_add(frac_part.map_or(0, str::len))
+    } else {
+        frac_part.map_or(0, |f| f.trim_start_matches('0').len())
+    }
+}
+
+/// Parse a canonical, lossless finite replicate number under `decimal_sep`, leaving leading-zero
+/// IDs (`"001"`), >15-significant-digit IDs (`"00012345678901234567"`), opposite-locale decimals
+/// (`"1.2"` under `','`), ambiguous 3-digit comma tokens (`"1,000"` under `','`), and nonzero
+/// underflow (`"1e-999"`) as `None` so callers keep verbatim text.
+fn parse_replicate_number(s: &str, decimal_sep: char) -> Option<f64> {
     let trimmed = s.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let parsed = if decimal_sep == ',' { trimmed.replace(',', ".").parse::<f64>().ok() } else { trimmed.parse::<f64>().ok() };
-    parsed.filter(|v| v.is_finite()).map(normalize_zero)
+    let body = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
+    if body.is_empty() {
+        return None;
+    }
+    let (mantissa, exp_part) = match body.find(['e', 'E']) {
+        Some(pos) => (body.get(..pos)?, Some(body.get(pos + 1..)?)),
+        None => (body, None),
+    };
+    if let Some(exp) = exp_part {
+        let exp_digits = exp.strip_prefix(['+', '-']).unwrap_or(exp);
+        if exp_digits.is_empty() || !exp_digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+    }
+    let (int_part, frac_part) = match mantissa.split_once(decimal_sep) {
+        Some((i, f)) => {
+            if f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            (i, Some(f))
+        }
+        None => (mantissa, None),
+    };
+    if int_part.is_empty() || !int_part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if int_part.len() > 1 && int_part.starts_with('0') {
+        return None;
+    }
+    if decimal_sep == ','
+        && let Some(frac) = frac_part
+        && int_part.len() <= 3
+        && !int_part.starts_with('0')
+        && frac.len() == 3
+    {
+        return None;
+    }
+    if count_significant_digits(int_part, frac_part) > 15 {
+        return None;
+    }
+    parse_import_number(trimmed, decimal_sep, None).map(normalize_zero)
 }
 
 fn append_tidy_collision_note(sheet: &mut DataSheet, collisions: usize, shift_target: &str) {
@@ -790,7 +842,7 @@ fn pivot_tidy_to_mv(
             && !rec.replicate.is_empty()
             && let Some(slot) = mv.variables.get_mut(ri).and_then(|v| v.cells.get_mut(r))
         {
-            *slot = match parse_finite_with_decimal_sep(&rec.replicate, decimal_sep) {
+            *slot = match parse_replicate_number(&rec.replicate, decimal_sep) {
                 Some(n) => Cell::number(n),
                 None => Cell::text(rec.replicate.clone()),
             };
@@ -866,7 +918,7 @@ fn build_replicate_slot_map(
     if keys.is_empty() {
         return Ok((false, BTreeMap::new()));
     }
-    let mut ordered: Vec<(Option<f64>, String)> = keys.into_iter().map(|k| (parse_finite_with_decimal_sep(&k, decimal_sep), k)).collect();
+    let mut ordered: Vec<(Option<f64>, String)> = keys.into_iter().map(|k| (parse_replicate_number(&k, decimal_sep), k)).collect();
     // Strict total order: finite numeric keys precede non-numeric text keys.
     ordered.sort_by(|(na, a), (nb, b)| match (na, nb) {
         (Some(x), Some(y)) => x.total_cmp(y).then_with(|| a.cmp(b)),
@@ -1031,5 +1083,99 @@ mod tidy_pivot_tests {
         let h = ["X", "Group", "Val"];
         assert_eq!(th::into_grp(pivot(&h, &rows, None, K::Grouped).unwrap()).row_titles, vec!["1", "2", "10", "(Missing)"]);
         assert_eq!(th::into_xy(pivot(&h, &rows, None, K::Xy).unwrap()).row_count(), 3);
+    }
+
+    #[test]
+    fn starred_missing_value_tokens_preserve_excluded_flag() {
+        use curvebook_doc::{Cell, CellCoord, CellValue};
+
+        let map = TidyColumnMapping { x_col: None, group_col: 0, replicate_col: None, value_col: 1, excluded_col: None };
+        let rows: Vec<Vec<String>> =
+            [("Ctrl", "10"), ("Ctrl", "NA*"), ("Ctrl", "*"), ("Ctrl", "N/A*"), ("Ctrl", "NULL*"), ("Ctrl", "NaN*"), ("Ctrl", "NA")]
+                .into_iter()
+                .map(|(g, v)| strs(&[g, v]))
+                .collect();
+        let sheet = pivot_tidy_long_to_datasheet("Tidy", &strs(&["Group", "Value"]), &rows, &map, K::Column, '.').unwrap();
+        assert_eq!(sheet.cell(CellCoord::new(0, 0, 0)).unwrap(), &Cell::number(10.0));
+        for r in 1..=5 {
+            assert_eq!(sheet.cell(CellCoord::new(r, 0, 0)).unwrap(), &Cell { value: CellValue::Empty, excluded: true }, "row {r} ({})", rows[r][1]);
+            assert!(sheet.exclusion_note(CellCoord::new(r, 0, 0)).is_some(), "row {r} should have exclusion note");
+        }
+        assert_eq!(sheet.cell(CellCoord::new(6, 0, 0)).unwrap(), &Cell::empty());
+        assert!(sheet.exclusion_note(CellCoord::new(6, 0, 0)).is_none());
+    }
+
+    #[test]
+    fn replicate_ids_and_ambiguous_tokens_stay_verbatim_text() {
+        use curvebook_doc::{Cell, TableArchetype, VariableRole};
+
+        let h = ["X", "Group", "Rep", "Val"];
+        let dot_cases: &[(&str, Cell)] = &[
+            ("001", Cell::text("001")),
+            ("007", Cell::text("007")),
+            ("00", Cell::text("00")),
+            ("-001", Cell::text("-001")),
+            ("001.5", Cell::text("001.5")),
+            ("00012345678901234567", Cell::text("00012345678901234567")),
+            ("9007199254740993", Cell::text("9007199254740993")),
+            ("1e-999", Cell::text("1e-999")),
+            ("1,5", Cell::text("1,5")),
+            ("1,000", Cell::text("1,000")),
+            ("0", Cell::number(0.0)),
+            ("1", Cell::number(1.0)),
+            ("2", Cell::number(2.0)),
+            ("1.5", Cell::number(1.5)),
+            ("0.5", Cell::number(0.5)),
+            ("-3", Cell::number(-3.0)),
+            ("123456789012345", Cell::number(123456789012345.0)),
+        ];
+        let dot_rows: Vec<Vec<String>> = dot_cases.iter().map(|(r, _)| strs(&["1", "A", r, "10"])).collect();
+        let dot_sheet = pivot(&h, &dot_rows, Some(2), K::MultipleVariables).unwrap();
+        let TableArchetype::MultipleVariables(dot_mv) = &dot_sheet.archetype else { panic!("expected MV") };
+        assert_eq!(dot_mv.variables[2].role, VariableRole::Categorical);
+        for (idx, (raw, expected)) in dot_cases.iter().enumerate() {
+            assert_eq!(&dot_mv.variables[2].cells[idx], expected, "dot locale replicate {raw:?}");
+        }
+
+        let comma_cases: &[(&str, Cell)] = &[
+            ("1,000", Cell::text("1,000")),
+            ("12,345", Cell::text("12,345")),
+            ("1.2", Cell::text("1.2")),
+            ("1.234,5", Cell::text("1.234,5")),
+            ("001", Cell::text("001")),
+            ("1,5e-999", Cell::text("1,5e-999")),
+            ("1", Cell::number(1.0)),
+            ("2", Cell::number(2.0)),
+            ("1,5", Cell::number(1.5)),
+            ("0,5", Cell::number(0.5)),
+            ("2,0", Cell::number(2.0)),
+            ("0,500", Cell::number(0.5)),
+            ("1,2500", Cell::number(1.25)),
+        ];
+        let comma_rows: Vec<Vec<String>> = comma_cases.iter().map(|(r, _)| strs(&["1", "A", r, "10"])).collect();
+        let map = TidyColumnMapping { x_col: Some(0), group_col: 1, replicate_col: Some(2), value_col: 3, excluded_col: None };
+        let comma_sheet = pivot_tidy_long_to_datasheet("Tidy", &strs(&h), &comma_rows, &map, K::MultipleVariables, ',').unwrap();
+        let TableArchetype::MultipleVariables(comma_mv) = &comma_sheet.archetype else { panic!("expected MV") };
+        for (idx, (raw, expected)) in comma_cases.iter().enumerate() {
+            assert_eq!(&comma_mv.variables[2].cells[idx], expected, "comma locale replicate {raw:?}");
+        }
+
+        // Slot ordering in XY puts canonical numeric keys first, then verbatim text keys lexicographically.
+        let order_rows: Vec<Vec<String>> = [("1,000", "1"), ("1.2", "2"), ("001", "3"), ("10", "4"), ("2", "5"), ("1,5", "6")]
+            .into_iter()
+            .map(|(rep, val)| strs(&["1", "A", rep, val]))
+            .collect();
+        let xy = th::into_xy(pivot_tidy_long_to_datasheet("Order", &strs(&h), &order_rows, &map, K::Xy, ',').unwrap());
+        let got: Vec<f64> = xy.data_sets[0].cells[0].iter().map(|c| c.active_number().unwrap()).collect();
+        assert_eq!(got, vec![6.0, 5.0, 4.0, 3.0, 1.0, 2.0]);
+
+        // Underflowing nonzero exclusion flag must not be silently treated as 0.0.
+        let excl_map = TidyColumnMapping { x_col: None, group_col: 0, replicate_col: None, value_col: 1, excluded_col: Some(2) };
+        let excl_rows = vec![strs(&["A", "10", "1e-999"]), strs(&["A", "20", "0,0"]), strs(&["A", "30", "0.0"])];
+        let excl_sheet = pivot_tidy_long_to_datasheet("Excl", &strs(&["G", "V", "E"]), &excl_rows, &excl_map, K::Column, '.').unwrap();
+        let col = th::into_col(excl_sheet);
+        assert!(col.data_sets[0].cells[0][0].excluded);
+        assert!(!col.data_sets[0].cells[1][0].excluded);
+        assert!(!col.data_sets[0].cells[2][0].excluded);
     }
 }
