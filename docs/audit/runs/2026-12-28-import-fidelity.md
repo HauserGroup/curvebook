@@ -1,7 +1,7 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 2 of 6, `format-pzfx` guard built (12/14 pass, 2 open findings); waiting on `format-guard`, `xlsx-guard`, `archive-guard` · updated 20:16 · deadline 00:08
-**So far:** `format-pzfx` guard built (not yet proven on old code) · 2 found, 0 fixed
+**Now:** step 2/3 of 6, `format`, `format-pzfx`, `format-xlsx` guards built (6 open findings); `archive-guard` building and `prover` proving old commits · updated 20:17 · deadline 00:08
+**So far:** 3 of 4 guards built (proof in progress) · 6 found, 0 fixed
 **Decisions for you:** none
 
 ## Log
@@ -10,6 +10,8 @@
 - 20:10 Open `bugfix/run-*` PRs: 1 (`#707`, `bugfix/run-2026-12-28-table-edits`, does not cover `import-fidelity`).
 - 20:10 Created worktree `.cb-worktrees/run-2026-12-28` on branch `bugfix/run-2026-12-28-import-fidelity` from `origin/main`.
 - 20:16 `pzfx-guard` added 14 `proptest!` properties in `crates/format-pzfx/tests/format_suite/import_fidelity_guard.rs` (1080 LOC, registered in `main.rs`, 0 warnings). Running `cargo test --locked -p curvebook-format-pzfx --test format_suite import_fidelity_guard_` gave 12 passed, 2 failed in 0.01s (compile 2.84s). Found F1 (P1) and F2 (P2); noted unasserted lead in `parse_x_advanced_time_display` (`extract_raw_subcolumn_strings` dropping `Excluded="1"` on `XAdvancedColumn` subcolumn 0).
+- 20:17 `format-guard` added 8 `proptest!` properties in `crates/format/tests/format_suite/import_fidelity_guard.rs` (1178 LOC, registered in `main.rs`, 0 warnings). Running `cargo test --locked -p curvebook-format --test format_suite import_fidelity_guard_` gave 7 passed, 1 failed in 0.05s (compile 12.14s). Found F3 (P1).
+- 20:17 `xlsx-guard` added 8 `proptest!` properties in `crates/format-xlsx/tests/format_suite/prop_import_fidelity.rs` (1168 LOC, registered in `main.rs`, 0 warnings). Running `cargo test --locked -p curvebook-format-xlsx --test format_suite import_fidelity_guard_` gave 5 passed, 3 failed in 0.01s (cold build 47.29s, repeat 1.88s). Found F4 (P1), F5 (P2), and F6 (P3).
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
@@ -28,5 +30,33 @@
 
 ### Unasserted lead (from `pzfx-guard` inspection)
 - `parse_x_advanced_time_display` calls `extract_raw_subcolumn_strings` for start dates, dropping `Excluded="1"` on `XAdvancedColumn` subcolumn 0. Not yet reproduced by an active guard assertion.
+
+### F3: CSV `delimiter=','` + `decimal_separator=','` silently splits decimal-comma numbers into extra columns
+- Severity: P1 · State: open
+- Location: `crates/format-core/src/csv/import.rs:285`
+- What the user sees: When importing a CSV with comma delimiter and comma decimal separator (and no `;` or `\t` in the file), unquoted decimal-comma numbers are silently split into extra columns with zero warning. The collision warning only fires when `CsvOptions::detect_delimiter_for_decimal(effective_input, ',') != ','`.
+- Smallest case: `vals = [(1, 1), (1, 1)]` (CSV `"A,B\n1,1,2,2\n1,1,2,2"`, `delimiter: ','`, `decimal_separator: ','`, `header_rows: 1`) -> `comma delimiter + decimal comma split 4 columns with no warning: []`.
+- Detected by: `import_fidelity_guard_csv_filtered_decimal_comma_conflict`.
+
+### F4: `.xlsx` `extract_xlsx_typed_grid` silently shifts `date1904="1"` date serials by +1462 days
+- Severity: P1 · State: open
+- Location: `crates/format-xlsx/src/xlsx/targets.rs` (`extract_xlsx_typed_grid`)
+- What the user sees: Importing a workbook with `date1904="1"` through `extract_xlsx_typed_grid` silently shifts date serials by +1462 days with no warning because `emit_date_time_column_warning` is never called on that path.
+- Smallest case: `date_1904 = true, include_totals = false, uncached = false, date_serial = 40000, num_val = 0.0` -> `shifted date serial 40000 -> 41462 (+1462 days) with NO ImportWarning!`.
+- Detected by: `import_fidelity_guard_typed_grid_targets`.
+
+### F5: `.xlsx` rich-text script runs silently flatten non-numeric scripts on numbers
+- Severity: P2 · State: open
+- Location: `crates/format-xlsx/src/xlsx/script_runs.rs`
+- What the user sees: Rich-text cells with non-numeric superscripts/subscripts on numbers (e.g., `10` + superscript `-3`, `2.4` + superscript `a`) are silently flattened into plain text like `"10-3"` or `"2.4a"` with no warning. `script_runs.rs` only preserves `<sup>`/`<sub>` and warns when `parse_numeric_text_cell` accepts the joined text.
+- Smallest case: `10` + `<vertAlign val="superscript"/>` `"-3"` (`shared=false`, A2) flattened to `"10-3"` with `warnings: []` (also reproduced for `10<sup>†</sup>`, `10<sup>−3</sup>`, `12.5<sup>-3</sup>`, `10<sup>1,a</sup>`, `2.4<sup>a</sup>`).
+- Detected by: `import_fidelity_guard_rich_text_scientific_scripts`.
+
+### F6: `.xlsx` time-only header cells convert raw serials without an `ImportWarning`
+- Severity: P3 · State: open
+- Location: `crates/format-xlsx/src/xlsx/worksheet.rs` (`emit_date_time_column_warning`)
+- What the user sees: Time-only formatted header cells convert raw numeric serials (e.g. `0` -> `00:00`, `0.2778125` -> `06:40:03`) without emitting an `ImportWarning` naming the change. `emit_date_time_column_warning` omits `XlsxDateFormatKind::TimeOnly` for header cells.
+- Smallest case: `date_1904 = false, date_serial = 40000, time_seconds = 0, header_is_time = true` -> `time-only header converted raw serial 0 -> 00:00 with NO ImportWarning naming it!`.
+- Detected by: `import_fidelity_guard_dates_times_and_epochs`.
 
 ## Final report
