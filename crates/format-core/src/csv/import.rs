@@ -888,7 +888,9 @@ fn detect_decimal_comma_split_columns(header_cols: usize, data_rows: &[Vec<Parse
         .filter(|row| {
             let unquoted = row.iter().filter(|f| !f.quoted && is_decimal_comma_fragment(f.text.trim())).count();
             let quoted = row.iter().filter(|f| f.quoted && curvebook_doc::parse_import_number(f.text.trim(), ',', Some('.')).is_some()).count();
-            unquoted >= 2 && unquoted + quoted > header_cols
+            let leading_labels =
+                row.iter().take_while(|f| !f.quoted && !f.text.trim().is_empty() && !is_decimal_comma_fragment(f.text.trim())).count();
+            unquoted >= 2 && leading_labels + unquoted + quoted > header_cols
         })
         .map(Vec::len)
         .max()

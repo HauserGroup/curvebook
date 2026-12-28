@@ -1,7 +1,7 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 5 of 6, fixing last 2 findings (`F26`, `F27`) · updated 20:43 · deadline 00:08
-**So far:** guard proven (8 of 8 known bugs) · 27 found, 25 fixed
+**Now:** step 5 of 6, fixing last finding (`F26`) · updated 20:46 · deadline 00:08
+**So far:** guard proven (8 of 8 known bugs) · 27 found, 26 fixed
 **Decisions for you:** 1. Does any real third-party `.prism` fixture emit lone `["EXCLUDED"]` on a numeric `VariableDataSet` cell without `"NUMERIC"`? (CurveBook's own exporter uses lone `["EXCLUDED"]` for excluded numeric-looking text, so F15 uses sequential last-write-wins.)
 
 ## Log
@@ -44,6 +44,7 @@
 - 20:41 `plate-guard` (#85) fixed **F18 (`ui-egui` half)** and **F19** in `crates/ui-egui/` (`preview_eval.rs` 811 LOC, `commit/preview.rs` 619 LOC, `import_state/tests.rs` 705 LOC). `clippy --lib --test ui_shell_suite -- -D warnings` exit 0; `import_state`: 26/26 passed; `import_fidelity_guard_plate_`: 7/7 passed.
 - 20:42 `transform-fix` (#87) fixed **F22**, **F23**, and **F24** in `crates/transform/` (`import.rs` 1,718 LOC ≤ 1,743 cap, `import/headers.rs` 64 LOC, `import_tests.rs` 842 LOC, `tidy.rs` 1,060 LOC) with red-first evidence (all 3 failed red: `["Treated", "B"] != ["Control", "Treated"]`, `["Dilution 1", "Dilution 1"] != ["Dilution 1:10", "Dilution 1:100"]`, `Empty/excluded:false != Empty/excluded:true`). `clippy --all-targets -- -D warnings` exit 0; `curvebook-transform`: 106 unit + 184 `transform_suite` + 1 doc-test passed.
 - 20:43 `engine-fix` (#92) fixed **F20** and **F21** in `crates/engine/src/cmd/table/import/csv.rs` (706 LOC, down from 713) + `tests/core_suite/data_ingestion_locale_matrix.rs` (1,283 LOC): `replace: true` now routes through `import_csv_sheets_with_filter`, and `is_xy_temporal_x_warning` replaces the blanket `CoercedValue` filter. Red-first verified F20 (`expected dropped asterisk exclusion warning on replace: true import, got: []`); discovered **F27 (P2)** on the 2-column `"Time,Y\n0:01,1,5\n0:02,2,5\n"` fixture (`format-core/src/csv/import.rs:885-895`), now with `format-guard`. Sibling audit clean (minor note: `interchange.rs:521` `keep_link` does not append `extracted.warnings` after `import_xlsx_bytes_with_options`). `clippy --lib --test core_suite -- -D warnings` exit 0; `37 passed` in `core_suite`.
+- 20:46 `format-guard` (#96) fixed **F27** in `crates/format-core/src/csv/import.rs` (1,193 LOC ≤ 1,200) + `crates/format/tests/format_suite/import_fidelity_guard.rs` (1,255 LOC) with red-first evidence (`split decimal-comma row "Time,Y\n0:01,1,1\n" emitted no warning`). `clippy --all-targets -- -D warnings` exit 0; `curvebook-format-core` 79/79 passed; `import_fidelity_guard_csv_` 5/5 passed.
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
@@ -213,8 +214,8 @@
 - Detected by: `blind-searcher` (#73).
 
 ### F27: CSV `detect_decimal_comma_split_columns` misses split numeric column beside non-numeric X column
-- Severity: P2 · State: open (assigned to `format-guard`)
-- Location: `crates/format-core/src/csv/import.rs:885-895`
+- Severity: P2 · State: fixed (`leading_labels` counted so `unquoted >= 2 && leading_labels + unquoted + quoted > header_cols`; catches `"Time,Y\n0:01,1,5\n0:02,2,5\n"` and multi-label prefixes while keeping trailing notes and quoted `"1,5"` silent; red-first verified with `import_fidelity_guard_csv_decimal_comma_with_leading_label_column`, 79/79 `format-core` and 5/5 `import_fidelity_guard_csv_` pass, clippy clean)
+- Location: `crates/format-core/src/csv/import.rs:885-895` (1,193 LOC)
 - What the user sees: `"Time,Y\n0:01,1,5\n0:02,2,5\n"` with `delimiter: ','`, `decimal_separator: ','`, `header_rows: 1` emits zero warning because `"0:01"` is non-numeric so `unquoted + quoted == 2 == header_cols` despite `row.len() == 3 > header_cols == 2`.
 - Detected by: `engine-fix` (#92) verifying `blind-searcher`'s 2-column F21 repro.
 

@@ -1215,4 +1215,41 @@ proptest! {
         let c_sub = tbl.data_sets[2].cell(0, 0).cloned().unwrap_or_else(Cell::empty);
         prop_assert!(matches!(c_sub.value, CellValue::Number(v) if v == 5e-324), "subnormal 5e-324 mismatch: {:?}", c_sub);
     }
+
+    #[test]
+    fn import_fidelity_guard_csv_decimal_comma_with_leading_label_column(
+        label in prop_oneof![Just("0:01"), Just("0:02"), Just("2026-03-15"), Just("Ctrl")],
+        int_part in 1_i32..99_i32,
+        frac_part in 1_i32..99_i32,
+    ) {
+        let filter = ImportFilterSpec::default();
+        let opts = CsvOptions { delimiter: ',', decimal_separator: ',', header_rows: 1, ..CsvOptions::csv() };
+        let spec = CsvFilteredImportSpec {
+            target_kind: TableKind::Xy,
+            subcolumn_mode: SubcolumnMode::Single,
+            opts: &opts,
+            filter: &filter,
+            split_by_column: None,
+            extract_preamble_info: false,
+        };
+        let split_csv = format!("Time,Y\n{label},{int_part},{frac_part}\n");
+        let res = import_csv_sheets_with_filter("f27", "LabelSplit", &split_csv, &spec)
+            .map_err(|e| TestCaseError::fail(format!("csv failed: {e}")))?;
+        prop_assert!(
+            warn_mentions(&res.warnings, "delimiter") && warn_mentions(&res.warnings, "decimal separator"),
+            "split decimal-comma row {:?} emitted no warning: {:?}",
+            split_csv,
+            res.warnings
+        );
+
+        let quoted_csv = format!("Time,Y\n{label},\"{int_part},{frac_part}\"\n");
+        let ok_res = import_csv_sheets_with_filter("f27ok", "LabelQuoted", &quoted_csv, &spec)
+            .map_err(|e| TestCaseError::fail(format!("quoted csv failed: {e}")))?;
+        prop_assert!(
+            !warn_mentions(&ok_res.warnings, "delimiter"),
+            "quoted decimal-comma row {:?} emitted unexpected warning: {:?}",
+            quoted_csv,
+            ok_res.warnings
+        );
+    }
 }
