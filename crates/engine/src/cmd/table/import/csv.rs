@@ -9,7 +9,7 @@ use curvebook_doc::{
 };
 use curvebook_format::{
     CsvFilteredImportSpec, CsvOptions, MAX_CSV_FILE_BYTES, XTimeUnit, collect_xy_temporal_x_warnings, convert_xy_time_x_cells,
-    import_csv_sheets_with_filter, import_csv_to_datasheet,
+    import_csv_sheets_with_filter,
 };
 use curvebook_transform::{ImportPipelineOptions, ImportSourcePayload, apply_import_link_pipeline};
 use schemars::JsonSchema;
@@ -123,6 +123,12 @@ fn parse_x_time_unit(raw: &str) -> Result<XTimeUnit, EngineError> {
         other => Err(bad_input(format!("unsupported `convert_x_time_unit` `{other}`; expected \"seconds\", \"minutes\", or \"hours\""))
             .with_details(json!({ "pointer": "/convert_x_time_unit" }))),
     }
+}
+
+fn is_xy_temporal_x_warning(warning: &curvebook_format::ImportWarning) -> bool {
+    warning.kind == curvebook_format::ImportWarningKind::CoercedValue
+        && warning.message.starts_with("X column `")
+        && (warning.message.contains("elapsed-time text cell(s)") || warning.message.contains("date text cell(s)"))
 }
 
 fn apply_xy_temporal_x_handling(ds: &mut DataSheet, convert_unit: Option<XTimeUnit>, warnings: &mut Vec<String>) -> Result<(), EngineError> {
@@ -333,33 +339,24 @@ pub(super) fn import_into_existing_sheet(
             None => cur_kind,
         };
         let extract_preamble = p.extract_preamble_info.unwrap_or(false);
-        let (mut imported, created_info, mut warnings) = if p.filter.is_some() || extract_preamble {
-            let mut multi = import_csv_sheets_with_filter(
-                id.clone(),
-                title,
-                &text,
-                &CsvFilteredImportSpec {
-                    target_kind: kind,
-                    subcolumn_mode,
-                    opts: csv_opts,
-                    filter,
-                    split_by_column: None,
-                    extract_preamble_info: extract_preamble,
-                },
-            )?;
-            let ds = multi.sheets.pop().ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "CSV import returned no sheets"))?;
-            let warns: Vec<String> = multi
-                .warnings
-                .iter()
-                .filter(|w| convert_unit.is_none() || w.kind != curvebook_format::ImportWarningKind::CoercedValue)
-                .map(format_import_warning_text)
-                .collect();
-            (ds, multi.info_sheet, warns)
-        } else {
-            let ds = import_csv_to_datasheet(id.clone(), title, &text, kind, subcolumn_mode, csv_opts)?;
-            (ds, None, Vec::new())
-        };
-        if convert_unit.is_some() || !(p.filter.is_some() || extract_preamble) {
+        let mut multi = import_csv_sheets_with_filter(
+            id.clone(),
+            title,
+            &text,
+            &CsvFilteredImportSpec {
+                target_kind: kind,
+                subcolumn_mode,
+                opts: csv_opts,
+                filter,
+                split_by_column: None,
+                extract_preamble_info: extract_preamble,
+            },
+        )?;
+        let mut imported = multi.sheets.pop().ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "CSV import returned no sheets"))?;
+        let created_info = multi.info_sheet;
+        let mut warnings: Vec<String> =
+            multi.warnings.iter().filter(|w| convert_unit.is_none() || !is_xy_temporal_x_warning(w)).map(format_import_warning_text).collect();
+        if convert_unit.is_some() {
             apply_xy_temporal_x_handling(&mut imported, convert_unit, &mut warnings)?;
         }
         validate_project_cell_budget_after_change(doc, Some(id), imported.archetype.allocated_cell_slots())?;
@@ -664,11 +661,7 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
             sync_info_linked_data_sheets(doc, &HashSet::new());
         }
         import_warnings.extend(
-            multi
-                .warnings
-                .iter()
-                .filter(|w| convert_unit.is_none() || w.kind != curvebook_format::ImportWarningKind::CoercedValue)
-                .map(format_import_warning_text),
+            multi.warnings.iter().filter(|w| convert_unit.is_none() || !is_xy_temporal_x_warning(w)).map(format_import_warning_text),
         );
         (primary.0, primary.1, None)
     };

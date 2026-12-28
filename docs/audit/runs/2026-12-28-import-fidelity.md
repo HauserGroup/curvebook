@@ -1,7 +1,7 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 5 of 6, fixing last 3 blind-search findings (`F20`–`F21`, `F26`) · updated 20:42 · deadline 00:08
-**So far:** guard proven (8 of 8 known bugs) · 26 found, 23 fixed
+**Now:** step 5 of 6, fixing last 2 findings (`F26`, `F27`) · updated 20:43 · deadline 00:08
+**So far:** guard proven (8 of 8 known bugs) · 27 found, 25 fixed
 **Decisions for you:** 1. Does any real third-party `.prism` fixture emit lone `["EXCLUDED"]` on a numeric `VariableDataSet` cell without `"NUMERIC"`? (CurveBook's own exporter uses lone `["EXCLUDED"]` for excluded numeric-looking text, so F15 uses sequential last-write-wins.)
 
 ## Log
@@ -43,6 +43,7 @@
 - 20:39 `pzfx-guard` (#82) fixed **F25** with red-first evidence (`Number(1.0)` vs `Text("01")` on `MVType=Label`): `preserve_leading_zeros` in `cell_parse.rs` (947 LOC) + `import/mod.rs` (1,198 LOC) + `import_fidelity_guard_mv_leading_zero_ids_preserved_as_text` (1,153 LOC). `clippy --all-targets -- -D warnings` exit 0, `curvebook-format-pzfx` 14 unit + 72 `format_suite` passed (15/15 guards).
 - 20:41 `plate-guard` (#85) fixed **F18 (`ui-egui` half)** and **F19** in `crates/ui-egui/` (`preview_eval.rs` 811 LOC, `commit/preview.rs` 619 LOC, `import_state/tests.rs` 705 LOC). `clippy --lib --test ui_shell_suite -- -D warnings` exit 0; `import_state`: 26/26 passed; `import_fidelity_guard_plate_`: 7/7 passed.
 - 20:42 `transform-fix` (#87) fixed **F22**, **F23**, and **F24** in `crates/transform/` (`import.rs` 1,718 LOC ≤ 1,743 cap, `import/headers.rs` 64 LOC, `import_tests.rs` 842 LOC, `tidy.rs` 1,060 LOC) with red-first evidence (all 3 failed red: `["Treated", "B"] != ["Control", "Treated"]`, `["Dilution 1", "Dilution 1"] != ["Dilution 1:10", "Dilution 1:100"]`, `Empty/excluded:false != Empty/excluded:true`). `clippy --all-targets -- -D warnings` exit 0; `curvebook-transform`: 106 unit + 184 `transform_suite` + 1 doc-test passed.
+- 20:43 `engine-fix` (#92) fixed **F20** and **F21** in `crates/engine/src/cmd/table/import/csv.rs` (706 LOC, down from 713) + `tests/core_suite/data_ingestion_locale_matrix.rs` (1,283 LOC): `replace: true` now routes through `import_csv_sheets_with_filter`, and `is_xy_temporal_x_warning` replaces the blanket `CoercedValue` filter. Red-first verified F20 (`expected dropped asterisk exclusion warning on replace: true import, got: []`); discovered **F27 (P2)** on the 2-column `"Time,Y\n0:01,1,5\n0:02,2,5\n"` fixture (`format-core/src/csv/import.rs:885-895`), now with `format-guard`. Sibling audit clean (minor note: `interchange.rs:521` `keep_link` does not append `extracted.warnings` after `import_xlsx_bytes_with_options`). `clippy --lib --test core_suite -- -D warnings` exit 0; `37 passed` in `core_suite`.
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
@@ -170,15 +171,15 @@
 - Detected by: `reviewer` (#68).
 
 ### F20: `table.importCsv` (`replace: true`, no `filter`, `extract_preamble_info: false`) drops all warnings and skips decimal-comma-split detection
-- Severity: P1 · State: open (reproducing/fixing in `engine-fix`)
-- Location: `crates/engine/src/cmd/table/import/csv.rs:293-312`, `crates/format-core/src/csv/import.rs:634-645`
+- Severity: P1 · State: fixed (`import_into_existing_sheet` now always routes through `import_csv_sheets_with_filter`, preserving dropped asterisk-exclusion warnings and decimal-comma clash warnings; removed unused `import_csv_to_datasheet` import; red-first verified, 37/37 `core_suite` tests pass, clippy clean)
+- Location: `crates/engine/src/cmd/table/import/csv.rs:293-312` (706 LOC), `crates/format-core/src/csv/import.rs:634-645`
 - What the user sees: `import_csv_to_datasheet` discards warnings and `table.importCsv` hardcodes `warnings = Vec::new()`. `5.3*`/`n/d*` on `MultipleVariables` become active text with `warnings: []`, and `A,B\n1,5,2,5\n` splits into 4 columns with no warning.
 - Detected by: `blind-searcher` (#73).
 
 ### F21: `table.importCsv` suppresses all `CoercedValue` warnings when `convert_x_time_unit` is set
-- Severity: P1 · State: open (reproducing/fixing in `engine-fix`)
-- Location: `crates/engine/src/cmd/table/import/csv.rs:305-309,651-656`
-- What the user sees: `.filter(|w| convert_unit.is_none() || w.kind != ImportWarningKind::CoercedValue)` drops unrelated warnings such as decimal-comma-split `CoercedValue` on `"Time,Y\n0:01,1,5\n0:02,2,5\n"`.
+- Severity: P1 · State: fixed (replaced blanket `CoercedValue` filter in both `replace: true` and new-sheet branches with narrow `is_xy_temporal_x_warning`; verified on 3-column `"Time,Y,Z\n0:01,1,5,2,5\n2024-01-05,3,5,4,5\n"`; 37/37 `core_suite` tests pass, clippy clean; note 2-column repro also hit **F27** in `format-core`)
+- Location: `crates/engine/src/cmd/table/import/csv.rs:305-309,651-656` (706 LOC)
+- What the user sees: `.filter(|w| convert_unit.is_none() || w.kind != ImportWarningKind::CoercedValue)` drops unrelated warnings such as decimal-comma-split `CoercedValue`.
 - Detected by: `blind-searcher` (#73).
 
 ### F22: Live `.xlsx` link with `has_row_titles: true` and `row_match: { column: 0, drop_column: true }` double-removes column 0
@@ -206,9 +207,15 @@
 - Detected by: `blind-searcher` (#73).
 
 ### F26: UI wizard/reshape commits drop `outcome.warnings` and re-serialize cells lossily
-- Severity: P2 · State: open
+- Severity: P2 · State: open (assigned to `plate-guard`)
 - Location: `crates/ui-egui/src/import_state/commit/mod.rs:218-355`, `commit/paste.rs:442-455`, `egui_shell/import_wizard/wizard_stages/preview.rs:726-749`
 - What the user sees: `ImportCommitMode::Wizard` and `ImportCommitMode::Reshape` never call `record_import_warnings*`; excluded empty cells serialize as `""`, unquoted `"NA"` re-parses as `Empty`, and excluded `"foo*"` loses its literal `*`.
 - Detected by: `blind-searcher` (#73).
+
+### F27: CSV `detect_decimal_comma_split_columns` misses split numeric column beside non-numeric X column
+- Severity: P2 · State: open (assigned to `format-guard`)
+- Location: `crates/format-core/src/csv/import.rs:885-895`
+- What the user sees: `"Time,Y\n0:01,1,5\n0:02,2,5\n"` with `delimiter: ','`, `decimal_separator: ','`, `header_rows: 1` emits zero warning because `"0:01"` is non-numeric so `unquoted + quoted == 2 == header_cols` despite `row.len() == 3 > header_cols == 2`.
+- Detected by: `engine-fix` (#92) verifying `blind-searcher`'s 2-column F21 repro.
 
 ## Final report
