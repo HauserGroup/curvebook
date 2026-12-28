@@ -1,8 +1,8 @@
 # 2026-12-28 · table-edits
 
 **Now:** ended 12:38 · deadline was 13:07 (extended by the user)
-**So far:** guard proven (7 of 7 known bugs) · 47 found, 5 fixed, 42 open
-**Decisions for you:** nine, in the final report
+**So far:** guard proven (7 of 7 known bugs) · 47 found, 8 fixed (F19, F28 and F42 after the run), 39 open
+**Decisions for you:** eight; the first of the nine in the final report is answered
 
 ## Log
 - 11:07 Started, 1 hour. `main` (`86dfa7eb3`) is green. No earlier runs are open.
@@ -31,6 +31,10 @@
 - 12:22 Checked the entry above one by one, and its wording is corrected: the probes report 88 *differences* on `main` and 64 on the fixed code, some of them harmless, such as inverted ratios. All 64 also occur on `main`; 62 are identical, and two are the curve fit of F9, which now goes wrong in another way.
 - 12:36 Both agents finished before 12:35. After removing duplicates, their reports give 21 new findings, F28 to F48. The engine findings F28 to F39 were reproduced with separate probes, with the same output on `main`. For the others, the click tests were run again or the printed output and the code were checked, as each entry says.
 - 12:38 Draft pull request completed; the extra worktrees and build folders of this run are removed. No code has changed since quick CI passed, so it was not repeated. Ended.
+
+After the run:
+- 12:49 The user chose to fix F19, F28 and F42 and to leave the other 39 open.
+- 13:33 All three fixed in `ada850d5a`. Their new cases were written first and failed on the old code: 5 of 14 guard tests, and the click test. They pass now. Quick CI: 3,212 of 3,213 tests pass (434 s). The one failure, `split_pane_paste_and_toggle_exclude_target_secondary_sheet_and_respect_freeze`, is not from this branch: the test pastes from the real macOS clipboard, so it fails whenever that holds text. The final report below describes the run as it ended and is unchanged.
 
 ## Findings
 
@@ -86,7 +90,7 @@ P1, rare. With levels "A | B" and "A" in one column and "B | C" and "C" in the o
 P1, `remap_graph.rs`. For a curve fit by group, the equation stores the curve number, which the edit renumbers as a column, and level reorders do not move it. Smallest case: equation of Lower (`data_set_index` 1), drawn as "Y = -0.0043 X + 15.19". After `table.insertColumn` at 0 the graph draws Middle's "Y = -0.0102 X + 13.03"; after a level reorder, Vehicle's. State: open, not in the guard.
 
 ### F19: A graph shows the *P* value of another pair when its result is frozen and a column is inserted
-P1, `remap_graph.rs`. The bracket follows its columns, but the frozen result keeps the old numbers, and the *P* value is looked up by number. Smallest case: column table, frozen one-way ANOVA with Bravo as control, bracket Bravo-Delta (*P* = 0.3590). After `table.insertColumn` at 2 the graph draws "P = 0.0001" over Bravo-Delta, which is the value for Bravo-Echo. With a frozen Tukey result, a bracket with *P* < 0.0001 shows 0.3930. The only warning is that the result is outdated. Inserting at 0 can also remove the bracket. Grouped tables are right. State: open, not in the guard.
+P1, `remap_graph.rs`. The bracket follows its columns, but the frozen result keeps the old numbers, and the *P* value is looked up by number. Smallest case: column table, frozen one-way ANOVA with Bravo as control, bracket Bravo-Delta (*P* = 0.3590). After `table.insertColumn` at 2 the graph draws "P = 0.0001" over Bravo-Delta, which is the value for Bravo-Echo. With a frozen Tukey result, a bracket with *P* < 0.0001 shows 0.3930. The only warning is that the result is outdated. Inserting at 0 can also remove the bracket. Grouped tables are right. State: fixed after the run, in the guard. The numbers of the pairs, values and curves inside a frozen result now move with the columns; the values stay. Not covered: converting a table so that a column becomes X leaves a frozen result as it was, which an existing test requires (see F24).
 
 ### F20: A Monte Carlo result follows another column when one is inserted
 P1, `remap_analysis.rs`. `tracked_scalars[].data_set_index` is never renumbered. Smallest case: XY table, regression on a random sample, tracked value "Bravo slope" with the rule "greater than 2". After `table.insertColumn` at 0 it measures Alfa, still under the name "Bravo slope", and the hit rate goes from 100% to 0%. Inserting at 1 makes it fail instead. Suspected by the blind searcher, proven here. State: open, not in the guard.
@@ -115,7 +119,7 @@ P1. Smallest case: `select_and_transform` to a column table by Dose, t test of V
 F28 to F48 were found by two agents that searched at the same time. Unless an entry says otherwise, each was reproduced with a separate probe and occurs in the same way on `main`. All are open and none is in the guard. "Column table" means Alfa, Bravo, Carla, Delta; "insert at 0" means a new first column.
 
 ### F28: A number quoted from a result switches to another group
-P1, `remap_analysis.rs` (`hook_references_sheet` handles only column titles) and `remap_graph.rs`. This covers `{{result:…}}` in graph text, fixed fit parameters and normalisation values taken from another result. Smallest case: the text "Bravo mean {{result:ds:1:mean}}" is drawn as "Bravo mean 14.5433"; after an insert at 0 as "Bravo mean 18.1576", which is Alfa's mean. A fit of Delta with Bravo's slope (1.7380) then uses Alfa's (1.1521). A level reorder does the same to curves by group. After an insert at 1 the graph shows the raw `{{result:ds:1:mean}}`.
+P1, `remap_analysis.rs` (`hook_references_sheet` handles only column titles) and `remap_graph.rs`. This covers `{{result:…}}` in graph text, fixed fit parameters and normalisation values taken from another result. Smallest case: the text "Bravo mean {{result:ds:1:mean}}" is drawn as "Bravo mean 14.5433"; after an insert at 0 as "Bravo mean 18.1576", which is Alfa's mean. A fit of Delta with Bravo's slope (1.7380) then uses Alfa's (1.1521). A level reorder does the same to curves by group. After an insert at 1 the graph shows the raw `{{result:ds:1:mean}}`. State: fixed after the run, in the guard, for values numbered by column (also through transformed copies) and by group (curve fits with one response, competing risks, two-group tests with a chosen group column; Kaplan-Meier uses the same code but has no case for a level reorder). Still open: a level reorder with several responses in one fit, or with group names that contain " | " (F17).
 
 ### F29: Analyses of a selected copy compare other groups when a column is inserted
 P1, `convert/mod.rs`, `transform_output_source_columns`. Smallest case: `select_and_transform` to a column table without a selection, one-way ANOVA with Bravo as control. Insert at 0: Alfa is the control. The command warns only that analyses "could not be automatically remapped", not that the control changed.
@@ -157,7 +161,7 @@ P2, function not traced. The legend for the columns E1 to E4 of a second table r
 P3, function not traced. The pinned label "Topaz" is not drawn after the row becomes Zinc, and nothing says so. Evidence: the agent's printed drawing; not repeated separately.
 
 ### F42: A formula typed before a column is inserted overwrites measured data
-P1, `crates/ui-egui/src/egui_shell/trailing_studio/mv_formula.rs`. Steps in the app: variables table, "+ New" in the inspector, type `[Response] * 2`, then insert a column before Dose. The button "Add Calculated Column" now reads "Apply Formula", and clicking it replaces the measured column Weight by the formula. One undo brings it back. Repeated by running the agent's click test again.
+P1, `crates/ui-egui/src/egui_shell/trailing_studio/mv_formula.rs`. Steps in the app: variables table, "+ New" in the inspector, type `[Response] * 2`, then insert a column before Dose. The button "Add Calculated Column" now reads "Apply Formula", and clicking it replaces the measured column Weight by the formula. One undo brings it back. Repeated by running the agent's click test again. State: fixed after the run, with a click test in `data_table_integrity.rs`. The draft stays with its variable, and "+ New" stays new.
 
 ### F43: The Passing-Bablok dialog names the wrong columns
 P1, `crates/ui-egui/src/egui_shell/stats_modals/nested_row_t.rs`. The chips count from the first Y column, the settings from X. For an analysis of X against Alfa the dialog shows "Ref X: Alfa" and "Method Y: Bravo" as chosen, even before any edit; after an insert at 0, "Ref X: New". Choosing "Ref X: Alfa" then compares New with Alfa. Repeated by running the agent's click test again.
@@ -183,8 +187,8 @@ P3, `crates/ui-egui/src/egui_shell/stats_modals/factorial_mv.rs`. "Topaz / Carla
 - Normalising to the first or last row uses another row after a sort, without a warning.
 
 ### Suspected, not proven
-- The picker for numbers from results, and the controls for role, level order and recoding beside the formula, seem to use the same stored positions as F42 and F45.
-- Simulation means and plotted distributions take numbers in the same way as F28.
+- The picker for numbers from results, and the controls for role, level order and recoding beside the formula, seem to use the same stored positions as F45.
+- Simulation means and plotted distributions take numbers in the same way as F28. The fix of F28 covers them too, but no case tests it.
 
 ## Final report
 
