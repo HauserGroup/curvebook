@@ -206,7 +206,7 @@ fn constant_groups_are_refused_by_welch_anova() {
     let sheet = col_sheet("c", &[("a", &v), ("b", &v), ("c", &v)]);
     let spec = OneWayAnovaSpec::for_method(OneWayMethod::WelchAnova);
     let err = run_kind(&sheet, AnalysisKind::OneWayAnova(spec)).unwrap_err();
-    assert!(matches!(err, StatsError::InvalidParameter { name: "group_sd", value: 0.0 }), "{err:?}");
+    assert!(matches!(err, StatsError::ZeroVarianceGroups { ref groups, .. } if groups == &["a", "b", "c"]), "{err:?}");
 }
 
 /// F does not change when the response is shifted or rescaled, so a small effect on a large baseline

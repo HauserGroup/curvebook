@@ -35,7 +35,9 @@ use super::contingency::{
 };
 use super::kappa::{cohens_kappa, fleiss_kappa};
 use super::ratios_nnt::{analyze_2x2_ratios, format_2x2_nnt_with_orientation};
-use super::types::{BarnardExactResult, ContingencyResult, KappaResult, McNemarResult};
+use super::types::{
+    BarnardExactResult, ContingencyResult, KappaResult, McNemarResult, append_excluded_cells_checklist, detect_percentages_as_counts_warning,
+};
 use curvebook_stats_core::CancellableStatsError;
 use curvebook_stats_core::common::{
     KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, checklist_item, ci_cell, enforce_summary_mode_matrix, init_result_sheet,
@@ -43,27 +45,6 @@ use curvebook_stats_core::common::{
     try_resolve_selected_indices, u64_count_cell, unpaired_observation_accounting,
 };
 use curvebook_stats_core::error::StatsError;
-
-fn append_excluded_cells_checklist(out: &mut ResultSheet, excluded_cells: usize, contingency_zero_coercion: bool) {
-    if excluded_cells == 0 {
-        return;
-    }
-    if contingency_zero_coercion {
-        out.checklist.push(checklist_item(
-            "Excluded contingency cells",
-            ChecklistStatus::Warn,
-            Some(format!("{excluded_cells} excluded cell(s) treated as 0")),
-            "Excluded cells in a contingency table were treated as count 0 for hypothesis tests and effect sizes, altering table totals and test statistics.",
-        ));
-    } else {
-        out.checklist.push(checklist_item(
-            "Excluded cells",
-            ChecklistStatus::Info,
-            Some(format!("{excluded_cells} excluded")),
-            "Excluded cells were omitted from the analysis.",
-        ));
-    }
-}
 
 fn count_parts_of_whole_series_cells(pow: &curvebook_doc::PartsOfWholeTable, series_idx: usize) -> (usize, usize, Vec<(String, usize)>) {
     let Some(ds) = pow.data_sets.get(series_idx) else {
@@ -495,6 +476,11 @@ fn run_contingency_analysis_inner(
     let (counts, accounting) = extract_contingency_matrix(table, &selected_cols)?;
     out.observation_accounting = Some(accounting);
     append_excluded_cells_checklist(&mut out, accounting.excluded_cells, true);
+    if let Ok((r_sums, c_sums, _)) = checked_table_margins(&counts)
+        && let Some((metric, explanation)) = detect_percentages_as_counts_warning(&r_sums, &c_sums)
+    {
+        out.checklist.push(checklist_item("Possible percentages entered as counts", ChecklistStatus::Warn, Some(metric), explanation));
+    }
 
     match cont_spec.method {
         ContingencyMethod::CohenKappa { weighting } => {

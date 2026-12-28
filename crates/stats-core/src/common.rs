@@ -27,7 +27,10 @@ pub use curvebook_doc::{
 use curvebook_math::sum::NeumaierSum;
 use curvebook_math::{ConfidenceLevel, SafeClamp, normalize_zero};
 
-pub use crate::assumptions::{SurvivalFollowupSummary, append_small_sample_note, append_uncheckable_assumptions};
+pub use crate::assumptions::{
+    SurvivalFollowupSummary, ZERO_VARIANCE_GROUP_TITLE, append_small_sample_note, append_uncheckable_assumptions,
+    append_zero_variance_groups_warning, constant_sample_value, detect_zero_variance_slices, detect_zero_variance_summaries,
+};
 use crate::error::StatsError;
 pub use crate::series_extract::{
     DescriptiveSeriesExtraction, IndexedIntervalSummarySeries, IndexedPooledSeries, IndexedRawSeries, IndexedSpreadOnlySeries,

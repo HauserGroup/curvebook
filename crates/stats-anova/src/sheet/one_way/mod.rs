@@ -18,7 +18,8 @@ use curvebook_doc::{
 use crate::nonparametric::kruskal_wallis_test;
 use crate::one_way::{ordinary_one_way_from_summary, trimmed_means_one_way_anova, unequal_variance_one_way_anova};
 use curvebook_stats_core::common::{
-    TabBuilder, append_ignored_text_checklist_and_footnote, append_small_sample_note, append_uncheckable_assumptions, checklist_item, count_cell,
+    TabBuilder, append_ignored_text_checklist_and_footnote, append_small_sample_note, append_uncheckable_assumptions,
+    append_zero_variance_groups_warning, checklist_item, count_cell, detect_zero_variance_slices, detect_zero_variance_summaries,
     enforce_summary_mode_matrix, init_result_sheet, num_cell, p_cell_at_alpha, push_scalar, rank_with_ties, record_omitted_row_reason,
     sanitize_result_sheet_floats, unpaired_observation_accounting,
 };
@@ -78,7 +79,6 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
                 }));
             }
             out.tabs.push(main_tab);
-            out.tabs.push(build_variance_homogeneity_tab(&res.variance_tests, is_summary, p_fmt, confidence.alpha()));
             append_one_way_multiplicity(
                 &mut out,
                 &group_inputs,
@@ -87,6 +87,7 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
                 p_fmt,
                 confidence,
             )?;
+            out.tabs.push(build_variance_homogeneity_tab(&res.variance_tests, is_summary, p_fmt, confidence.alpha()));
             append_one_way_checklist(&mut out, &res, &raw_slices_owned, false, confidence.alpha());
         }
         OneWayMethod::WelchAnova => emit_unequal_var_one_way(
@@ -249,7 +250,6 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
             ));
             out.tabs.push(main_tab);
             out.tabs.push(build_lognormal_group_summary_tab("group-geometric-means", "Group geometric means", &group_inputs));
-            out.tabs.push(build_variance_homogeneity_tab(&res.variance_tests, false, p_fmt, confidence.alpha()));
             append_one_way_multiplicity(
                 &mut out,
                 &group_inputs,
@@ -259,6 +259,7 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
                 confidence,
             )?;
             augment_pairwise_tabs_with_lognormal_ratios(&mut out, confidence);
+            out.tabs.push(build_variance_homogeneity_tab(&res.variance_tests, false, p_fmt, confidence.alpha()));
             append_one_way_checklist(&mut out, &res, &raw_slices_owned, false, confidence.alpha());
         }
         OneWayMethod::LognormalWelch => emit_unequal_var_one_way(
@@ -371,6 +372,23 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
     } else {
         raw_slices_owned.iter().map(Vec::len).collect()
     };
+    let is_lognormal = matches!(anova_spec.method, OneWayMethod::LognormalOrdinary | OneWayMethod::LognormalWelch | OneWayMethod::LognormalWelchBf);
+    let zero_var_groups = if is_summary {
+        detect_zero_variance_summaries(group_inputs.iter().map(|g| (g.label.as_str(), g.n, g.mean, g.sd)))
+    } else {
+        let mut detected =
+            detect_zero_variance_slices(group_inputs.iter().zip(raw_slices_owned.iter()).map(|(g, s)| (g.label.as_str(), s.as_slice())));
+        if is_lognormal {
+            for (_, _, val) in &mut detected {
+                let raw_val = val.exp();
+                if raw_val.is_finite() {
+                    *val = raw_val;
+                }
+            }
+        }
+        detected
+    };
+    append_zero_variance_groups_warning(&mut out.checklist, &zero_var_groups);
     let analyzed_total: usize = group_ns.iter().sum();
     let ignored_total: usize = ignored_non_numeric.iter().map(|(_, c)| *c).sum();
     out.observation_accounting = Some(unpaired_observation_accounting(analyzed_total, ignored_total, excluded_cells));
@@ -401,6 +419,15 @@ fn emit_unequal_var_one_way(ctx: UnequalVarOneWayCtx<'_>, is_lognormal: bool, in
     } else {
         ordinary_one_way_from_summary(group_inputs, confidence)?
     };
+    if !raw_slices_owned.is_empty() {
+        let zero_var = detect_zero_variance_slices(group_inputs.iter().zip(raw_slices_owned.iter()).map(|(g, s)| (g.label.as_str(), s.as_slice())));
+        if !zero_var.is_empty() {
+            return Err(StatsError::ZeroVarianceGroups {
+                context: if is_lognormal { "Lognormal Welch/Brown-Forsythe one-way ANOVA" } else { "Welch/Brown-Forsythe one-way ANOVA" },
+                groups: zero_var.into_iter().map(|(label, _, _)| label).collect(),
+            });
+        }
+    }
     let uv = unequal_variance_one_way_anova(group_inputs)?;
     push_scalar(out, "Welch W", None, uv.welch_w);
     if !include_brown_forsythe {
@@ -461,45 +488,50 @@ fn emit_unequal_var_one_way(ctx: UnequalVarOneWayCtx<'_>, is_lognormal: bool, in
             "Brown-Forsythe and Bartlett variance homogeneity tests are not computable when any group has fewer than 2 observations."
         });
     }
-    out.tabs.push(uv_tab.build());
-
     if anova_spec.compute_effect_sizes {
-        push_scalar(out, "Eta squared", None, base.effect_sizes.eta_squared);
-        push_scalar(out, "Omega squared", None, base.effect_sizes.omega_squared);
-        let (eta_lbl, omega_lbl, f_lbl, es_note) = if is_lognormal {
-            (
-                "Eta squared (ln scale, descriptive)",
-                "Omega squared (ln scale, descriptive)",
-                "Cohen's f (ln scale, descriptive)",
-                "Classical log-scale variance-explained effect sizes reported as descriptive supplements alongside Lognormal Welch's ANOVA.",
+        // SP1.1 / SPD7 / pitfalls.md #10: Omit un-intervaled omnibus eta^2 / omega^2 from Welch
+        // one-way output; classical noncentral-F intervals assume equal variances and do not apply
+        // under Welch. Name only the pairwise follow-up procedure that actually ran.
+        let executed_posthoc = crate::posthoc::executed_one_way_multiplicity_method(anova_spec);
+        let has_pairwise_cis = executed_posthoc != curvebook_doc::MultiplicityMethod::None
+            && executed_posthoc.interval_coverage() != curvebook_doc::IntervalCoverage::Omitted
+            && anova_spec.multiplicity.report_confidence_intervals;
+        let contrast_unit = if is_lognormal { "geometric mean ratios" } else { "mean differences" };
+        let ci_suffix = if has_pairwise_cis { " with confidence intervals" } else { "" };
+        let pairwise_clause = match executed_posthoc {
+            curvebook_doc::MultiplicityMethod::GamesHowell => {
+                format!("pairwise Games-Howell {contrast_unit}{ci_suffix} carry effect-size inference.")
+            }
+            curvebook_doc::MultiplicityMethod::HolmBonferroni | curvebook_doc::MultiplicityMethod::HolmSidak => {
+                format!("pairwise Holm-Welch {contrast_unit}{ci_suffix} carry effect-size inference.")
+            }
+            curvebook_doc::MultiplicityMethod::LinearTrend => String::from("the Welch linear-trend contrast carries effect-size inference."),
+            curvebook_doc::MultiplicityMethod::None => {
+                format!("pairwise unequal-variance {contrast_unit} carry effect-size inference when follow-up comparisons are enabled.")
+            }
+            _ => format!("pairwise unequal-variance {contrast_unit}{ci_suffix} carry effect-size inference."),
+        };
+        let es_omission_note = if is_lognormal {
+            format!(
+                "Omnibus log-scale eta squared and omega squared are omitted under Lognormal Welch's ANOVA because equal-variance noncentral-F confidence intervals do not apply under heteroscedasticity; {pairwise_clause}"
             )
         } else {
-            (
-                "Eta squared (descriptive)",
-                "Omega squared (descriptive)",
-                "Cohen's f (descriptive)",
-                "Classical variance-explained effect sizes reported as descriptive supplements alongside Welch's ANOVA.",
+            format!(
+                "Omnibus eta squared and omega squared are omitted under Welch's ANOVA because equal-variance noncentral-F confidence intervals do not apply under heteroscedasticity; {pairwise_clause}"
             )
         };
-        out.tabs.push(
-            TabBuilder::new("effect-sizes", "Effect sizes", ResultTabKind::Diagnostics)
-                .headers(["Estimate"])
-                .row(eta_lbl, [num_cell(base.effect_sizes.eta_squared)])
-                .row(omega_lbl, [num_cell(base.effect_sizes.omega_squared)])
-                .row(f_lbl, [num_cell(base.effect_sizes.cohens_f)])
-                .footnote(es_note)
-                .build(),
-        );
+        uv_tab.push_footnote(es_omission_note);
     }
+    out.tabs.push(uv_tab.build());
+
     if is_lognormal {
         out.tabs.push(build_lognormal_group_summary_tab("group-geometric-means", "Group geometric means", group_inputs));
     }
-    out.tabs.push(build_variance_homogeneity_tab(&base.variance_tests, is_summary, p_fmt, confidence.alpha()));
-
     append_welch_multiplicity(out, group_inputs, &base, &anova_spec.multiplicity, p_fmt, confidence)?;
     if is_lognormal {
         augment_pairwise_tabs_with_lognormal_ratios(out, confidence);
     }
+    out.tabs.push(build_variance_homogeneity_tab(&base.variance_tests, is_summary, p_fmt, confidence.alpha()));
     append_one_way_checklist(out, &base, raw_slices_owned, true, confidence.alpha());
     Ok(())
 }

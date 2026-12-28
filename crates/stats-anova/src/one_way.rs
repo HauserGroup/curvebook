@@ -285,12 +285,17 @@ pub fn unequal_variance_one_way_anova(groups: &[GroupComparisonInput]) -> Result
     let mut se_min = f64::INFINITY;
     let mut total_n = 0.0_f64;
 
+    let mut zero_var_groups = Vec::new();
     for g in groups {
         if !g.n.is_finite() || g.n < 2.0 || g.n.fract() != 0.0 {
             return Err(StatsError::InvalidParameter { name: "group_n", value: g.n });
         }
-        if !g.mean.is_finite() || !g.sd.is_finite() || g.sd <= 0.0 {
+        if !g.mean.is_finite() || !g.sd.is_finite() || g.sd < 0.0 {
             return Err(StatsError::InvalidParameter { name: "group_sd", value: g.sd });
+        }
+        if g.sd == 0.0 {
+            zero_var_groups.push(g.label.clone());
+            continue;
         }
         s_max = s_max.max(g.sd);
         let se_i = g.sd / g.n.sqrt();
@@ -298,6 +303,9 @@ pub fn unequal_variance_one_way_anova(groups: &[GroupComparisonInput]) -> Result
             se_min = se_min.min(se_i);
         }
         total_n += g.n;
+    }
+    if !zero_var_groups.is_empty() {
+        return Err(StatsError::ZeroVarianceGroups { context: "Welch/Brown-Forsythe one-way ANOVA", groups: zero_var_groups });
     }
 
     // Scale Welch precision weights by `se_min = min_i(sd_i / sqrt(n_i))` so every

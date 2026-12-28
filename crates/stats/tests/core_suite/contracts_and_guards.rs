@@ -335,10 +335,15 @@ fn audit_66_mv_label_and_categorical_role_isolation() {
     let os_k = AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::OneSampleT { hypothetical: 0.0 }, ..Default::default() });
     assert!(matches!(run_kind_sel(&mv_lbl, os_k.clone(), vec![0, 1, 2]), Err(StatsError::InvalidParameter { name: "selected_data_sets", .. })));
     assert!(matches!(run_kind_sel(&mv_lbl, os_k.clone(), vec![0]), Err(StatsError::InvalidParameter { name: "selected_data_sets", .. })));
-    assert_close(cell_num(&tab_by_id(&run_kind_sel(&mv_lbl, os_k, vec![0, 1]).unwrap(), "one-sample-t").rows[1][0]), 2.5, 1e-12, "1s skips Label");
     assert_close(
-        cell_num(
-            &tab_by_id(
+        cell_num(row_cell(tab_by_id(&run_kind_sel(&mv_lbl, os_k, vec![0, 1]).unwrap(), "one-sample-t"), "Sample mean", 0)),
+        2.5,
+        1e-12,
+        "1s skips Label",
+    );
+    assert_close(
+        cell_num(row_cell(
+            tab_by_id(
                 &run_kind(
                     &mv_lbl,
                     AnalysisKind::TwoGroupComparison(TwoGroupSpec {
@@ -349,9 +354,10 @@ fn audit_66_mv_label_and_categorical_role_isolation() {
                 )
                 .unwrap(),
                 "one-sample-t",
-            )
-            .rows[1][0],
-        ),
+            ),
+            "Sample mean",
+            0,
+        )),
         1001.5,
         1e-12,
         "explicit mv_response_column=0",

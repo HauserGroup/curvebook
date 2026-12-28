@@ -92,10 +92,6 @@ pub(super) fn populate_mann_whitney_sheet(res: &mut ResultSheet, pair: GroupPair
     let alpha = conf.alpha();
     let alt_label = two_group_rank_alt_label(out.alternative);
     let mut tab = KvTabBuilder::new("mann-whitney", "Mann-Whitney test", ResultTabKind::MainSummary, format!("{lbl_a} vs. {lbl_b}"))
-        .p("P value", out.p_value, p_fmt, alpha)
-        .text("Hypothesis alternative", alt_label)
-        .boolean("Exact P used", out.exact_p_used)
-        .num("Mann-Whitney U", out.u_min)
         .num("Hodges-Lehmann median diff.", out.hodges_lehmann_diff);
     let hl_warn = format_hl_ci_row_and_warn(
         &mut tab,
@@ -109,7 +105,11 @@ pub(super) fn populate_mann_whitney_sheet(res: &mut ResultSheet, pair: GroupPair
     let pct = conf.percent();
     tab.push_num("Cliff's delta (dominance)", out.cliffs_delta)
         .push_opt_ci(format!("{pct}% CI of Cliff's delta"), out.cliffs_delta_ci)
-        .push_num("Rank-biserial r (= Cliff's delta)", out.rank_biserial_r);
+        .push_num("Rank-biserial r (= Cliff's delta)", out.rank_biserial_r)
+        .push_num("Mann-Whitney U", out.u_min)
+        .push_p("P value", out.p_value, p_fmt, alpha)
+        .push_boolean("Exact P used", out.exact_p_used)
+        .push_text("Hypothesis alternative", alt_label);
     if out.cliffs_delta_ci.is_none() {
         tab.push_footnote(
             "Asymptotic Cliff's delta CI (Cliff 1996) is omitted because group sizes are < 2, groups are completely separated (|delta| = 1), or all observations are tied.",
@@ -177,13 +177,13 @@ pub(super) fn populate_brunner_munzel_sheet(res: &mut ResultSheet, pair: GroupPa
         AlternativeHypothesis::Less => "One-sided: Less (H1: p < 0.5, A > B)",
     };
     let mut tab = KvTabBuilder::new("brunner-munzel", "Brunner-Munzel test", ResultTabKind::MainSummary, format!("{lbl_a} vs. {lbl_b}"))
-        .p("P value", out.p_value, p_fmt, alpha)
-        .text("Hypothesis alternative", alt_label)
-        .num("Brunner-Munzel W", out.statistic)
-        .num("Degrees of freedom (df)", out.df)
         .num("Relative effect (p_hat = P(A < B) + 0.5*P(A = B))", out.relative_effect)
         .num("SE of relative effect", out.se_p_hat)
         .ci(format!("{pct}% CI of relative effect"), out.relative_effect_ci.0, out.relative_effect_ci.1)
+        .num("Brunner-Munzel W", out.statistic)
+        .num("Degrees of freedom (df)", out.df)
+        .p("P value", out.p_value, p_fmt, alpha)
+        .text("Hypothesis alternative", alt_label)
         .num("Placement variance S1^2", out.s1_sq)
         .num("Placement variance S2^2", out.s2_sq);
     if out.permutation_p_value.is_some() {
@@ -280,12 +280,6 @@ pub(super) fn populate_wilcoxon_paired_sheet(res: &mut ResultSheet, pair: GroupP
     let alpha = conf.alpha();
     let alt_label = two_group_rank_alt_label(out.alternative);
     let mut tab = KvTabBuilder::new("wilcoxon-paired", "Wilcoxon matched-pairs test", ResultTabKind::MainSummary, format!("{lbl_a} vs. {lbl_b}"))
-        .p("P value", out.p_value, p_fmt, alpha)
-        .text("Hypothesis alternative", alt_label)
-        .boolean("Exact P used", out.exact_p_used)
-        .num("Sum of positive ranks (W+)", out.w_plus)
-        .num("Sum of negative ranks (W-)", out.w_minus)
-        .num("Median of paired differences", out.sample_median_diff)
         .num("Hodges-Lehmann pseudomedian", out.hodges_lehmann_pseudomedian);
     res.p_value_method = Some(if out.exact_p_used {
         curvebook_doc::RuntimePValueMethod::ExactSignedRank
@@ -301,7 +295,13 @@ pub(super) fn populate_wilcoxon_paired_sheet(res: &mut ResultSheet, pair: GroupP
         wilcoxon_max_achievable_coverage_percent(out.n_pairs),
         conf,
     );
-    tab.push_num("Rank-biserial r (descriptive)", out.rank_biserial_r);
+    tab.push_num("Median of paired differences", out.sample_median_diff)
+        .push_num("Rank-biserial r (descriptive)", out.rank_biserial_r)
+        .push_num("Sum of positive ranks (W+)", out.w_plus)
+        .push_num("Sum of negative ranks (W-)", out.w_minus)
+        .push_p("P value", out.p_value, p_fmt, alpha)
+        .push_boolean("Exact P used", out.exact_p_used)
+        .push_text("Hypothesis alternative", alt_label);
     tab.push_footnote(
         "Paired rank-biserial r = (W+ - W-) / (W+ + W-) is reported as a descriptive rank-sum supplement; inferential uncertainty is provided by the Hodges-Lehmann pseudomedian CI.",
     );
@@ -387,15 +387,15 @@ pub(super) fn populate_paired_sign_sheet(res: &mut ResultSheet, pair: GroupPairM
     let pair_hdr = format!("{lbl_a} vs. {lbl_b}");
     let alt_label = two_group_rank_alt_label(out.alternative);
     let mut tab = KvTabBuilder::new("paired-sign-test", "Paired sign test", ResultTabKind::MainSummary, pair_hdr.clone())
-        .p("P value", out.p_value, p_fmt, alpha)
-        .text("Hypothesis alternative", alt_label)
         .num("Median difference (A - B)", out.median_difference)
         .opt_ci(format!("{}% CI of median difference", conf.percent()), out.ci)
         .opt_num("Median CI actual confidence (%)", out.ci_actual_confidence_percent)
         .count("Positive differences (n+)", out.n_positive)
         .count("Negative differences (n-)", out.n_negative)
         .count("Zero ties (n0)", out.n_ties)
-        .count("Effective pairs (n+ + n-)", out.n_nonzero);
+        .count("Effective pairs (n+ + n-)", out.n_nonzero)
+        .p("P value", out.p_value, p_fmt, alpha)
+        .text("Hypothesis alternative", alt_label);
     if out.alternative != AlternativeHypothesis::TwoSided {
         tab.push_footnote(format!("Evaluated for the pre-specified directional alternative: {alt_label}."));
     }
@@ -444,11 +444,6 @@ pub(super) fn populate_one_sample_w_sheet(res: &mut ResultSheet, label: &str, ou
     let alpha = conf.alpha();
     let alt_label = one_sample_wilcoxon_alt_label(out.alternative);
     let mut tab = KvTabBuilder::new("one-sample-w", "One-sample Wilcoxon test", ResultTabKind::MainSummary, label)
-        .num("Hypothetical median", out.hypothetical_median)
-        .num("Sample median", out.sample_median)
-        .num("W statistic (W+ - W-)", out.w_stat)
-        .p("P value", out.p_value, p_fmt, alpha)
-        .text("Hypothesis alternative", alt_label)
         .num("Hodges-Lehmann pseudomedian", out.pseudomedian_hl);
     let hl_warn = format_hl_ci_row_and_warn(
         &mut tab,
@@ -459,6 +454,11 @@ pub(super) fn populate_one_sample_w_sheet(res: &mut ResultSheet, label: &str, ou
         wilcoxon_max_achievable_coverage_percent(out.n_total),
         conf,
     );
+    tab.push_num("Sample median", out.sample_median)
+        .push_num("Hypothetical median", out.hypothetical_median)
+        .push_num("W statistic (W+ - W-)", out.w_stat)
+        .push_p("P value", out.p_value, p_fmt, alpha)
+        .push_text("Hypothesis alternative", alt_label);
     if out.alternative != AlternativeHypothesis::TwoSided {
         tab.push_footnote(format!("Evaluated for the pre-specified directional alternative: {alt_label}."));
     }

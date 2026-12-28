@@ -1,19 +1,19 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use curvebook_doc::{FactorialComparisonFamilyMode, MultiplicityMethod, MultiplicitySpec, PValueFormat, ResultSheet};
-use curvebook_math::ConfidenceLevel;
+use curvebook_doc::{ChecklistStatus, FactorialComparisonFamilyMode, MultiplicityMethod, MultiplicitySpec, PValueFormat, ResultSheet};
+use curvebook_math::{ConfidenceLevel, SafeClamp};
 
 use super::families::{
-    ContrastFamilyEval, CriticalValueMemo, FactorialFamilyTarget, SimpleEffectsSpec, collect_factor_pairs, compare_contrast_family_with_memo,
+    ContrastFamilyEval, CriticalValueMemo, PairwiseTabOpts, SimpleEffectsSpec, collect_factor_pairs, compare_contrast_family_with_memo,
     compare_independent_contrast_family, compare_independent_contrast_family_with_memo, eval_scheffe_contrast_entries, eval_tukey_contrast_entries,
-    is_contrast_count_multiplicity_method, is_unequal_variance_method, push_pairwise_outputs_with_footnote, resolve_factorial_family_target,
+    is_contrast_count_multiplicity_method, is_unequal_variance_method, push_pairwise_outputs_with_footnote, push_pairwise_outputs_with_opts,
     run_simple_effects_for_pair, validate_dunnett_ctrl,
 };
 use super::{ContrastEstimate, FactorialPostHocContext, NamedSliceContrast, enumerate_cartesian};
 use crate::factorial::FactorialObservations;
 use crate::results::FactorialAnovaResult;
 use curvebook_stats_core::error::StatsError;
-use curvebook_stats_core::multiplicity::{MultiplicityProcedure, PairwiseComparisonDetail};
+use curvebook_stats_core::multiplicity::{MultiplicityProcedure, PairwiseComparisonDetail, PerSliceFamilyMeta};
 
 /// Note which level of factors 0 and 1 each simple-effect group number stands for.
 pub(super) fn record_simple_effect_cells(
@@ -25,6 +25,147 @@ pub(super) fn record_simple_effect_cells(
     for (group, target_level) in groups {
         let (row, column) = if cfg.target_factor == 0 { (target_level, cond_level) } else { (cond_level, target_level) };
         out.comparison_cells.push(curvebook_doc::ComparisonCell { group, cell: curvebook_doc::ComparedCell { row, column } });
+    }
+}
+
+/// Canonical `ChecklistItem.assumption` title for the Gelman & Stern (2006) simple-effects vs.
+/// interaction note (`#2.5`, `SP1.4`, `SP1.5`, `SP10.1`).
+pub(crate) const SIMPLE_EFFECTS_INTERACTION_NOTE_TITLE: &str = "Simple effects vs. interaction";
+
+fn format_threshold_alpha(alpha: f64) -> String {
+    if alpha > 0.0 && alpha < 1e-4 {
+        return curvebook_math::format_adaptive_scalar(alpha, 4);
+    }
+    let raw = format!("{alpha:.6}");
+    let trimmed = raw.trim_end_matches('0').trim_end_matches('.');
+    if trimmed.is_empty() { String::from("0") } else { String::from(trimmed) }
+}
+
+/// Emit the Gelman & Stern (2006) note as a single `ChecklistStatus::Info` item and return the
+/// matching tab footnote ONLY WHEN:
+/// (a) omnibus two-way `interaction_p` is `Some(p_int)` with finite `p_int >= alpha`, AND
+/// (b) for the same pairwise comparison `(i, j)` across levels of the conditioning factor, at least
+///     one slice has reported `P < pair_alpha` and another slice has reported `P >= pair_alpha`.
+///
+/// Reference: Gelman, A., & Stern, H. (2006). The difference between "significant" and "not
+/// significant" is not itself statistically significant. *The American Statistician*, 60(4),
+/// 328–331. `doi:10.1198/000313006X152649`.
+pub(crate) fn maybe_emit_simple_effects_interaction_note(
+    out: &mut ResultSheet,
+    interaction_p: Option<f64>,
+    pair_keys: &[(usize, usize)],
+    details: &[PairwiseComparisonDetail],
+    alpha: f64,
+    pair_alpha: f64,
+    p_fmt: PValueFormat,
+) -> Option<String> {
+    let p_int = interaction_p.filter(|p| p.is_finite() && *p >= alpha)?;
+    let mut by_pair: BTreeMap<(usize, usize), (bool, bool)> = BTreeMap::new();
+    for (&(a, b), d) in pair_keys.iter().zip(details.iter()) {
+        if !d.adjusted_p_or_q.is_finite() {
+            continue;
+        }
+        let key = (a.min(b), a.max(b));
+        let entry = by_pair.entry(key).or_insert((false, false));
+        if d.adjusted_p_or_q < pair_alpha {
+            entry.0 = true;
+        } else {
+            entry.1 = true;
+        }
+    }
+    if !by_pair.values().any(|&(has_sig, has_nonsig)| has_sig && has_nonsig) {
+        return None;
+    }
+    let p_clause = curvebook_stats_core::common::format_p_clause_from_str("P", &p_fmt.format_p(p_int));
+    let alpha_str = format_threshold_alpha(pair_alpha);
+    let note = format!(
+        "One slice comparison crossed the P < {alpha_str} threshold while another did not; the interaction test ({p_clause}) directly evaluates whether the effect differs across levels (Gelman & Stern, 2006)."
+    );
+    if !out.checklist.iter().any(|c| c.assumption == SIMPLE_EFFECTS_INTERACTION_NOTE_TITLE) {
+        out.checklist.push(curvebook_stats_core::common::checklist_item(
+            SIMPLE_EFFECTS_INTERACTION_NOTE_TITLE,
+            ChecklistStatus::Info,
+            Some(format!("Interaction {p_clause}")),
+            note.clone(),
+        ));
+    }
+    Some(note)
+}
+
+enum FactorialFamilyTarget {
+    Control { factor: usize, control: usize },
+    SelectedPairs { factor: usize, pairs: Vec<(usize, usize)> },
+}
+
+impl FactorialFamilyTarget {
+    const fn factor(&self) -> usize {
+        match self {
+            Self::Control { factor, .. } | Self::SelectedPairs { factor, .. } => *factor,
+        }
+    }
+
+    fn pair_indices(&self, k_var: usize) -> Vec<(usize, usize)> {
+        match self {
+            Self::Control { control, .. } => (0..k_var).filter(|&tr| tr != *control).map(|tr| (tr, *control)).collect(),
+            Self::SelectedPairs { pairs, .. } => pairs.clone(),
+        }
+    }
+}
+
+fn resolve_factorial_family_target(
+    obs: &FactorialObservations,
+    mult_spec: &MultiplicitySpec,
+    control_factor: Option<usize>,
+) -> Result<Option<FactorialFamilyTarget>, StatsError> {
+    match curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(mult_spec)? {
+        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::AllPairs => Ok(None),
+        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::ControlVsAll(control_column) => {
+            let target_f = match control_factor {
+                Some(f) => {
+                    let Some(levels) = obs.factor_levels.get(f) else {
+                        return Err(StatsError::InvalidParameter { name: "control_factor", value: f as f64 });
+                    };
+                    if levels.len() < 2 {
+                        return Err(StatsError::InvalidParameter { name: "control_factor", value: f as f64 });
+                    }
+                    if control_column >= levels.len() {
+                        return Err(StatsError::InvalidParameter { name: "control_column", value: control_column as f64 });
+                    }
+                    f
+                }
+                None => obs
+                    .factor_levels
+                    .iter()
+                    .enumerate()
+                    .find_map(|(f_idx, levels)| (levels.len() >= 2 && control_column < levels.len()).then_some(f_idx))
+                    .ok_or(StatsError::InvalidParameter { name: "control_column", value: control_column as f64 })?,
+            };
+            Ok(Some(FactorialFamilyTarget::Control { factor: target_f, control: control_column }))
+        }
+        curvebook_stats_core::multiplicity::MultiplicityFamilySelection::SelectedPairs(pairs) => {
+            let max_idx = pairs.iter().map(|&(a, b)| a.max(b)).max().unwrap_or(0);
+            let target_f = match control_factor {
+                Some(f) => {
+                    let Some(levels) = obs.factor_levels.get(f) else {
+                        return Err(StatsError::InvalidParameter { name: "control_factor", value: f as f64 });
+                    };
+                    if levels.len() < 2 {
+                        return Err(StatsError::InvalidParameter { name: "control_factor", value: f as f64 });
+                    }
+                    if max_idx >= levels.len() {
+                        return Err(StatsError::InvalidParameter { name: "selected_pairs", value: max_idx as f64 });
+                    }
+                    f
+                }
+                None => obs
+                    .factor_levels
+                    .iter()
+                    .enumerate()
+                    .find_map(|(f_idx, levels)| (levels.len() >= 2 && max_idx < levels.len()).then_some(f_idx))
+                    .ok_or(StatsError::InvalidParameter { name: "selected_pairs", value: max_idx as f64 })?,
+            };
+            Ok(Some(FactorialFamilyTarget::SelectedPairs { factor: target_f, pairs: pairs.to_vec() }))
+        }
     }
 }
 
@@ -255,6 +396,8 @@ pub(crate) struct FactorialMultiplicityOpts<'a> {
     pub(crate) swap_direction: bool,
     pub(crate) p_fmt: PValueFormat,
     pub(crate) confidence: ConfidenceLevel,
+    /// Omnibus two-way interaction *P* value (`None` when no interaction term is in the model or when `n_factors != 2`).
+    pub(crate) two_way_interaction_p: Option<f64>,
 }
 
 #[derive(Clone, Copy)]
@@ -263,6 +406,14 @@ struct SliceEvalOpts<'a> {
     confidence: ConfidenceLevel,
     swap_direction: bool,
     per_slice: bool,
+    two_way_interaction_p: Option<f64>,
+}
+
+struct SliceEvalOutcome {
+    details: Vec<PairwiseComparisonDetail>,
+    pair_keys: Vec<(usize, usize)>,
+    slice_meta: PerSliceFamilyMeta,
+    extra_note: Option<String>,
 }
 
 fn evaluate_target_factor_slices(
@@ -271,12 +422,17 @@ fn evaluate_target_factor_slices(
     target_f: usize,
     target_pairs: &[(usize, usize)],
     opts: SliceEvalOpts<'_>,
-) -> Result<(Vec<PairwiseComparisonDetail>, usize, Option<String>), StatsError> {
-    let SliceEvalOpts { mult_spec, confidence, swap_direction, per_slice } = opts;
+) -> Result<SliceEvalOutcome, StatsError> {
+    let SliceEvalOpts { mult_spec, confidence, swap_direction, per_slice, .. } = opts;
     let n_factors = obs.factor_levels.len();
     let k_var = obs.factor_levels[target_f].len();
     if k_var < 2 || target_pairs.is_empty() {
-        return Ok((Vec::new(), 0, None));
+        return Ok(SliceEvalOutcome {
+            details: Vec::new(),
+            pair_keys: Vec::new(),
+            slice_meta: PerSliceFamilyMeta { n_slices: 0, max_slice_comparisons: 0 },
+            extra_note: None,
+        });
     }
     let unequal = is_unequal_variance_method(mult_spec.method);
     let radices: Vec<usize> = obs.factor_levels.iter().map(Vec::len).collect();
@@ -320,9 +476,16 @@ fn evaluate_target_factor_slices(
         }
     }
     if slice_groups.is_empty() {
-        return Ok((Vec::new(), 0, None));
+        return Ok(SliceEvalOutcome {
+            details: Vec::new(),
+            pair_keys: Vec::new(),
+            slice_meta: PerSliceFamilyMeta { n_slices: 0, max_slice_comparisons: 0 },
+            extra_note: None,
+        });
     }
     let n_slices = slice_groups.len();
+    let max_slice_comparisons = slice_groups.iter().map(|(_, pairs)| pairs.len()).max().unwrap_or(0);
+    let pair_keys: Vec<(usize, usize)> = slice_groups.iter().flat_map(|(_, pairs)| pairs.iter().map(|&(i, j, _)| (i, j))).collect();
     let mut extra_note: Option<String> = None;
     let mut details = if !per_slice && is_contrast_count_multiplicity_method(mult_spec.method) {
         let mut flat_refs = Vec::new();
@@ -367,7 +530,7 @@ fn evaluate_target_factor_slices(
     if swap_direction {
         apply_swap_direction(&mut details, MultiplicityProcedure::from(mult_spec.method));
     }
-    Ok((details, n_slices, extra_note))
+    Ok(SliceEvalOutcome { details, pair_keys, slice_meta: PerSliceFamilyMeta { n_slices, max_slice_comparisons }, extra_note })
 }
 
 /// Maximum number of pairwise cell comparisons allowed in a single grand family (CB-786).
@@ -493,6 +656,32 @@ fn factorial_factor_order(n_factors: usize) -> Vec<usize> {
     }
 }
 
+fn maybe_append_per_slice_fwer_upper_bound(
+    out: &mut ResultSheet,
+    f_name: &str,
+    n_slices: usize,
+    mult_spec: &MultiplicitySpec,
+    confidence: ConfidenceLevel,
+) -> Option<String> {
+    if n_slices < 2 || mult_spec.method.is_fdr() || mult_spec.method.is_unadjusted() {
+        return None;
+    }
+    let alpha = mult_spec.effective_significance_alpha(confidence.alpha());
+    let expected_fp_families = (n_slices as f64) * alpha;
+    let fwer_upper_bound = expected_fp_families.clamp_or_lo(0.0, 1.0);
+    let note = format!(
+        "Per-slice adjustment controls FWER within each of the {n_slices} separate slice families at alpha = {alpha:.4}, not across the whole table: under the global null, the expected number of false-positive families is S * alpha = {expected_fp_families:.4}, and the table-wide FWER upper bound is <= {fwer_upper_bound:.4} ({:.1}%).",
+        100.0 * fwer_upper_bound
+    );
+    out.checklist.push(curvebook_stats_core::common::checklist_item(
+        format!("Per-slice family-wise error upper bound ({f_name})"),
+        ChecklistStatus::Info,
+        Some(format!("S = {n_slices} families, E[FP families] = {expected_fp_families:.4}, table-wide FWER upper bound <= {fwer_upper_bound:.4}")),
+        note.clone(),
+    ));
+    Some(note)
+}
+
 fn run_factor_slice_families(
     out: &mut ResultSheet,
     obs: &FactorialObservations,
@@ -501,12 +690,15 @@ fn run_factor_slice_families(
     opts: SliceEvalOpts<'_>,
     p_fmt: PValueFormat,
 ) -> Result<(), StatsError> {
-    let SliceEvalOpts { mult_spec, confidence, swap_direction, per_slice } = opts;
+    let SliceEvalOpts { mult_spec, confidence, swap_direction, per_slice, two_way_interaction_p } = opts;
+    let ci_alpha = confidence.alpha();
+    let pair_alpha = mult_spec.effective_significance_alpha(ci_alpha);
     let tab_prefix = if per_slice { "multiple-comparisons-per-slice-factor" } else { "multiple-comparisons-family-factor" };
-    let emit_slice_tab = |out: &mut ResultSheet, f_var: usize, details: &[PairwiseComparisonDetail], mut note: String, extra_note: Option<String>| {
-        if details.is_empty() {
+    let emit_slice_tab = |out: &mut ResultSheet, f_var: usize, eval: &SliceEvalOutcome, mut note: String| {
+        if eval.details.is_empty() {
             return;
         }
+        let n_slices = eval.slice_meta.n_slices;
         let f_name = obs.factor_names.get(f_var).map_or("Factor", String::as_str);
         let tab_id = format!("{tab_prefix}-{}", f_var + 1);
         let title = if per_slice {
@@ -514,36 +706,60 @@ fn run_factor_slice_families(
         } else {
             format!("Multiple comparisons: family varying {f_name}")
         };
-        if let Some(extra) = extra_note {
+        if let Some(extra) = &eval.extra_note {
             note.push(' ');
-            note.push_str(&extra);
+            note.push_str(extra);
         }
-        push_pairwise_outputs_with_footnote(out, details, &tab_id, &title, p_fmt, confidence, Some(note));
+        if per_slice && let Some(bound_note) = maybe_append_per_slice_fwer_upper_bound(out, f_name, n_slices, mult_spec, confidence) {
+            note.push(' ');
+            note.push_str(&bound_note);
+        }
+        if obs.factor_levels.len() == 2
+            && let Some(inote) =
+                maybe_emit_simple_effects_interaction_note(out, two_way_interaction_p, &eval.pair_keys, &eval.details, ci_alpha, pair_alpha, p_fmt)
+        {
+            note.push(' ');
+            note.push_str(&inote);
+        }
+        push_pairwise_outputs_with_opts(
+            out,
+            &eval.details,
+            PairwiseTabOpts {
+                tab_id: &tab_id,
+                title: &title,
+                p_fmt,
+                confidence,
+                effective_method_override: None,
+                per_slice_meta: per_slice.then_some(eval.slice_meta),
+                extra_footnote: Some(note),
+            },
+        );
     };
 
     if let Some(target) = family_target {
         let target_f = target.factor();
         let k_var = obs.factor_levels[target_f].len();
         let target_pairs = target.pair_indices(k_var);
-        let (details, n_slices, extra_note) = evaluate_target_factor_slices(
+        let eval = evaluate_target_factor_slices(
             obs,
             post_hoc,
             target_f,
             &target_pairs,
-            SliceEvalOpts { mult_spec, confidence, swap_direction, per_slice },
+            SliceEvalOpts { mult_spec, confidence, swap_direction, per_slice, two_way_interaction_p },
         )?;
+        let n_slices = eval.slice_meta.n_slices;
         let f_name = obs.factor_names.get(target_f).map_or("Factor", String::as_str);
         let note = match (per_slice, target) {
             (false, FactorialFamilyTarget::Control { control, .. }) => {
                 let ctrl_lbl = obs.factor_levels[target_f].get(*control).map_or("control", String::as_str);
                 format!(
                     "Multiplicity adjusted across the single family of {} control-versus-all comparisons varying {f_name} against `{ctrl_lbl}`.",
-                    details.len()
+                    eval.details.len()
                 )
             }
             (false, FactorialFamilyTarget::SelectedPairs { pairs, .. }) => format!(
                 "Multiplicity adjusted across the single family of {} planned comparison(s) ({} selected pair(s) per slice) varying {f_name}.",
-                details.len(),
+                eval.details.len(),
                 pairs.len()
             ),
             (true, FactorialFamilyTarget::Control { control, .. }) => {
@@ -557,7 +773,7 @@ fn run_factor_slice_families(
                 format!("Each slice compares {} selected pair(s) of {f_name} as its own comparison family ({n_slices} slices).", pairs.len())
             }
         };
-        emit_slice_tab(out, target_f, &details, note, extra_note);
+        emit_slice_tab(out, target_f, &eval, note);
         return Ok(());
     }
 
@@ -572,15 +788,21 @@ fn run_factor_slice_families(
                 all_pairs.push((a, b));
             }
         }
-        let (details, n_slices, extra_note) =
-            evaluate_target_factor_slices(obs, post_hoc, f_var, &all_pairs, SliceEvalOpts { mult_spec, confidence, swap_direction, per_slice })?;
+        let eval = evaluate_target_factor_slices(
+            obs,
+            post_hoc,
+            f_var,
+            &all_pairs,
+            SliceEvalOpts { mult_spec, confidence, swap_direction, per_slice, two_way_interaction_p },
+        )?;
+        let n_slices = eval.slice_meta.n_slices;
         let f_name = obs.factor_names.get(f_var).map_or("Factor", String::as_str);
         let note = if per_slice {
             format!("Each slice of {} levels of {f_name} is adjusted independently as its own comparison family ({} slices).", k_var, n_slices)
         } else {
-            format!("Multiplicity adjusted within the factor family of {} comparisons varying {f_name}.", details.len())
+            format!("Multiplicity adjusted within the factor family of {} comparisons varying {f_name}.", eval.details.len())
         };
-        emit_slice_tab(out, f_var, &details, note, extra_note);
+        emit_slice_tab(out, f_var, &eval, note);
     }
     Ok(())
 }
@@ -651,7 +873,16 @@ pub(crate) fn run_factorial_multiplicity_with_options(
     result: &FactorialAnovaResult,
     opts: &FactorialMultiplicityOpts<'_>,
 ) -> Result<(), StatsError> {
-    let FactorialMultiplicityOpts { mult_spec, control_factor, family_mode, preselected_pairs, swap_direction, p_fmt, confidence } = *opts;
+    let FactorialMultiplicityOpts {
+        mult_spec,
+        control_factor,
+        family_mode,
+        preselected_pairs,
+        swap_direction,
+        p_fmt,
+        confidence,
+        two_way_interaction_p,
+    } = *opts;
     if mult_spec.method == MultiplicityMethod::None {
         if mult_spec.control_column.is_some() || mult_spec.selected_pairs.is_some() {
             let _ = curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(mult_spec)?;
@@ -684,7 +915,7 @@ pub(crate) fn run_factorial_multiplicity_with_options(
         FactorialComparisonFamilyMode::Standard => {
             let start_tabs = out.tabs.len();
             let start_pairs = out.pairwise_comparisons.len();
-            run_factorial_multiplicity_standard(out, obs, post_hoc, mult_spec, family_target.as_ref(), p_fmt, confidence)?;
+            run_factorial_multiplicity_standard(out, obs, post_hoc, family_target.as_ref(), opts)?;
             if swap_direction {
                 swap_standard_multiplicity_outputs(out, start_tabs, start_pairs, mult_spec.method);
             }
@@ -711,7 +942,7 @@ pub(crate) fn run_factorial_multiplicity_with_options(
             obs,
             post_hoc,
             family_target.as_ref(),
-            SliceEvalOpts { mult_spec, confidence, swap_direction, per_slice: false },
+            SliceEvalOpts { mult_spec, confidence, swap_direction, per_slice: false, two_way_interaction_p },
             p_fmt,
         ),
         FactorialComparisonFamilyMode::PerSliceFamilies => run_factor_slice_families(
@@ -719,7 +950,7 @@ pub(crate) fn run_factorial_multiplicity_with_options(
             obs,
             post_hoc,
             family_target.as_ref(),
-            SliceEvalOpts { mult_spec, confidence, swap_direction, per_slice: true },
+            SliceEvalOpts { mult_spec, confidence, swap_direction, per_slice: true, two_way_interaction_p },
             p_fmt,
         ),
         FactorialComparisonFamilyMode::PreselectedPairs => {
@@ -770,11 +1001,10 @@ fn run_factorial_multiplicity_standard(
     out: &mut ResultSheet,
     obs: &FactorialObservations,
     post_hoc: &FactorialPostHocContext,
-    mult_spec: &MultiplicitySpec,
     family_target: Option<&FactorialFamilyTarget>,
-    p_fmt: PValueFormat,
-    confidence: ConfidenceLevel,
+    opts: &FactorialMultiplicityOpts<'_>,
 ) -> Result<(), StatsError> {
+    let FactorialMultiplicityOpts { mult_spec, p_fmt, confidence, two_way_interaction_p, .. } = *opts;
     let unequal = is_unequal_variance_method(mult_spec.method);
     let mut next_group_id = 0_usize;
     let mut crit_memo = CriticalValueMemo::new();
@@ -855,6 +1085,7 @@ fn run_factorial_multiplicity_standard(
                     title: &title_a_within_b,
                     p_fmt,
                     confidence,
+                    interaction_p: two_way_interaction_p,
                 },
                 &mut next_group_id,
                 &mut crit_memo,
@@ -874,6 +1105,7 @@ fn run_factorial_multiplicity_standard(
                     title: &title_b_within_a,
                     p_fmt,
                     confidence,
+                    interaction_p: two_way_interaction_p,
                 },
                 &mut next_group_id,
                 &mut crit_memo,

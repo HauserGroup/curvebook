@@ -154,7 +154,9 @@ impl From<DocError> for EngineError {
             ),
             DocError::CellOutOfBounds { row, col, subcol } => (ErrorCode::BadInput, Some(json!({ "row": row, "col": col, "subcol": subcol })), None),
             DocError::InvalidCellValue { archetype, row, col, reason } => {
-                (ErrorCode::BadInput, Some(json!({ "archetype": format!("{archetype:?}"), "row": row, "col": col, "reason": reason })), None)
+                let remediation = matches!(archetype, curvebook_doc::TableKind::Contingency)
+                    .then_some("Contingency tests require whole-number raw counts, not percentages or decimals.");
+                (ErrorCode::BadInput, Some(json!({ "archetype": format!("{archetype:?}"), "row": row, "col": col, "reason": reason })), remediation)
             }
             DocError::InvalidGraphSpec { field, reason } => (ErrorCode::BadInput, Some(json!({ "field": field, "reason": reason })), None),
             DocError::InvalidLayoutSpec { reason }
@@ -457,6 +459,14 @@ impl From<StatsError> for EngineError {
             StatsError::ZeroVariance { context } => {
                 (ErrorCode::InsufficientData, Some(json!({ "context": context })), Some("Provide data with non-zero variance."), false)
             }
+            StatsError::ZeroVarianceGroups { context, groups } => (
+                ErrorCode::InsufficientData,
+                Some(json!({ "context": context, "groups": groups })),
+                Some(
+                    "Inspect the listed group(s) whose active observations are identical; Welch's test requires positive variance within each group.",
+                ),
+                false,
+            ),
             StatsError::MissingColumn { index } => (ErrorCode::BadInput, Some(json!({ "column": index })), None, false),
             StatsError::NotConverged { algorithm } => {
                 (ErrorCode::SolverFailed, Some(json!({ "algorithm": algorithm })), Some("Adjust model complexity or convergence settings."), true)

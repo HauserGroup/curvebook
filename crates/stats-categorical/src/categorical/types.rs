@@ -26,7 +26,56 @@
 //! - Altman, D. G. (1998). Confidence intervals for the number needed to treat. *BMJ*, 317(7168),
 //!   1309-1312.
 
+use curvebook_doc::{ChecklistStatus, ResultSheet};
+use curvebook_stats_core::common::checklist_item;
 use serde::{Deserialize, Serialize};
+
+pub(super) fn append_excluded_cells_checklist(out: &mut ResultSheet, excluded_cells: usize, contingency_zero_coercion: bool) {
+    if excluded_cells == 0 {
+        return;
+    }
+    if contingency_zero_coercion {
+        out.checklist.push(checklist_item(
+            "Excluded contingency cells",
+            ChecklistStatus::Warn,
+            Some(format!("{excluded_cells} excluded cell(s) treated as 0")),
+            "Excluded cells in a contingency table were treated as count 0 for hypothesis tests and effect sizes, altering table totals and test statistics.",
+        ));
+    } else {
+        out.checklist.push(checklist_item(
+            "Excluded cells",
+            ChecklistStatus::Info,
+            Some(format!("{excluded_cells} excluded")),
+            "Excluded cells were omitted from the analysis.",
+        ));
+    }
+}
+
+/// Detect contingency tables whose active row totals (with `>= 2` active rows) and/or active column
+/// totals (with `>= 2` active columns) all lie in `99..=101`, returning a `(metric, question)` pair
+/// for a dismissible, non-blocking `ChecklistStatus::Warn` (`#2.7`, `SP10.2`, `SP10.3`).
+pub(super) fn detect_percentages_as_counts_warning(r_sums: &[u64], c_sums: &[u64]) -> Option<(String, &'static str)> {
+    let active_rows: Vec<u64> = r_sums.iter().copied().filter(|&s| s > 0).collect();
+    let active_cols: Vec<u64> = c_sums.iter().copied().filter(|&s| s > 0).collect();
+    let rows_pct = active_rows.len() >= 2 && active_rows.iter().all(|&s| (99..=101).contains(&s));
+    let cols_pct = active_cols.len() >= 2 && active_cols.iter().all(|&s| (99..=101).contains(&s));
+    let join_totals = |xs: &[u64]| xs.iter().map(u64::to_string).collect::<Vec<_>>().join(", ");
+    match (rows_pct, cols_pct) {
+        (true, true) => Some((
+            format!("row totals: {}; column totals: {}", join_totals(&active_rows), join_totals(&active_cols)),
+            "Every row and column totals ~100 — are these raw counts rather than percentages? Contingency tests require raw counts, not percentages.",
+        )),
+        (true, false) => Some((
+            format!("row totals: {}", join_totals(&active_rows)),
+            "Every row totals ~100 — are these raw counts rather than percentages? Contingency tests require raw counts, not percentages.",
+        )),
+        (false, true) => Some((
+            format!("column totals: {}", join_totals(&active_cols)),
+            "Every column totals ~100 — are these raw counts rather than percentages? Contingency tests require raw counts, not percentages.",
+        )),
+        (false, false) => None,
+    }
+}
 
 /// Contingency association and test output across `R x C` count tables.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
