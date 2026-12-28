@@ -4,9 +4,10 @@ use std::fs;
 use std::path::Path;
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AxisScale, AxisSegment, Cell, ConnectingLineStyle, CurveSamplePoint, DataSheet, FittedCurveOverlay, GraphAnnotation,
-    GraphSheet, GraphicalDataObject, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, LineConnectionKind, NonlinearFitSpec, ProjectDocument,
-    RectPt, RegressionOverlaySpec, ResultSheet, ResultStatus, SheetId, SizePt, SubcolumnMode, TableArchetype, XyTable,
+    AnalysisKind, AnalysisSpec, AxisScale, AxisSegment, Cell, CiBound, ConnectingLineStyle, CurveSamplePoint, DataSheet, FittedCurveOverlay,
+    GraphAnnotation, GraphSheet, GraphicalDataObject, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, LineConnectionKind, NonlinearFitSpec,
+    ProjectDocument, RectPt, RegressionOverlaySpec, ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId, SizePt, SubcolumnMode,
+    TableArchetype, XyTable,
 };
 use curvebook_engine::methods_report::ReportScope;
 use curvebook_engine::services::{
@@ -113,8 +114,40 @@ fn build_xy_scientific_doc() -> Result<(ProjectDocument, SheetId), String> {
     Ok((doc, gid))
 }
 
-fn build_multipage_layout_doc() -> Result<(ProjectDocument, Vec<SheetId>), String> {
+struct MultipageLayoutFixture {
+    doc: ProjectDocument,
+    graph_id: SheetId,
+    result_id: SheetId,
+    layout_ids: Vec<SheetId>,
+}
+
+fn build_multipage_layout_doc() -> Result<MultipageLayoutFixture, String> {
     let (mut doc, g1_id) = build_xy_scientific_doc()?;
+    let fit_id = SheetId::new("fit-sci");
+    if let Some(fit_res) = doc.result_sheet_mut(&fit_id) {
+        fit_res.tabs.push(ResultTab {
+            id: String::from("fit-summary"),
+            title: String::from("Best-Fit Values"),
+            kind: ResultTabKind::ParametersAndConfidenceIntervals,
+            column_headers: vec![String::from("Best-fit value"), String::from("Std. Error"), String::from("95% CI")],
+            row_labels: vec![String::from("Vmax"), String::from("Km"), String::from("R squared"), String::from("Degrees of Freedom")],
+            rows: vec![
+                vec![
+                    ResultCell::Number { value: 820.0, prefix: None, units: Some(String::from("RFU")) },
+                    ResultCell::Number { value: 18.4, prefix: None, units: None },
+                    ResultCell::ConfidenceInterval { lower: CiBound::Finite(779.5), upper: CiBound::Finite(860.5) },
+                ],
+                vec![
+                    ResultCell::Number { value: 120.0, prefix: None, units: Some(String::from("uM")) },
+                    ResultCell::Number { value: 9.2, prefix: None, units: None },
+                    ResultCell::ConfidenceInterval { lower: CiBound::Finite(99.8), upper: CiBound::Finite(140.2) },
+                ],
+                vec![ResultCell::Number { value: 0.9942, prefix: None, units: None }, ResultCell::Empty, ResultCell::Empty],
+                vec![ResultCell::Integer(12), ResultCell::Empty, ResultCell::Empty],
+            ],
+            footnotes: vec![String::from("Michaelis-Menten nonlinear least-squares summary for OOXML interoperability verification.")],
+        });
+    }
 
     let mut xy2 = XyTable::new(SubcolumnMode::Single, 1, 5).map_err(|e| e.to_string())?;
     for (r, (x, y)) in [(0.0, 5.0), (2.0, 18.0), (4.0, 42.0), (6.0, 71.0), (8.0, 94.0)].into_iter().enumerate() {
@@ -194,7 +227,7 @@ fn build_multipage_layout_doc() -> Result<(ProjectDocument, Vec<SheetId>), Strin
     page2_spec
         .add_item(LayoutItem::LiveGraph {
             id: String::from("p2-panel-d"),
-            graph_sheet_id: g1_id,
+            graph_sheet_id: g1_id.clone(),
             bounds_pt: RectPt::new(252.0, 20.0, 220.0, 175.0),
             scale_percent: 100.0,
             badge_override: Some(String::from("D")),
@@ -214,7 +247,7 @@ fn build_multipage_layout_doc() -> Result<(ProjectDocument, Vec<SheetId>), Strin
     let l2_id = l2.id.clone();
     doc.add_layout_sheet(l2).map_err(|e| e.to_string())?;
 
-    Ok((doc, vec![l1_id, l2_id]))
+    Ok(MultipageLayoutFixture { doc, graph_id: g1_id, result_id: fit_id, layout_ids: vec![l1_id, l2_id] })
 }
 
 fn build_fallback_repertoire_doc() -> Result<(ProjectDocument, SheetId), String> {
@@ -278,6 +311,7 @@ fn record_artifact(
         relative_path: rel,
         sha256: sha256_hex(&artifact.bytes),
         size_bytes: artifact.bytes.len() as u64,
+        page_count: artifact.page_count,
         warnings,
     });
     Ok(())
@@ -485,25 +519,114 @@ fn generate_multipage_layout(
     forbid_fallback_warnings: bool,
     entries: &mut Vec<ManifestEntry>,
 ) -> Result<(), String> {
-    let (doc, page_ids) = build_multipage_layout_doc()?;
-    let req = ExportArtifactRequest {
-        target: ExportTarget::AutoOrExplicit(None),
-        format: ExportArtifactFormat::Pdf {
-            options: PdfExportOptions {
-                color_space: PdfColorSpace::Srgb,
-                compress_streams: true,
-                title: Some(String::from("multipage_layout")),
-                outline_text: false,
-                ..PdfExportOptions::default()
+    let MultipageLayoutFixture { doc, graph_id, result_id, layout_ids } = build_multipage_layout_doc()?;
+    let mut slide_ids = Vec::with_capacity(layout_ids.len().saturating_add(1));
+    slide_ids.push(graph_id.clone());
+    slide_ids.extend(layout_ids.iter().cloned());
+
+    let mut docx_figure_ids = vec![graph_id.clone()];
+    if let Some(first_layout) = layout_ids.first() {
+        docx_figure_ids.push(first_layout.clone());
+    }
+
+    let jobs: Vec<(&str, &str, ExportArtifactRequest)> = vec![
+        (
+            "pdf",
+            "layout.pdf",
+            ExportArtifactRequest {
+                target: ExportTarget::AutoOrExplicit(None),
+                format: ExportArtifactFormat::Pdf {
+                    options: PdfExportOptions {
+                        color_space: PdfColorSpace::Srgb,
+                        compress_streams: true,
+                        title: Some(String::from("multipage_layout")),
+                        outline_text: false,
+                        ..PdfExportOptions::default()
+                    },
+                    all_graphs: false,
+                    sheet_ids: Some(layout_ids),
+                },
+                strict: false,
             },
-            all_graphs: false,
-            sheet_ids: Some(page_ids),
-        },
-        strict: false,
-    };
-    let art = export_document_artifact_with_typography(&doc, &req, typography, None, "export_parity")
-        .map_err(|e| format!("failed generating multipage_layout/layout.pdf: {e}"))?;
-    record_artifact(out_dir, "multipage_layout", "pdf", "layout.pdf", &art, forbid_fallback_warnings, entries)
+        ),
+        (
+            "pptx_svg",
+            "report_svg.pptx",
+            ExportArtifactRequest {
+                target: ExportTarget::Explicit(graph_id.clone()),
+                format: ExportArtifactFormat::Pptx(PptxExportRequest {
+                    sheet_ids: slide_ids.clone(),
+                    slide_size: PptxSlideSize::Widescreen16x9,
+                    include_titles: true,
+                    vector_format: OoxmlVectorFormat::PngWithSvg,
+                    outline_text: true,
+                    dpi: 150,
+                    title: Some(String::from("multipage_layout")),
+                }),
+                strict: false,
+            },
+        ),
+        (
+            "pptx_emf",
+            "report_emf.pptx",
+            ExportArtifactRequest {
+                target: ExportTarget::Explicit(graph_id.clone()),
+                format: ExportArtifactFormat::Pptx(PptxExportRequest {
+                    sheet_ids: slide_ids,
+                    slide_size: PptxSlideSize::Widescreen16x9,
+                    include_titles: true,
+                    vector_format: OoxmlVectorFormat::Emf,
+                    outline_text: true,
+                    dpi: 150,
+                    title: Some(String::from("multipage_layout")),
+                }),
+                strict: false,
+            },
+        ),
+        (
+            "docx_svg",
+            "report_svg.docx",
+            ExportArtifactRequest {
+                target: ExportTarget::Explicit(graph_id.clone()),
+                format: ExportArtifactFormat::Docx(DocxExportRequest {
+                    figure_sheet_ids: docx_figure_ids.clone(),
+                    result_sheet_ids: vec![result_id.clone()],
+                    include_methods: true,
+                    methods_scope: ReportScope::Methods,
+                    title: Some(String::from("multipage_layout")),
+                    vector_format: OoxmlVectorFormat::PngWithSvg,
+                    outline_text: true,
+                    dpi: 150,
+                }),
+                strict: false,
+            },
+        ),
+        (
+            "docx_emf",
+            "report_emf.docx",
+            ExportArtifactRequest {
+                target: ExportTarget::Explicit(graph_id),
+                format: ExportArtifactFormat::Docx(DocxExportRequest {
+                    figure_sheet_ids: docx_figure_ids,
+                    result_sheet_ids: vec![result_id],
+                    include_methods: true,
+                    methods_scope: ReportScope::Methods,
+                    title: Some(String::from("multipage_layout")),
+                    vector_format: OoxmlVectorFormat::Emf,
+                    outline_text: true,
+                    dpi: 150,
+                }),
+                strict: false,
+            },
+        ),
+    ];
+
+    for (mode, filename, req) in jobs {
+        let art = export_document_artifact_with_typography(&doc, &req, typography, None, "export_parity")
+            .map_err(|e| format!("failed generating multipage_layout/{filename}: {e}"))?;
+        record_artifact(out_dir, "multipage_layout", mode, filename, &art, forbid_fallback_warnings, entries)?;
+    }
+    Ok(())
 }
 
 fn generate_fallback_repertoire(out_dir: &Path, typography: &ExportTypography, entries: &mut Vec<ManifestEntry>) -> Result<(), String> {

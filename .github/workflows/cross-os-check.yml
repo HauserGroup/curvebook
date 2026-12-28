@@ -1,6 +1,7 @@
-# Non-blocking nightly compile and platform unit-test check on macOS and Windows
-# so platform-specific #[cfg(...)] regressions are caught before release tags
-# without adding PR latency or writing multi-GB build caches.
+# Non-blocking nightly compile and cross-OS desktop/platform integration check
+# on macOS and Windows so platform-specific #[cfg(...)], recovery, write-lock,
+# read-only, menu-parity, clipboard, and control-loopback regressions are caught
+# before release tags without adding PR latency or writing multi-GB build caches.
 name: Cross-OS nightly check
 
 on:
@@ -19,12 +20,13 @@ env:
   CI: 'true'
   CARGO_INCREMENTAL: '0'
   CARGO_NET_RETRY: '5'
+  CARGO_PROFILE_DEV_DEBUG: '0'
 
 jobs:
   check:
-    name: Check & platform unit tests (${{ matrix.os }})
+    name: Check & desktop OS tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -38,6 +40,21 @@ jobs:
       - name: Compile-check workspace targets
         run: cargo check --locked --workspace --all-targets
       - name: Run platform unit tests
-        run: cargo test --locked -p curvebook-platform --lib
+        run: cargo test --locked -p curvebook-platform --lib -- --test-threads=1
+      - name: Run platform integration suite
+        run: cargo test --locked -p curvebook-platform --test platform_suite
       - name: Run desktop OS-integration unit tests
-        run: cargo test --locked -p curvebook-ui-os --lib
+        run: cargo test --locked -p curvebook-ui-os --lib -- --test-threads=1
+      - name: Run live macOS pasteboard round-trip test
+        if: runner.os == 'macOS'
+        run: cargo test --locked -p curvebook-ui-os --test macos_clipboard_live -- --test-threads=1
+      - name: Run desktop library unit tests
+        run: cargo test --locked -p curvebook --lib
+      - name: Run desktop binary unit tests
+        run: cargo test --locked -p curvebook --bin curvebook
+      - name: Run desktop integration suite
+        run: cargo test --locked -p curvebook --test desktop_suite
+      - name: Run desktop host-loop integration tests
+        run: cargo test --locked -p curvebook --test desktop_host_loop -- --test-threads=1
+      - name: Run desktop control-loopback integration tests
+        run: cargo test --locked -p curvebook --test control_loopback -- --test-threads=1

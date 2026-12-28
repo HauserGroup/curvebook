@@ -135,14 +135,23 @@ weekly release dry run), and on manual `workflow_dispatch`. It pins
    (`packaging/fonts/stage-export-fonts.sh` on Unix,
    `packaging/fonts/stage-export-fonts.ps1` on Windows), builds and runs
    `cargo run --locked --release -p curvebook-engine --example export_parity -- generate --out-dir target/export-parity`
-   with `CURVEBOOK_FONTS_DIR` and `CURVEBOOK_FONTS_REQUIRED=1`, and uploads
-   `export-parity-<os>` (14-day retention).
-3. **`compare` (`ubuntu-latest`, `needs: [generate]`):** restores the three OS artifacts,
-   installs `poppler-utils` (`pdftotext`, `pdftoppm`) via `.github/actions/ci-setup`
-   (`install-pdf-qa: 'true'`), and runs `export_parity compare --require-pdf-tools` for
-   both `macos-latest` and `windows-latest` against the `ubuntu-latest` baseline. Both
-   Markdown summary tables are appended to `$GITHUB_STEP_SUMMARY` and JSON/Markdown
-   reports are uploaded as `export-parity-reports` (`if: always()`, 14-day retention).
+   with `CURVEBOOK_FONTS_DIR` and `CURVEBOOK_FONTS_REQUIRED=1` (emitting `19` parity
+   artifacts per OS, including `8` OOXML `.pptx`/`.docx` exports spanning scientific
+   graphs, 3-slide multi-panel layouts, native Word result tables, and `Statistical Methods`
+   sections), and uploads `export-parity-<os>` (14-day retention).
+3. **`compare` (`ubuntu-latest`, `needs: [generate]`, `timeout-minutes: 25`):** restores
+   the three OS artifacts, installs `poppler-utils` (`pdftotext`, `pdftoppm`) via
+   `.github/actions/ci-setup` (`install-pdf-qa: 'true'`) and headless LibreOffice
+   (`libreoffice-writer-nogui`, `libreoffice-impress-nogui`, `libreoffice-draw-nogui`,
+   `fonts-liberation`) via `./.github/actions/apt-install`, runs `export_parity compare --require-pdf-tools`
+   for both `macos-latest` and `windows-latest` against the `ubuntu-latest` baseline,
+   and runs `export_parity verify-ooxml --dir target/parity-artifacts/ubuntu-latest --require-tools`
+   to convert every `.pptx` and `.docx` through headless LibreOffice (`SAL_USE_VCLPLUGIN=svp`,
+   isolated `UserInstallation` profile) and `pdftoppm -png -r 150`, asserting exit `0`,
+   exact `.pptx` slide counts (`1` / `3`), `.docx` page bounds, non-blank raster ink
+   thresholds, and `pdftotext` content snippets. Both parity tables and the LibreOffice
+   OOXML summary are appended to `$GITHUB_STEP_SUMMARY`, and JSON/Markdown reports plus
+   rendered OOXML PNGs are uploaded as `export-parity-reports` (`if: always()`, 14-day retention).
 
 Fixture coverage, exact structural checks, and documented numeric/pixel tolerances are
 specified in [`implementation/graphing-and-layouts.md` §7.2](implementation/graphing-and-layouts.md#72-cross-os-export-parity-proof-r323).
@@ -199,7 +208,7 @@ Three non-blocking weekly (`schedule`, Sundays) and `workflow_dispatch` workflow
 - [`.github/workflows/fuzz.yml`](../.github/workflows/fuzz.yml) runs `cargo-fuzz` (libFuzzer on nightly) against the standalone `fuzz/` crate (excluded from the root workspace in `Cargo.toml`) for `open_archive`, `import_pzfx`, `import_foreign_archive` (`.prism` files via `FormatRegistry`), `import_xlsx`, `import_csv`, `parse_xml`, and `fit_dsl`, pinning `RUSTUP_TOOLCHAIN: nightly` because the root `rust-toolchain.toml` otherwise wins over the installed nightly. Each run first writes structured seeds with `fuzz/examples/make_seeds.rs`, which re-exports the tracked `.curvebook` fixtures as `.curvebook`, `.pzfx`, `.prism`, `.xlsx`, CSV and XML parts, adds hand-written CSV/XML/custom-equation edge cases and an XML-name dictionary, and fails if any target's entry point accepts none of its seeds; nothing under `fuzz/seeds/` is committed. The job caches only minimized per-target corpora and fails with uploaded crash artifacts if any target panics, hangs (`-timeout=5`), or exceeds `-rss_limit_mb=2048`.
 - [`.github/workflows/coverage.yml`](../.github/workflows/coverage.yml) runs `cargo-llvm-cov` on the core headless crates (`math`, `stats`, `fit`, `transform`, `format`, `doc`, `engine`), publishing an informational crate summary to `$GITHUB_STEP_SUMMARY` and an HTML report artifact (14-day retention) with no percentage gate. It passes `--ignore-run-fail` because instrumentation slows tests past wall-clock budgets that `ci.yml` already enforces, so a failing test still yields a report (failures stay visible in the step log).
 - [`.github/workflows/mutants.yml`](../.github/workflows/mutants.yml) runs diff-scoped `cargo-mutants` (`--in-diff`) over the last 7 days of changes in `crates/{math,stats,fit,transform}/src`, publishing an informational caught/missed/timeout summary and artifact (14-day retention).
-- [`.github/workflows/cross-os-check.yml`](../.github/workflows/cross-os-check.yml) runs nightly (`schedule`, 03:30 UTC) and on `workflow_dispatch` on `macos-latest` and `windows-latest` (`cargo check --locked --workspace --all-targets` plus `cargo test --locked -p curvebook-platform --lib`, without writing build caches) so platform-specific `#[cfg(...)]` regressions are caught before release tags.
+- [`.github/workflows/cross-os-check.yml`](../.github/workflows/cross-os-check.yml) runs nightly (`schedule`, 03:30 UTC) and on `workflow_dispatch` on `macos-latest` and `windows-latest` (job `Check & desktop OS tests (${{ matrix.os }})`, `timeout-minutes: 45`, `CARGO_PROFILE_DEV_DEBUG: '0'`, without writing build caches): `cargo check --locked --workspace --all-targets`, `curvebook-platform` (`--lib` and `platform_suite`), `curvebook-ui-os` (`--lib`, plus live macOS `NSPasteboard` tests in `macos_clipboard_live` on macOS), and `curvebook` (`--lib`, `--bin curvebook`, `desktop_suite`, `desktop_host_loop`, `control_loopback`) covering crash recovery, concurrent-instance write-conflict locks, read-only guards, macOS `muda` menu parity, and deterministic zero-idle-repaint verification. Complementing nightly tests, [`.github/workflows/release.yml`](../.github/workflows/release.yml) clean-VM jobs (`smoke-linux`, `smoke-macos`, `smoke-windows`) run `packaging/{linux,macos,windows}/smoke-test.*` to verify install/uninstall, Gatekeeper/Authenticode signatures, end-to-end `curvebook-cli batch` 4PL fit + SVG/PDF/PNG export, and installed `curvebook --headless-once <smoke.curvebook>` (each script also provides an opt-in `--check-window-idle` / `-CheckWindowIdle` probe for desktop/local runs).
 
 ## Local verification policy
 

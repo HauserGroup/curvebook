@@ -20,6 +20,7 @@ mod data_ingestion_locale_matrix;
 mod data_qol_workflows;
 mod e2e_workflows;
 mod engine_v9_provenance_dag;
+mod export_parity_tests;
 mod figure_and_data_export;
 mod frequency_histogram_engine;
 mod graph_and_layout;

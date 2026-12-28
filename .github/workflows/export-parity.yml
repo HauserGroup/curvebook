@@ -113,7 +113,7 @@ jobs:
     name: Compare cross-OS figure exports
     needs: [generate]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -125,7 +125,14 @@ jobs:
           save-cache: 'false'
           install-gui-libs: 'false'
           install-pdf-qa: 'true'
+      - name: Install headless LibreOffice for OOXML QA
+        id: install-libreoffice
+        timeout-minutes: 10
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libreoffice-writer-nogui libreoffice-impress-nogui libreoffice-draw-nogui fonts-liberation
       - name: Download Ubuntu baseline export artifacts
+        id: download-ubuntu
         timeout-minutes: 5
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -169,6 +176,24 @@ jobs:
               printf '\n' >> "$GITHUB_STEP_SUMMARY"
             fi
           done
+          exit "$status"
+      - name: Verify OOXML (.pptx/.docx) interoperability in LibreOffice
+        if: ${{ !cancelled() && steps.download-ubuntu.outcome == 'success' && steps.install-libreoffice.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p target/parity-reports
+          status=0
+          cargo run --locked --release -p curvebook-engine --example export_parity -- verify-ooxml \
+            --dir target/parity-artifacts/ubuntu-latest \
+            --require-tools \
+            --report target/parity-reports/ooxml-libreoffice.json \
+            --summary-md target/parity-reports/ooxml-libreoffice.md \
+            --render-dir target/parity-reports/ooxml-renders || status=$?
+          if [ -s target/parity-reports/ooxml-libreoffice.md ]; then
+            cat target/parity-reports/ooxml-libreoffice.md >> "$GITHUB_STEP_SUMMARY"
+            printf '\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
           exit "$status"
       - name: Upload parity comparison reports
         if: always()
