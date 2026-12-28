@@ -1,7 +1,7 @@
 # 2026-12-28 · table-edits
 
-**Now:** step 4 of 6, searching without fixing · updated 11:59 · deadline 13:07 (extended by the user)
-**So far:** guard proven (7 of 7 known bugs) · 23 found, 5 fixed, 18 open
+**Now:** step 4 of 6, searching without fixing · updated 12:10 · deadline 13:07 (extended by the user)
+**So far:** guard proven (7 of 7 known bugs) · 24 found, 5 fixed, 19 open
 **Decisions for you:** 1. F5 · 2. F6 · 3. trend test and blank levels (see Findings)
 
 ## Log
@@ -22,6 +22,8 @@
 - 11:52 Probes run in a separate worktree at `16a7df3c3`. They reproduce all six of the reviewer's cases (F9 to F14) and show F15 to F17. Undo restored every result after every edit, and highlighted points stayed on their values on seven table types.
 - 11:56 Quick CI passed on `16a7df3c3`: 1,617 tests, all passed, 352 s. This includes the whole guard, so F8 is confirmed.
 - 12:00 More probes: F18 to F24 found. F15 lowered from P1 to P3, because the bracket is never drawn. Not faults after a closer look: Kaplan-Meier and Mantel-Haenszel ratios that become 1/ratio when two levels swap, and changed "of <column>" labels that came from the probe itself.
+- 12:10 The guard run with 150 random sequences of 8 edits per table, not 12 of 4 (about 2,000 sequences, 8 minutes), found no new fault. Its one failure came from the test itself: a copied blank column later received one value, and a group of one cannot be compared.
+- 12:10 Saving, merging, templates and duplicating keep every group. Applying a pipeline does not always: F25. The finished guard is running again on the two old commits.
 
 ## Findings
 
@@ -62,7 +64,7 @@ P2, `analysis.updateParams`. A fit by Dose with Vehicle as control becomes a fit
 P3. The contrasts disappear, and only the checklist says why. Found by the reviewer, reproduced. State: open; see the decisions.
 
 ### F14: An excluded control column is reported by number only
-P3. One-way ANOVA, repeated-measures ANOVA and Friedman fail with "invalid parameter `control_column` = 1". The failure is right, but the message does not name the column. Found by the reviewer, reproduced. State: open.
+P3. One-way ANOVA, repeated-measures ANOVA and Friedman fail with "invalid parameter `control_column` = 1". The failure is right, but the message does not name the column. A group with a single value gives "invalid parameter `group_n` = 1", which names nothing either. Found by the reviewer, reproduced. State: open.
 
 ### F15: A bracket stored on a graph of a variables table points at other groups when a column is inserted
 P3, `crates/engine/src/cmd/table/convert/remap_graph.rs`. The bracket stores level numbers, which the edit renumbers as columns: "Middle and Vehicle" becomes "Upper and Vehicle". First recorded as P1, corrected at 12:00: such a graph never draws the bracket ("target group not plotted"), so no wrong figure results today. State: open.
@@ -93,5 +95,8 @@ P2, `spec_build.rs` (`persist_default_mv_columns` stores the default columns for
 
 ### F24: Converting a table can change what an analysis compares
 P1, `convert/`. Table conversion is not named in the rule of this class, so this may belong to another one. XY to variables table: a regression of Bravo and Delta on X becomes a regression of Delta on Bravo (slope 0.81 instead of 1.66 and 1.35). Column to XY: an ANOVA on a selection of columns gets Echo as control instead of Bravo. Neither result is marked as failed. State: open.
+
+### F25: "Apply Pipeline From" matches columns by position, except on variables tables
+P2, `crates/engine/src/cmd/table/convert/col_plan.rs`, `between_same_kind_sheets`. A code comment says this is intended. If the target has one more column at the front, a control named Bravo becomes Alfa, a t test of Bravo and Delta becomes Alfa and Carla, and nothing says so. Variables tables are matched by title and come out right. State: open; see the decisions.
 
 ## Final report
