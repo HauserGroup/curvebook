@@ -87,7 +87,8 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 mkdir -p "$WORK/extract" "$WORK/home"
-mkdir -m 0700 -p "$WORK/config" "$WORK/data"
+mkdir -p "$WORK/config" "$WORK/data"
+chmod 0700 "$WORK/config" "$WORK/data"
 echo "==> extracting $ARCHIVE"
 tar -xzf "$ARCHIVE_ABS" -C "$WORK/extract"
 
@@ -218,9 +219,8 @@ smoke_window_idle() {
     fi
     use_xvfb=1
   fi
-  mkdir -m 0700 -p "$idle_dir"
-  mkdir -p "$idle_dir/portable"
-  mkdir -m 0700 -p "$idle_dir/config"
+  mkdir -p "$idle_dir" "$idle_dir/portable" "$idle_dir/config"
+  chmod 0700 "$idle_dir" "$idle_dir/config"
   echo "==> smoke-testing real desktop window launch + ${idle_secs}s idle CPU ceiling (<= ${max_cpu_pct}%)"
   python3 - "$gui_bin" "$project_file" "$idle_dir" "$use_xvfb" "$idle_secs" "$max_cpu_pct" <<'PY'
 import json
@@ -396,7 +396,8 @@ echo "==> smoke-testing install.sh and uninstall.sh in isolated HOME"
 INSTALL_HOME="$WORK/install-home"
 INSTALL_CONFIG="$WORK/install-config"
 mkdir -p "$INSTALL_HOME"
-mkdir -m 0700 -p "$INSTALL_HOME/.local" "$INSTALL_HOME/.local/share" "$INSTALL_CONFIG" "$INSTALL_CONFIG/curvebook"
+mkdir -p "$INSTALL_HOME/.local" "$INSTALL_HOME/.local/share" "$INSTALL_CONFIG" "$INSTALL_CONFIG/curvebook"
+chmod 0700 "$INSTALL_HOME/.local" "$INSTALL_HOME/.local/share" "$INSTALL_CONFIG" "$INSTALL_CONFIG/curvebook"
 printf '{"theme":"light"}\n' >"$INSTALL_CONFIG/curvebook/preferences.json"
 
 HOME="$INSTALL_HOME" XDG_DATA_HOME="$INSTALL_HOME/.local/share" XDG_CONFIG_HOME="$INSTALL_CONFIG" \

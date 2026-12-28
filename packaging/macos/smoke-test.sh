@@ -144,9 +144,8 @@ smoke_window_idle() {
     echo "error: python3 is required for --check-window-idle" >&2
     exit 1
   fi
-  mkdir -m 0700 -p "$idle_dir"
-  mkdir -p "$idle_dir/portable"
-  mkdir -m 0700 -p "$idle_dir/config"
+  mkdir -p "$idle_dir" "$idle_dir/portable" "$idle_dir/config"
+  chmod 0700 "$idle_dir" "$idle_dir/config"
   echo "==> smoke-testing real macOS window launch + ${idle_secs}s idle CPU ceiling (<= ${max_cpu_pct}%)"
   python3 - "$gui_bin" "$project_file" "$idle_dir" "$idle_secs" "$max_cpu_pct" <<'PY'
 import json
