@@ -1,6 +1,6 @@
 # CurveBook Design Philosophy (User Experience)
 
-> **Adopted internal specification.** These principles guide user-experience decisions in CurveBook; concrete binding visual and interaction rules live in [`design-language.md`](design-language.md) and [`interface-design.md`](interface-design.md). [§5 Known deviations](#5-known-deviations) records current gaps tracked under [`R36`](ROADMAP.md#design-philosophy-implementation-r36) and [`R10.65`](ROADMAP.md#r1065-gui-polish-backlog-from-the-screenshot-loop).
+> **Adopted internal specification.** These principles guide user-experience decisions in CurveBook; concrete binding visual and interaction rules live in [`design-language.md`](design-language.md) and [`interface-design.md`](interface-design.md). [§5 Known deviations](#5-known-deviations) records remaining gaps tracked under [`R36`](ROADMAP.md#design-philosophy-follow-ups-r36).
 
 **Scope.** This document governs the **user experience**: navigation, command discovery, dialogs, feedback, slip prevention, visual hierarchy of chrome, returning/sharing workflows, accessibility, and in-place explanation. Its opening thesis and §§1–2 serve as adopted shared framing alongside the [Statistical Philosophy](statistical-philosophy.md) (method selection, reporting, provenance) and for a planned **Visualisation Philosophy** (data encodings and chart defaults; not yet written, so [Figure Design](figure-design.md) governs today); §3 defines CurveBook's UX principles.
 
@@ -145,21 +145,16 @@ Technical conformance (contrast, target sizes, AccessKit names, roles and states
 | Localization, catalogs and locale number formatting | [`localization.md`](localization.md) |
 | Familiar placement and clean-room limits | [`clean-room.md`](clean-room.md) |
 | Evidence ledger, resolved decisions (#1–#7), own choices | [`design-philosophy-sources.md`](design-philosophy-sources.md) |
-| Phased implementation scope and deferred backlog | [`design-philosophy-scope.md`](design-philosophy-scope.md) and [`ROADMAP.md` (`R36`)](ROADMAP.md#design-philosophy-implementation-r36) |
-| Concrete visual and chrome polish backlog | [`gui-polish-inbox.md`](gui-polish-inbox.md) ([`R10.65`](ROADMAP.md#r1065-gui-polish-backlog-from-the-screenshot-loop)) |
+| Phased implementation scope and deferred backlog | [`design-philosophy-scope.md`](design-philosophy-scope.md) and [`ROADMAP.md` (`R36`)](ROADMAP.md#design-philosophy-follow-ups-r36) |
 
 ---
 
 ## 5. Known deviations
 
-Known gaps between these principles (and their binding spec rules) and current code:
+Known gaps between these principles (and their binding spec rules) and current code (`DPD1`–`DPD5` were closed across `R36.1` and `R10.65`, including `#508`, `#513`, `#515`, `#603`, `#718`, `#719`, and `#721`):
 
 | ID | Principle / Rule | Gap | Closed by |
 |---|---|---|---|
-| `DPD2` | `DP3`, `DP4.1`, `V4.9` | `platform_scroll_style_for` paints `foreground_color = true`, leaves `scroll_bar_hover_thickness` unused, lacks subtle macOS overflow cues, and is overridden by four panes (`leading_dock.rs`, `trailing_studio/mod.rs` leaking `inactive.bg_fill = border`, `data_grid/multi_archetype/body.rs`, `results_view.rs`). | `R36.1`, `R10.65` (#5.1, #5.2) |
-| `DPD3` | `DP2.1`, `DP3`, `V4.11`, `V7.4` | Graph Inspector `Data` tab duplicates `All Color Palettes` in `Advanced`, disconnects local `CVD Swatch Preview` from the canvas, buries `Series Display` / `Opacity` in `Advanced`, and misaligns two-column rows by ~35–44 pt (`studio_two_col_widths` 62% vs. `render_scrub_unit_field` 44%). | `R10.65` (#1.1–#1.6, #6.2) |
-| `DPD4` | `DP1`, `DP3`, `DP4`, `DP7` | Project Navigator styles `Family` identically to the five sheet-type folders, draws misleading single-chain `L`-connectors for multi-source DAGs, highlights double selection, repeats category icons on child rows, swaps Material/Phosphor icon families on selection with unverified contrast on `active_bg` in the collapsed rail and kind filter, and forces two-line truncating rows on every Result and Graph sheet. | `R10.65` (#2.1–#2.8, #4.3) |
-| `DPD5` | `DP4.1`, `DP4.4`, `V2.6`, `V7.3`, `I4.8` | Command Palette and several popups omit `.fade_in(false)` / `.animated(false)`; mouse clicks paint full-pane focus rings (`trailing_studio` in all themes, `center_stage` in high contrast); `canvas_view` and frozen grid headers intercept wheel scroll over `FloatingNote` overlays without checking `layer_id_at`. | `R36.1`, `R10.65` |
 | `DPD6` | `DP2.2`, `V7.7`, Decision #3 | Top toolbar emits flat sequential groups, shifting `Export`/`Pane` on sheet switches and `Undo`/`Analyze` on collapse; collapsed group pickers lack dropdown chevrons. | `R36.2` |
 | `DPD8` | `DP1`, `DP2.1`, `DP2.2`, Decision #5 | Long menus lack named section headers; narrow-width overflow nests submenus 3 levels deep; `Change`/`Insert`/`Edit` mix unrelated tasks; `record_menu_popup_response` reports hardcoded `"modal dialog is active"` to `ui.inspect`; `Cut`/`Copy`/`Save As` bypass `ShortcutRegistry` and `Ctrl+Alt+<letter>` clashes with European `AltGr`. | `R36.4` |
 | `DPD9` | `DP3`, `DP4.4`, `DP5`, `V7.4`, `I5.6`–`I5.9` | `FormCtx` allows unbounded wrapping clouds (11–15 options across `two_group`, `stat_params`, `fit_modal`, `stat_anova_modal`); specialist options are not staged below the default path; `sheet.delete` pops a routine modal on zero-dependent leaf sheets with `Enter` confirming delete; `write_conflict` mis-styles `Overwrite` and `Save As`. | `R36.5` |
