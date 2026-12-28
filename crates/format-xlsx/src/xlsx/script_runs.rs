@@ -168,9 +168,7 @@ fn is_grouped_integer(int_part: &str, sep: char) -> bool {
 }
 
 fn is_valid_scientific_mantissa(mantissa: &str) -> bool {
-    if mantissa.is_empty()
-        || !mantissa.bytes().any(|b| b.is_ascii_digit())
-        || !mantissa.bytes().all(|b| b.is_ascii_digit() || b == b'.' || b == b',')
+    if mantissa.is_empty() || !mantissa.bytes().any(|b| b.is_ascii_digit()) || !mantissa.bytes().all(|b| b.is_ascii_digit() || b == b'.' || b == b',')
     {
         return false;
     }

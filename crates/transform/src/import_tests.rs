@@ -724,8 +724,10 @@ fn xlsx_row_match_with_row_titles_drops_only_matched_column() {
     ];
     let row_titles = vec![String::from("BatchA"), String::from("BatchB")];
 
-    // Case 1: has_row_titles: true + row_match on column 0 with drop_column: true removes column 0 once.
-    let mut dst_drop0 = col_dst("xlsx-rm-drop0", 2, 1);
+    // Case 1: has_row_titles: true + row_match on column 0 with drop_column: true matches first
+    // import parity (xlsx_link_refresh::row_match_counts_the_row_title_column_on_refresh): col 0
+    // is dropped first, then the next column becomes row titles.
+    let mut dst_drop0 = col_dst("xlsx-rm-drop0", 1, 1);
     let spec_drop0 = ImportLinkSpec {
         source: xlsx_src(true),
         filter: Ifs { row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("BatchA"), drop_column: true }), ..Default::default() },
@@ -734,10 +736,9 @@ fn xlsx_row_match_with_row_titles_drops_only_matched_column() {
     let payload = ImportSourcePayload::WorkbookGrid { rows: &rows, row_titles: &row_titles, has_header_row: true };
     apply_import_link_pipeline(&mut dst_drop0, &spec_drop0, payload.clone(), &ImportPipelineOptions::default(), None).unwrap();
     let col0 = th::as_col(&dst_drop0);
-    assert_eq!(col0.data_sets.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(), vec!["Control", "Treated"]);
-    assert_eq!(col0.row_titles, vec![""]);
-    assert_eq!(dst_drop0.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::number(10.0));
-    assert_eq!(dst_drop0.cell(Cc::new(0, 1, 0)).unwrap(), &Cell::number(20.0));
+    assert_eq!(col0.data_sets.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(), vec!["Treated"]);
+    assert_eq!(col0.row_titles, vec!["10"]);
+    assert_eq!(dst_drop0.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::number(20.0));
 
     // Case 2: has_row_titles: true + row_match on column 0 with drop_column: false keeps row title and data intact.
     let mut dst_keep0 = col_dst("xlsx-rm-keep0", 2, 1);

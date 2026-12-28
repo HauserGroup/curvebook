@@ -9,8 +9,8 @@ use crate::dialogs_canvas::ActiveDialog;
 
 use super::super::command_params::ignored_non_live_filter_warnings;
 use super::super::{ImportOriginKind, ImportReshapeMode, ImportState, canonical_encoding_id, sync_text_buffers_into_state};
-use super::{append_import_warnings, import_source_label};
 use super::preview::{ReshapePreviewGrid, compute_reshape_preview, live_row_predicate};
+use super::{append_import_warnings, import_source_label};
 
 /// Execute the configured `ImportReshape` / programmatic paste operation via unified [`ImportState`].
 ///
@@ -70,8 +70,7 @@ fn is_fast_path_tidy_pivot(app: &UiApp, state: &ImportState) -> bool {
         && effective_source_text(app, state) == st.tidy_csv
         && effective_text(app, "import_paste.input.group_col", &st.group_col) == st.group_col
         && effective_text(app, "import_paste.input.value_col", &st.value_col) == st.value_col
-        && effective_text(app, "import_paste.input.x_col", st.x_col.as_deref().unwrap_or("")).trim()
-            == st.x_col.as_deref().unwrap_or("").trim()
+        && effective_text(app, "import_paste.input.x_col", st.x_col.as_deref().unwrap_or("")).trim() == st.x_col.as_deref().unwrap_or("").trim()
         && effective_text(app, "import_paste.input.replicate_col", st.replicate_col.as_deref().unwrap_or("")).trim()
             == st.replicate_col.as_deref().unwrap_or("").trim()
         && effective_text(app, "import_paste.input.excluded_col", st.excluded_col.as_deref().unwrap_or("")).trim()
@@ -218,12 +217,14 @@ fn execute_reshape_or_paste_commit(app: &mut UiApp, state: &ImportState) -> Resu
                     a,
                     target_id.as_str(),
                     &preview.rows,
-                    placed_start_row,
-                    placed_start_col,
-                    placed_start_sub,
-                    false,
-                    true,
-                    false,
+                    PostParseRestore {
+                        start_row: placed_start_row,
+                        start_col: placed_start_col,
+                        start_subcol: placed_start_sub,
+                        first_col_is_x: false,
+                        restore_exclusions: true,
+                        preserve_formula_guards: false,
+                    },
                 )?;
             }
             if (state.has_row_titles
@@ -301,12 +302,14 @@ fn execute_reshape_or_paste_commit(app: &mut UiApp, state: &ImportState) -> Resu
                 a,
                 sid,
                 &preview.rows,
-                0,
-                0,
-                0,
-                target_kind == TableKind::Xy,
-                !state.filter.parse_asterisk_exclusions,
-                true,
+                PostParseRestore {
+                    start_row: 0,
+                    start_col: 0,
+                    start_subcol: 0,
+                    first_col_is_x: target_kind == TableKind::Xy,
+                    restore_exclusions: !state.filter.parse_asterisk_exclusions,
+                    preserve_formula_guards: true,
+                },
             )?;
         }
         maybe_append_provenance_to_info(a, state, new_sid)?;
@@ -431,18 +434,17 @@ fn non_finite_warning(count: usize) -> String {
     format!("{count} non-finite numeric cell(s) (NaN/Inf) were preserved as text labels because data tables store only finite numbers.")
 }
 
-#[allow(clippy::too_many_arguments)]
-fn restore_post_parse_cells(
-    app: &mut UiApp,
-    sheet_id: &str,
-    rows: &[Vec<Cell>],
+struct PostParseRestore {
     start_row: usize,
     start_col: usize,
     start_subcol: usize,
     first_col_is_x: bool,
     restore_exclusions: bool,
     preserve_formula_guards: bool,
-) -> Result<(), String> {
+}
+
+fn restore_post_parse_cells(app: &mut UiApp, sheet_id: &str, rows: &[Vec<Cell>], opts: PostParseRestore) -> Result<(), String> {
+    let PostParseRestore { start_row, start_col, start_subcol, first_col_is_x, restore_exclusions, preserve_formula_guards } = opts;
     let ds_opt = app.document().data_sheet(&SheetId::new(sheet_id)).cloned();
     let x_subs = if first_col_is_x {
         match ds_opt.as_ref().map(|d| &d.archetype) {

@@ -801,7 +801,7 @@ fn apply_stage2_filter(
             }
         }
         (grid, raw_fields) = apply_stage2_row_match(grid, raw_fields, row_match, header_row, row_headers)?;
-        if prepended_row_titles && !(row_match.drop_column && row_match.column == 0) {
+        if prepended_row_titles {
             *row_headers = grid.iter_mut().map(|row| if row.is_empty() { Cell::empty() } else { row.remove(0) }).collect();
             if !header_row.is_empty() {
                 header_row.remove(0);
@@ -1685,8 +1685,26 @@ fn validate_propagated_headers(
     let is_group_header = subcolumns_at_column(arch, 0) > 1 || matches!(arch, TableArchetype::Nested(_));
     let mut titles = Vec::with_capacity(header_col_limit.min(header_row.len()));
     for hdr in header_row.iter().take(header_col_limit) {
-        let title_opt = header_cell_title(hdr)
-            .map(|title| if import_layout && is_group_header { headers::strip_known_subcolumn_suffix(&title).trim().to_owned() } else { title });
+        let title_opt = header_cell_title(hdr).map(|title| {
+            if !import_layout || !is_group_header {
+                return title;
+            }
+            if let TableArchetype::Nested(nested) = arch
+                && let Some((base, _)) = title.rsplit_once(':')
+            {
+                let base_t = base.trim();
+                let group_shares_prefix = nested.groups.iter().any(|g| {
+                    g.subcolumn_titles.len() >= 2
+                        && g.subcolumn_titles.iter().any(|s| s == &title)
+                        && g.subcolumn_titles.iter().any(|s| s != &title)
+                        && g.subcolumn_titles.iter().all(|s| s.rsplit_once(':').is_some_and(|(b, _)| b.trim() == base_t))
+                });
+                if group_shares_prefix {
+                    return base_t.to_owned();
+                }
+            }
+            headers::strip_known_subcolumn_suffix(&title).trim().to_owned()
+        });
         if let Some(ref title) = title_opt {
             validate_title(title)?;
         }

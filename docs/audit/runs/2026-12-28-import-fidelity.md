@@ -1,7 +1,7 @@
 # 2026-12-28 · import-fidelity
 
-**Now:** step 5 of 6, all 39 actionable findings fixed (1 left for Decision #2), running final verification · updated 21:18 · deadline 00:08
-**So far:** guard proven (8 of 8 known bugs) · 40 found, 39 fixed, 1 left (Decision #2)
+**Now:** step 6 of 6, committing final verification fixes and handing over · updated 21:48 · deadline 00:08
+**So far:** guard proven (8 of 8 known bugs) · 40 found, 38 fixed, 1 reconciled (F22), 1 left (F35, Decision #2)
 **Decisions for you:** 1. Does any real third-party `.prism` fixture emit lone `["EXCLUDED"]` on a numeric `VariableDataSet` cell without `"NUMERIC"`? (CurveBook's own exporter uses lone `["EXCLUDED"]` for excluded numeric-looking text, so F15 uses sequential last-write-wins.) 2. Should untyped CSV/XLSX `MultipleVariables` columns with redundant leading-zero integer tokens (e.g. `"00123"`, `"0007"`, `"0042"`) infer `Categorical`/`Label` or emit a warning, or keep RFC-4180 numeric parsing per `xlsx_and_delimited.rs:458`? (`F35`)
 
 ## Log
@@ -58,6 +58,7 @@
 - 21:13 `format-guard` (#144) fixed **F38** in `crates/format-core/src/csv/decimal_comma.rs` (128 LOC, extracted from `import.rs` now 1,140 LOC; `mod.rs` +1) + `crates/format/tests/format_suite/import_fidelity_guard.rs` (1,297 LOC) with red-first evidence (`"Time,Y\n\"0:01\",1,5\n" emitted no decimal-comma warning: []`). `clippy --all-targets -- -D warnings` exit 0 (after clearing `clippy::indexing_slicing`); `format-core` 79/79 passed; `import_fidelity_guard_csv_` 6/6 passed.
 - 21:13 `format-guard` (#150) recorded **F35** as a strict expected failure in `crates/engine/tests/core_suite/import_fidelity_guard.rs` (1,394 LOC; fails loudly if F35 changes). `curvebook-engine --test core_suite import_fidelity_guard_`: **6/6 passed** in 0.01s.
 - 21:18 `ui-fix-2` (#153) fixed **F28**, **F31**, **F32**, **F33**, **F37** (noting `F37c`: kept `first_col_is_x = false` on `table.paste` into existing `Xy`, confirmed by `transform/src/import.rs:280`), and **F39** in `crates/ui-egui/src/import_state/` (`command_params.rs` 267, `commit/mod.rs` 414, `commit/paste.rs` 708, `commit/preview.rs` 675, `preview_eval.rs` 845, `tests.rs` 1,124 LOC) with red-first evidence for all 6. `clippy` 0 warnings; `ui-egui` lib: 40/40 passed; `import_fidelity_guard_plate_`: 7/7 passed.
+- 21:47 `format-guard` (#162, #167) ran full final verification and fixed 4 items found by it: (1) `xtask brands` hit at `crates/engine/tests/core_suite/import_fidelity_guard.rs:1157` (`import_fidelity_guard_prism_archive` -> `import_fidelity_guard_archive`); (2) **F22** reconciled to `main`'s `first import == refresh` parity contract (`ColumnEqualsFilter::drop_column` defaults to `true`, guarded by `xlsx_link_refresh::row_match_counts_the_row_title_column_on_refresh`); (3) **F23** `Nested` header fix in `crates/transform/src/import.rs:1666-1685` (preserving `G1`/`G2` group titles for `G1:a`/`G1:b` while keeping `Grouped` `Dilution 1:10`/`Dilution 1:100`); (4) `xtask layers` `[lint-policy]` fix in `crates/ui-egui/src/import_state/commit/paste.rs:423` (replaced `#[allow(clippy::too_many_arguments)]` with `PostParseRestore`). Final verification: **3,335 passed; 0 failed** (`doc` 238, `format` 267, `format-archive` 101, `format-core` 79, `format-pzfx` 86, `format-xlsx` 57, `transform` 292, `engine` 785, `ui-egui` 1,430 + 6 ignored), `clippy` 0 warnings, all 13 `ci quick` policy checks passed (`actionlint`/`shellcheck`/`cargo-deny` not installed locally).
 
 ## Findings
 ### F1: `.pzfx` `<Font Super="1">` / `<Font Sub="1">` script digits silently glued into numbers
@@ -197,14 +198,14 @@
 - Detected by: `blind-searcher` (#73).
 
 ### F22: Live `.xlsx` link with `has_row_titles: true` and `row_match: { column: 0, drop_column: true }` double-removes column 0
-- Severity: P1 · State: fixed (`prepended_row_titles` skips post-match `remove(0)` when nothing was prepended or when `row_match.drop_column && row_match.column == 0`; red-first verified: `["Treated", "B"] != ["Control", "Treated"]`; 291/291 `transform` tests pass, clippy clean)
-- Location: `crates/transform/src/import.rs:777-796` (1,718 LOC ≤ 1,743 baseline cap)
-- What the user sees: Row `["BatchA", 10, 20]` loses `Control` header and shifts data left (`row_titles = ["10"]`, `Control = 20`) with no warning.
-- Detected by: `blind-searcher` (#73).
+- Severity: P1 · State: reconciled / reverted (`ColumnEqualsFilter::drop_column` defaults to `true` per `crates/doc/src/link_types.rs:224-233`, and on `origin/main` both first import (`format-core`) and refresh (`transform/src/import.rs`) drop col 0 during `row_match` and promote the new col 0 to `row_titles`; guarded by existing `xlsx_link_refresh::row_match_counts_the_row_title_column_on_refresh`. Reverted line 791 to `if prepended_row_titles` to preserve `first import == refresh` parity while keeping empty-`row_titles` safe; updated `import_tests.rs:725-740` Case 1 to assert `main` parity)
+- Location: `crates/transform/src/import.rs:777-796` (1,735 LOC ≤ 1,743 baseline cap)
+- What the user sees: Row `["BatchA", 10, 20]` loses `Control` header and shifts data left (`row_titles = ["10"]`, `Control = 20`) — intentionally matching first-import behavior on `origin/main`.
+- Detected by: `blind-searcher` (#73); reconciled during final `core_suite` verification (#167).
 
 ### F23: Live `.xlsx` links (`import_layout: true`) unconditionally truncate column headers at `:`
-- Severity: P1 · State: fixed (`validate_propagated_headers` now uses `headers::strip_known_subcolumn_suffix` mirroring `format_core::import_common::strip_known_subcolumn_suffix`; red-first verified: `["Dilution 1", "Dilution 1"] != ["Dilution 1:10", "Dilution 1:100"]`; 291/291 `transform` tests pass, clippy clean; follow-up note: hoist helper into `curvebook-doc` to deduplicate)
-- Location: `crates/transform/src/import.rs:1615-1627`, `crates/transform/src/import/headers.rs` (64 LOC)
+- Severity: P1 · State: fixed (`validate_propagated_headers` uses `headers::strip_known_subcolumn_suffix` for non-Nested tables, and for `TableArchetype::Nested` strips `base_t:` when a group's `subcolumn_titles` (len ≥ 2, containing distinct entries) share prefix `base_t:`; preserves `Grouped` `"Dilution 1:10"`/`"Dilution 1:100"` AND `Nested` `"G1"`/`"G2"`; red-first verified, `xlsx_link_refresh` passes untouched, 292/292 `transform` and 785/785 `engine` pass, clippy clean; follow-up note: hoist helper into `curvebook-doc` to deduplicate)
+- Location: `crates/transform/src/import.rs:1666-1685`, `crates/transform/src/import/headers.rs` (64 LOC)
 - What the user sees: Headers `["Dilution 1:10", "Dilution 1:10", "Dilution 1:100", "Dilution 1:100"]` are both truncated to `"Dilution 1"` with no warning instead of using `strip_known_subcolumn_suffix`.
 - Detected by: `blind-searcher` (#73).
 

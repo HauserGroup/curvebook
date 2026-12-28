@@ -788,9 +788,8 @@ mod tests {
         // Single header row and explicit propagate_title_header=false must not emit dropped-header warning.
         let mut session = Session::new();
         session.execute("sheet.createData", json!({ "sheet_id": "s1", "title": "Single", "kind": "column", "cols": 2, "rows": 1 })).unwrap();
-        let out_single = session
-            .execute("table.importCsv", json!({ "sheet_id": "s1", "csv": "A,B\n1,2\n", "has_header": true, "replace": false }))
-            .unwrap();
+        let out_single =
+            session.execute("table.importCsv", json!({ "sheet_id": "s1", "csv": "A,B\n1,2\n", "has_header": true, "replace": false })).unwrap();
         assert!(!out_single.warnings.iter().any(|w| w.contains("header row")), "single header should not warn: {:?}", out_single.warnings);
 
         let out_skip = session

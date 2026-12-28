@@ -957,12 +957,7 @@ fn f37_whitespace_formula_guards_non_finite_and_delim_comma_roundtrip() {
 #[test]
 fn f31_tidy_pivot_fast_path_rejects_multi_header_and_aux_col_buffers() {
     let mut app = UiApp::new();
-    app.grid.import = ImportState {
-        origin_kind: ImportOriginKind::Reshape,
-        header_rows: 2,
-        target_existing_sheet: false,
-        ..ImportState::default()
-    };
+    app.grid.import = ImportState { origin_kind: ImportOriginKind::Reshape, header_rows: 2, target_existing_sheet: false, ..ImportState::default() };
     app.grid.import_reshape = ImportReshapeState {
         mode: ImportReshapeMode::TidyLongPivot,
         target_kind: TableKind::Column,
@@ -1004,10 +999,10 @@ fn f31_tidy_pivot_fast_path_rejects_multi_header_and_aux_col_buffers() {
         excluded_col: None,
         ..ImportReshapeState::default()
     };
-    app_buf.interaction.text_field_buffers.insert(
-        String::from("import_paste.input.excluded_col"),
-        crate::interaction::TextFieldEditState::new("Excl", false),
-    );
+    app_buf
+        .interaction
+        .text_field_buffers
+        .insert(String::from("import_paste.input.excluded_col"), crate::interaction::TextFieldEditState::new("Excl", false));
     let payload2 = commit_import(&mut app_buf, ImportCommitMode::Reshape).expect("tidy pivot with excluded_col buffer");
     let sid2 = payload2["sheet_id"].as_str().expect("sheet_id");
     let ds2 = app_buf.document().data_sheet(&curvebook_doc::SheetId::new(sid2)).expect("ds2");

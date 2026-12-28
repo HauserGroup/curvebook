@@ -498,7 +498,12 @@ fn parse_replicate_number(s: &str, decimal_sep: char) -> Option<f64> {
     if int_part.len() > 1 && int_part.starts_with('0') {
         return None;
     }
-    if decimal_sep == ',' && let Some(frac) = frac_part && int_part.len() <= 3 && !int_part.starts_with('0') && frac.len() == 3 {
+    if decimal_sep == ','
+        && let Some(frac) = frac_part
+        && int_part.len() <= 3
+        && !int_part.starts_with('0')
+        && frac.len() == 3
+    {
         return None;
     }
     if count_significant_digits(int_part, frac_part) > 15 {
@@ -1156,11 +1161,10 @@ mod tidy_pivot_tests {
         }
 
         // Slot ordering in XY puts canonical numeric keys first, then verbatim text keys lexicographically.
-        let order_rows: Vec<Vec<String>> =
-            [("1,000", "1"), ("1.2", "2"), ("001", "3"), ("10", "4"), ("2", "5"), ("1,5", "6")]
-                .into_iter()
-                .map(|(rep, val)| strs(&["1", "A", rep, val]))
-                .collect();
+        let order_rows: Vec<Vec<String>> = [("1,000", "1"), ("1.2", "2"), ("001", "3"), ("10", "4"), ("2", "5"), ("1,5", "6")]
+            .into_iter()
+            .map(|(rep, val)| strs(&["1", "A", rep, val]))
+            .collect();
         let xy = th::into_xy(pivot_tidy_long_to_datasheet("Order", &strs(&h), &order_rows, &map, K::Xy, ',').unwrap());
         let got: Vec<f64> = xy.data_sets[0].cells[0].iter().map(|c| c.active_number().unwrap()).collect();
         assert_eq!(got, vec![6.0, 5.0, 4.0, 3.0, 1.0, 2.0]);

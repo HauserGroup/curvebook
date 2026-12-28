@@ -401,11 +401,8 @@ fn commit_wizard_inner(app: &mut UiApp) -> Result<Value, EngineError> {
         Ok::<(String, curvebook_engine::CommandOutcome), EngineError>((primary_cmd, primary_outcome))
     })?;
 
-    let extra_warnings = if result.0 == "table.pasteLink" {
-        Vec::new()
-    } else {
-        super::command_params::ignored_non_live_filter_warnings(&app.grid.import.filter)
-    };
+    let extra_warnings =
+        if result.0 == "table.pasteLink" { Vec::new() } else { super::command_params::ignored_non_live_filter_warnings(&app.grid.import.filter) };
     app.record_import_warnings_with_modal(&result.0, &source_label, &result.1, false);
     append_import_warnings(app, &result.0, &source_label, &extra_warnings);
     app.egui_views.import_wizard.wizard.pending_commit = None;

@@ -123,10 +123,8 @@ fn assert_num_cell(
     match &cell.value {
         CellValue::Number(n) if approx_eq(*n, expected) => {
             if cell.excluded != expected_excluded && !warning_mentions_any(warnings, warn_needles) {
-                failures.push(format!(
-                    "{ctx}: exclusion mismatch got={} expected={expected_excluded} (val={n}) warnings={warnings:?}",
-                    cell.excluded
-                ));
+                failures
+                    .push(format!("{ctx}: exclusion mismatch got={} expected={expected_excluded} (val={n}) warnings={warnings:?}", cell.excluded));
             }
         }
         other => {
@@ -232,11 +230,7 @@ fn import_fidelity_guard_csv_new_and_replace_locales_exclusions_and_edge_values(
             let x_val = rng.f64_cents(100, 50_000);
             let m_val = if group_thousands { rng.f64_cents(100_000, 999_999) } else { rng.f64_cents(-50_000, 50_000) };
             let s1_val = if submode == "MeanSdN" { rng.f64_cents(10, 500) } else { (m_val - rng.f64_cents(10, 200)).round() };
-            let s2_val = if submode == "MeanSdN" {
-                rng.usize_range(2, 12) as f64
-            } else {
-                (m_val + rng.f64_cents(10, 200)).round()
-            };
+            let s2_val = if submode == "MeanSdN" { rng.usize_range(2, 12) as f64 } else { (m_val + rng.f64_cents(10, 200)).round() };
             let x_excl = rng.chance(1, 5);
             let m_excl = rng.chance(1, 4);
             let s1_excl = rng.chance(1, 5);
@@ -361,11 +355,7 @@ fn import_fidelity_guard_csv_new_and_replace_locales_exclusions_and_edge_values(
     }
 
     // C) convert_x_time_unit (`seconds`, `minutes`, `hours`) against exact numeric ground truth.
-    for (unit, expected_x) in [
-        ("seconds", [0.0_f64, 90.0, 5430.0]),
-        ("minutes", [0.0_f64, 1.5, 90.5]),
-        ("hours", [0.0_f64, 0.025, 90.5 / 60.0]),
-    ] {
+    for (unit, expected_x) in [("seconds", [0.0_f64, 90.0, 5430.0]), ("minutes", [0.0_f64, 1.5, 90.5]), ("hours", [0.0_f64, 0.025, 90.5 / 60.0])] {
         let mut session = Session::new();
         let out = ok_cmd(
             &mut session,
@@ -417,10 +407,7 @@ fn import_fidelity_guard_csv_new_and_replace_locales_exclusions_and_edge_values(
         if matches!(cell.map(|c| &c.value), Some(CellValue::Number(n)) if *n == 0.0)
             && !warning_mentions_any(&out.warnings, &["underflow", "1e-999", "zero", "precision", "subnormal", "overflow"])
         {
-            failures.push(format!(
-                "csv-underflow replace={use_replace}: `1e-999` silently became 0.0 without warning; warnings={:?}",
-                out.warnings
-            ));
+            failures.push(format!("csv-underflow replace={use_replace}: `1e-999` silently became 0.0 without warning; warnings={:?}", out.warnings));
         }
     }
 
@@ -609,7 +596,8 @@ fn import_fidelity_guard_xlsx_numeric_sparse_dates_scripts_formulas_and_link() {
                 Some(CellValue::Text(t)) if t.contains(expected_date) => {}
                 Some(CellValue::Number(n)) if approx_eq(*n, date_serial) => {
                     if !warning_mentions_any(warnings, &["date", "serial", "1904"]) {
-                        failures.push(format!("{tag} {phase}: date serial {n} not formatted as {expected_date} without warning; warnings={warnings:?}"));
+                        failures
+                            .push(format!("{tag} {phase}: date serial {n} not formatted as {expected_date} without warning; warnings={warnings:?}"));
                     }
                 }
                 other => {
@@ -640,15 +628,7 @@ fn import_fidelity_guard_xlsx_numeric_sparse_dates_scripts_formulas_and_link() {
             );
             // Superscript run col 2 row 0: must preserve `10<sup>3</sup>` with script warning.
             let sc0 = mv.variables.get(2).and_then(|v| v.cells.first());
-            assert_text_cell(
-                failures,
-                &format!("{tag} {phase} r0.c2(sup)"),
-                sc0,
-                "10<sup>3</sup>",
-                false,
-                warnings,
-                &["superscript", "subscript"],
-            );
+            assert_text_cell(failures, &format!("{tag} {phase} r0.c2(sup)"), sc0, "10<sup>3</sup>", false, warnings, &["superscript", "subscript"]);
             // Subscript run col 2 row 1.
             assert_text_cell(
                 failures,
@@ -1085,7 +1065,15 @@ fn import_fidelity_guard_prism_archive_xy_high_low_mv_attrs_survival_date_se_and
                 failures.push(format!("{tag}: expected MeanLowHigh, got {:?}", xy.y_subcolumn_mode));
             }
             assert_num_cell(&mut failures, &format!("{tag} xy.x.r0"), xy.x_cells.first().and_then(|r| r.first()), 1.0, false, &out.warnings, &[]);
-            assert_num_cell(&mut failures, &format!("{tag} xy.x.r1"), xy.x_cells.get(1).and_then(|r| r.first()), 2.0, true, &out.warnings, &["excluded"]);
+            assert_num_cell(
+                &mut failures,
+                &format!("{tag} xy.x.r1"),
+                xy.x_cells.get(1).and_then(|r| r.first()),
+                2.0,
+                true,
+                &out.warnings,
+                &["excluded"],
+            );
             // Swapped: sub 1 = -Err (lo), sub 2 = +Err (up)
             assert_num_cell(&mut failures, &format!("{tag} xy.y.r0[0]"), xy.data_sets[0].cells[0].first(), m0, true, &out.warnings, &["excluded"]);
             assert_num_cell(&mut failures, &format!("{tag} xy.y.r0[1]"), xy.data_sets[0].cells[0].get(1), lo0, false, &out.warnings, &["swap"]);
@@ -1127,9 +1115,33 @@ fn import_fidelity_guard_prism_archive_xy_high_low_mv_attrs_survival_date_se_and
                 failures.push(format!("{tag}: expected Survival archetype"));
                 continue;
             };
-            assert_num_cell(&mut failures, &format!("{tag} surv.t.r0"), surv.times.first(), 5.0, false, &out.warnings, &["date_se", "end date", "left out"]);
-            assert_num_cell(&mut failures, &format!("{tag} surv.t.r1"), surv.times.get(1), 10.0, false, &out.warnings, &["date_se", "end date", "left out"]);
-            assert_num_cell(&mut failures, &format!("{tag} surv.t.r2"), surv.times.get(2), 15.0, false, &out.warnings, &["date_se", "end date", "left out"]);
+            assert_num_cell(
+                &mut failures,
+                &format!("{tag} surv.t.r0"),
+                surv.times.first(),
+                5.0,
+                false,
+                &out.warnings,
+                &["date_se", "end date", "left out"],
+            );
+            assert_num_cell(
+                &mut failures,
+                &format!("{tag} surv.t.r1"),
+                surv.times.get(1),
+                10.0,
+                false,
+                &out.warnings,
+                &["date_se", "end date", "left out"],
+            );
+            assert_num_cell(
+                &mut failures,
+                &format!("{tag} surv.t.r2"),
+                surv.times.get(2),
+                15.0,
+                false,
+                &out.warnings,
+                &["date_se", "end date", "left out"],
+            );
             if !warning_mentions_any(&out.warnings, &["date_se", "X error", "end date", "left out"]) {
                 failures.push(format!("{tag} surv: `date_se` secondary X error column dropped without warning; warnings={:?}", out.warnings));
             }
@@ -1142,7 +1154,7 @@ fn import_fidelity_guard_prism_archive_xy_high_low_mv_attrs_survival_date_se_and
         }
     }
 
-    finish_failures("import_fidelity_guard_prism_archive", seed, &failures);
+    finish_failures("import_fidelity_guard_archive", seed, &failures);
 }
 
 // ---------------------------------------------------------------------------
@@ -1170,11 +1182,7 @@ fn import_fidelity_guard_tidy_long_numeric_text_missing_na_and_exclusions() {
             if excl { format!("{s}*") } else { s }
         };
 
-        let mut csv = if is_grouped {
-            format!("Row{delim}Group{delim}Value{delim}Excl\n")
-        } else {
-            format!("Group{delim}Value{delim}Excl\n")
-        };
+        let mut csv = if is_grouped { format!("Row{delim}Group{delim}Value{delim}Excl\n") } else { format!("Group{delim}Value{delim}Excl\n") };
         if is_grouped {
             let _ = writeln!(csv, "R1{delim}Ctrl{delim}{}{delim}false", fnum(v_a0, false));
             let _ = writeln!(csv, "R1{delim}Ctrl{delim}{}{delim}", fnum(v_a1, true));
@@ -1234,7 +1242,15 @@ fn import_fidelity_guard_tidy_long_numeric_text_missing_na_and_exclusions() {
             };
             // R1 Ctrl: sub 0 = v_a0 (active), sub 1 = v_a1 (excl=true via `*`).
             assert_num_cell(&mut failures, &format!("{tag} R1.Ctrl[0]"), grp.data_sets[0].cells[0].first(), v_a0, false, &out.warnings, &[]);
-            assert_num_cell(&mut failures, &format!("{tag} R1.Ctrl[1]"), grp.data_sets[0].cells[0].get(1), v_a1, true, &out.warnings, &["excluded", "*"]);
+            assert_num_cell(
+                &mut failures,
+                &format!("{tag} R1.Ctrl[1]"),
+                grp.data_sets[0].cells[0].get(1),
+                v_a1,
+                true,
+                &out.warnings,
+                &["excluded", "*"],
+            );
             // R1 Drug: `NA*` must preserve excluded flag or warn.
             if let Some(na_cell) = grp.data_sets[1].cells[0].first()
                 && !na_cell.is_empty()
@@ -1248,14 +1264,30 @@ fn import_fidelity_guard_tidy_long_numeric_text_missing_na_and_exclusions() {
             // R2 Drug: v_b1 excluded via `excluded_col="outlier"`.
             assert_num_cell(&mut failures, &format!("{tag} R2.Drug[0]"), grp.data_sets[1].cells[1].first(), v_b1, true, &out.warnings, &["excluded"]);
             // R2 Drug sub 1: text `badtxt`.
-            assert_text_cell(&mut failures, &format!("{tag} R2.Drug[1]"), grp.data_sets[1].cells[1].get(1), "badtxt", false, &out.warnings, &["badtxt", "text", "coerced"]);
+            assert_text_cell(
+                &mut failures,
+                &format!("{tag} R2.Drug[1]"),
+                grp.data_sets[1].cells[1].get(1),
+                "badtxt",
+                false,
+                &out.warnings,
+                &["badtxt", "text", "coerced"],
+            );
         } else {
             let TableArchetype::Column(col) = &ds(&session, "tidy-c").archetype else {
                 failures.push(format!("{tag}: expected Column archetype"));
                 continue;
             };
             assert_num_cell(&mut failures, &format!("{tag} Ctrl.r0"), col.data_sets[0].cells[0].first(), v_a0, false, &out.warnings, &[]);
-            assert_num_cell(&mut failures, &format!("{tag} Ctrl.r1"), col.data_sets[0].cells[1].first(), v_a1, true, &out.warnings, &["excluded", "*"]);
+            assert_num_cell(
+                &mut failures,
+                &format!("{tag} Ctrl.r1"),
+                col.data_sets[0].cells[1].first(),
+                v_a1,
+                true,
+                &out.warnings,
+                &["excluded", "*"],
+            );
             if let Some(na_cell) = col.data_sets[0].cells[2].first()
                 && !na_cell.is_empty()
                 && !na_cell.excluded
@@ -1265,7 +1297,15 @@ fn import_fidelity_guard_tidy_long_numeric_text_missing_na_and_exclusions() {
             }
             assert_num_cell(&mut failures, &format!("{tag} Drug.r0"), col.data_sets[1].cells[0].first(), v_b0, true, &out.warnings, &["excluded"]);
             assert_num_cell(&mut failures, &format!("{tag} Drug.r1"), col.data_sets[1].cells[1].first(), v_b1, true, &out.warnings, &["excluded"]);
-            assert_text_cell(&mut failures, &format!("{tag} Drug.r2"), col.data_sets[1].cells[2].first(), "badtxt", false, &out.warnings, &["badtxt", "text", "coerced"]);
+            assert_text_cell(
+                &mut failures,
+                &format!("{tag} Drug.r2"),
+                col.data_sets[1].cells[2].first(),
+                "badtxt",
+                false,
+                &out.warnings,
+                &["badtxt", "text", "coerced"],
+            );
         }
     }
 
@@ -1342,10 +1382,42 @@ fn import_fidelity_guard_paste_link_and_relink_row_match_colon_headers_and_updat
                 failures.push(format!("{tag} pasteLink: row_titles mismatch got={:?} expected=[\"r1\", \"r3\"]", col.row_titles));
             }
             // `filter.row_match` drops the discriminator column (`Batch`, col 1), leaving `Dose:Control` (0) and `GroupA:Mean` (1).
-            assert_num_cell(&mut failures, &format!("{tag} pasteLink r0.c0"), col.data_sets.first().and_then(|d| d.cells.first()).and_then(|r| r.first()), v1, false, &paste_out.warnings, &[]);
-            assert_num_cell(&mut failures, &format!("{tag} pasteLink r0.c1"), col.data_sets.get(1).and_then(|d| d.cells.first()).and_then(|r| r.first()), v2, false, &paste_out.warnings, &[]);
-            assert_num_cell(&mut failures, &format!("{tag} pasteLink r1.c0"), col.data_sets.first().and_then(|d| d.cells.get(1)).and_then(|r| r.first()), v3, false, &paste_out.warnings, &[]);
-            assert_num_cell(&mut failures, &format!("{tag} pasteLink r1.c1"), col.data_sets.get(1).and_then(|d| d.cells.get(1)).and_then(|r| r.first()), v4, false, &paste_out.warnings, &[]);
+            assert_num_cell(
+                &mut failures,
+                &format!("{tag} pasteLink r0.c0"),
+                col.data_sets.first().and_then(|d| d.cells.first()).and_then(|r| r.first()),
+                v1,
+                false,
+                &paste_out.warnings,
+                &[],
+            );
+            assert_num_cell(
+                &mut failures,
+                &format!("{tag} pasteLink r0.c1"),
+                col.data_sets.get(1).and_then(|d| d.cells.first()).and_then(|r| r.first()),
+                v2,
+                false,
+                &paste_out.warnings,
+                &[],
+            );
+            assert_num_cell(
+                &mut failures,
+                &format!("{tag} pasteLink r1.c0"),
+                col.data_sets.first().and_then(|d| d.cells.get(1)).and_then(|r| r.first()),
+                v3,
+                false,
+                &paste_out.warnings,
+                &[],
+            );
+            assert_num_cell(
+                &mut failures,
+                &format!("{tag} pasteLink r1.c1"),
+                col.data_sets.get(1).and_then(|d| d.cells.get(1)).and_then(|r| r.first()),
+                v4,
+                false,
+                &paste_out.warnings,
+                &[],
+            );
         }
 
         // Refresh unchanged source -> identical values, no spurious drift.
@@ -1385,9 +1457,23 @@ fn import_fidelity_guard_paste_link_and_relink_row_match_colon_headers_and_updat
             failures.push(format!("{tag} relinkSource: `#DIV/0!` error cell not reported in warnings={:?}", relink_out.warnings));
         }
         let TableArchetype::Column(col) = &ds(&session, "dst").archetype else { continue };
-        assert_num_cell(&mut failures, &format!("{tag} relinkSource r0.c0"), col.data_sets.first().and_then(|d| d.cells.first()).and_then(|r| r.first()), v1_new, false, &relink_out.warnings, &[]);
+        assert_num_cell(
+            &mut failures,
+            &format!("{tag} relinkSource r0.c0"),
+            col.data_sets.first().and_then(|d| d.cells.first()).and_then(|r| r.first()),
+            v1_new,
+            false,
+            &relink_out.warnings,
+            &[],
+        );
         // Row r3 was dropped -> cell (1, 0) must be cleared.
-        assert_empty_cell(&mut failures, &format!("{tag} relinkSource dropped r1.c0"), col.data_sets.first().and_then(|d| d.cells.get(1)).and_then(|r| r.first()), &relink_out.warnings, &[]);
+        assert_empty_cell(
+            &mut failures,
+            &format!("{tag} relinkSource dropped r1.c0"),
+            col.data_sets.first().and_then(|d| d.cells.get(1)).and_then(|r| r.first()),
+            &relink_out.warnings,
+            &[],
+        );
     }
 
     finish_failures("import_fidelity_guard_paste_link_relink", seed, &failures);

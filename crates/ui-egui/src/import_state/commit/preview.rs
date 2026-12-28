@@ -252,13 +252,7 @@ fn compute_tidy_pivot_preview(app: &UiApp, state: &ImportState, mut records: Vec
         Err(msg) => return ReshapePreviewGrid { headers, row_labels: Vec::new(), rows: Vec::new(), validation_error: Some(msg) },
     };
 
-    let mapping = curvebook_transform::TidyColumnMapping {
-        x_col,
-        group_col,
-        replicate_col,
-        value_col,
-        excluded_col,
-    };
+    let mapping = curvebook_transform::TidyColumnMapping { x_col, group_col, replicate_col, value_col, excluded_col };
     let target = match st.target_kind {
         TableKind::Column => TargetArchetypeKind::Column,
         TableKind::Xy => TargetArchetypeKind::Xy,
