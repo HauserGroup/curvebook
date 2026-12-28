@@ -243,6 +243,15 @@ pub(super) fn render_multi_body(
                 sa_out.content_size,
                 sa_out.state.clamped_offset(),
             );
+            if !cfg!(target_os = "macos") {
+                crate::egui_shell::ui_kit::paint_grid_horizontal_overflow_fade(
+                    body_parent,
+                    tokens,
+                    sa_out.inner_rect,
+                    sa_out.content_size,
+                    sa_out.state.clamped_offset(),
+                );
+            }
             sa_out
         });
     out.inner_rect = scroll_out.inner.inner_rect;

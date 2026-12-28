@@ -226,6 +226,38 @@ pub fn apply_muted_scroll_visuals(ui: &mut Ui, tokens: &Tokens) -> SavedScrollVi
     saved
 }
 
+/// Paint a 4-step soft shadow gradient fade along the bottom or right edge of `inner_rect`
+/// (`12 pt` = `tokens.metrics.space_lg`, derived from `tokens.elevation_card.key.color`, `V2.1`, `V4.9`).
+fn paint_edge_overflow_fade(painter: &egui::Painter, tokens: &Tokens, inner_rect: Rect, vertical_bottom: bool) {
+    if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+        return;
+    }
+    let base = tokens.elevation_card.key.color;
+    if base.a() == 0 {
+        return;
+    }
+    let avail = if vertical_bottom { inner_rect.height() } else { inner_rect.width() };
+    let fade_len = tokens.metrics.space_lg.min(avail * 0.5);
+    if fade_len < 2.0 {
+        return;
+    }
+    const STEPS: [(u8, f32); 4] = [(0, 0.22), (1, 0.45), (2, 0.72), (3, 1.0)];
+    let step_len = fade_len / 4.0;
+    for (idx, weight) in STEPS {
+        let is_last = idx == 3;
+        let band_rect = if vertical_bottom {
+            let y0 = inner_rect.bottom() - fade_len + f32::from(idx) * step_len;
+            let y1 = if is_last { inner_rect.bottom() } else { y0 + step_len };
+            Rect::from_min_max(egui::pos2(inner_rect.left(), y0), egui::pos2(inner_rect.right(), y1))
+        } else {
+            let x0 = inner_rect.right() - fade_len + f32::from(idx) * step_len;
+            let x1 = if is_last { inner_rect.right() } else { x0 + step_len };
+            Rect::from_min_max(egui::pos2(x0, inner_rect.top()), egui::pos2(x1, inner_rect.bottom()))
+        };
+        painter.rect_filled(band_rect, CornerRadius::ZERO, base.linear_multiply(weight));
+    }
+}
+
 /// Paint subtle non-intrusive edge overflow cues when clipped content continues below or right of
 /// `inner_rect` on platforms whose dormant overlay scrollbars hide at rest (`R10.65` #5.1, `V4.9`).
 pub fn paint_scroll_overflow_cue_for_platform(
@@ -243,10 +275,12 @@ pub fn paint_scroll_overflow_cue_for_platform(
     let stroke = Stroke::new(tokens.metrics.stroke_thin_pt, cue_color);
     let clipped_bottom = content_size.y > inner_rect.height() + 1.0 && offset.y < content_size.y - inner_rect.height() - 1.0;
     if clipped_bottom {
+        paint_edge_overflow_fade(ui.painter(), tokens, inner_rect, true);
         paint_hline_snapped(ui.painter(), inner_rect.left(), inner_rect.right(), inner_rect.bottom(), stroke);
     }
     let clipped_right = content_size.x > inner_rect.width() + 1.0 && offset.x < content_size.x - inner_rect.width() - 1.0;
     if clipped_right {
+        paint_edge_overflow_fade(ui.painter(), tokens, inner_rect, false);
         paint_vline_snapped(ui.painter(), inner_rect.right(), inner_rect.top(), inner_rect.bottom(), stroke);
     }
 }
@@ -254,6 +288,24 @@ pub fn paint_scroll_overflow_cue_for_platform(
 /// Paint macOS overlay overflow cues for the current host OS (`R10.65` #5.1, `V4.9`).
 pub fn paint_scroll_overflow_cue(ui: &Ui, tokens: &Tokens, inner_rect: Rect, content_size: egui::Vec2, offset: egui::Vec2) {
     paint_scroll_overflow_cue_for_platform(ui, tokens, inner_rect, content_size, offset, cfg!(target_os = "macos"));
+}
+
+/// Paint a right-edge horizontal overflow fade (or `border` hairline in `HighContrast`) for wide
+/// data grids whose columns continue off-screen (`R10.65`, `V4.9`).
+pub fn paint_grid_horizontal_overflow_fade(ui: &Ui, tokens: &Tokens, inner_rect: Rect, content_size: egui::Vec2, offset: egui::Vec2) {
+    if !inner_rect.is_positive() {
+        return;
+    }
+    let clipped_right = content_size.x > inner_rect.width() + 1.0 && offset.x < content_size.x - inner_rect.width() - 1.0;
+    if !clipped_right {
+        return;
+    }
+    if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
+        let stroke = Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border);
+        paint_vline_snapped(ui.painter(), inner_rect.right(), inner_rect.top(), inner_rect.bottom(), stroke);
+    } else {
+        paint_edge_overflow_fade(ui.painter(), tokens, inner_rect, false);
+    }
 }
 
 /// Maximum readable prose wrap width in logical points (`design-language.md` §5 `V5.9`).

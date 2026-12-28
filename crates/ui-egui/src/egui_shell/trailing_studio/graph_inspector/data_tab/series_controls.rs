@@ -226,7 +226,7 @@ pub(super) fn render_regression_overlay_controls(
         });
     }
 
-    if any_overlay {
+    if any_overlay || !compatible_fits.is_empty() {
         studio_switch_patch_row(
             ui,
             tokens,
@@ -234,10 +234,27 @@ pub(super) fn render_regression_overlay_controls(
             &StudioSwitchPatchSpec::new(
                 "inspector.graph.hide_fitted_curve",
                 tr(locale, "inspector.graph.fitted_curve_overlay"),
-                true,
+                any_overlay,
                 ctx_in.enabled,
             ),
-            |_| push_series_field(gs, sel_idx, apply_all, "regression_overlay", Value::Null, intents),
+            |next| {
+                if !next {
+                    push_series_field(gs, sel_idx, apply_all, "regression_overlay", Value::Null, intents);
+                } else if let Some(rs) = compatible_fits.last() {
+                    let mut payload = Map::new();
+                    payload.insert(String::from("sheet_id"), json!(gs.id.as_str()));
+                    payload.insert(String::from("result_sheet_id"), json!(rs.id.as_str()));
+                    payload.insert(String::from("show_confidence_band"), json!(false));
+                    payload.insert(String::from("show_prediction_band"), json!(false));
+                    payload.insert(String::from("shaded_ribbon"), json!(false));
+                    if apply_all {
+                        payload.insert(String::from("all_series"), json!(true));
+                    } else {
+                        payload.insert(String::from("series_index"), json!(sel_idx));
+                    }
+                    intents.push_engine("graph.setRegressionOverlay", Value::Object(payload));
+                }
+            },
         );
     }
 }
