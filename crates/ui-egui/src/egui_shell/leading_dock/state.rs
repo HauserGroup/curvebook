@@ -241,22 +241,37 @@ pub(super) fn sync_navigator_selection(ctx: &egui::Context, app: &UiApp, state: 
     // Ensure a pending reveal (`scroll_to_sheet`) expands any collapsed containing section or
     // nested ancestor on every pass (surviving egui's multi-pass discard on Frame 1) and requests
     // a follow-up frame so `render_navigator_row` can scroll once the section expands.
+    // Clear the pending reveal if the target sheet was deleted or is hidden by the active kind
+    // filter or search query so it can never stay stuck or fight manual folder collapses.
     if let Some(target_id) = state.scroll_to_sheet.clone() {
-        let mut expanded_ancestor = false;
-        if let Some(section) = doc.sheet_section(&target_id)
-            && app.nav.is_section_collapsed(section)
-        {
-            intents.push(UiIntent::SetNavigatorSectionCollapsed { section, collapsed: false });
-            expanded_ancestor = true;
-        }
-        for upstream_id in doc.upstream_dependencies(&target_id) {
-            if app.nav.is_nested_parent_collapsed(&upstream_id) {
-                intents.push(UiIntent::SetNavigatorNestedParentCollapsed { sheet_id: upstream_id, collapsed: false });
+        let active_query = if state.last_synced_query != app.nav.search_query {
+            app.nav.search_query.trim().to_lowercase()
+        } else {
+            state.search_draft.trim().to_lowercase()
+        };
+        let target_section = doc.sheet_section(&target_id);
+        let hidden_by_kind = target_section.is_some_and(|sec| !state.kind_chip.matches_section(sec));
+        let hidden_by_search =
+            !active_query.is_empty() && !app.nav.all_entries.iter().any(|e| e.sheet_id == target_id && entry_matches_query(e, &active_query));
+        if target_section.is_none() || hidden_by_kind || hidden_by_search {
+            state.clear_scroll_to_sheet();
+        } else {
+            let mut expanded_ancestor = false;
+            if let Some(section) = target_section
+                && app.nav.is_section_collapsed(section)
+            {
+                intents.push(UiIntent::SetNavigatorSectionCollapsed { section, collapsed: false });
                 expanded_ancestor = true;
             }
-        }
-        if expanded_ancestor {
-            ctx.request_repaint();
+            for upstream_id in doc.upstream_dependencies(&target_id) {
+                if app.nav.is_nested_parent_collapsed(&upstream_id) {
+                    intents.push(UiIntent::SetNavigatorNestedParentCollapsed { sheet_id: upstream_id, collapsed: false });
+                    expanded_ancestor = true;
+                }
+            }
+            if expanded_ancestor {
+                ctx.request_repaint();
+            }
         }
     }
 }

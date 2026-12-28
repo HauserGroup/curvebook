@@ -384,9 +384,17 @@ pub(super) fn render_graph_type_gallery_popup(
         })
         .collect();
 
+    let painter = ctx.debug_painter();
+    let caption_font = egui::FontId::proportional(m.font_ui_small_pt);
+    let max_caption_w = items
+        .iter()
+        .filter_map(|item| item.caption)
+        .map(|cap| painter.layout_no_wrap(cap.to_owned(), caption_font.clone(), tokens.text_primary).size().x.ceil())
+        .fold(0.0_f32, f32::max);
     let more_label = tr(locale, "toolbar.more_ellipsis");
-    let more_w = measure_gallery_more_width(&ctx.debug_painter(), tokens, more_label);
-    let card_w = m.min_toolbar_target_pt * 4.0 + m.space_xs;
+    let more_w = measure_gallery_more_width(&painter, tokens, more_label);
+    let min_card_w = m.min_toolbar_target_pt * 4.0 + m.space_xs;
+    let card_w = min_card_w.max(max_caption_w + m.space_xs * 2.0 + m.space_xxs);
     let card_h = m.action_strip_h + m.space_xs;
     let out = popover_gallery(
         ctx,

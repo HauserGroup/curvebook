@@ -307,8 +307,9 @@ fn bar_and_grouped_graph_type_gallery_captions_are_distinct_non_ellipsized_and_u
         sess.execute(cmd, params).map_err(|e| e.to_string())?;
     }
 
-    for (sheet_id, required_cards) in [
+    for (locale, sheet_id, required_cards) in [
         (
+            "en",
             "g-col",
             &[
                 ("col.bar_replicates", "Bar + Points"),
@@ -320,6 +321,7 @@ fn bar_and_grouped_graph_type_gallery_captions_are_distinct_non_ellipsized_and_u
             ][..],
         ),
         (
+            "en",
             "g-grp",
             &[
                 ("grouped.aligned_dot", "Dot + Crossbar"),
@@ -328,21 +330,33 @@ fn bar_and_grouped_graph_type_gallery_captions_are_distinct_non_ellipsized_and_u
                 ("grouped.superimposed", "Superimposed"),
             ][..],
         ),
+        (
+            "de",
+            "g-col",
+            &[("col.bar_replicates", "Balken mit Replikaten"), ("col.before_after", "Vorher\u{2013}Nachher"), ("col.box_whisker", "Box & Whiskers")]
+                [..],
+        ),
+        (
+            "de",
+            "g-grp",
+            &[("grouped.interleaved", "Nebeneinander"), ("grouped.stacked", "Gestapelt"), ("grouped.superimposed", "\u{00dc}berlagert")][..],
+        ),
     ] {
+        let tag = format!("{sheet_id}/{locale}");
         let mut app = UiApp::from_session(Session::from_document(sess.document().clone()));
         app.nav.welcome.open = false;
         app.egui_views.launcher_open = false;
         app.execute_command("sheet.select", json!({ "sheet_id": sheet_id })).map_err(|e| e.to_string())?;
         app.sync_views();
 
-        let mut driver = ShellFixture::driver_for_locale(app, "en", 1.0, 1440.0, 900.0);
+        let mut driver = ShellFixture::driver_for_locale(app, locale, 1.0, 1440.0, 900.0);
         driver.click_widget_id("toolbar.graph_type")?;
-        assert!(driver.frame_meta().find_by_widget_id("popup.toolbar.graph_type").is_some(), "[{sheet_id}] gallery popup did not open");
+        assert!(driver.frame_meta().find_by_widget_id("popup.toolbar.graph_type").is_some(), "[{tag}] gallery popup did not open");
 
         let parity = driver.verify_pixel_to_hit_box_parity();
         assert!(
             parity.violations.is_empty(),
-            "[{sheet_id}] gallery popup parity violations: {:?}",
+            "[{tag}] gallery popup parity violations: {:?}",
             parity.violations.iter().map(|v| (&v.check, &v.widget_id, &v.detail)).collect::<Vec<_>>()
         );
 
@@ -350,44 +364,40 @@ fn bar_and_grouped_graph_type_gallery_captions_are_distinct_non_ellipsized_and_u
         let ak_by_id: std::collections::BTreeMap<_, _> = ak_tree.nodes.iter().map(|(id, node)| (*id, node)).collect();
 
         let cards: Vec<_> = driver.frame_meta().entries.iter().filter(|e| e.widget_id.starts_with("toolbar.graph_type.card.")).cloned().collect();
-        assert!(!cards.is_empty(), "[{sheet_id}] expected gallery cards");
+        assert!(!cards.is_empty(), "[{tag}] expected gallery cards");
 
         let mut seen_captions = BTreeSet::new();
         let mut seen_thumbs = BTreeSet::new();
         for card in &cards {
             let opt_id = card.widget_id.trim_start_matches("toolbar.graph_type.card.");
             let opt = GRAPH_TYPE_OPTIONS.iter().find(|o| o.id == opt_id).ok_or_else(|| format!("unknown option `{opt_id}`"))?;
-            assert!(!card.ellipsized, "[{sheet_id}] card `{}` truncated its caption", card.widget_id);
+            assert!(!card.ellipsized, "[{tag}] card `{}` truncated its caption", card.widget_id);
             let caption = card
                 .value
                 .as_ref()
                 .and_then(|v| v.get("caption"))
                 .and_then(Value::as_str)
-                .ok_or_else(|| format!("[{sheet_id}] missing caption value on `{}`", card.widget_id))?;
+                .ok_or_else(|| format!("[{tag}] missing caption value on `{}`", card.widget_id))?;
             assert!(
                 !caption.is_empty() && !caption.contains('\u{2026}') && !caption.ends_with("..."),
-                "[{sheet_id}] card `{}` caption `{caption}` is empty or ellipsized",
+                "[{tag}] card `{}` caption `{caption}` is empty or ellipsized",
                 card.widget_id
             );
-            assert!(seen_captions.insert(caption.to_owned()), "[{sheet_id}] duplicate gallery caption `{caption}` on `{}`", card.widget_id);
-            assert!(seen_thumbs.insert(opt.thumbnail), "[{sheet_id}] duplicate ThumbnailGlyphKind {:?} on `{}`", opt.thumbnail, card.widget_id);
+            assert!(seen_captions.insert(caption.to_owned()), "[{tag}] duplicate gallery caption `{caption}` on `{}`", card.widget_id);
+            assert!(seen_thumbs.insert(opt.thumbnail), "[{tag}] duplicate ThumbnailGlyphKind {:?} on `{}`", opt.thumbnail, card.widget_id);
 
             let painted = painted_texts_in(&driver, card.clipped_rect);
-            assert!(
-                painted.iter().any(|t| t == caption),
-                "[{sheet_id}] card `{}` expected painted caption `{caption}`, got {painted:?}",
-                card.widget_id
-            );
+            assert!(painted.iter().any(|t| t == caption), "[{tag}] card `{}` expected painted caption `{caption}`, got {painted:?}", card.widget_id);
             let ak_node = ak_by_id.get(&card.accesskit_id).ok_or_else(|| format!("missing AccessKit node for {}", card.widget_id))?;
             assert_eq!(ak_node.role(), egui::accesskit::Role::Button);
-            assert_eq!(ak_node.label(), Some(opt.label), "[{sheet_id}] AccessKit label must keep full name on `{}`", card.widget_id);
+            assert_eq!(ak_node.label(), Some(opt.label), "[{tag}] AccessKit label must keep full name on `{}`", card.widget_id);
         }
 
         for &(req_id, expected_cap) in required_cards {
             let wid = format!("toolbar.graph_type.card.{req_id}");
-            let card = cards.iter().find(|c| c.widget_id == wid).ok_or_else(|| format!("[{sheet_id}] missing required card `{wid}`"))?;
+            let card = cards.iter().find(|c| c.widget_id == wid).ok_or_else(|| format!("[{tag}] missing required card `{wid}`"))?;
             let actual_cap = card.value.as_ref().and_then(|v| v.get("caption")).and_then(Value::as_str);
-            assert_eq!(actual_cap, Some(expected_cap), "[{sheet_id}] unexpected caption for `{wid}`");
+            assert_eq!(actual_cap, Some(expected_cap), "[{tag}] unexpected caption for `{wid}`");
         }
     }
     Ok(())

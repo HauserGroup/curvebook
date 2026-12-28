@@ -457,5 +457,23 @@ fn navigator_reveals_and_highlights_below_the_fold_open_result_and_auto_expands_
     );
     assert_eq!(row_6.value.as_ref().and_then(|v| v.get("active")).and_then(serde_json::Value::as_bool), Some(true));
     assert_eq!(driver.state().views.leading_dock.scroll_to_sheet, None);
+
+    // 3. Guarded reveal when hidden by active kind filter or search query: `scroll_to_sheet` clears
+    //    without staying stuck or fighting a collapsed Results folder.
+    driver.state_mut().views.leading_dock.kind_chip = curvebook_ui_egui::egui_shell::leading_dock::NavigatorKindChip::Data;
+    driver.state_mut().app.nav.set_section_collapsed(SheetSection::Analyses, true);
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "res-5", "mode": "navigator" }))?;
+    driver.state_mut().app.sync_views();
+    driver.run_settled();
+    assert_eq!(driver.state().views.leading_dock.scroll_to_sheet, None, "kind-filtered target must clear scroll_to_sheet");
+    assert!(driver.state().app.nav.is_section_collapsed(SheetSection::Analyses), "kind-filtered target must not force-expand hidden section");
+
+    driver.state_mut().views.leading_dock.kind_chip = curvebook_ui_egui::egui_shell::leading_dock::NavigatorKindChip::All;
+    driver.state_mut().app.nav.search_query = String::from("Dataset 5");
+    driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": "res-4", "mode": "navigator" }))?;
+    driver.state_mut().app.sync_views();
+    driver.run_settled();
+    assert_eq!(driver.state().views.leading_dock.scroll_to_sheet, None, "search-filtered target must clear scroll_to_sheet");
+    assert!(driver.state().app.nav.is_section_collapsed(SheetSection::Analyses), "search-filtered target must not force-expand hidden section");
     Ok(())
 }
