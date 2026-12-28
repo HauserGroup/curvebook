@@ -116,7 +116,7 @@ pub(super) const UI_COMMANDS_EXTENDED: &[UiCommandSpec] = &[
         summary: "Toggle or explicitly expand/collapse the Row Titles column band in the data table grid.",
         beginner: "Shows or hides the Row Titles column along the left edge of the active data table.",
         rank: ActionRank::Overflow,
-        headless: HeadlessReach::NeedsWindow,
+        headless: HeadlessReach::Partial(&["table.setRowTitlesExpanded"]),
     },
     UiCommandSpec {
         id: "ui.graph.create.open",

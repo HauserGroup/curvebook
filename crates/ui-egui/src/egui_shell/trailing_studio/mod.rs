@@ -21,11 +21,12 @@ mod metadata_hooks;
 pub(in crate::egui_shell) mod mv_formula;
 mod page_layout;
 mod results_interpret;
+mod table_options;
 mod table_selection;
 
 use curvebook_doc::{
     AxisSpec, GraphAxisScale, HeatmapLabelSpec, LayoutItem, LayoutSheet, MAX_VOLCANO_AUTO_LABELS, MultivariateGraphEncoding, ProjectDocument, RectPt,
-    SheetId, SizeChannelMapping, SubcolumnMode, TableArchetype, VariableSource, VolcanoSpec,
+    SheetId, SizeChannelMapping, SubcolumnMode, TableArchetype, VariableSource, VolcanoSpec, XColumnMode,
 };
 use egui::{Color32, Pos2, Sense, Stroke, Vec2};
 use serde_json::{Map, Value, json};
@@ -237,6 +238,42 @@ pub struct PendingSubcolumnModeConfirm {
     pub mutation_seq: u64,
 }
 
+/// Pending inline confirmation for a lossy `table.setXyMode` edit in the Table Inspector (`R34.8`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingXyModeConfirm {
+    pub sheet_id: SheetId,
+    pub source_mode: XColumnMode,
+    pub target_mode: XColumnMode,
+    pub warnings: Vec<String>,
+    pub mutation_seq: u64,
+}
+
+/// Persistent draft buffers for inline XY X-column mode controls in the Table Inspector (`R34.8`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct XyModeStudioDraft {
+    pub synced_key: Option<(SheetId, u64, char)>,
+    pub start_draft: String,
+    pub step_draft: String,
+    pub unit_draft: String,
+    pub validation_error: Option<String>,
+}
+
+/// Persistent draft buffers for collapsible Grouped Structure controls in the Table Inspector (`R34.8`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GroupedStructureStudioState {
+    pub section_open: bool,
+    pub synced_key: Option<(SheetId, u64, char)>,
+    pub spacing_enabled: bool,
+    pub spacing_draft: String,
+    pub spacing_error: Option<String>,
+    pub three_way_enabled: bool,
+    pub factor_1_name: String,
+    pub factor_1_levels: [String; 2],
+    pub factor_2_name: String,
+    pub factor_2_levels: [String; 2],
+    pub three_way_error: Option<String>,
+}
+
 /// Persistent `egui_shell` state for the MV Variable & Formula Studio surface.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MvFormulaStudioState {
@@ -398,6 +435,9 @@ pub struct TrailingStudioEguiState {
     pub selected_subset_rows_summary: String,
     pub table_decimals: Option<u8>,
     pub pending_subcolumn_confirm: Option<PendingSubcolumnModeConfirm>,
+    pub pending_xy_mode_confirm: Option<PendingXyModeConfirm>,
+    pub xy_mode_draft: XyModeStudioDraft,
+    pub grouped_structure: GroupedStructureStudioState,
     pub mv: MvFormulaStudioState,
     pub info: InfoHooksStudioState,
     pub results: ResultsInterpretStudioState,
@@ -417,6 +457,9 @@ impl Default for TrailingStudioEguiState {
             selected_subset_rows_summary: String::new(),
             table_decimals: None,
             pending_subcolumn_confirm: None,
+            pending_xy_mode_confirm: None,
+            xy_mode_draft: XyModeStudioDraft::default(),
+            grouped_structure: GroupedStructureStudioState::default(),
             mv: MvFormulaStudioState::default(),
             info: InfoHooksStudioState::default(),
             results: ResultsInterpretStudioState::default(),

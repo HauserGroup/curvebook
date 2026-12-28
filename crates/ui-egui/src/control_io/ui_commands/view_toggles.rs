@@ -432,6 +432,43 @@ fn step_canvas_zoom(app: &mut UiApp, factor: f64) -> Result<Value, String> {
     Ok(json!({ "zoom": next, "fit": false }))
 }
 
+/// Toggle or set the Row Titles collapsed state on the active data sheet.
+///
+/// On unfrozen data tables with persisted `row_titles_expanded` (`XY`, `Column`, `Survival`,
+/// `MultipleVariables`, `Nested`), executes `table.setRowTitlesExpanded` and clears any transient
+/// `row_titles_collapsed_override`. On frozen or structural-row-title tables (`Grouped`,
+/// `Contingency`, `PartsOfWhole`) or when no data sheet is active, updates the transient view
+/// override only.
+pub(crate) fn apply_row_titles_collapsed(app: &mut UiApp, explicit_collapsed: Option<bool>) -> Result<bool, EngineError> {
+    let fallback = app.egui_views.column_grid.row_titles_collapsed;
+    let next_collapsed = explicit_collapsed.unwrap_or(!app.grid.row_titles_collapsed_override.unwrap_or(fallback));
+
+    let persist_sheet_id = {
+        let doc = app.session.document();
+        doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).and_then(|ds| {
+            let supports_persisted = matches!(
+                ds.archetype,
+                curvebook_doc::TableArchetype::Xy(_)
+                    | curvebook_doc::TableArchetype::Column(_)
+                    | curvebook_doc::TableArchetype::Survival(_)
+                    | curvebook_doc::TableArchetype::MultipleVariables(_)
+                    | curvebook_doc::TableArchetype::Nested(_)
+            );
+            (!ds.frozen && supports_persisted).then(|| ds.id.clone())
+        })
+    };
+
+    if let Some(sheet_id) = persist_sheet_id {
+        let _ = app.execute_session_ui_cmd("table.setRowTitlesExpanded", json!({ "sheet_id": sheet_id.as_str(), "expanded": !next_collapsed }))?;
+        app.grid.row_titles_collapsed_override = None;
+        app.egui_views.column_grid.row_titles_collapsed = next_collapsed;
+    } else {
+        app.grid.row_titles_collapsed_override = Some(next_collapsed);
+        app.egui_views.column_grid.row_titles_collapsed = next_collapsed;
+    }
+    Ok(next_collapsed)
+}
+
 const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
     ("ui.navigator.toggle", |a, _| Ok(json!({ "navigator_open": a.toggle_navigator_pane() }))),
     ("ui.inspector.toggle", |a, _| Ok(json!({ "inspector_open": a.toggle_inspector_pane() }))),
@@ -461,10 +498,7 @@ const UI_TOGGLE_AND_SETTER_SPECS: &[(&str, UiToggleFn)] = &[
     }),
     ("ui.view.rowTitles.toggle", |a, p| {
         let explicit = opt_bool_param(p, &["collapsed"])?;
-        let fallback = a.egui_views.column_grid.row_titles_collapsed;
-        let next = explicit.unwrap_or(!a.grid.row_titles_collapsed_override.unwrap_or(fallback));
-        a.grid.row_titles_collapsed_override = Some(next);
-        a.egui_views.column_grid.row_titles_collapsed = next;
+        let next = apply_row_titles_collapsed(a, explicit).map_err(|err| err.to_string())?;
         Ok(json!({ "row_titles_collapsed": next, "row_titles_expanded": !next }))
     }),
     ("ui.rulers.toggle", |a, p| {

@@ -3986,11 +3986,14 @@ fn r13_2_format_graph_opacity_overlays_single_undo_survival_row_titles_and_spagh
         ref other => return Err(format!("expected KaplanMeierStep, got {other:?}")),
     }
 
-    // 4. View > Row Titles toggle (`ui.view.rowTitles.toggle`) synced immediately to `data_grid`.
+    // 4. View > Row Titles toggle (`ui.view.rowTitles.toggle`) persists via `table.setRowTitlesExpanded` on unfrozen XY.
+    let xy_id = SheetId::new("xy-1");
+    let xy_rt = |s: &ShellTestState| matches!(s.app.document().data_sheet(&xy_id), Some(d) if matches!(&d.archetype, TableArchetype::Xy(xy) if xy.row_titles_expanded));
     select_sheet_and_settle(&mut drv, "xy-1")?;
     open_menu_dialog(&mut drv, "ui.view.rowTitles.toggle", json!({}))?;
-    assert_eq!(drv.state().app.grid.row_titles_collapsed_override, Some(true));
-    assert!(drv.state().views.column_grid.row_titles_collapsed);
+    assert!(
+        drv.state().app.grid.row_titles_collapsed_override.is_none() && drv.state().views.column_grid.row_titles_collapsed && !xy_rt(drv.state())
+    );
     assert!(drv.frame_meta().find_by_widget_id("grid.row_titles.toggle").is_none());
     let col_hdr_pos = widget_rect(&drv, "grid.col_title.0")?.center();
     drv.dispatch_events(vec![
@@ -4000,8 +4003,9 @@ fn r13_2_format_graph_opacity_overlays_single_undo_survival_row_titles_and_spagh
     ]);
     assert!(drv.frame_meta().find_by_widget_id("grid.col_hdr.toggle_row_titles").is_some());
     drv.click_widget_id("grid.col_hdr.toggle_row_titles")?;
-    assert_eq!(drv.state().app.grid.row_titles_collapsed_override, Some(false));
-    assert!(!drv.state().views.column_grid.row_titles_collapsed);
+    assert!(
+        drv.state().app.grid.row_titles_collapsed_override.is_none() && !drv.state().views.column_grid.row_titles_collapsed && xy_rt(drv.state())
+    );
 
     // 5. Spaghetti trajectory hover HUD (`Rep N`).
     run_cmd(

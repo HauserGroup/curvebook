@@ -369,8 +369,8 @@ fn subcolumn_header_label(arch: &TableArchetype, col: usize, subcol: usize, cach
 // ============================================================================
 
 fn effective_row_titles_expanded(sheet: &DataSheet, override_flag: Option<bool>) -> bool {
-    if let Some(val) = override_flag {
-        return val;
+    if let Some(collapsed) = override_flag {
+        return !collapsed;
     }
     match &sheet.archetype {
         TableArchetype::Xy(t) => t.row_titles_expanded,

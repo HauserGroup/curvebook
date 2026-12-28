@@ -22,6 +22,7 @@ mod human_wf_graph_layout_export_controls;
 mod human_wf_import_export;
 mod human_wf_robust_retrodesign_contrasts;
 mod human_wf_table_edits;
+mod human_wf_table_structure;
 mod human_wf_user_equations_and_options;
 mod info_sheet_create_pair_wf;
 mod linked_sheets_scope;

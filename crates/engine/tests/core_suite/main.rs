@@ -50,6 +50,7 @@ mod statistical_analyses_and_validation;
 mod table_conversion_and_mutations;
 mod table_edit_invariants;
 mod table_structure_edits;
+mod table_structure_options;
 mod typed_command_parity;
 mod undo_and_methods_qol;
 mod wire_contract_sweeps;

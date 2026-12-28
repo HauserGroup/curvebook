@@ -70,6 +70,7 @@ mod stats_and_fit_modals;
 mod stats_modals_option_effectivity;
 mod studio_and_footer;
 mod table_edits_and_fill_series;
+mod table_structure_inspector;
 mod three_way_anova_ui;
 mod toolbar_icons_and_labels;
 mod toolbar_landmarks;

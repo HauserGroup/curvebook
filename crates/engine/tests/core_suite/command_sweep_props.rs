@@ -194,6 +194,10 @@ fn sweep_valid_sheet_and_table_commands(s: &mut Session, covered: &mut BTreeSet<
             ),
             ("table.convertArchetype", json!({ "sheet_id": "csv-1", "target_kind": "Grouped", "allow_lossy": true })),
             ("table.setSubcolumnMode", json!({ "sheet_id": "csv-1", "subcolumn_mode": "raw_replicates", "replicates": 2 })),
+            ("table.setRowTitlesExpanded", json!({ "sheet_id": "xy-extra", "expanded": true })),
+            ("table.setColumnDesignHint", json!({ "sheet_id": "col-2", "design_hint": "PairedRepeatedMeasures" })),
+            ("table.setXyMode", json!({ "sheet_id": "xy-extra", "x_mode": "elapsed_time" })),
+            ("table.setGroupedStructure", json!({ "sheet_id": "csv-1", "row_numeric_spacing": [1.0, 2.0] })),
             (
                 "table.importPlateMap",
                 json!({ "sheet_id": "plate-1", "title": "Plate 96", "geometry": "Wells96", "values": vec![10.0_f64; 96], "roles": plate_roles, "subtract_blank_mean": true }),
@@ -566,6 +570,26 @@ fn run_targeted_hostile_cases(base: &Session, command_id: &str) {
             json!({ "sheet_id": "xy-1", "col": 0, "formula": "= [X] + 1" }),
             json!({ "sheet_id": "mv-1", "col": 0, "formula": "= [MissingVar] * 2" }),
             json!({ "sheet_id": "mv-1", "col": 2, "title": "Scaled", "formula": "= [Scaled] + 1" }),
+        ],
+        "table.setRowTitlesExpanded" => vec![json!({ "sheet_id": "missing", "expanded": true }), json!({ "sheet_id": "xy-1" })],
+        "table.setColumnDesignHint" => vec![
+            json!({ "sheet_id": "missing", "design_hint": "PairedRepeatedMeasures" }),
+            json!({ "sheet_id": "xy-1", "design_hint": "PairedRepeatedMeasures" }),
+            json!({ "sheet_id": "col-1", "design_hint": "PrecomputedError" }),
+            json!({ "sheet_id": "col-1", "design_hint": "BogusHint" }),
+        ],
+        "table.setXyMode" => vec![
+            json!({ "sheet_id": "missing", "x_mode": "numbers" }),
+            json!({ "sheet_id": "col-1", "x_mode": "numbers" }),
+            json!({ "sheet_id": "xy-1", "x_mode": "bogus_mode" }),
+            json!({ "sheet_id": "xy-1", "x_mode": { "GeneratedSequence": { "start": 0.0, "step": 0.0, "progression": "Arithmetic" } } }),
+            json!({ "sheet_id": "xy-1", "x_mode": { "GeneratedSequence": { "start": 0.0, "step": 2.0, "progression": "Geometric" } } }),
+            json!({ "sheet_id": "xy-1", "x_mode": { "GeneratedSequence": { "start": 1.0, "step": -2.0, "progression": "Geometric" } } }),
+        ],
+        "table.setGroupedStructure" => vec![
+            json!({ "sheet_id": "missing", "row_numeric_spacing": [1.0] }),
+            json!({ "sheet_id": "xy-1", "row_numeric_spacing": [1.0] }),
+            json!({ "sheet_id": "col-1" }),
         ],
         "table.unlinkCalculatedVariable" => {
             vec![json!({ "sheet_id": "xy-1", "col": 0 }), json!({ "sheet_id": "mv-1", "col": 99 }), json!({ "sheet_id": "missing-mv", "col": 0 })]
