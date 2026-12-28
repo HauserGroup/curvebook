@@ -351,6 +351,25 @@ pub fn quoted_data_set_numbers(doc: &ProjectDocument, id: &SheetId) -> BTreeSet<
     doc.graph_sheets.iter().for_each(|s| add(s.spec.inline_hooks()));
     doc.layout_sheets.iter().for_each(|s| add(s.spec.inline_hooks()));
     doc.result_sheets.iter().for_each(|s| add(s.analysis.kind.hooked_sources()));
+    for gs in &doc.graph_sheets {
+        for ann in &gs.spec.annotations {
+            if let crate::GraphAnnotation::ModelEquation { result_sheet_id, data_set_index, .. } = ann
+                && result_sheet_id == id
+            {
+                numbers.insert(*data_set_index);
+            }
+        }
+    }
+    for rs in &doc.result_sheets {
+        if let crate::AnalysisKind::MonteCarloSimulation(mc) = &rs.analysis.kind {
+            for scalar in &mc.tracked_scalars {
+                if scalar.result_sheet_id.as_ref().or(mc.downstream_result_sheet_id.as_ref()) == Some(id) {
+                    numbers.extend(scalar.data_set_index);
+                    numbers.extend(split_curve_suffix(&scalar.parameter_key).map(|(_, number)| number));
+                }
+            }
+        }
+    }
     numbers
 }
 
@@ -383,6 +402,14 @@ pub fn renumber_result_quotes(doc: &mut ProjectDocument, id: &SheetId, to: impl 
                 renumber_scalar_reference(parameter_key, data_set_index, &to);
             }
         });
+        if let crate::AnalysisKind::MonteCarloSimulation(mc) = &mut rs.analysis.kind {
+            let downstream = mc.downstream_result_sheet_id.clone();
+            for scalar in &mut mc.tracked_scalars {
+                if scalar.result_sheet_id.as_ref().or(downstream.as_ref()) == Some(id) {
+                    renumber_scalar_reference(&mut scalar.parameter_key, &mut scalar.data_set_index, &to);
+                }
+            }
+        }
     }
     for gs in &mut doc.graph_sheets {
         gs.spec.visit_text_fields_mut(in_text);
@@ -391,6 +418,19 @@ pub fn renumber_result_quotes(doc: &mut ProjectDocument, id: &SheetId, to: impl 
     for ls in &mut doc.layout_sheets {
         visit_layout_spec_text_fields_mut(&mut ls.spec, in_text);
         visit_floating_notes_mut(&mut ls.floating_notes, in_text);
+    }
+}
+
+/// Move `GraphAnnotation::ModelEquation::data_set_index` entries bound to result `id`.
+pub fn renumber_result_model_equations(doc: &mut ProjectDocument, id: &SheetId, to: impl Fn(usize) -> usize) {
+    for gs in &mut doc.graph_sheets {
+        for ann in &mut gs.spec.annotations {
+            if let crate::GraphAnnotation::ModelEquation { result_sheet_id, data_set_index, .. } = ann
+                && result_sheet_id == id
+            {
+                *data_set_index = to(*data_set_index);
+            }
+        }
     }
 }
 

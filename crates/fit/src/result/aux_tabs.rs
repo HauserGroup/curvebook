@@ -95,7 +95,13 @@ pub(super) fn append_parameter_contrasts_tab(result: &mut ResultSheet, report: &
     let family_desc = match report.family {
         CurveContrastFamily::AllPairs => format!("All pairs (m = {} per parameter)", report.family_size_per_parameter),
         CurveContrastFamily::VsControl { control_dataset_index } => {
-            format!("Vs control dataset index {control_dataset_index} (m = {} per parameter)", report.family_size_per_parameter)
+            let ctrl_name = report
+                .contrasts
+                .first()
+                .map(|c| c.dataset_a_label.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map_or_else(|| format!("dataset {}", control_dataset_index + 1), str::to_owned);
+            format!("Vs control {ctrl_name} (m = {} per parameter)", report.family_size_per_parameter)
         }
     };
     let nuisance_desc = if report.has_shared_nuisance_parameters {

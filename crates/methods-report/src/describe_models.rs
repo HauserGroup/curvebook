@@ -68,9 +68,9 @@ pub(super) fn describe_cmh(s: &CmhSpec, source_ds: Option<&DataSheet>) -> Vec<Re
 pub(super) fn describe_passing_bablok(s: &PassingBablokSpec, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     para(vec![
         plain("Nonparametric Passing-Bablok method-comparison regression of "),
-        code(column_title_at(source_ds, s.y_column)),
+        code(super::passing_bablok_column_title(source_ds, s.y_column)),
         plain(" against "),
-        code(column_title_at(source_ds, s.x_column)),
+        code(super::passing_bablok_column_title(source_ds, s.x_column)),
         plain(
             " computed the shifted median of valid pairwise slopes and median intercept, with rank-based confidence intervals and CUSUM linearity testing against the fitted regression line.",
         ),

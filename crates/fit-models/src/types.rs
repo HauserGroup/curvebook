@@ -966,7 +966,7 @@ fn mv_group_token(cell: &Cell) -> Option<String> {
     }
 }
 
-fn is_mv_numeric_role(var: &VariableColumn) -> bool {
+pub(crate) fn is_mv_numeric_role(var: &VariableColumn) -> bool {
     !matches!(var.role, VariableRole::Label | VariableRole::Categorical)
 }
 
@@ -995,10 +995,10 @@ pub(crate) struct MvResolvedColumns {
     pub(crate) group_cols: Vec<usize>,
 }
 
-struct MvGroupEntry {
-    y_col: usize,
+pub(crate) struct MvGroupEntry {
+    pub(crate) y_col: usize,
     y_title: String,
-    tokens: Vec<String>,
+    pub(crate) tokens: Vec<String>,
     points: Vec<DataPoint>,
     unknowns_y: Vec<UnknownResponse>,
     unknowns_x: Vec<(usize, f64)>,
@@ -1280,37 +1280,25 @@ fn collect_mv_y_column_buckets(
     grouped
 }
 
-pub(crate) fn extract_from_multivar_multi_with_accounting(
+pub(crate) fn collect_sorted_mv_group_entries(
     mv: &curvebook_doc::MultipleVariablesTable,
-    selected_data_sets: &[usize],
-    group_columns: &[usize],
-    x_columns: &[usize],
-    y_columns: &[usize],
+    x_cols: &[usize],
+    y_cols: &[usize],
+    group_cols: &[usize],
     interpolate_unknowns: bool,
-) -> Result<ExtractedFitData, FitError> {
-    if mv.variables.len() < 2 {
-        return Err(FitError::InsufficientNumericColumns { required: 2, actual: mv.variables.iter().filter(|v| is_mv_numeric_role(v)).count() });
-    }
-    let MvResolvedColumns { x_cols, y_cols, group_cols } = resolve_mv_columns_multi(mv, selected_data_sets, group_columns, x_columns, y_columns)?;
-    let multi_y = y_cols.len() > 1;
+    accounting: &mut ObservationAccounting,
+) -> Vec<MvGroupEntry> {
     let n_rows = mv.row_count();
-    let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Regression, 0);
-    let ignored_non_numeric = scan_mv_fit_column_audit(mv, &group_cols, &x_cols, &y_cols, &mut accounting);
-
     let level_ranks: Vec<HashMap<String, usize>> = group_cols
         .iter()
         .filter_map(|&gc| mv.variables.get(gc))
         .map(|var| var.ordered_levels().into_iter().enumerate().map(|(i, lvl)| (lvl.level, i)).collect())
         .collect();
-
     let mut all_entries: Vec<MvGroupEntry> = Vec::new();
-    for &y_col in &y_cols {
-        let Some(y_var) = mv.variables.get(y_col) else {
-            continue;
-        };
-        let mv_ctx = MvBucketExtractCtx { mv, x_cols: &x_cols, group_cols: &group_cols, n_rows, interpolate_unknowns };
-        let grouped = collect_mv_y_column_buckets(&mv_ctx, y_var, &mut accounting);
-
+    for &y_col in y_cols {
+        let Some(y_var) = mv.variables.get(y_col) else { continue };
+        let mv_ctx = MvBucketExtractCtx { mv, x_cols, group_cols, n_rows, interpolate_unknowns };
+        let grouped = collect_mv_y_column_buckets(&mv_ctx, y_var, accounting);
         let mut entries: Vec<(Vec<String>, MvGroupBucket)> = grouped.into_iter().filter(|(_, b)| !b.points.is_empty()).collect();
         if !group_cols.is_empty() {
             entries.sort_by(|(ka, _), (kb, _)| {
@@ -1329,6 +1317,25 @@ pub(crate) fn extract_from_multivar_multi_with_accounting(
             all_entries.push(MvGroupEntry { y_col, y_title: y_var.title.clone(), tokens, points, unknowns_y, unknowns_x });
         }
     }
+    all_entries
+}
+
+pub(crate) fn extract_from_multivar_multi_with_accounting(
+    mv: &curvebook_doc::MultipleVariablesTable,
+    selected_data_sets: &[usize],
+    group_columns: &[usize],
+    x_columns: &[usize],
+    y_columns: &[usize],
+    interpolate_unknowns: bool,
+) -> Result<ExtractedFitData, FitError> {
+    if mv.variables.len() < 2 {
+        return Err(FitError::InsufficientNumericColumns { required: 2, actual: mv.variables.iter().filter(|v| is_mv_numeric_role(v)).count() });
+    }
+    let MvResolvedColumns { x_cols, y_cols, group_cols } = resolve_mv_columns_multi(mv, selected_data_sets, group_columns, x_columns, y_columns)?;
+    let multi_y = y_cols.len() > 1;
+    let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Regression, 0);
+    let ignored_non_numeric = scan_mv_fit_column_audit(mv, &group_cols, &x_cols, &y_cols, &mut accounting);
+    let all_entries = collect_sorted_mv_group_entries(mv, &x_cols, &y_cols, &group_cols, interpolate_unknowns, &mut accounting);
 
     let explicit_column_mapping = !x_columns.is_empty() && !y_columns.is_empty();
     if explicit_column_mapping && group_cols.is_empty() && !multi_y && !selected_data_sets.is_empty() {

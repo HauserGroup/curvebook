@@ -1,8 +1,8 @@
 # 2026-12-28 · table-edits
 
-**Now:** ended 12:38 · deadline was 13:07 (extended by the user)
-**So far:** guard proven (7 of 7 known bugs) · 47 found, 8 fixed (F19, F28 and F42 after the run), 39 open
-**Decisions for you:** eight; the first of the nine in the final report is answered
+**Now:** Scope B follow-up complete (2026-12-28 19:00) on `bugfix/table-edits-open-findings` stacked on rebased #707
+**So far:** guard proven (7 of 7 known bugs) · 47 found, 40 fixed (32 in Scope B follow-up), 7 open (6 awaiting maintainer decisions + F14; F32 warns pending decision)
+**Decisions for you:** nine (8 original + F32 positional vs remapped partial-row live links on sort)
 
 ## Log
 - 11:07 Started, 1 hour. `main` (`86dfa7eb3`) is green. No earlier runs are open.
@@ -35,6 +35,8 @@
 After the run:
 - 12:49 The user chose to fix F19, F28 and F42 and to leave the other 39 open.
 - 13:33 All three fixed in `ada850d5a`. Their new cases were written first and failed on the old code: 5 of 14 guard tests, and the click test. They pass now. Quick CI: 3,212 of 3,213 tests pass (434 s). The one failure, `split_pane_paste_and_toggle_exclude_target_secondary_sheet_and_respect_freeze`, is not from this branch: the test pastes from the real macOS clipboard, so it fails whenever that holds text. The final report below describes the run as it ended and is unchanged.
+- 18:12 Rebased #707 (`bugfix/run-2026-12-28-table-edits`) cleanly onto `origin/main` (`7420bf881`, dropping already-merged #706). All clippy and test suites across 10 crates passed with zero failures (including the clipboard test fixed in #713).
+- 19:00 Scope B follow-up (`bugfix/table-edits-open-findings`, stacked on rebased #707): fixed 32 additional findings (F9, F10, F11, F12, F15, F16, F17, F18, F20, F21, F22, F26, F27, remaining F28 multi-response edge, F29, F30, F31, F33, F34, F35, F36, F37, F38, F39, F40, F41, F43, F44, F45, F46, F47, F48). F32 now emits a warning when sorting a table with partial-row outbound live links (preserving existing `r10_32` positional-link test semantics pending maintainer decision). Deferred 6 design-decision findings (F5, F6, F13, F23, F24, F25) and F14.
 
 ## Findings
 

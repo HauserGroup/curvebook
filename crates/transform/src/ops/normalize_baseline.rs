@@ -713,11 +713,11 @@ fn validate_baseline_cols(cols: &[usize], col_count: usize) -> Result<(), Transf
 }
 
 #[allow(clippy::cast_precision_loss)]
-fn window_centroid(arch: &TableArchetype, col: usize, rows: std::ops::Range<usize>) -> Option<(f64, f64)> {
+fn window_centroid_rows(arch: &TableArchetype, col: usize, rows: &[usize]) -> Option<(f64, f64)> {
     let mut xs = Vec::new();
     let mut ys = Vec::new();
     let mut row_vals = Vec::new();
-    for r in rows {
+    for &r in rows {
         row_vals.clear();
         collect_row_active_numbers(arch, col, r, &mut row_vals);
         for &v in &row_vals {
@@ -731,12 +731,38 @@ fn window_centroid(arch: &TableArchetype, col: usize, rows: std::ops::Range<usiz
     }
 }
 
+fn table_row_is_blank(arch: &TableArchetype, r: usize) -> bool {
+    let ds_row_blank = |ds: &curvebook_doc::DataSetColumn| ds.cells.get(r).is_none_or(|row| row.iter().all(curvebook_doc::Cell::is_empty));
+    match arch {
+        TableArchetype::Xy(t) => {
+            t.x_cells.get(r).is_none_or(|row| row.iter().all(curvebook_doc::Cell::is_empty)) && t.data_sets.iter().all(ds_row_blank)
+        }
+        TableArchetype::Column(t) => t.data_sets.iter().all(ds_row_blank),
+        TableArchetype::Grouped(t) => t.data_sets.iter().all(ds_row_blank),
+        TableArchetype::Contingency(t) => t.data_sets.iter().all(ds_row_blank),
+        TableArchetype::MultipleVariables(t) => t.variables.iter().all(|v| v.cells.get(r).is_none_or(curvebook_doc::Cell::is_empty)),
+        TableArchetype::Survival(t) => t.times.get(r).is_none_or(curvebook_doc::Cell::is_empty) && t.cohorts.iter().all(ds_row_blank),
+        TableArchetype::PartsOfWhole(t) => t.data_sets.iter().all(ds_row_blank),
+        TableArchetype::Nested(t) => t.groups.iter().all(|g| g.cells.get(r).is_none_or(|row| row.iter().all(curvebook_doc::Cell::is_empty))),
+    }
+}
+
+fn non_blank_table_rows(arch: &TableArchetype, row_count: usize) -> Vec<usize> {
+    (0..row_count).filter(|&r| !table_row_is_blank(arch, r)).collect()
+}
+
 #[allow(clippy::cast_precision_loss)]
 fn linear_baseline_for_col(arch: &TableArchetype, col: usize, row_count: usize, first_k: usize, last_k: usize) -> Vec<Option<f64>> {
-    let Some((x_start, y_start)) = window_centroid(arch, col, 0..first_k) else {
+    let active = non_blank_table_rows(arch, row_count);
+    if active.is_empty() {
+        return vec![None; row_count];
+    }
+    let first_rows = active.get(..first_k.min(active.len())).unwrap_or(&[]);
+    let last_rows = active.get(active.len().saturating_sub(last_k)..).unwrap_or(&[]);
+    let Some((x_start, y_start)) = window_centroid_rows(arch, col, first_rows) else {
         return vec![None; row_count];
     };
-    let Some((x_end, y_end)) = window_centroid(arch, col, (row_count - last_k)..row_count) else {
+    let Some((x_end, y_end)) = window_centroid_rows(arch, col, last_rows) else {
         return vec![None; row_count];
     };
     let span = x_end - x_start;
@@ -769,12 +795,13 @@ fn row_x_coord(arch: &TableArchetype, row: usize) -> Option<f64> {
 }
 
 fn ols_linear_baseline_for_col(arch: &TableArchetype, col: usize, row_count: usize, first_k: usize, last_k: usize) -> Vec<Option<f64>> {
+    let active = non_blank_table_rows(arch, row_count);
     let mut xs = Vec::new();
     let mut ys = Vec::new();
     let mut row_vals = Vec::new();
-    let tail_start = row_count.saturating_sub(last_k);
-    for r in 0..row_count {
-        if r >= first_k && r < tail_start {
+    let tail_start = active.len().saturating_sub(last_k);
+    for (pos, &r) in active.iter().enumerate() {
+        if pos >= first_k && pos < tail_start {
             continue;
         }
         let Some(xr) = row_x_coord(arch, r) else {

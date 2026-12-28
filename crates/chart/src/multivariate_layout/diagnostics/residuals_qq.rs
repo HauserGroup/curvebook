@@ -80,7 +80,7 @@ fn extract_residual_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
     }
 
     let Some(ds) = resolve_source_data_sheet_checked(graph, doc, warnings) else { return Vec::new() };
-    let ds_idx = graph.spec.series.first().map_or(0, |s| s.data_set_index);
+    let ds_idx = super::resolve_diagnostic_dataset_index(graph, doc, None);
     let pairs_with_sources: Vec<(f64, f64, SourceCellId, String)> = match &ds.archetype {
         TableArchetype::Xy(xy) => {
             let pairs = active_xy_pairs_with_sources(&ds.id, xy, ds_idx);
@@ -266,7 +266,7 @@ fn prepare_qq_tab_source_ctx(
     positive_only: bool,
     fallback_sheet_id: SheetId,
 ) -> QqTabSourceCtx {
-    let ds_idx = graph.spec.series.first().map_or(0, |s| s.data_set_index);
+    let ds_idx = super::resolve_diagnostic_dataset_index(graph, doc, Some(res));
     let ds_col = find_dataset_col(&tab.column_headers);
     let target_label = selected_dataset_label_in_tab(res, tab, ds_col, graph, doc);
     let ds_opt = resolve_analysis_source_data_sheet(res, graph, doc);
@@ -328,7 +328,7 @@ fn extract_raw_qq_tagged_values(graph: &GraphSheet, doc: &ProjectDocument, warni
     let Some(ds) = resolve_source_data_sheet_checked(graph, doc, warnings) else {
         return Vec::new();
     };
-    let ds_idx = graph.spec.series.first().map_or(0, |s| s.data_set_index);
+    let ds_idx = super::resolve_diagnostic_dataset_index(graph, doc, None);
     let target_col = match &ds.archetype {
         TableArchetype::MultipleVariables(_) => graph.spec.multivariate.as_ref().map_or(ds_idx, |m| m.x_column),
         _ => ds_idx,

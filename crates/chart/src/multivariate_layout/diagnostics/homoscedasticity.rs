@@ -236,7 +236,7 @@ fn extract_homoscedasticity_points(graph: &GraphSheet, doc: &ProjectDocument, wa
     let Some(ds) = resolve_source_data_sheet_checked(graph, doc, warnings) else {
         return default_out(Vec::new(), "Predicted Value", "|Residual|", None);
     };
-    let ds_idx = graph.spec.series.first().map_or(0, |s| s.data_set_index);
+    let ds_idx = super::resolve_diagnostic_dataset_index(graph, doc, None);
     match &ds.archetype {
         TableArchetype::Column(_) => {
             let pts = extract_one_way_group_spread(ds, &[], false, warnings);

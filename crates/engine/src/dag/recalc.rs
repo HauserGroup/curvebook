@@ -751,6 +751,9 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
                     crate::cmd::table::convert::remap_pivot_dataset_order(doc, &existing_id, &before, after);
                 }
             }
+            if let Some(old_tabs) = doc.result_sheets.get(res_idx).map(|r| r.tabs.clone()) {
+                crate::cmd::table::convert::remap_embedded_result_table_rows(doc, &existing_id, &old_tabs, &computed.tabs);
+            }
             let Some(target) = doc.result_sheets.get_mut(res_idx) else {
                 return Ok(RecomputeOutcome::Failed);
             };

@@ -83,8 +83,10 @@ pub(crate) fn remap_analysis_spec_for_conversion(
         ));
     }
     let selected_is_empty = spec.selected_data_sets.is_empty();
-    let materialized_first_columns = materialize_shifted_first_columns(spec, plan, source_meta);
-    if !materialized_first_columns {
+    let skip_selected_remap = plan.target_table_kind == TableKind::MultipleVariables
+        && matches!(&spec.kind, AnalysisKind::NonlinearRegression(nl) if curvebook_doc::nl_selected_data_sets_are_curves(nl));
+    let materialized_first_columns = !skip_selected_remap && materialize_shifted_first_columns(spec, plan, source_meta);
+    if !skip_selected_remap && !materialized_first_columns {
         match plan.map_selected_data_sets(&spec.selected_data_sets) {
             Ok((new_sel, sel_note)) => {
                 spec.selected_data_sets = new_sel;
@@ -170,7 +172,10 @@ fn materialize_shifted_first_columns(spec: &mut AnalysisSpec, plan: &ConversionC
     let Ok(mapped) = plan.map_col_list(&default_cols, "default columns") else {
         return false;
     };
-    if mapped != default_cols && mapped.len() == required {
+    let append_changes_halves = matches!(spec.kind, AnalysisKind::MultipleRowTTests(_))
+        && !matches!(plan.target_table_kind, TableKind::Grouped | TableKind::Xy)
+        && plan.converted_col_count != plan.cols.len();
+    if (mapped != default_cols || append_changes_halves) && mapped.len() == required {
         spec.selected_data_sets = mapped;
         return true;
     }

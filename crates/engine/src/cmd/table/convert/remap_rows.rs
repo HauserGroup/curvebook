@@ -303,7 +303,7 @@ pub(crate) fn remap_dependents_for_row_edit(
     warnings: &mut Vec<String>,
 ) -> Result<(), EngineError> {
     validate_row_edit_preserves_analysis_windows(doc, root_sheet_id, row_map)?;
-    let Some((root_kind, root_cols)) = doc.data_sheet(root_sheet_id).map(|ds| (ds.kind(), ds.archetype.column_count())) else {
+    let Some((root_kind, root_cols)) = doc.resolve_source_data_sheet(root_sheet_id).map(|ds| (ds.kind(), ds.archetype.column_count())) else {
         return Ok(());
     };
 
@@ -322,6 +322,7 @@ pub(crate) fn remap_dependents_for_row_edit(
         }
 
         let mut next_transforms: Vec<(SheetId, TableKind, usize)> = Vec::new();
+        let mut transposed_children: Vec<(SheetId, TableKind, super::SourceRemapMeta)> = Vec::new();
         let mut non_preserving_children: Vec<SheetId> = Vec::new();
         for rs in &mut doc.result_sheets {
             if rs.is_imported() {
@@ -433,13 +434,10 @@ pub(crate) fn remap_dependents_for_row_edit(
             if rs.frozen {
                 continue;
             }
-            if transform_preserves_row_indices(rs) {
-                let (out_kind, out_cols) = result_sheet_output_shape(rs, curr_kind, curr_cols);
-                next_transforms.push((rs.id.clone(), out_kind, out_cols));
-            } else if rs.analyzable_data.is_some() {
-                non_preserving_children.push(rs.id.clone());
-            }
+            classify_row_edit_child(rs, curr_kind, curr_cols, &mut next_transforms, &mut transposed_children, &mut non_preserving_children);
         }
+
+        remap_transposed_children_for_row_edit(doc, &transposed_children, row_map, new_rows, warnings);
 
         for (child_id, child_kind, child_cols) in next_transforms {
             if visited.insert(child_id.clone()) {
@@ -455,4 +453,50 @@ pub(crate) fn remap_dependents_for_row_edit(
         }
     }
     Ok(())
+}
+
+fn classify_row_edit_child(
+    rs: &ResultSheet,
+    curr_kind: TableKind,
+    curr_cols: usize,
+    next_transforms: &mut Vec<(SheetId, TableKind, usize)>,
+    transposed_children: &mut Vec<(SheetId, TableKind, super::SourceRemapMeta)>,
+    non_preserving_children: &mut Vec<SheetId>,
+) {
+    if transform_preserves_row_indices(rs) {
+        let (out_kind, out_cols) = result_sheet_output_shape(rs, curr_kind, curr_cols);
+        next_transforms.push((rs.id.clone(), out_kind, out_cols));
+    } else if matches!(&rs.analysis.kind, AnalysisKind::Transform(TransformAnalysisSpec::Transpose { .. }))
+        && let Some(ref az) = rs.analyzable_data
+    {
+        transposed_children.push((rs.id.clone(), az.kind(), super::SourceRemapMeta::from_data_sheet(az)));
+    } else if rs.analyzable_data.is_some() {
+        non_preserving_children.push(rs.id.clone());
+    }
+}
+
+fn remap_transposed_children_for_row_edit(
+    doc: &mut ProjectDocument,
+    transposed_children: &[(SheetId, TableKind, super::SourceRemapMeta)],
+    row_map: &RowMap,
+    new_rows: usize,
+    warnings: &mut Vec<String>,
+) {
+    for (child_id, child_kind, child_meta) in transposed_children {
+        let cols = match row_map {
+            RowMap::Insert { start_row, count, old_rows } => {
+                (0..*old_rows).map(|r| super::ColMapTarget::Exact(if r >= *start_row { r.saturating_add(*count) } else { r })).collect()
+            }
+            RowMap::Permute { inv_perm } => inv_perm.iter().map(|&new_r| super::ColMapTarget::Exact(new_r)).collect(),
+        };
+        let col_plan = super::ConversionColPlan {
+            cols,
+            x_injected_at_col0: false,
+            preserves_cell_shape: true,
+            transposes_row_subcol: false,
+            target_table_kind: *child_kind,
+            converted_col_count: new_rows,
+        };
+        warnings.extend(super::remap_result_and_graph_dependents(doc, child_id, &col_plan, child_meta, None));
+    }
 }

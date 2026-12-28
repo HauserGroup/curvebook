@@ -310,7 +310,7 @@ fn extract_actual_vs_pred(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
     let Some(ds) = resolve_source_data_sheet_checked(graph, doc, warnings) else {
         return empty;
     };
-    let ds_idx = graph.spec.series.first().map_or(0, |s| s.data_set_index);
+    let ds_idx = super::resolve_diagnostic_dataset_index(graph, doc, None);
     match &ds.archetype {
         TableArchetype::Xy(xy) => {
             let pts = ols_diag_points(active_xy_pairs_with_sources(&ds.id, xy, ds_idx), |_, fitted, _, obs_y| (fitted, obs_y));

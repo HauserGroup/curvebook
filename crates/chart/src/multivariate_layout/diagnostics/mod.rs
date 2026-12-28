@@ -381,8 +381,26 @@ fn is_subcolumn_series_label(label: &str, base_title: &str) -> bool {
             .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
 }
 
+pub(super) fn resolve_diagnostic_dataset_index(graph: &GraphSheet, doc: &ProjectDocument, res: Option<&ResultSheet>) -> usize {
+    if let Some(first) = graph.spec.series.first() {
+        return first.data_set_index;
+    }
+    let resolved_res = res.or_else(|| doc.result_sheet(&graph.spec.primary_source_sheet_id));
+    if let Some(r) = resolved_res {
+        if let Some(&first) = r.analysis.selected_data_sets.first() {
+            return first;
+        }
+        if r.is_computed_readable()
+            && let Some(first) = r.scalars.iter().find_map(|s| s.data_set_index)
+        {
+            return first;
+        }
+    }
+    0
+}
+
 fn resolve_selected_dataset_from_seen(res: &ResultSheet, graph: &GraphSheet, doc: &ProjectDocument, seen: &[String]) -> Option<String> {
-    let ds_idx = graph.spec.series.first().map_or(0, |s| s.data_set_index);
+    let ds_idx = resolve_diagnostic_dataset_index(graph, doc, Some(res));
     let mut fallback_offset = 0usize;
     if let Some(ds) = resolve_analysis_source_data_sheet(res, graph, doc) {
         let desired_title = match &ds.archetype {
@@ -525,7 +543,7 @@ fn extract_filtered_tab_diag_points(
 ) -> Vec<DiagPoint> {
     let target_label = selected_dataset_label_in_tab(res, tab, ds_col, graph, doc);
     let legacy_row_prefix = if ds_col.is_none() { selected_dataset_prefix_in_row_labels(res, tab, graph, doc) } else { None };
-    let ds_idx = graph.spec.series.first().map_or(0, |s| s.data_set_index);
+    let ds_idx = resolve_diagnostic_dataset_index(graph, doc, Some(res));
     let ds_opt = resolve_analysis_source_data_sheet(res, graph, doc);
     let fallback_sheet_id = ds_opt.map(|d| d.id.clone()).unwrap_or_else(|| graph.spec.primary_source_sheet_id.clone());
 

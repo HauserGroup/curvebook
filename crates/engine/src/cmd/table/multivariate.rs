@@ -236,41 +236,63 @@ pub(crate) fn exec_recode_levels(ctx: &mut Ctx<'_>, p: RecodeLevelsParams) -> Re
             for gs in &mut doc.graph_sheets {
                 gs.spec.recode_variable_levels(id, col_idx, &pairs);
             }
-            for rs in &mut doc.result_sheets {
-                if rs.analysis.source_sheet_id.as_ref() == Some(id)
-                    && let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, .. }) =
+            let mut updated_reference_levels = 0_usize;
+            for (sheet_id, column) in super::convert::columns_showing_variable(doc, id, col_idx) {
+                let sheet_titles: Vec<String> = crate::dag::resolve_source_table(doc, &sheet_id)
+                    .ok()
+                    .and_then(|ds| match &ds.archetype {
+                        TableArchetype::MultipleVariables(m) => Some(m.variables.iter().map(|v| v.title.clone()).collect()),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| col_titles.clone());
+                for rs in doc.result_sheets.iter_mut().filter(|rs| rs.analysis.source_sheet_id.as_ref() == Some(&sheet_id)) {
+                    rs.analysis.level_numbering.iter_mut().for_each(|n| n.rename_levels(column, &pairs));
+                    if let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { filter_formula, derived_columns, .. }) =
                         &mut rs.analysis.kind
-                {
-                    if let Some(f) = filter_formula.as_mut()
-                        && let Some(rewritten) = curvebook_transform::formula::rewrite_formula_recoded_level_literals(
-                            f,
-                            &col_titles,
-                            col_idx,
-                            &observed_levels_before,
-                            &pairs,
-                        )
                     {
-                        *f = rewritten;
-                        updated_formula_literals += 1;
-                    }
-                    for dc in derived_columns {
-                        if let Some(rewritten) = curvebook_transform::formula::rewrite_formula_recoded_level_literals(
-                            &dc.formula,
-                            &col_titles,
-                            col_idx,
-                            &observed_levels_before,
-                            &pairs,
-                        ) {
-                            dc.formula = rewritten;
+                        if let Some(f) = filter_formula.as_mut()
+                            && let Some(rewritten) = curvebook_transform::formula::rewrite_formula_recoded_level_literals(
+                                f,
+                                &sheet_titles,
+                                column,
+                                &observed_levels_before,
+                                &pairs,
+                            )
+                        {
+                            *f = rewritten;
                             updated_formula_literals += 1;
+                        }
+                        for dc in derived_columns {
+                            if let Some(rewritten) = curvebook_transform::formula::rewrite_formula_recoded_level_literals(
+                                &dc.formula,
+                                &sheet_titles,
+                                column,
+                                &observed_levels_before,
+                                &pairs,
+                            ) {
+                                dc.formula = rewritten;
+                                updated_formula_literals += 1;
+                            }
                         }
                     }
                 }
-            }
-            let mut updated_reference_levels = 0_usize;
-            for (sheet_id, column) in super::convert::columns_showing_variable(doc, id, col_idx) {
-                for rs in doc.result_sheets.iter_mut().filter(|rs| rs.analysis.source_sheet_id.as_ref() == Some(&sheet_id)) {
-                    rs.analysis.level_numbering.iter_mut().for_each(|n| n.rename_levels(column, &pairs));
+                for ds_other in &mut doc.data_sheets {
+                    for region in &mut ds_other.linked_regions {
+                        if let curvebook_doc::LinkSource::InternalSheet { sheet_id: ref src_id, .. } = region.spec.source
+                            && *src_id == sheet_id
+                            && let Some(pred) = region.spec.filter.exclude_row_predicate.as_mut()
+                            && let Some(rewritten) = curvebook_transform::formula::rewrite_formula_recoded_level_literals(
+                                pred,
+                                &sheet_titles,
+                                column,
+                                &observed_levels_before,
+                                &pairs,
+                            )
+                        {
+                            *pred = rewritten;
+                            updated_formula_literals += 1;
+                        }
+                    }
                 }
                 updated_reference_levels += recode_analysis_reference_levels(&mut doc.result_sheets, &sheet_id, column, &pairs);
             }

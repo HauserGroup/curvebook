@@ -386,6 +386,7 @@ fn cb_1284_raw_fields_retention_drop_and_move_semantics() {
         promote_first_row_header: false,
         promote_post_transpose_header: false,
         decimal_separator: '.',
+        unstack_level_order: None,
     };
     let s2_no_reparse =
         apply_stage2_filter(with_raw.grid.clone(), with_raw.raw_fields.clone(), &mut header_row, &mut row_headers, &ctx_no_reparse).unwrap();
@@ -404,6 +405,7 @@ fn cb_1284_raw_fields_retention_drop_and_move_semantics() {
         promote_first_row_header: false,
         promote_post_transpose_header: false,
         decimal_separator: '.',
+        unstack_level_order: None,
     };
     let s2_reparse = apply_stage2_filter(with_raw.grid, with_raw.raw_fields, &mut header_row, &mut row_headers, &ctx_reparse).unwrap();
     assert_eq!(s2_reparse[0][0], Cell::text("01"));

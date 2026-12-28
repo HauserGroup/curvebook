@@ -138,7 +138,7 @@ pub(super) fn render_misc_stats_design(
                 "Method Comparison Columns (X Reference vs Y Candidate)",
                 "Select the reference method column (X) and the new/candidate method column (Y) to compare.",
             );
-            let titles = column_titles_for_draft(doc, spec.source_sheet_id.as_ref());
+            let titles = passing_bablok_column_titles(doc, spec.source_sheet_id.as_ref());
             for (idx, t) in titles.iter().enumerate() {
                 form.horizontal(|row| {
                     let en = ControlEnablement::enabled();
@@ -488,4 +488,20 @@ fn render_row_t_design(
             }
         });
     }
+}
+
+fn passing_bablok_column_titles(doc: &ProjectDocument, source_id: Option<&curvebook_doc::SheetId>) -> Vec<String> {
+    if let Some(ds) = source_id.and_then(|id| doc.resolve_source_data_sheet(id))
+        && let curvebook_doc::TableArchetype::Xy(xy) = &ds.archetype
+    {
+        let mut titles = Vec::with_capacity(1 + xy.data_sets.len());
+        let x_title = xy.x_title.trim();
+        titles.push(if x_title.is_empty() { String::from("X") } else { x_title.to_owned() });
+        for (i, col) in xy.data_sets.iter().enumerate() {
+            let t = col.title.trim();
+            titles.push(if t.is_empty() { format!("Y{}", i + 1) } else { t.to_owned() });
+        }
+        return titles;
+    }
+    column_titles_for_draft(doc, source_id)
 }
