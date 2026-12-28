@@ -736,7 +736,7 @@ pub(super) fn is_key_allowed_for_descriptive(kind: &AnalysisKind, key: &str, des
 
 pub(super) fn resolve_descriptive_shorthand(name: &str) -> Option<AnalysisKind> {
     let kind = match name {
-        "descriptive" | "descriptive_stats" | "column_stats" => AnalysisKind::DescriptiveStats(DescriptiveSpec::default()),
+        "descriptive" | "descriptive_stats" | "column_stats" => AnalysisKind::DescriptiveStats(DescriptiveSpec::for_new_analysis()),
         "normality" | "normality_lognormality" | "lognormality" => AnalysisKind::DescriptiveStats(DescriptiveSpec {
             run_normality_battery: true,
             normality_only: true,

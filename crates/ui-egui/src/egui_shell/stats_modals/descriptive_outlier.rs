@@ -22,6 +22,42 @@ use super::outlier_method_definition;
 use super::two_group_robust::{TrimPercentFieldCtx, render_trim_percent_input};
 
 const DESC_TRIM_ERR_KEY: &str = "edit.desc.trim_percent";
+const DESC_CUSTOM_PCT_ERR_KEY: &str = "edit.desc.custom_pct";
+const DESC_MORE_METRICS_ERROR_KEYS: &[&str] =
+    &[DESC_TRIM_ERR_KEY, DESC_CUSTOM_PCT_ERR_KEY, "edit.desc.bootstrap_resamples", "edit.desc.bootstrap_seed"];
+
+/// Count deviations from [`DescriptiveMetricVisibility::default_for_new_analysis`] and default
+/// specialist options for controls staged inside `More statistics` (`I5.6`, `R36.14`).
+pub(super) fn count_descriptive_more_metrics_modifications(d: &curvebook_doc::DescriptiveSpec) -> usize {
+    let vm = d.visible_metrics;
+    let def = DescriptiveMetricVisibility::default_for_new_analysis();
+    let mut count = 0_usize;
+    for (cur, base) in [
+        (vm.ci_of_sd, def.ci_of_sd),
+        (vm.ci_of_median, def.ci_of_median),
+        (vm.geometric_mean, def.geometric_mean),
+        (vm.harmonic_mean, def.harmonic_mean),
+        (vm.quadratic_mean, def.quadratic_mean),
+        (vm.skewness_kurtosis, def.skewness_kurtosis),
+        (vm.sum, def.sum),
+        (vm.robust_spread, def.robust_spread),
+        (vm.trimmed_mean, def.trimmed_mean),
+    ] {
+        if cur != base {
+            count += 1;
+        }
+    }
+    if d.custom_upper_percentile.is_some() {
+        count += 1;
+    }
+    if d.quantile_estimator != QuantileEstimator::HyndmanFanType6 {
+        count += 1;
+    }
+    if d.bootstrap_ci.is_some() {
+        count += 1;
+    }
+    count
+}
 
 pub(super) fn render_descriptive_design(
     ui: &mut Ui,
@@ -70,18 +106,11 @@ pub(super) fn render_descriptive_design(
     } else {
         ControlEnablement::enabled()
     };
-    let custom_pct_enabled = d.custom_upper_percentile.is_some();
-    let custom_pct_gate = if d.normality_only {
-        ControlEnablement::disabled("Custom percentiles apply only when descriptive summary statistics are included.")
-    } else {
-        ControlEnablement::enabled()
-    };
 
     enum DescToggle {
         NormalityOnly,
         NormalityBattery,
         EmitQq,
-        CustomPct,
     }
     form.check_list(
         [
@@ -95,13 +124,6 @@ pub(super) fn render_descriptive_design(
             .with_enablement(norm_en),
             CheckItem::new("edit.desc.emit_qq_tabs", tr(locale, "desc.emit_qq_tabs"), d.emit_qq_tabs || d.normality_only, DescToggle::EmitQq)
                 .with_enablement(qq_en),
-            CheckItem::new(
-                "edit.desc.custom_pct_toggle",
-                "Compute custom symmetric percentiles (100 - P, P)",
-                custom_pct_enabled && !d.normality_only,
-                DescToggle::CustomPct,
-            )
-            .with_enablement(custom_pct_gate),
         ],
         |opt| {
             edit_analysis_draft(spec, intents, |kind| {
@@ -120,196 +142,275 @@ pub(super) fn render_descriptive_design(
                         }
                         DescToggle::NormalityBattery => ds.run_normality_battery = !d.run_normality_battery,
                         DescToggle::EmitQq => ds.emit_qq_tabs = !d.emit_qq_tabs,
-                        DescToggle::CustomPct => ds.custom_upper_percentile = if custom_pct_enabled { None } else { Some(90.0) },
                     }
                 }
             });
         },
     );
 
-    if !d.normality_only
-        && let Some(p_hi) = d.custom_upper_percentile
-    {
-        let sid = spec.source_sheet_id.as_ref().map_or("", SheetId::as_str);
-        form.horizontal_wrapped(|row| {
-            if let Some(new_p) = render_linear_numeric_input(
-                row,
-                state,
-                &app.locale_preset,
-                NumericInputSpec {
-                    salt: ("edit_desc_custom_pct", sid),
-                    widget_id: "edit.desc.custom_pct",
-                    label: "Upper percentile P (50 < P < 100)",
-                    current: p_hi,
-                    bounds: NumericBounds::OpenRange(50.0, 100.0),
-                },
-            ) {
-                edit_analysis_draft(spec, intents, |kind| {
-                    if let AnalysisKind::DescriptiveStats(ds) = kind {
-                        ds.custom_upper_percentile = Some(new_p);
-                    }
-                });
-            }
-            let p_lo = ((100.0 - p_hi) * 1e6).round() / 1e6;
-            let q_tag = match d.quantile_estimator {
-                QuantileEstimator::HyndmanFanType6 => "Type 6",
-                QuantileEstimator::HarrellDavis => "Harrell\u{2013}Davis",
-            };
-            row.ui.label(egui::RichText::new(format!("({p_lo}% & {p_hi}%, {q_tag})")).small().color(row.tokens.text_muted));
-        });
-        render_numeric_field_errors(&mut form, state, &["edit.desc.custom_pct"]);
-    } else {
-        state.numeric_field_errors.remove("edit.desc.custom_pct");
-    }
-
     if d.normality_only {
         form.ui.add_space(form.tokens.metrics.space_xs);
         form.ui.label(egui::RichText::new(tr(locale, "desc.normality_only_hint")).small().color(form.tokens.text_muted));
     }
-
     if !d.normality_only {
         form.ui.add_space(6.0);
         form.section_title_with_tooltip(
             tr(locale, "desc.displayed_stats"),
-            "Select which summary statistics (center, spread, quantiles, and confidence intervals) appear in the results table.",
+            "Select which core summary statistics appear in the results table; specialist intervals, additional means, robust metrics, and resampling options live under More statistics.",
         );
         let vm = d.visible_metrics;
         type MetricFn = fn(&mut DescriptiveMetricVisibility);
-        let metric_toggles: [CheckItem<'_, MetricFn>; 12] = [
+        let core_metric_toggles: [CheckItem<'_, MetricFn>; 5] = [
             CheckItem::new("edit.desc.metric.min_max_range", tr(locale, "desc.metric.min_max_range"), vm.min_max_range, |v| {
                 v.min_max_range = !v.min_max_range
             }),
             CheckItem::new("edit.desc.metric.quartiles", tr(locale, "desc.metric.quartiles"), vm.quartiles, |v| v.quartiles = !v.quartiles),
             CheckItem::new("edit.desc.metric.mean_sd_sem", tr(locale, "desc.metric.mean_sd_sem"), vm.mean_sd_sem, |v| v.mean_sd_sem = !v.mean_sd_sem),
             CheckItem::new("edit.desc.metric.ci_of_mean", tr(locale, "desc.metric.ci_of_mean"), vm.ci_of_mean, |v| v.ci_of_mean = !v.ci_of_mean),
-            CheckItem::new("edit.desc.metric.ci_of_sd", tr(locale, "desc.metric.ci_of_sd"), vm.ci_of_sd, |v| v.ci_of_sd = !v.ci_of_sd),
-            CheckItem::new("edit.desc.metric.ci_of_median", tr(locale, "desc.metric.ci_of_median"), vm.ci_of_median, |v| {
-                v.ci_of_median = !v.ci_of_median
-            }),
             CheckItem::new("edit.desc.metric.cv_percent", tr(locale, "desc.metric.cv_percent"), vm.cv_percent, |v| v.cv_percent = !v.cv_percent),
-            CheckItem::new("edit.desc.metric.geometric_mean", tr(locale, "desc.metric.geometric_mean"), vm.geometric_mean, |v| {
-                v.geometric_mean = !v.geometric_mean
-            }),
-            CheckItem::new("edit.desc.metric.harmonic_mean", tr(locale, "desc.metric.harmonic_mean"), vm.harmonic_mean, |v| {
-                v.harmonic_mean = !v.harmonic_mean
-            }),
-            CheckItem::new("edit.desc.metric.quadratic_mean", tr(locale, "desc.metric.quadratic_mean"), vm.quadratic_mean, |v| {
-                v.quadratic_mean = !v.quadratic_mean
-            }),
-            CheckItem::new("edit.desc.metric.skewness_kurtosis", tr(locale, "desc.metric.skewness_kurtosis"), vm.skewness_kurtosis, |v| {
-                v.skewness_kurtosis = !v.skewness_kurtosis
-            }),
-            CheckItem::new("edit.desc.metric.sum", tr(locale, "desc.metric.sum"), vm.sum, |v| v.sum = !v.sum),
         ];
-        form.check_list(metric_toggles, |toggle_fn| {
+        form.check_list(core_metric_toggles, |toggle_fn| {
             edit_analysis_draft(spec, intents, |kind| {
                 if let AnalysisKind::DescriptiveStats(ds) = kind {
                     toggle_fn(&mut ds.visible_metrics);
                 }
             });
         });
-        let is_pre_summarized = spec
-            .source_sheet_id
-            .as_ref()
-            .and_then(|src| super::helpers::resolve_source_data_sheet(doc, src))
-            .is_some_and(|ds| ds.archetype.primary_subcolumn_mode().is_some_and(curvebook_doc::SubcolumnMode::is_pre_summarized));
-        let robust_spread_en = if is_pre_summarized {
-            ControlEnablement::disabled(tr(locale, "stats.robust_spread.pre_summarized_disabled"))
-        } else {
-            ControlEnablement::enabled()
-        };
-        let trimmed_mean_en = if is_pre_summarized {
-            ControlEnablement::disabled(tr(locale, "stats.trimmed.pre_summarized_disabled"))
-        } else {
-            ControlEnablement::enabled()
-        };
-        let hd_quantile_en = if is_pre_summarized {
-            ControlEnablement::disabled(tr(locale, "stats.hd_quantile.pre_summarized_disabled"))
-        } else {
-            ControlEnablement::enabled()
-        };
 
-        form.check_list(
-            [
-                CheckItem::new(
-                    "edit.desc.metric.robust_spread",
-                    tr(locale, "stats.robust_spread.checkbox"),
-                    vm.robust_spread && !is_pre_summarized,
-                    true,
-                )
-                .with_enablement(robust_spread_en)
-                .with_tooltip(tr(locale, "stats.robust_spread.tooltip")),
-                CheckItem::new("edit.desc.metric.trimmed_mean", tr(locale, "stats.trimmed.checkbox"), vm.trimmed_mean && !is_pre_summarized, false)
-                    .with_enablement(trimmed_mean_en)
-                    .with_tooltip(tr(locale, "stats.trimmed.checkbox_tooltip")),
-            ],
-            |is_robust_spread| {
-                edit_analysis_draft(spec, intents, |kind| {
-                    if let AnalysisKind::DescriptiveStats(ds) = kind {
-                        if is_robust_spread {
-                            ds.visible_metrics.robust_spread = !vm.robust_spread;
-                        } else {
-                            ds.visible_metrics.trimmed_mean = !vm.trimmed_mean;
-                        }
-                    }
-                });
-            },
-        );
-        if vm.trimmed_mean && !is_pre_summarized {
-            let sid = spec.source_sheet_id.as_ref().map_or("", SheetId::as_str);
-            if let Some(next_prop) = render_trim_percent_input(
-                &mut form,
-                TrimPercentFieldCtx {
-                    widget_id: DESC_TRIM_ERR_KEY,
-                    draft_salt: "edit_desc_trim_pct",
-                    spec_id: spec.id.as_str(),
-                    source_id: sid,
-                    open_generation: state.open_generation,
-                    trim_proportion: d.trim_proportion,
-                    locale,
-                    locale_preset: &app.locale_preset,
-                },
-                &mut state.numeric_field_errors,
-            ) {
-                edit_analysis_draft(spec, intents, |kind| {
-                    if let AnalysisKind::DescriptiveStats(ds) = kind {
-                        ds.trim_proportion = next_prop;
-                    }
-                });
+        // Hidden-error rule: never leave an active validation error inside a collapsed disclosure.
+        let has_hidden_more_error = DESC_MORE_METRICS_ERROR_KEYS.iter().any(|k| state.numeric_field_errors.contains_key(*k));
+        if has_hidden_more_error {
+            state.desc_more_metrics_open = true;
+        }
+        let more_modified = count_descriptive_more_metrics_modifications(d);
+        if form.modal_disclosure_with_tooltip(
+            "edit.desc.more_metrics_toggle",
+            tr(locale, "desc.more_statistics"),
+            state.desc_more_metrics_open,
+            more_modified,
+            tr(locale, "desc.more_statistics_tooltip"),
+        ) {
+            if !has_hidden_more_error {
+                state.desc_more_metrics_open = !state.desc_more_metrics_open;
+            } else {
+                state.desc_more_metrics_open = true;
             }
-        } else {
-            state.numeric_field_errors.remove(DESC_TRIM_ERR_KEY);
         }
 
-        form.ui.add_space(form.tokens.metrics.space_xs);
-        form.section_title_with_tooltip(tr(locale, "stats.hd_quantile.section"), tr(locale, "stats.hd_quantile.section_tooltip"));
-        if let Some(qe) = form.radio_grid(
-            [
-                RadioItem::new("edit.desc.quantile.type6", tr(locale, "stats.hd_quantile.type6"), QuantileEstimator::HyndmanFanType6),
-                RadioItem::new("edit.desc.quantile.harrell_davis", tr(locale, "stats.hd_quantile.harrell_davis"), QuantileEstimator::HarrellDavis)
-                    .with_enablement(hd_quantile_en),
-            ],
-            |&cand| d.quantile_estimator == cand,
-        ) {
-            edit_analysis_draft(spec, intents, |kind| {
-                if let AnalysisKind::DescriptiveStats(ds) = kind {
-                    ds.quantile_estimator = qe;
+        if state.desc_more_metrics_open {
+            let is_pre_summarized = spec
+                .source_sheet_id
+                .as_ref()
+                .and_then(|src| super::helpers::resolve_source_data_sheet(doc, src))
+                .is_some_and(|ds| ds.archetype.primary_subcolumn_mode().is_some_and(curvebook_doc::SubcolumnMode::is_pre_summarized));
+            let robust_spread_en = if is_pre_summarized {
+                ControlEnablement::disabled(tr(locale, "stats.robust_spread.pre_summarized_disabled"))
+            } else {
+                ControlEnablement::enabled()
+            };
+            let trimmed_mean_en = if is_pre_summarized {
+                ControlEnablement::disabled(tr(locale, "stats.trimmed.pre_summarized_disabled"))
+            } else {
+                ControlEnablement::enabled()
+            };
+            let hd_quantile_en = if is_pre_summarized {
+                ControlEnablement::disabled(tr(locale, "stats.hd_quantile.pre_summarized_disabled"))
+            } else {
+                ControlEnablement::enabled()
+            };
+            let card_tokens = form.tokens;
+            let card_meta = &mut *form.meta;
+            crate::egui_shell::ui_kit::settings_card(form.ui, card_tokens, None, |ui| {
+                let mut sub = FormCtx::modal(ui, card_tokens, card_meta);
+
+                sub.disclosure_subgroup_title(
+                    "Additional Means, Intervals & Shape",
+                    Some("Specialist confidence intervals, non-arithmetic means, distribution shape moments, and column totals."),
+                    true,
+                );
+                let more_metric_toggles: [CheckItem<'_, MetricFn>; 7] = [
+                    CheckItem::new("edit.desc.metric.ci_of_sd", tr(locale, "desc.metric.ci_of_sd"), vm.ci_of_sd, |v| v.ci_of_sd = !v.ci_of_sd),
+                    CheckItem::new("edit.desc.metric.ci_of_median", tr(locale, "desc.metric.ci_of_median"), vm.ci_of_median, |v| {
+                        v.ci_of_median = !v.ci_of_median
+                    }),
+                    CheckItem::new("edit.desc.metric.geometric_mean", tr(locale, "desc.metric.geometric_mean"), vm.geometric_mean, |v| {
+                        v.geometric_mean = !v.geometric_mean
+                    }),
+                    CheckItem::new("edit.desc.metric.harmonic_mean", tr(locale, "desc.metric.harmonic_mean"), vm.harmonic_mean, |v| {
+                        v.harmonic_mean = !v.harmonic_mean
+                    }),
+                    CheckItem::new("edit.desc.metric.quadratic_mean", tr(locale, "desc.metric.quadratic_mean"), vm.quadratic_mean, |v| {
+                        v.quadratic_mean = !v.quadratic_mean
+                    }),
+                    CheckItem::new("edit.desc.metric.skewness_kurtosis", tr(locale, "desc.metric.skewness_kurtosis"), vm.skewness_kurtosis, |v| {
+                        v.skewness_kurtosis = !v.skewness_kurtosis
+                    }),
+                    CheckItem::new("edit.desc.metric.sum", tr(locale, "desc.metric.sum"), vm.sum, |v| v.sum = !v.sum),
+                ];
+                sub.check_list(more_metric_toggles, |toggle_fn| {
+                    edit_analysis_draft(spec, intents, |kind| {
+                        if let AnalysisKind::DescriptiveStats(ds) = kind {
+                            toggle_fn(&mut ds.visible_metrics);
+                        }
+                    });
+                });
+
+                sub.disclosure_subgroup_title(
+                    "Robust Spread & Trimmed Means",
+                    Some("Outlier-resistant dispersion measures and symmetric trimmed-mean summaries."),
+                    false,
+                );
+                sub.check_list(
+                    [
+                        CheckItem::new(
+                            "edit.desc.metric.robust_spread",
+                            tr(locale, "stats.robust_spread.checkbox"),
+                            vm.robust_spread && !is_pre_summarized,
+                            true,
+                        )
+                        .with_enablement(robust_spread_en)
+                        .with_tooltip(tr(locale, "stats.robust_spread.tooltip")),
+                        CheckItem::new(
+                            "edit.desc.metric.trimmed_mean",
+                            tr(locale, "stats.trimmed.checkbox"),
+                            vm.trimmed_mean && !is_pre_summarized,
+                            false,
+                        )
+                        .with_enablement(trimmed_mean_en)
+                        .with_tooltip(tr(locale, "stats.trimmed.checkbox_tooltip")),
+                    ],
+                    |is_robust_spread| {
+                        edit_analysis_draft(spec, intents, |kind| {
+                            if let AnalysisKind::DescriptiveStats(ds) = kind {
+                                if is_robust_spread {
+                                    ds.visible_metrics.robust_spread = !vm.robust_spread;
+                                } else {
+                                    ds.visible_metrics.trimmed_mean = !vm.trimmed_mean;
+                                }
+                            }
+                        });
+                    },
+                );
+                if vm.trimmed_mean && !is_pre_summarized {
+                    let sid = spec.source_sheet_id.as_ref().map_or("", SheetId::as_str);
+                    if let Some(next_prop) = render_trim_percent_input(
+                        &mut sub,
+                        TrimPercentFieldCtx {
+                            widget_id: DESC_TRIM_ERR_KEY,
+                            draft_salt: "edit_desc_trim_pct",
+                            spec_id: spec.id.as_str(),
+                            source_id: sid,
+                            open_generation: state.open_generation,
+                            trim_proportion: d.trim_proportion,
+                            locale,
+                            locale_preset: &app.locale_preset,
+                        },
+                        &mut state.numeric_field_errors,
+                    ) {
+                        edit_analysis_draft(spec, intents, |kind| {
+                            if let AnalysisKind::DescriptiveStats(ds) = kind {
+                                ds.trim_proportion = next_prop;
+                            }
+                        });
+                    }
+                } else {
+                    state.numeric_field_errors.remove(DESC_TRIM_ERR_KEY);
+                }
+
+                sub.disclosure_subgroup_title(
+                    "Custom Percentiles & Quantile Estimator",
+                    Some("Request symmetric tail percentiles and choose between Hyndman\u{2013}Fan Type 6 and Harrell\u{2013}Davis quantile estimation."),
+                    false,
+                );
+                let custom_pct_enabled = d.custom_upper_percentile.is_some();
+                sub.check_list(
+                    [CheckItem::new("edit.desc.custom_pct_toggle", "Compute custom symmetric percentiles (100 - P, P)", custom_pct_enabled, ())],
+                    |()| {
+                        edit_analysis_draft(spec, intents, |kind| {
+                            if let AnalysisKind::DescriptiveStats(ds) = kind {
+                                ds.custom_upper_percentile = if custom_pct_enabled { None } else { Some(90.0) };
+                            }
+                        });
+                    },
+                );
+                if let Some(p_hi) = d.custom_upper_percentile {
+                    let sid = spec.source_sheet_id.as_ref().map_or("", SheetId::as_str);
+                    sub.horizontal_wrapped(|row| {
+                        if let Some(new_p) = render_linear_numeric_input(
+                            row,
+                            state,
+                            &app.locale_preset,
+                            NumericInputSpec {
+                                salt: ("edit_desc_custom_pct", sid),
+                                widget_id: DESC_CUSTOM_PCT_ERR_KEY,
+                                label: "Upper percentile P (50 < P < 100)",
+                                current: p_hi,
+                                bounds: NumericBounds::OpenRange(50.0, 100.0),
+                            },
+                        ) {
+                            edit_analysis_draft(spec, intents, |kind| {
+                                if let AnalysisKind::DescriptiveStats(ds) = kind {
+                                    ds.custom_upper_percentile = Some(new_p);
+                                }
+                            });
+                        }
+                        let p_lo = ((100.0 - p_hi) * 1e6).round() / 1e6;
+                        let q_tag = match d.quantile_estimator {
+                            QuantileEstimator::HyndmanFanType6 => "Type 6",
+                            QuantileEstimator::HarrellDavis => "Harrell\u{2013}Davis",
+                        };
+                        row.ui.label(egui::RichText::new(format!("({p_lo}% & {p_hi}%, {q_tag})")).small().color(row.tokens.text_muted));
+                    });
+                    render_numeric_field_errors(&mut sub, state, &[DESC_CUSTOM_PCT_ERR_KEY]);
+                } else {
+                    state.numeric_field_errors.remove(DESC_CUSTOM_PCT_ERR_KEY);
+                }
+
+                sub.ui.add_space(sub.tokens.metrics.space_xs);
+                sub.section_title_with_tooltip(tr(locale, "stats.hd_quantile.section"), tr(locale, "stats.hd_quantile.section_tooltip"));
+                if let Some(qe) = sub.radio_grid(
+                    [
+                        RadioItem::new("edit.desc.quantile.type6", tr(locale, "stats.hd_quantile.type6"), QuantileEstimator::HyndmanFanType6),
+                        RadioItem::new(
+                            "edit.desc.quantile.harrell_davis",
+                            tr(locale, "stats.hd_quantile.harrell_davis"),
+                            QuantileEstimator::HarrellDavis,
+                        )
+                        .with_enablement(hd_quantile_en),
+                    ],
+                    |&cand| d.quantile_estimator == cand,
+                ) {
+                    edit_analysis_draft(spec, intents, |kind| {
+                        if let AnalysisKind::DescriptiveStats(ds) = kind {
+                            ds.quantile_estimator = qe;
+                        }
+                    });
+                }
+
+                sub.disclosure_subgroup_title(
+                    "Resampling (Bootstrap CI)",
+                    Some("Estimate nonparametric BCa or percentile confidence intervals for the median by deterministic bootstrap resampling."),
+                    false,
+                );
+                if !is_pre_summarized {
+                    super::two_group::render_bootstrap_ci_controls(&mut sub, state, spec, d.bootstrap_ci, "edit.desc", locale, |updated| {
+                        edit_analysis_draft(spec, intents, |kind| {
+                            if let AnalysisKind::DescriptiveStats(ds) = kind {
+                                ds.bootstrap_ci = updated;
+                            }
+                        });
+                    });
+                } else {
+                    let boot_en = ControlEnablement::disabled(
+                        "Bootstrap resampling requires individual raw observations rather than pre-summarized Mean/SD/N columns.",
+                    );
+                    let _ = sub.modal_checkbox("edit.desc.bootstrap_ci", tr(locale, "bootstrap.enable"), false, &boot_en);
+                    super::two_group::clear_bootstrap_ci_state(sub.ui.ctx(), state, spec, "edit.desc");
                 }
             });
         }
-
-        if !is_pre_summarized {
-            super::two_group::render_bootstrap_ci_controls(&mut form, state, spec, d.bootstrap_ci, "edit.desc", locale, |updated| {
-                edit_analysis_draft(spec, intents, |kind| {
-                    if let AnalysisKind::DescriptiveStats(ds) = kind {
-                        ds.bootstrap_ci = updated;
-                    }
-                });
-            });
-        } else {
-            super::two_group::clear_bootstrap_ci_state(form.ui.ctx(), state, spec, "edit.desc");
-        }
     } else {
+        state.numeric_field_errors.remove(DESC_CUSTOM_PCT_ERR_KEY);
         state.numeric_field_errors.remove(DESC_TRIM_ERR_KEY);
         super::two_group::clear_bootstrap_ci_state(form.ui.ctx(), state, spec, "edit.desc");
     }

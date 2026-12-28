@@ -1409,3 +1409,45 @@ fn a_detectable_effect_plan_does_not_report_a_difference_that_was_not_entered() 
     assert!(!blank.contains("mean difference") && blank.contains("SD = 2, group 2 SD = 4"), "{blank}");
     assert!(text(1.0).contains("mean difference = 1, SD = 2"));
 }
+
+#[test]
+fn descriptive_methods_report_standard_presets_and_custom_subset() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, DescriptiveMetricVisibility, DescriptiveSpec};
+
+    let mut doc = ProjectDocument::new("Desc Presets")?;
+    let ds = DataSheet::new("col-1", "Data", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 5)?))?;
+    doc.add_data_sheet(ds)?;
+
+    let mut render = |id: &str, desc: DescriptiveSpec| -> Result<String, Box<dyn std::error::Error>> {
+        let rs = ResultSheet::new(AnalysisSpec::new(id, "col-1", AnalysisKind::DescriptiveStats(desc))?)?;
+        doc.add_result_sheet(rs)?;
+        Ok(generate_methods_report(&doc, &SheetId::new(id), ReportFormat::PlainText)?)
+    };
+
+    // New 5-group default must not be called a customized metric subset and must not claim geometric mean.
+    let new_default_text = render("res-new", DescriptiveSpec::for_new_analysis())?;
+    assert!(!new_default_text.contains("customized metric subset"), "{new_default_text}");
+    assert!(!new_default_text.contains("geometric mean"), "{new_default_text}");
+
+    // Opting into robust spread on top of the new default still uses the standard preset.
+    let with_robust = DescriptiveSpec {
+        visible_metrics: DescriptiveMetricVisibility { robust_spread: true, ..DescriptiveMetricVisibility::default_for_new_analysis() },
+        ..DescriptiveSpec::for_new_analysis()
+    };
+    let robust_text = render("res-robust", with_robust)?;
+    assert!(!robust_text.contains("customized metric subset"), "{robust_text}");
+
+    // Legacy all-12 preset is also a standard preset (and accurately lists geometric mean).
+    let all_text = render("res-all", DescriptiveSpec::default())?;
+    assert!(!all_text.contains("customized metric subset"), "{all_text}");
+    assert!(all_text.contains("geometric mean"), "{all_text}");
+
+    // A genuine custom subset (e.g., hiding CV% from the new default) is still reported explicitly.
+    let custom = DescriptiveSpec {
+        visible_metrics: DescriptiveMetricVisibility { cv_percent: false, ..DescriptiveMetricVisibility::default_for_new_analysis() },
+        ..DescriptiveSpec::for_new_analysis()
+    };
+    let custom_text = render("res-custom", custom)?;
+    assert!(custom_text.contains("A customized metric subset was displayed (8 metric group(s) hidden)."), "{custom_text}");
+    Ok(())
+}

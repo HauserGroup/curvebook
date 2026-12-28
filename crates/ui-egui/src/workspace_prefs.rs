@@ -670,7 +670,7 @@ pub fn write_descriptive_default_to_preferences_extra(
     };
     let mut normalized = spec.clone();
     normalized.save_as_default = false;
-    if normalized == curvebook_doc::DescriptiveSpec::default() {
+    if normalized == curvebook_doc::DescriptiveSpec::for_new_analysis() {
         extra.remove("descriptive_stats_default");
         return;
     }
@@ -1002,5 +1002,20 @@ mod compact_toolbar_tests {
         let modeling_dragged = super::WorkspaceLayoutPreferences { nav_split_fraction: Some(0.77), ..modeling_base }.normalized();
         assert_ne!(modeling_base.fingerprint(), modeling_dragged.fingerprint());
         assert_eq!(super::WorkspacePreset::from_preferences(modeling_dragged), Some(super::WorkspacePreset::Modeling));
+    }
+
+    #[test]
+    fn descriptive_default_all_twelve_groups_survives_preferences_round_trip() {
+        let mut extra = serde_json::Map::new();
+        let all_twelve = curvebook_doc::DescriptiveSpec::default();
+        super::write_descriptive_default_to_preferences_extra(&mut extra, Some(&all_twelve));
+        assert!(extra.contains_key("descriptive_stats_default"), "saving all 12 groups must persist instead of being discarded");
+        assert_eq!(super::extract_descriptive_default_from_preferences_extra(&extra), Ok(Some(all_twelve)));
+
+        // Saving the built-in new-analysis default clears the preference override cleanly.
+        let new_default = curvebook_doc::DescriptiveSpec::for_new_analysis();
+        super::write_descriptive_default_to_preferences_extra(&mut extra, Some(&new_default));
+        assert!(!extra.contains_key("descriptive_stats_default"));
+        assert_eq!(super::extract_descriptive_default_from_preferences_extra(&extra), Ok(None));
     }
 }

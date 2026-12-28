@@ -1035,3 +1035,40 @@ fn survival_km_default_multiplicity_switches_to_holm_at_three_cohorts() {
     assert_eq!(SurvivalAnalysisSpec::default_km_multiplicity_method(&ds_mv, &[], Some(3), &[], false), MultiplicityMethod::HolmBonferroni);
     assert_eq!(SurvivalAnalysisSpec::default_km_multiplicity_method(&ds_mv, &[], None, &[], false), MultiplicityMethod::None);
 }
+
+#[test]
+fn descriptive_new_analysis_default_preserves_legacy_serde_default() {
+    use curvebook_doc::{DescriptiveMetricVisibility, DescriptiveSpec};
+
+    // Legacy Default::default() remains all 12 standard groups on so saved files omitting
+    // `visible_metrics` keep their full tables (`SP4.3`).
+    assert_eq!(DescriptiveMetricVisibility::default(), DescriptiveMetricVisibility::all());
+    assert_eq!(DescriptiveSpec::default().visible_metrics, DescriptiveMetricVisibility::all());
+    let legacy_spec: DescriptiveSpec = serde_json::from_str("{}").expect("legacy descriptive spec");
+    assert_eq!(legacy_spec.visible_metrics, DescriptiveMetricVisibility::all());
+
+    // Brand-new analyses use the shorter 5-group default and serialize `visible_metrics` explicitly.
+    let new_spec = DescriptiveSpec::for_new_analysis();
+    let vm = new_spec.visible_metrics;
+    assert!(vm.min_max_range && vm.quartiles && vm.mean_sd_sem && vm.ci_of_mean && vm.cv_percent);
+    assert!(
+        !vm.ci_of_sd
+            && !vm.ci_of_median
+            && !vm.geometric_mean
+            && !vm.harmonic_mean
+            && !vm.quadratic_mean
+            && !vm.skewness_kurtosis
+            && !vm.sum
+            && !vm.robust_spread
+            && !vm.trimmed_mean
+    );
+    assert_eq!(vm.hidden_count(), 7);
+    let serialized = serde_json::to_value(&new_spec).expect("serialize new spec");
+    assert!(serialized.get("visible_metrics").is_some(), "new-analysis visibility must serialize explicitly");
+    let round_trip: DescriptiveSpec = serde_json::from_value(serialized).expect("round trip new spec");
+    assert_eq!(round_trip, new_spec);
+
+    // Partial JSON overrides preserve serde `default_true` semantics for unspecified standard groups.
+    let partial: DescriptiveMetricVisibility = serde_json::from_str(r#"{"sum": false}"#).expect("partial visibility");
+    assert_eq!(partial, DescriptiveMetricVisibility { sum: false, ..DescriptiveMetricVisibility::all() });
+}

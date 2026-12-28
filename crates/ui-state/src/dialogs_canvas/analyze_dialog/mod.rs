@@ -274,7 +274,7 @@ pub struct AnalyzeDialogState {
     pub descriptive_custom_upper_percentile: Option<f64>,
     #[serde(default)]
     pub descriptive_run_normality_battery: bool,
-    #[serde(default)]
+    #[serde(default = "default_descriptive_visible_metrics")]
     pub descriptive_visible_metrics: curvebook_doc::DescriptiveMetricVisibility,
     #[serde(default)]
     pub descriptive_significant_digits: Option<u8>,
@@ -349,6 +349,10 @@ const fn default_baseline_operation() -> BaselineOperation {
 
 const fn default_imputation_m() -> usize {
     5
+}
+
+const fn default_descriptive_visible_metrics() -> curvebook_doc::DescriptiveMetricVisibility {
+    curvebook_doc::DescriptiveMetricVisibility::default_for_new_analysis()
 }
 
 const fn default_sample_size() -> usize {
@@ -426,7 +430,7 @@ impl Default for AnalyzeDialogState {
             descriptive_aggregation: SubcolumnAggregation::RowMeans,
             descriptive_custom_upper_percentile: None,
             descriptive_run_normality_battery: false,
-            descriptive_visible_metrics: curvebook_doc::DescriptiveMetricVisibility::default(),
+            descriptive_visible_metrics: curvebook_doc::DescriptiveMetricVisibility::default_for_new_analysis(),
             descriptive_significant_digits: None,
             descriptive_save_as_default: false,
             pvalue_stack_method: PValueStackMethod::default(),

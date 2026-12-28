@@ -94,6 +94,33 @@ impl DescriptiveMetricVisibility {
         }
     }
 
+    /// Shorter visibility preset used for brand-new Descriptive Statistics analyses (`R36.14`).
+    ///
+    /// Keeps the five everyday summary groups enabled (`min_max_range`, `quartiles`,
+    /// `mean_sd_sem`, `ci_of_mean`, `cv_percent`) and leaves the seven specialist groups plus
+    /// opt-in `robust_spread` and `trimmed_mean` off. Saved `.curvebook` files omitting
+    /// `visible_metrics` continue to deserialize via [`Default::default`] (`Self::all()`) so
+    /// existing projects keep their full tables (`SP4.3`).
+    #[must_use]
+    pub const fn default_for_new_analysis() -> Self {
+        Self {
+            min_max_range: true,
+            quartiles: true,
+            mean_sd_sem: true,
+            ci_of_mean: true,
+            ci_of_sd: false,
+            ci_of_median: false,
+            cv_percent: true,
+            geometric_mean: false,
+            harmonic_mean: false,
+            quadratic_mean: false,
+            skewness_kurtosis: false,
+            sum: false,
+            robust_spread: false,
+            trimmed_mean: false,
+        }
+    }
+
     /// Count how many of the 12 descriptive metric groups are currently hidden (`false`).
     #[must_use]
     pub const fn hidden_count(&self) -> usize {
@@ -274,6 +301,16 @@ impl Default for DescriptiveSpec {
             trim_proportion: DEFAULT_TRIM_PROPORTION,
             include_x_column: false,
         }
+    }
+}
+
+impl DescriptiveSpec {
+    /// Default specification for a brand-new Descriptive Statistics analysis (`R36.14`),
+    /// using [`DescriptiveMetricVisibility::default_for_new_analysis`] while keeping
+    /// [`Default::default`] (`all()` metrics) intact for legacy saved `.curvebook` files (`SP4.3`).
+    #[must_use]
+    pub fn for_new_analysis() -> Self {
+        Self { visible_metrics: DescriptiveMetricVisibility::default_for_new_analysis(), ..Self::default() }
     }
 }
 

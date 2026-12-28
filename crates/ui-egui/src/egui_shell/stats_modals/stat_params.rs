@@ -31,7 +31,8 @@ use crate::egui_shell::inspect_bridge::ModalCaptureReport;
 use crate::egui_shell::ui_kit::ModalShellSpec;
 #[cfg(test)]
 pub(super) use stat_params_tabs::dunnett_control_options;
-use stat_params_tabs::{is_secondary_stat_post_hoc_method, render_stat_diagnostics_tab, render_stat_multiplicity_tab, render_stat_options_tab};
+pub(super) use stat_params_tabs::is_secondary_stat_post_hoc_method;
+use stat_params_tabs::{render_stat_diagnostics_tab, render_stat_multiplicity_tab, render_stat_options_tab};
 
 // ============================================================================
 // 2. Generalized Statistical / GLM / Cox / PCA / PCR / Clustering / Survival Modals (§8.8)
@@ -699,26 +700,7 @@ pub fn render_stat_params_modal(
         state.custom_title_draft = effective_spec.custom_title.as_deref().unwrap_or("").to_owned();
         state.experimental_unit_draft = effective_spec.experimental_unit.as_deref().unwrap_or("").to_owned();
         state.target_estimand_draft = effective_spec.target_estimand.as_deref().unwrap_or("").to_owned();
-        state.reset_disclosures();
-        match &effective_spec.kind {
-            AnalysisKind::TwoGroupComparison(tg) => {
-                state.two_group_more_methods_open = super::two_group::is_specialist_two_group_method(tg.method);
-                state.two_group_advanced_open = super::two_group::count_two_group_advanced_modifications(tg) > 0;
-                state.stat_more_post_hoc_open =
-                    tg.method.is_one_sample() && super::two_group_robust::is_secondary_one_sample_multiplicity_method(tg.multiplicity.method);
-            }
-            AnalysisKind::Contingency(cg) => {
-                state.contingency_more_methods_open = super::contingency::is_specialist_contingency_method(cg.method);
-            }
-            AnalysisKind::Ancova(a) => state.stat_more_post_hoc_open = is_secondary_stat_post_hoc_method(a.multiplicity.method),
-            AnalysisKind::FactorialAnova(f) => state.stat_more_post_hoc_open = is_secondary_stat_post_hoc_method(f.multiplicity.method),
-            AnalysisKind::NestedComparison(n) => state.stat_more_post_hoc_open = is_secondary_stat_post_hoc_method(n.multiplicity.method),
-            AnalysisKind::MultipleRowTTests(m) => state.stat_more_post_hoc_open = is_secondary_stat_post_hoc_method(m.multiplicity.method),
-            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
-                state.stat_more_post_hoc_open = is_secondary_stat_post_hoc_method(multiplicity.method);
-            }
-            _ => {}
-        }
+        state.init_disclosures_for_kind(&effective_spec.kind);
     } else {
         if !tabs.iter().any(|t| t.slug == state.active_tab) || !evaluate_edit_params_tab(ep, &state.active_tab).enabled {
             state.active_tab = first_enabled_tab.to_owned();

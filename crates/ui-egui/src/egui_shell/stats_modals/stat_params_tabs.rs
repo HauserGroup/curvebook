@@ -229,7 +229,7 @@ pub(super) fn render_stat_diagnostics_tab(
 
 /// Return `true` when `method` lives inside `stat_params`'s collapsed "More methods" disclosure (`I5.6`).
 #[must_use]
-pub(super) const fn is_secondary_stat_post_hoc_method(method: MultiplicityMethod) -> bool {
+pub(in super::super) const fn is_secondary_stat_post_hoc_method(method: MultiplicityMethod) -> bool {
     !matches!(
         method,
         MultiplicityMethod::TukeyHsd
