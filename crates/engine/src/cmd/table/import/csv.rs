@@ -53,6 +53,9 @@ pub struct ImportCsvParams {
     /// Decimal separator (`.`, `,`, `dot`, `comma`, `period`, or `auto`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decimal_separator: Option<String>,
+    /// Optional one-off thousands grouping separator (`auto`, `none`, `,`/`comma`, `.`/`period`, or ` `/`space`); must differ from `decimal_separator`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thousands_separator: Option<String>,
     /// Infer European decimal separator when ambiguous.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normalize_decimal: Option<bool>,
@@ -263,6 +266,7 @@ pub(super) struct ExistingSheetCsvImport<'a> {
     pub(super) text: String,
     pub(super) source_digest: String,
     pub(super) csv_opts: &'a CsvOptions,
+    pub(super) thousands_override: Option<Option<char>>,
     pub(super) subcolumn_mode: SubcolumnMode,
     pub(super) convert_unit: Option<XTimeUnit>,
     pub(super) policy: &'a ExternalPathPolicy,
@@ -363,7 +367,7 @@ pub(super) fn import_into_existing_sheet(
         };
         return import_replace_linked_csv(doc, id, info_id.as_ref(), title, kind, &req);
     }
-    let ExistingSheetCsvImport { p, filter, text, source_digest, csv_opts, subcolumn_mode, convert_unit, policy } = req;
+    let ExistingSheetCsvImport { p, filter, text, source_digest, csv_opts, thousands_override, subcolumn_mode, convert_unit, policy } = req;
     let delimiter = csv_opts.delimiter;
     let decimal_separator = csv_opts.decimal_separator;
     let keep_link = p.link.unwrap_or(false);
@@ -441,6 +445,7 @@ pub(super) fn import_into_existing_sheet(
     let opts = ImportPipelineOptions {
         link_id: csv_link_id,
         provenance_summary: if keep_link { Some(String::from("Imported CSV link")) } else { None },
+        thousands_separator_override: thousands_override,
         ..ImportPipelineOptions::default()
     };
     let link_before = doc.data_sheets.get(target_idx).map_or(0, |d| d.linked_regions.len());
@@ -559,10 +564,22 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
 
     let delimiter = resolve_delimiter(p.delimiter.as_deref(), p.decimal_separator.as_deref(), &text)?;
     let decimal_separator = resolve_decimal_char(p.decimal_separator.as_deref(), p.normalize_decimal.unwrap_or(false), &text, delimiter)?;
+    let explicit_thousands = super::super::schema::parse_thousands_separator_opt(p.thousands_separator.as_deref(), decimal_separator)?;
+    if targets_existing && p.link == Some(true) && explicit_thousands.is_some() {
+        return Err(bad_input(
+            "`thousands_separator` cannot be combined with `link: true` because live links reload using automatic separator detection",
+        )
+        .with_details(json!({ "pointer": "/thousands_separator" })));
+    }
     let mut csv_opts = build_csv_options(delimiter, decimal_separator);
-    let (inferred_dec, inferred_thousands) = crate::cmd::table::schema::infer_number_separators_for_delimiter(&text, delimiter);
-    if inferred_dec == decimal_separator {
-        csv_opts.thousands_separator = inferred_thousands;
+    match explicit_thousands {
+        Some(explicit) => csv_opts.thousands_separator = explicit,
+        None => {
+            let (inferred_dec, inferred_thousands) = crate::cmd::table::schema::infer_number_separators_for_delimiter(&text, delimiter);
+            if inferred_dec == decimal_separator {
+                csv_opts.thousands_separator = inferred_thousands;
+            }
+        }
     }
     if let Some(header_rows) = p.header_rows {
         csv_opts.header_rows = header_rows;
@@ -611,6 +628,7 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
                 text,
                 source_digest,
                 csv_opts: &csv_opts,
+                thousands_override: explicit_thousands,
                 subcolumn_mode,
                 convert_unit,
                 policy: &policy,

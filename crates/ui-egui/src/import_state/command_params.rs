@@ -204,6 +204,11 @@ impl ImportState {
         map.insert(String::from("title"), json!(default_title));
         map.insert(String::from("delimiter"), json!(delim));
         map.insert(String::from("decimal_separator"), json!(dec));
+        if !self.thousands_separator.conflicts_with_decimal(self.decimal_separator)
+            && let Some(ts) = self.thousands_separator.wire_param()
+        {
+            map.insert(String::from("thousands_separator"), json!(ts));
+        }
         map.insert(String::from("has_header"), json!(self.has_header_row()));
         map.insert(String::from("header_rows"), json!(header_rows));
         map.insert(String::from("has_row_titles"), json!(self.has_row_titles));
@@ -248,20 +253,22 @@ impl ImportState {
         let mut paste_filter = self.filter.clone();
         paste_filter.missing_sentinels.clear();
         paste_filter.filter_pattern = None;
-        ToolCommandIntent {
-            command_id: String::from("table.paste"),
-            params: json!({
-                "sheet_id": target_sheet_id.as_str(),
-                "text": self.raw_text,
-                "delimiter": delimiter,
-                "decimal_separator": decimal_separator,
-                "anchor": self.placement.anchor,
-                "mode": self.placement.mode,
-                "transpose": self.placement.transpose,
-                "propagate_title_header": self.has_header_row(),
-                "skip_contiguous_blanks": self.placement.skip_contiguous_blanks,
-                "filter": paste_filter,
-            }),
+        let mut params = serde_json::Map::new();
+        params.insert(String::from("sheet_id"), json!(target_sheet_id.as_str()));
+        params.insert(String::from("text"), json!(self.raw_text));
+        params.insert(String::from("delimiter"), json!(delimiter));
+        params.insert(String::from("decimal_separator"), json!(decimal_separator));
+        if !self.thousands_separator.conflicts_with_decimal(self.decimal_separator)
+            && let Some(ts) = self.thousands_separator.wire_param()
+        {
+            params.insert(String::from("thousands_separator"), json!(ts));
         }
+        params.insert(String::from("anchor"), json!(self.placement.anchor));
+        params.insert(String::from("mode"), json!(self.placement.mode));
+        params.insert(String::from("transpose"), json!(self.placement.transpose));
+        params.insert(String::from("propagate_title_header"), json!(self.has_header_row()));
+        params.insert(String::from("skip_contiguous_blanks"), json!(self.placement.skip_contiguous_blanks));
+        params.insert(String::from("filter"), json!(paste_filter));
+        ToolCommandIntent { command_id: String::from("table.paste"), params: Value::Object(params) }
     }
 }

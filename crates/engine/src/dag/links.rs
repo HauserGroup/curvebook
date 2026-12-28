@@ -824,6 +824,7 @@ fn refresh_single_region(
         exclude_row_predicate: region.spec.filter.exclude_row_predicate.clone(),
         link_id: Some(region.id.clone()),
         provenance_summary: Some(clean_provenance),
+        ..ImportPipelineOptions::default()
     };
 
     // Preview the new footprint on a staged copy so conflicts or errors never corrupt `target`.

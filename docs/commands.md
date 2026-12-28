@@ -405,7 +405,7 @@ Registered commands: 153
 - **Menu:** `File/Import/CSV or TSV`
 - **Summary:** Import CSV or TSV data from a file path or inline text into a new or existing data table.
 - **Beginner note:** Create a new data table or populate an existing one from a CSV or TSV file.
-- **Parameters:** `anchor` (any), `archetype` (string|null), `convert_x_time_unit` (any), `csv` (string|null), `decimal_separator` (string|null), `delimiter` (string|null), `extract_preamble_info` (boolean|null), `filter` (any), `has_header` (boolean|null), `has_row_titles` (boolean|null), `header_rows` (integer|null), `link` (boolean|null), `mode` (string|null), `normalize_decimal` (boolean|null), `path` (string|null), `propagate_title_header` (boolean|null), `record_source_constants` (boolean|null), `replace` (boolean|null), `replicates` (integer|null), `sheet_id` (string|null), `skip_contiguous_blanks` (boolean|null), `split_by_column` (integer|null), `start_col` (integer|null), `start_row` (integer|null), `start_subcol` (integer|null), `subcolumn_mode` (any), `title` (string|null), `transpose` (boolean|null)
+- **Parameters:** `anchor` (any), `archetype` (string|null), `convert_x_time_unit` (any), `csv` (string|null), `decimal_separator` (string|null), `delimiter` (string|null), `extract_preamble_info` (boolean|null), `filter` (any), `has_header` (boolean|null), `has_row_titles` (boolean|null), `header_rows` (integer|null), `link` (boolean|null), `mode` (string|null), `normalize_decimal` (boolean|null), `path` (string|null), `propagate_title_header` (boolean|null), `record_source_constants` (boolean|null), `replace` (boolean|null), `replicates` (integer|null), `sheet_id` (string|null), `skip_contiguous_blanks` (boolean|null), `split_by_column` (integer|null), `start_col` (integer|null), `start_row` (integer|null), `start_subcol` (integer|null), `subcolumn_mode` (any), `thousands_separator` (string|null), `title` (string|null), `transpose` (boolean|null)
 
 ### `table.importPlateMap` — Import Plate Map
 
@@ -470,7 +470,7 @@ Registered commands: 153
 - **Shortcut:** `Cmd+Shift+V`
 - **Summary:** Paste delimited clipboard text or a 2D cell grid into a table with placement, transpose, and filter options.
 - **Beginner note:** Paste tabular data into a table starting at an anchor cell, optionally transposing or filtering.
-- **Parameters:** `anchor` (any), `decimal_separator` (string|null), `delimiter` (string|null), `filter` (any), `mode` (string|null), `normalize_decimal` (boolean|null), `propagate_title_header` (boolean|null), `rows` (array|null), `sheet_id*` (string), `skip_contiguous_blanks` (boolean|null), `start_col` (integer|null), `start_row` (integer|null), `start_subcol` (integer|null), `text` (string|null), `transpose` (boolean|null)
+- **Parameters:** `anchor` (any), `decimal_separator` (string|null), `delimiter` (string|null), `filter` (any), `mode` (string|null), `normalize_decimal` (boolean|null), `propagate_title_header` (boolean|null), `rows` (array|null), `sheet_id*` (string), `skip_contiguous_blanks` (boolean|null), `start_col` (integer|null), `start_row` (integer|null), `start_subcol` (integer|null), `text` (string|null), `thousands_separator` (string|null), `transpose` (boolean|null)
 
 ### `table.pasteLink` — Paste Link
 
@@ -486,7 +486,7 @@ Registered commands: 153
 - **Menu:** `Edit/Paste Special/Paste Transpose`
 - **Summary:** Paste delimited clipboard text or a 2D cell grid transposed (swapping rows and columns) into a table.
 - **Beginner note:** Paste tabular data into a table with rows and columns swapped while preserving exclusions and filter options.
-- **Parameters:** `anchor` (any), `decimal_separator` (string|null), `delimiter` (string|null), `filter` (any), `mode` (string|null), `normalize_decimal` (boolean|null), `propagate_title_header` (boolean|null), `rows` (array|null), `sheet_id*` (string), `skip_contiguous_blanks` (boolean|null), `start_col` (integer|null), `start_row` (integer|null), `start_subcol` (integer|null), `text` (string|null)
+- **Parameters:** `anchor` (any), `decimal_separator` (string|null), `delimiter` (string|null), `filter` (any), `mode` (string|null), `normalize_decimal` (boolean|null), `propagate_title_header` (boolean|null), `rows` (array|null), `sheet_id*` (string), `skip_contiguous_blanks` (boolean|null), `start_col` (integer|null), `start_row` (integer|null), `start_subcol` (integer|null), `text` (string|null), `thousands_separator` (string|null)
 
 ### `table.randomSampleRows` — Random Sample Rows
 

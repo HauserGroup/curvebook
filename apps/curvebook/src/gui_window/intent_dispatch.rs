@@ -505,6 +505,7 @@ impl CurveBookNativeApp {
                 || cur_fp.host.shortcuts_json != prev_fp.host.shortcuts_json
                 || cur_fp.host.recent_items != prev_fp.host.recent_items
                 || cur_fp.bool_prefs != prev_fp.bool_prefs
+                || cur_fp.import_wizard_preset != prev_fp.import_wizard_preset
                 || win.app().saved_descriptive_default() != prev_desc.as_ref()
                 || win.app().saved_export_figure_default() != prev_export.as_ref();
             let workspace_changed = cur_fp.host.workspace_layout != prev_fp.host.workspace_layout;

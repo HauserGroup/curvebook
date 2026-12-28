@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use super::schema::{
     CellPayloadFields, CellValueSchema, CoordInput, FlexibleCoordInput, ImportFilterSchema, ensure_coord_outside_linked_regions,
     ensure_coords_outside_linked_regions, ensure_insert_rows_does_not_split_linked_regions, ensure_range_outside_linked_regions,
-    parse_cell_from_grid_value, parse_cell_from_grid_value_with_mode, parse_cell_value_with_mode, parse_delimiter_char, parse_explicit_decimal_opt,
-    parse_import_filter_val, parse_placement_mode, resolve_decimal_char, resolve_delimiter,
+    parse_cell_from_grid_value, parse_cell_from_grid_value_with_mode, parse_delimiter_char, parse_explicit_decimal_opt, parse_import_filter_val,
+    parse_placement_mode, resolve_decimal_char, resolve_delimiter,
 };
 use super::structure::{remap_after_insert_rows, validate_outbound_live_links_on_insert_rows};
 use crate::cmd::Ctx;
@@ -710,6 +710,9 @@ pub struct PasteParams {
     /// Decimal separator (`.`, `,`, `dot`, `comma`, `period`, or `auto`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decimal_separator: Option<String>,
+    /// Optional one-off thousands grouping separator (`auto`, `none`, `,`/`comma`, `.`/`period`, or ` `/`space`); must differ from `decimal_separator`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thousands_separator: Option<String>,
     /// Infer European comma decimal separator when ambiguous.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normalize_decimal: Option<bool>,
@@ -726,6 +729,7 @@ fn parse_2d_rows_as_grid_for_target(
     spec: &ImportLinkSpec,
     rows_arr: &[Vec<Value>],
     decimal_separator: char,
+    thousands_separator: Option<char>,
     parse_asterisk_exclusions: bool,
 ) -> Result<Vec<Vec<Cell>>, EngineError> {
     let resolve_direct_mv_cols = matches!(ds.archetype, TableArchetype::MultipleVariables(_))
@@ -749,7 +753,13 @@ fn parse_2d_rows_as_grid_for_target(
             } else {
                 CellParseMode::Numeric
             };
-            row.push(parse_cell_value_with_mode(cell_val, decimal_separator, parse_asterisk_exclusions, mode)?);
+            row.push(super::schema::parse_cell_value_with_mode_and_thousands(
+                cell_val,
+                decimal_separator,
+                thousands_separator,
+                parse_asterisk_exclusions,
+                mode,
+            )?);
         }
         grid.push(row);
     }
@@ -850,6 +860,9 @@ pub struct PasteTransposeParams {
     /// Decimal separator (`.`, `,`, `dot`, `comma`, `period`, or `auto`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decimal_separator: Option<String>,
+    /// Optional one-off thousands grouping separator (`auto`, `none`, `,`/`comma`, `.`/`period`, or ` `/`space`); must differ from `decimal_separator`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thousands_separator: Option<String>,
     /// Infer European comma decimal separator when ambiguous.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normalize_decimal: Option<bool>,
@@ -887,11 +900,15 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
         let report = if let Some(text) = p.text.as_deref() {
             let delimiter = resolve_delimiter(p.delimiter.as_deref(), p.decimal_separator.as_deref(), text)?;
             let decimal_separator = resolve_decimal_char(p.decimal_separator.as_deref(), p.normalize_decimal.unwrap_or(false), text, delimiter)?;
+            let thousands_override = super::schema::parse_thousands_separator_opt(p.thousands_separator.as_deref(), decimal_separator)?;
+            let opts = ImportPipelineOptions { thousands_separator_override: thousands_override, ..ImportPipelineOptions::default() };
             let payload = ImportSourcePayload::DelimitedText { text, delimiter, decimal_separator };
             apply_paste_payload(ds, &spec, payload, &opts, other_project_cells)?
         } else if let Some(rows_arr) = p.rows.as_ref() {
             let dec = parse_explicit_decimal_opt(p.decimal_separator.as_deref())?.unwrap_or('.');
-            let grid = parse_2d_rows_as_grid_for_target(ds, &spec, rows_arr, dec, spec.filter.parse_asterisk_exclusions)?;
+            let thousands_override = super::schema::parse_thousands_separator_opt(p.thousands_separator.as_deref(), dec)?;
+            let eff_thousands = thousands_override.unwrap_or_else(|| (dec == ',').then_some('.'));
+            let grid = parse_2d_rows_as_grid_for_target(ds, &spec, rows_arr, dec, eff_thousands, spec.filter.parse_asterisk_exclusions)?;
             let payload = ImportSourcePayload::TypedGrid(&grid);
             apply_paste_payload(ds, &spec, payload, &opts, other_project_cells)?
         } else {
@@ -955,6 +972,7 @@ pub(crate) fn exec_paste_transpose(ctx: &mut Ctx<'_>, p: PasteTransposeParams) -
         rows: p.rows,
         delimiter: p.delimiter,
         decimal_separator: p.decimal_separator,
+        thousands_separator: p.thousands_separator,
         normalize_decimal: p.normalize_decimal,
         filter: p.filter,
         placement: p.placement.into_transposed_placement(),

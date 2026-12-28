@@ -109,6 +109,9 @@ pub struct ImportState {
     /// Whether the user explicitly picked `decimal_separator`, so later text edits leave it alone.
     #[serde(skip)]
     pub decimal_separator_chosen: bool,
+    /// Optional thousands grouping separator override (`Auto` infers from tokens; never equals `decimal_separator`).
+    #[serde(default)]
+    pub thousands_separator: crate::dialogs_canvas::ImportThousandsSeparator,
     #[serde(default = "default_header_rows")]
     pub header_rows: usize,
     #[serde(default = "default_header_rows")]
@@ -190,6 +193,7 @@ impl Default for ImportState {
             delimiter_chosen: false,
             decimal_separator: default_decimal_separator(),
             decimal_separator_chosen: false,
+            thousands_separator: crate::dialogs_canvas::ImportThousandsSeparator::Auto,
             header_rows: default_header_rows(),
             detected_header_rows: default_header_rows(),
             header_rows_chosen: false,

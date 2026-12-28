@@ -1487,3 +1487,6 @@ fn cb_1317_software_gl_reexec_runs_before_single_instance_and_control_guards() -
     assert!(hook_ran && res.is_err_and(|e| e.message.contains("simulated-reexec")));
     Ok(())
 }
+
+#[path = "import_wizard_prefs_tests.rs"]
+mod import_wizard_prefs_tests;

@@ -100,6 +100,24 @@ impl UiApp {
         self.canvas_dialogs.saved_export_figure_default = state;
     }
 
+    /// Return the user's persisted default [`dialogs_canvas::ImportWizardSavedPreset`], if saved (`R34.8`).
+    #[must_use]
+    pub fn saved_import_wizard_preset(&self) -> Option<&dialogs_canvas::ImportWizardSavedPreset> {
+        self.canvas_dialogs.saved_import_wizard_preset.as_ref()
+    }
+
+    /// Update (or clear with `None`) the user's persisted default [`dialogs_canvas::ImportWizardSavedPreset`] (`R34.8`).
+    pub fn set_saved_import_wizard_preset(&mut self, preset: Option<dialogs_canvas::ImportWizardSavedPreset>) {
+        let sanitized = preset.map(|mut p| {
+            if p.thousands_separator.conflicts_with_decimal(p.decimal_separator) {
+                p.thousands_separator = dialogs_canvas::ImportThousandsSeparator::None;
+            }
+            p
+        });
+        self.egui_views.import_wizard.wizard.saved_preset.clone_from(&sanitized);
+        self.canvas_dialogs.saved_import_wizard_preset = sanitized;
+    }
+
     /// Clear both headless and offscreen screenshot `egui` caches so subsequent renders rebuild
     /// cleanly after rollback or session replacement (`CB-872`).
     pub(crate) fn clear_offscreen_caches(&self) {
@@ -678,6 +696,7 @@ impl UiApp {
         let layout_prefs = self.workspace_layout_preferences();
         let saved_descriptive_default = self.saved_descriptive_default().cloned();
         let saved_export_figure_default = self.saved_export_figure_default().cloned();
+        let saved_import_wizard_preset = self.saved_import_wizard_preset().cloned();
         let saved_stats_defaults = std::mem::take(&mut self.egui_views.stats_modals.saved_defaults);
         self.session = session;
         self.nav = WorkspaceNavState::default();
@@ -702,6 +721,7 @@ impl UiApp {
         self.apply_workspace_layout_preferences(layout_prefs);
         self.set_saved_descriptive_default(saved_descriptive_default);
         self.set_saved_export_figure_default(saved_export_figure_default);
+        self.set_saved_import_wizard_preset(saved_import_wizard_preset);
         self.clear_offscreen_caches();
         self.batch_undo_log = None;
         self.shell.mutation_seq.0 = self.shell.mutation_seq.0.wrapping_add(1);

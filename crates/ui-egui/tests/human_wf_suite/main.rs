@@ -20,6 +20,7 @@ mod human_wf_donors_and_cloning;
 mod human_wf_extract_roles;
 mod human_wf_graph_layout_export_controls;
 mod human_wf_import_export;
+mod human_wf_import_wizard;
 mod human_wf_robust_retrodesign_contrasts;
 mod human_wf_select_transpose_mv;
 mod human_wf_table_edits;

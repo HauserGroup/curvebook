@@ -12,7 +12,7 @@ use curvebook_math::SafeClamp;
 use egui::{Align, Context, Key, Layout, Modifiers, RichText, Ui, Vec2};
 
 use crate::UiApp;
-use crate::dialogs_canvas::ActiveDialog;
+pub use crate::dialogs_canvas::{ActiveDialog, ImportThousandsSeparator, ImportWizardSavedPreset, WizardBlockReshape, WizardColumnSplitMode};
 use crate::grid_view::{ImportReshapeMode, ImportWizardStage};
 use crate::i18n::tr;
 use crate::import_state::{ImportState, canonical_encoding_id, encoding_display_label};
@@ -78,25 +78,6 @@ impl ImportWizardStep {
     }
 }
 
-/// Plate or block reshape mode offered in Stage 4 (`Placement & Plate/Block Reshape`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum WizardBlockReshape {
-    #[default]
-    None,
-    RowWrapBlock,
-    Plate96,
-    Plate384,
-}
-
-/// Column split / row-match mode in Stage 3 of `ImportWizard` (`R17.7`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum WizardColumnSplitMode {
-    #[default]
-    None,
-    SplitByColumn,
-    MatchColumnValue,
-}
-
 /// Sub-tab inside the `ImportReshape` microplate dialog (`R17.7`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum PlateSubTab {
@@ -130,33 +111,6 @@ pub enum PlateDilutionScale {
     #[default]
     Linear,
     Multiplicative,
-}
-
-/// User-saved default preset for the 5-stage `Import & Paste Special` wizard.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImportWizardSavedPreset {
-    pub delimiter: char,
-    pub decimal_separator: char,
-    pub propagate_title_header: bool,
-    pub parse_asterisk_exclusions: bool,
-    pub encoding_name: String,
-    pub missing_tokens_draft: String,
-    pub filter_predicate_draft: String,
-    pub placement_mode: curvebook_doc::PlacementMode,
-    pub transpose: bool,
-    pub skip_contiguous_blanks: bool,
-    pub block_reshape: WizardBlockReshape,
-    pub plate_values_per_row_draft: String,
-    pub plate_rows_per_dataset_draft: String,
-    pub record_in_info_sheet: bool,
-    pub extract_info_metadata: bool,
-    pub add_floating_note: bool,
-    pub xlsx_skip_rows_draft: String,
-    pub xlsx_fill_merged_cells: bool,
-    pub split_filter_mode: WizardColumnSplitMode,
-    pub split_filter_col_draft: String,
-    pub row_match_equals_draft: String,
-    pub row_match_drop_column: bool,
 }
 
 /// Prepared metadata carried from `import_wizard` into atomic commit (`AUD-10-21`).
@@ -459,7 +413,9 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
     w.col_end_draft = wiz.filter.col_window.and_then(|(_, b)| (b < usize::MAX / 4).then(|| b.to_string())).unwrap_or_default();
     w.decimate_draft = wiz.filter.decimate_every_k.map_or_else(String::new, |k| k.to_string());
 
-    if let Some(preset) = w.saved_preset.clone() {
+    let active_preset = app.saved_import_wizard_preset().cloned().or_else(|| w.saved_preset.clone());
+    w.saved_preset.clone_from(&active_preset);
+    if let Some(preset) = active_preset {
         wiz.encoding = canonical_encoding_id(&preset.encoding_name).to_owned();
         w.encoding_name = encoding_display_label(&wiz.encoding).to_owned();
         w.missing_tokens_draft = preset.missing_tokens_draft;
@@ -476,12 +432,16 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
         w.row_match_drop_column = preset.row_match_drop_column;
         wiz.choose_delimiter(preset.delimiter);
         wiz.choose_decimal_separator(preset.decimal_separator);
+        if !wiz.choose_thousands_separator(preset.thousands_separator) {
+            wiz.thousands_separator = ImportThousandsSeparator::None;
+        }
         wiz.choose_header_rows(usize::from(preset.propagate_title_header));
         wiz.filter.missing_sentinels = wizard_stages::parse_missing_sentinels(&w.missing_tokens_draft);
         wiz.filter.parse_asterisk_exclusions = preset.parse_asterisk_exclusions;
         wiz.placement.mode = preset.placement_mode;
         wiz.placement.transpose = preset.transpose;
         wiz.placement.skip_contiguous_blanks = preset.skip_contiguous_blanks;
+        wiz.placement.reshape = wizard_stages::wizard_block_reshape_to_import_reshape_mode(w);
         wiz.record_in_info_sheet = preset.record_in_info_sheet;
         wiz.extract_preamble_info = preset.extract_info_metadata;
         wiz.skip_rows = w.xlsx_skip_rows_draft.trim().parse::<usize>().unwrap_or(0);

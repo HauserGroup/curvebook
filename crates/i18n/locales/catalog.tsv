@@ -1447,6 +1447,12 @@ import.wizard.reset_defaults	Reset Defaults	Standardwerte zurücksetzen	Restable
 import.wizard.row_window	Row window	Zeilenfenster	Ventana de filas	Fenêtre de lignes	行範囲	행 범위	Janela de linhas	行窗口	列視窗	Finestra righe	Rijvenster	Okno wierszy	Окно строк	Satır penceresi	Rækkevindue	نطاق الصفوف	חלון שורות
 import.wizard.save_preset	Save Preset	Voreinstellung speichern	Guardar ajuste	Enregistrer le préréglage	プリセットを保存	프리셋 저장	Salvar predefinição	保存预设	儲存預設	Salva preimpostazione	Voorinstelling opslaan	Zapisz ustawienie	Сохранить пресет	Önayarı kaydet	Gem forudindstilling	حفظ الإعداد المسبق	שמור הגדרה קבועה
 import.wizard.text_filter	Text filter	Textfilter	Filtro de texto	Filtre texte	テキストフィルター	텍스트 필터	Filtro de texto	文本筛选	文字篩選	Filtro testo	Tekstfilter	Filtr tekstu	Текстовый фильтр	Metin filtresi	Tekstfilter	عامل تصفية النص	מסנן טקסט
+import.wizard.thousands	Thousands separator	Tausendertrennzeichen	Separador de miles	Séparateur de milliers	桁区切り	천 단위 구분 기호	Separador de milhares	千位分隔符	千位分隔符	Separatore migliaia	Duizendtallen	Separator tysięcy	Разделитель тысяч	Binlik ayırıcı	Tusindtalsseparator	فاصل الآلاف	מפריד אלפים
+import.wizard.thousands.auto	Auto	Automatisch	Automático	Auto	自動	자동	Automático	自动	自動	Auto	Automatisch	Automatyczny	Авто	Otomatik	Auto	تلقائي	אוטומטי
+import.wizard.thousands.comma	Comma (,)	Komma (,)	Coma (,)	Virgule (,)	カンマ (,)	쉼표 (,)	Vírgula (,)	逗号 (,)	逗號 (,)	Virgola (,)	Komma (,)	Przecinek (,)	Запятая (,)	Virgül (,)	Komma (,)	فاصلة (,)	פסיק (,)
+import.wizard.thousands.none	None	Keines	Ninguno	Aucun	なし	없음	Nenhum	无	無	Nessuno	Geen	Brak	Нет	Yok	Ingen	بدون	ללא
+import.wizard.thousands.period	Period (.)	Punkt (.)	Punto (.)	Point (.)	ピリオド (.)	마침표 (.)	Ponto (.)	句点 (.)	句點 (.)	Punto (.)	Punt (.)	Kropka (.)	Точка (.)	Nokta (.)	Punktum (.)	نقطة (.)	נקודה (.)
+import.wizard.thousands.space	Space	Leerzeichen	Espacio	Espace	スペース	공백	Espaço	空格	空格	Spazio	Spatie	Spacja	Пробел	Boşluk	Mellemrum	مسافة	רווח
 import.wizard.xlsx_workbook_path	XLSX Workbook Path	XLSX-Arbeitsmappenpfad	Ruta del libro XLSX	Chemin du classeur XLSX	XLSX ブックパス	XLSX 통합 문서 경로	Caminho da pasta XLSX	XLSX 工作簿路径	XLSX 活頁簿路徑	Percorso cartella XLSX	XLSX-werkmap-pad	Ścieżka skoroszytu XLSX	Путь к книге XLSX	XLSX Çalışma Kitabı Yolu	XLSX-projektmappesti	مسار مصنف XLSX	נתיב חוברת XLSX
 import.xlsx.cell_range	Cell range	Zellbereich	Rango de celdas	Plage de cellules	セル範囲	셀 범위	Intervalo	单元格区域	儲存格範圍	Intervallo celle	Celbereik	Zakres komórek	Диапазон ячеек	Hücre aralığı	Celleområde	نطاق الخلايا	טווח תאים
 import.xlsx.deselect_all	Deselect All	Auswahl aufheben	Deseleccionar todo	Tout désélectionner	すべての選択を解除	모두 선택 해제	Desmarcar tudo	取消全选	取消全選	Deseleziona tutto	Alles deselecteren	Odznacz wszystko	Снять выделение со всех листов	Tüm Seçimi Kaldır	Fjern alle markeringer	إلغاء تحديد الكل	בטל את בחירת כל הגיליונות
@@ -3681,6 +3687,7 @@ tooltip.import.disabled.group_col_min	Group column is already at column 1.
 tooltip.import.disabled.last_step	Already on the final step; click Import to commit.
 tooltip.import.disabled.load_xlsx_path	Enter an .xlsx file path first to load its worksheets.
 tooltip.import.disabled.no_xlsx_sheets	Load an .xlsx workbook with worksheets first.
+tooltip.import.disabled.thousands_conflict	Thousands separator cannot match the active decimal separator.
 tooltip.import.disabled.val_col_min	Value column is already at the lowest available column index.
 tooltip.import.reshape.delimiter	Column delimiter separating fields in the pasted tidy-long text.
 tooltip.import.reshape.mode	Choose 96-well or 384-well microplate reshaping, or pivot tidy long-format rows into columns.
@@ -3709,9 +3716,10 @@ tooltip.import.wizard.reset_defaults	Reset all import wizard parsing, filter, pl
 tooltip.import.wizard.row_match_drop	Omit the matched filter column itself from the imported table.
 tooltip.import.wizard.row_titles	Treat the first worksheet column as row titles rather than data values.
 tooltip.import.wizard.row_window	Restrict imported rows to a 0-based inclusive start..end range.
-tooltip.import.wizard.save_preset	Remember these import wizard settings as your default for subsequent imports in this session.
+tooltip.import.wizard.save_preset	Remember these import wizard settings as your default across sessions.
 tooltip.import.wizard.skip_blanks	Collapse empty spacer rows so contiguous data rows stay compact.
 tooltip.import.wizard.text_filter	Keep only rows containing this case-insensitive substring (static import).
+tooltip.import.wizard.thousands	Thousands grouping separator used to parse formatted numbers (Auto, None, Comma, Period, or Space); cannot match the decimal separator.
 tooltip.import.wizard.transpose	Swap rows and columns before placing data into the target table.
 tooltip.import.wizard.unstack	Pivot long-format (Group, Value) rows into separate side-by-side columns per group.
 tooltip.import.wizard.xlsx_cell_range	Optional Excel A1 range (e.g. B4:M11) to import instead of the entire worksheet.

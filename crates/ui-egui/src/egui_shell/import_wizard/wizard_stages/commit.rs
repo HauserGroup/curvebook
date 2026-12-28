@@ -10,7 +10,7 @@ use crate::import_state::encoding_display_label;
 
 use super::super::{ImportModalCtx, PendingImportWizardCommit, WizardBlockReshape};
 use super::preview::{prepare_wizard_import_data, serialize_grid_for_import};
-use super::steps::sync_wizard_filter_from_drafts;
+use super::steps::{sync_wizard_filter_from_drafts, wizard_block_reshape_to_import_reshape_mode};
 
 pub(in crate::egui_shell::import_wizard) fn commit_wizard_import(cx: &mut ImportModalCtx<'_, '_>) {
     if let Err(err) = sync_wizard_filter_from_drafts(cx.wiz.to_mut(), &cx.state.wizard) {
@@ -61,7 +61,9 @@ pub(in crate::egui_shell::import_wizard) fn commit_wizard_import(cx: &mut Import
         && !cx.wiz.file_path.trim().is_empty();
 
     let mut commit_wiz = cx.wiz.as_ref().clone();
-    if !is_live_link && !is_empty_file_import {
+    if is_live_link {
+        commit_wiz.placement.reshape = wizard_block_reshape_to_import_reshape_mode(&cx.state.wizard);
+    } else if !is_empty_file_import {
         let split_col_after_window = if is_split_csv {
             commit_wiz.split_by_column.map(|scol| match commit_wiz.filter.col_window {
                 Some((c0, _)) if commit_wiz.filter.unstack_group_column.is_none() => scol.saturating_sub(c0),

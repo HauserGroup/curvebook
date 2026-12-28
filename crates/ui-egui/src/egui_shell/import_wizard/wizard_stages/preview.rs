@@ -10,6 +10,7 @@ use curvebook_math::SafeClamp;
 use egui::{Context, RichText, Stroke, Ui, vec2};
 
 use crate::UiApp;
+use crate::dialogs_canvas::ImportThousandsSeparator;
 use crate::egui_shell::Tokens;
 use crate::grid_view::{ImportOriginKind, format_cell_display};
 use crate::import_state::commit::{extract_datasheet_grid, extract_resultsheet_grid};
@@ -68,6 +69,7 @@ struct WizardPreviewCacheKey {
     encoding: &'static str,
     delimiter: char,
     decimal_separator: char,
+    thousands_separator: ImportThousandsSeparator,
     header_rows: usize,
     has_row_titles: bool,
     skip_rows: usize,
@@ -187,6 +189,7 @@ fn build_wizard_preview_cache_key(app: &UiApp, wiz: &ImportState, state: &Import
         encoding: canonical_encoding_id(&wiz.encoding),
         delimiter: wiz.delimiter,
         decimal_separator: wiz.decimal_separator,
+        thousands_separator: wiz.thousands_separator,
         header_rows: wiz.header_rows,
         has_row_titles: wiz.has_row_titles,
         skip_rows: wiz.skip_rows,
@@ -316,12 +319,12 @@ pub(super) fn prepare_wizard_import_preview_cached(
     prepared
 }
 
-fn wizard_csv_options(delim: char, decimal_sep: char) -> CsvOptions {
+fn wizard_csv_options(delim: char, decimal_sep: char, thousands_sep: Option<char>) -> CsvOptions {
     CsvOptions {
         delimiter: delim,
         quote_char: '"',
         decimal_separator: decimal_sep,
-        thousands_separator: None,
+        thousands_separator: thousands_sep.filter(|&sep| sep != decimal_sep),
         header_rows: 0,
         has_row_titles: false,
         parse_asterisk_exclusions: false,
@@ -383,7 +386,7 @@ pub(super) fn prepare_wizard_import_data(
         ImportOriginKind::Clipboard | ImportOriginKind::ExternalDelimitedFile | ImportOriginKind::Reshape => {
             let src_raw = if !state.raw_source_draft.is_empty() { state.raw_source_draft.as_str() } else { wiz.raw_text.as_str() };
             let delim = if wiz.delimiter == '\0' { '\t' } else { wiz.delimiter };
-            let opts = wizard_csv_options(delim, wiz.decimal_separator);
+            let opts = wizard_csv_options(delim, wiz.decimal_separator, wiz.thousands_separator.as_char());
             let mut records = match parse_delimited_records_bounded(src_raw, &wiz.encoding, &opts, preview_cap.then(|| preview_row_budget(wiz))) {
                 Ok(r) => r,
                 Err(err) => {
@@ -453,7 +456,14 @@ fn build_wizard_grid_from_records(
         raw_body_rows
     };
 
-    let resolved_sep = resolve_delimited_number_separators(body_rows.iter().flatten().map(String::as_str), delim, wiz.decimal_separator);
+    let (eff_decimal, eff_thousands) = match wiz.thousands_separator {
+        ImportThousandsSeparator::Auto => {
+            let resolved_sep = resolve_delimited_number_separators(body_rows.iter().flatten().map(String::as_str), delim, wiz.decimal_separator);
+            (resolved_sep.decimal_separator, resolved_sep.thousands_separator)
+        }
+        ImportThousandsSeparator::None => (wiz.decimal_separator, None),
+        explicit => (wiz.decimal_separator, explicit.as_char().filter(|&sep| sep != wiz.decimal_separator)),
+    };
 
     let mut out = Vec::with_capacity(body_rows.len() + usize::from(collapsed_hdr.is_some()));
     if let Some(hdr) = collapsed_hdr {
@@ -467,12 +477,7 @@ fn build_wizard_grid_from_records(
                     if missing_tokens.iter().any(|m| m.eq_ignore_ascii_case(trimmed)) {
                         Cell::empty()
                     } else {
-                        Cell::parse_import_token_with_thousands(
-                            trimmed,
-                            resolved_sep.decimal_separator,
-                            resolved_sep.thousands_separator,
-                            wiz.filter.parse_asterisk_exclusions,
-                        )
+                        Cell::parse_import_token_with_thousands(trimmed, eff_decimal, eff_thousands, wiz.filter.parse_asterisk_exclusions)
                     }
                 })
                 .collect(),

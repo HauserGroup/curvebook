@@ -10,6 +10,7 @@ mod edit_params;
 mod graph_layout_dialogs;
 mod graph_overlays;
 mod graph_type;
+mod import_preset;
 mod layout_export;
 mod notices;
 mod print_dialog;
@@ -52,6 +53,7 @@ pub use graph_overlays::{
     graph_supports_pairwise_result, resolve_compatible_pairwise_results,
 };
 pub use graph_type::{ChangeGraphTypeState, GRAPH_TYPE_OPTIONS, GraphTypeOption, ThumbnailGlyphKind, active_graph_type_option_id};
+pub use import_preset::{ImportThousandsSeparator, ImportWizardSavedPreset, WizardBlockReshape, WizardColumnSplitMode};
 pub use layout_export::{
     CsvExportOptionsState, CsvExportTargetKind, DocxMethodsScopeChoice, ExportDocxState, ExportFigureFormat, ExportFigureState, ExportPptxState,
     OoxmlVectorMode, PAGE_PRESETS, PageLayoutComposerState, PptxSlideSizeChoice,
@@ -344,6 +346,8 @@ pub struct CanvasDialogState<P = ()> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved_descriptive_default: Option<curvebook_doc::DescriptiveSpec>,
     pub saved_export_figure_default: Option<ExportFigureState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_import_wizard_preset: Option<ImportWizardSavedPreset>,
     #[serde(skip)]
     pub suppress_auto_open_fit_params: bool,
     /// Sheet IDs explicitly zoomed by the user during the current session (`R29.1`).
@@ -404,6 +408,7 @@ impl<P: Default> Default for CanvasDialogState<P> {
             csv_export: CsvExportOptionsState::default(),
             saved_descriptive_default: None,
             saved_export_figure_default: None,
+            saved_import_wizard_preset: None,
             suppress_auto_open_fit_params: false,
             user_zoomed_sheets: std::collections::BTreeSet::new(),
         }

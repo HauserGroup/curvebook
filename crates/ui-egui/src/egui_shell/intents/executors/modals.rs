@@ -175,6 +175,7 @@ pub(super) fn apply_modal_and_wizard_intent(app: &mut UiApp, intent: UiIntent) -
         | UiIntent::UpdateExportDocxState(_)
         | UiIntent::SaveExportFigureDefault
         | UiIntent::RestoreExportFigureDefaults
+        | UiIntent::SaveImportWizardPreset(_)
         | UiIntent::UpdatePrintDialogState(_)
         | UiIntent::UpdateCreateGraphState(_)
         | UiIntent::UpdateEqualizeScalingState(_)
@@ -545,6 +546,9 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
             }
             app.set_saved_export_figure_default(None);
             app.egui_views.app_modals.reset_export_figure();
+        }
+        UiIntent::SaveImportWizardPreset(preset) => {
+            app.set_saved_import_wizard_preset(preset.map(|b| *b));
         }
         UiIntent::UpdatePrintDialogState(state) => app.canvas_dialogs.print = *state,
         UiIntent::UpdateCreateGraphState(state) => app.canvas_dialogs.create_graph = *state,

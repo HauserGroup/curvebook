@@ -3,13 +3,17 @@
 use std::borrow::Cow;
 
 use curvebook_doc::LinkBorderColor;
-use egui::{RichText, Stroke, Ui};
+use egui::{CornerRadius, FontId, Pos2, RichText, Sense, Stroke, Ui, Vec2};
+use serde_json::json;
 
+use crate::dialogs_canvas::ImportThousandsSeparator;
 use crate::egui_shell::form_ctx::FormCtx;
-use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
+use crate::egui_shell::ui_kit::elided_galley;
+use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, Tokens, widgets};
 use crate::grid_view::ImportOriginKind;
 use crate::i18n::tr;
 use crate::import_state::{ImportState, SpreadsheetImportDestination, canonical_encoding_id};
+use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::{ImportModalCtx, ImportWizardPipelineDraft, attach_modal_disabled_tooltip, choice_pill, render_paste_clipboard_button};
@@ -364,6 +368,13 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
 
         ui.add_space(4.0);
         ui.horizontal_wrapped(|row| {
+            if render_thousands_separator_selector(row, wiz, tokens, meta) {
+                dirty = true;
+            }
+        });
+
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|row| {
             let hdr = wiz.has_header_row();
             if FormCtx::modal(row, tokens, meta).modal_checkbox_with_tooltip(
                 "import_paste.opt.propagate_headers",
@@ -431,6 +442,102 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
         let er = ui.label(RichText::new(err).color(tokens.error).small());
         FormCtx::modal(ui, tokens, meta).record_modal(&er, "import_paste.preview.error", "label", err, Some(err.clone()), true);
     }
+}
+
+fn render_thousands_separator_selector(row: &mut Ui, wiz: &mut Cow<'_, ImportState>, tokens: &Tokens, meta: &mut FrameInspectMeta) -> bool {
+    let locale = tokens.locale;
+    let label = tr(locale, "import.wizard.thousands");
+    FormCtx::modal(row, tokens, &mut FrameInspectMeta::default()).label_with_tooltip(label, tr(locale, "tooltip.import.wizard.thousands"));
+    let current = wiz.thousands_separator;
+    let current_lbl = tr(locale, current.label_key());
+    let dec_sep = wiz.decimal_separator;
+    let conflict_reason = tr(locale, "tooltip.import.disabled.thousands_conflict");
+    let min_h = tokens.metrics.min_hit_target_pt;
+    let width = 124.0_f32;
+    let mut picked: Option<ImportThousandsSeparator> = None;
+    let dd = widgets::dropdown("import_paste.opt.thousands_sep", RichText::new(current_lbl).size(tokens.metrics.font_ui_small_pt))
+        .width(width)
+        .height(min_h)
+        .emphasized_border(true)
+        .accessible_name(format!("{label}: {current_lbl}"))
+        .show_ui(row, |popup_ui| {
+            let row_w = popup_ui.available_width().max(width - 8.0);
+            let row_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
+            for opt in ImportThousandsSeparator::ALL {
+                let opt_lbl = tr(locale, opt.label_key());
+                let is_selected = current == opt;
+                let conflicts = opt.conflicts_with_decimal(dec_sep);
+                let enabled = !conflicts;
+                let (row_rect, row_resp) =
+                    popup_ui.allocate_exact_size(Vec2::new(row_w, min_h), if enabled { Sense::click() } else { Sense::hover() });
+                if enabled {
+                    widgets::paint_hover_row(
+                        popup_ui,
+                        row_rect,
+                        CornerRadius::same(tokens.metrics.radius_md),
+                        row_resp.hovered(),
+                        is_selected,
+                        tokens,
+                    );
+                }
+                let fg = if !enabled {
+                    tokens.text_disabled
+                } else if is_selected {
+                    tokens.selected_accent_text()
+                } else {
+                    tokens.text_primary
+                };
+                let pad_x = tokens.metrics.space_md;
+                let text_x = row_rect.left() + pad_x;
+                let lbl_max_w = (row_rect.right() - pad_x - text_x).max(20.0);
+                let (lbl_galley, elided) = elided_galley(popup_ui.painter(), opt_lbl, row_font.clone(), fg, lbl_max_w, false);
+                popup_ui.painter().with_clip_rect(row_rect.shrink(tokens.metrics.space_xxs)).galley(
+                    Pos2::new(text_x, row_rect.center().y - lbl_galley.size().y * 0.5),
+                    lbl_galley,
+                    fg,
+                );
+                let a11y_item = opt_lbl.to_owned();
+                row_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::MenuItem, enabled, is_selected, a11y_item.clone()));
+                let disabled_reason = conflicts.then_some(conflict_reason);
+                if let Some(reason) = disabled_reason {
+                    attach_modal_disabled_tooltip(&row_resp, tokens, opt_lbl, reason);
+                }
+                meta.record_response(
+                    popup_ui,
+                    &row_resp,
+                    FrameInspectEntryInput {
+                        widget_id: &format!("import_paste.opt.thousands_sep.{}", opt.slug()),
+                        role: "menuitem",
+                        label: opt_lbl,
+                        command_id: None,
+                        value: Some(json!(is_selected)),
+                        enabled,
+                        disabled_reason,
+                        z_layer: ZLayer::ModalDropdown,
+                        ellipsized: elided,
+                        full_label: elided.then_some(opt_lbl),
+                    },
+                );
+                if enabled && row_resp.clicked() {
+                    picked = Some(opt);
+                    popup_ui.close();
+                }
+            }
+        });
+    FormCtx::modal(row, tokens, meta).record_modal(
+        &dd.response,
+        "import_paste.opt.thousands_sep",
+        "combobox",
+        label,
+        Some(current_lbl.to_owned()),
+        true,
+    );
+    if let Some(next) = picked
+        && next != current
+    {
+        return wiz.to_mut().choose_thousands_separator(next);
+    }
+    false
 }
 
 fn render_header_rows_selector(row: &mut Ui, wiz: &mut Cow<'_, ImportState>, tokens: &Tokens, meta: &mut FrameInspectMeta) -> bool {

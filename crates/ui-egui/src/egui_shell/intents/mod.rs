@@ -476,6 +476,7 @@ pub enum UiIntent {
     UpdateExportDocxState(Box<ExportDocxState>),
     SaveExportFigureDefault,
     RestoreExportFigureDefaults,
+    SaveImportWizardPreset(Option<Box<crate::dialogs_canvas::ImportWizardSavedPreset>>),
     UpdatePrintDialogState(Box<PrintDialogState>),
     UpdateCreateGraphState(Box<CreateGraphDialogState>),
     UpdateEqualizeScalingState(Box<EqualizeScalingDialogState>),
@@ -1158,6 +1159,7 @@ impl UiIntent {
             | Self::UpdateExportDocxState(_)
             | Self::SaveExportFigureDefault
             | Self::RestoreExportFigureDefaults
+            | Self::SaveImportWizardPreset(_)
             | Self::UpdatePrintDialogState(_)
             | Self::UpdateCreateGraphState(_)
             | Self::UpdateEqualizeScalingState(_)
