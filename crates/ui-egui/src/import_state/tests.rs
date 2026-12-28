@@ -703,3 +703,79 @@ fn first_column_holds_row_labels_respects_row_width_mismatches() {
     tbl_narrow.rows = vec![row13];
     assert!(preview_eval::first_column_holds_row_labels(&tbl_narrow, &en));
 }
+
+#[test]
+fn f26_wizard_and_reshape_commits_record_import_warnings() {
+    // External CSV Reshape commit with a decimal-comma split warning must record it onto `app.import_warnings`.
+    let dir = std::env::temp_dir().join(format!("cb_f26_warn_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let csv_path = dir.join("split.csv");
+    std::fs::write(&csv_path, "A,B\n1,5,2,5\n").expect("write csv");
+
+    let mut app = UiApp::new();
+    app.grid.import = ImportState {
+        origin_kind: ImportOriginKind::ExternalDelimitedFile,
+        file_path: csv_path.to_string_lossy().into_owned(),
+        delimiter: ',',
+        decimal_separator: ',',
+        header_rows: 1,
+        target_existing_sheet: false,
+        ..ImportState::default()
+    };
+    commit_import(&mut app, ImportCommitMode::Reshape).expect("reshape commit succeeds with warning");
+    assert!(
+        !app.import_warnings.warnings.is_empty(),
+        "Reshape commit must record engine/format import warnings onto app.import_warnings (got empty)"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Wizard split-by-column commit must also record warnings.
+    let mut wiz_app = UiApp::new();
+    wiz_app.grid.import = ImportState {
+        origin_kind: ImportOriginKind::Clipboard,
+        delimiter: ',',
+        decimal_separator: ',',
+        header_rows: 1,
+        split_by_column: Some(0),
+        raw_text: String::from("Grp,Val\nA,1,5\nB,2,5\n"),
+        ..ImportState::default()
+    };
+    commit_import(&mut wiz_app, ImportCommitMode::Wizard).expect("wizard split commit succeeds with warning");
+    assert!(
+        !wiz_app.import_warnings.warnings.is_empty(),
+        "Wizard commit must record engine/format import warnings onto app.import_warnings (got empty)"
+    );
+}
+
+#[test]
+fn f26_serialization_preserves_excluded_empty_na_and_starred_text() {
+    let mut app = UiApp::new();
+    let mut mv = curvebook_doc::MultipleVariablesTable::new(4, 1).expect("mv");
+    mv.variables[0].cells[0] = curvebook_doc::Cell { value: curvebook_doc::CellValue::Empty, excluded: true };
+    mv.variables[1].cells[0] = curvebook_doc::Cell::text("NA");
+    mv.variables[2].cells[0] = curvebook_doc::Cell::excluded_text("foo*");
+    mv.variables[3].cells[0] = curvebook_doc::Cell::excluded_text("NA");
+    let expected = [
+        mv.variables[0].cells[0].clone(),
+        mv.variables[1].cells[0].clone(),
+        mv.variables[2].cells[0].clone(),
+        mv.variables[3].cells[0].clone(),
+    ];
+    let src_id = curvebook_doc::SheetId::new("src-f26");
+    let ds = DataSheet::new(src_id.clone(), "SrcF26", TableArchetype::MultipleVariables(mv)).expect("ds");
+    let mut doc = app.document().clone();
+    doc.add_data_sheet(ds).expect("add");
+    app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    app.grid.import = ImportState {
+        origin_kind: ImportOriginKind::InternalDataSheet,
+        source_sheet_id: Some(src_id),
+        target_existing_sheet: false,
+        ..ImportState::default()
+    };
+    app.grid.import_reshape.target_kind = TableKind::MultipleVariables;
+    let payload = commit_import(&mut app, ImportCommitMode::Reshape).expect("reshape commit");
+    let new_sid = payload["sheet_id"].as_str().expect("sheet_id");
+    let out_ds = app.document().data_sheet(&curvebook_doc::SheetId::new(new_sid)).expect("out ds");
+    let actual: Vec<_> = (0..4).map(|c| out_ds.cell(CellCoord::new(0, c, 0)).cloned().unwrap_or_default()).collect();
+    assert_eq!(actual, expected, "reshape TSV round-trip lost fidelity");
+}

@@ -8,6 +8,7 @@ use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
 
 use super::super::{ImportOriginKind, ImportReshapeMode, ImportState, canonical_encoding_id, sync_text_buffers_into_state};
+use super::import_source_label;
 use super::preview::{ReshapePreviewGrid, compute_reshape_preview, live_row_predicate};
 
 /// Execute the configured `ImportReshape` / programmatic paste operation via unified [`ImportState`].
@@ -77,22 +78,27 @@ fn placement_mode_wire_name(mode: PlacementMode) -> &'static str {
 }
 
 fn execute_reshape_or_paste_commit(app: &mut UiApp, state: &ImportState) -> Result<Value, String> {
+    let source_label = import_source_label(state);
     if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ImportReshape) || state.origin_kind == ImportOriginKind::Reshape {
         if matches!(app.grid.import_reshape.mode, ImportReshapeMode::Plate96 | ImportReshapeMode::Plate384) {
             let intent = app.grid.import_reshape.build_import_intent()?;
-            return app.execute_atomic_group(|a| {
+            let out = app.execute_atomic_group(|a| {
                 let out = a.execute_command(&intent.command_id, intent.params).map_err(|e| e.to_string())?;
                 maybe_append_provenance_to_info(a, state, out.payload.get("sheet_id").and_then(Value::as_str))?;
-                Ok(out.payload)
-            });
+                Ok::<_, String>(out)
+            })?;
+            app.record_import_warnings_with_modal(&intent.command_id, &source_label, &out, false);
+            return Ok(out.payload);
         }
         if is_fast_path_tidy_pivot(app, state) {
             let intent = app.grid.import_reshape.build_import_intent()?;
-            return app.execute_atomic_group(|a| {
+            let out = app.execute_atomic_group(|a| {
                 let out = a.execute_command(&intent.command_id, intent.params).map_err(|e| e.to_string())?;
                 maybe_append_provenance_to_info(a, state, out.payload.get("sheet_id").and_then(Value::as_str))?;
-                Ok(out.payload)
-            });
+                Ok::<_, String>(out)
+            })?;
+            app.record_import_warnings_with_modal(&intent.command_id, &source_label, &out, false);
+            return Ok(out.payload);
         }
     }
 
@@ -100,12 +106,14 @@ fn execute_reshape_or_paste_commit(app: &mut UiApp, state: &ImportState) -> Resu
         let Some(params) = state.build_xlsx_import_params() else {
             return Err(String::from("XLSX import requires a workbook path or bytes payload"));
         };
-        return app.execute_atomic_group(|a| {
+        let out = app.execute_atomic_group(|a| {
             let out = a.execute_command("table.importXlsx", params).map_err(|e| e.to_string())?;
             let first_sid = out.payload.get("imported_sheet_ids").and_then(Value::as_array).and_then(|arr| arr.first()).and_then(Value::as_str);
             maybe_append_provenance_to_info(a, state, first_sid)?;
-            Ok(out.payload)
-        });
+            Ok::<_, String>(out)
+        })?;
+        app.record_import_warnings_with_modal("table.importXlsx", &source_label, &out, false);
+        return Ok(out.payload);
     }
 
     if state.origin_kind == ImportOriginKind::ExternalDelimitedFile && effective_source_text(app, state).trim().is_empty() {
@@ -136,21 +144,23 @@ fn execute_reshape_or_paste_commit(app: &mut UiApp, state: &ImportState) -> Resu
     {
         let target_id = resolve_existing_target_sheet(app, state)?;
         let params = build_live_link_params(app, state, &target_id, None)?;
-        return app.execute_atomic_group(|a| {
+        let out = app.execute_atomic_group(|a| {
             let out = a.execute_command("table.pasteLink", Value::Object(params)).map_err(|e| e.to_string())?;
             maybe_append_provenance_to_info(a, state, Some(target_id.as_str()))?;
-            Ok(out.payload)
-        });
+            Ok::<_, String>(out)
+        })?;
+        app.record_import_warnings_with_modal("table.pasteLink", &source_label, &out, false);
+        return Ok(out.payload);
     }
 
     if state.target_existing_sheet {
         let target_id = resolve_existing_target_sheet(app, state)?;
         let has_header = state.has_header_row();
-        let tsv = serialize_preview_as_tsv(&preview, has_header);
+        let tsv = serialize_preview_as_tsv(&preview, has_header, state.filter.parse_asterisk_exclusions);
         if tsv.trim().is_empty() {
             return Err(String::from("no data rows available to paste after filtering"));
         }
-        return app.execute_atomic_group(|a| {
+        let out = app.execute_atomic_group(|a| {
             let out = a
                 .execute_command(
                     "table.paste",
@@ -218,11 +228,13 @@ fn execute_reshape_or_paste_commit(app: &mut UiApp, state: &ImportState) -> Resu
                 }
             }
             maybe_append_provenance_to_info(a, state, Some(target_id.as_str()))?;
-            Ok(out.payload)
-        });
+            Ok::<_, String>(out)
+        })?;
+        app.record_import_warnings_with_modal("table.paste", &source_label, &out, false);
+        return Ok(out.payload);
     }
 
-    let csv_text = serialize_preview_as_csv_with_headers(&preview);
+    let csv_text = serialize_preview_as_csv_with_headers(&preview, state.filter.parse_asterisk_exclusions);
     if csv_text.trim().is_empty() {
         return Err(String::from("no rows available to import"));
     }
@@ -232,7 +244,7 @@ fn execute_reshape_or_paste_commit(app: &mut UiApp, state: &ImportState) -> Resu
     };
     let target_kind = app.grid.import_reshape.target_kind;
     let subcol_wire = if matches!(target_kind, TableKind::Grouped | TableKind::Nested) { "raw_replicates" } else { "single" };
-    app.execute_atomic_group(|a| {
+    let out = app.execute_atomic_group(|a| {
         let out = a
             .execute_command(
                 "table.importCsv",
@@ -257,8 +269,10 @@ fn execute_reshape_or_paste_commit(app: &mut UiApp, state: &ImportState) -> Resu
             restore_unexcluded_asterisk_cells(a, sid, &preview.rows, 0, 0, 0, target_kind == TableKind::Xy)?;
         }
         maybe_append_provenance_to_info(a, state, new_sid)?;
-        Ok(out.payload)
-    })
+        Ok::<_, String>(out)
+    })?;
+    app.record_import_warnings_with_modal("table.importCsv", &source_label, &out, false);
+    Ok(out.payload)
 }
 
 fn build_live_link_params(
@@ -306,11 +320,13 @@ fn build_live_link_params(
 fn commit_external_csv_live(app: &mut UiApp, state: &ImportState, path: &str) -> Result<Value, String> {
     let target_id = resolve_existing_target_sheet(app, state)?;
     let params = build_live_link_params(app, state, &target_id, Some(path))?;
-    app.execute_atomic_group(|a| {
+    let out = app.execute_atomic_group(|a| {
         let out = a.execute_command("table.pasteLink", Value::Object(params)).map_err(|e| e.to_string())?;
         maybe_append_provenance_to_info(a, state, Some(target_id.as_str()))?;
-        Ok(out.payload)
-    })
+        Ok::<_, String>(out)
+    })?;
+    app.record_import_warnings_with_modal("table.pasteLink", path.trim(), &out, false);
+    Ok(out.payload)
 }
 
 fn commit_external_csv_non_live(app: &mut UiApp, state: &ImportState, path: &str) -> Result<Value, String> {
@@ -347,12 +363,14 @@ fn commit_external_csv_non_live(app: &mut UiApp, state: &ImportState, path: &str
         params.insert(String::from("replicates"), json!(1));
         None
     };
-    app.execute_atomic_group(|a| {
+    let out = app.execute_atomic_group(|a| {
         let out = a.execute_command("table.importCsv", Value::Object(params)).map_err(|e| e.to_string())?;
         let resolved_sid = target_id_opt.as_ref().map_or_else(|| out.payload.get("sheet_id").and_then(Value::as_str), |id| Some(id.as_str()));
         maybe_append_provenance_to_info(a, state, resolved_sid)?;
-        Ok(out.payload)
-    })
+        Ok::<_, String>(out)
+    })?;
+    app.record_import_warnings_with_modal("table.importCsv", path.trim(), &out, false);
+    Ok(out.payload)
 }
 
 fn restore_unexcluded_asterisk_cells(
@@ -449,63 +467,141 @@ fn maybe_append_provenance_to_info(app: &mut UiApp, state: &ImportState, target_
     Ok(())
 }
 
-fn format_preview_cell_preserving_newlines(cell: &Cell) -> String {
-    let base = match &cell.value {
-        CellValue::Empty => String::new(),
-        CellValue::Number(v) => v.to_string(),
-        CellValue::Text(s) => s.clone(),
-    };
-    if cell.excluded && !base.is_empty() && !base.ends_with('*') { format!("{base}*") } else { base }
+fn quote_delimited_field(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        if ch == '"' {
+            out.push('"');
+        }
+        out.push(ch);
+    }
+    out.push('"');
+    out
 }
 
-fn serialize_preview_as_tsv(preview: &ReshapePreviewGrid, include_headers: bool) -> String {
-    let mut records: Vec<Vec<String>> = Vec::new();
-    if include_headers && !preview.headers.is_empty() {
-        records.push(preview.headers.clone());
+fn needs_delimited_quoting(text: &str, delim: char) -> bool {
+    text.contains(delim) || text.contains('"') || text.contains('\r') || text.contains('\n')
+}
+
+fn encode_delimited_text_field(text: &str, delim: char) -> String {
+    if needs_delimited_quoting(text, delim) { quote_delimited_field(text) } else { text.to_owned() }
+}
+
+fn encode_delimited_cell_field(cell: &Cell, delim: char, decimal_sep: char, preserve_asterisk: bool) -> String {
+    match &cell.value {
+        CellValue::Empty => {
+            if preserve_asterisk && cell.excluded {
+                String::from("*")
+            } else {
+                String::new()
+            }
+        }
+        CellValue::Number(v) if v.is_finite() => {
+            let n = if *v == 0.0 { 0.0 } else { *v };
+            let mut s = format!("{n}");
+            if decimal_sep != '.' {
+                s = s.replace('.', &decimal_sep.to_string());
+            }
+            if preserve_asterisk && cell.excluded {
+                s.push('*');
+            }
+            encode_delimited_text_field(&s, delim)
+        }
+        CellValue::Number(_) => String::new(),
+        CellValue::Text(t) => {
+            if preserve_asterisk && cell.excluded {
+                quote_delimited_field(&curvebook_doc::encode_quoted_excluded_text(t))
+            } else if preserve_asterisk && let Some(escaped) = curvebook_doc::escape_quoted_active_text(t) {
+                quote_delimited_field(&escaped)
+            } else if curvebook_doc::is_delimited_missing_sentinel(t, &curvebook_doc::default_missing_sentinels())
+                || (preserve_asterisk && (t == "*" || t.starts_with('*') || t.ends_with('*')))
+                || needs_delimited_quoting(t, delim)
+            {
+                quote_delimited_field(t)
+            } else {
+                t.clone()
+            }
+        }
     }
-    for row in &preview.rows {
-        records.push(row.iter().map(format_preview_cell_preserving_newlines).collect());
-    }
-    let opts = CsvOptions::tsv();
+}
+
+pub(crate) fn serialize_delimited_rows(grid: &[Vec<Cell>], delimiter: char, decimal_sep: char, preserve_asterisk: bool) -> String {
+    let delim = if delimiter == '\0' { '\t' } else { delimiter };
     let mut out = String::new();
-    for (r_idx, row) in records.iter().enumerate() {
+    for (r_idx, row) in grid.iter().enumerate() {
         if r_idx > 0 {
             out.push('\n');
         }
-        if row.is_empty() || (row.len() == 1 && row[0].is_empty()) {
+        if row.is_empty() || (row.len() == 1 && matches!(row[0], Cell { value: CellValue::Empty, excluded: false })) {
             out.push_str("\"\"");
-        } else {
-            out.push_str(&write_delimited_records(std::slice::from_ref(row), &opts));
+            continue;
+        }
+        for (c_idx, cell) in row.iter().enumerate() {
+            if c_idx > 0 {
+                out.push(delim);
+            }
+            out.push_str(&encode_delimited_cell_field(cell, delim, decimal_sep, preserve_asterisk));
         }
     }
     out
 }
 
-fn serialize_preview_as_csv_with_headers(preview: &ReshapePreviewGrid) -> String {
-    let mut records: Vec<Vec<String>> = Vec::new();
+fn serialize_preview_as_tsv(preview: &ReshapePreviewGrid, include_headers: bool, preserve_asterisk: bool) -> String {
+    let opts = CsvOptions::tsv();
+    let mut out = String::new();
+    let mut first = true;
+    if include_headers && !preview.headers.is_empty() {
+        out.push_str(&write_delimited_records(std::slice::from_ref(&preview.headers), &opts));
+        first = false;
+    }
+    for row in &preview.rows {
+        if !first {
+            out.push('\n');
+        }
+        first = false;
+        out.push_str(&serialize_delimited_rows(std::slice::from_ref(row), '\t', '.', preserve_asterisk));
+    }
+    out
+}
+
+fn serialize_preview_as_csv_with_headers(preview: &ReshapePreviewGrid, preserve_asterisk: bool) -> String {
     let has_rows_col = !preview.row_labels.is_empty();
+    let mut header = Vec::new();
     if !preview.headers.is_empty() {
-        let mut hdr_toks = Vec::with_capacity(preview.headers.len() + usize::from(has_rows_col));
+        header.reserve(preview.headers.len() + usize::from(has_rows_col));
         if has_rows_col {
-            hdr_toks.push(String::from("Row"));
+            header.push(String::from("Row"));
         }
-        hdr_toks.extend(preview.headers.iter().cloned());
-        records.push(hdr_toks);
+        header.extend(preview.headers.iter().cloned());
     } else if let Some(first) = preview.rows.first() {
-        let mut hdr_toks = Vec::with_capacity(first.len() + usize::from(has_rows_col));
+        header.reserve(first.len() + usize::from(has_rows_col));
         if has_rows_col {
-            hdr_toks.push(String::from("Row"));
+            header.push(String::from("Row"));
         }
-        hdr_toks.extend((0..first.len()).map(default_column_label));
-        records.push(hdr_toks);
+        header.extend((0..first.len()).map(default_column_label));
+    }
+    let mut out = String::new();
+    if !header.is_empty() {
+        out.push_str(&write_delimited_records(&[header], &CsvOptions::tsv()));
     }
     for (r_idx, row) in preview.rows.iter().enumerate() {
-        let mut toks = Vec::new();
-        if has_rows_col {
-            toks.push(preview.row_labels.get(r_idx).cloned().unwrap_or_default());
+        if !out.is_empty() {
+            out.push('\n');
         }
-        toks.extend(row.iter().map(format_preview_cell_preserving_newlines));
-        records.push(toks);
+        if has_rows_col {
+            let lbl = preview.row_labels.get(r_idx).map_or("", String::as_str);
+            out.push_str(&encode_delimited_text_field(lbl, '\t'));
+            if !row.is_empty() {
+                out.push('\t');
+            }
+        }
+        for (c_idx, cell) in row.iter().enumerate() {
+            if c_idx > 0 {
+                out.push('\t');
+            }
+            out.push_str(&encode_delimited_cell_field(cell, '\t', '.', preserve_asterisk));
+        }
     }
-    write_delimited_records(&records, &CsvOptions::tsv())
+    out
 }

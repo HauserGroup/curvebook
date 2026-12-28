@@ -19,6 +19,17 @@ use super::{ImportOriginKind, SpreadsheetFileKind, SpreadsheetImportDestination,
 
 pub(crate) use extract::{extract_datasheet_grid, extract_resultsheet_grid};
 pub use paste::commit_import_paste_dialog;
+pub(crate) use paste::serialize_delimited_rows;
+
+pub(super) fn import_source_label(state: &super::ImportState) -> String {
+    if !state.file_name.trim().is_empty() {
+        state.file_name.clone()
+    } else if !state.file_path.trim().is_empty() {
+        state.file_path.clone()
+    } else {
+        String::from("clipboard")
+    }
+}
 
 /// Which import surface is committing the unified [`super::ImportState`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -74,7 +85,7 @@ pub fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiIntentOutc
         return Err(EngineError::with_code(ErrorCode::BadInput, "choose a .xlsx, .csv, or .tsv file before importing"));
     }
     let merge = st.destination == SpreadsheetImportDestination::AddToCurrentProject;
-    let source_label = if !st.file_name.trim().is_empty() { st.file_name.clone() } else { st.file_path.clone() };
+    let source_label = import_source_label(&st);
 
     let (command_id, outcome) = match st.file_kind {
         SpreadsheetFileKind::Xlsx => {
@@ -235,6 +246,7 @@ fn commit_wizard(app: &mut UiApp) -> Result<Value, EngineError> {
 }
 
 fn commit_wizard_inner(app: &mut UiApp) -> Result<Value, EngineError> {
+    let source_label = import_source_label(&app.grid.import);
     if app.grid.import.origin_kind == ImportOriginKind::XlsxWorkbook {
         if !app.grid.import.xlsx_sheets.is_empty() && app.grid.import.selected_xlsx_sheet_names().is_empty() {
             return Err(EngineError::with_code(ErrorCode::BadInput, "select at least one worksheet before importing the .xlsx workbook"));
@@ -243,6 +255,7 @@ fn commit_wizard_inner(app: &mut UiApp) -> Result<Value, EngineError> {
             return Err(EngineError::with_code(ErrorCode::BadInput, "choose an .xlsx file path or load workbook bytes before importing"));
         };
         let outcome = app.execute_command("table.importXlsx", params)?;
+        app.record_import_warnings_with_modal("table.importXlsx", &source_label, &outcome, false);
         app.egui_views.import_wizard.wizard.pending_commit = None;
         app.grid.import.close_wizard();
         return Ok(
@@ -257,6 +270,7 @@ fn commit_wizard_inner(app: &mut UiApp) -> Result<Value, EngineError> {
             return Err(EngineError::with_code(ErrorCode::BadInput, "enter delimited text or a CSV file path before splitting by column"));
         };
         let outcome = app.execute_command("table.importCsv", params)?;
+        app.record_import_warnings_with_modal("table.importCsv", &source_label, &outcome, false);
         app.egui_views.import_wizard.wizard.pending_commit = None;
         app.grid.import.close_wizard();
         return Ok(
@@ -358,6 +372,7 @@ fn commit_wizard_inner(app: &mut UiApp) -> Result<Value, EngineError> {
         Ok::<(String, curvebook_engine::CommandOutcome), EngineError>((primary_cmd, primary_outcome))
     })?;
 
+    app.record_import_warnings_with_modal(&result.0, &source_label, &result.1, false);
     app.egui_views.import_wizard.wizard.pending_commit = None;
     app.grid.import.close_wizard();
     Ok(json!({ "action": "ok", "command_id": result.0, "closed": true, "mutated": result.1.mutated, "payload": result.1.payload }))
