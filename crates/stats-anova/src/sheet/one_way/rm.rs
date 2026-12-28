@@ -38,6 +38,25 @@ use curvebook_stats_core::common::{
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::multiplicity::GroupComparisonInput;
 
+fn maybe_push_condition_geometric_means(out: &mut ResultSheet, col_tab: &curvebook_doc::ColumnTable, indices: &[usize], scan: &RmOneWayScan) {
+    let mut cond_inputs = Vec::with_capacity(indices.len());
+    for (pos, &col_idx) in indices.iter().enumerate() {
+        let vals: Vec<f64> = scan.y_vec.iter().zip(scan.cond_ids.iter()).filter(|&(_, &c)| c == pos).map(|(&y, _)| y).collect();
+        if let Ok(m) = SummaryMoments::from_slice(&vals) {
+            cond_inputs.push(GroupComparisonInput {
+                index: col_idx,
+                label: col_tab.data_sets[col_idx].title.clone(),
+                n: vals.len() as f64,
+                mean: m.mean,
+                sd: m.sample_sd().unwrap_or(0.0),
+            });
+        }
+    }
+    if !cond_inputs.is_empty() {
+        out.tabs.push(build_lognormal_group_summary_tab("condition-geometric-means", "Condition geometric means", &cond_inputs));
+    }
+}
+
 pub(crate) fn run_rm_one_way_reml(
     col_tab: &curvebook_doc::ColumnTable,
     out: &mut ResultSheet,
@@ -126,22 +145,7 @@ pub(crate) fn run_rm_one_way_reml(
         },
     );
     if is_lognormal {
-        let mut cond_inputs = Vec::with_capacity(k);
-        for (pos, &col_idx) in indices.iter().enumerate() {
-            let vals: Vec<f64> = scan.y_vec.iter().zip(scan.cond_ids.iter()).filter(|&(_, &c)| c == pos).map(|(&y, _)| y).collect();
-            if let Ok(m) = SummaryMoments::from_slice(&vals) {
-                cond_inputs.push(GroupComparisonInput {
-                    index: col_idx,
-                    label: col_tab.data_sets[col_idx].title.clone(),
-                    n: vals.len() as f64,
-                    mean: m.mean,
-                    sd: m.sample_sd().unwrap_or(0.0),
-                });
-            }
-        }
-        if !cond_inputs.is_empty() {
-            out.tabs.push(build_lognormal_group_summary_tab("condition-geometric-means", "Condition geometric means", &cond_inputs));
-        }
+        maybe_push_condition_geometric_means(out, col_tab, indices, scan);
     }
 
     if let Some(level) = constant {

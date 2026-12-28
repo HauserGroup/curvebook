@@ -395,33 +395,6 @@ pub(crate) fn resolve_source_table<'a>(doc: &'a ProjectDocument, source_id: &She
     res.analyzable_data.as_ref().ok_or_else(|| (ErrorCode::NotFound, format!("upstream result sheet `{source_id}` has no analyzable table")))
 }
 
-pub(super) fn source_traces_to_control_normalisation(doc: &ProjectDocument, source_id: &SheetId) -> bool {
-    super::normalisation::find_upstream_control_normalisation(doc, source_id).is_some()
-}
-
-fn maybe_append_control_normalised_one_sample_note(doc: &ProjectDocument, source_id: &SheetId, spec: &AnalysisSpec, rs: &mut ResultSheet) {
-    use curvebook_doc::{ChecklistItem, ChecklistStatus, TwoGroupMethod};
-
-    let is_one_sample = matches!(
-        &spec.kind,
-        AnalysisKind::TwoGroupComparison(s)
-            if matches!(s.method, TwoGroupMethod::OneSampleT { .. } | TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::OneSampleRatioT { .. })
-    );
-    if !is_one_sample || !source_traces_to_control_normalisation(doc, source_id) {
-        return;
-    }
-    if rs.checklist.iter().any(|c| c.diagnostic_metric.as_deref() == Some("ControlNormalisedOneSample")) {
-        return;
-    }
-    rs.checklist.push(ChecklistItem {
-        assumption: String::from("Control-normalised one-sample test"),
-        status: ChecklistStatus::Info,
-        explanation: String::from("The control's own variation isn't in this test. Comparing with the control directly would include it."),
-        diagnostic_metric: Some(String::from("ControlNormalisedOneSample")),
-        remediation: None,
-    });
-}
-
 pub(super) fn walk_origin_info_sheet_id<'a>(doc: &'a ProjectDocument, start_id: &SheetId) -> Option<&'a SheetId> {
     let mut cursor = start_id;
     let mut seen: HashSet<&SheetId> = HashSet::new();
