@@ -1,6 +1,6 @@
 # 2026-12-28 · table-edits
 
-**Now:** step 5 of 6, review and checks · updated 11:42 · deadline 12:07
+**Now:** step 4 of 6, searching without fixing · updated 11:51 · deadline 13:07 (extended by the user)
 **So far:** guard proven (7 of 7 known bugs) · 7 found, 5 fixed
 **Decisions for you:** 1. F5 · 2. F6 · 3. trend test and blank levels (see Findings)
 
@@ -16,6 +16,9 @@
 - 11:35 F2 fixed. The blind searcher returned after 6 minutes with three violations: F3, which was already fixed, and F7 and F8, which the guard missed.
 - 11:39 F7 fixed and added to the guard.
 - 11:42 F8 fixed and added to the guard. Reviewer started.
+- 11:47 The reviewer found no fault caused by the fixes, but six cases they do not cover.
+- 11:49 The user added one hour (new deadline 13:07) and asked for findings only, no more fixes. Two fixes that had just been started were set aside, not committed.
+- 11:50 Quick CI restarted on `16a7df3c3`, because files had been edited while it ran.
 
 ## Findings
 

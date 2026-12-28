@@ -6,7 +6,7 @@ States: `open` (no guard yet), `guarded` (guard on `main`), `partial` (guard on 
 
 | Class | State | Rule |
 |---|---|---|
-| [table-edits](#table-edits) | `open` | Editing a table's layout never changes which groups an analysis or graph compares |
+| [table-edits](#table-edits) | `partial` | Editing a table's layout never changes which groups an analysis or graph compares |
 | [import-fidelity](#import-fidelity) | `open` | Every value in a file is imported unchanged, or the user is told |
 | [untouched-dialogs](#untouched-dialogs) | `open` | Confirming a dialog without an edit changes nothing |
 | [same-everywhere](#same-everywhere) | `open` | The same request gives the same result from every entry point |
@@ -23,7 +23,9 @@ After a sort, an inserted or appended row, an inserted column, a level reorder, 
 | `CB-1640` sorting or inserting rows · `CB-1641` inserting a column in a grouped table · `CB-1642` the same through a transformed copy · `CB-1643` reordering levels | `2b4a344b1` |
 | `CB-2106` ANCOVA control · `CB-2107` control that switches between row and column · `CB-2118` brackets in grouped bars | `a15b25938` |
 
-**Extend:** `crates/engine/tests/core_suite/session_invariant_fuzzer.rs`. It already runs random command sequences, but none of its steps sorts rows, inserts rows or columns, or reorders levels. `group_references.rs` in the same folder has fixed cases and helpers that read group names. The fuzzer file is close to the size limit, so put new code in a sibling module.
+**Guard:** `crates/engine/tests/core_suite/table_edit_invariants.rs` ([run of 2026-12-28](runs/2026-12-28-table-edits.md)). It applies every single layout edit, then random sequences, to tables that carry many analyses, and compares everything by name. Add a new analysis or setting to one of its tables. `group_references.rs` in the same folder has fixed cases.
+
+**Known gaps:** curve fits with several response columns, Monte Carlo tracked results, layouts, templates, merged projects, and settings left empty in MANOVA, competing-risks and stratified-table analyses.
 
 ## import-fidelity
 
