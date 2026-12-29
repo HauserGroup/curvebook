@@ -906,6 +906,7 @@ fn command_id_may_change_sheet_inventory(cmd_id: &str) -> bool {
                 | "graph.create"
                 | "graph.initialize"
                 | "graph.duplicate"
+                | "info.create"
                 | "layout.create"
                 | "layout.duplicate"
         )

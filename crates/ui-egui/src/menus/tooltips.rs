@@ -328,6 +328,7 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.graph.compactLetterDisplay" => ("menu.insert", "Insert/Compact Letter Display"),
         "ui.table.decimalFormat.open" => ("menu.change", "Change/Decimal Format"),
         "ui.table.recodeLevels.open" => ("menu.change", "Change/Recode Levels"),
+        "ui.info.create" => ("menu.insert", "Insert/New Info Sheet"),
         "ui.info.removeConstant" => ("menu.change", "Change/Remove Constant"),
         "ui.graph.goToSourceData" => ("menu.change", "Change/Go to Source Data"),
         "ui.layout.bringToFront" => ("menu.arrange", "Arrange/Order/Bring to Front"),
@@ -450,6 +451,7 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
                 || doc.graph_sheets.len() >= 2
                 || doc.layout_sheets.len() >= 2
         }
+        "ui.info.create" => true,
         "ui.info.removeConstant" => doc.active_sheet_id.as_ref().and_then(|id| doc.info_sheet(id)).is_some_and(|info| !info.constants.is_empty()),
         "ui.analyze.quick" => ui_command_enabled_for_doc(doc, "ui.analyze.open"),
         "ui.text.setFont"

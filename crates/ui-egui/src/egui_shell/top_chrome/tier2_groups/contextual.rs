@@ -116,6 +116,7 @@ fn sheet_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
             json!({ "kind": "column", "cols": 3, "rows": 8 }),
             None,
         ),
+        b.cmd_opt("toolbar.new_sheet.info", tr(locale, "menu.insert.new_info_sheet"), "ui.info.create", false, json!({}), None),
         b.cmd_opt("toolbar.new_sheet.analysis", tr(locale, "menu.insert.new_analysis"), "ui.analyze.open", false, json!({}), None),
         b.cmd_opt("toolbar.new_sheet.graph", tr(locale, "menu.insert.new_graph"), "ui.graph.create.open", false, json!({}), None),
         b.cmd_opt("toolbar.new_sheet.layout", tr(locale, "menu.insert.new_layout"), "layout.create", true, json!({}), None),

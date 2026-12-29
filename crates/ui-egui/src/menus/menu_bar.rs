@@ -404,6 +404,7 @@ fn build_insert_menu(app: &UiApp) -> CuratedMenuSection {
     let mut nodes = Vec::new();
     nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.sheets")));
     push_action(&mut nodes, app, "sheet.createData", Some("menu.insert.new_data_table"));
+    push_action(&mut nodes, app, "ui.info.create", Some("menu.insert.new_info_sheet"));
     push_action(&mut nodes, app, "analysis.add", Some("menu.insert.new_analysis"));
     push_action(&mut nodes, app, "ui.graph.create.open", None);
     push_action(&mut nodes, app, "layout.create", Some("menu.insert.new_layout"));
@@ -426,6 +427,7 @@ fn build_insert_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut object_children, app, "graph.addAnnotation", None);
     push_action(&mut object_children, app, "ui.graph.insertModelEquation", None);
     push_action(&mut object_children, app, "ui.graph.linkConstant.open", None);
+    push_action(&mut object_children, app, "ui.graph.compactLetterDisplay", None);
     object_children.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.images")));
     push_action(&mut object_children, app, "graph.insertImage", Some("menu.insert.image_on_graph"));
     push_action(&mut object_children, app, "layout.insertImage", Some("menu.insert.image_on_layout"));
@@ -433,7 +435,6 @@ fn build_insert_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut object_children, app, "sheet.addFloatingNote", Some("menu.insert.floating_note"));
     nodes.push(submenu_node("menu.insert.object", "menu.insert.object", app, object_children));
     push_action(&mut nodes, app, "ui.graph.pairwise.open", Some("menu.graph.pairwise_brackets"));
-    push_action(&mut nodes, app, "ui.graph.compactLetterDisplay", None);
     CuratedMenuSection { menu_key: "menu.insert", title: app.tr("menu.insert"), nodes }
 }
 

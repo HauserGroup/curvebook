@@ -316,6 +316,11 @@ pub const COMMAND_ALIASES: &[CommandAliasSpec] = &[
     CommandAliasSpec { command_id: "graph.linkAxes", aliases: &["sync axes", "shared axis range", "match scale"] },
     CommandAliasSpec { command_id: "ui.layout.composer.open", aliases: &["page layout", "multi-panel", "figure panel", "journal width"] },
     CommandAliasSpec { command_id: "layout.create", aliases: &["new layout", "multi-panel figure", "combine graphs"] },
+    CommandAliasSpec {
+        command_id: "ui.info.create",
+        aliases: &["new info", "info sheet", "experiment metadata", "constants sheet", "protocol notes"],
+    },
+    CommandAliasSpec { command_id: "info.create", aliases: &["new info", "info sheet", "experiment metadata", "constants sheet", "protocol notes"] },
     CommandAliasSpec { command_id: "ui.layout.equalizeScaling.open", aliases: &["match panel scale", "equalize plot size"] },
     CommandAliasSpec { command_id: "layout.alignOrigins", aliases: &["align axes", "align panels", "plot origins"] },
     CommandAliasSpec { command_id: "ui.canvas.applyPreset", aliases: &["journal size", "single column", "double column", "16:9 slide", "poster"] },

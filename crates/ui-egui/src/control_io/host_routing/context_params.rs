@@ -70,6 +70,21 @@ pub(crate) fn build_brush_point_params_for_doc(doc: &ProjectDocument) -> Value {
     }
 }
 
+/// Default `info.create` payload when invoked from GUI menus, Navigator `+`, or shortcuts:
+/// pairs with the active unfrozen unpaired `DataSheet` when one is active, or creates a
+/// standalone `InfoSheet` otherwise.
+#[must_use]
+pub(crate) fn default_info_create_params(doc: &ProjectDocument) -> Value {
+    if let Some(ds) = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id))
+        && ds.info_sheet_id.is_none()
+        && !ds.frozen
+    {
+        json!({ "linked_data_sheet_id": ds.id.as_str() })
+    } else {
+        json!({})
+    }
+}
+
 /// Canonical sheet-target class for single-target UI modal/action commands (`CB-361`).
 #[must_use]
 pub(crate) fn ui_command_sheet_target(command_id: &str) -> Option<SheetTargetKind> {

@@ -5,6 +5,30 @@ macro_rules! with_analysis_graph_engine_commands {
         $cb!(
             $($acc)*
             group CommandGroup::Info => INFO_SPECS {
+                InfoCreate => {
+                    id: "info.create",
+                    params: info::CreateInfoParams,
+                    exec: info::exec_info_create,
+                    path_access: none,
+                    label: "New Info Sheet",
+                    menu_path: "Insert/New Info Sheet",
+                    summary: "Create a new InfoSheet with optional pre-seeded constants, notes, and DataSheet pairing.",
+                    beginner: "Creates a new Info sheet for experiment metadata and hookable constants, optionally linked to a data table.",
+                    effects: Effects::MUTATES_DOCUMENT,
+                    enabled: helpers::always_enabled,
+                },
+                InfoLinkToDataSheet => {
+                    id: "info.linkToDataSheet",
+                    params: info::LinkInfoToDataSheetParams,
+                    exec: info::exec_info_link_to_data_sheet,
+                    path_access: none,
+                    label: "Pair Info Sheet with Data Table",
+                    menu_path: "Change/Pair Info Sheet",
+                    summary: "Pair or unpair a DataSheet with an InfoSheet and recalculate downstream unscoped info hooks.",
+                    beginner: "Links a data table to an Info sheet (or clears the link) so unscoped `{{info:...}}` hooks resolve against that Info sheet.",
+                    effects: Effects::MUTATES_DOCUMENT,
+                    enabled: helpers::has_data_sheet,
+                },
                 InfoSetNote => {
                     id: "info.setNote",
                     params: info::SetNoteParams,

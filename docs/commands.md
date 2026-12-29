@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 147
+Registered commands: 149
 
 ## Project & Files (`project`)
 
@@ -657,6 +657,22 @@ Registered commands: 147
 - **Parameters:** `col` (any), `sheet_id*` (string), `title` (string|null)
 
 ## Info & Constants (`info`)
+
+### `info.create` — New Info Sheet
+
+- **Effects:** `MUTATES_DOCUMENT`
+- **Menu:** `Insert/New Info Sheet`
+- **Summary:** Create a new InfoSheet with optional pre-seeded constants, notes, and DataSheet pairing.
+- **Beginner note:** Creates a new Info sheet for experiment metadata and hookable constants, optionally linked to a data table.
+- **Parameters:** `linked_data_sheet_id` (string|null), `notes` (string|null), `preseeded` (boolean|null), `select` (boolean|null), `sheet_id` (string|null), `title` (string|null)
+
+### `info.linkToDataSheet` — Pair Info Sheet with Data Table
+
+- **Effects:** `MUTATES_DOCUMENT`
+- **Menu:** `Change/Pair Info Sheet`
+- **Summary:** Pair or unpair a DataSheet with an InfoSheet and recalculate downstream unscoped info hooks.
+- **Beginner note:** Links a data table to an Info sheet (or clears the link) so unscoped `{{info:...}}` hooks resolve against that Info sheet.
+- **Parameters:** `data_sheet_id*` (string), `info_sheet_id` (string|null)
 
 ### `info.removeConstant` — Remove Info Constant
 

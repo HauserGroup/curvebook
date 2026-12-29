@@ -776,6 +776,35 @@ pub(super) fn link_data_sheet_to_info(doc: &mut ProjectDocument, info_id: &Sheet
     }
 }
 
+/// Pair or unpair `data_id` with `new_info_id`, keeping both `DataSheet::info_sheet_id` and
+/// every `InfoSheet::linked_data_sheets` list bidirectionally consistent.
+///
+/// Returns `true` if any pairing field or reverse link changed.
+pub(super) fn set_data_sheet_info_pairing(doc: &mut ProjectDocument, data_id: &SheetId, new_info_id: Option<&SheetId>) -> bool {
+    let mut changed = false;
+    if let Some(ds) = doc.data_sheet_mut(data_id)
+        && ds.info_sheet_id.as_ref() != new_info_id
+    {
+        ds.info_sheet_id = new_info_id.cloned();
+        changed = true;
+    }
+    for info in &mut doc.info_sheets {
+        if new_info_id == Some(&info.id) {
+            if !info.linked_data_sheets.contains(data_id) {
+                info.linked_data_sheets.push(data_id.clone());
+                changed = true;
+            }
+        } else {
+            let before = info.linked_data_sheets.len();
+            info.linked_data_sheets.retain(|id| id != data_id);
+            if info.linked_data_sheets.len() != before {
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 /// Prune `deleted` sheet IDs from all `InfoSheet.linked_data_sheets` lists and ensure every
 /// [`DataSheet`] with `info_sheet_id = Some(iid)` is recorded in `iid.linked_data_sheets`.
 pub(super) fn sync_info_linked_data_sheets(doc: &mut ProjectDocument, deleted: &HashSet<SheetId>) {

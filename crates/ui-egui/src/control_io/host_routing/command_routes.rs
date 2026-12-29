@@ -16,7 +16,7 @@ use crate::workspace_nav::WelcomeMode;
 use super::classify::split_variant_command;
 use super::context_params::{
     build_brush_point_params, build_canvas_preset_params, build_shared_sheet_engine_params, build_sort_rows_params, cycling_ui_command_params,
-    shared_engine_to_ui_route,
+    default_info_create_params, shared_engine_to_ui_route,
 };
 use super::sheet_targets::{
     active_data_sheet_id, resolve_any_sheet_id, resolve_data_sheet_id, resolve_graph_sheet_id, resolve_info_sheet_id, resolve_layout_sheet_id,
@@ -478,6 +478,8 @@ fn resolve_analysis_export_graph_layout_info_route(doc: &ProjectDocument, base_c
             let id = resolve_layout_sheet_id(doc).ok_or_else(|| String::from("no layout sheet available for `layout.removePanel`"))?;
             HostCommandRoute::engine("layout.removePanel", json!({ "sheet_id": id.as_str(), "panel_index": 0 }))
         }
+        "info.create" => HostCommandRoute::engine("info.create", default_info_create_params(doc)),
+        "info.linkToDataSheet" => HostCommandRoute::dialog(HostDialogOpener::CommandPalette, resolve_info_sheet_id(doc), Some(base_cmd)),
         "info.setNote" => HostCommandRoute::dialog(HostDialogOpener::InfoNotesEditor, resolve_info_sheet_id(doc), None),
         "info.setConstant" | "info.removeConstant" => {
             HostCommandRoute::dialog(HostDialogOpener::InfoConstantHookPicker, resolve_info_sheet_id(doc), None)

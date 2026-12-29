@@ -294,6 +294,9 @@ fn canonical_to_wire_json_replay_omitted_vs_null_and_open_maps_parity() {
         ("analysis.updateParams", json!({ "sheet_id": "r1", "confidence_percent": 99.0 })),
         ("analysis.updateParams", json!({ "sheet_id": "r1", "title": null })),
         // Pure in-memory post-checkpoint edits replayed from canonical WAL `to_wire_json()` entries:
+        ("info.create", json!({ "sheet_id": "info-parity", "title": "Parity Info", "linked_data_sheet_id": "d1", "select": false })),
+        ("info.linkToDataSheet", json!({ "data_sheet_id": "d1", "info_sheet_id": null })),
+        ("info.linkToDataSheet", json!({ "data_sheet_id": "d1", "info_sheet_id": "info-parity" })),
         ("graph.setAxes", json!({ "sheet_id": "g1", "x_axis": { "title": "Final Groups" } })),
         ("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 12.5 })),
     ];
@@ -329,7 +332,7 @@ fn canonical_to_wire_json_replay_omitted_vs_null_and_open_maps_parity() {
     let web_json = journal.abandon().to_web_storage_json().expect("serialize WAL");
     let restored = MemoryJournalBackend::from_web_storage_json(&web_json).expect("restore WAL");
     let (replayed_session, _j2, report) = Session::open_with_recovery(restored, "typed-replay", 5_000, 7_000).expect("replay WAL");
-    assert_eq!(report.recovered_commands.len(), 2, "expected 2 post-checkpoint WAL commands replayed");
+    assert_eq!(report.recovered_commands.len(), 5, "expected 5 post-checkpoint WAL commands replayed");
 
     let wire_doc = serde_json::to_value(wire_session.document()).unwrap();
     let typed_doc = serde_json::to_value(typed_session.document()).unwrap();

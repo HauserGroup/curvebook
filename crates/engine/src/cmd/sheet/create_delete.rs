@@ -1090,18 +1090,17 @@ pub(super) fn prune_deleted_sheets_with_warnings(doc: &mut ProjectDocument, to_d
     doc.legacy_unverified_links.retain(|l| !to_delete.contains(&l.sheet_id));
 
     for ds in &mut doc.data_sheets {
-        if ds.info_sheet_id.as_ref().is_some_and(|iid| to_delete.contains(iid)) {
-            ds.info_sheet_id = None;
-        }
+        ds.info_sheet_id.take_if(|iid| to_delete.contains(iid));
         ds.linked_regions.retain(|r| r.spec.source.upstream_sheet_id().is_none_or(|up| !to_delete.contains(up)));
     }
     sync_info_linked_data_sheets(doc, to_delete);
     for rs in &mut doc.result_sheets {
+        if let Some(ad) = rs.analyzable_data.as_mut() {
+            ad.info_sheet_id.take_if(|iid| to_delete.contains(iid));
+        }
         match &mut rs.analysis.kind {
             AnalysisKind::PowerAnalysis(p) => {
-                if p.info_sheet_id.as_ref().is_some_and(|iid| to_delete.contains(iid)) {
-                    p.info_sheet_id = None;
-                }
+                p.info_sheet_id.take_if(|iid| to_delete.contains(iid));
             }
             AnalysisKind::MonteCarloSimulation(mc) => {
                 if mc.downstream_result_sheet_id.as_ref().is_some_and(|down| to_delete.contains(down)) {
