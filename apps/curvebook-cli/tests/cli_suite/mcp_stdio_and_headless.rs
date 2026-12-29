@@ -544,7 +544,11 @@ fn stdio_workflows_1_through_4_end_to_end_compact_and_accurate() -> Result<(), S
     assert_eq!((&preview_resp["result"]["isError"], &preview_resp["result"]["content"][0]["mimeType"]), (&json!(false), &json!("image/png")));
     for (fmt, ext, magic) in [("svg", "svg", b"<svg".as_slice()), ("pdf", "pdf", b"%PDF".as_slice()), ("png", "png", b"\x89PNG".as_slice())] {
         let out = dir.child(&format!("figure.{ext}"));
-        mcp.call_ok("export", json!({ "sheet_id": "dr-graph", "format": fmt, "output_path": out.display().to_string(), "dpi": 300 }))?;
+        let mut params = json!({ "sheet_id": "dr-graph", "format": fmt, "output_path": out.display().to_string() });
+        if fmt == "png" {
+            params["dpi"] = json!(300);
+        }
+        mcp.call_ok("export", params)?;
         assert!(fs::read(&out).map_err(|e| e.to_string())?.windows(magic.len()).any(|w| w == magic));
     }
     Ok(())
