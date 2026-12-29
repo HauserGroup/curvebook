@@ -39,6 +39,24 @@ pub(super) const fn error_bar_metric_label(metric: ErrorBarMetric) -> &'static s
     }
 }
 
+const fn error_bar_metric_label_for_summary(metric: ErrorBarMetric, summary: Option<SummaryMeasure>) -> &'static str {
+    if matches!(summary, Some(SummaryMeasure::GeometricMean)) {
+        match metric {
+            ErrorBarMetric::Sd => return "geometric SD",
+            ErrorBarMetric::Sem => return "geometric SEM",
+            _ => {}
+        }
+    }
+    error_bar_metric_label(metric)
+}
+
+const fn gdo_summary_measure(gdo: &GraphicalDataObject) -> Option<SummaryMeasure> {
+    match gdo {
+        GraphicalDataObject::BarWithReplicates { summary, .. } | GraphicalDataObject::AlignedDotPlot { summary, .. } => Some(*summary),
+        _ => None,
+    }
+}
+
 const fn centre_label(summary: SummaryMeasure) -> &'static str {
     match summary {
         SummaryMeasure::Mean => "mean",
@@ -296,6 +314,24 @@ pub fn infer_nested_replicate_noun(table: &NestedTable) -> Option<String> {
     infer_common_noun(&row_refs, &[])
 }
 
+fn format_nested_unit_head(table: &NestedTable, unit_counts: &[usize], total_units: usize) -> String {
+    let unit_noun = infer_nested_unit_noun(table);
+    let min_u = unit_counts.iter().copied().min().unwrap_or(0);
+    let max_u = unit_counts.iter().copied().max().unwrap_or(0);
+    let mut head = if min_u == max_u {
+        let noun = pluralize_nested_noun(&unit_noun, min_u);
+        if unit_counts.len() == 1 { format!("n = {min_u} {noun}") } else { format!("n = {min_u} {noun}/group") }
+    } else {
+        let noun = pluralize_nested_noun(&unit_noun, max_u);
+        format!("n = {min_u}\u{2013}{max_u} {noun}/group ({total_units} total)")
+    };
+    if let Some(rep_noun) = infer_nested_replicate_noun(table) {
+        let rep_plural = pluralize_nested_noun(&rep_noun, 2);
+        head.push_str(&format!(" (from {rep_plural})"));
+    }
+    head
+}
+
 /// Generate a concise, truthful legend/report summary line for a nested graph stating the
 /// experimental-unit count, unit/replicate labels, and summary/error-bar level (`R33.7`, `SP2.3`).
 ///
@@ -311,7 +347,7 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
     let mut shows_distributions = false;
     let mut has_dist_fallback = false;
     let mut single_unit_omitted_err = false;
-    let mut err_metrics: Vec<ErrorBarMetric> = Vec::new();
+    let mut err_label_list: Vec<&'static str> = Vec::new();
     let mut centres: Vec<&str> = Vec::new();
     let mut small_n_omitted = 0_usize;
 
@@ -327,11 +363,11 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
         let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
         let mut effective_err = style.y_error_bars;
         let mut hides_bar = false;
-        let is_distribution_gdo = matches!(
+        let draws_y_error_bars = matches!(
             style.gdo,
-            GraphicalDataObject::BoxAndWhisker { .. } | GraphicalDataObject::Violin { .. } | GraphicalDataObject::Raincloud { .. }
+            GraphicalDataObject::BarWithReplicates { .. } | GraphicalDataObject::AlignedDotPlot { .. } | GraphicalDataObject::ScatterAndLine { .. }
         );
-        if is_distribution_gdo {
+        if !draws_y_error_bars {
             effective_err = None;
         } else if n_units == 1 {
             if effective_err.is_some_and(|eb| is_inferential_error_bar(eb.metric)) {
@@ -375,10 +411,11 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
             }
             _ => {}
         }
-        if let Some(eb) = effective_err
-            && !err_metrics.contains(&eb.metric)
-        {
-            err_metrics.push(eb.metric);
+        if let Some(eb) = effective_err {
+            let lbl = error_bar_metric_label_for_summary(eb.metric, gdo_summary_measure(&style.gdo));
+            if !err_label_list.contains(&lbl) {
+                err_label_list.push(lbl);
+            }
         }
     }
 
@@ -386,27 +423,16 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
         return None;
     }
 
-    let unit_noun = infer_nested_unit_noun(table);
-    let min_u = unit_counts.iter().copied().min().unwrap_or(0);
-    let max_u = unit_counts.iter().copied().max().unwrap_or(0);
-    let mut head = if min_u == max_u {
-        let noun = pluralize_nested_noun(&unit_noun, min_u);
-        if unit_counts.len() == 1 { format!("n = {min_u} {noun}") } else { format!("n = {min_u} {noun}/group") }
-    } else {
-        let noun = pluralize_nested_noun(&unit_noun, max_u);
-        format!("n = {min_u}\u{2013}{max_u} {noun}/group ({total_units} total)")
-    };
-    if let Some(rep_noun) = infer_nested_replicate_noun(table) {
-        let rep_plural = pluralize_nested_noun(&rep_noun, 2);
-        head.push_str(&format!(" (from {rep_plural})"));
-    }
+    let head = format_nested_unit_head(table, &unit_counts, total_units);
 
     // Groups may carry different error bars, so name every type in use (`CB-2021`).
-    let err_labels = (!err_metrics.is_empty()).then(|| join_with_or(&err_metrics.iter().map(|&m| error_bar_metric_label(m)).collect::<Vec<_>>()));
+    let err_labels = (!err_label_list.is_empty()).then(|| join_with_or(&err_label_list));
 
-    let not_drawn = match small_n_omitted {
-        0 => String::new(),
-        k => format!(" ({})", small_n_not_drawn(k, "group")),
+    let not_drawn = if small_n_omitted > 0 && err_label_list.contains(&"95% CI") {
+        let subject = if err_label_list.len() > 1 { "95% CI " } else { "" };
+        format!(" ({subject}{})", small_n_not_drawn(small_n_omitted, "group"))
+    } else {
+        String::new()
     };
     // Summaries other than the mean are named; "unit means" alone would misstate them.
     let centre =

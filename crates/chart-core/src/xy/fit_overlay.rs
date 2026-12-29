@@ -102,6 +102,8 @@ pub(super) fn resolve_fitted_overlay<'a>(
     }
     let imported_label = if res.is_imported() {
         Some(if matches!(res.status, ResultStatus::ImportedStale) { String::from("Imported (stale)") } else { String::from("Imported") })
+    } else if matches!(res.status, ResultStatus::FrozenStale) {
+        Some(String::from("Frozen (stale)"))
     } else {
         None
     };

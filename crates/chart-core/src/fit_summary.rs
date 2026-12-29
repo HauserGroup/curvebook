@@ -451,16 +451,17 @@ fn entry_header_rich(entry: &FitSummaryEntry) -> RichText {
     RichText { spans: vec![RichSpan { text, weight: SpanWeight::Bold, ..RichSpan::default() }] }
 }
 
-fn entry_status_text(entry: &FitSummaryEntry) -> Option<&str> {
-    if let Some(label) = entry.imported_label.as_deref() {
-        Some(label)
-    } else if !entry.converged {
-        Some("Did not converge")
+fn entry_status_lines(entry: &FitSummaryEntry) -> Vec<&str> {
+    let mut lines = Vec::with_capacity(2);
+    if !entry.converged {
+        lines.push("Did not converge");
     } else if entry.ambiguous {
-        Some("Ambiguous fit")
-    } else {
-        None
+        lines.push("Ambiguous fit");
     }
+    if let Some(label) = entry.imported_label.as_deref() {
+        lines.push(label);
+    }
+    lines
 }
 
 /// Measure the exact `(width_pt, height_pt)` of a fit-summary card at `font_size_pt`.
@@ -488,7 +489,7 @@ pub(crate) fn measure_fit_summary_card_with_typography(entries: &[FitSummaryEntr
         max_line_w = max_line_w.max(hdr_w);
         total_lines += hdr_lines.len().max(1);
 
-        if let Some(status) = entry_status_text(entry) {
+        for status in entry_status_lines(entry) {
             let st_rich = RichText::plain(status);
             max_line_w = max_line_w.max(measure_text_pt_with_typography(&st_rich, fs, typography, None).width_pt);
             total_lines += 1;
@@ -827,7 +828,7 @@ pub fn render_fit_summary_card(scene: &mut ChartScene, entries: &[FitSummaryEntr
             cursor_y += line_h;
         }
 
-        if let Some(status) = entry_status_text(entry) {
+        for status in entry_status_lines(entry) {
             if cursor_y < bounds_pt.bottom() {
                 scene.primitives.push(ScenePrimitive::Text(PositionedText {
                     rich: RichText::plain(status),

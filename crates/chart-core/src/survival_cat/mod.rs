@@ -23,6 +23,25 @@ pub fn compile_survival_or_categorical_graph(graph: &GraphSheet, doc: &ProjectDo
     compile_survival_or_categorical_graph_with_typography(graph, doc, scene, ExportTypography::bundled_only())
 }
 
+/// Inspect the actual survival cohorts drawn for `spec`, returning the deduplicated confidence
+/// levels of drawn CI bands and whether Greenwood SE error bars actually render.
+pub(crate) fn survival_drawn_dispersion(spec: &curvebook_doc::GraphSpec, doc: &ProjectDocument) -> (Vec<curvebook_math::ConfidenceLevel>, bool) {
+    let cohorts = survival::extract_km_cohorts(spec, doc, &mut Vec::new());
+    let mut ci_levels: Vec<curvebook_math::ConfidenceLevel> = Vec::new();
+    let mut draws_se = false;
+    for cohort in &cohorts {
+        if survival::cohort_shows_ci_band(cohort) && !ci_levels.iter().any(|c| (c.percent() - cohort.confidence_level.percent()).abs() < 1e-9) {
+            ci_levels.push(cohort.confidence_level);
+        }
+        if matches!(cohort.error_display, Some(curvebook_doc::ErrorBarMetric::Sem))
+            && cohort.steps.iter().any(|st| st.time > 0.0 && st.greenwood_se.is_finite() && st.greenwood_se > 0.0)
+        {
+            draws_se = true;
+        }
+    }
+    (ci_levels, draws_se)
+}
+
 #[doc(hidden)]
 pub fn compile_survival_or_categorical_graph_with_typography(
     graph: &GraphSheet,

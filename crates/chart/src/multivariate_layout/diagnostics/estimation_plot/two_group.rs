@@ -537,7 +537,13 @@ fn render_floating_difference_axis(
         emit_marker(&mut scene.primitives, PointPt::new(effect_x, y_eff_pt), &eff_marker, Some(eff_clip));
     }
 
-    let ci_suffix = if data.diff_ci.is_some() { format!(", {:.0}% CI", data.confidence.percent().round()) } else { String::new() };
+    let ci_suffix = if data.diff_ci.is_some() {
+        let pct_raw = format!("{:.2}", data.confidence.percent());
+        let pct = curvebook_math::format::trim_decimal_trailing_zeros(&pct_raw);
+        format!(", {pct}% CI")
+    } else {
+        String::new()
+    };
     let (prefix, op) = match data.effect_mode {
         EffectMode::GeometricMeanRatio => ("Ratio", "/"),
         EffectMode::SampleMedianDiff | EffectMode::HodgesLehmannMedianDiff => ("\u{0394} med", "\u{2212}"),

@@ -337,6 +337,68 @@ fn resolve_embedded_row_budget(
     (shown, footer_opt)
 }
 
+fn embedded_result_status_banner(doc: &ProjectDocument, sheet_id: &SheetId, warnings: &mut Vec<ChartWarning>) -> Option<(&'static str, bool)> {
+    let res = doc.result_sheet(sheet_id)?;
+    match res.status {
+        ResultStatus::FrozenStale => {
+            warnings.push(ChartWarning::new(
+                "stale_embedded_result_table",
+                format!("embedded result table '{sheet_id}' uses frozen stale output; upstream data may have changed"),
+            ));
+            Some(("Frozen (stale)", true))
+        }
+        ResultStatus::ImportedStale => {
+            warnings.push(ChartWarning::new(
+                "stale_embedded_result_table",
+                format!("embedded result table '{sheet_id}' uses stale imported output; upstream data may have changed"),
+            ));
+            Some(("Imported (stale)", true))
+        }
+        ResultStatus::Imported => Some(("Imported", false)),
+        ResultStatus::UpToDate if res.is_imported() => Some(("Imported", false)),
+        _ => None,
+    }
+}
+
+fn emit_embedded_status_banner(
+    scene: &mut ChartScene,
+    bounds: RectPt,
+    banner_h: f64,
+    font_pt: f64,
+    status_banner: Option<(&'static str, bool)>,
+    grid_stroke: Option<StrokePaint>,
+    border_segments: &mut Vec<crate::table_layout::TableBorderSegment>,
+) {
+    let Some((banner_text, is_stale)) = status_banner else {
+        return;
+    };
+    let banner_bg = if is_stale { Rgba8::rgb(254, 243, 199) } else { Rgba8::rgb(236, 242, 248) };
+    let banner_fg = if is_stale { Rgba8::rgb(146, 64, 14) } else { Rgba8::rgb(55, 65, 81) };
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(bounds.x, bounds.y, bounds.width, banner_h)),
+        fill: Some(FillPaint::solid(banner_bg)),
+        stroke: None,
+        clip: None,
+    });
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: embedded_table_rich(banner_text, true),
+        anchor_pt: PointPt::new(bounds.x + 4.0, bounds.y + font_pt + 2.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: font_pt,
+        rotation_deg: 0.0,
+        color: banner_fg,
+    }));
+    if let Some(gs) = grid_stroke {
+        border_segments.push(crate::table_layout::TableBorderSegment::horizontal(
+            bounds.y + banner_h,
+            bounds.x,
+            bounds.right(),
+            gs,
+            crate::table_layout::StrokePriority::CellStroke,
+        ));
+    }
+}
+
 /// Shared multi-column embedded table renderer used by all graph annotations and layout live tables.
 #[doc(hidden)]
 pub fn render_styled_embedded_table_with_typography(
@@ -370,6 +432,7 @@ pub fn render_styled_embedded_table_with_typography(
         return Ok(());
     };
 
+    let status_banner = embedded_result_status_banner(doc, spec.sheet_id, &mut scene.warnings);
     let prepared = prepare_embedded_table_grid(&grid, spec);
     let PreparedEmbeddedGrid { headers, row_labels, rows, data_col_count, show_hdr_row, show_row_col, total_vis_cols } = &prepared;
     let (data_col_count, show_hdr_row, show_row_col, total_vis_cols) = (*data_col_count, *show_hdr_row, *show_row_col, *total_vis_cols);
@@ -378,13 +441,18 @@ pub fn render_styled_embedded_table_with_typography(
     let prims_before = scene.primitives.len();
     let font_pt = if style.font_size_pt.is_finite() && style.font_size_pt > 0.0 { style.font_size_pt } else { 7.5 };
     let row_h = (font_pt * 1.65).max(10.5);
-    let fit_rows = ((bounds.height / row_h).floor() as usize).saturating_sub(usize::from(show_hdr_row));
+    let banner_h = if status_banner.is_some() { row_h } else { 0.0 };
+    let content_top_y = bounds.y + banner_h;
+    let avail_h = (bounds.height - banner_h).max(0.0);
+    let fit_rows = ((avail_h / row_h).floor() as usize).saturating_sub(usize::from(show_hdr_row));
     let extra_truncated = if style.transpose { 0 } else { grid.truncated_rows };
     let (max_data_rows, omitted_footer_count) =
         resolve_embedded_row_budget(rows.len(), extra_truncated, fit_rows, spec.sheet_id, &mut scene.warnings);
     let show_footer_row = omitted_footer_count.is_some_and(|n| n > 0);
     let total_drawn_body_rows = max_data_rows + usize::from(show_footer_row);
-    let est_cells = (total_drawn_body_rows.saturating_add(usize::from(show_hdr_row))).saturating_mul(total_vis_cols);
+    let est_cells = (total_drawn_body_rows.saturating_add(usize::from(show_hdr_row)))
+        .saturating_mul(total_vis_cols)
+        .saturating_add(usize::from(status_banner.is_some()));
     if let Some(extra_work) = extra_table_work.as_deref() {
         crate::scene::check_layout_primitive_budget(scene.primitives.len().saturating_add(*extra_work), est_cells, "layout table")?;
     }
@@ -404,7 +472,7 @@ pub fn render_styled_embedded_table_with_typography(
         scene.primitives.push(ScenePrimitive::Path { path: Path2D::rect(bounds), fill: Some(FillPaint::solid(bg)), stroke: None, clip: None });
         if show_hdr_row {
             scene.primitives.push(ScenePrimitive::Path {
-                path: Path2D::rect(RectPt::new(bounds.x, bounds.y, bounds.width, row_h)),
+                path: Path2D::rect(RectPt::new(bounds.x, content_top_y, bounds.width, row_h)),
                 fill: Some(FillPaint::solid(Rgba8::rgb(238, 241, 246))),
                 stroke: None,
                 clip: None,
@@ -420,6 +488,9 @@ pub fn render_styled_embedded_table_with_typography(
         None
     };
 
+    let mut border_segments: Vec<crate::table_layout::TableBorderSegment> = Vec::new();
+    emit_embedded_status_banner(scene, bounds, banner_h, font_pt, status_banner, grid_stroke, &mut border_segments);
+
     if show_hdr_row {
         for c in 0..data_col_count {
             let Some(&col_x) = col_xs.get(dc_offset + c) else { continue };
@@ -430,7 +501,7 @@ pub fn render_styled_embedded_table_with_typography(
             }
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: embedded_table_rich(hdr, style.bold_headers),
-                anchor_pt: PointPt::new(x, bounds.y + font_pt + 2.5),
+                anchor_pt: PointPt::new(x, content_top_y + font_pt + 2.5),
                 anchor: TextAnchor::Start,
                 font_size_pt: font_pt,
                 rotation_deg: 0.0,
@@ -439,10 +510,9 @@ pub fn render_styled_embedded_table_with_typography(
         }
     }
 
-    let mut border_segments: Vec<crate::table_layout::TableBorderSegment> = Vec::new();
     for r in 0..max_data_rows {
         let row_idx_visual = r + usize::from(show_hdr_row);
-        let y_top = bounds.y + (row_idx_visual as f64) * row_h;
+        let y_top = content_top_y + (row_idx_visual as f64) * row_h;
         if let Some(gs) = grid_stroke
             && row_idx_visual > 0
         {
@@ -488,7 +558,7 @@ pub fn render_styled_embedded_table_with_typography(
 
     if let Some(omitted) = omitted_footer_count.filter(|&n| n > 0) {
         let row_idx_visual = max_data_rows + usize::from(show_hdr_row);
-        let y_top = bounds.y + (row_idx_visual as f64) * row_h;
+        let y_top = content_top_y + (row_idx_visual as f64) * row_h;
         if let Some(gs) = grid_stroke
             && row_idx_visual > 0
         {
@@ -513,12 +583,12 @@ pub fn render_styled_embedded_table_with_typography(
 
     if let Some(gs) = grid_stroke {
         let vis_rows_total = total_drawn_body_rows + usize::from(show_hdr_row);
-        let table_h = ((vis_rows_total as f64) * row_h).min(bounds.height);
+        let table_h = ((vis_rows_total as f64) * row_h).min(avail_h);
         for &vx in col_xs.iter().skip(1).take(col_widths.len().saturating_sub(1)) {
             border_segments.push(crate::table_layout::TableBorderSegment::vertical(
                 vx,
-                bounds.y,
-                bounds.y + table_h,
+                content_top_y,
+                content_top_y + table_h,
                 gs,
                 crate::table_layout::StrokePriority::GridStroke,
             ));

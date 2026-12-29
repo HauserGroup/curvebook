@@ -780,12 +780,12 @@ fn apply_volcano_raw_y_transform(hdr: &str, pts: &mut Vec<VolcanoPoint>, warning
 
 fn infer_y_metric_from_header(header: &str) -> VolcanoYMetric {
     let low = header.to_ascii_lowercase();
-    if low.contains("-log10") {
-        VolcanoYMetric::PreTransformedNegLog10
-    } else if low.contains("q value") || low.contains("q-value") || low.contains("q_val") || low.contains("fdr") || low == "q" {
+    if ["q value", "q-value", "q_val", "qval", "fdr", "(q)"].iter().any(|k| low.contains(k)) || low.ends_with("log10q") || low == "q" {
         VolcanoYMetric::FdrQ
     } else if low.contains("adj") || low.contains("p / q") {
         VolcanoYMetric::AdjustedP
+    } else if low.contains("-log10") {
+        VolcanoYMetric::PreTransformedNegLog10
     } else {
         VolcanoYMetric::RawP
     }
@@ -800,12 +800,15 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
         let ds_id = res.analysis.source_sheet_id.clone().unwrap_or_else(|| graph.spec.primary_source_sheet_id.clone());
         let ds_opt = resolve_analysis_source_data_sheet(res, graph, doc);
         let default_col = graph.spec.series.first().map_or(0, |s| s.data_set_index);
-        let (is_mr, is_mr_lognormal, is_mr_unadjusted) = match &res.analysis.kind {
-            AnalysisKind::MultipleRowTTests(mr) => {
-                (true, mr.lognormal_mode != LognormalRowTestMode::None, mr.multiplicity.method == curvebook_doc::MultiplicityMethod::None)
-            }
-            _ => (false, false, false),
+        let (is_mr, is_mr_lognormal) = match &res.analysis.kind {
+            AnalysisKind::MultipleRowTTests(mr) => (true, mr.lognormal_mode != LognormalRowTestMode::None),
+            _ => (false, false),
         };
+        let is_fwer_adjusted = match &res.analysis.kind {
+            AnalysisKind::OneWayAnova(s) => Some(curvebook_stats::anova::executed_one_way_multiplicity_method(s)),
+            kind => kind.multiplicity_spec().map(|m| m.method),
+        }
+        .is_some_and(|m| !m.is_unadjusted() && !m.is_fdr());
 
         let mut pairs_fdr = false;
         let from_pairs: Vec<VolcanoPoint> = res
@@ -839,7 +842,7 @@ fn extract_volcano_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
         if !from_pairs.is_empty() {
             let y_metric = if pairs_fdr {
                 VolcanoYMetric::FdrQ
-            } else if is_mr && !is_mr_unadjusted {
+            } else if is_fwer_adjusted {
                 VolcanoYMetric::AdjustedP
             } else {
                 VolcanoYMetric::RawP

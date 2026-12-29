@@ -6,14 +6,21 @@
 //! paragraphs truthfully name the ACTUAL executed test, ACTUAL multiplicity correction,
 //! ACTUAL effective alpha/Q, and ACTUAL error-bar / whisker / raw-replicate geometry drawn.
 
-use curvebook_chart::{nested_graph_unit_summary, scales::dispersion_caption_for_graph};
+use curvebook_chart::{
+    CompileOptions, FitSummarySpec, compile_graph, compile_graph_with_options, equation_box::resolve_model_equation_tex, nested_graph_unit_summary,
+    scales::dispersion_caption_for_graph,
+};
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AncovaSpec, Cell, ColumnDesignHint, ConfidenceLevel, ErrorBarMetric, FactorialAnovaSpec,
-    FactorialComparisonFamilyMode, GraphicalDataObject, MultiplicityMethod, MultiplicitySpec, NestedAnalysisSpec, OneWayAnovaSpec, OneWayMethod,
-    RepeatedMeasuresDesign, ResultStatus, SheetId, SubcolumnMode, SummaryMeasure, SurvivalAnalysisSpec, TableArchetype, VariableRole, WhiskerMethod,
+    AnalysisKind, AnalysisSpec, AncovaSpec, Cell, ColorChannelMapping, ColumnDesignHint, ConfidenceLevel, CurveSamplePoint, DataSheet,
+    DiagnosticPlotKind, EmbeddedTableStyle, EquationDisplayMode, ErrorBarMetric, ErrorBarSpec, FactorialAnovaSpec, FactorialComparisonFamilyMode,
+    FittedCurveOverlay, GraphAnnotation, GraphKind, GraphSheet, GraphicalDataObject, LinearRegressionSpec, MultiplicityMethod, MultiplicitySpec,
+    MultivariateGraphEncoding, MultivariatePlotMode, NestedAnalysisSpec, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, RectPt as DocRectPt,
+    RegressionOverlaySpec, RepeatedMeasuresDesign, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId,
+    SizeChannelMapping, SubcolumnMode, SummaryMeasure, SurvivalAnalysisSpec, TableArchetype, TwoGroupMethod, TwoGroupSpec, VariableRole,
+    WhiskerMethod, XColumnMode, XyTable,
 };
 use curvebook_engine::Session;
-use curvebook_palette::Rgba8;
+use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_stats::cld::format_cld_caption;
 use serde_json::json;
 
@@ -959,4 +966,515 @@ fn honest_models_cld_and_bracket_captions_across_fallbacks_and_alphas() {
     }
 
     assert_no_violations("honest_models_cld_and_brackets", &violations);
+}
+
+fn base_mv_enc(y_column: usize) -> MultivariateGraphEncoding {
+    MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::BubbleScatter,
+        x_column: 0,
+        y_column,
+        color: ColorChannelMapping::Constant(Rgba8::BLACK),
+        size: SizeChannelMapping::Constant { radius_pt: 3.0 },
+        label_column: None,
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    }
+}
+
+#[test]
+fn honest_models_f57_dispersion_and_nested_honesty() {
+    let mut violations = Vec::new();
+    let ds_sdn = build_presummarized_col("f57-sdn", "MeanSdN", SubcolumnMode::MeanSdN, &[("A", &[10.0, 2.0, 6.0]), ("B", &[20.0, 3.0, 6.0])]);
+    let ds_iqr = build_presummarized_col("f57-iqr", "MedianIqr", SubcolumnMode::MedianIqr, &[("A", &[10.0, 8.0, 12.0]), ("B", &[20.0, 17.0, 23.0])]);
+    let ds_col_lg = col_sheet("f57-col", "ColLg", &[("A", &[10.0, 11.0, 12.0, 13.0, 14.0]), ("B", &[20.0, 21.0, 22.0, 23.0, 24.0])]);
+    let ds_surv = survival_sheet(
+        "f57-surv",
+        "Surv",
+        &["Ctrl", "Drug"],
+        &[
+            (2.0, &[Some(1.0), Some(0.0)]),
+            (5.0, &[Some(1.0), Some(1.0)]),
+            (9.0, &[Some(1.0), Some(0.0)]),
+            (14.0, &[Some(0.0), Some(1.0)]),
+            (20.0, &[Some(1.0), Some(1.0)]),
+        ],
+    );
+    let ds_mv = build_mv_sheet(
+        "f57-mv",
+        "MV Cat",
+        &[
+            ("Grp", Some(VariableRole::Categorical), vec!["A", "A", "A", "A", "A", "B", "B", "B", "B", "B"].into_iter().map(Cell::text).collect()),
+            ("Val", None, vec![10.0, 11.0, 12.0, 13.0, 14.0, 20.0, 21.0, 22.0, 23.0, 24.0].into_iter().map(Cell::number).collect()),
+        ],
+    );
+    let ds_nest = build_nested_sheet(
+        "f57-nest",
+        "Nested F57",
+        "Mouse",
+        "Well",
+        &[("Ctrl", &[&[10.0, 11.0], &[12.0, 13.0], &[14.0, 15.0], &[16.0, 17.0], &[18.0, 19.0]]), ("Drug", &[&[20.0, 21.0], &[22.0, 23.0]])],
+    );
+    let make_xy_xrep = |id: &str, k: usize, x_cells: Vec<Vec<Cell>>| {
+        let mut xy = XyTable::new(SubcolumnMode::RawReplicates(4), 1, 2).expect("xy");
+        xy.x_mode = XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::RawReplicates(k) };
+        xy.x_cells = x_cells.into();
+        xy.data_sets[0].title = String::from("Resp");
+        xy.data_sets[0].cells =
+            vec![[10.0, 11.0, 12.0, 13.0].into_iter().map(Cell::number).collect(), [20.0, 21.0, 22.0, 23.0].into_iter().map(Cell::number).collect()]
+                .into();
+        DataSheet::new(SheetId::new(id), id, TableArchetype::Xy(xy)).expect("ds")
+    };
+    let ds_xy_xsm = make_xy_xrep(
+        "f57-xy-xsm",
+        3,
+        vec![vec![Cell::number(1.0), Cell::number(1.1), Cell::number(1.2)], vec![Cell::number(5.0), Cell::number(5.2), Cell::empty()]],
+    );
+    let ds_xy_xmix = make_xy_xrep(
+        "f57-xy-xmix",
+        5,
+        vec![
+            vec![Cell::number(1.0), Cell::number(1.2), Cell::empty(), Cell::empty(), Cell::empty()],
+            [5.0, 5.1, 5.2, 5.3, 5.4].into_iter().map(Cell::number).collect(),
+        ],
+    );
+    let mut session = doc_session("F57 Honesty", vec![ds_sdn, ds_iqr, ds_col_lg, ds_surv, ds_mv, ds_nest, ds_xy_xsm, ds_xy_xmix]);
+
+    // 1. Pre-summarized BoxAndWhisker & Raincloud never claim whiskers.
+    let box_gdo = GraphicalDataObject::BoxAndWhisker {
+        whiskers: WhiskerMethod::Tukey1_5Iqr,
+        fill_color: Rgba8::rgb(120, 160, 200),
+        stroke_color: Rgba8::BLACK,
+        show_outliers: true,
+        show_all_points: false,
+    };
+    let rain_gdo = GraphicalDataObject::Raincloud {
+        whiskers: WhiskerMethod::Percentile5To95,
+        fill_color: Rgba8::rgb(120, 160, 200),
+        stroke_color: Rgba8::BLACK,
+        clip_to_observed_range: true,
+        point_style: Default::default(),
+        marker: None,
+    };
+    for (gid, src, gdo) in [("g-f57-box-sdn", "f57-sdn", &box_gdo), ("g-f57-box-iqr", "f57-iqr", &box_gdo), ("g-f57-rain-sdn", "f57-sdn", &rain_gdo)]
+    {
+        ok_cmd(&mut session, "graph.create", json!({ "sheet_id": gid, "data_sheet_id": src, "kind": "column", "title": gid }));
+        for s_idx in 0..2 {
+            ok_cmd(&mut session, "graph.setSeries", json!({ "sheet_id": gid, "series_index": s_idx, "gdo": gdo, "y_error_bars": null }));
+        }
+        let (gs, scene) = compile_session_graph(&session, gid);
+        if dispersion_caption_for_graph(&gs.spec, session.document()).is_some() || find_dispersion_scene_text(&scene_text_strings(&scene)).is_some() {
+            violations.push(format!("[{gid}] pre-summarized box/raincloud emitted whisker caption"));
+        }
+    }
+
+    // 2. Survival dispersion: 99% KM CI (not hardcoded 95% CI), SE for Sem, empty for Sd/IQR/Range/Explicit, empty for CI-less Cox.
+    let km_kind = serde_json::from_value(json!({"Survival":{"KaplanMeier":{"log_rank_mantel_cox":true,"gehan_breslow_wilcoxon":false,"trend_test":false,"asymmetrical_greenwood_ci":true,"multiplicity":MultiplicitySpec::default()}}})).expect("km");
+    let mut km99 = AnalysisSpec::new("res-f57-km99", "f57-surv", km_kind).expect("km99 spec");
+    km99.confidence_level = ConfidenceLevel::PERCENT_99;
+    let _ = exec_spec(&mut session, &km99);
+    ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g-f57-km99", "data_sheet_id": "f57-surv", "kind": "survival", "title": "KM 99" }));
+    let mut km_doc = session.document().clone();
+    let km_gs = km_doc.graph_sheet_mut(&SheetId::new("g-f57-km99")).expect("gs");
+    for s in &mut km_gs.spec.series {
+        if let GraphicalDataObject::KaplanMeierStep { show_greenwood_ci, error_display, .. } = &mut s.gdo {
+            *show_greenwood_ci = true;
+            *error_display = None;
+        }
+    }
+    let km_gs_99 = km_gs.clone();
+    let cap_km99 = dispersion_caption_for_graph(&km_gs_99.spec, &km_doc).unwrap_or_default();
+    let sc_km99 = compile_graph(&km_gs_99, &km_doc).expect("compile km99");
+    let km99_tx = scene_text_strings(&sc_km99);
+    let scene_cap_km99 = find_dispersion_scene_text(&km99_tx).unwrap_or("");
+    for (surf, txt) in [("dispersion", cap_km99.as_str()), ("scene", scene_cap_km99)] {
+        push_if_missing(&mut violations, "f57-km99", surf, txt, "99% CI", "99% KM CI must label 99% CI");
+        push_if_present(&mut violations, "f57-km99", surf, txt, "95% CI", "99% KM CI must not claim 95% CI");
+    }
+    for (metric, expect_some) in [
+        (ErrorBarMetric::Sem, Some("SE")),
+        (ErrorBarMetric::Sd, None),
+        (ErrorBarMetric::InterquartileRange, None),
+        (ErrorBarMetric::Range, None),
+        (ErrorBarMetric::ExplicitSubcolumns, None),
+    ] {
+        let mut g_m = km_gs_99.clone();
+        for s in &mut g_m.spec.series {
+            if let GraphicalDataObject::KaplanMeierStep { show_greenwood_ci, error_display, .. } = &mut s.gdo {
+                *show_greenwood_ci = true;
+                *error_display = Some(metric);
+            }
+        }
+        let got = dispersion_caption_for_graph(&g_m.spec, &km_doc);
+        if expect_some.map_or(got.is_some(), |tok| !got.as_deref().is_some_and(|c| c.contains(tok))) {
+            violations.push(format!("[f57-km-{metric:?}] expected {expect_some:?}, got {got:?}"));
+        }
+    }
+    let cox_kind = serde_json::from_value(json!({"Survival":{"CoxProportionalHazards":{"time_column":0,"status_column":1,"predictor_columns":[2],"reference_levels":[],"tie_method":"Efron"}}})).expect("cox");
+    let cox_spec = AnalysisSpec::new("res-f57-cox", "f57-surv", cox_kind).expect("cox spec");
+    let mut cox_rs = ResultSheet::new(cox_spec).expect("cox rs");
+    cox_rs.status = ResultStatus::UpToDate;
+    cox_rs.fitted_curves.push(FittedCurveOverlay {
+        data_set_index: 0,
+        equation_id: String::from("cox_baseline"),
+        converged: true,
+        ambiguous: false,
+        points: vec![
+            CurveSamplePoint { x: 0.0, y: 1.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+            CurveSamplePoint { x: 5.0, y: 0.7, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+        ],
+    });
+    km_doc.add_result_sheet(cox_rs).expect("add cox");
+    let mut g_cox = km_gs_99.clone();
+    g_cox.id = SheetId::new("g-f57-cox");
+    g_cox.spec.primary_source_sheet_id = SheetId::new("res-f57-cox");
+    if let Some(cap) = dispersion_caption_for_graph(&g_cox.spec, &km_doc) {
+        violations.push(format!("[f57-cox-no-ci] CI-less Cox curve must emit None, got `{cap}`"));
+    }
+
+    // 3. FloatingBar & BeforeAfterLines never claim undrawn error bars (Column & Nested).
+    ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g-f57-float", "data_sheet_id": "f57-col", "kind": "column", "title": "Float" }));
+    let float_gdo = GraphicalDataObject::FloatingBar {
+        summary: Some(SummaryMeasure::Mean),
+        fill_color: Rgba8::rgb(120, 160, 200),
+        border_color: Rgba8::BLACK,
+        border_width_pt: 1.0,
+    };
+    ok_cmd(
+        &mut session,
+        "graph.setSeries",
+        json!({ "sheet_id": "g-f57-float", "series_index": 0, "gdo": float_gdo, "y_error_bars": { "metric": ErrorBarMetric::Sd } }),
+    );
+    ok_cmd(
+        &mut session,
+        "graph.setSeries",
+        json!({ "sheet_id": "g-f57-float", "series_index": 1, "y_error_bars": { "metric": ErrorBarMetric::Sem } }),
+    );
+    let (gs_flt, sc_flt) = compile_session_graph(&session, "g-f57-float");
+    let cap_flt = dispersion_caption_for_graph(&gs_flt.spec, session.document()).unwrap_or_default();
+    push_if_missing(&mut violations, "f57-float-mixed", "dispersion", &cap_flt, "SEM", "mixed FloatingBar+Bar must keep SEM");
+    push_if_present(&mut violations, "f57-float-mixed", "dispersion", &cap_flt, "SD", "FloatingBar SD must not leak");
+    if let Some(sc_cap) = find_dispersion_scene_text(&scene_text_strings(&sc_flt)) {
+        push_if_present(&mut violations, "f57-float-mixed", "scene", sc_cap, "SD", "FloatingBar SD must not leak into scene");
+    }
+    let mut g_ba = gs_flt.clone();
+    for s in &mut g_ba.spec.series {
+        s.gdo = GraphicalDataObject::BeforeAfterLines { line_color: Rgba8::BLACK, stroke_width_pt: 1.0, marker: None };
+        s.y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
+    }
+    if let Some(cap_ba) = dispersion_caption_for_graph(&g_ba.spec, session.document()) {
+        violations.push(format!("[f57-col-ba] Cartesian BeforeAfterLines must not claim SD, got `{cap_ba}`"));
+    }
+
+    // 4. Nested FloatingBar, BeforeAfterLines, GeometricMean, and mixed SD + omitted 95% CI.
+    let nest_ds = session.document().data_sheet(&SheetId::new("f57-nest")).expect("nest");
+    let TableArchetype::Nested(ref nest_tbl) = nest_ds.archetype else { panic!("expected nested") };
+    for (tag, gdo) in [
+        ("f57-nest-float", float_gdo),
+        ("f57-nest-ba", GraphicalDataObject::BeforeAfterLines { line_color: Rgba8::BLACK, stroke_width_pt: 1.0, marker: None }),
+    ] {
+        let mut gn = GraphSheet::new_uninitialized_for_data(SheetId::new(tag), nest_ds).expect("g");
+        for s in &mut gn.spec.series {
+            s.gdo = gdo.clone();
+            s.y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
+        }
+        let sum = nested_graph_unit_summary(&gn, nest_tbl).unwrap_or_default();
+        push_if_present(&mut violations, tag, "nested_summary", &sum, "SD", "undrawn GDO must not claim SD");
+    }
+    let mut g_nest_geo = GraphSheet::new_uninitialized_for_data(SheetId::new("g-nf57-geo"), nest_ds).expect("g");
+    for s in &mut g_nest_geo.spec.series {
+        s.gdo = GraphicalDataObject::AlignedDotPlot { summary: SummaryMeasure::GeometricMean, marker: Default::default(), show_crossbar: true };
+        s.y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
+    }
+    let sum_geo = nested_graph_unit_summary(&g_nest_geo, nest_tbl).unwrap_or_default();
+    push_if_missing(&mut violations, "f57-nest-geo", "nested_summary", &sum_geo, "geometric SD", "nested GeometricMean+SD must label geometric SD");
+
+    let mut g_nest_mix = GraphSheet::new_uninitialized_for_data(SheetId::new("g-nf57-mix"), nest_ds).expect("g");
+    g_nest_mix.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
+    g_nest_mix.spec.series[1].y_error_bars = Some(ErrorBarSpec::default());
+    let sum_mix = nested_graph_unit_summary(&g_nest_mix, nest_tbl).unwrap_or_default();
+    push_if_missing(&mut violations, "f57-nest-mix", "nested_summary", &sum_mix, "SD", "mixed nested must keep SD");
+    push_if_present(&mut violations, "f57-nest-mix", "nested_summary", &sum_mix, "not drawn for 1 group", "omitted 95% CI must not attach to SD");
+
+    // 5. MultipleVariables CategoricalSummary labels drawn y_error_bars across Box/Raincloud/Violin/BeforeAfter.
+    let mv_ds = session.document().data_sheet(&SheetId::new("f57-mv")).expect("mv");
+    let violin_gdo = GraphicalDataObject::Violin {
+        fill_color: Rgba8::rgb(120, 160, 200),
+        stroke_color: Rgba8::BLACK,
+        show_median_and_quartiles: true,
+        half_violin_with_points: false,
+        clip_to_observed_range: true,
+    };
+    let ba_gdo = GraphicalDataObject::BeforeAfterLines { line_color: Rgba8::BLACK, stroke_width_pt: 1.0, marker: None };
+    let mut g_mv_base = base_mv_enc(1);
+    for (tag, gdo, expect_w) in [("mv-box", box_gdo, true), ("mv-rain", rain_gdo, true), ("mv-violin", violin_gdo, false), ("mv-ba", ba_gdo, false)] {
+        let mut g_mv = GraphSheet::new_uninitialized_for_data(SheetId::new(tag), mv_ds).expect("g_mv");
+        g_mv.spec.kind = GraphKind::MultipleVariables;
+        g_mv_base.plot_mode = MultivariatePlotMode::CategoricalSummary {
+            gdo,
+            y_error_bars: Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() }),
+        };
+        g_mv.spec.multivariate = Some(g_mv_base.clone());
+        let cap_mv = dispersion_caption_for_graph(&g_mv.spec, session.document()).unwrap_or_default();
+        push_if_missing(&mut violations, tag, "dispersion", &cap_mv, "SD", "MV CategoricalSummary must label SD");
+        if expect_w {
+            push_if_missing(&mut violations, tag, "dispersion", &cap_mv, "whiskers:", "MV Box/Raincloud must label whiskers");
+        }
+    }
+
+    // 6. XY x_error_bars small-n omissions (all-small-n and mixed-n).
+    for (id, expect_in, expect_out, expect_warn) in
+        [("f57-xy-xsm", "SD", Some("95% CI"), false), ("f57-xy-xmix", "95% CI not drawn for 1 point", None, true)]
+    {
+        let xds = session.document().data_sheet(&SheetId::new(id)).expect("xds");
+        let mut gx = GraphSheet::new_uninitialized_for_data(SheetId::new(format!("g-{id}")), xds).expect("gx");
+        gx.spec.series[0].x_error_bars = Some(ErrorBarSpec::default());
+        gx.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
+        let cap = dispersion_caption_for_graph(&gx.spec, session.document()).unwrap_or_default();
+        push_if_missing(&mut violations, id, "dispersion", &cap, expect_in, "XY x_error_bars caption mismatch");
+        if let Some(ban) = expect_out {
+            push_if_present(&mut violations, id, "dispersion", &cap, ban, "omitted all-small-n X 95% CI must not leak");
+        }
+        if expect_warn {
+            let sc = compile_graph(&gx, session.document()).expect("compile");
+            if !sc.warnings.iter().any(|w| w.code == "small_n_error_bar_omitted") {
+                violations.push(format!("[{id}] missing small_n_error_bar_omitted notice"));
+            }
+        }
+    }
+    assert_no_violations("honest_models_f57_dispersion_and_nested", &violations);
+}
+
+#[test]
+fn honest_models_f58b_and_f59_brackets_disclosures_volcano_legend_and_estimation() {
+    let mut violations = Vec::new();
+    // Arm means chosen so live 99% CI TukeyHSD yields adjusted p in (0.002, 0.01] for Ctrl vs Mid -> "*" at alpha=0.01!
+    let ds_col = col_sheet(
+        "f58-col",
+        "Arms",
+        &[("Ctrl", &[10.0, 11.2, 9.4, 10.6, 10.8]), ("Mid", &[12.6, 13.8, 12.0, 13.2, 13.4]), ("Hi", &[24.0, 25.2, 23.4, 24.6, 24.8])],
+    );
+    let ds_xy = xy_sheet("f59-xy", "Dose", "X", &[1.0, 2.0, 3.0, 4.0], &[("Drug", &[2.0, 4.0, 6.0, 8.0])]);
+    let ds_mv_volc = build_mv_sheet(
+        "f59-volc-mv",
+        "Omics",
+        &[
+            ("log2FC", None, vec![-2.0, -0.5, 1.5, 2.5].into_iter().map(Cell::number).collect()),
+            ("-log10(q)", None, vec![3.0, 0.4, 2.2, 4.1].into_iter().map(Cell::number).collect()),
+            ("-log10(adj. P)", None, vec![2.8, 0.3, 1.9, 3.7].into_iter().map(Cell::number).collect()),
+        ],
+    );
+    let mut session = doc_session("F58b F59", vec![ds_col, ds_xy, ds_mv_volc]);
+
+    // 1. F58b: Live 99% CI TukeyHSD (default threshold = 0.05) bracket stars match executed result sheet!
+    let mut live99 = AnalysisSpec::new(
+        "res-f58b-live",
+        "f58-col",
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::OrdinaryAnova,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, threshold: 0.05, ..Default::default() },
+            ..Default::default()
+        }),
+    )
+    .expect("spec");
+    live99.confidence_level = ConfidenceLevel::PERCENT_99;
+    let live_rs = exec_spec(&mut session, &live99);
+    let pair01 = live_rs.pairwise_comparisons.iter().find(|r| (r.group_a, r.group_b) == (0, 1)).expect("pair 0-1");
+    let expected_live_stars = if pair01.significant { live_rs.analysis.p_value_format.stars_at_alpha(pair01.raw_p_or_q, 0.01) } else { "ns" };
+    ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g-f58b-live", "data_sheet_id": "f58-col", "kind": "column", "title": "Live99" }));
+    ok_cmd(
+        &mut session,
+        "graph.addComparisonBrackets",
+        json!({ "sheet_id": "g-f58b-live", "result_sheet_id": "res-f58b-live", "group_a": 0, "group_b": 1, "label_mode": "SummaryStars", "hide_if_non_significant": false }),
+    );
+    let (_, sc_live) = compile_session_graph(&session, "g-f58b-live");
+    if !scene_text_strings(&sc_live).iter().any(|t| t == expected_live_stars) {
+        violations.push(format!(
+            "[f58b-live-99] bracket stars must match result sheet `{expected_live_stars}` (p={:.5}), got {:?}",
+            pair01.raw_p_or_q,
+            scene_text_strings(&sc_live)
+        ));
+    }
+    // Pin exact boundary p=0.005 at 99% CI FWER -> "*", NOT "**" (while alpha=0.05 would give "**").
+    let mut doc = session.document().clone();
+    let mut rs99 = live_rs;
+    rs99.id = SheetId::new("res-f58b-99");
+    rs99.pairwise_comparisons[0].raw_p_or_q = 0.005;
+    rs99.pairwise_comparisons[0].significant = true;
+    doc.add_result_sheet(rs99).expect("add");
+    let col_ds = doc.data_sheet(&SheetId::new("f58-col")).expect("col").clone();
+    let mut g_f58 = doc.graph_sheet(&SheetId::new("g-f58b-live")).expect("g").clone();
+    g_f58.id = SheetId::new("g-f58b");
+    g_f58.spec.comparisons[0].result_sheet_id = SheetId::new("res-f58b-99");
+    let tx_f58 = scene_text_strings(&compile_graph(&g_f58, &doc).expect("compile f58b"));
+    if !tx_f58.iter().any(|t| t == "*") || tx_f58.iter().any(|t| t == "**") {
+        violations.push(format!("[f58b-99-stars] expected '*' (no '**') for p=0.005 at 99% FWER, got {tx_f58:?}"));
+    }
+
+    // 2. F59: Stale/frozen/imported CLD & bracket visual disclosures.
+    let mut g_cld_stale = g_f58.clone();
+    g_cld_stale.spec.pairwise_display_mode = curvebook_doc::PairwiseDisplayMode::BracketsAndCompactLetterDisplay;
+    g_cld_stale.spec.compact_letter_display = Some(curvebook_doc::CompactLetterDisplaySpec::new(SheetId::new("res-f58b-99")));
+    for (status, expect_cld, expect_br) in [
+        (ResultStatus::Dirty, "(stale)", "stale"),
+        (ResultStatus::FrozenStale, "[Frozen (stale)]", "Frozen (stale)"),
+        (ResultStatus::ImportedStale, "[Imported (stale)]", "Imported (stale)"),
+    ] {
+        let mut d_st = doc.clone();
+        d_st.result_sheet_mut(&SheetId::new("res-f58b-99")).expect("rs").status = status.clone();
+        let tx_st = scene_text_strings(&compile_graph(&g_cld_stale, &d_st).expect("compile stale"));
+        push_if_missing(
+            &mut violations,
+            &format!("f59-cld-{status:?}"),
+            "cld_caption",
+            find_cld_scene_text(&tx_st).unwrap_or(""),
+            expect_cld,
+            "CLD must disclose status",
+        );
+        if !tx_st.iter().any(|t| t.contains("Comparisons:") && t.contains(expect_br)) {
+            violations.push(format!("[f59-br-{status:?}] missing bracket badge `{expect_br}` in {tx_st:?}"));
+        }
+    }
+
+    // 3. F59: XY FrozenStale + ambiguous + bandless legend swatch, ModelEquation, EmbeddedTable, FitSummary (both Ambiguous and Did not converge).
+    let mut nl_rs = ResultSheet::new(
+        AnalysisSpec::new("res-f59-nl", "f59-xy", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("straight_line")))).expect("spec"),
+    )
+    .expect("rs");
+    nl_rs.status = ResultStatus::FrozenStale;
+    nl_rs.scalars = vec![
+        ResultScalarEntry { key: String::from("Slope"), data_set_index: Some(0), value: 2.0, units: None },
+        ResultScalarEntry { key: String::from("YIntercept"), data_set_index: Some(0), value: 0.0, units: None },
+    ];
+    nl_rs.tabs.push(ResultTab {
+        id: String::from("summary"),
+        title: String::from("Summary"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("Value")],
+        row_labels: vec![String::from("Slope")],
+        rows: vec![vec![curvebook_doc::ResultCell::Number { value: 2.0, prefix: None, units: None }]],
+        footnotes: Vec::new(),
+    });
+    nl_rs.fitted_curves.push(FittedCurveOverlay {
+        data_set_index: 0,
+        equation_id: String::from("straight_line"),
+        converged: true,
+        ambiguous: true,
+        points: vec![
+            CurveSamplePoint { x: 1.0, y: 2.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+            CurveSamplePoint { x: 4.0, y: 8.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None },
+        ],
+    });
+    doc.add_result_sheet(nl_rs).expect("add nl");
+    let eq_tex = resolve_model_equation_tex(&doc, &SheetId::new("res-f59-nl"), 0, EquationDisplayMode::Substituted).unwrap_or_default();
+    push_if_missing(&mut violations, "f59-eq-frozen", "tex", &eq_tex, "frozen (stale)", "FrozenStale equation must disclose frozen (stale)");
+
+    let xy_ds = doc.data_sheet(&SheetId::new("f59-xy")).expect("xy");
+    let mut g_xy = GraphSheet::new_uninitialized_for_data(SheetId::new("g-f59-xy"), xy_ds).expect("g_xy");
+    g_xy.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+        result_sheet_id: SheetId::new("res-f59-nl"),
+        sample_segments: 64,
+        show_confidence_band: true,
+        show_prediction_band: false,
+        shaded_ribbon: true,
+    });
+    g_xy.spec.annotations.push(GraphAnnotation::EmbeddedResultTable {
+        result_sheet_id: SheetId::new("res-f59-nl"),
+        tab_id: None,
+        bounds_pt: DocRectPt::new(10.0, 10.0, 140.0, 60.0),
+        selected_rows: None,
+        selected_cols: None,
+        style: EmbeddedTableStyle::default(),
+    });
+    let opts = CompileOptions { fit_summary: FitSummarySpec { enabled: true, ..FitSummarySpec::default() } };
+    let sc_xy = compile_graph_with_options(&g_xy, &doc, &opts).expect("compile xy");
+    let tx_xy = scene_text_strings(&sc_xy);
+    if !tx_xy.iter().any(|t| t.contains("Frozen (stale)")) || !sc_xy.warnings.iter().any(|w| w.code == "stale_embedded_result_table") {
+        violations.push(format!("[f59-xy-frozen] missing Frozen (stale) tag or stale_embedded_result_table warning: {tx_xy:?}"));
+    }
+    if !tx_xy.iter().any(|t| t.contains("Ambiguous fit")) || !tx_xy.iter().any(|t| t.contains("Frozen (upstream changed)")) {
+        violations.push(format!("[f59-fit-summary-amb] FitSummary must preserve BOTH Ambiguous fit and Frozen status: {tx_xy:?}"));
+    }
+    if let Some(leg) = sc_xy.legend_entries.first() {
+        push_if_missing(&mut violations, "f59-xy-legend", "label", &leg.label, "Frozen (stale)", "legend must tag Frozen (stale)");
+        push_if_missing(&mut violations, "f59-xy-legend", "label", &leg.label, "Ambiguous", "legend must tag Ambiguous");
+        if leg.dash_style != Some(LineDashStyle::Dashed) || leg.band_color.is_some() {
+            violations.push(format!("[f59-xy-legend] ambiguous bandless swatch wrong: dash={:?} band={:?}", leg.dash_style, leg.band_color));
+        }
+    }
+    // Unconverged + FrozenStale preserves "Did not converge" alongside "Frozen (upstream changed)" and emits no band swatch; Imported embedded table shows "Imported".
+    let mut doc_unconv = doc.clone();
+    doc_unconv.result_sheet_mut(&SheetId::new("res-f59-nl")).expect("nl").fitted_curves[0].converged = false;
+    let sc_uc = compile_graph_with_options(&g_xy, &doc_unconv, &opts).expect("compile unconv");
+    let tx_uc = scene_text_strings(&sc_uc);
+    if !tx_uc.iter().any(|t| t.contains("Did not converge")) || !tx_uc.iter().any(|t| t.contains("Frozen (upstream changed)")) {
+        violations.push(format!("[f59-fit-summary-unconv] must preserve BOTH Did not converge and Frozen status: {tx_uc:?}"));
+    }
+    if sc_uc.legend_entries.first().is_some_and(|l| l.band_color.is_some()) {
+        violations.push(String::from("[f59-xy-unconv] unconverged legend must not draw band swatch"));
+    }
+    doc_unconv.result_sheet_mut(&SheetId::new("res-f59-nl")).expect("nl").status = ResultStatus::Imported;
+    let tx_imp_tbl = scene_text_strings(&compile_graph(&g_xy, &doc_unconv).expect("compile imp"));
+    if !tx_imp_tbl.iter().any(|t| t == "Imported") {
+        violations.push(format!("[f59-embedded-imp] Imported embedded table missing `Imported` banner: {tx_imp_tbl:?}"));
+    }
+
+    // 4. F59: Volcano Y-axis for pre-transformed "-log10(q)" / "-log10(adj. P)" and FWER ANOVA target.
+    let mv_volc = doc.data_sheet(&SheetId::new("f59-volc-mv")).expect("volc");
+    for (y_col, expected) in [(1_usize, "-log10(q)"), (2_usize, "-log10(adj. P)")] {
+        let mut gv = GraphSheet::new_uninitialized_for_data(SheetId::new("g-f59-volc"), mv_volc).expect("gv");
+        gv.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Volcano);
+        gv.spec.y_axis.title.clear();
+        gv.spec.multivariate = Some(base_mv_enc(y_col));
+        let tx_v = scene_text_strings(&compile_graph(&gv, &doc).expect("volcano"));
+        if !tx_v.iter().any(|t| t == expected) {
+            violations.push(format!("[f59-volc-col{y_col}] expected Y-axis `{expected}`, got {tx_v:?}"));
+        }
+    }
+    let mut gv_aov = GraphSheet::new_uninitialized_for_data(SheetId::new("g-f59-volc-aov"), &col_ds).expect("gv_aov");
+    gv_aov.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Volcano);
+    gv_aov.spec.primary_source_sheet_id = SheetId::new("res-f58b-99");
+    gv_aov.spec.y_axis.title.clear();
+    let tx_va = scene_text_strings(&compile_graph(&gv_aov, &doc).expect("volcano aov"));
+    if !tx_va.iter().any(|t| t == "-log10(adj. P)") {
+        violations.push(format!("[f59-volc-aov] FWER ANOVA volcano must label `-log10(adj. P)`, got {tx_va:?}"));
+    }
+
+    // 5. F59: Gardner-Altman fractional 99.9% CI + ImportedStale LinearRegression equation disclosure.
+    let mut tg_spec = AnalysisSpec::new(
+        "res-f59-tg999",
+        "f58-col",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, ..Default::default() }),
+    )
+    .expect("tg");
+    tg_spec.confidence_level = ConfidenceLevel::from_percent(99.9).expect("99.9");
+    tg_spec.selected_data_sets = vec![0, 1];
+    let _ = exec_spec(&mut session, &tg_spec);
+    let mut g_est = GraphSheet::new_uninitialized_for_data(SheetId::new("g-f59-est"), &col_ds).expect("est");
+    g_est.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    g_est.spec.primary_source_sheet_id = SheetId::new("res-f59-tg999");
+    let tx_est = scene_text_strings(&compile_graph(&g_est, session.document()).expect("est")).join(" | ");
+    push_if_missing(&mut violations, "f59-est-999", "scene", &tx_est, "99.9% CI", "Gardner-Altman 99.9% CI must not round to 100%");
+    push_if_present(&mut violations, "f59-est-999", "scene", &tx_est, "100% CI", "Gardner-Altman 99.9% CI rounded to 100% CI");
+
+    let mut lin_rs =
+        ResultSheet::new(AnalysisSpec::new("res-f59-lin", "f59-xy", AnalysisKind::LinearRegression(LinearRegressionSpec::default())).expect("lin"))
+            .expect("rs");
+    lin_rs.status = ResultStatus::ImportedStale;
+    lin_rs.scalars = vec![
+        ResultScalarEntry { key: String::from("Slope"), data_set_index: Some(0), value: 2.0, units: None },
+        ResultScalarEntry { key: String::from("YIntercept"), data_set_index: Some(0), value: 0.5, units: None },
+    ];
+    doc.add_result_sheet(lin_rs).expect("add lin");
+    let lin_tex = resolve_model_equation_tex(&doc, &SheetId::new("res-f59-lin"), 0, EquationDisplayMode::Substituted).unwrap_or_default();
+    push_if_missing(
+        &mut violations,
+        "f59-lin-imp-stale",
+        "tex",
+        &lin_tex,
+        "imported (stale)",
+        "ImportedStale linear equation must disclose imported (stale)",
+    );
+
+    assert_no_violations("honest_models_f58b_and_f59", &violations);
 }
