@@ -1118,9 +1118,20 @@ fn f33_tidy_preview_validates_aux_cols_keeps_col_window_and_applies_row_match_an
     assert_eq!(ds_w.cell(CellCoord::new(2, 1, 0)).and_then(|c| c.value.finite_f64()), Some(6.0));
 }
 
+fn make_existing_mv_app_for_f35() -> (UiApp, curvebook_doc::SheetId) {
+    let mut app = UiApp::new();
+    let created = app
+        .execute_command("sheet.createData", serde_json::json!({ "sheet_id": "mv-dst", "kind": "multiple_variables", "cols": 2, "rows": 2 }))
+        .expect("create mv");
+    let sid = curvebook_doc::SheetId::new(created.payload["sheet_id"].as_str().expect("sid"));
+    app.execute_command("table.setVariableRole", serde_json::json!({ "sheet_id": sid.as_str(), "col": 0, "role": "continuous" }))
+        .expect("lock col 0 continuous");
+    (app, sid)
+}
+
 #[test]
-fn f35_mv_reshape_preview_and_commit_handles_append_filters_transpose_and_infer() {
-    use curvebook_doc::{Cell, ColumnEqualsFilter, ImportFilterSpec, PlacementMode, SheetId, VariableRole};
+fn f35_mv_reshape_preview_and_commit_handles_infer_append_and_filters() {
+    use curvebook_doc::{Cell, ColumnEqualsFilter, ImportFilterSpec, PlacementMode, VariableRole};
     use curvebook_format::CsvOptions;
 
     // 1. `infer_delimited_table_kind` classifies leading-zero IDs as `MultipleVariables`, keeping plain zeros numeric (`Xy`).
@@ -1134,20 +1145,8 @@ fn f35_mv_reshape_preview_and_commit_handles_append_filters_transpose_and_infer(
         TableKind::Xy
     );
 
-    // Helper: create an existing MV sheet with col 0 locked Continuous and col 1 untyped/inferred.
-    let make_existing_mv_app = || -> (UiApp, SheetId) {
-        let mut app = UiApp::new();
-        let created = app
-            .execute_command("sheet.createData", serde_json::json!({ "sheet_id": "mv-dst", "kind": "multiple_variables", "cols": 2, "rows": 2 }))
-            .expect("create mv");
-        let sid = SheetId::new(created.payload["sheet_id"].as_str().expect("sid"));
-        app.execute_command("table.setVariableRole", serde_json::json!({ "sheet_id": sid.as_str(), "col": 0, "role": "continuous" }))
-            .expect("lock col 0 continuous");
-        (app, sid)
-    };
-
     // 2. Existing MV + `PlacementMode::AppendColumns` preserves leading-zero IDs in preview and commit.
-    let (mut app_app, sid_app) = make_existing_mv_app();
+    let (mut app_app, sid_app) = make_existing_mv_app_for_f35();
     app_app.grid.import = ImportState {
         origin_kind: ImportOriginKind::Clipboard,
         delimiter: ',',
@@ -1172,7 +1171,7 @@ fn f35_mv_reshape_preview_and_commit_handles_append_filters_transpose_and_infer(
 
     // 3. Existing MV + `row_match { drop_column: true }` + `col_window` aligns post-filter columns with target roles:
     // source cols [Grp, Pad, LockedNum, UntypedID] -> drop Grp -> col_window(1, 2) keeps [LockedNum -> col 0, UntypedID -> col 1].
-    let (mut app_flt, sid_flt) = make_existing_mv_app();
+    let (mut app_flt, sid_flt) = make_existing_mv_app_for_f35();
     app_flt.grid.import = ImportState {
         origin_kind: ImportOriginKind::Clipboard,
         delimiter: ',',
@@ -1195,6 +1194,11 @@ fn f35_mv_reshape_preview_and_commit_handles_append_filters_transpose_and_infer(
     assert_eq!(mv_flt.variables[1].role, VariableRole::Categorical);
     assert_eq!(mv_flt.variables[1].cells[0], Cell::text("0007"));
     assert_eq!(mv_flt.variables[1].cells[1], Cell::text("0042"));
+}
+
+#[test]
+fn f35_mv_reshape_preview_and_commit_handles_transpose() {
+    use curvebook_doc::{Cell, SheetId, VariableRole};
 
     // 4. New MV + `placement.transpose == true` preserves leading-zero row as Categorical without stringifying numeric row.
     let mut app_new_tr = UiApp::new();
@@ -1224,7 +1228,7 @@ fn f35_mv_reshape_preview_and_commit_handles_append_filters_transpose_and_infer(
     assert_eq!(mv_new_tr.variables[1].cells[0], Cell::number(12.5));
 
     // 5. Existing MV + `placement.transpose == true`: row 0 -> col 0 (locked Continuous -> numeric), row 1 -> col 1 (untyped -> Text).
-    let (mut app_ex_tr, sid_ex_tr) = make_existing_mv_app();
+    let (mut app_ex_tr, sid_ex_tr) = make_existing_mv_app_for_f35();
     app_ex_tr.grid.import = ImportState {
         origin_kind: ImportOriginKind::Clipboard,
         delimiter: ',',
