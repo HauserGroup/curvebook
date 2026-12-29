@@ -163,6 +163,22 @@ fn check_nonlinear_honesty(case_label: &str, nl: &NonlinearFitSpec, sheet: &Resu
     } else if nl.method == FitMethod::PoissonDeviance {
         for (scope, txt) in [("full", full_m), ("methods", ms)] {
             push_if_missing(violations, case_label, scope, txt, "Poisson deviance", "PoissonDeviance must name Poisson deviance objective");
+            push_if_missing(violations, case_label, scope, txt, "1/mu_i", "PoissonDeviance must state 1/mu_i internal IRLS weighting (F53)");
+            push_if_present(violations, case_label, scope, txt, "Equal weighting", "PoissonDeviance must not claim equal weighting (F53)");
+            if !nl.profile_likelihood_ci {
+                push_if_missing(violations, case_label, scope, txt, "normal z", "PoissonDeviance Wald CI must state normal z critical value (F53)");
+                push_if_present(violations, case_label, scope, txt, "Student's t", "PoissonDeviance Wald CI must not claim Student's t (F53)");
+            }
+            if nl.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
+                push_if_present(
+                    violations,
+                    case_label,
+                    scope,
+                    txt,
+                    "unweighted row means",
+                    "PoissonDeviance RowMeansOnly preserves replicate count weights (F53)",
+                );
+            }
         }
         // PoissonDeviance ignores residual weighting (`WeightingScheme` doc: "ignored by PoissonDeviance"):
         // if a non-None weighting scheme was configured, methods text must NOT falsely claim observations
@@ -327,9 +343,30 @@ fn check_nonlinear_comparison_and_contrasts(
         }
     }
 
-    // 9. Interpolate unknowns: check both full and manuscript scopes when requested!
+    // 9. Interpolate unknowns & residual normality test execution (F54)!
     if nl.interpolate_unknowns && tab_by_id(sheet, "interpolated_unknowns").is_some() {
         push_if_missing(violations, case_label, "full", full_m, "interpolation", "full report must mention unknown interpolation");
+    }
+    if nl.normality_of_residuals
+        && let Some(gof) = tab_by_id(sheet, "nonlinear_gof")
+    {
+        let ran_dp = gof.row_labels.iter().any(|l| l.contains("D'Agostino"));
+        if !ran_dp {
+            for (scope, txt) in [("full", full_m), ("methods", ms)] {
+                push_if_present(
+                    violations,
+                    case_label,
+                    scope,
+                    txt,
+                    "D'Agostino-Pearson",
+                    "nonlinear normality with 3 <= n <= 5000 skips D'Agostino-Pearson and must not claim it ran (F54)",
+                );
+            }
+        }
+    }
+    // 10. Clean alpha formatting at 99.9% (F34): never emit IEEE-754 dust like `0.0009999`.
+    for (scope, txt) in [("full", full_m), ("methods", ms)] {
+        push_if_present(violations, case_label, scope, txt, "0.0009999", "alpha must not leak IEEE-754 float dust (F34)");
     }
 }
 
@@ -341,7 +378,43 @@ fn honest_models_nonlinear_builtin_dsl_weighting_outliers_and_comparisons() {
 
     // A. Built-in models + confidence levels + profile vs Wald CI.
     let builtin_cases: Vec<(&str, &str, NonlinearFitSpec, f64)> = vec![
-        ("nl-4pl-prof-95", "xy-4pl", NonlinearFitSpec::new("log_agonist_vs_response_4pl"), 95.0),
+        (
+            "nl-4pl-prof-95",
+            "xy-4pl",
+            {
+                let mut s = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+                s.normality_of_residuals = true;
+                s
+            },
+            95.0,
+        ),
+        (
+            "nl-contrasts-999-clean-alpha",
+            "xy-4pl",
+            {
+                let mut s = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
+                s.profile_likelihood_ci = false;
+                s.parameter_contrasts = Some(CurveParameterContrastSpec {
+                    family: CurveContrastFamily::AllPairs,
+                    adjustment: CurveContrastAdjustment::Holm,
+                    prefer_profile_ci: false,
+                });
+                s
+            },
+            99.9,
+        ),
+        (
+            "nl-poisson-wald-rowmeans",
+            "xy-cnt",
+            {
+                let mut s = NonlinearFitSpec::new("exponential_growth");
+                s.method = FitMethod::PoissonDeviance;
+                s.profile_likelihood_ci = false;
+                s.replicate_fit_mode = ReplicateFitMode::RowMeansOnly;
+                s
+            },
+            95.0,
+        ),
         (
             "nl-4pl-wald-90",
             "xy-4pl",

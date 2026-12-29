@@ -815,3 +815,413 @@ fn honest_models_transforms_all_eight_variants_and_status_variants() {
 
     assert_no_violations("honest_models_transforms_and_status", &violations);
 }
+
+#[test]
+fn honest_models_step5_lane3_edge_regressions() {
+    use curvebook_doc::{
+        AsymmetricCiTransformPolicy, ColumnDesignHint, ColumnTable, CompetingRisksSpec, DescriptiveSpec, MultiplicityMethod, MultiplicitySpec,
+        SurvivalAnalysisSpec, TableArchetype,
+    };
+
+    let mut violations = Vec::new();
+    let nums = |vs: &[f64]| -> Vec<Cell> { vs.iter().map(|&v| if v.is_nan() { Cell::empty() } else { Cell::number(v) }).collect() };
+
+    // 1. F32: Unequal-length integer ColumnTable FractionOfTotal must NOT claim CIs were omitted on blank rows.
+    let mut uneq = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).expect("col");
+    uneq.data_sets[0].title = String::from("Long");
+    uneq.data_sets[1].title = String::from("Short");
+    for (r, &v) in [10.0, 20.0, 30.0, 40.0].iter().enumerate() {
+        uneq.data_sets[0].cells[r][0] = Cell::number(v);
+    }
+    for (r, &v) in [15.0, 25.0].iter().enumerate() {
+        uneq.data_sets[1].cells[r][0] = Cell::number(v);
+    }
+    let ds_uneq = DataSheet::new(SheetId::new("col-uneq"), "Unequal Counts", TableArchetype::Column(uneq)).expect("ds");
+
+    // 2. F44: CompetingRisks on SurvivalTable with custom censored_code=1, event_code=2.
+    let mut ds_srv_cr = crate::common::survival_sheet(
+        "srv-cr",
+        "Custom CR",
+        &["ArmA", "ArmB"],
+        &[
+            (1.0, &[Some(2.0), Some(1.0)]),
+            (2.0, &[Some(3.0), Some(2.0)]),
+            (3.0, &[Some(1.0), Some(2.0)]),
+            (4.0, &[Some(2.0), Some(3.0)]),
+            (5.0, &[Some(2.0), Some(1.0)]),
+            (6.0, &[Some(3.0), Some(2.0)]),
+        ],
+    );
+    if let TableArchetype::Survival(ref mut srv_cr) = ds_srv_cr.archetype {
+        srv_cr.censored_code = 1;
+        srv_cr.event_code = 2;
+    }
+
+    // 3. F33 / F34 / F45: Survival tables for 1-cohort RMST, 3-cohort 99.9% KM, and multi-endpoint MV KM.
+    let ds_srv_1 = crate::common::survival_sheet(
+        "srv-1",
+        "Single Cohort",
+        &["Only"],
+        &[(2.0, &[Some(1.0)]), (4.0, &[Some(1.0)]), (6.0, &[Some(0.0)]), (8.0, &[Some(1.0)])],
+    );
+    let ds_srv_3 = crate::common::survival_sheet(
+        "srv-3",
+        "Three Cohorts",
+        &["A", "B", "C"],
+        &[
+            (1.0, &[Some(1.0), None, None]),
+            (2.0, &[Some(1.0), Some(1.0), None]),
+            (3.0, &[Some(1.0), None, Some(1.0)]),
+            (4.0, &[None, Some(1.0), None]),
+            (5.0, &[Some(0.0), None, None]),
+            (6.0, &[None, Some(1.0), Some(1.0)]),
+            (8.0, &[None, Some(0.0), None]),
+            (9.0, &[None, None, Some(0.0)]),
+            (12.0, &[None, None, Some(1.0)]),
+        ],
+    );
+    let ds_mv_multi_ep = build_mv_sheet(
+        "mv-ep",
+        "Multi Endpoint",
+        &[
+            ("Time", Some(VariableRole::Continuous), nums(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0])),
+            ("OS", Some(VariableRole::Continuous), nums(&[1.0, 0.0, 1.0, 1.0, 0.0, 1.0])),
+            ("PFS", Some(VariableRole::Continuous), nums(&[1.0, 1.0, 0.0, 1.0, 1.0, 0.0])),
+            ("DFS", Some(VariableRole::Continuous), nums(&[0.0, 1.0, 1.0, 0.0, 1.0, 1.0])),
+        ],
+    );
+
+    // 4. F48 (n=3 skipped consensus), F49 (empty predictors), F52 (cov PCA extra), F50 (normal-only QQ), F56 (Math/Simulate/RowStats).
+    let ds_mv_n3 = build_mv_sheet(
+        "mv-n3",
+        "Tiny MV",
+        &[("V1", Some(VariableRole::Continuous), nums(&[1.0, 5.0, 9.0])), ("V2", Some(VariableRole::Continuous), nums(&[2.0, 4.0, 10.0]))],
+    );
+    let ds_mv_mi = build_mv_sheet(
+        "mv-mi-auto",
+        "MI Auto Preds",
+        &[
+            ("Resp", Some(VariableRole::Continuous), nums(&[10.0, 12.0, f64::NAN, 16.0, 18.0, 20.0, 22.0, 24.0])),
+            ("PredA", Some(VariableRole::Continuous), nums(&[1.0, 2.0, 3.0, 4.0, f64::NAN, 6.0, 7.0, 8.0])),
+            ("PredB", Some(VariableRole::Continuous), nums(&[2.0, 3.0, 5.0, 7.0, 11.0, 13.0, 17.0, 19.0])),
+        ],
+    );
+    let ds_col_signed = col_sheet("col-sign", "Signed", &[("G1", &[-2.0, 0.0, 2.0, 4.0, 6.0, 8.0]), ("G2", &[1.0, 3.0, 5.0, 7.0, 9.0, 11.0])]);
+    let ds_xy_raw = xy_sheet("xy-raw", "Raw XY", "X", &[0.0, 1.0, 2.0, 4.0], &[("Y", &[2.0, 4.0, 6.0, 8.0])]);
+
+    let mut session = doc_session(
+        "Lane 3 Edge Regressions",
+        vec![ds_uneq, ds_srv_cr, ds_srv_1, ds_srv_3, ds_mv_multi_ep, ds_mv_n3, ds_mv_mi, ds_col_signed, ds_xy_raw],
+    );
+
+    // F32: Unequal-length integer FractionOfTotal.
+    let fot_spec = AnalysisSpec::new(
+        "fot-uneq-int",
+        "col-uneq",
+        AnalysisKind::FractionOfTotal(FractionOfTotalSpec {
+            denominator: FractionDenominator::ColumnTotal,
+            output_percent: true,
+            ci_method: ProportionCiMethod::Wilson,
+        }),
+    )
+    .expect("fot");
+    let fot_sheet = exec_spec(&mut session, &fot_spec);
+    let fot_rep = fetch_plain_reports(&mut session, "fot-uneq-int");
+    check_universal_honesty("fot-uneq-int", &fot_sheet, &fot_rep, &mut violations);
+    push_if_present(&mut violations, "fot-uneq-int", "methods", &fot_rep.methods_plain, "omitted on non-integer", "blank rows must not trigger F32");
+
+    // F44: CompetingRisks custom SurvivalTable codes + both primary & competing-event CIFs.
+    let cr_spec = AnalysisSpec::new("cr-custom-codes", "srv-cr", AnalysisKind::CompetingRisks(CompetingRisksSpec::default())).expect("cr");
+    let cr_sheet = exec_spec(&mut session, &cr_spec);
+    let cr_rep = fetch_plain_reports(&mut session, "cr-custom-codes");
+    check_universal_honesty("cr-custom-codes", &cr_sheet, &cr_rep, &mut violations);
+    push_if_missing(
+        &mut violations,
+        "cr-custom-codes",
+        "methods",
+        &cr_rep.methods_plain,
+        "censored = 1, primary event = 2",
+        "F44 SurvivalTable codes",
+    );
+    push_if_missing(&mut violations, "cr-custom-codes", "methods", &cr_rep.methods_plain, "primary- and competing-event CIFs", "F44 both CIFs");
+
+    // F45 / F34: 1-cohort KM RMST, 3-cohort 99.9% KM clean alpha, multi-status paired endpoints KM.
+    let km1 = AnalysisSpec::new(
+        "km-1c-rmst",
+        "srv-1",
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: MultiplicitySpec::default(),
+            mv_time_column: None,
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: true,
+            rmst_horizon: Some(5.0),
+        }),
+    )
+    .expect("km1");
+    let km1_sheet = exec_spec(&mut session, &km1);
+    let km1_rep = fetch_plain_reports(&mut session, "km-1c-rmst");
+    check_universal_honesty("km-1c-rmst", &km1_sheet, &km1_rep, &mut violations);
+    push_if_present(&mut violations, "km-1c-rmst", "methods", &km1_rep.methods_plain, "between-group RMST differences", "1-cohort RMST omits diff");
+
+    let mut km3_999 = AnalysisSpec::new(
+        "km-3c-999",
+        "srv-3",
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Bonferroni, ..Default::default() },
+            mv_time_column: None,
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
+        }),
+    )
+    .expect("km3");
+    km3_999.confidence_level = ConfidenceLevel::from_percent(99.9).expect("99.9");
+    let km3_sheet = exec_spec(&mut session, &km3_999);
+    let km3_rep = fetch_plain_reports(&mut session, "km-3c-999");
+    check_universal_honesty("km-3c-999", &km3_sheet, &km3_rep, &mut violations);
+    push_if_present(&mut violations, "km-3c-999", "methods", &km3_rep.methods_plain, "0.0009999", "F34 clean alpha on KM");
+
+    let km_ep = AnalysisSpec::new(
+        "km-multi-ep",
+        "mv-ep",
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Bonferroni, ..Default::default() },
+            mv_time_column: Some(0),
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: vec![1, 2, 3],
+            mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
+        }),
+    )
+    .expect("km_ep");
+    let km_ep_sheet = exec_spec(&mut session, &km_ep);
+    let km_ep_rep = fetch_plain_reports(&mut session, "km-multi-ep");
+    check_universal_honesty("km-multi-ep", &km_ep_sheet, &km_ep_rep, &mut violations);
+    push_if_present(
+        &mut violations,
+        "km-multi-ep",
+        "methods",
+        &km_ep_rep.methods_plain,
+        "Fewer than three active cohorts",
+        "F45 paired multi-status",
+    );
+    push_if_missing(&mut violations, "km-multi-ep", "methods", &km_ep_rep.methods_plain, "paired", "F45 must disclose paired endpoints");
+
+    // F48: Clustering on n=3 skips 17-index consensus; Clustering with consensus_optimal_k + k_means_k=None discloses consensus criterion.
+    let cl_n3 = AnalysisSpec::new(
+        "cl-n3-skip",
+        "mv-n3",
+        AnalysisKind::Multivariate(MultivariateSpec::Clustering {
+            k_means_k: None,
+            distance: ClusterDistance::Euclidean,
+            linkage: ClusterLinkage::Ward,
+            k_sweep_max: Some(5),
+            consensus_optimal_k: true,
+            kmeans_algorithm: KMeansAlgorithm::Lloyd,
+            cluster_direction: ClusterDirection::Rows,
+            cut_height: None,
+            emit_anova_tab: true,
+        }),
+    )
+    .expect("cl_n3");
+    let cl_n3_sheet = exec_spec(&mut session, &cl_n3);
+    let cl_n3_rep = fetch_plain_reports(&mut session, "cl-n3-skip");
+    check_universal_honesty("cl-n3-skip", &cl_n3_sheet, &cl_n3_rep, &mut violations);
+    push_if_missing(&mut violations, "cl-n3-skip", "methods", &cl_n3_rep.methods_plain, "skipped", "F48 skipped consensus on n=3");
+
+    // F49: MultipleImputation with empty predictor_columns lists non-response predictors (never `on ()`).
+    let mi_auto = AnalysisSpec::new(
+        "mi-auto-preds",
+        "mv-mi-auto",
+        AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation {
+            imputations_m: 3,
+            max_iters: 3,
+            seed: 9,
+            response_column: Some(0),
+            predictor_columns: Vec::new(),
+        }),
+    )
+    .expect("mi_auto");
+    let mi_sheet = exec_spec(&mut session, &mi_auto);
+    let mi_rep = fetch_plain_reports(&mut session, "mi-auto-preds");
+    check_universal_honesty("mi-auto-preds", &mi_sheet, &mi_rep, &mut violations);
+    push_if_present(&mut violations, "mi-auto-preds", "methods", &mi_rep.methods_plain, "on ()", "F49 must not print empty predictor list");
+    push_if_missing(&mut violations, "mi-auto-preds", "methods", &mi_rep.methods_plain, "PredA", "F49 must list resolved predictor PredA");
+
+    // F50: DescriptiveStats with run_normality_battery=true, emit_qq_tabs=false emits normal-only Q-Q (not lognormal Q-Q).
+    let desc_spec = AnalysisSpec::new(
+        "desc-norm-qq-only",
+        "col-sign",
+        AnalysisKind::DescriptiveStats(DescriptiveSpec { run_normality_battery: true, emit_qq_tabs: false, ..Default::default() }),
+    )
+    .expect("desc");
+    let desc_sheet = exec_spec(&mut session, &desc_spec);
+    let desc_rep = fetch_plain_reports(&mut session, "desc-norm-qq-only");
+    check_universal_honesty("desc-norm-qq-only", &desc_sheet, &desc_rep, &mut violations);
+    push_if_missing(&mut violations, "desc-norm-qq-only", "methods", &desc_rep.methods_plain, "A normal Q-Q coordinate table", "F50 normal-only Q-Q");
+    push_if_present(&mut violations, "desc-norm-qq-only", "methods", &desc_rep.methods_plain, "lognormal Q-Q", "F50 must not claim lognormal Q-Q");
+
+    // F56: Transform::Math non-log zero_x_substitute + raw AsymmetricEndpoints no-op + RowStatistics Column scope + Simulate outliers.
+    let math_rec = AnalysisSpec::new(
+        "tr-math-rec-zero",
+        "xy-raw",
+        AnalysisKind::Transform(TransformAnalysisSpec::Math {
+            x_transform: Some(MathTransformPreset::Reciprocal),
+            y_transform: None,
+            error_propagation: ErrorPropagationMode::ReplicateEndpoints,
+            pharmacology_preset: None,
+            interchange_xy: false,
+            zero_x_substitute: Some(0.1),
+            asymmetric_ci_policy: AsymmetricCiTransformPolicy::AsymmetricEndpoints,
+        }),
+    )
+    .expect("math_rec");
+    let math_sheet = exec_spec(&mut session, &math_rec);
+    let math_rep = fetch_plain_reports(&mut session, "tr-math-rec-zero");
+    check_universal_honesty("tr-math-rec-zero", &math_sheet, &math_rep, &mut violations);
+    push_if_present(&mut violations, "tr-math-rec-zero", "methods", &math_rep.methods_plain, "prior to logarithmic", "F56 Reciprocal is not log");
+    push_if_present(
+        &mut violations,
+        "tr-math-rec-zero",
+        "methods",
+        &math_rep.methods_plain,
+        "asymmetric endpoints",
+        "F56 raw table asymmetric CI no-op",
+    );
+
+    let row_col = AnalysisSpec::new(
+        "row-col-scope",
+        "col-sign",
+        AnalysisKind::RowStatistics(RowStatisticsSpec { summary: RowSummaryKind::MeanSd, upper_percentile: None }),
+    )
+    .expect("row_col");
+    let row_sheet = exec_spec(&mut session, &row_col);
+    let row_rep = fetch_plain_reports(&mut session, "row-col-scope");
+    check_universal_honesty("row-col-scope", &row_sheet, &row_rep, &mut violations);
+    push_if_missing(&mut violations, "row-col-scope", "methods", &row_rep.methods_plain, "across selected columns", "F56 Column table RowStatistics");
+
+    let sim_out = AnalysisSpec::new(
+        "tr-sim-outliers",
+        "col-sign",
+        AnalysisKind::Transform(TransformAnalysisSpec::Simulate {
+            seed: 5,
+            row_count: 6,
+            replicates: 1,
+            x_min: 0.0,
+            x_max: 1.0,
+            equation_id: String::new(),
+            parameters: Vec::new(),
+            noise: SimulationNoise::None,
+            simulation_mode: Some(SimulationMode::Column(ColumnSimulationSpec {
+                column_means: vec![10.0, 20.0],
+                within_sd: 1.0,
+                outlier_fraction: 0.2,
+                outlier_shift_sd: 5.0,
+                ..Default::default()
+            })),
+        }),
+    )
+    .expect("sim_out");
+    let sim_sheet = exec_spec(&mut session, &sim_out);
+    let sim_rep = fetch_plain_reports(&mut session, "tr-sim-outliers");
+    check_universal_honesty("tr-sim-outliers", &sim_sheet, &sim_rep, &mut violations);
+    push_if_missing(&mut violations, "tr-sim-outliers", "methods", &sim_rep.methods_plain, "outlier contamination", "F56 Simulate outliers");
+
+    // F38: Dirty scoped Kaplan-Meier with MultiplicityMethod::None must NOT claim Bonferroni!
+    let mut dirty_km_doc = session.document().clone();
+    let km_dirty_spec = AnalysisSpec::new(
+        "km-dirty-scoped-none",
+        "srv-3",
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::None, control_column: Some(0), ..Default::default() },
+            mv_time_column: None,
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
+        }),
+    )
+    .expect("km_dirty");
+    dirty_km_doc.add_result_sheet(curvebook_doc::ResultSheet::new(km_dirty_spec).expect("rs")).expect("add");
+    let mut dirty_km_sess = Session::from_document(dirty_km_doc);
+    let dirty_km_txt = exec_report(&mut dirty_km_sess, "km-dirty-scoped-none", "plain", "methods");
+    push_if_missing(
+        &mut violations,
+        "km-dirty-scoped-none",
+        "methods",
+        &dirty_km_txt,
+        "without multiplicity adjustment",
+        "F38 scoped None unadjusted",
+    );
+    push_if_present(&mut violations, "km-dirty-scoped-none", "methods", &dirty_km_txt, "Bonferroni", "F38 scoped None must not claim Bonferroni");
+
+    // F52: Covariance PCA with emit_extra_matrices=true names `centered data`, not `standardized data`.
+    let pca_cov_ex = AnalysisSpec::new(
+        "pca-cov-extra",
+        "mv-mi-auto",
+        AnalysisKind::Multivariate(MultivariateSpec::Pca {
+            standardize: false,
+            parallel_analysis_seed: None,
+            pcr_outcome_column: None,
+            retention_rule: PcaRetentionRule::SelectAll,
+            emit_extra_matrices: true,
+        }),
+    )
+    .expect("pca_cov_ex");
+    let pca_ex_sheet = exec_spec(&mut session, &pca_cov_ex);
+    let pca_ex_rep = fetch_plain_reports(&mut session, "pca-cov-extra");
+    check_universal_honesty("pca-cov-extra", &pca_ex_sheet, &pca_ex_rep, &mut violations);
+    push_if_missing(&mut violations, "pca-cov-extra", "methods", &pca_ex_rep.methods_plain, "centered data", "F52 cov PCA extra matrix label");
+    push_if_present(
+        &mut violations,
+        "pca-cov-extra",
+        "methods",
+        &pca_ex_rep.methods_plain,
+        "standardized data",
+        "F52 cov PCA must not claim standardized",
+    );
+
+    assert_no_violations("honest_models_step5_lane3_edge_regressions", &violations);
+}

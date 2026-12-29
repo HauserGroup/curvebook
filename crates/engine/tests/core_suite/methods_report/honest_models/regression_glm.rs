@@ -137,8 +137,27 @@ fn honest_models_linear_deming_logistic_ba_pb_and_spline_lowess() {
                 push_if_missing(&mut violations, id, scope, txt, "Ordinary least-squares", "OLS must name ordinary least squares");
                 if lspec.effective_fixed_point() == Some((0.0, 0.0)) {
                     push_if_missing(&mut violations, id, scope, txt, "origin", "forced-origin OLS must state origin constraint");
+                    push_if_present(
+                        &mut violations,
+                        id,
+                        scope,
+                        txt,
+                        "slopes and intercepts",
+                        "forced-origin OLS must not claim ANCOVA of intercepts",
+                    );
+                    if lspec.standard_addition {
+                        push_if_present(
+                            &mut violations,
+                            id,
+                            scope,
+                            txt,
+                            "with Fieller CI",
+                            "forced-origin standard-addition must not claim Fieller CI",
+                        );
+                    }
                 } else if lspec.fixed_point.is_some() {
                     push_if_missing(&mut violations, id, scope, txt, "fixed point", "fixed-point OLS must state fixed point");
+                    push_if_present(&mut violations, id, scope, txt, "ANCOVA", "non-origin fixed-point OLS must not claim ANCOVA");
                 }
                 if lspec.standard_addition {
                     push_if_missing(&mut violations, id, scope, txt, "standard-addition", "standard-addition OLS must mention standard addition");
@@ -187,6 +206,16 @@ fn honest_models_linear_deming_logistic_ba_pb_and_spline_lowess() {
                     "included asymptotic standard errors, Wald Z-tests, likelihood-ratio G^2 test against the intercept-only null, asymmetrical profile-likelihood confidence intervals",
                     "separated SimpleLogistic without finite CIs must not claim profile-likelihood CIs were computed",
                 );
+            } else if !sep_flagged {
+                push_if_present(
+                    &mut violations,
+                    id,
+                    scope,
+                    txt,
+                    "Separation or collinearity (",
+                    "healthy non-separated SimpleLogistic must NOT falsely claim separation (F31)",
+                );
+                push_if_missing(&mut violations, id, scope, txt, "DeLong ROC AUC", "healthy SimpleLogistic must report DeLong ROC AUC");
             }
         }
     }
@@ -261,6 +290,17 @@ fn honest_models_linear_deming_logistic_ba_pb_and_spline_lowess() {
             "sp-smooth-df",
             SplineLowessSpec { method: SplineLowessMethod::SmoothingSpline, smoothing_df: Some(6.0), ..Default::default() },
             "df = 6.000",
+        ),
+        (
+            "sp-smooth-df-clamped",
+            SplineLowessSpec {
+                method: SplineLowessMethod::SmoothingSpline,
+                smoothing_df: Some(50.0),
+                plot_x_min: Some(1.0),
+                plot_x_max: Some(10.0),
+                ..Default::default()
+            },
+            "exact interpolating cubic spline limit",
         ),
         (
             "sp-smooth-knots",
@@ -415,23 +455,22 @@ fn check_glm_honesty(case_label: &str, glm: &GlmSpec, sheet: &ResultSheet, repor
         }
     }
 
-    // 2. Non-nested comparison disclosure!
+    // 2. Non-nested / non-estimable nested comparison disclosure!
     if let Some(nc_tab) = tab_by_id(sheet, "glm-nested-comparison")
-        && tab_has_footnote_containing(nc_tab, "omitted")
+        && (tab_has_footnote_containing(nc_tab, "omitted")
+            || sheet.lookup_scalar("Nested F", None).is_some_and(|v| !v.is_finite())
+            || sheet.lookup_scalar("Nested LRT P", None).is_some_and(|v| !v.is_finite()))
     {
         for (scope, txt) in [("full", full_m), ("methods", ms)] {
             let lower = txt.to_ascii_lowercase();
-            let discloses_non_nested = lower.contains("not nested")
+            let discloses_omission = lower.contains("omitted because")
+                || lower.contains("not nested")
                 || lower.contains("non-nested")
                 || lower.contains("lrt omitted")
-                || lower.contains("f-test omitted")
-                || lower.contains("quasi-f test omitted")
-                || lower.contains("comparison was omitted");
-            if txt.contains("Nested model comparison tested a reduced formula via Extra-SS F or likelihood-ratio deviance test")
-                && !discloses_non_nested
-            {
+                || lower.contains("f-test omitted");
+            if !discloses_omission || lower.contains("nested model comparison tested a reduced formula") {
                 violations.push(format!(
-                    "[{case_label}][{scope}][glm_non_nested] glm-nested-comparison omitted the nested F/LRT test (footnote: {:?}), but methods prose still claims it tested via Extra-SS F or LRT:\n{txt}",
+                    "[{case_label}][{scope}][glm_non_nested] glm-nested-comparison omitted the nested F/LRT test (footnote: {:?}), but methods prose failed to disclose omission or claimed it ran:\n{txt}",
                     nc_tab.footnotes
                 ));
             }
@@ -537,12 +576,20 @@ fn check_glm_honesty(case_label: &str, glm: &GlmSpec, sheet: &ResultSheet, repor
         }
     }
 
-    // 8. Logistic separation honesty: if separation was detected, prose should disclose separation/ridge safeguard.
-    if glm.family == GlmFamily::Logistic && tab_by_id(sheet, "glm-logistic-params").is_some_and(|t| tab_has_footnote_containing(t, "separation")) {
+    // 8. Logistic separation honesty (bidirectional — catches both omission AND false separation on healthy fits, F30!):
+    if glm.family == GlmFamily::Logistic {
+        let sep_detected = tab_by_id(sheet, "glm-logistic-params").is_some_and(|t| tab_has_footnote_containing(t, "separation"));
         for (scope, txt) in [("full", full_m), ("methods", ms)] {
-            if !txt.to_ascii_lowercase().contains("separation") {
+            let low = txt.to_ascii_lowercase();
+            if sep_detected {
+                if !low.contains("separation") {
+                    violations.push(format!(
+                        "[{case_label}][{scope}][glm_logistic_separation] Logistic GLM detected separation (ridge safeguard applied) on ResultSheet, but methods prose omits separation disclosure:\n{txt}"
+                    ));
+                }
+            } else if low.contains("separation was detected") || low.contains("ridge-penalized safeguard") {
                 violations.push(format!(
-                    "[{case_label}][{scope}][glm_logistic_separation] Logistic GLM detected separation (ridge safeguard applied) on ResultSheet, but methods prose omits separation disclosure:\n{txt}"
+                    "[{case_label}][{scope}][glm_logistic_false_separation] Healthy non-separated Logistic GLM falsely claimed separation/ridge safeguard (F30):\n{txt}"
                 ));
             }
         }

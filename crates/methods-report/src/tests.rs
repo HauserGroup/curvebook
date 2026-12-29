@@ -628,20 +628,22 @@ fn survival_scoped_posthoc_and_contingency_and_trimmed_means_reports_match_execu
             }),
         )?)
     };
-    for bad_method in [MultiplicityMethod::TukeyHsd, MultiplicityMethod::GamesHowell, MultiplicityMethod::Scheffe, MultiplicityMethod::None] {
+    for (method, expected) in [
+        (MultiplicityMethod::TukeyHsd, "Bonferroni FWER adjustment"),
+        (MultiplicityMethod::GamesHowell, "Bonferroni FWER adjustment"),
+        (MultiplicityMethod::Scheffe, "Bonferroni FWER adjustment"),
+        (MultiplicityMethod::None, "without multiplicity adjustment"),
+    ] {
         for mult in [
-            MultiplicitySpec { method: bad_method, selected_pairs: Some(vec![(0, 1), (0, 2)]), ..MultiplicitySpec::default() },
-            MultiplicitySpec { method: bad_method, control_column: Some(0), ..MultiplicitySpec::default() },
+            MultiplicitySpec { method, selected_pairs: Some(vec![(0, 1), (0, 2)]), ..MultiplicitySpec::default() },
+            MultiplicitySpec { method, control_column: Some(0), ..MultiplicitySpec::default() },
         ] {
             let mut doc = ProjectDocument::default();
             doc.add_data_sheet(surv_ds.clone())?;
             let spec = mk_km_spec("km-res", mult)?;
             doc.add_result_sheet(ResultSheet::new(spec)?)?;
             let report = generate_methods_report_with_scope(&doc, &SheetId::new("km-res"), ReportFormat::PlainText, ReportScope::Methods)?;
-            assert!(
-                report.contains("Bonferroni FWER adjustment"),
-                "Scoped survival with {bad_method:?} must report Bonferroni FWER adjustment:\n{report}"
-            );
+            assert!(report.contains(expected), "Scoped survival with {method:?} must report `{expected}`:\n{report}");
         }
     }
     // Live executed KM ControlVsAll with Dunnett confirms Bonferroni fallback parity.
@@ -1453,7 +1455,7 @@ fn descriptive_methods_report_standard_presets_and_custom_subset() -> Result<(),
 }
 
 #[test]
-fn survival_cox_non_nested_and_km_single_cohort_rmst_honesty() -> Result<(), Box<dyn std::error::Error>> {
+fn cox_non_nested_lrt_omission_is_honest() -> Result<(), Box<dyn std::error::Error>> {
     use curvebook_doc::{ModelFormulaSpec, SurvivalAnalysisSpec};
     let mut doc = ProjectDocument::new("Survival Sibling Honesty")?;
     let ds = DataSheet::new("col-1", "Data", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4)?))?;

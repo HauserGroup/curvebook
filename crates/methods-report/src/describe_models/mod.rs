@@ -1,15 +1,14 @@
 //! Contingency, survival, competing-risks, diagnostic, GLM, and multivariate narratives.
 
-use std::fmt::Write as _;
+mod multivariate;
 
 use curvebook_doc::{
-    AnalysisSpec, ClusterDirection, ClusterDistance, ClusterLinkage, CmhSpec, CompetingRisksSpec, ContingencyMethod, ContingencySpec,
-    CorrelationMethod, CoxTieMethod, DataSheet, GlmDispersionMode, GlmFamily, GlmSpec, GlmWeightSpec, KMeansAlgorithm, KappaWeighting,
-    MultiplicityMethod, MultiplicitySpec, MultivariateSpec, PassingBablokSpec, PcaRetentionRule, RegressionCiMethod, ResultCell, ResultSheet,
-    ResultStatus, RocCiMethod, RocSpec, RuntimePValueMethod, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, TableArchetype,
+    AnalysisSpec, CmhSpec, CompetingRisksSpec, ContingencyMethod, ContingencySpec, CoxTieMethod, DataSheet, KappaWeighting, MultiplicityMethod,
+    MultiplicitySpec, PassingBablokSpec, RegressionCiMethod, ResultCell, ResultSheet, ResultTab, RocCiMethod, RocSpec, RuntimePValueMethod,
+    SurvivalAnalysisSpec, SurvivalOtherValuePolicy, TableArchetype,
 };
-use curvebook_math::SafeClamp;
 
+pub(super) use self::multivariate::{describe_glm, describe_multivariate};
 use super::describe_groups::{describe_multiplicity_runs, describe_non_anova_multiplicity_runs};
 use super::{
     ReportBlock, TextRun, code, column_title_at, format_exact_float, math_pm, multiplicity_adjustment_clause, para, plain, plain_para,
@@ -22,9 +21,23 @@ pub(super) fn describe_competing_risks(s: &CompetingRisksSpec, res: &ResultSheet
     } else {
         "linear symmetric Wald confidence intervals clipped to [0, 1]"
     };
+    let (eff_censored, eff_primary) = match source_ds.map(|ds| &ds.archetype) {
+        Some(TableArchetype::Survival(tbl))
+            if s.competing_event_code.is_none()
+                && (s.censored_code - 0.0).abs() <= 1e-9
+                && (s.primary_event_code - 1.0).abs() <= 1e-9
+                && (tbl.censored_code != 0 || tbl.event_code != 1) =>
+        {
+            #[allow(clippy::cast_precision_loss)]
+            {
+                (tbl.censored_code as f64, tbl.event_code as f64)
+            }
+        }
+        _ => (s.censored_code, s.primary_event_code),
+    };
     let gray_clause = if !res.is_computed_readable() || res.tabs.iter().any(|t| t.id == "cr-gray-test") {
         format!(
-            " Between-group equality of primary-event CIFs was evaluated using Gray's K-sample weighted subdistribution test (Gray 1988; Fine & Gray 1999) with weight exponent rho = {}.",
+            " Between-group equality of primary- and competing-event CIFs was evaluated using Gray's K-sample weighted subdistribution test (Gray 1988; Fine & Gray 1999) with weight exponent rho = {}.",
             format_exact_float(s.gray_rho)
         )
     } else {
@@ -32,8 +45,8 @@ pub(super) fn describe_competing_risks(s: &CompetingRisksSpec, res: &ResultSheet
     };
     let mut runs = vec![plain(format!(
         "Cumulative incidence functions (CIF) in the presence of competing risks were estimated nonparametrically via the Aalen-Johansen estimator (Aalen & Johansen 1978) with Greenwood/Marubini-Valsecchi standard errors and {ci_desc}, encoding censored = {}, primary event = {}, and competing event = {}.{gray_clause}",
-        format_exact_float(s.censored_code),
-        format_exact_float(s.primary_event_code),
+        format_exact_float(eff_censored),
+        format_exact_float(eff_primary),
         s.competing_event_code.map_or_else(|| String::from("all other non-censored codes"), format_exact_float),
     ))];
     for (label, col) in [(" Time column: ", s.time_column), (" Status column: ", s.status_column), (" Group column: ", s.group_column)] {
@@ -150,11 +163,11 @@ pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, sou
         ContingencyMethod::PearsonChiSquare { .. } => String::from("Pearson's chi-square contingency test"),
         ContingencyMethod::LikelihoodRatioG2 => String::from("Likelihood-ratio G-squared contingency test"),
         ContingencyMethod::FisherExact => match res.runtime_p_value_method() {
-            Some(curvebook_doc::RuntimePValueMethod::MonteCarloPermutation { evaluations, seed }) => {
+            Some(RuntimePValueMethod::MonteCarloPermutation { evaluations, seed }) => {
                 let seed_clause = seed.map_or_else(String::new, |val| format!(", seed = {val}"));
                 format!("Fisher's exact test evaluated by deterministic Monte Carlo permutation ({evaluations} draws{seed_clause})")
             }
-            Some(curvebook_doc::RuntimePValueMethod::AsymptoticChiSquare) => {
+            Some(RuntimePValueMethod::AsymptoticChiSquare) => {
                 let reason = if res.checklist.iter().any(|c| c.assumption == "Fisher exact large-table fallback") {
                     "because the table exceeds 4,096 cells"
                 } else if let Some(item) = res.checklist.iter().find(|c| c.assumption == "Fisher exact large-N fallback") {
@@ -231,7 +244,7 @@ fn append_custom_status_coding_run(
     }
 }
 
-fn nested_comparison_omitted_reason(tab: &curvebook_doc::ResultTab) -> Option<&'static str> {
+pub(super) fn nested_comparison_omitted_reason(tab: &ResultTab) -> Option<&'static str> {
     tab.footnotes.iter().find_map(|f| {
         let fl = f.to_ascii_lowercase();
         if fl.contains("not nested") || fl.contains("strictly nested") {
@@ -252,6 +265,7 @@ fn build_km_comparison_sentence(
     log_rank_mantel_cox: bool,
     gehan_breslow_wilcoxon: bool,
     trend_test: bool,
+    paired_multi_endpoints: bool,
     res: &ResultSheet,
     est_cohorts: Option<usize>,
 ) -> (String, bool) {
@@ -261,17 +275,17 @@ fn build_km_comparison_sentence(
     let has_lr_executed = if up_to_date {
         cmp_tab.is_some_and(|t| t.row_labels.iter().any(|l| l.to_ascii_lowercase().contains("mantel-cox")))
     } else {
-        log_rank_mantel_cox && est_cohorts.is_none_or(|k| k >= 2)
+        log_rank_mantel_cox && !paired_multi_endpoints && est_cohorts.is_none_or(|k| k >= 2)
     };
     let has_gbw_executed = if up_to_date {
         cmp_tab.is_some_and(|t| t.row_labels.iter().any(|l| l.to_ascii_lowercase().contains("gehan-breslow")))
     } else {
-        gehan_breslow_wilcoxon && est_cohorts.is_none_or(|k| k >= 2)
+        gehan_breslow_wilcoxon && !paired_multi_endpoints && est_cohorts.is_none_or(|k| k >= 2)
     };
     let has_trend_executed = if up_to_date {
         cmp_tab.is_some_and(|t| t.row_labels.iter().any(|l| l.to_ascii_lowercase().contains("trend")))
     } else {
-        trend_test && est_cohorts.is_none_or(|k| k >= 3)
+        trend_test && !paired_multi_endpoints && est_cohorts.is_none_or(|k| k >= 3)
     };
     let tests: Vec<&str> = [
         (has_lr_executed, "Mantel-Cox log-rank test"),
@@ -281,7 +295,7 @@ fn build_km_comparison_sentence(
     .into_iter()
     .filter_map(|(on, lbl)| on.then_some(lbl))
     .collect();
-    let hr_clause = if (up_to_date && has_hr_tab) || (!up_to_date && est_cohorts.is_none_or(|k| k >= 2)) {
+    let hr_clause = if (up_to_date && has_hr_tab) || (!up_to_date && !paired_multi_endpoints && est_cohorts.is_none_or(|k| k >= 2)) {
         ", and hazard ratios (log-rank and Mantel-Haenszel for two cohorts)"
     } else {
         ""
@@ -289,12 +303,17 @@ fn build_km_comparison_sentence(
     let is_single_cohort = if up_to_date {
         cmp_tab.is_none()
             && !has_hr_tab
-            && est_cohorts.map_or_else(|| res.tabs.iter().find(|t| t.id == "survival-summary").is_some_and(|t| t.rows.len() <= 1), |k| k <= 1)
+            && !paired_multi_endpoints
+            && est_cohorts.map_or_else(|| res.tabs.iter().find(|t| t.id == "km-summary").is_some_and(|t| t.rows.len() <= 1), |k| k <= 1)
     } else {
-        est_cohorts.is_some_and(|k| k <= 1)
+        !paired_multi_endpoints && est_cohorts.is_some_and(|k| k <= 1)
     };
     let sentence = if !tests.is_empty() {
         format!(" Survival curves were compared via {}, reporting median survival times, numbers at risk{hr_clause}.", tests.join(", "))
+    } else if paired_multi_endpoints {
+        String::from(
+            " Multiple endpoints on the same subjects were summarized with median survival times and numbers at risk without independent inter-cohort hypothesis testing.",
+        )
     } else if is_single_cohort {
         String::from(" A single cohort was summarized with median survival times and numbers at risk without inter-cohort hypothesis testing.")
     } else {
@@ -318,12 +337,15 @@ fn append_km_optional_blocks(
             if let Some(mr_tab) = res.tabs.iter().find(|t| t.id == "km-median-ratio") {
                 let has_finite_ratio =
                     mr_tab.rows.iter().any(|r| r.iter().any(|c| matches!(c, ResultCell::Number { value, .. } if value.is_finite())));
-                if has_finite_ratio {
-                    runs.push(plain(" Ratio of median survival times with confidence interval was computed."));
-                } else {
-                    runs.push(plain(
+                let has_ci = mr_tab.rows.iter().any(|r| r.iter().any(|c| matches!(c, ResultCell::ConfidenceInterval { .. })));
+                match (has_finite_ratio, has_ci) {
+                    (true, true) => runs.push(plain(" Ratio of median survival times with confidence interval was computed.")),
+                    (true, false) => runs.push(plain(
+                        " Ratio of median survival times was computed; its confidence interval was omitted because at least one cohort's median survival confidence interval was open-ended.",
+                    )),
+                    (false, _) => runs.push(plain(
                         " Ratio of median survival times was requested but unavailable because at least one cohort did not reach 50% survival.",
-                    ));
+                    )),
                 }
             }
         } else if est_cohorts.is_none_or(|k| k == 2) {
@@ -380,11 +402,13 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
                 "linear Greenwood standard-error confidence intervals"
             };
             let up_to_date = res.is_computed_readable();
+            let multi_status = mv_status_columns.len() >= 2;
+            let paired_multi_endpoints = multi_status && mv_group_column.is_none() && mv_group_columns.is_empty();
             let est_cohorts = source_ds.map(|ds| {
                 SurvivalAnalysisSpec::km_effective_cohort_count(ds, &res.analysis.selected_data_sets, *mv_group_column, mv_group_columns, false)
             });
             let (comparison_sentence, is_single_cohort) =
-                build_km_comparison_sentence(*log_rank_mantel_cox, *gehan_breslow_wilcoxon, *trend_test, res, est_cohorts);
+                build_km_comparison_sentence(*log_rank_mantel_cox, *gehan_breslow_wilcoxon, *trend_test, paired_multi_endpoints, res, est_cohorts);
 
             let mut runs = vec![plain(format!(
                 "Time-to-event distributions with right-censoring were estimated by the Kaplan-Meier product-limit method using {ci_mode}.{comparison_sentence}"
@@ -408,11 +432,23 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
                 multiplicity.method != MultiplicityMethod::None || multiplicity.selected_pairs.is_some() || multiplicity.control_column.is_some();
             if up_to_date && !res.tabs.iter().any(|t| t.id == "survival-pairwise") {
                 if has_explicit_multiplicity {
-                    runs.push(plain(" Fewer than three active cohorts were analyzed, so pairwise log-rank post-hoc comparisons were not computed."));
+                    if paired_multi_endpoints {
+                        runs.push(plain(
+                            " Multiple endpoints on the same subjects are paired rather than independent cohorts, so independent pairwise log-rank post-hoc comparisons were not computed.",
+                        ));
+                    } else if multi_status {
+                        runs.push(plain(
+                            " Fewer than three active groups per endpoint were analyzed, so pairwise log-rank post-hoc comparisons were not computed.",
+                        ));
+                    } else {
+                        runs.push(plain(
+                            " Fewer than three active cohorts were analyzed, so pairwise log-rank post-hoc comparisons were not computed.",
+                        ));
+                    }
                 }
             } else if up_to_date || has_explicit_multiplicity || est_cohorts.is_none_or(|k| k >= 3) {
                 let effective_mult = MultiplicitySpec {
-                    threshold: multiplicity.effective_significance_alpha(res.analysis.confidence_level.alpha()),
+                    threshold: crate::clean_alpha_cutoff(multiplicity.effective_significance_alpha(res.analysis.confidence_level.alpha())),
                     ..multiplicity.clone()
                 };
                 runs.extend(describe_survival_pairwise_runs(&effective_mult, source_ds, res.analysis.level_numbering.first()));
@@ -497,6 +533,9 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
 
 fn append_survival_scoped_adjustment(runs: &mut Vec<TextRun>, mult: &MultiplicitySpec, thresh: &str) {
     match mult.method {
+        MultiplicityMethod::None => {
+            runs.push(plain(" were reported without multiplicity adjustment."));
+        }
         MultiplicityMethod::FisherLsd => {
             runs.push(plain(" reported unadjusted Fisher's LSD P values without familywise error control."));
         }
@@ -528,7 +567,7 @@ pub(super) fn describe_survival_pairwise_runs(
     }
     if let Some(control_column) = mult.effective_control_column() {
         // Cohorts are levels on a Multiple Variables table and columns on a Survival table.
-        let is_mv = matches!(source_ds.map(|ds| &ds.archetype), Some(curvebook_doc::TableArchetype::MultipleVariables(_)));
+        let is_mv = matches!(source_ds.map(|ds| &ds.archetype), Some(TableArchetype::MultipleVariables(_)));
         let control = match cohorts.and_then(|n| n.label(control_column)) {
             Some(label) => label,
             None if is_mv => format!("Group {}", control_column + 1),
@@ -569,7 +608,7 @@ pub(super) fn describe_survival_pairwise_runs(
     runs
 }
 
-fn tab_first_row_text<'a>(res: &'a ResultSheet, tab_id: &str, header: &str) -> Option<&'a str> {
+pub(super) fn tab_first_row_text<'a>(res: &'a ResultSheet, tab_id: &str, header: &str) -> Option<&'a str> {
     let tab = res.tabs.iter().find(|t| t.id == tab_id)?;
     let col_idx = tab.column_headers.iter().position(|h| h == header)?;
     match tab.rows.first()?.get(col_idx) {
@@ -620,366 +659,4 @@ pub(super) fn describe_roc(s: &RocSpec, res: &ResultSheet) -> Vec<ReportBlock> {
     vec![ReportBlock::Paragraph(vec![plain(format!(
         "Diagnostic discrimination was quantified via Receiver Operating Characteristic (ROC) curve analysis, computing sensitivity, specificity, an exploratory (post-selection) Youden's J cutpoint, and area under the curve (AUC) with confidence intervals via {ci_method}{p_clause}.{prespec_clause}{optimism_clause}"
     ))])]
-}
-
-fn tab_has_footnote_containing(res: &ResultSheet, tab_id: &str, needle: &str) -> bool {
-    let needle_low = needle.to_ascii_lowercase();
-    res.tabs.iter().find(|t| t.id == tab_id).is_some_and(|t| t.footnotes.iter().any(|f| f.to_ascii_lowercase().contains(&needle_low)))
-}
-
-fn glm_aliased_predictors(res: &ResultSheet) -> Vec<String> {
-    let mut aliased = Vec::new();
-    for tab in &res.tabs {
-        if !matches!(tab.id.as_str(), "glm-linear-params" | "glm-logistic-params" | "glm-poisson-params" | "glm-negbin-params") {
-            continue;
-        }
-        for (idx, row) in tab.rows.iter().enumerate() {
-            let is_aliased = row.iter().any(|c| matches!(c, ResultCell::Text(t) if t.eq_ignore_ascii_case("Aliased")));
-            if is_aliased && let Some(lbl) = tab.row_labels.get(idx) {
-                aliased.push(lbl.clone());
-            }
-        }
-    }
-    aliased
-}
-
-fn append_glm_nested_comparison_runs(s: &GlmSpec, res: &ResultSheet, runs: &mut Vec<TextRun>) {
-    if s.nested_comparison.is_none() {
-        return;
-    }
-    let nc_tab = if res.is_computed_readable() { res.tabs.iter().find(|t| t.id == "glm-nested-comparison") } else { None };
-    let is_quasi = (s.family == GlmFamily::Poisson && s.dispersion_mode == GlmDispersionMode::QuasiPoisson)
-        || nc_tab.is_some_and(|t| {
-            t.title.to_ascii_lowercase().contains("quasi") || t.row_labels.iter().any(|l| l.contains("QAICc") || l.contains("Quasi-F"))
-        });
-    let omitted_reason = nc_tab.and_then(nested_comparison_omitted_reason);
-    if let Some(reason) = omitted_reason {
-        let (test_lbl, ic_lbl) = if is_quasi {
-            ("quasi-Poisson deviance Quasi-F test", "Delta QAICc")
-        } else if s.family == GlmFamily::Linear {
-            ("Extra-SS F-test", "Delta AICc")
-        } else {
-            ("likelihood-ratio deviance test", "Delta AICc")
-        };
-        runs.push(plain(format!(
-            " Nested {test_lbl} against the reduced formula was omitted because {reason}; candidate models were compared via {ic_lbl} instead."
-        )));
-    } else if is_quasi {
-        runs.push(plain(" Nested model comparison tested a reduced formula via the quasi-Poisson deviance Quasi-F test and Delta QAICc."));
-    } else if s.family == GlmFamily::Linear {
-        runs.push(plain(" Nested model comparison tested a reduced formula via the Extra-SS F-test and Delta AICc."));
-    } else {
-        runs.push(plain(" Nested model comparison tested a reduced formula via the likelihood-ratio deviance test and Delta AICc."));
-    }
-}
-
-pub(super) fn describe_glm(s: &GlmSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
-    let up_to_date = res.is_computed_readable();
-    let nb_poisson_limit = s.family == GlmFamily::NegativeBinomial
-        && up_to_date
-        && (res.lookup_scalar("Poisson limit reached", None).is_some_and(|v| v == 1.0)
-            || tab_has_footnote_containing(res, "glm-negbin-params", "Poisson limit"));
-    let logistic_separation = s.family == GlmFamily::Logistic
-        && up_to_date
-        && (tab_has_footnote_containing(res, "glm-logistic-params", "separation")
-            || res.checklist.iter().any(|c| c.assumption.to_ascii_lowercase().contains("separation")));
-    let logistic_has_roc = !up_to_date || res.lookup_scalar("ROC AUC", None).is_some_and(f64::is_finite);
-
-    let family_desc = match s.family {
-        GlmFamily::Linear => {
-            "ordinary least-squares multiple linear regression (with F-test, adjusted R^2, AICc, Durbin-Watson autocorrelation, and Cook's distance)"
-        }
-        GlmFamily::Logistic => {
-            if logistic_has_roc {
-                "multiple logistic regression via iteratively reweighted least squares (reporting log-odds beta, Wald z, odds ratios with CIs, McFadden/Nagelkerke/Tjur pseudo-R^2, Hosmer-Lemeshow goodness of fit, and ROC AUC)"
-            } else {
-                "multiple logistic regression via iteratively reweighted least squares (reporting log-odds beta, Wald z, odds ratios with CIs, McFadden/Nagelkerke/Tjur pseudo-R^2, and Hosmer-Lemeshow goodness of fit)"
-            }
-        }
-        GlmFamily::Poisson => {
-            "log-link Poisson regression via iteratively reweighted least squares (reporting incidence rate ratios with CIs, deviance, AICc, and Pearson dispersion)"
-        }
-        GlmFamily::NegativeBinomial if nb_poisson_limit => {
-            "log-link Negative Binomial (NB2) regression via alternating iteratively reweighted least squares and profile-likelihood dispersion estimation (reporting incidence rate ratios with CIs, deviance, AICc, and boundary-mixture Poisson-vs-NB likelihood ratio test)"
-        }
-        GlmFamily::NegativeBinomial => {
-            "log-link Negative Binomial (NB2) regression via alternating iteratively reweighted least squares and profile-likelihood dispersion estimation (reporting theta with SE, incidence rate ratios with CIs, deviance, AICc, and boundary-mixture Poisson-vs-NB likelihood ratio test)"
-        }
-    };
-    let resp_lbl = column_title_at(source_ds, s.response_column);
-    let vif_note = if s.compute_vif { " Predictor multicollinearity was evaluated using Variance Inflation Factors (VIF)." } else { "" };
-    let mut runs = vec![plain("Multivariable modeling of response "), code(resp_lbl), plain(" on predictors (")];
-    push_code_list(&mut runs, s.predictor_columns.iter().map(|&c| column_title_at(source_ds, c)));
-    runs.push(plain(format!(") used {family_desc}.{vif_note}")));
-    if nb_poisson_limit {
-        runs.push(plain(
-            " No overdispersion was detected, so profile-likelihood estimation reached the Poisson limit (theta -> inf; SE(theta) omitted) and estimates match the Poisson GLM fallback.",
-        ));
-    }
-    if logistic_separation {
-        runs.push(plain(
-            " Complete or quasi-complete separation was detected; unpenalized MLE did not converge, so a ridge-penalized safeguard was applied.",
-        ));
-    } else if up_to_date && s.family != GlmFamily::Linear && res.lookup_scalar("Converged", None).is_some_and(|v| v == 0.0) {
-        runs.push(plain(
-            " IRLS estimation did not converge within the maximum iteration limit; parameter estimates and Wald inference may be unreliable.",
-        ));
-    }
-    if up_to_date {
-        let aliased = glm_aliased_predictors(res);
-        if !aliased.is_empty() {
-            runs.push(plain(" Rank-deficient / collinear predictor(s) were aliased and omitted from estimation ("));
-            push_code_list(&mut runs, aliased);
-            runs.push(plain(")."));
-        } else if res.tabs.iter().any(|t| {
-            matches!(t.id.as_str(), "glm-linear-params" | "glm-logistic-params" | "glm-poisson-params" | "glm-negbin-params")
-                && t.footnotes.iter().any(|f| f.to_ascii_lowercase().contains("aliased"))
-        }) {
-            runs.push(plain(" Collinear predictor(s) were aliased and omitted from estimation due to rank deficiency."));
-        }
-    }
-    match s.weights {
-        GlmWeightSpec::None => {}
-        GlmWeightSpec::Scheme(_) => runs.push(plain(" Weighted least squares (WLS) used analytical observation weighting.")),
-        GlmWeightSpec::Column(col) => {
-            runs.push(plain(" Weighted estimation used explicit observation weights from "));
-            runs.push(code(column_title_at(source_ds, col)));
-            runs.push(plain("."));
-        }
-    }
-    match s.dispersion_mode {
-        GlmDispersionMode::Canonical => {}
-        GlmDispersionMode::QuasiPoisson if s.family == GlmFamily::Poisson => {
-            runs.push(plain(" Overdispersion was adjusted using quasi-Poisson Pearson chi-square dispersion scaling (phi_hat = X^2 / df)."));
-        }
-        GlmDispersionMode::QuasiPoisson => {}
-        GlmDispersionMode::RobustSandwich => {
-            runs.push(plain(" Standard errors used Huber-White heteroscedasticity-consistent sandwich covariance."));
-        }
-    }
-    if s.ci_method == RegressionCiMethod::ProfileLikelihood {
-        if s.family == GlmFamily::Linear {
-            runs.push(plain(" Parameter confidence intervals used Student-t intervals."));
-        } else {
-            let tab_id = match s.family {
-                GlmFamily::Logistic => "glm-logistic-ratios",
-                GlmFamily::NegativeBinomial => "glm-negbin-ratios",
-                GlmFamily::Linear | GlmFamily::Poisson => "glm-poisson-ratios",
-            };
-            let tab_ci = if up_to_date { tab_first_row_text(res, tab_id, "CI method") } else { None };
-            let used_profile = match tab_ci {
-                Some("Profile likelihood") => true,
-                Some("Wald") => false,
-                _ => s.dispersion_mode != GlmDispersionMode::RobustSandwich && !logistic_separation,
-            };
-            if used_profile {
-                runs.push(plain(" Parameter confidence intervals used Venzon-Moolgavkar profile likelihood."));
-            } else {
-                runs.push(plain(" Parameter confidence intervals used asymptotic Wald intervals."));
-            }
-        }
-    }
-    if s.formula.is_some() {
-        runs.push(plain(" An explicit model formula specified intercept, interaction, or nonlinear predictor terms."));
-    }
-    append_glm_nested_comparison_runs(s, res, &mut runs);
-    if s.family == GlmFamily::Logistic
-        && let Some(cut) = s.classification_cutoff
-    {
-        runs.push(plain(format!(" Logistic classification used probability cutoff {}.", format_exact_float(cut))));
-    }
-    if s.emit_influence_diagnostics {
-        runs.push(plain(" Row-level leverage (h_ii), Cook's D, DFBETAs, and residual diagnostics were emitted."));
-    }
-    vec![ReportBlock::Paragraph(runs)]
-}
-
-fn resolve_mi_effective_settings(res: &ResultSheet, requested_m: usize, requested_iters: usize) -> (usize, usize) {
-    let scalar_m = res.lookup_scalar("Imputations (m)", None).filter(|v| v.is_finite() && *v >= 1.0).map(|v| v.round() as usize);
-    let scalar_iters = res.lookup_scalar("Max iterations", None).filter(|v| v.is_finite() && *v >= 1.0).map(|v| v.round() as usize);
-    if let (Some(m), Some(iters)) = (scalar_m, scalar_iters) {
-        return (m, iters);
-    }
-    if matches!(res.status, ResultStatus::Failed { .. }) {
-        return (requested_m, requested_iters);
-    }
-    (requested_m.clamp_or_lo(2, 50), requested_iters.clamp_or_lo(1, 100))
-}
-
-pub(super) fn describe_multivariate(s: &MultivariateSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
-    match s {
-        MultivariateSpec::Pca { standardize, parallel_analysis_seed, pcr_outcome_column, retention_rule, emit_extra_matrices } => {
-            let matrix_kind =
-                if *standardize { "standardized correlation matrix (z-scored variables)" } else { "unstandardized sample covariance matrix" };
-            let kaiser_desc = if *standardize {
-                "the Kaiser criterion (eigenvalue >= 1)"
-            } else {
-                "the mean-eigenvalue Kaiser criterion (eigenvalue > trace(Cov) / p)"
-            };
-            let pa_note = match retention_rule {
-                PcaRetentionRule::KaiserOrParallel => match parallel_analysis_seed {
-                    Some(seed) => {
-                        format!(" Component retention combined {kaiser_desc} with Horn's parallel analysis at the 95th percentile (RNG seed {seed}).")
-                    }
-                    None => format!(" Component retention was evaluated using {kaiser_desc}."),
-                },
-                PcaRetentionRule::EigenvalueCutoff(cut) => {
-                    format!(" Component retention kept all principal components with eigenvalue > {}.", format_exact_float(*cut))
-                }
-                PcaRetentionRule::FixedCount(n) => format!(" Component retention kept the leading {n} principal component(s)."),
-                PcaRetentionRule::CumulativeVariancePercent(pct) => {
-                    format!(" Component retention kept the minimal prefix explaining >= {}% cumulative variance.", format_exact_float(*pct))
-                }
-                PcaRetentionRule::SelectAll => String::from(" All non-trivial principal components were retained."),
-            };
-            let pa_extra = if !matches!(retention_rule, PcaRetentionRule::KaiserOrParallel)
-                && let Some(seed) = parallel_analysis_seed
-            {
-                format!(" Horn's parallel analysis 95th-percentile reference thresholds were additionally evaluated (RNG seed {seed}).")
-            } else {
-                String::new()
-            };
-            let extra_note = if *emit_extra_matrices {
-                " Extended diagnostic matrices (standardized data, covariance/correlation, squared cosines, and variable contributions) were emitted."
-            } else {
-                ""
-            };
-            let prose = if let Some(outcome_col) = pcr_outcome_column {
-                let outcome_name = column_title_at(source_ds, *outcome_col);
-                vec![
-                    plain(format!(
-                        "Principal component regression (PCR) decomposed the predictor {matrix_kind} across complete multivariate rows while strictly excluding outcome "
-                    )),
-                    code(&outcome_name),
-                    plain(format!(
-                        " (column {}) to prevent target leakage.{pa_note}{pa_extra}{extra_note} Retained orthogonal component scores were then regressed on ",
-                        outcome_col + 1
-                    )),
-                    code(outcome_name),
-                    plain(" by ordinary least squares and back-transformed onto the original predictor scale."),
-                ]
-            } else {
-                vec![plain(format!(
-                    "Principal component analysis (PCA) decomposed the {matrix_kind} across complete multivariate rows.{pa_note}{pa_extra}{extra_note}"
-                ))]
-            };
-            vec![ReportBlock::Paragraph(prose)]
-        }
-        MultivariateSpec::CorrelationMatrix { spearman_rank, method } => {
-            let resolved = CorrelationMethod::resolve(*spearman_rank, *method);
-            let corr_kind = match resolved {
-                CorrelationMethod::Pearson => "Pearson product-moment correlation (r)",
-                CorrelationMethod::Spearman => "Spearman rank correlation (rho)",
-                CorrelationMethod::KendallTauB => "Kendall's tau-b tie-adjusted rank correlation (Kendall 1938, 1945)",
-            };
-            let p_method_clause = if resolved == CorrelationMethod::Spearman {
-                match res.runtime_p_value_method() {
-                    Some(RuntimePValueMethod::ExactConditionalPermutation) => " (exact permutation P values)",
-                    Some(RuntimePValueMethod::AsymptoticStudentT) => " (asymptotic Student-t P-value approximation)",
-                    Some(RuntimePValueMethod::MixedExactAndAsymptotic) => {
-                        " (exact permutation for small untied pairs and asymptotic Student-t approximation for larger or tied pairs)"
-                    }
-                    _ => "",
-                }
-            } else {
-                ""
-            };
-            vec![ReportBlock::Paragraph(vec![plain(format!(
-                "Pairwise associations were quantified via {corr_kind}{p_method_clause} using pairwise complete observations, with upper-triangle P values adjusted for false discovery rate via the Benjamini-Hochberg procedure."
-            ))])]
-        }
-        MultivariateSpec::Clustering {
-            k_means_k,
-            distance,
-            linkage,
-            k_sweep_max,
-            consensus_optimal_k,
-            kmeans_algorithm,
-            cluster_direction,
-            cut_height,
-            emit_anova_tab,
-        } => {
-            let dist_desc = match distance {
-                ClusterDistance::Euclidean => "Euclidean distance",
-                ClusterDistance::Manhattan => "Manhattan (L1) distance",
-                ClusterDistance::Pearson => "Pearson correlation dissimilarity (1 - r)",
-                ClusterDistance::Cosine => "cosine dissimilarity (1 - cos)",
-            };
-            let link_desc = match linkage {
-                ClusterLinkage::Ward => "Ward.D2 minimum-variance",
-                ClusterLinkage::Complete => "complete (furthest-neighbor)",
-                ClusterLinkage::Single => "single (nearest-neighbor)",
-                ClusterLinkage::Upgma => "UPGMA (unweighted average)",
-                ClusterLinkage::Wpgma => "WPGMA (weighted average)",
-                ClusterLinkage::Centroid => "UPGMC centroid",
-                ClusterLinkage::Median => "WPGMC median",
-            };
-            let sweep_desc = k_sweep_max.map_or_else(
-                || String::from("a candidate-k WCSS elbow and mean-silhouette sweep (k >= 2)"),
-                |k_max| format!("a candidate-k WCSS elbow and mean-silhouette sweep up to k = {k_max}"),
-            );
-            let lloyd_fallback = *distance != ClusterDistance::Euclidean && *kmeans_algorithm != KMeansAlgorithm::Lloyd;
-            let algo_note = if lloyd_fallback {
-                " using Lloyd's algorithm (fallback from requested Euclidean-only algorithm for non-Euclidean dissimilarity)"
-            } else {
-                match kmeans_algorithm {
-                    KMeansAlgorithm::Lloyd => "",
-                    KMeansAlgorithm::HartiganWong => " using the Hartigan-Wong (1979) live-transfer algorithm",
-                    KMeansAlgorithm::MacQueen => " using the MacQueen (1967) incremental update algorithm",
-                }
-            };
-            let kmeans_seed = if res.is_computed_readable() {
-                res.scalars.iter().find(|sc| sc.key == "KMeansSeed").map_or(curvebook_stats::multivariate::KMEANS_DEFAULT_SEED, |sc| sc.value as u64)
-            } else {
-                curvebook_stats::multivariate::KMEANS_DEFAULT_SEED
-            };
-            let mode = match k_means_k {
-                Some(k) => format!("with k-means++ partitioning{algo_note} (RNG seed = {kmeans_seed}) into k = {k} clusters alongside {sweep_desc}"),
-                None => format!(
-                    "with k-means++ partitioning{algo_note} (RNG seed = {kmeans_seed}) selecting the cluster count maximizing mean silhouette across {sweep_desc}"
-                ),
-            };
-            let mut extra = String::new();
-            if *consensus_optimal_k {
-                let _ = write!(
-                    extra,
-                    " Optimal cluster count was additionally evaluated by the 17-index consensus suite (including the Tibshirani et al. 2001 Gap statistic, RNG seed = {kmeans_seed})."
-                );
-            }
-            match cluster_direction {
-                ClusterDirection::Rows => {}
-                ClusterDirection::Columns => extra.push_str(" Hierarchical clustering operated on variables (columns)."),
-                ClusterDirection::Both => extra.push_str(" Biclustering clustered both rows and columns independently."),
-            }
-            if let Some(h) = cut_height {
-                let _ = write!(extra, " Dendrogram tree cut applied at height {}.", format_exact_float(*h));
-            }
-            if *emit_anova_tab {
-                extra.push_str(" A one-way ANOVA feature-separation summary tab across clusters was emitted.");
-            }
-            vec![ReportBlock::Paragraph(vec![plain(format!(
-                "Unsupervised multivariate clustering was performed on complete observations using {dist_desc} and {link_desc} hierarchical agglomerative linkage (with cophenetic correlation), paired {mode}.{extra}"
-            ))])]
-        }
-        MultivariateSpec::MultipleImputation { imputations_m, max_iters, seed, response_column, predictor_columns } => {
-            let (eff_m, eff_iters) = resolve_mi_effective_settings(res, *imputations_m, *max_iters);
-            let clamp_note = if eff_m != *imputations_m || eff_iters != *max_iters {
-                format!(" (clamped from requested m = {imputations_m}, max_iters = {max_iters})")
-            } else {
-                String::new()
-            };
-            let mut runs = vec![plain(format!(
-                "Missing data were handled by Multiple Imputation by Chained Equations (m = {eff_m} imputed datasets, max_iters = {eff_iters}, RNG seed = {seed}{clamp_note}). Estimates were combined using Rubin's (1987) pooling rules (within-imputation variance U, between-imputation variance B, total variance T, relative increase in variance RIV, fraction of missing information FMI, and Barnard-Rubin adjusted degrees of freedom)."
-            ))];
-            if let Some(resp) = response_column {
-                let r_lbl = column_title_at(source_ds, *resp);
-                runs.push(plain(" Downstream pooled regression modeled "));
-                runs.push(code(r_lbl));
-                runs.push(plain(" on ("));
-                push_code_list(&mut runs, predictor_columns.iter().map(|&c| column_title_at(source_ds, c)));
-                runs.push(plain(")."));
-            }
-            vec![ReportBlock::Paragraph(runs)]
-        }
-    }
 }
