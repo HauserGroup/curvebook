@@ -111,9 +111,9 @@ pub(crate) fn ordinary_one_way_anova_slices(
     let grand_mean = scaled_weighted_mean(group_n.iter().zip(group_means.iter()).map(|(&n_i, &m_i)| (n_i as f64, m_i)));
 
     for &m_i in &group_means {
-        max_dev = max_dev.max((m_i - grand_mean).abs());
+        max_dev = max_dev.max((0.5 * m_i - 0.5 * grand_mean).abs() * 2.0);
     }
-    let exp = pow2_scale_exp(max_dev);
+    let exp = if max_dev.is_finite() { pow2_scale_exp(max_dev) } else { 1023 };
 
     let mut ss_within_acc = NeumaierSum::new();
     for &(s_i, m2_i) in &group_scaled_m2 {

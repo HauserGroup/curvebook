@@ -759,6 +759,36 @@ fn subnormal_ten_group_and_rm_identical_groups_do_not_fabricate_significance() {
 }
 
 #[test]
+fn ordinary_one_way_unbalanced_opposite_sign_1e308_matches_unit_scale() {
+    use curvebook_math::ConfidenceLevel;
+    use curvebook_stats_anova::ordinary_one_way_anova;
+
+    let a_unit = [-1.6, -1.4, -1.6, -1.4, -1.6, -1.4, -1.6, -1.4, -1.6, -1.4];
+    let b_unit = [1.4, 1.6];
+    let a_big = [-1.6e308, -1.4e308, -1.6e308, -1.4e308, -1.6e308, -1.4e308, -1.6e308, -1.4e308, -1.6e308, -1.4e308];
+    let b_big = [1.4e308, 1.6e308];
+
+    let unit = ordinary_one_way_anova(&[("A", &a_unit), ("B", &b_unit)], ConfidenceLevel::DEFAULT_95).unwrap();
+    let big = ordinary_one_way_anova(&[("A", &a_big), ("B", &b_big)], ConfidenceLevel::DEFAULT_95).unwrap();
+
+    assert!(big.f_statistic.is_finite() && big.f_statistic > 0.0, "expected finite positive F, got {}", big.f_statistic);
+    assert!(
+        (big.f_statistic - unit.f_statistic).abs() <= 1e-11 * unit.f_statistic,
+        "1e308 F ({}) should match unit scale ({})",
+        big.f_statistic,
+        unit.f_statistic
+    );
+    assert!((big.p_value - unit.p_value).abs() <= 1e-12, "1e308 P ({}) should match unit scale ({})", big.p_value, unit.p_value);
+    assert!((big.r_squared - unit.r_squared).abs() <= 1e-12, "1e308 R^2 ({}) should match unit scale ({})", big.r_squared, unit.r_squared);
+    assert!(
+        (big.effect_sizes.eta_squared - unit.effect_sizes.eta_squared).abs() <= 1e-12,
+        "1e308 eta^2 ({}) should match unit scale ({})",
+        big.effect_sizes.eta_squared,
+        unit.effect_sizes.eta_squared
+    );
+}
+
+#[test]
 fn rm_subject_linear_trend_handles_huge_baseline_subject_and_near_overflow_scale() {
     // 1. A single 1e17-baseline subject alongside O(1) sloped subjects must NOT snap genuine slopes to 0.
     let sh_1e17 = col_sheet_hint(

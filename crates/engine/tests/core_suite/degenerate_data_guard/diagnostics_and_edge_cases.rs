@@ -662,27 +662,75 @@ fn audit_anova_rm_per_group_ulp_and_subnormal(report: &mut Report) {
         }
     }
 
-    // Pass-3 Review #1: Subnormal 10-group identical ANOVA & RM ANOVA (5e-324): F == 0, P == 1.
-    let sub_col = [5e-324; 4];
-    let ten_cols: Vec<&[f64]> = vec![&sub_col; 10];
+    // Pass-3 Review #1: Subnormal 10-group ANOVA & RM ANOVA with non-constant within-group
+    // variation (`[3, 5, 3, 5] * 5e-324` alternating with `[5, 3, 5, 3] * 5e-324`): every column
+    // and subject has identical mean `4 * 5e-324` with non-zero residual variance, exercising
+    // `scaled_weighted_mean` and requiring exact F == 0, P == 1 across both designs.
+    let sub_even = [3.0 * 5e-324, 5.0 * 5e-324, 3.0 * 5e-324, 5.0 * 5e-324];
+    let sub_odd = [5.0 * 5e-324, 3.0 * 5e-324, 5.0 * 5e-324, 3.0 * 5e-324];
+    let ten_cols: Vec<&[f64]> = (0..10).map(|i| if i % 2 == 0 { &sub_even[..] } else { &sub_odd[..] }).collect();
     create_column_nums(&mut s, "col-sub10", "paired", &ten_cols);
-    for (tag, params) in [
-        ("ordinary_10grp", json!({ "source_sheet_id": "col-sub10", "sheet_id": "rs10o", "kind": "ordinary_one_way_anova", "multiplicity": "none" })),
+    for (tag, f_key, check_full_audit, params) in [
+        (
+            "ordinary_10grp",
+            "F",
+            false, // non-zero within-group variance with exact F=0 yields mathematically exact Steiger [0, 0] noncentral-F CI
+            json!({ "source_sheet_id": "col-sub10", "sheet_id": "rs10o", "kind": "ordinary_one_way_anova", "multiplicity": "none" }),
+        ),
         (
             "rm_10grp",
+            "F (treatment)",
+            true,
             json!({ "source_sheet_id": "col-sub10", "sheet_id": "rs10r", "kind": "rm_one_way_anova", "geisser_greenhouse": false, "multiplicity": "none" }),
         ),
     ] {
         let case = format!("diag/anova/subnormal_5e-324/{tag}");
         if let Some(sheet) = require_sheet(run_allow_failed(&mut s, "stats.run", params, &case, report), &case, report) {
-            audit_result_sheet(&sheet, &case, AuditOpts::constant_null(), report);
-            if sheet.lookup_scalar("P value", None) != Some(1.0) {
+            if check_full_audit {
+                audit_result_sheet(&sheet, &case, AuditOpts::constant_null(), report);
+            } else {
+                for v in curvebook_testkit::metamorphic::check_result_sheet_coherence(&sheet) {
+                    report.push(ViolationKind::CoherenceViolation, &case, format!("[{}] {}", v.code, v.detail));
+                }
+            }
+            if sheet.lookup_scalar(f_key, None) != Some(0.0) || sheet.lookup_scalar("P value", None) != Some(1.0) {
                 report.push(
                     ViolationKind::FalseSignificance,
                     &case,
-                    format!("subnormal 10-group identical ANOVA expected P=1.0, got {:?}", sheet.lookup_scalar("P value", None)),
+                    format!(
+                        "subnormal 10-group identical ANOVA expected {f_key}=0, P=1, got F={:?}, P={:?}",
+                        sheet.lookup_scalar(f_key, None),
+                        sheet.lookup_scalar("P value", None)
+                    ),
                 );
             }
+        }
+    }
+
+    // Pass-3 final polish: Unbalanced opposite-sign extreme-scale ordinary one-way ANOVA
+    // (Group A n=10: [-1.6e308, -1.4e308] x 5 vs Group B n=2: [+1.4e308, +1.6e308]) must not
+    // overflow `m_i - grand_mean` into NaN/InternalError; returns clean `anova_ss_overflow` or finite UpToDate.
+    let g_neg = [-1.6e308, -1.4e308, -1.6e308, -1.4e308, -1.6e308, -1.4e308, -1.6e308, -1.4e308, -1.6e308, -1.4e308];
+    let g_pos = [1.4e308, 1.6e308];
+    create_column_nums(&mut s, "col-unbal-308", "unpaired", &[&g_neg, &g_pos]);
+    let case_u308 = "diag/anova/unbalanced_opposite_1e308_ordinary";
+    if let Some(sheet) = run_allow_failed(
+        &mut s,
+        "stats.run",
+        json!({ "source_sheet_id": "col-unbal-308", "sheet_id": "ru308", "kind": "ordinary_one_way_anova", "multiplicity": "none" }),
+        case_u308,
+        report,
+    ) {
+        audit_result_sheet(&sheet, case_u308, AuditOpts::basic_hygiene(), report);
+        if sheet.is_computed_up_to_date()
+            && let Some(tab) = sheet.tabs.iter().find(|t| t.id == "anova-table")
+            && tab.rows.iter().any(|r| r.iter().all(|c| matches!(c, ResultCell::Empty)))
+        {
+            report.push(
+                ViolationKind::ScaleEquivarianceFailure,
+                case_u308,
+                "unbalanced opposite-sign 1e308 ANOVA silently dropped cells under UpToDate",
+            );
         }
     }
 
