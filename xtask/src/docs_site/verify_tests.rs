@@ -1,4 +1,15 @@
-use super::super::template::{PageSpec, SiteMeta, render_page};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use super::super::sitemap::GeneratedSite;
+use super::super::template::{PageSpec, STRICT_CSP, STRICT_CSP_NO_FORMS, SiteMeta, render_page};
+use super::coverage::{
+    check_analysis_coverage, check_axis_scale_prose_sync, check_cli_prose_sync, check_mcp_prose_sync, check_preference_keys_prose_sync,
+};
+use super::html_audit::{PageFacts, audit_single_html, check_exclusions, check_unrendered_markup, verify_target_with_cache};
+use super::readability::{
+    check_audience_banner, compute_guide_readability_stats, compute_html_readability_stats, enforce_tier1_ceilings, find_forbidden_guide_id,
+};
 use super::*;
 use crate::scan_util::test_support::TestDir;
 
@@ -271,12 +282,12 @@ fn cb_1994_and_cb_1995_details_summary_raw_html_and_tex_symbol_enforcement() {
     }
 
     // CB-1994: verify::check_unrendered_markup also rejects leaked escaped details/summary outside <code>/<pre>.
-    assert!(super::check_unrendered_markup("page.html", "See &lt;details&gt; here").unwrap_err().contains("unrendered HTML tag"));
-    assert!(super::check_unrendered_markup("page.html", "See &lt;/summary&gt; here").unwrap_err().contains("unrendered HTML tag"));
+    assert!(check_unrendered_markup("page.html", "See &lt;details&gt; here").unwrap_err().contains("unrendered HTML tag"));
+    assert!(check_unrendered_markup("page.html", "See &lt;/summary&gt; here").unwrap_err().contains("unrendered HTML tag"));
     // Released manuals are frozen output of an older tool, so the rule applies only to the current manual.
-    assert!(super::check_unrendered_markup("latest/analyses/column.html", "&lt;details&gt;").is_err());
-    assert!(super::check_unrendered_markup("v0.3/analyses/column.html", "&lt;details&gt;").is_ok());
-    assert!(super::check_unrendered_markup("v0.3/analyses/column.html", "[!NOTE]").is_err());
+    assert!(check_unrendered_markup("latest/analyses/column.html", "&lt;details&gt;").is_err());
+    assert!(check_unrendered_markup("v0.3/analyses/column.html", "&lt;details&gt;").is_ok());
+    assert!(check_unrendered_markup("v0.3/analyses/column.html", "[!NOTE]").is_err());
 
     // CB-1995: \mid and \top render as Unicode symbols, while unknown TeX commands become errors.
     let math_ok =
@@ -291,4 +302,49 @@ fn cb_1994_and_cb_1995_details_summary_raw_html_and_tex_symbol_enforcement() {
         "expected unknown TeX command error, got {:?}",
         math_bad.errors
     );
+}
+
+#[test]
+fn doc_sync_coverage_rejects_undocumented_analysis_cli_mcp_scale_and_pref() {
+    // 1. AnalysisKind zero silent fallback: only `imported-snapshot` may link to `registry/tables.html`.
+    let mut facts = BTreeMap::new();
+    let mut tables_facts = PageFacts::default();
+    tables_facts.ids.insert(String::from("analysis-kind-survival"));
+    tables_facts.ids.insert(String::from("analysis-kind-imported-snapshot"));
+    facts.insert(String::from("registry/tables.html"), tables_facts);
+    let mut surv_facts = PageFacts::default();
+    surv_facts.ids.insert(String::from("analysis-survival"));
+    facts.insert(String::from("analyses/survival.html"), surv_facts);
+
+    let slugs = vec![String::from("survival"), String::from("imported-snapshot")];
+    let ok_az = BTreeSet::from(["analyses/survival.html#analysis-survival", "registry/tables.html#analysis-kind-imported-snapshot"]);
+    assert!(check_analysis_coverage(&slugs, &ok_az, &facts).is_ok());
+
+    let fallback_az = BTreeSet::from(["registry/tables.html#analysis-kind-survival", "registry/tables.html#analysis-kind-imported-snapshot"]);
+    let err = check_analysis_coverage(&slugs, &fallback_az, &facts).unwrap_err();
+    assert!(err.contains("{#analysis-survival}") && err.contains("silent fallback"), "{err}");
+
+    // 2. CLI subcommand prose sync (ignores `direct-command`, fails when a subcommand is missing).
+    let cli_ids = ["info", "audit", "direct-command", "mcp"];
+    assert!(check_cli_prose_sync("Run `info <file>`, `audit`, and `mcp --workdir .`.", &cli_ids).is_ok());
+    let cli_err = check_cli_prose_sync("Run `info <file>` and `mcp`.", &cli_ids).unwrap_err();
+    assert!(cli_err.contains("missing CLI subcommand `audit`"), "{cli_err}");
+
+    // 3. Core MCP tool prose sync.
+    let tools = ["inspect_project", "audit_project"];
+    assert!(check_mcp_prose_sync("Use `inspect_project` and `audit_project`.", &tools).is_ok());
+    let mcp_err = check_mcp_prose_sync("Use `inspect_project` only.", &tools).unwrap_err();
+    assert!(mcp_err.contains("missing core MCP tool `audit_project`"), "{mcp_err}");
+
+    // 4. AxisScale prose sync (word-bounded so `Ln` does not match `line`).
+    let scales = ["Linear", "Log10", "Ln", "Symlog10", "Asinh"];
+    assert!(check_axis_scale_prose_sync("| **Linear** | **Log10** | **Ln** | **Symlog10** | **Asinh** |", &scales).is_ok());
+    let scale_err = check_axis_scale_prose_sync("Linear Log10 line Symlog10 Asinh", &scales).unwrap_err();
+    assert!(scale_err.contains("missing AxisScale variant label `Ln`"), "{scale_err}");
+
+    // 5. Preference key prose sync.
+    let prefs = ["version", "locale", "export_figure_default"];
+    assert!(check_preference_keys_prose_sync("Keys: `version`, `locale`, `export_figure_default`.", &prefs).is_ok());
+    let pref_err = check_preference_keys_prose_sync("Keys: `version`, `locale`.", &prefs).unwrap_err();
+    assert!(pref_err.contains("missing preference schema key `export_figure_default`"), "{pref_err}");
 }

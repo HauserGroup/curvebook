@@ -1730,7 +1730,49 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
 .callout-caution { border-left-color: var(--accent-hover); }
 .callout-caution .callout-title { color: var(--accent-hover); }
 
-/* Manual hub cards, registry entries, A-Z index & pager */
+/* Manual hub cards, dual-track home, registry entries, A-Z index & pager */
+.manual-tracks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin: .75rem 0 0;
+}
+.manual-track {
+  padding: 1.15rem 1.25rem;
+  background: var(--paper);
+  border: 1px solid var(--border-strong);
+  border-top: 3px solid var(--title);
+  border-radius: 2px;
+  min-width: 0;
+}
+.manual-track h3 {
+  margin: 0 0 .45rem;
+  font-size: 1.08rem;
+}
+.doc-body .manual-track > p:not(.eyebrow) {
+  max-width: none;
+  margin: 0 0 .85rem;
+  font-size: .9rem;
+  color: var(--muted);
+}
+.doc-body .manual-track-list {
+  max-width: none;
+  margin: 0;
+  padding-left: 1.15rem;
+}
+.doc-body .manual-track-list li {
+  margin-bottom: .45rem;
+  font-size: .9rem;
+  line-height: 1.48;
+  color: var(--muted);
+}
+.doc-body .manual-track-list a {
+  font-weight: 600;
+  text-decoration: none;
+}
+.doc-body .manual-track-list a:hover {
+  text-decoration: underline;
+}
 .section-group { margin: 1.6rem 0 1.85rem; }
 .section-group h2 { margin-top: 0; }
 .section-group .section-grid { margin-top: .75rem; margin-bottom: 0; }
@@ -1941,6 +1983,7 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
 @media (max-width: 850px) {
   .overview { padding: 1.65rem 1.5rem; }
   .overview .feature-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .manual-tracks { grid-template-columns: 1fr; }
   .downloads .panel-title { padding: .6rem 1.5rem; }
   .download-content { padding: 1.4rem 1.5rem; gap: 1.25rem 1.4rem; }
 }
@@ -2071,6 +2114,7 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
   .callout-warning,
   .callout-caution,
   .section-card,
+  .manual-track,
   .entry-card,
   .table-wrap,
   .az-letters a,
@@ -2133,6 +2177,7 @@ details.toc[open] summary.toc-title { margin-bottom: .5rem; }
   .doc-figure,
   .callout,
   .section-card,
+  .manual-track,
   .entry-card,
   .toc,
   .math-block,

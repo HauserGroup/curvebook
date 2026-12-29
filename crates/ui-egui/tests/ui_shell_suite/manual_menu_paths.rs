@@ -453,3 +453,75 @@ fn manual_analyze_catalog_and_dialog_labels_match_ui() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn preferences_schema_covers_all_workspace_pref_keys() -> Result<(), String> {
+    let repo_root = workspace_root()?;
+    let schema_path = repo_root.join("docs/schemas/preferences.schema.json");
+    let schema_raw = fs::read_to_string(&schema_path).map_err(|e| format!("read {}: {e}", schema_path.display()))?;
+    let schema_val: serde_json::Value = serde_json::from_str(&schema_raw).map_err(|e| format!("parse {}: {e}", schema_path.display()))?;
+    let schema_props: BTreeSet<String> = schema_val
+        .get("properties")
+        .and_then(serde_json::Value::as_object)
+        .ok_or("docs/schemas/preferences.schema.json missing top-level `properties` object")?
+        .keys()
+        .cloned()
+        .collect();
+    let compiled_keys: BTreeSet<String> = curvebook_format::schemas::PREFERENCES_SCHEMA_KEYS.iter().map(|&k| k.to_owned()).collect();
+    assert_eq!(schema_props, compiled_keys, "docs/schemas/preferences.schema.json drifted from PREFERENCES_SCHEMA_KEYS");
+
+    // Serialize a populated `PreferencesFile` to verify every core typed struct field is covered.
+    let mut prefs_file = curvebook_format::PreferencesFile {
+        locale: Some(String::from("en")),
+        theme: Some(String::from("light")),
+        ..curvebook_format::PreferencesFile::default()
+    };
+    prefs_file.shortcuts.insert(String::from("ui.palette.open"), String::from("Ctrl+K"));
+    let serialized = serde_json::to_value(&prefs_file).map_err(|e| format!("serialize PreferencesFile: {e}"))?;
+    let core_keys: BTreeSet<String> = serialized.as_object().ok_or("PreferencesFile must serialize as JSON object")?.keys().cloned().collect();
+
+    // Collect every key written by `workspace_prefs` helpers (including every `BOOL_PREF_SPECS` entry).
+    let mut expected_keys = core_keys;
+    for spec in curvebook_ui_egui::BOOL_PREF_SPECS {
+        expected_keys.insert(spec.key.to_owned());
+    }
+    let mut extra = serde_json::Map::new();
+    curvebook_ui_egui::write_ui_scale_to_preferences_extra(&mut extra, 1.25);
+    curvebook_ui_egui::write_display_ppi_override_to_preferences_extra(&mut extra, Some(110.0));
+    let layout = curvebook_ui_egui::WorkspaceLayoutPreferences { navigator_open: false, ..Default::default() };
+    curvebook_ui_egui::write_workspace_layout_to_preferences_extra(&mut extra, layout);
+    let mut recent = curvebook_ui_egui::RecentItemsPreferences::default();
+    recent.record_file("study/demo.curvebook");
+    curvebook_ui_egui::write_recent_items_to_preferences_extra(&mut extra, &recent);
+    let mut desc = curvebook_doc::DescriptiveSpec::for_new_analysis();
+    desc.run_normality_battery = true;
+    curvebook_ui_egui::write_descriptive_default_to_preferences_extra(&mut extra, Some(&desc));
+    let export_state = curvebook_ui_egui::dialogs_canvas::ExportFigureState { dpi: 600, ..Default::default() };
+    curvebook_ui_egui::write_export_figure_default_to_preferences_extra(&mut extra, Some(&export_state));
+    expected_keys.extend(extra.keys().cloned());
+    expected_keys.insert(String::from("shortcuts_reset"));
+
+    // Also scan `crates/ui-egui/src/workspace_prefs.rs` for any literal `extra.insert(String::from("..."))` key
+    // so adding a new preference writer cannot silently escape the schema parity test.
+    let ws_src = fs::read_to_string(repo_root.join("crates/ui-egui/src/workspace_prefs.rs")).map_err(|e| format!("read workspace_prefs.rs: {e}"))?;
+    let mut rest = ws_src.as_str();
+    while let Some((_, after)) = rest.split_once("extra.insert(String::from(\"") {
+        let Some((key, tail)) = after.split_once('"') else { break };
+        if !key.is_empty() {
+            expected_keys.insert(key.to_owned());
+        }
+        rest = tail;
+    }
+
+    let missing_in_compiled: Vec<&String> = expected_keys.difference(&compiled_keys).collect();
+    assert!(
+        missing_in_compiled.is_empty(),
+        "preference key(s) written by workspace_prefs / PreferencesFile are missing from PREFERENCES_SCHEMA_KEYS: {missing_in_compiled:?}"
+    );
+    let missing_in_schema: Vec<&String> = expected_keys.difference(&schema_props).collect();
+    assert!(
+        missing_in_schema.is_empty(),
+        "preference key(s) written by workspace_prefs / PreferencesFile are missing from docs/schemas/preferences.schema.json: {missing_in_schema:?}"
+    );
+    Ok(())
+}

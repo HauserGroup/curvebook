@@ -209,10 +209,13 @@ fn docs_site_check_passes_and_output_is_deterministic() -> Result<(), String> {
         "workflows/make-a-publication-figure.html",
         "using-the-app.html",
         "section-using-the-app.html",
+        "defaults.html",
+        "power-users.html",
         "automation/mcp.html",
         "automation/cli.html",
         "automation/control-and-batch.html",
         "registry/commands.html",
+        "registry/defaults.html",
         "registry/shortcuts.html",
         "registry/mcp-tools.html",
         "registry/cli.html",
@@ -230,9 +233,17 @@ fn docs_site_check_passes_and_output_is_deterministic() -> Result<(), String> {
         assert!(contrib.contains(&format!("https://github.com/HauserGroup/curvebook/blob/main/{p}")));
     }
     let home = &map_a["index.html"];
-    for s in
-        ["class=\"site-shell is-manual\"", "class=\"manual-sidebar\"", "Start Here", "Development build · main", "1 page", "href=\"concepts.html\""]
-    {
+    for s in [
+        "class=\"site-shell is-manual\"",
+        "class=\"manual-sidebar\"",
+        "Start Here",
+        "For Scientists",
+        "For Power Users &amp; Automation",
+        "Pre-1.0 release:",
+        "Development build · main",
+        "1 page",
+        "href=\"section-concepts.html\"",
+    ] {
         assert!(home.contains(s), "index.html missing `{s}`");
     }
     for bad in ["desktop-window", "title-bar", ">1 pages<", "class=\"breadcrumbs\"", "class=\"pager\""] {
@@ -266,11 +277,16 @@ fn docs_site_check_passes_and_output_is_deterministic() -> Result<(), String> {
             && eq.contains("1e-30")
     );
     assert!(map_a["registry/graphs.html"].contains("id=\"graph-layout-features\""));
+    assert!(
+        map_a["registry/defaults.html"].contains("id=\"default-welch_unpaired\"")
+            && map_a["registry/defaults.html"].contains("252 × 180 pt")
+            && map_a["registry/defaults.html"].contains("174 × 120 mm")
+    );
     Ok(())
 }
 
 #[test]
-fn docs_site_check_rejects_absent_and_accepts_partial_analyses_md() -> Result<(), String> {
+fn docs_site_check_rejects_absent_and_partial_analyses_md() -> Result<(), String> {
     let root = workspace_root()?;
     let sb = ScratchDir::new(&root, "partial")?;
     SimRepoTemplate::shared()?.materialize_into(&sb.path)?;
@@ -297,9 +313,7 @@ fn docs_site_check_rejects_absent_and_accepts_partial_analyses_md() -> Result<()
     .map_err(|e| e.to_string())?;
     run_xtask_ok(&sb.path, &["docs-site", "--sitemap"])?;
     let out2 = ScratchDir::new(&root, "partial-out")?;
-    run_xtask_ok(&sb.path, &["docs-site", "--check", "--output", out2.path.to_str().ok_or("utf8")?])?;
-    let az2 = fs::read_to_string(out2.path.join("az-index.html")).map_err(|e| e.to_string())?;
-    assert!(az2.contains("analyses.html#analysis-two-group-comparison") && az2.contains("registry/tables.html#analysis-kind-survival"));
+    run_xtask_fail(&sb.path, &["docs-site", "--check", "--output", out2.path.to_str().ok_or("utf8")?], "silent fallback")?;
     Ok(())
 }
 
@@ -340,15 +354,15 @@ fn docs_site_release_snapshot_pages_stage_and_negative_gates() -> Result<(), Str
         ),
         (
             "graphs",
-            "# Graphs\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\n![Shot](../images/workspace-split-fit.png)\n\n## Families {#graph-families}\n\nPlots.\n\n## Layouts {#page-layouts}\n\nPanels.\n\n## Export {#export-capabilities}\n\nSVG.\n",
+            "# Graphs\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\n![Shot](../images/workspace-split-fit.png)\n\n## Families {#graph-families}\n\nPlots.\n\n## Scales {#axis-scales}\n\nLinear, Log10, Log2, Ln, Logit, Probit, Reciprocal, Symlog10, Asinh.\n\n## Layouts {#page-layouts}\n\nPanels.\n\n## Export {#export-capabilities}\n\nSVG.\n",
         ),
         (
             "files",
-            "# Files\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\nSee [Batch](../schemas/batch-v1.schema.json).\n\n## Native {#native-formats}\n\nArchives.\n",
+            "# Files\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\nSee [Batch](../schemas/batch-v1.schema.json).\n\n## Native {#native-formats}\n\nArchives.\n\n## Unpacked {#unpacked-dir}\n\nFolders.\n",
         ),
         (
             "settings",
-            "# Settings\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\nSee [Prefs](../schemas/preferences.schema.json).\n\n## Storage {#storage-paths}\n\nPaths.\n",
+            "# Settings\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\nSee [Prefs](../schemas/preferences.schema.json): `version`, `locale`, `theme`, `shortcuts`, `shortcuts_reset`, `workspace_layout`, `ui_scale`, `compact_toolbar`, `alt_selects_menu_bar`, `display_ppi_override`, `recent_items`, `descriptive_stats_default`, `export_figure_default`.\n\n## Storage {#storage-paths}\n\nPaths.\n\n## Keyboard shortcuts {#keyboard-shortcuts}\n\nShortcuts.\n",
         ),
         (
             "privacy-security",
@@ -366,31 +380,10 @@ fn docs_site_release_snapshot_pages_stage_and_negative_gates() -> Result<(), Str
         fs::write(ref_dir.join(format!("{name}.md")), body).map_err(|e| e.to_string())?;
     }
     let mut analyses = String::from("# Analyses\n\n<!-- Audience: Tier 2 Technical Reference (reference) -->\n\n");
-    for slug in [
-        "transform",
-        "descriptive-stats",
-        "outlier-detection",
-        "two-group-comparison",
-        "bland-altman",
-        "multiple-row-t-tests",
-        "passing-bablok",
-        "one-way-anova",
-        "factorial-anova",
-        "nested-comparison",
-        "contingency",
-        "survival",
-        "roc-curve",
-        "generalized-linear-model",
-        "multivariate",
-        "linear-regression",
-        "nonlinear-regression",
-        "p-value-stack",
-        "power-analysis",
-        "simple-logistic-regression",
-        "fit-spline-lowess",
-        "levene-test",
-    ] {
-        analyses.push_str(&format!("## {slug} {{#analysis-{slug}}}\n\nRef.\n\n"));
+    for desc in curvebook_doc::analysis::ALL_ANALYSIS_DESCRIPTORS {
+        if desc.id != curvebook_doc::analysis::AnalysisKindId::ImportedSnapshot {
+            analyses.push_str(&format!("## {} {{#analysis-{}}}\n\nRef.\n\n", desc.slug, desc.slug));
+        }
     }
     stub_guides(sorted_entries(&ref_dir.join("analyses"))?)?;
     fs::write(ref_dir.join("analyses.md"), analyses).map_err(|e| e.to_string())?;
@@ -454,9 +447,14 @@ fn docs_site_release_snapshot_pages_stage_and_negative_gates() -> Result<(), Str
         "CNAME",
         "robots.txt",
         "index.html",
+        "automation.html",
         "manual/index.html",
         "manual/latest/index.html",
+        "manual/latest/defaults.html",
+        "manual/latest/power-users.html",
+        "manual/latest/registry/defaults.html",
         "sitemap.xml",
+        "releases.xml",
         "llms.txt",
         "llms-full.txt",
         "agents.md",
@@ -465,6 +463,14 @@ fn docs_site_release_snapshot_pages_stage_and_negative_gates() -> Result<(), Str
     ] {
         assert!(staged.join(f).is_file(), "missing staged `{f}`");
     }
+    assert!(
+        fs::read_to_string(staged.join("manual/latest/index.html")).map_err(|e| e.to_string())?.contains("href=\"../index.html\">All versions</a>")
+    );
+    assert!(
+        fs::read_to_string(staged.join("manual/latest/registry/defaults.html"))
+            .map_err(|e| e.to_string())?
+            .contains("href=\"../../index.html\">All versions</a>")
+    );
     assert!(
         !staged.join("get-started.html").exists()
             && !staged.join("troubleshooting.html").exists()
