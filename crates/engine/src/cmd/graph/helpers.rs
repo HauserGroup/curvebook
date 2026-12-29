@@ -12,6 +12,7 @@ use super::params::GraphSetKindParams;
 use crate::EngineError;
 use crate::cmd::graph_presets::{GraphPreset, GraphPresetOptions, find_graph_preset};
 use crate::cmd::helpers::{bad_input_ptr, parse_color_string, parse_serde_enum, require_graph_sheet, require_graph_sheet_mut};
+use crate::cmd::params::deserialize_strict;
 
 pub(super) fn mutate_graph_sheet<T>(
     doc: &mut ProjectDocument,
@@ -48,7 +49,7 @@ pub(crate) fn parse_rgba8(val: &Value) -> Result<Rgba8, EngineError> {
         let a = if arr.len() == 4 { byte_at(arr, 3)? } else { 255 };
         return Ok(Rgba8::rgba(r, g, b, a));
     }
-    serde_json::from_value::<Rgba8>(val.clone()).map_err(|err| EngineError::with_code(ErrorCode::BadInput, format!("invalid color `{val}`: {err}")))
+    deserialize_strict::<Rgba8>(val, "").map_err(|err| EngineError::with_code(ErrorCode::BadInput, format!("invalid color `{val}`: {}", err.message)))
 }
 
 fn byte_at(arr: &[Value], idx: usize) -> Result<u8, EngineError> {
@@ -68,7 +69,7 @@ pub(crate) fn parse_rect_pt(val: Option<&Value>, default: RectPt) -> Result<Rect
         let h = h_v.as_f64().ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "rect height must be f64"))?;
         return Ok(RectPt::new(x, y, w, h));
     }
-    serde_json::from_value(v.clone()).map_err(|err| EngineError::with_code(ErrorCode::BadInput, format!("invalid `bounds_pt`: {err}")))
+    deserialize_strict(v, "/bounds_pt").map_err(|err| bad_input_ptr("/bounds_pt", format!("invalid `bounds_pt`: {}", err.message)))
 }
 
 /// Parse a [`FigureCanvasPreset`] from string.

@@ -465,7 +465,6 @@ impl PairwiseComparisonsState {
                     "style": style_str,
                     "label_mode": self.label_mode,
                     "hide_if_non_significant": self.hide_non_significant,
-                    "significant_only": self.hide_non_significant,
                     "stroke_width_pt": first.stroke_width_pt,
                     "font_size_pt": first.font_size_pt,
                     "bracket_step_pt": first.bracket_step_pt,
@@ -500,7 +499,7 @@ impl PairwiseComparisonsState {
                 json!({
                     "sheet_id": id.as_str(),
                     "enabled": false,
-                    "pairwise_display_mode": mode_str,
+                    "pairwise_display_mode": "brackets_only",
                 }),
             ));
         }

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::schema::{
     CellPayloadFields, CellValueSchema, CoordInput, FlexibleCoordInput, ImportFilterSchema, ensure_coord_outside_linked_regions,
     ensure_coords_outside_linked_regions, ensure_insert_rows_does_not_split_linked_regions, ensure_range_outside_linked_regions,
-    parse_cell_from_grid_value, parse_cell_from_grid_value_with_mode, parse_delimiter_char, parse_explicit_decimal_opt, parse_import_filter_val,
+    parse_cell_from_grid_value_with_mode, parse_cell_value_with_mode, parse_delimiter_char, parse_explicit_decimal_opt, parse_import_filter_val,
     parse_placement_mode, resolve_decimal_char, resolve_delimiter,
 };
 use super::structure::{remap_after_insert_rows, validate_outbound_live_links_on_insert_rows};
@@ -429,6 +429,18 @@ pub struct SetCellsParams {
 
 fn collect_set_cells_edits(ds: &DataSheet, p: SetCellsParams) -> Result<Vec<(CellCoord, Cell)>, EngineError> {
     if let Some(items) = p.edits {
+        if p.rows.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/rows", "`edits` cannot be combined with `rows`"));
+        }
+        if p.start_row.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/start_row", "`start_row` applies only with `rows`, not `edits`"));
+        }
+        if p.start_col.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/start_col", "`start_col` applies only with `rows`, not `edits`"));
+        }
+        if p.start_subcol.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/start_subcol", "`start_subcol` applies only with `rows`, not `edits`"));
+        }
         let mut out = Vec::with_capacity(items.len());
         for item in items {
             let coord = item.coord.resolve()?;
@@ -533,7 +545,18 @@ pub struct SetXCellsParams {
 }
 
 fn collect_set_x_updates(p: SetXCellsParams) -> Result<Vec<(usize, usize, Cell)>, EngineError> {
+    let has_cell_value = !p.cell.value.is_null();
+    let has_cell_opts = p.cell.decimal_separator.is_some() || p.cell.parse_asterisk_exclusion.is_some() || p.cell.excluded.is_some();
     if let Some(items) = p.edits {
+        if p.start_row.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/start_row", "`start_row` applies only with `values`, not `edits`"));
+        }
+        if p.subcol.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/subcol", "top-level `subcol` cannot be combined with `edits`"));
+        }
+        if has_cell_value || has_cell_opts {
+            return Err(bad_input("top-level cell payload fields cannot be combined with `edits`"));
+        }
         let mut updates = Vec::with_capacity(items.len());
         for item in items {
             updates.push((item.row, item.subcol.unwrap_or(0), item.cell.into_cell()?));
@@ -541,14 +564,26 @@ fn collect_set_x_updates(p: SetXCellsParams) -> Result<Vec<(usize, usize, Cell)>
         return Ok(updates);
     }
     if let Some(vals) = p.values {
+        if has_cell_value {
+            return Err(crate::cmd::helpers::bad_input_ptr("/value", "single-cell `value` cannot be combined with `values`"));
+        }
+        let dec = parse_explicit_decimal_opt(p.cell.decimal_separator.as_deref())?.unwrap_or('.');
+        let parse_asterisk = p.cell.parse_asterisk_exclusion.unwrap_or(true);
         let start_row = p.start_row.unwrap_or(0);
         let subcol = p.subcol.unwrap_or(0);
         let mut updates = Vec::with_capacity(vals.len());
         for (idx, val) in vals.iter().enumerate() {
             let row = start_row.checked_add(idx).ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "row index overflow"))?;
-            updates.push((row, subcol, parse_cell_from_grid_value(val)?));
+            let mut cell = parse_cell_value_with_mode(val, dec, parse_asterisk, CellParseMode::Numeric)?;
+            if let Some(ex) = p.cell.excluded {
+                cell.excluded = ex;
+            }
+            updates.push((row, subcol, cell));
         }
         return Ok(updates);
+    }
+    if p.start_row.is_some() {
+        return Err(crate::cmd::helpers::bad_input_ptr("/start_row", "`start_row` applies only with `values`, not single `row`"));
     }
     let row = p.row.ok_or_else(|| {
         EngineError::with_code(ErrorCode::BadInput, "table.setXCells requires `edits`, `values`, or `row`")
@@ -558,8 +593,21 @@ fn collect_set_x_updates(p: SetXCellsParams) -> Result<Vec<(usize, usize, Cell)>
 }
 
 pub(crate) fn exec_set_x_cells(ctx: &mut Ctx<'_>, p: SetXCellsParams) -> Result<CommandOutcome, EngineError> {
+    let mode_count =
+        usize::from(p.clear_range.is_some()) + usize::from(p.edits.is_some()) + usize::from(p.values.is_some()) + usize::from(p.row.is_some());
+    if mode_count > 1 {
+        return Err(bad_input("`table.setXCells` accepts only one of `clear_range`, `edits`, `values`, or `row`"));
+    }
     let raw_id = p.sheet_id.clone();
     if let Some(cr) = p.clear_range {
+        let has_cell_value = !p.cell.value.is_null();
+        let has_cell_opts = p.cell.decimal_separator.is_some() || p.cell.parse_asterisk_exclusion.is_some() || p.cell.excluded.is_some();
+        if p.start_row.is_some() || p.subcol.is_some() || has_cell_value || has_cell_opts {
+            return Err(crate::cmd::helpers::bad_input_ptr(
+                "/clear_range",
+                "`clear_range` cannot be combined with `start_row`, `subcol`, or cell payload fields",
+            ));
+        }
         let s0 = cr.subcol_start.unwrap_or(0);
         let s1 = cr.subcol_end.unwrap_or(s0);
         if cr.row_start > cr.row_end {
@@ -672,6 +720,17 @@ pub struct PlacementFields {
 }
 
 impl PlacementFields {
+    pub(super) const fn has_any(&self) -> bool {
+        self.anchor.is_some()
+            || self.start_row.is_some()
+            || self.start_col.is_some()
+            || self.start_subcol.is_some()
+            || self.mode.is_some()
+            || self.propagate_title_header.is_some()
+            || self.skip_contiguous_blanks.is_some()
+            || self.transpose.is_some()
+    }
+
     pub(super) fn resolve_anchor(&self) -> CellCoord {
         if let Some(a) = &self.anchor {
             return a.resolve();
@@ -679,11 +738,32 @@ impl PlacementFields {
         CellCoord::new(self.start_row.unwrap_or(0), self.start_col.unwrap_or(0), self.start_subcol.unwrap_or(0))
     }
 
+    pub(super) fn validate_anchor(&self) -> Result<CellCoord, EngineError> {
+        if self.anchor.is_some() && (self.start_row.is_some() || self.start_col.is_some() || self.start_subcol.is_some()) {
+            return Err(crate::cmd::helpers::bad_input_ptr(
+                "/anchor",
+                "`anchor` cannot be combined with `start_row`, `start_col`, or `start_subcol`",
+            ));
+        }
+        Ok(self.resolve_anchor())
+    }
+
     pub(super) fn to_placement_spec(&self, default_propagate: bool) -> Result<ImportPlacementSpec, EngineError> {
+        let anchor = self.validate_anchor()?;
+        let mode = parse_placement_mode(self.mode.as_deref().unwrap_or("overwrite"))?;
+        if mode == PlacementMode::AppendRows && (self.start_row.is_some() || self.anchor.as_ref().is_some_and(|a| a.row.is_some())) {
+            return Err(crate::cmd::helpers::bad_input_ptr("/mode", "`mode: \"append_rows\"` cannot be combined with `start_row` or `anchor.row`"));
+        }
+        if mode == PlacementMode::AppendColumns && (self.start_col.is_some() || self.anchor.as_ref().is_some_and(|a| a.col.is_some())) {
+            return Err(crate::cmd::helpers::bad_input_ptr(
+                "/mode",
+                "`mode: \"append_columns\"` cannot be combined with `start_col` or `anchor.col`",
+            ));
+        }
         let transpose = self.transpose.unwrap_or(false);
         Ok(ImportPlacementSpec {
-            mode: parse_placement_mode(self.mode.as_deref().unwrap_or("overwrite"))?,
-            anchor: self.resolve_anchor(),
+            mode,
+            anchor,
             propagate_title_header: self.propagate_title_header.unwrap_or(default_propagate),
             skip_contiguous_blanks: self.skip_contiguous_blanks.unwrap_or(false),
             transpose,
@@ -875,6 +955,20 @@ pub struct PasteTransposeParams {
 }
 
 fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams, force_transposed: bool) -> Result<CommandOutcome, EngineError> {
+    if p.text.is_some() && p.rows.is_some() {
+        return Err(crate::cmd::helpers::bad_input_ptr("/rows", format!("{command_id} accepts either `text` or `rows`, not both")));
+    }
+    if p.rows.is_some() {
+        if p.delimiter.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/delimiter", "`delimiter` applies only to delimited `text`, not 2D `rows`"));
+        }
+        if p.normalize_decimal.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr(
+                "/normalize_decimal",
+                "`normalize_decimal` applies only to delimited `text`, not 2D `rows`",
+            ));
+        }
+    }
     let filter = parse_import_filter_val(p.filter.as_ref())?;
     let mut placement = p.placement.to_placement_spec(false)?;
     if force_transposed {

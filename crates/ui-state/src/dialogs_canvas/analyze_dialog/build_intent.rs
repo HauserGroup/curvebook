@@ -36,12 +36,12 @@ impl AnalyzeDialogState {
             }
             AnalysisKind::DescriptiveStats(desc) => {
                 desc.aggregation = self.descriptive_aggregation;
-                desc.custom_upper_percentile = self.descriptive_custom_upper_percentile;
                 if !desc.normality_only {
+                    desc.custom_upper_percentile = self.descriptive_custom_upper_percentile;
                     desc.run_normality_battery = self.descriptive_run_normality_battery;
+                    desc.visible_metrics = self.descriptive_visible_metrics;
+                    desc.significant_digits = self.descriptive_significant_digits;
                 }
-                desc.visible_metrics = self.descriptive_visible_metrics;
-                desc.significant_digits = self.descriptive_significant_digits;
                 // Never persist `save_as_default = true` onto a newly created analysis spec (`N10-7`).
                 desc.save_as_default = false;
             }
@@ -402,7 +402,12 @@ impl AnalyzeDialogState {
     #[must_use]
     pub fn build_create_new_intent(&self) -> Option<ToolCommandIntent> {
         let src = self.source_sheet_id.as_ref()?;
-        let kind = self.build_analysis_kind()?;
+        let mut kind = self.build_analysis_kind()?;
+        if let AnalysisKind::Transform(TransformAnalysisSpec::RandomSample { ref mut seed, .. }) = kind
+            && self.sample_seed.is_none()
+        {
+            *seed = curvebook_platform::random_js_safe_seed().ok()?;
+        }
         Some(ToolCommandIntent::new(
             "analysis.run",
             json!({

@@ -6,7 +6,6 @@ apps/curvebook/src/desktop_host/file_ops.rs	1365
 apps/curvebook/src/desktop_host/runtime.rs	1412
 apps/curvebook/src/desktop_host/runtime_events.rs	1493
 apps/curvebook/src/gui_window/tests.rs	1803
-apps/curvebook/src/live_control/ui_dispatch.rs	1222
 crates/chart-core/src/column_grouped/brackets_cld.rs	1336
 crates/chart-core/src/column_grouped/items.rs	1406
 crates/chart-core/src/column_grouped/mod.rs	2033

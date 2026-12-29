@@ -462,7 +462,6 @@ fn build_nonlinear_models_and_constraints_cases() -> Vec<SavedDialogCase> {
     {
         let mut nl = NonlinearFitSpec::new("michaelis_menten");
         nl.mv_x_columns = vec![2];
-        nl.mv_y_column = Some(3);
         nl.mv_y_columns = vec![3, 4];
         nl.mv_group_columns = vec![0];
         nl.max_iters = 750;
@@ -478,7 +477,6 @@ fn build_nonlinear_compare_weight_range_cases() -> Vec<SavedDialogCase> {
     // 1. Compare tab: Extra-SS F (nested AlternativeEquation) + VsControl parameter contrasts with subset.
     {
         let mut nl = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
-        nl.comparison = Some(ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: String::from("log_agonist_vs_response_3pl") });
         nl.comparison_method = Some(ModelComparisonMethod::ExtraSumOfSquaresF);
         nl.comparison_question =
             Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("log_agonist_vs_response_3pl") });
@@ -499,7 +497,6 @@ fn build_nonlinear_compare_weight_range_cases() -> Vec<SavedDialogCase> {
     // 2. Compare tab: AICc with non-nested alternative equation + AllPairs Unadjusted contrasts.
     {
         let mut nl = NonlinearFitSpec::new("michaelis_menten");
-        nl.comparison = Some(ModelComparisonSpec::Aicc { alternative_equation_id: String::from("straight_line") });
         nl.comparison_method = Some(ModelComparisonMethod::Aicc);
         nl.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("straight_line") });
         nl.parameter_contrasts = Some(CurveParameterContrastSpec {
@@ -544,7 +541,6 @@ fn build_nonlinear_compare_weight_range_cases() -> Vec<SavedDialogCase> {
     {
         let mut nl = NonlinearFitSpec::new("one_phase_decay");
         nl.method = FitMethod::PoissonDeviance;
-        nl.comparison = Some(ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: String::from("horizontal_line") });
         nl.comparison_method = Some(ModelComparisonMethod::LikelihoodRatioTest);
         nl.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("horizontal_line") });
         nl.convergence_strictness = ConvergenceStrictness::Strict;

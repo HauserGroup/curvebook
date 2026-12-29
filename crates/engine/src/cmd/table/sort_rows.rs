@@ -120,7 +120,15 @@ fn validate_sort_target(
     subcol: Option<usize>,
 ) -> Result<(usize, Option<usize>), EngineError> {
     match target {
-        SortTarget::RowTitle => Ok((0, None)),
+        SortTarget::RowTitle => {
+            if col.is_some() {
+                return Err(bad_input_ptr("/col", "`col` is not applicable when sorting by `row_title`"));
+            }
+            if subcol.is_some() {
+                return Err(bad_input_ptr("/subcol", "`subcol` is not applicable when sorting by `row_title`"));
+            }
+            Ok((0, None))
+        }
         SortTarget::X => {
             if !matches!(ds.archetype, TableArchetype::Xy(_) | TableArchetype::Survival(_)) {
                 return Err(bad_input_ptr("/by", "sorting by `x` requires an XY or Survival data sheet")

@@ -247,6 +247,7 @@ pub const BATCH_MANIFEST_EXPORT_KEYS: &[&str] = &[
     "svg_outline_text",
     "pdf_outline_text",
     "tidy",
+    "strict",
 ];
 
 const BATCH_EXPORT_FORMATS: &[&str] = &[
@@ -298,6 +299,9 @@ fn batch_export_property_schema(key: &str) -> Option<SchemaNode> {
         }
         "tidy" => Some(nullable_schema(bool_schema()).with_description(
             "Export result sheets as a single tidy CSV/TSV dataframe (defaults to true when tab_index is unset, false when tab_index is set).",
+        )),
+        "strict" => Some(nullable_schema(bool_schema()).with_default_bool(false).with_description(
+            "Refuse the export before writing any bytes when degradation warnings (font fallback, omitted curves, missing images, stale results, or lost content) occur.",
         )),
         "tab_index" | "tabIndex" => Some(nullable_schema(integer_schema().with_minimum_i64(0))),
         "pdf_version" => Some(nullable_enum_schema(&["1.4", "1.7"]).with_default_str("1.7")),
@@ -724,6 +728,7 @@ mod tests {
         assert_eq!(exp["svg_precision"]["default"], json!(3));
         assert_eq!(exp["svg_outline_text"]["default"], json!(false));
         assert_eq!(exp["pdf_outline_text"]["default"], json!(false));
+        assert_eq!(exp["strict"]["default"], json!(false));
 
         let archive = archive_manifest_schema();
         assert_eq!(archive["properties"]["format"]["default"], json!("curvebook-archive"));

@@ -609,6 +609,7 @@ pub(super) fn render_survival_design(
                             asymmetrical_greenwood_ci: ac,
                             ratio_median_ci: rmc,
                             compute_rmst: rm,
+                            rmst_horizon: rh,
                             ..
                         }) = kind
                         {
@@ -618,7 +619,12 @@ pub(super) fn render_survival_design(
                                 2 => *tt = !*tt,
                                 3 => *ac = !*ac,
                                 4 => *rmc = !*rmc,
-                                _ => *rm = !*rm,
+                                _ => {
+                                    *rm = !*rm;
+                                    if !*rm {
+                                        *rh = None;
+                                    }
+                                }
                             }
                         }
                     });

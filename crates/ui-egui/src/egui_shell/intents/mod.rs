@@ -779,12 +779,13 @@ impl PendingUiIntents {
     /// Enqueue `table.setVariableRole` with the active locale's decimal separator, so text such as
     /// `2,5` typed under a comma locale is re-read as 2.5 (`CB-1424`).
     pub fn push_variable_role(&mut self, sheet_id: &SheetId, col: usize, role: &str, decimal_separator: char) {
+        let include_sep = matches!(role.trim().to_ascii_lowercase().as_str(), "continuous" | "auto");
         self.push_exec(EngineCommand::TableSetVariableRole(curvebook_engine::cmd::table::SetVariableRoleParams {
             sheet_id: sheet_id.as_str().to_owned(),
             col: Some(curvebook_engine::cmd::table::ColRef::Index(col)),
             title: None,
             role: role.to_owned(),
-            decimal_separator: Some(decimal_separator.to_string()),
+            decimal_separator: include_sep.then(|| decimal_separator.to_string()),
         }));
     }
 

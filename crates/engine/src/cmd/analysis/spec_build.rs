@@ -14,6 +14,7 @@ use crate::cmd::params::{deserialize_strict, json_finite_f64};
 use crate::{EngineError, ExternalPathPolicy};
 
 use super::column_roles::{NamedColumns, assign_columns_from_selection};
+use super::key_gates;
 use super::{
     AnalysisDomain, CommonAnalysisMetadata, RunAnalysisParams, compare_groups, descriptive, insert_common_metadata_into_map, parse_u64_json_value,
     parse_usize_json_value, regression_fit, survival_multivariate,
@@ -68,8 +69,8 @@ pub(super) fn try_raw_analysis_spec(
                 study_intent: parsed.study_intent.as_ref(),
             },
         )?;
-        if !parsed.kind.as_ref().is_some_and(Value::is_object) {
-            // Note: raw `spec` path preserves saved/explicit specs untouched (`SP4.3`).
+        if parsed.confidence_percent.is_some() {
+            sync_multiplicity_and_confidence(&mut spec, true, false)?;
         }
         let table_kind = require_analyzable_data_sheet(doc, &spec_src)?.kind();
         validate_domain_and_compat(&spec.kind, domain, table_kind)?;
@@ -99,11 +100,14 @@ pub(super) fn try_raw_analysis_spec(
                 study_intent: parsed.study_intent.as_ref(),
             },
         );
-        let spec: AnalysisSpec = deserialize_strict(&Value::Object(obj), "")?;
+        let mut spec: AnalysisSpec = deserialize_strict(&Value::Object(obj), "")?;
         if !spec.kind.descriptor().user_creatable {
             return Err(bad_input(format!("analysis kind `{}` is reserved for imported snapshots and cannot be created directly", spec.kind.slug())));
         }
         validate_confidence_percent(spec.confidence_level.percent())?;
+        if parsed.confidence_percent.is_some() {
+            sync_multiplicity_and_confidence(&mut spec, true, false)?;
+        }
         let spec_src = spec.source_sheet_id.as_ref().ok_or_else(|| bad_input("`source_sheet_id` is required when creating a computed analysis"))?;
         let table_kind = require_analyzable_data_sheet(doc, spec_src)?.kind();
         validate_domain_and_compat(&spec.kind, domain, table_kind)?;
@@ -194,7 +198,9 @@ pub(super) fn validate_and_resolve_spec_for_sheet_with_km_default(
         survival_multivariate::apply_default_km_multiplicity_for_sheet(source_ds, &spec.selected_data_sets, &mut spec.kind);
     }
     compare_groups::validate_two_group_selected_columns(source_ds, spec)?;
+    survival_multivariate::validate_mv_km_selected_columns(source_ds, spec)?;
     regression_fit::validate_and_canonicalize_select_roles(source_ds, spec)?;
+    key_gates::validate_spec_mode_semantics(source_ds, spec)?;
     descriptive::resolve_xy_bland_altman_mode(source_ds, spec);
     validate_analysis_spec_semantics(spec)?;
     descriptive::validate_bootstrap_sheet_compatibility(source_ds, spec)?;
@@ -588,59 +594,6 @@ pub(super) fn is_mv_numeric_var(var: &VariableColumn) -> bool {
     !matches!(var.role, VariableRole::Categorical | VariableRole::Label)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum KeyValidationMode {
-    Create,
-    UpdateParamsTopLevel,
-    UpdateParamsNested,
-}
-
-impl KeyValidationMode {
-    const fn allow_ui_update_compat(self) -> bool {
-        matches!(self, Self::UpdateParamsTopLevel)
-    }
-}
-
-pub(super) fn validate_map_keys_for_kind(
-    kind: &AnalysisKind,
-    map: &Map<String, Value>,
-    mode: KeyValidationMode,
-    context_label: &str,
-) -> Result<(), EngineError> {
-    let invalid: Vec<&str> = map.keys().map(String::as_str).filter(|k| !is_key_allowed_for_kind(kind, k, mode)).collect();
-    if invalid.is_empty() {
-        return Ok(());
-    }
-    Err(bad_input(format!("unrecognized or inapplicable {context_label}(s) {} for `{}`", invalid.join(", "), kind.derive_auto_title()))
-        .with_remediation("Remove parameters that do not apply to the resolved analysis kind or check field spelling.")
-        .with_details(json!({ "invalid_keys": invalid, "analysis": kind.derive_auto_title() })))
-}
-
-fn is_key_allowed_for_kind(kind: &AnalysisKind, key: &str, mode: KeyValidationMode) -> bool {
-    let compat = mode.allow_ui_update_compat();
-    let desc_accepts = |k: &str| kind.descriptor().accepts_canonical_param_key(k);
-    match kind {
-        AnalysisKind::ImportedSnapshot(_) => false,
-        AnalysisKind::Transform(_) | AnalysisKind::LinearRegression(_) | AnalysisKind::NonlinearRegression(_) => {
-            regression_fit::is_key_allowed_for_regression_fit(kind, key, compat, &desc_accepts)
-        }
-        AnalysisKind::OutlierDetection(_) | AnalysisKind::PowerAnalysis(_) | AnalysisKind::FrequencyDistribution(_) => {
-            descriptive::is_key_allowed_for_descriptive(kind, key, &desc_accepts)
-        }
-        AnalysisKind::Multivariate(_) | AnalysisKind::Survival(_) => {
-            survival_multivariate::is_key_allowed_for_survival_multivariate(kind, key, compat)
-        }
-        AnalysisKind::TwoGroupComparison(_)
-        | AnalysisKind::Contingency(_)
-        | AnalysisKind::MultipleRowTTests(_)
-        | AnalysisKind::OneWayAnova(_)
-        | AnalysisKind::Ancova(_)
-        | AnalysisKind::FactorialAnova(_)
-        | AnalysisKind::NestedComparison(_) => compare_groups::is_key_allowed_for_compare_groups(kind, key, &desc_accepts),
-        _ => desc_accepts(key),
-    }
-}
-
 pub(super) fn apply_metadata_updates(spec: &mut AnalysisSpec, meta: &CommonAnalysisMetadata<'_>) -> Result<(), EngineError> {
     if let Some(title_opt) = meta.title {
         match title_opt {
@@ -700,6 +653,7 @@ fn parse_analysis_kind(
             Some(name) => resolve_kind_shorthand(name, params, Some(source_ds), path_policy)?,
         }
     };
+    key_gates::validate_contradictory_params(&kind, extra)?;
     apply_kind_patch_and_overrides(&mut kind, params)?;
     if !kind_is_explicit_object {
         let is_given = |key: &str| params.get(key).is_some_and(|v| !v.is_null());
@@ -710,7 +664,7 @@ fn parse_analysis_kind(
         };
         compare_groups::apply_factorial_rm_defaults(&mut kind, None, given);
     }
-    validate_map_keys_for_kind(&kind, extra, KeyValidationMode::Create, "parameter")?;
+    key_gates::validate_map_keys_for_kind(&kind, source_ds.kind(), extra, "parameter")?;
     Ok(kind)
 }
 
@@ -835,12 +789,7 @@ fn is_omitted_optional_field(kind: &AnalysisKind, key: &str) -> bool {
     if NON_DIRECT_STRUCT_KEYS.contains(&key) {
         return false;
     }
-    is_key_allowed_for_kind(kind, key, KeyValidationMode::Create)
-        || matches!(
-            (kind, key),
-            (AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { .. }), "rmst_horizon")
-                | (AnalysisKind::TwoGroupComparison(_), "permutation_count" | "permutation_seed")
-        )
+    key_gates::is_key_structurally_allowed(kind, key)
 }
 
 /// Return `true` when `key` is an optional or vector integer field on `kind` whose JSON value
@@ -1070,7 +1019,6 @@ fn patch_analysis_kind_fields(kind: &mut AnalysisKind, patch: &Value) -> Result<
     let mut current_json = serde_json::to_value(&*kind)
         .map_err(|err| EngineError::with_code(ErrorCode::InternalError, format!("failed serializing analysis kind: {err}")))?;
     let mut patched_any = false;
-    let mut null_candidates: Vec<String> = Vec::new();
     if let Some(target_map) = target_kind_map_mut(&mut current_json) {
         for (k, v) in patch_map {
             let ks = k.as_str();
@@ -1081,16 +1029,12 @@ fn patch_analysis_kind_fields(kind: &mut AnalysisKind, patch: &Value) -> Result<
                 continue;
             }
             if v.is_null() {
-                match target_map.get(ks) {
-                    None | Some(Value::Null) => continue,
-                    Some(cur) if cur.as_u64().is_some() && !field_expects_whole_int(kind, ks) => {
-                        return Err(bad_input(format!("`{ks}` must be a non-negative integer")));
-                    }
-                    Some(_) => {
-                        null_candidates.push(k.clone());
-                        continue;
-                    }
+                if target_map.get(ks).is_some_and(|cur| cur.as_u64().is_some()) && !field_expects_whole_int(kind, ks) {
+                    return Err(bad_input(format!("`{ks}` must be a non-negative integer")));
                 }
+                target_map.insert(k.clone(), Value::Null);
+                patched_any = true;
+                continue;
             }
             let expects_int = target_map.get(ks).is_some_and(|cur| cur.as_u64().is_some()) || field_expects_whole_int(kind, ks);
             let coerced = if expects_int { coerce_whole_int_value(v, ks)? } else { v.clone() };
@@ -1098,19 +1042,8 @@ fn patch_analysis_kind_fields(kind: &mut AnalysisKind, patch: &Value) -> Result<
             patched_any = true;
         }
     }
-    for key in null_candidates {
-        let mut probe = current_json.clone();
-        if let Some(target_map) = target_kind_map_mut(&mut probe) {
-            target_map.insert(key, Value::Null);
-        }
-        if serde_json::from_value::<AnalysisKind>(probe.clone()).is_ok() {
-            current_json = probe;
-            patched_any = true;
-        }
-    }
     if patched_any {
-        let updated: AnalysisKind =
-            serde_json::from_value(current_json).map_err(|err| bad_input(format!("invalid analysis parameter patch: {err}")))?;
+        let updated: AnalysisKind = deserialize_strict(&current_json, "")?;
         *kind = updated;
     }
     Ok(())

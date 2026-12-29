@@ -9,6 +9,8 @@ mod transport;
 pub(crate) mod ui_commands;
 
 #[cfg(test)]
+mod parity_guard_tests;
+#[cfg(test)]
 mod tests;
 
 use curvebook_engine::EngineError;
@@ -27,7 +29,8 @@ pub(crate) use dispatch::dispatch_ui_command_as_ui;
 pub use dispatch::{MAX_CONTROL_BATCH_STEPS, dispatch_gui_action, dispatch_ui_command};
 pub use export_clipboard::{PrintJobSpec, PrintSpoolOutput};
 pub(crate) use params::{
-    opt_bool_param, opt_finite_f64_param, opt_non_empty_str_param, opt_str_param, parse_bounded_u32, require_params_object_or_null,
+    bad_input_pointer_err, first_non_null_key, has_non_null_key, opt_bool_param, opt_finite_f64_param, opt_non_empty_str_param, opt_str_param,
+    parse_bounded_u32, reject_unknown_keys, reject_unknown_keys_in_object, require_params_object_or_null,
 };
 pub use transport::{
     CONTROL_AUTH_FAILURE_DELAY, CONTROL_CLIENT_IDLE_TIMEOUT, CONTROL_HTTP_FORBIDDEN_RESPONSE, CONTROL_LINE_READ_DEADLINE, CONTROL_PRE_AUTH_LIFETIME,
@@ -117,6 +120,7 @@ impl ControlResponse {
     }
 }
 
+#[derive(Debug)]
 pub(super) struct ControlCallError {
     pub(super) message: String,
     pub(super) detail: Option<Value>,

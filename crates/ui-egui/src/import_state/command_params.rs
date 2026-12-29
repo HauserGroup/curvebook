@@ -1,10 +1,26 @@
 //! Engine command parameter builders and live-link specification synthesis for [`ImportState`].
 
-use curvebook_doc::{ColumnEqualsFilter, ImportFilterSpec, ImportLinkSpec, InternalLinkKind, LinkBorderColor, LinkSource, ProjectDocument, SheetId};
+use curvebook_doc::{
+    CellCoord, ColumnEqualsFilter, ImportFilterSpec, ImportLinkSpec, InternalLinkKind, LinkBorderColor, LinkSource, PlacementMode, ProjectDocument,
+    SheetId,
+};
 use curvebook_tools::ToolCommandIntent;
 use serde_json::{Value, json};
 
 use super::{ImportOriginKind, ImportState, SpreadsheetImportDestination};
+
+/// Insert `start_row` / `start_col` / `start_subcol` placement anchor fields compatible with engine
+/// `PlacementFields::to_placement_spec` (omitting `start_row` for `AppendRows` and `start_col` for
+/// `AppendColumns`).
+pub(crate) fn insert_placement_anchor_fields(map: &mut serde_json::Map<String, Value>, mode: PlacementMode, anchor: CellCoord) {
+    if mode != PlacementMode::AppendRows {
+        map.insert(String::from("start_row"), json!(anchor.row));
+    }
+    if mode != PlacementMode::AppendColumns {
+        map.insert(String::from("start_col"), json!(anchor.col));
+    }
+    map.insert(String::from("start_subcol"), json!(anchor.subcol));
+}
 
 /// Return explicit user-visible warnings naming any non-live filter fields that engine commands
 /// (`table.importCsv` / `table.paste`) cannot apply directly.
@@ -144,7 +160,9 @@ impl ImportState {
         obj.insert(String::from("has_header"), json!(self.has_header_row()));
         obj.insert(String::from("header_rows"), json!(self.header_rows));
         obj.insert(String::from("has_row_titles"), json!(self.has_row_titles));
-        obj.insert(String::from("include_hidden"), json!(if self.open { true } else { self.include_hidden_sheets }));
+        if self.xlsx_target_mode == super::XlsxTargetMode::WorksheetRange && !obj.contains_key("sheets") {
+            obj.insert(String::from("include_hidden"), json!(if self.open { true } else { self.include_hidden_sheets }));
+        }
         if let Some(kind) = self.target_kind {
             obj.insert(String::from("archetype"), json!(kind.as_wire_name()));
         }
@@ -159,14 +177,14 @@ impl ImportState {
         } else if let Some(rm) = self.effective_row_match() {
             obj.insert(String::from("row_match"), json!({ "column": rm.column, "equals": rm.equals, "drop_column": rm.drop_column }));
         }
-        if self.extract_preamble_info {
+        if self.extract_preamble_info && self.skip_rows > 0 {
             obj.insert(String::from("extract_preamble_info"), json!(true));
         }
         let use_live_link = self.is_live_link && self.supports_live_link();
         if use_live_link {
             obj.insert(String::from("link"), json!(true));
         }
-        if use_live_link || self.record_source_constants {
+        if (use_live_link || self.record_source_constants) && obj.contains_key("path") {
             obj.insert(String::from("record_source_constants"), json!(self.record_source_constants));
         }
         Some(Value::Object(obj))
@@ -263,7 +281,7 @@ impl ImportState {
         {
             params.insert(String::from("thousands_separator"), json!(ts));
         }
-        params.insert(String::from("anchor"), json!(self.placement.anchor));
+        insert_placement_anchor_fields(&mut params, self.placement.mode, self.placement.anchor);
         params.insert(String::from("mode"), json!(self.placement.mode));
         params.insert(String::from("transpose"), json!(self.placement.transpose));
         params.insert(String::from("propagate_title_header"), json!(self.has_header_row()));

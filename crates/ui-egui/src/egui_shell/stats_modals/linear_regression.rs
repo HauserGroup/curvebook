@@ -280,11 +280,15 @@ pub(super) fn render_linear_regression_design(
                     l.fixed_point = None;
                     l.standard_addition = false;
                     l.replicate_fit_mode = ReplicateFitMode::IndividualReplicates;
-                } else if let Some(prev) = restored_ols {
-                    l.force_through_origin = prev.force_through_origin;
-                    l.fixed_point = prev.fixed_point;
-                    l.standard_addition = prev.standard_addition;
-                    l.replicate_fit_mode = prev.replicate_fit_mode;
+                } else {
+                    l.deming_error = DemingErrorSpec::default();
+                    l.deming_error_from_duplicates = false;
+                    if let Some(prev) = restored_ols {
+                        l.force_through_origin = prev.force_through_origin;
+                        l.fixed_point = prev.fixed_point;
+                        l.standard_addition = prev.standard_addition;
+                        l.replicate_fit_mode = prev.replicate_fit_mode;
+                    }
                 }
             }
         });
@@ -467,6 +471,7 @@ fn render_deming_error_controls(
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::LinearRegression(l) = kind {
                 l.deming_error = DemingErrorSpec::StandardDeviations { sd_x, sd_y };
+                l.deming_error_from_duplicates = false;
             }
         });
     }
@@ -522,6 +527,7 @@ fn render_deming_error_controls(
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::LinearRegression(l) = kind {
                 l.deming_error = DemingErrorSpec::VarianceRatio { lambda };
+                l.deming_error_from_duplicates = false;
             }
         });
     }

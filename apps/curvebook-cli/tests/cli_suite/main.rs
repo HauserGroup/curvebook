@@ -8,6 +8,7 @@ mod batch_and_direct_commands;
 mod brand_surface_sweep;
 mod cli_v2_and_mcp_smoke;
 mod convert_and_info;
+mod cross_frontend_parity;
 mod input_hardening;
 mod mcp_live_attach_parity;
 mod mcp_stdio_and_headless;

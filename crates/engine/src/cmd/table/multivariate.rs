@@ -27,6 +27,9 @@ use crate::cmd::helpers::{
 use crate::{CommandOutcome, EngineError, ErrorCode};
 
 fn resolve_mv_variable_index(mv: &MultipleVariablesTable, col_ref: Option<&ColRef>, fallback_title: Option<&str>) -> Result<usize, EngineError> {
+    if col_ref.is_some() && fallback_title.is_some() {
+        return Err(crate::cmd::helpers::bad_input_ptr("/title", "cannot specify both `col` and `title`; supply only one variable selector"));
+    }
     match col_ref {
         Some(ColRef::Index(idx)) => Ok(*idx),
         Some(ColRef::Title(title)) => {
@@ -103,6 +106,12 @@ pub(crate) fn exec_set_variable_role(ctx: &mut Ctx<'_>, p: SetVariableRoleParams
                     .with_remediation(
                         "Set a calculated formula via `table.setCalculatedVariable`, or choose `continuous`, `categorical`, `label`, or `auto`.",
                     ));
+            }
+            if p.decimal_separator.is_some() && matches!(parsed_role, VariableRole::Categorical | VariableRole::Label) {
+                return Err(crate::cmd::helpers::bad_input_ptr(
+                    "/decimal_separator",
+                    format!("`decimal_separator` applies only to `continuous` or `auto` roles, not `{}`", p.role),
+                ));
             }
             Some(parsed_role)
         };
@@ -400,7 +409,16 @@ pub struct SetCategoricalOrderParams {
 
 fn parse_level_order_from_params(p: &SetCategoricalOrderParams) -> Result<LevelOrderSpec, EngineError> {
     if let Some(spec_val) = &p.order_spec {
-        if let Ok(parsed) = serde_json::from_value::<LevelOrderSpec>(spec_val.clone()) {
+        if p.levels.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/levels", "`levels` cannot be combined with `order_spec`"));
+        }
+        if p.order.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/order", "`order` cannot be combined with `order_spec`"));
+        }
+        if p.reversed.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/reversed", "`reversed` cannot be combined with `order_spec`"));
+        }
+        if let Ok(parsed) = crate::cmd::params::deserialize_strict::<LevelOrderSpec>(spec_val, "/order_spec") {
             return Ok(parsed);
         }
         #[derive(Deserialize)]
@@ -410,7 +428,8 @@ fn parse_level_order_from_params(p: &SetCategoricalOrderParams) -> Result<LevelO
             order: Option<OrderParamValue>,
             reversed: Option<bool>,
         }
-        let nested: NestedOrderSpec = serde_json::from_value(spec_val.clone()).map_err(|err| bad_input(format!("invalid `order_spec`: {err}")))?;
+        let nested: NestedOrderSpec = crate::cmd::params::deserialize_strict(spec_val, "/order_spec")
+            .map_err(|err| crate::cmd::helpers::bad_input_ptr("/order_spec", format!("invalid `order_spec`: {}", err.message)))?;
         return resolve_level_order_fields(nested.levels.as_deref(), nested.order.as_ref(), nested.reversed.unwrap_or(false));
     }
     resolve_level_order_fields(p.levels.as_deref(), p.order.as_ref(), p.reversed.unwrap_or(false))
@@ -418,6 +437,21 @@ fn parse_level_order_from_params(p: &SetCategoricalOrderParams) -> Result<LevelO
 
 fn resolve_level_order_fields(levels: Option<&[String]>, order: Option<&OrderParamValue>, reversed: bool) -> Result<LevelOrderSpec, EngineError> {
     if let Some(arr) = levels {
+        match order {
+            None => {}
+            Some(OrderParamValue::Kind(kind_str)) => {
+                let norm: String = kind_str.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
+                if norm != "explicit" {
+                    return Err(crate::cmd::helpers::bad_input_ptr(
+                        "/levels",
+                        format!("`levels` cannot be combined with `order: \"{kind_str}\"` (use `order: \"explicit\"` or omit `order`)"),
+                    ));
+                }
+            }
+            Some(OrderParamValue::Explicit(_)) => {
+                return Err(crate::cmd::helpers::bad_input_ptr("/levels", "cannot specify both `levels` and an explicit array in `order`"));
+            }
+        }
         return Ok(LevelOrderSpec { order: LevelOrderKind::Explicit(arr.to_vec()), reversed });
     }
     if let Some(OrderParamValue::Explicit(arr)) = order {

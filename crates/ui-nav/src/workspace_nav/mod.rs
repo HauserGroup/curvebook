@@ -506,7 +506,7 @@ impl WorkspaceNavState {
         if live_from_index == to_index {
             return None;
         }
-        Some(("sheet.reorder", json!({ "sheet_id": sheet_id, "folder": folder, "index": to_index, "to_index": to_index })))
+        Some(("sheet.reorder", json!({ "sheet_id": sheet_id, "folder": folder, "index": to_index })))
     }
 
     /// Toggle visibility of the Project Portfolio Gallery overview.

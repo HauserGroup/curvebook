@@ -329,9 +329,20 @@ fn sync_standalone_transform_state(kind: TransformModalKind, state: &mut Transfo
     }
     state.synced_standalone_key = Some(key);
     reset_transform_draft_fields(state);
-    if kind == TransformModalKind::RandomSample {
+    if kind == TransformModalKind::TransformValues {
+        state.values.standalone_y_preset = Some(String::from("log10"));
+    } else if kind == TransformModalKind::RandomSample {
         state.random_sample.seed_draft = crate::fresh_seed::fresh_random_seed().map_or_else(|_| String::new(), |seed| seed.to_string());
     }
+}
+
+/// Construct the initial standalone transform modal state as opened by a user (exposed for parity tests).
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn open_standalone_transform_state_for_test(kind: TransformModalKind, target_sheet_id: curvebook_doc::SheetId) -> TransformModalsEguiState {
+    let mut state = TransformModalsEguiState { open_kind: Some(kind), target_sheet_id: Some(target_sheet_id), ..Default::default() };
+    sync_standalone_transform_state(kind, &mut state);
+    state
 }
 
 fn sync_localized_transform_numeric_drafts(spec: Option<&curvebook_doc::AnalysisSpec>, preset: &LocalePreset, state: &mut TransformModalsEguiState) {
@@ -702,6 +713,7 @@ fn commit_edit_transform_draft_if_needed(
                 if let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
                     target_archetype,
                     complete_rows_only,
+                    row_title_column,
                     include_variable_name_prefixes,
                     roles,
                     ..
@@ -709,6 +721,7 @@ fn commit_edit_transform_draft_if_needed(
                 {
                     *target_archetype = target_kind;
                     *complete_rows_only = state.extract.complete_rows_only;
+                    *row_title_column = state.extract.row_title_column;
                     *include_variable_name_prefixes = state.extract.include_prefixes;
                     *roles = if supports_mv_role_pivot(ds, target_kind) && !state.extract.roles.is_empty() {
                         Some(state.extract.roles.clone())
@@ -729,6 +742,17 @@ fn commit_edit_transform_draft_if_needed(
         state.synced_edit_baseline = state::SyncedTransformEditBaseline::for_kind(kind, state);
     }
     committed
+}
+
+/// Build standalone `transform.run` JSON parameters from `state` for `kind` (exposed for parity tests).
+#[cfg(any(test, feature = "test-support"))]
+pub fn build_standalone_transform_params_for_test(
+    app: &UiApp,
+    ds: &DataSheet,
+    kind: TransformModalKind,
+    state: &TransformModalsEguiState,
+) -> Result<Value, String> {
+    build_standalone_transform_params(app, ds, kind, state)
 }
 
 fn build_standalone_transform_params(
@@ -803,14 +827,18 @@ fn build_standalone_transform_params(
             let mut obj = json!({
                 "source_sheet_id": ds.id.as_str(),
                 "kind": "remove_baseline",
-                "baseline_columns": baseline_columns,
                 "operation": serde_json::to_value(operation).map_err(|err| format!("Failed to encode baseline operation: {err}"))?,
                 "retain_unselected_columns": retain_unselected_columns,
             });
-            if let Some(bk) = baseline_kind
-                && let Some(m) = obj.as_object_mut()
-            {
-                m.insert(String::from("baseline_kind"), serde_json::to_value(bk).map_err(|err| format!("Failed to encode baseline kind: {err}"))?);
+            if let Some(m) = obj.as_object_mut() {
+                if let Some(bk) = baseline_kind {
+                    m.insert(
+                        String::from("baseline_kind"),
+                        serde_json::to_value(bk).map_err(|err| format!("Failed to encode baseline kind: {err}"))?,
+                    );
+                } else {
+                    m.insert(String::from("baseline_columns"), json!(baseline_columns));
+                }
             }
             Ok(obj)
         }
@@ -835,7 +863,7 @@ fn build_standalone_transform_params(
                 derived_columns,
                 complete_rows_only: is_extract && state.extract.complete_rows_only,
                 subject_column: None,
-                row_title_column: None,
+                row_title_column: if is_extract { state.extract.row_title_column } else { None },
                 contingency_count_column: None,
                 include_variable_name_prefixes: is_extract && state.extract.include_prefixes,
                 roles,

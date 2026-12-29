@@ -591,17 +591,11 @@ pub(super) fn validate_xy_bland_altman_params(xy: &XyTable, ba: &BlandAltmanSpec
 }
 
 pub(super) fn resolve_xy_bland_altman_mode(source_ds: &DataSheet, spec: &mut AnalysisSpec) {
-    if let AnalysisKind::BlandAltman(ref mut ba) = spec.kind {
-        match &source_ds.archetype {
-            TableArchetype::Xy(xy) => {
-                if ba.xy_compare_x_vs_y.is_none() {
-                    ba.xy_compare_x_vs_y = Some(xy.data_sets.len() == 1);
-                }
-            }
-            _ => {
-                ba.xy_compare_x_vs_y = None;
-            }
-        }
+    if let AnalysisKind::BlandAltman(ref mut ba) = spec.kind
+        && let TableArchetype::Xy(xy) = &source_ds.archetype
+        && ba.xy_compare_x_vs_y.is_none()
+    {
+        ba.xy_compare_x_vs_y = Some(xy.data_sets.len() == 1);
     }
 }
 

@@ -312,11 +312,11 @@ fn import_fidelity_guard_csv_new_and_replace_locales_exclusions_and_edge_values(
             ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": target_id, "kind": "MultipleVariables", "rows": 1, "cols": 1 }));
         }
         let csv = "SampleID,Value,Zeros\n00123,12.5,0\n0007,25.0,-0\n0042,37.5*,0.5\n+0042,50.0,0e3\n";
-        let out = ok_cmd(
-            &mut session,
-            "table.importCsv",
-            json!({ "sheet_id": target_id, "csv": csv, "has_header": true, "archetype": "MultipleVariables", "replace": use_replace }),
-        );
+        let mut params = json!({ "sheet_id": target_id, "csv": csv, "has_header": true, "replace": use_replace });
+        if !precreate || use_replace {
+            params["archetype"] = json!("MultipleVariables");
+        }
+        let out = ok_cmd(&mut session, "table.importCsv", params);
         let sheet = ds(&session, target_id);
         let tag = format!("csv-mv mode={mode}");
         let TableArchetype::MultipleVariables(mv) = &sheet.archetype else {

@@ -48,12 +48,32 @@ fn fill_from_selection(
     needs: &str,
 ) -> Result<(), EngineError> {
     if singles.iter().all(|(_, named)| *named) && list.as_ref().is_none_or(|(_, named)| *named) {
+        let mut used: Vec<usize> = reserved.to_vec();
+        used.extend(singles.iter().map(|(c, _)| **c));
+        if let Some((cols, _)) = &list {
+            used.extend(cols.iter().copied());
+        }
+        let has_unused = selected.iter().any(|c| !used.contains(c));
+        let missing_named =
+            singles.iter().any(|(c, _)| !selected.contains(*c)) || list.as_ref().is_some_and(|(cols, _)| cols.iter().any(|c| !selected.contains(c)));
+        if has_unused || missing_named {
+            return Err(bad_input(format!("`selected_data_sets` {selected:?} conflicts with explicit role columns (expected {used:?})"))
+                .with_remediation(
+                    "Omit `selected_data_sets` when naming role columns explicitly, or keep `selected_data_sets` consistent with them.",
+                ));
+        }
         return Ok(());
     }
     let mut taken = reserved.to_vec();
     taken.extend(singles.iter().filter(|(_, named)| *named).map(|(c, _)| **c));
     if let Some((cols, true)) = &list {
         taken.extend(cols.iter().copied());
+    }
+    if singles.iter().any(|(c, named)| *named && !selected.contains(*c))
+        || list.as_ref().is_some_and(|(cols, named)| *named && cols.iter().any(|c| !selected.contains(c)))
+    {
+        return Err(bad_input(format!("`selected_data_sets` {selected:?} conflicts with explicit role columns"))
+            .with_remediation("Include every explicitly named role column in `selected_data_sets`, or omit `selected_data_sets`."));
     }
     let mut rest = selected.iter().copied().filter(|c| !taken.contains(c));
     let mismatch = || {
@@ -130,7 +150,7 @@ pub(super) fn assign_columns_from_selection(source: &DataSheet, spec: &mut Analy
             // On an XY table column 0 is X and Y data set `i` is column `i + 1`; one selected data set is compared with X.
             let columns = match &source.archetype {
                 TableArchetype::Xy(_) => match selected {
-                    [y] if named_pair == [false, false] => vec![0, y + 1],
+                    [y] if named_pair == [false, false] || (named_pair[0] && pb.x_column == 0) => vec![0, y + 1],
                     several => several.iter().map(|y| y + 1).collect(),
                 },
                 _ => selected.to_vec(),
@@ -146,6 +166,13 @@ pub(super) fn assign_columns_from_selection(source: &DataSheet, spec: &mut Analy
         AnalysisKind::GeneralizedLinearModel(glm) if !full_object => {
             let response_named = named.has(&["response_column"]);
             if matches!(source.archetype, TableArchetype::Xy(_)) {
+                if selected.len() > 1 {
+                    return Err(bad_input(format!(
+                        "`selected_data_sets` {selected:?} selects {} Y data sets, but XY GLM fits a single Y response column",
+                        selected.len()
+                    ))
+                    .with_remediation("Select a single Y data set index in `selected_data_sets`, or omit `selected_data_sets`."));
+                }
                 if let ([only], false) = (selected, response_named) {
                     glm.response_column = *only;
                 }
@@ -215,6 +242,10 @@ pub(super) fn assign_columns_from_selection(source: &DataSheet, spec: &mut Analy
             let columns = [&mut cmh.exposure_column, &mut cmh.outcome_column, &mut cmh.stratum_column];
             let open = columns.iter().filter(|c| c.is_none()).count();
             let mut used: Vec<usize> = columns.iter().filter_map(|c| **c).chain(cmh.count_column).collect();
+            if used.iter().any(|c| !selected.contains(c)) {
+                return Err(bad_input(format!("`selected_data_sets` {selected:?} conflicts with explicit CMH role columns {used:?}"))
+                    .with_remediation("Omit `selected_data_sets` when naming CMH columns explicitly, or keep them consistent."));
+            }
             let free: Vec<usize> = selected.iter().copied().filter(|c| !used.contains(c)).collect();
             let categorical: Vec<usize> =
                 free.iter().copied().filter(|&c| mv.variables.get(c).is_some_and(|v| v.role == VariableRole::Categorical)).collect();
@@ -234,13 +265,82 @@ pub(super) fn assign_columns_from_selection(source: &DataSheet, spec: &mut Analy
                 && let [only] = free.iter().copied().filter(|c| !used.contains(c) && !categorical.contains(c)).collect::<Vec<_>>()[..]
             {
                 cmh.count_column = Some(only);
+                used.push(only);
+            }
+            let leftover: Vec<usize> = selected.iter().copied().filter(|c| !used.contains(c)).collect();
+            if !leftover.is_empty() {
+                return Err(bad_input(format!(
+                    "`selected_data_sets` {selected:?} has extra unused column(s) {leftover:?} for CMH (needs 3 categorical columns plus optional count column)"
+                )));
+            }
+            Ok(())
+        }
+        AnalysisKind::CompetingRisks(cr) => {
+            let Some(mv) = mv else { return Ok(()) };
+            let mut used: Vec<usize> = [cr.time_column, cr.status_column, cr.group_column].into_iter().flatten().collect();
+            if used.iter().any(|c| !selected.contains(c)) {
+                return Err(bad_input(format!("`selected_data_sets` {selected:?} conflicts with explicit competing-risks columns {used:?}"))
+                    .with_remediation("Omit `selected_data_sets` when naming columns explicitly, or keep them consistent."));
+            }
+            if selected.len() > 3 {
+                return Err(bad_input(format!(
+                    "`selected_data_sets` {selected:?} selects {} columns, but competing risks uses at most 3 (time, status, optional group)",
+                    selected.len()
+                )));
+            }
+            let is_num = |c: usize| mv.variables.get(c).is_some_and(|v| !matches!(v.role, VariableRole::Categorical | VariableRole::Label));
+            if cr.time_column.is_none()
+                && let Some(t) = selected.iter().copied().find(|&c| !used.contains(&c) && is_num(c))
+            {
+                used.push(t);
+            }
+            if cr.status_column.is_none()
+                && let Some(st) = selected.iter().copied().find(|&c| !used.contains(&c) && is_num(c))
+            {
+                used.push(st);
+            }
+            if cr.group_column.is_none()
+                && let Some(g) =
+                    selected.iter().copied().find(|&c| !used.contains(&c) && mv.variables.get(c).is_some_and(|v| v.role == VariableRole::Categorical))
+            {
+                used.push(g);
+            }
+            let leftover: Vec<usize> = selected.iter().copied().filter(|c| !used.contains(c)).collect();
+            if !leftover.is_empty() {
+                return Err(bad_input(format!(
+                    "`selected_data_sets` {selected:?} has extra unused column(s) {leftover:?} for competing risks (needs time, status, and optional categorical group)"
+                )));
             }
             Ok(())
         }
         // The responses come from the selection when the analysis runs; the group column must come from it too.
         AnalysisKind::Manova(manova) => {
-            if let (Some(mv), None) = (mv, manova.group_column) {
+            let Some(mv) = mv else { return Ok(()) };
+            if manova.group_column.is_none() {
                 manova.group_column = selected.iter().copied().find(|&c| mv.variables.get(c).is_some_and(|v| v.role == VariableRole::Categorical));
+            }
+            if !manova.response_columns.is_empty() {
+                let mut used: Vec<usize> = manova.response_columns.clone();
+                if let Some(g) = manova.group_column {
+                    used.push(g);
+                }
+                let has_unused = selected.iter().any(|c| !used.contains(c));
+                let missing_named = used.iter().any(|c| !selected.contains(c));
+                if has_unused || missing_named {
+                    return Err(bad_input(format!("`selected_data_sets` {selected:?} conflicts with explicit MANOVA columns {used:?}"))
+                        .with_remediation("Omit `selected_data_sets` when naming `response_columns` explicitly, or keep them consistent."));
+                }
+            } else {
+                let extra_cats: Vec<usize> = selected
+                    .iter()
+                    .copied()
+                    .filter(|&c| Some(c) != manova.group_column && mv.variables.get(c).is_some_and(|v| v.role == VariableRole::Categorical))
+                    .collect();
+                if !extra_cats.is_empty() {
+                    return Err(bad_input(format!(
+                        "`selected_data_sets` {selected:?} contains extra categorical column(s) {extra_cats:?}; MANOVA accepts one categorical grouping column and numeric response columns"
+                    )));
+                }
             }
             Ok(())
         }
@@ -249,7 +349,6 @@ pub(super) fn assign_columns_from_selection(source: &DataSheet, spec: &mut Analy
         AnalysisKind::TwoGroupComparison(_)
         | AnalysisKind::NonlinearRegression(_)
         | AnalysisKind::Survival(_)
-        | AnalysisKind::CompetingRisks(_)
         | AnalysisKind::Multivariate(_)
         | AnalysisKind::PValueStack(_) => Ok(()),
         // These read `selected_data_sets` directly, or have no source columns to choose.

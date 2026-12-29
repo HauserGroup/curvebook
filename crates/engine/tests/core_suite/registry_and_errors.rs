@@ -580,7 +580,6 @@ fn registry_schemars_contracts_nullable_open_maps_and_deprecated_aliases() {
 
     // 2. Open parameter maps must preserve `additionalProperties: true`.
     for cmd_id in [
-        "analyze.run",
         "transform.run",
         "stats.run",
         "fit.run",
@@ -602,7 +601,7 @@ fn registry_schemars_contracts_nullable_open_maps_and_deprecated_aliases() {
     }
 
     // 3. Closed parameter structs must enforce `additionalProperties: false`.
-    for cmd_id in ["graph.create", "graph.formatSelectedPoints", "analysis.retargetData", "fit.saveUserEquation"] {
+    for cmd_id in ["analyze.run", "graph.create", "graph.formatSelectedPoints", "analysis.retargetData", "fit.saveUserEquation"] {
         let schema = (reg.get(cmd_id).expect("registered command").input_schema)();
         assert_eq!(schema.get("additionalProperties"), Some(&Value::Bool(false)), "`{cmd_id}` must keep `additionalProperties: false`");
     }
@@ -723,10 +722,14 @@ mod closed_command_schemas {
             assert_eq!(session, before, "`{command_id}` must leave session unchanged on BadInput");
         }
 
-        // Canonical closed commands (`table.setTitles`) and intentional open patch commands (`graph.setAxes`, `analyze.run`) continue to succeed.
+        // Canonical closed commands (`table.setTitles`, `analyze.run`) and intentional open patch commands (`graph.setAxes`) continue to succeed;
+        // `analyze.run` rejects unexpected parameters with BadInput.
+        let analyze_err = session.execute("analyze.run", json!({ "sheet_id": "xy-1" })).expect_err("`analyze.run` must reject unknown params");
+        assert_eq!(analyze_err.code, ErrorCode::BadInput);
+        assert_eq!(pointer_of(&analyze_err), Some("/sheet_id"));
         session.execute("table.setTitles", json!({ "sheet_id": "xy-1", "x_title": "Dose", "titles": ["Resp A", "Resp B"] }))?;
         session.execute("graph.setAxes", json!({ "sheet_id": "g-1", "axis": "x", "min": 0.0, "max": 100.0 }))?;
-        session.execute("analyze.run", json!({ "sheet_id": "xy-1" }))?;
+        session.execute("analyze.run", json!({}))?;
 
         Ok(())
     }
@@ -863,7 +866,6 @@ mod retired_alias_rejection {
                 ("stats.run", json!({ "sheet_id": "rm-anova", "source_sheet_id": "col3", "kind": "rm_one_way_anova", "geisser_greenhouse": true })),
                 ("analysis.updateParams", json!({ "sheet_id": "rm-anova", "geisser_greenhouse": false })),
                 ("stats.run", json!({ "sheet_id": "corr-1", "source_sheet_id": "mv1", "kind": "correlation_matrix" })),
-                ("analysis.updateParams", json!({ "sheet_id": "corr-1", "correlation_all_pairs": true, "correlation_heatmap": false })),
             ],
         );
         assert!(
@@ -880,6 +882,7 @@ mod retired_alias_rejection {
                 ("analysis.updateParams", json!({ "sheet_id": "os-t", "params": { "custom_title": "X" } })),
                 ("analysis.updateParams", json!({ "sheet_id": "os-t", "params": { "selected_columns": [0] } })),
                 ("analysis.updateParams", json!({ "sheet_id": "os-t", "params": { "columns": [0] } })),
+                ("analysis.updateParams", json!({ "sheet_id": "corr-1", "correlation_all_pairs": true, "correlation_heatmap": false })),
                 ("analysis.updateParams", json!({ "sheet_id": "corr-1", "correlation_heatmap": "yes" })),
                 ("analysis.updateParams", json!({ "sheet_id": "corr-1", "params": { "correlation_heatmap": true } })),
             ],

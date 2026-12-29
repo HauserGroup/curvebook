@@ -237,6 +237,15 @@ pub(super) fn render_spline_lowess_design(ui: &mut Ui, rcx: &mut crate::egui_she
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::FitSplineLowess(s) = kind {
                 s.method = method;
+                if method != SplineLowessMethod::SmoothingSpline {
+                    s.smoothing_knots = None;
+                    s.smoothing_df = None;
+                }
+                if method != SplineLowessMethod::Lowess {
+                    s.lowess_fraction = None;
+                    s.lowess_preset = curvebook_doc::LowessPreset::default();
+                    s.lowess_robustness_iters = SplineLowessSpec::DEFAULT_LOWESS_ROBUSTNESS_ITERS;
+                }
             }
         });
     }

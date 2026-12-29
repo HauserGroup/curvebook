@@ -375,16 +375,44 @@ fn reconcile_applied_results(
     Ok(())
 }
 
-pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipelineParams) -> Result<CommandOutcome, EngineError> {
+struct ApplyPipelineFlags {
+    apply_analyses: bool,
+    apply_graphs: bool,
+    apply_layouts: bool,
+    replace_uninitialized_graphs: bool,
+    reset_manual_axis_limits: bool,
+}
+
+fn resolve_apply_pipeline_flags(parsed: &ApplyPipelineParams) -> Result<ApplyPipelineFlags, EngineError> {
     let apply_analyses = parsed.apply_analyses.unwrap_or(true);
     let apply_graphs = parsed.apply_graphs.unwrap_or(true);
     let apply_layouts = parsed.apply_layouts.unwrap_or(false);
-    let replace_uninitialized_graphs = parsed.replace_uninitialized_graphs.unwrap_or(true);
-    let reset_manual_axis_limits = parsed.reset_manual_axis_limits.unwrap_or(true);
-
+    if !apply_graphs {
+        if parsed.replace_uninitialized_graphs.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr(
+                "/replace_uninitialized_graphs",
+                "`replace_uninitialized_graphs` requires `apply_graphs: true`",
+            ));
+        }
+        if parsed.reset_manual_axis_limits.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/reset_manual_axis_limits", "`reset_manual_axis_limits` requires `apply_graphs: true`"));
+        }
+    }
     if !apply_analyses && !apply_graphs && !apply_layouts {
         return Err(bad_input("at least one of `apply_analyses`, `apply_graphs`, or `apply_layouts` must be true"));
     }
+    Ok(ApplyPipelineFlags {
+        apply_analyses,
+        apply_graphs,
+        apply_layouts,
+        replace_uninitialized_graphs: parsed.replace_uninitialized_graphs.unwrap_or(true),
+        reset_manual_axis_limits: parsed.reset_manual_axis_limits.unwrap_or(true),
+    })
+}
+
+pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipelineParams) -> Result<CommandOutcome, EngineError> {
+    let ApplyPipelineFlags { apply_analyses, apply_graphs, apply_layouts, replace_uninitialized_graphs, reset_manual_axis_limits } =
+        resolve_apply_pipeline_flags(&parsed)?;
 
     let external_donor = match parsed.donor_path.as_deref() {
         Some(donor_path) => Some(ctx.session.path_policy.open_donor_document_via_policy(donor_path)?),

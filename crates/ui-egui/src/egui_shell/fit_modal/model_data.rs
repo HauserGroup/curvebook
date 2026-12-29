@@ -73,7 +73,11 @@ fn render_fit_mv_mapping_grid(
                             fit.mv_y_columns.sort_unstable();
                             fit.mv_x_columns.retain(|&c| c != idx);
                         }
-                        fit.mv_y_column = fit.mv_y_columns.first().copied();
+                        if fit.mv_y_columns.len() <= 1 {
+                            fit.mv_y_column = fit.mv_y_columns.pop();
+                        } else {
+                            fit.mv_y_column = None;
+                        }
                     });
                 }
                 if row.modal_seg_btn(&format!("fit.mv.x.{idx}"), "X", nl.mv_x_columns.contains(&idx), &en) {
@@ -85,7 +89,10 @@ fn render_fit_mv_mapping_grid(
                             fit.mv_x_columns.sort_unstable();
                             fit.mv_y_columns.retain(|&c| c != idx);
                             if fit.mv_y_column == Some(idx) {
-                                fit.mv_y_column = fit.mv_y_columns.first().copied();
+                                fit.mv_y_column = None;
+                            }
+                            if fit.mv_y_columns.len() == 1 {
+                                fit.mv_y_column = fit.mv_y_columns.pop();
                             }
                         }
                     });

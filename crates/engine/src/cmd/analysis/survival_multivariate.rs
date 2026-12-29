@@ -405,16 +405,71 @@ pub(super) fn persist_mv_competing_risks_defaults(mv: &MultipleVariablesTable, s
 /// Kaplan–Meier analysis with `>= 3` cohorts when the caller omitted `multiplicity`
 /// (leaving 1- and 2-cohort analyses unadjusted as `MultiplicityMethod::None`).
 pub(super) fn apply_default_km_multiplicity_for_sheet(source_ds: &curvebook_doc::DataSheet, selected_data_sets: &[usize], kind: &mut AnalysisKind) {
-    if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, mv_group_column, mv_group_columns, .. }) = kind {
+    if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+        multiplicity,
+        mv_time_column,
+        mv_status_column,
+        mv_status_columns,
+        mv_group_column,
+        mv_group_columns,
+        ..
+    }) = kind
+    {
+        let infer_mv_group =
+            mv_time_column.is_none() || (mv_status_column.is_none() && mv_status_columns.is_empty()) || !selected_data_sets.is_empty();
         multiplicity.method =
-            SurvivalAnalysisSpec::default_km_multiplicity_method(source_ds, selected_data_sets, *mv_group_column, mv_group_columns, false);
+            SurvivalAnalysisSpec::default_km_multiplicity_method(source_ds, selected_data_sets, *mv_group_column, mv_group_columns, infer_mv_group);
     }
 }
 
-pub(super) fn is_key_allowed_for_survival_multivariate(kind: &AnalysisKind, key: &str, compat: bool) -> bool {
+pub(super) fn validate_mv_km_selected_columns(source_ds: &curvebook_doc::DataSheet, spec: &AnalysisSpec) -> Result<(), EngineError> {
+    let curvebook_doc::TableArchetype::MultipleVariables(_) = &source_ds.archetype else {
+        return Ok(());
+    };
+    let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+        mv_time_column,
+        mv_status_column,
+        mv_status_columns,
+        mv_group_column,
+        mv_group_columns,
+        ..
+    }) = &spec.kind
+    else {
+        return Ok(());
+    };
+    if spec.selected_data_sets.is_empty() {
+        return Ok(());
+    }
+    let mut used: Vec<usize> = Vec::new();
+    for &c in mv_time_column
+        .iter()
+        .chain(mv_status_column.iter())
+        .chain(mv_status_columns.iter())
+        .chain(mv_group_column.iter())
+        .chain(mv_group_columns.iter())
+    {
+        if !used.contains(&c) {
+            used.push(c);
+        }
+    }
+    if used.is_empty() {
+        return Ok(());
+    }
+    let extras: Vec<usize> = spec.selected_data_sets.iter().copied().filter(|c| !used.contains(c)).collect();
+    let missing: Vec<usize> = used.iter().copied().filter(|c| !spec.selected_data_sets.contains(c)).collect();
+    if !extras.is_empty() || !missing.is_empty() {
+        return Err(bad_input(format!("`selected_data_sets` {:?} does not match the Kaplan-Meier columns {used:?}", spec.selected_data_sets))
+            .with_remediation(
+                "Select only the time, status, and optional grouping columns, or omit `selected_data_sets` when naming columns explicitly.",
+            ));
+    }
+    Ok(())
+}
+
+pub(super) fn is_key_allowed_for_survival_multivariate(kind: &AnalysisKind, key: &str) -> bool {
     match kind {
-        AnalysisKind::Multivariate(mv) => is_key_allowed_for_multivariate(mv, key, compat),
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, compute_rmst, .. }) => {
+        AnalysisKind::Multivariate(mv) => is_key_allowed_for_multivariate(mv, key),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
             matches!(
                 key,
                 "log_rank_mantel_cox"
@@ -431,8 +486,8 @@ pub(super) fn is_key_allowed_for_survival_multivariate(kind: &AnalysisKind, key:
                     | "mv_status_columns"
                     | "mv_group_columns"
                     | "compute_rmst"
-            ) || (*compute_rmst && key == "rmst_horizon")
-                || is_key_allowed_for_multiplicity(multiplicity, key, true, true)
+                    | "rmst_horizon"
+            ) || is_key_allowed_for_multiplicity(multiplicity, key, true, true)
         }
         AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { .. }) => matches!(
             key,
@@ -454,14 +509,13 @@ pub(super) fn is_key_allowed_for_survival_multivariate(kind: &AnalysisKind, key:
     }
 }
 
-fn is_key_allowed_for_multivariate(mv: &MultivariateSpec, key: &str, allow_ui_update_compat: bool) -> bool {
+fn is_key_allowed_for_multivariate(mv: &MultivariateSpec, key: &str) -> bool {
     match mv {
         MultivariateSpec::Pca { .. } => {
             matches!(key, "standardize" | "parallel_analysis_seed" | "pcr_outcome_column" | "retention_rule" | "emit_extra_matrices")
         }
         MultivariateSpec::CorrelationMatrix { .. } => {
             matches!(key, "spearman" | "spearman_rank" | "method")
-                || (allow_ui_update_compat && matches!(key, "correlation_all_pairs" | "correlation_heatmap"))
         }
         MultivariateSpec::Clustering { .. } => matches!(
             key,
@@ -498,14 +552,18 @@ pub(super) fn validate_xy_glm_params(xy: &XyTable, selected_data_sets: &[usize],
             xy.data_sets.len()
         )));
     }
+    if selected_data_sets.len() > 1 {
+        return Err(bad_input(format!(
+            "`selected_data_sets` {selected_data_sets:?} selects {} Y data sets, but XY GLM fits a single Y response column",
+            selected_data_sets.len()
+        ))
+        .with_remediation("Select a single Y data set index in `selected_data_sets`, or omit `selected_data_sets`."));
+    }
     if let [only_ds] = selected_data_sets
         && glm.response_column != 0
         && glm.response_column != *only_ds
     {
         return Err(bad_input(format!("GLM `response_column` {} does not match selected XY dataset {}", glm.response_column, only_ds)));
-    }
-    if selected_data_sets.len() > 1 && !selected_data_sets.contains(&glm.response_column) {
-        return Err(bad_input(format!("GLM `response_column` {} must be included in `selected_data_sets`", glm.response_column)));
     }
     if glm.predictor_columns.is_empty() {
         return Err(EngineError::with_code(ErrorCode::InsufficientData, "XY GLM requires one X predictor column in `predictor_columns`"));
@@ -704,6 +762,9 @@ fn parse_reference_levels(val: &Value) -> Result<Vec<(usize, String)>, EngineErr
                 .ok_or_else(|| bad_input(format!("`reference_levels[{idx}][1]` must be a non-empty string")))?;
             out.push((col, lvl.to_owned()));
         } else if let Some(obj) = item.as_object() {
+            if let Some(unknown) = obj.keys().find(|k| !matches!(k.as_str(), "column" | "level")) {
+                return Err(bad_input(format!("unknown field `{unknown}` in `reference_levels[{idx}]`")));
+            }
             let col_val = obj.get("column").ok_or_else(|| bad_input(format!("`reference_levels[{idx}]` missing `column` index")))?;
             let col = parse_usize_json_value(col_val, "reference_levels column")?;
             let lvl = obj

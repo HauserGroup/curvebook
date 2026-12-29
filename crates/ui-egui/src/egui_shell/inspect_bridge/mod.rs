@@ -18,6 +18,7 @@ use crate::egui_shell::{EguiShellViewState, FrameInspectMeta, PendingUiIntents, 
 use crate::interaction::ViewportMetrics;
 
 mod input;
+mod params;
 mod shell_frame;
 mod snapshot;
 #[cfg(test)]
@@ -25,14 +26,17 @@ mod tests;
 
 pub(crate) use input::dispatch_gui_action;
 pub use input::{
-    ParsedInspectParams, ParsedPointerGestureParams, ParsedPressKeyParams, ParsedSwitchTabParams, ParsedSwitchTabTarget, ParsedTypeTextParams,
     PowerCurveHoverTarget, build_pointer_gesture_batches, build_press_key_batches, build_type_text_batches, clear_right_click_miss_context_menu,
     click_pos_batches, commit_active_grid_inline_edit, dispatch_egui_pointer_drag, ensure_widget_scrolled_into_view_state,
     execute_switch_tab_fallback, finalize_screenshot_payload_with_limit, find_non_grid_textbox_focus_center, find_switch_tab_widget_in_meta,
     format_pointer_gesture_result, format_press_key_result, format_type_text_result, is_grid_cell_widget_selected_without_inline_edit,
-    parse_egui_key, parse_inspect_params, parse_pointer_gesture_params, parse_press_key_params, parse_switch_tab_params, parse_type_text_params,
-    prepare_grid_type_text_target, resolve_power_curve_hover_target, resolve_widget_center_in_meta, resolve_widget_rect_in_meta, to_egui_modifiers,
-    to_egui_pointer_button, try_switch_power_wizard_stage,
+    parse_egui_key, prepare_grid_type_text_target, resolve_power_curve_hover_target, resolve_widget_center_in_meta, resolve_widget_rect_in_meta,
+    to_egui_modifiers, to_egui_pointer_button, try_switch_power_wizard_stage,
+};
+pub use params::{
+    ParsedInspectParams, ParsedPointerGestureParams, ParsedPressKeyParams, ParsedScreenshotParams, ParsedSwitchTabParams, ParsedSwitchTabTarget,
+    ParsedTypeTextParams, VALID_INSPECT_SCOPES, has_explicit_viewport_override, parse_inspect_params, parse_pointer_gesture_params,
+    parse_press_key_params, parse_screenshot_params, parse_screenshot_params_with_defaults, parse_switch_tab_params, parse_type_text_params,
 };
 #[allow(unused_imports)]
 pub(crate) use shell_frame::map_egui_key_to_shortcut_name;

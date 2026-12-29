@@ -556,3 +556,502 @@ fn portfolio_gallery_sort_and_filter_dropdown_options_expose_accesskit_listbox_o
     }
     assert_eq!(filter_selected_count, 1, "exactly one filter option must report selected=true in AccessKit");
 }
+
+#[test]
+fn standalone_transform_modals_match_engine_defaults_and_forward_extract_row_title() {
+    use curvebook_doc::{
+        AnalysisKind, Cell, ColumnDesignHint, ColumnTable, DataSheet, MultipleVariablesTable, ProjectDocument, SheetId, SubcolumnMode,
+        TableArchetype, TableKind, TransformAnalysisSpec, VariableRole, XyTable,
+    };
+    use curvebook_engine::Session;
+    use curvebook_ui_egui::UiApp;
+    use curvebook_ui_egui::egui_shell::transform_modals::{
+        TransformModalKind, build_standalone_transform_params_for_test, open_standalone_transform_state_for_test,
+    };
+
+    let mut doc = ProjectDocument::new("Transform Modal Parity Guard").unwrap();
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 12).unwrap();
+    for r in 0..12 {
+        let x = (r + 1) as f64;
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+        xy.data_sets[0].cells[r][0] = Cell::number(10.0 + x * 5.0);
+        xy.data_sets[1].cells[r][0] = Cell::number(12.0 + x * 5.5);
+    }
+    doc.add_data_sheet(DataSheet::new("ds-xy", "XY", TableArchetype::Xy(xy)).unwrap()).unwrap();
+
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap();
+    for r in 0..4 {
+        col.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64);
+        col.data_sets[1].cells[r][0] = Cell::number((r + 5) as f64);
+    }
+    doc.add_data_sheet(DataSheet::new("ds-col", "Col", TableArchetype::Column(col)).unwrap()).unwrap();
+
+    let mut mv = MultipleVariablesTable::new(3, 4).unwrap();
+    mv.variables[0].title = String::from("X");
+    mv.variables[0].role = VariableRole::Continuous;
+    mv.variables[0].cells = vec![Cell::number(1.0), Cell::number(2.0), Cell::number(3.0), Cell::number(4.0)].into();
+    mv.variables[1].title = String::from("Label");
+    mv.variables[1].role = VariableRole::Categorical;
+    mv.variables[1].cells = vec![Cell::text("R1"), Cell::text("R2"), Cell::text("R3"), Cell::text("R4")].into();
+    mv.variables[2].title = String::from("Y");
+    mv.variables[2].role = VariableRole::Continuous;
+    mv.variables[2].cells = vec![Cell::number(10.0), Cell::number(20.0), Cell::number(30.0), Cell::number(40.0)].into();
+    doc.add_data_sheet(DataSheet::new("ds-mv", "MV", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+
+    let app = UiApp::from_session(Session::from_document(doc.clone()));
+
+    // Exhaustive sweep of all 9 TransformModalKind variants against Engine `transform.run(kind: <shorthand>)`.
+    let cases: [(TransformModalKind, &str, &str); 9] = [
+        (TransformModalKind::TransformValues, "ds-xy", "math"),
+        (TransformModalKind::Normalize, "ds-xy", "normalize"),
+        (TransformModalKind::RemoveBaseline, "ds-xy", "remove_baseline"),
+        (TransformModalKind::Transpose, "ds-col", "transpose"),
+        (TransformModalKind::PruneRows, "ds-xy", "prune_rows"),
+        (TransformModalKind::MvFilterAndTransform, "ds-mv", "select_and_transform"),
+        (TransformModalKind::ExtractAndRearrange, "ds-xy", "select_and_transform"),
+        (TransformModalKind::Simulate, "ds-xy", "simulate"),
+        (TransformModalKind::RandomSample, "ds-xy", "random_sample"),
+    ];
+
+    for (modal_kind, sheet_id, engine_shorthand) in cases {
+        let sid = SheetId::new(sheet_id);
+        let ds = doc.data_sheet(&sid).unwrap();
+        let state = open_standalone_transform_state_for_test(modal_kind, sid.clone());
+        let modal_params =
+            build_standalone_transform_params_for_test(&app, ds, modal_kind, &state).unwrap_or_else(|e| panic!("{modal_kind:?} params failed: {e}"));
+
+        let mut modal_session = Session::from_document(doc.clone());
+        modal_session.execute("transform.run", modal_params).unwrap_or_else(|e| panic!("{modal_kind:?} modal transform.run failed: {e}"));
+        let mut modal_spec = match &modal_session.document().result_sheets.last().unwrap().analysis.kind {
+            AnalysisKind::Transform(t) => t.clone(),
+            other => panic!("{modal_kind:?}: expected Transform, got {other:?}"),
+        };
+
+        let mut engine_session = Session::from_document(doc.clone());
+        engine_session
+            .execute("transform.run", json!({ "source_sheet_id": sheet_id, "kind": engine_shorthand }))
+            .unwrap_or_else(|e| panic!("{modal_kind:?} engine shorthand `{engine_shorthand}` failed: {e}"));
+        let mut engine_spec = match &engine_session.document().result_sheets.last().unwrap().analysis.kind {
+            AnalysisKind::Transform(t) => t.clone(),
+            other => panic!("{modal_kind:?}: expected engine Transform, got {other:?}"),
+        };
+
+        // RandomSample draws a fresh JS-safe seed per run; verify validity before normalizing for equality.
+        if let (TransformAnalysisSpec::RandomSample { seed: ms, .. }, TransformAnalysisSpec::RandomSample { seed: es, .. }) =
+            (&mut modal_spec, &mut engine_spec)
+        {
+            assert!(*ms >= 1 && *ms <= 9_007_199_254_740_991, "modal RandomSample seed must be JS-safe positive: {ms}");
+            *ms = 0;
+            *es = 0;
+        }
+        // Intentional UI distinction: MvFilterAndTransform keeps MV target while ExtractAndRearrange defaults to XY (matching Engine).
+        if modal_kind == TransformModalKind::MvFilterAndTransform
+            && let TransformAnalysisSpec::SelectAndTransform { target_archetype, .. } = &mut modal_spec
+        {
+            assert_eq!(*target_archetype, TableKind::MultipleVariables);
+            *target_archetype = TableKind::Xy;
+        }
+
+        assert_eq!(
+            modal_spec, engine_spec,
+            "standalone transform modal `{modal_kind:?}` diverged from Engine `transform.run(kind: \"{engine_shorthand}\")`"
+        );
+    }
+
+    // Verify ExtractAndRearrange forwards `row_title_column` instead of dropping it to `None`.
+    let mv_sid = SheetId::new("ds-mv");
+    let mv_ds = doc.data_sheet(&mv_sid).unwrap();
+    let mut extract_state = open_standalone_transform_state_for_test(TransformModalKind::ExtractAndRearrange, mv_sid);
+    extract_state.extract.roles.x = Some(curvebook_doc::ExtractColumnRef::Index(0));
+    extract_state.extract.roles.response = Some(curvebook_doc::ExtractColumnRef::Index(2));
+    extract_state.extract.row_title_column = Some(1);
+    let extract_params = build_standalone_transform_params_for_test(&app, mv_ds, TransformModalKind::ExtractAndRearrange, &extract_state)
+        .expect("extract params with row_title_column");
+    let mut extract_session = Session::from_document(doc);
+    extract_session.execute("transform.run", extract_params).expect("execute extract with row_title_column");
+    let extract_rs = extract_session.document().result_sheets.last().unwrap();
+    assert!(
+        matches!(&extract_rs.analysis.kind, AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { row_title_column: Some(1), .. })),
+        "ExtractAndRearrange must forward row_title_column=Some(1), got {:?}",
+        extract_rs.analysis.kind
+    );
+}
+
+#[test]
+fn ui_callers_omit_inapplicable_params_for_pass2_engine_gates() {
+    use curvebook_ui_egui::import_state::{ImportState, XlsxSheetInfo, XlsxTargetMode};
+
+    // 1. `build_xlsx_import_params`: omit `include_hidden` when not WorksheetRange or when `sheets` set,
+    //    omit `extract_preamble_info` when `skip_rows == 0`, and omit `record_source_constants` on bytes-only imports.
+    let mut wiz = ImportState {
+        file_path: String::from("data.xlsx"),
+        xlsx_loaded_from_path: true,
+        xlsx_target_mode: XlsxTargetMode::WorksheetRange,
+        include_hidden_sheets: false,
+        extract_preamble_info: true,
+        record_source_constants: true,
+        skip_rows: 0,
+        ..ImportState::default()
+    };
+    let base = wiz.build_xlsx_import_params().expect("base xlsx params");
+    assert!(base.get("include_hidden").is_some(), "WorksheetRange without explicit sheets keeps include_hidden");
+    assert!(base.get("extract_preamble_info").is_none(), "skip_rows == 0 must omit extract_preamble_info");
+    assert!(base.get("record_source_constants").is_some(), "path present keeps record_source_constants");
+
+    let mut multi_wiz = wiz.clone();
+    multi_wiz.xlsx_loaded_from_path = false;
+    multi_wiz.file_path.clear();
+    multi_wiz.raw_bytes_cache = vec![0x50, 0x4B, 0x03, 0x04].into();
+    multi_wiz.open = true;
+    multi_wiz.xlsx_sheets = vec![
+        XlsxSheetInfo { index: 0, name: String::from("S1"), rows: 2, cols: 2, hidden: false, selected: true },
+        XlsxSheetInfo { index: 1, name: String::from("S2"), rows: 2, cols: 2, hidden: false, selected: true },
+    ];
+    let multi = multi_wiz.build_xlsx_import_params().expect("multi-sheet xlsx params");
+    assert!(multi.get("include_hidden").is_none(), "explicit sheets import must omit include_hidden");
+    assert!(multi.get("record_source_constants").is_none(), "bytes-only import must omit record_source_constants");
+
+    wiz.xlsx_target_mode = XlsxTargetMode::Table;
+    wiz.selected_xlsx_table = Some(String::from("Tbl1"));
+    wiz.skip_rows = 2;
+    let tbl = wiz.build_xlsx_import_params().expect("table xlsx params");
+    assert!(tbl.get("include_hidden").is_none(), "Table target must omit include_hidden");
+    assert!(tbl.get("extract_preamble_info").is_some(), "skip_rows > 0 includes extract_preamble_info");
+}
+
+#[test]
+fn import_commit_existing_sheet_csv_and_append_modes_pass_engine_strict_gates() {
+    use curvebook_doc::{Cell, CellCoord, ColumnDesignHint, ColumnTable, DataSheet, PlacementMode, ProjectDocument, SheetId, TableArchetype};
+    use curvebook_ui_egui::import_state::{ImportOriginKind, ImportState, SpreadsheetFileKind, commit_import_paste_dialog};
+
+    // Seed a Column sheet with 2 rows x 2 columns.
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2).unwrap();
+    col.data_sets[0].title = String::from("Ctrl");
+    col.data_sets[1].title = String::from("Drug");
+    col.data_sets[0].cells[0][0] = Cell::number(1.0);
+    col.data_sets[0].cells[1][0] = Cell::number(2.0);
+    col.data_sets[1].cells[0][0] = Cell::number(10.0);
+    col.data_sets[1].cells[1][0] = Cell::number(20.0);
+
+    let ds_id = SheetId::new("ds-import-strict");
+    let mut doc = ProjectDocument::new("Import Strict Gates").unwrap();
+    doc.add_data_sheet(DataSheet::new(ds_id.clone(), "Strict Target", TableArchetype::Column(col)).unwrap()).unwrap();
+    doc.active_sheet_id = Some(ds_id.clone());
+
+    // 1. Desktop external CSV import into an existing sheet must omit `has_row_titles` and accept
+    //    `Overwrite`, `AppendRows`, and `AppendColumns` against real engine `table.importCsv`.
+    let temp_dir = std::env::temp_dir().join(format!("cb_se_import_existing_{}", std::process::id()));
+    std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+    let csv_path = temp_dir.join("existing_target.csv");
+    std::fs::write(&csv_path, "3,30\n4,40\n").expect("write temp csv");
+
+    let mut app = UiApp::from_session(Session::from_document(doc.clone()));
+    for (mode, anchor) in [
+        (PlacementMode::Overwrite, CellCoord::new(0, 0, 0)),
+        (PlacementMode::AppendRows, CellCoord::new(5, 0, 0)),
+        (PlacementMode::AppendColumns, CellCoord::new(0, 4, 0)),
+    ] {
+        app.grid.import = ImportState {
+            origin_kind: ImportOriginKind::ExternalDelimitedFile,
+            file_kind: SpreadsheetFileKind::Csv,
+            file_path: csv_path.to_string_lossy().into_owned(),
+            delimiter: ',',
+            decimal_separator: '.',
+            header_rows: 0,
+            has_row_titles: true,
+            target_existing_sheet: true,
+            target_sheet_id: Some(ds_id.clone()),
+            is_live_link: false,
+            ..ImportState::default()
+        };
+        app.grid.import.placement.mode = mode;
+        app.grid.import.placement.anchor = anchor;
+        commit_import_paste_dialog(&mut app).unwrap_or_else(|e| panic!("external CSV commit into existing sheet ({mode:?}) failed engine gate: {e}"));
+    }
+    let _ = std::fs::remove_dir_all(&temp_dir);
+
+    // 2. Both `build_command_intent` and `commit_import_paste_dialog` (`table.paste`) must omit
+    //    `start_row` on `AppendRows` and `start_col` on `AppendColumns` and succeed against real `Session::execute`.
+    for (mode, anchor, expect_row_growth, expect_col_growth) in
+        [(PlacementMode::AppendRows, CellCoord::new(9, 0, 0), true, false), (PlacementMode::AppendColumns, CellCoord::new(0, 7, 0), false, true)]
+    {
+        let mut intent_app = UiApp::from_session(Session::from_document(doc.clone()));
+        let mut wiz = ImportState {
+            origin_kind: ImportOriginKind::Clipboard,
+            raw_text: String::from("5\t50\n6\t60\n"),
+            delimiter: '\t',
+            decimal_separator: '.',
+            header_rows: 0,
+            target_existing_sheet: true,
+            target_sheet_id: Some(ds_id.clone()),
+            ..ImportState::default()
+        };
+        wiz.placement.mode = mode;
+        wiz.placement.anchor = anchor;
+
+        let intent = wiz.build_command_intent(&ds_id, Some(intent_app.document()));
+        assert_eq!(intent.command_id, "table.paste");
+        if mode == PlacementMode::AppendRows {
+            assert!(intent.params.get("start_row").is_none() && intent.params.get("anchor").is_none());
+        } else {
+            assert!(intent.params.get("start_col").is_none() && intent.params.get("anchor").is_none());
+        }
+        intent_app
+            .execute_command(&intent.command_id, intent.params)
+            .unwrap_or_else(|e| panic!("build_command_intent {mode:?} rejected by engine: {e}"));
+
+        let mut paste_app = UiApp::from_session(Session::from_document(doc.clone()));
+        paste_app.grid.import = wiz;
+        commit_import_paste_dialog(&mut paste_app).unwrap_or_else(|e| panic!("commit_import_paste_dialog {mode:?} rejected by engine: {e}"));
+        let updated = paste_app.document().data_sheet(&ds_id).expect("target sheet");
+        if expect_row_growth {
+            assert!(updated.archetype.row_count() >= 4, "AppendRows should append rows, got {}", updated.archetype.row_count());
+        }
+        if expect_col_growth {
+            let col_count = match &updated.archetype {
+                TableArchetype::Column(t) => t.data_sets.len(),
+                other => panic!("expected Column archetype, got {other:?}"),
+            };
+            assert!(col_count >= 4, "AppendColumns should append columns, got {col_count}");
+        }
+    }
+}
+
+#[test]
+fn edit_analysis_params_mode_toggle_off_clears_stale_fields_and_passes_engine_update_params() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, DemingErrorSpec, DescriptiveSpec, GroupedTable,
+        LinearRegressionSpec, ProjectDocument, ResultSheet, RowStatisticsSpec, RowSummaryKind, SheetId, SplineLowessMethod, SplineLowessSpec,
+        SubcolumnMode, SurvivalAnalysisSpec, SurvivalTable, TableArchetype, TwoGroupMethod, TwoGroupSpec, XyTable,
+    };
+
+    // Build real tables matching all 5 EditAnalysisParameters modals (+ DescriptiveStats normality_only).
+    let mut doc = ProjectDocument::new("Modal Mode-Toggle Parity").unwrap();
+
+    let mut surv = SurvivalTable::new(2, 6).unwrap();
+    for r in 0..6 {
+        surv.times[r] = Cell::number((r + 1) as f64);
+        surv.cohorts[0].cells[r][0] = Cell::number(if r % 2 == 0 { 1.0 } else { 0.0 });
+        surv.cohorts[1].cells[r][0] = Cell::number(1.0);
+    }
+    doc.add_data_sheet(DataSheet::new("ds-surv", "Survival", TableArchetype::Survival(surv)).unwrap()).unwrap();
+
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 6).unwrap();
+    for r in 0..6 {
+        let x = (r + 1) as f64;
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+        xy.data_sets[0].cells[r][0] = Cell::number(2.0 * x + 1.0 + (r % 2) as f64 * 0.25);
+    }
+    doc.add_data_sheet(DataSheet::new("ds-xy", "XY", TableArchetype::Xy(xy)).unwrap()).unwrap();
+
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 6).unwrap();
+    for r in 0..6 {
+        col.data_sets[0].cells[r][0] = Cell::number(10.0 + r as f64);
+        col.data_sets[1].cells[r][0] = Cell::number(15.0 + r as f64);
+    }
+    doc.add_data_sheet(DataSheet::new("ds-col", "Column", TableArchetype::Column(col)).unwrap()).unwrap();
+
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 4).unwrap();
+    for r in 0..4 {
+        for c in 0..2 {
+            for s in 0..3 {
+                grp.data_sets[c].cells[r][s] = Cell::number((10 * (c + 1) + r + s) as f64);
+            }
+        }
+    }
+    doc.add_data_sheet(DataSheet::new("ds-grp", "Grouped", TableArchetype::Grouped(grp)).unwrap()).unwrap();
+
+    let run_modal_case = |label: &str, source_id: &str, initial_kind: AnalysisKind, clicks: &[&str], assert_saved: &dyn Fn(&AnalysisKind)| {
+        let mut case_doc = doc.clone();
+        let res_id = SheetId::new(format!("rs-{label}"));
+        let spec = AnalysisSpec::new(res_id.clone(), SheetId::new(source_id), initial_kind).unwrap();
+        case_doc.add_result_sheet(ResultSheet::new(spec).unwrap()).unwrap();
+        let mut app = UiApp::from_session(Session::from_document(case_doc));
+        app.sync_views();
+        let mut driver = make_sync_driver(app, 1280.0, 900.0);
+        open_edit_params_driver(&mut driver, &res_id).unwrap_or_else(|e| panic!("{label}: open modal failed: {e}"));
+        for wid in clicks {
+            driver.click_widget_id(wid).unwrap_or_else(|e| panic!("{label}: clicking `{wid}` failed: {e}"));
+        }
+        driver.click_widget_id("modal.ok").unwrap_or_else(|e| panic!("{label}: clicking `modal.ok` failed: {e}"));
+        assert!(
+            matches!(driver.state().app.canvas_dialogs.active_dialog, curvebook_ui_egui::dialogs_canvas::ActiveDialog::None),
+            "{label}: modal.ok must commit cleanly via real analysis.updateParams (dialog={:?})",
+            driver.state().app.canvas_dialogs.active_dialog
+        );
+        let saved = &driver.state().app.document().result_sheet(&res_id).expect("saved result").analysis.kind;
+        assert_saved(saved);
+    };
+
+    // 1. Kaplan-Meier: toggling `compute_rmst` off clears `rmst_horizon`.
+    run_modal_case(
+        "km-rmst-off",
+        "ds-surv",
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: curvebook_doc::MultiplicitySpec::default(),
+            mv_time_column: None,
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: true,
+            rmst_horizon: Some(4.0),
+        }),
+        &["edit.km.rmst"],
+        &|saved| {
+            assert!(
+                matches!(saved, AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { compute_rmst: false, rmst_horizon: None, .. })),
+                "expected compute_rmst=false, rmst_horizon=None; got {saved:?}"
+            );
+        },
+    );
+
+    // 2. LinearRegression: Deming -> OLS resets `deming_error`/`deming_error_from_duplicates`,
+    //    and unchecking `confidence_bands` clears `working_hotelling_bands`.
+    run_modal_case(
+        "linreg-ols-and-conf-off",
+        "ds-xy",
+        AnalysisKind::LinearRegression(LinearRegressionSpec {
+            deming_model_ii: true,
+            deming_error: DemingErrorSpec::VarianceRatio { lambda: 2.5 },
+            deming_error_from_duplicates: false,
+            confidence_bands: true,
+            working_hotelling_bands: true,
+            ..LinearRegressionSpec::default()
+        }),
+        &["edit.lin.ols", "edit.tab.diagnostics", "edit.lin.conf_bands"],
+        &|saved| match saved {
+            AnalysisKind::LinearRegression(l) => {
+                assert!(!l.deming_model_ii);
+                assert_eq!(l.deming_error, DemingErrorSpec::default());
+                assert!(!l.deming_error_from_duplicates);
+                assert!(!l.confidence_bands);
+                assert!(!l.working_hotelling_bands);
+            }
+            other => panic!("expected LinearRegression, got {other:?}"),
+        },
+    );
+
+    // 3a. TwoGroupComparison: unchecking Brunner-Munzel `permutation_p` clears `permutation_count` & `permutation_seed`.
+    run_modal_case(
+        "tg-bm-perm-off",
+        "ds-col",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::BrunnerMunzel,
+            permutation_p: true,
+            permutation_count: Some(500),
+            permutation_seed: Some(42),
+            ..TwoGroupSpec::default()
+        }),
+        &["edit.tg.bm_permutation_p"],
+        &|saved| match saved {
+            AnalysisKind::TwoGroupComparison(t) => {
+                assert_eq!(t.method, TwoGroupMethod::BrunnerMunzel);
+                assert!(!t.permutation_p && t.permutation_count.is_none() && t.permutation_seed.is_none());
+            }
+            other => panic!("expected TwoGroupComparison, got {other:?}"),
+        },
+    );
+
+    // 3b. TwoGroupComparison: switching away from Brunner-Munzel clears all permutation fields.
+    run_modal_case(
+        "tg-bm-to-welch",
+        "ds-col",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::BrunnerMunzel,
+            permutation_p: true,
+            permutation_count: Some(500),
+            permutation_seed: Some(42),
+            ..TwoGroupSpec::default()
+        }),
+        &["edit.tg.welch_t"],
+        &|saved| match saved {
+            AnalysisKind::TwoGroupComparison(t) => {
+                assert_eq!(t.method, TwoGroupMethod::WelchT);
+                assert!(!t.permutation_p && t.permutation_count.is_none() && t.permutation_seed.is_none());
+            }
+            other => panic!("expected TwoGroupComparison, got {other:?}"),
+        },
+    );
+
+    // 4. RowStatistics: switching away from `MedianPercentiles` clears `upper_percentile`.
+    run_modal_case(
+        "rowstats-away-from-pct",
+        "ds-grp",
+        AnalysisKind::RowStatistics(RowStatisticsSpec { summary: RowSummaryKind::MedianPercentiles, upper_percentile: Some(90.0) }),
+        &["edit.row_stats.summary.mean_sd"],
+        &|saved| match saved {
+            AnalysisKind::RowStatistics(r) => {
+                assert_eq!(r.summary, RowSummaryKind::MeanSd);
+                assert_eq!(r.upper_percentile, None);
+            }
+            other => panic!("expected RowStatistics, got {other:?}"),
+        },
+    );
+
+    // 5a. FitSplineLowess: switching away from `SmoothingSpline` clears `smoothing_knots`/`smoothing_df`.
+    run_modal_case(
+        "spline-away-from-smoothing",
+        "ds-xy",
+        AnalysisKind::FitSplineLowess(SplineLowessSpec {
+            method: SplineLowessMethod::SmoothingSpline,
+            smoothing_knots: Some(5),
+            ..SplineLowessSpec::default()
+        }),
+        &["edit.spline.method.NaturalCubicSpline"],
+        &|saved| match saved {
+            AnalysisKind::FitSplineLowess(s) => {
+                assert_eq!(s.method, SplineLowessMethod::NaturalCubicSpline);
+                assert!(s.smoothing_knots.is_none() && s.smoothing_df.is_none());
+            }
+            other => panic!("expected FitSplineLowess, got {other:?}"),
+        },
+    );
+
+    // 5b. FitSplineLowess: switching away from `Lowess` clears `lowess_fraction`.
+    run_modal_case(
+        "spline-away-from-lowess",
+        "ds-xy",
+        AnalysisKind::FitSplineLowess(SplineLowessSpec {
+            method: SplineLowessMethod::Lowess,
+            lowess_fraction: Some(0.4),
+            ..SplineLowessSpec::default()
+        }),
+        &["edit.spline.method.NaturalCubicSpline"],
+        &|saved| match saved {
+            AnalysisKind::FitSplineLowess(s) => {
+                assert_eq!(s.method, SplineLowessMethod::NaturalCubicSpline);
+                assert!(s.lowess_fraction.is_none());
+            }
+            other => panic!("expected FitSplineLowess, got {other:?}"),
+        },
+    );
+
+    // 6. DescriptiveStats: toggling `normality_only` on clears incompatible summary options.
+    run_modal_case(
+        "desc-normality-only-on",
+        "ds-col",
+        AnalysisKind::DescriptiveStats(DescriptiveSpec {
+            custom_upper_percentile: Some(90.0),
+            hypothetical_value: Some(12.0),
+            significant_digits: Some(4),
+            ..DescriptiveSpec::default()
+        }),
+        &["edit.desc.normality_only"],
+        &|saved| match saved {
+            AnalysisKind::DescriptiveStats(d) => {
+                assert!(d.normality_only);
+                assert!(d.custom_upper_percentile.is_none() && d.hypothetical_value.is_none() && d.significant_digits.is_none());
+            }
+            other => panic!("expected DescriptiveStats, got {other:?}"),
+        },
+    );
+}

@@ -1,21 +1,30 @@
 //! Sheet dialog descriptor table, dialog open handlers, export/print dialog dispatch, and
 //! shell action modal openers.
 
-use curvebook_doc::{ProjectDocument, SheetId, TableArchetype};
-use curvebook_math::SafeClamp;
+use curvebook_doc::{ProjectDocument, SheetId};
 use curvebook_render::TiffCompression;
 use serde_json::{Map, Value, json};
 
 use crate::UiApp;
 use crate::control_io::params::{
-    opt_bool_param, opt_finite_f64_param, opt_non_empty_str_param, opt_str_param, opt_usize_param, parse_selected_points_with_subcols,
-    resolve_renderable_sheet_id, resolve_sheet_id_param, resolve_target_data_id, resolve_target_graph_id, resolve_target_layout_id,
-    resolve_target_result_sheet_id, resolve_target_sheet_matching,
+    bad_input_pointer_err, has_non_null_key, opt_bool_param, opt_finite_f64_param, opt_non_empty_str_param, opt_str_param, opt_usize_param,
+    parse_selected_points_with_subcols, reject_unknown_keys, resolve_renderable_sheet_id, resolve_sheet_id_param, resolve_target_data_id,
+    resolve_target_graph_id, resolve_target_layout_id, resolve_target_result_sheet_id, resolve_target_sheet_matching,
 };
 use crate::dialogs_canvas::{ActiveDialog, ExportFigureFormat};
 use crate::error::UiError;
 use crate::grid_view::ImportReshapeMode;
 use crate::workspace_nav::WelcomeMode;
+
+pub(in crate::control_io) use super::dialog_params::active_dialog_name;
+use super::dialog_params::{
+    apply_create_graph_params, apply_equalize_scaling_params, apply_insert_model_equation_params, apply_power_wizard_params,
+    apply_random_sample_rows_params, apply_randomize_groups_params, apply_simulate_distributions_params,
+};
+pub(super) use super::dialog_params::{
+    dispatch_ui_app_manual, dispatch_ui_decimal_format_open, dispatch_ui_fill_series_open, dispatch_ui_insert_col_or_rows_open,
+    dispatch_ui_recode_levels_open, dispatch_ui_sheet_rename_open, dispatch_ui_sheet_reorder_open,
+};
 
 const CREATE_GRAPH_ID_KEYS: &[&str] = &["data_sheet_id", "source_sheet_id", "sheet_id", "sheetId"];
 
@@ -91,37 +100,47 @@ pub(in crate::control_io) struct SheetDialogSpec {
     command_id: &'static str,
     dialog_name: &'static str,
     target: SheetDialogTarget,
+    allowed_keys: &'static [&'static str],
     open: DialogOpenAction,
     extra: Option<SheetDialogExtraFn>,
 }
 
 impl SheetDialogSpec {
-    const fn new(command_id: &'static str, dialog_name: &'static str, target: SheetDialogTarget, open: DialogOpenAction) -> Self {
-        Self { command_id, dialog_name, target, open, extra: None }
+    const fn new(
+        command_id: &'static str,
+        dialog_name: &'static str,
+        target: SheetDialogTarget,
+        allowed_keys: &'static [&'static str],
+        open: DialogOpenAction,
+    ) -> Self {
+        Self { command_id, dialog_name, target, allowed_keys, open, extra: None }
     }
     const fn sheet(
         cmd: &'static str,
         dlg: &'static str,
         t: SheetDialogTarget,
+        allowed_keys: &'static [&'static str],
         f: fn(&mut crate::UiShellState, &ProjectDocument, &SheetId) -> bool,
     ) -> Self {
-        Self::new(cmd, dlg, t, DialogOpenAction::Sheet(f))
+        Self::new(cmd, dlg, t, allowed_keys, DialogOpenAction::Sheet(f))
     }
     const fn custom(
         cmd: &'static str,
         dlg: &'static str,
         t: SheetDialogTarget,
+        allowed_keys: &'static [&'static str],
         f: fn(&mut crate::UiShellState, &ProjectDocument, Option<&SheetId>, &Value) -> Result<(), UiError>,
     ) -> Self {
-        Self::new(cmd, dlg, t, DialogOpenAction::Custom(f))
+        Self::new(cmd, dlg, t, allowed_keys, DialogOpenAction::Custom(f))
     }
     const fn custom_app(
         cmd: &'static str,
         dlg: &'static str,
         t: SheetDialogTarget,
+        allowed_keys: &'static [&'static str],
         f: fn(&mut UiApp, Option<&SheetId>, &Value) -> Result<(), UiError>,
     ) -> Self {
-        Self::new(cmd, dlg, t, DialogOpenAction::CustomApp(f))
+        Self::new(cmd, dlg, t, allowed_keys, DialogOpenAction::CustomApp(f))
     }
     const fn extra(mut self, f: SheetDialogExtraFn) -> Self {
         self.extra = Some(f);
@@ -140,18 +159,18 @@ const IMPORT_RESHAPE_MODES: &[(ImportReshapeMode, &[&str])] = &[
 ];
 
 const SHEET_DIALOGS: &[SheetDialogSpec] = &[
-    SheetDialogSpec::custom("ui.palette.open", "CommandPalette", SheetDialogTarget::None, |a, _, _, _| {
+    SheetDialogSpec::custom("ui.palette.open", "CommandPalette", SheetDialogTarget::None, &[], |a, _, _, _| {
         a.canvas_dialogs.open_command_palette();
         a.canvas_dialogs.command_palette.sync_shortcuts(&a.shortcuts);
         Ok(())
     })
     .extra(|a| json!({ "palette_open": matches!(a.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette) })),
-    SheetDialogSpec::custom("app.about", "About", SheetDialogTarget::None, |a, _, _, _| {
+    SheetDialogSpec::custom("app.about", "About", SheetDialogTarget::None, &[], |a, _, _, _| {
         a.canvas_dialogs.active_dialog = ActiveDialog::About;
         Ok(())
     })
     .extra(|_| json!({ "version": env!("CARGO_PKG_VERSION") })),
-    SheetDialogSpec::custom("app.cite", "Cite", SheetDialogTarget::None, |a, _, _, _| {
+    SheetDialogSpec::custom("app.cite", "Cite", SheetDialogTarget::None, &["sheet_id", "sheetId"], |a, _, _, _| {
         a.canvas_dialogs.active_dialog = ActiveDialog::Cite;
         Ok(())
     })
@@ -165,7 +184,7 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
             "url": curvebook_doc::CURVEBOOK_CITATION.primary_citation_url(),
         })
     }),
-    SheetDialogSpec::custom("ui.analyze.open", "AnalyzeSheet", SheetDialogTarget::Analyzable, |a, d, id, _| {
+    SheetDialogSpec::custom("ui.analyze.open", "AnalyzeSheet", SheetDialogTarget::Analyzable, &["sheet_id", "sheetId"], |a, d, id, _| {
         let sid = id.ok_or_else(|| UiError::NotFound(String::from("no data or analyzable sheet available")))?;
         if a.canvas_dialogs.open_analyze_dialog(d, sid) {
             Ok(())
@@ -174,141 +193,245 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
         }
     })
     .extra(|a| json!({ "extracted_result_tab_id": a.canvas_dialogs.analyze.extracted_result_tab_id })),
-    SheetDialogSpec::custom("ui.powerWizard.open", "PowerAndSampleSize", SheetDialogTarget::None, |a, _, _, _| {
+    SheetDialogSpec::custom("ui.powerWizard.open", "PowerAndSampleSize", SheetDialogTarget::None, &["family"], |a, _, _, params| {
         a.canvas_dialogs.open_power_wizard();
-        Ok(())
+        apply_power_wizard_params(a, params)
     })
-    .extra(|a| json!({ "stage": a.canvas_dialogs.power_wizard.stage.label(), "stage_index": a.canvas_dialogs.power_wizard.stage.index() })),
-    SheetDialogSpec::sheet("ui.changeGraphType.open", "ChangeGraphType", SheetDialogTarget::Graph, |a, d, sid| {
+    .extra(|a| {
+        json!({
+            "stage": a.canvas_dialogs.power_wizard.stage.label(),
+            "stage_index": a.canvas_dialogs.power_wizard.stage.index(),
+            "family": a.canvas_dialogs.power_wizard.family,
+        })
+    }),
+    SheetDialogSpec::sheet("ui.changeGraphType.open", "ChangeGraphType", SheetDialogTarget::Graph, &["sheet_id", "sheetId"], |a, d, sid| {
         let Some(graph) = d.graph_sheet(sid) else { return false };
         a.canvas_dialogs.change_graph_type.open_for_graph(graph, d);
         a.canvas_dialogs.active_dialog = ActiveDialog::ChangeGraphType { graph_sheet_id: sid.clone() };
         true
     }),
-    SheetDialogSpec::sheet("ui.table.convertArchetype.open", "ConvertArchetype", SheetDialogTarget::Data, |a, d, sid| {
-        a.canvas_dialogs.open_convert_archetype(d, sid)
-    }),
-    SheetDialogSpec::sheet("ui.graph.bubblePlot.open", "BubblePlotInspector", SheetDialogTarget::Graph, |a, d, sid| {
+    SheetDialogSpec::sheet(
+        "ui.table.convertArchetype.open",
+        "ConvertArchetype",
+        SheetDialogTarget::Data,
+        &["sheet_id", "sheetId", "source_sheet_id"],
+        |a, d, sid| a.canvas_dialogs.open_convert_archetype(d, sid),
+    ),
+    SheetDialogSpec::sheet("ui.graph.bubblePlot.open", "BubblePlotInspector", SheetDialogTarget::Graph, &["sheet_id", "sheetId"], |a, d, sid| {
         a.canvas_dialogs.open_bubble_plot(d, sid)
     }),
-    SheetDialogSpec::sheet("ui.graph.pairwise.open", "PairwiseComparisons", SheetDialogTarget::Graph, |a, d, sid| {
+    SheetDialogSpec::sheet("ui.graph.pairwise.open", "PairwiseComparisons", SheetDialogTarget::Graph, &["sheet_id", "sheetId"], |a, d, sid| {
         a.canvas_dialogs.open_pairwise_comparisons(d, sid)
     }),
-    SheetDialogSpec::sheet("ui.layout.equalizeScaling.open", "EqualizeScaling", SheetDialogTarget::Layout, |a, d, sid| {
-        a.canvas_dialogs.open_equalize_scaling(d, sid)
+    SheetDialogSpec::custom(
+        "ui.layout.equalizeScaling.open",
+        "EqualizeScaling",
+        SheetDialogTarget::Layout,
+        &["sheet_id", "sheetId", "mode", "percent"],
+        |a, d, id, params| {
+            let opened = id.is_some_and(|sid| a.canvas_dialogs.open_equalize_scaling(d, sid));
+            require_open_ok(opened, SheetDialogTarget::Layout, id)?;
+            apply_equalize_scaling_params(a, params)
+        },
+    )
+    .extra(|a| {
+        json!({
+            "mode": a.canvas_dialogs.equalize_scaling.mode,
+            "percent": a.canvas_dialogs.equalize_scaling.explicit_percent,
+        })
     }),
-    SheetDialogSpec::custom("ui.table.randomizeGroups", "RandomizeGroups", SheetDialogTarget::None, |a, d, _, _| {
-        let seed = crate::fresh_seed::fresh_random_seed()?;
-        a.canvas_dialogs.open_randomize_groups_with_seed(d, seed);
-        a.egui_views.stats_modals.numeric_field_errors.remove("rand_groups.seed");
-        a.egui_views.stats_modals.open_generation = a.egui_views.stats_modals.open_generation.wrapping_add(1);
-        Ok(())
-    })
+    SheetDialogSpec::custom(
+        "ui.table.randomizeGroups",
+        "RandomizeGroups",
+        SheetDialogTarget::None,
+        &["sheet_id", "sheetId", "groups", "subject_count", "scheme", "seed"],
+        |a, d, _, params| {
+            let _ = resolve_sheet_id_param(params).map_err(|msg| bad_input_pointer_err("/sheet_id", msg))?;
+            let seed = crate::fresh_seed::fresh_random_seed()?;
+            a.canvas_dialogs.open_randomize_groups_with_seed(d, seed);
+            apply_randomize_groups_params(a, params)?;
+            a.egui_views.stats_modals.numeric_field_errors.remove("rand_groups.seed");
+            a.egui_views.stats_modals.open_generation = a.egui_views.stats_modals.open_generation.wrapping_add(1);
+            Ok(())
+        },
+    )
     .extra(|a| json!({
         "groups": a.canvas_dialogs.randomize_groups.groups,
         "subject_count": a.canvas_dialogs.randomize_groups.subject_count,
+        "scheme": a.canvas_dialogs.randomize_groups.scheme,
         "seed": a.canvas_dialogs.randomize_groups.seed,
     })),
-    SheetDialogSpec::custom("ui.table.randomSampleRows", "RandomSampleRows", SheetDialogTarget::DataSource, |a, d, id, _| {
-        let seed = crate::fresh_seed::fresh_random_seed()?;
-        let opened = id.is_some() && a.canvas_dialogs.open_random_sample_rows_with_seed(d, id, seed);
-        require_open_ok(opened, SheetDialogTarget::DataSource, id)?;
-        a.egui_views.stats_modals.numeric_field_errors.remove("rand_sample.seed");
-        a.egui_views.stats_modals.open_generation = a.egui_views.stats_modals.open_generation.wrapping_add(1);
-        Ok(())
-    })
+    SheetDialogSpec::custom(
+        "ui.table.randomSampleRows",
+        "RandomSampleRows",
+        SheetDialogTarget::DataSource,
+        &["source_sheet_id", "sheet_id", "sheetId", "sample_size", "seed", "stratify_column"],
+        |a, d, id, params| {
+            let seed = crate::fresh_seed::fresh_random_seed()?;
+            let opened = id.is_some() && a.canvas_dialogs.open_random_sample_rows_with_seed(d, id, seed);
+            require_open_ok(opened, SheetDialogTarget::DataSource, id)?;
+            if let Some(ds) = id.and_then(|sid| d.data_sheet(sid)) {
+                apply_random_sample_rows_params(a, ds, params)?;
+            }
+            a.egui_views.stats_modals.numeric_field_errors.remove("rand_sample.seed");
+            a.egui_views.stats_modals.open_generation = a.egui_views.stats_modals.open_generation.wrapping_add(1);
+            Ok(())
+        },
+    )
     .extra(|a| json!({
         "sample_size": a.canvas_dialogs.random_sample_rows.sample_size,
         "seed": a.canvas_dialogs.random_sample_rows.seed,
+        "stratify_column": a.canvas_dialogs.random_sample_rows.stratify_column,
     })),
-    SheetDialogSpec::custom("ui.table.simulateDistributions", "SimulateDistributions", SheetDialogTarget::None, |a, _, _, _| {
-        a.canvas_dialogs.open_simulate_distributions();
-        Ok(())
-    })
-    .extra(|a| json!({ "n_rows": a.canvas_dialogs.simulate_distributions.n_rows, "column_count": a.canvas_dialogs.simulate_distributions.columns.len() })),
-    SheetDialogSpec::sheet("ui.graph.insertModelEquation", "InsertModelEquation", SheetDialogTarget::Graph, |a, d, sid| {
-        a.canvas_dialogs.open_insert_model_equation(d, sid)
-    })
+    SheetDialogSpec::custom(
+        "ui.table.simulateDistributions",
+        "SimulateDistributions",
+        SheetDialogTarget::None,
+        &["n_rows", "seed", "columns"],
+        |a, _, _, params| {
+            a.canvas_dialogs.open_simulate_distributions();
+            apply_simulate_distributions_params(a, params)
+        },
+    )
+    .extra(|a| {
+        json!({
+            "n_rows": a.canvas_dialogs.simulate_distributions.n_rows,
+            "seed": a.canvas_dialogs.simulate_distributions.seed,
+            "column_count": a.canvas_dialogs.simulate_distributions.columns.len(),
+        })
+    }),
+    SheetDialogSpec::custom(
+        "ui.graph.insertModelEquation",
+        "InsertModelEquation",
+        SheetDialogTarget::Graph,
+        &["sheet_id", "sheetId", "result_sheet_id", "mode"],
+        |a, d, id, params| {
+            let opened = id.is_some_and(|sid| a.canvas_dialogs.open_insert_model_equation(d, sid));
+            require_open_ok(opened, SheetDialogTarget::Graph, id)?;
+            apply_insert_model_equation_params(a, d, params)
+        },
+    )
     .extra(|a| json!({ "result_sheet_id": a.canvas_dialogs.insert_model_equation.result_sheet_id.as_ref().map(SheetId::as_str), "mode": a.canvas_dialogs.insert_model_equation.mode })),
-    SheetDialogSpec::custom("ui.graph.create.open", "CreateGraph", SheetDialogTarget::None, |a, d, _, params| {
-        let preferred = opt_non_empty_str_param(params, CREATE_GRAPH_ID_KEYS).map_err(UiError::InvalidParam)?.map(SheetId::new);
-        if a.canvas_dialogs.open_create_graph(d, preferred.as_ref()) {
-            Ok(())
-        } else {
-            Err(UiError::NotFound(String::from("no source data sheet available to create a graph")))
-        }
-    })
-    .extra(|a| json!({ "source_sheet_id": a.canvas_dialogs.create_graph.source_sheet_id.as_ref().map(SheetId::as_str) })),
-    SheetDialogSpec::custom("ui.export.figure.open", "ExportFigure", SheetDialogTarget::Renderable, |a, d, id, params| {
-        let Some(sid) = id else { return require_open_ok(false, SheetDialogTarget::Renderable, None) };
-        let mut parsed_format = None;
-        if let Some(raw_fmt) = opt_non_empty_str_param(params, &["format"]).map_err(UiError::InvalidParam)? {
-            match raw_fmt.trim().to_ascii_lowercase().as_str() {
-                "svg" => parsed_format = Some(ExportFigureFormat::Svg),
-                "pdf" => parsed_format = Some(ExportFigureFormat::Pdf),
-                "png" => parsed_format = Some(ExportFigureFormat::Png),
-                "tiff" | "tif" | "tiff_deflate" | "deflate" => parsed_format = Some(ExportFigureFormat::Tiff(TiffCompression::Deflate)),
-                "tiff_lzw" | "lzw" => parsed_format = Some(ExportFigureFormat::Tiff(TiffCompression::Lzw)),
-                "tiff_none" => parsed_format = Some(ExportFigureFormat::Tiff(TiffCompression::None)),
-                "emf" => parsed_format = Some(ExportFigureFormat::Emf),
-                other => return Err(UiError::InvalidParam(format!("unsupported export format `{other}`; expected svg, pdf, png, tiff, or emf"))),
+    SheetDialogSpec::custom(
+        "ui.graph.create.open",
+        "CreateGraph",
+        SheetDialogTarget::None,
+        &["data_sheet_id", "source_sheet_id", "sheet_id", "sheetId", "kind", "one_per_data_set", "y_axis_title"],
+        |a, d, _, params| {
+            let preferred = opt_non_empty_str_param(params, CREATE_GRAPH_ID_KEYS).map_err(UiError::InvalidParam)?.map(SheetId::new);
+            if a.canvas_dialogs.open_create_graph(d, preferred.as_ref()) {
+                apply_create_graph_params(a, params)
+            } else {
+                Err(UiError::NotFound(String::from("no source data sheet available to create a graph")))
             }
-        }
-        let mut parsed_dpi = None;
-        if let Some(dpi_val) = params.get("dpi").filter(|v| !v.is_null()) {
-            let dpi_num = dpi_val
-                .as_u64()
-                .or_else(|| dpi_val.as_f64().filter(|v| v.is_finite() && *v > 0.0).map(|v| v.round() as u64))
-                .ok_or_else(|| UiError::InvalidParam(String::from("ui.export.figure.open 'dpi' must be a positive number between 72 and 2400")))?;
-            if !(72..=2400).contains(&dpi_num) {
-                return Err(UiError::InvalidParam(format!("ui.export.figure.open 'dpi' must be between 72 and 2400 (got {dpi_num})")));
-            }
-            parsed_dpi = Some(dpi_num as u16);
-        }
-        if let Some(fmt) = parsed_format {
-            a.canvas_dialogs.export_figure.format = fmt;
-        }
-        if let Some(dpi) = parsed_dpi {
-            a.canvas_dialogs.export_figure.dpi = dpi;
-        }
-        a.canvas_dialogs.open_export_figure_for_doc(d, sid);
-        a.egui_views.app_modals.reset_export_figure();
-        Ok(())
-    })
-    .extra(|a| json!({ "format": a.canvas_dialogs.export_figure.format })),
-    SheetDialogSpec::custom("ui.export.pptx.open", "ExportPptx", SheetDialogTarget::None, |a, d, _, params| {
-        let mut preferred: Vec<SheetId> = Vec::new();
-        if let Some(arr) = params.get("sheet_ids").and_then(Value::as_array) {
-            for item in arr {
-                if let Some(raw) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                    preferred.push(SheetId::new(raw));
+        },
+    )
+    .extra(|a| {
+        json!({
+            "source_sheet_id": a.canvas_dialogs.create_graph.source_sheet_id.as_ref().map(SheetId::as_str),
+            "kind": a.canvas_dialogs.create_graph.kind_slug,
+            "one_per_data_set": a.canvas_dialogs.create_graph.one_per_data_set,
+            "y_axis_title": a.canvas_dialogs.create_graph.y_axis_title,
+        })
+    }),
+    SheetDialogSpec::custom(
+        "ui.export.figure.open",
+        "ExportFigure",
+        SheetDialogTarget::Renderable,
+        &["sheet_id", "sheetId", "format", "dpi"],
+        |a, d, id, params| {
+            let Some(sid) = id else { return require_open_ok(false, SheetDialogTarget::Renderable, None) };
+            let mut parsed_format = None;
+            if let Some(raw_fmt) = opt_non_empty_str_param(params, &["format"]).map_err(UiError::InvalidParam)? {
+                match raw_fmt.trim().to_ascii_lowercase().as_str() {
+                    "svg" => parsed_format = Some(ExportFigureFormat::Svg),
+                    "pdf" => parsed_format = Some(ExportFigureFormat::Pdf),
+                    "png" => parsed_format = Some(ExportFigureFormat::Png),
+                    "jpg" | "jpeg" => parsed_format = Some(ExportFigureFormat::Jpg),
+                    "tiff" | "tif" | "tiff_deflate" | "deflate" => parsed_format = Some(ExportFigureFormat::Tiff(TiffCompression::Deflate)),
+                    "tiff_lzw" | "lzw" => parsed_format = Some(ExportFigureFormat::Tiff(TiffCompression::Lzw)),
+                    "tiff_none" => parsed_format = Some(ExportFigureFormat::Tiff(TiffCompression::None)),
+                    "emf" => parsed_format = Some(ExportFigureFormat::Emf),
+                    other => {
+                        return Err(UiError::Engine(bad_input_pointer_err(
+                            "/format",
+                            format!("unsupported export format `{other}`; expected svg, pdf, png, jpg, tiff, or emf"),
+                        )));
+                    }
                 }
             }
-        } else if let Some(raw) = opt_non_empty_str_param(params, &["sheet_id"]).map_err(UiError::InvalidParam)? {
-            preferred.push(SheetId::new(raw));
-        }
-        if !a.canvas_dialogs.open_export_pptx_for_doc(d, &preferred) {
-            return Err(UiError::NotFound(String::from("create at least one graph or layout sheet before exporting to PowerPoint")));
-        }
-        if let Some(raw_size) = opt_non_empty_str_param(params, &["slide_size"]).map_err(UiError::InvalidParam)? {
-            match raw_size.trim().to_ascii_lowercase().as_str() {
-                "16:9" | "widescreen" => a.canvas_dialogs.export_pptx.slide_size = crate::dialogs_canvas::PptxSlideSizeChoice::Widescreen16x9,
-                "4:3" | "standard" => a.canvas_dialogs.export_pptx.slide_size = crate::dialogs_canvas::PptxSlideSizeChoice::Standard4x3,
-                other => return Err(UiError::InvalidParam(format!("unsupported slide_size `{other}`; expected 16:9 or 4:3"))),
+            let mut parsed_dpi = None;
+            if let Some(dpi_val) = params.get("dpi").filter(|v| !v.is_null()) {
+                let dpi_num = dpi_val
+                    .as_u64()
+                    .or_else(|| dpi_val.as_f64().filter(|v| v.is_finite() && *v > 0.0).map(|v| v.round() as u64))
+                    .ok_or_else(|| UiError::InvalidParam(String::from("ui.export.figure.open 'dpi' must be a positive number between 72 and 2400")))?;
+                if !(72..=2400).contains(&dpi_num) {
+                    return Err(UiError::InvalidParam(format!("ui.export.figure.open 'dpi' must be between 72 and 2400 (got {dpi_num})")));
+                }
+                parsed_dpi = Some(dpi_num as u16);
             }
-        }
-        if let Some(raw_fmt) = opt_non_empty_str_param(params, &["vector_format"]).map_err(UiError::InvalidParam)? {
-            match raw_fmt.trim().to_ascii_lowercase().as_str() {
-                "svg" => a.canvas_dialogs.export_pptx.vector_mode = crate::dialogs_canvas::OoxmlVectorMode::Svg,
-                "emf" => a.canvas_dialogs.export_pptx.vector_mode = crate::dialogs_canvas::OoxmlVectorMode::Emf,
-                "png" => a.canvas_dialogs.export_pptx.vector_mode = crate::dialogs_canvas::OoxmlVectorMode::Png,
-                other => return Err(UiError::InvalidParam(format!("unsupported vector_format `{other}`; expected svg, emf, or png"))),
+            if let Some(fmt) = parsed_format {
+                a.canvas_dialogs.export_figure.format = fmt;
             }
-        }
-        Ok(())
-    })
+            if let Some(dpi) = parsed_dpi {
+                a.canvas_dialogs.export_figure.dpi = dpi;
+            }
+            a.canvas_dialogs.open_export_figure_for_doc(d, sid);
+            a.egui_views.app_modals.reset_export_figure();
+            Ok(())
+        },
+    )
+    .extra(|a| json!({ "format": a.canvas_dialogs.export_figure.format })),
+    SheetDialogSpec::custom(
+        "ui.export.pptx.open",
+        "ExportPptx",
+        SheetDialogTarget::None,
+        &["sheet_ids", "sheet_id", "slide_size", "vector_format"],
+        |a, d, _, params| {
+            let mut preferred: Vec<SheetId> = Vec::new();
+            if has_non_null_key(params, "sheet_ids") && has_non_null_key(params, "sheet_id") {
+                return Err(UiError::Engine(bad_input_pointer_err("/sheet_id", "ui.export.pptx.open cannot specify both `sheet_ids` and `sheet_id`")));
+            }
+            if let Some(raw_arr) = params.get("sheet_ids").filter(|v| !v.is_null()) {
+                let Some(arr) = raw_arr.as_array() else {
+                    return Err(UiError::Engine(bad_input_pointer_err("/sheet_ids", "`sheet_ids` must be an array of non-empty strings")));
+                };
+                for (idx, item) in arr.iter().enumerate() {
+                    let Some(raw) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                        return Err(UiError::Engine(bad_input_pointer_err(
+                            format!("/sheet_ids/{idx}"),
+                            format!("`sheet_ids[{idx}]` must be a non-empty string"),
+                        )));
+                    };
+                    preferred.push(SheetId::new(raw));
+                }
+            } else if let Some(raw) = opt_non_empty_str_param(params, &["sheet_id"]).map_err(UiError::InvalidParam)? {
+                preferred.push(SheetId::new(raw));
+            }
+            if !a.canvas_dialogs.open_export_pptx_for_doc(d, &preferred) {
+                return Err(UiError::NotFound(String::from("create at least one graph or layout sheet before exporting to PowerPoint")));
+            }
+            if let Some(raw_size) = opt_non_empty_str_param(params, &["slide_size"]).map_err(UiError::InvalidParam)? {
+                match raw_size.trim().to_ascii_lowercase().as_str() {
+                    "16:9" | "widescreen" => a.canvas_dialogs.export_pptx.slide_size = crate::dialogs_canvas::PptxSlideSizeChoice::Widescreen16x9,
+                    "4:3" | "standard" => a.canvas_dialogs.export_pptx.slide_size = crate::dialogs_canvas::PptxSlideSizeChoice::Standard4x3,
+                    other => return Err(UiError::InvalidParam(format!("unsupported slide_size `{other}`; expected 16:9 or 4:3"))),
+                }
+            }
+            if let Some(raw_fmt) = opt_non_empty_str_param(params, &["vector_format"]).map_err(UiError::InvalidParam)? {
+                match raw_fmt.trim().to_ascii_lowercase().as_str() {
+                    "svg" => a.canvas_dialogs.export_pptx.vector_mode = crate::dialogs_canvas::OoxmlVectorMode::Svg,
+                    "emf" => a.canvas_dialogs.export_pptx.vector_mode = crate::dialogs_canvas::OoxmlVectorMode::Emf,
+                    "png" => a.canvas_dialogs.export_pptx.vector_mode = crate::dialogs_canvas::OoxmlVectorMode::Png,
+                    other => return Err(UiError::InvalidParam(format!("unsupported vector_format `{other}`; expected svg, emf, or png"))),
+                }
+            }
+            Ok(())
+        },
+    )
     .extra(|a| json!({ "selected_count": a.canvas_dialogs.export_pptx.selected_sheet_ids.len() })),
-    SheetDialogSpec::custom("ui.export.docx.open", "ExportDocx", SheetDialogTarget::None, |a, d, _, params| {
+    SheetDialogSpec::custom("ui.export.docx.open", "ExportDocx", SheetDialogTarget::None, &["vector_format"], |a, d, _, params| {
         if !a.canvas_dialogs.open_export_docx_for_doc(d) {
             return Err(UiError::NotFound(String::from("create at least one graph, layout, or result sheet before exporting to Word")));
         }
@@ -328,7 +451,8 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
             "selected_results": a.canvas_dialogs.export_docx.selected_result_ids.len(),
         })
     }),
-    SheetDialogSpec::custom_app("ui.import.data.open", "ImportDataPreview", SheetDialogTarget::None, |a, _, params| {
+    SheetDialogSpec::custom_app("ui.import.data.open", "ImportDataPreview", SheetDialogTarget::None, &["path"], |a, _, params| {
+        let _ = opt_non_empty_str_param(params, &["path"]).map_err(|m| UiError::Engine(bad_input_pointer_err("/path", m)))?;
         let req = crate::import_state::SpreadsheetImportRequest::from_command_params(
             params,
             crate::import_state::SpreadsheetImportTrigger::MenuOrCommand,
@@ -343,13 +467,13 @@ const SHEET_DIALOGS: &[SheetDialogSpec] = &[
             "sheets": a.grid.import.xlsx_sheets.len(),
         })
     }),
-    SheetDialogSpec::custom("ui.import.warnings.open", "ImportWarnings", SheetDialogTarget::None, |a, _, _, _| {
+    SheetDialogSpec::custom("ui.import.warnings.open", "ImportWarnings", SheetDialogTarget::None, &[], |a, _, _, _| {
         a.import_warnings.panel_open = true;
         a.canvas_dialogs.active_dialog = ActiveDialog::ImportWarnings;
         Ok(())
     })
     .extra(|a| json!({ "open": true, "count": a.import_warnings.warnings.len(), "command_id": a.import_warnings.command_id, "source_label": a.import_warnings.source_label })),
-    SheetDialogSpec::custom("ui.import.reshape.open", "ImportReshape", SheetDialogTarget::None, |a, _, _, params| {
+    SheetDialogSpec::custom("ui.import.reshape.open", "ImportReshape", SheetDialogTarget::None, &["mode"], |a, _, _, params| {
         if let Some(raw) = opt_non_empty_str_param(params, &["mode"]).map_err(UiError::InvalidParam)? {
             let norm = raw.to_ascii_lowercase();
             a.grid.import_reshape.mode = IMPORT_RESHAPE_MODES
@@ -368,6 +492,7 @@ pub(in crate::control_io) fn lookup_sheet_dialog(command_id: &str) -> Option<&'s
 }
 
 pub(super) fn open_sheet_dialog_spec(app: &mut UiApp, params: &Value, spec: &SheetDialogSpec) -> Result<Value, UiError> {
+    reject_unknown_keys(params, spec.command_id, spec.allowed_keys).map_err(UiError::Engine)?;
     let sheet_id = spec.target.resolve(app.session.document(), params)?;
     match spec.open {
         DialogOpenAction::Sheet(f) => {
@@ -394,9 +519,15 @@ pub(super) fn open_sheet_dialog_spec(app: &mut UiApp, params: &Value, spec: &She
 }
 
 pub(super) fn dispatch_ui_format_points_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
-    let has_explicit_target = params.get("sheet_id").and_then(Value::as_str).is_some()
-        || params.get("graph_id").and_then(Value::as_str).is_some()
-        || params.get("graph_sheet_id").and_then(Value::as_str).is_some();
+    let target_keys = ["sheet_id", "sheetId", "graph_id", "graph_sheet_id"];
+    let present_targets: Vec<&str> = target_keys.iter().copied().filter(|k| has_non_null_key(params, k)).collect();
+    if present_targets.len() > 1 {
+        return Err(UiError::Engine(bad_input_pointer_err(
+            format!("/{}", present_targets[1]),
+            format!("ui.formatPoints.open cannot combine `{}` with `{}`", present_targets[0], present_targets[1]),
+        )));
+    }
+    let has_explicit_target = !present_targets.is_empty();
     let graph_id = {
         let doc = app.session.document();
         let graph_id = if !has_explicit_target
@@ -409,7 +540,16 @@ pub(super) fn dispatch_ui_format_points_open(app: &mut UiApp, params: &Value) ->
                 .map(|g| g.id.clone())
                 .ok_or_else(|| UiError::NotFound(String::from("Create or link a graph for this data table first")))?
         } else {
-            resolve_target_graph_id(doc, params).map_err(UiError::NotFound)?
+            resolve_target_sheet_matching(
+                doc,
+                params,
+                &["graph_id", "graph_sheet_id"],
+                "graph sheet",
+                true,
+                |d, id| d.graph_sheet(id).is_some(),
+                |d| d.graph_sheets.first().map(|g| g.id.clone()),
+            )
+            .map_err(|msg| if msg.contains("must be a") || msg.contains("non-empty") { UiError::InvalidParam(msg) } else { UiError::NotFound(msg) })?
         };
         let _graph = doc.graph_sheet(&graph_id).ok_or_else(|| UiError::NotFound(format!("graph sheet `{}` not found", graph_id.as_str())))?;
         graph_id
@@ -451,8 +591,9 @@ pub(super) fn dispatch_ui_clone_pipeline_open(app: &mut UiApp, params: &Value) -
 }
 
 pub(in crate::control_io) fn dispatch_ui_edit_params_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
-    let has_explicit =
-        params.get("result_sheet_id").and_then(Value::as_str).is_some() || resolve_sheet_id_param(params).map_err(UiError::InvalidParam)?.is_some();
+    let has_explicit = opt_non_empty_str_param(params, &["result_sheet_id"]).map_err(UiError::InvalidParam)?.is_some()
+        || resolve_sheet_id_param(params).map_err(UiError::InvalidParam)?.is_some();
+    let tab_opt = opt_non_empty_str_param(params, &["tab"]).map_err(UiError::InvalidParam)?;
     let rs_id = if has_explicit {
         resolve_target_result_sheet_id(app.session.document(), params).map_err(UiError::NotFound)?
     } else if let Some(focused_or_active) = crate::interaction::resolve_result_sheet_for_shortcut(app, true) {
@@ -470,10 +611,30 @@ pub(in crate::control_io) fn dispatch_ui_edit_params_open(app: &mut UiApp, param
     if !app.shell.canvas_dialogs.open_edit_parameters(doc, &rs_id) {
         return Err(UiError::NotFound(format!("result sheet `{}` not found", rs_id.as_str())));
     }
-    if let Some(tab) = params.get("tab").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(tab) = tab_opt {
         app.shell.canvas_dialogs.edit_params.active_tab = tab.to_owned();
     }
     Ok(json!({ "dialog": "EditAnalysisParameters", "result_sheet_id": rs_id.as_str(), "opened": true }))
+}
+
+fn parse_target_sheet_ids_array(params: &Value) -> Result<Option<Vec<SheetId>>, UiError> {
+    let Some(raw) = params.get("target_sheet_ids").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let Some(arr) = raw.as_array() else {
+        return Err(UiError::Engine(bad_input_pointer_err("/target_sheet_ids", "`target_sheet_ids` must be an array of non-empty strings")));
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(UiError::Engine(bad_input_pointer_err(
+                format!("/target_sheet_ids/{idx}"),
+                format!("`target_sheet_ids[{idx}]` must be a non-empty string"),
+            )));
+        };
+        out.push(SheetId::new(s));
+    }
+    Ok(Some(out))
 }
 
 pub(super) fn dispatch_ui_apply_style_from_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
@@ -484,8 +645,11 @@ pub(super) fn dispatch_ui_apply_style_from_open(app: &mut UiApp, params: &Value)
             "target_sheet_ids": canvas_dialogs.apply_style.target_graph_ids.iter().map(SheetId::as_str).collect::<Vec<_>>(),
         })
     };
-    if let Some(arr) = params.get("target_sheet_ids").and_then(Value::as_array) {
-        let targets: Vec<SheetId> = arr.iter().filter_map(Value::as_str).map(SheetId::new).collect();
+    let explicit_single = resolve_sheet_id_param(params).map_err(UiError::InvalidParam)?;
+    if let Some(targets) = parse_target_sheet_ids_array(params)? {
+        if explicit_single.is_some() {
+            return Err(UiError::Engine(bad_input_pointer_err("/target_sheet_ids", "cannot combine `target_sheet_ids` with `sheet_id`")));
+        }
         if !targets.is_empty() {
             if !app.shell.canvas_dialogs.open_apply_style_from_targets(doc, &targets) {
                 return Err(UiError::NotFound(String::from("none of the requested `target_sheet_ids` matched existing graph sheets")));
@@ -494,7 +658,7 @@ pub(super) fn dispatch_ui_apply_style_from_open(app: &mut UiApp, params: &Value)
         }
     }
     let gallery_graphs: Vec<SheetId> = app.shell.nav.selected_gallery_ids().into_iter().filter(|id| doc.graph_sheet(id).is_some()).collect();
-    if gallery_graphs.len() >= 2 && params.get("sheet_id").is_none() && params.get("sheetId").is_none() {
+    if gallery_graphs.len() >= 2 && explicit_single.is_none() {
         let _ = app.shell.canvas_dialogs.open_apply_style_from_targets(doc, &gallery_graphs);
         return Ok(multi_targets_response(&app.shell.canvas_dialogs));
     }
@@ -515,8 +679,11 @@ pub(super) fn dispatch_ui_apply_pipeline_open(app: &mut UiApp, params: &Value) -
             "target_sheet_ids": canvas_dialogs.apply_pipeline.target_sheet_ids.iter().map(SheetId::as_str).collect::<Vec<_>>(),
         })
     };
-    if let Some(arr) = params.get("target_sheet_ids").and_then(Value::as_array) {
-        let targets: Vec<SheetId> = arr.iter().filter_map(Value::as_str).map(SheetId::new).collect();
+    let explicit_single = resolve_sheet_id_param(params).map_err(UiError::InvalidParam)?;
+    if let Some(targets) = parse_target_sheet_ids_array(params)? {
+        if explicit_single.is_some() {
+            return Err(UiError::Engine(bad_input_pointer_err("/target_sheet_ids", "cannot combine `target_sheet_ids` with `sheet_id`")));
+        }
         if !targets.is_empty() {
             if !app.shell.canvas_dialogs.open_apply_pipeline_targets(doc, &targets) {
                 return Err(UiError::NotFound(String::from("none of the requested `target_sheet_ids` matched existing data sheets")));
@@ -524,8 +691,7 @@ pub(super) fn dispatch_ui_apply_pipeline_open(app: &mut UiApp, params: &Value) -
             return Ok(response(&app.shell.canvas_dialogs));
         }
     }
-    if let Some(raw_single) = params.get("sheet_id").or_else(|| params.get("sheetId")).and_then(Value::as_str) {
-        let sid = SheetId::new(raw_single);
+    if let Some(sid) = explicit_single {
         if doc.data_sheet(&sid).is_none() {
             return Err(UiError::NotFound(format!("data sheet `{}` not found", sid.as_str())));
         }
@@ -721,21 +887,26 @@ pub(super) fn dispatch_ui_print_open(app: &mut UiApp, params: &Value) -> Result<
     app.canvas_dialogs.print.submit_to_os = submit;
 
     if let Some(copies) = copies_opt {
-        let clamped = u16::try_from(copies.clamp_or_lo(1, 999)).unwrap_or(999);
-        app.update_print_dialog_copies(clamped);
+        if !(1..=999).contains(&copies) {
+            return Err(UiError::Engine(bad_input_pointer_err("/copies", format!("`copies` ({copies}) must be within 1..=999"))));
+        }
+        app.update_print_dialog_copies(copies as u16);
     }
     if printer_present {
         app.select_print_dialog_printer(printer_opt);
     }
     if let Some(scale) = scale_opt {
+        if !(10.0..=400.0).contains(&scale) {
+            return Err(UiError::Engine(bad_input_pointer_err("/scale_percent", format!("`scale_percent` ({scale}) must be within 10.0..=400.0"))));
+        }
         app.update_print_dialog_scale(scale);
     }
     if let Some(bleed) = bleed_pt_opt {
         if !(0.0..=144.0).contains(&bleed) {
-            return Err(UiError::InvalidParam(format!("`bleed_pt` {bleed} out of valid range 0.0..=144.0")));
+            return Err(UiError::Engine(bad_input_pointer_err("/bleed_pt", format!("`bleed_pt` {bleed} out of valid range 0.0..=144.0"))));
         }
         if crop_marks_opt == Some(false) && bleed > 0.0 {
-            return Err(UiError::InvalidParam(String::from("`bleed_pt` requires `crop_marks: true`")));
+            return Err(UiError::Engine(bad_input_pointer_err("/bleed_pt", "`bleed_pt` requires `crop_marks: true`")));
         }
     }
     if let Some(crop_marks) = crop_marks_opt {
@@ -762,227 +933,6 @@ pub(super) fn dispatch_ui_print_open(app: &mut UiApp, params: &Value) -> Result<
         "last_spool_bytes": p.last_spool_bytes,
         "last_status": p.last_status,
     }))
-}
-
-pub(in crate::control_io) const fn active_dialog_name(dialog: &ActiveDialog) -> &'static str {
-    match dialog {
-        ActiveDialog::None => "None",
-        ActiveDialog::AnalyzeSheet { .. } => "AnalyzeSheet",
-        ActiveDialog::DuplicateAnalysisPrompt { .. } => "DuplicateAnalysisPrompt",
-        ActiveDialog::EditAnalysisParameters { .. } => "EditAnalysisParameters",
-        ActiveDialog::ChangeDataAnalyzed { .. } => "ChangeDataAnalyzed",
-        ActiveDialog::ConstantHookPicker { .. } => "ConstantHookPicker",
-        ActiveDialog::ChangeGraphType { .. } => "ChangeGraphType",
-        ActiveDialog::PairwiseComparisons { .. } => "PairwiseComparisons",
-        ActiveDialog::BubblePlotInspector { .. } => "BubblePlotInspector",
-        ActiveDialog::ApplyStyleFrom { .. } => "ApplyStyleFrom",
-        ActiveDialog::ApplyPipeline { .. } => "ApplyPipeline",
-        ActiveDialog::PageLayoutComposer { .. } => "PageLayoutComposer",
-        ActiveDialog::ExportFigure { .. } => "ExportFigure",
-        ActiveDialog::ConvertArchetype { .. } => "ConvertArchetype",
-        ActiveDialog::ImportReshape => "ImportReshape",
-        ActiveDialog::ImportDataPreview => "ImportDataPreview",
-        ActiveDialog::ExcludeWithReason { .. } => "ExcludeWithReason",
-        ActiveDialog::FormatSelectedPoints { .. } => "FormatSelectedPoints",
-        ActiveDialog::PowerAndSampleSize => "PowerAndSampleSize",
-        ActiveDialog::Print { .. } => "Print",
-        ActiveDialog::RandomizeGroups => "RandomizeGroups",
-        ActiveDialog::RandomSampleRows { .. } => "RandomSampleRows",
-        ActiveDialog::SimulateDistributions => "SimulateDistributions",
-        ActiveDialog::InsertModelEquation { .. } => "InsertModelEquation",
-        ActiveDialog::CreateGraph { .. } => "CreateGraph",
-        ActiveDialog::EqualizeScaling { .. } => "EqualizeScaling",
-        ActiveDialog::FormatEmbeddedTable { .. } => "FormatEmbeddedTable",
-        ActiveDialog::FormatImage { .. } => "FormatImage",
-        ActiveDialog::CommandPalette => "CommandPalette",
-        ActiveDialog::Checkpoints => "Checkpoints",
-        ActiveDialog::About => "About",
-        ActiveDialog::Cite => "Cite",
-        ActiveDialog::ImportWarnings => "ImportWarnings",
-        ActiveDialog::ImportProjectMode { .. } => "ImportProjectMode",
-        ActiveDialog::CsvExportOptions(_) => "CsvExportOptions",
-        ActiveDialog::ExportAllTablesExistingFiles { .. } => "ExportAllTablesExistingFiles",
-        ActiveDialog::PzfxExportConfirm { .. } => "PzfxExportConfirm",
-        ActiveDialog::ArchiveExportConfirm { .. } => "ArchiveExportConfirm",
-        ActiveDialog::ExportPptx => "ExportPptx",
-        ActiveDialog::ExportDocx => "ExportDocx",
-    }
-}
-
-fn open_shell_action_modal(app: &mut UiApp, modal: crate::egui_shell::app_modals::ShellActionModal) {
-    app.canvas_dialogs.active_dialog = ActiveDialog::None;
-    app.egui_views.app_modals.close_all();
-    app.egui_views.app_modals.shell_action = Some(modal);
-    app.mutation_seq.0 = app.mutation_seq.0.wrapping_add(1);
-}
-
-pub(super) fn dispatch_ui_app_manual(app: &mut UiApp) -> Value {
-    open_shell_action_modal(app, crate::egui_shell::app_modals::ShellActionModal::UserManual { section: 0 });
-    json!({ "dialog": "UserManual", "open": true })
-}
-
-pub(super) fn dispatch_ui_sheet_reorder_open(app: &mut UiApp) -> Value {
-    let modal = crate::egui_shell::app_modals::build_reorder_sheets_modal(app.document());
-    open_shell_action_modal(app, modal);
-    json!({ "dialog": "ReorderSheets", "open": true })
-}
-
-pub(super) fn dispatch_ui_sheet_rename_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
-    let (sheet_id, modal) = {
-        let doc = app.session.document();
-        let sheet_id = match resolve_sheet_id_param(params).map_err(UiError::InvalidParam)? {
-            Some(id) => id,
-            None => match doc.active_sheet_id.clone() {
-                Some(id) => id,
-                None => return Ok(json!({ "applied": false, "reason": "no active sheet to rename" })),
-            },
-        };
-        let modal = crate::egui_shell::app_modals::build_rename_sheet_modal(doc, &sheet_id)
-            .ok_or_else(|| UiError::NotFound(format!("sheet `{}` not found", sheet_id.as_str())))?;
-        (sheet_id, modal)
-    };
-    open_shell_action_modal(app, modal);
-    Ok(json!({ "dialog": "RenameSheet", "sheet_id": sheet_id.as_str() }))
-}
-
-pub(super) fn dispatch_ui_decimal_format_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
-    let (sheet_id, modal) = {
-        let doc = app.session.document();
-        let sheet_id = match resolve_sheet_id_param(params).map_err(UiError::InvalidParam)? {
-            Some(id) => id,
-            None => match doc
-                .active_sheet_id
-                .clone()
-                .filter(|id| doc.data_sheet(id).is_some() || doc.result_sheet(id).is_some())
-                .or_else(|| doc.data_sheets.first().map(|s| s.id.clone()))
-                .or_else(|| doc.result_sheets.first().map(|s| s.id.clone()))
-            {
-                Some(id) => id,
-                None => return Ok(json!({ "applied": false, "reason": "no data or result sheet available" })),
-            },
-        };
-        let preferred_col = params
-            .get("col")
-            .and_then(Value::as_u64)
-            .and_then(|v| usize::try_from(v).ok())
-            .or_else(|| app.shell.grid.active_cell_for_sheet(&sheet_id).map(|c| c.col));
-        let Some(modal) = crate::egui_shell::app_modals::build_decimal_format_modal(doc, &sheet_id, preferred_col) else {
-            return Err(UiError::InvalidParam(format!("sheet `{}` does not support Decimal Format", sheet_id.as_str())));
-        };
-        (sheet_id, modal)
-    };
-    open_shell_action_modal(app, modal);
-    Ok(json!({ "dialog": "DecimalFormat", "sheet_id": sheet_id.as_str() }))
-}
-
-pub(super) fn dispatch_ui_recode_levels_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
-    let (sheet_id, modal) = {
-        let doc = app.session.document();
-        let sheet_id = match resolve_sheet_id_param(params).map_err(UiError::InvalidParam)? {
-            Some(id) => id,
-            None => match doc
-                .active_sheet_id
-                .clone()
-                .filter(|id| doc.data_sheet(id).is_some_and(|ds| matches!(ds.archetype, TableArchetype::MultipleVariables(_))))
-                .or_else(|| doc.data_sheets.iter().find(|ds| matches!(ds.archetype, TableArchetype::MultipleVariables(_))).map(|ds| ds.id.clone()))
-            {
-                Some(id) => id,
-                None => return Ok(json!({ "applied": false, "reason": "no Multiple Variables table available" })),
-            },
-        };
-        let preferred_col = params
-            .get("col")
-            .and_then(Value::as_u64)
-            .and_then(|v| usize::try_from(v).ok())
-            .or_else(|| app.shell.grid.active_cell_for_sheet(&sheet_id).map(|c| c.col));
-        let Some(modal) = crate::egui_shell::app_modals::build_recode_levels_modal(doc, &sheet_id, preferred_col) else {
-            return Err(UiError::InvalidParam(format!("sheet `{}` is not an editable Multiple Variables table", sheet_id.as_str())));
-        };
-        (sheet_id, modal)
-    };
-    open_shell_action_modal(app, modal);
-    Ok(json!({ "dialog": "RecodeLevels", "sheet_id": sheet_id.as_str() }))
-}
-
-pub(super) fn dispatch_ui_insert_col_or_rows_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
-    let (sheet_id, modal) = {
-        let doc = app.session.document();
-        let sheet_id = match resolve_sheet_id_param(params).map_err(UiError::InvalidParam)? {
-            Some(id) => id,
-            None => {
-                match doc.active_sheet_id.clone().filter(|id| doc.data_sheet(id).is_some()).or_else(|| doc.data_sheets.first().map(|s| s.id.clone()))
-                {
-                    Some(id) => id,
-                    None => return Ok(json!({ "applied": false, "reason": "no data sheet available" })),
-                }
-            }
-        };
-        let default_column = params.get("column").and_then(Value::as_bool).unwrap_or(false);
-        let active_cell = app.shell.grid.active_cell_for_sheet(&sheet_id);
-        let at_row = active_cell.map(|c| c.row).or_else(|| app.shell.grid.active_x_cell_for_sheet(&sheet_id).map(|(r, _)| r));
-        let at_col = active_cell.map(|c| c.col);
-        let modal = crate::egui_shell::app_modals::build_insert_col_or_rows_modal(doc, &sheet_id, default_column, at_row, at_col)
-            .ok_or_else(|| UiError::NotFound(format!("data sheet `{}` not found", sheet_id.as_str())))?;
-        (sheet_id, modal)
-    };
-    open_shell_action_modal(app, modal);
-    Ok(json!({ "dialog": "InsertColumnOrRows", "sheet_id": sheet_id.as_str() }))
-}
-
-pub(super) fn dispatch_ui_fill_series_open(app: &mut UiApp, params: &Value) -> Result<Value, UiError> {
-    let locale = app.locale.clone();
-    let (sheet_id, modal) = {
-        let doc = app.session.document();
-        let sheet_id = match resolve_sheet_id_param(params).map_err(UiError::InvalidParam)? {
-            Some(id) => id,
-            None => {
-                match doc.active_sheet_id.clone().filter(|id| doc.data_sheet(id).is_some()).or_else(|| doc.data_sheets.first().map(|s| s.id.clone()))
-                {
-                    Some(id) => id,
-                    None => return Ok(json!({ "applied": false, "reason": "no data sheet available" })),
-                }
-            }
-        };
-        let ds = doc.data_sheet(&sheet_id).ok_or_else(|| UiError::NotFound(format!("data sheet `{}` not found", sheet_id.as_str())))?;
-        let active_cell = app.shell.grid.active_cell_for_sheet(&sheet_id);
-        let active_x = app.shell.grid.active_x_cell_for_sheet(&sheet_id);
-        let explicit_col = params.get("col").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok());
-        let explicit_subcol = params.get("subcol").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok());
-        let preferred_target = match params.get("target").and_then(Value::as_str).map(str::to_ascii_lowercase).as_deref() {
-            Some("x_column" | "x" | "time") => Some(curvebook_engine::cmd::table::FillSeriesTarget::XColumn { subcol: explicit_subcol }),
-            Some("row_titles" | "row_title") => Some(curvebook_engine::cmd::table::FillSeriesTarget::RowTitles),
-            Some("data_column" | "column" | "data") => Some(curvebook_engine::cmd::table::FillSeriesTarget::DataColumn {
-                col: explicit_col.or_else(|| active_cell.map(|c| c.col)).unwrap_or(0),
-                subcol: explicit_subcol,
-            }),
-            _ => {
-                if let Some(col) = explicit_col {
-                    Some(curvebook_engine::cmd::table::FillSeriesTarget::DataColumn { col, subcol: explicit_subcol })
-                } else if let Some((_, sc)) = active_x {
-                    Some(curvebook_engine::cmd::table::FillSeriesTarget::XColumn { subcol: Some(sc) })
-                } else {
-                    active_cell.map(|c| curvebook_engine::cmd::table::FillSeriesTarget::DataColumn { col: c.col, subcol: Some(c.subcol) })
-                }
-            }
-        };
-        let start_row = params
-            .get("start_row")
-            .and_then(Value::as_u64)
-            .and_then(|v| usize::try_from(v).ok())
-            .or_else(|| active_cell.map(|c| c.row))
-            .or_else(|| active_x.map(|(r, _)| r))
-            .unwrap_or(0);
-        let default_count = params
-            .get("count")
-            .and_then(Value::as_u64)
-            .and_then(|v| usize::try_from(v).ok())
-            .unwrap_or_else(|| ds.archetype.row_count().saturating_sub(start_row).max(5));
-        let modal = crate::egui_shell::app_modals::build_fill_series_modal(doc, &sheet_id, preferred_target, start_row, default_count, &locale)
-            .ok_or_else(|| UiError::NotFound(format!("data sheet `{}` not found", sheet_id.as_str())))?;
-        (sheet_id, modal)
-    };
-    open_shell_action_modal(app, modal);
-    Ok(json!({ "dialog": "FillSeries", "sheet_id": sheet_id.as_str() }))
 }
 
 #[cfg(test)]

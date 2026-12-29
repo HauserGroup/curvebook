@@ -717,7 +717,7 @@ fn emptied_pca_seed_keeps_parallel_analysis_and_unsupported_family_is_flagged() 
         mv_id,
         AnalysisKind::Multivariate(MultivariateSpec::Pca {
             standardize: true,
-            parallel_analysis_seed: Some(7),
+            parallel_analysis_seed: Some(42),
             pcr_outcome_column: None,
             retention_rule: PcaRetentionRule::CumulativeVariancePercent(85.0),
             emit_extra_matrices: false,
@@ -734,7 +734,7 @@ fn emptied_pca_seed_keeps_parallel_analysis_and_unsupported_family_is_flagged() 
     let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
     let _ = frame(&app, &mut state, vec![egui::Event::PointerMoved(pos), button(true)]);
     let _ = frame(&app, &mut state, vec![button(false)]);
-    let (_, intents) = frame(&app, &mut state, vec![key(egui::Key::End), key(egui::Key::Backspace)]);
+    let (_, intents) = frame(&app, &mut state, vec![key(egui::Key::End), key(egui::Key::Backspace), key(egui::Key::Backspace)]);
     assert!(state.numeric_field_errors.contains_key("edit.pca.parallel_seed"), "an empty seed must block OK");
     assert!(intents.is_empty(), "an empty seed must not switch parallel analysis off: {:?}", intents.intents());
     let (_, intents) = frame(&app, &mut state, vec![egui::Event::Text(String::from("9"))]);
@@ -1024,7 +1024,7 @@ fn clustering_and_pca_advanced_badge_counts_track_specialist_modifications() {
     use curvebook_doc::{ClusterDirection, ClusterDistance, ClusterLinkage, KMeansAlgorithm, MultivariateSpec, PcaRetentionRule};
 
     let default_cl = MultivariateSpec::Clustering {
-        k_means_k: Some(3),
+        k_means_k: None,
         distance: ClusterDistance::Euclidean,
         linkage: ClusterLinkage::Ward,
         k_sweep_max: None,
@@ -1038,7 +1038,7 @@ fn clustering_and_pca_advanced_badge_counts_track_specialist_modifications() {
 
     // Non-advanced changes must not bump the Advanced badge count.
     let visible_only_cl = MultivariateSpec::Clustering {
-        k_means_k: None,
+        k_means_k: Some(3),
         distance: ClusterDistance::Manhattan,
         linkage: ClusterLinkage::Complete,
         k_sweep_max: None,
@@ -1051,7 +1051,7 @@ fn clustering_and_pca_advanced_badge_counts_track_specialist_modifications() {
     assert_eq!(count_clustering_advanced_modifications(&visible_only_cl), 0);
 
     let modified_cl = MultivariateSpec::Clustering {
-        k_means_k: Some(3),
+        k_means_k: None,
         distance: ClusterDistance::Euclidean,
         linkage: ClusterLinkage::Ward,
         cut_height: Some(2.5),
@@ -1065,7 +1065,7 @@ fn clustering_and_pca_advanced_badge_counts_track_specialist_modifications() {
 
     let default_pca = MultivariateSpec::Pca {
         standardize: true,
-        parallel_analysis_seed: Some(7),
+        parallel_analysis_seed: Some(42),
         pcr_outcome_column: None,
         retention_rule: PcaRetentionRule::KaiserOrParallel,
         emit_extra_matrices: false,
@@ -1074,7 +1074,7 @@ fn clustering_and_pca_advanced_badge_counts_track_specialist_modifications() {
     assert_eq!(count_pca_advanced_modifications(&default_pca, Some(0)), 1);
     let supervised_pca = MultivariateSpec::Pca {
         standardize: true,
-        parallel_analysis_seed: Some(7),
+        parallel_analysis_seed: Some(42),
         pcr_outcome_column: Some(0),
         retention_rule: PcaRetentionRule::KaiserOrParallel,
         emit_extra_matrices: false,
@@ -1348,7 +1348,7 @@ fn clustering_and_pca_disclosure_toggles_emit_zero_draft_edits() {
         mv_id,
         AnalysisKind::Multivariate(MultivariateSpec::Pca {
             standardize: true,
-            parallel_analysis_seed: Some(7),
+            parallel_analysis_seed: Some(42),
             pcr_outcome_column: None,
             retention_rule: Default::default(),
             emit_extra_matrices: false,

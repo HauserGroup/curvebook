@@ -812,7 +812,6 @@ fn fit_modal_compare_tab_enforces_nesting_for_f_and_lrt_while_allowing_aicc_for_
         && let AnalysisKind::NonlinearRegression(nl) = &mut d.kind
     {
         nl.comparison = Some(ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: String::from("straight_line") });
-        nl.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("straight_line") });
         nl.comparison_method = Some(ModelComparisonMethod::ExtraSumOfSquaresF);
     }
 

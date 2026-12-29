@@ -8,25 +8,32 @@ use serde_json::{Value, json};
 
 use crate::UiApp;
 use crate::control_io::params::{
-    opt_bool_param, opt_non_empty_str_param, opt_str_param, opt_u16_bounded_param, opt_usize_param, require_params_object_or_null,
-    resolve_renderable_sheet_id, resolve_sheet_id_param, resolve_target_data_id, resolve_target_graph_id, resolve_target_result_sheet_id,
+    bad_input_pointer_err, has_non_null_key, opt_bool_param, opt_non_empty_str_param, opt_str_param, opt_u16_bounded_param, opt_usize_param,
+    require_params_object_or_null, resolve_renderable_sheet_id, resolve_sheet_id_param, resolve_target_data_id, resolve_target_graph_id,
+    resolve_target_result_sheet_id,
 };
 use crate::control_io::{ControlCallError, host_routing};
 
 pub(super) fn dispatch_ui_sort_rows(app: &mut UiApp, command_id: &str, params: &Value) -> Result<Value, ControlCallError> {
     let overrides = (!params.is_null()).then_some(params);
+    let sort_params = host_routing::build_sort_rows_params_validated(app, command_id, overrides)?;
     if !host_routing::sort_rows_has_explicit_scope(overrides)
         && let Some(reason) = crate::menus::tooltips::sort_rows_disabled_reason(app.document())
     {
         return Err(ControlCallError::from(EngineError::with_code(ErrorCode::Conflict, reason)));
     }
-    let sort_params = host_routing::build_sort_rows_params(app, command_id, overrides);
     let outcome = app.execute_session_ui_cmd("table.sortRows", sort_params)?;
     app.sync_views();
     Ok(outcome.payload)
 }
 
 pub(super) fn dispatch_ui_reverse_rows(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    if has_non_null_key(params, "start_row") && has_non_null_key(params, "row_start") {
+        return Err(bad_input_pointer_err("/row_start", "ui.table.reverseRows cannot specify both `start_row` and `row_start`").into());
+    }
+    if has_non_null_key(params, "end_row") && has_non_null_key(params, "row_end") {
+        return Err(bad_input_pointer_err("/row_end", "ui.table.reverseRows cannot specify both `end_row` and `row_end`").into());
+    }
     let sheet_id = match resolve_sheet_id_param(params).map_err(ControlCallError::from)? {
         Some(id) => id,
         None => {
@@ -50,6 +57,18 @@ pub(super) fn dispatch_ui_reverse_rows(app: &mut UiApp, params: &Value) -> Resul
 }
 
 pub(super) fn dispatch_ui_delete_rows(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    let has_rows = has_non_null_key(params, "rows");
+    let start_row = opt_usize_param(params, &["start_row"]).map_err(|m| bad_input_pointer_err("/start_row", m))?;
+    let count = opt_usize_param(params, &["count"]).map_err(|m| bad_input_pointer_err("/count", m))?;
+    if has_rows && start_row.is_some() {
+        return Err(bad_input_pointer_err("/start_row", "ui.table.deleteRows cannot combine `rows` with `start_row`").into());
+    }
+    if has_rows && count.is_some() {
+        return Err(bad_input_pointer_err("/count", "ui.table.deleteRows cannot combine `rows` with `count`").into());
+    }
+    if count.is_some() && start_row.is_none() {
+        return Err(bad_input_pointer_err("/count", "ui.table.deleteRows requires `start_row` when `count` is specified").into());
+    }
     let doc = app.document();
     let sheet_id = match resolve_sheet_id_param(params).map_err(ControlCallError::from)? {
         Some(id) => id,
@@ -62,11 +81,11 @@ pub(super) fn dispatch_ui_delete_rows(app: &mut UiApp, params: &Value) -> Result
     let ds = doc.data_sheet(&sheet_id).ok_or_else(|| format!("data sheet `{}` not found", sheet_id.as_str()))?;
     let mut payload = serde_json::Map::new();
     payload.insert(String::from("sheet_id"), json!(sheet_id.as_str()));
-    if let Some(raw_rows) = params.get("rows") {
+    if let Some(raw_rows) = params.get("rows").filter(|v| !v.is_null()) {
         payload.insert(String::from("rows"), raw_rows.clone());
-    } else if let Some(start_row) = opt_usize_param(params, &["start_row"]).map_err(ControlCallError::from)? {
+    } else if let Some(start_row) = start_row {
         payload.insert(String::from("start_row"), json!(start_row));
-        if let Some(count) = opt_usize_param(params, &["count"]).map_err(ControlCallError::from)? {
+        if let Some(count) = count {
             payload.insert(String::from("count"), json!(count));
         }
     } else {
@@ -94,6 +113,11 @@ pub(super) fn dispatch_ui_delete_rows(app: &mut UiApp, params: &Value) -> Result
 }
 
 pub(super) fn dispatch_ui_delete_columns(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    let has_cols = has_non_null_key(params, "cols");
+    let col = opt_usize_param(params, &["col"]).map_err(|m| bad_input_pointer_err("/col", m))?;
+    if has_cols && col.is_some() {
+        return Err(bad_input_pointer_err("/col", "ui.table.deleteColumns cannot combine `cols` with `col`").into());
+    }
     let doc = app.document();
     let sheet_id = match resolve_sheet_id_param(params).map_err(ControlCallError::from)? {
         Some(id) => id,
@@ -106,9 +130,9 @@ pub(super) fn dispatch_ui_delete_columns(app: &mut UiApp, params: &Value) -> Res
     let ds = doc.data_sheet(&sheet_id).ok_or_else(|| format!("data sheet `{}` not found", sheet_id.as_str()))?;
     let mut payload = serde_json::Map::new();
     payload.insert(String::from("sheet_id"), json!(sheet_id.as_str()));
-    if let Some(raw_cols) = params.get("cols") {
+    if let Some(raw_cols) = params.get("cols").filter(|v| !v.is_null()) {
         payload.insert(String::from("cols"), raw_cols.clone());
-    } else if let Some(col) = opt_usize_param(params, &["col"]).map_err(ControlCallError::from)? {
+    } else if let Some(col) = col {
         payload.insert(String::from("col"), json!(col));
     } else {
         let mut selected_cols: Vec<usize> = app.grid.all_selected_coords(ds).into_iter().map(|c| c.col).collect();
@@ -214,9 +238,20 @@ pub(super) fn dispatch_ui_open_formula_bar(app: &mut UiApp, params: &Value) -> R
     };
 
     let req_title = opt_non_empty_str_param(params, &["title"])?;
-    let req_col = opt_usize_param(params, &["column", "col"])?;
+    let (req_col, req_col_title) = match params.get("column").or_else(|| params.get("col")).filter(|v| !v.is_null()) {
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Err(String::from("`column` must be a non-negative integer or non-empty variable title"));
+            }
+            (None, Some(trimmed))
+        }
+        Some(_) => (opt_usize_param(params, &["column", "col"])?, None),
+        None => (None, None),
+    };
+    let effective_title = req_title.or(req_col_title);
 
-    match (req_col, req_title) {
+    match (req_col, effective_title) {
         (Some(col), maybe_title) if col < mv.variables.len() => {
             app.shell.grid.formula_bar.open_for_column(ds, col, Some(doc));
             if let Some(t) = maybe_title {
@@ -454,9 +489,10 @@ pub(crate) fn dispatch_ui_table_clear(app: &mut UiApp, params: &Value) -> Result
         }
     };
     if let Some(obj) = params.as_object()
-        && (obj.contains_key("cells") || obj.contains_key("all") || obj.contains_key("row_start") || obj.contains_key("range"))
+        && obj.keys().any(|k| !matches!(k.as_str(), "sheet_id" | "sheetId"))
     {
         let mut m = obj.clone();
+        m.remove("sheetId");
         m.entry("sheet_id").or_insert_with(|| json!(ds_id.as_str()));
         let out = app.execute_command("table.clearCells", Value::Object(m)).map_err(|e| e.message().to_owned())?;
         return Ok(out.payload);
@@ -601,7 +637,16 @@ pub(super) fn dispatch_ui_info_remove_constant(app: &mut UiApp, params: &Value) 
     Ok(out.payload)
 }
 
-pub(super) fn dispatch_ui_compact_letter_display(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+pub(super) fn dispatch_ui_compact_letter_display(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    let explicit_enabled = opt_bool_param(params, &["enabled"]).map_err(|m| bad_input_pointer_err("/enabled", m))?;
+    let explicit_result_id = opt_non_empty_str_param(params, &["result_sheet_id"]).map_err(|m| bad_input_pointer_err("/result_sheet_id", m))?;
+    if explicit_enabled == Some(false) && explicit_result_id.is_some() {
+        return Err(bad_input_pointer_err(
+            "/result_sheet_id",
+            "ui.graph.compactLetterDisplay cannot specify `result_sheet_id` when `enabled: false`",
+        )
+        .into());
+    }
     let has_explicit = resolve_sheet_id_param(params)?.is_some();
     let (graph_id, desired, result_id) = {
         let doc = app.session.document();
@@ -609,13 +654,13 @@ pub(super) fn dispatch_ui_compact_letter_display(app: &mut UiApp, params: &Value
             Ok(id) => id,
             Err(msg) => {
                 if has_explicit {
-                    return Err(msg);
+                    return Err(msg.into());
                 }
                 return Ok(json!({ "applied": false, "reason": msg }));
             }
         };
         let Some(gs) = doc.graph_sheet(&graph_id) else {
-            return Err(format!("graph sheet `{}` not found", graph_id.as_str()));
+            return Err(format!("graph sheet `{}` not found", graph_id.as_str()).into());
         };
         let is_cat_graph = matches!(
             gs.spec.kind,
@@ -625,11 +670,11 @@ pub(super) fn dispatch_ui_compact_letter_display(app: &mut UiApp, params: &Value
             return Ok(json!({ "applied": false, "reason": "select a categorical graph (Column or Grouped) for Compact Letter Display" }));
         }
         let currently_enabled = gs.spec.compact_letter_display.is_some();
-        let desired = params.get("enabled").and_then(Value::as_bool).unwrap_or(!currently_enabled);
+        let desired = explicit_enabled.unwrap_or(!currently_enabled);
         let result_id = if !desired {
             None
         } else {
-            match opt_non_empty_str_param(params, &["result_sheet_id"])? {
+            match explicit_result_id {
                 Some(id) => Some(id.to_owned()),
                 None => gs.spec.compact_letter_display.as_ref().map(|c| c.result_sheet_id.as_str().to_owned()).or_else(|| {
                     doc.result_sheets
@@ -648,39 +693,36 @@ pub(super) fn dispatch_ui_compact_letter_display(app: &mut UiApp, params: &Value
         (graph_id, desired, result_id)
     };
     if !desired {
-        let out = app
-            .execute_command("graph.setCompactLetterDisplay", json!({ "sheet_id": graph_id.as_str(), "enabled": false }))
-            .map_err(|e| e.message().to_owned())?;
+        let out = app.execute_command("graph.setCompactLetterDisplay", json!({ "sheet_id": graph_id.as_str(), "enabled": false }))?;
         return Ok(out.payload);
     }
     if let Some(res_id) = result_id {
-        let out = app
-            .execute_command(
-                "graph.setCompactLetterDisplay",
-                json!({
-                    "sheet_id": graph_id.as_str(),
-                    "enabled": true,
-                    "result_sheet_id": res_id,
-                    "pairwise_display_mode": "compact_letter_display_only",
-                }),
-            )
-            .map_err(|e| e.message().to_owned())?;
+        let out = app.execute_command(
+            "graph.setCompactLetterDisplay",
+            json!({
+                "sheet_id": graph_id.as_str(),
+                "enabled": true,
+                "result_sheet_id": res_id,
+                "pairwise_display_mode": "compact_letter_display_only",
+            }),
+        )?;
         Ok(out.payload)
     } else if !has_explicit {
         app.shell.canvas_dialogs.open_pairwise_comparisons(app.session.document(), &graph_id);
         Ok(json!({ "dialog": "PairwiseComparisons", "graph_sheet_id": graph_id.as_str(), "opened_for_cld": true }))
     } else {
-        Err(String::from("no compatible ANOVA result sheet found for compact letter display"))
+        Err(ControlCallError::from("no compatible ANOVA result sheet found for compact letter display"))
     }
 }
 
-pub(super) fn dispatch_ui_layout_order(app: &mut UiApp, params: &Value, action: &'static str) -> Result<Value, String> {
+pub(super) fn dispatch_ui_layout_order(app: &mut UiApp, params: &Value, action: &'static str) -> Result<Value, ControlCallError> {
+    let explicit_panel_index = opt_usize_param(params, &["panel_index"]).map_err(|m| bad_input_pointer_err("/panel_index", m))?;
     let explicit_sheet = resolve_sheet_id_param(params)?;
     let has_explicit_sheet = explicit_sheet.is_some();
     let (layout_id, items_len, panel_index) = {
         let layout_id = if let Some(id) = explicit_sheet {
             if app.document().layout_sheet(&id).is_none() {
-                return Err(format!("layout sheet `{}` not found", id.as_str()));
+                return Err(format!("layout sheet `{}` not found", id.as_str()).into());
             }
             id
         } else {
@@ -691,13 +733,12 @@ pub(super) fn dispatch_ui_layout_order(app: &mut UiApp, params: &Value, action: 
             }
         };
         let Some(ls) = app.document().layout_sheet(&layout_id) else {
-            return Err(format!("layout sheet `{}` not found", layout_id.as_str()));
+            return Err(format!("layout sheet `{}` not found", layout_id.as_str()).into());
         };
         let items_len = ls.spec.items.len();
         if items_len < 2 && !has_explicit_sheet {
             return Ok(json!({ "applied": false, "reason": "layout requires at least 2 items to change stacking order" }));
         }
-        let explicit_panel_index = params.get("panel_index").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok());
         let selected_panel_index = {
             let (_, is_secondary) = crate::egui_shell::canvas_view::focused_pane_sheet_and_slot(app);
             let focused_view = if is_secondary { &app.egui_views.center_stage.secondary_canvas_view } else { &app.egui_views.canvas_view };
@@ -708,7 +749,7 @@ pub(super) fn dispatch_ui_layout_order(app: &mut UiApp, params: &Value, action: 
         };
         if panel_index >= items_len {
             return if has_explicit_sheet || explicit_panel_index.is_some() {
-                Err(format!("panel_index {panel_index} out of bounds"))
+                Err(bad_input_pointer_err("/panel_index", format!("panel_index {panel_index} out of bounds")).into())
             } else {
                 Ok(json!({ "applied": false, "reason": "select a layout item first" }))
             };
@@ -716,9 +757,7 @@ pub(super) fn dispatch_ui_layout_order(app: &mut UiApp, params: &Value, action: 
         (layout_id, items_len, panel_index)
     };
     let _ = items_len;
-    let out = app
-        .execute_command("layout.reorderPanel", json!({ "sheet_id": layout_id.as_str(), "panel_index": panel_index, "action": action }))
-        .map_err(|e| e.message().to_owned())?;
+    let out = app.execute_command("layout.reorderPanel", json!({ "sheet_id": layout_id.as_str(), "panel_index": panel_index, "action": action }))?;
     if let Some(old_index) = out.payload.get("old_index").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok())
         && let Some(new_index) = out.payload.get("new_index").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok())
     {

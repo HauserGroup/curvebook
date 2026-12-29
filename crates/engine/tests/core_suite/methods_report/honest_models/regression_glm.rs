@@ -123,8 +123,16 @@ fn honest_models_linear_deming_logistic_ba_pb_and_spline_lowess() {
     for (id, src, lspec, conf_pct) in lin_cases {
         let mut spec = AnalysisSpec::new(id, src, AnalysisKind::LinearRegression(lspec)).expect("lin spec");
         spec.confidence_level = ConfidenceLevel::from_percent(conf_pct).expect("conf");
-        let sheet = exec_spec(&mut session, &spec);
-        let reports = fetch_plain_reports(&mut session, id);
+        let is_legacy_inapplicable = !lspec.confidence_bands && lspec.working_hotelling_bands;
+        let (sheet, reports) = if is_legacy_inapplicable {
+            let (mut legacy_session, s) = super::exec_legacy_saved_spec(&mut session, &spec);
+            let r = fetch_plain_reports(&mut legacy_session, id);
+            (s, r)
+        } else {
+            let s = exec_spec(&mut session, &spec);
+            let r = fetch_plain_reports(&mut session, id);
+            (s, r)
+        };
         check_universal_honesty(id, &sheet, &reports, &mut violations);
         for (scope, txt) in [("full", methods_prose_only(&reports.full_plain)), ("methods", reports.methods_plain.as_str())] {
             if lspec.deming_model_ii {
@@ -806,8 +814,16 @@ fn honest_models_glm_families_formulas_collinearity_dispersion_and_comparisons()
     for (id, glm, conf_pct) in cases {
         let mut spec = AnalysisSpec::new(id, "mv-glm", AnalysisKind::GeneralizedLinearModel(glm.clone())).expect("glm spec");
         spec.confidence_level = ConfidenceLevel::from_percent(conf_pct).expect("conf");
-        let sheet = exec_spec(&mut session, &spec);
-        let reports = fetch_plain_reports(&mut session, id);
+        let is_legacy_inapplicable = glm.family != GlmFamily::Logistic && glm.classification_cutoff.is_some();
+        let (sheet, reports) = if is_legacy_inapplicable {
+            let (mut legacy_session, s) = super::exec_legacy_saved_spec(&mut session, &spec);
+            let r = fetch_plain_reports(&mut legacy_session, id);
+            (s, r)
+        } else {
+            let s = exec_spec(&mut session, &spec);
+            let r = fetch_plain_reports(&mut session, id);
+            (s, r)
+        };
         check_glm_honesty(id, &glm, &sheet, &reports, &mut violations);
     }
 

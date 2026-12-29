@@ -240,7 +240,7 @@ fn sweep_valid_info_analysis_and_graph_commands(s: &mut Session, covered: &mut B
             ("info.setNote", json!({ "sheet_id": info_id, "text": "Baseline experimental log" })),
             ("info.setConstant", json!({ "sheet_id": info_id, "name": "TempC", "value": 37.0 })),
             ("info.removeConstant", json!({ "sheet_id": info_id, "name": "TempC" })),
-            ("analyze.run", json!({ "sheet_id": "res-desc", "source_sheet_id": "col-1", "kind": "descriptive_stats" })),
+            ("analyze.run", json!({})),
             ("transform.run", json!({ "sheet_id": "res-xform", "source_sheet_id": "xy-1", "kind": "normalize" })),
             ("stats.run", json!({ "sheet_id": "res-anova", "source_sheet_id": "col-1", "kind": "one_way_anova" })),
             (

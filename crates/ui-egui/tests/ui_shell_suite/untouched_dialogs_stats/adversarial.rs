@@ -369,7 +369,7 @@ fn build_reordered_and_legacy_cases() -> Vec<StatsDialogCase> {
                 mixed_effects_reml: true,
                 reml_zero_variance_policy: RemlZeroVariancePolicy::LegacyFallback,
                 control_factor: Some(0),
-                all_pairs_factor: Some(0),
+                all_pairs_factor: None,
                 multiplicity: MultiplicitySpec {
                     method: MultiplicityMethod::Dunnett { control_column: 1 },
                     threshold: 0.05,
@@ -534,9 +534,9 @@ fn build_adversarial_power_cases() -> Vec<StatsDialogCase> {
                 ..Default::default()
             },
         ),
-        // TwoSampleUnpairedT linked to SECOND InfoSheet + source citation without assumed_true_effect
+        // TwoSampleUnpairedT linked to SECOND InfoSheet + assumed effect & source citation
         pcase(
-            "adv_power_second_info_sheet_and_source_only",
+            "adv_power_second_info_sheet_and_source",
             PowerAnalysisSpec {
                 family: PowerTestFamily::TwoSampleUnpairedT,
                 solve_target: PowerSolveTarget::SampleSize,
@@ -545,9 +545,9 @@ fn build_adversarial_power_cases() -> Vec<StatsDialogCase> {
                 target_power: Some(0.87125),
                 effect: PowerEffectSpec::Standardized(0.625),
                 info_sheet_id: Some(SheetId::new(INFO_STUDY_2)),
-                assumed_true_effect: None,
+                assumed_true_effect: Some(0.55),
                 assumed_true_effect_range: None,
-                assumed_effect_source: Some(String::from("citation without point assumption")),
+                assumed_effect_source: Some(String::from("citation with point assumption")),
                 ..Default::default()
             },
         ),
@@ -647,6 +647,57 @@ fn untouched_power_studio_adversarial_combos_and_next_back() -> TestRes {
                 failures.push(format!("{} [next/back]: spec mutated:\n  {}", case.name, diffs.join("\n  ")));
             }
         }
+    }
+    // Legacy saved file guard: `analysis.run` refuses `assumed_effect_source` without an assumed effect
+    // (`same-everywhere`), while an already-saved legacy `.curvebook` Power sheet with `source_only`
+    // must survive untouched open/step/confirm in Power Studio without dropping `assumed_effect_source`.
+    let legacy_source_only = PowerAnalysisSpec {
+        family: PowerTestFamily::TwoSampleUnpairedT,
+        solve_target: PowerSolveTarget::SampleSize,
+        tail_mode: PowerTailMode::TwoSided,
+        alpha: 0.012345,
+        target_power: Some(0.87125),
+        effect: PowerEffectSpec::Standardized(0.625),
+        info_sheet_id: Some(SheetId::new(INFO_STUDY_2)),
+        assumed_true_effect: None,
+        assumed_true_effect_range: None,
+        assumed_effect_source: Some(String::from("citation without point assumption")),
+        ..Default::default()
+    };
+    let legacy_case =
+        adv_case("adv_power_legacy_source_only", DS_COL_UNPAIRED, AnalysisKind::PowerAnalysis(legacy_source_only.clone()), SpecMeta::default_meta());
+    let legacy_params = build_run_params("res-adv-pwr-legacy-reject", &legacy_case)?;
+    let reject_err = driver
+        .state_mut()
+        .app
+        .execute_command("analysis.run", legacy_params)
+        .expect_err("analysis.run must refuse assumed_effect_source without assumed_true_effect");
+    if reject_err.code != curvebook_doc::ErrorCode::BadInput {
+        failures.push(format!("adv_power_legacy_source_only: expected BadInput, got {reject_err:?}"));
+    }
+    let mut legacy_doc = fixtures::build_all_stats_archetypes_doc()?;
+    let legacy_id = SheetId::new("res-adv-pwr-legacy-src");
+    let legacy_spec =
+        curvebook_doc::AnalysisSpec::new(legacy_id.clone(), SheetId::new(DS_COL_UNPAIRED), AnalysisKind::PowerAnalysis(legacy_source_only))
+            .map_err(|e| e.to_string())?;
+    legacy_doc.add_result_sheet(curvebook_doc::ResultSheet::new(legacy_spec).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let mut legacy_driver = make_driver_for_locale(legacy_doc, "en");
+    legacy_driver.state_mut().app.execute_command("project.recalculate", serde_json::json!({})).map_err(|e| e.to_string())?;
+    let legacy_before = serde_json::to_value(&legacy_driver.state().app.document().result_sheet(&legacy_id).unwrap().analysis).unwrap();
+    let doc_snap = legacy_driver.state().app.document().clone();
+    assert!(legacy_driver.state_mut().app.canvas_dialogs.open_edit_parameters(&doc_snap, &legacy_id));
+    sync_app_to_driver(&mut legacy_driver);
+    for step_wid in ["modal.next", "modal.next", "modal.next", "modal.ok"] {
+        if let Err(e) = legacy_driver.click_widget_id(step_wid) {
+            failures.push(format!("adv_power_legacy_source_only: click `{step_wid}`: {e}"));
+            break;
+        }
+    }
+    let legacy_after = serde_json::to_value(&legacy_driver.state().app.document().result_sheet(&legacy_id).unwrap().analysis).unwrap();
+    let mut legacy_diffs = Vec::new();
+    diff_json("", &legacy_before, &legacy_after, &mut legacy_diffs);
+    if !legacy_diffs.is_empty() {
+        failures.push(format!("adv_power_legacy_source_only: spec mutated:\n  {}", legacy_diffs.join("\n  ")));
     }
     if !failures.is_empty() {
         return Err(format!("{} adversarial Power Studio case(s) FAILED:\n\n{}", failures.len(), failures.join("\n\n")));

@@ -122,10 +122,42 @@ fn resolve_simulation_noise(noise_kind: Option<&str>, noise_sd: Option<f64>, cv_
     let kind = noise_kind.unwrap_or("gaussian");
     let norm: String = kind.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
     match norm.as_str() {
-        "none" | "zero" => Ok(SimulationNoise::None),
-        "gaussian" | "normal" => Ok(SimulationNoise::Gaussian { sd: noise_sd.unwrap_or(0.0) }),
-        "relative" | "relativepercent" | "cv" => Ok(SimulationNoise::RelativePercent { cv_percent: cv_percent.or(noise_sd).unwrap_or(0.0) }),
-        "poisson" => Ok(SimulationNoise::Poisson),
+        "none" | "zero" => {
+            if noise_sd.is_some() {
+                return Err(crate::cmd::helpers::bad_input_ptr("/noise_sd", format!("`noise_sd` is not applicable when `noise_kind` is `{kind}`")));
+            }
+            if cv_percent.is_some() {
+                return Err(crate::cmd::helpers::bad_input_ptr(
+                    "/cv_percent",
+                    format!("`cv_percent` is not applicable when `noise_kind` is `{kind}`"),
+                ));
+            }
+            Ok(SimulationNoise::None)
+        }
+        "gaussian" | "normal" => {
+            if cv_percent.is_some() {
+                return Err(crate::cmd::helpers::bad_input_ptr(
+                    "/cv_percent",
+                    "`cv_percent` applies only to `relative_percent` / `cv` noise, not `gaussian`",
+                ));
+            }
+            Ok(SimulationNoise::Gaussian { sd: noise_sd.unwrap_or(0.0) })
+        }
+        "relative" | "relativepercent" | "cv" => {
+            if cv_percent.is_some() && noise_sd.is_some() {
+                return Err(crate::cmd::helpers::bad_input_ptr("/noise_sd", "cannot specify both `cv_percent` and `noise_sd` for relative/CV noise"));
+            }
+            Ok(SimulationNoise::RelativePercent { cv_percent: cv_percent.or(noise_sd).unwrap_or(0.0) })
+        }
+        "poisson" => {
+            if noise_sd.is_some() {
+                return Err(crate::cmd::helpers::bad_input_ptr("/noise_sd", "`noise_sd` is not applicable when `noise_kind` is `poisson`"));
+            }
+            if cv_percent.is_some() {
+                return Err(crate::cmd::helpers::bad_input_ptr("/cv_percent", "`cv_percent` is not applicable when `noise_kind` is `poisson`"));
+            }
+            Ok(SimulationNoise::Poisson)
+        }
         _ => {
             Err(bad_input(format!("unknown simulation noise model `{kind}`"))
                 .with_remediation("Use none, gaussian, relative_percent/cv, or poisson."))
@@ -153,6 +185,18 @@ pub(crate) fn exec_simulate_xy(ctx: &mut Ctx<'_>, p: SimulateXyParams) -> Result
     };
     let overwriting = doc.data_sheet(&id).is_some();
     if overwriting {
+        if p.auto_info.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr(
+                "/auto_info",
+                "`auto_info` applies only when creating a new sheet, not overwriting an existing `sheet_id`",
+            ));
+        }
+        if p.graph_sheet_id.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr(
+                "/graph_sheet_id",
+                "`graph_sheet_id` applies only when creating a new sheet, not overwriting an existing `sheet_id`",
+            ));
+        }
         let _ = require_unfrozen_data_sheet_mut(doc, &id)?;
     }
     let projected_slots = row_count
@@ -370,12 +414,29 @@ pub(crate) fn exec_randomize_groups(ctx: &mut Ctx<'_>, p: RandomizeGroupsParams)
         .collect();
     let sum_weights: usize = groups.iter().fold(0usize, |acc, g| acc.saturating_add(g.weight));
 
-    let norm_scheme =
-        p.scheme.as_deref().unwrap_or(if p.block_sizes.as_ref().is_some_and(|v| !v.is_empty()) { "permuted_block" } else { "complete_balanced" });
+    let norm_scheme = p.scheme.as_deref().unwrap_or("complete_balanced");
     let scheme_key: String = norm_scheme.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
     let scheme = match scheme_key.as_str() {
-        "completebalanced" | "complete" | "balanced" => AllocationScheme::CompleteBalanced,
-        "completebalancedunbiased" | "unbiasedcompletebalanced" => AllocationScheme::CompleteBalancedUnbiased,
+        "completebalanced" | "complete" | "balanced" => {
+            if p.block_sizes.is_some() {
+                return Err(crate::cmd::helpers::bad_input_ptr(
+                    "/block_sizes",
+                    "`block_sizes` applies only to the `permuted_block` randomization scheme",
+                )
+                .with_remediation("Set `scheme: \"permuted_block\"` when supplying `block_sizes`, or omit `block_sizes`."));
+            }
+            AllocationScheme::CompleteBalanced
+        }
+        "completebalancedunbiased" | "unbiasedcompletebalanced" => {
+            if p.block_sizes.is_some() {
+                return Err(crate::cmd::helpers::bad_input_ptr(
+                    "/block_sizes",
+                    "`block_sizes` applies only to the `permuted_block` randomization scheme",
+                )
+                .with_remediation("Set `scheme: \"permuted_block\"` when supplying `block_sizes`, or omit `block_sizes`."));
+            }
+            AllocationScheme::CompleteBalancedUnbiased
+        }
         "permutedblock" | "block" => {
             let block_sizes = match p.block_sizes {
                 Some(bs) => bs,
@@ -480,6 +541,12 @@ pub struct RandomSampleRowsParams {
 }
 
 pub(crate) fn exec_random_sample_rows(ctx: &mut Ctx<'_>, p: RandomSampleRowsParams) -> Result<CommandOutcome, EngineError> {
+    if p.stratify_column.is_none() && p.proportional_allocation.is_some() {
+        return Err(crate::cmd::helpers::bad_input_ptr(
+            "/proportional_allocation",
+            "`proportional_allocation` applies only when `stratify_column` is specified",
+        ));
+    }
     let src_id = parse_sheet_id(&p.source_sheet_id)?;
     let seed = resolve_unpredictable_seed(p.seed, "random sample")?;
     let proportional = p.proportional_allocation.unwrap_or(true);
@@ -628,6 +695,24 @@ fn register_generated_data_sheet(
     recalculate_dirty_with_links_and_warnings(doc, &dirty_seeds, None, Some(cancelled), recalc_fingerprints)
 }
 
+fn validate_dist_source_keys(
+    map: &serde_json::Map<String, Value>,
+    allowed: &[&str],
+    extra_allowed: &[&str],
+    ptr_prefix: &str,
+    dist_kind: &str,
+) -> Result<(), EngineError> {
+    for key in map.keys() {
+        if !allowed.contains(&key.as_str()) && !extra_allowed.contains(&key.as_str()) {
+            return Err(crate::cmd::helpers::bad_input_ptr(
+                &format!("{ptr_prefix}/{key}"),
+                format!("parameter `{key}` is not applicable to `{dist_kind}` distribution"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn find_dist_field<T>(
     sources: &[&serde_json::Map<String, Value>],
     field_name: &str,
@@ -636,12 +721,20 @@ fn find_dist_field<T>(
     type_hint: &str,
     parse: impl Fn(&Value) -> Option<T>,
 ) -> Result<T, EngineError> {
+    let mut found: Option<&Value> = None;
     for src in sources {
         if let Some(val) = src.get(field_name) {
-            return parse(val).ok_or_else(|| bad_input(format!("columns[{idx}].{field_name} must be {type_hint}")));
+            if found.is_some() {
+                return Err(crate::cmd::helpers::bad_input_ptr(
+                    &format!("/columns/{idx}/{field_name}"),
+                    format!("columns[{idx}] specifies `{field_name}` more than once across `params`, `distribution`, and column fields"),
+                ));
+            }
+            found = Some(val);
         }
     }
-    Err(bad_input(format!("columns[{idx}] missing {kind_label} parameter `{field_name}`")))
+    let val = found.ok_or_else(|| bad_input(format!("columns[{idx}] missing {kind_label} parameter `{field_name}`")))?;
+    parse(val).ok_or_else(|| bad_input(format!("columns[{idx}].{field_name} must be {type_hint}")))
 }
 
 fn find_dist_f64(sources: &[&serde_json::Map<String, Value>], field_name: &str, idx: usize) -> Result<f64, EngineError> {
@@ -653,9 +746,6 @@ fn find_dist_u64(sources: &[&serde_json::Map<String, Value>], field_name: &str, 
 }
 
 fn parse_simulated_column_spec(item: &Value, idx: usize) -> Result<SimulatedColumnSpec, EngineError> {
-    if let Ok(direct) = serde_json::from_value::<SimulatedColumnSpec>(item.clone()) {
-        return Ok(direct);
-    }
     let obj = item.as_object().ok_or_else(|| bad_input(format!("columns[{idx}] must be an object")))?;
     let name = obj
         .get("name")
@@ -667,20 +757,54 @@ fn parse_simulated_column_spec(item: &Value, idx: usize) -> Result<SimulatedColu
 
     let dist_val = obj.get("distribution").ok_or_else(|| bad_input(format!("columns[{idx}] missing `distribution`")))?;
 
-    if let Ok(dist) = serde_json::from_value::<SimulatedDistribution>(dist_val.clone()) {
+    if let Some(dist_obj) = dist_val.as_object()
+        && !dist_obj.contains_key("kind")
+    {
+        for key in obj.keys() {
+            if key != "name" && key != "distribution" {
+                return Err(crate::cmd::helpers::bad_input_ptr(
+                    &format!("/columns/{idx}/{key}"),
+                    format!("columns[{idx}].{key} cannot be combined with a tagged `distribution` object"),
+                ));
+            }
+        }
+        let dist: SimulatedDistribution = crate::cmd::params::deserialize_strict(dist_val, &format!("/columns/{idx}/distribution"))?;
         return Ok(SimulatedColumnSpec { name, distribution: dist });
     }
 
     let mut sources: Vec<&serde_json::Map<String, Value>> = Vec::new();
-    if let Some(params_obj) = obj.get("params").and_then(Value::as_object) {
-        sources.push(params_obj);
-    }
+    let top_params = match obj.get("params") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(m)) => {
+            sources.push(m);
+            Some(m)
+        }
+        Some(_) => {
+            return Err(crate::cmd::helpers::bad_input_ptr(
+                &format!("/columns/{idx}/params"),
+                format!("columns[{idx}].params must be a JSON object"),
+            ));
+        }
+    };
+    let mut dist_map_opt: Option<&serde_json::Map<String, Value>> = None;
+    let mut inner_params_opt: Option<&serde_json::Map<String, Value>> = None;
     let kind_raw = if let Some(s) = dist_val.as_str() {
         s
     } else if let Some(dist_obj) = dist_val.as_object() {
+        dist_map_opt = Some(dist_obj);
         sources.push(dist_obj);
-        if let Some(inner_params) = dist_obj.get("params").and_then(Value::as_object) {
-            sources.push(inner_params);
+        match dist_obj.get("params") {
+            None | Some(Value::Null) => {}
+            Some(Value::Object(m)) => {
+                inner_params_opt = Some(m);
+                sources.push(m);
+            }
+            Some(_) => {
+                return Err(crate::cmd::helpers::bad_input_ptr(
+                    &format!("/columns/{idx}/distribution/params"),
+                    format!("columns[{idx}].distribution.params must be a JSON object"),
+                ));
+            }
         }
         dist_obj.get("kind").and_then(Value::as_str).ok_or_else(|| bad_input(format!("columns[{idx}].distribution object must specify `kind`")))?
     } else {
@@ -689,6 +813,30 @@ fn parse_simulated_column_spec(item: &Value, idx: usize) -> Result<SimulatedColu
     sources.push(obj);
 
     let kind_key: String = kind_raw.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
+    let allowed_params: &[&str] = match kind_key.as_str() {
+        "uniform" => &["min", "max"],
+        "gaussian" | "normal" => &["mean", "sd"],
+        "lognormal" => &["mean_log", "sd_log"],
+        "binomial" => &["trials", "p"],
+        "poisson" => &["lambda"],
+        "exponential" | "exp" => &["rate"],
+        other => {
+            return Err(bad_input(format!(
+                "columns[{idx}] unknown distribution `{other}`; use uniform, gaussian, log_normal, binomial, poisson, or exponential"
+            )));
+        }
+    };
+    validate_dist_source_keys(obj, allowed_params, &["name", "distribution", "params"], &format!("/columns/{idx}"), &kind_key)?;
+    if let Some(m) = top_params {
+        validate_dist_source_keys(m, allowed_params, &[], &format!("/columns/{idx}/params"), &kind_key)?;
+    }
+    if let Some(m) = dist_map_opt {
+        validate_dist_source_keys(m, allowed_params, &["kind", "params"], &format!("/columns/{idx}/distribution"), &kind_key)?;
+    }
+    if let Some(m) = inner_params_opt {
+        validate_dist_source_keys(m, allowed_params, &[], &format!("/columns/{idx}/distribution/params"), &kind_key)?;
+    }
+
     let distribution = match kind_key.as_str() {
         "uniform" => SimulatedDistribution::Uniform { min: find_dist_f64(&sources, "min", idx)?, max: find_dist_f64(&sources, "max", idx)? },
         "gaussian" | "normal" => {
@@ -699,12 +847,7 @@ fn parse_simulated_column_spec(item: &Value, idx: usize) -> Result<SimulatedColu
         }
         "binomial" => SimulatedDistribution::Binomial { trials: find_dist_u64(&sources, "trials", idx)?, p: find_dist_f64(&sources, "p", idx)? },
         "poisson" => SimulatedDistribution::Poisson { lambda: find_dist_f64(&sources, "lambda", idx)? },
-        "exponential" | "exp" => SimulatedDistribution::Exponential { rate: find_dist_f64(&sources, "rate", idx)? },
-        other => {
-            return Err(bad_input(format!(
-                "columns[{idx}] unknown distribution `{other}`; use uniform, gaussian, log_normal, binomial, poisson, or exponential"
-            )));
-        }
+        _ => SimulatedDistribution::Exponential { rate: find_dist_f64(&sources, "rate", idx)? },
     };
 
     Ok(SimulatedColumnSpec { name, distribution })

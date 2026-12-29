@@ -114,8 +114,8 @@ When the server starts in normal mode, `tools/list` immediately offers the core 
 | `list_commands` | `detail`: `"compact"`; `include_schemas`: `false` (`true` when `command_id` or `detail: "full"` is set); `include_ui`: `true`; `ui_only`: `false`. |
 | `run_command` | `params`: `{}`. |
 | `run_command_batch` | `atomic`: `false` (keeps earlier in-memory mutations on error; pass `true` to roll back in-memory state on failure). |
-| `render_preview` | `sheet_id`: active or first graph/layout; `dpi`: `144`; pixel dimensions auto-sized from canvas and DPI. |
-| `export_file` | `sheet_id`: active or first matching sheet; `dpi`: `144`; `tiff_compression`: `"lzw"`; `transparent_bg`: `false`; `grayscale`: `false`; `jpeg_quality`: `92`; `pdf_color_space`: `"srgb"`; `pdf_version`: `"1.7"`; `svg_precision`: `2`; `pretty`: `true`; `tidy`: `true` when `tab_id` is omitted (`false` when `tab_id` is supplied). |
+| `render_preview` | `sheet_id`: active or first graph/layout; `dpi`: `144`; pixel dimensions capped to preview limits. |
+| `export_file` | `sheet_id`: active or first matching sheet; `dpi`: `300` (with strict pixel limits); `tiff_compression`: `"deflate"`; `transparent_bg`: `false`; `grayscale`: `false`; `jpeg_quality`: `92`; `pdf_color_space`: `"srgb"`; `pdf_version`: `"1.7"`; `svg_precision`: `3`; `pretty`: `true`; `tidy`: `true` on result sheets when `tab_id` is omitted (`false` on data sheets or when `tab_id` is supplied). |
 | `list_toolsets` | `include_tools`: `true`; `detail`: `"compact"`. |
 | `enable_toolset` | `enabled`: `true`. |
 
@@ -129,14 +129,14 @@ Every tool exposes a human-readable `title` alongside `name` and `description`, 
 An example `tools/call` request for `inspect_project` and its response:
 
 ```json
-{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inspect_project","arguments":{"include_cells":false}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inspect_project","arguments":{}}}
 ```
 
 ```json
 {"id":2,"jsonrpc":"2.0","result":{"content":[{"text":"{\"analyses\":[],\"dirty\":false,\"file_path\":null,\"graphs\":[],\"layouts\":[],\"schema_version\":17,\"sheets\":{\"data\":[],\"info\":[]},\"title\":\"Untitled Project\",\"total_sheet_count\":0,\"variables\":{\"result_scalars\":[]}}","type":"text"}],"isError":false,"structuredContent":{"analyses":[],"dirty":false,"file_path":null,"graphs":[],"layouts":[],"schema_version":17,"sheets":{"data":[],"info":[]},"title":"Untitled Project","total_sheet_count":0,"variables":{"result_scalars":[]}}}}
 ```
 
-In `--control-port` live-attach mode, `inspect_project` without a `sheet_id` returns `mode: "live_attach"`, `control_port`, a `snapshot` of the live desktop, and the project summary fields. This response ignores `include_cells`. With a `sheet_id`, `inspect_project` returns the details of that sheet, including optional `include_cells` previews, together with `mode` and `control_port`.
+In `--control-port` live-attach mode, `inspect_project` without a `sheet_id` returns `mode: "live_attach"`, `control_port`, a `snapshot` of the live desktop, and the project summary fields (passing `include_cells` without `sheet_id` is rejected as an invalid parameter). With a `sheet_id`, `inspect_project` returns the details of that sheet, including optional `include_cells` previews, together with `mode` and `control_port`.
 
 The [MCP Tools & Surface Registry](../registry/mcp-tools.html) lists the exact schemas, annotations, and request and response examples for every core tool, every command-group toolset, and every `gui` tool.
 

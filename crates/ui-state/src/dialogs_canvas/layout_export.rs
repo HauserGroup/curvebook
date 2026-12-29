@@ -963,14 +963,18 @@ impl ExportDocxState {
             "figure_sheet_ids": figure_ids,
             "result_sheet_ids": result_ids,
             "include_methods": self.include_methods,
-            "methods_scope": self.methods_scope.as_param(),
-            "vector_format": self.vector_mode.as_param(),
         });
-        let trimmed_title = self.title.trim();
-        if !trimmed_title.is_empty()
-            && let Some(obj) = params.as_object_mut()
-        {
-            obj.insert(String::from("title"), json!(trimmed_title));
+        if let Some(obj) = params.as_object_mut() {
+            if self.include_methods {
+                obj.insert(String::from("methods_scope"), json!(self.methods_scope.as_param()));
+            }
+            if !figure_ids.is_empty() {
+                obj.insert(String::from("vector_format"), json!(self.vector_mode.as_param()));
+            }
+            let trimmed_title = self.title.trim();
+            if !trimmed_title.is_empty() {
+                obj.insert(String::from("title"), json!(trimmed_title));
+            }
         }
         params
     }

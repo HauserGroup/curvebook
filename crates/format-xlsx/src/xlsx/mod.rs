@@ -473,6 +473,16 @@ fn import_xlsx_bytes_inner(bytes: &[u8], opts: &XlsxImportOptions, skip_archive_
         }
     }
 
+    if opts.has_header && opts.header_rows == 0 {
+        return Err(FormatError::InvalidPipeline {
+            reason: String::from("contradictory .xlsx options: `has_header: true` cannot be combined with `header_rows: 0`"),
+        });
+    }
+    if !opts.has_header && opts.header_rows > 1 {
+        return Err(FormatError::InvalidPipeline {
+            reason: format!("contradictory .xlsx options: `has_header: false` cannot be combined with `header_rows: {}`", opts.header_rows),
+        });
+    }
     if opts.split_by_column.is_some() && opts.row_match.is_some() {
         return Err(FormatError::InvalidPipeline {
             reason: String::from("cannot combine `split_by_column` and `row_match` in the same .xlsx import"),

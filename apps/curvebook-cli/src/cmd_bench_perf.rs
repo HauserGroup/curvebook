@@ -464,12 +464,15 @@ fn parse_bench_args(args: &[String], require_file: bool, usage: &str) -> Result<
     let mut file = None;
     let mut json = false;
     let mut require_release = false;
+    let mut after_double_dash = false;
     for arg in args {
-        if arg == "--json" {
+        if !after_double_dash && arg == "--" {
+            after_double_dash = true;
+        } else if !after_double_dash && arg == "--json" {
             json = true;
-        } else if !require_file && arg == "--require-release" {
+        } else if !after_double_dash && !require_file && arg == "--require-release" {
             require_release = true;
-        } else if arg.starts_with('-') {
+        } else if !after_double_dash && arg.starts_with('-') {
             return Err(CliError::Usage(format!("unknown flag `{arg}`\n\n{usage}")));
         } else if require_file && file.is_none() {
             file = Some(arg.clone());

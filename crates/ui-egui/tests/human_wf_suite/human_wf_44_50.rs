@@ -210,7 +210,7 @@ fn wf44_human_confidence_ellipses_and_convex_hulls() -> TestRes {
     let cluster_kind = AnalysisKind::Multivariate(MultivariateSpec::Clustering {
         distance: ClusterDistance::Euclidean,
         linkage: ClusterLinkage::Ward,
-        k_means_k: Some(3),
+        k_means_k: None,
         k_sweep_max: None,
         consensus_optimal_k: false,
         kmeans_algorithm: Default::default(),
@@ -489,7 +489,7 @@ fn wf46_human_interactive_mv_inspector_variable_swapping() -> TestRes {
     let cluster_kind = AnalysisKind::Multivariate(MultivariateSpec::Clustering {
         distance: ClusterDistance::Euclidean,
         linkage: ClusterLinkage::Ward,
-        k_means_k: Some(3),
+        k_means_k: None,
         k_sweep_max: None,
         consensus_optimal_k: false,
         kmeans_algorithm: Default::default(),

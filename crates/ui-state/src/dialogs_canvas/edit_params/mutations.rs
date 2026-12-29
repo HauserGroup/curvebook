@@ -263,6 +263,7 @@ impl EditAnalysisParametersState {
                         )
                     {
                         f.comparison_family_mode = curvebook_doc::FactorialComparisonFamilyMode::TwoFactorFamilies;
+                        f.preselected_pairs.clear();
                     }
                     if f.control_factor.is_none() {
                         f.control_factor = f.all_pairs_factor.or(Some(if f.multifactor_columns.is_empty() && !f.three_way { 1 } else { 0 }));
@@ -354,6 +355,7 @@ impl EditAnalysisParametersState {
                     )
                 {
                     f.comparison_family_mode = curvebook_doc::FactorialComparisonFamilyMode::TwoFactorFamilies;
+                    f.preselected_pairs.clear();
                 }
                 if f.control_factor.is_none() {
                     f.control_factor = f.all_pairs_factor.or(Some(if f.multifactor_columns.is_empty() && !f.three_way { 1 } else { 0 }));
@@ -494,9 +496,24 @@ impl EditAnalysisParametersState {
         let Some(ds) = doc.resolve_source_data_sheet(src_id) else {
             return;
         };
-        if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, mv_group_column, mv_group_columns, .. }) = &mut spec.kind {
-            multiplicity.method =
-                super::super::analysis_catalog::default_km_multiplicity_for_sheet(ds, &spec.selected_data_sets, *mv_group_column, mv_group_columns);
+        if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            multiplicity,
+            mv_time_column,
+            mv_status_column,
+            mv_group_column,
+            mv_group_columns,
+            ..
+        }) = &mut spec.kind
+        {
+            multiplicity.method = if mv_time_column.is_some()
+                && mv_status_column.is_some()
+                && mv_group_column.is_none()
+                && mv_group_columns.is_empty()
+            {
+                SurvivalAnalysisSpec::default_km_multiplicity_method(ds, &spec.selected_data_sets, *mv_group_column, mv_group_columns, false)
+            } else {
+                super::super::analysis_catalog::default_km_multiplicity_for_sheet(ds, &spec.selected_data_sets, *mv_group_column, mv_group_columns)
+            };
         }
     }
 
@@ -514,6 +531,21 @@ impl EditAnalysisParametersState {
             }
             if !curvebook_doc::MultiplicitySpec::supports_selected_pairs(method) {
                 mult.selected_pairs = None;
+            }
+            if let AnalysisKind::FactorialAnova(fac) = updated {
+                if method == MultiplicityMethod::None {
+                    fac.all_pairs_factor = None;
+                    fac.control_factor = None;
+                    fac.preselected_pairs.clear();
+                } else if matches!(method, MultiplicityMethod::Dunnett { .. }) {
+                    fac.all_pairs_factor = None;
+                    if fac.comparison_family_mode == curvebook_doc::FactorialComparisonFamilyMode::PreselectedPairs {
+                        fac.comparison_family_mode = curvebook_doc::FactorialComparisonFamilyMode::TwoFactorFamilies;
+                        fac.preselected_pairs.clear();
+                    }
+                } else if fac.comparison_family_mode != curvebook_doc::FactorialComparisonFamilyMode::PreselectedPairs {
+                    fac.preselected_pairs.clear();
+                }
             }
             true
         });

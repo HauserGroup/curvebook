@@ -339,7 +339,7 @@ const fn default_transform_y() -> Option<MathTransformPreset> {
 }
 
 const fn default_transform_target_archetype() -> TableKind {
-    TableKind::Column
+    TableKind::Xy
 }
 
 fn default_baseline_columns() -> Vec<usize> {
@@ -399,7 +399,7 @@ impl Default for AnalyzeDialogState {
             factorial_multiplicity: MultiplicityMethod::None,
             cluster_distance: ClusterDistance::Euclidean,
             cluster_linkage: ClusterLinkage::Ward,
-            cluster_k_means_k: Some(3),
+            cluster_k_means_k: None,
             cluster_k_sweep_max: None,
             pca_standardize: true,
             corr_spearman_rank: false,

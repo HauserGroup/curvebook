@@ -267,8 +267,8 @@ fn w6_heatmap_commit_intents_and_grouped_superimposed() -> Result<(), String> {
     ep.mv_corr.correlation_heatmap = true;
 
     let primary = ep.commit_intent().ok_or("missing commit_intent")?;
-    assert_eq!(primary.params["correlation_all_pairs"], json!(true));
-    assert_eq!(primary.params["correlation_heatmap"], json!(true));
+    assert!(primary.params.get("correlation_all_pairs").is_none(), "dead UI-only correlation_all_pairs must not be sent to analysis.updateParams");
+    assert!(primary.params.get("correlation_heatmap").is_none(), "dead UI-only correlation_heatmap must not be sent to analysis.updateParams");
 
     let intents = ep.commit_intents(None);
     assert_eq!(intents.len(), 2);

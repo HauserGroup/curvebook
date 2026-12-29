@@ -325,23 +325,19 @@ fn check_two_group_desc_and_freq_retention(driver: &mut RetentionDriver, failure
 }
 
 fn check_linear_logistic_and_curve_retention(driver: &mut RetentionDriver, failures: &mut Vec<String>) -> TestRes {
-    let lin_case = retention_case(
-        "tog_lin",
+    let lin_deming_case = retention_case(
+        "tog_lin_deming",
         DS_XY_MULTI,
         AnalysisKind::LinearRegression(LinearRegressionSpec {
-            deming_model_ii: false,
-            fixed_point: Some((3.5, -1.25)),
-            standard_addition: true,
-            replicate_fit_mode: ReplicateFitMode::RowMeansOnly,
+            deming_model_ii: true,
             deming_error: DemingErrorSpec::StandardDeviations { sd_x: 0.4, sd_y: 1.8 },
             ..LinearRegressionSpec::default()
         }),
         SpecMeta::non_default_a(),
     );
-    let _ = setup_and_snapshot(driver, "res-tog-lin", &lin_case)?;
-    dispatch_ui_command(&mut driver.state_mut().app, "ui.editParams.open", &json!({ "sheet_id": "res-tog-lin" }))?;
+    let _ = setup_and_snapshot(driver, "res-tog-lin-deming", &lin_deming_case)?;
+    dispatch_ui_command(&mut driver.state_mut().app, "ui.editParams.open", &json!({ "sheet_id": "res-tog-lin-deming" }))?;
     sync_app_to_driver(driver);
-    click_scrolled(driver, "edit.lin.deming")?;
     click_scrolled(driver, "edit.lin.deming.equal")?;
     click_scrolled(driver, "edit.lin.deming.sds")?;
     if !matches!(
@@ -352,6 +348,24 @@ fn check_linear_logistic_and_curve_retention(driver: &mut RetentionDriver, failu
         failures
             .push(format!("LinearRegression Deming SDs lost: {:?}", driver.state().app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind)));
     }
+    force_close_dialog(driver);
+
+    let lin_case = retention_case(
+        "tog_lin",
+        DS_XY_MULTI,
+        AnalysisKind::LinearRegression(LinearRegressionSpec {
+            deming_model_ii: false,
+            fixed_point: Some((3.5, -1.25)),
+            standard_addition: true,
+            replicate_fit_mode: ReplicateFitMode::RowMeansOnly,
+            ..LinearRegressionSpec::default()
+        }),
+        SpecMeta::non_default_a(),
+    );
+    let _ = setup_and_snapshot(driver, "res-tog-lin", &lin_case)?;
+    dispatch_ui_command(&mut driver.state_mut().app, "ui.editParams.open", &json!({ "sheet_id": "res-tog-lin" }))?;
+    sync_app_to_driver(driver);
+    click_scrolled(driver, "edit.lin.deming")?;
     if let Some(dlg_rect) = driver.state().dialog_rect_pt {
         for _ in 0..4 {
             driver.wheel_at(dlg_rect.center(), egui::vec2(0.0, 220.0))?;

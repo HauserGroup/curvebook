@@ -313,10 +313,12 @@ impl ApplyPipelineState {
             "apply_analyses": self.apply_analyses,
             "apply_graphs": self.apply_graphs,
             "apply_layouts": self.apply_layouts,
-            "replace_uninitialized_graphs": self.replace_uninitialized_graphs,
-            "reset_manual_axis_limits": self.reset_manual_axis_limits,
         });
         let obj = payload.as_object_mut()?;
+        if self.apply_graphs {
+            obj.insert(String::from("replace_uninitialized_graphs"), json!(self.replace_uninitialized_graphs));
+            obj.insert(String::from("reset_manual_axis_limits"), json!(self.reset_manual_axis_limits));
+        }
         if let Some(ref dp) = self.donor_path {
             obj.insert(String::from("donor_path"), json!(dp));
         }

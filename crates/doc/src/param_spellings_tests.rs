@@ -73,3 +73,72 @@ fn ancova_manova_competing_risks_and_factorial_preserve_canonical_column_keys() 
     assert_eq!(canonical_command_param_alias("stats.run", &[], Some("unpaired_t"), "response_column"), Some("mv_response_column"));
     assert_eq!(canonical_command_param_alias("stats.run", &[], Some("kaplan_meier"), "group_column"), Some("mv_group_column"));
 }
+
+#[test]
+fn curve_calculus_remove_baseline_and_monte_carlo_preserve_canonical_keys() {
+    for kind in [
+        "curve_calculus",
+        "curve-calculus",
+        "smooth_differentiate_integrate",
+        "SmoothDifferentiateIntegrate",
+        "differentiate",
+        "smooth",
+        "transform.curve_calculus",
+        "transform.CurveCalculus",
+        "CurveCalculus",
+        "curveCalculus",
+        "remove_baseline",
+        "remove-baseline",
+        "RemoveBaseline",
+        "removeBaseline",
+        "baseline",
+        "Baseline",
+        "transform.remove_baseline",
+        "transform.RemoveBaseline",
+    ] {
+        assert_eq!(canonical_command_param_alias("transform.run", &[], Some(kind), "operation"), None, "kind={kind}");
+        assert_eq!(canonical_command_param_alias("transform.run", &[], Some(kind), "preset"), None, "kind={kind}");
+        assert_eq!(canonical_command_param_alias("analysis.run", &["params"], Some(kind), "operation"), None, "kind={kind}");
+        assert_eq!(canonical_command_param_alias("analysis.run", &["params"], Some(kind), "preset"), None, "kind={kind}");
+    }
+    assert_eq!(canonical_command_param_alias("transform.run", &[], Some("math"), "operation"), Some("y_transform"));
+    assert_eq!(canonical_command_param_alias("transform.run", &[], Some("math"), "preset"), Some("y_transform"));
+
+    for kind in [
+        "monte_carlo",
+        "monte-carlo",
+        "MonteCarlo",
+        "monte_carlo_simulation",
+        "monte-carlo-simulation",
+        "MonteCarloSimulation",
+        "monteCarloSimulation",
+        "stats.monte_carlo",
+        "stats.MonteCarlo",
+        "transform.monte_carlo",
+    ] {
+        assert_eq!(canonical_command_param_alias("stats.run", &[], Some(kind), "iterations"), None, "kind={kind}");
+        assert_eq!(canonical_command_param_alias("analysis.run", &["params"], Some(kind), "iterations"), None, "kind={kind}");
+    }
+    assert_eq!(canonical_command_param_alias("stats.run", &[], Some("mice"), "iterations"), Some("max_iters"));
+}
+
+#[test]
+fn analysis_update_params_without_kind_preserves_ambiguous_canonical_keys() {
+    // When `analysis.updateParams` omits `kind`, `operation`, `preset`, and `iterations`
+    // must remain untouched at both root (`&[]`) and nested `&["params"]` paths.
+    for path in [&[][..], &["params"][..]] {
+        for key in ["operation", "preset", "iterations"] {
+            assert_eq!(canonical_command_param_alias("analysis.updateParams", path, None, key), None, "path={path:?}, key={key}");
+        }
+    }
+    // Unambiguous aliases still normalize on `analysis.updateParams` without `kind`.
+    assert_eq!(canonical_command_param_alias("analysis.updateParams", &[], None, "patch"), Some("params"));
+    assert_eq!(canonical_command_param_alias("analysis.updateParams", &[], None, "deming_model_ii"), Some("deming"));
+    // Explicit `kind` on `analysis.updateParams` still applies kind-scoped rewrites.
+    assert_eq!(canonical_command_param_alias("analysis.updateParams", &[], Some("math"), "operation"), Some("y_transform"));
+    assert_eq!(canonical_command_param_alias("analysis.updateParams", &[], Some("math"), "preset"), Some("y_transform"));
+    assert_eq!(canonical_command_param_alias("analysis.updateParams", &[], Some("mice"), "iterations"), Some("max_iters"));
+    assert_eq!(canonical_command_param_alias("analysis.updateParams", &[], Some("RemoveBaseline"), "operation"), None);
+    assert_eq!(canonical_command_param_alias("analysis.updateParams", &[], Some("CurveCalculus"), "operation"), None);
+    assert_eq!(canonical_command_param_alias("analysis.updateParams", &[], Some("MonteCarloSimulation"), "iterations"), None);
+}

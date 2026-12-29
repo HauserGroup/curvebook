@@ -240,7 +240,7 @@ fn def_ui_invoke_menu() -> ToolDefinition {
         name: String::from("ui_invoke_menu"),
         title: Some(String::from("Invoke GUI Menu or Toolbar Item")),
         description: String::from(
-            "Invoke a visible menu bar, toolbar, or context-menu item by `path` or `command_id` on the live CurveBook UI (requires live desktop `--control` attach or GUI host; fails if the item is disabled). Discover valid paths/IDs via `ui_inspect(scope=\"menus\")` or `list_commands(ui_only=true)`; prefer `run_command` for headless engine commands.",
+            "Invoke a visible menu bar, toolbar, or context-menu item by either `path` or `command_id` (mutually exclusive) on the live CurveBook UI (requires live desktop `--control` attach or GUI host; fails if the item is disabled). Discover valid paths/IDs via `ui_inspect(scope=\"menus\")` or `list_commands(ui_only=true)`; prefer `run_command` for headless engine commands.",
         ),
         input_schema: strict_schema::<UiInvokeMenuArgs>(),
         output_schema: None,
@@ -253,7 +253,7 @@ fn def_ui_switch_tab() -> ToolDefinition {
         name: String::from("ui_switch_tab"),
         title: Some(String::from("Switch GUI Sheet or Tab")),
         description: String::from(
-            "Idempotently switch the active sheet, modal/wizard stage, or ResultSheet sub-tab on the live CurveBook UI (requires live desktop `--control` attach or GUI host). Requires `tab` (or `tab_id`), `sheet_id`, or `widget_id` (discover via `ui_inspect(scope=\"tabs\")`); fails with `disabled_reason` if grayed out.",
+            "Idempotently switch the active sheet, modal/wizard stage, or ResultSheet sub-tab on the live CurveBook UI (requires live desktop `--control` attach or GUI host). Requires exactly one of `tab` (or `tab_id`), `sheet_id`, or `widget_id` (discover via `ui_inspect(scope=\"tabs\")`); fails with `disabled_reason` if grayed out.",
         ),
         input_schema: strict_schema::<UiSwitchTabArgs>(),
         output_schema: None,
@@ -292,19 +292,19 @@ fn dispatch_json_result(state: &mut McpServerState, method: &str, params: Value)
 )]
 struct MetricsArgs {
     /// Logical viewport width in points (160..=16384).
-    #[schemars(extend("exclusiveMinimum" = 0.0))]
+    #[schemars(range(min = 160.0, max = 16384.0))]
     logical_width: Option<f64>,
     /// Logical viewport height in points (120..=16384).
-    #[schemars(extend("exclusiveMinimum" = 0.0))]
+    #[schemars(range(min = 120.0, max = 16384.0))]
     logical_height: Option<f64>,
     /// HiDPI display scale factor (0.5..=8.0, default 1.0).
-    #[schemars(extend("exclusiveMinimum" = 0.0))]
+    #[schemars(range(min = 0.5, max = 8.0))]
     scale_factor: Option<f64>,
     /// Alias for logical_width.
-    #[schemars(extend("exclusiveMinimum" = 0.0))]
+    #[schemars(range(min = 160.0, max = 16384.0))]
     width_px: Option<f64>,
     /// Alias for logical_height.
-    #[schemars(extend("exclusiveMinimum" = 0.0))]
+    #[schemars(range(min = 120.0, max = 16384.0))]
     height_px: Option<f64>,
 }
 
@@ -547,11 +547,21 @@ fn handle_ui_pointer_gesture(state: &mut McpServerState, args: &Map<String, Valu
         "action",
     )?;
     let action = normalize_pointer_action(&raw_action)?;
-    let widget_id = trim_opt_non_empty(parsed.widget_id, "widget_id")?.or(trim_opt_non_empty(parsed.target_id, "target_id")?);
+    let explicit_widget_id = trim_opt_non_empty(parsed.widget_id, "widget_id")?;
+    let explicit_target_id = trim_opt_non_empty(parsed.target_id, "target_id")?;
+    if explicit_widget_id.is_some() && explicit_target_id.is_some() {
+        return Err(ToolCallError::InvalidParams(String::from("ui_pointer_gesture cannot specify both \"widget_id\" and \"target_id\"")));
+    }
+    let widget_id = explicit_widget_id.or(explicit_target_id);
     let x = check_opt_finite_f64(parsed.x, "x")?;
     let y = check_opt_finite_f64(parsed.y, "y")?;
     if x.is_some() != y.is_some() {
         return Err(ToolCallError::InvalidParams(String::from("ui_pointer_gesture requires both \"x\" and \"y\" when using coordinates")));
+    }
+    if widget_id.is_some() && x.is_some() {
+        return Err(ToolCallError::InvalidParams(String::from(
+            "ui_pointer_gesture cannot specify both \"widget_id\"/\"target_id\" and (\"x\", \"y\") coordinates",
+        )));
     }
     if widget_id.is_none() && x.is_none() {
         return Err(ToolCallError::InvalidParams(String::from("ui_pointer_gesture requires \"widget_id\" or (\"x\", \"y\") coordinates")));
@@ -563,6 +573,14 @@ fn handle_ui_pointer_gesture(state: &mut McpServerState, args: &Map<String, Valu
     if to_x.is_some() != to_y.is_some() {
         return Err(ToolCallError::InvalidParams(String::from("ui_pointer_gesture requires both \"to_x\" and \"to_y\" for drag destination")));
     }
+    if action != "drag" && (to_widget_id.is_some() || to_x.is_some()) {
+        return Err(ToolCallError::InvalidParams(format!(
+            "ui_pointer_gesture destination parameters (`to_widget_id`, `to_x`, `to_y`) apply only to action=\"drag\" (got \"{action}\")"
+        )));
+    }
+    if to_widget_id.is_some() && to_x.is_some() {
+        return Err(ToolCallError::InvalidParams(String::from("ui_pointer_gesture cannot specify both \"to_widget_id\" and (\"to_x\", \"to_y\")")));
+    }
     if action == "drag" && to_widget_id.is_none() && to_x.is_none() {
         return Err(ToolCallError::InvalidParams(String::from(
             "ui_pointer_gesture with action=\"drag\" requires \"to_widget_id\" or (\"to_x\", \"to_y\")",
@@ -570,8 +588,18 @@ fn handle_ui_pointer_gesture(state: &mut McpServerState, args: &Map<String, Valu
     }
 
     let delta_y = check_opt_finite_f64(parsed.delta_y, "delta_y")?;
+    if action != "wheel" && delta_y.is_some() {
+        return Err(ToolCallError::InvalidParams(format!(
+            "ui_pointer_gesture parameter \"delta_y\" applies only to action=\"wheel\" (got \"{action}\")"
+        )));
+    }
     let hover_fraction_x = check_opt_finite_f64(parsed.hover_fraction_x, "hover_fraction_x")?;
     let hover_n = check_opt_finite_f64(parsed.hover_n, "hover_n")?;
+    if action != "hover" && (hover_fraction_x.is_some() || hover_n.is_some()) {
+        return Err(ToolCallError::InvalidParams(format!(
+            "ui_pointer_gesture hover parameters (`hover_fraction_x`, `hover_n`) apply only to action=\"hover\" (got \"{action}\")"
+        )));
+    }
     let metrics = parsed.metrics.map(|m| normalize_metrics(m, "ui_pointer_gesture")).transpose()?;
     let modifiers = parsed.modifiers.map(|m| normalize_modifiers(m, "modifiers")).transpose()?;
 
@@ -654,9 +682,9 @@ fn handle_ui_press_key(state: &mut McpServerState, args: &Map<String, Value>) ->
 #[derive(Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct UiInvokeMenuArgs {
-    /// Visible menu path (e.g. 'Analyze > Column Analyses > One-way ANOVA') or array of segments.
+    /// Visible menu path (e.g. 'Analyze > Column Analyses > One-way ANOVA') or array of segments (mutually exclusive with command_id).
     path: Option<MenuPathInput>,
-    /// Command identifier associated with the menu/toolbar item.
+    /// Command identifier associated with the menu/toolbar item (mutually exclusive with path).
     command_id: Option<String>,
     /// Optional parameter payload for the invoked command or dialog initializer.
     params: Option<Map<String, Value>>,
@@ -666,6 +694,9 @@ fn handle_ui_invoke_menu(state: &mut McpServerState, args: &Map<String, Value>) 
     let parsed: UiInvokeMenuArgs = deserialize_args("ui_invoke_menu", args)?;
     let path = parsed.path.map(|p| normalize_menu_path_input(p, "path")).transpose()?;
     let command_id = trim_opt_non_empty(parsed.command_id, "command_id")?;
+    if path.is_some() && command_id.is_some() {
+        return Err(ToolCallError::InvalidParams(String::from("ui_invoke_menu cannot specify both \"path\" and \"command_id\"")));
+    }
     if path.is_none() && command_id.is_none() {
         return Err(ToolCallError::InvalidParams(String::from("ui_invoke_menu requires \"path\" or \"command_id\"")));
     }
@@ -691,22 +722,34 @@ fn handle_ui_invoke_menu(state: &mut McpServerState, args: &Map<String, Value>) 
 #[derive(Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct UiSwitchTabArgs {
-    /// Tab identifier, visible tab label, or zero-based tab index.
+    /// Tab identifier, visible tab label, or zero-based tab index (mutually exclusive with tab_id, sheet_id, and widget_id).
     tab: Option<TabTargetInput>,
-    /// Alias for tab.
+    /// Alias for tab (mutually exclusive with tab, sheet_id, and widget_id).
     tab_id: Option<TabTargetInput>,
-    /// Optional sheet identifier to activate before/when selecting a sub-tab.
+    /// Sheet identifier to activate (mutually exclusive with tab, tab_id, and widget_id).
     sheet_id: Option<String>,
-    /// Optional tab strip or widget identifier.
+    /// Tab strip or widget identifier to activate (mutually exclusive with tab, tab_id, and sheet_id).
     widget_id: Option<String>,
 }
 
 fn handle_ui_switch_tab(state: &mut McpServerState, args: &Map<String, Value>) -> Result<ToolCallResult, ToolCallError> {
     let parsed: UiSwitchTabArgs = deserialize_args("ui_switch_tab", args)?;
-    let tab =
-        parsed.tab.map(|t| normalize_tab_target(t, "tab")).transpose()?.or(parsed.tab_id.map(|t| normalize_tab_target(t, "tab_id")).transpose()?);
+    let explicit_tab = parsed.tab.map(|t| normalize_tab_target(t, "tab")).transpose()?;
+    let explicit_tab_id = parsed.tab_id.map(|t| normalize_tab_target(t, "tab_id")).transpose()?;
+    if explicit_tab.is_some() && explicit_tab_id.is_some() {
+        return Err(ToolCallError::InvalidParams(String::from("ui_switch_tab cannot specify both \"tab\" and \"tab_id\"")));
+    }
+    let tab = explicit_tab.or(explicit_tab_id);
     let sheet_id = trim_opt_non_empty(parsed.sheet_id, "sheet_id")?;
     let widget_id = trim_opt_non_empty(parsed.widget_id, "widget_id")?;
+    if tab.is_some() && widget_id.is_some() {
+        return Err(ToolCallError::InvalidParams(String::from("ui_switch_tab cannot specify both \"tab\"/\"tab_id\" and \"widget_id\"")));
+    }
+    if sheet_id.is_some() && (tab.is_some() || widget_id.is_some()) {
+        return Err(ToolCallError::InvalidParams(String::from(
+            "ui_switch_tab cannot combine \"sheet_id\" with \"tab\", \"tab_id\", or \"widget_id\"",
+        )));
+    }
     if tab.is_none() && sheet_id.is_none() && widget_id.is_none() {
         return Err(ToolCallError::InvalidParams(String::from("ui_switch_tab requires \"tab\" (or \"tab_id\"), \"sheet_id\", or \"widget_id\"")));
     }
@@ -740,16 +783,6 @@ fn check_opt_finite_f64(value: Option<f64>, key: &str) -> Result<Option<f64>, To
     };
     if !num.is_finite() {
         return Err(ToolCallError::InvalidParams(format!("parameter \"{key}\" must be a finite number")));
-    }
-    Ok(Some(num))
-}
-
-fn check_positive_finite_f64(value: Option<f64>, key: &str, context: &str) -> Result<Option<f64>, ToolCallError> {
-    let Some(num) = check_opt_finite_f64(value, key)? else {
-        return Ok(None);
-    };
-    if num <= 0.0 {
-        return Err(ToolCallError::InvalidParams(format!("{context} parameter \"{key}\" must be positive (> 0)")));
     }
     Ok(Some(num))
 }
@@ -807,15 +840,27 @@ fn normalize_modifiers(input: ModifiersInput, key: &str) -> Result<Value, ToolCa
     Ok(json!({ "shift": shift, "ctrl": ctrl, "alt": alt, "meta": meta }))
 }
 
+fn check_bounded_finite_f64(value: Option<f64>, key: &str, min: f64, max: f64, context: &str) -> Result<Option<f64>, ToolCallError> {
+    let Some(num) = check_opt_finite_f64(value, key)? else {
+        return Ok(None);
+    };
+    if !(min..=max).contains(&num) {
+        return Err(ToolCallError::InvalidParams(format!("{context} parameter \"{key}\" must be in [{min}, {max}] (got {num})")));
+    }
+    Ok(Some(num))
+}
+
 fn resolve_metric_dimension(
     canonical: Option<f64>,
     alias: Option<f64>,
     canonical_key: &str,
     alias_key: &str,
+    min: f64,
+    max: f64,
     context: &str,
 ) -> Result<Option<f64>, ToolCallError> {
-    let canonical = check_positive_finite_f64(canonical, canonical_key, context)?;
-    let alias = check_positive_finite_f64(alias, alias_key, context)?;
+    let canonical = check_bounded_finite_f64(canonical, canonical_key, min, max, context)?;
+    let alias = check_bounded_finite_f64(alias, alias_key, min, max, context)?;
     match (canonical, alias) {
         (Some(c), Some(a)) if (c - a).abs() > 1e-9 => {
             Err(ToolCallError::InvalidParams(format!("{context} cannot specify conflicting \"{canonical_key}\" ({c}) and \"{alias_key}\" ({a})")))
@@ -828,9 +873,9 @@ fn resolve_metric_dimension(
 
 fn normalize_metrics(raw: MetricsArgs, tool_name: &str) -> Result<NormalizedMetrics, ToolCallError> {
     let context = format!("{tool_name}.metrics");
-    let logical_width = resolve_metric_dimension(raw.logical_width, raw.width_px, "logical_width", "width_px", &context)?;
-    let logical_height = resolve_metric_dimension(raw.logical_height, raw.height_px, "logical_height", "height_px", &context)?;
-    let scale_factor = check_positive_finite_f64(raw.scale_factor, "scale_factor", &context)?;
+    let logical_width = resolve_metric_dimension(raw.logical_width, raw.width_px, "logical_width", "width_px", 160.0, 16384.0, &context)?;
+    let logical_height = resolve_metric_dimension(raw.logical_height, raw.height_px, "logical_height", "height_px", 120.0, 16384.0, &context)?;
+    let scale_factor = check_bounded_finite_f64(raw.scale_factor, "scale_factor", 0.5, 8.0, &context)?;
     if logical_width.is_none() && logical_height.is_none() && scale_factor.is_none() {
         return Err(ToolCallError::InvalidParams(format!(
             "{tool_name} \"metrics\" must specify at least one of logical_width, logical_height, or scale_factor"

@@ -1,5 +1,6 @@
 //! Front-end UI command dispatcher and top-level command routing.
 
+mod dialog_params;
 mod sheet_dialogs;
 pub(crate) mod table_and_graph;
 mod text_and_analyze;
@@ -10,9 +11,10 @@ use curvebook_engine::EngineError;
 use serde_json::{Map, Value, json};
 
 use crate::UiApp;
+use crate::error::UiError;
 
 use super::dispatch::dispatch_gui_action;
-use super::params::{opt_bool_param, opt_non_empty_str_param, require_params_object_or_null};
+use super::params::{opt_bool_param, opt_non_empty_str_param, reject_unknown_keys, require_params_object_or_null, resolve_sheet_id_param};
 use super::{ControlCallError, map_ui_err};
 
 #[cfg(test)]
@@ -26,38 +28,94 @@ pub(crate) use view_toggles::{
 
 type UiCommandHandler = fn(&mut UiApp, &Value) -> Result<Value, ControlCallError>;
 
-pub(super) fn lookup_ui_command_handler(command_id: &str) -> Option<UiCommandHandler> {
+const SHEET_ID_KEYS: &[&str] = &["sheet_id", "sheetId"];
+const TEXT_TARGET_KEYS: &[&str] = &["sheet_id", "sheetId", "annotation_index", "item_index", "panel_index"];
+const TABLE_CLEAR_KEYS: &[&str] = &[
+    "sheet_id",
+    "sheetId",
+    "cells",
+    "all",
+    "clear_x",
+    "range",
+    "row",
+    "col",
+    "subcol",
+    "coord",
+    "row_start",
+    "row_end",
+    "col_start",
+    "col_end",
+    "subcol_start",
+    "subcol_end",
+    "unlink",
+    "region_id",
+];
+
+pub(super) fn lookup_ui_command_handler(command_id: &str) -> Option<(Option<&'static [&'static str]>, UiCommandHandler)> {
     match command_id {
-        "ui.sheet.find" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_sheet_find(app, p))),
-        "ui.editParams.open" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_edit_params_open(app, p))),
-        "ui.formatPoints.open" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_format_points_open(app, p))),
-        "ui.clonePipeline.open" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_clone_pipeline_open(app, p))),
-        "ui.screenshot" => Some(|app, p| dispatch_gui_action(app, "ui.screenshot", p.clone()).map_err(ControlCallError::from)),
-        "ui.event.dispatch" => Some(|app, p| map_ui_err(view_toggles::dispatch_ui_event_cmd(app, p))),
-        "ui.split.toggle" => Some(|app, p| map_ui_err(view_toggles::dispatch_ui_split_toggle(app, p))),
-        "ui.brush.point" => Some(|app, p| map_ui_err(view_toggles::dispatch_ui_brush_point(app, p))),
-        "ui.result.copyMethodsReport" => Some(text_and_analyze::dispatch_ui_result_copy_methods_report),
-        "ui.result.applyRemediation" => Some(|app, p| text_and_analyze::dispatch_ui_result_apply_remediation(app, p)),
-        "ui.result.inspectDiagnostics" => Some(|app, p| map_ui_err(text_and_analyze::dispatch_ui_result_inspect_diagnostics(app, p, false))),
-        "ui.canvas.applyPreset" => Some(table_and_graph::dispatch_ui_canvas_apply_preset),
-        "ui.canvas.preflight" => Some(table_and_graph::dispatch_ui_canvas_preflight),
-        "ui.workspace.preset" => Some(|app, p| map_ui_err(view_toggles::dispatch_ui_workspace_preset(app, p))),
-        "ui.workspace.reset" => Some(|app, _| Ok(view_toggles::dispatch_ui_workspace_reset(app))),
-        "ui.family.selectInNavigator" => Some(|app, p| map_ui_err(view_toggles::dispatch_ui_family_select_in_navigator(app, p))),
-        "ui.family.goToSource" => Some(|app, p| map_ui_err(view_toggles::dispatch_ui_family_go_to_source(app, p))),
-        "ui.family.goToDownstream" => Some(|app, p| map_ui_err(view_toggles::dispatch_ui_family_go_to_downstream(app, p))),
-        "ui.grid.excludeWithReason" => Some(table_and_graph::dispatch_ui_grid_exclude_with_reason),
-        "ui.table.sortRowsAsc" => Some(|app, p| table_and_graph::dispatch_ui_sort_rows(app, "ui.table.sortRowsAsc", p)),
-        "ui.table.sortRowsDesc" => Some(|app, p| table_and_graph::dispatch_ui_sort_rows(app, "ui.table.sortRowsDesc", p)),
-        "ui.table.sortByRowTitles" => Some(|app, p| table_and_graph::dispatch_ui_sort_rows(app, "ui.table.sortByRowTitles", p)),
-        "ui.table.reverseRows" => Some(table_and_graph::dispatch_ui_reverse_rows),
-        "ui.table.deleteRows" => Some(table_and_graph::dispatch_ui_delete_rows),
-        "ui.table.deleteColumns" => Some(table_and_graph::dispatch_ui_delete_columns),
-        "ui.table.openFormulaBar" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_open_formula_bar(app, p))),
-        "ui.result.appendClusterColumn" => Some(table_and_graph::dispatch_ui_append_cluster_column),
-        "ui.applyStyleFrom.open" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_apply_style_from_open(app, p))),
-        "ui.applyPipeline.open" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_apply_pipeline_open(app, p))),
-        "ui.graph.updateFigureStyle" => Some(|app, p| {
+        "ui.sheet.find" => Some((Some(SHEET_ID_KEYS), |app, p| map_ui_err(sheet_dialogs::dispatch_ui_sheet_find(app, p)))),
+        "ui.editParams.open" => {
+            Some((Some(&["result_sheet_id", "sheet_id", "sheetId", "tab"]), |app, p| map_ui_err(sheet_dialogs::dispatch_ui_edit_params_open(app, p))))
+        }
+        "ui.formatPoints.open" => Some((Some(&["sheet_id", "sheetId", "graph_id", "graph_sheet_id", "points"]), |app, p| {
+            map_ui_err(sheet_dialogs::dispatch_ui_format_points_open(app, p))
+        })),
+        "ui.clonePipeline.open" => Some((Some(SHEET_ID_KEYS), |app, p| map_ui_err(sheet_dialogs::dispatch_ui_clone_pipeline_open(app, p)))),
+        "ui.screenshot" => Some((None, |app, p| dispatch_gui_action(app, "ui.screenshot", p.clone()).map_err(ControlCallError::from))),
+        "ui.event.dispatch" => Some((None, view_toggles::dispatch_ui_event_cmd)),
+        "ui.split.toggle" => Some((Some(&["preset", "enabled", "ratio", "auto_pin_graph", "primary_sheet_id", "secondary_sheet_id"]), |app, p| {
+            map_ui_err(view_toggles::dispatch_ui_split_toggle(app, p))
+        })),
+        "ui.brush.point" => Some((Some(&["sheet_id", "sheetId", "row", "col", "subcol", "clear"]), view_toggles::dispatch_ui_brush_point)),
+        "ui.result.copyMethodsReport" => Some((
+            Some(&["result_sheet_id", "sheet_id", "sheetId", "format", "scope", "skip_os_clipboard"]),
+            text_and_analyze::dispatch_ui_result_copy_methods_report,
+        )),
+        "ui.result.applyRemediation" => {
+            Some((Some(&["result_sheet_id", "sheet_id", "sheetId"]), |app, p| text_and_analyze::dispatch_ui_result_apply_remediation(app, p)))
+        }
+        "ui.result.inspectDiagnostics" => {
+            Some((Some(&["result_sheet_id", "sheet_id", "sheetId", "tab_id", "tab_index", "preserve_tab"]), |app, p| {
+                text_and_analyze::dispatch_ui_result_inspect_diagnostics(app, p, false)
+            }))
+        }
+        "ui.canvas.applyPreset" => Some((Some(&["sheet_id", "sheetId", "preset", "resize_mode"]), table_and_graph::dispatch_ui_canvas_apply_preset)),
+        "ui.canvas.preflight" => Some((Some(SHEET_ID_KEYS), table_and_graph::dispatch_ui_canvas_preflight)),
+        "ui.workspace.preset" => Some((Some(&["preset", "mode", "value"]), view_toggles::dispatch_ui_workspace_preset)),
+        "ui.workspace.reset" => Some((Some(&[]), |app, _| Ok(view_toggles::dispatch_ui_workspace_reset(app)))),
+        "ui.family.selectInNavigator" => {
+            Some((Some(SHEET_ID_KEYS), |app, p| map_ui_err(view_toggles::dispatch_ui_family_select_in_navigator(app, p))))
+        }
+        "ui.family.goToSource" => Some((Some(SHEET_ID_KEYS), |app, p| map_ui_err(view_toggles::dispatch_ui_family_go_to_source(app, p)))),
+        "ui.family.goToDownstream" => Some((Some(&["sheet_id", "sheetId", "target_sheet_id", "downstream_sheet_id"]), |app, p| {
+            map_ui_err(view_toggles::dispatch_ui_family_go_to_downstream(app, p))
+        })),
+        "ui.grid.excludeWithReason" => Some((
+            Some(&["sheet_id", "sheetId", "source_sheet_id", "reason_tag", "note", "commit"]),
+            table_and_graph::dispatch_ui_grid_exclude_with_reason,
+        )),
+        "ui.table.sortRowsAsc" => Some((None, |app, p| table_and_graph::dispatch_ui_sort_rows(app, "ui.table.sortRowsAsc", p))),
+        "ui.table.sortRowsDesc" => Some((None, |app, p| table_and_graph::dispatch_ui_sort_rows(app, "ui.table.sortRowsDesc", p))),
+        "ui.table.sortByRowTitles" => Some((None, |app, p| table_and_graph::dispatch_ui_sort_rows(app, "ui.table.sortByRowTitles", p))),
+        "ui.table.reverseRows" => Some((
+            Some(&["sheet_id", "sheetId", "source_sheet_id", "start_row", "row_start", "end_row", "row_end"]),
+            table_and_graph::dispatch_ui_reverse_rows,
+        )),
+        "ui.table.deleteRows" => Some((Some(&["sheet_id", "sheetId", "rows", "start_row", "count"]), table_and_graph::dispatch_ui_delete_rows)),
+        "ui.table.deleteColumns" => Some((Some(&["sheet_id", "sheetId", "cols", "col"]), table_and_graph::dispatch_ui_delete_columns)),
+        "ui.table.openFormulaBar" => Some((Some(&["sheet_id", "sheetId", "source_sheet_id", "column", "col", "title"]), |app, p| {
+            map_ui_err(table_and_graph::dispatch_ui_open_formula_bar(app, p))
+        })),
+        "ui.result.appendClusterColumn" => {
+            Some((Some(&["result_sheet_id", "sheet_id", "sheetId", "column_title", "title"]), table_and_graph::dispatch_ui_append_cluster_column))
+        }
+        "ui.applyStyleFrom.open" => {
+            Some((Some(&["sheet_id", "sheetId", "target_sheet_ids"]), |app, p| map_ui_err(sheet_dialogs::dispatch_ui_apply_style_from_open(app, p))))
+        }
+        "ui.applyPipeline.open" => {
+            Some((Some(&["sheet_id", "sheetId", "target_sheet_ids"]), |app, p| map_ui_err(sheet_dialogs::dispatch_ui_apply_pipeline_open(app, p))))
+        }
+        "ui.graph.updateFigureStyle" => Some((Some(&["sheet_id", "all_graphs"]), |app, p| {
             let mut params = if p.is_object() { p.clone() } else { json!({}) };
             if let Some(obj) = params.as_object_mut()
                 && !obj.contains_key("all_graphs")
@@ -68,70 +126,130 @@ pub(super) fn lookup_ui_command_handler(command_id: &str) -> Option<UiCommandHan
                 obj.insert(String::from("sheet_id"), json!(active.as_str()));
             }
             app.execute_command("graph.updateFigureStyle", params).map(|o| o.payload).map_err(ControlCallError::from)
-        }),
-        "ui.export.tableCsv.open" => {
-            Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_csv_export_open(app, p, sheet_dialogs::CsvExportOpenMode::DataTable)))
-        }
-        "ui.export.resultsCsv.open" => {
-            Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_csv_export_open(app, p, sheet_dialogs::CsvExportOpenMode::ResultSheet)))
-        }
-        "ui.export.allTablesCsv.open" => {
-            Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_csv_export_open(app, p, sheet_dialogs::CsvExportOpenMode::AllDataTables)))
-        }
-        "ui.export.allTablesCsv" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_export_all_tables_csv_fallback(app, p))),
-        "ui.export.pzfx.open" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_pzfx_export_open(app, p))),
-        "ui.export.archive.open" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_archive_export_open(app, p))),
-        "ui.print.open" | "file.print" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_print_open(app, p))),
-        "app.feedback" => Some(dispatch_ui_app_feedback),
-        "help.copy_troubleshooting_info" => Some(dispatch_ui_copy_troubleshooting_info),
-        "app.preferences" => Some(|app, _p| {
+        })),
+        "ui.export.tableCsv.open" => Some((Some(&["sheet_id", "sheetId", "source_sheet_id"]), |app, p| {
+            map_ui_err(sheet_dialogs::dispatch_ui_csv_export_open(app, p, sheet_dialogs::CsvExportOpenMode::DataTable))
+        })),
+        "ui.export.resultsCsv.open" => Some((Some(&["result_sheet_id", "sheet_id", "sheetId"]), |app, p| {
+            map_ui_err(sheet_dialogs::dispatch_ui_csv_export_open(app, p, sheet_dialogs::CsvExportOpenMode::ResultSheet))
+        })),
+        "ui.export.allTablesCsv.open" => Some((Some(&[]), |app, p| {
+            map_ui_err(sheet_dialogs::dispatch_ui_csv_export_open(app, p, sheet_dialogs::CsvExportOpenMode::AllDataTables))
+        })),
+        "ui.export.allTablesCsv" => Some((Some(&["delimiter", "decimal_separator", "on_existing"]), |app, p| {
+            map_ui_err(sheet_dialogs::dispatch_ui_export_all_tables_csv_fallback(app, p))
+        })),
+        "ui.export.pzfx.open" => Some((Some(&[]), |app, p| map_ui_err(sheet_dialogs::dispatch_ui_pzfx_export_open(app, p)))),
+        "ui.export.archive.open" => Some((Some(&[]), |app, p| map_ui_err(sheet_dialogs::dispatch_ui_archive_export_open(app, p)))),
+        "ui.print.open" | "file.print" => Some((
+            Some(&["sheet_id", "sheetId", "copies", "printer", "scale_percent", "crop_marks", "bleed_pt", "spool", "submit_to_os"]),
+            |app, p| map_ui_err(sheet_dialogs::dispatch_ui_print_open(app, p)),
+        )),
+        "app.feedback" => Some((Some(&[]), dispatch_ui_app_feedback)),
+        "help.copy_troubleshooting_info" => Some((Some(&[]), dispatch_ui_copy_troubleshooting_info)),
+        "app.preferences" => Some((Some(&[]), |app, _p| {
             let shortcuts = app.shortcuts.clone();
             app.egui_views.app_modals.open_preferences(&shortcuts, None);
             Ok(json!({ "dialog": "Preferences", "open": app.egui_views.app_modals.preferences_open }))
-        }),
-        "ui.embeddedTable.format.open" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_embedded_object_format_open(app, p, false))),
-        "ui.image.format.open" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_embedded_object_format_open(app, p, true))),
-        "ui.clipboard.copyForSlides" => Some(table_and_graph::dispatch_ui_copy_for_slides),
-        "ui.project.openExample" => Some(dispatch_ui_open_example),
-        "ui.table.clear" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_table_clear(app, p))),
-        "ui.select.all" => Some(table_and_graph::dispatch_ui_select_all),
-        "ui.select.row" => Some(table_and_graph::dispatch_ui_select_row),
-        "ui.select.column" => Some(table_and_graph::dispatch_ui_select_column),
-        "ui.select.xColumn" => Some(table_and_graph::dispatch_ui_select_x_column),
-        "ui.select.excludedCells" => Some(table_and_graph::dispatch_ui_select_excluded_cells),
-        "ui.sheet.reorder.open" => Some(|app, _| Ok(sheet_dialogs::dispatch_ui_sheet_reorder_open(app))),
-        "ui.sheet.rename.open" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_sheet_rename_open(app, p))),
-        "ui.table.decimalFormat.open" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_decimal_format_open(app, p))),
-        "ui.table.recodeLevels.open" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_recode_levels_open(app, p))),
-        "ui.info.create" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_info_create(app, p))),
-        "ui.info.removeConstant" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_info_remove_constant(app, p))),
-        "ui.graph.compactLetterDisplay" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_compact_letter_display(app, p))),
-        "ui.layout.bringToFront" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_layout_order(app, p, "bring_to_front"))),
-        "ui.layout.bringForward" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_layout_order(app, p, "bring_forward"))),
-        "ui.layout.sendBackward" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_layout_order(app, p, "send_backward"))),
-        "ui.layout.sendToBack" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_layout_order(app, p, "send_to_back"))),
-        "ui.layout.distribute" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_layout_distribute(app, p))),
-        "edit.copyGraphStyle" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_copy_graph_style(app, p))),
-        "edit.pasteGraphStyle" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_paste_graph_style(app, p))),
-        "ui.table.insertColumnOrRows.open" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_insert_col_or_rows_open(app, p))),
-        "ui.table.fillSeries.open" => Some(|app, p| map_ui_err(sheet_dialogs::dispatch_ui_fill_series_open(app, p))),
-        "ui.graph.goToSourceData" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_graph_go_to_source_data(app, p))),
-        "ui.graph.linkConstant.open" => Some(|app, p| map_ui_err(table_and_graph::dispatch_ui_graph_link_constant_open(app, p))),
-        "ui.text.setFont" => Some(|app, p| map_ui_err(text_and_analyze::dispatch_ui_text_style(app, "ui.text.setFont", p))),
-        "ui.text.setSize" => Some(|app, p| map_ui_err(text_and_analyze::dispatch_ui_text_style(app, "ui.text.setSize", p))),
-        "ui.text.larger" => Some(|app, p| map_ui_err(text_and_analyze::dispatch_ui_text_style(app, "ui.text.larger", p))),
-        "ui.text.smaller" => Some(|app, p| map_ui_err(text_and_analyze::dispatch_ui_text_style(app, "ui.text.smaller", p))),
-        "ui.text.toggleBold" => Some(|app, p| map_ui_err(text_and_analyze::dispatch_ui_text_style(app, "ui.text.toggleBold", p))),
-        "ui.text.toggleItalic" => Some(|app, p| map_ui_err(text_and_analyze::dispatch_ui_text_style(app, "ui.text.toggleItalic", p))),
-        "ui.text.toggleUnderline" => Some(|app, p| map_ui_err(text_and_analyze::dispatch_ui_text_style(app, "ui.text.toggleUnderline", p))),
-        "ui.text.setColor" => Some(|app, p| map_ui_err(text_and_analyze::dispatch_ui_text_style(app, "ui.text.setColor", p))),
-        "ui.text.setAlign" => Some(|app, p| map_ui_err(text_and_analyze::dispatch_ui_text_style(app, "ui.text.setAlign", p))),
-        "ui.analyze.quick" => Some(|app, p| map_ui_err(text_and_analyze::dispatch_ui_analyze_quick(app, p))),
-        "ui.links.refreshExternal" => Some(dispatch_ui_links_refresh_external),
-        "ui.links.authorizeExternal" => Some(dispatch_ui_links_authorize_external),
-        "ui.links.relinkExternal" => Some(dispatch_ui_links_relink_external),
-        "ui.links.unlinkRegion" => Some(dispatch_ui_links_unlink_region),
-        "app.manual" => Some(|app, _| Ok(sheet_dialogs::dispatch_ui_app_manual(app))),
+        })),
+        "ui.embeddedTable.format.open" => Some((Some(&["sheet_id", "sheetId", "annotation_index", "panel_index", "item_index"]), |app, p| {
+            map_ui_err(sheet_dialogs::dispatch_ui_embedded_object_format_open(app, p, false))
+        })),
+        "ui.image.format.open" => Some((Some(&["sheet_id", "sheetId", "annotation_index", "panel_index", "item_index"]), |app, p| {
+            map_ui_err(sheet_dialogs::dispatch_ui_embedded_object_format_open(app, p, true))
+        })),
+        "ui.clipboard.copyForSlides" => Some((Some(&["sheet_id", "sheetId", "dpi"]), table_and_graph::dispatch_ui_copy_for_slides)),
+        "ui.project.openExample" => Some((Some(&["example_id", "mode", "force"]), dispatch_ui_open_example)),
+        "ui.table.clear" => Some((Some(TABLE_CLEAR_KEYS), |app, p| map_ui_err(table_and_graph::dispatch_ui_table_clear(app, p)))),
+        "ui.select.all" => Some((Some(SHEET_ID_KEYS), table_and_graph::dispatch_ui_select_all)),
+        "ui.select.row" => Some((Some(&["sheet_id", "sheetId", "row"]), table_and_graph::dispatch_ui_select_row)),
+        "ui.select.column" => Some((Some(&["sheet_id", "sheetId", "col", "column", "subcol"]), table_and_graph::dispatch_ui_select_column)),
+        "ui.select.xColumn" => Some((Some(SHEET_ID_KEYS), table_and_graph::dispatch_ui_select_x_column)),
+        "ui.select.excludedCells" => Some((Some(SHEET_ID_KEYS), table_and_graph::dispatch_ui_select_excluded_cells)),
+        "ui.sheet.reorder.open" => Some((Some(&[]), |app, _| Ok(sheet_dialogs::dispatch_ui_sheet_reorder_open(app)))),
+        "ui.sheet.rename.open" => Some((Some(SHEET_ID_KEYS), |app, p| map_ui_err(sheet_dialogs::dispatch_ui_sheet_rename_open(app, p)))),
+        "ui.table.decimalFormat.open" => {
+            Some((Some(&["sheet_id", "sheetId", "col"]), |app, p| map_ui_err(sheet_dialogs::dispatch_ui_decimal_format_open(app, p))))
+        }
+        "ui.table.recodeLevels.open" => {
+            Some((Some(&["sheet_id", "sheetId", "col"]), |app, p| map_ui_err(sheet_dialogs::dispatch_ui_recode_levels_open(app, p))))
+        }
+        "ui.info.create" => Some((Some(&["sheet_id", "title", "preseeded", "linked_data_sheet_id", "notes", "select"]), |app, p| {
+            map_ui_err(table_and_graph::dispatch_ui_info_create(app, p))
+        })),
+        "ui.info.removeConstant" => {
+            Some((Some(&["sheet_id", "sheetId", "name"]), |app, p| map_ui_err(table_and_graph::dispatch_ui_info_remove_constant(app, p))))
+        }
+        "ui.graph.compactLetterDisplay" => {
+            Some((Some(&["sheet_id", "sheetId", "enabled", "result_sheet_id"]), table_and_graph::dispatch_ui_compact_letter_display))
+        }
+        "ui.layout.bringToFront" => {
+            Some((Some(&["sheet_id", "sheetId", "panel_index"]), |app, p| table_and_graph::dispatch_ui_layout_order(app, p, "bring_to_front")))
+        }
+        "ui.layout.bringForward" => {
+            Some((Some(&["sheet_id", "sheetId", "panel_index"]), |app, p| table_and_graph::dispatch_ui_layout_order(app, p, "bring_forward")))
+        }
+        "ui.layout.sendBackward" => {
+            Some((Some(&["sheet_id", "sheetId", "panel_index"]), |app, p| table_and_graph::dispatch_ui_layout_order(app, p, "send_backward")))
+        }
+        "ui.layout.sendToBack" => {
+            Some((Some(&["sheet_id", "sheetId", "panel_index"]), |app, p| table_and_graph::dispatch_ui_layout_order(app, p, "send_to_back")))
+        }
+        "ui.layout.distribute" => Some((Some(&["sheet_id", "sheetId", "axis", "mode", "gap_pt", "panel_indices"]), |app, p| {
+            map_ui_err(table_and_graph::dispatch_ui_layout_distribute(app, p))
+        })),
+        "edit.copyGraphStyle" => Some((Some(SHEET_ID_KEYS), |app, p| map_ui_err(table_and_graph::dispatch_ui_copy_graph_style(app, p)))),
+        "edit.pasteGraphStyle" => Some((Some(SHEET_ID_KEYS), |app, p| map_ui_err(table_and_graph::dispatch_ui_paste_graph_style(app, p)))),
+        "ui.table.insertColumnOrRows.open" => {
+            Some((Some(&["sheet_id", "sheetId", "column"]), |app, p| map_ui_err(sheet_dialogs::dispatch_ui_insert_col_or_rows_open(app, p))))
+        }
+        "ui.table.fillSeries.open" => Some((Some(&["sheet_id", "sheetId", "target", "col", "subcol", "start_row", "count"]), |app, p| {
+            map_ui_err(sheet_dialogs::dispatch_ui_fill_series_open(app, p))
+        })),
+        "ui.graph.goToSourceData" => Some((Some(SHEET_ID_KEYS), |app, p| map_ui_err(table_and_graph::dispatch_ui_graph_go_to_source_data(app, p)))),
+        "ui.graph.linkConstant.open" => {
+            Some((Some(SHEET_ID_KEYS), |app, p| map_ui_err(table_and_graph::dispatch_ui_graph_link_constant_open(app, p))))
+        }
+        "ui.text.setFont" => {
+            Some((Some(&["sheet_id", "sheetId", "annotation_index", "item_index", "panel_index", "font_family", "font"]), |app, p| {
+                text_and_analyze::dispatch_ui_text_style(app, "ui.text.setFont", p)
+            }))
+        }
+        "ui.text.setSize" => {
+            Some((Some(&["sheet_id", "sheetId", "annotation_index", "item_index", "panel_index", "font_size_pt", "size_pt", "size"]), |app, p| {
+                text_and_analyze::dispatch_ui_text_style(app, "ui.text.setSize", p)
+            }))
+        }
+        "ui.text.larger" => Some((Some(TEXT_TARGET_KEYS), |app, p| text_and_analyze::dispatch_ui_text_style(app, "ui.text.larger", p))),
+        "ui.text.smaller" => Some((Some(TEXT_TARGET_KEYS), |app, p| text_and_analyze::dispatch_ui_text_style(app, "ui.text.smaller", p))),
+        "ui.text.toggleBold" => Some((Some(TEXT_TARGET_KEYS), |app, p| text_and_analyze::dispatch_ui_text_style(app, "ui.text.toggleBold", p))),
+        "ui.text.toggleItalic" => Some((Some(TEXT_TARGET_KEYS), |app, p| text_and_analyze::dispatch_ui_text_style(app, "ui.text.toggleItalic", p))),
+        "ui.text.toggleUnderline" => {
+            Some((Some(TEXT_TARGET_KEYS), |app, p| text_and_analyze::dispatch_ui_text_style(app, "ui.text.toggleUnderline", p)))
+        }
+        "ui.text.setColor" => Some((Some(&["sheet_id", "sheetId", "annotation_index", "item_index", "panel_index", "color"]), |app, p| {
+            text_and_analyze::dispatch_ui_text_style(app, "ui.text.setColor", p)
+        })),
+        "ui.text.setAlign" => Some((Some(&["sheet_id", "sheetId", "annotation_index", "item_index", "panel_index", "align"]), |app, p| {
+            text_and_analyze::dispatch_ui_text_style(app, "ui.text.setAlign", p)
+        })),
+        "ui.analyze.quick" => {
+            Some((Some(&["sheet_id", "sheetId", "source_sheet_id", "preset", "kind"]), text_and_analyze::dispatch_ui_analyze_quick))
+        }
+        "ui.links.refreshExternal" => Some((Some(&[]), dispatch_ui_links_refresh_external)),
+        "ui.links.authorizeExternal" => Some((Some(&[]), dispatch_ui_links_authorize_external)),
+        "ui.links.relinkExternal" => Some((Some(&["sheet_id", "sheetId", "region_id"]), dispatch_ui_links_relink_external)),
+        "ui.links.unlinkRegion" => Some((Some(&["sheet_id", "sheetId", "region_id"]), dispatch_ui_links_unlink_region)),
+        "app.manual" => Some((Some(&[]), |app, _| Ok(sheet_dialogs::dispatch_ui_app_manual(app)))),
+        "file.open" => {
+            Some((Some(&[]), |_, _| Err(UiError::DialogBlocked(String::from("file.open requires the native desktop host file picker")).into())))
+        }
+        "file.save_as" => {
+            Some((Some(&[]), |_, _| Err(UiError::DialogBlocked(String::from("file.save_as requires the native desktop host save dialog")).into())))
+        }
+        "file.open_unpacked_dir" => Some((Some(&[]), |_, _| {
+            Err(UiError::DialogBlocked(String::from("file.open_unpacked_dir requires the native desktop host folder picker")).into())
+        })),
         _ => None,
     }
 }
@@ -218,9 +336,8 @@ fn dispatch_ui_links_relink_external(app: &mut UiApp, params: &Value) -> Result<
 fn resolve_target_linked_region(app: &UiApp, params: &Value, external_only: bool) -> Result<(curvebook_doc::SheetId, String), ControlCallError> {
     let not_found = |message: String| ControlCallError::from(EngineError::with_code(ErrorCode::NotFound, message));
     let doc = app.document();
-    let sheet_id = opt_non_empty_str_param(params, &["sheet_id"])
+    let sheet_id = resolve_sheet_id_param(params)
         .map_err(ControlCallError::from)?
-        .map(curvebook_doc::SheetId::new)
         .or_else(|| doc.active_sheet_id.clone())
         .ok_or_else(|| not_found(String::from("no active data sheet")))?;
     let ds = doc.data_sheet(&sheet_id).ok_or_else(|| not_found(format!("`{sheet_id}` is not a data sheet")))?;
@@ -246,7 +363,7 @@ fn resolve_target_linked_region(app: &UiApp, params: &Value, external_only: bool
 
 fn dispatch_ui_links_unlink_region(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
     let doc = app.document();
-    let named = opt_non_empty_str_param(params, &["sheet_id"]).map_err(ControlCallError::from)?.map(curvebook_doc::SheetId::new);
+    let named = resolve_sheet_id_param(params).map_err(ControlCallError::from)?;
     let target = named.or_else(|| doc.active_sheet_id.clone()).and_then(|id| doc.data_sheet(&id));
     if params.get("region_id").is_none_or(Value::is_null) && target.is_some_and(|ds| ds.linked_regions.is_empty()) {
         return Ok(json!({ "unlinked": false }));
@@ -296,21 +413,25 @@ pub(super) fn dispatch_ui_command_detailed_with_caller(
         return map_ui_err(sheet_dialogs::dispatch_ui_edit_params_open(app, params)).map(Some);
     }
     if command_id == "ui.result.inspectDiagnostics" {
-        require_params_object_or_null(params, command_id).map_err(ControlCallError::from)?;
-        return map_ui_err(text_and_analyze::dispatch_ui_result_inspect_diagnostics(app, params, from_ui)).map(Some);
+        reject_unknown_keys(params, command_id, &["result_sheet_id", "sheet_id", "sheetId", "tab_id", "tab_index", "preserve_tab"])?;
+        return text_and_analyze::dispatch_ui_result_inspect_diagnostics(app, params, from_ui).map(Some);
     }
     if let Some(spec) = lookup_sheet_dialog(command_id) {
         require_params_object_or_null(params, command_id).map_err(ControlCallError::from)?;
         return map_ui_err(sheet_dialogs::open_sheet_dialog_spec(app, params, spec)).map(Some);
     }
-    if let Some(run) = view_toggles::lookup_ui_toggle_or_setter(command_id) {
-        require_params_object_or_null(params, command_id).map_err(ControlCallError::from)?;
-        return map_ui_err(run(app, params)).map(Some);
+    if let Some((allowed, run)) = view_toggles::lookup_ui_toggle_or_setter(command_id) {
+        reject_unknown_keys(params, command_id, allowed)?;
+        return run(app, params).map(Some);
     }
-    let Some(handler) = lookup_ui_command_handler(command_id) else {
+    let Some((allowed_opt, handler)) = lookup_ui_command_handler(command_id) else {
         return Ok(None);
     };
-    require_params_object_or_null(params, command_id).map_err(ControlCallError::from)?;
+    if let Some(allowed) = allowed_opt {
+        reject_unknown_keys(params, command_id, allowed)?;
+    } else {
+        require_params_object_or_null(params, command_id).map_err(ControlCallError::from)?;
+    }
     handler(app, params).map(Some)
 }
 

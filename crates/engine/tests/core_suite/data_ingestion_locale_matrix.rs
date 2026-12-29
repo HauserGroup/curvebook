@@ -1304,13 +1304,15 @@ fn csv_mv_untyped_leading_zero_ids_preserved_while_explicit_continuous_and_zeros
         }
         let mut params = json!({
             "sheet_id": "mv-lz",
-            "archetype": "multiple_variables",
             "has_header": true,
             "delimiter": ";",
             "decimal_separator": ",",
             "replace": replace,
             "link": link,
         });
+        if !precreate || replace {
+            params["archetype"] = json!("multiple_variables");
+        }
         if link {
             params["path"] = json!(linked_path.display().to_string());
         } else {

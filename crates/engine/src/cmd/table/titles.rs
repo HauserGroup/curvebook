@@ -244,6 +244,16 @@ fn propagate_volcano_pinned_label_renames(doc: &mut ProjectDocument, sheet_id: &
 }
 
 pub(crate) fn exec_set_row_titles(ctx: &mut Ctx<'_>, p: SetRowTitlesParams) -> Result<CommandOutcome, EngineError> {
+    if p.titles.is_some() {
+        if p.row.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/row", "`row` cannot be combined with batch `titles`"));
+        }
+        if p.title.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/title", "`title` cannot be combined with batch `titles`"));
+        }
+    } else if p.row.is_some() && p.start_row.is_some() {
+        return Err(crate::cmd::helpers::bad_input_ptr("/start_row", "`start_row` applies only with batch `titles`, not single `row`"));
+    }
     if let Some(ref title) = p.title {
         validate_title(title)?;
     }
@@ -680,6 +690,20 @@ fn exec_set_titles_with_id(command_id: &str, ctx: &mut Ctx<'_>, p: SetTitlesPara
             .with_remediation("Supply either `titles` (with optional `start_col`) or single `title` with `col`, not both.")
             .with_details(json!({ "pointer": "/titles" })));
     }
+    if p.titles.is_some() && p.col.is_some() {
+        return Err(crate::cmd::helpers::bad_input_ptr("/col", "`col` applies only with single `title`, not batch `titles`"));
+    }
+    if p.title.is_some() && p.start_col.is_some() {
+        return Err(crate::cmd::helpers::bad_input_ptr("/start_col", "`start_col` applies only with batch `titles`, not single `title`"));
+    }
+    if p.titles.is_none() && p.title.is_none() {
+        if p.col.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/col", "`col` requires `title`"));
+        }
+        if p.start_col.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/start_col", "`start_col` requires `titles`"));
+        }
+    }
     if p.title.is_some() && p.col.is_none() {
         return Err(bad_input("missing required `col` for single `title` update")
             .with_remediation("Provide `col` (or pass a `titles` array).")
@@ -833,6 +857,16 @@ pub struct SetSubcolumnTitlesParams {
 }
 
 pub(crate) fn exec_set_subcolumn_titles(ctx: &mut Ctx<'_>, p: SetSubcolumnTitlesParams) -> Result<CommandOutcome, EngineError> {
+    if p.titles.is_some() {
+        if p.subcol.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/subcol", "`subcol` cannot be combined with batch `titles`"));
+        }
+        if p.title.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/title", "`title` cannot be combined with batch `titles`"));
+        }
+    } else if p.start_subcol.is_some() {
+        return Err(crate::cmd::helpers::bad_input_ptr("/start_subcol", "`start_subcol` applies only with batch `titles`, not single `subcol`"));
+    }
     if let Some(ref title) = p.title {
         validate_title(title)?;
     }
@@ -918,8 +952,8 @@ pub(crate) fn exec_set_display_decimals(ctx: &mut Ctx<'_>, p: SetDisplayDecimals
     let col = p.col;
     let x_column = p.x_column;
     let (id, updated, recalc) = mutate_data_sheet_and_recalc(ctx, &raw_id, false, |ds| {
-        if x_column == Some(true) && !matches!(ds.archetype, TableArchetype::Xy(_)) {
-            return Err(bad_input("`x_column: true` is only supported on XY tables")
+        if x_column.is_some() && !matches!(ds.archetype, TableArchetype::Xy(_)) {
+            return Err(bad_input("`x_column` is only supported on XY tables")
                 .with_remediation("Omit `x_column` or select an XY data table.")
                 .with_details(json!({ "pointer": "/x_column" })));
         }

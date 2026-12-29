@@ -159,6 +159,12 @@ fn parse_embedded_table_style(
             };
         }
     }
+    if let (Some(patch), Some(t)) = (style_patch, transpose_shorthand)
+        && let Some(style_t) = patch.transpose
+        && style_t != t
+    {
+        return Err(bad_input_ptr("/transpose", "conflicting `transpose` and `style.transpose` values"));
+    }
     if let Some(t) = transpose_shorthand {
         style.transpose = t;
     }
@@ -196,6 +202,9 @@ pub(crate) fn exec_edit_paste_result_table(ctx: &mut Ctx<'_>, params: EditPasteR
 
     match section {
         SheetSection::Graphs => {
+            if params.panel_id.is_some() {
+                return Err(bad_input_ptr("/panel_id", "`panel_id` applies only when pasting a result table onto a LayoutSheet"));
+            }
             validate_optional_result_tab(doc, &source_id, tab_opt.as_deref())?;
             let bounds_pt = parse_rect_pt(params.bounds_pt.as_ref(), RectPt::new(180.0, 40.0, 180.0, 90.0))?;
             if bounds_pt.width <= 0.0 || bounds_pt.height <= 0.0 {
@@ -231,7 +240,11 @@ pub(crate) fn exec_edit_paste_result_table(ctx: &mut Ctx<'_>, params: EditPasteR
         SheetSection::Layouts => {
             match doc.sheet_section(&source_id) {
                 Some(SheetSection::Analyses) => validate_optional_result_tab(doc, &source_id, tab_opt.as_deref())?,
-                Some(SheetSection::Data | SheetSection::Info) => {}
+                Some(SheetSection::Data | SheetSection::Info) => {
+                    if params.tab_id.is_some() {
+                        return Err(bad_input_ptr("/tab_id", "`tab_id` applies only when `source_sheet_id` is a ResultSheet"));
+                    }
+                }
                 Some(_) => {
                     return Err(bad_input(format!("table source `{source_id}` must reference a result, data, or info sheet")));
                 }

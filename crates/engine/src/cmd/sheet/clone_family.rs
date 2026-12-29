@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::create_delete::{next_unique_id_with_reserved, next_unique_sheet_id_hyphen, projected_cloned_sheet_cells};
 use crate::cmd::Ctx;
-use crate::cmd::helpers::{bad_input, link_data_sheet_to_info, parse_sheet_id, parse_subcolumn_mode, sheet_id_exists};
+use crate::cmd::helpers::{bad_input, bad_input_ptr, link_data_sheet_to_info, parse_sheet_id, parse_subcolumn_mode, sheet_id_exists};
 use crate::cmd::project::{
     collect_all_sheet_ids, collect_slice_referenced_sheet_ids, plan_external_donor_isolation_remap, recalculate_dirty_with_links_and_warnings,
 };
@@ -59,6 +59,9 @@ pub(crate) fn exec_sheet_duplicate(ctx: &mut Ctx<'_>, parsed: DuplicateSheetPara
         .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("sheet `{}` not found", id.as_str())))?;
 
     let new_id = allocate_new_sheet_id(&ctx.session.doc, parsed.new_sheet_id.as_deref(), &format!("{}-copy", id.as_str()))?;
+    if section != SheetSection::Data && parsed.frozen.is_some() {
+        return Err(bad_input_ptr("/frozen", format!("`frozen` applies only when duplicating a DataSheet, not a {section:?} sheet")));
+    }
     if let Some(ref title) = parsed.title {
         validate_title(title)?;
     }
@@ -992,6 +995,14 @@ pub(crate) fn exec_sheet_duplicate_family(ctx: &mut Ctx<'_>, parsed: DuplicateFa
 }
 
 pub(crate) fn exec_sheet_clone_pipeline(ctx: &mut Ctx<'_>, parsed: ClonePipelineParams) -> Result<CommandOutcome, EngineError> {
+    if parsed.clear_data.is_some() {
+        if parsed.keep_x_values.is_some() {
+            return Err(bad_input_ptr("/keep_x_values", "`keep_x_values` cannot be combined with `clear_data`"));
+        }
+        if parsed.clear_y_values.is_some() {
+            return Err(bad_input_ptr("/clear_y_values", "`clear_y_values` cannot be combined with `clear_data`"));
+        }
+    }
     let (keep_x, clear_y) = match parsed.clear_data {
         Some(clear_all) => (!clear_all, clear_all),
         None => (parsed.keep_x_values.unwrap_or(true), parsed.clear_y_values.unwrap_or(true)),
@@ -1008,6 +1019,12 @@ pub(crate) fn exec_sheet_clone_pipeline(ctx: &mut Ctx<'_>, parsed: ClonePipeline
             .and_then(|root| source_doc.data_sheet(&root))
             .map(DataSheet::kind)
     };
+    if parsed.keep_x_values.is_some()
+        && let Some(kind) = source_kind
+        && !matches!(kind, curvebook_doc::TableKind::Xy | curvebook_doc::TableKind::Survival)
+    {
+        return Err(bad_input_ptr("/keep_x_values", format!("`keep_x_values` applies only to XY and Survival tables, not {kind:?}")));
+    }
     let override_subcolumn_mode = match parsed.override_subcolumn_mode.as_ref() {
         Some(v) if !v.is_null() => Some(parse_subcolumn_mode(Some(v), parsed.override_replicates, source_kind).map_err(|mut err| {
             if err.details == Some(json!({ "pointer": "/replicates" })) {
@@ -1018,6 +1035,7 @@ pub(crate) fn exec_sheet_clone_pipeline(ctx: &mut Ctx<'_>, parsed: ClonePipeline
         })?),
         _ => None,
     };
+    let effective_override_replicates = if override_subcolumn_mode.is_some() { None } else { parsed.override_replicates };
     let req = FamilyCloneOptions {
         command_id: "sheet.clonePipeline",
         raw_sheet_id: &parsed.sheet_id,
@@ -1029,7 +1047,7 @@ pub(crate) fn exec_sheet_clone_pipeline(ctx: &mut Ctx<'_>, parsed: ClonePipeline
         clear_y_values: clear_y,
         clear_column_titles: parsed.clear_column_titles.unwrap_or(false),
         clear_row_titles: parsed.clear_row_titles.unwrap_or(false),
-        override_replicates: parsed.override_replicates,
+        override_replicates: effective_override_replicates,
         override_subcolumn_mode,
         donor_path: parsed.donor_path.as_deref(),
         clone_analyses: parsed.clone_analyses.unwrap_or(true),

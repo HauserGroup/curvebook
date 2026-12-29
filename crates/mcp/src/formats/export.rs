@@ -5,10 +5,11 @@ use std::path::Path;
 use curvebook_doc::{ErrorCode, ProjectDocument, SheetId};
 use curvebook_engine::EngineError;
 use curvebook_engine::services::{
-    DEFAULT_PREVIEW_DPI, DocumentExportFormat, ExportArtifactFormat, ExportArtifactRequest, ExportOptionApplicability, ExportOptionsSpec,
-    ExportTarget, RasterMetadata, RasterSizingPolicy, compile_visual_scene_for_sheet, export_document_artifact, load_validated_ttf_font,
-    parse_csv_delimiter_opt, parse_dpi, parse_dpi_opt, parse_pdf_color_space, parse_pdf_version, parse_tiff_compression, pdf_color_space_str,
-    pdf_version_str, resolve_preview_sheet_id, resolve_tidy_flag, serialized_json_len_bounded, tiff_compression_str,
+    DEFAULT_EXPORT_DPI, DEFAULT_PREVIEW_DPI, DocumentExportFormat, ExportArtifactFormat, ExportArtifactRequest, ExportOptionApplicability,
+    ExportOptionsSpec, ExportTarget, RasterMetadata, RasterSizingPolicy, compile_visual_scene_for_sheet, export_document_artifact,
+    load_validated_ttf_font, parse_csv_delimiter_opt, parse_dpi, parse_dpi_opt, parse_pdf_color_space, parse_pdf_version, parse_tiff_compression,
+    pdf_color_space_str, pdf_version_str, resolve_csv_export_target, resolve_preview_sheet_id, resolve_tidy_flag, serialized_json_len_bounded,
+    tiff_compression_str,
 };
 use curvebook_pdf::{PdfColorSpace, PdfVersion};
 use curvebook_platform::base64::{decode_allowing_empty as decode_base64, encode as encode_base64};
@@ -215,7 +216,7 @@ pub(crate) fn handle_export(state: &mut McpServerState, args: &Map<String, Value
     }
 
     let sheet_id = optional_non_empty_str(args, "sheet_id")?;
-    let (mut spec, ttf_font) = parse_mcp_export_spec(args, format, sheet_id)?;
+    let (mut spec, ttf_font, explicit_tidy) = parse_mcp_export_spec(args, format, sheet_id)?;
 
     let resolved_path = match output_path.as_deref() {
         Some(raw) => match resolve_mcp_write_path(state, raw) {
@@ -254,7 +255,7 @@ pub(crate) fn handle_export(state: &mut McpServerState, args: &Map<String, Value
         {
             return Ok(errors::result_from_payload(&err));
         }
-        let mut live_params = build_live_doc_export_params(format, &spec, resolved_ttf_font.as_deref());
+        let mut live_params = build_live_doc_export_params(format, &spec, resolved_ttf_font.as_deref(), explicit_tidy);
         if let Some(dest) = resolved_path.as_ref()
             && let Some(obj) = live_params.as_object_mut()
         {
@@ -324,7 +325,7 @@ pub(crate) fn handle_export(state: &mut McpServerState, args: &Map<String, Value
                         .get("dpi")
                         .and_then(Value::as_u64)
                         .and_then(|d| u16::try_from(d).ok())
-                        .unwrap_or(spec.dpi.unwrap_or(DEFAULT_PREVIEW_DPI));
+                        .unwrap_or(spec.dpi.unwrap_or(DEFAULT_EXPORT_DPI));
                     Some(RasterMetadata { width_px: w32, height_px: h32, dpi: dpi_u16 })
                 }
                 _ => None,
@@ -344,6 +345,19 @@ pub(crate) fn handle_export(state: &mut McpServerState, args: &Map<String, Value
         }
 
         let doc = state.session().document();
+        if matches!(format, DocumentExportFormat::Csv | DocumentExportFormat::Tsv)
+            && explicit_tidy.is_none()
+            && spec.tab_id.is_none()
+            && let Ok(resolved_target) = resolve_csv_export_target(doc, spec.sheet_id.as_ref(), spec.tab_id.as_deref(), true)
+        {
+            let targets_data_sheet = match &resolved_target {
+                ExportTarget::Explicit(id) | ExportTarget::AutoOrExplicit(Some(id)) => doc.data_sheet(id).is_some(),
+                ExportTarget::AutoOrExplicit(None) => doc.result_sheets.is_empty() && !doc.data_sheets.is_empty(),
+            };
+            if targets_data_sheet {
+                spec.tidy = false;
+            }
+        }
         let req = match spec.into_artifact_request(doc, true) {
             Ok(req) => req,
             Err(err) => return Ok(errors::result_from_engine_error(&err)),
@@ -481,7 +495,7 @@ fn validate_inline_export_request_budget(doc: &ProjectDocument, req: &ExportArti
     };
     let default_dpi = match sizing {
         RasterSizingPolicy::CapToLimits { default_dpi } => default_dpi,
-        RasterSizingPolicy::StrictLimits => DEFAULT_PREVIEW_DPI,
+        RasterSizingPolicy::StrictLimits => DEFAULT_EXPORT_DPI,
     };
     let target = curvebook_render::RenderTargetSpec::from_scene_capped(&scene, width_px, height_px, dpi.unwrap_or(default_dpi));
     validate_inline_uncompressed_tiff_dimensions(Some(target.width_px), Some(target.height_px), compression, transparent_bg, grayscale)
@@ -527,7 +541,7 @@ pub(super) fn format_inline_export_result(
             Ok(res)
         }
         "png" | "jpg" => {
-            let raster = raster_meta.unwrap_or(RasterMetadata { width_px: 0, height_px: 0, dpi: DEFAULT_PREVIEW_DPI });
+            let raster = raster_meta.unwrap_or(RasterMetadata { width_px: 0, height_px: 0, dpi: DEFAULT_EXPORT_DPI });
             let mime_type = if format == "jpg" { "image/jpeg" } else { "image/png" };
             let meta = json!({
                 "format": format,
@@ -564,7 +578,7 @@ pub(super) fn format_inline_export_result(
             }
         }
         "tiff" => {
-            let raster = raster_meta.unwrap_or(RasterMetadata { width_px: 0, height_px: 0, dpi: DEFAULT_PREVIEW_DPI });
+            let raster = raster_meta.unwrap_or(RasterMetadata { width_px: 0, height_px: 0, dpi: DEFAULT_EXPORT_DPI });
             let out = json!({
                 "format": "tiff",
                 "sheet_id": target_id,
@@ -609,20 +623,20 @@ fn invalid_params_from_engine(err: EngineError) -> ToolCallError {
 fn mcp_foreign_option_applicability(args: &Map<String, Value>) -> Result<ExportOptionApplicability, ToolCallError> {
     let has_non_null = |key: &str| args.get(key).is_some_and(|v| !v.is_null());
     Ok(ExportOptionApplicability {
-        transparent_bg: optional_bool(args, "transparent_bg")?.unwrap_or(false),
-        grayscale: optional_bool(args, "grayscale")?.unwrap_or(false),
+        transparent_bg: optional_bool(args, "transparent_bg")?.is_some(),
+        grayscale: optional_bool(args, "grayscale")?.is_some(),
         jpeg_quality: has_non_null("jpeg_quality"),
         tiff_compression: has_non_null("tiff_compression"),
         dpi: has_non_null("dpi"),
         width_px: has_non_null("width_px"),
         height_px: has_non_null("height_px"),
         svg_precision: has_non_null("svg_precision"),
-        svg_outline_text: optional_bool(args, "svg_outline_text")?.unwrap_or(false),
+        svg_outline_text: optional_bool(args, "svg_outline_text")?.is_some(),
         pdf_color_space: has_non_null("pdf_color_space"),
         pdf_version: has_non_null("pdf_version"),
-        pdf_outline_text: optional_bool(args, "pdf_outline_text")?.unwrap_or(false),
+        pdf_outline_text: optional_bool(args, "pdf_outline_text")?.is_some(),
         ttf_font: has_non_null("ttf_font"),
-        all_graphs: optional_bool(args, "all_graphs")?.unwrap_or(false),
+        all_graphs: optional_bool(args, "all_graphs")?.is_some(),
         csv_delimiter: has_non_null("csv_delimiter"),
         tidy: has_non_null("tidy"),
         tab_id: has_non_null("tab_id"),
@@ -631,7 +645,12 @@ fn mcp_foreign_option_applicability(args: &Map<String, Value>) -> Result<ExportO
     })
 }
 
-fn build_live_doc_export_params(format: DocumentExportFormat, spec: &ExportOptionsSpec, resolved_ttf_font: Option<&Path>) -> Value {
+fn build_live_doc_export_params(
+    format: DocumentExportFormat,
+    spec: &ExportOptionsSpec,
+    resolved_ttf_font: Option<&Path>,
+    explicit_tidy: Option<bool>,
+) -> Value {
     let mut obj = Map::new();
     obj.insert(String::from("format"), json!(format.as_str()));
     if let Some(sheet_id) = spec.sheet_id.as_ref() {
@@ -657,7 +676,7 @@ fn build_live_doc_export_params(format: DocumentExportFormat, spec: &ExportOptio
         }
         DocumentExportFormat::Emf => {}
         DocumentExportFormat::Png => {
-            obj.insert(String::from("dpi"), json!(spec.dpi.unwrap_or(DEFAULT_PREVIEW_DPI)));
+            obj.insert(String::from("dpi"), json!(spec.dpi.unwrap_or(DEFAULT_EXPORT_DPI)));
             if let Some(w) = spec.width_px {
                 obj.insert(String::from("width_px"), json!(w));
             }
@@ -668,7 +687,7 @@ fn build_live_doc_export_params(format: DocumentExportFormat, spec: &ExportOptio
             obj.insert(String::from("grayscale"), json!(spec.grayscale));
         }
         DocumentExportFormat::Tiff => {
-            obj.insert(String::from("dpi"), json!(spec.dpi.unwrap_or(DEFAULT_PREVIEW_DPI)));
+            obj.insert(String::from("dpi"), json!(spec.dpi.unwrap_or(DEFAULT_EXPORT_DPI)));
             if let Some(w) = spec.width_px {
                 obj.insert(String::from("width_px"), json!(w));
             }
@@ -680,7 +699,7 @@ fn build_live_doc_export_params(format: DocumentExportFormat, spec: &ExportOptio
             obj.insert(String::from("grayscale"), json!(spec.grayscale));
         }
         DocumentExportFormat::Jpg => {
-            obj.insert(String::from("dpi"), json!(spec.dpi.unwrap_or(DEFAULT_PREVIEW_DPI)));
+            obj.insert(String::from("dpi"), json!(spec.dpi.unwrap_or(DEFAULT_EXPORT_DPI)));
             if let Some(w) = spec.width_px {
                 obj.insert(String::from("width_px"), json!(w));
             }
@@ -693,7 +712,9 @@ fn build_live_doc_export_params(format: DocumentExportFormat, spec: &ExportOptio
             }
         }
         DocumentExportFormat::Csv | DocumentExportFormat::Tsv => {
-            obj.insert(String::from("tidy"), json!(spec.tidy));
+            if let Some(tidy_val) = explicit_tidy {
+                obj.insert(String::from("tidy"), json!(tidy_val));
+            }
             if let Some(tab_id) = spec.tab_id.as_ref() {
                 obj.insert(String::from("tab_id"), json!(tab_id));
             }
@@ -705,7 +726,7 @@ fn build_live_doc_export_params(format: DocumentExportFormat, spec: &ExportOptio
             obj.insert(String::from("pretty"), json!(spec.pretty));
         }
         DocumentExportFormat::Pptx | DocumentExportFormat::Docx => {
-            obj.insert(String::from("dpi"), json!(spec.dpi.unwrap_or(DEFAULT_PREVIEW_DPI)));
+            obj.insert(String::from("dpi"), json!(spec.dpi.unwrap_or(DEFAULT_EXPORT_DPI)));
         }
     }
     Value::Object(obj)
@@ -715,7 +736,7 @@ fn parse_mcp_export_spec(
     args: &Map<String, Value>,
     format: DocumentExportFormat,
     sheet_id: Option<String>,
-) -> Result<(ExportOptionsSpec, Option<String>), ToolCallError> {
+) -> Result<(ExportOptionsSpec, Option<String>, Option<bool>), ToolCallError> {
     let pretty_opt = optional_bool(args, "pretty")?;
     let explicit_tidy = optional_bool(args, "tidy")?;
     let tab_id = optional_non_empty_str(args, "tab_id")?;
@@ -725,7 +746,7 @@ fn parse_mcp_export_spec(
         Some(p) => Some(u8::try_from(p).map_err(|_| ToolCallError::InvalidParams(String::from("svg_precision out of bounds")))?),
         None => None,
     };
-    let svg_outline_text = optional_bool(args, "svg_outline_text")?.unwrap_or(false);
+    let svg_outline_text_opt = optional_bool(args, "svg_outline_text")?;
     let pdf_color_space_opt = match optional_non_empty_str(args, "pdf_color_space")? {
         Some(raw) => Some(parse_pdf_color_space(&raw).map_err(invalid_params_from_engine)?),
         None => None,
@@ -734,9 +755,9 @@ fn parse_mcp_export_spec(
         Some(raw) => Some(parse_pdf_version(&raw).map_err(invalid_params_from_engine)?),
         None => None,
     };
-    let pdf_outline_text = optional_bool(args, "pdf_outline_text")?.unwrap_or(false);
+    let pdf_outline_text_opt = optional_bool(args, "pdf_outline_text")?;
     let ttf_font = optional_non_empty_str(args, "ttf_font")?;
-    let all_graphs = optional_bool(args, "all_graphs")?.unwrap_or(false);
+    let all_graphs_opt = optional_bool(args, "all_graphs")?;
     let dpi_opt = parse_dpi_opt(args.get("dpi")).map_err(invalid_params_from_engine)?;
     let width_px = optional_u32_bounded(args, "width_px", 1, MAX_CAPPED_RASTER_DIM_PX)?;
     let height_px = optional_u32_bounded(args, "height_px", 1, MAX_CAPPED_RASTER_DIM_PX)?;
@@ -744,28 +765,28 @@ fn parse_mcp_export_spec(
         Some(raw) => Some(parse_tiff_compression(&raw).map_err(invalid_params_from_engine)?),
         None => None,
     };
-    let transparent_bg = optional_bool(args, "transparent_bg")?.unwrap_or(false);
-    let grayscale = optional_bool(args, "grayscale")?.unwrap_or(false);
+    let transparent_bg_opt = optional_bool(args, "transparent_bg")?;
+    let grayscale_opt = optional_bool(args, "grayscale")?;
     let jpeg_quality = match optional_u32_bounded(args, "jpeg_quality", 1, 100)? {
         Some(q) => Some(u8::try_from(q).map_err(|_| ToolCallError::InvalidParams(String::from("jpeg_quality out of bounds")))?),
         None => None,
     };
 
     ExportOptionApplicability {
-        transparent_bg,
-        grayscale,
+        transparent_bg: transparent_bg_opt.is_some(),
+        grayscale: grayscale_opt.is_some(),
         jpeg_quality: jpeg_quality.is_some(),
         tiff_compression: tiff_compression_opt.is_some(),
         dpi: dpi_opt.is_some(),
         width_px: width_px.is_some(),
         height_px: height_px.is_some(),
         svg_precision: svg_precision.is_some(),
-        svg_outline_text,
+        svg_outline_text: svg_outline_text_opt.is_some(),
         pdf_color_space: pdf_color_space_opt.is_some(),
         pdf_version: pdf_version_opt.is_some(),
-        pdf_outline_text,
+        pdf_outline_text: pdf_outline_text_opt.is_some(),
         ttf_font: ttf_font.is_some(),
-        all_graphs,
+        all_graphs: all_graphs_opt.is_some(),
         csv_delimiter: csv_delim.is_some(),
         tidy: explicit_tidy.is_some(),
         tab_id: tab_id.is_some(),
@@ -774,6 +795,12 @@ fn parse_mcp_export_spec(
     }
     .validate(Some(format), format.as_str())
     .map_err(invalid_params_from_engine)?;
+
+    let svg_outline_text = svg_outline_text_opt.unwrap_or(false);
+    let pdf_outline_text = pdf_outline_text_opt.unwrap_or(false);
+    let all_graphs = all_graphs_opt.unwrap_or(false);
+    let transparent_bg = transparent_bg_opt.unwrap_or(false);
+    let grayscale = grayscale_opt.unwrap_or(false);
 
     let mut spec = ExportOptionsSpec::new(format);
     spec.sheet_id = sheet_id.map(SheetId::new);
@@ -787,14 +814,15 @@ fn parse_mcp_export_spec(
     spec.pdf_version = pdf_version_opt.unwrap_or(PdfVersion::Pdf17);
     spec.pdf_outline_text = pdf_outline_text;
     spec.all_graphs = all_graphs;
-    spec.dpi = Some(dpi_opt.unwrap_or(DEFAULT_PREVIEW_DPI));
+    spec.dpi = Some(dpi_opt.unwrap_or(DEFAULT_EXPORT_DPI));
     spec.width_px = width_px;
     spec.height_px = height_px;
-    spec.tiff_compression = tiff_compression_opt.unwrap_or(TiffCompression::Lzw);
+    spec.tiff_compression = tiff_compression_opt.unwrap_or(TiffCompression::Deflate);
+    spec.sizing = RasterSizingPolicy::StrictLimits;
     spec.transparent_bg = transparent_bg;
     spec.grayscale = grayscale;
     spec.jpeg_quality = jpeg_quality;
-    Ok((spec, ttf_font))
+    Ok((spec, ttf_font, explicit_tidy))
 }
 
 #[cfg(test)]

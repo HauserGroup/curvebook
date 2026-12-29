@@ -392,11 +392,22 @@ pub(super) fn build_other_stats_cases() -> Vec<StatsDialogCase> {
             SpecMeta::non_default_b().with_selected(vec![0, 2]),
         ),
         case(
+            "linear_regression_deming_variance_ratio",
+            DS_XY_MULTI,
+            AnalysisKind::LinearRegression(LinearRegressionSpec {
+                deming_model_ii: true,
+                deming_error: DemingErrorSpec::VarianceRatio { lambda: 1.75 },
+                deming_error_from_duplicates: false,
+                ..LinearRegressionSpec::default()
+            }),
+            SpecMeta::default_meta(),
+        ),
+        case(
             "linear_regression_deming_duplicates",
             DS_XY_DUP_DEMING,
             AnalysisKind::LinearRegression(LinearRegressionSpec {
                 deming_model_ii: true,
-                deming_error: DemingErrorSpec::VarianceRatio { lambda: 1.75 },
+                deming_error: DemingErrorSpec::EqualError,
                 deming_error_from_duplicates: true,
                 ..LinearRegressionSpec::default()
             }),
@@ -435,8 +446,26 @@ pub(super) fn build_other_stats_cases() -> Vec<StatsDialogCase> {
             AnalysisKind::FitSplineLowess(SplineLowessSpec {
                 method: SplineLowessMethod::SmoothingSpline,
                 segment_count: 320,
-                smoothing_knots: Some(6),
+                smoothing_knots: None,
                 smoothing_df: Some(4.5),
+                lowess_preset: LowessPreset::Fine,
+                lowess_fraction: None,
+                lowess_robustness_iters: 4,
+                plot_x_min: Some(1.5),
+                plot_x_max: Some(27.5),
+                emit_curve_coordinates_tab: true,
+                interpolate_unknowns: true,
+            }),
+            SpecMeta::non_default_a().with_selected(vec![0, 2]),
+        ),
+        case(
+            "spline_lowess_smoothing_knots",
+            DS_XY_MULTI,
+            AnalysisKind::FitSplineLowess(SplineLowessSpec {
+                method: SplineLowessMethod::SmoothingSpline,
+                segment_count: 320,
+                smoothing_knots: Some(6),
+                smoothing_df: None,
                 lowess_preset: LowessPreset::Fine,
                 lowess_fraction: None,
                 lowess_robustness_iters: 4,

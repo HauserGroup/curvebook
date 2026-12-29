@@ -1,9 +1,11 @@
 //! Contextual command parameter synthesis and shared engine-to-UI routing helpers.
 
 use curvebook_doc::{ProjectDocument, SheetId, TableArchetype};
+use curvebook_engine::EngineError;
 use serde_json::{Map, Value, json};
 
 use crate::UiApp;
+use crate::control_io::params::{bad_input_pointer_err, has_non_null_key, opt_non_empty_str_param, opt_usize_param, reject_unknown_keys};
 use crate::egui_shell::data_grid::resolve_grid_selection;
 
 use super::classify::{next_locale_code, next_preview_filter_name, next_supported_locale_code, next_theme_mode_name};
@@ -140,7 +142,7 @@ pub(crate) fn shared_engine_to_ui_route(doc: &ProjectDocument, base_cmd: &str, v
             Some((String::from("ui.canvas.applyPreset"), build_canvas_preset_params(resolve_graph_sheet_id(doc), variant, "SingleColumn88mm")))
         }
         "layout.applyCanvasPreset" => {
-            Some((String::from("ui.canvas.applyPreset"), build_canvas_preset_params(resolve_layout_sheet_id(doc), variant, "SingleColumn88mm")))
+            Some((String::from("ui.canvas.applyPreset"), build_canvas_preset_params(resolve_layout_sheet_id(doc), variant, "DoubleColumn180mm")))
         }
         "graph.preflightCheck" => ui_sheet("ui.canvas.preflight", SheetTargetKind::Renderable),
         "layout.setSpec" | "layout.addPanel" => ui_sheet("ui.layout.composer.open", SheetTargetKind::Layout),
@@ -215,6 +217,56 @@ pub(crate) fn sort_rows_has_explicit_scope(overrides: Option<&Value>) -> bool {
     overrides.and_then(Value::as_object).is_some_and(|o| {
         o.get("sheet_id").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()) || o.get("row_start").is_some() || o.get("row_end").is_some()
     })
+}
+
+/// Strictly validate and build `table.sortRows` JSON parameters for control/UI dispatch.
+///
+/// Rejects unknown keys, wrong parameter types, and mode-inapplicable `col`/`subcol` fields.
+pub(crate) fn build_sort_rows_params_validated(app: &UiApp, command_id: &str, overrides: Option<&Value>) -> Result<Value, EngineError> {
+    if let Some(ov) = overrides {
+        let allowed: &[&str] = if command_id == "ui.table.sortByRowTitles" {
+            &["sheet_id", "sheetId", "by", "direction", "empty_placement", "row_start", "row_end"]
+        } else {
+            &["sheet_id", "sheetId", "by", "col", "subcol", "direction", "empty_placement", "row_start", "row_end"]
+        };
+        reject_unknown_keys(ov, command_id, allowed)?;
+        if has_non_null_key(ov, "sheet_id") && has_non_null_key(ov, "sheetId") {
+            return Err(bad_input_pointer_err("/sheetId", format!("{command_id} cannot specify both `sheet_id` and `sheetId`")));
+        }
+        let _ = opt_non_empty_str_param(ov, &["sheet_id", "sheetId"]).map_err(|m| bad_input_pointer_err("/sheet_id", m))?;
+        let explicit_by = opt_non_empty_str_param(ov, &["by"]).map_err(|m| bad_input_pointer_err("/by", m))?;
+        let explicit_col = opt_usize_param(ov, &["col"]).map_err(|m| bad_input_pointer_err("/col", m))?;
+        let explicit_subcol = opt_usize_param(ov, &["subcol"]).map_err(|m| bad_input_pointer_err("/subcol", m))?;
+        let _ = opt_non_empty_str_param(ov, &["direction"]).map_err(|m| bad_input_pointer_err("/direction", m))?;
+        let _ = opt_non_empty_str_param(ov, &["empty_placement"]).map_err(|m| bad_input_pointer_err("/empty_placement", m))?;
+        let _ = opt_usize_param(ov, &["row_start"]).map_err(|m| bad_input_pointer_err("/row_start", m))?;
+        let _ = opt_usize_param(ov, &["row_end"]).map_err(|m| bad_input_pointer_err("/row_end", m))?;
+
+        if let Some(by) = explicit_by {
+            if !matches!(by, "column" | "x" | "row_title") {
+                return Err(bad_input_pointer_err("/by", format!("unsupported sort `by` mode `{by}`; expected column, x, or row_title")));
+            }
+            if command_id == "ui.table.sortByRowTitles" && by != "row_title" {
+                return Err(bad_input_pointer_err("/by", "ui.table.sortByRowTitles requires `by: \"row_title\"`"));
+            }
+        }
+        let params = build_sort_rows_params(app, command_id, Some(ov));
+        let resolved_by = params.get("by").and_then(Value::as_str).unwrap_or("column");
+        if explicit_col.is_some() && resolved_by != "column" {
+            return Err(bad_input_pointer_err("/col", format!("`col` does not apply when sorting by `{resolved_by}`")));
+        }
+        if explicit_subcol.is_some() && resolved_by == "row_title" {
+            return Err(bad_input_pointer_err("/subcol", "`subcol` does not apply when sorting by `row_title`"));
+        }
+        if let Some(sid) = opt_non_empty_str_param(ov, &["sheetId"]).map_err(|m| bad_input_pointer_err("/sheetId", m))?
+            && let Value::Object(mut map) = params
+        {
+            map.insert(String::from("sheet_id"), Value::String(sid.to_owned()));
+            return Ok(Value::Object(map));
+        }
+        return Ok(params);
+    }
+    Ok(build_sort_rows_params(app, command_id, None))
 }
 
 /// Build `table.sortRows` JSON parameters for `ui.table.sortRowsAsc`, `ui.table.sortRowsDesc`,

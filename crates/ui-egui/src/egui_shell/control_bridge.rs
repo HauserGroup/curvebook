@@ -14,12 +14,13 @@ use crate::UiApp;
 use crate::egui_shell::{EguiShellViewState, FrameInspectMeta, FrameInspectNodeMeta, PendingUiIntents, UiIntentOutcome};
 
 pub use super::inspect_bridge::{
-    HybridCoexistenceArbiter, LiveInspectSnapshotInput, ParsedPointerGestureParams, ParsedPressKeyParams, ParsedSwitchTabParams,
-    ParsedSwitchTabTarget, ParsedTypeTextParams, build_live_ui_tree_snapshot, build_pointer_gesture_batches, build_press_key_batches,
-    build_type_text_batches, clear_right_click_miss_context_menu, clear_stale_non_grid_textbox_focus, click_pos_batches,
-    commit_active_grid_inline_edit, ensure_widget_scrolled_into_view_state, execute_switch_tab_fallback, find_non_grid_textbox_focus_center,
-    find_switch_tab_widget_in_meta, format_pointer_gesture_result, format_press_key_result, format_type_text_result,
-    is_grid_cell_widget_selected_without_inline_edit, parse_inspect_params, parse_pointer_gesture_params, parse_press_key_params,
+    HybridCoexistenceArbiter, LiveInspectSnapshotInput, ParsedInspectParams, ParsedPointerGestureParams, ParsedPressKeyParams,
+    ParsedScreenshotParams, ParsedSwitchTabParams, ParsedSwitchTabTarget, ParsedTypeTextParams, build_live_ui_tree_snapshot,
+    build_pointer_gesture_batches, build_press_key_batches, build_type_text_batches, clear_right_click_miss_context_menu,
+    clear_stale_non_grid_textbox_focus, click_pos_batches, commit_active_grid_inline_edit, ensure_widget_scrolled_into_view_state,
+    execute_switch_tab_fallback, find_non_grid_textbox_focus_center, find_switch_tab_widget_in_meta, format_pointer_gesture_result,
+    format_press_key_result, format_type_text_result, has_explicit_viewport_override, is_grid_cell_widget_selected_without_inline_edit,
+    parse_inspect_params, parse_pointer_gesture_params, parse_press_key_params, parse_screenshot_params, parse_screenshot_params_with_defaults,
     parse_switch_tab_params, parse_type_text_params, prepare_grid_type_text_target, resolve_power_curve_hover_target, resolve_widget_center_in_meta,
     resolve_widget_rect_in_meta, try_switch_power_wizard_stage,
 };
