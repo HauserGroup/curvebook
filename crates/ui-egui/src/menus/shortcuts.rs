@@ -41,7 +41,7 @@ impl ShortcutScope {
 
 fn default_scope_for_command(command_id: &str) -> ShortcutScope {
     match command_id {
-        "table.selectRow" | "table.selectCol" => ShortcutScope::NonResultSheet,
+        "table.selectRow" | "table.selectCol" | "ui.select.row" | "ui.select.column" => ShortcutScope::NonResultSheet,
         _ => ShortcutScope::Global,
     }
 }

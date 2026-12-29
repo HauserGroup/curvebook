@@ -105,7 +105,9 @@ pub(crate) fn ui_command_sheet_target(command_id: &str) -> Option<SheetTargetKin
         | "ui.result.inspectDiagnostics"
         | "ui.result.appendClusterColumn"
         | "ui.export.resultsCsv.open" => Some(SheetTargetKind::Result),
-        "ui.grid.excludeWithReason" => Some(SheetTargetKind::ActiveData),
+        "ui.grid.excludeWithReason" | "ui.select.all" | "ui.select.row" | "ui.select.column" | "ui.select.xColumn" | "ui.select.excludedCells" => {
+            Some(SheetTargetKind::ActiveData)
+        }
         "ui.analyze.open" | "ui.table.convertArchetype.open" | "ui.graph.create.open" | "ui.export.tableCsv.open" => Some(SheetTargetKind::Data),
         "ui.table.openFormulaBar" => Some(SheetTargetKind::MvOrData),
         "ui.clonePipeline.open" | "ui.print.open" => Some(SheetTargetKind::Any),
@@ -358,7 +360,9 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
                 },
             }
         }
-        "ui.grid.excludeWithReason" => sheet_id_obj_or_empty(active_data_sheet_id(doc)),
+        "ui.grid.excludeWithReason" | "ui.select.all" | "ui.select.row" | "ui.select.column" | "ui.select.xColumn" | "ui.select.excludedCells" => {
+            sheet_id_obj_or_empty(active_data_sheet_id(doc))
+        }
         "table.pasteTranspose" => json!({ "sheet_id": active_data_sheet_id(doc).as_ref().map(SheetId::as_str).or(data_str) }),
         "table.sortRows" | "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" => {
             build_sort_rows_params(app, command_id, None)

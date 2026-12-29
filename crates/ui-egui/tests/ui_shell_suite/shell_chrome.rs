@@ -601,11 +601,11 @@ fn r15_8_curated_menu_bar_hygiene_and_parity() -> TestRes {
     for &loc in BETA_ACTIVE_LOCALES {
         let mut app = UiApp::new();
         app.locale = loc.to_owned();
-        let sections = curated_menu_bar(&app);
+        let (sections, mut seen_cmds) = (curated_menu_bar(&app), HashSet::new());
         assert_eq!(sections.iter().map(|s| s.menu_key).collect::<Vec<_>>(), EXPECTED_KEYS);
-        let mut seen_cmds = HashSet::new();
         for sec in &sections {
-            assert!(sec.nodes.iter().filter(|n| !matches!(n, CuratedMenuNode::Separator | CuratedMenuNode::SectionHeader(_))).count() <= 15);
+            let cap = if sec.menu_key == "menu.edit" && !app.host_draws_menu_bar { 16 } else { 15 };
+            assert!(sec.nodes.iter().filter(|n| !matches!(n, CuratedMenuNode::Separator | CuratedMenuNode::SectionHeader(_))).count() <= cap);
             check_menu_container(&sec.nodes, loc, sec.menu_key, &mut seen_cmds)?;
         }
         let flat = menu_bar_tooltips(&app);

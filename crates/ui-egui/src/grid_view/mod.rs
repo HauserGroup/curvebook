@@ -26,16 +26,19 @@ pub use formatting::biological_unit_label;
 pub use formatting::{
     CellVisualStyle, FormattedGridCell, GridVisibleFrame, LeadingRowData, Tier1GroupHeader, Tier2SubcolumnHeader, VisibleGridRow,
     effective_x_or_time_cell, format_cell_display, grid_tr, parse_grid_scalar_value, parse_localized_number_input, provenance_border_rgba,
-    subcolumn_header_labels,
+    should_propagate_transposed_headers, subcolumn_header_labels,
 };
-pub(crate) use formatting::{build_grid_paste_params, parse_grid_cell_widget_id, parse_grid_scalar_value_with_mode, parse_x_cell_widget_id};
+pub(crate) use formatting::{
+    build_grid_paste_params, build_grid_paste_params_with_transpose, parse_grid_cell_widget_id, parse_grid_scalar_value_with_mode,
+    parse_x_cell_widget_id,
+};
 #[cfg(test)]
 use formula_bar::FORMULA_BUILTINS;
 pub use formula_bar::{FormulaAutocompleteItem, FormulaAutocompleteKind, FormulaBarState};
 pub(crate) use formula_bar::{cancel_formula_bar, commit_formula_bar};
 pub use navigation::{
-    GridClipboardSelectionPlan, GridClipboardTarget, MoveDirection, XPastePlan, handle_grid_key_down, handle_grid_text_input, linked_region_for_cell,
-    linked_region_for_cell_subcol, plan_x_column_paste, total_flat_data_subcolumns,
+    GridClipboardSelectionPlan, GridClipboardTarget, MoveDirection, SelectColumnOutcome, SelectExcludedOutcome, XPastePlan, handle_grid_key_down,
+    handle_grid_text_input, linked_region_for_cell, linked_region_for_cell_subcol, plan_x_column_paste, total_flat_data_subcolumns,
 };
 pub(crate) use navigation::{
     data_set_subcolumn_count, flat_index_for_coord, jump_boundary_step, paste_text_into_active_x_cell, range_overlaps_linked_region,
@@ -89,4 +92,7 @@ pub struct GridViewState {
     /// Currently focused/active X (or Time) column cell `(row, subcol)` for XY / Survival sheets.
     #[serde(default)]
     pub(in crate::grid_view) active_x_cell: Option<(usize, usize)>,
+    /// Anchor X (or Time) column cell `(row, subcol)` for range / full-column X selections.
+    #[serde(default)]
+    pub(in crate::grid_view) active_x_anchor: Option<(usize, usize)>,
 }

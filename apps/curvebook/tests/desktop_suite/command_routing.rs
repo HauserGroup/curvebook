@@ -209,6 +209,9 @@ fn registry_sweep_routes_every_engine_and_ui_command_without_null_params() -> Re
         if matches!(cmd_id.as_str(), "edit.paste" | "table.pasteTranspose") {
             rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("edit.copy") })?;
         }
+        if cmd_id == "ui.select.excludedCells" {
+            rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: String::from("table.excludeCells") })?;
+        }
         let outcome =
             rt.dispatch(DesktopHostEvent::MenuAction { window_id: wid, command_id: cmd_id.clone() }).map_err(|e| format!("`{cmd_id}`: {e}"))?;
         assert!(outcome.handled, "MenuAction `{cmd_id}` unhandled");
