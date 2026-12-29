@@ -1,7 +1,7 @@
 # 2026-12-29 · honest-methods
 
-**Now:** step 3 of 6, all 3 guard lanes merged (`hm-checker` + `hm-groups-guard` + `hm-models-guard`) · running historical proof (`CB-1855`/`CB-2030`/`CB-2034`/`CB-2035`) + combined baseline on `origin/main` · updated 14:53 · deadline 21:28
-**So far:** all 3 Step 2 guard lanes complete (`testkit` 109/109 + `metamorphic_coherence` 8/8; `honest_groups` 12 tests -> F1–F9; `honest_models` 11 tests -> F10–F22) · 22 real bugs logged on `origin/main` · Step 3 proof launching
+**Now:** step 3 of 6, **4/4 historical bugs proven caught** (0 compiler adjustments!) + 28 real bugs logged (`F1`–`F28`) · fixing 3 checker false positives & opening draft PR before Step 4 fixes · updated 15:00 · deadline 21:28
+**So far:** all 3 Step 2 guard lanes merged (`8c8890449`) · Step 3 proof **PASS (4/4: CB-1855, CB-2030, CB-2034a/b, CB-2035)** · **28 real bugs found on `origin/main` (`F1`–`F28`)** · 0 open decisions
 **Decisions for you:** none
 
 ## Log
@@ -14,7 +14,16 @@
 - 14:50 `hm-groups-guard` committed `methods_report/honest_groups` (`55cf8dd83`, 12 tests / ~450 generated cases across 20 owned `AnalysisKind` variants + status variants; clippy 0 warnings; `cargo test --locked -p curvebook-engine --test core_suite -j 8 honest_groups` -> **5 passed, 7 failed in 3.05s**). Verified 9 real `honest-methods` bugs on today's `origin/main` (`F1`–`F9`).
 - 14:51 `hm-models-guard` committed `methods_report/honest_models` (`bd4941ae4`, 11 tests across 13 owned `AnalysisKind` variants + 5 `ResultStatus` variants + graph/CLD/nested/dispersion captions; clippy 0 warnings; `cargo test --locked -p curvebook-engine --test core_suite -j 8 honest_models` -> **5 passed, 6 failed in 0.08s**). Found 14 failures: 1 duplicate of `F1` (`status-failed-nonlinear`) and 13 new real bugs (`F10`–`F22`).
 - 14:52 `hm-checker` committed upgraded `check_methods_report_honesty` + `check_result_sheet_label_honesty` (`78e42ef74`, `crates/testkit/src/metamorphic/methods_honesty/*`; clippy 0 warnings; `cargo test --locked -p curvebook-testkit -j 8` -> **109 passed, 0 failed in 0.02s** + 1 doctest; `metamorphic_coherence` -> **8 passed, 0 failed in 0.54s**).
-- 14:53 Integrated all three guard commits (`78e42ef74`, `55cf8dd83`, `bd4941ae4`) into `bugfix/run-2026-12-29-honest-methods` and dispatched `hm-prover` for Step 3 historical proofs (`CB-1855` on `2b4a344b1`; `CB-2030`, `CB-2034`, `CB-2035` on `bb86c83f5`) + combined baseline run on today's `origin/main`.
+- 14:53 Integrated all three guard commits (`78e42ef74`, `55cf8dd83`, `bd4941ae4`) into `bugfix/run-2026-12-29-honest-methods` (`8c8890449`) and dispatched `hm-prover` for Step 3 historical proofs (`CB-1855` on `2b4a344b1`; `CB-2030`, `CB-2034`, `CB-2035` on `bb86c83f5`) + combined baseline run on today's `origin/main`.
+- 14:58 **Step 3 Historical Proof PASSED (4/4 historical bugs caught with ZERO compiler adjustments!):**
+  - Combined baseline on `8c8890449` (`CARGO_TARGET_DIR=/tmp/cb-run-2026-12-29-hm`): `clippy -p curvebook-testkit -p curvebook-engine --tests -- -D warnings` PASS (0 warnings, 31s); `curvebook-testkit` 109 + 1 doctest passed (0.03s); `metamorphic_coherence` 8 passed (0.54s); `honest_groups` 3 passed / 9 failed (3.22s); `honest_models` 3 passed / 8 failed (1.04s). Uncovered **6 additional real bugs on `origin/main`** (`F23`–`F28`) + 3 surgical false positives in `methods_honesty/` (dispatched back to `hm-checker` for immediate cleanup).
+  - **Proof A (`2b4a344b1`, 0 compiler adjustments):** `curvebook-testkit` 108 + 1 doctest passed; `honest_groups` 3 passed / 9 failed (3.45s: `one_way_rm_reml_fallbacks_and_custom_families` 47 vs 5 on `main`, `one_way_anova_full_multiplicity_matrix` 325 vs 29 on `main`); `honest_models` 2 passed / 9 failed (1.10s, also caught small-*n* dispersion caption bug fixed in `350d33f6c`); `metamorphic_coherence` 8 passed.
+    - **`CB-1855` CAUGHT** (0 hits on `8c8890449`): `[testkit:methods/table_header_dishonest]` (`OneWayFamily/kw_ctrl_0_unadj` & `friedman_ctrl_0_unadj`: header `Adjusted P` labels unadjusted P values as adjusted), `[testkit:methods/table_footnote_dishonest]` (`Correction: Dunn (controls FWER ... P values adjusted)`), `[unadjusted_labeled_adjusted_header]`, and `[multiplicity_label_mismatch]` on `friedman_sel_2_holm`.
+  - **Proof B (`bb86c83f5`, 0 compiler adjustments):** `curvebook-testkit` 109 + 1 doctest passed; `honest_groups` 3 passed / 9 failed (3.35s: `factorial_anova_matrix` 41 vs 5, `one_way_anova_full_multiplicity_matrix` 293 vs 29, `one_way_rm_reml_fallbacks_and_custom_families` 30 vs 5, `multiple_row_t_tests_matrix` 92 vs 80); `honest_models` 2 passed / 9 failed (1.08s); `metamorphic_coherence` 8 passed.
+    - **`CB-2030` CAUGHT** (0 hits on `8c8890449`): `[testkit:methods/ignored_formula_reported_as_used]` on `Factorial/2w_rm_reml_ar1_formula_main`, `2w_rm_classical_formula_main_only`, `2w_rm_reml_cs_type1_formula_main_only`.
+    - **`CB-2034a` CAUGHT** (+12 hits vs `8c8890449`, 0 on `main`): `[testkit:methods/rationale_design_mismatch]` across all 6 `MultipleRowTTests/ratio_paired_flag_false/*` corrections × 2 scopes (`emitted welch_unpaired default rationale for a paired, equal-SD, or non-Welch analysis`).
+    - **`CB-2034b` CAUGHT** (0 hits on `8c8890449`): `[testkit:methods/estimator_mismatch]` (`executed CompoundSymmetryReml (marginal/Type III tests) but methods report claims Type I (sequential) sums of squares`) and `[testkit:methods/effect_size_falsely_claimed]` (false `partial eta-squared` claim under REML).
+    - **`CB-2035` CAUGHT** (+264 hits vs `8c8890449`, 0 on `main`): `[testkit:effect_size_omitted]` across `OneWay/{WelchAnova,BrownForsytheAndWelch,LognormalWelch,LognormalWelchBf}/*` and `OneWayFamily/welch_*` (`computed finite effect size eta-squared on the result sheet, but methods report omits it`).
 
 ## Findings
 
@@ -149,5 +158,41 @@
 - **Location:** `crates/methods-report/src/describe_models.rs` (`describe_glm`)
 - **What the user sees:** `ResultSheet` records `Poisson limit reached = 1.0` (`theta -> inf`, `SE(theta)` omitted), yet methods prose states `"reporting theta with SE"` with no Poisson-limit fallback disclosure.
 - **Smallest case:** Run NB2 GLM on equidispersed/underdispersed count data hitting the Poisson limit -> generate methods text.
+
+### F23: `MultipleRowTTests` unadjusted (`None` / `FisherLsd`) row label calls unadjusted *P* `"Minimum adjusted P / q"`
+- **Severity:** `P1` · **State:** open
+- **Location:** `crates/stats/src/two_group/sheet/bland_altman.rs:221`
+- **What the user sees:** `multiple-row-summary` hardcodes row label `"Minimum adjusted P / q"` even when multiplicity correction is `None` or `FisherLsd` (`CB-1855` sibling).
+- **Smallest case:** Run `MultipleRowTTests` with `MultiplicityMethod::None` or `FisherLsd` -> inspect `multiple-row-summary` tab.
+
+### F24: `NonlinearRegression` `curve_parameter_contrasts` unconditionally labels P column `"Adjusted P"`
+- **Severity:** `P1` · **State:** open
+- **Location:** `crates/fit/src/result/aux_tabs.rs:51`
+- **What the user sees:** Curve-parameter contrast tables hardcode `"Adjusted P"` even for `Unadjusted` contrasts and `BenjaminiHochberg` FDR (should reflect unadjusted *P* vs FDR *q*, `CB-1855` sibling).
+- **Smallest case:** Run `NonlinearRegression` with `curve_parameter_contrasts` using `Unadjusted` or `BenjaminiHochberg` -> inspect contrasts tab headers.
+
+### F25: `KaplanMeier` 3-cohort all-pairs `TamhaneT2` fallback mismatch (`Bonferroni` ran vs `Sidak` reported)
+- **Severity:** `P1` · **State:** open
+- **Location:** `crates/stats-survival/src/survival/sheet/km_sheet.rs:941-942` vs `crates/methods-report/src/describe_groups/two_group.rs:471`
+- **What the user sees:** For 3-cohort all-pairs Kaplan–Meier with `TamhaneT2`, the engine falls back to `Bonferroni` (using `Sidak` only for targeted comparisons), while methods prose unconditionally reports `Sidak`.
+- **Smallest case:** Run 3-cohort all-pairs `KaplanMeier` with `TamhaneT2` -> compare pairwise tab footnote vs methods text.
+
+### F26: `TwoGroupComparison` parametric bootstrap omits `Cliff's delta` displayed on the bootstrap tab
+- **Severity:** `P2` · **State:** open
+- **Location:** `crates/stats/src/two_group/sheet/mod.rs:1110` vs `crates/methods-report/src/describe_groups/two_group.rs` (`describe_two_group`)
+- **What the user sees:** Parametric bootstrap (`Welch`, `Lognormal`) computes and displays finite `"Cliff's delta"` on the bootstrap tab, but `describe_two_group` omits it (`CB-2035` sibling).
+- **Smallest case:** Run `TwoGroupComparison` (`Welch` or `Lognormal`) with bootstrap enabled -> compare bootstrap tab vs methods text.
+
+### F27: `SimpleLogisticRegression` with separation falsely claims `"DeLong ROC AUC"`
+- **Severity:** `P1` · **State:** open
+- **Location:** `crates/methods-report/src/describe_regression/curves.rs:262` (`describe_simple_logistic`)
+- **What the user sees:** Under complete separation, finite ROC AUC is omitted from the result sheet, yet `describe_simple_logistic` unconditionally states `"DeLong ROC AUC"` was computed.
+- **Smallest case:** Run `SimpleLogisticRegression` on completely separable data -> compare result sheet vs methods text.
+
+### F28: `MultipleRowTTests` `Lognormal` + `paired: true` label drift (`"Ratio paired t test"` vs `"lognormal paired t-tests"`)
+- **Severity:** `P2` · **State:** open
+- **Location:** `crates/stats/src/two_group/sheet/bland_altman.rs:195` vs `crates/methods-report/src/describe_groups/two_group.rs:397`
+- **What the user sees:** The result sheet labels the executed family `"Ratio paired t test"`, whereas `describe_multiple_row_tests` describes it as `"lognormal paired t-tests"` without matching `"ratio paired"` wording.
+- **Smallest case:** Run `MultipleRowTTests` with `Lognormal` and `paired: true` -> compare result sheet family label vs methods text.
 
 ## Final report
