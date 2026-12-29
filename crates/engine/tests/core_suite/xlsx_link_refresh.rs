@@ -354,13 +354,17 @@ fn header_rows_zero_link_stays_stable_across_refresh() {
     link.refresh();
     assert_eq!(link.column(&id, 0), before, "refreshing unchanged header_rows: 0 link must not shift data");
 
-    // Explicit `has_header: true` + `header_rows: 0` must also agree between import and refresh.
+    // Explicit `has_header: true` + `header_rows: 0` is contradictory and must be refused with BadInput.
     let mut link2 = Linked::new("hdr0-true", &Workbook { sheets: vec![("S", &[&["H"], &["1"], &["2"], &["3"]])], ..Workbook::default() });
-    let id2 = link2.import(json!({ "archetype": "Column", "has_header": true, "header_rows": 0 }));
-    let before2 = link2.column(&id2, 0);
-    assert_eq!(before2, vec![Some(1.0), Some(2.0), Some(3.0)]);
-    link2.refresh();
-    assert_eq!(link2.column(&id2, 0), before2, "refreshing unchanged has_header: true + header_rows: 0 link must not shift data");
+    let err = link2
+        .session
+        .execute(
+            "table.importXlsx",
+            json!({ "path": link2.path.display().to_string(), "link": true, "archetype": "Column", "has_header": true, "header_rows": 0 }),
+        )
+        .expect_err("contradictory has_header: true + header_rows: 0 must fail");
+    assert_eq!(err.code, ErrorCode::BadInput);
+    assert_eq!(err.details.as_ref().and_then(|d| d.get("pointer")).and_then(Value::as_str), Some("/header_rows"));
 }
 
 #[test]

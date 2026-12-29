@@ -14,10 +14,9 @@ use curvebook_doc::{
     AreaUnderCurveSpec, AsymmetricCiTransformPolicy, AucBaseline, AucReplicateMode, BaselineKind, BaselineOperation, ColumnSimulationSpec,
     CurveCalculusOp, CurveCalculusSpec, DemingErrorSpec, DerivedColumnFormula, ErrorPropagationMode, ExtractColumnRef, ExtractRoleBindings,
     FitFlagRules, FitMethod, HookSource, IdentifiabilityMode, LinearRegressionSpec, LowessPreset, MathTransformPreset, ModelComparisonMethod,
-    ModelComparisonQuestion, ModelComparisonSpec, NonlinearFitSpec, NormalizeAnchor, OutlierHandling, ParameterRule, ParameterScope,
-    PharmacologyTransformPreset, RelationalConstraint, RelationalConstraintOp, ReplicateFitMode, RowStatisticsSpec, RowSummaryKind,
-    SimpleLogisticSpec, SimulationMode, SimulationNoise, SplineLowessMethod, SplineLowessSpec, TableKind, TransformAnalysisSpec, WeightingScheme,
-    WeightingSource,
+    ModelComparisonQuestion, NonlinearFitSpec, NormalizeAnchor, OutlierHandling, ParameterRule, ParameterScope, PharmacologyTransformPreset,
+    RelationalConstraint, RelationalConstraintOp, ReplicateFitMode, RowStatisticsSpec, RowSummaryKind, SimpleLogisticSpec, SimulationMode,
+    SimulationNoise, SplineLowessMethod, SplineLowessSpec, TableKind, TransformAnalysisSpec, WeightingScheme, WeightingSource,
 };
 use curvebook_math::PValueFormat;
 
@@ -326,7 +325,6 @@ fn build_high_precision_nonlinear_fit_cases() -> Vec<AdversarialCase> {
             margin: 1.0 / 3.0,
         }];
         nl.x_range_filter = Some((Some(-10.123_456_789), Some((3e-5_f64).log10())));
-        nl.comparison = Some(ModelComparisonSpec::Aicc { alternative_equation_id: String::from("straight_line") });
         nl.comparison_method = Some(ModelComparisonMethod::Aicc);
         nl.comparison_question =
             Some(ModelComparisonQuestion::ParameterEqualsTheoretical { param: String::from("HillSlope"), theoretical_value: 1.0 / 3.0 + 1.0 });

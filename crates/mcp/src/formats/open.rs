@@ -387,15 +387,32 @@ fn build_import_options(path: &Path, format_id: &str, args: &Map<String, Value>)
     let xlsx_opts = if format_id == "xlsx" {
         let sheet_names = parse_optional_string_array(args, "sheets")?;
         let sheet_indices = parse_optional_usize_array(args, "sheet_indices")?;
-        let has_header = optional_bool(args, "has_header")?.unwrap_or(true);
-        let header_rows = match args.get("header_rows") {
-            None | Some(Value::Null) => usize::from(has_header),
-            Some(v) => usize::try_from(
-                v.as_u64()
-                    .filter(|&n| n <= 16)
-                    .ok_or_else(|| ToolCallError::InvalidParams(String::from("`header_rows` must be an integer in 0..=16")))?,
-            )
-            .map_err(|_| ToolCallError::InvalidParams(String::from("`header_rows` out of range")))?,
+        let explicit_has_header = optional_bool(args, "has_header")?;
+        let explicit_header_rows = match args.get("header_rows") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                usize::try_from(
+                    v.as_u64()
+                        .filter(|&n| n <= 16)
+                        .ok_or_else(|| ToolCallError::InvalidParams(String::from("`header_rows` must be an integer in 0..=16")))?,
+                )
+                .map_err(|_| ToolCallError::InvalidParams(String::from("`header_rows` out of range")))?,
+            ),
+        };
+        let (has_header, header_rows) = match (explicit_has_header, explicit_header_rows) {
+            (Some(false), Some(n @ 1..)) => {
+                return Err(ToolCallError::InvalidParams(format!(
+                    "conflicting `has_header: false` and `header_rows: {n}`; set `header_rows: 0` or omit `header_rows` when `has_header` is false"
+                )));
+            }
+            (Some(true), Some(0)) => {
+                return Err(ToolCallError::InvalidParams(String::from(
+                    "conflicting `has_header: true` and `header_rows: 0`; set `has_header: false` or `header_rows >= 1`",
+                )));
+            }
+            (Some(false), None | Some(0)) | (None, Some(0)) => (false, 0),
+            (None | Some(true), Some(n)) => (true, n),
+            (None | Some(true), None) => (true, 1),
         };
         let has_row_titles = optional_bool(args, "has_row_titles")?.unwrap_or(false);
         Some(XlsxImportOptions {

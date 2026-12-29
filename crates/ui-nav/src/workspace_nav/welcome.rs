@@ -5,7 +5,7 @@ use super::{
     PartsOfWholeTable, SAMPLE_FIXTURES, Serialize, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, XColumnMode, XyTable,
 };
 #[cfg(any(test, feature = "test-support"))]
-use super::{ToolCommandIntent, json};
+use super::{ToolCommandIntent, Value, json};
 
 /// Active tab inside the Welcome / Project Initialization dialog (`docs/evidence/user-interface.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -136,22 +136,49 @@ impl TableCreationDraft {
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn to_command_intent(&self) -> ToolCommandIntent {
-        ToolCommandIntent {
-            command_id: String::from("sheet.createData"),
-            params: json!({
-                "sheet_id": self.sheet_id,
-                "title": self.title,
-                "kind": self.kind,
-                "cols": self.data_set_count,
-                "rows": self.row_count,
-                "replicates": self.replicates,
-                "subcolumn_mode": self.subcolumn_mode,
-                "design_hint": self.column_design,
-                "x_mode": self.x_mode,
-                "auto_graph": self.create_default_graph,
-                "auto_info": self.create_paired_info,
-            }),
+        let mut params = serde_json::Map::new();
+        params.insert(String::from("sheet_id"), json!(self.sheet_id));
+        params.insert(String::from("title"), json!(self.title));
+        params.insert(String::from("kind"), json!(self.kind));
+        params.insert(String::from("cols"), json!(self.data_set_count));
+        params.insert(String::from("rows"), json!(self.row_count));
+        params.insert(String::from("auto_graph"), json!(self.create_default_graph));
+        params.insert(String::from("auto_info"), json!(self.create_paired_info));
+        match self.kind {
+            TableKind::Xy => {
+                let mode = if self.replicates > 1 && matches!(self.subcolumn_mode, SubcolumnMode::Single) {
+                    SubcolumnMode::RawReplicates(self.replicates)
+                } else {
+                    self.subcolumn_mode
+                };
+                params.insert(String::from("subcolumn_mode"), json!(mode));
+                params.insert(String::from("x_mode"), json!(self.x_mode));
+            }
+            TableKind::Column => {
+                params.insert(String::from("subcolumn_mode"), json!(self.subcolumn_mode));
+                let effective_design = if self.subcolumn_mode.is_pre_summarized() {
+                    ColumnDesignHint::PrecomputedError
+                } else if self.column_design == ColumnDesignHint::PrecomputedError {
+                    ColumnDesignHint::UnpairedReplicates
+                } else {
+                    self.column_design
+                };
+                params.insert(String::from("design_hint"), json!(effective_design));
+            }
+            TableKind::Grouped => {
+                let mode = if matches!(self.subcolumn_mode, SubcolumnMode::Single) {
+                    SubcolumnMode::RawReplicates(self.replicates.max(1))
+                } else {
+                    self.subcolumn_mode
+                };
+                params.insert(String::from("subcolumn_mode"), json!(mode));
+            }
+            TableKind::Nested => {
+                params.insert(String::from("replicates"), json!(self.replicates.max(1)));
+            }
+            TableKind::Contingency | TableKind::Survival | TableKind::PartsOfWhole | TableKind::MultipleVariables => {}
         }
+        ToolCommandIntent { command_id: String::from("sheet.createData"), params: Value::Object(params) }
     }
 }
 
@@ -189,27 +216,56 @@ impl Default for ClonePipelineDraft {
 
 #[cfg(any(test, feature = "test-support"))]
 impl ClonePipelineDraft {
+    fn build_command_intent(&self, include_keep_x: bool) -> Option<ToolCommandIntent> {
+        let source = self.source_sheet_id.as_ref()?;
+        let mut params = serde_json::Map::new();
+        params.insert(String::from("sheet_id"), json!(source.as_str()));
+        params.insert(String::from("new_sheet_id"), json!(self.new_sheet_id));
+        params.insert(String::from("title"), json!(self.options.title));
+        if include_keep_x {
+            params.insert(String::from("keep_x_values"), json!(self.options.keep_x_values));
+        }
+        params.insert(String::from("clear_y_values"), json!(self.options.clear_y_values));
+        params.insert(String::from("clear_column_titles"), json!(self.options.clear_column_titles));
+        params.insert(String::from("clear_row_titles"), json!(self.options.clear_row_titles));
+        if let Some(reps) = self.options.override_replicates {
+            params.insert(String::from("override_replicates"), json!(reps));
+        }
+        if let Some(mode) = self.options.override_subcolumn_mode {
+            params.insert(String::from("override_subcolumn_mode"), json!(mode));
+        }
+        params.insert(String::from("clone_analyses"), json!(self.clone_downstream_analyses));
+        params.insert(String::from("clone_graphs"), json!(self.clone_downstream_graphs));
+        params.insert(String::from("clone_layouts"), json!(self.clone_downstream_layouts));
+        Some(ToolCommandIntent { command_id: String::from("sheet.clonePipeline"), params: Value::Object(params) })
+    }
+
+    /// Emit a `"sheet.clonePipeline"` command intent when `source_sheet_id` is configured,
+    /// gating `"keep_x_values"` strictly on `Xy | Survival` (matching `sheet.clonePipeline`
+    /// and desktop `welcome_hub/gallery/clone_pipeline.rs`).
+    #[must_use]
+    pub fn to_command_intent_for_kind(&self, source_kind: TableKind) -> Option<ToolCommandIntent> {
+        let supports_keep_x = matches!(source_kind, TableKind::Xy | TableKind::Survival);
+        self.build_command_intent(supports_keep_x)
+    }
+
+    /// Emit a `"sheet.clonePipeline"` command intent using the source table's archetype in `doc`
+    /// to gate `"keep_x_values"` strictly on `Xy | Survival`.
+    #[must_use]
+    pub fn to_command_intent_for_doc(&self, doc: &super::ProjectDocument) -> Option<ToolCommandIntent> {
+        let source = self.source_sheet_id.as_ref()?;
+        match doc.data_sheet(source).map(super::DataSheet::kind) {
+            Some(kind) => self.to_command_intent_for_kind(kind),
+            None => self.to_command_intent(),
+        }
+    }
+
     /// Emit a `"sheet.clonePipeline"` command intent when `source_sheet_id` is configured.
+    /// Omits `"keep_x_values"` when equal to the engine default (`true`) so non-XY/Survival
+    /// tables are never rejected by `sheet.clonePipeline` when archetype is not provided.
     #[must_use]
     pub fn to_command_intent(&self) -> Option<ToolCommandIntent> {
-        let source = self.source_sheet_id.as_ref()?;
-        Some(ToolCommandIntent {
-            command_id: String::from("sheet.clonePipeline"),
-            params: json!({
-                "sheet_id": source.as_str(),
-                "new_sheet_id": self.new_sheet_id,
-                "title": self.options.title,
-                "keep_x_values": self.options.keep_x_values,
-                "clear_y_values": self.options.clear_y_values,
-                "clear_column_titles": self.options.clear_column_titles,
-                "clear_row_titles": self.options.clear_row_titles,
-                "override_replicates": self.options.override_replicates,
-                "override_subcolumn_mode": self.options.override_subcolumn_mode,
-                "clone_analyses": self.clone_downstream_analyses,
-                "clone_graphs": self.clone_downstream_graphs,
-                "clone_layouts": self.clone_downstream_layouts,
-            }),
-        })
+        self.build_command_intent(!self.options.keep_x_values)
     }
 }
 

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
 
-use super::super::command_params::ignored_non_live_filter_warnings;
+use super::super::command_params::{ignored_non_live_filter_warnings, insert_placement_anchor_fields};
 use super::super::{ImportOriginKind, ImportReshapeMode, ImportState, canonical_encoding_id, sync_text_buffers_into_state};
 use super::preview::{ReshapePreviewGrid, compute_reshape_preview, live_row_predicate};
 use super::{append_import_warnings, import_source_label};
@@ -170,28 +170,19 @@ fn execute_reshape_or_paste_commit(app: &mut UiApp, state: &ImportState) -> Resu
         if tsv.trim().is_empty() {
             return Err(String::from("no data rows available to paste after filtering"));
         }
+        let mut paste_params = serde_json::Map::new();
+        paste_params.insert(String::from("sheet_id"), json!(target_id.as_str()));
+        paste_params.insert(String::from("text"), json!(tsv));
+        paste_params.insert(String::from("delimiter"), json!("\t"));
+        paste_params.insert(String::from("decimal_separator"), json!("."));
+        insert_placement_anchor_fields(&mut paste_params, state.placement.mode, state.placement.anchor);
+        paste_params.insert(String::from("mode"), json!(placement_mode_wire_name(state.placement.mode)));
+        paste_params.insert(String::from("propagate_title_header"), json!(has_header));
+        paste_params.insert(String::from("skip_contiguous_blanks"), json!(false));
+        paste_params.insert(String::from("transpose"), json!(false));
+        paste_params.insert(String::from("filter"), json!({ "parse_asterisk_exclusions": state.filter.parse_asterisk_exclusions }));
         let out = app.execute_atomic_group(|a| {
-            let out = a
-                .execute_command(
-                    "table.paste",
-                    json!({
-                        "sheet_id": target_id.as_str(),
-                        "text": tsv,
-                        "delimiter": "\t",
-                        "decimal_separator": ".",
-                        "start_row": state.placement.anchor.row,
-                        "start_col": state.placement.anchor.col,
-                        "start_subcol": state.placement.anchor.subcol,
-                        "mode": placement_mode_wire_name(state.placement.mode),
-                        "propagate_title_header": has_header,
-                        "skip_contiguous_blanks": false,
-                        "transpose": false,
-                        "filter": {
-                            "parse_asterisk_exclusions": state.filter.parse_asterisk_exclusions,
-                        },
-                    }),
-                )
-                .map_err(|e| e.to_string())?;
+            let out = a.execute_command("table.paste", Value::Object(paste_params.clone())).map_err(|e| e.to_string())?;
             let placed_start_row = out
                 .payload
                 .pointer("/target_range/start/row")
@@ -275,27 +266,27 @@ fn execute_reshape_or_paste_commit(app: &mut UiApp, state: &ImportState) -> Resu
     };
     let target_kind = app.grid.import_reshape.target_kind;
     let subcol_wire = if matches!(target_kind, TableKind::Grouped | TableKind::Nested) { "raw_replicates" } else { "single" };
+    let mut import_params = json!({
+        "title": title,
+        "archetype": target_kind.as_wire_name(),
+        "subcolumn_mode": subcol_wire,
+        "csv": csv_text,
+        "delimiter": "\t",
+        "decimal_separator": ".",
+        "has_header": true,
+        "header_rows": 1,
+        "has_row_titles": !preview.row_labels.is_empty(),
+        "filter": {
+            "parse_asterisk_exclusions": state.filter.parse_asterisk_exclusions,
+        },
+    });
+    if subcol_wire == "raw_replicates"
+        && let Some(obj) = import_params.as_object_mut()
+    {
+        obj.insert(String::from("replicates"), json!(1));
+    }
     let out = app.execute_atomic_group(|a| {
-        let out = a
-            .execute_command(
-                "table.importCsv",
-                json!({
-                    "title": title,
-                    "archetype": target_kind.as_wire_name(),
-                    "subcolumn_mode": subcol_wire,
-                    "replicates": 1,
-                    "csv": csv_text,
-                    "delimiter": "\t",
-                    "decimal_separator": ".",
-                    "has_header": true,
-                    "header_rows": 1,
-                    "has_row_titles": !preview.row_labels.is_empty(),
-                    "filter": {
-                        "parse_asterisk_exclusions": state.filter.parse_asterisk_exclusions,
-                    },
-                }),
-            )
-            .map_err(|e| e.to_string())?;
+        let out = a.execute_command("table.importCsv", import_params.clone()).map_err(|e| e.to_string())?;
         let new_sid = out.payload.get("sheet_id").and_then(Value::as_str);
         if let Some(sid) = new_sid {
             restore_post_parse_cells(
@@ -385,7 +376,6 @@ fn commit_external_csv_non_live(app: &mut UiApp, state: &ImportState, path: &str
     params.insert(String::from("decimal_separator"), json!(dec.to_string()));
     params.insert(String::from("has_header"), json!(state.has_header_row()));
     params.insert(String::from("header_rows"), json!(state.header_rows));
-    params.insert(String::from("has_row_titles"), json!(state.has_row_titles));
     let extra_filter_warnings = ignored_non_live_filter_warnings(&state.filter);
     let target_id_opt = if state.target_existing_sheet {
         let target_id = resolve_existing_target_sheet(app, state)?;
@@ -394,7 +384,7 @@ fn commit_external_csv_non_live(app: &mut UiApp, state: &ImportState, path: &str
         csv_filter.filter_pattern = None;
         params.insert(String::from("sheet_id"), json!(target_id.as_str()));
         params.insert(String::from("filter"), json!(csv_filter));
-        params.insert(String::from("anchor"), json!(state.placement.anchor));
+        insert_placement_anchor_fields(&mut params, state.placement.mode, state.placement.anchor);
         params.insert(String::from("mode"), json!(placement_mode_wire_name(state.placement.mode)));
         params.insert(String::from("propagate_title_header"), json!(state.has_header_row()));
         params.insert(String::from("skip_contiguous_blanks"), json!(state.placement.skip_contiguous_blanks));
@@ -408,7 +398,10 @@ fn commit_external_csv_non_live(app: &mut UiApp, state: &ImportState, path: &str
         params.insert(String::from("title"), json!(title));
         params.insert(String::from("archetype"), json!(target_kind.as_wire_name()));
         params.insert(String::from("subcolumn_mode"), json!(subcol_wire));
-        params.insert(String::from("replicates"), json!(1));
+        params.insert(String::from("has_row_titles"), json!(state.has_row_titles));
+        if subcol_wire != "single" {
+            params.insert(String::from("replicates"), json!(1));
+        }
         None
     };
     let out = app.execute_atomic_group(|a| {
@@ -549,7 +542,7 @@ fn maybe_append_provenance_to_info(app: &mut UiApp, state: &ImportState, target_
     };
     let line = format!("- [Import {}] {}", state.link_id.trim(), state.provenance_note.trim());
     let _ = app.execute_typed(curvebook_engine::EngineCommand::InfoSetNote(curvebook_engine::cmd::info::SetNoteParams {
-        sheet_id: iid.as_str().to_owned(),
+        sheet_id: Some(iid.as_str().to_owned()),
         text: line,
         append: Some(true),
     }));

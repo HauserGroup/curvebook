@@ -304,7 +304,14 @@ fn hybrid_title_matching_for_replace_csv_and_apply_pipeline() {
     .unwrap();
     sg.execute(
         "stats.run",
-        json!({ "sheet_id": "fa", "source_sheet_id": "g", "kind": "two_way_anova", "multiplicity": "bonferroni", "preselected_pairs": [[0, 5]] }),
+        json!({
+            "sheet_id": "fa",
+            "source_sheet_id": "g",
+            "kind": "two_way_anova",
+            "multiplicity": "bonferroni",
+            "comparison_family_mode": "preselected_pairs",
+            "preselected_pairs": [[0, 5]]
+        }),
     )
     .unwrap();
     sg.execute(

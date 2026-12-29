@@ -23,8 +23,8 @@ use crate::{CommandOutcome, EngineError, ExternalPathPolicy};
 mod overrides;
 
 pub(in crate::cmd::analysis) use overrides::{
-    apply_regression_fit_overrides, default_transform_math, is_key_allowed_for_regression_fit, parse_parameter_rules, resolve_fit_shorthand,
-    resolve_transform_shorthand, validate_and_canonicalize_select_roles,
+    apply_regression_fit_overrides, default_transform_math, is_key_allowed_for_regression_fit, resolve_fit_shorthand, resolve_transform_shorthand,
+    validate_and_canonicalize_select_roles,
 };
 
 #[allow(dead_code)]
@@ -367,6 +367,14 @@ pub(crate) fn exec_fit_delete_user_equation(ctx: &mut Ctx<'_>, params: UserEquat
 
 pub(crate) fn exec_fit_clone_builtin_equation(ctx: &mut Ctx<'_>, params: UserEquationCloneBuiltinParams) -> Result<CommandOutcome, EngineError> {
     let should_save = params.save.unwrap_or(true);
+    if !should_save {
+        if params.overwrite.is_some() {
+            return Err(bad_input("`overwrite` cannot be used when `save` is `false`").with_details(json!({ "pointer": "/overwrite" })));
+        }
+        if params.dir.is_some() {
+            return Err(bad_input("`dir` cannot be used when `save` is `false`").with_details(json!({ "pointer": "/dir" })));
+        }
+    }
     if should_save {
         let lib = resolve_user_equation_library_for_write(&ctx.session.path_policy, params.dir.as_deref())?;
         let entry =

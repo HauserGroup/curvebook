@@ -209,12 +209,29 @@ pub(crate) fn exec_info_link_to_data_sheet(ctx: &mut Ctx<'_>, parsed: LinkInfoTo
     Ok(outcome)
 }
 
+fn resolve_optional_target_info_sheet_id(doc: &curvebook_doc::ProjectDocument, sheet_id: Option<&str>) -> Result<SheetId, EngineError> {
+    if let Some(raw) = sheet_id {
+        return resolve_target_info_sheet_id(doc, raw);
+    }
+    match doc.info_sheets.as_slice() {
+        [] => Err(EngineError::with_code(ErrorCode::NotFound, "no info sheet exists in project")
+            .with_remediation("Create an info sheet with `info.create` or specify `sheet_id`.")),
+        [only] => Ok(only.id.clone()),
+        many => Err(bad_input_ptr(
+            "/sheet_id",
+            format!("project has {} info sheets; specify `sheet_id` to choose which info sheet to target", many.len()),
+        )
+        .with_remediation("Pass an explicit `sheet_id` (an InfoSheet ID or paired DataSheet ID).")),
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SetNoteParams {
-    /// Target InfoSheet ID or paired DataSheet ID.
+    /// Optional target InfoSheet ID or paired DataSheet ID (defaults to the project's single InfoSheet when omitted).
     #[schemars(length(min = 1))]
-    pub sheet_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_id: Option<String>,
     /// Markdown note content to set or append.
     pub text: String,
     /// When true, append to existing notes instead of overwriting.
@@ -223,7 +240,7 @@ pub struct SetNoteParams {
 }
 
 pub(crate) fn exec_info_set_note(ctx: &mut Ctx<'_>, parsed: SetNoteParams) -> Result<CommandOutcome, EngineError> {
-    let info_id = resolve_target_info_sheet_id(&ctx.session.doc, &parsed.sheet_id)?;
+    let info_id = resolve_optional_target_info_sheet_id(&ctx.session.doc, parsed.sheet_id.as_deref())?;
     let info = require_info_sheet_mut(&mut ctx.session.doc, &info_id)?;
     if parsed.append == Some(true) {
         if !info.notes_markdown.is_empty() && !parsed.text.is_empty() {
@@ -247,9 +264,10 @@ pub(crate) fn exec_info_set_note(ctx: &mut Ctx<'_>, parsed: SetNoteParams) -> Re
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SetConstantParams {
-    /// Target InfoSheet ID or paired DataSheet ID.
+    /// Optional target InfoSheet ID or paired DataSheet ID (defaults to the project's single InfoSheet when omitted).
     #[schemars(length(min = 1))]
-    pub sheet_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_id: Option<String>,
     /// Hookable constant name.
     #[schemars(length(min = 1))]
     pub name: String,
@@ -307,7 +325,7 @@ fn parse_constant_value(value: Value, kind: Option<&str>) -> Result<ConstantValu
 }
 
 pub(crate) fn exec_info_set_constant(ctx: &mut Ctx<'_>, parsed: SetConstantParams) -> Result<CommandOutcome, EngineError> {
-    let info_id = resolve_target_info_sheet_id(&ctx.session.doc, &parsed.sheet_id)?;
+    let info_id = resolve_optional_target_info_sheet_id(&ctx.session.doc, parsed.sheet_id.as_deref())?;
     let name = parsed.name.trim().to_owned();
     if name.is_empty() {
         return Err(bad_input("constant `name` must not be empty"));
@@ -343,9 +361,10 @@ pub(crate) fn exec_info_set_constant(ctx: &mut Ctx<'_>, parsed: SetConstantParam
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RemoveConstantParams {
-    /// Target InfoSheet ID or paired DataSheet ID.
+    /// Optional target InfoSheet ID or paired DataSheet ID (defaults to the project's single InfoSheet when omitted).
     #[schemars(length(min = 1))]
-    pub sheet_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_id: Option<String>,
     /// Constant name to remove.
     #[schemars(length(min = 1))]
     pub name: String,
@@ -355,7 +374,7 @@ pub struct RemoveConstantParams {
 }
 
 pub(crate) fn exec_info_remove_constant(ctx: &mut Ctx<'_>, parsed: RemoveConstantParams) -> Result<CommandOutcome, EngineError> {
-    let info_id = resolve_target_info_sheet_id(&ctx.session.doc, &parsed.sheet_id)?;
+    let info_id = resolve_optional_target_info_sheet_id(&ctx.session.doc, parsed.sheet_id.as_deref())?;
     let name = parsed.name.trim().to_owned();
     if name.is_empty() {
         return Err(bad_input("constant `name` must not be empty"));
@@ -629,5 +648,52 @@ mod tests {
         exec_cmd(&mut session, "sheet.delete", Caller::Ui, json!({ "sheet_id": "info-c" })).unwrap();
         assert!(session.document().info_sheet(&SheetId::new("info-c")).is_none());
         assert!(session.document().data_sheet(&SheetId::new("d1")).unwrap().info_sheet_id.is_none());
+    }
+
+    #[test]
+    fn info_note_and_constant_omitted_sheet_id_resolves_zero_one_and_multiple_info_sheets() {
+        let mut session = new_session("Omitted Info Sheet Target");
+
+        // 0 InfoSheets -> NotFound for all 3 commands when sheet_id is omitted.
+        for (cmd, params) in [
+            ("info.setNote", json!({ "text": "hello" })),
+            ("info.setConstant", json!({ "name": "TempC", "value": 37.0 })),
+            ("info.removeConstant", json!({ "name": "TempC" })),
+        ] {
+            let err = exec_cmd(&mut session, cmd, Caller::Cli, params).expect_err(&format!("{cmd} with 0 info sheets must fail"));
+            assert_eq!(err.code, ErrorCode::NotFound, "{cmd}: {err}");
+        }
+
+        // 1 InfoSheet -> omitted sheet_id targets that single InfoSheet cleanly.
+        exec_cmd(&mut session, "info.create", Caller::Cli, json!({ "sheet_id": "info-only", "preseeded": false })).unwrap();
+        let note_out = exec_cmd(&mut session, "info.setNote", Caller::Cli, json!({ "text": "Protocol note" })).unwrap();
+        assert_eq!(note_out.payload["sheet_id"], json!("info-only"));
+        assert_eq!(session.document().info_sheet(&SheetId::new("info-only")).unwrap().notes_markdown, "Protocol note");
+
+        let set_out = exec_cmd(&mut session, "info.setConstant", Caller::Cli, json!({ "name": "TempC", "value": 37.0, "units": "C" })).unwrap();
+        assert_eq!(set_out.payload["sheet_id"], json!("info-only"));
+        assert_eq!(
+            session.document().info_sheet(&SheetId::new("info-only")).unwrap().get_constant("TempC").unwrap().value,
+            ConstantValue::Number(37.0)
+        );
+
+        let rm_out = exec_cmd(&mut session, "info.removeConstant", Caller::Cli, json!({ "name": "TempC" })).unwrap();
+        assert_eq!(rm_out.payload["sheet_id"], json!("info-only"));
+        assert!(session.document().info_sheet(&SheetId::new("info-only")).unwrap().get_constant("TempC").is_none());
+
+        // 2+ InfoSheets -> omitted sheet_id returns BadInput with /sheet_id pointer; explicit sheet_id still works.
+        exec_cmd(&mut session, "info.create", Caller::Cli, json!({ "sheet_id": "info-second", "preseeded": false })).unwrap();
+        for (cmd, params) in [
+            ("info.setNote", json!({ "text": "ambiguous" })),
+            ("info.setConstant", json!({ "name": "TempC", "value": 25.0 })),
+            ("info.removeConstant", json!({ "name": "TempC" })),
+        ] {
+            let err = exec_cmd(&mut session, cmd, Caller::Cli, params).expect_err(&format!("{cmd} with 2 info sheets must fail"));
+            assert_eq!(err.code, ErrorCode::BadInput, "{cmd}: {err}");
+            assert_eq!(err.details.as_ref().and_then(|d| d.get("pointer")).and_then(Value::as_str), Some("/sheet_id"));
+        }
+        let explicit_out =
+            exec_cmd(&mut session, "info.setConstant", Caller::Cli, json!({ "sheet_id": "info-second", "name": "TempC", "value": 25.0 })).unwrap();
+        assert_eq!(explicit_out.payload["sheet_id"], json!("info-second"));
     }
 }

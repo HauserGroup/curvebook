@@ -1591,7 +1591,7 @@ fn mcp_2_0_stateless_discover_version_error_and_backwards_compat_over_stdio() ->
                 "method": "tools/call",
                 "params": {
                     "name": "doc_inspect",
-                    "arguments": { "include_cells": false },
+                    "arguments": {},
                     "_meta": {
                         "io.modelcontextprotocol/protocolVersion": "2026-07-28"
                     }

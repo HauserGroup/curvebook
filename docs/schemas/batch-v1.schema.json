@@ -270,6 +270,14 @@
             "null"
           ]
         },
+        "strict": {
+          "default": false,
+          "description": "Refuse the export before writing any bytes when degradation warnings (font fallback, omitted curves, missing images, stale results, or lost content) occur.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "svg_outline_text": {
           "default": false,
           "type": [

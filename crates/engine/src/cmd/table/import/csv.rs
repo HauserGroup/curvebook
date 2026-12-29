@@ -532,6 +532,92 @@ pub(super) fn import_into_existing_sheet(
     Ok((info_idx.and(info_id), placement_warnings))
 }
 
+fn validate_csv_mode_applicability(p: &ImportCsvParams, filter: &ImportFilterSpec, targets_existing: bool) -> Result<(), EngineError> {
+    if p.csv.is_some() && p.path.is_some() {
+        return Err(crate::cmd::helpers::bad_input_ptr("/path", "table.importCsv accepts either `csv` or `path`, not both"));
+    }
+    if matches!((p.has_header, p.header_rows), (Some(false), Some(n)) if n > 0) {
+        return Err(crate::cmd::helpers::bad_input_ptr("/header_rows", "contradictory `has_header: false` and `header_rows > 0`"));
+    }
+    if matches!((p.has_header, p.header_rows), (Some(true), Some(0))) {
+        return Err(crate::cmd::helpers::bad_input_ptr("/header_rows", "contradictory `has_header: true` and `header_rows: 0`"));
+    }
+    let replace = p.replace.unwrap_or(false);
+    let link = p.link.unwrap_or(false);
+    let reject_pipeline_only_filter = |reason: &str| -> Result<(), EngineError> {
+        if filter.unstack_group_column.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/filter/unstack_group_column", format!("`filter.unstack_group_column` {reason}")));
+        }
+        if filter.baseline.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/filter/baseline", format!("`filter.baseline` {reason}")));
+        }
+        if filter.exclude_row_predicate.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/filter/exclude_row_predicate", format!("`filter.exclude_row_predicate` {reason}")));
+        }
+        Ok(())
+    };
+    if !targets_existing {
+        if link {
+            return Err(crate::cmd::helpers::bad_input_ptr("/link", "`link: true` applies only when importing into an existing `sheet_id`"));
+        }
+        if replace {
+            return Err(crate::cmd::helpers::bad_input_ptr("/replace", "`replace: true` applies only when importing into an existing `sheet_id`"));
+        }
+        if p.placement.has_any() {
+            return Err(bad_input(
+                "placement options (`anchor`, `start_*`, `mode`, `transpose`, etc.) apply only when importing into an existing sheet",
+            ));
+        }
+        if p.record_source_constants == Some(true) {
+            return Err(crate::cmd::helpers::bad_input_ptr(
+                "/record_source_constants",
+                "`record_source_constants: true` applies only when creating an external live link on an existing sheet",
+            ));
+        }
+        reject_pipeline_only_filter("applies only when importing into an existing sheet with `replace: false` or `link: true`")?;
+    } else if !replace {
+        if link && p.path.is_none() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/link", "`link: true` requires a file `path` (cannot link inline `csv`)"));
+        }
+        if !link && p.record_source_constants == Some(true) {
+            return Err(crate::cmd::helpers::bad_input_ptr("/record_source_constants", "`record_source_constants: true` requires `link: true`"));
+        }
+        for (present, ptr, name) in [
+            (p.archetype.is_some(), "/archetype", "archetype"),
+            (p.title.is_some(), "/title", "title"),
+            (p.replicates.is_some(), "/replicates", "replicates"),
+            (p.subcolumn_mode.is_some(), "/subcolumn_mode", "subcolumn_mode"),
+            (p.has_row_titles.is_some(), "/has_row_titles", "has_row_titles"),
+            (p.extract_preamble_info == Some(true), "/extract_preamble_info", "extract_preamble_info"),
+        ] {
+            if present {
+                return Err(crate::cmd::helpers::bad_input_ptr(
+                    ptr,
+                    format!("`{name}` applies only when creating a new sheet or with `replace: true`"),
+                ));
+            }
+        }
+    } else if !link {
+        if p.placement.has_any() {
+            return Err(bad_input("placement options cannot be combined with `replace: true` without `link: true`"));
+        }
+        if p.record_source_constants == Some(true) {
+            return Err(crate::cmd::helpers::bad_input_ptr("/record_source_constants", "`record_source_constants: true` requires `link: true`"));
+        }
+        reject_pipeline_only_filter("cannot be combined with `replace: true` without `link: true`")?;
+    } else {
+        if p.placement.anchor.is_some()
+            || p.placement.start_row.is_some()
+            || p.placement.start_col.is_some()
+            || p.placement.start_subcol.is_some()
+            || p.placement.mode.is_some()
+        {
+            return Err(bad_input("`anchor`, `start_*`, and `mode` cannot be combined with `replace: true` and `link: true`"));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<CommandOutcome, EngineError> {
     if let Some(ref title) = p.title {
         validate_title(title)?;
@@ -546,6 +632,7 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
         None => next_unique_sheet_id(doc, "data")?,
     };
     let targets_existing = doc.data_sheet(&id).is_some();
+    validate_csv_mode_applicability(&p, &filter, targets_existing)?;
     if p.split_by_column.is_some() {
         if targets_existing || p.link == Some(true) {
             return Err(EngineError::with_code(

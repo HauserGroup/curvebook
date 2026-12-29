@@ -46,7 +46,7 @@ pub const MAX_SVG_GLYPH_USES: usize = 500_000;
 /// Hard ceiling on emitted SVG byte length (32 MiB).
 pub const MAX_SVG_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
 
-const MAX_PRECISION: u8 = 6;
+const MAX_PRECISION: u8 = 8;
 
 const fn default_true() -> bool {
     true

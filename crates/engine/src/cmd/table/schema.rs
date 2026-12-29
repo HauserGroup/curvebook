@@ -46,6 +46,9 @@ pub struct CoordInput {
 impl CoordInput {
     pub(super) fn resolve(&self) -> Result<CellCoord, EngineError> {
         if let Some(inner) = &self.coord {
+            if self.row.is_some() || self.col.is_some() || self.subcol.is_some() {
+                return Err(crate::cmd::helpers::bad_input_ptr("/coord", "`coord` cannot be combined with top-level `row`, `col`, or `subcol`"));
+            }
             return inner.resolve();
         }
         let row = self.row.ok_or_else(|| {
@@ -169,8 +172,38 @@ impl CellPayloadFields {
     }
 
     pub(super) fn into_cell_with_mode(self, mode: CellParseMode) -> Result<Cell, EngineError> {
-        let dec = parse_explicit_decimal_opt(self.decimal_separator.as_deref())?.unwrap_or('.');
+        let explicit_dec = parse_explicit_decimal_opt(self.decimal_separator.as_deref())?;
+        let dec = explicit_dec.unwrap_or('.');
         let parse_asterisk = self.parse_asterisk_exclusion.unwrap_or(true);
+        if self.value.is_object() {
+            let nested: CellPayloadFields = deserialize_strict(&self.value, "/value")?;
+            let nested_dec = parse_explicit_decimal_opt(nested.decimal_separator.as_deref())?;
+            if let (Some(a), Some(b)) = (explicit_dec, nested_dec)
+                && a != b
+            {
+                return Err(crate::cmd::helpers::bad_input_ptr("/decimal_separator", "conflicting outer and nested `decimal_separator`"));
+            }
+            if let (Some(a), Some(b)) = (self.parse_asterisk_exclusion, nested.parse_asterisk_exclusion)
+                && a != b
+            {
+                return Err(crate::cmd::helpers::bad_input_ptr(
+                    "/parse_asterisk_exclusion",
+                    "conflicting outer and nested `parse_asterisk_exclusion`",
+                ));
+            }
+            if let (Some(a), Some(b)) = (self.excluded, nested.excluded)
+                && a != b
+            {
+                return Err(crate::cmd::helpers::bad_input_ptr("/excluded", "conflicting outer and nested `excluded`"));
+            }
+            let eff_dec = nested_dec.or(explicit_dec).unwrap_or('.');
+            let eff_asterisk = nested.parse_asterisk_exclusion.or(self.parse_asterisk_exclusion).unwrap_or(true);
+            let mut cell = parse_cell_value_with_mode(&nested.value, eff_dec, eff_asterisk, mode)?;
+            if let Some(ex) = nested.excluded.or(self.excluded) {
+                cell.excluded = ex;
+            }
+            return Ok(cell);
+        }
         let mut cell = parse_cell_value_with_mode(&self.value, dec, parse_asterisk, mode)?;
         if let Some(ex) = self.excluded {
             cell.excluded = ex;
@@ -213,15 +246,17 @@ pub(super) fn parse_cell_value_with_mode_and_thousands(
         },
         Value::Object(_) => {
             let nested: CellPayloadFields = deserialize_strict(val, "/value")?;
-            nested.into_cell_with_mode(mode)
+            let eff_dec = parse_explicit_decimal_opt(nested.decimal_separator.as_deref())?.unwrap_or(dec);
+            let eff_asterisk = nested.parse_asterisk_exclusion.unwrap_or(parse_asterisk);
+            let mut cell = parse_cell_value_with_mode(&nested.value, eff_dec, eff_asterisk, mode)?;
+            if let Some(ex) = nested.excluded {
+                cell.excluded = ex;
+            }
+            Ok(cell)
         }
         Value::Array(_) => Err(EngineError::with_code(ErrorCode::BadInput, "cell value cannot be a JSON array")
             .with_remediation("Provide a scalar number, string, boolean, or null.")),
     }
-}
-
-pub(super) fn parse_cell_from_grid_value(val: &Value) -> Result<Cell, EngineError> {
-    parse_cell_value_with_mode(val, '.', true, CellParseMode::Numeric)
 }
 
 pub(super) fn parse_cell_from_grid_value_with_mode(val: &Value, mode: CellParseMode) -> Result<Cell, EngineError> {
@@ -384,10 +419,19 @@ pub(super) fn parse_import_filter_val(val: Option<&Value>) -> Result<ImportFilte
     if v.is_null() {
         return Ok(ImportFilterSpec::default());
     }
-    if let Ok(parsed) = deserialize_strict::<ImportFilterSpec>(v, "/filter") {
-        return Ok(parsed);
-    }
     let obj: ImportFilterSchema = deserialize_strict(v, "/filter")?;
+    if obj.row_window.is_some() && (obj.row_start.is_some() || obj.row_end.is_some()) {
+        return Err(crate::cmd::helpers::bad_input_ptr(
+            "/filter/row_window",
+            "cannot combine `filter.row_window` with `filter.row_start`/`filter.row_end`",
+        ));
+    }
+    if obj.col_window.is_some() && (obj.col_start.is_some() || obj.col_end.is_some()) {
+        return Err(crate::cmd::helpers::bad_input_ptr(
+            "/filter/col_window",
+            "cannot combine `filter.col_window` with `filter.col_start`/`filter.col_end`",
+        ));
+    }
     let mut filter = ImportFilterSpec::default();
     if let Some(rw) = obj.row_window {
         filter.row_window = Some((rw[0], rw[1]));

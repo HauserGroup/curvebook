@@ -95,6 +95,23 @@ impl OverlayEligibility {
 pub(crate) fn exec_graph_set_regression_overlay(ctx: &mut Ctx<'_>, params: GraphSetRegressionOverlayParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let clear = params.clear.unwrap_or(false);
+    let all_series = params.all_series.unwrap_or(false);
+
+    if all_series && (params.series_index.is_some() || params.data_set_index.is_some()) {
+        return Err(bad_input_ptr("/all_series", "`all_series: true` cannot be combined with `series_index` or `data_set_index`"));
+    }
+    if clear {
+        for (present, ptr, name) in [
+            (params.sample_segments.is_some(), "/sample_segments", "sample_segments"),
+            (params.show_confidence_band.is_some(), "/show_confidence_band", "show_confidence_band"),
+            (params.show_prediction_band.is_some(), "/show_prediction_band", "show_prediction_band"),
+            (params.shaded_ribbon.is_some(), "/shaded_ribbon", "shaded_ribbon"),
+        ] {
+            if present {
+                return Err(bad_input_ptr(ptr, format!("`{name}` cannot be combined with `clear: true`")));
+            }
+        }
+    }
 
     let clear_filter_res_id = if clear { params.result_sheet_id.as_deref().map(parse_sheet_id).transpose()? } else { None };
 
@@ -123,11 +140,14 @@ pub(crate) fn exec_graph_set_regression_overlay(ctx: &mut Ctx<'_>, params: Graph
     };
 
     let (updated_indices, preserved_indices) = mutate_graph_sheet(&mut ctx.session.doc, &id, true, true, |_, spec| {
+        if spec.kind != curvebook_doc::GraphKind::Xy {
+            return Err(bad_input_ptr("/sheet_id", format!("regression overlays are supported only on XY graphs, not {:?}", spec.kind)));
+        }
         if spec.series.is_empty() {
             return Err(EngineError::with_code(ErrorCode::Conflict, format!("graph `{id}` has no series to bind a regression overlay")));
         }
 
-        if params.all_series.unwrap_or(false) {
+        if all_series {
             let mut updated = Vec::new();
             let mut preserved = Vec::new();
             for (idx, s) in spec.series.iter_mut().enumerate() {
@@ -216,19 +236,31 @@ pub(crate) fn exec_graph_set_regression_overlay(ctx: &mut Ctx<'_>, params: Graph
             resolve_series_target_index(spec, params.series_index, params.data_set_index, None)?
         };
 
+        let mut updated = Vec::new();
+        let mut preserved: Vec<usize> = (0..spec.series.len()).filter(|&i| i != idx).collect();
         if let Some(s) = spec.series.get_mut(idx) {
-            let mut next = overlay;
-            if !clear
-                && params.shaded_ribbon.is_none()
-                && let Some(ref mut ov) = next
-                && let Some(ref prev) = s.regression_overlay
-            {
-                ov.shaded_ribbon = prev.shaded_ribbon;
+            if clear {
+                let matches_clear_filter =
+                    clear_filter_res_id.as_ref().is_none_or(|fid| s.regression_overlay.as_ref().is_some_and(|ov| ov.result_sheet_id == *fid));
+                if matches_clear_filter {
+                    s.regression_overlay = None;
+                    updated.push(idx);
+                } else {
+                    preserved = (0..spec.series.len()).collect();
+                }
+            } else {
+                let mut next = overlay;
+                if params.shaded_ribbon.is_none()
+                    && let Some(ref mut ov) = next
+                    && let Some(ref prev) = s.regression_overlay
+                {
+                    ov.shaded_ribbon = prev.shaded_ribbon;
+                }
+                s.regression_overlay = next;
+                updated.push(idx);
             }
-            s.regression_overlay = next;
         }
-        let preserved: Vec<usize> = (0..spec.series.len()).filter(|&i| i != idx).collect();
-        Ok((vec![idx], preserved))
+        Ok((updated, preserved))
     })?;
 
     Ok(CommandOutcome::mutated(
@@ -259,6 +291,9 @@ fn upsert_comparison_bracket(comparisons: &mut Vec<PairwiseBracketSpec>, candida
 
 pub(crate) fn exec_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, params: GraphAddComparisonBracketsParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
+    if params.group_a.is_some() && params.group_b.is_some() && params.significant_only.is_some() {
+        return Err(bad_input_ptr("/significant_only", "`significant_only` applies only when adding all comparisons (omit `group_a` and `group_b`)"));
+    }
     let res_id = parse_sheet_id(&params.result_sheet_id)?;
     let res = require_result_sheet(ctx.session.document(), &res_id)?.clone();
     let comparisons = res.pairwise_comparisons.clone();
@@ -272,6 +307,12 @@ pub(crate) fn exec_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, params: Grap
     let bracket_step_pt = params.bracket_step_pt;
 
     let (added, updated, total, skipped_marginal) = mutate_graph_sheet(&mut ctx.session.doc, &id, true, true, |doc, spec| {
+        if !matches!(spec.kind, curvebook_doc::GraphKind::Column | curvebook_doc::GraphKind::Grouped) {
+            return Err(bad_input_ptr(
+                "/sheet_id",
+                format!("comparison brackets are supported only on Column and Grouped graphs, not {:?}", spec.kind),
+            ));
+        }
         if params.clear_existing.unwrap_or(false) {
             spec.comparisons.retain(|b| b.result_sheet_id != res_id);
         }
@@ -464,11 +505,34 @@ pub(crate) fn exec_graph_set_compact_letter_display(
 
     let updated = mutate_graph_sheet(&mut ctx.session.doc, &id, true, true, |doc, spec| {
         if params.enabled == Some(false) {
-            spec.compact_letter_display = None;
-            spec.pairwise_display_mode = match params.pairwise_display_mode.as_deref() {
-                Some(m) => parse_pairwise_display_mode(m)?,
+            for (present, ptr, name) in [
+                (params.result_sheet_id.is_some(), "/result_sheet_id", "result_sheet_id"),
+                (params.ordering.is_some(), "/ordering", "ordering"),
+                (params.uppercase.is_some(), "/uppercase", "uppercase"),
+                (params.alpha_override.is_some(), "/alpha_override", "alpha_override"),
+                (params.font_size_pt.is_some(), "/font_size_pt", "font_size_pt"),
+                (params.offset_pt.is_some(), "/offset_pt", "offset_pt"),
+                (params.color.as_ref().is_some_and(|v| !v.is_null()), "/color", "color"),
+            ] {
+                if present {
+                    return Err(bad_input_ptr(ptr, format!("`{name}` cannot be set when `enabled` is `false`")));
+                }
+            }
+            let mode = match params.pairwise_display_mode.as_deref() {
+                Some(m) => {
+                    let parsed_mode = parse_pairwise_display_mode(m)?;
+                    if parsed_mode != PairwiseDisplayMode::BracketsOnly {
+                        return Err(bad_input_ptr(
+                            "/pairwise_display_mode",
+                            "`pairwise_display_mode` cannot enable compact letter display when `enabled` is `false`",
+                        ));
+                    }
+                    parsed_mode
+                }
                 None => PairwiseDisplayMode::BracketsOnly,
             };
+            spec.compact_letter_display = None;
+            spec.pairwise_display_mode = mode;
         } else {
             let wants_cld = params.enabled == Some(true)
                 || params.result_sheet_id.is_some()
@@ -478,6 +542,17 @@ pub(crate) fn exec_graph_set_compact_letter_display(
                 || params.font_size_pt.is_some()
                 || params.offset_pt.is_some()
                 || params.color.as_ref().is_some_and(|v| !v.is_null());
+
+            let parsed_mode = params.pairwise_display_mode.as_deref().map(parse_pairwise_display_mode).transpose()?;
+            let supports_cld = matches!(spec.kind, curvebook_doc::GraphKind::Column | curvebook_doc::GraphKind::Grouped)
+                || (spec.kind == curvebook_doc::GraphKind::MultipleVariables
+                    && matches!(
+                        spec.multivariate.as_ref().map(|m| &m.plot_mode),
+                        Some(curvebook_doc::MultivariatePlotMode::CategoricalSummary { .. })
+                    ));
+            if (wants_cld || parsed_mode.is_some_and(|m| m != PairwiseDisplayMode::BracketsOnly)) && !supports_cld {
+                return Err(bad_input_ptr("/sheet_id", format!("compact letter display is not supported on {:?} graphs", spec.kind)));
+            }
 
             if wants_cld {
                 let mut cld = match params.result_sheet_id.as_deref() {
@@ -501,8 +576,8 @@ pub(crate) fn exec_graph_set_compact_letter_display(
                 spec.compact_letter_display = Some(cld);
             }
 
-            if let Some(raw_mode) = params.pairwise_display_mode.as_deref() {
-                spec.pairwise_display_mode = parse_pairwise_display_mode(raw_mode)?;
+            if let Some(mode) = parsed_mode {
+                spec.pairwise_display_mode = mode;
             } else if spec.compact_letter_display.is_some() && spec.pairwise_display_mode == PairwiseDisplayMode::BracketsOnly {
                 spec.pairwise_display_mode = if spec.comparisons.is_empty() {
                     PairwiseDisplayMode::CompactLetterDisplayOnly

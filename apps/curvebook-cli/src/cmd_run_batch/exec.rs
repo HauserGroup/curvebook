@@ -109,6 +109,8 @@ pub(super) fn load_manifest_inputs(
         }
         if let Some(delim) = &input.delimiter {
             params.insert(String::from("delimiter"), Value::String(delim.clone()));
+        } else if input.is_tsv_hint {
+            params.insert(String::from("delimiter"), Value::String(String::from("\t")));
         }
         if let Some(dec) = &input.decimal_separator {
             params.insert(String::from("decimal_separator"), Value::String(dec.clone()));
@@ -142,9 +144,8 @@ pub(super) fn execute_commands_with_budget(
     let mut warnings = BoundedWarnings::default();
     let mut commands_executed = 0usize;
     let mut retained_bytes = 0usize;
-    for mut entry in commands {
+    for entry in commands {
         budget.check()?;
-        apply_command_convenience_defaults(session.document(), &entry.cmd, &mut entry.params);
         let outcome = session.execute_with_caller(&entry.cmd, entry.params, Caller::Cli, &budget.cancelled)?;
         commands_executed = commands_executed.saturating_add(1);
         for w in &outcome.warnings {
@@ -245,15 +246,4 @@ pub(super) fn execute_batch_exports(
         }
     }
     Ok(ExecutedExports { exports_written, summaries })
-}
-
-fn apply_command_convenience_defaults(doc: &ProjectDocument, cmd: &str, params: &mut Value) {
-    if (cmd == "info.setConstant" || cmd == "info.setNote" || cmd == "info.removeConstant")
-        && let Some(obj) = params.as_object_mut()
-    {
-        let has_sheet = obj.contains_key("sheet_id") || obj.contains_key("sheetId") || obj.contains_key("info_sheet_id") || obj.contains_key("id");
-        if !has_sheet && let [only_info] = doc.info_sheets.as_slice() {
-            obj.insert(String::from("sheet_id"), Value::String(only_info.id.as_str().to_owned()));
-        }
-    }
 }

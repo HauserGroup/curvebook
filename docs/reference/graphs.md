@@ -179,7 +179,7 @@ New graphs and exports start with the defaults below. Saved figures preserve the
 | Pairwise comparison brackets | Exact numeric *P*/*q* values | Significance stars (`*`–`****` / `ns`) are opt-in. |
 | Page layout width preset | Double-column (174 mm) | Configurable in **Change › Canvas Preset** or the Layout Composer inspector. |
 | PDF export | PDF 1.7, sRGB, embedded Liberation Sans 2.1.5 | Selectable text (outlining off by default); `--ttf-font` overrides PDF font only. |
-| SVG export | SVG 1.1, opaque background, coordinate precision 3 | MCP `export_file` defaults `svg_precision` to `2`; outlined text off by default. |
-| Raster export (PNG / TIFF / JPEG) | 300 DPI (CLI/desktop/engine), Deflate TIFF compression, JPEG quality 92, opaque color | MCP `export_file` defaults to 144 DPI and `lzw` TIFF compression; `render_preview` defaults to 144 DPI. |
+| SVG export | SVG 1.1, opaque background, coordinate precision 3 | Same default across desktop, CLI, batch, MCP `export_file`, and live-control `doc.export`; outlined text off by default. |
+| Raster export (PNG / TIFF / JPEG) | 300 DPI, Deflate TIFF compression, JPEG quality 92, opaque color, strict pixel limits | Same default across desktop, CLI, batch, MCP `export_file`, and live-control `doc.export`; `render_preview` and live-control `render.preview` default to 144 DPI with capped preview dimensions. |
 | PowerPoint (`.pptx`) export | 16:9 widescreen, editable SVG + 300 DPI PNG fallback | PNG-only and `.emf` modes available in **File › Export › PowerPoint (.pptx)…**. |
 | Print preflight thresholds | Warn if text < 5.0 pt, stroke < 0.25 pt, or text exceeds canvas/clip bounds | Non-blocking warnings in **File › Export › Check Before Export**. |

@@ -899,8 +899,9 @@ fn honest_models_round2_nonlinear_profile_ci_df_and_cleaned_data() {
         }
     }
 
-    // F79b: emit_cleaned_data_tab=true without ROUT (LeastSquares+None & RobustCauchy) must NOT claim Cleaned Data table was emitted;
-    // converse with RoutOutlierElimination DOES report it!
+    // F79b: emit_cleaned_data_tab=true without ROUT (LeastSquares+None & RobustCauchy) is refused on
+    // new `analysis.run` (`same-everywhere`), and when recalculated from a saved legacy project must
+    // NOT claim Cleaned Data table was emitted; converse with RoutOutlierElimination DOES report it!
     for (id, method, outlier_handling, expect_cleaned) in [
         ("nl-r2-clean-none", FitMethod::LeastSquares, OutlierHandling::None, false),
         ("nl-r2-clean-robust", FitMethod::RobustCauchy, OutlierHandling::None, false),
@@ -912,8 +913,15 @@ fn honest_models_round2_nonlinear_profile_ci_df_and_cleaned_data() {
         nl.emit_cleaned_data_tab = true;
         nl.profile_likelihood_ci = false;
         let spec = AnalysisSpec::new(id, "xy-r2-healthy", AnalysisKind::NonlinearRegression(Box::new(nl))).expect("spec");
-        let sheet = exec_spec(&mut session, &spec);
-        let rep = fetch_plain_reports(&mut session, id);
+        let (sheet, rep) = if expect_cleaned {
+            let s = exec_spec(&mut session, &spec);
+            let r = fetch_plain_reports(&mut session, id);
+            (s, r)
+        } else {
+            let (mut legacy_session, s) = super::exec_legacy_saved_spec(&mut session, &spec);
+            let r = fetch_plain_reports(&mut legacy_session, id);
+            (s, r)
+        };
         check_universal_honesty(id, &sheet, &rep, &mut violations);
         let full_m = methods_prose_only(&rep.full_plain);
         if expect_cleaned {

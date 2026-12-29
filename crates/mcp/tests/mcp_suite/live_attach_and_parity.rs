@@ -533,14 +533,15 @@ fn live_attach_doc_inspect_enriches_summary_for_default_and_include_cells() -> T
                 label: "include_cells_root",
                 tool: "doc_inspect",
                 args: json!({ "include_cells": true }),
-                expect: ToolExpect::Ok,
-                check: |r| {
-                    assert_eq!(
-                        (&r["mode"], &r["snapshot"]["navigator_open"], &r["total_sheet_count"], &r["sheets"]["data"][0]["id"]),
-                        (&json!("live_attach"), &json!(true), &json!(2), &json!("ds-1"))
-                    );
-                    Ok(())
-                },
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "include_cells_false_root",
+                tool: "doc_inspect",
+                args: json!({ "include_cells": false }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
             },
             ToolCallCase {
                 label: "include_cells_single",
@@ -560,7 +561,7 @@ fn live_attach_doc_inspect_enriches_summary_for_default_and_include_cells() -> T
 
     let calls = seen_calls.lock_or_recover().map_err(|e| format!("lock: {e}"))?;
     let method_names: Vec<&str> = calls.iter().map(|(m, _)| m.as_str()).collect();
-    assert_eq!(method_names, vec!["state.snapshot", "doc.inspect", "state.snapshot", "doc.inspect", "doc.inspect"]);
+    assert_eq!(method_names, vec!["state.snapshot", "doc.inspect", "doc.inspect"]);
     Ok(())
 }
 

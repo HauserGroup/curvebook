@@ -403,6 +403,51 @@ pub fn catalog_item_by_id(id: &str) -> Option<&'static AnalysisCatalogItem> {
     ANALYSIS_CATALOG.iter().find(|item| item.id == id)
 }
 
+/// Return whether an MV table has both a candidate status column and a distinct candidate time
+/// column (matching Engine `persist_mv_km_defaults` before inferring `mv_group_column`).
+fn mv_table_can_infer_km_time_and_status(sheet: &curvebook_doc::DataSheet, selected_data_sets: &[usize]) -> bool {
+    let curvebook_doc::TableArchetype::MultipleVariables(mv) = &sheet.archetype else {
+        return true;
+    };
+    let n_vars = mv.variables.len();
+    let pool: Vec<usize> =
+        if selected_data_sets.is_empty() { (0..n_vars).collect() } else { selected_data_sets.iter().copied().filter(|&i| i < n_vars).collect() };
+    let is_status_candidate = |i: usize| {
+        mv.variables.get(i).is_some_and(|v| {
+            let mut has_num = false;
+            for cell in &v.cells {
+                if let Some(x) = cell.active_number() {
+                    if !x.is_finite() || (x != 0.0 && x != 1.0) {
+                        return false;
+                    }
+                    has_num = true;
+                }
+            }
+            has_num
+        })
+    };
+    let status_candidates: Vec<usize> = pool.iter().copied().filter(|&i| is_status_candidate(i)).collect();
+    let status_col = status_candidates
+        .iter()
+        .copied()
+        .find(|&i| {
+            mv.variables.get(i).is_some_and(|v| {
+                let lower = v.title.to_ascii_lowercase();
+                ["status", "event", "censor", "death"].iter().any(|h| lower.contains(h))
+            })
+        })
+        .or_else(|| status_candidates.first().copied());
+    let Some(status_idx) = status_col else {
+        return false;
+    };
+    pool.iter().copied().any(|i| {
+        i != status_idx
+            && mv.variables.get(i).is_some_and(|v| {
+                v.role != curvebook_doc::VariableRole::Categorical && v.cells.iter().filter_map(|c| c.active_number()).any(|x| x >= 0.0)
+            })
+    })
+}
+
 /// Default pairwise multiplicity method for a new Kaplan–Meier analysis on `sheet`:
 /// [`curvebook_doc::MultiplicityMethod::HolmBonferroni`] when `>= 3` cohorts are analyzed (`SP8.4`),
 /// and [`curvebook_doc::MultiplicityMethod::None`] for 1 or 2 cohorts.
@@ -413,7 +458,8 @@ pub fn default_km_multiplicity_for_sheet(
     mv_group_column: Option<usize>,
     mv_group_columns: &[usize],
 ) -> curvebook_doc::MultiplicityMethod {
-    SurvivalAnalysisSpec::default_km_multiplicity_method(sheet, selected_data_sets, mv_group_column, mv_group_columns, true)
+    let infer_mv_group = mv_group_column.is_none() && mv_group_columns.is_empty() && mv_table_can_infer_km_time_and_status(sheet, selected_data_sets);
+    SurvivalAnalysisSpec::default_km_multiplicity_method(sheet, selected_data_sets, mv_group_column, mv_group_columns, infer_mv_group)
 }
 
 /// Default [`AnalysisKind`] for catalog entry `id` opened on `sheet` with `selected_data_sets`.
@@ -430,9 +476,19 @@ pub fn default_analysis_kind_for_sheet(id: &str, sheet: &curvebook_doc::DataShee
     }
     if id == "fit.nonlinear"
         && let AnalysisKind::NonlinearRegression(fit) = &mut kind
-        && let curvebook_doc::TableArchetype::Xy(xy) = &sheet.archetype
     {
-        let xs: Vec<f64> = (0..xy.row_count()).filter_map(|r| xy.x_summary_at(r).ok().flatten()).filter(|x| x.is_finite()).collect();
+        let xs: Vec<f64> = match &sheet.archetype {
+            curvebook_doc::TableArchetype::Xy(xy) => {
+                (0..xy.row_count()).filter_map(|r| xy.x_summary_at(r).ok().flatten()).filter(|x| x.is_finite()).collect()
+            }
+            curvebook_doc::TableArchetype::MultipleVariables(mv) => mv
+                .variables
+                .iter()
+                .find(|v| !matches!(v.role, curvebook_doc::VariableRole::Label | curvebook_doc::VariableRole::Categorical))
+                .map(|v| v.cells.iter().filter_map(|c| c.active_number()).filter(|x| x.is_finite()).collect())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
         if !xs.is_empty() {
             fit.equation_id = String::from(curvebook_fit::suggested_default_dose_response_equation(&xs));
         }
@@ -485,7 +541,7 @@ pub fn default_analysis_kind_for_id(id: &str) -> Option<AnalysisKind> {
         "transform.prune" => Some(AnalysisKind::Transform(TransformAnalysisSpec::PruneRows { every_k_rows: 2, average_window: false })),
         "transform.select" => Some(AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
             filter_formula: None,
-            target_archetype: TableKind::Column,
+            target_archetype: TableKind::Xy,
             derived_columns: Vec::new(),
             complete_rows_only: false,
             subject_column: None,
@@ -576,7 +632,7 @@ pub fn default_analysis_kind_for_id(id: &str) -> Option<AnalysisKind> {
         })),
         "stats.pca" | "stats.pcr" | "pca" | "pcr" => Some(AnalysisKind::Multivariate(MultivariateSpec::Pca {
             standardize: true,
-            parallel_analysis_seed: Some(7),
+            parallel_analysis_seed: Some(42),
             pcr_outcome_column: None,
             retention_rule: Default::default(),
             emit_extra_matrices: false,
@@ -585,7 +641,7 @@ pub fn default_analysis_kind_for_id(id: &str) -> Option<AnalysisKind> {
             Some(AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: None }))
         }
         "stats.clustering" => Some(AnalysisKind::Multivariate(MultivariateSpec::Clustering {
-            k_means_k: Some(3),
+            k_means_k: None,
             distance: curvebook_doc::ClusterDistance::default(),
             linkage: curvebook_doc::ClusterLinkage::default(),
             k_sweep_max: None,
@@ -616,6 +672,10 @@ pub fn default_analysis_kind_for_id(id: &str) -> Option<AnalysisKind> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "analysis_catalog_parity_tests.rs"]
+mod analysis_catalog_parity_tests;
 
 #[cfg(test)]
 mod tests {

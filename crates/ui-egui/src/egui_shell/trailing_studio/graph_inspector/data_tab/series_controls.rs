@@ -508,8 +508,37 @@ pub(super) fn render_line_controls(
             &options,
             None,
             |opt| {
-                let val = opt.map_or(Value::Null, |dash| json!({ "dash_style": dash }));
-                push_series_field(gs, sel_idx, apply_all, "connecting_line", val, intents);
+                if let Some(dash) = opt {
+                    if apply_all {
+                        let patches: Vec<Value> = gs
+                            .spec
+                            .series
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, s)| matches!(s.gdo, GraphicalDataObject::ScatterAndLine { .. }))
+                            .map(|(i, s)| {
+                                let line_patch = if current_series_line(s).is_some() {
+                                    json!({ "dash_style": dash })
+                                } else {
+                                    json!({ "kind": "PointToPoint", "dash_style": dash })
+                                };
+                                json!({ "series_index": i, "connecting_line": line_patch })
+                            })
+                            .collect();
+                        if !patches.is_empty() {
+                            intents.push_engine("graph.setSeries", json!({ "sheet_id": gs.id.as_str(), "series": patches }));
+                        }
+                    } else {
+                        let line_patch = if current_series_line(series).is_some() {
+                            json!({ "dash_style": dash })
+                        } else {
+                            json!({ "kind": "PointToPoint", "dash_style": dash })
+                        };
+                        push_series_field(gs, sel_idx, false, "connecting_line", line_patch, intents);
+                    }
+                } else {
+                    push_series_field(gs, sel_idx, apply_all, "connecting_line", Value::Null, intents);
+                }
             },
         );
     }

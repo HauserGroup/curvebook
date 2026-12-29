@@ -277,6 +277,9 @@ pub fn handle_list_toolsets(state: &McpServerState, args: &Map<String, Value>) -
         None => String::from("compact"),
     };
     let full_detail = detail == "full";
+    if !include_tools && full_detail {
+        return Err(ToolCallError::InvalidParams(String::from("`detail: \"full\"` applies only when `include_tools` is true")));
+    }
 
     let reg = registry();
     let enabled = state.enabled_toolsets();
@@ -428,6 +431,9 @@ fn collect_requested_groups(args: &Map<String, Value>) -> Result<RequestedToolse
         && !raw_arr.is_null()
     {
         let arr = raw_arr.as_array().ok_or_else(|| ToolCallError::InvalidParams(String::from("parameter \"groups\" must be an array")))?;
+        if arr.is_empty() {
+            return Err(ToolCallError::InvalidParams(String::from("parameter \"groups\" must not be empty")));
+        }
         for (idx, item) in arr.iter().enumerate() {
             let s = item.as_str().ok_or_else(|| ToolCallError::InvalidParams(format!("groups[{idx}] must be a string")))?;
             push_group_token(s, &mut selected, &mut include_gui)?;

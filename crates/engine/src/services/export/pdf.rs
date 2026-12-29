@@ -104,6 +104,11 @@ pub(super) fn export_pdf_artifact(
     context: &str,
 ) -> Result<ExportedArtifact, EngineError> {
     let PdfExportParams { options, all_graphs, sheet_ids, strict } = *params;
+    if all_graphs && (sheet_ids.is_some() || !matches!(target, ExportTarget::AutoOrExplicit(None))) {
+        return Err(EngineError::with_code(ErrorCode::BadInput, "PDF export `all_graphs: true` cannot be combined with `sheet_id` or `sheet_ids`")
+            .with_remediation("Omit `sheet_id` and `sheet_ids` when exporting all graphs, or set `all_graphs: false`.")
+            .with_details(json!({ "pointer": "/all_graphs" })));
+    }
     let render_ctx = PdfPageRenderCtx { options, strict, typography, cancelled, context };
     if let Some(ids) = sheet_ids {
         if ids.is_empty() {

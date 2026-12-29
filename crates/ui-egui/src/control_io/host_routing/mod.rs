@@ -18,7 +18,8 @@ pub(crate) use command_routes::build_table_context_params;
 pub use command_routes::{HostCommandRoute, HostDialogOpener, match_routed_host_shortcut, open_host_dialog, resolve_host_command_route};
 pub(crate) use context_params::{
     build_brush_point_params, build_brush_point_params_for_doc, build_canvas_preset_params, build_shared_sheet_engine_params,
-    cycling_ui_command_params, default_info_create_params, shared_engine_to_ui_route, sort_rows_has_explicit_scope, ui_command_sheet_target,
+    build_sort_rows_params_validated, cycling_ui_command_params, default_info_create_params, shared_engine_to_ui_route, sort_rows_has_explicit_scope,
+    ui_command_sheet_target,
 };
 pub use context_params::{build_sort_rows_params, contextual_command_params};
 pub use modal_commit::commit_active_modal_dialog;
@@ -133,6 +134,25 @@ mod tests {
             crate::egui_shell::command_palette::PaletteCommandRoute::UiCommand { ref command_id, ref params }
                 if command_id == "ui.canvas.applyPreset"
                     && params["preset"] == json!("SingleColumn88mm")
+                    && params["resize_mode"] == json!("KeepTypographyPt")
+        ));
+
+        let layout_route = resolve_host_command_route(&app, None, "layout.applyCanvasPreset")?;
+        assert!(matches!(
+            layout_route,
+            HostCommandRoute::UiCommand { ref ui_command_id, ref params }
+                if ui_command_id == "ui.canvas.applyPreset"
+                    && params["preset"] == json!("DoubleColumn180mm")
+                    && params["resize_mode"] == json!("KeepTypographyPt")
+        ));
+
+        let layout_palette_route = crate::egui_shell::command_palette::resolve_shell_command_route(&app, "layout.applyCanvasPreset", false)
+            .ok_or("missing shell palette route for layout.applyCanvasPreset")?;
+        assert!(matches!(
+            layout_palette_route,
+            crate::egui_shell::command_palette::PaletteCommandRoute::UiCommand { ref command_id, ref params }
+                if command_id == "ui.canvas.applyPreset"
+                    && params["preset"] == json!("DoubleColumn180mm")
                     && params["resize_mode"] == json!("KeepTypographyPt")
         ));
         Ok(())

@@ -12,8 +12,9 @@ use super::{
     BatchExportSpec, BatchInputSpec, MAX_BATCH_EXPORTS, MAX_BATCH_INPUTS, MAX_SCRIPT_COMMANDS, ParsedCommand, ParsedManifest, resource_limit_error,
 };
 use crate::cmd_convert::{
-    AdvancedExportOptions, CliExportApplicabilityInput, MAX_RASTER_DPI, MIN_RASTER_DPI, detect_export_format_from_path_with_policy,
+    AdvancedExportOptions, CliExportApplicabilityInput, ExportFormat, MAX_RASTER_DPI, MIN_RASTER_DPI, detect_export_format_from_path_with_policy,
     parse_export_format, parse_pdf_color_space, parse_pdf_version, parse_tiff_compression, validate_cli_export_option_applicability,
+    validate_export_extension_matches_format,
 };
 use crate::error::CliError;
 use crate::sandbox::PathResolver;
@@ -72,15 +73,22 @@ fn parse_command_value(index: usize, val: Value, resolver: &PathResolver) -> Res
 }
 
 fn extract_cmd_name(map: &Map<String, Value>, line_label: usize) -> Result<String, CliError> {
+    let mut found: Option<(&str, String)> = None;
     for key in ["cmd", "command", "method"] {
         if let Some(val) = map.get(key) {
+            if val.is_null() {
+                continue;
+            }
             let Some(name) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
                 return Err(CliError::Schema(format!("command #{line_label} `{key}` must be a non-empty string")));
             };
-            return Ok(name.to_owned());
+            if let Some((first_key, _)) = &found {
+                return Err(CliError::Schema(format!("command #{line_label} cannot specify both `{first_key}` and `{key}`")));
+            }
+            found = Some((key, name.to_owned()));
         }
     }
-    Err(CliError::Schema(format!("command #{line_label} must contain `cmd`, `command`, or `method`")))
+    found.map(|(_, name)| name).ok_or_else(|| CliError::Schema(format!("command #{line_label} must contain `cmd`, `command`, or `method`")))
 }
 
 pub(super) fn parse_batch_manifest(raw_text: &str, resolver: &PathResolver) -> Result<ParsedManifest, CliError> {
@@ -155,8 +163,11 @@ pub(super) fn parse_manifest_inputs(val: Option<&Value>, resolver: &PathResolver
         let raw_path = opt_obj_str(obj, &["csv", "tsv", "path", "file"], &context)?
             .ok_or_else(|| CliError::Schema(format!("{context} requires a string `csv` (or `path`) field")))?;
         let csv_path = resolver.resolve(raw_path)?;
+        let is_tsv_hint = obj.get("tsv").is_some_and(|v| !v.is_null())
+            || csv_path.extension().and_then(std::ffi::OsStr::to_str).is_some_and(|ext| ext.eq_ignore_ascii_case("tsv"));
         out.push(BatchInputSpec {
             csv_path,
+            is_tsv_hint,
             sheet: opt_obj_str(obj, &["sheet", "sheet_id", "sheetId"], &context)?.map(str::to_owned),
             kind: opt_obj_str(obj, &["kind", "table_kind", "tableKind"], &context)?.map(str::to_owned),
             subcolumn_mode: opt_obj_str(obj, &["subcolumn_mode", "subcolumnMode"], &context)?.map(str::to_owned),
@@ -229,29 +240,50 @@ fn parse_single_export_entry(idx: usize, item: &Value, resolver: &PathResolver) 
     let out_path = resolver.resolve(raw_out)?;
     let policy = resolver.to_engine_policy();
     let out_str = out_path.to_string_lossy();
-    let format = match obj.get("format") {
-        Some(Value::String(s)) => parse_export_format(s).map_err(cli_error_as_schema)?,
-        None | Some(Value::Null) => detect_export_format_from_path_with_policy(&policy, &out_str).map_err(cli_error_as_schema)?,
+    let (format, explicit_format) = match obj.get("format") {
+        Some(Value::String(s)) => (parse_export_format(s).map_err(cli_error_as_schema)?, true),
+        None | Some(Value::Null) => (detect_export_format_from_path_with_policy(&policy, &out_str).map_err(cli_error_as_schema)?, false),
         Some(_) => return Err(CliError::Schema(format!("manifest `exports[{idx}].format` must be a string"))),
     };
+    if explicit_format {
+        validate_export_extension_matches_format(&out_path, format).map_err(cli_error_as_schema)?;
+    }
+    let sheet = opt_obj_str(obj, &["sheet", "sheet_id", "sheetId"], &context)?.map(str::to_owned);
+    if sheet.is_some()
+        && matches!(
+            format,
+            ExportFormat::CurveBook | ExportFormat::CurveBookDir | ExportFormat::Cbtemplate | ExportFormat::Pzfx | ExportFormat::ExternalArchive
+        )
+    {
+        return Err(CliError::Schema(format!(
+            "{context} `sheet` is not supported for whole-project `{}` exports (only single-sheet or report formats support `sheet`)",
+            format.as_str()
+        )));
+    }
     let dpi = parse_export_dpi(idx, obj.get("dpi"))?;
     let pretty = parse_export_pretty(idx, obj.get("pretty"))?;
     let experimental = parse_export_experimental(idx, obj.get("experimental"))?;
-    let tab_index = parse_export_tab_index(idx, obj.get("tab_index").or_else(|| obj.get("tabIndex")))?;
-    let pdf_version_val = obj.get("pdf_version").or_else(|| obj.get("pdfVersion"));
+    let tab_index_val = opt_obj_alias_val(obj, "tab_index", "tabIndex", &context)?;
+    let tab_index = parse_export_tab_index(idx, tab_index_val)?;
+    let pdf_version_val = opt_obj_alias_val(obj, "pdf_version", "pdfVersion", &context)?;
     let pdf_version = parse_export_pdf_version(idx, pdf_version_val)?;
-    let ttf_font_path = parse_export_ttf_font(idx, obj.get("ttf_font").or_else(|| obj.get("ttfFont")), resolver)?;
+    let ttf_font_val = opt_obj_alias_val(obj, "ttf_font", "ttfFont", &context)?;
+    let ttf_font_path = parse_export_ttf_font(idx, ttf_font_val, resolver)?;
+    let transparent_bg_opt = parse_export_opt_bool(idx, "transparent_bg", obj.get("transparent_bg"))?;
+    let grayscale_opt = parse_export_opt_bool(idx, "grayscale", obj.get("grayscale"))?;
+    let svg_outline_text_opt = parse_export_opt_bool(idx, "svg_outline_text", obj.get("svg_outline_text"))?;
+    let pdf_outline_text_opt = parse_export_opt_bool(idx, "pdf_outline_text", obj.get("pdf_outline_text"))?;
     let advanced = AdvancedExportOptions {
-        transparent_bg: parse_export_bool_default(idx, "transparent_bg", obj.get("transparent_bg"), false)?,
-        grayscale: parse_export_bool_default(idx, "grayscale", obj.get("grayscale"), false)?,
+        transparent_bg: transparent_bg_opt.unwrap_or(false),
+        grayscale: grayscale_opt.unwrap_or(false),
         jpeg_quality: parse_export_u8_bounded(idx, "jpeg_quality", obj.get("jpeg_quality"), 1, 100)?,
         tiff_compression: parse_export_tiff_compression(idx, obj.get("tiff_compression"))?,
         width_px: parse_export_u32_bounded(idx, "width_px", obj.get("width_px"), 1, MAX_RASTER_DIM_PX)?,
         height_px: parse_export_u32_bounded(idx, "height_px", obj.get("height_px"), 1, MAX_RASTER_DIM_PX)?,
         pdf_color_space: parse_export_pdf_color_space(idx, obj.get("pdf_color_space"))?,
         svg_precision: parse_export_u8_bounded(idx, "svg_precision", obj.get("svg_precision"), 1, 8)?,
-        svg_outline_text: parse_export_bool_default(idx, "svg_outline_text", obj.get("svg_outline_text"), false)?,
-        pdf_outline_text: parse_export_bool_default(idx, "pdf_outline_text", obj.get("pdf_outline_text"), false)?,
+        svg_outline_text: svg_outline_text_opt.unwrap_or(false),
+        pdf_outline_text: pdf_outline_text_opt.unwrap_or(false),
         tidy: parse_export_opt_bool(idx, "tidy", obj.get("tidy"))?,
         strict: parse_export_bool_default(idx, "strict", obj.get("strict"), false)?,
         pdf_version_explicit: pdf_version_val.is_some_and(|v| !v.is_null()),
@@ -266,22 +298,15 @@ fn parse_single_export_entry(idx: usize, item: &Value, resolver: &PathResolver) 
         pdf_version,
         has_ttf_font: ttf_font_path.is_some(),
         experimental: experimental_explicit,
+        transparent_bg_explicit: transparent_bg_opt.is_some(),
+        grayscale_explicit: grayscale_opt.is_some(),
+        svg_outline_text_explicit: svg_outline_text_opt.is_some(),
+        pdf_outline_text_explicit: pdf_outline_text_opt.is_some(),
         advanced: &advanced,
     })
     .map_err(cli_error_as_schema)?;
 
-    Ok(BatchExportSpec {
-        out_path,
-        format,
-        sheet: opt_obj_str(obj, &["sheet", "sheet_id", "sheetId"], &context)?.map(str::to_owned),
-        dpi,
-        pretty,
-        experimental,
-        tab_index,
-        pdf_version,
-        ttf_font_path,
-        advanced,
-    })
+    Ok(BatchExportSpec { out_path, format, sheet, dpi, pretty, experimental, tab_index, pdf_version, ttf_font_path, advanced })
 }
 
 fn parse_export_bool_default(idx: usize, field: &str, val: Option<&Value>, default: bool) -> Result<bool, CliError> {
@@ -439,15 +464,30 @@ fn cli_error_as_schema(err: CliError) -> CliError {
     }
 }
 
+fn opt_obj_alias_val<'a>(obj: &'a Map<String, Value>, canonical: &str, alias: &str, context: &str) -> Result<Option<&'a Value>, CliError> {
+    let a = obj.get(canonical).filter(|v| !v.is_null());
+    let b = obj.get(alias).filter(|v| !v.is_null());
+    if a.is_some() && b.is_some() {
+        return Err(CliError::Schema(format!("{context} cannot specify both `{canonical}` and `{alias}`")));
+    }
+    Ok(a.or(b))
+}
+
 fn opt_obj_str<'a>(obj: &'a Map<String, Value>, keys: &[&str], context: &str) -> Result<Option<&'a str>, CliError> {
+    let mut found: Option<(&str, &'a str)> = None;
     for key in keys {
         if let Some(val) = obj.get(*key) {
             match val {
-                Value::String(s) => return Ok(Some(s.as_str())),
+                Value::String(s) => {
+                    if let Some((first_key, _)) = found {
+                        return Err(CliError::Schema(format!("{context} cannot specify both `{first_key}` and `{key}`")));
+                    }
+                    found = Some((*key, s.as_str()));
+                }
                 Value::Null => continue,
                 _ => return Err(CliError::Schema(format!("{context} field `{key}` must be a string"))),
             }
         }
     }
-    Ok(None)
+    Ok(found.map(|(_, s)| s))
 }

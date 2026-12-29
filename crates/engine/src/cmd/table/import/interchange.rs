@@ -102,8 +102,15 @@ fn finish_project_import_report(
 }
 
 pub(super) fn import_prism_with_params(ctx: &mut Ctx<'_>, p: ImportPrismParams) -> Result<CommandOutcome, EngineError> {
-    let merged_at = resolve_optional_merged_at(p.merged_at.as_deref())?;
+    let source_count = usize::from(p.path.is_some()) + usize::from(p.bytes_base64.is_some()) + usize::from(p.bytes.is_some());
+    if source_count > 1 {
+        return Err(EngineError::with_code(ErrorCode::BadInput, "table.importPrism accepts only one of `path`, `bytes_base64`, or `bytes`"));
+    }
     let merge = p.merge.unwrap_or(false);
+    if !merge && p.merged_at.is_some() {
+        return Err(crate::cmd::helpers::bad_input_ptr("/merged_at", "`merged_at` requires `merge: true`"));
+    }
+    let merged_at = resolve_optional_merged_at(p.merged_at.as_deref())?;
     let source_path = p.path.clone();
     let bytes = if let Some(path) = p.path.as_deref() {
         ctx.session.path_policy.read_binary_file(path, ".prism file", MAX_EXTERNAL_ARCHIVE_FILE_BYTES)?
@@ -258,8 +265,15 @@ pub struct ImportPzfxParams {
 }
 
 pub(crate) fn exec_import_pzfx(ctx: &mut Ctx<'_>, p: ImportPzfxParams) -> Result<CommandOutcome, EngineError> {
-    let merged_at = resolve_optional_merged_at(p.merged_at.as_deref())?;
+    let source_count = usize::from(p.xml.is_some()) + usize::from(p.path.is_some()) + usize::from(p.bytes_base64.is_some());
+    if source_count > 1 {
+        return Err(EngineError::with_code(ErrorCode::BadInput, "table.importPzfx accepts only one of `path`, `xml`, or `bytes_base64`"));
+    }
     let merge = p.merge.unwrap_or(false);
+    if !merge && p.merged_at.is_some() {
+        return Err(crate::cmd::helpers::bad_input_ptr("/merged_at", "`merged_at` requires `merge: true`"));
+    }
+    let merged_at = resolve_optional_merged_at(p.merged_at.as_deref())?;
     let source_path = p.path.clone();
     let report = if let Some(xml) = p.xml.as_deref() {
         check_inline_payload_len(xml.len(), MAX_XML_OPAQUE_BYTES, ".pzfx XML")?;
@@ -378,7 +392,115 @@ pub struct ImportXlsxParams {
     pub merged_at: Option<String>,
 }
 
-pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result<CommandOutcome, EngineError> {
+fn validate_xlsx_listing_only(p: &ImportXlsxParams) -> Result<(), EngineError> {
+    let checks: [(bool, &str, &str); 23] = [
+        (p.sheets.is_some(), "/sheets", "sheets"),
+        (p.sheet_indices.is_some(), "/sheet_indices", "sheet_indices"),
+        (p.table_name.is_some(), "/table_name", "table_name"),
+        (p.defined_name.is_some(), "/defined_name", "defined_name"),
+        (p.defined_name_scope.is_some(), "/defined_name_scope", "defined_name_scope"),
+        (p.include_totals_row.is_some(), "/include_totals_row", "include_totals_row"),
+        (p.link.is_some(), "/link", "link"),
+        (p.record_source_constants.is_some(), "/record_source_constants", "record_source_constants"),
+        (p.has_header.is_some(), "/has_header", "has_header"),
+        (p.header_rows.is_some(), "/header_rows", "header_rows"),
+        (p.has_row_titles.is_some(), "/has_row_titles", "has_row_titles"),
+        (p.archetype.is_some(), "/archetype", "archetype"),
+        (p.subcolumn_mode.is_some(), "/subcolumn_mode", "subcolumn_mode"),
+        (p.include_hidden.is_some(), "/include_hidden", "include_hidden"),
+        (p.merge.is_some(), "/merge", "merge"),
+        (p.title.is_some(), "/title", "title"),
+        (p.cell_range.is_some(), "/cell_range", "cell_range"),
+        (p.skip_rows.is_some(), "/skip_rows", "skip_rows"),
+        (p.fill_merged_cells.is_some(), "/fill_merged_cells", "fill_merged_cells"),
+        (p.split_by_column.is_some(), "/split_by_column", "split_by_column"),
+        (p.row_match.is_some(), "/row_match", "row_match"),
+        (p.extract_preamble_info.is_some(), "/extract_preamble_info", "extract_preamble_info"),
+        (p.merged_at.is_some(), "/merged_at", "merged_at"),
+    ];
+    for (present, ptr, name) in checks {
+        if present {
+            return Err(crate::cmd::helpers::bad_input_ptr(
+                ptr,
+                format!("`{name}` cannot be combined with `list_sheets: true` or `list_targets: true`"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+struct XlsxImportFlags {
+    keep_link: bool,
+    record_source_constants: bool,
+    has_header: bool,
+    header_rows: usize,
+}
+
+fn validate_xlsx_import_flags(p: &ImportXlsxParams, has_path: bool) -> Result<XlsxImportFlags, EngineError> {
+    if p.include_totals_row.is_some() && p.table_name.is_none() {
+        return Err(crate::cmd::helpers::bad_input_ptr("/include_totals_row", "`include_totals_row` requires `table_name`"));
+    }
+    if p.defined_name_scope.is_some() && p.defined_name.is_none() {
+        return Err(crate::cmd::helpers::bad_input_ptr("/defined_name_scope", "`defined_name_scope` requires `defined_name`"));
+    }
+    if p.include_hidden == Some(true) && (p.sheets.is_some() || p.sheet_indices.is_some() || p.table_name.is_some() || p.defined_name.is_some()) {
+        return Err(crate::cmd::helpers::bad_input_ptr(
+            "/include_hidden",
+            "`include_hidden: true` applies only when auto-selecting worksheets without explicit `sheets`, `sheet_indices`, `table_name`, or `defined_name`",
+        ));
+    }
+    if p.extract_preamble_info == Some(true) && p.skip_rows.unwrap_or(0) == 0 {
+        return Err(crate::cmd::helpers::bad_input_ptr("/extract_preamble_info", "`extract_preamble_info: true` requires `skip_rows > 0`"));
+    }
+    if p.record_source_constants == Some(true) && !has_path {
+        return Err(crate::cmd::helpers::bad_input_ptr("/record_source_constants", "`record_source_constants: true` requires a file `path`"));
+    }
+    if matches!((p.has_header, p.header_rows), (Some(false), Some(n)) if n > 0) {
+        return Err(crate::cmd::helpers::bad_input_ptr("/header_rows", "contradictory `has_header: false` and `header_rows > 0`"));
+    }
+    if matches!((p.has_header, p.header_rows), (Some(true), Some(0))) {
+        return Err(crate::cmd::helpers::bad_input_ptr("/header_rows", "contradictory `has_header: true` and `header_rows: 0`"));
+    }
+
+    let keep_link = p.link.unwrap_or(false);
+    let record_source_constants = p.record_source_constants.unwrap_or(keep_link);
+    if keep_link && !has_path {
+        return Err(EngineError::with_code(ErrorCode::BadInput, "table.importXlsx with `link: true` requires a file `path`")
+            .with_remediation("Provide a local `.xlsx` file `path` when creating a live link."));
+    }
+    if keep_link && p.split_by_column.is_some() {
+        return Err(EngineError::with_code(ErrorCode::BadInput, "table.importXlsx with `link: true` cannot be combined with `split_by_column`"));
+    }
+
+    let header_rows = match (p.has_header, p.header_rows) {
+        (Some(false), _) => 0,
+        (None, Some(0)) => 0,
+        (_, Some(n)) => n,
+        (Some(true) | None, None) => 1,
+    };
+    Ok(XlsxImportFlags { keep_link, record_source_constants, has_header: header_rows > 0, header_rows })
+}
+
+pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, mut p: ImportXlsxParams) -> Result<CommandOutcome, EngineError> {
+    let source_count = usize::from(p.path.is_some()) + usize::from(p.bytes_base64.is_some()) + usize::from(p.bytes.is_some());
+    if source_count > 1 {
+        return Err(EngineError::with_code(ErrorCode::BadInput, "table.importXlsx accepts only one of `path`, `bytes_base64`, or `bytes`"));
+    }
+    let list_targets = p.list_targets.unwrap_or(false);
+    let list_sheets = p.list_sheets.unwrap_or(false);
+    if list_targets && list_sheets {
+        return Err(crate::cmd::helpers::bad_input_ptr("/list_targets", "cannot combine `list_targets: true` and `list_sheets: true`"));
+    }
+    if list_targets || list_sheets {
+        validate_xlsx_listing_only(&p)?;
+    }
+    let merge = p.merge.unwrap_or(false);
+    if !merge && p.merged_at.is_some() {
+        return Err(crate::cmd::helpers::bad_input_ptr("/merged_at", "`merged_at` requires `merge: true`"));
+    }
+    if merge && p.title.is_some() {
+        return Err(crate::cmd::helpers::bad_input_ptr("/title", "`title` sets the project title and cannot be combined with `merge: true`"));
+    }
     let merged_at = resolve_optional_merged_at(p.merged_at.as_deref())?;
     let source_path = p.path.clone();
     if let Some(ref title) = p.title {
@@ -391,7 +513,7 @@ pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result
         ctx.session.path_policy.read_binary_file(path, "workbook", MAX_ARCHIVE_FILE_BYTES)?
     } else if let Some(b64) = p.bytes_base64.as_deref() {
         decode_base64(b64)?
-    } else if let Some(raw_bytes) = p.bytes {
+    } else if let Some(raw_bytes) = p.bytes.take() {
         check_inline_payload_len(raw_bytes.len(), MAX_ARCHIVE_FILE_BYTES, "workbook")?;
         raw_bytes
     } else {
@@ -399,7 +521,7 @@ pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result
             .with_remediation("Supply a `.xlsx` file `path`, `bytes_base64`, or `bytes`."));
     };
 
-    if p.list_targets.unwrap_or(false) {
+    if list_targets {
         let targets = inspect_xlsx_targets(&bytes)?;
         return Ok(CommandOutcome::read_only(
             "table.importXlsx",
@@ -420,7 +542,7 @@ pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result
         ));
     }
 
-    if p.list_sheets.unwrap_or(false) {
+    if list_sheets {
         let sheets = list_xlsx_sheets(&bytes)?;
         return Ok(CommandOutcome::read_only(
             "table.importXlsx",
@@ -432,23 +554,8 @@ pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result
         ));
     }
 
-    let keep_link = p.link.unwrap_or(false);
-    let record_source_constants = p.record_source_constants.unwrap_or(keep_link);
-    if keep_link && source_path.is_none() {
-        return Err(EngineError::with_code(ErrorCode::BadInput, "table.importXlsx with `link: true` requires a file `path`")
-            .with_remediation("Provide a local `.xlsx` file `path` when creating a live link."));
-    }
-    if keep_link && p.split_by_column.is_some() {
-        return Err(EngineError::with_code(ErrorCode::BadInput, "table.importXlsx with `link: true` cannot be combined with `split_by_column`"));
-    }
-
-    let effective_header_rows = match (p.has_header, p.header_rows) {
-        (Some(false), _) => 0,
-        (None, Some(0)) => 0,
-        (_, Some(n)) => n.max(1),
-        (Some(true) | None, None) => 1,
-    };
-    let has_header = effective_header_rows > 0;
+    let XlsxImportFlags { keep_link, record_source_constants, has_header, header_rows: effective_header_rows } =
+        validate_xlsx_import_flags(&p, source_path.is_some())?;
     let header_rows = effective_header_rows;
     let table_kind = p.archetype.as_deref().map(parse_table_kind).transpose()?;
     let subcolumn_mode = parse_subcolumn_mode(p.subcolumn_mode.as_ref(), None, table_kind)?;

@@ -712,7 +712,7 @@ Registered commands: 153
 - **Menu:** `Change/Remove Constant`
 - **Summary:** Remove a named constant from an InfoSheet and recalculate dependents.
 - **Beginner note:** Deletes a constant from an InfoSheet and re-evaluates any sheets that depended on it.
-- **Parameters:** `if_exists` (boolean|null), `name*` (string), `sheet_id*` (string)
+- **Parameters:** `if_exists` (boolean|null), `name*` (string), `sheet_id` (string|null)
 
 ### `info.setConstant` — Set Info Constant
 
@@ -720,7 +720,7 @@ Registered commands: 153
 - **Menu:** `Change/Set Constant`
 - **Summary:** Create or update a named InfoSheet constant and recalculate dependents.
 - **Beginner note:** Sets a hookable constant (number, date, or text with optional units) used by formulas, fits, and graph titles.
-- **Parameters:** `kind` (string|null), `name*` (string), `sheet_id*` (string), `units` (string|null), `value*` (any)
+- **Parameters:** `kind` (string|null), `name*` (string), `sheet_id` (string|null), `units` (string|null), `value*` (any)
 
 ### `info.setNote` — Set Info Note
 
@@ -728,7 +728,7 @@ Registered commands: 153
 - **Menu:** `Change/Edit Note`
 - **Summary:** Set or append markdown notes on an InfoSheet.
 - **Beginner note:** Updates experiment notes on an InfoSheet (or the InfoSheet linked to a given DataSheet ID).
-- **Parameters:** `append` (boolean|null), `sheet_id*` (string), `text*` (string)
+- **Parameters:** `append` (boolean|null), `sheet_id` (string|null), `text*` (string)
 
 ## Analysis & Reports (`analysis`)
 

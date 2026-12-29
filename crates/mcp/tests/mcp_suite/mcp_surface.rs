@@ -811,7 +811,7 @@ fn mcp_consumed_command_schemas_preserve_nullable_open_maps_and_deprecated_alias
     assert_eq!(find_schema("graph.setAxes").get("additionalProperties"), Some(&json!(true)));
     assert_eq!(find_schema("analysis.updateParams").pointer("/properties/title/type"), Some(&json!(["string", "null"])));
     assert_eq!(find_schema("analysis.updateParams").get("additionalProperties"), Some(&json!(true)));
-    assert_eq!(find_schema("analyze.run").get("additionalProperties"), Some(&json!(true)));
+    assert_eq!(find_schema("analyze.run").get("additionalProperties"), Some(&json!(false)));
     assert_eq!(find_schema("graph.setSpec").get("additionalProperties"), Some(&json!(true)));
     let create_data = find_schema("sheet.createData");
     assert!(create_data.get("x-deprecated-aliases").is_none() && create_data.get("x-aliases").is_none());

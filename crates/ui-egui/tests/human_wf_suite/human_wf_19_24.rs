@@ -589,7 +589,7 @@ fn wf22_human_pca_clustering_glm_volcano_format_points() -> TestRes {
     }
     let pca_val = serde_json::to_value(AnalysisKind::Multivariate(MultivariateSpec::Pca {
         standardize: false,
-        parallel_analysis_seed: Some(7),
+        parallel_analysis_seed: Some(42),
         pcr_outcome_column: None,
         retention_rule: Default::default(),
         emit_extra_matrices: false,
@@ -604,10 +604,10 @@ fn wf22_human_pca_clustering_glm_volcano_format_points() -> TestRes {
         .scalar("PC1 variance proportion", None, 1e-6, 1e-6),
     )?;
     let clust_val = serde_json::to_value(AnalysisKind::Multivariate(MultivariateSpec::Clustering {
-        k_means_k: Some(3),
+        k_means_k: None,
         distance: Default::default(),
         linkage: ClusterLinkage::Complete,
-        k_sweep_max: Some(6),
+        k_sweep_max: None,
         consensus_optimal_k: false,
         kmeans_algorithm: Default::default(),
         cluster_direction: Default::default(),

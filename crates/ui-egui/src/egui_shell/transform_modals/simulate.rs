@@ -85,7 +85,7 @@ pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformMod
     let mut changed = false;
 
     const SIMULATE_PRESETS: [(&str, &str); 8] = [
-        ("hill_4pl", "4PL Sigmoidal"),
+        ("log_agonist_vs_response_4pl", "4PL Sigmoidal"),
         ("hill_3pl", "3PL Sigmoidal"),
         ("linear", "Linear"),
         ("quadratic", "Quadratic"),
@@ -94,6 +94,10 @@ pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformMod
         ("gaussian", "Gaussian"),
         ("sine", "Sine"),
     ];
+    let preset_matches = |draft: &str, preset_id: &str| -> bool {
+        let trimmed = draft.trim();
+        trimmed.eq_ignore_ascii_case(preset_id) || (preset_id == "log_agonist_vs_response_4pl" && trimmed.eq_ignore_ascii_case("hill_4pl"))
+    };
 
     let is_column_mode = matches!(state.simulate.simulation_mode, Some(SimulationMode::Column(_)));
     let is_contingency_mode = matches!(state.simulate.simulation_mode, Some(SimulationMode::Contingency2x2(_)));
@@ -134,13 +138,12 @@ pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformMod
     form.section_title("Equation Preset & Curve Expression");
     let eq_items = SIMULATE_PRESETS
         .map(|(eq_id, lbl)| RadioItem::new(format!("edit.transform.simulate.equation.{eq_id}"), lbl, eq_id).with_enablement(xy_en.clone()));
-    if let Some(eq_id) = form.radio_grid(eq_items, |eq| state.simulate.equation_id_draft.trim().eq_ignore_ascii_case(eq)) {
+    if let Some(eq_id) = form.radio_grid(eq_items, |eq| preset_matches(&state.simulate.equation_id_draft, eq)) {
         choose_simulate_preset(&mut state.simulate, eq_id, &app.locale_preset);
         changed = true;
     }
 
-    let matched_preset_label =
-        SIMULATE_PRESETS.iter().find(|(id, _)| state.simulate.equation_id_draft.trim().eq_ignore_ascii_case(id)).map(|(_, lbl)| *lbl);
+    let matched_preset_label = SIMULATE_PRESETS.iter().find(|(id, _)| preset_matches(&state.simulate.equation_id_draft, id)).map(|(_, lbl)| *lbl);
     form.ui.add_space(tokens.metrics.space_xs);
     form.horizontal_wrapped(|row| {
         row.ui.label("Model or Custom Equation:");

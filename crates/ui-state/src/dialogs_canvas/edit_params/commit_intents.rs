@@ -309,10 +309,6 @@ impl EditAnalysisParametersState {
         map.insert(String::from("experimental_unit"), json!(spec.experimental_unit));
         map.insert(String::from("target_estimand"), json!(spec.target_estimand));
         map.insert(String::from("study_intent"), json!(spec.study_intent));
-        if matches!(spec.kind, AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { .. })) {
-            map.insert(String::from("correlation_all_pairs"), json!(self.mv_corr.correlation_all_pairs));
-            map.insert(String::from("correlation_heatmap"), json!(self.mv_corr.correlation_heatmap));
-        }
         if matches!(spec.kind, AnalysisKind::Multivariate(MultivariateSpec::Pca { .. })) {
             map.insert(String::from("pcr_outcome_column"), json!(self.mv_corr.pcr_outcome_column));
         }

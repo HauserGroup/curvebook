@@ -135,6 +135,10 @@ pub(super) fn render_descriptive_design(
                                 state.desc_prev_normality_flags = Some((d.run_normality_battery, d.emit_qq_tabs));
                                 ds.run_normality_battery = true;
                                 ds.emit_qq_tabs = true;
+                                ds.custom_upper_percentile = None;
+                                ds.hypothetical_value = None;
+                                ds.bootstrap_ci = None;
+                                ds.significant_digits = None;
                             } else if let Some((prev_norm, prev_qq)) = state.desc_prev_normality_flags.take() {
                                 ds.run_normality_battery = prev_norm;
                                 ds.emit_qq_tabs = prev_qq;
@@ -755,8 +759,12 @@ pub(super) fn render_row_statistics_design(
         edit_analysis_draft(spec, intents, |ak| {
             if let AnalysisKind::RowStatistics(r) = ak {
                 r.summary = kind;
-                if kind == RowSummaryKind::MedianPercentiles && r.upper_percentile.is_none() {
-                    r.upper_percentile = Some(90.0);
+                if kind == RowSummaryKind::MedianPercentiles {
+                    if r.upper_percentile.is_none() {
+                        r.upper_percentile = Some(90.0);
+                    }
+                } else {
+                    r.upper_percentile = None;
                 }
             }
         });

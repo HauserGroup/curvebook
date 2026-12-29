@@ -125,6 +125,24 @@ pub(super) fn exec_spec(session: &mut Session, spec: &AnalysisSpec) -> ResultShe
     session.document().result_sheet(&id).unwrap_or_else(|| panic!("missing result sheet `{id}`")).clone()
 }
 
+/// Verify that `analysis.run` refuses an inapplicable option combination (`same-everywhere`), then
+/// execute the same spec as a pre-existing saved legacy `ResultSheet` via `project.recalculate`
+/// so `honest-methods` still guards methods-report honesty on legacy `.curvebook` files.
+pub(super) fn exec_legacy_saved_spec(session: &mut Session, spec: &AnalysisSpec) -> (Session, ResultSheet) {
+    let id = spec.id.clone();
+    let err = session
+        .execute("analysis.run", json!({ "spec": spec, "overwrite": true }))
+        .expect_err(&format!("expected `analysis.run` to refuse legacy inapplicable spec `{id}`"));
+    assert_eq!(err.code, curvebook_doc::ErrorCode::BadInput, "expected BadInput for `{id}`, got: {err:?}");
+    let mut doc = session.document().clone();
+    let rs = ResultSheet::new(spec.clone()).unwrap_or_else(|e| panic!("build legacy ResultSheet `{id}`: {e}"));
+    doc.add_result_sheet(rs).unwrap_or_else(|e| panic!("add legacy ResultSheet `{id}`: {e}"));
+    let mut legacy_session = Session::from_document(doc);
+    ok_cmd(&mut legacy_session, "project.recalculate", json!({}));
+    let sheet = legacy_session.document().result_sheet(&id).unwrap_or_else(|| panic!("missing recalculated result sheet `{id}`")).clone();
+    (legacy_session, sheet)
+}
+
 pub(super) fn exec_spec_allow_failed(session: &mut Session, spec: &AnalysisSpec) -> ResultSheet {
     let id = spec.id.clone();
     ok_cmd(session, "analysis.run", json!({ "spec": spec, "overwrite": true, "allow_failed": true }));

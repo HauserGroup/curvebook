@@ -326,7 +326,7 @@ impl Default for SimulateDistributionsDialogState {
     fn default() -> Self {
         Self {
             n_rows: 30,
-            seed: 42,
+            seed: 1,
             use_multiple_variables: false,
             title: String::from("Simulated Distributions"),
             columns: vec![SimulatedDistColumnDraft::default()],

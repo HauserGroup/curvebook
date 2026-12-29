@@ -226,13 +226,31 @@ fn rename_key_if_present(obj: &mut serde_json::Map<String, serde_json::Value>, o
     Some((old_key.to_owned(), canonical_key.to_owned()))
 }
 
+fn rename_key_if_present_strict(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    old_key: &str,
+    canonical_key: &str,
+) -> Result<Option<(String, String)>, FormatError> {
+    if old_key == canonical_key || !obj.contains_key(old_key) {
+        return Ok(None);
+    }
+    if obj.contains_key(canonical_key) {
+        return Err(FormatError::Json(format!("conflicting duplicate fields `{old_key}` and `{canonical_key}` (provide only `{canonical_key}`)")));
+    }
+    if let Some(val) = obj.remove(old_key) {
+        obj.insert(canonical_key.to_owned(), val);
+    }
+    Ok(Some((old_key.to_owned(), canonical_key.to_owned())))
+}
+
 fn normalize_command_params_recursive(
     command_id: &str,
     path: &mut Vec<String>,
     kind: Option<&str>,
     val: &mut serde_json::Value,
     hits: &mut Vec<(String, String)>,
-) {
+    strict_conflicts: bool,
+) -> Result<(), FormatError> {
     match val {
         serde_json::Value::Object(obj) => {
             let path_refs: Vec<&str> = path.iter().map(String::as_str).collect();
@@ -241,38 +259,46 @@ fn normalize_command_params_recursive(
             // (such as `"color" -> "stroke_color"` on `shape` annotations) resolve in one pass.
             let pre_keys: Vec<String> = obj.keys().cloned().collect();
             for key in pre_keys {
-                if canonical_command_param_alias(command_id, &path_refs, kind, &key) == Some("kind")
-                    && let Some(pair) = rename_key_if_present(obj, &key, "kind")
-                {
-                    hits.push(pair);
+                if canonical_command_param_alias(command_id, &path_refs, kind, &key) == Some("kind") {
+                    let pair =
+                        if strict_conflicts { rename_key_if_present_strict(obj, &key, "kind")? } else { rename_key_if_present(obj, &key, "kind") };
+                    if let Some(pair) = pair {
+                        hits.push(pair);
+                    }
                 }
             }
             let local_kind = extract_object_kind(obj).map(str::to_owned);
             let eff_kind = local_kind.as_deref().or(kind);
             let keys: Vec<String> = obj.keys().cloned().collect();
             for key in keys {
-                if let Some(canonical) = canonical_command_param_alias(command_id, &path_refs, eff_kind, &key)
-                    && let Some(pair) = rename_key_if_present(obj, &key, canonical)
-                {
-                    hits.push(pair);
+                if let Some(canonical) = canonical_command_param_alias(command_id, &path_refs, eff_kind, &key) {
+                    let pair = if strict_conflicts {
+                        rename_key_if_present_strict(obj, &key, canonical)?
+                    } else {
+                        rename_key_if_present(obj, &key, canonical)
+                    };
+                    if let Some(pair) = pair {
+                        hits.push(pair);
+                    }
                 }
             }
             let next_keys: Vec<String> = obj.keys().cloned().collect();
             for child_key in next_keys {
                 if let Some(child_val) = obj.get_mut(&child_key) {
                     path.push(child_key);
-                    normalize_command_params_recursive(command_id, path, eff_kind, child_val, hits);
+                    normalize_command_params_recursive(command_id, path, eff_kind, child_val, hits, strict_conflicts)?;
                     path.pop();
                 }
             }
         }
         serde_json::Value::Array(items) => {
             for item in items {
-                normalize_command_params_recursive(command_id, path, kind, item, hits);
+                normalize_command_params_recursive(command_id, path, kind, item, hits, strict_conflicts)?;
             }
         }
         _ => {}
     }
+    Ok(())
 }
 
 /// Normalize deprecated parameter spellings in a command's `params` JSON object in place,
@@ -280,8 +306,15 @@ fn normalize_command_params_recursive(
 pub fn normalize_command_params_in_place(command_id: &str, params: &mut serde_json::Value) -> Vec<(String, String)> {
     let mut hits = Vec::new();
     let mut path = Vec::new();
-    normalize_command_params_recursive(command_id, &mut path, None, params, &mut hits);
+    let _ = normalize_command_params_recursive(command_id, &mut path, None, params, &mut hits, false);
     hits
+}
+
+fn normalize_command_params_strict(command_id: &str, params: &mut serde_json::Value) -> Result<Vec<(String, String)>, FormatError> {
+    let mut hits = Vec::new();
+    let mut path = Vec::new();
+    normalize_command_params_recursive(command_id, &mut path, None, params, &mut hits, true)?;
+    Ok(hits)
 }
 
 fn migrate_journal_command_v1_to_v2(command_json: &mut serde_json::Value) -> Result<(), FormatError> {
@@ -323,9 +356,9 @@ fn normalize_manifest_section(
     section_name: &str,
     resolver: fn(&str) -> Option<&'static str>,
     warnings: &mut Vec<String>,
-) {
+) -> Result<(), FormatError> {
     let Some(items) = arr.and_then(serde_json::Value::as_array_mut) else {
-        return;
+        return Ok(());
     };
     for (idx, item) in items.iter_mut().enumerate() {
         let Some(obj) = item.as_object_mut() else {
@@ -334,12 +367,14 @@ fn normalize_manifest_section(
         let keys: Vec<String> = obj.keys().cloned().collect();
         for key in keys {
             if let Some(canonical) = resolver(&key)
-                && let Some((old, canon)) = rename_key_if_present(obj, &key, canonical)
+                && let Some((old, canon)) = rename_key_if_present_strict(obj, &key, canonical)
+                    .map_err(|err| FormatError::Json(format!("batch manifest `{section_name}[{idx}]`: {err}")))?
             {
                 warnings.push(format!("batch manifest `{section_name}[{idx}].{old}` is deprecated; use `{canon}` instead"));
             }
         }
     }
+    Ok(())
 }
 
 /// Upgrade deprecated section keys and command parameter aliases inside a `curvebook.batch.v1`
@@ -351,9 +386,9 @@ pub fn normalize_batch_manifest_v1_with_warnings(manifest: &mut serde_json::Valu
     };
 
     let mut warnings = Vec::new();
-    normalize_manifest_section(root.get_mut("inputs"), "inputs", canonical_batch_input_key, &mut warnings);
-    normalize_manifest_section(root.get_mut("exports"), "exports", canonical_batch_export_key, &mut warnings);
-    normalize_manifest_section(root.get_mut("commands"), "commands", canonical_batch_command_key, &mut warnings);
+    normalize_manifest_section(root.get_mut("inputs"), "inputs", canonical_batch_input_key, &mut warnings)?;
+    normalize_manifest_section(root.get_mut("exports"), "exports", canonical_batch_export_key, &mut warnings)?;
+    normalize_manifest_section(root.get_mut("commands"), "commands", canonical_batch_command_key, &mut warnings)?;
 
     if let Some(commands) = root.get_mut("commands").and_then(serde_json::Value::as_array_mut) {
         for (idx, entry) in commands.iter_mut().enumerate() {
@@ -364,7 +399,9 @@ pub fn normalize_batch_manifest_v1_with_warnings(manifest: &mut serde_json::Valu
                 continue;
             };
             if let Some(params) = obj.get_mut("params") {
-                for (old, canon) in normalize_command_params_in_place(&cmd_id, params) {
+                for (old, canon) in normalize_command_params_strict(&cmd_id, params)
+                    .map_err(|err| FormatError::Json(format!("batch manifest `commands[{idx}]` (`{cmd_id}`): {err}")))?
+                {
                     warnings.push(format!("batch manifest `commands[{idx}]` (`{cmd_id}`) parameter `{old}` is deprecated; use `{canon}` instead"));
                 }
             }
@@ -382,7 +419,9 @@ pub fn normalize_batch_manifest_v1(manifest: &mut serde_json::Value) -> Result<(
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_PREFERENCES_FILE_BYTES, parse_preferences_json_with_warnings};
+    use serde_json::json;
+
+    use super::{BATCH_SCHEMA_V1, MAX_PREFERENCES_FILE_BYTES, normalize_batch_manifest_v1_with_warnings, parse_preferences_json_with_warnings};
     use crate::FormatError;
 
     #[test]
@@ -394,5 +433,29 @@ mod tests {
             matches!(err, FormatError::FileTooLarge { limit_bytes, .. } if limit_bytes == MAX_PREFERENCES_FILE_BYTES),
             "expected FileTooLarge, got {err:?}"
         );
+    }
+
+    #[test]
+    fn normalize_batch_manifest_refuses_duplicate_canonical_and_deprecated_aliases() {
+        let mut dup_input = json!({
+            "schema": BATCH_SCHEMA_V1,
+            "inputs": [{ "csv": "a.csv", "sheet": "d1", "sheetId": "d2" }]
+        });
+        let err_in = normalize_batch_manifest_v1_with_warnings(&mut dup_input).unwrap_err();
+        assert!(err_in.to_string().contains("conflicting duplicate"), "got {err_in}");
+
+        let mut dup_cmd = json!({
+            "schema": BATCH_SCHEMA_V1,
+            "commands": [{ "cmd": "sheet.rename", "command": "sheet.rename", "params": { "sheet_id": "d1", "title": "T" } }]
+        });
+        let err_cmd = normalize_batch_manifest_v1_with_warnings(&mut dup_cmd).unwrap_err();
+        assert!(err_cmd.to_string().contains("conflicting duplicate"), "got {err_cmd}");
+
+        let mut dup_param = json!({
+            "schema": BATCH_SCHEMA_V1,
+            "commands": [{ "cmd": "sheet.rename", "params": { "sheet_id": "d1", "id": "d2", "title": "T" } }]
+        });
+        let err_param = normalize_batch_manifest_v1_with_warnings(&mut dup_param).unwrap_err();
+        assert!(err_param.to_string().contains("conflicting duplicate"), "got {err_param}");
     }
 }

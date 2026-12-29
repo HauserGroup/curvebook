@@ -852,8 +852,12 @@ fn to_pascal_case(raw: &str) -> String {
 /// Deserialize an enum from its canonical serde JSON form (PascalCase string or tagged object) or
 /// a case/separator-insensitive string alias (snake_case, PascalCase, or stripped lowercase).
 pub(super) fn parse_serde_enum<T: DeserializeOwned>(val: &Value, field_desc: &str) -> Result<T, EngineError> {
-    if let Ok(parsed) = serde_json::from_value::<T>(val.clone()) {
-        return Ok(parsed);
+    match crate::cmd::params::deserialize_strict::<T>(val, "") {
+        Ok(parsed) => return Ok(parsed),
+        Err(err) if val.is_object() => {
+            return Err(EngineError::with_code(ErrorCode::BadInput, format!("invalid {field_desc}: {}", err.message)));
+        }
+        Err(_) => {}
     }
     if let Some(raw) = val.as_str() {
         let trimmed = raw.trim();
@@ -894,7 +898,11 @@ pub(super) fn deserialize_patch<T: DeserializeOwned>(val: &Value, context: &str)
     if !val.is_object() {
         return Err(EngineError::with_code(ErrorCode::BadInput, format!("{context} must be a JSON object")));
     }
-    serde_json::from_value(val.clone()).map_err(|err| EngineError::with_code(ErrorCode::BadInput, format!("invalid {context}: {err}")))
+    crate::cmd::params::deserialize_strict(val, "").map_err(|err| {
+        let mut mapped = EngineError::with_code(ErrorCode::BadInput, format!("invalid {context}: {}", err.message));
+        mapped.details = err.details;
+        mapped
+    })
 }
 
 /// Parse a [`SubcolumnMode`] from an optional JSON value (string alias or serde-tagged object)
@@ -936,30 +944,60 @@ pub(crate) fn parse_subcolumn_mode(raw: Option<&Value>, replicates: Option<usize
     if let Some(s) = val.as_str() {
         let norm: String = s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
         return match norm.as_str() {
-            "single" => Ok(SubcolumnMode::Single),
-            "raw" | "rawreplicates" | "replicate" | "replicates" => match replicates {
-                Some(reps) => resolve_raw(reps),
-                None if kind.is_none_or(|k| k.allows_subcolumn_mode(SubcolumnMode::RawReplicates(2))) => {
-                    Err(bad_input_ptr("/replicates", format!("subcolumn mode `{s}` needs the number of replicates per data set"))
-                        .with_remediation(r#"Add the count, for example `"replicates": 3`, or pass `"subcolumn_mode": {"RawReplicates": 3}`."#))
+            "single" => {
+                if replicates.is_some() {
+                    return Err(bad_input_ptr("/replicates", "`replicates` cannot be combined with `subcolumn_mode: \"single\"`"));
                 }
-                None => resolve_raw(1),
-            },
-            "meansd" => Ok(SubcolumnMode::MeanSd),
-            "meansem" => Ok(SubcolumnMode::MeanSem),
-            "meansdn" => Ok(SubcolumnMode::MeanSdN),
-            "meansemn" => Ok(SubcolumnMode::MeanSemN),
-            "meancv" | "meancvn" => Ok(SubcolumnMode::MeanCvN),
-            "meanlowhigh" => Ok(SubcolumnMode::MeanLowHigh),
-            "upperlower" | "upperlowerlimits" | "meanupperlower" => Ok(SubcolumnMode::UpperLowerLimits),
-            "medianiqr" => Ok(SubcolumnMode::MedianIqr),
+                Ok(SubcolumnMode::Single)
+            }
+            "raw" | "rawreplicates" | "replicate" | "replicates" => {
+                if let Some(0) = replicates {
+                    return Err(bad_input_ptr("/replicates", "`replicates` must be at least 1"));
+                }
+                if let Some(k) = kind
+                    && !k.allows_subcolumn_mode(SubcolumnMode::RawReplicates(2))
+                {
+                    return Err(EngineError::from(curvebook_doc::DocError::IncompatibleSubcolumnMode {
+                        archetype: k,
+                        mode: SubcolumnMode::RawReplicates(replicates.unwrap_or(1)),
+                    }));
+                }
+                match replicates {
+                    Some(reps) => resolve_raw(reps),
+                    None => Err(bad_input_ptr("/replicates", format!("subcolumn mode `{s}` needs the number of replicates per data set"))
+                        .with_remediation(r#"Add the count, for example `"replicates": 3`, or pass `"subcolumn_mode": {"RawReplicates": 3}`."#)),
+                }
+            }
+            "meansd" | "meansem" | "meansdn" | "meansemn" | "meancv" | "meancvn" | "meanlowhigh" | "upperlower" | "upperlowerlimits"
+            | "meanupperlower" | "medianiqr" => {
+                if replicates.is_some() {
+                    return Err(bad_input_ptr(
+                        "/replicates",
+                        format!("`replicates` cannot be combined with pre-summarized `subcolumn_mode: \"{s}\"`"),
+                    ));
+                }
+                Ok(match norm.as_str() {
+                    "meansd" => SubcolumnMode::MeanSd,
+                    "meansem" => SubcolumnMode::MeanSem,
+                    "meansdn" => SubcolumnMode::MeanSdN,
+                    "meansemn" => SubcolumnMode::MeanSemN,
+                    "meancv" | "meancvn" => SubcolumnMode::MeanCvN,
+                    "meanlowhigh" => SubcolumnMode::MeanLowHigh,
+                    "upperlower" | "upperlowerlimits" | "meanupperlower" => SubcolumnMode::UpperLowerLimits,
+                    _ => SubcolumnMode::MedianIqr,
+                })
+            }
             _ => Err(bad_input(format!("unsupported subcolumn mode `{s}`")).with_remediation(
                 "Use single, replicates, mean_sd, mean_sem, mean_sd_n, mean_sem_n, mean_cv_n, mean_low_high, upper_lower_limits, or median_iqr.",
             )),
         };
     }
 
-    serde_json::from_value::<SubcolumnMode>(val.clone()).map_err(|err| bad_input(format!("invalid subcolumn_mode: {err}")))
+    if replicates.is_some() {
+        return Err(bad_input_ptr("/replicates", "`replicates` cannot be combined with a structured `subcolumn_mode` value"));
+    }
+    crate::cmd::params::deserialize_strict::<SubcolumnMode>(val, "/subcolumn_mode")
+        .map_err(|err| bad_input_ptr("/subcolumn_mode", format!("invalid subcolumn_mode: {}", err.message)))
 }
 
 #[cfg(test)]

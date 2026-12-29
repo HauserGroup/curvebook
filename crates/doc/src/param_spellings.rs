@@ -459,9 +459,10 @@ fn lookup_tables(tables: &[&[&'static str]], key: &str) -> Option<&'static str> 
     None
 }
 
-fn analysis_shorthand_alias(kind: Option<&str>, key: &str) -> Option<&'static str> {
+fn analysis_shorthand_alias(command_id: &str, kind: Option<&str>, key: &str) -> Option<&'static str> {
     let raw_kind = kind.map(str::trim);
     let norm_kind = raw_kind.map(str::to_ascii_lowercase);
+    let compact_kind = norm_kind.as_deref().map(|k| k.replace(['_', '-'], ""));
     let desc_id = raw_kind
         .and_then(crate::analysis::resolve_analysis_descriptor)
         .or_else(|| norm_kind.as_deref().and_then(crate::analysis::resolve_analysis_descriptor))
@@ -537,6 +538,34 @@ fn analysis_shorthand_alias(kind: Option<&str>, key: &str) -> Option<&'static st
     }
 
     if is_cox && matches!(key, "time_column" | "status_column") {
+        return None;
+    }
+
+    if command_id == "analysis.updateParams" && norm_kind.is_none() && matches!(key, "operation" | "preset" | "iterations") {
+        return None;
+    }
+
+    let is_curve_calculus_or_baseline = desc_id == Some(crate::analysis::AnalysisKindId::CurveCalculus)
+        || matches!(
+            compact_kind.as_deref(),
+            Some(
+                "curvecalculus"
+                    | "smoothdifferentiateintegrate"
+                    | "differentiate"
+                    | "smooth"
+                    | "transform.curvecalculus"
+                    | "removebaseline"
+                    | "baseline"
+                    | "transform.removebaseline"
+            )
+        );
+    if is_curve_calculus_or_baseline && matches!(key, "operation" | "preset") {
+        return None;
+    }
+
+    let is_monte_carlo = desc_id == Some(crate::analysis::AnalysisKindId::MonteCarloSimulation)
+        || matches!(compact_kind.as_deref(), Some("montecarlo" | "montecarlosimulation" | "stats.montecarlo" | "transform.montecarlo"));
+    if is_monte_carlo && key == "iterations" {
         return None;
     }
 
@@ -665,7 +694,7 @@ fn is_analysis_family_command(command_id: &str) -> bool {
     matches!(command_id, "analyze.run" | "transform.run" | "stats.run" | "fit.run" | "analysis.add" | "analysis.run" | "analysis.updateParams")
 }
 
-fn analysis_nested_alias(path: &[&str], kind: Option<&str>, key: &str) -> Option<&'static str> {
+fn analysis_nested_alias(command_id: &str, path: &[&str], kind: Option<&str>, key: &str) -> Option<&'static str> {
     match path {
         ["derived_columns"] | ["params", "derived_columns"] => lookup_tables(&[DERIVED_COLUMN_TITLE, DERIVED_COLUMN_FORMULA], key),
         ["comparison"] | ["params", "comparison"] => lookup_tables(&[MODEL_COMPARISON_METHOD, MODEL_COMPARISON_ALTERNATIVE_OR_EQUATION], key),
@@ -673,7 +702,7 @@ fn analysis_nested_alias(path: &[&str], kind: Option<&str>, key: &str) -> Option
             lookup_tables(&[PARAMETER_RULE_NAME, PARAMETER_SCOPE_VALUES, PARAMETER_SCOPE_HOOK], key)
         }
         ["reference_levels"] | ["params", "reference_levels"] => lookup_tables(&[REFERENCE_LEVEL_COLUMN, REFERENCE_LEVEL_LEVEL], key),
-        ["params"] => analysis_shorthand_alias(kind, key),
+        ["params"] => analysis_shorthand_alias(command_id, kind, key),
         _ => None,
     }
 }
@@ -1453,12 +1482,12 @@ fn table_nested_alias(command_id: &str, path: &[&str], key: &str) -> Option<&'st
 pub fn canonical_command_param_alias(command_id: &str, path: &[&str], kind: Option<&str>, key: &str) -> Option<&'static str> {
     if is_analysis_family_command(command_id) {
         if !path.is_empty() {
-            return analysis_nested_alias(path, kind, key);
+            return analysis_nested_alias(command_id, path, kind, key);
         }
         if command_id == "analysis.updateParams" {
-            return lookup_pairs(ANALYSIS_UPDATE_TOP, key).or_else(|| analysis_shorthand_alias(kind, key));
+            return lookup_pairs(ANALYSIS_UPDATE_TOP, key).or_else(|| analysis_shorthand_alias(command_id, kind, key));
         }
-        return lookup_pairs(ANALYSIS_BASE_TOP, key).or_else(|| analysis_shorthand_alias(kind, key));
+        return lookup_pairs(ANALYSIS_BASE_TOP, key).or_else(|| analysis_shorthand_alias(command_id, kind, key));
     }
 
     if !path.is_empty() {

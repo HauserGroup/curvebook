@@ -23,21 +23,17 @@ use super::StatsModalsEguiState;
 use super::helpers::{render_dataset_checklist, render_mv_role_badge, resolve_source_data_sheet};
 pub(super) use super::two_group_robust::is_specialist_two_group_method;
 use super::two_group_robust::{
-    TWO_GROUP_TRIM_ERR_KEY, alternative_selector_labels, render_one_sample_multiplicity_controls, render_yuen_and_shift_controls,
+    TWO_GROUP_BM_COUNT_ERR_KEY, TWO_GROUP_BM_SEED_ERR_KEY, TWO_GROUP_TRIM_ERR_KEY, alternative_selector_labels,
+    render_brunner_munzel_permutation_controls, render_one_sample_multiplicity_controls, render_yuen_and_shift_controls,
     specialist_two_group_method_label,
 };
 use super::{TwoGroupOptionTerm, two_group_method_definition, two_group_option_definition};
 
 const TWO_GROUP_HYP_ERR_KEY: &str = "edit.two_group.hypothetical";
-const TWO_GROUP_BM_COUNT_ERR_KEY: &str = "edit.tg.bm_permutation_count";
-const TWO_GROUP_BM_SEED_ERR_KEY: &str = "edit.tg.bm_permutation_seed";
 const TWO_GROUP_TOST_LOWER_ERR_KEY: &str = "edit.tg.tost_lower";
 const TWO_GROUP_TOST_UPPER_ERR_KEY: &str = "edit.tg.tost_upper";
 const TWO_GROUP_TOST_ORDER_ERR_KEY: &str = "edit.tg.tost_order";
 const TWO_GROUP_BF_SCALE_ERR_KEY: &str = "edit.tg.bf_prior_scale";
-const BM_MIN_PERMS: u32 = curvebook_stats::two_group::BRUNNER_MUNZEL_MIN_PERMUTATIONS;
-const BM_MAX_PERMS: u32 = curvebook_stats::two_group::BRUNNER_MUNZEL_MAX_PERMUTATIONS;
-const BM_DEFAULT_PERMS: u32 = 10_000;
 
 fn clear_tost_errors(state: &mut StatsModalsEguiState) {
     state.numeric_field_errors.remove(TWO_GROUP_TOST_LOWER_ERR_KEY);
@@ -107,6 +103,20 @@ fn apply_two_group_method_selection(
         let was_bm = tg.method == TwoGroupMethod::BrunnerMunzel;
         tg.method = method;
         crate::modal_predicates::sanitize_two_group_method_options(tg);
+        if tg.method != TwoGroupMethod::BrunnerMunzel {
+            tg.permutation_p = false;
+            tg.permutation_count = None;
+            tg.permutation_seed = None;
+        }
+        if !matches!(tg.method, TwoGroupMethod::YuenT | TwoGroupMethod::PairedYuenT) {
+            tg.trim_proportion = TwoGroupSpec::default().trim_proportion;
+        }
+        if tg.method != TwoGroupMethod::PairedYuenT {
+            tg.paired_trimmed_estimand = curvebook_doc::PairedTrimmedEstimand::default();
+        }
+        if tg.method.is_one_sample() {
+            tg.mv_group_column = None;
+        }
         if default_multi_col_holm && tg.multiplicity.method == curvebook_doc::MultiplicityMethod::None {
             tg.multiplicity = curvebook_doc::MultiplicitySpec::holm_default();
             tg.multiplicity.threshold = alpha;
@@ -646,81 +656,6 @@ fn render_two_group_hypothetical_row(
     }
     if let Some(err) = state.numeric_field_errors.get(TWO_GROUP_HYP_ERR_KEY) {
         form.inline_field_error("edit.two_group.hypothetical.error", err);
-    }
-}
-
-fn render_brunner_munzel_permutation_controls(
-    form: &mut FormCtx<'_>,
-    state: &mut StatsModalsEguiState,
-    spec: &AnalysisSpec,
-    t: &TwoGroupSpec,
-    locale: &str,
-    intents: &mut PendingUiIntents,
-) {
-    if t.method != TwoGroupMethod::BrunnerMunzel {
-        state.numeric_field_errors.remove(TWO_GROUP_BM_COUNT_ERR_KEY);
-        state.numeric_field_errors.remove(TWO_GROUP_BM_SEED_ERR_KEY);
-        return;
-    }
-    form.ui.add_space(4.0);
-    let perm_label = tr(locale, "two_group.bm.permutation_p");
-    form.check_list([CheckItem::new("edit.tg.bm_permutation_p", perm_label, t.permutation_p, ())], |()| {
-        edit_two_group(spec, intents, |tg| tg.permutation_p = !t.permutation_p);
-    });
-    if !t.permutation_p {
-        state.numeric_field_errors.remove(TWO_GROUP_BM_COUNT_ERR_KEY);
-        state.numeric_field_errors.remove(TWO_GROUP_BM_SEED_ERR_KEY);
-        return;
-    }
-    let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
-    let count_key = Id::unique(("edit_tg_bm_perm_count", spec.id.as_str(), sid, state.open_generation));
-    let seed_key = Id::unique(("edit_tg_bm_perm_seed", spec.id.as_str(), sid, state.open_generation));
-    let cur_count = t.permutation_count.unwrap_or(BM_DEFAULT_PERMS);
-    let count_label = tr(locale, "two_group.bm.permutation_count");
-    let seed_label = tr(locale, "two_group.bm.permutation_seed");
-
-    form.horizontal_wrapped(|row| {
-        if let Some(parsed) = row.u32_input(
-            crate::egui_shell::form_ctx::U32InputSpec {
-                widget_id: TWO_GROUP_BM_COUNT_ERR_KEY,
-                error_key: TWO_GROUP_BM_COUNT_ERR_KEY,
-                draft_id: count_key,
-                label: count_label,
-                width_pt: 76.0,
-                current_value: cur_count,
-                min: BM_MIN_PERMS,
-                max: BM_MAX_PERMS,
-                invalid_message: tr(locale, "two_group.bm.permutation_count_err"),
-            },
-            &mut state.numeric_field_errors,
-        ) {
-            edit_two_group(spec, intents, |tg| tg.permutation_count = Some(parsed));
-        }
-
-        row.ui.add_space(8.0);
-        if let Some(new_seed) = row.optional_u64_input(
-            crate::egui_shell::form_ctx::OptionalU64Spec {
-                widget_id: TWO_GROUP_BM_SEED_ERR_KEY,
-                error_key: TWO_GROUP_BM_SEED_ERR_KEY,
-                draft_id: seed_key,
-                label: seed_label,
-                width_pt: 88.0,
-                current_value: t.permutation_seed,
-                invalid_message: tr(locale, "two_group.bm.permutation_seed_err"),
-            },
-            &mut state.numeric_field_errors,
-        ) {
-            edit_two_group(spec, intents, |tg| tg.permutation_seed = new_seed);
-        }
-    });
-
-    for (err_key, wid) in
-        [(TWO_GROUP_BM_COUNT_ERR_KEY, "edit.tg.bm_permutation_count.error"), (TWO_GROUP_BM_SEED_ERR_KEY, "edit.tg.bm_permutation_seed.error")]
-    {
-        if let Some(err) = state.numeric_field_errors.get(err_key) {
-            let err_resp = form.ui.add(egui::Label::new(egui::RichText::new(err).small().color(form.tokens.error)).wrap().selectable(true));
-            form.record_visible(&err_resp, crate::egui_shell::FrameInspectEntryInput::new(wid, "alert", err));
-        }
     }
 }
 

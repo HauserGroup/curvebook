@@ -452,7 +452,14 @@ pub(super) fn render_page_layout_composer_studio(
                 ctx_in.enabled,
             )
             .with_tooltip(tr(locale, "studio.tip.layout_align_origins")),
-            |next| intents.push_engine("layout.alignOrigins", json!({ "sheet_id": ls.id.as_str(), "align": next, "normalize_bounds": true })),
+            |next| {
+                let payload = if next {
+                    json!({ "sheet_id": ls.id.as_str(), "align": true, "normalize_bounds": true })
+                } else {
+                    json!({ "sheet_id": ls.id.as_str(), "align": false })
+                };
+                intents.push_engine("layout.alignOrigins", payload);
+            },
         );
 
         let badge_modes = [

@@ -43,6 +43,7 @@ mod randomization_seeds;
 mod recovery_wal_regression;
 mod registry_and_errors;
 mod same_everywhere_guard;
+mod same_everywhere_guard_pass2;
 mod sci_qol_workflows;
 mod services_and_declarative_patches;
 mod session_invariant_fuzzer;

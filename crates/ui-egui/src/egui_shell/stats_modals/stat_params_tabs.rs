@@ -189,6 +189,9 @@ pub(super) fn render_stat_diagnostics_tab(
                         if let AnalysisKind::LinearRegression(l) = kind {
                             if is_conf {
                                 l.confidence_bands = !lin.confidence_bands;
+                                if !l.confidence_bands {
+                                    l.working_hotelling_bands = false;
+                                }
                             } else {
                                 l.prediction_bands = !lin.prediction_bands;
                             }

@@ -4,8 +4,8 @@
 //!
 //! Generative `same-everywhere` registry-driven parity guards (explicit vs omitted defaults,
 //! shorthand vs full-object transforms/analyses, `selected_data_sets` effectivity, multi-caller
-//! & alias parity, and unknown/inapplicable option refusal) live in the companion submodule
-//! `same_everywhere_guard.rs`.
+//! & alias parity, and unknown/inapplicable option refusal) live in the companion submodules
+//! `same_everywhere_guard.rs` and `same_everywhere_guard_pass2.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use crate::prelude::*;

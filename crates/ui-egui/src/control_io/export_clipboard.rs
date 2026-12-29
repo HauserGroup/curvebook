@@ -4,14 +4,16 @@ use std::path::Path;
 
 use curvebook_doc::{ErrorCode, ProjectDocument, SheetId, SheetSection};
 use curvebook_engine::services::{
-    DEFAULT_PREVIEW_DPI, DocumentExportFormat, ExportArtifactFormat, ExportArtifactRequest, ExportOptionApplicability, ExportOptionsSpec,
-    ExportTarget, compile_visual_scene_for_sheet_with_typography, export_document_artifact, load_validated_ttf_font, parse_csv_delimiter_opt,
-    parse_dpi, parse_dpi_opt, parse_pdf_color_space, parse_pdf_version, parse_tiff_compression, resolve_tidy_flag,
+    DEFAULT_EXPORT_DPI, DEFAULT_PREVIEW_DPI, DocumentExportFormat, ExportArtifactFormat, ExportArtifactRequest, ExportOptionApplicability,
+    ExportOptionsSpec, ExportTarget, RasterSizingPolicy, compile_visual_scene_for_sheet_with_typography, export_document_artifact,
+    load_validated_ttf_font, parse_csv_delimiter_opt, parse_dpi, parse_dpi_opt, parse_pdf_color_space, parse_pdf_version, parse_tiff_compression,
+    resolve_csv_export_target, resolve_tidy_flag,
 };
 use curvebook_engine::{EngineError, Session, WriteTargetKind};
 use curvebook_pdf::{PdfColorSpace, PdfExportOptions, PdfVersion};
 use curvebook_render::{
-    MAX_CAPPED_RASTER_DIM_PX, RenderOptions, RenderTargetSpec, TiffCompression, encode_png, render_scene_with_options_and_typography,
+    MAX_CAPPED_RASTER_DIM_PX, MAX_RASTER_DIM_PX, RenderOptions, RenderTargetSpec, TiffCompression, encode_png,
+    render_scene_with_options_and_typography,
 };
 use curvebook_svg::SvgExportOptions;
 use curvebook_text::ExportTypography;
@@ -20,8 +22,8 @@ use serde_json::{Value, json};
 use crate::UiApp;
 
 use super::params::{
-    opt_bool_param, opt_non_empty_str_param, opt_str_param, opt_u16_bounded_param, opt_u32_bounded_param, require_params_object_or_null,
-    resolve_renderable_sheet_id,
+    bad_input_pointer_err, has_non_null_key, opt_bool_param, opt_non_empty_str_param, opt_str_param, opt_u16_bounded_param, opt_u32_bounded_param,
+    reject_conflicting_alias_pair, reject_unknown_keys, resolve_renderable_sheet_id, resolve_sheet_id_param,
 };
 use super::transport::MAX_CONTROL_LINE_BYTES;
 use super::{ControlCallError, engine_error_detail};
@@ -37,8 +39,13 @@ fn visual_sheet_title(doc: &ProjectDocument, sheet_id: &SheetId) -> String {
     doc.layout_sheet(sheet_id).map(|layout| layout.title.clone()).unwrap_or_default()
 }
 
+const RENDER_SVG_ALLOWED_KEYS: &[&str] = &["sheet_id", "sheetId", "pretty", "outline_text", "transparent_bg"];
+const RENDER_PDF_ALLOWED_KEYS: &[&str] = &["sheet_id", "sheetId", "path", "all", "color_space"];
+const RENDER_PREVIEW_ALLOWED_KEYS: &[&str] = &["sheet_id", "sheetId", "dpi", "width_px", "height_px"];
+
 pub(super) fn handle_render_svg(app: &UiApp, params: &Value) -> Result<Value, ControlCallError> {
-    require_params_object_or_null(params, "render.svg")?;
+    reject_unknown_keys(params, "render.svg", RENDER_SVG_ALLOWED_KEYS)?;
+    reject_conflicting_alias_pair(params, "render.svg", "sheet_id", "sheetId")?;
     let sheet_id = resolve_renderable_sheet_id(app.document(), params)?;
     let options = SvgExportOptions {
         pretty: opt_bool_param(params, &["pretty"])?.unwrap_or(true),
@@ -90,7 +97,8 @@ fn guard_export_destination(session: &Session, raw_dest: &str, format_str: &'sta
 }
 
 pub(super) fn handle_render_pdf(app: &UiApp, params: &Value) -> Result<Value, ControlCallError> {
-    require_params_object_or_null(params, "render.pdf")?;
+    reject_unknown_keys(params, "render.pdf", RENDER_PDF_ALLOWED_KEYS)?;
+    reject_conflicting_alias_pair(params, "render.pdf", "sheet_id", "sheetId")?;
     let opt_path = opt_str_param(params, &["path"])?.map(str::trim).filter(|p| !p.is_empty());
     if let Some(path) = opt_path {
         let _resolved = app.session().validate_host_write_path(path)?;
@@ -99,6 +107,11 @@ pub(super) fn handle_render_pdf(app: &UiApp, params: &Value) -> Result<Value, Co
 
     let doc = app.document();
     let all = opt_bool_param(params, &["all"])?.unwrap_or(false);
+    let explicit_sheet = resolve_sheet_id_param(params)?;
+    if all && explicit_sheet.is_some() {
+        let ptr = if has_non_null_key(params, "sheet_id") { "/sheet_id" } else { "/sheetId" };
+        return Err(bad_input_pointer_err(ptr, "render.pdf cannot combine `all: true` with `sheet_id`").into());
+    }
     let sheet_ids = if all { collect_all_renderable_ids(doc)? } else { vec![resolve_renderable_sheet_id(doc, params)?] };
     let color_space = opt_non_empty_str_param(params, &["color_space"])?.map(parse_pdf_color_space).transpose()?.unwrap_or(PdfColorSpace::Srgb);
     let options = PdfExportOptions { color_space, title: Some(doc.title.clone()), ..PdfExportOptions::default() };
@@ -150,7 +163,8 @@ fn enforce_control_payload_budget(bytes_len: usize) -> Result<(), ControlCallErr
 }
 
 pub(super) fn handle_render_preview(app: &UiApp, params: &Value) -> Result<Value, ControlCallError> {
-    require_params_object_or_null(params, "render.preview")?;
+    reject_unknown_keys(params, "render.preview", RENDER_PREVIEW_ALLOWED_KEYS)?;
+    reject_conflicting_alias_pair(params, "render.preview", "sheet_id", "sheetId")?;
     let doc = app.document();
     let sheet_id = resolve_renderable_sheet_id(doc, params)?;
     let dpi = parse_dpi(params.get("dpi"), DEFAULT_PREVIEW_DPI)?;
@@ -220,17 +234,12 @@ const DOC_EXPORT_ALLOWED_KEYS: &[&str] = &[
 ];
 
 pub(super) fn handle_doc_export(app: &UiApp, params: &Value) -> Result<Value, ControlCallError> {
-    require_params_object_or_null(params, "doc.export")?;
-    if let Some(obj) = params.as_object() {
-        for key in obj.keys() {
-            if !DOC_EXPORT_ALLOWED_KEYS.contains(&key.as_str()) {
-                return Err(EngineError::with_code(ErrorCode::BadInput, format!("unknown parameter `{key}` for `doc.export`"))
-                    .with_details(json!({ "pointer": format!("/{key}"), "unknown_key": key }))
-                    .with_remediation("Remove the unrecognized parameter or check supported `doc.export` options.")
-                    .into());
-            }
-        }
-    }
+    reject_unknown_keys(params, "doc.export", DOC_EXPORT_ALLOWED_KEYS)?;
+    reject_conflicting_alias_pair(params, "doc.export", "path", "output_path")?;
+    reject_conflicting_alias_pair(params, "doc.export", "tab_id", "tabId")?;
+    reject_conflicting_alias_pair(params, "doc.export", "sheet_id", "sheetId")?;
+    reject_conflicting_alias_pair(params, "doc.export", "pdf_color_space", "color_space")?;
+    reject_conflicting_alias_pair(params, "doc.export", "all_graphs", "all")?;
     let raw_format =
         opt_non_empty_str_param(params, &["format"])?.ok_or_else(|| ControlCallError::from("doc.export requires a non-empty string 'format'"))?;
     let format = DocumentExportFormat::parse(raw_format)?;
@@ -271,36 +280,36 @@ pub(super) fn handle_doc_export(app: &UiApp, params: &Value) -> Result<Value, Co
     let svg_precision = opt_u16_bounded_param(params, "svg_precision", 1, 8)?
         .map(|p| u8::try_from(p).map_err(|_| ControlCallError::from("svg_precision out of range")))
         .transpose()?;
-    let svg_outline_text = opt_bool_param(params, &["svg_outline_text"])?.unwrap_or(false);
+    let svg_outline_text_opt = opt_bool_param(params, &["svg_outline_text"])?;
     let pdf_color_space_opt = opt_non_empty_str_param(params, &["pdf_color_space", "color_space"])?.map(parse_pdf_color_space).transpose()?;
     let pdf_version_opt = opt_non_empty_str_param(params, &["pdf_version"])?.map(parse_pdf_version).transpose()?;
-    let pdf_outline_text = opt_bool_param(params, &["pdf_outline_text"])?.unwrap_or(false);
-    let all_graphs = opt_bool_param(params, &["all_graphs", "all"])?.unwrap_or(false);
+    let pdf_outline_text_opt = opt_bool_param(params, &["pdf_outline_text"])?;
+    let all_graphs_opt = opt_bool_param(params, &["all_graphs", "all"])?;
     let dpi_opt = parse_dpi_opt(params.get("dpi"))?;
-    let width_px = opt_u32_bounded_param(params, "width_px", 1, MAX_CAPPED_RASTER_DIM_PX)?;
-    let height_px = opt_u32_bounded_param(params, "height_px", 1, MAX_CAPPED_RASTER_DIM_PX)?;
+    let width_px = opt_u32_bounded_param(params, "width_px", 1, MAX_RASTER_DIM_PX)?;
+    let height_px = opt_u32_bounded_param(params, "height_px", 1, MAX_RASTER_DIM_PX)?;
     let tiff_compression_opt = opt_non_empty_str_param(params, &["tiff_compression"])?.map(parse_tiff_compression).transpose()?;
-    let transparent_bg = opt_bool_param(params, &["transparent_bg"])?.unwrap_or(false);
-    let grayscale = opt_bool_param(params, &["grayscale"])?.unwrap_or(false);
+    let transparent_bg_opt = opt_bool_param(params, &["transparent_bg"])?;
+    let grayscale_opt = opt_bool_param(params, &["grayscale"])?;
     let jpeg_quality = opt_u16_bounded_param(params, "jpeg_quality", 1, 100)?
         .map(|q| u8::try_from(q).map_err(|_| ControlCallError::from("jpeg_quality out of range")))
         .transpose()?;
 
     ExportOptionApplicability {
-        transparent_bg,
-        grayscale,
+        transparent_bg: transparent_bg_opt.is_some(),
+        grayscale: grayscale_opt.is_some(),
         jpeg_quality: jpeg_quality.is_some(),
         tiff_compression: tiff_compression_opt.is_some(),
         dpi: dpi_opt.is_some(),
         width_px: width_px.is_some(),
         height_px: height_px.is_some(),
         svg_precision: svg_precision.is_some(),
-        svg_outline_text,
+        svg_outline_text: svg_outline_text_opt.is_some(),
         pdf_color_space: pdf_color_space_opt.is_some(),
         pdf_version: pdf_version_opt.is_some(),
-        pdf_outline_text,
+        pdf_outline_text: pdf_outline_text_opt.is_some(),
         ttf_font: opt_ttf_font.is_some(),
-        all_graphs,
+        all_graphs: all_graphs_opt.is_some(),
         csv_delimiter: csv_delim_opt.is_some(),
         tidy: tidy_opt.is_some(),
         tab_id: tab_id.is_some(),
@@ -310,21 +319,34 @@ pub(super) fn handle_doc_export(app: &UiApp, params: &Value) -> Result<Value, Co
     .validate(Some(format), format.as_str())?;
 
     spec.pretty = pretty_opt.unwrap_or(true);
-    spec.tidy = resolve_tidy_flag(tidy_opt, tab_id)?;
+    let target_is_data_sheet = if matches!(format, DocumentExportFormat::Csv | DocumentExportFormat::Tsv) && tidy_opt.is_none() {
+        match resolve_csv_export_target(app.document(), spec.sheet_id.as_ref(), tab_id, true)? {
+            ExportTarget::Explicit(id) | ExportTarget::AutoOrExplicit(Some(id)) => app.document().data_sheet(&id).is_some(),
+            ExportTarget::AutoOrExplicit(None) => app.document().result_sheets.is_empty() && !app.document().data_sheets.is_empty(),
+        }
+    } else {
+        false
+    };
+    spec.tidy = match tidy_opt {
+        Some(explicit) => resolve_tidy_flag(Some(explicit), tab_id)?,
+        None if target_is_data_sheet => false,
+        None => resolve_tidy_flag(None, tab_id)?,
+    };
     spec.tab_id = tab_id.map(str::to_owned);
     spec.csv_options = csv_options;
     spec.svg_precision = svg_precision;
-    spec.svg_outline_text = svg_outline_text;
+    spec.svg_outline_text = svg_outline_text_opt.unwrap_or(false);
     spec.pdf_color_space = pdf_color_space_opt.unwrap_or(PdfColorSpace::Srgb);
     spec.pdf_version = pdf_version_opt.unwrap_or(PdfVersion::Pdf17);
-    spec.pdf_outline_text = pdf_outline_text;
-    spec.all_graphs = all_graphs;
-    spec.dpi = Some(dpi_opt.unwrap_or(DEFAULT_PREVIEW_DPI));
+    spec.pdf_outline_text = pdf_outline_text_opt.unwrap_or(false);
+    spec.all_graphs = all_graphs_opt.unwrap_or(false);
+    spec.dpi = Some(dpi_opt.unwrap_or(DEFAULT_EXPORT_DPI));
     spec.width_px = width_px;
     spec.height_px = height_px;
-    spec.tiff_compression = tiff_compression_opt.unwrap_or(TiffCompression::Lzw);
-    spec.transparent_bg = transparent_bg;
-    spec.grayscale = grayscale;
+    spec.tiff_compression = tiff_compression_opt.unwrap_or(TiffCompression::Deflate);
+    spec.sizing = RasterSizingPolicy::StrictLimits;
+    spec.transparent_bg = transparent_bg_opt.unwrap_or(false);
+    spec.grayscale = grayscale_opt.unwrap_or(false);
     spec.jpeg_quality = jpeg_quality;
     spec.embedded_ttf_font = if format == DocumentExportFormat::Pdf {
         opt_ttf_font.map(|raw| load_validated_ttf_font(app.session().path_policy(), raw)).transpose()?

@@ -38,7 +38,7 @@ pub(super) fn render_random_sample_body(form: &mut FormCtx<'_>, cx: &mut Transfo
             "edit.transform.random_sample.sample_size",
             "Sample Size",
             &mut state.random_sample.sample_size_draft,
-            Some("5"),
+            Some("10"),
             72.0,
         )
         .changed();

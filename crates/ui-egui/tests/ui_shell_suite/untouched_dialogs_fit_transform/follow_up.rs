@@ -19,8 +19,8 @@ use crate::prelude::*;
 use curvebook_doc::{
     AsymmetricCiTransformPolicy, BaselineKind, BaselineOperation, ColumnSimulationSpec, ContingencySimDesign, ContingencySimulationSpec,
     CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec, ErrorPropagationMode, FitFlagRules, FitMethod, MathTransformPreset,
-    ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, NonlinearFitSpec, NormalizeAnchor, ParameterRule, ParameterScope,
-    PharmacologyTransformPreset, SimulationMode, SimulationNoise, TableKind, TransformAnalysisSpec,
+    ModelComparisonMethod, ModelComparisonQuestion, NonlinearFitSpec, NormalizeAnchor, ParameterRule, ParameterScope, PharmacologyTransformPreset,
+    SimulationMode, SimulationNoise, TableKind, TransformAnalysisSpec,
 };
 
 use super::{
@@ -154,7 +154,6 @@ fn blind_6b_mv_nonlinear_fit_parameter_contrasts_enabled_and_checked() {
     // Case 2: MV multi-Y curves (`mv_y_columns = [3, 4]`, no grouping) with AllPairs contrasts.
     let mut nl_multi_y = NonlinearFitSpec::new("michaelis_menten");
     nl_multi_y.mv_x_columns = vec![2];
-    nl_multi_y.mv_y_column = Some(3);
     nl_multi_y.mv_y_columns = vec![3, 4];
     nl_multi_y.parameter_contrasts = Some(CurveParameterContrastSpec {
         family: CurveContrastFamily::AllPairs,
@@ -698,7 +697,6 @@ fn blind3_fit_modal_toggle_off_and_back_retains_earlier_values() {
     };
 
     let mut nl_all = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
-    nl_all.comparison = Some(ModelComparisonSpec::Aicc { alternative_equation_id: String::from("straight_line") });
     nl_all.comparison_method = Some(ModelComparisonMethod::Aicc);
     nl_all.comparison_question =
         Some(ModelComparisonQuestion::ParameterEqualsTheoretical { param: String::from("HillSlope"), theoretical_value: 2.75 });
@@ -708,7 +706,6 @@ fn blind3_fit_modal_toggle_off_and_back_retains_earlier_values() {
     nl_all.fit_flag_rules = Some(custom_flags.clone());
 
     let mut nl_alt = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
-    nl_alt.comparison = Some(ModelComparisonSpec::Aicc { alternative_equation_id: String::from("straight_line") });
     nl_alt.comparison_method = Some(ModelComparisonMethod::Aicc);
     nl_alt.comparison_question = Some(ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: String::from("straight_line") });
 
@@ -994,7 +991,7 @@ fn blind3_fit_and_simulate_ignored_controls_disabled_with_reason() {
         assert_enabled(&mut driver, wid, "sim_column");
     }
     for wid in [
-        "edit.transform.simulate.equation.hill_4pl",
+        "edit.transform.simulate.equation.log_agonist_vs_response_4pl",
         "edit.transform.simulate.equation_id",
         "edit.transform.simulate.x_min",
         "edit.transform.simulate.x_max",
@@ -1014,7 +1011,7 @@ fn blind3_fit_and_simulate_ignored_controls_disabled_with_reason() {
     assert_enabled(&mut driver, "edit.transform.simulate.seed", "sim_contingency");
     for wid in [
         "edit.transform.simulate.row_count",
-        "edit.transform.simulate.equation.hill_4pl",
+        "edit.transform.simulate.equation.log_agonist_vs_response_4pl",
         "edit.transform.simulate.equation_id",
         "edit.transform.simulate.x_min",
         "edit.transform.simulate.x_max",
@@ -1034,7 +1031,7 @@ fn blind3_fit_and_simulate_ignored_controls_disabled_with_reason() {
     for wid in [
         "edit.transform.simulate.seed",
         "edit.transform.simulate.row_count",
-        "edit.transform.simulate.equation.hill_4pl",
+        "edit.transform.simulate.equation.log_agonist_vs_response_4pl",
         "edit.transform.simulate.equation_id",
         "edit.transform.simulate.x_min",
         "edit.transform.simulate.x_max",

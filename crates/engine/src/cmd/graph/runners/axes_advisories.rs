@@ -332,6 +332,9 @@ pub(crate) fn exec_graph_unlink_axes(ctx: &mut Ctx<'_>, params: GraphUnlinkAxesP
         }
         doc.axis_link_groups.retain(|g| !g.members.is_empty());
     } else if let Some(ref gid) = params.group_id {
+        if slot_filter.is_some() {
+            return Err(bad_input_ptr("/axis", "`axis` filter applies only when unlinking by `sheet_id`, not when dissolving a `group_id` alone"));
+        }
         let before = doc.axis_link_groups.len();
         doc.axis_link_groups.retain(|g| g.id != *gid);
         if doc.axis_link_groups.len() == before {

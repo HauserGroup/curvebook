@@ -38,6 +38,8 @@ use crate::{CommandOutcome, EngineError};
 mod axes_advisories;
 mod point_format;
 mod style_images;
+mod validation;
+use validation::reconcile_point_overrides_on_series_change;
 
 pub(crate) use axes_advisories::{
     exec_graph_dismiss_advisory, exec_graph_link_axes, exec_graph_restore_advisories, exec_graph_set_direct_label_offset, exec_graph_unlink_axes,
@@ -88,9 +90,6 @@ fn preset_accepts_requested_kind(preset: &GraphPreset, req_kind: GraphKind, reso
         return true;
     }
     if matches!(resolved, GraphKind::Diagnostic(_)) {
-        if matches!(req_kind, GraphKind::Diagnostic(_)) {
-            return true;
-        }
         let compat_table = match req_kind {
             GraphKind::Xy => Some(curvebook_doc::TableKind::Xy),
             GraphKind::Column => Some(curvebook_doc::TableKind::Column),
@@ -150,16 +149,16 @@ fn auto_attach_xy_regression_overlay(doc: &ProjectDocument, data_id: &SheetId, s
     }
 }
 
-pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) -> Result<CommandOutcome, EngineError> {
-    let doc = &mut ctx.session.doc;
-
-    let data_id = parse_sheet_id(&params.data_sheet_id)?;
-    let (ds, res_title_opt) = resolve_graph_create_source_sheet(doc, &data_id)?;
-    let option_id = params.option_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let preset_and_kind: Option<(&'static GraphPreset, GraphKind)> = match option_id {
+fn resolve_graph_create_preset_and_kind(
+    ds: &curvebook_doc::DataSheet,
+    freq_source_spec: Option<&curvebook_doc::FrequencyDistributionSpec>,
+    option_id: Option<&str>,
+    kind_val: Option<&Value>,
+) -> Result<Option<(&'static GraphPreset, GraphKind)>, EngineError> {
+    match option_id {
         Some(opt) => {
             let preset = lookup_preset_strict(opt)?;
-            let req = match params.kind.as_ref() {
+            let req = match kind_val {
                 None => None,
                 Some(v) => parse_requested_kind_for_preset(v, preset)?,
             };
@@ -173,17 +172,55 @@ pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) ->
                 )
                 .with_remediation("Choose a compatible `kind` for this `option_id`, or omit `kind` to use the preset default."));
             }
-            Some((preset, resolved))
+            Ok(Some((preset, resolved)))
         }
         // Naming the graph kind the table opens with gives the same graph as leaving `kind` out.
-        None => params
-            .kind
-            .as_ref()
-            .map(parse_graph_kind)
-            .transpose()?
-            .filter(|kind| *kind != GraphSpec::default_for_data_sheet(ds).kind)
-            .map(|kind| (default_preset_for_source(kind, Some(ds), &GraphPresetOptions::default(), None), kind)),
-    };
+        None => Ok(kind_val.map(parse_graph_kind).transpose()?.filter(|kind| *kind != GraphSpec::default_for_data_sheet(ds).kind).map(|kind| {
+            let preset = if kind == GraphKind::Histogram
+                && let Some(fd) = freq_source_spec
+            {
+                if fd.output_mode.is_cumulative() { &graph_preset_catalog::HIST_CUMULATIVE } else { &graph_preset_catalog::HIST_BARS }
+            } else {
+                default_preset_for_source(kind, Some(ds), &GraphPresetOptions::default(), None)
+            };
+            (preset, kind)
+        })),
+    }
+}
+
+fn apply_graph_create_preset_or_frequency(
+    graph: &mut GraphSheet,
+    preset_and_kind: Option<(&'static GraphPreset, GraphKind)>,
+    freq_source_spec: Option<&curvebook_doc::FrequencyDistributionSpec>,
+    has_explicit_option_id: bool,
+) {
+    if let Some((preset, kind)) = preset_and_kind {
+        apply_graph_preset(&mut graph.spec, preset, kind, &GraphPresetOptions::default(), true);
+        if kind == GraphKind::Histogram
+            && let Some(fd) = freq_source_spec
+        {
+            configure_histogram_from_frequency_spec(&mut graph.spec, fd, true, has_explicit_option_id);
+        }
+        graph.initialized = true;
+    } else if let Some(fd) = freq_source_spec {
+        let hist_preset = if fd.output_mode.is_cumulative() { &graph_preset_catalog::HIST_CUMULATIVE } else { &graph_preset_catalog::HIST_BARS };
+        apply_graph_preset(&mut graph.spec, hist_preset, GraphKind::Histogram, &GraphPresetOptions::default(), true);
+        configure_histogram_from_frequency_spec(&mut graph.spec, fd, true, false);
+        graph.initialized = true;
+    }
+}
+
+pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) -> Result<CommandOutcome, EngineError> {
+    let doc = &mut ctx.session.doc;
+
+    let data_id = parse_sheet_id(&params.data_sheet_id)?;
+    let (ds, res_title_opt) = resolve_graph_create_source_sheet(doc, &data_id)?;
+    let freq_source_spec = doc.result_sheet(&data_id).and_then(|res| match &res.analysis.kind {
+        AnalysisKind::FrequencyDistribution(fd) => Some(fd.clone()),
+        _ => None,
+    });
+    let option_id = params.option_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let preset_and_kind = resolve_graph_create_preset_and_kind(ds, freq_source_spec.as_ref(), option_id, params.kind.as_ref())?;
     let kind_named = option_id.is_some() || params.kind.is_some();
     if let Some(ref y_title) = params.y_axis_title {
         curvebook_doc::validate_title(y_title)?;
@@ -195,9 +232,7 @@ pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) ->
         }
         let seed_id = next_unique_sheet_id(doc, "graph")?;
         let mut proto = GraphSheet::new_uninitialized_for_data(seed_id, ds)?;
-        if let Some((preset, kind)) = preset_and_kind {
-            apply_graph_preset(&mut proto.spec, preset, kind, &GraphPresetOptions::default(), true);
-        }
+        apply_graph_create_preset_or_frequency(&mut proto, preset_and_kind, freq_source_spec.as_ref(), option_id.is_some());
         let n = proto.spec.series.len();
         if n == 0 {
             return Err(EngineError::with_code(
@@ -329,24 +364,10 @@ pub(crate) fn exec_graph_create(ctx: &mut Ctx<'_>, params: GraphCreateParams) ->
         graph.spec.title = title.clone();
         graph.spec.custom_title = true;
     }
-    let freq_source_spec = doc.result_sheet(&data_id).and_then(|res| match &res.analysis.kind {
-        AnalysisKind::FrequencyDistribution(fd) => Some(fd.clone()),
-        _ => None,
-    });
-    if let Some((preset, kind)) = preset_and_kind {
-        apply_graph_preset(&mut graph.spec, preset, kind, &GraphPresetOptions::default(), true);
-        if kind == GraphKind::Histogram
-            && let Some(ref fd) = freq_source_spec
-        {
-            configure_histogram_from_frequency_spec(&mut graph.spec, fd, option_id.is_some(), option_id.is_some());
-        }
-        graph.initialized = params.initialized.unwrap_or(true);
-    } else if kind_named {
-        graph.initialized = params.initialized.unwrap_or(true);
-    } else if let Some(ref fd) = freq_source_spec {
-        let hist_preset = if fd.output_mode.is_cumulative() { &graph_preset_catalog::HIST_CUMULATIVE } else { &graph_preset_catalog::HIST_BARS };
-        apply_graph_preset(&mut graph.spec, hist_preset, GraphKind::Histogram, &GraphPresetOptions::default(), true);
-        configure_histogram_from_frequency_spec(&mut graph.spec, fd, true, false);
+    if !kind_named || preset_and_kind.is_some() {
+        apply_graph_create_preset_or_frequency(&mut graph, preset_and_kind, freq_source_spec.as_ref(), option_id.is_some());
+    }
+    if kind_named {
         graph.initialized = params.initialized.unwrap_or(true);
     } else if let Some(init) = params.initialized {
         graph.initialized = init;
@@ -385,7 +406,8 @@ pub(crate) fn exec_graph_initialize(ctx: &mut Ctx<'_>, params: GraphInitializePa
     let option_id = params.option_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let explicit_preset = option_id.map(lookup_preset_strict).transpose()?;
     let kind_opt = match (&explicit_preset, params.kind.as_ref()) {
-        (Some(_), kind_val) => kind_val.and_then(|v| parse_graph_kind(v).ok()),
+        (Some(preset), Some(kind_val)) => parse_requested_kind_for_preset(kind_val, preset)?,
+        (Some(_), None) => None,
         (None, Some(kind_val)) => Some(parse_graph_kind(kind_val)?),
         (None, None) => None,
     };
@@ -398,6 +420,15 @@ pub(crate) fn exec_graph_initialize(ctx: &mut Ctx<'_>, params: GraphInitializePa
         let source_table_kind = resolve_source_data_sheet(doc, &updated_spec.primary_source_sheet_id).map(curvebook_doc::DataSheet::kind);
         if let Some(preset) = explicit_preset {
             let resolved = preset.resolve_kind(kind_opt, source_table_kind);
+            if let Some(req_kind) = kind_opt
+                && !preset_accepts_requested_kind(preset, req_kind, resolved)
+            {
+                return Err(bad_input_ptr(
+                    "/kind",
+                    format!("graph preset `{}` does not support `kind: {req_kind:?}` (preset resolves to `{resolved:?}`)", preset.id),
+                )
+                .with_remediation("Choose a compatible `kind` for this `option_id`, or omit `kind` to use the preset default."));
+            }
             apply_graph_preset(updated_spec, preset, resolved, &GraphPresetOptions::default(), true);
         } else if let Some(kind) = kind_opt
             && (was_initialized || kind != updated_spec.kind)
@@ -589,8 +620,7 @@ pub(crate) fn exec_graph_set_spec(ctx: &mut Ctx<'_>, params: GraphSetSpecParams)
 
     let spec_overrode_title = params.spec.as_ref().and_then(Value::as_object).is_some_and(|o| o.contains_key("title"));
     let base_ptr = if params.spec.is_some() { "/spec" } else { "" };
-    let patch =
-        params.spec.clone().unwrap_or_else(|| strip_keys(&Value::Object(params.patch_fields.clone()), &["sheet_id", "id", "title", "initialized"]));
+    let patch = params.spec.clone().unwrap_or_else(|| strip_keys(&Value::Object(params.patch_fields.clone()), &["sheet_id", "title", "initialized"]));
     let patch_clean = strip_keys(
         &patch,
         &[
@@ -628,6 +658,13 @@ pub(crate) fn exec_graph_set_spec(ctx: &mut Ctx<'_>, params: GraphSetSpecParams)
         }
         (turned.x_axis, turned.y_axis)
     };
+
+    let is_full_spec_roundtrip = params.spec.is_some()
+        && json_object_has_all_keys(
+            &patch_clean,
+            &["kind", "primary_source_sheet_id", "palette", "canvas_size_pt", "title", "frame_preset", "x_axis", "y_axis", "series"],
+        );
+    validation::validate_cld_disable_patch(&patch_clean, base_ptr)?;
 
     let (kind, series_count, new_x, new_y) = mutate_graph_sheet(&mut ctx.session.doc, &id, false, true, |doc, current_spec| {
         // Turn first, so that axis fields in the same patch address the axes of the turned graph.
@@ -690,6 +727,7 @@ pub(crate) fn exec_graph_set_spec(ctx: &mut Ctx<'_>, params: GraphSetSpecParams)
             }
         }
         apply_opt!(params.survival_number_at_risk => new_spec.survival_number_at_risk);
+        validation::validate_set_spec_kind_applicability(is_full_spec_roundtrip, &patch, &params, current_spec, &new_spec, base_ptr)?;
         if let Some(ref title) = params.title
             && !spec_overrode_title
         {
@@ -758,6 +796,7 @@ pub(crate) fn exec_graph_set_axes(ctx: &mut Ctx<'_>, params: GraphSetAxesParams)
     };
 
     let (x_segs, y_segs, new_x, new_y) = mutate_graph_sheet(&mut ctx.session.doc, &id, true, true, |doc, spec| {
+        validation::validate_set_axes_applicability(doc, &id, spec, &params)?;
         if let Some(ref fp) = params.frame_preset {
             spec.frame_preset = parse_serde_enum(fp, "`frame_preset`")?;
         }
@@ -873,73 +912,13 @@ pub(crate) fn exec_graph_set_additional_ticks(ctx: &mut Ctx<'_>, params: GraphSe
     ))
 }
 
-fn bindings_match(a: &SeriesSpec, b: &SeriesSpec) -> bool {
-    a.source_sheet_id == b.source_sheet_id && a.data_set_index == b.data_set_index
-}
-
-fn reconcile_point_overrides_on_series_change(doc: &ProjectDocument, old_series: &[SeriesSpec], spec: &mut GraphSpec) {
-    if spec.point_overrides.is_empty() || old_series == spec.series.as_slice() {
-        return;
-    }
-    let retained_series = spec.series.clone();
-    let spec_snapshot = spec.clone();
-    let unchanged_bindings = old_series.is_empty()
-        || (old_series.len() == retained_series.len() && old_series.iter().zip(&retained_series).all(|(a, b)| bindings_match(a, b)));
-    if unchanged_bindings {
-        spec.point_overrides.retain(|ov| validate_point_override_in_bounds(doc, &spec_snapshot, ov.series_index, ov.point_index, ov.subcol).is_ok());
-        return;
-    }
-
-    // Two-pass 1-to-1 slot mapping: preserve identical slot+binding pairs first, then match
-    // remaining reordered slots by occurrence of `(source_sheet_id, data_set_index)`.
-    let mut slot_map: Vec<Option<usize>> = vec![None; old_series.len()];
-    let mut new_used = vec![false; retained_series.len()];
-    for (old_idx, prev) in old_series.iter().enumerate() {
-        if retained_series.get(old_idx).is_some_and(|cur| bindings_match(prev, cur)) {
-            if let Some(slot) = slot_map.get_mut(old_idx) {
-                *slot = Some(old_idx);
-            }
-            if let Some(used) = new_used.get_mut(old_idx) {
-                *used = true;
-            }
-        }
-    }
-    for (old_idx, prev) in old_series.iter().enumerate() {
-        if slot_map.get(old_idx).copied().flatten().is_some() {
-            continue;
-        }
-        if let Some(new_idx) =
-            retained_series.iter().enumerate().position(|(ni, cur)| !new_used.get(ni).copied().unwrap_or(false) && bindings_match(prev, cur))
-        {
-            if let Some(slot) = slot_map.get_mut(old_idx) {
-                *slot = Some(new_idx);
-            }
-            if let Some(used) = new_used.get_mut(new_idx) {
-                *used = true;
-            }
-        }
-    }
-
-    let mut remapped = Vec::with_capacity(spec.point_overrides.len());
-    for mut ov in std::mem::take(&mut spec.point_overrides) {
-        let Some(new_idx) = slot_map.get(ov.series_index).copied().flatten() else {
-            continue;
-        };
-        ov.series_index = new_idx;
-        if validate_point_override_in_bounds(doc, &spec_snapshot, ov.series_index, ov.point_index, ov.subcol).is_ok() {
-            remapped.push(ov);
-        }
-    }
-    spec.point_overrides = remapped;
-}
-
 pub(crate) fn exec_graph_set_series(ctx: &mut Ctx<'_>, params: GraphSetSeriesParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let replace_mode = parse_series_update_mode(params.mode.as_deref())?;
     let all_series = params.all_series.unwrap_or(false);
 
-    if replace_mode && params.series.is_none() {
-        return Err(bad_input_ptr("/mode", "`mode: \"replace\"` requires a `series` array parameter"));
+    if params.mode.is_some() && params.series.is_none() {
+        return Err(bad_input_ptr("/mode", "`mode` applies only when a `series` array parameter is provided"));
     }
     if all_series && (params.series.is_some() || params.series_index.is_some() || params.data_set_index.is_some()) {
         return Err(bad_input_ptr("/all_series", "`all_series: true` cannot be combined with `series`, `series_index`, or `data_set_index`"));
@@ -966,7 +945,7 @@ pub(crate) fn exec_graph_set_series(ctx: &mut Ctx<'_>, params: GraphSetSeriesPar
             let without_summary = parsed_patch.without_summary();
             for (position, s) in spec.series.iter_mut().enumerate() {
                 let patch = if skip_unsummarized && !has_summary(s) { &without_summary } else { &parsed_patch };
-                apply_parsed_series_patch(s, position, palette, patch)?;
+                apply_parsed_series_patch(s, position, palette, patch, true)?;
             }
         } else {
             let has_patch = !params.patch_fields.is_empty();
@@ -976,12 +955,18 @@ pub(crate) fn exec_graph_set_series(ctx: &mut Ctx<'_>, params: GraphSetSeriesPar
                 let target_idx = resolve_series_target_index(spec, params.series_index, params.data_set_index, None)?;
                 let palette = spec.palette;
                 if let Some(s) = spec.series.get_mut(target_idx) {
-                    apply_parsed_series_patch(s, target_idx, palette, &parsed_patch)?;
+                    apply_parsed_series_patch(s, target_idx, palette, &parsed_patch, false)?;
                 }
             }
         }
 
         if let Some(ref mv_val) = params.multivariate {
+            if !mv_val.is_null() && !matches!(spec.kind, GraphKind::MultipleVariables | GraphKind::Diagnostic(_)) {
+                return Err(bad_input_ptr(
+                    "/multivariate",
+                    format!("`multivariate` applies only to MultipleVariables and Diagnostic graphs, not {:?}", spec.kind),
+                ));
+            }
             spec.multivariate = if mv_val.is_null() { None } else { Some(parse_multivariate_encoding(mv_val, spec.multivariate.as_ref())?) };
         }
 

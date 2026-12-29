@@ -7,6 +7,10 @@ use curvebook_render::{RenderTargetSpec, encode_png};
 use egui::{Key, Modifiers, Pos2, Vec2};
 use serde_json::{Value, json};
 
+use super::params::{
+    ParsedPointerGestureParams, ParsedSwitchTabTarget, bad_input_err, parse_inspect_params, parse_invoke_menu_params, parse_pointer_gesture_params,
+    parse_press_key_params, parse_screenshot_params, parse_switch_tab_params, parse_type_text_params,
+};
 use super::snapshot::{BUTTON_ACTION_ALIASES, entry_belongs_to_scope};
 use super::{
     HybridCoexistenceArbiter, acquire_headless_egui_ctx, build_ui_tree_snapshot_from_egui, configure_offscreen_egui_ctx, inspect_live_egui_snapshot,
@@ -14,14 +18,10 @@ use super::{
 };
 use crate::UiApp;
 use crate::control_io::host_routing::contextual_command_params;
-use crate::control_io::{
-    dispatch_ui_command_as_ui, opt_bool_param, opt_finite_f64_param, opt_non_empty_str_param, opt_str_param, parse_bounded_u32,
-    require_params_object_or_null,
-};
+use crate::control_io::{dispatch_ui_command_as_ui, opt_finite_f64_param, require_params_object_or_null};
 use crate::dialogs_canvas::ActiveDialog;
 use crate::egui_shell::{FrameInspectMeta, FrameInspectNodeMeta, PendingUiIntents, Tokens, UiIntent, UiIntentOutcome};
 use crate::grid_view::{parse_grid_cell_widget_id, parse_x_cell_widget_id};
-use crate::inspect::ScreenshotRegionTarget;
 use crate::interaction::{KeyModifiers, UiEventOutcome, ViewportMetrics};
 use crate::menus::{CuratedMenuNode, UI_COMMANDS, command_tooltip, curated_menu_bar};
 
@@ -38,15 +38,6 @@ pub const fn to_egui_pointer_button(button: crate::interaction::PointerButton) -
         crate::interaction::PointerButton::Primary => egui::PointerButton::Primary,
         crate::interaction::PointerButton::Secondary => egui::PointerButton::Secondary,
         crate::interaction::PointerButton::Middle => egui::PointerButton::Middle,
-    }
-}
-
-fn parse_pointer_button_str(button: &str) -> Result<egui::PointerButton, EngineError> {
-    match button.trim().to_ascii_lowercase().as_str() {
-        "primary" | "left" => Ok(egui::PointerButton::Primary),
-        "secondary" | "right" => Ok(egui::PointerButton::Secondary),
-        "middle" => Ok(egui::PointerButton::Middle),
-        other => Err(EngineError::with_code(ErrorCode::BadInput, format!("unsupported pointer button `{other}`"))),
     }
 }
 
@@ -230,34 +221,6 @@ pub fn dispatch_egui_pointer_drag(
     Ok(None)
 }
 
-fn bad_input_err(msg: impl Into<String>) -> EngineError {
-    EngineError::with_code(ErrorCode::BadInput, msg)
-}
-
-fn parse_viewport_metrics_from_params(params: &Value) -> Result<ViewportMetrics, EngineError> {
-    let vp_obj = params.get("viewport").or_else(|| params.get("metrics")).unwrap_or(params);
-    let w = opt_finite_f64_param(vp_obj, &["logical_width", "width", "width_pt"]).map_err(bad_input_err)?.unwrap_or(1024.0);
-    let h = opt_finite_f64_param(vp_obj, &["logical_height", "height", "height_pt"]).map_err(bad_input_err)?.unwrap_or(640.0);
-    if !(128.0..=16384.0).contains(&w) || !(128.0..=16384.0).contains(&h) {
-        return Err(bad_input_err(format!("viewport dimensions ({w}x{h}) out of allowed bounds [128, 16384]")));
-    }
-    let scale = opt_finite_f64_param(vp_obj, &["scale_factor", "scale"])
-        .or_else(|_| opt_finite_f64_param(params, &["scale_factor", "scale"]))
-        .map_err(bad_input_err)?
-        .unwrap_or(1.0);
-    Ok(ViewportMetrics::new(w, h, scale))
-}
-
-fn parse_modifiers_from_params(params: &Value) -> Result<KeyModifiers, EngineError> {
-    let src = params.get("modifiers").unwrap_or(params);
-    Ok(KeyModifiers {
-        shift: opt_bool_param(src, &["shift"]).map_err(bad_input_err)?.unwrap_or(false),
-        ctrl: opt_bool_param(src, &["ctrl"]).map_err(bad_input_err)?.unwrap_or(false),
-        alt: opt_bool_param(src, &["alt"]).map_err(bad_input_err)?.unwrap_or(false),
-        meta: opt_bool_param(src, &["meta", "cmd", "command"]).map_err(bad_input_err)?.unwrap_or(false),
-    })
-}
-
 /// Resolve a canonical or legacy/aliased `widget_id` inside [`FrameInspectMeta`].
 #[must_use]
 pub fn resolve_widget_rect_in_meta<'a>(meta: &'a FrameInspectMeta, wid: &str) -> Option<&'a FrameInspectNodeMeta> {
@@ -413,25 +376,6 @@ pub(crate) fn dispatch_gui_action(app: &mut UiApp, method: &str, params: Value) 
     }
 }
 
-/// Parsed and validated `ui.inspect` parameters.
-pub struct ParsedInspectParams<'a> {
-    pub scope: Option<&'a str>,
-    pub include_bounds: bool,
-    pub metrics: ViewportMetrics,
-}
-
-/// Parse and validate `ui.inspect` request parameters.
-///
-/// # Errors
-/// Returns [`EngineError`] with `ErrorCode::BadInput` on malformed parameters.
-pub fn parse_inspect_params(params: &Value) -> Result<ParsedInspectParams<'_>, EngineError> {
-    require_params_object_or_null(params, "ui.inspect").map_err(bad_input_err)?;
-    let scope = opt_non_empty_str_param(params, &["scope"]).map_err(bad_input_err)?;
-    let include_bounds = opt_bool_param(params, &["include_bounds"]).map_err(bad_input_err)?.unwrap_or(true);
-    let metrics = parse_viewport_metrics_from_params(params)?;
-    Ok(ParsedInspectParams { scope, include_bounds, metrics })
-}
-
 fn dispatch_gui_inspect(app: &mut UiApp, params: &Value) -> Result<Value, EngineError> {
     let parsed = parse_inspect_params(params)?;
     let snap = inspect_live_egui_snapshot(app, parsed.metrics, parsed.scope, parsed.include_bounds);
@@ -455,34 +399,6 @@ fn strip_ci_prefix<'a>(haystack: &'a str, prefix: &str) -> Option<&'a str> {
         }
     }
     Some(h_chars.as_str())
-}
-
-fn extract_menu_path_param(params: &Value) -> Result<Option<(String, Vec<String>)>, EngineError> {
-    let Some(val) = params.get("path").or_else(|| params.get("menu_path")) else {
-        return Ok(None);
-    };
-    match val {
-        Value::Null => Ok(None),
-        Value::String(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                return Err(bad_input_err("`path` must be a non-empty string"));
-            }
-            Ok(Some((trimmed.to_owned(), Vec::new())))
-        }
-        Value::Array(arr) => {
-            if arr.is_empty() {
-                return Err(bad_input_err("`path` array must not be empty"));
-            }
-            let mut segs = Vec::with_capacity(arr.len());
-            for item in arr {
-                let s = item.as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| bad_input_err("`path` must be a string"))?;
-                segs.push(s.to_owned());
-            }
-            Ok(Some((segs.join("/"), segs)))
-        }
-        _ => Err(bad_input_err("`path` must be a string")),
-    }
 }
 
 fn match_curated_nodes_recursive(
@@ -608,30 +524,11 @@ where
 }
 
 fn dispatch_gui_screenshot(app: &mut UiApp, params: &Value) -> Result<Value, EngineError> {
-    let region_raw = opt_non_empty_str_param(params, &["region", "target"]).map_err(bad_input_err)?.unwrap_or("full_window");
-    let region = match region_raw.to_ascii_lowercase().as_str() {
-        "full_window" | "full" | "window" | "workspace" | "viewport" => ScreenshotRegionTarget::FullWindow,
-        "canvas" => ScreenshotRegionTarget::Canvas,
-        "dialog" => ScreenshotRegionTarget::Dialog,
-        other => return Err(bad_input_err(format!("unsupported screenshot region `{other}`"))),
-    };
-    let width_px = parse_bounded_u32(params.get("width_px"), 1280, 64, 4096, "width_px").map_err(bad_input_err)?;
-    let height_px = parse_bounded_u32(params.get("height_px"), 800, 64, 4096, "height_px").map_err(bad_input_err)?;
-    let dpi = if params.get("dpi").is_some_and(|v| !v.is_null()) {
-        parse_bounded_u32(params.get("dpi"), 144, 72, 600, "dpi").map_err(bad_input_err)?
-    } else if let Some(sf) = opt_finite_f64_param(params, &["scale_factor"]).map_err(bad_input_err)? {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let computed = (96.0 * sf.clamp_or_lo(0.5, 6.0)).round() as u32;
-        computed.clamp_or_lo(72, 600)
-    } else {
-        144
-    };
-    let dpi_u16 = u16::try_from(dpi).unwrap_or(144);
-    let path_arg = opt_non_empty_str_param(params, &["path"]).map_err(bad_input_err)?;
-    let validated_path = if let Some(raw_path) = path_arg { Some(app.session().validate_host_write_path(raw_path)?) } else { None };
+    let parsed = parse_screenshot_params(params)?;
+    let validated_path = if let Some(raw_path) = parsed.path { Some(app.session().validate_host_write_path(raw_path)?) } else { None };
 
-    let target = RenderTargetSpec { width_px, height_px, dpi: dpi_u16 };
-    let img = app.render_egui_shell_rgba(target, region).map_err(|err| {
+    let target = RenderTargetSpec { width_px: parsed.width_px, height_px: parsed.height_px, dpi: parsed.dpi };
+    let img = app.render_egui_shell_rgba(target, parsed.region).map_err(|err| {
         let msg = err.to_string();
         if msg.contains("no modal dialog") || msg.contains("unavailable") {
             EngineError::with_code(ErrorCode::Conflict, msg)
@@ -642,7 +539,7 @@ fn dispatch_gui_screenshot(app: &mut UiApp, params: &Value) -> Result<Value, Eng
     let png = encode_png(&img).map_err(|e| EngineError::with_code(ErrorCode::InternalError, e.to_string()))?;
     let actual_target = RenderTargetSpec { width_px: img.width_px, height_px: img.height_px, dpi: img.dpi };
     finalize_screenshot_payload_with_limit(
-        region_raw,
+        parsed.region_raw,
         actual_target,
         &png,
         validated_path.as_deref(),
@@ -656,13 +553,10 @@ fn human_path_only_err(message: impl Into<String>) -> EngineError {
 }
 
 fn dispatch_gui_invoke_menu(app: &mut UiApp, params: &Value) -> Result<Value, EngineError> {
-    let explicit_cmd = opt_non_empty_str_param(params, &["command_id", "command"]).map_err(bad_input_err)?;
-    let menu_path = extract_menu_path_param(params)?;
-    let explicit_params = params.get("params").filter(|v| match v {
-        Value::Null => false,
-        Value::Object(map) => !map.is_empty(),
-        _ => true,
-    });
+    let parsed = parse_invoke_menu_params(params)?;
+    let explicit_cmd = parsed.explicit_cmd;
+    let menu_path = parsed.menu_path;
+    let explicit_params = parsed.explicit_params;
     if app.is_human_path_only() && explicit_params.is_some() {
         return Err(human_path_only_err("direct command parameter injection via `ui.invoke_menu(params)` is blocked in human-path-only mode"));
     }
@@ -696,7 +590,7 @@ fn dispatch_gui_invoke_menu(app: &mut UiApp, params: &Value) -> Result<Value, En
         if !sort_has_explicit_scope && let Some(reason) = crate::menus::tooltips::sort_rows_disabled_reason(app.session.document()) {
             return Err(EngineError::with_code(ErrorCode::Conflict, reason));
         }
-        let sort_params = crate::control_io::host_routing::build_sort_rows_params(app, command_id, explicit_params);
+        let sort_params = crate::control_io::host_routing::build_sort_rows_params_validated(app, command_id, explicit_params)?;
         let out = app.execute_session_ui_cmd("table.sortRows", sort_params)?;
         (false, out.payload, out.mutated)
     } else if command_id == "sheet.delete" && explicit_params.is_none() {
@@ -799,90 +693,6 @@ fn ensure_widget_scrolled_into_view(app: &mut UiApp, metrics: ViewportMetrics, w
         *meta = m2;
     }
     Ok(())
-}
-
-/// Parsed and validated `ui.pointer_gesture` parameters.
-pub struct ParsedPointerGestureParams<'a> {
-    pub kind: String,
-    pub button: egui::PointerButton,
-    pub egui_mods: Modifiers,
-    pub metrics: ViewportMetrics,
-    pub widget_id: Option<&'a str>,
-    pub to_widget_id: Option<&'a str>,
-    pub explicit_xy: Option<(f64, f64)>,
-    pub to_xy: Option<(f64, f64)>,
-    pub scale_delta: f64,
-    pub delta_xy: (f64, f64),
-}
-
-/// Parse and validate `ui.pointer_gesture` request parameters.
-///
-/// # Errors
-/// Returns [`EngineError`] on invalid actions, buttons, coordinates, or target ambiguity.
-pub fn parse_pointer_gesture_params(params: &Value, default_scroll_dy: f64) -> Result<ParsedPointerGestureParams<'_>, EngineError> {
-    require_params_object_or_null(params, "ui.pointer_gesture").map_err(bad_input_err)?;
-    let kind = opt_non_empty_str_param(params, &["kind", "action", "gesture"]).map_err(bad_input_err)?.unwrap_or("click").to_ascii_lowercase();
-    if !matches!(kind.as_str(), "click" | "double_click" | "right_click" | "hover" | "move" | "scroll" | "wheel" | "drag" | "pinch") {
-        return Err(bad_input_err(format!("unsupported pointer gesture kind `{kind}`")));
-    }
-    let button_str = opt_non_empty_str_param(params, &["button"]).map_err(bad_input_err)?.unwrap_or("primary");
-    let button = parse_pointer_button_str(button_str)?;
-    let key_mods = parse_modifiers_from_params(params)?;
-    let egui_mods = to_egui_modifiers(key_mods);
-    let metrics = parse_viewport_metrics_from_params(params)?;
-    let widget_id = opt_non_empty_str_param(params, &["widget_id", "target_id"]).map_err(bad_input_err)?;
-    let to_widget_id = opt_non_empty_str_param(params, &["to_widget_id", "end_widget_id"]).map_err(bad_input_err)?;
-    let ensure_f32_coord = |v: f64, name: &str| -> Result<f64, EngineError> {
-        if !v.is_finite() || v.abs() > f64::from(f32::MAX) {
-            return Err(bad_input_err(format!("`{name}` ({v}) exceeds finite f32 coordinate range")));
-        }
-        Ok(v)
-    };
-    let explicit_x = opt_finite_f64_param(params, &["x"]).map_err(bad_input_err)?.map(|v| ensure_f32_coord(v, "x")).transpose()?;
-    let explicit_y = opt_finite_f64_param(params, &["y"]).map_err(bad_input_err)?.map(|v| ensure_f32_coord(v, "y")).transpose()?;
-    if explicit_x.is_some() != explicit_y.is_some() {
-        return Err(bad_input_err("both `x` and `y` coordinates are required when targeting by coordinates"));
-    }
-    if widget_id.is_some() && explicit_x.is_some() {
-        return Err(bad_input_err("ambiguous pointer gesture target: specify either `widget_id` or `x`/`y` coordinates, not both"));
-    }
-    if widget_id.is_none() && explicit_x.is_none() {
-        return Err(bad_input_err("ui.pointer_gesture requires either `widget_id` or finite `x`/`y` coordinates"));
-    }
-    let dx = ensure_f32_coord(opt_finite_f64_param(params, &["delta_x"]).map_err(bad_input_err)?.unwrap_or(0.0), "delta_x")?;
-    let dy = ensure_f32_coord(
-        opt_finite_f64_param(params, &["delta_y"]).map_err(bad_input_err)?.unwrap_or(if params.get("delta_x").is_none() {
-            default_scroll_dy
-        } else {
-            0.0
-        }),
-        "delta_y",
-    )?;
-    let scale_delta = opt_finite_f64_param(params, &["scale_delta"]).map_err(bad_input_err)?.unwrap_or(1.0);
-    if kind == "pinch" && (!scale_delta.is_finite() || scale_delta <= 0.0) {
-        return Err(bad_input_err("`scale_delta` must be a positive finite number"));
-    }
-    let end_x = opt_finite_f64_param(params, &["to_x", "end_x"]).map_err(bad_input_err)?.map(|v| ensure_f32_coord(v, "to_x")).transpose()?;
-    let end_y = opt_finite_f64_param(params, &["to_y", "end_y"]).map_err(bad_input_err)?.map(|v| ensure_f32_coord(v, "to_y")).transpose()?;
-    if end_x.is_some() != end_y.is_some() {
-        return Err(bad_input_err("both `to_x`/`end_x` and `to_y`/`end_y` must be provided together for `drag`"));
-    }
-    let to_xy = end_x.zip(end_y);
-    if kind == "drag" && to_xy.is_none() && to_widget_id.is_none() {
-        return Err(bad_input_err("`drag` gesture requires `to_x`/`to_y` (or `end_x`/`end_y`) or `to_widget_id`"));
-    }
-    Ok(ParsedPointerGestureParams {
-        kind,
-        button,
-        egui_mods,
-        metrics,
-        widget_id,
-        to_widget_id,
-        explicit_xy: explicit_x.zip(explicit_y),
-        to_xy,
-        scale_delta,
-        delta_xy: (dx, dy),
-    })
 }
 
 /// Build synthetic `egui::Event` batches for a validated `ui.pointer_gesture`.
@@ -1152,29 +962,6 @@ fn dispatch_gui_pointer_gesture(app: &mut UiApp, params: &Value) -> Result<Value
     Ok(format_pointer_gesture_result(&parsed.kind, parsed.widget_id, start_pos, &outcomes))
 }
 
-/// Parsed and validated `ui.type_text` parameters.
-pub struct ParsedTypeTextParams<'a> {
-    pub text: &'a str,
-    pub clear_param: Option<bool>,
-    pub submit: bool,
-    pub widget_id: Option<&'a str>,
-    pub metrics: ViewportMetrics,
-}
-
-/// Parse and validate `ui.type_text` request parameters.
-///
-/// # Errors
-/// Returns [`EngineError`] on invalid types or missing `text`.
-pub fn parse_type_text_params(params: &Value) -> Result<ParsedTypeTextParams<'_>, EngineError> {
-    require_params_object_or_null(params, "ui.type_text").map_err(bad_input_err)?;
-    let text = opt_str_param(params, &["text"]).map_err(bad_input_err)?.ok_or_else(|| bad_input_err("`ui.type_text` requires string `text`"))?;
-    let clear_param = opt_bool_param(params, &["clear_first", "clear_existing", "replace"]).map_err(bad_input_err)?;
-    let submit = opt_bool_param(params, &["submit", "commit_enter", "press_enter"]).map_err(bad_input_err)?.unwrap_or(false);
-    let widget_id = opt_non_empty_str_param(params, &["widget_id", "target_widget_id"]).map_err(bad_input_err)?;
-    let metrics = parse_viewport_metrics_from_params(params)?;
-    Ok(ParsedTypeTextParams { text, clear_param, submit, widget_id, metrics })
-}
-
 /// Validate read-only `LinkedDataRegion` constraints and classify grid typing targets.
 ///
 /// # Errors
@@ -1318,7 +1105,18 @@ fn dispatch_gui_type_text(app: &mut UiApp, params: &Value) -> Result<Value, Engi
                 let (_, _, _, _, t) = acquire_headless_egui_ctx(app, parsed.metrics);
                 store_headless_egui_time(app, t + 0.5);
             }
-            let _ = dispatch_gui_pointer_gesture(app, &json!({ "kind": "click", "widget_id": wid, "viewport": params.get("viewport") }))?;
+            let _ = dispatch_gui_pointer_gesture(
+                app,
+                &json!({
+                    "kind": "click",
+                    "widget_id": wid,
+                    "viewport": {
+                        "logical_width": parsed.metrics.logical_width,
+                        "logical_height": parsed.metrics.logical_height,
+                        "scale_factor": parsed.metrics.scale_factor,
+                    },
+                }),
+            )?;
         }
     } else {
         let _ = ensure_egui_focus_if_needed(app, parsed.metrics)?;
@@ -1340,31 +1138,6 @@ fn dispatch_gui_type_text(app: &mut UiApp, params: &Value) -> Result<Value, Engi
     let (_, _, all_outcomes) =
         if batches.is_empty() { (FrameInspectMeta::default(), None, Vec::new()) } else { step_headless_batches(app, parsed.metrics, batches)? };
     Ok(format_type_text_result(app, parsed.text, parsed.widget_id, parsed.submit, &all_outcomes))
-}
-
-/// Parsed and validated `ui.press_key` parameters.
-pub struct ParsedPressKeyParams<'a> {
-    pub key_raw: &'a str,
-    pub key: Key,
-    pub modifiers: Modifiers,
-    pub repeat: bool,
-    pub metrics: ViewportMetrics,
-}
-
-/// Parse and validate `ui.press_key` request parameters.
-///
-/// # Errors
-/// Returns [`EngineError`] on missing/unsupported key or invalid modifiers/viewport.
-pub fn parse_press_key_params(params: &Value) -> Result<ParsedPressKeyParams<'_>, EngineError> {
-    require_params_object_or_null(params, "ui.press_key").map_err(bad_input_err)?;
-    let key_raw =
-        opt_non_empty_str_param(params, &["key"]).map_err(bad_input_err)?.ok_or_else(|| bad_input_err("`ui.press_key` requires non-empty `key`"))?;
-    let key = parse_egui_key(key_raw).ok_or_else(|| bad_input_err(format!("unsupported key `{key_raw}`")))?;
-    let key_mods = parse_modifiers_from_params(params)?;
-    let modifiers = to_egui_modifiers(key_mods);
-    let repeat = opt_bool_param(params, &["repeat"]).map_err(bad_input_err)?.unwrap_or(false);
-    let metrics = parse_viewport_metrics_from_params(params)?;
-    Ok(ParsedPressKeyParams { key_raw, key, modifiers, repeat, metrics })
 }
 
 /// Build `egui::Event` batches for `ui.press_key`.
@@ -1398,70 +1171,6 @@ fn dispatch_gui_press_key(app: &mut UiApp, params: &Value) -> Result<Value, Engi
     let batches = build_press_key_batches(parsed.key, parsed.modifiers, parsed.repeat);
     let (_, _, outcomes) = step_headless_batches(app, parsed.metrics, batches)?;
     Ok(format_press_key_result(parsed.key_raw, &outcomes))
-}
-
-/// Target parsed from `ui.switch_tab` parameters.
-pub enum ParsedSwitchTabTarget<'a> {
-    Sheet(&'a str),
-    Tab(&'a str),
-}
-
-/// Parsed and validated `ui.switch_tab` parameters.
-pub struct ParsedSwitchTabParams<'a> {
-    pub target: ParsedSwitchTabTarget<'a>,
-    pub metrics: ViewportMetrics,
-}
-
-const NUMERIC_TAB_INDICES: [&str; 64] = [
-    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25",
-    "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49",
-    "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63",
-];
-
-fn parse_tab_target_str_or_index(params: &Value) -> Result<Option<&str>, EngineError> {
-    let Some(obj) = params.as_object() else {
-        return Ok(None);
-    };
-    for key in ["tab_id", "tab", "tab_index", "widget_id", "id"] {
-        let Some(val) = obj.get(key) else {
-            continue;
-        };
-        if val.is_null() {
-            continue;
-        }
-        if let Some(s) = val.as_str() {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                return Err(bad_input_err(format!("`{key}` must be a non-empty string or non-negative integer")));
-            }
-            return Ok(Some(trimmed));
-        }
-        if let Some(idx_u64) = val.as_u64() {
-            let idx = usize::try_from(idx_u64).map_err(|_| bad_input_err(format!("`{key}` index out of range")))?;
-            let static_str = NUMERIC_TAB_INDICES
-                .get(idx)
-                .copied()
-                .ok_or_else(|| bad_input_err(format!("`{key}` index {idx} exceeds supported tab range (0..{})", NUMERIC_TAB_INDICES.len())))?;
-            return Ok(Some(static_str));
-        }
-        return Err(bad_input_err(format!("`{key}` must be a non-empty string or non-negative integer")));
-    }
-    Ok(None)
-}
-
-/// Parse and validate `ui.switch_tab` request parameters.
-///
-/// # Errors
-/// Returns [`EngineError`] if neither `sheet_id` nor `tab_id`/`tab` is present or metrics are invalid.
-pub fn parse_switch_tab_params(params: &Value) -> Result<ParsedSwitchTabParams<'_>, EngineError> {
-    require_params_object_or_null(params, "ui.switch_tab").map_err(bad_input_err)?;
-    let metrics = parse_viewport_metrics_from_params(params)?;
-    if let Some(sheet_id) = opt_non_empty_str_param(params, &["sheet_id"]).map_err(bad_input_err)? {
-        return Ok(ParsedSwitchTabParams { target: ParsedSwitchTabTarget::Sheet(sheet_id), metrics });
-    }
-    let tab_id =
-        parse_tab_target_str_or_index(params)?.ok_or_else(|| bad_input_err("`ui.switch_tab` requires non-empty `tab_id`, `tab`, or `sheet_id`"))?;
-    Ok(ParsedSwitchTabParams { target: ParsedSwitchTabTarget::Tab(tab_id), metrics })
 }
 
 /// Find the rendered widget node in `meta` corresponding to a `ui.switch_tab` target.

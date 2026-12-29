@@ -65,16 +65,37 @@ fn gui_tools_route_through_gui_session_host_including_png_screenshot_and_tsv() {
                 check: noop_check,
             },
             ToolCallCase {
-                label: "ui_invoke_menu",
+                label: "ui_invoke_menu_path",
                 tool: "ui_invoke_menu",
-                args: json!({ "path": "Analyze > Column Analyses > One-way ANOVA", "command_id": "stats.run" }),
+                args: json!({ "path": "Analyze > Column Analyses > One-way ANOVA" }),
                 expect: ToolExpect::Ok,
                 check: noop_check,
             },
             ToolCallCase {
-                label: "ui_switch_tab",
+                label: "ui_invoke_menu_command",
+                tool: "ui_invoke_menu",
+                args: json!({ "command_id": "stats.run" }),
+                expect: ToolExpect::Ok,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "ui_switch_tab_label",
                 tool: "ui_switch_tab",
-                args: json!({ "tab": "multiple_comparisons", "sheet_id": "result-1", "widget_id": "dialog_tabs" }),
+                args: json!({ "tab": "multiple_comparisons" }),
+                expect: ToolExpect::Ok,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "ui_switch_tab_sheet",
+                tool: "ui_switch_tab",
+                args: json!({ "sheet_id": "result-1" }),
+                expect: ToolExpect::Ok,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "ui_switch_tab_widget",
+                tool: "ui_switch_tab",
+                args: json!({ "widget_id": "dialog_tabs" }),
                 expect: ToolExpect::Ok,
                 check: noop_check,
             },
@@ -104,7 +125,19 @@ fn gui_tools_route_through_gui_session_host_including_png_screenshot_and_tsv() {
     let methods: Vec<&str> = host_guard.iter().map(|(m, _)| m.as_str()).collect();
     assert_eq!(
         methods,
-        vec!["ui.inspect", "ui.screenshot", "ui.pointer_gesture", "ui.type_text", "ui.press_key", "ui.invoke_menu", "ui.switch_tab", "ui.switch_tab"]
+        vec![
+            "ui.inspect",
+            "ui.screenshot",
+            "ui.pointer_gesture",
+            "ui.type_text",
+            "ui.press_key",
+            "ui.invoke_menu",
+            "ui.invoke_menu",
+            "ui.switch_tab",
+            "ui.switch_tab",
+            "ui.switch_tab",
+            "ui.switch_tab",
+        ]
     );
     assert_eq!(host_guard[2].1["action"], json!("drag"));
     assert_eq!(host_guard[2].1["modifiers"], json!({ "shift": true, "ctrl": false, "alt": false, "meta": true }));

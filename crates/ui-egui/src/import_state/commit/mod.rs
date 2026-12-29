@@ -384,7 +384,7 @@ fn commit_wizard_inner(app: &mut UiApp) -> Result<Value, EngineError> {
             for (key, val_json) in &pending_meta.extracted_kv_json {
                 if let Ok(val) = serde_json::from_str::<Value>(val_json) {
                     let _ = app.execute_typed(curvebook_engine::EngineCommand::InfoSetConstant(curvebook_engine::cmd::info::SetConstantParams {
-                        sheet_id: info_id.as_str().to_owned(),
+                        sheet_id: Some(info_id.as_str().to_owned()),
                         name: key.clone(),
                         value: val,
                         units: None,
@@ -394,7 +394,7 @@ fn commit_wizard_inner(app: &mut UiApp) -> Result<Value, EngineError> {
             }
             if let Some(note_text) = &pending_meta.info_note_text {
                 let _ = app.execute_typed(curvebook_engine::EngineCommand::InfoSetNote(curvebook_engine::cmd::info::SetNoteParams {
-                    sheet_id: info_id.as_str().to_owned(),
+                    sheet_id: Some(info_id.as_str().to_owned()),
                     text: note_text.clone(),
                     append: Some(true),
                 }))?;

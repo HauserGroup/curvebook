@@ -248,7 +248,7 @@ impl Default for SimulateDraft {
             replicates_draft: String::from("3"),
             x_min_draft: String::from("-9"),
             x_max_draft: String::from("-3"),
-            equation_id_draft: String::from("hill_4pl"),
+            equation_id_draft: String::from("log_agonist_vs_response_4pl"),
             params_draft: String::new(),
             noise_kind: 0,
             noise_param_draft: String::from("5"),
@@ -268,7 +268,7 @@ pub struct RandomSampleDraft {
 
 impl Default for RandomSampleDraft {
     fn default() -> Self {
-        Self { sample_size_draft: String::from("5"), seed_draft: String::from("42"), stratify_col: None, proportional_allocation: true }
+        Self { sample_size_draft: String::from("10"), seed_draft: String::from("42"), stratify_col: None, proportional_allocation: true }
     }
 }
 

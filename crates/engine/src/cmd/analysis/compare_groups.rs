@@ -277,7 +277,14 @@ pub(super) fn validate_two_group_selected_columns(source_ds: &DataSheet, spec: &
         }
         TableArchetype::MultipleVariables(mv) => {
             if is_one_sample {
-                if tg.mv_response_column.is_none() {
+                if let Some(resp_col) = tg.mv_response_column {
+                    if spec.selected_data_sets.as_slice() != [resp_col] {
+                        return Err(bad_input(format!(
+                            "`selected_data_sets` {:?} conflicts with `mv_response_column` ({resp_col})",
+                            spec.selected_data_sets
+                        )));
+                    }
+                } else {
                     let num_count = spec.selected_data_sets.iter().filter(|&&i| mv.variables.get(i).is_some_and(is_mv_numeric_var)).count();
                     if num_count == 0 {
                         return Err(bad_input(format!(
@@ -286,13 +293,35 @@ pub(super) fn validate_two_group_selected_columns(source_ds: &DataSheet, spec: &
                         )));
                     }
                 }
-            } else if tg.mv_group_column.is_none() && tg.mv_response_column.is_none() {
+            } else if tg.mv_group_column.is_some() || tg.mv_response_column.is_some() {
+                let mut expected: Vec<usize> = Vec::with_capacity(2);
+                if let Some(g) = tg.mv_group_column {
+                    expected.push(g);
+                }
+                if let Some(r) = tg.mv_response_column {
+                    expected.push(r);
+                }
+                let extras = spec.selected_data_sets.iter().any(|c| !expected.contains(c));
+                let missing = expected.iter().any(|c| !spec.selected_data_sets.contains(c));
+                if extras || missing {
+                    return Err(bad_input(format!(
+                        "`selected_data_sets` {:?} does not match the two-group columns (group={:?}, response={:?})",
+                        spec.selected_data_sets, tg.mv_group_column, tg.mv_response_column
+                    )));
+                }
+            } else {
                 let cat_count =
                     spec.selected_data_sets.iter().filter(|&&i| mv.variables.get(i).is_some_and(|v| v.role == VariableRole::Categorical)).count();
                 let num_count = spec.selected_data_sets.iter().filter(|&&i| mv.variables.get(i).is_some_and(is_mv_numeric_var)).count();
                 if cat_count == 0 && num_count != 2 {
                     return Err(bad_input(format!(
                         "`selected_data_sets` for `{:?}` on Multiple Variables tables without a categorical grouping column must select exactly 2 numeric columns (got {num_count})",
+                        tg.method,
+                    )));
+                }
+                if cat_count >= 1 && (cat_count != 1 || num_count != 1) {
+                    return Err(bad_input(format!(
+                        "`selected_data_sets` for `{:?}` on Multiple Variables tables with a categorical grouping column must select 1 categorical and 1 numeric column (got {cat_count} categorical, {num_count} numeric)",
                         tg.method,
                     )));
                 }

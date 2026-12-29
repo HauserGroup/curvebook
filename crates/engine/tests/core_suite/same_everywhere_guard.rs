@@ -16,6 +16,10 @@
 //!    documents.
 //! 5. **Unknown & inapplicable options refused, never silently ignored** across every command
 //!    in `cmd::registry()` (including open-map commands and cross-kind / cross-archetype knobs).
+//!
+//! Extended Pass 2 nested unknown-key, systemic analysis, per-variant mode-gate, `column_roles`,
+//! and non-analysis table/graph/layout/sheet/project/edit/export invariants live in the sibling
+//! submodule `same_everywhere_guard_pass2.rs`.
 
 use crate::prelude::*;
 use std::collections::BTreeSet;
@@ -882,23 +886,10 @@ fn same_everywhere_unknown_and_inapplicable_options_refused() {
         let before = s.clone();
         match s.execute(spec.id, Value::Object(probe)) {
             Ok(outcome) => {
-                // F2 (strict expected failure — pending maintainer decision on 3 pinned tests
-                // in `registry_and_errors.rs` / `command_sweep_props.rs`): `analyze.run` currently
-                // discards its `#[serde(flatten)]` extra map. Once F2 is fixed to reject unknown
-                // keys with `BadInput`, the `Err` arm below will fail loudly so this exception
-                // can be removed.
-                if spec.id == "analyze.run" {
-                    s = before;
-                } else {
-                    silently_accepted.push(format!("`{}` silently accepted unknown key `{BOGUS_KEY}` (payload: {})", spec.id, outcome.payload));
-                    s = before;
-                }
+                silently_accepted.push(format!("`{}` silently accepted unknown key `{BOGUS_KEY}` (payload: {})", spec.id, outcome.payload));
+                s = before;
             }
             Err(err) => {
-                assert!(
-                    spec.id != "analyze.run",
-                    "F2 (`analyze.run` unknown-key silent ignore) is now fixed — remove the F2 strict expected-failure entry from `same_everywhere_guard.rs`"
-                );
                 assert_eq!(s, before, "`{}` mutated session when rejecting `{BOGUS_KEY}`", spec.id);
                 // Conflict (disabled command) or BadInput are acceptable refusals; never panic.
                 assert!(!err.message().contains("recovered from internal panic"), "`{}` panicked on unknown key: {}", spec.id, err.message());

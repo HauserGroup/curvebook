@@ -135,8 +135,24 @@ pub(super) struct TidyInputData {
 }
 
 pub(super) fn extract_tidy_data(p: &ImportTidyLongParams, policy: &ExternalPathPolicy) -> Result<TidyInputData, EngineError> {
+    let source_count = usize::from(p.rows.is_some()) + usize::from(p.csv.is_some()) + usize::from(p.path.is_some());
+    if source_count > 1 {
+        return Err(EngineError::with_code(ErrorCode::BadInput, "table.importTidyLong accepts only one of `rows`, `csv`, or `path`"));
+    }
     let explicit_dec = parse_explicit_tidy_decimal(p.decimal_sep.as_deref())?;
     if let Some(rows_arr) = &p.rows {
+        if p.delimiter.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/delimiter", "`delimiter` applies only to `csv` or `path`, not `rows`"));
+        }
+        if p.normalize_decimal.is_some() {
+            return Err(crate::cmd::helpers::bad_input_ptr("/normalize_decimal", "`normalize_decimal` applies only to `csv` or `path`, not `rows`"));
+        }
+        if p.decimal_sep.as_deref().is_some_and(|s| s.trim().eq_ignore_ascii_case("auto")) {
+            return Err(crate::cmd::helpers::bad_input_ptr(
+                "/decimal_sep",
+                "`decimal_sep: \"auto\"` is not supported with 2D `rows`; pass `.` or `,`, or omit it",
+            ));
+        }
         let decimal_sep = explicit_dec.unwrap_or('.');
         let mut rows = Vec::with_capacity(rows_arr.len());
         for row_val in rows_arr {
@@ -151,6 +167,9 @@ pub(super) fn extract_tidy_data(p: &ImportTidyLongParams, policy: &ExternalPathP
             return Err(EngineError::with_code(ErrorCode::BadInput, "table.importTidyLong requires `headers` when `rows` is empty"));
         };
         return Ok(TidyInputData { headers, rows, decimal_sep });
+    }
+    if p.headers.is_some() {
+        return Err(crate::cmd::helpers::bad_input_ptr("/headers", "`headers` applies only with `rows`, not `csv` or `path`"));
     }
 
     let text = if let Some(inline) = &p.csv {

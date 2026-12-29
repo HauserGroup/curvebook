@@ -91,10 +91,16 @@ pub(crate) fn exec_layout_add_panel(ctx: &mut Ctx<'_>, params: LayoutAddPanelPar
                     .with_remediation("Provide a `source_sheet_id` referencing an existing sheet.")
             })?;
             let source_id = parse_sheet_id(raw_source)?;
-            if doc.sheet_section(&source_id).is_none() {
-                return Err(EngineError::with_code(ErrorCode::NotFound, format!("table source sheet `{source_id}` not found"))
-                    .with_remediation("Verify `source_sheet_id` references an existing sheet in the project.")
-                    .with_details(json!({ "pointer": "/source_sheet_id", "sheet_id": source_id.as_str() })));
+            match doc.sheet_section(&source_id) {
+                None => {
+                    return Err(EngineError::with_code(ErrorCode::NotFound, format!("table source sheet `{source_id}` not found"))
+                        .with_remediation("Verify `source_sheet_id` references an existing sheet in the project.")
+                        .with_details(json!({ "pointer": "/source_sheet_id", "sheet_id": source_id.as_str() })));
+                }
+                Some(curvebook_doc::SheetSection::Data | curvebook_doc::SheetSection::Info) if params.tab_id.is_some() => {
+                    return Err(bad_input_ptr("/tab_id", "`tab_id` applies only when `source_sheet_id` is a ResultSheet"));
+                }
+                Some(_) => {}
             }
             let (bounds_pt, panel_id) = {
                 let layout = require_layout_sheet(doc, &id)?;
@@ -166,6 +172,9 @@ pub(crate) fn exec_layout_add_panel(ctx: &mut Ctx<'_>, params: LayoutAddPanelPar
 pub(crate) fn exec_layout_align_origins(ctx: &mut Ctx<'_>, params: LayoutAlignOriginsParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
     let align = params.align.unwrap_or(true);
+    if !align && params.normalize_bounds == Some(true) {
+        return Err(bad_input_ptr("/normalize_bounds", "`normalize_bounds: true` requires `align: true`"));
+    }
     let normalize_bounds = params.normalize_bounds.unwrap_or(true);
 
     let (aligned_rects, oob_warnings) = mutate_layout_sheet(&mut ctx.session.doc, &id, |_doc, candidate_spec| {
@@ -223,8 +232,18 @@ fn parse_equalize_scale_mode(mode: Option<&str>, percent: Option<f64>) -> Result
                 Ok(EqualizeScaleMode::MatchSmallest)
             }
         }
-        Some("matchsmallest" | "smallest") => Ok(EqualizeScaleMode::MatchSmallest),
-        Some("matchlargest" | "largest") => Ok(EqualizeScaleMode::MatchLargest),
+        Some("matchsmallest" | "smallest") => {
+            if percent.is_some() {
+                return Err(bad_input_ptr("/percent", "`percent` applies only to `explicit_percent` mode"));
+            }
+            Ok(EqualizeScaleMode::MatchSmallest)
+        }
+        Some("matchlargest" | "largest") => {
+            if percent.is_some() {
+                return Err(bad_input_ptr("/percent", "`percent` applies only to `explicit_percent` mode"));
+            }
+            Ok(EqualizeScaleMode::MatchLargest)
+        }
         Some("explicitpercent" | "explicit") => {
             let p = percent.ok_or_else(|| bad_input_ptr("/percent", "`explicit_percent` mode requires `percent` in [5.0, 500.0]"))?;
             validate_scale_percent_range(p)?;
@@ -758,7 +777,12 @@ fn parse_distribute_mode(mode: Option<&str>, gap_pt: Option<f64>) -> Result<Dist
                 Ok(DistributeMode::EvenSpan)
             }
         }
-        Some("evenspan" | "even") => Ok(DistributeMode::EvenSpan),
+        Some("evenspan" | "even") => {
+            if gap_pt.is_some() {
+                return Err(bad_input_ptr("/gap_pt", "`gap_pt` applies only to `fixed_gap` mode"));
+            }
+            Ok(DistributeMode::EvenSpan)
+        }
         Some("fixedgap" | "fixed") => {
             let gap = gap_pt.ok_or_else(|| bad_input_ptr("/gap_pt", "`fixed_gap` mode requires `gap_pt` >= 0.0"))?;
             validate_distribute_gap_pt(gap)?;
@@ -984,6 +1008,18 @@ fn resolve_panel_bounds(
     natural_size_pt: Option<(f64, f64)>,
 ) -> Result<RectPt, EngineError> {
     if let Some(ref b) = params.bounds_pt {
+        for (present, ptr, name) in [
+            (params.row.is_some(), "/row", "row"),
+            (params.col.is_some(), "/col", "col"),
+            (params.margin_pt.is_some(), "/margin_pt", "margin_pt"),
+            (params.gutter_pt.is_some(), "/gutter_pt", "gutter_pt"),
+            (params.row_gutter_pt.is_some(), "/row_gutter_pt", "row_gutter_pt"),
+            (params.col_gutter_pt.is_some(), "/col_gutter_pt", "col_gutter_pt"),
+        ] {
+            if present {
+                return Err(bad_input_ptr(ptr, format!("`{name}` cannot be combined with explicit `bounds_pt`")));
+            }
+        }
         return parse_rect_pt(Some(b), RectPt::new(18.0, 18.0, 200.0, 160.0));
     }
     let page = spec.page_size_pt();
@@ -1007,6 +1043,15 @@ fn resolve_panel_bounds(
 
     // Freeform text callouts without explicit row/col go near page center with a sensible natural size & cascade.
     if kind == PanelPlaceKind::Text && params.row.is_none() && params.col.is_none() {
+        for (present, ptr, name) in [
+            (params.gutter_pt.is_some(), "/gutter_pt", "gutter_pt"),
+            (params.row_gutter_pt.is_some(), "/row_gutter_pt", "row_gutter_pt"),
+            (params.col_gutter_pt.is_some(), "/col_gutter_pt", "col_gutter_pt"),
+        ] {
+            if present {
+                return Err(bad_input_ptr(ptr, format!("`{name}` applies only to grid-placed panels, not freeform text callouts")));
+            }
+        }
         let text_count = spec.items.iter().filter(|it| matches!(it, LayoutItem::TextCallout { .. })).count();
         return Ok(centered_cascade_rect(page, margin, 140.0, 32.0, text_count, 12.0));
     }

@@ -164,16 +164,25 @@ fn build_linear_and_spline_cases() -> Vec<SavedDialogCase> {
         let _ = witness_deming_error(lin.deming_error);
         cases.push(SavedDialogCase::new("lin_deming_tiny_sds", SHEET_XY_LINEAR_CONC, AnalysisKind::LinearRegression(lin)).with_min_tabs(4));
     }
-    // 4. LinearRegression — Deming Model II with VarianceRatio + duplicates flag (requires duplicate X & Y subcolumns).
+    // 4. LinearRegression — Deming Model II with VarianceRatio and separate duplicates case (mutually exclusive per same-everywhere).
     {
         let lin = LinearRegressionSpec {
             deming_model_ii: true,
             deming_error: DemingErrorSpec::VarianceRatio { lambda: 0.000_125 },
-            deming_error_from_duplicates: true,
+            deming_error_from_duplicates: false,
             ..LinearRegressionSpec::default()
         };
         let _ = witness_deming_error(lin.deming_error);
-        cases.push(SavedDialogCase::new("lin_deming_lambda_and_duplicates", SHEET_XY_DUP_XY, AnalysisKind::LinearRegression(lin)).with_min_tabs(4));
+        cases.push(SavedDialogCase::new("lin_deming_variance_ratio", SHEET_XY_LINEAR_CONC, AnalysisKind::LinearRegression(lin)).with_min_tabs(4));
+    }
+    {
+        let lin = LinearRegressionSpec {
+            deming_model_ii: true,
+            deming_error: DemingErrorSpec::EqualError,
+            deming_error_from_duplicates: true,
+            ..LinearRegressionSpec::default()
+        };
+        cases.push(SavedDialogCase::new("lin_deming_duplicates", SHEET_XY_DUP_XY, AnalysisKind::LinearRegression(lin)).with_min_tabs(4));
     }
 
     // 5. FitSplineLowess — all 5 methods with non-default segments, knots/df, LOWESS preset/fraction/iters, plot bounds.
@@ -204,8 +213,18 @@ fn build_linear_and_spline_cases() -> Vec<SavedDialogCase> {
             SplineLowessSpec {
                 method: SplineLowessMethod::SmoothingSpline,
                 segment_count: 180,
-                smoothing_knots: Some(6),
+                smoothing_knots: None,
                 smoothing_df: Some(4.5),
+                ..SplineLowessSpec::default()
+            },
+        ),
+        (
+            "spline_smoothing_knots",
+            SplineLowessSpec {
+                method: SplineLowessMethod::SmoothingSpline,
+                segment_count: 180,
+                smoothing_knots: Some(6),
+                smoothing_df: None,
                 ..SplineLowessSpec::default()
             },
         ),

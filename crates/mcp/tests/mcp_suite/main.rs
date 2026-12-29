@@ -14,6 +14,7 @@ mod project_audit;
 mod protocol_and_usability;
 mod protocol_props;
 mod pzfx_and_archive_export;
+mod schema_runtime_parity;
 mod security_and_workdir;
 mod user_equations_and_monte_carlo_mcp;
 mod wire_contract_sweeps;
