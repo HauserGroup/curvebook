@@ -1070,7 +1070,7 @@ fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, Eng
         && save_desc_default.is_none()
         && let ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog
         && let Some(rs) = doc.result_sheet(result_sheet_id)
-        && rs.status != curvebook_doc::ResultStatus::Dirty
+        && !matches!(rs.status, curvebook_doc::ResultStatus::Dirty | curvebook_doc::ResultStatus::Failed { .. })
         && intents.len() == 1
         && intents[0].command_id == "analysis.updateParams"
     {
