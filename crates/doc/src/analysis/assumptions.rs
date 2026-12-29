@@ -26,8 +26,6 @@
 //! - Tol, P. (2021). *Colour Schemes*, SRON/EPS/TN/09-002.
 //! - Holm, S. (1979). A simple sequentially rejective multiple test procedure. *Scandinavian
 //!   Journal of Statistics*, 6(2), 65–70.
-//! - Sidak, Z. (1967). Rectangular confidence regions for the means of multivariate normal
-//!   distributions. *Journal of the American Statistical Association*, 62(318), 626–633.
 
 use super::{
     AnalysisKind, ContingencyMethod, CorrelationMethod, FitMethod, GlmFamily, MixedModelDfMethod, MultiplicityErrorRate, MultivariateSpec,
@@ -650,11 +648,11 @@ pub const ALL_STATISTICAL_DEFAULT_RATIONALES: &[StatisticalDefaultRationale] = &
         reviewer_sentence: "Multi-column one-sample tests and pairwise Kaplan-Meier log-rank comparisons across three or more cohorts were adjusted with the step-down Holm-Bonferroni procedure to control the family-wise error rate (Holm, 1979).",
     },
     StatisticalDefaultRationale {
-        id: "two_way_opt_in_holm_sidak",
-        title: "Opt-in factorial ANOVA post-hoc comparisons defaulting to Holm-Sidak",
-        brief_rationale: "Factorial ANOVA evaluates omnibus main effects and interactions first so post-hoc pairwise contrasts stay an explicit opt-in matched to the biological question. Once enabled, step-down Holm-Sidak controls the family-wise error rate across the chosen contrast family with slightly greater power than Bonferroni-based adjustments (Holm, 1979; Sidak, 1967).",
-        when_it_applies: "Applies when opting in to post-hoc multiple comparisons on a new factorial (two-way or multifactor) ANOVA. Tukey-Kramer, Dunnett, Holm-Bonferroni, Sidak, FDR, and unadjusted methods remain one choice away, and saved analyses retain their stored procedure.",
-        reviewer_sentence: "Post-hoc multiple comparisons in factorial ANOVA were computed only for explicitly selected contrast families using step-down Holm-Sidak adjustment to control the family-wise error rate (Holm, 1979; Sidak, 1967).",
+        id: "two_way_opt_in_holm_bonferroni",
+        title: "Opt-in factorial ANOVA post-hoc comparisons defaulting to Holm-Bonferroni",
+        brief_rationale: "Factorial ANOVA evaluates omnibus main effects and interactions first so post-hoc pairwise contrasts stay an explicit opt-in matched to the biological question. Once enabled, step-down Holm-Bonferroni controls the family-wise error rate across the chosen contrast family under arbitrary dependence with uniformly higher power than single-step Bonferroni (Holm, 1979; Bender & Lange, 2001).",
+        when_it_applies: "Applies when opting in to post-hoc multiple comparisons on a new factorial (two-way or multifactor) ANOVA. Holm-Sidak, Tukey-Kramer, Dunnett, Sidak, FDR, and unadjusted methods remain one choice away, and saved analyses retain their stored procedure.",
+        reviewer_sentence: "Post-hoc multiple comparisons in factorial ANOVA were computed only for explicitly selected contrast families using step-down Holm-Bonferroni adjustment to control the family-wise error rate (Holm, 1979; Bender & Lange, 2001).",
     },
 ];
 
@@ -877,8 +875,9 @@ mod tests {
         assert!(holm.brief_rationale.contains("Holm-Bonferroni"));
         assert!(holm.when_it_applies.contains("Kaplan-Meier") && holm.when_it_applies.contains("one-sample"));
 
-        let two_way = statistical_default_rationale("two_way_opt_in_holm_sidak").expect("missing two_way_opt_in_holm_sidak");
-        assert!(two_way.brief_rationale.contains("Holm-Sidak"));
-        assert!(two_way.when_it_applies.contains("factorial"));
+        let two_way = statistical_default_rationale("two_way_opt_in_holm_bonferroni").expect("missing two_way_opt_in_holm_bonferroni");
+        assert!(two_way.brief_rationale.contains("Holm-Bonferroni"));
+        assert!(two_way.when_it_applies.contains("factorial") && two_way.when_it_applies.contains("Holm-Sidak"));
+        assert!(two_way.reviewer_sentence.contains("Holm-Bonferroni"));
     }
 }
