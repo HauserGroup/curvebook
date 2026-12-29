@@ -276,9 +276,14 @@ fn resolve_table_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str) -> Re
         "table.importPrism" | "table.importPzfx" => {
             HostCommandRoute::dialog(HostDialogOpener::CommandPalette, active_data_sheet_id(doc), Some(base_cmd))
         }
-        "table.setRowTitles" | "table.setGroupTitles" | "table.setTitles" | "table.setSubcolumnTitles" => {
-            HostCommandRoute::dialog(HostDialogOpener::CommandPalette, resolve_data_sheet_id(doc), Some(base_cmd))
-        }
+        "table.setRowTitles"
+        | "table.setGroupTitles"
+        | "table.setTitles"
+        | "table.setSubcolumnTitles"
+        | "table.setRowTitlesExpanded"
+        | "table.setColumnDesignHint"
+        | "table.setXyMode"
+        | "table.setGroupedStructure" => HostCommandRoute::dialog(HostDialogOpener::CommandPalette, resolve_data_sheet_id(doc), Some(base_cmd)),
         "table.setDisplayDecimals" => {
             return required_sheet_engine_route(
                 resolve_data_sheet_id(doc),
