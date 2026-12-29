@@ -14,7 +14,7 @@ Use this analysis to compare group means across two or more experimental factors
 
 It supports two-way and three-way $2 \times 2 \times K$ designs on **Grouped** tables (4 grouped columns encoding the $2 \times 2$ factors across $K$ rows), and $N$-way multifactor designs on **Multiple Variables** tables. You can choose Type III (marginal, default for unbalanced designs) or Type I (sequential) sums of squares, Greenhouse–Geisser (default for new repeated-measures analyses) or Huynh–Feldt sphericity corrections for repeated measures, Kenward–Roger (default) or Satterthwaite denominator degrees of freedom, and compound-symmetry, unstructured, or first-order autoregressive AR(1) residual covariance structures.
 
-Optional post-hoc comparisons test simple effects, main effects, control-versus-all contrasts, or preselected pairs using the multiplicity procedures in [Statistical analyses reference](../analyses.md). An optional heteroscedasticity check computes the Spearman rank correlation between fitted cell means and absolute residuals $|y - \hat{y}|$ for homoscedasticity diagnostic plotting.
+Post-hoc comparisons are **off by default** (`none`) because the comparison family depends on your scientific question. When you opt in to post-hoc comparisons in the parameters dialog—or by passing `all_pairs_factor`, `control_column`, or `selected_pairs` in shorthand CLI/MCP commands—you can scope all-pairs simple effects to a **single target factor** (`all_pairs_factor`) rather than running every multi-factor comparison at once. Opt-in factorial post-hoc comparisons default to **Holm–Bonferroni** across that factor's comparison family (`two_factor_families`), with **Tukey HSD**, **Dunnett**, **Holm–Šídák**, and other multiplicity procedures right beside it (see [Statistical analyses reference](../analyses.md)). An optional heteroscedasticity check computes the Spearman rank correlation between fitted cell means and absolute residuals $|y - \hat{y}|$ for homoscedasticity diagnostic plotting.
 
 ### Reported outputs & interpretation
 
@@ -27,15 +27,26 @@ See [Analysis Registry: `factorial-anova`](../registry/tables.html#analysis-kind
 
 ### Assumptions, diagnostics & edge cases
 
-- **Checklist diagnostics:** Reports normality and variance checks on cells and residuals, sphericity $\varepsilon$ against its thresholds, REML boundary and convergence warnings, dropped empty levels, and missing-cell notes.
+- **Checklist diagnostics & guardrails:** Reports normality and variance checks on cells and residuals, sphericity $\varepsilon$ against its thresholds, REML boundary and convergence warnings, dropped empty levels, zero-variance cells, and missing-cell notes. Non-rejecting ANOVA assumption checks remain quietly in the **Interpret Result** pane rather than crowding the top of the result sheet, while warnings stay prominent.
+- **Interaction & FWER guardrails:** When simple-effect comparisons cross $\alpha$ in one slice of a two-way design but not another while the omnibus interaction test has $P \ge \alpha$, CurveBook adds a factual note pointing directly to the interaction *P* value (Gelman & Stern 2006). Every post-hoc table states its family size, correction, and error rate controlled, and reports every comparison in the family.
 - **Raw replicates required:** Pre-summarized subcolumns on Grouped tables are rejected because factorial models require raw observations.
 - **Empty levels:** Empty or fully excluded factor levels are dropped before Type III coding.
 - **Split-plot repeated measures:** Two-way split-plot designs with unequal between-subject group sizes and complete within-subject observations use classical split-plot RM ANOVA (separate between- and within-subject error strata with pooled within-group sphericity). They upgrade to REML only when within-subject observations are missing (when REML on missing data is enabled) or when REML or unstructured covariance is requested.
 - **Missing cells and covariance fallback:** If REML on missing data is disabled, missing repeated-measures cells return an error. When an unstructured covariance matrix is under-observed or not positive definite, the model falls back to compound symmetry and records the reason.
 
+### Defaults {#factorial-anova-defaults}
+
+| Setting | Default |
+|---|---|
+| Sums of squares & interactions | Type III marginal (`type_iii`), `max_interaction_order = 2` (`3` for three-way) |
+| Matching & sphericity correction | Between-subjects (`repeated_measures = none`); new repeated-measures analyses default to **Greenhouse–Geisser** (`greenhouse_geisser`) |
+| REML mixed-effects settings | `fit_reml_on_missing = true`, `df_method = kenward_roger`, `residual_covariance = compound_symmetry`, `reml_zero_variance_policy = bound_at_zero` |
+| Effect sizes & diagnostics | `compute_effect_sizes = true`, `heteroscedasticity_test = false` |
+| Post-hoc multiple comparisons | **None** by default; opting in (all pairs on a target factor, vs. control, or selected pairs) defaults to **Holm–Bonferroni** across `two_factor_families` (threshold `0.05`; Tukey HSD, Dunnett, and Holm–Šídák one choice away) |
+
 ### References & verification
 
-- **References:** Searle (1987); Maxwell, Delaney, & Kelley (2017); Greenhouse & Geisser (1959); Huynh & Feldt (1976); Lecoutre (1991); Zar (2010); Lindstrom & Bates (1988); Pinheiro & Bates (1996); Kenward & Roger (1997); Fai & Cornelius (1996).
+- **References:** Searle (1987); Maxwell, Delaney, & Kelley (2017); Greenhouse & Geisser (1959); Huynh & Feldt (1976); Lecoutre (1991); Zar (2010); Lindstrom & Bates (1988); Pinheiro & Bates (1996); Kenward & Roger (1997); Fai & Cornelius (1996); Gelman & Stern (2006).
 - **Verification:** Verified against R (`aov`, `lm`, `nlme::lme`, `nlme::gls`) reference oracles ([verification overview](../../evidence/overview.md)).
 
 <details>
@@ -45,7 +56,7 @@ See [Analysis Registry: `factorial-anova`](../registry/tables.html#analysis-kind
 - **Design & model options:** `three_way` (default `false`), `three_way_rm_factors` (`[factor1_rm, factor2_rm, row_rm]`), `multifactor_columns`, `response_column`, `max_interaction_order`, `ss_type` (`type_iii` default, `type_i`), `repeated_measures` (`none`, `column_factor_matched`, `row_factor_matched`, `both_factors_matched`), and `sphericity_correction` (`none`, `greenhouse_geisser`, `huynh_feldt`; defaults to `greenhouse_geisser` for new repeated-measures analyses created via GUI or shorthand commands and `none` for between-subjects designs; partial raw JSON specs omitting `sphericity_correction` default to `none` for backwards compatibility with saved projects).
 - **Choosing the terms:** `formula` lists the terms to fit, and `max_interaction_order` leaves out the higher-order interactions. Classical repeated-measures ANOVA always fits every interaction. On a **Grouped** table, a new matched analysis that asks for fewer terms is therefore fitted as a REML mixed-effects model with exactly those terms, whether or not `sphericity_correction` is `none`. The sphericity setting changes only the correction, never the model. If you name a correction, classical ANOVA is used: a `formula` it cannot fit is refused, and a lower `max_interaction_order` is replaced by the full model with a note on the result.
 - **REML & diagnostics options:** `mixed_effects_reml`, `fit_reml_on_missing` (default `true` for REML), `reml_zero_variance_policy` (`bound_at_zero`, `drop_zero_random_term`, `unbounded`, `legacy_fallback`), `df_method` (`kenward_roger`, `satterthwaite`), `residual_covariance` (`compound_symmetry`, `unstructured`, `ar1`), `heteroscedasticity_test`, and `emit_consolidated_data_tab`.
-- **Post-hoc options:** `compute_effect_sizes`, `multiplicity` (see [Statistical analyses reference](../analyses.md)), `threshold` (default `0.05`), `report_confidence_intervals`, `control_column`, `selected_pairs`, `control_factor` (`0` = row, `1` = column), and `comparison_family_mode` (`standard`, `per_slice_families`, `two_factor_families`, `cells_differing_by_one_factor`, `single_grand_family`, `preselected_pairs`).
+- **Post-hoc options:** `compute_effect_sizes`, `multiplicity` (see [Statistical analyses reference](../analyses.md)), `threshold` (default `0.05`), `report_confidence_intervals`, `control_column`, `selected_pairs`, `control_factor` (`0` = row, `1` = column), `all_pairs_factor` (optional single target factor for all-pairs simple effects), and `comparison_family_mode` (`standard`, `per_slice_families`, `two_factor_families`, `cells_differing_by_one_factor`, `single_grand_family`, `preselected_pairs`).
 - **Full wire schema:** See [Analysis Registry: `factorial-anova`](../registry/tables.html#analysis-kind-factorial-anova) and [Control protocol & batch runs](../automation/control-and-batch.md).
 
 </details>
@@ -82,6 +93,13 @@ See [Analysis Registry: `multiple-row-t-tests`](../registry/tables.html#analysis
 - **Raw replicates required:** [Pre-summarized subcolumns](../tables.md#subcolumn-modes) are rejected because each row requires individual replicates.
 - **Lognormal positivity:** Lognormal and ratio-paired modes require strictly positive values.
 - **Column table layout:** Splitting a Column table into groups requires at least 4 selected columns, and an even number of columns when paired.
+
+### Defaults {#multiple-row-t-tests-defaults}
+
+| Setting | Default |
+|---|---|
+| Test kernel | Unpaired parametric Welch–Satterthwaite *t* (`paired = false`, `nonparametric = false`, `assume_equal_sd = false` for new analyses; `lognormal_mode = none`) |
+| Multiplicity control | **Benjamini–Hochberg FDR** ($Q = 0.05$), reporting confidence intervals |
 
 ### References & verification
 

@@ -18,12 +18,12 @@ Use this analysis to estimate time-to-event survival curves or model hazard rate
 ### Reported outputs & interpretation
 
 - **Kaplan–Meier outputs:**
-  - **Summary:** Median survival with Brookmeyer–Crowley confidence intervals, plus subject, event, and censored counts. Confidence bands use Kalbfleisch–Prentice $\ln(−\ln S(t))$ bounds (staying within $[0, 1]$) by default, or symmetric linear Greenwood bounds.
+  - **Summary:** Leads with per-cohort `Events / N` counts alongside median survival with Brookmeyer–Crowley confidence intervals, subject, event, and censored counts. Confidence bands use Kalbfleisch–Prentice $\ln(−\ln S(t))$ bounds (staying within $[0, 1]$) by default, or symmetric linear Greenwood bounds.
   - **Median Ratio** (optional, two cohorts): Ratio of median survival times with confidence interval.
   - **Number at Risk** and step-curve overlays for plotting.
   - **Model Comparison:** $\chi^2$, df, and *P* values for the log-rank, Gehan–Breslow–Wilcoxon, and Tarone trend tests.
-  - **Parameters and CIs:** Log-rank (O/E), Mantel–Haenszel, and Peto one-step hazard ratios with confidence intervals.
-  - **Multiple Comparisons** ($\ge 3$ cohorts): Pairwise survival comparisons with the selected multiplicity adjustment (see [Statistical analyses reference](../analyses.md)).
+  - **Parameters and CIs (Hazard Ratio):** Leads with the stratified **Mantel–Haenszel** hazard ratio and confidence interval alongside adjacent **Median survival (A)** and **Median survival (B)** with their confidence intervals, followed by **Log-rank (O/E approx.)** (Pike observed/expected approximation) and **Peto one-step (approx.)**. Unavailable estimates or intervals display an em dash (`—`) with an explanatory footnote. When the Mantel–Haenszel and Pike O/E log-rank hazard ratios diverge by more than `1.5×`, CurveBook adds a factual informational note explaining that Pike O/E attenuates toward 1 under large hazard ratios or non-proportional hazards and pointing to the adjacent median survival columns as an absolute time-scale summary (Mantel & Haenszel 1959; Pike 1972; Royston & Parmar 2013).
+  - **Multiple Comparisons** ($\ge 3$ cohorts): New Kaplan–Meier analyses with three or more cohorts default to **Holm–Bonferroni** pairwise log-rank adjustment (1–2 cohort analyses stay unadjusted; explicit `None` overrides and saved projects keep their settings). Other multiplicity methods remain selectable (see [Statistical analyses reference](../analyses.md)).
   - **Restricted Mean Survival Time (RMST)** (optional): Horizon $\tau$ has no default for new analyses and must be entered by the user ($\tau > 0$); reports per-group RMST with Greenwood-type SE and Wald CI, plus pairwise RMST differences and log-scale delta-method RMST ratios with CIs and *P* values.
 - **Cox PH outputs:**
   - **Parameters and CIs:** $\hat{\beta}_j$, SE, Wald $z$ and *P*, hazard ratio $\exp(\hat{\beta}_j)$ with delta-method SE and Wald or profile-likelihood CI, and omnibus likelihood-ratio $\chi^2$.
@@ -41,9 +41,20 @@ See [Analysis Registry: `survival`](../registry/tables.html#analysis-kind-surviv
 - **Input validation:** Negative follow-up times and invalid censoring codes fail validation.
 - **Open or unestimable bounds:** When either arm has no events, O/E and Mantel–Haenszel hazard ratios cannot be estimated. When $S(t)$ never falls below the required survival level, the upper Brookmeyer–Crowley median bound remains open.
 
+### Defaults {#survival-defaults}
+
+| Analysis | Setting | Default |
+|---|---|---|
+| **Kaplan–Meier** | Status codes & unrecognized values | `event_code = 1`, `censored_code = 0`, `treat_other_as = exclude` |
+| **Kaplan–Meier** | Confidence bounds | Asymmetrical Kalbfleisch–Prentice $\ln(-\ln S(t))$ bounds (`asymmetrical_greenwood_ci = true`) |
+| **Kaplan–Meier** | Pairwise multiplicity ($\ge 3$ cohorts) | **Holm–Bonferroni** (`holm_bonferroni`; 1–2 cohorts: `none`; threshold `0.05`) |
+| **Kaplan–Meier** | Optional modules | `ratio_median_ci = false`, `compute_rmst = false` (no default $\tau$ horizon when enabled) |
+| **Cox PH** | Tie handling & CIs | Efron ties (`tie_method = efron`), symmetric Wald CIs (`ci_method = wald`) |
+| **Cox PH** | Status codes & diagnostics | `event_code = 1`, `censored_code = 0`, `treat_other_as = exclude`, `emit_cox_snell_residuals = false` |
+
 ### References & verification
 
-- **References:** Kaplan & Meier (1958); Greenwood (1926); Kalbfleisch & Prentice (2002); Brookmeyer & Crowley (1982); Klein & Moeschberger (2003), Royston & Parmar (2013) & Uno et al. (2014) (RMST); Mantel (1966) & Mantel–Haenszel (1959); Greenland & Robins (1985); Peto & Peto (1972); Gehan (1965); Breslow (1970, 1974); Tarone (1975); Berry, Kitchin & Mock (1991); Cox (1972); Efron (1977); Schoenfeld (1982); Grambsch & Therneau (1994); Harrell et al. (1982).
+- **References:** Kaplan & Meier (1958); Greenwood (1926); Kalbfleisch & Prentice (2002); Brookmeyer & Crowley (1982); Klein & Moeschberger (2003), Royston & Parmar (2013) & Uno et al. (2014) (RMST); Mantel (1966) & Mantel–Haenszel (1959); Pike (1972); Greenland & Robins (1985); Peto & Peto (1972); Gehan (1965); Breslow (1970, 1974); Tarone (1975); Berry, Kitchin & Mock (1991); Cox (1972); Efron (1977); Schoenfeld (1982); Grambsch & Therneau (1994); Harrell et al. (1982).
 - **Verification:** Verified against R (`survival` package, including `survfit` and `coxph`) reference oracles ([verification overview](../../evidence/overview.md)).
 
 <details>
@@ -79,6 +90,14 @@ See [Analysis Registry: `competing-risks`](../registry/tables.html#analysis-kind
 - **Equivalence without competing events:** When no competing events occur, Gray's test with $\rho = 0$ reduces algebraically to the Mantel–Cox log-rank test.
 - **Zero primary events:** Cohorts with no primary events yield a flat zero CIF with zero SE.
 - **Input validation:** Negative or non-finite follow-up times and non-finite $\rho$ values are rejected cleanly. Incomplete or excluded rows are summarized in the diagnostic checklist.
+
+### Defaults {#competing-risks-defaults}
+
+| Setting | Default |
+|---|---|
+| Status codes | `censored_code = 0.0`, `primary_event_code = 1.0`, `competing_event_code` unset (any other finite code treated as competing) |
+| Gray's weight exponent ($\rho$) | `0.0` (unweighted across time) |
+| Confidence intervals | Complementary log-log bounds guaranteed inside $[0, 1]$ (`log_log_ci = true`) |
 
 ### References & verification
 

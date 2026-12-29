@@ -16,6 +16,7 @@ The desktop app saves its settings in `preferences.json` (schema version 1, maxi
 | `locale` | string \| `null` | BCP-47 UI locale code (e.g., `"en"`, `"de"`, `"pt-BR"`, `"ja"`). Default: `"en"`. |
 | `theme` | string \| `null` | Desktop theme: `"light"` (default), `"dark"`, or `"high-contrast"`. |
 | `shortcuts` | object \| `null` | Map from command ID to key combination (e.g., `{"ui.gallery.toggle": "Ctrl+Alt+G"}`). Empty by default. |
+| `shortcuts_reset` | boolean \| `null` | Recorded as `true` once you clear all custom shortcut overrides, preventing CurveBook from reloading a standalone `shortcuts.json` file on startup. Omitted by default and removed when custom shortcuts are saved. |
 | `workspace_layout` | object \| `null` | Optional pane visibility (`navigator_open`, `family_open`, `inspector_open`), collapsed rail state, and dock widths in logical points; omitted when at defaults. |
 | `ui_scale` | number \| `null` | Interface zoom scale factor in `0.75`–`3.0`. Default: `1.0` (omitted when at default). |
 | `compact_toolbar` | boolean \| `null` | Use compact toolbar height. Default: `false` (omitted when `false`). |

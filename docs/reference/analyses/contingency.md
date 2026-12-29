@@ -38,11 +38,22 @@ See [Analysis Registry: `contingency`](../registry/tables.html#analysis-kind-con
 
 ### Assumptions, diagnostics & edge cases
 
-- **Expected-count checks:** The diagnostic checklist applies Cochran's rule, flagging expected cell counts below 5 or below 1, and notes sparse cells.
+- **Expected-count & percentages-as-counts checks:** The diagnostic checklist applies Cochran's rule, flagging expected cell counts below 5 or below 1, and notes sparse cells. When every row or every column of a contingency table sums to `100`, CurveBook emits a warning flagging that percentages may have been entered instead of raw observation counts (contingency tests require raw counts so sample size and variance are accurate).
 - **Zero margins:** Rows and columns that are entirely zero are removed before association tests and noted in the checklist. If the remaining table is smaller than $2 \times 2$, the analysis returns an error.
 - **Count validation:** Non-integer and negative counts are rejected.
 - **Degenerate cases:** The checklist flags a degenerate kappa ($p_e = 1$). The Cochran–Armitage test omits its statistic when the table is not $2 \times C$ or $R \times 2$ or when the variance is zero.
 - **Open intervals:** When the Koopman search cannot bracket a bound of the relative-risk interval, that bound is reported as open.
+
+### Defaults {#contingency-defaults}
+
+| Setting | Default |
+|---|---|
+| Primary method | Pearson chi-square without Yates correction (`pearson_chi_square`, `yates_continuity = false`) |
+| Diagnostic accuracy CIs | Wilson score interval (`diagnostic_ci_method = wilson`; exact `clopper_pearson` available) |
+| Cohen's kappa weighting | Unweighted (`weighting = unweighted`) |
+| Exact binomial null proportion | `null_proportion = 0.5` |
+| Parts-of-whole expected proportions | Discrete uniform $1 / k$ (`expected_proportions` omitted) |
+| Optional modules | `compute_odds_and_risk_ratios = false`, `compute_sensitivity_specificity = false`, `compute_phi_and_cramers_v = false` |
 
 ### References & verification
 
@@ -81,6 +92,13 @@ See [Analysis Registry: `cochran-mantel-haenszel`](../registry/tables.html#analy
 - **Count and stratum handling:** Non-integer and negative counts are rejected. Completely empty strata (total count 0) are skipped; non-empty zero-margin strata are retained as non-informative without dividing by zero.
 - **Zero pooled variance:** If the pooled hypergeometric variance across all strata equals zero, the analysis returns a zero-variance error.
 - **Homogeneity test limits:** Breslow–Day and Tarone tests are omitted when fewer than two strata have strictly positive fitted cells or when the pooled common odds ratio is 0 or undefined.
+
+### Defaults {#cmh-defaults}
+
+| Setting | Default |
+|---|---|
+| Continuity correction | Enabled (`continuity_correction = true`; both corrected and uncorrected CMH statistics are always reported) |
+| Multiple Variables column roles | Auto-selected when omitted (`exposure_column`, `outcome_column`, `stratum_column`, optional `count_column`) |
 
 ### References & verification
 

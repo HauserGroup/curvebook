@@ -49,6 +49,7 @@ This works both ways. You can edit a project in the desktop app, then ask your A
 - **Group comparisons:** *"Import experiment.csv, run a one-way ANOVA with Tukey's test, and list significant differences."*
 - **Survival analysis:** *"Import survival.csv, plot Kaplan–Meier curves, and compare them with a log-rank test."*
 - **Publication figures:** *"Export every graph in study.curvebook as 300 DPI PNG and vector PDF."*
+- **Pre-flight audit:** *"Audit study.curvebook before submission and summarize any statistical or exclusion warnings."*
 - **Existing `.pzfx` and `.prism` files:** *"Open old-assay.pzfx, list its tables, and run an unpaired t test on the first one."*
 
 ---
