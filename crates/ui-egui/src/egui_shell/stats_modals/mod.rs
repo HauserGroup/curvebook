@@ -373,10 +373,20 @@ struct FactorialCellsCacheEntry {
 /// Memoized stats-modal enablement predicates keyed by `(mutation_seq, source_sheet_id, ...)` (`CB-1221`).
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct SurvivalGroupsCacheEntry {
+    mutation_seq: u64,
+    source_sheet_id: Option<curvebook_doc::SheetId>,
+    selected_data_sets: Vec<usize>,
+    mv_group_col: Option<usize>,
+    mv_group_cols: Vec<usize>,
+    count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StatsModalPredicateCache {
     paired_allowed: Option<(u64, Option<curvebook_doc::SheetId>, Vec<usize>, crate::modal_predicates::ControlEnablement)>,
     incomplete_rm: Option<IncompleteRmCacheEntry>,
-    survival_groups: Option<(u64, Option<curvebook_doc::SheetId>, Option<usize>, usize)>,
+    survival_groups: Option<SurvivalGroupsCacheEntry>,
     factorial_cells: Option<FactorialCellsCacheEntry>,
 }
 
@@ -535,19 +545,89 @@ impl StatsModalPredicateCache {
         mutation_seq: u64,
         doc: &curvebook_doc::ProjectDocument,
         source_sheet_id: Option<&curvebook_doc::SheetId>,
+        selected_data_sets: &[usize],
         mv_group_col: Option<usize>,
+        mv_group_cols: &[usize],
     ) -> usize {
-        if let Some((seq, sid, col, count)) = self.survival_groups.as_ref()
-            && *seq == mutation_seq
-            && sid.as_ref() == source_sheet_id
-            && *col == mv_group_col
+        if let Some(entry) = self.survival_groups.as_ref()
+            && entry.mutation_seq == mutation_seq
+            && entry.source_sheet_id.as_ref() == source_sheet_id
+            && entry.selected_data_sets.as_slice() == selected_data_sets
+            && entry.mv_group_col == mv_group_col
+            && entry.mv_group_cols.as_slice() == mv_group_cols
         {
-            return *count;
+            return entry.count;
         }
-        let count = crate::modal_predicates::survival_group_count(doc, source_sheet_id, mv_group_col);
-        self.survival_groups = Some((mutation_seq, source_sheet_id.cloned(), mv_group_col, count));
+        let count = if !mv_group_cols.is_empty() {
+            source_sheet_id.and_then(|sid| helpers::resolve_source_data_sheet(doc, sid)).map_or(2, |ds| {
+                curvebook_doc::SurvivalAnalysisSpec::km_effective_cohort_count(ds, selected_data_sets, mv_group_col, mv_group_cols, true)
+            })
+        } else {
+            crate::modal_predicates::survival_group_count(doc, source_sheet_id, mv_group_col)
+        };
+        self.survival_groups = Some(SurvivalGroupsCacheEntry {
+            mutation_seq,
+            source_sheet_id: source_sheet_id.cloned(),
+            selected_data_sets: selected_data_sets.to_vec(),
+            mv_group_col,
+            mv_group_cols: mv_group_cols.to_vec(),
+            count,
+        });
         count
     }
+}
+
+/// Saved OLS-specific options restored when toggling `OLS -> Deming -> OLS`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SavedLinOlsOpts {
+    pub force_through_origin: bool,
+    pub fixed_point: Option<(f64, f64)>,
+    pub standard_addition: bool,
+    pub replicate_fit_mode: curvebook_doc::ReplicateFitMode,
+}
+
+/// Saved Factorial ANOVA comparison-question state restored when toggling away to `None` and back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedFactorialQuestion {
+    pub method: curvebook_doc::MultiplicityMethod,
+    pub control_column: Option<usize>,
+    pub selected_pairs: Option<Vec<(usize, usize)>>,
+    pub family_mode: curvebook_doc::FactorialComparisonFamilyMode,
+    pub control_factor: Option<usize>,
+    pub all_pairs_factor: Option<usize>,
+}
+
+/// Per-modal-session memory preserving custom parameters across toggle-off-and-back and mode switches.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StatsToggleMemory {
+    pub outlier_rout_q: Option<f64>,
+    pub outlier_grubbs: Option<(f64, bool)>,
+    pub tg_equivalence: Option<curvebook_doc::EquivalenceSpec>,
+    pub tg_bayes_factor: Option<curvebook_doc::BayesFactorSpec>,
+    pub tg_bootstrap_ci: Option<curvebook_doc::BootstrapCiSpec>,
+    pub desc_custom_pct: Option<f64>,
+    pub desc_bootstrap_ci: Option<curvebook_doc::BootstrapCiSpec>,
+    pub freq_explicit_width: Option<f64>,
+    pub lin_ols_opts: Option<SavedLinOlsOpts>,
+    pub lin_fixed_point: Option<(f64, f64)>,
+    pub lin_deming_sds: Option<(f64, f64)>,
+    pub lin_deming_lambda: Option<f64>,
+    pub sl_plot_x_min: Option<f64>,
+    pub sl_plot_x_max: Option<f64>,
+    pub cc_sg: Option<(usize, usize)>,
+    pub cc_ma: Option<usize>,
+    pub cc_lowess: Option<(f64, usize)>,
+    pub cc_integral_baseline: Option<f64>,
+    pub auc_fixed_baseline: Option<f64>,
+    pub pca_parallel_seed: Option<u64>,
+    pub pca_eigenvalue_cutoff: Option<f64>,
+    pub pca_fixed_count: Option<usize>,
+    pub pca_cum_var_pct: Option<f64>,
+    pub kappa_weighting: Option<curvebook_doc::KappaWeighting>,
+    pub row_t_nonparam_lognormal: Option<curvebook_doc::LognormalRowTestMode>,
+    pub row_t_unpaired_lognormal: Option<curvebook_doc::LognormalRowTestMode>,
+    pub row_t_paired_before_ratio: Option<bool>,
+    pub fac_question_prev: Option<SavedFactorialQuestion>,
 }
 
 /// Persistent transient UI state for `stats_modals` dialogs.
@@ -563,6 +643,8 @@ pub struct StatsModalsEguiState {
     pub last_resolved_banner: String,
     pub open_session_sheet_id: Option<String>,
     pub open_generation: u64,
+    pub last_open_session_seq: u64,
+    pub lin_draft_decimal_sep: Option<char>,
     pub lin_x_min_draft: String,
     pub lin_x_max_draft: String,
     pub lin_plot_min_draft: String,
@@ -581,6 +663,7 @@ pub struct StatsModalsEguiState {
     pub desc_more_metrics_open: bool,
     pub cluster_advanced_open: bool,
     pub pca_advanced_open: bool,
+    pub toggle_memory: StatsToggleMemory,
     pub(crate) dose_response_x_scale_cache: crate::egui_shell::fit_modal::DoseResponseXScaleCache,
     #[doc(hidden)]
     pub predicate_cache: StatsModalPredicateCache,
@@ -604,9 +687,19 @@ impl StatsModalsEguiState {
     /// Reset transient per-open-session disclosure and validation state when the dialog closes.
     pub(super) fn reset_closed_session(&mut self) {
         self.open_session_sheet_id = None;
+        self.open_generation = self.open_generation.wrapping_add(1);
+        self.lin_draft_decimal_sep = None;
+        self.toggle_memory = StatsToggleMemory::default();
         self.method_reference_focus = None;
         self.numeric_field_errors.clear();
         self.reset_disclosures();
+        self.anova.open_session_sheet_id = None;
+        self.anova.numeric_field_errors.clear();
+        self.anova.selected_pairs_filter.clear();
+        self.anova.selected_pairs_cache = None;
+        self.anova.more_post_hoc_open = false;
+        self.anova.why_welch_open = false;
+        self.anova.method_reference_focus = None;
     }
 
     /// Initialize disclosure open states for `kind` on modal open so active specialist selections

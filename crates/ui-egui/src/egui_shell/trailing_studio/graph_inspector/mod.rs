@@ -1,7 +1,7 @@
 //! 5-Tab Graph Inspector studio surface (`Data`, `Axes`, `Legend`, `Annotations`, `Canvas`),
 //! consolidating common and advanced graph & axis formatting directly in the Inspector (`R10.40`).
 
-mod advanced_mv_heatmap;
+pub(super) mod advanced_mv_heatmap;
 mod axes_tab;
 mod colormap_controls;
 mod data_tab;
@@ -109,6 +109,8 @@ pub struct GraphInspectorEguiState {
     pub axis_major_interval_error: Option<String>,
     pub axis_minor_ticks_draft: u8,
     pub axis_minor_ticks_text: String,
+    pub axis_minor_ticks_opened_text: String,
+    pub axis_minor_ticks_edited: bool,
     pub axis_minor_ticks_error: Option<String>,
     pub axis_length_share_draft: String,
     pub axis_length_share_error: Option<String>,
@@ -180,6 +182,16 @@ pub struct GraphInspectorEguiState {
     pub saved_mv_color_continuous: BTreeMap<SheetId, ColorChannelMapping>,
     pub saved_mv_size_constant: BTreeMap<SheetId, SizeChannelMapping>,
     pub saved_mv_size_variable: BTreeMap<SheetId, SizeChannelMapping>,
+    pub saved_axis_symlog_linthresh: BTreeMap<(SheetId, u8, usize), f64>,
+    pub saved_axis_asinh_scale: BTreeMap<(SheetId, u8, usize), f64>,
+    pub saved_colormap_symlog_linthresh: BTreeMap<SheetId, f64>,
+    pub saved_colormap_clips: BTreeMap<SheetId, (Option<Rgba8>, Option<Rgba8>)>,
+    pub saved_colormap_nan_color: BTreeMap<SheetId, Rgba8>,
+    pub saved_colormap_center: BTreeMap<SheetId, f64>,
+    pub saved_volcano_fc_cutoffs: BTreeMap<SheetId, (f64, f64)>,
+    pub saved_mv_domain_clamp: BTreeMap<SheetId, (f64, f64)>,
+    pub saved_bar_width_pt: BTreeMap<(SheetId, usize), f64>,
+    pub saved_regression_overlay: BTreeMap<(SheetId, usize), curvebook_doc::RegressionOverlaySpec>,
 }
 
 impl Default for GraphInspectorEguiState {
@@ -210,6 +222,8 @@ impl Default for GraphInspectorEguiState {
             axis_major_interval_error: None,
             axis_minor_ticks_draft: 0,
             axis_minor_ticks_text: String::from("0"),
+            axis_minor_ticks_opened_text: String::from("0"),
+            axis_minor_ticks_edited: false,
             axis_minor_ticks_error: None,
             axis_length_share_draft: String::from("1"),
             axis_length_share_error: None,
@@ -264,6 +278,16 @@ impl Default for GraphInspectorEguiState {
             saved_mv_color_continuous: BTreeMap::new(),
             saved_mv_size_constant: BTreeMap::new(),
             saved_mv_size_variable: BTreeMap::new(),
+            saved_axis_symlog_linthresh: BTreeMap::new(),
+            saved_axis_asinh_scale: BTreeMap::new(),
+            saved_colormap_symlog_linthresh: BTreeMap::new(),
+            saved_colormap_clips: BTreeMap::new(),
+            saved_colormap_nan_color: BTreeMap::new(),
+            saved_colormap_center: BTreeMap::new(),
+            saved_volcano_fc_cutoffs: BTreeMap::new(),
+            saved_mv_domain_clamp: BTreeMap::new(),
+            saved_bar_width_pt: BTreeMap::new(),
+            saved_regression_overlay: BTreeMap::new(),
             mv_levels_cache: None,
         }
     }
@@ -289,10 +313,15 @@ impl GraphInspectorEguiState {
             &mut self.axis_stroke_spinner,
             &mut self.axis_tick_font_spinner,
             &mut self.axis_title_font_spinner,
+            &mut self.axis_symlog_linthresh_spinner,
+            &mut self.axis_asinh_scale_spinner,
+            &mut self.colormap_linthresh_spinner,
+            &mut self.colormap_center_spinner,
             &mut self.heatmap_gap_spinner,
             &mut self.mv_min_radius_spinner,
             &mut self.mv_max_radius_spinner,
             &mut self.volcano_p_spinner,
+            &mut self.volcano_fc_lower_spinner,
             &mut self.volcano_fc_spinner,
             &mut self.volcano_top_n_spinner,
             &mut self.volcano_ns_alpha_spinner,
@@ -315,6 +344,28 @@ impl GraphInspectorEguiState {
             sp.stepping = false;
             sp.draft_text.clear();
         }
+    }
+
+    pub(crate) fn clear_saved_toggle_memory(&mut self) {
+        self.saved_scatter_gdo.clear();
+        self.saved_bar_gdo.clear();
+        self.saved_series_marker.clear();
+        self.saved_mv_cat_summary.clear();
+        self.saved_mv_color_constant.clear();
+        self.saved_mv_color_categorical.clear();
+        self.saved_mv_color_continuous.clear();
+        self.saved_mv_size_constant.clear();
+        self.saved_mv_size_variable.clear();
+        self.saved_axis_symlog_linthresh.clear();
+        self.saved_axis_asinh_scale.clear();
+        self.saved_colormap_symlog_linthresh.clear();
+        self.saved_colormap_clips.clear();
+        self.saved_colormap_nan_color.clear();
+        self.saved_colormap_center.clear();
+        self.saved_volcano_fc_cutoffs.clear();
+        self.saved_mv_domain_clamp.clear();
+        self.saved_bar_width_pt.clear();
+        self.saved_regression_overlay.clear();
     }
 }
 
@@ -539,4 +590,67 @@ pub(in crate::egui_shell::trailing_studio) const fn graph_kind_supports_raw_data
 #[cfg(test)]
 pub(in crate::egui_shell::trailing_studio) const fn graph_kind_supports_error_bars_for_test(kind: curvebook_doc::GraphKind) -> bool {
     data_tab::graph_kind_supports_error_bars(kind)
+}
+
+#[cfg(test)]
+mod clear_stepping_tests {
+    use super::GraphInspectorEguiState;
+
+    #[test]
+    fn clear_all_stepping_resets_every_graph_inspector_spinner() {
+        let mut st = GraphInspectorEguiState::default();
+        for sp in [
+            &mut st.symbol_size_spinner,
+            &mut st.line_width_spinner,
+            &mut st.bar_width_spinner,
+            &mut st.bar_border_spinner,
+            &mut st.error_bar_stroke_spinner,
+            &mut st.series_offset_x_spinner,
+            &mut st.axis_gap_spinner,
+            &mut st.axis_stroke_spinner,
+            &mut st.axis_tick_font_spinner,
+            &mut st.axis_title_font_spinner,
+            &mut st.axis_symlog_linthresh_spinner,
+            &mut st.axis_asinh_scale_spinner,
+            &mut st.colormap_linthresh_spinner,
+            &mut st.colormap_center_spinner,
+            &mut st.heatmap_gap_spinner,
+            &mut st.mv_min_radius_spinner,
+            &mut st.mv_max_radius_spinner,
+            &mut st.volcano_p_spinner,
+            &mut st.volcano_fc_lower_spinner,
+            &mut st.volcano_fc_spinner,
+            &mut st.volcano_top_n_spinner,
+            &mut st.volcano_ns_alpha_spinner,
+        ] {
+            sp.stepping = true;
+        }
+        st.clear_all_stepping();
+        for (name, stepping) in [
+            ("symbol_size", st.symbol_size_spinner.stepping),
+            ("line_width", st.line_width_spinner.stepping),
+            ("bar_width", st.bar_width_spinner.stepping),
+            ("bar_border", st.bar_border_spinner.stepping),
+            ("error_bar_stroke", st.error_bar_stroke_spinner.stepping),
+            ("series_offset_x", st.series_offset_x_spinner.stepping),
+            ("axis_gap", st.axis_gap_spinner.stepping),
+            ("axis_stroke", st.axis_stroke_spinner.stepping),
+            ("axis_tick_font", st.axis_tick_font_spinner.stepping),
+            ("axis_title_font", st.axis_title_font_spinner.stepping),
+            ("axis_symlog_linthresh", st.axis_symlog_linthresh_spinner.stepping),
+            ("axis_asinh_scale", st.axis_asinh_scale_spinner.stepping),
+            ("colormap_linthresh", st.colormap_linthresh_spinner.stepping),
+            ("colormap_center", st.colormap_center_spinner.stepping),
+            ("heatmap_gap", st.heatmap_gap_spinner.stepping),
+            ("mv_min_radius", st.mv_min_radius_spinner.stepping),
+            ("mv_max_radius", st.mv_max_radius_spinner.stepping),
+            ("volcano_p", st.volcano_p_spinner.stepping),
+            ("volcano_fc_lower", st.volcano_fc_lower_spinner.stepping),
+            ("volcano_fc", st.volcano_fc_spinner.stepping),
+            ("volcano_top_n", st.volcano_top_n_spinner.stepping),
+            ("volcano_ns_alpha", st.volcano_ns_alpha_spinner.stepping),
+        ] {
+            assert!(!stepping, "clear_all_stepping left `{name}` stepping=true");
+        }
+    }
 }

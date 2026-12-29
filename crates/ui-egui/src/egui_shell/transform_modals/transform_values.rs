@@ -245,7 +245,7 @@ pub(super) fn render_transform_values_body(form: &mut FormCtx<'_>, cx: &mut Tran
         cx.state.values.conc_unit_factor = molar_unit_factor;
     }
 
-    let current_mode_tab = usize::from(cx.state.values.pharmacology_mode || cur_pharm.is_some());
+    let current_mode_tab = usize::from(cx.state.values.pharmacology_mode);
     let mode_tabs = [
         ModalUnderlineTabSpec::new("edit.transform.mode.standard", "Standard Functions"),
         ModalUnderlineTabSpec::new("edit.transform.mode.pharmacology", "Pharmacology & Kinetics"),
@@ -253,14 +253,12 @@ pub(super) fn render_transform_values_body(form: &mut FormCtx<'_>, cx: &mut Tran
     if let Some(tab_idx) = modal_underline_tab_bar(form.ui, tokens, form.meta, &mode_tabs, current_mode_tab, form.z_layer) {
         if tab_idx == 0 {
             cx.state.values.pharmacology_mode = false;
-            cx.state.values.standalone_pharmacology_preset = None;
+            // Visiting `Standard Functions` is view-only: never clear a saved or chosen pharmacology
+            // preset merely by switching tabs (`Pitfall #36`). Only undo the fresh standalone auto-seed.
             if !from_edit && cx.state.values.pharmacology_seeded_x && cx.state.values.standalone_x_preset.as_deref() == Some("neg_log_m_um") {
                 cx.state.values.standalone_x_preset = None;
             }
             cx.state.values.pharmacology_seeded_x = false;
-            if from_edit {
-                apply_math_pharmacology_patch(draft_spec.as_mut(), None, cx.intents);
-            }
         } else {
             cx.state.values.pharmacology_mode = true;
             // Never overwrite an existing X transform when opening the Pharmacology tab (`CB-1914`);
@@ -274,24 +272,26 @@ pub(super) fn render_transform_values_body(form: &mut FormCtx<'_>, cx: &mut Tran
         }
     }
 
-    if cx.state.values.pharmacology_mode || cur_pharm.is_some() {
+    if cx.state.values.pharmacology_mode {
         render_pharmacology_section(form, cur_pharm, from_edit, cx.state, draft_spec.as_mut(), cx.intents);
     }
 
-    let (effective_x, interchange_checked) = render_x_transform_section(form, cx, (cur_x, cur_pharm, cur_interchange), draft_spec.as_mut());
-    render_y_transform_section(form, cx, (active_k_op, cur_y), draft_spec.as_mut());
+    let mut effective_pharm = cur_pharm;
+    let (effective_x, interchange_checked) =
+        render_x_transform_section(form, cx, (cur_x, &mut effective_pharm, cur_interchange), draft_spec.as_mut());
+    render_y_transform_section(form, cx, (active_k_op, cur_y, &mut effective_pharm), draft_spec.as_mut());
     if cx.state.values.hook_picker_open {
         form.ui.add_space(tokens.metrics.space_xs);
         render_inline_hook_picker(form.ui, cx, form.tokens, form.meta);
     }
 
-    render_error_prop_and_preview(form, cx, (effective_x, cur_pharm, cur_y, cur_ep, interchange_checked), draft_spec.as_mut());
+    render_error_prop_and_preview(form, cx, (effective_x, effective_pharm, cur_y, cur_ep, interchange_checked), draft_spec.as_mut());
 }
 
 fn render_x_transform_section(
     form: &mut FormCtx<'_>,
     cx: &mut TransformModalCtx<'_>,
-    (cur_x, cur_pharm, cur_interchange): (Option<MathTransformPreset>, Option<PharmacologyTransformPreset>, bool),
+    (cur_x, cur_pharm, cur_interchange): (Option<MathTransformPreset>, &mut Option<PharmacologyTransformPreset>, bool),
     mut draft_spec: Option<&mut AnalysisSpec>,
 ) -> (Option<MathTransformPreset>, bool) {
     let app = cx.app;
@@ -326,8 +326,13 @@ fn render_x_transform_section(
             XChoiceKind::ConcLogM => Some(MathTransformPreset::ConcentrationToLogM { molar_unit_factor: factor }),
             XChoiceKind::ConcNegLogM => Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: factor }),
         };
+        let edited_standard_x = next_x.is_some() || !x_choice_matches(cur_x, choice);
+        if edited_standard_x {
+            *cur_pharm = None;
+            state.values.standalone_pharmacology_preset = None;
+        }
         effective_x = next_x;
-        let next_zero_sub = if zero_x_field_shown(next_x, cur_pharm, None) {
+        let next_zero_sub = if zero_x_field_shown(next_x, *cur_pharm, None) {
             parse_zero_x_substitute(&state.values.zero_x_substitute_draft, &app.locale_preset).ok()
         } else {
             Some(None)
@@ -363,6 +368,8 @@ fn render_x_transform_section(
                 && let Some(&(_, _, _, new_factor)) = MOLAR_UNITS.get(picked_idx)
             {
                 state.values.conc_unit_factor = new_factor;
+                *cur_pharm = None;
+                state.values.standalone_pharmacology_preset = None;
                 let updated = if is_log_m {
                     MathTransformPreset::ConcentrationToLogM { molar_unit_factor: new_factor }
                 } else {
@@ -382,7 +389,7 @@ fn render_x_transform_section(
 
     // Optional substitute for X = 0.
     let saved_zero = if from_edit { saved_zero_x_substitute(draft_spec.as_deref()) } else { None };
-    if zero_x_field_shown(effective_x, cur_pharm, saved_zero) {
+    if zero_x_field_shown(effective_x, *cur_pharm, saved_zero) {
         let (label, placeholder) = zero_x_label_and_placeholder(effective_x);
         form.horizontal_wrapped(|row| {
             row.ui.label(label);
@@ -457,7 +464,7 @@ pub(super) fn is_specialist_y_transform(active_k_op: Option<ConstantKOp>, cur_y:
 fn render_y_transform_section(
     form: &mut FormCtx<'_>,
     cx: &mut TransformModalCtx<'_>,
-    (active_k_op, cur_y): (Option<ConstantKOp>, Option<MathTransformPreset>),
+    (active_k_op, cur_y, cur_pharm): (Option<ConstantKOp>, Option<MathTransformPreset>, &mut Option<PharmacologyTransformPreset>),
     mut draft_spec: Option<&mut AnalysisSpec>,
 ) {
     let app = cx.app;
@@ -517,15 +524,25 @@ fn render_y_transform_section(
     if let Some((slug, preset_opt)) = picked_y {
         if let Some(k_op) = ConstantKOp::from_slug(slug) {
             state.values.selected_k_op = Some(k_op);
+            let had_pharm = cur_pharm.is_some();
+            *cur_pharm = None;
+            state.values.standalone_pharmacology_preset = None;
             if from_edit {
                 if let Ok(linear) = build_linear_scale_for_k(k_op, &state.values.constant_k_draft, &app.locale_preset) {
                     apply_math_patch(draft_spec.as_deref_mut(), None, Some(Some(linear)), None, intents);
+                } else if had_pharm {
+                    apply_math_pharmacology_patch(draft_spec.as_deref_mut(), None, intents);
                 }
             } else {
                 state.values.standalone_y_preset = Some(slug.to_owned());
             }
         } else {
+            let edited_standard_y = preset_opt.is_some() || cur_y != preset_opt || active_k_op.is_some();
             state.values.selected_k_op = None;
+            if edited_standard_y {
+                *cur_pharm = None;
+                state.values.standalone_pharmacology_preset = None;
+            }
             if from_edit {
                 apply_math_patch(draft_spec.as_deref_mut(), None, Some(preset_opt), None, intents);
             } else {
@@ -544,6 +561,8 @@ fn render_y_transform_section(
             && let Some(k_op) = state.values.selected_k_op
             && let Ok(linear) = build_linear_scale_for_k(k_op, &state.values.constant_k_draft, &app.locale_preset)
         {
+            *cur_pharm = None;
+            state.values.standalone_pharmacology_preset = None;
             apply_math_patch(draft_spec, None, Some(Some(linear)), None, intents);
         }
         if modal_secondary_btn(row, "edit.transform.hook_k", "Insert Constant", "Insert Constant Value") {
@@ -599,6 +618,9 @@ fn render_error_prop_and_preview(
         (None, None) => String::from("Unchanged"),
     };
     let mut extras = String::new();
+    if let Some(pharm) = cur_pharm {
+        extras.push_str(&format!(" | Kinetics: {}", format_pharmacology_preset(pharm)));
+    }
     if let Ok(Some(sub)) = zero_sub_res {
         extras.push_str(&format!(" | {}", zero_x_preview(sub, cur_x, locale_preset)));
     }
@@ -672,6 +694,16 @@ const fn format_error_propagation_mode(mode: ErrorPropagationMode) -> &'static s
     match mode {
         ErrorPropagationMode::ReplicateEndpoints => "Asymmetric endpoints",
         ErrorPropagationMode::FirstOrderDeltaMethod => "Delta method SE",
+    }
+}
+
+const fn format_pharmacology_preset(preset: PharmacologyTransformPreset) -> &'static str {
+    match preset {
+        PharmacologyTransformPreset::LineweaverBurk => "Lineweaver-Burk",
+        PharmacologyTransformPreset::EadieHofstee => "Eadie-Hofstee",
+        PharmacologyTransformPreset::HanesWoolf => "Hanes-Woolf",
+        PharmacologyTransformPreset::Scatchard => "Scatchard",
+        PharmacologyTransformPreset::Hill { .. } => "Hill",
     }
 }
 
@@ -784,12 +816,24 @@ pub(super) fn apply_math_patch(
     intents: &mut PendingUiIntents,
 ) {
     let Some(spec) = draft else { return };
-    if let AnalysisKind::Transform(TransformAnalysisSpec::Math { x_transform, y_transform, error_propagation, .. }) = &mut spec.kind {
+    if let AnalysisKind::Transform(TransformAnalysisSpec::Math { x_transform, y_transform, error_propagation, pharmacology_preset, .. }) =
+        &mut spec.kind
+    {
+        let mut clear_pharm = false;
         if let Some(x) = new_x {
+            if x.is_some() || *x_transform != x {
+                clear_pharm = true;
+            }
             *x_transform = x;
         }
         if let Some(y) = new_y {
+            if y.is_some() || *y_transform != y {
+                clear_pharm = true;
+            }
             *y_transform = y;
+        }
+        if clear_pharm {
+            *pharmacology_preset = None;
         }
         if let Some(ep) = new_ep {
             *error_propagation = ep;

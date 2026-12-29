@@ -62,7 +62,7 @@ pub(super) fn render_misc_stats_design(
             render_descriptive_design(ui, rcx, state, spec, d);
         }
         AnalysisKind::OutlierDetection(out) => {
-            render_outlier_design(ui, rcx, spec, out);
+            render_outlier_design(ui, rcx, state, spec, out);
         }
         AnalysisKind::BlandAltman(ba) => {
             let (mut form, intents) = rcx.split_form(ui);
@@ -412,21 +412,50 @@ fn render_row_t_design(
             CheckItem::new("edit.row_t.nonparam", "Nonparametric rank test (Mann-Whitney / Wilcoxon)", m.nonparametric, 1),
         ],
         |idx| {
-            edit_analysis_draft(spec, intents, |kind| {
-                if let AnalysisKind::MultipleRowTTests(mr) = kind {
-                    if idx == 0 {
-                        mr.paired = !m.is_paired();
+            let mem = &mut state.toggle_memory;
+            if idx == 0 {
+                let next_paired = !m.is_paired();
+                mem.row_t_paired_before_ratio = None;
+                let restored_ln = if !next_paired {
+                    mem.row_t_unpaired_lognormal =
+                        (m.lognormal_mode == LognormalRowTestMode::RatioPaired).then_some(LognormalRowTestMode::RatioPaired);
+                    None
+                } else if !m.nonparametric {
+                    mem.row_t_unpaired_lognormal.take()
+                } else {
+                    mem.row_t_unpaired_lognormal = None;
+                    None
+                };
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::MultipleRowTTests(mr) = kind {
+                        mr.paired = next_paired;
                         if !mr.paired && mr.lognormal_mode == LognormalRowTestMode::RatioPaired {
                             mr.lognormal_mode = LognormalRowTestMode::Lognormal;
-                        }
-                    } else {
-                        mr.nonparametric = !m.nonparametric;
-                        if mr.nonparametric {
-                            mr.lognormal_mode = LognormalRowTestMode::None;
+                        } else if let Some(ln) = restored_ln {
+                            mr.lognormal_mode = ln;
                         }
                     }
+                });
+            } else {
+                let next_nonparam = !m.nonparametric;
+                if next_nonparam {
+                    mem.row_t_nonparam_lognormal = Some(m.lognormal_mode);
                 }
-            });
+                let restored_ln = if !next_nonparam { mem.row_t_nonparam_lognormal.take() } else { None };
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::MultipleRowTTests(mr) = kind {
+                        mr.nonparametric = next_nonparam;
+                        if mr.nonparametric {
+                            mr.lognormal_mode = LognormalRowTestMode::None;
+                        } else if let Some(ln) = restored_ln {
+                            mr.lognormal_mode = ln;
+                            if ln == LognormalRowTestMode::RatioPaired {
+                                mr.paired = true;
+                            }
+                        }
+                    }
+                });
+            }
         },
     );
     if !m.nonparametric && !m.is_paired() {
@@ -477,13 +506,27 @@ fn render_row_t_design(
                 .with_enablement(ln_en),
         ],
         |&val| m.lognormal_mode == val,
-    ) {
+    ) && mode != m.lognormal_mode
+    {
+        state.toggle_memory.row_t_unpaired_lognormal = None;
+        state.toggle_memory.row_t_nonparam_lognormal = None;
+        let prev_mode = m.lognormal_mode;
+        let restored_paired = if mode == LognormalRowTestMode::RatioPaired {
+            state.toggle_memory.row_t_paired_before_ratio = Some(m.paired);
+            None
+        } else if prev_mode == LognormalRowTestMode::RatioPaired {
+            state.toggle_memory.row_t_paired_before_ratio.take()
+        } else {
+            None
+        };
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::MultipleRowTTests(mr) = kind {
                 mr.lognormal_mode = mode;
                 if mode == LognormalRowTestMode::RatioPaired {
                     mr.paired = true;
                     mr.nonparametric = false;
+                } else if let Some(was_paired) = restored_paired {
+                    mr.paired = was_paired;
                 }
             }
         });

@@ -51,26 +51,52 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
             let active = wiz.origin_kind == kind;
             let r = choice_pill(row, tokens, label, active, true);
             FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", label, Some(active.to_string()), true);
-            if r.clicked() {
+            if r.clicked() && wiz.origin_kind != kind {
+                let prev_kind = wiz.origin_kind;
+                match prev_kind {
+                    ImportOriginKind::Clipboard | ImportOriginKind::ExternalDelimitedFile => {
+                        state.saved_clipboard_header_rows = Some((wiz.header_rows, wiz.header_rows_chosen));
+                    }
+                    ImportOriginKind::InternalDataSheet => {
+                        state.saved_internal_data_source.clone_from(&wiz.source_sheet_id);
+                    }
+                    ImportOriginKind::InternalResultSheet => {
+                        state.saved_internal_result_source = Some((wiz.source_sheet_id.clone(), wiz.source_tab_id.clone()));
+                    }
+                    ImportOriginKind::XlsxWorkbook | ImportOriginKind::Reshape => {}
+                }
                 let w = wiz.to_mut();
                 w.origin_kind = kind;
                 if matches!(kind, ImportOriginKind::InternalDataSheet | ImportOriginKind::InternalResultSheet) {
                     w.set_header_rows(0);
                     w.header_rows_chosen = false;
+                } else if let Some((saved_hr, saved_chosen)) = state.saved_clipboard_header_rows {
+                    w.set_header_rows(saved_hr);
+                    w.header_rows_chosen = saved_chosen;
                 } else {
                     w.redetect_header_rows();
                 }
-                if kind == ImportOriginKind::InternalDataSheet && w.source_sheet_id.as_ref().is_none_or(|id| app.document().data_sheet(id).is_none())
-                {
-                    w.source_sheet_id = app.document().data_sheets.first().map(|d| d.id.clone());
-                    w.source_tab_id = None;
-                } else if kind == ImportOriginKind::InternalResultSheet
-                    && w.source_sheet_id.as_ref().is_none_or(|id| app.document().result_sheet(id).is_none())
-                {
-                    let first_rs =
-                        app.document().result_sheets.iter().find(|rs| rs.analyzable_data.is_some() || rs.tabs.iter().any(|t| !t.rows.is_empty()));
-                    w.source_sheet_id = first_rs.map(|rs| rs.id.clone());
-                    w.source_tab_id = first_rs.and_then(|rs| if rs.analyzable_data.is_some() { None } else { rs.tabs.first().map(|t| t.id.clone()) });
+                if kind == ImportOriginKind::InternalDataSheet {
+                    if let Some(saved_id) = state.saved_internal_data_source.as_ref().filter(|id| app.document().data_sheet(id).is_some()) {
+                        w.source_sheet_id = Some(saved_id.clone());
+                        w.source_tab_id = None;
+                    } else if w.source_sheet_id.as_ref().is_none_or(|id| app.document().data_sheet(id).is_none()) {
+                        w.source_sheet_id = app.document().data_sheets.first().map(|d| d.id.clone());
+                        w.source_tab_id = None;
+                    }
+                } else if kind == ImportOriginKind::InternalResultSheet {
+                    if let Some((Some(saved_id), saved_tab)) = state.saved_internal_result_source.as_ref()
+                        && app.document().result_sheet(saved_id).is_some()
+                    {
+                        w.source_sheet_id = Some(saved_id.clone());
+                        w.source_tab_id.clone_from(saved_tab);
+                    } else if w.source_sheet_id.as_ref().is_none_or(|id| app.document().result_sheet(id).is_none()) {
+                        let first_rs =
+                            app.document().result_sheets.iter().find(|rs| rs.analyzable_data.is_some() || rs.tabs.iter().any(|t| !t.rows.is_empty()));
+                        w.source_sheet_id = first_rs.map(|rs| rs.id.clone());
+                        w.source_tab_id =
+                            first_rs.and_then(|rs| if rs.analyzable_data.is_some() { None } else { rs.tabs.first().map(|t| t.id.clone()) });
+                    }
                 }
                 dirty = true;
             }
@@ -383,10 +409,16 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                 &ControlEnablement::enabled(),
                 tr(tokens.locale, "tooltip.import.wizard.propagate_headers"),
             ) {
-                wiz.to_mut().choose_header_rows(usize::from(!hdr));
+                if hdr {
+                    state.saved_nonzero_header_rows = Some(wiz.header_rows.max(1));
+                    wiz.to_mut().choose_header_rows(0);
+                } else {
+                    let restore = state.saved_nonzero_header_rows.filter(|&n| n >= 1).unwrap_or(1);
+                    wiz.to_mut().choose_header_rows(restore);
+                }
                 dirty = true;
             }
-            if render_header_rows_selector(row, wiz, tokens, meta) {
+            if render_header_rows_selector(row, wiz, state, tokens, meta) {
                 dirty = true;
             }
             FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
@@ -540,7 +572,13 @@ fn render_thousands_separator_selector(row: &mut Ui, wiz: &mut Cow<'_, ImportSta
     false
 }
 
-fn render_header_rows_selector(row: &mut Ui, wiz: &mut Cow<'_, ImportState>, tokens: &Tokens, meta: &mut FrameInspectMeta) -> bool {
+fn render_header_rows_selector(
+    row: &mut Ui,
+    wiz: &mut Cow<'_, ImportState>,
+    state: &mut ImportWizardPipelineDraft,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+) -> bool {
     let mut dirty = false;
     FormCtx::modal(row, tokens, &mut FrameInspectMeta::default())
         .label_with_tooltip(tr(tokens.locale, "import_preview.headers"), tr(tokens.locale, "tooltip.import.wizard.header_rows"));
@@ -557,6 +595,11 @@ fn render_header_rows_selector(row: &mut Ui, wiz: &mut Cow<'_, ImportState>, tok
             true,
         );
         if hrn.clicked() {
+            if n == 0 && wiz.header_rows >= 1 {
+                state.saved_nonzero_header_rows = Some(wiz.header_rows);
+            } else if n >= 1 {
+                state.saved_nonzero_header_rows = Some(n);
+            }
             wiz.to_mut().choose_header_rows(n);
             dirty = true;
         }
@@ -662,7 +705,7 @@ fn render_source_xlsx_controls(
     }
 
     ui.horizontal_wrapped(|row| {
-        if render_header_rows_selector(row, wiz, tokens, meta) {
+        if render_header_rows_selector(row, wiz, state, tokens, meta) {
             dirty = true;
         }
         row.separator();

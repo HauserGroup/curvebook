@@ -86,10 +86,15 @@ pub(super) fn render_continuous_colormap_controls(
                 ColormapScaleTag::Log10 => ColorScale::Log10,
                 ColormapScaleTag::Symlog10 => match *scale {
                     ColorScale::Symlog10 { linthresh } => ColorScale::Symlog10 { linthresh },
-                    _ => ColorScale::Symlog10 { linthresh: 1.0 },
+                    _ => {
+                        ColorScale::Symlog10 { linthresh: state.graph_inspector.saved_colormap_symlog_linthresh.get(&gs.id).copied().unwrap_or(1.0) }
+                    }
                 },
             };
             if *scale != next {
+                if let ColorScale::Symlog10 { linthresh } = *scale {
+                    state.graph_inspector.saved_colormap_symlog_linthresh.insert(gs.id.clone(), linthresh);
+                }
                 *scale = next;
                 changed = true;
             }
@@ -183,13 +188,23 @@ pub(super) fn render_continuous_colormap_controls(
             .with_tooltip(tr(locale, "studio.tip.colormap_clip_caps")),
         |next| {
             if next {
-                if lowclip.is_none() {
-                    *lowclip = Some(DEFAULT_LOWCLIP);
-                }
-                if highclip.is_none() {
-                    *highclip = Some(DEFAULT_HIGHCLIP);
+                if let Some((saved_lo, saved_hi)) = state.graph_inspector.saved_colormap_clips.get(&gs.id).copied()
+                    && (saved_lo.is_some() || saved_hi.is_some())
+                {
+                    *lowclip = saved_lo;
+                    *highclip = saved_hi;
+                } else {
+                    if lowclip.is_none() {
+                        *lowclip = Some(DEFAULT_LOWCLIP);
+                    }
+                    if highclip.is_none() {
+                        *highclip = Some(DEFAULT_HIGHCLIP);
+                    }
                 }
             } else {
+                if lowclip.is_some() || highclip.is_some() {
+                    state.graph_inspector.saved_colormap_clips.insert(gs.id.clone(), (*lowclip, *highclip));
+                }
                 *lowclip = None;
                 *highclip = None;
             }
@@ -205,7 +220,14 @@ pub(super) fn render_continuous_colormap_controls(
         &StudioSwitchPatchSpec::new("inspector.graph.colormap.nan_color", tr(locale, "inspector.colormap.nan_color"), has_nan, ctx_in.enabled)
             .with_tooltip(tr(locale, "studio.tip.colormap_nan_color")),
         |next| {
-            *nan_color = next.then_some(DEFAULT_NAN_COLOR);
+            if next {
+                *nan_color = Some(state.graph_inspector.saved_colormap_nan_color.get(&gs.id).copied().unwrap_or(DEFAULT_NAN_COLOR));
+            } else {
+                if let Some(prev) = *nan_color {
+                    state.graph_inspector.saved_colormap_nan_color.insert(gs.id.clone(), prev);
+                }
+                *nan_color = None;
+            }
             changed = true;
         },
     );
@@ -225,7 +247,14 @@ pub(super) fn render_continuous_colormap_controls(
             )
             .with_tooltip(tr(locale, "studio.tip.colormap_center")),
             |next| {
-                *center = next.then_some(0.0);
+                if next {
+                    *center = Some(state.graph_inspector.saved_colormap_center.get(&gs.id).copied().unwrap_or(0.0));
+                } else {
+                    if let Some(prev) = *center {
+                        state.graph_inspector.saved_colormap_center.insert(gs.id.clone(), prev);
+                    }
+                    *center = None;
+                }
                 changed = true;
             },
         );

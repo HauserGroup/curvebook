@@ -444,6 +444,20 @@ pub mod presets {
         supports_survival_options: false,
     };
 
+    pub const PARTS_STACKED_BAR: GraphPreset = GraphPreset {
+        id: "parts.stacked_bar",
+        aliases: &["stacked_fraction_bar", "parts.stacked_fraction_bar"],
+        graph_kind: GraphKind::PartsOfWhole,
+        compatible_tables: &[TableKind::PartsOfWhole],
+        promotes_contingency: false,
+        grouped_arrangement: None,
+        histogram: None,
+        gdo: GraphPresetGdo::PartsOfWhole { layout: PartsOfWholeLayout::StackedFractionBar, show_center_total: false },
+        error_bars: GraphPresetErrorBars::None,
+        supports_summary_measure: false,
+        supports_survival_options: false,
+    };
+
     pub const MV_BUBBLE: GraphPreset = GraphPreset {
         id: "mv.bubble",
         aliases: &[],
@@ -541,6 +555,7 @@ pub const GRAPH_PRESETS: &[GraphPreset] = &[
     presets::SURVIVAL_KM,
     presets::PARTS_DONUT,
     presets::PARTS_PIE,
+    presets::PARTS_STACKED_BAR,
     presets::MV_BUBBLE,
     presets::DIAG_HEATMAP,
     presets::DIAG_VOLCANO,
@@ -869,6 +884,8 @@ fn apply_graph_preset_inner(
     reset_series_style: bool,
     apply_preset_defaults: bool,
 ) {
+    let was_histogram = spec.kind == GraphKind::Histogram;
+    let prev_cumulative = spec.histogram.cumulative;
     spec.kind = resolved_kind;
 
     let effective_arrangement =
@@ -894,11 +911,14 @@ fn apply_graph_preset_inner(
             options.histogram_cumulative
         };
         if let Some(cum) = cum {
+            let cum_changed = !was_histogram || prev_cumulative != cum;
             spec.histogram.cumulative = cum;
-            spec.histogram.output_mode = spec.histogram.output_mode.with_cumulative(cum);
-            let cur_y = spec.y_axis.title.trim();
-            if cur_y.is_empty() || cur_y == "Y" || super::graph::is_default_frequency_y_title(cur_y) {
-                spec.y_axis.title = spec.histogram.output_mode.label().to_owned();
+            if cum_changed || reset_series_style {
+                spec.histogram.output_mode = spec.histogram.output_mode.with_cumulative(cum);
+                let cur_y = spec.y_axis.title.trim();
+                if cur_y.is_empty() || cur_y == "Y" || super::graph::is_default_frequency_y_title(cur_y) {
+                    spec.y_axis.title = spec.histogram.output_mode.label().to_owned();
+                }
             }
         }
     }

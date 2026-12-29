@@ -91,14 +91,18 @@ pub(super) fn render_tab_multiple_comparisons(
                 Some("Single-step, step-up, range, and simultaneous-contrast familywise error-rate adjustments."),
                 true,
             );
-            let fwer_secondary: [(&str, &str, MultiplicityMethod); 7] = [
+            let fwer_secondary: [(&str, &str, MultiplicityMethod); 11] = [
                 ("edit.post_hoc.bonferroni", "bonferroni", MultiplicityMethod::Bonferroni),
                 ("edit.post_hoc.sidak", "sidak", MultiplicityMethod::Sidak),
                 ("edit.post_hoc.hochberg", "hochberg", MultiplicityMethod::Hochberg),
                 ("edit.post_hoc.hommel", "hommel", MultiplicityMethod::Hommel),
+                ("edit.post_hoc.dunnett_t3", "dunnett_t3", MultiplicityMethod::DunnettT3),
+                ("edit.post_hoc.tamhane_t2", "tamhane_t2", MultiplicityMethod::TamhaneT2),
+                ("edit.post_hoc.newman_keuls", "newman_keuls", MultiplicityMethod::NewmanKeuls),
                 ("edit.post_hoc.duncan", "duncan", MultiplicityMethod::Duncan),
                 ("edit.post_hoc.scheffe", "scheffe", MultiplicityMethod::Scheffe),
                 ("edit.post_hoc.fisher_lsd", "fisher_lsd", MultiplicityMethod::FisherLsd),
+                ("edit.post_hoc.linear_trend", "linear_trend", MultiplicityMethod::LinearTrend),
             ];
             if let Some((_, slug)) = card.radio_two_col(
                 fwer_secondary.into_iter().map(|(wid, slug, method)| {

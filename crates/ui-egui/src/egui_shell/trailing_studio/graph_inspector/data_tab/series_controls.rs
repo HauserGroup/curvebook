@@ -77,10 +77,37 @@ fn is_overlay_eligible_for_series(rs: &ResultSheet, series: &SeriesSpec) -> bool
     }
 }
 
+fn build_restore_overlay_payload(
+    gs_id: &str,
+    series_index: usize,
+    saved: Option<&curvebook_doc::RegressionOverlaySpec>,
+    compatible_fits: &[&ResultSheet],
+) -> Option<Value> {
+    let valid_saved = saved.filter(|ov| compatible_fits.iter().any(|rs| rs.id == ov.result_sheet_id));
+    let mut payload = Map::new();
+    payload.insert(String::from("sheet_id"), json!(gs_id));
+    payload.insert(String::from("series_index"), json!(series_index));
+    if let Some(ov) = valid_saved {
+        payload.insert(String::from("result_sheet_id"), json!(ov.result_sheet_id.as_str()));
+        payload.insert(String::from("sample_segments"), json!(ov.sample_segments));
+        payload.insert(String::from("show_confidence_band"), json!(ov.show_confidence_band));
+        payload.insert(String::from("show_prediction_band"), json!(ov.show_prediction_band));
+        payload.insert(String::from("shaded_ribbon"), json!(ov.shaded_ribbon));
+        return Some(Value::Object(payload));
+    }
+    let rs = compatible_fits.last()?;
+    payload.insert(String::from("result_sheet_id"), json!(rs.id.as_str()));
+    payload.insert(String::from("show_confidence_band"), json!(false));
+    payload.insert(String::from("show_prediction_band"), json!(false));
+    payload.insert(String::from("shaded_ribbon"), json!(false));
+    Some(Value::Object(payload))
+}
+
 pub(super) fn render_regression_overlay_controls(
     ui: &mut egui::Ui,
     app: &UiApp,
     target: SeriesTarget<'_>,
+    state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -239,20 +266,41 @@ pub(super) fn render_regression_overlay_controls(
             ),
             |next| {
                 if !next {
-                    push_series_field(gs, sel_idx, apply_all, "regression_overlay", Value::Null, intents);
-                } else if let Some(rs) = compatible_fits.last() {
-                    let mut payload = Map::new();
-                    payload.insert(String::from("sheet_id"), json!(gs.id.as_str()));
-                    payload.insert(String::from("result_sheet_id"), json!(rs.id.as_str()));
-                    payload.insert(String::from("show_confidence_band"), json!(false));
-                    payload.insert(String::from("show_prediction_band"), json!(false));
-                    payload.insert(String::from("shaded_ribbon"), json!(false));
                     if apply_all {
-                        payload.insert(String::from("all_series"), json!(true));
-                    } else {
-                        payload.insert(String::from("series_index"), json!(sel_idx));
+                        for (i, s) in gs.spec.series.iter().enumerate() {
+                            if let Some(ov) = &s.regression_overlay {
+                                state.graph_inspector.saved_regression_overlay.insert((gs.id.clone(), i), ov.clone());
+                            }
+                        }
+                    } else if let Some(ov) = gs.spec.series.get(sel_idx).and_then(|s| s.regression_overlay.as_ref()) {
+                        state.graph_inspector.saved_regression_overlay.insert((gs.id.clone(), sel_idx), ov.clone());
                     }
-                    intents.push_engine("graph.setRegressionOverlay", Value::Object(payload));
+                    push_series_field(gs, sel_idx, apply_all, "regression_overlay", Value::Null, intents);
+                } else if apply_all {
+                    let cmds: Vec<(String, Value)> = gs
+                        .spec
+                        .series
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, s)| {
+                            let s_fits: Vec<&ResultSheet> =
+                                compatible_fits.iter().copied().filter(|rs| is_overlay_eligible_for_series(rs, s)).collect();
+                            let saved = state.graph_inspector.saved_regression_overlay.get(&(gs.id.clone(), i));
+                            build_restore_overlay_payload(gs.id.as_str(), i, saved, &s_fits).map(|p| (String::from("graph.setRegressionOverlay"), p))
+                        })
+                        .collect();
+                    if cmds.len() == 1 {
+                        if let Some((cmd, params)) = cmds.into_iter().next() {
+                            intents.push_engine(cmd, params);
+                        }
+                    } else if !cmds.is_empty() {
+                        intents.push(crate::egui_shell::UiIntent::EngineCommandGroup { commands: cmds });
+                    }
+                } else {
+                    let saved = state.graph_inspector.saved_regression_overlay.get(&(gs.id.clone(), sel_idx));
+                    if let Some(payload) = build_restore_overlay_payload(gs.id.as_str(), sel_idx, saved, &compatible_fits) {
+                        intents.push_engine("graph.setRegressionOverlay", payload);
+                    }
                 }
             },
         );
@@ -552,10 +600,53 @@ pub(super) fn render_bar_width_controls(
         &StudioSwitchPatchSpec::new("inspector.graph.bar_width_auto", tr(locale, "fg.bar_width_auto"), all_auto, ctx_in.enabled)
             .with_tooltip(tr(locale, "studio.tip.bar_width_auto")),
         |next_auto| {
-            let val = if !next_auto { json!(disp_w) } else { Value::Null };
-            push_series_field(gs, sel_idx, apply_all, "bar_width_pt", val, intents);
+            if !next_auto {
+                if apply_all {
+                    let cmds: Vec<(String, Value)> = gs
+                        .spec
+                        .series
+                        .iter()
+                        .enumerate()
+                        .map(|(i, s)| {
+                            let w = s
+                                .bar_width_override_pt
+                                .or_else(|| state.graph_inspector.saved_bar_width_pt.get(&(gs.id.clone(), i)).copied())
+                                .unwrap_or(disp_w);
+                            (String::from("graph.setSeries"), json!({ "sheet_id": gs.id.as_str(), "series_index": i, "bar_width_pt": w }))
+                        })
+                        .collect();
+                    if cmds.len() == 1 {
+                        if let Some((cmd, params)) = cmds.into_iter().next() {
+                            intents.push_engine(cmd, params);
+                        }
+                    } else if !cmds.is_empty() {
+                        intents.push(crate::egui_shell::UiIntent::EngineCommandGroup { commands: cmds });
+                    }
+                } else {
+                    let w = state.graph_inspector.saved_bar_width_pt.get(&(gs.id.clone(), sel_idx)).copied().unwrap_or(disp_w);
+                    push_series_field(gs, sel_idx, false, "bar_width_pt", json!(w), intents);
+                }
+            } else {
+                if apply_all {
+                    for (i, s) in gs.spec.series.iter().enumerate() {
+                        if let Some(w) = s.bar_width_override_pt {
+                            state.graph_inspector.saved_bar_width_pt.insert((gs.id.clone(), i), w);
+                        }
+                    }
+                } else if let Some(w) = series.bar_width_override_pt {
+                    state.graph_inspector.saved_bar_width_pt.insert((gs.id.clone(), sel_idx), w);
+                }
+                push_series_field(gs, sel_idx, apply_all, "bar_width_pt", Value::Null, intents);
+            }
         },
     );
+}
+
+fn series_supports_error_bars(series: &SeriesSpec) -> bool {
+    matches!(
+        series.gdo,
+        GraphicalDataObject::BarWithReplicates { .. } | GraphicalDataObject::AlignedDotPlot { .. } | GraphicalDataObject::ScatterAndLine { .. }
+    )
 }
 
 pub(super) fn render_error_bar_controls(
@@ -569,6 +660,9 @@ pub(super) fn render_error_bar_controls(
     let SeriesTarget { gs, targets, sel_idx, apply_all, .. } = target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
+    let eb_supported = targets.iter().any(series_supports_error_bars);
+    let eb_enabled = ctx_in.enabled && eb_supported;
+    let eb_disabled_reason = (ctx_in.enabled && !eb_supported).then_some(tr(locale, "studio.disabled.error_bars_plot_style"));
     let uniform_metric = uniform_by(targets, |s| s.y_error_bars.map(|e| e.metric));
     let any_eb = targets.iter().any(|s| s.y_error_bars.is_some());
     let metric_text = uniform_metric.map_or_else(|| tr(locale, "inspector.mixed"), |m| error_bar_metric_label(locale, m));
@@ -604,11 +698,11 @@ pub(super) fn render_error_bar_controls(
             is_mixed: uniform_metric.is_none(),
             tooltip: tr(locale, "studio.tip.error_bar_metric"),
             swatch: None,
-            enabled: ctx_in.enabled,
+            enabled: eb_enabled,
             command_id: Some("graph.setSeries"),
         },
         &eb_options,
-        None,
+        eb_disabled_reason,
         |opt| {
             let val = opt.map_or(Value::Null, |m| json!({ "metric": m }));
             push_series_field(gs, sel_idx, apply_all, "y_error_bars", val, intents);
@@ -623,14 +717,14 @@ pub(super) fn render_error_bar_controls(
         ];
         let uniform_dir = uniform_eb_direction(targets);
         let dir_tip = tr(locale, "studio.tip.error_bar_direction");
-        studio_two_col_row(ui, tokens, tr_or_fallback(locale, "inspector.graph.eb.direction", "Direction"), ctx_in.enabled, |right_ui, _| {
+        studio_two_col_row(ui, tokens, tr_or_fallback(locale, "inspector.graph.eb.direction", "Direction"), eb_enabled, |right_ui, _| {
             studio_segmented_patch_row(
                 right_ui,
                 &mut StudioCtx::new(tokens, meta),
                 &dirs,
                 uniform_dir,
-                (Some(dir_tip), None),
-                ctx_in.enabled,
+                (Some(dir_tip), eb_disabled_reason),
+                eb_enabled,
                 |dir| {
                     push_existing_error_bar_patch(gs, sel_idx, apply_all, json!({ "direction": dir }), intents);
                 },

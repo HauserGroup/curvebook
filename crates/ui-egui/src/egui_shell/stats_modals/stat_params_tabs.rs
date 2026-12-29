@@ -263,7 +263,7 @@ fn km_multiplicity_slug(method: MultiplicityMethod) -> Option<&'static str> {
         MultiplicityMethod::Duncan => Some("duncan"),
         MultiplicityMethod::FisherLsd => Some("fisher_lsd"),
         MultiplicityMethod::Scheffe => Some("scheffe"),
-        MultiplicityMethod::Dunnett { .. } => None,
+        MultiplicityMethod::Dunnett { .. } => Some("dunnett"),
     }
 }
 
@@ -418,7 +418,7 @@ pub(super) fn render_stat_multiplicity_tab(
         }
     };
     if matches!(spec.kind, AnalysisKind::FactorialAnova(_)) {
-        super::super::factorial_question::render_factorial_posthoc_question_controls(ui, app.document(), spec, tokens, meta, intents);
+        super::super::factorial_question::render_factorial_posthoc_question_controls(ui, app.document(), spec, state, tokens, meta, intents);
         if cur == MultiplicityMethod::None {
             state.numeric_field_errors.remove("edit.fac.preselected_pairs");
             state.numeric_field_errors.remove("edit.fac.comparison_family_mode");

@@ -380,11 +380,12 @@ pub(super) fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRender
     let is_rm_method = matches!(rc.anova.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. });
     let eff_sphericity = rc.anova.effective_sphericity_correction();
     let gg_checked = is_rm_method && eff_sphericity == curvebook_doc::RmSphericityCorrection::GreenhouseGeisser;
+    let hf_checked = is_rm_method && eff_sphericity == curvebook_doc::RmSphericityCorrection::HuynhFeldt && !reml_active;
     let assume_sph_checked = is_rm_method && eff_sphericity == curvebook_doc::RmSphericityCorrection::None && !reml_active;
 
     form.section_title_with_tooltip(
         "Repeated-Measures Sphericity & Mixed-Effects REML",
-        "Control sphericity correction (Greenhouse\u{2013}Geisser) or REML mixed-effects modeling for repeated measures and missing values.",
+        "Control sphericity correction (Greenhouse\u{2013}Geisser or Huynh\u{2013}Feldt) or REML mixed-effects modeling for repeated measures and missing values.",
     );
     if form.modal_checkbox_with_definition(
         "edit.sphericity.geisser_greenhouse",
@@ -394,6 +395,21 @@ pub(super) fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRender
         anova_term_definition(rc.locale, AnovaTerm::GeisserGreenhouse),
     ) {
         intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.sphericity.geisser_greenhouse") });
+    }
+    if form.modal_radio("edit.sphericity.huynh_feldt", "Apply Huynh\u{2013}Feldt sphericity correction (epsilon)", hf_checked, &sph_en)
+        && !hf_checked
+        && let Some(spec) = rc.ep.draft.as_ref()
+    {
+        edit_analysis_draft(spec, intents, |kind| {
+            if let curvebook_doc::AnalysisKind::OneWayAnova(a) = kind {
+                a.sphericity_correction = Some(curvebook_doc::RmSphericityCorrection::HuynhFeldt);
+                if let OneWayMethod::RepeatedMeasures { geisser_greenhouse } | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse } =
+                    &mut a.method
+                {
+                    *geisser_greenhouse = true;
+                }
+            }
+        });
     }
     if form.modal_radio("edit.rm.assume_sphericity", "Assume sphericity (unadjusted df)", assume_sph_checked, &sph_en) && !assume_sph_checked {
         intents.push(UiIntent::StatParams(StatParamsIntent::SetGeisserGreenhouse { enabled: false }));

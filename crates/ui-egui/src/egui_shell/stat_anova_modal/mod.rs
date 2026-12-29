@@ -116,6 +116,7 @@ pub struct AnovaModalEguiState {
     pub why_welch_open: bool,
     pub numeric_field_errors: std::collections::BTreeMap<String, String>,
     pub open_generation: u64,
+    pub last_open_session_seq: u64,
 }
 
 impl Default for AnovaModalEguiState {
@@ -132,6 +133,7 @@ impl Default for AnovaModalEguiState {
             why_welch_open: false,
             numeric_field_errors: std::collections::BTreeMap::new(),
             open_generation: 0,
+            last_open_session_seq: 0,
         }
     }
 }
@@ -166,8 +168,11 @@ pub fn resolve_one_way_anova_banner(app: &UiApp) -> String {
                 (_, MixedModelDfMethod::KenwardRoger) => "Mixed-effects REML (Kenward\u{2013}Roger)",
                 (_, MixedModelDfMethod::Satterthwaite) => "Mixed-effects REML (Satterthwaite)",
             },
-            OneWayMethod::RepeatedMeasures { geisser_greenhouse: true } => "Repeated-measures one-way ANOVA + Greenhouse\u{2013}Geisser",
-            OneWayMethod::RepeatedMeasures { geisser_greenhouse: false } => "Repeated-measures one-way ANOVA (Sphericity assumed)",
+            OneWayMethod::RepeatedMeasures { .. } => match a.effective_sphericity_correction() {
+                curvebook_doc::RmSphericityCorrection::GreenhouseGeisser => "Repeated-measures one-way ANOVA + Greenhouse\u{2013}Geisser",
+                curvebook_doc::RmSphericityCorrection::HuynhFeldt => "Repeated-measures one-way ANOVA + Huynh\u{2013}Feldt",
+                curvebook_doc::RmSphericityCorrection::None => "Repeated-measures one-way ANOVA (Sphericity assumed)",
+            },
             OneWayMethod::KruskalWallis => "Kruskal\u{2013}Wallis test",
             OneWayMethod::Friedman => "Friedman test",
             OneWayMethod::LognormalOrdinary => "Lognormal ordinary one-way ANOVA (equal variances)",
@@ -179,11 +184,15 @@ pub fn resolve_one_way_anova_banner(app: &UiApp) -> String {
                 (_, MixedModelDfMethod::KenwardRoger) => "Lognormal mixed-effects REML (Kenward\u{2013}Roger)",
                 (_, MixedModelDfMethod::Satterthwaite) => "Lognormal mixed-effects REML (Satterthwaite)",
             },
-            OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true } => "Lognormal RM one-way ANOVA + Greenhouse\u{2013}Geisser",
-            OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false } => "Lognormal RM one-way ANOVA (Sphericity assumed)",
+            OneWayMethod::LognormalRepeatedMeasures { .. } => match a.effective_sphericity_correction() {
+                curvebook_doc::RmSphericityCorrection::GreenhouseGeisser => "Lognormal RM one-way ANOVA + Greenhouse\u{2013}Geisser",
+                curvebook_doc::RmSphericityCorrection::HuynhFeldt => "Lognormal RM one-way ANOVA + Huynh\u{2013}Feldt",
+                curvebook_doc::RmSphericityCorrection::None => "Lognormal RM one-way ANOVA (Sphericity assumed)",
+            },
             OneWayMethod::TrimmedMeansAnova => "Trimmed-means one-way ANOVA",
         };
-        if matches!(a.method, OneWayMethod::RepeatedMeasures { geisser_greenhouse: true })
+        if matches!(a.method, OneWayMethod::RepeatedMeasures { .. })
+            && a.effective_sphericity_correction() == curvebook_doc::RmSphericityCorrection::GreenhouseGeisser
             && !reml_active
             && a.multiplicity.method == MultiplicityMethod::TukeyHsd
         {
@@ -354,8 +363,9 @@ fn sync_modal_state_from_app(ctx: &Context, app: &UiApp, state: &mut AnovaModalE
     let key_last_ep_tab = Id::unique("anova_modal.last_ep_tab");
     let is_create_mode = app.document().result_sheet(result_sheet_id).is_none();
 
-    if state.open_session_sheet_id.as_deref() != Some(result_sheet_id.as_str()) {
+    if state.open_session_sheet_id.as_deref() != Some(result_sheet_id.as_str()) || state.last_open_session_seq != ep.open_session_seq {
         state.open_session_sheet_id = Some(result_sheet_id.as_str().to_owned());
+        state.last_open_session_seq = ep.open_session_seq;
         state.open_generation = state.open_generation.wrapping_add(1);
         state.show_method_reference = false;
         state.method_reference_focus = None;

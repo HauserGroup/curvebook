@@ -814,6 +814,9 @@ impl ExportPptxState {
     /// Seed selected graphs & layouts from `preferred_ids` (e.g. Navigator multi-selection),
     /// falling back to the active renderable sheet, or all renderables in the project.
     pub fn seed_for_doc(&mut self, doc: &curvebook_doc::ProjectDocument, preferred_ids: &[SheetId]) {
+        self.slide_size = PptxSlideSizeChoice::default();
+        self.include_titles = true;
+        self.vector_mode = OoxmlVectorMode::default();
         let all = ordered_renderable_ids(doc);
         let preferred = resolve_ordered_sheet_ids(preferred_ids, all.clone());
         if !preferred.is_empty() {
@@ -906,6 +909,7 @@ impl ExportDocxState {
         self.include_methods = !self.selected_result_ids.is_empty();
         self.methods_scope = DocxMethodsScopeChoice::Methods;
         self.title.clear();
+        self.vector_mode = OoxmlVectorMode::default();
     }
 
     /// Toggle inclusion of a figure sheet (`GraphSheet` or `LayoutSheet`) in canonical document order.

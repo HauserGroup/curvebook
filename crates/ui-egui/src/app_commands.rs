@@ -474,6 +474,7 @@ impl UiApp {
         self.grid.tool.editing_buffer = None;
         self.grid.row_titles_collapsed_override = None;
         egui_shell::fit_modal::reset_session_drafts(&mut self.egui_views.fit_modal);
+        self.egui_views.trailing_studio.graph_inspector.clear_saved_toggle_memory();
         self.shell.split.sync_pin_invariants(self.session.document());
     }
 
@@ -513,7 +514,10 @@ impl UiApp {
         if let Some(path) = recorded_path {
             self.record_recent_file(path);
         }
-        if matches!(command_id, "project.new" | "file.new" | "project.open" | "project.restoreCheckpoint" | "edit.undo" | "edit.redo") {
+        if matches!(
+            command_id,
+            "project.new" | "file.new" | "project.open" | "project.restoreCheckpoint" | "project.instantiateTemplate" | "edit.undo" | "edit.redo"
+        ) {
             self.reset_ephemeral_project_state();
         }
         if matches!(command_id, "project.open" | "project.restoreCheckpoint") {

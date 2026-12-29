@@ -31,15 +31,23 @@ fn read_linear_range_inputs(
     };
     let (lo, hi) = fit.x_range_filter.unwrap_or_default();
     let [min_field, max_field, plot_min_field, plot_max_field, (segments_field, _)] = LINEAR_RANGE_FIELDS;
+    let has_x_filter_input = linear_range_field_text(app, min_field.0).is_some() || linear_range_field_text(app, max_field.0).is_some();
     let lo = bound(min_field, lo)?;
     let hi = bound(max_field, hi)?;
     if matches!((lo, hi), (Some(lo), Some(hi)) if lo > hi) {
         return Err(UiError::InvalidParam("The lower X filter bound must be at or below the upper bound.".to_owned()));
     }
-    fit.x_range_filter = (lo.is_some() || hi.is_some()).then_some((lo, hi));
+    if has_x_filter_input {
+        fit.x_range_filter = (lo.is_some() || hi.is_some()).then_some((lo, hi));
+    }
     fit.plot_x_min = bound(plot_min_field, fit.plot_x_min)?;
     fit.plot_x_max = bound(plot_max_field, fit.plot_x_max)?;
-    if matches!((fit.plot_x_min.or(lo), fit.plot_x_max.or(hi)), (Some(start), Some(end)) if start >= end) {
+    // When `extend_line_to_x_intercept` is active, `resolve_linear_grid_bounds` widens an omitted
+    // (`None`) plot bound to include the X-intercept, so comparing an explicit plot bound against
+    // the filter bound on the omitted side can reject valid saved specs.
+    let eff_plot_min = if fit.extend_line_to_x_intercept { fit.plot_x_min } else { fit.plot_x_min.or(lo) };
+    let eff_plot_max = if fit.extend_line_to_x_intercept { fit.plot_x_max } else { fit.plot_x_max.or(hi) };
+    if matches!((eff_plot_min, eff_plot_max), (Some(start), Some(end)) if start >= end) {
         return Err(UiError::InvalidParam("The curve start X must be strictly less than the curve end X.".to_owned()));
     }
     if let Some(text) = linear_range_field_text(app, segments_field) {

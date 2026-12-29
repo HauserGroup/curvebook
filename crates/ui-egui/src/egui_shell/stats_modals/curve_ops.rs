@@ -1,8 +1,8 @@
 //! Spline / LOWESS, Area Under Curve (AUC), and Curve Calculus design controls.
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AucBaseline, AucReplicateMode, CurveCalculusOp, LowessPreset, SheetId, SplineLowessMethod, SplineLowessSpec,
-    SubcolumnMode, TableArchetype,
+    AnalysisKind, AnalysisSpec, AucBaseline, AucReplicateMode, CurveCalculusOp, GraphKind, LowessPreset, SheetId, SplineLowessMethod,
+    SplineLowessSpec, SubcolumnMode, TableArchetype,
 };
 use curvebook_math::SafeClamp;
 use egui::Ui;
@@ -19,6 +19,7 @@ use super::linear_regression::{
     NumericBounds, NumericInputSpec, OptionalNumericInputSpec, render_linear_numeric_input, render_numeric_field_errors,
     render_optional_numeric_input,
 };
+use super::mv_design::linked_graph_create_enablement;
 
 pub(super) fn render_curve_calculus_design(
     ui: &mut Ui,
@@ -68,9 +69,31 @@ pub(super) fn render_curve_calculus_design(
         |op| std::mem::discriminant(&cc.operation) == std::mem::discriminant(op),
     ) && std::mem::discriminant(&cc.operation) != std::mem::discriminant(&default_op)
     {
+        match cc.operation {
+            CurveCalculusOp::SmoothSavitzkyGolay { window, order } => state.toggle_memory.cc_sg = Some((window, order)),
+            CurveCalculusOp::SmoothMovingAverage { window } => state.toggle_memory.cc_ma = Some(window),
+            CurveCalculusOp::SmoothLowess { span, robustness_iters } => state.toggle_memory.cc_lowess = Some((span, robustness_iters)),
+            CurveCalculusOp::CumulativeIntegral { baseline } => state.toggle_memory.cc_integral_baseline = Some(baseline),
+            CurveCalculusOp::FirstDerivative | CurveCalculusOp::SecondDerivative => {}
+        }
+        let next_op = match default_op {
+            CurveCalculusOp::SmoothSavitzkyGolay { .. } => {
+                let (window, order) = state.toggle_memory.cc_sg.unwrap_or((5, 2));
+                CurveCalculusOp::SmoothSavitzkyGolay { window, order }
+            }
+            CurveCalculusOp::SmoothMovingAverage { .. } => CurveCalculusOp::SmoothMovingAverage { window: state.toggle_memory.cc_ma.unwrap_or(5) },
+            CurveCalculusOp::SmoothLowess { .. } => {
+                let (span, robustness_iters) = state.toggle_memory.cc_lowess.unwrap_or((0.3, 2));
+                CurveCalculusOp::SmoothLowess { span, robustness_iters }
+            }
+            CurveCalculusOp::CumulativeIntegral { .. } => {
+                CurveCalculusOp::CumulativeIntegral { baseline: state.toggle_memory.cc_integral_baseline.unwrap_or(0.0) }
+            }
+            other => other,
+        };
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::CurveCalculus(c) = kind {
-                c.operation = default_op;
+                c.operation = next_op;
             }
         });
     }
@@ -138,7 +161,7 @@ pub(super) fn render_curve_calculus_design(
                     widget_id: "edit.curve_calc.lowess_span",
                     label: tr(locale, "curve_calc.lowess_span"),
                     current: span,
-                    bounds: NumericBounds::ClosedRange(0.05, 1.0),
+                    bounds: NumericBounds::LeftOpenRange(0.0, 1.0),
                 },
             ) {
                 edit_analysis_draft(spec, intents, |kind| {
@@ -184,11 +207,12 @@ pub(super) fn render_curve_calculus_design(
     render_numeric_field_errors(&mut form, state, &["edit.curve_calc.lowess_span", "edit.curve_calc.baseline"]);
 
     form.ui.add_space(4.0);
+    let cc_graph_en = linked_graph_create_enablement(doc, &app.canvas_dialogs.edit_params, GraphKind::Xy);
     if form.modal_checkbox(
         "edit.curve_calc.create_graph",
         tr(locale, "curve_calc.create_graph"),
         app.canvas_dialogs.edit_params.mv_corr.curve_calculus_create_graph,
-        &ControlEnablement::enabled(),
+        &cc_graph_en,
     ) {
         intents.push(UiIntent::StatParams(StatParamsIntent::ToggleCurveCalculusGraph));
     }
@@ -348,16 +372,15 @@ pub(super) fn render_area_under_curve_design(
             RadioItem::new("edit.auc.baseline.first_point", tr(locale, "auc.baseline.first_point"), false),
         ],
         |&v| is_fixed == v,
-    ) {
+    ) && pick_fixed != is_fixed
+    {
+        if let AucBaseline::Fixed { value } = auc.baseline {
+            state.toggle_memory.auc_fixed_baseline = Some(value);
+        }
+        let restored = state.toggle_memory.auc_fixed_baseline.unwrap_or(0.0);
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::AreaUnderCurve(a) = kind {
-                if pick_fixed {
-                    if !matches!(a.baseline, AucBaseline::Fixed { .. }) {
-                        a.baseline = AucBaseline::Fixed { value: 0.0 };
-                    }
-                } else {
-                    a.baseline = AucBaseline::FirstPoint;
-                }
+                a.baseline = if pick_fixed { AucBaseline::Fixed { value: restored } } else { AucBaseline::FirstPoint };
             }
         });
     }

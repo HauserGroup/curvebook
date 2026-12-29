@@ -166,21 +166,23 @@ pub(super) fn render_bubble_plot_body(ui: &mut Ui, state: &mut GraphModalEguiSta
         ui.add_space(6.0);
     }
 
-    render_bubble_mode_and_axes(ui, gctx, &mut draft, &col_names, &mut dirty);
+    render_bubble_mode_and_axes(ui, state, gctx, &mut draft, &col_names, &mut dirty);
     ui.add_space(4.0);
-    render_bubble_color_controls(ui, gctx, &mut draft, &col_names, &mut dirty);
+    render_bubble_color_controls(ui, state, gctx, &mut draft, &col_names, &mut dirty);
     ui.add_space(4.0);
     render_bubble_size_controls(ui, state, gctx, &mut draft, &col_names, &mut dirty);
     ui.add_space(4.0);
     render_bubble_label_and_overlays(ui, gctx, &mut draft, &col_names, &mut dirty);
 
     if dirty {
+        draft.edited = true;
         gctx.intents.push(UiIntent::UpdateBubblePlotState(Box::new(draft)));
     }
 }
 
 fn render_bubble_mode_and_axes(
     ui: &mut Ui,
+    state: &mut GraphModalEguiState,
     gctx: &mut GraphModalCtx<'_>,
     draft: &mut BubblePlotInspectorState,
     col_names: &[String],
@@ -209,7 +211,11 @@ fn render_bubble_mode_and_axes(
                 tr(gctx.locale, "tooltip.graph.bubble.mode_scatter"),
             )
             .clicked()
+            && !is_bubble
         {
+            if matches!(draft.plot_mode, MultivariatePlotMode::CategoricalSummary { .. }) {
+                state.bubble_saved_cat_summary = Some(draft.plot_mode.clone());
+            }
             draft.plot_mode = MultivariatePlotMode::BubbleScatter;
             *dirty = true;
         }
@@ -228,18 +234,30 @@ fn render_bubble_mode_and_axes(
                 tr(gctx.locale, "tooltip.graph.bubble.mode_categorical"),
             )
             .clicked()
+            && !is_cat_summary
         {
-            let color = PaletteId::default().color_at(0);
-            draft.plot_mode = MultivariatePlotMode::CategoricalSummary {
-                gdo: GraphicalDataObject::BoxAndWhisker {
-                    whiskers: WhiskerMethod::Tukey1_5Iqr,
-                    fill_color: color.with_alpha(190),
-                    stroke_color: curvebook_palette::Rgba8::BLACK,
-                    show_outliers: true,
-                    show_all_points: false,
-                },
-                y_error_bars: None,
-            };
+            let restored = state.bubble_saved_cat_summary.clone().or_else(|| {
+                draft
+                    .synced_multivariate
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .map(|m| &m.plot_mode)
+                    .filter(|pm| matches!(pm, MultivariatePlotMode::CategoricalSummary { .. }))
+                    .cloned()
+            });
+            draft.plot_mode = restored.unwrap_or_else(|| {
+                let color = PaletteId::default().color_at(0);
+                MultivariatePlotMode::CategoricalSummary {
+                    gdo: GraphicalDataObject::BoxAndWhisker {
+                        whiskers: WhiskerMethod::Tukey1_5Iqr,
+                        fill_color: color.with_alpha(190),
+                        stroke_color: curvebook_palette::Rgba8::BLACK,
+                        show_outliers: true,
+                        show_all_points: false,
+                    },
+                    y_error_bars: None,
+                }
+            });
             *dirty = true;
         }
     });
@@ -327,8 +345,17 @@ fn render_bubble_mode_and_axes(
     });
 }
 
+fn stash_bubble_color_mode(state: &mut GraphModalEguiState, color: &ColorChannelMapping) {
+    match color {
+        ColorChannelMapping::Constant(_) => state.bubble_saved_color_uniform = Some(color.clone()),
+        ColorChannelMapping::Categorical { .. } => state.bubble_saved_color_cat = Some(color.clone()),
+        ColorChannelMapping::Continuous { .. } => state.bubble_saved_color_cont = Some(color.clone()),
+    }
+}
+
 fn render_bubble_color_controls(
     ui: &mut Ui,
+    state: &mut GraphModalEguiState,
     gctx: &mut GraphModalCtx<'_>,
     draft: &mut BubblePlotInspectorState,
     col_names: &[String],
@@ -359,8 +386,19 @@ fn render_bubble_color_controls(
                 tr(gctx.locale, "tooltip.graph.bubble.color_uniform"),
             )
             .clicked()
+            && !is_uniform
         {
-            draft.color_channel = ColorChannelMapping::Constant(PaletteId::default().color_at(0));
+            stash_bubble_color_mode(state, &draft.color_channel);
+            let restored = state.bubble_saved_color_uniform.clone().or_else(|| {
+                draft
+                    .synced_multivariate
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .map(|m| &m.color)
+                    .filter(|c| matches!(c, ColorChannelMapping::Constant(_)))
+                    .cloned()
+            });
+            draft.color_channel = restored.unwrap_or_else(|| ColorChannelMapping::Constant(PaletteId::default().color_at(0)));
             *dirty = true;
         }
         if FormCtx::modal(ui, gctx.tokens, gctx.meta)
@@ -378,15 +416,31 @@ fn render_bubble_color_controls(
                 tr(gctx.locale, "tooltip.graph.bubble.color_categorical"),
             )
             .clicked()
+            && !is_cat
             && has_cols
         {
-            let col = match &draft.color_channel {
-                ColorChannelMapping::Categorical { column, .. } | ColorChannelMapping::Continuous { column, .. } => (*column).min(col_count - 1),
-                ColorChannelMapping::Constant(_) => {
-                    draft.available_columns.iter().position(|c| !matches!(c.role, VariableRole::Continuous | VariableRole::Calculated)).unwrap_or(0)
-                }
-            };
-            draft.set_color_categorical(col, PaletteId::default());
+            stash_bubble_color_mode(state, &draft.color_channel);
+            if let Some(saved) = state.bubble_saved_color_cat.clone().or_else(|| {
+                draft
+                    .synced_multivariate
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .map(|m| &m.color)
+                    .filter(|c| matches!(c, ColorChannelMapping::Categorical { .. }))
+                    .cloned()
+            }) {
+                draft.color_channel = saved;
+            } else {
+                let col = match &draft.color_channel {
+                    ColorChannelMapping::Categorical { column, .. } | ColorChannelMapping::Continuous { column, .. } => (*column).min(col_count - 1),
+                    ColorChannelMapping::Constant(_) => draft
+                        .available_columns
+                        .iter()
+                        .position(|c| !matches!(c.role, VariableRole::Continuous | VariableRole::Calculated))
+                        .unwrap_or(0),
+                };
+                draft.set_color_categorical(col, PaletteId::default());
+            }
             *dirty = true;
         }
         if FormCtx::modal(ui, gctx.tokens, gctx.meta)
@@ -404,15 +458,31 @@ fn render_bubble_color_controls(
                 tr(gctx.locale, "tooltip.graph.bubble.color_continuous"),
             )
             .clicked()
+            && !is_cont
             && has_cols
         {
-            let col = match &draft.color_channel {
-                ColorChannelMapping::Categorical { column, .. } | ColorChannelMapping::Continuous { column, .. } => (*column).min(col_count - 1),
-                ColorChannelMapping::Constant(_) => {
-                    draft.available_columns.iter().position(|c| matches!(c.role, VariableRole::Continuous | VariableRole::Calculated)).unwrap_or(0)
-                }
-            };
-            draft.set_color_continuous(col, ColormapId::Viridis, None);
+            stash_bubble_color_mode(state, &draft.color_channel);
+            if let Some(saved) = state.bubble_saved_color_cont.clone().or_else(|| {
+                draft
+                    .synced_multivariate
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .map(|m| &m.color)
+                    .filter(|c| matches!(c, ColorChannelMapping::Continuous { .. }))
+                    .cloned()
+            }) {
+                draft.color_channel = saved;
+            } else {
+                let col = match &draft.color_channel {
+                    ColorChannelMapping::Categorical { column, .. } | ColorChannelMapping::Continuous { column, .. } => (*column).min(col_count - 1),
+                    ColorChannelMapping::Constant(_) => draft
+                        .available_columns
+                        .iter()
+                        .position(|c| matches!(c.role, VariableRole::Continuous | VariableRole::Calculated))
+                        .unwrap_or(0),
+                };
+                draft.set_color_continuous(col, ColormapId::Viridis, None);
+            }
             *dirty = true;
         }
     });
@@ -499,10 +569,43 @@ fn render_bubble_size_controls(
             && can_toggle_size
         {
             if is_size_var {
-                draft.size_channel = SizeChannelMapping::Constant { radius_pt: 5.0 };
+                let keep_var_memory = draft
+                    .synced_multivariate
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .is_some_and(|m| matches!(m.size, SizeChannelMapping::Variable { .. }))
+                    || matches!(
+                        draft.size_channel,
+                        SizeChannelMapping::Variable { min_radius_pt, max_radius_pt, .. }
+                            if (min_radius_pt - 2.5).abs() > 1e-6 || (max_radius_pt - 14.0).abs() > 1e-6
+                    );
+                if keep_var_memory {
+                    state.bubble_saved_size_var = Some(draft.size_channel);
+                }
+                let restored = state.bubble_saved_size_const.or_else(|| {
+                    draft
+                        .synced_multivariate
+                        .as_ref()
+                        .and_then(Option::as_ref)
+                        .map(|m| m.size)
+                        .filter(|s| matches!(s, SizeChannelMapping::Constant { .. }))
+                });
+                draft.size_channel = restored.unwrap_or(SizeChannelMapping::Constant { radius_pt: 5.0 });
             } else {
-                draft.size_channel =
-                    SizeChannelMapping::Variable { column: draft.x_column.min(col_count.saturating_sub(1)), min_radius_pt: 2.5, max_radius_pt: 14.0 };
+                state.bubble_saved_size_const = Some(draft.size_channel);
+                let restored = state.bubble_saved_size_var.or_else(|| {
+                    draft
+                        .synced_multivariate
+                        .as_ref()
+                        .and_then(Option::as_ref)
+                        .map(|m| m.size)
+                        .filter(|s| matches!(s, SizeChannelMapping::Variable { .. }))
+                });
+                draft.size_channel = restored.unwrap_or(SizeChannelMapping::Variable {
+                    column: draft.x_column.min(col_count.saturating_sub(1)),
+                    min_radius_pt: 2.5,
+                    max_radius_pt: 14.0,
+                });
             }
             *dirty = true;
         }
@@ -550,6 +653,8 @@ fn render_bubble_size_controls(
     });
 
     ui.add_space(4.0);
+    state.mv_min_radius_spinner.refuse_out_of_range = true;
+    state.mv_max_radius_spinner.refuse_out_of_range = true;
     match draft.size_channel {
         SizeChannelMapping::Constant { radius_pt } => {
             let cfg = ScrubUnitFieldConfig {
@@ -560,7 +665,7 @@ fn render_bubble_size_controls(
             };
             let out = render_scrub_unit_field(ui, radius_pt, &mut state.mv_min_radius_spinner, cfg, gctx.tokens, gctx.meta);
             if let Some(v) = out.committed_value {
-                draft.size_channel = SizeChannelMapping::Constant { radius_pt: v.clamp_or_lo(1.0, 24.0) };
+                draft.size_channel = SizeChannelMapping::Constant { radius_pt: v.clamp_or_lo(0.5, 144.0) };
                 *dirty = true;
             }
         }

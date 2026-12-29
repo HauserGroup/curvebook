@@ -1321,3 +1321,122 @@ fn row_sample_dialog_leaves_the_seed_empty_when_the_random_source_fails() {
     let err = super::random_sample::validate_and_build_random_sample_spec(None, &state, None).unwrap_err();
     assert!(err.contains("RNG seed must be a whole number"), "{err}");
 }
+
+#[test]
+fn untouched_tab_visit_and_commit_preserve_pharmacology_baseline_and_extract_specs() {
+    use super::TransformModalKind;
+    use crate::UiApp;
+    use crate::dialogs_canvas::ActiveDialog;
+    use crate::egui_shell::{FrameInspectMeta, Tokens};
+    use curvebook_doc::{
+        BaselineKind, BaselineOperation, Cell, DataSheet, ExtractColumnRef, ExtractRoleBindings, MultipleVariablesTable, ProjectDocument, SheetId,
+        SubcolumnMode, TableArchetype, TableKind, VariableRole, XyTable,
+    };
+    use curvebook_engine::Session;
+
+    let mut doc = ProjectDocument::new("Untouched Transform Unit").unwrap();
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 3).unwrap();
+    for (r, x) in [1.0, 2.0, 4.0].into_iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+        xy.data_sets[0].cells[r][0] = Cell::number(x * 10.0);
+        xy.data_sets[1].cells[r][0] = Cell::number(x * 20.0);
+    }
+    doc.add_data_sheet(DataSheet::new("xy-1", "XY", TableArchetype::Xy(xy)).unwrap()).unwrap();
+    let mut mv = MultipleVariablesTable::new(2, 3).unwrap();
+    mv.variables[0].title = String::from("Dose");
+    mv.variables[0].role = VariableRole::Continuous;
+    mv.variables[1].title = String::from("Resp");
+    mv.variables[1].role = VariableRole::Continuous;
+    for r in 0..3 {
+        mv.variables[0].cells[r] = Cell::number((r + 1) as f64);
+        mv.variables[1].cells[r] = Cell::number(((r + 1) * 5) as f64);
+    }
+    doc.add_data_sheet(DataSheet::new("mv-1", "MV", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    let xy_ds = app.document().data_sheet(&SheetId::new("xy-1")).unwrap().clone();
+    let mv_ds = app.document().data_sheet(&SheetId::new("mv-1")).unwrap().clone();
+
+    // F1: clicking Standard Functions tab preserves saved LineweaverBurk; explicit `pharmacology.none` clears it.
+    let pharm_spec = math_spec(None, None, Some(PharmacologyTransformPreset::LineweaverBurk), Some(1e-6));
+    app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-lb") };
+    app.canvas_dialogs.edit_params.draft = Some(pharm_spec);
+    let mut st = TransformModalsEguiState::default();
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let render_once = |app: &UiApp, state: &mut TransformModalsEguiState, events: Vec<egui::Event>| {
+        let raw =
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 680.0))), events, ..Default::default() };
+        let (mut meta, mut intents) = (FrameInspectMeta::default(), PendingUiIntents::default());
+        let mut out = ctx.run_ui(raw, |ui| {
+            let _ = render_transform_modal(ui.ctx(), app, state, &tokens, &mut meta, &mut intents);
+        });
+        out.textures_delta.clear();
+        (meta, intents)
+    };
+    let click = |app: &UiApp, state: &mut TransformModalsEguiState, wid: &str| {
+        let _ = render_once(app, state, Vec::new());
+        let pos = render_once(app, state, Vec::new()).0.find_by_widget_id(wid).unwrap_or_else(|| panic!("missing `{wid}`")).clipped_rect.center();
+        let btn = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let _ = render_once(app, state, vec![egui::Event::PointerMoved(pos), btn(true)]);
+        render_once(app, state, vec![btn(false)]).1
+    };
+    let tab_intents = click(&app, &mut st, "edit.transform.mode.standard");
+    assert!(!st.values.pharmacology_mode);
+    assert!(tab_intents.intents().is_empty(), "switching to Standard Functions tab must not mutate draft: {:?}", tab_intents.intents());
+    let mut commit_intents = PendingUiIntents::default();
+    assert!(commit_edit_transform_draft_if_needed(&app, Some(&xy_ds), TransformModalKind::TransformValues, &mut st, &mut commit_intents));
+    assert!(commit_intents.intents().is_empty(), "untouched OK must not emit draft patch");
+    let _ = click(&app, &mut st, "edit.transform.mode.pharmacology");
+    let clear_intents = click(&app, &mut st, "edit.transform.pharmacology.none");
+    assert!(clear_intents.intents().iter().any(|i| matches!(
+        i,
+        UiIntent::SetEditParamsDraft { spec }
+            if matches!(&spec.kind, AnalysisKind::Transform(TransformAnalysisSpec::Math { pharmacology_preset: None, .. }))
+    )));
+
+    // F2 & F3: untouched RemoveBaseline (`Some(ColumnsRowWise)`) & ExtractAndRearrange emit zero rewrites.
+    let rb_spec = AnalysisSpec::new(
+        "res-rb",
+        "xy-1",
+        AnalysisKind::Transform(TransformAnalysisSpec::RemoveBaseline {
+            baseline_columns: vec![0, 1],
+            operation: BaselineOperation::Ratio,
+            baseline_kind: Some(BaselineKind::ColumnsRowWise(vec![0, 1])),
+            retain_unselected_columns: false,
+        }),
+    )
+    .unwrap();
+    app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-rb") };
+    app.canvas_dialogs.edit_params.draft = Some(rb_spec);
+    sync_transform_edit_state(&app, &mut st);
+    let mut rb_intents = PendingUiIntents::default();
+    assert!(commit_edit_transform_draft_if_needed(&app, Some(&xy_ds), TransformModalKind::RemoveBaseline, &mut st, &mut rb_intents));
+    assert!(rb_intents.intents().is_empty(), "untouched RemoveBaseline must not rewrite baseline_kind");
+
+    let ext_spec = AnalysisSpec::new(
+        "res-ext",
+        "mv-1",
+        AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
+            filter_formula: None,
+            target_archetype: TableKind::Xy,
+            derived_columns: Vec::new(),
+            complete_rows_only: false,
+            subject_column: None,
+            row_title_column: None,
+            contingency_count_column: None,
+            include_variable_name_prefixes: false,
+            roles: Some(ExtractRoleBindings {
+                x: Some(ExtractColumnRef::Name(String::from("Dose"))),
+                response: Some(ExtractColumnRef::Name(String::from("Resp"))),
+                ..Default::default()
+            }),
+        }),
+    )
+    .unwrap();
+    app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-ext") };
+    app.canvas_dialogs.edit_params.draft = Some(ext_spec);
+    sync_transform_edit_state(&app, &mut st);
+    let mut ext_intents = PendingUiIntents::default();
+    assert!(commit_edit_transform_draft_if_needed(&app, Some(&mv_ds), TransformModalKind::ExtractAndRearrange, &mut st, &mut ext_intents));
+    assert!(ext_intents.intents().is_empty(), "untouched ExtractAndRearrange must not rewrite selected_data_sets");
+}

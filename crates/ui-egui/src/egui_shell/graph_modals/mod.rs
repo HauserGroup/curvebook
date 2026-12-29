@@ -44,7 +44,7 @@ pub(super) use helpers::{LengthSpinnerSpec, render_length_spinner_pt};
 pub use state::{GraphModalEguiState, GraphTypeFamily, is_graph_modal_active};
 
 /// Reset all transient graph-modal drafts, spinners, and preview caches on dialog close.
-pub(super) fn reset_graph_modal_on_close(state: &mut GraphModalEguiState) {
+pub(crate) fn reset_graph_modal_on_close(state: &mut GraphModalEguiState) {
     reset_all_graph_modal_transient_state(state);
 }
 
@@ -58,6 +58,22 @@ fn evaluate_graph_modal_button(app: &UiApp, _state: &GraphModalEguiState, action
 }
 
 fn sync_transient_sheet_state(app: &UiApp, state: &mut GraphModalEguiState) {
+    let open_seq = match &app.canvas_dialogs.active_dialog {
+        ActiveDialog::PairwiseComparisons { .. } => app.canvas_dialogs.pairwise.open_session_seq,
+        ActiveDialog::BubblePlotInspector { .. } => app.canvas_dialogs.bubble_plot.open_session_seq,
+        ActiveDialog::FormatSelectedPoints { .. } => app.canvas_dialogs.format_points.open_session_seq,
+        ActiveDialog::InsertModelEquation { .. } => app.canvas_dialogs.insert_model_equation.open_session_seq,
+        ActiveDialog::EqualizeScaling { .. } => app.canvas_dialogs.equalize_scaling.open_session_seq,
+        ActiveDialog::FormatImage { .. } => app.canvas_dialogs.format_image.open_session_seq,
+        ActiveDialog::FormatEmbeddedTable { .. } => app.canvas_dialogs.format_embedded_table.open_session_seq,
+        _ => 0,
+    };
+    let modal_key = (app.canvas_dialogs.active_dialog.clone(), open_seq);
+    if state.last_modal_session_key.as_ref() != Some(&modal_key) {
+        state.reset_all_spinners();
+        state.clear_bubble_toggle_memory();
+        state.last_modal_session_key = Some(modal_key);
+    }
     if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::PageLayoutComposer { .. }) {
         let cur_id = app.canvas_dialogs.page_layout.layout_sheet_id.as_ref().map(|s| s.as_str().to_owned());
         if state.page_layout_last_sheet_id != cur_id {

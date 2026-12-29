@@ -208,9 +208,9 @@ pub(super) fn render_page_layout_composer_studio(
         let page_pt = spec.page_size_pt();
         let short_mm = (page_pt.width.min(page_pt.height) * 25.4 / 72.0).abs();
         let long_mm = (page_pt.width.max(page_pt.height) * 25.4 / 72.0).abs();
-        let is_85 = spec.unit == curvebook_doc::PhysicalUnit::Millimeters && (spec.width - 85.0).abs() < 0.5;
-        let is_114 = spec.unit == curvebook_doc::PhysicalUnit::Millimeters && (spec.width - 114.0).abs() < 0.5;
-        let is_174 = spec.unit == curvebook_doc::PhysicalUnit::Millimeters && (spec.width - 174.0).abs() < 0.5;
+        let is_85 = spec.unit == curvebook_doc::PhysicalUnit::Millimeters && (spec.width - 85.0).abs() < 0.5 && (spec.height - 85.0).abs() < 0.5;
+        let is_114 = spec.unit == curvebook_doc::PhysicalUnit::Millimeters && (spec.width - 114.0).abs() < 0.5 && (spec.height - 90.0).abs() < 0.5;
+        let is_174 = spec.unit == curvebook_doc::PhysicalUnit::Millimeters && (spec.width - 174.0).abs() < 0.5 && (spec.height - 120.0).abs() < 0.5;
         let is_a4 = (short_mm - 210.0).abs() < 1.0 && (long_mm - 297.0).abs() < 1.0;
         let is_letter = (short_mm - 215.9).abs() < 1.0 && (long_mm - 279.4).abs() < 1.0;
 
@@ -1058,12 +1058,14 @@ fn render_selected_panel_bounds_controls(
 
     // Preview live during drag/edit and commit a single `layout.setSpec` on drag release, Enter, or
     // focus loss so multi-frame drags produce 1 undo entry and 1 recovery checkpoint (`GAP-07-06`).
-    let w_clamped = w_pt.clamp_or_lo(24.0, 2000.0);
-    let h_clamped = h_pt.clamp_or_lo(24.0, 2000.0);
+    // Never clamp untouched saved panel bounds (< 24 pt or > 2000 pt) on unedited focus/blur;
+    // `render_panel_dim_drag_row` already clamps `*value` on every actual drag, step, or typed edit.
     let w_dragging = enabled && w_sized.as_ref().is_some_and(|r| r.dragged);
     let h_dragging = enabled && h_sized.as_ref().is_some_and(|r| r.dragged);
     let w_editing = enabled && w_sized.as_ref().is_some_and(|r| r.editing);
     let h_editing = enabled && h_sized.as_ref().is_some_and(|r| r.editing);
+    let w_changed = enabled && w_sized.as_ref().is_some_and(|r| r.changed);
+    let h_changed = enabled && h_sized.as_ref().is_some_and(|r| r.changed);
     let was_dragging_w = matching_draft.as_ref().is_some_and(|d| d.dragging_w);
     let was_dragging_h = matching_draft.as_ref().is_some_and(|d| d.dragging_h);
     let was_editing_w = matching_draft.as_ref().is_some_and(|d| d.editing_w);
@@ -1081,8 +1083,8 @@ fn render_selected_panel_bounds_controls(
             || (was_editing_h && !h_editing));
     let w_cancelled = enabled && w_sized.as_ref().is_some_and(|r| r.cancelled);
     let h_cancelled = enabled && h_sized.as_ref().is_some_and(|r| r.cancelled);
-    let instant_w = enabled && w_sized.as_ref().is_some_and(|r| r.changed) && !w_dragging && !w_editing;
-    let instant_h = enabled && h_sized.as_ref().is_some_and(|r| r.changed) && !h_dragging && !h_editing;
+    let instant_w = w_changed && !w_dragging && !w_editing;
+    let instant_h = h_changed && !h_dragging && !h_editing;
 
     let escape_cancelled =
         (w_finished || h_finished) && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape);
@@ -1092,16 +1094,8 @@ fn render_selected_panel_bounds_controls(
             state.layout.panel_size_draft = None;
         }
     } else if w_dragging || h_dragging || w_editing || h_editing {
-        let next_w = if w_dragging || w_editing || w_sized.as_ref().is_some_and(|r| r.changed) {
-            w_clamped
-        } else {
-            matching_draft.as_ref().map_or(bounds.width, |d| d.width_pt)
-        };
-        let next_h = if h_dragging || h_editing || h_sized.as_ref().is_some_and(|r| r.changed) {
-            h_clamped
-        } else {
-            matching_draft.as_ref().map_or(bounds.height, |d| d.height_pt)
-        };
+        let next_w = if w_dragging || w_editing || w_changed { w_pt } else { matching_draft.as_ref().map_or(bounds.width, |d| d.width_pt) };
+        let next_h = if h_dragging || h_editing || h_changed { h_pt } else { matching_draft.as_ref().map_or(bounds.height, |d| d.height_pt) };
         set_studio_panel_size_preview(ui.ctx(), Some((ls.id.clone(), target_panel_idx, next_w, next_h)));
         if !will_discard {
             state.layout.panel_size_draft = Some(LayoutPanelSizeDraft {
@@ -1117,8 +1111,20 @@ fn render_selected_panel_bounds_controls(
             });
         }
     } else if w_finished || h_finished || instant_w || instant_h {
-        let commit_w = if w_finished || instant_w { w_clamped } else { matching_draft.as_ref().map_or(bounds.width, |d| d.width_pt) };
-        let commit_h = if h_finished || instant_h { h_clamped } else { matching_draft.as_ref().map_or(bounds.height, |d| d.height_pt) };
+        let commit_w = if (w_finished && (w_changed || was_dragging_w)) || instant_w {
+            w_pt
+        } else if w_finished {
+            bounds.width
+        } else {
+            matching_draft.as_ref().map_or(bounds.width, |d| d.width_pt)
+        };
+        let commit_h = if (h_finished && (h_changed || was_dragging_h)) || instant_h {
+            h_pt
+        } else if h_finished {
+            bounds.height
+        } else {
+            matching_draft.as_ref().map_or(bounds.height, |d| d.height_pt)
+        };
         set_studio_panel_size_preview(ui.ctx(), None);
         if !will_discard {
             state.layout.panel_size_draft = None;

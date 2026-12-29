@@ -91,6 +91,8 @@ pub struct PowerStudioEguiState {
     pub last_copied_narrative: Option<String>,
     pub narrative_copy_error: Option<String>,
     pub last_edit_result_sheet_id: Option<curvebook_doc::SheetId>,
+    pub last_open_session_seq: u64,
+    pub last_standalone_open_seq: u64,
     pub retrodesign_x_axis_is_n: bool,
     pub retrodesign_errors: std::collections::BTreeMap<String, String>,
     pub retrodesign_open_generation: u64,
@@ -100,9 +102,13 @@ pub struct PowerStudioEguiState {
     pub last_effect_context: Option<(PowerTestFamily, PowerEffectInputMode, PowerSolveTarget, PowerWizardStage)>,
 }
 
-/// Clear transient Results sub-tab and hover state when the modal closes or commits.
+/// Clear transient Results sub-tab, spinner editing/drag state, and validation drafts when the modal closes or commits.
 pub(crate) fn reset_results_transient_state(state: &mut PowerStudioEguiState) {
     state.results_tab = PowerResultsSubTab::default();
+    state.alpha_spinner = ScrubUnitFieldState::new(ScrubUnitKind::Generic);
+    state.alpha_spinner.refuse_out_of_range = true;
+    state.power_spinner = ScrubUnitFieldState::new(ScrubUnitKind::Percent);
+    state.power_spinner.refuse_out_of_range = true;
     state.hover_n = None;
     state.narrative_copied = false;
     state.last_copied_narrative = None;
@@ -156,11 +162,18 @@ pub fn render_power_studio_modal(
     }
 
     if let ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog {
-        if state.last_edit_result_sheet_id.as_ref() != Some(result_sheet_id) {
+        let ep_seq = app.canvas_dialogs.edit_params.open_session_seq;
+        if state.last_edit_result_sheet_id.as_ref() != Some(result_sheet_id) || state.last_open_session_seq != ep_seq {
+            reset_results_transient_state(state);
             state.last_edit_result_sheet_id = Some(result_sheet_id.clone());
+            state.last_open_session_seq = ep_seq;
         }
     } else {
-        state.last_edit_result_sheet_id = None;
+        let standalone_seq = app.canvas_dialogs.power_wizard.standalone_open_seq();
+        if state.last_edit_result_sheet_id.take().is_some() || state.last_standalone_open_seq != standalone_seq {
+            reset_results_transient_state(state);
+            state.last_standalone_open_seq = standalone_seq;
+        }
     }
 
     let is_edit_mode = matches!(app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. });

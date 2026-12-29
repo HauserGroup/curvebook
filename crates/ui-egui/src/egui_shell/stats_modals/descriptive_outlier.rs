@@ -326,9 +326,13 @@ pub(super) fn render_descriptive_design(
                 sub.check_list(
                     [CheckItem::new("edit.desc.custom_pct_toggle", "Compute custom symmetric percentiles (100 - P, P)", custom_pct_enabled, ())],
                     |()| {
+                        if let Some(pct) = d.custom_upper_percentile {
+                            state.toggle_memory.desc_custom_pct = Some(pct);
+                        }
+                        let restored = state.toggle_memory.desc_custom_pct.unwrap_or(90.0);
                         edit_analysis_draft(spec, intents, |kind| {
                             if let AnalysisKind::DescriptiveStats(ds) = kind {
-                                ds.custom_upper_percentile = if custom_pct_enabled { None } else { Some(90.0) };
+                                ds.custom_upper_percentile = if custom_pct_enabled { None } else { Some(restored) };
                             }
                         });
                     },
@@ -417,10 +421,20 @@ pub(super) fn render_descriptive_design(
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
 }
 
-pub(super) fn render_outlier_design(ui: &mut Ui, rcx: &mut crate::egui_shell::ShellRenderCtx<'_>, spec: &AnalysisSpec, out: &OutlierSpec) {
+pub(super) fn render_outlier_design(
+    ui: &mut Ui,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
+    state: &mut StatsModalsEguiState,
+    spec: &AnalysisSpec,
+    out: &OutlierSpec,
+) {
     let doc = rcx.app.document();
     let locale_preset = &rcx.app.locale_preset;
     let tokens = rcx.tokens;
+    let ep = &rcx.app.canvas_dialogs.edit_params;
+    let saved_rout_q = state.toggle_memory.outlier_rout_q.unwrap_or(ep.saved_outlier_rout_q);
+    let (saved_grubbs_alpha, saved_grubbs_iterative) =
+        state.toggle_memory.outlier_grubbs.unwrap_or((ep.saved_outlier_grubbs_alpha, ep.saved_outlier_grubbs_iterative));
     let (mut form, intents) = rcx.split_form(ui);
     form.section_title_with_tooltip(
         "Outlier Algorithm",
@@ -436,11 +450,15 @@ pub(super) fn render_outlier_design(ui: &mut Ui, rcx: &mut crate::egui_shell::Sh
         |&v| is_rout == v,
     ) && pick_rout != is_rout
     {
+        match *out {
+            OutlierSpec::Rout { fdr_q_percent } => state.toggle_memory.outlier_rout_q = Some(fdr_q_percent),
+            OutlierSpec::Grubbs { alpha, iterative } => state.toggle_memory.outlier_grubbs = Some((alpha, iterative)),
+        }
         edit_analysis_draft(spec, intents, |kind| {
             *kind = AnalysisKind::OutlierDetection(if pick_rout {
-                OutlierSpec::Rout { fdr_q_percent: 1.0 }
+                OutlierSpec::Rout { fdr_q_percent: saved_rout_q }
             } else {
-                OutlierSpec::Grubbs { alpha: 0.05, iterative: false }
+                OutlierSpec::Grubbs { alpha: saved_grubbs_alpha, iterative: saved_grubbs_iterative }
             });
         });
     }
@@ -506,12 +524,20 @@ pub(super) fn render_frequency_distribution_design(
             RadioItem::new("edit.freq.binning.explicit", tr(locale, "freq.binning.explicit"), FrequencyBinningRule::ExplicitWidth { width: 1.0 }),
         ],
         |r| std::mem::discriminant(&fd.binning_rule) == std::mem::discriminant(r),
-    ) {
+    ) && std::mem::discriminant(&fd.binning_rule) != std::mem::discriminant(&rule)
+    {
+        if let FrequencyBinningRule::ExplicitWidth { width } = fd.binning_rule {
+            state.toggle_memory.freq_explicit_width = Some(width);
+        }
+        let next_rule = match rule {
+            FrequencyBinningRule::ExplicitWidth { .. } => {
+                FrequencyBinningRule::ExplicitWidth { width: state.toggle_memory.freq_explicit_width.unwrap_or(1.0) }
+            }
+            other => other,
+        };
         edit_analysis_draft(spec, intents, |kind| {
-            if let AnalysisKind::FrequencyDistribution(f) = kind
-                && !matches!((f.binning_rule, rule), (FrequencyBinningRule::ExplicitWidth { .. }, FrequencyBinningRule::ExplicitWidth { .. }))
-            {
-                f.binning_rule = rule;
+            if let AnalysisKind::FrequencyDistribution(f) = kind {
+                f.binning_rule = next_rule;
             }
         });
     }

@@ -778,7 +778,11 @@ fn render_inline_constant_editor(
             if esc_cancel || (cancel_resp.clicked() && enabled) {
                 state.clear_constant_edit_state();
             } else if (save_resp.clicked() || enter_commit) && save_enabled {
-                commit_constant_edit(info, constant, state, locale_preset, intents);
+                if constant_edit_needs_commit(constant, state, locale_preset) {
+                    commit_constant_edit(info, constant, state, locale_preset, intents);
+                } else {
+                    state.clear_constant_edit_state();
+                }
             }
         });
 
@@ -825,17 +829,22 @@ fn render_inline_constant_editor(
         && state.editing_key.is_some()
         && ui.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| !frame_resp.response.rect.contains(p)));
     if outside_click && validate_constant_draft(state.editing_kind, &state.editing_value, locale_preset) {
-        let orig_val = format_localized_constant_value(&constant.value, locale_preset);
-        let orig_units = constant.units.as_deref().unwrap_or("").trim();
-        let orig_kind = InfoConstantKind::from_value(&constant.value);
-        let differs_from_stored =
-            state.editing_value.trim() != orig_val.trim() || state.editing_units.trim() != orig_units || state.editing_kind != orig_kind;
-        if differs_from_stored && !state.constant_draft_is_untouched() {
+        if constant_edit_needs_commit(constant, state, locale_preset) {
             commit_constant_edit(info, constant, state, locale_preset, intents);
         } else {
             state.clear_constant_edit_state();
         }
     }
+}
+
+fn constant_edit_needs_commit(constant: &InfoConstant, state: &InfoViewEguiState, locale_preset: &LocalePreset) -> bool {
+    if state.constant_draft_is_untouched() {
+        return false;
+    }
+    let orig_val = format_localized_constant_value(&constant.value, locale_preset);
+    let orig_units = constant.units.as_deref().unwrap_or("").trim();
+    let orig_kind = InfoConstantKind::from_value(&constant.value);
+    state.editing_value.trim() != orig_val.trim() || state.editing_units.trim() != orig_units || state.editing_kind != orig_kind
 }
 
 fn validate_constant_draft(kind: InfoConstantKind, draft: &str, locale_preset: &LocalePreset) -> bool {

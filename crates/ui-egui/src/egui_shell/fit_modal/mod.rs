@@ -216,6 +216,16 @@ pub(crate) struct InlineHookOptionsCache {
     pub options: Vec<crate::dialogs_canvas::AvailableHookOption>,
 }
 
+/// Session-scoped memory of earlier comparison choices so toggling `Fit one model only` or
+/// switching comparison questions and coming back preserves non-default settings.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RememberedFitComparison {
+    pub comparison_question: Option<curvebook_doc::ModelComparisonQuestion>,
+    pub alt_equation_id: Option<String>,
+    pub shared_params: Option<Vec<String>>,
+    pub theoretical: Option<(String, f64)>,
+}
+
 /// Persistent transient UI state for `render_fit_modal` and `render_hook_constant_modal`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FitModalEguiState {
@@ -232,6 +242,7 @@ pub struct FitModalEguiState {
     pub open_session_sheet_id: Option<String>,
     pub open_session_decimal_sep: Option<char>,
     pub open_generation: u64,
+    pub last_open_session_seq: u64,
     pub r2_threshold_draft: String,
     pub expand_info_branch: bool,
     pub expand_analysis_branch: bool,
@@ -242,6 +253,12 @@ pub struct FitModalEguiState {
     pub lower_bound_drafts: BTreeMap<String, String>,
     pub upper_bound_drafts: BTreeMap<String, String>,
     pub constant_drafts: BTreeMap<String, String>,
+    pub remembered_constants: BTreeMap<String, f64>,
+    pub remembered_comparison: RememberedFitComparison,
+    pub remembered_parameter_contrasts: Option<curvebook_doc::CurveParameterContrastSpec>,
+    pub remembered_x_range_filter: Option<(Option<f64>, Option<f64>)>,
+    pub remembered_rout_fdr_q_percent: Option<f64>,
+    pub remembered_fit_flag_rules: Option<curvebook_doc::FitFlagRules>,
     pub relational_margin_drafts: Vec<String>,
     pub user_equations: Vec<curvebook_engine::UserEquationEntry>,
     pub user_equations_loaded: bool,
@@ -285,6 +302,12 @@ pub(crate) fn reset_session_drafts(state: &mut FitModalEguiState) {
     state.lower_bound_drafts.clear();
     state.upper_bound_drafts.clear();
     state.constant_drafts.clear();
+    state.remembered_constants.clear();
+    state.remembered_comparison = RememberedFitComparison::default();
+    state.remembered_parameter_contrasts = None;
+    state.remembered_x_range_filter = None;
+    state.remembered_rout_fdr_q_percent = None;
+    state.remembered_fit_flag_rules = None;
     state.relational_margin_drafts.clear();
     state.user_equations_loaded = false;
     state.deleted_user_equation = None;
@@ -348,7 +371,9 @@ pub fn render_fit_modal(
         return ModalCaptureReport::default();
     };
 
-    if state.open_session_sheet_id.as_deref() != Some(result_sheet_id.as_str()) {
+    if state.open_session_sheet_id.as_deref() != Some(result_sheet_id.as_str())
+        || state.last_open_session_seq != app.canvas_dialogs.edit_params.open_session_seq
+    {
         super::ui_kit::dismiss_active_term_definition_popover(ctx);
     }
     sync_fit_modal_state(

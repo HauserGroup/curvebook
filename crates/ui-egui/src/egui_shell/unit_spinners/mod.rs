@@ -599,6 +599,7 @@ fn render_scrub_unit_badge(
             if state.editing {
                 let display_val = out.committed_value.unwrap_or_else(|| prev.convert(bounds.clamped_in, next));
                 state.draft_text = format_display_number(display_val, bounds.decimals, preset);
+                state.opened_draft_text = state.draft_text.clone();
             }
         }
     } else if !state.unit.suffix().is_empty() {

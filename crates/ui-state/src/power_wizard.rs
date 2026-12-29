@@ -153,6 +153,18 @@ impl PartialEq for CachedPowerRequest {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub(super) struct WizardUiMemory {
+    pub(super) standalone_open_seq: u64,
+    pub(super) last_pilot_mode: Option<(PowerTestFamily, PowerEffectInputMode)>,
+}
+
+impl PartialEq for WizardUiMemory {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
 /// Calm guidance shown when the user has not yet entered an expected effect size (`SP11.1`).
 pub const POWER_ENTER_EFFECT_PROMPT: &str = "Enter an expected effect size to calculate sample size / power.";
 
@@ -220,6 +232,8 @@ pub struct PowerWizardState {
     pub validation_error: Option<String>,
     #[serde(skip)]
     last_solved_request: CachedPowerRequest,
+    #[serde(skip)]
+    pub(super) ui_memory: WizardUiMemory,
     pub hover_n: Option<f64>,
     pub hover_power: Option<f64>,
     pub hover_fraction_x: Option<f64>,
@@ -304,6 +318,7 @@ impl Default for PowerWizardState {
             result: None,
             validation_error: None,
             last_solved_request: CachedPowerRequest::default(),
+            ui_memory: WizardUiMemory::default(),
             hover_n: None,
             hover_power: None,
             hover_fraction_x: None,
@@ -487,9 +502,32 @@ impl PowerWizardState {
         }
     }
 
+    /// Monotonic counter incremented when opening standalone Power Studio so transient egui
+    /// spinners and input errors reset even on immediate reopen with zero idle frames.
+    #[must_use]
+    pub const fn standalone_open_seq(&self) -> u64 {
+        self.ui_memory.standalone_open_seq
+    }
+
+    /// Remember the active pilot sub-mode before switching to Direct Standardized Effect.
+    pub fn remember_pilot_mode(&mut self, mode: PowerEffectInputMode) {
+        if mode != PowerEffectInputMode::Standardized {
+            self.ui_memory.last_pilot_mode = Some((self.family, mode));
+        }
+    }
+
+    /// Previously active pilot sub-mode for the current test family, if any.
+    #[must_use]
+    pub fn remembered_pilot_mode(&self) -> Option<PowerEffectInputMode> {
+        self.ui_memory.last_pilot_mode.and_then(|(fam, mode)| (fam == self.family && mode != PowerEffectInputMode::Standardized).then_some(mode))
+    }
+
     /// Set the active test family, normalize incompatible tail/input modes, and clear the effect
     /// size whenever switching across different effect-measure groups (`SP11.1`).
     pub fn set_family(&mut self, family: PowerTestFamily) {
+        if self.family == family {
+            return;
+        }
         let prev_family = self.family;
         self.family = family;
         if prev_family != family {

@@ -44,7 +44,7 @@ fn specialist_contingency_method_label(method: ContingencyMethod) -> Option<&'st
 pub(super) fn render_contingency_design(
     ui: &mut Ui,
     cx: ContingencyDesignCtx<'_>,
-    more_methods_open: &mut bool,
+    state: &mut super::StatsModalsEguiState,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -62,7 +62,7 @@ pub(super) fn render_contingency_design(
     );
     let cur_kappa_weighting = match c.method {
         ContingencyMethod::CohenKappa { weighting } => weighting,
-        _ => KappaWeighting::Unweighted,
+        _ => state.toggle_memory.kappa_weighting.unwrap_or(KappaWeighting::Unweighted),
     };
     let is_selected = |m: &ContingencyMethod| match (c.method, *m) {
         (ContingencyMethod::CohenKappa { .. }, ContingencyMethod::CohenKappa { .. }) => true,
@@ -85,13 +85,13 @@ pub(super) fn render_contingency_design(
     if form.modal_method_disclosure_with_tooltip(
         "edit.cont.more_methods_toggle",
         tr(locale, "stat_params.post_hoc.more_methods"),
-        *more_methods_open,
+        state.contingency_more_methods_open,
         specialist_contingency_method_label(c.method),
         "Show likelihood ratio, Barnard's exact, Cochran\u{2013}Armitage trend, exact binomial, and inter-rater agreement tests.",
     ) {
-        *more_methods_open = !*more_methods_open;
+        state.contingency_more_methods_open = !state.contingency_more_methods_open;
     }
-    if *more_methods_open {
+    if state.contingency_more_methods_open {
         let card_tokens = form.tokens;
         let card_meta = &mut *form.meta;
         crate::egui_shell::ui_kit::settings_card(form.ui, card_tokens, None, |ui| {
@@ -149,6 +149,12 @@ pub(super) fn render_contingency_design(
         });
     }
     if let Some(method) = picked_method {
+        if let ContingencyMethod::CohenKappa { weighting } = c.method {
+            state.toggle_memory.kappa_weighting = Some(weighting);
+        }
+        if let ContingencyMethod::CohenKappa { weighting } = method {
+            state.toggle_memory.kappa_weighting = Some(weighting);
+        }
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::Contingency(cg) = kind {
                 cg.method = method;

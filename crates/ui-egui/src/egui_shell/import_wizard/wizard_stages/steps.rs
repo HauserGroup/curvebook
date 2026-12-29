@@ -78,7 +78,12 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
             &ControlEnablement::enabled(),
             tr(tokens.locale, "tooltip.import.wizard.unstack"),
         ) {
-            wiz.to_mut().filter.unstack_group_column = if !unstack_on { Some(0) } else { None };
+            if unstack_on {
+                state.saved_unstack_group_column = wiz.filter.unstack_group_column;
+                wiz.to_mut().filter.unstack_group_column = None;
+            } else {
+                wiz.to_mut().filter.unstack_group_column = Some(state.saved_unstack_group_column.unwrap_or(0));
+            }
             dirty = true;
         }
 
@@ -504,10 +509,18 @@ pub(super) fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>
                 Some((state.block_reshape == mode).to_string()),
                 true,
             );
-            if r.clicked() {
+            if r.clicked() && state.block_reshape != mode {
+                if state.block_reshape == WizardBlockReshape::RowWrapBlock {
+                    state.saved_row_wrap_drafts = Some((state.plate_values_per_row_draft.clone(), state.plate_rows_per_dataset_draft.clone()));
+                }
                 state.block_reshape = mode;
                 state.preset_saved_feedback = false;
-                if mode == WizardBlockReshape::Plate96 {
+                if mode == WizardBlockReshape::RowWrapBlock
+                    && let Some((vpr, rpd)) = state.saved_row_wrap_drafts.clone()
+                {
+                    state.plate_values_per_row_draft = vpr;
+                    state.plate_rows_per_dataset_draft = rpd;
+                } else if mode == WizardBlockReshape::Plate96 {
                     state.plate_values_per_row_draft = String::from("12");
                     state.plate_rows_per_dataset_draft = String::from("8");
                 } else if mode == WizardBlockReshape::Plate384 {
@@ -743,6 +756,7 @@ pub(super) fn reset_wizard_defaults(state: &mut ImportWizardPipelineDraft, wiz: 
     state.extract_info_metadata = false;
     state.add_floating_note = false;
     state.unstack_value_column = None;
+    state.clear_toggle_memory();
     state.unstack_error = None;
     state.parse_error = None;
     state.pending_commit = None;

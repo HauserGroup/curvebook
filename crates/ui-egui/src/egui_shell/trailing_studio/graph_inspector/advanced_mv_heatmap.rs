@@ -37,7 +37,7 @@ fn colormap_label(locale: &str, cmap: ColormapId) -> &'static str {
     }
 }
 
-fn current_heatmap_ramp(gs: &GraphSheet) -> (ColorRamp, Option<(f64, f64)>) {
+pub(in crate::egui_shell::trailing_studio) fn current_heatmap_ramp(gs: &GraphSheet) -> (ColorRamp, Option<(f64, f64)>) {
     if let Some(enc) = &gs.spec.multivariate
         && let ColorChannelMapping::Continuous { ramp, domain_clamp, .. } = &enc.color
     {
@@ -46,7 +46,7 @@ fn current_heatmap_ramp(gs: &GraphSheet) -> (ColorRamp, Option<(f64, f64)>) {
     (ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, None)
 }
 
-fn reverse_color_ramp(ramp: &ColorRamp) -> ColorRamp {
+pub(in crate::egui_shell::trailing_studio) fn reverse_color_ramp(ramp: &ColorRamp) -> ColorRamp {
     match ramp {
         ColorRamp::Named { id, reversed } => ColorRamp::Named { id: *id, reversed: !*reversed },
         ColorRamp::Custom { stops } => {
@@ -63,7 +63,11 @@ fn reverse_color_ramp(ramp: &ColorRamp) -> ColorRamp {
     }
 }
 
-fn build_heatmap_encoding(gs: &GraphSheet, ramp: ColorRamp, clamp: Option<(f64, f64)>) -> MultivariateGraphEncoding {
+pub(in crate::egui_shell::trailing_studio) fn build_heatmap_encoding(
+    gs: &GraphSheet,
+    ramp: ColorRamp,
+    clamp: Option<(f64, f64)>,
+) -> MultivariateGraphEncoding {
     let mut enc = gs.spec.multivariate.clone().unwrap_or_else(|| MultivariateGraphEncoding {
         plot_mode: MultivariatePlotMode::BubbleScatter,
         x_column: 0,
@@ -736,6 +740,9 @@ pub(super) fn render_mv_advanced(
     }
 
     // Layer Overlays
+    let is_cat_summary = matches!(enc.plot_mode, MultivariatePlotMode::CategoricalSummary { .. });
+    let overlays_enabled = ctx_in.enabled && !is_cat_summary;
+    let scatter_only_reason = (ctx_in.enabled && is_cat_summary).then_some(tr(locale, "studio.disabled.mv_scatter_only"));
     ui.add_space(gap);
     studio_dim_label_with_tooltip(ui, tokens, tr(locale, "inspector.mv.layer_overlays"), tr(locale, "tooltip.studio.mv.layer_overlays"));
     studio_switch_patch_row(
@@ -746,8 +753,9 @@ pub(super) fn render_mv_advanced(
             "inspector.graph.mv.confidence_ellipses",
             tr(locale, "fg.mv.ellipses"),
             enc.show_confidence_ellipses,
-            ctx_in.enabled,
-        ),
+            overlays_enabled,
+        )
+        .with_disabled_reason(scatter_only_reason),
         |next| {
             enc.show_confidence_ellipses = next;
             enc_changed = true;
@@ -757,7 +765,8 @@ pub(super) fn render_mv_advanced(
         ui,
         tokens,
         meta,
-        &StudioSwitchPatchSpec::new("inspector.graph.mv.convex_hulls", tr(locale, "fg.mv.hulls"), enc.show_convex_hulls, ctx_in.enabled),
+        &StudioSwitchPatchSpec::new("inspector.graph.mv.convex_hulls", tr(locale, "fg.mv.hulls"), enc.show_convex_hulls, overlays_enabled)
+            .with_disabled_reason(scatter_only_reason),
         |next| {
             enc.show_convex_hulls = next;
             enc_changed = true;
@@ -845,14 +854,27 @@ pub(super) fn render_mv_advanced(
             .with_pick_one(true)
             .with_command_id(Some("graph.setSpec"))
             .with_disabled_reason(oor_disabled),
-        ) && let Ok(Some(pair)) =
-            parse_studio_range_pair(&state.graph_inspector.mv_clamp_min_draft, &state.graph_inspector.mv_clamp_max_draft, "Clamp", &app.locale_preset)
-            && let ColorChannelMapping::Continuous { domain_clamp, .. } = &mut enc.color
-            && *domain_clamp != Some(pair)
-        {
-            *domain_clamp = Some(pair);
-            state.graph_inspector.mv_out_of_range = InspectorMvOorPolicy::ClampToBounds;
-            enc_changed = true;
+        ) {
+            let parsed = match parse_studio_range_pair(
+                &state.graph_inspector.mv_clamp_min_draft,
+                &state.graph_inspector.mv_clamp_max_draft,
+                "Clamp",
+                &app.locale_preset,
+            ) {
+                Ok(Some(pair)) => Some(pair),
+                Ok(None) => state.graph_inspector.saved_mv_domain_clamp.get(&gs.id).copied(),
+                Err(_) => None,
+            };
+            if let Some(pair) = parsed
+                && let ColorChannelMapping::Continuous { domain_clamp, .. } = &mut enc.color
+                && *domain_clamp != Some(pair)
+            {
+                state.graph_inspector.mv_clamp_min_draft = format_localized_draft_f64(pair.0, &app.locale_preset);
+                state.graph_inspector.mv_clamp_max_draft = format_localized_draft_f64(pair.1, &app.locale_preset);
+                *domain_clamp = Some(pair);
+                state.graph_inspector.mv_out_of_range = InspectorMvOorPolicy::ClampToBounds;
+                enc_changed = true;
+            }
         }
         if studio_chip(
             row,
@@ -875,9 +897,9 @@ pub(super) fn render_mv_advanced(
             state.graph_inspector.mv_clamp_min_draft.clear();
             state.graph_inspector.mv_clamp_max_draft.clear();
             if let ColorChannelMapping::Continuous { domain_clamp, .. } = &mut enc.color
-                && domain_clamp.is_some()
+                && let Some(prev) = domain_clamp.take()
             {
-                *domain_clamp = None;
+                state.graph_inspector.saved_mv_domain_clamp.insert(gs.id.clone(), prev);
                 enc_changed = true;
             }
         }
@@ -1084,6 +1106,7 @@ fn render_mv_symbol_sizing_controls(
                 SizeChannelMapping::Constant { radius_pt: r } => r,
                 _ => radius_pt,
             };
+            let cur_r = if raw_radius_pt.is_finite() && raw_radius_pt > 0.0 { raw_radius_pt } else { 5.0 };
             studio_spec_spinner_row(
                 ui,
                 &mut StudioEditCtx::new(app, tokens, meta, state, intents),
@@ -1093,15 +1116,15 @@ fn render_mv_symbol_sizing_controls(
                     label: tr(locale, "inspector.mv.radius"),
                     command_id: Some("graph.setSpec"),
                     field: "mv_constant_radius",
-                    value: raw_radius_pt,
-                    min: 1.0,
-                    max: 24.0,
+                    value: cur_r,
+                    min: cur_r.min(0.5),
+                    max: cur_r.max(144.0),
                     step: 0.5,
                     enabled: ctx_in.enabled,
                     kind: StudioSpinnerKind::Numeric { decimals: 1 },
                 },
                 |st| &mut st.graph_inspector.mv_min_radius_spinner,
-                |val| val.clamp_or_lo(1.0, 24.0),
+                |val| if val.is_finite() { val.clamp_or_lo(0.5, 144.0) } else { 5.0 },
                 |_, val, _| {
                     enc.size = SizeChannelMapping::Constant { radius_pt: val };
                     enc_changed = true;
@@ -1153,8 +1176,8 @@ fn render_mv_symbol_sizing_controls(
                 SizeChannelMapping::Variable { min_radius_pt: lo, max_radius_pt: hi, .. } => (lo, hi),
                 _ => (min_radius_pt, max_radius_pt),
             };
-            let cur_min = if raw_min_r.is_finite() { raw_min_r.max(1.0) } else { 2.5 };
-            let mut active_min = if min_radius_pt.is_finite() { min_radius_pt.max(1.0) } else { 2.5 };
+            let cur_min = if raw_min_r.is_finite() && raw_min_r > 0.0 { raw_min_r } else { 2.5 };
+            let mut active_min = if min_radius_pt.is_finite() && min_radius_pt > 0.0 { min_radius_pt } else { 2.5 };
             let cur_max = if raw_max_r.is_finite() { raw_max_r.max(cur_min) } else { cur_min.max(14.0) };
             let mut active_max = if max_radius_pt.is_finite() { max_radius_pt.max(active_min) } else { active_min.max(14.0) };
             let active_col = match enc.size {
@@ -1171,14 +1194,14 @@ fn render_mv_symbol_sizing_controls(
                     command_id: Some("graph.setSpec"),
                     field: "mv_min_radius",
                     value: cur_min,
-                    min: 1.0,
-                    max: cur_min.max(24.0),
+                    min: cur_min.min(0.5),
+                    max: cur_min.max(144.0),
                     step: 0.5,
                     enabled: ctx_in.enabled,
                     kind: StudioSpinnerKind::Numeric { decimals: 1 },
                 },
                 |st| &mut st.graph_inspector.mv_min_radius_spinner,
-                |min_val| if min_val.is_finite() { min_val.clamp_or_lo(1.0, 24.0) } else { 2.5 },
+                |min_val| if min_val.is_finite() { min_val.clamp_or_lo(0.5, 144.0) } else { 2.5 },
                 |_, min_val, _| {
                     active_min = min_val;
                     active_max = active_max.max(active_min);
@@ -1197,8 +1220,8 @@ fn render_mv_symbol_sizing_controls(
                     command_id: Some("graph.setSpec"),
                     field: "mv_max_radius",
                     value: cur_max,
-                    min: 1.0,
-                    max: active_min.max(36.0),
+                    min: active_min.min(0.5),
+                    max: cur_max.max(active_min).max(144.0),
                     step: 0.5,
                     enabled: ctx_in.enabled,
                     kind: StudioSpinnerKind::Numeric { decimals: 1 },
@@ -1214,61 +1237,4 @@ fn render_mv_symbol_sizing_controls(
         }
     }
     enc_changed
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{build_heatmap_encoding, current_heatmap_ramp, reverse_color_ramp};
-    use curvebook_doc::{
-        ColorChannelMapping, DataSheet, GraphKind, GraphSheet, MultivariateGraphEncoding, MultivariatePlotMode, SheetId, SizeChannelMapping,
-        SubcolumnMode, TableArchetype,
-    };
-    use curvebook_palette::{ColorRamp, ColorStop, ColormapId, Rgba8};
-
-    #[test]
-    fn heatmap_bounds_edit_preserves_custom_color_ramp() {
-        let grp = curvebook_doc::GroupedTable::new(SubcolumnMode::RawReplicates(1), 2, 2).expect("grouped table");
-        let ds = DataSheet::new(SheetId::new("hm-ds"), "HM", TableArchetype::Grouped(grp)).expect("data sheet");
-        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("hm-g"), &ds).expect("graph sheet");
-        gs.spec.kind = GraphKind::Diagnostic(curvebook_doc::DiagnosticPlotKind::Heatmap);
-        let custom_ramp = ColorRamp::Custom {
-            stops: vec![ColorStop { position: 0.0, color: Rgba8::rgb(10, 20, 200) }, ColorStop { position: 1.0, color: Rgba8::rgb(220, 40, 30) }],
-        };
-        gs.spec.multivariate = Some(MultivariateGraphEncoding {
-            plot_mode: MultivariatePlotMode::BubbleScatter,
-            x_column: 0,
-            y_column: 0,
-            color: ColorChannelMapping::continuous(0, custom_ramp.clone(), Some((-6.0, 6.0))),
-            size: SizeChannelMapping::Constant { radius_pt: 5.0 },
-            label_column: None,
-            x_level_order_override: None,
-            show_convex_hulls: false,
-            show_confidence_ellipses: false,
-        });
-
-        let (cur_ramp, cur_clamp) = current_heatmap_ramp(&gs);
-        assert_eq!(cur_ramp, custom_ramp, "custom ramp must not be collapsed to Viridis");
-        assert_eq!(cur_clamp, Some((-6.0, 6.0)));
-
-        // Clearing bounds (Auto Bounds) must preserve the custom palette.
-        let cleared = build_heatmap_encoding(&gs, cur_ramp.clone(), None);
-        assert_eq!(cleared.color, ColorChannelMapping::continuous(0, custom_ramp.clone(), None));
-
-        // Updating bounds must also preserve the custom palette.
-        let updated = build_heatmap_encoding(&gs, cur_ramp.clone(), Some((-2.0, 4.0)));
-        assert_eq!(updated.color, ColorChannelMapping::continuous(0, custom_ramp.clone(), Some((-2.0, 4.0))));
-
-        // Explicit palette switch replaces the ramp with the selected named preset.
-        let named = build_heatmap_encoding(&gs, ColorRamp::Named { id: ColormapId::Plasma, reversed: false }, None);
-        assert_eq!(named.color, ColorChannelMapping::continuous(0, ColorRamp::Named { id: ColormapId::Plasma, reversed: false }, None));
-
-        // Reversing a custom ramp reverses its stops without replacing it with Viridis.
-        let rev = reverse_color_ramp(&custom_ramp);
-        assert_eq!(
-            rev,
-            ColorRamp::Custom {
-                stops: vec![ColorStop { position: 0.0, color: Rgba8::rgb(220, 40, 30) }, ColorStop { position: 1.0, color: Rgba8::rgb(10, 20, 200) },]
-            }
-        );
-    }
 }

@@ -80,11 +80,15 @@ impl EditAnalysisParametersState {
 
     /// Clear transient draft and pending-create state when dismissing the modal.
     pub fn clear_session(&mut self) {
+        let seq = self.open_session_seq;
         *self = Self::default();
+        self.open_session_seq = seq;
     }
 
     fn open_from_spec(&mut self, sheet_id: SheetId, spec: AnalysisSpec, pending_create: bool, pending_extract: Option<(SheetId, String)>) {
+        let next_seq = self.open_session_seq.wrapping_add(1);
         *self = Self::default();
+        self.open_session_seq = next_seq;
         self.result_sheet_id = Some(sheet_id);
         self.title_was_custom = spec.custom_title.is_some();
         self.pending_create = pending_create;
@@ -101,7 +105,9 @@ impl EditAnalysisParametersState {
                     self.contingency_odds_ratio_checked = cg.compute_odds_and_risk_ratios;
                     self.contingency_relative_risk_checked = cg.compute_odds_and_risk_ratios;
                 }
-                AnalysisKind::TwoGroupComparison(_) => {}
+                AnalysisKind::TwoGroupComparison(two) => {
+                    self.synced_equivalence_reason = two.equivalence.as_ref().map(|eq| eq.reason.clone());
+                }
                 AnalysisKind::NonlinearRegression(nl) => {
                     self.diag_qq_plot = nl.normality_of_residuals;
                     self.diag_residuals_plot = nl.emit_residuals_tab;
@@ -129,7 +135,8 @@ impl EditAnalysisParametersState {
                     | OneWayMethod::BrownForsytheAndWelch
                     | OneWayMethod::LognormalOrdinary
                     | OneWayMethod::LognormalWelch
-                    | OneWayMethod::LognormalWelchBf => {
+                    | OneWayMethod::LognormalWelchBf
+                    | OneWayMethod::TrimmedMeansAnova => {
                         self.saved_one_way_param_unpaired = spec.method;
                     }
                     OneWayMethod::RepeatedMeasures { geisser_greenhouse } => {
@@ -140,11 +147,25 @@ impl EditAnalysisParametersState {
                         self.saved_rm_geisser_greenhouse = geisser_greenhouse;
                         self.saved_one_way_rm_lognormal = true;
                     }
-                    OneWayMethod::KruskalWallis | OneWayMethod::Friedman | OneWayMethod::TrimmedMeansAnova => {}
+                    OneWayMethod::KruskalWallis | OneWayMethod::Friedman => {}
                 }
                 if spec.multiplicity.method != MultiplicityMethod::DunnRankSum && spec.multiplicity.selected_pairs.is_none() {
                     self.saved_one_way_param_posthoc = spec.multiplicity.method;
                     self.saved_one_way_param_control_column = spec.multiplicity.effective_control_column();
+                }
+            }
+            AnalysisKind::FactorialAnova(spec) => {
+                if spec.has_repeated_measures() {
+                    if spec.repeated_measures != RepeatedMeasuresDesign::None {
+                        self.saved_factorial_rm_design = Some(spec.repeated_measures);
+                    }
+                    if spec.three_way
+                        && let Some(flags) = spec.three_way_rm_factors
+                        && flags.iter().any(|&v| v)
+                    {
+                        self.saved_factorial_three_way_rm_factors = Some(flags);
+                    }
+                    self.saved_factorial_sphericity = Some(spec.sphericity_correction);
                 }
             }
             AnalysisKind::TwoGroupComparison(spec) => self.two_group_memory.remember(spec.method),
