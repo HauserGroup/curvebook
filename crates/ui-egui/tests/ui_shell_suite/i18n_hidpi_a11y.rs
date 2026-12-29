@@ -1241,7 +1241,8 @@ fn typed_ui_intents_and_i18n_catalog_smoke() -> TestRes {
     let mut intents = PendingUiIntents::new();
     intents.push(UiIntent::SetRowTitlesCollapsed { collapsed: true });
     let batch = intents.commit_all_if_settled(&mut app, false);
-    assert!(batch.results.len() == 1 && batch.results[0].is_ok() && app.grid.row_titles_collapsed_override == Some(true));
+    assert!(batch.results.len() == 1 && batch.results[0].is_ok());
+    assert!(app.grid.row_titles_collapsed_override.is_none() && app.egui_views.column_grid.row_titles_collapsed);
 
     assert!(
         all_keys().count() == curvebook_ui_egui::i18n::catalog_len()

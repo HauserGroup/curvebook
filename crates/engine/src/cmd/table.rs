@@ -12,6 +12,7 @@ pub mod simulate;
 mod sort_rows;
 mod structure;
 pub mod subcolumn_mode;
+pub mod table_options;
 #[cfg(test)]
 mod tests;
 mod titles;
@@ -61,6 +62,10 @@ pub use structure::{DuplicateColumnParams, InsertColumnParams, InsertRowsParams}
 pub(crate) use structure::{exec_duplicate_column, exec_insert_column, exec_insert_rows};
 use structure::{remap_after_insert_rows, validate_outbound_live_links_on_insert_rows};
 pub use subcolumn_mode::SetSubcolumnModeParams;
+pub use table_options::{
+    ColumnDesignHintInput, SetColumnDesignHintParams, SetGroupedStructureParams, SetRowTitlesExpandedParams, SetXyModeParams,
+    ThreeWayColumnGroupingInput,
+};
 pub use titles::{SetDisplayDecimalsParams, SetRowTitlesParams, SetSubcolumnTitlesParams, SetTitlesParams};
 pub(crate) use titles::{
     collect_downstream_mv_formulas, collect_downstream_mv_role_names, exec_set_display_decimals, exec_set_group_titles, exec_set_row_titles,

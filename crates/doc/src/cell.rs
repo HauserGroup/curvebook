@@ -933,7 +933,8 @@ pub struct ExplicitErrorBounds {
     pub upper: f64,
 }
 
-/// Visual layout of replicate subcolumns in a `Grouped` table (`docs/implementation/data-tables-and-transforms.md` §2).
+/// Retired legacy-compatibility visual layout enum for [`crate::GroupedTable::replicate_stacking`].
+/// Retained for lossless `v17` `.curvebook` deserialization; not exposed in UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum ReplicateStacking {
     /// Display replicate subcolumns (`Y1 .. Yn`) horizontally side-by-side within each row (`row = factor A level`, `subcolumn = subject/replicate`).

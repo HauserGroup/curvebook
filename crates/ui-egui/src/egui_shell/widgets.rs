@@ -834,7 +834,8 @@ fn show_dropdown_inner<R>(ui: &mut Ui, cfg: DropdownInnerCfg, add_contents: impl
         }
     }
 
-    if ui.is_rect_visible(rect) {
+    let rect_visible = ui.is_rect_visible(rect);
+    if rect_visible {
         paint_dropdown_trigger(
             ui,
             &t,
@@ -850,6 +851,9 @@ fn show_dropdown_inner<R>(ui: &mut Ui, cfg: DropdownInnerCfg, add_contents: impl
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::ComboBox, row_enabled, accessible.clone()));
     ui.ctx().accesskit_node_builder(resp.id, |node| {
         node.set_expanded(is_open);
+        if !rect_visible {
+            node.set_hidden();
+        }
         if !row_enabled && let Some(reason) = disabled_reason.map(str::trim).filter(|s| !s.is_empty()) {
             node.set_description(reason.to_owned());
         }

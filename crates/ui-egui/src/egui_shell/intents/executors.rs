@@ -304,8 +304,7 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::SetRowTitlesCollapsed { collapsed } => {
-            app.grid.row_titles_collapsed_override = Some(collapsed);
-            app.egui_views.column_grid.row_titles_collapsed = collapsed;
+            let _ = crate::control_io::ui_commands::apply_row_titles_collapsed(app, Some(collapsed))?;
             Ok(UiIntentOutcome::ShellUpdated)
         }
         UiIntent::DialogWidgetClick { widget_id } => {

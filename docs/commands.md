@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 149
+Registered commands: 153
 
 ## Project & Files (`project`)
 
@@ -397,7 +397,7 @@ Registered commands: 149
 - **Menu:** `Insert/Data Table/Fill Series…`
 - **Summary:** Fill an X/time column, data column, or row titles with a finite arithmetic or geometric numeric sequence.
 - **Beginner note:** Generate evenly spaced or log-spaced numeric sequences (such as doses, time points, or numbered row titles) in one undoable step.
-- **Parameters:** `count*` (integer), `prefix` (string|null), `progression` (any), `sheet_id*` (string), `start_row` (integer), `start_value*` (number), `step*` (number), `suffix` (string|null), `target*` (any)
+- **Parameters:** `count*` (integer), `prefix` (string|null), `progression` (any, default `"arithmetic"`), `sheet_id*` (string), `start_row` (integer, default `0`), `start_value*` (number), `step*` (number), `suffix` (string|null), `target*` (any)
 
 ### `table.importCsv` — Import CSV / TSV
 
@@ -560,6 +560,14 @@ Registered commands: 149
 - **Beginner note:** Update multiple cells in a data table at once from a list of edits or a 2D grid.
 - **Parameters:** `edits` (array|null), `rows` (array|null), `sheet_id*` (string), `start_col` (integer|null), `start_row` (integer|null), `start_subcol` (integer|null)
 
+### `table.setColumnDesignHint` — Set Column Design
+
+- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Menu:** `Change/Column Design`
+- **Summary:** Retroactively toggle a Column table between UnpairedReplicates and PairedRepeatedMeasures designs.
+- **Beginner note:** Switches whether rows in a Column table represent independent observations or matched/repeated subjects and recalculates downstream analyses.
+- **Parameters:** `design_hint*` (any), `sheet_id*` (string)
+
 ### `table.setDisplayDecimals` — Set Display Decimals
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
@@ -576,6 +584,14 @@ Registered commands: 149
 - **Beginner note:** Rename columns, X/time headers, or factor titles in a data table.
 - **Parameters:** `col` (integer|null), `column_factor_title` (string|null), `row_factor_title` (string|null), `row_titles` (array|null), `sheet_id*` (string), `start_col` (integer|null), `title` (string|null), `titles` (array|null), `x_title` (string|null)
 
+### `table.setGroupedStructure` — Set Grouped Table Structure
+
+- **Effects:** `MUTATES_DOCUMENT`
+- **Menu:** `Change/Grouped Table Structure`
+- **Summary:** Configure or clear optional 2×2 three-way column grouping and proportional numeric row spacing on a Grouped table.
+- **Beginner note:** Sets or clears three-way factorial column labels or quantitative row X-coordinates on a Grouped table and recalculates linked sheets.
+- **Parameters:** `row_numeric_spacing` (array|null), `sheet_id*` (string), `three_way_grouping` (any)
+
 ### `table.setRowTitles` — Set Row Titles
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
@@ -583,6 +599,14 @@ Registered commands: 149
 - **Summary:** Set or clear one or more row titles (or PartsOfWhole slice labels) in a data table.
 - **Beginner note:** Label rows along the left edge of a data table.
 - **Parameters:** `row` (integer|null), `sheet_id*` (string), `start_row` (integer|null), `title` (string|null), `titles` (array|null)
+
+### `table.setRowTitlesExpanded` — Set Row Titles Expanded
+
+- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Menu:** `View/Row Titles`
+- **Summary:** Persist whether the Row Titles stub column is visibly expanded on an XY, Column, Survival, MultipleVariables, or Nested table.
+- **Beginner note:** Shows or hides the Row Titles column in the document so the choice saves with the project.
+- **Parameters:** `expanded*` (boolean), `sheet_id*` (string)
 
 ### `table.setSubcolumnMode` — Set Subcolumn Mode
 
@@ -623,6 +647,14 @@ Registered commands: 149
 - **Summary:** Set one or more X or elapsed-time column cells on an XY or Survival table.
 - **Beginner note:** Fill or edit values in the X (or Survival time) column.
 - **Parameters:** `clear_range` (any), `decimal_separator` (string|null), `edits` (array|null), `excluded` (boolean|null), `parse_asterisk_exclusion` (boolean|null), `row` (integer|null), `sheet_id*` (string), `start_row` (integer|null), `subcol` (integer|null), `value` (any, default `null`), `values` (array|null)
+
+### `table.setXyMode` — Set XY X-Column Mode
+
+- **Effects:** `MUTATES_DOCUMENT`
+- **Menu:** `Change/X Column Format`
+- **Summary:** Retroactively switch an XY table's independent X column between Numbers, X Error Bars, Generated Sequence, Elapsed Time, or Calendar Date.
+- **Beginner note:** Changes how the X column is stored or generated on an XY table, materializing generated sequences when switching to explicit values and recalculating linked fits and graphs.
+- **Parameters:** `materialize_sequence` (boolean|null), `sheet_id*` (string), `x_mode*` (any)
 
 ### `table.simulateDistributions` — Simulate Distributions
 

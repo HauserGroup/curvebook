@@ -219,7 +219,9 @@ validated_serde_struct! {
         pub row_numeric_spacing: Option<Vec<Option<f64>>>,
         /// Replicate or pre-summarized subcolumn layout (`Single` is disallowed on `GroupedTable`).
         pub subcolumn_mode: SubcolumnMode,
-        /// Visual arrangement of replicate subcolumns in the spreadsheet grid.
+        /// Retired legacy-compatibility field retained with `#[serde(default)]` so existing `v17`
+        /// `.curvebook` archives deserialize losslessly without a schema bump; never exposed in UI.
+        #[serde(default)]
         pub replicate_stacking: ReplicateStacking,
         /// Optional `2 × 2` column-factor cross-classification enabling three-way factorial ANOVA across 4 data-set columns; `None` for two-way designs.
         pub three_way_grouping: Option<ThreeWayColumnGrouping>,

@@ -396,3 +396,56 @@ fn typed_wire_parity_for_table_delete_reverse_and_fill_series() {
     assert_eq!(serde_json::to_value(typed.document()).unwrap(), wire_doc);
     assert_eq!(serde_json::to_value(replayed.document()).unwrap(), wire_doc);
 }
+
+#[test]
+fn table_structure_setters_wire_vs_typed_and_double_option_null_parity() {
+    let steps: Vec<(&str, Value)> = vec![
+        ("sheet.createData", json!({ "sheet_id": "col-p", "title": "Col Parity", "kind": "Column", "rows": 3, "cols": 2 })),
+        ("sheet.createData", json!({ "sheet_id": "xy-p", "title": "XY Parity", "kind": "XY", "rows": 4, "cols": 1 })),
+        ("sheet.createData", json!({ "sheet_id": "grp-p", "title": "Grouped Parity", "kind": "Grouped", "rows": 3, "cols": 4, "replicates": 2 })),
+        ("table.setRowTitlesExpanded", json!({ "sheet_id": "xy-p", "expanded": true })),
+        ("table.setColumnDesignHint", json!({ "sheet_id": "col-p", "design_hint": "PairedRepeatedMeasures" })),
+        (
+            "table.setXyMode",
+            json!({ "sheet_id": "xy-p", "x_mode": { "GeneratedSequence": { "start": 1.0, "step": 2.0, "progression": "Geometric" } } }),
+        ),
+        ("table.setXyMode", json!({ "sheet_id": "xy-p", "x_mode": "numbers", "materialize_sequence": true })),
+        (
+            "table.setGroupedStructure",
+            json!({
+                "sheet_id": "grp-p",
+                "three_way_grouping": { "factor_1_name": "Drug", "factor_1_levels": ["Veh", "Tx"], "factor_2_name": "Sex", "factor_2_levels": ["F", "M"] },
+                "row_numeric_spacing": [0.0, 15.0, 60.0]
+            }),
+        ),
+        // Omitting `three_way_grouping` preserves it while explicit `null` clears `row_numeric_spacing`.
+        ("table.setGroupedStructure", json!({ "sheet_id": "grp-p", "row_numeric_spacing": null })),
+        // Explicit `null` clears `three_way_grouping`.
+        ("table.setGroupedStructure", json!({ "sheet_id": "grp-p", "three_way_grouping": null })),
+    ];
+
+    let mut wire_session = Session::new();
+    let mut typed_session = Session::new();
+    for (cmd_id, params) in &steps {
+        wire_session.execute(cmd_id, params.clone()).unwrap_or_else(|e| panic!("wire `{cmd_id}` failed: {e:?}"));
+        let cmd = EngineCommand::decode_wire(cmd_id, params.clone()).unwrap_or_else(|e| panic!("decode `{cmd_id}` failed: {e:?}"));
+        let canonical = cmd.to_wire_json().expect("to_wire_json");
+        if *cmd_id == "table.setGroupedStructure" {
+            if params.get("row_numeric_spacing") == Some(&Value::Null) {
+                assert_eq!(canonical.get("row_numeric_spacing"), Some(&Value::Null));
+                assert!(canonical.get("three_way_grouping").is_none());
+            }
+            if params.get("three_way_grouping") == Some(&Value::Null) {
+                assert_eq!(canonical.get("three_way_grouping"), Some(&Value::Null));
+                assert!(canonical.get("row_numeric_spacing").is_none());
+            }
+        }
+        typed_session.execute_typed(cmd).unwrap_or_else(|e| panic!("typed `{cmd_id}` failed: {e:?}"));
+    }
+
+    assert_eq!(
+        serde_json::to_value(typed_session.document()).unwrap(),
+        serde_json::to_value(wire_session.document()).unwrap(),
+        "table-structure setters must match bit-for-bit between wire and typed paths"
+    );
+}
