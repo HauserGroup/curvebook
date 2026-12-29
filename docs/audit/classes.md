@@ -12,7 +12,7 @@ States: `open` (no guard yet), `guarded` (guard on `main`), `partial` (guard on 
 | [same-everywhere](#same-everywhere) | `guarded` | The same request gives the same result from every entry point |
 | [honest-methods](#honest-methods) | `guarded` | The methods text describes the calculation that ran |
 | [visible-target](#visible-target) | `open` | A command acts only on the table and cells the user can see are selected |
-| [degenerate-data](#degenerate-data) | `open` | Data without information never gives a confident answer |
+| [degenerate-data](#degenerate-data) | `partial` | Data without information never gives a confident answer |
 
 ## table-edits
 
@@ -96,4 +96,6 @@ Constant responses, empty groups, one distant X value and extreme scales give a 
 | `CB-2110` significant effects for a constant response | `bb86c83f5` |
 | `CB-2031` fit stops early · `CB-2109` impossible error bars · `CB-2112` *R*² of 1 for a constant response | `c77d6cf1f` |
 
-**Extend:** `crates/engine/tests/core_suite/metamorphic_coherence.rs`. Numerical expectations need an independent source, as `AGENTS.md` requires.
+**Guard:** `crates/engine/tests/core_suite/degenerate_data_guard/` (15 tests across 6 submodules, cross-referenced from `metamorphic_coherence.rs`; [run of 2026-12-29](runs/2026-12-29-degenerate-data.md)). Sweeps constant responses (exact and 1-ULP rounding), empty/singleton/all-excluded/zero-margin/rank-deficient inputs, one distant X value, extreme scales (`5e-324` through `1e308`), huge offsets (`1e12`–`1e17`), transform error propagation, chart SVG error bars, and methods reports through public `Session::execute` JSON commands.
+
+**Known gaps:** three strict expected failures awaiting maintainer decisions on existing pinned tests: separated `logistic_glm` ridge-damped Wald CIs (F15), paired parametric `MultipleRowTTests` 1-ULP rounding guard (F5b), and `FirstOrderDeltaMethod` domain-boundary / one-sided `UpperLowerLimits` D1 GUM §5.1.2 oracles (F22-GUM). Additional pinned struct/omnibus exact-fit tests (overdetermined noiseless nonlinear `build_partial_decay_fixture`, Bartlett/Variance F-test `(+Inf, 0)`, REML `LinearTrend` `AUD-05-56`, `SummarizedPoint::reconstruct` overflow variant) are preserved unchanged pending maintainer direction.
