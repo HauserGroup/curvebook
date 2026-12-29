@@ -1,7 +1,7 @@
 # 2026-12-29 · honest-methods
 
-**Now:** step 5 of 6 (Round 2 independent review + blind search running on `5ca0e3e8d` after all 58/58 confirmed bugs fixed & verified across 12 crates + `xtask layers`) · updated 16:22 · deadline 21:28
-**So far:** Step 3 proof **4/4** (re-verified on hardened oracle) · **58/58 confirmed bugs fixed** (`F1`–`F24`, `F26`–`F59`; `F25` withdrawn oracle bug) · all 12 crates + `honest_groups` (16/16) + `honest_models` (14/14) + `methods_report` (89/89) + `metamorphic_coherence` (8/8) + `xtask layers` PASS · Step 5 Round 2 running
+**Now:** step 5 of 6 (Round 2 complete -> fixing & guarding 21 newly uncovered bugs `F60`–`F80` across 4 disjoint lanes, incl. 10 P1s) · updated 16:40 · deadline 21:28
+**So far:** Step 3 proof **4/4** · **58/58** Round-1 bugs fixed · Step 5 Round 2 (`hm-reviewer-2` + blind `hm-blind-round2`) found **21 more bugs (`F60`–`F80`: 10 P1, 10 P2, 1 P3 bundle)** · fixing & guarding all 21 now across 4 disjoint lanes
 **Decisions for you:** none
 
 ## Log
@@ -60,6 +60,10 @@
   - Final historical re-proof with hardened `a0824e58e` guards: `curvebook-testkit` 0 compiler adjustments (`2b4a344b1` 111/111, `bb86c83f5` 112/112); `honest_groups` 3 post-`bb86` struct-literal field removals in new `step5_regressions.rs` only (0 assertion changes); **4/4 historical bugs (`CB-1855`, `CB-2030`, `CB-2034a`, `CB-2034b`, `CB-2035`) remain CAUGHT**.
 - 16:21 Fixed all 3 `too_many_arguments` items (`c5750dc86`, `5ca0e3e8d`) -> `cargo xtask layers`: **PASS** (`all 45 workspace packages satisfy L0..L7 dependency rules, source hygiene, and file-size caps`, 17s).
 - 16:22 Pushed all Step 5 fixes to `PR #743` and launched **Step 5 Round 2** (fresh `hm-reviewer-2` + fresh strictly blind `hm-blind-round2`).
+- 16:32–16:38 **Step 5 Round 2 independent review + strictly blind search completed:**
+  - `hm-reviewer-2` (`#130`): Caught **4 P1s** (`F60` Volcano `"unadjusted".contains("adj")` regression, `F61` healthy Logistic GLM `ProfileLikelihood`+`RobustSandwich` `"without separation"` footnote still tripping `F30`, `F62` `MultipleRowTTests` FWER `Raw P` stars disagreeing between `ResultSheet` and `FullReport`, `F63` inverted `ReportAll` + `Status: Ambiguous` & false `DF = 0` on non-converged nonlinear fits), **2 P2s** (`F70` cross-lane `F41`/`F42` oracle mismatches, `F71` dead `lookup_scalar` NaN check / `Dirty` paired KM / MI `Label` columns), and **1 P3** (XY X-only small-`n` label). Verified both existing-test alignments (`tests.rs:631`, `scene_fidelity.rs:107-111`) and `AGENTS.md` compliance clean.
+  - `hm-blind-round2` (`#131`): Audited 70+ production files strictly blind and verified **23 bugs** (`6 P1`, `11 P2`, `6 P3`), deduplicated into `F62`, `F64`–`F69`, `F72`–`F80` (notably Cumming `CliffsDelta` plotting raw median difference on separated groups, `XyTable` off-by-one column naming across GLM/PCR/MI/Passing–Bablok, 3-way `GroupedTable` `three_way_rm_factors` with `repeated_measures: None`, `TwoFactorFamilies` claiming marginal families, Power `TwoProportions` `CohensH` continuity correction, Fleiss' Kappa conditional kappas, Volcano non-`MultipleRowTTests` threshold line, horizontal EstimationPlot ignoring `YuenT`/`PairedSignTest`/`ShiftFunction`, incompatible multi-series dispersion subtitle, and FDR `Raw P` star mismatch).
+- 16:40 Dispatched Step 5 Round-2 Fix & Guard Wave (`F60`–`F80`) across 4 strictly disjoint lanes (`hm-checker`, `hm-groups-guard`, `hm-models-guard`, `hm-chart-fixer`).
 
 ## Findings
 
@@ -415,5 +419,131 @@
 - **Location:** `crates/chart-core/src/{column_grouped/brackets_cld.rs,xy/{fit_overlay.rs,series.rs,legend_format.rs},equation_box/mod.rs,fit_summary.rs}`, `crates/chart/src/multivariate_layout/diagnostics/{volcano_ba.rs,estimation_plot/two_group.rs}`
 - **What the user sees:** `Dirty`/`FrozenStale`/`ImportedStale` CLD/brackets, `FrozenStale` XY curves/equations/embedded tables render without visual stale disclosure; `fit_summary.rs` hides `"Did not converge"`/`"Ambiguous fit"` behind stale/imported label; Volcano plot labels FWER-adjusted ANOVA and `"-log10(q)"` columns as `"-log10(P)"`; XY legend shows solid line without `[Ambiguous]` tag on dashed ambiguous fits and draws band swatch on bandless curves; Gardner–Altman rounds `99.9%` -> `"100% CI"`.
 - **Smallest case:** Respective chart configurations per `#110` #10, #11, #16, #17.
+
+### F60: Round-2 regression (`F59`) — Volcano Y-axis mislabels `"Unadjusted P"` and `"-log10(unadjusted P)"` as `"-log10(adj. P)"`
+- **Severity:** `P1` · **State:** open (caught by `hm-reviewer-2`)
+- **Location:** `crates/chart/src/multivariate_layout/diagnostics/volcano_ba.rs:781-792,854`
+- **What the user sees:** `"unadjusted".contains("adj")` returns `true`, mislabeling unadjusted P columns as `"-log10(adj. P)"`.
+- **Smallest case:** Volcano plot on a `"-log10(unadjusted P)"` or `"Unadjusted P"` column.
+
+### F61: Incomplete `F30` — healthy Logistic GLM with `ProfileLikelihood` + `RobustSandwich` still falsely claims separation & ridge safeguard
+- **Severity:** `P1` · **State:** open (caught by `hm-reviewer-2`)
+- **Location:** `crates/methods-report/src/describe_models/multivariate.rs:99-108`
+- **What the user sees:** `families.rs:116` emits `"without separation"` in `glm-logistic-params`, still tripping `tab_has_footnote_containing(..., "separation")`.
+- **Smallest case:** Converged non-separated Logistic GLM with `ProfileLikelihood` + `RobustSandwich`.
+
+### F62: `Raw P` significance star mismatch between `ResultSheet` and `FullReport` (`MultipleRowTTests` FWER & FDR post-hoc tables)
+- **Severity:** `P1` · **State:** open (caught independently by `hm-reviewer-2` & `hm-blind-round2`)
+- **Location:** `crates/stats/src/two_group/sheet/bland_altman.rs:235,307`, `crates/stats-core/src/multiplicity_tab.rs:300`, `crates/stats-survival/src/survival/sheet/km_sheet.rs:1075`
+- **What the user sees:** On `MultipleRowTTests` FWER at 99% CI & `threshold = 0.05`, `ResultSheet` stars `Raw P` at `0.01` while `Adjusted P` & `FullReport` use `0.05`; on FDR post-hoc (`Q = 0.10`, 95% CI), `ResultSheet` stars `Raw P` at `Q = 0.10` while `FullReport` stars `Raw P` at `0.05`.
+- **Smallest case:** `MultipleRowTTests` `HolmBonferroni` (`99%`, `threshold = 0.05`) or `OneWayAnova` `BH` (`95%`, `Q = 0.10`) with `raw_p` between cutoffs.
+
+### F63: Dead/inverted `F56` nonlinear `profile_likelihood_ci` Wald fallback & false `DF = 0` on non-converged fits
+- **Severity:** `P1` · **State:** open (caught by `hm-reviewer-2`)
+- **Location:** `crates/methods-report/src/describe_regression/mod.rs:96-105`
+- **What the user sees:** Requiring BOTH `"Status: Ambiguous"` and `ReportAll` is dead code (since `ReportAll` clears `cov.ambiguous`), leaving default ambiguous fits claiming profile-likelihood CIs ran; non-converged fits with `DF > 0` and `rsd = NaN` match `"N/A (DF = 0)"` and falsely claim `DF = 0`.
+- **Smallest case:** Default `profile_likelihood_ci: true` ambiguous fit, or non-converged fit with `DF > 0`.
+
+### F64: Power Analysis `TwoProportions` (`CohensH` + continuity / `Standardized(h)` + pooled-unpooled), `OneWayAnova` `k = unspecified`, & `OneSided` Gelman–Carlin two-sided switch
+- **Severity:** `P1` · **State:** open (caught by `hm-blind-round2`)
+- **Location:** `crates/stats-power/src/power/sheet.rs:192-193`, `crates/methods-report/src/describe.rs:954-975,1042-1104`
+- **What the user sees:** Claims Yates/Fleiss continuity correction and/or pooled-unpooled variance when uncorrected arcsine Cohen's *h* executed; prints `k = unspecified groups` when `k = means.len()`; omits two-sided switch in `OneSided` Gelman–Carlin design analysis.
+- **Smallest case:** `PowerAnalysisSpec` `TwoProportions` with `CohensH` + `continuity_correction: true` or `PooledNullUnpooledAlt` + `Standardized(0.4)`.
+
+### F65: Fleiss' Kappa methods prose claims nonexistent `"category-wise conditional kappa estimates"`
+- **Severity:** `P1` · **State:** open (caught by `hm-blind-round2`)
+- **Location:** `crates/methods-report/src/describe_models/mod.rs:149-153`
+- **What the user sees:** Fleiss' κ computes and emits only overall κ, yet methods prose claims category-wise conditional kappa estimates were computed.
+- **Smallest case:** Any `ContingencySpec { method: FleissKappa }`.
+
+### F66: Three-way `FactorialAnova` on `GroupedTable` with `three_way_rm_factors: Some([true, ...])` and `repeated_measures: None` reports between-subjects OLS
+- **Severity:** `P1` · **State:** open (caught by `hm-blind-round2`)
+- **Location:** `crates/methods-report/src/describe_groups/factorial.rs:36-42,102-207`
+- **What the user sees:** Execution runs 3-way RM/REML (Type III, omitted partial η²), while methods prose returns `RmEstimator::None` and claims between-subjects OLS, Type I SS, and partial η² while contradicting itself with `"Explicit three-way repeated-measures topology flags were applied"`.
+- **Smallest case:** 4-column `GroupedTable`, `three_way: true`, `repeated_measures: None`, `three_way_rm_factors: Some([true, false, false])`, `mixed_effects_reml: true`, `ss_type: TypeI`.
+
+### F67: `FactorialAnova` `TwoFactorFamilies` claims `"two-factor marginal families"` while executing simple-effect slice families
+- **Severity:** `P1` · **State:** open (caught by `hm-blind-round2`)
+- **Location:** `crates/methods-report/src/describe_groups/factorial.rs:231-237`
+- **What the user sees:** Execution evaluates simple-effect within-level contrasts pooled per varying factor (zero marginal-mean contrasts), yet prose says `"two-factor marginal families"`.
+- **Smallest case:** 2-way or 3-way `FactorialAnova` with `comparison_family_mode: TwoFactorFamilies`.
+
+### F68: `XyTable` off-by-one column naming & `MultipleVariables` non-numeric predictor filtering (GLM, PCR, Multiple Imputation, Passing–Bablok)
+- **Severity:** `P1` · **State:** open (caught independently by `hm-reviewer-2` & `hm-blind-round2`)
+- **Location:** `crates/methods-report/src/describe_models/multivariate.rs:136-140,320-330,537-562`, `crates/doc/src/result/scope.rs:105-113`
+- **What the user sees:** GLM on `XyTable` prints `"response Y1 on predictors (Y1)"` instead of `"(X)"`; PCR and MI index `XyTable` off-by-1 (`0 = X, 1.. = Y`); MI on `MultipleVariablesTable` lists `Label`/categorical columns as predictors; Passing–Bablok `scope.rs` indexes `y_column` directly into `data_sets`.
+- **Smallest case:** Run GLM / PCR / MI / Passing–Bablok on an `XyTable` with `>= 2` Y datasets, or MI on `MultipleVariablesTable` with a `Label` column.
+
+### F69: Cumming Estimation Plot (`CliffsDelta`) on separated groups plots raw median difference on the `"Cliff's δ"` axis
+- **Severity:** `P1` · **State:** open (caught by `hm-blind-round2`)
+- **Location:** `crates/chart/src/multivariate_layout/diagnostics/estimation_plot/multi_group.rs:788,861-885`
+- **What the user sees:** When groups are completely separated (constant BCa replicates -> `Err`), fallback computes raw median difference (`0.3` instead of true Cliff's δ `+1.0`) and plots it onto the `"Cliff's δ"` axis!
+- **Smallest case:** `EstimationPlot` with `effect_size = CliffsDelta` on `[1.0, 1.1, 1.2]` vs `[1.3, 1.4, 1.5]`.
+
+### F70: Cross-lane oracle alignment for mixed `F41` (`Scheffe` + `Sidak`) and `F42` (Welch `Dunnett -> SMM`)
+- **Severity:** `P2` · **State:** open (caught by `hm-reviewer-2`)
+- **Location:** `crates/testkit/src/metamorphic/methods_honesty/multiplicity.rs:157-165,777-796`, `crates/methods-report/src/describe_groups/anova.rs:605-607`, `crates/engine/tests/core_suite/methods_report/honest_groups/step5_regressions.rs`
+- **What the user sees:** Testkit oracle flags truthful mixed `Scheffe`+`Sidak` prose on 2×2/2×3 `Standard` Factorial ANOVA and lacks SMM fallback recognition on Welch Dunnett -> SMM.
+- **Smallest case:** Run `check_methods_report_honesty` on `res-f41-2x2`/`2x3` and Welch `Dunnett -> SMM`.
+
+### F71: Dead `lookup_scalar` NaN check in GLM nested guard (`F52`) & `Dirty` paired multi-status KM self-contradiction (`F45`)
+- **Severity:** `P2` · **State:** open (caught by `hm-reviewer-2`)
+- **Location:** `crates/methods-report/src/describe_models/{multivariate.rs:42-49,mod.rs:449}`, `crates/engine/tests/core_suite/methods_report/honest_models/regression_glm.rs:461-462`
+- **What the user sees:** `lookup_scalar` filters `.is_finite()`, making `!v.is_finite()` dead (leaving Linear GLM `rss = 0` guard vacuous); `Dirty` multi-status paired KM claims no inter-cohort testing then claims Bonferroni pairwise comparisons ran.
+- **Smallest case:** Linear GLM with `full.rss == 0`; `Dirty` multi-status KM (`mv_group_column: None`, `multiplicity: Bonferroni`).
+
+### F72: Volcano plot linked to non-`MultipleRowTTests` post-hoc result draws threshold line at hardcoded `p = 0.05` while coloring at result `α`/`Q`
+- **Severity:** `P2` · **State:** open (caught by `hm-blind-round2`)
+- **Location:** `crates/chart/src/multivariate_layout/diagnostics/volcano_ba.rs:230-255,344`
+- **What the user sees:** At `Q = 0.10` or `99%` CI (`α = 0.01`), points below the `1.301` line are colored Up/Down or points above it are colored Below threshold.
+- **Smallest case:** Volcano plot targeting `OneWayAnova` with `BH` `Q = 0.10` or `99%` CI.
+
+### F73: Horizontal `EstimationPlot` linked to `YuenT`/`PairedYuenT`/`PairedSignTest`/`ShiftFunction` ignores linked estimator
+- **Severity:** `P2` · **State:** open (caught by `hm-blind-round2`)
+- **Location:** `crates/chart/src/multivariate_layout/diagnostics/estimation_plot/multi_group.rs:716-745`
+- **What the user sees:** Draws arithmetic mean ± SD and `"Mean difference"` instead of the linked trimmed-mean or median-difference estimator.
+- **Smallest case:** Horizontal `EstimationPlot` linked to `TwoGroupComparison { method: YuenT }` or `PairedSignTest`.
+
+### F74: Multi-series / mixed-axis dispersion subtitle lists incompatible omitted metrics & XY X-only small-*n* clarification
+- **Severity:** `P2` · **State:** open (caught by `hm-reviewer-2` & `hm-blind-round2`)
+- **Location:** `crates/chart-core/src/scales/dispersion.rs:290-358,524`
+- **What the user sees:** Prints `"Error bars: SD, SEM"` when Series 1 `(Median, Sem)` emitted zero SEM bars, and appends generic small-`n` note when only X omitted 95% CI while Y drew all rows.
+- **Smallest case:** 2-series Column graph (`Mean+SD` & `Median+SEM`), or XY with Y `95% CI` (`n >= 4`) and X `95% CI` (`n <= 3`).
+
+### F75: Contingency `2×2` empty-margin reduction, nonexistent `"contingency-effects"` tab ID, and McNemar zero-margin omitted ratios
+- **Severity:** `P2` · **State:** open (caught by `hm-blind-round2`)
+- **Location:** `crates/methods-report/src/describe_models/mod.rs:95-110,160-163,199-215`, `crates/methods-report/src/accounting.rs:292`
+- **What the user sees:** 3×2 table with an empty row executes reduced 2×2 Yates/ratios while prose omits them; McNemar with zero row margin omits ratios/Phi while prose claims them.
+- **Smallest case:** 3×2 contingency with empty row + Yates, or McNemar `[[0, 0], [5, 10]]`.
+
+### F76: `FrequencyDistribution` footnote hides auto-binning fallback & methods claims skipped Gaussian overlay
+- **Severity:** `P2` · **State:** open (caught by `hm-blind-round2`)
+- **Location:** `crates/stats-categorical/src/frequency.rs:773-776`, `crates/methods-report/src/describe.rs:100-107,128-139`
+- **What the user sees:** Footnote prints requested rule unchanged on FD -> Scott/Sturges/single-bin/fp-precision fallback; methods claims Gaussian curve overlaid when `n < 2` or `sd == 0`.
+- **Smallest case:** `FrequencyDistribution` (`FreedmanDiaconis`, `overlay_gaussian: true`) on `[5, 5, 5, 5]`.
+
+### F77: Sample-size / `"All columns analyzed"` over-reporting for subset-column analyses when `selected_data_sets: []`
+- **Severity:** `P2` · **State:** open (caught by `hm-blind-round2`)
+- **Location:** `crates/doc/src/result/scope.rs:173-204`, `crates/methods-report/src/accounting.rs:186-210`
+- **What the user sees:** `TwoGroupComparison`, `RocCurve`, `MultipleRowTTests`, `BlandAltman`, and `PValueStack { column: Some(0) }` on 3+ column tables list unanalyzed columns as analyzed.
+- **Smallest case:** 4-column `ColumnTable` with `TwoGroupComparison { method: UnpairedT }` and `selected_data_sets: []`.
+
+### F78: Survival `KaplanMeier` self-contradiction when omnibus tests off + `CoxProportionalHazards` formula predictors `on ()` & unconverged/no-Schoenfeld
+- **Severity:** `P2` · **State:** open (caught by `hm-blind-round2`)
+- **Location:** `crates/methods-report/src/describe_models/mod.rs:321,414,449-455,483-488`, `crates/doc/src/result/scope.rs:34`
+- **What the user sees:** 3-cohort KM with omnibus tests disabled says `"without inter-cohort hypothesis testing"` before describing `survival-pairwise`; Cox PH with `formula` & `predictor_columns: []` prints `"across predictors ()"` and claims Wald/C-index/Schoenfeld even when omitted.
+- **Smallest case:** 3-cohort KM with `log_rank_mantel_cox: false` + `Bonferroni`; Cox PH with `formula` & `predictor_columns: []` or `< 3` events.
+
+### F79: Linear GLM `WeightingScheme::None` falsely claims WLS & `NonlinearRegression` `emit_cleaned_data_tab: true` without ROUT claims Cleaned Data tab
+- **Severity:** `P2` · **State:** open (caught by `hm-blind-round2`)
+- **Location:** `crates/methods-report/src/describe_models/multivariate.rs:172-174`, `crates/methods-report/src/describe_regression/mod.rs:364-366`
+- **What the user sees:** `GlmWeightSpec::Scheme(WeightingScheme::None)` runs OLS yet claims WLS; `emit_cleaned_data_tab: true` with `outlier_handling: None` / `RobustCauchy` / `PoissonDeviance` claims Cleaned Data table was emitted.
+- **Smallest case:** `GlmSpec { family: Linear, weights: Scheme(None) }`; `NonlinearFitSpec { outlier_handling: None, emit_cleaned_data_tab: true }`.
+
+### F80: Six P3 wording/formatting polish mismatches (CMH `n_strata == 1` & fractional CI %, `PValueStack` BKY decision-value wording, Clustering non-Euclidean WCSS & column z-standardization, Cochran–Armitage `R × 2` + `Z`, CLD `TrimmedMeansAnova` subject, Run-blocked RM forced simultaneous CIs)
+- **Severity:** `P3` · **State:** open (caught by `hm-blind-round2`)
+- **Location:** `crates/methods-report/src/{lib.rs,describe_models/{mod.rs,multivariate.rs},describe_groups/{anova.rs,correlation.rs}}`, `crates/stats-categorical/src/categorical/cmh.rs`, `crates/stats-survival/src/competing_risks.rs`, `crates/stats-multivariate/src/multivariate/sheet/mod.rs`, `crates/stats/src/cld.rs`
+- **What the user sees:** Minor wording/rounding mismatches across the 6 edge cases in `#131` #18–#23.
+- **Smallest case:** Respective configurations per `#131` #18–#23.
 
 ## Final report
