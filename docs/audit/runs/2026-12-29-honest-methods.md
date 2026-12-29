@@ -1,7 +1,7 @@
 # 2026-12-29 · honest-methods
 
-**Now:** step 2 of 6, `hm-groups-guard` done (9 findings F1–F9 on `main`) · waiting on `hm-checker` & `hm-models-guard` · updated 14:51 · deadline 21:28
-**So far:** 1 of 3 guard lanes built (`hm-groups-guard`: 12 tests / ~450 generated cases, 5 passed, 7 failed -> 9 real bugs F1–F9) · 2 proof worktrees pre-warmed
+**Now:** step 3 of 6, all 3 guard lanes merged (`hm-checker` + `hm-groups-guard` + `hm-models-guard`) · running historical proof (`CB-1855`/`CB-2030`/`CB-2034`/`CB-2035`) + combined baseline on `origin/main` · updated 14:53 · deadline 21:28
+**So far:** all 3 Step 2 guard lanes complete (`testkit` 109/109 + `metamorphic_coherence` 8/8; `honest_groups` 12 tests -> F1–F9; `honest_models` 11 tests -> F10–F22) · 22 real bugs logged on `origin/main` · Step 3 proof launching
 **Decisions for you:** none
 
 ## Log
@@ -12,6 +12,9 @@
 - 14:30 Launched 4 workers (`hm-prover`, `hm-checker`, `hm-groups-guard`, `hm-models-guard`) across isolated lane/proof worktrees.
 - 14:35 `hm-prover` finished Phase 1: traced all 4 known bugs (`CB-1855` on `2b4a344b1`, `CB-2030`/`CB-2034`/`CB-2035` on `bb86c83f5`), sent API portability notes to the 3 guard builders, and pre-warmed `core_suite` + `curvebook-testkit` in both detached proof worktrees (`118s`, `120s`) and main run build folder `/tmp/cb-run-2026-12-29-hm` (`122s`).
 - 14:50 `hm-groups-guard` committed `methods_report/honest_groups` (`55cf8dd83`, 12 tests / ~450 generated cases across 20 owned `AnalysisKind` variants + status variants; clippy 0 warnings; `cargo test --locked -p curvebook-engine --test core_suite -j 8 honest_groups` -> **5 passed, 7 failed in 3.05s**). Verified 9 real `honest-methods` bugs on today's `origin/main` (`F1`–`F9`).
+- 14:51 `hm-models-guard` committed `methods_report/honest_models` (`bd4941ae4`, 11 tests across 13 owned `AnalysisKind` variants + 5 `ResultStatus` variants + graph/CLD/nested/dispersion captions; clippy 0 warnings; `cargo test --locked -p curvebook-engine --test core_suite -j 8 honest_models` -> **5 passed, 6 failed in 0.08s**). Found 14 failures: 1 duplicate of `F1` (`status-failed-nonlinear`) and 13 new real bugs (`F10`–`F22`).
+- 14:52 `hm-checker` committed upgraded `check_methods_report_honesty` + `check_result_sheet_label_honesty` (`78e42ef74`, `crates/testkit/src/metamorphic/methods_honesty/*`; clippy 0 warnings; `cargo test --locked -p curvebook-testkit -j 8` -> **109 passed, 0 failed in 0.02s** + 1 doctest; `metamorphic_coherence` -> **8 passed, 0 failed in 0.54s**).
+- 14:53 Integrated all three guard commits (`78e42ef74`, `55cf8dd83`, `bd4941ae4`) into `bugfix/run-2026-12-29-honest-methods` and dispatched `hm-prover` for Step 3 historical proofs (`CB-1855` on `2b4a344b1`; `CB-2030`, `CB-2034`, `CB-2035` on `bb86c83f5`) + combined baseline run on today's `origin/main`.
 
 ## Findings
 
@@ -19,7 +22,7 @@
 - **Severity:** `P1` · **State:** open
 - **Location:** `crates/methods-report/src/lib.rs` (`append_methods_section`)
 - **What the user sees:** Generating a Full Report (`plain`/`markdown`/`latex`) on a `Failed` result sheet (e.g., empty two-group comparison) writes that the test `"was performed"` and effect sizes `"were computed"` instead of disclosing failure (`CB-112`).
-- **Smallest case:** Run `TwoGroupComparison` on an empty table (`ResultStatus::Failed`) -> generate `ReportScope::FullReport`.
+- **Smallest case:** Run `TwoGroupComparison` (or `NonlinearRegression`) on an invalid/empty table (`ResultStatus::Failed`) -> generate `ReportScope::FullReport`.
 
 ### F2: `ReportScope::Methods` on a `FrozenStale` ResultSheet omits staleness disclosure
 - **Severity:** `P2` · **State:** open
@@ -68,5 +71,83 @@
 - **Location:** `crates/methods-report/src/describe_groups/anova.rs` (`describe_one_way_anova`)
 - **What the user sees:** Friedman test records `RuntimePValueMethod::AsymptoticChiSquare`, but `describe_one_way_anova` ignores `res.runtime_p_value_method()` for Friedman (unlike Kruskal–Wallis).
 - **Smallest case:** Run `OneWayAnova` (`Friedman`) -> compare `res.runtime_p_value_method()` vs methods text.
+
+### F10: CLD caption omits unadjusted disclosure on Kruskal–Wallis + Fisher's LSD
+- **Severity:** `P1` · **State:** open
+- **Location:** `crates/stats/src/cld.rs:720` (`format_cld_caption`)
+- **What the user sees:** Kruskal–Wallis with `FisherLsd` executes uncorrected Dunn's rank-sum comparisons (`Unadjusted P`), yet the CLD graph caption prints `"Dunn's rank-sum test, α = 0.05"` with no unadjusted/unprotected disclosure.
+- **Smallest case:** Run Kruskal–Wallis + `FisherLsd` -> generate CLD caption via `format_cld_caption`.
+
+### F11: `NonlinearRegression` `plot_function_only` lead sentence falsely claims CIs and P values
+- **Severity:** `P1` · **State:** open
+- **Location:** `crates/methods-report/src/lib.rs:781`
+- **What the user sees:** The lead sentence claims `"reporting 95% confidence intervals and P values"` immediately before stating `"without fitting to data (no parameters were estimated and no confidence intervals were computed)"`.
+- **Smallest case:** Run `NonlinearRegression` with `plot_function_only: true` -> generate `FullReport` or `Methods`.
+
+### F12: `NonlinearRegression` `plot_distribution` lead sentence falsely claims CIs and P values
+- **Severity:** `P1` · **State:** open
+- **Location:** `crates/methods-report/src/lib.rs:781`
+- **What the user sees:** For a deterministic theoretical PDF grid (`plot_distribution`), the lead sentence falsely claims `"reporting 95% confidence intervals and P values"`.
+- **Smallest case:** Run `NonlinearRegression` with `plot_distribution` -> generate `FullReport` or `Methods`.
+
+### F13: `NonlinearRegression` manuscript scope omits `relational_constraints`
+- **Severity:** `P2` · **State:** open
+- **Location:** `crates/methods-report/src/describe_regression/mod.rs:174` (`describe_nonlinear_regression_manuscript`)
+- **What the user sees:** `FullReport` reports parameter relational constraints (e.g. `KFast > KSlow`), while `ReportScope::Methods` drops them completely.
+- **Smallest case:** Run 2-phase decay `NonlinearRegression` with `KFast > KSlow` relational constraint -> generate `ReportScope::Methods`.
+
+### F14: `FractionOfTotal` on continuous floats falsely claims Wilson binomial CIs were computed
+- **Severity:** `P1` · **State:** open
+- **Location:** `crates/methods-report/src/describe.rs:195` (`describe_fraction_of_total`)
+- **What the user sees:** On non-integer data, CI cells are all `Empty` (tab footnote notes CIs are omitted), yet the methods text unconditionally claims Wilson (1927) 95% CIs were computed.
+- **Smallest case:** Run `FractionOfTotal` with Wilson CIs on continuous floats -> compare result tab vs methods text.
+
+### F15: `Transform::Math` with `PharmacologyTransformPreset` reports `(X: none; Y: none)` alongside Lineweaver–Burk
+- **Severity:** `P2` · **State:** open
+- **Location:** `crates/methods-report/src/describe.rs:475` (`describe_transform`)
+- **What the user sees:** Methods text prints `"Mathematical table transformation (X: none; Y: none) ... Lineweaver-Burk (1/X, 1/Y)."` even though the preset transforms both X and Y.
+- **Smallest case:** Run `Transform::Math` with `PharmacologyTransformPreset::LineweaverBurk` -> generate methods text.
+
+### F16: Covariance-matrix PCA (`standardize: false`) hardcodes `"Kaiser criterion (eigenvalue >= 1)"`
+- **Severity:** `P1` · **State:** open
+- **Location:** `crates/methods-report/src/describe_models.rs:606` (`describe_multivariate`)
+- **What the user sees:** Unstandardized covariance-matrix PCA retains components with eigenvalue >= `trace(Cov) / p` (`pca.rs:237`), yet methods prose hardcodes `"Kaiser criterion (eigenvalue >= 1)"`.
+- **Smallest case:** Run `Multivariate::Pca` with `standardize: false` and Kaiser retention -> generate methods text.
+
+### F17: GLM Linear with collinear/aliased predictors omits aliasing disclosure
+- **Severity:** `P1` · **State:** open
+- **Location:** `crates/methods-report/src/describe_models.rs` (`describe_glm`)
+- **What the user sees:** `ResultSheet` marks a collinear predictor `"Aliased"` with a collinearity checklist warning, yet the methods text lists it with no aliasing/rank-deficiency disclosure.
+- **Smallest case:** Run `GeneralizedLinearModel` (Linear) with an exact collinear predictor -> generate methods text.
+
+### F18: GLM Linear and Poisson with non-nested reduced formula falsely claim Extra-SS F / LRT ran
+- **Severity:** `P1` · **State:** open
+- **Location:** `crates/methods-report/src/describe_models.rs:578` (`describe_glm`)
+- **What the user sees:** `glm-nested-comparison` omits the F/LRT (`NaN` + `"not nested"` footnote), yet methods prose unconditionally claims the reduced model was compared via Extra-SS F or LRT.
+- **Smallest case:** Run Linear or Poisson GLM with a non-nested reduced formula -> generate methods text.
+
+### F19: Non-Logistic GLM with `classification_cutoff` prints logistic classification cutoff prose
+- **Severity:** `P1` · **State:** open
+- **Location:** `crates/methods-report/src/describe_models.rs:584` (`describe_glm`)
+- **What the user sees:** Setting `classification_cutoff` on Multiple Linear Regression prints `"Logistic classification used probability cutoff ..."` in the methods text.
+- **Smallest case:** Run Linear GLM with `classification_cutoff` populated -> generate methods text.
+
+### F20: Logistic GLM with separation (ridge safeguard) omits separation disclosure
+- **Severity:** `P1` · **State:** open
+- **Location:** `crates/methods-report/src/describe_models.rs` (`describe_glm`)
+- **What the user sees:** `glm-logistic-params` footnote and checklist record separation and the ridge safeguard, yet methods prose describes unpenalized IRLS with no mention of separation.
+- **Smallest case:** Run Logistic GLM on separable data -> generate methods text.
+
+### F21: Quasi-Poisson GLM nested comparison mislabels Quasi-F and Delta QAICc as Extra-SS F / LRT and Delta AICc
+- **Severity:** `P1` · **State:** open
+- **Location:** `crates/methods-report/src/describe_models.rs` (`describe_glm`)
+- **What the user sees:** `glm-nested-comparison` computes Quasi-F and Delta QAICc, yet methods prose hardcodes `"Extra-SS F or likelihood-ratio deviance test and Delta AICc"`.
+- **Smallest case:** Run Quasi-Poisson GLM with a nested reduced formula -> generate methods text.
+
+### F22: Negative Binomial (NB2) GLM hitting Poisson limit omits Poisson-limit fallback disclosure
+- **Severity:** `P1` · **State:** open
+- **Location:** `crates/methods-report/src/describe_models.rs` (`describe_glm`)
+- **What the user sees:** `ResultSheet` records `Poisson limit reached = 1.0` (`theta -> inf`, `SE(theta)` omitted), yet methods prose states `"reporting theta with SE"` with no Poisson-limit fallback disclosure.
+- **Smallest case:** Run NB2 GLM on equidispersed/underdispersed count data hitting the Poisson limit -> generate methods text.
 
 ## Final report
