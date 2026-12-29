@@ -1,7 +1,7 @@
 # 2026-12-29 · honest-methods
 
-**Now:** step 3 of 6, **4/4 historical bugs proven caught** (0 compiler adjustments!) + 28 real bugs logged (`F1`–`F28`) · fixing 3 checker false positives & opening draft PR before Step 4 fixes · updated 15:00 · deadline 21:28
-**So far:** all 3 Step 2 guard lanes merged (`8c8890449`) · Step 3 proof **PASS (4/4: CB-1855, CB-2030, CB-2034a/b, CB-2035)** · **28 real bugs found on `origin/main` (`F1`–`F28`)** · 0 open decisions
+**Now:** step 4 of 6, fixing all 28 real bugs across 3 disjoint parallel lanes (`hm-groups-guard`, `hm-models-guard`, `hm-checker`) · draft PR `#743` open · updated 15:05 · deadline 21:28
+**So far:** Step 3 clean re-proof **PASS (4/4: CB-1855, CB-2030, CB-2034a/b, CB-2035, 0 false positives, 0 truncation)** · **28 confirmed real bugs** (`F1`–`F24`, `F26`–`F29`; `F25` reclassified as 1-line oracle bug) · draft PR `#743` open
 **Decisions for you:** none
 
 ## Log
@@ -24,6 +24,12 @@
     - **`CB-2034a` CAUGHT** (+12 hits vs `8c8890449`, 0 on `main`): `[testkit:methods/rationale_design_mismatch]` across all 6 `MultipleRowTTests/ratio_paired_flag_false/*` corrections × 2 scopes (`emitted welch_unpaired default rationale for a paired, equal-SD, or non-Welch analysis`).
     - **`CB-2034b` CAUGHT** (0 hits on `8c8890449`): `[testkit:methods/estimator_mismatch]` (`executed CompoundSymmetryReml (marginal/Type III tests) but methods report claims Type I (sequential) sums of squares`) and `[testkit:methods/effect_size_falsely_claimed]` (false `partial eta-squared` claim under REML).
     - **`CB-2035` CAUGHT** (+264 hits vs `8c8890449`, 0 on `main`): `[testkit:effect_size_omitted]` across `OneWay/{WelchAnova,BrownForsytheAndWelch,LognormalWelch,LognormalWelchBf}/*` and `OneWayFamily/welch_*` (`computed finite effect size eta-squared on the result sheet, but methods report omits it`).
+- 15:01 Pushed `bugfix/run-2026-12-29-honest-methods` (`b9708e2b2`) and opened draft PR `#743`: https://github.com/HauserGroup/curvebook/pull/743.
+- 15:02 Integrated `hm-checker`'s 3 surgical false-positive fixes (`bfa688c16` -> `a773f2e1f`) and launched Step 4 across 3 disjoint parallel fix lanes (`hm-groups-guard`, `hm-models-guard`, `hm-checker`) while `hm-prover` verified the clean baseline + re-proof on `a773f2e1f`.
+- 15:05 `hm-prover` completed clean baseline + re-proof on `a773f2e1f`:
+  - `origin/main` (`a773f2e1f`): `curvebook-testkit` 110 + 1 doctest passed (0.03s); `metamorphic_coherence` 8 passed (0.55s); `honest_groups` 4 passed / 8 failed (3.52s, 108 total violations, zero `.take(60)` truncation); `honest_models` 4 passed / 7 failed (1.05s, 36 total violations).
+  - Clean re-proof confirmed **4/4 historical bugs** directly in stdout with zero false-positive noise (`2b4a344b1`: `honest_groups` 4/8 with `CB-1855` direct; `bb86c83f5`: `honest_groups` 4/8 with `CB-2030`, `CB-2034a` directly in stdout without truncation, `CB-2034b`, and `CB-2035` direct).
+  - 100% accounting of all 144 baseline violations uncovered **1 new real bug (`F29`: `OneSampleWilcoxon` omits `Hodges-Lehmann`)** and reclassified **`F25`** as a 1-line oracle bug in `methods_honesty/multiplicity.rs:171` (both `km_sheet.rs` and `describe_models.rs` already agree!). Updated all 3 Step 4 lanes immediately.
 
 ## Findings
 
@@ -171,11 +177,10 @@
 - **What the user sees:** Curve-parameter contrast tables hardcode `"Adjusted P"` even for `Unadjusted` contrasts and `BenjaminiHochberg` FDR (should reflect unadjusted *P* vs FDR *q*, `CB-1855` sibling).
 - **Smallest case:** Run `NonlinearRegression` with `curve_parameter_contrasts` using `Unadjusted` or `BenjaminiHochberg` -> inspect contrasts tab headers.
 
-### F25: `KaplanMeier` 3-cohort all-pairs `TamhaneT2` fallback mismatch (`Bonferroni` ran vs `Sidak` reported)
-- **Severity:** `P1` · **State:** open
-- **Location:** `crates/stats-survival/src/survival/sheet/km_sheet.rs:941-942` vs `crates/methods-report/src/describe_groups/two_group.rs:471`
-- **What the user sees:** For 3-cohort all-pairs Kaplan–Meier with `TamhaneT2`, the engine falls back to `Bonferroni` (using `Sidak` only for targeted comparisons), while methods prose unconditionally reports `Sidak`.
-- **Smallest case:** Run 3-cohort all-pairs `KaplanMeier` with `TamhaneT2` -> compare pairwise tab footnote vs methods text.
+### F25: ~~`KaplanMeier` 3-cohort all-pairs `TamhaneT2` fallback mismatch~~ (Withdrawn — 1-line oracle bug)
+- **Severity:** `P3` · **State:** withdrawn (oracle bug in `crates/testkit/src/metamorphic/methods_honesty/multiplicity.rs:171`)
+- **Location:** `crates/testkit/src/metamorphic/methods_honesty/multiplicity.rs:171`
+- **What actually happened:** Both `crates/stats-survival/src/survival/sheet/km_sheet.rs:941-942` and `crates/methods-report/src/describe_models.rs:394,446-453` already agree (`TamhaneT2` -> `Sidak` when targeted, `Bonferroni` for all-pairs). Fixing the missing `&& targeted` check in `multiplicity.rs:171`.
 
 ### F26: `TwoGroupComparison` parametric bootstrap omits `Cliff's delta` displayed on the bootstrap tab
 - **Severity:** `P2` · **State:** open
@@ -194,5 +199,11 @@
 - **Location:** `crates/stats/src/two_group/sheet/bland_altman.rs:195` vs `crates/methods-report/src/describe_groups/two_group.rs:397`
 - **What the user sees:** The result sheet labels the executed family `"Ratio paired t test"`, whereas `describe_multiple_row_tests` describes it as `"lognormal paired t-tests"` without matching `"ratio paired"` wording.
 - **Smallest case:** Run `MultipleRowTTests` with `Lognormal` and `paired: true` -> compare result sheet family label vs methods text.
+
+### F29: `TwoGroupComparison` (`OneSampleWilcoxon`) omits `Hodges-Lehmann` pseudomedian displayed on its ResultTab
+- **Severity:** `P2` · **State:** open
+- **Location:** `crates/methods-report/src/describe_groups/two_group.rs:284-292` (`describe_two_group`)
+- **What the user sees:** One-sample Wilcoxon signed-rank (exact and asymptotic) computes and displays a finite `"Hodges-Lehmann"` pseudomedian on its result tab, but `describe_two_group` omits it (`CB-2035` sibling).
+- **Smallest case:** Run `TwoGroupComparison` (`OneSampleWilcoxon`) -> compare result tab vs methods text.
 
 ## Final report
