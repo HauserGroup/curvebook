@@ -9,6 +9,9 @@
   <meta name="color-scheme" content="light">
   <title>CurveBook vs. GraphPad Prism — Free, Open-Source Alternative and Migration Guide</title>
   <link rel="canonical" href="https://curvebook.org/compare.html">
+  <link rel="alternate" type="text/markdown" title="Agent setup guide" href="agents.md">
+  <link rel="alternate" type="text/markdown" title="LLMs documentation index" href="llms.txt">
+  <link rel="alternate" type="application/json" title="MCP server card" href=".well-known/mcp/server-card.json">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="CurveBook">
   <meta property="og:title" content="CurveBook vs. GraphPad Prism — Free, Open-Source Alternative and Migration Guide">
@@ -43,7 +46,7 @@
         </nav>
         <form class="site-search" role="search" action="https://search.curvebook.org/search" method="get">
           <label class="visually-hidden" for="site-search-q">Search the CurveBook site</label>
-          <input type="search" id="site-search-q" name="q" maxlength="200">
+          <input type="search" id="site-search-q" name="q" maxlength="200" placeholder="Search docs…">
           <button type="submit">Search</button>
         </form>
       </div>
@@ -114,7 +117,7 @@
                 </tr>
                 <tr>
                   <td><strong>Interchange formats</strong></td>
-                  <td>Reads <code>.pzfx</code>, <code>.prism</code>, <code>.xlsx</code>, CSV/TSV; exports CSV/TSV, data-only <code>.pzfx</code>/<code>.prism</code>, SVG, PDF, EMF, PNG, TIFF, <code>.docx</code>, <code>.pptx</code></td>
+                  <td>Reads <code>.pzfx</code>, <code>.prism</code>, <code>.xlsx</code>, CSV/TSV; exports CSV/TSV, data-only <code>.pzfx</code>/<code>.prism</code>, SVG, PDF, EMF, PNG, TIFF, JPEG, <code>.docx</code>, <code>.pptx</code></td>
                   <td>Reads/writes <code>.prism</code>, <code>.pzfx</code>, Excel, text/CSV, and standard image/vector formats</td>
                 </tr>
                 <tr>
@@ -161,7 +164,7 @@
                 </tr>
                 <tr>
                   <td><strong>Group comparisons &amp; ANOVA</strong></td>
-                  <td><em>t</em>-tests, Mann–Whitney, Kruskal–Wallis, one-/two-/three-way and repeated-measures ANOVA (Geisser–Greenhouse / Huynh–Feldt), REML mixed-effects, Tukey/Dunnett/Šídák/Holm–Šídák/FDR multiplicity</td>
+                  <td><em>t</em>-tests, Mann–Whitney, Kruskal–Wallis, one-/two-/three-way and repeated-measures ANOVA (Greenhouse–Geisser / Huynh–Feldt), REML mixed-effects, Tukey/Dunnett/Šídák/Holm–Šídák/FDR multiplicity</td>
                   <td><a href="manual/latest/workflows/one-way-anova-tukey-export.html">One-way</a> · <a href="manual/latest/workflows/two-way-anova-interaction.html">Two-way</a></td>
                 </tr>
                 <tr>
@@ -203,6 +206,7 @@
       <p id="trademark-disclaimer" class="footer-disclaimer" tabindex="-1">CurveBook is an independent open-source project and is not affiliated with, endorsed by, or sponsored by GraphPad Prism, GraphPad Software, or Dotmatics. All trademarks are the property of their respective owners.</p>
       <p class="footer-links">
         <a href="./">CurveBook home</a>
+        <a href="statistical-methods.html">Methods</a>
         <a href="verification.html">Verification</a>
         <a href="faq.html">FAQ</a>
         <a href="privacy.html">Privacy Policy</a>

@@ -9,6 +9,9 @@
   <meta name="color-scheme" content="light">
   <title>Statistical verification and NIST StRD validation — CurveBook</title>
   <link rel="canonical" href="https://curvebook.org/verification.html">
+  <link rel="alternate" type="text/markdown" title="Agent setup guide" href="agents.md">
+  <link rel="alternate" type="text/markdown" title="LLMs documentation index" href="llms.txt">
+  <link rel="alternate" type="application/json" title="MCP server card" href=".well-known/mcp/server-card.json">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="CurveBook">
   <meta property="og:title" content="Statistical verification and NIST StRD validation — CurveBook">
@@ -43,7 +46,7 @@
         </nav>
         <form class="site-search" role="search" action="https://search.curvebook.org/search" method="get">
           <label class="visually-hidden" for="site-search-q">Search the CurveBook site</label>
-          <input type="search" id="site-search-q" name="q" maxlength="200">
+          <input type="search" id="site-search-q" name="q" maxlength="200" placeholder="Search docs…">
           <button type="submit">Search</button>
         </form>
       </div>
@@ -112,6 +115,9 @@
         <section id="audit" aria-labelledby="audit-title" tabindex="-1">
           <h2 id="audit-title">Inspect and rerun the checks yourself</h2>
           <p>Every statistical implementation, citation, and oracle test is open source under MIT OR Apache-2.0. Reviewers and regulated labs can inspect the source code and rerun the full numerical test suite locally from the <a href="https://github.com/HauserGroup/curvebook">GitHub repository</a>.</p>
+          <ul>
+            <li><strong>Pre-flight project audit:</strong> Run <code>curvebook-cli audit</code> or the MCP <code>audit_project</code> tool to scan a project without modifying it. The audit flags common statistical and data-hygiene pitfalls before you share or submit results (<a href="manual/latest/automation/cli.html">CLI reference</a>).</li>
+          </ul>
           <div class="action-row">
             <a class="button primary" href="statistical-methods.html">Browse statistical methods <span aria-hidden="true">→</span></a>
             <a class="button secondary" href="https://github.com/HauserGroup/curvebook">View source and tests <span aria-hidden="true">↗</span></a>
@@ -127,6 +133,7 @@
       <!-- shared-footer:end -->
       <p class="footer-links">
         <a href="./">CurveBook home</a>
+        <a href="statistical-methods.html">Methods</a>
         <a href="verification.html" aria-current="page">Verification</a>
         <a href="faq.html">FAQ</a>
         <a href="privacy.html">Privacy Policy</a>

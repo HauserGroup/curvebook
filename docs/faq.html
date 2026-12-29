@@ -9,6 +9,9 @@
   <meta name="color-scheme" content="light">
   <title>FAQ and quick facts — CurveBook</title>
   <link rel="canonical" href="https://curvebook.org/faq.html">
+  <link rel="alternate" type="text/markdown" title="Agent setup guide" href="agents.md">
+  <link rel="alternate" type="text/markdown" title="LLMs documentation index" href="llms.txt">
+  <link rel="alternate" type="application/json" title="MCP server card" href=".well-known/mcp/server-card.json">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="CurveBook">
   <meta property="og:title" content="FAQ and quick facts — CurveBook">
@@ -43,7 +46,7 @@
         </nav>
         <form class="site-search" role="search" action="https://search.curvebook.org/search" method="get">
           <label class="visually-hidden" for="site-search-q">Search the CurveBook site</label>
-          <input type="search" id="site-search-q" name="q" maxlength="200">
+          <input type="search" id="site-search-q" name="q" maxlength="200" placeholder="Search docs…">
           <button type="submit">Search</button>
         </form>
       </div>
@@ -78,25 +81,27 @@
           <meta itemprop="url" content="https://curvebook.org/">
           <meta itemprop="downloadUrl" content="https://github.com/HauserGroup/curvebook/releases">
           <meta itemprop="codeRepository" content="https://github.com/HauserGroup/curvebook">
-          <meta itemprop="sameAs" content="https://github.com/HauserGroup/curvebook">
-          <meta itemprop="sameAs" content="https://doi.org/10.5281/zenodo.24687273">
-          <meta itemprop="sameAs" content="https://apps.microsoft.com/detail/9PJ2H7W5LDWJ">
-          <meta itemprop="sameAs" content="https://alternativeto.net/software/curvebook/">
-          <meta itemprop="sameAs" content="https://sourceforge.net/software/product/CurveBook/">
-          <meta itemprop="sameAs" content="https://glama.ai/mcp/servers/HauserGroup/curvebook">
-          <meta itemprop="sameAs" content="https://bio.tools/curvebook">
-          <meta itemprop="sameAs" content="https://grok-build.directory/plugins/curvebook">
-          <meta itemprop="sameAs" content="https://www.wikidata.org/wiki/Q142424578">
-          <meta itemprop="sameAs" content="https://www.saashub.com/curvebook">
-          <meta itemprop="sameAs" content="https://scicrunch.org/scicrunch/resolver/SCR_029399">
-          <span itemprop="author" itemscope itemtype="https://schema.org/Person">
-            <meta itemprop="name" content="Jakob Madsen">
-            <meta itemprop="sameAs" content="https://orcid.org/0000-0002-2841-7284">
-          </span>
-          <span itemprop="author" itemscope itemtype="https://schema.org/ResearchOrganization">
-            <meta itemprop="name" content="Hauser Group">
-            <meta itemprop="url" content="https://hausergroup.org/">
-          </span>
+    <!-- shared-org-meta:start -->
+    <meta itemprop="sameAs" content="https://github.com/HauserGroup/curvebook">
+    <meta itemprop="sameAs" content="https://doi.org/10.5281/zenodo.24687273">
+    <meta itemprop="sameAs" content="https://apps.microsoft.com/detail/9PJ2H7W5LDWJ">
+    <meta itemprop="sameAs" content="https://alternativeto.net/software/curvebook/">
+    <meta itemprop="sameAs" content="https://sourceforge.net/software/product/CurveBook/">
+    <meta itemprop="sameAs" content="https://glama.ai/mcp/servers/HauserGroup/curvebook">
+    <meta itemprop="sameAs" content="https://bio.tools/curvebook">
+    <meta itemprop="sameAs" content="https://grok-build.directory/plugins/curvebook">
+    <meta itemprop="sameAs" content="https://www.wikidata.org/wiki/Q142424578">
+    <meta itemprop="sameAs" content="https://www.saashub.com/curvebook">
+    <meta itemprop="sameAs" content="https://scicrunch.org/scicrunch/resolver/SCR_029399">
+    <span itemprop="author" itemscope itemtype="https://schema.org/Person">
+      <meta itemprop="name" content="Jakob Madsen">
+      <meta itemprop="sameAs" content="https://orcid.org/0000-0002-2841-7284">
+    </span>
+    <span itemprop="author" itemscope itemtype="https://schema.org/ResearchOrganization">
+      <meta itemprop="name" content="Hauser Group">
+      <meta itemprop="url" content="https://hausergroup.org/">
+    </span>
+    <!-- shared-org-meta:end -->
           <span itemprop="offers" itemscope itemtype="https://schema.org/Offer">
             <meta itemprop="price" content="0">
             <meta itemprop="priceCurrency" content="USD">
@@ -228,6 +233,7 @@
       <!-- shared-footer:end -->
       <p class="footer-links">
         <a href="./">CurveBook home</a>
+        <a href="statistical-methods.html">Methods</a>
         <a href="verification.html">Verification</a>
         <a href="faq.html" aria-current="page">FAQ</a>
         <a href="privacy.html">Privacy Policy</a>
