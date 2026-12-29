@@ -338,8 +338,7 @@ fn describe_pca_or_pcr(
     vec![ReportBlock::Paragraph(prose)]
 }
 
-#[allow(clippy::too_many_arguments)]
-fn describe_clustering(
+struct ClusteringDescribeArgs {
     k_means_k: Option<usize>,
     distance: ClusterDistance,
     linkage: ClusterLinkage,
@@ -349,8 +348,20 @@ fn describe_clustering(
     cluster_direction: ClusterDirection,
     cut_height: Option<f64>,
     emit_anova_tab: bool,
-    res: &ResultSheet,
-) -> Vec<ReportBlock> {
+}
+
+fn describe_clustering(args: ClusteringDescribeArgs, res: &ResultSheet) -> Vec<ReportBlock> {
+    let ClusteringDescribeArgs {
+        k_means_k,
+        distance,
+        linkage,
+        k_sweep_max,
+        consensus_optimal_k,
+        kmeans_algorithm,
+        cluster_direction,
+        cut_height,
+        emit_anova_tab,
+    } = args;
     let up_to_date = res.is_computed_readable();
     let dist_desc = match distance {
         ClusterDistance::Euclidean => "Euclidean distance",
@@ -500,15 +511,17 @@ pub(crate) fn describe_multivariate(s: &MultivariateSpec, res: &ResultSheet, sou
             cut_height,
             emit_anova_tab,
         } => describe_clustering(
-            *k_means_k,
-            *distance,
-            *linkage,
-            *k_sweep_max,
-            *consensus_optimal_k,
-            *kmeans_algorithm,
-            *cluster_direction,
-            *cut_height,
-            *emit_anova_tab,
+            ClusteringDescribeArgs {
+                k_means_k: *k_means_k,
+                distance: *distance,
+                linkage: *linkage,
+                k_sweep_max: *k_sweep_max,
+                consensus_optimal_k: *consensus_optimal_k,
+                kmeans_algorithm: *kmeans_algorithm,
+                cluster_direction: *cluster_direction,
+                cut_height: *cut_height,
+                emit_anova_tab: *emit_anova_tab,
+            },
             res,
         ),
         MultivariateSpec::MultipleImputation { imputations_m, max_iters, seed, response_column, predictor_columns } => {
