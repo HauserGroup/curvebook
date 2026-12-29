@@ -77,8 +77,12 @@ pub fn run_bland_altman_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ba: &Bl
         });
     }
     res.tabs.push(coord_tab.build());
+    let overlay_ds_index = match &sheet.archetype {
+        TableArchetype::Xy(xy) if ba.xy_compare_x_vs_y.unwrap_or(xy.data_sets.len() == 1) => ba.effective_xy_y_column(),
+        _ => ba.column_a,
+    };
     res.fitted_curves.push(FittedCurveOverlay {
-        data_set_index: ba.column_a,
+        data_set_index: overlay_ds_index,
         equation_id: String::from("BlandAltman"),
         converged: true,
         ambiguous: false,
@@ -418,6 +422,9 @@ struct BlandAltmanExtractedPairs {
 fn extract_bland_altman_pairs(sheet: &DataSheet, ba: &BlandAltmanSpec) -> Result<BlandAltmanExtractedPairs, StatsError> {
     match &sheet.archetype {
         TableArchetype::Column(col) => {
+            if let Some(y_col) = ba.xy_y_column {
+                return Err(StatsError::InvalidParameter { name: "xy_y_column", value: y_col as f64 });
+            }
             if col.subcolumn_mode.is_pre_summarized() {
                 return Err(StatsError::RequiresRawReplicates);
             }
@@ -439,6 +446,9 @@ fn extract_bland_altman_pairs(sheet: &DataSheet, ba: &BlandAltmanSpec) -> Result
             })
         }
         TableArchetype::MultipleVariables(mv) => {
+            if let Some(y_col) = ba.xy_y_column {
+                return Err(StatsError::InvalidParameter { name: "xy_y_column", value: y_col as f64 });
+            }
             if ba.column_a == ba.column_b {
                 return Err(StatsError::InvalidParameter { name: "column_b", value: ba.column_b as f64 });
             }
@@ -468,14 +478,24 @@ fn extract_bland_altman_pairs(sheet: &DataSheet, ba: &BlandAltmanSpec) -> Result
             }
             let compare_x_vs_y = ba.xy_compare_x_vs_y.unwrap_or(xy.data_sets.len() == 1);
             if compare_x_vs_y {
-                // X vs Y[0] mode: require canonical indices (0, 1) regardless of additional Y datasets.
+                // X vs Y[xy_y_column.unwrap_or(0)] mode: require canonical (0, 1) pair indices while
+                // allowing `xy_y_column` to target any Y data set in the XY table.
                 if ba.column_a != 0 {
                     return Err(StatsError::MissingColumn { index: ba.column_a });
                 }
                 if ba.column_b != 1 {
                     return Err(StatsError::MissingColumn { index: ba.column_b });
                 }
-                let ds = xy.data_sets.first().ok_or(StatsError::EmptyInput)?;
+                let y_col = ba.effective_xy_y_column();
+                let ds = xy.data_sets.get(y_col).ok_or(StatsError::MissingColumn { index: y_col })?;
+                let y_col_name = || {
+                    let title = ds.title.trim();
+                    if title.is_empty() { format!("Column {}", y_col + 1) } else { title.to_owned() }
+                };
+                let x_col_name = || {
+                    let title = xy.x_title.trim();
+                    if title.is_empty() { String::from("X") } else { title.to_owned() }
+                };
                 let is_gen = matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. });
                 let active_end = (0..xy.row_count()).rfind(|&r| {
                     let x_cell = xy.materialized_x_cell_at(r);
@@ -483,10 +503,16 @@ fn extract_bland_altman_pairs(sheet: &DataSheet, ba: &BlandAltmanSpec) -> Result
                     x_active || ds.cells.get(r).is_some_and(|subs| subs.iter().any(|c| !c.is_empty() || c.excluded))
                 });
                 let Some(end_row) = active_end else {
-                    return Err(StatsError::EmptyInput);
+                    return Err(if xy.row_count() == 0 {
+                        StatsError::EmptyInput
+                    } else {
+                        StatsError::ReferenceLevelWithoutData { level: y_col_name() }
+                    });
                 };
                 let mut xs = Vec::new();
                 let mut ys = Vec::new();
+                let mut x_has_active_num = false;
+                let mut y_has_active_num = false;
                 let mut non_numeric_cells = 0_usize;
                 let mut excluded_cells = 0_usize;
                 let mut skipped_incomplete_rows = 0_usize;
@@ -500,6 +526,9 @@ fn extract_bland_altman_pairs(sheet: &DataSheet, ba: &BlandAltmanSpec) -> Result
                         non_numeric_cells += 1;
                     }
                     let x_opt = xy.x_summary_at(r)?;
+                    if x_opt.is_some() {
+                        x_has_active_num = true;
+                    }
                     let x_has_entry = is_gen || !x_cell.is_empty() || x_cell.excluded;
                     for cy in ds.cells.get(r).map(Vec::as_slice).unwrap_or(&[]) {
                         if cy.excluded {
@@ -508,7 +537,11 @@ fn extract_bland_altman_pairs(sheet: &DataSheet, ba: &BlandAltmanSpec) -> Result
                         if is_ignored_non_numeric_cell(cy) {
                             non_numeric_cells += 1;
                         }
-                        if let (Some(x), Some(y)) = (x_opt, cy.active_number()) {
+                        let y_opt = cy.active_number();
+                        if y_opt.is_some() {
+                            y_has_active_num = true;
+                        }
+                        if let (Some(x), Some(y)) = (x_opt, y_opt) {
                             xs.push(x);
                             ys.push(y);
                         } else if x_has_entry || !cy.is_empty() || cy.excluded {
@@ -518,6 +551,12 @@ fn extract_bland_altman_pairs(sheet: &DataSheet, ba: &BlandAltmanSpec) -> Result
                     }
                 }
                 if xs.is_empty() {
+                    if !y_has_active_num {
+                        return Err(StatsError::ReferenceLevelWithoutData { level: y_col_name() });
+                    }
+                    if !x_has_active_num {
+                        return Err(StatsError::ReferenceLevelWithoutData { level: x_col_name() });
+                    }
                     return Err(StatsError::EmptyInput);
                 }
                 Ok(BlandAltmanExtractedPairs {
@@ -531,6 +570,9 @@ fn extract_bland_altman_pairs(sheet: &DataSheet, ba: &BlandAltmanSpec) -> Result
                     excluded_cells,
                 })
             } else {
+                if let Some(y_col) = ba.xy_y_column {
+                    return Err(StatsError::InvalidParameter { name: "xy_y_column", value: y_col as f64 });
+                }
                 let dsa = xy.data_sets.get(ba.column_a).ok_or(StatsError::MissingColumn { index: ba.column_a })?;
                 let dsb = xy.data_sets.get(ba.column_b).ok_or(StatsError::MissingColumn { index: ba.column_b })?;
                 if dsa.subcolumn_count() != dsb.subcolumn_count() {

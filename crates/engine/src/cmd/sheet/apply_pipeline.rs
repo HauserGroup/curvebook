@@ -23,7 +23,8 @@ use crate::cmd::project::{
     collect_all_sheet_ids, collect_slice_referenced_sheet_ids, plan_external_donor_isolation_remap, recalculate_dirty_with_links_and_warnings,
 };
 use crate::cmd::table::convert::{
-    ConversionColPlan, GraphRemapContext, SourceRemapMeta, remap_analysis_spec_for_conversion, remap_graph_spec_for_conversion,
+    ConversionColPlan, GraphRemapContext, SourceRemapMeta, derive_transform_output_col_plan, predicted_transform_output_kind,
+    remap_analysis_spec_for_conversion, remap_graph_spec_for_conversion,
 };
 use crate::{CommandOutcome, EngineError};
 
@@ -296,6 +297,84 @@ fn collect_pipeline_donor(
     Ok(CollectedPipelineDonor { donor_data_id, donor_ds, donor_results, donor_graphs, donor_layouts, extracted_linked, external_warnings })
 }
 
+struct AppliedResultsContext<'a> {
+    donor_ds: &'a DataSheet,
+    donor_results: &'a [ResultSheet],
+    target_ds: &'a DataSheet,
+    id_map: &'a BTreeMap<SheetId, SheetId>,
+    col_plan: &'a ConversionColPlan,
+    donor_meta: &'a SourceRemapMeta,
+}
+
+fn reconcile_applied_results(
+    doc: &mut ProjectDocument,
+    result_ids: &[String],
+    ctx: &AppliedResultsContext<'_>,
+    all_dirty_seeds: &mut Vec<SheetId>,
+    warnings: &mut Vec<String>,
+) -> Result<(), EngineError> {
+    let target_data_id = &ctx.target_ds.id;
+    let reverse_result_map: HashMap<SheetId, &ResultSheet> =
+        ctx.donor_results.iter().filter_map(|dr| ctx.id_map.get(&dr.id).map(|new_id| (new_id.clone(), dr))).collect();
+    let mut sheet_plans: HashMap<SheetId, (ConversionColPlan, SourceRemapMeta)> =
+        HashMap::from([(target_data_id.clone(), (ctx.col_plan.clone(), ctx.donor_meta.clone()))]);
+
+    for created_res_str in result_ids {
+        let created_res_id = SheetId::new(created_res_str.as_str());
+        let mut updated_spec = {
+            let Some(rs) = doc.result_sheet_mut(&created_res_id) else {
+                continue;
+            };
+            rs.eliminated_outliers.clear();
+            rs.analysis.clone()
+        };
+
+        let old_spec_snapshot = updated_spec.clone();
+        if let Some(src_id) = updated_spec.source_sheet_id.clone()
+            && let Some((src_plan, src_meta)) = sheet_plans.get(&src_id).cloned()
+        {
+            if let Err(reason) = remap_analysis_spec_for_conversion(&mut updated_spec, &src_id, &src_plan, &src_meta, warnings) {
+                return Err(bad_input(format!(
+                    "cannot apply analysis `{}` to target table `{}`: {reason}",
+                    updated_spec.effective_title(),
+                    target_data_id.as_str()
+                ))
+                .with_remediation("Check that the target table contains all columns referenced by the donor analysis."));
+            }
+            if src_id == *target_data_id {
+                validate_and_resolve_spec_for_sheet(ctx.target_ds, &mut updated_spec, None)?;
+            }
+            if let Some(donor_rs) = reverse_result_map.get(&created_res_id)
+                && let Some(ref az) = donor_rs.analyzable_data
+            {
+                let out_kind = predicted_transform_output_kind(&updated_spec, src_plan.target_table_kind);
+                let out_meta = SourceRemapMeta::from_data_sheet(az);
+                if let Some(derived_plan) = derive_transform_output_col_plan(&old_spec_snapshot, &updated_spec, &src_plan, &src_meta, out_kind) {
+                    sheet_plans.insert(created_res_id.clone(), (derived_plan, out_meta));
+                }
+            }
+        }
+
+        let hooks = updated_spec.kind.hooked_sources();
+        warn_missing_info_hooks(
+            &hooks,
+            &format!("Analysis `{}`", updated_spec.effective_title()),
+            ctx.donor_ds.info_sheet_id.as_ref(),
+            ctx.target_ds.info_sheet_id.as_ref(),
+            doc,
+            warnings,
+        );
+
+        if let Some(rs) = doc.result_sheet_mut(&created_res_id) {
+            rs.analysis = updated_spec;
+            rs.frozen = false;
+            rs.status = curvebook_doc::ResultStatus::Dirty;
+        }
+        all_dirty_seeds.push(created_res_id);
+    }
+    Ok(())
+}
+
 pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipelineParams) -> Result<CommandOutcome, EngineError> {
     let apply_analyses = parsed.apply_analyses.unwrap_or(true);
     let apply_graphs = parsed.apply_graphs.unwrap_or(true);
@@ -436,46 +515,20 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
             Vec::new()
         };
 
-        // Reconcile and validate each cloned ResultSheet against the target table schema.
-        for created_res_str in &result_ids {
-            let created_res_id = SheetId::new(created_res_str.as_str());
-            let mut updated_spec = {
-                let Some(rs) = doc.result_sheet_mut(&created_res_id) else {
-                    continue;
-                };
-                rs.eliminated_outliers.clear();
-                rs.analysis.clone()
-            };
-
-            if updated_spec.source_sheet_id.as_ref() == Some(&target_data_id) {
-                if let Err(reason) = remap_analysis_spec_for_conversion(&mut updated_spec, &target_data_id, &col_plan, &donor_meta, &mut warnings) {
-                    return Err(bad_input(format!(
-                        "cannot apply analysis `{}` to target table `{}`: {reason}",
-                        updated_spec.effective_title(),
-                        target_data_id.as_str()
-                    ))
-                    .with_remediation("Check that the target table contains all columns referenced by the donor analysis."));
-                }
-                validate_and_resolve_spec_for_sheet(target_ds, &mut updated_spec, None)?;
-            }
-
-            let hooks = updated_spec.kind.hooked_sources();
-            warn_missing_info_hooks(
-                &hooks,
-                &format!("Analysis `{}`", updated_spec.effective_title()),
-                donor_ds.info_sheet_id.as_ref(),
-                target_ds.info_sheet_id.as_ref(),
-                doc,
-                &mut warnings,
-            );
-
-            if let Some(rs) = doc.result_sheet_mut(&created_res_id) {
-                rs.analysis = updated_spec;
-                rs.frozen = false;
-                rs.status = curvebook_doc::ResultStatus::Dirty;
-            }
-            all_dirty_seeds.push(created_res_id);
-        }
+        reconcile_applied_results(
+            doc,
+            &result_ids,
+            &AppliedResultsContext {
+                donor_ds: &donor_ds,
+                donor_results: &donor_results,
+                target_ds,
+                id_map: &id_map,
+                col_plan: &col_plan,
+                donor_meta: &donor_meta,
+            },
+            &mut all_dirty_seeds,
+            &mut warnings,
+        )?;
 
         // Track donor_graph_id -> new_graph_id so we can inspect series template metadata.
         let graph_ids = if apply_graphs && !donor_graphs.is_empty() {
@@ -516,7 +569,7 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
                         }
                         cloned_ov
                     });
-                    for extra_col in donor_cols..target_cols {
+                    for extra_col in 0..target_cols {
                         if gs.spec.series.iter().any(|s| s.source_sheet_id == target_data_id && s.data_set_index == extra_col) {
                             continue;
                         }

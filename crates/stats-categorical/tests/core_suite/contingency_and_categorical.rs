@@ -1342,3 +1342,52 @@ fn contingency_percentages_as_counts_warning_and_decimal_rejection() {
         other => panic!("expected DocError::InvalidCellValue for Contingency, got {other:?}"),
     }
 }
+
+#[test]
+fn cochran_armitage_skips_all_blank_columns_and_preserves_explicit_zeros() {
+    use curvebook_doc::{Cell, CellValue, ContingencyTable, DataSheet, TableArchetype};
+
+    // Baseline 2x3 ordered table: Low=(20, 0), Mid=(5, 15), High=(5, 15).
+    let base_sh = contingency_sheet("ca-2x3-base", &[&[20, 5, 5], &[0, 15, 15]]);
+    let base_rs = run_kind(&base_sh, ct_kind(ContingencyMethod::CochranArmitageTrend)).unwrap();
+    let base_z = scalar(&base_rs, "Cochran-Armitage Z");
+    let base_p = scalar(&base_rs, "Cochran-Armitage P");
+
+    // (a) Inserting a completely blank column in the middle keeps z and P identical and emits a named warning/note.
+    let mut with_blank = ContingencyTable::new(4, 2).unwrap();
+    for (c, title) in ["Low", "BlankMid", "Mid", "High"].into_iter().enumerate() {
+        with_blank.data_sets[c].title = title.to_owned();
+    }
+    for (c, (r0, r1)) in [(0, (20.0, 0.0)), (2, (5.0, 15.0)), (3, (5.0, 15.0))] {
+        with_blank.data_sets[c].cells[0][0] = Cell::number(r0);
+        with_blank.data_sets[c].cells[1][0] = Cell::number(r1);
+    }
+    let blank_sh = DataSheet::new("ca-blank-mid", "CA Blank", TableArchetype::Contingency(with_blank.clone())).unwrap();
+    let blank_rs = run_kind(&blank_sh, ct_kind(ContingencyMethod::CochranArmitageTrend)).unwrap();
+    assert_close(scalar(&blank_rs, "Cochran-Armitage Z"), base_z, 1e-12, "all-blank column keeps Z");
+    assert_close(scalar(&blank_rs, "Cochran-Armitage P"), base_p, 1e-12, "all-blank column keeps P");
+    let warn = blank_rs.checklist.iter().find(|c| c.assumption == "Blank columns skipped").expect("expected skipped-blank-columns checklist note");
+    assert_eq!(warn.status, ChecklistStatus::Warn);
+    assert!(warn.explanation.contains("BlankMid"), "explanation={}", warn.explanation);
+    assert!(tab_by_id(&blank_rs, "contingency-main").footnotes.iter().any(|f| f.contains("BlankMid")));
+
+    // All-excluded column is also skipped as having no active counts and named explicitly.
+    let mut with_excl = with_blank;
+    with_excl.data_sets[1].title = String::from("ExcludedMid");
+    with_excl.data_sets[1].cells[0][0] = Cell { value: CellValue::Number(9.0), excluded: true };
+    with_excl.data_sets[1].cells[1][0] = Cell { value: CellValue::Number(4.0), excluded: true };
+    let excl_sh = DataSheet::new("ca-excl-mid", "CA Excl", TableArchetype::Contingency(with_excl)).unwrap();
+    let excl_rs = run_kind(&excl_sh, ct_kind(ContingencyMethod::CochranArmitageTrend)).unwrap();
+    assert_close(scalar(&excl_rs, "Cochran-Armitage P"), base_p, 1e-12, "all-excluded column keeps P");
+    assert!(excl_rs.checklist.iter().any(|c| c.assumption == "Blank columns skipped" && c.explanation.contains("ExcludedMid")));
+
+    // (b) Explicit `0` counts keep their ordinal slot (matching the 1, 3, 4 gap score oracle, distinct from base).
+    let explicit_zero_sh = contingency_sheet("ca-explicit-zero", &[&[20, 0, 5, 5], &[0, 0, 15, 15]]);
+    let zero_rs = run_kind(&explicit_zero_sh, ct_kind(ContingencyMethod::CochranArmitageTrend)).unwrap();
+    let zero_z = scalar(&zero_rs, "Cochran-Armitage Z");
+    let (oracle_gap_z, oracle_gap_p) = cochran_armitage_trend(&[vec![20, 0, 5, 5], vec![0, 0, 15, 15]]).unwrap();
+    assert_close(zero_z, oracle_gap_z, 1e-12, "explicit zero column retains ordinal slot Z");
+    assert_close(scalar(&zero_rs, "Cochran-Armitage P"), oracle_gap_p, 1e-12, "explicit zero column retains ordinal slot P");
+    assert!((zero_z - base_z).abs() > 1e-3, "explicit 0 slot must shift ordinal score relative to 3-level table");
+    assert!(zero_rs.checklist.iter().all(|c| c.assumption != "Blank columns skipped"));
+}

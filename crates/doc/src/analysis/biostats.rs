@@ -696,14 +696,28 @@ pub struct BlandAltmanSpec {
     /// When `false`, evaluates absolute differences `A - B` vs pair averages `(A + B) / 2`; when `true`, evaluates percentage differences `100 * (A - B) / ((A + B) / 2)`. Limits of agreement are `bias ± z_{1 - alpha/2} * SD_diff` at [`AnalysisSpec::confidence_level`].
     #[serde(default)]
     pub percent_difference: bool,
-    /// Explicit comparison mode on [`TableKind::Xy`] tables: `Some(true)` locks comparison to `X` versus `Y[0]` regardless of whether additional `Y` data sets are added later, `Some(false)` compares `Y[column_a]` versus `Y[column_b]`, and `None` preserves legacy auto-selection (`X` vs `Y[0]` when one `Y` data set exists, `Y[column_a]` vs `Y[column_b]` otherwise).
+    /// Explicit comparison mode on [`TableKind::Xy`] tables: `Some(true)` locks comparison to `X` versus `Y[xy_y_column.unwrap_or(0)]` regardless of whether additional `Y` data sets are added later, `Some(false)` compares `Y[column_a]` versus `Y[column_b]`, and `None` preserves legacy auto-selection (`X` vs `Y[xy_y_column.unwrap_or(0)]` when one `Y` data set exists, `Y[column_a]` vs `Y[column_b]` otherwise).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xy_compare_x_vs_y: Option<bool>,
+    /// Zero-based `Y` data-set index (`XyTable::data_sets`) compared against `X` in XY X-vs-Y mode; defaults to `0` when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xy_y_column: Option<usize>,
+}
+
+impl BlandAltmanSpec {
+    /// Zero-based `Y` data-set index compared against `X` in XY X-vs-Y mode (`0` when `xy_y_column` is `None`).
+    #[must_use]
+    pub const fn effective_xy_y_column(&self) -> usize {
+        match self.xy_y_column {
+            Some(idx) => idx,
+            None => 0,
+        }
+    }
 }
 
 impl Default for BlandAltmanSpec {
     fn default() -> Self {
-        Self { column_a: 0, column_b: 1, percent_difference: false, xy_compare_x_vs_y: None }
+        Self { column_a: 0, column_b: 1, percent_difference: false, xy_compare_x_vs_y: None, xy_y_column: None }
     }
 }
 

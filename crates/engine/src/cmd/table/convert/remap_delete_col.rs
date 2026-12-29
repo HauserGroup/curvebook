@@ -437,10 +437,22 @@ pub(super) fn remap_analysis_spec_for_delete_columns(
             remap_opt_col_drop(plan, &mut s.mv_response_column, "TwoGroupComparison mv_response_column", &sheet_title, warnings);
         }
         AnalysisKind::BlandAltman(s) => {
-            let keep_xy_fixed = s.xy_compare_x_vs_y == Some(true)
-                && plan.target_table_kind == TableKind::Xy
-                && matches!(plan.cols.first(), Some(ColMapTarget::Exact(0)));
-            if !keep_xy_fixed {
+            if plan.target_table_kind == TableKind::Xy && s.xy_compare_x_vs_y.unwrap_or(plan.cols.len() == 1) {
+                s.xy_compare_x_vs_y = Some(true);
+                let old = s.effective_xy_y_column();
+                match map_col_opt(plan, old) {
+                    Some(nc) => {
+                        s.xy_y_column = if nc == 0 && s.xy_y_column.is_none() { None } else { Some(nc) };
+                    }
+                    None => {
+                        s.xy_y_column = Some(plan.oob_index());
+                        warnings.push(format!("Result sheet `{sheet_title}`: BlandAltman xy_y_column (column {old}) was deleted"));
+                    }
+                }
+            } else {
+                if plan.target_table_kind == TableKind::Xy && s.xy_compare_x_vs_y.is_none() && plan.cols.len() > 1 {
+                    s.xy_compare_x_vs_y = Some(false);
+                }
                 remap_req_col_clamp(plan, &mut s.column_a, "BlandAltman column_a", &sheet_title, warnings);
                 remap_req_col_clamp(plan, &mut s.column_b, "BlandAltman column_b", &sheet_title, warnings);
             }

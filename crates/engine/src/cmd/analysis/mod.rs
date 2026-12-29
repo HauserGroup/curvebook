@@ -806,6 +806,15 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
             updated.selected_data_sets.clear();
         }
     }
+    if let AnalysisKind::BlandAltman(ref mut ba) = updated.kind {
+        let named = NamedColumns::new(&combined, cleaned_patch_val.as_ref());
+        if ba.xy_compare_x_vs_y == Some(false) && !named.has_in_kind("xy_y_column") {
+            ba.xy_y_column = None;
+        } else if ba.xy_compare_x_vs_y == Some(true) && !named.has_in_kind("column_a") && !named.has_in_kind("column_b") {
+            ba.column_a = 0;
+            ba.column_b = 1;
+        }
+    }
     let kind_has_threshold = kind_object_has_multiplicity_threshold(&combined);
     let kind_threshold_changed = kind_has_threshold
         && kind_multiplicity_threshold(&updated.kind).is_some_and(|next| prev_mult_threshold.is_none_or(|prev| (next - prev).abs() > 1e-12));
@@ -947,6 +956,7 @@ pub(crate) fn exec_analysis_retarget_data(ctx: &mut Ctx<'_>, parsed: RetargetDat
     updated.retarget_source(new_source.clone(), new_table_kind, next_selected)?;
     if source_changed && let AnalysisKind::BlandAltman(ref mut ba) = updated.kind {
         ba.xy_compare_x_vs_y = None;
+        ba.xy_y_column = None;
     }
     let new_source_ds = require_analyzable_data_sheet(doc, &new_source)?;
     let mut reset_notice = None;

@@ -546,3 +546,53 @@ fn bland_altman_on_mv_and_xy_archetypes() {
         assert_approx_eq(scalar_by_key(&res, "LoAUpper"), direct.loa_upper, 1e-12, 1e-12, sheet.id.as_str());
     }
 }
+
+#[test]
+fn bland_altman_xy_y_column_selection_and_guards() {
+    let xs = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0];
+    let y0 = [11.0, 19.0, 32.0, 39.0, 51.0, 58.0];
+    let y1 = [12.5, 22.0, 31.5, 43.0, 52.0, 63.0];
+    let mut xy = curvebook_doc::XyTable::new(SubcolumnMode::Single, 3, xs.len()).unwrap();
+    xy.data_sets[0].title = String::from("MethodA");
+    xy.data_sets[1].title = String::from("BlankMethod");
+    xy.data_sets[2].title = String::from("MethodC");
+    for r in 0..xs.len() {
+        xy.set_x_cell(r, Cell::number(xs[r])).unwrap();
+        xy.data_sets[0].cells[r][0] = Cell::number(y0[r]);
+        xy.data_sets[2].cells[r][0] = Cell::number(y1[r]);
+    }
+    let sheet = curvebook_doc::DataSheet::new("ba-xy-ycol", "XY YCol", TableArchetype::Xy(xy)).unwrap();
+
+    // Choosing Y[2] ("MethodC") compares X against MethodC rather than Y[0].
+    let direct_y2 = bland_altman(&xs, &y1, false, ConfidenceLevel::DEFAULT_95).unwrap();
+    let res =
+        run_kind(&sheet, AnalysisKind::BlandAltman(BlandAltmanSpec { xy_compare_x_vs_y: Some(true), xy_y_column: Some(2), ..Default::default() }))
+            .unwrap();
+    assert_approx_eq(scalar_by_key(&res, "Bias"), direct_y2.bias, 1e-12, 1e-12, "X vs Y[2] bias");
+    assert_approx_eq(scalar_by_key(&res, "LoALower"), direct_y2.loa_lower, 1e-12, 1e-12, "X vs Y[2] LoA lower");
+    assert_approx_eq(scalar_by_key(&res, "LoAUpper"), direct_y2.loa_upper, 1e-12, 1e-12, "X vs Y[2] LoA upper");
+    assert_eq!(tab_by_kind(&res, ResultTabKind::MainSummary).column_headers, vec![String::from("X vs. MethodC")]);
+    assert_eq!(res.fitted_curves[0].data_set_index, 2);
+
+    // Out-of-range xy_y_column fails cleanly with MissingColumn.
+    let err_oob =
+        run_kind(&sheet, AnalysisKind::BlandAltman(BlandAltmanSpec { xy_compare_x_vs_y: Some(true), xy_y_column: Some(5), ..Default::default() }))
+            .unwrap_err();
+    assert!(matches!(err_oob, StatsError::MissingColumn { index: 5 }), "got {err_oob:?}");
+
+    // Blank chosen Y column fails cleanly naming the blank column.
+    let err_blank =
+        run_kind(&sheet, AnalysisKind::BlandAltman(BlandAltmanSpec { xy_compare_x_vs_y: Some(true), xy_y_column: Some(1), ..Default::default() }))
+            .unwrap_err();
+    assert!(matches!(&err_blank, StatsError::ReferenceLevelWithoutData { level } if level == "BlankMethod"), "got {err_blank:?}");
+
+    // xy_y_column is rejected when comparing Y vs Y or on non-XY tables.
+    let err_yy =
+        run_kind(&sheet, AnalysisKind::BlandAltman(BlandAltmanSpec { xy_compare_x_vs_y: Some(false), xy_y_column: Some(2), ..Default::default() }))
+            .unwrap_err();
+    assert!(matches!(err_yy, StatsError::InvalidParameter { name: "xy_y_column", .. }), "got {err_yy:?}");
+
+    let col_sh = col_sheet("ba-col-guard", &[("A", &xs), ("B", &y0)]);
+    let err_col = run_kind(&col_sh, AnalysisKind::BlandAltman(BlandAltmanSpec { xy_y_column: Some(0), ..Default::default() })).unwrap_err();
+    assert!(matches!(err_col, StatsError::InvalidParameter { name: "xy_y_column", .. }), "got {err_col:?}");
+}

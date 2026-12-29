@@ -254,7 +254,7 @@ pub(super) const CORE_ANALYSIS_DESCRIPTORS: [AnalysisKindDescriptor; 16] = [
         canonical_shorthand: "bland_altman",
         shorthands: &["bland_altman", "stats.bland_altman"],
         accepts_equation_id_shorthand: false,
-        canonical_param_keys: &["column_a", "column_b", "percent_difference", "xy_compare_x_vs_y"],
+        canonical_param_keys: &["column_a", "column_b", "percent_difference", "xy_compare_x_vs_y", "xy_y_column"],
         supports_multiplicity: false,
         supports_info_hooks: false,
         auto_selects_mv_numeric_columns: false,

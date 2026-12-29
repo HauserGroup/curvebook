@@ -33,7 +33,7 @@ impl<'a> NamedColumns<'a> {
     }
 
     /// As [`Self::has`], also counting a field written inside a full kind object.
-    fn has_in_kind(self, key: &str) -> bool {
+    pub(super) fn has_in_kind(self, key: &str) -> bool {
         self.has(&[key]) || self.kind_object().is_some_and(|o| o.values().any(|inner| inner.get(key).is_some()))
     }
 }
@@ -95,15 +95,27 @@ pub(super) fn assign_columns_from_selection(source: &DataSheet, spec: &mut Analy
             }
             if let TableArchetype::Xy(xy) = &source.archetype {
                 let mode_named = named.has_in_kind("xy_compare_x_vs_y");
+                let y_named = named.has_in_kind("xy_y_column");
                 let x_vs_y = if mode_named { ba.xy_compare_x_vs_y } else { None }.unwrap_or(xy.data_sets.len() == 1);
                 if x_vs_y {
-                    if selected != [0] {
-                        return Err(bad_input("Bland-Altman of X against Y uses the first Y data set; select only data set 0"));
-                    }
+                    let &[only_y] = selected else {
+                        return Err(bad_input("Bland-Altman of X against Y compares X with one Y data set; select a single Y data set"));
+                    };
                     (ba.column_a, ba.column_b, ba.xy_compare_x_vs_y) = (0, 1, Some(true));
+                    if !y_named {
+                        ba.xy_y_column = (only_y != 0).then_some(only_y);
+                    } else if ba.effective_xy_y_column() != only_y {
+                        return Err(bad_input(format!(
+                            "Bland-Altman `xy_y_column` ({}) conflicts with `selected_data_sets` ([{only_y}])",
+                            ba.effective_xy_y_column()
+                        )));
+                    }
                     return Ok(());
                 }
                 ba.xy_compare_x_vs_y = Some(false);
+                if !y_named {
+                    ba.xy_y_column = None;
+                }
             }
             fill_from_selection(
                 selected,
@@ -285,7 +297,7 @@ pub(super) fn keep_columns_within_selection(source: &DataSheet, spec: &mut Analy
         Ok(())
     };
     match &mut spec.kind {
-        AnalysisKind::BlandAltman(ba) if ba.xy_compare_x_vs_y == Some(true) && selected.contains(&0) => Ok(()),
+        AnalysisKind::BlandAltman(ba) if ba.xy_compare_x_vs_y == Some(true) && selected.contains(&ba.effective_xy_y_column()) => Ok(()),
         AnalysisKind::BlandAltman(ba) if ba.xy_compare_x_vs_y != Some(true) && [ba.column_a, ba.column_b].iter().all(|c| selected.contains(c)) => {
             Ok(())
         }

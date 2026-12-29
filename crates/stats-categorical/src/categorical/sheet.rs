@@ -36,7 +36,8 @@ use super::contingency::{
 use super::kappa::{cohens_kappa, fleiss_kappa};
 use super::ratios_nnt::{analyze_2x2_ratios, format_2x2_nnt_with_orientation};
 use super::types::{
-    BarnardExactResult, ContingencyResult, KappaResult, McNemarResult, append_excluded_cells_checklist, detect_percentages_as_counts_warning,
+    BarnardExactResult, ContingencyResult, KappaResult, McNemarResult, append_excluded_cells_checklist, append_skipped_blank_margins_note,
+    detect_percentages_as_counts_warning, extract_contingency_matrix, filter_blank_contingency_margins,
 };
 use curvebook_stats_core::CancellableStatsError;
 use curvebook_stats_core::common::{
@@ -63,36 +64,6 @@ fn count_parts_of_whole_series_cells(pow: &curvebook_doc::PartsOfWholeTable, ser
     }
     let ignored_list = if ignored > 0 { vec![(ds.title.clone(), ignored)] } else { Vec::new() };
     (excluded, ignored, ignored_list)
-}
-
-fn extract_contingency_matrix(
-    table: &curvebook_doc::ContingencyTable,
-    selected_cols: &[usize],
-) -> Result<(Vec<Vec<u64>>, ObservationAccounting), StatsError> {
-    let n_rows = table.row_count();
-    let n_cols = selected_cols.len();
-    let mut counts = vec![vec![0_u64; n_cols]; n_rows];
-    let mut analyzed_cells = 0_usize;
-    let mut excluded_cells = 0_usize;
-    let mut ignored_non_numeric_cells = 0_usize;
-    for (r, row_vec) in counts.iter_mut().enumerate() {
-        for (c_out, &c_src) in selected_cols.iter().enumerate() {
-            let cell = table.data_sets.get(c_src).and_then(|ds| ds.cell(r, 0));
-            if cell.is_some_and(|c| c.excluded) {
-                excluded_cells += 1;
-                row_vec[c_out] = 0;
-            } else if let Some(v) = table.count_at(r, c_src)? {
-                analyzed_cells += 1;
-                row_vec[c_out] = v;
-            } else {
-                if cell.is_some_and(is_ignored_non_numeric_cell) {
-                    ignored_non_numeric_cells += 1;
-                }
-                row_vec[c_out] = 0;
-            }
-        }
-    }
-    Ok((counts, unpaired_observation_accounting(analyzed_cells, ignored_non_numeric_cells, excluded_cells)))
 }
 
 fn validate_and_run_barnard_if_requested(counts: &[Vec<u64>], method: ContingencyMethod) -> Result<Option<BarnardExactResult>, StatsError> {
@@ -473,10 +444,10 @@ fn run_contingency_analysis_inner(
         return Err(StatsError::EmptyInput.into());
     }
     let n_rows = table.row_count();
-    let (counts, accounting) = extract_contingency_matrix(table, &selected_cols)?;
-    out.observation_accounting = Some(accounting);
-    append_excluded_cells_checklist(&mut out, accounting.excluded_cells, true);
-    if let Ok((r_sums, c_sums, _)) = checked_table_margins(&counts)
+    let extracted = extract_contingency_matrix(table, &selected_cols)?;
+    out.observation_accounting = Some(extracted.accounting);
+    append_excluded_cells_checklist(&mut out, extracted.accounting.excluded_cells, true);
+    if let Ok((r_sums, c_sums, _)) = checked_table_margins(&extracted.counts)
         && let Some((metric, explanation)) = detect_percentages_as_counts_warning(&r_sums, &c_sums)
     {
         out.checklist.push(checklist_item("Possible percentages entered as counts", ChecklistStatus::Warn, Some(metric), explanation));
@@ -484,18 +455,33 @@ fn run_contingency_analysis_inner(
 
     match cont_spec.method {
         ContingencyMethod::CohenKappa { weighting } => {
-            return Ok(run_cohen_kappa_sheet(&counts, weighting, confidence, p_fmt, out)?);
+            return Ok(run_cohen_kappa_sheet(&extracted.counts, weighting, confidence, p_fmt, out)?);
         }
         ContingencyMethod::FleissKappa => {
-            return Ok(run_fleiss_kappa_sheet(&counts, confidence, p_fmt, out)?);
+            return Ok(run_fleiss_kappa_sheet(&extracted.counts, confidence, p_fmt, out)?);
         }
         ContingencyMethod::McNemarPaired => {
-            return Ok(run_mcnemar_sheet(table, &selected_cols, &counts, cont_spec, confidence, p_fmt, out)?);
+            return Ok(run_mcnemar_sheet(table, &selected_cols, &extracted.counts, cont_spec, confidence, p_fmt, out)?);
         }
         _ => {}
     }
 
-    let reduced = reduce_zero_margin_table(&counts)?;
+    let row_labels: Vec<String> = (0..n_rows)
+        .map(|r| table.row_titles.get(r).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(|| format!("Row {}", r + 1), ToOwned::to_owned))
+        .collect();
+    let col_labels: Vec<String> = selected_cols
+        .iter()
+        .map(|&c_src| {
+            table
+                .data_sets
+                .get(c_src)
+                .map(|c| c.title.trim())
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| format!("Column {}", c_src + 1), ToOwned::to_owned)
+        })
+        .collect();
+    let filtered = filter_blank_contingency_margins(&extracted, &row_labels, &col_labels);
+    let reduced = reduce_zero_margin_table(&filtered.counts)?;
     let yates = matches!(cont_spec.method, ContingencyMethod::PearsonChiSquare { yates_continuity: true });
     let barnard_res = validate_and_run_barnard_if_requested(&reduced.counts, cont_spec.method)?;
 
@@ -536,29 +522,24 @@ fn run_contingency_analysis_inner(
         main_tab.push_footnote(note);
     }
     out.tabs.push(main_tab.build());
+    append_skipped_blank_margins_note(
+        &mut out,
+        &filtered.skipped_blank_rows,
+        &filtered.skipped_blank_cols,
+        matches!(cont_spec.method, ContingencyMethod::CochranArmitageTrend),
+        res.cochran_armitage_p.is_some(),
+    );
     append_reduced_margins_note(&mut out, &reduced);
 
     if reduced.n_rows == 2 && reduced.n_cols == 2 && (cont_spec.compute_odds_and_risk_ratios || cont_spec.compute_sensitivity_specificity) {
-        let (row0_lbl, row1_lbl, col0_lbl) =
-            resolve_2x2_orientation_labels(table, reduced.active_rows[0], reduced.active_rows[1], selected_cols[reduced.active_cols[0]]);
+        let orig_r0 = filtered.non_blank_rows[reduced.active_rows[0]];
+        let orig_r1 = filtered.non_blank_rows[reduced.active_rows[1]];
+        let orig_c0 = selected_cols[filtered.non_blank_cols[reduced.active_cols[0]]];
+        let (row0_lbl, row1_lbl, col0_lbl) = resolve_2x2_orientation_labels(table, orig_r0, orig_r1, orig_c0);
         append_2x2_ratios_tab(&mut out, &reduced.counts, cont_spec, confidence, &row0_lbl, &row1_lbl, &col0_lbl)?;
     }
 
-    let row_labels: Vec<String> = (0..n_rows)
-        .map(|r| table.row_titles.get(r).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(|| format!("Row {}", r + 1), ToOwned::to_owned))
-        .collect();
-    let col_labels: Vec<String> = selected_cols
-        .iter()
-        .map(|&c_src| {
-            table
-                .data_sets
-                .get(c_src)
-                .map(|c| c.title.trim())
-                .filter(|s| !s.is_empty())
-                .map_or_else(|| format!("Column {}", c_src + 1), ToOwned::to_owned)
-        })
-        .collect();
-    append_contingency_percentage_tabs(&mut out, &counts, &row_labels, &col_labels)?;
+    append_contingency_percentage_tabs(&mut out, &extracted.counts, &row_labels, &col_labels)?;
 
     if let Some(br) = &barnard_res {
         let p_clause = curvebook_stats_core::common::format_p_clause_from_str("max P", &p_fmt.format_p(br.p_value));
@@ -907,7 +888,8 @@ fn extract_exact_binomial_counts(sheet: &DataSheet, spec: &AnalysisSpec) -> Resu
             if !matches!((n_rows, n_cols), (1, 2) | (2, 1)) {
                 return Err(StatsError::DimensionMismatch { expected: 2, actual: n_rows * n_cols });
             }
-            let (counts, accounting) = extract_contingency_matrix(table, &selected_cols)?;
+            let extracted = extract_contingency_matrix(table, &selected_cols)?;
+            let (counts, accounting) = (extracted.counts, extracted.accounting);
             let (k, f) = if n_rows == 1 { (counts[0][0], counts[0][1]) } else { (counts[0][0], counts[1][0]) };
             let n = k.checked_add(f).ok_or(StatsError::InvalidParameter { name: "exact_binomial_total", value: f64::INFINITY })?;
             if n == 0 {

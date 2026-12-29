@@ -302,13 +302,25 @@ pub(super) fn build_comparison_and_anova_cases() -> Vec<StatsDialogCase> {
         case(
             "bland_altman_col_percent",
             DS_COL_UNPAIRED,
-            AnalysisKind::BlandAltman(BlandAltmanSpec { column_a: 1, column_b: 2, percent_difference: true, xy_compare_x_vs_y: None }),
+            AnalysisKind::BlandAltman(BlandAltmanSpec {
+                column_a: 1,
+                column_b: 2,
+                percent_difference: true,
+                xy_compare_x_vs_y: None,
+                ..Default::default()
+            }),
             SpecMeta::non_default_a(),
         ),
         case(
             "bland_altman_xy_explicit_mode",
             DS_XY_MULTI,
-            AnalysisKind::BlandAltman(BlandAltmanSpec { column_a: 0, column_b: 2, percent_difference: true, xy_compare_x_vs_y: Some(false) }),
+            AnalysisKind::BlandAltman(BlandAltmanSpec {
+                column_a: 0,
+                column_b: 2,
+                percent_difference: true,
+                xy_compare_x_vs_y: Some(false),
+                ..Default::default()
+            }),
             SpecMeta::default_meta(),
         ),
         // ------------------------------------------------------------------

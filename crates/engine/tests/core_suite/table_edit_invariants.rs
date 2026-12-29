@@ -290,6 +290,10 @@ fn grouped_world() -> World {
                 "three-way",
                 json!({ "kind": "three_way_anova", "multiplicity": "bonferroni", "comparison_family_mode": "preselected_pairs", "preselected_pairs": [[1, 11]] }),
             ),
+            (
+                "three-way-selected",
+                json!({ "kind": "three_way_anova", "selected_data_sets": [0, 1, 2, 3], "multiplicity": "bonferroni", "comparison_family_mode": "preselected_pairs", "preselected_pairs": [[1, 11]] }),
+            ),
             ("desc", json!({ "kind": "descriptive_stats", "selected_data_sets": [2] })),
             ("rows", json!({ "kind": "multiple_row_t_tests", "selected_data_sets": [1, 3] })),
         ],
@@ -460,6 +464,7 @@ fn xy_world() -> World {
             ("ancova", json!({ "kind": "ancova", "multiplicity": "bonferroni", "control_column": 1 })),
             ("desc", json!({ "kind": "descriptive_stats", "selected_data_sets": [3] })),
             ("bland", json!({ "kind": "bland_altman", "column_a": 1, "column_b": 3 })),
+            ("bland-xy-y2", json!({ "kind": "bland_altman", "xy_compare_x_vs_y": true, "xy_y_column": 2 })),
             ("passing", json!({ "kind": "passing_bablok", "x_column": 0, "y_column": 2 })),
         ],
     );
@@ -579,9 +584,9 @@ fn result_facts(doc: &ProjectDocument, res: &ResultSheet) -> Seen {
         _ => true,
     });
     for entry in &res.scalars {
-        // Durbin-Watson is about the order of the rows, and the trend test gives an empty level its own score.
+        // Durbin-Watson is about the order of the rows.
         // The leading contrast is whichever comes first.
-        if ["Durbin", "Cochran-Armitage", "contrast_leading"].iter().any(|prefix| entry.key.starts_with(prefix)) {
+        if ["Durbin", "contrast_leading"].iter().any(|prefix| entry.key.starts_with(prefix)) {
             continue;
         }
         // Turning the two groups around swaps the limits of their difference.
@@ -713,8 +718,13 @@ fn difference(before: &Seen, after: &Seen) -> Option<String> {
                 (!same).then(|| format!("{name}: {old:?} became {new:?}"))
             })
         }
-        // A failure is a correct answer when it names the blank column.
-        (Seen::Facts(_), Seen::Failed(message)) => (!message.contains("New")).then(|| format!("now fails: {message}")),
+        // A failure is a correct answer when it names the blank column, or clearly explains
+        // grouped three-way ANOVA's structural 4-column requirement (F6).
+        (Seen::Facts(_), Seen::Failed(message)) => {
+            let acceptable =
+                message.contains("New") || (message.contains("requires exactly 4 columns") && message.contains("explicitly select 4 columns"));
+            (!acceptable).then(|| format!("now fails: {message}"))
+        }
         _ => None,
     }
 }
@@ -886,7 +896,7 @@ fn layout_edits_keep_what_row_tests_compare() {
 
 #[test]
 fn layout_edits_keep_what_a_small_xy_table_compares() {
-    guard(&small_xy_world("one Y", &["Alfa"]), &[("bland", "F5: Bland-Altman of X against a Y column that is no longer the first fails")]);
+    guard(&small_xy_world("one Y", &["Alfa"]), &[]);
 }
 
 #[test]
@@ -896,8 +906,7 @@ fn layout_edits_keep_what_a_two_y_table_compares() {
 
 #[test]
 fn layout_edits_keep_what_a_grouped_table_compares() {
-    // Findings are described in docs/audit/runs/2026-12-28-table-edits.md.
-    guard(&grouped_world(), &[("three-way", "F6: a fifth column fails without a clear reason")]);
+    guard(&grouped_world(), &[]);
 }
 
 #[test]

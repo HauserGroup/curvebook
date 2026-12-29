@@ -1437,12 +1437,7 @@ fn bland_altman_xy_x_vs_y0_methods_report_labels() {
     for (id, src, mode) in
         [("ba-1", "xy-1", None), ("ba-2-xy", "xy-2", Some(true)), ("ba-2-yy", "xy-2", Some(false)), ("ba-blank", "xy-blank", Some(true))]
     {
-        let spec = AnalysisSpec::new(
-            id,
-            src,
-            AnalysisKind::BlandAltman(BlandAltmanSpec { column_a: 0, column_b: 1, percent_difference: false, xy_compare_x_vs_y: mode }),
-        )
-        .unwrap();
+        let spec = AnalysisSpec::new(id, src, AnalysisKind::BlandAltman(BlandAltmanSpec { xy_compare_x_vs_y: mode, ..Default::default() })).unwrap();
         ok_cmd(&mut session, "analysis.run", json!({ "spec": spec }));
     }
     assert_eq!(rs(&session, "ba-1").tabs[0].column_headers, vec!["Reference vs. Assay"]);

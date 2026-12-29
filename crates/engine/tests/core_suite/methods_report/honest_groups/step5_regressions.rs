@@ -1008,7 +1008,7 @@ fn honest_groups_step5_round2_f66_f67_f75b_f77b_f80b_f80f() {
         ("res-f77b-roc", AnalysisKind::RocCurve(RocSpec::default()), "Selected columns analyzed: ColA, ColB", &["UnusedC", "UnusedD"]),
         (
             "res-f77b-ba",
-            AnalysisKind::BlandAltman(BlandAltmanSpec { column_a: 1, column_b: 3, percent_difference: false, xy_compare_x_vs_y: None }),
+            AnalysisKind::BlandAltman(BlandAltmanSpec { column_a: 1, column_b: 3, percent_difference: false, ..Default::default() }),
             "Selected columns analyzed: ColB, UnusedD",
             &["ColA", "UnusedC"],
         ),

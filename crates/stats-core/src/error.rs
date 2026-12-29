@@ -100,6 +100,20 @@ impl fmt::Display for StatsError {
             Self::InsufficientSampleSize { context, required, actual } => {
                 write!(f, "{context}: requires at least {required} observations, got {actual}")
             }
+            Self::InvalidParameter { name: "three_way_column_count", value } => {
+                let actual = if value.is_finite() && *value >= 0.0 && value.fract() == 0.0 { format!("{value:.0}") } else { format!("{value}") };
+                if *value > 4.0 {
+                    write!(
+                        f,
+                        "grouped three-way ANOVA requires exactly 4 columns (2×2 between-column factors), got {actual}; remove or exclude the extra column(s) or explicitly select 4 columns"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "grouped three-way ANOVA requires exactly 4 columns (2×2 between-column factors), got {actual}; add columns or explicitly select 4 columns"
+                    )
+                }
+            }
             Self::InvalidParameter { name, value } => {
                 write!(f, "invalid parameter `{name}` = {value}")
             }

@@ -249,7 +249,8 @@ pub(super) fn effective_analyzed_column_indices(ds: &DataSheet, spec: &AnalysisS
         }
         AnalysisKind::BlandAltman(ba) => match &ds.archetype {
             TableArchetype::Xy(xy) if ba.xy_compare_x_vs_y.unwrap_or(xy.data_sets.len() == 1) => {
-                return if xy.data_sets.is_empty() { Vec::new() } else { vec![0] };
+                let y_col = ba.effective_xy_y_column();
+                return if y_col < total { vec![y_col] } else { Vec::new() };
             }
             TableArchetype::Column(_) | TableArchetype::MultipleVariables(_) | TableArchetype::Xy(_) => {
                 return dedup_in_bounds(&[ba.column_a, ba.column_b], total);
