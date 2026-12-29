@@ -2235,13 +2235,12 @@ fn sub_decade_log10_fallback_keeps_configured_minor_ticks() {
         major_tick_interval: None,
         minor_ticks_per_interval: 3,
         auto_log_minor_ticks: true,
+        zero_dose_anchor: false,
         legacy_v1_axis_mode: false,
     };
     let policy = LocaleNumberPolicy::default();
-    let ticks = curvebook_chart::scales::compute_segment_ticks(
-        &seg,
-        TickComputeConfig { tick_format: TickLabelFormat::Decimal, policy: &policy, auto_log_minor_ticks: true, categorical_ticks: None },
-    );
+    let cfg = TickComputeConfig { tick_format: TickLabelFormat::Decimal, policy: &policy, auto_log_minor_ticks: true, categorical_ticks: None };
+    let ticks = curvebook_chart::scales::compute_segment_ticks(&seg, cfg);
     let minors: Vec<_> = ticks.iter().filter(|tick| tick.kind == TickKind::Minor).map(|tick| tick.value).collect();
     assert_eq!(minors, vec![3.25, 5.5, 7.75]);
 }

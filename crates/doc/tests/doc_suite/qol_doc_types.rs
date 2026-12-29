@@ -548,3 +548,82 @@ fn pin_unscoped_info_hooks_pins_each_info_sheet_to_own_id_and_axis_validates_gap
     }
     Ok(())
 }
+
+#[test]
+fn zero_dose_anchor_constructor_and_serde_roundtrip() -> TestResult {
+    use curvebook_doc::{AxisSegment, AxisSpec, BreakOrnament, GraphAxisScale};
+
+    let broken = AxisSpec::broken_log10_with_zero("Dose (M)");
+    broken.validate()?;
+    assert_eq!(broken.title, "Dose (M)");
+    assert_eq!(broken.segments.len(), 2);
+    assert_eq!(broken.break_ornament, BreakOrnament::DoubleSlash);
+    assert!(broken.segments[0].zero_dose_anchor);
+    assert_eq!(broken.segments[0].scale, GraphAxisScale::Linear);
+    assert_eq!(broken.segments[0].min, None);
+    assert_eq!(broken.segments[0].max, None);
+    assert!((broken.segments[0].length_share - 0.12).abs() < 1e-12);
+    assert!(!broken.segments[1].zero_dose_anchor);
+    assert_eq!(broken.segments[1].scale, GraphAxisScale::Log10);
+    assert_eq!(broken.segments[1].min, None);
+    assert_eq!(broken.segments[1].max, None);
+    assert!((broken.segments[1].length_share - 0.88).abs() < 1e-12);
+
+    let default_json = serde_json::to_string(&AxisSegment::default())?;
+    assert!(!default_json.contains("zero_dose_anchor"), "false flag must be skipped in JSON: {default_json}");
+    let legacy_decoded: AxisSegment = serde_json::from_str(&default_json)?;
+    assert!(!legacy_decoded.zero_dose_anchor);
+
+    let broken_json = serde_json::to_string(&broken)?;
+    assert!(broken_json.contains("\"zero_dose_anchor\":true"), "true flag must serialize: {broken_json}");
+    let broken_decoded: AxisSpec = serde_json::from_str(&broken_json)?;
+    assert_eq!(broken_decoded, broken);
+
+    let mut non_anchor = AxisSpec::broken_log10_with_zero("X");
+    non_anchor.segments[0].zero_dose_anchor = false;
+    assert!(!broken.has_compatible_link_structure(&non_anchor));
+    assert!(broken.has_compatible_link_structure(&AxisSpec::broken_log10_with_zero("Other")));
+    Ok(())
+}
+
+#[test]
+fn zero_dose_anchor_validation_invariants() -> TestResult {
+    use curvebook_doc::{AxisSpec, DocError, GraphAxisScale};
+
+    for log_scale in [GraphAxisScale::Log10, GraphAxisScale::Log2, GraphAxisScale::Ln] {
+        let mut axis = AxisSpec::broken_log10_with_zero("Dose");
+        axis.segments[1].scale = log_scale;
+        axis.validate()?;
+    }
+
+    let assert_rejected = |axis: AxisSpec| {
+        assert!(matches!(axis.validate(), Err(DocError::InvalidGraphSpec { field: "axis.segments.zero_dose_anchor", .. })));
+    };
+
+    let mut single_seg = AxisSpec::linear("X");
+    single_seg.segments[0].zero_dose_anchor = true;
+    assert_rejected(single_seg);
+
+    let mut on_seg1 = AxisSpec::broken_log10_with_zero("X");
+    on_seg1.segments[1].zero_dose_anchor = true;
+    assert_rejected(on_seg1);
+
+    let mut non_linear_seg0 = AxisSpec::broken_log10_with_zero("X");
+    non_linear_seg0.segments[0].scale = GraphAxisScale::Log10;
+    assert_rejected(non_linear_seg0);
+
+    let mut explicit_min = AxisSpec::broken_log10_with_zero("X");
+    explicit_min.segments[0].min = Some(-0.5);
+    assert_rejected(explicit_min);
+
+    let mut explicit_max = AxisSpec::broken_log10_with_zero("X");
+    explicit_max.segments[0].max = Some(0.5);
+    assert_rejected(explicit_max);
+
+    for bad_seg1_scale in [GraphAxisScale::Linear, GraphAxisScale::Reciprocal, GraphAxisScale::Symlog10 { linthresh: 1.0 }] {
+        let mut non_log_seg1 = AxisSpec::broken_log10_with_zero("X");
+        non_log_seg1.segments[1].scale = bad_seg1_scale;
+        assert_rejected(non_log_seg1);
+    }
+    Ok(())
+}

@@ -787,15 +787,29 @@ fn collect_xy_domain_values(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -
     let mut x_vals = Vec::new();
     let mut y_vals = Vec::new();
     let mut y2_vals = Vec::new();
+    let x_has_log_segment = spec.x_axis.segments.iter().any(|s| is_log_like(s.scale));
     for (s_spec, item) in spec.series.iter().zip(extracted.iter()) {
         let target_y = if s_spec.bind_to_right_y2 { &mut y2_vals } else { &mut y_vals };
         let dx = series_data_x_offset(s_spec);
+        let mut series_min_pos_raw_x = f64::INFINITY;
         if s_spec.show_raw_data {
             for pt in &item.points {
-                x_vals.push(pt.x_center + dx);
+                let xc = pt.x_center + dx;
+                x_vals.push(xc);
+                if xc.is_finite() && xc > 0.0 {
+                    series_min_pos_raw_x = series_min_pos_raw_x.min(xc);
+                }
                 if item.has_x_err {
-                    x_vals.push(pt.x_lo + dx);
-                    x_vals.push(pt.x_hi + dx);
+                    let xl = pt.x_lo + dx;
+                    let xh = pt.x_hi + dx;
+                    x_vals.push(xl);
+                    x_vals.push(xh);
+                    if xl.is_finite() && xl > 0.0 {
+                        series_min_pos_raw_x = series_min_pos_raw_x.min(xl);
+                    }
+                    if xh.is_finite() && xh > 0.0 {
+                        series_min_pos_raw_x = series_min_pos_raw_x.min(xh);
+                    }
                 }
                 target_y.push(pt.y_center);
                 if item.has_y_err {
@@ -804,16 +818,28 @@ fn collect_xy_domain_values(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -
                 }
             }
             for &(rx, ry, _, _) in &item.replicates {
-                x_vals.push(rx + dx);
+                let x = rx + dx;
+                x_vals.push(x);
+                if x.is_finite() && x > 0.0 {
+                    series_min_pos_raw_x = series_min_pos_raw_x.min(x);
+                }
                 target_y.push(ry);
             }
             for point in &item.rout_outliers {
-                x_vals.push(point.x + dx);
+                let x = point.x + dx;
+                x_vals.push(x);
+                if x.is_finite() && x > 0.0 {
+                    series_min_pos_raw_x = series_min_pos_raw_x.min(x);
+                }
                 target_y.push(point.y);
             }
             if crate::should_draw_excluded_points(spec) {
                 for &(ex, ey) in &item.excluded_points {
-                    x_vals.push(ex + dx);
+                    let x = ex + dx;
+                    x_vals.push(x);
+                    if x.is_finite() && x > 0.0 {
+                        series_min_pos_raw_x = series_min_pos_raw_x.min(x);
+                    }
                     target_y.push(ey);
                 }
             }
@@ -823,7 +849,12 @@ fn collect_xy_domain_values(spec: &GraphSpec, extracted: &[ExtractedXySeries]) -
                 target_y.push(0.0);
             }
             for cp in &ov.curve.points {
-                x_vals.push(cp.x + dx);
+                let cx = cp.x + dx;
+                // Do not let synthetic curve-bridge samples in (0, min_pos_raw_x) push a log X
+                // axis below the smallest measured positive dose (`R33.21`).
+                if !(x_has_log_segment && series_min_pos_raw_x.is_finite() && cx > 0.0 && cx < series_min_pos_raw_x) {
+                    x_vals.push(cx);
+                }
                 target_y.push(cp.y);
                 if ov.spec.show_confidence_band {
                     if let Some(lo) = cp.ci_lower {
@@ -1557,6 +1588,7 @@ fn classify_axis_miss(axis: &SegmentedAxis, val: f64) -> AxisMissKind {
 struct XyHiddenTracker {
     out_of_range_count: usize,
     break_gap_count: usize,
+    omitted_zero_x_on_log_count: usize,
     domain_rejections: Vec<(&'static str, &'static str, AxisScale, usize)>,
 }
 
@@ -1576,6 +1608,9 @@ impl XyHiddenTracker {
         let mut recorded_domain = false;
         if let Some(AxisMissKind::DomainRejected(code, scale)) = x_miss {
             self.record_domain_rejection(code, "X", scale);
+            if code == "non_positive_on_log_axis" && x_val == 0.0 && !x_axis.segments.iter().any(|s| s.zero_dose_anchor) {
+                self.omitted_zero_x_on_log_count += 1;
+            }
             recorded_domain = true;
         }
         if let Some(AxisMissKind::DomainRejected(code, scale)) = y_miss {
@@ -1594,10 +1629,14 @@ impl XyHiddenTracker {
 
     fn emit_warnings(&self, series_label: &str, warnings: &mut Vec<ChartWarning>) {
         for &(code, axis_label, scale, count) in &self.domain_rejections {
-            warnings.push(ChartWarning::new(
-                code,
-                format!("omitted {count} {axis_label} coordinate(s) in '{series_label}' outside {scale:?} axis domain"),
-            ));
+            let mut msg = format!("omitted {count} {axis_label} coordinate(s) in '{series_label}' outside {scale:?} axis domain");
+            if code == "non_positive_on_log_axis" && axis_label == "X" && self.omitted_zero_x_on_log_count > 0 {
+                msg.push_str(&format!(
+                    " ({} exact X = 0 value(s) omitted; enable a broken zero-dose axis to display dose 0)",
+                    self.omitted_zero_x_on_log_count
+                ));
+            }
+            warnings.push(ChartWarning::new(code, msg));
         }
         if self.break_gap_count > 0 {
             warnings.push(ChartWarning::new(

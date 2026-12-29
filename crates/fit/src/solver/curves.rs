@@ -61,6 +61,81 @@ pub(in crate::solver) fn new_observation_inv_weight(scheme: WeightingScheme, x: 
     }
 }
 
+/// Build the x-coordinate sampling grid for a fitted curve overlay (`SP6.7`).
+///
+/// - When `x_min > 0` and `x_max / x_min >= 100`, samples log-spaced across `[x_min, x_max]`.
+/// - When `x_min == 0` alongside positive data `min_pos_x > 0` with `x_max / min_pos_x >= 100`,
+///   emits exact `0.0`, a short linear bridge in `(0, min_pos_x * 0.5)`, and log-spaced samples
+///   across `[min_pos_x * 0.5, x_max]` so positive decades render smoothly on `Log10` axes while
+///   keeping linear-X plots readable.
+/// - Otherwise samples linearly across `[x_min, x_max]`.
+fn build_curve_overlay_x_grid(x_min: f64, x_max: f64, min_pos_x: f64, n_grid: usize) -> Vec<f64> {
+    let n = n_grid.max(2);
+    if x_min > 0.0 && x_max > x_min && (x_max / x_min) >= 100.0 && x_min.ln().is_finite() && x_max.ln().is_finite() {
+        let log_min = x_min.ln();
+        let log_span = x_max.ln() - log_min;
+        return (0..n)
+            .map(|i| {
+                if i == 0 {
+                    x_min
+                } else if i + 1 == n {
+                    x_max
+                } else {
+                    let frac = (i as f64) / ((n - 1) as f64);
+                    (log_min + frac * log_span).exp().clamp_or_lo(x_min, x_max)
+                }
+            })
+            .collect();
+    }
+
+    if x_min == 0.0 && min_pos_x.is_finite() && min_pos_x > 0.0 && (x_max / min_pos_x) >= 100.0 && x_max.is_finite() {
+        let log_start = if (min_pos_x * 0.5) > 0.0 && (min_pos_x * 0.5).is_finite() { min_pos_x * 0.5 } else { min_pos_x };
+        if log_start < x_max && log_start.ln().is_finite() && x_max.ln().is_finite() {
+            let mut xs = Vec::with_capacity(n);
+            xs.push(0.0);
+            if n == 2 {
+                xs.push(x_max);
+                return xs;
+            }
+            if n == 3 {
+                xs.push(log_start);
+                xs.push(x_max);
+                return xs;
+            }
+            let n_bridge = (n / 25).clamp_or_lo(1, 8).min(n - 3);
+            let n_log = n - 1 - n_bridge;
+            for j in 1..=n_bridge {
+                let frac = (j as f64) / ((n_bridge + 1) as f64);
+                let xb = log_start * frac;
+                if xb > 0.0 && xb < log_start {
+                    xs.push(xb);
+                }
+            }
+            let log_min = log_start.ln();
+            let log_span = x_max.ln() - log_min;
+            for k in 0..n_log {
+                let x = if k == 0 {
+                    log_start
+                } else if k + 1 == n_log {
+                    x_max
+                } else {
+                    let frac = (k as f64) / ((n_log - 1) as f64);
+                    (log_min + frac * log_span).exp().clamp_or_lo(log_start, x_max)
+                };
+                xs.push(x);
+            }
+            return xs;
+        }
+    }
+
+    (0..n)
+        .map(|i| {
+            let frac = (i as f64) / ((n - 1) as f64);
+            x_min + frac * (x_max - x_min)
+        })
+        .collect()
+}
+
 /// Sample the fitted curve with pointwise delta-method bands (Bates & Watts 1988;
 /// Seber & Wild 1989): with `g = d f(x) / d theta` and `C = (J^T J)^{-1}`,
 /// confidence band `y +/- t_{df} s sqrt(g^T C g)` and prediction band
@@ -69,11 +144,15 @@ pub(in crate::solver) fn new_observation_inv_weight(scheme: WeightingScheme, x: 
 pub(in crate::solver) fn build_curve_overlay(ctx: &CurveOverlayContext<'_>) -> FittedCurveOverlay {
     let mut data_x_min = f64::INFINITY;
     let mut data_x_max = f64::NEG_INFINITY;
+    let mut min_pos_x = f64::INFINITY;
     for pt in &ctx.ds.points {
         let x0 = pt.x0();
         if x0.is_finite() {
             data_x_min = data_x_min.min(x0);
             data_x_max = data_x_max.max(x0);
+            if x0 > 0.0 {
+                min_pos_x = min_pos_x.min(x0);
+            }
         }
     }
     let x_lo_opt = ctx.solver.plot_x_min.filter(|v| v.is_finite()).or(if data_x_min.is_finite() { Some(data_x_min) } else { None });
@@ -95,12 +174,9 @@ pub(in crate::solver) fn build_curve_overlay(ctx: &CurveOverlayContext<'_>) -> F
         (None, None) => (-1.0, 1.0),
     };
 
-    let use_log = x_min > 0.0 && x_max > x_min && (x_max / x_min) >= 100.0;
-    let log_min = if use_log { x_min.ln() } else { 0.0 };
-    let log_span = if use_log { x_max.ln() - log_min } else { 0.0 };
-
     let n_grid = ctx.solver.curve_overlay_segments.max(2);
-    let mut points = Vec::with_capacity(n_grid);
+    let sample_xs = build_curve_overlay_x_grid(x_min, x_max, min_pos_x, n_grid);
+    let mut points = Vec::with_capacity(sample_xs.len());
     let k = ctx.layout.k_free();
     let p_m = ctx.layout.p_model;
     let mut grad_buf = vec![0.0_f64; p_m];
@@ -119,9 +195,7 @@ pub(in crate::solver) fn build_curve_overlay(ctx: &CurveOverlayContext<'_>) -> F
     let model_ds_idx = ctx.layout.model_ds_index(ctx.ds_local_idx);
     let active_slots = active_cov.map(|cov_u| dataset_active_slots(ctx.layout, cov_u, ctx.ds_local_idx));
 
-    for i in 0..n_grid {
-        let frac = (i as f64) / ((n_grid - 1) as f64);
-        let x = if use_log { (log_min + frac * log_span).exp().clamp_or_lo(x_min, x_max) } else { x_min + frac * (x_max - x_min) };
+    for x in sample_xs {
         let Some(y) = ctx.model.eval(&[x], ctx.ds_params, model_ds_idx) else {
             continue;
         };

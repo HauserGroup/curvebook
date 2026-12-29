@@ -70,7 +70,7 @@ pub(crate) type SegmentTicksWithMultiplier = (Vec<MajorTickEntry>, Vec<f64>, Opt
 
 /// Compute the active linear scientific multiplier exponent (`×10ⁿ`) for a single segment, if any.
 pub(crate) fn active_segment_scientific_multiplier_exp(seg: &ResolvedSegment, tick_format: TickLabelFormat, allow_multiplier: bool) -> Option<i32> {
-    if !allow_multiplier {
+    if !allow_multiplier || seg.zero_dose_anchor {
         return None;
     }
     let mut dummy = Vec::new();
@@ -86,6 +86,15 @@ pub(crate) fn compute_segment_major_ticks_with_multiplier(
     warnings: &mut Vec<ChartWarning>,
     typography: &ExportTypography,
 ) -> SegmentTicksWithMultiplier {
+    if seg.zero_dose_anchor {
+        let mapped = seg
+            .mapping()
+            .map_value(0.0, seg.span_start_pt, seg.span_end_pt)
+            .map(|coord_pt| (0.0, coord_pt, RichText::plain("0")))
+            .into_iter()
+            .collect();
+        return (mapped, Vec::new(), None);
+    }
     let SegmentTickLabelSpec { is_horizontal, tick_angle_deg, tick_format, policy, auto_log_minor_ticks } = *spec;
     let (majors, minors, step) = compute_segment_tick_values_with_step(seg, None, auto_log_minor_ticks, warnings);
 

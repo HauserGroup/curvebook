@@ -720,6 +720,7 @@ fn gap_01_07_major_tick_interval_honored_on_log_prob_scales_and_log10_minor_tick
         major_tick_interval: None,
         minor_ticks_per_interval: 0,
         auto_log_minor_ticks: true,
+        zero_dose_anchor: false,
     }];
     let scene_default_minor = compile_graph(&graph, &doc).unwrap();
     graph.spec.y_axis.segments[0].auto_log_minor_ticks = false;

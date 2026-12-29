@@ -37,6 +37,8 @@ struct SegmentPatch {
     minor_ticks_per_interval: Option<u8>,
     #[serde(default, deserialize_with = "de_some")]
     auto_log_minor_ticks: Option<bool>,
+    #[serde(default, deserialize_with = "de_some")]
+    zero_dose_anchor: Option<bool>,
 }
 
 impl SegmentPatch {
@@ -48,6 +50,7 @@ impl SegmentPatch {
             || self.major_tick_interval.is_some()
             || self.minor_ticks_per_interval.is_some()
             || self.auto_log_minor_ticks.is_some()
+            || self.zero_dose_anchor.is_some()
     }
 
     fn apply(&self, seg: &mut AxisSegment) -> Result<(), EngineError> {
@@ -60,6 +63,7 @@ impl SegmentPatch {
             self.length_share => seg.length_share,
             self.major_tick_interval => seg.major_tick_interval,
             self.minor_ticks_per_interval => seg.minor_ticks_per_interval,
+            self.zero_dose_anchor => seg.zero_dose_anchor,
         );
         if let Some(auto) = self.auto_log_minor_ticks {
             seg.auto_log_minor_ticks = auto;
@@ -123,7 +127,7 @@ pub(super) fn apply_axis_updates(axis: &mut AxisSpec, val: &Value) -> Result<(),
         if patch.segment.any_present() {
             return Err(EngineError::with_code(
                 ErrorCode::BadInput,
-                "cannot combine `segments` with top-level segment fields (`scale`, `min`, `max`, `length_share`, `major_tick_interval`, `minor_ticks_per_interval`)",
+                "cannot combine `segments` with top-level segment fields (`scale`, `min`, `max`, `length_share`, `major_tick_interval`, `minor_ticks_per_interval`, `zero_dose_anchor`)",
             )
             .with_details(json!({ "pointer": "/segments" })));
         }
@@ -138,10 +142,45 @@ pub(super) fn apply_axis_updates(axis: &mut AxisSpec, val: &Value) -> Result<(),
         for (idx, s) in segs_val.iter().enumerate() {
             let seg_patch: SegmentPatch = deserialize_patch(s, "axis segment")?;
             let mut seg = axis.segments.get(idx).cloned().unwrap_or_default();
+            // `AxisSegment::zero_dose_anchor` uses `skip_serializing_if = "Not::not"`, so full
+            // serialized `AxisSpec` payloads omit `zero_dose_anchor: false`. Clear any stale flag
+            // when a replacement segment specifies `scale` or collapses below 2 segments.
+            if seg_patch.zero_dose_anchor.is_none() && (segs_val.len() < 2 || seg_patch.scale.is_some()) {
+                seg.zero_dose_anchor = false;
+            }
             seg_patch.apply(&mut seg)?;
             parsed.push(seg);
         }
         axis.segments = parsed;
+    } else if patch.segment.zero_dose_anchor == Some(true)
+        && patch.segment.scale.is_none()
+        && axis.segments.len() == 1
+        && axis.segments.first().is_some_and(|s| matches!(s.scale, GraphAxisScale::Log10 | GraphAxisScale::Log2 | GraphAxisScale::Ln))
+    {
+        // Convenient one-step shorthand: enabling `zero_dose_anchor: true` on a single-segment log
+        // axis splits it into `[zero_dose_anchor (0.12), existing log segment (0.88)]`.
+        if let Some(mut log_seg) = axis.segments.pop() {
+            log_seg.zero_dose_anchor = false;
+            log_seg.length_share = 0.88;
+            let mut anchor_seg = AxisSegment { scale: GraphAxisScale::Linear, length_share: 0.12, zero_dose_anchor: true, ..AxisSegment::default() };
+            patch.segment.apply(&mut anchor_seg)?;
+            axis.segments = vec![anchor_seg, log_seg];
+            if patch.break_ornament.is_none() {
+                axis.break_ornament = curvebook_doc::BreakOrnament::DoubleSlash;
+            }
+        }
+    } else if patch.segment.zero_dose_anchor == Some(false)
+        && patch.segment.scale.is_none()
+        && axis.segments.len() == 2
+        && axis.segments.first().is_some_and(|s| s.zero_dose_anchor)
+    {
+        // Convenient one-step shorthand: disabling `zero_dose_anchor: false` collapses a
+        // zero-dose-anchor broken axis back to its single logarithmic segment.
+        let mut log_seg = axis.segments.remove(1);
+        log_seg.zero_dose_anchor = false;
+        log_seg.length_share = 1.0;
+        patch.segment.apply(&mut log_seg)?;
+        axis.segments = vec![log_seg];
     } else if let Some(first_seg) = axis.segments.first_mut() {
         patch.segment.apply(first_seg)?;
     }

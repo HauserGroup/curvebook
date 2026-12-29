@@ -184,6 +184,11 @@ pub struct AxisSegment {
     /// minor ticks (`R0.36`).
     #[serde(default = "default_true")]
     pub auto_log_minor_ticks: bool,
+    /// When `true` on `segments[0]` of a broken axis whose `segments[1]` is log-like, reserves
+    /// this segment as a dynamic zero-dose anchor (`[-h, +h]` centered at `0`, single `"0"` tick)
+    /// so exact `X = 0` vehicle/control values can be displayed beside a logarithmic axis (`R33.21`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub zero_dose_anchor: bool,
 }
 
 impl Default for AxisSegment {
@@ -196,6 +201,7 @@ impl Default for AxisSegment {
             major_tick_interval: None,
             minor_ticks_per_interval: 0,
             auto_log_minor_ticks: true,
+            zero_dose_anchor: false,
         }
     }
 }
@@ -254,6 +260,23 @@ impl AxisSpec {
         }
     }
 
+    /// Construct a two-segment broken `Log10` axis with an explicit `X = 0` anchor segment (`R33.21`).
+    ///
+    /// Segment 0 is a `Linear` zero-dose anchor (`length_share: 0.12`, automatic bounds) separated
+    /// by a [`BreakOrnament::DoubleSlash`] gap from Segment 1 (`Log10`, `length_share: 0.88`,
+    /// automatic bounds).
+    #[must_use]
+    pub fn broken_log10_with_zero(title: impl Into<String>) -> Self {
+        Self {
+            segments: vec![
+                AxisSegment { scale: GraphAxisScale::Linear, length_share: 0.12, zero_dose_anchor: true, ..AxisSegment::default() },
+                AxisSegment { scale: GraphAxisScale::Log10, length_share: 0.88, ..AxisSegment::default() },
+            ],
+            break_ornament: BreakOrnament::DoubleSlash,
+            ..Self::linear(title)
+        }
+    }
+
     /// Return `true` when `self` and `other` share the exact same scale transform and segment/break
     /// structure required to belong to the same [`crate::AxisLinkGroup`] (`F5.3`).
     #[must_use]
@@ -262,7 +285,7 @@ impl AxisSpec {
             return false;
         }
         for (a, b) in self.segments.iter().zip(&other.segments) {
-            if a.scale != b.scale {
+            if a.scale != b.scale || a.zero_dose_anchor != b.zero_dose_anchor {
                 return false;
             }
         }
@@ -363,7 +386,39 @@ impl AxisSpec {
         {
             return Err(DocError::InvalidGraphSpec { field: "axis.autolimit_margin", reason: "axis.autolimit_margin fractions must be >= 0" });
         }
-        for seg in &self.segments {
+        for (seg_idx, seg) in self.segments.iter().enumerate() {
+            if seg.zero_dose_anchor {
+                if seg_idx != 0 {
+                    return Err(DocError::InvalidGraphSpec {
+                        field: "axis.segments.zero_dose_anchor",
+                        reason: "axis.segments.zero_dose_anchor is permitted only on segment 0",
+                    });
+                }
+                let Some(next_seg) = self.segments.get(1) else {
+                    return Err(DocError::InvalidGraphSpec {
+                        field: "axis.segments.zero_dose_anchor",
+                        reason: "axis.segments.zero_dose_anchor requires at least 2 axis segments",
+                    });
+                };
+                if seg.scale != GraphAxisScale::Linear {
+                    return Err(DocError::InvalidGraphSpec {
+                        field: "axis.segments.zero_dose_anchor",
+                        reason: "axis.segments.zero_dose_anchor segment must use Linear scale",
+                    });
+                }
+                if seg.min.is_some() || seg.max.is_some() {
+                    return Err(DocError::InvalidGraphSpec {
+                        field: "axis.segments.zero_dose_anchor",
+                        reason: "axis.segments.zero_dose_anchor segment must use automatic min and max bounds",
+                    });
+                }
+                if !matches!(next_seg.scale, GraphAxisScale::Log10 | GraphAxisScale::Log2 | GraphAxisScale::Ln) {
+                    return Err(DocError::InvalidGraphSpec {
+                        field: "axis.segments.zero_dose_anchor",
+                        reason: "axis.segments.zero_dose_anchor requires segment 1 to use a logarithmic scale (Log10, Log2, or Ln)",
+                    });
+                }
+            }
             if let AxisScale::Symlog10 { linthresh } = seg.scale
                 && linthresh <= 0.0
             {
@@ -460,4 +515,27 @@ impl AxisSpec {
         self.validate_titles()?;
         self.validate_geometry_and_bounds()
     }
+}
+
+pub(crate) fn axis_segment_schema() -> crate::schema::SchemaNode {
+    use crate::schema::{bool_schema, integer_schema, nullable_schema, number_schema, object_schema};
+    object_schema(
+        vec![
+            ("min", nullable_schema(number_schema())),
+            ("max", nullable_schema(number_schema())),
+            ("length_share", number_schema()),
+            ("major_tick_interval", nullable_schema(number_schema())),
+            ("minor_ticks_per_interval", integer_schema().with_minimum_i64(0).with_maximum_i64(255)),
+            ("auto_log_minor_ticks", bool_schema()),
+            (
+                "zero_dose_anchor",
+                bool_schema().with_description(
+                    "Reserves segment 0 as a dynamic linear zero-dose anchor beside a logarithmic segment 1 so exact X = 0 values can be plotted.",
+                ),
+            ),
+        ],
+        &[],
+        true,
+    )
+    .with_title("AxisSegment")
 }

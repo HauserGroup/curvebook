@@ -123,6 +123,7 @@ pub(super) fn apply_scale_with_guard(
         state.graph_inspector.guard_confirmed = false;
         return;
     }
+    let mut collapsed_to_zero = false;
     axis_batch.update_validated(|next_axis| {
         if let Some(seg) = next_axis.segments.get_mut(seg_idx) {
             seg.scale = scale;
@@ -133,7 +134,23 @@ pub(super) fn apply_scale_with_guard(
                 seg.max = None;
             }
         }
+        let is_log = matches!(scale, GraphAxisScale::Log10 | GraphAxisScale::Log2 | GraphAxisScale::Ln);
+        if seg_idx == 1 && !is_log && next_axis.segments.first().is_some_and(|s| s.zero_dose_anchor) {
+            if next_axis.segments.len() == 2 {
+                if let Some(mut main_seg) = next_axis.segments.pop() {
+                    main_seg.length_share = 1.0;
+                    main_seg.zero_dose_anchor = false;
+                    next_axis.segments = vec![main_seg];
+                    collapsed_to_zero = true;
+                }
+            } else if let Some(anchor) = next_axis.segments.first_mut() {
+                anchor.zero_dose_anchor = false;
+            }
+        }
     });
+    if collapsed_to_zero {
+        state.graph_inspector.axes_selected_segment = 0;
+    }
 }
 
 /// Selected axis target bundle shared by controls in the Axes tab.
@@ -278,6 +295,7 @@ pub(super) fn render_axes_tab(
     }
 
     // 2. Common Scale Transform (`Linear`, `Log10`, `Log2`, `Ln`)
+    let cur_seg_is_zero_anchor = axis_batch.axis.segments.get(seg_idx).is_some_and(|s| s.zero_dose_anchor);
     let cur_scale = axis_batch.axis.segments.get(seg_idx).map_or(GraphAxisScale::Linear, |s| s.scale);
     ui.add_space(gap);
     studio_dim_label_with_tooltip(ui, tokens, tr(locale, "axes.scale.heading"), tr(locale, "tooltip.studio.axes.scale"));
@@ -287,13 +305,14 @@ pub(super) fn render_axes_tab(
         StudioSegmentedOption::new("inspector.graph.scale.Log2", "Log2", GraphAxisScale::Log2),
         StudioSegmentedOption::new("inspector.graph.scale.Ln", "Ln", GraphAxisScale::Ln),
     ];
+    let anchor_disabled_reason = (ctx_in.enabled && cur_seg_is_zero_anchor).then_some(tr(locale, "studio.disabled.zero_dose_anchor_auto"));
     studio_segmented_patch_row(
         ui,
         &mut StudioCtx::new(tokens, meta),
         &common_scales,
         Some(cur_scale),
-        (Some(tr(locale, "studio.tip.axis_scale")), None),
-        ctx_in.enabled,
+        (Some(tr(locale, "studio.tip.axis_scale")), anchor_disabled_reason),
+        ctx_in.enabled && !cur_seg_is_zero_anchor,
         |chosen_scale| apply_scale_with_guard(target, seg_idx, &mut axis_batch, chosen_scale, state),
     );
 
