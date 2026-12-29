@@ -13,6 +13,7 @@ mod categorical_survival;
 mod descriptive_power_status;
 mod factorial_nested;
 mod oracle;
+mod step5_regressions;
 mod two_group;
 
 use std::collections::BTreeSet;

@@ -38,7 +38,7 @@ pub(super) fn append_results_section(blocks: &mut Vec<ReportBlock>, doc: &Projec
     }
 
     let (_, default_alpha) = effective_report_alpha(doc, res);
-    let mult_threshold = analysis_multiplicity_threshold(&res.analysis.kind);
+    let mult_threshold = analysis_multiplicity_threshold(&res.analysis.kind, default_alpha);
     let is_p_stack = matches!(res.analysis.kind, AnalysisKind::PValueStack(_));
     for tab in &res.tabs {
         if let Some(tbl) = render_result_tab_block(tab, res.analysis.p_value_format, default_alpha, mult_threshold, is_p_stack) {
@@ -55,14 +55,17 @@ pub(super) fn append_results_section(blocks: &mut Vec<ReportBlock>, doc: &Projec
     }
 }
 
-const fn analysis_multiplicity_threshold(kind: &AnalysisKind) -> Option<f64> {
+fn analysis_multiplicity_threshold(kind: &AnalysisKind, default_alpha: f64) -> Option<f64> {
     match kind {
         AnalysisKind::MultipleRowTTests(s) => Some(s.multiplicity.threshold),
-        AnalysisKind::OneWayAnova(s) => Some(s.multiplicity.threshold),
-        AnalysisKind::Ancova(s) => Some(s.multiplicity.threshold),
-        AnalysisKind::FactorialAnova(s) => Some(s.multiplicity.threshold),
-        AnalysisKind::NestedComparison(s) => Some(s.multiplicity.threshold),
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => Some(multiplicity.threshold),
+        AnalysisKind::TwoGroupComparison(s) if s.method.is_one_sample() => Some(s.multiplicity.effective_significance_alpha(default_alpha)),
+        AnalysisKind::OneWayAnova(s) => Some(s.multiplicity.effective_significance_alpha(default_alpha)),
+        AnalysisKind::Ancova(s) => Some(s.multiplicity.effective_significance_alpha(default_alpha)),
+        AnalysisKind::FactorialAnova(s) => Some(s.multiplicity.effective_significance_alpha(default_alpha)),
+        AnalysisKind::NestedComparison(s) => Some(s.multiplicity.effective_significance_alpha(default_alpha)),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) => {
+            Some(multiplicity.effective_significance_alpha(default_alpha))
+        }
         AnalysisKind::PValueStack(s) => Some(s.threshold),
         _ => None,
     }

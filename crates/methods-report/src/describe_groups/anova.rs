@@ -1,32 +1,73 @@
-//! One-way ANOVA, ANCOVA, factorial ANOVA, and nested analysis narratives.
+//! One-way ANOVA and ANCOVA narratives plus shared repeated-measures and post-hoc fallback helpers.
 
 use curvebook_doc::{
-    AncovaSpec, Cell, ChecklistStatus, DataSheet, FactorialAnovaSpec, FactorialComparisonFamilyMode, MixedModelDfMethod, MultiplicityMethod,
-    MultiplicitySpec, NestedAnalysisSpec, OneWayAnovaSpec, OneWayMethod, RemlZeroVariancePolicy, RepeatedMeasuresDesign, ResidualCovariance,
-    ResultCell, ResultSheet, ResultStatus, RmSphericityCorrection, RuntimePValueMethod, SumOfSquaresType, TableArchetype,
+    AncovaSpec, Cell, DataSheet, MixedModelDfMethod, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, ResidualCovariance,
+    ResultSheet, ResultStatus, ResultTabKind, RmSphericityCorrection, RuntimePValueMethod, SumOfSquaresType, TableArchetype,
 };
 
 use super::super::{
-    ReportBlock, TextRun, code, column_title_at, format_exact_float, multiplicity_adjustment_clause, para, plain, push_code_list, push_labeled_code,
+    ReportBlock, TextRun, code, column_title_at, format_exact_float, multiplicity_adjustment_clause, plain, push_code_list, push_labeled_code,
     push_selected_pairs_clause,
 };
 use super::correlation::{describe_dunn_multiplicity_runs, describe_multiplicity_runs, effective_multiplicity_spec, result_has_posthoc_ci};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RmEstimator {
+pub(super) enum RmEstimator {
     None,
     ClassicalBalancedOls,
     CompoundSymmetryReml,
     UnstructuredReml,
+    UnstructuredShrinkageFallback,
     Ar1Reml,
 }
 
 /// Stated instead of the effect sizes when a computed result leaves them blank.
-const UNDEFINED_EFFECT_SIZES: &str = " Effect sizes are undefined and not reported, because the response does not vary.";
+pub(super) const UNDEFINED_EFFECT_SIZES: &str = " Effect sizes are undefined and not reported, because the response does not vary.";
+
+pub(super) fn is_unstructured_shrinkage_fallback(res: &ResultSheet) -> bool {
+    res.tabs.iter().any(|t| {
+        (t.id == "unstructured-reml-covariance" || t.id == "unstructured-reml-correlation")
+            && (t.title.contains("Shrinkage Fallback") || t.title.contains("REML Not Fitted"))
+    }) || res.checklist.iter().any(|c| {
+        c.diagnostic_metric.as_deref().is_some_and(|m| m.contains("REML skipped") || m.contains("shrinkage fallback"))
+            || c.explanation.contains("Unstructured REML was skipped")
+    })
+}
+
+pub(super) fn result_used_dunnett_smm_fallback(res: &ResultSheet) -> bool {
+    res.is_computed_readable()
+        && res.tabs.iter().filter(|t| t.kind == ResultTabKind::MultipleComparisons).any(|t| {
+            t.footnotes.iter().any(|f| f.contains("Studentized Maximum Modulus"))
+                || t.column_headers.iter().any(|h| h.contains("SMM") || h.contains("Studentized Maximum Modulus"))
+        })
+}
+
+pub(super) fn describe_dunnett_smm_fallback_runs(eff_mult: &MultiplicitySpec, has_ci: bool) -> Vec<TextRun> {
+    let thresh = format_exact_float(eff_mult.threshold);
+    let ci_note = if eff_mult.report_confidence_intervals && has_ci { " with simultaneous confidence intervals" } else { "" };
+    multiplicity_adjustment_clause(
+        "Multiple comparisons against the designated control group fell back from exact Dunnett loadings to conservative Studentized Maximum Modulus (SMM) FWER adjustment (non-estimable single-factor contrast correlation structure) at ",
+        false,
+        &thresh,
+        format!("{ci_note}."),
+    )
+    .to_vec()
+}
+
+pub(super) fn describe_posthoc_with_dunnett_fallback(eff_mult: &MultiplicitySpec, res: &ResultSheet, has_ci: bool) -> Vec<TextRun> {
+    if matches!(eff_mult.method, MultiplicityMethod::Dunnett { .. }) && result_used_dunnett_smm_fallback(res) {
+        describe_dunnett_smm_fallback_runs(eff_mult, has_ci)
+    } else {
+        describe_multiplicity_runs(eff_mult, has_ci)
+    }
+}
 
 fn resolve_one_way_rm_estimator(s: &OneWayAnovaSpec, res: &ResultSheet) -> RmEstimator {
     if !matches!(s.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. }) {
         return RmEstimator::None;
+    }
+    if is_unstructured_shrinkage_fallback(res) {
+        return RmEstimator::UnstructuredShrinkageFallback;
     }
     if res.tabs.iter().any(|t| t.id == "ar1-reml" || t.id == "ar1-reml-covariance" || t.id == "ar1-reml-correlation") {
         return RmEstimator::Ar1Reml;
@@ -128,6 +169,9 @@ pub(crate) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, sou
                 RmEstimator::UnstructuredReml => vec![plain(format!(
                     "Strictly positive matched observations were natural-logarithm transformed and analyzed via a mixed-effects REML model with unstructured residual covariance and {df_lbl} degrees of freedom, reporting back-transformed geometric mean ratios."
                 ))],
+                RmEstimator::UnstructuredShrinkageFallback => vec![plain(
+                    "Strictly positive matched observations were natural-logarithm transformed; unstructured residual-covariance REML was skipped due to insufficient subjects or residual degrees of freedom, and a regularized symmetric positive-definite (SPD) moment shrinkage fallback covariance was used with conservative between-subject denominator degrees of freedom (REML AIC/BIC and Kenward-Roger/Satterthwaite degrees of freedom were omitted), reporting back-transformed geometric mean ratios.",
+                )],
                 RmEstimator::CompoundSymmetryReml => vec![plain(format!(
                     "Strictly positive matched observations were natural-logarithm transformed and analyzed via a compound-symmetry mixed-effects REML model with {df_lbl} degrees of freedom, reporting back-transformed geometric mean ratios."
                 ))],
@@ -192,8 +236,11 @@ pub(crate) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, sou
         }
         OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } => {
             let rm_est = resolve_one_way_rm_estimator(s, res);
-            let is_reml = matches!(rm_est, RmEstimator::CompoundSymmetryReml | RmEstimator::UnstructuredReml | RmEstimator::Ar1Reml);
-            if !is_reml || s.compute_effect_sizes {
+            let is_reml_or_shrinkage = matches!(
+                rm_est,
+                RmEstimator::CompoundSymmetryReml | RmEstimator::UnstructuredReml | RmEstimator::UnstructuredShrinkageFallback | RmEstimator::Ar1Reml
+            );
+            if !is_reml_or_shrinkage || s.compute_effect_sizes {
                 runs.push(plain(if has_scalar("Partial eta squared") {
                     " Variance-explained effect size (partial eta-squared) was computed."
                 } else {
@@ -225,20 +272,42 @@ fn describe_rm_one_way_header(s: &OneWayAnovaSpec, res: &ResultSheet, sph_corr: 
         RmEstimator::UnstructuredReml => vec![plain(format!(
             "Matched subject blocks were analyzed via a mixed-effects REML model with unstructured residual covariance and {df_lbl} degrees of freedom."
         ))],
+        RmEstimator::UnstructuredShrinkageFallback => vec![plain(
+            "Unstructured residual-covariance REML was skipped due to insufficient subjects or residual degrees of freedom; matched subject blocks were analyzed using a regularized symmetric positive-definite (SPD) moment shrinkage fallback covariance with conservative between-subject denominator degrees of freedom (REML AIC/BIC and Kenward-Roger/Satterthwaite degrees of freedom were omitted).",
+        )],
         RmEstimator::CompoundSymmetryReml => vec![plain(format!(
             "Matched subject blocks were analyzed via a compound-symmetry mixed-effects REML model with {df_lbl} degrees of freedom."
         ))],
-        RmEstimator::ClassicalBalancedOls | RmEstimator::None => match sph_corr {
-            RmSphericityCorrection::GreenhouseGeisser => vec![plain(
-                "Matched subject blocks were analyzed via classical repeated-measures one-way ANOVA with the Geisser-Greenhouse sphericity correction applied to treatment degrees of freedom (reporting epsilon_GG, epsilon_HF, and Mauchly's sphericity test).",
-            )],
-            RmSphericityCorrection::HuynhFeldt => vec![plain(
-                "Matched subject blocks were analyzed via classical repeated-measures one-way ANOVA with the Huynh-Feldt (1976) sphericity correction applied to treatment degrees of freedom (reporting epsilon_GG, epsilon_HF, and Mauchly's sphericity test).",
-            )],
-            RmSphericityCorrection::None => vec![plain(
-                "Matched subject blocks were analyzed via classical repeated-measures one-way ANOVA assuming compound symmetry / sphericity (with Geisser-Greenhouse and Huynh-Feldt epsilon diagnostics reported).",
-            )],
-        },
+        RmEstimator::ClassicalBalancedOls | RmEstimator::None => {
+            let is_run_blocked = res.tabs.iter().any(|t| t.id == "run-blocked-contrasts" || t.title == "Run-Blocked One-Way ANOVA");
+            if is_run_blocked {
+                let sph_clause = match sph_corr {
+                    RmSphericityCorrection::GreenhouseGeisser => {
+                        "with the Geisser-Greenhouse sphericity correction applied to treatment degrees of freedom (reporting epsilon_GG, epsilon_HF, and Mauchly's sphericity test)"
+                    }
+                    RmSphericityCorrection::HuynhFeldt => {
+                        "with the Huynh-Feldt (1976) sphericity correction applied to treatment degrees of freedom (reporting epsilon_GG, epsilon_HF, and Mauchly's sphericity test)"
+                    }
+                    RmSphericityCorrection::None => {
+                        "assuming compound symmetry / sphericity (with Geisser-Greenhouse and Huynh-Feldt epsilon diagnostics reported)"
+                    }
+                };
+                return vec![plain(format!(
+                    "Technical replicates within each run-condition cell were averaged to one summary mean per run and condition, and analyzed via run-blocked repeated-measures one-way ANOVA {sph_clause}."
+                ))];
+            }
+            match sph_corr {
+                RmSphericityCorrection::GreenhouseGeisser => vec![plain(
+                    "Matched subject blocks were analyzed via classical repeated-measures one-way ANOVA with the Geisser-Greenhouse sphericity correction applied to treatment degrees of freedom (reporting epsilon_GG, epsilon_HF, and Mauchly's sphericity test).",
+                )],
+                RmSphericityCorrection::HuynhFeldt => vec![plain(
+                    "Matched subject blocks were analyzed via classical repeated-measures one-way ANOVA with the Huynh-Feldt (1976) sphericity correction applied to treatment degrees of freedom (reporting epsilon_GG, epsilon_HF, and Mauchly's sphericity test).",
+                )],
+                RmSphericityCorrection::None => vec![plain(
+                    "Matched subject blocks were analyzed via classical repeated-measures one-way ANOVA assuming compound symmetry / sphericity (with Geisser-Greenhouse and Huynh-Feldt epsilon diagnostics reported).",
+                )],
+            }
+        }
     }
 }
 
@@ -260,7 +329,9 @@ fn append_run_blocked_contrast_runs(runs: &mut Vec<TextRun>, mult: &Multiplicity
     runs.push(plain(". "));
     let eff_mult = effective_multiplicity_spec(mult, res);
     match eff_mult.method {
-        MultiplicityMethod::None => runs.push(plain("Their P values and confidence intervals are not adjusted for multiple comparisons.")),
+        MultiplicityMethod::None | MultiplicityMethod::LinearTrend => {
+            runs.push(plain("Their P values and confidence intervals are not adjusted for multiple comparisons."));
+        }
         MultiplicityMethod::TukeyHsd => {
             let ci_note = if eff_mult.report_confidence_intervals && has_ci { " with multiplicity-adjusted confidence intervals" } else { "" };
             runs.extend(multiplicity_adjustment_clause(
@@ -270,7 +341,7 @@ fn append_run_blocked_contrast_runs(runs: &mut Vec<TextRun>, mult: &Multiplicity
                 format!("{ci_note}."),
             ));
         }
-        _ => runs.extend(describe_multiplicity_runs(&eff_mult, has_ci)),
+        _ => runs.extend(describe_posthoc_with_dunnett_fallback(&eff_mult, res, has_ci)),
     }
 }
 
@@ -286,7 +357,7 @@ fn append_one_way_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res
             } else if eff_mult.method == MultiplicityMethod::DunnRankSum && matches!(res.status, ResultStatus::Failed { .. }) {
                 runs.push(plain("The requested nonparametric rank-sum post-hoc procedure is incompatible with ordinary parametric ANOVA."));
             } else {
-                runs.extend(describe_multiplicity_runs(&eff_mult, has_ci));
+                runs.extend(describe_posthoc_with_dunnett_fallback(&eff_mult, res, has_ci));
             }
         }
         OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } => {
@@ -298,7 +369,10 @@ fn append_one_way_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res
                 runs.push(plain(" The requested post-hoc procedure is incompatible with parametric repeated-measures ANOVA."));
                 return;
             }
-            if res.tabs.iter().any(|t| t.id == "run-blocked-contrasts") && eff_mult.method != MultiplicityMethod::LinearTrend {
+            if res.tabs.iter().any(|t| t.id == "run-blocked-contrasts") {
+                if eff_mult.method == MultiplicityMethod::LinearTrend {
+                    runs.push(plain(" A post-hoc test for linear trend across ordered condition means was performed."));
+                }
                 append_run_blocked_contrast_runs(runs, &eff_mult, res, has_ci);
                 return;
             }
@@ -325,7 +399,7 @@ fn append_one_way_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res
                 if paired_non_sphericity {
                     runs.push(plain("Without assuming sphericity, matched-pair difference t contrasts (df = n - 1) were used: "));
                 }
-                runs.extend(describe_multiplicity_runs(&eff_mult, has_ci));
+                runs.extend(describe_posthoc_with_dunnett_fallback(&eff_mult, res, has_ci));
             }
         }
         OneWayMethod::WelchAnova | OneWayMethod::LognormalWelch | OneWayMethod::BrownForsytheAndWelch | OneWayMethod::LognormalWelchBf => {
@@ -402,7 +476,7 @@ pub(crate) fn describe_ancova(s: &AncovaSpec, res: &ResultSheet, source_ds: Opti
         let has_ci = result_has_posthoc_ci(res);
         let eff_mult = effective_multiplicity_spec(&s.multiplicity, res);
         runs.push(plain(" Covariate-adjusted pairwise group comparisons: "));
-        runs.extend(describe_multiplicity_runs(&eff_mult, has_ci));
+        runs.extend(describe_posthoc_with_dunnett_fallback(&eff_mult, res, has_ci));
         append_ancova_control_clause(&mut runs, s, res, source_ds);
     }
     vec![ReportBlock::Paragraph(runs)]
@@ -528,12 +602,12 @@ pub(crate) fn append_welch_posthoc_runs(
             let ci_note = if eff_base.report_confidence_intervals && has_ci { " with multiplicity-adjusted confidence intervals" } else { "" };
             runs.push(plain("Control column for post-hoc comparisons: "));
             runs.push(code(ctrl_name));
-            runs.extend(multiplicity_adjustment_clause(
-                ". Multiple comparisons used unequal-variance Welch t comparisons versus the control group with heteroscedastic Dunnett loadings and Satterthwaite degrees of freedom at ",
-                false,
-                &thresh,
-                format!("{ci_note}."),
-            ));
+            let lead = if result_used_dunnett_smm_fallback(res) {
+                ". Multiple comparisons used unequal-variance Welch t comparisons versus the control group with conservative Studentized Maximum Modulus (SMM) FWER fallback (non-estimable single-factor contrast correlation structure) and Satterthwaite degrees of freedom at "
+            } else {
+                ". Multiple comparisons used unequal-variance Welch t comparisons versus the control group with heteroscedastic Dunnett loadings and Satterthwaite degrees of freedom at "
+            };
+            runs.extend(multiplicity_adjustment_clause(lead, false, &thresh, format!("{ci_note}.")));
         }
         MultiplicityMethod::LinearTrend => {
             runs.push(plain(
@@ -573,7 +647,7 @@ fn append_trimmed_means_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpe
     }
 }
 
-fn append_control_clause(runs: &mut Vec<TextRun>, mult: &MultiplicitySpec, source_ds: Option<&DataSheet>) {
+pub(super) fn append_control_clause(runs: &mut Vec<TextRun>, mult: &MultiplicitySpec, source_ds: Option<&DataSheet>) {
     if let Some(control_column) = mult.effective_control_column() {
         push_labeled_code(runs, " Control column for post-hoc comparisons: ", column_title_at(source_ds, control_column), ".");
     } else if let Some(pairs) = mult.selected_pairs.as_deref() {
@@ -583,497 +657,9 @@ fn append_control_clause(runs: &mut Vec<TextRun>, mult: &MultiplicitySpec, sourc
     }
 }
 
-fn df_method_label(df_method: MixedModelDfMethod) -> &'static str {
+pub(super) fn df_method_label(df_method: MixedModelDfMethod) -> &'static str {
     match df_method {
         MixedModelDfMethod::KenwardRoger => "Kenward-Roger",
         MixedModelDfMethod::Satterthwaite => "Satterthwaite",
     }
-}
-
-fn is_mv_three_way_rm(s: &FactorialAnovaSpec) -> bool {
-    !s.multifactor_columns.is_empty() && s.three_way_rm_factors.is_some_and(|flags| flags.iter().any(|&f| f))
-}
-
-fn reml_hit_zero_boundary(res: &ResultSheet) -> bool {
-    if !res.is_computed_readable() {
-        return true;
-    }
-    let checklist_boundary = res.checklist.iter().any(|c| {
-        c.assumption == "REML convergence and variance boundaries" && matches!(c.status, ChecklistStatus::Info | ChecklistStatus::Warn) && {
-            let lower = c.explanation.to_ascii_lowercase();
-            lower.contains("boundary") || lower.contains("singular") || lower.contains("at zero") || lower.contains("sigma^2 = 0")
-        }
-    });
-    let footnote_boundary = res.tabs.iter().filter(|t| t.id == "mixed-reml").flat_map(|t| t.footnotes.iter()).any(|f| {
-        f.contains("DropZeroRandomTerm policy") || f.contains("LegacyFallback policy") || f.contains("zero boundary") || f.contains("at zero")
-    });
-    checklist_boundary || footnote_boundary
-}
-
-fn resolve_factorial_rm_estimator(s: &FactorialAnovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> RmEstimator {
-    if is_mv_three_way_rm(s) {
-        return RmEstimator::ClassicalBalancedOls;
-    }
-    if s.repeated_measures == RepeatedMeasuresDesign::None || !s.multifactor_columns.is_empty() {
-        return RmEstimator::None;
-    }
-    let has_est_diag = |needle: &str| {
-        res.checklist
-            .iter()
-            .any(|c| c.assumption == "Repeated-measures estimator" && c.diagnostic_metric.as_deref().is_some_and(|m| m.contains(needle)))
-    };
-    if res.tabs.iter().any(|t| t.id == "ar1-reml" || t.id == "ar1-reml-covariance" || t.id == "ar1-reml-correlation") || has_est_diag("AR(1)") {
-        return RmEstimator::Ar1Reml;
-    }
-    if res.tabs.iter().any(|t| t.id == "unstructured-reml-covariance" || t.id == "unstructured-reml-correlation") || has_est_diag("Unstructured") {
-        return RmEstimator::UnstructuredReml;
-    }
-    if res.tabs.iter().any(|t| t.id == "mixed-reml") || has_est_diag("Compound Symmetry") {
-        return RmEstimator::CompoundSymmetryReml;
-    }
-    if res.tabs.iter().any(|t| t.id == "rm-sphericity") || has_est_diag("Classical") {
-        return RmEstimator::ClassicalBalancedOls;
-    }
-    if s.residual_covariance == ResidualCovariance::Ar1 {
-        return RmEstimator::Ar1Reml;
-    }
-    if s.residual_covariance == ResidualCovariance::Unstructured {
-        return RmEstimator::UnstructuredReml;
-    }
-    if s.mixed_effects_reml || s.three_way {
-        return RmEstimator::CompoundSymmetryReml;
-    }
-    if s.fit_reml_on_missing
-        && let Some(TableArchetype::Grouped(grouped)) = source_ds.map(|ds| &ds.archetype)
-        && grouped.has_missing_replicates()
-    {
-        return RmEstimator::CompoundSymmetryReml;
-    }
-    RmEstimator::ClassicalBalancedOls
-}
-
-pub(crate) fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
-    let design_label = if !s.multifactor_columns.is_empty() {
-        let order = if s.formula.is_none() { format!(" (up to order-{} interactions)", s.max_interaction_order) } else { String::new() };
-        format!("multifactor {}-way general linear model{order}", s.multifactor_columns.len())
-    } else if s.three_way {
-        String::from("three-way factorial ANOVA")
-    } else {
-        String::from("two-way factorial ANOVA")
-    };
-    let mv_three_way_rm = is_mv_three_way_rm(s);
-    let rm_label = if mv_three_way_rm {
-        "repeated measures on the specified within-subject factor(s)"
-    } else {
-        match s.repeated_measures {
-            RepeatedMeasuresDesign::None => "no repeated-measures matching (all factors between-subjects)",
-            RepeatedMeasuresDesign::RowFactorMatched => "repeated measures matched across the row factor",
-            RepeatedMeasuresDesign::ColumnFactorMatched => "repeated measures matched across the column factor",
-            RepeatedMeasuresDesign::BothFactorsMatched => "repeated measures matched across both row and column factors",
-        }
-    };
-    let df_lbl = df_method_label(s.df_method);
-    let rm_estimator = resolve_factorial_rm_estimator(s, res, source_ds);
-    let is_reml = matches!(rm_estimator, RmEstimator::UnstructuredReml | RmEstimator::CompoundSymmetryReml | RmEstimator::Ar1Reml);
-    let ss_label = match s.ss_type {
-        // REML fits test every term adjusted for all others, whatever type is requested.
-        SumOfSquaresType::TypeI if !is_reml => "Type I (sequential)",
-        SumOfSquaresType::TypeI | SumOfSquaresType::TypeIII => "Type III (partial / marginal)",
-    };
-    let reml_text = match rm_estimator {
-        RmEstimator::None => String::new(),
-        RmEstimator::Ar1Reml => format!(
-            " Repeated-measures correlations were modeled with a first-order autoregressive AR(1) residual covariance structure (corr = rho^|i-j|) estimated by restricted maximum likelihood (REML) with {df_lbl} degrees of freedom."
-        ),
-        RmEstimator::UnstructuredReml => format!(
-            " Repeated-measures correlations were modeled with an unstructured residual covariance matrix estimated by Cholesky restricted maximum likelihood (REML) with {df_lbl} degrees of freedom."
-        ),
-        RmEstimator::CompoundSymmetryReml => format!(
-            " Repeated-measures mixed-effects restricted maximum likelihood (REML) with compound-symmetry covariance and {df_lbl} degrees of freedom was fitted."
-        ),
-        RmEstimator::ClassicalBalancedOls => String::from(
-            " Complete repeated-measures cells were analyzed using classical balanced repeated-measures ANOVA (OLS) with Mauchly, Greenhouse-Geisser, and Huynh-Feldt sphericity diagnostics.",
-        ),
-    };
-    let mut runs = vec![plain(format!("Factorial comparisons used {design_label} with {ss_label} sums of squares and {rm_label}.{reml_text}"))];
-    if let Some(resp) = s.response_column {
-        push_labeled_code(&mut runs, " Response variable: ", column_title_at(source_ds, resp), ".");
-    }
-    if rm_estimator == RmEstimator::ClassicalBalancedOls
-        && let Some(msg) = match s.sphericity_correction {
-            RmSphericityCorrection::None => None,
-            RmSphericityCorrection::GreenhouseGeisser => {
-                Some(" Repeated-measures F-test P values applied the Greenhouse-Geisser (1959) epsilon sphericity correction.")
-            }
-            RmSphericityCorrection::HuynhFeldt => {
-                Some(" Repeated-measures F-test P values applied the Huynh-Feldt / Lecoutre epsilon sphericity correction.")
-            }
-        }
-    {
-        runs.push(plain(msg));
-    }
-    if rm_estimator == RmEstimator::CompoundSymmetryReml
-        && let Some(msg) = match s.reml_zero_variance_policy {
-            RemlZeroVariancePolicy::BoundAtZero => None,
-            RemlZeroVariancePolicy::Unbounded => Some(" REML random-effect variance components were estimated without a lower zero bound."),
-            RemlZeroVariancePolicy::DropZeroRandomTerm if reml_hit_zero_boundary(res) => {
-                Some(" Zero random-effect variance components in REML were dropped and the reduced model was refitted.")
-            }
-            RemlZeroVariancePolicy::LegacyFallback if reml_hit_zero_boundary(res) => {
-                Some(" REML zero-variance boundary fits fell back to ordinary OLS fixed-effects ANOVA.")
-            }
-            RemlZeroVariancePolicy::DropZeroRandomTerm | RemlZeroVariancePolicy::LegacyFallback => None,
-        }
-    {
-        runs.push(plain(msg));
-    }
-    if let Some(flags) = s.three_way_rm_factors {
-        runs.push(plain(format!(
-            " Explicit three-way repeated-measures topology flags [factor_0={}, factor_1={}, factor_2={}] were applied.",
-            flags[0], flags[1], flags[2]
-        )));
-    }
-    append_fitted_terms(&mut runs, s, res);
-    let mode_uses_factor_target = factorial_mode_uses_factor_target(s.comparison_family_mode);
-    append_factorial_family_mode_run(&mut runs, s, mode_uses_factor_target);
-    for (enabled, msg) in [
-        (s.swap_direction, " Pairwise contrast direction was reversed (B - A)."),
-        (
-            s.heteroscedasticity_test,
-            " Residual heteroscedasticity was assessed via Spearman rank correlation of |residual| against predicted values.",
-        ),
-        (s.emit_consolidated_data_tab, " A consolidated tidy data tab was emitted."),
-    ] {
-        if enabled {
-            runs.push(plain(msg));
-        }
-    }
-    if s.compute_effect_sizes {
-        let eta_cell = |t: &curvebook_doc::ResultTab| {
-            let col = t.column_headers.iter().position(|h| h == "Partial eta squared")?;
-            Some(t.rows.iter().any(|row| matches!(row.get(col), Some(ResultCell::Number { .. }))))
-        };
-        let undefined = res.is_computed_readable() && res.tabs.iter().find_map(eta_cell) == Some(false);
-        runs.push(plain(if undefined {
-            UNDEFINED_EFFECT_SIZES
-        } else if is_reml {
-            " Effect sizes are not reported for REML mixed-effects fits."
-        } else {
-            " Partial eta-squared and eta-squared effect sizes were calculated."
-        }));
-    }
-    append_factorial_posthoc_runs(&mut runs, s, res, source_ds, mode_uses_factor_target);
-    para(runs)
-}
-
-const fn factorial_mode_uses_factor_target(mode: FactorialComparisonFamilyMode) -> bool {
-    matches!(
-        mode,
-        FactorialComparisonFamilyMode::Standard | FactorialComparisonFamilyMode::TwoFactorFamilies | FactorialComparisonFamilyMode::PerSliceFamilies
-    )
-}
-
-fn append_factorial_family_mode_run(runs: &mut Vec<TextRun>, s: &FactorialAnovaSpec, mode_uses_factor_target: bool) {
-    let has_single_target_factor = s.multiplicity.method != MultiplicityMethod::None
-        && mode_uses_factor_target
-        && (s.multiplicity.effective_control_column().is_some() || s.multiplicity.selected_pairs.is_some() || s.all_pairs_factor.is_some());
-    match s.comparison_family_mode {
-        FactorialComparisonFamilyMode::Standard => {}
-        FactorialComparisonFamilyMode::CellsDifferingByOneFactor => {
-            runs.push(plain(" Post-hoc comparisons restricted contrasts to cell means differing in one factor level."));
-        }
-        FactorialComparisonFamilyMode::PerSliceFamilies => {
-            runs.push(plain(" Post-hoc multiplicity correction partitioned comparisons into per-slice simple-effect families."));
-        }
-        FactorialComparisonFamilyMode::TwoFactorFamilies => {
-            if has_single_target_factor {
-                runs.push(plain(" Post-hoc multiplicity correction pooled simple-effect comparisons for the targeted factor into a single family."));
-            } else {
-                runs.push(plain(" Post-hoc multiplicity correction partitioned comparisons into two-factor marginal families."));
-            }
-        }
-        FactorialComparisonFamilyMode::SingleGrandFamily => {
-            runs.push(plain(" Post-hoc multiplicity correction pooled all contrasts into a single grand family."));
-        }
-        FactorialComparisonFamilyMode::PreselectedPairs => {
-            runs.push(plain(format!(" Post-hoc comparisons evaluated {} preselected cell pair(s).", s.preselected_pairs.len())));
-        }
-    }
-}
-
-fn append_factorial_posthoc_runs(
-    runs: &mut Vec<TextRun>,
-    s: &FactorialAnovaSpec,
-    res: &ResultSheet,
-    source_ds: Option<&DataSheet>,
-    mode_uses_factor_target: bool,
-) {
-    runs.push(plain(" "));
-    if s.multiplicity.method == MultiplicityMethod::None {
-        runs.push(plain("Post-hoc pairwise comparisons were not requested (none computed)."));
-        return;
-    }
-    let eff_mult = effective_multiplicity_spec(&s.multiplicity, res);
-    runs.extend(describe_multiplicity_runs(&eff_mult, result_has_posthoc_ci(res)));
-    if !mode_uses_factor_target {
-        return;
-    }
-    if !s.multifactor_columns.is_empty()
-        && let Some(TableArchetype::MultipleVariables(mv)) = source_ds.map(|ds| &ds.archetype)
-    {
-        append_mv_factorial_control_clause(runs, s, mv, &res.analysis.level_numbering);
-    } else if let Some(ctrl_idx) = s.multiplicity.effective_control_column() {
-        append_grouped_factorial_control_clause(runs, s, ctrl_idx, res, source_ds);
-    } else if let Some(pairs) = s.multiplicity.selected_pairs.as_deref() {
-        let is_three_way =
-            s.three_way || matches!(source_ds.map(|ds| &ds.archetype), Some(TableArchetype::Grouped(g)) if g.three_way_grouping.is_some());
-        let factor_desc = match (is_three_way, s.control_factor) {
-            (false, Some(0)) | (true, Some(2)) => "row-factor",
-            (false, Some(1)) => "column-factor",
-            _ => "factor",
-        };
-        runs.push(plain(format!(" Planned pairwise comparisons evaluated {} selected {factor_desc} pair(s).", pairs.len())));
-    } else if let Some(target_f) = s.all_pairs_factor {
-        append_grouped_factorial_all_pairs_target_clause(runs, s, target_f, source_ds);
-    }
-}
-
-/// Name the terms of the fitted model when they are not simply all main effects and interactions.
-fn append_fitted_terms(runs: &mut Vec<TextRun>, s: &FactorialAnovaSpec, res: &ResultSheet) {
-    let reduced_order = s.multifactor_columns.is_empty() && s.max_interaction_order < if s.three_way { 3 } else { 2 };
-    if s.formula.is_none() && !reduced_order {
-        return;
-    }
-    let terms: Vec<String> = if res.is_computed_readable() {
-        res.scalars.iter().filter_map(|sc| sc.key.strip_suffix(": F")).map(String::from).collect()
-    } else {
-        Vec::new()
-    };
-    if !terms.is_empty() {
-        runs.push(plain(" The fitted model contained only these terms: "));
-        push_code_list(runs, terms);
-        runs.push(plain("."));
-    } else if s.formula.is_some() {
-        runs.push(plain(" An explicit model formula selects the main effects and interactions in the model."));
-    }
-}
-
-fn extract_executed_factorial_control_target(res: &ResultSheet) -> Option<(usize, String)> {
-    if !res.is_computed_readable() {
-        return None;
-    }
-    for tab in &res.tabs {
-        let target_f = if tab.id == "multiple-comparisons-factor-a" {
-            Some(0)
-        } else if tab.id == "multiple-comparisons-factor-b" {
-            Some(1)
-        } else if let Some(rest) = tab.id.strip_prefix("multiple-comparisons-factor-") {
-            rest.parse::<usize>().ok().and_then(|n| n.checked_sub(1))
-        } else if let Some(rest) = tab.id.strip_prefix("multiple-comparisons-family-factor-") {
-            rest.parse::<usize>().ok().and_then(|n| n.checked_sub(1))
-        } else if let Some(rest) = tab.id.strip_prefix("multiple-comparisons-per-slice-factor-") {
-            rest.parse::<usize>().ok().and_then(|n| n.checked_sub(1))
-        } else {
-            None
-        };
-        let Some(f_idx) = target_f else {
-            continue;
-        };
-        for note in &tab.footnotes {
-            if let Some(after) = note.split_once("against control level `").map(|(_, r)| r)
-                && let Some((lbl, _)) = after.rsplit_once("` (index ")
-            {
-                return Some((f_idx, lbl.to_owned()));
-            }
-            if let Some(after) = note.split_once(" against `").map(|(_, r)| r)
-                && let Some((lbl, _)) = after.rsplit_once('`')
-            {
-                return Some((f_idx, lbl.to_owned()));
-            }
-        }
-    }
-    None
-}
-
-fn append_grouped_factorial_control_clause(
-    runs: &mut Vec<TextRun>,
-    s: &FactorialAnovaSpec,
-    ctrl_idx: usize,
-    res: &ResultSheet,
-    source_ds: Option<&DataSheet>,
-) {
-    // CB-1555: Prefer the exact resolved factor & control label recorded on the computed result
-    // sheet (after dropping blank rows and applying 3-way factor order). When uncomputed and
-    // `control_factor` is `None`, emit no clause rather than guessing from raw table dimensions.
-    let is_three_way = s.three_way;
-    if let Some((target_f, ctrl_lbl)) = extract_executed_factorial_control_target(res) {
-        if is_three_way {
-            match target_f {
-                2 => push_labeled_code(runs, " Control row-factor level for post-hoc comparisons: ", ctrl_lbl, "."),
-                f => push_labeled_code(runs, &format!(" Control factor-{} level for post-hoc comparisons: ", f + 1), ctrl_lbl, "."),
-            }
-        } else {
-            match target_f {
-                0 => push_labeled_code(runs, " Control row-factor level for post-hoc comparisons: ", ctrl_lbl, "."),
-                1 => push_labeled_code(runs, " Control column-factor level for post-hoc comparisons: ", ctrl_lbl, "."),
-                f => push_labeled_code(runs, &format!(" Control factor-{} level for post-hoc comparisons: ", f + 1), ctrl_lbl, "."),
-            }
-        }
-        return;
-    }
-
-    match s.control_factor {
-        Some(0) if !is_three_way => {
-            let ctrl_lbl = match source_ds.map(|ds| &ds.archetype) {
-                Some(TableArchetype::Grouped(g)) => {
-                    g.row_titles.get(ctrl_idx).filter(|t| !t.trim().is_empty()).cloned().unwrap_or_else(|| format!("Row {}", ctrl_idx + 1))
-                }
-                _ => format!("Level {}", ctrl_idx + 1),
-            };
-            push_labeled_code(runs, " Control row-factor level for post-hoc comparisons: ", ctrl_lbl, ".");
-        }
-        Some(1) if !is_three_way => {
-            push_labeled_code(runs, " Control column-factor level for post-hoc comparisons: ", column_title_at(source_ds, ctrl_idx), ".");
-        }
-        Some(f) => runs.push(plain(format!(" Control level {} targeted factor {}.", ctrl_idx + 1, f + 1))),
-        None => {}
-    }
-}
-
-fn append_grouped_factorial_all_pairs_target_clause(runs: &mut Vec<TextRun>, s: &FactorialAnovaSpec, target_f: usize, source_ds: Option<&DataSheet>) {
-    let is_three_way = s.three_way || matches!(source_ds.map(|ds| &ds.archetype), Some(TableArchetype::Grouped(g)) if g.three_way_grouping.is_some());
-    let prefix = if s.comparison_family_mode == FactorialComparisonFamilyMode::Standard {
-        " All-pairwise marginal-mean comparisons targeted"
-    } else {
-        " Simple-effect comparisons targeted"
-    };
-    let factor_desc: String = if is_three_way {
-        match (target_f, source_ds.map(|ds| &ds.archetype)) {
-            (0, Some(TableArchetype::Grouped(g))) => g
-                .three_way_grouping
-                .as_ref()
-                .map(|t| t.factor_1_name.trim())
-                .filter(|n| !n.is_empty())
-                .map_or_else(|| String::from("Factor A"), str::to_owned),
-            (1, Some(TableArchetype::Grouped(g))) => g
-                .three_way_grouping
-                .as_ref()
-                .map(|t| t.factor_2_name.trim())
-                .filter(|n| !n.is_empty())
-                .map_or_else(|| String::from("Factor B"), str::to_owned),
-            (2, _) => String::from("the row factor"),
-            _ => String::from("the selected factor"),
-        }
-    } else {
-        match target_f {
-            0 => String::from("the row factor"),
-            1 => String::from("the column factor"),
-            _ => String::from("the selected factor"),
-        }
-    };
-    runs.push(plain(format!("{prefix} {factor_desc} (factor {}).", target_f + 1)));
-}
-
-fn append_mv_factorial_control_clause(
-    runs: &mut Vec<TextRun>,
-    s: &FactorialAnovaSpec,
-    mv: &curvebook_doc::MultipleVariablesTable,
-    numbering: &[curvebook_doc::LevelNumbering],
-) {
-    let factor_levels: Vec<Vec<String>> = s
-        .multifactor_columns
-        .iter()
-        .enumerate()
-        .map(|(factor, &col_idx)| {
-            // The stored numbers count the stored numbering.
-            if let Some(stored) = numbering.get(factor).filter(|n| n.columns == [col_idx]) {
-                return stored.labels();
-            }
-            mv.variables
-                .get(col_idx)
-                .map(|var| var.ordered_levels_with(&var.level_order).into_iter().map(|lv| lv.level).collect())
-                .unwrap_or_default()
-        })
-        .collect();
-
-    if let Some(ctrl_idx) = s.multiplicity.effective_control_column() {
-        let (target_f, ctrl_lbl) = if let Some(f) = s.control_factor {
-            let lbl = factor_levels.get(f).and_then(|lv| lv.get(ctrl_idx)).cloned().unwrap_or_else(|| format!("Level {}", ctrl_idx + 1));
-            (f, lbl)
-        } else if let Some((f, lbl)) =
-            factor_levels.iter().enumerate().find_map(|(f, lv)| (lv.len() >= 2).then(|| lv.get(ctrl_idx).cloned().map(|lbl| (f, lbl))).flatten())
-        {
-            (f, lbl)
-        } else {
-            (0, format!("Level {}", ctrl_idx + 1))
-        };
-        push_labeled_code(runs, &format!(" Control factor-{} level for post-hoc comparisons: ", target_f + 1), ctrl_lbl, ".");
-    } else if let Some(pairs) = s.multiplicity.selected_pairs.as_deref() {
-        let (target_f, levels) = if let Some(f) = s.control_factor {
-            (Some(f), factor_levels.get(f))
-        } else if let Some((f, lv)) =
-            factor_levels.iter().enumerate().find(|(_, lv)| lv.len() >= 2 && pairs.iter().all(|&(a, b)| lv.get(a).is_some() && lv.get(b).is_some()))
-        {
-            (Some(f), Some(lv))
-        } else {
-            (None, None)
-        };
-        let factor_desc = target_f.map_or_else(|| String::from("factor"), |f| format!("factor-{}", f + 1));
-        push_selected_pairs_clause(
-            runs,
-            format!(" Planned pairwise comparisons evaluated {} selected {factor_desc} pair(s): ", pairs.len()),
-            pairs,
-            |idx| levels.and_then(|lv| lv.get(idx)).cloned().unwrap_or_else(|| format!("Level {}", idx + 1)),
-        );
-    } else if let Some(target_f) = s.all_pairs_factor {
-        let prefix = if s.comparison_family_mode == FactorialComparisonFamilyMode::Standard {
-            " All-pairwise marginal-mean comparisons targeted"
-        } else {
-            " Simple-effect comparisons targeted"
-        };
-        if let Some(title) = s.multifactor_columns.get(target_f).and_then(|&c| mv.variables.get(c)).map(|v| v.title.trim()).filter(|t| !t.is_empty())
-        {
-            push_labeled_code(runs, &format!("{prefix} factor "), title.to_owned(), &format!(" (factor {}).", target_f + 1));
-        } else {
-            runs.push(plain(format!("{prefix} factor {}.", target_f + 1)));
-        }
-    }
-}
-
-pub(crate) fn describe_nested(s: &NestedAnalysisSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
-    let test_name = if s.two_group_t_test { "nested hierarchical t-test" } else { "nested hierarchical one-way ANOVA" };
-    let df_lbl = df_method_label(s.df_method);
-    let mut runs = vec![plain(format!(
-        "Subcolumn technical/biological replicates nested within clusters were analyzed via a {test_name} (mixed-effects REML variance decomposition of cluster vs. residual variance with {df_lbl} denominator degrees of freedom). "
-    ))];
-    if s.two_group_t_test {
-        runs.push(plain("Post-hoc pairwise comparisons were not computed because the nested t-test compares only two groups."));
-        return vec![ReportBlock::Paragraph(runs)];
-    }
-    if s.multiplicity.method == MultiplicityMethod::None {
-        runs.push(plain("Post-hoc pairwise comparisons were not requested (none computed)."));
-        return vec![ReportBlock::Paragraph(runs)];
-    }
-    let has_posthoc_tab = res.tabs.iter().any(|t| t.id == "multiple-comparisons" || t.id == "linear-trend");
-    let fewer_than_three = if res.is_computed_readable() {
-        !has_posthoc_tab
-    } else if let Some(ds) = source_ds {
-        let count = if res.analysis.selected_data_sets.is_empty() { ds.archetype.column_count() } else { res.analysis.selected_data_sets.len() };
-        count < 3
-    } else {
-        false
-    };
-    if fewer_than_three {
-        runs.push(plain("Post-hoc pairwise comparisons were not computed because fewer than three groups were analyzed."));
-    } else if s.multiplicity.method == MultiplicityMethod::LinearTrend {
-        runs.push(plain("A post-hoc test for linear trend across ordered group means was performed."));
-    } else {
-        append_control_clause(&mut runs, &s.multiplicity, source_ds);
-        if s.multiplicity.effective_control_column().is_some() || s.multiplicity.selected_pairs.is_some() {
-            runs.push(plain(" "));
-        }
-        let eff_mult = effective_multiplicity_spec(&s.multiplicity, res);
-        runs.extend(describe_multiplicity_runs(&eff_mult, result_has_posthoc_ci(res)));
-    }
-    vec![ReportBlock::Paragraph(runs)]
 }

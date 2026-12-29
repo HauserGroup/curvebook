@@ -2,8 +2,8 @@
 
 use curvebook_chart::{infer_nested_replicate_noun, infer_nested_unit_noun, nested_graph_unit_summary, pluralize_nested_noun};
 use curvebook_doc::{
-    Cell, DataSetColumn, DataSheet, ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting, ProjectDocument, ResultSheet,
-    SubcolumnMode, TableArchetype,
+    AnalysisKind, AnalysisSpec, Cell, DataSetColumn, DataSheet, ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting,
+    ProjectDocument, ResultSheet, SubcolumnMode, TableArchetype,
 };
 
 use super::{ReportBlock, TextRun, bullet_kv, column_title_at, format_exact_float, plain};
@@ -16,7 +16,7 @@ pub(super) fn build_manuscript_sample_size_paragraph(doc: &ProjectDocument, res:
         sentences.push(paired_observations_sentence(acc));
     } else {
         if let Some(ds) = source_ds
-            && let Some(summary) = describe_manuscript_sample_sizes(ds, &res.analysis.selected_data_sets)
+            && let Some(summary) = describe_manuscript_sample_sizes(ds, &res.analysis)
         {
             sentences.push(summary);
         }
@@ -176,6 +176,39 @@ fn selected_indices(total: usize, selected: &[usize]) -> Vec<usize> {
     if selected.is_empty() { (0..total).collect() } else { selected.iter().copied().filter(|&i| i < total).collect() }
 }
 
+/// Return the effective column indices analyzed by `spec` on `ds`.
+///
+/// One-sample tests (`OneSampleT`, `OneSampleWilcoxon`, `OneSampleRatioT`) on `ColumnTable` (raw
+/// or pre-summarized) with empty `selected_data_sets` execute on column 0 only, and on
+/// `MultipleVariablesTable` execute on `mv_response_column` (or the first numeric response column
+/// when `selected_data_sets` is empty) (`crates/stats/src/two_group/sheet/{mod,extract}.rs`), so
+/// both Study Context and manuscript sample-size summaries must report only the analyzed column(s).
+pub(super) fn effective_analyzed_column_indices(ds: &DataSheet, spec: &AnalysisSpec) -> Vec<usize> {
+    if let AnalysisKind::TwoGroupComparison(tg) = &spec.kind
+        && tg.method.is_one_sample()
+    {
+        match &ds.archetype {
+            TableArchetype::Column(t) if spec.selected_data_sets.is_empty() => {
+                return if t.data_sets.is_empty() { Vec::new() } else { vec![0] };
+            }
+            TableArchetype::MultipleVariables(mv) => {
+                if let Some(r_col) = tg.mv_response_column {
+                    return if r_col < mv.variables.len() { vec![r_col] } else { Vec::new() };
+                }
+                if spec.selected_data_sets.is_empty() {
+                    return mv
+                        .variables
+                        .iter()
+                        .position(|v| !matches!(v.role, curvebook_doc::VariableRole::Categorical | curvebook_doc::VariableRole::Label))
+                        .map_or_else(Vec::new, |i| vec![i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    selected_indices(ds.archetype.column_count(), &spec.selected_data_sets)
+}
+
 fn describe_xy_sample_sizes(ds: &DataSheet, t: &curvebook_doc::XyTable, selected: &[usize]) -> Option<String> {
     let items: Vec<(String, usize)> = selected_indices(t.data_sets.len(), selected)
         .into_iter()
@@ -202,10 +235,13 @@ fn sum_non_negative_first_subcol(cols: &[DataSetColumn], indices: &[usize]) -> f
         .sum()
 }
 
-fn describe_manuscript_sample_sizes(ds: &DataSheet, selected: &[usize]) -> Option<String> {
+fn describe_manuscript_sample_sizes(ds: &DataSheet, spec: &AnalysisSpec) -> Option<String> {
+    let eff_indices = effective_analyzed_column_indices(ds, spec);
+    let selected = eff_indices.as_slice();
     let column_counts = |cols: &[DataSetColumn], mode: SubcolumnMode| -> Option<String> {
-        let items: Vec<(String, usize)> = selected_indices(cols.len(), selected)
-            .into_iter()
+        let items: Vec<(String, usize)> = selected
+            .iter()
+            .copied()
             .filter_map(|idx| cols.get(idx).map(|c| (column_title_at(Some(ds), idx), count_column_observations(c, mode))))
             .collect();
         format_named_sample_counts("Sample sizes", "groups", &items)
@@ -215,8 +251,9 @@ fn describe_manuscript_sample_sizes(ds: &DataSheet, selected: &[usize]) -> Optio
         TableArchetype::Grouped(t) => column_counts(&t.data_sets, t.subcolumn_mode),
         TableArchetype::Xy(t) => describe_xy_sample_sizes(ds, t, selected),
         TableArchetype::Survival(t) => {
-            let items: Vec<(String, usize)> = selected_indices(t.cohorts.len(), selected)
-                .into_iter()
+            let items: Vec<(String, usize)> = selected
+                .iter()
+                .copied()
                 .filter_map(|idx| {
                     let cohort = t.cohorts.get(idx)?;
                     let n = cohort
@@ -238,7 +275,7 @@ fn describe_manuscript_sample_sizes(ds: &DataSheet, selected: &[usize]) -> Optio
             let mut parts = Vec::new();
             let mut total_units = 0_usize;
             let mut total_reps = 0_usize;
-            for idx in selected_indices(t.groups.len(), selected) {
+            for &idx in selected {
                 if let Some(group) = t.groups.get(idx) {
                     let n_sub = group.cells.first().map_or(0, Vec::len);
                     let mut units = 0_usize;
@@ -268,20 +305,18 @@ fn describe_manuscript_sample_sizes(ds: &DataSheet, selected: &[usize]) -> Optio
             }
         }
         TableArchetype::Contingency(t) => {
-            let indices = selected_indices(t.data_sets.len(), selected);
-            let total = sum_non_negative_first_subcol(&t.data_sets, &indices);
+            let total = sum_non_negative_first_subcol(&t.data_sets, selected);
             (total > 0.0).then(|| {
                 format!(
                     "The contingency table comprised {} x {} cells (total count N = {}).",
                     t.row_count(),
-                    indices.len(),
+                    selected.len(),
                     format_exact_float(total)
                 )
             })
         }
         TableArchetype::PartsOfWhole(t) => {
-            let indices = selected_indices(t.data_sets.len(), selected);
-            let total = sum_non_negative_first_subcol(&t.data_sets, &indices);
+            let total = sum_non_negative_first_subcol(&t.data_sets, selected);
             (total > 0.0).then(|| format!("The dataset comprised {} categories (total N = {}).", t.row_count(), format_exact_float(total)))
         }
         TableArchetype::MultipleVariables(t) => {
