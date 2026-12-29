@@ -133,6 +133,10 @@ fn is_xy_temporal_x_warning(warning: &curvebook_format::ImportWarning) -> bool {
 
 fn apply_xy_temporal_x_handling(ds: &mut DataSheet, convert_unit: Option<XTimeUnit>, warnings: &mut Vec<String>) -> Result<(), EngineError> {
     if ds.kind() != TableKind::Xy {
+        if convert_unit.is_some() {
+            return Err(bad_input("`convert_x_time_unit` is only supported when importing into an XY table")
+                .with_details(json!({ "pointer": "/convert_x_time_unit" })));
+        }
         return Ok(());
     }
     if let Some(unit) = convert_unit {

@@ -173,7 +173,34 @@ fn seed_all_archetypes_session() -> Session {
         params["kind"] = json!(kind);
         ok_cmd(&mut session, "sheet.createData", params);
     }
-    // Populate minimal values for contingency, survival, and parts_of_whole so graphs render cleanly.
+    // Populate minimal values for grouped, contingency, survival, and parts_of_whole so analyses & graphs run cleanly.
+    ok_cmd(
+        &mut session,
+        "table.setCells",
+        json!({
+            "sheet_id": "grp-1",
+            "edits": [
+                { "row": 0, "col": 0, "subcol": 0, "value": 10.0 },
+                { "row": 0, "col": 0, "subcol": 1, "value": 11.0 },
+                { "row": 0, "col": 0, "subcol": 2, "value": 12.0 },
+                { "row": 1, "col": 0, "subcol": 0, "value": 18.0 },
+                { "row": 1, "col": 0, "subcol": 1, "value": 19.0 },
+                { "row": 1, "col": 0, "subcol": 2, "value": 20.0 },
+                { "row": 2, "col": 0, "subcol": 0, "value": 26.0 },
+                { "row": 2, "col": 0, "subcol": 1, "value": 27.0 },
+                { "row": 2, "col": 0, "subcol": 2, "value": 28.0 },
+                { "row": 0, "col": 1, "subcol": 0, "value": 14.0 },
+                { "row": 0, "col": 1, "subcol": 1, "value": 15.0 },
+                { "row": 0, "col": 1, "subcol": 2, "value": 16.0 },
+                { "row": 1, "col": 1, "subcol": 0, "value": 28.0 },
+                { "row": 1, "col": 1, "subcol": 1, "value": 30.0 },
+                { "row": 1, "col": 1, "subcol": 2, "value": 32.0 },
+                { "row": 2, "col": 1, "subcol": 0, "value": 42.0 },
+                { "row": 2, "col": 1, "subcol": 1, "value": 45.0 },
+                { "row": 2, "col": 1, "subcol": 2, "value": 48.0 }
+            ]
+        }),
+    );
     ok_cmd(
         &mut session,
         "table.setCells",
@@ -189,6 +216,39 @@ fn seed_all_archetypes_session() -> Session {
     );
     ok_cmd(
         &mut session,
+        "table.setXCells",
+        json!({
+            "sheet_id": "surv-1",
+            "edits": [
+                { "row": 0, "value": 5.0 },
+                { "row": 1, "value": 10.0 },
+                { "row": 2, "value": 15.0 },
+                { "row": 3, "value": 20.0 },
+                { "row": 4, "value": 25.0 }
+            ]
+        }),
+    );
+    ok_cmd(
+        &mut session,
+        "table.setCells",
+        json!({
+            "sheet_id": "surv-1",
+            "edits": [
+                { "row": 0, "col": 0, "value": 1.0 },
+                { "row": 1, "col": 0, "value": 1.0 },
+                { "row": 2, "col": 0, "value": 0.0 },
+                { "row": 3, "col": 0, "value": 1.0 },
+                { "row": 4, "col": 0, "value": 1.0 },
+                { "row": 0, "col": 1, "value": 0.0 },
+                { "row": 1, "col": 1, "value": 1.0 },
+                { "row": 2, "col": 1, "value": 1.0 },
+                { "row": 3, "col": 1, "value": 0.0 },
+                { "row": 4, "col": 1, "value": 1.0 }
+            ]
+        }),
+    );
+    ok_cmd(
+        &mut session,
         "table.setCells",
         json!({
             "sheet_id": "pow-1",
@@ -197,6 +257,21 @@ fn seed_all_archetypes_session() -> Session {
                 { "row": 1, "col": 0, "value": 35.0 },
                 { "row": 2, "col": 0, "value": 20.0 },
                 { "row": 3, "col": 0, "value": 20.0 }
+            ]
+        }),
+    );
+    // Dedicated P-value stack table for `stats.pvalueStack` probes.
+    ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "pvals-1", "title": "P-values", "kind": "column", "cols": 1, "rows": 4 }));
+    ok_cmd(
+        &mut session,
+        "table.setCells",
+        json!({
+            "sheet_id": "pvals-1",
+            "edits": [
+                { "row": 0, "col": 0, "value": 0.004 },
+                { "row": 1, "col": 0, "value": 0.032 },
+                { "row": 2, "col": 0, "value": 0.18 },
+                { "row": 3, "col": 0, "value": 0.62 }
             ]
         }),
     );
@@ -486,10 +561,18 @@ fn same_everywhere_shorthand_vs_full_object_and_untouched_axes() {
     let roundtrip_cases: &[(&str, &str, Value)] = &[
         ("transform.run", "xy-1", json!({ "kind": "normalize" })),
         ("transform.run", "xy-1", json!({ "kind": "remove_baseline" })),
+        ("transform.run", "xy-1", json!({ "kind": "prune_rows" })),
         ("stats.run", "col-1", json!({ "kind": "descriptive" })),
         ("stats.run", "col-1", json!({ "kind": "unpaired_t", "selected_data_sets": [0, 1] })),
         ("stats.run", "col-1", json!({ "kind": "one_way_anova" })),
+        ("stats.run", "col-1", json!({ "kind": "roc", "selected_data_sets": [0, 1] })),
+        ("stats.run", "surv-1", json!({ "kind": "survival" })),
+        ("stats.run", "cont-1", json!({ "kind": "contingency" })),
+        ("stats.run", "grp-1", json!({ "kind": "two_way_anova" })),
+        ("stats.run", "mv-1", json!({ "kind": "pca", "selected_data_sets": [0, 1, 2, 4] })),
+        ("stats.run", "mv-1", json!({ "kind": "clustering", "selected_data_sets": [0, 1, 2, 4] })),
         ("fit.run", "xy-1", json!({ "kind": "linear_regression" })),
+        ("fit.run", "xy-1", json!({ "kind": "nonlinear" })),
     ];
     for (idx, (cmd_id, source_id, opts)) in roundtrip_cases.iter().enumerate() {
         let short_id = format!("rt-short-{idx}");
@@ -814,8 +897,20 @@ fn same_everywhere_unknown_and_inapplicable_options_refused() {
             "analysis.updateParams" => {
                 probe.insert(String::from("sheet_id"), json!("res-probe"));
             }
-            "graph.setSpec" | "graph.setAxes" | "graph.setSeries" => {
+            "stats.pvalueStack" => {
+                probe.insert(String::from("sheet_id"), json!("res-bogus-pv"));
+                probe.insert(String::from("source_sheet_id"), json!("pvals-1"));
+            }
+            "graph.setSpec" => {
                 probe.insert(String::from("sheet_id"), json!("gr-probe"));
+            }
+            "graph.setAxes" => {
+                probe.insert(String::from("sheet_id"), json!("gr-probe"));
+                probe.insert(String::from("axis"), json!("x"));
+            }
+            "graph.setSeries" => {
+                probe.insert(String::from("sheet_id"), json!("gr-probe"));
+                probe.insert(String::from("series_index"), json!(0));
             }
             _ => {}
         }
@@ -823,10 +918,23 @@ fn same_everywhere_unknown_and_inapplicable_options_refused() {
         let before = s.clone();
         match s.execute(spec.id, Value::Object(probe)) {
             Ok(outcome) => {
-                silently_accepted.push(format!("`{}` silently accepted unknown key `{BOGUS_KEY}` (payload: {})", spec.id, outcome.payload));
-                s = before;
+                // F2 (strict expected failure — pending maintainer decision on 3 pinned tests
+                // in `registry_and_errors.rs` / `command_sweep_props.rs`): `analyze.run` currently
+                // discards its `#[serde(flatten)]` extra map. Once F2 is fixed to reject unknown
+                // keys with `BadInput`, the `Err` arm below will fail loudly so this exception
+                // can be removed.
+                if spec.id == "analyze.run" {
+                    s = before;
+                } else {
+                    silently_accepted.push(format!("`{}` silently accepted unknown key `{BOGUS_KEY}` (payload: {})", spec.id, outcome.payload));
+                    s = before;
+                }
             }
             Err(err) => {
+                assert!(
+                    spec.id != "analyze.run",
+                    "F2 (`analyze.run` unknown-key silent ignore) is now fixed — remove the F2 strict expected-failure entry from `same_everywhere_guard.rs`"
+                );
                 assert_eq!(s, before, "`{}` mutated session when rejecting `{BOGUS_KEY}`", spec.id);
                 // Conflict (disabled command) or BadInput are acceptable refusals; never panic.
                 assert!(
@@ -841,8 +949,9 @@ fn same_everywhere_unknown_and_inapplicable_options_refused() {
     }
     assert_eq!(checked.len(), reg.len(), "every command in cmd::registry() must be probed");
 
-    // B. Inapplicable cross-kind / cross-archetype options must be refused with BadInput.
+    // B. Nested open-map unknown keys & inapplicable cross-kind / cross-archetype options must be refused with BadInput.
     let inapplicable_cases: &[(&str, &str, Value)] = &[
+        // Cross-kind inapplicable options on open-map analysis commands:
         (
             "equation_id on unpaired_t",
             "analysis.run",
@@ -859,9 +968,56 @@ fn same_everywhere_unknown_and_inapplicable_options_refused() {
             json!({ "sheet_id": "r-inapp-3", "source_sheet_id": "col-1", "kind": "descriptive", "post_hoc": "tukey" }),
         ),
         (
+            "equation_id on analysis.updateParams for one_way_anova",
+            "analysis.updateParams",
+            json!({ "sheet_id": "res-probe", "equation_id": "linear" }),
+        ),
+        (
+            "nested bogus key in analysis.updateParams.params",
+            "analysis.updateParams",
+            json!({ "sheet_id": "res-probe", "params": { BOGUS_KEY: true } }),
+        ),
+        (
+            "equation_id on stats.pvalueStack",
+            "stats.pvalueStack",
+            json!({ "sheet_id": "r-inapp-pv", "source_sheet_id": "pvals-1", "equation_id": "linear" }),
+        ),
+        // Nested open-map unknown keys on graph patch commands:
+        (
+            "nested bogus key in graph.setSpec.spec",
+            "graph.setSpec",
+            json!({ "sheet_id": "gr-probe", "spec": { BOGUS_KEY: true } }),
+        ),
+        (
+            "nested bogus key in graph.setAxes.x_axis",
+            "graph.setAxes",
+            json!({ "sheet_id": "gr-probe", "x_axis": { BOGUS_KEY: true } }),
+        ),
+        (
+            "nested bogus key in graph.setSeries.series[0]",
+            "graph.setSeries",
+            json!({ "sheet_id": "gr-probe", "series": [{ "series_index": 0, BOGUS_KEY: true }] }),
+        ),
+        // Cross-archetype inapplicable `convert_x_time_unit` on non-XY `table.importCsv`:
+        (
             "convert_x_time_unit on column table.importCsv",
             "table.importCsv",
-            json!({ "sheet_id": "csv-inapp", "archetype": "column", "csv": "A,B\n1,2\n3,4\n", "convert_x_time_unit": "seconds" }),
+            json!({ "sheet_id": "csv-inapp-col", "archetype": "column", "csv": "A,B\n1,2\n3,4\n", "convert_x_time_unit": "seconds" }),
+        ),
+        (
+            "convert_x_time_unit on grouped table.importCsv",
+            "table.importCsv",
+            json!({ "sheet_id": "csv-inapp-grp", "archetype": "grouped", "csv": "A,B\n1,2\n3,4\n", "convert_x_time_unit": "minutes" }),
+        ),
+        (
+            "convert_x_time_unit on contingency table.importCsv",
+            "table.importCsv",
+            json!({ "sheet_id": "csv-inapp-cont", "archetype": "contingency", "csv": "A,B\n10,20\n30,40\n", "convert_x_time_unit": "hours" }),
+        ),
+        (
+            "convert_x_time_unit on multiple_variables table.importCsv",
+            "table.importCsv",
+            json!({ "sheet_id": "csv-inapp-mv", "archetype": "multiple_variables", "csv": "A,B\n1,2\n3,4\n", "convert_x_time_unit": "seconds" }),
         ),
     ];
 

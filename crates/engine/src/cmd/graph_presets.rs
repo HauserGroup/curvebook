@@ -689,7 +689,7 @@ pub fn find_graph_preset(option_id: &str) -> Option<&'static GraphPreset> {
 #[must_use]
 pub const fn default_preset_for_kind(kind: GraphKind) -> &'static GraphPreset {
     match kind {
-        GraphKind::Xy => &presets::XY_SCATTER_LINE,
+        GraphKind::Xy => &presets::XY_SCATTER,
         GraphKind::Column => &presets::COL_ALIGNED_DOT,
         GraphKind::Grouped => &presets::GROUPED_ALIGNED_DOT,
         GraphKind::Contingency => &presets::GROUPED_INTERLEAVED,
