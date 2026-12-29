@@ -43,8 +43,29 @@ Name the kind of source, because each supports a different sort of claim.
 | Key | Source kind | Version read | Coverage |
 |---|---|---|---|
 | Ajani et al. 2021 | Study (*n* = 24, mostly students) | Accepted manuscript, "Declutter and Focus: Empirically Evaluating Design Guidelines for Effective Data Communication", *IEEE TVCG*, <https://doi.org/10.1109/TVCG.2021.3068337>. **Verdict 3:** it concerns steering attention, and its passages are in the [visualisation ledger](visualisation-philosophy-sources.md#ajani-et-al-2021). It adds nothing here. | Read in full. Supplementary material not read. |
+| Müller-Brockmann 1981 | Craft | Book, first edition in English and German, *Grid Systems in Graphic Design*, Arthur Niggli, Niederteufen, ISBN 3-7212-0145-0. Read as a scan, mostly from its English text layer. Colour could not be judged. **Verdict 2.** | Main English text on type, margins, grids and corporate identity. Six pages checked as images. Some picture captions were cut off in the text layer. Client examples, exhibitions and the history of order were skimmed. |
 | Palmer, Schloss & Sammartino 2013 | Narrative review of preference research | Journal version, "Visual Aesthetics and Human Preference", *Annual Review of Psychology* 64, 77–107, <https://doi.org/10.1146/annurev-psych-120710-100504>. **Verdict 0:** it reviews what people prefer, and has nothing on graphs. | Read in full apart from the reference list |
 | Tufte 2020 | Craft | Book, first printing, *Seeing with Fresh Eyes: Meaning, Space, Data, Truth*, Graphics Press, Cheshire, CT. Read as a scan with discoloured pages, so colour choices and pale tones could not be judged. **Verdict 2.** | Pages on grids, maps, edges, labels, annotation and showing data. The rest was skimmed. |
+
+## Müller-Brockmann (1981)
+
+The book covers type and page layout. Charts appear only as items to place in a grid. It says nothing about drawing points, curves, intervals or axes.
+
+| Used in | Locator | Claim | Kind |
+|---|---|---|---|
+| Decision 2 | p. 45 | When several type sizes are used, the differences must be obvious. Gives 9 pt against 6 pt as an unmistakable step, and light, semi-bold and bold as clearly different weights. | stated |
+| Decision 2 | p. 45 | That example is a ratio of 1.5. He gives no minimum ratio. | ours |
+| Decision 2 | p. 45 | Keep to one typeface where unity is wanted, and never mix two faces of the same style (F3.1). | stated |
+| Decision 3 | pp. 11, 13 | The fewer the differences in picture size, the quieter the design. Reduce pictures to a few sizes and choose each by its importance to the subject. | stated |
+| Decision 3 | p. 75 | Even a simple grid looks restless when picture sizes vary without discipline. A grid does not guarantee a good result. | stated |
+| Decision 3 | p. 134 | Across a publication, keep the same sizes and positions for titles and captions, the same form for statistical material and the same colours for the same kind of content (F6.1, F6.4). | stated |
+| Decision 4 | p. 82 | Clear space between pictures, and between pictures and text, helps the eye recognise each one and stops neighbours merging. The gap should suit both large and small pictures. | stated |
+| Decision 4 | pp. 46, 69 | Space around a title gives it importance, even when it is set at the same size as the text. | stated; figure |
+| Q7 | pp. 40–41 | Equal page margins look dull, and a type area placed too high or too low seems to drift off the page. His cases are book pages. | stated; figure |
+| Q7 | pp. 40–41 | This does not challenge the uniform margins of F6.3, because a figure is placed inside another publication’s page. | ours |
+| Q2 | p. 13 | An orderly design makes information more credible. Clear layout is said to be scientifically proved to improve reading, understanding and memory. No study is cited there. | stated; last sentence ours |
+| Q2 | p. 13 | Added credibility is also a risk: a tidy figure can make weak evidence look strong. | ours |
+| Decisions 2–4 | whole book | *Evidence boundary:* One designer’s doctrine from one school, Swiss modernism, shown through examples. Nothing is tested. Its appeals to universal laws and the Golden Section (pp. 10, 158) are asserted and are not used here. | ours |
 
 ## Tufte (2020)
 
@@ -92,7 +113,6 @@ Suggestions only. A listing is no evidence for anything. The short references ar
 |---|---|
 | Cleveland 1994, *The Elements of Graphing Data* (rev. ed.) | Q1, Q5, Q6, Q7 |
 | Bringhurst, *The Elements of Typographic Style* | Q1, Q8 |
-| Müller-Brockmann, *Grid Systems in Graphic Design* | Q1, Q10 |
 | Wong 2011, *Points of View* columns on typography and layout | Q8, Q10 |
 | Krzywinski & Wong 2013, *Points of View: Plotting Symbols* | Q5 |
 | Published figures we admire, recorded as specimens | Q1 |
@@ -127,6 +147,9 @@ Number decisions from 1 and never reuse a number.
 | # | Question | Decision | Grounds and limits | Principles |
 |---|---|---|---|---|
 | 1 | Q4, Q6: how strong should supporting elements be? | Give every supporting element the least strength at which it still does its job. If it has no job, remove it. Nothing that supports the data should look stronger than the data. | Tufte 2020, pp. 22, 24–26, 32, 62. Agrees with Tufte 2001 (muted grids, pp. 112–116; heavier data lines, pp. 184–186) and Wilke 2019 (Ch. 23, removing too much leaves points floating). All are craft judgements. *Strongest objection:* making things fainter can become an excuse to keep everything, and faint lines can vanish in print. Check the figure at final size. | None yet |
+| 2 | Q8: how should type sizes differ? | Make two text sizes clearly different or make them the same. Prefer few sizes with obvious steps. | Müller-Brockmann 1981, p. 45. This challenges the sizes in Figure Design §2.1 (12, 10, 8.5 and 7.5 pt), whose steps are ratios of only 1.13 to 1.2. Those sizes stay until alternatives are compared in a real figure at final size. *Strongest objection:* journal figures are small and have a minimum text size (F2.3), so wide steps leave room for only two or three sizes, and position already tells a tick label from an axis title. | None yet |
+| 3 | Q10: how should panels be sized? | Use few panel sizes on a page and share edges between panels. Give a panel a different size only for a reason, such as its importance or the shape its data need. | Müller-Brockmann 1981, pp. 11, 13, 75. Extends F6.3, which aligns plot areas but does not limit the number of sizes. *Strongest objection:* panels differ in what they need, and forcing a common size can squeeze a plot or break a required aspect ratio (VP3.4). Accuracy wins. | None yet |
+| 4 | Q4, Q10: how should parts be separated or emphasised? | Try space first. Add a rule, box, tint or heavier type only when space does not do the job. | Müller-Brockmann 1981, pp. 46, 69, 82, on titles and pictures. Putting space before the other means is CurveBook’s inference, consistent with decision 1. *Strongest objection:* space is scarce at journal width, and a thin rule can cost less than the gap it replaces. | None yet |
 
 ## Ideas reported
 
