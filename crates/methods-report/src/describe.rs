@@ -61,7 +61,7 @@ pub(super) fn describe_analysis_kind(
         AnalysisKind::DescriptiveStats(s) => describe_descriptive(s, res, source_ds),
         AnalysisKind::OutlierDetection(s) => describe_outlier_detection(s),
         AnalysisKind::Transform(s) => describe_transform(s, source_ds),
-        AnalysisKind::SimpleLogisticRegression(s) => describe_simple_logistic(s),
+        AnalysisKind::SimpleLogisticRegression(s) => describe_simple_logistic(s, res),
         AnalysisKind::LeveneTest(s) => describe_levene_test(s),
         AnalysisKind::Manova(s) => describe_manova(s, source_ds),
         AnalysisKind::CompetingRisks(s) => describe_competing_risks(s, res, source_ds),
@@ -71,7 +71,7 @@ pub(super) fn describe_analysis_kind(
             vec![ReportBlock::Paragraph(vec![plain(format!("Preserved external result snapshot ({label}); not computed by CurveBook."))])]
         }
         AnalysisKind::RowStatistics(s) => describe_row_statistics(s, spec.confidence_level.percent()),
-        AnalysisKind::FractionOfTotal(s) => describe_fraction_of_total(s, spec.confidence_level.percent()),
+        AnalysisKind::FractionOfTotal(s) => describe_fraction_of_total(s, res, spec.confidence_level.percent()),
         AnalysisKind::CurveCalculus(s) => describe_curve_calculus(s),
         AnalysisKind::MonteCarloSimulation(s) => describe_monte_carlo(s),
         AnalysisKind::FrequencyDistribution(s) => describe_frequency_distribution(s, res),
@@ -171,7 +171,7 @@ fn describe_row_statistics(s: &RowStatisticsSpec, conf_percent: f64) -> Vec<Repo
     ))])]
 }
 
-fn describe_fraction_of_total(s: &FractionOfTotalSpec, conf_percent: f64) -> Vec<ReportBlock> {
+fn describe_fraction_of_total(s: &FractionOfTotalSpec, res: &ResultSheet, conf_percent: f64) -> Vec<ReportBlock> {
     let scale = if s.output_percent { "percentages (0% to 100%)" } else { "unit fractions (0.0 to 1.0)" };
     let denom = match s.denominator {
         FractionDenominator::ColumnTotal => "column totals",
@@ -181,14 +181,55 @@ fn describe_fraction_of_total(s: &FractionOfTotalSpec, conf_percent: f64) -> Vec
     };
     let ci_note = match s.ci_method {
         ProportionCiMethod::None => String::new(),
-        ProportionCiMethod::Wilson => format!(
-            " Binomial proportion {}% confidence intervals were computed for non-negative integer count tables using the Wilson (1927) score interval.",
-            format_exact_float(conf_percent)
-        ),
-        ProportionCiMethod::ClopperPearson => format!(
-            " Binomial proportion {}% confidence intervals were computed for non-negative integer count tables using the exact Clopper-Pearson (1934) beta-quantile interval.",
-            format_exact_float(conf_percent)
-        ),
+        ProportionCiMethod::Wilson | ProportionCiMethod::ClopperPearson => {
+            let method_lbl = match s.ci_method {
+                ProportionCiMethod::Wilson => "Wilson (1927) score",
+                ProportionCiMethod::ClopperPearson => "exact Clopper-Pearson (1934) beta-quantile",
+                ProportionCiMethod::None => "",
+            };
+            let conf_str = format_exact_float(conf_percent);
+            if res.is_computed_readable() {
+                let mut computed_ci = 0_usize;
+                let mut omitted_ci = 0_usize;
+                for tab in &res.tabs {
+                    if !tab.id.starts_with("fraction-") {
+                        continue;
+                    }
+                    let ci_cols: Vec<usize> = tab
+                        .column_headers
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(idx, h)| (h.ends_with("(Lower CI)") || h.ends_with("(Upper CI)")).then_some(idx))
+                        .collect();
+                    for row in &tab.rows {
+                        for &c_idx in &ci_cols {
+                            match row.get(c_idx) {
+                                Some(curvebook_doc::ResultCell::Number { value, .. }) if value.is_finite() => computed_ci += 1,
+                                Some(curvebook_doc::ResultCell::ConfidenceInterval { .. }) => computed_ci += 1,
+                                _ => omitted_ci += 1,
+                            }
+                        }
+                    }
+                }
+                if computed_ci == 0 {
+                    format!(
+                        " Binomial proportion {conf_str}% confidence intervals ({method_lbl}) were requested but omitted because the table does not contain unaveraged non-negative integer counts."
+                    )
+                } else if omitted_ci > 0 {
+                    format!(
+                        " Binomial proportion {conf_str}% confidence intervals ({method_lbl}) were computed only for eligible unaveraged non-negative integer count totals and omitted on non-integer or averaged cells."
+                    )
+                } else {
+                    format!(
+                        " Binomial proportion {conf_str}% confidence intervals were computed for non-negative integer count tables using the {method_lbl} interval."
+                    )
+                }
+            } else {
+                format!(
+                    " Binomial proportion {conf_str}% confidence intervals were computed for non-negative integer count tables using the {method_lbl} interval."
+                )
+            }
+        }
     };
     vec![ReportBlock::Paragraph(vec![plain(format!(
         "Fraction-of-total reduction expressed each active cell as {scale} relative to {denom}, exposing an analyzable table for downstream analyses.{ci_note}"
@@ -459,16 +500,29 @@ fn describe_transform(s: &TransformAnalysisSpec, source_ds: Option<&DataSheet>) 
                 ErrorPropagationMode::FirstOrderDeltaMethod => "first-order Taylor delta method",
             };
             let mut extra = String::new();
-            if let Some(preset) = pharmacology_preset {
+            let lead = if let Some(preset) = pharmacology_preset {
                 let lbl = match preset {
-                    PharmacologyTransformPreset::LineweaverBurk => "Lineweaver-Burk (1/X, 1/Y)",
-                    PharmacologyTransformPreset::EadieHofstee => "Eadie-Hofstee (Y/X, Y)",
-                    PharmacologyTransformPreset::HanesWoolf => "Hanes-Woolf (X, X/Y)",
-                    PharmacologyTransformPreset::Scatchard => "Scatchard (Y, Y/X)",
-                    PharmacologyTransformPreset::Hill { .. } => "Hill (log10 X, log10(Y / (Y_max - Y)))",
+                    PharmacologyTransformPreset::LineweaverBurk => String::from("Lineweaver-Burk (1/X, 1/Y)"),
+                    PharmacologyTransformPreset::EadieHofstee => String::from("Eadie-Hofstee (Y/X, Y)"),
+                    PharmacologyTransformPreset::HanesWoolf => String::from("Hanes-Woolf (X, X/Y)"),
+                    PharmacologyTransformPreset::Scatchard => String::from("Scatchard (Y, Y/X)"),
+                    PharmacologyTransformPreset::Hill { y_max: Some(ym) } => {
+                        format!("Hill (log10 X, log10(Y / (Y_max - Y)); Y_max = {})", format_exact_float(*ym))
+                    }
+                    PharmacologyTransformPreset::Hill { y_max: None } => String::from("Hill (log10 X, log10(Y / (Y_max - Y)))"),
                 };
-                let _ = write!(extra, " Pharmacology linearizing preset: {lbl}.");
-            }
+                if x_transform.is_some() || y_transform.is_some() {
+                    format!(
+                        "Mathematical table transformation using the {lbl} pharmacology linearizing preset followed by (X: {x_str}; Y: {y_str}) with {err_str} for summary error columns."
+                    )
+                } else {
+                    format!(
+                        "Mathematical table transformation using the {lbl} pharmacology linearizing preset with {err_str} for summary error columns."
+                    )
+                }
+            } else {
+                format!("Mathematical table transformation (X: {x_str}; Y: {y_str}) with {err_str} for summary error columns.")
+            };
             if *interchange_xy {
                 extra.push_str(" X and Y coordinates were interchanged.");
             }
@@ -484,7 +538,7 @@ fn describe_transform(s: &TransformAnalysisSpec, source_ds: Option<&DataSheet>) 
                     extra.push_str(" Transformed confidence intervals were omitted under nonlinear scaling.");
                 }
             }
-            vec![plain(format!("Mathematical table transformation (X: {x_str}; Y: {y_str}) with {err_str} for summary error columns.{extra}"))]
+            vec![plain(format!("{lead}{extra}"))]
         }
         TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, output_percent, per_data_set } => {
             let scale = if *output_percent { "0% to 100%" } else { "0.0 to 1.0" };

@@ -276,6 +276,29 @@ pub(in crate::describe_regression) fn describe_model_comparison_question_manuscr
     }
 }
 
+pub(in crate::describe_regression) fn format_relational_constraints_sentence(constraints: &[curvebook_doc::RelationalConstraint]) -> Option<String> {
+    if constraints.is_empty() {
+        return None;
+    }
+    let rel_parts: Vec<String> = constraints
+        .iter()
+        .map(|r| {
+            let op = match r.op {
+                RelationalConstraintOp::GreaterThan => ">",
+                RelationalConstraintOp::GreaterOrEqual => ">=",
+                RelationalConstraintOp::LessThan => "<",
+                RelationalConstraintOp::LessOrEqual => "<=",
+            };
+            if r.margin == 0.0 {
+                format!("{} {op} {}", r.lhs_param, r.rhs_param)
+            } else {
+                format!("{} {op} {} + {}", r.lhs_param, r.rhs_param, format_exact_float(r.margin))
+            }
+        })
+        .collect();
+    Some(format!("Relational parameter ordering constraints enforced: {}.", rel_parts.join(", ")))
+}
+
 pub(in crate::describe_regression) fn append_nonlinear_identifiability_and_flags(s: &NonlinearFitSpec, extras: &mut Vec<Vec<TextRun>>) {
     if let Some(mode) = s.effective_identifiability_mode() {
         let mode_desc = match mode {
@@ -314,25 +337,8 @@ pub(in crate::describe_regression) fn append_nonlinear_identifiability_and_flags
         let excl_note = if rules.exclude_flagged_from_summary { " (flagged fits excluded from Monte Carlo summaries)" } else { "" };
         extras.push(vec![plain(format!("Automated fit-quality flag rules: {}{excl_note}.", parts.join(", ")))]);
     }
-    if !s.relational_constraints.is_empty() {
-        let rel_parts: Vec<String> = s
-            .relational_constraints
-            .iter()
-            .map(|r| {
-                let op = match r.op {
-                    RelationalConstraintOp::GreaterThan => ">",
-                    RelationalConstraintOp::GreaterOrEqual => ">=",
-                    RelationalConstraintOp::LessThan => "<",
-                    RelationalConstraintOp::LessOrEqual => "<=",
-                };
-                if r.margin == 0.0 {
-                    format!("{} {op} {}", r.lhs_param, r.rhs_param)
-                } else {
-                    format!("{} {op} {} + {}", r.lhs_param, r.rhs_param, format_exact_float(r.margin))
-                }
-            })
-            .collect();
-        extras.push(vec![plain(format!("Relational parameter ordering constraints enforced: {}.", rel_parts.join(", ")))]);
+    if let Some(rel_sentence) = format_relational_constraints_sentence(&s.relational_constraints) {
+        extras.push(vec![plain(rel_sentence)]);
     }
     if s.emit_extra_gof {
         extras.push(vec![plain(

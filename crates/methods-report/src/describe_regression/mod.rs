@@ -224,6 +224,10 @@ pub(super) fn describe_nonlinear_regression_manuscript(doc: &ProjectDocument, s:
             });
         }
     }
+    if let Some(rel_sentence) = rules::format_relational_constraints_sentence(&s.relational_constraints) {
+        push_sep(&mut details);
+        details.push(plain(rel_sentence));
+    }
     if let Some((method, question)) = s.effective_comparison()
         && s.method != FitMethod::RobustCauchy
     {

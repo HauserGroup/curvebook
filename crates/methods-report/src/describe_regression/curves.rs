@@ -259,7 +259,47 @@ pub(crate) fn describe_linear_regression(s: &LinearRegressionSpec, res: &ResultS
     ))])]
 }
 
-pub(crate) fn describe_simple_logistic(s: &SimpleLogisticSpec) -> Vec<ReportBlock> {
+pub(crate) fn describe_simple_logistic(s: &SimpleLogisticSpec, res: &ResultSheet) -> Vec<ReportBlock> {
+    let up_to_date = res.is_computed_readable();
+    let has_finite_fit = !up_to_date || res.scalars.iter().any(|sc| sc.key == "Beta1" && sc.value.is_finite());
+    let has_roc_auc = !up_to_date || res.scalars.iter().any(|sc| sc.key == "ROC_AUC" && sc.value.is_finite());
+    let separated_labels: Vec<String> = if up_to_date {
+        res.tabs
+            .iter()
+            .find(|t| t.id == "goodness-of-fit")
+            .map(|t| {
+                t.row_labels
+                    .iter()
+                    .zip(t.rows.iter())
+                    .filter_map(|(lbl, row)| {
+                        if !lbl.ends_with("Separation status") {
+                            return None;
+                        }
+                        match row.first() {
+                            Some(curvebook_doc::ResultCell::Text(txt)) if !txt.eq_ignore_ascii_case("None") && !txt.trim().is_empty() => {
+                                Some(txt.trim().to_owned())
+                            }
+                            _ => None,
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    if up_to_date && !has_finite_fit {
+        let diag = if separated_labels.is_empty() {
+            String::from("complete/quasi-complete separation or collinearity")
+        } else {
+            separated_labels.join("; ")
+        };
+        return vec![ReportBlock::Paragraph(vec![plain(format!(
+            "Standalone simple binary logistic regression (logit P(Y=1 | X) = beta_0 + beta_1 * X) attempted maximum-likelihood IRLS fitting on single-subcolumn XY data with Y in {{0, 1}}, but {diag} was detected; unpenalized parameter estimates, asymptotic standard errors, profile-likelihood confidence intervals, pseudo-R^2 metrics, and ROC AUC were therefore non-estimable and omitted (Hosmer, Lemeshow & Sturdivant 2013; Heinze & Schemper 2002)."
+        ))])];
+    }
+
     let mut extras = Vec::new();
     if s.confidence_bands {
         extras.push("sigmoid probability confidence bands");
@@ -274,8 +314,17 @@ pub(crate) fn describe_simple_logistic(s: &SimpleLogisticSpec) -> Vec<ReportBloc
         (None, Some(hi)) => format!(" The fitted sigmoid curve ended at X = {hi}."),
         (None, None) => String::new(),
     };
+    let roc_clause = if has_roc_auc { ", DeLong ROC AUC" } else { "" };
+    let partial_sep_note = if !separated_labels.is_empty() {
+        format!(
+            " Separation or collinearity ({}) was detected on one or more datasets, where unpenalized estimates, confidence intervals, and ROC AUC were omitted.",
+            separated_labels.join("; ")
+        )
+    } else {
+        String::new()
+    };
     vec![ReportBlock::Paragraph(vec![plain(format!(
-        "Standalone simple binary logistic regression (logit P(Y=1 | X) = beta_0 + beta_1 * X) was fitted by Newton-Raphson / Fisher scoring IRLS maximum likelihood on single-subcolumn XY data with Y in {{0, 1}}. Parameter inference included asymptotic standard errors, Wald Z-tests, likelihood-ratio G^2 test against the intercept-only null, asymmetrical profile-likelihood confidence intervals (including odds ratios and X at 50%), deviance, AICc, Tjur's R^2, Cox-Snell R^2, DeLong ROC AUC, classification at cutoff {}, and explicit collinearity / separation diagnostics (Hosmer, Lemeshow & Sturdivant 2013; Tjur 2009; Heinze & Schemper 2002).{extra_str}{range_str}",
+        "Standalone simple binary logistic regression (logit P(Y=1 | X) = beta_0 + beta_1 * X) was fitted by Newton-Raphson / Fisher scoring IRLS maximum likelihood on single-subcolumn XY data with Y in {{0, 1}}. Parameter inference included asymptotic standard errors, Wald Z-tests, likelihood-ratio G^2 test against the intercept-only null, asymmetrical profile-likelihood confidence intervals (including odds ratios and X at 50%), deviance, AICc, Tjur's R^2, Cox-Snell R^2{roc_clause}, classification at cutoff {}, and explicit collinearity / separation diagnostics (Hosmer, Lemeshow & Sturdivant 2013; Tjur 2009; Heinze & Schemper 2002).{partial_sep_note}{extra_str}{range_str}",
         s.classification_cutoff
     ))])]
 }
