@@ -1,9 +1,7 @@
 //! Ignored-formula, ignored-option, and dropped/collinear/withheld-term honesty checks
 //! (`CB-2030` class and `docs/pitfalls.md #10`).
 
-use curvebook_doc::{
-    AnalysisKind, ChecklistStatus, FactorialAnovaSpec, FitMethod, FormulaTerm, ModelFormulaSpec, OneWayMethod, ResultSheet, ResultTabKind,
-};
+use curvebook_doc::{AnalysisKind, ChecklistStatus, FitMethod, FormulaTerm, ModelFormulaSpec, OneWayMethod, ResultSheet, ResultTabKind};
 
 use super::text::{affirms_any, mentions_any, normalize_text, parse_unsigned_after, split_sentences};
 use crate::metamorphic::runner::CoherenceViolation;
@@ -79,7 +77,7 @@ fn check_factorial_formula_honesty(sheet: &ResultSheet, prose: &str, violations:
     let max_fitted_order = fitted_terms.iter().map(|t| fitted_term_order(t)).max().unwrap_or(1);
 
     if let Some(formula) = &spec.formula {
-        check_explicit_factorial_formula(id, spec, formula, &fitted_terms, max_fitted_order, sheet, prose, violations);
+        check_explicit_factorial_formula(formula, &fitted_terms, max_fitted_order, sheet, prose, violations);
     } else if max_fitted_order > spec.max_interaction_order {
         // Spec asked for reduced `max_interaction_order`, yet the sheet fitted higher-order interactions!
         let discloses_override = mentions_any(prose, &["ignored", "overridden", "full model", "all main effects and interactions"]);
@@ -97,10 +95,7 @@ fn check_factorial_formula_honesty(sheet: &ResultSheet, prose: &str, violations:
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn check_explicit_factorial_formula(
-    id: &str,
-    _spec: &FactorialAnovaSpec,
     formula: &ModelFormulaSpec,
     fitted_terms: &[String],
     max_fitted_order: usize,
@@ -108,6 +103,7 @@ fn check_explicit_factorial_formula(
     prose: &str,
     violations: &mut Vec<CoherenceViolation>,
 ) {
+    let id = sheet.id.as_str();
     let requested_count = formula.terms.len();
     let max_requested_order = formula.terms.iter().map(|&t| formula_term_order(t)).max().unwrap_or(0);
     let formula_was_ignored = (requested_count > 0 && fitted_terms.len() > requested_count)

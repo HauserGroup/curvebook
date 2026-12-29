@@ -219,13 +219,22 @@ pub fn build_multiplicity_tab_with_slice_families(
     spec: Option<&MultiplicitySpec>,
     per_slice_meta: Option<PerSliceFamilyMeta>,
 ) -> ResultTab {
-    build_multiplicity_tab_with_overrides(details, title, p_fmt, confidence, show_significance_stars, spec, per_slice_meta, None, None)
+    build_multiplicity_tab_with_overrides(
+        details,
+        title,
+        p_fmt,
+        confidence,
+        show_significance_stars,
+        spec,
+        MultiplicityTabOverrides { per_slice_meta, ..MultiplicityTabOverrides::default() },
+    )
 }
 
-/// Optional display overrides for executed multiplicity fallbacks (such as conservative
-/// Studentized Maximum Modulus replacing exact Dunnett contrasts).
+/// Optional per-slice and executed-fallback overrides for [`build_multiplicity_tab_with_overrides`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MultiplicityTabOverrides<'a> {
+    /// Optional per-slice family metadata when one tab displays independently adjusted slice families.
+    pub per_slice_meta: Option<PerSliceFamilyMeta>,
     /// Override for the adjusted *P* / FDR *q* column header (e.g. `"Adjusted P (SMM)"`).
     pub adj_p_header: Option<&'a str>,
     /// Override for the `Correction: ...` label in the `SP8.6` family footnote.
@@ -234,7 +243,6 @@ pub struct MultiplicityTabOverrides<'a> {
 
 /// Convert pairwise details into a [`curvebook_doc::ResultTab`] with optional per-slice metadata
 /// and executed-fallback header/footnote overrides.
-#[allow(clippy::too_many_arguments)]
 pub fn build_multiplicity_tab_with_overrides(
     details: &[PairwiseComparisonDetail],
     title: &str,
@@ -242,15 +250,12 @@ pub fn build_multiplicity_tab_with_overrides(
     confidence: ConfidenceLevel,
     show_significance_stars: bool,
     spec: Option<&MultiplicitySpec>,
-    per_slice_meta: Option<PerSliceFamilyMeta>,
-    adj_p_header_override: Option<&str>,
-    correction_name_override: Option<&str>,
+    overrides: MultiplicityTabOverrides<'_>,
 ) -> ResultTab {
-    let overrides = MultiplicityTabOverrides { adj_p_header: adj_p_header_override, correction_name: correction_name_override };
     let any_fdr_q = details.iter().any(|d| d.is_fdr_q);
     let any_ci = details.iter().any(|d| d.ci.is_some());
     let method_opt = spec.map(|s| s.method);
-    let active_slice_meta = per_slice_meta.filter(|m| m.n_slices >= 2);
+    let active_slice_meta = overrides.per_slice_meta.filter(|m| m.n_slices >= 2);
     let effective_family_size = active_slice_meta.map_or(details.len(), |m| m.max_slice_comparisons);
     let ci_coverage = if !any_ci {
         IntervalCoverage::Omitted
