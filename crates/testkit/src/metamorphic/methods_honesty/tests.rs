@@ -852,3 +852,160 @@ fn surgical_false_positive_negative_controls_preserve_real_detections() {
     );
     assert!(codes(&check_methods_report_honesty(&km_targeted, km_bonf_prose)).contains(&"multiplicity_prose_mismatch"));
 }
+
+#[test]
+fn step5_oracle_hardening_catches_alpha_footnotes_shrinkage_unadj_km_hr_and_failed_verbs() {
+    use curvebook_doc::{ChecklistItem, ChecklistStatus, SurvivalAnalysisSpec};
+
+    // 1. Failed sheet claiming "were conducted" / "was fitted" / "were compared" is caught.
+    let mut failed = make_sheet("r-fail-verbs", AnalysisKind::TwoGroupComparison(TwoGroupSpec::default()));
+    failed.status = ResultStatus::Failed { code: ErrorCode::InsufficientData, message: "empty".to_owned() };
+    for bad in [
+        "Analysis failed. Analyses were conducted in CurveBook.",
+        "Analysis failed. Model was fitted to data.",
+        "Analysis failed. Groups were compared at alpha = 0.05.",
+    ] {
+        assert!(codes(&check_methods_report_honesty(&failed, bad)).contains(&"methods_report_dishonest"), "{bad}");
+    }
+
+    // 2. 99% FWER OneWayAnova with default threshold=0.05 rejects prose/footnote claiming alpha = 0.05,
+    //    and FDR Q = 0.10 rejects prose claiming alpha = 0.10.
+    let mut ow99 = make_sheet(
+        "r-ow-99",
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::OrdinaryAnova,
+            compute_effect_sizes: false,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, threshold: 0.05, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova)
+        }),
+    );
+    ow99.analysis.confidence_level = ConfidenceLevel::PERCENT_99;
+    ow99.tabs.push(ResultTab {
+        id: "multiple-comparisons".to_owned(),
+        title: "Multiple Comparisons".to_owned(),
+        kind: ResultTabKind::MultipleComparisons,
+        column_headers: vec!["Raw P".to_owned(), "Adjusted P".to_owned()],
+        row_labels: vec!["A vs. B".to_owned(), "A vs. C".to_owned()],
+        rows: vec![vec![p_cell(0.01), p_cell(0.02)], vec![p_cell(0.04), p_cell(0.08)]],
+        footnotes: vec![
+            "Family: all pairwise comparisons (m = 2); all 2 comparisons reported. Correction: Tukey's HSD (controls FWER at alpha = 0.0500; P values adjusted)."
+                .to_owned(),
+        ],
+    });
+    let stale_alpha_prose = "Group means were compared using ordinary one-way ANOVA. Multiple comparisons used Tukey's HSD at alpha = 0.05.";
+    let v_ow99 = codes(&check_methods_report_honesty(&ow99, stale_alpha_prose));
+    assert!(v_ow99.contains(&"table_footnote_dishonest"), "stale footnote alpha must fail: {v_ow99:?}");
+    assert!(v_ow99.contains(&"alpha_mismatch"), "stale prose alpha must fail: {v_ow99:?}");
+
+    let fdr_sheet = make_sheet(
+        "r-ow-fdr",
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::OrdinaryAnova,
+            compute_effect_sizes: false,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::BenjaminiHochbergFdr, threshold: 0.10, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova)
+        }),
+    );
+    let bad_fdr_as_alpha = "Group means were compared using ordinary one-way ANOVA with Benjamini-Hochberg FDR at alpha = 0.10.";
+    assert!(codes(&check_methods_report_honesty(&fdr_sheet, bad_fdr_as_alpha)).contains(&"alpha_mismatch"));
+
+    // 3. Unadjusted comparisons omitting unadjusted disclosure are flagged.
+    let mut unadj = make_sheet(
+        "r-unadj-omit",
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::OrdinaryAnova,
+            compute_effect_sizes: false,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::None, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova)
+        }),
+    );
+    unadj.tabs.push(ResultTab {
+        id: "multiple-comparisons".to_owned(),
+        title: "Multiple Comparisons".to_owned(),
+        kind: ResultTabKind::MultipleComparisons,
+        column_headers: vec!["Raw P".to_owned(), "Unadjusted P".to_owned()],
+        row_labels: vec!["A vs. B".to_owned(), "A vs. C".to_owned()],
+        rows: vec![vec![p_cell(0.01), p_cell(0.01)], vec![p_cell(0.04), p_cell(0.04)]],
+        footnotes: Vec::new(),
+    });
+    let omitting_unadj = "Group means were compared using ordinary one-way ANOVA. Pairwise comparisons were performed.";
+    assert!(codes(&check_methods_report_honesty(&unadj, omitting_unadj)).contains(&"multiplicity_prose_omitted"));
+
+    // 4. Unstructured RM shrinkage fallback must NOT be misclassified as UnstructuredReml, and catches REML claims.
+    let mut shrink = make_sheet(
+        "r-rm-shrink",
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+            mixed_effects_reml: true,
+            compute_effect_sizes: false,
+            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+        }),
+    );
+    shrink.tabs.push(ResultTab {
+        id: "unstructured-reml-covariance".to_owned(),
+        title: "Estimated Residual Covariance Matrix (Shrinkage Fallback; REML Not Fitted)".to_owned(),
+        kind: ResultTabKind::CovarianceMatrix,
+        column_headers: vec!["T1".to_owned()],
+        row_labels: vec!["T1".to_owned()],
+        rows: vec![vec![num_cell(1.2)]],
+        footnotes: Vec::new(),
+    });
+    shrink.checklist.push(ChecklistItem {
+        assumption: "Mixed-effects REML (repeated measures)".to_owned(),
+        status: ChecklistStatus::Info,
+        diagnostic_metric: None,
+        explanation: "Fitted mixed-effects REML with Kenward-Roger degrees of freedom.".to_owned(),
+        remediation: None,
+    });
+    let bad_reml_prose = "Repeated-measures analysis used Cholesky-parameterized unstructured REML with Kenward-Roger df.";
+    let v_shrink = codes(&check_methods_report_honesty(&shrink, bad_reml_prose));
+    assert!(v_shrink.contains(&"checklist_dishonest"), "{v_shrink:?}");
+    assert!(v_shrink.contains(&"estimator_mismatch"), "{v_shrink:?}");
+    assert!(v_shrink.contains(&"fallback_undisclosed"), "{v_shrink:?}");
+
+    // 5. Single-cohort KM falsely claiming hazard ratio is now caught (KM HR exemption removed).
+    let km_single = make_sheet(
+        "r-km-single",
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: MultiplicitySpec::default(),
+            mv_time_column: None,
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
+        }),
+    );
+    let false_hr_prose = "Kaplan-Meier survival curve was summarized. Mantel-Haenszel hazard ratio was computed.";
+    assert!(codes(&check_methods_report_honesty(&km_single, false_hr_prose)).contains(&"effect_size_falsely_claimed"));
+
+    // 6. Product expressions `S * alpha = 0.1500` in per-slice footnotes must NOT false-positive against alpha = 0.05.
+    let mut ps_sheet = make_sheet(
+        "r-per-slice-alpha",
+        AnalysisKind::FactorialAnova(curvebook_doc::FactorialAnovaSpec {
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Bonferroni, ..MultiplicitySpec::default() },
+            ..curvebook_doc::FactorialAnovaSpec::default()
+        }),
+    );
+    ps_sheet.tabs.push(ResultTab {
+        id: "multiple-comparisons-per-slice".to_owned(),
+        title: "Multiple Comparisons".to_owned(),
+        kind: ResultTabKind::MultipleComparisons,
+        column_headers: vec!["Raw P".to_owned(), "Adjusted P".to_owned()],
+        row_labels: vec!["S1: A vs B".to_owned(), "S2: A vs B".to_owned(), "S3: A vs B".to_owned()],
+        rows: vec![vec![p_cell(0.01), p_cell(0.01)], vec![p_cell(0.02), p_cell(0.02)], vec![p_cell(0.03), p_cell(0.03)]],
+        footnotes: vec![
+            "Family: 3 separate per-slice families (1 comparison(s) per slice; all 3 comparisons reported). Per-slice adjustment controls FWER within each of the 3 separate slice families at alpha = 0.0500: expected false-positive families is S * alpha = 0.1500.".to_owned(),
+        ],
+    });
+    assert!(check_result_sheet_label_honesty(&ps_sheet).is_empty(), "{:?}", check_result_sheet_label_honesty(&ps_sheet));
+}

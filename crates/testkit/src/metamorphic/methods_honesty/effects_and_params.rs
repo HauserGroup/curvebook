@@ -4,8 +4,8 @@
 use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{
     AnalysisKind, ContingencyMethod, CorrelationMethod, FitMethod, GlmFamily, LognormalRowTestMode, MultivariateSpec, OneWayMethod, OutlierSpec,
-    PowerTailMode, RepeatedMeasuresDesign, ResultCell, ResultSheet, RmSphericityCorrection, SurvivalAnalysisSpec, TwoGroupMethod,
-    default_rationales_for_kind, test_assumptions_for_kind,
+    PowerTailMode, RepeatedMeasuresDesign, ResultCell, ResultSheet, RmSphericityCorrection, TwoGroupMethod, default_rationales_for_kind,
+    test_assumptions_for_kind,
 };
 
 use super::executed_method::{ExecutedRmEstimator, detect_executed_rm_estimator};
@@ -442,9 +442,7 @@ fn check_effect_size_honesty(sheet: &ResultSheet, prose: &str, violations: &mut 
         // 2. False-claim / hallucination check (`CB-2034` / `CB-2035`): claimed as computed in prose -> must be finite on sheet!
         if !computed && prose_affirms_effect_computed(prose, effect) {
             let is_tost_unit = effect.name == "Cohen's d" && prose.contains("standardized equivalence bounds");
-            let is_km_template_hr =
-                effect.name == "hazard ratio" && matches!(sheet.analysis.kind, AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { .. }));
-            if !is_tost_unit && !is_km_template_hr {
+            if !is_tost_unit {
                 violations.push(CoherenceViolation::new(
                     "effect_size_falsely_claimed",
                     format!(
@@ -503,19 +501,21 @@ fn check_alpha_and_confidence_honesty(sheet: &ResultSheet, prose: &str, violatio
     }
 
     // 2. Explicit `alpha = <val>` thresholds.
+    // FWER/unadjusted ANOVA, KM, and one-sample analyses execute at `base_alpha` (`1 - confidence`),
+    // NOT raw `multiplicity.threshold`; only threshold-screening analyses (`MultipleRowTTests` and
+    // `PValueStack`) execute FWER/unadjusted comparisons at their explicit `threshold`, and FDR `Q`
+    // is never valid when printed as `alpha = Q`.
     let mut allowed_alphas = vec![base_alpha];
-    if let Some(mult) = sheet.analysis.kind.multiplicity_spec()
-        && mult.threshold.is_finite()
-        && mult.threshold > 0.0
-        && mult.threshold < 1.0
-    {
-        allowed_alphas.push(mult.threshold);
-    }
     match &sheet.analysis.kind {
+        AnalysisKind::MultipleRowTTests(mr) if !mr.multiplicity.method.is_fdr() => {
+            if mr.multiplicity.threshold.is_finite() && mr.multiplicity.threshold > 0.0 && mr.multiplicity.threshold < 1.0 {
+                allowed_alphas.push(mr.multiplicity.threshold);
+            }
+        }
         AnalysisKind::PowerAnalysis(p) => {
             allowed_alphas.push(sheet.lookup_scalar("Alpha", None).unwrap_or(p.alpha));
         }
-        AnalysisKind::PValueStack(ps) => {
+        AnalysisKind::PValueStack(ps) if !ps.method.is_fdr() => {
             allowed_alphas.push(sheet.lookup_scalar("Threshold", None).unwrap_or(ps.threshold));
         }
         AnalysisKind::OutlierDetection(OutlierSpec::Grubbs { alpha, .. }) => {

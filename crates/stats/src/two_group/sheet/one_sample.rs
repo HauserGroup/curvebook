@@ -422,8 +422,15 @@ pub(super) fn run_multi_column_one_sample_wilcoxon(
     }
 
     res.tabs.push(tab.build());
-    res.p_value_method =
-        Some(if outs.iter().all(|o| o.exact_p_used) { RuntimePValueMethod::ExactSignedRank } else { RuntimePValueMethod::AsymptoticNormal });
+    let all_exact = outs.iter().all(|o| o.exact_p_used);
+    let any_exact = outs.iter().any(|o| o.exact_p_used);
+    res.p_value_method = Some(if all_exact {
+        RuntimePValueMethod::ExactSignedRank
+    } else if any_exact {
+        RuntimePValueMethod::MixedExactAndAsymptotic
+    } else {
+        RuntimePValueMethod::AsymptoticNormal
+    });
     push_family_scalars(res, &indices, &raw_p, &adj_p, is_fdr);
     for (&col_idx, out) in indices.iter().zip(outs.iter()) {
         push_scalar(res, "W", Some(col_idx), out.w_stat);

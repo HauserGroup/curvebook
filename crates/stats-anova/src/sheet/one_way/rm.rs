@@ -253,15 +253,29 @@ pub(crate) fn run_rm_one_way_reml(
         MixedModelDfMethod::KenwardRoger => "Kenward-Roger",
         MixedModelDfMethod::Satterthwaite => "Satterthwaite",
     };
-    out.checklist.push(checklist_item(
-        "Mixed-effects REML (repeated measures)",
-        ChecklistStatus::Info,
-        Some(format!(
-            "{} subjects, {} observations, {} incomplete block(s), {} df = {:.2}",
-            n_subjects, n_obs, scan.incomplete_rows, df_lbl, denom_df
-        )),
-        format!("Fitted mixed-effects REML ({model_desc}) with {df_lbl} degrees of freedom across all available repeated measurements without listwise deletion."),
-    ));
+    if is_non_reml_fallback {
+        out.checklist.push(checklist_item(
+            "Repeated-measures estimator",
+            ChecklistStatus::Warn,
+            Some(format!(
+                "Regularized SPD shrinkage fallback ({} subjects, {} observations, {} incomplete block(s), fallback df = {:.2})",
+                n_subjects, n_obs, scan.incomplete_rows, denom_df
+            )),
+            format!(
+                "Unstructured REML was skipped ({model_desc}); used conservative between-subject denominator df = {denom_df:.2} across all available repeated measurements without listwise deletion."
+            ),
+        ));
+    } else {
+        out.checklist.push(checklist_item(
+            "Mixed-effects REML (repeated measures)",
+            ChecklistStatus::Info,
+            Some(format!(
+                "{} subjects, {} observations, {} incomplete block(s), {} df = {:.2}",
+                n_subjects, n_obs, scan.incomplete_rows, df_lbl, denom_df
+            )),
+            format!("Fitted mixed-effects REML ({model_desc}) with {df_lbl} degrees of freedom across all available repeated measurements without listwise deletion."),
+        ));
+    }
     if let Some(corr) = unapplied_sphericity_under_cs {
         let corr_name = match corr {
             RmSphericityCorrection::HuynhFeldt => "Huynh-Feldt",

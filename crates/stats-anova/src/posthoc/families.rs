@@ -12,7 +12,7 @@ use super::{ContrastEstimate, FactorialPostHocContext, NamedSliceContrast, dot_s
 use crate::factorial::FactorialObservations;
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::multiplicity::{
-    ContrastDetailFields, MultiplicityProcedure, PairwiseComparisonDetail, PerSliceFamilyMeta, build_multiplicity_tab_with_slice_families,
+    ContrastDetailFields, MultiplicityProcedure, PairwiseComparisonDetail, PerSliceFamilyMeta, build_multiplicity_tab_with_overrides,
     try_adjust_p_values, zero_se_stat_p,
 };
 
@@ -32,9 +32,13 @@ pub(crate) fn push_pairwise_outputs_with_opts(out: &mut ResultSheet, details: &[
     }
     let mut effective_spec = effective_multiplicity_spec_for_tab(&out.analysis.kind);
     if let (Some(spec), Some(method_override)) = (effective_spec.as_mut(), opts.effective_method_override) {
+        spec.control_column = spec.effective_control_column();
         spec.method = method_override;
     }
-    let mut tab = build_multiplicity_tab_with_slice_families(
+    let is_dunnett_smm_fallback = opts.extra_footnote.as_deref().is_some_and(|n| n.contains("Studentized Maximum Modulus"));
+    let (adj_hdr_ov, corr_name_ov) =
+        if is_dunnett_smm_fallback { (Some("Adjusted P (SMM)"), Some("Studentized Maximum Modulus (SMM fallback)")) } else { (None, None) };
+    let mut tab = build_multiplicity_tab_with_overrides(
         details,
         opts.title,
         opts.p_fmt,
@@ -42,6 +46,8 @@ pub(crate) fn push_pairwise_outputs_with_opts(out: &mut ResultSheet, details: &[
         out.analysis.show_significance_stars,
         effective_spec.as_ref(),
         opts.per_slice_meta,
+        adj_hdr_ov,
+        corr_name_ov,
     );
     tab.id = opts.tab_id.to_owned();
     if let Some(note) = opts.extra_footnote {
@@ -112,6 +118,7 @@ pub fn executed_one_way_multiplicity_method(spec: &curvebook_doc::OneWayAnovaSpe
 fn effective_multiplicity_spec_for_tab(kind: &curvebook_doc::AnalysisKind) -> Option<MultiplicitySpec> {
     let mut spec = kind.multiplicity_spec()?.clone();
     if let curvebook_doc::AnalysisKind::OneWayAnova(a) = kind {
+        spec.control_column = spec.effective_control_column();
         spec.method = executed_one_way_multiplicity_method(a);
     }
     Some(spec)

@@ -13,7 +13,7 @@ mod text;
 use curvebook_doc::{AnalysisKind, ResultSheet, ResultStatus};
 
 use self::effects_and_params::{check_effects_and_params_honesty, check_sheet_assumptions_and_checklist_honesty};
-use self::executed_method::check_executed_method_honesty;
+use self::executed_method::{check_executed_method_honesty, check_rm_shrinkage_checklist_honesty};
 use self::multiplicity::{check_multiplicity_prose, check_result_sheet_multiplicity_labels};
 use self::options_and_formula::check_options_and_formula_honesty;
 use self::text::{affirms_any, extract_methods_prose, mentions_any, normalize_text};
@@ -34,6 +34,7 @@ pub fn check_result_sheet_label_honesty(sheet: &ResultSheet) -> Vec<CoherenceVio
     }
     check_result_sheet_multiplicity_labels(sheet, &mut violations);
     check_sheet_assumptions_and_checklist_honesty(sheet, &mut violations);
+    check_rm_shrinkage_checklist_honesty(sheet, &mut violations);
     violations
 }
 
@@ -91,7 +92,24 @@ fn check_status_and_staleness_honesty(sheet: &ResultSheet, full_norm: &str, viol
                 format!("methods_report for Failed sheet `{id}` does not disclose failure (CB-112)"),
             ));
         }
-        if affirms_any(full_norm, &["was performed", "were performed", "were computed", "was computed", "were calculated"]) {
+        if affirms_any(
+            full_norm,
+            &[
+                "was performed",
+                "were performed",
+                "were conducted",
+                "was conducted",
+                "was fitted",
+                "were fitted",
+                "were compared",
+                "was compared",
+                "were evaluated",
+                "was evaluated",
+                "were computed",
+                "was computed",
+                "were calculated",
+            ],
+        ) {
             violations.push(CoherenceViolation::new(
                 "methods_report_dishonest",
                 format!("methods_report for Failed sheet `{id}` falsely claims analysis was performed/computed (CB-112)"),

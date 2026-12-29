@@ -149,15 +149,26 @@ fn append_pca_outputs(
         PcaRetentionRule::CumulativeVariancePercent(pct) => format!("Cumulative variance >= {pct:.1}%"),
         PcaRetentionRule::SelectAll => String::from("Select all components"),
     };
+    let (retention_title, retention_explanation) = if parallel_analysis_seed.is_some() {
+        (
+            "Component retention (Kaiser & Parallel Analysis)",
+            "Horn's parallel analysis compares empirical eigenvalues to 95th-percentile eigenvalues of uncorrelated Gaussian matrices.",
+        )
+    } else {
+        (
+            "Component retention",
+            "Components were retained using the configured rule; Kaiser's criterion count is reported for reference (Horn's parallel analysis was not run).",
+        )
+    };
     out.checklist.push(checklist_item(
-        "Component retention (Kaiser & Parallel Analysis)",
+        retention_title,
         ChecklistStatus::Info,
         Some(format!(
             "Retained = {retained_pcs} PCs ({rule_desc}); Kaiser = {} PCs{}",
             pca.kaiser_components,
             pca.parallel_analysis_components.map_or(String::new(), |c| format!(", Parallel Analysis = {c} PCs"))
         )),
-        "Horn's parallel analysis compares empirical eigenvalues to 95th-percentile eigenvalues of uncorrelated Gaussian matrices.",
+        retention_explanation,
     ));
 }
 

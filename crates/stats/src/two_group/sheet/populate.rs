@@ -279,9 +279,14 @@ pub(super) fn populate_paired_t_sheet(res: &mut ResultSheet, pair: GroupPairMeta
     if let Some(gmr) = out.geometric_mean_ratio {
         tab.push_num("Geometric mean of ratios (A / B)", gmr).push_opt_ci(format!("{ci_lbl} CI of ratio"), out.geometric_mean_ratio_ci);
     }
-    tab.push_num("Mean of differences (A - B)", out.mean_of_differences)
-        .push_ci(format!("{ci_lbl} CI of difference"), out.ci.0, out.ci.1)
-        .push_num("SD of differences", out.sd_of_differences)
+    let (mean_diff_lbl, ci_diff_lbl, sd_diff_lbl, pair_r_lbl) = if is_ratio {
+        ("Mean of log ratios (ln(A / B))", format!("{ci_lbl} CI of log ratio"), "SD of log ratios", "Pairing correlation (r, ln scale)")
+    } else {
+        ("Mean of differences (A - B)", format!("{ci_lbl} CI of difference"), "SD of differences", "Pairing correlation (r)")
+    };
+    tab.push_num(mean_diff_lbl, out.mean_of_differences)
+        .push_ci(ci_diff_lbl, out.ci.0, out.ci.1)
+        .push_num(sd_diff_lbl, out.sd_of_differences)
         .push_count("Number of pairs", out.n_pairs);
     if include_es {
         let suffix = if is_ratio { " (ln scale)" } else { "" };
@@ -294,7 +299,7 @@ pub(super) fn populate_paired_t_sheet(res: &mut ResultSheet, pair: GroupPairMeta
         .push_num("df", out.df)
         .push_p("P value", out.p_value, p_fmt, alpha)
         .push_text("Hypothesis alternative", alt_label)
-        .push_opt_num("Pairing correlation (r)", out.pairing_r)
+        .push_opt_num(pair_r_lbl, out.pairing_r)
         .push_cell("Pairing effectiveness P", out.pairing_p.map_or(ResultCell::Empty, |p| p_cell_at_alpha(p, p_fmt, alpha)));
     if out.alternative != AlternativeHypothesis::TwoSided {
         tab.push_footnote(alternative_footnote(alt_label, if is_ratio { "0 (and ratio 1)" } else { "0" }));

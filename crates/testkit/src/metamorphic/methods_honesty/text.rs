@@ -502,13 +502,15 @@ pub(super) fn extract_confidence_percents(norm: &str) -> Vec<f64> {
     out
 }
 
-/// Extract numeric `alpha = <val>` or `alpha=<val>` values from normalized text.
+/// Extract numeric `alpha = <val>` or `alpha=<val>` values from normalized text
+/// (excluding product expressions such as `S * alpha = 0.15` or `m * alpha = 0.25`).
 #[must_use]
 pub(super) fn extract_alpha_values(norm: &str) -> Vec<f64> {
     let mut out = Vec::new();
     for prefix in ["alpha =", "alpha="] {
-        for (_, v, pct) in parse_f64_after(norm, prefix) {
-            if !pct && v > 0.0 && v < 1.0 {
+        for (pos, v, pct) in parse_f64_after(norm, prefix) {
+            let preceded_by_mul = norm.get(..pos).is_some_and(|before| before.trim_end().ends_with('*'));
+            if !pct && !preceded_by_mul && v > 0.0 && v < 1.0 {
                 out.push(v);
             }
         }

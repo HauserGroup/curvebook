@@ -6,7 +6,10 @@ use curvebook_doc::{
     ResultTabKind, SurvivalAnalysisSpec,
 };
 
-use super::text::{affirms_any, clause_is_negated, extract_confidence_percents, find_word, normalize_text, parse_unsigned_after, split_sentences};
+use super::text::{
+    affirms_any, clause_is_negated, extract_alpha_values, extract_confidence_percents, extract_fdr_q_values, find_word, normalize_text,
+    parse_unsigned_after, split_sentences,
+};
 use crate::metamorphic::runner::CoherenceViolation;
 
 /// Canonical multiplicity correction family actually executed on a `ResultSheet`.
@@ -151,7 +154,15 @@ pub(super) fn resolve_executed_multiplicity(sheet: &ResultSheet) -> Option<Execu
             };
             Some(eff)
         }
-        AnalysisKind::FactorialAnova(spec) => Some(ExecutedMultiplicity::from_method(spec.multiplicity.method)),
+        AnalysisKind::FactorialAnova(spec) => {
+            if spec.multiplicity.method == MultiplicityMethod::Scheffe {
+                let mc_tabs: Vec<&ResultTab> = sheet.tabs.iter().filter(|t| is_pairwise_multiplicity_tab(t)).collect();
+                if !mc_tabs.is_empty() && mc_tabs.iter().all(|t| tab_replaced_scheffe_with_sidak(t)) {
+                    return Some(ExecutedMultiplicity::Sidak);
+                }
+            }
+            Some(ExecutedMultiplicity::from_method(spec.multiplicity.method))
+        }
         AnalysisKind::Ancova(spec) => Some(ExecutedMultiplicity::from_method(spec.multiplicity.method)),
         AnalysisKind::NestedComparison(spec) => Some(ExecutedMultiplicity::from_method(spec.multiplicity.method)),
         AnalysisKind::MultipleRowTTests(spec) => {
@@ -274,7 +285,14 @@ fn is_pairwise_multiplicity_tab(tab: &ResultTab) -> bool {
         || id_lower == "multiple-row-comparisons"
 }
 
+fn tab_replaced_scheffe_with_sidak(tab: &ResultTab) -> bool {
+    tab.footnotes.iter().any(|f| f.contains("Scheffe correction was replaced with Sidak"))
+}
+
 fn infer_tab_executed_multiplicity(tab: &ResultTab, spec_exec: Option<ExecutedMultiplicity>) -> Option<ExecutedMultiplicity> {
+    if spec_exec == Some(ExecutedMultiplicity::Scheffe) && tab_replaced_scheffe_with_sidak(tab) {
+        return Some(ExecutedMultiplicity::Sidak);
+    }
     if let Some(exec) = spec_exec {
         return Some(exec);
     }
@@ -418,7 +436,33 @@ fn check_mc_tab_headers(sheet: &ResultSheet, tab: &ResultTab, exec: ExecutedMult
     }
 }
 
+fn expected_tab_alpha_and_q(sheet: &ResultSheet, exec: ExecutedMultiplicity) -> (f64, Option<f64>) {
+    let base_alpha = sheet.analysis.confidence_level.alpha();
+    if exec.is_fdr() {
+        let q = match &sheet.analysis.kind {
+            AnalysisKind::PValueStack(ps) => Some(sheet.lookup_scalar("Threshold", None).unwrap_or(ps.threshold)),
+            AnalysisKind::NonlinearRegression(_) => Some(base_alpha),
+            other => other.multiplicity_spec().map(|m| m.threshold),
+        };
+        return (base_alpha, q);
+    }
+    let alpha = match &sheet.analysis.kind {
+        AnalysisKind::MultipleRowTTests(mr) => mr.multiplicity.threshold,
+        AnalysisKind::PValueStack(ps) => sheet.lookup_scalar("Threshold", None).unwrap_or(ps.threshold),
+        _ => base_alpha,
+    };
+    (alpha, None)
+}
+
+fn extract_expected_fp_alpha(norm: &str) -> Option<f64> {
+    let (_, rhs) = norm.split_once("m * alpha =")?;
+    let (_, after_star) = rhs.split_once('*')?;
+    let token = after_star.trim_start().split(|c: char| !(c.is_ascii_digit() || c == '.')).next()?;
+    token.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0 && *v < 1.0)
+}
+
 fn check_mc_tab_footnotes(sheet: &ResultSheet, tab: &ResultTab, exec: ExecutedMultiplicity, violations: &mut Vec<CoherenceViolation>) {
+    let (expected_alpha, expected_q) = expected_tab_alpha_and_q(sheet, exec);
     for note in &tab.footnotes {
         let norm = normalize_text(note);
         if exec.is_unadjusted() {
@@ -463,6 +507,47 @@ fn check_mc_tab_footnotes(sheet: &ResultSheet, tab: &ResultTab, exec: ExecutedMu
                         sheet.id.as_str(),
                         tab.id,
                         exec.label()
+                    ),
+                ));
+            }
+        }
+
+        // Cross-check numeric `alpha = ...` / `m * alpha = ...` / `Q = ...` printed in tab footnotes.
+        if let Some(exp_q) = expected_q {
+            for q_val in extract_fdr_q_values(&norm) {
+                if (q_val - exp_q).abs() > 1e-4 {
+                    violations.push(CoherenceViolation::new(
+                        "table_footnote_dishonest",
+                        format!(
+                            "sheet `{}` tab `{}` footnote states Q = {q_val}, expected executed Q = {exp_q}: `{note}`",
+                            sheet.id.as_str(),
+                            tab.id
+                        ),
+                    ));
+                }
+            }
+        } else {
+            for alpha_val in extract_alpha_values(&norm) {
+                if (alpha_val - expected_alpha).abs() > 1e-4 {
+                    violations.push(CoherenceViolation::new(
+                        "table_footnote_dishonest",
+                        format!(
+                            "sheet `{}` tab `{}` footnote states alpha = {alpha_val}, expected executed alpha = {expected_alpha}: `{note}`",
+                            sheet.id.as_str(),
+                            tab.id
+                        ),
+                    ));
+                }
+            }
+            if let Some(fp_alpha) = extract_expected_fp_alpha(&norm)
+                && (fp_alpha - expected_alpha).abs() > 1e-4
+            {
+                violations.push(CoherenceViolation::new(
+                    "table_footnote_dishonest",
+                    format!(
+                        "sheet `{}` tab `{}` footnote uses m * alpha with alpha = {fp_alpha}, expected executed alpha = {expected_alpha}: `{note}`",
+                        sheet.id.as_str(),
+                        tab.id
                     ),
                 ));
             }
@@ -545,7 +630,34 @@ fn check_mc_tab_comparison_count_footnotes(sheet: &ResultSheet, tab: &ResultTab,
                 ));
             }
         }
-        if !is_per_slice {
+        if is_per_slice {
+            if let Some((_, tail)) = norm.split_once("family:")
+                && let Some((n_slices, per_slice)) = parse_exact_per_slice_counts(tail)
+                && n_slices.saturating_mul(per_slice) != actual_rows
+            {
+                violations.push(CoherenceViolation::new(
+                    "comparison_count_mismatch",
+                    format!(
+                        "sheet `{}` tab `{}` footnote states {n_slices} per-slice families of {per_slice} comparisons ({}) but tab has {actual_rows} row(s)",
+                        sheet.id.as_str(),
+                        tab.id,
+                        n_slices.saturating_mul(per_slice)
+                    ),
+                ));
+            }
+            for (_, m_val) in parse_unsigned_after(&norm, "m =") {
+                if m_val == 0 || m_val > actual_rows {
+                    violations.push(CoherenceViolation::new(
+                        "comparison_count_mismatch",
+                        format!(
+                            "sheet `{}` tab `{}` per-slice footnote reports impossible `m = {m_val}` for tab with {actual_rows} comparison row(s)",
+                            sheet.id.as_str(),
+                            tab.id
+                        ),
+                    ));
+                }
+            }
+        } else {
             for (pos, m_val) in parse_unsigned_after(&norm, "m =") {
                 let after = norm.get(pos..).unwrap_or("");
                 if after.starts_with("m = 1 comparison in family") {
@@ -575,6 +687,17 @@ fn check_mc_tab_comparison_count_footnotes(sheet: &ResultSheet, tab: &ResultTab,
             }
         }
     }
+}
+
+fn parse_exact_per_slice_counts(family_tail: &str) -> Option<(usize, usize)> {
+    let (_, slices_val) = parse_unsigned_after(family_tail, " ").into_iter().next()?;
+    let after_sep = family_tail.split_once("separate per-slice families (")?.1;
+    if after_sep.starts_with("up to ") {
+        return None;
+    }
+    let per_digits: String = after_sep.chars().take_while(char::is_ascii_digit).collect();
+    let per_val = per_digits.parse::<usize>().ok()?;
+    after_sep.get(per_digits.len()..)?.trim_start().starts_with("comparison").then_some((slices_val, per_val))
 }
 
 /// Count actual comparison rows in a multiplicity tab (excluding blank and summary rows).
@@ -641,6 +764,15 @@ fn check_prose_correction_alignment(sheet: &ResultSheet, prose: &str, exec: Exec
                 ),
             ));
         }
+        if !prose_mentions_synonym(prose, ExecutedMultiplicity::Unadjusted) {
+            violations.push(CoherenceViolation::new(
+                "multiplicity_prose_omitted",
+                format!(
+                    "sheet `{}` executed unadjusted comparisons but methods report does not disclose that P values are unadjusted",
+                    sheet.id.as_str()
+                ),
+            ));
+        }
         return;
     }
 
@@ -671,9 +803,13 @@ fn prose_mentions_synonym(prose: &str, exec: ExecutedMultiplicity) -> bool {
     match exec {
         ExecutedMultiplicity::Unadjusted => {
             prose.contains("unadjusted")
+                || prose.contains("uncorrected")
                 || prose.contains("no multiplicity")
                 || prose.contains("without multiplicity")
+                || prose.contains("without correction")
                 || prose.contains("fisher's unprotected")
+                || prose.contains("fisher's lsd")
+                || prose.contains("unprotected lsd")
         }
         ExecutedMultiplicity::Tukey => prose.contains("tukey"),
         ExecutedMultiplicity::Dunnett => prose.contains("dunnett"),

@@ -37,27 +37,34 @@ pub fn format_sp8_6_family_footnote(
     has_ci: bool,
     override_coverage: Option<IntervalCoverage>,
 ) -> String {
+    format_sp8_6_family_footnote_with_overrides(spec, m, confidence, None, None, has_ci, override_coverage)
+}
+
+/// Format the canonical `SP8.6` family footnote with optional overrides for the executed
+/// significance `alpha` (e.g. threshold-screening `MultipleRowTTests`) and executed correction
+/// name (e.g. conservative Studentized Maximum Modulus fallback for Dunnett contrasts).
+#[must_use]
+pub fn format_sp8_6_family_footnote_with_overrides(
+    spec: &MultiplicitySpec,
+    m: usize,
+    confidence: ConfidenceLevel,
+    alpha_override: Option<f64>,
+    correction_name_override: Option<&str>,
+    has_ci: bool,
+    override_coverage: Option<IntervalCoverage>,
+) -> String {
     let family = spec.family_description();
     let method = spec.method;
-    let alpha = confidence.alpha();
+    let method_name = correction_name_override.unwrap_or_else(|| method.display_name());
+    let alpha = alpha_override.filter(|a| a.is_finite() && *a > 0.0 && *a < 1.0).unwrap_or_else(|| confidence.alpha());
     let mut parts = Vec::with_capacity(4);
     parts.push(format!("Family: {family} (m = {m}); all {m} comparisons reported."));
     if method.is_fdr() {
-        parts.push(format!(
-            "Correction: {} (controls {}, Q = {:.4}; FDR q values reported).",
-            method.display_name(),
-            method.error_rate_label(),
-            spec.threshold
-        ));
+        parts.push(format!("Correction: {method_name} (controls {}, Q = {:.4}; FDR q values reported).", method.error_rate_label(), spec.threshold));
     } else if method.is_unadjusted() {
-        parts.push(format!("Correction: {} (error rate: {}; P values unadjusted).", method.display_name(), method.error_rate_label()));
+        parts.push(format!("Correction: {method_name} (error rate: {}; P values unadjusted).", method.error_rate_label()));
     } else {
-        parts.push(format!(
-            "Correction: {} (controls {} at alpha = {:.4}; P values adjusted).",
-            method.display_name(),
-            method.error_rate_label(),
-            alpha
-        ));
+        parts.push(format!("Correction: {method_name} (controls {} at alpha = {:.4}; P values adjusted).", method.error_rate_label(), alpha));
     }
     let coverage = override_coverage.unwrap_or_else(|| {
         if !has_ci {
@@ -131,8 +138,10 @@ fn format_sp8_6_per_slice_footnote(
     slice_meta: PerSliceFamilyMeta,
     confidence: ConfidenceLevel,
     ci_coverage: IntervalCoverage,
+    correction_name_override: Option<&str>,
 ) -> String {
     let method = spec.method;
+    let method_name = correction_name_override.unwrap_or_else(|| method.display_name());
     let alpha = spec.effective_significance_alpha(confidence.alpha());
     let s = slice_meta.n_slices;
     let mut parts = Vec::with_capacity(4);
@@ -147,22 +156,17 @@ fn format_sp8_6_per_slice_footnote(
     }
     if method.is_fdr() {
         parts.push(format!(
-            "Correction: {} (controls {} within each slice family, Q = {:.4}; FDR q values reported).",
-            method.display_name(),
+            "Correction: {method_name} (controls {} within each slice family, Q = {:.4}; FDR q values reported).",
             method.error_rate_label(),
             spec.threshold
         ));
     } else if method.is_unadjusted() {
-        parts.push(format!("Correction: {} (error rate: {}; P values unadjusted).", method.display_name(), method.error_rate_label()));
+        parts.push(format!("Correction: {method_name} (error rate: {}; P values unadjusted).", method.error_rate_label()));
     } else if slice_meta.max_slice_comparisons <= 1 {
-        parts.push(format!(
-            "Correction: {} (1 comparison per slice; within-slice adjustment leaves unadjusted P values unchanged).",
-            method.display_name()
-        ));
+        parts.push(format!("Correction: {method_name} (1 comparison per slice; within-slice adjustment leaves unadjusted P values unchanged)."));
     } else {
         parts.push(format!(
-            "Correction: {} (controls {} within each slice family at alpha = {:.4}; P values adjusted per slice).",
-            method.display_name(),
+            "Correction: {method_name} (controls {} within each slice family at alpha = {:.4}; P values adjusted per slice).",
             method.error_rate_label(),
             alpha
         ));
@@ -215,6 +219,34 @@ pub fn build_multiplicity_tab_with_slice_families(
     spec: Option<&MultiplicitySpec>,
     per_slice_meta: Option<PerSliceFamilyMeta>,
 ) -> ResultTab {
+    build_multiplicity_tab_with_overrides(details, title, p_fmt, confidence, show_significance_stars, spec, per_slice_meta, None, None)
+}
+
+/// Optional display overrides for executed multiplicity fallbacks (such as conservative
+/// Studentized Maximum Modulus replacing exact Dunnett contrasts).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MultiplicityTabOverrides<'a> {
+    /// Override for the adjusted *P* / FDR *q* column header (e.g. `"Adjusted P (SMM)"`).
+    pub adj_p_header: Option<&'a str>,
+    /// Override for the `Correction: ...` label in the `SP8.6` family footnote.
+    pub correction_name: Option<&'a str>,
+}
+
+/// Convert pairwise details into a [`curvebook_doc::ResultTab`] with optional per-slice metadata
+/// and executed-fallback header/footnote overrides.
+#[allow(clippy::too_many_arguments)]
+pub fn build_multiplicity_tab_with_overrides(
+    details: &[PairwiseComparisonDetail],
+    title: &str,
+    p_fmt: curvebook_doc::PValueFormat,
+    confidence: ConfidenceLevel,
+    show_significance_stars: bool,
+    spec: Option<&MultiplicitySpec>,
+    per_slice_meta: Option<PerSliceFamilyMeta>,
+    adj_p_header_override: Option<&str>,
+    correction_name_override: Option<&str>,
+) -> ResultTab {
+    let overrides = MultiplicityTabOverrides { adj_p_header: adj_p_header_override, correction_name: correction_name_override };
     let any_fdr_q = details.iter().any(|d| d.is_fdr_q);
     let any_ci = details.iter().any(|d| d.ci.is_some());
     let method_opt = spec.map(|s| s.method);
@@ -239,13 +271,14 @@ pub fn build_multiplicity_tab_with_slice_families(
         difference_ci_column_header(confidence, ci_coverage)
     };
 
+    let adj_col_hdr = overrides.adj_p_header.unwrap_or_else(|| adjusted_p_column_header(method_opt, any_fdr_q));
     let mut headers = vec![
         String::from("Mean Diff."),
         String::from("SE of Diff."),
         String::from("Statistic"),
         String::from("df"),
         String::from("Raw P"),
-        String::from(adjusted_p_column_header(method_opt, any_fdr_q)),
+        String::from(adj_col_hdr),
         ci_header,
     ];
     if show_significance_stars {
@@ -296,9 +329,17 @@ pub fn build_multiplicity_tab_with_slice_families(
         crate::common::build_tab("multiple-comparisons", title, curvebook_doc::ResultTabKind::MultipleComparisons, headers, row_labels, rows);
     if let Some(s) = spec {
         if let Some(slice_meta) = active_slice_meta {
-            tab.footnotes.push(format_sp8_6_per_slice_footnote(s, details.len(), slice_meta, confidence, ci_coverage));
+            tab.footnotes.push(format_sp8_6_per_slice_footnote(s, details.len(), slice_meta, confidence, ci_coverage, overrides.correction_name));
         } else {
-            tab.footnotes.push(format_sp8_6_family_footnote(s, details.len(), confidence, any_ci, Some(ci_coverage)));
+            tab.footnotes.push(format_sp8_6_family_footnote_with_overrides(
+                s,
+                details.len(),
+                confidence,
+                None,
+                overrides.correction_name,
+                any_ci,
+                Some(ci_coverage),
+            ));
         }
     }
     if active_slice_meta.is_none() && details.len() == 1 {

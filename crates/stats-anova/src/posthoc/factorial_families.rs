@@ -1095,7 +1095,10 @@ fn run_factorial_multiplicity_standard(
                 }
                 FactorialFamilyTarget::Control { control, .. } => {
                     let ctrl_lbl = levels.get(*control).map_or("control", String::as_str);
-                    let label = if matches!(mult_spec.method, MultiplicityMethod::Dunnett { .. }) {
+                    let is_smm = fam_note.as_deref().is_some_and(|n| n.contains("Studentized Maximum Modulus"));
+                    let label = if is_smm {
+                        "Control-versus-all comparisons (SMM fallback)"
+                    } else if matches!(mult_spec.method, MultiplicityMethod::Dunnett { .. }) {
                         "Dunnett many-to-one comparisons"
                     } else {
                         "Control-versus-all comparisons"

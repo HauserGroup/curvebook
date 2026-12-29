@@ -304,7 +304,7 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
                     num_cell(log2_fc),
                     num_cell(e.statistic),
                     num_cell(e.df),
-                    p_cell_at_alpha(e.raw_p, p_fmt, conf.alpha()),
+                    p_cell_at_alpha(e.raw_p, p_fmt, min_raw_alpha),
                     p_cell_at_alpha(e.adjusted_p_or_q, p_fmt, threshold),
                     ResultCell::Boolean(e.significant),
                 ],
@@ -318,7 +318,7 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
                     num_cell(e.difference),
                     num_cell(e.statistic),
                     num_cell(e.df),
-                    p_cell_at_alpha(e.raw_p, p_fmt, conf.alpha()),
+                    p_cell_at_alpha(e.raw_p, p_fmt, min_raw_alpha),
                     p_cell_at_alpha(e.adjusted_p_or_q, p_fmt, threshold),
                     ResultCell::Boolean(e.significant),
                 ],
@@ -349,13 +349,19 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
     if let Some(ref detail) = skipped_detail {
         cmp_tab.push_footnote(format!("Multiplicity family includes the {} tested rows only. Excluded rows: {detail}", entries.len()));
     }
-    cmp_tab.push_footnote(crate::multiplicity::format_sp8_6_family_footnote(
-        &mr.multiplicity,
+    let mut sp8_6_spec = mr.multiplicity.clone();
+    sp8_6_spec.control_column = None;
+    let sp8_6_note = crate::multiplicity::format_sp8_6_family_footnote_with_overrides(
+        &sp8_6_spec,
         entries.len(),
         conf,
+        Some(threshold),
+        None,
         is_lognormal_mode,
         Some(if is_lognormal_mode { curvebook_doc::IntervalCoverage::Marginal } else { curvebook_doc::IntervalCoverage::Omitted }),
-    ));
+    )
+    .replacen("Family: all pairwise comparisons", "Family: row-wise comparisons", 1);
+    cmp_tab.push_footnote(sp8_6_note);
     let dep_note = crate::multiplicity::positive_dependence_note(mr.multiplicity.method.into());
     if let Some(note) = dep_note {
         cmp_tab.push_footnote(note);
@@ -993,5 +999,22 @@ mod tests {
                 assert!(hyp.explanation.contains("unadjusted P values"), "{method:?}: {}", hyp.explanation);
             }
         }
+
+        // F36: SP8.6 footnote uses executed threshold (not 99% confidence alpha = 0.01) and clears ignored control_column.
+        let mr_99 = MultipleRowTestsSpec {
+            multiplicity: MultiplicitySpec {
+                method: MultiplicityMethod::HolmBonferroni,
+                threshold: 0.05,
+                control_column: Some(0),
+                ..MultiplicitySpec::default()
+            },
+            ..MultipleRowTestsSpec::default()
+        };
+        let mut spec_99 = AnalysisSpec::new("res-mr-99", "mr-1", AnalysisKind::MultipleRowTTests(mr_99.clone())).unwrap();
+        spec_99.confidence_level = ConfidenceLevel::PERCENT_99;
+        let res_99 = run_multiple_row_t_tests_analysis(&sheet, &spec_99, &mr_99).unwrap();
+        let cmp = res_99.tabs.iter().find(|t| t.id == "multiple-row-comparisons").unwrap();
+        assert!(cmp.footnotes.iter().any(|f| f.contains("alpha = 0.0500")), "{:?}", cmp.footnotes);
+        assert!(cmp.footnotes.iter().all(|f| !f.contains("treatment vs. control") && !f.contains("alpha = 0.0100")), "{:?}", cmp.footnotes);
     }
 }

@@ -17,6 +17,7 @@ pub(super) enum ExecutedRmEstimator {
     CompoundSymmetryReml,
     Ar1Reml,
     UnstructuredReml,
+    UnstructuredShrinkageFallback,
 }
 
 impl ExecutedRmEstimator {
@@ -35,6 +36,14 @@ pub(super) fn detect_executed_rm_estimator(sheet: &ResultSheet) -> ExecutedRmEst
             .iter()
             .any(|c| c.assumption == "Repeated-measures estimator" && c.diagnostic_metric.as_deref().is_some_and(|m| m.contains(needle)))
     };
+    let is_shrinkage_fallback = sheet.tabs.iter().any(|t| t.title.contains("Shrinkage Fallback") || t.title.contains("REML Not Fitted"))
+        || sheet.scalars.iter().any(|sc| sc.key == "Mean diagonal variance (shrinkage fallback)" || sc.key == "Fallback denominator df")
+        || has_est_diag("Shrinkage")
+        || has_est_diag("shrinkage fallback")
+        || has_est_diag("REML skipped");
+    if is_shrinkage_fallback {
+        return ExecutedRmEstimator::UnstructuredShrinkageFallback;
+    }
     if sheet.tabs.iter().any(|t| matches!(t.id.as_str(), "ar1-reml" | "ar1-reml-covariance" | "ar1-reml-correlation")) || has_est_diag("AR(1)") {
         return ExecutedRmEstimator::Ar1Reml;
     }
@@ -53,6 +62,27 @@ pub(super) fn detect_executed_rm_estimator(sheet: &ResultSheet) -> ExecutedRmEst
         return ExecutedRmEstimator::ClassicalOls;
     }
     ExecutedRmEstimator::None
+}
+
+/// Check that an unstructured RM shrinkage fallback sheet does not contradict itself in its
+/// checklist by claiming mixed-effects REML / Kenward-Roger / Satterthwaite df ran.
+pub(super) fn check_rm_shrinkage_checklist_honesty(sheet: &ResultSheet, violations: &mut Vec<CoherenceViolation>) {
+    if detect_executed_rm_estimator(sheet) != ExecutedRmEstimator::UnstructuredShrinkageFallback {
+        return;
+    }
+    for item in &sheet.checklist {
+        let norm = normalize_text(&item.explanation);
+        if affirms_any(&norm, &["fitted mixed-effects reml", "with kenward-roger degrees of freedom", "with satterthwaite degrees of freedom"]) {
+            violations.push(CoherenceViolation::new(
+                "checklist_dishonest",
+                format!(
+                    "sheet `{}` used unstructured shrinkage fallback (REML skipped), but checklist `{}` claims REML / KR / Satterthwaite ran",
+                    sheet.id.as_str(),
+                    item.assumption
+                ),
+            ));
+        }
+    }
 }
 
 /// Run all executed-method and fallback honesty checks on a computed readable `ResultSheet`.
@@ -194,10 +224,16 @@ fn check_runtime_p_value_method(sheet: &ResultSheet, prose: &str, violations: &m
             }
         }
         RuntimePValueMethod::MixedExactAndAsymptotic => {
-            if affirms_any(prose, &["(exact permutation p values)"]) && !mentions_any(prose, &["asymptotic"]) {
+            if affirms_any(prose, &["(exact permutation p values)", "(exact signed-rank p value)"]) && !mentions_any(prose, &["asymptotic"]) {
                 violations.push(CoherenceViolation::new(
                     "p_value_method_mismatch",
-                    format!("sheet `{id}` ran MixedExactAndAsymptotic but methods report claims only exact permutation P values"),
+                    format!("sheet `{id}` ran MixedExactAndAsymptotic but methods report claims only exact P values"),
+                ));
+            }
+            if affirms_any(prose, &["asymptotic normal p-value approximation"]) && !mentions_any(prose, &["exact"]) {
+                violations.push(CoherenceViolation::new(
+                    "p_value_method_mismatch",
+                    format!("sheet `{id}` ran MixedExactAndAsymptotic but methods report claims only asymptotic normal P values"),
                 ));
             }
         }
@@ -296,7 +332,25 @@ fn check_rm_and_reml_honesty(sheet: &ResultSheet, prose: &str, violations: &mut 
                     ));
                 }
             }
-            ExecutedRmEstimator::None | ExecutedRmEstimator::ClassicalOls => {}
+            ExecutedRmEstimator::None | ExecutedRmEstimator::ClassicalOls | ExecutedRmEstimator::UnstructuredShrinkageFallback => {}
+        }
+    } else if est == ExecutedRmEstimator::UnstructuredShrinkageFallback {
+        if affirms_any(
+            prose,
+            &["cholesky-parameterized unstructured", "cholesky reml", "fitted mixed-effects reml", "with kenward-roger", "with satterthwaite"],
+        ) {
+            violations.push(CoherenceViolation::new(
+                "estimator_mismatch",
+                format!(
+                    "sheet `{id}` ran unstructured shrinkage fallback (REML skipped), but methods report claims Cholesky REML or KR/Satterthwaite df"
+                ),
+            ));
+        }
+        if !mentions_any(prose, &["shrinkage", "fallback", "reml skipped", "reml was skipped", "reml did not run"]) {
+            violations.push(CoherenceViolation::new(
+                "fallback_undisclosed",
+                format!("sheet `{id}` ran unstructured shrinkage fallback (REML skipped), but methods report does not disclose the fallback"),
+            ));
         }
     } else if est == ExecutedRmEstimator::ClassicalOls
         && affirms_any(

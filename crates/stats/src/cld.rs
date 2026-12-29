@@ -699,6 +699,22 @@ fn clean_cld_threshold(v: f64) -> f64 {
     (v * 1e12).round() / 1e12
 }
 
+fn executed_factorial_cld_multiplicity_method(sheet: &ResultSheet, spec: &curvebook_doc::FactorialAnovaSpec) -> MultiplicityMethod {
+    if spec.multiplicity.method == MultiplicityMethod::Scheffe {
+        let mc_tabs: Vec<_> = sheet.tabs.iter().filter(|t| t.kind == curvebook_doc::ResultTabKind::MultipleComparisons).collect();
+        if !mc_tabs.is_empty()
+            && mc_tabs.iter().all(|t| {
+                t.footnotes
+                    .iter()
+                    .any(|f| f.contains("Scheffe correction was replaced with Sidak") || f.contains("Correction: \u{0160}\u{00ed}d\u{00e1}k"))
+            })
+        {
+            return MultiplicityMethod::Sidak;
+        }
+    }
+    spec.multiplicity.method
+}
+
 /// Derive the executed pairwise test name, effective threshold, and subject noun for a CLD
 /// backed by `sheet` (Piepho, 2018; `SP7.4`).
 #[must_use]
@@ -722,12 +738,10 @@ pub fn describe_cld_source(sheet: &ResultSheet, alpha_override: Option<f64>) -> 
             let name = format!("ANCOVA adjusted means ({})", cld_multiplicity_test_name(spec.multiplicity.method));
             (name, spec.multiplicity.threshold, spec.multiplicity.method.is_fdr(), "Means")
         }
-        AnalysisKind::FactorialAnova(spec) => (
-            String::from(cld_multiplicity_test_name(spec.multiplicity.method)),
-            spec.multiplicity.threshold,
-            spec.multiplicity.method.is_fdr(),
-            "Means",
-        ),
+        AnalysisKind::FactorialAnova(spec) => {
+            let effective_method = executed_factorial_cld_multiplicity_method(sheet, spec);
+            (String::from(cld_multiplicity_test_name(effective_method)), spec.multiplicity.threshold, effective_method.is_fdr(), "Means")
+        }
         AnalysisKind::NestedComparison(spec) => (
             String::from(cld_multiplicity_test_name(spec.multiplicity.method)),
             spec.multiplicity.threshold,
@@ -910,5 +924,27 @@ mod tests {
             assert_eq!(meta.test_name, "unadjusted pairwise log-rank test", "KM + {mm:?}");
             assert_eq!(meta.subject, "Groups");
         }
+
+        // F41: FactorialAnova 2-level simple-effects Scheffe -> Sidak override must caption as Sidak.
+        let fac_spec = AnalysisSpec::new(
+            "res-fac-sidak",
+            "ds-grp",
+            AnalysisKind::FactorialAnova(curvebook_doc::FactorialAnovaSpec {
+                multiplicity: MultiplicitySpec { method: MultiplicityMethod::Scheffe, ..MultiplicitySpec::default() },
+                ..curvebook_doc::FactorialAnovaSpec::default()
+            }),
+        )
+        .unwrap();
+        let mut fac_sheet = ResultSheet::new(fac_spec).unwrap();
+        fac_sheet.tabs.push(curvebook_doc::ResultTab {
+            id: "multiple-comparisons-factor-a".to_owned(),
+            title: "Simple Effects".to_owned(),
+            kind: curvebook_doc::ResultTabKind::MultipleComparisons,
+            column_headers: vec!["Adjusted P".to_owned()],
+            row_labels: vec!["A vs B".to_owned()],
+            rows: vec![vec![curvebook_doc::ResultCell::Empty]],
+            footnotes: vec!["Scheffe correction was replaced with Sidak for 2-level simple effects (1 df per slice).".to_owned()],
+        });
+        assert_eq!(describe_cld_source(&fac_sheet, None).test_name, "\u{0160}\u{00ed}d\u{00e1}k's test");
     }
 }
