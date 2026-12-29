@@ -23,7 +23,7 @@ const fn landing(rel_path: &'static str, label: &'static str, description: &'sta
     LandingPageSpec { rel_path, label, description }
 }
 
-const LANDING_PAGE_SPECS_ARRAY: [LandingPageSpec; 11] = [
+const LANDING_PAGE_SPECS_ARRAY: [LandingPageSpec; 12] = [
     landing("index.html", "CurveBook home", "Overview, feature summary with links into the manual, and Beta release downloads."),
     landing(
         "open-pzfx-files.html",
@@ -51,6 +51,11 @@ const LANDING_PAGE_SPECS_ARRAY: [LandingPageSpec; 11] = [
         "Complete matrix of statistical analyses, nonlinear regression models (4PL, 5PL, EC50, kinetics), publication graphs, file formats, platforms, and offline privacy guarantees.",
     ),
     landing(
+        "automation.html",
+        "CLI, batch, pre-flight audit and MCP automation",
+        "Headless curvebook-cli commands, pre-flight statistical audit, curvebook.batch.v1 recipes, loopback desktop --control, local stdio MCP server, and AI discovery endpoints.",
+    ),
+    landing(
         "verification.html",
         "Statistical verification and NIST StRD validation",
         "How CurveBook validates biostatistics and nonlinear regression against NIST StRD certified datasets, independent R reference oracles, and peer-reviewed literature.",
@@ -63,7 +68,7 @@ const LANDING_PAGE_SPECS_ARRAY: [LandingPageSpec; 11] = [
     landing(
         "linux.html",
         "CurveBook on Linux",
-        "Native pure-Rust biostatistics and nonlinear curve fitting AppImage for Linux (x86_64 and aarch64), Wayland/X11, headless CLI, and local MCP.",
+        "Self-contained .tar.gz archive with local installer for Linux (x86_64 and aarch64), Wayland/X11, headless CLI, and local MCP.",
     ),
     landing(
         "faq.html",
@@ -76,14 +81,28 @@ const LANDING_PAGE_SPECS_ARRAY: [LandingPageSpec; 11] = [
 #[cfg_attr(not(feature = "docs-site"), allow(dead_code))]
 pub const LANDING_PAGE_SPECS: &[LandingPageSpec] = &LANDING_PAGE_SPECS_ARRAY;
 
-const LANDING_PAGES_ARRAY: [&str; 11] = {
-    let [p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10] = &LANDING_PAGE_SPECS_ARRAY;
-    [p0.rel_path, p1.rel_path, p2.rel_path, p3.rel_path, p4.rel_path, p5.rel_path, p6.rel_path, p7.rel_path, p8.rel_path, p9.rel_path, p10.rel_path]
+const LANDING_PAGES_ARRAY: [&str; 12] = {
+    let [p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11] = &LANDING_PAGE_SPECS_ARRAY;
+    [
+        p0.rel_path,
+        p1.rel_path,
+        p2.rel_path,
+        p3.rel_path,
+        p4.rel_path,
+        p5.rel_path,
+        p6.rel_path,
+        p7.rel_path,
+        p8.rel_path,
+        p9.rel_path,
+        p10.rel_path,
+        p11.rel_path,
+    ]
 };
 
 pub const LANDING_PAGES: &[&str] = &LANDING_PAGES_ARRAY;
 pub const COMMITTED_SITE_FILES: &[&str] = &["404.html", "site.css"];
-pub const GENERATED_SITE_FILES: &[&str] = &["sitemap.xml", "llms.txt", "llms-full.txt", "agents.md", "skill.md", ".well-known/mcp/server-card.json"];
+pub const GENERATED_SITE_FILES: &[&str] =
+    &["sitemap.xml", "releases.xml", "llms.txt", "llms-full.txt", "agents.md", "skill.md", ".well-known/mcp/server-card.json"];
 pub const MANUAL_ROOT_SUBDIR: &str = "_root";
 pub const SITE_DIRS: &[&str] = &["images"];
 const SNAPSHOT_EXCLUDED_FILES: &[&str] = &["manifest.json"];
@@ -512,6 +531,7 @@ mod tests {
             ("docs/faq.html", "<a href=\"index.html\">h</a><a href=\"manual/latest/index.html\">m</a>"),
             ("docs/privacy.html", "<a href=\"index.html\">h</a>"),
             ("docs/statistical-methods.html", "<a href=\"index.html\">h</a><a href=\"manual/latest/index.html\">m</a>"),
+            ("docs/automation.html", "<a href=\"index.html\">h</a><a href=\"manual/latest/index.html\">m</a>"),
             ("docs/verification.html", "<a href=\"index.html\">h</a><a href=\"manual/latest/index.html\">m</a>"),
             ("docs/compare.html", "<a href=\"index.html\">h</a><a href=\"manual/latest/index.html\">m</a>"),
             ("target/docs-manual/index.html", "<a href=\"latest/index.html\">latest</a><a href=\"v0.1/index.html\">v0.1</a>"),
@@ -519,6 +539,7 @@ mod tests {
             ("docs/site.css", "body{}"),
             ("docs/404.html", "<link rel=\"stylesheet\" href=\"/site.css\"><a href=\"/\">h</a><a href=\"/manual/latest/index.html\">m</a>"),
             ("docs/images/a.png", "png"),
+            ("target/docs-manual/_root/releases.xml", "<feed xmlns=\"http://www.w3.org/2005/Atom\"/>\n"),
             ("target/docs-manual/_root/llms.txt", "# CurveBook\n"),
             ("target/docs-manual/_root/llms-full.txt", "# Full\n"),
             ("target/docs-manual/_root/agents.md", "# CurveBook — Agent Setup Guide\n"),
@@ -552,14 +573,16 @@ mod tests {
         let root = seed("stage");
         let files = check_publish_set(root.path()).unwrap();
         assert!(
-            files.len() == 31
+            files.len() == 33
+                && files.iter().any(|f| f == "releases.xml")
+                && files.iter().any(|f| f == "automation.html")
                 && files.iter().any(|f| f == "agents.md")
                 && files.iter().any(|f| f == "skill.md")
                 && files.iter().any(|f| f == ".well-known/mcp/server-card.json")
                 && !files.iter().any(|f| f.ends_with("manifest.json") || (f.ends_with(".md") && f != "agents.md" && f != "skill.md"))
         );
         let out = root.join("_site");
-        assert_eq!(stage(root.path(), &out).unwrap(), 33);
+        assert_eq!(stage(root.path(), &out).unwrap(), 35);
         assert_eq!(std::fs::read_to_string(out.join("CNAME")).unwrap(), "curvebook.org\n");
         let robots = std::fs::read_to_string(out.join("robots.txt")).unwrap();
         assert!(
@@ -578,7 +601,7 @@ mod tests {
         std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
         std::fs::rename(root.join("target/docs-manual"), &moved).unwrap();
         assert!(check_publish_set(root.path()).unwrap_err().contains("--build-manual"));
-        assert_eq!(check_publish_set_with_manual(root.path(), Some(&moved)).unwrap().len(), 31);
+        assert_eq!(check_publish_set_with_manual(root.path(), Some(&moved)).unwrap().len(), 33);
         assert_eq!(
             parse_args(&["--manual-dir=x", "--check"].map(String::from)).unwrap(),
             StageCli { manual_dir: Some(PathBuf::from("x")), action: StageAction::Check }

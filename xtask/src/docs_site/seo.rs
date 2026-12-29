@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use curvebook_platform::write_atomic;
 
+use super::atom::{ATOM_FEED_REL_PATH, build_atom_feed};
 use super::llms::{MCP_SERVER_CARD_REL_PATH, build_agents_md, build_llms_full_txt, build_llms_txt, build_mcp_server_card_json, build_skill_md};
 use crate::scan_util::{is_real_dir, is_regular_file, parse_html_tag_attributes, walk_html_open_tags, walk_rel_files};
 
@@ -16,6 +17,9 @@ pub use crate::pages_site::{CUSTOM_DOMAIN, LANDING_PAGES, SITE_BASE_URL};
 pub const NOT_FOUND_REL_PATH: &str = "docs/404.html";
 const SHARED_FOOTER_START: &str = "<!-- shared-footer:start -->";
 const SHARED_FOOTER_END: &str = "<!-- shared-footer:end -->";
+const SHARED_ORG_META_START: &str = "<!-- shared-org-meta:start -->";
+const SHARED_ORG_META_END: &str = "<!-- shared-org-meta:end -->";
+const ORG_META_PAGES: &[&str] = &["index.html", "faq.html", "linux.html", "releases.html"];
 
 #[must_use]
 pub fn published_url(docs_rel: &str) -> String {
@@ -173,21 +177,33 @@ pub fn write_not_found_page(root: &Path) -> Result<(), String> {
     write_atomic(&root.join(NOT_FOUND_REL_PATH), html.as_bytes()).map_err(|e| format!("write {NOT_FOUND_REL_PATH}: {e}"))
 }
 
-fn replace_shared_footer_block(page: &str, html: &str) -> Result<String, String> {
-    let start = html.find(SHARED_FOOTER_START).ok_or_else(|| format!("docs/{page}: missing `{SHARED_FOOTER_START}` marker in footer"))?;
-    let end_rel = html
-        .get(start..)
-        .and_then(|s| s.find(SHARED_FOOTER_END))
-        .ok_or_else(|| format!("docs/{page}: missing `{SHARED_FOOTER_END}` marker in footer"))?;
-    let end = start + end_rel + SHARED_FOOTER_END.len();
-    if html.get(end..).is_some_and(|rest| rest.contains(SHARED_FOOTER_START) || rest.contains(SHARED_FOOTER_END)) {
-        return Err(format!("docs/{page}: duplicate shared-footer markers"));
+fn replace_shared_marker_block(page: &str, html: &str, start_m: &str, end_m: &str, kind: &str, replacement: &str) -> Result<String, String> {
+    let start = html.find(start_m).ok_or_else(|| format!("docs/{page}: missing `{start_m}` marker in {kind}"))?;
+    let end_rel = html.get(start..).and_then(|s| s.find(end_m)).ok_or_else(|| format!("docs/{page}: missing `{end_m}` marker in {kind}"))?;
+    let end = start + end_rel + end_m.len();
+    if html.get(end..).is_some_and(|rest| rest.contains(start_m) || rest.contains(end_m)) {
+        return Err(format!("docs/{page}: duplicate {kind} markers"));
     }
     let mut out = String::with_capacity(html.len() + 64);
     out.push_str(html.get(..start).unwrap_or(""));
-    out.push_str(&super::template::render_shared_footer_block());
+    out.push_str(replacement);
     out.push_str(html.get(end..).unwrap_or(""));
     Ok(out)
+}
+
+fn replace_shared_footer_block(page: &str, html: &str) -> Result<String, String> {
+    replace_shared_marker_block(page, html, SHARED_FOOTER_START, SHARED_FOOTER_END, "footer", &super::template::render_shared_footer_block())
+}
+
+fn replace_shared_org_meta_block(page: &str, html: &str) -> Result<String, String> {
+    replace_shared_marker_block(
+        page,
+        html,
+        SHARED_ORG_META_START,
+        SHARED_ORG_META_END,
+        "shared-org-meta",
+        &super::template::render_shared_org_meta_block(),
+    )
 }
 
 pub fn sync_landing_page_footers(root: &Path) -> Result<usize, String> {
@@ -196,6 +212,23 @@ pub fn sync_landing_page_footers(root: &Path) -> Result<usize, String> {
         let path = root.join("docs").join(page);
         let actual = std::fs::read_to_string(&path).map_err(|e| format!("read docs/{page}: {e}"))?;
         let synced = replace_shared_footer_block(page, &actual)?;
+        if synced != actual {
+            write_atomic(&path, synced.as_bytes()).map_err(|e| format!("write docs/{page}: {e}"))?;
+            updated += 1;
+        }
+    }
+    Ok(updated)
+}
+
+pub fn sync_landing_page_org_meta(root: &Path) -> Result<usize, String> {
+    let mut updated = 0usize;
+    for &page in LANDING_PAGES {
+        let path = root.join("docs").join(page);
+        let actual = std::fs::read_to_string(&path).map_err(|e| format!("read docs/{page}: {e}"))?;
+        if !ORG_META_PAGES.contains(&page) && !actual.contains(SHARED_ORG_META_START) {
+            continue;
+        }
+        let synced = replace_shared_org_meta_block(page, &actual)?;
         if synced != actual {
             write_atomic(&path, synced.as_bytes()).map_err(|e| format!("write docs/{page}: {e}"))?;
             updated += 1;
@@ -223,6 +256,7 @@ pub(crate) fn check_search_metadata_with_built(
         None => {
             owned = super::BuiltManualFiles {
                 sitemap: build_sitemap_with_manual(root, manual_dir)?,
+                releases_xml: build_atom_feed(root)?,
                 llms_txt: build_llms_txt(root)?,
                 llms_full: build_llms_full_txt(root)?,
                 agents_md: build_agents_md(root)?,
@@ -234,6 +268,7 @@ pub(crate) fn check_search_metadata_with_built(
     };
     for (name, expected, reason) in [
         ("sitemap.xml", files.sitemap.as_str(), "is out of date with the published pages"),
+        (ATOM_FEED_REL_PATH, files.releases_xml.as_str(), "is out of date with docs/releases.html"),
         ("llms.txt", files.llms_txt.as_str(), "is out of date"),
         ("llms-full.txt", files.llms_full.as_str(), "is out of date"),
         ("agents.md", files.agents_md.as_str(), "is out of date"),
@@ -258,6 +293,11 @@ pub(crate) fn check_search_metadata_with_built(
         if replace_shared_footer_block(page, &html)? != html {
             return Err(format!(
                 "docs/{page}: shared footer is out of date with `template.rs`; run `cargo run -p xtask --features docs-site -- docs-site --sitemap`"
+            ));
+        }
+        if (ORG_META_PAGES.contains(&page) || html.contains(SHARED_ORG_META_START)) && replace_shared_org_meta_block(page, &html)? != html {
+            return Err(format!(
+                "docs/{page}: shared org-meta block is out of date with `template.rs`; run `cargo run -p xtask --features docs-site -- docs-site --sitemap`"
             ));
         }
         let expected_url = published_url(page);
@@ -347,13 +387,20 @@ fn check_landing_page_social_meta(root: &Path, page: &str, expected_url: &str, m
 
 #[cfg(test)]
 mod tests {
+    use super::super::atom::write_atom_feed_into;
     use super::super::llms::write_llms_files_into;
     use super::*;
     use crate::scan_util::test_support::TestDir;
 
     fn valid_landing(page: &str) -> String {
+        let org_meta = if ORG_META_PAGES.contains(&page) { super::super::template::render_shared_org_meta_block() } else { String::new() };
+        let release_body = if page == "releases.html" {
+            "<section id=\"v0-4-0\"><p class=\"eyebrow\">Current · 2026-12-27</p><h2>CurveBook v0.4.0</h2><p>Release lead.</p></section>"
+        } else {
+            ""
+        };
         format!(
-            "<html><head>{}<meta property=\"og:type\" content=\"website\"><meta property=\"og:title\" content=\"CurveBook\"><meta property=\"og:description\" content=\"CurveBook.\"><meta property=\"og:url\" content=\"{}\"><meta property=\"og:image\" content=\"{SITE_BASE_URL}images/a.png\"><meta property=\"og:image:alt\" content=\"Preview.\"><meta property=\"og:image:width\" content=\"1440\"><meta property=\"og:image:height\" content=\"900\"><meta name=\"twitter:card\" content=\"summary_large_image\"></head><body><footer>{}</footer></body></html>",
+            "<html><head>{}<meta property=\"og:type\" content=\"website\"><meta property=\"og:title\" content=\"CurveBook\"><meta property=\"og:description\" content=\"CurveBook.\"><meta property=\"og:url\" content=\"{}\"><meta property=\"og:image\" content=\"{SITE_BASE_URL}images/a.png\"><meta property=\"og:image:alt\" content=\"Preview.\"><meta property=\"og:image:width\" content=\"1440\"><meta property=\"og:image:height\" content=\"900\"><meta name=\"twitter:card\" content=\"summary_large_image\"></head><body>{org_meta}{release_body}<footer>{}</footer></body></html>",
             canonical_link_tag(page),
             published_url(page),
             super::super::template::render_shared_footer_block(),
@@ -397,8 +444,21 @@ mod tests {
 
         let out_dir = root.join("target/docs-manual/_root");
         write_sitemap_into(root.path(), None, &out_dir).unwrap();
+        write_atom_feed_into(root.path(), &out_dir).unwrap();
         write_not_found_page(root.path()).unwrap();
         write_llms_files_into(root.path(), &out_dir, None).unwrap();
+        assert!(check_search_metadata_with_manual(root.path(), None).is_ok());
+
+        // Drift in releases.xml must fail check_search_metadata_with_manual.
+        root.write("target/docs-manual/_root/releases.xml", "<feed/>\n");
+        assert!(check_search_metadata_with_manual(root.path(), None).unwrap_err().contains("releases.xml"));
+        write_atom_feed_into(root.path(), &out_dir).unwrap();
+
+        // Drift in shared-org-meta must fail and sync_landing_page_org_meta must repair it.
+        let faq_orig = valid_landing("faq.html");
+        root.write("docs/faq.html", &faq_orig.replace("Jakob Madsen", "Stale Author"));
+        assert!(check_search_metadata_with_manual(root.path(), None).unwrap_err().contains("shared org-meta"));
+        assert_eq!(sync_landing_page_org_meta(root.path()).unwrap(), 1);
         assert!(check_search_metadata_with_manual(root.path(), None).is_ok());
 
         let base = valid_landing("privacy.html");

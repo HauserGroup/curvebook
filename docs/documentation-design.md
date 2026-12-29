@@ -39,7 +39,7 @@ The manual exists so a scientist can get a correct result and trust it. Every ru
 
 - **W1 Lead with the task.** Put the steps the reader needs first; background comes after, or on an explanation page. *Check: review.*
 - **W2 Voice.** Address the reader as "you", in the present tense, active voice, and imperative mood for steps ("Select **Analyze**"). *Check: review.*
-- **W3 Short sentences.** One idea per sentence, about 20 words or fewer. Use numbered lists for procedures. Keep table cells to a value or short phrase; put caveats below the table. *Check: gate `cargo xtask docs-site --check` (Tier 1 average sentence length and code density ceilings, `TIER1_MAX_*` in `xtask/src/docs_site/verify.rs`); review.*
+- **W3 Short sentences.** One idea per sentence, about 20 words or fewer. Use numbered lists for procedures. Keep table cells to a value or short phrase; put caveats below the table. *Check: gate `cargo xtask docs-site --check` (Tier 1 average sentence length and code density ceilings, `TIER1_MAX_*` in `xtask/src/docs_site/verify/readability.rs`); review.*
 - **W4 No internals.** User-facing prose MUST NOT contain roadmap IDs (`R*.*`), `QOL-*` tags, crate or Rust type names, or `.rs` file names. To cite statistical validation, name the published reference and link the evidence page under `docs/evidence/`. *Check: gate `cargo xtask docs-site --check`.*
 - **W5 Interface words exactly.** Use the app's own labels, character for character, and the canonical terms in the [glossary](reference/glossary.md) ([`interface-design.md` I6.1](interface-design.md#6-micro-copy-and-labels)). *Check: test `manual_menu_paths` for menu paths; review for other labels.*
 - **W6 Formatting.**

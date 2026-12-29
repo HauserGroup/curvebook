@@ -4,7 +4,7 @@
 
 CurveBook makes deliberate statistical and graphing choices instead of hiding behind legacy convention. Every default aims to protect small-sample experiments from common errors while keeping familiar alternatives one click away.
 
-This guide explains why CurveBook chooses each default, when you might switch, and how to explain these choices to peer reviewers. For exact parameter keys and options, see the [Statistical analyses reference](analyses.md), [Curve fitting reference](fitting.md), and [Graphs and page layouts](graphs.md).
+This guide explains why CurveBook chooses each default, when you might switch, and how to explain these choices to peer reviewers. For compiled defaults and reviewer sentences from the engine, see the [Defaults and rationales registry](registry/defaults.html). For exact parameter keys and options, see the [Statistical analyses reference](analyses.md), [Curve fitting reference](fitting.md), and [Graphs and page layouts](graphs.md).
 
 ---
 
@@ -134,6 +134,7 @@ You can copy and adapt these short sentences for manuscript methods sections or 
 
 ## Where next {#where-next}
 
+- [Defaults and rationales registry](registry/defaults.html) — compiled solver, graph, layout, analysis, and schema defaults with reviewer-ready sentences.
 - [Interpreting P values, confidence intervals, and S-values](interpreting-results.md) — how to read compatibility intervals, S-values, and multi-comparison tables.
 - [Statistical analyses reference](analyses.md) — per-test options, assumptions, and defaults across every analysis family.
 - [Curve fitting reference](fitting.md) — nonlinear solvers, weighting, constraints, and profile-likelihood diagnostics.

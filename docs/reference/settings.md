@@ -25,6 +25,7 @@ The desktop app saves its settings in `preferences.json` (schema version 1, maxi
 | `recent_items` | object \| `null` | Recently opened or saved paths (`files`, up to 10; `folders`, up to 6) shown in **Open a File**. Empty and omitted by default. |
 | `descriptive_stats_default` | object \| `null` | Optional saved defaults for the **Descriptive Statistics** dialog. Unset by default. |
 | `export_figure_default` | object \| `null` | Optional saved defaults for the **Export Figure** dialog. Unset by default. |
+| `import_wizard_preset` | object \| `null` | Optional saved format, filter, and reshape presets for the **Import Wizard** (format settings only, never file paths or data). Unset by default. |
 
 How CurveBook handles the preference file:
 

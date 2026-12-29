@@ -171,6 +171,7 @@ pub(crate) const MANUAL_HUB_PAGES: &[ManualPageDescriptor] = manual_pages! {
 
 pub(crate) const MANUAL_REGISTRY_PAGES: &[ManualPageDescriptor] = manual_pages! {
     "registry/tables.html" in "tables" => "Tables, analyses and error codes registry" | "Live typed registry of table archetypes, subcolumn modes, analysis kinds, and engine error codes.";
+    "registry/defaults.html" in "analyses" => "Defaults and rationales registry" | "Compiled statistical, curve-fitting, graphing, layout, and schema defaults with peer-reviewed rationales and reviewer-ready wording.";
     "registry/equations.html" in "fitting" => "Parametric equations and fitting registry" | "Live typed registry of built-in nonlinear regression equations, parameters, and constraints.";
     "registry/graphs.html" in "graphs" => "Graphs, scales and palettes registry" | "Live typed registry of graph kinds, axis scales, error bar options, palettes, and layout features.";
     "registry/formats.html" in "files" => "Formats and schemas registry" | "Live typed registry of supported import/export formats, archive schemas, and user preference keys.";
@@ -212,6 +213,7 @@ pub(crate) const MANUAL_GUIDES: &[GuideDescriptor] = guides! {
     "workflows": "workflows/nested-t-test-pseudoreplication" => "Nested t-test & pseudoreplication" | "Model biological subjects and technical replicates in a Nested table with REML variance partitioning and Kenward–Roger degrees of freedom.";
     "using-the-app": "using-the-app" => "Using the desktop application" | "Workspace panes, navigator and sheet lifecycle, menus and dialogs, accessibility, and reaching every scientific capability in the GUI.";
     "concepts": "concepts" => "Concepts and recalculation" | "Project structure, the five sheet types, automatic recalculation, exclusions, checkpoints, and undo.";
+    "concepts": "defaults" => "CurveBook's defaults and why" | "Plain-language guide to CurveBook's statistical, graphing, and interface defaults, when to switch, and reviewer-ready wording.";
     "tables": "tables" => "Data tables, formulas and transforms" | "Table types, replicate and summary subcolumns, the Calculated Variables formula language, and data transforms.";
     "analyses": "analyses" => "Statistical analyses reference" | "Overview, shared settings, multiplicity methods, and category index for every CurveBook statistical analysis and data transform.";
     "analyses": "interpreting-results" => "Interpreting P values, confidence intervals, and S-values" | "Why CurveBook avoids a default P < 0.05 cutoff, how to read effect sizes and compatibility intervals, and how S-values work.";
@@ -226,6 +228,7 @@ pub(crate) const MANUAL_GUIDES: &[GuideDescriptor] = guides! {
     "fitting": "fitting" => "Curve fitting reference" | "Nonlinear regression methods, the equation library, weighting, robust and ROUT fitting, confidence bands, custom equations, and ODE models.";
     "graphs": "graphs" => "Graphs and page layouts" | "Graph types and the tables they plot, axis scales, error bars, colour palettes, and page layouts.";
     "files": "files" => "Files, import and export" | "Project files, unpacked .curvebook.d folders, templates, crash recovery, and the formats CurveBook imports and exports.";
+    "automation": "power-users" => "Power-user and automation guide" | "Keyboard-first desktop workflows, templates, Git-friendly folders, portable setups, CLI, batch manifests, pre-flight audits, and MCP.";
     "automation": "automation/mcp" => "MCP server reference" | "The CurveBook Model Context Protocol server: transports, tools, toolsets, resources, and prompts.";
     "automation": "automation/cli" => "CLI reference (curvebook-cli)" | "Command-line subcommands, running engine commands directly, exit codes, and PDF and format options.";
     "automation": "automation/control-and-batch" => "Control protocol, batch format and errors" | "The local --control JSON-lines protocol, curvebook.batch.v1 manifests, run scripts, and engine error codes.";
@@ -298,6 +301,7 @@ impl LinkResolver for RepoLinkResolver<'_> {
             "docs/open-pzfx-files.html" => Some(("open-pzfx-files.html", "files.html")),
             "docs/pzfx-format-specification.html" => Some(("pzfx-format-specification.html", "files.html")),
             "docs/linux.html" => Some(("linux.html", "get-started.html")),
+            "docs/automation.html" => Some(("automation.html", "section-automation.html")),
             "docs/faq.html" => Some(("faq.html", "index.html")),
             _ => None,
         } {

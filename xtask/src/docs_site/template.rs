@@ -15,9 +15,36 @@ pub const SOCIAL_IMAGE_HEIGHT: &str = "900";
 pub const FOOTER_AFFILIATION: &str = "Developed in the <a href=\"https://hausergroup.org\">Hauser Group</a>.";
 pub const FOOTER_TEXT: &str = "<strong>Licence:</strong> <a href=\"https://github.com/HauserGroup/curvebook/blob/main/LICENSE-MIT\">MIT</a> OR <a href=\"https://github.com/HauserGroup/curvebook/blob/main/LICENSE-APACHE\">Apache-2.0</a>. CurveBook is an independently implemented clean-room project built from published scientific references and empirical file-format observations, without inspecting proprietary binaries or copying proprietary code or assets. It runs locally and sends no telemetry. This site is hosted on GitHub Pages, which logs visitor IP addresses for security.";
 
+pub const SHARED_ORG_META_BLOCK: &str = "<!-- shared-org-meta:start -->\n\
+    <meta itemprop=\"sameAs\" content=\"https://github.com/HauserGroup/curvebook\">\n\
+    <meta itemprop=\"sameAs\" content=\"https://doi.org/10.5281/zenodo.24687273\">\n\
+    <meta itemprop=\"sameAs\" content=\"https://apps.microsoft.com/detail/9PJ2H7W5LDWJ\">\n\
+    <meta itemprop=\"sameAs\" content=\"https://alternativeto.net/software/curvebook/\">\n\
+    <meta itemprop=\"sameAs\" content=\"https://sourceforge.net/software/product/CurveBook/\">\n\
+    <meta itemprop=\"sameAs\" content=\"https://glama.ai/mcp/servers/HauserGroup/curvebook\">\n\
+    <meta itemprop=\"sameAs\" content=\"https://bio.tools/curvebook\">\n\
+    <meta itemprop=\"sameAs\" content=\"https://grok-build.directory/plugins/curvebook\">\n\
+    <meta itemprop=\"sameAs\" content=\"https://www.wikidata.org/wiki/Q142424578\">\n\
+    <meta itemprop=\"sameAs\" content=\"https://www.saashub.com/curvebook\">\n\
+    <meta itemprop=\"sameAs\" content=\"https://scicrunch.org/scicrunch/resolver/SCR_029399\">\n\
+    <span itemprop=\"author\" itemscope itemtype=\"https://schema.org/Person\">\n\
+      <meta itemprop=\"name\" content=\"Jakob Madsen\">\n\
+      <meta itemprop=\"sameAs\" content=\"https://orcid.org/0000-0002-2841-7284\">\n\
+    </span>\n\
+    <span itemprop=\"author\" itemscope itemtype=\"https://schema.org/ResearchOrganization\">\n\
+      <meta itemprop=\"name\" content=\"Hauser Group\">\n\
+      <meta itemprop=\"url\" content=\"https://hausergroup.org/\">\n\
+    </span>\n\
+    <!-- shared-org-meta:end -->";
+
 #[must_use]
 pub fn render_shared_footer_block() -> String {
     format!("<!-- shared-footer:start -->\n      <p>{FOOTER_AFFILIATION}</p>\n      <p>{FOOTER_TEXT}</p>\n      <!-- shared-footer:end -->")
+}
+
+#[must_use]
+pub fn render_shared_org_meta_block() -> String {
+    String::from(SHARED_ORG_META_BLOCK)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,7 +140,7 @@ fn write_doc_open(out: &mut String, h: &DocHead<'_>) {
         if h.emit_agent_links {
             let _ = write!(
                 out,
-                "  <link rel=\"alternate\" type=\"text/markdown\" title=\"Agent setup guide\" href=\"{assets}agents.md\">\n  <link rel=\"alternate\" type=\"text/markdown\" title=\"LLMs documentation index\" href=\"{assets}llms.txt\">\n  <link rel=\"alternate\" type=\"application/json\" title=\"MCP server card\" href=\"{assets}.well-known/mcp/server-card.json\">\n"
+                "  <link rel=\"alternate\" type=\"text/markdown\" title=\"Agent setup guide\" href=\"{assets}agents.md\">\n  <link rel=\"alternate\" type=\"text/markdown\" title=\"LLMs documentation index\" href=\"{assets}llms.txt\">\n  <link rel=\"alternate\" type=\"application/json\" title=\"MCP server card\" href=\"{assets}.well-known/mcp/server-card.json\">\n  <link rel=\"alternate\" type=\"application/atom+xml\" title=\"CurveBook Releases\" href=\"{assets}releases.xml\">\n"
             );
         }
         if h.emit_social_meta {
@@ -135,7 +162,7 @@ fn write_doc_open(out: &mut String, h: &DocHead<'_>) {
 
 /// The one search form allowed on published pages (`R12.19`); `verify.rs` accepts exactly this shape.
 pub const SEARCH_ACTION: &str = "https://search.curvebook.org/search";
-pub const SEARCH_FORM_HTML: &str = "        <form class=\"site-search\" role=\"search\" action=\"https://search.curvebook.org/search\" method=\"get\">\n          <label class=\"visually-hidden\" for=\"site-search-q\">Search the CurveBook site</label>\n          <input type=\"search\" id=\"site-search-q\" name=\"q\" maxlength=\"200\">\n          <button type=\"submit\">Search</button>\n        </form>\n";
+pub const SEARCH_FORM_HTML: &str = "        <form class=\"site-search\" role=\"search\" action=\"https://search.curvebook.org/search\" method=\"get\">\n          <label class=\"visually-hidden\" for=\"site-search-q\">Search the CurveBook site</label>\n          <input type=\"search\" id=\"site-search-q\" name=\"q\" maxlength=\"200\" placeholder=\"Search docs…\">\n          <button type=\"submit\">Search</button>\n        </form>\n";
 
 /// Renders the published site header (with the search form). Local preview builds use the separate
 /// manual-only header in `render_header`, which omits the search form.
@@ -155,11 +182,10 @@ fn write_main_site_header(out: &mut String, assets: &str, home_href: &str, docs_
     out.push_str("      </div>\n    </header>\n");
 }
 
-fn write_doc_close(out: &mut String, privacy_href: &str, privacy_label: &str, extra_links: &str, commit_sha: Option<&str>) {
+fn write_doc_close(out: &mut String, footer_links_html: &str, commit_sha: Option<&str>) {
     let _ = write!(
         out,
-        "    <footer class=\"site-footer\">\n      <p>{FOOTER_AFFILIATION}</p>\n      <p>{FOOTER_TEXT}</p>\n      <p class=\"footer-links\">\n        <a href=\"{}\">{privacy_label}</a>\n{extra_links}        <a href=\"https://github.com/HauserGroup/curvebook\">Source code and credits <span aria-hidden=\"true\">↗</span></a>\n",
-        eh(privacy_href)
+        "    <footer class=\"site-footer\">\n      <p>{FOOTER_AFFILIATION}</p>\n      <p>{FOOTER_TEXT}</p>\n      <p class=\"footer-links\">\n{footer_links_html}        <a href=\"https://github.com/HauserGroup/curvebook\">Source code and credits <span aria-hidden=\"true\">↗</span></a>\n"
     );
     if let Some(sha) = commit_sha {
         let _ = writeln!(out, "        <span>Commit <code>{}</code></span>", eh(short_commit_sha(sha)));
@@ -215,16 +241,32 @@ pub fn render_page(spec: &PageSpec<'_>) -> String {
     if has_sidebar {
         out.push_str("    </div>\n");
     }
-    let (p_href, p_label) = if spec.meta.is_release_snapshot {
-        (format!("{assets}privacy.html"), "Privacy Policy")
+    let footer_links = if spec.meta.is_release_snapshot {
+        let (a, r) = (eh(&assets), eh(&root));
+        format!(
+            concat!(
+                "        <a href=\"{a}\">Home</a>\n",
+                "        <a href=\"{a}statistical-methods.html\">Methods</a>\n",
+                "        <a href=\"{a}automation.html\">Automation</a>\n",
+                "        <a href=\"{a}verification.html\">Verification</a>\n",
+                "        <a href=\"{a}faq.html\">FAQ</a>\n",
+                "        <a href=\"{a}privacy.html\">Privacy Policy</a>\n",
+                "        <a href=\"{r}section-contribute.html\">Contribute</a>\n",
+            ),
+            a = a,
+            r = r,
+        )
     } else {
-        (format!("{root}privacy-security.html"), "Privacy, licences and security")
+        let r = eh(&root);
+        format!(
+            concat!(
+                "        <a href=\"{r}privacy-security.html\">Privacy, licences and security</a>\n",
+                "        <a href=\"{r}section-contribute.html\">Contribute</a>\n",
+            ),
+            r = r,
+        )
     };
-    let mut extra = format!("        <a href=\"{}section-contribute.html\">Contribute</a>\n", eh(&root));
-    if spec.meta.is_release_snapshot {
-        let _ = writeln!(extra, "        <a href=\"{}\">Home</a>", eh(&assets));
-    }
-    write_doc_close(&mut out, &p_href, p_label, &extra, spec.meta.commit_sha.as_deref());
+    write_doc_close(&mut out, &footer_links, spec.meta.commit_sha.as_deref());
     out
 }
 
@@ -240,8 +282,8 @@ fn strip_leading_lead_paragraph(body_html: &str) -> &str {
 fn render_manual_home_intro(out: &mut String) {
     out.push_str(
         "        <p class=\"lead\"><strong>CurveBook</strong> is free, open-source desktop software for lab data tables, biostatistics, nonlinear curve fitting, and publication figures. Everything runs offline on macOS, Windows, and Linux with zero telemetry.</p>\n\
-        <aside class=\"callout callout-note\" aria-label=\"Beta status\">\n\
-          <p><strong>Public Beta:</strong> The statistical, curve-fitting, and figure-export engines are ready for real research workflows while the desktop interface continues to be refined. If something looks wrong, please <a href=\"https://github.com/HauserGroup/curvebook/issues\">report an issue on GitHub</a>.</p>\n\
+        <aside class=\"callout callout-note\" aria-label=\"Release status\">\n\
+          <p><strong>Pre-1.0 release:</strong> The statistical, curve-fitting, and figure-export engines are ready for real research workflows while the desktop interface continues to be refined. If something looks wrong, please <a href=\"https://github.com/HauserGroup/curvebook/issues\">report an issue on GitHub</a>.</p>\n\
         </aside>\n\
         <section class=\"section-group\" aria-labelledby=\"how-projects-work\">\n\
           <h2 id=\"how-projects-work\" tabindex=\"-1\">How a CurveBook project is organized</h2>\n\
@@ -255,24 +297,34 @@ fn render_manual_home_intro(out: &mut String) {
           </ul>\n\
         </section>\n\
         <section class=\"section-group\" aria-labelledby=\"quick-entry-paths\">\n\
-          <h2 id=\"quick-entry-paths\" tabindex=\"-1\">Where to start</h2>\n\
-          <div class=\"section-grid\">\n\
-            <article class=\"section-card\">\n\
-              <h3><a href=\"get-started.html\">Install CurveBook</a></h3>\n\
-              <p>Download installers for macOS, Windows, or Linux, verify checksums, and launch the app.</p>\n\
-            </article>\n\
-            <article class=\"section-card\">\n\
-              <h3><a href=\"desktop-gui.html\">Your first curve fit</a></h3>\n\
-              <p>Enter a small dose-response dataset, fit a 4PL curve, inspect the results, and export a figure.</p>\n\
-            </article>\n\
-            <article class=\"section-card\">\n\
-              <h3><a href=\"workflows/convert-pzfx-files-to-csv.html\">Open <code>.pzfx</code> and <code>.prism</code> files</a></h3>\n\
-              <p>Import existing lab tables and info sheets offline, or convert them to CSV and CurveBook projects.</p>\n\
-            </article>\n\
-            <article class=\"section-card\">\n\
-              <h3><a href=\"analyses.html\">Statistical reference</a></h3>\n\
-              <p>Browse every supported statistical test, multiple-comparison method, assumption check, and formula.</p>\n\
-            </article>\n\
+          <h2 id=\"quick-entry-paths\" tabindex=\"-1\">Choose your track</h2>\n\
+          <div class=\"manual-tracks\">\n\
+            <section class=\"manual-track\" aria-labelledby=\"track-scientists\">\n\
+              <p class=\"eyebrow\">Tier 1 Guides</p>\n\
+              <h3 id=\"track-scientists\" tabindex=\"-1\">For Scientists</h3>\n\
+              <p>Plain-language installation, tutorials, everyday lab workflows, and clear explanations of CurveBook's defaults and results.</p>\n\
+              <ul class=\"manual-track-list\">\n\
+                <li><a href=\"get-started.html\">Install CurveBook</a> — download installers, verify checksums, and launch the app.</li>\n\
+                <li><a href=\"desktop-gui.html\">Your first curve fit</a> — fit a 4PL dose-response curve, inspect results, and export a figure.</li>\n\
+                <li><a href=\"section-workflows.html\">Lab workflows</a> — step-by-step ANOVA, survival, qPCR, regression, and figure guides.</li>\n\
+                <li><a href=\"defaults.html\">CurveBook's defaults &amp; why</a> — why Welch, FWER, 95% CI points, and profile CIs lead by default.</li>\n\
+                <li><a href=\"interpreting-results.html\">Interpreting results</a> — reading effect sizes, compatibility intervals, exact <em>P</em> values, and S-values.</li>\n\
+                <li><a href=\"mcp-for-beginners.html\">AI assistant for beginners</a> — connect Claude or ChatGPT to local lab files safely.</li>\n\
+              </ul>\n\
+            </section>\n\
+            <section class=\"manual-track\" aria-labelledby=\"track-power-users\">\n\
+              <p class=\"eyebrow\">Tier 2 Reference</p>\n\
+              <h3 id=\"track-power-users\" tabindex=\"-1\">For Power Users &amp; Automation</h3>\n\
+              <p>Keyboard-first workflows, complete statistical &amp; schema references, reproducible CLI/batch pipelines, and machine-readable registries.</p>\n\
+              <ul class=\"manual-track-list\">\n\
+                <li><a href=\"power-users.html\">Power-user guide</a> — shortcuts, templates, <code>.curvebook.d/</code> Git folders, pre-flight audits, and MCP.</li>\n\
+                <li><a href=\"analyses.html\">Statistical &amp; fitting reference</a> — exhaustive methods, options, equations, and diagnostic checks.</li>\n\
+                <li><a href=\"registry/defaults.html\">Defaults &amp; rationales registry</a> — compiled Rust/schema defaults and reviewer-ready wording.</li>\n\
+                <li><a href=\"section-automation.html\">CLI, batch &amp; MCP</a> — <code>curvebook-cli</code>, <code>curvebook.batch.v1</code> recipes, <code>--control</code>, and MCP.</li>\n\
+                <li><a href=\"registry/shortcuts.html\">Keyboard shortcuts</a> — auto-generated desktop actions and OS keybindings.</li>\n\
+                <li><a href=\"az-index.html\">A–Z symbol index</a> — every command, analysis, equation, format, and setting key in one list.</li>\n\
+              </ul>\n\
+            </section>\n\
           </div>\n\
         </section>\n",
     );
@@ -356,9 +408,10 @@ fn render_version_banner(spec: &PageSpec<'_>, root: &str, out: &mut String) {
     out.push_str("</span>\n");
     if spec.meta.is_release_snapshot {
         let r = eh(root);
+        let all_versions = eh(&rel_href(spec.rel_path, "../index.html"));
         let _ = writeln!(
             out,
-            "      <span class=\"version-banner-links\"><a href=\"{r}index.html\">Manual overview</a><span aria-hidden=\"true\">·</span><a href=\"{r}az-index.html\">A–Z index</a></span>"
+            "      <span class=\"version-banner-links\"><a href=\"{all_versions}\">All versions</a><span aria-hidden=\"true\">·</span><a href=\"{r}index.html\">Manual overview</a><span aria-hidden=\"true\">·</span><a href=\"{r}az-index.html\">A–Z index</a></span>"
         );
     }
     out.push_str("    </div>\n");
@@ -572,7 +625,18 @@ pub fn render_manual_versions_index(latest_dir: &str, version_label: &str, avail
         out.push_str("        <p>No release snapshots are included in this local build.</p>\n");
     }
     out.push_str("      </article>\n    </main>\n");
-    write_doc_close(&mut out, "../privacy.html", "Privacy Policy", "", None);
+    write_doc_close(
+        &mut out,
+        concat!(
+            "        <a href=\"../\">Home</a>\n",
+            "        <a href=\"../statistical-methods.html\">Methods</a>\n",
+            "        <a href=\"../automation.html\">Automation</a>\n",
+            "        <a href=\"../verification.html\">Verification</a>\n",
+            "        <a href=\"../faq.html\">FAQ</a>\n",
+            "        <a href=\"../privacy.html\">Privacy Policy</a>\n",
+        ),
+        None,
+    );
     out
 }
 
@@ -607,7 +671,21 @@ pub fn render_not_found_page(base_path: &str) -> String {
         let _ = writeln!(out, "          <li><a href=\"{b}{rel}\">{link_html}</a> — {desc}</li>");
     }
     out.push_str("          <li><a href=\"https://github.com/HauserGroup/curvebook\">GitHub repository <span aria-hidden=\"true\">↗</span></a> — source code, issue tracker, and contributor documentation.</li>\n        </ul>\n      </article>\n    </main>\n");
-    write_doc_close(&mut out, &format!("{base_path}privacy.html"), "Privacy Policy", "", None);
+    write_doc_close(
+        &mut out,
+        &format!(
+            concat!(
+                "        <a href=\"{b}\">Home</a>\n",
+                "        <a href=\"{b}statistical-methods.html\">Methods</a>\n",
+                "        <a href=\"{b}automation.html\">Automation</a>\n",
+                "        <a href=\"{b}verification.html\">Verification</a>\n",
+                "        <a href=\"{b}faq.html\">FAQ</a>\n",
+                "        <a href=\"{b}privacy.html\">Privacy Policy</a>\n",
+            ),
+            b = b,
+        ),
+        None,
+    );
     out
 }
 
@@ -701,7 +779,14 @@ mod tests {
                 && page_c.contains("<a href=\"../../../open-pzfx-files.html\">.pzfx &amp; .prism</a>")
                 && page_c.contains("<a href=\"../../../tutorials.html\">Tutorials</a>")
                 && page_c.contains("<a href=\"../../../releases.html\">Releases</a>")
+                && page_c.contains("href=\"../../index.html\">All versions</a>")
                 && page_c.contains("href=\"../az-index.html\">A–Z index</a>")
+                && page_c.contains("href=\"../../../releases.xml\"")
+                && page_c.contains("placeholder=\"Search docs…\"")
+                && page_c.contains("<a href=\"../../../statistical-methods.html\">Methods</a>")
+                && page_c.contains("<a href=\"../../../automation.html\">Automation</a>")
+                && page_c.contains("<a href=\"../../../verification.html\">Verification</a>")
+                && page_c.contains("<a href=\"../../../faq.html\">FAQ</a>")
                 && page_c.contains("href=\"../../../\"><span itemprop=\"name\">Home</span></a><meta itemprop=\"position\" content=\"1\">")
                 && page_c.contains("href=\"../index.html\"><span itemprop=\"name\">Manual</span></a><meta itemprop=\"position\" content=\"2\">")
                 && page_c.contains("aria-current=\"page\">C</span><meta itemprop=\"position\" content=\"3\">")
@@ -727,6 +812,11 @@ mod tests {
         assert!(
             manual_home.contains("href=\"../../\"><span itemprop=\"name\">Home</span></a><meta itemprop=\"position\" content=\"1\">")
                 && manual_home.contains("aria-current=\"page\">Manual</span><meta itemprop=\"position\" content=\"2\">")
+                && manual_home.contains("href=\"../index.html\">All versions</a>")
+                && manual_home.contains("For Scientists")
+                && manual_home.contains("For Power Users &amp; Automation")
+                && manual_home.contains("<strong>Pre-1.0 release:</strong>")
+                && !manual_home.contains("<strong>Public Beta:</strong>")
         );
         let section_page = render_page(&PageSpec {
             title: "Example workflows",

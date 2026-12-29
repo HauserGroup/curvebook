@@ -1,5 +1,6 @@
 //! Static GitHub Pages documentation site generator (`cargo xtask docs-site`).
 
+pub mod atom;
 pub mod llms;
 pub mod markdown;
 pub mod registries;
@@ -47,10 +48,11 @@ pub fn run_cli(root: &Path, args: &[String]) -> Result<(), String> {
         }
         seo::write_not_found_page(root)?;
         let synced_footers = seo::sync_landing_page_footers(root)?;
+        let synced_org_meta = seo::sync_landing_page_org_meta(root)?;
         let manual_dir = crate::pages_site::default_manual_dir(root);
         let built = build_manual_into(root, &workspace_version_or_pkg(root), &manual_dir, "workspace", false, None)?;
         println!(
-            "docs-site: wrote {} (synced {synced_footers} landing footer(s)) and refreshed {} manual pages + _root/{{sitemap.xml,llms.txt,llms-full.txt,agents.md,skill.md,.well-known/mcp/server-card.json}} in {}",
+            "docs-site: wrote {} (synced {synced_footers} landing footer(s), {synced_org_meta} org-meta block(s)) and refreshed {} manual pages + _root/{{sitemap.xml,releases.xml,llms.txt,llms-full.txt,agents.md,skill.md,.well-known/mcp/server-card.json}} in {}",
             seo::NOT_FOUND_REL_PATH,
             built.site.html_pages.len(),
             manual_dir.display()
@@ -214,6 +216,7 @@ fn run_release_snapshot(root: &Path, version_raw: &str, manual_dir: &Path, check
     if built.is_newest {
         seo::write_not_found_page(root)?;
         let _ = seo::sync_landing_page_footers(root)?;
+        let _ = seo::sync_landing_page_org_meta(root)?;
     }
     if check_after {
         verify_manual_snapshot_build(
@@ -225,7 +228,7 @@ fn run_release_snapshot(root: &Path, version_raw: &str, manual_dir: &Path, check
         )?;
     }
     println!(
-        "docs-site: wrote release manual v{clean_ver} ({} pages) and _root/{{sitemap.xml,llms.txt,llms-full.txt,agents.md,skill.md,.well-known/mcp/server-card.json}} into {}{}",
+        "docs-site: wrote release manual v{clean_ver} ({} pages) and _root/{{sitemap.xml,releases.xml,llms.txt,llms-full.txt,agents.md,skill.md,.well-known/mcp/server-card.json}} into {}{}",
         built.site.html_pages.len(),
         manual_dir.display(),
         if built.is_newest { " and refreshed docs/404.html" } else { " (older minor; preserved latest/ and docs/404.html)" }
@@ -235,6 +238,7 @@ fn run_release_snapshot(root: &Path, version_raw: &str, manual_dir: &Path, check
 
 pub(crate) struct BuiltManualFiles {
     pub(crate) sitemap: String,
+    pub(crate) releases_xml: String,
     pub(crate) llms_txt: String,
     pub(crate) llms_full: String,
     pub(crate) agents_md: String,
@@ -302,7 +306,8 @@ fn build_manual_into(
             "engine_commands": ec.engine_commands.len(), "ui_commands": ec.ui_commands.len(), "ui_shortcuts": ec.ui_shortcuts.len(), "mcp_tools": ec.mcp_tools.len(),
             "mcp_prompts": ec.mcp_prompts.len(), "cli_commands": ec.cli_commands.len(), "analysis_kinds": ec.analysis_kinds.len(),
             "fit_equations": ec.fit_equations.len(), "graph_kinds": ec.graph_kinds.len(), "graph_options": ec.graph_options.len(),
-            "table_kinds": ec.table_kinds.len(), "formats": ec.formats.len(), "preference_keys": ec.preference_keys.len()
+            "table_kinds": ec.table_kinds.len(), "formats": ec.formats.len(), "preference_keys": ec.preference_keys.len(),
+            "default_rationales": ec.default_rationales.len()
         }
     });
     let manifest_bytes = format!("{}\n", serde_json::to_string_pretty(&manifest).map_err(|e| format!("serialize manifest.json: {e}"))?);
@@ -355,6 +360,7 @@ fn build_manual_into(
     let generated_root = manual_dir.join(crate::pages_site::MANUAL_ROOT_SUBDIR);
     reject_symlink_path(&generated_root)?;
     let sitemap = seo::write_sitemap_into(root, Some(manual_dir), &generated_root)?;
+    let releases_xml = atom::write_atom_feed_into(root, &generated_root)?;
     let llms = llms::write_llms_files_into(root, &generated_root, Some(clean_ver))?;
     Ok(BuiltManual {
         site,
@@ -362,6 +368,7 @@ fn build_manual_into(
         is_newest,
         generated_root: BuiltManualFiles {
             sitemap,
+            releases_xml,
             llms_txt: llms.llms_txt,
             llms_full: llms.llms_full,
             agents_md: llms.agents_md,

@@ -1,6 +1,6 @@
 # Interpreting P values, confidence intervals, and S-values
 
-<!-- Audience: Tier 2 Technical Reference (explanation) — plain-language statistical guide to interpreting effect sizes, confidence/compatibility intervals, exact P values, and S-values; keep internal crate names out of this page. -->
+<!-- Audience: Tier 1 Scientist Guide (explanation) — plain-language statistical guide to interpreting effect sizes, confidence/compatibility intervals, exact P values, and S-values; put exhaustive per-test formulas in analyses.md. -->
 
 CurveBook leads results with **effect sizes, confidence intervals, and exact *P* values** by default rather than splitting results into "significant" (`*`) and "not significant" (`ns`) at $P = 0.05$. This page explains why, how to read the numbers CurveBook displays, and how to use the **S-value** shown when you hover over a *P* value in a results table.
 
