@@ -106,13 +106,22 @@ pub(super) fn render_fit_constrain_tab(
                     matches!(rule.scope, ParameterScope::ColumnTitleConstant),
                 ),
             ]) {
+                if let ParameterScope::Constant(prev) = rule.scope {
+                    state.remembered_constants.insert(p.clone(), prev);
+                }
                 let new_scope = match slug {
                     "shared" => ParameterScope::SharedGlobal,
                     "fixed" => {
                         let cur = match rule.scope {
                             ParameterScope::Constant(v) => v,
-                            _ => 1.0,
+                            _ => state
+                                .remembered_constants
+                                .get(p)
+                                .copied()
+                                .or_else(|| state.constant_drafts.get(p).and_then(|s| parse_fit_number(s, locale_preset)))
+                                .unwrap_or(1.0),
                         };
+                        state.remembered_constants.insert(p.clone(), cur);
                         state.constant_drafts.insert(p.clone(), format_fit_number(cur, locale_preset));
                         ParameterScope::Constant(cur)
                     }
@@ -140,6 +149,7 @@ pub(super) fn render_fit_constrain_tab(
                     if ed.changed() {
                         state.constant_drafts.insert(p.clone(), text.clone());
                         if let Some(parsed) = parse_fit_number(&text, locale_preset) {
+                            state.remembered_constants.insert(p.clone(), parsed);
                             update_param_rule(spec, p, |r| r.scope = ParameterScope::Constant(parsed), intents);
                         }
                     } else if !state.constant_drafts.contains_key(p) {

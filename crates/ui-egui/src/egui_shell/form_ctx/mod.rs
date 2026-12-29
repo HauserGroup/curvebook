@@ -809,7 +809,7 @@ impl<'a> FormCtx<'a> {
             match bounds.validate_draft(&draft, locale_preset, err_label) {
                 Ok(parsed) => {
                     numeric_field_errors.remove(widget_id);
-                    if (parsed - current_value).abs() > 1e-12 {
+                    if draft != canonical && (parsed - current_value).abs() > 1e-12 {
                         updated = Some(parsed);
                     }
                 }

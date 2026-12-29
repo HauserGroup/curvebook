@@ -635,3 +635,50 @@ fn switching_a_bar_series_to_points_uses_the_shape_of_its_slot() {
         assert_eq!(points.marker_style().map(|m| m.shape), Some(shape), "series {idx}");
     }
 }
+
+#[test]
+fn heatmap_bounds_edit_preserves_custom_color_ramp() {
+    use curvebook_doc::{ColorChannelMapping, MultivariatePlotMode};
+    use curvebook_palette::{ColorRamp, ColorStop, ColormapId};
+    use graph_inspector::advanced_mv_heatmap::{build_heatmap_encoding, current_heatmap_ramp, reverse_color_ramp};
+
+    let grp = curvebook_doc::GroupedTable::new(SubcolumnMode::RawReplicates(1), 2, 2).expect("grouped table");
+    let ds = DataSheet::new(SheetId::new("hm-ds"), "HM", TableArchetype::Grouped(grp)).expect("data sheet");
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("hm-g"), &ds).expect("graph sheet");
+    gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Heatmap);
+    let custom_ramp = ColorRamp::Custom {
+        stops: vec![ColorStop { position: 0.0, color: Rgba8::rgb(10, 20, 200) }, ColorStop { position: 1.0, color: Rgba8::rgb(220, 40, 30) }],
+    };
+    gs.spec.multivariate = Some(MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::BubbleScatter,
+        x_column: 0,
+        y_column: 0,
+        color: ColorChannelMapping::continuous(0, custom_ramp.clone(), Some((-6.0, 6.0))),
+        size: SizeChannelMapping::Constant { radius_pt: 5.0 },
+        label_column: None,
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    });
+
+    let (cur_ramp, cur_clamp) = current_heatmap_ramp(&gs);
+    assert_eq!(cur_ramp, custom_ramp, "custom ramp must not be collapsed to Viridis");
+    assert_eq!(cur_clamp, Some((-6.0, 6.0)));
+
+    let cleared = build_heatmap_encoding(&gs, cur_ramp.clone(), None);
+    assert_eq!(cleared.color, ColorChannelMapping::continuous(0, custom_ramp.clone(), None));
+
+    let updated = build_heatmap_encoding(&gs, cur_ramp.clone(), Some((-2.0, 4.0)));
+    assert_eq!(updated.color, ColorChannelMapping::continuous(0, custom_ramp.clone(), Some((-2.0, 4.0))));
+
+    let named = build_heatmap_encoding(&gs, ColorRamp::Named { id: ColormapId::Plasma, reversed: false }, None);
+    assert_eq!(named.color, ColorChannelMapping::continuous(0, ColorRamp::Named { id: ColormapId::Plasma, reversed: false }, None));
+
+    let rev = reverse_color_ramp(&custom_ramp);
+    assert_eq!(
+        rev,
+        ColorRamp::Custom {
+            stops: vec![ColorStop { position: 0.0, color: Rgba8::rgb(220, 40, 30) }, ColorStop { position: 1.0, color: Rgba8::rgb(10, 20, 200) }]
+        }
+    );
+}

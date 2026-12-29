@@ -1,14 +1,29 @@
 //! Simulate XY / curve data modal body, draft sync, and parameter parser.
 
 use curvebook_doc::{AnalysisKind, MAX_ROWS, MAX_SUBCOLUMNS, SimulationMode, SimulationNoise, TransformAnalysisSpec};
+use egui::RichText;
 
 use crate::UiApp;
-use crate::grid_view::parse_localized_number_input;
+use crate::grid_view::{format_localized_draft_f64, parse_localized_number_input};
+use crate::i18n::LocalePreset;
+use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::{FormCtx, RadioItem};
 use super::super::{PendingUiIntents, UiIntent};
-use super::helpers::{TransformModalCtx, modal_text_field};
+use super::helpers::{TransformModalCtx, modal_text_field_with_enablement};
 use super::state::{SimulateDraft, TransformModalsEguiState};
+
+/// Re-localize a `Simulate` `name=value` parameter list draft in place when `decimal_separator`
+/// switches mid-session, preserving unsaved valid edits and leaving invalid/empty drafts intact.
+pub(super) fn relocalize_simulate_params_draft(draft: &mut String, old_preset: &LocalePreset, new_preset: &LocalePreset) {
+    if draft.trim().is_empty() {
+        return;
+    }
+    if let Ok(params) = parse_simulate_parameters(draft, old_preset) {
+        let param_sep = if new_preset.decimal_separator == ',' { "; " } else { ", " };
+        *draft = params.iter().map(|(k, v)| format!("{k}={}", format_localized_draft_f64(*v, new_preset))).collect::<Vec<_>>().join(param_sep);
+    }
+}
 
 pub(super) fn push_simulate_draft(app: &UiApp, mut tr_spec: TransformAnalysisSpec, intents: &mut PendingUiIntents) {
     if let Some(mut spec) = app.canvas_dialogs.edit_params.draft.clone() {
@@ -80,9 +95,45 @@ pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformMod
         ("sine", "Sine"),
     ];
 
-    let _ = tokens;
+    let is_column_mode = matches!(state.simulate.simulation_mode, Some(SimulationMode::Column(_)));
+    let is_contingency_mode = matches!(state.simulate.simulation_mode, Some(SimulationMode::Contingency2x2(_)));
+    let xy_en = if is_column_mode {
+        ControlEnablement::disabled(
+            "Column simulation uses its saved column means and within-column SD; XY curve equation, X range, replicates, and curve noise do not apply.",
+        )
+    } else if is_contingency_mode {
+        ControlEnablement::disabled(
+            "2x2 contingency simulation uses its saved contingency design and counts; XY curve equation, X range, replicates, and curve noise do not apply.",
+        )
+    } else {
+        ControlEnablement::enabled()
+    };
+    let rows_en = if is_contingency_mode {
+        ControlEnablement::disabled("2x2 contingency simulation determines table dimensions from its saved design; row count does not apply.")
+    } else {
+        ControlEnablement::enabled()
+    };
+    let seed_en = ControlEnablement::enabled();
+
+    if is_column_mode {
+        form.ui.label(
+            RichText::new("Column simulation mode active: Row Count and RNG Seed apply; XY curve settings are disabled.")
+                .small()
+                .color(tokens.text_muted),
+        );
+        form.ui.add_space(tokens.metrics.space_xs);
+    } else if is_contingency_mode {
+        form.ui.label(
+            RichText::new("2x2 contingency simulation mode active: RNG Seed applies; XY curve settings and Row Count are disabled.")
+                .small()
+                .color(tokens.text_muted),
+        );
+        form.ui.add_space(tokens.metrics.space_xs);
+    }
+
     form.section_title("Equation Preset & Curve Expression");
-    let eq_items = SIMULATE_PRESETS.map(|(eq_id, lbl)| RadioItem::new(format!("edit.transform.simulate.equation.{eq_id}"), lbl, eq_id));
+    let eq_items = SIMULATE_PRESETS
+        .map(|(eq_id, lbl)| RadioItem::new(format!("edit.transform.simulate.equation.{eq_id}"), lbl, eq_id).with_enablement(xy_en.clone()));
     if let Some(eq_id) = form.radio_grid(eq_items, |eq| state.simulate.equation_id_draft.trim().eq_ignore_ascii_case(eq)) {
         choose_simulate_preset(&mut state.simulate, eq_id, &app.locale_preset);
         changed = true;
@@ -94,13 +145,14 @@ pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformMod
     form.horizontal_wrapped(|row| {
         row.ui.label("Model or Custom Equation:");
         let mut display_draft = matched_preset_label.map_or_else(|| state.simulate.equation_id_draft.clone(), str::to_owned);
-        let resp = modal_text_field(
+        let resp = modal_text_field_with_enablement(
             row,
             "edit.transform.simulate.equation_id",
             "Model or Custom Equation",
             &mut display_draft,
             Some("4PL Sigmoidal or Y = A * X + B"),
             200.0,
+            &xy_en,
         );
         if resp.changed() {
             let trimmed = display_draft.trim();
@@ -114,15 +166,15 @@ pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformMod
 
     form.ui.add_space(4.0);
     form.horizontal_wrapped(|row| {
-        for (prefix, wid, lbl, buf, w) in [
-            ("X min:", "edit.transform.simulate.x_min", "X Min", &mut state.simulate.x_min_draft, 64.0),
-            ("X max:", "edit.transform.simulate.x_max", "X Max", &mut state.simulate.x_max_draft, 64.0),
-            ("Rows:", "edit.transform.simulate.row_count", "Row Count", &mut state.simulate.row_count_draft, 56.0),
-            ("Replicates:", "edit.transform.simulate.replicates", "Replicates", &mut state.simulate.replicates_draft, 48.0),
-            ("Seed:", "edit.transform.simulate.seed", "RNG Seed", &mut state.simulate.seed_draft, 64.0),
+        for (prefix, wid, lbl, buf, w, field_en) in [
+            ("X min:", "edit.transform.simulate.x_min", "X Min", &mut state.simulate.x_min_draft, 64.0, &xy_en),
+            ("X max:", "edit.transform.simulate.x_max", "X Max", &mut state.simulate.x_max_draft, 64.0, &xy_en),
+            ("Rows:", "edit.transform.simulate.row_count", "Row Count", &mut state.simulate.row_count_draft, 56.0, &rows_en),
+            ("Replicates:", "edit.transform.simulate.replicates", "Replicates", &mut state.simulate.replicates_draft, 48.0, &xy_en),
+            ("Seed:", "edit.transform.simulate.seed", "RNG Seed", &mut state.simulate.seed_draft, 64.0, &seed_en),
         ] {
             row.ui.label(prefix);
-            changed |= modal_text_field(row, wid, lbl, buf, None, w).changed();
+            changed |= modal_text_field_with_enablement(row, wid, lbl, buf, None, w, field_en).changed();
         }
     });
 
@@ -130,13 +182,14 @@ pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformMod
     form.ui.add_space(4.0);
     form.horizontal_wrapped(|row| {
         row.ui.label("Parameters (name=val, ...):");
-        changed |= modal_text_field(
+        changed |= modal_text_field_with_enablement(
             row,
             "edit.transform.simulate.params",
             "Parameters",
             &mut state.simulate.params_draft,
             Some(params_hint.as_str()),
             280.0,
+            &xy_en,
         )
         .changed();
     });
@@ -144,10 +197,10 @@ pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformMod
     form.ui.add_space(form.tokens.metrics.space_xs);
     form.ui.label("Noise:");
     let noise_items = [
-        RadioItem::new("edit.transform.simulate.noise.none", "None", 0usize),
-        RadioItem::new("edit.transform.simulate.noise.gaussian", "Gaussian (SD)", 1),
-        RadioItem::new("edit.transform.simulate.noise.relative_cv", "Relative (%CV)", 2),
-        RadioItem::new("edit.transform.simulate.noise.poisson", "Poisson", 3),
+        RadioItem::new("edit.transform.simulate.noise.none", "None", 0usize).with_enablement(xy_en.clone()),
+        RadioItem::new("edit.transform.simulate.noise.gaussian", "Gaussian (SD)", 1).with_enablement(xy_en.clone()),
+        RadioItem::new("edit.transform.simulate.noise.relative_cv", "Relative (%CV)", 2).with_enablement(xy_en.clone()),
+        RadioItem::new("edit.transform.simulate.noise.poisson", "Poisson", 3).with_enablement(xy_en.clone()),
     ];
     if let Some(idx) = form.radio_grid(noise_items, |&i| state.simulate.noise_kind == i) {
         state.simulate.noise_kind = idx;
@@ -156,8 +209,16 @@ pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformMod
     if matches!(state.simulate.noise_kind, 1 | 2) {
         form.horizontal(|row| {
             row.ui.label(if state.simulate.noise_kind == 1 { "SD:" } else { "CV (%):" });
-            changed |= modal_text_field(row, "edit.transform.simulate.noise_param", "Noise Level", &mut state.simulate.noise_param_draft, None, 64.0)
-                .changed();
+            changed |= modal_text_field_with_enablement(
+                row,
+                "edit.transform.simulate.noise_param",
+                "Noise Level",
+                &mut state.simulate.noise_param_draft,
+                None,
+                64.0,
+                &xy_en,
+            )
+            .changed();
         });
     }
 

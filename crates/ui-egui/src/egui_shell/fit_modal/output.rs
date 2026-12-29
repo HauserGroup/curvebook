@@ -1,11 +1,11 @@
 //! `[Output]` tab and confidence-interval hover help for the `Nonlinear Curve Fitting` modal.
 
-use curvebook_doc::{FitFlagRules, IdentifiabilityMode, NonlinearFitSpec, PValueFormat};
+use curvebook_doc::{FitFlagRules, FitMethod, IdentifiabilityMode, NonlinearFitSpec, PValueFormat};
 use curvebook_math::SafeClamp;
 use egui::Ui;
 
 use crate::i18n::tr;
-use crate::modal_predicates::r9_pvalue_precision_spinner;
+use crate::modal_predicates::{ControlEnablement, r9_pvalue_precision_spinner};
 
 use super::super::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec};
 use super::super::{FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
@@ -128,13 +128,30 @@ pub(super) fn render_fit_output_tab(
     let spec = tab_ctx.spec;
     let nl = tab_ctx.nl;
     let m = tokens.metrics;
+    let is_robust_cauchy = nl.method == FitMethod::RobustCauchy;
+    let robust_ci_en = if is_robust_cauchy {
+        ControlEnablement::disabled(
+            "Robust (Cauchy) regression does not compute parametric confidence intervals; switch to Least Squares or ROUT on the Weight tab.",
+        )
+    } else {
+        ControlEnablement::enabled()
+    };
+    let robust_bands_en = if is_robust_cauchy {
+        ControlEnablement::disabled(
+            "Robust (Cauchy) regression does not compute parametric confidence or prediction bands; switch to Least Squares or ROUT on the Weight tab.",
+        )
+    } else {
+        ControlEnablement::enabled()
+    };
     super::super::ui_kit::settings_card(ui, tokens, Some("Confidence Intervals & Curve Bands"), |ui| {
         let mut form = FormCtx::modal(ui, tokens, meta);
         if let Some(use_profile) = form.radio_grid(
             [
                 RadioItem::new("fit.ci.profile", "Profile-likelihood asymmetrical CIs (recommended)", true)
+                    .with_enablement(robust_ci_en.clone())
                     .with_tooltip(fit_ci_hover_help(locale, FitCiChoice::ProfileLikelihood)),
                 RadioItem::new("fit.ci.wald", "Symmetric Wald-t intervals", false)
+                    .with_enablement(robust_ci_en)
                     .with_tooltip(fit_ci_hover_help(locale, FitCiChoice::SymmetricWald)),
             ],
             |&v| nl.profile_likelihood_ci == v,
@@ -170,8 +187,10 @@ pub(super) fn render_fit_output_tab(
         form.check_list(
             [
                 CheckItem::new("fit.out.conf_bands", &conf_bands_label, nl.confidence_bands, OutputToggle::ConfBands)
+                    .with_enablement(robust_bands_en.clone())
                     .with_tooltip(fit_ci_hover_help(locale, FitCiChoice::ConfidenceBands)),
                 CheckItem::new("fit.out.pred_bands", &pred_bands_label, nl.prediction_bands, OutputToggle::PredBands)
+                    .with_enablement(robust_bands_en)
                     .with_tooltip(fit_ci_hover_help(locale, FitCiChoice::PredictionBands)),
                 CheckItem::new("fit.out.interp", "Interpolate unknowns from standard curve", nl.interpolate_unknowns, OutputToggle::Interp),
                 CheckItem::new("fit.out.normality", "Test normality of residuals + Runs test", nl.normality_of_residuals, OutputToggle::Normality),
@@ -324,10 +343,11 @@ fn render_fit_identifiability_and_flags_controls(
                 FlagToggle::CovTab => fit.emit_covariance_tab = !nl.emit_covariance_tab,
                 FlagToggle::ShowSe => fit.show_standard_errors = Some(!nl.should_show_standard_errors()),
                 FlagToggle::FlagsEnable => {
-                    fit.fit_flag_rules = if flags_enabled {
-                        None
+                    if flags_enabled {
+                        state.remembered_fit_flag_rules = nl.fit_flag_rules.clone();
+                        fit.fit_flag_rules = None;
                     } else {
-                        Some(FitFlagRules {
+                        fit.fit_flag_rules = Some(state.remembered_fit_flag_rules.clone().unwrap_or_else(|| FitFlagRules {
                             min_r_squared: fit.flag_r_squared_below.or(Some(0.8)),
                             min_observations: Some(4),
                             max_dependency: Some(0.999),
@@ -335,8 +355,8 @@ fn render_fit_identifiability_and_flags_controls(
                             min_runs_or_lof_p: Some(0.05),
                             max_rout_outliers: Some(3),
                             exclude_flagged_from_summary: false,
-                        })
-                    };
+                        }));
+                    }
                 }
                 FlagToggle::CreateSummaryGraph => {
                     fit.create_summary_graph = !nl.create_summary_graph;

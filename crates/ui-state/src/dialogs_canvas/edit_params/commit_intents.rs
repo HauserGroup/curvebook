@@ -269,7 +269,9 @@ impl EditAnalysisParametersState {
                 glm.compute_vif = self.diag_influence_leverage;
             }
             AnalysisKind::TwoGroupComparison(two) => {
-                if let Some(eq) = &mut two.equivalence {
+                if let Some(eq) = &mut two.equivalence
+                    && self.synced_equivalence_reason.as_ref() != Some(&eq.reason)
+                {
                     eq.reason = eq.reason.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
                 }
             }

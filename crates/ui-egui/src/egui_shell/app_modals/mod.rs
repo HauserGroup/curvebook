@@ -6,6 +6,7 @@
 mod about_cite;
 mod checkpoints;
 mod data_export_dialogs;
+mod decimal_format;
 mod export_figure;
 mod export_office;
 pub(crate) mod external_links;
@@ -35,6 +36,7 @@ use super::unit_spinners::{ScrubUnitFieldState, ScrubUnitKind};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens};
 
 pub(crate) use about_cite::render_about_modal;
+pub use decimal_format::{DecimalFormatModalState, build_decimal_format_modal};
 pub(crate) use export_figure::{build_export_figure_commands, gallery_selected_renderable_ids};
 pub use external_links::{
     AuthorizeExternalLinksState, RelinkExternalSourceState, build_authorize_external_links_modal, build_relink_external_source_modal,
@@ -44,8 +46,7 @@ pub use fill_series::{FillSeriesModalState, FillSeriesTargetChoice, build_fill_s
 pub(crate) use print::commit_print_dialog_ok_action;
 pub use recovery_prompt::{LeftBehindRecoveryItem, RecoveryPromptAction, RecoveryPromptState};
 pub use shell_actions::{
-    DecimalFormatModalState, ShellActionModal, build_decimal_format_modal, build_insert_col_or_rows_modal, build_recode_levels_modal,
-    build_rename_sheet_modal, build_reorder_sheets_modal,
+    ShellActionModal, build_insert_col_or_rows_modal, build_recode_levels_modal, build_rename_sheet_modal, build_reorder_sheets_modal,
 };
 
 use about_cite::render_cite_modal;
@@ -185,6 +186,8 @@ pub struct PreferencesModalState {
     pub staged_shortcuts: Option<ShortcutRegistry>,
     /// Live preference values captured when `Preferences` opens so `Cancel` / `Escape` restores them.
     pub initial_snapshot: Option<PreferencesSnapshot>,
+    /// Monotonic counter bumped on every `open_preferences` call to isolate scrub errors across zero-idle-frame reopens.
+    pub open_session_seq: u64,
 }
 
 impl Default for PreferencesModalState {
@@ -200,6 +203,7 @@ impl Default for PreferencesModalState {
             shortcut_capture_armed: false,
             staged_shortcuts: None,
             initial_snapshot: None,
+            open_session_seq: 0,
         }
     }
 }
@@ -275,9 +279,14 @@ pub struct AppModalsEguiState {
     pub export_selected_gallery_scope: bool,
     export_more_options_open: Option<bool>,
     export_tiff_compression: TiffCompression,
+    export_saved_transparent_bg: Option<bool>,
+    pub export_session_seq: u64,
+    last_export_open_seq: u64,
     pub print_copies_spinner: ScrubUnitFieldState,
     pub print_scale_spinner: ScrubUnitFieldState,
     pub print_bleed_spinner: ScrubUnitFieldState,
+    print_saved_bleed_pt: Option<f64>,
+    last_print_open_seq: u64,
     pub checkpoint_pending_restore_id: Option<String>,
     pub shell_action: Option<ShellActionModal>,
 }
@@ -304,24 +313,51 @@ impl Default for AppModalsEguiState {
             export_selected_gallery_scope: false,
             export_more_options_open: None,
             export_tiff_compression: TiffCompression::default(),
+            export_saved_transparent_bg: None,
+            export_session_seq: 0,
+            last_export_open_seq: 0,
             print_copies_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             print_scale_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Percent),
             print_bleed_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
+            print_saved_bleed_pt: None,
+            last_print_open_seq: 0,
             checkpoint_pending_restore_id: None,
             shell_action: None,
         }
     }
 }
 
+fn reset_app_spinner(spinner: &mut ScrubUnitFieldState) {
+    spinner.editing = false;
+    spinner.dragging = false;
+    spinner.stepping = false;
+    spinner.draft_text.clear();
+    spinner.opened_draft_text.clear();
+    spinner.last_committed_value = None;
+}
+
 impl AppModalsEguiState {
-    pub(crate) fn reset_export_figure(&mut self) {
-        self.export_selected_gallery_scope = false;
+    fn reset_export_figure_spinners_and_transient(&mut self) {
         self.export_more_options_open = None;
         self.export_tiff_compression = TiffCompression::default();
-        self.export_width_spinner.editing = false;
-        self.export_width_spinner.draft_text.clear();
-        self.export_height_spinner.editing = false;
-        self.export_height_spinner.draft_text.clear();
+        self.export_saved_transparent_bg = None;
+        reset_app_spinner(&mut self.export_width_spinner);
+        reset_app_spinner(&mut self.export_height_spinner);
+        reset_app_spinner(&mut self.export_dpi_spinner);
+    }
+
+    pub(crate) fn reset_export_figure(&mut self) {
+        self.export_selected_gallery_scope = false;
+        self.reset_export_figure_spinners_and_transient();
+        self.export_session_seq = self.export_session_seq.wrapping_add(1);
+    }
+
+    pub(crate) fn reset_print_spinners(&mut self) {
+        self.print_saved_bleed_pt = None;
+        reset_app_spinner(&mut self.print_copies_spinner);
+        reset_app_spinner(&mut self.print_scale_spinner);
+        reset_app_spinner(&mut self.print_bleed_spinner);
+        self.print_bleed_spinner.unit = ScrubUnitKind::Points;
     }
 
     /// Open the `Preferences` modal, snapshotting `shortcuts` into the staged draft.
@@ -329,6 +365,7 @@ impl AppModalsEguiState {
         if let Some(cat) = category {
             self.preferences.active_category = cat;
         }
+        self.preferences.open_session_seq = self.preferences.open_session_seq.wrapping_add(1);
         self.preferences.reset_scale_spinner();
         self.preferences.begin_shortcut_session(shortcuts);
         self.preferences_open = true;
@@ -389,6 +426,7 @@ impl AppModalsEguiState {
         self.find_replace.match_count = 0;
         self.find_replace.status_message = None;
         self.reset_export_figure();
+        self.reset_print_spinners();
         self.checkpoint_pending_restore_id = None;
         self.shell_action = None;
     }
@@ -482,6 +520,18 @@ fn render_app_modal_inner(
     }
     if !matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ExportFigure { .. }) {
         state.reset_export_figure();
+    } else {
+        let cur_export_seq = app.canvas_dialogs.export_figure_open_seq;
+        if state.last_export_open_seq != cur_export_seq {
+            state.reset_export_figure_spinners_and_transient();
+            state.last_export_open_seq = cur_export_seq;
+        }
+    }
+    if !matches!(app.canvas_dialogs.active_dialog, ActiveDialog::Print { .. }) {
+        state.reset_print_spinners();
+    } else if state.last_print_open_seq != app.canvas_dialogs.print.open_session_seq {
+        state.reset_print_spinners();
+        state.last_print_open_seq = app.canvas_dialogs.print.open_session_seq;
     }
 
     match &app.canvas_dialogs.active_dialog {

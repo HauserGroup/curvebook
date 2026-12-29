@@ -240,7 +240,8 @@ pub fn evaluate_format_points_button_with_fallback<P>(
     if fp.selected_points.is_empty() && !has_brushed_fallback {
         return ControlEnablement::disabled("Select at least one data point before applying point formatting.");
     }
-    let has_override = fp.clear_overrides
+    let has_override = fp.had_existing_overrides
+        || fp.clear_overrides
         || fp.show_row_labels
         || fp.color.is_some()
         || fp.fill_color.is_some()

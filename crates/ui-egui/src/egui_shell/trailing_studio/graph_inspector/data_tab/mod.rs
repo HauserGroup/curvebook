@@ -456,7 +456,7 @@ pub(super) fn render_data_tab(
         }
 
         // Regression Overlay (XY graphs with compatible fits) — paired beside Line controls above the fold
-        render_regression_overlay_controls(ui, app, target, ctx_in, meta, intents);
+        render_regression_overlay_controls(ui, app, target, state, ctx_in, meta, intents);
 
         // Bars (width + auto reset)
         if targets.iter().any(series_supports_bars) {

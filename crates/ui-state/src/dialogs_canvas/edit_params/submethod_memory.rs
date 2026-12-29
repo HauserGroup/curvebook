@@ -55,10 +55,14 @@ impl Default for TwoGroupSubmethodMemory {
 impl TwoGroupSubmethodMemory {
     pub fn remember(&mut self, method: TwoGroupMethod) {
         match method {
-            TwoGroupMethod::UnpairedT | TwoGroupMethod::WelchT | TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT => {
+            TwoGroupMethod::UnpairedT
+            | TwoGroupMethod::WelchT
+            | TwoGroupMethod::LognormalUnpairedT
+            | TwoGroupMethod::LognormalWelchT
+            | TwoGroupMethod::YuenT => {
                 self.saved_two_group_param_unpaired = method;
             }
-            TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT => {
+            TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT | TwoGroupMethod::PairedYuenT => {
                 self.saved_two_group_param_paired = method;
             }
             TwoGroupMethod::MannWhitneyU | TwoGroupMethod::BrunnerMunzel | TwoGroupMethod::KolmogorovSmirnov | TwoGroupMethod::ShiftFunction => {
@@ -73,7 +77,7 @@ impl TwoGroupSubmethodMemory {
             TwoGroupMethod::OneSampleRatioT { .. } => {
                 self.saved_one_sample_ratio = true;
             }
-            TwoGroupMethod::OneSampleWilcoxon { .. } | TwoGroupMethod::YuenT | TwoGroupMethod::PairedYuenT => {}
+            TwoGroupMethod::OneSampleWilcoxon { .. } => {}
         }
     }
 

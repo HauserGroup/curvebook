@@ -48,7 +48,7 @@ impl ChangeDataAnalyzedState {
         self.selected_target_id = self
             .candidates
             .iter()
-            .find(|c| c.compatible && Some(&c.sheet_id) != self.current_source_id.as_ref())
+            .find(|c| c.compatible && Some(&c.sheet_id) == self.current_source_id.as_ref())
             .or_else(|| self.candidates.iter().find(|c| c.compatible))
             .map(|c| c.sheet_id.clone());
         if let Some(target_ds) = self.selected_target_id.as_ref().and_then(|id| doc.data_sheet(id)) {

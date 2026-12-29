@@ -1,8 +1,8 @@
 //! Multivariate (PCA / PCR / Correlation Matrix / Clustering / Multiple Imputation) design controls.
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ClusterDirection, ClusterDistance, ClusterLinkage, CorrelationMethod, KMeansAlgorithm, MultivariateSpec,
-    PcaRetentionRule, ProjectDocument, TableArchetype, VariableRole,
+    AnalysisKind, AnalysisSpec, ClusterDirection, ClusterDistance, ClusterLinkage, CorrelationMethod, DiagnosticPlotKind, GraphKind, KMeansAlgorithm,
+    MultivariateSpec, PcaRetentionRule, ProjectDocument, TableArchetype, VariableRole,
 };
 use curvebook_math::SafeClamp;
 use egui::{Id, Ui};
@@ -24,6 +24,18 @@ use super::helpers::{render_dataset_checklist, resolve_source_data_sheet};
 use super::linear_regression::{
     NumericInputSpec, OptionalNumericInputSpec, render_linear_numeric_input, render_numeric_field_errors, render_optional_numeric_input,
 };
+
+/// Enablement for auto-graph checkboxes that `commit_intents` honors on existing results only
+/// when no linked graph of `kind` already points to `ep.result_sheet_id`.
+#[must_use]
+pub(super) fn linked_graph_create_enablement(doc: &ProjectDocument, ep: &EditAnalysisParametersState, kind: GraphKind) -> ControlEnablement {
+    let already_exists = !ep.pending_create
+        && ep
+            .result_sheet_id
+            .as_ref()
+            .is_some_and(|id| doc.graph_sheets.iter().any(|g| g.spec.primary_source_sheet_id == *id && g.spec.kind == kind));
+    if already_exists { ControlEnablement::disabled("A linked graph of this kind already exists.") } else { ControlEnablement::enabled() }
+}
 
 pub(super) struct MultivariateDesignCtx<'a> {
     pub doc: &'a ProjectDocument,
@@ -131,16 +143,21 @@ fn render_pca_design_controls(
             }
         });
     }
+    let auto_graph_en = linked_graph_create_enablement(doc, ep, GraphKind::Diagnostic(DiagnosticPlotKind::PcaBiplot));
     form.check_list(
         [
             CheckItem::new("edit.pca.parallel", "Horn's Monte Carlo parallel analysis", parallel_analysis_seed.is_some(), true),
-            CheckItem::new("edit.pca.biplot", tr(locale, "pca.generate_biplot"), ep.mv_corr.pca_biplot, false),
+            CheckItem::new("edit.pca.biplot", tr(locale, "pca.generate_biplot"), ep.mv_corr.pca_biplot, false).with_enablement(auto_graph_en),
         ],
         |is_parallel| {
             if is_parallel {
+                if let Some(s) = parallel_analysis_seed {
+                    state.toggle_memory.pca_parallel_seed = Some(s);
+                }
+                let restored_seed = state.toggle_memory.pca_parallel_seed.unwrap_or(42);
                 edit_analysis_draft(spec, intents, |kind| {
                     if let AnalysisKind::Multivariate(MultivariateSpec::Pca { parallel_analysis_seed: seed, .. }) = kind {
-                        *seed = if seed.is_some() { None } else { Some(42) };
+                        *seed = if seed.is_some() { None } else { Some(restored_seed) };
                     }
                 });
             } else {
@@ -226,19 +243,25 @@ fn render_pca_design_controls(
         );
     });
     if let Some(choice) = picked_choice {
+        match retention_rule {
+            PcaRetentionRule::EigenvalueCutoff(v) => state.toggle_memory.pca_eigenvalue_cutoff = Some(v),
+            PcaRetentionRule::FixedCount(n) => state.toggle_memory.pca_fixed_count = Some(n.max(1)),
+            PcaRetentionRule::CumulativeVariancePercent(p) => state.toggle_memory.pca_cum_var_pct = Some(p),
+            PcaRetentionRule::KaiserOrParallel | PcaRetentionRule::SelectAll => {}
+        }
         let next_rule = match choice {
             PcaRetentionChoice::KaiserOrParallel => PcaRetentionRule::KaiserOrParallel,
             PcaRetentionChoice::EigenvalueCutoff => match retention_rule {
                 PcaRetentionRule::EigenvalueCutoff(v) => PcaRetentionRule::EigenvalueCutoff(v),
-                _ => PcaRetentionRule::EigenvalueCutoff(1.0),
+                _ => PcaRetentionRule::EigenvalueCutoff(state.toggle_memory.pca_eigenvalue_cutoff.unwrap_or(1.0)),
             },
             PcaRetentionChoice::FixedCount => match retention_rule {
                 PcaRetentionRule::FixedCount(n) => PcaRetentionRule::FixedCount(n.max(1)),
-                _ => PcaRetentionRule::FixedCount(2),
+                _ => PcaRetentionRule::FixedCount(state.toggle_memory.pca_fixed_count.unwrap_or(2)),
             },
             PcaRetentionChoice::CumulativeVariancePercent => match retention_rule {
                 PcaRetentionRule::CumulativeVariancePercent(p) => PcaRetentionRule::CumulativeVariancePercent(p),
-                _ => PcaRetentionRule::CumulativeVariancePercent(80.0),
+                _ => PcaRetentionRule::CumulativeVariancePercent(state.toggle_memory.pca_cum_var_pct.unwrap_or(80.0)),
             },
             PcaRetentionChoice::SelectAll => PcaRetentionRule::SelectAll,
         };
@@ -306,7 +329,7 @@ fn render_pca_design_controls(
                         widget_id: "edit.pca.retention.cum_var_val",
                         label: tr(locale, "stat_params.pca.retention.cum_var_label"),
                         current: pct,
-                        bounds: NumericBounds::ClosedRange(1.0, 100.0),
+                        bounds: NumericBounds::LeftOpenRange(0.0, 100.0),
                     },
                 );
             });
@@ -381,7 +404,7 @@ fn render_clustering_design_controls(
     state: &mut StatsModalsEguiState,
     intents: &mut PendingUiIntents,
 ) {
-    let MultivariateDesignCtx { ep, spec, mv, locale_preset, .. } = mvx;
+    let MultivariateDesignCtx { doc, ep, spec, mv, locale_preset } = mvx;
     let MultivariateSpec::Clustering {
         k_means_k,
         distance,
@@ -478,12 +501,8 @@ fn render_clustering_design_controls(
             }
         });
     }
-    if form.modal_checkbox(
-        "edit.cluster.dendrogram",
-        tr(locale, "cluster.generate_dendrogram"),
-        ep.mv_corr.clustering_dendrogram,
-        &ControlEnablement::enabled(),
-    ) {
+    let dendro_en = linked_graph_create_enablement(doc, ep, GraphKind::Diagnostic(DiagnosticPlotKind::Dendrogram));
+    if form.modal_checkbox("edit.cluster.dendrogram", tr(locale, "cluster.generate_dendrogram"), ep.mv_corr.clustering_dendrogram, &dendro_en) {
         intents.push(UiIntent::StatParams(StatParamsIntent::ToggleClusteringDendrogram));
     }
 

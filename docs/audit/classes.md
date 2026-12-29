@@ -8,7 +8,7 @@ States: `open` (no guard yet), `guarded` (guard on `main`), `partial` (guard on 
 |---|---|---|
 | [table-edits](#table-edits) | `partial` | Editing a table's layout never changes which groups an analysis or graph compares |
 | [import-fidelity](#import-fidelity) | `guarded` | Every value in a file is imported unchanged, or the user is told |
-| [untouched-dialogs](#untouched-dialogs) | `open` | Confirming a dialog without an edit changes nothing |
+| [untouched-dialogs](#untouched-dialogs) | `guarded` | Confirming a dialog without an edit changes nothing |
 | [same-everywhere](#same-everywhere) | `partial` | The same request gives the same result from every entry point |
 | [honest-methods](#honest-methods) | `guarded` | The methods text describes the calculation that ran |
 | [visible-target](#visible-target) | `open` | A command acts only on the table and cells the user can see are selected |
@@ -49,7 +49,7 @@ For a saved analysis, transform or layout with settings other than the defaults,
 | `CB-2076` standard deviations dropped · `CB-2077` paired t test cannot be confirmed | `8e09269b4` |
 | `CB-2085` zero-X substitute removed · `CB-2086` small constants lost | `350d33f6c` |
 
-**Extend:** the suites in `crates/ui-egui`. Generate the settings per analysis type, so that a new option is covered without a new test.
+**Guard:** `crates/ui-egui/tests/ui_shell_suite/untouched_dialogs_{stats,fit_transform,layout}/` ([run of 2026-12-29](runs/2026-12-29-untouched-dialogs.md)). Covers all 33 `AnalysisKind` variants (compile-time exhaustive `match`), all 8 `TransformAnalysisSpec` variants, `NonlinearFitSpec`, Power Studio, Page Layout Composer, Graph/App/Workspace modals, and Trailing Studio inspectors across `en`/`de` locales, tab visits, focus/blur, Apply+OK+Cancel, toggle-back retention, and reopen isolation. All 51 verified findings (including `F9` `ChangeDataAnalyzed`) are fixed and guarded.
 
 ## same-everywhere
 

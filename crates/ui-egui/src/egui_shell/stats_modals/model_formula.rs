@@ -342,17 +342,30 @@ pub(super) fn render_stat_mv_data_tab(
                 "Outcome (Y) & Categorical Factors",
                 "Assign the dependent outcome column and categorical grouping factor(s) for the factorial model.",
             );
+            let locked = f
+                .control_factor
+                .or_else(|| curvebook_stats::anova::resolve_reference_factor(&ds.archetype, &spec.selected_data_sets, f))
+                .filter(|_| f.names_levels());
+            let pinned =
+                curvebook_doc::FactorialAnovaSpec { control_factor: locked.or(f.control_factor), preselected_pairs: Vec::new(), ..f.clone() };
             for (idx, var) in mv.variables.iter().enumerate() {
+                let is_locked = locked.and_then(|factor| f.multifactor_columns.get(factor)) == Some(&idx);
+                let change_en = if is_locked {
+                    ControlEnablement::disabled(tr(form.tokens.locale, "stat_params.fac.reference_blocks_change"))
+                } else {
+                    ControlEnablement::enabled()
+                };
                 form.horizontal_wrapped(|row| {
                     render_mv_role_badge(row.ui, row.tokens, var.role, var.role_inferred);
                     row.ui.label(&var.title);
                     let fac_en = if f.response_column == Some(idx) {
                         ControlEnablement::disabled("Outcome column cannot also be a factor.")
                     } else {
-                        ControlEnablement::enabled()
+                        change_en.clone()
                     };
                     if let Some(is_resp) = row.toggle_row([
-                        SegmentItem::new(format!("edit.fac.resp.{idx}"), "Response (Y)", true, f.response_column == Some(idx)),
+                        SegmentItem::new(format!("edit.fac.resp.{idx}"), "Response (Y)", true, f.response_column == Some(idx))
+                            .with_enablement(change_en),
                         SegmentItem::new(format!("edit.fac.col.{idx}"), "Factor", false, f.multifactor_columns.contains(&idx))
                             .with_enablement(fac_en),
                     ]) {
@@ -360,9 +373,18 @@ pub(super) fn render_stat_mv_data_tab(
                             if let AnalysisKind::FactorialAnova(fa) = kind {
                                 if is_resp {
                                     fa.response_column = Some(idx);
-                                    fa.multifactor_columns.retain(|&c| c != idx);
+                                    super::factorial_mv::set_factor_columns(
+                                        fa,
+                                        &pinned,
+                                        f.multifactor_columns.iter().copied().filter(|&c| c != idx).collect(),
+                                    );
                                 } else {
-                                    toggle_sorted_col(&mut fa.multifactor_columns, idx);
+                                    let mut factors = f.multifactor_columns.clone();
+                                    toggle_sorted_col(&mut factors, idx);
+                                    super::factorial_mv::set_factor_columns(fa, &pinned, factors);
+                                }
+                                if fa.three_way && fa.multifactor_columns.len() != 3 {
+                                    fa.set_three_way(false, false);
                                 }
                             }
                         });
@@ -370,7 +392,7 @@ pub(super) fn render_stat_mv_data_tab(
                 });
             }
         }
-        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { mv_time_column, mv_status_column, mv_group_column, .. }) => {
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { mv_time_column, mv_status_column, mv_group_column, mv_group_columns, .. }) => {
             form.section_title_with_tooltip(
                 "Kaplan-Meier MV Column Roles",
                 "Assign time, event status (1 = event, 0 = censored), and optional grouping cohort columns.",
@@ -381,19 +403,21 @@ pub(super) fn render_stat_mv_data_tab(
                 Group,
             }
             for (idx, var) in mv.variables.iter().enumerate() {
+                let is_group = *mv_group_column == Some(idx) || mv_group_columns.contains(&idx);
                 form.horizontal_wrapped(|row| {
                     render_mv_role_badge(row.ui, row.tokens, var.role, var.role_inferred);
                     row.ui.label(&var.title);
                     if let Some(role) = row.toggle_row([
                         SegmentItem::new(format!("edit.km.time.{idx}"), "Time", KmRole::Time, *mv_time_column == Some(idx)),
                         SegmentItem::new(format!("edit.km.status.{idx}"), "Status", KmRole::Status, *mv_status_column == Some(idx)),
-                        SegmentItem::new(format!("edit.km.group.{idx}"), "Cohort", KmRole::Group, *mv_group_column == Some(idx)),
+                        SegmentItem::new(format!("edit.km.group.{idx}"), "Cohort", KmRole::Group, is_group),
                     ]) {
                         edit_analysis_draft(spec, intents, |kind| {
                             if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
                                 mv_time_column: tc,
                                 mv_status_column: sc,
                                 mv_group_column: gc,
+                                mv_group_columns: gcs,
                                 ..
                             }) = kind
                             {
@@ -406,6 +430,7 @@ pub(super) fn render_stat_mv_data_tab(
                                         if *gc == Some(idx) {
                                             *gc = None;
                                         }
+                                        gcs.retain(|&c| c != idx);
                                     }
                                     KmRole::Status => {
                                         *sc = Some(idx);
@@ -415,15 +440,29 @@ pub(super) fn render_stat_mv_data_tab(
                                         if *gc == Some(idx) {
                                             *gc = None;
                                         }
+                                        gcs.retain(|&c| c != idx);
                                     }
                                     KmRole::Group => {
-                                        *gc = if *gc == Some(idx) { None } else { Some(idx) };
-                                        if *gc == Some(idx) {
-                                            if *tc == Some(idx) {
-                                                *tc = None;
+                                        if !gcs.is_empty() {
+                                            let added = toggle_sorted_col(gcs, idx);
+                                            *gc = None;
+                                            if added {
+                                                if *tc == Some(idx) {
+                                                    *tc = None;
+                                                }
+                                                if *sc == Some(idx) {
+                                                    *sc = None;
+                                                }
                                             }
-                                            if *sc == Some(idx) {
-                                                *sc = None;
+                                        } else {
+                                            *gc = if *gc == Some(idx) { None } else { Some(idx) };
+                                            if *gc == Some(idx) {
+                                                if *tc == Some(idx) {
+                                                    *tc = None;
+                                                }
+                                                if *sc == Some(idx) {
+                                                    *sc = None;
+                                                }
                                             }
                                         }
                                     }
@@ -529,6 +568,7 @@ pub(super) fn render_survival_design(
             trend_test,
             asymmetrical_greenwood_ci,
             mv_group_column,
+            mv_group_columns,
             event_code,
             censored_code,
             treat_other_as,
@@ -542,7 +582,14 @@ pub(super) fn render_survival_design(
                 "Survival Curve Comparison Tests",
                 "Choose log-rank (equal time weighting), Gehan-Breslow-Wilcoxon (early events weighted more), or trend tests.",
             );
-            let grp_count = state.predicate_cache.survival_group_count(app.mutation_seq(), doc, spec.source_sheet_id.as_ref(), *mv_group_column);
+            let grp_count = state.predicate_cache.survival_group_count(
+                app.mutation_seq(),
+                doc,
+                spec.source_sheet_id.as_ref(),
+                &spec.selected_data_sets,
+                *mv_group_column,
+                mv_group_columns,
+            );
             let trend_en = r_km_trend_test(grp_count);
             form.check_list(
                 [

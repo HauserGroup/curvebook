@@ -93,11 +93,8 @@ fn render_checkbox_paired_numeric_input(
         }
     } else if resp.has_focus() || resp.lost_focus() {
         match input.bounds.validate_draft(&draft, locale_preset, input.label) {
-            Ok(parsed) => {
+            Ok(_) => {
                 state.numeric_field_errors.remove(input.widget_id);
-                if (parsed - input.current).abs() > 1e-12 {
-                    updated = Some(parsed);
-                }
             }
             Err(err) => {
                 state.numeric_field_errors.insert(input.widget_id.to_owned(), err);
@@ -124,8 +121,23 @@ const LIN_RANGE_ERR_KEYS: [&str; 7] = [
     "fit.lr.range.input.segments",
 ];
 
-/// Validate Linear Regression Range & Curve draft bounds inline and display field alerts (`I7.1`).
-pub(super) fn validate_and_render_linear_range_errors(form: &mut FormCtx<'_>, locale_preset: &LocalePreset, state: &mut StatsModalsEguiState) {
+/// Re-localize Linear Regression Range & Curve draft strings when `locale_preset.decimal_separator`
+/// changes mid-session so untouched localized drafts remain valid (`#35 item 8`).
+pub(super) fn relocalize_linear_range_drafts(state: &mut StatsModalsEguiState, old_sep: char, new_preset: &LocalePreset) {
+    let old_preset = if old_sep == ',' { LocalePreset::comma_semicolon("de") } else { LocalePreset::period_comma("en") };
+    for draft in [&mut state.lin_x_min_draft, &mut state.lin_x_max_draft, &mut state.lin_plot_min_draft, &mut state.lin_plot_max_draft] {
+        let trimmed = draft.trim();
+        if !trimmed.is_empty()
+            && let Some(val) = crate::grid_view::parse_localized_number_input(trimmed, &old_preset).filter(|v| v.is_finite())
+        {
+            *draft = crate::i18n::format_localized_draft_f64(val, new_preset);
+        }
+    }
+}
+
+/// Validate Linear Regression Range & Curve draft bounds into `state.numeric_field_errors`
+/// regardless of which tab is currently visible (`I7.1`).
+pub(super) fn sync_linear_range_errors(locale_preset: &LocalePreset, extend_line_to_x_intercept: bool, state: &mut StatsModalsEguiState) {
     let parse_opt = |raw: &str, key: &str, label: &str, errs: &mut std::collections::BTreeMap<String, String>| -> Option<f64> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -154,7 +166,12 @@ pub(super) fn validate_and_render_linear_range_errors(form: &mut FormCtx<'_>, lo
     }
     let plot_lo = parse_opt(&state.lin_plot_min_draft, "fit.lr.range.input.plot_min", "Plot curve start X", &mut state.numeric_field_errors);
     let plot_hi = parse_opt(&state.lin_plot_max_draft, "fit.lr.range.input.plot_max", "Plot curve end X", &mut state.numeric_field_errors);
-    if matches!((plot_lo.or(lo), plot_hi.or(hi)), (Some(a), Some(b)) if a >= b) {
+    // When `extend_line_to_x_intercept` is active, an omitted (`None`) plot bound can be widened
+    // to include the X-intercept in `resolve_linear_grid_bounds`, so only reject directly ordered
+    // explicit plot bounds in that mode.
+    let eff_plot_lo = if extend_line_to_x_intercept { plot_lo } else { plot_lo.or(lo) };
+    let eff_plot_hi = if extend_line_to_x_intercept { plot_hi } else { plot_hi.or(hi) };
+    if matches!((eff_plot_lo, eff_plot_hi), (Some(a), Some(b)) if a >= b) {
         state
             .numeric_field_errors
             .insert(String::from("fit.lr.range.input.plot_order"), String::from("The curve start X must be strictly less than the curve end X."));
@@ -174,6 +191,16 @@ pub(super) fn validate_and_render_linear_range_errors(form: &mut FormCtx<'_>, lo
                 .insert(String::from("fit.lr.range.input.segments"), format!("Curve segments needs a whole number from 1 to {max}."));
         }
     }
+}
+
+/// Validate Linear Regression Range & Curve draft bounds inline and display field alerts (`I7.1`).
+pub(super) fn validate_and_render_linear_range_errors(
+    form: &mut FormCtx<'_>,
+    locale_preset: &LocalePreset,
+    extend_line_to_x_intercept: bool,
+    state: &mut StatsModalsEguiState,
+) {
+    sync_linear_range_errors(locale_preset, extend_line_to_x_intercept, state);
     render_numeric_field_errors(form, state, &LIN_RANGE_ERR_KEYS);
 }
 
@@ -234,7 +261,17 @@ pub(super) fn render_linear_regression_design(
             RadioItem::new("edit.lin.deming", "Deming Model II (Error in both X and Y)", true),
         ],
         |&val| lin.deming_model_ii == val,
-    ) {
+    ) && deming != lin.deming_model_ii
+    {
+        if deming {
+            state.toggle_memory.lin_ols_opts = Some(super::SavedLinOlsOpts {
+                force_through_origin: lin.force_through_origin,
+                fixed_point: lin.fixed_point,
+                standard_addition: lin.standard_addition,
+                replicate_fit_mode: lin.replicate_fit_mode,
+            });
+        }
+        let restored_ols = state.toggle_memory.lin_ols_opts;
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::LinearRegression(l) = kind {
                 l.deming_model_ii = deming;
@@ -243,6 +280,11 @@ pub(super) fn render_linear_regression_design(
                     l.fixed_point = None;
                     l.standard_addition = false;
                     l.replicate_fit_mode = ReplicateFitMode::IndividualReplicates;
+                } else if let Some(prev) = restored_ols {
+                    l.force_through_origin = prev.force_through_origin;
+                    l.fixed_point = prev.fixed_point;
+                    l.standard_addition = prev.standard_addition;
+                    l.replicate_fit_mode = prev.replicate_fit_mode;
                 }
             }
         });
@@ -265,12 +307,16 @@ pub(super) fn render_linear_regression_design(
         });
     }
     if form.modal_checkbox("edit.lin.fixed_point", tr(locale, "linear.fixed_point"), lin.fixed_point.is_some(), &ols_only_en) {
+        if let Some(fp) = lin.fixed_point {
+            state.toggle_memory.lin_fixed_point = Some(fp);
+        }
+        let restored_fp = state.toggle_memory.lin_fixed_point.unwrap_or((0.0, 0.0));
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::LinearRegression(l) = kind {
                 if lin.fixed_point.is_some() {
                     l.fixed_point = None;
                 } else {
-                    l.fixed_point = Some((0.0, 0.0));
+                    l.fixed_point = Some(restored_fp);
                     l.force_through_origin = false;
                 }
             }
@@ -401,19 +447,26 @@ fn render_deming_error_controls(
     let is_sds = matches!(lin.deming_error, DemingErrorSpec::StandardDeviations { .. });
     let is_ratio = matches!(lin.deming_error, DemingErrorSpec::VarianceRatio { .. });
 
-    if form.modal_radio("edit.lin.deming.equal", tr(locale, "linear.deming_equal_error"), is_equal, &ControlEnablement::enabled()) {
+    if form.modal_radio("edit.lin.deming.equal", tr(locale, "linear.deming_equal_error"), is_equal, &ControlEnablement::enabled()) && !is_equal {
+        match lin.deming_error {
+            DemingErrorSpec::StandardDeviations { sd_x, sd_y } => state.toggle_memory.lin_deming_sds = Some((sd_x, sd_y)),
+            DemingErrorSpec::VarianceRatio { lambda } => state.toggle_memory.lin_deming_lambda = Some(lambda),
+            DemingErrorSpec::EqualError => {}
+        }
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::LinearRegression(l) = kind {
                 l.deming_error = DemingErrorSpec::EqualError;
             }
         });
     }
-    if form.modal_radio("edit.lin.deming.sds", tr(locale, "linear.deming_sds"), is_sds, &ControlEnablement::enabled()) {
+    if form.modal_radio("edit.lin.deming.sds", tr(locale, "linear.deming_sds"), is_sds, &ControlEnablement::enabled()) && !is_sds {
+        if let DemingErrorSpec::VarianceRatio { lambda } = lin.deming_error {
+            state.toggle_memory.lin_deming_lambda = Some(lambda);
+        }
+        let (sd_x, sd_y) = state.toggle_memory.lin_deming_sds.unwrap_or((1.0, 1.0));
         edit_analysis_draft(spec, intents, |kind| {
-            if let AnalysisKind::LinearRegression(l) = kind
-                && !matches!(l.deming_error, DemingErrorSpec::StandardDeviations { .. })
-            {
-                l.deming_error = DemingErrorSpec::StandardDeviations { sd_x: 1.0, sd_y: 1.0 };
+            if let AnalysisKind::LinearRegression(l) = kind {
+                l.deming_error = DemingErrorSpec::StandardDeviations { sd_x, sd_y };
             }
         });
     }
@@ -461,12 +514,14 @@ fn render_deming_error_controls(
         state.numeric_field_errors.remove("edit.lin.deming.sd_x");
         state.numeric_field_errors.remove("edit.lin.deming.sd_y");
     }
-    if form.modal_radio("edit.lin.deming.ratio", tr(locale, "linear.deming_variance_ratio"), is_ratio, &ControlEnablement::enabled()) {
+    if form.modal_radio("edit.lin.deming.ratio", tr(locale, "linear.deming_variance_ratio"), is_ratio, &ControlEnablement::enabled()) && !is_ratio {
+        if let DemingErrorSpec::StandardDeviations { sd_x, sd_y } = lin.deming_error {
+            state.toggle_memory.lin_deming_sds = Some((sd_x, sd_y));
+        }
+        let lambda = state.toggle_memory.lin_deming_lambda.unwrap_or(1.0);
         edit_analysis_draft(spec, intents, |kind| {
-            if let AnalysisKind::LinearRegression(l) = kind
-                && !matches!(l.deming_error, DemingErrorSpec::VarianceRatio { .. })
-            {
-                l.deming_error = DemingErrorSpec::VarianceRatio { lambda: 1.0 };
+            if let AnalysisKind::LinearRegression(l) = kind {
+                l.deming_error = DemingErrorSpec::VarianceRatio { lambda };
             }
         });
     }
@@ -557,9 +612,13 @@ pub(super) fn render_simple_logistic_design(
     form.horizontal_wrapped(|row| {
         let min_enabled = sl.plot_x_min.is_some();
         if row.modal_checkbox("edit.sl.plot_x_min_toggle", tr(locale, "simple_logistic.plot_x_min"), min_enabled, &ControlEnablement::enabled()) {
+            if let Some(v) = sl.plot_x_min {
+                state.toggle_memory.sl_plot_x_min = Some(v);
+            }
+            let restored = state.toggle_memory.sl_plot_x_min.unwrap_or(0.0);
             edit_analysis_draft(spec, intents, |kind| {
                 if let AnalysisKind::SimpleLogisticRegression(s) = kind {
-                    s.plot_x_min = if min_enabled { None } else { Some(0.0) };
+                    s.plot_x_min = if min_enabled { None } else { Some(restored) };
                 }
             });
         }
@@ -587,9 +646,13 @@ pub(super) fn render_simple_logistic_design(
         }
         let max_enabled = sl.plot_x_max.is_some();
         if row.modal_checkbox("edit.sl.plot_x_max_toggle", tr(locale, "simple_logistic.plot_x_max"), max_enabled, &ControlEnablement::enabled()) {
+            if let Some(v) = sl.plot_x_max {
+                state.toggle_memory.sl_plot_x_max = Some(v);
+            }
+            let restored = state.toggle_memory.sl_plot_x_max.unwrap_or(10.0);
             edit_analysis_draft(spec, intents, |kind| {
                 if let AnalysisKind::SimpleLogisticRegression(s) = kind {
-                    s.plot_x_max = if max_enabled { None } else { Some(10.0) };
+                    s.plot_x_max = if max_enabled { None } else { Some(restored) };
                 }
             });
         }

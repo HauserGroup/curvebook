@@ -621,3 +621,74 @@ fn wrapped_label_row_keeps_its_height_when_scrolled_off_screen() {
     assert!(on_screen > tokens.metrics.min_hit_target_pt, "label must wrap for this test, got {on_screen}");
     assert!((height_at(400.0) - on_screen).abs() < 0.01);
 }
+
+#[test]
+fn unit_badge_click_while_editing_syncs_opened_draft_text_even_when_dirty() {
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let mut state = ScrubUnitFieldState::new(ScrubUnitKind::Points);
+    let cfg = ScrubUnitFieldConfig {
+        widget_id: "test.badge_dirty",
+        label: "Bleed",
+        command_id: None,
+        min: 0.0,
+        max: 100.0,
+        step_per_pt: 0.5,
+        decimals: 2,
+        enabled: true,
+        disabled_reason: None,
+        allow_unit_switch: true,
+        buffer_keyboard_steps: false,
+        preset_stops: &[],
+        z_layer: ZLayer::ModalDialog,
+    };
+
+    // Frame 1: measure unit badge rect.
+    let mut meta = FrameInspectMeta::default();
+    let mut badge_center = Pos2::ZERO;
+    ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 80.0))), ..Default::default() }, |ui| {
+        let _ = render_scrub_unit_field(ui, 3.125, &mut state, cfg, &tokens, &mut meta);
+        if let Some(node) = meta.find_by_widget_id("test.badge_dirty.unit") {
+            badge_center = node.clipped_rect.center();
+        }
+    })
+    .drop_without_applying_deltas();
+    assert!(badge_center.x > 0.0, "expected unit badge widget in meta");
+
+    // Frame 2: simulate dirty editing state (without text editor having had focus to fire lost_focus)
+    // and click the unit badge: both `draft_text` and `opened_draft_text` must sync to the new unit.
+    state.editing = true;
+    state.opened_draft_text = String::from("3.12");
+    state.draft_text = String::from("3.99");
+    ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 80.0))),
+            events: vec![
+                egui::Event::PointerMoved(badge_center),
+                egui::Event::PointerButton {
+                    pos: badge_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: badge_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+        |ui| {
+            let _ = render_scrub_unit_field(ui, 3.125, &mut state, cfg, &tokens, &mut meta);
+        },
+    )
+    .drop_without_applying_deltas();
+    assert_eq!(state.unit, ScrubUnitKind::Millimeters);
+    assert!(state.editing, "expected spinner to remain editing when text box had no prior focus");
+    assert_eq!(
+        state.opened_draft_text, state.draft_text,
+        "unit badge click overwriting draft_text must also sync opened_draft_text to prevent phantom blur commits"
+    );
+}

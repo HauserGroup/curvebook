@@ -54,13 +54,21 @@ impl LocalizedNumericStepper<'_> {
         let id = ui.next_auto_id().with("localized_stepper");
         let text_id = id.with("text");
         let focus_flag_id = id.with("was_focused");
+        let opened_text_id = id.with("opened_text");
+        let edited_flag_id = id.with("edited");
+        let val_bits_id = id.with("val_bits");
         let formatted = format!("{}{}", format_drag_value_localized(*self.val, &self.preset), self.suffix);
         let has_focus = ui.ctx().memory(|m| m.has_focus(text_id));
-        let was_focused = ui.ctx().data(|d| d.get_temp::<bool>(focus_flag_id)).unwrap_or(false);
-        let mut draft = if has_focus || was_focused {
-            ui.ctx().data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| formatted.clone())
+        let val_bits = (*self.val).to_bits();
+        let prev_val_bits = ui.ctx().data(|d| d.get_temp::<u64>(val_bits_id));
+        let was_focused = ui.ctx().data(|d| d.get_temp::<bool>(focus_flag_id)).unwrap_or(false) && (has_focus || prev_val_bits == Some(val_bits));
+        let (mut draft, mut opened_text, mut edited) = if has_focus || was_focused {
+            let d_txt = ui.ctx().data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| formatted.clone());
+            let o_txt = ui.ctx().data(|d| d.get_temp::<String>(opened_text_id)).unwrap_or_else(|| formatted.clone());
+            let ed = ui.ctx().data(|d| d.get_temp::<bool>(edited_flag_id)).unwrap_or(false);
+            (d_txt, o_txt, ed)
         } else {
-            formatted.clone()
+            (formatted.clone(), formatted.clone(), false)
         };
 
         let mut committed = false;
@@ -75,6 +83,8 @@ impl LocalizedNumericStepper<'_> {
                 if (next - *self.val).abs() > f64::EPSILON {
                     *self.val = next;
                     draft = format!("{}{}", format_drag_value_localized(*self.val, &self.preset), self.suffix);
+                    opened_text = draft.clone();
+                    edited = false;
                     committed = true;
                 }
             }
@@ -86,13 +96,19 @@ impl LocalizedNumericStepper<'_> {
                 egui::vec2(text_w, STEPPER_BTN_PT),
                 crate::egui_shell::ui_kit::singleline_text_edit(&mut draft).id(text_id).clip_text(true),
             );
+            if te_resp.changed() {
+                edited = true;
+            }
             let escaped = self.commit_on_blur && (te_resp.lost_focus() || was_focused) && row.input(|i| i.key_pressed(egui::Key::Escape));
             let blur_or_enter = te_resp.lost_focus()
                 || (was_focused && !te_resp.has_focus())
                 || (te_resp.has_focus() && row.input(|i| i.key_pressed(egui::Key::Enter)));
-            let should_commit_text = if self.commit_on_blur { !escaped && blur_or_enter } else { te_resp.changed() };
+            let text_modified = edited && draft != opened_text;
+            let should_commit_text = if self.commit_on_blur { !escaped && blur_or_enter && text_modified } else { te_resp.changed() };
             if escaped {
                 draft = formatted.clone();
+                opened_text = draft.clone();
+                edited = false;
             } else if should_commit_text {
                 if let Some(parsed) = parse_drag_value_localized(&draft, self.suffix, &self.preset) {
                     let clamped = parsed.clamp_or_lo(lo, hi);
@@ -102,10 +118,19 @@ impl LocalizedNumericStepper<'_> {
                     }
                     if self.commit_on_blur {
                         draft = format!("{}{}", format_drag_value_localized(*self.val, &self.preset), self.suffix);
+                        opened_text = draft.clone();
+                        edited = false;
                     }
                 } else if self.commit_on_blur {
                     draft = formatted.clone();
+                    opened_text = draft.clone();
+                    edited = false;
                 }
+            } else if self.commit_on_blur && blur_or_enter {
+                // Focusing and blurring without typing must never write rounded display text back over `*self.val`.
+                draft = formatted.clone();
+                opened_text = draft.clone();
+                edited = false;
             }
 
             let inc_resp =
@@ -116,6 +141,8 @@ impl LocalizedNumericStepper<'_> {
                 if (next - *self.val).abs() > f64::EPSILON {
                     *self.val = next;
                     draft = format!("{}{}", format_drag_value_localized(*self.val, &self.preset), self.suffix);
+                    opened_text = draft.clone();
+                    edited = false;
                     committed = true;
                 }
             }
@@ -124,6 +151,9 @@ impl LocalizedNumericStepper<'_> {
         });
         let te_resp = inner.inner;
         crate::egui_shell::insert_temp_gc(ui.ctx(), id, draft);
+        crate::egui_shell::insert_temp_gc(ui.ctx(), opened_text_id, opened_text);
+        crate::egui_shell::insert_temp_gc(ui.ctx(), edited_flag_id, edited);
+        crate::egui_shell::insert_temp_gc(ui.ctx(), val_bits_id, (*self.val).to_bits());
         crate::egui_shell::insert_temp_gc(ui.ctx(), focus_flag_id, te_resp.has_focus());
         StepperOutput { response: te_resp, committed }
     }
@@ -422,113 +452,115 @@ pub(super) fn render_create_graph_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>
 pub(super) fn render_equalize_scaling_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>) {
     let mut draft = gctx.app.canvas_dialogs.equalize_scaling.clone();
     let mut dirty = false;
-
-    let locale = gctx.locale;
-    gctx.form(ui).section_title_with_tooltip(tr(locale, "r13.equalize.mode"), tr(locale, "tooltip.graph.equalize.mode"));
-    ui.horizontal_wrapped(|ui| {
-        ui.set_max_width(gctx.body_w);
-        for (mode_slug, btn_slug, lbl_key, tip_key) in [
-            ("match_smallest", "smallest", "r13.equalize.match_smallest", "tooltip.graph.equalize.smallest"),
-            ("match_largest", "largest", "r13.equalize.match_largest", "tooltip.graph.equalize.largest"),
-            ("explicit_percent", "explicit", "r13.equalize.explicit_pct", "tooltip.graph.equalize.explicit"),
-        ] {
-            let lbl = tr(gctx.locale, lbl_key);
-            if FormCtx::modal(ui, gctx.tokens, gctx.meta)
-                .modal_button_with_tooltip(
-                    ModalButtonSpec {
-                        widget_id: &format!("equalize_scaling.mode.{btn_slug}"),
-                        label: lbl,
-                        command_id: None,
-                        selected: draft.mode == mode_slug,
-                        enabled: true,
-                        disabled_reason: None,
-                        primary: false,
-                        ranked: true,
-                    },
-                    tr(gctx.locale, tip_key),
-                )
-                .clicked()
-            {
-                draft.mode = mode_slug.to_owned();
-                dirty = true;
+    let session_id = (draft.layout_sheet_id.clone(), draft.open_session_seq);
+    ui.push_id(session_id, |ui| {
+        let locale = gctx.locale;
+        gctx.form(ui).section_title_with_tooltip(tr(locale, "r13.equalize.mode"), tr(locale, "tooltip.graph.equalize.mode"));
+        ui.horizontal_wrapped(|ui| {
+            ui.set_max_width(gctx.body_w);
+            for (mode_slug, btn_slug, lbl_key, tip_key) in [
+                ("match_smallest", "smallest", "r13.equalize.match_smallest", "tooltip.graph.equalize.smallest"),
+                ("match_largest", "largest", "r13.equalize.match_largest", "tooltip.graph.equalize.largest"),
+                ("explicit_percent", "explicit", "r13.equalize.explicit_pct", "tooltip.graph.equalize.explicit"),
+            ] {
+                let lbl = tr(gctx.locale, lbl_key);
+                if FormCtx::modal(ui, gctx.tokens, gctx.meta)
+                    .modal_button_with_tooltip(
+                        ModalButtonSpec {
+                            widget_id: &format!("equalize_scaling.mode.{btn_slug}"),
+                            label: lbl,
+                            command_id: None,
+                            selected: draft.mode == mode_slug,
+                            enabled: true,
+                            disabled_reason: None,
+                            primary: false,
+                            ranked: true,
+                        },
+                        tr(gctx.locale, tip_key),
+                    )
+                    .clicked()
+                {
+                    draft.mode = mode_slug.to_owned();
+                    dirty = true;
+                }
             }
+        });
+
+        if draft.mode == "explicit_percent" {
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(gctx.body_w);
+                ui.label(tr(gctx.locale, "r13.equalize.scale_pct"));
+                for pct in [50.0_f64, 75.0, 100.0, 125.0] {
+                    let lbl = format!("{}%", pct as i32);
+                    if record_button(
+                        ui,
+                        gctx.meta,
+                        ButtonEntry {
+                            widget_id: &format!("equalize_scaling.percent.{}", pct as i32),
+                            label: &lbl,
+                            command_id: None,
+                            selected: (draft.explicit_percent - pct).abs() < 0.05,
+                            enabled: true,
+                            disabled_reason: None,
+                        },
+                        gctx.tokens,
+                    )
+                    .clicked()
+                    {
+                        draft.explicit_percent = pct;
+                        dirty = true;
+                    }
+                }
+                let mut cur_pct = draft.explicit_percent;
+                let dv = crate::egui_shell::ui_kit::input_border_scope(ui, gctx.tokens, |ui| {
+                    ui.add(localized_drag_value(&mut cur_pct, 5.0..=500.0, 1.0, "%", &gctx.app.locale_preset))
+                });
+                let rec_val = localized_fixed1(cur_pct, &gctx.app.locale_preset);
+                gctx.form(ui).record_input(&dv, "equalize_scaling.percent", "Scale %", &rec_val, true);
+                if dv.changed() {
+                    draft.explicit_percent = cur_pct.clamp_or_lo(5.0, 500.0);
+                    dirty = true;
+                }
+            });
+        }
+
+        ui.add_space(6.0);
+        gctx.form(ui).section_title_with_tooltip(tr(locale, "r13.equalize.panels"), tr(locale, "tooltip.graph.equalize.panels"));
+        if draft.available_panels.is_empty() {
+            ui.label(egui::RichText::new(tr(gctx.locale, "r13.equalize.no_panels")).color(gctx.tokens.text_muted));
+        } else {
+            let panels = draft.available_panels.clone();
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(gctx.body_w);
+                for (idx, (pid, label)) in panels.iter().enumerate() {
+                    let selected = draft.selected_panel_ids.contains(pid);
+                    if record_button(
+                        ui,
+                        gctx.meta,
+                        ButtonEntry {
+                            widget_id: &format!("equalize_scaling.panel.{idx}"),
+                            label,
+                            command_id: None,
+                            selected,
+                            enabled: true,
+                            disabled_reason: None,
+                        },
+                        gctx.tokens,
+                    )
+                    .clicked()
+                    {
+                        if let Some(pos) = draft.selected_panel_ids.iter().position(|id| id == pid) {
+                            draft.selected_panel_ids.remove(pos);
+                        } else {
+                            draft.selected_panel_ids.push(pid.clone());
+                        }
+                        dirty = true;
+                    }
+                }
+            });
         }
     });
-
-    if draft.mode == "explicit_percent" {
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.set_max_width(gctx.body_w);
-            ui.label(tr(gctx.locale, "r13.equalize.scale_pct"));
-            for pct in [50.0_f64, 75.0, 100.0, 125.0] {
-                let lbl = format!("{}%", pct as i32);
-                if record_button(
-                    ui,
-                    gctx.meta,
-                    ButtonEntry {
-                        widget_id: &format!("equalize_scaling.percent.{}", pct as i32),
-                        label: &lbl,
-                        command_id: None,
-                        selected: (draft.explicit_percent - pct).abs() < 0.05,
-                        enabled: true,
-                        disabled_reason: None,
-                    },
-                    gctx.tokens,
-                )
-                .clicked()
-                {
-                    draft.explicit_percent = pct;
-                    dirty = true;
-                }
-            }
-            let mut cur_pct = draft.explicit_percent;
-            let dv = crate::egui_shell::ui_kit::input_border_scope(ui, gctx.tokens, |ui| {
-                ui.add(localized_drag_value(&mut cur_pct, 5.0..=500.0, 1.0, "%", &gctx.app.locale_preset))
-            });
-            let rec_val = localized_fixed1(cur_pct, &gctx.app.locale_preset);
-            gctx.form(ui).record_input(&dv, "equalize_scaling.percent", "Scale %", &rec_val, true);
-            if dv.changed() {
-                draft.explicit_percent = cur_pct.clamp_or_lo(5.0, 500.0);
-                dirty = true;
-            }
-        });
-    }
-
-    ui.add_space(6.0);
-    gctx.form(ui).section_title_with_tooltip(tr(locale, "r13.equalize.panels"), tr(locale, "tooltip.graph.equalize.panels"));
-    if draft.available_panels.is_empty() {
-        ui.label(egui::RichText::new(tr(gctx.locale, "r13.equalize.no_panels")).color(gctx.tokens.text_muted));
-    } else {
-        let panels = draft.available_panels.clone();
-        ui.horizontal_wrapped(|ui| {
-            ui.set_max_width(gctx.body_w);
-            for (idx, (pid, label)) in panels.iter().enumerate() {
-                let selected = draft.selected_panel_ids.contains(pid);
-                if record_button(
-                    ui,
-                    gctx.meta,
-                    ButtonEntry {
-                        widget_id: &format!("equalize_scaling.panel.{idx}"),
-                        label,
-                        command_id: None,
-                        selected,
-                        enabled: true,
-                        disabled_reason: None,
-                    },
-                    gctx.tokens,
-                )
-                .clicked()
-                {
-                    if let Some(pos) = draft.selected_panel_ids.iter().position(|id| id == pid) {
-                        draft.selected_panel_ids.remove(pos);
-                    } else {
-                        draft.selected_panel_ids.push(pid.clone());
-                    }
-                    dirty = true;
-                }
-            }
-        });
-    }
 
     if dirty {
         gctx.intents.push(UiIntent::UpdateEqualizeScalingState(Box::new(draft)));
@@ -539,73 +571,75 @@ pub(super) fn render_format_embedded_table_body(ui: &mut Ui, gctx: &mut GraphMod
     let mut draft = gctx.app.canvas_dialogs.format_embedded_table.clone();
     let mut dirty = false;
 
-    if !draft.source_label.is_empty() {
-        ui.label(egui::RichText::new(format!("{}: {}", tr(gctx.locale, "r13.table.source"), draft.source_label)).color(gctx.tokens.text_muted));
-        ui.add_space(4.0);
-    }
-
-    for (wid, lbl_key, tip_key, val_ref) in [
-        (
-            "embedded_table.show_column_titles",
-            "r13.table.show_col_titles",
-            "tooltip.graph.embedded_table.show_col_titles",
-            &mut draft.style.show_column_titles,
-        ),
-        (
-            "embedded_table.show_row_titles",
-            "r13.table.show_row_titles",
-            "tooltip.graph.embedded_table.show_row_titles",
-            &mut draft.style.show_row_titles,
-        ),
-        ("embedded_table.transpose", "r13.table.transpose", "tooltip.graph.embedded_table.transpose", &mut draft.style.transpose),
-        ("embedded_table.bold_headers", "r13.table.bold_headers", "tooltip.graph.embedded_table.bold_headers", &mut draft.style.bold_headers),
-    ] {
-        let lbl = tr(gctx.locale, lbl_key);
-        let tip = tr(gctx.locale, tip_key);
-        if gctx.form(ui).modal_checkbox_with_tooltip(wid, lbl, *val_ref, &ControlEnablement::enabled(), tip) {
-            *val_ref = !*val_ref;
-            dirty = true;
+    ui.push_id((draft.sheet_id.clone(), draft.target_index, draft.is_layout, draft.open_session_seq), |ui| {
+        if !draft.source_label.is_empty() {
+            ui.label(egui::RichText::new(format!("{}: {}", tr(gctx.locale, "r13.table.source"), draft.source_label)).color(gctx.tokens.text_muted));
+            ui.add_space(4.0);
         }
-    }
 
-    ui.add_space(6.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.set_max_width(gctx.body_w);
-        ui.label(tr(gctx.locale, "r13.table.font_size"));
-        for (slug, sz) in [("6", 6.0_f64), ("75", 7.5), ("9", 9.0), ("11", 11.0)] {
-            let lbl = if (sz - 7.5).abs() < 0.05 { String::from("7.5 pt") } else { format!("{} pt", sz as i32) };
-            if record_button(
-                ui,
-                gctx.meta,
-                ButtonEntry {
-                    widget_id: &format!("embedded_table.font_size.{slug}"),
-                    label: &lbl,
-                    command_id: None,
-                    selected: (draft.style.font_size_pt - sz).abs() < 0.1,
-                    enabled: true,
-                    disabled_reason: None,
-                },
-                gctx.tokens,
-            )
-            .clicked()
-            {
-                draft.style.font_size_pt = sz;
+        for (wid, lbl_key, tip_key, val_ref) in [
+            (
+                "embedded_table.show_column_titles",
+                "r13.table.show_col_titles",
+                "tooltip.graph.embedded_table.show_col_titles",
+                &mut draft.style.show_column_titles,
+            ),
+            (
+                "embedded_table.show_row_titles",
+                "r13.table.show_row_titles",
+                "tooltip.graph.embedded_table.show_row_titles",
+                &mut draft.style.show_row_titles,
+            ),
+            ("embedded_table.transpose", "r13.table.transpose", "tooltip.graph.embedded_table.transpose", &mut draft.style.transpose),
+            ("embedded_table.bold_headers", "r13.table.bold_headers", "tooltip.graph.embedded_table.bold_headers", &mut draft.style.bold_headers),
+        ] {
+            let lbl = tr(gctx.locale, lbl_key);
+            let tip = tr(gctx.locale, tip_key);
+            if gctx.form(ui).modal_checkbox_with_tooltip(wid, lbl, *val_ref, &ControlEnablement::enabled(), tip) {
+                *val_ref = !*val_ref;
                 dirty = true;
             }
         }
-        let mut cur_sz = draft.style.font_size_pt;
-        let dv = crate::egui_shell::ui_kit::input_border_scope(ui, gctx.tokens, |ui| {
-            ui.add(localized_drag_value(&mut cur_sz, 4.0..=36.0, 0.5, " pt", &gctx.app.locale_preset))
-        });
-        let rec_val = localized_fixed1(cur_sz, &gctx.app.locale_preset);
-        gctx.form(ui).record_input(&dv, "embedded_table.font_size", "Font pt", &rec_val, true);
-        if dv.changed() {
-            draft.style.font_size_pt = cur_sz.clamp_or_lo(4.0, 36.0);
-            dirty = true;
-        }
-    });
 
-    render_embedded_table_border_and_fill(ui, gctx, &mut draft.style, &mut dirty);
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.set_max_width(gctx.body_w);
+            ui.label(tr(gctx.locale, "r13.table.font_size"));
+            for (slug, sz) in [("6", 6.0_f64), ("75", 7.5), ("9", 9.0), ("11", 11.0)] {
+                let lbl = if (sz - 7.5).abs() < 0.05 { String::from("7.5 pt") } else { format!("{} pt", sz as i32) };
+                if record_button(
+                    ui,
+                    gctx.meta,
+                    ButtonEntry {
+                        widget_id: &format!("embedded_table.font_size.{slug}"),
+                        label: &lbl,
+                        command_id: None,
+                        selected: (draft.style.font_size_pt - sz).abs() < 0.1,
+                        enabled: true,
+                        disabled_reason: None,
+                    },
+                    gctx.tokens,
+                )
+                .clicked()
+                {
+                    draft.style.font_size_pt = sz;
+                    dirty = true;
+                }
+            }
+            let mut cur_sz = draft.style.font_size_pt;
+            let dv = crate::egui_shell::ui_kit::input_border_scope(ui, gctx.tokens, |ui| {
+                ui.add(localized_drag_value(&mut cur_sz, 4.0..=36.0, 0.5, " pt", &gctx.app.locale_preset))
+            });
+            let rec_val = localized_fixed1(cur_sz, &gctx.app.locale_preset);
+            gctx.form(ui).record_input(&dv, "embedded_table.font_size", "Font pt", &rec_val, true);
+            if dv.changed() {
+                draft.style.font_size_pt = cur_sz.clamp_or_lo(4.0, 36.0);
+                dirty = true;
+            }
+        });
+
+        render_embedded_table_border_and_fill(ui, gctx, &mut draft.style, &mut dirty);
+    });
 
     if dirty {
         gctx.intents.push(UiIntent::UpdateFormatEmbeddedTableState(Box::new(draft)));
@@ -735,26 +769,28 @@ pub(super) fn render_format_image_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>
     let active_unit = draft.display_unit;
     let mut next_unit: Option<PhysicalUnit> = None;
 
-    if let Some((pw, ph)) = draft.pixel_size {
-        let image_label = gctx.app.document().image_assets.iter().find(|a| a.asset_id == draft.asset_id).map_or_else(
-            || tr(gctx.locale, "inspector.annotations.kind.image").to_owned(),
-            |asset| {
-                let fmt = match asset.media_type {
-                    curvebook_doc::ImageMimeKind::Png => "PNG",
-                    curvebook_doc::ImageMimeKind::Jpeg => "JPEG",
-                    curvebook_doc::ImageMimeKind::Tiff => "TIFF",
-                };
-                format!("{} ({fmt})", tr(gctx.locale, "inspector.annotations.kind.image"))
-            },
-        );
-        ui.label(egui::RichText::new(format!("{image_label} · {pw}×{ph} px")).small().color(gctx.tokens.text_muted));
-        ui.add_space(4.0);
-    }
-    render_format_image_geometry(ui, gctx, &mut draft, active_unit, &mut next_unit, &mut dirty);
-    ui.add_space(6.0);
-    render_format_image_crop(ui, gctx, &mut draft, active_unit, &mut dirty);
-    ui.add_space(6.0);
-    render_format_image_border(ui, gctx, &mut draft, &mut dirty);
+    ui.push_id((draft.sheet_id.clone(), draft.target_index, draft.is_layout, draft.open_session_seq), |ui| {
+        if let Some((pw, ph)) = draft.pixel_size {
+            let image_label = gctx.app.document().image_assets.iter().find(|a| a.asset_id == draft.asset_id).map_or_else(
+                || tr(gctx.locale, "inspector.annotations.kind.image").to_owned(),
+                |asset| {
+                    let fmt = match asset.media_type {
+                        curvebook_doc::ImageMimeKind::Png => "PNG",
+                        curvebook_doc::ImageMimeKind::Jpeg => "JPEG",
+                        curvebook_doc::ImageMimeKind::Tiff => "TIFF",
+                    };
+                    format!("{} ({fmt})", tr(gctx.locale, "inspector.annotations.kind.image"))
+                },
+            );
+            ui.label(egui::RichText::new(format!("{image_label} · {pw}×{ph} px")).small().color(gctx.tokens.text_muted));
+            ui.add_space(4.0);
+        }
+        render_format_image_geometry(ui, gctx, &mut draft, active_unit, &mut next_unit, &mut dirty);
+        ui.add_space(6.0);
+        render_format_image_crop(ui, gctx, &mut draft, active_unit, &mut dirty);
+        ui.add_space(6.0);
+        render_format_image_border(ui, gctx, &mut draft, &mut dirty);
+    });
 
     if let Some(u) = next_unit
         && u != draft.display_unit

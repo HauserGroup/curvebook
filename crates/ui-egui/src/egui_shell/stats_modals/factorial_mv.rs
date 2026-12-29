@@ -61,10 +61,21 @@ pub(super) fn render_factorial_anova_design(
         });
     }
     form.ui.add_space(4.0);
+    let is_two_way_grouped = spec
+        .source_sheet_id
+        .as_ref()
+        .and_then(|src| resolve_source_data_sheet(doc, src))
+        .is_some_and(|ds| matches!(ds.archetype, TableArchetype::Grouped(_)))
+        && !f.three_way;
+    let ord3_en = if is_two_way_grouped {
+        ControlEnablement::disabled("Three-way interactions require a 3-way or multi-factor design with at least 3 factors.")
+    } else {
+        ControlEnablement::enabled()
+    };
     if let Some(ord) = form.segmented_row([
         SegmentItem::new("edit.fac.order.1", "Main effects only", 1usize, f.max_interaction_order == 1),
         SegmentItem::new("edit.fac.order.2", "Up to 2-way interactions", 2, f.max_interaction_order == 2),
-        SegmentItem::new("edit.fac.order.3", "Up to 3-way interactions", 3, f.max_interaction_order == 3),
+        SegmentItem::new("edit.fac.order.3", "Up to 3-way interactions", 3, f.max_interaction_order == 3).with_enablement(ord3_en),
     ]) {
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::FactorialAnova(fa) = kind {
@@ -155,7 +166,7 @@ pub(super) fn render_factorial_anova_design(
 /// Give `fa` other factor columns, keeping the control or pairs of `pinned` on their factor.
 ///
 /// Preselected cells belong to the previous design and are cleared.
-fn set_factor_columns(fa: &mut FactorialAnovaSpec, pinned: &FactorialAnovaSpec, factors: Vec<usize>) {
+pub(super) fn set_factor_columns(fa: &mut FactorialAnovaSpec, pinned: &FactorialAnovaSpec, factors: Vec<usize>) {
     if factors == fa.multifactor_columns {
         return;
     }
@@ -181,6 +192,36 @@ pub(super) fn render_factorial_reml_on_missing(
                 fa.fit_reml_on_missing = !f.fit_reml_on_missing;
             }
         });
+    }
+}
+
+/// Synchronize Factorial ANOVA Comparisons-tab validation errors regardless of which tab is visible.
+pub(super) fn sync_factorial_comparison_errors(f: &FactorialAnovaSpec, locale: &str, state: &mut StatsModalsEguiState) {
+    let is_preselected = f.comparison_family_mode == FactorialComparisonFamilyMode::PreselectedPairs;
+    let is_dunnett = matches!(f.multiplicity.method, MultiplicityMethod::Dunnett { .. });
+    let family_supported = curvebook_stats::anova::factorial_family_mode_is_supported(f.comparison_family_mode, &f.multiplicity);
+    if family_supported || (is_preselected && is_dunnett) {
+        state.numeric_field_errors.remove("edit.fac.comparison_family_mode");
+    } else {
+        state
+            .numeric_field_errors
+            .insert(String::from("edit.fac.comparison_family_mode"), String::from(tr(locale, "stat_params.fac.family_conflict")));
+    }
+    if is_preselected {
+        let has_valid_pairs = !f.preselected_pairs.is_empty() && f.preselected_pairs.iter().all(|&(a, b)| a != b);
+        if is_dunnett && f.multiplicity.method != MultiplicityMethod::None {
+            state
+                .numeric_field_errors
+                .insert(String::from("edit.fac.preselected_pairs"), String::from(tr(locale, "stat_params.fac.preselected_dunnett_conflict")));
+        } else if f.multiplicity.method != MultiplicityMethod::None && !has_valid_pairs {
+            state
+                .numeric_field_errors
+                .insert(String::from("edit.fac.preselected_pairs"), String::from(tr(locale, "stat_params.fac.preselected_empty")));
+        } else {
+            state.numeric_field_errors.remove("edit.fac.preselected_pairs");
+        }
+    } else {
+        state.numeric_field_errors.remove("edit.fac.preselected_pairs");
     }
 }
 
@@ -344,15 +385,7 @@ pub(super) fn render_factorial_comparison_family_controls(
             });
         }
 
-        let is_dunnett = matches!(f.multiplicity.method, MultiplicityMethod::Dunnett { .. });
-        let family_supported = curvebook_stats::anova::factorial_family_mode_is_supported(f.comparison_family_mode, &f.multiplicity);
-        if family_supported || (is_preselected && is_dunnett) {
-            state.numeric_field_errors.remove("edit.fac.comparison_family_mode");
-        } else {
-            state
-                .numeric_field_errors
-                .insert(String::from("edit.fac.comparison_family_mode"), String::from(tr(locale, "stat_params.fac.family_conflict")));
-        }
+        sync_factorial_comparison_errors(f, locale, state);
         render_numeric_field_errors(&mut form, state, &["edit.fac.comparison_family_mode"]);
         if is_preselected {
             let source_ds = spec.source_sheet_id.as_ref().and_then(|id| app.document().resolve_source_data_sheet(id));
@@ -524,18 +557,7 @@ pub(super) fn render_factorial_comparison_family_controls(
                 });
             }
 
-            let has_valid_pairs = !f.preselected_pairs.is_empty() && f.preselected_pairs.iter().all(|&(a, b)| a != b);
-            if is_dunnett && f.multiplicity.method != MultiplicityMethod::None {
-                state
-                    .numeric_field_errors
-                    .insert(String::from("edit.fac.preselected_pairs"), String::from(tr(locale, "stat_params.fac.preselected_dunnett_conflict")));
-            } else if f.multiplicity.method != MultiplicityMethod::None && !has_valid_pairs {
-                state
-                    .numeric_field_errors
-                    .insert(String::from("edit.fac.preselected_pairs"), String::from(tr(locale, "stat_params.fac.preselected_empty")));
-            } else {
-                state.numeric_field_errors.remove("edit.fac.preselected_pairs");
-            }
+            sync_factorial_comparison_errors(f, locale, state);
             render_numeric_field_errors(&mut form, state, &["edit.fac.preselected_pairs"]);
         } else {
             state.numeric_field_errors.remove("edit.fac.preselected_pairs");

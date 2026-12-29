@@ -489,8 +489,8 @@ pub(super) fn layout_item_bounds_mut_ref(item: &mut LayoutItem) -> Option<&mut R
 }
 
 pub(super) fn clamp_mv_max_radius_pt(min_radius_pt: f64, max_val: f64) -> (f64, f64) {
-    let lo = if min_radius_pt.is_finite() { min_radius_pt.max(1.0) } else { 2.5 };
-    let hi_cap = lo.max(36.0);
+    let lo = if min_radius_pt.is_finite() { min_radius_pt.clamp_or_lo(0.5, 144.0) } else { 2.5 };
+    let hi_cap = lo.max(144.0);
     let hi = if max_val.is_finite() { max_val.clamp_or_lo(lo, hi_cap) } else { hi_cap };
     (lo, hi)
 }
@@ -569,10 +569,11 @@ pub(super) fn overlay_pending_multivariate(
     {
         match (*field, out.size) {
             ("mv_constant_radius", SizeChannelMapping::Constant { .. }) => {
-                out.size = SizeChannelMapping::Constant { radius_pt: value.clamp_or_lo(1.0, 24.0) };
+                let r = if value.is_finite() { value.clamp_or_lo(0.5, 144.0) } else { 5.0 };
+                out.size = SizeChannelMapping::Constant { radius_pt: r };
             }
             ("mv_min_radius", SizeChannelMapping::Variable { column, max_radius_pt, .. }) => {
-                let active_min = if value.is_finite() { value.clamp_or_lo(1.0, 24.0) } else { 2.5 };
+                let active_min = if value.is_finite() { value.clamp_or_lo(0.5, 144.0) } else { 2.5 };
                 let active_max = if max_radius_pt.is_finite() { max_radius_pt.max(active_min) } else { active_min.max(14.0) };
                 out.size = SizeChannelMapping::Variable { column, min_radius_pt: active_min, max_radius_pt: active_max };
             }

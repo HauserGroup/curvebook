@@ -39,6 +39,8 @@ pub(super) struct ButtonEntry<'a> {
 
 pub(super) fn reset_all_graph_modal_transient_state(state: &mut GraphModalEguiState) {
     state.reset_all_spinners();
+    state.clear_bubble_toggle_memory();
+    state.last_modal_session_key = None;
     state.page_callout_draft.clear();
     state.page_layout_last_sheet_id = None;
     state.graph_type_family = GraphTypeFamily::Recommended;
@@ -149,7 +151,7 @@ pub(in crate::egui_shell) fn render_length_spinner_pt(
         ..ScrubUnitFieldConfig::new(spec.widget_id, spec.label, disp_min, disp_max)
     };
     let out = render_scrub_unit_field(ui, disp_in, state, cfg, tokens, meta);
-    // `render_scrub_unit_field` parses and commits text/drag values in the pre-toggle `unit` before any
-    // same-frame unit-badge click mutates `state.unit` (`AUD-10-11`).
-    out.committed_value.map(|v| convert_committed_length_to_pt(v, unit, spec.min_pt, spec.max_pt))
+    // `render_scrub_unit_field` converts `committed_value` into `out.display_unit` when a
+    // same-frame unit-badge click toggles `state.unit`, matching `render_scrub_length_pt_field`.
+    out.committed_value.map(|v| convert_committed_length_to_pt(v, out.display_unit, spec.min_pt, spec.max_pt))
 }

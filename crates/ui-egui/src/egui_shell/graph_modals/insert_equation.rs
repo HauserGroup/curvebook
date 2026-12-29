@@ -191,6 +191,7 @@ pub(super) fn render_insert_equation_body(ui: &mut Ui, state: &mut GraphModalEgu
     });
 
     ui.add_space(4.0);
+    state.eq_font_spinner.refuse_out_of_range = true;
     let font_cfg = ScrubUnitFieldConfig {
         step_per_pt: 1.0,
         decimals: 1,
@@ -200,7 +201,7 @@ pub(super) fn render_insert_equation_body(ui: &mut Ui, state: &mut GraphModalEgu
     let out = render_scrub_unit_field(ui, eq.font_size_pt, &mut state.eq_font_spinner, font_cfg, gctx.tokens, gctx.meta);
     if let Some(val) = out.committed_value {
         let mut next = eq.clone();
-        next.font_size_pt = val.clamp_or_lo(6.0, 36.0);
+        next.font_size_pt = val.clamp_or_lo(1.0, 144.0);
         gctx.intents.push(UiIntent::UpdateInsertModelEquationState(Box::new(next)));
     }
 

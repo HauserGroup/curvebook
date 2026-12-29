@@ -78,6 +78,8 @@ pub struct EqualizeScalingDialogState {
     pub explicit_percent: f64,
     pub selected_panel_ids: Vec<String>,
     pub available_panels: Vec<(String, String)>,
+    #[serde(skip)]
+    pub open_session_seq: u64,
 }
 
 impl Default for EqualizeScalingDialogState {
@@ -88,6 +90,7 @@ impl Default for EqualizeScalingDialogState {
             explicit_percent: 100.0,
             selected_panel_ids: Vec::new(),
             available_panels: Vec::new(),
+            open_session_seq: 0,
         }
     }
 }
@@ -95,7 +98,8 @@ impl Default for EqualizeScalingDialogState {
 impl EqualizeScalingDialogState {
     /// Populate available live graph panels on `layout` and reset mode defaults.
     pub fn open_for_layout(&mut self, doc: &ProjectDocument, layout: &LayoutSheet) {
-        *self = Self { layout_sheet_id: Some(layout.id.clone()), ..Self::default() };
+        let next_seq = self.open_session_seq.wrapping_add(1);
+        *self = Self { layout_sheet_id: Some(layout.id.clone()), open_session_seq: next_seq, ..Self::default() };
         let badges = curvebook_chart::multivariate_layout::layout_panel_badges(layout);
         for (item, effective_badge) in layout.spec.items.iter().zip(badges) {
             if let LayoutItem::LiveGraph { id, graph_sheet_id, .. } = item {
@@ -139,6 +143,12 @@ pub struct FormatEmbeddedTableDialogState {
     pub source_label: String,
     pub bounds_pt: RectPt,
     pub style: EmbeddedTableStyle,
+    #[serde(skip)]
+    pub open_session_seq: u64,
+    #[serde(skip)]
+    pub initial_bounds_pt: Option<RectPt>,
+    #[serde(skip)]
+    pub initial_style: Option<EmbeddedTableStyle>,
 }
 
 impl Default for FormatEmbeddedTableDialogState {
@@ -150,6 +160,9 @@ impl Default for FormatEmbeddedTableDialogState {
             source_label: String::new(),
             bounds_pt: RectPt::new(180.0, 40.0, 180.0, 90.0),
             style: EmbeddedTableStyle::default(),
+            open_session_seq: 0,
+            initial_bounds_pt: None,
+            initial_style: None,
         }
     }
 }
@@ -164,12 +177,26 @@ impl FormatEmbeddedTableDialogState {
         tab_id: Option<&String>,
         (bounds_pt, style): (RectPt, EmbeddedTableStyle),
     ) {
+        self.open_session_seq = self.open_session_seq.wrapping_add(1);
         self.sheet_id = Some(sheet_id);
         self.target_index = target_index;
         self.is_layout = is_layout;
         self.source_label = tab_id.map_or(src_title.clone(), |t| format!("{src_title} · {t}"));
         self.bounds_pt = bounds_pt;
         self.style = style;
+        self.mark_synced();
+    }
+
+    /// Record the current bounds and style as the synced baseline (e.g. on open or after `Apply`).
+    pub fn mark_synced(&mut self) {
+        self.initial_bounds_pt = Some(self.bounds_pt);
+        self.initial_style = Some(self.style);
+    }
+
+    /// True when no field has changed since the last open or `Apply`.
+    #[must_use]
+    pub fn is_unchanged(&self) -> bool {
+        self.initial_bounds_pt == Some(self.bounds_pt) && self.initial_style == Some(self.style)
     }
 
     /// Populate draft state from `gs.spec.annotations[ann_idx]`.
@@ -238,6 +265,15 @@ const fn default_points_unit() -> PhysicalUnit {
     PhysicalUnit::Points
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct FormatImageInitialSnapshot {
+    pub bounds_pt: RectPt,
+    pub rotation_deg: f64,
+    pub lock_aspect_ratio: bool,
+    pub crop: CropInsetsPt,
+    pub border: Option<(f64, Rgba8, LineDashStyle)>,
+}
+
 /// Modal state for `Format Image...` (`WF-57` / `R13.7`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FormatImageDialogState {
@@ -256,6 +292,10 @@ pub struct FormatImageDialogState {
     pub border_width_pt: f64,
     pub border_color: Rgba8,
     pub border_dash: LineDashStyle,
+    #[serde(skip)]
+    pub open_session_seq: u64,
+    #[serde(skip)]
+    pub initial_snapshot: Option<FormatImageInitialSnapshot>,
 }
 
 impl Default for FormatImageDialogState {
@@ -275,6 +315,8 @@ impl Default for FormatImageDialogState {
             border_width_pt: 0.75,
             border_color: Rgba8::BLACK,
             border_dash: LineDashStyle::Solid,
+            open_session_seq: 0,
+            initial_snapshot: None,
         }
     }
 }
@@ -293,13 +335,36 @@ struct FormatImageSeed<'a> {
 }
 
 impl FormatImageDialogState {
+    fn current_snapshot(&self) -> FormatImageInitialSnapshot {
+        FormatImageInitialSnapshot {
+            bounds_pt: self.bounds_pt,
+            rotation_deg: self.rotation_deg,
+            lock_aspect_ratio: self.lock_aspect_ratio,
+            crop: self.crop,
+            border: self.border_enabled.then_some((self.border_width_pt, self.border_color, self.border_dash)),
+        }
+    }
+
+    /// Record the current geometry/crop/border as the synced baseline (preserving `display_unit`).
+    pub fn mark_synced(&mut self) {
+        self.initial_snapshot = Some(self.current_snapshot());
+    }
+
+    /// True when no committed field has changed since the last open or `Apply`.
+    #[must_use]
+    pub fn is_unchanged(&self) -> bool {
+        self.initial_snapshot.as_ref().is_some_and(|orig| *orig == self.current_snapshot())
+    }
+
     fn populate_common(&mut self, seed: FormatImageSeed<'_>) {
+        self.open_session_seq = self.open_session_seq.wrapping_add(1);
         self.sheet_id = Some(seed.sheet_id);
         self.target_index = seed.target_index;
         self.is_layout = seed.is_layout;
         self.asset_id = seed.asset_id.to_owned();
         self.pixel_size = seed.doc.image_asset(seed.asset_id).map(|a| a.pixel_size);
         self.bounds_pt = seed.bounds_pt;
+        self.display_unit = PhysicalUnit::Points;
         self.rotation_deg = seed.rotation_deg;
         self.lock_aspect_ratio = seed.lock_aspect_ratio;
         self.crop = seed.crop;
@@ -314,6 +379,7 @@ impl FormatImageDialogState {
             self.border_color = Rgba8::BLACK;
             self.border_dash = LineDashStyle::Solid;
         }
+        self.mark_synced();
     }
 
     /// Populate draft state from `gs.spec.annotations[ann_idx]`.

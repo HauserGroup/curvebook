@@ -174,8 +174,35 @@ impl EditAnalysisParametersState {
             }
             // Already as asked: keep the matched axes of the analysis.
             AnalysisKind::FactorialAnova(f) if matched != f.has_repeated_measures() => {
-                let design = if matched { RepeatedMeasuresDesign::RowFactorMatched } else { RepeatedMeasuresDesign::None };
-                f.set_repeated_measures_design(design, this.pending_create);
+                if !matched {
+                    if f.repeated_measures != RepeatedMeasuresDesign::None {
+                        this.saved_factorial_rm_design = Some(f.repeated_measures);
+                    }
+                    if f.three_way
+                        && let Some(flags) = f.three_way_rm_factors
+                        && flags.iter().any(|&v| v)
+                    {
+                        this.saved_factorial_three_way_rm_factors = Some(flags);
+                    }
+                    this.saved_factorial_sphericity = Some(f.sphericity_correction);
+                    f.set_repeated_measures_design(RepeatedMeasuresDesign::None, this.pending_create);
+                } else if f.three_way
+                    && let Some(flags) = this.saved_factorial_three_way_rm_factors.filter(|fl| fl.iter().any(|&v| v))
+                {
+                    f.set_three_way_rm_factors(flags, this.pending_create);
+                    if let Some(sph) = this.saved_factorial_sphericity {
+                        f.sphericity_correction = sph;
+                    }
+                } else if !f.three_way
+                    && let Some(design) = this.saved_factorial_rm_design.filter(|&d| d != RepeatedMeasuresDesign::None)
+                {
+                    f.set_repeated_measures_design(design, this.pending_create);
+                    if let Some(sph) = this.saved_factorial_sphericity {
+                        f.sphericity_correction = sph;
+                    }
+                } else {
+                    f.set_repeated_measures_design(RepeatedMeasuresDesign::RowFactorMatched, this.pending_create);
+                }
             }
             _ => {}
         });
@@ -358,8 +385,8 @@ impl EditAnalysisParametersState {
                 if let Some(prev) = restored_method {
                     if assume_gaussian && prev != MultiplicityMethod::DunnRankSum {
                         mult.method = prev;
-                        if let MultiplicityMethod::Dunnett { control_column } = prev {
-                            mult.control_column = Some(control_column);
+                        if matches!(prev, MultiplicityMethod::Dunnett { .. }) {
+                            mult.control_column = None;
                         }
                     } else if !assume_gaussian {
                         mult.method = MultiplicityMethod::DunnRankSum;
@@ -781,7 +808,7 @@ fn restore_one_way_parametric_posthoc(a: &mut curvebook_doc::OneWayAnovaSpec, sa
     }
     a.multiplicity.method = restored;
     a.multiplicity.control_column = match restored {
-        MultiplicityMethod::Dunnett { control_column } => Some(control_column),
+        MultiplicityMethod::Dunnett { .. } => None,
         m if curvebook_doc::MultiplicitySpec::supports_control_column(m) => ctrl,
         _ => None,
     };

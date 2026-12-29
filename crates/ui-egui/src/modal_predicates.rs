@@ -96,12 +96,17 @@ pub(crate) fn resolve_format_points_fallback_targets(app: &crate::UiApp) -> Vec<
 }
 
 pub(crate) fn sync_format_points_fallback_targets(app: &mut crate::UiApp) {
-    if matches!(app.canvas_dialogs.active_dialog, ActiveDialog::FormatSelectedPoints { .. })
+    if let ActiveDialog::FormatSelectedPoints { graph_sheet_id } = &app.canvas_dialogs.active_dialog
         && app.canvas_dialogs.format_points.selected_points.is_empty()
     {
         let targets = resolve_format_points_fallback_targets(app);
         if !targets.is_empty() {
+            let gid = graph_sheet_id.clone();
+            let gs_opt = app.document().graph_sheet(&gid).cloned();
             app.canvas_dialogs.format_points.set_selected_targets(targets);
+            if let Some(gs) = gs_opt.as_ref() {
+                app.canvas_dialogs.format_points.seed_from_graph_preserving_edits(gs);
+            }
         }
     }
 }
@@ -115,7 +120,20 @@ pub fn evaluate_dialog_button_for_app(app: &crate::UiApp, action: &str) -> Optio
     if let ActiveDialog::FormatSelectedPoints { graph_sheet_id } = &app.canvas_dialogs.active_dialog
         && matches!(norm.as_str(), "ok" | "cancel")
     {
-        let has_fallback = !resolve_format_points_fallback_targets(app).is_empty();
+        let fallback = resolve_format_points_fallback_targets(app);
+        let has_fallback = !fallback.is_empty();
+        if norm == "ok"
+            && app.canvas_dialogs.format_points.selected_points.is_empty()
+            && has_fallback
+            && let Some(gs) = app.document().graph_sheet(graph_sheet_id)
+        {
+            let mut preview = app.canvas_dialogs.format_points.clone();
+            preview.set_selected_targets(fallback);
+            preview.seed_from_graph_preserving_edits(gs);
+            if preview.had_existing_overrides {
+                return Some(ControlEnablement::enabled());
+            }
+        }
         return Some(evaluate_format_points_button_with_fallback(&app.canvas_dialogs, app.document(), graph_sheet_id, &norm, has_fallback));
     }
     evaluate_dialog_button(&app.canvas_dialogs, app.document(), action)

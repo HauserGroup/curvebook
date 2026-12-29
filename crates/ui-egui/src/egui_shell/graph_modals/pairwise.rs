@@ -52,6 +52,18 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
         ui.add_space(4.0);
     }
 
+    let brackets_enabled = draft.display_mode != PairwiseDisplayMode::CompactLetterDisplayOnly;
+    let brackets_reason = (!brackets_enabled).then_some("Enable Brackets display mode first");
+    let brackets_en = brackets_reason.map_or_else(ControlEnablement::enabled, ControlEnablement::disabled);
+    let auto_add_enabled = brackets_enabled && !draft.available_result_ids.is_empty();
+    let auto_add_reason = if !brackets_enabled {
+        brackets_reason
+    } else if draft.available_result_ids.is_empty() {
+        Some("Run pairwise statistical comparison first")
+    } else {
+        None
+    };
+
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
         if FormCtx::modal(ui, gctx.tokens, gctx.meta)
@@ -61,15 +73,15 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
                     label: tr(gctx.locale, "pairwise.auto_add"),
                     command_id: None,
                     selected: false,
-                    enabled: !draft.available_result_ids.is_empty(),
-                    disabled_reason: draft.available_result_ids.is_empty().then_some("Run pairwise statistical comparison first"),
+                    enabled: auto_add_enabled,
+                    disabled_reason: auto_add_reason,
                     primary: false,
                     ranked: true,
                 },
                 tr(gctx.locale, "tooltip.graph.pairwise.auto_add"),
             )
             .clicked()
-            && !draft.available_result_ids.is_empty()
+            && auto_add_enabled
         {
             draft.auto_add_from_analysis(gctx.app.document());
             dirty = true;
@@ -80,9 +92,10 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
             "pairwise.hide_non_significant",
             sig_only_lbl,
             draft.hide_non_significant,
-            &ControlEnablement::enabled(),
+            &brackets_en,
             hide_ns_tip,
-        ) {
+        ) && brackets_enabled
+        {
             draft.hide_non_significant = !draft.hide_non_significant;
             draft.brackets_dirty = true;
             dirty = true;
@@ -140,12 +153,13 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
                     label: lbl,
                     command_id: None,
                     selected: draft.bracket_style == st,
-                    enabled: true,
-                    disabled_reason: None,
+                    enabled: brackets_enabled,
+                    disabled_reason: brackets_reason,
                 },
                 gctx.tokens,
             )
             .clicked()
+                && brackets_enabled
             {
                 draft.bracket_style = st;
                 draft.brackets_dirty = true;
@@ -163,12 +177,13 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
                     label: lbl,
                     command_id: None,
                     selected: draft.label_mode == lm,
-                    enabled: true,
-                    disabled_reason: None,
+                    enabled: brackets_enabled,
+                    disabled_reason: brackets_reason,
                 },
                 gctx.tokens,
             )
             .clicked()
+                && brackets_enabled
             {
                 draft.label_mode = lm;
                 draft.brackets_dirty = true;
@@ -192,6 +207,7 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
     let cld_enabled = draft.cld_enabled;
     let cld_reason = (!cld_enabled).then_some("Enable Compact Letter Display mode first");
     ui.add_enabled_ui(cld_enabled, |ui| {
+        state.cld_font_spinner.refuse_out_of_range = true;
         let font_cfg = ScrubUnitFieldConfig {
             step_per_pt: 0.5,
             decimals: 1,
@@ -202,10 +218,11 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
         };
         let f_out = render_scrub_unit_field(ui, draft.cld_font_size_pt, &mut state.cld_font_spinner, font_cfg, gctx.tokens, gctx.meta);
         if cld_enabled && let Some(v) = f_out.committed_value {
-            draft.cld_font_size_pt = v.clamp_or_lo(6.0, 24.0);
+            draft.cld_font_size_pt = v.clamp_or_lo(1.0, 144.0);
             dirty = true;
         }
 
+        state.cld_offset_spinner.refuse_out_of_range = true;
         let off_cfg = ScrubUnitFieldConfig {
             step_per_pt: 1.0,
             decimals: 1,
@@ -216,7 +233,8 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
         };
         let o_out = render_scrub_unit_field(ui, draft.cld_offset_pt, &mut state.cld_offset_spinner, off_cfg, gctx.tokens, gctx.meta);
         if cld_enabled && let Some(v) = o_out.committed_value {
-            draft.cld_offset_pt = v.clamp_or_lo(0.0, 48.0);
+            draft.cld_offset_pt = v.clamp_or_lo(0.0, 200.0);
+            draft.cld_offset_explicit = true;
             dirty = true;
         }
 

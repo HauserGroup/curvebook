@@ -115,6 +115,7 @@ pub(super) fn render_factorial_posthoc_question_controls(
     ui: &mut Ui,
     doc: &ProjectDocument,
     spec: &AnalysisSpec,
+    state: &mut super::StatsModalsEguiState,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -146,6 +147,17 @@ pub(super) fn render_factorial_posthoc_question_controls(
         |&q| cur_q == q,
     ) && next_q != cur_q
     {
+        if cur_q != FactorialComparisonQuestion::None {
+            state.toggle_memory.fac_question_prev = Some(super::SavedFactorialQuestion {
+                method: f.multiplicity.method,
+                control_column: f.multiplicity.control_column,
+                selected_pairs: f.multiplicity.selected_pairs.clone(),
+                family_mode: f.comparison_family_mode,
+                control_factor: f.control_factor,
+                all_pairs_factor: f.all_pairs_factor,
+            });
+        }
+        let saved_prev = if cur_q == FactorialComparisonQuestion::None { state.toggle_memory.fac_question_prev.clone() } else { None };
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::FactorialAnova(fa) = kind {
                 let was_none = fa.multiplicity.method == MultiplicityMethod::None;
@@ -156,6 +168,20 @@ pub(super) fn render_factorial_posthoc_question_controls(
                         fa.multiplicity.selected_pairs = None;
                     }
                     FactorialComparisonQuestion::AllPairs => {
+                        if let Some(prev) = saved_prev.as_ref()
+                            && prev.control_column.is_none()
+                            && prev.selected_pairs.is_none()
+                            && prev.method != MultiplicityMethod::None
+                            && !matches!(prev.method, MultiplicityMethod::Dunnett { .. })
+                        {
+                            fa.multiplicity.method = prev.method;
+                            fa.multiplicity.control_column = None;
+                            fa.multiplicity.selected_pairs = None;
+                            fa.comparison_family_mode = prev.family_mode;
+                            fa.all_pairs_factor = prev.all_pairs_factor.or(fa.all_pairs_factor).or(fa.control_factor).or(def_factor);
+                            fa.control_factor = None;
+                            return;
+                        }
                         let target_f = fa.all_pairs_factor.or(fa.control_factor).or(def_factor);
                         if was_none || matches!(fa.multiplicity.method, MultiplicityMethod::Dunnett { .. }) {
                             if let Some(tf) = target_f {
@@ -177,6 +203,19 @@ pub(super) fn render_factorial_posthoc_question_controls(
                         }
                     }
                     FactorialComparisonQuestion::VsControl => {
+                        if let Some(prev) = saved_prev.as_ref()
+                            && prev.selected_pairs.is_none()
+                            && (matches!(prev.method, MultiplicityMethod::Dunnett { .. }) || prev.control_column.is_some())
+                        {
+                            fa.multiplicity.method = prev.method;
+                            fa.multiplicity.control_column =
+                                if matches!(prev.method, MultiplicityMethod::Dunnett { .. }) { None } else { prev.control_column };
+                            fa.multiplicity.selected_pairs = None;
+                            fa.comparison_family_mode = prev.family_mode;
+                            fa.control_factor = prev.control_factor.or(fa.control_factor).or(fa.all_pairs_factor).or(def_factor);
+                            fa.all_pairs_factor = None;
+                            return;
+                        }
                         fa.control_factor = fa.control_factor.or(fa.all_pairs_factor).or(def_factor);
                         fa.all_pairs_factor = None;
                         if was_none || !curvebook_doc::MultiplicitySpec::supports_control_column(fa.multiplicity.method) {
@@ -201,6 +240,19 @@ pub(super) fn render_factorial_posthoc_question_controls(
                         }
                     }
                     FactorialComparisonQuestion::SelectedPairs => {
+                        if let Some(prev) = saved_prev.as_ref()
+                            && prev.control_column.is_none()
+                            && let Some(prev_pairs) = prev.selected_pairs.as_ref()
+                            && !prev_pairs.is_empty()
+                        {
+                            fa.multiplicity.method = prev.method;
+                            fa.multiplicity.control_column = None;
+                            fa.multiplicity.selected_pairs = Some(prev_pairs.clone());
+                            fa.comparison_family_mode = prev.family_mode;
+                            fa.control_factor = prev.control_factor.or(fa.control_factor).or(fa.all_pairs_factor).or(def_factor);
+                            fa.all_pairs_factor = None;
+                            return;
+                        }
                         fa.control_factor = fa.control_factor.or(fa.all_pairs_factor).or(def_factor);
                         fa.all_pairs_factor = None;
                         if was_none || !curvebook_doc::MultiplicitySpec::supports_selected_pairs(fa.multiplicity.method) {

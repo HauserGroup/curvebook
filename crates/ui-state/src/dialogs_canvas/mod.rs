@@ -350,6 +350,8 @@ pub struct CanvasDialogState<P = ()> {
     pub saved_import_wizard_preset: Option<ImportWizardSavedPreset>,
     #[serde(skip)]
     pub suppress_auto_open_fit_params: bool,
+    #[serde(skip)]
+    pub export_figure_open_seq: u64,
     /// Sheet IDs explicitly zoomed by the user during the current session (`R29.1`).
     /// Skipped during serialization so saved state never opens a sheet outside `Fit`.
     #[serde(skip)]
@@ -410,6 +412,7 @@ impl<P: Default> Default for CanvasDialogState<P> {
             saved_export_figure_default: None,
             saved_import_wizard_preset: None,
             suppress_auto_open_fit_params: false,
+            export_figure_open_seq: 0,
             user_zoomed_sheets: std::collections::BTreeSet::new(),
         }
     }
@@ -779,10 +782,11 @@ impl<P> CanvasDialogState<P> {
 
     /// Open `Format Selected Points...` dialog targeting `graph_sheet_id` and `points` (`WF-22`).
     pub fn open_format_selected_points(&mut self, doc: &ProjectDocument, graph_sheet_id: &SheetId, points: Vec<(usize, usize)>) -> bool {
-        if doc.graph_sheet(graph_sheet_id).is_none() {
+        let Some(gs) = doc.graph_sheet(graph_sheet_id) else {
             return false;
-        }
+        };
         self.format_points.open_for_graph(graph_sheet_id.clone(), points);
+        self.format_points.seed_from_graph(gs);
         self.active_dialog = ActiveDialog::FormatSelectedPoints { graph_sheet_id: graph_sheet_id.clone() };
         true
     }
@@ -794,10 +798,11 @@ impl<P> CanvasDialogState<P> {
         graph_sheet_id: &SheetId,
         targets: Vec<(usize, usize, Option<usize>)>,
     ) -> bool {
-        if doc.graph_sheet(graph_sheet_id).is_none() {
+        let Some(gs) = doc.graph_sheet(graph_sheet_id) else {
             return false;
-        }
+        };
         self.format_points.open_for_graph_with_subcols(graph_sheet_id.clone(), targets);
+        self.format_points.seed_from_graph(gs);
         self.active_dialog = ActiveDialog::FormatSelectedPoints { graph_sheet_id: graph_sheet_id.clone() };
         true
     }
@@ -890,6 +895,7 @@ impl<P> CanvasDialogState<P> {
 
     /// Open `Export Figure...` dialog targeting `sheet_id` (`WF-48`).
     pub fn open_export_figure(&mut self, sheet_id: &SheetId) {
+        self.export_figure_open_seq = self.export_figure_open_seq.wrapping_add(1);
         self.active_dialog = ActiveDialog::ExportFigure { sheet_id: sheet_id.clone() };
     }
 

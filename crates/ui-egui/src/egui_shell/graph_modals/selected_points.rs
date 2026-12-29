@@ -49,7 +49,19 @@ fn paint_symbol_glyph(painter: &egui::Painter, center: Pos2, radius: f32, shape:
 }
 
 pub(super) fn render_format_selected_points_body(ui: &mut Ui, state: &mut GraphModalEguiState, gctx: &mut GraphModalCtx<'_>) {
-    let fp = &gctx.app.canvas_dialogs.format_points;
+    let mut fp_owned = gctx.app.canvas_dialogs.format_points.clone();
+    if fp_owned.selected_points.is_empty() {
+        let fallback = crate::modal_predicates::resolve_format_points_fallback_targets(gctx.app);
+        if !fallback.is_empty()
+            && let Some(gid) = fp_owned.graph_sheet_id.clone()
+            && let Some(gs) = gctx.app.document().graph_sheet(&gid)
+        {
+            fp_owned.set_selected_targets(fallback);
+            fp_owned.seed_from_graph_preserving_edits(gs);
+            gctx.intents.push(UiIntent::UpdateFormatSelectedPointsState(Box::new(fp_owned.clone())));
+        }
+    }
+    let fp = &fp_owned;
     let tokens = gctx.tokens;
     ui.label(format!("Selected points: {}", fp.selected_points.len()));
     ui.add_space(6.0);
@@ -174,6 +186,7 @@ pub(super) fn render_format_selected_points_body(ui: &mut Ui, state: &mut GraphM
     });
 
     ui.add_space(6.0);
+    state.pts_size_spinner.refuse_out_of_range = true;
     let size_cfg = ScrubUnitFieldConfig {
         step_per_pt: 0.5,
         decimals: 1,
@@ -183,20 +196,21 @@ pub(super) fn render_format_selected_points_body(ui: &mut Ui, state: &mut GraphM
     let size_out = render_scrub_unit_field(ui, fp.size_pt.unwrap_or(5.0), &mut state.pts_size_spinner, size_cfg, gctx.tokens, gctx.meta);
     if let Some(val) = size_out.committed_value {
         let mut next = fp.clone();
-        next.size_pt = Some(val.clamp_or_lo(2.0, 24.0));
+        next.size_pt = Some(val.clamp_or_lo(0.5, 144.0));
         gctx.intents.push(UiIntent::UpdateFormatSelectedPointsState(Box::new(next)));
     }
 
+    state.pts_border_spinner.refuse_out_of_range = true;
     let bw_cfg = ScrubUnitFieldConfig {
         step_per_pt: 0.25,
         decimals: 2,
         allow_unit_switch: false,
-        ..ScrubUnitFieldConfig::new("fmt_pts.border", "Border Width", 0.5, 6.0)
+        ..ScrubUnitFieldConfig::new("fmt_pts.border", "Border Width", 0.0, 6.0)
     };
     let bw_out = render_scrub_unit_field(ui, fp.border_width_pt.unwrap_or(1.0), &mut state.pts_border_spinner, bw_cfg, gctx.tokens, gctx.meta);
     if let Some(val) = bw_out.committed_value {
         let mut next = fp.clone();
-        next.border_width_pt = Some(val.clamp_or_lo(0.5, 6.0));
+        next.border_width_pt = Some(val.clamp_or_lo(0.0, 48.0));
         gctx.intents.push(UiIntent::UpdateFormatSelectedPointsState(Box::new(next)));
     }
 

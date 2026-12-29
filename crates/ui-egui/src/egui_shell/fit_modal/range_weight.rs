@@ -30,10 +30,15 @@ pub(super) fn render_fit_range_tab(
     );
     let has_x_filter = nl.x_range_filter.is_some();
     if form.modal_checkbox("fit.wr.x_range_enable", "Restrict fit to X domain filter", has_x_filter, &en) {
-        if has_x_filter {
+        if let Some(prev) = nl.x_range_filter {
+            state.remembered_x_range_filter = Some(prev);
             state.x_min_draft.clear();
             state.x_max_draft.clear();
             edit_fit_draft(spec, intents, |fit| fit.x_range_filter = None);
+        } else if let Some((lo, hi)) = state.remembered_x_range_filter {
+            state.x_min_draft = lo.map_or_else(String::new, |v| format_fit_number(v, locale_preset));
+            state.x_max_draft = hi.map_or_else(String::new, |v| format_fit_number(v, locale_preset));
+            edit_fit_draft(spec, intents, |fit| fit.x_range_filter = Some((lo, hi)));
         } else {
             let (seed_min, seed_max) = seed_x_domain_bounds(doc, spec, nl);
             state.x_min_draft = format_fit_number(seed_min, locale_preset);
@@ -157,7 +162,12 @@ fn render_fit_outlier_controls(
     ]) {
         edit_fit_draft(spec, intents, |fit| fit.outlier_handling = mode);
     }
-    if form.modal_checkbox("fit.outlier.cleaned_tab", tr(locale, "fit.outlier.cleaned_tab"), nl.emit_cleaned_data_tab, &en) {
+    let cleaned_tab_en = if effective_handling == OutlierHandling::None {
+        ControlEnablement::disabled("Cleaned data tab is emitted only when ROUT outlier detection is active (Count Only, Eliminate, or ROUT method).")
+    } else {
+        en
+    };
+    if form.modal_checkbox("fit.outlier.cleaned_tab", tr(locale, "fit.outlier.cleaned_tab"), nl.emit_cleaned_data_tab, &cleaned_tab_en) {
         edit_fit_draft(spec, intents, |fit| fit.emit_cleaned_data_tab = !nl.emit_cleaned_data_tab);
     }
 }
@@ -175,12 +185,15 @@ pub(super) fn render_fit_weight_tab(
     let nl = tab_ctx.nl;
     let m = tokens.metrics;
     let rout_active = matches!(nl.method, FitMethod::RoutOutlierElimination { .. });
+    if let FitMethod::RoutOutlierElimination { fdr_q_percent } = nl.method {
+        state.remembered_rout_fdr_q_percent = Some(fdr_q_percent);
+    }
 
     super::super::ui_kit::settings_card(ui, tokens, Some("Fitting Objective / Outlier Method"), |ui| {
         let mut form = FormCtx::modal(ui, tokens, meta);
         let rout_method = match nl.method {
             FitMethod::RoutOutlierElimination { fdr_q_percent } => FitMethod::RoutOutlierElimination { fdr_q_percent },
-            _ => FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 },
+            _ => FitMethod::RoutOutlierElimination { fdr_q_percent: state.remembered_rout_fdr_q_percent.unwrap_or(1.0) },
         };
         if let Some(method) = form.radio_grid(
             [

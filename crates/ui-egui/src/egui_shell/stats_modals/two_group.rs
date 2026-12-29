@@ -399,6 +399,16 @@ pub(super) fn render_two_group_design(
         });
     }
 
+    let has_adv_error = [
+        TWO_GROUP_TOST_LOWER_ERR_KEY,
+        TWO_GROUP_TOST_UPPER_ERR_KEY,
+        TWO_GROUP_TOST_ORDER_ERR_KEY,
+        TWO_GROUP_BF_SCALE_ERR_KEY,
+        "edit.tg.bootstrap_resamples",
+        "edit.tg.bootstrap_seed",
+    ]
+    .iter()
+    .any(|k| state.numeric_field_errors.contains_key(*k));
     let adv_modified = count_two_group_advanced_modifications(t);
     {
         let mut form = FormCtx::modal(ui, tokens, meta);
@@ -409,7 +419,11 @@ pub(super) fn render_two_group_design(
             adv_modified,
             "Configure TOST equivalence testing, JZS Bayes factors, and bootstrap confidence intervals.",
         ) {
-            state.two_group_advanced_open = !state.two_group_advanced_open;
+            if !has_adv_error {
+                state.two_group_advanced_open = !state.two_group_advanced_open;
+            } else {
+                state.two_group_advanced_open = true;
+            }
         }
     }
     if state.two_group_advanced_open {
@@ -435,11 +449,13 @@ pub(super) fn render_two_group_design(
                 &tost_en,
                 two_group_option_definition(locale, TwoGroupOptionTerm::Tost),
             ) {
-                if t.equivalence.is_some() {
+                if let Some(prev) = t.equivalence.clone() {
+                    state.toggle_memory.tg_equivalence = Some(prev);
                     clear_tost_errors(state);
                     edit_two_group(spec, intents, |tg| tg.equivalence = None);
                 } else {
-                    edit_two_group(spec, intents, |tg| tg.equivalence = Some(EquivalenceSpec::unset()));
+                    let restored = state.toggle_memory.tg_equivalence.clone().unwrap_or_else(EquivalenceSpec::unset);
+                    edit_two_group(spec, intents, |tg| tg.equivalence = Some(restored));
                 }
             }
             render_tost_equivalence_fields(&mut form, app, state, spec, t, locale, intents);
@@ -456,11 +472,13 @@ pub(super) fn render_two_group_design(
                 &bf_en,
                 two_group_option_definition(locale, TwoGroupOptionTerm::BayesFactor),
             ) {
-                if t.bayes_factor.is_some() {
+                if let Some(prev) = t.bayes_factor {
+                    state.toggle_memory.tg_bayes_factor = Some(prev);
                     state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
                     edit_two_group(spec, intents, |tg| tg.bayes_factor = None);
                 } else {
-                    edit_two_group(spec, intents, |tg| tg.bayes_factor = Some(BayesFactorSpec::default()));
+                    let restored = state.toggle_memory.tg_bayes_factor.unwrap_or_default();
+                    edit_two_group(spec, intents, |tg| tg.bayes_factor = Some(restored));
                 }
             }
             render_bayes_factor_controls(&mut form, app, state, spec, t, &bf_en, intents);
@@ -486,11 +504,13 @@ pub(super) fn render_two_group_design(
                 &boot_en,
                 two_group_option_definition(locale, TwoGroupOptionTerm::BootstrapCi),
             ) {
-                if t.bootstrap_ci.is_some() {
+                if let Some(prev) = t.bootstrap_ci {
+                    state.toggle_memory.tg_bootstrap_ci = Some(prev);
                     clear_bootstrap_ci_errors(state, "edit.tg");
                     edit_two_group(spec, intents, |tg| tg.bootstrap_ci = None);
                 } else {
-                    edit_two_group(spec, intents, |tg| tg.bootstrap_ci = Some(BootstrapCiSpec::default()));
+                    let restored = state.toggle_memory.tg_bootstrap_ci.unwrap_or_default();
+                    edit_two_group(spec, intents, |tg| tg.bootstrap_ci = Some(restored));
                 }
             }
             render_bootstrap_ci_fields(&mut form, state, spec, supports_boot.then_some(t.bootstrap_ci).flatten(), "edit.tg", locale, |updated| {
@@ -498,14 +518,20 @@ pub(super) fn render_two_group_design(
             });
         });
     } else {
+        let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
         if !supports_tost || t.equivalence.is_none() {
             clear_tost_errors(state);
+            ui.ctx().data_mut(|d| {
+                d.remove::<String>(Id::unique(("edit_tg_tost_lower", spec.id.as_str(), sid, state.open_generation)));
+                d.remove::<String>(Id::unique(("edit_tg_tost_upper", spec.id.as_str(), sid, state.open_generation)));
+            });
         }
         if !bf_en.enabled || t.bayes_factor.is_none() {
             state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
+            ui.ctx().data_mut(|d| d.remove::<String>(Id::unique(("edit_tg_bf_prior_scale", spec.id.as_str(), sid, state.open_generation))));
         }
         if !supports_boot || t.bootstrap_ci.is_none() {
-            clear_bootstrap_ci_errors(state, "edit.tg");
+            clear_bootstrap_ci_state(ui.ctx(), state, spec, "edit.tg");
         }
     }
 
@@ -607,7 +633,7 @@ fn render_two_group_hypothetical_row(
                 });
             }
         }
-        let step_val = format!("{hypothetical}");
+        let step_val = crate::i18n::format_localized_draft_f64(hypothetical, &app.locale_preset);
         let step = row.stepper_row(StepperRowSpec::new("edit.two_group.hypothetical.step", "Step", &step_val));
         if step != 0 {
             row.ui.ctx().data_mut(|d| d.remove::<String>(hyp_key));
@@ -912,10 +938,11 @@ pub(super) fn render_bootstrap_ci_controls(
     let enable_label = tr(locale, "bootstrap.enable");
     form.ui.add_space(4.0);
     form.check_list([CheckItem::new(&toggle_id, enable_label, current.is_some(), ())], |()| {
-        if current.is_some() {
+        if let Some(prev) = current {
+            state.toggle_memory.desc_bootstrap_ci = Some(prev);
             on_change(None);
         } else {
-            on_change(Some(BootstrapCiSpec::default()));
+            on_change(Some(state.toggle_memory.desc_bootstrap_ci.unwrap_or_default()));
         }
     });
     render_bootstrap_ci_fields(form, state, spec, current, prefix, locale, on_change);

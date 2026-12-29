@@ -26,6 +26,31 @@ use super::super::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, T
 use super::AppModalsEguiState;
 use super::helpers::{AppBtn, AppBtnRole, TrailingModalFooterSpec, app_button, modal_bounds, render_trailing_modal_footer};
 
+fn export_format_is_opaque(format: ExportFigureFormat) -> bool {
+    matches!(format, ExportFigureFormat::Pdf | ExportFigureFormat::Emf | ExportFigureFormat::Jpg)
+}
+
+fn apply_export_format_change(
+    ef: &crate::dialogs_canvas::ExportFigureState,
+    next_fmt: ExportFigureFormat,
+    state: &mut AppModalsEguiState,
+) -> crate::dialogs_canvas::ExportFigureState {
+    let mut next = ef.clone();
+    let was_opaque = export_format_is_opaque(ef.format);
+    let next_opaque = export_format_is_opaque(next_fmt);
+    next.format = next_fmt;
+    if !was_opaque && next_opaque {
+        state.export_saved_transparent_bg = Some(ef.transparent_bg);
+        next.transparent_bg = false;
+    } else if was_opaque
+        && !next_opaque
+        && let Some(saved) = state.export_saved_transparent_bg.take()
+    {
+        next.transparent_bg = saved;
+    }
+    next
+}
+
 const JOURNAL_WIDTH_PRESETS_MM: [f64; 3] = [85.0, 114.0, 174.0];
 
 /// Return the matching standard journal column width in mm (`85`, `114`, or `174`) when `ef`'s
@@ -136,7 +161,7 @@ pub(crate) fn build_export_figure_commands(
 
 fn emit_export_figure_commits(
     app: &UiApp,
-    state: &AppModalsEguiState,
+    state: &mut AppModalsEguiState,
     sheet_id: &SheetId,
     selected_renderables: &[SheetId],
     intents: &mut PendingUiIntents,
@@ -144,6 +169,7 @@ fn emit_export_figure_commits(
     for (cmd, params) in build_export_figure_commands(app, sheet_id, state.export_selected_gallery_scope, selected_renderables) {
         intents.push_engine(cmd, params);
     }
+    state.reset_export_figure();
     intents.push(UiIntent::SaveExportFigureDefault);
     intents.push(UiIntent::CloseAllModals);
 }
@@ -169,6 +195,7 @@ pub(super) fn render_export_modal(
     let max_h = (ctx.content_rect().height() - 48.0).clamp_or_lo(220.0, 672.0).max(base_max_h);
 
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
+        state.reset_export_figure();
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }
 
@@ -269,6 +296,7 @@ pub(super) fn render_export_modal(
                     )
                     .clicked()
                     {
+                        state.reset_export_figure();
                         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
                     }
                     if app_button(
@@ -298,6 +326,7 @@ pub(super) fn render_export_modal(
     );
 
     if close_clicked {
+        state.reset_export_figure();
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }
 
@@ -654,11 +683,7 @@ fn render_export_format_section(
             picked_fmt = FormCtx::modal(ui, tokens, meta).radio_grid(items, |f| is_selected(*f));
         }
         if let Some(next_fmt) = picked_fmt {
-            let mut next = ef.clone();
-            next.format = next_fmt;
-            if matches!(next_fmt, ExportFigureFormat::Pdf | ExportFigureFormat::Jpg) {
-                next.transparent_bg = false;
-            }
+            let next = apply_export_format_change(ef, next_fmt, state);
             intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
         }
 
@@ -839,10 +864,26 @@ fn render_export_dimensions_section(
         }
 
         let dpi_f = f64::from(ef.dpi.max(72));
-        let (w_display, h_display, dim_max) = match ef.unit.as_str() {
-            "mm" => ((f64::from(ef.width_px) / dpi_f) * 25.4, (f64::from(ef.height_px) / dpi_f) * 25.4, 1000.0),
-            "in" => (f64::from(ef.width_px) / dpi_f, f64::from(ef.height_px) / dpi_f, 40.0),
-            _ => (f64::from(ef.width_px), f64::from(ef.height_px), 50_000.0),
+        let (w_display, h_display, dim_min, dim_max) = match ef.unit.as_str() {
+            "mm" => {
+                let w = (f64::from(ef.width_px) / dpi_f) * 25.4;
+                let h = (f64::from(ef.height_px) / dpi_f) * 25.4;
+                let lo = ((16.0 / dpi_f) * 25.4).min(w).min(h);
+                let hi = ((9600.0 / dpi_f) * 25.4).max(1000.0).max(w).max(h);
+                (w, h, lo, hi)
+            }
+            "in" => {
+                let w = f64::from(ef.width_px) / dpi_f;
+                let h = f64::from(ef.height_px) / dpi_f;
+                let lo = (16.0 / dpi_f).min(w).min(h);
+                let hi = (9600.0 / dpi_f).max(40.0).max(w).max(h);
+                (w, h, lo, hi)
+            }
+            _ => {
+                let w = f64::from(ef.width_px);
+                let h = f64::from(ef.height_px);
+                (w, h, 1.0_f64.min(w).min(h), 50_000.0_f64.max(w).max(h))
+            }
         };
         let w_cfg = ScrubUnitFieldConfig {
             step_per_pt: 2.0,
@@ -850,7 +891,7 @@ fn render_export_dimensions_section(
             allow_unit_switch: false,
             enabled: !is_vector,
             disabled_reason: dim_disabled_reason,
-            ..ScrubUnitFieldConfig::new("export.width", tr(locale, "export.width"), 1.0, dim_max)
+            ..ScrubUnitFieldConfig::new("export.width", tr(locale, "export.width"), dim_min, dim_max)
         };
         let w_out = render_scrub_unit_field(ui, w_display, &mut state.export_width_spinner, w_cfg, tokens, meta);
         if !is_vector && let Some(val) = w_out.committed_value {
@@ -870,7 +911,7 @@ fn render_export_dimensions_section(
             allow_unit_switch: false,
             enabled: !is_vector,
             disabled_reason: dim_disabled_reason,
-            ..ScrubUnitFieldConfig::new("export.height", tr(locale, "export.height"), 1.0, dim_max)
+            ..ScrubUnitFieldConfig::new("export.height", tr(locale, "export.height"), dim_min, dim_max)
         };
         let h_out = render_scrub_unit_field(ui, h_display, &mut state.export_height_spinner, h_cfg, tokens, meta);
         if !is_vector && let Some(val) = h_out.committed_value {
@@ -988,8 +1029,7 @@ fn render_export_appearance_and_defaults_section(
                 tr(locale, "tooltip.app.export.fmt_emf"),
             ) && !emf_selected
             {
-                let mut next = ef.clone();
-                next.format = ExportFigureFormat::Emf;
+                let next = apply_export_format_change(ef, ExportFigureFormat::Emf, state);
                 intents.push(UiIntent::UpdateExportFigureState(Box::new(next)));
             }
             if let Some(entry) = meta.entries.iter_mut().rev().find(|e| e.widget_id == "export.fmt.emf") {
