@@ -731,7 +731,13 @@ pub fn describe_cld_source(sheet: &ResultSheet, alpha_override: Option<f64>) -> 
             } else {
                 String::from(cld_multiplicity_test_name(effective_method))
             };
-            let subject = if is_rank { "Groups" } else { "Means" };
+            let subject = if is_rank {
+                "Groups"
+            } else if spec.method == OneWayMethod::TrimmedMeansAnova {
+                "Trimmed means"
+            } else {
+                "Means"
+            };
             (test_name, spec.multiplicity.threshold, effective_method.is_fdr(), subject)
         }
         AnalysisKind::Ancova(spec) => {
@@ -946,5 +952,21 @@ mod tests {
             footnotes: vec!["Scheffe correction was replaced with Sidak for 2-level simple effects (1 df per slice).".to_owned()],
         });
         assert_eq!(describe_cld_source(&fac_sheet, None).test_name, "\u{0160}\u{00ed}d\u{00e1}k's test");
+
+        // F80e: TrimmedMeansAnova uses "Trimmed means" as its CLD caption subject.
+        let trim_spec = AnalysisSpec::new(
+            "res-trim",
+            "ds-1",
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                method: OneWayMethod::TrimmedMeansAnova,
+                multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+                ..OneWayAnovaSpec::for_method(OneWayMethod::TrimmedMeansAnova)
+            }),
+        )
+        .unwrap();
+        let trim_sheet = ResultSheet::new(trim_spec).unwrap();
+        let trim_meta = describe_cld_source(&trim_sheet, None);
+        assert_eq!(trim_meta.subject, "Trimmed means");
+        assert!(format_cld_caption(&trim_sheet, None).starts_with("Trimmed means sharing at least one letter"));
     }
 }

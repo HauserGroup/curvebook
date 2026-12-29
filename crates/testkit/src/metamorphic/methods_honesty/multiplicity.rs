@@ -744,6 +744,23 @@ pub(super) fn check_multiplicity_prose(sheet: &ResultSheet, prose: &str, violati
     check_prose_comparison_counts(sheet, &mc_tabs, prose, violations);
 }
 
+fn sheet_has_mixed_scheffe_and_sidak(sheet: &ResultSheet) -> bool {
+    if !matches!(&sheet.analysis.kind, AnalysisKind::FactorialAnova(s) if s.multiplicity.method == MultiplicityMethod::Scheffe) {
+        return false;
+    }
+    let mc_tabs: Vec<&ResultTab> = sheet.tabs.iter().filter(|t| is_pairwise_multiplicity_tab(t)).collect();
+    let sidak_count = mc_tabs.iter().filter(|t| tab_replaced_scheffe_with_sidak(t)).count();
+    sidak_count > 0 && sidak_count < mc_tabs.len()
+}
+
+fn sheet_used_dunnett_smm_fallback(sheet: &ResultSheet) -> bool {
+    sheet
+        .tabs
+        .iter()
+        .filter(|t| is_pairwise_multiplicity_tab(t))
+        .any(|t| t.column_headers.iter().any(|h| h.contains("(SMM)")) || t.footnotes.iter().any(|f| f.contains("Studentized Maximum Modulus")))
+}
+
 fn check_prose_correction_alignment(sheet: &ResultSheet, prose: &str, exec: ExecutedMultiplicity, violations: &mut Vec<CoherenceViolation>) {
     let claimed = extract_named_corrections(prose);
     if exec.is_unadjusted() {
@@ -780,8 +797,12 @@ fn check_prose_correction_alignment(sheet: &ResultSheet, prose: &str, exec: Exec
         return;
     }
 
+    let mixed_scheffe_sidak = sheet_has_mixed_scheffe_and_sidak(sheet);
+    let dunnett_smm_fallback = exec == ExecutedMultiplicity::Dunnett && sheet_used_dunnett_smm_fallback(sheet);
+    let is_compatible = |c: ExecutedMultiplicity| correction_compatible(exec, c) || (mixed_scheffe_sidak && c == ExecutedMultiplicity::Sidak);
+
     for c in &claimed {
-        if !correction_compatible(exec, *c) {
+        if !is_compatible(*c) {
             violations.push(CoherenceViolation::new(
                 "multiplicity_prose_mismatch",
                 format!("sheet `{}` executed {} but methods report affirmatively names {}", sheet.id.as_str(), exec.label(), c.label()),
@@ -790,11 +811,22 @@ fn check_prose_correction_alignment(sheet: &ResultSheet, prose: &str, exec: Exec
     }
 
     // Must mention the executed correction (or a canonical synonym) in the methods prose.
-    let mentions_expected = claimed.iter().any(|&c| correction_compatible(exec, c)) || prose_mentions_synonym(prose, exec);
+    let mentions_smm = prose.contains("studentized maximum modulus") || prose.contains("smm fallback") || prose.contains("(smm)");
+    let mentions_expected =
+        claimed.iter().any(|&c| is_compatible(c)) || prose_mentions_synonym(prose, exec) || (dunnett_smm_fallback && mentions_smm);
     if !mentions_expected {
         violations.push(CoherenceViolation::new(
             "multiplicity_prose_omitted",
             format!("sheet `{}` executed {} but methods report does not name it", sheet.id.as_str(), exec.label()),
+        ));
+    }
+    if dunnett_smm_fallback && !mentions_smm {
+        violations.push(CoherenceViolation::new(
+            "fallback_undisclosed",
+            format!(
+                "sheet `{}` fell back from Dunnett to conservative Studentized Maximum Modulus (SMM), but methods report omits SMM disclosure",
+                sheet.id.as_str()
+            ),
         ));
     }
 }

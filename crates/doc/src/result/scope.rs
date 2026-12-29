@@ -1,9 +1,24 @@
 //! Analysis-scoped column selection and excluded-cell accounting helpers.
 
-use crate::analysis::{AnalysisKind, AnalysisSpec, BaselineKind, GlmWeightSpec, SurvivalAnalysisSpec, TransformAnalysisSpec, TwoGroupMethod};
+use crate::analysis::{
+    AnalysisKind, AnalysisSpec, BaselineKind, FormulaTerm, GlmWeightSpec, ModelFormulaSpec, SurvivalAnalysisSpec, TransformAnalysisSpec,
+    TwoGroupMethod,
+};
 use crate::{DataSetColumn, DataSheet, TableArchetype};
 
 use super::ResultSheet;
+
+fn push_formula_columns(formula: &ModelFormulaSpec, cols: &mut Vec<usize>) {
+    for term in &formula.terms {
+        match *term {
+            FormulaTerm::Main(c) | FormulaTerm::Power { column: c, .. } | FormulaTerm::Sqrt(c) | FormulaTerm::Ln(c) | FormulaTerm::Log10(c) => {
+                cols.push(c)
+            }
+            FormulaTerm::Interaction2(a, b) => cols.extend([a, b]),
+            FormulaTerm::Interaction3(a, b, c) => cols.extend([a, b, c]),
+        }
+    }
+}
 
 fn mv_analyzed_column_indices(kind: &AnalysisKind, total: usize) -> Option<Vec<usize>> {
     let explicit: Vec<usize> = match kind {
@@ -29,12 +44,13 @@ fn mv_analyzed_column_indices(kind: &AnalysisKind, total: usize) -> Option<Vec<u
             .chain(mv_group_columns.iter().copied())
             .filter(|&i| i < total)
             .collect(),
-        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { time_column, status_column, predictor_columns, .. }) => {
-            std::iter::once(*time_column)
-                .chain(std::iter::once(*status_column))
-                .chain(predictor_columns.iter().copied())
-                .filter(|&i| i < total)
-                .collect()
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { time_column, status_column, predictor_columns, formula, .. }) => {
+            let mut cols: Vec<usize> =
+                std::iter::once(*time_column).chain(std::iter::once(*status_column)).chain(predictor_columns.iter().copied()).collect();
+            if let Some(f) = formula {
+                push_formula_columns(f, &mut cols);
+            }
+            cols.into_iter().filter(|&i| i < total).collect()
         }
         AnalysisKind::NonlinearRegression(nl) => nl
             .mv_group_columns
@@ -92,20 +108,26 @@ fn explicit_spec_column_indices(ds: &DataSheet, kind: &AnalysisKind, total: usiz
             }
         }
         AnalysisKind::GeneralizedLinearModel(s) => {
-            cols.extend(
-                std::iter::once(s.response_column)
-                    .chain(s.predictor_columns.iter().copied())
-                    .chain(match s.weights {
-                        GlmWeightSpec::Column(c) => Some(c),
-                        GlmWeightSpec::None | GlmWeightSpec::Scheme(_) => None,
-                    })
-                    .filter(|&i| i < total),
-            );
+            let mut glm_cols: Vec<usize> = std::iter::once(s.response_column)
+                .chain(s.predictor_columns.iter().copied())
+                .chain(match s.weights {
+                    GlmWeightSpec::Column(c) => Some(c),
+                    GlmWeightSpec::None | GlmWeightSpec::Scheme(_) => None,
+                })
+                .collect();
+            if let Some(f) = &s.formula {
+                push_formula_columns(f, &mut glm_cols);
+            }
+            cols.extend(glm_cols.into_iter().filter(|&i| i < total));
         }
         AnalysisKind::PassingBablok(s) => {
             if matches!(ds.archetype, TableArchetype::Xy(_)) {
-                if s.y_column < total {
-                    cols.push(s.y_column);
+                for c in [s.x_column, s.y_column] {
+                    if let Some(ds_idx) = c.checked_sub(1)
+                        && ds_idx < total
+                    {
+                        cols.push(ds_idx);
+                    }
                 }
             } else {
                 cols.extend([s.x_column, s.y_column].into_iter().filter(|&i| i < total));
@@ -192,6 +214,12 @@ pub fn analyzed_column_indices(ds: &DataSheet, spec: &AnalysisSpec) -> Vec<usize
                     (0..total.min(2)).collect()
                 }
             }
+            AnalysisKind::RocCurve(_) | AnalysisKind::MultipleRowTTests(_)
+                if matches!(ds.archetype, TableArchetype::Column(_) | TableArchetype::Grouped(_)) =>
+            {
+                (0..total.min(2)).collect()
+            }
+            AnalysisKind::PValueStack(s) if s.column.is_some() => explicit_spec_column_indices(ds, &spec.kind, total),
             AnalysisKind::BlandAltman(_) | AnalysisKind::GeneralizedLinearModel(_) | AnalysisKind::PassingBablok(_) => {
                 explicit_spec_column_indices(ds, &spec.kind, total)
             }
@@ -213,11 +241,11 @@ pub const fn analysis_uses_xy_x(kind: &AnalysisKind) -> bool {
         | AnalysisKind::AreaUnderCurve(_)
         | AnalysisKind::CurveCalculus(_)
         | AnalysisKind::SimpleLogisticRegression(_)
-        | AnalysisKind::PassingBablok(_)
         | AnalysisKind::GeneralizedLinearModel(_)
         | AnalysisKind::Ancova(_)
         | AnalysisKind::Multivariate(_)
         | AnalysisKind::RowStatistics(_) => true,
+        AnalysisKind::PassingBablok(s) => s.x_column == 0 || s.y_column == 0,
         AnalysisKind::BlandAltman(ba) => matches!(ba.xy_compare_x_vs_y, Some(true)),
         AnalysisKind::DescriptiveStats(desc) => desc.include_x_column,
         AnalysisKind::Transform(tx) => matches!(
@@ -289,4 +317,69 @@ pub fn resolve_result_excluded_cell_count(ds: &DataSheet, res: &ResultSheet) -> 
     }
     let analyzed_cols = analyzed_column_indices(ds, &res.analysis);
     count_excluded_cells_scoped(ds, &res.analysis, &analyzed_cols)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analysis::{
+        BlandAltmanSpec, CoxTieMethod, FormulaTerm, ModelFormulaSpec, MultipleRowTestsSpec, PValueStackSpec, PassingBablokSpec, RocSpec, TwoGroupSpec,
+    };
+    use crate::{ColumnDesignHint, ColumnTable, GroupedTable, MultipleVariablesTable, SubcolumnMode, XyTable};
+
+    #[test]
+    fn analyzed_column_indices_honors_passing_bablok_xy_subset_columns_and_cox_formula() {
+        // F68d: PassingBablok on XyTable uses 0 = X, 1.. = data_sets[col - 1].
+        let xy = DataSheet::new("xy", "XY", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 3, 4).unwrap())).unwrap();
+        let pb_x_y3 = AnalysisSpec::new("r1", "xy", AnalysisKind::PassingBablok(PassingBablokSpec { x_column: 0, y_column: 3 })).unwrap();
+        assert_eq!(analyzed_column_indices(&xy, &pb_x_y3), vec![2]);
+        assert!(analysis_uses_xy_x(&pb_x_y3.kind));
+
+        let pb_y1_y2 = AnalysisSpec::new("r2", "xy", AnalysisKind::PassingBablok(PassingBablokSpec { x_column: 1, y_column: 2 })).unwrap();
+        assert_eq!(analyzed_column_indices(&xy, &pb_y1_y2), vec![0, 1]);
+        assert!(!analysis_uses_xy_x(&pb_y1_y2.kind));
+
+        // F77a: Subset-column analyses with selected_data_sets: [] report only analyzed columns.
+        let col =
+            DataSheet::new("col", "Col", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 4, 4).unwrap())).unwrap();
+        let tg = AnalysisSpec::new("r3", "col", AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
+        assert_eq!(analyzed_column_indices(&col, &tg), vec![0, 1]);
+        let roc = AnalysisSpec::new("r4", "col", AnalysisKind::RocCurve(RocSpec::default())).unwrap();
+        assert_eq!(analyzed_column_indices(&col, &roc), vec![0, 1]);
+        let ba =
+            AnalysisSpec::new("r5", "col", AnalysisKind::BlandAltman(BlandAltmanSpec { column_a: 1, column_b: 3, ..BlandAltmanSpec::default() }))
+                .unwrap();
+        assert_eq!(analyzed_column_indices(&col, &ba), vec![1, 3]);
+        let ps =
+            AnalysisSpec::new("r6", "col", AnalysisKind::PValueStack(PValueStackSpec { column: Some(2), ..PValueStackSpec::default() })).unwrap();
+        assert_eq!(analyzed_column_indices(&col, &ps), vec![2]);
+
+        let grp = DataSheet::new("grp", "Grp", TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(2), 4, 3).unwrap())).unwrap();
+        let mr = AnalysisSpec::new("r7", "grp", AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec::default())).unwrap();
+        assert_eq!(analyzed_column_indices(&grp, &mr), vec![0, 1]);
+
+        // F78b: Cox PH includes formula predictor columns when predictor_columns is empty.
+        let mv = DataSheet::new("mv", "MV", TableArchetype::MultipleVariables(MultipleVariablesTable::new(5, 4).unwrap())).unwrap();
+        let cox = AnalysisSpec::new(
+            "r8",
+            "mv",
+            AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+                time_column: 0,
+                status_column: 1,
+                predictor_columns: Vec::new(),
+                reference_levels: Vec::new(),
+                tie_method: CoxTieMethod::Efron,
+                formula: Some(ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Main(2), FormulaTerm::Interaction2(2, 4)] }),
+                covariate_profiles: Vec::new(),
+                nested_comparison: None,
+                emit_cox_snell_residuals: false,
+                ci_method: Default::default(),
+                event_code: None,
+                censored_code: None,
+                treat_other_as: Default::default(),
+            }),
+        )
+        .unwrap();
+        assert_eq!(analyzed_column_indices(&mv, &cox), vec![0, 1, 2, 4]);
+    }
 }

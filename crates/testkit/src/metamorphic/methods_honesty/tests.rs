@@ -1008,4 +1008,67 @@ fn step5_oracle_hardening_catches_alpha_footnotes_shrinkage_unadj_km_hr_and_fail
         ],
     });
     assert!(check_result_sheet_label_honesty(&ps_sheet).is_empty(), "{:?}", check_result_sheet_label_honesty(&ps_sheet));
+
+    // 7. F70a: Mixed 2x3 FactorialAnova (Scheffe + 2-level Sidak substitution) allows reporting both Scheffe and Sidak;
+    //    Dunnett -> SMM fallback accepts SMM wording and requires SMM disclosure.
+    let mut mixed_fac = make_sheet(
+        "r-fac-mixed",
+        AnalysisKind::FactorialAnova(curvebook_doc::FactorialAnovaSpec {
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Scheffe, ..MultiplicitySpec::default() },
+            ..curvebook_doc::FactorialAnovaSpec::default()
+        }),
+    );
+    mixed_fac.tabs.push(ResultTab {
+        id: "multiple-comparisons-factor-a".to_owned(),
+        title: "Simple Effects A".to_owned(),
+        kind: ResultTabKind::MultipleComparisons,
+        column_headers: vec!["Raw P".to_owned(), "Adjusted P".to_owned()],
+        row_labels: vec!["S1: A1 vs A2".to_owned(), "S2: A1 vs A2".to_owned()],
+        rows: vec![vec![p_cell(0.01), p_cell(0.02)], vec![p_cell(0.03), p_cell(0.06)]],
+        footnotes: vec![
+            "Family: all pairwise comparisons (m = 2); all 2 comparisons reported. Correction: Šídák (controls FWER at alpha = 0.0500; P values adjusted)."
+                .to_owned(),
+            "Scheffe correction was replaced with Sidak for 2-level simple effects (1 df per slice).".to_owned(),
+        ],
+    });
+    mixed_fac.tabs.push(ResultTab {
+        id: "multiple-comparisons-factor-b".to_owned(),
+        title: "Simple Effects B".to_owned(),
+        kind: ResultTabKind::MultipleComparisons,
+        column_headers: vec!["Raw P".to_owned(), "Adjusted P".to_owned()],
+        row_labels: vec!["A1: B1 vs B2".to_owned(), "A1: B1 vs B3".to_owned()],
+        rows: vec![vec![p_cell(0.01), p_cell(0.02)], vec![p_cell(0.03), p_cell(0.06)]],
+        footnotes: vec![
+            "Family: all pairwise comparisons (m = 2); all 2 comparisons reported. Correction: Scheffé (controls FWER at alpha = 0.0500; P values adjusted)."
+                .to_owned(),
+        ],
+    });
+    let honest_mixed = "Two-way ANOVA was fitted. Pairwise comparisons used Scheffe's method, with Sidak replacing Scheffe for 2-level simple effects at alpha = 0.05.";
+    assert!(check_methods_report_honesty(&mixed_fac, honest_mixed).is_empty(), "{:?}", check_methods_report_honesty(&mixed_fac, honest_mixed));
+
+    let mut smm_sheet = make_sheet(
+        "r-dunnett-smm",
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::OrdinaryAnova,
+            compute_effect_sizes: false,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 0 }, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova)
+        }),
+    );
+    smm_sheet.tabs.push(ResultTab {
+        id: "multiple-comparisons".to_owned(),
+        title: "Multiple Comparisons".to_owned(),
+        kind: ResultTabKind::MultipleComparisons,
+        column_headers: vec!["Raw P".to_owned(), "Adjusted P (SMM)".to_owned()],
+        row_labels: vec!["B vs. A".to_owned(), "C vs. A".to_owned()],
+        rows: vec![vec![p_cell(0.01), p_cell(0.02)], vec![p_cell(0.04), p_cell(0.08)]],
+        footnotes: vec![
+            "Family: treatment vs. control (m = 2); all 2 comparisons reported. Correction: Studentized Maximum Modulus (SMM fallback) (controls FWER at alpha = 0.0500; P values adjusted)."
+                .to_owned(),
+        ],
+    });
+    let honest_smm = "Group means were compared using ordinary one-way ANOVA. Control comparisons used a conservative Studentized Maximum Modulus (SMM) fallback at alpha = 0.05.";
+    assert!(check_methods_report_honesty(&smm_sheet, honest_smm).is_empty(), "{:?}", check_methods_report_honesty(&smm_sheet, honest_smm));
+    let hiding_smm = "Group means were compared using ordinary one-way ANOVA. Control comparisons used Dunnett's test at alpha = 0.05.";
+    assert!(codes(&check_methods_report_honesty(&smm_sheet, hiding_smm)).contains(&"fallback_undisclosed"));
 }
