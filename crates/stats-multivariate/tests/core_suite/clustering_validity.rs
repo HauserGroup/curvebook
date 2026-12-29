@@ -389,3 +389,83 @@ fn pairwise_complete_column_dendrogram_ratkowsky_and_femtomolar_consensus_indice
         assert_approx_eq(m2.frey.expect("Frey must remain Some"), base_m2.frey.expect("base Frey"), 1e-8, 1e-8, &format!("Frey scale={scale:e}"));
     }
 }
+
+#[test]
+fn consensus_kmeans_and_gap_statistic_extreme_scales_1e_minus_305_and_1e200() {
+    use curvebook_doc::KMeansAlgorithm;
+    use curvebook_stats_multivariate::multivariate::{compute_gap_statistic, consensus_optimal_k};
+
+    let base_pts: Vec<Vec<f64>> = vec![
+        vec![0.0, 0.0],
+        vec![0.2, -0.1],
+        vec![-0.1, 0.2],
+        vec![0.1, 0.1],
+        vec![10.0, 0.0],
+        vec![10.2, 0.1],
+        vec![9.8, -0.2],
+        vec![10.1, -0.1],
+        vec![0.0, 10.0],
+        vec![0.1, 10.2],
+        vec![-0.2, 9.8],
+        vec![-0.1, 10.1],
+    ];
+    let base_cons = consensus_optimal_k(&base_pts, 2, 4, ClusterDistance::Euclidean, KMeansAlgorithm::HartiganWong, 17).unwrap();
+    assert_eq!(base_cons.optimal_k, 3);
+    let base_m3 = base_cons.metrics_by_k.iter().find(|m| m.k == 3).unwrap();
+    let (base_gap_curve, base_gap_k) = compute_gap_statistic(&base_pts, 4, 25, KMeansAlgorithm::HartiganWong, 17).unwrap();
+    assert_eq!(base_gap_k, 3);
+    let base_gap_vote = base_cons.index_votes.iter().find(|v| v.index_name == "Gap").unwrap().voted_k;
+
+    for scale in [1e-305_f64, 1e-200_f64, 1e200_f64] {
+        let scaled: Vec<Vec<f64>> = base_pts.iter().map(|r| r.iter().map(|&v| v * scale).collect()).collect();
+        let cons = consensus_optimal_k(&scaled, 2, 4, ClusterDistance::Euclidean, KMeansAlgorithm::HartiganWong, 17).unwrap();
+        assert_eq!(cons.optimal_k, base_cons.optimal_k, "scale={scale:e}: optimal_k must match 1.0 baseline");
+        let gap_vote = cons.index_votes.iter().find(|v| v.index_name == "Gap").unwrap().voted_k;
+        assert_eq!(gap_vote, base_gap_vote, "scale={scale:e}: consensus Gap vote must match baseline");
+
+        let m3 = cons.metrics_by_k.iter().find(|m| m.k == 3).unwrap();
+        for (name, got, exp) in [
+            ("Calinski-Harabasz", m3.calinski_harabasz, base_m3.calinski_harabasz),
+            ("C-index", m3.c_index, base_m3.c_index),
+            ("Davies-Bouldin", m3.davies_bouldin, base_m3.davies_bouldin),
+            ("Dunn", m3.dunn, base_m3.dunn),
+            ("Friedman", m3.friedman, base_m3.friedman),
+            ("Hartigan", m3.hartigan, base_m3.hartigan),
+            ("Krzanowski-Lai", m3.krzanowski_lai, base_m3.krzanowski_lai),
+            ("McClain-Rao", m3.mcclain, base_m3.mcclain),
+            ("Point-Biserial", m3.ptbiserial, base_m3.ptbiserial),
+            ("Ratkowsky", m3.ratkowsky, base_m3.ratkowsky),
+            ("Rubin", m3.rubin, base_m3.rubin),
+            ("Silhouette", m3.silhouette, base_m3.silhouette),
+        ] {
+            let g = got.unwrap_or_else(|| panic!("{name} collapsed to None at scale={scale:e}"));
+            let e = exp.unwrap_or_else(|| panic!("base {name} missing"));
+            assert_approx_eq(g, e, 1e-8, 1e-8, &format!("{name} scale={scale:e}"));
+        }
+
+        let (gap_curve, gap_k) = compute_gap_statistic(&scaled, 4, 25, KMeansAlgorithm::HartiganWong, 17).unwrap();
+        assert_eq!(gap_k, base_gap_k, "scale={scale:e}: direct compute_gap_statistic k* must match baseline (not 1)");
+        for (pt, bpt) in gap_curve.iter().zip(base_gap_curve.iter()) {
+            assert!(pt.se_sim > 0.0 && pt.se_sim.is_finite(), "scale={scale:e} k={}: se_sim collapsed to {}", pt.k, pt.se_sim);
+            assert!(pt.log_w.is_finite() && pt.expected_log_w.is_finite(), "scale={scale:e} k={}: log_w non-finite", pt.k);
+            assert_approx_eq(pt.gap, bpt.gap, 1e-8, 1e-8, &format!("gap scale={scale:e} k={}", pt.k));
+            assert_approx_eq(pt.se_sim, bpt.se_sim, 1e-8, 1e-8, &format!("se_sim scale={scale:e} k={}", pt.k));
+        }
+
+        let dm_sc = pairwise_distance_matrix(&scaled, ClusterDistance::Euclidean).unwrap();
+        let direct_m3 = compute_kmeans_validity_indices(&scaled, &dm_sc, &base_cons.best_fit.assignments, 3, &[]).unwrap();
+        for (name, got, exp) in [
+            ("direct CH", direct_m3.calinski_harabasz, base_m3.calinski_harabasz),
+            ("direct DB", direct_m3.davies_bouldin, base_m3.davies_bouldin),
+            ("direct Dunn", direct_m3.dunn, base_m3.dunn),
+            ("direct Rubin", direct_m3.rubin, base_m3.rubin),
+            ("direct Friedman", direct_m3.friedman, base_m3.friedman),
+            ("direct Ratkowsky", direct_m3.ratkowsky, base_m3.ratkowsky),
+            ("direct Silhouette", direct_m3.silhouette, base_m3.silhouette),
+        ] {
+            let g = got.unwrap_or_else(|| panic!("{name} collapsed to None at scale={scale:e}"));
+            let e = exp.unwrap_or_else(|| panic!("base {name} missing"));
+            assert_approx_eq(g, e, 1e-8, 1e-8, &format!("{name} scale={scale:e}"));
+        }
+    }
+}

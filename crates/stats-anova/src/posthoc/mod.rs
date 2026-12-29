@@ -129,7 +129,7 @@ pub(crate) fn welch_two_slice_stats(a: &[f64], b: &[f64]) -> Result<(f64, f64, f
     let dfa = (a.len().saturating_sub(1)).max(1) as f64;
     let dfb = (b.len().saturating_sub(1)).max(1) as f64;
     let (se, df) = welch_se_and_df_from_sds(sd_a, a.len() as f64, sd_b, b.len() as f64).unwrap_or((0.0, dfa.max(dfb)));
-    let diff = if a.len() == b.len() && a.iter().zip(b).all(|(&x, &y)| values_equal_within_rounding(x, y)) { 0.0 } else { ma.mean - mb.mean };
+    let diff = if sd_a == 0.0 && sd_b == 0.0 && values_equal_within_rounding(ma.mean, mb.mean) { 0.0 } else { ma.mean - mb.mean };
     Ok((diff, se, df))
 }
 

@@ -15,9 +15,10 @@
 //! verbatim into historical proof worktrees (`bb86c83f5`, `c77d6cf1f`).
 
 mod constant_response;
+mod diagnostics_and_edge_cases;
 mod distant_x_and_scales;
 mod empty_sparse_and_error_bars;
-mod pass2_gaps;
+mod extreme_scales_and_charts;
 
 use std::collections::BTreeMap;
 
@@ -564,6 +565,8 @@ pub fn run_allow_failed(session: &mut Session, cmd: &str, mut params: Value, cas
             let msg_l = err.message().to_ascii_lowercase();
             let is_spec_bug = msg_l.contains("unrecognized")
                 || msg_l.contains("unknown analysis kind")
+                || msg_l.contains("unknown field")
+                || msg_l.contains("invalid `")
                 || msg_l.contains("invalid command parameters")
                 || msg_l.contains("missing required parameter");
             if matches!(err.code, ErrorCode::InternalError | ErrorCode::InternalPanic) {
@@ -798,6 +801,36 @@ fn audit_scalars(sheet: &ResultSheet, case: &str, opts: AuditOpts, report: &mut 
             report.push(ViolationKind::InferentialZeroWidthCi, case, format!("zero-width scalar CI `{lo_k}`..`{hi_k}` = [{lo}, {hi}]"));
         }
     }
+}
+
+/// Look up a cell in `tab_id` matching `row_substr` and `col_substr` (case-insensitive).
+pub fn find_tab_cell<'a>(sheet: &'a ResultSheet, tab_id: &str, row_substr: &str, col_substr: &str) -> Option<&'a ResultCell> {
+    let tab = sheet.tabs.iter().find(|t| t.id == tab_id)?;
+    let r_idx = tab.row_labels.iter().position(|r| r.to_ascii_lowercase().contains(&row_substr.to_ascii_lowercase()))?;
+    let c_idx = tab.column_headers.iter().position(|c| c.to_ascii_lowercase().contains(&col_substr.to_ascii_lowercase()))?;
+    tab.rows.get(r_idx)?.get(c_idx)
+}
+
+/// Like [`find_tab_cell`], but pushes a `CoherenceViolation` if the sheet is `UpToDate` yet
+/// the expected tab/row/column is absent (preventing silent no-op assertions).
+pub fn require_tab_cell<'a>(
+    sheet: &'a ResultSheet,
+    tab_id: &str,
+    row_substr: &str,
+    col_substr: &str,
+    case: &str,
+    report: &mut Report,
+) -> Option<&'a ResultCell> {
+    let cell = find_tab_cell(sheet, tab_id, row_substr, col_substr);
+    if cell.is_none() && sheet.is_computed_up_to_date() {
+        let tab_ids: Vec<&str> = sheet.tabs.iter().map(|t| t.id.as_str()).collect();
+        report.push(
+            ViolationKind::CoherenceViolation,
+            case,
+            format!("missing expected cell tab=`{tab_id}` row~`{row_substr}` col~`{col_substr}` (tabs={tab_ids:?})"),
+        );
+    }
+    cell
 }
 
 /// True when `[lo, hi]` has exact zero width (`lo == hi`) or rounding-dust relative width

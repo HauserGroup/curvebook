@@ -566,7 +566,7 @@ pub(super) fn derived_scalar_ci_cell(d: &curvebook_fit_models::types::DerivedSca
         return ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable);
     }
     match (d.ci_lower.filter(|v| v.is_finite()), d.ci_upper.filter(|v| v.is_finite())) {
-        (Some(lo), Some(hi)) => ci_bounds_cell(CiBound::Finite(lo), CiBound::Finite(hi)),
+        (Some(lo), Some(hi)) if lo < hi => ci_bounds_cell(CiBound::Finite(lo), CiBound::Finite(hi)),
         _ => ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable),
     }
 }

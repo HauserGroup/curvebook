@@ -359,3 +359,56 @@ fn mice_extreme_tiny_scale_1e_minus_170_preserves_nonzero_pooled_se() {
     assert!(reg_t[0].pooled_se > 0.0 && reg_t[1].pooled_se > 0.0, "1e-170 pooled regression SEs must not underflow");
     assert_approx_eq(reg_t[1].pooled_se, reg_b[1].pooled_se, 1e-6, 1e-6, "1e-170 slope SE is scale-invariant when both X & Y scaled");
 }
+
+#[test]
+fn mice_extreme_opposite_scales_y1e160_x1e_minus_150_avoids_scale_product_overflow() {
+    let labels = vec![String::from("Y"), String::from("X")];
+    let x_base: Vec<Option<f64>> = (1..=12).map(|i| Some(i as f64)).collect();
+    // Large offset on Y makes y_scale ~ 1e160 when scaled by 1e156 while keeping the true slope
+    // ~ 2e306 representable in f64 even though y_scale * inv_x_scale (~ 2^1027) overflows f64::MAX.
+    let y_base: Vec<Option<f64>> = vec![
+        Some(10_002.1),
+        Some(10_004.3),
+        None,
+        Some(10_008.2),
+        Some(10_009.7),
+        Some(10_012.4),
+        None,
+        Some(10_015.8),
+        Some(10_018.5),
+        Some(10_019.9),
+        Some(10_022.3),
+        Some(10_024.1),
+    ];
+    let cfg = MultipleImputationConfig {
+        imputations_m: 5,
+        max_iters: 5,
+        seed: 29,
+        response_col: Some(0),
+        predictor_cols: vec![1],
+        confidence: ConfidenceLevel::DEFAULT_95,
+    };
+    let r_base = mice_predictive_mean_matching(&labels, &[y_base.clone(), x_base.clone()], &cfg).unwrap();
+    let reg_b = r_base.pooled_regression.as_ref().unwrap();
+
+    // Case 1: Y ~ 1e160, X ~ 1e-150 (y_scale * inv_x_scale overflows f64::MAX, true slope ~ 2e306 fits).
+    let (y_mul, x_mul) = (1e156_f64, 1e-150_f64);
+    let y_hi: Vec<Option<f64>> = y_base.iter().map(|v| v.map(|z| z * y_mul)).collect();
+    let x_lo: Vec<Option<f64>> = x_base.iter().map(|v| v.map(|z| z * x_mul)).collect();
+    let r_opp = mice_predictive_mean_matching(&labels, &[y_hi, x_lo], &cfg).expect("Y~1e160, X~1e-150 must not overflow");
+    let slope_opp = &r_opp.pooled_regression.as_ref().unwrap()[1];
+    assert!(slope_opp.estimate.is_finite() && slope_opp.pooled_se.is_finite() && slope_opp.pooled_se > 0.0, "slope={slope_opp:?}");
+    assert!(slope_opp.ci.0.is_finite() && slope_opp.ci.1.is_finite() && slope_opp.ci.1 > slope_opp.ci.0, "ci={:?}", slope_opp.ci);
+    assert_approx_eq(slope_opp.t_statistic, reg_b[1].t_statistic, 1e-6, 1e-6, "opposite-scale t");
+    assert_approx_eq(slope_opp.p_value, reg_b[1].p_value, 1e-6, 1e-6, "opposite-scale p");
+    assert_approx_eq((slope_opp.estimate / y_mul) * x_mul, reg_b[1].estimate, 1e-6, 1e-6, "opposite-scale estimate");
+    assert_approx_eq((slope_opp.pooled_se / y_mul) * x_mul, reg_b[1].pooled_se, 1e-6, 1e-6, "opposite-scale pooled_se");
+
+    // Case 2: Y ~ 1e-156, X ~ 1e150 (y_scale * inv_x_scale underflows; t/P must stay exact).
+    let y_lo: Vec<Option<f64>> = y_base.iter().map(|v| v.map(|z| z * 1e-156)).collect();
+    let x_hi: Vec<Option<f64>> = x_base.iter().map(|v| v.map(|z| z * 1e150)).collect();
+    let r_rev = mice_predictive_mean_matching(&labels, &[y_lo, x_hi], &cfg).expect("Y~1e-156, X~1e150 must succeed");
+    let slope_rev = &r_rev.pooled_regression.as_ref().unwrap()[1];
+    assert_approx_eq(slope_rev.t_statistic, reg_b[1].t_statistic, 1e-6, 1e-6, "reverse-scale t");
+    assert_approx_eq(slope_rev.p_value, reg_b[1].p_value, 1e-6, 1e-6, "reverse-scale p");
+}

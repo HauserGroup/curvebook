@@ -734,8 +734,82 @@ fn all_datasets_constant_y(obs: &[ObsRecord]) -> bool {
     bounds.into_iter().filter(|&(_, _, seen)| seen).all(|(lo, hi, _)| hi - lo <= 16.0 * f64::EPSILON * lo.abs().max(hi.abs()))
 }
 
-fn is_constant_zero_var_fit(obs: &[ObsRecord], weighted_ss: f64, ss_within_total: f64, df: usize, is_poisson: bool) -> bool {
-    !is_poisson && df > 0 && ss_within_total == 0.0 && all_datasets_constant_y(obs) && is_rounding_dust_ss(obs, weighted_ss)
+fn distinct_x_levels(xs: &mut [f64]) -> usize {
+    xs.sort_by(f64::total_cmp);
+    let Some((&first, rest)) = xs.split_first() else {
+        return 0;
+    };
+    let mut distinct = 1_usize;
+    let mut prev = first;
+    for &x in rest {
+        if (x - prev).abs() > 16.0 * f64::EPSILON * x.abs().max(prev.abs()) {
+            distinct += 1;
+            prev = x;
+        }
+    }
+    distinct
+}
+
+pub(in crate::solver) fn dataset_is_x_saturated_or_constant_y(points: &[DataPoint], layout: &ParameterLayout, ds_local_idx: usize) -> bool {
+    let mut xs = Vec::with_capacity(points.len());
+    let mut ys = Vec::with_capacity(points.len());
+    let mut is_scalar_x = true;
+    for pt in points {
+        if !pt.y.is_finite() {
+            continue;
+        }
+        if pt.x.len() != 1 {
+            is_scalar_x = false;
+        }
+        let x0 = pt.x0();
+        if !x0.is_finite() {
+            continue;
+        }
+        xs.push(x0);
+        ys.push(pt.y);
+    }
+    if ys.is_empty() || curvebook_math::varies_only_by_rounding(&ys) {
+        return true;
+    }
+    if !is_scalar_x {
+        return false;
+    }
+    let p_free = layout.bindings.get(ds_local_idx).map_or(layout.p_model, |bs| bs.iter().filter(|b| matches!(b, ParamBinding::Free(_))).count());
+    p_free > 0 && distinct_x_levels(&mut xs) <= p_free
+}
+
+fn all_datasets_x_saturated(obs: &[ObsRecord], layout: &ParameterLayout) -> bool {
+    let Some(max_ds) = obs.iter().map(|o| o.ds_local_idx).max() else {
+        return true;
+    };
+    let mut by_ds: Vec<Vec<f64>> = vec![Vec::new(); max_ds + 1];
+    for o in obs {
+        if o.point.x.len() != 1 || !o.point.x0().is_finite() {
+            return false;
+        }
+        if let Some(bucket) = by_ds.get_mut(o.ds_local_idx) {
+            bucket.push(o.point.x0());
+        }
+    }
+    by_ds.iter_mut().enumerate().filter(|(_, xs)| !xs.is_empty()).all(|(ds_idx, xs)| {
+        let p_free = layout.bindings.get(ds_idx).map_or(layout.p_model, |bs| bs.iter().filter(|b| matches!(b, ParamBinding::Free(_))).count());
+        p_free > 0 && distinct_x_levels(xs) <= p_free
+    })
+}
+
+fn is_zero_var_degenerate_fit(
+    obs: &[ObsRecord],
+    layout: &ParameterLayout,
+    weighted_ss: f64,
+    ss_within_total: f64,
+    df: usize,
+    is_poisson: bool,
+) -> bool {
+    !is_poisson
+        && df > 0
+        && ss_within_total == 0.0
+        && (all_datasets_constant_y(obs) || all_datasets_x_saturated(obs, layout))
+        && is_rounding_dust_ss(obs, weighted_ss)
 }
 
 pub(in crate::solver) fn finalize_fit_uncertainty(
@@ -804,7 +878,7 @@ pub(in crate::solver) fn finalize_fit_uncertainty(
         lm_out.status = FitStatus::Ambiguous;
     }
 
-    let constant_zero_var = is_constant_zero_var_fit(obs, lm_out.weighted_ss, ss_within_total, df, is_poisson);
+    let constant_zero_var = is_zero_var_degenerate_fit(obs, layout, lm_out.weighted_ss, ss_within_total, df, is_poisson);
     if constant_zero_var {
         clear_cov_for_constant_zero_var(&mut cov);
     }

@@ -61,6 +61,48 @@ pub(crate) fn scale_pow2(mut v: f64, mut exp: i32) -> f64 {
     v * 2.0_f64.powi(exp)
 }
 
+/// Overflow- and subnormal-underflow-safe weighted mean `sum(w_i * x_i) / sum(w_i)`: scales all
+/// values by an exact power of two before summing, divides in `O(1)`, applies two-pass shift
+/// refinement for stiff large-offset precision (`SmLs07..09`), and unscales once.
+pub(crate) fn scaled_weighted_mean<I>(terms: I) -> f64
+where
+    I: IntoIterator<Item = (f64, f64)> + Clone,
+{
+    let mut w_sum = 0.0_f64;
+    let mut max_abs = 0.0_f64;
+    for (w, x) in terms.clone() {
+        if w > 0.0 && w.is_finite() {
+            w_sum += w;
+            max_abs = max_abs.max(x.abs());
+        }
+    }
+    if !w_sum.is_finite() || w_sum <= 0.0 || max_abs == 0.0 {
+        return 0.0;
+    }
+    let mean_exp = pow2_scale_exp(max_abs);
+    let mut acc = NeumaierSum::new();
+    for (w, x) in terms.clone() {
+        if w > 0.0 && w.is_finite() {
+            acc.add((w / w_sum) * scale_pow2(x, -mean_exp));
+        }
+    }
+    let approx_s = acc.total();
+    let mut corr = NeumaierSum::new();
+    for (w, x) in terms {
+        if w > 0.0 && w.is_finite() {
+            corr.add((w / w_sum) * (scale_pow2(x, -mean_exp) - approx_s));
+        }
+    }
+    scale_pow2(approx_s + corr.total(), mean_exp)
+}
+
+/// Compute `(a - b) * 2^(-exp)` without intermediate overflow on `±1.5e308` (`exp > 0`) or
+/// underflow on subnormals (`exp <= 0`).
+#[inline]
+pub(crate) fn scaled_diff(a: f64, b: f64, exp: i32) -> f64 {
+    if exp > 0 { scale_pow2(a, -exp) - scale_pow2(b, -exp) } else { scale_pow2(a - b, -exp) }
+}
+
 pub(crate) fn clamp_ss_roundoff(ss: f64, data_max_abs: f64, obs_count: usize) -> f64 {
     let ss_clean = ss.max(0.0);
     if data_max_abs == 0.0 || !data_max_abs.is_finite() {

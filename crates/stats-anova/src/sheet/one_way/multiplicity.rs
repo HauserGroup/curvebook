@@ -5,7 +5,7 @@ use curvebook_math::dist::{
 use curvebook_math::sum::{NeumaierSum, SummaryMoments, varies_only_by_rounding};
 use curvebook_math::{ConfidenceLevel, SafeClamp};
 
-use crate::effect_sizes::scale_pow2;
+use crate::effect_sizes::{pow2_scale_exp, scale_pow2};
 use crate::posthoc::{
     ContrastEstimate, ContrastFamilyEval, NamedSliceContrast, compare_contrast_family, compare_independent_contrast_family, mark_pair_significance,
     push_pairwise_outputs_with_footnote, zero_se_pair,
@@ -344,30 +344,43 @@ pub(super) fn append_rm_subject_linear_trend(
     let center = 0.5 * (kf - 1.0);
     let weights: Vec<f64> = (0..k).map(|j| (j as f64) - center).collect();
     let sum_c2: f64 = weights.iter().map(|&c| c * c).sum();
-    let slopes: Vec<f64> = blocks
-        .iter()
-        .map(|row| {
-            let row_mean = row.iter().copied().sum::<f64>() / kf;
-            row.iter().zip(weights.iter()).map(|(&y, &c)| (y - row_mean) * c).sum::<f64>() / sum_c2
-        })
-        .collect();
-    let moments = SummaryMoments::from_slice(&slopes)?;
+    let sum_abs_c: f64 = weights.iter().map(|&c| c.abs()).sum();
+    let mut slopes_s = Vec::with_capacity(n);
+    let mut row_noise_s = Vec::with_capacity(n);
+    for row in blocks {
+        let row_max_abs = row.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+        let row_exp = pow2_scale_exp(row_max_abs);
+        let mut rsum = NeumaierSum::new();
+        for &y in row {
+            rsum.add(scale_pow2(y, -row_exp) / kf);
+        }
+        let row_mean_r = rsum.total();
+        let mut s_acc = NeumaierSum::new();
+        for (&y, &c) in row.iter().zip(weights.iter()) {
+            let dev_s = scale_pow2(scale_pow2(y, -row_exp) - row_mean_r, row_exp - scale_exp);
+            s_acc.add(dev_s * c);
+        }
+        slopes_s.push(s_acc.total() / sum_c2);
+        row_noise_s.push(16.0 * f64::EPSILON * (sum_abs_c / sum_c2) * scale_pow2(row_max_abs, -scale_exp));
+    }
+    let moments_s = SummaryMoments::from_slice(&slopes_s)?;
     let df = (n - 1) as f64;
-    let data_max_abs = blocks.iter().flatten().map(|v| v.abs()).fold(0.0_f64, f64::max);
-    let slope_span = slopes.iter().copied().fold(f64::NEG_INFINITY, f64::max) - slopes.iter().copied().fold(f64::INFINITY, f64::min);
-    let zero_slope_var = varies_only_by_rounding(&slopes) || slope_span <= 64.0 * f64::EPSILON * data_max_abs;
-    let se = if zero_slope_var { 0.0 } else { moments.sample_sd().unwrap_or(0.0) / nf.sqrt() };
-    let mean_slope = if moments.mean.abs() <= 64.0 * f64::EPSILON * data_max_abs && zero_slope_var { 0.0 } else { moments.mean };
-    let mean_slope_s = scale_pow2(mean_slope, -scale_exp);
+    let all_pairs_within_noise = (0..n).all(|i| ((i + 1)..n).all(|j| (slopes_s[i] - slopes_s[j]).abs() <= row_noise_s[i].max(row_noise_s[j])));
+    let zero_slope_var = varies_only_by_rounding(&slopes_s) || all_pairs_within_noise;
+    let se_s = if zero_slope_var { 0.0 } else { moments_s.sample_sd().unwrap_or(0.0) / nf.sqrt() };
+    let all_slopes_within_noise = slopes_s.iter().zip(&row_noise_s).all(|(&s, &noise)| s.abs() <= noise);
+    let mean_slope_s = if all_slopes_within_noise { 0.0 } else { moments_s.mean };
+    let mean_slope = scale_pow2(mean_slope_s, scale_exp);
+    let se = scale_pow2(se_s, scale_exp);
     let ss_trend_s = nf * mean_slope_s * mean_slope_s * sum_c2;
     let r_squared = if ss_total_scaled > 0.0 { (ss_trend_s / ss_total_scaled).clamp_or_lo(0.0, 1.0) } else { f64::NAN };
-    let (f_cell, p_cell, extra_note) = if se > 0.0 {
-        let f = (mean_slope / se).powi(2);
+    let (f_cell, p_cell, extra_note) = if se_s > 0.0 {
+        let f = (mean_slope_s / se_s).powi(2);
         let p = f_sf(f, 1.0, df)?;
         push_scalar(out, "Linear trend F", None, f);
         push_scalar(out, "Linear trend P", None, p);
         (num_cell(f), p_cell_at_alpha(p, p_fmt, alpha), None)
-    } else if mean_slope == 0.0 {
+    } else if mean_slope_s == 0.0 {
         push_scalar(out, "Linear trend F", None, 0.0);
         push_scalar(out, "Linear trend P", None, 1.0);
         (num_cell(0.0), p_cell_at_alpha(1.0, p_fmt, alpha), None)

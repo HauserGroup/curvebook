@@ -222,7 +222,7 @@ fn build_term_row_scaled(name: String, ss_s: f64, df: f64, ctx: AncovaTermCtx) -
         let f = ms_s / ms_error_s;
         (f, f_sf(f, df, df_error)?)
     } else if ss_clean > 0.0 && df > 0.0 {
-        (f64::INFINITY, 0.0)
+        (f64::NAN, f64::NAN)
     } else {
         (0.0, 1.0)
     };
@@ -444,7 +444,7 @@ pub fn fit_general_ancova(
     for (g, label) in obs.group_levels.iter().enumerate() {
         let est = scale_pow2(theta_s[g], y_exp) + y_shift;
         let se_s = (ms_error_s * xtx_inv.get(g, g).unwrap_or(0.0)).max(0.0).sqrt();
-        let se = scale_pow2(se_s, y_exp);
+        let se = if se_s > 0.0 { scale_pow2(se_s, y_exp) } else { f64::NAN };
         let ci = if se_s > 0.0 && se.is_finite() { (est - t_crit * se, est + t_crit * se) } else { (f64::NAN, f64::NAN) };
         let unadj = constant.unwrap_or_else(|| group_y_sums[g].total() / (group_counts[g] as f64));
         adjusted_means.push(AncovaAdjustedMean {
@@ -695,7 +695,7 @@ fn compute_homogeneity_of_slopes(ctx: &HomogeneityOfSlopesCtx<'_>) -> Result<(Op
         let f = ms_int_s / ms_res_full_s;
         (f, f_sf(f, df_int, df_res_full)?)
     } else if ss_int_s > 0.0 {
-        (f64::INFINITY, 0.0)
+        (f64::NAN, f64::NAN)
     } else {
         (0.0, 1.0)
     };
@@ -1032,8 +1032,8 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
 
     let push_term = |term: &AncovaTermRow, labels: &mut Vec<String>, rows: &mut Vec<Vec<ResultCell>>| {
         labels.push(term.name.clone());
-        let mut r =
-            vec![num_cell(term.ss), num_cell(term.df), num_cell(term.ms), num_cell(term.f_statistic), p_cell_at_alpha(term.p_value, p_fmt, alpha)];
+        let p_cell = if term.p_value.is_finite() { p_cell_at_alpha(term.p_value, p_fmt, alpha) } else { ResultCell::Empty };
+        let mut r = vec![num_cell(term.ss), num_cell(term.df), num_cell(term.ms), num_cell(term.f_statistic), p_cell];
         if ancova_spec.compute_effect_sizes {
             r.push(num_cell(term.partial_eta_squared));
             r.push(num_cell(term.partial_omega_squared));
@@ -1095,6 +1095,10 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
     ));
     if !res.r_squared.is_finite() {
         ancova_tab.footnotes.push(String::from(CONSTANT_RESPONSE_NOTE));
+    } else if res.ms_error == 0.0 && res.ss_total > 0.0 {
+        ancova_tab.footnotes.push(String::from(
+            "Exact model fit (zero residual variance): F-statistics and P values for non-zero effects are undefined and omitted.",
+        ));
     }
     out.tabs.push(ancova_tab);
 
@@ -1116,7 +1120,7 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
     );
     adj_tab.footnotes.push(format!("Estimated marginal means evaluated at grand covariate means: {}.", cov_at_desc.join(", ")));
     if res.adjusted_means.iter().any(|m| !m.ci.0.is_finite() || !m.ci.1.is_finite()) {
-        adj_tab.footnotes.push(String::from("Confidence intervals are omitted because the residual variance (and standard error) is zero."));
+        adj_tab.footnotes.push(String::from("Standard errors and confidence intervals are omitted because the residual variance is zero."));
     }
     out.tabs.push(adj_tab);
 
@@ -1154,22 +1158,17 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
     // 4. Homogeneity-of-Slopes Interaction Check tab.
     if let Some(ref hom) = res.homogeneity_of_slopes {
         let mut h_labels = vec![format!("{} × Covariates (Omnibus)", obs.group_name)];
+        let opt_p = |p: f64| if p.is_finite() { p_cell_at_alpha(p, p_fmt, alpha) } else { ResultCell::Empty };
         let mut h_rows = vec![vec![
             num_cell(hom.ss_interaction),
             num_cell(hom.df_interaction),
             num_cell(hom.ms_interaction),
             num_cell(hom.f_statistic),
-            p_cell_at_alpha(hom.p_value, p_fmt, alpha),
+            opt_p(hom.p_value),
         ]];
         for term in &hom.per_covariate_interactions {
             h_labels.push(term.name.clone());
-            h_rows.push(vec![
-                num_cell(term.ss),
-                num_cell(term.df),
-                num_cell(term.ms),
-                num_cell(term.f_statistic),
-                p_cell_at_alpha(term.p_value, p_fmt, alpha),
-            ]);
+            h_rows.push(vec![num_cell(term.ss), num_cell(term.df), num_cell(term.ms), num_cell(term.f_statistic), opt_p(term.p_value)]);
         }
         h_labels.push(String::from("Interaction-model Residual"));
         h_rows.push(vec![
@@ -1190,25 +1189,45 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
         h_tab.footnotes.push(String::from(
             "Tests whether group regression slopes are parallel (H0: Group × Covariate interactions = 0). A small P value indicates non-parallel slopes.",
         ));
+        if !hom.f_statistic.is_finite() || !hom.p_value.is_finite() {
+            h_tab.footnotes.push(String::from(
+                "Interaction-model residual variance is zero while group slopes differ; F and P value are undefined and omitted.",
+            ));
+        }
         out.tabs.push(h_tab);
 
-        let parallel_ok = hom.p_value.is_finite() && hom.p_value >= alpha;
-        out.checklist.push(checklist_item(
-            "Homogeneity of regression slopes",
-            if parallel_ok { ChecklistStatus::Info } else { ChecklistStatus::Warn },
-            Some(format!(
-                "F({:.0}, {:.0}) = {:.4}, {}",
-                hom.df_interaction,
-                hom.df_residual_full,
-                hom.f_statistic,
-                crate::format_checklist_p_clause("P", hom.p_value)
-            )),
-            if parallel_ok {
-                "No violation detected by the group-by-covariate interaction test. Small samples can give this check low power."
-            } else {
-                "Group-by-covariate interaction test suggests slopes may differ across groups; inspect per-group regression lines and interpret covariate-adjusted means with caution."
-            },
-        ));
+        let (hom_status, hom_metric, hom_expl) = if !hom.f_statistic.is_finite() || !hom.p_value.is_finite() {
+            (
+                ChecklistStatus::Warn,
+                String::from("exact fit (zero interaction residual variance); F and P undefined"),
+                "Interaction-model residual variance is zero while group slopes differ; the F-test for homogeneity of slopes is undefined.",
+            )
+        } else if hom.p_value >= alpha {
+            (
+                ChecklistStatus::Info,
+                format!(
+                    "F({:.0}, {:.0}) = {:.4}, {}",
+                    hom.df_interaction,
+                    hom.df_residual_full,
+                    hom.f_statistic,
+                    crate::format_checklist_p_clause("P", hom.p_value)
+                ),
+                "No violation detected by the group-by-covariate interaction test. Small samples can give this check low power.",
+            )
+        } else {
+            (
+                ChecklistStatus::Warn,
+                format!(
+                    "F({:.0}, {:.0}) = {:.4}, {}",
+                    hom.df_interaction,
+                    hom.df_residual_full,
+                    hom.f_statistic,
+                    crate::format_checklist_p_clause("P", hom.p_value)
+                ),
+                "Group-by-covariate interaction test suggests slopes may differ across groups; inspect per-group regression lines and interpret covariate-adjusted means with caution.",
+            )
+        };
+        out.checklist.push(checklist_item("Homogeneity of regression slopes", hom_status, Some(hom_metric), hom_expl));
     } else if let Some(ref reason) = res.homogeneity_unavailable_reason {
         out.checklist.push(checklist_item(
             "Homogeneity of regression slopes",

@@ -423,3 +423,43 @@ fn bca_median_is_sign_symmetric_and_handles_boundary_ties_while_rejecting_consta
     let err = bootstrap_one_sample_median(&constant, conf, spec).expect_err("constant data must return ZeroVariance");
     assert!(matches!(err, StatsError::ZeroVariance { .. }));
 }
+
+#[test]
+fn paired_bootstrap_entry_points_and_hedges_gz_reject_one_ulp_constant_diffs() {
+    use curvebook_doc::EstimationEffectSize;
+
+    let a = [1.1, 2.1, 3.1, 4.1, 5.1];
+    let b = [1.0, 2.0, 3.0, 4.0, 5.0];
+    let conf = ConfidenceLevel::DEFAULT_95;
+
+    // 1-ULP rounding dust in [1.1..5.1] - [1.0..5.0] must NOT inflate paired Hedges' g_z to ~4e14.
+    assert!(matches!(paired_hedges_gz_stat(&a, &b), Err(StatsError::ZeroVariance { .. })));
+
+    // All paired bootstrap entry points (both Percentile and BCa) reject 1-ULP constant diffs.
+    for method in [BootstrapCiMethod::Percentile, BootstrapCiMethod::Bca] {
+        let spec = BootstrapCiSpec { method, resamples: 200, seed: 42 };
+        for effect in [EstimationEffectSize::MeanDifference, EstimationEffectSize::MedianDifference, EstimationEffectSize::HedgesG] {
+            let err = bootstrap_two_group_effect_distribution(&a, &b, true, effect, conf, spec).expect_err("1-ULP paired effect distribution");
+            assert!(matches!(err, StatsError::ZeroVariance { .. }), "method={method:?} effect={effect:?} err={err:?}");
+        }
+        let dists = bootstrap_two_group_paired_with_distributions(&a, &b, conf, spec).unwrap();
+        assert!(matches!(dists.mean_difference, Err(StatsError::ZeroVariance { .. })));
+        assert!(matches!(dists.median_difference, Err(StatsError::ZeroVariance { .. })));
+        assert!(matches!(dists.hedges_g, Err(StatsError::ZeroVariance { .. })));
+
+        let summary = bootstrap_two_group_paired(&a, &b, conf, spec).unwrap();
+        assert!(matches!(summary.mean_difference, Err(StatsError::ZeroVariance { .. })));
+        assert!(matches!(summary.median_difference, Err(StatsError::ZeroVariance { .. })));
+        assert!(matches!(summary.hedges_g, Err(StatsError::ZeroVariance { .. })));
+    }
+
+    // Genuine paired variation on a large 1e14 offset must still succeed cleanly.
+    let a_off = [1.0e14 + 1.0, 1.0e14 + 2.0, 1.0e14 + 4.0, 1.0e14 + 8.0];
+    let b_off = [1.0e14; 4];
+    let gz_off = paired_hedges_gz_stat(&a_off, &b_off).expect("genuine 1e14-offset paired g_z");
+    assert!(gz_off.is_finite() && gz_off > 0.0 && gz_off < 10.0, "gz_off={gz_off}");
+    let spec = BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 200, seed: 42 };
+    let dist_off = bootstrap_two_group_effect_distribution(&a_off, &b_off, true, EstimationEffectSize::MeanDifference, conf, spec)
+        .expect("genuine 1e14-offset paired distribution");
+    assert!(dist_off.ci.lower < dist_off.ci.upper);
+}

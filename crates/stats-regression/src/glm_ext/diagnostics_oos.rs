@@ -22,6 +22,7 @@ use curvebook_math::SafeClamp;
 use curvebook_math::dist::{norm_two_sided_isf, student_t_two_sided_isf};
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::sum::NeumaierSum;
+use curvebook_stats_core::common::values_equal_within_rounding;
 use curvebook_stats_core::error::StatsError;
 use serde::{Deserialize, Serialize};
 
@@ -643,14 +644,31 @@ fn predict_glm_eta_se(x_new: &DenseMatrix, beta: &[f64], cov_beta: &DenseMatrix)
     for r in 0..x_new.nrows() {
         let mut eta = 0.0_f64;
         let mut var_eta = 0.0_f64;
+        let mut abs_sum = 0.0_f64;
+        let mut var_valid = true;
         for j in 0..p {
             let xj = x_new.get(r, j).unwrap_or(0.0);
             eta += xj * beta[j];
             for k in 0..p {
-                var_eta += xj * cov_beta.get(j, k).unwrap_or(0.0) * x_new.get(r, k).unwrap_or(0.0);
+                let xk = x_new.get(r, k).unwrap_or(0.0);
+                let cjk = cov_beta.get(j, k).unwrap_or(0.0);
+                let term = xj * cjk * xk;
+                if !term.is_finite() {
+                    var_valid = false;
+                } else {
+                    var_eta += term;
+                    abs_sum += term.abs();
+                }
             }
         }
-        out.push((eta, var_eta.max(0.0).sqrt()));
+        let se_eta = if !var_valid || !var_eta.is_finite() {
+            f64::NAN
+        } else if var_eta < 0.0 {
+            if var_eta.abs() <= 64.0 * f64::EPSILON * abs_sum { 0.0 } else { f64::NAN }
+        } else {
+            var_eta.sqrt()
+        };
+        out.push((eta, se_eta));
     }
     Ok(out)
 }
@@ -669,13 +687,26 @@ pub fn predict_logistic_oos(
     Ok(eta_se
         .into_iter()
         .map(|(eta, se_eta)| {
-            let prob = logistic(eta);
+            let prob = if eta.is_finite() { logistic(eta) } else { f64::NAN };
+            let prob_ci = if eta.is_finite() && se_eta.is_finite() && se_eta > 0.0 {
+                let lo = logistic(eta - z_crit * se_eta);
+                let hi = logistic(eta + z_crit * se_eta);
+                if lo.is_finite() && hi.is_finite() && lo < hi && !values_equal_within_rounding(lo, hi) { (lo, hi) } else { (f64::NAN, f64::NAN) }
+            } else {
+                (f64::NAN, f64::NAN)
+            };
             LogisticOosPrediction {
                 eta,
                 se_eta,
                 probability: prob,
-                prob_ci: (logistic(eta - z_crit * se_eta), logistic(eta + z_crit * se_eta)),
-                predicted_class: if prob >= cutoff { 1.0 } else { 0.0 },
+                prob_ci,
+                predicted_class: if !prob.is_finite() {
+                    f64::NAN
+                } else if prob >= cutoff {
+                    1.0
+                } else {
+                    0.0
+                },
             }
         })
         .collect())
@@ -691,11 +722,16 @@ pub fn predict_poisson_oos(
     let eta_se = predict_glm_eta_se(x_new, beta, cov_beta)?;
     Ok(eta_se
         .into_iter()
-        .map(|(eta, se_eta)| PoissonOosPrediction {
-            eta,
-            se_eta,
-            rate: eta.clamp_or_lo(-500.0, 500.0).exp(),
-            rate_ci: ((eta - crit_val * se_eta).clamp_or_lo(-500.0, 500.0).exp(), (eta + crit_val * se_eta).clamp_or_lo(-500.0, 500.0).exp()),
+        .map(|(eta, se_eta)| {
+            let rate = if eta.is_finite() { eta.clamp_or_lo(-500.0, 500.0).exp() } else { f64::NAN };
+            let rate_ci = if eta.is_finite() && se_eta.is_finite() && se_eta > 0.0 && crit_val.is_finite() && crit_val > 0.0 {
+                let lo = (eta - crit_val * se_eta).clamp_or_lo(-500.0, 500.0).exp();
+                let hi = (eta + crit_val * se_eta).clamp_or_lo(-500.0, 500.0).exp();
+                if lo.is_finite() && hi.is_finite() && lo < hi && !values_equal_within_rounding(lo, hi) { (lo, hi) } else { (f64::NAN, f64::NAN) }
+            } else {
+                (f64::NAN, f64::NAN)
+            };
+            PoissonOosPrediction { eta, se_eta, rate, rate_ci }
         })
         .collect())
 }

@@ -713,3 +713,263 @@ fn glm_ratio_cis_omit_collapsed_unity_at_1e17_and_profile_ci_converges_with_dist
         );
     }
 }
+
+#[test]
+fn linear_glm_type_iii_mixed_magnitude_groups_do_not_overflow() {
+    use curvebook_doc::{GlmFamily, GlmSpec, VariableRole};
+
+    let run_groups = |ys: [f64; 9]| {
+        let groups = ["A", "A", "A", "B", "B", "B", "C", "C", "C"];
+        let mut mv = MultipleVariablesTable::new(2, 9).unwrap();
+        mv.variables[0].title = String::from("Y");
+        mv.variables[1].title = String::from("Group");
+        mv.variables[1].role = VariableRole::Categorical;
+        for i in 0..9 {
+            mv.variables[0].cells[i] = Cell::number(ys[i]);
+            mv.variables[1].cells[i] = Cell::text(groups[i]);
+        }
+        let sh = DataSheet::new(SheetId::new("lin-t3-mix"), "Mix T3", TableArchetype::MultipleVariables(mv)).unwrap();
+        run_analysis(
+            &sh,
+            &AnalysisSpec::new(
+                SheetId::new("lin-t3-mix-res"),
+                sh.id.clone(),
+                AnalysisKind::GeneralizedLinearModel(GlmSpec {
+                    family: GlmFamily::Linear,
+                    response_column: 0,
+                    predictor_columns: vec![1],
+                    ..Default::default()
+                }),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+
+    // Mixed 1e-160 / 0.1 / 0.2 and 1e-160 / 1e160 / 2e160 groups must not overflow reduced RSS.
+    let rs_small = run_groups([1e-160, 2e-160, 3e-160, 0.1, 0.1, 0.1, 0.2, 0.2, 0.2]);
+    let t3_small = tab_by_id(&rs_small, "glm-linear-type-iii").expect("mixed 1e-160/0.1 must emit Type III tab");
+    assert_eq!(t3_small.rows.len(), 1);
+    assert!(matches!(t3_small.rows[0][0], ResultCell::Number { value, .. } if value.is_finite() && value > 0.05));
+
+    let rs_huge = run_groups([1e-160, 2e-160, 3e-160, 1e160, 1e160, 1e160, 2e160, 2e160, 2e160]);
+    let t3_huge = tab_by_id(&rs_huge, "glm-linear-type-iii").expect("mixed 1e-160/1e160 must emit Type III tab");
+    assert_eq!(t3_huge.rows.len(), 1);
+
+    // Non-degenerate mixed scale where F is finite (~1e10) must produce exact finite F & P.
+    let rs_fin = run_groups([1e-6, 2e-6, 3e-6, 0.1, 0.1, 0.1, 0.2, 0.2, 0.2]);
+    let t3_fin = tab_by_id(&rs_fin, "glm-linear-type-iii").expect("mixed 1e-6/0.1 Type III tab");
+    assert!(matches!(t3_fin.rows[0][3], ResultCell::Number { value, .. } if value.is_finite() && value > 1e8));
+}
+
+#[test]
+fn linear_glm_type_iii_and_nested_comparison_guard_ulp_constant_y_and_scale_1e_170_1e160() {
+    use curvebook_doc::{FormulaTerm, GlmFamily, GlmSpec, ModelFormulaSpec, VariableRole};
+
+    let cell_num_val = |c: &ResultCell| match *c {
+        ResultCell::Number { value, .. } => value,
+        ref other => panic!("expected Number, got {other:?}"),
+    };
+    let cell_p_val = |c: &ResultCell| match *c {
+        ResultCell::PValue { raw, .. } => raw,
+        ref other => panic!("expected PValue, got {other:?}"),
+    };
+
+    // 1. 3-level categorical + 1-ULP-constant Y must emit F = 0, P = 1 on both Type III and Nested F.
+    let groups = ["G1", "G1", "G1", "G2", "G2", "G2", "G3", "G3", "G3"];
+    let y_ulp = [0.3, 0.3, 0.3, 0.1_f64 + 0.2_f64, 0.1_f64 + 0.2_f64, 0.1_f64 + 0.2_f64, 0.3, 0.3, 0.3];
+    let mut mv_ulp = MultipleVariablesTable::new(2, 9).unwrap();
+    mv_ulp.variables[0].title = String::from("Y");
+    mv_ulp.variables[1].title = String::from("Group");
+    mv_ulp.variables[1].role = VariableRole::Categorical;
+    for i in 0..9 {
+        mv_ulp.variables[0].cells[i] = Cell::number(y_ulp[i]);
+        mv_ulp.variables[1].cells[i] = Cell::text(groups[i]);
+    }
+    let sh_ulp = DataSheet::new(SheetId::new("lin-ulp-cat"), "ULP Cat", TableArchetype::MultipleVariables(mv_ulp)).unwrap();
+    let rs_ulp = run_analysis(
+        &sh_ulp,
+        &AnalysisSpec::new(
+            SheetId::new("lin-ulp-cat-res"),
+            sh_ulp.id.clone(),
+            AnalysisKind::GeneralizedLinearModel(GlmSpec {
+                family: GlmFamily::Linear,
+                response_column: 0,
+                predictor_columns: vec![1],
+                nested_comparison: Some(ModelFormulaSpec { include_intercept: true, terms: Vec::new() }),
+                ..Default::default()
+            }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let t3 = tab_by_id(&rs_ulp, "glm-linear-type-iii").expect("Type III tab");
+    assert_eq!(cell_num_val(&t3.rows[0][3]), 0.0, "1-ULP constant Y Type III F must be 0");
+    assert_eq!(cell_p_val(&t3.rows[0][4]), 1.0, "1-ULP constant Y Type III P must be 1");
+    assert_eq!(scalar_val(&rs_ulp, "Nested F"), Some(0.0), "1-ULP constant Y Nested F must be 0");
+    assert_eq!(scalar_val(&rs_ulp, "Nested P value"), Some(1.0), "1-ULP constant Y Nested P must be 1");
+    assert!(scalar_val(&rs_ulp, "Delta AICc (full - reduced)").is_none(), "constant Y Delta AICc must be omitted");
+
+    // 2. Scale equivariance of nested F, P, and Delta AICc at 1e-170 and 1e160.
+    let y_noisy = [2.1, 2.4, 1.9, 5.2, 4.8, 5.5, 8.9, 9.3, 8.7];
+    let x_cov = [1.0, 2.0, 3.0, 1.5, 2.5, 3.5, 1.2, 2.2, 3.2];
+    let run_nested_scale = |scale: f64| {
+        let mut mv = MultipleVariablesTable::new(3, 9).unwrap();
+        mv.variables[0].title = String::from("Y");
+        mv.variables[1].title = String::from("Group");
+        mv.variables[1].role = VariableRole::Categorical;
+        mv.variables[2].title = String::from("X");
+        for i in 0..9 {
+            mv.variables[0].cells[i] = Cell::number(y_noisy[i] * scale);
+            mv.variables[1].cells[i] = Cell::text(groups[i]);
+            mv.variables[2].cells[i] = Cell::number(x_cov[i]);
+        }
+        let sh = DataSheet::new(SheetId::new("lin-nest-sc"), "Nest Scale", TableArchetype::MultipleVariables(mv)).unwrap();
+        run_analysis(
+            &sh,
+            &AnalysisSpec::new(
+                SheetId::new("lin-nest-sc-res"),
+                sh.id.clone(),
+                AnalysisKind::GeneralizedLinearModel(GlmSpec {
+                    family: GlmFamily::Linear,
+                    response_column: 0,
+                    predictor_columns: vec![1, 2],
+                    nested_comparison: Some(ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(2)] }),
+                    ..Default::default()
+                }),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let base = run_nested_scale(1.0);
+    let base_f = scalar_val(&base, "Nested F").expect("base Nested F");
+    let base_p = scalar_val(&base, "Nested P value").expect("base Nested P");
+    let base_daicc = scalar_val(&base, "Delta AICc (full - reduced)").expect("base Delta AICc");
+    for scale in [1.0e-170_f64, 1.0e160_f64] {
+        let rs = run_nested_scale(scale);
+        let f = scalar_val(&rs, "Nested F").unwrap_or_else(|| panic!("scale={scale:e} missing Nested F"));
+        let p = scalar_val(&rs, "Nested P value").unwrap_or_else(|| panic!("scale={scale:e} missing Nested P"));
+        let daicc = scalar_val(&rs, "Delta AICc (full - reduced)").unwrap_or_else(|| panic!("scale={scale:e} missing Delta AICc"));
+        assert!((f - base_f).abs() <= 1e-10 * base_f.abs(), "scale={scale:e} Nested F {f} vs {base_f}");
+        assert!((p - base_p).abs() <= 1e-10 * base_p.abs().max(1e-12), "scale={scale:e} Nested P {p} vs {base_p}");
+        assert!((daicc - base_daicc).abs() <= 1e-10 * base_daicc.abs().max(1.0), "scale={scale:e} Delta AICc {daicc} vs {base_daicc}");
+    }
+}
+
+#[test]
+fn glm_oos_predictions_preserve_nan_cov_and_omit_clamped_zero_width_cis() {
+    use curvebook_doc::{GlmDispersionMode, GlmFamily, GlmSpec};
+    use curvebook_math::{ConfidenceLevel, DenseMatrix};
+    use curvebook_stats_regression::glm_ext::{predict_logistic_oos, predict_poisson_oos};
+
+    // 1. Direct predict_{logistic,poisson}_oos must preserve NaN covariance instead of turning NaN into SE = 0.
+    let x_q = DenseMatrix::from_row_major(1, 2, vec![1.0, 4.5]).unwrap();
+    let nan_cov = DenseMatrix::from_row_major(2, 2, vec![f64::NAN; 4]).unwrap();
+    let log_nan = predict_logistic_oos(&x_q, &[0.2, 0.5], &nan_cov, 0.5, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(log_nan[0].se_eta.is_nan(), "NaN cov must give se_eta = NaN, got {}", log_nan[0].se_eta);
+    assert!(log_nan[0].prob_ci.0.is_nan() && log_nan[0].prob_ci.1.is_nan(), "NaN cov must omit logistic OOS CI");
+    let pois_nan = predict_poisson_oos(&x_q, &[1.6, 0.0], &nan_cov, 1.96).unwrap();
+    assert!(pois_nan[0].se_eta.is_nan(), "NaN cov must give se_eta = NaN, got {}", pois_nan[0].se_eta);
+    assert!(pois_nan[0].rate_ci.0.is_nan() && pois_nan[0].rate_ci.1.is_nan(), "NaN cov must omit poisson OOS CI");
+
+    // 2. End-to-end QuasiPoisson & RobustSandwich on constant positive counts with OOS row omit SE (eta) and CI.
+    for mode in [GlmDispersionMode::QuasiPoisson, GlmDispersionMode::RobustSandwich] {
+        let mut mv = MultipleVariablesTable::new(2, 9).unwrap();
+        mv.variables[0].title = String::from("Y");
+        mv.variables[1].title = String::from("X");
+        for i in 0..8 {
+            mv.variables[0].cells[i] = Cell::number(5.0);
+            mv.variables[1].cells[i] = Cell::number((i + 1) as f64);
+        }
+        mv.variables[0].cells[8] = Cell::empty();
+        mv.variables[1].cells[8] = Cell::number(4.5);
+        let sh = DataSheet::new(SheetId::new("qp-oos-nan"), "QP OOS", TableArchetype::MultipleVariables(mv)).unwrap();
+        let rs = run_analysis(
+            &sh,
+            &AnalysisSpec::new(
+                SheetId::new("qp-oos-nan-res"),
+                sh.id.clone(),
+                AnalysisKind::GeneralizedLinearModel(GlmSpec {
+                    family: GlmFamily::Poisson,
+                    response_column: 0,
+                    predictor_columns: vec![1],
+                    dispersion_mode: mode,
+                    ..Default::default()
+                }),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let oos = tab_by_id(&rs, "glm-oos-predictions").expect("OOS tab");
+        assert_eq!(oos.rows[0][1], ResultCell::Empty, "{mode:?}: SE (eta) must be Empty on NaN cov");
+        assert_eq!(oos.rows[0][3], ResultCell::Empty, "{mode:?}: CI (count) must be Empty on NaN cov");
+    }
+
+    // 3. Distant-X OOS queries (x_new = 1e12) clamp both CI endpoints to the same cap -> omit zero-width CI.
+    // Use a 20-point dataset where beta_1 > 2.5 * SE(beta_1) so eta +/- z*SE both exceed +50 at x_new = 1e12.
+    let x_bin: Vec<f64> = (1..=20).map(f64::from).collect();
+    let y_bin = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+    let mut mv_log = MultipleVariablesTable::new(2, 22).unwrap();
+    mv_log.variables[0].title = String::from("Y");
+    mv_log.variables[1].title = String::from("X");
+    for i in 0..20 {
+        mv_log.variables[0].cells[i] = Cell::number(y_bin[i]);
+        mv_log.variables[1].cells[i] = Cell::number(x_bin[i]);
+    }
+    mv_log.variables[0].cells[20] = Cell::empty();
+    mv_log.variables[1].cells[20] = Cell::number(10.0);
+    mv_log.variables[0].cells[21] = Cell::empty();
+    mv_log.variables[1].cells[21] = Cell::number(1.0e12);
+    let sh_log = DataSheet::new(SheetId::new("log-oos-far"), "Log OOS Far", TableArchetype::MultipleVariables(mv_log)).unwrap();
+    let rs_log = run_analysis(
+        &sh_log,
+        &AnalysisSpec::new(
+            SheetId::new("log-oos-far-res"),
+            sh_log.id.clone(),
+            AnalysisKind::GeneralizedLinearModel(GlmSpec {
+                family: GlmFamily::Logistic,
+                response_column: 0,
+                predictor_columns: vec![1],
+                ..Default::default()
+            }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let oos_log = tab_by_id(&rs_log, "glm-oos-predictions").expect("logistic OOS tab");
+    assert!(matches!(oos_log.rows[0][3], ResultCell::ConfidenceInterval { .. }), "bulk logistic OOS CI stays finite");
+    assert_eq!(oos_log.rows[1][3], ResultCell::Empty, "clamped distant-X logistic OOS CI must be Empty");
+
+    let y_cnt = [2.0, 3.0, 4.0, 5.0, 7.0, 9.0, 12.0, 16.0, 21.0, 28.0];
+    let mut mv_pois = MultipleVariablesTable::new(2, 12).unwrap();
+    mv_pois.variables[0].title = String::from("Y");
+    mv_pois.variables[1].title = String::from("X");
+    for i in 0..10 {
+        mv_pois.variables[0].cells[i] = Cell::number(y_cnt[i]);
+        mv_pois.variables[1].cells[i] = Cell::number(x_bin[i]);
+    }
+    mv_pois.variables[0].cells[10] = Cell::empty();
+    mv_pois.variables[1].cells[10] = Cell::number(5.0);
+    mv_pois.variables[0].cells[11] = Cell::empty();
+    mv_pois.variables[1].cells[11] = Cell::number(1.0e12);
+    let sh_pois = DataSheet::new(SheetId::new("pois-oos-far"), "Pois OOS Far", TableArchetype::MultipleVariables(mv_pois)).unwrap();
+    let rs_pois = run_analysis(
+        &sh_pois,
+        &AnalysisSpec::new(
+            SheetId::new("pois-oos-far-res"),
+            sh_pois.id.clone(),
+            AnalysisKind::GeneralizedLinearModel(GlmSpec {
+                family: GlmFamily::Poisson,
+                response_column: 0,
+                predictor_columns: vec![1],
+                ..Default::default()
+            }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let oos_pois = tab_by_id(&rs_pois, "glm-oos-predictions").expect("poisson OOS tab");
+    assert!(matches!(oos_pois.rows[0][3], ResultCell::ConfidenceInterval { .. }), "bulk poisson OOS CI stays finite");
+    assert_eq!(oos_pois.rows[1][3], ResultCell::Empty, "clamped distant-X poisson OOS CI must be Empty");
+}

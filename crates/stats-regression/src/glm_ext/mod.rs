@@ -512,6 +512,7 @@ pub(crate) struct LinearOosCovInfo {
     pub(crate) cov_scaled: DenseMatrix,
     pub(crate) cov_sd_exp: i32,
     pub(crate) exact_fit: bool,
+    pub(crate) constant_response: bool,
 }
 
 pub(crate) fn multiple_linear_regression_weighted_with_cov_info(
@@ -553,7 +554,12 @@ pub(crate) fn multiple_linear_regression_weighted_with_cov_info(
     let mut core = solved.result;
     core.leverage.clone_from(&diagnostics.leverage);
     core.cooks_distance.clone_from(&diagnostics.cooks_distance);
-    let oos_cov = LinearOosCovInfo { cov_scaled: solved.cov_scaled, cov_sd_exp: solved.cov_sd_exp, exact_fit: solved.exact_fit };
+    let oos_cov = LinearOosCovInfo {
+        cov_scaled: solved.cov_scaled,
+        cov_sd_exp: solved.cov_sd_exp,
+        exact_fit: solved.exact_fit,
+        constant_response: solved.constant_response,
+    };
     Ok((LinearGlmExtendedResult { core, diagnostics, correlation_matrix, weights: solved.weights, dispersion_mode }, oos_cov))
 }
 

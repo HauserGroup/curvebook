@@ -44,6 +44,30 @@ fn pow2_scale_for_max(max_abs: f64) -> (f64, f64) {
     (scale, inv_scale)
 }
 
+#[inline]
+fn pow2_exp(scale: f64) -> i32 {
+    (((scale.to_bits() >> 52) & 0x7ff) as i32) - 1023
+}
+
+/// Multiply `v` by `2^exp` in balanced power-of-2 steps so extreme combined exponents
+/// (e.g. `Y ~ 1e160, X ~ 1e-150` -> `exp = 1030`) never overflow or underflow an
+/// intermediate scale factor when the true result fits in `f64`.
+fn scale_by_pow2_exp(mut v: f64, mut exp: i32) -> f64 {
+    if !v.is_finite() || v == 0.0 || exp == 0 {
+        return v;
+    }
+    while exp != 0 {
+        let step = if !(-1000..=1000).contains(&exp) { (exp / 2).clamp_or_lo(-1000, 1000) } else { exp };
+        let factor = f64::from_bits(((step + 1023) as u64) << 52);
+        v *= factor;
+        if !v.is_finite() || v == 0.0 {
+            break;
+        }
+        exp -= step;
+    }
+    v
+}
+
 /// Combine `m` scalar parameter estimates `estimates` (`Q_1..Q_m`) and corresponding
 /// within-imputation variances `variances` (`U_1..U_m`, i.e., `SE_k^2`) via Rubin's (1987)
 /// combination rules with optional Barnard–Rubin (1999) small-sample df adjustment.
@@ -108,11 +132,13 @@ fn rubin_pool_from_ses(
     }
 
     let m_f = m as f64;
+    let max_abs_q = estimates.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    let (q_scale, inv_q_scale) = pow2_scale_for_max(max_abs_q);
     let mut sum_q = NeumaierSum::new();
     for &q in estimates {
-        sum_q.add(q);
+        sum_q.add(q * inv_q_scale);
     }
-    let q_bar = sum_q.total() / m_f;
+    let q_bar = (sum_q.total() / m_f) * q_scale;
 
     let const_estimates = varies_only_by_rounding(estimates);
     let max_se = ses.iter().copied().fold(0.0_f64, f64::max);
@@ -778,15 +804,25 @@ fn pool_imputed_regression(
             });
             continue;
         }
-        let term_scale = if t_idx == 0 { y_scale } else { y_scale * pred_scales[t_idx - 1].1 };
+        let term_exp = if t_idx == 0 { pow2_exp(y_scale) } else { pow2_exp(y_scale) + pow2_exp(pred_scales[t_idx - 1].1) };
         let mut qs = Vec::with_capacity(m);
         let mut ses = Vec::with_capacity(m);
         for fit in &fits {
             let term = &fit.terms[t_idx];
-            qs.push(term.estimate * term_scale);
-            ses.push(term.se * term_scale);
+            qs.push(term.estimate);
+            ses.push(term.se);
         }
-        pooled.push(rubin_pool_from_ses(name.clone(), &qs, &ses, Some(complete_df), config.confidence)?);
+        let mut est = rubin_pool_from_ses(name.clone(), &qs, &ses, Some(complete_df), config.confidence)?;
+        if term_exp != 0 {
+            let var_exp = term_exp.saturating_mul(2);
+            est.estimate = scale_by_pow2_exp(est.estimate, term_exp);
+            est.pooled_se = scale_by_pow2_exp(est.pooled_se, term_exp);
+            est.ci = (scale_by_pow2_exp(est.ci.0, term_exp), scale_by_pow2_exp(est.ci.1, term_exp));
+            est.within_variance = scale_by_pow2_exp(est.within_variance, var_exp);
+            est.between_variance = scale_by_pow2_exp(est.between_variance, var_exp);
+            est.total_variance = scale_by_pow2_exp(est.total_variance, var_exp);
+        }
+        pooled.push(est);
     }
     Ok(Some(pooled))
 }

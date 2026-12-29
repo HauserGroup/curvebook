@@ -14,6 +14,7 @@ use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::roots::{RootOptions, brent_root};
 use curvebook_math::sum::NeumaierSum;
 
+use crate::solver::fit::dataset_is_x_saturated_or_constant_y;
 use crate::solver::layout::{ParamBinding, ParameterLayout};
 use crate::solver::lm::{fd_step_size, mat_get};
 use crate::solver::results::{InferenceAvailability, InterpolatedUnknown, SolverConfig};
@@ -784,10 +785,12 @@ pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: 
         };
     };
 
+    let x_saturated_or_const = dataset_is_x_saturated_or_constant_y(&ds.points, layout, ds_local_idx);
     let ((ci_lower, ci_upper), (pred_lower, pred_upper)) = if inference_availability.is_available()
         && let Some(cov_u) = cov_unscaled
         && t_crit.is_finite()
         && sigma.is_finite()
+        && (sigma > 0.0 || !x_saturated_or_const)
     {
         let band_lo = scan_lo.min(x_hat - xb.span);
         let band_hi = scan_hi.max(x_hat + xb.span);
@@ -857,6 +860,8 @@ pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: 
             (CiBound::Open, CiBound::Open)
         };
         (band_crossing_interval_tabulated(&scan_ctx, mean_lo_val, mean_hi_val, &mut eval_mean_se), pred_bounds)
+    } else if inference_availability.is_available() && x_saturated_or_const && (cov_unscaled.is_none() || (sigma.is_finite() && sigma <= 0.0)) {
+        ((CiBound::Unavailable, CiBound::Unavailable), (CiBound::Unavailable, CiBound::Unavailable))
     } else {
         ((CiBound::Open, CiBound::Open), (CiBound::Open, CiBound::Open))
     };
@@ -926,6 +931,7 @@ pub(in crate::solver) fn interpolate_y_from_x(ctx: &InterpolateCtx<'_>, row: usi
             inference_availability,
         };
     };
+    let x_saturated_or_const = dataset_is_x_saturated_or_constant_y(&ds.points, layout, ds_local_idx);
     let ((ci_lower, ci_upper), (pred_lower, pred_upper)) = if inference_availability.is_available()
         && let Some(cov_u) = cov_unscaled
         && t_crit.is_finite()
@@ -964,6 +970,8 @@ pub(in crate::solver) fn interpolate_y_from_x(ctx: &InterpolateCtx<'_>, row: usi
         } else {
             ((CiBound::Open, CiBound::Open), (CiBound::Open, CiBound::Open))
         }
+    } else if inference_availability.is_available() && (x_saturated_or_const || (sigma.is_finite() && sigma <= 0.0)) {
+        ((CiBound::Unavailable, CiBound::Unavailable), (CiBound::Unavailable, CiBound::Unavailable))
     } else {
         ((CiBound::Open, CiBound::Open), (CiBound::Open, CiBound::Open))
     };

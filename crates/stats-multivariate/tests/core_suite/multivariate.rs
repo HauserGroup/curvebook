@@ -1103,3 +1103,68 @@ fn correlation_ulp_constant_all_excluded_and_pca_pcr_extreme_scales() {
         assert_approx_eq(se1 * (xs / ys), base_se1, 1e-8, 1e-8, &format!("{tag} PCR predictor scaled SE"));
     }
 }
+
+#[test]
+fn pca_and_pcr_collinear_zero_signal_filters_null_space_svd_dust() {
+    use curvebook_doc::{AnalysisKind, MultivariateSpec, PcaRetentionRule};
+    use curvebook_math::DenseMatrix;
+
+    // Exact rank-1 collinear predictors X2 = 0.3 * X1 with strictly orthogonal zero-signal Y.
+    let x1 = [1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let x2: Vec<f64> = x1.iter().map(|&v| 0.3 * v).collect();
+    let y = [5.0_f64, -1.0, -4.0, -4.0, -1.0, 5.0];
+    let flat_x: Vec<f64> = x1.iter().zip(&x2).flat_map(|(&a, &b)| [a, b]).collect();
+    let x_mat = DenseMatrix::from_row_major(6, 2, flat_x).unwrap();
+    let labels = vec![String::from("X1"), String::from("X2")];
+
+    for standardize in [true, false] {
+        let pca = pca_analysis(&x_mat, &labels, standardize, None).unwrap();
+        assert_eq!(pca.eigenvalues[1], 0.0, "standardize={standardize}: null-space eigenvalue must be 0");
+        assert_eq!(pca.variance_proportion[1], 0.0, "standardize={standardize}: null-space variance proportion must be 0");
+        assert!(pca.scores.iter().all(|row| row[1] == 0.0), "standardize={standardize}: null-space PC2 scores must be 0");
+
+        let mv = mv_num_sheet(&format!("pcr-collinear-null-{standardize}"), &[("X1", &x1), ("X2", &x2), ("Y", &y)]);
+        let res = run_kind(
+            &mv,
+            AnalysisKind::Multivariate(MultivariateSpec::Pca {
+                standardize,
+                parallel_analysis_seed: None,
+                pcr_outcome_column: Some(2),
+                retention_rule: PcaRetentionRule::SelectAll,
+                emit_extra_matrices: false,
+            }),
+        )
+        .unwrap();
+
+        let summary = tab_by_id(&res, "pcr-summary");
+        let cell_val = |cell: &curvebook_doc::ResultCell| match cell {
+            curvebook_doc::ResultCell::Number { value, .. } => Some(*value),
+            curvebook_doc::ResultCell::Integer(v) => Some(*v as f64),
+            curvebook_doc::ResultCell::PValue { raw, .. } => Some(*raw),
+            _ => None,
+        };
+        let get_sum = |needle: &str| {
+            summary
+                .row_labels
+                .iter()
+                .zip(&summary.rows)
+                .find(|(lbl, _)| lbl.as_str() == needle)
+                .and_then(|(_, row)| cell_val(&row[0]))
+                .unwrap_or_else(|| panic!("missing summary row {needle}"))
+        };
+        assert_eq!(get_sum("Retained components (k)"), 1.0, "standardize={standardize}: null-space PC2 must not be retained in PCR");
+        assert!(get_sum("R squared") < 1e-12, "standardize={standardize}: zero-signal collinear PCR fabricated R²={}", get_sum("R squared"));
+        let f_p = get_sum("F P value");
+        assert!(f_p > 0.99, "standardize={standardize}: zero-signal collinear PCR fabricated spurious P={f_p}");
+
+        let pred = tab_by_id(&res, "pcr-predictors");
+        for idx in [1_usize, 2_usize] {
+            let est = pred.rows[idx][0].as_f64().expect("finite predictor estimate");
+            let se = pred.rows[idx][1].as_f64().expect("finite predictor SE");
+            let p_pred = cell_val(&pred.rows[idx][3]).expect("finite predictor P");
+            assert!(est.abs() < 1e-10, "standardize={standardize}: predictor {idx} fabricated huge slope {est:e}");
+            assert!(se > 0.0 && se.is_finite(), "standardize={standardize}: predictor {idx} SE invalid: {se}");
+            assert!(p_pred > 0.99, "standardize={standardize}: predictor {idx} fabricated spurious P={p_pred}");
+        }
+    }
+}

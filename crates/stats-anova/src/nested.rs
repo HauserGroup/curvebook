@@ -12,7 +12,7 @@ use curvebook_math::dist::f_sf;
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 
-use crate::effect_sizes::{clamp_ss_roundoff, constant_response, f_ratio_p, pow2_scale_exp, scale_pow2};
+use crate::effect_sizes::{clamp_ss_roundoff, constant_response, f_ratio_p, pow2_scale_exp, scale_pow2, scaled_diff, scaled_weighted_mean};
 use crate::factorial::checked_dense_vec;
 use crate::reml::{RemlContrastCore, fit_random_intercept_reml_with_method_and_core};
 use crate::results::NestedAnovaResult;
@@ -107,42 +107,42 @@ pub(crate) fn nested_one_way_anova_with_reml_status(
     }
 
     let mut sub_moments = Vec::with_capacity(n_subclusters);
-    let mut group_mean_acc = vec![NeumaierSum::new(); g_count];
-    let mut grand_mean_acc = NeumaierSum::new();
-    let total_obs_f = total_obs as f64;
     let mut data_max_abs = 0.0_f64;
-    for (g_idx, reps) in &subcluster_data {
+    for (_, reps) in &subcluster_data {
         let m = SummaryMoments::from_slice(reps)?;
         for &v in reps {
             data_max_abs = data_max_abs.max(v.abs());
         }
-        let n_ij = reps.len() as f64;
-        group_mean_acc[*g_idx].add((n_ij / (group_n[*g_idx] as f64)) * m.mean);
-        grand_mean_acc.add((n_ij / total_obs_f) * m.mean);
         sub_moments.push(m);
     }
-    let grand_mean = grand_mean_acc.total();
-    let group_means: Vec<f64> = group_mean_acc.iter().map(NeumaierSum::total).collect();
+    let grand_mean = scaled_weighted_mean(subcluster_data.iter().zip(&sub_moments).map(|((_, reps), m)| (reps.len() as f64, m.mean)));
+    let group_means: Vec<f64> = (0..g_count)
+        .map(|g| {
+            scaled_weighted_mean(
+                subcluster_data.iter().zip(&sub_moments).filter(|((g_idx, _), _)| *g_idx == g).map(|((_, reps), m)| (reps.len() as f64, m.mean)),
+            )
+        })
+        .collect();
 
     let mut max_dev = 0.0_f64;
     for &gm in &group_means {
-        max_dev = max_dev.max((gm - grand_mean).abs());
+        max_dev = max_dev.max((0.5 * gm - 0.5 * grand_mean).abs() * 2.0);
     }
     for ((g_idx, _), m) in subcluster_data.iter().zip(sub_moments.iter()) {
         let (s_m, m2_m) = m.scaled_m2();
-        max_dev = max_dev.max((m.mean - group_means[*g_idx]).abs());
+        max_dev = max_dev.max((0.5 * m.mean - 0.5 * group_means[*g_idx]).abs() * 2.0);
         if m2_m > 0.0 {
             max_dev = max_dev.max(s_m * m2_m.sqrt());
         }
     }
-    let exp = pow2_scale_exp(max_dev);
+    let exp = if max_dev.is_finite() { pow2_scale_exp(max_dev) } else { 1023 };
 
     let mut ss_groups = NeumaierSum::new();
     let mut ss_sub = NeumaierSum::new();
     let mut ss_err = NeumaierSum::new();
 
     for (g_idx, &g_mean) in group_means.iter().enumerate() {
-        let d = scale_pow2(g_mean - grand_mean, -exp);
+        let d = scaled_diff(g_mean, grand_mean, exp);
         ss_groups.add((group_n[g_idx] as f64) * d * d);
     }
 
@@ -155,7 +155,7 @@ pub(crate) fn nested_one_way_anova_with_reml_status(
     for (cid, ((g_idx, reps), m)) in subcluster_data.iter().zip(sub_moments.iter()).enumerate() {
         let g_mean = group_means[*g_idx];
         let n_ij = reps.len() as f64;
-        let d_sub = scale_pow2(m.mean - g_mean, -exp);
+        let d_sub = scaled_diff(m.mean, g_mean, exp);
         ss_sub.add(n_ij * d_sub * d_sub);
         let (s_m, m2_m) = m.scaled_m2();
         if m2_m > 0.0 {

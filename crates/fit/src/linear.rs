@@ -464,6 +464,20 @@ fn tiny_axis_scale(vals: &[f64], extra: f64) -> f64 {
     }
 }
 
+/// Compute `val * (x_scale / y_scale)` without overflowing intermediate products when both axis
+/// scales are large (e.g. `2^1000` on subnormal inputs).
+fn apply_axis_scale_ratio(val: f64, x_scale: f64, y_scale: f64) -> f64 {
+    let ratio = x_scale / y_scale;
+    if ratio.is_finite() && ratio > 0.0 {
+        let prod = val * ratio;
+        if prod.is_finite() || val == 0.0 {
+            return prod;
+        }
+    }
+    let by_y = (val / y_scale) * x_scale;
+    if by_y.is_finite() { by_y } else { (val * x_scale) / y_scale }
+}
+
 fn fit_ols_core(points: &[DataPoint], fixed_point: Option<(f64, f64)>) -> Result<OlsFitCore, FitError> {
     if let Some((x0, y0)) = fixed_point
         && (!x0.is_finite() || !y0.is_finite())
@@ -484,7 +498,9 @@ fn fit_ols_core(points: &[DataPoint], fixed_point: Option<(f64, f64)>) -> Result
     let LinearMoments {
         slope,
         intercept,
-        se_slope_factor,
+        slope_s,
+        intercept_s,
+        se_slope_scaled_factor,
         se_intercept_factor,
         x_scale,
         y_scale,
@@ -508,10 +524,18 @@ fn fit_ols_core(points: &[DataPoint], fixed_point: Option<(f64, f64)>) -> Result
     let mut rss_s_acc = NeumaierSum::new();
     let mut residuals = Vec::with_capacity(series.xs.len());
     let mut raw_res = Vec::with_capacity(series.xs.len());
+    let scaled_axes = x_scale != 1.0 || y_scale != 1.0;
     for ((&x, &y), &w) in series.xs.iter().zip(series.ys.iter()).zip(series.ns.iter()) {
         let pred = intercept + slope * x;
-        let res = if constant_y && (y - pred).abs() <= 16.0 * f64::EPSILON * y.abs().max(pred.abs()) { 0.0 } else { y - pred };
-        let res_s = res * y_scale;
+        let (res, res_s) = if scaled_axes {
+            let y_s = y * y_scale;
+            let pred_s = intercept_s + slope_s * (x * x_scale);
+            let rs = if constant_y && (y_s - pred_s).abs() <= 16.0 * f64::EPSILON * y_s.abs().max(pred_s.abs()) { 0.0 } else { y_s - pred_s };
+            (rs / y_scale, rs)
+        } else {
+            let r = if constant_y && (y - pred).abs() <= 16.0 * f64::EPSILON * y.abs().max(pred.abs()) { 0.0 } else { y - pred };
+            (r, r)
+        };
         rss_s_acc.add(w * res_s * res_s);
         raw_res.push(res);
         residuals.push(LinearResidual { x, y, predicted: pred, residual: res });
@@ -519,10 +543,11 @@ fn fit_ols_core(points: &[DataPoint], fixed_point: Option<(f64, f64)>) -> Result
     rss_s_acc.add((series.ss_within * y_scale) * y_scale);
     let rss_scaled = rss_s_acc.total().max(0.0);
     let rss = (rss_scaled / y_scale) / y_scale;
-    let sy_x = (rss_scaled / (df_res as f64)).sqrt() / y_scale;
+    let sy_x_scaled = (rss_scaled / (df_res as f64)).sqrt();
+    let sy_x = sy_x_scaled / y_scale;
     let zero_resid_var = rss_scaled == 0.0;
-    let se_slope = if zero_resid_var { f64::NAN } else { sy_x * se_slope_factor };
-    let se_intercept = if zero_resid_var { f64::NAN } else { sy_x * se_intercept_factor };
+    let se_slope = if zero_resid_var { f64::NAN } else { apply_axis_scale_ratio(sy_x_scaled * se_slope_scaled_factor, x_scale, y_scale) };
+    let se_intercept = if zero_resid_var { f64::NAN } else { (sy_x_scaled * se_intercept_factor) / y_scale };
     if ![slope, intercept, s_xx, s_yy, s_xx_scaled, s_yy_scaled, s_xy_scaled, rss, rss_scaled, sy_x].into_iter().all(f64::is_finite)
         || (!zero_resid_var && (!se_slope.is_finite() || !se_intercept.is_finite()))
     {
@@ -864,7 +889,9 @@ pub fn interpolate_x_from_y(
 struct LinearMoments {
     slope: f64,
     intercept: f64,
-    se_slope_factor: f64,
+    slope_s: f64,
+    intercept_s: f64,
+    se_slope_scaled_factor: f64,
     se_intercept_factor: f64,
     x_scale: f64,
     y_scale: f64,
@@ -942,20 +969,26 @@ fn fit_with_intercept(xs: &[f64], ys: &[f64], ns: &[f64], n_total: usize, ss_wit
     let s_yy_scaled = s_yy_between + (ss_within * y_scale) * y_scale;
     let s_xy_scaled = if constant { 0.0 } else { xy_acc.total() - (dx_tot * dy_tot) / nf };
     let slope_s = if constant { 0.0 } else { s_xy_scaled / s_xx_scaled };
-    let slope = if constant { 0.0 } else { (slope_s * x_scale) / y_scale };
-    let intercept = if constant { y_mean_raw } else { (y_mean_s - slope_s * x_mean_s) / y_scale };
-    let se_slope_factor = x_scale / s_xx_scaled.sqrt();
+    let intercept_s = if constant { y_mean_s } else { y_mean_s - slope_s * x_mean_s };
+    let slope = if constant { 0.0 } else { apply_axis_scale_ratio(slope_s, x_scale, y_scale) };
+    let intercept = if constant { y_mean_raw } else { intercept_s / y_scale };
+    let se_slope_scaled_factor = 1.0 / s_xx_scaled.sqrt();
     let se_intercept_factor = (1.0 / nf + (x_mean_s * x_mean_s) / s_xx_scaled).sqrt();
     let s_xx = (s_xx_scaled / x_scale) / x_scale;
     let s_yy = (s_yy_scaled / y_scale) / y_scale;
     let x_mean = x_mean_s / x_scale;
-    if ![s_xx, s_yy, s_xx_scaled, s_yy_scaled, s_xy_scaled, slope, intercept, se_slope_factor, se_intercept_factor].into_iter().all(f64::is_finite) {
+    if ![s_xx, s_yy, s_xx_scaled, s_yy_scaled, s_xy_scaled, slope, intercept, se_slope_scaled_factor, se_intercept_factor]
+        .into_iter()
+        .all(f64::is_finite)
+    {
         return Err(FitError::InvalidParameter { name: "data", reason: String::from("linear regression moments overflowed f64 range") });
     }
     Ok(LinearMoments {
         slope,
         intercept,
-        se_slope_factor,
+        slope_s,
+        intercept_s,
+        se_slope_scaled_factor,
         se_intercept_factor,
         x_scale,
         y_scale,
@@ -998,19 +1031,26 @@ fn fit_through_fixed_point(xs: &[f64], ys: &[f64], ns: &[f64], ss_within: f64, x
     if s_xx_scaled <= 0.0 || !s_xx_scaled.is_finite() {
         return Err(FitError::InvalidParameter { name: "x", reason: String::from("sum of (X - X0)^2 must be positive for fixed-point regression") });
     }
-    let slope = ((s_xy_scaled / s_xx_scaled) * x_scale) / y_scale;
-    let intercept = y0 - slope * x0;
-    let se_slope_factor = x_scale / s_xx_scaled.sqrt();
-    let se_intercept_factor = x0.abs() * se_slope_factor;
+    let slope_s = s_xy_scaled / s_xx_scaled;
+    let intercept_s = y0_s - slope_s * x0_s;
+    let slope = apply_axis_scale_ratio(slope_s, x_scale, y_scale);
+    let intercept = if x_scale != 1.0 || y_scale != 1.0 { intercept_s / y_scale } else { y0 - slope * x0 };
+    let se_slope_scaled_factor = 1.0 / s_xx_scaled.sqrt();
+    let se_intercept_factor = x0_s.abs() * se_slope_scaled_factor;
     let s_xx = (s_xx_scaled / x_scale) / x_scale;
     let s_yy = (s_yy_scaled / y_scale) / y_scale;
-    if ![s_xx, s_yy, s_xx_scaled, s_yy_scaled, s_xy_scaled, slope, intercept, se_slope_factor, se_intercept_factor].into_iter().all(f64::is_finite) {
+    if ![s_xx, s_yy, s_xx_scaled, s_yy_scaled, s_xy_scaled, slope, intercept, se_slope_scaled_factor, se_intercept_factor]
+        .into_iter()
+        .all(f64::is_finite)
+    {
         return Err(FitError::InvalidParameter { name: "data", reason: String::from("fixed-point linear regression moments overflowed f64 range") });
     }
     Ok(LinearMoments {
         slope,
         intercept,
-        se_slope_factor,
+        slope_s,
+        intercept_s,
+        se_slope_scaled_factor,
         se_intercept_factor,
         x_scale,
         y_scale,
@@ -1119,9 +1159,21 @@ struct InverseQuadraticContext {
 impl InverseQuadraticContext {
     fn from_fit(fit: &OlsFitCore, t_crit: f64, origin: bool) -> Self {
         let sqrt_sxx = if fit.s_xx_scaled > 0.0 && fit.s_xx_scaled.is_finite() { fit.s_xx_scaled.sqrt() / fit.x_scale } else { 0.0 };
-        let g = if fit.slope != 0.0 && fit.slope.is_finite() && sqrt_sxx > 0.0 && fit.sy_x.is_finite() && t_crit.is_finite() {
-            let ratio = (t_crit * fit.sy_x) / (fit.slope.abs() * sqrt_sxx);
-            ratio * ratio
+        let g = if fit.slope != 0.0
+            && fit.slope.is_finite()
+            && fit.s_xx_scaled > 0.0
+            && fit.s_xx_scaled.is_finite()
+            && fit.sy_x.is_finite()
+            && t_crit.is_finite()
+        {
+            if fit.rss_scaled == 0.0 {
+                0.0
+            } else if fit.se_slope.is_finite() {
+                let ratio = (t_crit * fit.se_slope) / fit.slope.abs();
+                ratio * ratio
+            } else {
+                f64::INFINITY
+            }
         } else {
             f64::INFINITY
         };
@@ -1148,7 +1200,8 @@ fn solve_inverse_quadratic(ctx: &InverseQuadraticContext, y0: f64, x_hat: f64, k
         || !x_hat.is_finite()
         || ctx.slope == 0.0
         || !ctx.slope.is_finite()
-        || ctx.s_xx <= 0.0
+        || ctx.s_xx_scaled <= 0.0
+        || !ctx.s_xx_scaled.is_finite()
         || !ctx.sy_x.is_finite()
         || !ctx.t_crit.is_finite()
         || ctx.t_crit < 0.0
@@ -1180,7 +1233,8 @@ fn solve_inverse_quadratic(ctx: &InverseQuadraticContext, y0: f64, x_hat: f64, k
 fn solve_inverse_g_lt_1(ctx: &InverseQuadraticContext, d: f64, k0: f64) -> InverseIntervalSet {
     let one_minus_g = 1.0 - ctx.g;
     let x_mid = ctx.x_center + d / one_minus_g;
-    let rad = (one_minus_g * k0).max(0.0).sqrt().hypot(d / ctx.sqrt_sxx);
+    let d_over_sqrt_sxx = if ctx.x_scale != 1.0 { (d * ctx.x_scale) / ctx.s_xx_scaled.sqrt() } else { d / ctx.sqrt_sxx };
+    let rad = (one_minus_g * k0).max(0.0).sqrt().hypot(d_over_sqrt_sxx);
     let half = ctx.t_crit * ctx.sy_x * rad / (ctx.slope.abs() * one_minus_g);
     let lo = x_mid - half;
     let hi = x_mid + half;
@@ -1442,7 +1496,7 @@ pub fn compare_linear_lines_at_alpha(datasets: &[&[DataPoint]], force_through_or
         return Err(FitError::InvalidParameter { name: "data", reason: String::from("pooled linear moments are degenerate or overflowed") });
     }
     let pooled_slope_s = s_xy_pool / s_xx_pool;
-    let pooled_slope = (pooled_slope_s * x_scale) / y_scale;
+    let pooled_slope = apply_axis_scale_ratio(pooled_slope_s, x_scale, y_scale);
     if !pooled_slope_s.is_finite() || !pooled_slope.is_finite() {
         return Err(FitError::InvalidParameter { name: "data", reason: String::from("pooled slope overflowed f64 range") });
     }

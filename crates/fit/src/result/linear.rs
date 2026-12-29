@@ -206,7 +206,7 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
             format!("{conf_pct}% CI X-intercept"),
             fits.iter().map(|(_, _, f, _)| {
                 let (lo, hi) = f.x_intercept_ci.to_ci_bounds();
-                ci_bounds_cell(lo, hi)
+                linear_ci_cell(f.sy_x, lo, hi)
             }),
         );
     if lin_spec.standard_addition {
@@ -215,7 +215,7 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
             format!("{conf_pct}% CI Unknown concentration"),
             fits.iter().map(|(_, _, f, _)| {
                 let (lo, hi) = f.standard_addition_ci.unwrap_or(InverseIntervalSet::Undefined).to_ci_bounds();
-                ci_bounds_cell(lo, hi)
+                linear_ci_cell(f.sy_x, lo, hi)
             }),
         );
     }
@@ -305,8 +305,8 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
                     [
                         num_cell(item.input_value),
                         num_cell(item.estimate),
-                        ResultCell::ConfidenceInterval { lower: item.ci_lower, upper: item.ci_upper },
-                        ResultCell::ConfidenceInterval { lower: to_ci_bound(item.pred_lower), upper: to_ci_bound(item.pred_upper) },
+                        linear_ci_cell(f.sy_x, item.ci_lower, item.ci_upper),
+                        linear_ci_cell(f.sy_x, to_ci_bound(item.pred_lower), to_ci_bound(item.pred_upper)),
                     ],
                 );
             }
@@ -317,8 +317,8 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
                     [
                         num_cell(item.input_value),
                         num_cell(item.estimate),
-                        ResultCell::ConfidenceInterval { lower: item.ci_lower, upper: item.ci_upper },
-                        ResultCell::ConfidenceInterval { lower: to_ci_bound(item.pred_lower), upper: to_ci_bound(item.pred_upper) },
+                        linear_ci_cell(f.sy_x, item.ci_lower, item.ci_upper),
+                        linear_ci_cell(f.sy_x, to_ci_bound(item.pred_lower), to_ci_bound(item.pred_upper)),
                     ],
                 );
             }
@@ -344,6 +344,14 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
     result.observation_accounting = Some(accounting);
     result.status = ResultStatus::UpToDate;
     Ok(result)
+}
+
+/// Omit zero-width or zero-residual confidence/prediction intervals on sheet tabs while keeping
+/// the underlying exact-fit [`InverseIntervalSet`] contract intact.
+fn linear_ci_cell(sy_x: f64, lower: CiBound, upper: CiBound) -> ResultCell {
+    let zero_resid = !sy_x.is_finite() || sy_x <= 0.0;
+    let degenerate_finite = matches!((lower, upper), (CiBound::Finite(lo), CiBound::Finite(hi)) if !lo.is_finite() || !hi.is_finite() || lo >= hi);
+    if zero_resid || degenerate_finite { ci_bounds_cell(CiBound::Unavailable, CiBound::Unavailable) } else { ci_bounds_cell(lower, upper) }
 }
 
 fn prepare_linear_datasets(

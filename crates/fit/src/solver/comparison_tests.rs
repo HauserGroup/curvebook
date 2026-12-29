@@ -771,3 +771,100 @@ fn pass2_tiny_scale_lof_pooled_wls_comparisons_contrasts_and_poly_guards() {
     let f_row_idx = cmp_tab.row_labels.iter().position(|l| l == "F (DFn, DFd)").expect("F row");
     assert!(!matches!(&cmp_tab.rows[f_row_idx][0], curvebook_doc::ResultCell::Text(s) if s.to_ascii_lowercase().contains("inf")));
 }
+
+#[test]
+fn nonlinear_two_distinct_x_exact_fit_omits_zero_width_inverse_and_param_cis() {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, Cell, CiBound, DataSheet, NonlinearFitSpec, ResultCell, SubcolumnMode, TableArchetype, XyTable};
+    use curvebook_fit_models::types::UnknownResponse;
+
+    let straight = get_builtin_model("straight_line").unwrap();
+    let hooks = HookContext::default();
+
+    // Pass-3 Blind F57: 2-distinct-X zero-residual fits (both dyadic and non-dyadic Y) must not
+    // emit zero-width `[x_hat, x_hat]` inverse CI/PI or zero-width parameter CIs.
+    for (tag, ys, target_y, expected_x) in
+        [("dyadic", [5.0_f64, 5.0, 5.0, 5.0, 10.0], 7.5_f64, 5e11_f64), ("non_dyadic", [0.1_f64, 0.1, 0.1, 0.1, 0.3], 0.2_f64, 5e11_f64)]
+    {
+        let ds = [DatasetSeries {
+            data_set_index: 0,
+            label: tag.to_owned(),
+            points: [0.0, 0.0, 0.0, 0.0, 1e12].into_iter().zip(ys).map(|(x, y)| DataPoint::xy(x, y)).collect(),
+            unknowns_y: vec![UnknownResponse::Single((5, target_y))],
+            unknowns_x: vec![(6, 5e11)],
+            is_pre_summarized: false,
+            column_title_value: None,
+        }];
+        for compute_profile_ci in [true, false] {
+            let cfg = SolverConfig { interpolate_unknowns: true, compute_profile_ci, ..SolverConfig::default() };
+            let fit = fit_nonlinear(straight.as_ref(), &ds, &hooks, &cfg).unwrap();
+            assert_eq!(fit.interpolated_x.len(), 1);
+            let ix = &fit.interpolated_x[0];
+            assert!(
+                ix.output_estimate.is_finite() && ((ix.output_estimate - expected_x).abs() / expected_x) < 1e-9,
+                "{tag} profile={compute_profile_ci}: expected x_hat ~ {expected_x}, got {}",
+                ix.output_estimate
+            );
+            assert_eq!((ix.ci_lower, ix.ci_upper), (CiBound::Unavailable, CiBound::Unavailable), "{tag} profile={compute_profile_ci} inverse CI");
+            assert_eq!((ix.pred_lower, ix.pred_upper), (CiBound::Unavailable, CiBound::Unavailable), "{tag} profile={compute_profile_ci} inverse PI");
+            let iy = &fit.interpolated_y[0];
+            assert_eq!((iy.ci_lower, iy.ci_upper), (CiBound::Unavailable, CiBound::Unavailable), "{tag} profile={compute_profile_ci} forward CI");
+            for p in &fit.parameters {
+                assert!(p.se.is_nan(), "{tag} profile={compute_profile_ci} param {} SE must be NaN, got {}", p.name, p.se);
+                assert_eq!(
+                    (p.ci_lower, p.ci_upper),
+                    (CiBound::Unavailable, CiBound::Unavailable),
+                    "{tag} profile={compute_profile_ci} param {} CI must be Unavailable",
+                    p.name
+                );
+            }
+        }
+    }
+
+    // End-to-end ResultSheet for the 2-distinct-X exact dataset emits zero zero-width CI cells.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 7).unwrap();
+    for (r, (x, y)) in [(0.0, 5.0), (0.0, 5.0), (0.0, 5.0), (0.0, 5.0), (1e12, 10.0)].into_iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    xy.data_sets[0].cells[5][0] = Cell::number(7.5);
+    xy.x_cells[6][0] = Cell::number(5e11);
+    let sheet = DataSheet::new("nl-f57", "F57", TableArchetype::Xy(xy)).unwrap();
+    for profile_ci in [true, false] {
+        let mut nl = NonlinearFitSpec::new("straight_line");
+        nl.interpolate_unknowns = true;
+        nl.profile_likelihood_ci = profile_ci;
+        let spec = AnalysisSpec::new("a-f57", "nl-f57", AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
+        let rs = crate::execute_nonlinear_analysis(&spec, &nl, &sheet, &hooks).unwrap();
+        for tab in &rs.tabs {
+            for row in &tab.rows {
+                for cell in row {
+                    if let ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) } = *cell {
+                        assert!(lo < hi, "tab `{}` profile={profile_ci} emitted zero-width CI [{lo}, {hi}]", tab.id);
+                    }
+                }
+            }
+        }
+    }
+
+    // Positive control: 2 distinct X levels WITH genuine replicate noise still compute positive-width CIs.
+    let noisy_ds = [DatasetSeries {
+        data_set_index: 0,
+        label: "Noisy2X".to_owned(),
+        points: [0.0, 0.0, 0.0, 0.0, 1e12].into_iter().zip([4.8, 5.2, 4.9, 5.1, 10.0]).map(|(x, y)| DataPoint::xy(x, y)).collect(),
+        unknowns_y: vec![UnknownResponse::Single((5, 7.5))],
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    }];
+    let noisy_fit = fit_nonlinear(
+        straight.as_ref(),
+        &noisy_ds,
+        &hooks,
+        &SolverConfig { interpolate_unknowns: true, compute_profile_ci: false, ..SolverConfig::default() },
+    )
+    .unwrap();
+    assert!(
+        matches!((noisy_fit.interpolated_x[0].ci_lower, noisy_fit.interpolated_x[0].ci_upper), (CiBound::Finite(lo), CiBound::Finite(hi)) if lo < hi)
+    );
+    assert!(noisy_fit.parameters.iter().all(|p| p.se.is_finite() && p.se > 0.0));
+}

@@ -2,11 +2,11 @@ use curvebook_doc::{
     CellValue, ChecklistStatus, CiBound, DataSheet, MultiplicityMethod, MultiplicitySpec, OneWayMethod, PValueFormat, ResultCell, ResultSheet,
     ResultTab, ResultTabKind, SummaryPointError, TableArchetype,
 };
-use curvebook_math::sum::{NeumaierSum, SummaryMoments, varies_only_by_rounding};
+use curvebook_math::sum::{SummaryMoments, varies_only_by_rounding};
 use curvebook_math::{ConfidenceLevel, SafeClamp};
 
 use super::multiplicity::push_pairwise_outputs;
-use crate::effect_sizes::scale_pow2;
+use crate::effect_sizes::{scale_pow2, scaled_diff, scaled_weighted_mean};
 use crate::one_way::{ScaledAnovaVariance, ordinary_one_way_anova_with_scale};
 use crate::results::{OneWayAnovaResult, VarianceHomogeneityResult};
 use curvebook_stats_core::common::{
@@ -315,19 +315,14 @@ pub(crate) struct OneWayErrorTerms {
 }
 
 fn shift_and_scale_inputs(inputs: &[GroupComparisonInput], scale_exp: i32) -> Vec<GroupComparisonInput> {
-    let total_n: f64 = inputs.iter().map(|g| g.n).sum::<f64>().max(1.0);
-    let mut origin_acc = NeumaierSum::new();
-    for g in inputs {
-        origin_acc.add((g.n / total_n) * g.mean);
-    }
-    let origin = origin_acc.total();
+    let origin = scaled_weighted_mean(inputs.iter().map(|g| (g.n, g.mean)));
     inputs
         .iter()
         .map(|g| GroupComparisonInput {
             index: g.index,
             label: g.label.clone(),
             n: g.n,
-            mean: scale_pow2(g.mean - origin, -scale_exp),
+            mean: scaled_diff(g.mean, origin, scale_exp),
             sd: scale_pow2(g.sd, -scale_exp),
         })
         .collect()

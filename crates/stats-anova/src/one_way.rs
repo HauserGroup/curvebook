@@ -26,8 +26,8 @@ use curvebook_math::linalg::{DenseMatrix, sym_eigen};
 use curvebook_math::sum::{NeumaierSum, SummaryMoments, varies_only_by_rounding};
 
 use crate::effect_sizes::{
-    clamp_ss_roundoff, compute_anova_effect_sizes, constant_response, f_ratio_p, partial_eta_squared, pow2_scale_exp, scale_pow2,
-    variance_homogeneity_tests,
+    clamp_ss_roundoff, compute_anova_effect_sizes, constant_response, f_ratio_p, partial_eta_squared, pow2_scale_exp, scale_pow2, scaled_diff,
+    scaled_weighted_mean, variance_homogeneity_tests,
 };
 use crate::factorial::checked_dense_vec;
 use crate::reml::symmetrize_dense;
@@ -108,19 +108,7 @@ pub(crate) fn ordinary_one_way_anova_slices(
     if total_n <= groups.len() {
         return Err(StatsError::InsufficientSampleSize { context: "ANOVA residual df", required: groups.len() + 1, actual: total_n });
     }
-    let total_nf = total_n as f64;
-    let mut grand_sum_acc = NeumaierSum::new();
-    for (&n_i, &m_i) in group_n.iter().zip(group_means.iter()) {
-        grand_sum_acc.add(((n_i as f64) / total_nf) * m_i);
-    }
-    let grand_mean_approx = grand_sum_acc.total();
-
-    // Two-pass refinement on grand mean to preserve precision on large-offset datasets (SmLs07..09).
-    let mut shift_corr = NeumaierSum::new();
-    for (&n_i, &m_i) in group_n.iter().zip(group_means.iter()) {
-        shift_corr.add(((n_i as f64) / total_nf) * (m_i - grand_mean_approx));
-    }
-    let grand_mean = grand_mean_approx + shift_corr.total();
+    let grand_mean = scaled_weighted_mean(group_n.iter().zip(group_means.iter()).map(|(&n_i, &m_i)| (n_i as f64, m_i)));
 
     for &m_i in &group_means {
         max_dev = max_dev.max((m_i - grand_mean).abs());
@@ -136,7 +124,7 @@ pub(crate) fn ordinary_one_way_anova_slices(
     }
     let mut ss_between_acc = NeumaierSum::new();
     for (&n_i, &m_i) in group_n.iter().zip(group_means.iter()) {
-        let diff = scale_pow2(m_i - grand_mean, -exp);
+        let diff = scaled_diff(m_i, grand_mean, exp);
         ss_between_acc.add((n_i as f64) * diff * diff);
     }
 
@@ -227,22 +215,13 @@ pub(crate) fn ordinary_one_way_from_summary_with_scale(
             return Err(StatsError::InvalidParameter { name: "group_n", value: total_n_f });
         }
     }
-    let mut grand_sum = NeumaierSum::new();
-    for g in groups {
-        grand_sum.add((g.n / total_n_f) * g.mean);
-    }
-    let grand_approx = grand_sum.total();
-    let mut grand_corr = NeumaierSum::new();
-    for g in groups {
-        grand_corr.add((g.n / total_n_f) * (g.mean - grand_approx));
-    }
-    let grand_mean = grand_approx + grand_corr.total();
+    let grand_mean = scaled_weighted_mean(groups.iter().map(|g| (g.n, g.mean)));
     if !grand_mean.is_finite() {
         return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "grand_mean", value: grand_mean }));
     }
 
-    let max_dev = groups.iter().map(|g| (g.mean - grand_mean).abs().max(g.sd)).fold(0.0_f64, f64::max);
-    let exp = pow2_scale_exp(max_dev);
+    let max_dev = groups.iter().map(|g| (0.5 * g.mean - 0.5 * grand_mean).abs().max(0.5 * g.sd)).fold(0.0_f64, f64::max) * 2.0;
+    let exp = if max_dev.is_finite() { pow2_scale_exp(max_dev) } else { 1023 };
 
     let mut ss_within = NeumaierSum::new();
     let mut ss_between = NeumaierSum::new();
@@ -251,7 +230,7 @@ pub(crate) fn ordinary_one_way_from_summary_with_scale(
             let sd_s = scale_pow2(g.sd, -exp);
             ss_within.add((g.n - 1.0) * sd_s * sd_s);
         }
-        let d_s = scale_pow2(g.mean - grand_mean, -exp);
+        let d_s = scaled_diff(g.mean, grand_mean, exp);
         ss_between.add(g.n * d_s * d_s);
     }
     let constant = groups.iter().all(|g| g.sd == 0.0) && constant_response(&groups.iter().map(|g| g.mean).collect::<Vec<f64>>()).is_some();
@@ -364,16 +343,7 @@ pub fn unequal_variance_one_way_anova(groups: &[GroupComparisonInput]) -> Result
         se_scaled.push(se_i_s);
     }
 
-    let mut grand_acc = NeumaierSum::new();
-    for g in groups {
-        grand_acc.add((g.n / total_n) * g.mean);
-    }
-    let grand_approx = grand_acc.total();
-    let mut grand_corr = NeumaierSum::new();
-    for g in groups {
-        grand_corr.add((g.n / total_n) * (g.mean - grand_approx));
-    }
-    let grand_mean = grand_approx + grand_corr.total();
+    let grand_mean = scaled_weighted_mean(groups.iter().map(|g| (g.n, g.mean)));
 
     // Scale Welch precision weights by `se_min_s` so every `w_rel_i = (se_min_s / se_i_s)^2` lies
     // in `(0, 1]` and never overflows or underflows all weights.
@@ -385,11 +355,7 @@ pub fn unequal_variance_one_way_anova(groups: &[GroupComparisonInput]) -> Result
         weights.push(wr);
         w_rel_sum += wr;
     }
-    let mut w_shift_acc = NeumaierSum::new();
-    for (g, &wr) in groups.iter().zip(weights.iter()) {
-        w_shift_acc.add((wr / w_rel_sum) * (g.mean - grand_mean));
-    }
-    let x_bar_w = grand_mean + w_shift_acc.total();
+    let x_bar_w = scaled_weighted_mean(groups.iter().zip(weights.iter()).map(|(g, &wr)| (wr, g.mean)));
 
     let mut welch_num = 0.0_f64;
     let mut lambda_sum = 0.0_f64;
@@ -397,12 +363,12 @@ pub fn unequal_variance_one_way_anova(groups: &[GroupComparisonInput]) -> Result
     let mut bf_denom = 0.0_f64;
     let mut bf_satt_denom = 0.0_f64;
     for ((g, &wr), &se_i_s) in groups.iter().zip(weights.iter()).zip(se_scaled.iter()) {
-        let z_w = scale_pow2(g.mean - x_bar_w, -exp) / se_i_s;
+        let z_w = scaled_diff(g.mean, x_bar_w, exp) / se_i_s;
         welch_num += z_w * z_w;
         let frac = 1.0 - wr / w_rel_sum;
         lambda_sum += (frac * frac) / (g.n - 1.0);
 
-        let dm_scaled = scale_pow2(g.mean - grand_mean, -exp) / s_max_s;
+        let dm_scaled = scaled_diff(g.mean, grand_mean, exp) / s_max_s;
         ssb_num += g.n * dm_scaled * dm_scaled;
         let sd_scaled = scale_pow2(g.sd, -exp) / s_max_s;
         let v_scaled = sd_scaled * sd_scaled;
@@ -544,53 +510,59 @@ pub(crate) fn rm_one_way_anova_with_scale(blocks: &[Vec<f64>]) -> Result<(RmOneW
 
     let nf = n as f64;
     let kf = k as f64;
+    let data_max_abs = blocks.iter().flatten().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    // Scale all block entries by `mean_exp` BEFORE computing row, column, and grand means so
+    // neither subnormal values (`5e-324`) underflow on division nor `1e308` values overflow on sum.
+    let mean_exp = pow2_scale_exp(data_max_abs);
     let mut grand_sum = NeumaierSum::new();
-    let mut row_means = Vec::with_capacity(n);
+    let mut row_means_s = Vec::with_capacity(n);
     let mut col_sums = vec![NeumaierSum::new(); k];
-    let mut data_max_abs = 0.0_f64;
 
     let inv_total = 1.0 / (nf * kf);
     for row in blocks {
         let mut rsum = NeumaierSum::new();
         for (c, &v) in row.iter().enumerate() {
-            data_max_abs = data_max_abs.max(v.abs());
-            rsum.add(v / kf);
-            col_sums[c].add(v / nf);
-            grand_sum.add(v * inv_total);
+            let v_s = scale_pow2(v, -mean_exp);
+            rsum.add(v_s / kf);
+            col_sums[c].add(v_s / nf);
+            grand_sum.add(v_s * inv_total);
         }
-        row_means.push(rsum.total());
+        row_means_s.push(rsum.total());
     }
-    let grand_mean = grand_sum.total();
-    let col_means: Vec<f64> = col_sums.iter().map(NeumaierSum::total).collect();
+    let grand_mean_s = grand_sum.total();
+    let col_means_s: Vec<f64> = col_sums.iter().map(NeumaierSum::total).collect();
 
-    let mut max_dev = 0.0_f64;
-    for &cm in &col_means {
-        max_dev = max_dev.max((cm - grand_mean).abs());
+    let mut max_dev_s = 0.0_f64;
+    for &cm in &col_means_s {
+        max_dev_s = max_dev_s.max((cm - grand_mean_s).abs());
     }
-    for &rm in &row_means {
-        max_dev = max_dev.max((rm - grand_mean).abs());
+    for &rm in &row_means_s {
+        max_dev_s = max_dev_s.max((rm - grand_mean_s).abs());
     }
     for (r, row) in blocks.iter().enumerate() {
         for (c, &v) in row.iter().enumerate() {
-            max_dev = max_dev.max((v - row_means[r] - col_means[c] + grand_mean).abs());
+            let v_s = scale_pow2(v, -mean_exp);
+            max_dev_s = max_dev_s.max((v_s - row_means_s[r] - col_means_s[c] + grand_mean_s).abs());
         }
     }
-    let exp = pow2_scale_exp(max_dev);
+    let dev_exp = pow2_scale_exp(max_dev_s);
+    let exp = mean_exp + dev_exp;
 
     let mut ss_treat = NeumaierSum::new();
-    for &cm in &col_means {
-        let d = scale_pow2(cm - grand_mean, -exp);
+    for &cm in &col_means_s {
+        let d = scale_pow2(cm - grand_mean_s, -dev_exp);
         ss_treat.add(nf * d * d);
     }
     let mut ss_subj = NeumaierSum::new();
-    for &rm in &row_means {
-        let d = scale_pow2(rm - grand_mean, -exp);
+    for &rm in &row_means_s {
+        let d = scale_pow2(rm - grand_mean_s, -dev_exp);
         ss_subj.add(kf * d * d);
     }
     let mut ss_resid = NeumaierSum::new();
     for (r, row) in blocks.iter().enumerate() {
         for (c, &v) in row.iter().enumerate() {
-            let res = scale_pow2(v - row_means[r] - col_means[c] + grand_mean, -exp);
+            let v_s = scale_pow2(v, -mean_exp);
+            let res = scale_pow2(v_s - row_means_s[r] - col_means_s[c] + grand_mean_s, -dev_exp);
             ss_resid.add(res * res);
         }
     }

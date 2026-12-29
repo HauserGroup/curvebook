@@ -272,10 +272,16 @@ pub fn pca_analysis_cancellable(
     if !s_max.is_finite() || s_max <= 0.0 {
         return Err(StatsError::ZeroVariance { context: "PCA covariance matrix" }.into());
     }
+    let null_sv_tol = (n.max(p) as f64).max(16.0) * f64::EPSILON * s_max;
     let mut eigenvalues = vec![0.0_f64; k_comp];
     let mut norm_sq = vec![0.0_f64; k_comp];
+    let mut is_null_comp = vec![false; k_comp];
     let sv_scaled: Vec<f64> = dec.singular_values.iter().take(k_comp).copied().collect();
     for (i, &s) in sv_scaled.iter().enumerate() {
+        if !s.is_finite() || s <= null_sv_tol {
+            is_null_comp[i] = true;
+            continue;
+        }
         let s_raw = s * data_scale;
         eigenvalues[i] = s_raw * s_raw;
         let ratio = s / s_max;
@@ -332,6 +338,9 @@ pub fn pca_analysis_cancellable(
     let mut scores = vec![vec![0.0_f64; k_comp]; n];
     for (r, row_scores) in scores.iter_mut().enumerate() {
         for (j, slot) in row_scores.iter_mut().enumerate() {
+            if is_null_comp[j] {
+                continue;
+            }
             let mut acc = 0.0_f64;
             for (c, load_row) in loadings.iter().enumerate() {
                 acc += x_scaled.get(r, c).unwrap_or(0.0) * load_row[j];

@@ -312,8 +312,22 @@ pub(super) fn run_pcr_branch(
     if k_avail == 0 {
         return Err(StatsError::InsufficientSampleSize { context: "PCR components", required: 1, actual: 0 }.into());
     }
+    let min_vp = (16.0 * f64::EPSILON) * (16.0 * f64::EPSILON);
+    let non_null_k = (0..k_avail)
+        .take_while(|&c| {
+            let vp = pca.variance_proportion.get(c).copied().unwrap_or(0.0);
+            if !vp.is_finite() || vp <= min_vp {
+                return false;
+            }
+            let score_col: Vec<f64> = pca.scores.iter().map(|r| r[c]).collect();
+            !varies_only_by_rounding(&score_col)
+        })
+        .count();
+    if non_null_k == 0 {
+        return Err(StatsError::ZeroVariance { context: "PCR principal components" }.into());
+    }
     let k_raw = select_pca_retained_components(&pca, retention_rule)?.max(1);
-    let k_ret = k_raw.min(k_avail).min(n.saturating_sub(2)).max(1);
+    let k_ret = k_raw.min(non_null_k).min(n.saturating_sub(2)).max(1);
     if n < k_ret + 2 {
         return Err(StatsError::InsufficientSampleSize { context: "PCR observations", required: k_ret + 2, actual: n }.into());
     }

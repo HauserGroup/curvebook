@@ -725,3 +725,125 @@ fn extreme_scale_run_blocked_rm_posthoc_summary_welch_and_nested_overflow_guards
     let fac_res = fit_factorial_anova(&exact_fac, 1, SumOfSquaresType::TypeIII).unwrap();
     assert_eq!(fac_res.ss_residual, 0.0, "exact noiseless factorial must clamp roundoff SS_residual to 0.0");
 }
+
+#[test]
+fn subnormal_ten_group_and_rm_identical_groups_do_not_fabricate_significance() {
+    use curvebook_math::ConfidenceLevel;
+    use curvebook_stats_anova::{nested_one_way_anova, ordinary_one_way_anova, rm_one_way_anova};
+
+    let pair = [3.0 * 5e-324_f64, 5.0 * 5e-324_f64];
+    let labels = ["G0", "G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9"];
+    let groups: Vec<(&str, &[f64])> = labels.iter().map(|&l| (l, pair.as_slice())).collect();
+    let ow = ordinary_one_way_anova(&groups, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert_eq!(ow.f_statistic, 0.0, "10 identical subnormal groups must have F == 0");
+    assert_eq!(ow.p_value, 1.0, "10 identical subnormal groups must have P == 1");
+
+    // 10 identical subnormal RM blocks (each row has equal conditions, subjects vary).
+    let blocks: Vec<Vec<f64>> = (0..10)
+        .map(|s| {
+            let v = if s % 2 == 0 { 3.0 * 5e-324_f64 } else { 5.0 * 5e-324_f64 };
+            vec![v; 4]
+        })
+        .collect();
+    let rm = rm_one_way_anova(&blocks).unwrap();
+    assert_eq!(rm.f_treatment, 0.0, "identical subnormal RM conditions must have F == 0");
+    assert_eq!(rm.p_uncorrected, 1.0, "identical subnormal RM conditions must have P == 1");
+
+    // Identical subnormal nested groups must also yield F == 0, P == 1.
+    let sub_a = [3.0 * 5e-324_f64, 5.0 * 5e-324_f64];
+    let sub_b = [4.0 * 5e-324_f64, 6.0 * 5e-324_f64];
+    let nt = nested_table(&[("A", &[&sub_a, &sub_b]), ("B", &[&sub_a, &sub_b])]);
+    let nr = nested_one_way_anova(&nt, true).unwrap();
+    assert!(nr.f_among_groups <= 1e-12, "identical subnormal nested groups F={}", nr.f_among_groups);
+    assert!(nr.p_among_groups >= 0.999, "identical subnormal nested groups P={}", nr.p_among_groups);
+}
+
+#[test]
+fn rm_subject_linear_trend_handles_huge_baseline_subject_and_near_overflow_scale() {
+    // 1. A single 1e17-baseline subject alongside O(1) sloped subjects must NOT snap genuine slopes to 0.
+    let sh_1e17 = col_sheet_hint(
+        "rm-lt-1e17",
+        ColumnDesignHint::PairedRepeatedMeasures,
+        &[("T0", &[1e17, 10.0, 10.0, 10.0]), ("T1", &[1e17, 12.0, 15.0, 14.0]), ("T2", &[1e17, 14.0, 20.0, 18.0])],
+    );
+    let mut spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: true });
+    spec.multiplicity = MultiplicitySpec { method: MultiplicityMethod::LinearTrend, ..MultiplicitySpec::default() };
+    let res = run_kind(&sh_1e17, AnalysisKind::OneWayAnova(spec.clone())).unwrap();
+    let lt = tab_by_id(&res, "linear-trend");
+    assert!(cell_num(&lt.rows[0][0]) > 2.0, "1e17 baseline subject must not zero O(1) mean slope");
+    assert!(cell_num(&lt.rows[0][1]) > 0.0, "1e17 baseline subject must not zero SE");
+    assert!(scalar(&res, "Linear trend F") > 1.0 && scalar(&res, "Linear trend P") < 0.5);
+
+    // 2. 1e14 offset with real varying O(1) slopes retains positive SE and finite F.
+    let sh_1e14 = col_sheet_hint(
+        "rm-lt-1e14",
+        ColumnDesignHint::PairedRepeatedMeasures,
+        &[
+            ("T0", &[1e14, 1e14, 1e14, 1e14]),
+            ("T1", &[1e14 + 2.0, 1e14 + 5.0, 1e14 + 3.0, 1e14 + 4.0]),
+            ("T2", &[1e14 + 4.0, 1e14 + 10.0, 1e14 + 6.0, 1e14 + 8.0]),
+        ],
+    );
+    let res_14 = run_kind(&sh_1e14, AnalysisKind::OneWayAnova(spec.clone())).unwrap();
+    let lt_14 = tab_by_id(&res_14, "linear-trend");
+    assert!(cell_num(&lt_14.rows[0][1]) > 0.0, "1e14 offset must keep positive SE");
+    assert!(scalar(&res_14, "Linear trend F").is_finite() && scalar(&res_14, "Linear trend F") > 10.0);
+
+    // 3. 1e308-scale RM blocks compute finite F and P without row-sum overflow.
+    let sh_308 = col_sheet_hint(
+        "rm-lt-308",
+        ColumnDesignHint::PairedRepeatedMeasures,
+        &[
+            ("T0", &[0.1e308, 0.12e308, 0.08e308, 0.11e308]),
+            ("T1", &[0.2e308, 0.25e308, 0.17e308, 0.22e308]),
+            ("T2", &[0.3e308, 0.36e308, 0.29e308, 0.33e308]),
+        ],
+    );
+    let res_308 = run_kind(&sh_308, AnalysisKind::OneWayAnova(spec)).unwrap();
+    assert!(scalar(&res_308, "Linear trend F").is_finite() && scalar(&res_308, "Linear trend F") > 10.0);
+    assert!(scalar(&res_308, "Linear trend P").is_finite() && scalar(&res_308, "Linear trend P") < 0.05);
+}
+
+#[test]
+fn ancova_exact_zero_residual_omits_blank_f_zero_p_and_zero_emm_se() {
+    // 1. Exact parallel-slope fit: Y = 5 + 2*X + 3*I(Group=B)
+    let xs: Vec<Cell> = [1.0, 2.0, 3.0, 4.0, 1.0, 2.0, 3.0, 4.0].into_iter().map(Cell::number).collect();
+    let gs: Vec<Cell> = ["A", "A", "A", "A", "B", "B", "B", "B"].into_iter().map(Cell::text).collect();
+    let ys_par: Vec<Cell> = [7.0, 9.0, 11.0, 13.0, 10.0, 12.0, 14.0, 16.0].into_iter().map(Cell::number).collect();
+    let mv_par = mv_cells_sheet(
+        "anc-exact-par",
+        &[("Y", Some(VariableRole::Continuous), &ys_par), ("G", Some(VariableRole::Categorical), &gs), ("X", Some(VariableRole::Continuous), &xs)],
+    );
+    let spec = AnalysisKind::Ancova(AncovaSpec {
+        response_column: 0,
+        group_column: 1,
+        covariate_columns: vec![2],
+        test_homogeneity_of_slopes: true,
+        multiplicity: tukey(),
+        ..AncovaSpec::default()
+    });
+    let res_par = run_kind(&mv_par, spec.clone()).unwrap();
+    let tbl = tab_by_id(&res_par, "ancova-table");
+    // Non-zero exact effects must omit BOTH F and P (never blank F + P < 0.0001).
+    assert_eq!(tbl.rows[0][3], ResultCell::Empty, "exact-fit Group F must be omitted");
+    assert_eq!(tbl.rows[0][4], ResultCell::Empty, "exact-fit Group P must be omitted");
+    assert_eq!(tbl.rows[1][3], ResultCell::Empty, "exact-fit Covariate F must be omitted");
+    assert_eq!(tbl.rows[1][4], ResultCell::Empty, "exact-fit Covariate P must be omitted");
+    let emm = tab_by_id(&res_par, "ancova-adjusted-means");
+    for row in &emm.rows {
+        assert_eq!(row[3], ResultCell::Empty, "exact-fit adjusted mean SE must be omitted");
+        assert_eq!(row[4], ResultCell::Empty, "exact-fit adjusted mean CI must be omitted");
+    }
+
+    // 2. Exact non-parallel-slope fit: Y = 5 + 2*X (Group A), Y = 5 + 4*X (Group B)
+    let ys_nonpar: Vec<Cell> = [7.0, 9.0, 11.0, 13.0, 9.0, 13.0, 17.0, 21.0].into_iter().map(Cell::number).collect();
+    let mv_nonpar = mv_cells_sheet(
+        "anc-exact-nonpar",
+        &[("Y", Some(VariableRole::Continuous), &ys_nonpar), ("G", Some(VariableRole::Categorical), &gs), ("X", Some(VariableRole::Continuous), &xs)],
+    );
+    let res_np = run_kind(&mv_nonpar, spec).unwrap();
+    let hom = tab_by_id(&res_np, "ancova-homogeneity");
+    assert_eq!(hom.rows[0][3], ResultCell::Empty, "exact non-parallel homogeneity F must be omitted");
+    assert_eq!(hom.rows[0][4], ResultCell::Empty, "exact non-parallel homogeneity P must be omitted");
+    assert!(!res_np.checklist.iter().any(|c| c.diagnostic_metric.as_deref().is_some_and(|m| m.contains("NaN") || m.contains("inf"))));
+}

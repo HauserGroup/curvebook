@@ -276,3 +276,65 @@ fn linear_ancova_and_deming_are_scale_equivariant_at_extreme_tiny_y() {
     let d_sep = deming_regression(&d_pts_sep, &DemingOptions::default()).unwrap();
     assert!(d_sep.slope > 0.0 && d_sep.sy_x > 0.0 && d_sep.se_slope > 0.0 && d_sep.se_intercept > 0.0);
 }
+
+#[test]
+fn simple_linear_subnormal_xy_and_exact_sheet_ci_omission() {
+    use super::compare_linear_lines;
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, Cell, DataSheet, LinearRegressionSpec, ResultCell, SubcolumnMode, TableArchetype, XyTable};
+
+    // Pass-3 Review #6: subnormal X & Y (~1e-310) must not overflow `x_scale / sqrt(s_xx_scaled)`
+    // or `(slope_s * x_scale) / y_scale`; slope and se_slope must match unit-scale OLS.
+    let xs_1 = [1.0_f64, 2.0, 3.0, 4.0];
+    let ys_1 = [2.0_f64, 3.9, 6.1, 8.0];
+    let scale = 1e-310_f64;
+    let pts_1: Vec<DataPoint> = xs_1.iter().zip(ys_1.iter()).map(|(&x, &y)| DataPoint::xy(x, y)).collect();
+    let pts_sub: Vec<DataPoint> = xs_1.iter().zip(ys_1.iter()).map(|(&x, &y)| DataPoint::xy(x * scale, y * scale)).collect();
+
+    let opts = SimpleLinearOptions { compute_bands: true, band_grid_points: 5, ..Default::default() };
+    let f1 = simple_linear_regression(&pts_1, &opts).unwrap();
+    let f_sub = simple_linear_regression(&pts_sub, &opts).unwrap();
+    assert!((f_sub.slope - f1.slope).abs() < 1e-9, "subnormal slope {} != {}", f_sub.slope, f1.slope);
+    assert!(f_sub.se_slope.is_finite() && (f_sub.se_slope - f1.se_slope).abs() < 1e-9, "subnormal se_slope {} != {}", f_sub.se_slope, f1.se_slope);
+    assert!(f_sub.ci_slope.0.is_finite() && f_sub.ci_slope.1.is_finite() && f_sub.ci_slope.0 < f_sub.ci_slope.1);
+    assert!((f_sub.r_squared - f1.r_squared).abs() < 1e-9);
+    assert!(f_sub.f_stat.is_finite() && (f_sub.f_stat - f1.f_stat).abs() < 1e-7 * f1.f_stat);
+    assert!(f_sub.p_value.is_finite() && (f_sub.p_value - f1.p_value).abs() < 1e-8);
+    assert!(f_sub.sy_x.is_finite() && f_sub.sy_x > 0.0);
+    assert!(f_sub.bands.iter().all(|b| b.y.is_finite() && b.ci_lower.is_some_and(f64::is_finite) && b.ci_upper.is_some_and(f64::is_finite)));
+
+    // Fixed-point OLS and multi-line ANCOVA at 1e-310 must likewise preserve slope & SE without overflow.
+    let fp_1 = simple_linear_regression(&pts_1, &SimpleLinearOptions { fixed_point: Some((1.0, 2.0)), ..Default::default() }).unwrap();
+    let fp_sub = simple_linear_regression(&pts_sub, &SimpleLinearOptions { fixed_point: Some((scale, 2.0 * scale)), ..Default::default() }).unwrap();
+    assert!((fp_sub.slope - fp_1.slope).abs() < 1e-9);
+    assert!(fp_sub.se_slope.is_finite() && (fp_sub.se_slope - fp_1.se_slope).abs() < 1e-9);
+
+    let pts2_sub: Vec<DataPoint> = xs_1.iter().zip([2.1_f64, 4.2, 5.8, 8.2]).map(|(&x, y)| DataPoint::xy(x * scale, y * scale)).collect();
+    let cmp_sub = compare_linear_lines(&[&pts_sub, &pts2_sub], false).unwrap();
+    assert!(cmp_sub.pooled_slope.is_finite() && (cmp_sub.pooled_slope - 2.0).abs() < 0.1);
+
+    // Pass-3 Blind F57: exact zero-residual linear ResultSheet must omit zero-width CIs on summary
+    // (X-intercept / standard addition) and interpolated tabs.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 7).unwrap();
+    for (r, (x, y)) in [(0.0, 5.0), (0.0, 5.0), (0.0, 5.0), (0.0, 5.0), (1e12, 10.0)].into_iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    xy.data_sets[0].cells[5][0] = Cell::number(7.5);
+    xy.x_cells[6][0] = Cell::number(5e11);
+    let sheet = DataSheet::new("lin-exact-ci", "Exact2X", TableArchetype::Xy(xy)).unwrap();
+    let lin_spec = LinearRegressionSpec { interpolate_unknowns: true, standard_addition: true, ..LinearRegressionSpec::default() };
+    let spec = AnalysisSpec::new("a-lin-exact", "lin-exact-ci", AnalysisKind::LinearRegression(lin_spec)).unwrap();
+    let rs = crate::execute_linear_analysis(&spec, &lin_spec, &sheet).unwrap();
+    let unavail = ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable };
+    let summary = rs.tabs.iter().find(|t| t.id == "linear_summary").expect("linear_summary tab");
+    for label in ["95% CI Slope", "95% CI X-intercept", "95% CI Unknown concentration"] {
+        let idx = summary.row_labels.iter().position(|l| l == label).unwrap_or_else(|| panic!("missing row {label}"));
+        assert_eq!(summary.rows[idx][0], unavail, "exact fit `{label}` must be Unavailable");
+    }
+    let interp = rs.tabs.iter().find(|t| t.id == "linear_interpolated").expect("linear_interpolated tab");
+    assert_eq!(interp.rows.len(), 2);
+    for (r, row) in interp.rows.iter().enumerate() {
+        assert_eq!(row[2], unavail, "linear_interpolated row {r} Mean-Response CI must be Unavailable");
+        assert_eq!(row[3], unavail, "linear_interpolated row {r} Calibration/PI must be Unavailable");
+    }
+}

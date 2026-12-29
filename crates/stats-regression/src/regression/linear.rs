@@ -147,6 +147,7 @@ struct LinearFitSummary {
     ss_reg: f64,
     residual_sd: f64,
     exact_fit: bool,
+    constant_response: bool,
     df_model_f: f64,
     r_squared: f64,
     adj_r2: f64,
@@ -255,6 +256,7 @@ fn compute_linear_fit_summary(input: &LinearFitSummaryInput<'_>) -> Result<Linea
         ss_reg,
         residual_sd,
         exact_fit,
+        constant_response,
         df_model_f,
         r_squared,
         adj_r2,
@@ -273,6 +275,7 @@ pub(crate) struct LinearRegressionCore {
     pub(crate) rss_r: f64,
     pub(crate) mse_r: f64,
     pub(crate) exact_fit: bool,
+    pub(crate) constant_response: bool,
 }
 
 pub(crate) struct LinearRegressionCoreSpec<'a> {
@@ -404,19 +407,32 @@ pub(crate) fn solve_linear_regression_core(spec: &LinearRegressionCoreSpec<'_>) 
     };
 
     let mse = rss / df_resid_f;
-    let LinearFitSummary { ratio_scale, rss_r, mse_r, ss_total, ss_reg, residual_sd, exact_fit, df_model_f, r_squared, adj_r2, f_stat, f_p_val } =
-        compute_linear_fit_summary(&LinearFitSummaryInput {
-            y,
-            residuals: &residuals,
-            w_vec: &w_vec,
-            ybar_w,
-            rss,
-            ss_total,
-            max_w_term_scale,
-            rank,
-            df_resid_f,
-            has_intercept,
-        })?;
+    let LinearFitSummary {
+        ratio_scale,
+        rss_r,
+        mse_r,
+        ss_total,
+        ss_reg,
+        residual_sd,
+        exact_fit,
+        constant_response,
+        df_model_f,
+        r_squared,
+        adj_r2,
+        f_stat,
+        f_p_val,
+    } = compute_linear_fit_summary(&LinearFitSummaryInput {
+        y,
+        residuals: &residuals,
+        w_vec: &w_vec,
+        ybar_w,
+        rss,
+        ss_total,
+        max_w_term_scale,
+        rank,
+        df_resid_f,
+        has_intercept,
+    })?;
 
     let mut aliased_flags = vec![false; p];
     for &idx in &sol.aliased_columns {
@@ -542,6 +558,7 @@ pub(crate) fn solve_linear_regression_core(spec: &LinearRegressionCoreSpec<'_>) 
         rss_r,
         mse_r,
         exact_fit,
+        constant_response,
     })
 }
 
