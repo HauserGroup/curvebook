@@ -26,7 +26,7 @@ The argument is the roadmap ID `R<m>.<n>`. If none was given, inspect `origin/ma
 6. **Implement and regenerate derived files.**
    - Route document/analysis/graph mutations through `curvebook-engine` (`Session::execute`), keep shipped code panic-free and `unsafe`-free, and cite `D1` references/oracles for `crates/{math,stats*,fit*,monte-carlo,transform*}`.
    - Check every applicable row of the [all-entry-points fan-out checklist](#all-entry-points-fan-out-checklist) below so changes do not leave sibling entry points behind.
-   - Whenever a registry or schema changes, regenerate derived files (`cargo xtask commands`, `cargo xtask ui-commands`, `cargo xtask schemas`) in the same commit.
+   - Whenever a registry or schema changes, regenerate derived files (`cargo xtask commands`, `cargo xtask schemas`) in the same commit (`UI_COMMANDS` is single-sourced in `crates/ui-nav` with no codegen step).
    - Add earned tests in the owning crate's single general integration suite (`tests/<crate>_suite/main.rs` or `tests/core_suite/main.rs`), never wave- or audit-named test files.
 7. **Verify.** Iterate with `cargo xtask ci quick --direct`; before opening the PR, run `cargo xtask ci quick` (add `--transitive` for cross-crate API/wire/schema changes, and `cargo xtask workflows` if `.github/workflows/` changed). Update `docs/STATUS.md` accurately, and in `docs/ROADMAP.md` change only this item's section (mark it `Status: done — <PR>`); leave the Baseline line, the Order and dependencies table, and removal of finished items to the maintainer's roadmap-tidy PR (ROADMAP "How to use this file" §4).
 8. **Commit, push, and open the PR.**
