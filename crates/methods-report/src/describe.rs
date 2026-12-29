@@ -65,7 +65,7 @@ pub(super) fn describe_analysis_kind(
         AnalysisKind::LeveneTest(s) => describe_levene_test(s),
         AnalysisKind::Manova(s) => describe_manova(s, source_ds),
         AnalysisKind::CompetingRisks(s) => describe_competing_risks(s, res, source_ds),
-        AnalysisKind::CochranMantelHaenszel(s) => describe_cmh(s, source_ds),
+        AnalysisKind::CochranMantelHaenszel(s) => describe_cmh(s, res, source_ds),
         AnalysisKind::ImportedSnapshot(s) => {
             let label = if s.original_kind_label.trim().is_empty() { "Imported analysis" } else { s.original_kind_label.as_str() };
             vec![ReportBlock::Paragraph(vec![plain(format!("Preserved external result snapshot ({label}); not computed by CurveBook."))])]
@@ -90,7 +90,7 @@ fn describe_frequency_distribution(s: &FrequencyDistributionSpec, res: &ResultSh
     } else {
         None
     };
-    let rule_desc = match effective_note {
+    let base_rule_desc = match effective_note {
         Some(note) if note.contains("single unit-width bin") => {
             String::from("a single unit-width bin centered on the constant active data value (automatic binning fallback)")
         }
@@ -104,6 +104,16 @@ fn describe_frequency_distribution(s: &FrequencyDistributionSpec, res: &ResultSh
             format!("{requested_desc} (bin count capped at the automatic safety ceiling)")
         }
         _ => requested_desc,
+    };
+    let rule_desc = if effective_note.is_some_and(|note| note.contains("Floating-point resolution")) {
+        match res.lookup_scalar("Bin count", None) {
+            Some(k) if k >= 1.0 => {
+                format!("{base_rule_desc} (reduced to {} strictly ascending bin(s) due to floating-point precision)", format_exact_float(k))
+            }
+            _ => format!("{base_rule_desc} (bin count reduced due to floating-point precision)"),
+        }
+    } else {
+        base_rule_desc
     };
     let bounds_desc = match (s.first_bin_center, s.last_bin_center) {
         (Some(lo), Some(hi)) => format!(" spanning bin centers from {} to {}", format_exact_float(lo), format_exact_float(hi)),
@@ -126,13 +136,24 @@ fn describe_frequency_distribution(s: &FrequencyDistributionSpec, res: &ResultSh
         SubcolumnAggregation::PerSubcolumn => "tabulating each replicate subcolumn separately",
     };
     let gauss_desc = if s.overlay_gaussian {
-        if s.output_mode.is_cumulative() {
-            " A Gaussian cumulative distribution curve parameterized by each series' sample mean and SD was overlaid."
+        let curve_kind = if s.output_mode.is_cumulative() { "cumulative distribution" } else { "density" };
+        if res.is_computed_readable() {
+            let emitted_gauss = res.fitted_curves.iter().filter(|c| c.equation_id.starts_with("histogram_gaussian_")).count();
+            let skipped_gauss = res.checklist.iter().any(|c| c.assumption == "Gaussian density overlay" && c.status == ChecklistStatus::Warn);
+            if emitted_gauss == 0 {
+                String::from(" A Gaussian overlay was requested but omitted because n < 2 or sample SD equaled zero.")
+            } else if skipped_gauss {
+                format!(
+                    " A Gaussian {curve_kind} curve parameterized by sample mean and SD was overlaid for series with n >= 2 and positive SD (omitted where n < 2 or SD = 0)."
+                )
+            } else {
+                format!(" A Gaussian {curve_kind} curve parameterized by each series' sample mean and SD was overlaid.")
+            }
         } else {
-            " A Gaussian density curve parameterized by each series' sample mean and SD was overlaid."
+            format!(" A Gaussian {curve_kind} curve parameterized by each series' sample mean and SD was overlaid.")
         }
     } else {
-        ""
+        String::new()
     };
     vec![ReportBlock::Paragraph(vec![plain(format!(
         "Frequency distributions were tabulated into uniform right-closed bins using {rule_desc}{bounds_desc}, {agg_desc}, and reported as {mode_desc}.{gauss_desc}"
@@ -952,13 +973,18 @@ fn describe_power_analysis_spec_base(spec: &PowerAnalysisSpec) -> String {
     };
     let family_detail = match spec.family {
         PowerTestFamily::TwoProportions => {
-            let mode = match spec.two_proportions_mode {
-                TwoProportionsMethod::PooledNullUnpooledAlt => "pooled null / unpooled alternative variance",
-                TwoProportionsMethod::Unpooled => "unpooled variance",
-                TwoProportionsMethod::CohensH => "arcsine Cohen's h transformation",
-            };
-            let cc = if spec.continuity_correction { " with continuity correction" } else { "" };
-            format!("{} ({mode}{cc})", spec.family.label())
+            let uses_cohens_h = spec.two_proportions_mode == TwoProportionsMethod::CohensH || matches!(spec.effect, PowerEffectSpec::Standardized(_));
+            if uses_cohens_h {
+                format!("{} (uncorrected arcsine Cohen's h transformation)", spec.family.label())
+            } else {
+                let mode = match spec.two_proportions_mode {
+                    TwoProportionsMethod::PooledNullUnpooledAlt => "pooled null / unpooled alternative variance",
+                    TwoProportionsMethod::Unpooled => "unpooled variance",
+                    TwoProportionsMethod::CohensH => "arcsine Cohen's h transformation",
+                };
+                let cc = if spec.continuity_correction { " with continuity correction" } else { "" };
+                format!("{} ({mode}{cc})", spec.family.label())
+            }
         }
         PowerTestFamily::Correlation => {
             let corr_mode = match spec.correlation_method {
@@ -970,7 +996,11 @@ fn describe_power_analysis_spec_base(spec: &PowerAnalysisSpec) -> String {
             format!("{} ({corr_mode})", spec.family.label())
         }
         PowerTestFamily::OneWayAnova => {
-            let k_str = spec.num_groups.map_or_else(|| String::from("unspecified"), |k| k.to_string());
+            let eff_k = spec.num_groups.or(match &spec.effect {
+                PowerEffectSpec::GroupMeansAndSd { means, .. } if means.len() >= 2 => Some(means.len()),
+                _ => None,
+            });
+            let k_str = eff_k.map_or_else(|| String::from("unspecified"), |k| k.to_string());
             format!("{} (k = {k_str} groups)", spec.family.label())
         }
         PowerTestFamily::ChiSquare => {
@@ -1086,6 +1116,7 @@ fn describe_power_design_analysis(spec: &PowerAnalysisSpec, res: Option<&ResultS
 
     let source_clause =
         spec.assumed_effect_source.as_deref().map(str::trim).filter(|s| !s.is_empty()).map_or_else(String::new, |s| format!(" (source: {s})"));
+    let two_sided_clause = if matches!(spec.tail_mode, PowerTailMode::OneSided(_)) { " using a two-sided rejection threshold" } else { "" };
 
     let mut sentences = Vec::new();
     let solved = curvebook_stats::power::solve_power(&curvebook_stats::power::power_request_from_doc_spec(spec)).ok();
@@ -1107,24 +1138,24 @@ fn describe_power_design_analysis(spec: &PowerAnalysisSpec, res: Option<&ResultS
 
         if d == 0.0 {
             sentences.push(format!(
-                "Design analysis (Gelman & Carlin, 2014) evaluated an assumed true effect from outside this study of 0{source_clause}; because the assumed true effect is zero (no true direction), both the Type S error rate and exaggeration ratio are undefined."
+                "Design analysis (Gelman & Carlin, 2014) evaluated an assumed true effect from outside this study of 0{source_clause}{two_sided_clause}; because the assumed true effect is zero (no true direction), both the Type S error rate and exaggeration ratio are undefined."
             ));
         } else if let (Some(ts), Some(ex)) = (type_s, exag) {
             sentences.push(format!(
-                "Design analysis (Gelman & Carlin, 2014) evaluated an assumed true effect from outside this study of {d_str}{source_clause}: if the true difference is {d_str}, a significant result would have the wrong sign with probability {} and would overstate the difference by about {:.2}-fold on average.",
+                "Design analysis (Gelman & Carlin, 2014) evaluated an assumed true effect from outside this study of {d_str}{source_clause}{two_sided_clause}: if the true difference is {d_str}, a significant result would have the wrong sign with probability {} and would overstate the difference by about {:.2}-fold on average.",
                 format_design_prob(ts),
                 ex
             ));
         } else {
             sentences.push(format!(
-                "Design analysis (Gelman & Carlin, 2014) evaluated an assumed true effect from outside this study of {d_str}{source_clause}."
+                "Design analysis (Gelman & Carlin, 2014) evaluated an assumed true effect from outside this study of {d_str}{source_clause}{two_sided_clause}."
             ));
         }
     }
 
     if let Some([lo, hi]) = spec.assumed_true_effect_range {
         sentences.push(format!(
-            "Plausible external assumed true effects from {} to {}{source_clause} were swept across the planned design (Gelman & Carlin, 2014).",
+            "Plausible external assumed true effects from {} to {}{source_clause} were swept across the planned design{two_sided_clause} (Gelman & Carlin, 2014).",
             format_exact_float(lo),
             format_exact_float(hi)
         ));

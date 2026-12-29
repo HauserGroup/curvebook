@@ -3,9 +3,9 @@
 mod multivariate;
 
 use curvebook_doc::{
-    AnalysisSpec, CmhSpec, CompetingRisksSpec, ContingencyMethod, ContingencySpec, CoxTieMethod, DataSheet, KappaWeighting, MultiplicityMethod,
-    MultiplicitySpec, PassingBablokSpec, RegressionCiMethod, ResultCell, ResultSheet, ResultTab, RocCiMethod, RocSpec, RuntimePValueMethod,
-    SurvivalAnalysisSpec, SurvivalOtherValuePolicy, TableArchetype,
+    AnalysisSpec, CmhSpec, CompetingRisksSpec, ContingencyMethod, ContingencySpec, CoxTieMethod, DataSheet, FormulaTerm, KappaWeighting,
+    ModelFormulaSpec, MultiplicityMethod, MultiplicitySpec, PassingBablokSpec, RegressionCiMethod, ResultCell, ResultSheet, ResultTab, RocCiMethod,
+    RocSpec, RuntimePValueMethod, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, TableArchetype,
 };
 
 pub(super) use self::multivariate::{describe_glm, describe_multivariate};
@@ -57,14 +57,67 @@ pub(super) fn describe_competing_risks(s: &CompetingRisksSpec, res: &ResultSheet
     para(runs)
 }
 
-pub(super) fn describe_cmh(s: &CmhSpec, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
+pub(super) fn collect_formula_column_indices(formula: &ModelFormulaSpec) -> Vec<usize> {
+    let mut cols = Vec::new();
+    let mut push = |c: usize| {
+        if !cols.contains(&c) {
+            cols.push(c);
+        }
+    };
+    for term in &formula.terms {
+        match *term {
+            FormulaTerm::Main(c) | FormulaTerm::Power { column: c, .. } | FormulaTerm::Sqrt(c) | FormulaTerm::Ln(c) | FormulaTerm::Log10(c) => {
+                push(c);
+            }
+            FormulaTerm::Interaction2(a, b) => {
+                push(a);
+                push(b);
+            }
+            FormulaTerm::Interaction3(a, b, c) => {
+                push(a);
+                push(b);
+                push(c);
+            }
+        }
+    }
+    cols
+}
+
+pub(super) fn describe_cmh(s: &CmhSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     let cc_desc = if s.continuity_correction {
         "with the 0.5 continuity correction (primary) and without continuity correction"
     } else {
         "without continuity correction (primary) and with the 0.5 continuity correction"
     };
+    let cmh_tab = res.is_computed_readable().then(|| res.tabs.iter().find(|t| t.id == "cmh-summary")).flatten();
+    let (has_common_or, has_rbg_ci, has_bdt) = if let Some(tab) = cmh_tab {
+        let or_row = tab.row_labels.iter().position(|l| l.starts_with("Common odds ratio")).and_then(|i| tab.rows.get(i));
+        let has_or = or_row.is_some_and(|r| matches!(r.first(), Some(ResultCell::Number { value, .. }) if value.is_finite()));
+        let has_ci = or_row.is_some_and(|r| matches!(r.get(3), Some(ResultCell::ConfidenceInterval { .. })));
+        let bdt_row = tab.row_labels.iter().position(|l| l.starts_with("Breslow-Day-Tarone")).and_then(|i| tab.rows.get(i));
+        let has_bdt = bdt_row.is_some_and(|r| matches!(r.first(), Some(ResultCell::Number { value, .. }) if value.is_finite()));
+        (has_or, has_ci, has_bdt)
+    } else {
+        (true, true, true)
+    };
+    let or_clause = match (has_common_or, has_rbg_ci) {
+        (true, true) => {
+            " The common Mantel-Haenszel odds ratio and its variance-stabilized confidence interval were estimated via the Robins-Breslow-Greenland (1986) variance estimator"
+        }
+        (true, false) => {
+            " The common Mantel-Haenszel odds ratio was estimated, while its Robins-Breslow-Greenland confidence interval was omitted because the estimate lay on the zero boundary"
+        }
+        (false, _) => {
+            " The common Mantel-Haenszel odds ratio and Robins-Breslow-Greenland confidence interval were undefined because discordant off-diagonal sums vanished across strata"
+        }
+    };
+    let bdt_clause = if has_bdt {
+        ", and homogeneity of odds ratios across strata was assessed via the Breslow-Day test with Tarone's adjustment (Tarone 1985)."
+    } else {
+        "; the Breslow-Day-Tarone homogeneity test was omitted because fewer than 2 strata with finite positive fitted cell counts were available."
+    };
     let mut runs = vec![plain(format!(
-        "Stratified 2 x 2 x K contingency tables were analyzed using the Cochran-Mantel-Haenszel (CMH) conditional independence chi-square test {cc_desc} (Mantel & Haenszel 1959). The common Mantel-Haenszel odds ratio and its variance-stabilized confidence interval were estimated via the Robins-Breslow-Greenland (1986) variance estimator, and homogeneity of odds ratios across strata was assessed via the Breslow-Day test with Tarone's adjustment (Tarone 1985)."
+        "Stratified 2 x 2 x K contingency tables were analyzed using the Cochran-Mantel-Haenszel (CMH) conditional independence chi-square test {cc_desc} (Mantel & Haenszel 1959).{or_clause}{bdt_clause}"
     ))];
     if let (Some(ec), Some(oc), Some(sc)) = (s.exposure_column, s.outcome_column, s.stratum_column) {
         push_labeled_code(&mut runs, " Columns: exposure ", column_title_at(source_ds, ec), "");
@@ -90,21 +143,50 @@ pub(super) fn describe_passing_bablok(s: &PassingBablokSpec, source_ds: Option<&
     ])
 }
 
-fn contingency_table_is_2x2(spec: &AnalysisSpec, source_ds: Option<&DataSheet>, res: &ResultSheet) -> bool {
-    if let Some(ds) = source_ds {
-        return match &ds.archetype {
-            TableArchetype::Contingency(t) => {
-                let n_cols = if spec.selected_data_sets.is_empty() {
-                    t.data_sets.len()
-                } else {
-                    spec.selected_data_sets.iter().filter(|&&idx| idx < t.data_sets.len()).count()
-                };
-                t.row_count() == 2 && n_cols == 2
-            }
-            _ => false,
-        };
+fn contingency_active_dims(spec: &AnalysisSpec, source_ds: Option<&DataSheet>, method: ContingencyMethod) -> Option<(usize, usize)> {
+    let ds = source_ds?;
+    let TableArchetype::Contingency(t) = &ds.archetype else {
+        return None;
+    };
+    let selected_cols: Vec<usize> = if spec.selected_data_sets.is_empty() {
+        (0..t.data_sets.len()).collect()
+    } else {
+        spec.selected_data_sets.iter().copied().filter(|&idx| idx < t.data_sets.len()).collect()
+    };
+    let raw_rows = t.row_count();
+    let raw_cols = selected_cols.len();
+    if method == ContingencyMethod::McNemarPaired {
+        return Some((raw_rows, raw_cols));
     }
-    res.tabs.iter().any(|tab| tab.id == "contingency-effects")
+    let mut active_rows = 0_usize;
+    let mut col_has_pos = vec![false; raw_cols];
+    for r in 0..raw_rows {
+        let mut row_has_pos = false;
+        for (pos, &c_idx) in selected_cols.iter().enumerate() {
+            if let Some(cell) = t.data_sets.get(c_idx).and_then(|col| col.cell(r, 0))
+                && !cell.excluded
+                && cell.active_number().is_some_and(|v| v > 0.0)
+            {
+                row_has_pos = true;
+                if let Some(slot) = col_has_pos.get_mut(pos) {
+                    *slot = true;
+                }
+            }
+        }
+        if row_has_pos {
+            active_rows += 1;
+        }
+    }
+    let active_cols = col_has_pos.into_iter().filter(|&has| has).count();
+    if active_rows > 0 && active_cols > 0 { Some((active_rows, active_cols)) } else { Some((raw_rows, raw_cols)) }
+}
+
+fn contingency_table_is_2x2(s: &ContingencySpec, spec: &AnalysisSpec, source_ds: Option<&DataSheet>, res: &ResultSheet) -> bool {
+    if let Some((r, c)) = contingency_active_dims(spec, source_ds, s.method) {
+        return r == 2 && c == 2;
+    }
+    res.tabs.iter().any(|tab| tab.id == "contingency-ratios")
+        || res.tabs.iter().find(|t| t.id == "contingency-main").is_some_and(|t| t.row_labels.iter().any(|l| l.contains("Yates") || l.contains("2x2")))
 }
 
 fn append_chi_square_adequacy(runs: &mut Vec<TextRun>) {
@@ -134,7 +216,7 @@ pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, sou
         return para(runs);
     }
 
-    let is_2x2 = contingency_table_is_2x2(spec, source_ds, res);
+    let is_2x2 = contingency_table_is_2x2(s, spec, source_ds, res);
     let test_desc = match s.method {
         ContingencyMethod::CohenKappa { weighting } => {
             let weight_desc = match weighting {
@@ -148,7 +230,7 @@ pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, sou
         }
         ContingencyMethod::FleissKappa => {
             return plain_para(
-                "Multi-rater nominal agreement across fixed rater counts per subject was evaluated using Fleiss' chance-corrected kappa (reporting overall P_bar, chance-expected agreement P_e, asymptotic standard error, confidence interval, and Z-test against kappa = 0, alongside category-wise conditional kappa estimates).",
+                "Multi-rater nominal agreement across fixed rater counts per subject was evaluated using Fleiss' chance-corrected kappa (reporting overall P_bar, chance-expected agreement P_e, asymptotic standard error, confidence interval, and Z-test against kappa = 0).",
             );
         }
         ContingencyMethod::ExactBinomial => {
@@ -190,18 +272,43 @@ pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, sou
         ContingencyMethod::BarnardExact => {
             String::from("Barnard's unconditional exact score test maximizing nuisance probability across pi in [0, 1] without fixing both margins")
         }
-        ContingencyMethod::CochranArmitageTrend => String::from("Cochran-Armitage chi-square test for ordered trend across columns"),
-        ContingencyMethod::McNemarPaired => String::from("McNemar's test for paired discordant binary proportions"),
+        ContingencyMethod::CochranArmitageTrend => match contingency_active_dims(spec, source_ds, s.method) {
+            Some((2, c)) if c >= 3 => String::from("Cochran-Armitage Z-test for ordered trend across columns"),
+            Some((r, 2)) if r >= 3 => String::from("Cochran-Armitage Z-test for ordered trend across rows"),
+            _ => String::from("Cochran-Armitage Z-test for ordered trend across ordered categories (2 x C or R x 2)"),
+        },
+        ContingencyMethod::McNemarPaired => {
+            let has_disc_or = !res.is_computed_readable() || res.lookup_scalar("Discordant odds ratio", None).is_some();
+            if has_disc_or {
+                String::from(
+                    "McNemar's test for paired discordant binary proportions (reporting the paired discordant odds ratio with exact Clopper-Pearson CI)",
+                )
+            } else {
+                String::from("McNemar's test for paired discordant binary proportions")
+            }
+        }
+    };
+
+    let up_to_date = res.is_computed_readable();
+    let main_tab = up_to_date.then(|| res.tabs.iter().find(|t| t.id == "contingency-main")).flatten();
+    let ratios_emitted = if main_tab.is_some() { res.tabs.iter().any(|t| t.id == "contingency-ratios") } else { is_2x2 };
+    let phi_emitted = if let Some(mt) = main_tab {
+        mt.column_headers
+            .iter()
+            .position(|h| h == "Cramer's V / Phi")
+            .is_some_and(|col| mt.rows.iter().any(|r| matches!(r.get(col), Some(ResultCell::Number { value, .. }) if value.is_finite())))
+    } else {
+        true
     };
 
     let mut runs = vec![plain(format!("Categorical counts were evaluated using {test_desc}."))];
-    if s.compute_odds_and_risk_ratios && is_2x2 {
+    if s.compute_odds_and_risk_ratios && is_2x2 && ratios_emitted {
         runs.push(plain(
             " For 2x2 tables, effect sizes included the odds ratio and reciprocal odds ratio (1/OR, Baptista-Pike exact CI), relative risk (Koopman asymptotic score CI), risk difference (Newcombe score CI), and number needed to treat (NNT).",
         ));
     }
-    if s.compute_sensitivity_specificity && is_2x2 {
-        let executed_cp = if res.is_computed_readable() {
+    if s.compute_sensitivity_specificity && is_2x2 && ratios_emitted {
+        let executed_cp = if up_to_date {
             res.tabs
                 .iter()
                 .find(|t| t.id == "contingency-ratios")
@@ -216,8 +323,15 @@ pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, sou
             " Diagnostic accuracy metrics (sensitivity, specificity, PPV, NPV) were computed for the 2x2 table with {ci_desc}."
         )));
     }
+    if (s.compute_odds_and_risk_ratios || s.compute_sensitivity_specificity) && is_2x2 && !ratios_emitted {
+        runs.push(plain(" Because at least one row margin was zero, unpaired 2x2 odds/risk ratios and diagnostic accuracy metrics were omitted."));
+    }
     if s.compute_phi_and_cramers_v {
-        runs.push(plain(" Association strength was quantified with phi / Cramer's V."));
+        if phi_emitted {
+            runs.push(plain(" Association strength was quantified with phi / Cramer's V."));
+        } else {
+            runs.push(plain(" Auxiliary phi / Cramer's V was omitted because at least one table margin was zero."));
+        }
     }
     if matches!(s.method, ContingencyMethod::PearsonChiSquare { .. } | ContingencyMethod::LikelihoodRatioG2 | ContingencyMethod::CochranArmitageTrend)
     {
@@ -271,7 +385,8 @@ fn build_km_comparison_sentence(
 ) -> (String, bool) {
     let up_to_date = res.is_computed_readable();
     let cmp_tab = up_to_date.then(|| res.tabs.iter().find(|t| t.id == "curve-comparison")).flatten();
-    let has_hr_tab = up_to_date && (res.tabs.iter().any(|t| t.id == "hazard-ratio") || res.tabs.iter().any(|t| t.id == "survival-pairwise"));
+    let has_two_cohort_hr = up_to_date && res.tabs.iter().any(|t| t.id == "hazard-ratio");
+    let has_pairwise_tab = up_to_date && res.tabs.iter().any(|t| t.id == "survival-pairwise");
     let has_lr_executed = if up_to_date {
         cmp_tab.is_some_and(|t| t.row_labels.iter().any(|l| l.to_ascii_lowercase().contains("mantel-cox")))
     } else {
@@ -295,14 +410,18 @@ fn build_km_comparison_sentence(
     .into_iter()
     .filter_map(|(on, lbl)| on.then_some(lbl))
     .collect();
-    let hr_clause = if (up_to_date && has_hr_tab) || (!up_to_date && !paired_multi_endpoints && est_cohorts.is_none_or(|k| k >= 2)) {
+    let has_pairwise_expected = has_pairwise_tab || (!up_to_date && !paired_multi_endpoints && est_cohorts.is_some_and(|k| k >= 3));
+    let hr_clause = if (up_to_date && has_two_cohort_hr) || (!up_to_date && !paired_multi_endpoints && est_cohorts.is_none_or(|k| k == 2)) {
         ", and hazard ratios (log-rank and Mantel-Haenszel for two cohorts)"
+    } else if has_pairwise_expected {
+        ", and pairwise hazard ratios"
     } else {
         ""
     };
     let is_single_cohort = if up_to_date {
         cmp_tab.is_none()
-            && !has_hr_tab
+            && !has_two_cohort_hr
+            && !has_pairwise_tab
             && !paired_multi_endpoints
             && est_cohorts.map_or_else(|| res.tabs.iter().find(|t| t.id == "km-summary").is_some_and(|t| t.rows.len() <= 1), |k| k <= 1)
     } else {
@@ -316,6 +435,10 @@ fn build_km_comparison_sentence(
         )
     } else if is_single_cohort {
         String::from(" A single cohort was summarized with median survival times and numbers at risk without inter-cohort hypothesis testing.")
+    } else if has_pairwise_expected {
+        String::from(
+            " Median survival times, numbers at risk, and pairwise hazard ratios were summarized without omnibus inter-cohort tests (pairwise log-rank comparisons are reported below).",
+        )
     } else {
         format!(" Median survival times and numbers at risk{hr_clause} were summarized without inter-cohort hypothesis testing.")
     };
@@ -376,6 +499,165 @@ fn append_km_optional_blocks(
     }
 }
 
+struct CoxDescribeArgs<'a> {
+    time_column: usize,
+    status_column: usize,
+    predictor_columns: &'a [usize],
+    tie_method: CoxTieMethod,
+    formula: Option<&'a ModelFormulaSpec>,
+    covariate_profiles: &'a [curvebook_doc::CovariateProfile],
+    nested_comparison: Option<&'a ModelFormulaSpec>,
+    emit_cox_snell_residuals: bool,
+    ci_method: RegressionCiMethod,
+    event_code: Option<f64>,
+    censored_code: Option<f64>,
+    treat_other_as: SurvivalOtherValuePolicy,
+}
+
+fn describe_cox_ph(args: CoxDescribeArgs<'_>, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
+    let CoxDescribeArgs {
+        time_column,
+        status_column,
+        predictor_columns,
+        tie_method,
+        formula,
+        covariate_profiles,
+        nested_comparison,
+        emit_cox_snell_residuals,
+        ci_method,
+        event_code,
+        censored_code,
+        treat_other_as,
+    } = args;
+    let tie_lbl = match tie_method {
+        CoxTieMethod::Breslow => "Breslow",
+        CoxTieMethod::Efron => "Efron",
+        CoxTieMethod::Exact => "Exact",
+    };
+    let up_to_date = res.is_computed_readable();
+    let cox_tab = up_to_date.then(|| res.tabs.iter().find(|t| t.id == "cox-ph")).flatten();
+    let eff_pred_labels: Vec<String> = if !predictor_columns.is_empty() {
+        predictor_columns.iter().map(|&c| column_title_at(source_ds, c)).collect()
+    } else if let Some(f) = formula {
+        let mut cols = collect_formula_column_indices(f);
+        if let Some(nf) = nested_comparison {
+            for c in collect_formula_column_indices(nf) {
+                if !cols.contains(&c) {
+                    cols.push(c);
+                }
+            }
+        }
+        cols.into_iter().map(|c| column_title_at(source_ds, c)).collect()
+    } else if let Some(tab) = cox_tab {
+        tab.row_labels.clone()
+    } else {
+        Vec::new()
+    };
+    let non_converged = up_to_date && res.scalars.iter().any(|sc| sc.key == "Converged" && sc.value == 0.0);
+    let (any_se_finite, any_se_missing) = if let Some(tab) = cox_tab {
+        let se_col = tab.column_headers.iter().position(|h| h == "SE").unwrap_or(1);
+        let any_fin = tab.rows.iter().any(|r| matches!(r.get(se_col), Some(ResultCell::Number { value, .. }) if value.is_finite()));
+        let any_miss = tab.rows.iter().any(|r| !matches!(r.get(se_col), Some(ResultCell::Number { value, .. }) if value.is_finite()))
+            || tab.footnotes.iter().any(|f| {
+                let fl = f.to_ascii_lowercase();
+                fl.contains("did not converge") || fl.contains("separation") || fl.contains("non-estimable")
+            });
+        (any_fin, any_miss)
+    } else {
+        (true, non_converged)
+    };
+    let has_concordance = cox_tab.is_none() || res.lookup_scalar("Concordance (C-index)", None).is_some();
+    let has_schoenfeld = cox_tab.is_none() || res.lookup_scalar("Global Schoenfeld P", None).is_some();
+
+    let mut reported_parts: Vec<&str> = vec!["regression coefficients (beta)"];
+    if cox_tab.is_none() || (!non_converged && !any_se_missing) {
+        reported_parts.push("Wald z-statistics");
+        reported_parts.push("hazard ratios with confidence intervals");
+    } else if any_se_finite {
+        reported_parts.push("hazard ratios");
+        reported_parts.push("Wald z-statistics and confidence intervals where estimable");
+    } else {
+        reported_parts.push("hazard ratios");
+    }
+    if has_concordance {
+        reported_parts.push("Harrell's concordance index (C-index)");
+    }
+    reported_parts.push("likelihood-ratio omnibus test");
+    if has_schoenfeld {
+        reported_parts.push("Schoenfeld residual proportional-hazards tests");
+    }
+    let reported_clause = if let Some((last, head)) = reported_parts.split_last() {
+        if head.is_empty() { (*last).to_owned() } else { format!("{}, and {last}", head.join(", ")) }
+    } else {
+        String::new()
+    };
+
+    let mut runs = vec![
+        plain("Semi-parametric Cox proportional hazards regression modeled time "),
+        code(column_title_at(source_ds, time_column)),
+        plain(" and event status "),
+        code(column_title_at(source_ds, status_column)),
+        plain(" across predictors ("),
+    ];
+    push_code_list(&mut runs, eff_pred_labels);
+    runs.push(plain(format!(") using {tie_lbl} tie handling. Reported outputs include {reported_clause}.")));
+    if non_converged {
+        runs.push(plain(
+            " The Cox partial-likelihood fit did not converge (or exhibited monotone likelihood / separation); non-estimable standard errors, Wald z-statistics, P values, and hazard-ratio confidence intervals were omitted.",
+        ));
+    } else if any_se_missing {
+        runs.push(plain(
+            " Separation or collinearity prevented variance estimation for one or more covariates; non-estimable standard errors, Wald z-statistics, P values, and hazard-ratio confidence intervals were omitted.",
+        ));
+    }
+    if !has_concordance {
+        runs.push(plain(" Harrell's concordance index (C-index) was unavailable because no comparable subject pairs existed."));
+    }
+    if !has_schoenfeld {
+        runs.push(plain(
+            " Schoenfeld proportional-hazards residual tests were omitted because fewer than 3 events (or fewer than 2 distinct event times) were observed.",
+        ));
+    }
+    if ci_method == RegressionCiMethod::ProfileLikelihood {
+        let recorded_ci = if up_to_date { tab_first_row_text(res, "cox-beta-cis", "CI method") } else { None };
+        if recorded_ci == Some("Wald") {
+            if non_converged {
+                runs.push(plain(
+                    " Profile-likelihood confidence intervals were requested, but asymptotic Wald confidence intervals were used as a fallback where estimable.",
+                ));
+            } else {
+                runs.push(plain(
+                    " Profile-likelihood confidence intervals were requested, but asymptotic Wald confidence intervals were reported as a fallback.",
+                ));
+            }
+        } else {
+            runs.push(plain(" Hazard-ratio and coefficient confidence intervals used asymmetrical profile partial likelihood."));
+        }
+    }
+    if formula.is_some() {
+        runs.push(plain(" An explicit model formula specified interaction/nonlinear covariate terms."));
+    }
+    if nested_comparison.is_some() {
+        let omitted =
+            up_to_date.then(|| res.tabs.iter().find(|t| t.id == "cox-nested-comparison").and_then(nested_comparison_omitted_reason)).flatten();
+        if let Some(reason) = omitted {
+            runs.push(plain(format!(
+                " Nested Cox partial-likelihood ratio test against the reduced specification was omitted because {reason}; models were compared via Delta AICc instead."
+            )));
+        } else {
+            runs.push(plain(" Nested model comparison evaluated a partial-likelihood ratio test against a reduced specification."));
+        }
+    }
+    if emit_cox_snell_residuals {
+        runs.push(plain(" Cox-Snell and covariate residual diagnostics were emitted."));
+    }
+    if !covariate_profiles.is_empty() {
+        runs.push(plain(format!(" Predicted survival curves were generated for {} covariate profile(s).", covariate_profiles.len())));
+    }
+    append_custom_status_coding_run(&mut runs, event_code, censored_code, treat_other_as);
+    para(runs)
+}
+
 pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     match s {
         SurvivalAnalysisSpec::KaplanMeier {
@@ -430,13 +712,15 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
             }
             let has_explicit_multiplicity =
                 multiplicity.method != MultiplicityMethod::None || multiplicity.selected_pairs.is_some() || multiplicity.control_column.is_some();
-            if up_to_date && !res.tabs.iter().any(|t| t.id == "survival-pairwise") {
+            if paired_multi_endpoints {
                 if has_explicit_multiplicity {
-                    if paired_multi_endpoints {
-                        runs.push(plain(
-                            " Multiple endpoints on the same subjects are paired rather than independent cohorts, so independent pairwise log-rank post-hoc comparisons were not computed.",
-                        ));
-                    } else if multi_status {
+                    runs.push(plain(
+                        " Multiple endpoints on the same subjects are paired rather than independent cohorts, so independent pairwise log-rank post-hoc comparisons were not computed.",
+                    ));
+                }
+            } else if up_to_date && !res.tabs.iter().any(|t| t.id == "survival-pairwise") {
+                if has_explicit_multiplicity {
+                    if multi_status {
                         runs.push(plain(
                             " Fewer than three active groups per endpoint were analyzed, so pairwise log-rank post-hoc comparisons were not computed.",
                         ));
@@ -469,65 +753,24 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
             censored_code,
             treat_other_as,
             ..
-        } => {
-            let tie_lbl = match tie_method {
-                CoxTieMethod::Breslow => "Breslow",
-                CoxTieMethod::Efron => "Efron",
-                CoxTieMethod::Exact => "Exact",
-            };
-            let mut runs = vec![
-                plain("Semi-parametric Cox proportional hazards regression modeled time "),
-                code(column_title_at(source_ds, *time_column)),
-                plain(" and event status "),
-                code(column_title_at(source_ds, *status_column)),
-                plain(" across predictors ("),
-            ];
-            push_code_list(&mut runs, predictor_columns.iter().map(|&c| column_title_at(source_ds, c)));
-            runs.push(plain(format!(
-                ") using {tie_lbl} tie handling. Reported outputs include regression coefficients (beta), Wald z-statistics, hazard ratios with confidence intervals, Harrell's concordance index (C-index), likelihood-ratio omnibus test, and Schoenfeld residual proportional-hazards tests."
-            )));
-            if *ci_method == RegressionCiMethod::ProfileLikelihood {
-                let recorded_ci = if res.is_computed_readable() { tab_first_row_text(res, "cox-beta-cis", "CI method") } else { None };
-                let non_converged = res.is_computed_readable() && res.scalars.iter().any(|sc| sc.key == "Converged" && sc.value == 0.0);
-                if recorded_ci == Some("Wald") {
-                    if non_converged {
-                        runs.push(plain(
-                            " Profile-likelihood confidence intervals were requested, but the Cox fit did not converge; asymptotic Wald confidence intervals were used where estimable and non-estimable SE/Wald/CI bounds were omitted.",
-                        ));
-                    } else {
-                        runs.push(plain(
-                            " Profile-likelihood confidence intervals were requested, but asymptotic Wald confidence intervals were reported as a fallback.",
-                        ));
-                    }
-                } else {
-                    runs.push(plain(" Hazard-ratio and coefficient confidence intervals used asymmetrical profile partial likelihood."));
-                }
-            }
-            if formula.is_some() {
-                runs.push(plain(" An explicit model formula specified interaction/nonlinear covariate terms."));
-            }
-            if nested_comparison.is_some() {
-                let omitted = res
-                    .is_computed_readable()
-                    .then(|| res.tabs.iter().find(|t| t.id == "cox-nested-comparison").and_then(nested_comparison_omitted_reason))
-                    .flatten();
-                if let Some(reason) = omitted {
-                    runs.push(plain(format!(
-                        " Nested Cox partial-likelihood ratio test against the reduced specification was omitted because {reason}; models were compared via Delta AICc instead."
-                    )));
-                } else {
-                    runs.push(plain(" Nested model comparison evaluated a partial-likelihood ratio test against a reduced specification."));
-                }
-            }
-            if *emit_cox_snell_residuals {
-                runs.push(plain(" Cox-Snell and covariate residual diagnostics were emitted."));
-            }
-            if !covariate_profiles.is_empty() {
-                runs.push(plain(format!(" Predicted survival curves were generated for {} covariate profile(s).", covariate_profiles.len())));
-            }
-            append_custom_status_coding_run(&mut runs, *event_code, *censored_code, *treat_other_as);
-            para(runs)
-        }
+        } => describe_cox_ph(
+            CoxDescribeArgs {
+                time_column: *time_column,
+                status_column: *status_column,
+                predictor_columns,
+                tie_method: *tie_method,
+                formula: formula.as_ref(),
+                covariate_profiles,
+                nested_comparison: nested_comparison.as_ref(),
+                emit_cox_snell_residuals: *emit_cox_snell_residuals,
+                ci_method: *ci_method,
+                event_code: *event_code,
+                censored_code: *censored_code,
+                treat_other_as: *treat_other_as,
+            },
+            res,
+            source_ds,
+        ),
     }
 }
 

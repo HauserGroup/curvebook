@@ -788,3 +788,135 @@ fn honest_models_nonlinear_builtin_dsl_weighting_outliers_and_comparisons() {
 
     assert_no_violations("honest_models_nonlinear", &violations);
 }
+
+#[test]
+fn honest_models_round2_nonlinear_profile_ci_df_and_cleaned_data() {
+    use curvebook_doc::{FitMethod, IdentifiabilityMode, NonlinearFitSpec, OutlierHandling, ResultCell, ResultTab, ResultTabKind};
+
+    // Rank-deficient / ambiguous data: only 3 distinct X points for 4-parameter 4PL (or collinear custom DSL Y = (A + B)*X).
+    let xs_collinear = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let ys_collinear = [2.1, 4.0, 6.2, 7.9, 10.1, 12.0];
+    let ds_collinear = crate::common::xy_sheet("xy-r2-collinear", "Collinear DSL", "X", &xs_collinear, &[("Y", &ys_collinear)]);
+    let ds_healthy = crate::common::xy_sheet(
+        "xy-r2-healthy",
+        "Healthy MM",
+        "S",
+        &[1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0],
+        &[("V", &[16.5, 28.4, 50.1, 66.8, 79.9, 91.0, 95.3])],
+    );
+    let mut session = doc_session("Round2 Nonlinear Guards", vec![ds_collinear, ds_healthy]);
+    let mut violations = Vec::new();
+
+    // F63a: Default / IdentifyAmbiguousFits rank-deficient fit with profile_likelihood_ci=true -> Status: Ambiguous -> Wald fallback!
+    let mut nl_ambig = NonlinearFitSpec::new("custom_collinear");
+    nl_ambig.custom_dsl = Some(String::from("Y = (A + B) * X"));
+    nl_ambig.profile_likelihood_ci = true;
+    nl_ambig.identifiability_mode = Some(IdentifiabilityMode::IdentifyAmbiguousFits);
+    let spec_ambig = AnalysisSpec::new("nl-r2-ambig-prof", "xy-r2-collinear", AnalysisKind::NonlinearRegression(Box::new(nl_ambig))).expect("spec");
+    let sheet_ambig = exec_spec(&mut session, &spec_ambig);
+    let rep_ambig = fetch_plain_reports(&mut session, "nl-r2-ambig-prof");
+    check_universal_honesty("nl-r2-ambig-prof", &sheet_ambig, &rep_ambig, &mut violations);
+    for (scope, txt) in [("full", methods_prose_only(&rep_ambig.full_plain)), ("methods", rep_ambig.methods_plain.as_str())] {
+        push_if_missing(&mut violations, "nl-r2-ambig-prof", scope, txt, "asymptotic Wald", "F63 ambiguous profile_ci must disclose Wald fallback");
+        push_if_present(
+            &mut violations,
+            "nl-r2-ambig-prof",
+            scope,
+            txt,
+            "Venzon-Moolgavkar",
+            "F63 ambiguous profile_ci must not claim Venzon-Moolgavkar ran",
+        );
+    }
+
+    // F63b: IdentifiabilityMode::ReportAll with rank-deficient Jacobian & profile_likelihood_ci=true -> Wald fallback (both with & without covariance tab)!
+    for (id, emit_cov) in [("nl-r2-rall-prof", true), ("nl-r2-rall-prof-nocov", false)] {
+        let mut nl_rall = NonlinearFitSpec::new("custom_collinear_rall");
+        nl_rall.custom_dsl = Some(String::from("Y = A * X + 0 * B"));
+        nl_rall.profile_likelihood_ci = true;
+        nl_rall.identifiability_mode = Some(IdentifiabilityMode::ReportAll);
+        nl_rall.emit_covariance_tab = emit_cov;
+        let spec_rall = AnalysisSpec::new(id, "xy-r2-collinear", AnalysisKind::NonlinearRegression(Box::new(nl_rall))).expect("spec");
+        let sheet_rall = exec_spec(&mut session, &spec_rall);
+        let rep_rall = fetch_plain_reports(&mut session, id);
+        check_universal_honesty(id, &sheet_rall, &rep_rall, &mut violations);
+        for (scope, txt) in [("full", methods_prose_only(&rep_rall.full_plain)), ("methods", rep_rall.methods_plain.as_str())] {
+            push_if_missing(
+                &mut violations,
+                id,
+                scope,
+                txt,
+                "asymptotic Wald",
+                "F63 rank-deficient ReportAll profile_ci must disclose Wald fallback",
+            );
+            push_if_present(
+                &mut violations,
+                id,
+                scope,
+                txt,
+                "Venzon-Moolgavkar",
+                "F63 rank-deficient ReportAll must not claim Venzon-Moolgavkar ran",
+            );
+        }
+    }
+
+    // F63c: Footnote with `DF = 10 · Sy.x = N/A (DF = 0)` (e.g. non-converged rsd=NaN with DF > 0) must NOT falsely claim DF = 0!
+    let mut doc_nc = session.document().clone();
+    let nl_nc_spec = NonlinearFitSpec { profile_likelihood_ci: false, ..NonlinearFitSpec::new("michaelis_menten") };
+    let mut rs_nc = ResultSheet::new(
+        AnalysisSpec::new("nl-r2-nonconv-df10", "xy-r2-healthy", AnalysisKind::NonlinearRegression(Box::new(nl_nc_spec))).expect("spec"),
+    )
+    .expect("rs");
+    rs_nc.status = ResultStatus::UpToDate;
+    rs_nc.tabs.push(ResultTab {
+        id: String::from("nonlinear_parameters"),
+        title: String::from("Best-Fit Values & Confidence Intervals"),
+        kind: ResultTabKind::ParametersAndConfidenceIntervals,
+        column_headers: vec![String::from("Best-fit value")],
+        row_labels: vec![String::from("Vmax")],
+        rows: vec![vec![ResultCell::Text(String::from("Not converged"))]],
+        footnotes: vec![String::from(
+            "Status: HitMaxIters \u{00b7} R\u{00b2} = N/A \u{00b7} DF = 10 \u{00b7} Sy.x = N/A (DF = 0) \u{00b7} RSS = N/A",
+        )],
+    });
+    doc_nc.add_result_sheet(rs_nc).expect("add");
+    let mut sess_nc = Session::from_document(doc_nc);
+    let rep_nc = fetch_plain_reports(&mut sess_nc, "nl-r2-nonconv-df10");
+    for (scope, txt) in [("full", methods_prose_only(&rep_nc.full_plain)), ("methods", rep_nc.methods_plain.as_str())] {
+        push_if_present(&mut violations, "nl-r2-nonconv-df10", scope, txt, "DF = 0", "F63 non-converged DF=10 must not claim DF=0");
+    }
+
+    // F79b: emit_cleaned_data_tab=true without ROUT (LeastSquares+None & RobustCauchy) must NOT claim Cleaned Data table was emitted;
+    // converse with RoutOutlierElimination DOES report it!
+    for (id, method, outlier_handling, expect_cleaned) in [
+        ("nl-r2-clean-none", FitMethod::LeastSquares, OutlierHandling::None, false),
+        ("nl-r2-clean-robust", FitMethod::RobustCauchy, OutlierHandling::None, false),
+        ("nl-r2-clean-rout", FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 }, OutlierHandling::Eliminate, true),
+    ] {
+        let mut nl = NonlinearFitSpec::new("michaelis_menten");
+        nl.method = method;
+        nl.outlier_handling = outlier_handling;
+        nl.emit_cleaned_data_tab = true;
+        nl.profile_likelihood_ci = false;
+        let spec = AnalysisSpec::new(id, "xy-r2-healthy", AnalysisKind::NonlinearRegression(Box::new(nl))).expect("spec");
+        let sheet = exec_spec(&mut session, &spec);
+        let rep = fetch_plain_reports(&mut session, id);
+        check_universal_honesty(id, &sheet, &rep, &mut violations);
+        let full_m = methods_prose_only(&rep.full_plain);
+        if expect_cleaned {
+            assert!(sheet.tabs.iter().any(|t| t.id == "cleaned_data"), "{id} should emit cleaned_data tab");
+            push_if_missing(&mut violations, id, "full", full_m, "Cleaned Data table", "F79b ROUT should report emitted Cleaned Data table");
+        } else {
+            assert!(!sheet.tabs.iter().any(|t| t.id == "cleaned_data"), "{id} must not emit cleaned_data tab");
+            push_if_present(
+                &mut violations,
+                id,
+                "full",
+                full_m,
+                "Cleaned Data table",
+                "F79b non-ROUT must not falsely claim Cleaned Data table was emitted",
+            );
+        }
+    }
+
+    assert_no_violations("honest_models_round2_nonlinear_profile_ci_df_and_cleaned_data", &violations);
+}

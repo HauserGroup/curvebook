@@ -1225,3 +1225,172 @@ fn honest_models_step5_lane3_edge_regressions() {
 
     assert_no_violations("honest_models_step5_lane3_edge_regressions", &violations);
 }
+
+#[test]
+fn honest_models_round2_xy_pcr_mi_and_clustering_polish() {
+    use curvebook_doc::{
+        ClusterDirection, ClusterDistance, ClusterLinkage, KMeansAlgorithm, MultivariateSpec, PcaRetentionRule, ResultSheet, TableArchetype,
+    };
+
+    // XyTable with 3 numeric columns: 0 = "TimeX", 1 = "SignalY1", 2 = "SignalY2".
+    let xs = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
+    let y1 = [2.1, 3.9, 6.2, 8.0, 10.1, 11.8, 14.2, 16.0, 18.1, 20.2];
+    let y2 = [1.5, 4.2, 5.1, 8.8, 9.4, 12.6, 13.7, 16.8, 17.5, 21.0];
+    let mut ds_xy = crate::common::xy_sheet("xy-mv-r2", "XY Multivar", "TimeX", &xs, &[("SignalY1", &y1), ("SignalY2", &y2)]);
+    if let TableArchetype::Xy(xy) = &mut ds_xy.archetype {
+        xy.data_sets[0].cells[2][0] = Cell::empty();
+        xy.data_sets[1].cells[5][0] = Cell::empty();
+    }
+    let ds_xy_complete = crate::common::xy_sheet("xy-pcr-r2", "XY PCR", "TimeX", &xs, &[("SignalY1", &y1), ("SignalY2", &y2)]);
+
+    // MultipleVariablesTable with a Label column and text Categorical column for MI auto-selection (UpToDate + Dirty).
+    let ds_mv_mi = build_mv_sheet(
+        "mv-mi-r2",
+        "MV MI R2",
+        &[
+            ("SubjectID", Some(VariableRole::Label), (1..=10).map(|i| Cell::text(format!("S{i}"))).collect()),
+            ("Cohort", Some(VariableRole::Categorical), (0..10).map(|i| Cell::text(if i % 2 == 0 { "A" } else { "B" })).collect()),
+            (
+                "Resp",
+                Some(VariableRole::Continuous),
+                y1.iter().enumerate().map(|(i, &v)| if i == 1 { Cell::empty() } else { Cell::number(v) }).collect(),
+            ),
+            (
+                "FeatA",
+                Some(VariableRole::Continuous),
+                xs.iter().enumerate().map(|(i, &v)| if i == 4 { Cell::empty() } else { Cell::number(v) }).collect(),
+            ),
+            ("FeatB", Some(VariableRole::Continuous), y2.iter().map(|&v| Cell::number(v)).collect()),
+        ],
+    );
+
+    let mut session = doc_session("Round2 Multivariate Guards", vec![ds_xy, ds_xy_complete, ds_mv_mi]);
+    let mut violations = Vec::new();
+
+    // F68b: PCR on XyTable with pcr_outcome_column = Some(2) (`SignalY2`, 0=X, 1=Y1, 2=Y2) must name `SignalY2`, NOT `Column 3`!
+    let pcr_spec = AnalysisSpec::new(
+        "pcr-xy-r2",
+        "xy-pcr-r2",
+        AnalysisKind::Multivariate(MultivariateSpec::Pca {
+            standardize: true,
+            parallel_analysis_seed: None,
+            pcr_outcome_column: Some(2),
+            retention_rule: PcaRetentionRule::FixedCount(2),
+            emit_extra_matrices: false,
+        }),
+    )
+    .expect("pcr spec");
+    let pcr_sheet = exec_spec(&mut session, &pcr_spec);
+    let pcr_rep = fetch_plain_reports(&mut session, "pcr-xy-r2");
+    check_universal_honesty("pcr-xy-r2", &pcr_sheet, &pcr_rep, &mut violations);
+    for (scope, txt) in [("full", methods_prose_only(&pcr_rep.full_plain)), ("methods", pcr_rep.methods_plain.as_str())] {
+        push_if_missing(&mut violations, "pcr-xy-r2", scope, txt, "SignalY2", "F68b Xy PCR must name outcome SignalY2");
+        push_if_present(&mut violations, "pcr-xy-r2", scope, txt, "Column 3", "F68b Xy PCR must not fall back to off-by-one Column 3");
+    }
+
+    // F68c (XyTable): MI on XyTable with response_column = Some(2) (`SignalY2`) and predictor_columns = [] -> models SignalY2 on (TimeX, SignalY1)!
+    let mi_xy_spec = AnalysisSpec::new(
+        "mi-xy-r2",
+        "xy-mv-r2",
+        AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation {
+            imputations_m: 3,
+            max_iters: 3,
+            seed: 17,
+            response_column: Some(2),
+            predictor_columns: Vec::new(),
+        }),
+    )
+    .expect("mi xy spec");
+    let mi_xy_sheet = exec_spec(&mut session, &mi_xy_spec);
+    let mi_xy_rep = fetch_plain_reports(&mut session, "mi-xy-r2");
+    check_universal_honesty("mi-xy-r2", &mi_xy_sheet, &mi_xy_rep, &mut violations);
+    for (scope, txt) in [("full", methods_prose_only(&mi_xy_rep.full_plain)), ("methods", mi_xy_rep.methods_plain.as_str())] {
+        push_if_missing(
+            &mut violations,
+            "mi-xy-r2",
+            scope,
+            txt,
+            "modeled SignalY2 on (TimeX, SignalY1)",
+            "F68c Xy MI must name SignalY2 on (TimeX, SignalY1)",
+        );
+    }
+
+    // F68c (MultipleVariablesTable, UpToDate AND Dirty): auto-selected MI must exclude `SubjectID` (Label) and text `Cohort`!
+    let mi_mv_spec = AnalysisSpec::new(
+        "mi-mv-r2",
+        "mv-mi-r2",
+        AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation {
+            imputations_m: 3,
+            max_iters: 3,
+            seed: 19,
+            response_column: Some(2),
+            predictor_columns: Vec::new(),
+        }),
+    )
+    .expect("mi mv spec");
+    let mi_mv_sheet = exec_spec(&mut session, &mi_mv_spec);
+    let mi_mv_rep = fetch_plain_reports(&mut session, "mi-mv-r2");
+    check_universal_honesty("mi-mv-r2", &mi_mv_sheet, &mi_mv_rep, &mut violations);
+    for (scope, txt) in [("full", methods_prose_only(&mi_mv_rep.full_plain)), ("methods", mi_mv_rep.methods_plain.as_str())] {
+        push_if_missing(&mut violations, "mi-mv-r2", scope, txt, "modeled Resp on (FeatA, FeatB)", "F68c MV MI must list numeric predictors only");
+        push_if_present(&mut violations, "mi-mv-r2", scope, txt, "SubjectID", "F68c MV MI must exclude Label column");
+        push_if_present(&mut violations, "mi-mv-r2", scope, txt, "Cohort", "F68c MV MI must exclude text Categorical column");
+    }
+
+    let mut dirty_mi_doc = session.document().clone();
+    let mi_dirty_spec = AnalysisSpec::new("mi-mv-r2-dirty", "mv-mi-r2", mi_mv_spec.kind.clone()).expect("dirty spec");
+    dirty_mi_doc.add_result_sheet(ResultSheet::new(mi_dirty_spec).expect("rs")).expect("add");
+    let mut dirty_mi_sess = Session::from_document(dirty_mi_doc);
+    let mi_dirty_txt = exec_report(&mut dirty_mi_sess, "mi-mv-r2-dirty", "plain", "methods");
+    push_if_missing(
+        &mut violations,
+        "mi-mv-r2-dirty",
+        "methods",
+        &mi_dirty_txt,
+        "modeled Resp on (FeatA, FeatB)",
+        "F68c Dirty MV MI must filter Label/text",
+    );
+    push_if_present(&mut violations, "mi-mv-r2-dirty", "methods", &mi_dirty_txt, "SubjectID", "F68c Dirty MV MI must exclude Label");
+
+    // F80c: Non-Euclidean (Manhattan) biclustering avoids "WCSS" and discloses column z-standardization!
+    let clust_spec = AnalysisSpec::new(
+        "clust-r2-manh-both",
+        "xy-pcr-r2",
+        AnalysisKind::Multivariate(MultivariateSpec::Clustering {
+            k_means_k: Some(2),
+            distance: ClusterDistance::Manhattan,
+            linkage: ClusterLinkage::Complete,
+            k_sweep_max: Some(4),
+            consensus_optimal_k: false,
+            kmeans_algorithm: KMeansAlgorithm::Lloyd,
+            cluster_direction: ClusterDirection::Both,
+            cut_height: None,
+            emit_anova_tab: false,
+        }),
+    )
+    .expect("clust spec");
+    let clust_sheet = exec_spec(&mut session, &clust_spec);
+    let clust_rep = fetch_plain_reports(&mut session, "clust-r2-manh-both");
+    check_universal_honesty("clust-r2-manh-both", &clust_sheet, &clust_rep, &mut violations);
+    for (scope, txt) in [("full", methods_prose_only(&clust_rep.full_plain)), ("methods", clust_rep.methods_plain.as_str())] {
+        push_if_present(&mut violations, "clust-r2-manh-both", scope, txt, "WCSS", "F80c Manhattan clustering must not claim Euclidean WCSS");
+        push_if_missing(
+            &mut violations,
+            "clust-r2-manh-both",
+            scope,
+            txt,
+            "within-cluster dissimilarity",
+            "F80c Manhattan clustering must name within-cluster dissimilarity",
+        );
+        push_if_missing(
+            &mut violations,
+            "clust-r2-manh-both",
+            scope,
+            txt,
+            "z-standardizing",
+            "F80c biclustering must disclose column z-standardization",
+        );
+    }
+
+    assert_no_violations("honest_models_round2_xy_pcr_mi_and_clustering_polish", &violations);
+}

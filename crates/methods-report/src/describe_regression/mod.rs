@@ -5,8 +5,9 @@ mod plot_only;
 mod rules;
 
 use curvebook_doc::{
-    ConvergenceStrictness, CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec, FitMethod, ModelComparisonQuestion,
-    NonlinearFitSpec, OutlierHandling, ProjectDocument, ReplicateFitMode, ResultSheet, ResultStatus, WeightingScheme, WeightingSource,
+    CiBound, ConvergenceStrictness, CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec, FitMethod, IdentifiabilityMode,
+    ModelComparisonQuestion, NonlinearFitSpec, OutlierHandling, ProjectDocument, ReplicateFitMode, ResultCell, ResultSheet, ResultStatus, ResultTab,
+    WeightingScheme, WeightingSource,
 };
 use curvebook_fit::result::{EffectiveDoseDefinition, effective_dose_definition};
 use curvebook_fit::{get_builtin_model, resolve_model_from_spec};
@@ -81,6 +82,88 @@ fn append_nonlinear_method_runs(runs: &mut Vec<TextRun>, s: &NonlinearFitSpec, m
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProfileCiOutcome {
+    ComputedAll,
+    ComputedStableSubspace,
+    FallbackToWald,
+}
+
+fn nonlinear_df_is_zero(res: &ResultSheet, param_tab: Option<&ResultTab>) -> bool {
+    if let Some(gof) = res.tabs.iter().find(|t| t.id == "nonlinear_gof")
+        && let Some(row_idx) = gof.row_labels.iter().position(|l| l == "Degrees of Freedom")
+        && let Some(row) = gof.rows.get(row_idx)
+    {
+        let df_vals: Vec<f64> = row
+            .iter()
+            .filter_map(|c| match c {
+                ResultCell::Number { value, .. } if value.is_finite() => Some(*value),
+                _ => None,
+            })
+            .collect();
+        if !df_vals.is_empty() {
+            return df_vals.iter().all(|&v| v <= 0.0);
+        }
+    }
+    param_tab.is_some_and(|t| {
+        t.footnotes.iter().any(|f| f.contains(" \u{00b7} DF = 0 \u{00b7} ") || f.ends_with(" \u{00b7} DF = 0") || f.starts_with("DF = 0"))
+    })
+}
+
+fn nonlinear_cov_is_rank_deficient(res: &ResultSheet, param_tab: Option<&ResultTab>, is_report_all: bool) -> bool {
+    let cov_rank_deficient = res.tabs.iter().find(|t| t.id == "nonlinear_covariance").is_some_and(|cov| {
+        cov.footnotes.iter().any(|f| {
+            f.strip_prefix("Numerical rank: ")
+                .and_then(|rest| rest.split_once('/'))
+                .and_then(|(r, k)| Some((r.trim().parse::<usize>().ok()?, k.trim().parse::<usize>().ok()?)))
+                .is_some_and(|(r, k)| k > 0 && r < k)
+        })
+    });
+    if cov_rank_deficient {
+        return true;
+    }
+    if is_report_all && let Some(pt) = param_tab {
+        let ci_col = pt.column_headers.iter().position(|h| h.contains("Confidence Interval"));
+        let dep_col = pt.column_headers.iter().position(|h| h == "Dependency");
+        if let (Some(ci_idx), Some(dep_idx)) = (ci_col, dep_col) {
+            return pt.rows.iter().any(|row| {
+                let ci_unavail =
+                    matches!(row.get(ci_idx), Some(ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable }));
+                let dep_one = matches!(row.get(dep_idx), Some(ResultCell::Number { value, .. }) if value.is_finite() && *value >= 1.0 - 1e-12);
+                ci_unavail && dep_one
+            });
+        }
+    }
+    false
+}
+
+fn nonlinear_profile_ci_outcome(s: &NonlinearFitSpec, res: &ResultSheet, param_tab: Option<&ResultTab>) -> ProfileCiOutcome {
+    let mode = s.effective_identifiability_mode();
+    let has_ambig_status = param_tab.is_some_and(|t| t.footnotes.iter().any(|f| f.contains("Status: Ambiguous")));
+    if has_ambig_status {
+        let has_stable_profile_ci = mode == Some(IdentifiabilityMode::IdentifyUnstableParameters)
+            && param_tab.is_some_and(|pt| {
+                let Some(ci_idx) = pt.column_headers.iter().position(|h| h.contains("Confidence Interval")) else {
+                    return false;
+                };
+                pt.rows.iter().any(|row| {
+                    matches!(
+                        row.get(ci_idx),
+                        Some(
+                            ResultCell::ConfidenceInterval { lower: CiBound::Finite(_), .. }
+                                | ResultCell::ConfidenceInterval { upper: CiBound::Finite(_), .. }
+                        )
+                    )
+                })
+            });
+        return if has_stable_profile_ci { ProfileCiOutcome::ComputedStableSubspace } else { ProfileCiOutcome::FallbackToWald };
+    }
+    if mode == Some(IdentifiabilityMode::ReportAll) && nonlinear_cov_is_rank_deficient(res, param_tab, true) {
+        return ProfileCiOutcome::FallbackToWald;
+    }
+    ProfileCiOutcome::ComputedAll
+}
+
 fn append_nonlinear_ci_runs(runs: &mut Vec<TextRun>, s: &NonlinearFitSpec, res: &ResultSheet, conf_percent: f64, manuscript: bool) {
     if s.method == FitMethod::RobustCauchy {
         runs.push(plain(if manuscript {
@@ -93,30 +176,37 @@ fn append_nonlinear_ci_runs(runs: &mut Vec<TextRun>, s: &NonlinearFitSpec, res: 
     let conf_pct = format_exact_float(conf_percent);
     let up_to_date = res.is_computed_readable();
     let param_tab = up_to_date.then(|| res.tabs.iter().find(|t| t.id == "nonlinear_parameters")).flatten();
-    let df_zero = param_tab.is_some_and(|t| t.footnotes.iter().any(|f| f.contains("DF = 0") || f.contains("N/A (DF = 0)")));
-    if df_zero {
+    if up_to_date && nonlinear_df_is_zero(res, param_tab) {
         runs.push(plain(" Parameter confidence intervals were omitted because residual degrees of freedom equaled zero (DF = 0)."));
         return;
     }
     if s.profile_likelihood_ci {
-        let ambig_wald_fallback = param_tab.is_some_and(|t| t.footnotes.iter().any(|f| f.contains("Status: Ambiguous")))
-            && s.effective_identifiability_mode() == Some(curvebook_doc::IdentifiabilityMode::ReportAll);
-        if ambig_wald_fallback {
-            runs.extend([
-                plain(" Profile-likelihood "),
-                pct_math(&conf_pct),
-                plain(" confidence intervals were requested, but fell back to symmetric asymptotic Wald intervals because the Jacobian was rank-deficient/ambiguous."),
-            ]);
-        } else {
-            runs.extend([
-                plain(" Asymmetrical "),
-                pct_math(&conf_pct),
-                plain(if manuscript {
-                    " confidence intervals were computed by Venzon-Moolgavkar profile-likelihood root finding."
-                } else {
-                    " confidence intervals were computed by Venzon-Moolgavkar profile-likelihood root finding (supporting open/unbounded bounds on flat likelihood plateaus)."
-                }),
-            ]);
+        match if up_to_date { nonlinear_profile_ci_outcome(s, res, param_tab) } else { ProfileCiOutcome::ComputedAll } {
+            ProfileCiOutcome::FallbackToWald => {
+                runs.extend([
+                    plain(" Profile-likelihood "),
+                    pct_math(&conf_pct),
+                    plain(" confidence intervals were requested, but fell back to symmetric asymptotic Wald intervals (with open/unavailable bounds where unidentifiable) because the Jacobian was rank-deficient/ambiguous."),
+                ]);
+            }
+            ProfileCiOutcome::ComputedStableSubspace => {
+                runs.extend([
+                    plain(" Asymmetrical "),
+                    pct_math(&conf_pct),
+                    plain(" confidence intervals were computed by Venzon-Moolgavkar profile-likelihood root finding on the identifiable parameter subspace (unstable parameters were masked without confidence intervals)."),
+                ]);
+            }
+            ProfileCiOutcome::ComputedAll => {
+                runs.extend([
+                    plain(" Asymmetrical "),
+                    pct_math(&conf_pct),
+                    plain(if manuscript {
+                        " confidence intervals were computed by Venzon-Moolgavkar profile-likelihood root finding."
+                    } else {
+                        " confidence intervals were computed by Venzon-Moolgavkar profile-likelihood root finding (supporting open/unbounded bounds on flat likelihood plateaus)."
+                    }),
+                ]);
+            }
         }
     } else if s.method == FitMethod::PoissonDeviance {
         runs.extend([
@@ -361,7 +451,10 @@ pub(super) fn describe_nonlinear_regression(s: &NonlinearFitSpec, res: &ResultSh
     };
     obj_runs.push(plain(format!(" (maximum iterations = {}{strictness_note}). ", s.clamped_max_iters())));
     describe_nonlinear_weighting_and_replicates(&mut obj_runs, s, withheld_py_irls, false);
-    if s.emit_cleaned_data_tab {
+    let rout_runs = matches!(s.method, FitMethod::RoutOutlierElimination { .. })
+        || (s.method == FitMethod::LeastSquares && s.effective_outlier_handling() != OutlierHandling::None);
+    let cleaned_emitted = if res.is_computed_readable() { res.tabs.iter().any(|t| t.id == "cleaned_data") } else { rout_runs };
+    if s.emit_cleaned_data_tab && cleaned_emitted {
         obj_runs.push(plain(" An analyzable Cleaned Data table excluding ROUT-identified outliers was emitted."));
     }
     append_nonlinear_ci_runs(&mut obj_runs, s, res, res.analysis.confidence_level.percent(), false);

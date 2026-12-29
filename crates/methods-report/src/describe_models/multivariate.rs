@@ -6,14 +6,19 @@ use std::fmt::Write as _;
 use curvebook_doc::{
     ChecklistStatus, ClusterDirection, ClusterDistance, ClusterLinkage, CorrelationMethod, DataSheet, GlmDispersionMode, GlmFamily, GlmSpec,
     GlmWeightSpec, KMeansAlgorithm, MultivariateSpec, PcaRetentionRule, RegressionCiMethod, ResultCell, ResultSheet, RuntimePValueMethod,
+    TableArchetype, VariableRole, WeightingScheme,
 };
 
-use super::{nested_comparison_omitted_reason, tab_first_row_text};
-use crate::{ReportBlock, TextRun, code, column_title_at, format_exact_float, plain, push_code_list};
+use super::{collect_formula_column_indices, nested_comparison_omitted_reason, tab_first_row_text};
+use crate::{ReportBlock, TextRun, code, column_title_at, format_exact_float, passing_bablok_column_title, plain, push_code_list};
 
 fn tab_has_footnote_containing(res: &ResultSheet, tab_id: &str, needle: &str) -> bool {
     let needle_low = needle.to_ascii_lowercase();
-    res.tabs.iter().find(|t| t.id == tab_id).is_some_and(|t| t.footnotes.iter().any(|f| f.to_ascii_lowercase().contains(&needle_low)))
+    tab_has_footnote_matching(res, tab_id, |fl| fl.contains(&needle_low))
+}
+
+fn tab_has_footnote_matching(res: &ResultSheet, tab_id: &str, pred: impl Fn(&str) -> bool) -> bool {
+    res.tabs.iter().find(|t| t.id == tab_id).is_some_and(|t| t.footnotes.iter().any(|f| pred(&f.to_ascii_lowercase())))
 }
 
 fn glm_aliased_predictors(res: &ResultSheet) -> Vec<String> {
@@ -37,14 +42,14 @@ fn glm_nested_stat_is_omitted(s: &GlmSpec, res: &ResultSheet, nc_tab: &curvebook
         return Some(reason);
     }
     let stat_non_finite = if s.family == GlmFamily::Linear {
-        res.lookup_scalar("Nested F", None).is_some_and(|v| !v.is_finite())
+        res.scalars.iter().any(|sc| sc.key == "Nested F" && sc.data_set_index.is_none() && !sc.value.is_finite())
             || nc_tab
                 .row_labels
                 .iter()
                 .zip(&nc_tab.rows)
                 .any(|(lbl, row)| lbl == "Extra-SS F" && !matches!(row.first(), Some(ResultCell::Number { value, .. }) if value.is_finite()))
     } else {
-        res.lookup_scalar("Nested LRT P", None).is_some_and(|v| !v.is_finite())
+        res.scalars.iter().any(|sc| sc.key == "Nested LRT P" && sc.data_set_index.is_none() && !sc.value.is_finite())
             || nc_tab.row_labels.iter().zip(&nc_tab.rows).any(|(lbl, row)| {
                 (lbl == "LRT chi-square" || lbl == "Quasi-F statistic")
                     && !matches!(row.first(), Some(ResultCell::Number { value, .. }) if value.is_finite())
@@ -99,14 +104,16 @@ pub(crate) fn describe_glm(s: &GlmSpec, res: &ResultSheet, source_ds: Option<&Da
             || tab_has_footnote_containing(res, "glm-negbin-params", "Poisson limit"));
     let logistic_separation = s.family == GlmFamily::Logistic
         && up_to_date
-        && (tab_has_footnote_containing(res, "glm-logistic-params", "separation")
+        && (tab_has_footnote_matching(res, "glm-logistic-params", |fl| fl.contains("separation") && !fl.contains("without separation"))
             || res.checklist.iter().any(|c| {
                 c.status != ChecklistStatus::Info
                     && c.assumption.to_ascii_lowercase().contains("separation")
                     && c.explanation.to_ascii_lowercase().contains("separation")
                     && !c.explanation.to_ascii_lowercase().contains("without separation")
             }));
-    let poisson_separation = s.family == GlmFamily::Poisson && up_to_date && tab_has_footnote_containing(res, "glm-poisson-params", "separation");
+    let poisson_separation = s.family == GlmFamily::Poisson
+        && up_to_date
+        && tab_has_footnote_matching(res, "glm-poisson-params", |fl| fl.contains("separation") && !fl.contains("without separation"));
     let logistic_has_roc = !up_to_date || res.lookup_scalar("ROC AUC", None).is_some_and(f64::is_finite);
 
     let family_desc = match s.family {
@@ -133,10 +140,33 @@ pub(crate) fn describe_glm(s: &GlmSpec, res: &ResultSheet, source_ds: Option<&Da
             "log-link Negative Binomial (NB2) regression via alternating iteratively reweighted least squares and profile-likelihood dispersion estimation (reporting theta with SE, incidence rate ratios with CIs, deviance, AICc, and boundary-mixture Poisson-vs-NB likelihood ratio test)"
         }
     };
-    let resp_lbl = column_title_at(source_ds, s.response_column);
+    let (resp_lbl, pred_lbls): (String, Vec<String>) = match source_ds.map(|ds| &ds.archetype) {
+        Some(TableArchetype::Xy(xy)) => {
+            let eff_y = if let [sel] = res.analysis.selected_data_sets.as_slice()
+                && s.response_column == 0
+            {
+                *sel
+            } else {
+                s.response_column
+            };
+            let x_title = xy.x_title.trim();
+            let x_lbl = if x_title.is_empty() { String::from("X") } else { x_title.to_owned() };
+            (column_title_at(source_ds, eff_y), vec![x_lbl])
+        }
+        _ => {
+            let preds = if s.predictor_columns.is_empty()
+                && let Some(formula) = &s.formula
+            {
+                collect_formula_column_indices(formula).into_iter().map(|c| column_title_at(source_ds, c)).collect()
+            } else {
+                s.predictor_columns.iter().map(|&c| column_title_at(source_ds, c)).collect()
+            };
+            (column_title_at(source_ds, s.response_column), preds)
+        }
+    };
     let vif_note = if s.compute_vif { " Predictor multicollinearity was evaluated using Variance Inflation Factors (VIF)." } else { "" };
     let mut runs = vec![plain("Multivariable modeling of response "), code(resp_lbl), plain(" on predictors (")];
-    push_code_list(&mut runs, s.predictor_columns.iter().map(|&c| column_title_at(source_ds, c)));
+    push_code_list(&mut runs, pred_lbls);
     runs.push(plain(format!(") used {family_desc}.{vif_note}")));
     if nb_poisson_limit {
         runs.push(plain(
@@ -170,7 +200,7 @@ pub(crate) fn describe_glm(s: &GlmSpec, res: &ResultSheet, source_ds: Option<&Da
         }
     }
     match s.weights {
-        GlmWeightSpec::None => {}
+        GlmWeightSpec::None | GlmWeightSpec::Scheme(WeightingScheme::None) => {}
         GlmWeightSpec::Scheme(_) => runs.push(plain(" Weighted least squares (WLS) used analytical observation weighting.")),
         GlmWeightSpec::Column(col) => {
             runs.push(plain(" Weighted estimation used explicit observation weights from "));
@@ -317,7 +347,7 @@ fn describe_pca_or_pcr(
         ""
     };
     let prose = if let Some(outcome_col) = pcr_outcome_column {
-        let outcome_name = column_title_at(source_ds, outcome_col);
+        let outcome_name = passing_bablok_column_title(source_ds, outcome_col);
         vec![
             plain(format!(
                 "Principal component regression (PCR) decomposed the predictor {matrix_kind} across complete multivariate rows while strictly excluding outcome "
@@ -395,13 +425,14 @@ fn describe_clustering(args: ClusteringDescribeArgs, res: &ResultSheet) -> Vec<R
             })
         })
         .flatten();
+    let elbow_metric = if distance == ClusterDistance::Euclidean { "WCSS" } else { "within-cluster dissimilarity" };
     let sweep_desc = match (k_sweep_max, achieved_k_max) {
         (Some(req), Some(act)) if act < req => {
-            format!("a candidate-k WCSS elbow and mean-silhouette sweep up to k = {act} (clamped from requested k_max = {req})")
+            format!("a candidate-k {elbow_metric} elbow and mean-silhouette sweep up to k = {act} (clamped from requested k_max = {req})")
         }
-        (_, Some(act)) => format!("a candidate-k WCSS elbow and mean-silhouette sweep up to k = {act}"),
-        (Some(req), None) => format!("a candidate-k WCSS elbow and mean-silhouette sweep up to k = {req}"),
-        (None, None) => String::from("a candidate-k WCSS elbow and mean-silhouette sweep (k >= 2)"),
+        (_, Some(act)) => format!("a candidate-k {elbow_metric} elbow and mean-silhouette sweep up to k = {act}"),
+        (Some(req), None) => format!("a candidate-k {elbow_metric} elbow and mean-silhouette sweep up to k = {req}"),
+        (None, None) => format!("a candidate-k {elbow_metric} elbow and mean-silhouette sweep (k >= 2)"),
     };
     let lloyd_fallback = distance != ClusterDistance::Euclidean && kmeans_algorithm != KMeansAlgorithm::Lloyd;
     let algo_note = if lloyd_fallback {
@@ -450,8 +481,12 @@ fn describe_clustering(args: ClusteringDescribeArgs, res: &ResultSheet) -> Vec<R
     }
     match cluster_direction {
         ClusterDirection::Rows => {}
-        ClusterDirection::Columns => extra.push_str(" Hierarchical clustering operated on variables (columns)."),
-        ClusterDirection::Both => extra.push_str(" Biclustering clustered both rows and columns independently."),
+        ClusterDirection::Columns => extra.push_str(
+            " Hierarchical clustering operated on z-standardized variables (columns; mean 0, sample SD 1, constant variables centered to 0).",
+        ),
+        ClusterDirection::Both => extra.push_str(
+            " Biclustering clustered rows (on raw variable scales) and columns (after z-standardizing each variable to mean 0 and sample SD 1, with constant variables centered to 0) independently.",
+        ),
     }
     if let Some(h) = cut_height {
         let _ = write!(extra, " Dendrogram tree cut applied at height {}.", format_exact_float(h));
@@ -535,29 +570,54 @@ pub(crate) fn describe_multivariate(s: &MultivariateSpec, res: &ResultSheet, sou
                 "Missing data were handled by Multiple Imputation by Chained Equations (m = {eff_m} imputed datasets, max_iters = {eff_iters}, RNG seed = {seed}{clamp_note}). Estimates were combined using Rubin's (1987) pooling rules (within-imputation variance U, between-imputation variance B, total variance T, relative increase in variance RIV, fraction of missing information FMI, and Barnard-Rubin adjusted degrees of freedom)."
             ))];
             if let Some(resp) = response_column {
-                let r_lbl = column_title_at(source_ds, *resp);
-                let eff_preds: Vec<usize> = if predictor_columns.is_empty() {
-                    if let Some(ds) = source_ds {
-                        let total = ds.archetype.column_count();
-                        let candidates: Vec<usize> = if res.analysis.selected_data_sets.is_empty() {
-                            (0..total).collect()
-                        } else {
-                            res.analysis.selected_data_sets.iter().copied().filter(|&c| c < total).collect()
-                        };
-                        candidates.into_iter().filter(|&c| c != *resp).collect()
+                let r_lbl = passing_bablok_column_title(source_ds, *resp);
+                let eff_pred_labels: Vec<String> = if res.is_computed_readable()
+                    && let Some(reg_tab) = res.tabs.iter().find(|t| t.id == "mi-pooled-regression")
+                {
+                    reg_tab
+                        .row_labels
+                        .iter()
+                        .filter(|lbl| !lbl.eq_ignore_ascii_case("Intercept") && !lbl.eq_ignore_ascii_case("(Intercept)"))
+                        .cloned()
+                        .collect()
+                } else if !predictor_columns.is_empty() {
+                    predictor_columns.iter().copied().filter(|&c| c != *resp).map(|c| passing_bablok_column_title(source_ds, c)).collect()
+                } else if let Some(ds) = source_ds {
+                    let total = match &ds.archetype {
+                        TableArchetype::Xy(xy) => 1 + xy.data_sets.len(),
+                        _ => ds.archetype.column_count(),
+                    };
+                    let candidates: Vec<usize> = if res.analysis.selected_data_sets.is_empty() {
+                        (0..total).collect()
                     } else {
-                        Vec::new()
-                    }
+                        res.analysis.selected_data_sets.iter().copied().filter(|&c| c < total).collect()
+                    };
+                    candidates
+                        .into_iter()
+                        .filter(|&c| {
+                            if c == *resp {
+                                return false;
+                            }
+                            if let TableArchetype::MultipleVariables(mv) = &ds.archetype {
+                                return mv
+                                    .variables
+                                    .get(c)
+                                    .is_some_and(|v| v.role != VariableRole::Label && v.cells.iter().any(|cell| cell.active_number().is_some()));
+                            }
+                            true
+                        })
+                        .map(|c| passing_bablok_column_title(source_ds, c))
+                        .collect()
                 } else {
-                    predictor_columns.iter().copied().filter(|&c| c != *resp).collect()
+                    Vec::new()
                 };
                 runs.push(plain(" Downstream pooled regression modeled "));
                 runs.push(code(r_lbl));
-                if eff_preds.is_empty() {
+                if eff_pred_labels.is_empty() {
                     runs.push(plain(" on all other selected columns."));
                 } else {
                     runs.push(plain(" on ("));
-                    push_code_list(&mut runs, eff_preds.into_iter().map(|c| column_title_at(source_ds, c)));
+                    push_code_list(&mut runs, eff_pred_labels);
                     runs.push(plain(")."));
                 }
             }

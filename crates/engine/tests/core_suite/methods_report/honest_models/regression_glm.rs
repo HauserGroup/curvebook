@@ -426,6 +426,52 @@ fn make_glm_sheets(rng: &mut SeededGen) -> Vec<DataSheet> {
     vec![ds]
 }
 
+fn check_glm_logistic_separation_honesty(case_label: &str, glm: &GlmSpec, sheet: &ResultSheet, full_m: &str, ms: &str, violations: &mut Vec<String>) {
+    if glm.family != GlmFamily::Logistic {
+        return;
+    }
+    let has_real_separation = tab_by_id(sheet, "glm-logistic-params").is_some_and(|t| {
+        t.footnotes.iter().any(|f| {
+            let fl = f.to_ascii_lowercase();
+            fl.contains("separation") && !fl.contains("without separation")
+        })
+    }) || sheet.checklist.iter().any(|c| {
+        let exp = c.explanation.to_ascii_lowercase();
+        c.status != curvebook_doc::ChecklistStatus::Info
+            && c.assumption.to_ascii_lowercase().contains("separation")
+            && exp.contains("separation")
+            && !exp.contains("without separation")
+    });
+    if has_real_separation {
+        for (scope, txt) in [("full", full_m), ("methods", ms)] {
+            if !txt.to_ascii_lowercase().contains("separation") {
+                violations.push(format!(
+                    "[{case_label}][{scope}][glm_logistic_separation] Logistic GLM detected separation (ridge safeguard applied) on ResultSheet, but methods prose omits separation disclosure:\n{txt}"
+                ));
+            }
+        }
+    } else {
+        for (scope, txt) in [("full", full_m), ("methods", ms)] {
+            push_if_present(
+                violations,
+                case_label,
+                scope,
+                txt,
+                "ridge-penalized",
+                "F61 healthy Logistic GLM must not claim separation ridge safeguard",
+            );
+            push_if_present(
+                violations,
+                case_label,
+                scope,
+                txt,
+                "separation was detected",
+                "F61 healthy Logistic GLM must not claim separation was detected",
+            );
+        }
+    }
+}
+
 fn check_glm_honesty(case_label: &str, glm: &GlmSpec, sheet: &ResultSheet, reports: &super::RenderedReports, violations: &mut Vec<String>) {
     check_universal_honesty(case_label, sheet, reports, violations);
     if sheet.status != ResultStatus::UpToDate {
@@ -456,26 +502,33 @@ fn check_glm_honesty(case_label: &str, glm: &GlmSpec, sheet: &ResultSheet, repor
     }
 
     // 2. Non-nested / non-estimable nested comparison disclosure!
-    if let Some(nc_tab) = tab_by_id(sheet, "glm-nested-comparison")
-        && (tab_has_footnote_containing(nc_tab, "omitted")
-            || sheet.lookup_scalar("Nested F", None).is_some_and(|v| !v.is_finite())
-            || sheet.lookup_scalar("Nested LRT P", None).is_some_and(|v| !v.is_finite()))
-    {
-        for (scope, txt) in [("full", full_m), ("methods", ms)] {
-            let lower = txt.to_ascii_lowercase();
-            let discloses_omission = lower.contains("omitted because")
-                || lower.contains("not nested")
-                || lower.contains("non-nested")
-                || lower.contains("lrt omitted")
-                || lower.contains("f-test omitted");
-            if !discloses_omission || lower.contains("nested model comparison tested a reduced formula") {
-                violations.push(format!(
-                    "[{case_label}][{scope}][glm_non_nested] glm-nested-comparison omitted the nested F/LRT test (footnote: {:?}), but methods prose failed to disclose omission or claimed it ran:\n{txt}",
-                    nc_tab.footnotes
-                ));
+    if let Some(nc_tab) = tab_by_id(sheet, "glm-nested-comparison") {
+        let nested_stat_non_finite =
+            sheet.scalars.iter().any(|sc| (sc.key == "Nested F" || sc.key == "Nested LRT P") && sc.data_set_index.is_none() && !sc.value.is_finite())
+                || nc_tab.row_labels.iter().zip(&nc_tab.rows).any(|(lbl, row)| {
+                    matches!(lbl.as_str(), "Extra-SS F" | "LRT chi-square" | "Quasi-F statistic")
+                        && !matches!(row.first(), Some(curvebook_doc::ResultCell::Number { value, .. }) if value.is_finite())
+                });
+        if tab_has_footnote_containing(nc_tab, "omitted") || nested_stat_non_finite {
+            for (scope, txt) in [("full", full_m), ("methods", ms)] {
+                let lower = txt.to_ascii_lowercase();
+                let discloses_omission = lower.contains("omitted because")
+                    || lower.contains("not nested")
+                    || lower.contains("non-nested")
+                    || lower.contains("lrt omitted")
+                    || lower.contains("f-test omitted");
+                if !discloses_omission || lower.contains("nested model comparison tested a reduced formula") {
+                    violations.push(format!(
+                        "[{case_label}][{scope}][glm_non_nested] glm-nested-comparison omitted the nested F/LRT test (footnote: {:?}), but methods prose failed to disclose omission or claimed it ran:\n{txt}",
+                        nc_tab.footnotes
+                    ));
+                }
             }
         }
     }
+
+    // 2b. F61 converse guard: healthy non-separated Logistic GLM must NEVER falsely claim separation / ridge safeguard!
+    check_glm_logistic_separation_honesty(case_label, glm, sheet, full_m, ms, violations);
 
     // 3. Profile vs Wald CI honesty from `glm-*-ratios` tab `CI method` column!
     let ratios_tab_id = match glm.family {
@@ -572,25 +625,6 @@ fn check_glm_honesty(case_label: &str, glm: &GlmSpec, sheet: &ResultSheet, repor
                         "[{case_label}][{scope}][glm_quasi_nested] Quasi-Poisson nested comparison executed Quasi-F & QAICc on ResultSheet, but methods prose mislabels it without Quasi-F / QAICc:\n{txt}"
                     ));
                 }
-            }
-        }
-    }
-
-    // 8. Logistic separation honesty (bidirectional — catches both omission AND false separation on healthy fits, F30!):
-    if glm.family == GlmFamily::Logistic {
-        let sep_detected = tab_by_id(sheet, "glm-logistic-params").is_some_and(|t| tab_has_footnote_containing(t, "separation"));
-        for (scope, txt) in [("full", full_m), ("methods", ms)] {
-            let low = txt.to_ascii_lowercase();
-            if sep_detected {
-                if !low.contains("separation") {
-                    violations.push(format!(
-                        "[{case_label}][{scope}][glm_logistic_separation] Logistic GLM detected separation (ridge safeguard applied) on ResultSheet, but methods prose omits separation disclosure:\n{txt}"
-                    ));
-                }
-            } else if low.contains("separation was detected") || low.contains("ridge-penalized safeguard") {
-                violations.push(format!(
-                    "[{case_label}][{scope}][glm_logistic_false_separation] Healthy non-separated Logistic GLM falsely claimed separation/ridge safeguard (F30):\n{txt}"
-                ));
             }
         }
     }
@@ -778,4 +812,85 @@ fn honest_models_glm_families_formulas_collinearity_dispersion_and_comparisons()
     }
 
     assert_no_violations("honest_models_glm", &violations);
+}
+
+#[test]
+fn honest_models_round2_glm_xy_weights_and_zero_rss() {
+    use curvebook_doc::{FormulaTerm, GlmFamily, GlmSpec, GlmWeightSpec, ModelFormulaSpec, ResultCell, WeightingScheme};
+
+    // F68a: GLM on XyTable must name xy.x_title ("Dose") as predictor, never Y1 ("RespA")!
+    let xs = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    let y1 = [2.2, 4.1, 5.9, 8.3, 10.0, 12.1, 13.8, 16.2];
+    let y2 = [1.0, 3.5, 5.0, 7.2, 9.5, 11.1, 13.0, 15.4];
+    let ds_xy = crate::common::xy_sheet("xy-glm-r2", "XY GLM", "Dose", &xs, &[("RespA", &y1), ("RespB", &y2)]);
+
+    // F71a & F79a: exact-fit linear data (full.rss == 0) + WeightingScheme::None!
+    let x1_vals: Vec<f64> = (1..=10).map(|i| i as f64).collect();
+    let x2_vals: Vec<f64> = (1..=10).map(|i| ((i * 3) % 7) as f64).collect();
+    let y_exact: Vec<f64> = x1_vals.iter().zip(&x2_vals).map(|(&a, &b)| 1.5 + 2.0 * a + 3.0 * b).collect();
+    let ds_mv = build_mv_sheet(
+        "mv-glm-r2",
+        "MV GLM R2",
+        &[
+            ("YExact", None, y_exact.iter().map(|&v| Cell::number(v)).collect()),
+            ("X1", None, x1_vals.iter().map(|&v| Cell::number(v)).collect()),
+            ("X2", None, x2_vals.iter().map(|&v| Cell::number(v)).collect()),
+        ],
+    );
+
+    let mut session = doc_session("Round2 GLM Guards", vec![ds_xy, ds_mv]);
+    let mut violations = Vec::new();
+
+    // F68a: XyTable GLM names predictor `Dose`, not `RespA`.
+    let glm_xy = GlmSpec { family: GlmFamily::Linear, response_column: 0, predictor_columns: vec![0], ..Default::default() };
+    let spec_xy = AnalysisSpec::new("glm-r2-xy", "xy-glm-r2", AnalysisKind::GeneralizedLinearModel(glm_xy.clone())).expect("spec");
+    let sheet_xy = exec_spec(&mut session, &spec_xy);
+    let rep_xy = fetch_plain_reports(&mut session, "glm-r2-xy");
+    check_glm_honesty("glm-r2-xy", &glm_xy, &sheet_xy, &rep_xy, &mut violations);
+    for (scope, txt) in [("full", methods_prose_only(&rep_xy.full_plain)), ("methods", rep_xy.methods_plain.as_str())] {
+        push_if_missing(&mut violations, "glm-r2-xy", scope, txt, "on predictors (Dose)", "F68a Xy GLM must name X title as predictor");
+        push_if_present(&mut violations, "glm-r2-xy", scope, txt, "on predictors (RespA)", "F68a Xy GLM must not repeat Y1 as predictor");
+    }
+
+    // F79a: GlmWeightSpec::Scheme(WeightingScheme::None) runs unweighted OLS — must NOT claim WLS!
+    let glm_w_none = GlmSpec {
+        family: GlmFamily::Linear,
+        response_column: 0,
+        predictor_columns: vec![1, 2],
+        weights: GlmWeightSpec::Scheme(WeightingScheme::None),
+        ..Default::default()
+    };
+    let spec_wn = AnalysisSpec::new("glm-r2-w-none", "mv-glm-r2", AnalysisKind::GeneralizedLinearModel(glm_w_none.clone())).expect("spec");
+    let sheet_wn = exec_spec(&mut session, &spec_wn);
+    let rep_wn = fetch_plain_reports(&mut session, "glm-r2-w-none");
+    check_glm_honesty("glm-r2-w-none", &glm_w_none, &sheet_wn, &rep_wn, &mut violations);
+    for (scope, txt) in [("full", methods_prose_only(&rep_wn.full_plain)), ("methods", rep_wn.methods_plain.as_str())] {
+        push_if_present(&mut violations, "glm-r2-w-none", scope, txt, "Weighted least squares", "F79a WeightingScheme::None must not claim WLS");
+        push_if_present(&mut violations, "glm-r2-w-none", scope, txt, "(WLS)", "F79a WeightingScheme::None must not claim WLS");
+    }
+
+    // F71a: Linear GLM with exact fit (full.rss == 0) + nested comparison -> non-finite Extra-SS F -> must disclose omission!
+    let glm_zero_rss = GlmSpec {
+        family: GlmFamily::Linear,
+        response_column: 0,
+        predictor_columns: vec![1, 2],
+        nested_comparison: Some(ModelFormulaSpec { include_intercept: true, terms: vec![FormulaTerm::Main(1)] }),
+        ..Default::default()
+    };
+    let spec_zr = AnalysisSpec::new("glm-r2-zero-rss", "mv-glm-r2", AnalysisKind::GeneralizedLinearModel(glm_zero_rss.clone())).expect("spec");
+    let sheet_zr = exec_spec(&mut session, &spec_zr);
+    let rep_zr = fetch_plain_reports(&mut session, "glm-r2-zero-rss");
+    check_glm_honesty("glm-r2-zero-rss", &glm_zero_rss, &sheet_zr, &rep_zr, &mut violations);
+    let nc_tab = tab_by_id(&sheet_zr, "glm-nested-comparison").expect("glm-nested-comparison tab");
+    let f_is_non_finite = nc_tab
+        .row_labels
+        .iter()
+        .zip(&nc_tab.rows)
+        .any(|(lbl, row)| lbl == "Extra-SS F" && !matches!(row.first(), Some(ResultCell::Number { value, .. }) if value.is_finite()));
+    assert!(f_is_non_finite, "F71a exact-fit fixture must produce non-finite Extra-SS F");
+    for (scope, txt) in [("full", methods_prose_only(&rep_zr.full_plain)), ("methods", rep_zr.methods_plain.as_str())] {
+        push_if_missing(&mut violations, "glm-r2-zero-rss", scope, txt, "omitted because", "F71a zero-RSS Linear GLM must disclose omitted F-test");
+    }
+
+    assert_no_violations("honest_models_round2_glm_xy_weights_and_zero_rss", &violations);
 }

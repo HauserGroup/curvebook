@@ -578,3 +578,535 @@ fn honest_models_seeded_multiformat_randomized_sweep() {
 
     assert_no_violations("honest_models_seeded_multiformat_sweep", &violations);
 }
+
+#[test]
+fn honest_models_round2_power_categorical_freq_survival_cmh() {
+    use curvebook_doc::{
+        CmhSpec, ContingencyMethod, ContingencySpec, ContingencyTable, CoxTieMethod, FormulaTerm, FrequencyBinningRule, FrequencyDistributionSpec,
+        ModelFormulaSpec, MultiplicityMethod, MultiplicitySpec, PowerAnalysisSpec, PowerEffectSpec, PowerOneSidedDirection, PowerSolveTarget,
+        PowerTailMode, PowerTestFamily, RegressionCiMethod, SurvivalAnalysisSpec, SurvivalTable, TwoProportionsMethod,
+    };
+
+    // 1. Contingency tables: (a) 3x2 with empty row -> reduces to 2x2; (b) 2x2 McNemar with zero row margin; (c) 3x2 R x 2 Cochran-Armitage; (d) Fleiss 3x3.
+    let mut ct_empty_row = ContingencyTable::new(2, 3).expect("ct 3x2");
+    ct_empty_row.data_sets[0].cells[0][0] = Cell::number(18.0);
+    ct_empty_row.data_sets[1].cells[0][0] = Cell::number(6.0);
+    ct_empty_row.data_sets[0].cells[1][0] = Cell::number(7.0);
+    ct_empty_row.data_sets[1].cells[1][0] = Cell::number(19.0);
+    ct_empty_row.data_sets[0].cells[2][0] = Cell::number(0.0);
+    ct_empty_row.data_sets[1].cells[2][0] = Cell::number(0.0);
+    let ds_ct_empty = DataSheet::new("ct-r2-empty-row", "CT Empty Row", TableArchetype::Contingency(ct_empty_row)).expect("ds");
+
+    let mut ct_mcnemar_z = ContingencyTable::new(2, 2).expect("ct 2x2");
+    ct_mcnemar_z.data_sets[0].cells[0][0] = Cell::number(0.0);
+    ct_mcnemar_z.data_sets[1].cells[0][0] = Cell::number(0.0);
+    ct_mcnemar_z.data_sets[0].cells[1][0] = Cell::number(6.0);
+    ct_mcnemar_z.data_sets[1].cells[1][0] = Cell::number(14.0);
+    let ds_ct_mcn_z = DataSheet::new("ct-r2-mcn-z", "CT McNemar Zero", TableArchetype::Contingency(ct_mcnemar_z)).expect("ds");
+
+    let mut ct_ca_r2 = ContingencyTable::new(2, 3).expect("ct 3x2");
+    for (r, (a, b)) in [(2.0, 18.0), (8.0, 12.0), (15.0, 5.0)].into_iter().enumerate() {
+        ct_ca_r2.data_sets[0].cells[r][0] = Cell::number(a);
+        ct_ca_r2.data_sets[1].cells[r][0] = Cell::number(b);
+    }
+    let ds_ct_ca_r2 = DataSheet::new("ct-r2-ca", "CT CA Rx2", TableArchetype::Contingency(ct_ca_r2)).expect("ds");
+
+    let mut ct_fleiss = ContingencyTable::new(3, 4).expect("ct fleiss");
+    for (r, row) in [[5.0, 0.0, 0.0], [0.0, 4.0, 1.0], [0.0, 0.0, 5.0], [4.0, 1.0, 0.0]].into_iter().enumerate() {
+        for (c, v) in row.into_iter().enumerate() {
+            ct_fleiss.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    let ds_ct_fleiss = DataSheet::new("ct-r2-fleiss", "CT Fleiss", TableArchetype::Contingency(ct_fleiss)).expect("ds");
+
+    // 2. Column tables: constant data for FrequencyDistribution + large magnitude close values for fp-precision bin reduction.
+    let ds_col_const = crate::common::col_sheet("col-r2-const", "Const", &[("A", &[5.0, 5.0, 5.0, 5.0, 5.0])]);
+    let base = 1.0e16_f64;
+    let ds_col_fp = crate::common::col_sheet(
+        "col-r2-fp",
+        "FP Prec",
+        &[("Huge", &[base, base, base, base + 2.0, base + 2.0, base + 2.0, base + 2.0, base + 2.0, base + 4.0, base + 4.0, base + 4.0, base + 4.0])],
+    );
+
+    // 3. Survival 3-cohort table (for KM omnibus-off + pairwise) and MV tables (paired multi-status KM, Cox formula & <3 events, 1-stratum CMH).
+    let mut surv3 = SurvivalTable::new(3, 6).expect("surv3");
+    for c in 0..3 {
+        surv3.cohorts[c].title = format!("Arm{}", c + 1);
+    }
+    for r in 0..6 {
+        surv3.times[r] = Cell::number((r + 1) as f64);
+        for c in 0..3 {
+            surv3.cohorts[c].cells[r][0] = Cell::number(if (r + c) % 2 == 0 { 1.0 } else { 0.0 });
+        }
+    }
+    let ds_surv3 = DataSheet::new("surv-r2-3", "Surv 3", TableArchetype::Survival(surv3)).expect("ds");
+
+    let ds_mv_cox = build_mv_sheet(
+        "mv-r2-cox",
+        "MV Cox",
+        &[
+            ("Time", Some(VariableRole::Continuous), [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0].into_iter().map(Cell::number).collect()),
+            ("EventFew", Some(VariableRole::Continuous), [1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0].into_iter().map(Cell::number).collect()),
+            ("EventAll", Some(VariableRole::Continuous), [1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0].into_iter().map(Cell::number).collect()),
+            ("Dose", Some(VariableRole::Continuous), [0.1, 0.4, 0.2, 0.8, 0.5, 1.1, 0.9, 1.5].into_iter().map(Cell::number).collect()),
+            ("Age", Some(VariableRole::Continuous), [40.0, 55.0, 48.0, 62.0, 50.0, 68.0, 58.0, 72.0].into_iter().map(Cell::number).collect()),
+            ("EventSep", Some(VariableRole::Continuous), [1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0].into_iter().map(Cell::number).collect()),
+            ("SepPred", Some(VariableRole::Continuous), [10.0, 10.0, 10.0, 10.0, 0.0, 0.0, 0.0, 0.0].into_iter().map(Cell::number).collect()),
+        ],
+    );
+
+    let ds_mv_cmh1 = build_mv_sheet(
+        "mv-r2-cmh1",
+        "MV CMH 1 Stratum",
+        &[
+            ("Exp", Some(VariableRole::Categorical), ["Yes", "Yes", "No", "No"].into_iter().map(|s| Cell::text(s.to_owned())).collect()),
+            ("Out", Some(VariableRole::Categorical), ["Pos", "Neg", "Pos", "Neg"].into_iter().map(|s| Cell::text(s.to_owned())).collect()),
+            ("Stratum", Some(VariableRole::Categorical), ["S1", "S1", "S1", "S1"].into_iter().map(|s| Cell::text(s.to_owned())).collect()),
+            ("Count", Some(VariableRole::Continuous), [0.0, 12.0, 8.0, 10.0].into_iter().map(Cell::number).collect()),
+        ],
+    );
+
+    let mut session = doc_session(
+        "Round2 Core Guards",
+        vec![ds_ct_empty, ds_ct_mcn_z, ds_ct_ca_r2, ds_ct_fleiss, ds_col_const, ds_col_fp, ds_surv3, ds_mv_cox, ds_mv_cmh1],
+    );
+    let mut violations = Vec::new();
+
+    // F64b: Power TwoProportions CohensH+CC, Standardized+PooledNull, OneWayAnova inferred k, OneSided Gelman-Carlin two-sided disclosure.
+    let pw_h_cc = AnalysisSpec::new(
+        "pw-r2-h-cc",
+        "col-r2-const",
+        AnalysisKind::PowerAnalysis(PowerAnalysisSpec {
+            family: PowerTestFamily::TwoProportions,
+            solve_target: PowerSolveTarget::Power,
+            two_proportions_mode: TwoProportionsMethod::CohensH,
+            continuity_correction: true,
+            sample_size: Some(40.0),
+            effect: PowerEffectSpec::Standardized(0.4),
+            ..Default::default()
+        }),
+    )
+    .expect("pw_h_cc");
+    let s1 = exec_spec(&mut session, &pw_h_cc);
+    let r1 = fetch_plain_reports(&mut session, "pw-r2-h-cc");
+    check_universal_honesty("pw-r2-h-cc", &s1, &r1, &mut violations);
+    push_if_present(
+        &mut violations,
+        "pw-r2-h-cc",
+        "methods",
+        &r1.methods_plain,
+        "continuity correction",
+        "F64b CohensH must not claim continuity correction",
+    );
+    push_if_missing(&mut violations, "pw-r2-h-cc", "methods", &r1.methods_plain, "uncorrected arcsine Cohen's h", "F64b CohensH wording");
+
+    let pw_std_pool = AnalysisSpec::new(
+        "pw-r2-std-pool",
+        "col-r2-const",
+        AnalysisKind::PowerAnalysis(PowerAnalysisSpec {
+            family: PowerTestFamily::TwoProportions,
+            solve_target: PowerSolveTarget::Power,
+            two_proportions_mode: TwoProportionsMethod::PooledNullUnpooledAlt,
+            continuity_correction: true,
+            sample_size: Some(40.0),
+            effect: PowerEffectSpec::Standardized(0.4),
+            ..Default::default()
+        }),
+    )
+    .expect("pw_std_pool");
+    let s2 = exec_spec(&mut session, &pw_std_pool);
+    let r2 = fetch_plain_reports(&mut session, "pw-r2-std-pool");
+    check_universal_honesty("pw-r2-std-pool", &s2, &r2, &mut violations);
+    push_if_present(
+        &mut violations,
+        "pw-r2-std-pool",
+        "methods",
+        &r2.methods_plain,
+        "pooled null",
+        "F64b Standardized(h) runs CohensH, not pooled null",
+    );
+    push_if_present(
+        &mut violations,
+        "pw-r2-std-pool",
+        "methods",
+        &r2.methods_plain,
+        "continuity correction",
+        "F64b Standardized(h) runs uncorrected CohensH",
+    );
+
+    let pw_anova_k = AnalysisSpec::new(
+        "pw-r2-anova-k",
+        "col-r2-const",
+        AnalysisKind::PowerAnalysis(PowerAnalysisSpec {
+            family: PowerTestFamily::OneWayAnova,
+            solve_target: PowerSolveTarget::Power,
+            num_groups: None,
+            sample_size: Some(15.0),
+            effect: PowerEffectSpec::GroupMeansAndSd { means: vec![10.0, 12.0, 15.0, 18.0], within_sd: 4.0 },
+            ..Default::default()
+        }),
+    )
+    .expect("pw_anova_k");
+    let s3 = exec_spec(&mut session, &pw_anova_k);
+    let r3 = fetch_plain_reports(&mut session, "pw-r2-anova-k");
+    check_universal_honesty("pw-r2-anova-k", &s3, &r3, &mut violations);
+    push_if_missing(&mut violations, "pw-r2-anova-k", "methods", &r3.methods_plain, "k = 4 groups", "F64b ANOVA must infer k=4 from means");
+    push_if_present(&mut violations, "pw-r2-anova-k", "methods", &r3.methods_plain, "k = unspecified", "F64b ANOVA must not say k = unspecified");
+
+    let pw_1s_da = AnalysisSpec::new(
+        "pw-r2-1s-da",
+        "col-r2-const",
+        AnalysisKind::PowerAnalysis(PowerAnalysisSpec {
+            family: PowerTestFamily::TwoSampleUnpairedT,
+            solve_target: PowerSolveTarget::Power,
+            tail_mode: PowerTailMode::OneSided(PowerOneSidedDirection::Greater),
+            sample_size: Some(30.0),
+            effect: PowerEffectSpec::Standardized(0.5),
+            assumed_true_effect: Some(0.5),
+            assumed_true_effect_range: Some([0.3, 0.7]),
+            ..Default::default()
+        }),
+    )
+    .expect("pw_1s_da");
+    let s4 = exec_spec(&mut session, &pw_1s_da);
+    let r4 = fetch_plain_reports(&mut session, "pw-r2-1s-da");
+    check_universal_honesty("pw-r2-1s-da", &s4, &r4, &mut violations);
+    push_if_missing(
+        &mut violations,
+        "pw-r2-1s-da",
+        "methods",
+        &r4.methods_plain,
+        "two-sided rejection threshold",
+        "F64b OneSided design analysis must disclose two-sided",
+    );
+
+    // F65: Fleiss' Kappa must NOT claim nonexistent category-wise conditional kappa estimates!
+    let fleiss_spec = AnalysisSpec::new(
+        "ct-r2-fleiss-res",
+        "ct-r2-fleiss",
+        AnalysisKind::Contingency(ContingencySpec { method: ContingencyMethod::FleissKappa, ..Default::default() }),
+    )
+    .expect("fleiss");
+    let sf = exec_spec(&mut session, &fleiss_spec);
+    let rf = fetch_plain_reports(&mut session, "ct-r2-fleiss-res");
+    check_universal_honesty("ct-r2-fleiss-res", &sf, &rf, &mut violations);
+    push_if_present(
+        &mut violations,
+        "ct-r2-fleiss-res",
+        "methods",
+        &rf.methods_plain,
+        "conditional kappa",
+        "F65 Fleiss must not claim conditional kappas",
+    );
+
+    // F75a (Trigger A): 3x2 table with empty row reduces to 2x2 -> runs Yates & emits 2x2 ratios!
+    let ct_yates_spec = AnalysisSpec::new(
+        "ct-r2-yates-red",
+        "ct-r2-empty-row",
+        AnalysisKind::Contingency(ContingencySpec {
+            method: ContingencyMethod::PearsonChiSquare { yates_continuity: true },
+            compute_odds_and_risk_ratios: true,
+            ..Default::default()
+        }),
+    )
+    .expect("yates");
+    let sy = exec_spec(&mut session, &ct_yates_spec);
+    let ry = fetch_plain_reports(&mut session, "ct-r2-yates-red");
+    check_universal_honesty("ct-r2-yates-red", &sy, &ry, &mut violations);
+    push_if_missing(&mut violations, "ct-r2-yates-red", "methods", &ry.methods_plain, "Yates", "F75a reduced 2x2 must report Yates");
+    push_if_missing(&mut violations, "ct-r2-yates-red", "methods", &ry.methods_plain, "odds ratio", "F75a reduced 2x2 must report 2x2 ratios");
+
+    // F75a (Trigger B): McNemar with zero row margin omits ratios/diagnostic metrics and Phi!
+    let mcn_spec = AnalysisSpec::new(
+        "ct-r2-mcn-res",
+        "ct-r2-mcn-z",
+        AnalysisKind::Contingency(ContingencySpec {
+            method: ContingencyMethod::McNemarPaired,
+            compute_odds_and_risk_ratios: true,
+            compute_sensitivity_specificity: true,
+            compute_phi_and_cramers_v: true,
+            ..Default::default()
+        }),
+    )
+    .expect("mcn");
+    let sm = exec_spec(&mut session, &mcn_spec);
+    let rm = fetch_plain_reports(&mut session, "ct-r2-mcn-res");
+    check_universal_honesty("ct-r2-mcn-res", &sm, &rm, &mut violations);
+    push_if_present(&mut violations, "ct-r2-mcn-res", "methods", &rm.methods_plain, "Baptista-Pike", "F75a zero-margin McNemar omits ratios");
+    push_if_present(&mut violations, "ct-r2-mcn-res", "methods", &rm.methods_plain, "quantified with phi", "F75a zero-margin McNemar omits Phi");
+    push_if_missing(&mut violations, "ct-r2-mcn-res", "methods", &rm.methods_plain, "omitted", "F75a zero-margin McNemar discloses omission");
+
+    // F80d: Cochran-Armitage R x 2 reports Z-test for ordered trend across rows!
+    let ca_spec = AnalysisSpec::new(
+        "ct-r2-ca-res",
+        "ct-r2-ca",
+        AnalysisKind::Contingency(ContingencySpec { method: ContingencyMethod::CochranArmitageTrend, ..Default::default() }),
+    )
+    .expect("ca");
+    let sca = exec_spec(&mut session, &ca_spec);
+    let rca = fetch_plain_reports(&mut session, "ct-r2-ca-res");
+    check_universal_honesty("ct-r2-ca-res", &sca, &rca, &mut violations);
+    push_if_missing(&mut violations, "ct-r2-ca-res", "methods", &rca.methods_plain, "Z-test for ordered trend across rows", "F80d Rx2 CA wording");
+
+    // F76b: FrequencyDistribution constant data skips Gaussian overlay; fp-precision bin reduction disclosed!
+    let fd_const = AnalysisSpec::new(
+        "fd-r2-const",
+        "col-r2-const",
+        AnalysisKind::FrequencyDistribution(FrequencyDistributionSpec {
+            binning_rule: FrequencyBinningRule::AutoFreedmanDiaconis,
+            overlay_gaussian: true,
+            ..Default::default()
+        }),
+    )
+    .expect("fd const");
+    let sfd = exec_spec(&mut session, &fd_const);
+    let rfd = fetch_plain_reports(&mut session, "fd-r2-const");
+    check_universal_honesty("fd-r2-const", &sfd, &rfd, &mut violations);
+    push_if_present(
+        &mut violations,
+        "fd-r2-const",
+        "methods",
+        &rfd.methods_plain,
+        "was overlaid",
+        "F76b constant data must not claim Gaussian was overlaid",
+    );
+    push_if_missing(
+        &mut violations,
+        "fd-r2-const",
+        "methods",
+        &rfd.methods_plain,
+        "omitted because n < 2 or sample SD equaled zero",
+        "F76b omitted Gaussian",
+    );
+
+    let fd_fp = AnalysisSpec::new(
+        "fd-r2-fp",
+        "col-r2-fp",
+        AnalysisKind::FrequencyDistribution(FrequencyDistributionSpec {
+            binning_rule: FrequencyBinningRule::AutoSturges,
+            overlay_gaussian: false,
+            ..Default::default()
+        }),
+    )
+    .expect("fd fp");
+    let sfp = exec_spec(&mut session, &fd_fp);
+    let rfp = fetch_plain_reports(&mut session, "fd-r2-fp");
+    check_universal_honesty("fd-r2-fp", &sfp, &rfp, &mut violations);
+    assert!(
+        sfp.checklist.iter().any(|c| c.explanation.contains("Floating-point resolution")),
+        "fd-r2-fp fixture must trigger floating-point bin reduction: {:?}",
+        sfp.checklist
+    );
+    push_if_missing(&mut violations, "fd-r2-fp", "methods", &rfp.methods_plain, "floating-point precision", "F76b fp-precision bin reduction");
+
+    // F78a (KM k>=3 with omnibus tests off): must NOT say "without inter-cohort hypothesis testing" before pairwise log-rank!
+    let km_omni_off = AnalysisSpec::new(
+        "km-r2-omni-off",
+        "surv-r2-3",
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: false,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Bonferroni, ..Default::default() },
+            mv_time_column: None,
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
+        }),
+    )
+    .expect("km");
+    let skm = exec_spec(&mut session, &km_omni_off);
+    let rkm = fetch_plain_reports(&mut session, "km-r2-omni-off");
+    check_universal_honesty("km-r2-omni-off", &skm, &rkm, &mut violations);
+    push_if_present(
+        &mut violations,
+        "km-r2-omni-off",
+        "methods",
+        &rkm.methods_plain,
+        "without inter-cohort hypothesis testing",
+        "F78a KM self-contradiction",
+    );
+    push_if_missing(
+        &mut violations,
+        "km-r2-omni-off",
+        "methods",
+        &rkm.methods_plain,
+        "without omnibus inter-cohort tests",
+        "F78a KM omnibus-off wording",
+    );
+
+    // F71b: Dirty paired multi-status KM with Bonferroni must NOT claim pairwise log-rank comparisons ran!
+    let mut dirty_doc = session.document().clone();
+    let km_paired_dirty = AnalysisSpec::new(
+        "km-r2-paired-dirty",
+        "mv-r2-cox",
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Bonferroni, ..Default::default() },
+            mv_time_column: Some(0),
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: vec![1, 2],
+            mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
+        }),
+    )
+    .expect("km paired dirty");
+    dirty_doc.add_result_sheet(ResultSheet::new(km_paired_dirty).expect("rs")).expect("add");
+    let mut dirty_sess = Session::from_document(dirty_doc);
+    let km_pd_txt = exec_report(&mut dirty_sess, "km-r2-paired-dirty", "plain", "methods");
+    push_if_present(
+        &mut violations,
+        "km-r2-paired-dirty",
+        "methods",
+        &km_pd_txt,
+        "Bonferroni",
+        "F71b Dirty paired multi-status KM must not claim Bonferroni",
+    );
+    push_if_missing(&mut violations, "km-r2-paired-dirty", "methods", &km_pd_txt, "paired rather than independent cohorts", "F71b paired disclosure");
+
+    // F78a (Cox PH): empty predictor_columns + formula resolves predictors (never `()`), and < 3 events omits Schoenfeld!
+    let cox_formula_few = AnalysisSpec::new(
+        "cox-r2-formula-few",
+        "mv-r2-cox",
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+            time_column: 0,
+            status_column: 1, // only 2 events -> Schoenfeld omitted!
+            predictor_columns: Vec::new(),
+            reference_levels: Vec::new(),
+            tie_method: CoxTieMethod::Efron,
+            formula: Some(ModelFormulaSpec { include_intercept: false, terms: vec![FormulaTerm::Main(3), FormulaTerm::Main(4)] }),
+            covariate_profiles: Vec::new(),
+            nested_comparison: None,
+            emit_cox_snell_residuals: false,
+            ci_method: RegressionCiMethod::Wald,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+        }),
+    )
+    .expect("cox");
+    let scox = exec_spec(&mut session, &cox_formula_few);
+    let rcox = fetch_plain_reports(&mut session, "cox-r2-formula-few");
+    check_universal_honesty("cox-r2-formula-few", &scox, &rcox, &mut violations);
+    push_if_present(
+        &mut violations,
+        "cox-r2-formula-few",
+        "methods",
+        &rcox.methods_plain,
+        "predictors ()",
+        "F78a Cox formula must resolve predictor names",
+    );
+    push_if_missing(
+        &mut violations,
+        "cox-r2-formula-few",
+        "methods",
+        &rcox.methods_plain,
+        "predictors (Dose, Age)",
+        "F78a Cox formula predictor names",
+    );
+    push_if_missing(
+        &mut violations,
+        "cox-r2-formula-few",
+        "methods",
+        &rcox.methods_plain,
+        "Schoenfeld proportional-hazards residual tests were omitted",
+        "F78a Cox <3 events omits Schoenfeld",
+    );
+
+    // F78a (Cox PH Wald CI on monotone-likelihood / separated data): must disclose non-convergence / separation!
+    let cox_sep_wald = AnalysisSpec::new(
+        "cox-r2-sep-wald",
+        "mv-r2-cox",
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+            time_column: 0,
+            status_column: 5,
+            predictor_columns: vec![6],
+            reference_levels: Vec::new(),
+            tie_method: CoxTieMethod::Efron,
+            formula: None,
+            covariate_profiles: Vec::new(),
+            nested_comparison: None,
+            emit_cox_snell_residuals: false,
+            ci_method: RegressionCiMethod::Wald,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+        }),
+    )
+    .expect("cox sep");
+    let scox_sep = exec_spec(&mut session, &cox_sep_wald);
+    let rcox_sep = fetch_plain_reports(&mut session, "cox-r2-sep-wald");
+    check_universal_honesty("cox-r2-sep-wald", &scox_sep, &rcox_sep, &mut violations);
+    assert!(
+        scox_sep.scalars.iter().any(|sc| sc.key == "Converged" && sc.value == 0.0),
+        "cox-r2-sep-wald fixture must trigger Cox non-convergence/separation"
+    );
+    push_if_missing(
+        &mut violations,
+        "cox-r2-sep-wald",
+        "methods",
+        &rcox_sep.methods_plain,
+        "did not converge",
+        "F78a Wald Cox non-convergence must be disclosed",
+    );
+    push_if_present(
+        &mut violations,
+        "cox-r2-sep-wald",
+        "methods",
+        &rcox_sep.methods_plain,
+        "hazard ratios with confidence intervals",
+        "F78a non-converged Cox must not claim HR CIs were reported",
+    );
+
+    // F80a: 1-stratum CMH with zero cell (common_or == 0) omits RBG CI and Breslow-Day-Tarone homogeneity test!
+    let cmh1_spec = AnalysisSpec::new(
+        "cmh-r2-1stratum",
+        "mv-r2-cmh1",
+        AnalysisKind::CochranMantelHaenszel(CmhSpec {
+            continuity_correction: true,
+            exposure_column: Some(0),
+            outcome_column: Some(1),
+            stratum_column: Some(2),
+            count_column: Some(3),
+        }),
+    )
+    .expect("cmh1");
+    let scmh = exec_spec(&mut session, &cmh1_spec);
+    let rcmh = fetch_plain_reports(&mut session, "cmh-r2-1stratum");
+    check_universal_honesty("cmh-r2-1stratum", &scmh, &rcmh, &mut violations);
+    push_if_missing(
+        &mut violations,
+        "cmh-r2-1stratum",
+        "methods",
+        &rcmh.methods_plain,
+        "Breslow-Day-Tarone homogeneity test was omitted",
+        "F80a 1-stratum CMH must disclose BDT omission",
+    );
+    push_if_missing(
+        &mut violations,
+        "cmh-r2-1stratum",
+        "methods",
+        &rcmh.methods_plain,
+        "Robins-Breslow-Greenland confidence interval was omitted",
+        "F80a zero-OR CMH must disclose RBG CI omission",
+    );
+
+    assert_no_violations("honest_models_round2_power_categorical_freq_survival_cmh", &violations);
+}
