@@ -7,9 +7,9 @@ use curvebook_doc::analysis::{ALL_ANALYSIS_DESCRIPTORS, AnalysisKindId};
 use curvebook_doc::{
     ALL_STATISTICAL_DEFAULT_RATIONALES, AncovaSpec, AreaUnderCurveSpec, AxisScale, BlandAltmanSpec, CmhSpec, CompetingRisksSpec, ConfidenceLevel,
     ContingencyMethod, DataSheet, DescriptiveSpec, ErrorBarSpec, FactorialAnovaSpec, FractionOfTotalSpec, FramePreset, FrequencyDistributionSpec,
-    GlmSpec, GraphSpec, LayoutSpec, LeveneTestSpec, LinearRegressionSpec, MultipleRowTestsSpec, OneWayAnovaSpec, PValueFormat, PValueStackSpec,
-    PassingBablokSpec, PowerAnalysisSpec, RowStatisticsSpec, SMALL_N_ERROR_BAR_LIMIT, SimpleLogisticSpec, SplineLowessSpec, SubcolumnMode,
-    TableArchetype, TwoGroupSpec, XyTable,
+    GlmSpec, GraphSpec, LayoutSpec, LeveneTestSpec, LinearRegressionSpec, MonteCarloSpec, MultipleRowTestsSpec, NestedAnalysisSpec, OneWayAnovaSpec,
+    PValueFormat, PValueStackSpec, PassingBablokSpec, PowerAnalysisSpec, RowStatisticsSpec, SMALL_N_ERROR_BAR_LIMIT, SimpleLogisticSpec,
+    SplineLowessSpec, SubcolumnMode, TableArchetype, TwoGroupSpec, XyTable,
 };
 use curvebook_palette::PaletteId;
 
@@ -20,7 +20,10 @@ use super::{AzEntry, ExpectedCoverage, PageBuilder, RegistryPageSpec, code, form
 
 fn analysis_default_summary(id: AnalysisKindId) -> (String, String) {
     match id {
-        AnalysisKindId::Transform => (String::from("Explicit transform kind required (no implicit Y transform)"), String::from("None")),
+        AnalysisKindId::Transform => (
+            String::from("Math transform (error_propagation=ReplicateEndpoints; shorthand omitting transform keys defaults to log10 on Y)"),
+            String::from("None"),
+        ),
         AnalysisKindId::DescriptiveStats => {
             let s = DescriptiveSpec::for_new_analysis();
             (
@@ -71,7 +74,11 @@ fn analysis_default_summary(id: AnalysisKindId) -> (String, String) {
             )
         }
         AnalysisKindId::NestedComparison => {
-            (String::from("REML hierarchical mixed model, Kenward–Roger df"), String::from("Tukey / Dunnett (FWER) on nested ANOVA"))
+            let s = NestedAnalysisSpec::default();
+            (
+                format!("REML hierarchical mixed model, df={:?}, two_group_t_test={}", s.df_method, s.two_group_t_test),
+                format!("{:?} (Tukey / Dunnett FWER opt-in on nested ANOVA)", s.multiplicity.method),
+            )
         }
         AnalysisKindId::Contingency => {
             let m = ContingencyMethod::default();
@@ -86,7 +93,10 @@ fn analysis_default_summary(id: AnalysisKindId) -> (String, String) {
             let s = GlmSpec::default();
             (format!("family={:?}, compute_vif={}, ci_method={:?}", s.family, s.compute_vif, s.ci_method), String::from("None"))
         }
-        AnalysisKindId::Multivariate => (String::from("Standardized correlation/PCA, K-means++ multi-start, MICE"), String::from("None")),
+        AnalysisKindId::Multivariate => (
+            String::from("Standardized correlation/PCA, K-means++ multi-start, MICE"),
+            String::from("None (Benjamini–Hochberg FDR on correlation matrix)"),
+        ),
         AnalysisKindId::LinearRegression => {
             let s = LinearRegressionSpec::default();
             (
@@ -144,7 +154,10 @@ fn analysis_default_summary(id: AnalysisKindId) -> (String, String) {
             (format!("denominator={:?}, output_percent={}", s.denominator, s.output_percent), String::from("None"))
         }
         AnalysisKindId::CurveCalculus => (String::from("First derivative / trapezoidal integral / Savitzky–Golay"), String::from("None")),
-        AnalysisKindId::MonteCarloSimulation => (String::from("Explicit simulation model and seed"), String::from("None")),
+        AnalysisKindId::MonteCarloSimulation => {
+            let s = MonteCarloSpec::default();
+            (format!("seed={}, iterations={}, exclude_flagged_fits={}", s.seed, s.iterations, s.exclude_flagged_fits), String::from("None"))
+        }
         AnalysisKindId::FrequencyDistribution => {
             let s = FrequencyDistributionSpec::default();
             (format!("binning={:?}, output={:?}, histogram={}", s.binning_rule, s.output_mode, s.create_histogram_graph), String::from("None"))

@@ -244,19 +244,26 @@ pub fn render_page(spec: &PageSpec<'_>) -> String {
     let footer_links = if spec.meta.is_release_snapshot {
         let (a, r) = (eh(&assets), eh(&root));
         format!(
-            "        <a href=\"{a}\">Home</a>\n\
-        <a href=\"{a}statistical-methods.html\">Methods</a>\n\
-        <a href=\"{a}automation.html\">Automation</a>\n\
-        <a href=\"{a}verification.html\">Verification</a>\n\
-        <a href=\"{a}faq.html\">FAQ</a>\n\
-        <a href=\"{a}privacy.html\">Privacy Policy</a>\n\
-        <a href=\"{r}section-contribute.html\">Contribute</a>\n"
+            concat!(
+                "        <a href=\"{a}\">Home</a>\n",
+                "        <a href=\"{a}statistical-methods.html\">Methods</a>\n",
+                "        <a href=\"{a}automation.html\">Automation</a>\n",
+                "        <a href=\"{a}verification.html\">Verification</a>\n",
+                "        <a href=\"{a}faq.html\">FAQ</a>\n",
+                "        <a href=\"{a}privacy.html\">Privacy Policy</a>\n",
+                "        <a href=\"{r}section-contribute.html\">Contribute</a>\n",
+            ),
+            a = a,
+            r = r,
         )
     } else {
         let r = eh(&root);
         format!(
-            "        <a href=\"{r}privacy-security.html\">Privacy, licences and security</a>\n\
-        <a href=\"{r}section-contribute.html\">Contribute</a>\n"
+            concat!(
+                "        <a href=\"{r}privacy-security.html\">Privacy, licences and security</a>\n",
+                "        <a href=\"{r}section-contribute.html\">Contribute</a>\n",
+            ),
+            r = r,
         )
     };
     write_doc_close(&mut out, &footer_links, spec.meta.commit_sha.as_deref());
@@ -620,12 +627,14 @@ pub fn render_manual_versions_index(latest_dir: &str, version_label: &str, avail
     out.push_str("      </article>\n    </main>\n");
     write_doc_close(
         &mut out,
-        "        <a href=\"../\">Home</a>\n\
-        <a href=\"../statistical-methods.html\">Methods</a>\n\
-        <a href=\"../automation.html\">Automation</a>\n\
-        <a href=\"../verification.html\">Verification</a>\n\
-        <a href=\"../faq.html\">FAQ</a>\n\
-        <a href=\"../privacy.html\">Privacy Policy</a>\n",
+        concat!(
+            "        <a href=\"../\">Home</a>\n",
+            "        <a href=\"../statistical-methods.html\">Methods</a>\n",
+            "        <a href=\"../automation.html\">Automation</a>\n",
+            "        <a href=\"../verification.html\">Verification</a>\n",
+            "        <a href=\"../faq.html\">FAQ</a>\n",
+            "        <a href=\"../privacy.html\">Privacy Policy</a>\n",
+        ),
         None,
     );
     out
@@ -665,12 +674,15 @@ pub fn render_not_found_page(base_path: &str) -> String {
     write_doc_close(
         &mut out,
         &format!(
-            "        <a href=\"{b}\">Home</a>\n\
-        <a href=\"{b}statistical-methods.html\">Methods</a>\n\
-        <a href=\"{b}automation.html\">Automation</a>\n\
-        <a href=\"{b}verification.html\">Verification</a>\n\
-        <a href=\"{b}faq.html\">FAQ</a>\n\
-        <a href=\"{b}privacy.html\">Privacy Policy</a>\n"
+            concat!(
+                "        <a href=\"{b}\">Home</a>\n",
+                "        <a href=\"{b}statistical-methods.html\">Methods</a>\n",
+                "        <a href=\"{b}automation.html\">Automation</a>\n",
+                "        <a href=\"{b}verification.html\">Verification</a>\n",
+                "        <a href=\"{b}faq.html\">FAQ</a>\n",
+                "        <a href=\"{b}privacy.html\">Privacy Policy</a>\n",
+            ),
+            b = b,
         ),
         None,
     );

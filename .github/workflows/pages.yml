@@ -118,9 +118,11 @@ jobs:
           else
             CACHE_KEY=""
           fi
-          echo "tags=$TAGS_STR" >> "$GITHUB_OUTPUT"
-          echo "minors=$MINORS_STR" >> "$GITHUB_OUTPUT"
-          echo "cache_key=$CACHE_KEY" >> "$GITHUB_OUTPUT"
+          {
+            echo "tags=$TAGS_STR"
+            echo "minors=$MINORS_STR"
+            echo "cache_key=$CACHE_KEY"
+          } >> "$GITHUB_OUTPUT"
       - name: Restore cached release manual snapshots
         id: release-manual-cache
         if: steps.release-tags.outputs.cache_key != ''
@@ -142,7 +144,8 @@ jobs:
           RELEASE_TARGET_DIR="$(pwd)/target/release-tag-target"
           mkdir -p "$MANUAL_DIR"
           declare -A KEEP_MINORS=()
-          for m in $RELEASE_MINORS; do
+          read -ra RELEASE_MINORS_ARR <<< "$RELEASE_MINORS"
+          for m in "${RELEASE_MINORS_ARR[@]}"; do
             KEEP_MINORS["$m"]=1
           done
           for existing in "$MANUAL_DIR"/v*; do
@@ -152,7 +155,8 @@ jobs:
               rm -rf "$existing"
             fi
           done
-          for RELEASE_TAG in $RELEASE_TAGS; do
+          read -ra RELEASE_TAGS_ARR <<< "$RELEASE_TAGS"
+          for RELEASE_TAG in "${RELEASE_TAGS_ARR[@]}"; do
             if [[ "$RELEASE_TAG" =~ ^v([0-9]+)\.([0-9]+)\.[0-9]+(-.*)?$ ]]; then
               MINOR_DIR="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
             else
