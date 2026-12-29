@@ -1,5 +1,6 @@
 use super::*;
 use crate::egui_shell::layout::ShellLayoutInput;
+use crate::egui_shell::test_harness::EguiUnitHarness;
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, ConnectingLineStyle, DataSheet, DiagnosticPlotKind, GraphKind, GraphSheet,
     GraphSpec, GraphicalDataObject, LayoutItem, LayoutSheet, LayoutSpec, LineConnectionKind, MultipleRowTestsSpec, ProjectDocument, RectPt,
@@ -15,85 +16,40 @@ fn r20_21_inspector_tooltips_structured_with_shortcut_pill_and_no_echo() {
     doc.data_sheets.push(ds);
     doc.active_sheet_id = Some(SheetId::new("ds-1"));
     let app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
-    let tokens = Tokens::default();
-    let ctx = egui::Context::default();
-    ctx.all_styles_mut(|s| tokens.configure_style(s));
-    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let h = EguiUnitHarness::new(1280.0, 720.0).with_fonts();
 
     let mut state = TrailingStudioEguiState::default();
 
-    fn collect_shape_texts(shapes: &[egui::epaint::ClippedShape], out: &mut Vec<String>) {
-        for cs in shapes {
-            collect_rec(&cs.shape, out);
-        }
-    }
-    fn collect_rec(s: &egui::epaint::Shape, out: &mut Vec<String>) {
-        match s {
-            egui::epaint::Shape::Text(t) => out.push(t.galley.text().to_owned()),
-            egui::epaint::Shape::Vec(v) => {
-                for c in v {
-                    collect_rec(c, out);
-                }
-            }
-            _ => {}
-        }
-    }
-
     let mut run_pass = |events: Vec<egui::Event>, time: f64| -> (Vec<String>, Rect, Rect) {
-        let mut c_rect = Rect::NOTHING;
-        let mut d_rect = Rect::NOTHING;
-        let mut out = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
-                time: Some(time),
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                let mut meta = FrameInspectMeta::new();
-                let mut intents = PendingUiIntents::new();
-                meta.begin_pass(ui.ctx());
-                let layout = tokens.metrics.solve_shell_layout(ShellLayoutInput {
-                    viewport_w_pt: 1280.0,
-                    viewport_h_pt: 720.0,
-                    empty_workspace: false,
-                    navigator_open: true,
-                    inspector_open: true,
-                    family_open: true,
-                    leading_user_collapsed: false,
-                    trailing_user_collapsed: false,
-                    leading_width_override_pt: None,
-                    trailing_width_override_pt: None,
-                    host_draws_menu_bar: false,
-                    is_rtl: false,
-                });
-                let _ = render_trailing_studio(
-                    ui,
-                    &app,
-                    &mut state,
-                    TrailingStudioContext {
-                        tokens: &tokens,
-                        layout,
-                        enabled: true,
-                        focused: false,
-                        selected_panel_index: None,
-                        selected_graph_annotation: None,
-                    },
-                    &mut meta,
-                    &mut intents,
-                );
-                if let Some(c) = meta.find_by_widget_id("inspector.collapse_rail") {
-                    c_rect = c.clipped_rect;
-                }
-                if let Some(d) = meta.find_by_widget_id("inspector.table.decimals.auto") {
-                    d_rect = d.clipped_rect;
-                }
-            },
-        );
-        out.textures_delta.clear();
-        let mut texts = Vec::new();
-        collect_shape_texts(&out.shapes, &mut texts);
-        (texts, c_rect, d_rect)
+        let res = h.run_with_input(h.raw_input_at(time, events), |ui, tokens, meta, intents| {
+            let layout = tokens.metrics.solve_shell_layout(ShellLayoutInput {
+                viewport_w_pt: 1280.0,
+                viewport_h_pt: 720.0,
+                empty_workspace: false,
+                navigator_open: true,
+                inspector_open: true,
+                family_open: true,
+                leading_user_collapsed: false,
+                trailing_user_collapsed: false,
+                leading_width_override_pt: None,
+                trailing_width_override_pt: None,
+                host_draws_menu_bar: false,
+                is_rtl: false,
+            });
+            let _ = render_trailing_studio(
+                ui,
+                &app,
+                &mut state,
+                TrailingStudioContext { tokens, layout, enabled: true, focused: false, selected_panel_index: None, selected_graph_annotation: None },
+                meta,
+                intents,
+            );
+            let c_rect = meta.find_by_widget_id("inspector.collapse_rail").map_or(Rect::NOTHING, |c| c.clipped_rect);
+            let d_rect = meta.find_by_widget_id("inspector.table.decimals.auto").map_or(Rect::NOTHING, |d| d.clipped_rect);
+            (c_rect, d_rect)
+        });
+        let (c_rect, d_rect) = res.value;
+        (res.texts(), c_rect, d_rect)
     };
 
     let (_, collapse_rect, auto_dec_rect) = run_pass(Vec::new(), 0.0);
@@ -407,56 +363,41 @@ fn cb_1810_regression_overlay_all_series_clear_and_shaded_ribbon_preserve() {
     doc.active_sheet_id = Some(gs.id.clone());
 
     let app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
-    let tokens = Tokens::default();
-    let ctx = egui::Context::default();
-    ctx.all_styles_mut(|s| tokens.configure_style(s));
-    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let h = EguiUnitHarness::new(1280.0, 1600.0).with_fonts();
 
     let mut state = TrailingStudioEguiState { graph_tab: GraphStudioTab::Data, ..TrailingStudioEguiState::default() };
     state.graph_inspector.series_scope_sheet = Some(gs.id.clone());
     state.graph_inspector.apply_all_series = true;
 
     let run_studio = |events: Vec<egui::Event>, state: &mut TrailingStudioEguiState| -> (FrameInspectMeta, PendingUiIntents) {
-        let mut meta = FrameInspectMeta::new();
-        let mut intents = PendingUiIntents::new();
-        let mut out = ctx.run_ui(
-            egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1600.0))), events, ..Default::default() },
-            |ui| {
-                meta.begin_pass(ui.ctx());
-                let layout = tokens.metrics.solve_shell_layout(ShellLayoutInput {
-                    viewport_w_pt: 1280.0,
-                    viewport_h_pt: 1600.0,
-                    empty_workspace: false,
-                    navigator_open: false,
-                    inspector_open: true,
-                    family_open: false,
-                    leading_user_collapsed: false,
-                    trailing_user_collapsed: false,
-                    leading_width_override_pt: None,
-                    trailing_width_override_pt: None,
-                    host_draws_menu_bar: false,
-                    is_rtl: false,
-                });
-                graph_inspector::render_graph_inspector_studio(
-                    ui,
-                    &app,
-                    &gs,
-                    state,
-                    TrailingStudioContext {
-                        tokens: &tokens,
-                        layout,
-                        enabled: true,
-                        focused: false,
-                        selected_panel_index: None,
-                        selected_graph_annotation: None,
-                    },
-                    &mut meta,
-                    &mut intents,
-                );
-            },
-        );
-        out.textures_delta.clear();
-        (meta, intents)
+        let mut raw = h.raw_input();
+        raw.events = events;
+        let res = h.run_with_input(raw, |ui, tokens, meta, intents| {
+            let layout = tokens.metrics.solve_shell_layout(ShellLayoutInput {
+                viewport_w_pt: 1280.0,
+                viewport_h_pt: 1600.0,
+                empty_workspace: false,
+                navigator_open: false,
+                inspector_open: true,
+                family_open: false,
+                leading_user_collapsed: false,
+                trailing_user_collapsed: false,
+                leading_width_override_pt: None,
+                trailing_width_override_pt: None,
+                host_draws_menu_bar: false,
+                is_rtl: false,
+            });
+            graph_inspector::render_graph_inspector_studio(
+                ui,
+                &app,
+                &gs,
+                state,
+                TrailingStudioContext { tokens, layout, enabled: true, focused: false, selected_panel_index: None, selected_graph_annotation: None },
+                meta,
+                intents,
+            );
+        });
+        (res.meta, res.intents)
     };
 
     let (meta0, _) = run_studio(Vec::new(), &mut state);
@@ -529,51 +470,35 @@ fn cb_1816_custom_legend_position_and_unclamped_mv_color_state() {
     doc_leg.active_sheet_id = Some(gs_leg.id.clone());
 
     let app_leg = UiApp::from_session(curvebook_engine::Session::from_document(doc_leg));
-    let tokens = Tokens::default();
-    let ctx = egui::Context::default();
-    ctx.all_styles_mut(|s| tokens.configure_style(s));
-    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let mut h = EguiUnitHarness::new(1280.0, 1200.0).with_fonts();
 
     let mut state_leg = TrailingStudioEguiState { graph_tab: GraphStudioTab::Legends, ..TrailingStudioEguiState::default() };
-    let mut legend_val = None;
-    let mut out =
-        ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1200.0))), ..Default::default() }, |ui| {
-            let mut meta = FrameInspectMeta::new();
-            let mut intents = PendingUiIntents::new();
-            meta.begin_pass(ui.ctx());
-            let layout = tokens.metrics.solve_shell_layout(ShellLayoutInput {
-                viewport_w_pt: 1280.0,
-                viewport_h_pt: 1200.0,
-                empty_workspace: false,
-                navigator_open: false,
-                inspector_open: true,
-                family_open: false,
-                leading_user_collapsed: false,
-                trailing_user_collapsed: false,
-                leading_width_override_pt: None,
-                trailing_width_override_pt: None,
-                host_draws_menu_bar: false,
-                is_rtl: false,
-            });
-            graph_inspector::render_graph_inspector_studio(
-                ui,
-                &app_leg,
-                &gs_leg,
-                &mut state_leg,
-                TrailingStudioContext {
-                    tokens: &tokens,
-                    layout,
-                    enabled: true,
-                    focused: false,
-                    selected_panel_index: None,
-                    selected_graph_annotation: None,
-                },
-                &mut meta,
-                &mut intents,
-            );
-            legend_val = meta.find_by_widget_id("inspector.graph.legend_pos").and_then(|e| e.value.clone());
+    let res_leg = h.run(|ui, tokens, meta, intents| {
+        let layout = tokens.metrics.solve_shell_layout(ShellLayoutInput {
+            viewport_w_pt: 1280.0,
+            viewport_h_pt: 1200.0,
+            empty_workspace: false,
+            navigator_open: false,
+            inspector_open: true,
+            family_open: false,
+            leading_user_collapsed: false,
+            trailing_user_collapsed: false,
+            leading_width_override_pt: None,
+            trailing_width_override_pt: None,
+            host_draws_menu_bar: false,
+            is_rtl: false,
         });
-    out.textures_delta.clear();
+        graph_inspector::render_graph_inspector_studio(
+            ui,
+            &app_leg,
+            &gs_leg,
+            &mut state_leg,
+            TrailingStudioContext { tokens, layout, enabled: true, focused: false, selected_panel_index: None, selected_graph_annotation: None },
+            meta,
+            intents,
+        );
+    });
+    let legend_val = res_leg.meta.find_by_widget_id("inspector.graph.legend_pos").and_then(|e| e.value.clone());
     assert_eq!(legend_val, Some(serde_json::json!("Custom")), "CB-1816: hand-placed legend must display Custom, not Auto: {legend_val:?}");
 
     // 3. Unclamped MV continuous color graph must show Omit selected and ClampToBounds unselected,
@@ -614,47 +539,36 @@ fn cb_1816_custom_legend_position_and_unclamped_mv_color_state() {
     // Simulate stale state from a previously viewed clamped graph.
     state_mv.graph_inspector.mv_out_of_range = graph_inspector::InspectorMvOorPolicy::ClampToBounds;
 
+    h.viewport = Vec2::new(1280.0, 1600.0);
     let run_mv = |events: Vec<egui::Event>, st: &mut TrailingStudioEguiState| -> FrameInspectMeta {
-        let mut meta = FrameInspectMeta::new();
-        let mut intents = PendingUiIntents::new();
-        let mut out_mv = ctx.run_ui(
-            egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 1600.0))), events, ..Default::default() },
-            |ui| {
-                meta.begin_pass(ui.ctx());
-                let layout = tokens.metrics.solve_shell_layout(ShellLayoutInput {
-                    viewport_w_pt: 1280.0,
-                    viewport_h_pt: 1600.0,
-                    empty_workspace: false,
-                    navigator_open: false,
-                    inspector_open: true,
-                    family_open: false,
-                    leading_user_collapsed: false,
-                    trailing_user_collapsed: false,
-                    leading_width_override_pt: None,
-                    trailing_width_override_pt: None,
-                    host_draws_menu_bar: false,
-                    is_rtl: false,
-                });
-                graph_inspector::render_graph_inspector_studio(
-                    ui,
-                    &app_mv,
-                    &gs_mv,
-                    st,
-                    TrailingStudioContext {
-                        tokens: &tokens,
-                        layout,
-                        enabled: true,
-                        focused: false,
-                        selected_panel_index: None,
-                        selected_graph_annotation: None,
-                    },
-                    &mut meta,
-                    &mut intents,
-                );
-            },
-        );
-        out_mv.textures_delta.clear();
-        meta
+        let mut raw = h.raw_input();
+        raw.events = events;
+        h.run_with_input(raw, |ui, tokens, meta, intents| {
+            let layout = tokens.metrics.solve_shell_layout(ShellLayoutInput {
+                viewport_w_pt: 1280.0,
+                viewport_h_pt: 1600.0,
+                empty_workspace: false,
+                navigator_open: false,
+                inspector_open: true,
+                family_open: false,
+                leading_user_collapsed: false,
+                trailing_user_collapsed: false,
+                leading_width_override_pt: None,
+                trailing_width_override_pt: None,
+                host_draws_menu_bar: false,
+                is_rtl: false,
+            });
+            graph_inspector::render_graph_inspector_studio(
+                ui,
+                &app_mv,
+                &gs_mv,
+                st,
+                TrailingStudioContext { tokens, layout, enabled: true, focused: false, selected_panel_index: None, selected_graph_annotation: None },
+                meta,
+                intents,
+            );
+        })
+        .meta
     };
 
     let meta_mv = run_mv(Vec::new(), &mut state_mv);

@@ -5,6 +5,7 @@ use curvebook_doc::{
 
 use super::*;
 use crate::UiThemeMode;
+use crate::egui_shell::test_harness::EguiUnitHarness;
 use egui::Pos2;
 
 fn make_nl_test_sheet() -> (ProjectDocument, SheetId) {
@@ -190,31 +191,25 @@ fn r20_10_bounded_sampling_and_ci_first_layout_720_and_540_and_ellipsized_meta()
 
     let (doc, rs_id) = make_nl_test_sheet();
     let app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
-    let tokens = Tokens::default();
 
     for width_pt in [720.0_f32, 540.0_f32] {
-        let ctx = egui::Context::default();
-        crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+        let h = EguiUnitHarness::new(width_pt, 420.0);
+        crate::egui_shell::fonts::install_default_egui_fonts_cached(&h.ctx);
         let mut rv = ResultsViewEguiState::default();
         let mut meta = FrameInspectMeta::new();
         let mut report = ResultsViewFrameReport::default();
         for _ in 0..2 {
-            let mut intents = PendingUiIntents::new();
-            meta = FrameInspectMeta::new();
-            let mut out = ctx.run_ui(
-                egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width_pt, 420.0))), ..Default::default() },
-                |ui| {
-                    meta.begin_pass(ui.ctx());
-                    report = render_results_view_for_sheet(
-                        ui,
-                        ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
-                        &mut rv,
-                        &mut meta,
-                        &mut intents,
-                    );
-                },
-            );
-            out.textures_delta.clear();
+            let res = h.run(|ui, tokens, m, intents| {
+                render_results_view_for_sheet(
+                    ui,
+                    ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens, enabled: true },
+                    &mut rv,
+                    m,
+                    intents,
+                )
+            });
+            report = res.value;
+            meta = res.meta;
         }
         assert!(report.natural_table_width_pt > 400.0);
         assert_eq!(rv.natural_table_width_for_sheet(&rs_id, 0), Some(report.natural_table_width_pt));
@@ -255,25 +250,22 @@ fn r20_10_bounded_sampling_and_ci_first_layout_720_and_540_and_ellipsized_meta()
     narrow_doc.result_sheets.push(narrow_rs);
     narrow_doc.active_sheet_id = Some(narrow_id.clone());
     let narrow_app = UiApp::from_session(curvebook_engine::Session::from_document(narrow_doc));
-    let ctx = egui::Context::default();
-    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let h_narrow = EguiUnitHarness::new(540.0, 420.0);
+    crate::egui_shell::fonts::install_default_egui_fonts_cached(&h_narrow.ctx);
     let mut rv = ResultsViewEguiState::default();
     let mut meta = FrameInspectMeta::new();
     for _ in 0..2 {
-        let mut intents = PendingUiIntents::new();
-        meta = FrameInspectMeta::new();
-        let mut out =
-            ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(540.0, 420.0))), ..Default::default() }, |ui| {
-                meta.begin_pass(ui.ctx());
+        meta = h_narrow
+            .run(|ui, tokens, m, intents| {
                 let _ = render_results_view_for_sheet(
                     ui,
-                    ResultsViewRenderInput { app: &narrow_app, sheet_id: Some(&narrow_id), tokens: &tokens, enabled: true },
+                    ResultsViewRenderInput { app: &narrow_app, sheet_id: Some(&narrow_id), tokens, enabled: true },
                     &mut rv,
-                    &mut meta,
-                    &mut intents,
+                    m,
+                    intents,
                 );
-            });
-        out.textures_delta.clear();
+            })
+            .meta;
     }
     let ci_narrow = meta.find_by_widget_id("result.cell.0.1").expect("CI cell in narrow 3-col layout");
     assert!(!ci_narrow.ellipsized, "CI cell must not ellipsize in narrow 540pt layout: {ci_narrow:?}");
@@ -288,28 +280,23 @@ fn r20_10_r20_13_underline_tabs_ghost_actions_subheader_and_sig_p_across_themes(
     let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
     for mode in [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast] {
         app.set_theme_mode(mode);
-        let tokens = Tokens::for_mode(mode);
-        let ctx = egui::Context::default();
-        crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+        let h = EguiUnitHarness::with_tokens(840.0, 420.0, Tokens::for_mode(mode));
+        crate::egui_shell::fonts::install_default_egui_fonts_cached(&h.ctx);
         let mut rv = ResultsViewEguiState::default();
         let mut meta = FrameInspectMeta::new();
         let mut shapes = Vec::new();
         for _ in 0..2 {
-            let mut intents = PendingUiIntents::new();
-            meta = FrameInspectMeta::new();
-            let mut out =
-                ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))), ..Default::default() }, |ui| {
-                    meta.begin_pass(ui.ctx());
-                    let _ = render_results_view_for_sheet(
-                        ui,
-                        ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
-                        &mut rv,
-                        &mut meta,
-                        &mut intents,
-                    );
-                });
-            out.textures_delta.clear();
-            shapes = out.shapes;
+            let res = h.run(|ui, tokens, m, intents| {
+                let _ = render_results_view_for_sheet(
+                    ui,
+                    ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens, enabled: true },
+                    &mut rv,
+                    m,
+                    intents,
+                );
+            });
+            meta = res.meta;
+            shapes = res.shapes;
         }
         // R27.2 & #35: When the active sheet is this same ResultSheet, the toolbar owns Parameters and Copy (no header duplicates).
         assert!(meta.find_by_widget_id("result.edit_params").is_none(), "R27.2 must omit header result.edit_params when active");
@@ -326,25 +313,20 @@ fn r20_10_r20_13_underline_tabs_ghost_actions_subheader_and_sig_p_across_themes(
         // Significant P-value paints with tokens.text_strong, NEVER tokens.accent (Locked Decision #7).
         let p_cols = collect_text_colors(&shapes, "0.0002 ***");
         assert!(!p_cols.is_empty());
-        assert!(p_cols.iter().all(|&c| c == tokens.text_strong && c != tokens.accent), "sig P-value used wrong color in {mode:?}: {p_cols:?}");
+        assert!(p_cols.iter().all(|&c| c == h.tokens.text_strong && c != h.tokens.accent), "sig P-value used wrong color in {mode:?}: {p_cols:?}");
 
         // PlotReadyMatrix tab displays dot-free "New Graph from Tab".
-        let mut intents = PendingUiIntents::new();
         rv.per_sheet_active_tab.insert(rs_id.clone(), 1);
-        meta = FrameInspectMeta::new();
-        let mut out =
-            ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))), ..Default::default() }, |ui| {
-                meta.begin_pass(ui.ctx());
-                let _ = render_results_view_for_sheet(
-                    ui,
-                    ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
-                    &mut rv,
-                    &mut meta,
-                    &mut intents,
-                );
-            });
-        out.textures_delta.clear();
-        let new_g = meta.find_by_widget_id("result.new_graph_from_tab").expect("PlotReadyMatrix action");
+        let res_tab1 = h.run(|ui, tokens, m, intents| {
+            let _ = render_results_view_for_sheet(
+                ui,
+                ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens, enabled: true },
+                &mut rv,
+                m,
+                intents,
+            );
+        });
+        let new_g = res_tab1.meta.find_by_widget_id("result.new_graph_from_tab").expect("PlotReadyMatrix action");
         assert_eq!(new_g.label, "New Graph from Tab");
     }
 }
@@ -353,9 +335,8 @@ fn r20_10_r20_13_underline_tabs_ghost_actions_subheader_and_sig_p_across_themes(
 fn r20_11_r20_20_pane_focused_gate_dimming_and_right_click_outside_selection() {
     let (doc, rs_id) = make_nl_test_sheet();
     let app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
-    let tokens = Tokens::default();
-    let ctx = egui::Context::default();
-    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let h = EguiUnitHarness::new(800.0, 420.0);
+    crate::egui_shell::fonts::install_default_egui_fonts_cached(&h.ctx);
 
     let mut rv = ResultsViewEguiState {
         selection_anchor: Some((rs_id.clone(), 0, 0, 0)),
@@ -364,66 +345,48 @@ fn r20_11_r20_20_pane_focused_gate_dimming_and_right_click_outside_selection() {
     };
 
     // 1. Unfocused pane ignores Ctrl+PageDown and paints selection_unemphasized_bg.
-    let mut meta = FrameInspectMeta::new();
-    let mut intents = PendingUiIntents::new();
-    let mut out = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 420.0))),
-            events: vec![egui::Event::Key { key: Key::PageDown, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::CTRL }],
-            ..Default::default()
-        },
-        |ui| {
-            meta.begin_pass(ui.ctx());
-            let mut rcx = crate::egui_shell::ShellRenderCtx::new(&app, &tokens, &mut meta, &mut intents, ZLayer::Workspace);
-            let rep = render_results_view_for_sheet_with_options(
-                ui,
-                &mut rcx,
-                Some(&rs_id),
-                &mut rv,
-                None,
-                ResultsViewOptions { enabled: true, pane_focused: false, suppress_nl_banner: false },
-            );
-            assert_eq!(rep.active_tab_index, 0, "unfocused pane must ignore Ctrl+PageDown");
-        },
-    );
-    out.textures_delta.clear();
+    let mut raw1 = h.raw_input();
+    raw1.events = vec![egui::Event::Key { key: Key::PageDown, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::CTRL }];
+    let out = h.run_with_input(raw1, |ui, tokens, meta, intents| {
+        let mut rcx = crate::egui_shell::ShellRenderCtx::new(&app, tokens, meta, intents, ZLayer::Workspace);
+        let rep = render_results_view_for_sheet_with_options(
+            ui,
+            &mut rcx,
+            Some(&rs_id),
+            &mut rv,
+            None,
+            ResultsViewOptions { enabled: true, pane_focused: false, suppress_nl_banner: false },
+        );
+        assert_eq!(rep.active_tab_index, 0, "unfocused pane must ignore Ctrl+PageDown");
+    });
     let has_unemph = out.shapes.iter().any(|cs| match &cs.shape {
-        egui::Shape::Rect(r) => r.fill == tokens.selection_unemphasized_bg,
-        egui::Shape::Vec(v) => v.iter().any(|ch| matches!(ch, egui::Shape::Rect(r) if r.fill == tokens.selection_unemphasized_bg)),
+        egui::Shape::Rect(r) => r.fill == h.tokens.selection_unemphasized_bg,
+        egui::Shape::Vec(v) => v.iter().any(|ch| matches!(ch, egui::Shape::Rect(r) if r.fill == h.tokens.selection_unemphasized_bg)),
         _ => false,
     });
     assert!(has_unemph, "unfocused Results selection must paint tokens.selection_unemphasized_bg");
 
     // 2. Right-click outside (0..=1, 0..=1) at (2, 1) immediately moves selection to (2, 1).
-    let cell_2_1 = meta.find_by_widget_id("result.cell.2.1").expect("cell (2,1)").clipped_rect.center();
-    let mut intents2 = PendingUiIntents::new();
-    let mut out2 = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 420.0))),
-            events: vec![
-                egui::Event::PointerMoved(cell_2_1),
-                egui::Event::PointerButton { pos: cell_2_1, button: egui::PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE },
-                egui::Event::PointerButton { pos: cell_2_1, button: egui::PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE },
-            ],
-            ..Default::default()
-        },
-        |ui| {
-            meta = FrameInspectMeta::new();
-            meta.begin_pass(ui.ctx());
-            let mut rcx = crate::egui_shell::ShellRenderCtx::new(&app, &tokens, &mut meta, &mut intents2, ZLayer::Workspace);
-            let _ = render_results_view_for_sheet_with_options(
-                ui,
-                &mut rcx,
-                Some(&rs_id),
-                &mut rv,
-                None,
-                ResultsViewOptions { enabled: true, pane_focused: true, suppress_nl_banner: false },
-            );
-        },
-    );
-    out2.textures_delta.clear();
+    let cell_2_1 = out.meta.find_by_widget_id("result.cell.2.1").expect("cell (2,1)").clipped_rect.center();
+    let mut raw2 = h.raw_input();
+    raw2.events = vec![
+        egui::Event::PointerMoved(cell_2_1),
+        egui::Event::PointerButton { pos: cell_2_1, button: egui::PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE },
+        egui::Event::PointerButton { pos: cell_2_1, button: egui::PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE },
+    ];
+    let out2 = h.run_with_input(raw2, |ui, tokens, meta, intents| {
+        let mut rcx = crate::egui_shell::ShellRenderCtx::new(&app, tokens, meta, intents, ZLayer::Workspace);
+        let _ = render_results_view_for_sheet_with_options(
+            ui,
+            &mut rcx,
+            Some(&rs_id),
+            &mut rv,
+            None,
+            ResultsViewOptions { enabled: true, pane_focused: true, suppress_nl_banner: false },
+        );
+    });
     assert_eq!(rv.selected_range(&rs_id, 0), Some((2, 2, 1, 1)), "right-click outside selection must move selection to clicked cell");
-    assert!(intents2.intents().iter().any(|i| matches!(i, UiIntent::SyncResultSelection { anchor: (2, 1), focus: (2, 1), .. })));
+    assert!(out2.intents.intents().iter().any(|i| matches!(i, UiIntent::SyncResultSelection { anchor: (2, 1), focus: (2, 1), .. })));
 }
 
 #[test]
@@ -444,23 +407,20 @@ fn r20_6_ambiguous_nl_banner_renders_once_and_preserves_ext01() {
         remediation: None,
     });
     let app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
-    let tokens = Tokens::default();
-    let ctx = egui::Context::default();
-    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let h = EguiUnitHarness::new(960.0, 480.0);
+    crate::egui_shell::fonts::install_default_egui_fonts_cached(&h.ctx);
     let mut rv = ResultsViewEguiState::default();
-    let mut meta = FrameInspectMeta::new();
-    let mut intents = PendingUiIntents::new();
-    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 480.0))), ..Default::default() }, |ui| {
-        meta.begin_pass(ui.ctx());
-        let _ = render_results_view_for_sheet(
-            ui,
-            ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
-            &mut rv,
-            &mut meta,
-            &mut intents,
-        );
-    });
-    out.textures_delta.clear();
+    let meta = h
+        .run(|ui, tokens, m, intents| {
+            let _ = render_results_view_for_sheet(
+                ui,
+                ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens, enabled: true },
+                &mut rv,
+                m,
+                intents,
+            );
+        })
+        .meta;
     assert!(meta.find_by_widget_id("result.ambiguity_callout").is_none(), "NL sheet must not render legacy top ambiguity_callout");
     let banner = meta.find_by_widget_id("result.diagnostic_banner").expect("single unified NL banner");
     assert!(banner.label.contains("VEHICLE") && banner.label.contains("2 of 3 datasets"));
@@ -509,74 +469,35 @@ fn r20_21_results_diagnostic_headers_precision_and_signed_hougaard_tooltips() {
     doc.result_sheets.push(rs);
     let rs_id = SheetId::new("res-diag");
     let app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
-    let tokens = Tokens::default();
-    let ctx = egui::Context::default();
-    ctx.all_styles_mut(|s| tokens.configure_style(s));
-    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let h = EguiUnitHarness::new(960.0, 460.0).with_fonts();
 
     let mut rv = ResultsViewEguiState::default();
 
-    fn collect_shape_texts(shapes: &[egui::epaint::ClippedShape], out: &mut Vec<String>) {
-        for cs in shapes {
-            collect_shape_rec(&cs.shape, out);
-        }
-    }
-    fn collect_shape_rec(s: &egui::epaint::Shape, out: &mut Vec<String>) {
-        match s {
-            egui::epaint::Shape::Text(t) => out.push(t.galley.text().to_owned()),
-            egui::epaint::Shape::Vec(v) => {
-                for ch in v {
-                    collect_shape_rec(ch, out);
-                }
-            }
-            _ => {}
-        }
-    }
-
     let mut run_pass = |events: Vec<egui::Event>, time: f64| -> (Vec<String>, Rect, Rect, Rect, Rect, Rect) {
-        let mut r_hdr = Rect::NOTHING;
-        let mut r_prec = Rect::NOTHING;
-        let mut r_g1 = Rect::NOTHING;
-        let mut r_exact = Rect::NOTHING;
-        let mut r_syx = Rect::NOTHING;
-        let mut out = ctx.run_ui(
-            egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 460.0))), time: Some(time), events, ..Default::default() },
-            |ui| {
-                let mut meta = FrameInspectMeta::new();
-                let mut intents = PendingUiIntents::new();
-                meta.begin_pass(ui.ctx());
-                let _ = render_results_view_for_sheet(
-                    ui,
-                    ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
-                    &mut rv,
-                    &mut meta,
-                    &mut intents,
+        let res = h.run_with_input(h.raw_input_at(time, events), |ui, tokens, meta, intents| {
+            let _ = render_results_view_for_sheet(
+                ui,
+                ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens, enabled: true },
+                &mut rv,
+                meta,
+                intents,
+            );
+            let r_prec = meta.find_by_widget_id("result.cell.0.0").map_or(Rect::NOTHING, |c0| c0.clipped_rect);
+            let (r_g1, r_hdr) = meta.find_by_widget_id("result.cell.0.2").map_or((Rect::NOTHING, Rect::NOTHING), |c2| {
+                let hdr = Rect::from_min_max(
+                    pos2(c2.clipped_rect.left() + 4.0, c2.clipped_rect.top() - 20.0),
+                    pos2(c2.clipped_rect.right() - 4.0, c2.clipped_rect.top() - 4.0),
                 );
-                if let Some(c0) = meta.find_by_widget_id("result.cell.0.0") {
-                    r_prec = c0.clipped_rect;
-                }
-                if let Some(c2) = meta.find_by_widget_id("result.cell.0.2") {
-                    r_g1 = c2.clipped_rect;
-                    r_hdr = Rect::from_min_max(
-                        pos2(c2.clipped_rect.left() + 4.0, c2.clipped_rect.top() - 20.0),
-                        pos2(c2.clipped_rect.right() - 4.0, c2.clipped_rect.top() - 4.0),
-                    );
-                }
-                if let Some(c3) = meta.find_by_widget_id("result.cell.0.3") {
-                    r_exact = c3.clipped_rect;
-                }
-                if let Some(c10) = meta.find_by_widget_id("result.cell.1.0") {
-                    r_syx = Rect::from_min_max(
-                        pos2(16.0, c10.clipped_rect.top() + 2.0),
-                        pos2(c10.clipped_rect.left() - 8.0, c10.clipped_rect.bottom() - 2.0),
-                    );
-                }
-            },
-        );
-        out.textures_delta.clear();
-        let mut texts = Vec::new();
-        collect_shape_texts(&out.shapes, &mut texts);
-        (texts, r_hdr, r_prec, r_g1, r_exact, r_syx)
+                (c2.clipped_rect, hdr)
+            });
+            let r_exact = meta.find_by_widget_id("result.cell.0.3").map_or(Rect::NOTHING, |c3| c3.clipped_rect);
+            let r_syx = meta.find_by_widget_id("result.cell.1.0").map_or(Rect::NOTHING, |c10| {
+                Rect::from_min_max(pos2(16.0, c10.clipped_rect.top() + 2.0), pos2(c10.clipped_rect.left() - 8.0, c10.clipped_rect.bottom() - 2.0))
+            });
+            (r_hdr, r_prec, r_g1, r_exact, r_syx)
+        });
+        let (r_hdr, r_prec, r_g1, r_exact, r_syx) = res.value;
+        (res.texts(), r_hdr, r_prec, r_g1, r_exact, r_syx)
     };
 
     let (_, hdr_hougaard_rect, cell_prec_rect, cell_g1_rect, cell_exact_rect, row_syx_rect) = run_pass(Vec::new(), 0.0);
@@ -730,54 +651,29 @@ fn r27_5_narrow_split_never_hides_pvalues_statistics_integers_or_long_ci() {
     let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
     app.locale = String::from("en");
     let mut rv = ResultsViewEguiState::default();
-    let ctx = egui::Context::default();
+    let h = EguiUnitHarness::new(540.0, 420.0);
 
     let render_at =
         |app: &UiApp, rv: &mut ResultsViewEguiState, width_pt: f32, events: Vec<egui::Event>, time: f64| -> (FrameInspectMeta, Vec<String>) {
             let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
-            let mut captured_meta = FrameInspectMeta::new();
-            let mut out = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width_pt, 420.0))),
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    let mut meta = FrameInspectMeta::new();
-                    let mut intents = PendingUiIntents::new();
-                    meta.begin_pass(ui.ctx());
-                    let _ = render_results_view_for_sheet(
-                        ui,
-                        ResultsViewRenderInput { app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
-                        rv,
-                        &mut meta,
-                        &mut intents,
-                    );
-                    captured_meta = meta;
-                },
-            );
-            out.textures_delta.clear();
-            let mut texts = Vec::new();
-            collect_shape_texts(&out.shapes, &mut texts);
-            (captured_meta, texts)
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width_pt, 420.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let res = h.run_with_input(raw, |ui, _, meta, intents| {
+                let _ = render_results_view_for_sheet(
+                    ui,
+                    ResultsViewRenderInput { app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                    rv,
+                    meta,
+                    intents,
+                );
+            });
+            let texts = res.texts();
+            (res.meta, texts)
         };
-
-    fn collect_shape_texts(shapes: &[egui::epaint::ClippedShape], out: &mut Vec<String>) {
-        for cs in shapes {
-            match &cs.shape {
-                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
-                egui::Shape::Vec(v) => {
-                    for s in v {
-                        if let egui::Shape::Text(t) = s {
-                            out.push(t.galley.text().to_owned());
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
 
     // 1. Scroll to row 200 (outside initial width sample) at narrow split width (540 pt) and verify
     //    all 4 numeric/CI cells paint their exact formatted value without ellipsis.
@@ -970,28 +866,24 @@ fn copy_selection_omits_headers_while_copy_table_keeps_them_and_discontiguous_ts
 fn header_click_selects_column_cmd_click_toggles_discontiguous_and_manual_col_resize_works() {
     let (doc, rs_id) = make_nl_test_sheet();
     let app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
-    let tokens = Tokens::default();
-    let ctx = egui::Context::default();
-    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let h = EguiUnitHarness::new(840.0, 420.0);
+    crate::egui_shell::fonts::install_default_egui_fonts_cached(&h.ctx);
     let mut rv = ResultsViewEguiState::default();
     let mut meta = FrameInspectMeta::new();
 
     // Initial layout pass.
     for _ in 0..2 {
-        let mut intents = PendingUiIntents::new();
-        meta = FrameInspectMeta::new();
-        let mut out =
-            ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))), ..Default::default() }, |ui| {
-                meta.begin_pass(ui.ctx());
+        meta = h
+            .run(|ui, tokens, m, intents| {
                 let _ = render_results_view_for_sheet(
                     ui,
-                    ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                    ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens, enabled: true },
                     &mut rv,
-                    &mut meta,
-                    &mut intents,
+                    m,
+                    intents,
                 );
-            });
-        out.textures_delta.clear();
+            })
+            .meta;
     }
 
     // #22: Sub-bar omits View source data / View graph.
@@ -1002,112 +894,80 @@ fn header_click_selects_column_cmd_click_toggles_discontiguous_and_manual_col_re
     let col0_hdr = meta.find_by_widget_id("result.header.col.0").expect("col 0 header");
     let col0_pt = col0_hdr.clipped_rect.center();
     let initial_col0_w = col0_hdr.unclipped_rect.width();
-    let mut intents = PendingUiIntents::new();
-    let mut out = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))),
-            events: vec![
-                egui::Event::PointerMoved(col0_pt),
-                egui::Event::PointerButton { pos: col0_pt, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
-                egui::Event::PointerButton { pos: col0_pt, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
-            ],
-            ..Default::default()
-        },
-        |ui| {
-            meta = FrameInspectMeta::new();
-            meta.begin_pass(ui.ctx());
+    let mut raw_c0 = h.raw_input();
+    raw_c0.events = vec![
+        egui::Event::PointerMoved(col0_pt),
+        egui::Event::PointerButton { pos: col0_pt, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+        egui::Event::PointerButton { pos: col0_pt, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+    ];
+    meta = h
+        .run_with_input(raw_c0, |ui, tokens, m, intents| {
             let _ = render_results_view_for_sheet(
                 ui,
-                ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens, enabled: true },
                 &mut rv,
-                &mut meta,
-                &mut intents,
+                m,
+                intents,
             );
-        },
-    );
-    out.textures_delta.clear();
+        })
+        .meta;
     assert_eq!(rv.selected_range(&rs_id, 0), Some((0, 3, 0, 0)), "clicking column 0 header must select rows 0..=3 in col 0");
 
     // #28: Shift+Click column 1 header extends selection to columns 0..=1.
     let col1_pt = meta.find_by_widget_id("result.header.col.1").expect("col 1 header").clipped_rect.center();
-    let mut intents2 = PendingUiIntents::new();
-    let mut out2 = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))),
-            events: vec![
-                egui::Event::PointerMoved(col1_pt),
-                egui::Event::PointerButton { pos: col1_pt, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::SHIFT },
-                egui::Event::PointerButton { pos: col1_pt, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::SHIFT },
-            ],
-            ..Default::default()
-        },
-        |ui| {
-            meta = FrameInspectMeta::new();
-            meta.begin_pass(ui.ctx());
+    let mut raw_c1 = h.raw_input();
+    raw_c1.events = vec![
+        egui::Event::PointerMoved(col1_pt),
+        egui::Event::PointerButton { pos: col1_pt, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::SHIFT },
+        egui::Event::PointerButton { pos: col1_pt, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::SHIFT },
+    ];
+    meta = h
+        .run_with_input(raw_c1, |ui, tokens, m, intents| {
             let _ = render_results_view_for_sheet(
                 ui,
-                ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens, enabled: true },
                 &mut rv,
-                &mut meta,
-                &mut intents2,
+                m,
+                intents,
             );
-        },
-    );
-    out2.textures_delta.clear();
+        })
+        .meta;
     assert_eq!(rv.selected_range(&rs_id, 0), Some((0, 3, 0, 1)), "Shift+Click column 1 header must extend to cols 0..=1");
 
     // #29: Click cell (0, 0) then Cmd/Ctrl+Click cell (2, 0) creates discontiguous selection {(0,0), (2,0)}.
     let cell_0_0 = meta.find_by_widget_id("result.cell.0.0").expect("cell (0,0)").clipped_rect.center();
     let cell_2_0 = meta.find_by_widget_id("result.cell.2.0").expect("cell (2,0)").clipped_rect.center();
-    let mut out3 = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))),
-            events: vec![
-                egui::Event::PointerMoved(cell_0_0),
-                egui::Event::PointerButton { pos: cell_0_0, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
-                egui::Event::PointerButton { pos: cell_0_0, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
-            ],
-            ..Default::default()
-        },
-        |ui| {
-            meta = FrameInspectMeta::new();
-            meta.begin_pass(ui.ctx());
-            let mut intents3 = PendingUiIntents::new();
-            let _ = render_results_view_for_sheet(
-                ui,
-                ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
-                &mut rv,
-                &mut meta,
-                &mut intents3,
-            );
-        },
-    );
-    out3.textures_delta.clear();
+    let mut raw_00 = h.raw_input();
+    raw_00.events = vec![
+        egui::Event::PointerMoved(cell_0_0),
+        egui::Event::PointerButton { pos: cell_0_0, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+        egui::Event::PointerButton { pos: cell_0_0, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+    ];
+    let _ = h.run_with_input(raw_00, |ui, tokens, m, intents| {
+        let _ = render_results_view_for_sheet(
+            ui,
+            ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens, enabled: true },
+            &mut rv,
+            m,
+            intents,
+        );
+    });
     for (modifiers, selected) in [(Modifiers::COMMAND, true), (Modifiers::CTRL, false)] {
         for pressed in [true, false] {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))),
-                    events: vec![
-                        egui::Event::PointerMoved(cell_2_0),
-                        egui::Event::PointerButton { pos: cell_2_0, button: egui::PointerButton::Primary, pressed, modifiers },
-                    ],
-                    ..Default::default()
-                },
-                |ui| {
-                    meta = FrameInspectMeta::new();
-                    meta.begin_pass(ui.ctx());
-                    let mut intents = PendingUiIntents::new();
-                    let _ = render_results_view_for_sheet(
-                        ui,
-                        ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
-                        &mut rv,
-                        &mut meta,
-                        &mut intents,
-                    );
-                },
-            );
-            output.textures_delta.clear();
+            let mut raw_tog = h.raw_input();
+            raw_tog.events = vec![
+                egui::Event::PointerMoved(cell_2_0),
+                egui::Event::PointerButton { pos: cell_2_0, button: egui::PointerButton::Primary, pressed, modifiers },
+            ];
+            let _ = h.run_with_input(raw_tog, |ui, tokens, m, intents| {
+                let _ = render_results_view_for_sheet(
+                    ui,
+                    ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens, enabled: true },
+                    &mut rv,
+                    m,
+                    intents,
+                );
+            });
         }
         assert!(rv.is_cell_selected(&rs_id, 0, 0, 0));
         assert!(!rv.is_cell_selected(&rs_id, 0, 1, 0), "the middle row stays outside the selection");
@@ -1117,38 +977,32 @@ fn header_click_selects_column_cmd_click_toggles_discontiguous_and_manual_col_re
     // #7: Manual column width override updates rendered width and clearing restores auto-fit width.
     let target_w = initial_col0_w + 80.0;
     rv.set_manual_col_width(&rs_id, 0, 0, target_w);
-    let mut out5 =
-        ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))), ..Default::default() }, |ui| {
-            meta = FrameInspectMeta::new();
-            meta.begin_pass(ui.ctx());
-            let mut intents5 = PendingUiIntents::new();
+    meta = h
+        .run(|ui, tokens, m, intents| {
             let _ = render_results_view_for_sheet(
                 ui,
-                ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens, enabled: true },
                 &mut rv,
-                &mut meta,
-                &mut intents5,
+                m,
+                intents,
             );
-        });
-    out5.textures_delta.clear();
+        })
+        .meta;
     let resized_w = meta.find_by_widget_id("result.header.col.0").expect("col 0 header").unclipped_rect.width();
     assert!((resized_w - target_w).abs() < 1.0, "expected manual width {target_w}, got {resized_w}");
 
     rv.clear_manual_col_width(&rs_id, 0, 0);
-    let mut out6 =
-        ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))), ..Default::default() }, |ui| {
-            meta = FrameInspectMeta::new();
-            meta.begin_pass(ui.ctx());
-            let mut intents6 = PendingUiIntents::new();
+    meta = h
+        .run(|ui, tokens, m, intents| {
             let _ = render_results_view_for_sheet(
                 ui,
-                ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens, enabled: true },
                 &mut rv,
-                &mut meta,
-                &mut intents6,
+                m,
+                intents,
             );
-        });
-    out6.textures_delta.clear();
+        })
+        .meta;
     let reset_w = meta.find_by_widget_id("result.header.col.0").expect("col 0 header").unclipped_rect.width();
     assert!((reset_w - initial_col0_w).abs() < 1.0, "expected auto-fit width {initial_col0_w}, got {reset_w}");
 }
@@ -1256,21 +1110,17 @@ fn interactive_accesskit_gated_frame_populates_viewport_rect_and_paints_results_
     let (doc, _rs_id) = make_nl_test_sheet();
     let app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
     let mut views = crate::egui_shell::EguiShellViewState::default();
-    let mut meta = FrameInspectMeta::default();
-    let mut intents = crate::egui_shell::PendingUiIntents::default();
 
-    let ctx = egui::Context::default();
-    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("cb.interactive_accesskit_gated"), true));
+    let h = EguiUnitHarness::new(1280.0, 800.0);
+    h.ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("cb.interactive_accesskit_gated"), true));
     let screen = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 800.0));
-    let raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
 
-    let mut output = ctx.run_ui(raw, |ui| {
-        crate::egui_shell::inspect_bridge::render_egui_shell_frame_with_host(ui, &app, &mut views, &mut meta, &mut intents, false);
+    let output = h.run(|ui, _, meta, intents| {
+        crate::egui_shell::inspect_bridge::render_egui_shell_frame_with_host(ui, &app, &mut views, meta, intents, false);
     });
-    output.textures_delta.clear();
 
-    assert!(meta.viewport_rect.is_positive(), "meta.viewport_rect must be populated even when interactive AccessKit gating is enabled");
-    assert_eq!(meta.viewport_rect, screen);
+    assert!(output.meta.viewport_rect.is_positive(), "meta.viewport_rect must be populated even when interactive AccessKit gating is enabled");
+    assert_eq!(output.meta.viewport_rect, screen);
     assert!(!collect_text_colors(&output.shapes, "Best-fit value").is_empty(), "results table header must paint under interactive AccessKit gating");
     assert!(!collect_text_colors(&output.shapes, "LogIC50").is_empty(), "results table row label must paint under interactive AccessKit gating");
     assert!(!collect_text_colors(&output.shapes, "Unstable").is_empty(), "results table cell text must paint under interactive AccessKit gating");
@@ -1283,32 +1133,26 @@ fn cb_1286_and_cb_1332_se_context_reuses_cached_arc_and_gc_evicts_when_omitted()
     let (doc, sid) = make_nl_test_sheet();
     let rs = doc.result_sheet(&sid).ok_or("missing NL result sheet")?;
     let tab = &rs.tabs[0];
-    let ctx = egui::Context::default();
+    let h = EguiUnitHarness::new(640.0, 480.0);
 
-    let mut first = Arc::new(curvebook_doc::ResultTabSeContext::from_tab(tab));
-    let mut second = Arc::clone(&first);
-    let mut out = ctx.run_ui(egui::RawInput::default(), |_ui| {
-        first = super::table_layout::cached_result_se_context(&ctx, &sid, 0, 10, tab);
-        second = super::table_layout::cached_result_se_context(&ctx, &sid, 0, 10, tab);
-    });
-    out.textures_delta.clear();
+    let (first, second) = h
+        .run_with_input(egui::RawInput::default(), |_, _, _, _| {
+            (
+                super::table_layout::cached_result_se_context(&h.ctx, &sid, 0, 10, tab),
+                super::table_layout::cached_result_se_context(&h.ctx, &sid, 0, 10, tab),
+            )
+        })
+        .value;
     assert!(Arc::ptr_eq(&first, &second), "same mutation_seq must reuse cached Arc<ResultTabSeContext>");
 
-    let mut mutated = Arc::clone(&first);
-    let mut out2 = ctx.run_ui(egui::RawInput::default(), |_ui| {
-        mutated = super::table_layout::cached_result_se_context(&ctx, &sid, 0, 11, tab);
-    });
-    out2.textures_delta.clear();
+    let mutated =
+        h.run_with_input(egui::RawInput::default(), |_, _, _, _| super::table_layout::cached_result_se_context(&h.ctx, &sid, 0, 11, tab)).value;
     assert!(!Arc::ptr_eq(&first, &mutated), "mutation_seq bump must rebuild CachedResultSeContext");
 
     // Frame N+1 omits cached_result_se_context -> EguiMemoryGc sweeps the cached entry on pass end.
-    let mut out3 = ctx.run_ui(egui::RawInput::default(), |_ui| {});
-    out3.textures_delta.clear();
-    let mut rebuilt = Arc::clone(&mutated);
-    let mut out4 = ctx.run_ui(egui::RawInput::default(), |_ui| {
-        rebuilt = super::table_layout::cached_result_se_context(&ctx, &sid, 0, 11, tab);
-    });
-    out4.textures_delta.clear();
+    let _ = h.run_with_input(egui::RawInput::default(), |_, _, _, _| {});
+    let rebuilt =
+        h.run_with_input(egui::RawInput::default(), |_, _, _, _| super::table_layout::cached_result_se_context(&h.ctx, &sid, 0, 11, tab)).value;
     assert!(!Arc::ptr_eq(&mutated, &rebuilt), "EguiMemoryGc must evict CachedResultSeContext after an omitted frame");
     Ok(())
 }
@@ -1318,18 +1162,14 @@ fn results_view_resize_handles_expose_labeled_splitter_accesskit_nodes() {
     let (doc, _rs_id) = make_nl_test_sheet();
     let app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
     let mut views = crate::egui_shell::EguiShellViewState::default();
-    let mut meta = FrameInspectMeta::default();
-    let mut intents = crate::egui_shell::PendingUiIntents::default();
 
-    let ctx = egui::Context::default();
-    ctx.enable_accesskit();
-    let screen = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 800.0));
-    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-        crate::egui_shell::inspect_bridge::render_egui_shell_frame_with_host(ui, &app, &mut views, &mut meta, &mut intents, false);
+    let h = EguiUnitHarness::new(1280.0, 800.0);
+    h.ctx.enable_accesskit();
+    let out = h.run(|ui, _, meta, intents| {
+        crate::egui_shell::inspect_bridge::render_egui_shell_frame_with_host(ui, &app, &mut views, meta, intents, false);
     });
-    out.textures_delta.clear();
 
-    let update = out.platform_output.accesskit_update.as_ref().expect("accesskit update");
+    let update = out.accesskit_update.as_ref().expect("accesskit update");
     let splitter_labels: Vec<&str> =
         update.nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::Splitter).filter_map(|(_, n)| n.label()).collect();
     assert!(splitter_labels.contains(&"Resize Row Stub Column"), "missing row-stub splitter label: {splitter_labels:?}");

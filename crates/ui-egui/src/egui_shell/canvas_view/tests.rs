@@ -3,14 +3,14 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use curvebook_platform::sync::RwLock;
-use egui::{Pos2, Rect, Sense, pos2, vec2};
+use egui::{Rect, Sense, pos2, vec2};
 
 use super::{
     AsyncRasterWorkerOwner, CanvasViewContext, CanvasViewEguiState, CanvasViewFrameReport, GraphHudInput, RasterWorkerResults,
     render_graph_hud_overlays,
 };
 use crate::UiApp;
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents};
+use crate::egui_shell::test_harness::EguiUnitHarness;
 
 /// Dropping the last owner reference on the worker thread itself must detach rather than
 /// self-join (which panics with `EDEADLK`), so the thread runs to completion.
@@ -53,10 +53,10 @@ fn async_failed_raster_clears_stale_texture_and_stops_polling() {
     use super::{CanvasViewEguiState, CompositeSceneSpec, composite_async_scene_texture};
     use crate::UiApp;
 
-    let ctx = egui::Context::default();
+    let h = EguiUnitHarness::new(600.0, 400.0);
     let repaints = Arc::new(AtomicUsize::new(0));
     let repaints_cb = Arc::clone(&repaints);
-    ctx.set_request_repaint_callback(move |_| {
+    h.ctx.set_request_repaint_callback(move |_| {
         repaints_cb.fetch_add(1, Ordering::Relaxed);
     });
 
@@ -73,51 +73,34 @@ fn async_failed_raster_clears_stale_texture_and_stops_polling() {
     let bad_id = SheetId::from("bad-gs");
     let paper = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(300.0, 220.0));
 
+    let focused_input = |time: f64| egui::RawInput { focused: true, ..h.raw_input_at(time, Vec::new()) };
+
     // Warm up initial egui frame before measuring repaints from the async raster submission.
     let mut sim = 0.5_f64;
-    let mut warm = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))),
-            time: Some(sim),
-            focused: true,
-            ..Default::default()
-        },
-        |_| {},
-    );
-    warm.textures_delta.clear();
+    let _ = h.run_with_input(focused_input(sim), |_, _, _, _| {});
     repaints.store(0, Ordering::SeqCst);
 
     // Frame 0: submits async raster job without scheduling a 16 ms polling timer.
     sim = 1.0_f64;
-    let mut out0 = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))),
-            time: Some(sim),
-            focused: true,
-            ..Default::default()
-        },
-        |ui| {
-            composite_async_scene_texture(
-                ui,
-                &app,
-                CompositeSceneSpec {
-                    scene: &bad_scene,
-                    sheet_id: &bad_id,
-                    paper_rect: paper,
-                    viewport_rect: paper,
-                    slot_tag: "main",
-                    painter: ui.painter(),
-                },
-                &mut state,
-            );
-        },
-    );
-    out0.textures_delta.clear();
-    let d0 = out0.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay);
-    assert_ne!(d0, Some(Duration::from_millis(16)), "must not poll at 16 ms while async worker runs");
+    let out0 = h.run_with_input(focused_input(sim), |ui, _, _, _| {
+        composite_async_scene_texture(
+            ui,
+            &app,
+            CompositeSceneSpec {
+                scene: &bad_scene,
+                sheet_id: &bad_id,
+                paper_rect: paper,
+                viewport_rect: paper,
+                slot_tag: "main",
+                painter: ui.painter(),
+            },
+            &mut state,
+        );
+    });
+    assert_ne!(out0.repaint_delay, Some(Duration::from_millis(16)), "must not poll at 16 ms while async worker runs");
 
     // Wait up to 2s for BOTH worker completion (`rendered_count >= 1`) AND wakeup callback.
-    let worker = super::AsyncRasterWorkerHandle::try_get(&ctx).expect("worker handle must be installed");
+    let worker = super::AsyncRasterWorkerHandle::try_get(&h.ctx).expect("worker handle must be installed");
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
         let worker_done = worker.owner.results.read_or_recover().is_ok_and(|g| g.rendered_count >= 1);
@@ -132,38 +115,28 @@ fn async_failed_raster_clears_stale_texture_and_stops_polling() {
     for pass in 0..10 {
         sim += 0.05;
         let before = repaints.load(Ordering::Relaxed);
-        let mut out = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))),
-                time: Some(sim),
-                focused: true,
-                ..Default::default()
-            },
-            |ui| {
-                composite_async_scene_texture(
-                    ui,
-                    &app,
-                    CompositeSceneSpec {
-                        scene: &bad_scene,
-                        sheet_id: &bad_id,
-                        paper_rect: paper,
-                        viewport_rect: paper,
-                        slot_tag: "main",
-                        painter: ui.painter(),
-                    },
-                    &mut state,
-                );
-            },
-        );
-        let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay);
-        out.textures_delta.clear();
+        let out = h.run_with_input(focused_input(sim), |ui, _, _, _| {
+            composite_async_scene_texture(
+                ui,
+                &app,
+                CompositeSceneSpec {
+                    scene: &bad_scene,
+                    sheet_id: &bad_id,
+                    paper_rect: paper,
+                    viewport_rect: paper,
+                    slot_tag: "main",
+                    painter: ui.painter(),
+                },
+                &mut state,
+            );
+        });
         let after = repaints.load(Ordering::Relaxed);
         assert!(!state.slot.rendering_in_flight, "failed raster must not leave rendering_in_flight=true on pass {pass}");
         assert!(state.slot.last_raster_failed, "failed raster flag must be recorded");
         assert!(state.slot.cached_texture.is_none(), "stale texture from previous sheet must be cleared");
         if pass >= 2 {
             assert_eq!(after - before, 0, "idle frame {pass} after failed raster must emit zero repaints");
-            assert_eq!(delay, Some(Duration::MAX));
+            assert_eq!(out.repaint_delay, Some(Duration::MAX));
         }
     }
 }
@@ -177,7 +150,7 @@ fn revisiting_sheet_after_switch_does_not_wedge_in_flight() {
     use super::{CanvasViewEguiState, CompositeSceneSpec, composite_async_scene_texture};
     use crate::UiApp;
 
-    let ctx = egui::Context::default();
+    let h = EguiUnitHarness::new(300.0, 200.0);
     let app = UiApp::new();
     let mut state = CanvasViewEguiState::default();
     let scene_a = Arc::new(ChartScene::new("sheet-a", "A", 120.0, 90.0, Some(Rgba8::WHITE)));
@@ -189,18 +162,14 @@ fn revisiting_sheet_after_switch_does_not_wedge_in_flight() {
     let pump_until_ready = |scene: &Arc<ChartScene>, sid: &SheetId, st: &mut CanvasViewEguiState| -> bool {
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
-            ctx.run_ui(
-                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 200.0))), ..Default::default() },
-                |ui| {
-                    composite_async_scene_texture(
-                        ui,
-                        &app,
-                        CompositeSceneSpec { scene, sheet_id: sid, paper_rect: paper, viewport_rect: paper, slot_tag: "main", painter: ui.painter() },
-                        st,
-                    );
-                },
-            )
-            .drop_without_applying_deltas();
+            let _ = h.run(|ui, _, _, _| {
+                composite_async_scene_texture(
+                    ui,
+                    &app,
+                    CompositeSceneSpec { scene, sheet_id: sid, paper_rect: paper, viewport_rect: paper, slot_tag: "main", painter: ui.painter() },
+                    st,
+                );
+            });
             if st.slot.last_sheet_id.as_ref() == Some(sid) && st.slot.cached_texture.is_some() && !st.slot.rendering_in_flight {
                 return true;
             }
@@ -228,7 +197,6 @@ fn r20_21_canvas_point_hover_readout_450ms_delay_dismiss_and_zero_idle_repaint()
     doc.graph_sheets.push(gs.clone());
     doc.active_sheet_id = Some(gs.id.clone());
     let app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
-    let tokens = super::Tokens::default();
 
     let mut scene = ChartScene::new("g-xy", "Binding", 300.0, 200.0, Some(Rgba8::WHITE));
     scene.plotted_points.push(PlottedPointMeta {
@@ -239,12 +207,10 @@ fn r20_21_canvas_point_hover_readout_450ms_delay_dismiss_and_zero_idle_repaint()
         value_summary: String::from("X=10, Y=42.5"),
     });
 
-    let ctx = egui::Context::default();
-    ctx.all_styles_mut(|s| tokens.configure_style(s));
-    crate::egui_shell::fonts::install_default_egui_fonts_cached(&ctx);
+    let h = EguiUnitHarness::new(400.0, 300.0).with_fonts();
     let repaints = Arc::new(AtomicUsize::new(0));
     let rc = Arc::clone(&repaints);
-    ctx.set_request_repaint_callback(move |_| {
+    h.ctx.set_request_repaint_callback(move |_| {
         rc.fetch_add(1, Ordering::Relaxed);
     });
 
@@ -252,65 +218,34 @@ fn r20_21_canvas_point_hover_readout_450ms_delay_dismiss_and_zero_idle_repaint()
     let paper = Rect::from_min_size(pos2(20.0, 20.0), vec2(300.0, 200.0));
     let pt_screen = pos2(170.0, 120.0);
 
-    fn collect_shape_texts(shapes: &[egui::epaint::ClippedShape], out: &mut Vec<String>) {
-        for cs in shapes {
-            collect_rec(&cs.shape, out);
-        }
-    }
-    fn collect_rec(s: &egui::epaint::Shape, out: &mut Vec<String>) {
-        match s {
-            egui::epaint::Shape::Text(t) => out.push(t.galley.text().to_owned()),
-            egui::epaint::Shape::Vec(v) => {
-                for c in v {
-                    collect_rec(c, out);
-                }
-            }
-            _ => {}
-        }
-    }
-
     let run_pass = |st: &mut CanvasViewEguiState, events: Vec<egui::Event>, time: f64| -> (Vec<String>, Option<Duration>, usize, bool) {
         let before = repaints.load(Ordering::Relaxed);
-        let mut out = ctx.run_ui(
-            egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))), time: Some(time), events, ..Default::default() },
-            |ui| {
-                let mut meta = FrameInspectMeta::new();
-                let mut intents = PendingUiIntents::new();
-                let mut report = CanvasViewFrameReport::default();
-                let painter = ui.painter().clone();
-                let canvas_resp = ui.allocate_rect(paper, Sense::click_and_drag());
-                let ctx_in = CanvasViewContext {
-                    tokens: &tokens,
-                    enabled: true,
-                    pane_focused: true,
-                    is_secondary_split: false,
-                    preserve_inline_text_session: false,
-                };
-                render_graph_hud_overlays(
-                    ui,
-                    GraphHudInput {
-                        painter: &painter,
-                        app: &app,
-                        gs: &gs,
-                        scene: &scene,
-                        point_index: None,
-                        mat_rect: paper,
-                        paper_rect: paper,
-                        canvas_resp: &canvas_resp,
-                        ctx_in: &ctx_in,
-                    },
-                    st,
-                    &mut meta,
-                    &mut intents,
-                    &mut report,
-                );
-            },
-        );
-        let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay);
-        out.textures_delta.clear();
-        let mut texts = Vec::new();
-        collect_shape_texts(&out.shapes, &mut texts);
-        (texts, delay, repaints.load(Ordering::Relaxed) - before, st.hover_dwell_card_open)
+        let res = h.run_with_input(h.raw_input_at(time, events), |ui, tokens, meta, intents| {
+            let mut report = CanvasViewFrameReport::default();
+            let painter = ui.painter().clone();
+            let canvas_resp = ui.allocate_rect(paper, Sense::click_and_drag());
+            let ctx_in =
+                CanvasViewContext { tokens, enabled: true, pane_focused: true, is_secondary_split: false, preserve_inline_text_session: false };
+            render_graph_hud_overlays(
+                ui,
+                GraphHudInput {
+                    painter: &painter,
+                    app: &app,
+                    gs: &gs,
+                    scene: &scene,
+                    point_index: None,
+                    mat_rect: paper,
+                    paper_rect: paper,
+                    canvas_resp: &canvas_resp,
+                    ctx_in: &ctx_in,
+                },
+                st,
+                meta,
+                intents,
+                &mut report,
+            );
+        });
+        (res.texts(), res.repaint_delay, repaints.load(Ordering::Relaxed) - before, st.hover_dwell_card_open)
     };
 
     // Move onto plotted point, then check before 450 ms dwell -> card must remain closed.
@@ -518,7 +453,7 @@ fn inline_text_formatting_strip_and_symbol_popover_have_accesskit_metadata() {
 
     use super::inline_text::{SCIENTIFIC_QUICK_SYMBOLS, render_inline_canvas_text_editor};
     use super::state::CanvasOverlayCtx;
-    use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
+    use crate::egui_shell::Tokens;
     use crate::inspect::ZLayer;
 
     let Ok(col) = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4) else {
@@ -541,21 +476,14 @@ fn inline_text_formatting_strip_and_symbol_popover_have_accesskit_metadata() {
     });
 
     let app = UiApp::new();
-    let tokens = Tokens::for_mode(crate::theme::UiThemeMode::Light);
     let mut state = CanvasViewEguiState {
         inline_text_session: Some(InlineTextSession::start(InlineTextTarget::GraphTitle { sheet_id: gs.id.clone() }, &gs.spec.title)),
         inline_symbol_popover_open: true,
         ..Default::default()
     };
-
-    let ctx = egui::Context::default();
+    let h = EguiUnitHarness::with_tokens(800.0, 600.0, Tokens::for_mode(crate::theme::UiThemeMode::Light));
     let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
-    let mut meta = FrameInspectMeta::new();
-    meta.viewport_rect = viewport;
-    let mut intents = PendingUiIntents::default();
-
-    let raw = egui::RawInput { screen_rect: Some(viewport), ..Default::default() };
-    let mut full_output = ctx.run_ui(raw, |ui| {
+    let res = h.run(|ui, tokens, meta, intents| {
         let painter = ui.painter().clone();
         let ov = CanvasOverlayCtx {
             app: &app,
@@ -564,14 +492,15 @@ fn inline_text_formatting_strip_and_symbol_popover_have_accesskit_metadata() {
             paper_rect: egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(400.0, 300.0)),
             sx: 1.0,
             sy: 1.0,
-            tokens: &tokens,
+            tokens,
             enabled: true,
             is_secondary_split: false,
             preserve_inline_text_session: false,
         };
-        render_inline_canvas_text_editor(ui, &ov, &gs, &scene, &mut state, &mut meta, &mut intents);
+        render_inline_canvas_text_editor(ui, &ov, &gs, &scene, &mut state, meta, intents);
     });
-    full_output.textures_delta.clear();
+    let meta = res.meta;
+    let tokens = &h.tokens;
 
     let required_ids = [
         "canvas.inline_text.editor",
@@ -810,7 +739,7 @@ fn dragged_textbox_text_moves_with_its_outline_in_the_same_frame() {
     let sheet = SheetId::from("g-drag");
     // Paper at 1 screen point per scene point, so a doc-space move maps 1:1 to screen offsets.
     let paper = Rect::from_min_size(pos2(20.0, 20.0), vec2(300.0, 220.0));
-    let ctx = egui::Context::default();
+    let h = EguiUnitHarness::new(400.0, 300.0);
     let app = UiApp::new();
     let mut state = CanvasViewEguiState { synchronous_raster: true, ..CanvasViewEguiState::default() };
     let gesture = |dx: f64, dy: f64| ImageTransformGestureState {
@@ -836,21 +765,19 @@ fn dragged_textbox_text_moves_with_its_outline_in_the_same_frame() {
     // motion (as the canvas overlays do), then the pending overlay is repositioned.
     let frame = |state: &mut CanvasViewEguiState, before: Option<(f64, f64)>, after: Option<(f64, f64)>| {
         state.image_gesture = before.map(|(dx, dy)| gesture(dx, dy));
-        let mut out =
-            ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))), ..Default::default() }, |ui| {
-                let spec = CompositeSceneSpec {
-                    scene: &scene,
-                    sheet_id: &sheet,
-                    paper_rect: paper,
-                    viewport_rect: paper,
-                    slot_tag: "main",
-                    painter: ui.painter(),
-                };
-                composite_async_scene_texture(ui, &app, spec, state);
-                state.image_gesture = after.map(|(dx, dy)| gesture(dx, dy));
-                paint_pending_drag_overlay(ui.painter(), state);
-            });
-        out.textures_delta.clear();
+        let out = h.run(|ui, _, _, _| {
+            let spec = CompositeSceneSpec {
+                scene: &scene,
+                sheet_id: &sheet,
+                paper_rect: paper,
+                viewport_rect: paper,
+                slot_tag: "main",
+                painter: ui.painter(),
+            };
+            composite_async_scene_texture(ui, &app, spec, state);
+            state.image_gesture = after.map(|(dx, dy)| gesture(dx, dy));
+            paint_pending_drag_overlay(ui.painter(), state);
+        });
         out.shapes
             .iter()
             .filter_map(|c| match &c.shape {
@@ -886,9 +813,9 @@ fn text_toolbar_enables_for_selected_textbox_and_inline_title_when_views_taken()
     use curvebook_tools::{AxisKind, InlineTextSession, InlineTextTarget};
     use serde_json::json;
 
+    use crate::egui_shell::EguiShellViewState;
     use crate::egui_shell::control_bridge::commit_settled_pending_intents;
     use crate::egui_shell::inspect_bridge::render_egui_shell_frame;
-    use crate::egui_shell::{EguiShellViewState, FrameInspectMeta, PendingUiIntents};
 
     let mut app = UiApp::new();
     let _ = app.execute_command("project.openExample", json!({ "id": "dose_response_4pl" }));
@@ -911,33 +838,27 @@ fn text_toolbar_enables_for_selected_textbox_and_inline_title_when_views_taken()
         }),
     );
 
-    let ctx = egui::Context::default();
-    let viewport = Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0));
+    let h = EguiUnitHarness::new(1440.0, 900.0);
     let mut views = EguiShellViewState::default();
     views.canvas_view.synchronous_raster = true;
     views.canvas_view.active_viewport_sheet = Some(gs_id.clone());
 
-    let run_shell_pass = |ctx: &egui::Context, app: &mut UiApp, views: &mut EguiShellViewState, events: Vec<egui::Event>, time: f64| {
+    let run_shell_pass = |app: &mut UiApp, views: &mut EguiShellViewState, events: Vec<egui::Event>, time: f64| {
         // Mirror `apps/curvebook/src/gui_window.rs`: `app.egui_views` is empty/default during
         // `render_egui_shell_frame` while live state lives solely in `views`.
         app.egui_views = EguiShellViewState::default();
-        let mut meta = FrameInspectMeta::new();
-        meta.viewport_rect = viewport;
-        let mut intents = PendingUiIntents::default();
-        let raw = egui::RawInput { screen_rect: Some(viewport), time: Some(time), events, ..Default::default() };
-        let mut out = ctx.run_ui(raw, |ui| {
-            let _ = render_egui_shell_frame(ui, app, views, &mut meta, &mut intents);
+        let mut res = h.run_with_input(h.raw_input_at(time, events), |ui, _, meta, intents| {
+            let _ = render_egui_shell_frame(ui, app, views, meta, intents);
         });
-        out.textures_delta.clear();
-        let _ = commit_settled_pending_intents(app, views, &mut intents, false);
-        meta
+        let _ = commit_settled_pending_intents(app, views, &mut res.intents, false);
+        res.meta
     };
 
     let text_wids =
         ["toolbar.text_bold", "toolbar.text_italic", "toolbar.text_underline", "toolbar.text_color", "toolbar.text_align", "toolbar.text_options"];
 
     // 1. Nothing selected: all Text toolbar icons are disabled.
-    let meta_none = run_shell_pass(&ctx, &mut app, &mut views, Vec::new(), 1.0);
+    let meta_none = run_shell_pass(&mut app, &mut views, Vec::new(), 1.0);
     for wid in text_wids {
         let node = meta_none.find_by_widget_id(wid).expect("text toolbar button present");
         assert!(!node.enabled, "`{wid}` should be disabled with no text selection");
@@ -945,7 +866,7 @@ fn text_toolbar_enables_for_selected_textbox_and_inline_title_when_views_taken()
 
     // 2. Selected Graph TextBox in `views` (with `app.egui_views` taken/empty): all 6 icons enabled.
     views.canvas_view.selected_graph_annotation = Some(0);
-    let meta_box = run_shell_pass(&ctx, &mut app, &mut views, Vec::new(), 1.1);
+    let meta_box = run_shell_pass(&mut app, &mut views, Vec::new(), 1.1);
     for wid in text_wids {
         let node = meta_box.find_by_widget_id(wid).expect("text toolbar button present");
         assert!(node.enabled, "`{wid}` must be enabled when a TextBox is selected in live views");
@@ -955,7 +876,7 @@ fn text_toolbar_enables_for_selected_textbox_and_inline_title_when_views_taken()
     views.canvas_view.selected_graph_annotation = None;
     views.canvas_view.inline_text_session =
         Some(InlineTextSession::start(InlineTextTarget::AxisTitle { sheet_id: gs_id.clone(), axis: AxisKind::X }, "Log(Dose)"));
-    let meta_axis = run_shell_pass(&ctx, &mut app, &mut views, Vec::new(), 1.2);
+    let meta_axis = run_shell_pass(&mut app, &mut views, Vec::new(), 1.2);
     for wid in ["toolbar.text_bold", "toolbar.text_italic", "toolbar.text_underline", "toolbar.text_color", "toolbar.text_options"] {
         let node = meta_axis.find_by_widget_id(wid).expect("text toolbar button present");
         assert!(node.enabled, "`{wid}` must be enabled while editing an axis title inline");
@@ -967,26 +888,26 @@ fn text_toolbar_enables_for_selected_textbox_and_inline_title_when_views_taken()
     //    styles the title, and pressing Enter commits the bold markup to the graph spec.
     views.canvas_view.inline_text_session =
         Some(InlineTextSession::start(InlineTextTarget::GraphTitle { sheet_id: gs_id.clone() }, "Dose-Response 4PL Foo"));
-    let meta_title = run_shell_pass(&ctx, &mut app, &mut views, Vec::new(), 1.3);
+    let meta_title = run_shell_pass(&mut app, &mut views, Vec::new(), 1.3);
     for wid in text_wids {
         let node = meta_title.find_by_widget_id(wid).expect("text toolbar button present");
         assert!(node.enabled, "`{wid}` must be enabled while editing the graph title inline");
     }
     // Settle focus on the inline editor, then click `toolbar.text_bold`.
-    let meta_focused = run_shell_pass(&ctx, &mut app, &mut views, Vec::new(), 1.4);
+    let meta_focused = run_shell_pass(&mut app, &mut views, Vec::new(), 1.4);
     let bold_center = meta_focused.find_by_widget_id("toolbar.text_bold").expect("bold button").clipped_rect.center();
     let click_events = vec![
         egui::Event::PointerMoved(bold_center),
         egui::Event::PointerButton { pos: bold_center, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
         egui::Event::PointerButton { pos: bold_center, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
     ];
-    let _ = run_shell_pass(&ctx, &mut app, &mut views, click_events, 1.5);
+    let _ = run_shell_pass(&mut app, &mut views, click_events, 1.5);
     assert!(views.canvas_view.inline_text_session.is_some(), "clicking toolbar.text_bold must not close the active inline graph title editor");
     let styled_markup = views.canvas_view.inline_text_session.as_ref().map(|s| s.serialized_markup()).unwrap_or_default();
     assert_eq!(styled_markup, "<b>Dose-Response 4PL Foo</b>");
 
     // Re-focus pass then open Color dropdown -> pick Blue -> verify session stays open and styles.
-    let meta_bold_active = run_shell_pass(&ctx, &mut app, &mut views, Vec::new(), 1.6);
+    let meta_bold_active = run_shell_pass(&mut app, &mut views, Vec::new(), 1.6);
     assert_eq!(
         meta_bold_active.find_by_widget_id("toolbar.text_bold").and_then(|n| n.value.as_ref()),
         Some(&json!(true)),
@@ -998,8 +919,8 @@ fn text_toolbar_enables_for_selected_textbox_and_inline_title_when_views_taken()
         egui::Event::PointerButton { pos: color_center, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
         egui::Event::PointerButton { pos: color_center, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
     ];
-    let _ = run_shell_pass(&ctx, &mut app, &mut views, open_color_events, 1.65);
-    let meta_color_dd = run_shell_pass(&ctx, &mut app, &mut views, Vec::new(), 1.68);
+    let _ = run_shell_pass(&mut app, &mut views, open_color_events, 1.65);
+    let meta_color_dd = run_shell_pass(&mut app, &mut views, Vec::new(), 1.68);
     assert!(
         views.canvas_view.inline_text_session.is_some(),
         "opening toolbar.text_color dropdown must not close the active inline graph title editor"
@@ -1010,13 +931,13 @@ fn text_toolbar_enables_for_selected_textbox_and_inline_title_when_views_taken()
         egui::Event::PointerButton { pos: blue_center, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
         egui::Event::PointerButton { pos: blue_center, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
     ];
-    let _ = run_shell_pass(&ctx, &mut app, &mut views, pick_blue_events, 1.72);
+    let _ = run_shell_pass(&mut app, &mut views, pick_blue_events, 1.72);
     assert!(views.canvas_view.inline_text_session.is_some(), "picking a color from toolbar.text_color must keep the inline editor open");
     // Re-focus pass then press Enter to commit to GraphSheet.
-    let _ = run_shell_pass(&ctx, &mut app, &mut views, Vec::new(), 1.76);
+    let _ = run_shell_pass(&mut app, &mut views, Vec::new(), 1.76);
     let enter_events =
         vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }];
-    let _ = run_shell_pass(&ctx, &mut app, &mut views, enter_events, 1.8);
+    let _ = run_shell_pass(&mut app, &mut views, enter_events, 1.8);
     assert!(views.canvas_view.inline_text_session.is_none(), "Enter must commit and close the inline editor");
     let committed_title = app.document().graph_sheet(&gs_id).map(|g| g.spec.title.as_str()).unwrap_or("");
     assert_eq!(committed_title, "<color=\"#0072B2\"><b>Dose-Response 4PL Foo</b></color>");
@@ -1218,7 +1139,7 @@ fn cb_1512_keyboard_undo_flushes_pending_canvas_nudge_and_blocks_redo() {
 
     use super::nudge::{CanvasNudgeState, CanvasNudgeTarget};
     use crate::egui_shell::inspect_bridge::render_egui_shell_frame;
-    use crate::egui_shell::{EguiShellViewState, FrameInspectMeta, PendingUiIntents, UiIntent};
+    use crate::egui_shell::{EguiShellViewState, UiIntent};
 
     let mut doc = ProjectDocument::new("NudgeUndo").unwrap();
     let ds = DataSheet::new("ds-1", "Data", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap())).unwrap();
@@ -1255,23 +1176,15 @@ fn cb_1512_keyboard_undo_flushes_pending_canvas_nudge_and_blocks_redo() {
     });
     assert!(views.has_pending_edit(app.document()));
 
-    let ctx = egui::Context::default();
+    let h = EguiUnitHarness::new(1280.0, 800.0);
     let run_shortcut = |views: &mut EguiShellViewState, modifiers: egui::Modifiers, key: egui::Key| -> Vec<String> {
-        let mut meta = FrameInspectMeta::default();
-        let mut intents = PendingUiIntents::default();
-        let mut out = ctx.run_ui(
-            egui::RawInput {
-                time: Some(0.05),
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
-                events: vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }],
-                ..Default::default()
-            },
-            |ui| {
-                render_egui_shell_frame(ui, &app, views, &mut meta, &mut intents);
+        let res = h.run_with_input(
+            h.raw_input_at(0.05, vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]),
+            |ui, _, meta, intents| {
+                render_egui_shell_frame(ui, &app, views, meta, intents);
             },
         );
-        out.textures_delta.clear();
-        intents
+        res.intents
             .intents()
             .iter()
             .filter_map(|i| match i {

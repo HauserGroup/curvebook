@@ -436,82 +436,10 @@ fn stress_profile_all_five_scenarios() -> Result<(), Box<dyn std::error::Error>>
 
 #[test]
 fn recovery_enabled_large_workbook_cell_edits_use_incremental_wal_and_recover() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::common::{InstrumentedJournalBackend, TempDirGuard};
     use curvebook_doc::CellCoord;
-    use curvebook_format::{
-        CrashRecoveryJournal, DirectoryJournalBackend, FormatError, JournalBackend, JournalLockLease, JournalRecoveryWarning, SnapshotPublishOutcome,
-    };
-    use curvebook_testkit::TempDirGuard;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
+    use curvebook_format::{CrashRecoveryJournal, DirectoryJournalBackend};
     use std::time::{SystemTime, UNIX_EPOCH};
-
-    struct CountingDirBackend {
-        inner: DirectoryJournalBackend,
-        snapshots: Arc<AtomicUsize>,
-        appends: Arc<AtomicUsize>,
-        renews: Arc<AtomicUsize>,
-    }
-
-    impl JournalBackend for CountingDirBackend {
-        fn acquire_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<Option<JournalLockLease>, FormatError> {
-            self.inner.acquire_lease(lease, now_epoch_ms)
-        }
-        fn renew_lease(&mut self, lease: &JournalLockLease, now_epoch_ms: u64) -> Result<(), FormatError> {
-            self.renews.fetch_add(1, Ordering::AcqRel);
-            self.inner.renew_lease(lease, now_epoch_ms)
-        }
-        fn release_lease(&mut self, owner_id: &str) -> Result<(), FormatError> {
-            self.inner.release_lease(owner_id)
-        }
-        fn read_lease(&self) -> Result<Option<JournalLockLease>, FormatError> {
-            self.inner.read_lease()
-        }
-        fn write_snapshot_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
-            self.snapshots.fetch_add(1, Ordering::AcqRel);
-            self.inner.write_snapshot_atomic(bytes)
-        }
-        fn write_snapshot_with_seq(&mut self, bytes: &[u8], covered_seq: u64) -> Result<(), FormatError> {
-            self.snapshots.fetch_add(1, Ordering::AcqRel);
-            self.inner.write_snapshot_with_seq(bytes, covered_seq)
-        }
-        fn write_snapshot_with_seq_outcome(&mut self, bytes: &[u8], covered_seq: u64) -> Result<SnapshotPublishOutcome, FormatError> {
-            self.snapshots.fetch_add(1, Ordering::AcqRel);
-            self.inner.write_snapshot_with_seq_outcome(bytes, covered_seq)
-        }
-        fn read_snapshot(&self) -> Result<Option<Vec<u8>>, FormatError> {
-            self.inner.read_snapshot()
-        }
-        fn read_snapshot_covered_seq(&self) -> Result<Option<u64>, FormatError> {
-            self.inner.read_snapshot_covered_seq()
-        }
-        fn read_snapshot_covered_seq_for(&self, snapshot_bytes: &[u8]) -> Result<Option<u64>, FormatError> {
-            self.inner.read_snapshot_covered_seq_for(snapshot_bytes)
-        }
-        fn clear_snapshot_covered_seq(&mut self) -> Result<(), FormatError> {
-            self.inner.clear_snapshot_covered_seq()
-        }
-        fn append_journal_line(&mut self, ndjson_line: &str) -> Result<(), FormatError> {
-            self.appends.fetch_add(1, Ordering::AcqRel);
-            self.inner.append_journal_line(ndjson_line)
-        }
-        fn read_journal_bytes(&self) -> Result<Vec<u8>, FormatError> {
-            self.inner.read_journal_bytes()
-        }
-        fn open_journal_stream(&self, max_bytes: usize) -> Result<Option<Box<dyn std::io::BufRead + '_>>, FormatError> {
-            self.inner.open_journal_stream(max_bytes)
-        }
-        fn take_recovery_warnings(&mut self) -> Vec<JournalRecoveryWarning> {
-            self.inner.take_recovery_warnings()
-        }
-        fn replace_journal_bytes_atomic(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
-            self.inner.replace_journal_bytes_atomic(bytes)
-        }
-        fn clear_journal(&mut self) -> Result<(), FormatError> {
-            self.inner.clear_journal()
-        }
-    }
 
     let is_release = !cfg!(debug_assertions);
     let dim = if is_release { 1_000 } else { 80 };
@@ -530,15 +458,7 @@ fn recovery_enabled_large_workbook_cell_edits_use_incremental_wal_and_recover() 
     let rec_guard = TempDirGuard::new("r30-15-perf")?;
     let rec_dir = rec_guard.path();
 
-    let snapshots = Arc::new(AtomicUsize::new(0));
-    let appends = Arc::new(AtomicUsize::new(0));
-    let renews = Arc::new(AtomicUsize::new(0));
-    let backend = CountingDirBackend {
-        inner: DirectoryJournalBackend::open_dir(rec_dir)?,
-        snapshots: Arc::clone(&snapshots),
-        appends: Arc::clone(&appends),
-        renews: Arc::clone(&renews),
-    };
+    let (backend, handle) = InstrumentedJournalBackend::new(DirectoryJournalBackend::open_dir(rec_dir)?);
     let (journal, _) = CrashRecoveryJournal::open_or_recover(backend, "r30-15-perf-writer", 300_000, now_ms)?;
 
     let (ctx, mut app, win_id) = build_native_bench_app(doc)?;
@@ -547,8 +467,8 @@ fn recovery_enabled_large_workbook_cell_edits_use_incremental_wal_and_recover() 
         win.attach_recovery_journal(journal);
         let _ = win.checkpoint_recovery_journal()?;
     }
-    assert_eq!(snapshots.load(Ordering::Acquire), 1);
-    renews.store(0, Ordering::Release);
+    assert_eq!(handle.snapshot_count(), 1);
+    handle.reset_renews();
 
     let mut sim = 1.0_f64;
     let _ = step_native_frame(&ctx, &mut app, &mut sim, vec![]);
@@ -595,9 +515,9 @@ fn recovery_enabled_large_workbook_cell_edits_use_incremental_wal_and_recover() 
         steady.mean_ms, steady.p95_ms, steady.max_ms
     );
 
-    assert_eq!(snapshots.load(Ordering::Acquire), 1, "interactive edits must append incremental WAL instead of checkpointing (R30.15)");
-    assert_eq!(appends.load(Ordering::Acquire), edit_count, "every interactive cell edit must append one WAL entry");
-    assert_eq!(renews.load(Ordering::Acquire), 0, "default-TTL recovery lease must not rewrite lockfile per edit (CB-345)");
+    assert_eq!(handle.snapshot_count(), 1, "interactive edits must append incremental WAL instead of checkpointing (R30.15)");
+    assert_eq!(handle.append_count(), edit_count, "every interactive cell edit must append one WAL entry");
+    assert_eq!(handle.renew_count(), 0, "default-TTL recovery lease must not rewrite lockfile per edit (CB-345)");
     assert!(
         steady.mean_ms < if is_release { 25.0 } else { 250.0 },
         "Scenario G recovery-enabled interactive edit regressed: steady mean={:.3}ms",

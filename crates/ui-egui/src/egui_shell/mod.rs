@@ -41,6 +41,8 @@ pub mod specimen;
 pub mod stat_anova_modal;
 pub mod stats_modals;
 pub mod status_footer;
+#[cfg(test)]
+pub(crate) mod test_harness;
 pub mod tex_cache;
 pub mod tokens;
 pub mod top_bar_fit;

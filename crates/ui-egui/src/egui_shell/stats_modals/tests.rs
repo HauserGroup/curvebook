@@ -1,3 +1,4 @@
+use super::super::test_harness::EguiUnitHarness;
 use super::model_formula::build_live_symbolic_formula;
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, DataSheet, FactorialAnovaSpec, MultipleVariablesTable, ProjectDocument, SheetId, TableArchetype, VariableRole,
@@ -42,7 +43,6 @@ fn live_formula_generates_all_k_subsets_in_lexicographic_order() {
 
 #[test]
 fn auc_invalid_fixed_baseline_error_renders_once() {
-    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
     use super::{StatsModalsEguiState, render_stat_params_modal};
     use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
     use curvebook_doc::{AreaUnderCurveSpec, AucBaseline, SubcolumnMode, XyTable};
@@ -61,56 +61,38 @@ fn auc_invalid_fixed_baseline_error_renders_once() {
     app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-auc") };
     app.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(spec), ..Default::default() };
 
-    let ctx = egui::Context::default();
-    let tokens = Tokens::default();
+    let h = EguiUnitHarness::new(1024.0, 900.0);
     let mut state = StatsModalsEguiState::default();
-    let raw = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0))), ..Default::default() };
-    let mut meta0 = FrameInspectMeta::default();
-    let mut out0 = ctx.run_ui(raw(), |ui| {
-        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta0, &mut PendingUiIntents::default());
+    let out0 = h.run(|ui, tokens, meta, intents| {
+        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, tokens, meta, intents);
     });
-    out0.textures_delta.clear();
 
-    let field_entry = meta0
+    let field_entry = out0
+        .meta
         .entries
         .iter()
         .find(|e| e.widget_id == "edit.auc.baseline.value")
         .expect("edit.auc.baseline.value must render on Fixed baseline")
         .clone();
-    ctx.memory_mut(|m| m.request_focus(field_entry.egui_id));
-    ctx.data_mut(|d| d.insert_temp(field_entry.egui_id, String::from("abc")));
-    let mut out_err = ctx.run_ui(raw(), |ui| {
-        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+    h.set_temp_text(field_entry.egui_id, "abc");
+    let _ = h.run(|ui, tokens, meta, intents| {
+        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, tokens, meta, intents);
     });
-    out_err.textures_delta.clear();
 
     let err_msg =
         state.numeric_field_errors.get("edit.auc.baseline.value").expect("invalid baseline text must populate numeric_field_errors").clone();
 
     // Render one settled frame and confirm the error text appears once, not twice.
-    let mut out = ctx.run_ui(raw(), |ui| {
-        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+    let out = h.run(|ui, tokens, meta, intents| {
+        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, tokens, meta, intents);
     });
-    out.textures_delta.clear();
-
-    fn count_text(shapes: &[egui::Shape], needle: &str) -> usize {
-        shapes
-            .iter()
-            .map(|s| match s {
-                egui::Shape::Text(t) => usize::from(t.galley.text().contains(needle)),
-                egui::Shape::Vec(v) => count_text(v, needle),
-                _ => 0,
-            })
-            .sum()
-    }
-    let shape_list: Vec<egui::Shape> = out.shapes.into_iter().map(|cs| cs.shape).collect();
-    let err_count = count_text(&shape_list, &err_msg);
+    let err_count = out.count_text(&err_msg);
     assert_eq!(err_count, 1, "AUC fixed baseline error must render once, got {err_count} (err={err_msg:?})");
 }
 
 #[test]
 fn randomize_groups_high_weights_with_permuted_block_never_panics_or_collapses() {
-    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+    use super::super::{FrameInspectMeta, UiIntent};
     use super::{StatsModalsEguiState, render_dialogs_r9_modal};
     use crate::dialogs_canvas::{ActiveDialog, RandomizationSchemeKind, RandomizeGroupsDialogState};
 
@@ -124,48 +106,31 @@ fn randomize_groups_high_weights_with_permuted_block_never_panics_or_collapses()
     app.canvas_dialogs.active_dialog = ActiveDialog::RandomizeGroups;
     app.canvas_dialogs.randomize_groups = rg;
 
-    let ctx = egui::Context::default();
-    let tokens = Tokens::default();
+    let h = EguiUnitHarness::new(1024.0, 768.0);
     let mut state = StatsModalsEguiState::default();
     let mut meta = FrameInspectMeta::default();
-    let mut intents = PendingUiIntents::default();
     for step in 1..=2 {
-        meta = FrameInspectMeta::default();
-        let raw = egui::RawInput {
-            time: Some(step as f64),
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))),
-            ..Default::default()
-        };
-        let mut out = ctx.run_ui(raw, |ui| {
-            let _ = render_dialogs_r9_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta, &mut intents);
-        });
-        out.textures_delta.clear();
+        meta = h
+            .run_with_input(h.raw_input_at(step as f64, Vec::new()), |ui, tokens, m, intents| {
+                let _ = render_dialogs_r9_modal(ui.ctx(), &app, &mut state, tokens, m, intents);
+            })
+            .meta;
     }
 
     // Click Permuted block radio to initialize block_sizes from w_sum = 100.
     let block_rect = meta.entries.iter().find(|e| e.widget_id == "rand_groups.sch.block").expect("block radio").clipped_rect;
     let pos = block_rect.center();
-    let click_raw = |down: bool, t: f64| egui::RawInput {
-        time: Some(t),
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))),
-        events: vec![
-            egui::Event::PointerMoved(pos),
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: down, modifiers: egui::Modifiers::NONE },
-        ],
-        ..Default::default()
-    };
-    let mut intents = PendingUiIntents::default();
-    let mut out_down = ctx.run_ui(click_raw(true, 3.0), |ui| {
-        let _ = render_dialogs_r9_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut intents);
+    let down = h.run_with_input(h.pointer_button_input(pos, true, 3.0), |ui, tokens, m, intents| {
+        let _ = render_dialogs_r9_modal(ui.ctx(), &app, &mut state, tokens, m, intents);
     });
-    out_down.textures_delta.clear();
-    let mut out_up = ctx.run_ui(click_raw(false, 3.1), |ui| {
-        let _ = render_dialogs_r9_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut intents);
+    let up = h.run_with_input(h.pointer_button_input(pos, false, 3.1), |ui, tokens, m, intents| {
+        let _ = render_dialogs_r9_modal(ui.ctx(), &app, &mut state, tokens, m, intents);
     });
-    out_up.textures_delta.clear();
-    let updated = intents
+    let updated = down
+        .intents
         .intents()
         .iter()
+        .chain(up.intents.intents())
         .find_map(|i| match i {
             UiIntent::UpdateRandomizeGroupsState(st) => Some(st.as_ref()),
             _ => None,
@@ -177,37 +142,21 @@ fn randomize_groups_high_weights_with_permuted_block_never_panics_or_collapses()
     app.canvas_dialogs.randomize_groups = updated.clone();
     let mut meta2 = FrameInspectMeta::default();
     for step in 4..=5 {
-        meta2 = FrameInspectMeta::default();
-        let raw = egui::RawInput {
-            time: Some(step as f64),
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))),
-            ..Default::default()
-        };
-        let mut out2 = ctx.run_ui(raw, |ui| {
-            let _ = render_dialogs_r9_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta2, &mut PendingUiIntents::default());
-        });
-        out2.textures_delta.clear();
+        meta2 = h
+            .run_with_input(h.raw_input_at(step as f64, Vec::new()), |ui, tokens, m, intents| {
+                let _ = render_dialogs_r9_modal(ui.ctx(), &app, &mut state, tokens, m, intents);
+            })
+            .meta;
     }
     let plus_pos = meta2.entries.iter().find(|e| e.widget_id == "rand_groups.block.inc").expect("block inc").clipped_rect.center();
-    let mut step_intents = PendingUiIntents::default();
-    for (idx, down) in [true, false].into_iter().enumerate() {
-        let r = egui::RawInput {
-            time: Some(6.0 + (idx as f64) * 0.1),
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))),
-            events: vec![
-                egui::Event::PointerMoved(plus_pos),
-                egui::Event::PointerButton { pos: plus_pos, button: egui::PointerButton::Primary, pressed: down, modifiers: egui::Modifiers::NONE },
-            ],
-            ..Default::default()
-        };
-        let mut out_step = ctx.run_ui(r, |ui| {
-            let _ = render_dialogs_r9_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut step_intents);
+    let mut step_intents = Vec::new();
+    for (idx, down_flag) in [true, false].into_iter().enumerate() {
+        let res = h.run_with_input(h.pointer_button_input(plus_pos, down_flag, 6.0 + (idx as f64) * 0.1), |ui, tokens, m, intents| {
+            let _ = render_dialogs_r9_modal(ui.ctx(), &app, &mut state, tokens, m, intents);
         });
-        out_step.textures_delta.clear();
+        step_intents.extend(res.intents.intents().iter().cloned());
     }
-    if let Some(UiIntent::UpdateRandomizeGroupsState(stepped)) =
-        step_intents.intents().iter().rfind(|i| matches!(i, UiIntent::UpdateRandomizeGroupsState(_)))
-    {
+    if let Some(UiIntent::UpdateRandomizeGroupsState(stepped)) = step_intents.iter().rfind(|i| matches!(i, UiIntent::UpdateRandomizeGroupsState(_))) {
         assert!(stepped.block_sizes[0] >= 100 && stepped.block_sizes[0].is_multiple_of(100));
     }
 }
@@ -234,7 +183,6 @@ fn analyze_picker_search_aliases_all_resolve_in_catalog() {
 
 #[test]
 fn roc_prespecified_cutpoint_renders_validation_error_when_invalid() {
-    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
     use super::{StatsModalsEguiState, render_stat_params_modal};
     use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
     use curvebook_doc::{ColumnDesignHint, ColumnTable, RocSpec};
@@ -248,31 +196,24 @@ fn roc_prespecified_cutpoint_renders_validation_error_when_invalid() {
     app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-roc") };
     app.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(spec), ..Default::default() };
 
-    let ctx = egui::Context::default();
-    let tokens = Tokens::default();
+    let h = EguiUnitHarness::new(1024.0, 900.0);
     let mut state = StatsModalsEguiState::default();
-    let raw = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0))), ..Default::default() };
-    let mut out0 = ctx.run_ui(raw(), |ui| {
-        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+    let _ = h.run(|ui, tokens, meta, intents| {
+        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, tokens, meta, intents);
     });
-    out0.textures_delta.clear();
 
     state.numeric_field_errors.insert(String::from("edit.roc.prespecified_cutpoint"), String::from("Enter a finite cutpoint"));
-    let mut meta = FrameInspectMeta::default();
-    let mut out1 = ctx.run_ui(raw(), |ui| {
-        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta, &mut PendingUiIntents::default());
+    let out1 = h.run(|ui, tokens, meta, intents| {
+        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, tokens, meta, intents);
     });
-    out1.textures_delta.clear();
-    let painted_error = out1.shapes.iter().any(|cs| match &cs.shape {
-        egui::epaint::Shape::Text(t) => t.galley.text().contains("Enter a finite cutpoint"),
-        _ => false,
-    });
-    assert!(painted_error, "ROC prespecified cutpoint error text must render when numeric_field_errors is populated");
+    assert!(
+        out1.count_text("Enter a finite cutpoint") > 0,
+        "ROC prespecified cutpoint error text must render when numeric_field_errors is populated"
+    );
 }
 
 #[test]
 fn linear_regression_drafts_format_with_comma_decimal_locale() {
-    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
     use super::{StatsModalsEguiState, render_stat_params_modal};
     use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
     use curvebook_doc::{LinearRegressionSpec, SubcolumnMode, XyTable};
@@ -293,14 +234,11 @@ fn linear_regression_drafts_format_with_comma_decimal_locale() {
     app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-lin") };
     app.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(spec), ..Default::default() };
 
-    let ctx = egui::Context::default();
-    let tokens = Tokens::default();
+    let h = EguiUnitHarness::new(1024.0, 900.0);
     let mut state = StatsModalsEguiState::default();
-    let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0))), ..Default::default() };
-    let mut out = ctx.run_ui(raw, |ui| {
-        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+    let _ = h.run(|ui, tokens, meta, intents| {
+        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, tokens, meta, intents);
     });
-    out.textures_delta.clear();
 
     assert_eq!(state.lin_x_min_draft, "0,5");
     assert_eq!(state.lin_x_max_draft, "12,25");
@@ -310,7 +248,7 @@ fn linear_regression_drafts_format_with_comma_decimal_locale() {
 
 #[test]
 fn analyze_picker_enter_while_search_focused_does_not_submit_modal() {
-    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+    use super::super::UiIntent;
     use super::{StatsModalsEguiState, render_analyze_sheet_modal};
     use crate::dialogs_canvas::ActiveDialog;
     use curvebook_doc::{ColumnDesignHint, ColumnTable};
@@ -325,20 +263,16 @@ fn analyze_picker_enter_while_search_focused_does_not_submit_modal() {
     app.canvas_dialogs.analyze.open_for_data_sheet(&col);
     app.canvas_dialogs.active_dialog = ActiveDialog::AnalyzeSheet { source_sheet_id: SheetId::new("col-1") };
 
-    let ctx = egui::Context::default();
-    let tokens = Tokens::default();
+    let h = EguiUnitHarness::new(1024.0, 768.0);
     let mut state = StatsModalsEguiState::default();
-    let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0)));
     // First pass focuses `analyze.search`.
-    let mut out0 = ctx.run_ui(egui::RawInput { screen_rect: screen, ..Default::default() }, |ui| {
-        let _ = render_analyze_sheet_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+    let _ = h.run(|ui, tokens, meta, intents| {
+        let _ = render_analyze_sheet_modal(ui.ctx(), &app, &mut state, tokens, meta, intents);
     });
-    out0.textures_delta.clear();
-    assert!(ctx.egui_wants_keyboard_input(), "analyze.search should hold keyboard focus after initial open");
+    assert!(h.ctx.egui_wants_keyboard_input(), "analyze.search should hold keyboard focus after initial open");
 
     // Pressing Enter while search input has focus must NOT submit the dialog.
-    let mut intents = PendingUiIntents::default();
-    let mut raw_enter = egui::RawInput { screen_rect: screen, ..Default::default() };
+    let mut raw_enter = h.raw_input();
     raw_enter.events.push(egui::Event::Key {
         key: egui::Key::Enter,
         physical_key: None,
@@ -346,19 +280,17 @@ fn analyze_picker_enter_while_search_focused_does_not_submit_modal() {
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     });
-    let mut out1 = ctx.run_ui(raw_enter, |ui| {
-        let _ = render_analyze_sheet_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut intents);
+    let out1 = h.run_with_input(raw_enter, |ui, tokens, meta, intents| {
+        let _ = render_analyze_sheet_modal(ui.ctx(), &app, &mut state, tokens, meta, intents);
     });
-    out1.textures_delta.clear();
     assert!(
-        !intents.intents().iter().any(|i| matches!(i, UiIntent::DialogButtonAction { action } if action == "ok")),
+        !out1.intents.intents().iter().any(|i| matches!(i, UiIntent::DialogButtonAction { action } if action == "ok")),
         "Enter while typing in analyze.search must not prematurely submit Analyze modal"
     );
 }
 
 #[test]
 fn simple_logistic_plot_bounds_have_labels_and_linear_range_validates_inline() {
-    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
     use super::{StatsModalsEguiState, render_stat_params_modal};
     use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
     use curvebook_doc::{LinearRegressionSpec, SimpleLogisticSpec, SubcolumnMode, XyTable};
@@ -372,17 +304,13 @@ fn simple_logistic_plot_bounds_have_labels_and_linear_range_validates_inline() {
     app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-sl") };
     app.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(spec), ..Default::default() };
 
-    let ctx = egui::Context::default();
-    let tokens = Tokens::default();
+    let h = EguiUnitHarness::new(1024.0, 900.0);
     let mut state = StatsModalsEguiState::default();
-    let mut meta = FrameInspectMeta::default();
-    let raw = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0))), ..Default::default() };
-    let mut out = ctx.run_ui(raw(), |ui| {
-        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta, &mut PendingUiIntents::default());
+    let out = h.run(|ui, tokens, meta, intents| {
+        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, tokens, meta, intents);
     });
-    out.textures_delta.clear();
     for wid in ["edit.sl.plot_x_min", "edit.sl.plot_x_max"] {
-        let entry = meta.find_by_widget_id(wid).unwrap_or_else(|| panic!("expected `{wid}`"));
+        let entry = out.meta.find_by_widget_id(wid).unwrap_or_else(|| panic!("expected `{wid}`"));
         assert!(!entry.label.trim().is_empty(), "`{wid}` must expose a non-empty localized label");
     }
 
@@ -392,18 +320,15 @@ fn simple_logistic_plot_bounds_have_labels_and_linear_range_validates_inline() {
     app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-lin") };
     app.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(lin_spec), active_tab: String::from("range"), ..Default::default() };
     let mut lin_state = StatsModalsEguiState { active_tab: String::from("range"), ..Default::default() };
-    let mut lin_meta = FrameInspectMeta::default();
-    let mut out2 = ctx.run_ui(raw(), |ui| {
-        let _ = render_stat_params_modal(ui.ctx(), &app, &mut lin_state, &tokens, &mut lin_meta, &mut PendingUiIntents::default());
+    let out2 = h.run(|ui, tokens, meta, intents| {
+        let _ = render_stat_params_modal(ui.ctx(), &app, &mut lin_state, tokens, meta, intents);
     });
-    out2.textures_delta.clear();
     assert!(lin_state.numeric_field_errors.contains_key("fit.lr.range.input.x_order"), "inverted X bounds must set inline validation error");
-    assert!(lin_meta.find_by_widget_id("fit.lr.range.input.x_order.error").is_some(), "inverted X bounds error alert must be recorded");
+    assert!(out2.meta.find_by_widget_id("fit.lr.range.input.x_order.error").is_some(), "inverted X bounds error alert must be recorded");
 }
 
 #[test]
 fn two_group_exposes_yuen_and_shift_function_and_omits_duplicate_rm_tab() {
-    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
     use super::{StatsModalsEguiState, render_stat_params_modal};
     use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
     use curvebook_doc::{ColumnDesignHint, ColumnTable, TwoGroupSpec};
@@ -417,32 +342,27 @@ fn two_group_exposes_yuen_and_shift_function_and_omits_duplicate_rm_tab() {
     app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-tg") };
     app.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(spec), ..Default::default() };
 
-    let ctx = egui::Context::default();
-    let tokens = Tokens::default();
+    let h = EguiUnitHarness::new(1024.0, 900.0);
     let mut state = StatsModalsEguiState::default();
-    let raw = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0))), ..Default::default() };
-    let mut out0 = ctx.run_ui(raw(), |ui| {
-        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+    let _ = h.run(|ui, tokens, meta, intents| {
+        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, tokens, meta, intents);
     });
-    out0.textures_delta.clear();
 
     state.two_group_more_methods_open = true;
-    let mut meta = FrameInspectMeta::default();
-    let mut out1 = ctx.run_ui(raw(), |ui| {
-        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta, &mut PendingUiIntents::default());
+    let out1 = h.run(|ui, tokens, meta, intents| {
+        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, tokens, meta, intents);
     });
-    out1.textures_delta.clear();
 
-    assert!(meta.find_by_widget_id("edit.tab.repeated_measures").is_none(), "TwoGroup must not duplicate Repeated Measures tab");
+    assert!(out1.meta.find_by_widget_id("edit.tab.repeated_measures").is_none(), "TwoGroup must not duplicate Repeated Measures tab");
     for wid in ["edit.tg.yuen_t", "edit.tg.paired_yuen_t", "edit.tg.shift_function"] {
-        assert!(meta.find_by_widget_id(wid).is_some(), "TwoGroup More methods must expose `{wid}`");
+        assert!(out1.meta.find_by_widget_id(wid).is_some(), "TwoGroup More methods must expose `{wid}`");
     }
 }
 
 #[test]
 fn power_studio_exposes_accesskit_grids_and_target_power_disable() {
+    use super::super::FrameInspectMeta;
     use super::super::power_studio::{PowerResultsSubTab, PowerStudioEguiState, render_power_studio_modal};
-    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
     use crate::dialogs_canvas::ActiveDialog;
     use curvebook_doc::{ColumnDesignHint, ColumnTable};
     use curvebook_stats::power::PowerSolveTarget;
@@ -453,10 +373,8 @@ fn power_studio_exposes_accesskit_grids_and_target_power_disable() {
     doc.add_data_sheet(col).unwrap();
 
     let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc));
-    let ctx = egui::Context::default();
-    ctx.enable_accesskit();
-    let tokens = Tokens::default();
-    let raw = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))), ..Default::default() };
+    let h = EguiUnitHarness::new(1024.0, 768.0);
+    h.ctx.enable_accesskit();
 
     // Power Studio: Target Power disabled when solving for Power, and SensitivityMatrix emits Grid/Row/Cell.
     app.canvas_dialogs.power_wizard = crate::power_wizard::PowerWizardState::default();
@@ -468,11 +386,11 @@ fn power_studio_exposes_accesskit_grids_and_target_power_disable() {
     let mut pw_state = PowerStudioEguiState::default();
     let mut pw_meta = FrameInspectMeta::default();
     for _ in 0..2 {
-        pw_meta = FrameInspectMeta::default();
-        let mut out_pw3 = ctx.run_ui(raw(), |ui| {
-            let _ = render_power_studio_modal(ui.ctx(), &app, &mut pw_state, &tokens, &mut pw_meta, &mut PendingUiIntents::default());
-        });
-        out_pw3.textures_delta.clear();
+        pw_meta = h
+            .run(|ui, tokens, meta, intents| {
+                let _ = render_power_studio_modal(ui.ctx(), &app, &mut pw_state, tokens, meta, intents);
+            })
+            .meta;
     }
     let slider = pw_meta.find_by_widget_id("power.stage3.power_slider").expect("power.stage3.power_slider");
     assert!(!slider.enabled, "Target Power slider must be disabled when solving for Power");
@@ -482,12 +400,11 @@ fn power_studio_exposes_accesskit_grids_and_target_power_disable() {
     pw_state.results_tab = PowerResultsSubTab::SensitivityMatrix;
     let mut pw_update = None;
     for _ in 0..3 {
-        let mut out_pw4 = ctx.run_ui(raw(), |ui| {
-            let _ =
-                render_power_studio_modal(ui.ctx(), &app, &mut pw_state, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
-        });
-        out_pw4.textures_delta.clear();
-        pw_update = out_pw4.platform_output.accesskit_update.take();
+        pw_update = h
+            .run(|ui, tokens, meta, intents| {
+                let _ = render_power_studio_modal(ui.ctx(), &app, &mut pw_state, tokens, meta, intents);
+            })
+            .accesskit_update;
     }
     let pw_update = pw_update.expect("Power Sensitivity AccessKit update");
     assert!(pw_update.nodes.iter().any(|(_, n)| n.role() == egui::accesskit::Role::Grid), "SensitivityMatrix must emit AccessKit Grid role");
@@ -537,13 +454,13 @@ fn retarget_picker_table_structure_summary_spells_out_dimensions_and_localizes()
 
 #[test]
 fn survival_km_and_cox_expose_status_coding_and_reject_duplicate_codes() {
-    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
+    use super::super::FrameInspectMeta;
     use super::{StatsModalsEguiState, render_stat_params_modal};
     use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
     use curvebook_doc::{SurvivalAnalysisSpec, SurvivalOtherValuePolicy};
 
     let (doc, mv_id) = make_mv_doc(&["Time", "Status", "Group", "Age"]);
-    let raw = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0))), ..Default::default() };
+    let h = EguiUnitHarness::new(1024.0, 900.0);
 
     // 1. Kaplan-Meier exposes event_code, censored_code, treat_other_as, ratio_median_ci
     let mut app_km = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc.clone()));
@@ -574,16 +491,14 @@ fn survival_km_and_cox_expose_status_coding_and_reject_duplicate_codes() {
     app_km.canvas_dialogs.edit_params =
         EditAnalysisParametersState { draft: Some(km_spec), active_tab: String::from("experimental_design"), ..Default::default() };
 
-    let ctx = egui::Context::default();
-    let tokens = Tokens::default();
     let mut state = StatsModalsEguiState::default();
     let mut meta = FrameInspectMeta::default();
     for _ in 0..2 {
-        meta = FrameInspectMeta::default();
-        let mut out = ctx.run_ui(raw(), |ui| {
-            let _ = render_stat_params_modal(ui.ctx(), &app_km, &mut state, &tokens, &mut meta, &mut PendingUiIntents::default());
-        });
-        out.textures_delta.clear();
+        meta = h
+            .run(|ui, tokens, m, intents| {
+                let _ = render_stat_params_modal(ui.ctx(), &app_km, &mut state, tokens, m, intents);
+            })
+            .meta;
     }
     for wid in [
         "edit.km.ratio_median_ci",
@@ -625,11 +540,11 @@ fn survival_km_and_cox_expose_status_coding_and_reject_duplicate_codes() {
     let mut state_cox = StatsModalsEguiState::default();
     let mut meta_cox = FrameInspectMeta::default();
     for _ in 0..2 {
-        meta_cox = FrameInspectMeta::default();
-        let mut out = ctx.run_ui(raw(), |ui| {
-            let _ = render_stat_params_modal(ui.ctx(), &app_cox, &mut state_cox, &tokens, &mut meta_cox, &mut PendingUiIntents::default());
-        });
-        out.textures_delta.clear();
+        meta_cox = h
+            .run(|ui, tokens, m, intents| {
+                let _ = render_stat_params_modal(ui.ctx(), &app_cox, &mut state_cox, tokens, m, intents);
+            })
+            .meta;
     }
     for wid in ["edit.surv.event_code", "edit.surv.censored_code", "edit.surv.other.exclude", "edit.surv.other.censor", "edit.surv.other.event"] {
         assert!(meta_cox.find_by_widget_id(wid).is_some(), "Cox modal must expose `{wid}`");
@@ -639,7 +554,7 @@ fn survival_km_and_cox_expose_status_coding_and_reject_duplicate_codes() {
 
 #[test]
 fn pca_clustering_and_factorial_modals_expose_wired_options_and_validation() {
-    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
+    use super::super::FrameInspectMeta;
     use super::{StatsModalsEguiState, render_stat_params_modal};
     use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
     use curvebook_doc::{
@@ -648,9 +563,7 @@ fn pca_clustering_and_factorial_modals_expose_wired_options_and_validation() {
     };
 
     let (doc_mv, mv_id) = make_mv_doc(&["X1", "X2", "X3", "X4"]);
-    let raw = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0))), ..Default::default() };
-    let ctx = egui::Context::default();
-    let tokens = Tokens::default();
+    let h = EguiUnitHarness::new(1024.0, 900.0);
 
     // 1. PCA: retention_rule + parallel_analysis_seed
     let mut app_pca = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc_mv.clone()));
@@ -671,11 +584,11 @@ fn pca_clustering_and_factorial_modals_expose_wired_options_and_validation() {
     let mut st_pca = StatsModalsEguiState::default();
     let mut meta_pca = FrameInspectMeta::default();
     for _ in 0..2 {
-        meta_pca = FrameInspectMeta::default();
-        let mut out = ctx.run_ui(raw(), |ui| {
-            let _ = render_stat_params_modal(ui.ctx(), &app_pca, &mut st_pca, &tokens, &mut meta_pca, &mut PendingUiIntents::default());
-        });
-        out.textures_delta.clear();
+        meta_pca = h
+            .run(|ui, tokens, m, intents| {
+                let _ = render_stat_params_modal(ui.ctx(), &app_pca, &mut st_pca, tokens, m, intents);
+            })
+            .meta;
     }
     for wid in ["edit.pca.parallel_seed", "edit.pca.retention_rule", "edit.pca.retention.cum_var_val"] {
         assert!(meta_pca.find_by_widget_id(wid).is_some(), "PCA modal must expose `{wid}`");
@@ -704,11 +617,11 @@ fn pca_clustering_and_factorial_modals_expose_wired_options_and_validation() {
     let mut st_cl = StatsModalsEguiState::default();
     let mut meta_cl = FrameInspectMeta::default();
     for _ in 0..2 {
-        meta_cl = FrameInspectMeta::default();
-        let mut out = ctx.run_ui(raw(), |ui| {
-            let _ = render_stat_params_modal(ui.ctx(), &app_cl, &mut st_cl, &tokens, &mut meta_cl, &mut PendingUiIntents::default());
-        });
-        out.textures_delta.clear();
+        meta_cl = h
+            .run(|ui, tokens, m, intents| {
+                let _ = render_stat_params_modal(ui.ctx(), &app_cl, &mut st_cl, tokens, m, intents);
+            })
+            .meta;
     }
     for wid in [
         "edit.cluster.dir.rows",
@@ -748,22 +661,22 @@ fn pca_clustering_and_factorial_modals_expose_wired_options_and_validation() {
     let mut st_fac = StatsModalsEguiState::default();
     let mut meta_rm = FrameInspectMeta::default();
     for _ in 0..2 {
-        meta_rm = FrameInspectMeta::default();
-        let mut out = ctx.run_ui(raw(), |ui| {
-            let _ = render_stat_params_modal(ui.ctx(), &app_fac, &mut st_fac, &tokens, &mut meta_rm, &mut PendingUiIntents::default());
-        });
-        out.textures_delta.clear();
+        meta_rm = h
+            .run(|ui, tokens, m, intents| {
+                let _ = render_stat_params_modal(ui.ctx(), &app_fac, &mut st_fac, tokens, m, intents);
+            })
+            .meta;
     }
     assert!(meta_rm.find_by_widget_id("edit.fac.fit_reml_on_missing").is_some(), "Factorial RM tab must expose fit_reml_on_missing");
 
     st_fac.active_tab = String::from("multiple_comparisons");
     let mut meta_mc = FrameInspectMeta::default();
     for _ in 0..2 {
-        meta_mc = FrameInspectMeta::default();
-        let mut out = ctx.run_ui(raw(), |ui| {
-            let _ = render_stat_params_modal(ui.ctx(), &app_fac, &mut st_fac, &tokens, &mut meta_mc, &mut PendingUiIntents::default());
-        });
-        out.textures_delta.clear();
+        meta_mc = h
+            .run(|ui, tokens, m, intents| {
+                let _ = render_stat_params_modal(ui.ctx(), &app_fac, &mut st_fac, tokens, m, intents);
+            })
+            .meta;
     }
     for wid in [
         "edit.fac.comparison_family_mode",
@@ -782,25 +695,19 @@ fn pca_clustering_and_factorial_modals_expose_wired_options_and_validation() {
 
 #[test]
 fn emptied_pca_seed_keeps_parallel_analysis_and_unsupported_family_is_flagged() {
-    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+    use super::super::UiIntent;
     use super::{StatsModalsEguiState, render_stat_params_modal};
     use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
     use curvebook_doc::{FactorialComparisonFamilyMode, GroupedTable, MultiplicityMethod, MultivariateSpec, PcaRetentionRule, SubcolumnMode};
 
-    let ctx = egui::Context::default();
-    let tokens = Tokens::default();
+    let h = EguiUnitHarness::new(1024.0, 900.0);
     let frame = |app: &crate::UiApp, state: &mut StatsModalsEguiState, events: Vec<egui::Event>| {
-        let raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0))),
-            events,
-            ..Default::default()
-        };
-        let (mut meta, mut intents) = (FrameInspectMeta::default(), PendingUiIntents::default());
-        let mut out = ctx.run_ui(raw, |ui| {
-            let _ = render_stat_params_modal(ui.ctx(), app, state, &tokens, &mut meta, &mut intents);
+        let mut raw = h.raw_input();
+        raw.events = events;
+        let res = h.run_with_input(raw, |ui, tokens, meta, intents| {
+            let _ = render_stat_params_modal(ui.ctx(), app, state, tokens, meta, intents);
         });
-        out.textures_delta.clear();
-        (meta, intents)
+        (res.meta, res.intents)
     };
 
     let (doc, mv_id) = make_mv_doc(&["X1", "X2", "X3"]);
@@ -935,22 +842,21 @@ fn click_in_parameters(
     tab: &str,
     widget: &str,
 ) -> (Option<AnalysisSpec>, super::super::FrameInspectMeta) {
-    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+    use super::super::UiIntent;
     use super::{StatsModalsEguiState, render_stat_params_modal};
     use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
 
     let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc.clone()));
     app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: spec.id.clone() };
     app.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(spec.clone()), ..Default::default() };
-    let (ctx, tokens, mut state) = (egui::Context::default(), Tokens::default(), StatsModalsEguiState::default());
+    let (h, mut state) = (EguiUnitHarness::new(1024.0, 900.0), StatsModalsEguiState::default());
     let frame = |state: &mut StatsModalsEguiState, events: Vec<egui::Event>| {
-        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0)));
-        let (mut meta, mut intents) = (FrameInspectMeta::default(), PendingUiIntents::default());
-        let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
-            let _ = render_stat_params_modal(ui.ctx(), &app, state, &tokens, &mut meta, &mut intents);
+        let mut raw = h.raw_input();
+        raw.events = events;
+        let res = h.run_with_input(raw, |ui, tokens, meta, intents| {
+            let _ = render_stat_params_modal(ui.ctx(), &app, state, tokens, meta, intents);
         });
-        out.textures_delta.clear();
-        (meta, intents)
+        (res.meta, res.intents)
     };
     let _ = frame(&mut state, Vec::new());
     state.active_tab = tab.to_owned();
@@ -1111,7 +1017,7 @@ fn saved_dunnett_default_moves_its_control_to_the_first_analyzed_column() {
 
 #[test]
 fn clustering_and_pca_advanced_badge_counts_track_specialist_modifications() {
-    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
+    use super::super::FrameInspectMeta;
     use super::mv_design::{count_clustering_advanced_modifications, count_pca_advanced_modifications};
     use super::{StatsModalsEguiState, render_stat_params_modal};
     use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
@@ -1177,9 +1083,7 @@ fn clustering_and_pca_advanced_badge_counts_track_specialist_modifications() {
 
     // Render default Clustering & PCA modals and verify collapsed labels and hidden specialist controls.
     let (doc_mv, mv_id) = make_mv_doc(&["X1", "X2", "X3", "X4"]);
-    let raw = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0))), ..Default::default() };
-    let ctx = egui::Context::default();
-    let tokens = Tokens::default();
+    let h = EguiUnitHarness::new(1024.0, 900.0);
 
     let mut app_cl = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc_mv.clone()));
     let cl_spec = AnalysisSpec::new("res-cl-def", mv_id.clone(), AnalysisKind::Multivariate(default_cl)).unwrap();
@@ -1188,11 +1092,11 @@ fn clustering_and_pca_advanced_badge_counts_track_specialist_modifications() {
     let mut st_cl = StatsModalsEguiState::default();
     let mut meta_cl = FrameInspectMeta::default();
     for _ in 0..2 {
-        meta_cl = FrameInspectMeta::default();
-        let mut out = ctx.run_ui(raw(), |ui| {
-            let _ = render_stat_params_modal(ui.ctx(), &app_cl, &mut st_cl, &tokens, &mut meta_cl, &mut PendingUiIntents::default());
-        });
-        out.textures_delta.clear();
+        meta_cl = h
+            .run(|ui, tokens, m, intents| {
+                let _ = render_stat_params_modal(ui.ctx(), &app_cl, &mut st_cl, tokens, m, intents);
+            })
+            .meta;
     }
     assert!(!st_cl.cluster_advanced_open, "Clustering Advanced must start collapsed on defaults");
     assert_eq!(meta_cl.find_by_widget_id("edit.cluster.advanced_toggle").map(|n| n.label.as_str()), Some("Advanced"));
@@ -1220,11 +1124,11 @@ fn clustering_and_pca_advanced_badge_counts_track_specialist_modifications() {
     };
     app_cl.canvas_dialogs.edit_params.draft = Some(AnalysisSpec::new("res-cl-def", mv_id.clone(), AnalysisKind::Multivariate(mod2_cl)).unwrap());
     st_cl.cluster_advanced_open = false;
-    meta_cl = FrameInspectMeta::default();
-    let mut out = ctx.run_ui(raw(), |ui| {
-        let _ = render_stat_params_modal(ui.ctx(), &app_cl, &mut st_cl, &tokens, &mut meta_cl, &mut PendingUiIntents::default());
-    });
-    out.textures_delta.clear();
+    meta_cl = h
+        .run(|ui, tokens, m, intents| {
+            let _ = render_stat_params_modal(ui.ctx(), &app_cl, &mut st_cl, tokens, m, intents);
+        })
+        .meta;
     let cl_lbl = meta_cl.find_by_widget_id("edit.cluster.advanced_toggle").expect("cluster advanced toggle").label.clone();
     assert!(cl_lbl.contains("2 modified"), "expected 2 modified badge on collapsed Clustering Advanced, got `{cl_lbl}`");
 
@@ -1236,11 +1140,11 @@ fn clustering_and_pca_advanced_badge_counts_track_specialist_modifications() {
     let mut st_pca = StatsModalsEguiState::default();
     let mut meta_pca = FrameInspectMeta::default();
     for _ in 0..2 {
-        meta_pca = FrameInspectMeta::default();
-        let mut out = ctx.run_ui(raw(), |ui| {
-            let _ = render_stat_params_modal(ui.ctx(), &app_pca, &mut st_pca, &tokens, &mut meta_pca, &mut PendingUiIntents::default());
-        });
-        out.textures_delta.clear();
+        meta_pca = h
+            .run(|ui, tokens, m, intents| {
+                let _ = render_stat_params_modal(ui.ctx(), &app_pca, &mut st_pca, tokens, m, intents);
+            })
+            .meta;
     }
     assert!(!st_pca.pca_advanced_open, "PCA Advanced must start collapsed on defaults");
     assert_eq!(meta_pca.find_by_widget_id("edit.pca.advanced_toggle").map(|n| n.label.as_str()), Some("Advanced"));
@@ -1251,37 +1155,30 @@ fn clustering_and_pca_advanced_badge_counts_track_specialist_modifications() {
 
     app_pca.canvas_dialogs.edit_params.draft = Some(AnalysisSpec::new("res-pca-def", mv_id, AnalysisKind::Multivariate(supervised_pca)).unwrap());
     st_pca.pca_advanced_open = false;
-    meta_pca = FrameInspectMeta::default();
-    let mut out = ctx.run_ui(raw(), |ui| {
-        let _ = render_stat_params_modal(ui.ctx(), &app_pca, &mut st_pca, &tokens, &mut meta_pca, &mut PendingUiIntents::default());
-    });
-    out.textures_delta.clear();
+    meta_pca = h
+        .run(|ui, tokens, m, intents| {
+            let _ = render_stat_params_modal(ui.ctx(), &app_pca, &mut st_pca, tokens, m, intents);
+        })
+        .meta;
     let pca_lbl = meta_pca.find_by_widget_id("edit.pca.advanced_toggle").expect("pca advanced toggle").label.clone();
     assert!(pca_lbl.contains("1 modified"), "expected 1 modified badge on collapsed PCA Advanced, got `{pca_lbl}`");
 }
 
 #[test]
 fn clustering_invalid_cut_height_forces_advanced_open_and_prevents_collapse() {
-    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
     use super::{StatsModalsEguiState, render_stat_params_modal};
     use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
     use curvebook_doc::MultivariateSpec;
 
     let (doc_mv, mv_id) = make_mv_doc(&["X1", "X2", "X3"]);
-    let ctx = egui::Context::default();
-    let tokens = Tokens::default();
+    let h = EguiUnitHarness::new(1024.0, 900.0);
     let run_frame = |app: &crate::UiApp, state: &mut StatsModalsEguiState, events: Vec<egui::Event>| {
-        let raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0))),
-            events,
-            ..Default::default()
-        };
-        let (mut meta, mut intents) = (FrameInspectMeta::default(), PendingUiIntents::default());
-        let mut out = ctx.run_ui(raw, |ui| {
-            let _ = render_stat_params_modal(ui.ctx(), app, state, &tokens, &mut meta, &mut intents);
+        let mut raw = h.raw_input();
+        raw.events = events;
+        let res = h.run_with_input(raw, |ui, tokens, meta, intents| {
+            let _ = render_stat_params_modal(ui.ctx(), app, state, tokens, meta, intents);
         });
-        out.textures_delta.clear();
-        (meta, intents)
+        (res.meta, res.intents)
     };
 
     let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc_mv));
@@ -1380,27 +1277,21 @@ fn clustering_invalid_cut_height_forces_advanced_open_and_prevents_collapse() {
 
 #[test]
 fn clustering_and_pca_disclosure_toggles_emit_zero_draft_edits() {
-    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
+    use super::super::FrameInspectMeta;
     use super::{StatsModalsEguiState, render_stat_params_modal};
     use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
     use curvebook_doc::MultivariateSpec;
 
     let (doc_mv, mv_id) = make_mv_doc(&["X1", "X2", "X3"]);
-    let ctx = egui::Context::default();
-    ctx.enable_accesskit();
-    let tokens = Tokens::default();
+    let h = EguiUnitHarness::new(1024.0, 900.0);
+    h.ctx.enable_accesskit();
     let run_frame = |app: &crate::UiApp, state: &mut StatsModalsEguiState, events: Vec<egui::Event>| {
-        let raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0))),
-            events,
-            ..Default::default()
-        };
-        let (mut meta, mut intents) = (FrameInspectMeta::default(), PendingUiIntents::default());
-        let mut out = ctx.run_ui(raw, |ui| {
-            let _ = render_stat_params_modal(ui.ctx(), app, state, &tokens, &mut meta, &mut intents);
+        let mut raw = h.raw_input();
+        raw.events = events;
+        let res = h.run_with_input(raw, |ui, tokens, meta, intents| {
+            let _ = render_stat_params_modal(ui.ctx(), app, state, tokens, meta, intents);
         });
-        out.textures_delta.clear();
-        (meta, intents, out.platform_output.accesskit_update.take())
+        (res.meta, res.intents, res.accesskit_update)
     };
     let assert_a11y_expanded = |meta: &FrameInspectMeta, ak: Option<egui::accesskit::TreeUpdate>, wid: &str, expected: bool| {
         let id = meta.find_by_widget_id(wid).unwrap_or_else(|| panic!("missing `{wid}`")).accesskit_id;
