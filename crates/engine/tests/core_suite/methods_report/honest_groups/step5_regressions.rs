@@ -1139,5 +1139,43 @@ fn honest_groups_step5_f81_column_table_multiple_row_t_tests_all_columns() {
     for col in ["A1 (n = 3)", "A2 (n = 3)", "B1 (n = 3)", "B2 (n = 3)"] {
         assert!(methods.contains(col), "F81: Manuscript sample sizes must include `{col}`:\n{methods}");
     }
+
+    // F81b: XyTable GLM analyzes only the resolved response Y series (matching scope.rs), NOT unanalyzed Y series!
+    let mut xy = curvebook_doc::XyTable::new(SubcolumnMode::Single, 2, 8).expect("xy table");
+    xy.x_title = String::from("Dose");
+    xy.data_sets[0].title = String::from("RespA");
+    xy.data_sets[1].title = String::from("RespB");
+    for r in 0..8 {
+        let x = (r + 1) as f64;
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(2.0 + 1.5 * x + (r % 3) as f64 * 0.2);
+        xy.data_sets[1].cells[r][0] = Cell::number(50.0 - 0.5 * x);
+    }
+    let mut doc_xy = ProjectDocument::new("F81b Xy GLM").expect("doc");
+    doc_xy.add_data_sheet(DataSheet::new(SheetId::new("f81-xy-glm"), "f81-xy-glm", TableArchetype::Xy(xy)).expect("xy ds")).expect("add xy ds");
+    let mut sess_xy = Session::from_document(doc_xy);
+    let spec_xy_glm = AnalysisSpec::new(
+        "res-f81-xy-glm",
+        "f81-xy-glm",
+        AnalysisKind::GeneralizedLinearModel(curvebook_doc::GlmSpec {
+            family: curvebook_doc::GlmFamily::Linear,
+            response_column: 0,
+            predictor_columns: vec![0],
+            ..Default::default()
+        }),
+    )
+    .expect("xy glm spec");
+    ok_cmd(&mut sess_xy, "analysis.run", json!({ "spec": spec_xy_glm, "overwrite": true }));
+    let glm_full = generate_public_report(&mut sess_xy, "res-f81-xy-glm", "plain", "full");
+    let glm_methods = generate_public_report(&mut sess_xy, "res-f81-xy-glm", "plain", "methods");
+    assert!(
+        glm_full.contains("Selected columns analyzed: RespA") && !glm_full.contains("All columns analyzed") && !glm_full.contains("RespB"),
+        "F81b: XyTable GLM Study Context must list only RespA (not RespB):\n{glm_full}"
+    );
+    assert!(
+        glm_methods.contains("RespA (n = 8)") && !glm_methods.contains("RespB"),
+        "F81b: XyTable GLM Manuscript sample sizes must list only RespA (not RespB):\n{glm_methods}"
+    );
+
     assert_no_honesty_findings("honest_groups_step5_f81", 1, &findings);
 }

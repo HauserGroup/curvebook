@@ -256,6 +256,13 @@ pub(super) fn effective_analyzed_column_indices(ds: &DataSheet, spec: &AnalysisS
             }
             _ => {}
         },
+        AnalysisKind::GeneralizedLinearModel(s) if matches!(&ds.archetype, TableArchetype::Xy(_)) => {
+            let y_idx = match spec.selected_data_sets.as_slice() {
+                [sel] if s.response_column == 0 || s.response_column == *sel => *sel,
+                _ => s.response_column,
+            };
+            return (y_idx < total).then_some(y_idx).into_iter().collect();
+        }
         AnalysisKind::PValueStack(ps) => {
             if let Some(col) = ps.column {
                 return if col < total { vec![col] } else { Vec::new() };
