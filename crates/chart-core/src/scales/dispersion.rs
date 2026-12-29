@@ -175,10 +175,25 @@ fn styled_data_sets(graph: &GraphSpec, table: &TableArchetype, series_idx: usize
 struct SmallNOmission {
     series_idx: usize,
     row: usize,
+    is_x: bool,
     label: String,
     n: usize,
     /// The figure was saved before schema v16, so its caption stays as it was.
     before_schema_16: bool,
+}
+
+fn error_bar_metric_is_compatible(metric: ErrorBarMetric, subcol_mode: Option<SubcolumnMode>, summary: Option<SummaryMeasure>) -> bool {
+    if let Some(mode) = subcol_mode {
+        if !mode.supports_error_bar_metric(metric) {
+            return false;
+        }
+        if mode.is_pre_summarized() {
+            return true;
+        }
+    } else if metric == ErrorBarMetric::ExplicitSubcolumns {
+        return false;
+    }
+    !matches!((summary, metric), (Some(SummaryMeasure::Median), ErrorBarMetric::Sd | ErrorBarMetric::Sem))
 }
 
 fn gdo_draws_cartesian_error_bars(gdo: &GraphicalDataObject) -> bool {
@@ -217,7 +232,7 @@ fn series_small_n_omissions(graph: &GraphSpec, doc: &ProjectDocument, series_idx
                 None if by_row => format!("{title}, row {}", row + 1),
                 None => title,
             };
-            omitted.push(SmallNOmission { series_idx, row, label, n, before_schema_16: eb.small_n == SmallNErrorBars::BeforeSchema16 });
+            omitted.push(SmallNOmission { series_idx, row, is_x: false, label, n, before_schema_16: eb.small_n == SmallNErrorBars::BeforeSchema16 });
         }
     }
     (omitted, drawn)
@@ -274,6 +289,7 @@ fn series_x_small_n_omissions(graph: &GraphSpec, doc: &ProjectDocument, series_i
         omitted.push(SmallNOmission {
             series_idx,
             row,
+            is_x: true,
             label: format!("{base_title} (X), {row_part}"),
             n,
             before_schema_16: eb.small_n == SmallNErrorBars::BeforeSchema16,
@@ -314,10 +330,23 @@ fn series_can_draw_y_error_bars(graph: &GraphSpec, doc: &ProjectDocument, series
     let Some(series) = graph.series.get(series_idx) else {
         return false;
     };
+    let Some(eb) = series.y_error_bars else {
+        return false;
+    };
     if !gdo_draws_cartesian_error_bars(&series.gdo) {
         return false;
     }
     let table = crate::resolve_data_sheet_or_upstream(doc, &series.source_sheet_id).map(|d| &d.archetype);
+    let subcol_mode = table.and_then(|t| match t {
+        TableArchetype::Xy(xy) => Some(xy.y_subcolumn_mode),
+        TableArchetype::Column(c) => Some(c.subcolumn_mode),
+        TableArchetype::Grouped(g) => Some(g.subcolumn_mode),
+        _ => None,
+    });
+    let summary = drawn_summary_measure(&series.gdo, table, subcol_mode);
+    if !error_bar_metric_is_compatible(eb.metric, subcol_mode, summary) {
+        return false;
+    }
     match table {
         Some(TableArchetype::Xy(t)) => t.y_subcolumn_mode.subcolumn_count() > 1,
         Some(TableArchetype::Grouped(t)) => t.subcolumn_mode.subcolumn_count() > 1,
@@ -330,13 +359,21 @@ fn series_can_draw_x_error_bars(graph: &GraphSpec, doc: &ProjectDocument, series
     let Some(series) = graph.series.get(series_idx) else {
         return false;
     };
+    let Some(eb) = series.x_error_bars else {
+        return false;
+    };
     if graph.kind != GraphKind::Xy || !gdo_draws_cartesian_error_bars(&series.gdo) {
         return false;
     }
-    matches!(
-        crate::resolve_data_sheet_or_upstream(doc, &series.source_sheet_id).map(|d| &d.archetype),
-        Some(TableArchetype::Xy(t)) if t.x_mode.subcolumn_count() > 1
-    )
+    match crate::resolve_data_sheet_or_upstream(doc, &series.source_sheet_id).map(|d| &d.archetype) {
+        Some(TableArchetype::Xy(t)) => match t.x_mode {
+            XColumnMode::Numbers { subcolumn_mode } => {
+                subcolumn_mode.subcolumn_count() > 1 && error_bar_metric_is_compatible(eb.metric, Some(subcolumn_mode), None)
+            }
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 /// `"not drawn for 2 groups with n ≤ 3"`.
@@ -353,23 +390,31 @@ pub fn small_n_omission_note(graph: &GraphSpec, doc: &ProjectDocument, error_bar
         return String::new();
     }
     let omitted = small_n_omissions(graph, doc);
-    let count = if graph.kind == GraphKind::Xy {
+    let active: Vec<&SmallNOmission> = omitted.iter().filter(|o| !o.before_schema_16).collect();
+    if active.is_empty() {
+        return String::new();
+    }
+    if graph.kind == GraphKind::Xy {
+        let x_only = active.iter().all(|o| o.is_x);
+        let y_only = active.iter().all(|o| !o.is_x);
         let mut seen: Vec<(usize, usize)> = Vec::new();
-        for o in omitted.iter().filter(|o| !o.before_schema_16) {
+        for o in active {
             let key = (o.series_idx, o.row);
             if !seen.contains(&key) {
                 seen.push(key);
             }
         }
-        seen.len()
-    } else {
-        omitted.iter().filter(|o| !o.before_schema_16).count()
-    };
-    if count == 0 {
-        return String::new();
+        let subject = if x_only {
+            "X 95% CI "
+        } else if !y_only || error_bars.len() > 1 {
+            "95% CI "
+        } else {
+            ""
+        };
+        return format!(" ({subject}{})", small_n_not_drawn(seen.len(), "point"));
     }
     let subject = if error_bars.len() > 1 { "95% CI " } else { "" };
-    format!(" ({subject}{})", small_n_not_drawn(count, if graph.kind == GraphKind::Xy { "point" } else { "group" }))
+    format!(" ({subject}{})", small_n_not_drawn(active.len(), "group"))
 }
 
 /// Name the groups that have no error bar because the app left it out (`F4.1`).
@@ -490,7 +535,9 @@ fn collect_graph_dispersion_cow_labels(graph: &GraphSpec, doc: &ProjectDocument)
                 if let GraphicalDataObject::BoxAndWhisker { whiskers: method, .. } | GraphicalDataObject::Raincloud { whiskers: method, .. } = gdo {
                     push_unique_str(&mut whiskers, whisker_method_label(*method));
                 }
-                if let Some(eb) = y_error_bars {
+                if let Some(eb) = y_error_bars
+                    && error_bar_metric_is_compatible(eb.metric, None, gdo_summary_measure(gdo))
+                {
                     push_unique_cow(&mut error_bars, Cow::Borrowed(error_bar_metric_label_for_summary(eb.metric, None, gdo_summary_measure(gdo))));
                 }
             }

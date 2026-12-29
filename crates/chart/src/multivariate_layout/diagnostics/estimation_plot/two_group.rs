@@ -16,8 +16,8 @@ use super::super::{
 };
 use super::paired::{EstimationStatsTuple, extract_two_groups_from_sheet, retain_positive_lognormal_observations, summarize_paired_estimation};
 use super::shared::{
-    BootstrapQuery, EffectMode, ObsPoint, effective_paired_lines, group_geom_mean_ci, group_mean_ci, group_median_ci, resolve_bootstrap_distribution,
-    unpaired_diff_ci,
+    BootstrapQuery, EffectMode, ObsPoint, effective_paired_lines, group_geom_mean_ci, group_mean_ci, group_median_ci, linked_trimmed_bootstrap,
+    resolve_bootstrap_distribution, unpaired_diff_ci,
 };
 use crate::column_grouped::{HalfViolinSpec, emit_half_violin_polygon};
 use crate::markers::emit_marker;
@@ -627,25 +627,6 @@ fn summarize_unpaired_estimation(
             let (d, ci_opt) = unpaired_diff_ci(&vals_b, &vals_a, confidence, welch)?;
             Some((ma, loa, hia, mb, lob, hib, d, ci_opt))
         }
-    }
-}
-
-fn linked_trimmed_bootstrap(result: &ResultSheet, label_a: &str, label_b: &str, col_a: usize, col_b: usize) -> Option<(f64, (f64, f64))> {
-    let [pair] = result.pairwise_comparisons.as_slice() else { return None };
-    let same_groups = |first: &str, second: &str, first_col: usize, second_col: usize| {
-        pair.label_a == first && pair.label_b == second && (col_a == col_b || (pair.group_a == first_col && pair.group_b == second_col))
-    };
-    let scalar = |key| result.lookup_scalar(key, None);
-    let est = scalar("BootstrapTrimmedDiffEstimate")?;
-    let lo = scalar("BootstrapTrimmedDiffLower")?;
-    let hi = scalar("BootstrapTrimmedDiffUpper")?;
-    // The analysis stores A − B, while the plot displays its second group minus its first.
-    if same_groups(label_a, label_b, col_a, col_b) {
-        Some((-est, (-hi, -lo)))
-    } else if same_groups(label_b, label_a, col_b, col_a) {
-        Some((est, (lo, hi)))
-    } else {
-        None
     }
 }
 

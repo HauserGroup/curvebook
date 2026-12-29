@@ -2,14 +2,17 @@ use std::collections::BTreeMap;
 
 use curvebook_doc::{
     AnalysisKind, AxisSegment, AxisSpec, BootstrapCiSpec, CartesianOrientation, DataSheet, EstimationComparisonMode, EstimationEffectSize,
-    GraphSheet, ProjectDocument, ResultSheet, TableArchetype, TwoGroupMethod, VariableRole,
+    GraphSheet, PairedTrimmedEstimand, ProjectDocument, ResultSheet, TableArchetype, TwoGroupMethod, VariableRole,
 };
 use curvebook_math::sum::SummaryMoments;
 use curvebook_math::{ConfidenceLevel, SafeClamp, sorted_finite};
 use curvebook_palette::{LineDashStyle, Rgba8};
-use curvebook_stats::bootstrap::BootstrapDensityCurve;
+use curvebook_stats::bootstrap::{BootstrapDensityCurve, two_group_cliffs_delta_stat};
+use curvebook_stats::column::summarize_trimmed_mean;
 use curvebook_stats::common::quartiles_hinge;
-use curvebook_stats::two_group::{lognormal_unpaired_t_test, lognormal_welch_t_test, mann_whitney_u, ratio_paired_t_test, wilcoxon_matched_pairs};
+use curvebook_stats::two_group::{
+    lognormal_unpaired_t_test, lognormal_welch_t_test, mann_whitney_u, paired_sign_test, ratio_paired_t_test, wilcoxon_matched_pairs,
+};
 use curvebook_text::LocaleNumberPolicy;
 
 use super::super::super::multivariate::{cell_token, column_categorical_levels};
@@ -18,7 +21,9 @@ use super::super::{
     collect_ds_active_values_with_sources, find_matching_result_where_checked, has_blocked_matching_result, resolve_analysis_source_data_sheet,
     resolve_source_data_sheet_checked,
 };
-use super::shared::{BootstrapQuery, ObsPoint, effective_paired_lines, resolve_bootstrap_distribution};
+use super::shared::{
+    BootstrapQuery, ObsPoint, TrimmedContrastQuery, effective_paired_lines, resolve_bootstrap_distribution, resolve_trimmed_contrast,
+};
 use crate::column_grouped::{HalfViolinSpec, emit_half_violin_polygon};
 use crate::markers::emit_marker;
 use crate::scene::{ChartError, ChartScene, ChartWarning, FillPaint, Path2D, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint};
@@ -57,6 +62,7 @@ struct CummingData {
     effect: EstimationEffectSize,
     is_lognormal: bool,
     is_hodges_lehmann: bool,
+    is_trimmed: bool,
     is_adjacent: bool,
     paired: bool,
     draw_paired_lines: bool,
@@ -130,6 +136,8 @@ fn compute_cumming_bounds(data: &CummingData) -> ((f64, f64), (f64, f64), String
         if data.paired { "Ratio of paired geometric means" } else { "Ratio of geometric means" }
     } else if data.is_hodges_lehmann {
         if data.paired { "Hodges\u{2013}Lehmann shift" } else { "Hodges\u{2013}Lehmann diff." }
+    } else if data.is_trimmed {
+        if data.paired { "Paired trimmed mean diff." } else { "Trimmed mean difference" }
     } else {
         match (data.effect, data.paired) {
             (EstimationEffectSize::MeanDifference, true) => "Paired mean difference",
@@ -615,8 +623,8 @@ fn emit_cumming_raw_group(scene: &mut ChartScene, slot: &CummingRawGroupSlot<'_>
     }
 }
 
-fn summarize_group_center_spread(vals: &[f64], use_median: bool, is_lognormal: bool) -> (f64, f64, f64) {
-    if is_lognormal {
+fn summarize_group_center_spread(vals: &[f64], use_median: bool, ctx: &CummingLinkContext<'_>) -> (f64, f64, f64) {
+    if ctx.is_lognormal {
         let pos: Vec<f64> = vals.iter().copied().filter(|&v| v.is_finite() && v > 0.0).collect();
         if !pos.is_empty() {
             let ln_vals: Vec<f64> = pos.iter().map(|v| v.ln()).collect();
@@ -625,6 +633,12 @@ fn summarize_group_center_spread(vals: &[f64], use_median: bool, is_lognormal: b
                 return (m.mean.exp(), (m.mean - sd).exp(), (m.mean + sd).exp());
             }
         }
+    }
+    if ctx.is_trimmed
+        && let Ok(tm) = summarize_trimmed_mean(vals, ctx.trim_proportion, ctx.confidence)
+    {
+        let (lo, hi) = tm.trimmed_mean_ci.unwrap_or((tm.trimmed_mean, tm.trimmed_mean));
+        return (tm.trimmed_mean, lo, hi);
     }
     if use_median {
         let sorted = sorted_finite(vals);
@@ -647,6 +661,10 @@ struct CummingLinkContext<'a> {
     linked_two_group_paired: Option<bool>,
     is_lognormal: bool,
     is_hodges_lehmann: bool,
+    is_sample_median: bool,
+    is_trimmed: bool,
+    trim_proportion: f64,
+    paired_trimmed_estimand: PairedTrimmedEstimand,
     selected_cols: Option<Vec<usize>>,
     source_ds: Option<&'a DataSheet>,
 }
@@ -664,6 +682,10 @@ fn resolve_cumming_link_context<'a>(
         linked_two_group_paired: None,
         is_lognormal: false,
         is_hodges_lehmann: false,
+        is_sample_median: false,
+        is_trimmed: false,
+        trim_proportion: 0.20,
+        paired_trimmed_estimand: PairedTrimmedEstimand::WithinPairDifferences,
         selected_cols: None,
         source_ds: None,
     };
@@ -677,9 +699,13 @@ fn resolve_cumming_link_context<'a>(
                 ctx.linked_method = Some(tg.method);
                 ctx.linked_boot_spec = tg.bootstrap_ci;
                 ctx.linked_two_group_paired = Some(tg.method.is_paired());
+                ctx.trim_proportion = tg.trim_proportion;
+                ctx.paired_trimmed_estimand = tg.paired_trimmed_estimand;
                 if graph.spec.estimation.effect_size == EstimationEffectSize::MeanDifference {
                     ctx.is_lognormal =
                         matches!(tg.method, TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT | TwoGroupMethod::RatioPairedT);
+                    ctx.is_sample_median = matches!(tg.method, TwoGroupMethod::PairedSignTest | TwoGroupMethod::ShiftFunction);
+                    ctx.is_trimmed = matches!(tg.method, TwoGroupMethod::YuenT | TwoGroupMethod::PairedYuenT);
                     ctx.is_hodges_lehmann = tg.bootstrap_ci.is_none()
                         && matches!(
                             tg.method,
@@ -861,6 +887,46 @@ fn build_cumming_contrasts(
             }
         }
 
+        if ctx.is_trimmed && ctx.linked_res_opt.is_some() && effective_effect == EstimationEffectSize::MeanDifference {
+            let (est, ci) = resolve_trimmed_contrast(
+                &TrimmedContrastQuery {
+                    ctrl_label: &ctrl_group.label,
+                    test_label: &test_group.label,
+                    ctrl_col: ctrl_group.col_index,
+                    test_col: test_group.col_index,
+                    ctrl_center: ctrl_group.center,
+                    test_center: test_group.center,
+                    vals_test: &vals_test,
+                    vals_ctrl: &vals_ctrl,
+                    is_paired,
+                    trim_proportion: ctx.trim_proportion,
+                    paired_estimand: ctx.paired_trimmed_estimand,
+                    confidence: ctx.confidence,
+                    use_bootstrap: ctx.linked_boot_spec.is_some(),
+                    linked_res: (groups.len() == 2).then_some(ctx.linked_res_opt).flatten(),
+                },
+                warnings,
+            );
+            contrasts.push(CummingContrast { plot_group_idx: plot_idx, estimate: est, ci, density: None, color: plot_group.color });
+            continue;
+        }
+
+        if ctx.is_sample_median
+            && ctx.linked_method == Some(TwoGroupMethod::PairedSignTest)
+            && ctx.linked_res_opt.is_some()
+            && ctx.linked_boot_spec.is_none()
+            && let Ok(res) = paired_sign_test(&vals_test, &vals_ctrl, true, ctx.confidence)
+        {
+            contrasts.push(CummingContrast {
+                plot_group_idx: plot_idx,
+                estimate: res.median_difference,
+                ci: res.ci,
+                density: None,
+                color: plot_group.color,
+            });
+            continue;
+        }
+
         let use_linked_res = if groups.len() == 2 { ctx.linked_res_opt } else { None };
         let query = BootstrapQuery {
             linked_res: use_linked_res,
@@ -887,7 +953,9 @@ fn build_cumming_contrasts(
                     "estimation_bootstrap_degenerate",
                     format!("bootstrap CI unavailable for {} vs {}: {reason}", test_group.label, ctrl_group.label),
                 ));
-                let fallback_est = if ctx.is_lognormal {
+                let fallback_est = if effective_effect == EstimationEffectSize::CliffsDelta {
+                    two_group_cliffs_delta_stat(&vals_test, &vals_ctrl).unwrap_or(f64::NAN)
+                } else if ctx.is_lognormal {
                     let lt = SummaryMoments::from_slice(&vals_test.iter().map(|v| v.ln()).collect::<Vec<_>>()).map(|m| m.mean).unwrap_or(0.0);
                     let lc = SummaryMoments::from_slice(&vals_ctrl.iter().map(|v| v.ln()).collect::<Vec<_>>()).map(|m| m.mean).unwrap_or(0.0);
                     (lt - lc).exp()
@@ -969,7 +1037,8 @@ fn extract_cumming_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mu
     };
     let draw_paired_lines = is_paired && (want_paired_lines || mode == EstimationComparisonMode::PairedRepeated);
 
-    let use_median = matches!(est_spec.effect_size, EstimationEffectSize::MedianDifference | EstimationEffectSize::CliffsDelta);
+    let use_median =
+        matches!(est_spec.effect_size, EstimationEffectSize::MedianDifference | EstimationEffectSize::CliffsDelta) || ctx.is_sample_median;
     let mut x_positions: Vec<f64> = Vec::with_capacity(raw_groups.len());
     let mut cur_x = 0.0_f64;
     for idx in 0..raw_groups.len() {
@@ -983,7 +1052,7 @@ fn extract_cumming_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mu
     let mut cat_coords: Vec<(f64, String)> = Vec::with_capacity(raw_groups.len());
     for (idx, ((col_index, label, obs), &x_pos)) in raw_groups.into_iter().zip(&x_positions).enumerate() {
         let vals: Vec<f64> = obs.iter().map(|o| o.value).collect();
-        let (center, spread_lo, spread_hi) = summarize_group_center_spread(&vals, use_median, ctx.is_lognormal);
+        let (center, spread_lo, spread_hi) = summarize_group_center_spread(&vals, use_median, &ctx);
         let color = if is_adjacent { graph.spec.palette.color_at(idx / 2) } else { graph.spec.palette.color_at(idx) };
         cat_coords.push((x_pos, label.clone()));
         groups.push(CummingGroup { label, col_index, obs, center, spread_lo, spread_hi, x_pos, color });
@@ -1012,7 +1081,7 @@ fn extract_cumming_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mu
         }
     }
 
-    let mut effective_effect = est_spec.effect_size;
+    let mut effective_effect = if ctx.is_sample_median { EstimationEffectSize::MedianDifference } else { est_spec.effect_size };
     if is_paired && effective_effect == EstimationEffectSize::CliffsDelta {
         warnings.push(ChartWarning::new(
             "cliffs_delta_unpaired_only",
@@ -1041,6 +1110,7 @@ fn extract_cumming_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mu
         effect: effective_effect,
         is_lognormal: ctx.is_lognormal,
         is_hodges_lehmann: ctx.is_hodges_lehmann,
+        is_trimmed: ctx.is_trimmed,
         is_adjacent,
         paired: is_paired,
         draw_paired_lines,

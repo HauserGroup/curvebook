@@ -367,7 +367,15 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
             style.gdo,
             GraphicalDataObject::BarWithReplicates { .. } | GraphicalDataObject::AlignedDotPlot { .. } | GraphicalDataObject::ScatterAndLine { .. }
         );
-        if !draws_y_error_bars {
+        if !draws_y_error_bars
+            || effective_err.is_some_and(|eb| {
+                eb.metric == ErrorBarMetric::ExplicitSubcolumns
+                    || matches!(
+                        (gdo_summary_measure(&style.gdo), eb.metric),
+                        (Some(SummaryMeasure::Median), ErrorBarMetric::Sd | ErrorBarMetric::Sem)
+                    )
+            })
+        {
             effective_err = None;
         } else if n_units == 1 {
             if effective_err.is_some_and(|eb| is_inferential_error_bar(eb.metric)) {

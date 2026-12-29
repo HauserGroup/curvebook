@@ -1,14 +1,16 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
-use curvebook_doc::{AnalysisKind, BootstrapCiSpec, EstimationEffectSize, GraphSheet, ResultSheet, TwoGroupMethod};
+use curvebook_doc::analysis::AlternativeHypothesis;
+use curvebook_doc::{AnalysisKind, BootstrapCiSpec, EstimationEffectSize, GraphSheet, PairedTrimmedEstimand, ResultSheet, TwoGroupMethod};
 use curvebook_math::dist::student_t_two_sided_isf;
 use curvebook_math::sum::SummaryMoments;
 use curvebook_math::{ConfidenceLevel, quantile_type6_sorted, sorted_finite};
 use curvebook_palette::Rgba8;
 use curvebook_stats::bootstrap::{BootstrapDensityCurve, BootstrapDistributionResult, bootstrap_two_group_effect_distribution};
-use curvebook_stats::column::exact_binomial_median_ci;
+use curvebook_stats::column::{exact_binomial_median_ci, summarize_trimmed_mean};
 use curvebook_stats::common::quartiles_hinge;
+use curvebook_stats::two_group::{yuen_paired_test, yuen_unpaired_test};
 
 use super::super::scatter_common::diag_circle_marker;
 use crate::PointOverrideIndex;
@@ -225,6 +227,77 @@ pub(super) enum EffectMode {
 pub(super) struct ObsPoint {
     pub(super) value: f64,
     pub(super) source: SourceCellId,
+}
+
+pub(super) fn linked_trimmed_bootstrap(result: &ResultSheet, label_a: &str, label_b: &str, col_a: usize, col_b: usize) -> Option<(f64, (f64, f64))> {
+    let [pair] = result.pairwise_comparisons.as_slice() else { return None };
+    let same_groups = |first: &str, second: &str, first_col: usize, second_col: usize| {
+        pair.label_a == first && pair.label_b == second && (col_a == col_b || (pair.group_a == first_col && pair.group_b == second_col))
+    };
+    let scalar = |key| result.lookup_scalar(key, None);
+    let est = scalar("BootstrapTrimmedDiffEstimate")?;
+    let lo = scalar("BootstrapTrimmedDiffLower")?;
+    let hi = scalar("BootstrapTrimmedDiffUpper")?;
+    // The analysis stores A − B, while the plot displays its second group minus its first.
+    if same_groups(label_a, label_b, col_a, col_b) {
+        Some((-est, (-hi, -lo)))
+    } else if same_groups(label_b, label_a, col_b, col_a) {
+        Some((est, (lo, hi)))
+    } else {
+        None
+    }
+}
+
+pub(super) struct TrimmedContrastQuery<'a> {
+    pub(super) ctrl_label: &'a str,
+    pub(super) test_label: &'a str,
+    pub(super) ctrl_col: usize,
+    pub(super) test_col: usize,
+    pub(super) ctrl_center: f64,
+    pub(super) test_center: f64,
+    pub(super) vals_test: &'a [f64],
+    pub(super) vals_ctrl: &'a [f64],
+    pub(super) is_paired: bool,
+    pub(super) trim_proportion: f64,
+    pub(super) paired_estimand: PairedTrimmedEstimand,
+    pub(super) confidence: ConfidenceLevel,
+    pub(super) use_bootstrap: bool,
+    pub(super) linked_res: Option<&'a ResultSheet>,
+}
+
+pub(super) fn resolve_trimmed_contrast(q: &TrimmedContrastQuery<'_>, warnings: &mut Vec<crate::scene::ChartWarning>) -> (f64, Option<(f64, f64)>) {
+    let (mut est, mut ci) = if q.is_paired {
+        match yuen_paired_test(q.vals_test, q.vals_ctrl, q.trim_proportion, q.paired_estimand, AlternativeHypothesis::TwoSided, q.confidence) {
+            Ok(res) => (res.estimate, Some(res.ci)),
+            Err(_) => {
+                let fallback = match q.paired_estimand {
+                    PairedTrimmedEstimand::WithinPairDifferences => {
+                        let diffs: Vec<f64> = q.vals_test.iter().zip(q.vals_ctrl).map(|(&t, &c)| t - c).collect();
+                        summarize_trimmed_mean(&diffs, q.trim_proportion, q.confidence).map_or(q.test_center - q.ctrl_center, |t| t.trimmed_mean)
+                    }
+                    PairedTrimmedEstimand::MarginalTrimmedMeans => q.test_center - q.ctrl_center,
+                };
+                (fallback, None)
+            }
+        }
+    } else {
+        match yuen_unpaired_test(q.vals_test, q.vals_ctrl, q.trim_proportion, AlternativeHypothesis::TwoSided, q.confidence) {
+            Ok(res) => (res.difference, Some(res.ci)),
+            Err(_) => (q.test_center - q.ctrl_center, None),
+        }
+    };
+    if q.use_bootstrap {
+        if let Some((b_est, b_ci)) = q.linked_res.and_then(|res| linked_trimmed_bootstrap(res, q.ctrl_label, q.test_label, q.ctrl_col, q.test_col)) {
+            est = b_est;
+            ci = Some(b_ci);
+        } else {
+            warnings.push(crate::scene::ChartWarning::new(
+                "estimation_bootstrap_degenerate",
+                "Linked studentized bootstrap-t interval unavailable for the plotted groups. Showing the analytic interval when available.",
+            ));
+        }
+    }
+    (est, ci)
 }
 
 pub(super) fn effective_paired_lines(graph: &GraphSheet) -> bool {
