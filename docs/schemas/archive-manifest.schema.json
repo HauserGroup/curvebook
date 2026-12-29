@@ -107,6 +107,7 @@
   "description": "Draft 2020-12 schema for CurveBook .curvebook / .cbtemplate archive manifest.json files.",
   "properties": {
     "assets": {
+      "description": "Optional list of content-addressed raster image assets (defaults to empty array when omitted).",
       "items": {
         "$ref": "#/$defs/AssetManifestEntry"
       },
@@ -120,6 +121,7 @@
     },
     "format": {
       "const": "curvebook-archive",
+      "default": "curvebook-archive",
       "type": "string"
     },
     "kind": {
@@ -130,6 +132,7 @@
       "type": "string"
     },
     "schema_version": {
+      "default": 17,
       "maximum": 17,
       "minimum": 0,
       "type": "integer"

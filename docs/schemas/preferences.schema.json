@@ -1,34 +1,201 @@
 {
+  "$defs": {
+    "RecentItemsPreferences": {
+      "additionalProperties": true,
+      "properties": {
+        "files": {
+          "items": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 10,
+          "type": "array"
+        },
+        "folders": {
+          "items": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 6,
+          "type": "array"
+        }
+      },
+      "title": "RecentItemsPreferences",
+      "type": "object"
+    },
+    "WorkspaceLayoutPreferences": {
+      "additionalProperties": true,
+      "properties": {
+        "family_open": {
+          "default": true,
+          "type": "boolean"
+        },
+        "inspector_open": {
+          "default": true,
+          "type": "boolean"
+        },
+        "leading_collapsed_rail": {
+          "default": false,
+          "type": "boolean"
+        },
+        "leading_width_pt": {
+          "default": 240.0,
+          "maximum": 380.0,
+          "minimum": 180.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "nav_split_fraction": {
+          "default": 0.68,
+          "maximum": 0.85,
+          "minimum": 0.3,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "navigator_open": {
+          "default": true,
+          "type": "boolean"
+        },
+        "trailing_collapsed_rail": {
+          "default": true,
+          "type": "boolean"
+        },
+        "trailing_width_pt": {
+          "default": 280.0,
+          "maximum": 420.0,
+          "minimum": 220.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "title": "WorkspaceLayoutPreferences",
+      "type": "object"
+    }
+  },
   "$id": "https://github.com/HauserGroup/curvebook/blob/main/docs/schemas/preferences.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": true,
   "description": "Draft 2020-12 schema for versioned user preferences files with forward-compatible extension fields.",
   "properties": {
-    "locale": {
+    "alt_selects_menu_bar": {
+      "default": false,
+      "description": "Allow a lone Alt press to focus the in-window menu bar (omitted when false).",
       "type": [
-        "string",
+        "boolean",
         "null"
       ]
     },
-    "shortcuts": {
-      "additionalProperties": {
-        "type": "string"
-      },
+    "compact_toolbar": {
+      "default": false,
+      "description": "Use compact toolbar height (omitted when false).",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "descriptive_stats_default": {
+      "description": "Optional saved Descriptive Statistics dialog defaults (`DescriptiveSpec`); omitted when matching built-in defaults.",
       "type": [
         "object",
         "null"
       ]
     },
-    "theme": {
+    "display_ppi_override": {
+      "description": "Optional manual display calibration override in pixels per inch (48 to 600 PPI; unset by default).",
+      "maximum": 600.0,
+      "minimum": 48.0,
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "export_figure_default": {
+      "description": "Optional saved Export Figure dialog defaults; omitted when matching built-in defaults.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "locale": {
+      "default": "en",
+      "description": "BCP-47 UI locale code override (for example `en`, `de`, `pt-BR`, `ja`).",
       "type": [
         "string",
         "null"
       ]
     },
+    "recent_items": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RecentItemsPreferences"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Recently opened or saved file and folder paths shown in Open a File; omitted when empty."
+    },
+    "shortcuts": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Custom keyboard shortcut bindings keyed by command ID; merges on top of built-in defaults.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "shortcuts_reset": {
+      "default": false,
+      "description": "Recorded as true once all custom shortcuts are cleared so a standalone `shortcuts.json` is not re-imported.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "theme": {
+      "default": "light",
+      "description": "Desktop UI theme override (`light`, `dark`, or `high-contrast`).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ui_scale": {
+      "default": 1.0,
+      "description": "Interface zoom scale factor (0.75 to 3.0; omitted when at default 1.0).",
+      "maximum": 3.0,
+      "minimum": 0.75,
+      "type": [
+        "number",
+        "null"
+      ]
+    },
     "version": {
+      "default": 1,
+      "description": "Preferences schema version (0 for legacy unversioned files, migrated to 1 on load).",
       "maximum": 1,
       "minimum": 0,
       "type": "integer"
+    },
+    "workspace_layout": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WorkspaceLayoutPreferences"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Persisted desktop side-pane visibility, collapsed-rail state, dock widths, and navigator split fraction; omitted when at defaults."
     }
   },
   "title": "PreferencesFile",

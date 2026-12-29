@@ -23,6 +23,11 @@
 //!   restricted maximum likelihood. *Biometrics*, 53(3), 983–997.
 //! - Wasserstein, R. L., & Lazar, N. A. (2016). The ASA statement on p-values: context, process,
 //!   and purpose. *The American Statistician*, 70(2), 129–133.
+//! - Tol, P. (2021). *Colour Schemes*, SRON/EPS/TN/09-002.
+//! - Holm, S. (1979). A simple sequentially rejective multiple test procedure. *Scandinavian
+//!   Journal of Statistics*, 6(2), 65–70.
+//! - Sidak, Z. (1967). Rectangular confidence regions for the means of multivariate normal
+//!   distributions. *Journal of the American Statistical Association*, 62(318), 626–633.
 
 use super::{
     AnalysisKind, ContingencyMethod, CorrelationMethod, FitMethod, GlmFamily, MixedModelDfMethod, MultiplicityErrorRate, MultivariateSpec,
@@ -623,6 +628,34 @@ pub const ALL_STATISTICAL_DEFAULT_RATIONALES: &[StatisticalDefaultRationale] = &
         when_it_applies: "Applies as the starting confidence level for intervals and hypothesis tests; adjust upward (e.g. 99%) for high-stakes confirmatory claims or pre-specify study-specific thresholds.",
         reviewer_sentence: "Two-sided 95% confidence intervals (alpha = 0.05) were used as the baseline precision level unless a study-specific threshold was pre-specified.",
     },
+    StatisticalDefaultRationale {
+        id: "curvebook_palette_default",
+        title: "Curvebook colorblind-safe default palette",
+        brief_rationale: "New figures use the 8-color Curvebook palette adapted from Paul Tol's Muted qualitative scheme (SRON/EPS/TN/09-002), pairing filled marks with dark ink outlines and light solid lines with a thin dark ink edge so every series remains distinct under color-vision deficiency and legible on white paper.",
+        when_it_applies: "Applies to newly created graphs. Saved graphs retain their stored palette, and Curvebook bright, Okabe-Ito, Paul Tol, ColorBrewer, and monochrome print palettes remain one choice away.",
+        reviewer_sentence: "Figures use CurveBook's colorblind-safe default palette adapted from Paul Tol's Muted scheme, with dark ink outlines on data points and thin dark ink edges on light solid lines for contrast on white paper and in print (Tol, 2021).",
+    },
+    StatisticalDefaultRationale {
+        id: "descriptive_core_summary",
+        title: "Focused 5-group descriptive summary without automatic normality pre-testing",
+        brief_rationale: "New Descriptive Statistics analyses report five core summary groups (min/max/range, quartiles, mean/SD/SEM, 95% CI of the mean, and %CV) and leave the normality test battery off by default so summary tables stay focused and do not encourage preliminary normality-test gating before parametric inference.",
+        when_it_applies: "Applies to newly created Descriptive Statistics analyses. Specialist metrics remain available under More statistics, standalone normality testing with Q-Q plots remains its own analysis, and saved projects keep their stored metric selection.",
+        reviewer_sentence: "Descriptive statistics report the five core summary groups (range, quartiles, mean/SD/SEM, 95% CI of the mean, and %CV) without an automated normality-battery pretest gate; specialist metrics and standalone normality diagnostics were inspected only when pre-specified.",
+    },
+    StatisticalDefaultRationale {
+        id: "holm_multiplicity_multi_column_km",
+        title: "Holm-Bonferroni FWER default for multi-column one-sample and 3+ cohort survival tests",
+        brief_rationale: "Testing multiple columns against a hypothetical reference or comparing pairwise survival curves across three or more cohorts inflates family-wise Type I error if left unadjusted. Step-down Holm-Bonferroni controls FWER under arbitrary dependence with uniformly higher power than single-step Bonferroni (Holm, 1979; Bender & Lange, 2001).",
+        when_it_applies: "Applies by default to new multi-column one-sample t and Wilcoxon tests (2+ columns) and Kaplan-Meier survival analyses with 3+ cohorts. Single-column one-sample tests and 1- or 2-cohort survival analyses remain unadjusted, and unadjusted or FDR choices remain one click away.",
+        reviewer_sentence: "Multi-column one-sample tests and pairwise Kaplan-Meier log-rank comparisons across three or more cohorts were adjusted with the step-down Holm-Bonferroni procedure to control the family-wise error rate (Holm, 1979).",
+    },
+    StatisticalDefaultRationale {
+        id: "two_way_opt_in_holm_sidak",
+        title: "Opt-in factorial ANOVA post-hoc comparisons defaulting to Holm-Sidak",
+        brief_rationale: "Factorial ANOVA evaluates omnibus main effects and interactions first so post-hoc pairwise contrasts stay an explicit opt-in matched to the biological question. Once enabled, step-down Holm-Sidak controls the family-wise error rate across the chosen contrast family with slightly greater power than Bonferroni-based adjustments (Holm, 1979; Sidak, 1967).",
+        when_it_applies: "Applies when opting in to post-hoc multiple comparisons on a new factorial (two-way or multifactor) ANOVA. Tukey-Kramer, Dunnett, Holm-Bonferroni, Sidak, FDR, and unadjusted methods remain one choice away, and saved analyses retain their stored procedure.",
+        reviewer_sentence: "Post-hoc multiple comparisons in factorial ANOVA were computed only for explicitly selected contrast families using step-down Holm-Sidak adjustment to control the family-wise error rate (Holm, 1979; Sidak, 1967).",
+    },
 ];
 
 /// Look up a single default rationale by its stable [`StatisticalDefaultRationale::id`].
@@ -811,4 +844,41 @@ pub fn default_rationales_for_graph(spec: &crate::GraphSpec, source: Option<&cra
     }
     let id = if matches!(table, crate::TableArchetype::Nested(_)) { "unit_means_with_95_ci_graph" } else { "points_with_95_ci_graph" };
     statistical_default_rationale(id).into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::{ALL_STATISTICAL_DEFAULT_RATIONALES, statistical_default_rationale};
+
+    #[test]
+    fn statistical_default_rationales_are_unique_complete_and_include_v17_defaults() {
+        let mut ids = BTreeSet::new();
+        for entry in ALL_STATISTICAL_DEFAULT_RATIONALES {
+            assert!(ids.insert(entry.id), "duplicate statistical default rationale id `{}`", entry.id);
+            assert!(!entry.id.trim().is_empty());
+            assert!(!entry.title.trim().is_empty());
+            assert!(!entry.brief_rationale.trim().is_empty());
+            assert!(!entry.when_it_applies.trim().is_empty());
+            assert!(!entry.reviewer_sentence.trim().is_empty());
+            assert_eq!(statistical_default_rationale(entry.id), Some(entry));
+        }
+
+        let palette = statistical_default_rationale("curvebook_palette_default").expect("missing curvebook_palette_default");
+        assert!(palette.brief_rationale.contains("Paul Tol") && palette.brief_rationale.contains("ink"));
+        assert!(palette.reviewer_sentence.contains("dark ink outlines"));
+
+        let descriptive = statistical_default_rationale("descriptive_core_summary").expect("missing descriptive_core_summary");
+        assert!(descriptive.brief_rationale.contains("normality"));
+        assert!(descriptive.when_it_applies.contains("More statistics"));
+
+        let holm = statistical_default_rationale("holm_multiplicity_multi_column_km").expect("missing holm_multiplicity_multi_column_km");
+        assert!(holm.brief_rationale.contains("Holm-Bonferroni"));
+        assert!(holm.when_it_applies.contains("Kaplan-Meier") && holm.when_it_applies.contains("one-sample"));
+
+        let two_way = statistical_default_rationale("two_way_opt_in_holm_sidak").expect("missing two_way_opt_in_holm_sidak");
+        assert!(two_way.brief_rationale.contains("Holm-Sidak"));
+        assert!(two_way.when_it_applies.contains("factorial"));
+    }
 }

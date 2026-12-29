@@ -56,6 +56,7 @@
   "description": "Draft 2020-12 schema for versioned CurveBook .cbplate microplate layout files.",
   "properties": {
     "format_version": {
+      "default": 1,
       "maximum": 1,
       "minimum": 1,
       "type": "integer"

@@ -21,7 +21,6 @@ crates/chart/tests/chart_suite/survival_diagnostics_and_multivariate.rs	2107
 crates/chart/tests/chart_suite/xy_col.rs	3724
 crates/doc/src/param_spellings.rs	1590
 crates/doc/src/project.rs	1486
-crates/doc/src/schema.rs	1433
 crates/engine/src/examples.rs	1477
 crates/engine/src/lib.rs	1633
 crates/engine/tests/core_suite/dag_and_links.rs	2538
