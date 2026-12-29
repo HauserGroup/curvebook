@@ -72,7 +72,12 @@ pub(in crate::cmd::analysis) fn is_key_allowed_for_regression_fit(
 ) -> bool {
     match kind {
         AnalysisKind::Transform(tr) => is_key_allowed_for_transform(tr, key),
-        AnalysisKind::LinearRegression(_) => desc_accepts(key) || key == "deming" || (compat && key == "parameter_rules"),
+        AnalysisKind::LinearRegression(lr) => {
+            (!matches!(key, "deming_error" | "deming_error_from_duplicates") && desc_accepts(key))
+                || key == "deming"
+                || (compat && key == "parameter_rules")
+                || (lr.deming_model_ii && matches!(key, "deming_error" | "deming_error_from_duplicates"))
+        }
         AnalysisKind::NonlinearRegression(nl) => {
             (!matches!(key, "fdr_q_percent" | "alternative_equation_id") && desc_accepts(key))
                 || (matches!(nl.method, FitMethod::RoutOutlierElimination { .. }) && matches!(key, "q_percent" | "fdr_q_percent"))

@@ -257,7 +257,8 @@ fn parse_single_export_entry(idx: usize, item: &Value, resolver: &PathResolver) 
         pdf_version_explicit: pdf_version_val.is_some_and(|v| !v.is_null()),
         pretty_explicit: obj.get("pretty").is_some_and(|v| !v.is_null()),
     };
-    validate_cli_export_option_applicability(format, dpi, pretty, tab_index, pdf_version, ttf_font_path.is_some(), &advanced)
+    let experimental_explicit = obj.get("experimental").is_some_and(|v| !v.is_null());
+    validate_cli_export_option_applicability(format, dpi, pretty, tab_index, pdf_version, ttf_font_path.is_some(), experimental_explicit, &advanced)
         .map_err(cli_error_as_schema)?;
 
     Ok(BatchExportSpec {

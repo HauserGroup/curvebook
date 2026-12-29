@@ -753,7 +753,7 @@ fn convert_export_and_batch_refuse_inapplicable_format_options() {
     save_project_file(&archive, &doc).unwrap();
 
     // 1. CLI `convert`/`export` refuses inapplicable format options before writing any bytes.
-    let cli_cases: [(&str, &[&str], &str); 10] = [
+    let cli_cases: [(&str, &[&str], &str); 12] = [
         ("fig.svg", &["--jpeg-quality", "80"], "jpeg_quality"),
         ("fig.svg", &["--dpi", "300"], "dpi"),
         ("fig.png", &["--svg-precision", "4"], "svg_precision"),
@@ -764,6 +764,8 @@ fn convert_export_and_batch_refuse_inapplicable_format_options() {
         ("fig.png", &["--ttf-font", "nonexistent.ttf"], "ttf_font"),
         ("fig.pdf", &["--width-px", "640"], "width_px"),
         ("data.csv", &["--tiff-compression", "lzw"], "tiff_compression"),
+        ("fig.svg", &["--experimental"], "experimental"),
+        ("out.pzfx", &["--experimental"], "experimental"),
     ];
     for (out_name, extra_flags, expected_opt) in cli_cases {
         let out = dir.join(out_name);
@@ -785,6 +787,8 @@ fn convert_export_and_batch_refuse_inapplicable_format_options() {
         ("out.pdf", "pdf", serde_json::json!({ "height_px": 400 }), "height_px"),
         ("out.svg", "svg", serde_json::json!({ "tab_index": 0 }), "tab_index"),
         ("out.pzfx", "pzfx", serde_json::json!({ "jpeg_quality": 90 }), "jpeg_quality"),
+        ("out.svg", "svg", serde_json::json!({ "experimental": true }), "experimental"),
+        ("out.pzfx", "pzfx", serde_json::json!({ "experimental": true }), "experimental"),
     ];
     for (idx, (out_name, fmt, extra, expected_opt)) in batch_cases.into_iter().enumerate() {
         let manifest_path = dir.join(format!("batch_{idx}.json"));

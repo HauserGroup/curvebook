@@ -1,8 +1,8 @@
 # 2026-12-29 · same-everywhere
 
-**Now:** step 5 of 6, independent review and blind search · updated 13:20 · deadline 19:52
-**So far:** guard proven (3 of 3 known bugs) · 7 findings verified (6 fixed, 1 left on maintainer decision) · all affected crate tests green
-**Decisions for you:** 1. Tighten `analyze.run` (`F2`) to reject unknown params (`EmptyParams`) and update 3 pinned tests in `registry_and_errors.rs`/`command_sweep_props.rs`, or keep permissive? 2. Align `stats.pca`/`pcr` `parallel_analysis_seed` (`7` in UI tests vs `42` in engine) — which seed wins? 3. Align `stats.clustering` `k_means_k` (`Some(3)` in UI tests vs `None` in engine and `docs/reference/analyses/multivariate.md:93`) — which default wins? 4. Keep MCP/live-control export defaults at `144` DPI + `lzw` (as documented in `docs/reference/graphs.md:183` & `catalog.rs`) or unify all surfaces on `300` DPI + `deflate`? (Also note `docs/reference/graphs.md:182` says MCP `svg_precision` defaults to `2`, while runtime inherits `3`.) 5. Align `transform.select` `target_archetype` across Analyze dialog (`Column`), Engine (`Xy`), and standalone Transform modal (`MultipleVariables`/`Xy`)? 6. Promote batch-only `info.*` single-sheet `sheet_id` auto-fill into `crates/engine/src/cmd/info.rs` so CLI direct & MCP match batch?
+**Now:** step 5 of 6, running `cargo xtask ci quick` · updated 13:35 · deadline 19:52
+**So far:** guard proven (3 of 3 known bugs) · 12 findings verified (11 fixed, 1 left on maintainer decision) · Reviewer + Blind Searcher gaps closed
+**Decisions for you:** 1. Tighten `analyze.run` (`F2`) to reject unknown params (`EmptyParams`) and update 3 pinned tests in `registry_and_errors.rs`/`command_sweep_props.rs`, or keep permissive? 2. Align `stats.pca`/`pcr` `parallel_analysis_seed` (`7` in UI tests vs `42` in engine) — which seed wins? 3. Align `stats.clustering` `k_means_k` (`Some(3)` in UI tests vs `None` in engine and `docs/reference/analyses/multivariate.md:93`) — which default wins? 4. Keep MCP/live-control export defaults at `144` DPI + `lzw` (as documented in `docs/reference/graphs.md:183` & `catalog.rs`; note runtime `DEFAULT_PREVIEW_DPI` is `150`) or unify all surfaces on `300` DPI + `deflate`? (Also note `docs/reference/graphs.md:182` says MCP `svg_precision` defaults to `2`, while runtime inherits `3`.) 5. Align `transform.select` `target_archetype` across Analyze dialog (`Column`), Engine (`Xy`), and standalone Transform modal (`MultipleVariables`/`Xy`)? 6. Promote batch-only `info.*` single-sheet `sheet_id` auto-fill into `crates/engine/src/cmd/info.rs` so CLI direct & MCP match batch?
 
 ## Log
 - 12:52 Started. Deadline 19:52 CET (7 hours). `origin/main` is `402f78d74` (CI run `52514092556` in progress; latest completed CI run `52510781195` on `9fba667eb` failed). Open run PRs: 1 (`#738`; user specified no limit on PRs). Created worktree `.cb-worktrees/run-2026-12-29-same-everywhere` on branch `bugfix/run-2026-12-29-same-everywhere`.
@@ -14,6 +14,8 @@
   Pushed branch and opened draft PR #742; moving to Step 4.
 - 13:16 Step 4 (engine): Fixed F1 (`crates/engine/src/cmd/graph/runners/mod.rs` + `graph_presets.rs`, plus 1-line setup fix in `graph_and_layout.rs:485`), added defense-in-depth for F3 (`csv.rs:134-141`), left F2 unfixed (3 pinned tests → Decision #1, recorded as strict expected failure in guard). Expanded `same_everywhere_guard` to 1,052 LOC covering all 7 open-map commands, non-XY `convert_x_time_unit`, and 14 shorthand/full-object pairs. Verified: `same_everywhere_guard` 6/6 ok (0.09s), `typed_command_parity` 6/6 ok (0.03s), `graph_defaults` 13/13 ok, `graph_and_layout` 24/24 ok, `curvebook-engine --lib` 164/164 ok, `core_suite` 654/655 ok (only failure `commands_doc_parity::docs_commands_md_matches_engine_registry` on `table.fillSeries`, pre-existing on `origin/main` `402f78d74`).
 - 13:20 Step 4 (exports, MCP open/save, desktop catalog): Fixed F4 (MCP `open_file` format-inapplicable options), F5 (MCP `save_file` `experimental` and foreign `overwrite`), F6 (desktop `analysis_catalog.rs` `transform.simulate` and `fit.nonlinear` sheet defaults), and F7 (shared `ExportOptionApplicability` across MCP `export_file`, live-control `doc.export`, CLI `convert`/`export`, and batch `exports[]`). Verified: `curvebook-engine --lib services::export::tests` 7/7 ok (0.01s), `curvebook-mcp --lib` 101/101 ok, `curvebook-mcp --test mcp_suite` 141/141 ok (0.79s), `curvebook-cli cmd_convert::tests` 18/18 ok (0.02s), `curvebook-cli --test cli_suite convert_and_info` 19/19 ok (0.07s), `curvebook-ui-egui --lib control_io::` 43/43 ok (1.90s), `curvebook-ui-state` 93/93 ok (12.43s). Moving to Step 5 (fresh Reviewer + fresh Blind Searcher).
+- 13:27 Step 5 (Independent Review + Blind Search): Blind Searcher found 3 already-logged Decisions (#2, #4, #5) plus 2 new guard gaps (F8: method-specific options on `TwoGroupComparison`/`OneWayAnova`; F9: mode-specific options on `LinearRegression`/`KaplanMeier` and `--experimental` on non-`.prism` exports). Independent Reviewer confirmed zero `AGENTS.md`/panic/size violations and found 3 missed sibling gaps (F10: MCP `export_file` `sheet_id` on `pzfx`/`prism`; F11: live-control `doc.export` unknown keys; F12: MCP `open_file` `list_sheets: true` import-only options).
+- 13:35 Step 5 (closing all 5 gaps): Fixed F8–F12 and expanded `same_everywhere_guard.rs` (1,114 LOC) with F8 + F9a checks. Verified: `same_everywhere_guard` 6/6 ok (0.10s), `curvebook-engine --lib` 166/166 ok, `core_suite` (excluding pre-existing `commands_doc_parity`) 654/654 ok (27.70s), `curvebook-mcp --test mcp_suite` 142/142 ok (0.78s), `curvebook-cli cmd_convert::tests` 18/18 ok, `cli_suite convert_and_info` 19/19 ok, `cli_suite pzfx_and_archive_export` 3/3 ok, `curvebook-ui-egui --lib control_io::` 43/43 ok. Running `cargo xtask ci quick` next.
 
 ## Findings
 
@@ -58,5 +60,35 @@
 - **Location:** `crates/engine/src/services/export/options.rs` (`ExportOptionApplicability`), `crates/mcp/src/formats/export.rs`, `crates/ui-egui/src/control_io/export_clipboard.rs`, `apps/curvebook-cli/src/cmd_convert.rs`, `apps/curvebook-cli/src/cmd_run_batch/manifest.rs`
 - **Smallest case:** Pass `jpeg_quality: 80` to PNG export, `svg_precision: 2` to PDF export, or `dpi: 300` to CSV/PZFX export via MCP `export_file`, live-control `doc.export`, CLI `export`/`convert`, or batch `exports[]` — previously silently ignored.
 - **State:** fixed (shared `ExportOptionApplicability::validate` enforcing all 19 options across all 4 entry points; guarded by 4 regression tests across `curvebook-engine`, `curvebook-mcp`, `curvebook-cli`, and `curvebook-ui-egui`).
+
+### F8: Method-specific options silently ignored on `TwoGroupComparison` and `OneWayAnova`
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/analysis/compare_groups.rs` (`is_key_allowed_for_compare_groups`)
+- **Smallest case:** Run `stats.run` with `{ "source_sheet_id": "d1", "kind": "unpaired_t", "trim_proportion": 0.1, "permutation_p": true }` or `{ "kind": "kruskal_wallis", "mixed_effects_reml": true, "df_method": "satterthwaite" }` — previously succeeded and silently ignored all method-inapplicable options.
+- **State:** fixed (gated method-specific keys on their applicable `TwoGroupMethod` / `OneWayAnovaMethod` variants; guarded in `same_everywhere_guard.rs` and `cmd/analysis/tests.rs`).
+
+### F9: Mode-specific options silently ignored on `LinearRegression`, `KaplanMeier`, and non-`.prism` exports
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/analysis/regression_fit/overrides.rs`, `crates/engine/src/cmd/analysis/survival_multivariate.rs`, `crates/mcp/src/formats/export.rs`, `apps/curvebook-cli/src/cmd_convert.rs`, `apps/curvebook-cli/src/cmd_run_batch/manifest.rs`
+- **Smallest case:** Run `fit.run` with `{ "kind": "linear", "deming_error_from_duplicates": true }`, `stats.run` with `{ "kind": "kaplan_meier", "rmst_horizon": 5.0 }` (without `compute_rmst: true`), or CLI/MCP/batch export with `experimental: true` on non-`.prism` formats — previously silently ignored.
+- **State:** fixed (gated `deming_error*` on `deming_model_ii`, `rmst_horizon` on `compute_rmst`, and `experimental` on `.prism` only; guarded in `same_everywhere_guard.rs`, `cmd/analysis/tests.rs`, `mcp_suite`, and `cmd_convert_tests.rs`).
+
+### F10: MCP `export_file` silently ignores `sheet_id` on whole-project foreign formats (`pzfx`, `prism`)
+- **Severity:** `P2`
+- **Location:** `crates/mcp/src/formats/export.rs` (`handle_export`)
+- **Smallest case:** Call MCP `export_file` with `{ "format": "pzfx", "sheet_id": "g1" }` — previously succeeded and ignored `sheet_id`, whereas CLI and batch refuse it.
+- **State:** fixed (refuses non-null `sheet_id` on `pzfx`/`prism` with `InvalidParams`; guarded in `mcp_suite`).
+
+### F11: Live-control `doc.export` does not reject unknown top-level parameter keys
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/control_io/export_clipboard.rs` (`handle_doc_export`)
+- **Smallest case:** Call `doc.export` with `{ "format": "png", "sheet_id": "g1", "bogus_flag": true }` — previously succeeded instead of returning `ErrorCode::BadInput`, whereas MCP, CLI, and batch reject unknown keys.
+- **State:** fixed (added `DOC_EXPORT_ALLOWED_KEYS` allowlist returning `ErrorCode::BadInput` with `details.pointer`; guarded in `export_clipboard.rs` tests).
+
+### F12: MCP `open_file` with `list_sheets: true` on `.xlsx` silently ignores import-only options
+- **Severity:** `P2`
+- **Location:** `crates/mcp/src/formats/open.rs` (`validate_open_file_format_options`)
+- **Smallest case:** Call MCP `open_file` with `{ "path": "book.xlsx", "list_sheets": true, "append": true, "sheets": ["S1"], "has_header": false }` — previously returned sheet list while ignoring all 8 import-only options.
+- **State:** fixed (refuses `append: true` and non-null import-only options when `list_sheets: true`; guarded by `open_file_list_sheets_refuses_import_only_options` in `mcp_suite`).
 
 ## Final report

@@ -1374,6 +1374,12 @@ fn mcp_export_refuses_inapplicable_format_options_across_formats() -> TestResult
         ("json", Some("d1"), "tab_id", json!("summary")),
         ("pzfx", None, "dpi", json!(300)),
         ("prism", None, "jpeg_quality", json!(90)),
+        // F10: whole-project foreign formats must reject `sheet_id`.
+        ("pzfx", None, "sheet_id", json!("d1")),
+        ("prism", None, "sheet_id", json!("d1")),
+        // F9b: `experimental` is only accepted on `.prism` (legacy compat), refused elsewhere.
+        ("svg", Some("g1"), "experimental", json!(true)),
+        ("pzfx", None, "experimental", json!(true)),
     ];
 
     for (fmt, sheet_id, opt, val) in cases {

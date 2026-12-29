@@ -403,3 +403,106 @@ fn mcp_save_file_refuses_experimental_and_inapplicable_overwrite() {
     )
     .unwrap();
 }
+
+#[test]
+fn open_file_list_sheets_refuses_import_only_options() {
+    let dir = TempDir::new_canonical("mcp-list-sheets-inapplicable").unwrap();
+    let xlsx_path = dir.child("book.xlsx");
+    let mut zip = ZipWriter::new();
+    zip.add_file(
+        "xl/workbook.xml",
+        b"<?xml version=\"1.0\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"S1\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>".to_vec(),
+    )
+    .unwrap();
+    zip.add_file(
+        "xl/_rels/workbook.xml.rels",
+        b"<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>".to_vec(),
+    )
+    .unwrap();
+    zip.add_file(
+        "xl/worksheets/sheet1.xml",
+        b"<?xml version=\"1.0\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c></row></sheetData></worksheet>".to_vec(),
+    )
+    .unwrap();
+    fs::write(&xlsx_path, zip.finish().unwrap()).unwrap();
+
+    let mut state = McpServerState::with_workdir(&dir.path).unwrap();
+    let p = xlsx_path.display().to_string();
+
+    run_tool_cases(
+        &mut state,
+        &[
+            ToolCallCase {
+                label: "list_sheets_ok",
+                tool: "open_file",
+                args: json!({ "path": p, "list_sheets": true }),
+                expect: ToolExpect::Ok,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "list_sheets_append",
+                tool: "open_file",
+                args: json!({ "path": p, "list_sheets": true, "append": true }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "list_sheets_sheets",
+                tool: "open_file",
+                args: json!({ "path": p, "list_sheets": true, "sheets": ["S1"] }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "list_sheets_sheet_indices",
+                tool: "open_file",
+                args: json!({ "path": p, "list_sheets": true, "sheet_indices": [0] }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "list_sheets_target_kind",
+                tool: "open_file",
+                args: json!({ "path": p, "list_sheets": true, "target_kind": "xy" }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "list_sheets_subcolumn_mode",
+                tool: "open_file",
+                args: json!({ "path": p, "list_sheets": true, "subcolumn_mode": "single" }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "list_sheets_has_header",
+                tool: "open_file",
+                args: json!({ "path": p, "list_sheets": true, "has_header": false }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "list_sheets_header_rows",
+                tool: "open_file",
+                args: json!({ "path": p, "list_sheets": true, "header_rows": 2 }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "list_sheets_has_row_titles",
+                tool: "open_file",
+                args: json!({ "path": p, "list_sheets": true, "has_row_titles": true }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "list_sheets_explicit_nulls_ok",
+                tool: "open_file",
+                args: json!({ "path": p, "list_sheets": true, "append": false, "sheets": null, "header_rows": null }),
+                expect: ToolExpect::Ok,
+                check: noop_check,
+            },
+        ],
+    )
+    .unwrap();
+}

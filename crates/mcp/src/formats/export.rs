@@ -180,9 +180,20 @@ pub(crate) fn handle_export(state: &mut McpServerState, args: &Map<String, Value
         ],
     )?;
     let raw_format = required_non_empty_str(args, "format")?;
-    let experimental = optional_bool(args, "experimental")?.unwrap_or(false);
+    let experimental_opt = optional_bool(args, "experimental")?;
+    let experimental = experimental_opt.unwrap_or(false);
     let output_path = optional_non_empty_str(args, "output_path")?.or(optional_non_empty_str(args, "path")?);
     if let Some(foreign_fmt) = detect_foreign_export_format(Some(&raw_format), None) {
+        if optional_non_empty_str(args, "sheet_id")?.is_some() {
+            return Err(ToolCallError::InvalidParams(format!(
+                "`sheet_id` is not supported for whole-project `{foreign_fmt}` exports"
+            )));
+        }
+        if experimental_opt.is_some() && foreign_fmt != "prism" {
+            return Err(ToolCallError::InvalidParams(format!(
+                "`experimental` is not supported for `{foreign_fmt}` exports"
+            )));
+        }
         mcp_foreign_option_applicability(args)?.validate(None, foreign_fmt).map_err(invalid_params_from_engine)?;
         let resolved_path = match output_path.as_deref() {
             Some(raw) => match resolve_mcp_write_path(state, raw) {
@@ -203,6 +214,12 @@ pub(crate) fn handle_export(state: &mut McpServerState, args: &Map<String, Value
         return Ok(result);
     }
     let format = DocumentExportFormat::parse(&raw_format).map_err(|err| ToolCallError::InvalidParams(err.message().to_owned()))?;
+    if experimental_opt.is_some() {
+        return Err(ToolCallError::InvalidParams(format!(
+            "`experimental` is not supported for `{}` exports",
+            format.as_str()
+        )));
+    }
 
     let sheet_id = optional_non_empty_str(args, "sheet_id")?;
     let (mut spec, ttf_font) = parse_mcp_export_spec(args, format, sheet_id)?;

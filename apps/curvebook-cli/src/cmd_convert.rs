@@ -199,6 +199,7 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
             None,
             parsed.pdf_version,
             parsed.ttf_font.is_some(),
+            parsed.experimental,
             &parsed.advanced,
         )?;
         let font_bytes = parsed.ttf_font.as_deref().map(Path::new).map(load_validated_ttf_font).transpose()?;
@@ -527,6 +528,7 @@ pub fn export_from_document(req: &ExportRequest<'_>) -> Result<ExportOutcomeSumm
 }
 
 /// Validate that all explicitly provided CLI/batch export options apply to `format`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn validate_cli_export_option_applicability(
     format: ExportFormat,
     dpi: Option<u16>,
@@ -534,8 +536,12 @@ pub(crate) fn validate_cli_export_option_applicability(
     tab_index: Option<usize>,
     pdf_version: PdfVersion,
     has_ttf_font: bool,
+    experimental: bool,
     advanced: &AdvancedExportOptions,
 ) -> Result<(), CliError> {
+    if experimental && format != ExportFormat::ExternalArchive {
+        return Err(CliError::Usage(format!("`experimental` is not supported for `{}` exports", format.as_str())));
+    }
     let doc_format = match format {
         ExportFormat::Document(df) => Some(df),
         ExportFormat::CurveBook
@@ -583,6 +589,7 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
             req.tab_index,
             req.pdf_version,
             req.embedded_truetype_font.is_some(),
+            req.experimental,
             &req.advanced,
         )?;
 

@@ -65,7 +65,7 @@ pub(crate) fn handle_open_file(state: &mut McpServerState, args: &Map<String, Va
         Err(err) => return Err(ToolCallError::InvalidParams(err.message().to_owned())),
     };
     let format_id = importer.descriptor().id;
-    validate_open_file_format_options(format_id, args)?;
+    validate_open_file_format_options(format_id, list_sheets_only, append, args)?;
     let import_opts = build_import_options(&resolved_path, format_id, args)?;
 
     if list_sheets_only && format_id != "xlsx" {
@@ -319,7 +319,7 @@ fn build_csv_import_params(
     Ok(Value::Object(map))
 }
 
-fn validate_open_file_format_options(format_id: &str, args: &Map<String, Value>) -> Result<(), ToolCallError> {
+fn validate_open_file_format_options(format_id: &str, list_sheets_only: bool, append: bool, args: &Map<String, Value>) -> Result<(), ToolCallError> {
     let has_arg = |key: &str| args.get(key).is_some_and(|v| !v.is_null());
 
     if format_id != "xlsx" {
@@ -353,6 +353,17 @@ fn validate_open_file_format_options(format_id: &str, args: &Map<String, Value>)
                 return Err(ToolCallError::InvalidParams(format!(
                     "`{key}` is only supported for `.csv`, `.tsv`, and `.xlsx` imports (got `{format_id}`)"
                 )));
+            }
+        }
+    }
+
+    if list_sheets_only && format_id == "xlsx" {
+        if append {
+            return Err(ToolCallError::InvalidParams(String::from("`append` is not supported when `list_sheets` is true")));
+        }
+        for key in ["sheets", "sheet_indices", "target_kind", "subcolumn_mode", "has_header", "header_rows", "has_row_titles"] {
+            if has_arg(key) {
+                return Err(ToolCallError::InvalidParams(format!("`{key}` is not supported when `list_sheets` is true")));
             }
         }
     }

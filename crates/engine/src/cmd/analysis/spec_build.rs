@@ -830,7 +830,15 @@ const NON_DIRECT_STRUCT_KEYS: &[&str] = &[
 ];
 
 fn is_omitted_optional_field(kind: &AnalysisKind, key: &str) -> bool {
-    !NON_DIRECT_STRUCT_KEYS.contains(&key) && is_key_allowed_for_kind(kind, key, KeyValidationMode::Create)
+    if NON_DIRECT_STRUCT_KEYS.contains(&key) {
+        return false;
+    }
+    is_key_allowed_for_kind(kind, key, KeyValidationMode::Create)
+        || matches!(
+            (kind, key),
+            (AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { .. }), "rmst_horizon")
+                | (AnalysisKind::TwoGroupComparison(_), "permutation_count" | "permutation_seed")
+        )
 }
 
 /// Return `true` when `key` is an optional or vector integer field on `kind` whose JSON value

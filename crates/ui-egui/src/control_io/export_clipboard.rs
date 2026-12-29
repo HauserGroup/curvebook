@@ -189,8 +189,48 @@ pub(super) fn handle_render_preview(app: &UiApp, params: &Value) -> Result<Value
     }))
 }
 
+const DOC_EXPORT_ALLOWED_KEYS: &[&str] = &[
+    "format",
+    "path",
+    "output_path",
+    "ttf_font",
+    "tab_id",
+    "tabId",
+    "require_section",
+    "sheet_id",
+    "sheetId",
+    "pretty",
+    "tidy",
+    "csv_delimiter",
+    "svg_precision",
+    "svg_outline_text",
+    "pdf_color_space",
+    "color_space",
+    "pdf_version",
+    "pdf_outline_text",
+    "all_graphs",
+    "all",
+    "dpi",
+    "width_px",
+    "height_px",
+    "tiff_compression",
+    "transparent_bg",
+    "grayscale",
+    "jpeg_quality",
+];
+
 pub(super) fn handle_doc_export(app: &UiApp, params: &Value) -> Result<Value, ControlCallError> {
     require_params_object_or_null(params, "doc.export")?;
+    if let Some(obj) = params.as_object() {
+        for key in obj.keys() {
+            if !DOC_EXPORT_ALLOWED_KEYS.contains(&key.as_str()) {
+                return Err(EngineError::with_code(ErrorCode::BadInput, format!("unknown parameter `{key}` for `doc.export`"))
+                    .with_details(json!({ "pointer": format!("/{key}"), "unknown_key": key }))
+                    .with_remediation("Remove the unrecognized parameter or check supported `doc.export` options.")
+                    .into());
+            }
+        }
+    }
     let raw_format =
         opt_non_empty_str_param(params, &["format"])?.ok_or_else(|| ControlCallError::from("doc.export requires a non-empty string 'format'"))?;
     let format = DocumentExportFormat::parse(raw_format)?;
@@ -490,5 +530,16 @@ mod tests {
                 err.message
             );
         }
+
+        // F11: unknown top-level parameter keys must be rejected with BadInput.
+        let unknown_err = match handle_doc_export(&app, &json!({ "format": "svg", "sheet_id": "g1", "bogus_flag": true })) {
+            Err(e) => e,
+            Ok(v) => panic!("unknown doc.export parameter must fail with BadInput, got {v}"),
+        };
+        assert_eq!(unknown_err.detail.as_ref().and_then(|d| d.get("code")), Some(&json!(ErrorCode::BadInput)));
+        assert_eq!(
+            unknown_err.detail.as_ref().and_then(|d| d.get("details")).and_then(|d| d.get("pointer")),
+            Some(&json!("/bogus_flag"))
+        );
     }
 }

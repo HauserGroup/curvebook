@@ -967,6 +967,68 @@ fn same_everywhere_unknown_and_inapplicable_options_refused() {
             "analysis.run",
             json!({ "sheet_id": "r-inapp-3", "source_sheet_id": "col-1", "kind": "descriptive", "post_hoc": "tukey" }),
         ),
+        // F8: method-specific options on TwoGroupComparison & OneWayAnova:
+        (
+            "trim_proportion on unpaired_t",
+            "analysis.run",
+            json!({ "sheet_id": "r-inapp-f8a", "source_sheet_id": "col-1", "kind": "unpaired_t", "trim_proportion": 0.2 }),
+        ),
+        (
+            "paired_trimmed_estimand on unpaired_t",
+            "analysis.run",
+            json!({ "sheet_id": "r-inapp-f8b", "source_sheet_id": "col-1", "kind": "unpaired_t", "paired_trimmed_estimand": "mean_of_differences" }),
+        ),
+        (
+            "permutation_p on unpaired_t",
+            "analysis.run",
+            json!({ "sheet_id": "r-inapp-f8c", "source_sheet_id": "col-1", "kind": "unpaired_t", "permutation_p": true }),
+        ),
+        (
+            "permutation_count on unpaired_t",
+            "analysis.run",
+            json!({ "sheet_id": "r-inapp-f8c2", "source_sheet_id": "col-1", "kind": "unpaired_t", "permutation_count": 500 }),
+        ),
+        (
+            "permutation_seed on unpaired_t",
+            "analysis.run",
+            json!({ "sheet_id": "r-inapp-f8c3", "source_sheet_id": "col-1", "kind": "unpaired_t", "permutation_seed": 42 }),
+        ),
+        (
+            "trim_proportion on ordinary one_way_anova",
+            "analysis.run",
+            json!({ "sheet_id": "r-inapp-f8d", "source_sheet_id": "col-1", "kind": "one_way_anova", "trim_proportion": 0.2 }),
+        ),
+        (
+            "mixed_effects_reml on kruskal_wallis",
+            "analysis.run",
+            json!({ "sheet_id": "r-inapp-f8e", "source_sheet_id": "col-1", "kind": "kruskal_wallis", "mixed_effects_reml": true }),
+        ),
+        (
+            "df_method on kruskal_wallis",
+            "analysis.run",
+            json!({ "sheet_id": "r-inapp-f8f", "source_sheet_id": "col-1", "kind": "kruskal_wallis", "df_method": "satterthwaite" }),
+        ),
+        (
+            "residual_covariance on kruskal_wallis",
+            "analysis.run",
+            json!({ "sheet_id": "r-inapp-f8g", "source_sheet_id": "col-1", "kind": "kruskal_wallis", "residual_covariance": "compound_symmetry" }),
+        ),
+        // F9a: mode-specific options on LinearRegression & KaplanMeier:
+        (
+            "deming_error on ordinary linear_regression",
+            "fit.run",
+            json!({ "sheet_id": "r-inapp-f9a", "source_sheet_id": "xy-1", "kind": "linear_regression", "deming_error": { "variance_ratio": 1.0 } }),
+        ),
+        (
+            "deming_error_from_duplicates on ordinary linear_regression",
+            "fit.run",
+            json!({ "sheet_id": "r-inapp-f9b", "source_sheet_id": "xy-1", "kind": "linear_regression", "deming_error_from_duplicates": true }),
+        ),
+        (
+            "rmst_horizon on survival without compute_rmst",
+            "stats.run",
+            json!({ "sheet_id": "r-inapp-f9c", "source_sheet_id": "surv-1", "kind": "survival", "rmst_horizon": 15.0 }),
+        ),
         (
             "equation_id on analysis.updateParams for one_way_anova",
             "analysis.updateParams",
