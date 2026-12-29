@@ -26,9 +26,9 @@ The manual exists so a scientist can get a correct result and trust it. Every ru
 | Type | Reader's need | Oriented to | CurveBook pages |
 |---|---|---|---|
 | **Tutorial** | "Teach me; I'm new." | Learning by doing | `reference/desktop-gui.md` |
-| **How-to** | "Help me do this task" or "Help me fix this." | A goal | `reference/workflows/*.md`, `reference/get-started.md`, `mcp-for-beginners.md`, `reference/troubleshooting.md` |
+| **How-to** | "Help me do this task" or "Help me fix this." | A goal | `reference/workflows/*.md`, `reference/get-started.md`, `reference/power-users.md`, `mcp-for-beginners.md`, `reference/troubleshooting.md` |
 | **Reference** | "What exactly does this do?" | Information | `reference/using-the-app.md`, `tables.md`, `analyses.md`, `analyses/*`, `fitting.md`, `graphs.md`, `files.md`, `settings.md`, `glossary.md`, `automation/*` |
-| **Explanation** | "Help me understand why." | Understanding | `reference/concepts.md`, `reference/privacy-security.md`, `reference/interpreting-results.md` |
+| **Explanation** | "Help me understand why." | Understanding | `reference/concepts.md`, `reference/defaults.md`, `reference/privacy-security.md`, `reference/interpreting-results.md` |
 
 - **P1 One banner per page.** Every published page MUST open with `<!-- Audience: Tier 1 Scientist Guide (<type>) — … -->` or `<!-- Audience: Tier 2 Technical Reference (<type>) — … -->`, where `<type>` is `tutorial`, `how-to`, `reference`, or `explanation`. *Check: gate `cargo xtask docs-site --check` (tier prefix); review (type).*
 - **P2 One type per page.** A page MUST NOT mix types. When it needs material of another type, it links to that page. A tour that lists every menu is reference material wearing a tutorial's title. *Check: review.*
@@ -93,7 +93,7 @@ A tutorial is a lesson, not a tour: the reader learns by doing one real task and
 | **T10 Teach only verified paths.** | Every GUI step MUST be covered by a passing five-stage `WorkflowRun` test. Name the test in an HTML comment directly above the first step it covers, with the step range (`<!-- Verified GUI path (steps 1–7): <test name> -->`). Expected values (T5) come from the same engine that test checks against, recorded in an HTML comment ([pitfall #6](pitfalls.md#6-treating-semantic-agent-harness-tests-as-proof-of-human-gui-parity)). | CurveBook rule |
 | **T11 Walk it through as a newcomer.** | Before a release, step through the page as someone who has never used CurveBook. At each step ask the two walkthrough questions in [`interface-design.md` §13](interface-design.md#13-cognitive-walkthrough-streamlined), and also check the page has already said everything the step needs. Fix every gap. | Spencer 2000; Carroll 1990 |
 
-*Check: review; T10 test names by review (a cited test that does not exist fails nothing today).*
+*Check: test `manual_menu_paths` (`manual_t10_verified_gui_paths_exist_in_human_wf_suite`) verifies that every cited `human_wf_*::*` test exists in `crates/ui-egui/tests/human_wf_suite/`; T1–T9, T11, and step-by-step T10 coverage by review.*
 
 ---
 
@@ -102,6 +102,7 @@ A tutorial is a lesson, not a tour: the reader learns by doing one real task and
 - **P3 How-to guides** follow T4, T7, and T10. They MAY assume the basics and MAY offer alternatives. The title names the goal ("Convert .pzfx files to CSV"). *Check: review.*
 - **P4 Reference pages** describe, completely and neutrally, what each option, analysis, or format does. They are organised like the product (one section per menu, analysis, or table type), not like a task. They do not teach or persuade. *Check: review.*
 - **P5 Explanation pages** answer "why" and "what does this mean" (methods, assumptions, design choices) and link to reference pages for details. *Check: review.*
+- **P12 Document defaults always.** Every new option, analysis, user preference, or CLI/MCP parameter MUST document its default value in both its code schema or registry (`preferences_schema()`, `CLI_COMMANDS`, `CommandSpec` / `SchemaNode`, MCP tool catalog) and the owning user reference page (`docs/reference/`). Deliberate statistical or figure defaults MUST also state their rationale, when they apply, and a reviewer-ready sentence in `ALL_STATISTICAL_DEFAULT_RATIONALES` (`crates/doc/src/analysis/assumptions.rs`, [`statistical-philosophy.md` `SP4.1`](statistical-philosophy.md#sp4-deliberate-transparent-defaults-familiar-methods-stay-beside-them)) and in `docs/reference/defaults.md`, with an **Action needed** entry in `docs/release/unreleased-notes.md` whenever a default changes for new analyses or graphs. *Check: gates `cargo xtask schemas --check`, `cargo xtask commands --check`, `cargo xtask docs-site --check`; review.*
 
 ---
 
@@ -117,8 +118,13 @@ A tutorial is a lesson, not a tour: the reader learns by doing one real task and
 
 ## 6. Labels and menu paths
 
-- **P9 Match the app.** Menu items, buttons, dialog titles, tabs, and **Analyze** entries in the manual MUST match the app (`crates/ui-egui/src/menus/`, `crates/ui-egui/locales/catalog.tsv`) character for character, including Title Case, "…", and en dashes in eponyms ([`interface-design.md` §6](interface-design.md#6-micro-copy-and-labels)). *Check: see the scope note.*
-- **Scope of the automated check.** The test [`manual_menu_paths`](../crates/ui-egui/tests/ui_shell_suite/manual_menu_paths.rs) parses every bold **Menu › Item** path in `docs/reference/**/*.md` and fails if a path is missing from the live menu bar or **Analyze** catalog. It does not check button labels, dialog titles, tabs, or `mcp-for-beginners.md`; those are checked by review. Run it whenever you change menus, labels, or manual steps:
+- **P9 Match the app.** Menu items, buttons, dialog titles, tabs, and **Analyze** entries in the manual MUST match the app (`crates/ui-egui/src/menus/`, `crates/i18n/locales/catalog.tsv`) character for character, including Title Case, "…", and en dashes in eponyms ([`interface-design.md` §6](interface-design.md#6-micro-copy-and-labels)). *Check: see the scope note.*
+- **Scope of the automated check.** The test suite [`manual_menu_paths`](../crates/ui-egui/tests/ui_shell_suite/manual_menu_paths.rs) checks three things automatically:
+  1. Every bold **Menu › Item** path in `docs/reference/**/*.md` and `docs/mcp-for-beginners.md`, plus every `<strong>Menu › Item</strong>` path in all landing pages under `docs/*.html` (excluding `docs/404.html`), against the live curated menu bar (with explicit non-menu-bar OS, third-party client, and Welcome Hub exceptions listed in `NON_MENU_BAR_PATHS`).
+  2. Selected **Analyze** catalog and dialog labels (`manual_analyze_catalog_and_dialog_labels_match_ui`).
+  3. Every `T10` `<!-- Verified GUI path ... -->` citation (`human_wf_*::<fn>`) in `docs/reference/**/*.md` against `crates/ui-egui/tests/human_wf_suite/` (`manual_t10_verified_gui_paths_exist_in_human_wf_suite`).
+
+  Other button labels, dialog titles, tabs, and step-by-step T10 coverage remain checked by review. Run it whenever you change menus, labels, or manual steps:
 
   ```bash
   cargo test --locked -p curvebook-ui-egui --test ui_shell_suite manual_menu_paths
@@ -140,15 +146,16 @@ Draft GitHub releases follow the [release notes template](release/releasing.md#r
 | Check | Verifies | Rules |
 |---|---|---|
 | `cargo xtask docs-site --check` | Audience banner tier; no roadmap IDs, `QOL-*` tags, `.rs` references, or repository paths in published guides; Tier 1 readability ceilings; links and fragments | P1, W3, W4, W9 |
-| `manual_menu_paths` test | Bold menu paths in `docs/reference/` exist in the app | W5, P9 (menu paths only) |
+| `manual_menu_paths` test | Bold menu paths in `docs/reference/**/*.md`, `docs/mcp-for-beginners.md`, and all `docs/*.html` (excluding `404.html`) exist in the app; every `T10` `Verified GUI path` `human_wf_*::*` citation resolves to a real test function | W5, P9 (menu paths), T10 (test names) |
 | `cargo xtask brands` | No competitor names | W10 |
-| Review | Everything else, including page type, tutorial rules, T10 test names, images, and release notes | — |
+| Review | Everything else, including page type, tutorial rules T1–T9 & T11, T10 step coverage, defaults prose (P12), images, and release notes | — |
 
 Before merging a change to `docs/reference/` or `docs/mcp-for-beginners.md`:
 
 - [ ] The banner names the right tier and page type, and the page sticks to that type (P1, P2).
 - [ ] Every label matches the app, and `manual_menu_paths` passes (W5, P9).
-- [ ] Tutorials satisfy T1–T11; every cited `WorkflowRun` test exists and passes (T10).
+- [ ] Tutorials satisfy T1–T11; every cited `WorkflowRun` test name passes `manual_menu_paths` and its test passes (T10).
+- [ ] New or changed options, preferences, CLI/MCP parameters, or statistical/figure defaults document their default values in code schemas/registries and user reference, with `SP4.1` rationales and reviewer sentences where applicable (P12).
 - [ ] Troubleshooting entries follow Symptom → Cause → Fix (P6–P8).
 - [ ] No internals, competitor names, or hard-coded counts (W4, W8, W10).
 - [ ] Every new image has alt text and follows W12.

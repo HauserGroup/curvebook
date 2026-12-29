@@ -45,3 +45,4 @@ When a change touches any of the areas below, audit every listed entry point in 
 | **Data ingestion & parsing** | Typed edit + paste + `importCsv` + `pasteLink` + tidy-long + plate-map + `.pzfx`/`.prism` import |
 | **Save & export paths** | Desktop UI + CLI + headless MCP + live-attach MCP save/export |
 | **Project & link lifecycle** | Direct edit + refresh + archetype conversion + retarget + merge + save/reload |
+| **User docs & defaults** | Code schemas/registries (`CLI_COMMANDS`, `preferences_schema()`, `CommandSpec`, MCP catalog, `ALL_STATISTICAL_DEFAULT_RATIONALES`) + `docs/reference/` (incl. `defaults.md` & owning **Defaults** tables) + `docs/privacy.html` / `skills/curvebook/SKILL.md` + `docs/release/unreleased-notes.md` |
