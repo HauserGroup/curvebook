@@ -345,9 +345,11 @@ fn build_edit_menu(app: &UiApp) -> CuratedMenuSection {
     paste_special_children.push(CuratedMenuNode::Separator);
     push_action(&mut paste_special_children, app, "edit.pasteGraphStyle", None);
     nodes.push(submenu_node("menu.edit.paste_special", "menu.edit.paste_special", app, paste_special_children));
-    push_action(&mut nodes, app, "ui.table.clear", None);
-    push_action(&mut nodes, app, "ui.table.deleteRows", None);
-    push_action(&mut nodes, app, "ui.table.deleteColumns", None);
+    let mut clear_delete_children = Vec::new();
+    push_action(&mut clear_delete_children, app, "ui.table.clear", None);
+    push_action(&mut clear_delete_children, app, "ui.table.deleteRows", None);
+    push_action(&mut clear_delete_children, app, "ui.table.deleteColumns", None);
+    nodes.push(submenu_node("menu.edit.clear_delete", "menu.edit.clear_delete", app, clear_delete_children));
 
     nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.data_exclusions")));
     push_action(&mut nodes, app, "ui.sheet.find", Some("menu.edit.find_in_sheet"));
