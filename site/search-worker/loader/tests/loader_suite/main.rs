@@ -158,23 +158,136 @@ fn urls_resolve_against_the_staged_path() {
 
 #[test]
 fn indexed_page_rules() {
-    for yes in ["faq.html", "index.html", "manual/latest/fitting.html", "manual/latest/workflows/dose-response-curve-ec50.html"] {
+    for yes in [
+        "faq.html",
+        "index.html",
+        "manual/latest/fitting.html",
+        "manual/latest/workflows/dose-response-curve-ec50.html",
+        "manual/latest/registry/cli.html",
+        "manual/latest/registry/commands.html",
+        "manual/latest/registry/equations.html",
+        "manual/latest/registry/defaults.html",
+    ] {
         assert!(is_indexed_page(yes), "{yes}");
     }
     for no in [
         "404.html",
+        "compare.html",
         "manual/latest/index.html",
         "manual/latest/az-index.html",
         "manual/latest/section-fitting.html",
         "manual/latest/reference.html",
         "manual/latest/support.html",
-        "manual/latest/registry/equations.html",
+        "manual/latest/registry/index.html",
+        "manual/latest/registry/section-hub.html",
         "manual/v0.1/fitting.html",
         "manual/index.html",
         "site.css",
     ] {
         assert!(!is_indexed_page(no), "{no}");
     }
+}
+
+#[test]
+fn registry_pages_skip_pre_dumps_and_index_cards_and_rows() {
+    let cli_html = page(
+        "<h1>CLI subcommands and flags registry</h1>\
+         <p class=\"lead\">Typed command and flag catalog.</p>\
+         <h2 id=\"cli-subcommands\">Subcommands</h2>\
+         <div class=\"entry-card\" id=\"cli-convert\" tabindex=\"-1\">\
+           <h3><code>convert</code></h3>\
+           <p>Convert archives or export figures.</p>\
+           <pre><code class=\"language-sh\">SCHEMA_DUMP_SECRET curvebook-cli convert</code></pre>\
+           <div class=\"table-wrap\"><table>\
+             <thead><tr><th>Flag</th><th>Default</th><th>Description</th></tr></thead>\
+             <tbody>\
+               <tr><td><code>--xlsx-fill-merged</code></td><td>false</td><td>Expand merged cells before slicing.</td></tr>\
+             </tbody>\
+           </table></div>\
+         </div>",
+    );
+    let cli = extract_page("manual/latest/registry/cli.html", &cli_html).unwrap();
+    let card = cli.iter().find(|s| s.url == "https://curvebook.org/manual/latest/registry/cli.html#cli-convert").unwrap();
+    assert_eq!(card.title, "CLI subcommands and flags registry");
+    assert_eq!(card.heading, "convert");
+    assert!(card.body.contains("Convert archives or export figures."));
+    assert!(card.body.contains("--xlsx-fill-merged"));
+    assert!(card.body.contains("Expand merged cells before slicing."));
+    assert!(!card.body.contains("SCHEMA_DUMP_SECRET"));
+    assert!(!card.body.contains("Flag Default Description"));
+
+    let cmd_html = page(
+        "<h1>Engine and UI command registry</h1>\
+         <h2 id=\"engine-commands\">Engine Commands</h2>\
+         <div class=\"entry-card\" id=\"cmd-project-audit\" tabindex=\"-1\">\
+           <h4><code>project.audit</code> — Audit Project</h4>\
+           <p>Run read-only pre-flight audit checks.</p>\
+           <div class=\"badge-row\">\
+             <span class=\"badge\">group: project</span>\
+             <span class=\"badge\">effects: IDEMPOTENT</span>\
+           </div>\
+           <pre><code class=\"language-json\">{\"$schema\":\"RAW_JSON_SCHEMA_DUMP\"}</code></pre>\
+         </div>",
+    );
+    let cmds = extract_page("manual/latest/registry/commands.html", &cmd_html).unwrap();
+    let audit = cmds.iter().find(|s| s.url == "https://curvebook.org/manual/latest/registry/commands.html#cmd-project-audit").unwrap();
+    assert_eq!(audit.heading, "project.audit — Audit Project");
+    assert!(audit.body.contains("Run read-only pre-flight audit checks."));
+    assert!(audit.body.contains("group: project"));
+    assert!(audit.body.contains("effects: IDEMPOTENT"));
+    assert!(!audit.body.contains("RAW_JSON_SCHEMA_DUMP"));
+    assert!(!audit.body.contains("$schema"));
+
+    let table_html = page(
+        "<h1>Shortcuts, palettes and formats</h1>\
+         <h2 id=\"desktop-ui-shortcuts\">Desktop Shortcuts</h2>\
+         <div class=\"table-wrap\"><table>\
+           <thead><tr><th>Action</th><th>Windows</th><th>Command ID</th></tr></thead>\
+           <tbody>\
+             <tr id=\"shortcut-ui-navigator-toggle\" tabindex=\"-1\"><td>Project Navigator</td><td><code>Ctrl+B</code></td><td><code>ui.navigator.toggle</code></td></tr>\
+           </tbody>\
+         </table></div>\
+         <h2 id=\"palettes\">Palettes</h2>\
+         <div class=\"table-wrap\"><table>\
+           <thead><tr><th>Palette</th><th>Swatches</th></tr></thead>\
+           <tbody>\
+             <tr id=\"palette-curvebook-bright\" tabindex=\"-1\"><td>Curvebook bright</td><td><code>#383CBA #F1300B</code></td></tr>\
+           </tbody>\
+         </table></div>\
+         <h2 id=\"formats\">Formats</h2>\
+         <div class=\"table-wrap\"><table>\
+           <thead><tr><th>Format ID</th><th>Label</th><th>Extensions</th><th>Category</th></tr></thead>\
+           <tbody>\
+             <tr id=\"format-csv\" tabindex=\"-1\"><td><code>csv</code></td><td>Comma-Separated Values</td><td><code>.csv</code></td><td>Delimited Text</td></tr>\
+           </tbody>\
+         </table></div>\
+         <pre><code class=\"language-json\">{\"outer\":\"OUTER_PRE_DUMP\"}</code></pre>",
+    );
+    let rows = extract_page("manual/latest/registry/shortcuts.html", &table_html).unwrap();
+    let shortcut = rows.iter().find(|s| s.url == "https://curvebook.org/manual/latest/registry/shortcuts.html#shortcut-ui-navigator-toggle").unwrap();
+    assert_eq!(shortcut.heading, "Project Navigator");
+    assert_eq!(shortcut.body, "Ctrl+B ui.navigator.toggle");
+    let palette = rows.iter().find(|s| s.url == "https://curvebook.org/manual/latest/registry/shortcuts.html#palette-curvebook-bright").unwrap();
+    assert_eq!(palette.heading, "Curvebook bright");
+    assert_eq!(palette.body, "#383CBA #F1300B");
+    let format = rows.iter().find(|s| s.url == "https://curvebook.org/manual/latest/registry/shortcuts.html#format-csv").unwrap();
+    assert_eq!(format.heading, "Comma-Separated Values");
+    assert_eq!(format.body, ".csv Delimited Text");
+    assert!(rows.iter().all(|s| !s.body.contains("OUTER_PRE_DUMP")));
+}
+
+#[test]
+fn normal_pages_keep_pre_blocks() {
+    let html = page(
+        "<h1>CLI reference</h1>\
+         <h2 id=\"examples\">Examples</h2>\
+         <p>Convert a workbook.</p>\
+         <pre><code class=\"language-sh\">curvebook-cli convert in.xlsx out.curvebook --xlsx-fill-merged</code></pre>",
+    );
+    let s = extract_page("manual/latest/automation/cli.html", &html).unwrap();
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].url, "https://curvebook.org/manual/latest/automation/cli.html#examples");
+    assert!(s[0].body.contains("curvebook-cli convert in.xlsx out.curvebook --xlsx-fill-merged"));
 }
 
 const NOT_FOUND: &str = "<!doctype html><html><head><meta charset=\"utf-8\">\
@@ -239,7 +352,14 @@ fn run_reads_a_staged_site_and_writes_sections_and_shell() {
     write(&site, "site.css", "body{}");
     write(&site, "manual/latest/fitting.html", &page("<h1>Fitting</h1><h2 id=\"rout\">ROUT outliers</h2><p>Robust fit.</p>"));
     write(&site, "manual/latest/section-fitting.html", &page("<h1>Hub</h1><p>HUBWORD</p>"));
-    write(&site, "manual/latest/registry/equations.html", &page("<h1>Eq</h1><p>REGWORD</p>"));
+    write(
+        &site,
+        "manual/latest/registry/equations.html",
+        &page(
+            "<h1>Eq</h1><table><tbody><tr id=\"eq-demo\"><td><code>demo_4pl</code></td><td>Four-parameter model</td></tr></tbody></table>\
+             <pre>REG_PRE_DUMP</pre>",
+        ),
+    );
     write(
         &site,
         "manual/latest/az-index.html",
@@ -248,15 +368,18 @@ fn run_reads_a_staged_site_and_writes_sections_and_shell() {
     write(&site, "manual/v0.1/fitting.html", &page("<h1>Old</h1><p>OLDWORD</p>"));
     let out = site.join("out");
     let o = run(&site, &out).unwrap();
-    assert_eq!((o.pages, o.az_entries), (2, 1));
+    assert_eq!((o.pages, o.az_entries), (3, 1));
     let json = fs::read_to_string(out.join("sections.json")).unwrap();
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     let rows = v.as_array().unwrap();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 4);
     assert!(rows.iter().enumerate().all(|(i, r)| r["id"] == i));
-    assert_eq!(rows[2]["kind"], "az");
+    assert_eq!(rows[3]["kind"], "az");
     assert_eq!(rows[1]["url"], "https://curvebook.org/manual/latest/fitting.html#rout");
-    for word in ["HUBWORD", "REGWORD", "OLDWORD"] {
+    assert_eq!(rows[2]["url"], "https://curvebook.org/manual/latest/registry/equations.html#eq-demo");
+    assert_eq!(rows[2]["heading"], "demo_4pl");
+    assert_eq!(rows[2]["body"], "Four-parameter model");
+    for word in ["HUBWORD", "REG_PRE_DUMP", "OLDWORD"] {
         assert!(!json.contains(word), "{word}");
     }
     assert!(fs::read_to_string(out.join("shell.html")).unwrap().contains(MAIN_SLOT));
@@ -271,9 +394,12 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
 
     #[test]
-    fn hostile_html_never_panics(s in "(<|>|/|!|-|=|\"|'|&|#|;|main|h1|h2 id=x|script|title|form|popover|[a-zé ]){0,80}") {
+    fn hostile_html_never_panics(
+        s in "(<|>|/|!|-|=|\"|'|&|#|;|main|h1|h2 id=x|h3|h4|div class=\"entry-card\" id=c|tr id=r|td|th|thead|pre|script|title|form|popover|[a-zé ]){0,80}"
+    ) {
         let _ = tokenize(&s);
         let _ = extract_page("x.html", &s);
+        let _ = extract_page("manual/latest/registry/x.html", &s);
         let _ = extract_az("manual/latest/az-index.html", &s);
         let _ = build_shell(&s);
         let _ = decode(&s);
@@ -283,6 +409,7 @@ proptest! {
     fn arbitrary_text_never_panics(s in any::<String>()) {
         let _ = tokenize(&s);
         let _ = extract_page("x.html", &s);
+        let _ = extract_page("manual/latest/registry/x.html", &s);
         let _ = build_shell(&s);
         let _ = decode(&s);
     }
