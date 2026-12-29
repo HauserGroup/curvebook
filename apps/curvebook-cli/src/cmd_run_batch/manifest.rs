@@ -12,8 +12,8 @@ use super::{
     BatchExportSpec, BatchInputSpec, MAX_BATCH_EXPORTS, MAX_BATCH_INPUTS, MAX_SCRIPT_COMMANDS, ParsedCommand, ParsedManifest, resource_limit_error,
 };
 use crate::cmd_convert::{
-    AdvancedExportOptions, MAX_RASTER_DPI, MIN_RASTER_DPI, detect_export_format_from_path_with_policy, parse_export_format, parse_pdf_color_space,
-    parse_pdf_version, parse_tiff_compression, validate_cli_export_option_applicability,
+    AdvancedExportOptions, CliExportApplicabilityInput, MAX_RASTER_DPI, MIN_RASTER_DPI, detect_export_format_from_path_with_policy,
+    parse_export_format, parse_pdf_color_space, parse_pdf_version, parse_tiff_compression, validate_cli_export_option_applicability,
 };
 use crate::error::CliError;
 use crate::sandbox::PathResolver;
@@ -258,8 +258,17 @@ fn parse_single_export_entry(idx: usize, item: &Value, resolver: &PathResolver) 
         pretty_explicit: obj.get("pretty").is_some_and(|v| !v.is_null()),
     };
     let experimental_explicit = obj.get("experimental").is_some_and(|v| !v.is_null());
-    validate_cli_export_option_applicability(format, dpi, pretty, tab_index, pdf_version, ttf_font_path.is_some(), experimental_explicit, &advanced)
-        .map_err(cli_error_as_schema)?;
+    validate_cli_export_option_applicability(CliExportApplicabilityInput {
+        format,
+        dpi,
+        pretty,
+        tab_index,
+        pdf_version,
+        has_ttf_font: ttf_font_path.is_some(),
+        experimental: experimental_explicit,
+        advanced: &advanced,
+    })
+    .map_err(cli_error_as_schema)?;
 
     Ok(BatchExportSpec {
         out_path,

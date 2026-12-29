@@ -718,7 +718,8 @@ fn method_and_mode_specific_options_are_gated_on_applicable_variants() {
     let mut doc = ProjectDocument::new("Method/Mode Gating").expect("doc");
 
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 6).expect("col");
-    for (c, vals) in [[10.0, 11.0, 12.0, 13.0, 14.0, 15.0], [12.0, 13.5, 14.0, 15.0, 16.0, 17.5], [18.0, 19.0, 20.5, 21.0, 22.0, 23.0]].iter().enumerate()
+    for (c, vals) in
+        [[10.0, 11.0, 12.0, 13.0, 14.0, 15.0], [12.0, 13.5, 14.0, 15.0, 16.0, 17.5], [18.0, 19.0, 20.5, 21.0, 22.0, 23.0]].iter().enumerate()
     {
         for (r, &v) in vals.iter().enumerate() {
             col.data_sets[c].cells[r][0] = Cell::number(v);
@@ -734,27 +735,64 @@ fn method_and_mode_specific_options_are_gated_on_applicable_variants() {
     doc.data_sheets.push(DataSheet::new("xy1", "XY", TableArchetype::Xy(xy)).expect("xy sheet"));
 
     let mut s = Session::from_document(doc);
-    s.execute(
-        "table.importCsv",
-        json!({ "sheet_id": "surv1", "archetype": "survival", "csv": "Time,A,B\n1,1,0\n2,0,1\n4,1,1\n6,1,0\n" }),
-    )
-    .expect("surv1");
+    s.execute("table.importCsv", json!({ "sheet_id": "surv1", "archetype": "survival", "csv": "Time,A,B\n1,1,0\n2,0,1\n4,1,1\n6,1,0\n" }))
+        .expect("surv1");
 
     // F8: TwoGroupComparison & OneWayAnova method-specific options refused on incompatible methods.
     for (label, cmd, params) in [
-        ("unpaired_t + trim_proportion", "stats.run", json!({ "source_sheet_id": "col3", "selected_data_sets": [0, 1], "kind": "unpaired_t", "trim_proportion": 0.1 })),
-        ("yuen_t + paired_trimmed_estimand", "stats.run", json!({ "source_sheet_id": "col3", "selected_data_sets": [0, 1], "kind": "yuen_t", "paired_trimmed_estimand": "marginal_trimmed_means" })),
-        ("unpaired_t + permutation_p", "stats.run", json!({ "source_sheet_id": "col3", "selected_data_sets": [0, 1], "kind": "unpaired_t", "permutation_p": true })),
-        ("unpaired_t + permutation_count", "stats.run", json!({ "source_sheet_id": "col3", "selected_data_sets": [0, 1], "kind": "unpaired_t", "permutation_count": 500 })),
-        ("unpaired_t + permutation_seed", "stats.run", json!({ "source_sheet_id": "col3", "selected_data_sets": [0, 1], "kind": "unpaired_t", "permutation_seed": 7 })),
+        (
+            "unpaired_t + trim_proportion",
+            "stats.run",
+            json!({ "source_sheet_id": "col3", "selected_data_sets": [0, 1], "kind": "unpaired_t", "trim_proportion": 0.1 }),
+        ),
+        (
+            "yuen_t + paired_trimmed_estimand",
+            "stats.run",
+            json!({ "source_sheet_id": "col3", "selected_data_sets": [0, 1], "kind": "yuen_t", "paired_trimmed_estimand": "marginal_trimmed_means" }),
+        ),
+        (
+            "unpaired_t + permutation_p",
+            "stats.run",
+            json!({ "source_sheet_id": "col3", "selected_data_sets": [0, 1], "kind": "unpaired_t", "permutation_p": true }),
+        ),
+        (
+            "unpaired_t + permutation_count",
+            "stats.run",
+            json!({ "source_sheet_id": "col3", "selected_data_sets": [0, 1], "kind": "unpaired_t", "permutation_count": 500 }),
+        ),
+        (
+            "unpaired_t + permutation_seed",
+            "stats.run",
+            json!({ "source_sheet_id": "col3", "selected_data_sets": [0, 1], "kind": "unpaired_t", "permutation_seed": 7 }),
+        ),
         ("one_way_anova + trim_proportion", "stats.run", json!({ "source_sheet_id": "col3", "kind": "one_way_anova", "trim_proportion": 0.1 })),
-        ("one_way_anova + mixed_effects_reml", "stats.run", json!({ "source_sheet_id": "col3", "kind": "one_way_anova", "mixed_effects_reml": true })),
+        (
+            "one_way_anova + mixed_effects_reml",
+            "stats.run",
+            json!({ "source_sheet_id": "col3", "kind": "one_way_anova", "mixed_effects_reml": true }),
+        ),
         ("one_way_anova + df_method", "stats.run", json!({ "source_sheet_id": "col3", "kind": "one_way_anova", "df_method": "satterthwaite" })),
-        ("one_way_anova + residual_covariance", "stats.run", json!({ "source_sheet_id": "col3", "kind": "one_way_anova", "residual_covariance": "ar1" })),
+        (
+            "one_way_anova + residual_covariance",
+            "stats.run",
+            json!({ "source_sheet_id": "col3", "kind": "one_way_anova", "residual_covariance": "ar1" }),
+        ),
         // F9a: LinearRegression & KaplanMeier mode-specific options refused when mode flag is false.
-        ("linear + deming_error", "fit.run", json!({ "source_sheet_id": "xy1", "kind": "linear", "deming_error": { "VarianceRatio": { "lambda": 2.0 } } })),
-        ("linear + deming_error_from_duplicates", "fit.run", json!({ "source_sheet_id": "xy1", "kind": "linear", "deming_error_from_duplicates": true })),
-        ("kaplan_meier + rmst_horizon without compute_rmst", "stats.run", json!({ "source_sheet_id": "surv1", "kind": "kaplan_meier", "rmst_horizon": 3.0 })),
+        (
+            "linear + deming_error",
+            "fit.run",
+            json!({ "source_sheet_id": "xy1", "kind": "linear", "deming_error": { "VarianceRatio": { "lambda": 2.0 } } }),
+        ),
+        (
+            "linear + deming_error_from_duplicates",
+            "fit.run",
+            json!({ "source_sheet_id": "xy1", "kind": "linear", "deming_error_from_duplicates": true }),
+        ),
+        (
+            "kaplan_meier + rmst_horizon without compute_rmst",
+            "stats.run",
+            json!({ "source_sheet_id": "surv1", "kind": "kaplan_meier", "rmst_horizon": 3.0 }),
+        ),
     ] {
         let err = s.execute(cmd, params).expect_err(&format!("{label} must be rejected"));
         assert_eq!(err.code, ErrorCode::BadInput, "{label}: expected BadInput, got {err}");
@@ -763,8 +801,11 @@ fn method_and_mode_specific_options_are_gated_on_applicable_variants() {
     // Compatible methods/modes still succeed.
     s.execute("fit.run", json!({ "sheet_id": "lin_dem", "source_sheet_id": "xy1", "kind": "linear", "deming_model_ii": true, "deming_error": { "VarianceRatio": { "lambda": 2.0 } } }))
         .expect("linear with deming_model_ii=true + deming_error");
-    s.execute("stats.run", json!({ "sheet_id": "km_rmst", "source_sheet_id": "surv1", "kind": "kaplan_meier", "compute_rmst": true, "rmst_horizon": 3.0 }))
-        .expect("kaplan_meier with compute_rmst=true + rmst_horizon");
+    s.execute(
+        "stats.run",
+        json!({ "sheet_id": "km_rmst", "source_sheet_id": "surv1", "kind": "kaplan_meier", "compute_rmst": true, "rmst_horizon": 3.0 }),
+    )
+    .expect("kaplan_meier with compute_rmst=true + rmst_horizon");
 
     // Full serialized AnalysisKind object round-trips still succeed (carrying default struct fields).
     s.execute("stats.run", json!({ "sheet_id": "tg_short", "source_sheet_id": "col3", "selected_data_sets": [0, 1], "kind": "unpaired_t" }))

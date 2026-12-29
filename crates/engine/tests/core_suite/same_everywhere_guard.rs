@@ -339,11 +339,7 @@ fn same_everywhere_explicit_default_graph_kind_matches_omitted_kind() {
         let omitted_spec = normalized_graph_spec_json(&s, "g-omitted");
         let default_kind = graph_kind_wire_name(gs(&s, "g-omitted").spec.kind);
 
-        ok_cmd(
-            &mut s,
-            "graph.create",
-            json!({ "sheet_id": "g-explicit", "data_sheet_id": table_id, "kind": default_kind, "initialized": true }),
-        );
+        ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "g-explicit", "data_sheet_id": table_id, "kind": default_kind, "initialized": true }));
         let explicit_spec = normalized_graph_spec_json(&s, "g-explicit");
         if explicit_spec != omitted_spec {
             let diff_fields = diff_top_level_fields(&omitted_spec, &explicit_spec).join(", ");
@@ -420,16 +416,11 @@ fn same_everywhere_schema_declared_defaults_match_omitted_fields() {
                     checked += 1;
                 }
                 (Err(e1), Err(e2)) => {
-                    assert_eq!(
-                        e1.code, e2.code,
-                        "`{cmd_id}` error code diverged for schema default `{prop_name}: {default_val}`"
-                    );
+                    assert_eq!(e1.code, e2.code, "`{cmd_id}` error code diverged for schema default `{prop_name}: {default_val}`");
                     checked += 1;
                 }
                 (r1, r2) => {
-                    panic!(
-                        "`{cmd_id}` outcome diverged for schema default `{prop_name}: {default_val}`: omitted={r1:?}, explicit={r2:?}"
-                    );
+                    panic!("`{cmd_id}` outcome diverged for schema default `{prop_name}: {default_val}`: omitted={r1:?}, explicit={r2:?}");
                 }
             }
         }
@@ -484,11 +475,7 @@ fn same_everywhere_shorthand_vs_full_object_and_untouched_axes() {
     let mut s = seed_all_archetypes_session();
 
     // A. `math` transform with only `x_transform: "log10"` must NOT silently log Y (CB-2083 class).
-    ok_cmd(
-        &mut s,
-        "transform.run",
-        json!({ "sheet_id": "t-math-x", "source_sheet_id": "xy-1", "kind": "math", "x_transform": "log10" }),
-    );
+    ok_cmd(&mut s, "transform.run", json!({ "sheet_id": "t-math-x", "source_sheet_id": "xy-1", "kind": "math", "x_transform": "log10" }));
     let math_x_rs = rs(&s, "t-math-x");
     let math_x_data = math_x_rs.analyzable_data.as_ref().expect("math transform must emit analyzable_data");
     let orig_xy = ds(&s, "xy-1");
@@ -501,11 +488,7 @@ fn same_everywhere_shorthand_vs_full_object_and_untouched_axes() {
             CellValue::Number(v) => *v,
             other => panic!("expected numeric transformed X at row {row}, got {other:?}"),
         };
-        assert!(
-            (got_x - orig_x.log10()).abs() < 1e-9,
-            "row {row}: expected log10({orig_x}) = {}, got {got_x}",
-            orig_x.log10()
-        );
+        assert!((got_x - orig_x.log10()).abs() < 1e-9, "row {row}: expected log10({orig_x}) = {}, got {got_x}", orig_x.log10());
         for col in 0..4 {
             let orig_y = match &orig_xy.cell(CellCoord::new(row, col, 0)).unwrap().value {
                 CellValue::Number(v) => *v,
@@ -524,11 +507,7 @@ fn same_everywhere_shorthand_vs_full_object_and_untouched_axes() {
 
     // Compare shorthand `transform.run` against full-object dialog form (explicit `y_transform: null`).
     let full_math_kind = serde_json::to_value(&math_x_rs.analysis.kind).unwrap();
-    ok_cmd(
-        &mut s,
-        "analysis.run",
-        json!({ "sheet_id": "t-math-x-full", "source_sheet_id": "xy-1", "kind": full_math_kind }),
-    );
+    ok_cmd(&mut s, "analysis.run", json!({ "sheet_id": "t-math-x-full", "source_sheet_id": "xy-1", "kind": full_math_kind }));
     assert_eq!(
         result_numeric_fingerprint(&s, "t-math-x"),
         result_numeric_fingerprint(&s, "t-math-x-full"),
@@ -536,11 +515,7 @@ fn same_everywhere_shorthand_vs_full_object_and_untouched_axes() {
     );
 
     // B. Symmetric check: `math` transform with only `y_transform: "log10"` must leave X untouched.
-    ok_cmd(
-        &mut s,
-        "transform.run",
-        json!({ "sheet_id": "t-math-y", "source_sheet_id": "xy-1", "kind": "math", "y_transform": "log10" }),
-    );
+    ok_cmd(&mut s, "transform.run", json!({ "sheet_id": "t-math-y", "source_sheet_id": "xy-1", "kind": "math", "y_transform": "log10" }));
     let math_y_data = rs(&s, "t-math-y").analyzable_data.as_ref().expect("math Y transform must emit analyzable_data");
     for row in 0..5 {
         let orig_x = match &ds(&s, "xy-1").x_or_time_cell(row, 0).unwrap().value {
@@ -668,10 +643,7 @@ fn same_everywhere_selected_data_sets_effectivity_and_role_column_parity() {
         let mut s = seed_all_archetypes_session();
 
         // Baseline with default columns (no selected_data_sets).
-        let default_res = s.execute(
-            "analysis.run",
-            json!({ "sheet_id": "r-default", "source_sheet_id": case.source_sheet_id, "kind": case.kind }),
-        );
+        let default_res = s.execute("analysis.run", json!({ "sheet_id": "r-default", "source_sheet_id": case.source_sheet_id, "kind": case.kind }));
 
         // Non-default `selected_data_sets`.
         ok_cmd(
@@ -709,11 +681,7 @@ fn same_everywhere_selected_data_sets_effectivity_and_role_column_parity() {
             );
 
             // Updating `selected_data_sets` via `analysis.updateParams` must update the result.
-            ok_cmd(
-                &mut s,
-                "analysis.updateParams",
-                json!({ "sheet_id": "r-default", "selected_data_sets": case.selected }),
-            );
+            ok_cmd(&mut s, "analysis.updateParams", json!({ "sheet_id": "r-default", "selected_data_sets": case.selected }));
             assert_eq!(
                 result_numeric_fingerprint(&s, "r-default"),
                 fp_selected,
@@ -846,11 +814,7 @@ fn same_everywhere_multi_caller_alias_and_typed_wire_parity() {
         json!({ "sheet_id": "r-upd", "source_sheet_id": "col-1", "kind": "unpaired_t", "confidence_percent": 99.0, "selected_data_sets": [2, 3] }),
     );
     ok_cmd(&mut s_updated, "analysis.run", json!({ "sheet_id": "r-upd", "source_sheet_id": "col-1", "kind": "unpaired_t" }));
-    ok_cmd(
-        &mut s_updated,
-        "analysis.updateParams",
-        json!({ "sheet_id": "r-upd", "confidence_percent": 99.0, "selected_data_sets": [2, 3] }),
-    );
+    ok_cmd(&mut s_updated, "analysis.updateParams", json!({ "sheet_id": "r-upd", "confidence_percent": 99.0, "selected_data_sets": [2, 3] }));
     assert_eq!(
         result_numeric_fingerprint(&s_fresh, "r-upd"),
         result_numeric_fingerprint(&s_updated, "r-upd"),
@@ -937,12 +901,7 @@ fn same_everywhere_unknown_and_inapplicable_options_refused() {
                 );
                 assert_eq!(s, before, "`{}` mutated session when rejecting `{BOGUS_KEY}`", spec.id);
                 // Conflict (disabled command) or BadInput are acceptable refusals; never panic.
-                assert!(
-                    !err.message().contains("recovered from internal panic"),
-                    "`{}` panicked on unknown key: {}",
-                    spec.id,
-                    err.message()
-                );
+                assert!(!err.message().contains("recovered from internal panic"), "`{}` panicked on unknown key: {}", spec.id, err.message());
             }
         }
         checked.insert(spec.id);
@@ -1045,16 +1004,8 @@ fn same_everywhere_unknown_and_inapplicable_options_refused() {
             json!({ "sheet_id": "r-inapp-pv", "source_sheet_id": "pvals-1", "equation_id": "linear" }),
         ),
         // Nested open-map unknown keys on graph patch commands:
-        (
-            "nested bogus key in graph.setSpec.spec",
-            "graph.setSpec",
-            json!({ "sheet_id": "gr-probe", "spec": { BOGUS_KEY: true } }),
-        ),
-        (
-            "nested bogus key in graph.setAxes.x_axis",
-            "graph.setAxes",
-            json!({ "sheet_id": "gr-probe", "x_axis": { BOGUS_KEY: true } }),
-        ),
+        ("nested bogus key in graph.setSpec.spec", "graph.setSpec", json!({ "sheet_id": "gr-probe", "spec": { BOGUS_KEY: true } })),
+        ("nested bogus key in graph.setAxes.x_axis", "graph.setAxes", json!({ "sheet_id": "gr-probe", "x_axis": { BOGUS_KEY: true } })),
         (
             "nested bogus key in graph.setSeries.series[0]",
             "graph.setSeries",
@@ -1095,13 +1046,7 @@ fn same_everywhere_unknown_and_inapplicable_options_refused() {
             }
             Err(err) => {
                 assert_eq!(s, before, "`{cmd_id}` ({label}) mutated session on error");
-                assert_eq!(
-                    err.code,
-                    ErrorCode::BadInput,
-                    "`{cmd_id}` ({label}) expected BadInput, got {:?}: {}",
-                    err.code,
-                    err.message()
-                );
+                assert_eq!(err.code, ErrorCode::BadInput, "`{cmd_id}` ({label}) expected BadInput, got {:?}: {}", err.code, err.message());
             }
         }
     }

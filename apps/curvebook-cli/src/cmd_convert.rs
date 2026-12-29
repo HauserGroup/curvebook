@@ -192,16 +192,16 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
             Some(fmt) => fmt,
             None => detect_export_format_from_path(out_path)?,
         };
-        validate_cli_export_option_applicability(
+        validate_cli_export_option_applicability(CliExportApplicabilityInput {
             format,
-            parsed.dpi,
-            true,
-            None,
-            parsed.pdf_version,
-            parsed.ttf_font.is_some(),
-            parsed.experimental,
-            &parsed.advanced,
-        )?;
+            dpi: parsed.dpi,
+            pretty: true,
+            tab_index: None,
+            pdf_version: parsed.pdf_version,
+            has_ttf_font: parsed.ttf_font.is_some(),
+            experimental: parsed.experimental,
+            advanced: &parsed.advanced,
+        })?;
         let font_bytes = parsed.ttf_font.as_deref().map(Path::new).map(load_validated_ttf_font).transpose()?;
         if parsed.sheet.is_some()
             && matches!(
@@ -527,28 +527,27 @@ pub fn export_from_document(req: &ExportRequest<'_>) -> Result<ExportOutcomeSumm
     export_from_document_with_policy(req, &ExternalPathPolicy::Unconstrained)
 }
 
-/// Validate that all explicitly provided CLI/batch export options apply to `format`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn validate_cli_export_option_applicability(
-    format: ExportFormat,
-    dpi: Option<u16>,
-    pretty: bool,
-    tab_index: Option<usize>,
-    pdf_version: PdfVersion,
-    has_ttf_font: bool,
-    experimental: bool,
-    advanced: &AdvancedExportOptions,
-) -> Result<(), CliError> {
+/// Inputs for validating CLI/batch export option applicability against a target format.
+pub(crate) struct CliExportApplicabilityInput<'a> {
+    pub(crate) format: ExportFormat,
+    pub(crate) dpi: Option<u16>,
+    pub(crate) pretty: bool,
+    pub(crate) tab_index: Option<usize>,
+    pub(crate) pdf_version: PdfVersion,
+    pub(crate) has_ttf_font: bool,
+    pub(crate) experimental: bool,
+    pub(crate) advanced: &'a AdvancedExportOptions,
+}
+
+/// Validate that all explicitly provided CLI/batch export options apply to `input.format`.
+pub(crate) fn validate_cli_export_option_applicability(input: CliExportApplicabilityInput<'_>) -> Result<(), CliError> {
+    let CliExportApplicabilityInput { format, dpi, pretty, tab_index, pdf_version, has_ttf_font, experimental, advanced } = input;
     if experimental && format != ExportFormat::ExternalArchive {
         return Err(CliError::Usage(format!("`experimental` is not supported for `{}` exports", format.as_str())));
     }
     let doc_format = match format {
         ExportFormat::Document(df) => Some(df),
-        ExportFormat::CurveBook
-        | ExportFormat::CurveBookDir
-        | ExportFormat::Cbtemplate
-        | ExportFormat::Pzfx
-        | ExportFormat::ExternalArchive => None,
+        ExportFormat::CurveBook | ExportFormat::CurveBookDir | ExportFormat::Cbtemplate | ExportFormat::Pzfx | ExportFormat::ExternalArchive => None,
     };
     ExportOptionApplicability {
         transparent_bg: advanced.transparent_bg,
@@ -582,16 +581,16 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
             let _ = services::validate_dpi(dpi).map_err(|err| CliError::Usage(err.message().to_owned()))?;
         }
 
-        validate_cli_export_option_applicability(
-            req.format,
-            req.dpi,
-            req.pretty,
-            req.tab_index,
-            req.pdf_version,
-            req.embedded_truetype_font.is_some(),
-            req.experimental,
-            &req.advanced,
-        )?;
+        validate_cli_export_option_applicability(CliExportApplicabilityInput {
+            format: req.format,
+            dpi: req.dpi,
+            pretty: req.pretty,
+            tab_index: req.tab_index,
+            pdf_version: req.pdf_version,
+            has_ttf_font: req.embedded_truetype_font.is_some(),
+            experimental: req.experimental,
+            advanced: &req.advanced,
+        })?;
 
         if matches!(
             req.format,

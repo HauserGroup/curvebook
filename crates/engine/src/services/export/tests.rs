@@ -344,26 +344,10 @@ fn export_option_applicability_refuses_mismatched_format_options() {
             ExportOptionApplicability { csv_delimiter: true, ..Default::default() },
             &[DocumentExportFormat::Csv, DocumentExportFormat::Tsv],
         ),
-        (
-            "tidy",
-            ExportOptionApplicability { tidy: true, ..Default::default() },
-            &[DocumentExportFormat::Csv, DocumentExportFormat::Tsv],
-        ),
-        (
-            "tab_id",
-            ExportOptionApplicability { tab_id: true, ..Default::default() },
-            &[DocumentExportFormat::Csv, DocumentExportFormat::Tsv],
-        ),
-        (
-            "tab_index",
-            ExportOptionApplicability { tab_index: true, ..Default::default() },
-            &[DocumentExportFormat::Csv, DocumentExportFormat::Tsv],
-        ),
-        (
-            "pretty",
-            ExportOptionApplicability { pretty: true, ..Default::default() },
-            &[DocumentExportFormat::Svg, DocumentExportFormat::Json],
-        ),
+        ("tidy", ExportOptionApplicability { tidy: true, ..Default::default() }, &[DocumentExportFormat::Csv, DocumentExportFormat::Tsv]),
+        ("tab_id", ExportOptionApplicability { tab_id: true, ..Default::default() }, &[DocumentExportFormat::Csv, DocumentExportFormat::Tsv]),
+        ("tab_index", ExportOptionApplicability { tab_index: true, ..Default::default() }, &[DocumentExportFormat::Csv, DocumentExportFormat::Tsv]),
+        ("pretty", ExportOptionApplicability { pretty: true, ..Default::default() }, &[DocumentExportFormat::Svg, DocumentExportFormat::Json]),
     ];
 
     for (option, applicability, allowed) in cases {

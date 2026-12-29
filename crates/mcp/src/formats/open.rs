@@ -330,9 +330,7 @@ fn validate_open_file_format_options(format_id: &str, list_sheets_only: bool, ap
                 } else {
                     ""
                 };
-                return Err(ToolCallError::InvalidParams(format!(
-                    "`{key}` is only supported for `.xlsx` workbooks (got `{format_id}`){hint}"
-                )));
+                return Err(ToolCallError::InvalidParams(format!("`{key}` is only supported for `.xlsx` workbooks (got `{format_id}`){hint}")));
             }
         }
     }
@@ -340,9 +338,7 @@ fn validate_open_file_format_options(format_id: &str, list_sheets_only: bool, ap
     if !matches!(format_id, "csv" | "tsv") {
         for key in ["delimiter", "sheet_id"] {
             if has_arg(key) {
-                return Err(ToolCallError::InvalidParams(format!(
-                    "`{key}` is only supported for `.csv` and `.tsv` imports (got `{format_id}`)"
-                )));
+                return Err(ToolCallError::InvalidParams(format!("`{key}` is only supported for `.csv` and `.tsv` imports (got `{format_id}`)")));
             }
         }
     }

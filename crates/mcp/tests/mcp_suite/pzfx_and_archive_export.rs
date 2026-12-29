@@ -372,7 +372,7 @@ fn mcp_save_file_refuses_experimental_and_inapplicable_overwrite() {
                 check: noop_check,
             },
             ToolCallCase {
-                label: "save_prism_experimental",
+                label: "save_archive_experimental",
                 tool: "save_file",
                 args: json!({ "path": "out.prism", "experimental": true }),
                 expect: ToolExpect::InvalidParams,
@@ -386,7 +386,7 @@ fn mcp_save_file_refuses_experimental_and_inapplicable_overwrite() {
                 check: noop_check,
             },
             ToolCallCase {
-                label: "save_prism_overwrite",
+                label: "save_archive_overwrite",
                 tool: "save_file",
                 args: json!({ "path": "out.prism", "overwrite": false }),
                 expect: ToolExpect::InvalidParams,

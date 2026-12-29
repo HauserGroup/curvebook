@@ -804,12 +804,8 @@ fn convert_export_and_batch_refuse_inapplicable_format_options() {
             "exports": [export_entry],
         });
         std::fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
-        let err = crate::cmd_run_batch::run_batch(&[
-            manifest_path.display().to_string(),
-            String::from("--workdir"),
-            dir.display().to_string(),
-        ])
-        .expect_err(&format!("batch {fmt}/{expected_opt} must fail"));
+        let err = crate::cmd_run_batch::run_batch(&[manifest_path.display().to_string(), String::from("--workdir"), dir.display().to_string()])
+            .expect_err(&format!("batch {fmt}/{expected_opt} must fail"));
         assert_eq!(err.to_json_envelope().error.code, curvebook_doc::ErrorCode::BadInput, "batch {fmt}/{expected_opt}: got {err:?}");
         assert!(err.to_string().contains(expected_opt), "batch {fmt}/{expected_opt}: got {err}");
         assert!(!dir.join(out_name).exists(), "batch {out_name} must not be written");

@@ -537,9 +537,6 @@ mod tests {
             Ok(v) => panic!("unknown doc.export parameter must fail with BadInput, got {v}"),
         };
         assert_eq!(unknown_err.detail.as_ref().and_then(|d| d.get("code")), Some(&json!(ErrorCode::BadInput)));
-        assert_eq!(
-            unknown_err.detail.as_ref().and_then(|d| d.get("details")).and_then(|d| d.get("pointer")),
-            Some(&json!("/bogus_flag"))
-        );
+        assert_eq!(unknown_err.detail.as_ref().and_then(|d| d.get("details")).and_then(|d| d.get("pointer")), Some(&json!("/bogus_flag")));
     }
 }

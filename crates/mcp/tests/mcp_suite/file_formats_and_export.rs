@@ -602,8 +602,8 @@ fn open_file_refuses_format_inapplicable_options() -> Result<(), String> {
     call_ok_json(&mut state, "save_file", json!({ "path": tpl_path.display().to_string() }))?;
     let pzfx_path = dir.child("study.pzfx");
     call_ok_json(&mut state, "save_file", json!({ "path": pzfx_path.display().to_string() }))?;
-    let prism_path = dir.child("study.prism");
-    call_ok_json(&mut state, "save_file", json!({ "path": prism_path.display().to_string() }))?;
+    let archive_path = dir.child("study.prism");
+    call_ok_json(&mut state, "save_file", json!({ "path": archive_path.display().to_string() }))?;
 
     let xlsx_path = dir.child("book.xlsx");
     let mut zip = curvebook_format::ZipWriter::new();
@@ -629,7 +629,7 @@ fn open_file_refuses_format_inapplicable_options() -> Result<(), String> {
     let proj_s = proj_path.display().to_string();
     let tpl_s = tpl_path.display().to_string();
     let pzfx_s = pzfx_path.display().to_string();
-    let prism_s = prism_path.display().to_string();
+    let archive_s = archive_path.display().to_string();
 
     let rejected = [
         ("csv_sheets", json!({ "path": csv_s, "sheets": ["S1"] })),
@@ -647,8 +647,8 @@ fn open_file_refuses_format_inapplicable_options() -> Result<(), String> {
         ("cbtemplate_target_kind", json!({ "path": tpl_s, "target_kind": "column" })),
         ("pzfx_sheets", json!({ "path": pzfx_s, "sheets": ["S1"] })),
         ("pzfx_target_kind", json!({ "path": pzfx_s, "target_kind": "xy" })),
-        ("prism_subcolumn_mode", json!({ "path": prism_s, "subcolumn_mode": "mean_sd" })),
-        ("prism_has_row_titles", json!({ "path": prism_s, "has_row_titles": true })),
+        ("archive_subcolumn_mode", json!({ "path": archive_s, "subcolumn_mode": "mean_sd" })),
+        ("archive_has_row_titles", json!({ "path": archive_s, "has_row_titles": true })),
     ];
     for (label, args) in rejected {
         let res = call_tool(&mut state, "open_file", args);
@@ -1353,8 +1353,16 @@ fn foreign_project_export_enforces_inline_budget_in_live_and_headless_modes() ->
 #[test]
 fn mcp_export_refuses_inapplicable_format_options_across_formats() -> TestResult {
     let mut state = McpServerState::new();
-    call_ok_json(&mut state, "run_command", json!({ "command_id": "sheet.createData", "params": { "sheet_id": "d1", "title": "D1", "kind": "xy", "rows": 2, "cols": 1 } }))?;
-    call_ok_json(&mut state, "run_command", json!({ "command_id": "graph.create", "params": { "sheet_id": "g1", "data_sheet_id": "d1", "title": "G1" } }))?;
+    call_ok_json(
+        &mut state,
+        "run_command",
+        json!({ "command_id": "sheet.createData", "params": { "sheet_id": "d1", "title": "D1", "kind": "xy", "rows": 2, "cols": 1 } }),
+    )?;
+    call_ok_json(
+        &mut state,
+        "run_command",
+        json!({ "command_id": "graph.create", "params": { "sheet_id": "g1", "data_sheet_id": "d1", "title": "G1" } }),
+    )?;
 
     let cases = [
         ("svg", Some("g1"), "jpeg_quality", json!(85)),
