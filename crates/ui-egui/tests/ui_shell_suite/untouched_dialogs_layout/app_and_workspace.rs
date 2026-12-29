@@ -501,9 +501,7 @@ fn sheet_rename_reorder_recode_and_change_data_analyzed_untouched() {
     }
 
     // 4. ChangeDataAnalyzed: Cancel with 2 compatible tables AND OK with 1 compatible table leave analysis identical.
-    // (Note: 2-compatible-table untouched OK is isolated in `change_data_analyzed_two_tables_f9_expected_failure`
-    // because `crates/ui-egui/src/dialogs_canvas/tests.rs:514-518` (`AUD-09-49(2)`) explicitly asserts pre-selecting
-    // another compatible table on open.)
+    // (2-compatible-table untouched OK is verified in `change_data_analyzed_two_tables_untouched_preserves_source`.)
     {
         let before = serde_json::to_value(&doc.result_sheet(&SheetId::new("res-1")).unwrap().analysis).unwrap();
         let mut app = UiApp::from_session(Session::from_document(doc.clone()));
@@ -552,14 +550,11 @@ fn sheet_rename_reorder_recode_and_change_data_analyzed_untouched() {
     assert_zero_failures("sheet_and_retarget_modals_untouched", &failures);
 }
 
-/// F9 strict expected-failure tripwire (pending maintainer UX decision):
-/// `ChangeDataAnalyzedState::open_for_result` (`crates/ui-state/src/dialogs_canvas/results_hooks.rs:46-50`)
-/// intentionally pre-selects a compatible table other than `current_source_id`, which is asserted by
-/// `crates/ui-egui/src/dialogs_canvas/tests.rs:514-518` (`AUD-09-49(2)`). As a result, opening
-/// `ChangeDataAnalyzed` with >=2 compatible tables and confirming untouched retargets `ds-1 -> ds-2`.
+/// F9 regression guard: opening `ChangeDataAnalyzed` with >=2 compatible tables pre-selects the
+/// current `source_sheet_id` (`ds-1`), so confirming untouched OK is a no-op and preserves both
+/// `source_sheet_id` and `selected_data_sets`.
 #[test]
-#[should_panic(expected = "F9")]
-fn change_data_analyzed_two_tables_f9_expected_failure() {
+fn change_data_analyzed_two_tables_untouched_preserves_source() {
     let mut doc = ProjectDocument::new("ChangeData F9").unwrap();
     for (id, title) in [("ds-1", "Primary Cohort"), ("ds-2", "Validation Cohort")] {
         let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap();

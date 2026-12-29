@@ -49,7 +49,7 @@ For a saved analysis, transform or layout with settings other than the defaults,
 | `CB-2076` standard deviations dropped · `CB-2077` paired t test cannot be confirmed | `8e09269b4` |
 | `CB-2085` zero-X substitute removed · `CB-2086` small constants lost | `350d33f6c` |
 
-**Guard:** `crates/ui-egui/tests/ui_shell_suite/untouched_dialogs_{stats,fit_transform,layout}/` ([run of 2026-12-29](runs/2026-12-29-untouched-dialogs.md)). Covers all 33 `AnalysisKind` variants (compile-time exhaustive `match`), all 8 `TransformAnalysisSpec` variants, `NonlinearFitSpec`, Power Studio, Page Layout Composer, Graph/App/Workspace modals, and Trailing Studio inspectors across `en`/`de` locales, tab visits, focus/blur, Apply+OK+Cancel, toggle-back retention, and reopen isolation. One open decision remains as a strict expected failure: `ChangeDataAnalyzed` pre-selecting another table when >=2 compatible tables exist (`F9`).
+**Guard:** `crates/ui-egui/tests/ui_shell_suite/untouched_dialogs_{stats,fit_transform,layout}/` ([run of 2026-12-29](runs/2026-12-29-untouched-dialogs.md)). Covers all 33 `AnalysisKind` variants (compile-time exhaustive `match`), all 8 `TransformAnalysisSpec` variants, `NonlinearFitSpec`, Power Studio, Page Layout Composer, Graph/App/Workspace modals, and Trailing Studio inspectors across `en`/`de` locales, tab visits, focus/blur, Apply+OK+Cancel, toggle-back retention, and reopen isolation. All 51 verified findings (including `F9` `ChangeDataAnalyzed`) are fixed and guarded.
 
 ## same-everywhere
 
