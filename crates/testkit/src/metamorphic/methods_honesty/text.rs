@@ -349,6 +349,21 @@ pub(super) fn affirms_any(norm: &str, needles: &[&str]) -> bool {
     false
 }
 
+/// Return `true` if ANY sentence in `norm` affirms ANY phrase in `needles` on ASCII word boundaries without negation.
+#[must_use]
+pub(super) fn affirms_any_word(norm: &str, needles: &[&str]) -> bool {
+    for sentence in split_sentences(norm) {
+        for &needle in needles {
+            if let Some(pos) = find_word(sentence, needle)
+                && !clause_is_negated(sentence, pos)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Return `true` if ANY sentence in `norm` affirms `needle` on word boundaries without negation.
 #[must_use]
 pub(super) fn affirms_word(norm: &str, needle: &str) -> bool {

@@ -743,6 +743,8 @@ fn extract_named_corrections(norm: &str) -> Vec<ExecutedMultiplicity> {
             "fisher exact",
             "dunn 1961",
             "dunn, 1961",
+            "holm 1979",
+            "holm, 1979",
         ] {
             s = s.replace(non_mc, " __masked__ ");
         }
@@ -753,9 +755,18 @@ fn extract_named_corrections(norm: &str) -> Vec<ExecutedMultiplicity> {
             (&["dunnett's t3", "dunnett t3"], ExecutedMultiplicity::DunnettT3),
             (&["games-howell", "games howell"], ExecutedMultiplicity::GamesHowell),
             (&["tamhane's t2", "tamhane t2", "tamhane"], ExecutedMultiplicity::TamhaneT2),
-            (&["benjamini-krieger-yekutieli", "benjamini, krieger", "two-stage bky"], ExecutedMultiplicity::TwoStageBkyFdr),
-            (&["benjamini-yekutieli", "benjamini yekutieli"], ExecutedMultiplicity::BenjaminiYekutieliFdr),
-            (&["benjamini-hochberg", "benjamini hochberg"], ExecutedMultiplicity::BenjaminiHochbergFdr),
+            (
+                &["benjamini-krieger-yekutieli", "benjamini, krieger, & yekutieli", "benjamini, krieger", "two-stage bky"],
+                ExecutedMultiplicity::TwoStageBkyFdr,
+            ),
+            (
+                &["benjamini-yekutieli", "benjamini yekutieli", "benjamini & yekutieli", "benjamini and yekutieli"],
+                ExecutedMultiplicity::BenjaminiYekutieliFdr,
+            ),
+            (
+                &["benjamini-hochberg", "benjamini hochberg", "benjamini & hochberg", "benjamini and hochberg"],
+                ExecutedMultiplicity::BenjaminiHochbergFdr,
+            ),
             (&["newman-keuls", "newman keuls"], ExecutedMultiplicity::NewmanKeuls),
             (&["fisher's unprotected", "fisher's lsd", "fisher lsd", "least significant difference"], ExecutedMultiplicity::Unadjusted),
             (&["unadjusted dunn's", "unadjusted dunn", "uncorrected dunn"], ExecutedMultiplicity::Unadjusted),

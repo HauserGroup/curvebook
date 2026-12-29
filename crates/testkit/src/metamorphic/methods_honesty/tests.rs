@@ -722,3 +722,80 @@ fn refined_negative_controls_and_unicode_or_footnote_edge_cases() {
     let wrong_alpha_unicode = "Analyses used 99% confidence intervals and α=0.05. Kruskal–Wallis H test with Šídák FWER adjustment.";
     assert!(codes(&check_methods_report_honesty(&ow_unicode, wrong_alpha_unicode)).contains(&"alpha_mismatch"));
 }
+
+#[test]
+fn surgical_false_positive_negative_controls_preserve_real_detections() {
+    use curvebook_doc::{LinearRegressionSpec, PValueStackMethod, PValueStackSpec};
+
+    // 1. Unpaired Student's t-test prose ("unpaired Student's t-test") must NOT trigger `pairing_mismatch`
+    //    via substring "paired student's t-test", while genuinely claiming "paired Student's t-test" still triggers it.
+    let unpaired = make_sheet(
+        "r-unpaired-t",
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, compute_effect_sizes: false, ..TwoGroupSpec::default() }),
+    );
+    let honest_unpaired = "Hypothesis testing was two-sided. An unpaired Student's t-test assuming equal population variances was performed.";
+    assert!(check_methods_report_honesty(&unpaired, honest_unpaired).is_empty(), "{:?}", check_methods_report_honesty(&unpaired, honest_unpaired));
+    let dishonest_paired_claim = "Hypothesis testing was two-sided. A paired Student's t-test was performed.";
+    assert!(codes(&check_methods_report_honesty(&unpaired, dishonest_paired_claim)).contains(&"pairing_mismatch"));
+
+    // 2. Citations `(Benjamini & Hochberg 1995)` and `(Holm 1979; Holland & Copenhaver 1987)` must NOT trigger
+    //    spurious `Hochberg` or `Holm-Bonferroni` mismatches, while actually claiming Hochberg/Holm-Bonferroni still triggers it.
+    let mut bh = make_sheet(
+        "r-bh-cite",
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::OrdinaryAnova,
+            compute_effect_sizes: false,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::BenjaminiHochbergFdr, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova)
+        }),
+    );
+    bh.tabs.push(ResultTab {
+        id: "multiple-comparisons".to_owned(),
+        title: "Multiple Comparisons".to_owned(),
+        kind: ResultTabKind::MultipleComparisons,
+        column_headers: vec!["Raw P".to_owned(), "FDR q value".to_owned()],
+        row_labels: vec!["A vs. B".to_owned(), "A vs. C".to_owned()],
+        rows: vec![vec![p_cell(0.01), p_cell(0.02)], vec![p_cell(0.04), p_cell(0.04)]],
+        footnotes: Vec::new(),
+    });
+    let honest_bh = "Group means were compared using ordinary one-way ANOVA assuming homogeneous variances. Multiple comparisons used Benjamini-Hochberg step-up false discovery rate (FDR) control (Benjamini & Hochberg 1995; review: Shaffer 1995) at Q = 0.05.";
+    assert!(check_methods_report_honesty(&bh, honest_bh).is_empty(), "{:?}", check_methods_report_honesty(&bh, honest_bh));
+    let dishonest_bh = "Group means were compared using ordinary one-way ANOVA assuming homogeneous variances. Multiple comparisons used Hochberg step-up FWER correction at alpha = 0.05.";
+    assert!(codes(&check_methods_report_honesty(&bh, dishonest_bh)).contains(&"multiplicity_prose_mismatch"));
+
+    let hs =
+        make_sheet("r-hs-cite", AnalysisKind::PValueStack(PValueStackSpec { method: PValueStackMethod::HolmSidak, threshold: 0.05, column: None }));
+    let honest_hs = "Raw P values were evaluated using the Holm-Sidak procedure (Holm 1979; Holland & Copenhaver 1987; review: Shaffer 1995) to control the family-wise error rate (FWER) at alpha = 0.05.";
+    assert!(check_methods_report_honesty(&hs, honest_hs).is_empty(), "{:?}", check_methods_report_honesty(&hs, honest_hs));
+    let dishonest_hs = "Raw P values were evaluated using the Holm-Bonferroni procedure at alpha = 0.05.";
+    assert!(codes(&check_methods_report_honesty(&hs, dishonest_hs)).contains(&"multiplicity_prose_mismatch"));
+
+    // 3. Curve-fit `fit_auc` diagnostic tab ("Trapezoidal AUC" / "Fitted curve AUC") must NOT trigger ROC `effect_size_omitted: AUC`,
+    //    while real ROC AUC on `roc-summary` still triggers `effect_size_omitted` when omitted.
+    let mut lin = make_sheet("r-lin-auc", AnalysisKind::LinearRegression(LinearRegressionSpec::default()));
+    lin.tabs.push(ResultTab {
+        id: "fit_auc".to_owned(),
+        title: "Area Under Curve".to_owned(),
+        kind: ResultTabKind::Diagnostics,
+        column_headers: vec!["Y".to_owned()],
+        row_labels: vec!["Trapezoidal AUC".to_owned(), "Fitted curve AUC".to_owned()],
+        rows: vec![vec![num_cell(12.5)], vec![num_cell(12.6)]],
+        footnotes: Vec::new(),
+    });
+    let honest_lin = "Ordinary least-squares simple linear regression was fitted with free Y-intercept.";
+    assert!(check_methods_report_honesty(&lin, honest_lin).is_empty(), "{:?}", check_methods_report_honesty(&lin, honest_lin));
+
+    let mut roc = make_sheet("r-roc-auc", AnalysisKind::RocCurve(RocSpec { ci_method: RocCiMethod::DeLong, prespecified_cutpoint: None }));
+    roc.tabs.push(ResultTab {
+        id: "roc-summary".to_owned(),
+        title: "ROC Summary".to_owned(),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec!["AUC".to_owned(), "CI method".to_owned()],
+        row_labels: vec!["Cases".to_owned()],
+        rows: vec![vec![num_cell(0.88), ResultCell::Text("DeLong (1988)".to_owned())]],
+        footnotes: Vec::new(),
+    });
+    let omitting_roc =
+        "Receiver Operating Characteristic analysis computed sensitivity and specificity via DeLong nonparametric variance estimation.";
+    assert!(codes(&check_methods_report_honesty(&roc, omitting_roc)).contains(&"effect_size_omitted"));
+}

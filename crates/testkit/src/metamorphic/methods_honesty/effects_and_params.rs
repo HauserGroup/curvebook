@@ -10,8 +10,8 @@ use curvebook_doc::{
 
 use super::executed_method::{ExecutedRmEstimator, detect_executed_rm_estimator};
 use super::text::{
-    affirms_any, clause_is_negated, extract_alpha_values, extract_confidence_percents, extract_fdr_q_values, find_word, mentions_any, normalize_text,
-    parse_f64_after, parse_unsigned_after, split_sentences,
+    affirms_any, affirms_any_word, clause_is_negated, extract_alpha_values, extract_confidence_percents, extract_fdr_q_values, find_word,
+    mentions_any, normalize_text, parse_f64_after, parse_unsigned_after, split_sentences,
 };
 use crate::metamorphic::runner::CoherenceViolation;
 
@@ -295,7 +295,11 @@ fn effect_key_matches(effect: &EffectSizeSpec, raw: &str) -> bool {
         } else if k == "omega squared" || k == "omega^2" || k == "omega-squared" {
             norm.contains(k) && !norm.contains("partial omega")
         } else if k == "nnt" || k == "irr" || k == "kappa" || k == "auc" {
-            find_word(&norm, k).is_some() && !norm.contains("trapezoidal auc")
+            find_word(&norm, k).is_some()
+                && !norm.contains("trapezoidal auc")
+                && !norm.contains("fitted curve auc")
+                && !norm.contains("net auc")
+                && !norm.contains("curve auc")
         } else {
             norm.contains(k)
         }
@@ -320,6 +324,9 @@ fn sheet_has_finite_effect_size(sheet: &ResultSheet, effect: &EffectSizeSpec) ->
 
 fn sheet_tabs_have_finite_effect_size(sheet: &ResultSheet, effect: &EffectSizeSpec) -> bool {
     for tab in &sheet.tabs {
+        if effect.name == "AUC" && tab.id == "fit_auc" {
+            continue;
+        }
         for (c_idx, header) in tab.column_headers.iter().enumerate() {
             if effect_key_matches(effect, header) && tab.rows.iter().any(|row| row.get(c_idx).is_some_and(cell_is_finite_number)) {
                 return true;
@@ -764,9 +771,10 @@ fn check_pairing_and_checklist_honesty(sheet: &ResultSheet, prose: &str, violati
             }
         }
         DesignPairing::UnpairedIndependent => {
-            // Strip harmless phrases like "paired with", "paired info sheet", and "no repeated-measures matching".
+            // Strip harmless phrases like "paired with", "paired info sheet", and "no repeated-measures matching",
+            // and use word-boundary matching so "paired student's t-test" never matches inside "unpaired student's t-test".
             let cleaned = prose.replace("paired with", "").replace("paired info sheet", "").replace("no repeated-measures matching", "");
-            if affirms_any(
+            if affirms_any_word(
                 &cleaned,
                 &[
                     "paired student's t-test",
