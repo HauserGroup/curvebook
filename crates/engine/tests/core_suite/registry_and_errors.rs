@@ -964,7 +964,7 @@ mod table_schemas_closed {
     #[test]
     fn fa_sec12_07_all_30_table_schemas_closed_and_flatten_commands_reject_unknown_keys() -> TestResult {
         let specs = table::specs();
-        assert_eq!(specs.len(), 42);
+        assert_eq!(specs.len(), 46);
         let ids: BTreeSet<&str> = specs
             .iter()
             .map(|s| {
@@ -972,7 +972,7 @@ mod table_schemas_closed {
                 s.id
             })
             .collect();
-        assert_eq!(ids.len(), 42);
+        assert_eq!(ids.len(), 46);
 
         let mut session = session_with(
             "SEC12-07",

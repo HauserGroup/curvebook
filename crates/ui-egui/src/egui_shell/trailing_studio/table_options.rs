@@ -878,7 +878,7 @@ fn render_grouped_structure_section(
                     meta,
                     half_w,
                     &StudioButtonSpec {
-                        label: tr(locale, "btn.clear"),
+                        label: tr(locale, "cmd.ui.table.clear"),
                         tooltip: tr_or_fallback(locale, "inspector.table.grouped.spacing_clear_tip", "Clear to even row spacing"),
                         selected: false,
                         pick_one: false,
