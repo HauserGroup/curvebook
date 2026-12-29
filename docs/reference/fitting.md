@@ -60,11 +60,13 @@ The solver alternates recomputing Cauchy weights from current residuals and refi
 
 Use ROUT for automatic outlier screening followed by standard parametric inference (SEs, CIs, bands, and model comparisons) on the retained inliers. CurveBook implements the three-stage ROUT procedure (Motulsky & Brown 2006):
 
-1. **Robust Cauchy fit:** Fits the model with robust Cauchy regression to obtain a resistant baseline and computes RSDR from the base-weighted residuals $r_{w,i} = \sqrt{w_i} (y_i - \hat{y}_i)$. Weighting (such as $1/Y^2$) equalizes residual scale before screening.
+1. **Robust Cauchy fit:** Fits the model with robust Cauchy regression to obtain a resistant baseline and computes RSDR from the base-weighted residuals $r_{w,i} = \sqrt{w_i} (y_i - \hat{y}_i)$. Any chosen weighting (such as $1/Y^2$) applies to this fit as well as to the two later stages.
 2. **FDR screening of the extreme tail:** Assigns each residual a two-sided Student-*t* *P* value from $t_i = |r_{w,i}| / \text{RSDR}$. Benjamini–Hochberg (1995) step-up FDR control runs only on the 30% of observations furthest from the curve; the closest ~70% are never tested.
 3. **Least-squares refit:** Refits the retained inliers by ordinary or weighted least squares, starting from the robust Cauchy parameters.
 
 - **FDR threshold and modes:** The false discovery rate $Q$ defaults to 1% ($0 < Q \le 50\%$ in nonlinear regression; univariate column outlier detection allows up to 100%). You can eliminate flagged outliers from the refit, identify and count them without removing them, or turn screening off. Optionally emit a cleaned data tab (without flagged outliers) for downstream analysis.
+- **Weighting differs from the published method:** Motulsky & Brown (2006) leave the robust fit unweighted and apply weights only when screening and refitting. CurveBook weights all three stages. When $Y$ spans a wide range with constant %CV, an unweighted robust fit follows the largest values and can flag good low-$Y$ points. Without weighting, this difference does not arise.
+- **Several low outliers:** Weights computed from observed $Y$ give falsely low points extra influence, so ROUT can miss several of them at once. Compute weights from predicted $Y$ instead.
 - **Too few inliers:** If ROUT flags so many points that no residual degrees of freedom remain, the solver reports insufficient data or a non-converged warning. The diagnostics tab lists the coordinates and *q*-values of flagged outliers; the source [data table](concepts.md#cell-exclusions) is never modified.
 
 ### Optimizer status outcomes
