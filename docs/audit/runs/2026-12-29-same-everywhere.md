@@ -1,8 +1,8 @@
 # 2026-12-29 · same-everywhere
 
-**Now:** step 4 of 6, fixing entry-point parity findings (exports, MCP open/save, UI catalog) · updated 13:16 · deadline 19:52
-**So far:** guard proven (3 of 3 known bugs) · 3 engine findings triaged (F1 fixed, F2 decision, F3 hardened); export/MCP/UI fixes in progress
-**Decisions for you:** 1. Tighten `analyze.run` (`F2`) to reject unknown params (`EmptyParams`) and update 3 tests in `registry_and_errors.rs`/`command_sweep_props.rs` that pin open-map acceptance, or keep it permissive? 2. Align `stats.pca`/`pcr` `parallel_analysis_seed` (`7` in UI tests vs `42` in engine) — which seed wins? 3. Align `stats.clustering` `k_means_k` (`Some(3)` in UI tests vs `None` in engine and `docs/reference/analyses/multivariate.md:93`) — which default wins? 4. Promote batch-only `info.*` single-sheet `sheet_id` auto-fill into `crates/engine/src/cmd/info.rs` so CLI direct & MCP match batch?
+**Now:** step 5 of 6, independent review and blind search · updated 13:20 · deadline 19:52
+**So far:** guard proven (3 of 3 known bugs) · 7 findings verified (6 fixed, 1 left on maintainer decision) · all affected crate tests green
+**Decisions for you:** 1. Tighten `analyze.run` (`F2`) to reject unknown params (`EmptyParams`) and update 3 pinned tests in `registry_and_errors.rs`/`command_sweep_props.rs`, or keep permissive? 2. Align `stats.pca`/`pcr` `parallel_analysis_seed` (`7` in UI tests vs `42` in engine) — which seed wins? 3. Align `stats.clustering` `k_means_k` (`Some(3)` in UI tests vs `None` in engine and `docs/reference/analyses/multivariate.md:93`) — which default wins? 4. Keep MCP/live-control export defaults at `144` DPI + `lzw` (as documented in `docs/reference/graphs.md:183` & `catalog.rs`) or unify all surfaces on `300` DPI + `deflate`? (Also note `docs/reference/graphs.md:182` says MCP `svg_precision` defaults to `2`, while runtime inherits `3`.) 5. Align `transform.select` `target_archetype` across Analyze dialog (`Column`), Engine (`Xy`), and standalone Transform modal (`MultipleVariables`/`Xy`)? 6. Promote batch-only `info.*` single-sheet `sheet_id` auto-fill into `crates/engine/src/cmd/info.rs` so CLI direct & MCP match batch?
 
 ## Log
 - 12:52 Started. Deadline 19:52 CET (7 hours). `origin/main` is `402f78d74` (CI run `52514092556` in progress; latest completed CI run `52510781195` on `9fba667eb` failed). Open run PRs: 1 (`#738`; user specified no limit on PRs). Created worktree `.cb-worktrees/run-2026-12-29-same-everywhere` on branch `bugfix/run-2026-12-29-same-everywhere`.
@@ -12,7 +12,8 @@
   - `350d33f6c` (CB-2083): `2 passed; 4 failed` (0.07s) — caught `math` transform with only `x_transform: "log10"` altering Y from `20` to `1.3010299956639813` (flips to ok on `c77d6cf1f`).
   - `c77d6cf1f` (CB-2111): `3 passed; 3 failed` (0.07s) — caught `bland_altman` ignoring `selected_data_sets: [2, 3]` and analyzing `"A vs. B"` instead of `"C vs. D"` (flips to ok on today's code).
   Pushed branch and opened draft PR #742; moving to Step 4.
-- 13:16 Step 4 (engine): Fixed F1 (`crates/engine/src/cmd/graph/runners/mod.rs` + `graph_presets.rs`, plus 1-line setup fix in `graph_and_layout.rs:485`), added defense-in-depth for F3 (`csv.rs:134-141`), left F2 unfixed (3 pinned tests → Decision #1, recorded as strict expected failure in guard). Expanded `same_everywhere_guard` to 1,039 LOC covering all 7 open-map commands, non-XY `convert_x_time_unit`, and 14 shorthand/full-object pairs. Verified: `same_everywhere_guard` 6/6 ok (0.08s), `graph_defaults` 13/13 ok, `graph_and_layout` 24/24 ok, `curvebook-engine --lib` 164/164 ok, `core_suite` 654/655 ok (only failure `commands_doc_parity::docs_commands_md_matches_engine_registry` on `table.fillSeries`, pre-existing on `origin/main` `402f78d74`).
+- 13:16 Step 4 (engine): Fixed F1 (`crates/engine/src/cmd/graph/runners/mod.rs` + `graph_presets.rs`, plus 1-line setup fix in `graph_and_layout.rs:485`), added defense-in-depth for F3 (`csv.rs:134-141`), left F2 unfixed (3 pinned tests → Decision #1, recorded as strict expected failure in guard). Expanded `same_everywhere_guard` to 1,052 LOC covering all 7 open-map commands, non-XY `convert_x_time_unit`, and 14 shorthand/full-object pairs. Verified: `same_everywhere_guard` 6/6 ok (0.09s), `typed_command_parity` 6/6 ok (0.03s), `graph_defaults` 13/13 ok, `graph_and_layout` 24/24 ok, `curvebook-engine --lib` 164/164 ok, `core_suite` 654/655 ok (only failure `commands_doc_parity::docs_commands_md_matches_engine_registry` on `table.fillSeries`, pre-existing on `origin/main` `402f78d74`).
+- 13:20 Step 4 (exports, MCP open/save, desktop catalog): Fixed F4 (MCP `open_file` format-inapplicable options), F5 (MCP `save_file` `experimental` and foreign `overwrite`), F6 (desktop `analysis_catalog.rs` `transform.simulate` and `fit.nonlinear` sheet defaults), and F7 (shared `ExportOptionApplicability` across MCP `export_file`, live-control `doc.export`, CLI `convert`/`export`, and batch `exports[]`). Verified: `curvebook-engine --lib services::export::tests` 7/7 ok (0.01s), `curvebook-mcp --lib` 101/101 ok, `curvebook-mcp --test mcp_suite` 141/141 ok (0.79s), `curvebook-cli cmd_convert::tests` 18/18 ok (0.02s), `curvebook-cli --test cli_suite convert_and_info` 19/19 ok (0.07s), `curvebook-ui-egui --lib control_io::` 43/43 ok (1.90s), `curvebook-ui-state` 93/93 ok (12.43s). Moving to Step 5 (fresh Reviewer + fresh Blind Searcher).
 
 ## Findings
 
@@ -33,5 +34,29 @@
 - **Location:** `crates/engine/src/cmd/table/import/csv.rs:134-141` (`apply_xy_temporal_x_handling`)
 - **Smallest case:** Outer `exec_import_csv` already rejected `convert_x_time_unit` on non-XY tables, but the inner helper silently returned `Ok(())` if reached on a non-XY table.
 - **State:** fixed (fail-closed `ErrorCode::BadInput` defense-in-depth in `apply_xy_temporal_x_handling`; guarded across 4 non-XY archetypes in `same_everywhere_guard`).
+
+### F4: MCP `open_file` silently ignores format-inapplicable options
+- **Severity:** `P2`
+- **Location:** `crates/mcp/src/formats/open.rs` (`validate_open_file_format_options`)
+- **Smallest case:** Call MCP `open_file` on a `.csv` file with `{ "has_header": false }` or `{ "sheets": ["S1"] }`, or on a `.curvebook`/`.pzfx`/`.prism` file with `{ "delimiter": ";", "sheet_id": "d1" }` — previously succeeded while ignoring those options.
+- **State:** fixed (refuses non-null format-inapplicable options with `ToolCallError::InvalidParams`; guarded by `open_file_refuses_format_inapplicable_options` in `mcp_suite`).
+
+### F5: MCP `save_file` silently ignores `experimental` and foreign-format `overwrite`
+- **Severity:** `P2`
+- **Location:** `crates/mcp/src/formats/save.rs`
+- **Smallest case:** Call MCP `save_file` with `{ "path": "out.curvebook", "experimental": true }` or `{ "path": "out.pzfx", "overwrite": false }` — previously silently ignored both options.
+- **State:** fixed (`experimental` removed from `save_file` allowlist; explicit `overwrite` refused on `.pzfx`/`.prism`/`.cbtemplate`; guarded by `mcp_save_file_refuses_experimental_and_inapplicable_overwrite` in `mcp_suite`).
+
+### F6: Desktop `analysis_catalog` defaults diverge from Engine on `transform.simulate` and `fit.nonlinear`
+- **Severity:** `P2`
+- **Location:** `crates/ui-state/src/dialogs_canvas/analysis_catalog.rs` (`default_analysis_kind_for_id`, `default_analysis_kind_for_sheet`)
+- **Smallest case:** Default `transform.simulate` from Analyze dialog created 24 rows + 4PL params + Gaussian noise (`sd: 4.0`), whereas Engine and standalone Transform modal default to 13 rows + empty params + no noise; `fit.nonlinear` hardcoded `"log_agonist_vs_response_4pl"` instead of inspecting sheet X values like Engine.
+- **State:** fixed (aligned both to Engine defaults; guarded by `transform_simulate_and_fit_nonlinear_sheet_defaults_match_engine` in `curvebook-ui-state`).
+
+### F7: Export entry points silently ignore format-inapplicable options across MCP, CLI, batch, and live-control
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/services/export/options.rs` (`ExportOptionApplicability`), `crates/mcp/src/formats/export.rs`, `crates/ui-egui/src/control_io/export_clipboard.rs`, `apps/curvebook-cli/src/cmd_convert.rs`, `apps/curvebook-cli/src/cmd_run_batch/manifest.rs`
+- **Smallest case:** Pass `jpeg_quality: 80` to PNG export, `svg_precision: 2` to PDF export, or `dpi: 300` to CSV/PZFX export via MCP `export_file`, live-control `doc.export`, CLI `export`/`convert`, or batch `exports[]` — previously silently ignored.
+- **State:** fixed (shared `ExportOptionApplicability::validate` enforcing all 19 options across all 4 entry points; guarded by 4 regression tests across `curvebook-engine`, `curvebook-mcp`, `curvebook-cli`, and `curvebook-ui-egui`).
 
 ## Final report

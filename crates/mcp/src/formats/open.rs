@@ -65,6 +65,7 @@ pub(crate) fn handle_open_file(state: &mut McpServerState, args: &Map<String, Va
         Err(err) => return Err(ToolCallError::InvalidParams(err.message().to_owned())),
     };
     let format_id = importer.descriptor().id;
+    validate_open_file_format_options(format_id, args)?;
     let import_opts = build_import_options(&resolved_path, format_id, args)?;
 
     if list_sheets_only && format_id != "xlsx" {
@@ -316,6 +317,47 @@ fn build_csv_import_params(
         map.insert(String::from("decimal_separator"), json!(csv_opts.decimal_separator.to_string()));
     }
     Ok(Value::Object(map))
+}
+
+fn validate_open_file_format_options(format_id: &str, args: &Map<String, Value>) -> Result<(), ToolCallError> {
+    let has_arg = |key: &str| args.get(key).is_some_and(|v| !v.is_null());
+
+    if format_id != "xlsx" {
+        for key in ["sheets", "sheet_indices", "has_header", "header_rows", "has_row_titles"] {
+            if has_arg(key) {
+                let hint = if matches!(format_id, "csv" | "tsv") && matches!(key, "has_header" | "header_rows" | "has_row_titles") {
+                    "; use `run_command` (`table.importCsv`) for custom CSV/TSV header or row-title options"
+                } else {
+                    ""
+                };
+                return Err(ToolCallError::InvalidParams(format!(
+                    "`{key}` is only supported for `.xlsx` workbooks (got `{format_id}`){hint}"
+                )));
+            }
+        }
+    }
+
+    if !matches!(format_id, "csv" | "tsv") {
+        for key in ["delimiter", "sheet_id"] {
+            if has_arg(key) {
+                return Err(ToolCallError::InvalidParams(format!(
+                    "`{key}` is only supported for `.csv` and `.tsv` imports (got `{format_id}`)"
+                )));
+            }
+        }
+    }
+
+    if !matches!(format_id, "csv" | "tsv" | "xlsx") {
+        for key in ["target_kind", "subcolumn_mode"] {
+            if has_arg(key) {
+                return Err(ToolCallError::InvalidParams(format!(
+                    "`{key}` is only supported for `.csv`, `.tsv`, and `.xlsx` imports (got `{format_id}`)"
+                )));
+            }
+        }
+    }
+
+    Ok(())
 }
 
 fn build_import_options(path: &Path, format_id: &str, args: &Map<String, Value>) -> Result<ImportOptions, ToolCallError> {

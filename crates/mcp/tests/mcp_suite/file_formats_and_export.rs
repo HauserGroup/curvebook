@@ -587,6 +587,82 @@ fn open_file_explicit_delimiter_decimal_comma_title_policy_and_import_warnings()
     Ok(())
 }
 
+#[test]
+fn open_file_refuses_format_inapplicable_options() -> Result<(), String> {
+    let dir = TempDir::new("open-file-inapplicable")?;
+    let mut state = McpServerState::new();
+
+    let csv_path = dir.child("data.csv");
+    fs::write(&csv_path, "X,Y\n1,2\n3,4\n").map_err(|e| e.to_string())?;
+    call_ok_json(&mut state, "open_file", json!({ "path": csv_path.display().to_string() }))?;
+
+    let proj_path = dir.child("study.curvebook");
+    call_ok_json(&mut state, "save_file", json!({ "path": proj_path.display().to_string() }))?;
+    let tpl_path = dir.child("study.cbtemplate");
+    call_ok_json(&mut state, "save_file", json!({ "path": tpl_path.display().to_string() }))?;
+    let pzfx_path = dir.child("study.pzfx");
+    call_ok_json(&mut state, "save_file", json!({ "path": pzfx_path.display().to_string() }))?;
+    let prism_path = dir.child("study.prism");
+    call_ok_json(&mut state, "save_file", json!({ "path": prism_path.display().to_string() }))?;
+
+    let xlsx_path = dir.child("book.xlsx");
+    let mut zip = curvebook_format::ZipWriter::new();
+    zip.add_file(
+        "xl/workbook.xml",
+        b"<?xml version=\"1.0\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"S1\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>".to_vec(),
+    )
+    .map_err(|e| e.to_string())?;
+    zip.add_file(
+        "xl/_rels/workbook.xml.rels",
+        b"<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>".to_vec(),
+    )
+    .map_err(|e| e.to_string())?;
+    zip.add_file(
+        "xl/worksheets/sheet1.xml",
+        b"<?xml version=\"1.0\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c></row></sheetData></worksheet>".to_vec(),
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(&xlsx_path, zip.finish().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+
+    let csv_s = csv_path.display().to_string();
+    let xlsx_s = xlsx_path.display().to_string();
+    let proj_s = proj_path.display().to_string();
+    let tpl_s = tpl_path.display().to_string();
+    let pzfx_s = pzfx_path.display().to_string();
+    let prism_s = prism_path.display().to_string();
+
+    let rejected = [
+        ("csv_sheets", json!({ "path": csv_s, "sheets": ["S1"] })),
+        ("csv_sheet_indices", json!({ "path": csv_s, "sheet_indices": [0] })),
+        ("csv_has_header", json!({ "path": csv_s, "has_header": false })),
+        ("csv_header_rows", json!({ "path": csv_s, "header_rows": 2 })),
+        ("csv_has_row_titles", json!({ "path": csv_s, "has_row_titles": true })),
+        ("xlsx_delimiter", json!({ "path": xlsx_s, "delimiter": ";" })),
+        ("xlsx_sheet_id", json!({ "path": xlsx_s, "sheet_id": "s1" })),
+        ("curvebook_delimiter", json!({ "path": proj_s, "delimiter": "," })),
+        ("curvebook_target_kind", json!({ "path": proj_s, "target_kind": "xy" })),
+        ("curvebook_subcolumn_mode", json!({ "path": proj_s, "subcolumn_mode": "single" })),
+        ("curvebook_sheet_id", json!({ "path": proj_s, "sheet_id": "s1" })),
+        ("curvebook_has_header", json!({ "path": proj_s, "has_header": true })),
+        ("cbtemplate_target_kind", json!({ "path": tpl_s, "target_kind": "column" })),
+        ("pzfx_sheets", json!({ "path": pzfx_s, "sheets": ["S1"] })),
+        ("pzfx_target_kind", json!({ "path": pzfx_s, "target_kind": "xy" })),
+        ("prism_subcolumn_mode", json!({ "path": prism_s, "subcolumn_mode": "mean_sd" })),
+        ("prism_has_row_titles", json!({ "path": prism_s, "has_row_titles": true })),
+    ];
+    for (label, args) in rejected {
+        let res = call_tool(&mut state, "open_file", args);
+        assert!(
+            matches!(res, Err(curvebook_mcp::ToolCallError::InvalidParams(_))),
+            "{label}: expected InvalidParams for inapplicable open_file option, got {res:?}"
+        );
+    }
+
+    // Explicit `null` for an inapplicable optional field stays ignored (treated as absent).
+    call_ok_json(&mut state, "open_file", json!({ "path": proj_path.display().to_string(), "delimiter": null, "sheets": null }))?;
+    Ok(())
+}
+
 fn export_graph(state: &mut McpServerState, format: &str) -> ToolCallResult {
     call_tool(state, "export", json!({ "format": format, "sheet_id": "g" })).unwrap_or_else(|e| panic!("export {format}: {e:?}"))
 }
@@ -1271,5 +1347,61 @@ fn foreign_project_export_enforces_inline_budget_in_live_and_headless_modes() ->
     assert_eq!(disk_res["exported"], true);
     assert!(disk_res["bytes_written"].as_u64().unwrap_or(0) > curvebook_mcp::MAX_INLINE_EXPORT_BYTES as u64);
     assert!(dir.child("big.pzfx").is_file());
+    Ok(())
+}
+
+#[test]
+fn mcp_export_refuses_inapplicable_format_options_across_formats() -> TestResult {
+    let mut state = McpServerState::new();
+    call_ok_json(&mut state, "run_command", json!({ "command_id": "sheet.createData", "params": { "sheet_id": "d1", "title": "D1", "kind": "xy", "rows": 2, "cols": 1 } }))?;
+    call_ok_json(&mut state, "run_command", json!({ "command_id": "graph.create", "params": { "sheet_id": "g1", "data_sheet_id": "d1", "title": "G1" } }))?;
+
+    let cases = [
+        ("svg", Some("g1"), "jpeg_quality", json!(85)),
+        ("svg", Some("g1"), "dpi", json!(300)),
+        ("svg", Some("g1"), "tiff_compression", json!("deflate")),
+        ("svg", Some("g1"), "pdf_color_space", json!("cmyk")),
+        ("svg", Some("g1"), "csv_delimiter", json!(";")),
+        ("png", Some("g1"), "svg_precision", json!(4)),
+        ("png", Some("g1"), "svg_outline_text", json!(true)),
+        ("png", Some("g1"), "pdf_version", json!("1.4")),
+        ("png", Some("g1"), "all_graphs", json!(true)),
+        ("png", Some("g1"), "pretty", json!(false)),
+        ("pdf", Some("g1"), "width_px", json!(640)),
+        ("pdf", Some("g1"), "height_px", json!(480)),
+        ("pdf", Some("g1"), "tidy", json!(true)),
+        ("csv", Some("d1"), "pdf_outline_text", json!(true)),
+        ("json", Some("d1"), "tab_id", json!("summary")),
+        ("pzfx", None, "dpi", json!(300)),
+        ("prism", None, "jpeg_quality", json!(90)),
+    ];
+
+    for (fmt, sheet_id, opt, val) in cases {
+        let mut args = json!({ "format": fmt });
+        if let Some(obj) = args.as_object_mut() {
+            if let Some(sid) = sheet_id {
+                obj.insert(String::from("sheet_id"), json!(sid));
+            }
+            obj.insert(opt.to_owned(), val);
+        }
+        let err = call_tool(&mut state, "export_file", args).expect_err(&format!("MCP export_file {fmt} with {opt} must fail"));
+        assert!(
+            matches!(err, curvebook_mcp::ToolCallError::InvalidParams(ref msg) if msg.contains(opt)),
+            "{fmt}/{opt}: expected InvalidParams mentioning `{opt}`, got {err:?}"
+        );
+    }
+
+    // Live-attach `export_file` must forward only format-applicable params to `doc.export`.
+    let mut live = McpServerState::with_control_port(49879)?.with_control_handler(|method, params| {
+        assert_eq!(method, "doc.export");
+        assert_eq!(params.get("format"), Some(&json!("svg")));
+        assert!(params.get("dpi").is_none(), "live SVG forward must not include dpi: {params}");
+        assert!(params.get("tiff_compression").is_none(), "live SVG forward must not include tiff_compression: {params}");
+        assert!(params.get("pdf_version").is_none(), "live SVG forward must not include pdf_version: {params}");
+        assert!(params.get("tidy").is_none(), "live SVG forward must not include tidy: {params}");
+        Ok(json!({ "sheet_id": "g1", "data_base64": "PHN2Zz48L3N2Zz4=" }))
+    });
+    let ok = call_tool(&mut live, "export_file", json!({ "format": "svg", "sheet_id": "g1" })).map_err(|e| format!("live svg: {e:?}"))?;
+    assert!(!ok.is_error, "live svg export failed: {:?}", ok.structured_content);
     Ok(())
 }

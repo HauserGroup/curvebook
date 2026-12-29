@@ -4,9 +4,9 @@ use std::path::Path;
 
 use curvebook_doc::{ErrorCode, ProjectDocument, SheetId, SheetSection};
 use curvebook_engine::services::{
-    DEFAULT_PREVIEW_DPI, DocumentExportFormat, ExportArtifactFormat, ExportArtifactRequest, ExportOptionsSpec, ExportTarget,
-    compile_visual_scene_for_sheet_with_typography, export_document_artifact, load_validated_ttf_font, parse_csv_delimiter_opt, parse_dpi,
-    parse_pdf_color_space, parse_pdf_version, parse_tiff_compression, resolve_tidy_flag,
+    DEFAULT_PREVIEW_DPI, DocumentExportFormat, ExportArtifactFormat, ExportArtifactRequest, ExportOptionApplicability, ExportOptionsSpec,
+    ExportTarget, compile_visual_scene_for_sheet_with_typography, export_document_artifact, load_validated_ttf_font, parse_csv_delimiter_opt,
+    parse_dpi, parse_dpi_opt, parse_pdf_color_space, parse_pdf_version, parse_tiff_compression, resolve_tidy_flag,
 };
 use curvebook_engine::{EngineError, Session, WriteTargetKind};
 use curvebook_pdf::{PdfColorSpace, PdfExportOptions, PdfVersion};
@@ -204,16 +204,6 @@ pub(super) fn handle_doc_export(app: &UiApp, params: &Value) -> Result<Value, Co
         .transpose()?;
 
     let opt_ttf_font = opt_non_empty_str_param(params, &["ttf_font"])?;
-    if opt_ttf_font.is_some() && format != DocumentExportFormat::Pdf {
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
-            format!("`ttf_font` is not supported for `{}` exports; only `pdf` exports support embedded TrueType fonts", format.as_str()),
-        )
-        .with_details(json!({ "pointer": "/ttf_font", "format": format.as_str() }))
-        .with_remediation("Omit `ttf_font` or export as `pdf`.")
-        .into());
-    }
-
     let tab_id = opt_non_empty_str_param(params, &["tab_id", "tabId"])?;
     let require_section = opt_non_empty_str_param(params, &["require_section"])?;
     let mut spec = ExportOptionsSpec::new(format);
@@ -234,52 +224,68 @@ pub(super) fn handle_doc_export(app: &UiApp, params: &Value) -> Result<Value, Co
             }
         }
     }
-    spec.pretty = opt_bool_param(params, &["pretty"])?.unwrap_or(true);
-    spec.tidy = resolve_tidy_flag(opt_bool_param(params, &["tidy"])?, tab_id)?;
-    spec.tab_id = tab_id.map(str::to_owned);
-    spec.csv_options = parse_csv_delimiter_opt(opt_str_param(params, &["csv_delimiter"])?, "csv_delimiter")?;
-    spec.svg_precision = opt_u16_bounded_param(params, "svg_precision", 1, 8)?
+    let pretty_opt = opt_bool_param(params, &["pretty"])?;
+    let tidy_opt = opt_bool_param(params, &["tidy"])?;
+    let csv_delim_opt = opt_str_param(params, &["csv_delimiter"])?;
+    let csv_options = parse_csv_delimiter_opt(csv_delim_opt, "csv_delimiter")?;
+    let svg_precision = opt_u16_bounded_param(params, "svg_precision", 1, 8)?
         .map(|p| u8::try_from(p).map_err(|_| ControlCallError::from("svg_precision out of range")))
         .transpose()?;
-    spec.svg_outline_text = opt_bool_param(params, &["svg_outline_text"])?.unwrap_or(false);
-    spec.pdf_color_space =
-        opt_non_empty_str_param(params, &["pdf_color_space", "color_space"])?.map(parse_pdf_color_space).transpose()?.unwrap_or(PdfColorSpace::Srgb);
-    spec.pdf_version = opt_non_empty_str_param(params, &["pdf_version"])?.map(parse_pdf_version).transpose()?.unwrap_or(PdfVersion::Pdf17);
-    spec.pdf_outline_text = opt_bool_param(params, &["pdf_outline_text"])?.unwrap_or(false);
-    spec.all_graphs = opt_bool_param(params, &["all_graphs", "all"])?.unwrap_or(false);
-    spec.dpi = Some(parse_dpi(params.get("dpi"), DEFAULT_PREVIEW_DPI)?);
-    spec.width_px = opt_u32_bounded_param(params, "width_px", 1, MAX_CAPPED_RASTER_DIM_PX)?;
-    spec.height_px = opt_u32_bounded_param(params, "height_px", 1, MAX_CAPPED_RASTER_DIM_PX)?;
-    spec.tiff_compression =
-        opt_non_empty_str_param(params, &["tiff_compression"])?.map(parse_tiff_compression).transpose()?.unwrap_or(TiffCompression::Lzw);
+    let svg_outline_text = opt_bool_param(params, &["svg_outline_text"])?.unwrap_or(false);
+    let pdf_color_space_opt = opt_non_empty_str_param(params, &["pdf_color_space", "color_space"])?.map(parse_pdf_color_space).transpose()?;
+    let pdf_version_opt = opt_non_empty_str_param(params, &["pdf_version"])?.map(parse_pdf_version).transpose()?;
+    let pdf_outline_text = opt_bool_param(params, &["pdf_outline_text"])?.unwrap_or(false);
+    let all_graphs = opt_bool_param(params, &["all_graphs", "all"])?.unwrap_or(false);
+    let dpi_opt = parse_dpi_opt(params.get("dpi"))?;
+    let width_px = opt_u32_bounded_param(params, "width_px", 1, MAX_CAPPED_RASTER_DIM_PX)?;
+    let height_px = opt_u32_bounded_param(params, "height_px", 1, MAX_CAPPED_RASTER_DIM_PX)?;
+    let tiff_compression_opt = opt_non_empty_str_param(params, &["tiff_compression"])?.map(parse_tiff_compression).transpose()?;
     let transparent_bg = opt_bool_param(params, &["transparent_bg"])?.unwrap_or(false);
-    if transparent_bg && !matches!(format, DocumentExportFormat::Svg | DocumentExportFormat::Png | DocumentExportFormat::Tiff) {
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
-            format!(
-                "`transparent_bg: true` is not supported for `{}` exports; only `svg`, `png`, and `tiff` support transparent canvas backgrounds",
-                format.as_str()
-            ),
-        )
-        .with_details(json!({ "pointer": "/transparent_bg", "format": format.as_str() }))
-        .with_remediation("Omit `transparent_bg`, pass `transparent_bg: false`, or export as `svg`, `png`, or `tiff`.")
-        .into());
-    }
-    spec.transparent_bg = transparent_bg;
     let grayscale = opt_bool_param(params, &["grayscale"])?.unwrap_or(false);
-    if grayscale && !matches!(format, DocumentExportFormat::Png | DocumentExportFormat::Tiff | DocumentExportFormat::Jpg) {
-        return Err(EngineError::with_code(
-            ErrorCode::BadInput,
-            format!("`grayscale: true` is not supported for `{}` exports; only `png`, `tiff`, and `jpg` support raster grayscale", format.as_str()),
-        )
-        .with_details(json!({ "pointer": "/grayscale", "format": format.as_str() }))
-        .with_remediation("Omit `grayscale`, pass `grayscale: false`, or export as `png`, `tiff`, or `jpg`.")
-        .into());
-    }
-    spec.grayscale = grayscale;
-    spec.jpeg_quality = opt_u16_bounded_param(params, "jpeg_quality", 1, 100)?
+    let jpeg_quality = opt_u16_bounded_param(params, "jpeg_quality", 1, 100)?
         .map(|q| u8::try_from(q).map_err(|_| ControlCallError::from("jpeg_quality out of range")))
         .transpose()?;
+
+    ExportOptionApplicability {
+        transparent_bg,
+        grayscale,
+        jpeg_quality: jpeg_quality.is_some(),
+        tiff_compression: tiff_compression_opt.is_some(),
+        dpi: dpi_opt.is_some(),
+        width_px: width_px.is_some(),
+        height_px: height_px.is_some(),
+        svg_precision: svg_precision.is_some(),
+        svg_outline_text,
+        pdf_color_space: pdf_color_space_opt.is_some(),
+        pdf_version: pdf_version_opt.is_some(),
+        pdf_outline_text,
+        ttf_font: opt_ttf_font.is_some(),
+        all_graphs,
+        csv_delimiter: csv_delim_opt.is_some(),
+        tidy: tidy_opt.is_some(),
+        tab_id: tab_id.is_some(),
+        tab_index: false,
+        pretty: pretty_opt.is_some(),
+    }
+    .validate(Some(format), format.as_str())?;
+
+    spec.pretty = pretty_opt.unwrap_or(true);
+    spec.tidy = resolve_tidy_flag(tidy_opt, tab_id)?;
+    spec.tab_id = tab_id.map(str::to_owned);
+    spec.csv_options = csv_options;
+    spec.svg_precision = svg_precision;
+    spec.svg_outline_text = svg_outline_text;
+    spec.pdf_color_space = pdf_color_space_opt.unwrap_or(PdfColorSpace::Srgb);
+    spec.pdf_version = pdf_version_opt.unwrap_or(PdfVersion::Pdf17);
+    spec.pdf_outline_text = pdf_outline_text;
+    spec.all_graphs = all_graphs;
+    spec.dpi = Some(dpi_opt.unwrap_or(DEFAULT_PREVIEW_DPI));
+    spec.width_px = width_px;
+    spec.height_px = height_px;
+    spec.tiff_compression = tiff_compression_opt.unwrap_or(TiffCompression::Lzw);
+    spec.transparent_bg = transparent_bg;
+    spec.grayscale = grayscale;
+    spec.jpeg_quality = jpeg_quality;
     spec.embedded_ttf_font = if format == DocumentExportFormat::Pdf {
         opt_ttf_font.map(|raw| load_validated_ttf_font(app.session().path_policy(), raw)).transpose()?
     } else {
@@ -442,5 +448,47 @@ mod tests {
             .expect_err("ttf_font on svg must fail with BadInput");
         assert_eq!(err.detail.as_ref().and_then(|d| d.get("code")), Some(&json!(ErrorCode::BadInput)));
         assert_eq!(err.detail.as_ref().and_then(|d| d.get("details")).and_then(|d| d.get("pointer")), Some(&json!("/ttf_font")));
+    }
+
+    #[test]
+    fn doc_export_refuses_inapplicable_format_options_with_bad_input() {
+        let mut app = UiApp::new();
+        app.execute_command("sheet.createData", json!({ "sheet_id": "d1", "title": "D1", "kind": "xy", "rows": 2, "cols": 1 })).expect("create data");
+        app.execute_command("graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "d1", "title": "G1" })).expect("create graph");
+
+        let cases = [
+            ("svg", "g1", "jpeg_quality", json!(85)),
+            ("svg", "g1", "dpi", json!(300)),
+            ("svg", "g1", "tiff_compression", json!("deflate")),
+            ("svg", "g1", "pdf_color_space", json!("cmyk")),
+            ("svg", "g1", "csv_delimiter", json!(";")),
+            ("png", "g1", "svg_precision", json!(4)),
+            ("png", "g1", "svg_outline_text", json!(true)),
+            ("png", "g1", "pdf_version", json!("1.4")),
+            ("png", "g1", "all_graphs", json!(true)),
+            ("png", "g1", "pretty", json!(false)),
+            ("pdf", "g1", "width_px", json!(640)),
+            ("pdf", "g1", "height_px", json!(480)),
+            ("pdf", "g1", "tidy", json!(true)),
+            ("csv", "d1", "pdf_outline_text", json!(true)),
+            ("json", "d1", "tab_id", json!("summary")),
+        ];
+        for (fmt, sheet_id, opt, val) in cases {
+            let mut params = json!({ "format": fmt, "sheet_id": sheet_id });
+            if let Some(obj) = params.as_object_mut() {
+                obj.insert(opt.to_owned(), val);
+            }
+            let err = match handle_doc_export(&app, &params) {
+                Err(e) => e,
+                Ok(v) => panic!("{opt} on {fmt} must fail with BadInput, got {v}"),
+            };
+            assert_eq!(err.detail.as_ref().and_then(|d| d.get("code")), Some(&json!(ErrorCode::BadInput)), "{fmt}/{opt}: {}", err.message);
+            assert_eq!(
+                err.detail.as_ref().and_then(|d| d.get("details")).and_then(|d| d.get("pointer")),
+                Some(&json!(format!("/{opt}"))),
+                "{fmt}/{opt}: {}",
+                err.message
+            );
+        }
     }
 }

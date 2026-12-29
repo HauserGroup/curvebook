@@ -355,3 +355,51 @@ fn mcp_open_file_and_import_archive_recompute_promoted_analyses_and_surface_warn
         assert!(warns.iter().any(|w| w["kind"] == json!("AnalysisRecomputeFallback")), "{label}: {warns:?}");
     }
 }
+
+#[test]
+fn mcp_save_file_refuses_experimental_and_inapplicable_overwrite() {
+    let dir = TempDir::new_canonical("mcp-save-inapplicable").unwrap();
+    let ExportFixture { mut state, .. } = ExportFixture::workdir_study(&dir).unwrap();
+
+    run_tool_cases(
+        &mut state,
+        &[
+            ToolCallCase {
+                label: "save_curvebook_experimental",
+                tool: "save_file",
+                args: json!({ "path": "out.curvebook", "experimental": true }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "save_prism_experimental",
+                tool: "save_file",
+                args: json!({ "path": "out.prism", "experimental": true }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "save_pzfx_overwrite",
+                tool: "save_file",
+                args: json!({ "path": "out.pzfx", "overwrite": true }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "save_prism_overwrite",
+                tool: "save_file",
+                args: json!({ "path": "out.prism", "overwrite": false }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+            ToolCallCase {
+                label: "save_cbtemplate_overwrite",
+                tool: "save_file",
+                args: json!({ "path": "out.cbtemplate", "overwrite": true }),
+                expect: ToolExpect::InvalidParams,
+                check: noop_check,
+            },
+        ],
+    )
+    .unwrap();
+}

@@ -13,7 +13,7 @@ use super::{
 };
 use crate::cmd_convert::{
     AdvancedExportOptions, MAX_RASTER_DPI, MIN_RASTER_DPI, detect_export_format_from_path_with_policy, parse_export_format, parse_pdf_color_space,
-    parse_pdf_version, parse_tiff_compression,
+    parse_pdf_version, parse_tiff_compression, validate_cli_export_option_applicability,
 };
 use crate::error::CliError;
 use crate::sandbox::PathResolver;
@@ -238,7 +238,8 @@ fn parse_single_export_entry(idx: usize, item: &Value, resolver: &PathResolver) 
     let pretty = parse_export_pretty(idx, obj.get("pretty"))?;
     let experimental = parse_export_experimental(idx, obj.get("experimental"))?;
     let tab_index = parse_export_tab_index(idx, obj.get("tab_index").or_else(|| obj.get("tabIndex")))?;
-    let pdf_version = parse_export_pdf_version(idx, obj.get("pdf_version").or_else(|| obj.get("pdfVersion")))?;
+    let pdf_version_val = obj.get("pdf_version").or_else(|| obj.get("pdfVersion"));
+    let pdf_version = parse_export_pdf_version(idx, pdf_version_val)?;
     let ttf_font_path = parse_export_ttf_font(idx, obj.get("ttf_font").or_else(|| obj.get("ttfFont")), resolver)?;
     let advanced = AdvancedExportOptions {
         transparent_bg: parse_export_bool_default(idx, "transparent_bg", obj.get("transparent_bg"), false)?,
@@ -253,7 +254,11 @@ fn parse_single_export_entry(idx: usize, item: &Value, resolver: &PathResolver) 
         pdf_outline_text: parse_export_bool_default(idx, "pdf_outline_text", obj.get("pdf_outline_text"), false)?,
         tidy: parse_export_opt_bool(idx, "tidy", obj.get("tidy"))?,
         strict: parse_export_bool_default(idx, "strict", obj.get("strict"), false)?,
+        pdf_version_explicit: pdf_version_val.is_some_and(|v| !v.is_null()),
+        pretty_explicit: obj.get("pretty").is_some_and(|v| !v.is_null()),
     };
+    validate_cli_export_option_applicability(format, dpi, pretty, tab_index, pdf_version, ttf_font_path.is_some(), &advanced)
+        .map_err(cli_error_as_schema)?;
 
     Ok(BatchExportSpec {
         out_path,

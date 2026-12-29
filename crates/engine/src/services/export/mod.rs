@@ -27,9 +27,9 @@ mod tests;
 pub use ooxml::{export_docx_artifact, export_pptx_artifact};
 use ooxml::{export_docx_artifact_with_typography, export_pptx_artifact_with_typography};
 pub use options::{
-    ExportOptionsSpec, load_validated_ttf_font, load_validated_ttf_font_bytes, ooxml_vector_format_str, parse_csv_delimiter_opt,
-    parse_docx_methods_scope, parse_dpi, parse_dpi_opt, parse_dpi_str, parse_ooxml_vector_format, parse_pdf_color_space, parse_pdf_version,
-    parse_pptx_slide_size, parse_tiff_compression, pdf_color_space_str, pdf_version_str, pptx_slide_size_str, resolve_tidy_flag,
+    ExportOptionApplicability, ExportOptionsSpec, load_validated_ttf_font, load_validated_ttf_font_bytes, ooxml_vector_format_str,
+    parse_csv_delimiter_opt, parse_docx_methods_scope, parse_dpi, parse_dpi_opt, parse_dpi_str, parse_ooxml_vector_format, parse_pdf_color_space,
+    parse_pdf_version, parse_pptx_slide_size, parse_tiff_compression, pdf_color_space_str, pdf_version_str, pptx_slide_size_str, resolve_tidy_flag,
     tiff_compression_str, validate_dpi, validate_ttf_font_bytes,
 };
 use pdf::{PdfExportParams, export_pdf_artifact};

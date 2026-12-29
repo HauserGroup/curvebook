@@ -853,7 +853,7 @@ fn fa_sec21_04_live_report_import_uses_path_for_prism_and_pzfx() {
         &mut live_state,
         1,
         "open_file",
-        json!({ "path": pzfx_path.display().to_string(), "sheet_id": "custom_pzfx", "append": true }),
+        json!({ "path": pzfx_path.display().to_string(), "append": true }),
     ));
     let _ = result_payload_json(&call_tool_json(&mut live_state, 2, "open_file", json!({ "path": archive_file.display().to_string() })));
 
