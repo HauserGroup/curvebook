@@ -29,6 +29,7 @@ pub(in crate::solver) struct CurveOverlayContext<'a> {
     pub(in crate::solver) ds_local_idx: usize,
     pub(in crate::solver) cov_unscaled: Option<&'a DenseMatrix>,
     pub(in crate::solver) sigma: f64,
+    pub(in crate::solver) weight_scale: f64,
     pub(in crate::solver) t_crit: f64,
     pub(in crate::solver) converged: bool,
     pub(in crate::solver) ambiguous: bool,
@@ -225,7 +226,8 @@ pub(in crate::solver) fn build_curve_overlay(ctx: &CurveOverlayContext<'_>) -> F
                         let se_p = (y.max(0.0) + ctx.sigma * ctx.sigma * quad).sqrt();
                         (Some(y - ctx.t_crit * se_p), Some(y + ctx.t_crit * se_p))
                     } else if let Some(inv_w) = new_observation_inv_weight(ctx.solver.weighting, x, y, has_explicit_weights) {
-                        let se_p = ctx.sigma * (inv_w + quad).sqrt();
+                        let inv_w_s = (inv_w / ctx.weight_scale) / ctx.weight_scale;
+                        let se_p = ctx.sigma * (inv_w_s + quad).sqrt();
                         (
                             (y - ctx.t_crit * se_p).is_finite().then_some(y - ctx.t_crit * se_p),
                             (y + ctx.t_crit * se_p).is_finite().then_some(y + ctx.t_crit * se_p),
@@ -680,6 +682,7 @@ pub(in crate::solver) struct InterpolateCtx<'a> {
     pub(in crate::solver) ds_local_idx: usize,
     pub(in crate::solver) cov_unscaled: Option<&'a DenseMatrix>,
     pub(in crate::solver) sigma: f64,
+    pub(in crate::solver) weight_scale: f64,
     pub(in crate::solver) t_crit: f64,
     pub(in crate::solver) inference_availability: InferenceAvailability,
     pub(in crate::solver) solver: &'a SolverConfig,
@@ -691,7 +694,20 @@ pub(in crate::solver) struct InterpolateCtx<'a> {
 /// - `ci_lower..ci_upper`: inverse **mean-response** confidence interval (treats `y_target` as exact)
 /// - `pred_lower..pred_upper`: inverse **calibration / prediction** interval (includes new-observation error variance, Seber & Wild 1989).
 pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: InverseTarget) -> InterpolatedUnknown {
-    let InterpolateCtx { model, layout, theta: _, ds_params, ds, ds_local_idx, cov_unscaled, sigma, t_crit, inference_availability, solver } = *ctx;
+    let InterpolateCtx {
+        model,
+        layout,
+        theta: _,
+        ds_params,
+        ds,
+        ds_local_idx,
+        cov_unscaled,
+        sigma,
+        weight_scale,
+        t_crit,
+        inference_availability,
+        solver,
+    } = *ctx;
     let (row, replicate_subcolumn) = match target.response {
         UnknownResponse::Single((row, _)) => (row, None),
         UnknownResponse::Replicate { row, subcol, .. } => (row, Some(subcol)),
@@ -816,7 +832,8 @@ pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: 
                     let Some(inv_w_raw) = new_observation_inv_weight(solver.weighting, x, y, has_explicit_weights) else {
                         return f64::NAN;
                     };
-                    sigma * (inv_w_raw / observations + quad).sqrt()
+                    let inv_w_s = (inv_w_raw / weight_scale) / weight_scale;
+                    sigma * (inv_w_s / observations + quad).sqrt()
                 };
                 (y - t_crit * se_p) - y_target
             };
@@ -830,7 +847,8 @@ pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: 
                     let Some(inv_w_raw) = new_observation_inv_weight(solver.weighting, x, y, has_explicit_weights) else {
                         return f64::NAN;
                     };
-                    sigma * (inv_w_raw / observations + quad).sqrt()
+                    let inv_w_s = (inv_w_raw / weight_scale) / weight_scale;
+                    sigma * (inv_w_s / observations + quad).sqrt()
                 };
                 (y + t_crit * se_p) - y_target
             };
@@ -875,7 +893,20 @@ pub(in crate::solver) fn interpolate_x_from_y(ctx: &InterpolateCtx<'_>, target: 
 /// Predict `Y` at `x_val` with both the pointwise delta-method mean-response confidence interval
 /// (Bates & Watts 1988) and the single-observation prediction interval.
 pub(in crate::solver) fn interpolate_y_from_x(ctx: &InterpolateCtx<'_>, row: usize, x_val: f64) -> InterpolatedUnknown {
-    let InterpolateCtx { model, layout, theta, ds_params, ds, ds_local_idx, cov_unscaled, sigma, t_crit, inference_availability, solver } = *ctx;
+    let InterpolateCtx {
+        model,
+        layout,
+        theta,
+        ds_params,
+        ds,
+        ds_local_idx,
+        cov_unscaled,
+        sigma,
+        weight_scale,
+        t_crit,
+        inference_availability,
+        solver,
+    } = *ctx;
     let xb = dataset_x_bounds(ds);
     let has_explicit_weights = ds.points.iter().any(|pt| pt.explicit_weight.is_some());
     let model_ds_idx = layout.model_ds_index(ds_local_idx);
@@ -918,7 +949,8 @@ pub(in crate::solver) fn interpolate_y_from_x(ctx: &InterpolateCtx<'_>, row: usi
                     (CiBound::Open, CiBound::Open)
                 }
             } else if let Some(inv_w) = new_observation_inv_weight(solver.weighting, x_val, y_hat, has_explicit_weights) {
-                let se_p = sigma * (inv_w + quad).sqrt();
+                let inv_w_s = (inv_w / weight_scale) / weight_scale;
+                let se_p = sigma * (inv_w_s + quad).sqrt();
                 if se_p.is_finite() {
                     (CiBound::Finite(y_hat - t_crit * se_p), CiBound::Finite(y_hat + t_crit * se_p))
                 } else {

@@ -177,7 +177,8 @@ impl FittedCurveModel {
             vec![(x_lo, self.eval(x_lo))]
         } else {
             let n_steps = (4 * xs.len()).clamp_or_lo(200, 2_000);
-            let step = (x_hi - x_lo) / (n_steps as f64);
+            let span = x_hi - x_lo;
+            let step = span / (n_steps as f64);
             let mut pts = Vec::with_capacity(n_steps + 1);
             check_cancelled(cancelled)?;
             pts.push((x_lo, self.eval(x_lo)));
@@ -185,7 +186,14 @@ impl FittedCurveModel {
                 if k % 32 == 0 {
                     check_cancelled(cancelled)?;
                 }
-                let curr_x = if k == n_steps { x_hi } else { x_lo + (k as f64) * step };
+                let curr_x = if k == n_steps {
+                    x_hi
+                } else if span.is_finite() {
+                    x_lo + (k as f64) * step
+                } else {
+                    let frac = (k as f64) / (n_steps as f64);
+                    (1.0 - frac) * x_lo + frac * x_hi
+                };
                 pts.push((curr_x, self.eval(curr_x)));
             }
             pts

@@ -63,6 +63,9 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
     match anova_spec.method {
         OneWayMethod::OrdinaryAnova => {
             let res = if let Some(r) = raw_res_opt { r } else { ordinary_one_way_from_summary(&group_inputs, confidence)? };
+            if ![res.ss_between, res.ss_within, res.ss_total, res.ms_between, res.ms_within].into_iter().all(f64::is_finite) {
+                return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "anova_ss_overflow", value: res.ss_total }));
+            }
             push_scalar(&mut out, "F", None, res.f_statistic);
             push_scalar(&mut out, "P value", None, res.p_value);
             push_scalar(&mut out, "R squared", None, res.r_squared);

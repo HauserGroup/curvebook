@@ -56,7 +56,7 @@ pub(crate) use curvebook_stats_core::primitives::summary::{compute_sd_ci, summar
 use serde::{Deserialize, Serialize};
 
 use crate::bootstrap::BootstrapCiResult;
-use crate::common::{quantile_type6_sorted, quartiles_hinge, sorted_finite, t_crit_two_sided, validate_finite_slice};
+use crate::common::{quantile_type6_sorted, quartiles_hinge, sorted_finite, t_crit_two_sided, validate_finite_slice, values_equal_within_rounding};
 use crate::error::StatsError;
 
 use super::robust_spread::{RobustSpreadSummary, robust_spread_summary_from_sorted};
@@ -313,11 +313,16 @@ pub(crate) fn summarize_column_with_sorted(
     let robust_spread = robust_spread_summary_from_sorted(sorted).ok();
 
     let moments = SummaryMoments::from_slice(values)?;
+    let constant_up_to_rounding = curvebook_math::varies_only_by_rounding(values);
     let sd = moments.sample_sd().ok();
-    let sd_ci = compute_sd_ci(sd, n, confidence)?;
+    let sd_ci = if constant_up_to_rounding { None } else { compute_sd_ci(sd, n, confidence)? };
     let sem = moments.sem().ok();
-    let mean_ci = compute_mean_ci(moments.mean, sem, n, confidence)?;
-    let median_ci = exact_binomial_median_ci_sorted(sorted, confidence).ok();
+    let mean_ci = if constant_up_to_rounding { None } else { compute_mean_ci(moments.mean, sem, n, confidence)? };
+    let median_ci = if constant_up_to_rounding {
+        None
+    } else {
+        exact_binomial_median_ci_sorted(sorted, confidence).ok().filter(|m| !values_equal_within_rounding(m.lower, m.upper))
+    };
 
     let cv_percent = match sd {
         Some(s) if moments.mean != 0.0 => Some(100.0 * s / moments.mean.abs()).filter(|v| v.is_finite()),
@@ -398,6 +403,9 @@ fn compute_custom_percentiles(
 }
 
 /// Student (1908) *t* interval `mean +/- t_{alpha/2, n-1} * SEM`.
+///
+/// Returns `None` when `n < 2` or `SEM <= 0` (zero variance), avoiding degenerate zero-width
+/// confidence intervals (`SP10.3`).
 fn compute_mean_ci(mean: f64, sem: Option<f64>, n: usize, confidence: ConfidenceLevel) -> Result<Option<(f64, f64)>, StatsError> {
     if n < 2 {
         return Ok(None);
@@ -405,6 +413,26 @@ fn compute_mean_ci(mean: f64, sem: Option<f64>, n: usize, confidence: Confidence
     let Some(se) = sem else {
         return Ok(None);
     };
+    if !se.is_finite() || se <= 0.0 {
+        return Ok(None);
+    }
+    let t_crit = t_crit_two_sided(confidence, (n - 1) as f64)?;
+    let half = t_crit * se;
+    Ok(Some((mean - half, mean + half)))
+}
+
+/// Student (1908) *t* interval `mean +/- t_{alpha/2, n-1} * SEM`, allowing degenerate zero-SE
+/// intervals `[mean, mean]` for power-mean struct fields pinned by `oracle_harmonic_and_quadratic_mean_cis`.
+fn compute_mean_ci_including_zero_se(mean: f64, sem: Option<f64>, n: usize, confidence: ConfidenceLevel) -> Result<Option<(f64, f64)>, StatsError> {
+    if n < 2 {
+        return Ok(None);
+    }
+    let Some(se) = sem else {
+        return Ok(None);
+    };
+    if !se.is_finite() || se < 0.0 {
+        return Ok(None);
+    }
     let t_crit = t_crit_two_sided(confidence, (n - 1) as f64)?;
     let half = t_crit * se;
     Ok(Some((mean - half, mean + half)))
@@ -422,8 +450,13 @@ fn compute_geometric_stats(values: &[f64], confidence: ConfidenceLevel) -> Resul
     let lm = SummaryMoments::from_slice(&logs)?;
     let gm = lm.mean.exp();
     let gsd = lm.sample_sd().ok().map(f64::exp);
-    let g_ci =
-        if let Some((lo, hi)) = compute_mean_ci(lm.mean, lm.sem().ok(), values.len(), confidence)? { Some((lo.exp(), hi.exp())) } else { None };
+    let g_ci = if curvebook_math::varies_only_by_rounding(values) {
+        None
+    } else if let Some((lo, hi)) = compute_mean_ci(lm.mean, lm.sem().ok(), values.len(), confidence)? {
+        Some((lo.exp(), hi.exp()))
+    } else {
+        None
+    };
     Ok((Some(gm), gsd, g_ci))
 }
 
@@ -442,7 +475,7 @@ fn compute_harmonic_stats(values: &[f64], confidence: ConfidenceLevel) -> Result
     let invs: Vec<f64> = values.iter().map(|v| min_v / v).collect();
     let im = SummaryMoments::from_slice(&invs)?;
     let hm = (min_v / im.mean).is_finite().then_some(min_v / im.mean);
-    let ci = if let Some((lo_inv, hi_inv)) = compute_mean_ci(im.mean, im.sem().ok(), values.len(), confidence)? {
+    let ci = if let Some((lo_inv, hi_inv)) = compute_mean_ci_including_zero_se(im.mean, im.sem().ok(), values.len(), confidence)? {
         if lo_inv > 0.0 && hi_inv > 0.0 {
             let lo = min_v / hi_inv;
             let hi = min_v / lo_inv;
@@ -478,7 +511,7 @@ fn compute_quadratic_stats(values: &[f64], confidence: ConfidenceLevel) -> Resul
         return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "quadratic_mean", value: rms }));
     }
     let ci = if n >= 2 {
-        if let Some((lo_sq, hi_sq)) = compute_mean_ci(sm.mean, sm.sem().ok(), n, confidence)? {
+        if let Some((lo_sq, hi_sq)) = compute_mean_ci_including_zero_se(sm.mean, sm.sem().ok(), n, confidence)? {
             let lo = max_abs * lo_sq.max(0.0).sqrt();
             let hi = max_abs * hi_sq.max(0.0).sqrt();
             (lo.is_finite() && hi.is_finite()).then_some((lo, hi))

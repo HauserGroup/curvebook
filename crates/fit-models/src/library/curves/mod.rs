@@ -281,16 +281,37 @@ pub(super) fn estimate_ols_from_pairs(pairs: &[(f64, f64)]) -> (f64, f64) {
         return (1.0, 0.0);
     }
     let n = pairs.len() as f64;
-    let mean_x = pairs.iter().map(|&(x, _)| x).sum::<f64>() / n;
-    let mean_y = pairs.iter().map(|&(_, y)| y).sum::<f64>() / n;
-    let mut sxx = 0.0_f64;
-    let mut sxy = 0.0_f64;
+    let mut sx = curvebook_math::sum::NeumaierSum::new();
+    let mut sy = curvebook_math::sum::NeumaierSum::new();
     for &(x, y) in pairs {
-        let dx = x - mean_x;
-        sxx += dx * dx;
-        sxy += dx * (y - mean_y);
+        sx.add(x);
+        sy.add(y);
     }
-    let slope = if sxx > 1e-30 { sxy / sxx } else { 0.0 };
+    let mean_x = sx.total() / n;
+    let mean_y = sy.total() / n;
+    let mut max_dx = 0.0_f64;
+    let mut max_x = 0.0_f64;
+    for &(x, _) in pairs {
+        max_dx = max_dx.max((x - mean_x).abs());
+        max_x = max_x.max(x.abs());
+    }
+    if !max_dx.is_finite() || max_dx <= 16.0 * f64::EPSILON * max_x {
+        return (0.0, mean_y);
+    }
+    let mut sxx_s = curvebook_math::sum::NeumaierSum::new();
+    let mut sxy_s = curvebook_math::sum::NeumaierSum::new();
+    for &(x, y) in pairs {
+        let u = (x - mean_x) / max_dx;
+        sxx_s.add(u * u);
+        sxy_s.add(u * (y - mean_y));
+    }
+    let denom = sxx_s.total();
+    let slope = if denom > 0.0 && denom.is_finite() {
+        let s = (sxy_s.total() / denom) / max_dx;
+        if s.is_finite() { s } else { 0.0 }
+    } else {
+        0.0
+    };
     let intercept = mean_y - slope * mean_x;
-    (slope, intercept)
+    (slope, if intercept.is_finite() { intercept } else { mean_y })
 }

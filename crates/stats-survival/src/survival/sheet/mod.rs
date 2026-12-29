@@ -33,6 +33,16 @@ use km_sheet::{
     partition_km_comparison_endpoints,
 };
 
+/// Render a confidence interval cell as `CiBound::Unavailable` whenever `se <= 0` or the endpoints
+/// collapse to zero width (e.g. boundary `S(t) in {0, 1}`, all-censored RMST, or boundary CIF).
+pub(crate) fn non_degenerate_ci_cell(se: f64, lo: f64, hi: f64) -> ResultCell {
+    if se.is_finite() && se > 0.0 && lo.is_finite() && hi.is_finite() && (hi - lo).abs() > 1.0e-12 * lo.abs().max(hi.abs()).max(1.0e-300) {
+        ci_cell(lo, hi)
+    } else {
+        ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Unavailable, upper: curvebook_doc::CiBound::Unavailable }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SurvivalStatusCoding {
     pub(super) event_code: Option<f64>,
@@ -369,8 +379,13 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
                 String::from("Survival"),
                 format!("{}% CI", confidence.percent()),
             ]);
+            let mut nar_unavail_ci = false;
             for km in &km_results {
                 for s in &km.steps {
+                    let ci_display = non_degenerate_ci_cell(s.greenwood_se, s.ci_lower, s.ci_upper);
+                    if matches!(ci_display, ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Unavailable, .. }) {
+                        nar_unavail_ci = true;
+                    }
                     nar_tab.push_row(
                         format!("{} @ {:.3}", km.label, s.time),
                         [
@@ -379,10 +394,15 @@ pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec, surv_spec: 
                             count_cell(s.n_at_risk),
                             count_cell(s.n_events),
                             num_cell(s.survival),
-                            ci_cell(s.ci_lower, s.ci_upper),
+                            ci_display,
                         ],
                     );
                 }
+            }
+            if nar_unavail_ci {
+                nar_tab.push_footnote(
+                    "Pointwise Greenwood confidence intervals are marked unavailable at steps with zero standard error (e.g., S(t) = 1 before any event or S(t) = 0 after the final failure).",
+                );
             }
             out.tabs.push(nar_tab.build());
 

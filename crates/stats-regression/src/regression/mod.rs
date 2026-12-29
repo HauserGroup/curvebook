@@ -31,6 +31,7 @@
 
 mod design;
 pub(crate) mod eta_step;
+pub(crate) mod irls_linalg;
 mod linear;
 mod logistic;
 mod negbin;

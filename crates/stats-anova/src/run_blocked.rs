@@ -169,8 +169,16 @@ pub fn run_blocked_comparison(
         let dm = SummaryMoments::from_slice(&diffs)?;
         let pooled_estimate = dm.mean;
         let se_paired = dm.sem().unwrap_or(0.0);
-        let ci_block = (pooled_estimate - t_block * se_block, pooled_estimate + t_block * se_block);
-        let ci_paired = (pooled_estimate - t_paired * se_paired, pooled_estimate + t_paired * se_paired);
+        let ci_block = if se_block > 0.0 && se_block.is_finite() {
+            (pooled_estimate - t_block * se_block, pooled_estimate + t_block * se_block)
+        } else {
+            (f64::NAN, f64::NAN)
+        };
+        let ci_paired = if se_paired > 0.0 && se_paired.is_finite() {
+            (pooled_estimate - t_paired * se_paired, pooled_estimate + t_paired * se_paired)
+        } else {
+            (f64::NAN, f64::NAN)
+        };
         let p_value_block = if se_block > 0.0 {
             student_t_two_sided_p(pooled_estimate / se_block, df_block)?
         } else if pooled_estimate == 0.0 {

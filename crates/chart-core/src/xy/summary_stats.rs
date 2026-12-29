@@ -29,9 +29,14 @@ pub fn compute_central_tendency(values: &[f64], summary: SummaryMeasure, warning
                 ));
                 return None;
             }
+            if let Some(&first) = finite.first()
+                && finite.iter().all(|&v| v == first)
+            {
+                return Some(first);
+            }
             let sum_ln: f64 = finite.iter().map(|v| v.ln()).sum();
             let gm = (sum_ln / (finite.len() as f64)).exp();
-            gm.is_finite().then_some(gm)
+            (gm.is_finite() && gm > 0.0).then_some(gm)
         }
     }
 }
@@ -101,10 +106,28 @@ fn summarize_pre_summarized(
         match SummarizedPoint::reconstruct(mode, subcells) {
             Ok(Some(pt)) => {
                 let (lo, hi) = match eb.metric {
-                    ErrorBarMetric::Sd => (pt.mean - pt.sd, pt.mean + pt.sd),
+                    ErrorBarMetric::Sd => {
+                        if pt.n >= 2.0 {
+                            (pt.mean - pt.sd, pt.mean + pt.sd)
+                        } else {
+                            warnings.push(ChartWarning::new(
+                                "insufficient_sample_size_for_error_bar",
+                                format!("SD error bar requires N >= 2 (got N = {}); error bar omitted", pt.n),
+                            ));
+                            (pt.mean, pt.mean)
+                        }
+                    }
                     ErrorBarMetric::Sem => {
-                        let sem = if pt.n > 0.0 { pt.sd / pt.n.sqrt() } else { 0.0 };
-                        (pt.mean - sem, pt.mean + sem)
+                        if pt.n >= 2.0 {
+                            let sem = pt.sd / pt.n.sqrt();
+                            (pt.mean - sem, pt.mean + sem)
+                        } else {
+                            warnings.push(ChartWarning::new(
+                                "insufficient_sample_size_for_error_bar",
+                                format!("SEM error bar requires N >= 2 (got N = {}); error bar omitted", pt.n),
+                            ));
+                            (pt.mean, pt.mean)
+                        }
                     }
                     ErrorBarMetric::ConfidenceInterval95 => {
                         let half = if pt.df_within >= 1.0 && pt.n > 0.0 {
@@ -130,13 +153,28 @@ fn summarize_pre_summarized(
                         (pt.mean, pt.mean)
                     }
                     ErrorBarMetric::ExplicitSubcolumns => {
-                        if let Some(b) = explicit {
+                        if pt.n < 2.0 {
+                            warnings.push(ChartWarning::new(
+                                "insufficient_sample_size_for_error_bar",
+                                format!("pre-summarized {mode:?} error bar requires N >= 2 (got N = {}); error bar omitted", pt.n),
+                            ));
+                            (pt.mean, pt.mean)
+                        } else if let Some(b) = explicit {
                             (b.lower, b.upper)
                         } else {
                             (pt.mean - pt.sd, pt.mean + pt.sd)
                         }
                     }
                 };
+                if !lo.is_finite() || !hi.is_finite() {
+                    if !warnings.iter().any(|w| w.code == "error_bar_overflow") {
+                        warnings.push(ChartWarning::new(
+                            "error_bar_overflow",
+                            format!("{:?} error bar around {:.4e} overflowed finite f64 range; error bar omitted", eb.metric, pt.mean),
+                        ));
+                    }
+                    return Some((pt.mean, pt.mean, pt.mean));
+                }
                 return Some((pt.mean, lo, hi));
             }
             Ok(None) => return None,
@@ -193,10 +231,45 @@ fn summarize_pre_summarized(
         return Some((b.center, b.lower, b.upper));
     }
     center_only.map(|center| {
-        warnings.push(ChartWarning::new(
-            "incomplete_explicit_error_bounds",
-            format!("pre-summarized {mode:?} row is missing lower/upper spread cells; error bar omitted"),
-        ));
+        if matches!(mode, SubcolumnMode::UpperLowerLimits | SubcolumnMode::MedianIqr)
+            && let (Some(low), Some(high)) =
+                (subcells.get(1).and_then(curvebook_doc::Cell::active_number), subcells.get(2).and_then(curvebook_doc::Cell::active_number))
+        {
+            let (lower, upper) = if low <= high { (low, high) } else { (high, low) };
+            if center < lower || center > upper {
+                warnings.push(ChartWarning::new(
+                    "inconsistent_explicit_error_bounds",
+                    format!("pre-summarized {mode:?} center ({center}) lies outside [{lower}, {upper}]; error bar omitted"),
+                ));
+                return (center, center, center);
+            }
+        }
+        let spread_overflowed = match mode {
+            SubcolumnMode::MeanSd | SubcolumnMode::MeanSem => subcells
+                .get(1)
+                .and_then(curvebook_doc::Cell::active_number)
+                .is_some_and(|d| d >= 0.0 && (!(center - d).is_finite() || !(center + d).is_finite())),
+            SubcolumnMode::MeanLowHigh => {
+                match (subcells.get(1).and_then(curvebook_doc::Cell::active_number), subcells.get(2).and_then(curvebook_doc::Cell::active_number)) {
+                    (Some(down), Some(up)) if down >= 0.0 && up >= 0.0 => !(center - down).is_finite() || !(center + up).is_finite(),
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        if spread_overflowed {
+            if !warnings.iter().any(|w| w.code == "error_bar_overflow") {
+                warnings.push(ChartWarning::new(
+                    "error_bar_overflow",
+                    format!("pre-summarized {mode:?} error bounds around {center:.4e} overflowed finite f64 range; error bar omitted"),
+                ));
+            }
+        } else {
+            warnings.push(ChartWarning::new(
+                "incomplete_explicit_error_bounds",
+                format!("pre-summarized {mode:?} row is missing lower/upper spread cells; error bar omitted"),
+            ));
+        }
         (center, center, center)
     })
 }
@@ -231,26 +304,37 @@ pub fn compute_raw_error_bounds(
             (lo.min(center), hi.max(center))
         }
         (_, ErrorBarMetric::ExplicitSubcolumns) => (center, center),
-        (SummaryMeasure::Mean, ErrorBarMetric::Sd) => {
-            let sd = SummaryMoments::from_slice(&sorted).ok().and_then(|m| m.sample_sd().ok()).unwrap_or(0.0);
-            (center - sd, center + sd)
-        }
-        (SummaryMeasure::Mean, ErrorBarMetric::Sem) => {
-            let sem = SummaryMoments::from_slice(&sorted).ok().and_then(|m| m.sem().ok()).unwrap_or(0.0);
-            (center - sem, center + sem)
-        }
-        (SummaryMeasure::Mean, ErrorBarMetric::ConfidenceInterval95) => {
+        (SummaryMeasure::Mean, ErrorBarMetric::Sd | ErrorBarMetric::Sem | ErrorBarMetric::ConfidenceInterval95) => {
             let n = sorted.len();
             if n < 2 {
                 return (center, center);
             }
-            let sem = SummaryMoments::from_slice(&sorted).ok().and_then(|m| m.sem().ok()).unwrap_or(0.0);
-            let t_crit = student_t_two_sided_isf(alpha, (n - 1) as f64).unwrap_or(1.959_963_984_540_054);
-            let half = t_crit * sem;
-            (center - half, center + half)
+            let half = match metric {
+                ErrorBarMetric::Sd => SummaryMoments::from_slice(&sorted).ok().and_then(|m| m.sample_sd().ok()).unwrap_or(f64::INFINITY),
+                ErrorBarMetric::Sem => SummaryMoments::from_slice(&sorted).ok().and_then(|m| m.sem().ok()).unwrap_or(f64::INFINITY),
+                ErrorBarMetric::ConfidenceInterval95 => {
+                    let sem = SummaryMoments::from_slice(&sorted).ok().and_then(|m| m.sem().ok()).unwrap_or(f64::INFINITY);
+                    let t_crit = student_t_two_sided_isf(alpha, (n - 1) as f64).unwrap_or(1.959_963_984_540_054);
+                    t_crit * sem
+                }
+                _ => 0.0,
+            };
+            let lo = center - half;
+            let hi = center + half;
+            if !half.is_finite() || !lo.is_finite() || !hi.is_finite() {
+                if !warnings.iter().any(|w| w.code == "error_bar_overflow") {
+                    warnings.push(ChartWarning::new(
+                        "error_bar_overflow",
+                        format!("{metric:?} error bar around {center:.4e} overflowed finite f64 range; error bar omitted"),
+                    ));
+                }
+                (center, center)
+            } else {
+                (lo, hi)
+            }
         }
         (SummaryMeasure::GeometricMean, ErrorBarMetric::Sd | ErrorBarMetric::Sem | ErrorBarMetric::ConfidenceInterval95) => {
-            if sorted.iter().any(|&v| v <= 0.0) || !center.is_finite() || center <= 0.0 {
+            if sorted.len() < 2 || sorted.iter().any(|&v| v <= 0.0) || !center.is_finite() || center <= 0.0 {
                 return (center, center);
             }
             let ln_vals: Vec<f64> = sorted.iter().map(|v| v.ln()).collect();
@@ -263,19 +347,33 @@ pub fn compute_raw_error_bounds(
                 ErrorBarMetric::Sem => mom.sem().unwrap_or(0.0),
                 ErrorBarMetric::ConfidenceInterval95 => {
                     let n = ln_vals.len();
-                    if n < 2 {
-                        0.0
-                    } else {
-                        let sem = mom.sem().unwrap_or(0.0);
-                        let t_crit = student_t_two_sided_isf(alpha, (n - 1) as f64).unwrap_or(1.959_963_984_540_054);
-                        t_crit * sem
-                    }
+                    let sem = mom.sem().unwrap_or(0.0);
+                    let t_crit = student_t_two_sided_isf(alpha, (n - 1) as f64).unwrap_or(1.959_963_984_540_054);
+                    t_crit * sem
                 }
                 _ => 0.0,
             };
             let lo = (mu - half_ln).exp();
             let hi = (mu + half_ln).exp();
-            if lo.is_finite() && hi.is_finite() { (lo.min(center), hi.max(center)) } else { (center, center) }
+            if !lo.is_finite() || !hi.is_finite() {
+                if !warnings.iter().any(|w| w.code == "error_bar_overflow") {
+                    warnings.push(ChartWarning::new(
+                        "error_bar_overflow",
+                        format!("geometric {metric:?} error bar around {center:.4e} overflowed finite f64 range; error bar omitted"),
+                    ));
+                }
+                (center, center)
+            } else if half_ln > 0.0 && lo <= 0.0 {
+                if !warnings.iter().any(|w| w.code == "error_bar_underflow") {
+                    warnings.push(ChartWarning::new(
+                        "error_bar_underflow",
+                        format!("geometric {metric:?} lower error bound around {center:.4e} underflowed positive f64 range; error bar omitted"),
+                    ));
+                }
+                (center, center)
+            } else {
+                (lo.min(center), hi.max(center))
+            }
         }
         (SummaryMeasure::Median, ErrorBarMetric::ConfidenceInterval95) => {
             let conf = ConfidenceLevel::new(100.0 * (1.0 - alpha)).unwrap_or(ConfidenceLevel::DEFAULT_95);
@@ -335,6 +433,15 @@ pub fn emit_directional_error_bar(scene: &mut ChartScene, fixed_pt: f64, center_
     let dash = target.style.resolve_error_bar_dash(spec.dash_style);
     let stroke = stroke_with_dash(color, stroke_w, dash);
     let half_cap = 0.5 * cap_w.max(0.0);
+
+    let lo_non_finite = !matches!(spec.direction, ErrorBarDirection::UpperOnly) && !lo_data.is_finite();
+    let hi_non_finite = !matches!(spec.direction, ErrorBarDirection::LowerOnly) && !hi_data.is_finite();
+    if (lo_non_finite || hi_non_finite) && !warnings.iter().any(|w| w.code == "error_bar_overflow") {
+        warnings.push(ChartWarning::new(
+            "error_bar_overflow",
+            format!("error bar around {center_data:.4e} had non-finite endpoint; overflowing whisker omitted"),
+        ));
+    }
 
     let draw_lo = !matches!(spec.direction, ErrorBarDirection::UpperOnly) && lo_data.is_finite() && lo_data < center_data;
     let draw_hi = !matches!(spec.direction, ErrorBarDirection::LowerOnly) && hi_data.is_finite() && hi_data > center_data;

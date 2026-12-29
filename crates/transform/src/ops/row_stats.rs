@@ -56,6 +56,8 @@ struct RowMetrics {
     geo_sd_factor: Option<f64>,
     geo_ci: Option<(f64, f64)>,
     has_non_positive: bool,
+    zero_var_ci_omitted: bool,
+    geo_range_omitted: bool,
 }
 
 #[derive(Default)]
@@ -92,7 +94,13 @@ impl RowMetrics {
         };
         #[allow(clippy::cast_precision_loss)]
         let t_crit = if n >= 2 { scratch.t_crit(alpha, (n - 1) as f64) } else { None };
+        let row_is_constant = n >= 2 && sum::varies_only_by_rounding(values);
+        let mut zero_var_ci_omitted = false;
         let mean_ci = match (mean, sem, t_crit) {
+            (Some(_), Some(se), Some(_)) if se == 0.0 || row_is_constant => {
+                zero_var_ci_omitted = true;
+                None
+            }
             (Some(m), Some(se), Some(t)) => {
                 let lo = m - t * se;
                 let hi = m + t * se;
@@ -128,8 +136,16 @@ impl RowMetrics {
         let p_high = quantile_type7_sorted(&scratch.sorted, upper_p / 100.0).filter(|v| v.is_finite());
 
         let has_non_positive = values.iter().any(|&v| v <= 0.0);
+        let mut geo_range_omitted = false;
         let (geo_mean, geo_sd_factor, geo_ci) = if has_non_positive {
             (None, None, None)
+        } else if let Some(&first) = values.first()
+            && values.iter().all(|&v| v == first)
+        {
+            if n >= 2 {
+                zero_var_ci_omitted = true;
+            }
+            (first.is_finite().then_some(first), (n >= 2).then_some(1.0), None)
         } else {
             scratch.logs.clear();
             scratch.logs.extend(values.iter().map(|v| v.ln()));
@@ -137,13 +153,26 @@ impl RowMetrics {
             let ml = log_moments.as_ref().map(|m| m.mean).filter(|v| v.is_finite());
             let sl = log_moments.as_ref().and_then(|m| m.sample_sd().ok()).filter(|v| v.is_finite());
             let seml = log_moments.as_ref().and_then(|m| m.sem().ok()).filter(|v| v.is_finite());
-            let gm = ml.map(f64::exp).filter(|v| v.is_finite());
-            let gsd = sl.map(f64::exp).filter(|v| v.is_finite());
+            let gm = ml.map(f64::exp).filter(|v| v.is_finite() && *v > 0.0);
+            if ml.is_some() && gm.is_none() {
+                geo_range_omitted = true;
+            }
+            let gsd = sl.map(f64::exp).filter(|v| v.is_finite() && *v > 0.0);
+            let logs_constant = n >= 2 && sum::varies_only_by_rounding(&scratch.logs);
             let gci = match (ml, seml, t_crit) {
+                (Some(_), Some(se), Some(_)) if se == 0.0 || logs_constant => {
+                    zero_var_ci_omitted = true;
+                    None
+                }
                 (Some(m), Some(se), Some(t)) => {
                     let lo = (m - t * se).exp();
                     let hi = (m + t * se).exp();
-                    (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
+                    if lo.is_finite() && lo > 0.0 && hi.is_finite() && hi > 0.0 {
+                        Some((lo, hi))
+                    } else {
+                        geo_range_omitted = true;
+                        None
+                    }
                 }
                 _ => None,
             };
@@ -172,6 +201,8 @@ impl RowMetrics {
             geo_sd_factor,
             geo_ci,
             has_non_positive,
+            zero_var_ci_omitted,
+            geo_range_omitted,
         }
     }
 
@@ -229,7 +260,12 @@ impl RowMetrics {
             }
             _ => None,
         };
+        let mut zero_var_ci_omitted = false;
         let mean_ci = match (mean, sem) {
+            (Some(_), Some(se)) if pt.n >= 2.0 && se == 0.0 => {
+                zero_var_ci_omitted = true;
+                None
+            }
             (Some(m), Some(se)) if pt.n >= 2.0 => scratch.t_crit(alpha, pt.n - 1.0).and_then(|t| {
                 let lo = m - t * se;
                 let hi = m + t * se;
@@ -237,7 +273,7 @@ impl RowMetrics {
             }),
             _ => None,
         };
-        Self { n: n_usize, total, mean, sd, sem, cv_percent, mean_ci, ..Self::default() }
+        Self { n: n_usize, total, mean, sd, sem, cv_percent, mean_ci, zero_var_ci_omitted, ..Self::default() }
     }
 }
 
@@ -645,6 +681,18 @@ fn build_row_stats_tab(
             "Geometric statistics left blank for {non_pos_rows} row(s) containing zero or negative observations (strict positivity required)."
         ));
     }
+    let zero_var_ci_rows: usize = series_list.iter().flat_map(|s| s.rows.iter()).filter(|m| m.zero_var_ci_omitted).count();
+    if matches!(summary, RowSummaryKind::MeanCi | RowSummaryKind::GeometricMeanCi) && zero_var_ci_rows > 0 {
+        footnotes.push(format!(
+            "Confidence intervals left blank for {zero_var_ci_rows} row(s) with zero within-row variance (degenerate Student-t interval)."
+        ));
+    }
+    let geo_range_rows: usize = series_list.iter().flat_map(|s| s.rows.iter()).filter(|m| m.geo_range_omitted).count();
+    if matches!(summary, RowSummaryKind::GeometricMeanSd | RowSummaryKind::GeometricMeanCi) && geo_range_rows > 0 {
+        footnotes.push(format!(
+            "Geometric summary or confidence bounds left blank for {geo_range_rows} row(s) whose back-transformed values underflowed or overflowed positive finite f64 range."
+        ));
+    }
     if pre_summarized_note {
         footnotes.push(String::from(
             "Input table is pre-summarized; Min/Max/Range, order-statistic, and geometric summaries require raw replicate subcolumns and are not inferred from error-bar or confidence limits.",
@@ -701,8 +749,10 @@ fn metrics_to_subcells(m: &RowMetrics, summary: RowSummaryKind) -> Vec<Cell> {
             // Encode multiplicative geometric SD bounds `[GM / GSD, GM * GSD]` in `UpperLowerLimits`
             // so downstream plots/analyses never treat the dimensionless factor as an additive SD.
             let (lo, hi) = match (m.geo_mean, m.geo_sd_factor) {
-                (Some(gm), Some(gsd)) if gm.is_finite() && gsd.is_finite() && gsd > 0.0 => {
-                    ((gm / gsd).is_finite().then_some(gm / gsd), (gm * gsd).is_finite().then_some(gm * gsd))
+                (Some(gm), Some(gsd)) if gm.is_finite() && gm > 0.0 && gsd.is_finite() && gsd > 0.0 => {
+                    let lo_v = gm / gsd;
+                    let hi_v = gm * gsd;
+                    if lo_v.is_finite() && lo_v > 0.0 && hi_v.is_finite() && hi_v > 0.0 { (Some(lo_v), Some(hi_v)) } else { (None, None) }
                 }
                 _ => (None, None),
             };
@@ -846,5 +896,49 @@ mod tests {
             "expected pre-summarized provenance footnote, got {:?}",
             res.tabs[0].footnotes
         );
+    }
+
+    #[test]
+    fn row_stats_omits_zero_variance_ci_and_subnormal_geometric_underflow() {
+        use curvebook_doc::{ResultCell, XyTable};
+
+        let mut xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, 3).unwrap();
+        xy.x_cells[0] = vec![Cell::number(1.0)];
+        xy.x_cells[1] = vec![Cell::number(2.0)];
+        xy.x_cells[2] = vec![Cell::number(3.0)];
+        // Row 0: exact constant; Row 1: 1-ULP rounding dust; Row 2: subnormal wide-range positive inputs.
+        xy.data_sets[0].cells[0] = vec![Cell::number(5.0), Cell::number(5.0), Cell::number(5.0)];
+        xy.data_sets[0].cells[1] = vec![Cell::number(0.3), Cell::number(0.1 + 0.2), Cell::number(0.3)];
+        xy.data_sets[0].cells[2] = vec![Cell::number(1e-320), Cell::number(1e-310), Cell::empty()];
+        let sheet = DataSheet::new("xy-rs-deg", "Deg", TableArchetype::Xy(xy)).unwrap();
+
+        let ci_spec = RowStatisticsSpec { summary: RowSummaryKind::MeanCi, upper_percentile: None };
+        let ci_an = AnalysisSpec::new("an-ci", sheet.id.clone(), AnalysisKind::RowStatistics(ci_spec.clone())).unwrap();
+        let ci_res = execute_row_statistics(&sheet, &ci_an, &ci_spec, &TransformContext::default()).unwrap();
+        assert_eq!(ci_res.tabs[0].rows[0][1], ResultCell::Empty, "constant row lower CI must be blank");
+        assert_eq!(ci_res.tabs[0].rows[0][2], ResultCell::Empty, "constant row upper CI must be blank");
+        assert_eq!(ci_res.tabs[0].rows[1][1], ResultCell::Empty, "1-ULP constant row lower CI must be blank");
+        assert_eq!(ci_res.tabs[0].rows[1][2], ResultCell::Empty, "1-ULP constant row upper CI must be blank");
+        assert!(ci_res.tabs[0].footnotes.iter().any(|f| f.contains("zero within-row variance")), "{:?}", ci_res.tabs[0].footnotes);
+
+        let gci_spec = RowStatisticsSpec { summary: RowSummaryKind::GeometricMeanCi, upper_percentile: None };
+        let gci_an = AnalysisSpec::new("an-gci", sheet.id.clone(), AnalysisKind::RowStatistics(gci_spec.clone())).unwrap();
+        let gci_res = execute_row_statistics(&sheet, &gci_an, &gci_spec, &TransformContext::default()).unwrap();
+        // Row 2 ([1e-320, 1e-310]): geometric mean is positive finite (~1e-315), lower CI underflows to 0 -> omitted.
+        assert!(matches!(gci_res.tabs[0].rows[2][0], ResultCell::Number { value, .. } if value > 0.0 && value.is_finite()));
+        assert_eq!(gci_res.tabs[0].rows[2][1], ResultCell::Empty, "subnormal underflowed lower CI must not emit 0.0");
+        assert_eq!(gci_res.tabs[0].rows[2][2], ResultCell::Empty, "paired upper CI must be blank when lower CI underflows");
+        assert!(gci_res.tabs[0].footnotes.iter().any(|f| f.contains("underflowed or overflowed")), "{:?}", gci_res.tabs[0].footnotes);
+
+        // Constant subnormal geometric mean retains exact value without log-exp underflow.
+        let mut sub_xy = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 1).unwrap();
+        sub_xy.x_cells[0] = vec![Cell::number(1.0)];
+        sub_xy.data_sets[0].cells[0] = vec![Cell::number(5e-324), Cell::number(5e-324)];
+        let sub_sheet = DataSheet::new("xy-sub", "Sub", TableArchetype::Xy(sub_xy)).unwrap();
+        let gsd_spec = RowStatisticsSpec { summary: RowSummaryKind::GeometricMeanSd, upper_percentile: None };
+        let gsd_an = AnalysisSpec::new("an-gsd", sub_sheet.id.clone(), AnalysisKind::RowStatistics(gsd_spec.clone())).unwrap();
+        let gsd_res = execute_row_statistics(&sub_sheet, &gsd_an, &gsd_spec, &TransformContext::default()).unwrap();
+        assert_eq!(gsd_res.tabs[0].rows[0][0], ResultCell::Number { value: 5e-324, prefix: None, units: None });
+        assert_eq!(gsd_res.tabs[0].rows[0][1], ResultCell::Number { value: 1.0, prefix: None, units: None });
     }
 }

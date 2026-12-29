@@ -4,8 +4,8 @@
 //! guards across statistical tests, regressions, curve fits, multivariate analyses, and transforms.
 
 use super::{
-    AuditOpts, MvCol, Report, ViolationKind, audit_result_sheet, check_no_silent_cell_drop, create_column_nums, create_grouped_replicates,
-    create_mv_sheet, create_xy_single, create_xy_subcols, new_session, run_allow_failed,
+    AuditOpts, ExpectedFinding, MvCol, Report, ViolationKind, audit_result_sheet, check_no_silent_cell_drop, create_column_nums,
+    create_grouped_replicates, create_mv_sheet, create_xy_single, create_xy_subcols, new_session, run_allow_failed,
 };
 use crate::prelude::*;
 
@@ -91,7 +91,14 @@ fn distant_x_non_separating_mle_separation_and_constant_y() {
     audit_distant_x_other_models(&mut report);
     audit_distant_x_separated_logistic(&mut report);
     audit_distant_x_constant_y(&mut report);
-    report.finish("distant_x_non_separating_mle_separation_and_constant_y");
+    const EXPECTED: &[ExpectedFinding] = &[ExpectedFinding {
+        id: "F15",
+        kind: ViolationKind::SeparatedDataFakeWaldInference,
+        case: "distant_x/separated/logistic_glm",
+        expected_count: 3,
+        pinned_by: "crates/stats-regression/tests/core_suite/regression.rs:396-397, 1194-1227",
+    }];
+    report.finish_with_expected("distant_x_non_separating_mle_separation_and_constant_y", EXPECTED);
 }
 
 fn audit_distant_x_logistic_pair(x_far: f64, report: &mut Report) {

@@ -1032,18 +1032,26 @@ fn extract_column_presummarized(
         let (lower, upper) = if let Some(eb) = err_spec {
             match eb.metric {
                 ErrorBarMetric::Sd => {
-                    let sd = pooled.sd.unwrap_or(match points.as_slice() {
-                        [only] => only.sd,
-                        _ => 0.0,
-                    });
-                    (center - sd, center + sd)
+                    if let Some(sd) = pooled.sd {
+                        (center - sd, center + sd)
+                    } else {
+                        warnings.push(ChartWarning::new(
+                            "insufficient_sample_size_for_error_bar",
+                            format!("SD error bar requires N >= 2 (got N = {}); error bar omitted", pooled.total_n),
+                        ));
+                        (center, center)
+                    }
                 }
                 ErrorBarMetric::Sem => {
-                    let sem = pooled.sem.unwrap_or_else(|| match points.as_slice() {
-                        [only] => only.sd / only.n.sqrt(),
-                        _ => 0.0,
-                    });
-                    (center - sem, center + sem)
+                    if let Some(sem) = pooled.sem {
+                        (center - sem, center + sem)
+                    } else {
+                        warnings.push(ChartWarning::new(
+                            "insufficient_sample_size_for_error_bar",
+                            format!("SEM error bar requires N >= 2 (got N = {}); error bar omitted", pooled.total_n),
+                        ));
+                        (center, center)
+                    }
                 }
                 ErrorBarMetric::ConfidenceInterval95 => {
                     if let Some((lo, hi)) = pooled.mean_ci {
@@ -1066,7 +1074,13 @@ fn extract_column_presummarized(
                     (center, center)
                 }
                 ErrorBarMetric::ExplicitSubcolumns => {
-                    if points.len() == 1
+                    if pooled.total_n < 2.0 {
+                        warnings.push(ChartWarning::new(
+                            "insufficient_sample_size_for_error_bar",
+                            format!("pre-summarized {mode:?} error bar requires N >= 2 (got N = {}); error bar omitted", pooled.total_n),
+                        ));
+                        (center, center)
+                    } else if points.len() == 1
                         && let Some(b) = ds.cells.get(row0).and_then(|subs| mode.explicit_bounds(subs))
                     {
                         (b.lower, b.upper)
@@ -1082,9 +1096,17 @@ fn extract_column_presummarized(
         } else {
             (center, center)
         };
-        if !lower.is_finite() || !upper.is_finite() {
-            return ExtractedKind::Raw(Vec::new());
-        }
+        let (lower, upper) = if lower.is_finite() && upper.is_finite() {
+            (lower, upper)
+        } else {
+            if !warnings.iter().any(|w| w.code == "error_bar_overflow") {
+                warnings.push(ChartWarning::new(
+                    "error_bar_overflow",
+                    format!("error bar for column `{}` around {center:.4e} overflowed finite f64 range; error bar omitted", ds.title),
+                ));
+            }
+            (center, center)
+        };
         return ExtractedKind::PreSummarized {
             mode,
             center,

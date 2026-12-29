@@ -280,3 +280,23 @@ fn confidence_band_contains_the_fitted_line_and_covers_the_true_line() {
     }
     assert!(covered.iter().all(|&c| c * 100 >= 95 * reps), "95% band covered the true line in {covered:?} of {reps} samples");
 }
+
+#[test]
+fn passing_bablok_rejects_constant_and_ulp_jitter_x_or_y_symmetrically() {
+    use curvebook_stats_regression::StatsError;
+
+    let ramp = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    let const_y = [0.1; 8];
+    let ulp_vals = [0.3, 0.3, 0.3, 0.3, 0.1_f64 + 0.2_f64, 0.1_f64 + 0.2_f64, 0.1_f64 + 0.2_f64, 0.1_f64 + 0.2_f64];
+    let conf = ConfidenceLevel::DEFAULT_95;
+
+    for (xs, ys, label) in [
+        (&ramp[..], &const_y[..], "constant Y = 0.1"),
+        (&ramp[..], &ulp_vals[..], "1-ULP jitter Y"),
+        (&const_y[..], &ramp[..], "constant X = 0.1"),
+        (&ulp_vals[..], &ramp[..], "1-ULP jitter X"),
+    ] {
+        let err = passing_bablok_regression(xs, ys, conf).expect_err(label);
+        assert!(matches!(err, StatsError::ZeroVariance { .. }), "{label}: expected ZeroVariance, got {err:?}");
+    }
+}

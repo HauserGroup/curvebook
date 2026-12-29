@@ -46,7 +46,7 @@ pub use crate::linear_deming::{
     deming_repeatability_from_duplicate_pairs, duplicate_pair_repeatability_sd,
 };
 
-use crate::diagnostics::{LackOfFitResult, RunsTestResult, replicates_lack_of_fit_at_alpha, runs_test_at_alpha};
+use crate::diagnostics::{LackOfFitResult, RunsTestResult, replicates_lack_of_fit_at_alpha, runs_test_with_scale_at_alpha};
 use curvebook_fit_models::error::FitError;
 use curvebook_fit_models::types::{DataPoint, DatasetSeries, collapse_datasets_to_row_means, validated_replicate_moments};
 
@@ -471,13 +471,14 @@ fn fit_ols_core(points: &[DataPoint], fixed_point: Option<(f64, f64)>) -> Result
         fit_with_intercept(&series.xs, &series.ys, &series.ns, series.n_total, series.ss_within)?
     };
 
+    let constant_y = fixed_point.is_none() && curvebook_math::varies_only_by_rounding(&series.ys);
     let df_res = if constrained { n - 1 } else { n - 2 };
     let mut rss_acc = NeumaierSum::new();
     let mut residuals = Vec::with_capacity(series.xs.len());
     let mut raw_res = Vec::with_capacity(series.xs.len());
     for ((&x, &y), &w) in series.xs.iter().zip(series.ys.iter()).zip(series.ns.iter()) {
         let pred = intercept + slope * x;
-        let res = y - pred;
+        let res = if constant_y && (y - pred).abs() <= 16.0 * f64::EPSILON * y.abs().max(pred.abs()) { 0.0 } else { y - pred };
         rss_acc.add(w * res * res);
         raw_res.push(res);
         residuals.push(LinearResidual { x, y, predicted: pred, residual: res });
@@ -485,9 +486,12 @@ fn fit_ols_core(points: &[DataPoint], fixed_point: Option<(f64, f64)>) -> Result
     rss_acc.add(series.ss_within);
     let rss = rss_acc.total().max(0.0);
     let sy_x = (rss / (df_res as f64)).sqrt();
-    let se_slope = sy_x * se_slope_factor;
-    let se_intercept = sy_x * se_intercept_factor;
-    if ![slope, intercept, s_xx, s_yy, s_xy, rss, sy_x, se_slope, se_intercept].into_iter().all(f64::is_finite) {
+    let zero_resid_var = rss == 0.0;
+    let se_slope = if zero_resid_var { f64::NAN } else { sy_x * se_slope_factor };
+    let se_intercept = if zero_resid_var { f64::NAN } else { sy_x * se_intercept_factor };
+    if ![slope, intercept, s_xx, s_yy, s_xy, rss, sy_x].into_iter().all(f64::is_finite)
+        || (!zero_resid_var && (!se_slope.is_finite() || !se_intercept.is_finite()))
+    {
         return Err(FitError::InvalidParameter { name: "data", reason: String::from("linear regression moments or residuals overflowed f64 range") });
     }
 
@@ -601,8 +605,16 @@ pub(crate) fn fit_linear_points(
     let is_constrained = fixed_point.is_some();
     let fit = fit_ols_core(points, fixed_point)?;
     let t_crit = student_t_two_sided_isf(opts.confidence_level.alpha(), fit.df_res as f64)?;
-    let ci_slope = (fit.slope - t_crit * fit.se_slope, fit.slope + t_crit * fit.se_slope);
-    let ci_intercept = (fit.intercept - t_crit * fit.se_intercept, fit.intercept + t_crit * fit.se_intercept);
+    let ci_slope = if fit.se_slope.is_finite() && fit.se_slope > 0.0 {
+        (fit.slope - t_crit * fit.se_slope, fit.slope + t_crit * fit.se_slope)
+    } else {
+        (f64::NAN, f64::NAN)
+    };
+    let ci_intercept = if fit.se_intercept.is_finite() && (fit.se_intercept > 0.0 || matches!(fixed_point, Some((x0, _)) if x0 == 0.0)) {
+        (fit.intercept - t_crit * fit.se_intercept, fit.intercept + t_crit * fit.se_intercept)
+    } else {
+        (f64::NAN, f64::NAN)
+    };
 
     let r_squared = if fit.s_yy > 0.0 { (1.0 - fit.rss / fit.s_yy).clamp_or_lo(0.0, 1.0) } else { f64::NAN };
     let r = if !is_constrained && fit.s_xx > 0.0 && fit.s_yy > 0.0 {
@@ -625,8 +637,9 @@ pub(crate) fn fit_linear_points(
     let mut ordered_pairs: Vec<(f64, f64)> = fit.series.xs.iter().copied().zip(fit.raw_res.iter().copied()).collect();
     ordered_pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
     let sorted_res: Vec<f64> = ordered_pairs.into_iter().map(|(_, res)| res).collect();
+    let y_scale = fit.residuals.iter().map(|r| r.y.abs().max(r.predicted.abs())).fold(0.0_f64, f64::max);
     let alpha = opts.confidence_level.alpha();
-    let runs = runs_test_at_alpha(&sorted_res, alpha);
+    let runs = runs_test_with_scale_at_alpha(&sorted_res, y_scale, alpha);
     let lack_of_fit = replicates_lack_of_fit_at_alpha(points, fit.rss, fit.df_res, alpha);
 
     let inv_ctx = InverseQuadraticContext::from_fit(&fit, t_crit, is_constrained);
@@ -786,13 +799,30 @@ struct LinearMoments {
 }
 
 /// Whether `ys` differ by no more than rounding error, so that they hold no variation to explain.
-/// Matches the constant-response rule of the multiple linear regression.
+/// Matches [`curvebook_math::varies_only_by_rounding`] without allocating a slice.
 pub(crate) fn varies_only_by_rounding(ys: impl Iterator<Item = f64>) -> bool {
-    let (lo, hi) = ys.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), y| (lo.min(y), hi.max(y)));
-    hi - lo <= 16.0 * f64::EPSILON * lo.abs().max(hi.abs())
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    let mut any = false;
+    for y in ys {
+        if !y.is_finite() {
+            return false;
+        }
+        any = true;
+        if y < lo {
+            lo = y;
+        }
+        if y > hi {
+            hi = y;
+        }
+    }
+    !any || hi - lo <= 16.0 * f64::EPSILON * lo.abs().max(hi.abs())
 }
 
 fn fit_with_intercept(xs: &[f64], ys: &[f64], ns: &[f64], n_total: usize, ss_within: f64) -> Result<LinearMoments, FitError> {
+    if curvebook_math::varies_only_by_rounding(xs) {
+        return Err(FitError::InvalidParameter { name: "x", reason: String::from("predictor X has zero variance") });
+    }
     let nf = n_total as f64;
     let mut sum_x = NeumaierSum::new();
     let mut sum_y = NeumaierSum::new();
@@ -802,7 +832,7 @@ fn fit_with_intercept(xs: &[f64], ys: &[f64], ns: &[f64], n_total: usize, ss_wit
     }
     let x_mean = sum_x.total() / nf;
     // A mean of equal values can round to a neighbour, which would leave false variation behind.
-    let constant = varies_only_by_rounding(ys.iter().copied());
+    let constant = curvebook_math::varies_only_by_rounding(ys);
     let y_mean = if constant { ys.first().copied().unwrap_or(f64::NAN) } else { sum_y.total() / nf };
 
     let mut dx_acc = NeumaierSum::new();
@@ -812,7 +842,7 @@ fn fit_with_intercept(xs: &[f64], ys: &[f64], ns: &[f64], n_total: usize, ss_wit
     let mut xy_acc = NeumaierSum::new();
     for ((&x, &y), &w) in xs.iter().zip(ys.iter()).zip(ns.iter()) {
         let dx = x - x_mean;
-        let dy = y - y_mean;
+        let dy = if constant { 0.0 } else { y - y_mean };
         dx_acc.add(w * dx);
         dy_acc.add(w * dy);
         sxx_acc.add(w * dx * dx);
@@ -829,9 +859,9 @@ fn fit_with_intercept(xs: &[f64], ys: &[f64], ns: &[f64], n_total: usize, ss_wit
     }
     let s_yy_between = if constant { 0.0 } else { (syy_acc.total() - (dy_tot * dy_tot) / nf).max(0.0) };
     let s_yy = s_yy_between + ss_within;
-    let s_xy = xy_acc.total() - (dx_tot * dy_tot) / nf;
-    let slope = s_xy / s_xx;
-    let intercept = y_mean - slope * x_mean;
+    let s_xy = if constant { 0.0 } else { xy_acc.total() - (dx_tot * dy_tot) / nf };
+    let slope = if constant { 0.0 } else { s_xy / s_xx };
+    let intercept = if constant { y_mean } else { y_mean - slope * x_mean };
     let se_slope_factor = (1.0 / s_xx).sqrt();
     let se_intercept_factor = (1.0 / nf + (x_mean * x_mean) / s_xx).sqrt();
     if ![s_yy, s_xy, slope, intercept, se_slope_factor, se_intercept_factor].into_iter().all(f64::is_finite) {
@@ -841,6 +871,10 @@ fn fit_with_intercept(xs: &[f64], ys: &[f64], ns: &[f64], n_total: usize, ss_wit
 }
 
 fn fit_through_fixed_point(xs: &[f64], ys: &[f64], ns: &[f64], ss_within: f64, x0: f64, y0: f64) -> Result<LinearMoments, FitError> {
+    if xs.iter().all(|&x| x.is_finite() && (x - x0).abs() <= 16.0 * f64::EPSILON * x.abs().max(x0.abs())) {
+        return Err(FitError::InvalidParameter { name: "x", reason: String::from("sum of (X - X0)^2 must be positive for fixed-point regression") });
+    }
+    let y_const_at_y0 = ys.iter().all(|&y| y.is_finite() && (y - y0).abs() <= 16.0 * f64::EPSILON * y.abs().max(y0.abs()));
     let mut s_xx_acc = NeumaierSum::new();
     let mut s_yy_acc = NeumaierSum::new();
     let mut s_xy_acc = NeumaierSum::new();
@@ -849,7 +883,7 @@ fn fit_through_fixed_point(xs: &[f64], ys: &[f64], ns: &[f64], ss_within: f64, x
             return Err(FitError::InvalidParameter { name: "xy", reason: String::from("non-finite value") });
         }
         let u = x - x0;
-        let v = y - y0;
+        let v = if y_const_at_y0 { 0.0 } else { y - y0 };
         s_xx_acc.add(w * u * u);
         s_yy_acc.add(w * v * v);
         let p = w * u * v;
@@ -1200,10 +1234,13 @@ pub fn compare_linear_lines_at_alpha(datasets: &[&[DataPoint]], force_through_or
         } else {
             fit_with_intercept(&series.xs, &series.ys, &series.ns, series.n_total, series.ss_within)?
         };
+        let y_const_j = !force_through_origin && curvebook_math::varies_only_by_rounding(&series.ys);
         let mut rss_j_acc = NeumaierSum::new();
-        for ((&x, &y), &w) in series.xs.iter().zip(series.ys.iter()).zip(series.ns.iter()) {
-            let r = y - (intercept + slope * x);
-            rss_j_acc.add(w * r * r);
+        if !y_const_j {
+            for ((&x, &y), &w) in series.xs.iter().zip(series.ys.iter()).zip(series.ns.iter()) {
+                let r = y - (intercept + slope * x);
+                rss_j_acc.add(w * r * r);
+            }
         }
         rss_j_acc.add(series.ss_within);
         ss_unpooled_acc.add(rss_j_acc.total().max(0.0));
@@ -1216,6 +1253,8 @@ pub fn compare_linear_lines_at_alpha(datasets: &[&[DataPoint]], force_through_or
         s_yy_pool += s_yy;
         let y_mean = if force_through_origin {
             0.0
+        } else if y_const_j {
+            series.ys.first().copied().unwrap_or(0.0)
         } else {
             let mut sum_y = NeumaierSum::new();
             for (&y, &w) in series.ys.iter().zip(series.ns.iter()) {
@@ -1226,7 +1265,7 @@ pub fn compare_linear_lines_at_alpha(datasets: &[&[DataPoint]], force_through_or
         all_xs.extend_from_slice(&series.xs);
         all_ys.extend_from_slice(&series.ys);
         all_ns.extend_from_slice(&series.ns);
-        group_series.push((series, x_mean, y_mean));
+        group_series.push((series, x_mean, y_mean, y_const_j));
     }
 
     if !s_xx_pool.is_finite() || s_xx_pool <= 0.0 || !s_xy_pool.is_finite() || !s_yy_pool.is_finite() {
@@ -1239,10 +1278,18 @@ pub fn compare_linear_lines_at_alpha(datasets: &[&[DataPoint]], force_through_or
     // Compute SS_common directly from squared residuals around the pooled slope to avoid
     // catastrophic cancellation in `s_yy_pool - pooled_slope^2 * s_xx_pool` (`AUD-03-22`).
     let mut ss_common_acc = NeumaierSum::new();
-    for (series, x_bar, y_bar) in &group_series {
-        for ((&x, &y), &w) in series.xs.iter().zip(series.ys.iter()).zip(series.ns.iter()) {
-            let r = if force_through_origin { y - pooled_slope * x } else { (y - *y_bar) - pooled_slope * (x - *x_bar) };
-            ss_common_acc.add(w * r * r);
+    for (series, x_bar, y_bar, y_const_j) in &group_series {
+        if !(*y_const_j && pooled_slope == 0.0) {
+            for ((&x, &y), &w) in series.xs.iter().zip(series.ys.iter()).zip(series.ns.iter()) {
+                let r = if force_through_origin {
+                    y - pooled_slope * x
+                } else if *y_const_j {
+                    -pooled_slope * (x - *x_bar)
+                } else {
+                    (y - *y_bar) - pooled_slope * (x - *x_bar)
+                };
+                ss_common_acc.add(w * r * r);
+            }
         }
         ss_common_acc.add(series.ss_within);
     }
@@ -1288,11 +1335,14 @@ pub fn compare_linear_lines_at_alpha(datasets: &[&[DataPoint]], force_through_or
         });
     }
 
+    let all_y_const = curvebook_math::varies_only_by_rounding(&all_ys);
     let LinearMoments { slope: all_slope, intercept: all_int, .. } = fit_with_intercept(&all_xs, &all_ys, &all_ns, n_total, ss_within_total)?;
     let mut ss_total_acc = NeumaierSum::new();
-    for ((&x, &y), &w) in all_xs.iter().zip(all_ys.iter()).zip(all_ns.iter()) {
-        let r = y - (all_int + all_slope * x);
-        ss_total_acc.add(w * r * r);
+    if !all_y_const {
+        for ((&x, &y), &w) in all_xs.iter().zip(all_ys.iter()).zip(all_ns.iter()) {
+            let r = y - (all_int + all_slope * x);
+            ss_total_acc.add(w * r * r);
+        }
     }
     ss_total_acc.add(ss_within_total);
     let ss_total_line = ss_total_acc.total().max(0.0);

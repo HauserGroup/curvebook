@@ -140,6 +140,7 @@ fn compute_wls_residuals_dw_and_tss(
 
 struct LinearFitSummary {
     ratio_scale: Option<f64>,
+    rss_r: f64,
     mse_r: f64,
     ss_total: f64,
     ss_reg: f64,
@@ -234,17 +235,20 @@ fn compute_linear_fit_summary(input: &LinearFitSummaryInput<'_>) -> Result<Linea
     let mse_r = rss_r / df_resid_f;
     let (f_stat, f_p_val) = if !rss_r.is_finite() || !ss_total_r.is_finite() {
         (f64::NAN, f64::NAN)
-    } else if df_model_f > 0.0 && mse_r > 0.0 {
+    } else if constant_response || ss_reg_r <= 0.0 || df_model_f <= 0.0 {
+        (0.0, 1.0)
+    } else if mse_r > 0.0 {
         let f = (ss_reg_r / df_model_f) / mse_r;
         (f, f_sf(f, df_model_f, df_resid_f)?)
-    } else if df_model_f > 0.0 && ss_reg_r > 0.0 {
-        (f64::INFINITY, 0.0)
     } else {
-        (0.0, 1.0)
+        // Genuine non-constant exact noiseless fit (e.g. NIST StRD Wampler1/Wampler2):
+        // certified omnibus F = MS_reg / 0 = +Inf.
+        (f64::INFINITY, 0.0)
     };
 
     Ok(LinearFitSummary {
         ratio_scale,
+        rss_r,
         mse_r,
         ss_total: ss_total_eff,
         ss_reg,
@@ -347,7 +351,7 @@ pub(crate) fn solve_linear_regression_core(spec: &LinearRegressionCoreSpec<'_>) 
     };
 
     let mse = rss / df_resid_f;
-    let LinearFitSummary { ratio_scale, mse_r, ss_total, ss_reg, residual_sd, exact_fit, df_model_f, r_squared, adj_r2, f_stat, f_p_val } =
+    let LinearFitSummary { ratio_scale, rss_r, mse_r, ss_total, ss_reg, residual_sd, exact_fit, df_model_f, r_squared, adj_r2, f_stat, f_p_val } =
         compute_linear_fit_summary(&LinearFitSummaryInput {
             y,
             residuals: &residuals,
@@ -430,13 +434,28 @@ pub(crate) fn solve_linear_regression_core(spec: &LinearRegressionCoreSpec<'_>) 
     )?;
 
     // Exact Gaussian log-likelihood AIC / AICc / BIC with k_params = rank + 1 (including sigma^2)
-    // and -sum ln(w_i) when weighted (matching R stats::AIC(lm)).
+    // and -sum ln(w_i) when weighted (matching R stats::AIC(lm)). On exact zero-residual /
+    // constant-response fits the Gaussian profile likelihood diverges (`sigma^2 -> 0`), so emit
+    // `NaN` (omitted on sheets with footnote) rather than clamping at an arbitrary `1e-300` floor.
     let nf = n as f64;
     let k_ic = (rank + 1) as f64;
-    let neg2_ll = nf * (rss / nf).max(1e-300).ln() + nf + nf * (2.0 * std::f64::consts::PI).ln() - sum_ln_w;
-    let aic = neg2_ll + 2.0 * k_ic;
-    let aicc = if nf - k_ic - 1.0 > 0.0 { aic + (2.0 * k_ic * (k_ic + 1.0)) / (nf - k_ic - 1.0) } else { f64::INFINITY };
-    let bic = neg2_ll + k_ic * nf.ln();
+    let (aic, aicc, bic) = if exact_fit || !rss_r.is_finite() || rss_r <= 0.0 {
+        (f64::NAN, f64::NAN, f64::NAN)
+    } else {
+        let ln_sigma2 = match ratio_scale {
+            Some(scale) if scale.is_finite() && scale > 0.0 => 2.0 * scale.ln() + (rss_r / nf).ln(),
+            _ => (rss / nf).ln(),
+        };
+        if !ln_sigma2.is_finite() {
+            (f64::NAN, f64::NAN, f64::NAN)
+        } else {
+            let neg2_ll = nf * ln_sigma2 + nf + nf * (2.0 * std::f64::consts::PI).ln() - sum_ln_w;
+            let aic_v = neg2_ll + 2.0 * k_ic;
+            let aicc_v = if nf - k_ic - 1.0 > 0.0 { aic_v + (2.0 * k_ic * (k_ic + 1.0)) / (nf - k_ic - 1.0) } else { f64::INFINITY };
+            let bic_v = neg2_ll + k_ic * nf.ln();
+            (aic_v, aicc_v, bic_v)
+        }
+    };
 
     let cov_beta: Vec<Vec<f64>> = (0..p)
         .map(|j| (0..p).map(|k| if aliased_flags[j] || aliased_flags[k] { 0.0 } else { cov_beta_mat.get(j, k).unwrap_or(0.0) }).collect())

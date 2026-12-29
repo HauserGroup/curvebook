@@ -12,7 +12,7 @@ use curvebook_math::sum::NeumaierSum;
 
 use super::{
     AR1_DEFAULT_MAX_ITERS, AR1_ETA_MAX, LongitudinalRemlInput, OwnedRemlFisherMats, RemlContrastCore, RemlFisherQ, RiProfileEval,
-    eval_reml_wald_terms_for_df, invert_reml_info, reml_aic_bic, scale_dense, symmetrize_dense, trace_product,
+    build_zero_variance_reml_terms, eval_reml_wald_terms_for_df, invert_reml_info, reml_aic_bic, scale_dense, symmetrize_dense, trace_product,
 };
 use crate::factorial::checked_dense_vec;
 use crate::reml_unstructured::{UnstructuredClusterBlock, UnstructuredPrepared, prepare_longitudinal_reml_clusters};
@@ -160,7 +160,10 @@ fn ar1_eval_profile(blocks: &[UnstructuredClusterBlock], p_eff: usize, n_minus_p
         let q_c: f64 = r_c.iter().zip(w_r_c.iter()).map(|(&r, &wr)| r * wr).sum();
         rss_acc.add(q_c);
     }
-    let rss = rss_acc.total().max(1e-30);
+    let rss = rss_acc.total();
+    if !rss.is_finite() || rss <= 0.0 {
+        return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "ar1_reml_rss", value: rss }));
+    }
     let sigma2 = rss / n_minus_p;
     let ll = -0.5 * (n_minus_p * sigma2.ln() + sum_ln_det_r + ln_det_xtvx + n_minus_p);
     Ok((ll, sigma2, phi_rel, beta))
@@ -404,6 +407,33 @@ pub(crate) fn fit_ar1_rm_reml_with_options_and_core(spec: &Ar1RemlSpec<'_>) -> R
     })?;
     validate_ar1_spacing(timepoint_positions, timepoint_labels)?;
     let n_minus_p = (prep.n_obs - prep.p_eff) as f64;
+    if prep.prep_y.is_zero_variance {
+        let t_obs = prep.active_tp_indices.len();
+        let ((fixed_terms, satterthwaite_df, kenward_roger_df), core) =
+            build_zero_variance_reml_terms(&prep.x_red, &prep.prep_y, &prep.reduced_terms, prep.col_map, n_minus_p, df_method)?;
+        return Ok((
+            Ar1RemlResult {
+                timepoint_labels: prep.active_labels,
+                active_timepoint_indices: prep.active_tp_indices,
+                sigma2: 0.0,
+                rho: 0.0,
+                rho_sign_unidentifiable: false,
+                covariance_matrix: vec![vec![0.0; t_obs]; t_obs],
+                correlation_matrix: vec![vec![0.0; t_obs]; t_obs],
+                reml_log_lik: f64::NAN,
+                aic: f64::NAN,
+                bic: f64::NAN,
+                fixed_terms,
+                satterthwaite_df,
+                kenward_roger_df,
+                converged: true,
+                at_boundary: true,
+                two_timepoint_cs_equivalent: t_obs == 2,
+                iterations: 0,
+            },
+            core,
+        ));
+    }
     let mut has_any_lag = false;
     let mut has_odd_lag = false;
     for block in &prep.blocks {
@@ -502,8 +532,9 @@ pub(crate) fn fit_ar1_rm_reml_with_options_and_core(spec: &Ar1RemlSpec<'_>) -> R
     };
     let _ = eta_hat;
 
-    let sigma2 = (sigma2_scaled * prep.y_scale) * prep.y_scale;
-    let reml_log_lik = opt_ll - n_minus_p * prep.y_scale.ln();
+    let y_scale = prep.prep_y.y_scale;
+    let sigma2 = (sigma2_scaled * y_scale) * y_scale;
+    let reml_log_lik = opt_ll - n_minus_p * y_scale.ln();
     let n_cov_params = if rho_identifiable { 2 } else { 1 };
     let (aic, bic) = reml_aic_bic(reml_log_lik, n_minus_p, prep.p_eff, n_cov_params);
     let phi_scaled = scale_dense(&phi_rel, sigma2_scaled)?;
@@ -511,8 +542,11 @@ pub(crate) fn fit_ar1_rm_reml_with_options_and_core(spec: &Ar1RemlSpec<'_>) -> R
     let fisher_scaled = ar1_build_fisher_mats(&prep, rho_hat, sigma2_scaled, &phi_scaled, rho_identifiable, rho_sign_unidentifiable)?;
     let ((mut fixed_terms, satterthwaite_df, kenward_roger_df), mut core) =
         eval_reml_wald_terms_for_df(&phi_scaled, &beta_scaled, sigma2_scaled, &fisher_scaled, &prep.reduced_terms, n_minus_p, df_method)?;
-    core.y_scale = prep.y_scale;
+    core.y_scale = y_scale;
     core.col_map = prep.col_map;
+    if prep.prep_y.y_shift != 0.0 {
+        core.restore_intercept(prep.prep_y.y_shift);
+    }
     for term in &mut fixed_terms {
         if let Some(f_val) = term.f_statistic {
             let ms = f_val * sigma2;

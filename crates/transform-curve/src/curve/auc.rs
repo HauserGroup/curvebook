@@ -671,24 +671,26 @@ struct ActivePeak {
 }
 
 fn integrate_segments_and_peaks(pts: &[CurvePoint], baseline: f64) -> (f64, f64, Vec<PeakSummary>) {
+    let adj = |y: f64| {
+        let d = y - baseline;
+        if d.abs() <= 16.0 * f64::EPSILON * baseline.abs().max(y.abs()) { 0.0 } else { d }
+    };
     let mut pos_acc = sum::NeumaierSum::new();
     let mut neg_acc = sum::NeumaierSum::new();
     let mut peaks = Vec::new();
-    let mut active: Option<ActivePeak> = pts.first().filter(|p0| p0.y > baseline).map(|p0| ActivePeak {
+    let mut active: Option<ActivePeak> = pts.first().filter(|p0| adj(p0.y) > 0.0).map(|p0| ActivePeak {
         start_x: p0.x,
         peak_x: p0.x,
         peak_y: p0.y,
         area_acc: sum::NeumaierSum::new(),
     });
-
     for pair in pts.windows(2) {
         let &[p0, p1] = pair else { continue };
         let dx = p1.x - p0.x;
         if dx <= 0.0 {
             continue;
         }
-        let d0 = p0.y - baseline;
-        let d1 = p1.y - baseline;
+        let (d0, d1) = (adj(p0.y), adj(p1.y));
 
         if d0 >= 0.0 && d1 >= 0.0 {
             let area = (0.5 * d0 + 0.5 * d1) * dx;

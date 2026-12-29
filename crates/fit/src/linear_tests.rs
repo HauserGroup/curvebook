@@ -121,3 +121,57 @@ fn constant_response_has_undefined_r_squared_and_no_slope() {
     // oracle: 1 - RSS / sum(y^2) = (sum x)^2 / (n * sum x^2) = 441 / 546, exact
     assert!((simple_linear_regression(&points, &origin).unwrap().r_squared - 441.0 / 546.0).abs() < 1e-12);
 }
+
+#[test]
+fn compare_linear_lines_constant_non_dyadic_response_never_claims_difference() {
+    use super::compare_linear_lines;
+
+    let xs = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    for val in [0.1_f64, 7.4, 98.6] {
+        let a: Vec<DataPoint> = xs.iter().map(|&x| DataPoint::xy(x, val)).collect();
+        let b: Vec<DataPoint> = xs.iter().map(|&x| DataPoint::xy(x, val)).collect();
+        let cmp = compare_linear_lines(&[&a, &b], false).unwrap();
+        assert_eq!(cmp.f_slopes, 0.0, "val={val}");
+        assert_eq!(cmp.p_slopes, 1.0, "val={val}");
+        assert!(!cmp.slopes_significantly_different, "val={val}");
+        assert_eq!(cmp.f_intercepts, Some(0.0), "val={val}");
+        assert_eq!(cmp.p_intercepts, Some(1.0), "val={val}");
+        assert_eq!(cmp.intercepts_significantly_different, Some(false), "val={val}");
+    }
+    // 1-ULP rounding difference across groups (0.3 vs 0.1 + 0.2) must not fabricate significance.
+    let g1: Vec<DataPoint> = xs.iter().map(|&x| DataPoint::xy(x, 0.3)).collect();
+    let g2: Vec<DataPoint> = xs.iter().map(|&x| DataPoint::xy(x, 0.1 + 0.2)).collect();
+    let cmp_ulp = compare_linear_lines(&[&g1, &g2], false).unwrap();
+    assert_eq!((cmp_ulp.f_slopes, cmp_ulp.p_slopes, cmp_ulp.slopes_significantly_different), (0.0, 1.0, false));
+    assert_eq!((cmp_ulp.f_intercepts, cmp_ulp.p_intercepts, cmp_ulp.intercepts_significantly_different), (Some(0.0), Some(1.0), Some(false)));
+}
+
+#[test]
+fn constant_non_dyadic_predictor_rejected_and_zero_width_cis_omitted() {
+    use crate::{DemingOptions, deming_regression};
+    use curvebook_fit_models::error::FitError;
+
+    let ys = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let const_x: Vec<DataPoint> = ys.iter().map(|&y| DataPoint::xy(0.1, y)).collect();
+    let ulp_x: Vec<DataPoint> = ys.iter().enumerate().map(|(i, &y)| DataPoint::xy(if i % 2 == 0 { 0.3 } else { 0.1 + 0.2 }, y)).collect();
+    for pts in [&const_x, &ulp_x] {
+        assert!(matches!(simple_linear_regression(pts, &SimpleLinearOptions::default()), Err(FitError::InvalidParameter { name: "x", .. })));
+        assert!(matches!(deming_regression(pts, &DemingOptions::default()), Err(FitError::InvalidParameter { name: "data", .. })));
+    }
+
+    let const_y: Vec<DataPoint> = (1..=6).map(|i| DataPoint::xy(f64::from(i), 0.1)).collect();
+    let ols = simple_linear_regression(&const_y, &SimpleLinearOptions::default()).unwrap();
+    assert!(ols.se_slope.is_nan() && ols.se_intercept.is_nan());
+    assert!(ols.ci_slope.0.is_nan() && ols.ci_slope.1.is_nan());
+    assert!(ols.ci_intercept.0.is_nan() && ols.ci_intercept.1.is_nan());
+    assert_eq!(
+        (ols.runs_test.n_above, ols.runs_test.n_below, ols.runs_test.p_too_few_runs, ols.runs_test.deviates_significantly),
+        (0, 0, 1.0, false)
+    );
+
+    let dem = deming_regression(&const_y, &DemingOptions::default()).unwrap();
+    assert_eq!((dem.slope, dem.intercept, dem.sy_x), (0.0, 0.1, 0.0));
+    assert!(dem.se_slope.is_nan() && dem.se_intercept.is_nan());
+    assert!(dem.ci_slope.0.is_nan() && dem.ci_slope.1.is_nan());
+    assert!(dem.ci_intercept.0.is_nan() && dem.ci_intercept.1.is_nan());
+}

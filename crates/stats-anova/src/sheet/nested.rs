@@ -27,7 +27,7 @@ use crate::reml::RemlContrastCore;
 use crate::results::NestedAnovaResult;
 use crate::sheet::one_way::append_reml_boundary_checklist;
 use curvebook_stats_core::common::{
-    TabBuilder, append_ignored_text_checklist_and_footnote, append_small_sample_note, append_uncheckable_assumptions, checklist_item, ci_cell,
+    TabBuilder, append_ignored_text_checklist_and_footnote, append_small_sample_note, append_uncheckable_assumptions, checklist_item, finite_ci_cell,
     init_result_sheet, is_ignored_non_numeric_cell, num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, t_crit_two_sided,
     try_resolve_selected_indices,
 };
@@ -108,9 +108,12 @@ pub fn run_nested_analysis(sheet: &DataSheet, spec: &AnalysisSpec, nested_spec: 
         };
         let var_diff = cov_mat.get(1, 1).unwrap_or(0.0).max(0.0);
         let se_diff = var_diff.sqrt() * reml_core.y_scale;
-        let t_crit = t_crit_two_sided(spec.confidence_level, active_df2)?;
-        let ci_lo = mean_diff - t_crit * se_diff;
-        let ci_hi = mean_diff + t_crit * se_diff;
+        let (ci_lo, ci_hi) = if se_diff > 0.0 && se_diff.is_finite() {
+            let t_crit = t_crit_two_sided(spec.confidence_level, active_df2)?;
+            (mean_diff - t_crit * se_diff, mean_diff + t_crit * se_diff)
+        } else {
+            (f64::NAN, f64::NAN)
+        };
         let pct = spec.confidence_level.percent();
         push_scalar(&mut out, "Mean difference", None, mean_diff);
         push_scalar(&mut out, "SE of difference", None, se_diff);
@@ -176,7 +179,7 @@ pub fn run_nested_analysis(sheet: &DataSheet, spec: &AnalysisSpec, nested_spec: 
                         num_cell(t_val),
                         num_cell(active_df2),
                         p_cell_at_alpha(res.p_among_groups, p_fmt, alpha),
-                        ci_cell(ci_lo, ci_hi),
+                        finite_ci_cell(ci_lo, ci_hi),
                     ],
                 )
                 .build(),

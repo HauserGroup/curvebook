@@ -175,3 +175,55 @@ fn mv_two_group_numeric_levels_match_ordered_levels_for_neg_zero_and_near_intege
         assert!((scalar_val(&res, "t").abs() - expected.t_statistic.abs()).abs() < 1e-12, "codes=({code_a}, {code_b})");
     }
 }
+
+#[test]
+fn two_group_parametric_and_nonparametric_handle_ulp_constant_and_subnormal_inputs() {
+    let conf = ConfidenceLevel::DEFAULT_95;
+    let a_ulp = vec![0.3; 10];
+    let b_ulp = vec![0.1_f64 + 0.2_f64; 10];
+
+    // Parametric tests reject 1-ULP constant groups / differences / ratios with ZeroVariance.
+    assert!(matches!(unpaired_t_test(&a_ulp, &b_ulp, true, conf), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(welch_t_test(&a_ulp, &b_ulp, true, conf), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(paired_t_test(&a_ulp, &b_ulp, true, conf), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(paired_t_test(&[1.1, 2.1, 3.1, 4.1, 5.1], &[1.0, 2.0, 3.0, 4.0, 5.0], true, conf), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(ratio_paired_t_test(&[0.3, 0.6, 0.9, 1.2, 1.5], &[0.1, 0.2, 0.3, 0.4, 0.5], true, conf), Err(StatsError::ZeroVariance { .. })));
+
+    // Subnormal paired_t at 5e-324 retains finite t, non-zero-width CI, and Hedges' g_z CI.
+    let sub_a: Vec<f64> = [10.0, 12.0, 11.0, 13.0, 12.0, 11.0].into_iter().map(|v| v * 5e-324).collect();
+    let sub_b: Vec<f64> = [13.0, 16.0, 14.0, 17.0, 16.0, 14.0].into_iter().map(|v| v * 5e-324).collect();
+    let base_a = [10.0, 12.0, 11.0, 13.0, 12.0, 11.0];
+    let base_b = [13.0, 16.0, 14.0, 17.0, 16.0, 14.0];
+    let p_base = paired_t_test(&base_a, &base_b, true, conf).expect("base paired_t");
+    let p_sub = paired_t_test(&sub_a, &sub_b, true, conf).expect("subnormal paired_t");
+    assert!(p_sub.t_statistic.is_finite() && (p_sub.t_statistic - p_base.t_statistic).abs() < 1e-12);
+    assert!((p_sub.p_value - p_base.p_value).abs() < 1e-12);
+    assert!(p_sub.ci.0 < p_sub.ci.1, "subnormal paired_t CI collapsed: {:?}", p_sub.ci);
+    assert!(p_sub.hedges_gz_ci.is_some());
+
+    // Nonparametric two-group tests return null P = 1 and omit zero-width CIs on 1-ULP identical data.
+    let mw = mann_whitney_u(&a_ulp, &b_ulp, true, conf).expect("ulp MW");
+    assert_eq!(mw.p_value, 1.0);
+    assert_eq!(mw.hodges_lehmann_diff, 0.0);
+    assert_eq!(mw.hodges_lehmann_ci, None);
+    assert_eq!(mw.cliffs_delta_ci, None);
+
+    let bm = brunner_munzel(&a_ulp, &b_ulp, true, conf).expect("ulp BM");
+    assert!(bm.all_tied);
+    assert_eq!(bm.p_value, 1.0);
+
+    let wx = wilcoxon_matched_pairs(&a_ulp, &b_ulp, true, conf, true).expect("ulp Wilcoxon");
+    assert_eq!(wx.p_value, 1.0);
+    assert_eq!(wx.hodges_lehmann_ci, None);
+
+    let ps = paired_sign_test(&a_ulp, &b_ulp, true, conf).expect("ulp sign");
+    assert_eq!(ps.n_nonzero, 0);
+    assert_eq!(ps.p_value, 1.0);
+    assert_eq!(ps.ci, None);
+
+    // KS rejects n < 2 per group and returns D = 0, P = 1 on 1-ULP identical groups.
+    assert!(matches!(ks_two_sample(&[1.0], &[2.0]), Err(StatsError::InsufficientSampleSize { required: 2, actual: 1, .. })));
+    let ks = ks_two_sample(&a_ulp, &b_ulp).expect("ulp KS");
+    assert_eq!(ks.d_statistic, 0.0);
+    assert_eq!(ks.p_value, 1.0);
+}

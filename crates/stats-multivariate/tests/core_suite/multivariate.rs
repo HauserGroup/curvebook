@@ -985,3 +985,86 @@ fn cb1930_manova_rejects_constant_response_despite_floating_point_mean_rounding(
     let ok = one_way_manova(&labels, &obs_shifted, &names, None).expect("shifted non-constant response should succeed");
     assert!(ok.pillai.p_value.is_finite());
 }
+
+#[test]
+fn correlation_ulp_constant_all_excluded_and_pca_pcr_extreme_scales() {
+    use curvebook_doc::{CorrelationMethod, MultivariateSpec, PcaRetentionRule, ResultCell};
+    use curvebook_stats_multivariate::multivariate::{
+        correlation_matrix_with_method, kendall_tau_b, pca_analysis, pearson_correlation, spearman_correlation,
+    };
+
+    // 1. 1-ULP rounding jitter ([0.3; 5] ++ [0.1+0.2; 5]) must be treated as constant across Pearson, Spearman, and Kendall.
+    let ulp: Vec<f64> = [0.3_f64; 5].into_iter().chain([0.1_f64 + 0.2_f64; 5]).collect();
+    let ramp: Vec<f64> = (1..=10).map(|i| i as f64).collect();
+    assert!(matches!(pearson_correlation(&ulp, &ramp, ConfidenceLevel::DEFAULT_95), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(spearman_correlation(&ulp, &ramp), Err(StatsError::ZeroVariance { .. })));
+    assert!(matches!(kendall_tau_b(&ulp, &ramp), Err(StatsError::ZeroVariance { .. })));
+    let ulp_opt: Vec<Option<f64>> = ulp.iter().copied().map(Some).collect();
+    let ramp_opt: Vec<Option<f64>> = ramp.iter().copied().map(Some).collect();
+    for method in [CorrelationMethod::Pearson, CorrelationMethod::Spearman, CorrelationMethod::KendallTauB] {
+        let cm = correlation_matrix_with_method(&[("U", ulp_opt.as_slice()), ("R", ramp_opt.as_slice())], method).unwrap();
+        assert!(cm.r_matrix[0][1].is_nan(), "{method:?} off-diagonal r must be NaN on 1-ULP constant column");
+        assert!(cm.p_matrix[0][1].is_nan(), "{method:?} off-diagonal p must be NaN on 1-ULP constant column");
+    }
+
+    // 2. All-missing / all-excluded correlation matrix fails cleanly with InsufficientSampleSize.
+    let empty_col: Vec<Option<f64>> = vec![None; 5];
+    assert!(matches!(
+        correlation_matrix_with_method(&[("A", empty_col.as_slice()), ("B", empty_col.as_slice())], CorrelationMethod::Pearson),
+        Err(StatsError::InsufficientSampleSize { required: 3, actual: 0, .. })
+    ));
+
+    // 3. 1-ULP constant PCR outcome must fail cleanly with ZeroVariance rather than emitting false significance or zero-width CIs.
+    let x1 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
+    let x2 = [2.0, 1.5, 3.2, 2.8, 5.1, 4.9, 7.3, 6.7, 9.2, 8.8];
+    let mv_pcr = mv_num_sheet("pcr-ulp-y", &[("X1", &x1), ("X2", &x2), ("Y", &ulp)]);
+    let err_pcr = run_kind(
+        &mv_pcr,
+        AnalysisKind::Multivariate(MultivariateSpec::Pca {
+            standardize: true,
+            parallel_analysis_seed: None,
+            pcr_outcome_column: Some(2),
+            retention_rule: PcaRetentionRule::default(),
+            emit_extra_matrices: false,
+        }),
+    )
+    .expect_err("1-ULP constant PCR outcome must fail cleanly with ZeroVariance");
+    assert!(matches!(err_pcr, StatsError::ZeroVariance { .. }), "expected ZeroVariance for 1-ULP PCR outcome, got {err_pcr:?}");
+
+    // 4. Extreme-scale unstandardized PCA (1e160 & 1e-160) & sub-1e-30 standardized PCA preserve structure without silent Empty drops.
+    let v1_b = [1.0, 1.2, 0.9, 1.1, 10.0, 10.3, 9.8, 10.1];
+    let v2_b = [2.0, 2.3, 1.8, 2.1, 20.1, 19.7, 20.4, 19.9];
+    let var_lbls = vec![String::from("V1"), String::from("V2")];
+    let flat_base: Vec<f64> = v1_b.iter().zip(&v2_b).flat_map(|(&a, &b)| [a, b]).collect();
+    let mat_base = DenseMatrix::from_row_major(8, 2, flat_base.clone()).unwrap();
+    let pca_base = pca_analysis(&mat_base, &var_lbls, false, Some(42)).unwrap();
+    let mat_tiny = DenseMatrix::from_row_major(8, 2, flat_base.iter().map(|&v| v * 1e-160).collect()).unwrap();
+    let pca_tiny = pca_analysis(&mat_tiny, &var_lbls, false, Some(42)).unwrap();
+    assert_approx_eq(pca_tiny.variance_proportion[0], pca_base.variance_proportion[0], 1e-10, 1e-10, "1e-160 PCA variance proportion");
+    let mat_sub30 = DenseMatrix::from_row_major(8, 2, flat_base.iter().map(|&v| v * 1e-40).collect()).unwrap();
+    let pca_sub30 = pca_analysis(&mat_sub30, &var_lbls, true, Some(42)).unwrap();
+    assert_approx_eq(
+        pca_sub30.eigenvalues[0],
+        pca_analysis(&mat_base, &var_lbls, true, Some(42)).unwrap().eigenvalues[0],
+        1e-10,
+        1e-10,
+        "1e-40 std PCA",
+    );
+
+    let v1_hi: Vec<f64> = v1_b.iter().map(|&v| v * 1e160).collect();
+    let v2_hi: Vec<f64> = v2_b.iter().map(|&v| v * 1e160).collect();
+    let mv_hi = mv_num_sheet("pca-1e160", &[("V1", &v1_hi), ("V2", &v2_hi)]);
+    let rs_hi = run_kind(
+        &mv_hi,
+        AnalysisKind::Multivariate(MultivariateSpec::Pca {
+            standardize: false,
+            parallel_analysis_seed: Some(42),
+            pcr_outcome_column: None,
+            retention_rule: PcaRetentionRule::default(),
+            emit_extra_matrices: true,
+        }),
+    )
+    .expect("1e160 PCA sheet");
+    let eig_tab = rs_hi.tabs.iter().find(|t| t.id == "pca-eigenvalues").expect("pca-eigenvalues");
+    assert!(matches!(&eig_tab.rows[0][0], ResultCell::Text(s) if s == "Exceeds f64 range"));
+}

@@ -293,3 +293,40 @@ fn mice_pmm_preserves_donor_matching_on_femtomolar_scale_data() {
         );
     }
 }
+
+#[test]
+fn mice_ulp_constant_column_suppresses_spurious_se_and_zero_width_ci() {
+    let labels = vec![String::from("UlpConst"), String::from("X")];
+    let ulp_col = vec![
+        Some(0.3_f64),
+        Some(0.3),
+        None,
+        Some(0.1_f64 + 0.2_f64),
+        Some(0.1_f64 + 0.2_f64),
+        Some(0.3),
+        None,
+        Some(0.1_f64 + 0.2_f64),
+        Some(0.3),
+        Some(0.1_f64 + 0.2_f64),
+    ];
+    let x_col: Vec<Option<f64>> = (1..=10).map(|i| Some(i as f64)).collect();
+    let cfg = MultipleImputationConfig {
+        imputations_m: 5,
+        max_iters: 5,
+        seed: 17,
+        response_col: Some(0),
+        predictor_cols: vec![1],
+        confidence: ConfidenceLevel::DEFAULT_95,
+    };
+    let res = mice_predictive_mean_matching(&labels, &[ulp_col, x_col], &cfg).unwrap();
+    let pm = &res.pooled_means[0];
+    assert_eq!(pm.pooled_se, 0.0, "1-ULP constant column pooled_se must be 0");
+    assert!(pm.ci.0.is_nan() && pm.ci.1.is_nan(), "1-ULP constant pooled mean CI must be NaN, got {:?}", pm.ci);
+    assert!(pm.p_value.is_nan(), "1-ULP constant pooled mean P must be NaN, got {}", pm.p_value);
+
+    let reg = res.pooled_regression.as_ref().expect("pooled regression");
+    let slope = &reg[1];
+    assert_eq!(slope.pooled_se, 0.0, "1-ULP constant outcome slope SE must be 0");
+    assert!(slope.p_value.is_nan(), "1-ULP constant outcome slope P must be NaN, got {}", slope.p_value);
+    assert!(slope.ci.0.is_nan() && slope.ci.1.is_nan(), "1-ULP constant outcome slope CI must be NaN");
+}

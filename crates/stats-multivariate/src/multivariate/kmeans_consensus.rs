@@ -75,6 +75,28 @@ fn sq_euclidean(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b.iter()).map(|(&x, &y)| (x - y) * (x - y)).sum()
 }
 
+/// Exact IEEE-754 power-of-2 `(scale, inv_scale)` bringing extreme magnitudes (`< 1e-120` or
+/// `> 1e120`) into `O(1)` without mantissa rounding so squared Euclidean distances neither
+/// overflow nor underflow.
+fn pow2_scale_for_max(max_abs: f64) -> (f64, f64) {
+    if !max_abs.is_finite() || max_abs <= 0.0 || (1.0e-120..=1.0e120).contains(&max_abs) {
+        return (1.0, 1.0);
+    }
+    let exp_bits = ((max_abs.to_bits() >> 52) & 0x7ff) as i32;
+    let unbiased = (exp_bits - 1023).clamp_or_lo(-900, 900);
+    let scale = f64::from_bits(((unbiased + 1023) as u64) << 52);
+    let inv_scale = f64::from_bits(((-unbiased + 1023) as u64) << 52);
+    (scale, inv_scale)
+}
+
+fn max_abs_matrix(rows: &[Vec<f64>]) -> f64 {
+    rows.iter().flat_map(|r| r.iter()).map(|v| v.abs()).fold(0.0_f64, f64::max)
+}
+
+fn scale_matrix(rows: &[Vec<f64>], factor: f64) -> Vec<Vec<f64>> {
+    rows.iter().map(|r| r.iter().map(|&v| v * factor).collect()).collect()
+}
+
 /// Compute raw-space Euclidean WCSS using arithmetic cluster means of `rows` under `assignments`,
 /// ensuring consistent space with `w1` and [`compute_kmeans_validity_indices`] for all distance metrics.
 fn raw_euclidean_wcss(rows: &[Vec<f64>], assignments: &[usize], k: usize) -> f64 {
@@ -362,19 +384,44 @@ fn kmeans_with_centers_unchecked(rows: &[Vec<f64>], init_centers: &[Vec<f64>], a
     let n = rows.len();
     let d = rows.first().map_or(0, Vec::len);
     let k = init_centers.len();
+    let max_abs = max_abs_matrix(rows).max(max_abs_matrix(init_centers));
+    let (scale, inv_scale) = pow2_scale_for_max(max_abs);
+    let scaled_rows_buf;
+    let scaled_init_buf;
+    let (work_rows, work_init): (&[Vec<f64>], &[Vec<f64>]) = if scale != 1.0 {
+        scaled_rows_buf = scale_matrix(rows, inv_scale);
+        scaled_init_buf = scale_matrix(init_centers, inv_scale);
+        (&scaled_rows_buf, &scaled_init_buf)
+    } else {
+        (rows, init_centers)
+    };
     if k == 1 {
         let assignments = vec![0_usize; n];
-        let (centroids, _) = recompute_euclidean_centroids(rows, &assignments, 1, d);
-        let wcss: f64 = rows.iter().map(|r| sq_euclidean(r, &centroids[0])).sum();
-        return KMeansResult { k: 1, assignments, centroids, wcss, mean_silhouette: 0.0 };
+        let (mut centroids, _) = recompute_euclidean_centroids(work_rows, &assignments, 1, d);
+        let wcss_u: f64 = work_rows.iter().map(|r| sq_euclidean(r, &centroids[0])).sum();
+        if scale != 1.0 {
+            for c in &mut centroids {
+                for v in c {
+                    *v *= scale;
+                }
+            }
+        }
+        return KMeansResult { k: 1, assignments, centroids, wcss: (wcss_u * scale) * scale, mean_silhouette: 0.0 };
     }
-    let (assignments, centroids) = match algorithm {
-        KMeansAlgorithm::Lloyd => super::clustering::run_lloyd_with_distance(rows, init_centers.to_vec(), ClusterDistance::Euclidean, max_iters),
-        KMeansAlgorithm::HartiganWong => run_hartigan_wong(rows, init_centers, max_iters),
-        KMeansAlgorithm::MacQueen => run_macqueen(rows, init_centers, max_iters),
+    let (assignments, mut centroids) = match algorithm {
+        KMeansAlgorithm::Lloyd => super::clustering::run_lloyd_with_distance(work_rows, work_init.to_vec(), ClusterDistance::Euclidean, max_iters),
+        KMeansAlgorithm::HartiganWong => run_hartigan_wong(work_rows, work_init, max_iters),
+        KMeansAlgorithm::MacQueen => run_macqueen(work_rows, work_init, max_iters),
     };
-    let wcss: f64 = rows.iter().zip(assignments.iter()).map(|(r, &c)| sq_euclidean(r, &centroids[c])).sum();
-    KMeansResult { k, assignments, centroids, wcss, mean_silhouette: 0.0 }
+    let wcss_u: f64 = work_rows.iter().zip(assignments.iter()).map(|(r, &c)| sq_euclidean(r, &centroids[c])).sum();
+    if scale != 1.0 {
+        for c in &mut centroids {
+            for v in c {
+                *v *= scale;
+            }
+        }
+    }
+    KMeansResult { k, assignments, centroids, wcss: (wcss_u * scale) * scale, mean_silhouette: 0.0 }
 }
 
 /// Run Euclidean *k*-means starting from explicit initial centers using `Lloyd`, `HartiganWong`
@@ -474,22 +521,38 @@ fn kmeans_multistart_core(
             return Err(StatsError::InvalidParameter { name: "k_means_k", value: k as f64 });
         }
     }
+    let (scale, inv_scale) = if distance == ClusterDistance::Euclidean { pow2_scale_for_max(max_abs_matrix(rows)) } else { (1.0, 1.0) };
+    let scaled_rows_buf;
+    let work_rows: &[Vec<f64>] = if scale != 1.0 {
+        scaled_rows_buf = scale_matrix(rows, inv_scale);
+        &scaled_rows_buf
+    } else {
+        rows
+    };
     let use_lloyd = distance != ClusterDistance::Euclidean || algorithm == KMeansAlgorithm::Lloyd;
     let mut best: Option<KMeansResult> = None;
     let starts = n_starts.max(1);
     for s in 0..starts {
         let sub_seed = seed.wrapping_add((s as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let cand = if use_lloyd {
-            kmeans_pp_lloyd_unchecked(rows, k, distance, sub_seed)
+            kmeans_pp_lloyd_unchecked(work_rows, k, distance, sub_seed)
         } else {
-            let init = seed_kmeans_pp_centroids(rows, k, ClusterDistance::Euclidean, sub_seed);
-            kmeans_with_centers_unchecked(rows, &init, algorithm, 100)
+            let init = seed_kmeans_pp_centroids(work_rows, k, ClusterDistance::Euclidean, sub_seed);
+            kmeans_with_centers_unchecked(work_rows, &init, algorithm, 100)
         };
         if best.as_ref().is_none_or(|b| cand.wcss < b.wcss) {
             best = Some(cand);
         }
     }
     let mut best = best.ok_or(StatsError::EmptyInput)?;
+    if scale != 1.0 {
+        for c in &mut best.centroids {
+            for v in c {
+                *v *= scale;
+            }
+        }
+        best.wcss = (best.wcss * scale) * scale;
+    }
     if let Some(dm) = dist_mat {
         best.mean_silhouette = compute_mean_silhouette_from_dist(dm, &best.assignments, k);
     }

@@ -332,7 +332,7 @@ impl AxisMapping {
     /// Closest-to-zero bound within `[self.min, self.max]` sharing `center`'s sign on reciprocal axes.
     pub(crate) fn reciprocal_zero_clamp_bound(self, center: f64) -> f64 {
         let same_sign = |v: f64| v.is_finite() && ((center > 0.0 && v > 0.0) || (center < 0.0 && v < 0.0));
-        match (same_sign(self.min), same_sign(self.max)) {
+        let bound = match (same_sign(self.min), same_sign(self.max)) {
             (true, true) => {
                 if center > 0.0 {
                     self.min.min(self.max)
@@ -343,6 +343,13 @@ impl AxisMapping {
             (true, false) => self.min,
             (false, true) => self.max,
             (false, false) => center,
+        };
+        if center > 0.0 {
+            bound.min(center)
+        } else if center < 0.0 {
+            bound.max(center)
+        } else {
+            bound
         }
     }
 
@@ -354,17 +361,22 @@ impl AxisMapping {
         match self.scale {
             AxisScale::Log10 | AxisScale::Log2 | AxisScale::Ln => {
                 if bound <= 0.0 {
+                    let floor = self.positive_floor();
                     if is_lower {
                         diag.log_error_bars_clamped += 1;
-                    } else {
-                        diag.non_positive_log_skipped += 1;
+                        let safe = if center.is_finite() && center > 0.0 { floor.min(center) } else { floor };
+                        return (safe, true);
                     }
-                    return (self.positive_floor(), true);
+                    diag.non_positive_log_skipped += 1;
+                    let safe = if center.is_finite() && center > 0.0 { floor.max(center) } else { floor };
+                    return (safe, true);
                 }
                 (bound, false)
             }
-            AxisScale::Logit(LogitDomain::Proportion) => clamp_open_interval(bound, self.min, self.max, 0.0, 1.0, 1e-6, diag),
-            AxisScale::Logit(LogitDomain::Percent) | AxisScale::Probit => clamp_open_interval(bound, self.min, self.max, 0.0, 100.0, 1e-4, diag),
+            AxisScale::Logit(LogitDomain::Proportion) => clamp_open_interval(center, bound, (self.min, self.max), (0.0, 1.0), 1e-6, diag),
+            AxisScale::Logit(LogitDomain::Percent) | AxisScale::Probit => {
+                clamp_open_interval(center, bound, (self.min, self.max), (0.0, 100.0), 1e-4, diag)
+            }
             AxisScale::Reciprocal => {
                 if bound == 0.0 || (bound.signum() != center.signum() && center != 0.0) {
                     diag.boundary_clamped += 1;
@@ -377,16 +389,65 @@ impl AxisMapping {
     }
 }
 
-fn clamp_open_interval(bound: f64, dom_min: f64, dom_max: f64, lo_open: f64, hi_open: f64, eps: f64, diag: &mut ScaleDiagnostics) -> (f64, bool) {
+fn clamp_open_interval(
+    center: f64,
+    bound: f64,
+    (dom_min, dom_max): (f64, f64),
+    (lo_open, hi_open): (f64, f64),
+    eps: f64,
+    diag: &mut ScaleDiagnostics,
+) -> (f64, bool) {
     let floor = if dom_min.is_finite() && dom_min > lo_open && dom_min < hi_open { dom_min } else { lo_open + eps };
     let ceil = if dom_max.is_finite() && dom_max > lo_open && dom_max < hi_open { dom_max } else { hi_open - eps };
+    let center_in_open = center.is_finite() && center > lo_open && center < hi_open;
     if bound <= lo_open {
         diag.boundary_clamped += 1;
-        (floor.min(ceil), true)
+        let lo_clamp = floor.min(ceil);
+        (if center_in_open { lo_clamp.min(center) } else { lo_clamp }, true)
     } else if bound >= hi_open {
         diag.boundary_clamped += 1;
-        (floor.max(ceil), true)
+        let hi_clamp = floor.max(ceil);
+        (if center_in_open { hi_clamp.max(center) } else { hi_clamp }, true)
     } else {
         (bound, false)
+    }
+}
+
+#[cfg(test)]
+mod error_bar_clamp_tests {
+    use super::{AxisMapping, ScaleDiagnostics};
+    use curvebook_math::{AxisScale, LogitDomain};
+
+    #[test]
+    fn off_scale_error_bar_clamping_never_inverts_bounds() {
+        // Log axes: off-scale low point (0 < center < min, lower <= 0) must not clamp lower above center.
+        for scale in [AxisScale::Log10, AxisScale::Log2, AxisScale::Ln] {
+            let m = AxisMapping { scale, min: 10.0, max: 1000.0 };
+            let mut diag = ScaleDiagnostics::default();
+            let mapped = m.map_error_bar(2.0, -1.0, 5.0, 0.0, 100.0, &mut diag).expect("positive center maps");
+            assert!(mapped.lower_clipped && !mapped.upper_clipped, "{scale:?}");
+            assert!(mapped.lower_pt <= mapped.center_pt + 1e-12, "{scale:?}: lower_pt={} > center_pt={}", mapped.lower_pt, mapped.center_pt);
+            assert!(mapped.upper_pt >= mapped.center_pt - 1e-12, "{scale:?}: upper_pt={} < center_pt={}", mapped.upper_pt, mapped.center_pt);
+        }
+
+        // Logit/Probit: off-scale low and off-scale high points never invert safe bounds past center.
+        for (scale, min, max, lo_c, hi_c, hi_out) in [
+            (AxisScale::Logit(LogitDomain::Proportion), 0.2, 0.8, 0.1, 0.9, 1.0),
+            (AxisScale::Logit(LogitDomain::Percent), 20.0, 80.0, 10.0, 90.0, 100.0),
+            (AxisScale::Probit, 20.0, 80.0, 10.0, 90.0, 100.0),
+        ] {
+            let m = AxisMapping { scale, min, max };
+            let mut d_lo = ScaleDiagnostics::default();
+            let low_pt = m.map_error_bar(lo_c, 0.0, min, 0.0, 100.0, &mut d_lo).expect("lo center maps");
+            assert!(low_pt.lower_clipped && low_pt.lower_pt <= low_pt.center_pt + 1e-12, "{scale:?}: {low_pt:?}");
+            let mut d_hi = ScaleDiagnostics::default();
+            let high_pt = m.map_error_bar(hi_c, max, hi_out, 0.0, 100.0, &mut d_hi).expect("hi center maps");
+            assert!(high_pt.upper_clipped && high_pt.upper_pt >= high_pt.center_pt - 1e-12, "{scale:?}: {high_pt:?}");
+        }
+
+        // Reciprocal: off-scale positive center (0 < center < min) with lower <= 0 clamps at <= center.
+        let rec = AxisMapping { scale: AxisScale::Reciprocal, min: 1.0, max: 10.0 };
+        assert!(rec.reciprocal_zero_clamp_bound(0.5) <= 0.5);
+        assert!(rec.reciprocal_zero_clamp_bound(2.0) <= 2.0);
     }
 }

@@ -39,18 +39,23 @@ pub enum DerivativeOrder {
 pub fn differentiate_xy(points: &[(f64, f64)], order: DerivativeOrder) -> Result<Vec<(f64, f64)>, TransformError> {
     let pts = prepare_sorted_points(&points.iter().map(|&(x, y)| (x, y, None)).collect::<Vec<_>>())?;
     let n = pts.len();
-    if n < 2 {
-        return Err(TransformError::InvalidInput { message: String::from("differentiation requires at least 2 points") });
+    let min_pts = match order {
+        DerivativeOrder::First => 2,
+        DerivativeOrder::Second => 3,
+    };
+    if n < min_pts {
+        let label = match order {
+            DerivativeOrder::First => "first derivative",
+            DerivativeOrder::Second => "second derivative",
+        };
+        return Err(TransformError::InvalidInput { message: format!("{label} requires at least {min_pts} points") });
     }
     if let &[p0, p1] = pts.as_slice() {
         let dx = p1.x - p0.x;
         if dx == 0.0 {
             return Err(TransformError::InvalidInput { message: String::from("duplicate x coordinates in differentiation") });
         }
-        let slope = match order {
-            DerivativeOrder::First => (p1.y - p0.y) / dx,
-            DerivativeOrder::Second => 0.0,
-        };
+        let slope = (p1.y - p0.y) / dx;
         if !slope.is_finite() {
             return Err(TransformError::InvalidInput { message: String::from("derivative overflowed to non-finite value") });
         }

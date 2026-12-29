@@ -702,32 +702,37 @@ fn push_kappa_outputs(
     push_scalar(out, "se", None, res.se);
     push_scalar(out, "z", None, res.z_statistic);
     push_scalar(out, "p_value", None, res.p_value);
-    push_scalar(out, "ci_lower", None, res.ci.0);
-    push_scalar(out, "ci_upper", None, res.ci.1);
+    let ci_valid = res.se > 0.0 && res.ci.0.is_finite() && res.ci.1.is_finite();
+    if ci_valid {
+        push_scalar(out, "ci_lower", None, res.ci.0);
+        push_scalar(out, "ci_upper", None, res.ci.1);
+    }
     push_scalar(out, "observed_agreement", None, res.observed_agreement);
     push_scalar(out, "expected_agreement", None, res.expected_agreement);
 
-    out.tabs.push(
-        TabBuilder::new("contingency-kappa", "Inter-rater agreement (kappa)", ResultTabKind::MainSummary)
-            .headers([
-                String::from("Kappa"),
-                String::from("ASE (SE)"),
-                format!("{}% CI", confidence.percent()),
-                String::from("Z"),
-                String::from("P value"),
-            ])
-            .row(
-                row_label,
-                [
-                    num_cell(res.kappa),
-                    num_cell(res.se),
-                    ci_cell(res.ci.0, res.ci.1),
-                    num_cell(res.z_statistic),
-                    p_cell_at_alpha(res.p_value, p_fmt, confidence.alpha()),
-                ],
-            )
-            .build(),
-    );
+    let ci_display = if ci_valid {
+        ci_cell(res.ci.0, res.ci.1)
+    } else {
+        ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Unavailable, upper: curvebook_doc::CiBound::Unavailable }
+    };
+    let mut tab = TabBuilder::new("contingency-kappa", "Inter-rater agreement (kappa)", ResultTabKind::MainSummary)
+        .headers([
+            String::from("Kappa"),
+            String::from("ASE (SE)"),
+            format!("{}% CI", confidence.percent()),
+            String::from("Z"),
+            String::from("P value"),
+        ])
+        .row(
+            row_label,
+            [num_cell(res.kappa), num_cell(res.se), ci_display, num_cell(res.z_statistic), p_cell_at_alpha(res.p_value, p_fmt, confidence.alpha())],
+        );
+    if !ci_valid {
+        tab.push_footnote(
+            "Asymptotic Wald CI is unavailable because the non-null standard error is zero (degenerate perfect or boundary agreement).",
+        );
+    }
+    out.tabs.push(tab.build());
 
     let mut diag = KvTabBuilder::new("contingency-kappa-diagnostics", "Agreement decomposition diagnostics", ResultTabKind::Diagnostics, "Value");
     for &(label, val) in diag_rows {

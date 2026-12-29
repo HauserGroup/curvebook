@@ -1006,6 +1006,31 @@ impl MathTransformState<'_> {
         if matches!(op, CompiledOp::Preset(MathTransformPreset::Reciprocal) | CompiledOp::HanesWoolfY) && lo <= 0.0 && hi >= 0.0 {
             return DeltaSlope::Invalid("spread interval crosses a transform discontinuity; spread blanked");
         }
+        if op.user_expr_has_pole_or_discontinuity((lo, mean, hi), slope, loc, self.info, &mut self.rng_counter) {
+            return DeltaSlope::Invalid("spread interval crosses a transform discontinuity; spread blanked");
+        }
+        let span = hi - lo;
+        if matches!(op, CompiledOp::Preset(MathTransformPreset::Square))
+            && ((lo < 0.0 && hi > 0.0) || (span.is_finite() && mean.abs() <= 1e-6 * span))
+        {
+            return DeltaSlope::Invalid("first-order delta method is degenerate at a stationary turning point; spread blanked");
+        }
+        if matches!(op, CompiledOp::UserExpr(_))
+            && let IntervalImage::Bounded { lo: img_lo, hi: img_hi, crossed_turning_point, .. } =
+                op.transform_interval(lo, hi, Some(mean), loc, self.info, &mut self.rng_counter)
+        {
+            if crossed_turning_point {
+                return DeltaSlope::Invalid("first-order delta method is degenerate at a stationary turning point; spread blanked");
+            }
+            let img_span = img_hi - img_lo;
+            if span.is_finite() && img_span.is_finite() && img_span > 0.0 && slope.abs() * span <= 1e-6 * img_span {
+                let d_lo = op.derivative(lo, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter).map_or(0.0, f64::abs);
+                let d_hi = op.derivative(hi, loc.x_val, loc.is_x_axis, loc.row_idx, self.info, &mut self.rng_counter).map_or(0.0, f64::abs);
+                if slope.abs() <= 1e-6 * d_lo.max(d_hi) {
+                    return DeltaSlope::Invalid("first-order delta method is degenerate at a stationary turning point; spread blanked");
+                }
+            }
+        }
         DeltaSlope::Usable(slope)
     }
 

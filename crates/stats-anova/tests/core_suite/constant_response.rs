@@ -246,3 +246,316 @@ fn small_effects_on_a_large_baseline_and_nanomolar_data_are_still_analysed() {
         }
     }
 }
+
+fn assert_no_zero_width_cis(res: &ResultSheet, label: &str) {
+    for tab in &res.tabs {
+        for (r_idx, row) in tab.rows.iter().enumerate() {
+            for (c_idx, cell) in row.iter().enumerate() {
+                if let ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) } = cell {
+                    let scale = lo.abs().max(hi.abs());
+                    assert!(
+                        lo != hi && !(scale > 0.0 && (hi - lo).abs() <= 1e-12 * scale),
+                        "{label}: tab `{}`[{r_idx},{c_idx}] emitted zero-width CI [{lo}, {hi}]",
+                        tab.id
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn friedman_and_kruskal_wallis_ignore_single_ulp_dust() {
+    let a = [0.3_f64; 6];
+    let b = [0.1_f64 + 0.2_f64; 6];
+    let c = [0.3_f64; 6];
+    assert_ne!(a[0].to_bits(), b[0].to_bits());
+    let sheet = col_sheet("ulp-rank", &[("A", &a), ("B", &b), ("C", &c)]);
+
+    let mut fr_spec = OneWayAnovaSpec::for_method(OneWayMethod::Friedman);
+    fr_spec.multiplicity = MultiplicitySpec { method: MultiplicityMethod::DunnRankSum, ..MultiplicitySpec::default() };
+    let fr = run_kind(&sheet, AnalysisKind::OneWayAnova(fr_spec)).unwrap();
+    assert_eq!(scalar(&fr, "Friedman Q"), 0.0);
+    assert_eq!(scalar(&fr, "P value"), 1.0);
+    assert_eq!(scalar(&fr, "Kendall's W"), 0.0);
+    for pw in &fr.pairwise_comparisons {
+        assert!(!pw.significant && pw.raw_p_or_q == 1.0, "Friedman Dunn false significance: {pw:?}");
+    }
+
+    let mut kw_spec = OneWayAnovaSpec::for_method(OneWayMethod::KruskalWallis);
+    kw_spec.multiplicity = MultiplicitySpec { method: MultiplicityMethod::DunnRankSum, ..MultiplicitySpec::default() };
+    let kw = run_kind(&sheet, AnalysisKind::OneWayAnova(kw_spec)).unwrap();
+    assert_eq!(scalar(&kw, "Kruskal-Wallis H"), 0.0);
+    assert_eq!(scalar(&kw, "P value"), 1.0);
+    for pw in &kw.pairwise_comparisons {
+        assert!(!pw.significant && pw.raw_p_or_q == 1.0, "KW Dunn false significance: {pw:?}");
+    }
+}
+
+#[test]
+fn reml_omits_fake_likelihood_on_zero_variance_and_preserves_huge_offset_equivariance() {
+    let c = [5.0; 6];
+    let const_col = col_sheet("reml-const", &[("A", &c), ("B", &c), ("C", &c)]);
+    let const_fac = two_way_table(3, 2, 5, &|_| 5.0);
+    for cov in [ResidualCovariance::CompoundSymmetry, ResidualCovariance::Ar1, ResidualCovariance::Unstructured] {
+        let mut ow_spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false });
+        ow_spec.mixed_effects_reml = true;
+        ow_spec.residual_covariance = cov;
+        ow_spec.multiplicity = tukey();
+        let res = run_kind(&const_col, AnalysisKind::OneWayAnova(ow_spec)).unwrap();
+        for key in ["REML log-likelihood", "REML AIC", "REML BIC"] {
+            assert!(res.lookup_scalar(key, None).is_none(), "1-way REML {cov:?} fabricated {key}");
+        }
+        assert_no_zero_width_cis(&res, &format!("1-way REML const {cov:?}"));
+        assert!(!res.tabs.iter().flat_map(|t| &t.footnotes).any(|f| f.contains("NaN")));
+
+        let fac_spec = FactorialAnovaSpec {
+            repeated_measures: Design::RowFactorMatched,
+            mixed_effects_reml: true,
+            residual_covariance: cov,
+            sphericity_correction: RmSphericityCorrection::None,
+            multiplicity: tukey(),
+            ..FactorialAnovaSpec::default()
+        };
+        let fres = run_kind(&const_fac, AnalysisKind::FactorialAnova(fac_spec)).unwrap();
+        for key in ["REML log-likelihood", "REML AIC", "REML BIC"] {
+            assert!(fres.lookup_scalar(key, None).is_none(), "2-way REML {cov:?} fabricated {key}");
+        }
+        assert_no_zero_width_cis(&fres, &format!("2-way REML const {cov:?}"));
+        assert!(!fres.tabs.iter().flat_map(|t| &t.footnotes).any(|f| f.contains("NaN")));
+    }
+
+    // Huge-offset equivariance (1e12 + {0, 1, 2}-scale data) across CS, AR(1), and Unstructured REML.
+    let g0 = [10.0, 11.0, 9.0, 12.0, 10.0, 12.0];
+    let g1 = [13.0, 15.0, 12.0, 16.0, 14.0, 15.0];
+    let g2 = [18.0, 20.0, 17.0, 21.0, 19.0, 20.0];
+    let o0: Vec<f64> = g0.iter().map(|v| 1e12 + (v - 10.0)).collect();
+    let o1: Vec<f64> = g1.iter().map(|v| 1e12 + (v - 10.0)).collect();
+    let o2: Vec<f64> = g2.iter().map(|v| 1e12 + (v - 10.0)).collect();
+    let base_sheet = col_sheet("reml-base", &[("A", &g0), ("B", &g1), ("C", &g2)]);
+    let off_sheet = col_sheet("reml-off", &[("A", &o0), ("B", &o1), ("C", &o2)]);
+    for cov in [ResidualCovariance::CompoundSymmetry, ResidualCovariance::Ar1, ResidualCovariance::Unstructured] {
+        let mut spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false });
+        spec.mixed_effects_reml = true;
+        spec.residual_covariance = cov;
+        spec.multiplicity = MultiplicitySpec { method: MultiplicityMethod::None, ..MultiplicitySpec::default() };
+        let b = run_kind(&base_sheet, AnalysisKind::OneWayAnova(spec.clone())).unwrap();
+        let o = run_kind(&off_sheet, AnalysisKind::OneWayAnova(spec)).unwrap();
+        assert_close(scalar(&o, "P value"), scalar(&b, "P value"), 1e-4, &format!("REML 1e12 offset P {cov:?}"));
+    }
+}
+
+#[test]
+fn ancova_extreme_scales_and_degenerate_ci_guards() {
+    use curvebook_math::ConfidenceLevel;
+    use curvebook_stats_anova::{AncovaObservations, fit_general_ancova};
+
+    let base_rows: Vec<(usize, Vec<f64>, f64)> = vec![
+        (0, vec![1.0], 10.2),
+        (0, vec![2.0], 12.1),
+        (0, vec![3.0], 14.3),
+        (0, vec![4.0], 16.0),
+        (1, vec![1.0], 15.1),
+        (1, vec![2.0], 17.3),
+        (1, vec![3.0], 19.0),
+        (1, vec![4.0], 21.2),
+    ];
+    let mk_obs = |scale: f64| AncovaObservations {
+        response_name: String::from("Y"),
+        group_name: String::from("G"),
+        group_levels: vec![String::from("A"), String::from("B")],
+        covariate_names: vec![String::from("X")],
+        rows: base_rows.iter().map(|(g, xs, y)| (*g, xs.clone(), *y * scale)).collect(),
+        omitted_rows: 0,
+    };
+    let mult = tukey();
+    let base = fit_general_ancova(&mk_obs(1.0), SumOfSquaresType::TypeIII, true, &mult, ConfidenceLevel::DEFAULT_95).unwrap();
+    for scale in [1e-170_f64, 1e160_f64] {
+        let s = fit_general_ancova(&mk_obs(scale), SumOfSquaresType::TypeIII, true, &mult, ConfidenceLevel::DEFAULT_95).unwrap();
+        assert_close(s.group_term.f_statistic, base.group_term.f_statistic, 1e-8 * base.group_term.f_statistic.max(1.0), "ANCOVA group F");
+        assert_close(s.group_term.p_value, base.group_term.p_value, 1e-8, "ANCOVA group P");
+        assert_close(
+            s.covariate_terms[0].f_statistic,
+            base.covariate_terms[0].f_statistic,
+            1e-8 * base.covariate_terms[0].f_statistic.max(1.0),
+            "ANCOVA cov F",
+        );
+    }
+
+    // Sheet-level ANCOVA at 1e-170 preserves Group P and non-zero-width CIs; at 1e160 fails cleanly.
+    let mk_mv = |scale: f64| {
+        let ys: Vec<Cell> = base_rows.iter().map(|(_, _, y)| Cell::number(*y * scale)).collect();
+        let gs: Vec<Cell> = base_rows.iter().map(|(g, _, _)| Cell::text(if *g == 0 { "A" } else { "B" })).collect();
+        let xs: Vec<Cell> = base_rows.iter().map(|(_, x, _)| Cell::number(x[0])).collect();
+        mv_cells_sheet(
+            "anc-scale",
+            &[("Y", Some(VariableRole::Continuous), &ys), ("G", Some(VariableRole::Categorical), &gs), ("X", Some(VariableRole::Continuous), &xs)],
+        )
+    };
+    let anc_spec = AnalysisKind::Ancova(AncovaSpec {
+        response_column: 0,
+        group_column: 1,
+        covariate_columns: vec![2],
+        multiplicity: tukey(),
+        ..AncovaSpec::default()
+    });
+    let sheet_base = run_kind(&mk_mv(1.0), anc_spec.clone()).unwrap();
+    let sheet_tiny = run_kind(&mk_mv(1e-170), anc_spec.clone()).unwrap();
+    assert_close(scalar(&sheet_tiny, "Group P value"), scalar(&sheet_base, "Group P value"), 1e-8, "ANCOVA 1e-170 Group P value");
+    assert_no_zero_width_cis(&sheet_tiny, "ANCOVA 1e-170");
+    assert!(matches!(run_kind(&mk_mv(1e160), anc_spec.clone()), Err(StatsError::Math(curvebook_math::MathError::DomainError { .. }))));
+
+    // Constant response and exact zero-residual ANCOVA omit zero-width CIs and undefined SE=0 slope inference.
+    let const_res = run_kind(
+        &variables_table(5, &|_| 7.4),
+        AnalysisKind::Ancova(AncovaSpec {
+            response_column: 0,
+            group_column: 1,
+            covariate_columns: vec![4],
+            multiplicity: tukey(),
+            ..AncovaSpec::default()
+        }),
+    )
+    .unwrap();
+    assert_no_zero_width_cis(&const_res, "ANCOVA constant");
+
+    let exact_ys: Vec<Cell> = base_rows.iter().map(|(g, x, _)| Cell::number(5.0 + 2.0 * x[0] + if *g == 1 { 3.0 } else { 0.0 })).collect();
+    let exact_gs: Vec<Cell> = base_rows.iter().map(|(g, _, _)| Cell::text(if *g == 0 { "A" } else { "B" })).collect();
+    let exact_xs: Vec<Cell> = base_rows.iter().map(|(_, x, _)| Cell::number(x[0])).collect();
+    let exact_mv = mv_cells_sheet(
+        "anc-exact",
+        &[
+            ("Y", Some(VariableRole::Continuous), &exact_ys),
+            ("G", Some(VariableRole::Categorical), &exact_gs),
+            ("X", Some(VariableRole::Continuous), &exact_xs),
+        ],
+    );
+    let exact_res = run_kind(&exact_mv, anc_spec).unwrap();
+    assert_no_zero_width_cis(&exact_res, "ANCOVA exact_zero_resid");
+    let slopes = tab_by_id(&exact_res, "ancova-covariate-slopes");
+    assert_close(cell_num(&slopes.rows[0][1]), 2.0, 1e-12, "exact-fit slope estimate");
+    assert_eq!(slopes.rows[0][2], ResultCell::Empty, "exact-fit slope SE must be omitted when residual error is zero");
+    assert_eq!(slopes.rows[0][4], ResultCell::Empty, "exact-fit slope P must be omitted when residual error is zero");
+}
+
+#[test]
+fn extreme_scale_subnormal_one_way_rm_two_way_and_constant_distinct_posthoc() {
+    use curvebook_stats_anova::{fit_rm_three_way_anova, fit_rm_two_way_anova, fit_rm_two_way_split_plot_anova};
+
+    let g0 = [10.0, 11.0, 9.0, 12.0, 10.0, 12.0];
+    let g1 = [13.0, 15.0, 12.0, 16.0, 14.0, 15.0];
+    let g2 = [18.0, 20.0, 17.0, 21.0, 19.0, 20.0];
+    let base_sheet = col_sheet("ow-base", &[("A", &g0), ("B", &g1), ("C", &g2)]);
+    let mut ow_tukey = OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova);
+    ow_tukey.multiplicity = tukey();
+    let base_res = run_kind(&base_sheet, AnalysisKind::OneWayAnova(ow_tukey.clone())).unwrap();
+    for (lbl, scale) in [("1e-300", 1e-300_f64), ("min_pos", f64::MIN_POSITIVE), ("5e-324", 5e-324_f64)] {
+        let s0: Vec<f64> = g0.iter().map(|v| v * scale).collect();
+        let s1: Vec<f64> = g1.iter().map(|v| v * scale).collect();
+        let s2: Vec<f64> = g2.iter().map(|v| v * scale).collect();
+        let sheet = col_sheet("ow-tiny", &[("A", &s0), ("B", &s1), ("C", &s2)]);
+        let res = run_kind(&sheet, AnalysisKind::OneWayAnova(ow_tukey.clone())).unwrap();
+        if lbl != "5e-324" {
+            assert_close(scalar(&res, "P value"), scalar(&base_res, "P value"), 1e-4, &format!("ordinary {lbl} P"));
+        }
+        assert_no_zero_width_cis(&res, &format!("ordinary {lbl}"));
+        let mc = tab_by_id(&res, "multiple-comparisons");
+        assert!(mc.rows.iter().all(|r| r[1].as_f64().is_some_and(|se| se > 0.0)), "ordinary {lbl}: positive SE expected");
+    }
+
+    // Overflowing SS/MS fails with typed DomainError on ordinary ANOVA and sphericity-assumed RM ANOVA.
+    let big0: Vec<f64> = g0.iter().map(|v| v * 1e160).collect();
+    let big1: Vec<f64> = g1.iter().map(|v| v * 1e160).collect();
+    let big2: Vec<f64> = g2.iter().map(|v| v * 1e160).collect();
+    let big_sheet = col_sheet("ow-big", &[("A", &big0), ("B", &big1), ("C", &big2)]);
+    assert!(matches!(
+        run_kind(&big_sheet, AnalysisKind::OneWayAnova(ow_tukey)),
+        Err(StatsError::Math(curvebook_math::MathError::DomainError { .. }))
+    ));
+    let mut rm_none = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false });
+    rm_none.multiplicity = MultiplicitySpec { method: MultiplicityMethod::None, ..MultiplicitySpec::default() };
+    assert!(matches!(run_kind(&big_sheet, AnalysisKind::OneWayAnova(rm_none)), Err(StatsError::Math(curvebook_math::MathError::DomainError { .. }))));
+
+    // RM two-way (balanced + split-plot) and RM three-way scale invariance at 1e-170 and 1e160.
+    let subj2: Vec<Vec<Vec<f64>>> = vec![
+        vec![vec![10.1, 14.3], vec![15.2, 22.8]],
+        vec![vec![11.4, 15.0], vec![16.1, 23.1]],
+        vec![vec![12.0, 16.9], vec![16.5, 25.4]],
+        vec![vec![13.3, 17.2], vec![18.4, 25.9]],
+        vec![vec![13.9, 18.8], vec![18.7, 27.7]],
+    ];
+    let (rm2_base, _) = fit_rm_two_way_anova(&subj2, "A", "B", Design::BothFactorsMatched).unwrap();
+    let sp_groups = vec![subj2[0..3].iter().map(|b| b[0].clone()).collect::<Vec<_>>(), subj2[2..5].iter().map(|b| b[1].clone()).collect::<Vec<_>>()];
+    let sp_base = fit_rm_two_way_split_plot_anova(
+        &sp_groups,
+        ["G", "T"],
+        Design::ColumnFactorMatched,
+        SumOfSquaresType::TypeIII,
+        true,
+        RmSphericityCorrection::None,
+    )
+    .unwrap();
+    let subj3: Vec<Vec<Vec<Vec<f64>>>> = (0..5)
+        .map(|s| {
+            let sf = s as f64;
+            (0..2)
+                .map(|a| {
+                    (0..2)
+                        .map(|b| {
+                            (0..2)
+                                .map(|c| {
+                                    let noise = (((s * 7 + a * 5 + b * 3 + c * 2) % 11) as f64) * 0.17;
+                                    5.0 + sf + 2.0 * a as f64 + 3.0 * b as f64 + 4.0 * c as f64 + 0.3 * (a * b + c) as f64 + noise
+                                })
+                                .collect()
+                        })
+                        .collect()
+                })
+                .collect()
+        })
+        .collect();
+    let rm3_base = fit_rm_three_way_anova(&subj3, ["A", "B", "C"], [true, true, true], RmSphericityCorrection::None).unwrap();
+    for scale in [1e-170_f64, 1e160_f64] {
+        let s2: Vec<Vec<Vec<f64>>> = subj2.iter().map(|b| b.iter().map(|r| r.iter().map(|&v| v * scale).collect()).collect()).collect();
+        let (rm2_s, _) = fit_rm_two_way_anova(&s2, "A", "B", Design::BothFactorsMatched).unwrap();
+        for (ts, tb) in rm2_s.terms.iter().zip(&rm2_base.terms) {
+            if let (Some(fs), Some(fb)) = (ts.f_statistic, tb.f_statistic) {
+                assert_close(fs, fb, 1e-8 * fb.max(1.0), "rm_two_way F scale invariance");
+            }
+        }
+        let sp_s_in: Vec<Vec<Vec<f64>>> = sp_groups.iter().map(|g| g.iter().map(|r| r.iter().map(|&v| v * scale).collect()).collect()).collect();
+        let sp_s = fit_rm_two_way_split_plot_anova(
+            &sp_s_in,
+            ["G", "T"],
+            Design::ColumnFactorMatched,
+            SumOfSquaresType::TypeIII,
+            true,
+            RmSphericityCorrection::None,
+        )
+        .unwrap();
+        for (ts, tb) in sp_s.anova.terms.iter().zip(&sp_base.anova.terms) {
+            if let (Some(fs), Some(fb)) = (ts.f_statistic, tb.f_statistic) {
+                assert_close(fs, fb, 1e-8 * fb.max(1.0), "split_plot F scale invariance");
+            }
+        }
+        let s3: Vec<Vec<Vec<Vec<f64>>>> =
+            subj3.iter().map(|x| x.iter().map(|y| y.iter().map(|z| z.iter().map(|&v| v * scale).collect()).collect()).collect()).collect();
+        let rm3_s = fit_rm_three_way_anova(&s3, ["A", "B", "C"], [true, true, true], RmSphericityCorrection::None).unwrap();
+        for (ts, tb) in rm3_s.anova.terms.iter().zip(&rm3_base.anova.terms) {
+            if let (Some(fs), Some(fb)) = (ts.f_statistic, tb.f_statistic) {
+                assert_close(fs, fb, 1e-8 * fb.max(1.0), "rm_three_way F scale invariance");
+            }
+        }
+    }
+
+    // Constant-distinct groups ([5,5,5], [6,6,6], [7,7,7]): omit undefined pooled-SE post-hoc comparisons.
+    let cd_sheet = col_sheet("cd-567", &[("G1", &[5.0, 5.0, 5.0]), ("G2", &[6.0, 6.0, 6.0]), ("G3", &[7.0, 7.0, 7.0])]);
+    for mult in [tukey(), MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 0 }, ..MultiplicitySpec::default() }] {
+        let mut spec = OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova);
+        spec.multiplicity = mult;
+        let res = run_kind(&cd_sheet, AnalysisKind::OneWayAnova(spec)).unwrap();
+        assert!(res.pairwise_comparisons.is_empty(), "constant-distinct pooled post-hoc should be omitted");
+        assert!(res.checklist.iter().any(|c| c.assumption == "Post-hoc multiple comparisons" && c.status == ChecklistStatus::Warn));
+        assert_no_zero_width_cis(&res, "constant_distinct_5_6_7");
+    }
+}

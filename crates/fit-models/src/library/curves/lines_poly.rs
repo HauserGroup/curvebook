@@ -70,15 +70,18 @@ impl ParametricModel for HorizontalLine {
     }
 
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
-        let mut sum = 0.0_f64;
-        let mut n = 0_usize;
-        for p in points {
-            if p.y.is_finite() {
-                sum += p.y;
-                n += 1;
-            }
+        let ys: Vec<f64> = points.iter().map(|p| p.y).filter(|y| y.is_finite()).collect();
+        if ys.is_empty() {
+            return vec![0.0];
         }
-        vec![if n > 0 { sum / (n as f64) } else { 0.0 }]
+        if curvebook_math::varies_only_by_rounding(&ys) {
+            return vec![ys[0]];
+        }
+        let mut sum = curvebook_math::sum::NeumaierSum::new();
+        for &y in &ys {
+            sum.add(y);
+        }
+        vec![sum.total() / (ys.len() as f64)]
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         Some(format!("Y = {}", ctx.val("Mean", "\\text{Mean}")))
@@ -120,7 +123,16 @@ impl ParametricModel for StraightLine {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (ymin, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
-        let slope = if (xmax - xmin).abs() > 1e-12 { (ymax - ymin) / (xmax - xmin) } else { 1.0 };
+        let dx = xmax - xmin;
+        let x_scale = xmin.abs().max(xmax.abs());
+        let slope = if dx.is_finite() && dx > 16.0 * f64::EPSILON * x_scale {
+            let s = (ymax - ymin) / dx;
+            if s.is_finite() { s } else { 0.0 }
+        } else if self.through_origin && xmin != 0.0 && (ymin / xmin).is_finite() {
+            ymin / xmin
+        } else {
+            1.0
+        };
         if self.through_origin { vec![slope] } else { vec![slope, ymin - slope * xmin] }
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
@@ -250,7 +262,7 @@ impl ParametricModel for TwoLinesIntersection {
                 let (m0, b0) = estimate_ols_from_pairs(&ds0);
                 let (m1, b1) = estimate_ols_from_pairs(&ds1);
                 let dm = m0 - m1;
-                if dm.abs() > 1e-12 && dm.is_finite() {
+                if dm.is_finite() && dm.abs() > 16.0 * f64::EPSILON * m0.abs().max(m1.abs()) {
                     let xc = (b1 - b0) / dm;
                     let yc = m0 * xc + b0;
                     if xc.is_finite() && yc.is_finite() {

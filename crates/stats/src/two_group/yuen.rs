@@ -18,7 +18,7 @@ use curvebook_math::{ConfidenceLevel, SafeClamp};
 use serde::{Deserialize, Serialize};
 
 use crate::column::{student_t_p_for_alternative, summarize_trimmed_mean, trimmed_count_per_tail, validate_trim_proportion};
-use crate::common::{sorted_finite, t_ci_for_alternative, validate_finite_slice};
+use crate::common::{paired_diffs_vary_only_by_rounding, sorted_finite, t_ci_for_alternative, validate_finite_slice, values_equal_within_rounding};
 use crate::error::StatsError;
 
 /// Complete output of an unpaired Yuen trimmed-mean *t*-test (Yuen 1974; Wilcox 2017, §5.3).
@@ -248,7 +248,7 @@ fn winsorized_trimmed_se_from_sorted(sorted: &[f64], g: usize) -> Option<f64> {
         return None;
     }
     let span = hi - lo;
-    if span <= 0.0 {
+    if span <= 0.0 || values_equal_within_rounding(lo, hi) {
         return Some(0.0);
     }
     let mut u = Vec::with_capacity(n);
@@ -309,7 +309,7 @@ fn scaled_root_css(values: &[f64]) -> Option<f64> {
         hi = hi.max(v);
     }
     let span = hi - lo;
-    if span <= 0.0 {
+    if span <= 0.0 || values_equal_within_rounding(lo, hi) {
         return Some(0.0);
     }
     if span.is_finite() {
@@ -388,6 +388,9 @@ pub fn yuen_paired_test(
                 }
                 diffs.push(d);
             }
+            if paired_diffs_vary_only_by_rounding(xs, ys, &diffs) {
+                return Err(StatsError::ZeroVariance { context: "paired Yuen's test (zero Winsorized variance of within-pair differences)" });
+            }
             let tm_d = summarize_trimmed_mean(&diffs, trim_proportion, confidence)?;
             (tm_d.trimmed_mean, tm_d.trimmed_se.unwrap_or(0.0), tm_d.winsorized_sd.unwrap_or(0.0))
         }
@@ -405,6 +408,8 @@ pub fn yuen_paired_test(
                     });
                 }
             };
+            let mut wx_vec = Vec::with_capacity(n);
+            let mut wy_vec = Vec::with_capacity(n);
             let mut wdiff = Vec::with_capacity(n);
             for (&x, &y) in xs.iter().zip(ys.iter()) {
                 let wx = x.clamp_or_lo(lo_x, hi_x);
@@ -413,7 +418,12 @@ pub fn yuen_paired_test(
                 if !wd.is_finite() {
                     return Err(StatsError::InvalidParameter { name: "paired_winsorized_difference", value: wd });
                 }
+                wx_vec.push(wx);
+                wy_vec.push(wy);
                 wdiff.push(wd);
+            }
+            if paired_diffs_vary_only_by_rounding(&wx_vec, &wy_vec, &wdiff) {
+                return Err(StatsError::ZeroVariance { context: "paired Yuen's test (zero Winsorized variance of marginal trimmed-mean contrast)" });
             }
             let root_ssd = scaled_root_css(&wdiff).ok_or(StatsError::InvalidParameter { name: "paired_winsorized_difference", value: f64::NAN })?;
             let se = root_ssd / (h_f * df).sqrt();
@@ -491,6 +501,9 @@ pub(crate) fn yuen_paired_estimate_and_se(
                 }
                 diffs.push(d);
             }
+            if paired_diffs_vary_only_by_rounding(xs, ys, &diffs) {
+                return Err(StatsError::ZeroVariance { context: "paired Yuen studentized bootstrap-t (zero Winsorized variance)" });
+            }
             let sd = sorted_finite(&diffs);
             if sd.len() != n {
                 return Err(StatsError::InvalidParameter { name: "paired_difference", value: f64::NAN });
@@ -529,13 +542,24 @@ pub(crate) fn yuen_paired_estimate_and_se(
             if !diff.is_finite() {
                 return Err(StatsError::InvalidParameter { name: "paired_winsorized_difference", value: diff });
             }
+            let mut wx_vec = Vec::with_capacity(n);
+            let mut wy_vec = Vec::with_capacity(n);
             let mut wdiff = Vec::with_capacity(n);
             for (&x, &y) in xs.iter().zip(ys.iter()) {
-                let wd = x.clamp_or_lo(lo_x, hi_x) - y.clamp_or_lo(lo_y, hi_y);
+                let wx = x.clamp_or_lo(lo_x, hi_x);
+                let wy = y.clamp_or_lo(lo_y, hi_y);
+                let wd = wx - wy;
                 if !wd.is_finite() {
                     return Err(StatsError::InvalidParameter { name: "paired_winsorized_difference", value: wd });
                 }
+                wx_vec.push(wx);
+                wy_vec.push(wy);
                 wdiff.push(wd);
+            }
+            if paired_diffs_vary_only_by_rounding(&wx_vec, &wy_vec, &wdiff) {
+                return Err(StatsError::ZeroVariance {
+                    context: "paired Yuen studentized bootstrap-t (insufficient remaining pairs or zero Winsorized variance)",
+                });
             }
             let root_ssd = scaled_root_css(&wdiff).ok_or(StatsError::InvalidParameter { name: "paired_winsorized_difference", value: f64::NAN })?;
             let h_f = h as f64;
@@ -613,5 +637,18 @@ mod tests {
             matches!(err_marg, StatsError::InvalidParameter { name: "paired_winsorized_difference", value } if !value.is_finite()),
             "expected InvalidParameter(paired_winsorized_difference), got {err_marg:?}"
         );
+    }
+
+    #[test]
+    fn yuen_paired_rejects_constant_difference_up_to_rounding() {
+        let xs = [1.1, 2.1, 3.1, 4.1, 5.1];
+        let ys = [1.0, 2.0, 3.0, 4.0, 5.0];
+        for estimand in [PairedTrimmedEstimand::WithinPairDifferences, PairedTrimmedEstimand::MarginalTrimmedMeans] {
+            assert!(matches!(
+                yuen_paired_test(&xs, &ys, 0.2, estimand, AlternativeHypothesis::TwoSided, ConfidenceLevel::DEFAULT_95),
+                Err(StatsError::ZeroVariance { .. })
+            ));
+            assert!(matches!(yuen_paired_estimate_and_se(&xs, &ys, 0.2, estimand), Err(StatsError::ZeroVariance { .. })));
+        }
     }
 }

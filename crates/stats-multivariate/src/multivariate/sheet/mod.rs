@@ -234,20 +234,34 @@ pub fn run_multivariate_analysis_cancellable(
     run_multivariate_analysis_inner(sheet, spec, mv_spec, cancelled)
 }
 
+fn format_wcss_metric(wcss: f64) -> String {
+    if wcss.is_finite() { curvebook_math::format_adaptive_scalar(wcss, 4) } else { String::from("exceeds f64 range") }
+}
+
+fn squared_unit_cell(v: f64, overflowed: &mut bool) -> ResultCell {
+    if v.is_infinite() && v.is_sign_positive() {
+        *overflowed = true;
+        ResultCell::Text(String::from("Exceeds f64 range"))
+    } else {
+        num_cell(v)
+    }
+}
+
 fn append_kmeans_descriptive_anova_tab(out: &mut ResultSheet, anova_rows: &[super::kmeans_consensus::KMeansFeatureAnovaRow]) {
     // CB-1622: Cluster labels are selected on these same variables, so ANOVA F statistics are
     // descriptive separation summaries only; omit nominal P values to avoid post-selection inflation.
+    let mut squared_overflow = false;
     let a_labels: Vec<String> = anova_rows.iter().map(|r| r.variable.clone()).collect();
     let a_cells: Vec<Vec<ResultCell>> = anova_rows
         .iter()
         .map(|r| {
             vec![
-                num_cell(r.ss_between),
+                squared_unit_cell(r.ss_between, &mut squared_overflow),
                 num_cell(r.df_between),
-                num_cell(r.ms_between),
-                num_cell(r.ss_within),
+                squared_unit_cell(r.ms_between, &mut squared_overflow),
+                squared_unit_cell(r.ss_within, &mut squared_overflow),
                 num_cell(r.df_within),
-                num_cell(r.ms_within),
+                squared_unit_cell(r.ms_within, &mut squared_overflow),
                 num_cell(r.f_statistic),
                 num_cell(r.r_squared),
             ]
@@ -273,7 +287,20 @@ fn append_kmeans_descriptive_anova_tab(out: &mut ResultSheet, anova_rows: &[supe
     anova_tab.footnotes.push(String::from(
         "Descriptive only: clusters were chosen to separate these same variables, so F statistics do not follow a valid null F distribution; nominal P values are omitted because post-selection testing inflates false positives.",
     ));
+    if squared_overflow {
+        anova_tab.footnotes.push(String::from(
+            "One or more squared-unit SS/MS values exceed IEEE-754 double precision (~1.8e308) and are marked \"Exceeds f64 range\"; scale-invariant F and R squared are computed in exact power-of-2 scaled coordinates.",
+        ));
+    }
     out.tabs.push(anova_tab);
+    if squared_overflow {
+        out.checklist.push(checklist_item(
+            "Squared-unit cluster ANOVA scale overflow",
+            ChecklistStatus::Warn,
+            Some(String::from("SS/MS > f64::MAX")),
+            "Raw squared-unit SS/MS values exceed IEEE-754 double precision; scale-invariant F and R squared were computed in exact power-of-2 scaled coordinates.",
+        ));
+    }
     out.checklist.push(checklist_item(
         "Post-selection cluster ANOVA",
         ChecklistStatus::Warn,
@@ -283,8 +310,15 @@ fn append_kmeans_descriptive_anova_tab(out: &mut ResultSheet, anova_rows: &[supe
 }
 
 fn append_kmeans_sweep_curve_tab(out: &mut ResultSheet, sweep_results: &[KMeansResult], dist_metric: ClusterDistance, dist_label: &str) {
+    let mut wcss_overflow = false;
     let s_labels: Vec<String> = sweep_results.iter().map(|r| format!("k = {}", r.k)).collect();
-    let s_rows: Vec<Vec<ResultCell>> = sweep_results.iter().map(|r| vec![count_cell(r.k), num_cell(r.wcss), num_cell(r.mean_silhouette)]).collect();
+    let s_rows: Vec<Vec<ResultCell>> = sweep_results
+        .iter()
+        .map(|r| {
+            let wcss_cell = if dist_metric == ClusterDistance::Euclidean { squared_unit_cell(r.wcss, &mut wcss_overflow) } else { num_cell(r.wcss) };
+            vec![count_cell(r.k), wcss_cell, num_cell(r.mean_silhouette)]
+        })
+        .collect();
     let (disp_col, curve_title) = if dist_metric == ClusterDistance::Euclidean {
         (String::from("WCSS"), String::from("Candidate-k elbow (WCSS) & silhouette curve"))
     } else {
@@ -301,6 +335,11 @@ fn append_kmeans_sweep_curve_tab(out: &mut ResultSheet, sweep_results: &[KMeansR
     if dist_metric != ClusterDistance::Euclidean {
         sweep_tab.footnotes.push(format!(
             "Under {dist_label} distance, within-cluster dispersion sums unsquared point-to-centroid {dist_label} distances minimized by Lloyd's algorithm."
+        ));
+    }
+    if wcss_overflow {
+        sweep_tab.footnotes.push(String::from(
+            "Euclidean WCSS in squared input units exceeds IEEE-754 double precision (~1.8e308); partitions and silhouettes were computed in exact power-of-2 scaled coordinates.",
         ));
     }
     out.tabs.push(sweep_tab);
@@ -608,7 +647,7 @@ fn run_multivariate_analysis_inner(
                     "k = {}, silhouette = {}, {disp_metric_lbl} = {}, cophenetic r = {}",
                     km.k,
                     if km.mean_silhouette.is_finite() { format!("{:.3}", km.mean_silhouette) } else { String::from("unavailable") },
-                    curvebook_math::format_adaptive_scalar(km.wcss, 4),
+                    format_wcss_metric(km.wcss),
                     reported_coph_r.map_or_else(|| String::from("n/a"), |r| format!("{r:.3}"))
                 )),
                 format!(

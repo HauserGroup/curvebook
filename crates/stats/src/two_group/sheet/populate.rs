@@ -353,8 +353,13 @@ pub(super) fn populate_shift_function_sheet(res: &mut ResultSheet, pair: GroupPa
     ]);
 
     let mut n_excluding_zero = 0_usize;
+    let mut any_zero_se = false;
     for (idx, d) in out.deciles.iter().enumerate() {
         let decile_pct = (idx + 1) * 10;
+        let has_ci = d.bootstrap_se > 0.0;
+        if !has_ci {
+            any_zero_se = true;
+        }
         if d.excludes_zero {
             n_excluding_zero += 1;
         }
@@ -366,8 +371,8 @@ pub(super) fn populate_shift_function_sheet(res: &mut ResultSheet, pair: GroupPa
                 num_cell(d.group_b_quantile),
                 num_cell(d.difference),
                 num_cell(d.bootstrap_se),
-                num_cell(d.ci_lower),
-                num_cell(d.ci_upper),
+                if has_ci { num_cell(d.ci_lower) } else { ResultCell::Empty },
+                if has_ci { num_cell(d.ci_upper) } else { ResultCell::Empty },
                 ResultCell::Boolean(d.excludes_zero),
             ],
         );
@@ -378,12 +383,19 @@ pub(super) fn populate_shift_function_sheet(res: &mut ResultSheet, pair: GroupPa
         "Doksum (1974) decile shift function comparing {lbl_a} (n = {}) minus {lbl_b} (n = {}) across deciles 0.1..=0.9 using Harrell-Davis (1982) quantiles. {pct}% simultaneous confidence band calibrated via deterministic studentized sup-t bootstrap across all 9 deciles (B = {}, seed = {}, critical value c_sim = {:.4}; Wilcox 1995; Montiel Olea & Plagborg-Møller 2019).",
         out.n_a, out.n_b, out.resamples, out.seed, out.simultaneous_critical_value
     ));
+    if any_zero_se {
+        tab.push_footnote(
+            "Simultaneous confidence band bounds are omitted for deciles with zero bootstrap SE (constant or rounding-identical groups) because no finite sampling-error interval is defined.",
+        );
+    }
     res.tabs.push(tab.build());
 
     if let Some(med) = out.deciles.get(4) {
         push_scalar(res, "ShiftMedian", None, med.difference);
-        push_scalar(res, "ShiftMedianSimCiLower", None, med.ci_lower);
-        push_scalar(res, "ShiftMedianSimCiUpper", None, med.ci_upper);
+        if med.bootstrap_se > 0.0 {
+            push_scalar(res, "ShiftMedianSimCiLower", None, med.ci_lower);
+            push_scalar(res, "ShiftMedianSimCiUpper", None, med.ci_upper);
+        }
     }
     push_scalar(res, "SimultaneousCriticalValue", None, out.simultaneous_critical_value);
     push_scalar(res, "BootstrapResamples", None, f64::from(out.resamples));

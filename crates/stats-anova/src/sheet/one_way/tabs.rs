@@ -1,16 +1,17 @@
 use curvebook_doc::{
-    CellValue, CiBound, DataSheet, MultiplicityMethod, MultiplicitySpec, OneWayMethod, PValueFormat, ResultCell, ResultSheet, ResultTab,
-    ResultTabKind, SummaryPointError, TableArchetype,
+    CellValue, ChecklistStatus, CiBound, DataSheet, MultiplicityMethod, MultiplicitySpec, OneWayMethod, PValueFormat, ResultCell, ResultSheet,
+    ResultTab, ResultTabKind, SummaryPointError, TableArchetype,
 };
 use curvebook_math::sum::SummaryMoments;
 use curvebook_math::{ConfidenceLevel, SafeClamp};
 
 use super::multiplicity::push_pairwise_outputs;
+use crate::effect_sizes::{pow2_scale_exp, scale_pow2};
 use crate::one_way::ordinary_one_way_anova;
 use crate::results::{OneWayAnovaResult, VarianceHomogeneityResult};
 use curvebook_stats_core::common::{
-    TabBuilder, ci_cell, extract_numeric_columns, num_cell, opt_ci_cell, p_cell_at_alpha, push_scalar, text_cell, try_resolve_selected_indices,
-    validate_finite_slice,
+    TabBuilder, checklist_item, ci_cell, extract_numeric_columns, num_cell, opt_ci_cell, p_cell_at_alpha, push_scalar, text_cell,
+    try_resolve_selected_indices, validate_finite_slice,
 };
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::multiplicity::{GroupComparisonInput, compare_groups_pairwise_with_confidence, linear_trend_test};
@@ -208,18 +209,31 @@ pub(crate) fn build_variance_homogeneity_tab(vt: &VarianceHomogeneityResult, is_
         "P value",
         "Status",
     ]);
-    if vt.available && vt.brown_forsythe_p.is_finite() {
+    if vt.available {
         let status = |p: f64| text_cell(if p >= alpha { "Equal variances not rejected" } else { "Variances differ" });
-        tab.push_row(
-            "Brown-Forsythe",
-            [
-                num_cell(vt.brown_forsythe_f),
-                num_cell(vt.brown_forsythe_df1),
-                num_cell(vt.brown_forsythe_df2),
-                p_cell_at_alpha(vt.brown_forsythe_p, p_fmt, alpha),
-                status(vt.brown_forsythe_p),
-            ],
-        );
+        if vt.brown_forsythe_p.is_finite() {
+            tab.push_row(
+                "Brown-Forsythe",
+                [
+                    num_cell(vt.brown_forsythe_f),
+                    num_cell(vt.brown_forsythe_df1),
+                    num_cell(vt.brown_forsythe_df2),
+                    p_cell_at_alpha(vt.brown_forsythe_p, p_fmt, alpha),
+                    status(vt.brown_forsythe_p),
+                ],
+            );
+        } else {
+            tab.push_row(
+                "Brown-Forsythe",
+                [
+                    ResultCell::Empty,
+                    num_cell(vt.brown_forsythe_df1),
+                    num_cell(vt.brown_forsythe_df2),
+                    ResultCell::Empty,
+                    text_cell("Not computable (zero within-group deviation variance)"),
+                ],
+            );
+        }
         tab.push_row(
             "Bartlett",
             [
@@ -305,9 +319,41 @@ pub(crate) fn append_one_way_multiplicity(
 ) -> Result<(), StatsError> {
     let OneWayErrorTerms { ms_within, df_within, ss_total } = error_terms;
     let _ = curvebook_stats_core::multiplicity::validate_multiplicity_family_spec(mult)?;
+    let max_sd = inputs.iter().map(|g| g.sd).fold(0.0_f64, f64::max);
+    let max_mean_diff = inputs.first().map_or(0.0, |first| inputs.iter().map(|g| (g.mean - first.mean).abs()).fold(0.0_f64, f64::max));
+
+    // Guard against squaring underflow on subnormal / 1e-300 data where `ms_within` rounded to
+    // 0.0 even though within-group SDs are strictly positive: rescale inputs by an exact power of 2
+    // so pooled pairwise contrasts retain full precision without fabricating SE = 0, P = 0.
+    let underflowed_mse = ms_within == 0.0 && max_sd > 0.0 && max_sd.is_finite();
     if mult.method == MultiplicityMethod::LinearTrend {
-        let trend = linear_trend_test(inputs, ms_within, df_within)?;
-        let r_squared = if ss_total > 0.0 { (trend.ss_trend / ss_total).clamp_or_lo(0.0, 1.0) } else { f64::NAN };
+        let (trend, r_squared) = if underflowed_mse {
+            let max_mag = inputs.iter().map(|g| g.mean.abs().max(g.sd)).fold(0.0_f64, f64::max);
+            let exp = pow2_scale_exp(max_mag);
+            let scaled_inputs: Vec<GroupComparisonInput> = inputs
+                .iter()
+                .map(|g| GroupComparisonInput {
+                    index: g.index,
+                    label: g.label.clone(),
+                    n: g.n,
+                    mean: scale_pow2(g.mean, -exp),
+                    sd: scale_pow2(g.sd, -exp),
+                })
+                .collect();
+            let ss_w_s: f64 = scaled_inputs.iter().map(|g| (g.n - 1.0).max(0.0) * g.sd * g.sd).sum();
+            let mse_s = if df_within > 0.0 { ss_w_s / df_within } else { 0.0 };
+            let mut tr = linear_trend_test(&scaled_inputs, mse_s, df_within)?;
+            tr.slope_estimate = scale_pow2(tr.slope_estimate, exp);
+            let grand_s: f64 = scaled_inputs.iter().map(|g| g.n * g.mean).sum::<f64>() / scaled_inputs.iter().map(|g| g.n).sum::<f64>().max(1.0);
+            let ss_b_s: f64 = scaled_inputs.iter().map(|g| g.n * (g.mean - grand_s).powi(2)).sum();
+            let ss_tot_s = ss_b_s + ss_w_s;
+            let r2 = if ss_tot_s > 0.0 { (tr.ss_trend / ss_tot_s).clamp_or_lo(0.0, 1.0) } else { f64::NAN };
+            (tr, r2)
+        } else {
+            let tr = linear_trend_test(inputs, ms_within, df_within)?;
+            let r2 = if ss_total > 0.0 { (tr.ss_trend / ss_total).clamp_or_lo(0.0, 1.0) } else { f64::NAN };
+            (tr, r2)
+        };
         push_scalar(out, "Linear trend F", None, trend.f_statistic);
         push_scalar(out, "Linear trend P", None, trend.p_value);
         out.tabs.push(
@@ -326,7 +372,54 @@ pub(crate) fn append_one_way_multiplicity(
         );
         return Ok(());
     }
-    let details = compare_groups_pairwise_with_confidence(inputs, ms_within, df_within, mult, confidence)?;
+
+    // Genuine zero within-group error variance with distinct group means (e.g. [5,5,5], [6,6,6]):
+    // parametric pooled-SE pairwise tests divide non-zero differences by SE = 0 and are undefined.
+    let uses_pooled_mse = !matches!(mult.method, MultiplicityMethod::GamesHowell | MultiplicityMethod::TamhaneT2 | MultiplicityMethod::DunnettT3);
+    if uses_pooled_mse && ms_within == 0.0 && !underflowed_mse && (ss_total > 0.0 || max_mean_diff > 0.0) {
+        let note = "Post-hoc pairwise comparisons were omitted because pooled within-group residual variance is zero (SE = 0) while group means differ, so Student t / studentized-range contrasts are undefined.";
+        if let Some(tab) = out.tabs.iter_mut().find(|t| t.id == "anova-table" || t.id == "rm-one-way-anova") {
+            tab.footnotes.push(String::from(note));
+        }
+        out.checklist.push(checklist_item(
+            "Post-hoc multiple comparisons",
+            ChecklistStatus::Warn,
+            Some(String::from("Omitted (MS_within = 0, SE = 0)")),
+            note,
+        ));
+        return Ok(());
+    }
+
+    let mut details = if underflowed_mse {
+        let max_mag = inputs.iter().map(|g| g.mean.abs().max(g.sd)).fold(0.0_f64, f64::max);
+        let exp = pow2_scale_exp(max_mag);
+        let scaled_inputs: Vec<GroupComparisonInput> = inputs
+            .iter()
+            .map(|g| GroupComparisonInput {
+                index: g.index,
+                label: g.label.clone(),
+                n: g.n,
+                mean: scale_pow2(g.mean, -exp),
+                sd: scale_pow2(g.sd, -exp),
+            })
+            .collect();
+        let ss_w_s: f64 = scaled_inputs.iter().map(|g| (g.n - 1.0).max(0.0) * g.sd * g.sd).sum();
+        let mse_s = if df_within > 0.0 { ss_w_s / df_within } else { 0.0 };
+        let mut res = compare_groups_pairwise_with_confidence(&scaled_inputs, mse_s, df_within, mult, confidence)?;
+        for d in &mut res {
+            d.mean_diff = scale_pow2(d.mean_diff, exp);
+            d.se_diff = scale_pow2(d.se_diff, exp);
+            d.ci = d.ci.map(|(lo, hi)| (scale_pow2(lo, exp), scale_pow2(hi, exp)));
+        }
+        res
+    } else {
+        compare_groups_pairwise_with_confidence(inputs, ms_within, df_within, mult, confidence)?
+    };
+    for d in &mut details {
+        if d.se_diff <= 0.0 || !d.se_diff.is_finite() {
+            d.ci = None;
+        }
+    }
     push_pairwise_outputs(out, &details, "Multiple Comparisons", p_fmt, confidence);
     Ok(())
 }

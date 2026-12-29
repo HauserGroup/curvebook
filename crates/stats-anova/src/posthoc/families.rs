@@ -51,6 +51,9 @@ pub(crate) fn push_pairwise_outputs_with_opts(out: &mut ResultSheet, details: &[
     if let Some(note) = opts.extra_footnote {
         tab.footnotes.push(note);
     }
+    if details.iter().any(|d| d.se_diff <= 0.0 || !d.se_diff.is_finite()) {
+        tab.footnotes.push(String::from("Confidence intervals are omitted where the contrast standard error is zero."));
+    }
     out.tabs.push(tab);
     out.pairwise_comparisons.extend(details.iter().map(PairwiseComparisonDetail::to_record));
 }
@@ -226,7 +229,7 @@ pub(super) fn eval_tukey_contrast_entries(
     for (idx, e) in entries.iter().enumerate() {
         let se_q = e.se * std::f64::consts::FRAC_1_SQRT_2;
         let (q_stat, raw_p, adj_p) = base_stats[idx];
-        let ci = if report_ci {
+        let ci = if report_ci && se_q > 0.0 {
             let qc = crit_memo.max_isf(ci_alpha, n_slices, k_means, e.df)?;
             Some((e.diff - qc * se_q, e.diff + qc * se_q))
         } else {
@@ -259,7 +262,7 @@ pub(crate) fn eval_scheffe_contrast_entries(
             let (st, rp) = zero_se_pair(e.diff, false);
             (st, rp, rp)
         };
-        let ci = if report_ci {
+        let ci = if report_ci && e.se > 0.0 {
             let s_crit = (df1 * f_isf(slice_alpha.clamp_or_lo(1e-12, 0.9999), df1, e.df)?).max(0.0).sqrt();
             Some((e.diff - s_crit * e.se, e.diff + s_crit * e.se))
         } else {
@@ -365,7 +368,7 @@ pub(crate) fn compare_independent_contrast_family_with_memo(
     if m == 1 || matches!(proc_req, MultiplicityProcedure::None | MultiplicityProcedure::FisherLsd) {
         let mut out = Vec::with_capacity(m);
         for (idx, e) in entries.iter().enumerate() {
-            let ci = if report_ci && !matches!(proc_req, MultiplicityProcedure::NewmanKeuls | MultiplicityProcedure::Duncan) {
+            let ci = if report_ci && e.se > 0.0 && !matches!(proc_req, MultiplicityProcedure::NewmanKeuls | MultiplicityProcedure::Duncan) {
                 let tc = student_t_two_sided_isf(ci_alpha.clamp_or_lo(1e-12, 0.9999), e.df)?;
                 Some((e.diff - tc * e.se, e.diff + tc * e.se))
             } else {
@@ -399,7 +402,7 @@ pub(crate) fn compare_independent_contrast_family_with_memo(
             }
             let mut out = Vec::with_capacity(m);
             for (idx, e) in entries.iter().enumerate() {
-                let ci = if report_ci {
+                let ci = if report_ci && e.se > 0.0 {
                     let crit = crit_memo.max_isf(ci_alpha, m, 2, e.df)? * std::f64::consts::FRAC_1_SQRT_2;
                     Some((e.diff - crit * e.se, e.diff + crit * e.se))
                 } else {
@@ -423,7 +426,7 @@ pub(crate) fn compare_independent_contrast_family_with_memo(
             };
             let mut out = Vec::with_capacity(m);
             for (idx, e) in entries.iter().enumerate() {
-                let ci = match (report_ci, per_alpha) {
+                let ci = match (report_ci && e.se > 0.0, per_alpha) {
                     (true, Some(a)) => {
                         let tc = student_t_two_sided_isf(a.clamp_or_lo(1e-12, 0.9999), e.df)?;
                         Some((e.diff - tc * e.se, e.diff + tc * e.se))
@@ -713,7 +716,7 @@ pub(crate) fn compare_contrast_dunnett(
         let mut out = Vec::with_capacity(m);
         for (idx, &(i, j, ref est)) in eval.pairs.iter().enumerate() {
             let (t_stat, raw_p, adj_p) = base_stats[idx];
-            let ci = if report_ci {
+            let ci = if report_ci && est.se > 0.0 {
                 let crit = crit_memo.max_isf(ci_alpha, m_tot, 2, est.df)? * std::f64::consts::FRAC_1_SQRT_2;
                 Some((est.diff - crit * est.se, est.diff + crit * est.se))
             } else {
@@ -750,7 +753,7 @@ pub(crate) fn compare_contrast_dunnett(
             let (st, rp) = zero_se_pair(est.diff, false);
             (st, rp, rp)
         };
-        let ci = d_crit.map(|dc| (est.diff - dc * est.se, est.diff + dc * est.se));
+        let ci = if est.se > 0.0 { d_crit.map(|dc| (est.diff - dc * est.se, est.diff + dc * est.se)) } else { None };
         out.push(eval_pair_detail(&eval.levels[i], &eval.levels[j], est, (t_stat, raw_p, adj_p), ci, threshold));
     }
     Ok((out, None))

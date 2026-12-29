@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 use curvebook_stats_core::common::{
     append_ignored_text_checklist_and_footnote, build_tab, checklist_item, ci_cell, enforce_summary_mode_matrix, extract_numeric_columns,
     init_result_sheet, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices,
-    unpaired_observation_accounting, validate_finite_slice,
+    unpaired_observation_accounting, validate_finite_slice, values_equal_within_rounding,
 };
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::exact_min_p;
@@ -299,6 +299,41 @@ fn compute_delong_placements(cases_sorted: &[(f64, usize)], controls_sorted: &[(
     (v10, v01)
 }
 
+/// Canonicalize sorted `(score, orig_index)` pairs across cases and controls so values equal
+/// within floating-point rounding (`16 * f64::EPSILON * max(|a|, |b|)`) share a single exact
+/// representative without telescoping across distinct scores.
+fn canonicalize_roc_scores(cases_sorted: &mut [(f64, usize)], controls_sorted: &mut [(f64, usize)]) {
+    let mut ci = 0_usize;
+    let mut ki = 0_usize;
+    let mut anchor: Option<f64> = None;
+    while ci < cases_sorted.len() || ki < controls_sorted.len() {
+        let take_case = match (ci < cases_sorted.len(), ki < controls_sorted.len()) {
+            (true, true) => cases_sorted[ci].0 <= controls_sorted[ki].0,
+            (true, false) => true,
+            (false, true) => false,
+            (false, false) => break,
+        };
+        let slot = if take_case {
+            let s = &mut cases_sorted[ci].0;
+            ci += 1;
+            s
+        } else {
+            let s = &mut controls_sorted[ki].0;
+            ki += 1;
+            s
+        };
+        if let Some(a) = anchor {
+            if values_equal_within_rounding(*slot, a) {
+                *slot = a;
+            } else {
+                anchor = Some(*slot);
+            }
+        } else {
+            anchor = Some(*slot);
+        }
+    }
+}
+
 /// Compute empirical ROC curve, trapezoidal AUC, DeLong (1988) exact SE/CI, Hanley–McNeil SE/CI,
 /// or Newcombe (2006, Method 5) score-type CI, and optimal Youden *J* cutoff assuming higher test
 /// values indicate `cases`.
@@ -332,6 +367,9 @@ pub fn roc_curve_analysis(controls: &[f64], cases: &[f64], ci_method: RocCiMetho
     let mut controls_sorted: Vec<(f64, usize)> = controls.iter().enumerate().map(|(j, &y)| (if y == 0.0 { 0.0 } else { y }, j)).collect();
     cases_sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
     controls_sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    canonicalize_roc_scores(&mut cases_sorted, &mut controls_sorted);
+    let controls_clean: Vec<f64> = controls_sorted.iter().map(|&(v, _)| v).collect();
+    let cases_clean: Vec<f64> = cases_sorted.iter().map(|&(v, _)| v).collect();
 
     let max_val = cases_sorted[n1 - 1].0.max(controls_sorted[n0 - 1].0);
     let step = 1.0_f64.max(max_val.abs() * 1e-12);
@@ -435,7 +473,7 @@ pub fn roc_curve_analysis(controls: &[f64], cases: &[f64], ci_method: RocCiMetho
         ((center - half).clamp_or_lo(0.0, 1.0), (center + half).clamp_or_lo(0.0, 1.0))
     };
     let (p_value_vs_05, p_value_method) = if single_subject_group {
-        (exact_singleton_mw_p_value(controls, cases)?, RocPValueMethod::ExactMannWhitneyRankTest)
+        (exact_singleton_mw_p_value(&controls_clean, &cases_clean)?, RocPValueMethod::ExactMannWhitneyRankTest)
     } else if matches!(ci_method, RocCiMethod::Newcombe) {
         // Invert the same Newcombe (2006) score variance at null AUC = 0.5 so score CI and P-value agree.
         let se_05 = newcombe_variance(0.5, n0f, n1f).max(0.0).sqrt();
@@ -449,14 +487,14 @@ pub fn roc_curve_analysis(controls: &[f64], cases: &[f64], ci_method: RocCiMetho
         };
         (norm_two_sided_p((auc - 0.5) / se), method)
     } else if (auc - 0.5).abs() <= 1e-12 {
-        let first_val = controls.first().copied().unwrap_or(0.0);
-        let all_equal = controls.iter().chain(cases.iter()).all(|&v| v == first_val);
+        let first_val = controls_clean.first().copied().unwrap_or(0.0);
+        let all_equal = controls_clean.iter().chain(cases_clean.iter()).all(|&v| v == first_val);
         let method =
             if all_equal || n0 + n1 <= 250 { RocPValueMethod::ExactMannWhitneyRankTest } else { RocPValueMethod::AsymptoticMannWhitneyRankTest };
         (1.0, method)
     } else {
         // Exact / tie-adjusted two-sided Mann-Whitney P against H0: AUC = 0.5 under separation.
-        let (p_val, exact_p_used) = mann_whitney_two_sided_p(controls, cases)?;
+        let (p_val, exact_p_used) = mann_whitney_two_sided_p(&controls_clean, &cases_clean)?;
         (p_val, if exact_p_used { RocPValueMethod::ExactMannWhitneyRankTest } else { RocPValueMethod::AsymptoticMannWhitneyRankTest })
     };
 

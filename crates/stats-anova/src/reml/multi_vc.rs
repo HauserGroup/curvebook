@@ -9,11 +9,11 @@
 use curvebook_doc::{MixedModelDfMethod, RemlZeroVariancePolicy};
 use curvebook_math::MathError;
 use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares, sym_eigen};
-use curvebook_math::sum::{NeumaierSum, SummaryMoments};
+use curvebook_math::sum::NeumaierSum;
 
 use super::{
-    MultiVcEvalState, OwnedRemlFisherMats, RemlContrastCore, RemlFisherQ, RemlTermContrast, eval_reml_wald_terms_for_df, reml_aic_bic,
-    symmetrize_dense, trace_product,
+    MultiVcEvalState, OwnedRemlFisherMats, RemlContrastCore, RemlFisherQ, RemlTermContrast, build_zero_variance_reml_terms,
+    eval_reml_wald_terms_for_df, prepare_reml_y, reml_aic_bic, symmetrize_dense, trace_product,
 };
 use crate::factorial::checked_dense_vec;
 use crate::reml_unstructured::unstructured_reduce_design;
@@ -871,12 +871,6 @@ pub(crate) fn fit_multi_vc_reml_with_policy_and_core(
         return Err(StatsError::InsufficientSampleSize { context: "multi-VC REML model", required: p_eff + 1, actual: n });
     }
     let n_minus_p = (n - p_eff) as f64;
-    let y_moments = SummaryMoments::from_slice(y)?;
-    let (y_s, y_m2) = y_moments.scaled_m2();
-    let y_scale_raw = y_s * (y_m2 / (n as f64)).sqrt();
-    let y_scale = if y_scale_raw.is_finite() && y_scale_raw > 0.0 { y_scale_raw } else { 1.0 };
-    let y_scaled: Vec<f64> = y.iter().map(|&v| v / y_scale).collect();
-
     let n_vc = 1 + random_effects.len();
     let mut gs = Vec::with_capacity(n_vc);
     let mut dofs = Vec::with_capacity(n_vc);
@@ -894,6 +888,28 @@ pub(crate) fn fit_multi_vc_reml_with_policy_and_core(
         dofs.push((*rank_c).max(1) as f64);
         names.push((*name).to_owned());
     }
+
+    let prep_y = prepare_reml_y(&x_red, y, &reduced_terms)?;
+    if prep_y.is_zero_variance {
+        let ((fixed_terms, satterthwaite_df, kenward_roger_df), core) =
+            build_zero_variance_reml_terms(&x_red, &prep_y, &reduced_terms, col_map, n_minus_p, df_method)?;
+        let res = MultiVcRemlResult {
+            variance_components: names.into_iter().map(|nm| (nm, 0.0)).collect(),
+            sigma2_error: 0.0,
+            reml_log_lik: f64::NAN,
+            aic: f64::NAN,
+            bic: f64::NAN,
+            fixed_terms,
+            satterthwaite_df,
+            kenward_roger_df,
+            converged: true,
+            at_boundary: true,
+        };
+        return Ok((res, core));
+    }
+    let y_scale = prep_y.y_scale;
+    let y_scaled = prep_y.y_scaled;
+    let y_shift = prep_y.y_shift;
 
     let plan = MultiVcPlan::build(n, &gs, true);
 
@@ -961,6 +977,7 @@ pub(crate) fn fit_multi_vc_reml_with_policy_and_core(
                     x_red: &x_red,
                     y_scaled: &y_scaled,
                     y_scale,
+                    y_shift,
                     names: &names,
                     reduced_terms: &reduced_terms,
                     col_map,
@@ -989,6 +1006,7 @@ pub(crate) fn fit_multi_vc_reml_with_policy_and_core(
             x_red: &x_red,
             y_scaled: &y_scaled,
             y_scale,
+            y_shift,
             names: &names,
             reduced_terms: &reduced_terms,
             col_map,
@@ -1043,6 +1061,9 @@ pub(crate) fn fit_multi_vc_reml_with_policy_and_core(
         eval_reml_wald_terms_for_df(&st.phi, &st.beta, theta[0], &fisher, &reduced_terms, n_minus_p, df_method)?;
     core.y_scale = y_scale;
     core.col_map = col_map;
+    if y_shift != 0.0 {
+        core.restore_intercept(y_shift);
+    }
     for term in &mut fixed_terms {
         if let Some(f_val) = term.f_statistic {
             let ms = f_val * sigma2_error;
@@ -1073,6 +1094,7 @@ struct MultiVcOlsFallbackCtx<'a> {
     x_red: &'a DenseMatrix,
     y_scaled: &'a [f64],
     y_scale: f64,
+    y_shift: f64,
     names: &'a [String],
     reduced_terms: &'a [RemlTermContrast],
     col_map: Vec<Option<usize>>,
@@ -1081,12 +1103,30 @@ struct MultiVcOlsFallbackCtx<'a> {
 }
 
 fn fit_multi_vc_ols_fallback(ctx: MultiVcOlsFallbackCtx<'_>) -> Result<(MultiVcRemlResult, RemlContrastCore), StatsError> {
-    let MultiVcOlsFallbackCtx { x_red, y_scaled, y_scale, names, reduced_terms, col_map, n_minus_p, df_method } = ctx;
+    let MultiVcOlsFallbackCtx { x_red, y_scaled, y_scale, y_shift, names, reduced_terms, col_map, n_minus_p, df_method } = ctx;
     let n = x_red.nrows();
     let id_n = DenseMatrix::identity(n)?;
     let plan = MultiVcPlan::build(n, &[id_n], true);
     let (sol, _) = solve_linear_least_squares(x_red, y_scaled)?;
-    let sigma2_e_scaled = (sol.rss / n_minus_p).max(1e-30);
+    if !sol.rss.is_finite() || sol.rss <= 0.0 {
+        let prep_y = super::PreparedRemlY { y_scaled: y_scaled.to_vec(), y_scale, y_shift, is_zero_variance: true, constant_level: None };
+        let ((fixed_terms, satterthwaite_df, kenward_roger_df), core) =
+            build_zero_variance_reml_terms(x_red, &prep_y, reduced_terms, col_map, n_minus_p, df_method)?;
+        let res = MultiVcRemlResult {
+            variance_components: names.iter().map(|nm| (nm.clone(), 0.0_f64)).collect(),
+            sigma2_error: 0.0,
+            reml_log_lik: f64::NAN,
+            aic: f64::NAN,
+            bic: f64::NAN,
+            fixed_terms,
+            satterthwaite_df,
+            kenward_roger_df,
+            converged: true,
+            at_boundary: true,
+        };
+        return Ok((res, core));
+    }
+    let sigma2_e_scaled = sol.rss / n_minus_p;
     let st = multi_vc_eval_state(x_red, y_scaled, &plan, &[sigma2_e_scaled])?.state;
     let fisher = OwnedRemlFisherMats { info_e: DenseMatrix::zeros(0, 0)?, w_info_inv: None, m_mats: Vec::new(), q_term: RemlFisherQ::None };
     let sigma2_error = sigma2_e_scaled * y_scale * y_scale;
@@ -1094,6 +1134,9 @@ fn fit_multi_vc_ols_fallback(ctx: MultiVcOlsFallbackCtx<'_>) -> Result<(MultiVcR
         eval_reml_wald_terms_for_df(&st.phi, &st.beta, sigma2_e_scaled, &fisher, reduced_terms, n_minus_p, df_method)?;
     core.y_scale = y_scale;
     core.col_map = col_map;
+    if y_shift != 0.0 {
+        core.restore_intercept(y_shift);
+    }
     for term in &mut fixed_terms {
         if let Some(f_val) = term.f_statistic {
             let ms = f_val * sigma2_error;

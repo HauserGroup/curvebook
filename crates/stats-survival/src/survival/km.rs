@@ -269,14 +269,15 @@ pub fn compare_rmst_groups(a: &RmstGroupResult, b: &RmstGroupResult, confidence:
     let z_crit = norm_two_sided_isf(confidence.alpha())?;
     let diff = normalize_zero(a.rmst - b.rmst);
     let diff_se = normalize_zero(a.se.hypot(b.se));
-    let diff_ci = (normalize_zero(diff - z_crit * diff_se), normalize_zero(diff + z_crit * diff_se));
+    let diff_ci =
+        if diff_se > 0.0 { (normalize_zero(diff - z_crit * diff_se), normalize_zero(diff + z_crit * diff_se)) } else { (f64::NAN, f64::NAN) };
     let diff_tol = 1e-15 * a.rmst.abs().max(b.rmst.abs());
     let diff_p_value = if diff_se > 0.0 {
         norm_two_sided_p(diff / diff_se)
     } else if diff.abs() <= diff_tol {
         1.0
     } else {
-        0.0
+        f64::NAN
     };
 
     let (ratio, ratio_ci, ratio_p_value) = if b.rmst > 0.0 {
@@ -286,17 +287,21 @@ pub fn compare_rmst_groups(a: &RmstGroupResult, b: &RmstGroupResult, confidence:
             let rel_a = a.se / a.rmst;
             let rel_b = b.se / b.rmst;
             let log_se = rel_a.hypot(rel_b);
-            let lo = (log_r - z_crit * log_se).exp();
-            let hi = (log_r + z_crit * log_se).exp();
-            let ratio_ci = (lo.is_finite() && hi.is_finite() && lo > 0.0).then_some((lo, hi));
-            let p = if log_se > 0.0 {
-                norm_two_sided_p(log_r / log_se)
-            } else if log_r.abs() <= 1e-15 {
-                1.0
+            let ratio_ci = if log_se > 0.0 {
+                let lo = (log_r - z_crit * log_se).exp();
+                let hi = (log_r + z_crit * log_se).exp();
+                (lo.is_finite() && hi.is_finite() && lo > 0.0).then_some((lo, hi))
             } else {
-                0.0
+                None
             };
-            (Some(r), ratio_ci, Some(p))
+            let p = if log_se > 0.0 {
+                Some(norm_two_sided_p(log_r / log_se))
+            } else if log_r.abs() <= 1e-15 {
+                Some(1.0)
+            } else {
+                None
+            };
+            (Some(r), ratio_ci, p)
         } else {
             (Some(0.0), None, None)
         }

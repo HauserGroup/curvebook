@@ -95,14 +95,94 @@ pub struct TieRankResult {
     pub tie_sum_t3_minus_t: f64,
 }
 
+/// Return `true` when finite `a` and `b` are equal up to floating-point rounding
+/// (`16 * f64::EPSILON * max(|a|, |b|)`).
+///
+/// Mirrors [`curvebook_math::varies_only_by_rounding`] for pairwise comparisons and rank tie
+/// grouping so 1-ULP arithmetic dust (such as `0.1 + 0.2` vs `0.3`) is treated as tied without
+/// collapsing distinct subnormal or small-scale observations.
+#[must_use]
+pub fn values_equal_within_rounding(a: f64, b: f64) -> bool {
+    if !a.is_finite() || !b.is_finite() {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    let scale = a.abs().max(b.abs());
+    (a - b).abs() <= 16.0 * f64::EPSILON * scale
+}
+
+/// Return `true` when paired differences `diffs[i] = a[i] - b[i]` are constant up to
+/// floating-point rounding of the inputs (`8 * f64::EPSILON * max(|a_i|, |b_i|, |d_i|)`).
+///
+/// Uses per-pair interval intersection so constant differences across varying magnitudes
+/// (e.g. `[1.1..5.1] - [1.0..5.0]`) are recognized as zero-variance without masking real
+/// variation on large offsets or subnormal scales. Returns `true` for length `<= 1` and `false`
+/// when lengths mismatch or any entry is non-finite.
+#[must_use]
+pub fn paired_diffs_vary_only_by_rounding(a: &[f64], b: &[f64], diffs: &[f64]) -> bool {
+    if a.len() != b.len() || a.len() != diffs.len() {
+        return false;
+    }
+    if a.iter().any(|v| !v.is_finite()) || b.iter().any(|v| !v.is_finite()) || diffs.iter().any(|v| !v.is_finite()) {
+        return false;
+    }
+    if diffs.len() <= 1 {
+        return true;
+    }
+    let mut max_lo = f64::NEG_INFINITY;
+    let mut min_hi = f64::INFINITY;
+    for ((&ai, &bi), &di) in a.iter().zip(b.iter()).zip(diffs.iter()) {
+        let tol = 8.0 * f64::EPSILON * ai.abs().max(bi.abs()).max(di.abs());
+        max_lo = max_lo.max(di - tol);
+        min_hi = min_hi.min(di + tol);
+    }
+    max_lo <= min_hi
+}
+
+/// Return `true` when within-pair log ratios `ln(a_i / b_i)` are constant up to floating-point
+/// rounding (`16 * f64::EPSILON * max(1, |d_i|)`).
+///
+/// Each finite positive ratio `a_i / b_i` carries relative rounding `O(eps)`, which maps to
+/// additive rounding `O(eps)` on the natural-log scale even near `ln(1) = 0`. Returns `true` for
+/// length `<= 1` and `false` when any entry is non-finite.
+#[must_use]
+pub fn log_ratios_vary_only_by_rounding(log_ratios: &[f64]) -> bool {
+    if log_ratios.iter().any(|v| !v.is_finite()) {
+        return false;
+    }
+    if log_ratios.len() <= 1 {
+        return true;
+    }
+    let mut max_lo = f64::NEG_INFINITY;
+    let mut min_hi = f64::INFINITY;
+    for &di in log_ratios {
+        let tol = 16.0 * f64::EPSILON * di.abs().max(1.0);
+        max_lo = max_lo.max(di - tol);
+        min_hi = min_hi.min(di + tol);
+    }
+    max_lo <= min_hi
+}
+
 /// Assign 1-based average ranks in `O(n log n)` with exact tie group accounting.
 ///
-/// Tied values share the mean of the ranks they span (mid-ranks). The returned
-/// `sum_k (t_k^3 - t_k)` over tie groups of size `t_k` is the quantity in the tie corrections of
-/// rank tests such as Kruskal & Wallis (1952), `1 - sum (t^3 - t) / (N^3 - N)`.
+/// Tied values share the mean of the ranks they span (mid-ranks). When the entire input varies
+/// only by floating-point rounding ([`curvebook_math::varies_only_by_rounding`], e.g. `0.3` vs
+/// `0.1 + 0.2`), all `n` observations form a single tie group so rank tests do not fabricate
+/// significance from 1-ULP rounding dust; otherwise exact IEEE equality matches `R`'s `rank()`.
+/// The returned `sum_k (t_k^3 - t_k)` over tie groups of size `t_k` is the quantity in the tie
+/// corrections of rank tests such as Kruskal & Wallis (1952), `1 - sum (t^3 - t) / (N^3 - N)`.
 pub fn rank_with_ties(values: &[f64]) -> Result<TieRankResult, StatsError> {
     validate_finite_slice(values)?;
     let n = values.len();
+    if curvebook_math::varies_only_by_rounding(values) {
+        let nf = n as f64;
+        let avg_rank = 0.5 * (nf + 1.0);
+        let tie_counts = if n > 1 { vec![n] } else { Vec::new() };
+        let tie_sum = if n > 1 { nf * nf * nf - nf } else { 0.0 };
+        return Ok(TieRankResult { ranks: vec![avg_rank; n], tie_counts, tie_sum_t3_minus_t: tie_sum });
+    }
     let mut indexed: Vec<(usize, f64)> = values.iter().copied().enumerate().collect();
     indexed.sort_by(|a, b| a.1.total_cmp(&b.1));
 

@@ -137,3 +137,41 @@ fn two_cohort_hr_divergence_note_emits_only_when_mh_and_oe_exceed_one_point_five
         zero_hr.footnotes
     );
 }
+
+#[test]
+fn km_rmst_all_censored_and_all_tied_suppress_zero_width_cis_and_false_p() {
+    use curvebook_doc::{CiBound, SurvivalAnalysisSpec};
+    use curvebook_math::ConfidenceLevel;
+    use curvebook_stats_survival::survival::{RmstGroupResult, compare_rmst_groups};
+
+    // 1. All-censored KM + RMST sheet marks zero-SE pointwise and RMST CIs as CiBound::Unavailable.
+    let sheet =
+        survival_sheet("km-all-cens-rmst", &[("A", &[(1.0, false), (2.0, false), (3.0, false)]), ("B", &[(4.0, false), (5.0, false), (6.0, false)])]);
+    let mut spec = km_default_kind();
+    if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { ref mut compute_rmst, .. }) = spec {
+        *compute_rmst = true;
+    }
+    let rs = run_kind(&sheet, spec).expect("all-censored KM+RMST");
+    for tab_id in ["number-at-risk", "km-rmst"] {
+        let tab = tab_by_id(&rs, tab_id);
+        for row in &tab.rows {
+            for cell in row {
+                if let ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) } = *cell {
+                    panic!("unexpected zero-width finite CI [{lo}, {hi}] in {tab_id}");
+                }
+            }
+        }
+    }
+
+    // 2. Zero-SE distinct RMST contrast: must NOT emit diff_p = 0.0 or zero-width CIs.
+    let ga =
+        RmstGroupResult { label: String::from("A"), tau: 10.0, rmst: 5.0, se: 0.0, ci: (5.0, 5.0), confidence_level: ConfidenceLevel::DEFAULT_95 };
+    let gb =
+        RmstGroupResult { label: String::from("B"), tau: 10.0, rmst: 10.0, se: 0.0, ci: (10.0, 10.0), confidence_level: ConfidenceLevel::DEFAULT_95 };
+    let cmp = compare_rmst_groups(&ga, &gb, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert_eq!(cmp.diff_se, 0.0);
+    assert!(cmp.diff_p_value.is_nan(), "zero-SE non-zero RMST diff must not emit P=0, got {}", cmp.diff_p_value);
+    assert!(cmp.diff_ci.0.is_nan() && cmp.diff_ci.1.is_nan(), "zero-SE diff_ci must be NaN, got {:?}", cmp.diff_ci);
+    assert!(cmp.ratio_ci.is_none(), "zero-SE ratio_ci must be None");
+    assert!(cmp.ratio_p_value.is_none(), "zero-SE non-unit ratio_p_value must be None");
+}

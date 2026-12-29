@@ -56,23 +56,19 @@ pub(crate) struct PreparedCoxOrder {
 }
 
 fn standardize_cox_subjects(subjects: &[CoxSubject], p: usize) -> Result<(Vec<OrderedCoxSubject>, Vec<f64>), StatsError> {
-    let n = subjects.len();
-    let nf = n as f64;
-    let mut x_means = vec![0.0_f64; p];
-    let mut x_sds = vec![1.0_f64; p];
+    let nf = subjects.len() as f64;
+    let (mut x_means, mut x_sds, mut is_const) = (vec![0.0_f64; p], vec![1.0_f64; p], vec![false; p]);
     for j in 0..p {
         let col: Vec<f64> = subjects.iter().map(|s| s.x[j]).collect();
         let mom = SummaryMoments::from_slice(&col)?;
         x_means[j] = mom.mean;
+        if curvebook_math::varies_only_by_rounding(&col) {
+            is_const[j] = true;
+            continue;
+        }
         let max_dev = col.iter().map(|&v| (v - mom.mean).abs()).fold(0.0_f64, f64::max);
         if max_dev > 0.0 {
-            let ss_scaled: f64 = col
-                .iter()
-                .map(|&v| {
-                    let d = (v - mom.mean) / max_dev;
-                    d * d
-                })
-                .sum();
+            let ss_scaled: f64 = col.iter().map(|&v| ((v - mom.mean) / max_dev).powi(2)).sum();
             let sd = max_dev * (ss_scaled / nf).sqrt();
             if sd.is_finite() && sd > 0.0 {
                 x_sds[j] = sd;
@@ -83,7 +79,7 @@ fn standardize_cox_subjects(subjects: &[CoxSubject], p: usize) -> Result<(Vec<Or
         .iter()
         .enumerate()
         .map(|(orig_idx, s)| {
-            let xs: Vec<f64> = (0..p).map(|j| (s.x[j] - x_means[j]) / x_sds[j]).collect();
+            let xs: Vec<f64> = (0..p).map(|j| if is_const[j] { 0.0 } else { (s.x[j] - x_means[j]) / x_sds[j] }).collect();
             OrderedCoxSubject { time: normalize_zero(s.time), event: s.event, x: xs, orig_idx }
         })
         .collect();
@@ -269,13 +265,7 @@ pub fn cox_ph_regression_with_schoenfeld_transform(
     let df = p as f64;
     let lr_p = chi2_sf(lr_chi2, df)?;
     let (wald_chi2, wald_p) = if cov_std.is_some() {
-        let w = (0..p)
-            .map(|j| {
-                let row_dot: f64 = (0..p).map(|k| info[j * p + k] * beta_std[k]).sum();
-                beta_std[j] * row_dot
-            })
-            .sum::<f64>()
-            .max(0.0);
+        let w = (0..p).map(|j| beta_std[j] * (0..p).map(|k| info[j * p + k] * beta_std[k]).sum::<f64>()).sum::<f64>().max(0.0);
         (w, chi2_sf(w, df)?)
     } else {
         (f64::NAN, f64::NAN)
@@ -289,16 +279,23 @@ pub fn cox_ph_regression_with_schoenfeld_transform(
     let mut covariates = Vec::with_capacity(p);
     for j in 0..p {
         let beta_j = beta_std[j] / x_sds[j];
+        let hr_raw = beta_j.exp();
+        let hr = if hr_raw.is_finite() && hr_raw > 0.0 { hr_raw } else { f64::NAN };
         let var_std_j = cov_std.as_ref().and_then(|cov| cov.get(j, j)).filter(|v| v.is_finite() && *v > 0.0);
         let (se, z_stat, p_val, hr_lo, hr_hi) = if let Some(vj) = var_std_j {
             let s_std = vj.sqrt();
             let s = s_std / x_sds[j];
             let z = beta_std[j] / s_std;
-            (s, z, norm_two_sided_p(z), (beta_j - z_crit * s).exp(), (beta_j + z_crit * s).exp())
+            let (lo, hi) = ((beta_j - z_crit * s).exp(), (beta_j + z_crit * s).exp());
+            let (hl, hh) = if lo.is_finite() && hi.is_finite() && (hi - lo).abs() > 1.0e-12 * lo.abs().max(hi.abs()).max(1.0e-300) {
+                (lo, hi)
+            } else {
+                (f64::NAN, f64::NAN)
+            };
+            (s, z, norm_two_sided_p(z), hl, hh)
         } else {
             (f64::NAN, f64::NAN, f64::NAN, f64::NAN, f64::NAN)
         };
-        let hr = beta_j.exp();
         covariates.push(CoxCovariateResult {
             name: covariate_names[j].clone(),
             beta: beta_j,

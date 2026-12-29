@@ -42,7 +42,7 @@ use curvebook_math::dist::{
 
 use super::p_adjust::{adjust_p_values, sidak_single};
 use super::types::{ContrastDetailFields, GroupComparisonInput, MultiplicityProcedure, PairwiseComparisonDetail};
-use crate::common::welch_se_and_df_from_sds;
+use crate::common::{values_equal_within_rounding, welch_se_and_df_from_sds};
 use crate::error::StatsError;
 
 // ============================================================================
@@ -387,6 +387,13 @@ pub fn zero_se_stat_p(diff: f64, signed: bool) -> (f64, f64) {
     }
 }
 
+/// Zero-SE contrast helper that snaps 1-ULP mean rounding dust to zero before calling [`zero_se_stat_p`].
+#[inline]
+fn zero_se_pair_stat_p(a: f64, b: f64, signed: bool) -> (f64, f64) {
+    let eff_diff = if values_equal_within_rounding(a, b) { 0.0 } else { a - b };
+    zero_se_stat_p(eff_diff, signed)
+}
+
 fn compare_pooled_or_fdr(
     groups: &[GroupComparisonInput],
     mse: f64,
@@ -422,10 +429,10 @@ fn compare_pooled_or_fdr(
             let t = diff / se;
             (t, student_t_two_sided_p(t, df_error)?)
         } else {
-            zero_se_stat_p(diff, true)
+            zero_se_pair_stat_p(ga.mean, gb.mean, true)
         };
         raw_p.push(p_val);
-        let ci = t_crit_opt.map(|tc| (diff - tc * se, diff + tc * se));
+        let ci = if se > 0.0 { t_crit_opt.map(|tc| (diff - tc * se, diff + tc * se)) } else { None };
         entries.push((ga, gb, diff, se, t_stat, p_val, ci));
     }
 
@@ -480,10 +487,10 @@ fn compare_scheffe(
             let ap = f_sf(f_stat, df1, df_error)?;
             (t, rp, ap)
         } else {
-            let (stat, p) = zero_se_stat_p(diff, true);
+            let (stat, p) = zero_se_pair_stat_p(ga.mean, gb.mean, true);
             (stat, p, p)
         };
-        let ci = s_crit.map(|sc| (diff - sc * se, diff + sc * se));
+        let ci = if se > 0.0 { s_crit.map(|sc| (diff - sc * se, diff + sc * se)) } else { None };
         out.push(group_pair_detail(
             ga,
             gb,
@@ -535,7 +542,7 @@ fn compare_tukey_kramer(
                 qs.push(q);
                 (q, rp, rp)
             } else {
-                let (stat, p) = zero_se_stat_p(diff, false);
+                let (stat, p) = zero_se_pair_stat_p(ga.mean, gb.mean, false);
                 (stat, p, p)
             };
             staged.push((ga, gb, diff, se_tukey, se_diff, q_stat, raw_p, fallback_p));
@@ -548,7 +555,7 @@ fn compare_tukey_kramer(
     let out = staged
         .into_iter()
         .map(|(ga, gb, mean_diff, se_tukey, se_diff, statistic, raw_p, adjusted_p_or_q)| {
-            let ci = q_crit.map(|qc| (mean_diff - qc * se_tukey, mean_diff + qc * se_tukey));
+            let ci = if se_tukey > 0.0 { q_crit.map(|qc| (mean_diff - qc * se_tukey, mean_diff + qc * se_tukey)) } else { None };
             group_pair_detail(
                 ga,
                 gb,
@@ -618,7 +625,7 @@ fn compare_multiple_range(
                 active_lo.push(lo);
                 qs.push(diff_span.abs() / se_q);
             } else {
-                row_raw_p[lo] = zero_se_stat_p(diff_span, false).1;
+                row_raw_p[lo] = zero_se_pair_stat_p(gb.mean, ga.mean, false).1;
             }
         }
         let batched_p = cache.sf_batch(&qs, span, df_error)?;
@@ -654,7 +661,7 @@ fn compare_multiple_range(
                 let q = diff.abs() / se_q;
                 (q, studentized_range_sf(q, 2, df_error)?)
             } else {
-                zero_se_stat_p(diff, false)
+                zero_se_pair_stat_p(ga.mean, gb.mean, false)
             };
             let (p_lo, p_hi) = (pos_of[i].min(pos_of[j]), pos_of[i].max(pos_of[j]));
             out.push(group_pair_detail(
@@ -730,10 +737,10 @@ fn compare_dunnett(
             let ap = if loadings.len() == 1 { rp } else { dunnett_two_sided_p_loadings(t.abs(), df_error, &loadings)? };
             (t, rp, ap)
         } else {
-            let (stat, p) = zero_se_stat_p(diff, true);
+            let (stat, p) = zero_se_pair_stat_p(tr.mean, ctrl.mean, true);
             (stat, p, p)
         };
-        let ci = d_crit.map(|dc| (diff - dc * se, diff + dc * se));
+        let ci = if se > 0.0 { d_crit.map(|dc| (diff - dc * se, diff + dc * se)) } else { None };
         out.push(group_pair_detail(
             tr,
             ctrl,
@@ -795,10 +802,10 @@ fn compare_games_howell(
                 let rp = student_t_two_sided_p(diff / se, df)?;
                 (q, rp, cache.sf(q, k, df)?)
             } else {
-                let (stat, p) = zero_se_stat_p(diff, false);
+                let (stat, p) = zero_se_pair_stat_p(ga.mean, gb.mean, false);
                 (stat, p, p)
             };
-            let ci = if report_ci {
+            let ci = if report_ci && se_q > 0.0 {
                 let qc = match crit_by_df.entry(df.to_bits()) {
                     Entry::Occupied(e) => *e.get(),
                     Entry::Vacant(e) => *e.insert(cache.isf(ci_alpha, k, df)?),
@@ -860,10 +867,10 @@ fn compare_tamhane_t2(
             let t = diff / se;
             (t, student_t_two_sided_p(t, df)?)
         } else {
-            zero_se_stat_p(diff, true)
+            zero_se_pair_stat_p(ga.mean, gb.mean, true)
         };
         let adj_p = sidak_single(raw_p, m);
-        let ci = if report_ci {
+        let ci = if report_ci && se > 0.0 {
             let tc = student_t_two_sided_isf(alpha_sidak.clamp_or_lo(1e-12, 0.9999), df)?;
             Some((diff - tc * se, diff + tc * se))
         } else {
@@ -926,10 +933,10 @@ fn compare_dunnett_t3(
             let ap = if m == 1 { rp } else { studentized_max_modulus_sf(&mut cache, t.abs(), m, df)? };
             (t, rp, ap)
         } else {
-            let (stat, p) = zero_se_stat_p(diff, true);
+            let (stat, p) = zero_se_pair_stat_p(ga.mean, gb.mean, true);
             (stat, p, p)
         };
-        let ci = if report_ci {
+        let ci = if report_ci && se > 0.0 {
             let crit = if m == 1 {
                 student_t_two_sided_isf(ci_alpha.clamp_or_lo(1e-12, 0.9999), df)?
             } else {
@@ -1037,7 +1044,7 @@ fn compare_dunn_ranks_at_alpha(
             let z = diff / se;
             (z, norm_two_sided_p(z.abs()))
         } else {
-            zero_se_stat_p(diff, true)
+            zero_se_pair_stat_p(mean_ranks[i], mean_ranks[j], true)
         };
         raw_p.push(p_val);
         entries.push((&group_labels[i], &group_labels[j], diff, se, z_stat, p_val));

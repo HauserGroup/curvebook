@@ -8,9 +8,9 @@ use curvebook_doc::{CiBound, FitMethod};
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::sum::NeumaierSum;
 
-use crate::diagnostics::{CovarianceDiagnostics, compute_rsdr, runs_test_at_alpha};
+use crate::diagnostics::{CovarianceDiagnostics, compute_rsdr, runs_test_with_scale_at_alpha};
 use crate::solver::curves::{CurveOverlayContext, InterpolateCtx, build_curve_overlay, interpolate_x_from_y, interpolate_y_from_x, inverse_targets};
-use crate::solver::inference::{compute_r_squared, total_sum_of_squares};
+use crate::solver::inference::{compute_r_squared_scaled, residual_sum_of_squares_scaled, scaled_rms, total_sum_of_squares_scaled};
 use crate::solver::irls::poisson_deviance;
 use crate::solver::layout::{ObsRecord, ParamBinding, ParameterLayout, dsl_budget_error};
 use crate::solver::lm::{LmRunOutput, fd_step_size};
@@ -88,6 +88,7 @@ pub(in crate::solver) struct DatasetAssemblyConfig<'a> {
     pub(in crate::solver) cov: &'a CovarianceDiagnostics,
     pub(in crate::solver) parameters: &'a [FittedParameterSummary],
     pub(in crate::solver) sigma_w: f64,
+    pub(in crate::solver) weight_scale: f64,
     pub(in crate::solver) t_crit: f64,
     pub(in crate::solver) rsd: f64,
     pub(in crate::solver) ambiguous: bool,
@@ -317,9 +318,9 @@ fn compute_derived_scalars_with_ci(
             continue;
         }
         let slots_well_identified = sig_slots.iter().all(|&s| {
-            cfg.parameters
-                .get(s)
-                .is_some_and(|p| !p.notes.contains(&ParameterNote::Unstable) && !p.notes.contains(&ParameterNote::Ambiguous) && p.se.is_finite())
+            cfg.parameters.get(s).is_some_and(|p| {
+                !p.notes.contains(&ParameterNote::Unstable) && !p.notes.contains(&ParameterNote::Ambiguous) && p.se.is_finite() && p.se > 0.0
+            })
         });
         if !slots_well_identified {
             continue;
@@ -349,9 +350,9 @@ fn compute_derived_scalars_with_ci(
                 }
             }
             let var_h = var_acc.total();
-            if var_h.is_finite() && var_h >= 0.0 {
+            if var_h.is_finite() && var_h > 0.0 {
                 let se = var_h.sqrt();
-                if se.is_finite() {
+                if se.is_finite() && se > 0.0 {
                     sc.se = Some(se);
                     let lo = sc.value - cfg.t_crit * se;
                     let hi = sc.value + cfg.t_crit * se;
@@ -450,7 +451,7 @@ pub(in crate::solver) fn assemble_dataset_results(
         let mut ds_base_w_abs_res = Vec::new();
         let mut ds_w_res = Vec::new();
         let mut ds_stud_res = Vec::new();
-        let mut ds_rss = NeumaierSum::new();
+        let mut ds_rss_vals: Vec<(f64, f64, f64)> = Vec::new();
         let mut ds_y_vals: Vec<(f64, usize, f64)> = Vec::new();
         let mut ds_n = 0_usize;
         let mut scalar_x = true;
@@ -475,15 +476,15 @@ pub(in crate::solver) fn assemble_dataset_results(
                 if cfg.solver.method != FitMethod::RobustCauchy {
                     ds_stud_res.push(studentized_all.get(i).copied().unwrap_or(0.0));
                 }
-                ds_rss.add(w_rep * r * r);
-                ds_rss.add(rec.raw_ss_within);
+                ds_rss_vals.push((r, w_rep, rec.raw_ss_within));
                 ds_n += rec.rep_n;
                 ds_y_vals.push((rec.point.y, rec.rep_n, rec.raw_ss_within));
             }
         }
-        let ds_ss = ds_rss.total();
-        let dtss = total_sum_of_squares(ds_y_vals.iter().map(|&(y, rep_n, ss_w)| (y, rep_n as f64, ss_w)));
-        let ds_r2 = compute_r_squared(ds_ss, dtss, ds_n);
+        let ds_rss_s = residual_sum_of_squares_scaled(ds_rss_vals.iter().copied());
+        let ds_ss = if ds_rss_s.0.is_finite() && ds_rss_s.1.is_finite() { (ds_rss_s.0 * ds_rss_s.0) * ds_rss_s.1 } else { f64::NAN };
+        let dtss_s = total_sum_of_squares_scaled(ds_y_vals.iter().map(|&(y, rep_n, ss_w)| (y, rep_n as f64, ss_w)));
+        let ds_r2 = compute_r_squared_scaled(ds_rss_s, dtss_s, ds_n);
         let is_robust = cfg.solver.method == FitMethod::RobustCauchy;
         let inference_availability = if is_robust { InferenceAvailability::NotApplicableInRobustMode } else { InferenceAvailability::Available };
         let k_eff_d = effective_dataset_free_params(layout, ds_local_idx, &slot_ds_count);
@@ -491,7 +492,7 @@ pub(in crate::solver) fn assemble_dataset_results(
         let ds_sy_x = if is_robust {
             f64::NAN
         } else if ds_df > 1e-9 {
-            (ds_ss / ds_df).sqrt()
+            scaled_rms(ds_rss_s, ds_df)
         } else {
             cfg.rsd
         };
@@ -519,6 +520,7 @@ pub(in crate::solver) fn assemble_dataset_results(
                     ds_local_idx,
                     cov_unscaled: if is_robust { None } else { cfg.cov_unscaled },
                     sigma: if is_robust { f64::NAN } else { cfg.sigma_w },
+                    weight_scale: cfg.weight_scale,
                     t_crit: if is_robust { f64::NAN } else { cfg.t_crit },
                     converged: true,
                     ambiguous: if is_robust { false } else { cfg.ambiguous },
@@ -549,6 +551,7 @@ pub(in crate::solver) fn assemble_dataset_results(
                     ds_local_idx,
                     cov_unscaled: interp_cov,
                     sigma: interp_sigma,
+                    weight_scale: cfg.weight_scale,
                     t_crit: interp_t,
                     inference_availability,
                     solver: cfg.solver,
@@ -602,7 +605,8 @@ pub(in crate::solver) fn assemble_dataset_results(
         let ds_runs_test = if cfg.solver.compute_runs_test {
             ds_x_res.sort_by(|a, b| a.0.total_cmp(&b.0));
             let ordered_ds_res: Vec<f64> = ds_x_res.into_iter().map(|(_, r)| r).collect();
-            Some(runs_test_at_alpha(&ordered_ds_res, cfg.solver.confidence.alpha()))
+            let ds_y_scale = ds_y_vals.iter().map(|&(y, _, _)| y.abs()).fold(0.0_f64, f64::max);
+            Some(runs_test_with_scale_at_alpha(&ordered_ds_res, ds_y_scale, cfg.solver.confidence.alpha()))
         } else {
             None
         };

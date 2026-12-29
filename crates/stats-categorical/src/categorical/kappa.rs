@@ -97,7 +97,8 @@ pub fn cohens_kappa(counts: &[Vec<u64>], weighting: KappaWeighting, confidence: 
     let se = ((var_sum - mean_term * mean_term).max(0.0) / (nf * denom_sq)).sqrt();
 
     let z_crit = norm_two_sided_isf(confidence.alpha()).unwrap_or(1.959_963_984_540_054);
-    let ci = ((kappa - z_crit * se).clamp_or_lo(-1.0, 1.0), (kappa + z_crit * se).clamp_or_lo(-1.0, 1.0));
+    let ci =
+        if se > 0.0 { ((kappa - z_crit * se).clamp_or_lo(-1.0, 1.0), (kappa + z_crit * se).clamp_or_lo(-1.0, 1.0)) } else { (f64::NAN, f64::NAN) };
 
     // SE under null kappa = 0 for H0: kappa = 0 test.
     let mut var0 = 0.0_f64;
@@ -178,7 +179,8 @@ pub fn fleiss_kappa(rater_counts: &[Vec<u64>], confidence: ConfidenceLevel) -> R
     let var_non_null = ss_v.total() / (nf * (nf - 1.0) * one_minus_pe_sq);
     let se = var_non_null.max(0.0).sqrt();
     let z_crit = norm_two_sided_isf(confidence.alpha()).unwrap_or(1.959_963_984_540_054);
-    let ci = ((kappa - z_crit * se).clamp_or_lo(-1.0, 1.0), (kappa + z_crit * se).clamp_or_lo(-1.0, 1.0));
+    let ci =
+        if se > 0.0 { ((kappa - z_crit * se).clamp_or_lo(-1.0, 1.0), (kappa + z_crit * se).clamp_or_lo(-1.0, 1.0)) } else { (f64::NAN, f64::NAN) };
 
     // Fleiss, Nee & Landis (1979, Psychol. Bull. 86:974-977) asymptotic variance under H0: kappa = 0
     // strictly for the z-test: Var_0(kappa) = 2 * (p_e + p_e^2 - 2 * sum_j p_j^3) / (N m (m - 1) (1 - p_e)^2).

@@ -6,7 +6,7 @@
 //! Catches `CB-2110`, `CB-2112`, and all zero-variance / rounding-dust siblings across the engine.
 
 use super::{
-    AuditOpts, MvCol, Report, ViolationKind, audit_result_sheet, create_column_nums, create_column_sheet, create_contingency_sheet,
+    AuditOpts, ExpectedFinding, MvCol, Report, ViolationKind, audit_result_sheet, create_column_nums, create_column_sheet, create_contingency_sheet,
     create_grouped_replicates, create_mv_sheet, create_nested_sheet, create_pow_sheet, create_survival_sheet, create_three_way_grouped_session,
     create_xy_single, create_xy_subcols, new_session, run_allow_failed,
 };
@@ -365,9 +365,53 @@ fn constant_response_two_group_and_multiple_row_tests() {
                 audit_result_sheet(&sheet, &case, AuditOpts::constant_null(), &mut report);
             }
         }
+
+        // F5b explicit tracking: paired parametric MultipleRowTTests on 1-ULP-varying zero differences
+        // (`[0.3, 2.3, 3.3, 2.3, 3.3]` vs `[0.1+0.2, 2.1+0.2, 3.1+0.2, 2.1+0.2, 3.1+0.2]`, true diff = 0)
+        // and constant non-zero differences (`[1.1..5.1]` vs `[1.0..5.0]`, true diff = 0.1 with 1-ULP dust).
+        let n_a = [Some(0.3), Some(2.3), Some(3.3), Some(2.3), Some(3.3)];
+        let n_b = [Some(0.1_f64 + 0.2_f64), Some(2.1_f64 + 0.2_f64), Some(3.1_f64 + 0.2_f64), Some(2.1_f64 + 0.2_f64), Some(3.1_f64 + 0.2_f64)];
+        let cn_a: Vec<&[Option<f64>]> = vec![&n_a, &n_a];
+        let cn_b: Vec<&[Option<f64>]> = vec![&n_b, &n_b];
+        let mut s_null = new_session();
+        create_grouped_replicates(&mut s_null, "mr-ulp-null", 5, &[&cn_a, &cn_b]);
+        let case_f5b_null = "multiple_row_t_tests/paired/ulp_zero_paired_diff";
+        if let Some(sheet) = run_allow_failed(
+            &mut s_null,
+            "stats.run",
+            json!({ "source_sheet_id": "mr-ulp-null", "sheet_id": "r", "kind": "multiple_row_t_tests", "paired": true, "nonparametric": false }),
+            case_f5b_null,
+            &mut report,
+        ) {
+            audit_result_sheet(&sheet, case_f5b_null, AuditOpts::constant_null(), &mut report);
+        }
+
+        let d_a = [Some(1.1), Some(2.1), Some(3.1), Some(4.1), Some(5.1)];
+        let d_b = [Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0)];
+        let cd_a: Vec<&[Option<f64>]> = vec![&d_a, &d_a];
+        let cd_b: Vec<&[Option<f64>]> = vec![&d_b, &d_b];
+        let mut s_diff = new_session();
+        create_grouped_replicates(&mut s_diff, "mr-ulp-diff", 5, &[&cd_a, &cd_b]);
+        let case_f5b_diff = "multiple_row_t_tests/paired/const_paired_diff_0.1";
+        if let Some(sheet) = run_allow_failed(
+            &mut s_diff,
+            "stats.run",
+            json!({ "source_sheet_id": "mr-ulp-diff", "sheet_id": "r", "kind": "multiple_row_t_tests", "paired": true, "nonparametric": false }),
+            case_f5b_diff,
+            &mut report,
+        ) {
+            audit_result_sheet(&sheet, case_f5b_diff, AuditOpts::constant_distinct_groups(), &mut report);
+        }
     }
 
-    report.finish("constant_response_two_group_and_multiple_row_tests");
+    const EXPECTED: &[ExpectedFinding] = &[ExpectedFinding {
+        id: "F5b",
+        kind: ViolationKind::FalseSignificance,
+        case: "multiple_row_t_tests/paired/ulp_zero_paired_diff",
+        expected_count: 10,
+        pinned_by: "crates/engine/tests/core_suite/statistical_analyses_and_validation.rs:581-610",
+    }];
+    report.finish_with_expected("constant_response_two_group_and_multiple_row_tests", EXPECTED);
 }
 
 // ---------------------------------------------------------------------------

@@ -835,7 +835,7 @@ pub(in crate::solver) fn update_lm_diag_and_projected_grad(
         if !cnorm.is_finite() {
             return f64::INFINITY;
         }
-        let eff = if cnorm > f64::MIN_POSITIVE.sqrt() { cnorm } else { 1.0 };
+        let eff = if cnorm > f64::MIN_POSITIVE { cnorm } else { 1.0 };
         *d_j = if *d_j == 0.0 { eff } else { d_j.max(eff) };
         if cnorm > 0.0 && fnorm > 0.0 {
             // Compute normalized cosine sum_i (J_{i,j} / ||J_{:,j}||) * (r_i / ||r||) directly so

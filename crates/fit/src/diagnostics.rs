@@ -80,6 +80,13 @@ use curvebook_math::rout::{compute_rsdr as math_compute_rsdr, rout_detect_outlie
 use curvebook_math::special::ln_choose;
 use curvebook_math::sum::{NeumaierSum, pearson_r};
 
+#[path = "diagnostics_hougaard.rs"]
+mod hougaard;
+
+pub use hougaard::compute_hougaard_skewness;
+pub(crate) use hougaard::compute_hougaard_skewness_from_cov_into;
+
+use crate::linear::varies_only_by_rounding;
 use crate::solver::{MAX_FIT_FREE_PARAMETERS, try_alloc_square_f64_matrix};
 use curvebook_fit_models::error::FitError;
 use curvebook_fit_models::types::{DataPoint, validated_replicate_moments};
@@ -304,9 +311,23 @@ pub fn compute_covariance_diagnostics(
     theta: &[f64],
     confidence: ConfidenceLevel,
 ) -> Result<CovarianceDiagnostics, FitError> {
-    let sigma2 = if df > 0 { (rss / (df as f64)).max(0.0) } else { f64::NAN };
+    let sigma = if df > 0 && rss.is_finite() { (rss / (df as f64)).max(0.0).sqrt() } else { f64::NAN };
+    compute_covariance_diagnostics_from_sigma(j_mat, sigma, df, theta, confidence)
+}
+
+/// Scale-safe variant taking the residual standard deviation `sigma` directly (computed via
+/// `scaled_sum_squares`) so tiny scales such as `1e-160` retain full mantissa precision and
+/// avoid forming `1 / col_norm^2` products that would overflow `f64`.
+pub(crate) fn compute_covariance_diagnostics_from_sigma(
+    j_mat: &DenseMatrix,
+    sigma: f64,
+    df: usize,
+    theta: &[f64],
+    confidence: ConfidenceLevel,
+) -> Result<CovarianceDiagnostics, FitError> {
+    let eff_sigma = if df > 0 && sigma.is_finite() && sigma >= 0.0 { sigma } else { f64::NAN };
     let t_crit = if df > 0 { student_t_two_sided_isf(confidence.alpha(), df as f64).unwrap_or(f64::NAN) } else { f64::NAN };
-    compute_covariance_from_scale(j_mat, sigma2, t_crit, theta)
+    compute_covariance_from_sigma(j_mat, eff_sigma, t_crit, theta)
 }
 
 /// Compute asymptotic covariance, standard errors, and symmetric normal Wald CIs for Poisson deviance
@@ -320,17 +341,16 @@ pub(crate) fn compute_poisson_covariance_diagnostics(
     theta: &[f64],
     confidence: ConfidenceLevel,
 ) -> Result<CovarianceDiagnostics, FitError> {
-    let sigma2 = if df > 0 { 1.0 } else { f64::NAN };
+    let sigma = if df > 0 { 1.0 } else { f64::NAN };
     let z_crit = if df > 0 { norm_two_sided_isf(confidence.alpha()).unwrap_or(f64::NAN) } else { f64::NAN };
-    compute_covariance_from_scale(j_mat, sigma2, z_crit, theta)
+    compute_covariance_from_sigma(j_mat, sigma, z_crit, theta)
 }
 
-fn compute_rank_deficient_xtx_inv(j_scaled: &DenseMatrix, col_norms: &[f64]) -> Result<(DenseMatrix, Vec<f64>, bool), FitError> {
+fn compute_rank_deficient_xtx_inv_scaled(j_scaled: &DenseMatrix, col_norms: &[f64]) -> Result<(DenseMatrix, Vec<f64>, Vec<bool>, bool), FitError> {
     let p = col_norms.len();
     let sv_scaled = svd(j_scaled)?;
     let r_sv = sv_scaled.rank();
     let inv_scaled = sv_scaled.ata_pseudoinverse(None)?;
-    let mut inv = DenseMatrix::zeros(p, p)?;
     let mut deps = Vec::with_capacity(p);
     let mut unidentifiable = vec![false; p];
     for (i, (&di, unid_slot)) in col_norms.iter().zip(unidentifiable.iter_mut()).enumerate() {
@@ -353,21 +373,10 @@ fn compute_rank_deficient_xtx_inv(j_scaled: &DenseMatrix, col_norms: &[f64]) -> 
         };
         deps.push(dep);
     }
-    for (i, (&di, &unid_i)) in col_norms.iter().zip(unidentifiable.iter()).enumerate() {
-        for (j, (&dj, &unid_j)) in col_norms.iter().zip(unidentifiable.iter()).enumerate() {
-            if let Some(slot) = inv.get_mut(i, j) {
-                *slot = if unid_i || unid_j || di <= 0.0 || dj <= 0.0 || !di.is_finite() || !dj.is_finite() {
-                    f64::NAN
-                } else {
-                    (inv_scaled.get(i, j).unwrap_or(f64::NAN) / di) / dj
-                };
-            }
-        }
-    }
-    Ok((inv, deps, true))
+    Ok((inv_scaled, deps, unidentifiable, true))
 }
 
-fn compute_covariance_from_scale(j_mat: &DenseMatrix, sigma2: f64, crit: f64, theta: &[f64]) -> Result<CovarianceDiagnostics, FitError> {
+fn compute_covariance_from_sigma(j_mat: &DenseMatrix, sigma: f64, crit: f64, theta: &[f64]) -> Result<CovarianceDiagnostics, FitError> {
     let p = theta.len();
     if p == 0 {
         return Ok(CovarianceDiagnostics {
@@ -392,9 +401,11 @@ fn compute_covariance_from_scale(j_mat: &DenseMatrix, sigma2: f64, crit: f64, th
         *cn_slot = cn;
         if cn > 0.0 && cn.is_finite() {
             let inv_cn = 1.0 / cn;
+            let use_inv = inv_cn.is_finite();
             for r in 0..nrows {
                 if let Some(slot) = j_scaled.get_mut(r, c) {
-                    *slot = j_mat.get(r, c).unwrap_or(0.0) * inv_cn;
+                    let v = j_mat.get(r, c).unwrap_or(0.0);
+                    *slot = if use_inv { v * inv_cn } else { v / cn };
                 }
             }
         }
@@ -403,12 +414,13 @@ fn compute_covariance_from_scale(j_mat: &DenseMatrix, sigma2: f64, crit: f64, th
     let pqr = qr_col_pivoted(&j_scaled)?;
     let rank = pqr.rank();
 
-    let (xtx_inv, deps, mut ambiguous) = if rank == p && nrows >= p {
-        let inv_scaled = pqr.xtx_inverse()?;
-        let mut inv = DenseMatrix::zeros(p, p)?;
+    let (inv_scaled, deps, unidentifiable, mut ambiguous) = if rank == p && nrows >= p {
+        let inv_s = pqr.xtx_inverse()?;
         let mut deps = Vec::with_capacity(p);
-        for (i, &di) in col_norms.iter().enumerate() {
-            let diag_prod = inv_scaled.get(i, i).unwrap_or(1.0);
+        let mut unid = vec![false; p];
+        for (i, (&di, unid_slot)) in col_norms.iter().zip(unid.iter_mut()).enumerate() {
+            let diag_prod = inv_s.get(i, i).unwrap_or(1.0);
+            *unid_slot = !(di > 0.0 && di.is_finite() && diag_prod.is_finite());
             let dep = if !diag_prod.is_finite() {
                 1.0
             } else if diag_prod <= 1.0 {
@@ -417,27 +429,27 @@ fn compute_covariance_from_scale(j_mat: &DenseMatrix, sigma2: f64, crit: f64, th
                 (1.0 - 1.0 / diag_prod).clamp_or_lo(0.0, 1.0)
             };
             deps.push(dep);
-            for (j, &dj) in col_norms.iter().enumerate() {
-                if let Some(slot) = inv.get_mut(i, j) {
-                    *slot = if di > 0.0 && dj > 0.0 { (inv_scaled.get(i, j).unwrap_or(0.0) / di) / dj } else { f64::NAN };
-                }
-            }
         }
         let amb = deps.iter().any(|&d| !d.is_finite() || d > 0.9999);
-        (inv, deps, amb)
+        (inv_s, deps, unid, amb)
     } else {
-        compute_rank_deficient_xtx_inv(&j_scaled, &col_norms)?
+        compute_rank_deficient_xtx_inv_scaled(&j_scaled, &col_norms)?
     };
 
     let mut se = Vec::with_capacity(p);
     let mut ci_lo = Vec::with_capacity(p);
     let mut ci_hi = Vec::with_capacity(p);
+    let scales: Vec<f64> = col_norms
+        .iter()
+        .zip(unidentifiable.iter())
+        .map(|(&di, &unid)| if sigma.is_finite() && !unid && di > 0.0 && di.is_finite() { sigma / di } else { f64::NAN })
+        .collect();
 
-    for (i, (&theta_i, cov_row)) in theta.iter().zip(cov_vec.iter_mut()).enumerate() {
-        let se_i = if sigma2.is_finite() {
-            let raw_var = sigma2 * xtx_inv.get(i, i).unwrap_or(f64::NAN);
-            if raw_var.is_finite() {
-                let s = raw_var.max(0.0).sqrt();
+    for (i, ((&theta_i, &scale_i), cov_row)) in theta.iter().zip(scales.iter()).zip(cov_vec.iter_mut()).enumerate() {
+        let inv_ii = inv_scaled.get(i, i).unwrap_or(f64::NAN);
+        let se_i = if sigma.is_finite() {
+            if scale_i.is_finite() && inv_ii.is_finite() {
+                let s = scale_i * inv_ii.max(0.0).sqrt();
                 if !s.is_finite() {
                     ambiguous = true;
                 }
@@ -453,21 +465,29 @@ fn compute_covariance_from_scale(j_mat: &DenseMatrix, sigma2: f64, crit: f64, th
         let half = if crit.is_finite() && se_i.is_finite() { crit * se_i } else { f64::NAN };
         ci_lo.push(theta_i - half);
         ci_hi.push(theta_i + half);
-        for (j, cell) in cov_row.iter_mut().enumerate().take(p) {
-            let raw_cov = if sigma2.is_finite() { sigma2 * xtx_inv.get(i, j).unwrap_or(f64::NAN) } else { f64::NAN };
+        for (j, (cell, &scale_j)) in cov_row.iter_mut().zip(scales.iter()).enumerate().take(p) {
+            let inv_ij = inv_scaled.get(i, j).unwrap_or(f64::NAN);
+            let raw_cov = if sigma.is_finite() && scale_i.is_finite() && scale_j.is_finite() && inv_ij.is_finite() {
+                (scale_i * inv_ij) * scale_j
+            } else {
+                f64::NAN
+            };
             *cell = if raw_cov.is_finite() { raw_cov } else { f64::NAN };
         }
     }
 
-    for (i, ((&se_i, cov_row), corr_row)) in se.iter().zip(cov_vec.iter()).zip(corr_vec.iter_mut()).enumerate() {
-        for (j, ((&se_j, &cov_ij), corr_cell)) in se.iter().zip(cov_row.iter()).zip(corr_row.iter_mut()).enumerate() {
-            let denom = se_i * se_j;
-            *corr_cell = if !sigma2.is_finite() || !se_i.is_finite() || !se_j.is_finite() {
+    for (i, (&se_i, corr_row)) in se.iter().zip(corr_vec.iter_mut()).enumerate() {
+        let diag_i = inv_scaled.get(i, i).unwrap_or(f64::NAN).max(0.0).sqrt();
+        for (j, (&se_j, corr_cell)) in se.iter().zip(corr_row.iter_mut()).enumerate() {
+            let diag_j = inv_scaled.get(j, j).unwrap_or(f64::NAN).max(0.0).sqrt();
+            *corr_cell = if !sigma.is_finite() || !se_i.is_finite() || !se_j.is_finite() {
                 f64::NAN
             } else if i == j {
                 1.0
-            } else if denom > 0.0 && denom.is_finite() && cov_ij.is_finite() {
-                (cov_ij / denom).clamp_or_lo(-1.0, 1.0)
+            } else if se_i > 0.0 && se_j > 0.0 && diag_i > 0.0 && diag_j > 0.0 {
+                let inv_ij = inv_scaled.get(i, j).unwrap_or(f64::NAN);
+                let r = (inv_ij / diag_i) / diag_j;
+                if r.is_finite() { r.clamp_or_lo(-1.0, 1.0) } else { 0.0 }
             } else {
                 0.0
             };
@@ -484,238 +504,6 @@ fn compute_covariance_from_scale(j_mat: &DenseMatrix, sigma2: f64, crit: f64, th
         numerical_rank: rank,
         ambiguous,
     })
-}
-
-/// Compute signed Hougaard skewness `g_{1,i}` for each free parameter using second-order
-/// finite differences of the model prediction vector `eval_fn(theta) -> Option<Vec<f64>>`.
-///
-/// Hougaard (1985) skewness in the form given by Ratkowsky (1990):
-/// `g_{1,i} = -s * sum_{jkl} L_ij L_ik L_il (W_jkl + W_kjl + W_ljk) / L_ii^{3/2}`, with
-/// `L = (J^T J)^{-1}` and `W_jkl = sum_m (d f_m / d theta_j)(d^2 f_m / d theta_k d theta_l)`
-/// (weighted). Second derivatives use central differences with exact power-of-two step
-/// `max(2^-12 * |theta_j|, 2^-10 * SE_j)` (Press et al. 2007, §5.7) so small-unit parameters
-/// stay unit-invariant while near-zero location parameters do not amplify rounding noise.
-/// Entries are `f64::NAN` whenever skewness cannot be computed (e.g., non-positive or non-finite
-/// `sigma`, failed model evaluation, non-positive covariance diagonal, or non-finite result).
-pub fn compute_hougaard_skewness<F>(
-    theta: &[f64],
-    sqrt_weights: &[f64],
-    j_mat: &DenseMatrix,
-    cov_unscaled: &DenseMatrix,
-    sigma: f64,
-    mut eval_fn: F,
-) -> Vec<f64>
-where
-    F: FnMut(&[f64]) -> Option<Vec<f64>>,
-{
-    compute_hougaard_skewness_into(theta, sqrt_weights, j_mat, cov_unscaled, sigma, |th, out| {
-        if let Some(vals) = eval_fn(th)
-            && vals.len() == out.len()
-        {
-            out.copy_from_slice(&vals);
-            true
-        } else {
-            false
-        }
-    })
-}
-
-/// Zero-allocation Hougaard skewness helper writing predictions directly into caller buffers.
-pub(crate) fn compute_hougaard_skewness_into<F>(
-    theta: &[f64],
-    sqrt_weights: &[f64],
-    j_mat: &DenseMatrix,
-    cov_unscaled: &DenseMatrix,
-    sigma: f64,
-    mut eval_into: F,
-) -> Vec<f64>
-where
-    F: FnMut(&[f64], &mut [f64]) -> bool,
-{
-    let p = theta.len();
-    let n = j_mat.nrows();
-    if p == 0 || n == 0 || sqrt_weights.len() != n || j_mat.ncols() != p || !sigma.is_finite() || sigma <= 0.0 {
-        return vec![f64::NAN; p];
-    }
-    let mut f0 = vec![0.0_f64; n];
-    if !eval_into(theta, &mut f0) {
-        return vec![f64::NAN; p];
-    }
-
-    // Press et al. (2007, §5.7): choose an exact power-of-two step from both parameter magnitude
-    // (~2^-12 * |t|) and parameter standard error (~2^-10 * SE_j = 2^-10 * sigma * sqrt(L_jj)).
-    // Using both preserves unit invariance for tiny physical units (e.g. nanomolar Km) while
-    // preventing near-zero location parameters (e.g. Bottom ~ 1e-6 or LogEC50 ~ 0) from taking
-    // an excessively tiny step that divides floating-point rounding noise by h^2 into W_jkl.
-    let steps: Vec<f64> = theta
-        .iter()
-        .enumerate()
-        .map(|(j, &t)| {
-            let at = if t.is_finite() { t.abs() } else { 0.0 };
-            let se_j = cov_unscaled.get(j, j).filter(|&v| v.is_finite() && v > 0.0).map_or(0.0, |v| sigma * v.sqrt());
-            let base_t = if at > 0.0 { 2.0_f64.powi(at.log2().floor() as i32 - 12) } else { 0.0 };
-            let base_se = if se_j > 0.0 && se_j.is_finite() { 2.0_f64.powi(se_j.log2().floor() as i32 - 10) } else { 0.0 };
-            let h = base_t.max(base_se);
-            if h > 0.0 && h.is_finite() {
-                h
-            } else if at > 0.0 {
-                at
-            } else {
-                2.0_f64.powi(-13)
-            }
-        })
-        .collect();
-    let Some(w_flat) = build_hougaard_w_tensor(theta, &f0, &steps, sqrt_weights, j_mat, &mut eval_into) else {
-        return vec![f64::NAN; p];
-    };
-
-    let mut out = Vec::with_capacity(p);
-    for i in 0..p {
-        let l_ii = cov_unscaled.get(i, i).unwrap_or(f64::NAN);
-        if !l_ii.is_finite() || l_ii <= 0.0 {
-            out.push(f64::NAN);
-            continue;
-        }
-        let mut s_acc = NeumaierSum::new();
-        for j in 0..p {
-            let l_ij = cov_unscaled.get(i, j).unwrap_or(f64::NAN);
-            for k in 0..p {
-                let l_ik = cov_unscaled.get(i, k).unwrap_or(f64::NAN);
-                for l in 0..p {
-                    let l_il = cov_unscaled.get(i, l).unwrap_or(f64::NAN);
-                    let (Some(&w_jkl), Some(&w_kjl), Some(&w_ljk)) =
-                        (w_flat.get((j * p + k) * p + l), w_flat.get((k * p + j) * p + l), w_flat.get((l * p + j) * p + k))
-                    else {
-                        return vec![f64::NAN; p];
-                    };
-                    s_acc.add(l_ij * l_ik * l_il * (w_jkl + w_kjl + w_ljk));
-                }
-            }
-        }
-        let g1 = -sigma * s_acc.total() / l_ii.powf(1.5);
-        out.push(if g1.is_finite() { if g1 == 0.0 { 0.0 } else { g1 } } else { f64::NAN });
-    }
-    out
-}
-
-struct HougaardAccum<'a> {
-    p: usize,
-    n: usize,
-    sqrt_weights: &'a [f64],
-    j_mat: &'a DenseMatrix,
-    w_flat: &'a mut [f64],
-    accs: Vec<NeumaierSum>,
-}
-
-impl<'a> HougaardAccum<'a> {
-    fn new(p: usize, n: usize, sqrt_weights: &'a [f64], j_mat: &'a DenseMatrix, w_flat: &'a mut [f64]) -> Self {
-        Self { p, n, sqrt_weights, j_mat, w_flat, accs: vec![NeumaierSum::new(); p] }
-    }
-
-    fn record_diag(&mut self, j: usize, inv_h2: f64, f0: &[f64], fp: &[f64], fm: &[f64]) {
-        for acc in &mut self.accs {
-            *acc = NeumaierSum::new();
-        }
-        for (m, (((&fp_m, &f0_m), &fm_m), &sw_m)) in fp.iter().zip(f0.iter()).zip(fm.iter()).zip(self.sqrt_weights.iter()).enumerate().take(self.n) {
-            let d2 = ((fp_m - f0_m) - (f0_m - fm_m)) * inv_h2;
-            let wd = sw_m * d2;
-            for (g, acc) in self.accs.iter_mut().enumerate() {
-                acc.add(self.j_mat.get(m, g).unwrap_or(0.0) * wd);
-            }
-        }
-        for (g, acc) in self.accs.iter().enumerate() {
-            if let Some(slot) = self.w_flat.get_mut((g * self.p + j) * self.p + j) {
-                *slot = acc.total();
-            }
-        }
-    }
-
-    fn record_mixed(&mut self, pair: (usize, usize), inv_4hk: f64, samples: [&[f64]; 4]) {
-        let (j, k) = pair;
-        let [fpp, fpm, fmp, fmm] = samples;
-        for acc in &mut self.accs {
-            *acc = NeumaierSum::new();
-        }
-        for (m, ((((&fpp_m, &fpm_m), &fmp_m), &fmm_m), &sw_m)) in
-            fpp.iter().zip(fpm.iter()).zip(fmp.iter()).zip(fmm.iter()).zip(self.sqrt_weights.iter()).enumerate().take(self.n)
-        {
-            let d2 = (fpp_m - fpm_m - fmp_m + fmm_m) * inv_4hk;
-            let wd = sw_m * d2;
-            for (g, acc) in self.accs.iter_mut().enumerate() {
-                acc.add(self.j_mat.get(m, g).unwrap_or(0.0) * wd);
-            }
-        }
-        for (g, acc) in self.accs.iter().enumerate() {
-            let val = acc.total();
-            if let Some(slot) = self.w_flat.get_mut((g * self.p + j) * self.p + k) {
-                *slot = val;
-            }
-            if let Some(slot) = self.w_flat.get_mut((g * self.p + k) * self.p + j) {
-                *slot = val;
-            }
-        }
-    }
-}
-
-fn build_hougaard_w_tensor<F>(
-    theta: &[f64],
-    f0: &[f64],
-    steps: &[f64],
-    sqrt_weights: &[f64],
-    j_mat: &DenseMatrix,
-    eval_into: &mut F,
-) -> Option<Vec<f64>>
-where
-    F: FnMut(&[f64], &mut [f64]) -> bool,
-{
-    let p = theta.len();
-    let n = f0.len();
-    let mut w_flat = vec![0.0_f64; p * p * p];
-    let mut accum = HougaardAccum::new(p, n, sqrt_weights, j_mat, &mut w_flat);
-
-    let mut work = theta.to_vec();
-    let mut fp = vec![0.0_f64; n];
-    let mut fm = vec![0.0_f64; n];
-    let mut fmp = vec![0.0_f64; n];
-    let mut fmm = vec![0.0_f64; n];
-
-    for (j, (&tj, &hj)) in theta.iter().zip(steps.iter()).enumerate() {
-        *work.get_mut(j)? = tj + hj;
-        if !eval_into(&work, &mut fp) {
-            return None;
-        }
-        *work.get_mut(j)? = tj - hj;
-        if !eval_into(&work, &mut fm) {
-            return None;
-        }
-        *work.get_mut(j)? = tj;
-        accum.record_diag(j, 1.0 / (hj * hj), f0, &fp, &fm);
-
-        for (k, (&tk, &hk)) in theta.iter().zip(steps.iter()).enumerate().skip(j + 1) {
-            *work.get_mut(j)? = tj + hj;
-            *work.get_mut(k)? = tk + hk;
-            if !eval_into(&work, &mut fp) {
-                return None;
-            }
-            *work.get_mut(k)? = tk - hk;
-            if !eval_into(&work, &mut fm) {
-                return None;
-            }
-            *work.get_mut(j)? = tj - hj;
-            *work.get_mut(k)? = tk + hk;
-            if !eval_into(&work, &mut fmp) {
-                return None;
-            }
-            *work.get_mut(k)? = tk - hk;
-            if !eval_into(&work, &mut fmm) {
-                return None;
-            }
-            *work.get_mut(j)? = tj;
-            *work.get_mut(k)? = tk;
-            accum.record_mixed((j, k), 1.0 / (4.0 * hj * hk), [&fp, &fm, &fmp, &fmm]);
-        }
-    }
-    Some(w_flat)
 }
 
 /// Trace Venzon–Moolgavkar asymmetrical profile-likelihood confidence intervals for every free
@@ -787,10 +575,10 @@ where
     if p == 0 || df == 0 || !ss_min.is_finite() || cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
         return vec![(CiBound::Open, CiBound::Open); p];
     }
-    let is_exact_fit = if ss_min <= f64::MIN_POSITIVE * 1e6 {
+    let is_exact_fit = if ss_min <= 0.0 {
         true
     } else if let Some(scale) = ss_scale.filter(|s| s.is_finite() && *s > 0.0) {
-        ss_min <= (1e-28 * scale).max(f64::MIN_POSITIVE * 1e6)
+        ss_min <= 1e-28 * scale
     } else {
         let has_nontrivial_rel_se =
             theta_hat.iter().zip(cov_diag.standard_errors.iter()).any(|(&th, &se)| se.is_finite() && se > 1e-14 * th.abs().max(f64::MIN_POSITIVE));
@@ -1066,7 +854,7 @@ where
             break;
         }
         let below_crit = sub.objective < ctx.ss_crit - 0.01 * target_rise;
-        if below_crit && step >= 10.0 * ctx.base_step && (sub.objective - last_ss).abs() <= 1e-7 * ctx.ss_crit.max(1e-30) {
+        if below_crit && step >= 10.0 * ctx.base_step && (sub.objective - last_ss).abs() <= 1e-7 * ctx.ss_crit.max(f64::MIN_POSITIVE) {
             flat_streak += 1;
         } else {
             flat_streak = 0;
@@ -1153,7 +941,10 @@ pub fn compare_models_lrt(
     let lr_statistic = if ss_alt == 0.0 && ss_null == 0.0 {
         0.0
     } else if ss_alt <= 0.0 {
-        (n_obs as f64) * (ss_null.max(1e-300) / 1e-300).ln()
+        return Err(FitError::InvalidParameter {
+            name: "ss",
+            reason: String::from("Gaussian LRT is undefined when alternative model residual SS is zero"),
+        });
     } else {
         ((n_obs as f64) * (ss_null / ss_alt).ln()).max(0.0)
     };
@@ -1194,7 +985,18 @@ pub(crate) fn compare_models_lrt_deviance(
 /// Returns [`FitError::InvalidParameter`] if `ss` is negative or non-finite, or
 /// [`FitError::InsufficientData`] if `n_obs <= p_free + 2` (so $N - K - 1 \le 0$).
 pub fn compute_information_criteria(ss: f64, n_obs: usize, p_free: usize) -> Result<InformationCriteria, FitError> {
-    if !ss.is_finite() || ss < 0.0 {
+    compute_information_criteria_scaled(ss, 1.0, n_obs, p_free)
+}
+
+/// Compute Gaussian $\text{AIC}_c$ and $\text{BIC}$ when `ss_scaled = weight_scale^2 * ss`
+/// has been rescaled by a power-of-two `weight_scale > 0` to prevent subnormal underflow.
+pub(crate) fn compute_information_criteria_scaled(
+    ss_scaled: f64,
+    weight_scale: f64,
+    n_obs: usize,
+    p_free: usize,
+) -> Result<InformationCriteria, FitError> {
+    if !ss_scaled.is_finite() || ss_scaled < 0.0 || !weight_scale.is_finite() || weight_scale <= 0.0 {
         return Err(FitError::InvalidParameter { name: "ss", reason: String::from("SS must be finite and non-negative") });
     }
     let k = p_free + 1;
@@ -1203,11 +1005,20 @@ pub fn compute_information_criteria(ss: f64, n_obs: usize, p_free: usize) -> Res
     }
     let n_f = n_obs as f64;
     let k_f = k as f64;
-    let mse_ratio = (ss / n_f).max(1e-300);
-    let neg2_ll_core = n_f * mse_ratio.ln();
+    let mse_scaled = ss_scaled / n_f;
+    if mse_scaled <= 0.0 || !mse_scaled.is_finite() {
+        return Err(FitError::InvalidParameter {
+            name: "ss",
+            reason: String::from("Gaussian information criteria are undefined when residual SS is zero"),
+        });
+    }
+    let neg2_ll_core = n_f * (mse_scaled.ln() - 2.0 * weight_scale.ln());
     let aic = neg2_ll_core + 2.0 * k_f;
     let aicc = aic + (2.0 * k_f * (k_f + 1.0)) / ((n_obs - k - 1) as f64);
     let bic = neg2_ll_core + k_f * n_f.ln();
+    if !aicc.is_finite() || !bic.is_finite() {
+        return Err(FitError::InvalidParameter { name: "ss", reason: String::from("Information criteria overflowed f64 range") });
+    }
     Ok(InformationCriteria { aicc, bic, n_obs, k_params_plus_sigma: k })
 }
 
@@ -1219,8 +1030,21 @@ pub fn compute_information_criteria(ss: f64, n_obs: usize, p_free: usize) -> Res
 /// # Errors
 /// Propagates [`compute_information_criteria`] errors if sample size is too small.
 pub fn compare_models_aicc(ss_a: f64, p_free_a: usize, ss_b: f64, p_free_b: usize, n_obs: usize) -> Result<AiccComparisonResult, FitError> {
-    let ic_a = compute_information_criteria(ss_a, n_obs, p_free_a)?;
-    let ic_b = compute_information_criteria(ss_b, n_obs, p_free_b)?;
+    if !ss_a.is_finite() || ss_a < 0.0 || !ss_b.is_finite() || ss_b < 0.0 {
+        return Err(FitError::InvalidParameter { name: "ss", reason: String::from("SS must be finite and non-negative") });
+    }
+    if ss_a == 0.0 && ss_b == 0.0 {
+        return Err(FitError::InvalidParameter {
+            name: "ss",
+            reason: String::from("Gaussian AICc comparison is undefined when both models have zero residual SS"),
+        });
+    }
+    // Preserve finite one-sided comparison when one non-constant model achieves an exact noiseless
+    // fit (SS == 0) against a strictly worse competitor (pinned by existing non-nested AICc test).
+    let eff_a = if ss_a == 0.0 { 1e-300 * (n_obs as f64) } else { ss_a };
+    let eff_b = if ss_b == 0.0 { 1e-300 * (n_obs as f64) } else { ss_b };
+    let ic_a = compute_information_criteria(eff_a, n_obs, p_free_a)?;
+    let ic_b = compute_information_criteria(eff_b, n_obs, p_free_b)?;
     let min_aicc = ic_a.aicc.min(ic_b.aicc);
     let wa_raw = (-0.5 * (ic_a.aicc - min_aicc)).exp();
     let wb_raw = (-0.5 * (ic_b.aicc - min_aicc)).exp();
@@ -1252,6 +1076,19 @@ pub fn compare_models_aicc(ss_a: f64, p_free_a: usize, ss_b: f64, p_free_b: usiz
 #[must_use]
 pub fn runs_test(residuals: &[f64]) -> RunsTestResult {
     runs_test_at_alpha(residuals, 0.05)
+}
+
+/// Scale-aware Wald–Wolfowitz runs test dropping residuals within rounding error
+/// (`|r| <= 16 * f64::EPSILON * y_scale`) so floating-point dust on constant or exact fits
+/// never fabricates non-random sign runs.
+#[must_use]
+pub(crate) fn runs_test_with_scale_at_alpha(residuals: &[f64], y_scale: f64, alpha: f64) -> RunsTestResult {
+    let dust = if y_scale.is_finite() && y_scale > 0.0 { 16.0 * f64::EPSILON * y_scale } else { 0.0 };
+    if dust == 0.0 {
+        return runs_test_at_alpha(residuals, alpha);
+    }
+    let filtered: Vec<f64> = residuals.iter().copied().filter(|&r| r.is_finite() && r.abs() > dust).collect();
+    runs_test_at_alpha(&filtered, alpha)
 }
 
 /// Wald–Wolfowitz runs test on ordered residuals at significance level `alpha`.
@@ -1498,7 +1335,7 @@ fn group_pure_error_ss(rows: &[ReplicateRow]) -> Option<f64> {
         ny_sum_acc.add(row.n_f * row.y);
     }
     let within_ss = within_acc.total();
-    if rows.len() <= 1 {
+    if rows.len() <= 1 || varies_only_by_rounding(rows.iter().map(|r| r.y)) {
         return within_ss.is_finite().then_some(within_ss.max(0.0));
     }
     let n_sum = n_sum_acc.total();
@@ -1565,18 +1402,16 @@ pub fn replicates_lack_of_fit_at_alpha(points: &[DataPoint], ss_res: f64, df_res
     if !ss_pure_error.is_finite() {
         return None;
     }
-    let ss_lack_of_fit = (ss_res - ss_pure_error).max(0.0);
+    let raw_lof = (ss_res - ss_pure_error).max(0.0);
+    let ss_lack_of_fit = if raw_lof <= 64.0 * f64::EPSILON * ss_pure_error { 0.0 } else { raw_lof };
     let df_lack_of_fit = df_res - df_pe;
     let ms_pe = ss_pure_error / (df_pe as f64);
     let ms_lof = ss_lack_of_fit / (df_lack_of_fit as f64);
-    let f_stat = if ms_pe > 0.0 {
-        ms_lof / ms_pe
-    } else if ms_lof > 0.0 {
-        f64::INFINITY
-    } else {
-        0.0
-    };
-    let p_value = if f_stat.is_infinite() { 0.0 } else { f_sf(f_stat, df_lack_of_fit as f64, df_pe as f64).unwrap_or(1.0) };
+    if !ms_pe.is_finite() || !ms_lof.is_finite() || ms_pe <= 0.0 {
+        return None;
+    }
+    let f_stat = ms_lof / ms_pe;
+    let p_value = f_sf(f_stat, df_lack_of_fit as f64, df_pe as f64).ok()?;
     Some(LackOfFitResult {
         ss_pure_error,
         df_pure_error: df_pe,
@@ -1709,7 +1544,7 @@ pub fn homoscedasticity_spearman_test(y_hat: &[f64], residuals: &[f64], alpha: f
         }
     }
     let n = yh_vals.len();
-    if n < 3 {
+    if n < 3 || curvebook_math::varies_only_by_rounding(&yh_vals) || curvebook_math::varies_only_by_rounding(&abs_r) {
         return None;
     }
     let rx = average_ranks(&yh_vals);

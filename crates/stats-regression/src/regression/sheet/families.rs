@@ -323,11 +323,17 @@ pub(super) fn populate_poisson_glm_sheet(
         params_tab.push_footnote("Profile-likelihood CIs require a converged canonical or quasi-Poisson fit; asymptotic Wald CIs reported instead.");
     }
     if glm_spec.dispersion_mode == GlmDispersionMode::QuasiPoisson {
-        params_tab.push_footnote(format!(
-            "Quasi-Poisson dispersion scaling applied (phi = {}, Student-t on df = {:.0}).",
-            curvebook_math::format_adaptive_scalar(res.dispersion_pearson, 4),
-            res.df_residual
-        ));
+        if !res.dispersion_pearson.is_finite() || res.dispersion_pearson <= 0.0 {
+            params_tab.push_footnote(
+                "Quasi-Poisson residual dispersion is zero (exact fit): dispersion-scaled SEs, t statistics, P values, confidence intervals, and quasi-likelihood criteria are unavailable.",
+            );
+        } else {
+            params_tab.push_footnote(format!(
+                "Quasi-Poisson dispersion scaling applied (phi = {}, Student-t on df = {:.0}).",
+                curvebook_math::format_adaptive_scalar(res.dispersion_pearson, 4),
+                res.df_residual
+            ));
+        }
     } else if glm_spec.dispersion_mode == GlmDispersionMode::RobustSandwich {
         params_tab.push_footnote("Standard errors, Wald z, P values, and CIs use Huber-White HC1 robust sandwich covariance.");
     }

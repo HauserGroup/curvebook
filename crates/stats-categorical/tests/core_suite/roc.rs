@@ -464,3 +464,15 @@ fn roc_accounting_excluded_cells_checklist_formatting_and_large_sentinel_cutoff(
     assert!(max_res.points[0].cutoff.is_finite());
     assert_eq!(max_res.points[0].cutoff, f64::MAX);
 }
+
+#[test]
+fn roc_ulp_jitter_constant_scores_reports_null_auc_and_unit_p() {
+    let controls = [0.3_f64; 10];
+    let cases = [0.1_f64 + 0.2_f64; 10];
+    for method in [RocCiMethod::DeLong, RocCiMethod::HanleyMcNeil, RocCiMethod::Newcombe] {
+        let res = roc_curve_analysis(&controls, &cases, method, ConfidenceLevel::DEFAULT_95).unwrap();
+        assert_close(res.auc, 0.5, 1e-12, "1-ULP tied ROC AUC must be 0.5");
+        assert_close(res.p_value_vs_05, 1.0, 1e-12, "1-ULP tied ROC P must be 1.0");
+        assert!(res.ci.1 > res.ci.0 + 0.05, "{method:?} CI must not collapse to zero width: {:?}", res.ci);
+    }
+}

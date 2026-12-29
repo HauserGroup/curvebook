@@ -64,7 +64,8 @@ use crate::CancellableStatsError;
 
 use crate::column::{exact_binomial_median_ci, hodges_lehmann_one_sample_with_coverage, ks_asymptotic_p, wilcoxon_asymptotic_p, wilcoxon_exact_p};
 use crate::common::{
-    next_combination, quantile_type6_sorted, quartiles_hinge, rank_with_ties, select_kth_pairwise_sum, sorted_finite, validate_finite_slice,
+    next_combination, paired_diffs_vary_only_by_rounding, quantile_type6_sorted, quartiles_hinge, rank_with_ties, select_kth_pairwise_sum,
+    sorted_finite, validate_finite_slice, values_equal_within_rounding,
 };
 use crate::error::StatsError;
 
@@ -318,7 +319,9 @@ fn hodges_lehmann_two_sample(a: &[f64], b: &[f64], confidence: ConfidenceLevel) 
         }
         let sa = sorted_finite(a);
         let sb = sorted_finite(b);
-        let untied = sa.windows(2).all(|w| w[0] < w[1]) && sb.windows(2).all(|w| w[0] < w[1]) && !has_cross_ties(&sa, &sb);
+        let untied = sa.windows(2).all(|w| !values_equal_within_rounding(w[0], w[1]))
+            && sb.windows(2).all(|w| !values_equal_within_rounding(w[0], w[1]))
+            && !has_cross_ties(&sa, &sb);
         let (k, actual_conf_pct) = if na <= 30 && nb <= 30 && untied {
             let (exact_k, cov) = mann_whitney_exact_hl_ci_rank(na, nb, confidence);
             (exact_k, Some(100.0 * cov))
@@ -334,7 +337,13 @@ fn hodges_lehmann_two_sample(a: &[f64], b: &[f64], confidence: ConfidenceLevel) 
         let hi_idx = (m - k).min(m - 1);
         (hl, diffs[lo_idx], diffs[hi_idx], actual_conf_pct)
     };
-    let ci = if lo_ci_val.is_finite() && hi_ci_val.is_finite() { Some((lo_ci_val, hi_ci_val)) } else { None };
+    let max_input_abs = a.iter().chain(b.iter()).fold(0.0_f64, |acc, &v| acc.max(v.abs()));
+    let hl = if hl.abs() <= 16.0 * f64::EPSILON * max_input_abs { 0.0 } else { hl };
+    let degenerate_ci = (curvebook_math::varies_only_by_rounding(a) && curvebook_math::varies_only_by_rounding(b))
+        || values_equal_within_rounding(lo_ci_val, hi_ci_val)
+        || (hi_ci_val - lo_ci_val).abs() <= 16.0 * f64::EPSILON * max_input_abs;
+    let (ci, actual_conf_pct) =
+        if !degenerate_ci && lo_ci_val.is_finite() && hi_ci_val.is_finite() { (Some((lo_ci_val, hi_ci_val)), actual_conf_pct) } else { (None, None) };
     Ok((hl, ci, actual_conf_pct))
 }
 
@@ -418,7 +427,8 @@ pub fn wilcoxon_matched_pairs_with_alternative(
         return Err(StatsError::DimensionMismatch { expected: a.len(), actual: b.len() });
     }
     let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
-    let diffs_all: Vec<f64> = a.iter().zip(b.iter()).map(|(&x, &y)| x - y).collect();
+    let diffs_all: Vec<f64> = a.iter().zip(b.iter()).map(|(&x, &y)| if values_equal_within_rounding(x, y) { 0.0 } else { x - y }).collect();
+    let const_diffs = paired_diffs_vary_only_by_rounding(a, b, &diffs_all);
     let diffs_work: Vec<f64> = if use_pratt_zeros { diffs_all.clone() } else { diffs_all.iter().copied().filter(|&d| d != 0.0).collect() };
     let n_eff = diffs_work.len();
     if n_eff == 0 {
@@ -440,7 +450,14 @@ pub fn wilcoxon_matched_pairs_with_alternative(
         });
     }
 
-    let abs_diffs: Vec<f64> = diffs_work.iter().map(|d| d.abs()).collect();
+    let mut abs_diffs: Vec<f64> = diffs_work.iter().map(|d| d.abs()).collect();
+    if const_diffs && let Some(&rep) = abs_diffs.iter().find(|&&v| v > 0.0) {
+        for v in &mut abs_diffs {
+            if *v > 0.0 {
+                *v = rep;
+            }
+        }
+    }
     let ranked = rank_with_ties(&abs_diffs)?;
     let mut w_plus = 0.0_f64;
     let mut w_minus = 0.0_f64;
@@ -477,7 +494,8 @@ pub fn wilcoxon_matched_pairs_with_alternative(
     };
 
     let sample_median_diff = super::sample_median_unsorted(&diffs_all);
-    let (hl, hl_ci, ci_actual_confidence_percent) = hodges_lehmann_one_sample_with_coverage(&diffs_all, confidence)?;
+    let (hl, hl_ci_raw, ci_cov_raw) = hodges_lehmann_one_sample_with_coverage(&diffs_all, confidence)?;
+    let (hl_ci, ci_actual_confidence_percent) = if const_diffs { (None, None) } else { (hl_ci_raw, ci_cov_raw) };
     let total_rank_sum = w_plus + w_minus;
     let rank_biserial_r = if total_rank_sum > 0.0 { (w_plus - w_minus) / total_rank_sum } else { 0.0 };
 
@@ -555,7 +573,7 @@ pub fn paired_sign_test_with_alternative(
         return Err(StatsError::DimensionMismatch { expected: a.len(), actual: b.len() });
     }
     let two_tailed = matches!(alternative, AlternativeHypothesis::TwoSided);
-    let diffs: Vec<f64> = a.iter().zip(b.iter()).map(|(&x, &y)| x - y).collect();
+    let diffs: Vec<f64> = a.iter().zip(b.iter()).map(|(&x, &y)| if values_equal_within_rounding(x, y) { 0.0 } else { x - y }).collect();
     validate_finite_slice(&diffs)?;
     let n_total = diffs.len();
     let n_positive = diffs.iter().filter(|&&d| d > 0.0).count();
@@ -597,9 +615,13 @@ pub fn paired_sign_test_with_alternative(
 
     let sorted = sorted_finite(&diffs);
     let (_, median_difference, _) = quartiles_hinge(&sorted).ok_or(StatsError::EmptyInput)?;
-    let (ci, ci_actual_confidence_percent) = match exact_binomial_median_ci(&diffs, confidence) {
-        Ok(mci) => (Some((mci.lower, mci.upper)), Some(mci.actual_confidence_percent)),
-        Err(_) => (None, None),
+    let (ci, ci_actual_confidence_percent) = if paired_diffs_vary_only_by_rounding(a, b, &diffs) {
+        (None, None)
+    } else {
+        match exact_binomial_median_ci(&diffs, confidence) {
+            Ok(mci) if !values_equal_within_rounding(mci.lower, mci.upper) => (Some((mci.lower, mci.upper)), Some(mci.actual_confidence_percent)),
+            _ => (None, None),
+        }
     };
 
     Ok(PairedSignTestResult {
@@ -641,6 +663,12 @@ pub struct TwoSampleKsResult {
 pub fn ks_two_sample(a: &[f64], b: &[f64]) -> Result<TwoSampleKsResult, StatsError> {
     validate_finite_slice(a)?;
     validate_finite_slice(b)?;
+    if a.len() < 2 {
+        return Err(StatsError::InsufficientSampleSize { context: "two-sample Kolmogorov-Smirnov test (group A)", required: 2, actual: a.len() });
+    }
+    if b.len() < 2 {
+        return Err(StatsError::InsufficientSampleSize { context: "two-sample Kolmogorov-Smirnov test (group B)", required: 2, actual: b.len() });
+    }
     let sa = sorted_finite(a);
     let sb = sorted_finite(b);
     let na = sa.len();
@@ -667,10 +695,10 @@ fn compute_ks_d(sa: &[f64], sb: &[f64]) -> f64 {
     let mut d_max = 0.0_f64;
     while i < sa.len() && j < sb.len() {
         let v = sa[i].min(sb[j]);
-        while i < sa.len() && sa[i] == v {
+        while i < sa.len() && (sa[i] <= v || values_equal_within_rounding(sa[i], v)) {
             i += 1;
         }
-        while j < sb.len() && sb[j] == v {
+        while j < sb.len() && (sb[j] <= v || values_equal_within_rounding(sb[j], v)) {
             j += 1;
         }
         let diff = ((i as f64) / na - (j as f64) / nb).abs();
@@ -683,7 +711,7 @@ fn has_cross_ties(sa: &[f64], sb: &[f64]) -> bool {
     let mut i = 0;
     let mut j = 0;
     while i < sa.len() && j < sb.len() {
-        if sa[i] == sb[j] {
+        if values_equal_within_rounding(sa[i], sb[j]) {
             return true;
         }
         if sa[i] < sb[j] {
@@ -1068,12 +1096,14 @@ pub fn brunner_munzel_with_options(
     }
     tagged.sort_by(|x, y| x.0.total_cmp(&y.0));
 
-    let z_sorted: Vec<f64> = tagged.iter().map(|&(v, _)| v).collect();
+    let mut z_sorted: Vec<f64> = tagged.iter().map(|&(v, _)| v).collect();
     let mut r_combined = vec![0.0_f64; n];
     let mut i = 0;
     while i < n {
+        let anchor = z_sorted[i];
         let mut j = i + 1;
-        while j < n && z_sorted[j] == z_sorted[i] {
+        while j < n && values_equal_within_rounding(anchor, z_sorted[j]) {
+            z_sorted[j] = anchor;
             j += 1;
         }
         let mid_rank = 0.5 * ((i + 1 + j) as f64);

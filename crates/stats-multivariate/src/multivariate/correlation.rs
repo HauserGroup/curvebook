@@ -27,8 +27,8 @@ use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::{norm_two_sided_isf, norm_two_sided_p, student_t_two_sided_p};
 use curvebook_math::sum::pearson_r;
-pub use curvebook_stats_core::primitives::correlation::spearman_correlation;
-use curvebook_stats_core::primitives::correlation::spearman_from_ranks;
+use curvebook_math::varies_only_by_rounding;
+use curvebook_stats_core::primitives::correlation::{spearman_correlation as core_spearman_correlation, spearman_from_ranks};
 
 use super::types::{CorrelationMatrixResult, CorrelationPairResult};
 use curvebook_stats_core::common::{rank_with_ties, validate_finite_slice};
@@ -46,6 +46,11 @@ pub fn pearson_correlation(x: &[f64], y: &[f64], confidence: ConfidenceLevel) ->
     let n = x.len();
     if n < 3 {
         return Err(StatsError::InsufficientSampleSize { context: "Pearson correlation", required: 3, actual: n });
+    }
+    validate_finite_slice(x)?;
+    validate_finite_slice(y)?;
+    if varies_only_by_rounding(x) || varies_only_by_rounding(y) {
+        return Err(StatsError::ZeroVariance { context: "Pearson correlation" });
     }
     let r = pearson_r(x, y)?;
     let df = (n - 2) as f64;
@@ -66,6 +71,24 @@ pub fn pearson_correlation(x: &[f64], y: &[f64], confidence: ConfidenceLevel) ->
     };
 
     Ok(CorrelationPairResult { r, r_squared: r * r, ci, statistic: t_stat, df: Some(df), p_value: p_val, n, exact_p_used: None })
+}
+
+/// Spearman rank-order correlation (`O(n log n)` with exact average tie handling; Spearman 1904),
+/// guarding columns that vary only by floating-point rounding dust (`varies_only_by_rounding`).
+pub fn spearman_correlation(x: &[f64], y: &[f64]) -> Result<CorrelationPairResult, StatsError> {
+    if x.len() != y.len() {
+        return Err(StatsError::DimensionMismatch { expected: x.len(), actual: y.len() });
+    }
+    let n = x.len();
+    if n < 3 {
+        return Err(StatsError::InsufficientSampleSize { context: "Spearman correlation", required: 3, actual: n });
+    }
+    validate_finite_slice(x)?;
+    validate_finite_slice(y)?;
+    if varies_only_by_rounding(x) || varies_only_by_rounding(y) {
+        return Err(StatsError::ZeroVariance { context: "Spearman correlation" });
+    }
+    core_spearman_correlation(x, y)
 }
 
 fn merge_count_inversions(vals: &mut [f64], buf: &mut [f64]) -> u128 {
@@ -133,6 +156,9 @@ pub fn kendall_tau_b(x: &[f64], y: &[f64]) -> Result<CorrelationPairResult, Stat
     let n = x.len();
     if n < 3 {
         return Err(StatsError::InsufficientSampleSize { context: "Kendall tau-b correlation", required: 3, actual: n });
+    }
+    if varies_only_by_rounding(x) || varies_only_by_rounding(y) {
+        return Err(StatsError::ZeroVariance { context: "Kendall tau-b correlation" });
     }
 
     let mut pairs: Vec<(f64, f64)> =
@@ -233,7 +259,7 @@ pub(crate) fn correlation_matrix_with_method_cancellable(
             }
             col_finite_counts[i] = xs.len();
             n_mat[i][i] = xs.len();
-            if xs.len() >= 3 {
+            if xs.len() >= 3 && !varies_only_by_rounding(&xs) {
                 col_ranks[i] = rank_with_ties(&xs).ok().map(|r| r.ranks);
             }
         } else {
@@ -243,6 +269,7 @@ pub(crate) fn correlation_matrix_with_method_cancellable(
         }
     }
 
+    let mut max_pair_n = 0_usize;
     for i in 0..p {
         for j in (i + 1)..p {
             if cancelled.is_some_and(|c| c.load(Ordering::Relaxed)) {
@@ -261,11 +288,14 @@ pub(crate) fn correlation_matrix_with_method_cancellable(
             }
             n_mat[i][j] = xs.len();
             n_mat[j][i] = xs.len();
+            max_pair_n = max_pair_n.max(xs.len());
             let res = if xs.len() >= 3 {
                 match method {
                     CorrelationMethod::Pearson => pearson_correlation(&xs, &ys, ConfidenceLevel::DEFAULT_95),
                     CorrelationMethod::Spearman => {
-                        if xs.len() == col_finite_counts[i]
+                        if varies_only_by_rounding(&xs) || varies_only_by_rounding(&ys) {
+                            Err(StatsError::ZeroVariance { context: "Spearman correlation" })
+                        } else if xs.len() == col_finite_counts[i]
                             && xs.len() == col_finite_counts[j]
                             && let (Some(rx), Some(ry)) = (&col_ranks[i], &col_ranks[j])
                         {
@@ -299,6 +329,10 @@ pub(crate) fn correlation_matrix_with_method_cancellable(
             upper_pairs.push((i, j));
             raw_p.push(p_val);
         }
+    }
+
+    if max_pair_n == 0 {
+        return Err(StatsError::InsufficientSampleSize { context: "pairwise correlation", required: 3, actual: 0 }.into());
     }
 
     let q_vals = adjust_benjamini_hochberg(&raw_p);

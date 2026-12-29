@@ -26,7 +26,8 @@ use curvebook_math::linalg::{DenseMatrix, sym_eigen};
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 
 use crate::effect_sizes::{
-    clamp_ss_roundoff, compute_anova_effect_sizes, constant_response, f_ratio_p, partial_eta_squared, pow2_ss_scale, variance_homogeneity_tests,
+    clamp_ss_roundoff, compute_anova_effect_sizes, constant_response, f_ratio_p, partial_eta_squared, pow2_scale_exp, scale_pow2,
+    variance_homogeneity_tests,
 };
 use crate::factorial::checked_dense_vec;
 use crate::reml::symmetrize_dense;
@@ -99,18 +100,18 @@ pub(crate) fn ordinary_one_way_anova_slices(groups: &[&[f64]], confidence: Confi
     for &m_i in &group_means {
         max_dev = max_dev.max((m_i - grand_mean).abs());
     }
-    let scale = pow2_ss_scale(max_dev);
+    let exp = pow2_scale_exp(max_dev);
 
     let mut ss_within_acc = NeumaierSum::new();
     for &(s_i, m2_i) in &group_scaled_m2 {
         if m2_i > 0.0 {
-            let r = s_i / scale;
+            let r = scale_pow2(s_i, -exp);
             ss_within_acc.add(m2_i * (r * r));
         }
     }
     let mut ss_between_acc = NeumaierSum::new();
     for (&n_i, &m_i) in group_n.iter().zip(group_means.iter()) {
-        let diff = (m_i - grand_mean) / scale;
+        let diff = scale_pow2(m_i - grand_mean, -exp);
         ss_between_acc.add((n_i as f64) * diff * diff);
     }
 
@@ -130,11 +131,12 @@ pub(crate) fn ordinary_one_way_anova_slices(groups: &[&[f64]], confidence: Confi
     let r_squared = if ss_total_s > 0.0 { ss_between_s / ss_total_s } else { f64::NAN };
     let effect_sizes = compute_anova_effect_sizes(ss_between_s, ss_within_s, ss_total_s, df_between, df_within, confidence);
 
-    let ss_between = (ss_between_s * scale) * scale;
-    let ss_within = (ss_within_s * scale) * scale;
+    let unscale_ss = |v: f64| scale_pow2(scale_pow2(v, exp), exp);
+    let ss_between = unscale_ss(ss_between_s);
+    let ss_within = unscale_ss(ss_within_s);
     let ss_total = ss_between + ss_within;
-    let ms_between = (ms_between_s * scale) * scale;
-    let ms_within = (ms_within_s * scale) * scale;
+    let ms_between = unscale_ss(ms_between_s);
+    let ms_within = unscale_ss(ms_within_s);
 
     Ok(OneWayAnovaResult {
         group_labels: (0..groups.len()).map(|i| format!("Group {}", i + 1)).collect(),
@@ -503,28 +505,28 @@ pub fn rm_one_way_anova(blocks: &[Vec<f64>]) -> Result<RmOneWayAnovaResult, Stat
             max_dev = max_dev.max((v - row_means[r] - col_means[c] + grand_mean).abs());
         }
     }
-    let scale = pow2_ss_scale(max_dev);
+    let exp = pow2_scale_exp(max_dev);
 
     let mut ss_treat = NeumaierSum::new();
     for &cm in &col_means {
-        let d = (cm - grand_mean) / scale;
+        let d = scale_pow2(cm - grand_mean, -exp);
         ss_treat.add(nf * d * d);
     }
     let mut ss_subj = NeumaierSum::new();
     for &rm in &row_means {
-        let d = (rm - grand_mean) / scale;
+        let d = scale_pow2(rm - grand_mean, -exp);
         ss_subj.add(kf * d * d);
     }
     let mut ss_resid = NeumaierSum::new();
     for (r, row) in blocks.iter().enumerate() {
         for (c, &v) in row.iter().enumerate() {
-            let res = (v - row_means[r] - col_means[c] + grand_mean) / scale;
+            let res = scale_pow2(v - row_means[r] - col_means[c] + grand_mean, -exp);
             ss_resid.add(res * res);
         }
     }
 
     let obs_count = n * k;
-    let scaled_max_abs = data_max_abs / scale;
+    let scaled_max_abs = scale_pow2(data_max_abs, -exp);
     let sst_s = clamp_ss_roundoff(ss_treat.total(), scaled_max_abs, obs_count);
     let sss_s = clamp_ss_roundoff(ss_subj.total(), scaled_max_abs, obs_count);
     let ssr_s = clamp_ss_roundoff(ss_resid.total(), scaled_max_abs, obs_count);
@@ -549,13 +551,14 @@ pub fn rm_one_way_anova(blocks: &[Vec<f64>]) -> Result<RmOneWayAnovaResult, Stat
 
     let partial_eta2 = partial_eta_squared(sst_s, ssr_s, sst_s + sss_s + ssr_s).unwrap_or(f64::NAN);
 
-    let sst = (sst_s * scale) * scale;
-    let sss = (sss_s * scale) * scale;
-    let ssr = (ssr_s * scale) * scale;
+    let unscale_ss = |v: f64| scale_pow2(scale_pow2(v, exp), exp);
+    let sst = unscale_ss(sst_s);
+    let sss = unscale_ss(sss_s);
+    let ssr = unscale_ss(ssr_s);
     let ss_total = sst + sss + ssr;
-    let mst = (mst_s * scale) * scale;
-    let mss = (mss_s * scale) * scale;
-    let msr = (msr_s * scale) * scale;
+    let mst = unscale_ss(mst_s);
+    let mss = unscale_ss(mss_s);
+    let msr = unscale_ss(msr_s);
 
     Ok(RmOneWayAnovaResult {
         n_subjects: n,

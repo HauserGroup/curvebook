@@ -682,3 +682,38 @@ fn regression_w1c_cox_profile_ci_shift_and_median_ratio() {
         Err(StatsError::InvalidParameter { name: "martingale_residual", .. })
     ));
 }
+
+#[test]
+fn cox_ulp_constant_predictor_and_extreme_covariate_scale_hr_ci_guards() {
+    use curvebook_stats_survival::survival::cox_ph_regression;
+
+    // 1. 1-ULP rounding jitter predictor must be treated as constant (non-converged, NaN SE/P/HR CI).
+    let times = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    let events = [true, true, false, true, true, false, true, true];
+    let ulp_x = [0.3_f64, 0.3, 0.3, 0.3, 0.1_f64 + 0.2_f64, 0.1_f64 + 0.2_f64, 0.1_f64 + 0.2_f64, 0.1_f64 + 0.2_f64];
+    let ulp_subs: Vec<CoxSubject> =
+        times.iter().zip(&events).zip(&ulp_x).map(|((&t, &e), &x)| CoxSubject { time: t, event: e, x: vec![x] }).collect();
+    let ulp_fit = cox_ph_regression(&ulp_subs, &[String::from("UlpX")], CoxTieMethod::Efron, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(!ulp_fit.converged, "1-ULP constant Cox predictor must not converge");
+    assert!(ulp_fit.covariates[0].se.is_nan() && ulp_fit.covariates[0].p_value.is_nan());
+
+    // 2. Non-separated predictor at 1e200 and 1e-200 preserves Wald z/P while suppressing degenerate [1, 1] or Inf HR/HR CI.
+    let base_x = [2.0, 0.5, 1.8, 0.2, 1.1, 2.5, 0.9, 1.4];
+    let mk_subs = |scale: f64| -> Vec<CoxSubject> {
+        times.iter().zip(&events).zip(&base_x).map(|((&t, &e), &x)| CoxSubject { time: t, event: e, x: vec![x * scale] }).collect()
+    };
+    let base = cox_ph_regression(&mk_subs(1.0), &[String::from("X")], CoxTieMethod::Efron, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(base.converged);
+
+    let hi = cox_ph_regression(&mk_subs(1e200), &[String::from("X")], CoxTieMethod::Efron, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(hi.converged);
+    assert_approx_eq(hi.covariates[0].z_statistic, base.covariates[0].z_statistic, 1e-10, 1e-10, "1e200 Cox Wald z");
+    assert_approx_eq(hi.covariates[0].p_value, base.covariates[0].p_value, 1e-10, 1e-10, "1e200 Cox Wald P");
+    assert!(hi.covariates[0].hr_ci.0.is_nan() && hi.covariates[0].hr_ci.1.is_nan(), "1e200 HR CI must not collapse to [1, 1]");
+
+    let lo = cox_ph_regression(&mk_subs(1e-200), &[String::from("X")], CoxTieMethod::Efron, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(lo.converged);
+    assert_approx_eq(lo.covariates[0].z_statistic, base.covariates[0].z_statistic, 1e-10, 1e-10, "1e-200 Cox Wald z");
+    assert!(lo.covariates[0].hazard_ratio.is_nan(), "1e-200 overflowed HR must be NaN, not Inf");
+    assert!(lo.covariates[0].hr_ci.0.is_nan() && lo.covariates[0].hr_ci.1.is_nan(), "1e-200 overflowed HR CI must be NaN");
+}

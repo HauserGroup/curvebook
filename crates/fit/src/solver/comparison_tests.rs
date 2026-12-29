@@ -375,3 +375,127 @@ fn zero_df_horizontal_comparison_is_not_testable_and_never_claims_significance()
     assert_eq!(horiz_two.overall_classification, HorizontalLineClassification::NotTestable);
     assert!(!horiz_two.overall_summary.contains("All 2 datasets"), "unexpected summary: {}", horiz_two.overall_summary);
 }
+
+#[test]
+fn constant_response_model_comparisons_and_4pl_span_suppress_spurious_inference() {
+    use curvebook_doc::{CiBound, ModelComparisonSpec};
+    use curvebook_fit_models::error::FitError;
+    use curvebook_fit_models::library::get_builtin_model;
+    use curvebook_fit_models::types::{DataPoint, DatasetSeries, HookContext};
+
+    use super::{HorizontalLineClassification, ModelComparisonOutcome, compare_models, compare_vs_horizontal_line};
+    use crate::solver::fit_nonlinear;
+
+    let line = get_builtin_model("straight_line").unwrap();
+    let poly2 = get_builtin_model("polynomial_2").unwrap();
+    let four_pl = get_builtin_model("4pl").unwrap();
+    let hooks = HookContext::default();
+    let cfg = SolverConfig { compute_profile_ci: true, compute_hougaard: true, ..SolverConfig::default() };
+
+    for val in [0.1_f64, 7.4] {
+        let ds = [DatasetSeries {
+            data_set_index: 0,
+            label: "Const".to_owned(),
+            points: (1..=8).map(|i| DataPoint::xy(f64::from(i), val)).collect(),
+            unknowns_y: Vec::new(),
+            unknowns_x: Vec::new(),
+            is_pre_summarized: false,
+            column_title_value: None,
+        }];
+        let fit_line = fit_nonlinear(line.as_ref(), &ds, &hooks, &cfg).unwrap();
+        let fit_poly2 = fit_nonlinear(poly2.as_ref(), &ds, &hooks, &cfg).unwrap();
+        assert!(fit_line.aic_c.is_none() && fit_poly2.aic_c.is_none());
+        for p in fit_line.parameters.iter().chain(&fit_poly2.parameters) {
+            assert_eq!((p.ci_lower, p.ci_upper), (CiBound::Unavailable, CiBound::Unavailable), "val={val} param={}", p.name);
+        }
+
+        let (_, f_out) = compare_models(
+            &fit_poly2,
+            line.as_ref(),
+            &ds,
+            &hooks,
+            &cfg,
+            &ModelComparisonSpec::ExtraSumOfSquaresF { alternative_equation_id: "straight_line".to_owned() },
+        )
+        .unwrap();
+        assert!(matches!(f_out, ModelComparisonOutcome::ExtraSumOfSquaresF(r) if r.f_stat == 0.0 && r.p_value == 1.0 && !r.preferred_complex_model));
+
+        let (_, lrt_out) = compare_models(
+            &fit_poly2,
+            line.as_ref(),
+            &ds,
+            &hooks,
+            &cfg,
+            &ModelComparisonSpec::LikelihoodRatioTest { alternative_equation_id: "straight_line".to_owned() },
+        )
+        .unwrap();
+        assert!(
+            matches!(lrt_out, ModelComparisonOutcome::LikelihoodRatioTest(r) if r.lr_statistic == 0.0 && r.p_value == 1.0 && !r.preferred_complex_model)
+        );
+
+        let aicc_err = compare_models(
+            &fit_poly2,
+            line.as_ref(),
+            &ds,
+            &hooks,
+            &cfg,
+            &ModelComparisonSpec::Aicc { alternative_equation_id: "straight_line".to_owned() },
+        )
+        .unwrap_err();
+        assert!(matches!(aicc_err, FitError::InvalidParameter { name: "comparison", .. }));
+
+        let horiz = compare_vs_horizontal_line(&fit_poly2, &ds, &hooks, &cfg).unwrap();
+        assert_eq!(horiz.overall_classification, HorizontalLineClassification::NotDistinguishableFromHorizontalLine);
+
+        let fit_4pl = fit_nonlinear(four_pl.as_ref(), &ds, &hooks, &cfg).unwrap();
+        let span = fit_4pl.derived_scalars[0].iter().find(|s| s.name == "Span").expect("4PL Span");
+        assert!(span.se.is_none() && span.ci_lower.is_none() && span.ci_upper.is_none(), "val={val} span={span:?}");
+    }
+}
+
+#[test]
+fn nonlinear_straight_line_is_scale_equivariant_at_1e_minus_160() {
+    use curvebook_doc::CiBound;
+    use curvebook_fit_models::error::FitStatus;
+    use curvebook_fit_models::library::get_builtin_model;
+    use curvebook_fit_models::types::{DataPoint, DatasetSeries, HookContext};
+
+    use crate::solver::fit_nonlinear;
+
+    let model = get_builtin_model("straight_line").unwrap();
+    let hooks = HookContext::default();
+    let cfg = SolverConfig { compute_profile_ci: true, compute_hougaard: true, ..SolverConfig::default() };
+    let base_xs = [1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let noise = [0.05_f64, -0.08, 0.04, -0.03, 0.06, -0.04];
+    let make_ds = |s: f64| {
+        [DatasetSeries {
+            data_set_index: 0,
+            label: "Scaled".to_owned(),
+            points: base_xs.iter().zip(noise.iter()).map(|(&x, &e)| DataPoint::xy(x * s, (2.5 * x + 1.0 + e) * s)).collect(),
+            unknowns_y: Vec::new(),
+            unknowns_x: Vec::new(),
+            is_pre_summarized: false,
+            column_title_value: None,
+        }]
+    };
+    let s = 1e-160_f64;
+    let f1 = fit_nonlinear(model.as_ref(), &make_ds(1.0), &hooks, &cfg).unwrap();
+    let fs = fit_nonlinear(model.as_ref(), &make_ds(s), &hooks, &cfg).unwrap();
+    assert_eq!(fs.status, FitStatus::Converged);
+    assert!((fs.r_squared - f1.r_squared).abs() < 1e-12, "r2: {} vs {}", fs.r_squared, f1.r_squared);
+
+    let slope_1 = &f1.parameters[0];
+    let slope_s = &fs.parameters[0];
+    assert!((slope_s.estimate - slope_1.estimate).abs() < 1e-11);
+    assert!((slope_s.se - slope_1.se).abs() < 1e-10 * slope_1.se);
+    assert!(slope_s.hougaard_g1.is_finite() && (slope_s.hougaard_g1 - slope_1.hougaard_g1).abs() < 1e-9);
+    let (CiBound::Finite(lo1), CiBound::Finite(hi1)) = (slope_1.ci_lower, slope_1.ci_upper) else { panic!("unit slope CI") };
+    let (CiBound::Finite(los), CiBound::Finite(his)) = (slope_s.ci_lower, slope_s.ci_upper) else { panic!("scaled slope CI") };
+    assert!((los - lo1).abs() < 1e-9 * lo1.abs().max(1.0) && (his - hi1).abs() < 1e-9 * hi1.abs().max(1.0));
+
+    let int_1 = &f1.parameters[1];
+    let int_s = &fs.parameters[1];
+    assert!((int_s.estimate / s - int_1.estimate).abs() < 1e-11);
+    assert!((int_s.se / s - int_1.se).abs() < 1e-10 * int_1.se);
+    assert!(int_s.hougaard_g1.is_finite() && (int_s.hougaard_g1 - int_1.hougaard_g1).abs() < 1e-9);
+}

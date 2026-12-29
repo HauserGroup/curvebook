@@ -38,13 +38,14 @@ use curvebook_doc::{GlmDispersionMode, GlmWeightSpec, WeightingScheme};
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::{f_isf, f_sf, norm_two_sided_isf, student_t_two_sided_p};
-use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares};
+use curvebook_math::linalg::{DenseMatrix, solve_linear_least_squares};
 use curvebook_math::sum::NeumaierSum;
 use serde::{Deserialize, Serialize};
 
 pub mod diagnostics_oos;
 
 use crate::regression::eta_step::EtaStepLimit;
+use crate::regression::irls_linalg::solve_weighted_newton_step;
 use crate::regression::{LinearRegressionCoreSpec, LinearTermEstimate, MultipleLinearResult, solve_linear_regression_core};
 use curvebook_stats_core::error::{CancellableStatsError, StatsError};
 use curvebook_stats_core::primitives::regression::solve_profile_ci_bound;
@@ -566,10 +567,21 @@ fn eval_logistic_offset_ll(x_rest: &DenseMatrix, offset: &[f64], y: &[f64], b_re
         if !eta.is_finite() {
             return None;
         }
-        let eta_c = eta.clamp_or_lo(-35.0, 35.0);
-        let p = 1.0 / (1.0 + (-eta_c).exp());
-        let log1p_exp = if eta > 0.0 { eta + (-eta).exp().ln_1p() } else { eta.exp().ln_1p() };
-        ll.add(yr * eta - log1p_exp);
+        let (ll_i, p) = if eta >= 0.0 {
+            let e = (-eta).exp();
+            let inv = 1.0 / (1.0 + e);
+            let li = if yr == 1.0 { 0.0 } else { (yr - 1.0) * eta } - e.ln_1p();
+            (li, inv)
+        } else {
+            let e = eta.exp();
+            let inv = 1.0 / (1.0 + e);
+            let li = if yr == 0.0 { 0.0 } else { yr * eta } - e.ln_1p();
+            (li, e * inv)
+        };
+        if !ll_i.is_finite() {
+            return None;
+        }
+        ll.add(ll_i);
         probs.push(p);
     }
     let val = ll.total();
@@ -709,12 +721,27 @@ where
     }
     let grad_tol = 1e-7 * (n as f64).max(1.0) * y_scale;
     let conv_grad_tol = 1e-10 * y_scale;
+    let has_const_intercept = q > 0 && (0..n).all(|r| (x_rest.get(r, 0).unwrap_or(0.0) - 1.0).abs() <= 1e-12);
     let mut step_limit = EtaStepLimit::new(8.0);
+    let mut resids = Vec::with_capacity(n);
+    let mut weights = Vec::with_capacity(n);
     for _ in 0..80 {
         if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
             return None;
         }
-        let (grad, info_mat) = accumulate_glm_grad_and_info(x_rest, y, &means, None, &score_and_weight).ok()?;
+        resids.clear();
+        weights.clear();
+        let mut grad = vec![0.0_f64; q];
+        for r in 0..n {
+            let (s, w) = score_and_weight(y[r], means[r]);
+            resids.push(s);
+            weights.push(w);
+            if s != 0.0 {
+                for (j, g) in grad.iter_mut().enumerate().take(q) {
+                    *g += x_rest.get(r, j).unwrap_or(0.0) * s;
+                }
+            }
+        }
         let max_grad = grad.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
         if !max_grad.is_finite() {
             return None;
@@ -722,9 +749,10 @@ where
         if max_grad < conv_grad_tol {
             return Some(ll_curr);
         }
-        let step = if let Ok(chol) = cholesky(&info_mat) {
-            chol.solve(&grad).ok()?
+        let step = if let Some((s, _)) = solve_weighted_newton_step(x_rest, &resids, &weights, has_const_intercept).ok()? {
+            s
         } else {
+            let (_, info_mat) = accumulate_glm_grad_and_info(x_rest, y, &means, None, &score_and_weight).ok()?;
             let (ls, _) = solve_linear_least_squares(&info_mat, &grad).ok()?;
             ls.coefficients
         };
@@ -885,7 +913,7 @@ pub fn profile_ci_logistic_cancellable(
             b_warm,
             cancelled,
             |b| eval_logistic_offset_ll(z_rest, offset, y, b),
-            |yr, p| (yr - p, (p * (1.0 - p)).max(1e-12)),
+            |yr, p| (yr - p, (p * (1.0 - p)).max(0.0)),
         )
     })
 }
@@ -954,7 +982,7 @@ pub fn profile_ci_poisson_cancellable(
             b_warm,
             cancelled,
             |b| eval_poisson_offset_ll(z_rest, offset, y, &ln_fact, b),
-            |yr, mu| (yr - mu, mu.max(1e-12)),
+            |yr, mu| (yr - mu, if mu.is_finite() && mu > 0.0 { mu } else { 0.0 }),
         )
     })
 }
@@ -1049,9 +1077,12 @@ pub fn profile_ci_negbin_cancellable(
                     eval_negbin_offset_ll_into(z_rest, offset, y, &ln_gamma_const, th, b, &mut mus).map(|ll| (ll, mus))
                 },
                 |yr, mu| {
-                    let m = mu.max(1e-12);
-                    let denom = th + m;
-                    ((th / denom) * (yr - m), ((th * m) / denom).max(1e-12))
+                    if mu.is_finite() && mu > 0.0 {
+                        let inv = 1.0 / (1.0 + mu / th);
+                        (inv * (yr - mu), mu * inv)
+                    } else {
+                        (yr, 0.0)
+                    }
                 },
             )
         },

@@ -501,3 +501,33 @@ fn competing_risks_mv_validates_and_scopes_selected_data_sets() {
     assert!(summary_tab.row_labels.iter().any(|l| l.contains("High")));
     assert!(!summary_tab.row_labels.iter().any(|l| l.contains("ArmA")));
 }
+
+#[test]
+fn competing_risks_all_censored_sheet_marks_boundary_cis_unavailable() {
+    use curvebook_doc::{CiBound, ResultCell};
+
+    let mut mv = MultipleVariablesTable::new(3, 6).unwrap();
+    mv.variables[0].title = String::from("Time");
+    mv.variables[1].title = String::from("Status");
+    mv.variables[2].title = String::from("Arm");
+    mv.variables[2].role = VariableRole::Categorical;
+    for r in 0..6 {
+        mv.variables[0].cells[r] = Cell::number((r + 1) as f64);
+        mv.variables[1].cells[r] = Cell::number(0.0);
+        mv.variables[2].cells[r] = Cell::text(if r < 3 { "A" } else { "B" });
+    }
+    let sheet = DataSheet::new(SheetId::new("cr-all-cens"), "CR Censored", TableArchetype::MultipleVariables(mv)).unwrap();
+    let spec = AnalysisSpec::new(SheetId::new("cr-res"), sheet.id.clone(), AnalysisKind::CompetingRisks(CompetingRisksSpec::default())).unwrap();
+    let rs = run_analysis(&sheet, &spec).unwrap();
+    for tab in &rs.tabs {
+        for row in &tab.rows {
+            for cell in row {
+                if let ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) } = *cell {
+                    panic!("unexpected finite zero-width CI [{lo}, {hi}] in tab {}", tab.id);
+                }
+            }
+        }
+    }
+    let summary = rs.tabs.iter().find(|t| t.id == "cr-summary").expect("cr-summary");
+    assert_eq!(summary.rows[0][5], ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable });
+}

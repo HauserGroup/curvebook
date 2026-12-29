@@ -2,7 +2,7 @@ use curvebook_doc::{ChecklistItem, ChecklistStatus, MultiplicityMethod, Multipli
 use curvebook_math::dist::{
     dunnett_two_sided_crit_loadings, dunnett_two_sided_p_loadings, f_sf, norm_two_sided_p, student_t_two_sided_isf, student_t_two_sided_p,
 };
-use curvebook_math::sum::{NeumaierSum, SummaryMoments};
+use curvebook_math::sum::{NeumaierSum, SummaryMoments, varies_only_by_rounding};
 use curvebook_math::{ConfidenceLevel, SafeClamp};
 
 use crate::posthoc::{
@@ -81,7 +81,7 @@ fn append_welch_dunnett_vs_control(
             let (st, p) = zero_se_pair(diff, false);
             (st, p, p)
         };
-        let ci = if mult.report_confidence_intervals {
+        let ci = if mult.report_confidence_intervals && se > 0.0 {
             let crit = if loadings.len() == 1 {
                 student_t_two_sided_isf(ci_alpha.clamp_or_lo(1e-12, 0.9999), df)?
             } else {
@@ -627,20 +627,25 @@ pub(super) fn append_friedman_multiplicity(
     if k < 2 || n == 0 {
         return Ok(());
     }
-    let mut rank_sums = vec![0.0_f64; k];
-    let mut tie_sum = 0.0_f64;
-    for row in blocks {
-        let ranked = rank_with_ties(row)?;
-        for (c, &rk) in ranked.ranks.iter().enumerate() {
-            rank_sums[c] += rk;
-        }
-        tie_sum += ranked.tie_sum_t3_minus_t;
-    }
+    let all_constant = varies_only_by_rounding(&blocks.concat());
     let nf = n as f64;
     let kf = k as f64;
-    let mean_ranks: Vec<f64> = rank_sums.iter().map(|&s| s / nf).collect();
-    let var_diff = ((nf * kf * (kf + 1.0) - tie_sum / (kf - 1.0).max(1.0)) / (6.0 * nf * nf)).max(0.0);
-    let se = var_diff.sqrt();
+    let (mean_ranks, se) = if all_constant {
+        (vec![0.5 * (kf + 1.0); k], 0.0)
+    } else {
+        let mut rank_sums = vec![0.0_f64; k];
+        let mut tie_sum = 0.0_f64;
+        for row in blocks {
+            let ranked = rank_with_ties(row)?;
+            for (c, &rk) in ranked.ranks.iter().enumerate() {
+                rank_sums[c] += rk;
+            }
+            tie_sum += ranked.tie_sum_t3_minus_t;
+        }
+        let m_ranks: Vec<f64> = rank_sums.iter().map(|&s| s / nf).collect();
+        let var_diff = ((nf * kf * (kf + 1.0) - tie_sum / (kf - 1.0).max(1.0)) / (6.0 * nf * nf)).max(0.0);
+        (m_ranks, var_diff.sqrt())
+    };
 
     let pair_indices: Vec<(usize, usize)> = match family {
         curvebook_stats_core::multiplicity::MultiplicityFamilySelection::ControlVsAll(control_column) => {

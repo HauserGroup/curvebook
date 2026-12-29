@@ -997,3 +997,55 @@ fn two_table_column_graph_legend_uses_each_series_own_source_table_titles() {
     let labels: Vec<String> = super::build_legend_items(&gs, &ds1, Some(&doc)).into_iter().map(|e| e.label).collect();
     assert_eq!(labels, vec!["Alfa", "Bravo", "E1", "E2"]);
 }
+
+#[test]
+fn column_and_grouped_presummarized_guard_n1_inconsistent_bounds_and_overflow() {
+    use curvebook_doc::{ErrorBarMetric, ErrorBarSpec};
+
+    // 1. Pre-summarized Column table with N=1 must omit SD/SEM error bars and emit warning.
+    for mode in [SubcolumnMode::MeanSdN, SubcolumnMode::MeanSemN, SubcolumnMode::MeanCvN] {
+        let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, mode, 1, 1).expect("col");
+        col.data_sets[0].cells[0] = vec![Cell::number(10.0), Cell::number(2.0), Cell::number(1.0)];
+        let ds = DataSheet::new(SheetId::new("c-n1"), "N1", TableArchetype::Column(col)).expect("ds");
+        for metric in [ErrorBarMetric::Sd, ErrorBarMetric::Sem] {
+            let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-n1"), &ds).expect("gs");
+            gs.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric, ..ErrorBarSpec::default() });
+            let mut doc = ProjectDocument::default();
+            doc.add_data_sheet(ds.clone()).expect("add");
+            doc.add_graph_sheet(gs.clone()).expect("add");
+            let sc = compile_graph(&gs, &doc).expect("compile");
+            assert!(sc.warnings.iter().any(|w| w.code == "insufficient_sample_size_for_error_bar"), "{mode:?}/{metric:?}: {:?}", sc.warnings);
+        }
+    }
+
+    // 2. Pre-summarized Column tables whose mean + SD overflows f64 keep the bar/point and warn.
+    let mut ovf_pooled = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanSdN, 1, 2).expect("col");
+    ovf_pooled.data_sets[0].cells[0] = vec![Cell::number(0.0), Cell::number(0.0), Cell::number(1.0)];
+    ovf_pooled.data_sets[0].cells[1] = vec![Cell::number(1.5e308), Cell::number(0.0), Cell::number(2.0)];
+    let mut ovf_direct = ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanSd, 1, 1).expect("col");
+    ovf_direct.data_sets[0].cells[0] = vec![Cell::number(1.5e308), Cell::number(0.5e308)];
+    for (id, tbl) in [("c-ovf-pool", ovf_pooled), ("c-ovf-dir", ovf_direct)] {
+        let ds_ovf = DataSheet::new(SheetId::new(id), "Ovf", TableArchetype::Column(tbl)).expect("ds");
+        let mut gs_ovf = GraphSheet::new_uninitialized_for_data(SheetId::new(format!("g-{id}")), &ds_ovf).expect("gs");
+        gs_ovf.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds_ovf).expect("add");
+        doc.add_graph_sheet(gs_ovf.clone()).expect("add");
+        let sc_ovf = compile_graph(&gs_ovf, &doc).expect("compile");
+        assert!(sc_ovf.warnings.iter().any(|w| w.code == "error_bar_overflow"), "{id}: {:?}", sc_ovf.warnings);
+        assert!(!sc_ovf.plotted_points.is_empty(), "{id}: overflowing error bar must not silently drop the column datum");
+    }
+
+    // 3. Grouped UpperLowerLimits with center outside [lo, hi] warns instead of drawing half-whisker.
+    let mut grp = GroupedTable::new(SubcolumnMode::UpperLowerLimits, 1, 1).expect("grp");
+    grp.row_titles = vec![String::from("R1")];
+    grp.data_sets[0].cells[0] = vec![Cell::number(5.0), Cell::number(8.0), Cell::number(12.0)];
+    let ds_grp = DataSheet::new(SheetId::new("g-inc-d"), "Inc", TableArchetype::Grouped(grp)).expect("ds");
+    let mut gs_grp = GraphSheet::new_uninitialized_for_data(SheetId::new("g-inc"), &ds_grp).expect("gs");
+    gs_grp.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::ExplicitSubcolumns, ..ErrorBarSpec::default() });
+    let mut doc_grp = ProjectDocument::default();
+    doc_grp.add_data_sheet(ds_grp).expect("add");
+    doc_grp.add_graph_sheet(gs_grp.clone()).expect("add");
+    let sc_grp = compile_graph(&gs_grp, &doc_grp).expect("compile");
+    assert!(sc_grp.warnings.iter().any(|w| w.code == "inconsistent_explicit_error_bounds"), "{:?}", sc_grp.warnings);
+}

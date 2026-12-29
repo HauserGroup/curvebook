@@ -38,9 +38,10 @@ use curvebook_doc::{CiBound, ResultCell};
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::{chi2_sf, norm_two_sided_isf, norm_two_sided_p};
-use curvebook_math::sum::SummaryMoments;
+use curvebook_math::sum::{NeumaierSum, SummaryMoments, scaled_norm2, scaled_sum_squares, varies_only_by_rounding};
 use serde::{Deserialize, Serialize};
 
+use crate::regression::eta_step::EtaStepLimit;
 use curvebook_stats_categorical::roc::{RocCiMethod, RocResult, roc_curve_analysis};
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::primitives::regression::solve_profile_ci_bound;
@@ -254,22 +255,49 @@ fn logistic_sigmoid(eta: f64) -> f64 {
     }
 }
 
+#[inline]
+fn logistic_row_terms_1d(eta: f64, yi: f64) -> (f64, f64, f64) {
+    if eta >= 0.0 {
+        let e = (-eta).exp();
+        let inv = 1.0 / (1.0 + e);
+        let mu = inv;
+        let one_minus_mu = e * inv;
+        let ll_i = if yi == 1.0 { 0.0 } else { (yi - 1.0) * eta } - e.ln_1p();
+        let resid = if yi == 1.0 { one_minus_mu } else { -mu };
+        (ll_i, resid, mu * one_minus_mu)
+    } else {
+        let e = eta.exp();
+        let inv = 1.0 / (1.0 + e);
+        let mu = e * inv;
+        let one_minus_mu = inv;
+        let ll_i = if yi == 0.0 { 0.0 } else { yi * eta } - e.ln_1p();
+        let resid = if yi == 1.0 { one_minus_mu } else { -mu };
+        (ll_i, resid, mu * one_minus_mu)
+    }
+}
+
 /// Numerically stable Bernoulli log-likelihood $\sum [y_i \eta_i - \ln(1 + e^{\eta_i})]$.
 fn log_likelihood(x: &[f64], y: &[f64], beta0: f64, beta1: f64) -> f64 {
-    let mut ll = 0.0_f64;
+    let mut ll = NeumaierSum::new();
     for (&xi, &yi) in x.iter().zip(y.iter()) {
         let eta = beta0 + beta1 * xi;
-        if eta >= 0.0 {
-            ll += (yi - 1.0) * eta - (-eta).exp().ln_1p();
-        } else {
-            ll += yi * eta - eta.exp().ln_1p();
+        if !eta.is_finite() {
+            return f64::NEG_INFINITY;
         }
+        let (ll_i, _, _) = logistic_row_terms_1d(eta, yi);
+        if !ll_i.is_finite() {
+            return f64::NEG_INFINITY;
+        }
+        ll.add(ll_i);
     }
-    ll
+    ll.total()
 }
 
 /// Detect exact collinearity, complete separation, or quasi-complete separation in 1D logistic regression.
 fn detect_separation(x: &[f64], y: &[f64]) -> SimpleLogisticSeparation {
+    if varies_only_by_rounding(x) {
+        return SimpleLogisticSeparation::Collinear;
+    }
     let mut x_min = f64::INFINITY;
     let mut x_max = f64::NEG_INFINITY;
     let mut min_x0 = f64::INFINITY;
@@ -287,20 +315,20 @@ fn detect_separation(x: &[f64], y: &[f64]) -> SimpleLogisticSeparation {
             max_x1 = max_x1.max(xi);
         }
     }
-    if x_max == x_min {
-        return SimpleLogisticSeparation::Collinear;
-    }
     let scale = x_min.abs().max(x_max.abs());
-    let span = x_max - x_min;
     let half_span = 0.5 * x_max - 0.5 * x_min;
     if !half_span.is_finite() || half_span <= 0.5e-12 * scale {
         return SimpleLogisticSeparation::Collinear;
     }
-    let tol = if span.is_finite() { 1e-12 * span } else { 1e-12 * scale };
-    if max_x0 + tol < min_x1 || max_x1 + tol < min_x0 {
+    // Use local boundary tolerances rather than `1e-12 * (x_max - x_min)` so a single distant
+    // non-separating observation (e.g. `x_far = 1e14`) never inflates the tie tolerance into a
+    // false quasi-complete separation verdict.
+    let tol_01 = 16.0 * f64::EPSILON * max_x0.abs().max(min_x1.abs());
+    let tol_10 = 16.0 * f64::EPSILON * max_x1.abs().max(min_x0.abs());
+    if max_x0 + tol_01 < min_x1 || max_x1 + tol_10 < min_x0 {
         return SimpleLogisticSeparation::CompleteSeparation;
     }
-    if max_x0 <= min_x1 + tol || max_x1 <= min_x0 + tol {
+    if max_x0 <= min_x1 + tol_01 || max_x1 <= min_x0 + tol_10 {
         return SimpleLogisticSeparation::QuasiCompleteSeparation;
     }
     SimpleLogisticSeparation::None
@@ -309,6 +337,8 @@ fn detect_separation(x: &[f64], y: &[f64]) -> SimpleLogisticSeparation {
 /// Standardized IRLS fit parameters retained for shift- and scale-invariant predictions,
 /// log-likelihood evaluation, and profile-likelihood confidence intervals.
 pub(super) struct StandardizedLogisticFit {
+    center0: f64,
+    shift_w: f64,
     mean_x: f64,
     sd_x: f64,
     z: Vec<f64>,
@@ -328,6 +358,8 @@ pub(super) struct StandardizedLogisticFit {
 impl StandardizedLogisticFit {
     fn failed() -> Self {
         Self {
+            center0: f64::NAN,
+            shift_w: f64::NAN,
             mean_x: f64::NAN,
             sd_x: f64::NAN,
             z: Vec::new(),
@@ -346,75 +378,242 @@ impl StandardizedLogisticFit {
     }
 }
 
-/// Exact 2-parameter Newton-Raphson / Fisher scoring IRLS on standardized predictor `z = (x - mean) / sd`.
-fn fit_irls_standardized(x: &[f64], y: &[f64], n_events: usize) -> StandardizedLogisticFit {
-    let nf = x.len() as f64;
-    let Ok(mom) = SummaryMoments::from_slice(x) else {
-        return StandardizedLogisticFit::failed();
+struct WeightedMoments1d {
+    w_norm_sum: f64,
+    w_sum: f64,
+    u_bar: f64,
+    sc_sq: f64,
+    ssq: f64,
+}
+
+fn robust_center_scale_1d(x: &[f64]) -> Option<(f64, f64, Vec<f64>)> {
+    let n = x.len();
+    let nf = n as f64;
+    let mut sorted = x.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let med = if n % 2 == 1 { sorted[n / 2] } else { 0.5 * sorted[n / 2 - 1] + 0.5 * sorted[n / 2] };
+    let devs: Vec<f64> = x.iter().map(|&xi| xi - med).collect();
+    let (center0, scale0) = if devs.iter().all(|d| d.is_finite()) {
+        let mut abs_devs: Vec<f64> = devs.iter().map(|d| d.abs()).collect();
+        abs_devs.sort_by(f64::total_cmp);
+        let q75 = abs_devs[(3 * (n - 1)) / 4];
+        let s = if q75.is_finite() && q75 > 0.0 { q75 } else { scaled_norm2(&devs) / nf.sqrt() };
+        (med, s)
+    } else {
+        let mom = SummaryMoments::from_slice(x).ok()?;
+        (mom.mean, mom.population_sd())
     };
-    let mean_x = mom.mean;
-    let max_dev = x.iter().map(|&xi| (xi - mean_x).abs()).fold(0.0_f64, f64::max);
-    if !max_dev.is_finite() || max_dev <= 0.0 {
-        return StandardizedLogisticFit::failed();
+    if !center0.is_finite() || !scale0.is_finite() || scale0 <= 0.0 {
+        return None;
     }
-    let var_scaled = x
+    let u = x
         .iter()
         .map(|&xi| {
-            let d = (xi - mean_x) / max_dev;
-            d * d
+            let d = xi - center0;
+            if d.is_finite() { d / scale0 } else { xi / scale0 - center0 / scale0 }
         })
-        .sum::<f64>()
-        / nf;
-    let sd_x = max_dev * var_scaled.sqrt();
-    if !sd_x.is_finite() || sd_x <= 0.0 {
+        .collect();
+    Some((center0, scale0, u))
+}
+
+fn active_weighted_moments_1d(u: &[f64], weights: &[f64], w_max: f64, weighted_devs: &mut Vec<f64>) -> Option<WeightedMoments1d> {
+    let mut wn_sum_acc = NeumaierSum::new();
+    let mut u_w_acc = NeumaierSum::new();
+    for (&ui, &w_i) in u.iter().zip(weights.iter()) {
+        if w_i > 0.0 {
+            let wn = w_i / w_max;
+            wn_sum_acc.add(wn);
+            u_w_acc.add(wn * ui);
+        }
+    }
+    let w_norm_sum = wn_sum_acc.total();
+    let w_sum = w_max * w_norm_sum;
+    if !w_norm_sum.is_finite() || w_norm_sum <= 0.0 || !w_sum.is_finite() || w_sum <= 0.0 {
+        return None;
+    }
+    let u_bar = u_w_acc.total() / w_norm_sum;
+    if !u_bar.is_finite() {
+        return None;
+    }
+    weighted_devs.clear();
+    for (&ui, &w_i) in u.iter().zip(weights.iter()) {
+        if w_i > 0.0 {
+            weighted_devs.push((w_i / w_max).sqrt() * (ui - u_bar));
+        }
+    }
+    let (sc_sq, ssq) = scaled_sum_squares(weighted_devs.iter().copied());
+    if !sc_sq.is_finite() || sc_sq <= 0.0 || !ssq.is_finite() || ssq <= 0.0 {
+        return None;
+    }
+    Some(WeightedMoments1d { w_norm_sum, w_sum, u_bar, sc_sq, ssq })
+}
+
+fn active_eta_jump_1d(u: &[f64], y: &[f64], etas: &[f64], step: (f64, f64)) -> Option<f64> {
+    let mut jump = 0.0_f64;
+    for i in 0..u.len() {
+        let d_eta = step.0 + step.1 * u[i];
+        if !d_eta.is_finite() {
+            return None;
+        }
+        let eta_i = etas[i];
+        let saturated_match = (y[i] == 0.0 && eta_i < -40.0 && eta_i + d_eta < -40.0) || (y[i] == 1.0 && eta_i > 40.0 && eta_i + d_eta > 40.0);
+        if !saturated_match {
+            jump = jump.max(d_eta.abs());
+        }
+    }
+    Some(jump)
+}
+
+fn recenter_standardized_fit(base_scale: (f64, f64), u: &[f64], y: &[f64], theta: (f64, f64), converged: bool) -> StandardizedLogisticFit {
+    let (center0, scale0) = base_scale;
+    let (t0, t1) = theta;
+    let mut weights = vec![0.0_f64; u.len()];
+    let mut w_max = 0.0_f64;
+    for i in 0..u.len() {
+        let eta = t0 + t1 * u[i];
+        if !eta.is_finite() {
+            return StandardizedLogisticFit::failed();
+        }
+        let (_, _, w) = logistic_row_terms_1d(eta, y[i]);
+        weights[i] = w;
+        if w > w_max {
+            w_max = w;
+        }
+    }
+    if !w_max.is_finite() || w_max <= 0.0 {
         return StandardizedLogisticFit::failed();
     }
-    let z: Vec<f64> = x.iter().map(|&xi| (xi - mean_x) / sd_x).collect();
+    let mut weighted_devs = Vec::with_capacity(u.len());
+    let Some(wm) = active_weighted_moments_1d(u, &weights, w_max, &mut weighted_devs) else {
+        return StandardizedLogisticFit::failed();
+    };
+    let u_sd_w = wm.sc_sq * (wm.ssq / wm.w_norm_sum).sqrt();
+    let shift_w = scale0 * wm.u_bar;
+    let mean_x = center0 + shift_w;
+    let sd_x = scale0 * u_sd_w;
+    if !shift_w.is_finite() || !mean_x.is_finite() || !sd_x.is_finite() || sd_x <= 0.0 {
+        return StandardizedLogisticFit::failed();
+    }
+    let z: Vec<f64> = u.iter().map(|&ui| (ui - wm.u_bar) / u_sd_w).collect();
+    let t0_w = t0 + t1 * wm.u_bar;
+    let t1_w = t1 * u_sd_w;
+    let s00 = 1.0 / wm.w_sum;
+    let s01 = 0.0_f64;
+    let s11 = 1.0 / wm.w_sum;
+
+    // Back-transform: beta1 = t1_w / sd_x, beta0 = t0_w - mean_x * beta1.
+    // Normalize the intercept Jacobian row `[1, a]` by `hypot(1, a)` and divide `sqrt(s11)` by
+    // `sd_x` directly so extreme predictor scales (`sd_x ~ 1e±160`, `|mean_x/sd_x| > 1e154`)
+    // never overflow or underflow `se_beta0`, `se_beta1`, or Wald statistics.
+    let a = -mean_x / sd_x;
+    let beta1 = t1_w / sd_x;
+    let beta0 = t0_w + a * t1_w;
+    let norm_a = 1.0_f64.hypot(a);
+    let c0 = 1.0 / norm_a;
+    let c1 = a / norm_a;
+    let quad0 = c0 * c0 * s00 + c1 * c1 * s11;
+    let se_beta0 = if quad0.is_finite() { norm_a * quad0.max(0.0).sqrt() } else { f64::NAN };
+    let se_beta1 = if s11.is_finite() { s11.max(0.0).sqrt() / sd_x } else { f64::NAN };
+    let cov01 = (a * s11) / sd_x;
+    StandardizedLogisticFit {
+        center0,
+        shift_w,
+        mean_x,
+        sd_x,
+        z,
+        t0: t0_w,
+        t1: t1_w,
+        s00,
+        s01,
+        s11,
+        beta0,
+        beta1,
+        se_beta0,
+        se_beta1,
+        cov01,
+        converged,
+    }
+}
+
+/// Exact 2-parameter Newton-Raphson / Fisher scoring IRLS using robust bulk centering, exact
+/// active-weight diagonalized 2x2 Fisher steps (eliminating `I_00 * I_11 - I_01^2` cancellation on
+/// distant-X predictors), adaptive [`EtaStepLimit`], and final re-centering on the active weighted
+/// mean and SD so downstream SEs, predictions, and profile CIs remain cancellation-free.
+fn fit_irls_standardized(x: &[f64], y: &[f64], n_events: usize) -> StandardizedLogisticFit {
+    let n = x.len();
+    let nf = n as f64;
+    let Some((center0, scale0, u)) = robust_center_scale_1d(x) else {
+        return StandardizedLogisticFit::failed();
+    };
 
     let p_bar = (n_events as f64) / nf;
     let mut t0 = (p_bar / (1.0 - p_bar)).ln();
     let mut t1 = 0.0_f64;
-    let mut ll_curr = log_likelihood(&z, y, t0, t1);
+    let mut ll_curr = log_likelihood(&u, y, t0, t1);
     let mut converged = false;
+    let mut step_limit = EtaStepLimit::new(10.0);
+    let mut etas = vec![0.0_f64; n];
+    let mut resids = vec![0.0_f64; n];
+    let mut weights = vec![0.0_f64; n];
+    let mut weighted_devs = Vec::with_capacity(n);
 
     for _ in 0..100 {
-        let mut g0 = 0.0_f64;
-        let mut g1 = 0.0_f64;
-        let mut i00 = 0.0_f64;
-        let mut i01 = 0.0_f64;
-        let mut i11 = 0.0_f64;
-        for (&zi, &yi) in z.iter().zip(y.iter()) {
-            let p = logistic_sigmoid(t0 + t1 * zi);
-            let r = yi - p;
-            let w = p * (1.0 - p);
-            g0 += r;
-            g1 += r * zi;
-            i00 += w;
-            i01 += w * zi;
-            i11 += w * zi * zi;
+        let mut w_max = 0.0_f64;
+        for i in 0..n {
+            let eta = t0 + t1 * u[i];
+            if !eta.is_finite() {
+                return StandardizedLogisticFit::failed();
+            }
+            let (_, r, w) = logistic_row_terms_1d(eta, y[i]);
+            etas[i] = eta;
+            resids[i] = r;
+            weights[i] = w;
+            if w > w_max {
+                w_max = w;
+            }
         }
-        let det = i00 * i11 - i01 * i01;
-        if !det.is_finite() || det <= 1e-24 {
+        if !w_max.is_finite() || w_max <= 0.0 {
             break;
         }
-        let step0 = (i11 * g0 - i01 * g1) / det;
-        let step1 = (-i01 * g0 + i00 * g1) / det;
-        let step_norm = step0.abs().max(step1.abs());
-        let grad_norm = g0.abs().max(g1.abs());
+        let Some(wm) = active_weighted_moments_1d(&u, &weights, w_max, &mut weighted_devs) else {
+            break;
+        };
 
-        // Backtracking line search with log-likelihood-scaled tolerance guaranteeing ascent.
+        let mut g0_acc = NeumaierSum::new();
+        let mut g1_acc = NeumaierSum::new();
+        for (&ui, &r_i) in u.iter().zip(resids.iter()) {
+            if r_i != 0.0 {
+                g0_acc.add(r_i);
+                g1_acc.add(r_i * (ui - wm.u_bar));
+            }
+        }
+        let g0 = g0_acc.total();
+        let g1_c = g1_acc.total();
+
+        // Exact diagonalized Newton step around the active weighted mean `u_bar` (`I_01 = 0`).
+        let step0_c = g0 / wm.w_sum;
+        let step1 = ((g1_c / w_max) / wm.sc_sq) / (wm.sc_sq * wm.ssq);
+        let step0 = step0_c - wm.u_bar * step1;
+        if !step0.is_finite() || !step1.is_finite() {
+            break;
+        }
+        let Some(active_eta_jump) = active_eta_jump_1d(&u, y, &etas, (step0, step1)) else {
+            return StandardizedLogisticFit::failed();
+        };
+
         let ll_tol = 1e-12 * (1.0 + ll_curr.abs());
-        let mut alpha = 1.0_f64;
+        let mut alpha = step_limit.initial_scale(active_eta_jump);
         let mut accepted = false;
         for _ in 0..30 {
             let cand0 = t0 + alpha * step0;
             let cand1 = t1 + alpha * step1;
-            let ll_cand = log_likelihood(&z, y, cand0, cand1);
+            let ll_cand = log_likelihood(&u, y, cand0, cand1);
             if ll_cand.is_finite() && ll_cand >= ll_curr - ll_tol {
                 t0 = cand0;
                 t1 = cand1;
                 ll_curr = ll_cand;
                 accepted = true;
+                step_limit.accepted(active_eta_jump, alpha);
                 break;
             }
             alpha *= 0.5;
@@ -422,69 +621,41 @@ fn fit_irls_standardized(x: &[f64], y: &[f64], n_events: usize) -> StandardizedL
         if !accepted {
             break;
         }
-        let step_tol = 1e-12 * (1.0 + t0.abs().max(t1.abs()));
-        let grad_tol = 1e-10 * (1.0 + nf * 1e-3);
-        if step_norm < step_tol && grad_norm < grad_tol {
+
+        let u_sd_w = wm.sc_sq * (wm.ssq / wm.w_norm_sum).sqrt();
+        let step_eff = (step0_c * alpha).abs().max((step1 * alpha * u_sd_w).abs());
+        let sqrt_i11_c = w_max.sqrt() * wm.sc_sq * wm.ssq.sqrt();
+        let score_eff = (g0.abs() / wm.w_sum.sqrt()).max(if sqrt_i11_c > 0.0 { g1_c.abs() / sqrt_i11_c } else { f64::INFINITY });
+        if active_eta_jump * alpha < 1e-10 && step_eff < 1e-11 && score_eff < 1e-9 * (1.0 + nf * 1e-3) {
             converged = true;
             break;
         }
     }
 
-    // Recompute exact Fisher information in standardized coordinates and transform via Jacobian J.
-    let mut i00 = 0.0_f64;
-    let mut i01 = 0.0_f64;
-    let mut i11 = 0.0_f64;
-    for &zi in &z {
-        let p = logistic_sigmoid(t0 + t1 * zi);
-        let w = p * (1.0 - p);
-        i00 += w;
-        i01 += w * zi;
-        i11 += w * zi * zi;
-    }
-    let det = i00 * i11 - i01 * i01;
-    if !det.is_finite() || det <= 1e-24 {
-        return StandardizedLogisticFit::failed();
-    }
-    let s00 = i11 / det;
-    let s01 = -i01 / det;
-    let s11 = i00 / det;
-
-    // Back-transform: beta1 = t1 / sd_x, beta0 = t0 - mean_x * beta1.
-    // Jacobian J = [[1, -mean_x / sd_x], [0, 1 / sd_x]].
-    // Normalize the intercept Jacobian row `[1, a]` by `hypot(1, a)` and divide `sqrt(s11)` by
-    // `sd_x` directly so extreme predictor scales (`sd_x ~ 1e±160`, `|mean_x/sd_x| > 1e154`)
-    // never overflow or underflow `se_beta0`, `se_beta1`, or Wald statistics.
-    let a = -mean_x / sd_x;
-    let beta1 = t1 / sd_x;
-    let beta0 = t0 + a * t1;
-    let norm_a = 1.0_f64.hypot(a);
-    let c0 = 1.0 / norm_a;
-    let c1 = a / norm_a;
-    let quad0 = c0 * c0 * s00 + 2.0 * c0 * c1 * s01 + c1 * c1 * s11;
-    let se_beta0 = if quad0.is_finite() { norm_a * quad0.max(0.0).sqrt() } else { f64::NAN };
-    let se_beta1 = if s11.is_finite() { s11.max(0.0).sqrt() / sd_x } else { f64::NAN };
-    let cov01 = (s01 + a * s11) / sd_x;
-    StandardizedLogisticFit { mean_x, sd_x, z, t0, t1, s00, s01, s11, beta0, beta1, se_beta0, se_beta1, cov01, converged }
+    recenter_standardized_fit((center0, scale0), &u, y, (t0, t1), converged)
 }
 
 /// Evaluate log-likelihood, score, and observed Fisher information for a 1D affine linear
 /// predictor `eta_i(u) = base_i + u * coeff_i` (McCullagh & Nelder 1989).
 fn eval_affine_1d(y: &[f64], eval_eta_coeff: impl Fn(usize) -> (f64, f64)) -> (f64, f64, f64) {
-    let mut ll = 0.0_f64;
-    let mut g = 0.0_f64;
-    let mut h = 0.0_f64;
+    let mut ll = NeumaierSum::new();
+    let mut g = NeumaierSum::new();
+    let mut h = NeumaierSum::new();
     for (i, &yi) in y.iter().enumerate() {
         let (eta, c) = eval_eta_coeff(i);
-        if eta >= 0.0 {
-            ll += (yi - 1.0) * eta - (-eta).exp().ln_1p();
-        } else {
-            ll += yi * eta - eta.exp().ln_1p();
+        if !eta.is_finite() || !c.is_finite() {
+            return (f64::NEG_INFINITY, f64::NAN, f64::NAN);
         }
-        let p = logistic_sigmoid(eta);
-        g += (yi - p) * c;
-        h += p * (1.0 - p) * c * c;
+        let (ll_i, resid, w) = logistic_row_terms_1d(eta, yi);
+        ll.add(ll_i);
+        if resid != 0.0 {
+            g.add(resid * c);
+        }
+        if w > 0.0 {
+            h.add(w * c * c);
+        }
     }
-    (ll, g, h)
+    (ll.total(), g.total(), h.total())
 }
 
 /// Bracket the unique root of a strictly decreasing score `g(u) = d(ll)/du = 0` from `init`.
@@ -500,6 +671,7 @@ fn bracket_concave_1d(eval: &impl Fn(f64) -> (f64, f64, f64), init: f64, g_init:
     if curr_ll.is_finite() {
         best_ll = best_ll.max(curr_ll);
     }
+    let step_cap = 1e12 * step_base.max(1.0);
     for _ in 0..80 {
         if !curr_g.is_finite() || curr_g * dir <= 0.0 {
             break;
@@ -507,7 +679,7 @@ fn bracket_concave_1d(eval: &impl Fn(f64) -> (f64, f64, f64), init: f64, g_init:
         prev_u = curr_u;
         prev_g = curr_g;
         step *= 2.0;
-        if step > 1e12 * step_base {
+        if step > step_cap {
             break;
         }
         curr_u = prev_u + dir * step;
@@ -671,8 +843,8 @@ fn compute_profile_ci_x50_std(fit: &StandardizedLogisticFit, y: &[f64], z50: f64
     let lo_z = solve_profile_bound(|z0| profile_ll_z50(&fit.z, y, z0), z50, -1.0, step, target_ll);
     let hi_z = solve_profile_bound(|z0| profile_ll_z50(&fit.z, y, z0), z50, 1.0, step, target_ll);
     ProfileCi {
-        lower: lo_z.map(|z0| fit.mean_x + fit.sd_x * z0).filter(|v| v.is_finite()),
-        upper: hi_z.map(|z0| fit.mean_x + fit.sd_x * z0).filter(|v| v.is_finite()),
+        lower: lo_z.map(|z0| fit.center0 + (fit.shift_w + fit.sd_x * z0)).filter(|v| v.is_finite()),
+        upper: hi_z.map(|z0| fit.center0 + (fit.shift_w + fit.sd_x * z0)).filter(|v| v.is_finite()),
     }
 }
 
@@ -681,7 +853,8 @@ fn exp_profile_ci(ci: ProfileCi) -> ProfileCi {
 }
 
 pub(super) fn predict_prob_with_ci_std(x_val: f64, fit: &StandardizedLogisticFit, z_crit: f64) -> (f64, (f64, f64)) {
-    let z = (x_val - fit.mean_x) / fit.sd_x;
+    let diff = x_val - fit.center0;
+    let z = if diff.is_finite() { (diff - fit.shift_w) / fit.sd_x } else { (x_val - fit.mean_x) / fit.sd_x };
     let eta = fit.t0 + fit.t1 * z;
     let p = logistic_sigmoid(eta);
     let var_eta = (fit.s00 + 2.0 * z * fit.s01 + z * z * fit.s11).max(0.0);
@@ -843,7 +1016,7 @@ pub(super) fn simple_logistic_regression_rows(
 
     let (x50, x50_profile_ci) = if fit.t1.abs() > 1e-12 {
         let z50 = -fit.t0 / fit.t1;
-        let est = fit.mean_x + fit.sd_x * z50;
+        let est = fit.center0 + (fit.shift_w + fit.sd_x * z50);
         if est.is_finite() {
             let ci = compute_profile_ci_x50_std(&fit, &y, z50, z_crit, target_ll, ll_null);
             (Some(est), ci)

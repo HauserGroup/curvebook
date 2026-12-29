@@ -6,8 +6,8 @@
 use curvebook_transform::{MathTransformOp, TransformContext, execute_math_op};
 
 use super::{
-    AuditOpts, MvCol, Report, ViolationKind, audit_result_sheet, create_column_nums, create_column_sheet, create_contingency_sheet, create_mv_sheet,
-    create_xy_single, create_xy_subcols, new_session, run_allow_failed,
+    AuditOpts, ExpectedFinding, MvCol, Report, ViolationKind, audit_result_sheet, create_column_nums, create_column_sheet, create_contingency_sheet,
+    create_mv_sheet, create_xy_single, create_xy_subcols, new_session, run_allow_failed,
 };
 use crate::prelude::*;
 
@@ -111,7 +111,213 @@ fn transform_math_error_propagation_turning_points_poles_and_domains() {
     }
 
     audit_user_expr_pole(&mut report);
-    report.finish("transform_math_error_propagation_turning_points_poles_and_domains");
+    const F22_PIN: &str = "crates/transform/tests/transform_suite/d1_normalization.rs:390-396, 539-575";
+    const EXPECTED: &[ExpectedFinding] = &[
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/log10_domain_cross/mean_low_high/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/ln_domain_cross/mean_low_high/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/log2_domain_cross/mean_low_high/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/sqrt_domain_cross/mean_low_high/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/log10_domain_cross/mean_sd_n/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/ln_domain_cross/mean_sd_n/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/log2_domain_cross/mean_sd_n/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/sqrt_domain_cross/mean_sd_n/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/log10_domain_cross/mean_sem_n/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/ln_domain_cross/mean_sem_n/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/log2_domain_cross/mean_sem_n/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/sqrt_domain_cross/mean_sem_n/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/sqrt_domain_cross/mean_cv_n/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/log10_domain_cross/mean_sd/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/ln_domain_cross/mean_sd/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/log2_domain_cross/mean_sd/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/sqrt_domain_cross/mean_sd/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/log10_domain_cross/mean_sem/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/ln_domain_cross/mean_sem/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/log2_domain_cross/mean_sem/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/sqrt_domain_cross/mean_sem/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/log10_domain_cross/upper_lower_limits/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/ln_domain_cross/upper_lower_limits/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/log2_domain_cross/upper_lower_limits/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/sqrt_domain_cross/upper_lower_limits/first_order_delta_method",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/log10_domain_cross/upper_lower_limits/replicate_endpoints",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/ln_domain_cross/upper_lower_limits/replicate_endpoints",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/log2_domain_cross/upper_lower_limits/replicate_endpoints",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+        ExpectedFinding {
+            id: "F22-GUM",
+            kind: ViolationKind::ImpossibleTransformErrorBar,
+            case: "math_errbar/sqrt_domain_cross/upper_lower_limits/replicate_endpoints",
+            expected_count: 1,
+            pinned_by: F22_PIN,
+        },
+    ];
+    report.finish_with_expected("transform_math_error_propagation_turning_points_poles_and_domains", EXPECTED);
 }
 
 fn audit_math_turning_points(mode_str: &str, mk_row: fn(f64, f64) -> Vec<Option<f64>>, ep_mode: &str, report: &mut Report) {
@@ -415,7 +621,8 @@ fn audit_chart_overflow_error_bars(report: &mut Report) {
         );
     }
 
-    let row_big = [Some(1e307), Some(1e308), Some(1e308)];
+    // [0.0, 1.5e308, 1.5e308] has mean = 1.0e308, sd ≈ 8.66e307, so mean + sd ≈ 1.87e308 > f64::MAX.
+    let row_big = [Some(0.0), Some(1.5e308), Some(1.5e308)];
     create_xy_subcols(&mut s, "xy-big", "raw_replicates", Some(3), &[1.0], &[&[&row_big]]);
     ok_cmd(&mut s, "graph.create", json!({ "sheet_id": "gb", "data_sheet_id": "xy-big", "kind": "xy" }));
     ok_cmd(&mut s, "graph.setSeries", json!({ "sheet_id": "gb", "all_series": true, "y_error_bars": { "metric": "sd" } }));
@@ -426,7 +633,7 @@ fn audit_chart_overflow_error_bars(report: &mut Report) {
         report.push(
             ViolationKind::ImpossibleChartErrorBar,
             case_big,
-            "Mean±SD overflow at [1e307, 1e308, 1e308] silently dropped overflowing whisker with zero warnings",
+            "Mean±SD overflow at [0.0, 1.5e308, 1.5e308] silently dropped overflowing whisker with zero warnings",
         );
     }
 }

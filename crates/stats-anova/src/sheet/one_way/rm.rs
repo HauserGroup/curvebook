@@ -32,8 +32,8 @@ use crate::reml::reml_response;
 use crate::run_blocked::{RunBlockInput, run_blocked_comparison};
 use curvebook_stats_core::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, append_small_sample_note,
-    append_uncheckable_assumptions, append_zero_variance_groups_warning, checklist_item, ci_cell, count_cell, detect_zero_variance_slices, num_cell,
-    opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason, sanitize_result_sheet_floats, try_resolve_selected_indices,
+    append_uncheckable_assumptions, append_zero_variance_groups_warning, checklist_item, count_cell, detect_zero_variance_slices, finite_ci_cell,
+    num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason, sanitize_result_sheet_floats, try_resolve_selected_indices,
 };
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::multiplicity::GroupComparisonInput;
@@ -395,6 +395,17 @@ pub(crate) fn run_rm_one_way_anova_sheet(
         OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } => {
             let rm = rm_one_way_anova(blocks)?;
             let sph_corr = anova_spec.effective_sphericity_correction();
+            // When sphericity is assumed (`RmSphericityCorrection::None`), the classical ANOVA
+            // table and any pooled post-hoc contrasts depend directly on finite squared-scale
+            // SS/MS; fail with a typed DomainError rather than silently dropping SS/MS cells to
+            // Empty under UpToDate. (Under G-G / H-F non-sphericity, paired post-hoc SEs operate
+            // on linear scale and remain finite at 1e160 as pinned by `anova_core.rs`.)
+            let ss_overflow = ![rm.ss_treatment, rm.ss_subjects, rm.ss_residual, rm.ss_total, rm.ms_treatment, rm.ms_subjects, rm.ms_residual]
+                .into_iter()
+                .all(f64::is_finite);
+            if ss_overflow && sph_corr == RmSphericityCorrection::None {
+                return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "rm_anova_ss_overflow", value: rm.ss_total }));
+            }
             let p_eff = match sph_corr {
                 RmSphericityCorrection::None => rm.p_uncorrected,
                 RmSphericityCorrection::GreenhouseGeisser => rm.p_greenhouse_geisser,
@@ -817,10 +828,10 @@ fn run_grouped_run_blocked_anova_sheet(
     for (i, c) in rb.contrasts.iter().enumerate() {
         let adj = adj_details.as_ref().and_then(|ds| ds.get(i));
         let p_val = adj.map_or(c.p_value_block, |d| d.adjusted_p_or_q);
-        let mut row = vec![num_cell(c.pooled_estimate), num_cell(c.se_block), ci_cell(c.ci_block.0, c.ci_block.1)];
+        let mut row = vec![num_cell(c.pooled_estimate), num_cell(c.se_block), finite_ci_cell(c.ci_block.0, c.ci_block.1)];
         if has_simultaneous_ci {
             let (sim_lo, sim_hi) = adj.and_then(|d| d.ci).unwrap_or(c.ci_block);
-            row.push(ci_cell(sim_lo, sim_hi));
+            row.push(finite_ci_cell(sim_lo, sim_hi));
         }
         row.push(p_cell_at_alpha(p_val, p_fmt, sig_alpha));
         row.push(count_cell(rb.n_runs));
@@ -903,6 +914,11 @@ fn push_rm_table_footnotes(rm_tab: &mut TabBuilder, sph_corr: RmSphericityCorrec
             ));
         }
         RmSphericityCorrection::None => {}
+    }
+    if !rm.ss_total.is_finite() {
+        rm_tab.push_footnote(
+            "Sums of squares and mean squares exceeded IEEE-754 f64 range (> 1.8e308) and are left blank; scale-invariant F, P, and sphericity statistics remain exact.",
+        );
     }
     if rm.ss_total <= 0.0 {
         rm_tab.push_footnote(CONSTANT_RESPONSE_NOTE);

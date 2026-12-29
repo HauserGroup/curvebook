@@ -20,6 +20,7 @@ use curvebook_math::dist::student_t_two_sided_p;
 use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares, sym_eigen};
 use curvebook_math::rng::DeterministicRng;
 use curvebook_math::sum::{NeumaierSum, SummaryMoments, pearson_r};
+use curvebook_math::varies_only_by_rounding;
 
 use super::types::{MultipleImputationConfig, MultipleImputationResult, RubinPooledEstimate};
 use curvebook_stats_core::common::{t_crit_two_sided, validate_finite_slice};
@@ -69,12 +70,16 @@ pub fn rubin_pool_estimates(
     let q_bar = sum_q.total() / m_f;
     let u_bar = sum_u.total() / m_f;
 
-    let mut sum_sq = NeumaierSum::new();
-    for &q in estimates {
-        let diff = q - q_bar;
-        sum_sq.add(diff * diff);
-    }
-    let b = sum_sq.total() / (m_f - 1.0);
+    let b = if varies_only_by_rounding(estimates) {
+        0.0
+    } else {
+        let mut sum_sq = NeumaierSum::new();
+        for &q in estimates {
+            let diff = q - q_bar;
+            sum_sq.add(diff * diff);
+        }
+        sum_sq.total() / (m_f - 1.0)
+    };
     let b_inflated = (1.0 + 1.0 / m_f) * b;
     let t_total = u_bar + b_inflated;
 
@@ -347,6 +352,13 @@ fn impute_column_pmm(
 ) -> Result<(), StatsError> {
     let n_obs = obs_rows.len();
     let y_obs: Vec<f64> = obs_rows.iter().map(|&r| rows[r][target_col]).collect();
+    if varies_only_by_rounding(&y_obs) {
+        for &r_mis in mis_rows {
+            let pick = rng.gen_index(n_obs).unwrap_or(0);
+            rows[r_mis][target_col] = y_obs[pick];
+        }
+        return Ok(());
+    }
     let predictors = select_pmm_predictors(rows, obs_rows, target_col, rows[0].len());
 
     let x_obs = build_design_matrix(rows, obs_rows, &predictors)?;
@@ -437,7 +449,8 @@ fn select_pmm_predictors(rows: &[Vec<f64>], obs_rows: &[usize], target_col: usiz
     let mut candidates: Vec<(usize, f64)> = Vec::new();
     for k in (0..n_cols).filter(|&col_idx| col_idx != target_col) {
         let x_k: Vec<f64> = obs_rows.iter().map(|&r| rows[r].get(k).copied().unwrap_or(0.0)).collect();
-        if let Ok(mx) = SummaryMoments::from_slice(&x_k)
+        if !varies_only_by_rounding(&x_k)
+            && let Ok(mx) = SummaryMoments::from_slice(&x_k)
             && mx.css > 0.0
         {
             let score = pearson_r(&x_k, &y_obs).map_or(0.0, f64::abs);
@@ -564,7 +577,7 @@ fn pool_imputed_means(
         for ds in imputed_datasets {
             let col: Vec<f64> = ds.iter().map(|row| row[j]).collect();
             let mom = SummaryMoments::from_slice(&col)?;
-            let var_sample = mom.css / denom_df;
+            let var_sample = if varies_only_by_rounding(&col) { 0.0 } else { mom.css / denom_df };
             qs.push(mom.mean);
             us.push(var_sample / n_f);
         }
@@ -597,8 +610,35 @@ fn pool_imputed_regression(
         return Err(StatsError::InsufficientSampleSize { context: "multiple imputation regression df", required: n_terms + 1, actual: n_rows });
     }
 
+    let all_const_resp = imputed_datasets.iter().all(|ds| {
+        let y_vec: Vec<f64> = ds.iter().map(|row| row[resp]).collect();
+        varies_only_by_rounding(&y_vec)
+    });
+    if all_const_resp {
+        let complete_df = ((n_rows.saturating_sub(n_terms)).max(1)) as f64;
+        let mut y_means = Vec::with_capacity(m);
+        for ds in imputed_datasets {
+            let y_vec: Vec<f64> = ds.iter().map(|row| row[resp]).collect();
+            y_means.push(SummaryMoments::from_slice(&y_vec)?.mean);
+        }
+        let zeros = vec![0.0_f64; m];
+        let mut pooled = Vec::with_capacity(n_terms);
+        pooled.push(rubin_pool_estimates(term_names[0].clone(), &y_means, &zeros, Some(complete_df), config.confidence)?);
+        for name in term_names.iter().skip(1) {
+            pooled.push(rubin_pool_estimates(name.clone(), &zeros, &zeros, Some(complete_df), config.confidence)?);
+        }
+        return Ok(Some(pooled));
+    }
+
     let mut fits = Vec::with_capacity(m);
+    let mut const_pred_mask = vec![false; n_terms];
     for ds in imputed_datasets {
+        for (p_pos, &c) in preds.iter().enumerate() {
+            let p_col: Vec<f64> = ds.iter().map(|row| row[c]).collect();
+            if varies_only_by_rounding(&p_col) {
+                const_pred_mask[1 + p_pos] = true;
+            }
+        }
         let mut x_flat = Vec::with_capacity(n_rows * n_terms);
         let mut y_vec = Vec::with_capacity(n_rows);
         for row in ds {
@@ -615,9 +655,10 @@ fn pool_imputed_regression(
     let complete_df = fits[0].df_residual.max(1.0);
     let mut pooled = Vec::with_capacity(n_terms);
     for (t_idx, name) in term_names.iter().enumerate() {
-        let any_aliased = fits.iter().any(|fit| {
-            fit.aliased_columns.get(t_idx).copied().unwrap_or(false) || !fit.terms[t_idx].estimate.is_finite() || !fit.terms[t_idx].se.is_finite()
-        });
+        let any_aliased = const_pred_mask[t_idx]
+            || fits.iter().any(|fit| {
+                fit.aliased_columns.get(t_idx).copied().unwrap_or(false) || !fit.terms[t_idx].estimate.is_finite() || !fit.terms[t_idx].se.is_finite()
+            });
         if any_aliased {
             pooled.push(RubinPooledEstimate {
                 term: name.clone(),

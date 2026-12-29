@@ -109,14 +109,14 @@ fn append_linear_type_iii_tab(
             }
             let ss_drop = (red_sol.rss - res.rss).max(0.0);
             let ms_drop = ss_drop / df_factor;
-            let f_drop = if mse > 0.0 {
-                ms_drop / mse
+            let (f_drop, p_drop) = if mse > 0.0 {
+                let f = ms_drop / mse;
+                (f, f_sf(f, df_factor, res.df_residual).unwrap_or(1.0))
             } else if ms_drop > 0.0 {
-                f64::INFINITY
+                (f64::NAN, f64::NAN)
             } else {
-                0.0
+                (0.0, 1.0)
             };
-            let p_drop = f_sf(f_drop, df_factor, res.df_residual).unwrap_or(1.0);
             type_iii_tab.push_row(
                 span.label.clone(),
                 [num_cell(ss_drop), num_cell(df_factor), num_cell(ms_drop), num_cell(f_drop), p_cell_at_alpha(p_drop, p_fmt, alpha)],
@@ -497,9 +497,9 @@ fn populate_linear_glm_sheet(
         params_tab
             .push_footnote(format!("Aliased predictor(s) omitted from estimation due to exact linear dependence: {}.", aliased_names.join(", ")));
     }
-    if exact_fit_terms {
+    if exact_fit_terms || !res.aic.is_finite() {
         params_tab.push_footnote(
-            "Exact linear fit (zero residual sum of squares): coefficient t statistics, P values, and confidence intervals are unavailable.",
+            "Exact linear fit or constant response (zero residual variance): coefficient t statistics, P values, confidence intervals, and Gaussian information criteria (AIC, AICc, BIC) are unavailable.",
         );
     }
     if design.weights.is_some() {

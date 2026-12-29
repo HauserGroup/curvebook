@@ -28,6 +28,7 @@
 
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::chi2_sf;
+use curvebook_math::sum::varies_only_by_rounding;
 use serde::{Deserialize, Serialize};
 
 use crate::results::{FriedmanResult, KruskalWallisResult};
@@ -884,6 +885,19 @@ pub fn kruskal_wallis_test_with_method(groups: &[&[f64]], p_method: KruskalWalli
     if total_n < 3 {
         return Err(StatsError::InsufficientSampleSize { context: "Kruskal-Wallis observations", required: 3, actual: total_n });
     }
+    if varies_only_by_rounding(&flat) {
+        let nf = total_n as f64;
+        return Ok(KruskalWallisResult {
+            h_statistic: 0.0,
+            df: (groups.len() - 1) as f64,
+            p_value: 1.0,
+            exact_p_used: matches!(p_method, KruskalWallisPMethod::Auto),
+            tie_correction: 0.0,
+            epsilon_squared: 0.0,
+            group_mean_ranks: vec![0.5 * (nf + 1.0); groups.len()],
+            total_n,
+        });
+    }
     let ranked = rank_with_ties(&flat)?;
 
     let mut offset = 0_usize;
@@ -938,13 +952,35 @@ pub fn friedman_test(blocks: &[Vec<f64>]) -> Result<FriedmanResult, StatsError> 
     if k < 2 {
         return Err(StatsError::InsufficientSampleSize { context: "ANOVA groups", required: 2, actual: k });
     }
-    let mut rank_sums = vec![0.0_f64; k];
-    let mut tie_sum = 0.0_f64;
-
+    let mut all_vals = Vec::with_capacity(n * k);
     for row in blocks {
         if row.len() != k {
             return Err(StatsError::DimensionMismatch { expected: k, actual: row.len() });
         }
+        validate_finite_slice(row)?;
+        all_vals.extend_from_slice(row);
+    }
+
+    let nf = n as f64;
+    let kf = k as f64;
+    let mean_rank_expected = 0.5 * (kf + 1.0);
+    if varies_only_by_rounding(&all_vals) {
+        return Ok(FriedmanResult {
+            q_statistic: 0.0,
+            df: kf - 1.0,
+            p_value: 1.0,
+            kendalls_w: 0.0,
+            n_blocks: n,
+            k_treatments: k,
+            condition_rank_sums: vec![nf * mean_rank_expected; k],
+            condition_mean_ranks: vec![mean_rank_expected; k],
+        });
+    }
+
+    let mut rank_sums = vec![0.0_f64; k];
+    let mut tie_sum = 0.0_f64;
+
+    for row in blocks {
         let ranked = rank_with_ties(row)?;
         tie_sum += ranked.tie_sum_t3_minus_t;
         for (slot, &r) in rank_sums.iter_mut().zip(ranked.ranks.iter()) {
@@ -952,9 +988,6 @@ pub fn friedman_test(blocks: &[Vec<f64>]) -> Result<FriedmanResult, StatsError> 
         }
     }
 
-    let nf = n as f64;
-    let kf = k as f64;
-    let mean_rank_expected = 0.5 * (kf + 1.0);
     let ss_cols: f64 = rank_sums.iter().map(|&rs| (rs - nf * mean_rank_expected).powi(2)).sum();
     let denom = nf * kf * (kf + 1.0) / 12.0 - tie_sum / (12.0 * (kf - 1.0));
     let q_stat = if denom > 0.0 { (ss_cols / denom).max(0.0) } else { 0.0 };

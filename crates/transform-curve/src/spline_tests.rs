@@ -234,3 +234,21 @@ fn lowess_bisquare_weights_downweight_outliers_when_6_times_mad_overflows() {
     super::update_bisquare_weights(&ys_inf, &fitted_inf, &mut weights);
     assert_eq!(weights[4], 0.0);
 }
+
+#[test]
+fn spline_sampling_handles_extreme_x_span_without_overflow() {
+    let sheet = th::xy_sheet(
+        "ext-x",
+        SubcolumnMode::Single,
+        &[-1e308, 0.0, 1e308],
+        &[vec![vec![Cell::number(-1.0)], vec![Cell::number(0.0)], vec![Cell::number(1.0)]]],
+    );
+    let spec = Spec { method: Method::PointToPoint, segment_count: 11, ..Spec::default() };
+    let res = run_spline(&sheet, &spec).unwrap();
+    let pts = &res.fitted_curves[0].points;
+    assert_eq!(pts.len(), 11);
+    assert!(pts.iter().all(|p| p.x.is_finite() && p.y.is_finite()), "non-finite sampled point: {pts:?}");
+    assert_eq!(pts[0].x, -1e308);
+    assert_eq!(pts[5].x, 0.0);
+    assert_eq!(pts[10].x, 1e308);
+}

@@ -42,20 +42,25 @@ pub fn run_bland_altman_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ba: &Bl
 
     let mode_text = if out.percent_difference { "Percent difference (100 * (A - B) / Mean)" } else { "Absolute difference (A - B)" };
     let pct = conf.percent();
-    res.tabs.push(
+    let has_ci = out.sd_bias > 0.0;
+    let mut summary_tab =
         KvTabBuilder::new("bland-altman-summary", "Bland-Altman method comparison", ResultTabKind::MainSummary, format!("{lbl_a} vs. {lbl_b}"))
             .text("Difference mode", mode_text)
             .count("N pairs", out.n)
             .num("Bias", out.bias)
             .num("SD of bias", out.sd_bias)
             .num("SE of bias", out.se_bias)
-            .ci(format!("{pct}% CI of bias"), out.bias_ci.0, out.bias_ci.1)
+            .opt_ci(format!("{pct}% CI of bias"), has_ci.then_some(out.bias_ci))
             .num(format!("Lower {pct}% LoA"), out.loa_lower)
-            .ci(format!("{pct}% CI of lower LoA"), out.loa_lower_ci.0, out.loa_lower_ci.1)
+            .opt_ci(format!("{pct}% CI of lower LoA"), has_ci.then_some(out.loa_lower_ci))
             .num(format!("Upper {pct}% LoA"), out.loa_upper)
-            .ci(format!("{pct}% CI of upper LoA"), out.loa_upper_ci.0, out.loa_upper_ci.1)
-            .build(),
-    );
+            .opt_ci(format!("{pct}% CI of upper LoA"), has_ci.then_some(out.loa_upper_ci));
+    if !has_ci {
+        summary_tab.push_footnote(
+            "Confidence intervals for bias and Limits of Agreement are omitted because paired differences have zero spread (SD of bias = 0).",
+        );
+    }
+    res.tabs.push(summary_tab.build());
 
     let diff_header = if out.percent_difference { "Percent Difference (%)" } else { "Difference (A - B)" };
     let mut coord_tab = TabBuilder::new("bland-altman-coordinates", "Bland-Altman Pair Coordinates", ResultTabKind::Residuals).headers([

@@ -14,6 +14,8 @@ use curvebook_math::SafeClamp;
 use curvebook_math::dist::norm_two_sided_isf;
 use curvebook_math::sum::NeumaierSum;
 
+use crate::common::values_equal_within_rounding;
+
 /// Asymmetric variance-stabilized confidence interval for Cliff's dominance statistic `delta`
 /// (Cliff 1993, eq. 5; Cliff 1996, eq. 5.5–5.7; Feng & Cliff 2004, eq. 5–6).
 ///
@@ -31,8 +33,8 @@ pub(super) fn cliffs_delta_ci_from_sorted(sa: &[f64], sb: &[f64], delta: f64, co
     let mut sum_di_sq = NeumaierSum::new();
     let mut sum_dij_sq = NeumaierSum::new();
     for &a in sa {
-        let lt = sb.partition_point(|&b| b < a);
-        let le = sb.partition_point(|&b| b <= a);
+        let lt = sb.partition_point(|&b| b < a && !values_equal_within_rounding(b, a));
+        let le = sb.partition_point(|&b| b <= a || values_equal_within_rounding(b, a));
         let gt = nb - le;
         let d_i = ((lt as f64) - (gt as f64)) / nbf;
         let diff = d_i - delta;
@@ -41,8 +43,8 @@ pub(super) fn cliffs_delta_ci_from_sorted(sa: &[f64], sb: &[f64], delta: f64, co
     }
     let mut sum_dj_sq = NeumaierSum::new();
     for &b in sb {
-        let lt = sa.partition_point(|&a| a < b);
-        let le = sa.partition_point(|&a| a <= b);
+        let lt = sa.partition_point(|&a| a < b && !values_equal_within_rounding(a, b));
+        let le = sa.partition_point(|&a| a <= b || values_equal_within_rounding(a, b));
         let gt = na - le;
         let d_j = ((gt as f64) - (lt as f64)) / naf;
         let diff = d_j - delta;

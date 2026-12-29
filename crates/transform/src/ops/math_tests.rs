@@ -396,3 +396,45 @@ fn delta_method_blanks_low_high_offsets_at_a_stationary_point_or_across_a_pole()
     let r = th::into_xy(clear.data_sheet).data_sets[0].cells[0].clone();
     assert_eq!((r[1].active_number(), r[2].active_number()), (Some(0.125), Some(0.25)));
 }
+
+#[test]
+fn delta_method_blanks_near_turning_point_square_and_user_expr_poles() {
+    // Near-stationary Square (mean = 1e-16, spread = 1.0) straddles 0 across all summary modes.
+    for (mode, cells) in [
+        (SubcolumnMode::MeanLowHigh, vec![1e-16, 1.0, 1.0]),
+        (SubcolumnMode::MeanSdN, vec![1e-16, 1.0, 5.0]),
+        (SubcolumnMode::MeanSemN, vec![1e-16, 1.0, 5.0]),
+        (SubcolumnMode::MeanSd, vec![1e-16, 1.0]),
+        (SubcolumnMode::MeanSem, vec![1e-16, 1.0]),
+    ] {
+        let sheet = th::xy_sheet("sq-near-0", mode, &[1.0], &[vec![th::nums(&cells)]]);
+        let out = delta(&sheet, Op::Preset(MathTransformPreset::Square)).unwrap();
+        let row = &th::as_xy(&out.data_sheet).data_sets[0].cells[0];
+        assert_eq!(row[1].value, CellValue::Empty, "{mode:?} spread must be blanked");
+        if mode == SubcolumnMode::MeanLowHigh {
+            assert_eq!(row[2].value, CellValue::Empty, "MeanLowHigh high offset must be blanked");
+        }
+        assert!(out.warnings.iter().any(|w| w.contains("stationary turning point")), "{mode:?}: {:?}", out.warnings);
+    }
+
+    // UserExpression with interior pole, endpoint pole, sign-flip pole, even-order pole, and turning point.
+    for (expr, cells, expected_reason) in [
+        ("1/Y", [1.0, 2.0, 5.0], "discontinuity"),
+        ("1/Y", [1.0, 1.0, 5.0], "discontinuity"),
+        ("1/(Y - 0.37)", [1.0, 1.0, 5.0], "discontinuity"),
+        ("1/(Y - 0.37)^2", [1.0, 1.0, 5.0], "discontinuity"),
+        ("Y^2", [1e-16, 1.0, 5.0], "stationary turning point"),
+    ] {
+        let sheet = th::xy_sheet("ue-deg", SubcolumnMode::MeanSdN, &[1.0], &[vec![th::nums(&cells)]]);
+        let out = delta(&sheet, Op::UserExpression(String::from(expr))).unwrap();
+        let row = &th::as_xy(&out.data_sheet).data_sets[0].cells[0];
+        assert_eq!(row[1].value, CellValue::Empty, "expr={expr} must blank spread");
+        assert!(out.warnings.iter().any(|w| w.contains(expected_reason)), "expr={expr}: {:?}", out.warnings);
+    }
+
+    // Smooth monotonic UserExpression clear of its pole must still propagate finite-difference slope.
+    let clear = th::xy_sheet("ue-ok", SubcolumnMode::MeanSdN, &[1.0], &[vec![th::nums(&[2.0, 0.5, 5.0])]]);
+    let out_ok = delta(&clear, Op::UserExpression(String::from("1/Y"))).unwrap();
+    assert!(out_ok.warnings.is_empty(), "{:?}", out_ok.warnings);
+    th::assert_close(th::num(&th::as_xy(&out_ok.data_sheet).data_sets[0].cells[0][1]), 0.125, 1e-10);
+}

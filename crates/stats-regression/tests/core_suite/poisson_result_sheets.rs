@@ -357,3 +357,46 @@ fn issue_647_poisson_rare_design_converges_when_mle_exists() {
     assert!(multiple_poisson_regression(&xm1, &[0.0, f64::NAN, 1.0, 0.0], &["I".into(), "X".into()], false, conf).is_err());
     assert!(multiple_poisson_regression(&xm1, &[0.0, f64::INFINITY, 1.0, 0.0], &["I".into(), "X".into()], false, conf).is_err());
 }
+
+#[test]
+fn quasipoisson_constant_positive_counts_omits_zero_width_ci_and_fake_p() {
+    use curvebook_doc::{GlmDispersionMode, GlmFamily, GlmSpec};
+
+    let xs = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    let ys = [5.0; 8];
+    let mut mv = MultipleVariablesTable::new(2, xs.len()).unwrap();
+    mv.variables[0].title = String::from("Y");
+    mv.variables[1].title = String::from("X");
+    for i in 0..xs.len() {
+        mv.variables[0].cells[i] = Cell::number(ys[i]);
+        mv.variables[1].cells[i] = Cell::number(xs[i]);
+    }
+    let sh = DataSheet::new(SheetId::new("qp-const5"), "QP Const 5", TableArchetype::MultipleVariables(mv)).unwrap();
+    let rs = run_analysis(
+        &sh,
+        &AnalysisSpec::new(
+            SheetId::new("qp-const5-res"),
+            sh.id.clone(),
+            AnalysisKind::GeneralizedLinearModel(GlmSpec {
+                family: GlmFamily::Poisson,
+                response_column: 0,
+                predictor_columns: vec![1],
+                dispersion_mode: GlmDispersionMode::QuasiPoisson,
+                ..Default::default()
+            }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(scalar_val(&rs, "Pearson dispersion"), Some(0.0));
+    assert!(scalar_val(&rs, "QAIC").is_none());
+    assert!(scalar_val(&rs, "QAICc").is_none());
+    let params = tab_by_id(&rs, "glm-poisson-params").expect("params tab");
+    for row in &params.rows {
+        assert_eq!(row[1], ResultCell::Empty, "SE must be Empty when phi == 0");
+        assert_eq!(row[2], ResultCell::Empty, "t must be Empty when phi == 0");
+        assert_eq!(row[3], ResultCell::Empty, "P must be Empty when phi == 0");
+        assert_eq!(row[5], ResultCell::Empty, "RR CI must be Empty when phi == 0");
+    }
+    assert!(params.footnotes.iter().any(|f| f.contains("zero") && f.contains("unavailable")));
+}

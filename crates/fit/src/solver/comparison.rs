@@ -12,11 +12,12 @@ use curvebook_doc::{
     FitFlagRules, FitMethod, ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, OutlierHandling, ParameterRule, ParameterScope,
     RelationalConstraintOp, ReplicateFitMode, WeightingScheme,
 };
+use curvebook_math::sum::NeumaierSum;
 
 use crate::diagnostics::{compare_models_aicc, compare_models_f_test, compare_models_lrt, compare_models_lrt_deviance, compute_information_criteria};
 use crate::solver::fit::{fit_nonlinear, fit_nonlinear_cancellable, preprocess_datasets};
 use crate::solver::identifiability::is_fit_well_defined;
-use crate::solver::inference::{compare_poisson_aicc, information_criteria_from_poisson_ll};
+use crate::solver::inference::{compare_poisson_aicc, fit_is_zero_or_dust_ss, information_criteria_from_poisson_ll};
 use crate::solver::layout::{check_fit_abort, find_param_index, find_rule_for_param, find_rule_for_param_mut};
 use crate::solver::results::{InferenceAvailability, ModelComparisonOutcome, ModelComparisonResult, NonlinearFitResult, SolverConfig};
 use curvebook_fit_models::error::{FitError, FitStatus};
@@ -293,17 +294,26 @@ fn compare_validated_pair(
     if config.withholds_likelihood_criteria_in_predicted_y_irls() || fit_a.is_predicted_y_irls_withheld() || fit_b.is_predicted_y_irls_withheld() {
         return Err(predicted_y_irls_fit_error(method));
     }
+    let both_dust = fit_is_zero_or_dust_ss(fit_a) && fit_is_zero_or_dust_ss(fit_b);
+    let eff_ss = |fit: &NonlinearFitResult| if both_dust { 0.0 } else { fit.weighted_ss };
+    let map_ss_err = |err: FitError| match err {
+        FitError::InvalidParameter { name: "ss", reason } => FitError::InvalidParameter { name: "comparison", reason },
+        other => other,
+    };
     match method {
         ModelComparisonMethod::ExtraSumOfSquaresF => {
             let Some(rel) = nesting else {
                 return Err(non_nested_fit_error(method, &fit_a.equation_id, &fit_b.equation_id));
             };
             let (null_fit, complex_fit) = resolve_nested_roles_for_relation(fit_a, fit_b, rel)?;
-            ensure_nested_ss_order(null_fit, complex_fit)?;
+            let (ss_null, ss_complex) = (eff_ss(null_fit), eff_ss(complex_fit));
+            if !both_dust {
+                ensure_nested_ss_order(null_fit, complex_fit)?;
+            }
             Ok(ModelComparisonOutcome::ExtraSumOfSquaresF(compare_models_f_test(
-                null_fit.weighted_ss,
+                ss_null,
                 null_fit.df,
-                complex_fit.weighted_ss,
+                ss_complex,
                 complex_fit.df,
                 config.confidence.alpha(),
             )?))
@@ -314,7 +324,13 @@ fn compare_validated_pair(
                 let aicc_b = fit_b.aic_c.ok_or_else(|| FitError::InsufficientData { required: fit_b.k_free + 2, actual: fit_b.n_obs })?;
                 Ok(ModelComparisonOutcome::Aicc(compare_poisson_aicc(aicc_a, aicc_b)?))
             } else {
-                Ok(ModelComparisonOutcome::Aicc(compare_models_aicc(fit_a.weighted_ss, fit_a.k_free, fit_b.weighted_ss, fit_b.k_free, fit_a.n_obs)?))
+                let (ss_a, ss_b) = (eff_ss(fit_a), eff_ss(fit_b));
+                if (ss_a == 0.0 || ss_b == 0.0)
+                    && let (Some(a), Some(b)) = (fit_a.aic_c, fit_b.aic_c)
+                {
+                    return Ok(ModelComparisonOutcome::Aicc(compare_poisson_aicc(a, b)?));
+                }
+                Ok(ModelComparisonOutcome::Aicc(compare_models_aicc(ss_a, fit_a.k_free, ss_b, fit_b.k_free, fit_a.n_obs).map_err(map_ss_err)?))
             }
         }
         ModelComparisonMethod::LikelihoodRatioTest => {
@@ -322,18 +338,15 @@ fn compare_validated_pair(
                 return Err(non_nested_fit_error(method, &fit_a.equation_id, &fit_b.equation_id));
             };
             let (null_fit, complex_fit) = resolve_nested_roles_for_relation(fit_a, fit_b, rel)?;
-            ensure_nested_ss_order(null_fit, complex_fit)?;
             let res = if config.method == FitMethod::PoissonDeviance {
+                ensure_nested_ss_order(null_fit, complex_fit)?;
                 compare_models_lrt_deviance(null_fit.weighted_ss, null_fit.df, complex_fit.weighted_ss, complex_fit.df, config.confidence.alpha())?
             } else {
-                compare_models_lrt(
-                    null_fit.weighted_ss,
-                    null_fit.df,
-                    complex_fit.weighted_ss,
-                    complex_fit.df,
-                    fit_a.n_obs,
-                    config.confidence.alpha(),
-                )?
+                let (ss_null, ss_complex) = (eff_ss(null_fit), eff_ss(complex_fit));
+                if !both_dust {
+                    ensure_nested_ss_order(null_fit, complex_fit)?;
+                }
+                compare_models_lrt(ss_null, null_fit.df, ss_complex, complex_fit.df, fit_a.n_obs, config.confidence.alpha()).map_err(map_ss_err)?
             };
             Ok(ModelComparisonOutcome::LikelihoodRatioTest(res))
         }
@@ -962,15 +975,18 @@ impl ParametricModel for HorizontalLineModel {
     }
 
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
-        let mut sum = 0.0_f64;
-        let mut count = 0_usize;
-        for pt in points {
-            if pt.y.is_finite() {
-                sum += pt.y;
-                count += 1;
-            }
+        let finite_ys: Vec<f64> = points.iter().map(|pt| pt.y).filter(|y| y.is_finite()).collect();
+        if finite_ys.is_empty() {
+            return vec![0.0];
         }
-        vec![if count > 0 { sum / (count as f64) } else { 0.0 }]
+        if curvebook_math::varies_only_by_rounding(&finite_ys) {
+            return vec![finite_ys.first().copied().unwrap_or(0.0)];
+        }
+        let mut sum = NeumaierSum::new();
+        for &y in &finite_ys {
+            sum.add(y);
+        }
+        vec![sum.total() / (finite_ys.len() as f64)]
     }
 }
 
@@ -1163,7 +1179,8 @@ pub(super) fn classify_vs_horizontal(
         _ => None,
     };
 
-    let primary_no_better = primary_ss >= horiz_fit.weighted_ss - 1e-12 * horiz_fit.weighted_ss.abs();
+    let primary_no_better =
+        primary_ss >= horiz_fit.weighted_ss - 1e-12 * horiz_fit.weighted_ss.abs() || (!is_poisson && fit_is_zero_or_dust_ss(horiz_fit));
 
     let (f_statistic, p_value) = if horiz_fit.df > primary_df {
         if primary_no_better {

@@ -40,7 +40,9 @@ pub fn sample_curve(model: &FittedCurveModel, x_min: f64, x_max: f64, segment_co
         } else if i + 1 == segment_count {
             x_max
         } else {
-            x_min + (x_max - x_min) * ((i as f64) / denom)
+            let frac = (i as f64) / denom;
+            let span = x_max - x_min;
+            if span.is_finite() { x_min + span * frac } else { (1.0 - frac) * x_min + frac * x_max }
         };
         let y = model.eval(x);
         if !y.is_finite() {

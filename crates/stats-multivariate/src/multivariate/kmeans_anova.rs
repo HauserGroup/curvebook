@@ -5,9 +5,22 @@
 //!   summaries; note that *F* statistics computed on data-derived clusters are descriptive rather
 //!   than valid post-selection null hypothesis tests — see Gao, Bien & Witten 2024, *JASA*).
 
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::f_sf;
+use curvebook_math::sum::{SummaryMoments, varies_only_by_rounding};
 use curvebook_stats_core::error::StatsError;
 use serde::{Deserialize, Serialize};
+
+fn pow2_scale_for_max(max_abs: f64) -> (f64, f64) {
+    if !max_abs.is_finite() || max_abs <= 0.0 || (1.0e-120..=1.0e120).contains(&max_abs) {
+        return (1.0, 1.0);
+    }
+    let exp_bits = ((max_abs.to_bits() >> 52) & 0x7ff) as i32;
+    let unbiased = (exp_bits - 1023).clamp_or_lo(-900, 900);
+    let scale = f64::from_bits(((unbiased + 1023) as u64) << 52);
+    let inv_scale = f64::from_bits(((-unbiased + 1023) as u64) << 52);
+    (scale, inv_scale)
+}
 
 /// Per-feature one-way ANOVA summary across *k*-means clusters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -82,39 +95,47 @@ pub fn kmeans_feature_anova(
     let df_b = (k - 1) as f64;
     let df_w = (n - k) as f64;
     let mut out = Vec::with_capacity(p);
+    let mut col = vec![0.0_f64; n];
     for (j, label) in var_labels.iter().enumerate() {
-        let (mut grand_sum, mut col_min, mut col_max) = (0.0_f64, f64::INFINITY, f64::NEG_INFINITY);
-        let mut c_sums = vec![0.0_f64; k];
-        let mut c_counts = vec![0_usize; k];
         for (i, row) in rows.iter().enumerate() {
-            let v = row[j];
-            col_min = col_min.min(v);
-            col_max = col_max.max(v);
-            grand_sum += v;
-            c_sums[assignments[i]] += v;
-            c_counts[assignments[i]] += 1;
+            col[i] = row[j];
         }
-        let grand_mean = grand_sum / (n as f64);
-        let c_means: Vec<f64> = c_sums.iter().zip(c_counts.iter()).map(|(&s, &cnt)| if cnt > 0 { s / (cnt as f64) } else { grand_mean }).collect();
-        let data_scale = col_min.abs().max(col_max.abs()).max(1.0);
-        let ss_tol = (n as f64) * (16.0 * f64::EPSILON * data_scale).powi(2);
-        let (ss_b, ss_w) = if col_min == col_max {
-            (0.0, 0.0)
+        let (ss_b, ss_w, ms_b, ms_w, f_val, p_val, r2) = if varies_only_by_rounding(&col) {
+            (0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
         } else {
-            let b: f64 = c_means.iter().zip(c_counts.iter()).map(|(&m, &cnt)| (cnt as f64) * (m - grand_mean).powi(2)).sum();
-            let w: f64 = rows.iter().zip(assignments.iter()).map(|(row, &c)| (row[j] - c_means[c]).powi(2)).sum();
-            if b <= ss_tol && w <= ss_tol { (0.0, 0.0) } else { (b, w) }
+            let grand_mean = SummaryMoments::from_slice(&col)?.mean;
+            let max_dev = col.iter().map(|&v| (v - grand_mean).abs()).fold(0.0_f64, f64::max);
+            if max_dev == 0.0 || !max_dev.is_finite() {
+                (0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+            } else {
+                let (scale, inv_scale) = pow2_scale_for_max(max_dev);
+                let mut c_sums = vec![0.0_f64; k];
+                let mut c_counts = vec![0_usize; k];
+                for (&v, &c) in col.iter().zip(assignments.iter()) {
+                    c_sums[c] += (v - grand_mean) * inv_scale;
+                    c_counts[c] += 1;
+                }
+                let c_means: Vec<f64> = c_sums.iter().zip(c_counts.iter()).map(|(&s, &cnt)| if cnt > 0 { s / (cnt as f64) } else { 0.0 }).collect();
+                let b_raw: f64 = c_means.iter().zip(c_counts.iter()).map(|(&m, &cnt)| (cnt as f64) * m * m).sum();
+                let w_raw: f64 = col.iter().zip(assignments.iter()).map(|(&v, &c)| ((v - grand_mean) * inv_scale - c_means[c]).powi(2)).sum();
+                let max_u = max_dev * inv_scale;
+                let ss_tol_u = (n as f64) * (16.0 * f64::EPSILON * max_u).powi(2);
+                let (b_u, w_u) = if b_raw <= ss_tol_u && w_raw <= ss_tol_u { (0.0, 0.0) } else { (b_raw, w_raw) };
+                let (ms_b_u, ms_w_u) = (b_u / df_b, w_u / df_w);
+                let (f_val, p_val, r2) = if ms_w_u > 0.0 {
+                    let f = ms_b_u / ms_w_u;
+                    let r2 = if b_u + w_u > 0.0 { b_u / (b_u + w_u) } else { 0.0 };
+                    (f, f_sf(f, df_b, df_w)?, r2)
+                } else if ms_b_u > 0.0 {
+                    // Zero within-cluster variance across distinct cluster means: F is undefined
+                    // rather than emitting F = +Inf, P = 0, R^2 = 1.
+                    (f64::NAN, f64::NAN, f64::NAN)
+                } else {
+                    (0.0, 1.0, 0.0)
+                };
+                ((b_u * scale) * scale, (w_u * scale) * scale, (ms_b_u * scale) * scale, (ms_w_u * scale) * scale, f_val, p_val, r2)
+            }
         };
-        let (ms_b, ms_w) = (ss_b / df_b, ss_w / df_w);
-        let (f_val, p_val) = if ms_w > 0.0 {
-            let f = ms_b / ms_w;
-            (f, f_sf(f, df_b, df_w)?)
-        } else if ms_b > 0.0 {
-            (f64::INFINITY, 0.0)
-        } else {
-            (0.0, 1.0)
-        };
-        let r2 = if ss_b + ss_w > 0.0 { ss_b / (ss_b + ss_w) } else { 0.0 };
         out.push(KMeansFeatureAnovaRow {
             variable: label.clone(),
             ss_between: ss_b,

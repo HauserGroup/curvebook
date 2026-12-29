@@ -6,6 +6,7 @@ use curvebook_doc::{
 use curvebook_math::dist::student_t_two_sided_p;
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::sum::SummaryMoments;
+use curvebook_math::varies_only_by_rounding;
 
 use super::super::pca::{compute_pca_extra_matrices, select_pca_retained_components};
 use super::super::types::PcaResult;
@@ -16,6 +17,17 @@ use curvebook_stats_core::common::{
 };
 use curvebook_stats_core::error::{CancellableStatsError, StatsError};
 use curvebook_stats_regression::regression::multiple_linear_regression;
+
+fn squared_unit_cell(v: f64, overflowed: &mut bool) -> ResultCell {
+    if v.is_finite() {
+        num_cell(v)
+    } else if v.is_infinite() {
+        *overflowed = true;
+        ResultCell::Text(String::from("Exceeds f64 range"))
+    } else {
+        ResultCell::Empty
+    }
+}
 
 fn append_pca_extra_matrix_tabs(
     out: &mut ResultSheet,
@@ -35,15 +47,23 @@ fn append_pca_extra_matrix_tabs(
         obs_labels.to_vec(),
         scaled_rows,
     ));
-    let cov_rows: Vec<Vec<ResultCell>> = extra.cov_or_corr.iter().map(|r| r.iter().map(|&v| num_cell(v)).collect()).collect();
-    out.tabs.push(build_tab(
+    let mut cov_overflow = false;
+    let cov_rows: Vec<Vec<ResultCell>> =
+        extra.cov_or_corr.iter().map(|r| r.iter().map(|&v| squared_unit_cell(v, &mut cov_overflow)).collect()).collect();
+    let mut cov_tab = build_tab(
         "pca-cov-corr-matrix",
         if pca.standardized { "PCA correlation matrix" } else { "PCA covariance matrix" },
         ResultTabKind::CovarianceMatrix,
         var_labels.to_vec(),
         var_labels.to_vec(),
         cov_rows,
-    ));
+    );
+    if cov_overflow {
+        cov_tab.footnotes.push(String::from(
+            "One or more squared-unit covariance entries exceed IEEE-754 f64::MAX (~1.8e308); loadings, variance proportions, scores, and squared cosines remain exact.",
+        ));
+    }
+    out.tabs.push(cov_tab);
     let cos2_rows: Vec<Vec<ResultCell>> = extra.variable_cos2.iter().map(|r| r.iter().map(|&v| num_cell(v)).collect()).collect();
     out.tabs.push(build_tab(
         "pca-squared-cosines",
@@ -129,15 +149,32 @@ fn append_pca_outputs(
     }
     let mut pc_labels = Vec::with_capacity(pca.eigenvalues.len());
     let mut scree_rows = Vec::with_capacity(pca.eigenvalues.len());
+    let mut eig_overflow = false;
     for (idx, &ev) in pca.eigenvalues.iter().enumerate() {
         pc_labels.push(format!("PC{}", idx + 1));
-        let mut r = vec![num_cell(ev), num_cell(100.0 * pca.variance_proportion[idx]), num_cell(100.0 * pca.cumulative_proportion[idx])];
+        let mut r = vec![
+            squared_unit_cell(ev, &mut eig_overflow),
+            num_cell(100.0 * pca.variance_proportion[idx]),
+            num_cell(100.0 * pca.cumulative_proportion[idx]),
+        ];
         if let Some(pa) = &pca.parallel_analysis_thresholds {
-            r.push(opt_num_cell(pa.get(idx).copied()));
+            r.push(pa.get(idx).copied().map_or(ResultCell::Empty, |v| squared_unit_cell(v, &mut eig_overflow)));
         }
         scree_rows.push(r);
     }
-    out.tabs.push(build_tab("pca-eigenvalues", "PCA eigenvalues & scree", ResultTabKind::MainSummary, headers, pc_labels.clone(), scree_rows));
+    let mut scree_tab = build_tab("pca-eigenvalues", "PCA eigenvalues & scree", ResultTabKind::MainSummary, headers, pc_labels.clone(), scree_rows);
+    if eig_overflow {
+        scree_tab.footnotes.push(String::from(
+            "Raw squared-unit eigenvalues exceed IEEE-754 f64::MAX (~1.8e308); variance proportions, cumulative variance, loadings, scores, Kaiser count, and parallel analysis retention count remain exact.",
+        ));
+        out.checklist.push(checklist_item(
+            "Squared-unit PCA scale overflow",
+            ChecklistStatus::Warn,
+            Some(String::from("Eigenvalues exceed f64::MAX (~1.8e308)")),
+            "Unstandardized input magnitudes exceed ~1e154 so squared-unit eigenvalues/covariances overflow IEEE-754 f64; scale-invariant variance proportions, loadings, and retention counts were computed on power-of-two scaled coordinates.",
+        ));
+    }
+    out.tabs.push(scree_tab);
 
     let load_rows: Vec<Vec<ResultCell>> = pca.loadings.iter().map(|r| r.iter().map(|&v| num_cell(v)).collect()).collect();
     out.tabs.push(build_tab("pca-loadings", "PCA component loadings", ResultTabKind::ParametersAndConfidenceIntervals, pc_labels, labels, load_rows));
@@ -247,7 +284,7 @@ pub(super) fn run_pcr_branch(
     }
     let y_moments = SummaryMoments::from_slice(&y)?;
     let y_sd = y_moments.sample_sd().unwrap_or(0.0);
-    if !y_sd.is_finite() || y_sd <= 0.0 {
+    if varies_only_by_rounding(&y) || !y_sd.is_finite() || y_sd <= 0.0 {
         return Err(StatsError::ZeroVariance { context: "PCR outcome column" }.into());
     }
 
@@ -338,7 +375,8 @@ pub(super) fn run_pcr_branch(
         let se = var_est.sqrt();
         let t_stat = if se > 0.0 { est / se } else { f64::NAN };
         let p_val = if t_stat.is_finite() && df_res > 0.0 { student_t_two_sided_p(t_stat, df_res)? } else { f64::NAN };
-        let ci = if se.is_finite() && t_crit.is_finite() { finite_ci_cell(est - t_crit * se, est + t_crit * se) } else { ResultCell::Empty };
+        let ci =
+            if se.is_finite() && se > 0.0 && t_crit.is_finite() { finite_ci_cell(est - t_crit * se, est + t_crit * se) } else { ResultCell::Empty };
         back_rows.push(vec![num_cell(est), num_cell(se), num_cell(t_stat), p_cell_at_alpha(p_val, p_fmt, alpha), ci]);
     }
 
@@ -410,12 +448,13 @@ pub(super) fn run_pcr_branch(
         .terms
         .iter()
         .map(|t| {
+            let ci_cell = if t.se.is_finite() && t.se > 0.0 { finite_ci_cell(t.ci.0, t.ci.1) } else { ResultCell::Empty };
             vec![
                 num_cell(t.estimate),
                 num_cell(t.se),
                 num_cell(t.t_statistic),
                 p_cell_at_alpha(t.p_value, p_fmt, alpha),
-                finite_ci_cell(t.ci.0, t.ci.1),
+                ci_cell,
                 opt_num_cell(t.vif),
             ]
         })

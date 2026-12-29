@@ -14,6 +14,7 @@ use curvebook_doc::{
     ObservationAccountingKind, PassingBablokSpec, ResultSheet, ResultTabKind, SubcolumnMode, TableArchetype, XColumnMode,
 };
 use curvebook_math::dist::norm_two_sided_isf;
+use curvebook_math::sum::varies_only_by_rounding;
 use curvebook_math::{ConfidenceLevel, SafeClamp};
 use serde::{Deserialize, Serialize};
 
@@ -181,6 +182,14 @@ pub fn passing_bablok_regression_cancellable(
     let n = x.len();
     if n < 3 {
         return Err(StatsError::InsufficientSampleSize { context: "Passing-Bablok regression", required: 3, actual: n }.into());
+    }
+    // Passing & Bablok (1983) is symmetric in X and Y; constant (or 1-ULP-constant) values on
+    // either method make the method-comparison slope and rank CIs degenerate.
+    if varies_only_by_rounding(x) {
+        return Err(StatsError::ZeroVariance { context: "Passing-Bablok X values" }.into());
+    }
+    if varies_only_by_rounding(y) {
+        return Err(StatsError::ZeroVariance { context: "Passing-Bablok Y values" }.into());
     }
     let max_pairs = n.saturating_mul(n.saturating_sub(1)) / 2;
     if max_pairs > PASSING_BABLOK_MAX_PAIRS {

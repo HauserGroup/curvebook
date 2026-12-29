@@ -9,11 +9,10 @@
 use curvebook_doc::{MixedModelDfMethod, RemlZeroVariancePolicy};
 use curvebook_math::dist::chi2_sf;
 use curvebook_math::linalg::DenseMatrix;
-use curvebook_math::sum::SummaryMoments;
 
 use super::{
-    OwnedRemlFisherMats, REML_LOG1P_TAU_MAX, RemlContrastCore, RemlFisherQ, RiProfileEval, eval_reml_wald_terms_for_df, reml_aic_bic,
-    ri_build_fisher_mats, ri_eval_profile, ri_precompute_clusters, scale_dense,
+    OwnedRemlFisherMats, REML_LOG1P_TAU_MAX, RemlContrastCore, RemlFisherQ, RiProfileEval, build_zero_variance_reml_terms,
+    eval_reml_wald_terms_for_df, prepare_reml_y, reml_aic_bic, ri_build_fisher_mats, ri_eval_profile, ri_precompute_clusters, scale_dense,
 };
 use crate::reml_unstructured::unstructured_reduce_design;
 use crate::results::MixedRemlResult;
@@ -97,13 +96,31 @@ pub(crate) fn fit_random_intercept_reml_with_policy_and_core(
         return Err(StatsError::InsufficientSampleSize { context: "REML mixed model", required: p_eff + 1, actual: n });
     }
     let n_minus_p = (n - p_eff) as f64;
-    let y_moments = SummaryMoments::from_slice(y)?;
-    let (y_s, y_m2) = y_moments.scaled_m2();
-    let y_scale_raw = y_s * (y_m2 / (n as f64)).sqrt();
-    let y_scale = if y_scale_raw.is_finite() && y_scale_raw > 0.0 { y_scale_raw } else { 1.0 };
-    let y_scaled: Vec<f64> = y.iter().map(|&v| v / y_scale).collect();
-
-    let clusters = ri_precompute_clusters(&x_red, &y_scaled, cluster_ids);
+    let prep_y = prepare_reml_y(&x_red, y, &reduced_terms)?;
+    if prep_y.is_zero_variance {
+        let ((fixed_terms, satterthwaite_df, kenward_roger_df), core) =
+            build_zero_variance_reml_terms(&x_red, &prep_y, &reduced_terms, col_map, n_minus_p, df_method)?;
+        return Ok((
+            MixedRemlResult {
+                sigma2_random: 0.0,
+                sigma2_error: 0.0,
+                icc: 0.0,
+                reml_log_lik: f64::NAN,
+                aic: f64::NAN,
+                bic: f64::NAN,
+                lrt_random_chi2: 0.0,
+                lrt_random_p: 1.0,
+                fixed_terms,
+                satterthwaite_df,
+                kenward_roger_df,
+                converged: true,
+                at_boundary: true,
+            },
+            core,
+        ));
+    }
+    let y_scale = prep_y.y_scale;
+    let clusters = ri_precompute_clusters(&x_red, &prep_y.y_scaled, cluster_ids);
     let eval_u = |u: f64| -> Result<(f64, RiProfileEval), StatsError> {
         let tau = u.exp_m1().max(0.0);
         let ev = ri_eval_profile(&clusters, p_eff, n_minus_p, tau, false)?;
@@ -264,6 +281,9 @@ pub(crate) fn fit_random_intercept_reml_with_policy_and_core(
         eval_reml_wald_terms_for_df(&phi_scaled, &beta_scaled, sigma2_e_scaled, &fisher, &reduced_terms, n_minus_p, df_method)?;
     core.y_scale = y_scale;
     core.col_map = col_map;
+    if prep_y.y_shift != 0.0 {
+        core.restore_intercept(prep_y.y_shift);
+    }
 
     let sigma2_e = (sigma2_e_scaled * y_scale) * y_scale;
     let sigma2_u = tau_hat * sigma2_e;

@@ -74,6 +74,22 @@ pub struct Violation {
     pub detail: String,
 }
 
+/// Strictly tracked deferred finding whose fix conflicts with a pinned legacy test
+/// (per `GOAL.md`: never weaken existing tests without explicit user sign-off).
+///
+/// `Report::finish_with_expected` enforces strict 1-to-1 accounting:
+/// - Any unexpected violation fails the test immediately.
+/// - Any expected entry whose observed count differs from `expected_count` (including 0 when
+///   fixed!) fails the test immediately so carve-outs can never silently rot.
+#[derive(Debug, Clone, Copy)]
+pub struct ExpectedFinding {
+    pub id: &'static str,
+    pub kind: ViolationKind,
+    pub case: &'static str,
+    pub expected_count: usize,
+    pub pinned_by: &'static str,
+}
+
 #[derive(Debug, Default)]
 pub struct Report {
     pub violations: Vec<Violation>,
@@ -85,29 +101,81 @@ impl Report {
     }
 
     pub fn format_summary(&self, suite_name: &str) -> String {
-        let mut by_kind: BTreeMap<ViolationKind, Vec<&Violation>> = BTreeMap::new();
-        for v in &self.violations {
-            by_kind.entry(v.kind).or_default().push(v);
-        }
-        let mut out =
-            format!("\n=== degenerate_data_guard::{suite_name}: {} violation(s) across {} category(ies) ===\n", self.violations.len(), by_kind.len());
-        for (kind, items) in by_kind {
-            out.push_str(&format!("\n[{}] ({} occurrence(s)):\n", kind.tag(), items.len()));
-            for item in items {
-                out.push_str(&format!("  - {} :: {}\n", item.case, item.detail));
-            }
-        }
-        out
+        format_violation_list(suite_name, &self.violations)
     }
 
     #[track_caller]
     pub fn finish(self, suite_name: &str) {
-        if !self.violations.is_empty() {
-            let summary = self.format_summary(suite_name);
-            eprintln!("{summary}");
-            panic!("{summary}");
+        self.finish_with_expected(suite_name, &[]);
+    }
+
+    #[track_caller]
+    pub fn finish_with_expected(self, suite_name: &str, expected: &[ExpectedFinding]) {
+        let mut matched_counts = vec![0usize; expected.len()];
+        let mut unexpected: Vec<Violation> = Vec::new();
+        for v in self.violations {
+            if let Some(idx) = expected.iter().position(|e| e.kind == v.kind && e.case == v.case) {
+                matched_counts[idx] += 1;
+            } else {
+                unexpected.push(v);
+            }
+        }
+
+        let mut mismatches: Vec<String> = Vec::new();
+        for (e, &seen) in expected.iter().zip(&matched_counts) {
+            if seen != e.expected_count {
+                mismatches.push(format!(
+                    "  - [{}] {} :: {} — expected {} occurrence(s), observed {} (pinned by: {})",
+                    e.id,
+                    e.kind.tag(),
+                    e.case,
+                    e.expected_count,
+                    seen,
+                    e.pinned_by
+                ));
+            }
+        }
+
+        if !unexpected.is_empty() || !mismatches.is_empty() {
+            let mut msg = String::new();
+            if !unexpected.is_empty() {
+                msg.push_str(&format_violation_list(suite_name, &unexpected));
+            }
+            if !mismatches.is_empty() {
+                msg.push_str(&format!(
+                    "\n=== degenerate_data_guard::{suite_name}: {} stale/mismatched ExpectedFinding(s) ===\n{}\n",
+                    mismatches.len(),
+                    mismatches.join("\n")
+                ));
+            }
+            eprintln!("{msg}");
+            panic!("{msg}");
+        }
+
+        if !expected.is_empty() {
+            let total: usize = matched_counts.iter().sum();
+            eprintln!(
+                "[degenerate_data_guard::{suite_name}] PASS (strict expected findings verified: {total} occurrence(s) across {} entry/entries)",
+                expected.len()
+            );
         }
     }
+}
+
+fn format_violation_list(suite_name: &str, violations: &[Violation]) -> String {
+    let mut by_kind: BTreeMap<ViolationKind, Vec<&Violation>> = BTreeMap::new();
+    for v in violations {
+        by_kind.entry(v.kind).or_default().push(v);
+    }
+    let mut out =
+        format!("\n=== degenerate_data_guard::{suite_name}: {} violation(s) across {} category(ies) ===\n", violations.len(), by_kind.len());
+    for (kind, items) in by_kind {
+        out.push_str(&format!("\n[{}] ({} occurrence(s)):\n", kind.tag(), items.len()));
+        for item in items {
+            out.push_str(&format!("  - {} :: {}\n", item.case, item.detail));
+        }
+    }
+    out
 }
 
 /// Options controlling which degenerate-data invariants apply to a particular `ResultSheet`.

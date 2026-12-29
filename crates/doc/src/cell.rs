@@ -909,6 +909,9 @@ impl SubcolumnMode {
         match self {
             Self::Single | Self::RawReplicates(_) => None,
             Self::MeanSd | Self::MeanSem | Self::MeanSdN | Self::MeanSemN => {
+                if matches!(self, Self::MeanSdN | Self::MeanSemN) && subcells.get(2).and_then(Cell::active_number).is_some_and(|n| n < 2.0) {
+                    return None;
+                }
                 let d = subcells.get(1)?.active_number()?;
                 if !d.is_finite() || d < 0.0 {
                     return None;
@@ -918,6 +921,9 @@ impl SubcolumnMode {
                 (lower.is_finite() && upper.is_finite()).then_some(ExplicitErrorBounds { center, lower, upper })
             }
             Self::MeanCvN => {
+                if subcells.get(2).and_then(Cell::active_number).is_some_and(|n| n < 2.0) {
+                    return None;
+                }
                 let cv = subcells.get(1)?.active_number()?;
                 if !cv.is_finite() || cv < 0.0 || center == 0.0 {
                     return None;
@@ -944,7 +950,7 @@ impl SubcolumnMode {
                     return None;
                 }
                 let (lower, upper) = if low <= high { (low, high) } else { (high, low) };
-                Some(ExplicitErrorBounds { center, lower, upper })
+                (lower <= center && center <= upper).then_some(ExplicitErrorBounds { center, lower, upper })
             }
         }
     }
@@ -1124,6 +1130,33 @@ mod parse_import_number_tests {
         {
             assert!(!is_leading_zero_integer_token(no, false), "expected false for {no:?}");
             assert!(!is_leading_zero_integer_token(no, true), "expected false (strip_asterisk) for {no:?}");
+        }
+    }
+
+    #[test]
+    fn explicit_bounds_rejects_n_lt_2_and_center_outside_limits() {
+        use super::{Cell, ExplicitErrorBounds, SubcolumnMode};
+
+        // Parametric N < 2 modes must not expose an error interval.
+        for mode in [SubcolumnMode::MeanSdN, SubcolumnMode::MeanSemN, SubcolumnMode::MeanCvN] {
+            let n1 = [Cell::number(10.0), Cell::number(2.0), Cell::number(1.0)];
+            assert_eq!(mode.explicit_bounds(&n1), None, "{mode:?} with N=1 must return None");
+            let n2 = [Cell::number(10.0), Cell::number(2.0), Cell::number(2.0)];
+            assert!(mode.explicit_bounds(&n2).is_some(), "{mode:?} with N=2 must return Some");
+        }
+
+        // UpperLowerLimits and MedianIqr must require lower <= center <= upper.
+        for mode in [SubcolumnMode::UpperLowerLimits, SubcolumnMode::MedianIqr] {
+            assert_eq!(mode.explicit_bounds(&[Cell::number(5.0), Cell::number(8.0), Cell::number(12.0)]), None, "{mode:?} center < lower");
+            assert_eq!(mode.explicit_bounds(&[Cell::number(15.0), Cell::number(8.0), Cell::number(12.0)]), None, "{mode:?} center > upper");
+            assert_eq!(
+                mode.explicit_bounds(&[Cell::number(8.0), Cell::number(8.0), Cell::number(12.0)]),
+                Some(ExplicitErrorBounds { center: 8.0, lower: 8.0, upper: 12.0 })
+            );
+            assert_eq!(
+                mode.explicit_bounds(&[Cell::number(12.0), Cell::number(8.0), Cell::number(12.0)]),
+                Some(ExplicitErrorBounds { center: 12.0, lower: 8.0, upper: 12.0 })
+            );
         }
     }
 }

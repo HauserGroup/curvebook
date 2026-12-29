@@ -16,12 +16,12 @@
 use curvebook_doc::MixedModelDfMethod;
 use curvebook_math::SafeClamp;
 use curvebook_math::linalg::{Cholesky, DenseMatrix, cholesky, qr_col_pivoted, svd, sym_eigen};
-use curvebook_math::sum::{SummaryMoments, scaled_norm2};
+use curvebook_math::sum::scaled_norm2;
 
 use crate::factorial::checked_dense_vec;
 use crate::reml::{
-    LongitudinalRemlInput, OwnedRemlFisherMats, RemlContrastCore, RemlFisherQ, RemlTermContrast, eval_reml_wald_terms_for_df, invert_reml_info,
-    reml_aic_bic, scale_dense, symmetrize_dense, trace_product,
+    LongitudinalRemlInput, OwnedRemlFisherMats, PreparedRemlY, RemlContrastCore, RemlFisherQ, RemlTermContrast, build_zero_variance_reml_terms,
+    corr_matrix_from_cov, eval_reml_wald_terms_for_df, invert_reml_info, prepare_reml_y, reml_aic_bic, scale_dense, symmetrize_dense, trace_product,
 };
 use crate::results::{UnstructuredFallbackReason, UnstructuredRemlResult};
 use curvebook_stats_core::common::validate_finite_slice;
@@ -60,6 +60,8 @@ pub(crate) struct UnstructuredEval {
 }
 
 pub(crate) struct UnstructuredPrepared {
+    pub(crate) x_red: DenseMatrix,
+    pub(crate) prep_y: PreparedRemlY,
     pub(crate) blocks: Vec<UnstructuredClusterBlock>,
     pub(crate) reduced_terms: Vec<RemlTermContrast>,
     pub(crate) col_map: Vec<Option<usize>>,
@@ -67,7 +69,6 @@ pub(crate) struct UnstructuredPrepared {
     pub(crate) active_labels: Vec<String>,
     pub(crate) p_eff: usize,
     pub(crate) n_obs: usize,
-    pub(crate) y_scale: f64,
 }
 
 pub(crate) fn sigma_from_log_chol(eta: &[f64], t: usize) -> Result<(DenseMatrix, DenseMatrix), StatsError> {
@@ -426,10 +427,7 @@ pub(crate) fn prepare_longitudinal_reml_clusters(input: &LongitudinalRemlInput<'
         return Err(StatsError::InsufficientSampleSize { context, required: p_eff + 1, actual: n });
     }
 
-    let (y_s, y_m2) = SummaryMoments::from_slice(y)?.scaled_m2();
-    let y_scale_raw = y_s * (y_m2 / (n as f64)).sqrt();
-    let y_scale = if y_scale_raw.is_finite() && y_scale_raw > 0.0 { y_scale_raw } else { 1.0 };
-    let y_scaled: Vec<f64> = y.iter().map(|&v| v / y_scale).collect();
+    let prep_y = prepare_reml_y(&x_red, y, &reduced_terms)?;
 
     let mut grouped = std::collections::BTreeMap::<usize, Vec<usize>>::new();
     for (row_idx, &cid) in cluster_ids.iter().enumerate() {
@@ -449,7 +447,7 @@ pub(crate) fn prepare_longitudinal_reml_clusters(input: &LongitudinalRemlInput<'
                 return Err(StatsError::InvalidParameter { name: "timepoint_id", value: orig_tp as f64 });
             }
             tps.push(tp_idx);
-            y_c.push(y_scaled[r]);
+            y_c.push(prep_y.y_scaled[r]);
             for c in 0..p_eff {
                 x_c_data.push(x_red.get(r, c).unwrap_or(0.0));
             }
@@ -458,7 +456,7 @@ pub(crate) fn prepare_longitudinal_reml_clusters(input: &LongitudinalRemlInput<'
         blocks.push(UnstructuredClusterBlock { x_c, y_c, tps });
     }
 
-    Ok(UnstructuredPrepared { blocks, reduced_terms, col_map, active_tp_indices, active_labels, p_eff, n_obs: n, y_scale })
+    Ok(UnstructuredPrepared { x_red, prep_y, blocks, reduced_terms, col_map, active_tp_indices, active_labels, p_eff, n_obs: n })
 }
 
 /// Evaluate only the unstructured REML log-likelihood without forming `V_c^{-1}`, `Phi`, `u_phi`,
@@ -1145,22 +1143,6 @@ pub(crate) fn unstructured_build_fisher_mats(
     Ok(OwnedRemlFisherMats { info_e, w_info_inv: Some(w_info_inv), m_mats, q_term: RemlFisherQ::Contracted(q_weighted) })
 }
 
-pub(crate) fn unstructured_corr_from_cov(cov: &[Vec<f64>]) -> Vec<Vec<f64>> {
-    let t = cov.len();
-    let mut corr = vec![vec![0.0_f64; t]; t];
-    for i in 0..t {
-        let sd_i = cov[i][i].max(0.0).sqrt();
-        corr[i][i] = if cov[i][i] > 0.0 { 1.0 } else { 0.0 };
-        for j in (i + 1)..t {
-            let sd_j = cov[j][j].max(0.0).sqrt();
-            let val = if sd_i > 0.0 && sd_j > 0.0 { (cov[i][j] / (sd_i * sd_j)).clamp_or_lo(-1.0, 1.0) } else { 0.0 };
-            corr[i][j] = val;
-            corr[j][i] = val;
-        }
-    }
-    corr
-}
-
 /// Fit an unstructured `t x t` repeated-measures residual covariance matrix
 /// (`\Sigma = L L^T`, `t(t + 1)/2` variance-covariance parameters) via log-Cholesky REML
 /// (Pinheiro & Bates, 1996; Lindstrom & Bates, 1988) with EM warm-start, BFGS quasi-Newton
@@ -1225,6 +1207,35 @@ pub(crate) fn fit_unstructured_rm_reml_with_method_and_core(
     if !is_rank_fallback {
         let _ = validate_unstructured_fisher_budget(t_obs, prep.p_eff)?;
     }
+    if prep.prep_y.is_zero_variance {
+        let ((fixed_terms, satterthwaite_df, kenward_roger_df), core) =
+            build_zero_variance_reml_terms(&prep.x_red, &prep.prep_y, &prep.reduced_terms, prep.col_map, n_minus_p, df_method)?;
+        let fb = if n_clusters == 1 {
+            Some(UnstructuredFallbackReason::SingleSubject)
+        } else if is_rank_fallback {
+            Some(UnstructuredFallbackReason::SmallSampleRankDeficient)
+        } else {
+            None
+        };
+        let z = vec![vec![0.0; t_obs]; t_obs];
+        let res = UnstructuredRemlResult {
+            timepoint_labels: prep.active_labels,
+            active_timepoint_indices: prep.active_tp_indices,
+            covariance_matrix: z.clone(),
+            correlation_matrix: z,
+            mean_diagonal_variance: 0.0,
+            reml_log_lik: f64::NAN,
+            aic: f64::NAN,
+            bic: f64::NAN,
+            fixed_terms,
+            satterthwaite_df,
+            kenward_roger_df,
+            converged: true,
+            iterations: 0,
+            fallback_reason: fb,
+        };
+        return Ok((res, core));
+    }
 
     let (sigma_init, ols_var) = unstructured_ols_pairwise_init(&prep.blocks, prep.p_eff, t_obs, prep.n_obs)?;
     let (sigma_scaled, converged, iterations, fallback_reason) = if n_clusters == 1 {
@@ -1280,10 +1291,14 @@ pub(crate) fn fit_unstructured_rm_reml_with_method_and_core(
         satterthwaite_df.fill(f64::NAN);
         kenward_roger_df.fill(f64::NAN);
     }
-    core.y_scale = prep.y_scale;
+    let y_scale = prep.prep_y.y_scale;
+    core.y_scale = y_scale;
     core.col_map = prep.col_map;
+    if prep.prep_y.y_shift != 0.0 {
+        core.restore_intercept(prep.prep_y.y_shift);
+    }
 
-    let var_scale = prep.y_scale * prep.y_scale;
+    let var_scale = y_scale * y_scale;
     let mean_diagonal_variance = mean_diag_scaled * var_scale;
     for term in &mut fixed_terms {
         if let Some(f_val) = term.f_statistic {
@@ -1294,12 +1309,12 @@ pub(crate) fn fit_unstructured_rm_reml_with_method_and_core(
     }
 
     let cov_scaled: Vec<Vec<f64>> = (0..t_obs).map(|i| (0..t_obs).map(|j| sigma_scaled.get(i, j).unwrap_or(0.0)).collect()).collect();
-    let correlation_matrix = unstructured_corr_from_cov(&cov_scaled);
+    let correlation_matrix = corr_matrix_from_cov(&cov_scaled);
     let covariance_matrix: Vec<Vec<f64>> = cov_scaled.into_iter().map(|row| row.into_iter().map(|v| v * var_scale).collect()).collect();
     let (reml_log_lik, aic, bic) = if is_non_reml_fallback {
         (f64::NAN, f64::NAN, f64::NAN)
     } else {
-        let ll = st_final.ll - n_minus_p * prep.y_scale.ln();
+        let ll = st_final.ll - n_minus_p * y_scale.ln();
         let n_cov_params = if fallback_reason == Some(UnstructuredFallbackReason::SingleSubject) { 1 } else { k_params };
         let (a, b) = reml_aic_bic(ll, n_minus_p, prep.p_eff, n_cov_params);
         (ll, a, b)

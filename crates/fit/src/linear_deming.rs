@@ -273,12 +273,15 @@ pub fn deming_regression(points: &[DataPoint], opts: &DemingOptions) -> Result<D
 
     let df = n - 2;
     let t_crit = student_t_two_sided_isf(opts.confidence_level.alpha(), df as f64)?;
-    let (se_slope, se_intercept, ci_slope, ci_intercept) = if jack_valid {
+    let y_const = curvebook_math::varies_only_by_rounding(&ys);
+    let (se_slope, se_intercept, ci_slope, ci_intercept) = if y_const || !jack_valid {
+        (f64::NAN, f64::NAN, (f64::NAN, f64::NAN), (f64::NAN, f64::NAN))
+    } else {
         let se_s = jackknife_se(&jack_slopes);
         let se_i = jackknife_se(&jack_ints);
-        (se_s, se_i, (slope - t_crit * se_s, slope + t_crit * se_s), (intercept - t_crit * se_i, intercept + t_crit * se_i))
-    } else {
-        (f64::NAN, f64::NAN, (f64::NAN, f64::NAN), (f64::NAN, f64::NAN))
+        let ci_s = if se_s.is_finite() && se_s > 0.0 { (slope - t_crit * se_s, slope + t_crit * se_s) } else { (f64::NAN, f64::NAN) };
+        let ci_i = if se_i.is_finite() && se_i > 0.0 { (intercept - t_crit * se_i, intercept + t_crit * se_i) } else { (f64::NAN, f64::NAN) };
+        (se_s, se_i, ci_s, ci_i)
     };
 
     let residuals = xs
@@ -364,26 +367,36 @@ pub(crate) fn fit_deming_core(xs: &[f64], ys: &[f64], lambda: f64) -> Result<(f6
 }
 
 fn fit_deming_core_with_moments(xs: &[f64], ys: &[f64], lambda: f64) -> Result<DemingMoments, FitError> {
+    let x_const = curvebook_math::varies_only_by_rounding(xs);
+    let y_const = curvebook_math::varies_only_by_rounding(ys);
     let mx = SummaryMoments::from_slice(xs)?;
     let my = SummaryMoments::from_slice(ys)?;
-    let mut dx_acc = NeumaierSum::new();
-    let mut dy_acc = NeumaierSum::new();
-    let mut xy_acc = NeumaierSum::new();
-    for (&x, &y) in xs.iter().zip(ys.iter()) {
-        let dx = x - mx.mean;
-        let dy = y - my.mean;
-        dx_acc.add(dx);
-        dy_acc.add(dy);
-        let p = dx * dy;
-        xy_acc.add(p);
-        xy_acc.add(dx.mul_add(dy, -p));
-    }
-    let s_xx = mx.css;
-    let s_yy = my.css;
-    let s_xy = xy_acc.total() - (dx_acc.total() * dy_acc.total()) / (xs.len() as f64);
-    let (slope, intercept) = deming_slope_and_intercept(mx.mean, my.mean, s_xx, s_yy, s_xy, lambda)?;
+    let x_mean = if x_const { xs.first().copied().unwrap_or(mx.mean) } else { mx.mean };
+    let y_mean = if y_const { ys.first().copied().unwrap_or(my.mean) } else { my.mean };
+    let s_xx = if x_const { 0.0 } else { mx.css };
+    let s_yy = if y_const { 0.0 } else { my.css };
+    let s_xy = if x_const || y_const {
+        0.0
+    } else {
+        let mut dx_acc = NeumaierSum::new();
+        let mut dy_acc = NeumaierSum::new();
+        let mut xy_acc = NeumaierSum::new();
+        for (&x, &y) in xs.iter().zip(ys.iter()) {
+            let dx = x - x_mean;
+            let dy = y - y_mean;
+            dx_acc.add(dx);
+            dy_acc.add(dy);
+            let p = dx * dy;
+            xy_acc.add(p);
+            xy_acc.add(dx.mul_add(dy, -p));
+        }
+        xy_acc.total() - (dx_acc.total() * dy_acc.total()) / (xs.len() as f64)
+    };
+    let (slope, intercept) = deming_slope_and_intercept(x_mean, y_mean, s_xx, s_yy, s_xy, lambda)?;
 
-    let sy_x = if xs.len() > 2 {
+    let sy_x = if y_const || xs.len() <= 2 {
+        0.0
+    } else {
         let scale = 1.0_f64.hypot(lambda.sqrt() * slope.abs());
         let mut d_ss = NeumaierSum::new();
         for (&x, &y) in xs.iter().zip(ys.iter()) {
@@ -391,13 +404,11 @@ fn fit_deming_core_with_moments(xs: &[f64], ys: &[f64], lambda: f64) -> Result<D
             d_ss.add(r * r);
         }
         (d_ss.total().max(0.0) / ((xs.len() - 2) as f64)).sqrt()
-    } else {
-        0.0
     };
     if !sy_x.is_finite() {
         return Err(FitError::InvalidParameter { name: "data", reason: String::from("Deming residual SD overflowed f64 range") });
     }
-    Ok(DemingMoments { slope, intercept, sy_x, x_mean: mx.mean, y_mean: my.mean, s_xx, s_yy, s_xy })
+    Ok(DemingMoments { slope, intercept, sy_x, x_mean, y_mean, s_xx, s_yy, s_xy })
 }
 
 /// Leave-one-out jackknife standard error `sqrt((n - 1)/n * sum (theta_(i) - theta_bar)^2)`

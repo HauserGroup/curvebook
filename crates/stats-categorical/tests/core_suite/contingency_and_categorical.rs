@@ -1391,3 +1391,36 @@ fn cochran_armitage_skips_all_blank_columns_and_preserves_explicit_zeros() {
     assert!((zero_z - base_z).abs() > 1e-3, "explicit 0 slot must shift ordinal score relative to 3-level table");
     assert!(zero_rs.checklist.iter().all(|c| c.assumption != "Blank columns skipped"));
 }
+
+#[test]
+fn kappa_perfect_agreement_marks_zero_se_ci_unavailable() {
+    use curvebook_doc::CiBound;
+
+    let cohen = cohens_kappa(&[vec![50, 0], vec![0, 50]], KappaWeighting::Unweighted, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert_eq!(cohen.se, 0.0);
+    assert!(cohen.ci.0.is_nan() && cohen.ci.1.is_nan(), "perfect-agreement Cohen CI must be NaN, got {:?}", cohen.ci);
+
+    let fleiss = fleiss_kappa(&[vec![5, 0], vec![5, 0], vec![0, 5], vec![0, 5]], ConfidenceLevel::DEFAULT_95).unwrap();
+    assert_eq!(fleiss.se, 0.0);
+    assert!(fleiss.ci.0.is_nan() && fleiss.ci.1.is_nan(), "perfect-agreement Fleiss CI must be NaN, got {:?}", fleiss.ci);
+
+    let sh_c = contingency_sheet("cohen-perf", &[&[50, 0], &[0, 50]]);
+    let rs_c = run_kind(
+        &sh_c,
+        AnalysisKind::Contingency(ContingencySpec {
+            method: ContingencyMethod::CohenKappa { weighting: KappaWeighting::Unweighted },
+            ..ContingencySpec::default()
+        }),
+    )
+    .unwrap();
+    assert!(rs_c.lookup_scalar("ci_lower", None).is_none() && rs_c.lookup_scalar("ci_upper", None).is_none());
+    let tab_c = rs_c.tabs.iter().find(|t| t.id == "contingency-kappa").expect("contingency-kappa");
+    assert_eq!(tab_c.rows[0][2], ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable });
+    assert!(tab_c.footnotes.iter().any(|f| f.contains("unavailable")));
+
+    let sh_f = contingency_sheet("fleiss-perf", &[&[5, 0], &[5, 0], &[0, 5], &[0, 5]]);
+    let rs_f =
+        run_kind(&sh_f, AnalysisKind::Contingency(ContingencySpec { method: ContingencyMethod::FleissKappa, ..ContingencySpec::default() })).unwrap();
+    let tab_f = rs_f.tabs.iter().find(|t| t.id == "contingency-kappa").expect("contingency-kappa");
+    assert_eq!(tab_f.rows[0][2], ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable });
+}

@@ -332,20 +332,27 @@ pub fn build_multiplicity_tab_with_overrides(
     }
     let mut tab =
         crate::common::build_tab("multiple-comparisons", title, curvebook_doc::ResultTabKind::MultipleComparisons, headers, row_labels, rows);
+    let any_zero_se_omitted_ci = details.iter().any(|d| d.se_diff <= 0.0 && d.ci.is_none())
+        && spec.is_none_or(|s| s.report_confidence_intervals && s.method.interval_coverage() != IntervalCoverage::Omitted);
+    const ZERO_SE_CI_NOTE: &str = "Confidence intervals are omitted for contrasts with zero standard error (SE = 0) because no finite sampling-error interval is defined when within-group variance is zero.";
     if let Some(s) = spec {
-        if let Some(slice_meta) = active_slice_meta {
-            tab.footnotes.push(format_sp8_6_per_slice_footnote(s, details.len(), slice_meta, confidence, ci_coverage, overrides.correction_name));
+        let mut note = if let Some(slice_meta) = active_slice_meta {
+            format_sp8_6_per_slice_footnote(s, details.len(), slice_meta, confidence, ci_coverage, overrides.correction_name)
         } else {
-            tab.footnotes.push(format_sp8_6_family_footnote_with_overrides(
-                s,
-                details.len(),
-                confidence,
-                None,
-                overrides.correction_name,
-                any_ci,
-                Some(ci_coverage),
-            ));
+            format_sp8_6_family_footnote_with_overrides(s, details.len(), confidence, None, overrides.correction_name, any_ci, Some(ci_coverage))
+        };
+        if any_zero_se_omitted_ci && !any_ci {
+            note = note.replace(
+                "Simultaneous intervals are omitted because adjusting P values alone does not adjust confidence intervals.",
+                ZERO_SE_CI_NOTE,
+            );
         }
+        tab.footnotes.push(note);
+        if any_zero_se_omitted_ci && any_ci {
+            tab.footnotes.push(String::from(ZERO_SE_CI_NOTE));
+        }
+    } else if any_zero_se_omitted_ci {
+        tab.footnotes.push(String::from(ZERO_SE_CI_NOTE));
     }
     if active_slice_meta.is_none() && details.len() == 1 {
         tab.footnotes.push(String::from("Only m = 1 comparison in family; multiplicity adjustment leaves the unadjusted P value unchanged."));

@@ -37,6 +37,9 @@ pub(crate) fn emit_random_intercept_reml(
 }
 
 fn push_reml_log_lik_scalars(out: &mut ResultSheet, reml_log_lik: f64, n_minus_p: f64) -> f64 {
+    if !reml_log_lik.is_finite() {
+        return f64::NAN;
+    }
     let ll_full = reml_full_log_lik(reml_log_lik, n_minus_p);
     push_scalar(out, "REML log-likelihood", None, reml_log_lik);
     push_scalar(out, "REML log-likelihood (constant omitted)", None, reml_log_lik);
@@ -45,6 +48,18 @@ fn push_reml_log_lik_scalars(out: &mut ResultSheet, reml_log_lik: f64, n_minus_p
 }
 
 const REML_LL_CONVENTION_NOTE: &str = "REML AIC and BIC use the full Gaussian REML log-likelihood ll_full = ll_omitted - 0.5*(N - p)*ln(2*pi) (AIC = -2*ll_full + 2*k_total; nlme::lme additionally includes +0.5*ln|X^T X|).";
+const REML_ZERO_VAR_LL_NOTE: &str =
+    "REML log-likelihood, AIC, and BIC are omitted because the residual variance is zero (degenerate Gaussian likelihood).";
+
+fn format_reml_ll_footnote(reml_log_lik: f64, ll_full: f64, aic: f64, bic: f64) -> String {
+    if reml_log_lik.is_finite() && ll_full.is_finite() && aic.is_finite() && bic.is_finite() {
+        format!(
+            "REML log-likelihood (full) = {ll_full:.4} (constant-omitted = {reml_log_lik:.4}); AIC = {aic:.4}, BIC = {bic:.4}. {REML_LL_CONVENTION_NOTE}"
+        )
+    } else {
+        String::from(REML_ZERO_VAR_LL_NOTE)
+    }
+}
 
 pub(crate) fn emit_random_intercept_reml_with_policy(
     out: &mut ResultSheet,
@@ -55,6 +70,9 @@ pub(crate) fn emit_random_intercept_reml_with_policy(
 ) -> Result<(Vec<FactorialAnovaTerm>, f64, f64, f64, RemlContrastCore), StatsError> {
     let RemlFitDesignRef { x_mat, y_vec, cluster_ids, term_slices, df_method } = *design;
     let (reml, core) = fit_random_intercept_reml_with_policy_and_core(x_mat, y_vec, cluster_ids, term_slices, df_method, policy)?;
+    if !reml.sigma2_error.is_finite() || !reml.sigma2_random.is_finite() {
+        return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "reml_variance", value: f64::INFINITY }));
+    }
     push_scalar(out, "REML sigma^2 (subject)", None, reml.sigma2_random);
     push_scalar(out, "REML sigma^2 (residual)", None, reml.sigma2_error);
     push_scalar(out, "REML ICC", None, reml.icc);
@@ -76,10 +94,7 @@ pub(crate) fn emit_random_intercept_reml_with_policy(
             ],
         )
         .row("Residual", [text_cell("Residual"), num_cell(reml.sigma2_error), ResultCell::Empty, ResultCell::Empty, ResultCell::Empty])
-        .footnote(format!(
-            "REML log-likelihood (full) = {ll_full:.4} (constant-omitted = {:.4}); AIC = {:.4}, BIC = {:.4}. {REML_LL_CONVENTION_NOTE}",
-            reml.reml_log_lik, reml.aic, reml.bic
-        ));
+        .footnote(format_reml_ll_footnote(reml.reml_log_lik, ll_full, reml.aic, reml.bic));
     if !reml.converged {
         vc_tab.push_footnote(
             "Warning: random-intercept REML optimization hit the upper variance-ratio boundary or did not converge to an interior optimum.",
@@ -166,6 +181,9 @@ pub(crate) fn emit_multi_vc_rm_reml_with_policy(
         specs.push((scalar_name, g_mat, rank_c));
     }
     let (mres, core) = fit_multi_vc_reml_with_policy_and_core(x_mat, y_vec, &specs, term_slices, df_method, policy)?;
+    if !mres.sigma2_error.is_finite() || mres.variance_components.iter().any(|(_, v)| !v.is_finite()) {
+        return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "reml_variance", value: f64::INFINITY }));
+    }
     let sum_rand: f64 = mres.variance_components.iter().map(|(_, v)| *v).sum();
     let tot = sum_rand + mres.sigma2_error;
     let frac_of_tot = |v: f64| if tot > 0.0 { v / tot } else { 0.0 };
@@ -192,10 +210,7 @@ pub(crate) fn emit_multi_vc_rm_reml_with_policy(
         "Residual",
         [text_cell("Residual"), num_cell(mres.sigma2_error), num_cell(mres.sigma2_error.sqrt()), num_cell(100.0 * frac_of_tot(mres.sigma2_error))],
     );
-    vc_tab.push_footnote(format!(
-        "REML log-likelihood (full) = {ll_full:.4} (constant-omitted = {:.4}); AIC = {:.4}, BIC = {:.4}. {REML_LL_CONVENTION_NOTE}",
-        mres.reml_log_lik, mres.aic, mres.bic
-    ));
+    vc_tab.push_footnote(format_reml_ll_footnote(mres.reml_log_lik, ll_full, mres.aic, mres.bic));
     if !mres.converged {
         vc_tab.push_footnote(
             "Warning: multi-variance-component REML optimization did not converge within the iteration budget; variance-component and df estimates may be approximate.",
@@ -287,6 +302,9 @@ pub(crate) fn emit_unstructured_rm_reml(
 ) -> Result<(Vec<FactorialAnovaTerm>, f64, f64, RemlContrastCore, bool), StatsError> {
     let RemlFitDesignRef { x_mat, y_vec, cluster_ids, term_slices, df_method } = *design;
     let (ures, core) = fit_unstructured_rm_reml_with_method_and_core(x_mat, y_vec, cluster_ids, tp_ids, tp_labels, term_slices, df_method)?;
+    if !ures.mean_diagonal_variance.is_finite() || ures.covariance_matrix.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "reml_variance", value: f64::INFINITY }));
+    }
     let is_non_reml_fallback = ures.iterations == 0
         && matches!(ures.fallback_reason, Some(UnstructuredFallbackReason::SingleSubject | UnstructuredFallbackReason::SmallSampleRankDeficient));
 
@@ -336,10 +354,7 @@ pub(crate) fn emit_unstructured_rm_reml(
         push_scalar(out, "REML BIC", None, ures.bic);
         push_reml_df_scalars(out, &ures.fixed_terms, &ures.satterthwaite_df, &ures.kenward_roger_df);
 
-        let mut fnotes = vec![format!(
-            "REML log-likelihood (full) = {ll_full:.4} (constant-omitted = {:.4}); AIC = {:.4}, BIC = {:.4}. {REML_LL_CONVENTION_NOTE}",
-            ures.reml_log_lik, ures.aic, ures.bic
-        )];
+        let mut fnotes = vec![format_reml_ll_footnote(ures.reml_log_lik, ll_full, ures.aic, ures.bic)];
         if !dropped_labels.is_empty() {
             fnotes.push(format!("Excluded all-missing timepoint(s): {}.", dropped_labels.join(", ")));
         }
@@ -358,18 +373,21 @@ pub(crate) fn emit_unstructured_rm_reml(
                 unstructured_fallback_label(reason)
             ));
         }
-        (
-            "Estimated Residual Covariance Matrix (REML)",
-            "Estimated Residual Correlation Matrix (REML)",
-            fnotes,
+        let metric = if ures.reml_log_lik.is_finite() {
             format!(
                 "t = {}, REML logL = {:.2}, mean diag var = {}",
                 ures.timepoint_labels.len(),
                 ures.reml_log_lik,
                 format_adaptive_scalar(ures.mean_diagonal_variance, 4)
-            ),
-            expl,
-        )
+            )
+        } else {
+            format!(
+                "t = {}, REML logL omitted (zero variance), mean diag var = {}",
+                ures.timepoint_labels.len(),
+                format_adaptive_scalar(ures.mean_diagonal_variance, 4)
+            )
+        };
+        ("Estimated Residual Covariance Matrix (REML)", "Estimated Residual Correlation Matrix (REML)", fnotes, metric, expl)
     };
 
     out.tabs.push(build_matrix_tab("unstructured-reml-covariance", cov_title, &ures.timepoint_labels, &ures.covariance_matrix, footnotes.clone()));
@@ -405,6 +423,9 @@ pub(crate) fn emit_ar1_rm_reml(
         df_method,
         max_iters: 80,
     })?;
+    if !ares.sigma2.is_finite() {
+        return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "reml_variance", value: f64::INFINITY }));
+    }
     push_scalar(out, "REML sigma^2 (AR1)", None, ares.sigma2);
     push_scalar(out, "REML rho (AR1)", None, ares.rho);
     if ares.rho_sign_unidentifiable {
@@ -422,7 +443,7 @@ pub(crate) fn emit_ar1_rm_reml(
         }
     }
 
-    let mut footnotes = vec![String::from(REML_LL_CONVENTION_NOTE)];
+    let mut footnotes = vec![String::from(if ares.reml_log_lik.is_finite() { REML_LL_CONVENTION_NOTE } else { REML_ZERO_VAR_LL_NOTE })];
     if !dropped_labels.is_empty() {
         footnotes.push(format!("Excluded all-missing timepoint(s): {}.", dropped_labels.join(", ")));
     }
@@ -453,11 +474,12 @@ pub(crate) fn emit_ar1_rm_reml(
     if ares.rho_sign_unidentifiable {
         param_tab.push_row("Even-lag correlation (rho^2)", [text_cell("Even-lag correlation (rho^2)"), num_cell(ares.rho * ares.rho)]);
     }
+    let ll_cell = |v: f64| if v.is_finite() { num_cell(v) } else { ResultCell::Empty };
     param_tab
-        .push_row("REML log-likelihood (constant omitted)", [text_cell("REML log-likelihood (constant omitted)"), num_cell(ares.reml_log_lik)])
-        .push_row("REML log-likelihood (full)", [text_cell("REML log-likelihood (full)"), num_cell(ll_full)])
-        .push_row("AIC (REML)", [text_cell("AIC (REML)"), num_cell(ares.aic)])
-        .push_row("BIC (REML)", [text_cell("BIC (REML)"), num_cell(ares.bic)]);
+        .push_row("REML log-likelihood (constant omitted)", [text_cell("REML log-likelihood (constant omitted)"), ll_cell(ares.reml_log_lik)])
+        .push_row("REML log-likelihood (full)", [text_cell("REML log-likelihood (full)"), ll_cell(ll_full)])
+        .push_row("AIC (REML)", [text_cell("AIC (REML)"), ll_cell(ares.aic)])
+        .push_row("BIC (REML)", [text_cell("BIC (REML)"), ll_cell(ares.bic)]);
     let param_tab = param_tab.footnotes(footnotes.clone()).build();
     out.tabs.push(param_tab);
 
@@ -501,25 +523,20 @@ pub(crate) fn emit_ar1_rm_reml(
             " Boundary AR(1) fit: autocorrelation rho converged at the bounded search limit; uncertainty estimates may be unreliable, and the specified model was retained without automatic simplification.",
         );
     }
+    let ll_part = if ares.reml_log_lik.is_finite() {
+        format!("REML logL = {:.2}, AIC = {:.2}, BIC = {:.2}", ares.reml_log_lik, ares.aic, ares.bic)
+    } else {
+        String::from("REML logL/AIC/BIC omitted (zero variance)")
+    };
     let metric = if ares.rho_sign_unidentifiable {
         format!(
-            "|rho| = {:.4} (sign unidentifiable), rho^2 = {:.4}, sigma^2 = {}, REML logL = {:.2}, AIC = {:.2}, BIC = {:.2}",
+            "|rho| = {:.4} (sign unidentifiable), rho^2 = {:.4}, sigma^2 = {}, {ll_part}",
             ares.rho,
             ares.rho * ares.rho,
             format_adaptive_scalar(ares.sigma2, 4),
-            ares.reml_log_lik,
-            ares.aic,
-            ares.bic
         )
     } else {
-        format!(
-            "rho = {:.4}, sigma^2 = {}, REML logL = {:.2}, AIC = {:.2}, BIC = {:.2}",
-            ares.rho,
-            format_adaptive_scalar(ares.sigma2, 4),
-            ares.reml_log_lik,
-            ares.aic,
-            ares.bic
-        )
+        format!("rho = {:.4}, sigma^2 = {}, {ll_part}", ares.rho, format_adaptive_scalar(ares.sigma2, 4))
     };
     out.checklist.push(checklist_item("AR(1) covariance REML", status, Some(metric), explanation));
 

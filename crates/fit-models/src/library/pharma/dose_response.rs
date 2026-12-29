@@ -98,7 +98,10 @@ impl ParametricModel for LogDoseResponse {
         out[..p_len].iter().all(|v| v.is_finite())
     }
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
-        let (ymin, ymax) = data_y_min_max(points);
+        let (ymin, mut ymax) = data_y_min_max(points);
+        if ymax - ymin <= 16.0 * f64::EPSILON * ymin.abs().max(ymax.abs()) {
+            ymax = ymin;
+        }
         let log_mid = estimate_x_at_ymid(points);
         let falling = estimate_curve_is_falling(points);
         // Match the initial HillSlope sign to the observed monotonic trend so that

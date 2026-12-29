@@ -36,7 +36,7 @@ use curvebook_math::{ConfidenceLevel, SafeClamp, normalize_zero};
 use serde::{Deserialize, Serialize};
 
 use curvebook_stats_core::common::{
-    TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, ci_cell, count_cell,
+    TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item, count_cell,
     init_result_sheet, is_ignored_non_numeric_cell, mv_cell_token, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, record_omitted_row_reason,
     sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices,
 };
@@ -1065,27 +1065,25 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
     }
 
     let confidence = spec.confidence_level;
-    let mut cohorts = Vec::with_capacity(extraction.groups.len());
-    for g in &extraction.groups {
-        cohorts.push(aalen_johansen_cif(g.label.clone(), &g.observations, confidence, cr_spec.log_log_ci)?);
-    }
-
+    let cohorts: Vec<CifCohortResult> = extraction
+        .groups
+        .iter()
+        .map(|g| aalen_johansen_cif(g.label.clone(), &g.observations, confidence, cr_spec.log_log_ci))
+        .collect::<Result<_, _>>()?;
     let (gray_primary, gray_competing) = if extraction.groups.len() >= 2 {
-        let gray_groups: Vec<(String, Vec<CompetingRiskObservation>)> =
-            extraction.groups.iter().map(|g| (g.label.clone(), g.observations.clone())).collect();
+        let gg: Vec<(String, Vec<CompetingRiskObservation>)> = extraction.groups.iter().map(|g| (g.label.clone(), g.observations.clone())).collect();
         (
-            Some(gray_k_sample_test(&gray_groups, CompetingRiskStatus::PrimaryEvent, cr_spec.gray_rho)?),
-            Some(gray_k_sample_test(&gray_groups, CompetingRiskStatus::CompetingEvent, cr_spec.gray_rho)?),
+            Some(gray_k_sample_test(&gg, CompetingRiskStatus::PrimaryEvent, cr_spec.gray_rho)?),
+            Some(gray_k_sample_test(&gg, CompetingRiskStatus::CompetingEvent, cr_spec.gray_rho)?),
         )
     } else {
         (None, None)
     };
 
     let mut out = init_result_sheet(spec)?;
-    let total_subjects: usize = cohorts.iter().map(|c| c.n_total).sum();
-    let total_primary: usize = cohorts.iter().map(|c| c.n_primary).sum();
-    let total_competing: usize = cohorts.iter().map(|c| c.n_competing).sum();
-    let total_censored: usize = cohorts.iter().map(|c| c.n_censored).sum();
+    let (total_subjects, total_primary, total_competing, total_censored) = cohorts
+        .iter()
+        .fold((0_usize, 0_usize, 0_usize, 0_usize), |(n, p, k, c), g| (n + g.n_total, p + g.n_primary, k + g.n_competing, c + g.n_censored));
     extraction.accounting.analyzed = total_subjects;
     extraction.accounting.events = Some(total_primary + total_competing);
     extraction.accounting.censored = Some(total_censored);
@@ -1111,6 +1109,7 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
         push_scalar(&mut out, "Primary events", src_idx, c.n_primary as f64);
         push_scalar(&mut out, "Competing events", src_idx, c.n_competing as f64);
         push_scalar(&mut out, "Censored", src_idx, c.n_censored as f64);
+        let (se_p, se_c) = c.steps.last().map_or((0.0, 0.0), |s| (s.se_primary, s.se_competing));
         summary_tab.push_row(
             c.label.clone(),
             [
@@ -1119,23 +1118,24 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
                 count_cell(c.n_competing),
                 count_cell(c.n_censored),
                 num_cell(c.final_cif_primary),
-                ci_cell(c.final_ci_primary.0, c.final_ci_primary.1),
+                crate::survival::non_degenerate_ci_cell(se_p, c.final_ci_primary.0, c.final_ci_primary.1),
                 num_cell(c.final_cif_competing),
-                ci_cell(c.final_ci_competing.0, c.final_ci_competing.1),
+                crate::survival::non_degenerate_ci_cell(se_c, c.final_ci_competing.0, c.final_ci_competing.1),
             ],
         );
     }
     let mut summary_tab = summary_tab.build();
     summary_tab.footnotes.push(format!(
-        "Aalen-Johansen nonparametric CIF with Marubini-Valsecchi / Greenwood SE and {} {}% pointwise confidence intervals.",
+        "Aalen-Johansen nonparametric CIF with Marubini-Valsecchi / Greenwood SE and {} {}% pointwise confidence intervals (marked unavailable when SE = 0 or CIF lies on a 0/1 boundary).",
         if cr_spec.log_log_ci { "complementary log-log" } else { "symmetric linear" },
         ci_pct
     ));
     if let Some(ref note) = extraction.code_substitution_note {
         summary_tab.footnotes.push(note.clone());
-        let adopted = match &sheet.archetype {
-            TableArchetype::Survival(t) => Some(format!("censored = {}, primary = {}", t.censored_code, t.event_code)),
-            _ => None,
+        let adopted = if let TableArchetype::Survival(t) = &sheet.archetype {
+            Some(format!("censored = {}, primary = {}", t.censored_code, t.event_code))
+        } else {
+            None
         };
         out.checklist.push(checklist_item("Competing-risks status code fallback", ChecklistStatus::Warn, adopted, note.clone()));
     }
@@ -1176,10 +1176,10 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
                     num_cell(s.overall_survival),
                     num_cell(s.cif_primary),
                     num_cell(s.se_primary),
-                    ci_cell(s.ci_primary_lower, s.ci_primary_upper),
+                    crate::survival::non_degenerate_ci_cell(s.se_primary, s.ci_primary_lower, s.ci_primary_upper),
                     num_cell(s.cif_competing),
                     num_cell(s.se_competing),
-                    ci_cell(s.ci_competing_lower, s.ci_competing_upper),
+                    crate::survival::non_degenerate_ci_cell(s.se_competing, s.ci_competing_lower, s.ci_competing_upper),
                 ],
             );
             pts.push(CurveSamplePoint {

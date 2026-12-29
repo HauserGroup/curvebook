@@ -63,8 +63,8 @@ pub fn f_test_variances(a: &[f64], b: &[f64]) -> Result<VarianceFTestResult, Sta
     }
     let df_a = (a.len() - 1) as f64;
     let df_b = (b.len() - 1) as f64;
-    let (sa, css_a) = SummaryMoments::from_slice(a)?.scaled_m2();
-    let (sb, css_b) = SummaryMoments::from_slice(b)?.scaled_m2();
+    let (sa, css_a) = if curvebook_math::varies_only_by_rounding(a) { (1.0, 0.0) } else { SummaryMoments::from_slice(a)?.scaled_m2() };
+    let (sb, css_b) = if curvebook_math::varies_only_by_rounding(b) { (1.0, 0.0) } else { SummaryMoments::from_slice(b)?.scaled_m2() };
     let va_s = css_a / df_a;
     let vb_s = css_b / df_b;
     if va_s == 0.0 && vb_s == 0.0 {
@@ -166,5 +166,14 @@ mod tests {
         assert!(matches!(f_test_from_summary(1.0, 1.0, 1.0, 5.0), Err(StatsError::InvalidParameter { name: "n_a", .. })));
         assert!(matches!(f_test_from_summary(1.0, 5.0, 1.0, 1.5), Err(StatsError::InvalidParameter { name: "n_b", .. })));
         assert!(matches!(f_test_from_summary(1.0, f64::NAN, 1.0, 5.0), Err(StatsError::InvalidParameter { name: "n_a", .. })));
+    }
+
+    #[test]
+    fn f_test_variances_treats_one_ulp_constant_groups_as_equal_zero_variance() {
+        let a = [0.3; 6];
+        let b = [0.1_f64 + 0.2_f64; 6];
+        let res = super::f_test_variances(&a, &b).expect("ulp f-test");
+        assert_eq!(res.f_statistic, 1.0);
+        assert_eq!(res.p_value, 1.0);
     }
 }

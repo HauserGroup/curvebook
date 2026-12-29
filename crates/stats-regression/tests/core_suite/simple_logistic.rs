@@ -466,3 +466,29 @@ fn simple_logistic_scale_invariance_1e160_and_generated_seq_accounting_and_p_for
     assert!(metric.contains("P < 0.0001"), "expected 'P < 0.0001' without '=', got: {metric}");
     assert!(!metric.contains("P = <"), "must never emit 'P = <', got: {metric}");
 }
+
+#[test]
+fn simple_logistic_converges_to_exact_mle_with_distant_non_separating_x_1e8_and_1e12() {
+    let conf = ConfidenceLevel::DEFAULT_95;
+    let x_bulk = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 4.0, 4.0, 4.0, 8.0, 8.0, 8.0, 16.0, 16.0, 16.0];
+    let y_bulk = [1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+    // At x_far >= 1e8 with y = 0 and negative bulk slope, p(x_far) = 0 identically in f64,
+    // so the exact MLE and Fisher SEs coincide with the bulk MLE (McCullagh & Nelder 1989).
+    let base = simple_logistic_regression(&x_bulk, &y_bulk, &[], 0.5, conf).expect("bulk fit");
+    assert!(base.converged);
+
+    for x_far in [1.0e8_f64, 1.0e12] {
+        let mut xs = x_bulk.to_vec();
+        let mut ys = y_bulk.to_vec();
+        xs.push(x_far);
+        ys.push(0.0);
+        let fit = simple_logistic_regression(&xs, &ys, &[], 0.5, conf).expect("distant-X simple logistic must converge");
+        assert!(fit.converged, "xfar={x_far:e} did not converge");
+        assert_eq!(fit.separation, SimpleLogisticSeparation::None);
+        assert_rel_close(fit.beta0, base.beta0, 1e-9, "distant-X beta0");
+        assert_rel_close(fit.beta1, base.beta1, 1e-9, "distant-X beta1");
+        assert_rel_close(fit.se_beta0, base.se_beta0, 1e-9, "distant-X se_beta0");
+        assert_rel_close(fit.se_beta1, base.se_beta1, 1e-9, "distant-X se_beta1");
+        assert_rel_close(fit.log_lik_model, base.log_lik_model, 1e-11, "distant-X log_lik");
+    }
+}
