@@ -33,16 +33,17 @@ The loader relies on the markup below. If any of it is missing, the loader stops
 
 **Pages indexed:**
 - `<main>` of every `manual/latest/**/*.html` page, except:
-  - `registry/` (the A–Z entries cover it);
-  - `az-index.html`;
+  - `az-index.html` (indexed separately as A–Z entries);
   - `section-*.html` hub pages;
   - `reference.html`, `support.html` and the manual `index.html`;
-- the root landing pages (`*.html` at the top level), except `404.html`.
+- pages under `manual/latest/registry/` are indexed selectively: `<pre>` dumps and `<thead>` rows are skipped, while entry cards and anchored table rows become compact deep-linked sections;
+- the root landing pages (`*.html` at the top level), except `404.html` and `compare.html`.
 
 | Contract | Used for |
 |---|---|
 | Every indexed page has exactly one `<main>` with an `<h1>` and indexable content inside it. | The page title and sections |
 | `<h2 id>` and `<h3 id>` start sections; text before the first one is the page intro. | One result per section, linked to `page.html#id` |
+| On `manual/latest/registry/*.html`, `<pre>` blocks and `<thead>` rows are skipped; `<div class="entry-card" id>` cards (heading from `<h3>`/`<h4>`, body from descriptions, badges, and non-`<pre>` tables) and `<tr id>` rows (first cell or human format label as heading, remaining cells as body) become deep-linked sections at `page.html#id`. | Compact, deep-linkable registry results without JSON Schema bloat |
 | `<nav>`, `<details class="toc">`, `<script>`, `<style>`, `<button>`, `<form>`, `<svg>`, and elements with `popover`, `hidden` or `aria-hidden="true"` are skipped. | Keeps navigation, the citation dialog and decoration out of results |
 | The homepage section that names competitors is `<section aria-labelledby="switching-title">`. If `switching-title` appears anywhere without that marker, the loader refuses. | Competitor names are allowed only on the homepage itself (`docs/clean-room.md`) |
 | `manual/latest/az-index.html` lists entries as `<li><a href>term</a> <span class="badge">category</span></li>`. | One result per A–Z entry |

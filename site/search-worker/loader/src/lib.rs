@@ -55,20 +55,20 @@ pub const AZ_PAGE: &str = "manual/latest/az-index.html";
 /// The page the results shell is built from.
 pub const SHELL_SOURCE: &str = "404.html";
 
-/// Whether the staged page `rel` (forward slashes) is indexed as full text.
+/// Whether the staged page `rel` (forward slashes) is indexed.
 ///
-/// Skipped: generated registry tables (covered by A–Z entries), the A–Z page itself, section hub
-/// pages and other link lists, the 404 page, and `compare.html` (which carries scoped comparative
-/// product names excluded from search output per `docs/clean-room.md`).
+/// Indexed: root landing pages (except `404.html` and `compare.html`, which carries scoped
+/// comparative product names excluded from search output per `docs/clean-room.md`) and every
+/// `manual/latest/**/*.html` page except the A–Z page itself, section hub pages, and other link
+/// lists. Pages under `manual/latest/registry/` are indexed selectively (`extract::extract_page`
+/// skips `<pre>` schema dumps and extracts entry cards and anchored table rows).
 pub fn is_indexed_page(rel: &str) -> bool {
     let Some(name) = rel.rsplit('/').next() else { return false };
     if !name.ends_with(".html") {
         return false;
     }
-    if let Some(manual) = rel.strip_prefix("manual/latest/") {
-        return !manual.starts_with("registry/")
-            && !name.starts_with("section-")
-            && !matches!(name, "index.html" | "az-index.html" | "reference.html" | "support.html");
+    if rel.starts_with("manual/latest/") {
+        return !name.starts_with("section-") && !matches!(name, "index.html" | "az-index.html" | "reference.html" | "support.html");
     }
     !rel.contains('/') && !matches!(name, "404.html" | "compare.html")
 }

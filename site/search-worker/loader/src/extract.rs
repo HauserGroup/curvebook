@@ -12,6 +12,15 @@ pub const ORIGIN: &str = "https://curvebook.org";
 /// The homepage section that may name competitors (`docs/clean-room.md`); never indexed.
 pub const SWITCHING_LABEL: &str = "switching-title";
 
+/// Staged path prefix for generated registry pages, which skip `<pre>` dumps and index entry
+/// cards and anchored table rows as compact, deep-linkable sections.
+pub const REGISTRY_PREFIX: &str = "manual/latest/registry/";
+
+/// True if `rel_path` is a generated manual registry page.
+pub fn is_registry_page(rel_path: &str) -> bool {
+    rel_path.starts_with(REGISTRY_PREFIX)
+}
+
 /// One searchable unit: a page's intro text, one `h2`/`h3` section, or one A–Z entry.
 ///
 /// A–Z entries keep their term in `heading` and leave `title` empty, so the index treats them
@@ -203,17 +212,44 @@ struct Open {
 }
 
 /// Extracts the sections of one content page at staged path `rel_path`.
+///
+/// Generated registry pages (`manual/latest/registry/*.html`) skip `<pre>` schema dumps and table
+/// header rows (`<thead>`), extracting `<div class="entry-card" id="...">` cards and `<tr id="...">`
+/// rows as compact, deep-linkable sections. All other pages are extracted in full.
 pub fn extract_page(rel_path: &str, html: &str) -> Result<Vec<Section>, LoaderError> {
     let tokens = tokenize(html).map_err(|e| html_error(rel_path, e))?;
     let (from, to) = main_range(rel_path, &tokens)?;
     let base = page_url(rel_path);
+    let body_tokens = tokens.get(from..to).unwrap_or(&[]);
+    let (title, mut sections, skipped_switching) = if is_registry_page(rel_path) {
+        extract_registry_tokens(html, &base, body_tokens)
+    } else {
+        extract_standard_tokens(html, &base, body_tokens)
+    };
+    if html.contains(SWITCHING_LABEL) && !skipped_switching {
+        return Err(contract(rel_path, "the switching section is no longer marked with aria-labelledby=\"switching-title\""));
+    }
+    let title = squash(&title);
+    if title.is_empty() {
+        return Err(contract(rel_path, "no <h1> inside <main>"));
+    }
+    if sections.is_empty() {
+        return Err(contract(rel_path, "no indexable content inside <main>"));
+    }
+    for s in &mut sections {
+        s.title.clone_from(&title);
+    }
+    Ok(sections)
+}
+
+fn extract_standard_tokens(html: &str, base: &str, tokens: &[Token]) -> (String, Vec<Section>, bool) {
     let mut title = String::new();
     let mut sections = Vec::new();
-    let mut open = Open { url: base.clone(), heading: String::new(), body: String::new() };
+    let mut open = Open { url: base.to_owned(), heading: String::new(), body: String::new() };
     let mut capture = Capture::Body;
     let mut skip = SkipTag::default();
     let mut skipped_switching = false;
-    for t in tokens.get(from..to).unwrap_or(&[]) {
+    for t in tokens {
         if skip.advance(t) != SkipStep::NotSkipping {
             continue;
         }
@@ -257,20 +293,311 @@ pub fn extract_page(rel_path: &str, html: &str) -> Result<Vec<Section>, LoaderEr
         }
     }
     push_section(&mut sections, open);
-    if html.contains(SWITCHING_LABEL) && !skipped_switching {
-        return Err(contract(rel_path, "the switching section is no longer marked with aria-labelledby=\"switching-title\""));
+    (title, sections, skipped_switching)
+}
+
+enum RegistryBlock {
+    Card(CardState),
+    Row(RowState),
+}
+
+struct CardState {
+    id: String,
+    div_depth: usize,
+    heading: String,
+    heading_tag: Option<String>,
+    heading_done: bool,
+    body: String,
+}
+
+impl CardState {
+    fn new(id: String) -> Self {
+        Self { id, div_depth: 1, heading: String::new(), heading_tag: None, heading_done: false, body: String::new() }
     }
-    let title = squash(&title);
-    if title.is_empty() {
-        return Err(contract(rel_path, "no <h1> inside <main>"));
+
+    fn push_space(&mut self) {
+        if self.heading_tag.is_some() {
+            self.heading.push(' ');
+        } else {
+            self.body.push(' ');
+        }
     }
-    if sections.is_empty() {
-        return Err(contract(rel_path, "no indexable content inside <main>"));
+
+    fn feed(&mut self, t: &Token, html: &str) -> bool {
+        match &t.kind {
+            Kind::Start(tag) => {
+                if tag.name == "div" && !tag.is_void() {
+                    self.div_depth += 1;
+                    self.push_space();
+                } else if !self.heading_done && self.heading_tag.is_none() && matches!(tag.name.as_str(), "h3" | "h4") && !tag.is_void() {
+                    self.heading_tag = Some(tag.name.clone());
+                } else if is_block(&tag.name) || (tag.name == "span" && tag.has_class("badge")) {
+                    self.push_space();
+                }
+            }
+            Kind::End(name) => {
+                if name == "div" {
+                    self.div_depth = self.div_depth.saturating_sub(1);
+                    if self.div_depth == 0 {
+                        return true;
+                    }
+                    self.push_space();
+                } else if self.heading_tag.as_deref() == Some(name.as_str()) {
+                    self.heading_tag = None;
+                    self.heading_done = true;
+                } else if is_block(name) {
+                    self.push_space();
+                }
+            }
+            Kind::Text => {
+                let text = decode(t.source(html));
+                if self.heading_tag.is_some() {
+                    self.heading.push_str(&text);
+                } else {
+                    self.body.push_str(&text);
+                }
+            }
+            Kind::Markup => {}
+        }
+        false
     }
-    for s in &mut sections {
-        s.title.clone_from(&title);
+
+    fn into_open(self, base: &str) -> Open {
+        Open { url: format!("{base}#{}", self.id), heading: squash(&self.heading), body: self.body }
     }
-    Ok(sections)
+}
+
+struct RowState {
+    id: String,
+    tr_depth: usize,
+    cell_depth: usize,
+    current_cell: String,
+    cells: Vec<String>,
+}
+
+impl RowState {
+    fn new(id: String) -> Self {
+        Self { id, tr_depth: 1, cell_depth: 0, current_cell: String::new(), cells: Vec::new() }
+    }
+
+    fn flush_cell(&mut self) {
+        let text = squash(&self.current_cell);
+        if !text.is_empty() {
+            self.cells.push(text);
+        }
+        self.current_cell.clear();
+    }
+
+    fn feed(&mut self, t: &Token, html: &str) -> bool {
+        match &t.kind {
+            Kind::Start(tag) => {
+                if tag.name == "tr" && !tag.is_void() {
+                    self.tr_depth += 1;
+                } else if matches!(tag.name.as_str(), "td" | "th") && !tag.is_void() {
+                    if self.cell_depth == 0 {
+                        self.current_cell.clear();
+                    }
+                    self.cell_depth += 1;
+                } else if self.cell_depth > 0 && is_block(&tag.name) {
+                    self.current_cell.push(' ');
+                }
+            }
+            Kind::End(name) => {
+                if matches!(name.as_str(), "td" | "th") && self.cell_depth > 0 {
+                    self.cell_depth -= 1;
+                    if self.cell_depth == 0 {
+                        self.flush_cell();
+                    }
+                } else if name == "tr" {
+                    self.tr_depth = self.tr_depth.saturating_sub(1);
+                    if self.tr_depth == 0 {
+                        if self.cell_depth > 0 {
+                            self.flush_cell();
+                        }
+                        return true;
+                    }
+                } else if self.cell_depth > 0 && is_block(name) {
+                    self.current_cell.push(' ');
+                }
+            }
+            Kind::Text if self.cell_depth > 0 => {
+                self.current_cell.push_str(&decode(t.source(html)));
+            }
+            _ => {}
+        }
+        false
+    }
+
+    fn into_open(mut self, base: &str) -> Open {
+        if self.cell_depth > 0 {
+            self.flush_cell();
+        }
+        let (heading, body) = split_row_cells(&self.id, &self.cells);
+        Open { url: format!("{base}#{}", self.id), heading, body }
+    }
+}
+
+fn split_row_cells(row_id: &str, cells: &[String]) -> (String, String) {
+    let Some((first, rest)) = cells.split_first() else {
+        return (String::new(), String::new());
+    };
+    // Format rows list a bare format ID in cell 0 (e.g. `csv`), a human label in cell 1, and
+    // dotted extensions (e.g. `.csv`) in cell 2. When the dotted extension already appears in
+    // the remaining cells, promote the human label to `heading` and drop the redundant bare ID so
+    // search results match A–Z titles and use canonical dotted extension naming.
+    if row_id.starts_with("format-") && !first.starts_with('.') {
+        let dot_id = format!(".{first}");
+        if let Some((label, tail)) = rest.split_first()
+            && tail.iter().any(|cell| cell.contains(&dot_id))
+        {
+            return (label.clone(), tail.join(" "));
+        }
+    }
+    (first.clone(), rest.join(" "))
+}
+
+struct RegistryExtractor<'a> {
+    html: &'a str,
+    base: &'a str,
+    title: String,
+    sections: Vec<Section>,
+    open: Open,
+    capture: Capture,
+    block: Option<RegistryBlock>,
+    skip: SkipTag,
+    skipped_switching: bool,
+}
+
+impl<'a> RegistryExtractor<'a> {
+    fn new(html: &'a str, base: &'a str) -> Self {
+        Self {
+            html,
+            base,
+            title: String::new(),
+            sections: Vec::new(),
+            open: Open { url: base.to_owned(), heading: String::new(), body: String::new() },
+            capture: Capture::Body,
+            block: None,
+            skip: SkipTag::default(),
+            skipped_switching: false,
+        }
+    }
+
+    fn flush_open_for_block(&mut self) {
+        let url = self.open.url.clone();
+        let flushed = std::mem::replace(&mut self.open, Open { url, heading: String::new(), body: String::new() });
+        push_section(&mut self.sections, flushed);
+    }
+
+    fn feed(&mut self, t: &Token) {
+        if self.skip.advance(t) != SkipStep::NotSkipping {
+            return;
+        }
+        if let Kind::Start(tag) = &t.kind
+            && (skipped(tag) || matches!(tag.name.as_str(), "pre" | "thead"))
+        {
+            self.skipped_switching |= tag.attr("aria-labelledby") == Some(SWITCHING_LABEL);
+            self.skip.start(tag);
+            return;
+        }
+        if self.block.is_some() {
+            self.feed_block(t);
+        } else {
+            self.feed_outer(t);
+        }
+    }
+
+    fn feed_block(&mut self, t: &Token) {
+        let closed = match self.block.as_mut() {
+            Some(RegistryBlock::Card(card)) => card.feed(t, self.html),
+            Some(RegistryBlock::Row(row)) => row.feed(t, self.html),
+            None => false,
+        };
+        if closed && let Some(block) = self.block.take() {
+            let open = match block {
+                RegistryBlock::Card(card) => card.into_open(self.base),
+                RegistryBlock::Row(row) => row.into_open(self.base),
+            };
+            push_section(&mut self.sections, open);
+        }
+    }
+
+    fn feed_outer(&mut self, t: &Token) {
+        match &t.kind {
+            Kind::Start(tag) => self.feed_outer_start(tag),
+            Kind::End(name) => self.feed_outer_end(name),
+            Kind::Text => {
+                let text = decode(t.source(self.html));
+                match &mut self.capture {
+                    Capture::Body => self.open.body.push_str(&text),
+                    Capture::Title => self.title.push_str(&text),
+                    Capture::Heading { text: buf, .. } => buf.push_str(&text),
+                }
+            }
+            Kind::Markup => {}
+        }
+    }
+
+    fn feed_outer_start(&mut self, tag: &Tag) {
+        if tag.name == "h1" {
+            self.capture = Capture::Title;
+        } else if matches!(tag.name.as_str(), "h2" | "h3")
+            && let Some(id) = tag.attr("id").filter(|id| !id.is_empty())
+        {
+            self.capture = Capture::Heading { level: tag.name.clone(), id: id.to_owned(), text: String::new() };
+        } else if matches!(self.capture, Capture::Body)
+            && tag.name == "div"
+            && !tag.is_void()
+            && tag.has_class("entry-card")
+            && let Some(id) = tag.attr("id").filter(|id| !id.is_empty())
+        {
+            self.flush_open_for_block();
+            self.block = Some(RegistryBlock::Card(CardState::new(id.to_owned())));
+        } else if matches!(self.capture, Capture::Body)
+            && tag.name == "tr"
+            && !tag.is_void()
+            && let Some(id) = tag.attr("id").filter(|id| !id.is_empty())
+        {
+            self.flush_open_for_block();
+            self.block = Some(RegistryBlock::Row(RowState::new(id.to_owned())));
+        } else if is_block(&tag.name) {
+            push_space(&mut self.capture, &mut self.title, &mut self.open);
+        }
+    }
+
+    fn feed_outer_end(&mut self, name: &str) {
+        let closes_heading = matches!(&self.capture, Capture::Heading { level, .. } if level == name);
+        if matches!(self.capture, Capture::Title) && name == "h1" {
+            self.capture = Capture::Body;
+        } else if closes_heading {
+            if let Capture::Heading { id, text, .. } = std::mem::replace(&mut self.capture, Capture::Body) {
+                let next = Open { url: format!("{}#{id}", self.base), heading: squash(&text), body: String::new() };
+                push_section(&mut self.sections, std::mem::replace(&mut self.open, next));
+            }
+        } else if is_block(name) {
+            push_space(&mut self.capture, &mut self.title, &mut self.open);
+        }
+    }
+
+    fn finish(mut self) -> (String, Vec<Section>, bool) {
+        if let Some(block) = self.block.take() {
+            let open = match block {
+                RegistryBlock::Card(card) => card.into_open(self.base),
+                RegistryBlock::Row(row) => row.into_open(self.base),
+            };
+            push_section(&mut self.sections, open);
+        }
+        push_section(&mut self.sections, self.open);
+        (self.title, self.sections, self.skipped_switching)
+    }
+}
+
+fn extract_registry_tokens(html: &str, base: &str, tokens: &[Token]) -> (String, Vec<Section>, bool) {
+    let mut ext = RegistryExtractor::new(html, base);
+    for t in tokens {
+        ext.feed(t);
+    }
+    ext.finish()
 }
 
 fn push_space(capture: &mut Capture, title: &mut String, open: &mut Open) {
