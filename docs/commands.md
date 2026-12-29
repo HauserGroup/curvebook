@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 143
+Registered commands: 147
 
 ## Project & Files (`project`)
 
@@ -334,6 +334,22 @@ Registered commands: 143
 - **Beginner note:** Reshape a data table into another structure, previewing any lossy changes before applying.
 - **Parameters:** `allow_lossy` (boolean|null), `preview_only` (boolean|null), `sheet_id*` (string), `target_kind*` (string)
 
+### `table.deleteColumns` — Delete Column(s)
+
+- **Effects:** `MUTATES_DOCUMENT | MAY_DISCARD_DATA`
+- **Menu:** `Edit/Delete Column(s)`
+- **Summary:** Delete one or more columns from a data table while enforcing minimum-column invariants and remapping downstream analyses and graphs.
+- **Beginner note:** Remove selected columns from a data table while keeping remaining column indices, graphs, and analyses valid.
+- **Parameters:** `col` (integer|null), `cols` (array|null), `sheet_id*` (string)
+
+### `table.deleteRows` — Delete Rows
+
+- **Effects:** `MUTATES_DOCUMENT | MAY_DISCARD_DATA`
+- **Menu:** `Edit/Delete Rows`
+- **Summary:** Delete one or more contiguous or discontiguous rows from a data table in one atomic undoable step.
+- **Beginner note:** Remove selected rows from a data table while keeping exclusions, linked regions, point overrides, and downstream analyses aligned.
+- **Parameters:** `count` (integer|null), `rows` (array|null), `sheet_id*` (string), `start_row` (integer|null)
+
 ### `table.duplicateColumn` — Duplicate Column
 
 - **Effects:** `MUTATES_DOCUMENT`
@@ -374,6 +390,14 @@ Registered commands: 143
 - **Summary:** Export a data or result sheet to CSV/TSV text and optionally write atomically to disk.
 - **Beginner note:** Save a data or result table as CSV or TSV without changing the project.
 - **Parameters:** `decimal_separator` (string|null), `delimiter` (string|null), `neutralize_formulas` (boolean|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string)
+
+### `table.fillSeries` — Fill Series…
+
+- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Menu:** `Insert/Data Table/Fill Series…`
+- **Summary:** Fill an X/time column, data column, or row titles with a finite arithmetic or geometric numeric sequence.
+- **Beginner note:** Generate evenly spaced or log-spaced numeric sequences (such as doses, time points, or numbered row titles) in one undoable step.
+- **Parameters:** `count*` (integer), `prefix` (string|null), `progression` (any), `sheet_id*` (string), `start_row` (integer), `start_value*` (number), `step*` (number), `suffix` (string|null), `target*` (any)
 
 ### `table.importCsv` — Import CSV / TSV
 
@@ -495,6 +519,14 @@ Registered commands: 143
 - **Summary:** Point an existing external CSV/TSV or .xlsx linked region at a new file path or workbook target and refresh atomically.
 - **Beginner note:** Reconnect a moved or renamed external data file or choose a different Excel table or cell range.
 - **Parameters:** `decimal_separator` (string|null), `delimiter` (string|null), `path` (string|null), `record_source_constants` (boolean|null), `region_id*` (string), `sheet_id*` (string), `xlsx_cell_range` (string|null), `xlsx_defined_name` (string|null), `xlsx_defined_name_scope` (string|null), `xlsx_include_totals_row` (boolean|null), `xlsx_sheet` (string|null), `xlsx_table_name` (string|null), `xlsx_target` (any)
+
+### `table.reverseRows` — Reverse Row Order
+
+- **Effects:** `MUTATES_DOCUMENT`
+- **Menu:** `Edit/Sort Rows/Reverse Row Order`
+- **Summary:** Reverse the order of all rows or a contiguous row slice in a data table while keeping metadata, X values, and dependents aligned.
+- **Beginner note:** Flip row order top-to-bottom across the entire table or a chosen row range, materializing generated X sequences when needed.
+- **Parameters:** `end_row` (integer|null), `sheet_id*` (string), `start_row` (integer|null)
 
 ### `table.setCalculatedVariable` — Add / Update Calculated Variable
 

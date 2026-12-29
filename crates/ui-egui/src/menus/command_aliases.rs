@@ -239,6 +239,13 @@ pub const COMMAND_ALIASES: &[CommandAliasSpec] = &[
     CommandAliasSpec { command_id: "ui.table.sortRowsAsc", aliases: &["sort ascending", "order rows", "A to Z", "smallest to largest"] },
     CommandAliasSpec { command_id: "ui.table.sortRowsDesc", aliases: &["sort descending", "reverse order", "Z to A", "largest to smallest"] },
     CommandAliasSpec { command_id: "ui.table.sortByRowTitles", aliases: &["sort labels", "alphabetical rows"] },
+    CommandAliasSpec { command_id: "ui.table.reverseRows", aliases: &["reverse rows", "flip order", "invert rows", "upside down"] },
+    CommandAliasSpec { command_id: "ui.table.deleteRows", aliases: &["remove rows", "drop rows", "delete row"] },
+    CommandAliasSpec { command_id: "ui.table.deleteColumns", aliases: &["remove column", "drop column", "delete col", "delete columns"] },
+    CommandAliasSpec {
+        command_id: "ui.table.fillSeries.open",
+        aliases: &["fill series", "sequence", "linear series", "geometric series", "autofill", "dose series"],
+    },
     CommandAliasSpec { command_id: "ui.table.randomizeGroups", aliases: &["randomization", "ARRIVE", "block randomization", "assign arms"] },
     CommandAliasSpec { command_id: "ui.table.randomSampleRows", aliases: &["subsample", "stratified sample", "random rows"] },
     CommandAliasSpec { command_id: "ui.table.simulateDistributions", aliases: &["Monte Carlo", "random numbers", "Gaussian", "Poisson", "Binomial"] },

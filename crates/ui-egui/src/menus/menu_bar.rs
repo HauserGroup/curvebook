@@ -345,7 +345,11 @@ fn build_edit_menu(app: &UiApp) -> CuratedMenuSection {
     paste_special_children.push(CuratedMenuNode::Separator);
     push_action(&mut paste_special_children, app, "edit.pasteGraphStyle", None);
     nodes.push(submenu_node("menu.edit.paste_special", "menu.edit.paste_special", app, paste_special_children));
-    push_action(&mut nodes, app, "ui.table.clear", None);
+    let mut clear_delete_children = Vec::new();
+    push_action(&mut clear_delete_children, app, "ui.table.clear", None);
+    push_action(&mut clear_delete_children, app, "ui.table.deleteRows", None);
+    push_action(&mut clear_delete_children, app, "ui.table.deleteColumns", None);
+    nodes.push(submenu_node("menu.edit.clear_delete", "menu.edit.clear_delete", app, clear_delete_children));
 
     nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.data_exclusions")));
     push_action(&mut nodes, app, "ui.sheet.find", Some("menu.edit.find_in_sheet"));
@@ -353,6 +357,8 @@ fn build_edit_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut sort_children, app, "ui.table.sortRowsAsc", None);
     push_action(&mut sort_children, app, "ui.table.sortRowsDesc", None);
     push_action(&mut sort_children, app, "ui.table.sortByRowTitles", None);
+    sort_children.push(CuratedMenuNode::Separator);
+    push_action(&mut sort_children, app, "ui.table.reverseRows", None);
     nodes.push(submenu_node("menu.edit.sort_rows", "menu.data.sort_rows", app, sort_children));
     let mut exclusions_children = Vec::new();
     push_action(&mut exclusions_children, app, "table.excludeCells", None);
@@ -410,6 +416,7 @@ fn build_insert_menu(app: &UiApp) -> CuratedMenuSection {
 
     nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.data_table")));
     push_action(&mut nodes, app, "ui.table.insertColumnOrRows.open", None);
+    push_action(&mut nodes, app, "ui.table.fillSeries.open", None);
     push_action(&mut nodes, app, "ui.table.openFormulaBar", Some("menu.insert.calculated_variable"));
     push_action(&mut nodes, app, "ui.table.simulateDistributions", Some("menu.insert.simulate_distributions"));
 

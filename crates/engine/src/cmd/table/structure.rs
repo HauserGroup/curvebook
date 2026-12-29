@@ -64,7 +64,7 @@ pub struct InsertColumnParams {
     pub role: Option<String>,
 }
 
-fn grow_archetype_rows(ds: &mut DataSheet, new_rows: usize) -> Result<(), DocError> {
+pub(super) fn grow_archetype_rows(ds: &mut DataSheet, new_rows: usize) -> Result<(), DocError> {
     let cur_rows = ds.archetype.row_count();
     if new_rows <= cur_rows {
         return Ok(());
@@ -152,7 +152,7 @@ fn grow_archetype_rows(ds: &mut DataSheet, new_rows: usize) -> Result<(), DocErr
     Ok(())
 }
 
-fn per_row_slot_stride(arch: &TableArchetype) -> usize {
+pub(super) fn per_row_slot_stride(arch: &TableArchetype) -> usize {
     match arch {
         TableArchetype::Xy(t) => {
             let x_w = t.x_cells.first().map_or(0, Vec::len);
@@ -269,7 +269,7 @@ fn remap_after_insert_columns(
     Ok(convert::remap_dependents_on_insert_column(doc, target_sheet_id, table_kind, insert_idx, existing_cols, source_meta))
 }
 
-fn result_link_dataset_col_offset(
+pub(super) fn result_link_dataset_col_offset(
     doc: &ProjectDocument,
     source_sheet_id: &SheetId,
     target_result_id: &SheetId,

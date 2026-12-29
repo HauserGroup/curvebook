@@ -266,18 +266,85 @@ pub(super) fn render_row_context_menu_popup(ui: &mut Ui, mctx: &MultiGridCtx<'_>
             .disabled_reason(paste_transpose_reason),
     );
 
-    // Group 4: Column structure (only when targeting a cell or calculated variable)
+    // Group 4: Row & column structure
+    push_sep(&mut entries, &mut entry_wids);
+    let reverse_disabled_reason = crate::menus::tooltips::sort_rows_disabled_reason_for_sheet(ds);
+    let can_delete_rows = !ds.frozen && ds.archetype.row_count() >= 1;
+    let delete_rows_disabled_reason = if ds.frozen {
+        Some("Data sheet is frozen (read-only).")
+    } else if ds.archetype.row_count() == 0 {
+        Some("No rows available to delete.")
+    } else {
+        None
+    };
+    push_item(
+        &mut entries,
+        &mut entry_wids,
+        "grid.ctx.insert_rows",
+        ActionMenuItem::menu_item("grid.ctx.insert_rows", tr(mctx.locale, "grid.ctx.insert_rows"))
+            .command_id(Some("table.insertRows"))
+            .enabled(!ds.frozen)
+            .disabled_reason(ds.frozen.then_some("Data sheet is frozen (read-only).")),
+    );
+    push_item(
+        &mut entries,
+        &mut entry_wids,
+        "grid.ctx.delete_rows",
+        ActionMenuItem::menu_item("grid.ctx.delete_rows", tr(mctx.locale, "grid.ctx.delete_rows"))
+            .command_id(Some("table.deleteRows"))
+            .enabled(can_delete_rows)
+            .disabled_reason(delete_rows_disabled_reason),
+    );
+    push_item(
+        &mut entries,
+        &mut entry_wids,
+        "grid.ctx.reverse_rows",
+        ActionMenuItem::menu_item("grid.ctx.reverse_rows", tr(mctx.locale, "cmd.ui.table.reverseRows"))
+            .command_id(Some("table.reverseRows"))
+            .enabled(reverse_disabled_reason.is_none())
+            .disabled_reason(reverse_disabled_reason),
+    );
+    push_item(
+        &mut entries,
+        &mut entry_wids,
+        "grid.ctx.fill_series",
+        ActionMenuItem::menu_item("grid.ctx.fill_series", tr(mctx.locale, "cmd.ui.table.fillSeries.open"))
+            .command_id(Some("ui.table.fillSeries.open"))
+            .enabled(!ds.frozen)
+            .disabled_reason(ds.frozen.then_some("Data sheet is frozen (read-only).")),
+    );
     if cell_ctx.is_some() || mv_unlink_label.is_some() {
         push_sep(&mut entries, &mut entry_wids);
         if cell_ctx.is_some() {
+            let del_col_enabled = !ds.frozen && !right_clicked_x && ds.archetype.column_count() >= 2 && !is_parts_of_whole;
+            let del_col_disabled_reason = if ds.frozen {
+                Some("Data sheet is frozen (read-only).")
+            } else if right_clicked_x {
+                Some("Right-click a data column cell (not X/Time) to delete a column.")
+            } else if is_parts_of_whole {
+                Some("Parts-of-Whole tables require at least one column.")
+            } else if ds.archetype.column_count() < 2 {
+                Some("A data table must retain at least one column.")
+            } else {
+                None
+            };
             push_item(
                 &mut entries,
                 &mut entry_wids,
                 "grid.ctx.duplicate_column",
-                ActionMenuItem::menu_item("grid.ctx.duplicate_column", "Duplicate Column")
-                    .command_id(Some("table.paste"))
+                ActionMenuItem::menu_item("grid.ctx.duplicate_column", tr(mctx.locale, "cmd.table.duplicateColumn"))
+                    .command_id(Some("table.duplicateColumn"))
                     .enabled(dup_enabled)
                     .disabled_reason(dup_disabled_reason),
+            );
+            push_item(
+                &mut entries,
+                &mut entry_wids,
+                "grid.ctx.delete_column",
+                ActionMenuItem::menu_item("grid.ctx.delete_column", tr(mctx.locale, "grid.ctx.delete_column"))
+                    .command_id(Some("table.deleteColumns"))
+                    .enabled(del_col_enabled)
+                    .disabled_reason(del_col_disabled_reason),
             );
         }
         if let Some(ref unlink_lbl) = mv_unlink_label {
@@ -489,9 +556,62 @@ fn dispatch_row_context_menu_click(ui: &Ui, wid: &str, d: &RowCtxDispatch<'_>, i
                 intents.push(UiIntent::GridPasteTransposeFromClipboard { start_coord });
             }
         }
+        "grid.ctx.insert_rows" => {
+            intents.push_engine("table.insertRows", json!({ "sheet_id": ds.id.as_str(), "at_row": row, "count": 1 }));
+        }
+        "grid.ctx.delete_rows" => {
+            let mut rows_to_delete: Vec<usize> = if let Some(tgt) = cell_ctx.filter(|t| t.is_x)
+                && let Some((r0, r1, s0, s1)) = selected_x_bounds
+                && (r0..=r1).contains(&tgt.row)
+                && (s0..=s1).contains(&tgt.subcol)
+            {
+                (r0..=r1).collect()
+            } else if let Some(sel) = resolve_grid_selection(app, ds)
+                && cell_ctx.is_none_or(|t| !t.is_x && sel.contains_coord(GridCellCoord::new(t.row, t.col, t.subcol)))
+            {
+                let mut rows: Vec<usize> = app.grid.all_selected_coords(ds).into_iter().map(|c| c.row).collect();
+                rows.sort_unstable();
+                rows.dedup();
+                rows
+            } else {
+                vec![row]
+            };
+            if rows_to_delete.is_empty() {
+                rows_to_delete.push(row);
+            }
+            intents.push_engine("table.deleteRows", json!({ "sheet_id": ds.id.as_str(), "rows": rows_to_delete }));
+        }
+        "grid.ctx.reverse_rows" => {
+            intents.push_engine("table.reverseRows", json!({ "sheet_id": ds.id.as_str() }));
+        }
+        "grid.ctx.fill_series" => {
+            let mut params = serde_json::Map::new();
+            params.insert(String::from("sheet_id"), json!(ds.id.as_str()));
+            params.insert(String::from("start_row"), json!(row));
+            match cell_ctx {
+                Some(t) if t.is_x => {
+                    params.insert(String::from("target"), json!("x_column"));
+                    params.insert(String::from("subcol"), json!(t.subcol));
+                }
+                Some(t) => {
+                    params.insert(String::from("target"), json!("data_column"));
+                    params.insert(String::from("col"), json!(t.col));
+                    params.insert(String::from("subcol"), json!(t.subcol));
+                }
+                None => {
+                    params.insert(String::from("target"), json!("row_titles"));
+                }
+            }
+            intents.push_ui("ui.table.fillSeries.open", serde_json::Value::Object(params));
+        }
         "grid.ctx.duplicate_column" => {
             if let Some(intent) = build_duplicate_column_intent(app, ds, cell_ctx) {
                 intents.push(intent);
+            }
+        }
+        "grid.ctx.delete_column" => {
+            if let Some(tgt) = cell_ctx.filter(|t| !t.is_x) {
+                intents.push_engine("table.deleteColumns", json!({ "sheet_id": ds.id.as_str(), "col": tgt.col }));
             }
         }
         "grid.ctx.unlink_calculated" => {
@@ -522,31 +642,151 @@ pub(super) fn render_col_header_context_menu_popup(
     let sort_enabled = disabled_reason.is_none();
     let sort_asc_lbl = tr(mctx.locale, "grid.col_hdr.sort_asc");
     let sort_desc_lbl = tr(mctx.locale, "grid.col_hdr.sort_desc");
+    let reverse_lbl = tr(mctx.locale, "cmd.ui.table.reverseRows");
+    let insert_col_lbl = tr(mctx.locale, "cmd.table.insertColumn");
+    let dup_col_lbl = tr(mctx.locale, "cmd.table.duplicateColumn");
+    let del_col_lbl = tr(mctx.locale, "grid.ctx.delete_column");
+    let fill_series_lbl = tr(mctx.locale, "cmd.ui.table.fillSeries.open");
     let row_titles_lbl = tr(mctx.locale, "cmd.ui.view.rowTitles.toggle");
     let row_titles_shown = !mctx.geom.row_titles_collapsed;
 
-    let entries = [
-        ActionMenuEntry::Header(header_label),
-        ActionMenuEntry::Separator,
-        ActionMenuEntry::Item(
-            ActionMenuItem::menu_item("grid.col_hdr.sort_asc", sort_asc_lbl)
-                .command_id(Some("table.sortRows"))
-                .enabled(sort_enabled)
-                .disabled_reason(disabled_reason),
-        ),
-        ActionMenuEntry::Item(
-            ActionMenuItem::menu_item("grid.col_hdr.sort_desc", sort_desc_lbl)
-                .command_id(Some("table.sortRows"))
-                .enabled(sort_enabled)
-                .disabled_reason(disabled_reason),
-        ),
-        ActionMenuEntry::Separator,
-        ActionMenuEntry::Item(
-            ActionMenuItem::menu_item("grid.col_hdr.toggle_row_titles", row_titles_lbl)
-                .command_id(Some("ui.view.rowTitles.toggle"))
-                .icon(Some(super::super::super::ui_kit::ActionMenuIcon::Check(row_titles_shown))),
-        ),
-    ];
+    let is_parts_of_whole = matches!(ds.archetype, TableArchetype::PartsOfWhole(_));
+    let col_count = ds.archetype.column_count();
+    let at_col_cap = col_count >= curvebook_doc::MAX_DATA_SETS;
+    let data_col = match target {
+        ColHeaderSortTarget::Column { col, .. } => Some(col),
+        ColHeaderSortTarget::X { .. } | ColHeaderSortTarget::RowTitle => None,
+    };
+
+    let insert_col_enabled = !ds.frozen && !is_parts_of_whole && !at_col_cap;
+    let insert_col_reason = if ds.frozen {
+        Some("Data sheet is frozen (read-only).")
+    } else if is_parts_of_whole {
+        Some("Parts-of-Whole tables contain a single column.")
+    } else if at_col_cap {
+        Some("Maximum data column limit reached.")
+    } else {
+        None
+    };
+
+    let unequal_nested = data_col.is_some_and(|c| nested_group_has_unequal_units(ds, c));
+    let dup_col_enabled = !ds.frozen && data_col.is_some() && !is_parts_of_whole && !at_col_cap && !unequal_nested;
+    let dup_col_reason = if ds.frozen {
+        Some("Data sheet is frozen (read-only).")
+    } else if data_col.is_none() {
+        Some("Right-click a data column header to duplicate it.")
+    } else if is_parts_of_whole {
+        Some("Parts-of-Whole tables contain a single column.")
+    } else if at_col_cap {
+        Some("Maximum data column limit reached.")
+    } else if unequal_nested {
+        Some("Nested group biological unit count differs from Group 1 and cannot be duplicated.")
+    } else {
+        None
+    };
+
+    let del_col_enabled = !ds.frozen && data_col.is_some() && col_count >= 2 && !is_parts_of_whole;
+    let del_col_reason = if ds.frozen {
+        Some("Data sheet is frozen (read-only).")
+    } else if data_col.is_none() {
+        Some("Right-click a data column header to delete it.")
+    } else if is_parts_of_whole || col_count < 2 {
+        Some("A data table must retain at least one column.")
+    } else {
+        None
+    };
+
+    let mut entries: Vec<ActionMenuEntry<'_>> = Vec::with_capacity(14);
+    let mut entry_wids: Vec<Option<(&'static str, bool)>> = Vec::with_capacity(14);
+    fn push_col_item<'a>(
+        entries: &mut Vec<ActionMenuEntry<'a>>,
+        wids: &mut Vec<Option<(&'static str, bool)>>,
+        wid: &'static str,
+        item: ActionMenuItem<'a>,
+    ) {
+        wids.push(Some((wid, item.enabled)));
+        entries.push(ActionMenuEntry::Item(item));
+    }
+
+    entries.push(ActionMenuEntry::Header(header_label));
+    entry_wids.push(None);
+    entries.push(ActionMenuEntry::Separator);
+    entry_wids.push(None);
+    push_col_item(
+        &mut entries,
+        &mut entry_wids,
+        "grid.col_hdr.sort_asc",
+        ActionMenuItem::menu_item("grid.col_hdr.sort_asc", sort_asc_lbl)
+            .command_id(Some("table.sortRows"))
+            .enabled(sort_enabled)
+            .disabled_reason(disabled_reason),
+    );
+    push_col_item(
+        &mut entries,
+        &mut entry_wids,
+        "grid.col_hdr.sort_desc",
+        ActionMenuItem::menu_item("grid.col_hdr.sort_desc", sort_desc_lbl)
+            .command_id(Some("table.sortRows"))
+            .enabled(sort_enabled)
+            .disabled_reason(disabled_reason),
+    );
+    push_col_item(
+        &mut entries,
+        &mut entry_wids,
+        "grid.col_hdr.reverse_rows",
+        ActionMenuItem::menu_item("grid.col_hdr.reverse_rows", reverse_lbl)
+            .command_id(Some("table.reverseRows"))
+            .enabled(sort_enabled)
+            .disabled_reason(disabled_reason),
+    );
+    entries.push(ActionMenuEntry::Separator);
+    entry_wids.push(None);
+    push_col_item(
+        &mut entries,
+        &mut entry_wids,
+        "grid.col_hdr.insert_column",
+        ActionMenuItem::menu_item("grid.col_hdr.insert_column", insert_col_lbl)
+            .command_id(Some("table.insertColumn"))
+            .enabled(insert_col_enabled)
+            .disabled_reason(insert_col_reason),
+    );
+    push_col_item(
+        &mut entries,
+        &mut entry_wids,
+        "grid.col_hdr.duplicate_column",
+        ActionMenuItem::menu_item("grid.col_hdr.duplicate_column", dup_col_lbl)
+            .command_id(Some("table.duplicateColumn"))
+            .enabled(dup_col_enabled)
+            .disabled_reason(dup_col_reason),
+    );
+    push_col_item(
+        &mut entries,
+        &mut entry_wids,
+        "grid.col_hdr.delete_column",
+        ActionMenuItem::menu_item("grid.col_hdr.delete_column", del_col_lbl)
+            .command_id(Some("table.deleteColumns"))
+            .enabled(del_col_enabled)
+            .disabled_reason(del_col_reason),
+    );
+    push_col_item(
+        &mut entries,
+        &mut entry_wids,
+        "grid.col_hdr.fill_series",
+        ActionMenuItem::menu_item("grid.col_hdr.fill_series", fill_series_lbl)
+            .command_id(Some("ui.table.fillSeries.open"))
+            .enabled(!ds.frozen)
+            .disabled_reason(ds.frozen.then_some("Data sheet is frozen (read-only).")),
+    );
+    entries.push(ActionMenuEntry::Separator);
+    entry_wids.push(None);
+    push_col_item(
+        &mut entries,
+        &mut entry_wids,
+        "grid.col_hdr.toggle_row_titles",
+        ActionMenuItem::menu_item("grid.col_hdr.toggle_row_titles", row_titles_lbl)
+            .command_id(Some("ui.view.rowTitles.toggle"))
+            .icon(Some(super::super::super::ui_kit::ActionMenuIcon::Check(row_titles_shown))),
+    );
 
     let out = action_menu_popup(
         ui.ctx(),
@@ -557,43 +797,90 @@ pub(super) fn render_col_header_context_menu_popup(
     );
 
     let mut close_menu = false;
-    if let Some(hit) = out.clicked_entry {
-        if hit == 5 {
-            let next = !mctx.geom.row_titles_collapsed;
-            fstate.state.row_titles_collapsed = next;
-            intents.push(UiIntent::SetRowTitlesCollapsed { collapsed: next });
-            close_menu = true;
-        } else if sort_enabled
-            && let Some(direction) = match hit {
-                2 => Some("asc"),
-                3 => Some("desc"),
-                _ => None,
+    if let Some(hit) = out.clicked_entry
+        && let Some(Some((wid, enabled))) = entry_wids.get(hit)
+        && *enabled
+    {
+        match *wid {
+            "grid.col_hdr.toggle_row_titles" => {
+                let next = !mctx.geom.row_titles_collapsed;
+                fstate.state.row_titles_collapsed = next;
+                intents.push(UiIntent::SetRowTitlesCollapsed { collapsed: next });
             }
-        {
-            let mut params = serde_json::Map::new();
-            params.insert(String::from("sheet_id"), json!(ds.id.as_str()));
-            match target {
-                ColHeaderSortTarget::X { subcol } => {
-                    params.insert(String::from("by"), json!("x"));
-                    if let Some(sc) = subcol {
-                        params.insert(String::from("subcol"), json!(sc));
+            "grid.col_hdr.sort_asc" | "grid.col_hdr.sort_desc" => {
+                let direction = if *wid == "grid.col_hdr.sort_asc" { "asc" } else { "desc" };
+                let mut params = serde_json::Map::new();
+                params.insert(String::from("sheet_id"), json!(ds.id.as_str()));
+                match target {
+                    ColHeaderSortTarget::X { subcol } => {
+                        params.insert(String::from("by"), json!("x"));
+                        if let Some(sc) = subcol {
+                            params.insert(String::from("subcol"), json!(sc));
+                        }
+                    }
+                    ColHeaderSortTarget::RowTitle => {
+                        params.insert(String::from("by"), json!("row_title"));
+                    }
+                    ColHeaderSortTarget::Column { col, subcol } => {
+                        params.insert(String::from("by"), json!("column"));
+                        params.insert(String::from("col"), json!(col));
+                        if let Some(sc) = subcol {
+                            params.insert(String::from("subcol"), json!(sc));
+                        }
                     }
                 }
-                ColHeaderSortTarget::RowTitle => {
-                    params.insert(String::from("by"), json!("row_title"));
+                params.insert(String::from("direction"), json!(direction));
+                intents.push_engine("table.sortRows", serde_json::Value::Object(params));
+            }
+            "grid.col_hdr.reverse_rows" => {
+                intents.push_engine("table.reverseRows", json!({ "sheet_id": ds.id.as_str() }));
+            }
+            "grid.col_hdr.insert_column" => {
+                let mut params = serde_json::Map::new();
+                params.insert(String::from("sheet_id"), json!(ds.id.as_str()));
+                if let Some(col) = data_col {
+                    params.insert(String::from("at_col"), json!(col));
                 }
-                ColHeaderSortTarget::Column { col, subcol } => {
-                    params.insert(String::from("by"), json!("column"));
-                    params.insert(String::from("col"), json!(col));
-                    if let Some(sc) = subcol {
-                        params.insert(String::from("subcol"), json!(sc));
-                    }
+                intents.push_engine("table.insertColumn", serde_json::Value::Object(params));
+            }
+            "grid.col_hdr.duplicate_column" => {
+                if let Some(col) = data_col
+                    && let Some(intent) = build_duplicate_column_intent_for_col(ds, col)
+                {
+                    intents.push(intent);
                 }
             }
-            params.insert(String::from("direction"), json!(direction));
-            intents.push_engine("table.sortRows", serde_json::Value::Object(params));
-            close_menu = true;
+            "grid.col_hdr.delete_column" => {
+                if let Some(col) = data_col {
+                    intents.push_engine("table.deleteColumns", json!({ "sheet_id": ds.id.as_str(), "col": col }));
+                }
+            }
+            "grid.col_hdr.fill_series" => {
+                let mut params = serde_json::Map::new();
+                params.insert(String::from("sheet_id"), json!(ds.id.as_str()));
+                match target {
+                    ColHeaderSortTarget::X { subcol } => {
+                        params.insert(String::from("target"), json!("x_column"));
+                        if let Some(sc) = subcol {
+                            params.insert(String::from("subcol"), json!(sc));
+                        }
+                    }
+                    ColHeaderSortTarget::RowTitle => {
+                        params.insert(String::from("target"), json!("row_titles"));
+                    }
+                    ColHeaderSortTarget::Column { col, subcol } => {
+                        params.insert(String::from("target"), json!("data_column"));
+                        params.insert(String::from("col"), json!(col));
+                        if let Some(sc) = subcol {
+                            params.insert(String::from("subcol"), json!(sc));
+                        }
+                    }
+                }
+                intents.push_ui("ui.table.fillSeries.open", serde_json::Value::Object(params));
+            }
+            _ => {}
         }
+        close_menu = true;
     }
 
     if close_menu || out.dismissed {

@@ -9,6 +9,7 @@ mod data_export_dialogs;
 mod export_figure;
 mod export_office;
 pub(crate) mod external_links;
+mod fill_series;
 mod help_modals;
 mod helpers;
 mod import_dialogs;
@@ -39,6 +40,7 @@ pub use external_links::{
     AuthorizeExternalLinksState, RelinkExternalSourceState, build_authorize_external_links_modal, build_relink_external_source_modal,
     collect_unauthorized_external_links, is_external_link_authorized, resolve_external_link_display_path,
 };
+pub use fill_series::{FillSeriesModalState, FillSeriesTargetChoice, build_fill_series_modal};
 pub(crate) use print::commit_print_dialog_ok_action;
 pub use recovery_prompt::{LeftBehindRecoveryItem, RecoveryPromptAction, RecoveryPromptState};
 pub use shell_actions::{

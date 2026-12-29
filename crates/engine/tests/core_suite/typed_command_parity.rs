@@ -341,3 +341,55 @@ fn canonical_to_wire_json_replay_omitted_vs_null_and_open_maps_parity() {
     assert!(typed_session.document().graph_sheet(&SheetId::new("g1")).unwrap().spec.y2_axis.is_none());
     assert!(typed_session.document().result_sheet(&SheetId::new("r1")).unwrap().analysis.custom_title.is_none());
 }
+
+#[test]
+fn typed_wire_parity_for_table_delete_reverse_and_fill_series() {
+    let steps: Vec<(&str, Value)> = vec![
+        ("sheet.createData", json!({ "sheet_id": "xy1", "title": "Dose", "kind": "Xy", "rows": 3, "cols": 3 })),
+        (
+            "table.fillSeries",
+            json!({
+                "sheet_id": "xy1",
+                "target": { "kind": "x_column" },
+                "start_row": 0,
+                "count": 5,
+                "start_value": 1.0,
+                "step": 2.0,
+                "progression": "geometric"
+            }),
+        ),
+        (
+            "table.fillSeries",
+            json!({
+                "sheet_id": "xy1",
+                "target": { "kind": "row_titles" },
+                "start_row": 0,
+                "count": 5,
+                "start_value": 1.0,
+                "step": 1.0,
+                "progression": "arithmetic",
+                "prefix": "Dose ",
+                "suffix": " uM"
+            }),
+        ),
+        ("table.reverseRows", json!({ "sheet_id": "xy1", "start_row": 1, "end_row": 4 })),
+        ("table.deleteRows", json!({ "sheet_id": "xy1", "rows": [3, 1] })),
+        ("table.deleteColumns", json!({ "sheet_id": "xy1", "cols": [1] })),
+    ];
+
+    let mut wire = Session::new();
+    let (mut typed, mut journal, _) = Session::open_with_recovery(MemoryJournalBackend::new(), "r348-typed", 5_000, 1_000).expect("open WAL");
+    for (cmd_id, params) in &steps {
+        wire.execute(cmd_id, params.clone()).unwrap_or_else(|e| panic!("wire `{cmd_id}` failed: {e:?}"));
+        let cmd = EngineCommand::decode_wire(cmd_id, params.clone()).unwrap_or_else(|e| panic!("decode `{cmd_id}` failed: {e:?}"));
+        typed.execute_typed_and_record(&mut journal, cmd).unwrap_or_else(|e| panic!("typed `{cmd_id}` failed: {e:?}"));
+    }
+
+    let web_json = journal.abandon().to_web_storage_json().expect("serialize WAL");
+    let restored = MemoryJournalBackend::from_web_storage_json(&web_json).expect("restore WAL");
+    let (replayed, _, _) = Session::open_with_recovery(restored, "r348-replay", 5_000, 7_000).expect("replay WAL");
+
+    let wire_doc = serde_json::to_value(wire.document()).unwrap();
+    assert_eq!(serde_json::to_value(typed.document()).unwrap(), wire_doc);
+    assert_eq!(serde_json::to_value(replayed.document()).unwrap(), wire_doc);
+}

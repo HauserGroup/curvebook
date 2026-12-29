@@ -77,10 +77,15 @@ pub fn check_live_status_metrics(root: &Path, status_md: &str) -> Vec<EvidenceVi
     };
     let _ = in_ci;
     let ui_rel = "crates/ui-egui/src/menus/ui_commands.rs";
-    let live_ui = match fs::read_to_string(root.join(ui_rel))
-        .map_err(|e| format!("cannot read `{ui_rel}`: {e}"))
-        .and_then(|s| count_ui_command_specs_in_source(&s).ok_or_else(|| format!("cannot parse `pub const UI_COMMANDS` in `{ui_rel}`")))
-    {
+    let ui_ext_rel = "crates/ui-egui/src/menus/ui_commands_extended.rs";
+    let live_ui = match fs::read_to_string(root.join(ui_rel)).map_err(|e| format!("cannot read `{ui_rel}`: {e}")).and_then(|s| {
+        let ext = if root.join(ui_ext_rel).is_file() {
+            Some(fs::read_to_string(root.join(ui_ext_rel)).map_err(|e| format!("cannot read `{ui_ext_rel}`: {e}"))?)
+        } else {
+            None
+        };
+        count_ui_command_specs_in_sources(&s, ext.as_deref()).ok_or_else(|| format!("cannot parse `UI_COMMANDS` in `{ui_rel}`"))
+    }) {
         Ok(n) => Some(n),
         Err(err) => {
             push_ev(&mut violations, ui_rel, 1, err);
@@ -133,9 +138,9 @@ pub fn check_live_status_metrics(root: &Path, status_md: &str) -> Vec<EvidenceVi
     violations
 }
 
-pub(super) fn count_ui_command_specs_in_source(src: &str) -> Option<usize> {
+fn count_specs_in_const(src: &str, marker: &str) -> Option<usize> {
     let (code_only, _) = blank_comments_and_literals_both(src, false);
-    let after = code_only.split_once("pub const UI_COMMANDS:")?.1.split_once('=')?.1;
+    let after = code_only.split_once(marker)?.1.split_once('=')?.1;
     let slice = after.get(after.find('[')?..)?;
     let body = slice.get(..find_matching_delim(slice.as_bytes(), 0, b'[', b']')?)?;
     Some(
@@ -143,6 +148,20 @@ pub(super) fn count_ui_command_specs_in_source(src: &str) -> Option<usize> {
             .filter(|&(p, _)| is_word_at(body.as_bytes(), p, b"UiCommandSpec") && body.get(p + 13..).is_some_and(|r| r.trim_start().starts_with('{')))
             .count(),
     )
+}
+
+#[cfg(test)]
+pub(super) fn count_ui_command_specs_in_source(src: &str) -> Option<usize> {
+    count_ui_command_specs_in_sources(src, None)
+}
+
+pub(super) fn count_ui_command_specs_in_sources(primary: &str, extended: Option<&str>) -> Option<usize> {
+    if let Some(ext) = extended {
+        let a = count_specs_in_const(primary, "const UI_COMMANDS_PRIMARY:")?;
+        let b = count_specs_in_const(ext, "const UI_COMMANDS_EXTENDED:")?;
+        return Some(a + b);
+    }
+    count_specs_in_const(primary, "pub const UI_COMMANDS:")
 }
 
 fn cell_contains_number(row: &str, needle: &str) -> bool {
