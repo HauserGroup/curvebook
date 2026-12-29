@@ -6,7 +6,26 @@ use curvebook_doc::{
 };
 
 use super::super::{ReportBlock, TextRun, code, column_title_at, format_exact_float, plain};
-use super::correlation::describe_multiplicity_runs;
+use super::correlation::{describe_multiplicity_runs, effective_multiplicity_spec};
+
+fn result_has_metric_row(res: &ResultSheet, tab_id: Option<&str>, row_needles: &[&str]) -> bool {
+    res.tabs.iter().filter(|t| tab_id.is_none_or(|id| t.id == id)).any(|tab| {
+        tab.row_labels.iter().any(|label| {
+            let lower = label.to_ascii_lowercase();
+            row_needles.iter().any(|needle| lower.contains(needle))
+        })
+    })
+}
+
+fn result_has_finite_metric_row(res: &ResultSheet, tab_id: Option<&str>, row_needles: &[&str]) -> bool {
+    res.tabs.iter().filter(|t| tab_id.is_none_or(|id| t.id == id)).any(|tab| {
+        tab.row_labels.iter().zip(tab.rows.iter()).any(|(label, row)| {
+            let lower = label.to_ascii_lowercase();
+            row_needles.iter().any(|needle| lower.contains(needle))
+                && row.iter().any(|cell| matches!(cell, ResultCell::Number { value, .. } if value.is_finite()))
+        })
+    })
+}
 
 fn brunner_munzel_permutation_info(res: &ResultSheet) -> Option<(bool, u64, Option<u64>)> {
     match res.runtime_p_value_method()? {
@@ -181,8 +200,9 @@ fn append_one_sample_multiplicity_runs(s: &TwoGroupSpec, res: &ResultSheet, runs
         return;
     }
     runs.push(plain(format!(" Across the family of {family_size} columns tested simultaneously: ")));
+    let eff_mult = effective_multiplicity_spec(&s.multiplicity, res);
     runs.extend(describe_non_anova_multiplicity_runs(
-        &s.multiplicity,
+        &eff_mult,
         "P values were left unadjusted across columns (no multiplicity correction applied).",
         "P values were left unadjusted across columns (no multiplicity correction applied).",
         matches!(res.status, ResultStatus::Failed { .. })
@@ -265,8 +285,13 @@ pub(crate) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds:
                 Some(RuntimePValueMethod::AsymptoticNormal) => " (tie- and continuity-corrected asymptotic normal P-value approximation)",
                 _ => "",
             };
+            let rb_clause = if !res.is_computed_readable() || result_has_finite_metric_row(res, Some("wilcoxon-paired"), &["rank-biserial"]) {
+                " and descriptive rank-biserial correlation (r)"
+            } else {
+                ""
+            };
             format!(
-                "A nonparametric Wilcoxon matched-pairs signed-rank test{p_clause} was performed on paired differences with Hodges-Lehmann pseudomedian estimation."
+                "A nonparametric Wilcoxon matched-pairs signed-rank test{p_clause} was performed on paired differences with Hodges-Lehmann pseudomedian estimation{rb_clause}."
             )
         }
         TwoGroupMethod::KolmogorovSmirnov => {
@@ -287,8 +312,14 @@ pub(crate) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds:
                 Some(RuntimePValueMethod::AsymptoticNormal) => " (tie- and continuity-corrected asymptotic normal P-value approximation)",
                 _ => "",
             };
+            let hl_clause =
+                if !res.is_computed_readable() || result_has_finite_metric_row(res, Some("one-sample-w"), &["hodges-lehmann", "hl pseudomedian"]) {
+                    " with Hodges-Lehmann pseudomedian estimation"
+                } else {
+                    ""
+                };
             format!(
-                "A one-sample Wilcoxon signed-rank test{p_clause} compared the observed sample median against the hypothetical reference median {}.",
+                "A one-sample Wilcoxon signed-rank test{p_clause} compared the observed sample median against the hypothetical reference median {}{hl_clause}.",
                 format_exact_float(hypothetical)
             )
         }
@@ -421,11 +452,8 @@ pub(crate) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds:
 pub(crate) fn describe_multiple_row_tests(s: &MultipleRowTestsSpec, res: &ResultSheet) -> Vec<ReportBlock> {
     let effective_paired = s.is_paired();
     let family = match (s.lognormal_mode, effective_paired, s.nonparametric, s.assume_equal_sd) {
-        (LognormalRowTestMode::RatioPaired, _, _, _) => {
+        (LognormalRowTestMode::RatioPaired, _, _, _) | (LognormalRowTestMode::Lognormal, true, _, _) => {
             "ratio paired t-tests on natural-logarithm-transformed positive pairs (reporting geometric mean ratios)"
-        }
-        (LognormalRowTestMode::Lognormal, true, _, _) => {
-            "lognormal paired t-tests on natural-logarithm-transformed positive pairs (reporting geometric mean ratios)"
         }
         (LognormalRowTestMode::Lognormal, false, _, true) => {
             "unpaired lognormal Student's t-tests assuming equal log-scale SD (reporting geometric mean ratios)"
@@ -509,13 +537,29 @@ fn append_two_group_bootstrap_description(s: &TwoGroupSpec, res: &ResultSheet, u
         curvebook_doc::BootstrapCiMethod::Bca => "bias-corrected and accelerated (BCa)",
         curvebook_doc::BootstrapCiMethod::Percentile => "percentile",
     };
-    let scale_desc = if matches!(s.method, TwoGroupMethod::RatioPairedT | TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT) {
-        " on the primary natural-logarithm scale (reporting log-scale Hedges' g / g_z and back-transformed ratio CIs via exp)"
-    } else {
-        ""
+    let is_paired = matches!(s.method, TwoGroupMethod::PairedT | TwoGroupMethod::RatioPairedT | TwoGroupMethod::WilcoxonSignedRank);
+    let is_lognormal = matches!(s.method, TwoGroupMethod::RatioPairedT | TwoGroupMethod::LognormalUnpairedT | TwoGroupMethod::LognormalWelchT);
+    let has_hedges = if up_to_date { result_has_finite_metric_row(res, Some("bootstrap-ci"), &["hedges' g", "hedges g"]) } else { true };
+    let has_cliffs =
+        if up_to_date { result_has_finite_metric_row(res, Some("bootstrap-ci"), &["cliff's delta", "cliffs delta"]) } else { !is_paired };
+    let hedges_unavailable = up_to_date && !has_hedges && result_has_metric_row(res, Some("bootstrap-ci"), &["hedges' g", "hedges g"]);
+    let cliffs_unavailable = up_to_date && !has_cliffs && result_has_metric_row(res, Some("bootstrap-ci"), &["cliff's delta", "cliffs delta"]);
+    let scale_desc = if is_lognormal { " on the primary natural-logarithm scale (reporting back-transformed ratio CIs via exp)" } else { "" };
+    let hedges_lbl = if is_paired { "Hedges' g_z" } else { "Hedges' g" };
+    let metrics_desc = match (has_hedges, has_cliffs) {
+        (true, true) => format!("location differences, {hedges_lbl}, and Cliff's delta"),
+        (true, false) => format!("location differences and {hedges_lbl}"),
+        (false, true) => String::from("location differences and Cliff's delta"),
+        (false, false) => String::from("location differences"),
+    };
+    let unavailable_clause = match (hedges_unavailable, cliffs_unavailable) {
+        (true, true) => format!(" (bootstrap CIs for {hedges_lbl} and Cliff's delta were unavailable for this sample)"),
+        (true, false) => format!(" (bootstrap CI for {hedges_lbl} was unavailable for this sample)"),
+        (false, true) => String::from(" (bootstrap CI for Cliff's delta was unavailable for this sample)"),
+        (false, false) => String::new(),
     };
     runs.push(plain(format!(
-        " Nonparametric {method_name} bootstrap confidence intervals (B = {} resamples, seed = {}; Efron, 1987; Efron & Tibshirani, 1993) were computed{scale_desc} for location differences and standardized/dominance effect sizes.",
+        " Nonparametric {method_name} bootstrap confidence intervals (B = {} resamples, seed = {}; Efron, 1987; Efron & Tibshirani, 1993) were computed{scale_desc} for {metrics_desc}{unavailable_clause}.",
         boot.resamples, boot.seed
     )));
 }

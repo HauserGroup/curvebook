@@ -6,8 +6,8 @@ use curvebook_doc::{
 };
 
 use super::super::{
-    ReportBlock, TextRun, code, column_title_at, format_exact_float, math_pm, multiplicity_adjustment_clause, para, plain, push_code_list,
-    push_labeled_code,
+    ReportBlock, TextRun, clean_alpha_cutoff, code, column_title_at, format_exact_float, math_pm, multiplicity_adjustment_clause, para, plain,
+    push_code_list, push_labeled_code,
 };
 
 pub(crate) fn describe_bland_altman(s: &BlandAltmanSpec, source_ds: Option<&DataSheet>, conf_percent: f64) -> Vec<ReportBlock> {
@@ -92,7 +92,7 @@ pub(crate) fn describe_levene_test(s: &LeveneTestSpec) -> Vec<ReportBlock> {
 
 pub(crate) fn describe_manova(s: &ManovaSpec, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     let mut runs = vec![plain(
-        "Joint differences in group mean vectors across multiple numeric responses were evaluated using one-way multivariate analysis of variance (MANOVA), computing Hypothesis (H) and Error (E) SSCP matrices and all four classical multivariate test criteria—Pillai's trace (Pillai 1955), Wilks' Lambda with Rao's F approximation (Wilks 1932; Rao 1951), Hotelling-Lawley trace, and Roy's largest root (Rencher 2002)—alongside follow-up univariate one-way ANOVA F tests for each response.",
+        "Joint differences in group mean vectors across multiple numeric responses were evaluated using one-way multivariate analysis of variance (MANOVA), computing Hypothesis (H) and Error (E) SSCP matrices and all four classical multivariate test criteria—Pillai's trace (Pillai 1955), Wilks' Lambda with Rao's F approximation (Wilks 1932; Rao 1951), Hotelling-Lawley trace, and Roy's largest root (Rencher 2002)—alongside follow-up univariate one-way ANOVA F tests and eta-squared effect sizes for each response.",
     )];
     if let Some(g_col) = s.group_column {
         push_labeled_code(&mut runs, " Grouping variable: ", column_title_at(source_ds, g_col), ".");
@@ -103,6 +103,14 @@ pub(crate) fn describe_manova(s: &ManovaSpec, source_ds: Option<&DataSheet>) -> 
         runs.push(plain("."));
     }
     para(runs)
+}
+
+/// Return a copy of `mult` whose `threshold` reflects the executed significance cutoff:
+/// FDR procedures retain `mult.threshold` (`Q`), while FWER and unadjusted procedures use
+/// `1 - confidence`, matching `MultiplicitySpec::effective_significance_alpha`.
+pub(super) fn effective_multiplicity_spec(mult: &MultiplicitySpec, res: &ResultSheet) -> MultiplicitySpec {
+    let eff_alpha = clean_alpha_cutoff(mult.effective_significance_alpha(res.analysis.confidence_level.alpha()));
+    MultiplicitySpec { threshold: eff_alpha, ..mult.clone() }
 }
 
 pub(super) fn result_has_posthoc_ci(res: &ResultSheet) -> bool {

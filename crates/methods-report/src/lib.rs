@@ -389,8 +389,14 @@ fn build_manuscript_methods_blocks(
     let conf_pct = format_exact_float(eff_conf_pct);
 
     let mut lead_runs = build_analysis_lead_runs(spec, &software_tag, &conf_pct, eff_alpha, false);
-    if matches!(res.status, ResultStatus::Dirty) {
-        lead_runs.push(plain(" Result status is pending recalculation (Dirty)."));
+    match res.status {
+        ResultStatus::Dirty => {
+            lead_runs.push(plain(" Result status is pending recalculation (Dirty)."));
+        }
+        ResultStatus::FrozenStale => {
+            lead_runs.push(plain(" Result is a frozen snapshot and may be stale because upstream data changed while frozen."));
+        }
+        _ => {}
     }
     blocks.push(ReportBlock::Paragraph(lead_runs));
 
@@ -779,7 +785,7 @@ fn clean_percent_from_alpha(alpha: f64) -> f64 {
     (((1.0 - alpha) * 100.0) * 1e9).round() / 1e9
 }
 
-fn clean_alpha_cutoff(v: f64) -> f64 {
+pub(crate) fn clean_alpha_cutoff(v: f64) -> f64 {
     if !v.is_finite() {
         return v;
     }
@@ -823,6 +829,16 @@ fn append_methods_section(
     source_ds: Option<&DataSheet>,
     software: SoftwareAttribution<'_>,
 ) {
+    if let ResultStatus::Failed { code: err_code, message } = &res.status {
+        blocks.push(ReportBlock::Section(vec![plain("Statistical and Mathematical Methods")]));
+        let proc_title = res.analysis.kind.derive_auto_title();
+        let software_tag = CURVEBOOK_CITATION.methods_software_tag_with_doi(software.version, software.concept_doi);
+        blocks.push(ReportBlock::Paragraph(vec![plain(format!(
+            "Analysis failed in {software_tag} ({err_code}: {message}); {proc_title} did not produce computed results."
+        ))]));
+        return;
+    }
+
     if res.is_imported() || matches!(res.analysis.kind, AnalysisKind::ImportedSnapshot(_)) {
         blocks.push(ReportBlock::Section(vec![plain("Imported results (not computed by CurveBook)")]));
         let (source_format, original_kind, reason) = imported_snapshot_metadata(res);
@@ -882,6 +898,13 @@ fn build_analysis_lead_runs(
         }
         AnalysisKind::Transform(_) => {
             let mut runs = vec![plain(format!("Data processing was performed in {software_tag}."))];
+            if full_report {
+                runs.push(plain(summary_fmt_note));
+            }
+            runs
+        }
+        AnalysisKind::NonlinearRegression(nl) if nl.plot_function_only || nl.plot_distribution.is_some() => {
+            let mut runs = vec![plain(format!("Theoretical curve evaluation was performed in {software_tag}."))];
             if full_report {
                 runs.push(plain(summary_fmt_note));
             }

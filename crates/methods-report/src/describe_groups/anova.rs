@@ -10,7 +10,7 @@ use super::super::{
     ReportBlock, TextRun, code, column_title_at, format_exact_float, multiplicity_adjustment_clause, para, plain, push_code_list, push_labeled_code,
     push_selected_pairs_clause,
 };
-use super::correlation::{describe_dunn_multiplicity_runs, describe_multiplicity_runs, result_has_posthoc_ci};
+use super::correlation::{describe_dunn_multiplicity_runs, describe_multiplicity_runs, effective_multiplicity_spec, result_has_posthoc_ci};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RmEstimator {
@@ -99,7 +99,16 @@ pub(crate) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, sou
             vec![plain(p_desc)]
         }
         OneWayMethod::Friedman => {
-            vec![plain("Matched subject blocks were compared using the nonparametric Friedman rank test with Kendall's W concordance.")]
+            let p_desc = match res.runtime_p_value_method() {
+                Some(RuntimePValueMethod::ExactConditionalPermutation) => {
+                    "Matched subject blocks were compared using the nonparametric Friedman rank test with Kendall's W concordance and exact conditional permutation P values."
+                }
+                Some(RuntimePValueMethod::AsymptoticChiSquare) => {
+                    "Matched subject blocks were compared using the nonparametric Friedman rank test with Kendall's W concordance and the tie-corrected asymptotic chi-square(k - 1) P-value approximation."
+                }
+                _ => "Matched subject blocks were compared using the nonparametric Friedman rank test with Kendall's W concordance.",
+            };
+            vec![plain(p_desc)]
         }
         OneWayMethod::LognormalOrdinary => vec![plain(
             "Strictly positive group observations were natural-logarithm transformed and compared using ordinary one-way ANOVA, reporting back-transformed geometric mean ratios.",
@@ -249,61 +258,63 @@ fn append_run_blocked_contrast_runs(runs: &mut Vec<TextRun>, mult: &Multiplicity
         runs.push(code(reference));
     }
     runs.push(plain(". "));
-    match mult.method {
+    let eff_mult = effective_multiplicity_spec(mult, res);
+    match eff_mult.method {
         MultiplicityMethod::None => runs.push(plain("Their P values and confidence intervals are not adjusted for multiple comparisons.")),
         MultiplicityMethod::TukeyHsd => {
-            let ci_note = if mult.report_confidence_intervals && has_ci { " with multiplicity-adjusted confidence intervals" } else { "" };
+            let ci_note = if eff_mult.report_confidence_intervals && has_ci { " with multiplicity-adjusted confidence intervals" } else { "" };
             runs.extend(multiplicity_adjustment_clause(
                 "Multiple comparisons used the Tukey-Kramer studentized range adjustment at ",
                 false,
-                &format_exact_float(mult.threshold),
+                &format_exact_float(eff_mult.threshold),
                 format!("{ci_note}."),
             ));
         }
-        _ => runs.extend(describe_multiplicity_runs(mult, has_ci)),
+        _ => runs.extend(describe_multiplicity_runs(&eff_mult, has_ci)),
     }
 }
 
 fn append_one_way_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) {
     let has_ci = result_has_posthoc_ci(res);
+    let eff_mult = effective_multiplicity_spec(&s.multiplicity, res);
     match s.method {
         OneWayMethod::OrdinaryAnova | OneWayMethod::LognormalOrdinary => {
-            append_control_clause(runs, &s.multiplicity, source_ds);
+            append_control_clause(runs, &eff_mult, source_ds);
             runs.push(plain(" "));
-            if s.multiplicity.method == MultiplicityMethod::LinearTrend {
+            if eff_mult.method == MultiplicityMethod::LinearTrend {
                 runs.push(plain("A post-hoc test for linear trend across ordered group means was performed."));
-            } else if s.multiplicity.method == MultiplicityMethod::DunnRankSum && matches!(res.status, ResultStatus::Failed { .. }) {
+            } else if eff_mult.method == MultiplicityMethod::DunnRankSum && matches!(res.status, ResultStatus::Failed { .. }) {
                 runs.push(plain("The requested nonparametric rank-sum post-hoc procedure is incompatible with ordinary parametric ANOVA."));
             } else {
-                runs.extend(describe_multiplicity_runs(&s.multiplicity, has_ci));
+                runs.extend(describe_multiplicity_runs(&eff_mult, has_ci));
             }
         }
         OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } => {
             if matches!(
-                s.multiplicity.method,
+                eff_mult.method,
                 MultiplicityMethod::GamesHowell | MultiplicityMethod::TamhaneT2 | MultiplicityMethod::DunnettT3 | MultiplicityMethod::DunnRankSum
             ) && matches!(res.status, ResultStatus::Failed { .. })
             {
                 runs.push(plain(" The requested post-hoc procedure is incompatible with parametric repeated-measures ANOVA."));
                 return;
             }
-            if res.tabs.iter().any(|t| t.id == "run-blocked-contrasts") && s.multiplicity.method != MultiplicityMethod::LinearTrend {
-                append_run_blocked_contrast_runs(runs, &s.multiplicity, res, has_ci);
+            if res.tabs.iter().any(|t| t.id == "run-blocked-contrasts") && eff_mult.method != MultiplicityMethod::LinearTrend {
+                append_run_blocked_contrast_runs(runs, &eff_mult, res, has_ci);
                 return;
             }
-            append_control_clause(runs, &s.multiplicity, source_ds);
+            append_control_clause(runs, &eff_mult, source_ds);
             runs.push(plain(" "));
-            if s.multiplicity.method == MultiplicityMethod::None {
+            if eff_mult.method == MultiplicityMethod::None {
                 runs.push(plain("Post-hoc pairwise comparisons were not requested (none computed)."));
-            } else if s.multiplicity.method == MultiplicityMethod::LinearTrend {
+            } else if eff_mult.method == MultiplicityMethod::LinearTrend {
                 runs.push(plain("A post-hoc test for linear trend across ordered condition means was performed."));
             } else {
                 let rm_est = resolve_one_way_rm_estimator(s, res);
                 let paired_non_sphericity = rm_est == RmEstimator::ClassicalBalancedOls
                     && s.effective_sphericity_correction() != RmSphericityCorrection::None
-                    && (s.multiplicity.method.is_pairwise_adjustment()
+                    && (eff_mult.method.is_pairwise_adjustment()
                         || matches!(
-                            s.multiplicity.method,
+                            eff_mult.method,
                             MultiplicityMethod::FisherLsd
                                 | MultiplicityMethod::TukeyHsd
                                 | MultiplicityMethod::Dunnett { .. }
@@ -314,25 +325,22 @@ fn append_one_way_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res
                 if paired_non_sphericity {
                     runs.push(plain("Without assuming sphericity, matched-pair difference t contrasts (df = n - 1) were used: "));
                 }
-                runs.extend(describe_multiplicity_runs(&s.multiplicity, has_ci));
+                runs.extend(describe_multiplicity_runs(&eff_mult, has_ci));
             }
         }
         OneWayMethod::WelchAnova | OneWayMethod::LognormalWelch | OneWayMethod::BrownForsytheAndWelch | OneWayMethod::LognormalWelchBf => {
-            append_welch_posthoc_runs(runs, &s.multiplicity, res, source_ds, has_ci);
+            append_welch_posthoc_runs(runs, &eff_mult, res, source_ds, has_ci);
         }
         OneWayMethod::KruskalWallis => {
             runs.push(plain(" "));
-            runs.extend(describe_dunn_multiplicity_runs(&s.multiplicity, source_ds, "rank-sum"));
+            runs.extend(describe_dunn_multiplicity_runs(&eff_mult, source_ds, "rank-sum"));
         }
         OneWayMethod::Friedman => {
-            if s.multiplicity.method.is_pairwise_adjustment()
-                || matches!(
-                    s.multiplicity.method,
-                    MultiplicityMethod::DunnRankSum | MultiplicityMethod::FisherLsd | MultiplicityMethod::Dunnett { .. }
-                )
+            if eff_mult.method.is_pairwise_adjustment()
+                || matches!(eff_mult.method, MultiplicityMethod::DunnRankSum | MultiplicityMethod::FisherLsd | MultiplicityMethod::Dunnett { .. })
             {
                 runs.push(plain(" "));
-                runs.extend(describe_dunn_multiplicity_runs(&s.multiplicity, source_ds, "within-block mean rank"));
+                runs.extend(describe_dunn_multiplicity_runs(&eff_mult, source_ds, "within-block mean rank"));
             } else {
                 runs.push(plain(" Post-hoc pairwise comparisons were not computed for the Friedman rank test."));
             }
@@ -392,8 +400,9 @@ pub(crate) fn describe_ancova(s: &AncovaSpec, res: &ResultSheet, source_ds: Opti
     }
     if s.multiplicity.method != MultiplicityMethod::None {
         let has_ci = result_has_posthoc_ci(res);
+        let eff_mult = effective_multiplicity_spec(&s.multiplicity, res);
         runs.push(plain(" Covariate-adjusted pairwise group comparisons: "));
-        runs.extend(describe_multiplicity_runs(&s.multiplicity, has_ci));
+        runs.extend(describe_multiplicity_runs(&eff_mult, has_ci));
         append_ancova_control_clause(&mut runs, s, res, source_ds);
     }
     vec![ReportBlock::Paragraph(runs)]
@@ -492,8 +501,9 @@ pub(crate) fn append_welch_posthoc_runs(
     source_ds: Option<&DataSheet>,
     has_ci: bool,
 ) {
+    let eff_base = effective_multiplicity_spec(mult, res);
     runs.push(plain(" "));
-    match mult.method {
+    match eff_base.method {
         MultiplicityMethod::None => {
             runs.push(plain("Post-hoc pairwise comparisons were not requested (none computed)."));
         }
@@ -505,17 +515,17 @@ pub(crate) fn append_welch_posthoc_runs(
             }
         }
         MultiplicityMethod::GamesHowell | MultiplicityMethod::TamhaneT2 | MultiplicityMethod::DunnettT3 => {
-            runs.extend(describe_multiplicity_runs(mult, has_ci));
-            append_control_clause(runs, mult, source_ds);
+            runs.extend(describe_multiplicity_runs(&eff_base, has_ci));
+            append_control_clause(runs, &eff_base, source_ds);
         }
         MultiplicityMethod::TukeyHsd | MultiplicityMethod::NewmanKeuls | MultiplicityMethod::Duncan => {
-            let eff_mult = MultiplicitySpec { method: MultiplicityMethod::GamesHowell, ..mult.clone() };
+            let eff_mult = MultiplicitySpec { method: MultiplicityMethod::GamesHowell, ..eff_base };
             runs.extend(describe_multiplicity_runs(&eff_mult, has_ci));
         }
         MultiplicityMethod::Dunnett { control_column } => {
             let ctrl_name = column_title_at(source_ds, control_column);
-            let thresh = format_exact_float(mult.threshold);
-            let ci_note = if mult.report_confidence_intervals && has_ci { " with multiplicity-adjusted confidence intervals" } else { "" };
+            let thresh = format_exact_float(eff_base.threshold);
+            let ci_note = if eff_base.report_confidence_intervals && has_ci { " with multiplicity-adjusted confidence intervals" } else { "" };
             runs.push(plain("Control column for post-hoc comparisons: "));
             runs.push(code(ctrl_name));
             runs.extend(multiplicity_adjustment_clause(
@@ -532,8 +542,8 @@ pub(crate) fn append_welch_posthoc_runs(
         }
         m if m.is_pairwise_adjustment() || matches!(m, MultiplicityMethod::Scheffe | MultiplicityMethod::FisherLsd) => {
             runs.push(plain("Per-pair Welch unequal-variance t tests with Welch-Satterthwaite degrees of freedom were evaluated: "));
-            runs.extend(describe_multiplicity_runs(mult, has_ci));
-            append_control_clause(runs, mult, source_ds);
+            runs.extend(describe_multiplicity_runs(&eff_base, has_ci));
+            append_control_clause(runs, &eff_base, source_ds);
         }
         _ => {}
     }
@@ -541,7 +551,7 @@ pub(crate) fn append_welch_posthoc_runs(
 
 fn append_trimmed_means_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>, has_ci: bool) {
     runs.push(plain(" "));
-    let mult = &s.multiplicity;
+    let mult = effective_multiplicity_spec(&s.multiplicity, res);
     match mult.method {
         MultiplicityMethod::None => {
             runs.push(plain("Post-hoc pairwise comparisons were not requested (none computed)."));
@@ -558,7 +568,7 @@ fn append_trimmed_means_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpe
             let eff_mult = MultiplicitySpec { method: eff_method, ..mult.clone() };
             runs.push(plain("Pairwise Yuen trimmed-mean contrasts with Welch-type degrees of freedom (Yuen 1974; Wilcox 2017) were evaluated: "));
             runs.extend(describe_multiplicity_runs(&eff_mult, has_ci));
-            append_control_clause(runs, mult, source_ds);
+            append_control_clause(runs, &mult, source_ds);
         }
     }
 }
@@ -803,7 +813,8 @@ fn append_factorial_posthoc_runs(
         runs.push(plain("Post-hoc pairwise comparisons were not requested (none computed)."));
         return;
     }
-    runs.extend(describe_multiplicity_runs(&s.multiplicity, result_has_posthoc_ci(res)));
+    let eff_mult = effective_multiplicity_spec(&s.multiplicity, res);
+    runs.extend(describe_multiplicity_runs(&eff_mult, result_has_posthoc_ci(res)));
     if !mode_uses_factor_target {
         return;
     }
@@ -1061,7 +1072,8 @@ pub(crate) fn describe_nested(s: &NestedAnalysisSpec, res: &ResultSheet, source_
         if s.multiplicity.effective_control_column().is_some() || s.multiplicity.selected_pairs.is_some() {
             runs.push(plain(" "));
         }
-        runs.extend(describe_multiplicity_runs(&s.multiplicity, result_has_posthoc_ci(res)));
+        let eff_mult = effective_multiplicity_spec(&s.multiplicity, res);
+        runs.extend(describe_multiplicity_runs(&eff_mult, result_has_posthoc_ci(res)));
     }
     vec![ReportBlock::Paragraph(runs)]
 }
