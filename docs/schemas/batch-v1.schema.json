@@ -106,6 +106,7 @@
       ],
       "properties": {
         "dpi": {
+          "default": 300,
           "maximum": 2400,
           "minimum": 18,
           "type": [
@@ -114,6 +115,7 @@
           ]
         },
         "experimental": {
+          "default": false,
           "type": [
             "boolean",
             "null"
@@ -150,6 +152,7 @@
           ]
         },
         "grayscale": {
+          "default": false,
           "type": [
             "boolean",
             "null"
@@ -164,6 +167,7 @@
           ]
         },
         "jpeg_quality": {
+          "default": 92,
           "maximum": 100,
           "minimum": 1,
           "type": [
@@ -200,6 +204,7 @@
           ]
         },
         "pdf_color_space": {
+          "default": "srgb",
           "enum": [
             "srgb",
             "rgb",
@@ -214,12 +219,14 @@
           ]
         },
         "pdf_outline_text": {
+          "default": false,
           "type": [
             "boolean",
             "null"
           ]
         },
         "pdf_version": {
+          "default": "1.7",
           "enum": [
             "1.4",
             "1.7",
@@ -231,6 +238,7 @@
           ]
         },
         "pretty": {
+          "default": true,
           "type": [
             "boolean",
             "null"
@@ -263,12 +271,14 @@
           ]
         },
         "svg_outline_text": {
+          "default": false,
           "type": [
             "boolean",
             "null"
           ]
         },
         "svg_precision": {
+          "default": 3,
           "maximum": 8,
           "minimum": 1,
           "type": [
@@ -292,12 +302,14 @@
           ]
         },
         "tidy": {
+          "description": "Export result sheets as a single tidy CSV/TSV dataframe (defaults to true when tab_index is unset, false when tab_index is set).",
           "type": [
             "boolean",
             "null"
           ]
         },
         "tiff_compression": {
+          "default": "deflate",
           "enum": [
             "none",
             "deflate",
@@ -310,6 +322,7 @@
           ]
         },
         "transparent_bg": {
+          "default": false,
           "type": [
             "boolean",
             "null"
@@ -434,6 +447,7 @@
           ]
         },
         "delimiter": {
+          "default": "auto",
           "maxLength": 4096,
           "minLength": 1,
           "type": [
@@ -450,6 +464,7 @@
           ]
         },
         "kind": {
+          "description": "Table archetype for newly created sheets (defaults to `xy` when creating a new sheet; preserves existing archetype when replacing a template sheet).",
           "maxLength": 4096,
           "minLength": 1,
           "type": [
@@ -622,6 +637,7 @@
     },
     "schema": {
       "const": "curvebook.batch.v1",
+      "default": "curvebook.batch.v1",
       "type": "string"
     },
     "template": {
