@@ -477,6 +477,11 @@ pub(in crate::solver) fn poisson_deviance(obs: &[ObsRecord], y_hat: &[f64]) -> O
 /// `z_i = |r_{w,i}| / RSDR` (Holland & Welsch 1977), each weighted subproblem solved by
 /// Levenberg–Marquardt. For a fixed scale both reach the same stationary point. Standard
 /// errors from this fit are not robust-theory SEs and are not used by ROUT.
+///
+/// Deviation: Motulsky & Brown ("Unequal weighting", Eqs. 19-22) leave the robust fit unweighted
+/// and weight only the outlier test and refit. This routine keeps the base weights `w_i`, because
+/// an unweighted fit follows the largest responses when Y spans orders of magnitude and then flags
+/// good low-Y points (evidence in `docs/implementation/curve-fitting-implementation.md`, 1.4).
 pub(in crate::solver) fn cauchy_marginal_nll(obs: &[ObsRecord], y_hat: &[f64], k_free: usize, w_y_scale: f64) -> f64 {
     let abs_res: Vec<f64> = obs.iter().zip(y_hat.iter()).map(|(o, yh)| ((o.point.y - yh) * o.sqrt_weight).abs()).collect();
     let s = compute_rsdr(&abs_res, k_free).max(1e-6 * w_y_scale);
